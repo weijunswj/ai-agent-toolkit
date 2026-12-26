@@ -678,7 +678,7 @@ function runCommand(label, command, args, options = {}) {
   if (result.status !== 0 && !options.allowFailure) {
     const stderr = options.capture ? result.stderr || '' : '';
     const stdout = options.capture ? result.stdout || '' : '';
-    throw new Error(`${label} failed with exit code ${result.status}${stderr || stdout ? `: ${(stderr || stdout).trim()}` : ''}${gitFailureHint(command, result.status)}`);
+    throw new Error(`${label} failed with exit code ${result.status}${stderr || stdout ? `: ${(stderr || stdout).trim()}` : ''}${result.wordsMissing ? `. ${result.wordsMissing}` : gitFailureHint(command, result.status)}`);
   }
   return result;
 }
@@ -3367,8 +3367,11 @@ function fastForwardLocalClone(args, startFolder = process.env[SETUP_START_FOLDE
   if (fetched.status !== 0) return { status: 'skipped', reason: 'git fetch failed' };
   const before = runGitCapture(clone, ['rev-parse', 'HEAD'], 'read the local clone head', true, true);
   const merged = runCommand('fast-forward the local clone', 'git', ['merge', '--ff-only', `origin/${args.repoBranch}`], { cwd: clone, capture: true, timeout: 120000, allowFailure: true, quiet: true });
-  if (merged.status !== 0) return { status: 'skipped', reason: `your local ${args.repoBranch} has commits that are not on origin, so it cannot fast-forward` };
   const after = runGitCapture(clone, ['rev-parse', 'HEAD'], 'read the local clone head', true, true);
+  // Git that could not say what it did ends as failed, moved or not: then only the clone itself tells.
+  if (merged.status !== 0 && !(merged.wordsMissing && after && after !== before)) {
+    return { status: 'skipped', reason: merged.wordsMissing && merged.status !== 1 ? `git merge did not finish. ${merged.wordsMissing}` : `your local ${args.repoBranch} has commits that are not on origin, so it cannot fast-forward` };
+  }
   return before === after ? { status: 'current' } : { status: 'fast-forwarded', commit: after };
 }
 
@@ -3462,6 +3465,7 @@ function verifyAndUpdateTrustedRepo(args, validationResults) {
     capture: true,
     allowFailure: true
   });
+  if (ancestor.wordsMissing && ![0, 1].includes(ancestor.status)) throw new Error(`git merge-base --is-ancestor HEAD FETCH_HEAD did not finish. ${ancestor.wordsMissing}`);
   if (ancestor.status !== 0) throw new Error(`Managed source checkout cannot fast-forward from ${headBefore} to ${fetchedCommit}`);
   whileManagedTreeMoves(args, () => runCommand('git merge --ff-only FETCH_HEAD', 'git', ['merge', '--ff-only', 'FETCH_HEAD'], { cwd: args.repoRoot, capture: true, timeout: 120000 }));
   runManagedHookLightValidation(args, validationResults);

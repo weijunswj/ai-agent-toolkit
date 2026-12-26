@@ -459,21 +459,32 @@ function gitCommand(repoPath, args, options = {}) {
 }
 
 // A git step of the update stopped at its limit ran out of time, as on a busy computer or a slow connection: the
-// update stops there as out of time, never as that step's failure, and the next start runs it again.
-function gitStepInTime(result, args, timeout, details = {}) {
-  if (!result.outOfTime) return result;
-  const message = `git ${args[0]} ran out of time after ${timeout / 1000} seconds (ETIMEDOUT)`;
-  throw repoUpdateError('git-out-of-time', message, { ...details, error: message });
+// update stops there as out of time, never as that step's failure, and the next start runs it again. A step whose
+// words are lost stops it too, as a step that did not finish and no more: git ends as failed when its answer finds
+// no room, even once it has moved the folder on, so nobody can tell why. Exit code 1 is an answer by itself, and a
+// step of SPEAKING_STEPS that ended well and said nothing gave none.
+const SPEAKING_STEPS = Object.freeze(['rev-parse', 'remote']);
+function gitStepAnswered(result, args, timeout, details = {}) {
+  if (result.outOfTime) {
+    const message = `git ${args[0]} ran out of time after ${timeout / 1000} seconds (ETIMEDOUT)`;
+    throw repoUpdateError('git-out-of-time', message, { ...details, error: message });
+  }
+  if (result.wordsMissing && (result.ok ? SPEAKING_STEPS.includes(args[0]) && !result.stdout.trim() : result.status !== 1)) {
+    const message = `git ${args[0]} did not finish: ${commandOutput(result)}`;
+    throw repoUpdateError('skipped', message, { ...details, error: message });
+  }
+  return result;
 }
 
 function updateGit(repoPath, args, { timeout = 30000, details } = {}) {
-  return gitStepInTime(gitCommand(repoPath, args, { timeout }), args, timeout, details);
+  return gitStepAnswered(gitCommand(repoPath, args, { timeout }), args, timeout, details);
 }
 
-function requireGit(repoPath, args, label) {
-  const result = updateGit(repoPath, args);
+function requireGit(repoPath, args, label, details = {}) {
+  const result = updateGit(repoPath, args, { details });
   if (!result.ok) {
-    throw new Error(`${label || `git ${args.join(' ')}`} failed: ${commandOutput(result)}`);
+    const message = `${label || `git ${args.join(' ')}`} failed: ${commandOutput(result)}`;
+    throw repoUpdateError('skipped', message, { ...details, error: message });
   }
   return result.stdout.trim();
 }
@@ -705,7 +716,7 @@ function validateAndUpdateRepo(state, args = {}) {
   // FETCH_HEAD is overwritten by any other fetch in this worktree.
   const fetchRef = `refs/toolkit/fetch/${process.pid}-${crypto.randomBytes(12).toString('hex')}`;
   try {
-    const fetchResult = gitStepInTime(fetchWithCredentialFallback(repoPath, branch, fetchRef), ['fetch'], FETCH_TIMEOUT_MS, { fromCommit, branchSwitchedFrom });
+    const fetchResult = gitStepAnswered(fetchWithCredentialFallback(repoPath, branch, fetchRef), ['fetch'], FETCH_TIMEOUT_MS, { fromCommit, branchSwitchedFrom });
     if (!fetchResult.ok) {
       const fetchError = commandOutput(fetchResult) || 'fetch failed';
       const hint = isCredentialError(fetchError)
@@ -719,7 +730,7 @@ function validateAndUpdateRepo(state, args = {}) {
         hint
       });
     }
-    const fetchedCommit = requireGit(repoPath, ['rev-parse', `${fetchRef}^{commit}`], 'read fetched commit');
+    const fetchedCommit = requireGit(repoPath, ['rev-parse', `${fetchRef}^{commit}`], 'read fetched commit', { fromCommit, branchSwitchedFrom });
     const ancestor = updateGit(repoPath, ['merge-base', '--is-ancestor', fromCommit, fetchedCommit], { details: { fromCommit, toCommit: fetchedCommit, branchSwitchedFrom } });
     if (!ancestor.ok) {
       throw repoUpdateError('skipped', 'fetched update is not a fast-forward from the current repo commit', {
@@ -746,7 +757,7 @@ function validateAndUpdateRepo(state, args = {}) {
     const cleanup = gitCommand(repoPath, ['update-ref', '-d', fetchRef]);
     if (!cleanup.ok) console.warn(`Toolkit warning: could not remove owned fetch ref ${fetchRef}; it may remain.`);
   }
-  const toCommit = requireGit(repoPath, ['rev-parse', 'HEAD'], 'read updated commit');
+  const toCommit = requireGit(repoPath, ['rev-parse', 'HEAD'], 'read updated commit', { fromCommit, branchSwitchedFrom });
   const changedFiles = changedFilesBetween(repoPath, fromCommit, toCommit);
   let validation = null;
   try {
@@ -1792,13 +1803,13 @@ function reportCommits(repo, state) {
   const from = repo.externalAdvanceFromCommit || repo.fromCommit || 'none';
   if (!['skipped', 'git-out-of-time'].includes(repo.status)) {
     const commit = repo.externalAdvanceToCommit || repo.toCommit || currentToolkitCommit(state);
-    return { commit, from, moved: true, lines: [`- Toolkit updated to commit: ${inlineCode(commit)}`, `- Previous commit: ${inlineCode(from)}`] };
+    return { commit, from, moved: true, known: true, lines: [`- Toolkit updated to commit: ${inlineCode(commit)}`, `- Previous commit: ${inlineCode(from)}`] };
   }
   const commit = (state.repo_path && currentToolkitCommit(state)) || 'unknown';
   // With no first commit read the update stopped before the only step that moves the folder forward.
   const moved = Boolean(repo.fromCommit) && commit !== 'unknown' && commit !== repo.fromCommit;
   const known = commit !== 'unknown' || !repo.fromCommit;
-  return { commit, from, moved, lines: [
+  return { commit, from, moved, known, lines: [
     `- Toolkit's own folder is on commit: ${inlineCode(commit)}${moved ? `; this start moved it there from ${inlineCode(from)}, then stopped` : known ? '; this start did not move it to a newer one' : ', as it could not be read'}`,
     ...(repo.toCommit && repo.toCommit !== commit ? [`- Published commit, not applied: ${inlineCode(repo.toCommit)}`] : [])] };
 }
@@ -1810,7 +1821,7 @@ function buildUpdateReport({ args, state, checksum, context, problems, reportPat
   const cleanup = context.cleanup || state.last_update_report_cleanup || {};
   const dirty = problems.find((problem) => problem.id === 'dirty');
   const hints = [...new Set(problems.map((problem) => problem.hint))];
-  const { commit, from: previousCommit, moved, lines: commitLines } = reportCommits(repo, state);
+  const { commit, from: previousCommit, moved, known, lines: commitLines } = reportCommits(repo, state);
   const validationStatus = repo.validationStatus || repo.validation?.status || 'not run';
   const lines = [
     '# AI Agent Toolkit Update',
@@ -1838,8 +1849,12 @@ function buildUpdateReport({ args, state, checksum, context, problems, reportPat
 
   if ((repo.changedFiles || []).length) {
     for (const file of repo.changedFiles) lines.push(`- ${inlineCode(slash(file))}`);
-  } else if (repo.status === 'git-out-of-time' && moved) {
+  } else if (['skipped', 'git-out-of-time'].includes(repo.status) && moved) {
     lines.push('- Not listed: the update stopped right after it moved the folder.');
+  } else if (!known) {
+    lines.push('- Not known: the commit the folder is on could not be read.');
+  } else if (repo.status === 'updated') {
+    lines.push('- None are listed: git named none, or what it said was lost.');
   } else if (repo.externalAdvanceDetected) {
     lines.push('- Local repo was already advanced before this hook run.');
   } else if (repo.branchSwitchedFrom) {

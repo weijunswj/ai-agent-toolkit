@@ -350,13 +350,16 @@ function defineClaudeSetup({ CLAUDE_HOOK_TRUST_ACTION, SUBAGENT_DEPTH_FOR_TOPOLO
     }
     try {
       const summary = parseJsonFromOutput(result.stdout);
-      if (result.wordsMissing && !Object.keys(summary).length) throw new Error(result.wordsMissing);
+      // Only the check's own yes or no is an answer: anything less is never read as current.
+      if (summary.ok !== true || typeof summary.current !== 'boolean' || typeof summary.registration_current !== 'boolean') {
+        throw new Error(['The check of the Claude Code plugin gave no answer that can be read.', result.wordsMissing].filter(Boolean).join(' '));
+      }
       const registration = {
         running_version: summary.version || 'unknown',
         installed_version: summary.registered_version || 'unknown',
-        registration_current: summary.registration_current !== false,
+        registration_current: summary.registration_current,
       };
-      return { ...metadata, ...summary, ...registration, status: registration.registration_current ? 'already fresh' : 'registration stale',
+      return { ...metadata, ...summary, ...registration, status: !registration.registration_current ? 'registration stale' : summary.current ? 'already fresh' : 'install not verified',
         registration_line: registrationLine(registration) };
     } catch (error) {
       return { ...metadata, status: 'invalid', current: false, enforcement_verified: false, detail: error.message };

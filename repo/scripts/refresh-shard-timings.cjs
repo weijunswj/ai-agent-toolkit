@@ -304,7 +304,8 @@ function openPr(root, run, out, { pulls = timingPulls(root), replaced = [] } = {
   // The commits this run knows to be on GitHub.
   const onGitHub = [];
   // Takes away the temporary worktree, whose folder this run made. One with any other last commit stays, and so
-  // does one that is locked or holds any other file than this run's own, one that git ignores included.
+  // does one that is locked or holds any other file or edit than this run's own, one that git ignores included,
+  // whatever this computer's git settings hide (status.showUntrackedFiles, core.ignoreStat).
   const removeTree = () => {
     const at = gitCommand(tree, ['rev-parse', 'HEAD']);
     if (!at.ok || !onGitHub.includes(at.stdout.trim())) {
@@ -313,8 +314,9 @@ function openPr(root, run, out, { pulls = timingPulls(root), replaced = [] } = {
     }
     const manifest = path.join(tree, shards.MANIFEST_REL);
     if (fs.existsSync(manifest) && fs.readFileSync(manifest, 'utf8') === written) gitCommand(tree, ['checkout', '--quiet', 'HEAD', '--', shards.MANIFEST_REL]);
-    const others = gitCommand(tree, ['status', '--porcelain', '--ignored']);
-    if (!others.ok || others.stdout || !gitCommand(root, ['worktree', 'remove', tree]).ok) out.write(`Warning: could not remove the temporary worktree ${tree}; it may remain.\n`);
+    gitCommand(tree, ['update-index', '--really-refresh']);
+    const others = gitCommand(tree, ['status', '--porcelain', '--ignored', '--untracked-files=all']);
+    if (!others.ok || others.stdout || !gitCommand(root, ['worktree', 'remove', tree]).ok) throw new Error('it is locked, or holds more than this run put there');
   };
   const closed = [];
   // Whether the open ones changed since this run read them; it says what changed.
@@ -377,7 +379,8 @@ function openPr(root, run, out, { pulls = timingPulls(root), replaced = [] } = {
       const cleanup = gitCommand(root, ['update-ref', '-d', fetchRef]);
       if (!cleanup.ok) out.write(`Warning: could not remove owned fetch ref ${fetchRef}; it may remain.\n`);
     } finally {
-      if (tree && fs.existsSync(tree)) removeTree();
+      // Whatever goes wrong here, what the run itself did stands.
+      try { if (tree && fs.existsSync(tree)) removeTree(); } catch (error) { out.write(`Warning: could not remove the temporary worktree ${tree}; it may remain (${error.message}).\n`); }
       if (parent && !fs.existsSync(tree)) {
         try { fs.rmdirSync(parent); } catch { out.write(`Warning: could not remove the temporary folder ${parent}; it may remain.\n`); }
       }

@@ -61,6 +61,8 @@ function twoRuns({ pulls = [], fail, on, before = () => {}, between = () => {} }
 const clean = (codes = '2,0', open = 'RUN') => (one) => {
   assert.deepEqual([one.codes, one.open, one.branches, one.left], [codes, open, [], []], one.said);
 };
+// With core.ignoreStat git commits no new times, so no run on such a computer opens a pull request.
+const ends = setting => (setting === 'core.ignoreStat' ? ['2,2', ''] : ['2,0', 'RUN']);
 const ROWS = [
   ['a failed run stops no later one', 'the measured times cannot be read', { fail: once('run download') }, clean()],
   ['a failed run stops no later one', 'the last look before the publish fails', { fail: once('pr list', 2) }, clean()],
@@ -125,6 +127,42 @@ const ROWS = [
     assert.deepEqual([one.codes, one.open, one.branches, one.left.length], ['2,0', 'RUN', [], 1], one.said);
     assert.match(one.said, /temporary worktree \S+ was left: its commit is not known to be on GitHub/);
   }],
+
+  // The person's own git settings can hide what is there from a look, and from git's own refusal to remove it.
+  ...[
+    ['a file', ['status.showUntrackedFiles', 'no'], tree => path.join(tree, 'notes.txt')],
+    ['a file in a new folder', ['status.showUntrackedFiles', 'no'], tree => path.join(tree, 'new', 'notes.txt')],
+    ['a file in a repository of its own', ['status.showUntrackedFiles', 'no'], tree => { const at = path.join(tree, 'own'); fs.mkdirSync(at); git(at, ['init', '--quiet']); return path.join(at, 'notes.txt'); }],
+    ['an edit of a file of the repository', ['core.ignoreStat', 'true'], tree => path.join(tree, git(tree, ['ls-files', 'repo/tests']).split(/\r?\n/)[0])],
+  ].map(([input, [name, value], file]) => ['what somebody else put there stays, whatever their git settings hide', `${input}, with ${name}=${value}`, {
+    before: () => { const { repo } = repository(); git(repo, ['config', name, value]); },
+    fail: once('pr list', 2), on: ({ newTree, made }) => first('run download', () => {
+      made.file = file(newTree());
+      fs.mkdirSync(path.dirname(made.file), { recursive: true });
+      fs.writeFileSync(made.file, 'of a person');
+    }),
+  }, (one) => {
+    git(repository().repo, ['config', '--unset', name]);
+    assert.equal(fs.existsSync(one.made.file) && fs.readFileSync(one.made.file, 'utf8'), 'of a person');
+    assert.deepEqual([one.codes, one.open, one.branches, one.left.length], [...ends(name), [], 1], one.said);
+    assert.match(one.said, /Warning: could not remove the temporary worktree/);
+  }]),
+  ...[['status.branch', 'true'], ['status.showStash', 'true'], ['status.showUntrackedFiles', 'no'], ['core.ignoreStat', 'true']].map(([name, value]) => ['a folder with nothing of somebody else goes, whatever their git settings', `${name}=${value}`, {
+    before: () => git(repository().repo, ['config', name, value]), fail: once('pr list', 2),
+  }, (one) => { git(repository().repo, ['config', '--unset', name]); clean(...ends(name))(one); }]),
+
+  // The pull request is open by then: the run did its work, and says only what stays.
+  ...[
+    ['the file it wrote is a folder now', file => { fs.rmSync(file); fs.mkdirSync(file); }],
+    ['the file it wrote is a folder with a file of somebody', file => { fs.rmSync(file); fs.mkdirSync(file); fs.writeFileSync(path.join(file, 'notes.txt'), 'of a person'); }],
+    ['the file it wrote is gone', file => fs.rmSync(file)],
+    ['its list of files cannot be read', file => fs.writeFileSync(path.join(git(path.dirname(file), ['rev-parse', '--absolute-git-dir']), 'index'), 'broken')],
+  ].map(([input, act]) => ['no trouble in the clean-up makes an opened pull request a failed run', input, {
+    on: ({ newTree }) => first('pr create', () => act(path.join(newTree(), '.github', 'toolkit-tests.json'))),
+  }, (one) => {
+    assert.deepEqual([one.codes, one.open, one.branches, one.left.length], ['0,0', 'RUN', [], 1], one.said);
+    assert.match(one.said, /Opened [\s\S]*Warning: could not remove the temporary worktree \S+; it may remain/);
+  }]),
 
   ['a branch of somebody else is not touched', 'one of the same name holds a commit that is nowhere else', {
     fail: once('run download'),

@@ -9,6 +9,7 @@ const { spawnSync } = require('node:child_process');
 const test = require('node:test');
 const core = require('../scripts/setup-toolkit-core.cjs');
 const { removeTempFolder } = require('./support/remove-temp-folder.cjs');
+const { loadPrivate } = require('./support/toolkit-fetch-race-fixture.cjs');
 
 function git(cwd, ...args) {
   const result = spawnSync('git', args, { cwd, encoding: 'utf8', env: { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@example.com', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@example.com' } });
@@ -229,4 +230,33 @@ test('git\'s own reason is in the failure when it cannot move or clone the manag
   assert.equal(result.status, 0, result.stderr.slice(0, 2000));
   assert.match(result.stdout, /fast-forwarded\s*$/);
   assert.equal(result.stderr, '');
+});
+
+// Git ends as failed when what it says finds no room, done or not. Real git; the one step that `lost` names ends so.
+const REAL = require('../scripts/toolkit-run-to-end.cjs');
+const loses = (name, lost, status = 128) => loadPrivate('setup-toolkit-core.cjs', [name], (wanted, localRequire) => (wanted !== './toolkit-run-to-end.cjs' ? localRequire(wanted) : { ...REAL, runToEnd: (command, args, options) => {
+  const result = REAL.runToEnd(command, args, options);
+  return args[0] !== lost ? result : { ...result, status, stdout: '', stderr: '', wordsMissing: `It ended with exit code ${status}, but some or all of what it said may be missing: the disk with the temp folder could not keep it (ENOSPC).` };
+} }))[name];
+const quiet = (t) => { for (const way of ['log', 'warn']) t.mock.method(console, way, () => {}); };
+const diverge = (f) => git(f.clone, 'commit', '--allow-empty', '-m', 'local only');
+for (const [input, lost, status, prepare, right] of [
+  ['the clone moved on: it is updated', 'merge', 128, () => {}, (head) => ({ status: 'fast-forwarded', commit: head })],
+  ['nobody can tell why the clone did not move', 'merge', 128, diverge, () => ({ status: 'skipped', reason: 'git merge did not finish. It ended with exit code 128, but some or all of what it said may be missing: the disk with the temp folder could not keep it (ENOSPC).' })],
+  ['git gave its reason: the clone has commits of its own', 'nothing', 128, diverge, () => ({ status: 'skipped', reason: 'your local main has commits that are not on origin, so it cannot fast-forward' })],
+  ['the fetch: it is said to have failed, and no more', 'fetch', 128, () => {}, () => ({ status: 'skipped', reason: 'git fetch failed' })],
+]) test(`what git said of the local clone is lost | ${input}`, (t) => {
+  quiet(t);
+  const f = fixture(t);
+  const head = f.pushNew('two.txt');
+  prepare(f);
+  assert.deepEqual(loses('fastForwardLocalClone', lost, status)(f.args, f.clone), right(head));
+});
+for (const [input, lost, status, right] of [
+  ['whether it can move on is not known', 'merge-base', 128, /^Error: git merge-base --is-ancestor HEAD FETCH_HEAD did not finish\. It ended with exit code 128, .*\(ENOSPC\)\.$/],
+  ['it cannot move on: exit code 1 is the answer', 'merge-base', 1, /^Error: Managed source checkout cannot fast-forward from/],
+  ['the move: words are missing, and no other cause is offered', 'merge', 128, /^Error: git merge --ff-only FETCH_HEAD failed with exit code 128\. It ended with exit code 128, .*\(ENOSPC\)\.$/],
+]) test(`what git said of the managed checkout is lost | ${input}`, (t) => {
+  quiet(t);
+  assert.throws(() => loses('verifyAndUpdateTrustedRepo', lost, status)(managedFixture(t).args, []), right);
 });
