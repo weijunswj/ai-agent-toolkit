@@ -198,6 +198,10 @@ test('the Claude user settings writer removes a newly-created file on JSON read-
 test('broken V1 zero can be discovered through an isolated runtime probe without changing the active file', async t => {
   const broken = Buffer.from(`[agents]\n${delegation.expectedLegacyBlock(1).replace('max_threads = 1', 'max_threads = 0')}\n`);
   const f = fixture(t, broken);
+  // Once the stand-in refuses, the next one tried is the codex on the PATH: never this computer's own, in this folder.
+  const { PATH } = process.env;
+  process.env.PATH = f.root;
+  t.after(() => { process.env.PATH = PATH; });
   const command = path.join(f.root, 'runtime.cjs');
   fs.writeFileSync(command, `
 const fs = require('node:fs');

@@ -103,6 +103,20 @@ const setupStep = (f, script, options) => core.runCommand('git clone https://me:
 const phase = (f, script, name, more) => loadPrivate('setup-toolkit-core.cjs', ['runNativePluginJsonPhase']).runNativePluginJsonPhase({ platform: 'Claude', phase: name, label: 'the plugin step', args: [script], cwd: f.root, timeout: 60000, ...more });
 const bridge = (names, given) => loadPrivate('toolkit-local-bridge.cjs', names, given);
 const plugin = (t, f, name) => { const before = process.env[name]; process.env[name] = f.root; t.after(() => { if (before === undefined) delete process.env[name]; else process.env[name] = before; }); };
+// Setup's look at the Claude plugin it keeps, with `script` as that look.
+function keptPlugin(f, script) {
+  const { defineClaudeSetup } = require('../scripts/setup-core-claude.cjs');
+  return defineClaudeSetup({
+    claudeSetupBudgets: () => ({ verify: 60000 }), nodeScriptArgs: () => [script], runCommand: core.runCommand,
+    ...loadPrivate('setup-toolkit-core.cjs', ['parseJsonFromOutput']), readJsonFile: (file) => JSON.parse(fs.readFileSync(file, 'utf8')), expectedToolkitVersion: () => '1.0.0',
+  }).verifyCurrentClaudeNativeEnforcement({ repoRoot: path.resolve(__dirname, '..', '..') });
+}
+// A stand-in Codex that gives `says` when asked whether it can load its settings.
+const codexSays = (f, says) => f.file('codex.cjs', `require('node:readline').createInterface({ input: process.stdin }).on('line', (line) => {
+  const { id, method } = JSON.parse(line);
+  if (method === 'initialize') console.log(JSON.stringify({ id, result: {} }));
+  if (method === 'config/read') console.log(JSON.stringify({ id, ${says} }));
+});`);
 const HELPER = 'repo/scripts/setup-codex-toolkit-plugin.cjs';
 // The updater's refresh of the Codex copy, in a Toolkit folder whose helper is the test's own.
 function refresh(t, f, helper) {
@@ -125,6 +139,13 @@ const CALLERS = [
   ['setup, a step', 'it failed, and its reason is lost', (t, f) => {
     assert.throws(() => setupStep(f, f.step('step.cjs', 'why', 3)), /failed with exit code 3/);
     assert.match(f.told(), ENDED(3));
+  }],
+  ['setup, a step', 'it may fail, and it did: its exit code comes back', (t, f) => {
+    assert.equal(setupStep(f, f.step('step.cjs', 'why', 3), { allowFailure: true }).status, 3);
+    assert.match(f.told(), ENDED(3));
+  }],
+  ['setup, a step', 'it is stopped at its limit: that is never read as finished', (t, f) => {
+    assert.throws(() => setupStep(f, f.file('step.cjs', "console.log('partly'); setInterval(() => {}, 1000);"), { timeout: 3000 }), /ran out of time after 3 seconds/);
   }],
   ['setup, a plugin write', 'it finished: setup goes on to the check behind it', (t, f) => {
     assert.deepEqual(phase(f, f.step('write.cjs', '{ "ok": true }'), 'mutation'), {});
@@ -150,19 +171,44 @@ const CALLERS = [
   ['setup, a plugin check', 'its answer is lost: that is never read as current', (t, f) => {
     assert.throws(() => phase(f, f.step('check.cjs', '{ "ok": true }'), 'verification'), new RegExp(`gave no answer that can be read. ${ENDED(0).source} Make room`));
   }],
+  ['setup, a plugin check', 'it failed, and its answer is lost', (t, f) => {
+    assert.throws(() => phase(f, f.step('check.cjs', '{ "ok": true }', 1), 'verification'), /verification failed \(exit code 1\)/);
+    assert.match(f.told(), ENDED(1));
+  }],
   ['setup, a plugin check', 'the check before the write', (t, f) => {
     assert.throws(() => phase(f, f.step('check.cjs', '{ "ok": true }'), 'verification', { allowRefreshRequired: true }), ENDED(0));
   }],
-  ['setup, the kept Claude plugin', 'its answer is lost: that is never read as fresh', (t, f) => {
-    const { defineClaudeSetup } = require('../scripts/setup-core-claude.cjs');
-    const { verifyCurrentClaudeNativeEnforcement } = defineClaudeSetup({
-      claudeSetupBudgets: () => ({ verify: 60000 }), nodeScriptArgs: () => [f.step('check.cjs', '{ "ok": true, "current": true }')], runCommand: core.runCommand,
-      ...loadPrivate('setup-toolkit-core.cjs', ['parseJsonFromOutput']), readJsonFile: (file) => JSON.parse(fs.readFileSync(file, 'utf8')), expectedToolkitVersion: () => '1.0.0',
-    });
-    const answer = verifyCurrentClaudeNativeEnforcement({ repoRoot: path.resolve(__dirname, '..', '..') });
+  ...[['its answer is lost: that is never read as fresh', '{ "ok": true, "current": true }', 0],
+    ['its answer was that the plugin is old, and that is lost', '{ "ok": true, "current": false, "registration_current": false }', 0],
+    ['its answer is cut partway', '{ "ok": true, "current": false }', 15],
+  ].map(([input, says, room]) => ['setup, the kept Claude plugin', input, (t, f) => {
+    const answer = keptPlugin(f, f.step('check.cjs', says));
     assert.deepEqual([answer.status, answer.current], ['invalid', false]);
-    assert.match(answer.detail, ENDED(0));
+    assert.match(`${answer.detail} ${f.told()}`, ENDED(0));
+  }, room]),
+  ['setup, the kept Claude plugin', 'the check failed, and its reason is lost', (t, f) => {
+    const answer = keptPlugin(f, f.step('check.cjs', 'why', 1));
+    assert.deepEqual([answer.status, answer.current], ['needs-review', false]);
+    assert.match(f.told(), ENDED(1));
   }],
+  ['setup, the Codex settings check', 'its answer cannot be read back', (t, f) => {
+    const { CodexConfigLoadCheck } = require('../scripts/codex-config-load-check.cjs');
+    const config = f.file('.codex/config.toml', '');
+    const read = t.mock.method(fs, 'readSync', () => { throw Object.assign(new Error('EIO: i/o error, read'), { code: 'EIO' }); });
+    const answer = new CodexConfigLoadCheck({ codexCommand: codexSays(f, 'result: { config: {} }') }).probe(config);
+    read.mock.restore();
+    assert.equal(answer.status, 'unverified');
+    assert.match(answer.detail, /It ended with exit code 0, but .*\(EIO\)\.$/);
+  }, 1 << 21],
+  ...[['Codex took the settings, and that is lost', 'result: { config: {} }', 0],
+    ['Codex refused the settings, and that is lost: never read as taken', "error: { message: 'agents.max_threads must be at least 1' }", 0],
+    ['Codex refused the settings, and its answer is cut partway', "error: { message: 'agents.max_threads must be at least 1' }", 12],
+  ].map(([input, says, room]) => ['setup, the Codex settings check', input, (t, f) => {
+    const { CodexConfigLoadCheck } = require('../scripts/codex-config-load-check.cjs');
+    const answer = new CodexConfigLoadCheck({ codexCommand: codexSays(f, says) }).probe(f.file('.codex/config.toml', ''));
+    assert.equal(answer.status, 'unverified');
+    assert.match(answer.detail, MISSING);
+  }, room]),
   ['setup, the Codex settings check', 'its answer is lost', (t, f) => {
     const { CodexConfigLoadCheck } = require('../scripts/codex-config-load-check.cjs');
     const answer = new CodexConfigLoadCheck({ codexCommand: path.join(f.root, 'gone') }).probe(f.file('.codex/config.toml', ''));
@@ -183,6 +229,31 @@ const CALLERS = [
     assert.equal(agentHookSelfTest(f.root).ok, false);
   }],
 
+  ['setup, the test launch of the agent hook', 'its refusal is cut partway', (t, f) => {
+    const { agentHookSelfTest } = loadPrivate('setup-claude-toolkit-plugin.cjs', ['agentHookSelfTest']);
+    f.step('repo/scripts/toolkit-claude-agent-hook.cjs', JSON.stringify({ hookSpecificOutput: { permissionDecision: 'deny' } }));
+    const answer = agentHookSelfTest(f.root);
+    assert.equal(answer.ok, false);
+    assert.match(answer.reason, ENDED(0));
+  }, 30],
+  ['setup, the test launch of the agent hook', 'it failed, and its refusal is lost', (t, f) => {
+    const { agentHookSelfTest } = loadPrivate('setup-claude-toolkit-plugin.cjs', ['agentHookSelfTest']);
+    f.step('repo/scripts/toolkit-claude-agent-hook.cjs', JSON.stringify({ hookSpecificOutput: { permissionDecision: 'deny' } }), 1);
+    const answer = agentHookSelfTest(f.root);
+    assert.equal(answer.ok, false);
+    assert.match(answer.reason, ENDED(1));
+  }],
+
+  ['the updater, a step', 'its output is cut partway: what came is kept', (t, f) => {
+    const result = bridge(['runCommand']).runCommand(process.execPath, [f.step('step.cjs', 'done and more')]);
+    assert.deepEqual([result.ok, result.stdout], [true, 'done']);
+    assert.match(f.told(), ENDED(0));
+  }, 4],
+  ['the updater, a step', 'it is stopped at its limit: that is never read as finished', (t, f) => {
+    const result = bridge(['runCommand']).runCommand(process.execPath, [f.file('step.cjs', "console.log('partly'); setInterval(() => {}, 1000);")], { timeout: 3000 });
+    assert.deepEqual([result.ok, result.outOfTime], [false, true]);
+    assert.match(f.told(), /It was stopped, but some or all/);
+  }],
   ['the updater, a step', 'it finished: it stays finished, and the updater says what is missing', (t, f) => {
     const result = bridge(['runCommand']).runCommand(process.execPath, [f.step('step.cjs', 'done')]);
     assert.deepEqual([result.ok, result.status, result.error], [true, 0, '']);
@@ -223,6 +294,15 @@ const CALLERS = [
     assert.equal(answer.status, 'action-required');
     assert.match(answer.actions[0], ENDED(1));
   }, 18],
+  ...[['a problem that it found is lost', '{ "status": "action-required", "actions": ["Run setup toolkit"] }', 0, 0],
+    ['a problem that it found is cut partway', '{ "status": "action-required", "actions": ["Run setup toolkit"] }', 0, 40],
+  ].map(([input, says, code, room]) => ['the updater, the install check', input, (t, f) => {
+    plugin(t, f, 'CLAUDE_PLUGIN_ROOT');
+    f.step('repo/scripts/toolkit-install-health.cjs', says, code);
+    const answer = bridge(['sessionStartInstallCheck']).sessionStartInstallCheck({ hook: true, syncSource: 'claude-plugin' }, path.join(f.root, 'hub'));
+    assert.equal(answer.status, 'action-required');
+    assert.match(answer.actions[0], ENDED(0));
+  }, room]),
   ['the updater, the install check', 'its answer is lost: that is never read as all well', (t, f) => {
     plugin(t, f, 'CLAUDE_PLUGIN_ROOT');
     f.step('repo/scripts/toolkit-install-health.cjs', '{ "status": "ok" }');
@@ -235,6 +315,12 @@ const CALLERS = [
     const { lines } = bridge(['handOffToCheckout']).handOffToCheckout({ argv: [] }, 'account', f.root);
     assert.match(lines.at(-1), new RegExp(`^Toolkit: session-start maintenance from this PC's Toolkit folder ran, but its lines here may not be all. ${ENDED(0).source}$`));
   }],
+  ['the updater, the work handed on by the Claude app', 'its one line fits, and what it wrote as an error is lost', (t, f) => {
+    f.file('repo/scripts/toolkit-local-bridge.cjs', "console.log('Toolkit: all is well'); console.error('something is wrong (TOOLKIT_BRIDGE_HANDOFF_FROM)');");
+    const { lines } = bridge(['handOffToCheckout']).handOffToCheckout({ argv: [] }, 'account', f.root);
+    assert.deepEqual(lines.slice(1, -1), ['Toolkit: all is well']);
+    assert.match(lines.at(-1), new RegExp(`its lines here may not be all. ${ENDED(0).source}`));
+  }, 21],
   ['the updater, the work handed on by the Claude app', 'only its last lines are lost', (t, f) => {
     f.step('repo/scripts/toolkit-local-bridge.cjs', 'Toolkit: all is well\nACTION: something is wrong (TOOLKIT_BRIDGE_HANDOFF_FROM)');
     const { lines } = bridge(['handOffToCheckout']).handOffToCheckout({ argv: [] }, 'account', f.root);

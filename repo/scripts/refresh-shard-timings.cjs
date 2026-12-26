@@ -300,18 +300,21 @@ function openPr(root, run, out, { pulls = timingPulls(root), replaced = [] } = {
   const fetchRef = `refs/toolkit/fetch/${process.pid}-${randomBytes(12).toString('hex')}`;
   let parent;
   let tree;
+  let written;
   // The commits this run knows to be on GitHub.
   const onGitHub = [];
   // Takes away the temporary worktree, whose folder this run made. One with any other last commit stays, and so
-  // does one with any other change than this run's own: git refuses to remove that without --force.
+  // does one that is locked or holds any other file than this run's own, one that git ignores included.
   const removeTree = () => {
     const at = gitCommand(tree, ['rev-parse', 'HEAD']);
     if (!at.ok || !onGitHub.includes(at.stdout.trim())) {
       out.write(`The temporary worktree ${tree} was left: its commit is not known to be on GitHub. Once nobody needs it, remove it with git worktree remove --force.\n`);
       return;
     }
-    gitCommand(tree, ['checkout', '--quiet', 'HEAD', '--', shards.MANIFEST_REL]);
-    if (!gitCommand(root, ['worktree', 'remove', tree]).ok) out.write(`Warning: could not remove the temporary worktree ${tree}; it may remain.\n`);
+    const manifest = path.join(tree, shards.MANIFEST_REL);
+    if (fs.existsSync(manifest) && fs.readFileSync(manifest, 'utf8') === written) gitCommand(tree, ['checkout', '--quiet', 'HEAD', '--', shards.MANIFEST_REL]);
+    const others = gitCommand(tree, ['status', '--porcelain', '--ignored']);
+    if (!others.ok || others.stdout || !gitCommand(root, ['worktree', 'remove', tree]).ok) out.write(`Warning: could not remove the temporary worktree ${tree}; it may remain.\n`);
   };
   const closed = [];
   // Whether the open ones changed since this run read them; it says what changed.
@@ -348,7 +351,8 @@ function openPr(root, run, out, { pulls = timingPulls(root), replaced = [] } = {
       out.write(`No refresh trigger crossed on origin/${BRANCH}; no pull request.\n`);
       return 0;
     }
-    fs.writeFileSync(path.join(tree, ...shards.MANIFEST_REL.split('/')), manifestText(plan.manifest));
+    written = manifestText(plan.manifest);
+    fs.writeFileSync(path.join(tree, shards.MANIFEST_REL), written);
     command('git', ['add', shards.MANIFEST_REL], { cwd: tree });
     const env = publishEnv();
     const publish = { cwd: tree, ...(env ? { env } : {}) };
@@ -374,7 +378,9 @@ function openPr(root, run, out, { pulls = timingPulls(root), replaced = [] } = {
       if (!cleanup.ok) out.write(`Warning: could not remove owned fetch ref ${fetchRef}; it may remain.\n`);
     } finally {
       if (tree && fs.existsSync(tree)) removeTree();
-      if (parent && !fs.existsSync(tree)) fs.rmSync(parent, { recursive: true, force: true });
+      if (parent && !fs.existsSync(tree)) {
+        try { fs.rmdirSync(parent); } catch { out.write(`Warning: could not remove the temporary folder ${parent}; it may remain.\n`); }
+      }
     }
   }
 }

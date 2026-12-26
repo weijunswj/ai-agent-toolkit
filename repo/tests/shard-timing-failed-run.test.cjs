@@ -96,6 +96,36 @@ const ROWS = [
     assert.match(one.said, /Warning: could not remove the temporary worktree/);
   }],
 
+  ['what somebody else put there stays', 'a file that git ignores in the temporary worktree, then a read fails', {
+    before: () => fs.appendFileSync(path.join(repository().repo, '.git', 'info', 'exclude'), '\nignored-notes.txt\n'),
+    fail: once('pr list', 2), on: ({ newTree }) => first('run download', () => fs.writeFileSync(path.join(newTree(), 'ignored-notes.txt'), 'of a person')),
+  }, (one) => {
+    assert.deepEqual([one.codes, one.open, one.branches, one.left.length], ['2,0', 'RUN', [], 1], one.said);
+    assert.equal(fs.readFileSync(path.join(one.left[0], 'ignored-notes.txt'), 'utf8'), 'of a person');
+    assert.match(one.said, /Warning: could not remove the temporary worktree/);
+  }],
+  ['what somebody else put there stays', 'an edit of the very file this run writes, then a read fails', {
+    fail: once('pr list', 2), on: ({ newTree }) => { let asked = 0; return (called) => { if (called === 'pr list' && ++asked === 2) fs.appendFileSync(path.join(newTree(), '.github', 'toolkit-tests.json'), 'of a person'); }; },
+  }, (one) => {
+    assert.deepEqual([one.codes, one.open, one.branches, one.left.length], ['2,0', 'RUN', [], 1], one.said);
+    assert.match(fs.readFileSync(path.join(one.left[0], '.github', 'toolkit-tests.json'), 'utf8'), /of a person$/);
+    assert.match(one.said, /Warning: could not remove the temporary worktree/);
+  }],
+  ['what somebody else put there stays', 'a file beside the temporary worktree, and the pull request opened', {
+    on: ({ newTree, made }) => first('run download', () => { made.beside = path.join(path.dirname(newTree()), 'notes.txt'); fs.writeFileSync(made.beside, 'of a person'); }),
+  }, (one) => {
+    assert.deepEqual([one.codes, one.open, one.branches, one.left], ['0,0', 'RUN', [], []], one.said);
+    assert.equal(fs.readFileSync(one.made.beside, 'utf8'), 'of a person');
+    assert.match(one.said, /Opened [\s\S]*Warning: could not remove the temporary folder \S+; it may remain/);
+  }],
+  ['a commit that is nowhere else stays', 'the last commit there cannot be read', {
+    fail: once('run download'), on: ({ newTree, made }) => first('run download', () => { made.link = path.join(newTree(), '.git'); fs.renameSync(made.link, `${made.link}-away`); }),
+  }, (one) => {
+    fs.renameSync(`${one.made.link}-away`, one.made.link);
+    assert.deepEqual([one.codes, one.open, one.branches, one.left.length], ['2,0', 'RUN', [], 1], one.said);
+    assert.match(one.said, /temporary worktree \S+ was left: its commit is not known to be on GitHub/);
+  }],
+
   ['a branch of somebody else is not touched', 'one of the same name holds a commit that is nowhere else', {
     fail: once('run download'),
     before: (name, made) => { const { repo } = repository(); made.commit = git(repo, ['commit-tree', '-m', 'work of a person', 'HEAD^{tree}']); git(repo, ['branch', name, made.commit]); },
