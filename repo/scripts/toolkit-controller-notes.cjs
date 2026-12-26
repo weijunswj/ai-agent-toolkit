@@ -19,7 +19,11 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const SKILLS = path.join(__dirname, '..', '..', 'skills');
-const programme = name => require(path.join(SKILLS, 'github-program-reconciler', 'scripts', `${name}.cjs`));
+const programme = () => require(path.join(SKILLS, 'github-program-reconciler', 'scripts', 'programme.cjs'));
+const handover = () => require(path.join(SKILLS, 'github-program-reconciler', 'scripts', 'programme-handover.cjs'));
+const state = () => require(path.join(SKILLS, 'github-program-reconciler', 'scripts', 'programme-state.cjs'));
+const attention = () => require(path.join(SKILLS, 'github-program-reconciler', 'scripts', 'programme-attention-cache.cjs'));
+const takeoverWork = () => require(path.join(SKILLS, 'github-program-reconciler', 'scripts', 'programme-takeover-work.cjs'));
 
 const HOUR_MS = 60 * 60 * 1000;
 const MAX_BYTES = 8 * 1024;
@@ -30,11 +34,19 @@ const DRAFTED = '## What Toolkit filled in';
 const STAMP = /^Saved by (\S.*) at epoch (\d+), (\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z)\.$/;
 const START = ['# Notes for the next controller', '', 'Only what the programme page, the task pages, the decisions and the handover files do not hold; where they differ, those win.', '',
   '## How the owner wants it run', '', '- ', '', '## Work at hand', '', '- ', '', '## Owed, and promised to the owner', '', '- ', '', '## Rules learned', '', '- ', ''].join('\n');
-// The number of lanes stays on each computer: a number beside "lane", whichever comes first. A task, row or pull request number is none.
-const COUNT = '(?<![#\\d.:-])(?:\\d{1,2}(?![\\d%:.-]\\d|\\d)|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)';
-const LANE_NUMBER = [new RegExp(`${COUNT}[\\s-]+(?:[a-z-]+\\s+){0,2}lanes?\\b`, 'i'), new RegExp(`\\blanes?\\b\\W{0,3}(?:(?!rows?\\b|tasks?\\b|PRs?\\b|requests?\\b)[a-z-]+[\\s:=*|]+){0,3}[^\\w#]{0,3}${COUNT}\\b`, 'i'),
-  /\blanes?[ -](?:cap|limit|count|number)\b[^#\n]{0,12}\bone\b|\bone[ -]lane (?:cap|limit)\b/i];
-const MERGE_YES = /(?=.*\b(?:merg|land)\w*)(?=.*\b(?:OK(?:'?d|ed)?|okay(?:ed)?|approv\w*|agreed|allowed|cleared|permission|go-ahead|yes)\b)/i;
+// The number of lanes stays on each computer. So a line about lanes holds no small number or number word at all, once what is
+// plainly another number is taken out: a link, a folder or branch, the number of a record, a date, a version, and an amount of
+// time or work. Any other wording of the number would only move the gap; a line wrongly refused is written as two.
+const COUNT = '(?:\\d{1,2}(?!\\d)|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|dozen|couple|single)';
+const NOT_LANES = new RegExp([String.raw`https?:\S+`, String.raw`\b[a-z][\w.-]*\/[\w./-]+`, String.raw`\bg\d[\w-]*`, String.raw`\bINT-[\w-]+`, String.raw`\bv?\d+(?:\.\d+)+`, String.raw`\b\d{4}-\d\d-\d\d\S*`, String.raw`\b\d{1,2}:\d\d\b`,
+  String.raw`(?:#|\b(?:PRs?|pull requests?|rows?|tasks?|issues?|steps?|epochs?|slices?|rounds?|numbers?)\s*#?)\d+(?:\s*(?:,|and|to|-)\s*#?\d+(?!\d|\s*(?:[a-z-]+\s+){0,3}lanes?\b))*`,
+  String.raw`\b\d{1,2} (?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*`, String.raw`\b${COUNT}\s?(?:h|hours?|min|minutes?|days?|weeks?|commits?|files?|reviews?|KB|%)(?!\w)`].join('|'), 'gi');
+const LANE_NUMBER = new RegExp(`(?<![\\w#])${COUNT}|\\b(?:cap|limit|most|only|just|number)\\b.*\\bone\\b|\\bone[ -]lane (?:cap|limit)\\b`, 'i');
+const holdsLanes = row => /\blanes?\b/i.test(row) && LANE_NUMBER.test(row.replace(NOT_LANES, ' '));
+// A path on a computer, in more forms than the programme records refuse (programme-handover.cjs DEVICE_PATH): those are checked again
+// at every read, so a wider shape there would make a record that is already stored unreadable.
+const COMPUTER_PATH = /(?<![A-Za-z0-9])[A-Za-z]:[\\/]|(?<![\w~])~[\w-]*[\\/]|(?<![A-Za-z0-9.])(?:\/mnt)?(?:\/[a-z])?\/(?:home|Users|root|var\/folders)\/|(?<![\w\\])\\\\[\w.$-]+\\|%[A-Z]*(?:PROFILE|APPDATA|HOMEPATH|TEMP|TMP)%|\$(?:env:|\{)?(?:USERPROFILE|HOME|(?:LOCAL)?APPDATA|TE?MP)\b/i;
+const MERGE_YES = /(?=.*\b(?:merg|land(?!mark))\w*)(?=.*\b(?:OK(?:'?d|ed)?|okay\w*|approv\w*|agreed|allowed|may|can|fine|cleared|permission|go|go-ahead|yes|signed|without asking)\b)/i;
 const NOT_CARRIED = '(no merge approval carries over: ask again)';
 
 class NotesError extends Error {}
@@ -56,7 +68,7 @@ class ControllerNotes {
   }
 
   // The live text, or null for none. Throws where GitHub does not say.
-  text(transport) { return programme('programme-handover').readFile(transport, this.#store, this.path).text; }
+  text(transport) { return handover().readFile(transport, this.#store, this.path).text; }
 
   // One line for a takeover and `status`: link, writer and age, "none", or that they could not be read.
   line(transport, nowMs) {
@@ -78,13 +90,12 @@ class ControllerNotes {
   // Each thing a saved text may not hold, as `line <n>: <what>`; the text itself is never repeated.
   static faults(text) {
     const guard = require(path.join(SKILLS, 'secure-ci-cd', 'scripts', 'personal-data-guard.cjs'));
-    const { DEVICE_PATH } = programme('programme-handover');
     const secrets = new Set(require(path.join(SKILLS, 'secure-ci-cd', 'scripts', 'secret-patterns.cjs')).scanText(text).map(found => found.line));
     return text.split(/\r?\n/).flatMap((row, index) => {
       const errors = [];
-      programme('programme-state').screenSecrets(errors, row, 'line');
+      state().screenSecrets(errors, row, 'line');
       const found = [[errors.length || secrets.has(index + 1), 'a secret'], [guard.detect(guard.normalise(row).text).length, 'personal data (an address or phone number)'],
-        [DEVICE_PATH.test(row), 'a path on a computer'], [LANE_NUMBER.some(shape => shape.test(row)), 'a number of lanes, which stays on each computer']];
+        [COMPUTER_PATH.test(row), 'a path on a computer'], [holdsLanes(row), 'a number on a line about lanes, and how many lanes there are stays on each computer']];
       return found.filter(([is]) => is).map(([, what]) => `line ${index + 1}: ${what}`);
     });
   }
@@ -100,21 +111,21 @@ class ControllerNotes {
   // The saved text without its stamp and without the part Toolkit filled in; a section written after that part stays.
   static kept(text) {
     let drafted = false;
-    const rows = ControllerNotes.#own(text).filter(row => { if (/^##? /.test(row)) drafted = row === DRAFTED; return !drafted; });
+    const rows = ControllerNotes.#own(text).filter(row => { if (/^##? /.test(row)) drafted = row.trim() === DRAFTED; return !drafted; });
     return rows.map(row => (MERGE_YES.test(row) && !row.includes(NOT_CARRIED) ? `${row} ${NOT_CARRIED}` : row)).join('\n').replace(/\n{3,}/g, '\n\n').trim();
   }
 }
 
-const age = ms => `${programme('programme-attention-cache').ageText(Math.max(0, ms))} ago`;
+const age = ms => `${attention().ageText(Math.max(0, ms))} ago`;
 const hook = () => require('./toolkit-owed-check-hook.cjs');
 const listed = (read, none) => { try { const rows = read(); return rows.length ? rows : [none]; } catch (error) { return [`Not read (${error.code || 'it failed'}): look yourself`]; } };
 
 // This computer's builds, each with its branch and whether its work is on GitHub: [{ text, safe }].
 function builds(repository, deps) {
-  const records = programme('programme-attention-cache').readGateSessions(repository, deps);
+  const records = attention().readGateSessions(repository, deps);
   if (records === null) throw Object.assign(new Error('unread'), { code: 'the gate records on this computer are damaged' });
   const { UnsavedBuilds } = require('./toolkit-unsaved-work.cjs');
-  return new UnsavedBuilds({ repository, records, working: null, elsewhere: hook().keptElsewhere, deps }).each(() => FOLDERS_MS);
+  return new UnsavedBuilds({ repository, records, working: null, elsewhere: hook().keptElsewhere, deps }).each(() => FOLDERS_MS).sort((one, other) => one.text.localeCompare(other.text, 'en', { numeric: true }));
 }
 
 function draft({ binding, transport }, deps) {
@@ -134,8 +145,8 @@ function draft({ binding, transport }, deps) {
       const { entries, note } = require('./toolkit-claude-waiting-launches.cjs').read(deps.env || process.env, deps);
       return [...entries.map(entry => String(entry.title || '(no title)').replace(/\s+/g, ' ')), ...(note ? [`Not read: ${note}`] : [])];
     }, 'None')),
-    ...part('Where the rest is', [`Queue, lanes and status: https://github.com/${repository}/issues/${parent}`, `Release and review of each task: ${programme('programme-handover').handoverUrl(binding.store, parent)} and the file of each task beside it`,
-      `Decisions: \`programme.cjs trace ${parent}\``, `${programme('programme-takeover-work').MERGE_OKS}`]), ''].join('\n');
+    ...part('Where the rest is', [`Queue, lanes and status: https://github.com/${repository}/issues/${parent}`, `Release and review of each task: ${handover().handoverUrl(binding.store, parent)} and the file of each task beside it`,
+      `Decisions: \`programme.cjs trace ${parent}\``, `${takeoverWork().MERGE_OKS}`]), ''].join('\n');
 }
 
 function save({ binding, store, writer, repoRoot }, { file, store: folder, session }, deps) {
@@ -144,11 +155,10 @@ function save({ binding, store, writer, repoRoot }, { file, store: folder, sessi
   if (!text.trim()) throw new NotesError('the file is empty');
   const faults = ControllerNotes.faults(text);
   if (faults.length) throw new NotesError(`the file holds what these notes never do. ${faults.join('; ')}. Take each out, then save again`);
-  const state = programme('programme-state');
   const now = () => new Date(deps.nowMs ?? Date.now()).toISOString();
   const held = () => {
     const { doc } = store.read('parent', binding.parent_issue);
-    if (!doc || !state.isHolder(doc, writer)) throw new NotesError(`only the controller saves them. ${state.parentRefusal(doc)}`);
+    if (!doc || !state().isHolder(doc, writer)) throw new NotesError(`only the controller saves them. ${state().parentRefusal(doc)}`);
     const whole = ControllerNotes.stamped(text, { session, epoch: doc.fence.epoch, now: now() });
     const over = Buffer.byteLength(whole) - MAX_BYTES;
     if (over > 0) throw new NotesError(`they are ${over} bytes over the limit of ${MAX_BYTES}: shorten them, and link what a page already holds`);
@@ -187,7 +197,7 @@ function main([command, ...rest] = process.argv.slice(2), deps = {}) {
   }
   if (!needed || args.wrong || needed.some(flag => !args[flag.slice(2)])) { err.write(`${USAGE}\n`); return 2; }
   try {
-    const context = programme('programme').openContext({ command: 'notes', ...(args.session ? { session: args.session } : {}), ...(args['repo-root'] ? { 'repo-root': args['repo-root'] } : {}) }, deps.programme);
+    const context = programme().openContext({ command: 'notes', ...(args.session ? { session: args.session } : {}), ...(args['repo-root'] ? { 'repo-root': args['repo-root'] } : {}) }, deps.programme);
     if (command === 'save') out.write(save(context, args, deps));
     else out.write(command === 'draft' ? draft(context, deps) : `${new ControllerNotes(context.binding.store).line(context.transport, deps.nowMs ?? Date.now())}\n`);
     return 0;

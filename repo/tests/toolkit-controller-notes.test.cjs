@@ -73,7 +73,7 @@ test('any other session is refused, and so is a controller that a takeover repla
 
 test('what the notes may not hold is refused with its line named and never repeated: too much, a lane number, a computer\'s path, a secret, personal data', t => {
   const fx = desk(t);
-  const rows = [['We run 4 lanes now', /line 5: a number of lanes/], ['Lane cap: six', /line 5: a number of lanes/], ['a 3-lane plan', /line 5: a number of lanes/],
+  const rows = [['We run 4 lanes now', /line 5: a number on a line about lanes/], ['Lane cap: six', /line 5: a number on a line about lanes/], ['a 3-lane plan', /line 5: a number on a line about lanes/],
     [`Look in ${prText.windowsHome('fixture')}`, /line 5: a path on a computer/], [`Look in /c${prText.macHome('fixture')}`, /line 5: a path on a computer/],
     [`key ${PLANTED}`, /line 5: a secret/], [`write to ${pii.email()}`, /line 5: personal data/], [`call ${pii.sgPlus()}`, /line 5: personal data/]];
   for (const [row, said] of rows) {
@@ -102,16 +102,19 @@ test('a draft keeps what the controller wrote, fills in what no page holds, and 
   OwnerQuestions.of(REPO, fx.deps()).add({ question: 'Which colour?', options: [{ letter: 'A', label: 'Blue' }, { letter: 'B', label: 'Red' }] });
   OwnerSteps.of(REPO, fx.deps()).add({ title: 'Check the page', step: '**Check the page:** open it.' });
   // Two builds: one with a commit only here, one all on GitHub.
-  const build = (n, saved) => {
+  const build = (n, saved, { gone = false, bound = true } = {}) => {
     const session = `00000000-0000-4000-a000-00000000000${n}`;
     const folder = builderFolder(t, { now: NOW });
     folder.commit(180);
     if (saved) folder.push();
-    checkpoint.writeLocalBinding({ session_hash: checkpoint.sessionHash(session), repository: REPO, issue: n, assignment: `g1-${n}-a1`, role: 'G1', repo_root: folder.work, bound_at: new Date(NOW - 5 * HOUR).toISOString() }, { home: fx.store.home });
+    if (gone) fs.rmSync(folder.work, { recursive: true, force: true, maxRetries: 5 });
+    if (bound) checkpoint.writeLocalBinding({ session_hash: checkpoint.sessionHash(session), repository: REPO, issue: n, assignment: `g1-${n}-a1`, role: 'G1', repo_root: folder.work, bound_at: new Date(NOW - 5 * HOUR).toISOString() }, { home: fx.store.home });
     assert.equal(cache.writeGateSession(REPO, { issue: n, assignment: `g1-${n}-a1`, host: 'claude-code', session: CHILD(n), closed: false }, { home: fx.store.home, now: () => new Date(NOW - 5 * HOUR).toISOString() }), true);
   };
   build(3, false);
   build(4, true);
+  build(5, true, { gone: true });
+  build(6, true, { bound: false });
   fx.publish(`# Mine\n\nSaved by x at epoch 1, 2026-11-23T10:00:00.000Z.\n\n## Work at hand\n\n- Kept words.\n- The owner said OK to merge PR 9.\n\n## What Toolkit filled in\n\n### Questions open with the owner\n\n- Old question\n\n## Written after\n\n- Also kept.\n`);
   assert.equal(fx.run('draft'), 0, fx.err);
   const drafted = fx.out;
@@ -119,11 +122,11 @@ test('a draft keeps what the controller wrote, fills in what no page holds, and 
   assert.doesNotMatch(drafted, /Old question|Saved by x/);
   assert.match(drafted, /- Open question Q1: Which colour\?/);
   assert.match(drafted, /- N1: .*Check the page/);
-  assert.match(drafted, /- g1-3-a1 on #3: branch feat\/build-9, 1 commit only on this computer \(read 0 min ago\)\n- g1-4-a1 on #4: branch feat\/build-9, all of it on GitHub \(read 0 min ago\)\n/);
+  assert.match(drafted, /- g1-3-a1 on #3: branch feat\/build-9, 1 commit only on this computer \(read 0 min ago\)\n- g1-4-a1 on #4: branch feat\/build-9, all of it on GitHub \(read 0 min ago\)\n- g1-5-a1 on #5: not read since [^\n]+: its folder is gone\n- g1-6-a1 on #6: not read: its chat has no folder on record on this computer\n/);
   assert.match(drafted, /### Session starts that wait\n\n- Not read: no transcript for this chat was found/);
   assert.match(drafted, /A merge OK the owner gave in the old controller's chat does not carry over/);
   assert.equal(fx.save(drafted), 0, fx.err);
-  assert.match(fx.out, /\nNot on GitHub yet, so a chat on another computer cannot take these up:\n- g1-3-a1 on #3: [^\n]+\n$/);
+  assert.match(fx.out, /\nNot on GitHub yet, so a chat on another computer cannot take these up:\n- g1-3-a1 on #3: [^\n]+\n- g1-5-a1 on #5: not read [^\n]+\n- g1-6-a1 on #6: not read[^\n]+\n$/);
   assert.doesNotMatch(fx.out, /g1-4-a1/);
   // Drafted again from what was saved: the same text, not a growing one.
   fx.publish();
@@ -243,4 +246,64 @@ test('red-first (#1546 row 255): the ending the playbook asks for keeps each own
   const { stepsIn } = require('../scripts/toolkit-owner-steps.cjs');
   const ending = `Takeover done: all steps settled.\n\n**What runs:** two builds.\n**What is next:** the next task in the queue.\n\n${heading}\n1. **Check the new page:** open it and say if it looks right.\n2. **Close the old chat:** archive it in the app.\n\n**Pull request 12** brings the refresh; it lands today.`;
   assert.deepEqual(stepsIn(ending).map(step => step.title), ['Check the new page', 'Close the old chat']);
+});
+
+// ---- the break list: [place, input, whether it is stopped, asked or shown] -----------------------
+// On main none of the notes places exists, so nothing there is stopped or shown; the closed builds, the starts that wait and
+// the kept wind-down answers are in toolkit-owed-check-unsaved, -takeover and -window.
+
+const faultsOf = text => ControllerNotes.faults(text).join('; ');
+const why = (saved_at, landed = null, saved = true) => ControllerNotes.overdue({ saved, saved_at, landed }, NOW);
+const kept = text => ControllerNotes.kept(text);
+const stampAt = at => `# N\n\nSaved by a at epoch 2, ${at}.\n`;
+const lineOf = answer => new ControllerNotes({ repository: 'acme/store', branch: 'main', path: 'state/' }).line({ request: () => answer }, NOW);
+const fileOf = text => ({ status: 200, json: { sha: 'a'.repeat(40), encoding: 'base64', content: Buffer.from(text).toString('base64') } });
+const asked = (t, saved, landed, extra) => { const { list, unread } = reminded(t, saved, landed, extra).end(); return list + unread; };
+const LANES = /^line 1: a number on a line about lanes/;
+const PATH = /^line 1: a path on a computer/;
+const NOT_KEPT = /ask again\)/;
+const BREAKS = [
+  ...['Lane cap: six', 'the cap is five; lanes fill by queue number', 'the lane count went up to 6 on 3 Dec', '4-5 lanes', 'PR 12, 4 lanes', 'a couple of lanes', 'the limit for lanes is one', '| lanes | 5 |'].map(text => ['a lane number in other words', text, () => faultsOf(text), LANES]),
+  ...['see,C:\\work', 'file:///D:/work/x', '%LOCALAPPDATA%\\Temp', '$HOME/x', '\\\\wsl$\\share\\x', '~/.config', `-${prText.linuxHome('fixture')}`].map(text => ['a path in another form', text, () => faultsOf(text), PATH]),
+  ['a line that is refused', 'a second fault on it, and another line behind it', () => faultsOf(`4 lanes in C:\\work\nfine\nkey ${PLANTED}`), /^line 1: a path on a computer; line 1: a number [^;]+; line 3: a secret$/],
+  ['a line that is refused', 'personal data beside a secret', () => faultsOf(`${PLANTED} ${pii.email()}`), /a secret; line 1: personal data/],
+  ['a line that is refused', 'one after 200 good ones, with Windows line ends', () => faultsOf(`${'good\r\n'.repeat(200)}lanes: 4\r\n`), /^line 201: /],
+  ['notes that need no save', 'a landing just 2 hours old', () => why(NOW - 3 * HOUR, NOW - 2 * HOUR), /landed 2 h ago/],
+  ['notes that need no save', 'a time days ahead of this computer', () => why(NOW + 48 * HOUR), /their age is not known/],
+  ['notes that need no save', 'no time in the file', () => why(null), /their age is not known/],
+  ['notes that need no save', 'a day and a minute old, nothing landed', () => why(NOW - 24 * HOUR - 60000), /last saved 24 h ago/],
+  ['a merge OK that is carried', 'said the other way round', () => kept('- PR 9 may land, the owner said'), NOT_KEPT],
+  ['a merge OK that is carried', 'in a table row', () => kept('| PR 9 | merge | OK |'), NOT_KEPT],
+  ['a merge OK that is carried', 'a second one', () => kept('- OK to merge 9\n- yes to landing 10').split('\n')[1], NOT_KEPT],
+  ['a merge OK that is carried', 'a standing one', () => kept('Merges without asking until Friday'), NOT_KEPT],
+  ['what a draft drops', 'a section written after the filled-in part', () => kept('a\n## What Toolkit filled in \nold\n# Mine\nstays'), /^a\n# Mine\nstays$/],
+  ['what a draft drops', 'a heading that only looks like the filled-in one', () => kept('### What Toolkit filled in\nstays'), /stays/],
+  ['what a draft drops', 'a line that only starts like the stamp', () => kept('Saved by hand: the list.\nb'), /Saved by hand/],
+  ['what a draft drops', 'a second filled-in part', () => kept('## What Toolkit filled in\nold\n## Mine\nstays\n## What Toolkit filled in\nold'), /^## Mine\nstays$/],
+  ['the takeover\'s line', 'a file with no stamp', () => lineOf(fileOf('# N\n')), /by whom and when is not in the file/],
+  ['the takeover\'s line', 'a stamp with a day that does not exist', () => lineOf(fileOf(stampAt('2026-13-45T99:00:00Z'))), /by whom and when is not in the file/],
+  ['the takeover\'s line', 'GitHub refuses the read', () => lineOf({ status: 403, json: {} }), /could not be read/],
+  ['the takeover\'s line', 'an answer that is no file', () => lineOf({ status: 200, json: [] }), /could not be read/],
+  ['a turn end with no reminder', 'GitHub names an error beside "no file"', t => asked(t, null, [], { errors: [{ type: 'FORBIDDEN' }] }), /Not checked live: how old the controller's saved notes are/],
+  ['a turn end with no reminder', 'an old landing behind two new ones', t => asked(t, 9, [0.5, 1, 8]), /landed 8 h ago/],
+  ['a turn end with no reminder', 'an empty file', t => asked(t, 0, [], { text: '' }), /when they were saved is not in the file/],
+  ['a turn end with no reminder', 'a landing on another branch only, and notes a day old', t => asked(t, 25, [], { landed: [{ mergedAt: new Date(ago(3)).toISOString(), baseRefName: 'other' }] }), /last saved 25 h ago$/m],
+];
+for (const [place, input, run, must] of BREAKS) test(`break list, ${place}: ${input}`, t => assert.match(run(t) || 'let through', must));
+
+test('break list, what is no fault: records, dates and amounts on a line about lanes, and links', () => {
+  for (const text of ['row 12 waits for a lane', 'PR 2404 and #2406 hold a lane until 27 Dec, 00:25', '3 reviews wait, and one lane is free', 'g1-3-a1: branch fix/lanes-2, 3 commits only on this computer (read 3 min ago)', 'the lane cap lives in the settings', 'https://example.com/home/page and state/home/x']) {
+    assert.equal(faultsOf(text), '', text);
+  }
+});
+
+test('break list, an hour\'s rest between reads: another repository, a clock set back and a failed read each ask again', t => {
+  const fx = reminded(t, 5, [1]);
+  assert.equal(fx.end().list, '');
+  fx.notes = { text: null };
+  assert.match(fx.end(-1).list, /none are saved/);
+  const failing = reminded(t, 5, [1], { errors: [{ type: 'FORBIDDEN' }] });
+  assert.match(failing.end().unread, /saved notes/);
+  failing.notes = { text: null };
+  assert.match(failing.end(0.1).list, /none are saved/);
 });
