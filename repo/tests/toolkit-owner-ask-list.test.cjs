@@ -62,7 +62,7 @@ test('an Always ask: line is read however it is written, and can only add an ask
   const list = AskList.of(LIST);
   const judge = body => OwnerAsk.judge({ list, pulls: [{ words: askedWords(body) }] });
   const line = askLine('Who can sign in');
-  for (const text of [line, `x\r\n${line}\r\n`, `- ${line}`, `> ${line}`, `**Always ask:** who can sign in.`, `ALWAYS ASK: Who  can sign in`, `1. ${line}`, `### ${line}`, `- [x] ${line}`, `\`${line}\``, `<!-- ${line} -->`, `| ${line}`, `a\u2028${line}`, `Always\u200b ask: Who can sign in`, 'Always-ask: Who can sign in', '__Always ask__: Who can sign in']) {
+  for (const text of [line, `x\r\n${line}\r\n`, `- ${line}`, `> ${line}`, `**Always ask:** who can sign in.`, `ALWAYS ASK: Who  can sign in`, `1. ${line}`, `### ${line}`, `- [x] ${line}`, `\`${line}\``, `<!-- ${line} -->`, `<!-- ${line} --!>`, `| ${line}`, `a\u2028${line}`, `Always\u200b ask: Who can sign in`, 'Always-ask: Who can sign in', '__Always ask__: Who can sign in']) {
     assert.equal(judge(text).reasons[0]?.entry, 'Who can sign in', JSON.stringify(text));
   }
   for (const text of ['Always ask:', 'Always ask: none', 'Always ask: nothing here', 'Always ask: no', 'Always ask: who can sign out']) {

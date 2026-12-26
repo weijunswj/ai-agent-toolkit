@@ -184,7 +184,7 @@ const WORD_LINE = /^[^\p{L}\p{N}]*(?:\d{1,9}[.)][^\p{L}\p{N}]*)?(?:x\][^\p{L}\p{
 const TAG = /<\/?[a-z][^<>]{0,200}>|&nbsp;/gi;
 function askedWords(text) {
   const lines = String(text ?? '').normalize('NFKC').replace(/\p{Cf}/gu, '').split(/\r\n|[\n\r\u0085\u2028\u2029\v\f]/);
-  return lines.map(line => WORD_LINE.exec(line.replace(TAG, ' '))).filter(Boolean).map(match => match[1].replace(/-->\s*$/, '').replace(/^[\s*_`]+|[\s*_`]+$/g, ''));
+  return lines.map(line => WORD_LINE.exec(line.replace(TAG, ' '))).filter(Boolean).map(match => match[1].replace(/--!?>\s*$/, '').replace(/^[\s*_`]+|[\s*_`]+$/g, ''));
 }
 
 // The words the review verdicts of a pull request's writers name, whichever head they were for and whatever came
