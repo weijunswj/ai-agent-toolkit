@@ -130,9 +130,9 @@ test('S2.5 with an always-ask list each kind of ready pull request has its own s
   });
   assert.deepEqual(Object.values(said(null)).map(line => line.replace(/#\d/g, '#n')), Array(3).fill('LAND_DUE with main free and nothing landing: it and #n, #n go as one train'));
   // A train that asks is open: the ones that ask nobody land beside it, and the one that asks boards.
-  const asking = (fx, comment) => {
+  const asking = (fx, comment, options = {}) => {
     fx.pr(9, { head: sha('9'), files: ['auth/roles.ts'] }); fx.pass_(9, sha('9'));
-    fx.train(50, [[9, sha('9')]], { files: ['auth/roles.ts'] });
+    fx.train(50, [[9, sha('9')]], { files: ['auth/roles.ts'], ...options });
     if (comment) fx.github.addComment(50, comment);
   };
   const beside = said(LIST, fx => asking(fx));
@@ -145,7 +145,12 @@ test('S2.5 with an always-ask list each kind of ready pull request has its own s
   assert.deepEqual(Object.keys(said(LIST, fx => asking(fx, turn))), ['3']);
   assert.deepEqual(said(LIST, fx => asking(fx, { ...turn, login: 'someone-else' })), beside);
   assert.deepEqual(said(LIST, fx => asking(fx, { ...turn, createdAt: iso(START - 61 * 60000) })), beside);
+  assert.deepEqual(said(LIST, fx => asking(fx, turn, { checks: RED })), said(LIST, fx => asking(fx, null, { checks: RED })), 'a required check of the train failed');
   assert.deepEqual(said(null, fx => asking(fx, turn)), said(null, fx => asking(fx)));
+  // A train that asks nobody but is stacked on that one cannot land without it, so nothing that asks nobody joins it.
+  const stacked = said(LIST, fx => { asking(fx); fx.pr(8, { head: sha('8'), files: ['d.txt'] }); fx.pass_(8, sha('8')); fx.train(51, [[8, sha('8')]], { head: sha('f'), branch: 'toolkit-train/two', base: 'toolkit-train/one', files: ['d.txt'] }); });
+  assert.deepEqual([stacked[2], stacked[4]], [beside[2], beside[4]]);
+  assert.match(stacked[3], /^TRAIN_BOARD_DUE while train #51 is open/);
   // A list nobody can read makes everything ask, so nothing is told to land without the owner's train.
   assert.deepEqual(Object.values(said(LIST, fx => { fx.binding.task_prs.ask_owner = [{ words: 'x' }]; })).map(line => line.replace(/#\d/g, '#n')), Array(3).fill('LAND_DUE with main free and nothing landing: it and #n, #n go as one train'));
 });
