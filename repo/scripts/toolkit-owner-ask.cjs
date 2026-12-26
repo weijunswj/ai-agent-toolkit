@@ -102,12 +102,12 @@ class GitFacts {
     const covered = files.filter(file => list.covering(file).length);
     if (!covered.length) return [];
     const { GitBlobs } = require('./toolkit-hook-graph.cjs');
-    const { listedHits } = require('./toolkit-auto-merge-eligible.cjs');
+    const { listedHits, sameMode } = require('./toolkit-auto-merge-eligible.cjs');
     this.#left();
     const blobs = new GitBlobs({ cwd: this.#cwd, deadline: this.#deadline });
     try {
       const [before, after] = [from, head].map(commit => blobs.textsAt(commit, covered));
-      return listedHits(list, covered, file => [before.get(file), after.get(file)]);
+      return listedHits(list, covered, file => [before.get(file), after.get(file)], sameMode(blobs, from, head));
     } catch {
       this.#left();
       throw new Unread('git could not read its commits here (cat-file)');

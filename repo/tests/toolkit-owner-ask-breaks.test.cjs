@@ -33,7 +33,9 @@ test('a change of version stamps alone, or of min_toolkit alone: what still asks
   // setup.json holds a version stamp from the start; the stamp alone is no change to it.
   assert.equal(judged(lone({ files: { [STAMPED]: stamped('1.0.1') } })), null, 'the stamp alone');
   asks(lone({ files: { [STAMPED]: stamped('1.0.1', 'off') } }), /touches "Who can sign in"/, 'a stamp and another line');
-  asks(lone({ files: { [STAMPED]: stamped('1.0.1') }, edit: git => git('update-index', '--chmod=+x', STAMPED), body: `${PLAIN}${WORD}\n` }), /marks it "Always ask: Who can sign in"/, 'a stamp, with a word');
+  asks(lone({ files: { [STAMPED]: stamped('1.0.1') }, edit: git => git('update-index', '--chmod=+x', STAMPED) }), /touches "Who can sign in"/, 'a stamp, and the file made runnable');
+  asks(lone({ files: { [STAMPED]: stamped('1.0.1') }, body: `${PLAIN}${WORD}\n` }), /marks it "Always ask: Who can sign in"/, 'a stamp, with a word');
+  asks(lone({ files: { [STAMPED]: stamped('1.0.1'), 'auth/login.ts': 'x\n' } }), /touches "Who can sign in" on the always-ask list \(auth\/login\.ts\)/, 'a stamp beside another listed file');
   asks(lone({ files: { 'auth/version.json': stamped('1.0.0') } }), /touches "Who can sign in"/, 'a new listed file that holds only a stamp');
   const raise = (extra = {}, over = {}) => lone({ extra: RAISE, files: { [PROGRAMME]: programme(over.next || ENTRY, { min_toolkit: '3.1.0' }), ...extra }, ...over });
   assert.equal(judged(raise()), null, 'the raise alone lands as before');
@@ -52,5 +54,5 @@ test('text that says nothing of a list, or holds no line: what must still be rea
     assert.equal(OwnerAsk.judge({ list: rule, pulls: [{ words: askedWords(`Text.\n${line}\n`) }] }).asks, true, line);
   }
   // Two entries whose words differ only in how they are written are one entry, so neither can hide the other.
-  assert.equal(AskList.of([ENTRY[0], { words: 'who can SIGN in', paths: ['b'] }]).rule, 'unread');
+  for (const words of ['who can SIGN in', 'Who can sign in.', 'Who  can sign in', '*Who can sign in*']) assert.equal(AskList.of([ENTRY[0], { words, paths: ['b'] }]).rule, 'unread', words);
 });

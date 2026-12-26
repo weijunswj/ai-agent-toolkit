@@ -384,18 +384,21 @@ function eligibilityOf(cwd, base, head, { userHome, deadline = Infinity } = {}) 
   // nothing. Without one the scope says nothing of it.
   const list = blobs.entries(tip).has(LIST_FILE) ? AskList.read(at(tip, LIST_FILE) ?? undefined) : AskList.none();
   if (list.rule === 'none') return scope;
-  const hits = scope.min_toolkit_raised ? [] : listedHits(list, files, ends);
+  const hits = scope.min_toolkit_raised ? [] : listedHits(list, files, ends, sameMode(blobs, from, head));
   return { ...scope, ask: { list, hits: outgrown({ list, hits, there: blobs.entries(head), renames: () => renamed(cwd, from, head) }) } };
 }
 
+const sameMode = (blobs, from, head) => file => blobs.entries(from).get(file)?.mode === blobs.entries(head).get(file)?.mode;
+
 // The listed files a pull request changes, as [{ entry, path }], each under every entry that covers it. `ends(file)`
-// gives a file's text before and after; one where only version stamps changed is skipped, as on the merge-authority list.
-function listedHits(list, files, ends) {
+// gives a file's text before and after, and `kept(file)` says whether it is still the same kind of file (sameMode); one
+// where only version stamps changed is skipped, as on the merge-authority list.
+function listedHits(list, files, ends, kept) {
   return files.flatMap(file => {
     const entries = list.covering(file);
     if (!entries.length) return [];
     const [before, after] = ends(file);
-    const stampsOnly = typeof before === 'string' && typeof after === 'string' && before !== after && withoutStamps(before) === withoutStamps(after);
+    const stampsOnly = typeof before === 'string' && typeof after === 'string' && before !== after && kept(file) && withoutStamps(before) === withoutStamps(after);
     return stampsOnly ? [] : entries.map(entry => ({ entry, path: file }));
   });
 }
@@ -955,6 +958,6 @@ function setupHeld(cwd) {
 }
 
 // Exports first: the readiness read can reach this file again through a require cycle.
-module.exports = Object.freeze({ GENERAL, HELD_NAME, SECTIONS, TOOLKIT, UAT_STATES, agentUatVerdict, askOf, commitOf, eligibility, eligibilityOf, heldUpdates, listedHits, main, minToolkitRaise, sectionOf, uatVerdict, withoutStamps });
+module.exports = Object.freeze({ GENERAL, HELD_NAME, SECTIONS, TOOLKIT, UAT_STATES, agentUatVerdict, askOf, commitOf, eligibility, eligibilityOf, heldUpdates, listedHits, main, minToolkitRaise, sameMode, sectionOf, uatVerdict, withoutStamps });
 
 if (require.main === module) process.exitCode = main(process.argv.slice(2));
