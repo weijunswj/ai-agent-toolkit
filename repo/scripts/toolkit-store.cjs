@@ -30,24 +30,12 @@
 // move     reorganises with `git mv` only, so content is kept; the target is inside the same folders, and
 //          what a save would leave out stops it too. Run again, it finishes and sends the move an earlier run
 //          began, or says already_moved. left_out names every text at either place that is not in the store there.
-// merge-branch          merges a store branch into the bound branch with a merge commit, refusing a
-//                       merge that deletes or changes away any file or writes outside the same
-//                       folders, and scanning every blob in every commit it brings in. Run again, it
-//                       pushes the merge an earlier run kept; nothing_to_merge is said only when the
-//                       store itself holds the branch.
-// delete-merged-branch  deletes a remote store branch only when GitHub shows its tip already in the
-//                       bound branch, never the bound branch (in any letter case); the delete holds
-//                       only while the tip is unchanged, and GitHub is asked again afterwards.
+// merge-branch          merges a store branch with a merge commit, deleting no file and writing in no other folder.
+//                       Run again, it pushes the merge an earlier run kept.
+// delete-merged-branch  deletes a store branch, never the bound one, only while GitHub shows its tip in the bound branch.
 //
-// Commits the remote lacks (kept by a failed push, made by hand, or a merge of the remote) are checked
-// again right before every push: every blob and every message scanned (once per run for the same
-// content), and each change only adds, changes or renames plain files inside the same folders. The
-// push names the exact commit that was checked.
-//
-// Every push goes only on top of the tip GitHub served at that try's read. A lost race or a dropped network is tried
-// again until BUDGET_MS, counted from the command's start, has passed; a refusal trying again cannot fix stops at once
-// (toolkit-store-push.cjs). Merges are made beside the checkout, so no step leaves a half-done one. When one
-// conflicts, the store's copy stays in place and ours is kept under evidence/store-conflicts/.
+// Commits the remote lacks are checked again right before every push, which names the exact commit that was checked and
+// goes only on top of the tip GitHub served at that try's read. Merges are made beside the checkout.
 //
 // A step says done only when every text it was given is in the store under a name it printed, or is named in left_out;
 // when it cannot read or place one, it stops and names it. A read that failed is never "not there".
@@ -141,7 +129,7 @@ const SHOWN_END = 60;
 const OLD_GIT = /^usage: git merge-tree/m;
 const NEWER_GIT = 'install Git 2.38 or newer';
 // The step that loses nothing when a half-done merge holds other work too.
-const OWN_CANCEL = 'copy the files you still need out of the store checkout, cancel the merge there with git merge --abort, then run sync again.';
+const OWN_CANCEL = 'copy the files you still need out of the store checkout, cancel the merge there with git merge --abort (or git merge --quit when Git refuses that), then run sync again.';
 // The Next line for a kept commit the same command sends when it is run again.
 const KEPT_AGAIN = 'run the same store command again; it checks the kept commit again and carries on.';
 // The Next line for a step that Git refused in its own words.
@@ -282,11 +270,13 @@ class EvidenceStore {
     return line ? line[0] : null;
   }
 
+  #busy() { return new StoreError('another Git program is working in the store checkout, or one was stopped and left its index.lock file there.', 'wait until no Git program runs in the store checkout, then run the same store command again; if it still stops here, remove .git/index.lock there first.'); }
+
   // One Git step that has to work. `stopped` and `next` are the words for when it does not: the cause (#why) goes
   // behind them, or they make the line from it and Git's own error text.
   #must(args, stopped, next, options) {
     const result = this.#git(args, options);
-    if (!result.ok && !options?.index && /index\.lock': File exists/.test(result.err)) throw new StoreError('another Git program is working in the store checkout, or one was stopped and left its index.lock file there.', 'wait until no Git program runs in the store checkout, then run the same store command again; if it still stops here, remove .git/index.lock there first.');
+    if (!result.ok && !options?.index && /index\.lock': File exists/.test(result.err)) throw this.#busy();
     if (result.timedOut) throw new StoreError(`git ${args[0]} ran out of time (${['fetch', 'ls-remote', 'push'].includes(args[0]) ? 'a slow network or a busy computer' : 'a busy computer'}), so this step was not finished.`, 'run the same store command again.');
     if (result.ok) return result.out;
     const why = this.#why(result);
@@ -307,7 +297,7 @@ class EvidenceStore {
     const strays = this.#strays(mine, staged);
     const others = staged.filter(file => !under(mine, file) && !strays.includes(file));
     if (!others.length) { if (strays.length) this.#unstage(strays); return; }
-    throw new StoreError(`the store checkout already has staged changes: ${firstOf(others)}.`, 'unstage them there (git restore --staged -- <file>), so that only the named paths are committed; then run the same store command again.');
+    throw new StoreError(`the store checkout already has staged changes: ${firstOf(others)}.`, 'unstage them there (git restore --staged -- <file>, or git rm --cached -- <file> where Git calls one unmerged), so that only the named paths are committed; then run the same store command again.');
   }
 
   // Why a Git step failed, in Git's own words or the clock's, never a guess. A Git that was ended from outside, or
@@ -891,12 +881,26 @@ class EvidenceStore {
     if (before && !['ahead', 'identical'].includes(after(() => this.#compare(before, tip)))) throw new StoreError(`GitHub no longer shows the old store tip ${before.slice(0, 7)} inside ${this.#branch}: history was replaced.`, 'tell the owner now; the old commits may still be recoverable on GitHub.');
   }
 
+  // Stops a step before it changes anything when its `tree`, together with the commits still to send, is a change the
+  // store never takes, such as an edit of a file that one of them moved. `other` is the branch a step merges, `first`
+  // what has to be put back before anything else, for a step that runs before #ready.
+  #onKept(tree, other = [], first = '') {
+    const tip = this.#sha(this.#tracking);
+    if (first ? this.#contains(tip, 'HEAD') : !this.#resumed) return; // nothing is still to send
+    const from = this.#must(['merge-base', tip, 'HEAD', ...other], 'the last commit that the checkout and the store share could not be read.', 'run the same store command again.').trim();
+    const check = (to, label) => this.#checkChange(['diff-tree', '-r', ...RAW_DIFF, from, to], label);
+    if (first) check('HEAD', 'the commits still to send'); // else #ready did
+    try { check(tree, 'this change and the commits still to send, taken together'); } catch (error) {
+      if (error.next !== KEPT_REFUSED) throw error;
+      throw new StoreError(`${error.stopped} Nothing was changed.`, `${first}send those commits first: run the store command that made them again, or save any other new file; then run this one again.`);
+    }
+  }
+
   // Commits `tree` on top of `head`, and the checkout then moves to it. The commit holds that tree and nothing else:
   // what another writer staged here meanwhile stays staged, and a commit they made here stops the step.
   #commit(tree, head, message) {
     const failed = why => `the commit failed, so nothing was pushed: ${why}.`;
     const commit = this.#commitTree(tree, [head], message, failed);
-    if (this.#resumed) this.#checkKept(commit); // refused here, it does not come on top of the commits still to send
     this.#must([...FAST_FORWARD, commit], failed, FIX_NAMED);
     return commit;
   }
@@ -1027,16 +1031,29 @@ class EvidenceStore {
   #cancelMerge() {
     const { merged, tree } = this.#mergeTree('HEAD', 'MERGE_HEAD');
     if (!tree) throw new StoreError(`the half-done merge could not be told from other work, so it was left as it is: ${OLD_GIT.test(merged.err) ? 'this Git is too old for it' : this.#why(merged)}.`, OLD_GIT.test(merged.err) ? `${NEWER_GIT}, then run sync again.` : `run sync again; if it stops here again, ${OWN_CANCEL}`);
+    if (this.#fs.existsSync(path.join(this.#gitDir, 'index.lock'))) throw this.#busy();
     const index = this.#indexCopy();
     const others = options => this.#rawEntries(this.#must(['diff', '--cached', ...RAW_DIFF, '--no-renames', tree], 'the half-done merge could not be read.', 'run sync again.', options));
-    const own = others({ index }).filter(({ status, file }) => status !== 'U' || this.#solved(tree, file)).map(({ file }) => file);
+    const look = others({ index });
+    const own = look.filter(({ status, file }) => status !== 'U' || this.#solved(tree, file)).map(({ file }) => file);
     if (own.length) throw new StoreError(`the half-done merge also holds work that is not the merge's own, so it was left as it is: ${firstOf(own)}.`, OWN_CANCEL);
-    this.#must(['merge', '--abort'], 'the half-done merge could not be cancelled.', 'move the local files that are not saved aside, then run sync again.', { index });
-    // Git's own index still has the merge: its files go back to what HEAD has. What was staged since the copy stays.
-    const since = new Set(others().filter(({ status }) => status !== 'U').map(({ file }) => file));
-    const head = this.#files('HEAD', why => `the half-done merge was cancelled, and its files are still staged: ${why}.`);
-    const lines = this.#list(['diff', '--cached', '--name-only', '--no-renames', '-z'], 'the staged change could not be read.').filter(file => !since.has(file)).map(file => (head.has(file) ? heldLine({ ...head.get(file), file }) : goneLine(file, tree)));
-    if (lines.length) this.#must(['update-index', '-z', '--index-info'], 'the half-done merge was cancelled, and its files are still staged.', 'unstage them in the store checkout with git restore --staged -- <file>, then run sync again.', { input: lines.join('') });
+    try { this.#must(['merge', '--abort'], 'the half-done merge could not be cancelled.', 'move the local files that are not saved aside, then run sync again.', { index }); } catch (error) {
+      if (this.#merging() || /: Git said: /.test(error.stopped)) throw error; // else it was ended right after its last step
+    }
+    try {
+      // Git's own index still has the merge: its files go back to what HEAD has. What was staged since the copy stays,
+      // and a conflict solved by then goes back on the disk, where the cancel wrote the old text.
+      const theirs = others().filter(({ status }) => status !== 'U');
+      const since = new Set(theirs.map(({ file }) => file));
+      const lost = theirs.filter(({ status, file }) => status !== 'D' && look.some(was => was.file === file) && !this.#notIn('HEAD', [file]).size).map(({ file }) => file);
+      if (lost.length) this.#must(['checkout', '--', ...lost], 'the files that were solved meanwhile could not be put back on the disk.', 'run sync again.');
+      const head = this.#files('HEAD', why => `the files of the last commit could not be read: ${why}.`);
+      const lines = this.#list(['diff', '--cached', '--name-only', '--no-renames', '-z'], 'the staged change could not be read.').filter(file => !since.has(file)).map(file => (head.has(file) ? heldLine({ ...head.get(file), file }) : goneLine(file, tree)));
+      if (lines.length) this.#must(['update-index', '-z', '--index-info'], 'its files could not be unstaged.', 'run sync again.', { input: lines.join('') });
+    } catch (error) {
+      if (!(error instanceof StoreError)) throw error;
+      throw new StoreError(`the half-done merge was cancelled, and its files are still staged: ${error.stopped}`, `${error.next} When it stops for staged files, first copy out a conflict that somebody solved meanwhile (git show :<file>), since its text may be only there.`);
+    }
   }
 
   // Whether a file that conflicts was changed since the merge wrote it: its text is not the one the merge makes. Only
@@ -1104,7 +1121,7 @@ class EvidenceStore {
     if (there && ahead === 0 && behind === 0) return { store: this.#store, branch: this.#branch, commit: this.#sha('HEAD'), ...told, already_stored: true, ...this.#places() };
     if (there && ahead > 0) return this.#finish(this.#sha('HEAD'), told);
     if (!entries.length) this.#check(entries); // says that nothing would change
-    return this.#finish(this.#orUnstaged(files, () => this.#commit(tree, head, message)), told);
+    return this.#finish(this.#orUnstaged(files, () => { this.#onKept(tree); return this.#commit(tree, head, message); }), told);
   }
 
   // Stages the named files and makes the tree of the commit: { head, entries, tree, left }. A file whose text is not in
@@ -1207,8 +1224,8 @@ class EvidenceStore {
     this.#fetch();
     this.#finishStoppedMove(source, target, message);
     // Once the checkout holds the new place, no file moves any more: what was changed there since is theirs to save.
-    this.#ready(this.#at('HEAD', target) === null ? { cleanTree: true } : { mine: [target] });
-    if (!this.#realInside(source) || this.#exists(target)) {
+    this.#ready(this.#exists(target) && this.#at('HEAD', target) !== null ? { mine: [target] } : { cleanTree: true });
+    if (!this.#realInside(source) || this.#exists(target) || this.#at('HEAD', target) !== null) {
       const again = this.#movedBefore(source, target);
       if (again) return again;
       if (!this.#realInside(source)) throw new StoreError(`${source} does not exist in the store checkout or leads out of it through a link.`, 'name a tracked file or folder.');
@@ -1220,6 +1237,7 @@ class EvidenceStore {
     const tree = this.#movedTree(head, this.#heldAt(head, source), source, target);
     if (!tree) throw new StoreError(`${source} is not in the store, so there is nothing to move there.`, 'commit it with save first, then move it.');
     this.#nothingUnsaved(source);
+    this.#onKept(tree);
     // git mv needs the target's folder; create it inside the checkout (a link on the way is refused).
     this.#makeParent(target);
     this.#must(['mv', '--', source, target], why => `git mv could not move ${source}: ${why}.`, FIX_NAMED);
@@ -1284,6 +1302,7 @@ class EvidenceStore {
     if (!held.size || this.#at(head, target) !== null || [...held.keys()].some(file => this.#exists(file)) || !went.every(({ file }) => this.#exists(file))) return;
     if (!this.#list(['diff', '--cached', '--name-only', '--no-renames', '-z'], 'the staged change could not be read.').every(file => under([source, target], file))) return;
     const tree = this.#movedTree(head, held, source, target);
+    this.#onKept(tree, [], `move ${target} back to ${source} in the store checkout (git mv, or a plain rename when nothing is staged), then `);
     // The commit needs the move staged as it is. What they staged there since goes back on top of it, whatever comes.
     const listed = new Map(this.#list(['ls-files', '-s', '-z', '--', source, target], 'the tracked files could not be listed.').map(line => { const [, mode, sha, file] = /^(\d{6}) ([0-9a-f]+) \d\t([^]*)$/.exec(line); return [file, { mode, sha, file }]; }));
     const differ = went.filter(({ mode, sha, file }) => listed.get(file)?.sha !== sha || listed.get(file).mode !== mode);
@@ -1318,9 +1337,11 @@ class EvidenceStore {
     const other = `${OTHER_REFS}/${branch}`;
     const gone = this.#remoteTip(branch) === null;
     if (!gone) this.#fetch(branch);
-    this.#ready({ cleanTree: true });
     const known = !gone || this.#must(['for-each-ref', '--format=%(refname)', other], 'the branches fetched before could not be listed.', 'run the same store command again.').split(/\r?\n/).includes(other);
-    const here = known && this.#contains('HEAD', other);
+    // Once the checkout holds the merge, nothing in it changes any more, so a changed file is in nobody's way.
+    const holds = () => known && this.#contains('HEAD', other);
+    this.#ready({ cleanTree: !holds() });
+    const here = holds();
     if (gone && !here) throw new StoreError(`the store has no branch ${branch}.`, 'check the name; a branch that was merged and deleted needs no merge.');
     if (here) {
       const side = this.#sha(other);
@@ -1343,6 +1364,7 @@ class EvidenceStore {
     const side = this.#place(this.#sha(other), ours, tree, [], failed);
     const { stop } = this.#check(this.#rawEntries(this.#must(['diff-tree', '-r', ...RAW_DIFF, ours, side.tree], 'the merged change could not be read.', 'run the same store command again.')));
     if (stop) throw stop;
+    this.#onKept(side.tree, [other]);
     this.#told.push(...side.places);
     const commit = this.#commitTree(side.tree, [ours, other], message, why => `the commit failed, so nothing was pushed: ${why}.`);
     this.#must([...FAST_FORWARD, commit], failed, CLEAR_WAY);

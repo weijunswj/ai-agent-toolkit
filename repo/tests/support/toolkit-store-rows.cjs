@@ -7,7 +7,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
-const { git, world, merging, fresh, theirs } = require('./toolkit-store-world.cjs');
+const { git, world, merging, heldBack, fresh, theirs } = require('./toolkit-store-world.cjs');
 
 const save = (...files) => ['save', ...files.flatMap(file => ['--path', file]), '--message', 'm'];
 const move = (from, to) => ['move', '--from', from, '--to', to, '--message', 'm'];
@@ -52,6 +52,17 @@ const quietly = (w, file, text) => {
   w.write(file, read(w, file).includes('\r\n') ? text.replace(/\n/g, '\r\n') : text); fs.utimesSync(at(w, file), when, when);
 };
 
+const merge = branch => ['merge-branch', '--branch', branch, '--message', 'm'];
+// A branch of the store with these files changed or moved, made on the store's tip as it is now.
+const branch = (w, name, act) => {
+  git(w.other, 'fetch', '--quiet', 'origin'); git(w.other, 'checkout', '--quiet', '--force', '-B', name, 'origin/main');
+  act({ put: (file, text) => fs.writeFileSync(path.join(w.other, file), text), mv: (from, to) => git(w.other, 'mv', from, to) });
+  git(w.other, 'add', '-A'); git(w.other, 'commit', '--quiet', '-m', name); git(w.other, 'push', '--quiet', 'origin', name); git(w.other, 'checkout', '--quiet', 'main');
+  return merge(name);
+};
+// A folder with an edit of one file that is committed here and not sent yet: what a step meets that moves that folder.
+const keptEdit = (w, R) => { held(w, { [`${R}/f/x.md`]: 'x\n', [`${R}/f/y.md`]: 'y\n' }); w.write(`${R}/f/x.md`, 'edited\n'); heldBack(w, save(`${R}/f/x.md`)); return move(`${R}/f`, `${R}/g`); };
+
 // Asks every row and lists each wrong one, so one run shows them all.
 function ask(t, rows) {
   const w = world(t);
@@ -69,8 +80,9 @@ function ask(t, rows) {
     else if (!holds(w, R, w.remoteTip() === tip, tip, run)) wrong.push(`${place} | ${input} | ${line} | but what it left is wrong`);
     // Nothing of a row stays for the next one: `fresh` takes back files only.
     fs.rmSync(path.join(w.home, '.gitconfig'), { force: true });
+    fs.rmSync(path.join(w.dir, '.git', 'index.lock'), { force: true });
     if (merging(w)) git(w.dir, 'merge', '--abort');
-    for (const entry of git(w.dir, 'ls-files', '-v').split('\n')) if (!entry.startsWith('H ')) git(w.dir, 'update-index', '--no-assume-unchanged', '--no-skip-worktree', '--', entry.slice(2));
+    for (const entry of git(w.dir, 'ls-files', '-v').split('\n')) if (!/^[HM] /.test(entry)) git(w.dir, 'update-index', '--no-assume-unchanged', '--no-skip-worktree', '--', entry.slice(2));
   }
   assert.deepEqual(wrong, []);
 }
@@ -82,4 +94,4 @@ function foldsLetters() {
   try { return fs.existsSync(path.join(path.dirname(probe), path.basename(probe).toUpperCase())); } finally { fs.rmdirSync(probe); }
 }
 
-module.exports = { save, move, at, read, staged, DIED, LATE, fails, during, held, heldInGit, heldApart, apart, texts, config, quietly, ask, unsent, foldsLetters };
+module.exports = { save, move, at, read, staged, DIED, LATE, fails, during, held, heldInGit, heldApart, apart, texts, config, quietly, merge, branch, keptEdit, ask, unsent, foldsLetters };
