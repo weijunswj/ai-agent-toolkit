@@ -738,10 +738,11 @@ function validateAndUpdateRepo(state, args = {}) {
     const fetched = { ...started, toCommit: fetchedCommit };
     const ancestor = updateGit(repoPath, ['merge-base', '--is-ancestor', fromCommit, fetchedCommit], { details: fetched });
     // Only exit code 1 says that the folder cannot move on; any other failure is told in Git's own words.
-    if (!ancestor.ok) {
-      const message = ancestor.status === 1 ? 'fetched update is not a fast-forward from the current repo commit' : `git merge-base failed: ${commandOutput(ancestor)}`;
-      throw repoUpdateError('skipped', message, { ...fetched, error: ancestor.status === 1 ? REPO_ERRORS.NOT_FAST_FORWARD : message });
+    if (!ancestor.ok && ancestor.status !== 1) {
+      const error = `git merge-base failed: ${commandOutput(ancestor)}`;
+      throw repoUpdateError('skipped', error, { ...fetched, error });
     }
+    if (!ancestor.ok) throw repoUpdateError('skipped', 'fetched update is not a fast-forward from the current repo commit', { ...fetched, error: REPO_ERRORS.NOT_FAST_FORWARD });
     if (fromCommit !== fetchedCommit) {
       const merge = throwIfReadersBusy(whileTreeMoves(controlRootOf(args), () => updateGit(repoPath, ['merge', '--ff-only', fetchedCommit], { timeout: 120000, details: fetched })), fetched);
       if (!merge.ok) {
