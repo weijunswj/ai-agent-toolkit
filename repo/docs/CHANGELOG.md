@@ -1,5 +1,29 @@
 # Toolkit Changelog
 
+## 3.352.2
+
+### Fixed
+
+- **A path typed in other capital or small letters no longer leaves a text behind:** on Windows and macOS a store `save` or `move` could skip a changed or new file when the path, the folder or Git had it in different letters, and still say done. Both steps now ask the same question first, stop, and give the path to type.
+- **A `save` checks its commit against the files before it says done:** it left a new file out when the store had its folder in two spellings, when Git took a changed file as unchanged because its time and size were the same, and when the user's own Git settings squash merges. Two stored files that are one on this disk (`Report.md` and `report.md`) no longer get each other's text.
+- **A `move` into a folder that is there in other letters stops** and names the spelling to use, so the store gets no second spelling of one folder.
+- **A `move` that was stopped after its files had moved lands when it is run again,** also when one of them was changed since. That change is named in `left_out` and stays yours to save.
+- **A `move` stops for a file Git was told not to look at:** its last change stayed out of the store while the move said done. The move is now also checked before any file moves, so a refused one leaves the folder as it was. A target folder that is really a file gives a plain line, where it crashed before.
+- **A save or a move sends its own files only:** what another chat staged in the same checkout meanwhile stays staged and unsent. An edit they stage to the same file stops the step, and it is still there.
+- **A kept copy fits on Windows:** when a race keeps our text beside the store's and its path would be too long, the copy gets a shorter name that still ends as the file does. Before, the checkout could no longer follow the store. Where no name fits, the step stops before it sends and names the setting that helps.
+- **`sync` keeps a note written on a conflict's marker line:** it cancelled the half-done merge and the note was gone.
+- **A stop always gives its cause:** when Git dies without a word the line gives its exit code or signal, also for the check after a send. A full or shut disk is no longer blamed on another Git program, and a temp folder that cannot be written stops the step before anything is done. A read of GitHub that ran out of time says so, a broken user Git config is named, and no line shows the path of this account's folders.
+- **Mail addresses whose host starts with a number stay hidden:** they read as a file version and were shown in a store step's reason.
+
+## 3.352.1
+
+### Fixed
+
+- **A command that `watch` or `wsl` runs is judged like any other:** the merge check now refuses a push to the default branch, a session launch or an issue close given to `watch` or `wsl`, in quotes or as plain words. `watch git status` and `wsl ls -l` pass as before.
+- **More ways to hand a shell its text are read:** a here-string piped into a shell, a shell started by `setsid`, `stdbuf`, `ionice`, `busybox` or `wsl`, the shells `rbash`, `ash` and `fish`, other spellings of the standard input file, a redirection or document anywhere before the shell's own words (`nohup >log sh -c '...'`), and what `env -S` splits. The forms that are still not read are named in the Bridge doc.
+- **A folder in a PowerShell list or right after `-Path:`** gets the same answer as one written after a space when a command runs in Toolkit's managed checkout.
+- **Push text saved to a file ties a build chat to that branch where the file may be run:** behind a short option such as `Out-File -v`, and in a `CMakeLists.txt`.
+
 ## 3.352.0
 
 ### Added

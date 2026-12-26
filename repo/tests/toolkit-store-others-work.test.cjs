@@ -57,7 +57,7 @@ const WRITERS = [
 test('BREAKS: merge-branch takes nothing of another writer off the disk, and sends none of it, whether its commit works or not', t => {
   const w = world(t);
   // The step that makes the commit, by the name Git has for it.
-  const COMMIT = ['commit-tree', 'commit'];
+  const COMMIT = ['commit-tree'];
   let n = 0;
   for (const [label, write, held, wanted] of WRITERS) {
     for (const [how, answer] of [['the commit fails', failed(UNSIGNED)], ['the commit runs out of time', LATE], ['the commit works', undefined]]) {
@@ -87,7 +87,7 @@ test('BREAKS: a merge that somebody else has open is left as it is, whenever it 
   const w = world(t);
   branchWith(w, 'side', { 'archives/side.md': 'side\n' });
   branchWith(w, 'hand', { 'archives/hand.md': 'hand\n' });
-  for (const steps of [['merge-tree', 'merge'], ['commit-tree', 'commit']]) {
+  for (const steps of [['merge-tree', 'merge'], ['commit-tree']]) {
     fresh(w);
     git(w.dir, 'fetch', '--quiet', 'origin', 'hand');
     const hand = git(w.dir, 'rev-parse', 'FETCH_HEAD');
@@ -115,8 +115,7 @@ test('BREAKS: a race merge that keeps both versions leaves another writer\'s wor
       let commits = 0;
       let met = false;
       w.hooks.onCall = args => {
-        if (args[0] === 'commit') commits += 1;
-        if (args[0] !== 'commit-tree' && !(args[0] === 'commit' && commits > 1)) return undefined;
+        if (args[0] !== 'commit-tree' || (commits += 1) < 2) return undefined;
         if (!met) { met = true; write(w); }
         return answer;
       };
@@ -130,6 +129,53 @@ test('BREAKS: a race merge that keeps both versions leaves another writer\'s wor
       assert.equal(w.remoteFile('archives/old/kept.md'), 'kept\n', `${label}, ${how}`);
       if (!answer) { assert.equal(w.remoteFile(file), 'the store\'s\n', label); assert.equal(w.remoteFile(run.result.kept_ours[0]), 'ours\n', label); }
     }
+  }
+});
+
+test('BREAKS: a save or a move sends its own files only, whenever another writer stages something', t => {
+  const w = world(t);
+  // The first Git step after the step's own look at what is staged, and each one until its commit is made.
+  const POINTS = { save: ['add', 'diff', 'cat-file', 'read-tree', 'commit-tree', 'merge'], move: ['ls-tree', 'mv', 'commit-tree', 'merge'] };
+  const OTHERS = [...WRITERS.slice(0, 3),
+    ['a file they moved whose text we save too', x => { fs.mkdirSync(path.join(x.dir, 'evidence', 'their'), { recursive: true }); git(x.dir, 'mv', 'archives/old/kept.md', THEIRS); }, x => [read(x, THEIRS), stagedText(x, THEIRS), stagedText(x, 'archives/old/kept.md')], ['kept\n', 'kept\n', null]]];
+  let n = 0;
+  for (const [command, points] of Object.entries(POINTS)) {
+    for (const [index, point] of points.entries()) {
+      n += 1;
+      const [label, write, held, wanted] = OTHERS[(index + (command === 'move' ? 3 : 0)) % OTHERS.length];
+      const where = command + ', before ' + point + ': ' + label;
+      const [file, to] = ['archives/mine' + n + '.md', 'archives/to' + n + '.md'];
+      fresh(w);
+      if (command === 'move') { w.raceIn(file, 'kept\n')(); fresh(w); } else w.write(file, 'kept\n');
+      let ready = false;
+      let met = false;
+      w.hooks.onCall = args => {
+        // Its look at what is staged ends with the count of the commits it holds.
+        if (args[0] === 'rev-list' && args.includes('--left-right')) { ready = true; return undefined; }
+        if (ready && !met && args[0] === point) { met = true; write(w); }
+        return undefined;
+      };
+      const run = w.act(command === 'save' ? ['save', '--path', file, '--message', 'm'] : ['move', '--from', file, '--to', to, '--message', 'm']);
+      w.hooks.onCall = null;
+      assert.ok(met, where);
+      done(run, where);
+      assert.equal(w.remoteFile(command === 'save' ? file : to), 'kept\n', where);
+      assert.deepEqual(held(w), wanted, where + ': theirs is as they left it');
+      assert.deepEqual([w.remoteHas(THEIRS), w.remoteFile('archives/old/kept.md')], [false, 'kept\n'], where + ': and is not sent');
+    }
+  }
+  // A commit they make meanwhile: the step stops, and run again it lands beside theirs.
+  for (const command of ['save', 'move']) {
+    fresh(w);
+    w.write('archives/last.md', 'last\n');
+    const argv = command === 'save' ? ['save', '--path', 'archives/last.md', '--message', 'm'] : ['move', '--from', 'archives/last.md', '--to', 'archives/end.md', '--message', 'm'];
+    if (command === 'move') fresh(w);
+    const met = during(w, ['commit-tree'], () => { w.write(THEIRS, command + '\n'); git(w.dir, 'add', THEIRS); git(w.dir, 'commit', '--quiet', '-m', 'theirs', '--', THEIRS); });
+    stopped(w.act(argv), /^the commit failed, so nothing was pushed: Git said: .*(?:fast-forward|Diverging)/i, command);
+    met();
+    done(w.act(argv), command + ', again');
+    assert.equal(w.remoteFile(command === 'save' ? 'archives/last.md' : 'archives/end.md'), 'last\n', command);
+    assert.equal(w.remoteFile(THEIRS), command + '\n', 'a commit made here goes with the next push');
   }
 });
 

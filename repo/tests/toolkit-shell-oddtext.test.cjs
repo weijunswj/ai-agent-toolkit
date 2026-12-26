@@ -8,27 +8,11 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs'); const os = require('node:os'); const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const test = require('node:test');
-const hold = require('../scripts/toolkit-merge-hold.cjs');
 const closure = require('../scripts/toolkit-issue-closure.cjs');
 const { textsRun } = require('../scripts/toolkit-shell-piped.cjs');
 const { attributionRefusal } = require('../scripts/toolkit-attribution-guard.cjs');
+const { CLOSE, GUARDS, LAUNCH, closes, context, held } = require('./toolkit-shell-checks-support.cjs');
 
-const LAUNCH = 'claude -p merge'; const CLOSE = 'gh issue close 1 -R o/r';
-// Claude's Bash tool, its terminal tab, Codex's shell tool (neither says which shell runs the text) and Claude's PowerShell tool.
-const READERS = [['claude', 'Bash'], ['claude', 'mcp__terminal__run_in_terminal'], ['codex', 'Bash'], ['claude', 'PowerShell']];
-function context(t) {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'toolkit-oddtext-')); t.after(() => fs.rmSync(root, { recursive: true, force: true }));
-  const repo = path.join(root, 'a'); fs.mkdirSync(repo); const home = path.join(root, 'home');
-  for (const args of [['init', '-q', '-b', 'feature'], ['remote', 'add', 'origin', 'https://github.com/owner/a.git']]) assert.equal(spawnSync('git', args, { cwd: repo }).status, 0);
-  const remotes = path.join(repo, '.git', 'refs', 'remotes', 'origin'); fs.mkdirSync(remotes, { recursive: true });
-  fs.writeFileSync(path.join(remotes, 'main'), `${'6'.repeat(40)}\n`); fs.writeFileSync(path.join(remotes, 'HEAD'), 'ref: refs/remotes/origin/main\n');
-  require('./toolkit-governed-fixture-support.cjs').recordAbsent(repo, { home });
-  return { repo, options: { closureGuard: { checkPullRequest: () => ({ status: 'allowed' }) }, environment: {}, registryOptions: { registryPath: path.join(home, '.ai-agent-toolkit', 'user-state', 'repository-governance.v1.json'), testOnly: true, home } } };
-}
-const no = () => ({ status: 'refused', reason: 'open native descendants' }); const yes = () => ({ status: 'allowed' });
-const GUARDS = [no, yes].map(answer => ({ assertClosable: answer, checkTexts: answer, checkEdit: answer, checkPullRequest: answer }));
-const held = (ctx, command) => READERS.map(([host, tool_name]) => (hold.decide({ cwd: ctx.repo, tool_name, tool_input: { command } }, { ...ctx.options, host })?.deny ? 'r' : 'p')).join('');
-const closes = (command, guard = GUARDS[0]) => READERS.map(([host, tool_name]) => (closure.issueClosureDecision({ tool_name, tool_input: { command } }, { guard, bashMayBePowershell: host === 'codex' })?.deny ? 'r' : 'p')).join('');
 
 // The break list: every place of the shared reading that skips something, ends something or takes two things as one, with inputs that
 // meet its condition and must still be refused. X is a launch in the first four letters and a close in the last four (r refused, p passed,

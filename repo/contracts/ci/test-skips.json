@@ -1556,6 +1556,14 @@
       "reason": "Linux-only behaviour (needs /dev/full); the test runs on the Linux leg"
     },
     {
+      "file": "repo/tests/toolkit-store-last-look.test.cjs",
+      "test": "BREAKS: two files of the store that are one on this disk: no step puts one text in place of the other",
+      "systems": [
+        "linux"
+      ],
+      "reason": "Linux keeps capital and small letters apart, so no two files of the store are one there; the test runs on the Windows leg"
+    },
+    {
       "file": "repo/tests/toolkit-update-lock-held.test.cjs",
       "test": "a lock file another process is still removing is waited for, and the lock is taken",
       "systems": [
