@@ -103,7 +103,7 @@ async function handOff(row) {
     const home = path.join(folder, 'Home Folder');
     const result = await start([path.join(folder, 'parent.cjs'), require.resolve('../scripts/setup-toolkit-core.cjs'), folder, JSON.stringify(KINDS[row.kind || 'questions'].argv), row.input || ''],
       { ...ENV, HOME: home, USERPROFILE: home });
-    return { ...result, folder, home, done: fs.existsSync(path.join(folder, 'done')), acknowledged: fs.existsSync(path.join(folder, 'acknowledged')) };
+    return { ...result, folder, home, done: fs.existsSync(path.join(folder, 'done')), acknowledged: fs.existsSync(path.join(folder, 'acknowledged')), waited: fs.existsSync(path.join(folder, 'left-ended')) };
   } finally {
     fs.rmSync(folder, { recursive: true, force: true, maxRetries: 5 });
   }
@@ -115,6 +115,8 @@ const asks = (words, end = '\\n') => `err("SETUP PAUSED: ${words}${end}Question 
 const refuses = (words) => `err("FAIL: ${words}\\n");`;
 const REFUSAL = 'Setup did not accept the answer, and had not started any step. Ask the user for a new answer.';
 const NOT_READ = 'Setup did not read that change: reply with the bank reference and a change such as 3.5=off.';
+// A program the run left at work, which holds its output: for 20 seconds, then it says so with a file.
+const LEAVES = `require('node:child_process').spawn(process.execPath, ['-e', "setTimeout(() => { try { require('node:fs').writeFileSync(process.argv[1], ''); } catch {} }, 20000)", require('node:path').join(__dirname, 'left-ended')], { cwd: require('node:os').tmpdir(), detached: true, stdio: ['ignore', 'inherit', 'inherit'], windowsHide: true }).unref();`;
 const REBIND = "err('FAIL: The plugin is registered to a different Toolkit copy (' + home + '\\\\old copy).\\nTo use this copy instead, approve the switch by running:\\n  node \"' + home + '\\\\new\\\\setup.cjs\" --write\\nthen run setup again.\\n');";
 
 const ROWS = [
@@ -123,6 +125,18 @@ const ROWS = [
   { place: 'size', name: '1.5 MB of normal output', work: "out('x'.repeat(1500000) + 'THE END'); done();", status: 0, done: true, out: ['THE END'], main: 'stopped' },
   { place: 'size', name: '300 KB of error output, then a failed step', work: "err('noise\\n'.repeat(50000)); err('FAIL: the bridge step broke\\n');", exit: 1, status: 1, err: [CHANGED, 'Reason: the bridge step broke'], main: 'stopped' },
   { place: 'size', name: 'both outputs too big in a refresh', kind: 'refresh', work: "out('x'.repeat(1400000)); err('noise\\n'.repeat(50000)); out('THE END'); done();", status: 0, done: true, out: ['THE END'], main: 'stopped' },
+
+  // Setup is done when its work is, whatever still runs behind it.
+  { place: 'a program left at work', name: 'a run that ends well', work: `${LEAVES} out('x'.repeat(300000) + 'THE END'); done();`, status: 0, done: true, waited: false, out: ['THE END'], main: 'waited for it' },
+  { place: 'a program left at work', name: 'a failed step', work: `${LEAVES} err('FAIL: the bridge step broke\\n');`, exit: 1, status: 1, waited: false, err: [CHANGED, 'Reason: the bridge step broke'], main: 'waited for it' },
+  { place: 'a program left at work', name: 'a refresh', kind: 'refresh', work: `${LEAVES} done();`, status: 0, done: true, waited: false, main: 'waited for it' },
+  { place: 'a program left at work', name: 'a wait for an answer', work: `${LEAVES} err('${PAUSE}');`, exit: 23, status: 23, waited: false, err: [PAUSE_LINE], main: 'waited for it' },
+  { place: 'a program left at work', name: 'a run that ends with an error code and no word', work: `${LEAVES} out('Toolkit is ready.\\n');`, exit: 5, status: 1, waited: false, err: [CHANGED], main: 'waited for it' },
+  // A run that is only quiet is still at work: nothing is closed before it has ended.
+  { place: 'a program left at work', name: 'a run quiet for longer than that wait, then a failed step', work: `${LEAVES} await new Promise((resolve) => setTimeout(resolve, 5000)); err('FAIL: the bridge step broke\\n');`, exit: 1, status: 1, waited: false, err: [CHANGED, 'Reason: the bridge step broke'], main: 'waited for it' },
+  { place: 'a program left at work', name: 'a quiet run that then ends well', work: "await new Promise((resolve) => setTimeout(resolve, 5000)); out('THE END'); done();", status: 0, done: true, out: ['THE END'], main: 'right' },
+  // Node.js would wait for its own background work at the end (toolkit-run-to-end.test.cjs shows that wait).
+  { place: 'a program left at work', name: 'no background work of Node.js', work: "out(process.execArgv.join(' ')); done();", status: 0, done: true, out: ['--single-threaded'], main: 'has it' },
 
   // After the questions were shown, a marker in the output says nothing about how the run went.
   { place: 'marker after the questions', name: 'a run that ends well', work: `out('see ${BEGIN}\\n'); done();`, status: 0, done: true, not: [NO_WRITE], main: 'called failed' },
@@ -264,7 +278,7 @@ test('after the questions, setup finishes its work or says which step failed and
     for (const text of row.out || []) assert.ok(result.stdout.includes(text), `missing on the output: ${text}\n${shown}`);
     for (const text of row.err || []) assert.ok(result.stderr.includes(text), `missing: ${text}\n${shown}`);
     for (const text of [...(row.not || []), result.folder]) assert.ok(!`${result.stdout}\n${result.stderr}`.includes(text), `shown: ${text}\n${shown}`);
-    for (const fact of ['done', 'acknowledged']) if (fact in row) assert.equal(result[fact], row[fact], `${fact}\n${shown}`);
+    for (const fact of ['done', 'acknowledged', 'waited']) if (fact in row) assert.equal(result[fact], row[fact], `${fact}\n${shown}`);
     if (row.silent) assert.equal(result.stderr, '', shown);
     if (row.status === 1 && row.acknowledged !== false) assert.ok(!result.stderr.includes(NO_WRITE), shown);
   })));

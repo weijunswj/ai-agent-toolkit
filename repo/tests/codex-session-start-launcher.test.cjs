@@ -91,6 +91,7 @@ function createRealBridgePluginFixture(root) {
     'repo/scripts/codex-toml-sections.cjs',
     'repo/scripts/codex-app-server.cjs',
     'repo/scripts/toolkit-secret-words.cjs',
+    'repo/scripts/toolkit-run-to-end.cjs',
     'skills/secure-ci-cd/scripts/secret-patterns.cjs',
     'repo/contracts/agent-rules/global-rules.md',
     'repo/contracts/agent-rules/n8n-safety-router-adapter.md',
