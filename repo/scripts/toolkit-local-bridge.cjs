@@ -1857,7 +1857,7 @@ function buildUpdateReport({ args, state, checksum, context, problems, reportPat
   } else if (repo.externalAdvanceDetected) {
     lines.push('- Local repo was already advanced before this hook run.');
   } else if (repo.branchSwitchedFrom) {
-    lines.push('- None newer: only the clean branch auto-switch was done.');
+    lines.push('- None by the update: only the clean branch auto-switch was done.');
   } else if (repo.status && repo.status !== 'updated') {
     lines.push('- No repo commit change; repo auto-update skipped safely.');
   } else {

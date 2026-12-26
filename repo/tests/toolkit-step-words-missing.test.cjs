@@ -476,6 +476,7 @@ CALLERS.push(...[
   const text = report(f, { status: stopped.repoUpdateStatus, branch: 'main', folder: path.join(f.root, 'clone'), ...details });
   assert.match(text, /this start did not move it to a newer one/);
   assert.equal(/auto-switched clean Toolkit repo from `side` to `main`/.test(text), done);
+  assert.match(text, done ? /- None by the update: only the clean branch auto-switch was done\./ : /- No repo commit change; repo auto-update skipped safely\./);
 }, null]));
 CALLERS.push(['the updater, a git step that gave its answer keeps its cause', 'whether it may move on failed, with its reason: that is no diverged folder', (t, f) => {
   const { details } = updateWith(f, { text: 'merge-base' }, { stderr: 'fatal: bad object', wordsMissing: '' });

@@ -245,7 +245,7 @@ test('hook mode auto-switches a clean repo back to main before update and sync',
   assert.match(report.text, /^What happened: Toolkit put its own folder back on the version it follows\.$/m);
   assert.match(report.text, /Repo: auto-switched to `main`; already up to date\./);
   assert.match(report.text, /Bridge action: auto-switched clean Toolkit repo from `feature-work` to `main`\./);
-  assert.match(report.text, /None newer: only the clean branch auto-switch was done\./);
+  assert.match(report.text, /None by the update: only the clean branch auto-switch was done\./);
   assert.doesNotMatch(report.text, /No repo commit change|the same commit/);
 });
 
