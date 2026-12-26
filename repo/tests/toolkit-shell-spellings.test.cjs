@@ -147,6 +147,8 @@ const PLACES = {
     ['pppp pppp rrrr', 'pppp pppp rrrr', "iex *>f 'Write-Host \"X\"'"], // passes
     ['pppp rrrr rrrr', 'rrrr rrrr rrrr', "iex 'ls'; iex *>f 'X'"],
     ['rrrr rrrr rrrr', 'rrrr rrrr rrrr', "iex 2>f 'X'"],
+    ['prrr prrr rrrr', 'prrr prrr rrrr', "iex ('X')"],
+    ['prrr prrr rrrr', 'prrr prrr rrrr', "iex ('X')[0]"],
     ['rrrr rrrr rrrr', 'rrrr rrrr rrrr', "eval '>f' X"],
   ],
   'what env splits stands where env does': [
@@ -170,6 +172,7 @@ const PLACES = {
     ['pppp pppp rrrr', 'pppp pppp rrrr', "{ sh; } <<< 'X'"],
     ['pppp pppp pppp', 'pppp pppp pppp', "while read -r l; do $l; done <<< 'X'"],
     ['pppp prrr rrrr', 'pppp prrr rrrr', "iex @('X')[0]"],
+    ['pppp prrr rrrr', 'pppp prrr rrrr', "iex $('X')"],
     ['pppp prrr pppp', 'pppp prrr pppp', "'X' | % $ExecutionContext.InvokeCommand.InvokeScript"],
     ['pppp pppp pppp', 'pppp pppp pppp', "$ExecutionContext.InvokeCommand | % InvokeScript 'X'"],
     ['rrrp rrrp rrrr', 'rrrp rrrp rrrr', "Write-Output --% <# a\nX\n#>"],
