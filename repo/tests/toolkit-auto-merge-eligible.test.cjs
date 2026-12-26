@@ -807,7 +807,9 @@ test('a hold the base branch added after the pull request started still counts, 
     assert.equal(ask?.list.rule, label === 'not JSON' ? 'unread' : undefined, label);
     assert.deepEqual(answer, { eligible: false, reasons: ['package-lock.json', 'package.json'].map(path => ({ path, why, held: true })) }, label);
     const docs = repo.commit({ 'README.md': 'docs\n' }, 'docs');
-    assert.deepEqual(eligible.eligibilityOf(repo.root, other, docs), { eligible: true, reasons: [] }, `${label}: a change to no dependency file`);
+    const { ask: asked, ...plain } = eligible.eligibilityOf(repo.root, other, docs);
+    assert.equal(asked?.list.rule, label === 'not JSON' ? 'unread' : undefined, `${label}: a change to no dependency file`);
+    assert.deepEqual(plain, { eligible: true, reasons: [] }, `${label}: a change to no dependency file`);
   }
 });
 

@@ -411,6 +411,7 @@ test('a verdict carries every always-ask word: the reviewer\'s, and the descript
   const pc = computer(t);
   const { askedWords } = require('../../skills/github-program-reconciler/scripts/owner-ask.cjs');
   const words = (asked, extra = []) => {
+    fs.rmSync(path.join(pc.dir, 'words.md'), { force: true });
     const run = call(pc, 'G2', ['verdict', '--pr', '5', '--repo', 'o/r', '--report', 'REPORT.md', '--out', 'words.md', ...extra], { ...stored(report(GOOD)), head: { read: () => ({ note: null, asked }) } });
     assert.equal(run.code, 0, run.out);
     const body = fs.readFileSync(path.join(pc.dir, 'words.md'), 'utf8');
@@ -421,7 +422,7 @@ test('a verdict carries every always-ask word: the reviewer\'s, and the descript
   assert.deepEqual(words(['Who can sign in'], ['--always-ask', 'Prices']), ['Who can sign in', 'Prices']);
   assert.deepEqual(words(['Prices'], ['--always-ask', 'Prices']), ['Prices'], 'said twice, kept once');
   assert.equal(words(['x'.repeat(500)]).length, 1, 'words nothing can hold still ask');
-  assert.match(call(pc, 'G2', ['verdict', '--pr', '5', '--report', 'REPORT.md', '--out', 'words.md', '--always-ask', ''], stored(report(GOOD))).out, /--always-ask takes an entry's words/);
+  assert.match(call(pc, 'G2', ['verdict', '--pr', '5', '--repo', 'o/r', '--report', 'REPORT.md', '--out', 'none.md', '--always-ask', ''], stored(report(GOOD))).out, /--always-ask takes an entry's words/);
 });
 
 // Red when old stamps are kept, or when a line of words goes with its stamp.

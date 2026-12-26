@@ -183,12 +183,12 @@ class PullAsk {
     };
     if (this.#facts) return { ...git, carries: (from, to) => this.#facts.carries(from, to), resolution: (from, to) => this.#facts.resolution(from, to), issueBody: number => this.#facts.issueBody(number), finished: () => {} };
     let failed = null;
-    const request = (method, endpoint) => {
+    const request = (_method, endpoint) => {
       const unanswered = new Unread('GitHub did not answer the read of what changed since its last review');
       try {
         const timeoutMs = this.#left();
         let response;
-        try { response = this.#transport().request(method, endpoint, undefined, { timeoutMs }); } catch { this.#left(); throw unanswered; }
+        try { response = this.#transport().request('GET', endpoint, undefined, { timeoutMs }); } catch { this.#left(); throw unanswered; }
         if (response?.status !== 200 && response?.status !== 404) failed ??= unanswered;
         return response;
       } catch (error) { failed ??= error; throw error; }

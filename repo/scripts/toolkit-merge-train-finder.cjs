@@ -978,12 +978,13 @@ class LandingSurvey {
     const ask = OwnerAsk.judge({ list, always: scope.reasons, pulls: [{ hits: scope.ask.hits, words: [...askedWords(pull.body), ...verdictWords(this.facts.comments(pr))] }] });
     return { asks: ask.asks, reasons: ask.lines };
   }
-  // The words of each entry that covers no file on the default branch as this folder has it; none where git cannot say.
+  // The words of each entry that covers no file on the default branch, or null where this folder cannot say.
   emptyEntries(cwd) {
     const { list, base } = (this.#list ??= this.#askList(cwd));
-    if (list.rule !== 'list' || !base) return [];
+    if (list.rule !== 'list') return [];
+    if (!base) return null;
     const run = spawnSync('git', ['ls-tree', '-r', '-z', '--full-tree', '--name-only', base], { cwd, encoding: 'utf8', windowsHide: true, maxBuffer: 64 * 1024 * 1024 });
-    return run.error || run.status !== 0 ? [] : list.empty(run.stdout.split('\0').filter(Boolean));
+    return run.error || run.status !== 0 ? null : list.empty(run.stdout.split('\0').filter(Boolean));
   }
   // The list on the default branch as GitHub has it now, and that branch's commit.
   #askList(cwd) {
@@ -1082,7 +1083,8 @@ function find(cwd, options, maxMembers) {
   const ready = [];
   const answer = planned(cwd, options, { repository, survey, ready });
   const asks = ready.filter(member => member.asks).map(member => `#${member.pr} asks the owner: ${member.asks_for.join('; ')}`);
-  const notes = survey.emptyEntries(cwd).map(words => `"${words}" on the always-ask list covers no file on the default branch any more, so only its words still ask: propose the list again with its paths corrected`);
+  const empty = survey.emptyEntries(cwd);
+  const notes = empty === null ? ['whether each always-ask entry still covers a file could not be read here: run git fetch origin, then find again'] : empty.map(words => `"${words}" on the always-ask list covers no file on the default branch any more, so only its words still ask: propose the list again with its paths corrected`);
   return { ...answer, ...(asks.length ? { asks } : {}), ...(notes.length ? { list_notes: notes } : {}) };
 }
 function planned(cwd, options, { repository, survey, ready }) {
