@@ -24,12 +24,14 @@ const config = (w, text) => fs.writeFileSync(path.join(w.home, '.gitconfig'), te
 // The file gets another text of the same length, and its time stays the one Git remembers.
 const quietly = (w, file, text) => {
   const when = new Date(Date.UTC(2020, 0, 1));
+  git(w.dir, 'config', 'core.trustctime', 'false'); // Linux has one more time, which no program can set
   fs.utimesSync(at(w, file), when, when); git(w.dir, 'update-index', '--refresh');
-  w.write(file, text); fs.utimesSync(at(w, file), when, when);
+  w.write(file, read(w, file).includes('\r\n') ? text.replace(/\n/g, '\r\n') : text); fs.utimesSync(at(w, file), when, when);
 };
 
 test('BREAKS: a save says done only when the store has every named text, and has lost none it had', t => {
-  const two = (w, R, files = {}) => apart(w, { [`${R}/old/y.md`]: 'y\n', [`${R}/OLD/x.md`]: 'x\n', ...files });
+  // The disk has the folder in the letters it was made in, here the first ones.
+  const two = (w, R, files = {}) => { held(w, { [`${R}/old/y.md`]: 'y\n' }); apart(w, { [`${R}/OLD/x.md`]: 'x\n', ...files }); };
   const mine = (w, R) => { w.write(`${R}/a.md`, 'mine\n'); return save(`${R}/a.md`); };
   const landed = (w, R) => texts(w, { [`${R}/a.md`]: 'mine\n' }) && staged(w) === '';
   ask(t, [
@@ -37,6 +39,7 @@ test('BREAKS: a save says done only when the store has every named text, and has
     ['two spellings', 'a new report alone', 'less', (w, R) => { two(w, R); w.write(`${R}/old/new.md`, 'new\n'); return save(`${R}/old/new.md`); }, 'done', (w, R) => texts(w, { [`${R}/old/new.md`]: 'new\n' }) && staged(w) === ''],
     ['two spellings', 'the folder that has two is not the one the report is in', 'silent', (w, R) => { two(w, R, { [`${R}/old/sub/z.md`]: 'z\n' }); w.write(`${R}/old/sub/new.md`, 'new\n'); w.write(`${R}/o.md`, 'o\n'); return save(`${R}/old/sub/new.md`, `${R}/o.md`); }, 'done', (w, R) => texts(w, { [`${R}/old/sub/new.md`]: 'new\n' })],
     ['two spellings', 'a new folder below it, named whole', 'silent', (w, R) => { two(w, R); w.write(`${R}/old/deep/new.md`, 'new\n'); w.write(`${R}/o.md`, 'o\n'); return save(`${R}/old/deep`, `${R}/o.md`); }, 'done', (w, R) => texts(w, { [`${R}/old/deep/new.md`]: 'new\n' })],
+    ['two spellings', 'a new report, typed in the letters the disk does not have, then as the line says', 'less', (w, R) => { two(w, R); w.write(`${R}/OLD/new.md`, 'new\n'); const run = w.act(save(`${R}/OLD/new.md`)); assert.match(run.result.next, /^name it both ways, --path /); return save(`${R}/old/new.md`, `${R}/OLD/new.md`); }, 'done', (w, R) => [`${R}/old/new.md`, `${R}/OLD/new.md`].some(file => texts(w, { [file]: 'new\n' })) && staged(w) === ''],
     ['two spellings', 'the same save once more', 'less', (w, R) => { two(w, R); w.write(`${R}/old/new.md`, 'new\n'); w.act(save(`${R}/old/new.md`)); return save(`${R}/old/new.md`); }, 'done', (w, R, same, tip, run) => texts(w, { [`${R}/old/new.md`]: 'new\n' }) && run.result.already_stored],
     ['two spellings', 'a changed file that Git has by the typed name', 'same', (w, R) => { two(w, R); w.write(`${R}/old/y.md`, 'changed\n'); return save(`${R}/old/y.md`); }, 'done', (w, R) => texts(w, { [`${R}/old/y.md`]: 'changed\n', [`${R}/OLD/x.md`]: 'x\n' })],
     ['two spellings', 'a changed file in the other one of the two', 'less', (w, R) => { two(w, R); w.write(`${R}/OLD/x.md`, 'changed\n'); return save(`${R}/OLD/x.md`); }, 'done', (w, R) => texts(w, { [`${R}/OLD/x.md`]: 'changed\n', [`${R}/old/y.md`]: 'y\n' })],
@@ -90,7 +93,8 @@ test('BREAKS: a move says done only when every text went along, and one that was
       const theirs = `evidence/hand-${path.posix.basename(R)}.md`;
       return stopped(w, R, () => during(w, ['mv'], () => { heldApart(w, { [theirs]: 'hand\n' }); git(w.dir, 'fetch', '--quiet', 'origin'); spawnSync('git', ['-C', w.dir, 'merge', '--quiet', '--no-commit', '--no-ff', 'origin/main']); }), () => { assert.ok(merging(w)); git(w.dir, 'commit', '--quiet', '-m', 'theirs'); });
     }, 'done', went],
-    ['stopped', 'and stopped again as the branch moved on', 'same', (w, R) => stopped(w, R, () => fails(w, ([step]) => step === 'commit-tree', DIED), () => { fails(w, ([step]) => step === 'update-ref', DIED); assert.equal(w.act(move(R, TO(R))).code, 1); w.hooks.onCall = null; }), 'done', went],
+    ['stopped', 'an edit they staged there and changed again', 'less', (w, R) => stopped(w, R, () => edit(w, R), () => w.write(`${TO(R)}/a.md`, 'edited twice\n')), 'done', (w, R) => went(w, R) && read(w, `${TO(R)}/a.md`) === 'edited twice\n' && git(w.dir, 'show', `:${TO(R)}/a.md`) === 'edited'],
+    ['stopped', 'and stopped again as the branch moved on', 'same', (w, R) => stopped(w, R, () => fails(w, ([step]) => step === 'commit-tree', DIED), () => { fails(w, ([step]) => step === 'merge', DIED); assert.equal(w.act(move(R, TO(R))).code, 1); w.hooks.onCall = null; }), 'done', went],
     ['stopped', 'a source nobody saved, staged by them as it moves', 'less', (w, R) => { w.write(`${R}/a.md`, 'a\n'); during(w, ['mv'], () => git(w.dir, 'add', `${R}/a.md`)); return move(`${R}/a.md`, `${R}/b.md`); }, /^\S+a\.md is not in the store, so there is nothing to move there\.$/, unsent],
   ]);
 });
@@ -119,7 +123,7 @@ test('BREAKS: a stop names the real cause, never GitHub for a read that ran out 
     ['cause', 'the compare after the send runs out of time', 'less', after, /^commit \w{7} was sent and the store took it; .*: the read ran out of time \(a slow network or a busy computer\)\.$/, (w, R) => texts(w, { [`${R}/a.md`]: 'mine\n' }), afterLate],
     ['cause', 'gh is not signed in', 'less', out, /: gh is not signed in on this computer\.$/, same, signedOut],
     ['cause', 'the user\'s own Git config cannot be read', 'less', (w, R) => { config(w, '[broken\n'); return mine(w, R); }, /^the top folder of the store checkout could not be read: Git said: fatal: bad config line 1 in file /, (w, R, unchanged, tip, run) => { config(w, ''); return unchanged && hides(w, run); }],
-    ['folder', 'a real lock on this run\'s own index', 'less', (w, R) => { during(w, ['read-tree'], () => { const [own] = fs.readdirSync(w.tmp); fs.writeFileSync(path.join(w.tmp, own, 'index-1.lock'), ''); }); return mine(w, R); }, /Unable to create '<temp folder>\/index-1\.lock': File exists/, (w, R, unchanged, tip, run) => unchanged && hides(w, run)],
+    ['folder', 'a real lock on this run\'s own index', 'less', (w, R) => { during(w, ['read-tree'], () => { const [own] = fs.readdirSync(w.tmp); fs.writeFileSync(path.join(w.tmp, own, 'index-1.lock'), ''); }); return mine(w, R); }, /Unable to create '<temp folder>[\\/]index-1\.lock': File exists/, (w, R, unchanged, tip, run) => unchanged && hides(w, run)],
     ['folder', 'a fetch that names a file of the checkout', 'less', (w, R) => { const name = path.join(w.dir, '.git', 'shallow.lock').replace(/\\/g, '/'); let asked = 0; w.hooks.onCall = ([step]) => (step === 'fetch' && (asked += 1) > 1 ? { status: 128, stdout: '', stderr: `fatal: Unable to create '${name}': Permission denied\n` } : undefined); return mine(w, R); }, /<checkout>\/\.git\/shallow\.lock/, (w, R, unchanged, tip, run) => unchanged && hides(w, run)],
     ['folder', 'a held temp folder: the answer does not wait ten seconds for it', 'less', mine, 'done', (w, R, unchanged, tip, run) => tries > 1 && tries <= 12 && hides(w, run) && /the folder ai-agent-toolkit-store-\w+ in this computer's temp folder could not be removed \(EBUSY\)/.test(run.err), heldOpen],
   ]);

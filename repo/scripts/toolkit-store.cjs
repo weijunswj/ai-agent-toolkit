@@ -139,7 +139,7 @@ const UNSURE_TRIES = 4;
 const LOCKED = new Set(['sync', 'save', 'move', 'merge-branch']);
 // Git steps that write the checkout or its index. Windows ends a timed-out Git with its index lock left
 // behind, and a merge that takes 6 seconds on a quiet computer takes a minute on a full one.
-const CHECKOUT_WRITES = new Set(['add', 'checkout', 'merge', 'mv', 'reset', 'update-index', 'update-ref']);
+const CHECKOUT_WRITES = new Set(['add', 'checkout', 'merge', 'mv', 'reset', 'update-index']);
 // How the checkout moves on to a commit that holds its own. Said in flags, since the user's own config can ask for
 // something else (merge.*, or branch.<name>.mergeoptions, which only a flag beats): a merge that only stages, a check
 // of signatures, a stash of what somebody has staged, or one that writes over a file Git ignores.
@@ -952,8 +952,10 @@ class EvidenceStore {
     const others = this.#allOpened(files, nothing);
     const unseen = listed.filter(({ mark, file }) => /[a-zS]/.test(mark) && under(files, file)).map(({ file }) => file);
     if (unseen.length) throw new StoreError(`Git was told not to look at ${unseen.length} file(s) under the named paths, so a change in them would not be saved: ${firstOf(unseen)}. ${nothing}`, 'undo that in the store checkout with git update-index --no-assume-unchanged --no-skip-worktree -- <file>, then run the same store command again.');
+    const seen = [...tracked, ...others];
     for (const file of files) {
-      if (!this.#filesAt(file).length || [...tracked, ...others].some(name => under([file], name))) continue;
+      // Git lists a new file once, in one spelling of its folder, also when it is named in both.
+      if (!this.#filesAt(file).length || seen.some(name => under([file], name)) || seen.some(name => this.#asNamed([file], name))) continue;
       throw new StoreError(`Git sees no file at ${file}, so it would not be saved. ${nothing}`, 'when it is inside a Git repository of its own, copy the files out of that one first; then run the same store command again.');
     }
     return spelled;
@@ -979,7 +981,7 @@ class EvidenceStore {
       }
       if (git === file && under(files, disk)) continue;
       const names = [...new Set([git, disk])];
-      const both = git !== file && spelled.get(letters(file)).has(file); // two of Git's are one here
+      const both = git !== file && spelled.get(letters(file))?.has(file); // two of Git's are one here
       const apart = tracked.has(file) ? 'do this step from a store checkout on a disk that keeps capital and small letters apart, such as one on Linux' : 'move its files one at a time, each by the name Git has';
       const next = moving && both ? apart : names.length === 1 ? `type it as ${git}` : moving ? `give it the letters Git has, ${git}, on the disk too, and type it so` : `name it both ways, --path ${names.join(' --path ')}`;
       throw new StoreError(`${file} has other capital or small letters in ${[git !== file && `Git (${git})`, disk !== file && `the folder (${disk})`].filter(Boolean).join(' and in ')}, so a file there would be left out. ${nothing}`, `${next}, then run the store command again.`);
@@ -1260,13 +1262,12 @@ class EvidenceStore {
     if (!held.size || this.#at(head, target) !== null || [...held.keys()].some(file => this.#exists(file)) || !went.every(({ file }) => this.#exists(file))) return false;
     if (!this.#list(['diff', '--cached', '--name-only', '--no-renames', '-z'], 'the staged change could not be read.').every(file => under([source, target], file))) return false;
     const tree = this.#movedTree(head, held, source, target);
-    const failed = why => `the commit failed, so nothing was pushed: ${why}.`;
-    // Git's list gets the part of the move it lacks, and the branch then moves on without a look at the files.
-    const listed = new Set(this.#list(['ls-files', '-z', '--', source, target], 'the tracked files could not be listed.'));
-    const lines = [...[...held.keys()].filter(file => listed.has(file)).map(file => goneLine(file, head)), ...went.filter(({ file }) => !listed.has(file)).map(heldLine)];
-    if (lines.length) this.#must(['update-index', '-z', '--index-info'], failed, FIX_NAMED, { input: lines.join('') });
-    const commit = this.#commitTree(tree, [head], message, failed);
-    this.#must(['update-ref', '-m', 'toolkit store move', 'HEAD', commit, head], failed, FIX_NAMED);
+    // The commit needs the move staged as it is. What they staged there since goes back on top of it, whatever comes.
+    const listed = new Map(this.#list(['ls-files', '-s', '-z', '--', source, target], 'the tracked files could not be listed.').map(line => { const [, mode, sha, file] = /^(\d{6}) ([0-9a-f]+) \d\t([^]*)$/.exec(line); return [file, { mode, sha, file }]; }));
+    const differ = went.filter(({ mode, sha, file }) => listed.get(file)?.sha !== sha || listed.get(file).mode !== mode);
+    const stage = lines => { if (lines.length) this.#must(['update-index', '-z', '--index-info'], 'the move an earlier run began could not be staged.', FIX_NAMED, { input: lines.join('') }); };
+    stage([...[...held.keys()].filter(file => listed.has(file)).map(file => goneLine(file, head)), ...differ.map(heldLine)]);
+    try { this.#commit(tree, head, message); } finally { stage(differ.filter(({ file }) => listed.has(file)).map(({ file }) => heldLine(listed.get(file)))); }
     return true;
   }
 
@@ -1279,7 +1280,7 @@ class EvidenceStore {
     const since = this.#exists(source) && this.#at('HEAD', source) === null ? this.#untracked([source]) : [];
     // The store never deletes a file, so the commits that took one away from `source` are moves, and few. A merge is
     // one when somebody committed theirs while the files had moved.
-    const made = this.#must(['log', '--format=%H', '--diff-merges=first-parent', '--no-renames', '--no-follow', '--no-show-signature', '--diff-filter=D', 'HEAD', '--', source], 'the earlier moves could not be read.', 'run the same store command again.', { timeout: 300000 }).split(/\r?\n/).filter(Boolean)
+    const made = this.#must(['log', '--format=%H', '--diff-merges=first-parent', '--no-patch', '--no-renames', '--no-follow', '--no-show-signature', '--diff-filter=D', 'HEAD', '--', source], 'the earlier moves could not be read.', 'run the same store command again.', { timeout: 300000 }).split(/\r?\n/).filter(Boolean)
       .find(commit => this.#isMove(`${commit}^`, commit, source, target));
     if (!made) return null;
     const out = [...since, ...edited];
