@@ -16,6 +16,16 @@
 const VERSION_FILES = Object.freeze(['repo/contracts/toolkit-local-bridge/version.json', 'package.json']);
 const TIERS = 'RISKY|NORMAL|LIGHT';
 const WHY = 'Why you are asked';
+// Whether a programme file, as GitHub gives it, holds an always-ask list, or one nobody can read: the merge check asks
+// then too (owner-ask.cjs AskList.read, which this file does not load).
+function holdsList(file) {
+  if (!file) return false;
+  const said = /ask[\s_-]*owner/i;
+  try {
+    const held = JSON.parse(file.text.replace(/^\uFEFF/, ''));
+    return !held || typeof held !== 'object' || Array.isArray(held) || said.test(JSON.stringify(held)) || said.test(file.text);
+  } catch { return true; }
+}
 const SECTIONS = Object.freeze(['What it does', WHY, 'What lands', 'Checks', 'Known gaps', 'Undo', 'Your testing']);
 
 const blank = what => `[fill in: ${what}]`;
@@ -124,7 +134,7 @@ function factsOf({ repository, pr, sha }, query) {
     version: version && before ? { now: version, changed: isLater(version, before) } : null,
     tier: new RegExp(String.raw`^\W*Tier:\W*(${TIERS})\b`, 'm').exec(body)?.[1] ?? null,
     // The base branch's programme file holds an always-ask list, so the item says which entry this touches.
-    listed: /ask[\s_-]*owner/i.test(String(pull.baseRef?.target?.programme?.object?.text ?? '')),
+    listed: holdsList(pull.baseRef?.target?.programme?.object),
     // Every line on testing has to say so.
     untested: /^UAT:/m.test(body) && [...body.matchAll(/^UAT:(.*)$/gm)].every(([, says]) => /^\s*NOT_REQUIRED\b/.test(says)),
     checks: checksOf(found.object?.statusCheckRollup),

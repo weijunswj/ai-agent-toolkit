@@ -405,7 +405,8 @@ test('under an always-ask list the sweep names a wait only where the merge check
   const open = (options, code = 'MERGE_WAIT_IDLE') => { const fx = fixture({ live: 5, asks, ...options }); const report = fx.pass(); return [fx.open(code), fx.detail(report, 10) || '']; };
   assert.deepEqual(open({}), [[], ''], 'RISKY, reviewed, nothing listed');
   for (const [options, why] of [[{ files: ['auth/login.ts'], tier: 'NORMAL' }, /touches "Who can sign in" on the always-ask list \(auth\/login\.ts\)/],
-    [{ body: 'Change.\n\nAlways ask: Who can sign in\n\nRefs #6' }, /marks it "Always ask: Who can sign in"/], [{ files: ['.github/workflows/ci.yml'] }, /\.github\/workflows\/ci\.yml/]]) {
+    [{ body: 'Change.\n\nAlways ask: Who can sign in\n\nRefs #6' }, /marks it "Always ask: Who can sign in"/], [{ files: ['.github/workflows/ci.yml'] }, /\.github\/workflows\/ci\.yml/],
+    [{ files: Array.from({ length: 101 }, (_, at) => `skills/example/scripts/${at}.cjs`) }, /changes more than the 100 files this read lists/]]) {
     const [named, detail] = open(options);
     assert.deepEqual(named, [10], String(why));
     assert.match(detail, why);
