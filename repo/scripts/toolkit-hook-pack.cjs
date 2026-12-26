@@ -185,7 +185,7 @@ function fixtureErrors(fixture) {
   if (fixture === undefined) return [];
   if (!fixture || typeof fixture !== 'object' || Array.isArray(fixture)) return ['fixture must be an object'];
   const errors = [];
-  for (const key of Object.keys(fixture)) if (!['repo', 'unsaved_work', 'transcript', 'files', 'owner_session', 'gate_role', 'evidence_merge', 'slow_proposal', 'issue_closure', 'closure_cloud', 'closure_delay_ms', 'start_delay_ms', 'crashed_update', 'closure_transport', 'bank_open', 'attention_net', 'attention_holder', 'attention_owner_steps', 'desktop_sessions', 'gate_records', 'entrypoint', 'governance_parts', 'slow_ci', 'desktop_self', 'owed_check_aged_hours', 'owed_check_memory', 'landing', 'agent_uats', 'agent_uats_read_hours_ago', 'builders', 'side_transcripts', 'parent_live', 'waits', 'lanes', 'gate_chats', 'train_bump_files', 'transcript_older_mb', 'toolkit_link', 'ready_pulls', 'misplaced_class', 'landing_read_ms', 'main_org_workflow', 'closing_reads', 'desktop_folder', 'build_checks', 'kept_steps'].includes(key)) errors.push(`fixture has unknown key ${key}`);
+  for (const key of Object.keys(fixture)) if (!['repo', 'unsaved_work', 'transcript', 'files', 'controller_notes', 'owner_session', 'gate_role', 'evidence_merge', 'slow_proposal', 'issue_closure', 'closure_cloud', 'closure_delay_ms', 'start_delay_ms', 'crashed_update', 'closure_transport', 'bank_open', 'attention_net', 'attention_holder', 'attention_owner_steps', 'desktop_sessions', 'gate_records', 'entrypoint', 'governance_parts', 'slow_ci', 'desktop_self', 'owed_check_aged_hours', 'owed_check_memory', 'landing', 'agent_uats', 'agent_uats_read_hours_ago', 'builders', 'side_transcripts', 'parent_live', 'waits', 'lanes', 'gate_chats', 'train_bump_files', 'transcript_older_mb', 'toolkit_link', 'ready_pulls', 'misplaced_class', 'landing_read_ms', 'main_org_workflow', 'closing_reads', 'desktop_folder', 'build_checks', 'kept_steps'].includes(key)) errors.push(`fixture has unknown key ${key}`);
   if (fixture.gate_chats !== undefined && fixture.gate_chats !== 'unreadable' && (!Array.isArray(fixture.gate_chats) || !fixture.repo
     || fixture.gate_chats.some(entry => !entry || typeof entry !== 'object' || typeof entry.chat !== 'string' || !['G0', 'G1', 'G2'].includes(entry.gate)
       || (entry.state !== undefined && !require(path.join(ROOT, 'repo', 'scripts', 'toolkit-gate-chats.cjs')).STATES.includes(entry.state)) || [entry.head, entry.branch, entry.plan].filter(value => value !== undefined).length > 1
@@ -204,7 +204,7 @@ function fixtureErrors(fixture) {
       || entry.on.some(wait => !wait || !['task', 'pr'].includes(wait.kind) || !Number.isInteger(wait.number) || wait.number < 1 || typeof wait.cleared !== 'boolean' || (wait.own !== undefined && (wait.own !== true || wait.kind !== 'pr'))
         || Object.keys(wait).some(key => !['kind', 'number', 'cleared', 'own'].includes(key))))))
     errors.push('fixture.waits needs attention_net and no landing, and entries { issue, on: [{ kind: task|pr, number, cleared, own? }] }: tasks waiting only on a close or a merge, and what the live read finds');
-  errors.push(...buildChecks().packErrors(fixture), ...unsavedWork().packErrors(fixture));
+  errors.push(...buildChecks().packErrors(fixture), ...unsavedWork().packErrors(fixture), ...require(path.join(ROOT, 'repo', 'tests', 'support', 'controller-notes-answers.cjs')).packErrors(fixture));
   if (fixture.agent_uats_read_hours_ago !== undefined && (!Array.isArray(fixture.agent_uats) || typeof fixture.agent_uats_read_hours_ago !== 'number'
     || !(fixture.agent_uats_read_hours_ago > 0) || fixture.agent_uats_read_hours_ago > 24 * 30)) errors.push('fixture.agent_uats_read_hours_ago needs an agent_uats list and a number of hours above 0, at most 720');
   const issues = list => Array.isArray(list) && list.every(issue => Number.isInteger(issue) && issue > 0) && new Set(list).size === list.length;
@@ -596,7 +596,7 @@ class Fixture {
     // GitHub only where governance reads are on.
     // A fresh attention cache (below) and a slow-CI check done just now keep the turn end from starting a
     // background refresh or check meanwhile (each would hold the fixture folder open).
-    if (spec.landing || spec.parent_live || spec.waits || spec.build_checks || spec.lanes) {
+    if (spec.landing || spec.parent_live || spec.waits || spec.build_checks || spec.lanes || spec.controller_notes) {
       delete this.env.TOOLKIT_GOVERNANCE_OFFLINE;
       const { SlowCiRecord } = require(path.join(ROOT, 'repo', 'scripts', 'toolkit-slow-ci.cjs'));
       if (!spec.slow_ci && !new SlowCiRecord({ registryOptions: { userHome: this.home, testOnly: true }, now: () => this.#now() }).record(this.work, { items: [] })) {
@@ -1021,10 +1021,10 @@ class Fixture {
       ...(spec.landing ? {} : { user: { login: 'fixture-owner' }, [`repos/${repository}/pulls?state=open&per_page=100&sort=updated&direction=desc&page=1`]: [] }) };
   }
 
-  // With lanes and no landing fixture, the landing read finds no open pull request (signed in as the
+  // With lanes or controller notes and no landing fixture, the landing read finds no open pull request (signed in as the
   // fixture's owner), so the open task work is the cached builds alone.
   #lanesFixture(spec) {
-    if (!spec.lanes || spec.landing) return {};
+    if (!(spec.lanes || spec.controller_notes) || spec.landing) return {};
     return { user: { login: 'fixture-owner' }, [`repos/toolkit-test-fixture/hook-pack-${spec.repo.name || 'fixture'}/pulls?state=open&per_page=100&sort=updated&direction=desc&page=1`]: [] };
   }
 

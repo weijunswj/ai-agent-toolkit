@@ -1,0 +1,246 @@
+'use strict';
+
+// The controller's notes (#1546 row 257; repo/scripts/toolkit-controller-notes.cjs): the command over an in-memory programme and
+// a real Git evidence store, the turn-end reminder over the owed-check fixture, and the takeover that reads them.
+
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const test = require('node:test');
+
+const { ControllerNotes, MAX_BYTES, main } = require('../scripts/toolkit-controller-notes.cjs');
+const { OwnerQuestions } = require('../scripts/toolkit-owner-questions.cjs');
+const { OwnerSteps } = require('../scripts/toolkit-owner-steps.cjs');
+const cache = require('../../skills/github-program-reconciler/scripts/programme-attention-cache.cjs');
+const checkpoint = require('../../skills/github-program-reconciler/scripts/programme-checkpoint.cjs');
+const { formatTakeover } = require('../../skills/github-program-reconciler/scripts/programme-takeover.cjs');
+const { NEW, REPO, STORE_PATH, controller, fixture: programme } = require('./programme-takeover-fixture.cjs');
+const { PLANTED, git, world } = require('./support/toolkit-store-world.cjs');
+const { pii, prText } = require('./support/personal-data-fixtures.cjs');
+const answers = require('./support/controller-notes-answers.cjs');
+const { CHILD, HOUR, NOW, fixture: chat, sectionOf, reads } = require('./support/owed-check-fixture.cjs');
+const { builderFolder } = require('./support/unsaved-build.cjs');
+
+const FILE = `${STORE_PATH}handover/controller-notes.md`;
+const TITLE = 'Controller\'s notes to save';
+const TEXT = '# Notes\n\n## Work at hand\n\n- Task 12 waits for its review.\n';
+
+// A controller with its programme, a checkout of the evidence store and a file of notes. `at` is the clock.
+function desk(t, { at = NOW } = {}) {
+  const store = world(t);
+  const fx = { store, programme: programme(), at, out: '', err: '' };
+  fx.file = path.join(store.base, 'notes.md');
+  fx.deps = () => ({ home: store.home, cwd: store.base, nowMs: fx.at, env: {}, programme: fx.programme.deps(), runningClock: () => 0,
+    store: { ...store.deps, readBinding: () => ({ ok: true, store: { kind: 'github', repository: 'Owner/Store', branch: 'main', path: STORE_PATH } }) },
+    stdout: { write: text => { fx.out += text; } }, stderr: { write: text => { fx.err += text; } } });
+  fx.run = (...argv) => { fx.out = ''; fx.err = ''; return main(argv, fx.deps()); };
+  fx.save = (text = TEXT, session = controller.session) => { fs.writeFileSync(fx.file, text); return fx.run('save', '--file', fx.file, '--store', store.dir, '--session', session); };
+  // What the programme's GitHub shows of the store: the text saved in the real one.
+  fx.publish = (text = store.remoteFile(FILE)) => fx.programme.github.files.set(FILE, { text, sha: 'a'.repeat(40) });
+  return fx;
+}
+const refusedAll = (fx, code, said, label) => {
+  assert.equal(code, 1, label);
+  assert.match(fx.err, said, label);
+  assert.equal(fx.store.remoteHas(FILE), false, `${label}: nothing reached the store`);
+  assert.equal(git(fx.store.dir, 'status', '--porcelain'), '', `${label}: nothing is left in the checkout`);
+};
+
+test('the controller saves its notes with who, which epoch and when; the next save replaces that line and goes on top of the store\'s newest', t => {
+  const fx = desk(t);
+  assert.equal(fx.save(), 0, fx.err);
+  assert.equal(fx.store.remoteFile(FILE), `# Notes\n\nSaved by ${controller.session} at epoch 1, 2026-11-23T12:00:00.000Z.\n\n## Work at hand\n\n- Task 12 waits for its review.\n`);
+  assert.match(fx.out, /^Saved: https:\/\/github\.com\/acme\/state-store\/blob\/main\/state\/acme\/app\/handover\/controller-notes\.md\n$/);
+  // Another writer's save from another clone, then ours again.
+  fx.store.raceIn(FILE, 'theirs\n')();
+  fx.at += HOUR;
+  assert.equal(fx.save(fx.store.remoteFile(FILE).replace('theirs', '# Ours\n\nSaved by old at epoch 1, 2026-11-23T12:00:00.000Z.\n\nText')), 0, fx.err);
+  assert.equal(fx.store.remoteFile(FILE), `# Ours\n\nSaved by ${controller.session} at epoch 1, 2026-11-23T13:00:00.000Z.\n\n\nText\n`);
+  fx.publish();
+  fx.at += 3 * HOUR;
+  assert.equal(fx.run('status'), 0);
+  assert.equal(fx.out, `Controller's notes: https://github.com/acme/state-store/blob/main/${FILE}, saved by ${controller.session} at epoch 1, 3 h ago\n`);
+});
+
+test('any other session is refused, and so is a controller that a takeover replaced while the store was being read', t => {
+  const fx = desk(t);
+  refusedAll(fx, fx.save(TEXT, 'desk-controller-9'), /^The notes are not saved: only the controller saves them\. The parent document is held by /, 'another session');
+  let raced = false;
+  fx.store.hooks.onCall = ([step]) => { if (step === 'fetch' && !raced) { raced = true; fx.programme.rivalClaims(); } return undefined; };
+  refusedAll(fx, fx.save(), /only the controller saves them/, 'replaced meanwhile');
+  assert.equal(raced, true);
+});
+
+test('what the notes may not hold is refused with its line named and never repeated: too much, a lane number, a computer\'s path, a secret, personal data', t => {
+  const fx = desk(t);
+  const rows = [['We run 4 lanes now', /line 5: a number of lanes/], ['Lane cap: six', /line 5: a number of lanes/], ['a 3-lane plan', /line 5: a number of lanes/],
+    [`Look in ${prText.windowsHome('fixture')}`, /line 5: a path on a computer/], [`Look in /c${prText.macHome('fixture')}`, /line 5: a path on a computer/],
+    [`key ${PLANTED}`, /line 5: a secret/], [`write to ${pii.email()}`, /line 5: personal data/], [`call ${pii.sgPlus()}`, /line 5: personal data/]];
+  for (const [row, said] of rows) {
+    refusedAll(fx, fx.save(`# Notes\n\nFine: row 12, 2 pull requests, PR 2404.\n\n- ${row}\n`), said, String(said));
+    assert.equal(fx.err.includes(row), false, 'the text itself is not repeated');
+  }
+  refusedAll(fx, fx.save(`# Notes\n${'x'.repeat(MAX_BYTES)}\n`), new RegExp(`\\d+ bytes over the limit of ${MAX_BYTES}`), 'too long');
+  refusedAll(fx, fx.save(' \n'), /the file is empty/, 'empty');
+  refusedAll(fx, fx.save(Buffer.from([0xff, 0xfe, 0x41, 0])), /could not be read as UTF-8 text/, 'another encoding');
+});
+
+test('a save that never reached the store is no success, and the next one lands', t => {
+  const fx = desk(t);
+  fx.store.hooks.refusePushes = 4;
+  assert.equal(fx.save(), 1);
+  assert.match(fx.err, /\nThe notes are not saved: Stopped: /);
+  assert.equal(fx.out, '');
+  assert.equal(fx.save(), 0, fx.err);
+  assert.equal(fx.store.remoteHas(FILE), true);
+});
+
+test('a draft keeps what the controller wrote, fills in what no page holds, and can be saved as it is', t => {
+  const fx = desk(t);
+  assert.equal(fx.run('draft'), 0, fx.err);
+  assert.match(fx.out, /^# Notes for the next controller\n[\s\S]+\n## Work at hand\n[\s\S]+### Questions open with the owner\n\n- None\n[\s\S]+### Builds on this computer\n\n- None\n/);
+  OwnerQuestions.of(REPO, fx.deps()).add({ question: 'Which colour?', options: [{ letter: 'A', label: 'Blue' }, { letter: 'B', label: 'Red' }] });
+  OwnerSteps.of(REPO, fx.deps()).add({ title: 'Check the page', step: '**Check the page:** open it.' });
+  // Two builds: one with a commit only here, one all on GitHub.
+  const build = (n, saved) => {
+    const session = `00000000-0000-4000-a000-00000000000${n}`;
+    const folder = builderFolder(t, { now: NOW });
+    folder.commit(180);
+    if (saved) folder.push();
+    checkpoint.writeLocalBinding({ session_hash: checkpoint.sessionHash(session), repository: REPO, issue: n, assignment: `g1-${n}-a1`, role: 'G1', repo_root: folder.work, bound_at: new Date(NOW - 5 * HOUR).toISOString() }, { home: fx.store.home });
+    assert.equal(cache.writeGateSession(REPO, { issue: n, assignment: `g1-${n}-a1`, host: 'claude-code', session: CHILD(n), closed: false }, { home: fx.store.home, now: () => new Date(NOW - 5 * HOUR).toISOString() }), true);
+  };
+  build(3, false);
+  build(4, true);
+  fx.publish(`# Mine\n\nSaved by x at epoch 1, 2026-11-23T10:00:00.000Z.\n\n## Work at hand\n\n- Kept words.\n- The owner said OK to merge PR 9.\n\n## What Toolkit filled in\n\n### Questions open with the owner\n\n- Old question\n\n## Written after\n\n- Also kept.\n`);
+  assert.equal(fx.run('draft'), 0, fx.err);
+  const drafted = fx.out;
+  assert.match(drafted, /^# Mine\n\n## Work at hand\n\n- Kept words\.\n- The owner said OK to merge PR 9\. \(no merge approval carries over: ask again\)\n\n## Written after\n\n- Also kept\.\n\n## What Toolkit filled in\n/);
+  assert.doesNotMatch(drafted, /Old question|Saved by x/);
+  assert.match(drafted, /- Open question Q1: Which colour\?/);
+  assert.match(drafted, /- N1: .*Check the page/);
+  assert.match(drafted, /- g1-3-a1 on #3: branch feat\/build-9, 1 commit only on this computer \(read 0 min ago\)\n- g1-4-a1 on #4: branch feat\/build-9, all of it on GitHub \(read 0 min ago\)\n/);
+  assert.match(drafted, /### Session starts that wait\n\n- Not read: no transcript for this chat was found/);
+  assert.match(drafted, /A merge OK the owner gave in the old controller's chat does not carry over/);
+  assert.equal(fx.save(drafted), 0, fx.err);
+  assert.match(fx.out, /\nNot on GitHub yet, so a chat on another computer cannot take these up:\n- g1-3-a1 on #3: [^\n]+\n$/);
+  assert.doesNotMatch(fx.out, /g1-4-a1/);
+  // Drafted again from what was saved: the same text, not a growing one.
+  fx.publish();
+  fx.run('draft');
+  assert.equal(fx.out, drafted);
+});
+
+test('saved notes that cannot be read give no draft, since saving one without them would lose them', t => {
+  const fx = desk(t);
+  fx.programme.github.intercept(call => (call.path.includes('controller-notes.md') ? { status: 502, json: null } : undefined));
+  assert.equal(fx.run('draft'), 1);
+  assert.deepEqual([fx.out, /^Nothing to show: Reading .+ failed \(502\)\.\n$/.test(fx.err)], ['', true]);
+  assert.equal(fx.run('status'), 0);
+  assert.match(fx.out, /^Controller's notes: could not be read, so open https:/);
+});
+
+test('a command with a word or a value it does not know does nothing', t => {
+  const fx = desk(t);
+  for (const argv of [[], ['store'], ['save'], ['save', '--file', fx.file, '--store', fx.store.dir], ['draft', '--apply'], ['status', '--repo-root'], ['toString']]) {
+    assert.equal(fx.run(...argv), 2, argv.join(' '));
+    assert.match(fx.err, /^Usage: /);
+  }
+});
+
+// ---- the turn-end reminder -----------------------------------------------------------------------
+
+const ago = hours => NOW - hours * HOUR;
+// A controller's chat with its notes saved `saved` hours ago (null: none) and pull requests landed `landed` hours ago.
+function reminded(t, saved, landed = [], extra = {}) {
+  const fx = chat(t).controller().net([]);
+  fx.writeTranscript();
+  fx.notes = { text: saved === null ? null : answers.stamped(ago(saved)), landed: landed.map(ago), ...extra };
+  fx.end = (hours = 0) => { fx.deps.nowMs = NOW + hours * HOUR; const result = fx.run(); return { list: sectionOf(result, TITLE), unread: reads(result) }; };
+  return fx;
+}
+
+test('red-first: the turn end reminds of notes a landing is 2 hours past, over 24 hours old, or not there, and of no others', t => {
+  const cases = [[5, [3], /last saved 5 h ago, and work that landed 3 h ago came after/], [5, [4, 3, 2.5], /landed 4 h ago/], [5, [1], null], [3, [4], null], [5, [], null], [25, [], /last saved 25 h ago/], [23, [], null], [null, [], /none are saved/]];
+  for (const [saved, landed, said] of cases) {
+    const { list, unread } = reminded(t, saved, landed).end();
+    if (said) { assert.match(list, said, `${saved}/${landed}`); assert.match(list, /^Controller's notes to save \(1\):/); } else assert.equal(list, '', `${saved}/${landed}`);
+    assert.doesNotMatch(unread, /saved notes/);
+  }
+});
+
+test('red-first: three landings remind once, again a day later, and a save ends it', t => {
+  const fx = reminded(t, 5, [3]);
+  assert.match(fx.end().list, /landed 3 h ago/);
+  fx.notes.landed.push(ago(1), ago(2));
+  assert.equal(fx.end(0.5).list, '');
+  assert.equal(fx.end(3).list, '');
+  assert.match(fx.end(25).list, /last saved 30 h ago/);
+  fx.notes = { text: answers.stamped(NOW + 26 * HOUR), landed: [ago(3)] };
+  assert.equal(fx.end(26.5).list, '');
+});
+
+test('GitHub is asked at most once an hour while nothing is due, and a landing is never told late by that', t => {
+  const fx = reminded(t, 5, [1.5]);
+  const asked = () => fx.github.calls.filter(call => /^query controllerNotes/.test(call.body?.query || '')).length;
+  assert.equal(fx.end().list, '');
+  assert.equal(fx.end(0.25).list, '');
+  assert.equal(asked(), 1);
+  assert.match(fx.end(0.6).list, /landed 2 h ago/);
+  assert.equal(asked(), 2);
+});
+
+test('the printed commands run: the draft the reminder names, saved with the save it names', t => {
+  const step = reminded(t, null).end().list;
+  const [, script, word] = /Keep what node "([^"]+)" (draft) prints/.exec(step) || [];
+  const [, saver, line] = /then run node "([^"]+)" (save .+)\.$/m.exec(step) || [];
+  assert.deepEqual([fs.existsSync(script), saver], [true, script]);
+  const fx = desk(t);
+  const run = require(script).main;
+  assert.equal(run([word], fx.deps()), 0, fx.err);
+  fs.writeFileSync(fx.file, fx.out);
+  const given = { '--file <file>': ['--file', fx.file], '--store <a full clone of the evidence store>': ['--store', fx.store.dir], "--session <this controller's name>": ['--session', controller.session] };
+  const argv = [line.split(' ')[0], ...Object.entries(given).flatMap(([words, values]) => { assert.ok(line.includes(words), words); return values; })];
+  assert.equal(run(argv, fx.deps()), 0, fx.err);
+  assert.equal(fx.store.remoteHas(FILE), true);
+});
+
+// ---- the takeover --------------------------------------------------------------------------------
+
+test('red-first: a takeover\'s dry run and its claim print the notes\' link, writer and age, "none", or that they could not be read', () => {
+  const said = { saved: fx => `https://github.com/acme/state-store/blob/main/${FILE}, saved by ${controller.session} at epoch 1, ${fx.age}`, none: () => 'none (https://github.com/', refused: () => 'could not be read, so open https://github.com/' };
+  for (const [name, words] of Object.entries(said)) {
+    const fx = programme();
+    if (name === 'saved') { fx.github.files.set(FILE, { text: ControllerNotes.stamped('# Notes', { session: controller.session, epoch: 1, now: new Date(fx.github.clock - 2 * HOUR).toISOString() }), sha: 'a'.repeat(40) }); fx.age = '2 h ago'; }
+    if (name === 'refused') fx.github.intercept(call => (call.path.includes('controller-notes.md') ? { status: 502, json: null } : undefined));
+    for (const [mode, run] of [['dry run', fx.dry()], ['claim', fx.takeover()]]) {
+      assert.equal(run.error, null, run.error?.message);
+      const lines = formatTakeover(run.result).split('\n').filter(line => line.startsWith('Controller\'s notes: '));
+      assert.equal(lines.length, 1, `${name} ${mode}`);
+      assert.ok(lines[0].startsWith(`Controller's notes: ${words(fx)}`), `${name} ${mode}: ${lines[0]}`);
+    }
+  }
+});
+
+test('every reader of the handover folder passes over the notes: a save just now is no write of an old controller, and a pass leaves the file', () => {
+  const fx = programme();
+  const text = ControllerNotes.stamped('# Notes', { session: controller.session, epoch: 1, now: fx.now() });
+  fx.github.committer = fx.github.login;
+  fx.github.files.set(FILE, { text, sha: 'a'.repeat(40) });
+  fx.github.commit('Save the controller\'s notes at epoch 1');
+  fx.github.committer = null;
+  const took = fx.takeover();
+  assert.equal(took.error, null, took.error?.message);
+  const pass = fx.run(['reconcile', '--json']);
+  assert.equal(pass.error, null, pass.error?.message);
+  assert.doesNotMatch(JSON.stringify(pass.result), /controller-notes/);
+  assert.equal(fx.github.files.get(FILE).text, text);
+});
+
+test('red-first (#1546 row 255): the ending the playbook asks for keeps each owner step on Toolkit\'s own list until it is done', () => {
+  const playbook = fs.readFileSync(path.join(__dirname, '..', 'docs', 'agent-playbooks', 'controller-takeover.md'), 'utf8');
+  const heading = /Then a (\*\*[^*]+\*\*) heading with a numbered list under it/.exec(playbook.split('### The ending')[1])?.[1];
+  const { stepsIn } = require('../scripts/toolkit-owner-steps.cjs');
+  const ending = `Takeover done: all steps settled.\n\n**What runs:** two builds.\n**What is next:** the next task in the queue.\n\n${heading}\n1. **Check the new page:** open it and say if it looks right.\n2. **Close the old chat:** archive it in the app.\n\n**Pull request 12** brings the refresh; it lands today.`;
+  assert.deepEqual(stepsIn(ending).map(step => step.title), ['Check the new page', 'Close the old chat']);
+});

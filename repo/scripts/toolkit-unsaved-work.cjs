@@ -332,6 +332,18 @@ class UnsavedBuilds {
     });
   }
 
+  // Every build here with its branch and whether its work is on `origin`, for the controller's notes: [{ text, safe }].
+  each(timeLeft) {
+    const withWork = this.#builds.filter(build => build.work);
+    if (withWork.length) this.#lookAt(withWork, timeLeft);
+    return this.#builds.map(({ name, work }) => {
+      const [last, missed] = work ? [work.last, work.missed] : [null, null];
+      const failed = missed ? `not read since ${stamp([missed.since, missed.at].find(isTime))}: ${missed.why}` : work ? '' : 'not read: its chat has no folder on record on this computer';
+      const found = last && `${last.asks?.branch ? `branch ${last.asks.branch}` : 'on no branch'}, ${last.since === null ? 'all of it on GitHub' : `${amount(last)} only on this computer`} (read ${ageText(this.#nowMs - last.at)} ago)`;
+      return { text: `${name}: ${[found, failed].filter(Boolean).join('; ') || 'not read yet'}`, safe: Boolean(last) && last.since === null && !missed };
+    });
+  }
+
   // { items: [{ key, text, closed }], unread: [{ key, text }] }. The folders are read when a read is due and `timeLeft()` allows it;
   // between reads, what the last look found stands, the builder's own looks included.
   list(timeLeft) {

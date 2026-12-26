@@ -185,7 +185,7 @@ const { aside, freeSlots, movedHeads, nextBuilds, oneLine, reviewCapItems, sayOn
 const waitingLaunches = () => require('./toolkit-claude-waiting-launches.cjs');
 const gateStarts = () => require('../../skills/github-program-reconciler/scripts/programme-gate-starts.cjs');
 const takeoverChat = require('./toolkit-owed-check-takeover.cjs');
-const { LiveGate, closedRead, landingRead, parentRecheck, unblockRead, unblockedStep } = require('./toolkit-owed-live-reads.cjs');
+const { LiveGate, closedRead, landingRead, notesRead, parentRecheck, unblockRead, unblockedStep } = require('./toolkit-owed-live-reads.cjs');
 const { givenWork, workNamed } = require('./toolkit-owed-builds.cjs');
 const { NEXT_GATE, NEW_HEAD, assignmentId, commitsIn, firstClosing, launchPrs, noWork, readyLine, reports, taskOf } = require('./toolkit-owed-ready-line.cjs');
 const { LaneOrder } = require('./toolkit-owed-lane-order.cjs');
@@ -815,22 +815,40 @@ function unrecordedTurns(root, nowMs, deps) {
   }));
 }
 
+// Whether an app keeps its chats, and so their folders, off this computer.
+const keptElsewhere = host => ['claude-code-cloud', 'claude-projects'].includes(host);
 // The builds on this computer whose work no remote has for two hours or more, and the open ones not read (#1546,
 // toolkit-unsaved-work.cjs). The pass after a stop reads no folder again.
 function unsavedBuilds({ repository, recorded, cache, deps, gate, unread }) {
   if (recorded === null) { unread.add('unsaved', 'the open builds on this computer could not be listed, so whether their work is on GitHub was not read'); return []; }
   const { LIST_AFTER_MS, UnsavedBuilds } = require('./toolkit-unsaved-work.cjs');
-  const builds = new UnsavedBuilds({ repository, records: recorded, working: cache?.lanes?.working ? { sessions: cache.lanes.working.map(chat => chat.session), at: cache.lanes_as_of } : null, elsewhere: host => ['claude-code-cloud', 'claude-projects'].includes(host), deps });
+  const builds = new UnsavedBuilds({ repository, records: recorded, working: cache?.lanes?.working ? { sessions: cache.lanes.working.map(chat => chat.session), at: cache.lanes_as_of } : null, elsewhere: keptElsewhere, deps });
   const found = builds.list(() => (gate.shut?.after ? 0 : FOLDERS_BY_MS - gate.runningMs));
   for (const { key, text } of found.unread) unread.add(`unsaved:${key}`, text);
   // A closed build has no chat to message, so it is told once a day.
   return found.items.map(({ key, text, closed }) => ({ key: `unsaved:${key}`, section: 'unsaved', ...(closed ? { daily: true } : { again: LIST_AFTER_MS }), text }));
 }
 
+// The controller's notes in the evidence store are old, or something landed since they were saved (#1546 row 257): one item,
+// told once a day per save. GitHub is asked at most once an hour while nothing is due (no landing missed that way is 2 hours
+// old), and each time while they are due; not in a turn end whose live reads already fail, which is told as such. `kept` is the
+// last read, in this chat's memory.
+function notesOwed({ root, env, deps, gate, unread, kept, nowMs, repository }) {
+  const { ControllerNotes } = require('./toolkit-controller-notes.cjs');
+  if (!(kept?.repository === repository && kept.read_at <= nowMs && nowMs - kept.read_at < 60 * 60 * 1000 && !ControllerNotes.overdue(kept, nowMs))) {
+    const found = unread.liveFailed ? null : notesRead({ root, env, deps, gate });
+    if (found?.failed) unread.live(found.failed.what, found.failed);
+    if (!found?.notes) return { items: [], notes: kept };
+    kept = { ...found.notes, read_at: nowMs, repository };
+  }
+  const why = ControllerNotes.overdue(kept, nowMs);
+  return { notes: kept, items: why ? [{ key: `notes:${kept.saved_at}`, section: 'notes', daily: true, live: true, text: `The notes a new chat takes over from: ${why}` }] : [] };
+}
+
 // The list, local files first: everything this computer holds is worked out before any live read, so a slow
 // computer still gets it (`gate`, toolkit-owed-live-reads.cjs LiveGate). What could not be read goes to
 // `unread` (toolkit-owed-unread.cjs), whose items the caller adds once every read is done.
-function owedList({ root, repository, transcript, cache, cacheModule, refreshing = false, self, env, deps, unread = new UnreadReads(), gate = new LiveGate(), checkDue, tasks, sessionId = null, ended = [], dropped = [] }) {
+function owedList({ root, repository, transcript, cache, cacheModule, refreshing = false, self, env, deps, unread = new UnreadReads(), gate = new LiveGate(), checkDue, tasks, sessionId = null, ended = [], dropped = [], notes }) {
   const command = args => require('./toolkit-user-state.cjs').programmeCommand(args, { userHome: deps.home });
   const nowMs = deps.nowMs ?? Date.now();
   const controller = Boolean(transcript && transcript.controller);
@@ -1029,7 +1047,9 @@ function owedList({ root, repository, transcript, cache, cacheModule, refreshing
   }
   if (working.note) unread.addAll([working.note]);
   if (controller) items.push(...unsavedBuilds({ repository, recorded, cache, deps, gate, unread }));
-  return { items, unread, findings, command, landing: new (require('./toolkit-landing-commands.cjs').LandingCommands)(deps.home ? { userHome: deps.home } : {}), waiting: waitingRead.entries, ended: waitingRead.ended,
+  const kept = controller ? notesOwed({ root, env, deps, gate, unread, kept: notes, nowMs, repository }) : { items: [], notes };
+  items.push(...kept.items);
+  return { items, unread, notes: kept.notes, findings, command, landing: new (require('./toolkit-landing-commands.cjs').LandingCommands)(deps.home ? { userHome: deps.home } : {}), waiting: waitingRead.entries, ended: waitingRead.ended,
     automated: (transcript?.turns || []).at(-1)?.starts === false, turned: Boolean(transcript?.turns?.length) };
 }
 
@@ -1111,6 +1131,7 @@ const SECTIONS = Object.freeze({
   newhead: { title: 'Reviews at work whose pull request has a new head', step: () => NEW_HEAD },
   deadreview: { title: 'Reviews that look dead', step: () => DEAD_REVIEW },
   unsaved: { title: 'Builds whose work is only on this computer', step: () => 'Message each build\'s chat now to save its branch to GitHub at the end of the step it is on (its own turn end gives it the one line, privacy check first). Where the chat is gone, its work is in the folder it was bound in: save it from there before that folder is cleaned up.' },
+  notes: { title: 'Controller\'s notes to save', step: () => { const run = args => require('./toolkit-user-state.cjs').scriptCommand('toolkit-controller-notes.cjs', args); return `Keep what ${run('draft')} prints in a file, bring its sections up to date with what only this chat knows, then run ${run('save --file <file> --store <a full clone of the evidence store> --session <this controller\'s name>')}.`; } },
   moved: { title: 'Pull requests whose head moved past their G2 PASS, with no review running (read live from GitHub)', step: (command, rows, landing) => `Each needs a delta review (\`${landing.train('find', '--pr <n>')}\` says so): assign it this turn (${command('assign --issue <task> --role G2 --assignment g2d-<task>-pr<n>')}, its id naming pr<n>) and start it, or send a reviewer parked for it its go-ahead. A builder saying only the owner's merge OK is left does not make it ready. If the head should not have moved, say why in the pull request.` },
   checksdone: { title: 'Builds whose checks finished with no hand-over (read live from GitHub)', step: () => require('./toolkit-owed-checks-done.cjs').STEP },
   result: { title: 'Session results not acted on', step: () => 'Read each session\'s final report now and act on it this turn: record it (gate-session, return, update), send the next step, or archive the session once its work is stored. One still at work (its own tests or CI) or parked on purpose has no result yet: mark it with `wait <ref> --because "<reason>" --check <hours>h` (the command below), and this check lists it again then, or once it reports.' },
@@ -1404,7 +1425,7 @@ function owedCheck(input, deps = {}) {
   const cacheAgeMs = cache ? nowMs - Date.parse(cache.as_of) : 0;
   if (transcript && cacheAgeMs > CACHE_OLD_MS) unread.add('cache-old', `the attention cache is ${cacheModule.ageText(cacheAgeMs)} old, though a background refresh should run every hour`);
   const command = args => require('./toolkit-user-state.cjs').programmeCommand(args, { userHome: deps.home });
-  const owed = transcript ? owedList({ root, repository, transcript, cache, cacheModule, refreshing, self, env, deps, unread, gate, checkDue: session => turn.checkDue(session), tasks: input.background_tasks, sessionId, ended: waitingLaunches().endedOf(previous), dropped: waitingLaunches().droppedOf(previous) }) : { items: [], waiting: [], ended: waitingLaunches().endedOf(previous) };
+  const owed = transcript ? owedList({ root, repository, transcript, cache, cacheModule, refreshing, self, env, deps, unread, gate, checkDue: session => turn.checkDue(session), tasks: input.background_tasks, sessionId, ended: waitingLaunches().endedOf(previous), dropped: waitingLaunches().droppedOf(previous), notes: previous?.notes }) : { items: [], waiting: [], ended: waitingLaunches().endedOf(previous) };
   // The owner steps lead the list; they need the transcript too, since only a controller's chat shows them.
   const owner = transcript ? ownerStepsDue({ cache, cacheModule, env, deps, nowMs }) : { items: [], lines: [], notes: [] };
   unread.addAll(owner.notes);
@@ -1465,7 +1486,7 @@ function owedCheck(input, deps = {}) {
   }
   const cutOff = turn.cutOff;
   const remember = () => ({ ...turn.after(judged.decision, judged.items, { liveFailed: unread.liveFailed, slow: gate.slow || cutOff, finishedAt: clock() }), ...(untried.length ? { starts: untried.map(({ name, id }) => ({ name, ...(id ? { id } : {}) })) } : {}),
-    ...waitingLaunches().toKeep(owed, previous) });
+    ...(owed.notes ? { notes: owed.notes } : {}), ...waitingLaunches().toKeep(owed, previous) });
   const prepared = memory.prepare(remember());
   if (!prepared && says.saved) {
     says.saved = false;
@@ -1578,7 +1599,7 @@ const pauseMain = name => (args, deps = {}) => {
 };
 const COMMANDS = Object.freeze({ wait: waitMain, question: questionMain, step: stepMain, pause: pauseMain('pause'), resume: pauseMain('resume') });
 
-module.exports = Object.freeze({ PAUSE_MS, boundRepository, chatMemory, check, main, resultsOwed, stateFile, controllersChat, pauseMain, questionMain, questionsHere, stepMain, stepsHere, waitMain, ownerStartedChat, scanTranscript, finishedSideSessions, owedList, reasonText, STATE_SCHEMA });
+module.exports = Object.freeze({ PAUSE_MS, boundRepository, chatMemory, check, keptElsewhere, main, resultsOwed, stateFile, controllersChat, pauseMain, questionMain, questionsHere, stepMain, stepsHere, waitMain, ownerStartedChat, scanTranscript, finishedSideSessions, owedList, reasonText, STATE_SCHEMA });
 
 // The hook itself runs with no word; one that names no command is refused, never taken for a turn end.
 function run([word, ...args]) {

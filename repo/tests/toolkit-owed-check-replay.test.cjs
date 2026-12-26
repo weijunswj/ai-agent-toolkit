@@ -68,6 +68,9 @@ function setup(t) {
     governanceState: () => ({ state: 'ENABLED', programme_records_bind: true }), env: { CLAUDE_CODE_HOST_SESSION_ID: SELF },
     permissions: () => ({ checked: true, app: 'Claude Code', missing: 0, stale: 0 }),
     landingTransport: new FakeGitHub({ repository: REPOSITORY, store: 'toolkit-test-fixture/store' }) };
+  // The controller's notes were saved just now.
+  const notes = require('./support/controller-notes-answers.cjs');
+  deps.landingTransport.intercept(call => { const json = notes.answer(call.body?.query, { text: notes.stamped(NOW) }); return json ? { status: 200, json } : undefined; });
   return { home, work, sides, sessions, transcript, deps };
 }
 

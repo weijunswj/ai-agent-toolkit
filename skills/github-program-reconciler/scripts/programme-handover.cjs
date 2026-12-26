@@ -25,8 +25,8 @@ const EVIDENCE_LIMIT = 20;
 const DECISIONS = 5;
 const FINDINGS = 10;
 const PATH_DEPTH = 8;
-// A path on someone's computer: a drive letter, a home folder or a user profile.
-const DEVICE_PATH = /(?:^|[\s("'`])(?:[A-Za-z]:[\\/]|~[\\/]|\/(?:home|Users|root)\/|%USERPROFILE%|\$env:USERPROFILE)/i;
+// A path on someone's computer: a drive letter, a home folder (as Git Bash and WSL write it too), a user profile or a share.
+const DEVICE_PATH = /(?:^|[\s("'`=<[*|:])(?:[A-Za-z]:[\\/]|~[\\/]|(?:\/mnt)?(?:\/[a-z])?\/(?:home|Users|root)\/|\\\\[\w.-]+\\|%USERPROFILE%|\$env:USERPROFILE)/i;
 const URL = /^https:\/\/[^\s<>()]+$/;
 const LAST_UPDATED = /^- Last updated: .*$/m;
 

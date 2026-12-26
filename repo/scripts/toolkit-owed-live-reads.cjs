@@ -233,7 +233,7 @@ function askStates({ state, deps, gate, binding, operation, tasks, prs = [] }) {
 }
 
 // One read of `fields` (GraphQL fields of the repository, each with its own alias) within that same deadline:
-// { found } or { failure }.
+// { found, partial } (`partial`: GitHub named an error beside it, so a null in it may be no answer) or { failure }.
 function askRepository({ state, deps, gate, repository, operation, fields }) {
   const live = new LiveRead(PARENT_DEADLINE_MS);
   const [owner, name] = repository.split('/');
@@ -241,7 +241,7 @@ function askRepository({ state, deps, gate, repository, operation, fields }) {
     const transport = readOnlyTransport(live.watch(recheckTransport(state, deps)));
     const response = transport.request('POST', 'graphql', { query: `query ${operation}($owner:String!,$name:String!){repository(owner:$owner,name:$name){${fields.join('\n')}}}`, variables: { owner, name } });
     const found = response?.status === 200 ? response.json?.data?.repository : null;
-    return found ? { found } : { failure: gate.failed(live.failure()) };
+    return found ? { found, partial: Boolean(response.json.errors?.length) } : { failure: gate.failed(live.failure()) };
   } catch (error) {
     return { failure: gate.failed(live.failure(error)) };
   }
@@ -276,6 +276,30 @@ function closedRead({ root, env, deps, issues, starts = [], over = [], parked = 
   // Open again only where every part was read.
   const open = start => !finished(start) && (!start.task || found[`t${start.task}`]?.state === 'OPEN') && start.prs.every(number => typeof found[`p${number}`]?.closed === 'boolean');
   return { closed: issues.filter(closed), ended: starts.filter(finished).map(start => start.id), reopened: over.filter(open).map(start => start.id), done: { tasks: parked.tasks.filter(closed), prs: parked.prs.filter(ended) } };
+}
+
+// The controller's notes as the store holds them, and when the first pull request after that save landed (#1546 row 257):
+// { notes: { saved, saved_at, landed } } or { failed } (as landingRead's), within the deadline the reads above share; null where
+// reads are off or this pass starts none. Of the 50 pull requests changed last, since more in a day still leaves the day's own limit.
+function notesRead({ root, env, deps, gate = new LiveGate() }) {
+  if (!deps.landingTransport && env.TOOLKIT_GOVERNANCE_OFFLINE === '1') return null;
+  const unread = failure => ({ failed: { what: 'how old the controller\'s saved notes are (`toolkit-controller-notes.cjs status` shows it)', ...failure } });
+  if (gate.shut) return gate.shut.after ? null : unread(gate.shut);
+  const state = require(path.join(SCRIPTS, 'programme-state.cjs'));
+  const { ControllerNotes } = require('./toolkit-controller-notes.cjs');
+  const silent = { cause: 'other', why: 'GitHub answered without what was asked' };
+  let binding;
+  try { binding = validBinding(root, state); } catch { return unread({ cause: 'other', why: 'the programme file could not be read' }); }
+  const { store } = binding;
+  const file = askRepository({ state, deps, gate, repository: store.repository, operation: 'controllerNotes', fields: [`notes: object(expression:${JSON.stringify(`${store.branch}:${new ControllerNotes(store).path}`)}) { ... on Blob { text } }`] });
+  if (!file.found || file.partial || file.found.notes === undefined) return unread(file.failure || silent);
+  const kept = ControllerNotes.read(file.found.notes && (file.found.notes.text ?? ''));
+  if (!kept.saved || kept.saved_at === null) return { notes: { saved: kept.saved, saved_at: null, landed: null } };
+  const merged = askRepository({ state, deps, gate, repository: binding.repository, operation: 'landedPulls', fields: ['defaultBranchRef { name }', 'pullRequests(states:MERGED, first:50, orderBy:{field:UPDATED_AT,direction:DESC}) { nodes { mergedAt baseRefName } }'] });
+  const [main, pulls] = [merged.found?.defaultBranchRef?.name, merged.found?.pullRequests?.nodes];
+  if (!main || !Array.isArray(pulls) || merged.partial) return unread(merged.failure || silent);
+  const after = pulls.filter(pull => pull?.baseRefName === main).map(pull => Date.parse(pull.mergedAt)).filter(at => at > kept.saved_at);
+  return { notes: { saved: true, saved_at: kept.saved_at, landed: after.length ? Math.min(...after) : null } };
 }
 
 // The one live re-check before a stop (#1467 S5): the attention cache can hold a finding or close already
@@ -363,4 +387,4 @@ function unblockedStep(command, rows) {
     : `${free} The ${own} marked as their own pull request waited only on that, so they never left their lanes: each continues in its own lane once its met blockers are removed.`;
 }
 
-module.exports = Object.freeze({ LATEST_START_MS, LIVE_READ_DEADLINES_MS, LiveGate, askRepository, closedRead, landingRead, parentRecheck, recheckTransport, unblockRead, unblockedStep });
+module.exports = Object.freeze({ LATEST_START_MS, LIVE_READ_DEADLINES_MS, LiveGate, askRepository, closedRead, landingRead, notesRead, parentRecheck, recheckTransport, unblockRead, unblockedStep });

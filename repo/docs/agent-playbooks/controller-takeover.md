@@ -139,7 +139,7 @@ Done means placed, not answered: a step whose rest waits on the owner is done on
 
 ### 8. Orientation
 
-Read the repository map and its recorded commit, open pull requests and checks, and the latest evidence, including the store's `records/takeover` branch when present. When enabled, also read CURRENT, the parent's handover file (`handover/issue-<parent>.md` in the evidence store) and its live decisions (`programme.cjs trace <parent>`). In any governance state, these records and Projects memory, where reachable, are what a successor works from; no copy of the outgoing controller's memory is kept. If the map is absent or materially stale, queue a bounded G0 as the first new plan after the last step.
+Read the repository map and its recorded commit, open pull requests and checks, and the latest evidence, including the store's `records/takeover` branch when present. When enabled, also read CURRENT, the controller's notes (`handover/controller-notes.md` in the evidence store; the command prints their link, writer and age, and where they differ from a record the record wins), the parent's handover file (`handover/issue-<parent>.md` in the evidence store) and its live decisions (`programme.cjs trace <parent>`). In any governance state, these records and Projects memory, where reachable, are what a successor works from; no copy of the outgoing controller's memory is kept. If the map is absent or materially stale, queue a bounded G0 as the first new plan after the last step.
 
 ### 9. Governance checks
 
@@ -164,7 +164,7 @@ End the takeover message with these parts, in this order, and nothing after them
 
 1. The command's own line: "Takeover done", or "Takeover claimed, not done yet" with what is open.
 2. Each skipped or open step with its reason.
-3. One short status, one line each, "nothing" where there is nothing: **What runs**, **What is next** and **What waits on you**.
+3. One short status, one line each, "nothing" where there is nothing: **What runs** and **What is next**. Then a **Needs you:** heading with a numbered list under it, one line for each step only the owner can do, or "Needs you: nothing". Under that heading Toolkit keeps each step until it is done; under any other it is lost with this message.
 4. For each Toolkit pull request this takeover opened, holds or landed (a refresh, or any that changes Toolkit's own files here), one bold line of its own: which pull request, what it brings and what happens next (`--land-refresh` prints a refresh's line; [Plain owner posts](../../controller/principles.md)).
 5. The governance table's text, exactly as printed, when it asks the owner something.
 
