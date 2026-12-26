@@ -151,6 +151,10 @@ test('S2.5 with an always-ask list each kind of ready pull request has its own s
   const stacked = said(LIST, fx => { asking(fx); fx.pr(8, { head: sha('8'), files: ['d.txt'] }); fx.pass_(8, sha('8')); fx.train(51, [[8, sha('8')]], { head: sha('f'), branch: 'toolkit-train/two', base: 'toolkit-train/one', files: ['d.txt'] }); });
   assert.deepEqual([stacked[2], stacked[4]], [beside[2], beside[4]]);
   assert.match(stacked[3], /^TRAIN_BOARD_DUE while train #51 is open/);
+  // Where Toolkit's scripts are not beside this skill nobody can say what asks, so all of it does.
+  const { OwnerWaits } = require(path.join(ROOT, 'skills/github-program-reconciler/scripts/programme-owner-waits.cjs'));
+  const portable = askOwner => new OwnerWaits({ pulls: new Map() }, [], () => true, { eligible: null, riskTier: null, trainOwner: null }, { autoMerge: 'after-gates', askOwner }).asking([{ number: 50 }], [{ number: 2 }]);
+  assert.deepEqual([[...portable(LIST)], portable(undefined)], [[2, 50], null]);
   // A list nobody can read makes everything ask, so nothing is told to land without the owner's train.
   assert.deepEqual(Object.values(said(LIST, fx => { fx.binding.task_prs.ask_owner = [{ words: 'x' }]; })).map(line => line.replace(/#\d/g, '#n')), Array(3).fill('LAND_DUE with main free and nothing landing: it and #n, #n go as one train'));
 });
