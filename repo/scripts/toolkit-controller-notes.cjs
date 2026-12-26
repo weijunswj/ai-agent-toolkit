@@ -28,6 +28,7 @@ const attention = () => require(path.join(SKILLS, 'github-program-reconciler', '
 const takeoverWork = () => require(path.join(SKILLS, 'github-program-reconciler', 'scripts', 'programme-takeover-work.cjs'));
 
 const FOLDERS_MS = 20000;
+const AGAIN = 'make a new draft, which starts from the text that stands, add what of yours still holds, and save that';
 const START = ['# Notes for the next controller', '', 'Only what the programme page, the task pages, the decisions and the handover files do not hold; where they differ, those win.', '',
   '## How the owner wants it run', '', '- ', '', '## Work at hand', '', '- ', '', '## Owed, and promised to the owner', '', '- ', '', '## Rules learned', '', '- ', ''].join('\n');
 
@@ -37,11 +38,11 @@ const hook = () => require('./toolkit-owed-check-hook.cjs');
 const listed = (read, none) => { try { const rows = read(); return rows.length ? rows : [none]; } catch (error) { return [`Not read (${error.code || 'it failed'}): look yourself`]; } };
 
 // This computer's builds, each with its branch and whether its work is on GitHub: [{ text, safe }].
-function builds(repository, deps) {
+function builds(repository, root, deps) {
   const records = attention().readGateSessions(repository, deps);
   if (records === null) throw Object.assign(new Error('unread'), { code: 'the gate records on this computer are damaged' });
   const { UnsavedBuilds } = require('./toolkit-unsaved-work.cjs');
-  return new UnsavedBuilds({ repository, records, working: null, elsewhere: hook().keptElsewhere, deps }).each(() => FOLDERS_MS).sort((one, other) => one.text.localeCompare(other.text, 'en', { numeric: true }));
+  return new UnsavedBuilds({ repository, root, records, working: null, elsewhere: hook().keptElsewhere, deps }).each(() => FOLDERS_MS).sort((one, other) => one.text.localeCompare(other.text, 'en', { numeric: true }));
 }
 
 // The session starts of this chat that the app refused and that wait, from that app's own file (toolkit-<app id>-waiting-starts.cjs).
@@ -50,7 +51,7 @@ function waitingStarts(environment, deps) {
   return fs.existsSync(file) ? require(file).read(environment, deps) : { entries: [], note: 'Toolkit cannot read the refused session starts of the app this ran in' };
 }
 
-function draft({ binding, transport }, deps) {
+function draft({ binding, transport, repoRoot }, deps) {
   const now = new Date(deps.nowMs ?? Date.now()).toISOString();
   const saved = new ControllerNotes(binding.store).text(transport);
   const { repository, parent_issue: parent } = binding;
@@ -62,7 +63,7 @@ function draft({ binding, transport }, deps) {
   return [saved === null ? START.trim() : ControllerNotes.kept(saved), '', DRAFTED, '', `Read on ${now}, on the computer of the chat that drafted it. The next draft writes this part anew: your own words go above it.`,
     ...part('Questions open with the owner', listed(() => { const kept = questions.OwnerQuestions.of(repository, deps).read(); return [...own(questions)(kept.open), ...unreadOf(kept)]; }, 'None')),
     ...part('Steps waiting on the owner', listed(() => { const kept = steps.OwnerSteps.of(repository, deps).read(); return [...own(steps)([...kept.open, ...kept.waiting]), ...unreadOf(kept)]; }, 'None beyond those the programme page shows')),
-    ...part('Builds on this computer', listed(() => builds(repository, deps).map(({ text }) => text), 'None')),
+    ...part('Builds on this computer', listed(() => builds(repository, repoRoot, deps).map(({ text }) => text), 'None')),
     ...part('Session starts that wait', listed(() => {
       const { entries, note } = waitingStarts(deps.env || process.env, deps);
       return [...entries.map(entry => String(entry.title || '(no title)').replace(/\s+/g, ' ')), ...(note ? [`Not read: ${note}`] : [])];
@@ -100,9 +101,19 @@ function save({ binding, store, writer, repoRoot }, { file, store: folder, sessi
     const target = path.resolve(deps.cwd || process.cwd(), folder, notes.path);
     fs.mkdirSync(path.dirname(target), { recursive: true });
     fs.writeFileSync(target, whole);
-    evidence.save({ paths: [notes.path], message: `Save the controller's notes at epoch ${epoch}` });
-  } catch (error) { throw error instanceof StoreError ? evidence.stop(error) : error; } finally { evidence.close(); }
-  const open = listed(() => builds(binding.repository, deps).filter(build => !build.safe).map(({ text: line }) => line), '');
+    const { conflicts = [], kept_ours: beside = [], moved = [], now_at: places = [] } = evidence.save({ paths: [notes.path], message: `Save the controller's notes at epoch ${epoch}` });
+    // Saved is what the store's file holds, never that a push went through: another save may stand there.
+    const stands = evidence.textAt(notes.path);
+    if (stands?.replace(/\r\n/g, '\n') !== whole) {
+      const ours = beside[conflicts.indexOf(notes.path)] || places[moved.indexOf(notes.path)];
+      throw new NotesError(`another save got in first, and its text stands: ${notes.said(ControllerNotes.read(stands), deps.nowMs ?? Date.now())}. Yours is ${ours ? `kept at ${notes.at(ours)}` : 'in the file you gave'}. ${AGAIN}`);
+    }
+  } catch (error) {
+    if (!(error instanceof StoreError)) throw error;
+    const status = require('./toolkit-user-state.cjs').scriptCommand('toolkit-controller-notes.cjs', 'status', deps.home ? { userHome: deps.home } : {});
+    throw new NotesError(`${evidence.stop(error).message} Your text is still in the file you gave. ${status} says whose text stands now; where it is not yours: ${AGAIN}`);
+  } finally { evidence.close(); }
+  const open = listed(() => builds(binding.repository, repoRoot, deps).filter(build => !build.safe).map(({ text: line }) => line), '');
   return `Saved: ${notes.url}\n${open[0] ? `Not on GitHub yet, so a chat on another computer cannot take these up:\n${open.map(line => `- ${line}`).join('\n')}\n` : ''}`;
 }
 

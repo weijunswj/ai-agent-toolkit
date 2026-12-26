@@ -10,7 +10,7 @@ const test = require('node:test');
 
 const { defaultRunGit } = require('../scripts/toolkit-governance-binding.cjs');
 const { memoryOf } = require('../scripts/toolkit-unsaved-work.cjs');
-const { stateFile } = require('../scripts/toolkit-owed-check-hook.cjs');
+const { goneMain, stateFile } = require('../scripts/toolkit-owed-check-hook.cjs');
 const checkpoint = require('../../skills/github-program-reconciler/scripts/programme-checkpoint.cjs');
 const cache = require('../../skills/github-program-reconciler/scripts/programme-attention-cache.cjs');
 const { CHILD, HOUR, NOW, SESSION, fixture, iso, reads, sectionOf } = require('./support/owed-check-fixture.cjs');
@@ -171,6 +171,52 @@ test('red-first (#1546 row 269 L10): a closed build stays on the list until a fi
   const saved = end(100);
   assert.doesNotMatch(saved.list + saved.unread, /g1-3-a1 on #3/);
   assert.match(saved.list, /g1-4-a1 on #4/);
+});
+
+// Rule: a closed build whose folder is gone ends once `origin` holds its commits, or by the controller's own word; its line names both.
+test('red-first (PR 2410 G2 L3): a closed build whose folder is gone ends once origin shows its commits here, never by a commit that is not there', t => {
+  const { fx, build, record, newChat, ...chat } = controller(t);
+  const end = minutes => { newChat(); return chat.end(minutes); };
+  const [folder, lost] = [build(3, { hours: 3 }), build(4, { hours: 4 })];
+  // The controller's own checkout, another clone of the repository.
+  const here = (...args) => { const run = defaultRunGit(['-C', fx.work, ...args], { timeout: 60000 }); assert.equal(run.status, 0, `${args}: ${run.stderr}`); return run; };
+  const fetch = () => here('fetch', '--quiet', folder.remote, '+refs/heads/*:refs/remotes/origin/*');
+  fetch();
+  end();
+  for (const n of [3, 4]) record(n, `g1-${n}-a1`, { closed: true, at: NOW });
+  const sha = folder.git('rev-parse', '--short=7', 'HEAD');
+  folder.push();
+  for (const { work } of [folder, lost]) fs.rmSync(work, { recursive: true, force: true, maxRetries: 5 });
+  const named = end(31).list;
+  assert.match(named, new RegExp(`g1-3-a1 on #3 .*look for commit ${sha} or branch feat/build-9 in the repository's other folders and push it; this ends once .git fetch origin. shows it here`));
+  assert.match(named, /Where it cannot be found, `node "[^"]+toolkit-owed-check-hook\.cjs" gone g1-3-a1` takes it off this list/);
+  fetch();
+  const after = end(62);
+  assert.doesNotMatch(after.list + after.unread, /on #3/);
+  assert.match(after.list, /g1-4-a1 on #4/, 'its commit is nowhere else');
+  assert.doesNotMatch(end(24 * 60).list, /on #3/);
+});
+
+test('red-first (PR 2410 G2 L3): changed files lost with their folder end by the controller\'s word, which is refused while the work can still be saved', t => {
+  const { fx, build, record, newChat, git, ...chat } = controller(t);
+  const end = minutes => { newChat(); return chat.end(minutes); };
+  const folder = build(3, { hours: 0 });
+  fs.writeFileSync(path.join(folder.work, 'stray.txt'), 'x');
+  fs.utimesSync(path.join(folder.work, 'stray.txt'), new Date(NOW - 3 * HOUR), new Date(NOW - 3 * HOUR));
+  end(-150);
+  const gone = (...args) => { let out = ''; const say = { write: text => { out += text; } }; const code = goneMain(args, { ...fx.deps, cwd: fx.work, stdout: say, stderr: say }); return [code, out]; };
+  assert.match(end().list, /g1-3-a1 on #3: 1 changed file only/);
+  assert.deepEqual(gone('g1-3-a1'), [1, 'Nothing ended: the record of g1-3-a1 is open, so its chat can still save the work; close the record first where that chat is gone.\n']);
+  record(3, 'g1-3-a1', { closed: true, at: NOW });
+  assert.match(gone('g1-3-a1').join(), /^1,Nothing ended: the folder of g1-3-a1 is there and can be read/);
+  fs.rmSync(folder.work, { recursive: true, force: true, maxRetries: 5 });
+  assert.match(end(31).list, /its folder is gone, so this may be lost: the changed files went with the folder\. Where it cannot be found, /);
+  assert.match(end(26 * 60).list, /on #3/, 'still there a day later');
+  assert.deepEqual(gone('g1-3-a1'), [0, 'Named no more: g1-3-a1 on #3 (its record is closed; folder work), 1 changed file not on GitHub, branch feat/build-9.\n']);
+  const after = end(27 * 60);
+  assert.doesNotMatch(after.list + after.unread, /on #3/);
+  for (const args of [['g1-3-a1'], ['g1-9-a1']]) assert.match(gone(...args).join(), /^1,Nothing ended: no build /);
+  for (const args of [[], ['a', 'b']]) assert.match(gone(...args).join(), /^1,Nothing ended: give one assignment id/);
 });
 
 test('red-first (#1546 row 269 L10): a closed build with nothing known in it is not named, and one whose memory cannot be read is looked at again', t => {

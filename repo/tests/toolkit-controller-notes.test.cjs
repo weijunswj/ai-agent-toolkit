@@ -96,6 +96,69 @@ test('a save that never reached the store is no success, and the next one lands'
   assert.equal(fx.store.remoteHas(FILE), true);
 });
 
+// Rule: `save` says saved only when the store's file holds this text; else it names the text that stands, where ours is and the next step.
+const other = (fx, word) => ControllerNotes.stamped(`# Notes\n\n- ${word}\n`, { session: 'other-controller', epoch: 2, now: new Date(fx.at).toISOString() });
+const notSaved = (fx, code, word) => {
+  assert.deepEqual([code, fx.out], [1, '']);
+  assert.match(fx.err, /The notes are not saved: another save got in first, and its text stands: https:\S+controller-notes\.md, saved by other-controller at epoch 2, 0 min ago\. Yours is kept at (\S+)\. make a new draft/);
+  assert.match(fx.store.remoteFile(FILE), /Saved by other-controller/);
+  const kept = /Yours is kept at https:\/\/github\.com\/acme\/state-store\/blob\/main\/(\S+)\. make/.exec(fx.err)[1];
+  assert.match(fx.store.remoteFile(kept), new RegExp(word));
+};
+test('red-first (PR 2410 G2 M2): another save that lands between our read of the store and our push stands, and ours is said to be not saved', t => {
+  const fx = desk(t);
+  assert.equal(fx.save(), 0, fx.err);
+  fx.at += HOUR;
+  fx.store.hooks.beforePush = fx.store.raceIn(FILE, other(fx, 'theirs'));
+  notSaved(fx, fx.save('# Notes\n\n- Ours, the newest.\n'), 'Ours, the newest');
+  // What it says to do next works.
+  assert.equal(fx.save('# Notes\n\n- Both.\n'), 0, fx.err);
+  assert.match(fx.store.remoteFile(FILE), /- Both\./);
+});
+test('red-first (PR 2410 G2 M2): after a save that failed and another writer\'s save, ours is said to be not saved', t => {
+  const fx = desk(t);
+  assert.equal(fx.save(), 0, fx.err);
+  fx.store.hooks.refusePushes = 4;
+  assert.equal(fx.save('# Notes\n\n- Never sent.\n'), 1);
+  assert.match(fx.err, /The notes are not saved: Stopped: [^\n]+ Your text is still in the file you gave\. node "[^"]+toolkit-controller-notes\.cjs" status says whose text stands now/);
+  fx.store.raceIn(FILE, other(fx, 'theirs'))();
+  notSaved(fx, fx.save('# Notes\n\n- The third.\n'), 'The third');
+});
+test('red-first (PR 2410 G2 M2): what the file holds decides, also where the store command names no conflict', t => {
+  const fx = desk(t);
+  const { EvidenceStore } = require('../scripts/toolkit-store.cjs');
+  const real = EvidenceStore.prototype.textAt;
+  t.after(() => { EvidenceStore.prototype.textAt = real; });
+  EvidenceStore.prototype.textAt = () => other(fx, 'theirs');
+  assert.equal(fx.save(), 1);
+  assert.match(fx.err, /saved by other-controller at epoch 2, 0 min ago\. Yours is in the file you gave\./);
+  EvidenceStore.prototype.textAt = () => null;
+  assert.equal(fx.save(), 1);
+  assert.match(fx.err, /its text stands: none \(https:/);
+});
+
+test('a merge OK written after the draft is marked as the notes are saved, once however often they are, and the drafted words are left', t => {
+  const fx = desk(t);
+  const text = '# Notes\n\n- The owner said yes to PR 12: merge it when green\n- Task 12 waits.\n- A merge OK does not carry over: ask again at each merge\n';
+  assert.equal(fx.save(text), 0, fx.err);
+  const saved = fx.store.remoteFile(FILE);
+  assert.match(saved, /merge it when green \(no merge approval carries over: ask again\)\n- Task 12 waits\.\n- A merge OK does not carry over: ask again at each merge\n$/);
+  fx.publish();
+  fx.run('draft');
+  assert.equal(fx.save(fx.out), 0, fx.err);
+  assert.equal(fx.store.remoteFile(FILE).split('ask again)').length, 2);
+});
+
+test('the notes made by hand before this command can be stored: nothing in them is refused but their length', () => {
+  // Their lines that speak of lanes, dates, merges and folders, in their own words.
+  const rows = ['# Notes for the next Toolkit controller', '', 'Written by claude-code-desktop-controller-12 on 26 Dec 2026, 17:08Z.', '', '## How the owner wants it run now', '',
+    '- Every lane keeps working until the account\'s usage runs out; a new controller may take over at any time (INT-TK421-1816). So builders save their branch after each finished step, at most about two hours apart.',
+    '- The number of lanes is kept on each computer only and is never written on GitHub or here. A new computer starts at the default: ask the owner for the number first.', '', '## Work at hand (26 Dec, 17:08Z)', '',
+    '| Task | What | Where it is |', '|---|---|---|', '| #1546 | Rows 257, 255, what is left of 258 | build at work since 16:44Z; plan `evidence/g0-1546-ready/PLAN.md`, slice 2 |', '',
+    'Told to the owner on 27 Dec, 00:25 their time: stay on the present number of live lanes (it is saved on that computer only); it resets on Wednesday 30 Dec, 08:00 their time.', ''];
+  assert.deepEqual(ControllerNotes.faults(rows.join('\n')), []);
+});
+
 test('a draft keeps what the controller wrote, fills in what no page holds, and can be saved as it is', t => {
   const fx = desk(t);
   assert.equal(fx.run('draft'), 0, fx.err);
@@ -277,6 +340,7 @@ test('red-first (#1546 row 255): the ending the playbook asks for keeps each own
 const faultsOf = text => ControllerNotes.faults(text).join('; ');
 const why = (saved_at, landed = null, saved = true) => ControllerNotes.overdue({ saved, saved_at, landed }, NOW);
 const kept = text => ControllerNotes.kept(text);
+const stamped = text => ControllerNotes.stamped(text, { session: 'a', epoch: 1, now: '2026-11-23T10:00:00.000Z' }).trim();
 const stampAt = at => `# N\n\nSaved by a at epoch 2, ${at}.\n`;
 const lineOf = answer => new ControllerNotes({ repository: 'acme/store', branch: 'main', path: 'state/' }).line({ request: () => answer }, NOW);
 const fileOf = text => ({ status: 200, json: { sha: 'a'.repeat(40), encoding: 'base64', content: Buffer.from(text).toString('base64') } });
@@ -286,6 +350,12 @@ const PATH = /^line 1: a path on a computer/;
 const NOT_KEPT = /ask again\)/;
 const BREAKS = [
   ...['Lane cap: six', 'the cap is five; lanes fill by queue number', 'the lane count went up to 6 on 3 Dec', '4-5 lanes', 'PR 12, 4 lanes', 'a couple of lanes', 'the limit for lanes is one', '| lanes | 5 |'].map(text => ['a lane number in other words', text, () => faultsOf(text), LANES]),
+  ...['| Setting | Lanes | Slots |\n|---|---|---|\n| Now | 3 | 7 |', 'Setting | Lanes\n---|---\nNow | 3', 'Lanes:\n3', 'Lanes:\n\n- first\n- 3', '- Lanes\n  - now 3', '## Lanes\n\nWords.\n\n- cap: 3', '**Lanes**\n\n3', '> Lanes:\n> 3', '"lanes": {\n  "cap": 3', 'We run at most 3\nlanes here', 'the number of lanes is\nthree now']
+    .map(text => ['a lane number beside its word', text, () => faultsOf(text), /^line \d: a number on a line about lanes/]),
+  ...['- Settings here: live_lanes: 3', 'LIVE_LANES=3', 'laneCap: 3', '3lanes', 'lanes x3', '_3_ lanes', 'lanes: #3', 'lane number 3', 'row 4 lanes', 'lanes: 5 reviews', 'v5 lanes', 'lanes/5', 'lanes: one', 'a pair of lanes', 'both lanes', 'fifteen lanes', '100 lanes', 'lanes are uncapped', 'la\u200bnes: \uff13', '3 builds at once', 'parallel work: 5']
+    .map(text => ['a lane number in another shape', text, () => faultsOf(text), LANES]),
+  ...['/tmp/work/x', '/private/tmp/x', '/opt/x', '/srv/x', '/mnt/d/x', '/d/work/x', '/Volumes/x', '/workspace/x', '/cygdrive/c/x', '/usr/local/x', '(/tmp)', 'x:/opt/a', '**/tmp/x**', '\\\\srv\\share\\x', '~someone/x', 'C%3A%5Cwork', '\uff0ftmp/x', '$TMPDIR/x', 'AppData/Local/Temp'].map(text => ['a path of another kind', text, () => faultsOf(text), PATH]),
+  ['a line that is refused', 'a token in full-width letters', () => faultsOf(`key ${PLANTED.replace(/[!-~]/g, char => String.fromCharCode(char.charCodeAt(0) + 0xFEE0))}`), /^line 1: a secret$/],
   ...['see,C:\\work', 'file:///D:/work/x', '%LOCALAPPDATA%\\Temp', '$HOME/x', '\\\\wsl$\\share\\x', '~/.config', `-${prText.linuxHome('fixture')}`].map(text => ['a path in another form', text, () => faultsOf(text), PATH]),
   ['a line that is refused', 'a second fault on it, and another line behind it', () => faultsOf(`4 lanes in C:\\work\nfine\nkey ${PLANTED}`), /^line 1: a path on a computer; line 1: a number [^;]+; line 3: a secret$/],
   ['a line that is refused', 'personal data beside a secret', () => faultsOf(`${PLANTED} ${pii.email()}`), /a secret; line 1: personal data/],
@@ -297,6 +367,8 @@ const BREAKS = [
   ['a merge OK that is carried', 'said the other way round', () => kept('- PR 9 may land, the owner said'), NOT_KEPT],
   ['a merge OK that is carried', 'in a table row', () => kept('| PR 9 | merge | OK |'), NOT_KEPT],
   ['a merge OK that is carried', 'a second one', () => kept('- OK to merge 9\n- yes to landing 10').split('\n')[1], NOT_KEPT],
+  ...[['under a heading', '## Merge OKs\n\n- PR 9\n- PR 10'], ['under a label', 'The owner is fine with it:\n- merge 9'], ['over two lines', 'The owner said OK to\nmerge PR 9'], ['by its table column', '| PR | Merge |\n|---|---|\n| 9 | yes |'], ['with no word of a merge', 'PR 9: the owner said yes'],
+    ['as a wish', 'merge 9 once green'], ['as shipping', 'The owner says ship PR 9'], ['as a green light', 'PR 9 has the green light'], ['as the owner\'s own word', 'Owner: "merge 9"']].map(([input, text]) => ['a merge OK that is stored unmarked', input, () => stamped(text), /ask again\)$/]),
   ['a merge OK that is carried', 'a standing one', () => kept('Merges without asking until Friday'), NOT_KEPT],
   ['what a draft drops', 'a section written after the filled-in part', () => kept('a\n## What Toolkit filled in \nold\n# Mine\nstays'), /^a\n# Mine\nstays$/],
   ['what a draft drops', 'a heading that only looks like the filled-in one', () => kept('### What Toolkit filled in\nstays'), /stays/],
@@ -314,7 +386,9 @@ const BREAKS = [
 for (const [place, input, run, must] of BREAKS) test(`break list, ${place}: ${input}`, t => assert.match(run(t) || 'let through', must));
 
 test('break list, what is no fault: records, dates and amounts on a line about lanes, and links', () => {
-  for (const text of ['row 12 waits for a lane', 'PR 2404 and #2406 hold a lane until 27 Dec, 00:25', '3 reviews wait, and one lane is free', 'g1-3-a1: branch fix/lanes-2, 3 commits only on this computer (read 3 min ago)', 'the lane cap lives in the settings', 'https://example.com/home/page and state/home/x']) {
+  for (const text of ['row 12 waits for a lane', 'PR 2404 and #2406 hold a lane until 27 Dec, 00:25', '3 reviews wait, and one lane is free', 'g1-3-a1: branch fix/lanes-2, 3 commits only on this computer (read 3 min ago)', 'the lane cap lives in the settings', 'https://example.com/home/page and state/home/x',
+    '3. The lanes keep working', 'PR 12, lanes wait', 'Next free lane: 27 Dec, 00:25', 'Work (17:08Z): a lane is free', '## Lanes\n\n- Row 12 first\n- PR 9 next', '| Task | Lane |\n|---|---|\n| #12 | g1-12-a1 |', 'Lanes:\n- #1808 row 361\n\nThree rules follow.', 'It is 2 of 3 done.\nThe lane is free.', '## Lanes\nx\n## Rules\n- 3 of them', '40 CI jobs at once', 'about ~5/6 done',
+    '50% and 60% of it', '<Toolkit>/home/x', 'a \\| b', 'docs/tmp/x and .tmp/x', '/loop and /merge 12', '[a](https://example.com/c/d)']) {
     assert.equal(faultsOf(text), '', text);
   }
 });

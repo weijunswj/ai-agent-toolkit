@@ -819,10 +819,10 @@ function unrecordedTurns(root, nowMs, deps) {
 const keptElsewhere = host => ['claude-code-cloud', 'claude-projects'].includes(host);
 // The builds on this computer whose work no remote has for two hours or more, and the open ones not read (#1546,
 // toolkit-unsaved-work.cjs). The pass after a stop reads no folder again.
-function unsavedBuilds({ repository, recorded, cache, deps, gate, unread }) {
+function unsavedBuilds({ root, repository, recorded, cache, deps, gate, unread }) {
   if (recorded === null) { unread.add('unsaved', 'the open builds on this computer could not be listed, so whether their work is on GitHub was not read'); return []; }
   const { LIST_AFTER_MS, UnsavedBuilds } = require('./toolkit-unsaved-work.cjs');
-  const builds = new UnsavedBuilds({ repository, records: recorded, working: cache?.lanes?.working ? { sessions: cache.lanes.working.map(chat => chat.session), at: cache.lanes_as_of } : null, elsewhere: keptElsewhere, deps });
+  const builds = new UnsavedBuilds({ repository, root, records: recorded, working: cache?.lanes?.working ? { sessions: cache.lanes.working.map(chat => chat.session), at: cache.lanes_as_of } : null, elsewhere: keptElsewhere, deps });
   const found = builds.list(() => (gate.shut?.after ? 0 : FOLDERS_BY_MS - gate.runningMs));
   for (const { key, text } of found.unread) unread.add(`unsaved:${key}`, text);
   // A closed build has no chat to message, so it is told once a day.
@@ -1046,7 +1046,7 @@ function owedList({ root, repository, transcript, cache, cacheModule, refreshing
     }
   }
   if (working.note) unread.addAll([working.note]);
-  if (controller) items.push(...unsavedBuilds({ repository, recorded, cache, deps, gate, unread }));
+  if (controller) items.push(...unsavedBuilds({ root, repository, recorded, cache, deps, gate, unread }));
   const kept = controller ? notesOwed({ root, env, deps, gate, unread, kept: notes, nowMs, repository }) : { items: [], notes };
   items.push(...kept.items);
   return { items, unread, notes: kept.notes, findings, command, landing: new (require('./toolkit-landing-commands.cjs').LandingCommands)(deps.home ? { userHome: deps.home } : {}), waiting: waitingRead.entries, ended: waitingRead.ended,
@@ -1597,9 +1597,21 @@ const pauseMain = name => (args, deps = {}) => {
   const root = require(path.join(SCRIPTS, 'programme-refresh-trigger.cjs')).governedRoot(deps.cwd || process.cwd());
   return PausedLanes.command(name, args, { lanes: PausedLanes.at(root, deps), nowMs: deps.nowMs ?? Date.now(), stdout: deps.stdout || process.stdout, stderr: deps.stderr || process.stderr });
 };
-const COMMANDS = Object.freeze({ wait: waitMain, question: questionMain, step: stepMain, pause: pauseMain('pause'), resume: pauseMain('resume') });
+// `gone <assignment>` (UnsavedBuilds.gone), in a checkout of the repository.
+function goneMain(args, deps = {}) {
+  const root = require(path.join(SCRIPTS, 'programme-refresh-trigger.cjs')).governedRoot(deps.cwd || process.cwd());
+  const say = (stream, text, code) => { stream.write(`${text}\n`); return code; };
+  const stderr = deps.stderr || process.stderr;
+  if (args.length !== 1 || !root) return say(stderr, 'Nothing ended: give one assignment id, in a checkout of the repository whose controller this chat is.', 1);
+  const repository = boundRepository(root);
+  const records = require(path.join(SCRIPTS, 'programme-attention-cache.cjs')).readGateSessions(repository, deps);
+  if (records === null) return say(stderr, 'Nothing ended: the gate records on this computer are damaged.', 1);
+  const { UnsavedBuilds } = require('./toolkit-unsaved-work.cjs');
+  try { return say(deps.stdout || process.stdout, new UnsavedBuilds({ repository, root, records, working: null, elsewhere: keptElsewhere, deps }).gone(args[0]), 0); } catch (error) { return say(stderr, error.message, 1); }
+}
+const COMMANDS = Object.freeze({ gone: goneMain, wait: waitMain, question: questionMain, step: stepMain, pause: pauseMain('pause'), resume: pauseMain('resume') });
 
-module.exports = Object.freeze({ PAUSE_MS, boundRepository, chatMemory, check, keptElsewhere, main, resultsOwed, stateFile, controllersChat, pauseMain, questionMain, questionsHere, stepMain, stepsHere, waitMain, ownerStartedChat, scanTranscript, finishedSideSessions, owedList, reasonText, STATE_SCHEMA });
+module.exports = Object.freeze({ PAUSE_MS, boundRepository, chatMemory, check, goneMain, keptElsewhere, main, resultsOwed, stateFile, controllersChat, pauseMain, questionMain, questionsHere, stepMain, stepsHere, waitMain, ownerStartedChat, scanTranscript, finishedSideSessions, owedList, reasonText, STATE_SCHEMA });
 
 // The hook itself runs with no word; one that names no command is refused, never taken for a turn end.
 function run([word, ...args]) {
