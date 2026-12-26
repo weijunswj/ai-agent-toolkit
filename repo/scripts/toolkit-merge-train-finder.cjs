@@ -961,7 +961,7 @@ class LandingSurvey {
     this.tiers = riskTier.loadConfig(governance.findGitRoot(cwd)).config;
     this.registry = gateRoute.loadRegistry();
     // Under an always-ask list, which of them ask the owner and whose landing turn runs (toolkit-landing-kinds.cjs).
-    this.kinds = new LandingKinds({ cwd, facts, pulls: this.pulls, account: this.account, branch: this.branch, registryOptions, deadline,
+    this.kinds = new LandingKinds({ cwd, facts, pulls: this.pulls, account: this.account, branch: this.branch, registryOptions, deadline, finder: module.exports,
       main: () => (this.#main ??= facts.mainChecks(this.branch)), failed: head => this.#listedFailed(head) });
   }
 

@@ -10,24 +10,19 @@ const { landingTurn } = require('./landing-route.cjs');
 const requiredChecks = require('./required-checks.cjs');
 const { unlessUnread } = require('./writer-standing.cjs');
 
-// Null only when Toolkit's scripts are not beside this skill (a portable copy); any other load failure throws.
-const scripts = (name, load) => {
-  try { return load(); }
-  catch (error) { if (error.code === 'MODULE_NOT_FOUND' && String(error.message).includes(name)) return null; throw error; }
-};
-
 class OwnerWaits {
   #read; #required; #account; #green; #list; #waits;
 
-  // `read` is the boarding read (boardingFacts), `required` the merged binding's checks, and `green(pr)` whether a pull
-  // request of it passed them at its head.
-  constructor(read, required, green, { autoMerge = null, askOwner = undefined, account = null } = {}) {
+  // `read` is the boarding read (boardingFacts), `required` the merged binding's checks, 
+  // `green(pr)` whether a pull request of it passed them at its head, and `scripts` Toolkit's { eligible, riskTier, trainOwner },
+  // each null where it is not beside this skill.
+  constructor(read, required, green, scripts, { autoMerge = null, askOwner = undefined, account = null } = {}) {
     this.#read = read;
     this.#required = required;
     this.#green = green;
     this.#account = account;
     this.#list = autoMerge === 'after-gates' ? AskList.of(askOwner) : AskList.none();
-    this.#waits = this.#judge(autoMerge);
+    this.#waits = this.#judge(autoMerge, scripts);
   }
 
   // The landings ready now that wait only for the owner's merge card (owner-ask.cjs OwnerAsk):
@@ -72,13 +67,10 @@ class OwnerWaits {
 
   // One entry's wait, { number, head, branch, members, reasons }, or null when it asks nothing; `tier` is a ready pull
   // request's G2 verdict's, `train` a train's rows.
-  #judge(autoMerge) {
+  #judge(autoMerge, { eligible, riskTier, trainOwner }) {
     const read = this.#read;
     const list = this.#list;
     const account = this.#account;
-    const eligible = scripts('toolkit-auto-merge-eligible.cjs', () => require('../../../repo/scripts/toolkit-auto-merge-eligible.cjs'));
-    const riskTier = scripts('toolkit-risk-tier.cjs', () => require('../../../repo/scripts/toolkit-risk-tier.cjs'));
-    const trainOwner = scripts('toolkit-train-owner.cjs', () => require('../../../repo/scripts/toolkit-train-owner.cjs'));
     if (!eligible || !riskTier || !trainOwner) return null;
     let tiers = riskTier.DEFAULT_CONFIG;
     try { if (read.risk_tiers) tiers = riskTier.parseConfig(read.risk_tiers, '.github/toolkit-risk-tiers.json'); } catch { tiers = null; }

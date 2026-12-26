@@ -643,7 +643,7 @@ function build(cwd, manifest, options) {
   if (theirs) return refuse([theirs]);
   if (replaced && stacked && [replaced, ...finder.stackedOn(trains, replaced.branch)].some(entry => entry.head === onto)) return refuse([standsOnReplaced(replaced.pr)]);
   // Under an always-ask list work that asks the owner and work that asks nobody never share a train (toolkit-landing-kinds.cjs).
-  const kinds = LandingKinds.over(cwd, open, main, options);
+  const kinds = LandingKinds.over(cwd, open, main, options, finder);
   const apart = kinds.boardingProblem(landing(manifest), stacked ? trains.find(entry => entry.head === onto) : null, { onto: true });
   if (apart) return refuse([apart]);
   if (!stacked && !separate) {
@@ -806,7 +806,7 @@ function join(cwd, manifest, options) {
   // An open pull request a joiner holds but neither manifest lists would land unseen with the train.
   const { open, problem } = openPulls(cwd, manifest, options, 'join', [[[add.join.pr], 'train'], [joiners.map(member => member.pr), '']]);
   if (problem) return { ok: false, branch, head: start, main, problems: [problem] };
-  const kinds = LandingKinds.over(cwd, open, main, options);
+  const kinds = LandingKinds.over(cwd, open, main, options, finder);
   const apart = kinds.joinProblem(joiners, { ...add.join, head: start });
   if (apart) return { ok: false, branch, head: start, main, problems: ['nothing joined', apart] };
   const below = base === main ? null : stack.belowProblem(cwd, manifest, open, main, add.join);

@@ -7939,7 +7939,7 @@ function boardingOf(read, open, required, now, options = {}) {
     (left ? ejected : ready).push({ number, head: pr.head, ...(left ? { ejected: { train: left.train, reason: left.reason } } : { tier: verdict.tier }) });
   }
   ready.sort((a, b) => a.number - b.number);
-  const owner = new (require('./programme-owner-waits.cjs').OwnerWaits)(read, required, pr => evaluateChecks({ head: pr.head, rollupOid: pr.rollupOid, contexts: pr.contexts, complete: pr.complete, workflows: pr.workflows, configured: required }).state === 'GREEN', options);
+  const owner = new (require('./programme-owner-waits.cjs').OwnerWaits)(read, required, pr => evaluateChecks({ head: pr.head, rollupOid: pr.rollupOid, contexts: pr.contexts, complete: pr.complete, workflows: pr.workflows, configured: required }).state === 'GREEN', ownerScripts(), options);
   const basis = '(a G2 PASS for its head, required checks green)';
   if (trainsOff) {
     // Merge trains off here: every ready pull request merges alone, after any lone landing in flight.
@@ -8085,6 +8085,20 @@ function fixDueOf(task, verdicts = []) {
   const builder = [...sessions].reverse().find(entry => entry.role === 'G1' && entry.session) || null;
   return { issue: doc.issue, pr: doc.pr.number, head, verdict, lows, mediums, at: comment?.at || null,
     builder: builder ? { assignment: builder.assignment, host: builder.host, session: builder.session } : null };
+}
+
+// Toolkit's scripts that say what asks the owner (programme-owner-waits.cjs), each null only when it is not beside this
+// skill (a portable copy); any other load failure throws.
+function ownerScripts() {
+  const beside = (name, load) => {
+    try { return load(); }
+    catch (error) { if (error.code === 'MODULE_NOT_FOUND' && String(error.message).includes(name)) return null; throw error; }
+  };
+  return {
+    eligible: beside('toolkit-auto-merge-eligible.cjs', () => require('../../../repo/scripts/toolkit-auto-merge-eligible.cjs')),
+    riskTier: beside('toolkit-risk-tier.cjs', () => require('../../../repo/scripts/toolkit-risk-tier.cjs')),
+    trainOwner: beside('toolkit-train-owner.cjs', () => require('../../../repo/scripts/toolkit-train-owner.cjs')),
+  };
 }
 
 // The landing findings due now, read live from GitHub: the open pull requests, then the boarding read

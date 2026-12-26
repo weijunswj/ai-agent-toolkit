@@ -44,7 +44,7 @@ class LandingOwner {
   // only a default branch that moved is in the way (`movedOnly`).
   turn(open, asking, movedOnly) {
     const { pr, head } = this.#options;
-    const kinds = LandingKinds.over(this.#cwd, open, this.#main, this.#options);
+    const kinds = LandingKinds.over(this.#cwd, open, this.#main, this.#options, finder);
     const running = kinds.turn(finder.openTrains(open.pulls, open.repository, null, open.viewer()));
     if (running && running.pr !== pr) return { problem: `${inTurn(running)}: land this train after that` };
     if (!asking.length || !movedOnly) return {};

@@ -28,13 +28,14 @@ const inTurn = ({ pr, until }) => `train #${pr} has its landing turn (the owner 
 
 // `facts` is the finder's reader (GitHubFacts or LiveFacts), `pulls` the open pull requests it gave, `account` the
 // signed-in account, `main` a function giving the default branch's head as `facts.mainChecks` does, `branch` its name,
-// `failed` a function saying whether a required check of a commit failed, and `deadline` a hook call's performance.now() end.
+// `failed` a function saying whether a required check of a commit failed, `finder` the finder's own module, which says
+// whose reviews count (it loads this one, so it is handed in), and `deadline` a hook call's performance.now() end.
 class LandingKinds {
-  #cwd; #facts; #pulls; #account; #branch; #main; #failed; #text; #registryOptions; #deadline;
+  #cwd; #facts; #pulls; #account; #branch; #main; #failed; #finder; #text; #registryOptions; #deadline;
   #list = null;
   #asks = new Map();
 
-  constructor({ cwd, facts, pulls, account, branch, main, failed, text = ref => facts.text(ref, LIST_FILE), registryOptions = {}, deadline = Infinity }) {
+  constructor({ cwd, facts, pulls, account, branch, main, failed, finder, text = ref => facts.text(ref, LIST_FILE), registryOptions = {}, deadline = Infinity }) {
     this.#cwd = cwd;
     this.#facts = facts;
     this.#pulls = pulls;
@@ -42,6 +43,7 @@ class LandingKinds {
     this.#branch = branch;
     this.#main = main;
     this.#failed = failed;
+    this.#finder = finder;
     this.#text = text;
     this.#registryOptions = registryOptions;
     this.#deadline = deadline;
@@ -49,10 +51,9 @@ class LandingKinds {
 
   // For a train command, over the open pull requests it read (toolkit-merge-train-finder.cjs openForBoarding), with the
   // default branch's commit `main` as this folder has it, the one it builds and lands on.
-  static over(cwd, open, main, options) {
-    const finder = require('./toolkit-merge-train-finder.cjs');
+  static over(cwd, open, main, options, finder) {
     const text = ref => { const run = git(cwd, 'show', `${ref}:${LIST_FILE}`); return run.status === 0 ? run.stdout : null; };
-    return new LandingKinds({ cwd, facts: open.facts, pulls: open.pulls, account: open.viewer(), branch: open.defaultBranch, registryOptions: options.registryOptions,
+    return new LandingKinds({ cwd, facts: open.facts, pulls: open.pulls, account: open.viewer(), branch: open.defaultBranch, registryOptions: options.registryOptions, finder,
       main: () => ({ head: main }), text, failed: head => finder.listedFailed(cwd, open.facts, head, options.registryOptions) });
   }
 
@@ -76,7 +77,7 @@ class LandingKinds {
     if (!scope?.ask) return { asks: true, reasons: [`its changes at ${String(head).slice(0, 12)} could not be read here: run git fetch origin, then find again`], members: [], whole: true };
     const paths = OwnerAsk.judge({ list, always: scope.reasons, pulls: [{ hits: scope.ask.hits }] });
     const { repository } = this.#facts;
-    const itself = new StandingMerge({ standing: { repository, root: this.#cwd, base: () => base, scope: () => scope }, account: () => this.#account, rules, reviews: () => require('./toolkit-merge-train-finder.cjs'),
+    const itself = new StandingMerge({ standing: { repository, root: this.#cwd, base: () => base, scope: () => scope }, account: () => this.#account, rules, reviews: () => this.#finder,
       facts: factsFrom(this.#facts, { main: base, pulls: this.#pulls }), deadline: this.#deadline }).ask({ repository, pr, sha: head }, this.#pulls.find(entry => entry.number === pr));
     const reasons = [...new Set([...paths.lines, ...(itself?.lines || [])])];
     // Of a train, `whole` says whether it asks for more than single members: taking those off would not end its asking.
