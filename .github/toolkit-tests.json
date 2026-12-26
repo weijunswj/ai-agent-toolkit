@@ -766,6 +766,7 @@
             "repo/tests/toolkit-store-break-list.test.cjs",
             "repo/tests/toolkit-store-branches.test.cjs",
             "repo/tests/toolkit-store-checkout.test.cjs",
+            "repo/tests/toolkit-store-last-look.test.cjs",
             "repo/tests/toolkit-store-letters.test.cjs",
             "repo/tests/toolkit-store-long-copy.test.cjs",
             "repo/tests/toolkit-store-silent-git.test.cjs",

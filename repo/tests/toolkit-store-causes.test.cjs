@@ -80,8 +80,8 @@ test('BREAKS: a move Git refused gives Git\'s own reason, and is sent to save fi
     ['a full disk', answers('mv', 'error: could not write index\nfatal: Unable to write new index file\n'), 'archives/old', /: Git said: error: could not write index; fatal: Unable to write new index file\.$/, AGAIN],
     ['a file with the words of another reason in its name', answers('mv', 'fatal: renaming \'archives/source directory is empty\' failed: Permission denied\n'), 'archives/old', /Permission denied\.$/, AGAIN],
     ['no reason', answers('mv', ''), 'archives/old', /^git mv could not move archives\/old: Git gave no reason \(exit code 128\)\.$/, AGAIN],
-    ['a file Git does not track', null, 'archives/new.md', /^git mv could not move archives\/new\.md: Git said: fatal: not under version control/, 'commit it with save first, then move it.'],
-    ['a folder with nothing Git tracks', null, 'archives/fresh', /^git mv could not move archives\/fresh: Git said: fatal: source directory is empty/, 'commit it with save first, then move it.'],
+    ['a file Git does not track', null, 'archives/new.md', /^archives\/new\.md is not in the store, so there is nothing to move there\.$/, 'commit it with save first, then move it.'],
+    ['a folder with nothing Git tracks', null, 'archives/fresh', /^archives\/fresh is not in the store, so there is nothing to move there\.$/, 'commit it with save first, then move it.'],
   ];
   w.write('archives/new.md', 'new\n');
   w.write('archives/fresh/a.md', 'a\n');
@@ -120,7 +120,8 @@ test('a local file in the way of the store\'s newer copy is named, and the comma
 });
 
 test('BREAKS: Git\'s words are shown without a secret, an address or the checkout\'s own path', () => {
-  const said = (err, folder) => gitSaid(err, folder, 3);
+  const said = (err, hidden) => gitSaid(err, hidden, 3);
+  const HIDDEN = [['C:\\work\\store', '<checkout>']];
   // Built here, so that this file holds no password line of its own.
   const word = ['correct', 'horse'].join('-');
   const rows = [
@@ -141,7 +142,7 @@ test('BREAKS: Git\'s words are shown without a secret, an address or the checkou
     ...['someone@163.example', 'someone@1.example', 'someone@v1.example', 'someone@2x.example', 'someone@4x.example', 'someone@1.2.example', 'someone@v1.2.3.example', 'someone@163.test', 'someone@2x.invalid', 'someone@v2.example.com', 'someone@163.example,', 'someone@1.2.3.example.']
       .flatMap(address => [`fatal: evidence/mail/${address}: broken\n`, `error: open("evidence/mail/${address}"): Permission denied\n`, `fatal: could not open 'evidence\\mail/${address}' for reading\n`].map(err => ['an address at the end of a path', err, /some/i])),
   ];
-  for (const [label, err, hidden] of rows) assert.equal(said(err, 'C:\\work\\store').search(hidden), -1, `${label}: ${said(err, 'C:\\work\\store')}`);
+  for (const [label, err, hidden] of rows) assert.equal(said(err, HIDDEN).search(hidden), -1, `${label}: ${said(err, HIDDEN)}`);
   // What is no secret stays: the reason itself, a file name with an @ in it, and each reason once.
   assert.equal(said('fatal: renaming \'archives/@scope/logo@2x.md\' failed: Permission denied\n'), 'fatal: renaming \'archives/@scope/logo@2x.md\' failed: Permission denied');
   for (const kept of ['a/logo@2x.png', 'a/@scope/x.md', '@scope/x.md', 'a/react@18.2.0.md', 'a/node@18/out.md', 'a/icon@3x.webp', 'a/tool@v1.2/x.json', 'a/notes@3/x.txt', 'HEAD@{1}', 'main@{upstream}', '@{u}', 'a @ b']) assert.equal(said(`fatal: '${kept}' is broken\n`), `fatal: '${kept}' is broken`);
@@ -159,7 +160,7 @@ test('BREAKS: Git\'s words are shown without a secret, an address or the checkou
   assert.equal(said(`fatal: ${'x'.repeat(193)}\n`), `fatal: ${'x'.repeat(193)}`, 'a reason that just fits is whole');
   assert.ok(!said(`fatal: ${long} ${PLANTED} ${long}\n`).includes(PLANTED.slice(0, 8)), 'the scan reads the whole line');
   assert.equal(said('error: a:\nerror: a:\nhint: words\nfatal: b.\n'), 'error: a; fatal: b');
-  assert.equal(said('error: 1\nerror: 2\nerror: 3\nfatal: 4\n'), 'error: 2; error: 3; fatal: 4');
+  assert.equal(said('error: 1\nerror: 2\nerror: 3\nfatal: 4\n'), 'error: 1; error: 3; fatal: 4', 'the first is the cause of the others');
   assert.equal(gitSaid('error: 1\nfatal: 2\n'), 'fatal: 2');
   assert.equal(said('error: in the way:\n\ta.md\n\tb c.md\nPlease move them.\nAborting\n'), 'error: in the way: a.md, b c.md');
   assert.ok(!said(`error: in the way:\n\ta.md\n\t${PLANTED}.md\nAborting\n`).includes(PLANTED));

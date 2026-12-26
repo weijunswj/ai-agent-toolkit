@@ -40,7 +40,7 @@ test('the pre-flight refuses anything that is not the private, writable bound st
     assert.equal(run.code, 1, label);
     assert.match(run.result.stopped, said, label);
   }
-  assert.match(save({ readGitHub: () => { throw new Error('offline'); } }).result.stopped, /GitHub could not be read/);
+  assert.match(save({ readGitHub: () => { throw new Error('offline'); } }).result.stopped, /^the store could not be checked on GitHub as private and writable: gh gave no answer\.$/);
   assert.match(save({ readBinding: () => ({ ok: false, reason: 'the merged binding was not read in the last day' }) }).result.stopped, /no bound evidence store: the merged binding was not read in the last day/);
   assert.match(save({ readBinding: () => ({ ok: true, store: { kind: 'github', repository: 'Owner/Store', branch: '--mirror', path: 'x/' } }) }).result.stopped, /not a plain branch name/);
   const sub = store.main(['status', '--store', path.join(w.dir, 'archives'), '--json'], { ...w.deps, stdout: () => {} });
@@ -110,7 +110,7 @@ test('the command line refuses unknown commands, flags and messages, and the fla
     'delete-merged-branch': ['--store', '--repo-root', '--branch'],
   });
   const flags = [...fs.readFileSync(path.join(ROOT, 'repo', 'scripts', 'toolkit-store.cjs'), 'utf8').matchAll(/'(--[a-z-]+)'/g)].map(match => match[1]);
-  assert.deepEqual([...new Set(flags)].filter(flag => !['--literal-pathspecs', '--end-of-options', '--show-toplevel', '--push', '--all', '--list', '--show-scope', '--includes', '--quiet', '--no-tags', '--no-recurse-submodules', '--left-right', '--count', '--cached', '--raw', '--no-abbrev', '--ignore-removal', '--ff-only', '--abort', '--index-info', '--is-ancestor', '--heads', '--name-only', '--verify', '--delete', '--porcelain', '--untracked-files=all', '--is-shallow-repository', '--objects', '--batch-check=%(objecttype) %(objectname)', '--absolute-git-dir', '--get', '--no-messages', '--no-renames', '--others', '--write-tree', '--messages', '--ignored', '--exclude-standard', '--no-merges', '--no-follow', '--no-show-signature'].includes(flag)).sort(),
+  assert.deepEqual([...new Set(flags)].filter(flag => !['--literal-pathspecs', '--end-of-options', '--show-toplevel', '--push', '--all', '--list', '--show-scope', '--includes', '--quiet', '--no-tags', '--no-recurse-submodules', '--left-right', '--count', '--cached', '--raw', '--no-abbrev', '--ignore-removal', '--ff-only', '--abort', '--index-info', '--is-ancestor', '--heads', '--name-only', '--verify', '--delete', '--porcelain', '--untracked-files=all', '--is-shallow-repository', '--objects', '--batch-check=%(objecttype) %(objectname)', '--absolute-git-dir', '--get', '--no-messages', '--no-renames', '--others', '--write-tree', '--messages', '--ignored', '--exclude-standard', '--no-follow', '--no-show-signature'].includes(flag)).sort(),
     ['--branch', '--from', '--json', '--message', '--path', '--repo-root', '--store', '--to'], 'every caller flag is in the pinned table');
   assert.equal(store.mergedStoreBinding(os.tmpdir()).ok, false);
 });

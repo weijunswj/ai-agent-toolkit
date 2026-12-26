@@ -63,7 +63,9 @@
 // checkout, so none leaves a half-done merge or has one to undo; sync cancels one somebody left there.
 //
 // A step says done only when every text it was given is in the store under a name it printed; when it
-// cannot read or place one, it stops and names it. A read that failed is never "not there".
+// cannot read or place one, it stops and names it. A read that failed is never "not there". So a save compares its
+// commit with the files on the disk before it goes on, whatever Git says is new, and no step gives a stored file the
+// text of another one that has the same name here in other letters.
 //
 // One store command at a time works in a checkout: sync, save, move and merge-branch take a lock in
 // its Git folder and wait for it inside the same budget. The lock of a command that was stopped is
@@ -137,7 +139,15 @@ const UNSURE_TRIES = 4;
 const LOCKED = new Set(['sync', 'save', 'move', 'merge-branch']);
 // Git steps that write the checkout or its index. Windows ends a timed-out Git with its index lock left
 // behind, and a merge that takes 6 seconds on a quiet computer takes a minute on a full one.
-const CHECKOUT_WRITES = new Set(['add', 'checkout', 'merge', 'mv', 'reset']);
+const CHECKOUT_WRITES = new Set(['add', 'checkout', 'merge', 'mv', 'reset', 'update-index', 'update-ref']);
+// How the checkout moves on to a commit that holds its own. Said in flags, since the user's own config can ask for
+// something else (merge.*, or branch.<name>.mergeoptions, which only a flag beats): a merge that only stages, a check
+// of signatures, a stash of what somebody has staged, or one that writes over a file Git ignores.
+const FAST_FORWARD = Object.freeze(['merge', '--ff-only', '--quiet', '--no-squash', '--no-verify-signatures', '--no-autostash', '--no-overwrite-ignore']);
+// How often a save takes the named files again when one changed while it was read.
+const TAKES = 3;
+// How long the end of a step waits for a program that holds a file of its temp folder open.
+const HELD_MS = 1000;
 // Where a conflicting race merge keeps our version, beside the store's.
 const CONFLICTS = 'evidence/store-conflicts';
 // The longest full path of a file, and of its folder, that Git writes on Windows without core.longpaths.
@@ -155,8 +165,6 @@ const KEPT_AGAIN = 'run the same store command again; it checks the kept commit 
 const FIX_NAMED = 'fix what Git names, then run the same store command again.';
 const BEHIND = why => `the store checkout could not fast-forward to the remote: ${why}.`;
 const CLEAR_WAY = 'move any local files that Git says are in the way aside, or fix what else it names, then run the same store command again.';
-// What `git mv` says of a file or folder that Git does not track.
-const NOT_TRACKED = /^fatal: (?:not under version control|source directory is empty), source=/m;
 // The one Next line for a kept commit the checks refuse: no store step will ever push it.
 const KEPT_REFUSED = 'the store command never pushes that commit; copy your new files out of the store checkout, then save them from a fresh clone of the store.';
 const RAW_DIFF = ['--raw', '-z', '--no-abbrev', '-M100%'];
@@ -173,6 +181,21 @@ const goneLine = (file, sha) => `0 ${'0'.repeat(sha.length)}\t${file}\0`;
 
 // Whether a file is one of the named paths or below one.
 const under = (named, file) => named.some(name => file === name || file.startsWith(`${name}/`));
+
+// A path in the one form that all its spellings share on a disk that takes capital and small letters as the same.
+const letters = file => file.normalize('NFC').toLowerCase();
+// Every way these files and their folders are spelled, by that form.
+function spellings(files) {
+  const spelled = new Map();
+  for (const file of files) for (let end = file.length; end > 0; end = file.lastIndexOf('/', end - 1)) {
+    const name = file.slice(0, end);
+    const small = letters(name);
+    if (!spelled.has(small)) spelled.set(small, new Set());
+    else if (spelled.get(small).has(name)) break;
+    spelled.get(small).add(name);
+  }
+  return spelled;
+}
 
 // A store path as typed: relative, forward slashes, plain characters, no `.` or `..` part, no `.git`
 // part in any spelling. Null when refused.
@@ -210,7 +233,7 @@ function defaultReadGitHub(apiPath, { environment = process.env, cwd = process.c
   const { GitHubTransport } = require('../../skills/github-program-reconciler/scripts/programme-state.cjs');
   const { resolveExecutable } = require('../../skills/github-program-reconciler/scripts/resolve-executable.cjs');
   const response = new GitHubTransport({ ghPath: resolveExecutable('gh', { environment, cwd }), timeoutMs: 30000 }).request('GET', apiPath);
-  if (response?.status !== 200 || !response.json) throw new Error('unreadable');
+  if (response?.status !== 200 || !response.json) throw Object.assign(new Error('unreadable'), { status: response?.status });
   return response.json;
 }
 
@@ -253,10 +276,20 @@ class EvidenceStore {
   // GitHub's own answer to "how does `to` relate to `from`": identical, ahead, behind or diverged.
   // The checkout's commit graph never decides whether a branch is merged or a push keeps history.
   #compare(from, to) {
-    let answer;
-    try { answer = this.#readGitHub(`repos/${this.#repository}/compare/${from}...${to}`); } catch { answer = null; }
-    if (!answer || !['identical', 'ahead', 'behind', 'diverged'].includes(answer.status)) throw new StoreError('GitHub could not compare the store commits.', 'check gh auth status and the network, then retry.');
+    const failed = 'the store commits could not be compared on GitHub';
+    const answer = this.#askGitHub(`repos/${this.#repository}/compare/${from}...${to}`, failed);
+    if (!['identical', 'ahead', 'behind', 'diverged'].includes(answer?.status)) throw new StoreError(`${failed}: its answer names no order of the two.`, 'run the same store command again.');
     return answer.status;
+  }
+
+  // One read of GitHub, or a stop that says what `failed` and why. A read that ran out of time says so: this computer
+  // is as likely the slow one as GitHub is.
+  #askGitHub(apiPath, failed) {
+    try { return this.#readGitHub(apiPath); } catch (error) {
+      if (error?.details?.timed_out) throw new StoreError(`${failed}: the read ran out of time (a slow network or a busy computer).`, 'run the same store command again.');
+      const why = { GH_AUTH: 'gh is not signed in on this computer', EXECUTABLE_NOT_FOUND: 'gh was not found on this computer' }[error?.code] || (error?.status ? `GitHub answered ${error.status}` : 'gh gave no answer');
+      throw new StoreError(`${failed}: ${why}.`, 'check gh auth status and the network, then retry.');
+    }
   }
 
   // The tip GitHub serves for a store branch, or null when the branch does not exist.
@@ -291,15 +324,22 @@ class EvidenceStore {
   // crashed, says nothing, or only what it warned of before: then how it ended is the one clue.
   #why(result) {
     if (result.timedOut) return 'Git ran out of time on this computer';
-    const said = gitSaid(result.err, this.#dir, 3);
+    const said = gitSaid(result.err, this.#hidden, 3);
     if (!said) return noReason(result);
     return `Git said: ${said}${/^(?:warning|hint):/i.test(said) && !result.ok ? `; ${noReason(result)}` : ''}`;
   }
 
-  // One look at the checkout before any step. `none` is the exit code by which Git says that there is no such thing.
-  #seen(args, what, none = 0) {
+  // Folders of this computer that a stop names by what they are: their paths hold the account's name.
+  get #hidden() {
+    const homes = [os.homedir(), this.#environment.HOME, this.#environment.USERPROFILE].map(home => [home, '~']);
+    return [[this.#own, '<temp folder>'], [this.#dir, '<checkout>'], ...homes].map(([folder, words]) => [String(folder || '').replace(/[\\/]+$/, ''), words]).filter(([folder]) => folder.length > 2).sort(([a], [b]) => b.length - a.length);
+  }
+
+  // One look at the checkout before any step. `none` is the exit code by which Git says that there is no such thing,
+  // and `words` what it says then, for a code that has other causes too.
+  #seen(args, what, none = 0, words = null) {
     const read = this.#git(args);
-    if (!read.ok && (read.status === null || read.status !== none)) throw new StoreError(`${what} could not be read: ${this.#why(read)}.`, 'run the same store command again; if it stops here again, check the store checkout with git status.');
+    if (!read.ok && (read.status === null || read.status !== none || (words && !words.test(read.err)))) throw new StoreError(`${what} could not be read: ${this.#why(read)}.`, 'run the same store command again; if it stops here again, check the store checkout with git status.');
     return read.ok ? read.out : '';
   }
 
@@ -331,7 +371,7 @@ class EvidenceStore {
     try { this.#gitPath = this.#findGit({ env: this.#environment, platform: this.#platform, exclude: dir }); } catch { this.#gitPath = null; }
     if (!this.#gitPath) throw new StoreError('git was not found in an absolute PATH folder outside the store.', 'install Git, then retry.');
 
-    const top = this.#seen(['rev-parse', '--show-toplevel'], 'the top folder of the store checkout', 128);
+    const top = this.#seen(['rev-parse', '--show-toplevel'], 'the top folder of the store checkout', 128, /not a git repository|must be run in a work tree/i);
     let real = '';
     try { real = top ? this.#fs.realpathSync.native(top.trim()) : ''; } catch { real = ''; }
     if (!real || !this.#same(real, dir)) throw new StoreError('the --store folder is not the top of a Git checkout.', 'name the store checkout\'s top folder.');
@@ -349,10 +389,8 @@ class EvidenceStore {
     const head = this.#seen(['symbolic-ref', '-q', 'HEAD'], 'the branch of the store checkout', 1).trim();
     if (head !== `refs/heads/${this.#branch}`) throw new StoreError(`the store checkout is not on the bound branch ${this.#branch}.`, `switch the store checkout to ${this.#branch}.`);
 
-    let repo;
-    try { repo = this.#readGitHub(`repos/${bound.store.repository}`); } catch { repo = null; }
-    if (!repo) throw new StoreError('GitHub could not be read, so the store was not checked as private and writable.', 'check gh auth status and the network, then retry.');
-    if (typeof repo.full_name !== 'string' || repo.full_name.toLowerCase() !== wanted) throw new StoreError('GitHub names a different repository for the store.', 'check the store binding.');
+    const repo = this.#askGitHub(`repos/${bound.store.repository}`, 'the store could not be checked on GitHub as private and writable');
+    if (typeof repo?.full_name !== 'string' || repo.full_name.toLowerCase() !== wanted) throw new StoreError('GitHub names a different repository for the store.', 'check the store binding.');
     if (repo.private !== true) throw new StoreError('the evidence store is not private.', 'make the store private before any upload.');
     if (repo.permissions?.push !== true) throw new StoreError('this account cannot write to the evidence store.', 'sign gh in with an account that can write to it.');
     if (repo.default_branch !== this.#branch) throw new StoreError('the bound store branch is not the store\'s default branch.', 'fix the store branch in the programme file.');
@@ -393,7 +431,7 @@ class EvidenceStore {
     if (this.#lock) this.#lock.release();
     this.#lock = null;
     // Another program can hold a file there open for a moment. What was saved does not hang on it.
-    if (this.#own) { try { removeHeld(this.#own, { fs: this.#fs }); } catch (error) { this.#say(`Toolkit store: the temp folder ${this.#own} could not be removed (${error?.code || 'unknown'}); it is safe to remove.\n`); } }
+    if (this.#own) { try { removeHeld(this.#own, { fs: this.#fs, timeoutMs: HELD_MS }); } catch (error) { this.#say(`Toolkit store: the folder ${path.basename(this.#own)} in this computer's temp folder could not be removed (${error?.code || 'unknown'}); it is safe to remove.\n`); } }
     this.#own = null;
   }
 
@@ -414,6 +452,16 @@ class EvidenceStore {
     return { ahead, behind };
   }
 
+  // The names a Git step lists with a zero byte behind each.
+  #list(args, stopped) { return this.#must(args, stopped, 'run the same store command again.').split('\0').filter(Boolean); }
+
+  // The other names in Git of the one file or folder that this disk has at `file`.
+  #oneHere(file, spelled) {
+    const others = [...(spelled.get(letters(file)) || [])].filter(name => name !== file);
+    const real = others.length ? this.#onDisk(file) : null;
+    return real === null ? [] : others.filter(name => this.#onDisk(name) === real);
+  }
+
   #merging() { return this.#ask(['rev-parse', '--quiet', '--verify', 'MERGE_HEAD'], 'the store checkout could not say whether it has a half-done merge'); }
 
   // No half-done merge and nothing staged, so a step commits only its own work. The checkout is
@@ -426,7 +474,14 @@ class EvidenceStore {
       const staged = this.#must(['diff', '--cached', '--name-only', '--no-renames', '-z'], 'the staged change could not be read.', 'run the same store command again.').split('\0').filter(Boolean);
       if (!staged.length || !staged.every(file => under(mine, file))) throw new StoreError('the store checkout already has staged changes.', 'unstage them (git restore --staged) so only the named paths are committed.');
     }
-    if (cleanTree && this.#changed({ staged: false })) throw new StoreError('the store checkout has changed tracked files.', 'save or restore them first.');
+    if (cleanTree && this.#changed({ staged: false })) {
+      const changed = this.#list(['diff', '--name-only', '--no-renames', '-z'], 'the changed files could not be read.');
+      const spelled = spellings(this.#list(['ls-files', '-z'], 'the tracked files could not be listed.'));
+      // Neither a save nor a restore makes these clean: the disk has one text where the store has two.
+      const one = changed.map(file => [file, ...this.#oneHere(file, spelled)]);
+      if (one.every(names => names.length > 1)) throw new StoreError(`the store holds ${firstOf(one[0])}, which are one file on this disk, so this checkout always has a changed file.`, 'do this step from a store checkout on a disk that keeps capital and small letters apart, such as one on Linux.');
+      throw new StoreError('the store checkout has changed tracked files.', 'save or restore them first.');
+    }
     const { ahead, behind } = this.#position();
     if (!Number.isInteger(ahead)) throw new StoreError('the store branch has no fetched remote copy to compare with.', 'run sync first.');
     this.#resumed = ahead;
@@ -439,7 +494,7 @@ class EvidenceStore {
   // finds it again.
   #follow() {
     this.#found = this.#landedPlaces(this.#sha('HEAD'), this.#tracking);
-    this.#must(['merge', '--ff-only', '--quiet', this.#tracking], BEHIND, CLEAR_WAY);
+    this.#must([...FAST_FORWARD, this.#tracking], BEHIND, CLEAR_WAY);
     this.#told.push(...this.#found);
   }
 
@@ -520,7 +575,7 @@ class EvidenceStore {
     // Git found a conflict and names no file for it, as when one side split a folder into equal halves
     // and the other added a file to it. The same two sides give the same answer every time.
     const told = this.#git(['merge-tree', '--write-tree', '--name-only', '--messages', ours, tip]).out.split(/\r?\n/).find(line => line.startsWith('CONFLICT'));
-    return stop(told ? `a conflict that has no file to keep both versions of. Git said: ${gitSaid(told, this.#dir)}` : 'a conflict Git named no file for',
+    return stop(told ? `a conflict that has no file to keep both versions of. Git said: ${gitSaid(told, this.#hidden)}` : 'a conflict Git named no file for',
       'trying again here stops the same way while the store stays like this: copy your new files out of the store checkout, then do the same step in a fresh clone of the store.');
   }
 
@@ -772,13 +827,13 @@ class EvidenceStore {
   // Reads the bound branch: null, or why it could not be read (toolkit-store-push.cjs).
   #readStore() {
     const read = this.#git(['fetch', '--quiet', '--no-tags', '--no-recurse-submodules', 'origin', `+refs/heads/${this.#branch}:${this.#tracking}`], { timeout: this.#budget.network(120000) });
-    return read.ok ? null : { ...readFailure(read), doubt: false };
+    return read.ok ? null : { ...readFailure(read, this.#hidden), doubt: false };
   }
 
   // A plain push of the bound branch, naming the exact commit that was checked: null, or why it failed.
   #send(commit) {
     const push = this.#git(['push', '--quiet', '--porcelain', 'origin', `${commit}:refs/heads/${this.#branch}`], { timeout: this.#budget.network(180000) });
-    return push.ok ? null : readFailure(push);
+    return push.ok ? null : readFailure(push, this.#hidden);
   }
 
   // Gets HEAD into the store: reads the store, merges what moved, checks what is new and pushes, again
@@ -857,17 +912,18 @@ class EvidenceStore {
   #commit(tree, head, message) {
     const failed = why => `the commit failed, so nothing was pushed: ${why}.`;
     const commit = this.#commitTree(tree, [head], message, failed);
-    this.#must(['merge', '--ff-only', '--quiet', commit], failed, FIX_NAMED);
+    this.#must([...FAST_FORWARD, commit], failed, FIX_NAMED);
     return commit;
   }
 
   #finish(commit, extra = {}) {
     const landed = this.#push();
     this.#readBack(landed.commit, landed.before);
+    if (!this.#contains(landed.commit, commit)) throw new StoreError(`commit ${commit.slice(0, 7)} was made and is not in what was sent, so its files are not in the store.`, 'run the same store command again.');
     // The checkout follows after the race is won. A local file in the way leaves it behind, and the next
     // step says so; what was saved is in the store either way.
     let current = false;
-    try { current = this.#sha('HEAD') === landed.commit || this.#git(['merge', '--ff-only', '--quiet', landed.commit]).ok; } catch (error) { if (!(error instanceof StoreError)) throw error; }
+    try { current = this.#sha('HEAD') === landed.commit || this.#git([...FAST_FORWARD, landed.commit]).ok; } catch (error) { if (!(error instanceof StoreError)) throw error; }
     return { store: this.#store, branch: this.#branch, commit: landed.commit, ...(landed.commit !== commit ? { merged_remote: true } : {}), read_back: true, ...(current ? {} : { checkout_behind: true }), ...(this.#resumed ? { resumed: this.#resumed } : {}), ...this.#places(), ...extra };
   }
 
@@ -879,61 +935,43 @@ class EvidenceStore {
     return { ...(beside.length ? { conflicts: beside.map(({ file }) => file), kept_ours: beside.map(({ ours }) => ours) } : {}), ...(moved.length ? { moved: moved.map(({ file }) => file), now_at: moved.map(({ now }) => now) } : {}) };
   }
 
-  // Whether the store already holds every file under each named path exactly as it is here: the path
-  // has tracked files, none changed or missing, none Git was told not to look at (its tag is not H),
-  // and no file Git does not track (an ignored one too). Asked only when HEAD is the store's tip as
-  // this run read it.
-  #alreadyStored(files) {
-    if (!this.#ask(['diff', '--quiet', 'HEAD', '--', ...files], 'the files could not be compared with the store')) return false;
-    return this.#tracked(files) && !this.#untracked(files).length;
-  }
-
   // The files under these paths that Git does not track, the ignored ones too unless `rules` leaves them out.
   #untracked(files, rules = []) { return this.#must(['ls-files', '-z', '--others', ...rules, '--', ...files], 'the files Git does not track could not be listed.', 'run the same store command again.').split('\0').filter(Boolean); }
 
-  // Whether each named path has files Git tracks, none of which it was told not to look at.
-  #tracked(files) {
-    return files.every(file => {
-      const entries = this.#must(['ls-files', '-z', '-v', '--', file], 'the tracked files could not be listed.', 'run the same store command again.').split('\0').filter(Boolean);
-      return entries.length > 0 && entries.every(entry => entry.startsWith('H '));
-    });
-  }
-
   // Stops a save or a move that would leave a file of the named paths out without a word: one written in other letters
   // than Git or the folder has it, one in a folder Git cannot open, one Git was told not to look at, or one Git does
-  // not see. The files Git ignores are left to the step.
-  #nothingLeftOut(files, { moving = false } = {}) {
-    const nothing = `Nothing was ${moving ? 'moved' : 'saved'}.`;
+  // not see. The files Git ignores are left to the step. `target` is where a move goes to. Returns every way Git spells
+  // its files and folders.
+  #nothingLeftOut(files, target = null) {
+    const nothing = `Nothing was ${target ? 'moved' : 'saved'}.`;
     const listed = this.#must(['ls-files', '-z', '-v'], 'the tracked files could not be listed.', 'run the same store command again.').split('\0').filter(Boolean).map(entry => ({ mark: entry[0], file: entry.slice(2) }));
-    this.#sameLetters(files, listed.map(({ file }) => file), moving, nothing);
+    const tracked = new Set(listed.map(({ file }) => file));
+    const spelled = spellings(tracked);
+    this.#sameLetters(files, tracked, spelled, Boolean(target), nothing);
+    if (target) this.#sameFolder(target, spelled, nothing);
     const others = this.#allOpened(files, nothing);
     const unseen = listed.filter(({ mark, file }) => /[a-zS]/.test(mark) && under(files, file)).map(({ file }) => file);
     if (unseen.length) throw new StoreError(`Git was told not to look at ${unseen.length} file(s) under the named paths, so a change in them would not be saved: ${firstOf(unseen)}. ${nothing}`, 'undo that in the store checkout with git update-index --no-assume-unchanged --no-skip-worktree -- <file>, then run the same store command again.');
     for (const file of files) {
-      if (!this.#holdsFile(file) || [...listed.map(entry => entry.file), ...others].some(name => under([file], name))) continue;
+      if (!this.#filesAt(file).length || [...tracked, ...others].some(name => under([file], name))) continue;
       throw new StoreError(`Git sees no file at ${file}, so it would not be saved. ${nothing}`, 'when it is inside a Git repository of its own, copy the files out of that one first; then run the same store command again.');
     }
+    return spelled;
   }
 
   // Git finds a file by the letters it is typed in. Where the disk takes capital and small letters as the same, a path
   // typed in other letters than the folder shows hides the new files in it, and one in other letters than Git has
   // hides the changed ones, both without a word. So each path is typed as both have it, or the step stops.
-  #sameLetters(files, tracked, moving, nothing) {
-    const spelled = new Map(); // in small letters: every way Git has that file or folder
-    for (const file of tracked) for (let end = file.length; end > 0; end = file.lastIndexOf('/', end - 1)) {
-      const name = file.slice(0, end);
-      const small = name.toLowerCase();
-      if (!spelled.has(small)) spelled.set(small, new Set());
-      else if (spelled.get(small).has(name)) break;
-      spelled.get(small).add(name);
-    }
+  #sameLetters(files, tracked, spelled, moving, nothing) {
     for (const file of files) {
+      // One file, typed as Git has it, hides nothing, whatever the letters of its folders on the disk.
+      if (tracked.has(file) && spelled.get(letters(file)).size === 1) continue;
       const real = this.#onDisk(file);
-      const disk = real !== file && real?.toLowerCase() === file.toLowerCase() ? real : file;
+      const disk = real !== null && letters(real) === letters(file) ? real : file;
       let git = file;
       for (let end = file.length; end > 0 && git === file; end = file.lastIndexOf('/', end - 1)) {
         const typed = file.slice(0, end);
-        const ways = [...(spelled.get(typed.toLowerCase()) || [])];
+        const ways = [...(spelled.get(letters(typed)) || [])];
         // A folder above is right in any letters Git has. The path itself is not: two of Git's can be one on this disk.
         if (end < file.length && ways.includes(typed)) break;
         const other = ways.find(name => name !== typed && !under(files, name + file.slice(end)) && this.#onDisk(name) === this.#onDisk(typed));
@@ -941,8 +979,22 @@ class EvidenceStore {
       }
       if (git === file && under(files, disk)) continue;
       const names = [...new Set([git, disk])];
-      const next = names.length === 1 ? `type it as ${git}` : moving ? `give it the letters Git has, ${git}, on the disk too, and type it so` : `name it both ways, --path ${names.join(' --path ')}`;
+      const both = git !== file && spelled.get(letters(file)).has(file); // two of Git's are one here
+      const apart = tracked.has(file) ? 'do this step from a store checkout on a disk that keeps capital and small letters apart, such as one on Linux' : 'move its files one at a time, each by the name Git has';
+      const next = moving && both ? apart : names.length === 1 ? `type it as ${git}` : moving ? `give it the letters Git has, ${git}, on the disk too, and type it so` : `name it both ways, --path ${names.join(' --path ')}`;
       throw new StoreError(`${file} has other capital or small letters in ${[git !== file && `Git (${git})`, disk !== file && `the folder (${disk})`].filter(Boolean).join(' and in ')}, so a file there would be left out. ${nothing}`, `${next}, then run the store command again.`);
+    }
+  }
+
+  // A moved file goes into the folders that are there: in other letters than Git or the disk has them, the store would
+  // get a second folder that is the same one here.
+  #sameFolder(target, spelled, nothing) {
+    for (let end = target.lastIndexOf('/'); end > 0; end = target.lastIndexOf('/', end - 1)) {
+      const typed = target.slice(0, end);
+      if (spelled.get(letters(typed))?.has(typed)) return;
+      const real = this.#onDisk(typed);
+      const right = this.#oneHere(typed, spelled)[0] || (real !== null && letters(real) === letters(typed) ? real : typed);
+      if (right !== typed) throw new StoreError(`the folder ${typed} is there in other capital or small letters (${right}), so the store would get a second one. ${nothing}`, `type it as ${right}${target.slice(end)}, then run the store command again.`);
     }
   }
 
@@ -1038,26 +1090,91 @@ class EvidenceStore {
     this.#checkMessage(message);
     this.#fetch();
     this.#ready({ mine: files });
-    this.#nothingLeftOut(files);
+    const spelled = this.#nothingLeftOut(files);
     // An ignored file the store already tracks is saved like any other.
     const ignored = this.#untracked(files, ['--ignored', '--exclude-standard']);
     if (ignored.length) throw new StoreError(`Git ignores ${ignored.length} file(s) under the named paths, so they would not be saved: ${firstOf(ignored)}. Nothing was saved.`, 'rename them or change the ignore rule that covers them, or move the ones you do not want out of the named path, then run the same store command again.');
-    this.#must(['add', '--ignore-removal', '--', ...files], why => `git add refused the paths: ${why}.`, FIX_NAMED);
-    // What another writer staged elsewhere since is theirs to save. A file they moved away and we named is new here.
-    const head = this.#sha('HEAD');
-    const entries = this.#staged(head).filter(({ file }) => under(files, file)).map(entry => (entry.from && !under(files, entry.from) ? { ...entry, status: 'A', score: null, from: null } : entry));
+    const { head, entries, tree } = this.#take(files, spelled);
     // The same save run again: the files are already in the kept commit, or already in the store because
     // that commit landed (another store command in this checkout pushes it too).
     const { ahead, behind } = entries.length ? {} : this.#position();
-    if (ahead === 0 && behind === 0 && this.#alreadyStored(files)) return { store: this.#store, branch: this.#branch, commit: this.#sha('HEAD'), files: files.length, already_stored: true, ...this.#places() };
-    if (ahead > 0 && this.#tracked(files)) return this.#finish(this.#must(['rev-parse', 'HEAD'], 'HEAD could not be read.', 'run the same store command again.').trim(), { files: files.length });
-    let scan;
-    try { scan = this.#check(entries).stop; } catch (error) { scan = error; }
-    // Only what this save staged is taken back.
-    if (scan) { this.#git(['reset', '--quiet', '--', ...files]); throw scan; }
-    const lines = [...entries.filter(({ from }) => from).map(({ from }) => goneLine(from, head)), ...entries.map(heldLine)];
-    const tree = this.#treeWith(head, lines, why => `the commit failed, so nothing was pushed: ${why}.`);
+    const there = files.every(file => this.#filesAt(file).length);
+    if (there && ahead === 0 && behind === 0) return { store: this.#store, branch: this.#branch, commit: this.#sha('HEAD'), files: files.length, already_stored: true, ...this.#places() };
+    if (there && ahead > 0) return this.#finish(this.#must(['rev-parse', 'HEAD'], 'HEAD could not be read.', 'run the same store command again.').trim(), { files: files.length });
+    if (!entries.length) this.#check(entries); // says that nothing would change
     return this.#finish(this.#commit(tree, head, message), { files: files.length });
+  }
+
+  // Stages the named files and makes the tree of the commit: { head, entries, tree }. It goes on only when that tree
+  // has the text of every file the disk has there; one written in between is taken again. A stop takes back what it staged.
+  #take(files, spelled) {
+    for (let takes = 1; ; takes += 1) {
+      this.#must(['add', '--ignore-removal', '--', ...files], why => `git add refused the paths: ${why}.`, FIX_NAMED);
+      const head = this.#sha('HEAD');
+      try {
+        const entries = this.#ownChange(files, spelled, head);
+        const { stop } = this.#check(entries, { empty: true });
+        if (stop) throw stop;
+        const lines = [...entries.filter(({ from }) => from).map(({ from }) => goneLine(from, head)), ...entries.map(heldLine)];
+        const tree = entries.length ? this.#treeWith(head, lines, why => `the commit failed, so nothing was pushed: ${why}.`) : head;
+        const out = this.#notIn(tree, files);
+        if (!out.length) return { head, entries, tree };
+        if (takes === TAKES) throw new StoreError(`Git did not take ${out.length} file(s) under the named paths as they are on the disk, so they would be left out: ${firstOf(out)}. Nothing was saved.`, 'write them once more, so that Git sees a change, then run the same store command again.');
+      } catch (error) {
+        this.#git(['reset', '--quiet', '--', ...files]);
+        throw error;
+      }
+    }
+  }
+
+  // What the named files change against `head`, each by the name it was saved under. What another writer staged
+  // elsewhere since is theirs to save, and a file they moved away and we named is new here.
+  #ownChange(files, spelled, head) {
+    const staged = this.#staged(head);
+    // Git puts a new file of a folder it has in two spellings into the one it meets first, named or not.
+    const strays = staged.filter(({ status, file }) => status !== 'D' && status !== 'M' && !under(files, file)).map(entry => ({ entry, typed: this.#asNamed(files, entry.file) })).filter(({ typed }) => typed);
+    // Of two files in Git that are one here, the disk has one text. It is no change of the other one.
+    const twins = staged.filter(({ status, file }) => status === 'M' && under(files, file)).map(entry => ({ entry, others: this.#oneHere(entry.file, spelled) })).filter(({ others }) => others.length);
+    const held = twins.length ? this.#files(head, why => `the files in the store checkout could not be read: ${why}.`, twins.flatMap(({ entry, others }) => [entry.file, ...others])) : null;
+    const back = twins.filter(({ entry, others }) => {
+      const texts = others.map(name => held.get(name)?.sha);
+      if (texts.includes(entry.sha)) return true;
+      if (texts.every(sha => sha === held.get(entry.file).sha)) return false;
+      throw new StoreError(`the store holds ${firstOf([entry.file, ...others])}, which are one file on this disk, so your text would replace one of them. Nothing was saved.`, 'put your text in a file with a new name, then save that one.');
+    });
+    const lines = [...strays.flatMap(({ entry, typed }) => [goneLine(entry.file, head), heldLine({ ...entry, file: typed })]), ...back.map(({ entry: { file } }) => heldLine({ ...held.get(file), file }))];
+    if (lines.length) this.#must(['update-index', '-z', '--index-info'], 'the staged files could not be given the names they were saved by.', 'run the same store command again.', { input: lines.join('') });
+    return (lines.length ? this.#staged(head) : staged).filter(({ file }) => under(files, file)).map(entry => (entry.from && !under(files, entry.from) ? { ...entry, status: 'A', score: null, from: null } : entry));
+  }
+
+  // The name below the named paths of a file that Git has in other letters, when the two are one file here; else null.
+  #asNamed(files, name) {
+    const folder = files.find(file => under([letters(file)], letters(name)));
+    const typed = folder && folder + name.slice(folder.length);
+    const real = typed ? this.#onDisk(name) : null;
+    return real !== null && real === this.#onDisk(typed) ? typed : null;
+  }
+
+  // The files the disk has under the named paths whose text `tree` lacks there. Git's own list of what changed is not
+  // asked: it takes a file of the same size and time as unchanged. A text counts as Git would store it now, or byte for
+  // byte, since Git keeps the line ends a stored file has.
+  #notIn(tree, files) {
+    const held = this.#files(tree, why => `what would be saved could not be read: ${why}.`, files);
+    const spelled = spellings(held.keys());
+    const here = [...new Set(files.flatMap(file => this.#filesAt(file)))];
+    const out = [];
+    let left = [];
+    for (const file of here) {
+      const names = [file, ...this.#oneHere(file, spelled)].filter(name => held.has(name));
+      if (!names.length) out.push(file);
+      else if (this.#look(file)?.isFile()) left.push({ file, texts: names.map(name => held.get(name).sha) }); // a link has no text of its own
+    }
+    for (const flags of [[], ['--no-filters']]) {
+      if (!left.length) break;
+      const made = this.#must(['hash-object', ...flags, '--stdin-paths'], 'the files under the named paths could not be read again.', 'run the same store command again.', { input: `${left.map(({ file }) => (/["\\\n\r\t]/.test(file) ? JSON.stringify(file) : file)).join('\n')}\n` }).split(/\r?\n/);
+      left = left.filter(({ texts }, index) => !texts.includes(made[index]));
+    }
+    return [...out, ...left.map(({ file }) => file)];
   }
 
   move({ from, to, message }) {
@@ -1067,28 +1184,39 @@ class EvidenceStore {
     if (!this.#inside(`${target}/`)) throw new StoreError(`${target} is outside the store folders this command writes (${this.#allowed.join(', ')}).`, 'move it under one of those folders.');
     this.#checkMessage(message);
     this.#fetch();
-    this.#finishStoppedMove(source, target, message);
-    this.#ready({ cleanTree: true });
+    const ended = this.#finishStoppedMove(source, target, message);
+    // What was changed at the new place since the files went there is theirs to save, and is named.
+    this.#ready(ended ? { mine: [target] } : { cleanTree: true });
+    const edited = ended ? this.#list(['diff', '--name-only', '--no-renames', '-z', 'HEAD', '--', target], 'the files that moved could not be compared.') : [];
     if (!this.#realInside(source) || this.#exists(target)) {
-      const again = this.#movedBefore(source, target);
+      const again = this.#movedBefore(source, target, edited);
       if (again) return again;
       if (!this.#realInside(source)) throw new StoreError(`${source} does not exist in the store checkout or leads out of it through a link.`, 'name a tracked file or folder.');
       throw new StoreError(`${target} already exists.`, 'pick a new target path.');
     }
-    this.#nothingLeftOut([source], { moving: true });
-    const left = this.#nothingUnsaved(source);
-    // The move is what HEAD holds at the source, under the target's name, and it is checked before a file moves. A pure
-    // rename brings no new content, so the check refuses only a link, a nested repository or a target outside the folders.
+    this.#nothingLeftOut([source], target);
+    // The move is what HEAD holds at the source, under the target's name, and it is checked before a file moves.
     const head = this.#sha('HEAD');
-    const held = this.#files(head, why => `${source} could not be read in the store checkout: ${why}.`, [source]);
-    const lines = [...[...held.keys()].map(file => goneLine(file, head)), ...[...held].map(([file, entry]) => heldLine({ ...entry, file: `${target}${file.slice(source.length)}` }))];
-    // Git says itself what is wrong with a source it does not hold.
-    const tree = held.size ? this.#treeWith(head, lines, why => `the move could not be made, and nothing was moved: ${why}.`) : null;
-    if (tree) this.#checkMove(head, tree);
+    const tree = this.#movedTree(head, this.#heldAt(head, source), source, target);
+    if (!tree) throw new StoreError(`${source} is not in the store, so there is nothing to move there.`, 'commit it with save first, then move it.');
+    const left = this.#nothingUnsaved(source);
     // git mv needs the target's folder; create it inside the checkout (a link on the way is refused).
     this.#makeParent(target);
-    this.#must(['mv', '--', source, target], why => `git mv could not move ${source}: ${why}.`, (why, err) => (NOT_TRACKED.test(err) ? 'commit it with save first, then move it.' : FIX_NAMED));
+    this.#must(['mv', '--', source, target], why => `git mv could not move ${source}: ${why}.`, FIX_NAMED);
     return this.#finish(this.#commit(tree, head, message), { from: source, to: target, ...(left.length ? { left_out: left } : {}) });
+  }
+
+  // The files a commit holds at `source`.
+  #heldAt(head, source) { return this.#files(head, why => `${source} could not be read in the store checkout: ${why}.`, [source]); }
+
+  // The tree of `head` with these files of `source` at `target`, checked, or null when there are none. A pure rename
+  // brings no new content, so the check refuses only a link, a nested repository or a target outside the folders.
+  #movedTree(head, held, source, target) {
+    if (!held.size) return null;
+    const lines = [...[...held.keys()].map(file => goneLine(file, head)), ...[...held].map(([file, entry]) => heldLine({ ...entry, file: `${target}${file.slice(source.length)}` }))];
+    const tree = this.#treeWith(head, lines, why => `the move could not be made, and nothing was moved: ${why}.`);
+    this.#checkMove(head, tree);
+    return tree;
   }
 
   #checkMove(head, tree) {
@@ -1099,10 +1227,12 @@ class EvidenceStore {
   // Stops a move of a folder that holds a file the store lacks, since Git moves only what it tracks. Returns the
   // files there that Git is told to ignore, which the answer names.
   #nothingUnsaved(source) {
-    if (this.#at('HEAD', source) === null) return []; // git mv says so itself
     const unsaved = this.#untracked([source], ['--exclude-standard']);
     if (unsaved.length) throw new StoreError(`${source} holds ${unsaved.length} file(s) that are not in the store, so the move would leave them out: ${firstOf(unsaved)}. Nothing was moved.`, 'save them first with save, or move them out of that folder, then run the same store command again.');
-    return this.#untracked([source]);
+    const ignored = this.#untracked([source]);
+    const changed = this.#notIn('HEAD', [source]).filter(file => !ignored.includes(file));
+    if (changed.length) throw new StoreError(`${source} holds ${changed.length} file(s) whose text is not the one in the store: ${firstOf(changed)}. Nothing was moved.`, 'write them once more, so that Git sees a change, and save them; then run the same store command again.');
+    return ignored;
   }
 
   // What a commit or tree holds at one path: "<mode> <type> <sha>", or null when it holds nothing there.
@@ -1118,39 +1248,42 @@ class EvidenceStore {
     return was !== null && was === this.#at(after, target) && this.#at(after, source) === null && this.#at(before, target) === null;
   }
 
-  // A run of this move that was stopped before its commit left the move staged, or, stopped inside
-  // `git mv`, made on disk and not staged. When what is there is exactly this move, it is committed now;
-  // anything else is left as it is, and #ready says what is in the way.
+  // A run of this move that was stopped before its commit left the files at the new place, staged there or, stopped
+  // inside `git mv`, not staged. When every file HEAD holds at `source` is now at `target` and nothing else is
+  // staged, the move is committed now, with the texts HEAD holds: a file changed since stays changed there. Anything
+  // else is left as it is, and #ready says what is in the way. Returns whether it made the commit.
   #finishStoppedMove(source, target, message) {
-    if (this.#merging()) return;
-    const clean = !this.#changed();
-    if (clean && (this.#exists(source) || !this.#exists(target) || this.#at('HEAD', source) === null || this.#at('HEAD', target) !== null)) return;
-    if (clean) this.#must(['add', '--all', '--', source, target], 'the move an earlier run began could not be read.', 'run the same store command again.');
-    const tree = this.#git(['write-tree']);
-    if (tree.timedOut) throw new StoreError(`the move an earlier run began could not be read: ${this.#why(tree)}.`, 'run the same store command again.');
+    if (this.#merging() || !this.#exists(target)) return false;
     const head = this.#sha('HEAD');
-    const entries = this.#staged(head);
-    const whole = tree.ok && entries.length > 0 && entries.every(({ status, score, from, file }) => status === 'R' && score === 100 && (from === source || from.startsWith(`${source}/`)) && (file === target || file.startsWith(`${target}/`)));
-    let refused = null;
-    if (whole && this.#isMove(head, tree.out.trim(), source, target)) {
-      try { this.#check(entries); } catch (error) { refused = error; }
-      if (!refused) { this.#commit(tree.out.trim(), head, message); return; }
-    }
-    if (clean) this.#git(['reset', '--quiet', '--', source, target]);
-    if (refused) throw refused;
+    const held = this.#heldAt(head, source);
+    const went = [...held].map(([file, entry]) => ({ ...entry, file: `${target}${file.slice(source.length)}` }));
+    if (!held.size || this.#at(head, target) !== null || [...held.keys()].some(file => this.#exists(file)) || !went.every(({ file }) => this.#exists(file))) return false;
+    if (!this.#list(['diff', '--cached', '--name-only', '--no-renames', '-z'], 'the staged change could not be read.').every(file => under([source, target], file))) return false;
+    const tree = this.#movedTree(head, held, source, target);
+    const failed = why => `the commit failed, so nothing was pushed: ${why}.`;
+    // Git's list gets the part of the move it lacks, and the branch then moves on without a look at the files.
+    const listed = new Set(this.#list(['ls-files', '-z', '--', source, target], 'the tracked files could not be listed.'));
+    const lines = [...[...held.keys()].filter(file => listed.has(file)).map(file => goneLine(file, head)), ...went.filter(({ file }) => !listed.has(file)).map(heldLine)];
+    if (lines.length) this.#must(['update-index', '-z', '--index-info'], failed, FIX_NAMED, { input: lines.join('') });
+    const commit = this.#commitTree(tree, [head], message, failed);
+    this.#must(['update-ref', '-m', 'toolkit store move', 'HEAD', commit, head], failed, FIX_NAMED);
+    return true;
   }
 
   // The answer for a move whose source is gone or whose target is taken, when an earlier commit made this
   // very move: sent now if the store lacks it, already_moved if the store has it. Null when none did.
-  #movedBefore(source, target) {
+  // `edited` names files at the new place whose text there is not the one that moved.
+  #movedBefore(source, target, edited = []) {
     if (this.#at('HEAD', target) === null) return null;
     // A move moves what the store holds: a file put at the old name since is no part of it, and is named.
     const since = this.#exists(source) && this.#at('HEAD', source) === null ? this.#untracked([source]) : [];
-    // The store never deletes a file, so the commits that took one away from `source` are moves, and few.
-    const made = this.#must(['log', '--format=%H', '--no-merges', '--no-renames', '--no-follow', '--no-show-signature', '--diff-filter=D', 'HEAD', '--', source], 'the earlier moves could not be read.', 'run the same store command again.', { timeout: 300000 }).split(/\r?\n/).filter(Boolean)
+    // The store never deletes a file, so the commits that took one away from `source` are moves, and few. A merge is
+    // one when somebody committed theirs while the files had moved.
+    const made = this.#must(['log', '--format=%H', '--diff-merges=first-parent', '--no-renames', '--no-follow', '--no-show-signature', '--diff-filter=D', 'HEAD', '--', source], 'the earlier moves could not be read.', 'run the same store command again.', { timeout: 300000 }).split(/\r?\n/).filter(Boolean)
       .find(commit => this.#isMove(`${commit}^`, commit, source, target));
     if (!made) return null;
-    const left = since.length ? { left_out: since } : {};
+    const out = [...since, ...edited];
+    const left = out.length ? { left_out: out } : {};
     if (!this.#contains(this.#tracking, made)) return this.#finish(this.#sha('HEAD'), { from: source, to: target, ...left });
     if (this.#at(this.#tracking, target) === null || this.#at(this.#tracking, source) !== null) throw new StoreError(`the store already has this move (commit ${made.slice(0, 7)}), and ${source} or ${target} changed there since.`, 'run sync, look at both paths, then name what is still to move and a new target path.');
     return { store: this.#store, branch: this.#branch, commit: made, from: source, to: target, already_moved: true, ...left, ...this.#pending() };
@@ -1194,7 +1327,7 @@ class EvidenceStore {
     if (stop) throw stop;
     this.#told.push(...side.places);
     const commit = this.#commitTree(side.tree, [ours, other], message, why => `the commit failed, so nothing was pushed: ${why}.`);
-    this.#must(['merge', '--ff-only', '--quiet', commit], failed, CLEAR_WAY);
+    this.#must([...FAST_FORWARD, commit], failed, CLEAR_WAY);
     return this.#finish(commit, { merged: branch });
   }
 
@@ -1211,7 +1344,7 @@ class EvidenceStore {
     // The store says what became of it, whatever the push said.
     const left = this.#checkAfter(`the delete of ${branch} was sent, and whether it is gone is not known`, 'run the same store command again; it says when the store has no such branch.', () => this.#remoteTip(branch));
     if (left && asked.ok) throw new StoreError(`the read-back still lists ${branch} on the store.`, 'check the store on GitHub.');
-    if (left) throw new StoreError(`the store did not delete ${branch}: ${left === tip ? readFailure(asked).reason : 'it moved meanwhile'}.`, 'fix what the reason names, if anything, then run the same store command again.');
+    if (left) throw new StoreError(`the store did not delete ${branch}: ${left === tip ? readFailure(asked, this.#hidden).reason : 'it moved meanwhile'}.`, 'fix what the reason names, if anything, then run the same store command again.');
     const deleted = read => this.#checkAfter(`${branch} is deleted from the store`, `check on GitHub that ${this.#branch} holds commit ${tip.slice(0, 7)}, the deleted branch's last one.`, read);
     const after = deleted(() => this.#remoteTip(this.#branch));
     if (!after || !['identical', 'behind'].includes(deleted(() => this.#compare(after, tip)))) throw new StoreError(`the read-back on GitHub does not show ${tip.slice(0, 7)} inside ${this.#branch}.`, 'tell the owner now; GitHub may still hold the commit.');
@@ -1236,11 +1369,11 @@ class EvidenceStore {
     throw new StoreError(`${file} could not be read in the store checkout (${error?.code || 'unknown'}).`, 'let this account read it, then run the same store command again.');
   }
 
-  // Whether a path is a file, or a folder with one somewhere in it. An empty folder holds no text to save.
-  #holdsFile(file) {
+  // Every file the disk has at a path: itself, or all below it. An empty folder holds no text to save.
+  #filesAt(file) {
     const seen = this.#look(file);
-    if (!seen || !seen.isDirectory()) return Boolean(seen);
-    try { return this.#fs.readdirSync(path.join(this.#dir, ...file.split('/'))).some(name => this.#holdsFile(`${file}/${name}`)); } catch (error) {
+    if (!seen || !seen.isDirectory()) return seen ? [file] : [];
+    try { return this.#fs.readdirSync(path.join(this.#dir, ...file.split('/'))).flatMap(name => this.#filesAt(`${file}/${name}`)); } catch (error) {
       if (error instanceof StoreError) throw error;
       throw new StoreError(`${file} could not be opened in the store checkout (${error?.code || 'unknown'}).`, 'let this account read it, then run the same store command again.');
     }

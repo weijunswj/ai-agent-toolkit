@@ -14,57 +14,12 @@ const { spawnSync } = require('node:child_process');
 const { gitSaid } = require('../scripts/toolkit-store-push.cjs');
 const { PLANTED, git, commitIn, merging, world, fresh, theirs } = require('./support/toolkit-store-world.cjs');
 
-const save = (...files) => ['save', ...files.flatMap(file => ['--path', file]), '--message', 'm'];
-const move = (from, to) => ['move', '--from', from, '--to', to, '--message', 'm'];
-const at = (w, file) => path.join(w.dir, ...file.split('/'));
-const read = (w, file) => (fs.existsSync(at(w, file)) ? fs.readFileSync(at(w, file), 'utf8') : null);
-const staged = w => git(w.dir, 'diff', '--cached', '--name-only', '--no-renames');
-const DIED = { status: 3221225794, stdout: '', stderr: '' };
-const DIED_SAID = /Git gave no reason \(exit code 3221225794\)/;
-const LATE = { status: null, stdout: '', stderr: '', error: { code: 'ETIMEDOUT' } };
-const fails = (w, match, result) => { w.hooks.onCall = args => (match(args) ? result : undefined); };
-// Another writer, once, right before the first Git step of one of these names.
-const during = (w, steps, write) => { let met = false; w.hooks.onCall = ([step]) => { if (!met && steps.includes(step)) { met = true; write(); } return undefined; }; };
-// What the store holds before the row.
-const held = (w, files) => { theirs(w, r => { for (const [file, text] of Object.entries(files)) r.put(file, text); }); fresh(w); };
-// Files the store holds that a disk may not be able to: a link, or two names that are one here.
-const heldInGit = (w, entries) => {
-  git(w.other, 'pull', '--quiet', '--ff-only', 'origin', 'main');
-  const blob = git(w.other, 'rev-parse', 'HEAD:archives/old/kept.md');
-  for (const [mode, file] of entries) git(w.other, 'update-index', '--add', '--cacheinfo', `${mode},${blob},${file}`);
-  git(w.other, 'commit', '--quiet', '-m', 'held'); git(w.other, 'push', '--quiet', 'origin', 'main');
-  for (const dir of [w.other, w.dir]) git(dir, 'config', 'core.symlinks', 'false');
-  git(w.other, 'reset', '--quiet', '--hard');
-  fresh(w);
-};
+const { save, move, at, read, staged, DIED, LATE, fails, during, held, heldInGit, ask, unsent, foldsLetters } = require('./support/toolkit-store-rows.cjs');
 
-// Asks every row and lists each wrong one, so one run shows them all.
-function ask(t, rows) {
-  const w = world(t);
-  const wrong = [];
-  for (const [index, [place, input, , arrange, said, holds, extra = {}]] of rows.entries()) {
-    const R = `archives/r${index}`;
-    fresh(w);
-    const argv = arrange(w, R);
-    const tip = w.remoteTip();
-    let run;
-    try { run = w.act(argv, extra); } catch (error) { run = { code: null, result: { stopped: `crash: ${error.message}` } }; }
-    w.hooks.onCall = null;
-    const line = run.code === 0 ? 'done' : run.result.stopped;
-    if (said === 'done' ? run.code !== 0 : run.code !== 1 || !said.test(line)) wrong.push(`${place} | ${input} | ${line}`);
-    else if (!holds(w, R, w.remoteTip() === tip, tip, run)) wrong.push(`${place} | ${input} | ${line} | but what it left is wrong`);
-    // Nothing of a row stays for the next one: `fresh` takes back files only.
-    if (merging(w)) git(w.dir, 'merge', '--abort');
-    for (const entry of git(w.dir, 'ls-files', '-v').split('\n')) if (!entry.startsWith('H ')) git(w.dir, 'update-index', '--no-assume-unchanged', '--no-skip-worktree', '--', entry.slice(2));
-  }
-  assert.deepEqual(wrong, []);
-}
-const unsent = (w, R, same) => same && staged(w) === '';
+const DIED_SAID = /Git gave no reason \(exit code 3221225794\)/;
 
 test('BREAKS: a path in the same letters, a file Git may look at and one it sees: each is asked of every named path', t => {
-  const probe = fs.mkdtempSync(path.join(os.tmpdir(), 'tk-letters-'));
-  const folds = fs.existsSync(path.join(path.dirname(probe), path.basename(probe).toUpperCase()));
-  fs.rmdirSync(probe);
+  const folds = foldsLetters();
   // A disk that keeps capital and small letters apart has nothing at a path in other letters.
   const letters = said => (folds ? said : /does not exist in the store checkout/);
   // How the disk writes a path that ends like this cannot be read, once the step has seen that it is there.
@@ -167,7 +122,7 @@ test('BREAKS: a stop gives the real reason, a change that landed is called lande
     ['after', 'the list of its branches dies', 'less', (w, R) => later(w, R, 'ls-remote', DIED), /^commit \w{7} was sent and the store took it; only the check afterwards did not finish: .* \(exit code 3221225794\)\.$/, landed],
     ['after', 'the read of the store dies after a move', 'less', (w, R) => { held(w, { [`${R}/b.md`]: 'mine\n' }); later(w, R, 'fetch', DIED); fs.rmSync(at(w, `${R}/a.md`)); return move(`${R}/b.md`, `${R}/a.md`); }, /was sent and the store took it; only the check afterwards did not finish: .* \(exit code 3221225794\)\.$/, landed],
     ['temp', 'no room for the hooks folder', 'new', mine, /^this computer's temp folder could not be written \(ENOSPC\), so nothing was done\.$/, unsent, without('mkdirSync', 'ENOSPC', /ai-agent-toolkit-store-\w+[\\/]hooks$/)],
-    ['temp', 'a refused save whose folder cannot be removed', 'less', (w, R) => { w.write(`${R}/a.md`, `key ${PLANTED}\n`); return save(`${R}/a.md`); }, /secret scan found 1 match/, (w, R, same, tip, run) => unsent(w, R, same) && /temp folder .* could not be removed \(EACCES\)/.test(run.err), without('rmSync', 'EACCES', OWN)],
+    ['temp', 'a refused save whose folder cannot be removed', 'less', (w, R) => { w.write(`${R}/a.md`, `key ${PLANTED}\n`); return save(`${R}/a.md`); }, /secret scan found 1 match/, (w, R, same, tip, run) => unsent(w, R, same) && /temp folder could not be removed \(EACCES\)/.test(run.err), without('rmSync', 'EACCES', OWN)],
   ]);
   // A version or a picture size hides no address behind it, and no mail host that starts like one.
   const shown = ['fatal: a/tool@1.2.json,eve@3.example', 'fatal: a/logo@2x.png@4.example', 'fatal: kim@1.2.3.example/x', 'fatal: lee@7.zip.example', 'fatal: bob%402x.example', 'fatal: ops@2x.example.'].filter(line => /\.example/.test(gitSaid(`${line}\n`)));

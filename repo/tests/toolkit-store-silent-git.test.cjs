@@ -101,7 +101,7 @@ test('BREAKS: a disk that is full or shut is named as that, and a file held open
   const held = { fs: { ...fs, rmSync: () => { throw Object.assign(new Error('held'), { code: 'EBUSY' }); } } };
   const run = w.act(save('archives/a.md'), held);
   done(run, 'a temp file held open');
-  assert.match(run.err, /^Toolkit store: the temp folder .*ai-agent-toolkit-store-\w+ could not be removed \(EBUSY\); it is safe to remove\.$/m);
+  assert.match(run.err, /^Toolkit store: the folder ai-agent-toolkit-store-\w+ in this computer's temp folder could not be removed \(EBUSY\); it is safe to remove\.$/m);
   assert.ok(w.remoteHas('archives/a.md'));
   done(w.act(merge), 'the merge, once the folder can be written');
   assert.ok(fs.readdirSync(w.tmp).every(name => path.basename(name).startsWith('ai-agent-toolkit-store-')) && fs.readdirSync(w.tmp).length === 1, 'every other run removed its own');

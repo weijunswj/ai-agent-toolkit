@@ -60,13 +60,21 @@ function noReason({ status = null, signal = null } = {}) {
   return `Git gave no reason${signal ? ` (ended by ${signal})` : Number.isInteger(status) ? ` (exit code ${status})` : ''}`;
 }
 
-// Why Git says a step failed, safe to print, or '' when it gave no reason. `folder`, the checkout's own
-// path, is left out. `most`: how many of its last reasons to give, each told once. The files Git lists under a
-// reason, each on a line of its own behind a tab, belong to it.
-function gitSaid(err, folder = null, most = 1) {
+// One folder's path as Git may write it: with either slash, in any letters, and never as the start of another name.
+function folderShape(folder) {
+  const parts = folder.split(/[\\/]+/).map(part => part.replace(/[^\w ]/g, '\\$&'));
+  return new RegExp(`${parts.join('[\\\\/]+')}(?![\\w-]|\\.\\w)`, 'gi');
+}
+
+// Why Git says a step failed, safe to print, or '' when it gave no reason. `hidden`: folders of this computer, each with
+// the words that stand for its path, [path, words]. `most`: how many of its reasons to give, each told once: the last
+// ones, and before them the first, which is the cause the others follow from. The files Git lists under a reason, each
+// on a line of its own behind a tab, belong to it.
+function gitSaid(err, hidden = [], most = 1) {
   const lines = String(err).replace(/:((?:\r?\n\t[^\r\n]+)+)/g, (_, files) => `: ${files.trim().split(/\r?\n\t/).join(', ')}`).split(/\r?\n/);
-  const reasons = [...new Set(lines.filter(text => /^(?:fatal|error|gpg):/.test(text)))].slice(-most);
-  const near = line => (folder ? [folder, folder.replace(/\\/g, '/')].reduce((text, name) => text.split(name).join('<checkout>'), line) : line);
+  const given = [...new Set(lines.filter(text => /^(?:fatal|error|gpg):/.test(text)))];
+  const reasons = given.length > most && most > 1 ? [given[0], ...given.slice(1 - most)] : given.slice(-most);
+  const near = line => hidden.reduce((text, [folder, words]) => text.replace(folderShape(folder), () => words), line);
   return (reasons.length ? reasons : [lines.filter(text => text.trim()).pop() || '']).map(line => plain(near(line)).replace(/[.:]$/, '')).join('; ');
 }
 
@@ -78,7 +86,7 @@ function gitSaid(err, folder = null, most = 1) {
 //   refused      trying again cannot fix it;
 //   unsure       anything else, tried again only a few times.
 // `doubt` says a push may have landed all the same, so only a read of the store can tell.
-function readFailure({ out = '', err = '', timedOut = false, status = null, signal = null }) {
+function readFailure({ out = '', err = '', timedOut = false, status = null, signal = null }, hidden = []) {
   if (timedOut) return { kind: 'unreachable', reason: 'it took too long', doubt: true };
   const text = `${out}\n${err}`;
   // The line `git push --porcelain` prints for the branch: `!<tab>from:to<tab>[rejected] (why)`.
@@ -99,7 +107,7 @@ function readFailure({ out = '', err = '', timedOut = false, status = null, sign
   if (UNREACHABLE.test(text)) return { kind: 'unreachable', reason: 'the network failed', doubt: true };
   // The line ended before the store said what became of the push.
   if (/^!\t[^\t\n]*\t\[remote failure\]/m.test(out)) return { kind: 'unreachable', reason: 'the store did not say how the push ended', doubt: true };
-  return { kind: 'unsure', reason: gitSaid(err) || noReason({ status, signal }), doubt: true };
+  return { kind: 'unsure', reason: gitSaid(err, hidden) || noReason({ status, signal }), doubt: true };
 }
 
 // One store command's time. It counts from the command's start on a clock no clock change moves, so
