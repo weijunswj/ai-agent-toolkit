@@ -65,6 +65,27 @@ test('from the managed checkout, a wildcard in quotes that may open a saved user
   ['.x', "Get-Content '\\\\localhost\\c$\\Users\\*\\.ai*\\us*\\*'"], ['.x', "Get-Content '//?/C:/Users/*/.ai*/us*/*'"],
 ]));
 
+// A folder with no wildcard gets the answer its spaced form gets, in a list and right behind `-Path:`.
+const PLAIN_FOLDERS = [
+  ['xx', 'Get-ChildItem -Path ../..'], ['..', 'Get-ChildItem -Path ../repo'],
+  ['.x', 'Get-ChildItem README.md,../..'], ['..', 'Get-ChildItem README.md,../repo'],
+  ['.x', "Get-ChildItem 'README.md','..\\..'"], ['..', "Get-ChildItem 'README.md','..\\repo'"],
+  ['.x', 'Get-ChildItem -Path:../..'], ['..', 'Get-ChildItem -Path:../repo'],
+  ['.x', "Get-ChildItem -LiteralPath:'..\\..\\'"], ['..', "Get-ChildItem -LiteralPath:'..\\..\\env'"],
+  ['.x', 'Get-ChildItem -Path:repo,../..'], ['..', 'Get-ChildItem -Path:repo,../repo'],
+  ['.x', 'Get-ChildItem repo,{home}'], ['..', 'Get-ChildItem repo,{work}'],
+  ['.x', 'Get-ChildItem -Path:{home}/.ai-agent-toolkit'], ['..', 'Get-ChildItem -Path:{work}'],
+  ['.x', 'Get-ChildItem -Path:FileSystem::../..'], ['.x', 'Get-ChildItem repo,~'],
+  ['.x', 'git status; Get-ChildItem repo,../..'], ['.x', 'Get-ChildItem repo,repo; Copy-Item -Path:../.. {work}'],
+  ['..', "Select-String -Pattern:'a,b' README.md"], ['..', 'node x.cjs --only=a,b'],
+];
+test('from the managed checkout, a folder in a list or behind -Path: is judged as a spaced one', t => {
+  holds(t, 'PowerShell', 'checkout', PLAIN_FOLDERS);
+  // The terminal tab does not say which shell runs the line, so it is judged as PowerShell too; bash reads the list as one name.
+  holds(t, 'mcp__terminal__run_in_terminal', 'checkout', [['.x', 'Get-ChildItem README.md,../..'], ['..', 'Get-ChildItem README.md,../repo'], ['.x', 'Get-ChildItem -Path:../..']]);
+  holds(t, 'Bash', 'checkout', [['..', 'ls README.md,../..'], ['xx', 'ls README.md ../..']]);
+});
+
 test('from the managed checkout, a search text in quotes still runs', t => holds(t, 'PowerShell', 'checkout', [
   '\\s*x', '\\w*foo\\d+', '^\\s*[a-z]', '/.*x', '//.*', '\\(.*\\)', '\\*', '\\.[a-z]+\\.[a-z]+\\.[a-z]+', '.*', '[*?]', '[', '`', 'a,b*,c', 'name=.*', 'https://example.test/*',
   '(?:one|two)/[^/]+/three', '\\[x\\]\\(\\.\\./[^)]*\\)', '(?<=a)b?',

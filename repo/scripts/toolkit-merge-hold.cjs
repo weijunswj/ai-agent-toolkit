@@ -271,10 +271,10 @@ const MAX_AGE_MS = 24 * 60 * 60 * 1000;
 const MAX_APPROVALS = 100;
 const MAX_COMMAND_CHARS = 1024 * 1024;
 
-const { DOCUMENT_READ, STORE_PUSH_MESSAGE, WordsInOrder, bashWaits, braceBudget, SHELLS, SHELL_TOOLS, ShellCall, MOVES_TARGET, connectorTarget, argvText, assignVariable, assignmentOf, absoluteShellPath, continuedReadings, folderWord, plainGitLine, readGaveUp, readingContext, runAt, scriptCommands, scriptContext, settledReadings, wordText, stdinText, fileIsGenerated, ghCommand, commandWord, mentions, runsProgram, shellCommands, shellOf, shellPath, shellReadings } = require('./toolkit-shell-call.cjs');
+const { DOCUMENT_READ, STORE_PUSH_MESSAGE, WordsInOrder, bashWaits, braceBudget, SHELLS, SHELL_TOOLS, ShellCall, MOVES_TARGET, connectorTarget, argvText, assignVariable, assignmentOf, absoluteShellPath, continuedReadings, folderWord, plainGitLine, readGaveUp, readingContext, runAt, scriptCommands, scriptContext, settledReadings, wordText, stdinText, fileIsGenerated, ghCommand, commandWord, mentions, runsProgram, shellCommands, shellOf, shellPath, shellReadings, textsRun } = require('./toolkit-shell-call.cjs');
 const { readPushes } = require('./toolkit-push-reader.cjs');
 const { PlainReads } = require('./toolkit-plain-reads.cjs');
-const { CLIMBS, CheckoutExit, realFolder, within } = require('./toolkit-checkout-exit.cjs');
+const { CLIMBS, CheckoutExit, pathsIn, realFolder, within } = require('./toolkit-checkout-exit.cjs');
 const { PushDestinations, gitDirs } = require('./toolkit-push-destinations.cjs');
 // A connector's merge or auto-merge tool, whatever its server is called (a claude.ai connector's
 // server name is a UUID): the tool name ends in one of these after a _ or -.
@@ -520,15 +520,15 @@ class ToolkitFolders {
     if (within(this.#home, folder)) return (backslashEscapes(shell) ? /['"`\\<>\u2018-\u201e]/ : /['"`<>\u2018-\u201e]/).test(part.raw) || part.redirect || !homeCommand(texts);
     // A move's own folder is judged as a folder (#folders), not as a path here.
     if (moveTarget(part, null, new Map()) !== null) return false;
-    return texts.some(item => this.#climbs(item, folder, budget, outside));
+    return texts.some(item => this.#climbs(item, folder, shell, budget, outside));
   }
 
   // A plain path word that leads to Toolkit's own folder or above it, or into user-state. Inside
   // Toolkit's folder only a word with a `..` part or an absolute (or `~`) start can; outside it any
-  // word can. One with a `=` is read after it too. Past MOST_PATHS such words, the rest count as
-  // reaching.
-  #climbs(word, folder, budget, any = false) {
-    const values = word.includes('=') ? [word, word.slice(word.indexOf('=') + 1)] : [word];
+  // word can. One with a `=` is read after it too, and where PowerShell may read it, so is each part of
+  // a list and what stands behind `-Path:` (pathsIn). Past MOST_PATHS such words, the rest count as reaching.
+  #climbs(word, folder, shell, budget, any = false) {
+    const values = [...new Set([word, ...(word.includes('=') ? [word.slice(word.indexOf('=') + 1)] : []), ...(shell === 'posix' ? [] : pathsIn(word))])];
     return values.some(value => {
       if (!any && !CLIMBS.test(value) && !absoluteShellPath(value)) return false;
       budget.paths -= 1;
@@ -1800,7 +1800,7 @@ function launchReads(waits) {
   const found = new Map();
   return (text, shell) => {
     const key = `${shell === 'posix' || shell === 'powershell' ? shell : ''} ${text}`;
-    if (!found.has(key)) { const read = launches.reader(shell); let starts; found.set(key, { shared: read(text, { waits }), settled: () => settledReadings(text, shell).map(settled => read(text, { settled, waits })), starts: () => (starts ??= launches.starts(text, shell, read, waits)) }); }
+    if (!found.has(key)) { const read = launches.reader(shell); let starts; found.set(key, { shared: read(text, { waits }), settled: () => settledReadings(text, shell).map(settled => read(text, { settled, waits })), printed: () => [...textsRun([text], shell, read, { waits })].filter(({ outer }) => outer.length), starts: () => (starts ??= launches.starts(text, shell, read, waits)) }); }
     return found.get(key);
   };
 }
@@ -1833,6 +1833,9 @@ function shellRefusal(text, cwd, registryOptions, shell, destinations, launched)
   if (api && alwaysRefused(text)) return refuse('this API call merges or moves a branch in a way an approval cannot cover (GraphQL merges, the merge queue, branch merges or a ref write to the default branch), so it is refused. Use `gh pr merge <number> --match-head-commit <sha>` after the user approves, or ask the user to do it.');
   const reasons = [...new Set([...pushReasons(segments(text), cwd, { destinations, shell, read: readPushes(text, { folder: cwd, shell }).readings.flat().filter(({ sub, stored }) => sub === 'push' && !stored) }), ...[shared, ...(mentions(/\bpush\b/i, text) ? read.settled() : [])].flatMap(commands => pushReasons(partsOf(commands), cwd, { destinations, shell }))])];
   if (reasons.length) return refuse(reasons.join(' Also: '));
+  // A push in a script the command prints into a shell (`echo '...' | rbash`) is refused as one through a shell it names is (nestedRefusal).
+  const pushes = words => { const at = words.findIndex(word => !/^[A-Za-z_]\w*=/.test(word)); return runsProgram(words[at], 'git') && words.slice(at + 1).some(word => commandWord(word) === 'push'); };
+  if (mentions(/\bpush\b/i, text) && read.printed().some(({ commands }) => commands === null || partsOf(commands).some(pushes))) return refuse(NESTED_PUSH);
   // Any landing left once those judged as approvals (shellMerges) are out; only unjudgedMerge compares targets.
   if (mayHoldUnreadLanding(text, { judged: [{ pattern: GH_PR_MERGE, keep: 2 }, ...(api ? [{ pattern: PULL_MERGE_PATH }] : [])], commands: shared || [], shell, alwaysRefused, branchOf: () => defaultBranchOf(cwd) })) return refuse(UNREAD_LANDING);
   // The folders are read with carets dropped too, as cmd.exe reads them (stateWords).
@@ -2120,14 +2123,14 @@ function encodedPowerShell(text, budget = { runners: MOST_RUNNERS, braces: brace
 // more nested shells than Toolkit reads is refused too; with no push in it, the reason says so.
 function nestedRefusal(text) {
   if (plainGitLine(text)) return '';
-  const message = 'this command could run a git push through another shell (bash, pwsh, cmd or eval), so Toolkit cannot read where it pushes and refused it. Run the push as its own plain git command.';
   // cmd also spells its script's first word /cgit, /kgit or /rgit, without a separating space.
   const mentionsPush = /(?:\b|\/[ckr])git\b/i.test(text) && /\bpush\b/i.test(text);
   const unread = encodedPowerShell(text);
   if (unread === 'runners' && !mentionsPush) return refuse(TOO_MANY_RUNNERS);
-  if (unread) return refuse(message);
-  return mentionsPush && mentionsRunner(text) ? refuse(message) : '';
+  if (unread) return refuse(NESTED_PUSH);
+  return mentionsPush && mentionsRunner(text) ? refuse(NESTED_PUSH) : '';
 }
+const NESTED_PUSH = 'this command could run a git push through another shell (bash, pwsh, cmd or eval), so Toolkit cannot read where it pushes and refused it. Run the push as its own plain git command.';
 const TOO_MANY_RUNNERS = `this command starts more than ${MOST_RUNNERS} nested shells (bash, pwsh, cmd or eval), more than Toolkit reads in one command, so it cannot check what the rest runs and refused it. Split it into smaller commands.`;
 
 // The owner's standing answer for the repository of folder `cwd`: { repository, scope } when the
