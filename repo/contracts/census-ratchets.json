@@ -20,15 +20,23 @@
         "reason": "tests beside their code"
       },
       {
-        "glob": ".github/scripts/**",
-        "reason": "copies the installer writes from skills/secure-ci-cd/scripts, counted there"
+        "glob": "**/third-party/**",
+        "reason": "other people's code, kept as they wrote it"
+      },
+      {
+        "glob": ".github/scripts/personal-data-guard.cjs",
+        "reason": "the installer's copy of the one in skills/secure-ci-cd/scripts, counted there"
+      },
+      {
+        "glob": ".github/scripts/plain-text-check.cjs",
+        "reason": "the installer's copy of the one in skills/secure-ci-cd/scripts, counted there"
       }
     ],
     "kinds": [
       {
         "what": "class",
         "glob": "**",
-        "pattern": "^\\s*(?:(?:module\\.exports\\s*=\\s*)?class\\s+(?!extends\\b)|(?:const|let|var)\\s+(?=\\w+\\s*=\\s*class\\b))(\\w+)"
+        "pattern": "^\\s*(?:(?:export\\s+(?:default\\s+)?|(?:module\\.)?exports(?:\\.\\w+)?\\s*=\\s*|return\\s+)?class\\s+(?!extends\\b)|(?:export\\s+)?(?:const|let|var)\\s+(?=\\w+\\s*=\\s*class\\b))(\\w+)"
       },
       {
         "what": "reminder kind",

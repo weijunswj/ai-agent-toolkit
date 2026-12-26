@@ -61,7 +61,7 @@ const { CONFIRMS, bodyClaims, claimFault, confirmLine } = require('../../skills/
 
 const CONTRACT = 'repo/contracts/census-ratchets.json';
 const SCHEMA = 'toolkit-census-ratchets/v1';
-const CODE_EXTENSIONS = Object.freeze(['.cjs', '.js', '.mjs', '.ps1', '.sh', '.py']);
+const CODE_EXTENSIONS = Object.freeze(['.cjs', '.js', '.mjs', '.ts', '.cts', '.mts', '.ps1', '.psm1', '.sh', '.py', '.cmd', '.bat']);
 const SCRIPT_EXTENSIONS = Object.freeze(['.cjs', '.js', '.mjs']);
 const DECISION = /^[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)*-\d+$/;
 const TEXT_LIMIT = 4 * 1024 * 1024;
@@ -292,19 +292,23 @@ class Census {
     const known = new Set(scripts);
     const edges = new Map();
     for (const rel of scripts) {
-      if (this.text(rel) !== null) edges.set(rel, this.#loads(rel).filter(target => known.has(target)).sort());
+      if (this.text(rel) !== null) edges.set(rel, this.#edges(rel).loads.filter(target => known.has(target)).sort());
     }
     return edges;
   }
 
-  #loads(rel) {
-    try { return [...new Set(edgesOf(this.#reader, rel, this.text(rel), tokenize(this.text(rel))).loads)]; } catch { return []; }
+  // { loads, runs }: the scripts one script requires, and those it starts as node.
+  #edges(rel) {
+    try {
+      const { loads, spawned } = edgesOf(this.#reader, rel, this.text(rel), tokenize(this.text(rel)));
+      return { loads: [...new Set(loads)], runs: [...spawned] };
+    } catch { return { loads: [], runs: [] }; }
   }
 
-  // The scripts that load `target`; only those that hold its name are read closely.
+  // The scripts that load or start `target`; only those that hold its name are read closely.
   loaders(target) {
     const name = path.basename(target, path.extname(target));
-    return this.#files.filter(rel => SCRIPT_EXTENSIONS.includes(path.extname(rel)) && rel !== target && this.text(rel)?.includes(name) && this.#loads(rel).includes(target));
+    return this.#files.filter(rel => SCRIPT_EXTENSIONS.includes(path.extname(rel)) && rel !== target && this.text(rel)?.includes(name) && Object.values(this.#edges(rel)).flat().includes(target));
   }
 
   cycles() { return cyclesOf(this.requireGraph()); }
@@ -492,8 +496,10 @@ class GrowthCheck {
     const files = added.map(rel => ({ what: 'file', name: twice(rel) ? rel : path.basename(rel) }));
     const kinds = this.#limits.kinds.flatMap(({ what, glob, pattern }) => {
       const names = (rel, text) => (rel && globPattern(glob).test(rel) ? [...text.matchAll(new RegExp(pattern, 'gm'))].map(match => match[1] ?? match[0]) : []);
-      const old = new Set(rows.flatMap(row => names(row.was, row.old)));
-      return [...new Set(rows.flatMap(row => names(row.now, row.text)))].filter(name => !old.has(name)).map(name => ({ what, name }));
+      // One old name answers for one new one, so a second copy of a class is new.
+      const old = rows.flatMap(row => names(row.was, row.old));
+      const more = rows.flatMap(row => names(row.now, row.text)).filter(name => !old.includes(name) || !old.splice(old.indexOf(name), 1));
+      return [...new Set(more)].map(name => ({ what, name }));
     });
     return [...files, ...kinds];
   }

@@ -307,11 +307,11 @@ const kinds = (...names) => `const KINDS = {\n${names.map(name => `  ${name}: { 
 const says = (...bullets) => `## WHY\n\nA chat could not look a decision up.\n\n## WHAT\n\n- One command answers.\n${bullets.map(bullet => `- ${bullet}\n`).join('')}\n## CHECKED\n\nTests.\n`;
 const BUILT = '**Built on:** the decision history reader';
 
-const HOST = { 'repo/scripts/host.cjs': code(900, 'host'), [FINDINGS]: kinds('LANE_STUCK') };
+const HOST = { 'repo/tests/old.test.cjs': code(1000), 'repo/scripts/host.cjs': code(900, 'host'), [FINDINGS]: kinds('LANE_STUCK') };
 
 // What a pull request that changes `files` (null deletes one, { from } moves one) is told, over a tree held in memory:
 // its first commit is written on day `written` and it opens on day `opened`.
-function told({ files, body = says(BUILT), written = LANDED + 5, opened = LANDED + 10, limits = GROWTH }) {
+function told({ files, body = says(BUILT), written = LANDED + 5, opened = LANDED + 10, limits = GROWTH, own = [{ sha: 'c'.repeat(40), parents: ['b'.repeat(40)], subject: 'work', written: Date.parse(day(written)) }] }) {
   const before = { ...BASE_FILES, ...HOST };
   const after = { ...before };
   const moved = new Map();
@@ -323,7 +323,7 @@ function told({ files, body = says(BUILT), written = LANDED + 5, opened = LANDED
   const tree = {
     changes: () => [...new Set([...Object.keys(before), ...Object.keys(after)])].filter(rel => before[rel] !== after[rel] && !from.has(rel)).map(rel => ({ was: moved.get(rel) ?? (rel in before ? rel : null), now: rel in after ? rel : null })),
     texts: (commit, paths) => paths.map(rel => (rel === null ? '' : (commit ? before : after)[rel])),
-    own: () => [{ sha: 'c'.repeat(40), parents: ['b'.repeat(40)], subject: 'work', written: Date.parse(day(written)) }],
+    own: () => own,
     landed: () => Date.parse(day(LANDED)),
   };
   const base = { commit: 'b'.repeat(40), contract: { errors: [], data: { growth: limits } } };
@@ -424,6 +424,59 @@ test('a description names the shared part it builds on, and why it could not hol
     assert.equal(got.code, status, `${name}\n${got.text}`);
     assert.match(got.text, want, name);
   }
+});
+
+// The break list: each place that lets something through, takes two things as the same or says fine, with inputs that
+// meet its condition as coded and must still be stopped. `first` says what the first build of this check answered;
+// main (7f8ce5d849) let every one of them through, since it held no total.
+test('break list: what the size and "Built on" checks let through is only what they should', () => {
+  const host = extra => ({ 'repo/scripts/host.cjs': code(900 + extra, 'host') });
+  const engine = rel => ({ [rel]: code(MOST + 9) });
+  const named = (...names) => says(`${BUILT}; ${names.join(', ')}: no part reads two pages`);
+  const size = /- size: this pull request adds \d+ code lines/;
+  const table = [
+    // Inside the limit: the lines it counts.
+    ['inside', 'a language the count did not know', { files: engine('repo/scripts/engine.ts'), body: named('engine.ts') }, size, 'clear'],
+    ['inside', 'a second file behind one just inside', { files: { ...host(290), 'repo/scripts/a.cjs': code(20) } }, size],
+    ['inside', 'tests taken out earn no room', { files: { 'repo/tests/old.test.cjs': null, ...host(MOST + 1) } }, size],
+    ['inside', 'a file cut to nothing beside the same lines in a new one', { files: { 'repo/scripts/host.cjs': '', 'repo/scripts/host2.cjs': code(1250) }, body: named('host2.cjs') }, size],
+    // Left out of the count.
+    ['left out', 'a script of its own among the installer\'s copies', { files: engine('.github/scripts/engine.cjs'), body: named('engine.cjs') }, size, 'clear'],
+    ['left out', 'a script under tests that code starts', { files: { ...engine('repo/tests/support/engine.cjs'), 'repo/scripts/a.cjs': "const path = require('node:path');\nrequire('node:child_process').spawnSync(process.execPath, [path.join(__dirname, '..', 'tests', 'support', 'engine.cjs')]);\n" }, body: named('engine.cjs') }, size, 'clear'],
+    ['left out', 'a test file that code loads', { files: { ...engine('repo/scripts/engine.test.cjs'), 'repo/scripts/a.cjs': "require('./engine.test.cjs');\n" }, body: named('engine.test.cjs') }, size],
+    ['left out', 'another\'s code that ours loads', { files: { ...engine('repo/third-party/engine.cjs'), 'repo/scripts/a.cjs': "require('../third-party/engine.cjs');\n" }, body: named('engine.cjs') }, size],
+    // A reason is given.
+    ['reason', 'two words', { files: host(MOST + 1), body: says(BUILT, '**Over the size limit:** needed here') }, size],
+    ['reason', 'a second bullet that denies the first', { files: host(MOST + 1), body: says(BUILT, '**Over the size limit:** none, see the next bullet') }, size],
+    ['reason', 'in a quote', { files: host(MOST + 1), body: `${says(BUILT)}\n> - **Over the size limit:** the finder and its index only work together\n` }, size],
+    ['reason', 'in a code block', { files: host(MOST + 1), body: `${says(BUILT)}\n\`\`\`\n- **Over the size limit:** the finder and its index only work together\n\`\`\`\n` }, size],
+    // Only told: the work is older than the limit.
+    ['older', 'opened the day the limit landed', { files: host(MOST + 1), written: LANDED, opened: LANDED }, size],
+    ['older', 'an old commit in a late pull request', { files: host(MOST + 1), written: LANDED - 9, opened: LANDED + 20 }, size],
+    ['older', 'no commit of its own to date', { files: host(MOST + 1), own: [], opened: LANDED + 1 }, size],
+    ['older', 'only a merge is old', { files: host(MOST + 1), own: [{ sha: 'd'.repeat(40), parents: ['b'.repeat(40), 'e'.repeat(40)], subject: 'Merge main', written: Date.parse(day(LANDED - 5)) }], opened: LANDED + 1 }, size],
+    // Nothing is asked of a pull request that adds nothing.
+    ['adds nothing', 'code out and a new file in', { files: { ...host(-800), 'repo/scripts/index.cjs': code(100) } }, /the new file index\.cjs/],
+    ['adds nothing', 'a moved file with a new class', { files: { ...host(-10), 'repo/scripts/a.cjs': 'class Reader {}\n' } }, /the new class Reader/],
+    ['adds nothing', 'a class exported as it is made', { files: { ...host(-10), 'repo/scripts/a.cjs': 'module.exports.Reader = class Reader {};\n' } }, /the new class Reader/, 'clear'],
+    ['adds nothing', 'a new file under tests that code loads', { files: { ...host(-100), 'repo/tests/support/engine.cjs': code(9), 'repo/scripts/a.cjs': "require('../tests/support/engine.cjs');\n" } }, /the new file engine\.cjs/],
+    // A name is in the bullet.
+    ['named', 'inside a longer path', { files: { 'repo/scripts/index.cjs': code(9) }, body: named('old/index.cjs.bak') }, /the new file index\.cjs/],
+    ['named', 'in other capitals', { files: { 'repo/scripts/a.cjs': 'class Reader {}\n' }, body: named('reader') }, /the new class Reader/],
+    ['named', 'in a comment', { files: { 'repo/scripts/a.cjs': 'class Reader {}\n' }, body: named('<!-- Reader --> it') }, /the new class Reader/],
+    ['named', 'in the other bullet', { files: { 'repo/scripts/a.cjs': 'class Reader {}\n' }, body: says(BUILT, '**Over the size limit:** Reader is long and cannot be cut') }, /the new class Reader/],
+    // A class or kind is not new.
+    ['not new', 'a second copy of a class in another file', { files: { 'repo/scripts/a.cjs': 'class Findings {}\n', [FINDINGS]: `${kinds('LANE_STUCK')}// more\n` } }, /the new class Findings/, 'clear'],
+    ['not new', 'one class for another', { files: { [FINDINGS]: kinds('LANE_STUCK').replace('Findings', 'Notices') } }, /the new class Notices/],
+    ['not new', 'one reminder kind for another', { files: { [FINDINGS]: kinds('LANE_LOST') } }, /the new reminder kind LANE_LOST/],
+    ['not new', 'a class of a name an untouched file has', { files: { 'repo/scripts/a.cjs': 'class Findings {}\n' } }, /the new class Findings/],
+  ];
+  const wrong = table.map(([place, name, change, want]) => [place, name, told(change), want]).filter(([, , got, want]) => got.code !== 1 || !want.test(got.text)).map(([place, name, got]) => `${place}: ${name}: ${got.text}`);
+  assert.deepEqual(wrong, []);
+  // Its read failed: never an empty file, so never fewer lines.
+  const tree = new GitTree(ROOT);
+  assert.throws(() => tree.texts(null, ['repo/scripts/none.cjs']), /none\.cjs could not be read here, so its lines are not known/);
+  assert.throws(() => tree.texts(tree.git(['rev-parse', 'HEAD']).stdout.trim(), ['repo/scripts/none.cjs']), /none\.cjs could not be read at/);
 });
 
 // Red when a pull request open as the limit lands is stopped by it (PRs 2401 and 2404), or when one opened long after

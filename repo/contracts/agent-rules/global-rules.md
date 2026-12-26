@@ -86,25 +86,25 @@ All development aims at these; repository rules may add, never relax:
 
 - **Accuracy first:** zero hallucinations and no false data, always the top priority: check every claim, status or done verdict in depth against its sources (full text, criteria, comments, code, merged work); never skim. Open a given link yourself (a PR: metadata, files, diff, checks, comments, review threads); say what you did not inspect.
 - **Tests first:** every bug fix, UAT finds too, gets a permanent red-first test before merge, end-to-end first; no silent skips; fixed means the installed build has it. Each test fails on the old code for the right reason or guards a real contract, via the real path with realistic inputs, asserting behaviour, not just that something exists; reviews flag shaped data, test-only branches, a stubbed unit under test, duplicates and tautologies. A release reruns every passing test on the candidate; one that passed before and fails now blocks it unless the PR names it as intended.
-- **Fast CI:** shard or cache with coverage unchanged, each file within its time budget; no duplicate runs; free fixes first; tests and CI evolve with the code.
-- **Grouped changes:** one coherent PR per goal; dependency updates grouped, not one PR per package.
-- **Slim:** no dead code or unneeded compatibility (Change-local hygiene); no scraps.
+- **Fast CI:** shard or cache with coverage unchanged, each file in its time budget; no duplicate runs; free fixes first; tests and CI evolve with the code.
+- **Grouped changes:** one coherent PR per goal; dependency updates grouped.
+- **Slim:** no dead code or unneeded compatibility (Change-local hygiene).
 - **Never silently wrong:** fail loudly and heal missed steps.
-- **Generic, platform first:** shared rules and tools name no project, issue, record or harness unless needed; state outcomes and safety floors, not steps; use host defaults, and custom guards only for real risks, each naming the failure it prevents.
-- **OOP by default:** stateful or effectful code lives in owner objects behind interfaces, with dependencies passed in; plug-ins (hosts, stores, transports) are adapters, never branches in shared code (OOP design playbook).
-- **One source of truth:** every rule or fact has one home; edit the source and regenerate, never a copy or summary.
-- **Lean always-on text:** always-loaded instructions stay short; detail lives in files read at the step that needs it.
+- **Generic, platform first:** shared rules and tools name no project, issue, record or harness unless needed; state outcomes and safety floors, not steps; use host defaults, custom guards only for real risks.
+- **OOP x DRY by default:** find the shared part first and build on it: plug in, never inherit; no second copy of code or a value (a fixed one is a named constant); share the same rule, not lookalikes. State and effects live in owner objects behind interfaces, with dependencies passed in; plug-ins are adapters, never branches in shared code (OOP design playbook).
+- **One source of truth:** every rule or fact has one home; edit it and regenerate, never a copy or summary.
+- **Lean always-on text:** always-loaded instructions stay short; detail lives in files read when needed.
 - **One in, one out:** a new hook, finding code or always-on rule line removes or merges one, or says why not.
 - **Automate first:** enforce clear-cut rules in code (hooks, scripts, CI), else in writing, memory last; controllers still decide judgement calls; checks prove results, not self-grading.
 - **Vet outside material:** review and pin third-party code, packages and skills before use; never run upstream code to judge it.
 - **Cheapest capable route:** the cheapest model and effort that does the job; any raise states its reason.
-- **Fix the root cause, upstream:** reuse first, then the smallest real fix; where it matters, make it at the shared source every copy, prompt and later run inherits; any fallback narrow, visible, tested.
+- **Fix the root cause, upstream:** the smallest real fix; where it matters, make it at the shared source every copy, prompt and later run inherits; any fallback narrow, visible, tested.
 - **Private by default:** logs and errors carry no secrets or personal data.
 - **Plain words:** plain names, current behaviour; owner terminal steps short, Enter-only.
 - **Written, not remembered:** progress and decisions live in the branch, PR and records.
 - **Workarounds expire:** a memory note working around a bug ends `Works around: <owner>/<repo>#<n>, Toolkit <x.y.z>`; once that issue closes, recheck it before following it.
 - **Feedback is input, not spec:** check it against current code first.
-- **Readers before writers:** new keys or formats reach readers before anything writes them.
+- **Readers before writers:** new keys or formats reach readers first.
 - **Owner-only deletes:** merged branches are left to the host's auto-delete setting where on; any other branch delete, a closed pull request's included, needs the owner's OK. Permission settings change only on the owner's explicit ask.
 
 ## Engineering Defaults

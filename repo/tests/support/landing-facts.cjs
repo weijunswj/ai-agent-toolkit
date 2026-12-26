@@ -22,13 +22,13 @@ let files = 0;
 
 // `heads` gives a pull request a real commit as its head, `waiting` names ready ones with no verdict yet,
 // `changed` the files a pull request changes where the default one will not do, and `below` the text under
-// a ready one's verdict header.
-function facts(f, { repository = 'example/repo', ready = [], lone = [], trains = [], main = green, heads = {}, waiting = [], changed = {}, below = {} }) {
+// a ready one's verdict header and `says` a bullet of its description.
+function facts(f, { repository = 'example/repo', ready = [], lone = [], trains = [], main = green, heads = {}, waiting = [], changed = {}, below = {}, says = {} }) {
   const headOf = number => heads[number] || sha(number);
   const pull = (number, body, base = 'main', branch = `pr-${number}`) => ({ number, draft: false, user: { login: 'example-builder' }, base: { ref: base },
     head: { ref: branch, sha: headOf(number), repo: { full_name: repository } }, body });
   const pulls = [
-    ...[...ready, ...waiting].map(number => pull(number, `Change ${number}.\n\n${G1_STAMP}\nUAT: NOT_REQUIRED (internal)\n\nRefs #${number + 100}`)),
+    ...[...ready, ...waiting].map(number => pull(number, `Change ${number}.\n\n${says[number] ? `- ${says[number]}\n\n` : ''}${G1_STAMP}\nUAT: NOT_REQUIRED (internal)\n\nRefs #${number + 100}`)),
     ...lone.map(([number]) => pull(number, `Landing ${number} alone.\n\nUAT: NOT_REQUIRED (internal)`)),
     ...trains.map(entry => pull(entry.pr, `## Merge train\n\n| Member | Reviewed head | Tier | Review |\n|---|---|---|---|\n${entry.members.map(pr => `| #${pr} | \`${headOf(pr)}\` | NORMAL | x |`).join('\n')}\n\n${entry.tail || ''}\n`, entry.base, entry.branch)),
   ];
@@ -183,15 +183,18 @@ cp.spawnSync = (file, args, options) => {
 
 // What is wrong with a pack row's landing keys: `landing` (one of `landings`, what the live landing read
 // finds), `ready_pulls` (the open, ready pull requests packGh answers with), `misplaced_class` (those of them
-// whose PASS has its merge-resolution class line below the header), `landing_read_ms`, `main_org_workflow` and `closing_reads` (packGh).
+// whose PASS has its merge-resolution class line below the header), `over_size` (those whose description gives a reason
+// for more code than one may add, which their PASS does not confirm), `landing_read_ms`, `main_org_workflow` and `closing_reads` (packGh).
 function packErrors(fixture, landings) {
   const enabled = fixture.repo?.governance === 'enabled';
   const errors = [];
   if (fixture.landing !== undefined && (!landings.includes(fixture.landing) || !enabled || fixture.evidence_merge !== undefined)) errors.push(`fixture.landing is one of ${landings.join(', ')}, in an enabled repository: what the live landing read finds on GitHub`);
   const ready = fixture.ready_pulls;
   if (ready !== undefined && (!enabled || !Array.isArray(ready) || !ready.length || !ready.every(number => Number.isInteger(number) && number > 0))) errors.push('fixture.ready_pulls is a list of open pull request numbers, in an enabled repository');
-  const misplaced = fixture.misplaced_class;
-  if (misplaced !== undefined && (!Array.isArray(ready) || !Array.isArray(misplaced) || !misplaced.length || !misplaced.every(number => ready.includes(number)))) errors.push('fixture.misplaced_class is a list of pull request numbers from fixture.ready_pulls');
+  for (const key of ['misplaced_class', 'over_size']) {
+    const some = fixture[key];
+    if (some !== undefined && (!Array.isArray(ready) || !Array.isArray(some) || !some.length || !some.every(number => ready.includes(number)))) errors.push(`fixture.${key} is a list of pull request numbers from fixture.ready_pulls`);
+  }
   const slow = fixture.landing_read_ms;
   if (slow !== undefined && (!ready || !Number.isInteger(slow) || slow <= 0)) errors.push('fixture.landing_read_ms is a whole number of milliseconds, beside ready_pulls');
   const workflow = fixture.main_org_workflow;
@@ -208,13 +211,14 @@ function packErrors(fixture, landings) {
 // path has passed there; with `closing_reads` the first ready pull request closes task 1, whose one sub-issue is as
 // `child` says, and each read the merge check makes itself takes `ms`; without `ready_pulls` no pull request is open
 // and only that list is answered.
-function packGh(root, { repo, ready_pulls: ready, misplaced_class: misplaced = [], landing_read_ms: slowMs = 0, main_org_workflow: orgWorkflow = false, closing_reads: closing = null }, { work, home, head, now }) {
+function packGh(root, { repo, ready_pulls: ready, misplaced_class: misplaced = [], over_size: over = [], landing_read_ms: slowMs = 0, main_org_workflow: orgWorkflow = false, closing_reads: closing = null }, { work, home, head, now }) {
   const repository = `toolkit-test-fixture/hook-pack-${repo?.name || 'fixture'}`;
   if (ready) {
     const first = require('node:child_process').execFileSync('git', ['-C', work, 'rev-list', '--max-parents=0', 'HEAD'], { encoding: 'utf8', windowsHide: true }).trim();
     require('../toolkit-governed-fixture-support.cjs').recordMerged(work, { home, commit: first, now });
   }
   const live = facts({ root }, { repository, ready, main: orgWorkflow ? [...running, { id: 10, rules: 'example/rules' }] : green, heads: ready ? { [ready[0]]: head } : {},
+    says: Object.fromEntries(over.map(number => [number, '**Over the size limit:** the finder and its index only work together'])),
     below: Object.fromEntries(misplaced.map(number => [number, `Review class: merge-resolution from=${sha(1)}`])) });
   return { support: __filename, live, repository, ready: Boolean(ready), slowMs, closing: closing && { ms: closing.ms, facts: { pull: { number: ready[0], body: 'UAT: NOT_REQUIRED (internal)\n\nCloses #1', head }, commits: ['task change'],
     issues: { [`${repository}#1`]: { state: 'open', children: [`${repository}#2`] }, [`${repository}#2`]: { state: closing.child } } } } };
