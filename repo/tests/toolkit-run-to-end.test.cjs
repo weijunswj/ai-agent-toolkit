@@ -6,6 +6,7 @@ require('./toolkit-test-temp-guard.cjs'); // private temp; fails if real update 
 const assert = require('node:assert/strict');
 const { spawn, spawnSync } = require('node:child_process');
 const fs = require('node:fs');
+const net = require('node:net');
 const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
@@ -207,6 +208,37 @@ test('a program whose reader is gone, or never reads, still ends', async (t) => 
   // On Windows a write to a pipe waits for its reader inside the system: there is nothing to end there.
   if (process.platform !== 'win32') assert.deepEqual(await end((child) => { child.stdout.pause(); child.stderr.pause(); }), [7, null]);
   assert.deepEqual(await end((child) => { child.stdout.destroy(); child.stderr.destroy(); }), [7, null]);
+  // One that leaves partway, after its first data.
+  assert.deepEqual(await end((child) => { child.stdout.once('data', () => { child.stdout.destroy(); child.stderr.destroy(); }); }), [7, null]);
+});
+
+// The pipes of Linux on every system: outputs that take a little, and then lose their reader.
+test('a program whose reader leaves partway ends with its own exit code, and only by the answer to that', async (t) => {
+  const f = world(t);
+  const ANSWER = "    stream.on('error', end); // nobody reads it any more\n";
+  const text = fs.readFileSync(RUN_TO_END, 'utf8').replaceAll('\r\n', '\n');
+  assert.equal(text.split(ANSWER).length, 2, 'the answer is in the starter, once');
+  const without = f.file('without.cjs', text.replace(ANSWER, ''));
+  const end = async (starter, name) => {
+    const at = ['out', 'err'].map((one) => (process.platform === 'win32' ? `\\\\.\\pipe\\toolkit-${process.pid}-${name}-${one}` : path.join(f.root, `${name}-${one}`)));
+    let read = 0;
+    const servers = await Promise.all(at.map((where) => new Promise((resolve) => {
+      const server = net.createServer((reader) => { reader.on('error', () => {}); reader.once('data', (some) => { read += some.length; reader.destroy(); }); });
+      server.listen(where, () => resolve(server));
+    })));
+    const program = f.file(`${name}.cjs`, `const outs = ${JSON.stringify(at)}.map((where) => require('node:net').connect(where));
+      let open = 0;
+      for (const out of outs) out.on('connect', () => { if (++open < 2) return;
+        ['stdout', 'stderr'].forEach((as, one) => Object.defineProperty(process, as, { value: outs[one] }));
+        for (const each of outs) each.write('0123456789'.repeat(300000));
+        require(${JSON.stringify(starter)}).exitWhenWritten(7); });`);
+    const run = await started([program]);
+    for (const server of servers) server.close();
+    assert.ok(read > 0 && read < 6000000, `it left partway: ${read} characters were read`);
+    return run.status;
+  };
+  assert.equal(await end(RUN_TO_END, 'with'), 7);
+  assert.equal(await end(without, 'none'), 1, 'without the answer it breaks, so this test can see it go');
 });
 
 test('a start keeps what the program was given, and leaves nothing in the temp folder', (t) => {

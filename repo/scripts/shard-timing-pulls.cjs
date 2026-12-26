@@ -5,8 +5,9 @@
 //
 // The run replaces only its own pull request, and only once GitHub says it conflicts with main. Own means
 // this run's account opened it from this repository, on the run's branch name, and it still holds the one
-// commit and the one file the run put there, with the title and text the run gave it, and nobody put a
-// label, a review or the like on it. Anything else, and one aboard an open merge train, is left alone
+// commit and the one file the run put there, with the title and text the run gave it, still no draft, and
+// nobody put a label, a review, a review request, an assignee, a milestone or auto-merge on it. Anything
+// else, and one that is or may be aboard an open merge train (its list not read in full), is left alone
 // with its reason. An ordinary comment changes nothing: agents leave one on most of these.
 // GitHub works out whether a pull request can merge after the first question, so no answer yet is asked
 // again for a while, and still none after that is never read as a conflict.

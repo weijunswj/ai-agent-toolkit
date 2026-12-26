@@ -18,7 +18,7 @@ const { CodexFeeder } = require('../scripts/toolkit-env-feeders.cjs');
 
 function fixture(t, initial = Buffer.from('# exact bytes\r\nmodel = "example"\r\n')) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'host-config-write-'));
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  t.after(() => removeTempFolder(root, { timeoutMs: 21_000 })); // a stand-in Codex can still be ending
   const codexHome = path.join(root, '.codex');
   const configPath = path.join(codexHome, 'config.toml');
   fs.mkdirSync(codexHome);

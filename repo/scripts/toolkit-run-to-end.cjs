@@ -16,6 +16,10 @@
 // program runs: nobody else can open them, and the system takes them away with the last program that holds them, also
 // when this one is stopped halfway.
 //
+// On a full disk those files take no more words, and most programs then still end as if all was said. So the caller is
+// told (`wordsMissing`, runToEnd): an exit code stays what it is, and words that may be missing are never taken for all
+// there was. Seen is a disk that is still full when the program has ended, not one that was full for a moment only.
+//
 // Loads nothing but Node's own modules: session-start hooks use it while the Toolkit checkout may be moving.
 
 const fs = require('node:fs');
@@ -26,6 +30,9 @@ const { spawnSync } = require('node:child_process');
 const NO_BACKGROUND_WORK = '--single-threaded';
 // The most a program can give through pipes, where no folder for the files can be made.
 const PIPE_LIMIT = 1 << 28;
+// The room each file must still have once the program has ended. Where there is this much, only a single write larger
+// than this can have found too little.
+const ROOM = 1 << 20;
 
 // The arguments to start a program with. NODE_OPTIONS refuses the flag, so each start has to name it.
 const argumentsFor = (command, args) => (command === process.execPath ? [NO_BACKGROUND_WORK, ...args] : args);
@@ -47,7 +54,14 @@ class OutputFiles {
 
   get stdio() { return [...this.#open]; }
 
-  read() { return this.#open.map(wholeText); }
+  // The text of each, and the reason some of it may be missing, or ''. The room is tried after both were read.
+  read() {
+    let lost = '';
+    const tried = (work) => { try { return work(); } catch (error) { lost ||= error.code || error.message; return ''; } };
+    const [stdout, stderr] = this.#open.map((open) => tried(() => wholeText(open)));
+    for (const open of this.#open) tried(() => tryRoom(open));
+    return { stdout, stderr, lost };
+  }
 
   close() {
     for (const open of this.#open.splice(0)) fs.closeSync(open);
@@ -68,11 +82,18 @@ function wholeText(open) {
   return bytes.toString('utf8', 0, at);
 }
 
+// Throws where the disk does not take ROOM more behind what the file holds.
+function tryRoom(open) {
+  const wrote = fs.writeSync(open, Buffer.alloc(ROOM), 0, ROOM, fs.fstatSync(open).size);
+  if (wrote < ROOM) throw Object.assign(new Error('no space left on device'), { code: 'ENOSPC' });
+}
+
 function outputFiles() {
   try { return new OutputFiles(); } catch { return null; }
 }
 
-// As spawnSync with text output: { status, signal, error, stdout, stderr }. `input` is the text for its input, which
+// As spawnSync with text output: { status, signal, error, stdout, stderr }, and `wordsMissing`: a sentence to show with
+// the exit code when some of the output may be missing, else ''. `input` is the text for its input, which
 // is empty without one. `inherit: true` hands on this program's own input and output, and gives no text back.
 // `readOnly: true` is for a run that must write nothing, a file in the temp folder included, and that starts nothing
 // which stays: its output comes through pipes. So it does where no folder for the files can be made. Pipes give all of
@@ -82,11 +103,13 @@ function runToEnd(command, args, { inherit = false, readOnly = false, input, ...
   if (inherit) return start('inherit');
   const stdin = input === undefined ? 'ignore' : 'pipe';
   const text = { input, encoding: 'utf8', maxBuffer: PIPE_LIMIT };
-  if (!files) return start([stdin, 'pipe', 'pipe'], text);
+  if (!files) return { ...start([stdin, 'pipe', 'pipe'], text), wordsMissing: '' };
   try {
     const result = start([stdin, ...files.stdio], text);
-    const [stdout, stderr] = files.read();
-    return { ...result, stdout, stderr };
+    const { stdout, stderr, lost } = files.read();
+    const ended = result.status === null ? 'It was stopped' : `It ended with exit code ${result.status}`;
+    const wordsMissing = lost && result.pid ? `${ended}, but some or all of what it said may be missing: the disk with the temp folder could not keep it (${lost}).` : '';
+    return { ...result, stdout, stderr, wordsMissing };
   } finally { files.close(); }
 }
 

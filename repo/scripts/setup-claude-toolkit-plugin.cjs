@@ -483,7 +483,9 @@ function agentHookSelfTest(runFolder, { env = process.env } = {}) {
     try { decision = JSON.parse(result.stdout || '{}')?.hookSpecificOutput?.permissionDecision || ''; } catch { /* reported below */ }
     return result.status === 0 && decision === 'deny'
       ? { ok: true }
-      : { ok: false, reason: `The Toolkit agent hook in ${slash(runFolder)} did not refuse a test launch, so setup cannot show it works.` };
+      : { ok: false, reason: result.wordsMissing && !decision
+        ? `The answer of the Toolkit agent hook in ${slash(runFolder)} to a test launch could not be read, so setup cannot show it works. ${result.wordsMissing}`
+        : `The Toolkit agent hook in ${slash(runFolder)} did not refuse a test launch, so setup cannot show it works.` };
   } finally {
     fs.rmSync(scratch, { recursive: true, force: true });
   }

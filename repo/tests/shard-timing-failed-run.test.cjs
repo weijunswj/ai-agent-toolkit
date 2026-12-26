@@ -1,0 +1,124 @@
+'use strict';
+require('./toolkit-test-temp-guard.cjs');
+
+// The shard timing run on a person's own computer: a failed run leaves nothing behind that stops the next one, and
+// takes away only what it made itself. One row per input: [place, input, what happens, the right answer]. Two runs
+// of the same measured run each time. Git is real, on local repositories; only GitHub's answers are faked.
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const { git } = require('./support/toolkit-local-bridge-fixture.cjs');
+const { FakeGitHub, PREFIX, own, removeRepository, repository, run } = require('./support/shard-timing-github.cjs');
+
+test.after(removeRepository);
+
+const once = (verb, nth = 1) => { let seen = 0; return called => (called === verb && ++seen === nth ? 'HTTP 502' : null); };
+const first = (verb, act) => { let done = false; return (called) => { if (called === verb && !done) { done = true; act(); } }; };
+const lines = text => text.split(/\r?\n/).filter(Boolean);
+const worktrees = () => lines(git(repository().repo, ['worktree', 'list', '--porcelain'])).filter(line => line.startsWith('worktree ')).map(line => line.slice(9));
+const branches = () => lines(git(repository().repo, ['for-each-ref', '--format=%(refname:short) %(objectname)', `refs/heads/${PREFIX}*`]));
+const commitIn = (tree, message) => { git(tree, ['commit', '--quiet', '--allow-empty', '-m', message]); return git(tree, ['rev-parse', 'HEAD']); };
+// A git hook of this computer that refuses, for the first run.
+const hook = (name) => ({
+  before: () => { const at = path.join(repository().repo, '.git', 'hooks', name); fs.mkdirSync(path.dirname(at), { recursive: true }); fs.writeFileSync(at, '#!/bin/sh\nexit 1\n', { mode: 0o755 }); },
+  between: () => fs.rmSync(path.join(repository().repo, '.git', 'hooks', name)),
+});
+
+let cases = 0;
+// What two runs did: their exit codes, the pull requests now open, this run's branches on this computer, how many
+// temporary worktrees stay, and all that was said.
+function twoRuns({ pulls = [], fail, on, before = () => {}, between = () => {} }) {
+  const headSha = (0xdef0000 + (cases += 1)).toString(16).padEnd(40, '0');
+  const name = `${PREFIX}${headSha.slice(0, 7)}`;
+  const had = { worktrees: worktrees(), branches: branches() };
+  const made = {};
+  before(name, made);
+  const newTree = () => worktrees().find(tree => !had.worktrees.includes(tree) && path.basename(path.dirname(tree)).startsWith('shard-timings-wt-'));
+  const github = new FakeGitHub({ pulls, headSha, ...(fail && { fail }), ...(on && { on: on({ newTree, made }) }) });
+  const runs = [run(github, { fixture: repository() })];
+  between(name, made);
+  runs.push(run(github, { fixture: repository() }));
+  const answer = {
+    codes: runs.map(one => one.code).join(','),
+    open: github.openTimings().map(pull => pull.headRefName.replace(name, 'RUN')).join(', '),
+    branches: branches().filter(line => !had.branches.includes(line)).map(line => line.replace(name, 'RUN')),
+    left: worktrees().filter(tree => !had.worktrees.includes(tree)),
+    said: runs.map(one => one.said + one.errors).join('--\n'),
+    made,
+  };
+  // What stays is looked at by the row, then goes, so each row starts alike.
+  answer.check = (right) => {
+    try { right(answer); } finally {
+      for (const tree of answer.left) { git(repository().repo, ['worktree', 'remove', '--force', '--force', tree]); }
+      for (const line of branches()) git(repository().repo, ['branch', '-D', line.split(' ')[0]]);
+    }
+  };
+  return answer;
+}
+
+const clean = (codes = '2,0', open = 'RUN') => (one) => {
+  assert.deepEqual([one.codes, one.open, one.branches, one.left], [codes, open, [], []], one.said);
+};
+const ROWS = [
+  ['a failed run stops no later one', 'the measured times cannot be read', { fail: once('run download') }, clean()],
+  ['a failed run stops no later one', 'the last look before the publish fails', { fail: once('pr list', 2) }, clean()],
+  ['a failed run stops no later one', 'a hook of this computer refuses the commit', hook('pre-commit'), clean()],
+  ['a failed run stops no later one', 'a hook refuses the worktree once it is made', hook('post-checkout'), clean()],
+  ['a failed run stops no later one', 'the pull request does not open', { fail: once('pr create') }, clean('2,0', 'RUN-2')],
+  ['a failed run stops no later one', 'the old one does not close', { pulls: [own()], fail: once('pr close') }, clean('2,0', 'RUN-2')],
+
+  ['a commit that is nowhere else stays', 'the publish is refused', { fail: once('push') }, (one) => {
+    assert.deepEqual([one.codes, one.open, one.branches, one.left.length], ['2,0', 'RUN', [], 1], one.said);
+    assert.match(one.said, /temporary worktree \S+ was left: its commit is not known to be on GitHub/);
+  }],
+  ['a commit that is nowhere else stays', 'somebody committed in the temporary worktree, then a read fails', {
+    fail: once('run download'), on: ({ newTree, made }) => first('run download', () => { made.commit = commitIn(newTree(), 'work of a person'); }),
+  }, (one) => {
+    assert.deepEqual([one.codes, one.branches, one.left.length], ['2,0', [], 1], one.said);
+    assert.equal(git(one.left[0], ['rev-parse', 'HEAD']), one.made.commit);
+    assert.match(one.said, /temporary worktree \S+ was left/);
+  }],
+  ['a commit that is nowhere else stays', 'somebody committed there after the publish', {
+    on: ({ newTree, made }) => first('pr create', () => { made.commit = commitIn(newTree(), 'work of a person'); }),
+  }, (one) => {
+    assert.deepEqual([one.codes, one.open, one.left.length], ['0,0', 'RUN', 1], one.said);
+    assert.equal(git(one.left[0], ['rev-parse', 'HEAD']), one.made.commit);
+    assert.match(one.said, /Opened [\s\S]*temporary worktree \S+ was left/);
+  }],
+
+  ['what somebody else put there stays', 'a file in the temporary worktree, then a read fails', {
+    fail: once('pr list', 2), on: ({ newTree }) => first('run download', () => fs.writeFileSync(path.join(newTree(), 'notes.txt'), 'of a person')),
+  }, (one) => {
+    assert.deepEqual([one.codes, one.open, one.branches, one.left.length], ['2,0', 'RUN', [], 1], one.said);
+    assert.equal(fs.readFileSync(path.join(one.left[0], 'notes.txt'), 'utf8'), 'of a person');
+    assert.match(one.said, /Warning: could not remove the temporary worktree/);
+  }],
+
+  ['a branch of somebody else is not touched', 'one of the same name holds a commit that is nowhere else', {
+    fail: once('run download'),
+    before: (name, made) => { const { repo } = repository(); made.commit = git(repo, ['commit-tree', '-m', 'work of a person', 'HEAD^{tree}']); git(repo, ['branch', name, made.commit]); },
+  }, (one) => assert.deepEqual([one.codes, one.open, one.branches, one.left], ['2,0', 'RUN', [`RUN ${one.made.commit}`], []], one.said)],
+  ['a branch of somebody else is not touched', 'one of the same name is checked out in a worktree of its own', {
+    fail: once('pr create'),
+    before: (name, made) => { const { repo, root } = repository(); made.tree = path.join(root, 'of-a-person'); git(repo, ['worktree', 'add', '--quiet', '-b', name, made.tree]); made.commit = commitIn(made.tree, 'work of a person'); },
+  }, (one) => {
+    assert.deepEqual([one.codes, one.open, one.branches, one.left.map(tree => path.basename(tree))], ['2,0', 'RUN-2', [`RUN ${one.made.commit}`], ['of-a-person']], one.said);
+    assert.equal(git(one.left[0], ['rev-parse', 'HEAD']), one.made.commit);
+  }],
+
+  ['a clean-up that did not happen is said', 'the worktree is locked, and the pull request opened', {
+    on: ({ newTree }) => first('pr create', () => git(repository().repo, ['worktree', 'lock', newTree()])),
+  }, (one) => {
+    assert.deepEqual([one.codes, one.open, one.branches, one.left.length], ['0,0', 'RUN', [], 1], one.said);
+    assert.match(one.said, /Opened [\s\S]*Warning: could not remove the temporary worktree \S+; it may remain/);
+  }],
+  ['a clean-up that did not happen is said', 'the worktree is locked, and the run fails: its own reason still shows', {
+    fail: once('pr list', 2), on: ({ newTree }) => first('run download', () => git(repository().repo, ['worktree', 'lock', newTree()])),
+  }, (one) => {
+    assert.deepEqual([one.codes, one.open, one.branches, one.left.length], ['2,0', 'RUN', [], 1], one.said);
+    assert.match(one.said, /Warning: could not remove the temporary worktree \S+; it may remain[\s\S]*HTTP 502/);
+  }],
+];
+for (const [place, input, how, right] of ROWS) test(`${place} | ${input}`, () => twoRuns(how).check(right));

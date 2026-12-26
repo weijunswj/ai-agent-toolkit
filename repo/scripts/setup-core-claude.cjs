@@ -350,6 +350,7 @@ function defineClaudeSetup({ CLAUDE_HOOK_TRUST_ACTION, SUBAGENT_DEPTH_FOR_TOPOLO
     }
     try {
       const summary = parseJsonFromOutput(result.stdout);
+      if (result.wordsMissing && !Object.keys(summary).length) throw new Error(result.wordsMissing);
       const registration = {
         running_version: summary.version || 'unknown',
         installed_version: summary.registered_version || 'unknown',

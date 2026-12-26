@@ -390,9 +390,12 @@ function runCommand(command, commandArgs, options = {}) {
       timeout: options.timeout || 30000,
       env: { ...process.env, ...(options.env || {}) }
     });
+    // The step keeps its exit code: a finished one is not run again for its words.
+    if (result.wordsMissing) say.warn(`Toolkit warning: ${path.parse(command).name} ${path.basename(commandArgs[0] || '')}: ${result.wordsMissing}`);
     return {
       ok: result.status === 0,
       status: result.status,
+      wordsMissing: result.wordsMissing,
       stdout: result.stdout || '',
       stderr: result.stderr || '',
       error: result.error ? result.error.message : '',
@@ -400,18 +403,21 @@ function runCommand(command, commandArgs, options = {}) {
       outOfTime: result.error?.code === 'ETIMEDOUT' && result.status === null
     };
   } catch (error) {
-    return { ok: false, status: null, stdout: '', stderr: '', error: error.message, outOfTime: false };
+    return { ok: false, status: null, wordsMissing: '', stdout: '', stderr: '', error: error.message, outOfTime: false };
   }
 }
 
 function commandOutput(result) {
-  return `${result.stdout || ''}${result.stderr || ''}${result.error || ''}`.trim();
+  return withMissing(`${result.stdout || ''}${result.stderr || ''}${result.error || ''}`, result);
 }
 
 // What a program itself said about its failed step: its messages go to the error output, the rest to the other one.
 function saidReason(result) {
-  return (result.stderr || result.stdout || result.error || '').trim();
+  return withMissing(result.stderr || result.stdout || result.error || '', result);
 }
+
+// Its words, and that some of them may be missing.
+const withMissing = (words, { wordsMissing }) => [words.trim(), wordsMissing].filter(Boolean).join(' ');
 
 function isCredentialError(message = '') {
   return /SEC_E_NO_CREDENTIALS|could not read Username|Authentication failed|Authentication|permission denied|terminal prompts disabled/i.test(
@@ -2632,6 +2638,7 @@ function handOffToCheckout(args, accountRoot, checkout) {
   });
   const lines = ["Toolkit: this Claude app chat runs the Toolkit copy from the claude.ai account, so session-start maintenance runs from this PC's Toolkit folder.",
     ...String(result.stdout || '').split(/\r?\n/).map((line) => line.trimEnd()).filter(Boolean)];
+  if (result.ok && result.wordsMissing) lines.push(`Toolkit: session-start maintenance from this PC's Toolkit folder ran, but its lines here may not be all. ${result.wordsMissing}`);
   if (!result.ok) lines.push(`Toolkit: session-start maintenance from this PC's Toolkit folder stopped (${sanitizeOutputMessage(commandOutput(result)).slice(0, 300) || 'no output'}); it runs again at the next session start.`);
   return { lines };
 }
@@ -2676,6 +2683,9 @@ function sessionStartInstallCheck(args, hubPath, codexGlobalRules = null) {
   if (result.outOfTime) {
     return { status: 'action-required', outOfTime: true, checks: [], actions: [`The Toolkit install check ran out of time after ${INSTALL_CHECK_TIMEOUT_MS / 1000} seconds (ETIMEDOUT). The next session start runs it again.`] };
   }
+  if (result.wordsMissing) {
+    return { status: 'action-required', checks: [], actions: [`The Toolkit install check gave no answer that can be read. ${result.wordsMissing} Make room on that disk; the next session start runs it again.`] };
+  }
   const reason = sanitizeOutputMessage(commandOutput(result)) || 'no result';
   return { status: 'action-required', checks: [], actions: [`The Toolkit install check could not run (${reason}). Run \`setup toolkit\`.`] };
 }
@@ -2708,16 +2718,9 @@ function refreshCodexNativePluginCacheFromRepo({ args, state, repoPath, validate
     };
   }
 
-  const result = runCommand(process.execPath, [
-    setupScript,
-    '--write',
-    '--json',
-    '--repo-root',
-    resolvedRepoPath
-  ], {
-    cwd: resolvedRepoPath,
-    timeout: PLUGIN_SETUP_HELPER_TIMEOUT_MS
-  });
+  const runHelper = (mode, options) => runCommand(process.execPath, [setupScript, mode, '--json', '--repo-root', resolvedRepoPath],
+    { cwd: resolvedRepoPath, timeout: PLUGIN_SETUP_HELPER_TIMEOUT_MS, ...options });
+  const result = runHelper('--write');
   // Stopped at its limit, as on a busy computer: the next start runs the helper again, if the plugin is still there.
   if (result.outOfTime) {
     return refreshOutOfTime(before, `The plugin setup helper ran out of time after ${PLUGIN_SETUP_HELPER_TIMEOUT_MS / 1000} seconds (ETIMEDOUT)`, setupScript);
@@ -2733,13 +2736,15 @@ function refreshCodexNativePluginCacheFromRepo({ args, state, repoPath, validate
 
   // Check the cache the helper just installed. After a version bump the folder this hook
   // runs from is replaced, so re-checking it would report a failure that did not happen.
-  const installed = parseSetupHelperSummary(result.stdout);
+  // A helper that finished and whose summary is missing is not run again: a look at what is installed tells the same.
+  const look = () => { const seen = runHelper('--verify', { readOnly: true }); return seen.ok ? parseSetupHelperSummary(seen.stdout) : null; };
+  const installed = parseSetupHelperSummary(result.stdout) || (result.wordsMissing ? look() : null);
   if (!installed || installed.ok !== true || !installed.cache_root) {
     return {
       ...before,
       status: 'refresh-failed',
       kind: 'helper-said-nothing',
-      errors: ['Codex plugin setup helper finished without reporting the installed cache folder']
+      errors: [withMissing('Codex plugin setup helper finished without reporting the installed cache folder', result)]
     };
   }
   const installedRoot = path.resolve(installed.cache_root);

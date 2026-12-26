@@ -673,6 +673,8 @@ function runCommand(label, command, args, options = {}) {
     throw Object.assign(new Error(`${label} ran out of time after ${timeout / 1000} seconds, as it can on a busy computer. Run setup again.`), { code: 'ETIMEDOUT' });
   }
   if (result.error) throw result.error;
+  // The step keeps its exit code: a finished one is not run again for its words.
+  if (result.wordsMissing) say.warn(`WARNING: ${label}: ${result.wordsMissing}`);
   if (result.status !== 0 && !options.allowFailure) {
     const stderr = options.capture ? result.stderr || '' : '';
     const stdout = options.capture ? result.stdout || '' : '';
@@ -3521,6 +3523,11 @@ function runNativePluginJsonPhase({ platform, phase, label, args, cwd, timeout, 
     throw refusedBy(result.stdout) || nativePluginPhaseFailure(platform, phase, result);
   }
   const summary = parseFirstJsonObject(result.stdout);
+  if (!summary && result.wordsMissing) {
+    // A finished mutation goes on to the verification, which tells what it did.
+    if (phase === 'mutation') return {};
+    throw new Error(`${platform} native plugin verification gave no answer that can be read. ${result.wordsMissing} Make room on that disk, then run setup again.`);
+  }
   if (!summary || summary.ok !== true) {
     const action = phase === 'mutation' ? 'mutation' : 'verification';
     throw new Error(`${platform} native plugin ${action} returned invalid structured status. Captured helper diagnostics were withheld from routine output.`);
