@@ -298,6 +298,7 @@ for (const mode of ['after-fetch', 'before-worktree', 'fetch-failure', 'resoluti
       let injected = false;
       let tree;
       let target;
+      let candidate;
       let fetchRef;
       let fetchArgs;
       const output = [];
@@ -320,7 +321,10 @@ for (const mode of ['after-fetch', 'before-worktree', 'fetch-failure', 'resoluti
         }
         const result = spawnSync(program, args, options);
         // Stop before reading manifests or publishing; the real candidate is now inspectable.
-        if (args[0] === 'worktree' && args[1] === 'add' && result.status === 0) throw new Error('stop after inspecting candidate');
+        if (args[0] === 'worktree' && args[1] === 'add' && result.status === 0) {
+          candidate = [git(tree, ['rev-parse', 'HEAD']), git(tree, ['branch', '--show-current'])];
+          throw new Error('stop after inspecting candidate');
+        }
         if (args[0] === 'fetch' && result.status === 0 && mode !== 'before-worktree') { foreignFetch(fixture); injected = true; }
         return result;
       };
@@ -328,13 +332,12 @@ for (const mode of ['after-fetch', 'before-worktree', 'fetch-failure', 'resoluti
       assert.throws(() => openPr(fixture.repo, { headSha: fixture.intended, databaseId: 123 }, { write(text) { output.push(text); } }), mode === 'cleanup-failure' ? /git worktree failed: injected worktree failure/ : mode.endsWith('failure') ? /failed/ : /stop after inspecting candidate/);
       assert.equal(git(fixture.repo, ['rev-parse', 'HEAD']), fixture.initialCommit, 'caller HEAD stays unchanged');
       if (!mode.endsWith('failure')) {
-        assert.equal(git(tree, ['rev-parse', 'HEAD']), fixture.intended);
-        assert.equal(git(fixture.repo, ['rev-parse', branch]), fixture.intended);
+        assert.deepEqual(candidate, [fixture.intended, ''], 'its own commit, on no branch');
+        assert.equal(fs.existsSync(tree), false, 'a failed run takes its worktree away');
         assert.equal(target, fixture.intended, 'worktree uses the resolved SHA');
         assert.equal(git(fixture.repo, ['rev-parse', 'FETCH_HEAD']), fixture.foreign);
-      } else {
-        assert.equal(git(fixture.repo, ['branch', '--list', branch]), '', 'failure must not create the candidate branch');
       }
+      assert.equal(git(fixture.repo, ['branch', '--list', branch]), '', 'no branch is made on this computer');
       assert.match(fetchRef, /^main:refs\/toolkit\/fetch\/\d+-[a-f0-9]+$/);
       assert.equal(git(fixture.repo, ['rev-parse', 'refs/toolkit/fetch/foreign-owner']), injected ? fixture.foreign : fixture.initialCommit);
       const ownedRef = fetchRef.slice('main:'.length);

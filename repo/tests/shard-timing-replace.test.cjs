@@ -26,7 +26,8 @@ test('a timing pull request that conflicts with main is closed with a plain comm
   assert.match(said, /Closed #41: it conflicted with main\.\nOpened https:/);
   const [fresh] = github.openTimings();
   assert.match(fresh.body, /^Replaces #41, which could no longer merge\.$/m);
-  assert.equal(git(fixture.repo, ['rev-parse', `${fresh.headRefName}~1`]), git(fixture.repo, ['ls-remote', 'origin', 'refs/heads/main']).split('\t')[0], 'cut from current main');
+  git(fixture.repo, ['fetch', '--quiet', 'origin', fresh.headRefName]);
+  assert.equal(git(fixture.repo, ['rev-parse', 'FETCH_HEAD~1']), git(fixture.repo, ['ls-remote', 'origin', 'refs/heads/main']).split('\t')[0], 'cut from current main');
   assert.equal(github.openTimings().length, 1);
 });
 
