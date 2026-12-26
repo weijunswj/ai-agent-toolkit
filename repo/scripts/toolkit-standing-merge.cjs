@@ -69,8 +69,9 @@ class LiveMain {
 // a function giving the signed-in account (own-account.cjs), `transport` one giving the hook call's GitHub
 // transport (or `facts` a reader in its place, toolkit-train-owner.cjs GitHubTrainFacts), `rules` the
 // eligibility check's readers of a UAT: line and of listed files (uatVerdict, listedAt), `reviews` a function giving
-// the merge train finder's readers of a review (toolkit-owner-ask.cjs PullAsk), `deadline` the call's performance.now() end and `floorMs` the least
-// time a read starts with. The merge train's land asks the same thing for its route.
+// the merge train finder's readers of a review (toolkit-owner-ask.cjs PullAsk), `deadline` the call's
+// performance.now() end and `floorMs` the least time a read starts with. The merge train's land asks the same thing
+// for its route.
 class StandingMerge {
   #standing; #account; #transport; #facts; #rules; #reviews; #deadline; #floorMs;
 

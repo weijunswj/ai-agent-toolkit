@@ -8,8 +8,9 @@
 //
 // The review is read by the merge train finder's own reader (toolkit-merge-train-finder.cjs standingProblem), so a
 // pull request `find` calls ready is one the merge hold finds reviewed. Each caller gives it (`reviews`), since the
-// finder reaches the merge check itself; with none given the review counts as not read. The failure it prevents: under a list no
-// tier asks by itself, so RISKY work with no review, a failed one, or commits added after it would land unseen.
+// finder reaches the merge check itself; with none given the review counts as not read. The failure it prevents:
+// under a list no tier asks by itself, so RISKY work with no review, a failed one, or commits added after it would
+// land unseen.
 //
 // Whatever cannot be read throws Unread with the reason in words, and the merge then asks. A read is never started
 // without time to finish, and one that ran out of time says so and never blames GitHub.
@@ -116,8 +117,9 @@ class GitFacts {
 // the signed-in account (own-account.cjs): as in `find`, only its own verdicts stand as a review, while a word in any
 // writer's counts. `git` is a GitFacts, `transport` a function giving the call's GitHub transport and `always` the
 // always-ask paths the whole landing changes ([{ path, why }], the eligibility check's reasons). `facts`, where given,
-// answers what a moved head needs in place of GitHub (the train tool's --live file: carries, resolution, issueBody). `reviews` is a function giving the merge train finder's
-// readers of a review (verdictFor, standingProblem, carryReader, taskPageText), and `memberTier` the train check's tier rule.
+// answers what a moved head needs in place of GitHub (the train tool's --live file: carries, resolution, issueBody).
+// `reviews` is a function giving the merge train finder's readers of a review (verdictFor, standingProblem,
+// carryReader, taskPageText), and `memberTier` the train check's tier rule.
 class PullAsk {
   #repository; #list; #account; #git; #transport; #left; #always; #facts; #reviews; #memberTier;
 
