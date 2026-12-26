@@ -81,6 +81,8 @@ function boardOwnTrain(kind, { repository, branch, git, write }) {
   const member = index => ({ number: 21 + index, title: `Change ${21 + index}`, body: `A change.\n\n${index === 0 ? marked : ''}\n\nUAT: NOT_REQUIRED (fixture)\n`, headRefName: `member-${21 + index}`, baseRefName: 'main',
     headRepository: { nameWithOwner: repository }, author: { login: LOGIN, __typename: 'User' }, comments: { pageInfo: { hasPreviousPage: false },
     nodes: [{ body: `Toolkit-G2: ${index === 1 ? verdict : 'PASS'} ${heads[index]} tier=NORMAL\nMediums: 0\nLows: 0`, author: { login: LOGIN, __typename: 'User' }, authorAssociation: 'OWNER', createdAt: at, updatedAt: at }] } });
+  // The train itself, which nobody reviewed: an always-ask list is asked of it too.
+  const itself = { number: 5, title: pull.title, body: pull.body, headRefName: branch, baseRefName: 'main', headRepository: { nameWithOwner: repository }, author: { login: LOGIN, __typename: 'User' }, comments: { pageInfo: { hasPreviousPage: false }, nodes: [] } };
   const open = [{ number: 5, headRefOid: pull.head.sha }, ...heads.map((headRefOid, index) => ({ number: 21 + index, headRefOid })).filter(({ number }) => !(issue && number === 21))];
   const answers = { [`repos/${repository}/pulls/5`]: pull, [`repos/${repository}/commits?per_page=1`]: [{ sha: main }] };
   if (rest || issue) {
@@ -90,7 +92,7 @@ function boardOwnTrain(kind, { repository, branch, git, write }) {
       ...Object.fromEntries(heads.map((head, index) => [`repos/${repository}/issues/${21 + index}/comments?per_page=100&page=1`, member(index).comments.nodes.map(node => ({ body: node.body, author_association: node.authorAssociation, created_at: node.createdAt, updated_at: node.updatedAt }))])) };
   }
   return { ...answers,
-    ...(silent ? {} : { graphql: { data: { repository: { defaultBranchRef: { target: { oid: main } }, pullRequests: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: open }, ...(alone ? {} : { p21: member(0), p22: member(1) }) } } } }) };
+    ...(silent ? {} : { graphql: { data: { repository: { defaultBranchRef: { target: { oid: main } }, pullRequests: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: open }, ...(alone ? {} : { p5: itself, p21: member(0), p22: member(1) }) } } } }) };
 }
 
 // GitHub's answers about the account and the default branch, which the merge hold asks before any merge on the

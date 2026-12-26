@@ -7,7 +7,7 @@
 
 ### Changed
 
-- **Nothing unread slips through:** with a list, a pull request lands with no question only when a review stands at the exact commit that lands (a wording-only change needs none). Where the list, a member or its review cannot be read, it asks and says what to do.
+- **Nothing unread slips through:** with a list, a pull request lands with no question only when a review stands at the exact commit that lands (a wording-only change needs none). That goes for the pull request itself and for each one merged into it, so a branch somebody merged by hand is not covered by the review of what it carries. Where the list, a member or its review cannot be read, it asks and says what to do.
 
 ### Older copies must update
 
