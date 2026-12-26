@@ -63,7 +63,13 @@ function builderFolder(t, { now = Date.now(), name = 'unsaved' } = {}) {
       git(work, ['commit', '--quiet', '-m', message], { GIT_COMMITTER_DATE: date, GIT_AUTHOR_DATE: date });
       return git(work, ['rev-parse', 'HEAD']);
     },
-    write(file, text = 'text\n') { fs.mkdirSync(path.dirname(path.join(work, file)), { recursive: true }); fs.writeFileSync(path.join(work, file), text); },
+    // The file's time is the tests' clock too: the disk's own stays behind when a run moves only Node's clock.
+    write(file, text = 'text\n') {
+      const full = path.join(work, file);
+      fs.mkdirSync(path.dirname(full), { recursive: true });
+      fs.writeFileSync(full, text);
+      fs.utimesSync(full, new Date(now), new Date(now));
+    },
     push() { return git(work, ['push', '--quiet', 'origin', git(work, ['branch', '--show-current'])]); },
     git: (...args) => git(work, args),
     remoteHas: ref => spawnSync('git', ['-C', remote, 'rev-parse', '--verify', '--quiet', `refs/heads/${ref}`], { encoding: 'utf8', windowsHide: true }).stdout.trim() || null,

@@ -252,7 +252,7 @@ function workIn(folder, memory, deps) {
   return new UnsavedWork({ folder, memory, runGit: deps.runGit || require('./toolkit-governance-binding.cjs').defaultRunGit, clock: deps.runningClock || (() => performance.now()), nowMs: deps.nowMs ?? Date.now() });
 }
 
-// Whether a record is a build's: by its binding's role, else by the first gate its id names (`g0-…`, `g2d-…` and
+// Whether a record is a build's: by its binding's role, else by the first gate its id names (`g0-...`, `g2d-...` and
 // `1265-g2-pr1480` are other gates, `g1-1808-g2-lows` is a build). One that names none counts.
 const isBuild = (assignment, role) => (role ? role === 'G1' : ['1', undefined].includes(/(?:^|-)g([012])d?(?=-|$)/i.exec(assignment)?.[1]));
 
