@@ -280,12 +280,12 @@ test('a takeover shows this computer\'s controller settings, makes them when the
       dry: '2 live lanes (the owner), stack profile owner-claude (saved for Codex) (this computer)' },
     { label: 'no app', app: 'unknown', local: settingsText(), store: null, dry: `2 live lanes (the owner), no stack profile yet for an app Toolkit cannot name by its markers (this computer); ${ASK_UNNAMED}` },
     { label: 'moved', local: null, store: OLD_STORE_TEXT, dry: 'none on this computer yet; the takeover moves the evidence store\'s copy here (2 live lanes (the owner), stack profile owner-claude (from Claude Code))',
-      done: '2 live lanes (the owner), stack profile owner-claude (from Claude Code) (this computer, moved from the evidence store, whose copy was removed)' },
+      done: '3 live lanes (the owner), stack profile owner-claude (from Claude Code) (this computer, moved from the evidence store, whose copy was removed)' },
     { label: 'default', local: null, store: null, dry: 'none on this computer yet; the takeover makes them from Toolkit\'s default (9 live lanes (Toolkit\'s default), stack profile owner-claude (from Claude Code))',
-      done: '9 live lanes (Toolkit\'s default), stack profile owner-claude (from Claude Code) (this computer, made from Toolkit\'s default)' },
+      done: '3 live lanes (the owner), stack profile owner-claude (from Claude Code) (this computer, made from Toolkit\'s default)' },
     { label: 'default, no app', app: 'unknown', local: null, store: null,
       dry: 'none on this computer yet; the takeover makes them from Toolkit\'s default (9 live lanes (Toolkit\'s default), no stack profile yet for an app Toolkit cannot name by its markers)',
-      done: `9 live lanes (Toolkit's default), no stack profile yet for an app Toolkit cannot name by its markers (this computer, made from Toolkit's default); ${ASK_UNNAMED}` },
+      done: `3 live lanes (the owner), no stack profile yet for an app Toolkit cannot name by its markers (this computer, made from Toolkit's default); ${ASK_UNNAMED}` },
     // #1808 row 185: a number saved outside 1 to 9 reads as 1 or 9 and the takeover rewrites it.
     { label: 'outside 1 to 9', local: settingsText().replace('"live_lanes": 2', '"live_lanes": 12'), store: null,
       dry: '9 live lanes (the owner; saved as 12, outside 1 to 9, so the next controller takeover rewrites it to 9), stack profile owner-claude (from Claude Code) (this computer)',
@@ -300,30 +300,35 @@ test('a takeover shows this computer\'s controller settings, makes them when the
     const fx = world(fixture());
     if (store !== null) fx.github.files.set(SETTINGS_FILE, { text: store, sha: 'e'.repeat(40) });
     const before = local;
-    const dry = fx.run(['takeover', '--session', NEW, ...surface, '--json'], { settingsHome: home });
+    // Where this computer has no file the owner never told it a number, so the line carries their answer.
+    const lanes = local === null ? ['--live-lanes', '3', '--lanes-said', 'three lanes here'] : [];
+    const dry = fx.run(['takeover', '--session', NEW, ...surface, ...lanes, '--json'], { settingsHome: home });
     assert.equal(dry.error, null, `${label}: ${dry.error?.message}`);
     assert.deepEqual(Object.keys(dry.result.settings), ['state', 'text'], `${label}: no store copy in the report`);
     assert.equal(dry.result.settings.text, said, label);
     assert.deepEqual([dry.result.ready, dry.result.holds], [true, []], `${label}: a settings fact is never a hold`);
     assert.equal(dry.calls.filter(call => call.path === SETTINGS_PATH).length, local === null ? 1 : 0, `${label}: the store is read only while this computer has none`);
     assert.equal(fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : null, before, `${label}: a dry run writes nothing here`);
-    const plain = fx.run(['takeover', '--session', NEW, ...surface], { settingsHome: home });
+    const plain = fx.run(['takeover', '--session', NEW, ...surface, ...lanes], { settingsHome: home });
     assert.ok(plain.result.includes(`\nController settings: ${said}\n`), plain.result);
-    const done = fx.run(['takeover', '--session', NEW, ...surface, '--apply', '--controller', '--json'], { settingsHome: home });
+    const done = fx.run(['takeover', '--session', NEW, ...surface, ...lanes, '--apply', '--controller', '--json'], { settingsHome: home });
     assert.equal(done.error, null, `${label}: ${done.error?.message}`);
-    assert.ok(done.result.done_line.includes(`; controller settings: ${after}; `), `${label}: ${done.result.done_line}`);
+    assert.equal(done.result.settings.text, after, label);
+    // The done line may be posted: it gives the values only where there are none, because the read failed.
+    const posted = ['unread', 'unreadable'].includes(done.result.settings.state) ? after : 'kept on this computer only';
+    assert.ok(done.result.done_line.includes(`; controller settings: ${posted}; `), `${label}: ${done.result.done_line}`);
     assert.doesNotMatch(done.result.done_line, /desk-1|work\\app/, `${label}: no device or folder`);
     const kept = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : null;
     if (label === 'moved') {
       const value = JSON.parse(kept);
-      // Moved as it was: the retired keys stay in the file, ignored, until the next set drops them.
-      assert.deepEqual([value.live_lanes, value.stack_profile, value.changes.length, value.placement.gates], [2, 'owner-gpt', 1, { G2: 'cloud' }], 'the store\'s values and history are kept');
+      // Its history is kept, and the owner's number for this computer is saved over the moved one.
+      assert.deepEqual([value.live_lanes, value.said.live_lanes.owner_said, value.changes[0].owner_said], [3, 'three lanes here', 'set up'], 'the store\'s history is kept');
       assert.equal(fx.github.files.has(SETTINGS_FILE), false, 'the store copy is removed once this computer holds it');
     } else if (label === 'outside 1 to 9') {
       assert.equal(JSON.parse(kept).live_lanes, 9, 'rewritten to the number it reads as');
       assert.equal(JSON.parse(kept).changes.at(-1).owner_said, "Toolkit's rule (the owner's): live lanes outside 1 to 9 are rewritten to 1 or 9");
     } else if (label.startsWith('default')) {
-      assert.deepEqual([JSON.parse(kept).live_lanes, JSON.parse(kept).repository], [9, REPO]);
+      assert.deepEqual([JSON.parse(kept).live_lanes, JSON.parse(kept).repository], [3, REPO]);
     } else {
       assert.equal(kept, before, `${label}: an existing file is never replaced`);
       if (store !== null) assert.equal(fx.github.files.has(SETTINGS_FILE), true, `${label}: the store copy stays while this computer's file is not used`);
@@ -332,7 +337,7 @@ test('a takeover shows this computer\'s controller settings, makes them when the
   // A run that names no folder (a test with its own GitHub) reads and writes no settings.
   const fx = world(fixture());
   const none = fx.run(['takeover', '--session', NEW, ...surface, '--json']);
-  assert.equal(none.result.settings.text, 'not read (this run names no folder for them)');
+  assert.equal(none.result.settings.text, 'not read (this run names no folder for them), so starts here use Toolkit\'s default lane number, not one of the owner\'s');
 });
 
 // G2 M1 on PR 1734: `show --here` before the first takeover made a default file, so the takeover found a
@@ -373,11 +378,12 @@ test('a settings read or change before the first takeover writes nothing, and th
   const fx = world(fixture());
   fx.github.files.set(SETTINGS_FILE, { text: OLD_STORE_TEXT, sha: 'e'.repeat(40) });
   const surface = ['--surface', 'Claude Code desktop (host evidence read)', '--next', 'read the repository map'];
-  const done = fx.run(['takeover', '--session', NEW, ...surface, '--apply', '--controller', '--json'], { settingsHome: { repositoryId: id, registryOptions, app: 'claude-code' } });
+  const done = fx.run(['takeover', '--session', NEW, ...surface, '--live-lanes', '4', '--lanes-said', 'four here', '--apply', '--controller', '--json'], { settingsHome: { repositoryId: id, registryOptions, app: 'claude-code' } });
   assert.equal(done.error, null, done.error?.message);
-  assert.ok(done.result.done_line.includes('; controller settings: 2 live lanes (the owner), stack profile owner-claude (from Claude Code) (this computer, moved from the evidence store, whose copy was removed); '), done.result.done_line);
+  assert.equal(done.result.settings.text, '4 live lanes (the owner), stack profile owner-claude (from Claude Code) (this computer, moved from the evidence store, whose copy was removed)');
+  assert.ok(done.result.done_line.includes('; controller settings: kept on this computer only; '), done.result.done_line);
   const value = JSON.parse(fs.readFileSync(file, 'utf8'));
-  assert.deepEqual([value.live_lanes, value.stack_profile, value.changes.length, Object.keys(value.said).sort()], [2, 'owner-gpt', 1, ['live_lanes', 'placement', 'stack_profile']]);
+  assert.deepEqual([value.live_lanes, value.changes.map(change => change.owner_said)], [4, ['set up', 'four here']]);
   assert.equal(fx.github.files.has(SETTINGS_FILE), false);
 });
 

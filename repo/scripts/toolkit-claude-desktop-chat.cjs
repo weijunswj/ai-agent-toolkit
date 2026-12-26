@@ -49,7 +49,9 @@ const MAX_EDGES = 256;
 const MAX_STEPS = 4;
 const UNREADABLE = 'continuation-record-unreadable';
 
-const list = dir => { try { return fs.readdirSync(dir, { withFileTypes: true }); } catch { return []; } };
+// A folder's entries, [] for one that is not there. One that could not be read is [] too, and noted in `failed` where a
+// caller passes one, since it may hold what the caller then does not find.
+const list = (dir, failed = []) => { try { return fs.readdirSync(dir, { withFileTypes: true }); } catch (error) { if (error.code !== 'ENOENT') failed.push(error.code); return []; } };
 
 // The app's data folders on this platform, by the app's own rule: Electron's appData folder (the
 // user's %APPDATA% on Windows, ~/Library/Application Support on macOS, an absolute $XDG_CONFIG_HOME or
@@ -67,22 +69,22 @@ function dataFolders(env, deps = {}) {
     : platform === 'darwin' ? path.join(home, 'Library', 'Application Support')
       : typeof env.XDG_CONFIG_HOME === 'string' && path.isAbsolute(env.XDG_CONFIG_HOME) ? env.XDG_CONFIG_HOME : path.join(home, '.config');
   return [
-    ...list(moved).filter(entry => entry.isDirectory() && /^claude_/.test(entry.name)).map(entry => path.join(moved, entry.name)),
+    ...list(moved, deps.failed).filter(entry => entry.isDirectory() && /^claude_/.test(entry.name)).map(entry => path.join(moved, entry.name)),
     path.join(appData, 'Claude'),
     path.join(platform === 'win32' ? local : appData, 'Claude-3p'),
   ];
 }
 
-// The Claude desktop app's session files.
+// The Claude desktop app's session files. `deps.failed`, a list, is given the code of each folder that could not be read.
 function sessionFiles(env, deps = {}) {
   const files = [];
   for (const data of dataFolders(env, deps)) {
     const sessions = path.join(data, 'claude-code-sessions');
-    for (const a of list(sessions)) {
+    for (const a of list(sessions, deps.failed)) {
       if (!a.isDirectory()) continue;
-      for (const b of list(path.join(sessions, a.name))) {
+      for (const b of list(path.join(sessions, a.name), deps.failed)) {
         if (!b.isDirectory()) continue;
-        for (const entry of list(path.join(sessions, a.name, b.name))) {
+        for (const entry of list(path.join(sessions, a.name, b.name), deps.failed)) {
           if (entry.isFile() && /^local_.*\.json$/.test(entry.name)) files.push(path.join(sessions, a.name, b.name, entry.name));
         }
       }

@@ -38,7 +38,7 @@ const state = require('./programme-state.cjs');
 const { isArchiveComment } = require('./decision-tags.cjs');
 const { INDEX_COMMENT_MARKER } = require('./decision-trace-audit.cjs');
 const { FACTS } = require('./closing-comments.cjs');
-const { STOP_CODES, takeoverAsks, takeoverCommands, formatAsks } = require('./programme-takeover-asks.cjs');
+const { LANES_UNSAID, OWNER_CODES, takeoverAsks, takeoverCommands, formatAsks } = require('./programme-takeover-asks.cjs');
 const takeoverWork = require('./programme-takeover-work.cjs');
 const takeoverSteps = require('./programme-takeover-steps.cjs');
 const { readersReady } = require('./programme-readers.cjs');
@@ -128,6 +128,12 @@ function recordText(flag, value) {
   return text;
 }
 
+// The owner's words on a flag, never the blank Toolkit printed for them.
+function ownerWords(flag, text) {
+  if (require('../../../repo/scripts/toolkit-own-words.cjs').isBlank(text)) throw usage(`${flag} holds the words Toolkit printed as a blank, not the owner's: put what they said in their place. Nothing was read or written.`);
+  return text;
+}
+
 // The command's own words, checked before anything is read.
 function takeoverInput(args) {
   for (const flag of ['session', 'surface', 'next']) {
@@ -138,8 +144,19 @@ function takeoverInput(args) {
   }
   const surface = recordText('--surface', args.surface);
   if (surface.includes(';')) throw usage('--surface may not hold a semicolon: the record separates its parts with them.');
-  const ownerStop = args['owner-stop'] === undefined ? null : recordText('--owner-stop', args['owner-stop']).replace(/"/g, '\'');
-  return { session: args.session, surface, next: recordText('--next', args.next).replace(/[.;]+$/, ''), ownerStop, chat: chatCopy(args['session-copy']), copy: args['session-copy'] ?? null, prefix: args.prefix ?? null };
+  const ownerStop = args['owner-stop'] === undefined ? null : ownerWords('--owner-stop', recordText('--owner-stop', args['owner-stop'])).replace(/"/g, '\'');
+  return { session: args.session, surface, next: recordText('--next', args.next).replace(/[.;]+$/, ''), ownerStop, lanes: lanesGiven(args), chat: chatCopy(args['session-copy']), copy: args['session-copy'] ?? null, prefix: args.prefix ?? null };
+}
+
+// The owner's answer about lanes: { count, said }, or null when the line names none. The number never goes without their
+// words, and neither reaches the record.
+function lanesGiven(args) {
+  const [count, said] = [args['live-lanes'], args['lanes-said']];
+  if (count === undefined && said === undefined) return null;
+  if (!/^[1-9]$/.test(String(count)) || typeof said !== 'string' || !said.trim()) throw usage('--live-lanes takes the owner\'s number, 1 to 9, and goes with --lanes-said "<their words>".');
+  // A bare number is an answer. A bracket is what is left of a printed blank, and marks alone are no words.
+  if (/[<>]/.test(said) || !/[\p{L}\p{N}]/u.test(said)) throw usage('--lanes-said takes what the owner said about lanes, with no < or > in it: put their words in place of the blank Toolkit printed. Nothing was read or written.');
+  return { count: Number(count), said: ownerWords('--lanes-said', said.trim()) };
 }
 
 // The version of the Toolkit copy this chat loaded, read from its folder; null when the chat does not
@@ -320,9 +337,9 @@ function versionsOf({ get, main, chat = null, repository = null, branch = 'main'
 // `store` is the copy an older Toolkit kept in the evidence store ({ text, sha }), read only while this
 // computer has no file. `local` is { repositoryId, registryOptions }, or null where this run names no
 // folder for them (a test that brings its own GitHub). A fact the controller acts on, never a hold. The
-// text names no device or folder, so the done line stays safe to post.
+// text names no device or folder. It holds the owner's lane number, so the done line leaves it out.
 function settingsOf(get, binding, local) {
-  if (!local) return { state: 'unread', text: 'not read (this run names no folder for them)', store: null };
+  if (!local) return { state: 'unread', text: 'not read (this run names no folder for them), so starts here use Toolkit\'s default lane number, not one of the owner\'s', store: null };
   const settings = require('../../../repo/scripts/toolkit-controller-settings.cjs');
   const profiles = Object.keys(JSON.parse(fs.readFileSync(path.join(TOOLKIT_ROOT, 'repo', 'contracts', 'controller-kernel', 'stack-registry-v3.json'), 'utf8')).profiles || {});
   // The values with where each comes from; the stack profile follows the app this takeover runs in.
@@ -345,7 +362,7 @@ function settingsOf(get, binding, local) {
       return { state: 'unreadable', text: `not readable: ${error.message.replace(/\.$/, '')}; it is never replaced: fix or remove it on the owner's word`, store: null };
     }
     if (!same(value.repository, binding.repository)) return { state: 'unreadable', text: `saved for ${value.repository}, not this repository, so not used`, store: null };
-    return { state: 'set', text: `${describe(value)} (this computer)${then(value)}`, store: null, lanes: settings.lanesFrom(value) };
+    return { state: 'set', text: `${describe(value)} (this computer)${then(value)}`, store: null, lanes: settings.lanesFrom(value), said: Boolean(value.said.live_lanes) };
   }
   // None on this computer yet: the takeover makes it, from the store's copy where an older Toolkit kept one.
   const store = binding.store || {};
@@ -400,6 +417,20 @@ function settleSettings(fact, { local, binding, transport, environment = process
   return { lanes, state: 'set', text: `${describe} (this computer, moved from the evidence store${removed ? ', whose copy was removed' : `; remove its copy at ${settings.storePath(binding.repository)} with toolkit-store.cjs`})${then}`, store: null };
 }
 
+// The owner's lane number, saved with their words on this computer before anything is claimed: the settings fact with it, or
+// a refusal, so no controller starts work past a number nobody kept.
+function saveLanes(fact, { local, binding, transport, environment, lanes }) {
+  const settings = require('../../../repo/scripts/toolkit-controller-settings.cjs');
+  const refuse = why => { throw new ProgrammeError('LANES_UNSAVED', `The owner's lane number was not saved on this computer (${why.replace(/\.$/, '')}), so nothing was claimed and no record was posted.`); };
+  const made = settleSettings(fact, { local, binding, transport, environment });
+  if (made?.state !== 'set') refuse(made?.text || 'no settings were read');
+  try { new settings.ControllerSettings({ file: settings.localFile(local.repositoryId, local.registryOptions), environment }).set({ live_lanes: lanes.count }, { ownerSaid: lanes.said }); }
+  catch (error) { if (!error.code) throw error; refuse(error.message); }
+  const now = settingsOf(where => transport.request('GET', where), binding, local);
+  // How the file got here stays said, a store copy left behind included.
+  return { ...now, text: now.text.replace('(this computer)', () => /\(this computer[^()]*\)/.exec(made.text)?.[0] ?? '(this computer)') };
+}
+
 // The settings fact once a live lanes value outside 1 to 9 is rewritten (ControllerSettings.fixDrift), with the
 // rewrite said, or as it was when nothing needed it. A failed rewrite is said too; the start check still reads
 // the number as it reads (1 or 9).
@@ -429,8 +460,8 @@ class TakeoverRun {
   // `git` reads the copy this runs from (the host's own git when not given). `attention` is called with
   // the parent document and returns the attention line to report; `tell(doc)` tells this computer's turn-end check of the
   // claim's steps and answers false when it could not.
-  constructor({ store, transport, binding, repository, writer, input, now = () => new Date().toISOString(), git = undefined, attention = () => null, settingsHome = null, here = { id: null, home: null, environment: {} }, gateRecords = [], repoRoot = null, governance = null, tell = () => null }) {
-    Object.assign(this, { store, transport, binding, repository, writer, input, now, git, attention, settingsHome, here, gateRecords, repoRoot, governance, tell });
+  constructor({ store, transport, binding, repository, writer, input, now = () => new Date().toISOString(), git = undefined, attention = () => null, settingsHome = null, here = { id: null, home: null, environment: {} }, gateRecords = [], chats = null, repoRoot = null, governance = null, tell = () => null }) {
+    Object.assign(this, { store, transport, binding, repository, writer, input, now, git, attention, settingsHome, here, gateRecords, chats, repoRoot, governance, tell });
     this.parent = binding.parent_issue;
     this.prefix = binding.writer_prefix;
     this.githubMs = null;
@@ -616,6 +647,15 @@ class TakeoverRun {
     }
   }
 
+  // The hold while the owner has never told this computer how many lanes may run: Toolkit's default is the most allowed,
+  // and a new controller took it unasked. Settings that could not be read are said in the settings line instead, and a
+  // damaged file refuses every start itself.
+  laneHold({ state: found, said, text }) {
+    if (this.input.lanes) return ['unread', 'unreadable'].includes(found) ? [new ProgrammeError('LANES_UNSAVED', `The owner's lane number cannot be saved here: controller settings ${text}. Nothing was claimed. Without --live-lanes the takeover goes on as that line says.`)] : [];
+    if (said || !['none', 'set'].includes(found)) return [];
+    return [new ProgrammeError(LANES_UNSAID, 'The owner has never told this computer how many lanes may run at once, and Toolkit never picks the most by itself. Ask them once, then run the printed line with --live-lanes <1-9> --lanes-said "<their words>". The number stays on this computer.')];
+  }
+
   // Everything the takeover is decided from, and every reason it may not go on.
   facts() {
     const holds = [];
@@ -652,7 +692,8 @@ class TakeoverRun {
       return facts;
     }
     if (retired.includes(this.writer.session)) { hold('STALE_WRITER', state.parentRefusal(doc)); return facts; }
-    if (facts.appointment || holds.length) return facts;
+    if (holds.length) return facts;
+    if (facts.appointment) { holds.push(...this.laneHold(facts.settings)); return facts; }
     const held = this.heldRecord(doc);
     facts.oldName = held.name;
     facts.stop = this.readStop(facts);
@@ -662,7 +703,7 @@ class TakeoverRun {
       return facts;
     }
     const refused = this.stopHold(facts.stop, this.clock());
-    if (refused) holds.push(refused);
+    holds.push(...(refused ? [refused] : []), ...this.laneHold(facts.settings));
     return facts;
   }
 
@@ -965,10 +1006,12 @@ class TakeoverRun {
 
   // ---- what it inherits, and what only the owner can answer ----------------------------------
 
-  // The open gate chats and the build slots as the store holds them now, under the parent document `doc`.
+  // The open gate chats and the build slots as the store holds them now, under the parent document `doc`, for the epoch
+  // this controller holds or is about to.
   inherited(doc, facts) {
-    return new takeoverWork.TakeoverWork({ store: this.store, transport: this.transport, repository: this.repository, binding: this.binding, now: this.now(), here: this.here, records: this.gateRecords })
-      .read(doc, { lanes: facts.settings?.lanes ?? null });
+    const epoch = state.isHolder(doc, this.writer) ? doc.fence.epoch : doc.fence.epoch + 1;
+    return new takeoverWork.TakeoverWork({ store: this.store, transport: this.transport, repository: this.repository, binding: this.binding, now: this.now(), here: this.here, records: this.gateRecords, chats: this.chats })
+      .read(doc, { lanes: this.input.lanes?.count ?? facts.settings?.lanes ?? null, epoch });
   }
 
   // Whether this app lets a session archive another chat unasked: true or false from the app's own adapter
@@ -1028,12 +1071,12 @@ class TakeoverRun {
     // The holder's own dry run says again what the claim's answer said after it, so a run cut off there (a
     // shell's time limit during the table check) loses nothing. Red before: the retry only said ALREADY_HOLDER.
     if (facts.holds.some(error => error.code === 'ALREADY_HOLDER')) this.owe(result, facts.doc, facts);
-    if (facts.doc && facts.holds.every(error => STOP_CODES.has(error.code))) {
+    if (facts.doc && facts.holds.every(error => OWNER_CODES.has(error.code))) {
       const work = this.inherited(facts.doc, facts);
       result.work = work;
       result.asks = this.asks(facts, work);
     }
-    if (facts.holds.every(error => error.code === 'OLD_WRITER_ACTIVE')) {
+    if (facts.holds.every(error => ['OLD_WRITER_ACTIVE', LANES_UNSAID].includes(error.code))) {
       try { result.record = { line: this.lineFor(facts, this.freeNumber(facts)), ready: result.ready, carrier: `comment on #${this.parent}` }; }
       catch (error) {
         if (!error.code) throw error;
@@ -1051,6 +1094,7 @@ class TakeoverRun {
   apply() {
     const facts = this.facts();
     if (facts.holds.length) throw facts.holds[0];
+    if (this.input.lanes) facts.settings = saveLanes(facts.settings, { local: this.settingsHome, binding: this.binding, transport: this.transport, environment: this.here.environment || process.env, lanes: this.input.lanes });
     if (facts.appointment) this.newestComments({ pages: 1, enough: () => true });
     const unused = this.unusedRecord(facts);
     let record = unused.record || this.post(facts);
@@ -1089,13 +1133,14 @@ class TakeoverRun {
     return result;
   }
 
-  // Never "Takeover done": only the last mark of its steps says that (programme-takeover-steps.cjs).
+  // Never "Takeover done": only the last mark of its steps says that (programme-takeover-steps.cjs). It may be posted, so the
+  // owner's lane number is not in it; the report's own settings line has every value.
   doneLine(facts, result) {
     const handover = require('./programme-handover.cjs').handoverUrl(this.binding.store, this.parent);
     return [`Takeover claimed, not done yet: ${this.writer.session} holds #${this.parent} at epoch ${result.parent.epoch} (was ${facts.fence.epoch}${facts.oldName ? `, ${facts.oldName}` : ''})`,
       `record ${result.record.record_id} ${result.record.url}`, `Toolkit main ${short(facts.toolkit.main)}, Controller blob ${short(facts.toolkit.controller_blob)}`,
-      facts.versions.line, `latest sweep run: ${facts.sweep.status}`, `controller settings: ${facts.settings.text}`,
-      takeoverWork.gatesLine(result.work), takeoverWork.slotsLine(result.work), takeoverWork.numbersLine(result.work), `open steps: ${result.steps.open.join(', ')}`, `handover file ${handover}`, `next: ${this.input.next}`].join('; ') + '.';
+      facts.versions.line, `latest sweep run: ${facts.sweep.status}`, `controller settings: ${['unread', 'unreadable'].includes(facts.settings.state) ? facts.settings.text : 'kept on this computer only'}`,
+      takeoverWork.gatesLine(result.work), takeoverWork.slotsLine(result.work, { lanes: false }), takeoverWork.numbersLine(result.work), `open steps: ${result.steps.open.join(', ')}`, `handover file ${handover}`, `next: ${this.input.next}`].join('; ') + '.';
   }
 }
 
@@ -1148,7 +1193,7 @@ function closedReport({ closed, input, transport, root }, git, governance) {
 function takeover(args, context, { attention, git, here, gateRecords, governance, tell } = {}) {
   if (context.closed) return closedReport(context, git, governance);
   const run = new TakeoverRun({ store: context.store, transport: context.transport, binding: context.binding, repository: context.repository, writer: context.writer, input: context.input, now: context.now, git, attention,
-    settingsHome: context.settingsHome || null, here, gateRecords, repoRoot: context.repoRoot || null, governance, tell });
+    settingsHome: context.settingsHome || null, here, gateRecords, chats: context.chatSigns || null, repoRoot: context.repoRoot || null, governance, tell });
   return args.apply ? run.apply() : run.dryRun();
 }
 
@@ -1159,7 +1204,7 @@ function workLines(work) {
   return [...(unread.gates ? [`Open gate chats: not read (${unread.gates}): run this dry run again before you ask the owner or apply`]
     : [`Open gate chats the old controller leaves: ${gates.length || (unreadable.length ? 'none in the documents read' : 'none')}`, ...gates.map(gate => `- ${gate.line()}`),
       ...(unreadable.length ? [`Task documents that could not be read, so their gates are not listed: ${unreadable.map(issue => `#${issue}`).join(', ')}`] : [])]),
-    takeoverWork.slotsLine(work).replace(/^b/, 'B'), takeoverWork.numbersLine(work).replace(/^q/, 'Q'), ...work.rows];
+    takeoverWork.slotsLine(work).replace(/^b/, 'B'), takeoverWork.numbersLine(work).replace(/^q/, 'Q'), ...(unread.gates ? [] : takeoverWork.looseLines(work)), `${takeoverWork.MERGE_OKS}.`, ...work.rows];
 }
 
 // What a takeover says about governance, from its own read (repo/scripts/toolkit-governance-takeover.cjs): one

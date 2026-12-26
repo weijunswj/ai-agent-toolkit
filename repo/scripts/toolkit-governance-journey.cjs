@@ -181,7 +181,7 @@ function cardLines(step, facts = {}) {
       facts.publicRepo ? 'This repository is public: its programme file names the store, never its contents.' : null);
   }
   if (step.key === 'auto-merge') {
-    return cardParts(heading(step), null, 'Turn on auto-merge for task pull requests, merge trains and Dependabot?', choices('auto-merge'), 'Setup, hooks and CI changes always wait for you.');
+    return cardParts(heading(step), null, 'Turn on auto-merge for task pull requests, merge trains and Dependabot?', choices('auto-merge'), 'Setup, hooks and CI changes always wait for you, and once setup is done you can name more that should.');
   }
   if (step.key === 'pull-request') {
     return cardParts(heading(step), `Toolkit makes one pull request for ${slug} with your answers to steps 1 to 3.`, 'Make the setup pull request now?', choices('pull-request'));

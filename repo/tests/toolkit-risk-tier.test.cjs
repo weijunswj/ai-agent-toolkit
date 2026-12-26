@@ -25,7 +25,9 @@ test('globs follow gitignore style', () => {
     ['AGENTS.md', 'skills/x/AGENTS.md', true],
     ['repo/CONTROLLER.md', 'repo/CONTROLLER.md.bak', false],
     ['LICENSE*', 'LICENSE', true],
-  ]) assert.equal(globToRegExp(glob).test(rel), hit, `${glob} vs ${rel}`);
+    // Git keeps a name with a line break in it.
+    ...['\n', '\r', '\u2028', '\u2029'].flatMap(mark => [['auth/**', `auth/a${mark}b.js`, true], ['**/auth/**', `x${mark}y/auth/b.js`, true], ['auth/*.js', `auth/a${mark}b.js`, true], ['auth/a?b.js', `auth/a${mark}b.js`, true], ['auth/**', `authors${mark}/auth/b.js`, false], ['auth/a.js', `auth/a.js${mark}`, false]]),
+  ]) assert.equal(globToRegExp(glob).test(rel), hit, `${glob} vs ${JSON.stringify(rel)}`);
 });
 
 test('the owner\'s RISKY categories are RISKY in this repository', () => {

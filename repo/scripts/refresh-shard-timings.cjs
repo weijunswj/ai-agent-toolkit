@@ -183,9 +183,9 @@ function command(program, args, options = {}) {
 function gitCommand(root, args) {
   try {
     const result = spawnSync('git', args, { cwd: root, encoding: 'utf8', windowsHide: true });
-    return { ok: !result.error && result.status === 0 };
+    return { ok: !result.error && result.status === 0, stdout: result.stdout || '' };
   } catch {
-    return { ok: false };
+    return { ok: false, stdout: '' };
   }
 }
 
@@ -289,6 +289,8 @@ function freshBranch(root, run, pulls, replaced) {
 // looked at again right before its own close, and once more before the opening: when anything changed, the
 // run stops there. The published branch then stays with no pull request, and the next run that needs one
 // takes the next free name (freshBranch).
+// The work is done in a temporary worktree on no branch: the branch is made on GitHub only, so a failed run leaves
+// none on this computer to stop the next one, and one that somebody has there under the same name plays no part.
 function openPr(root, run, out, { pulls = timingPulls(root), replaced = [] } = {}) {
   const { branch, newest } = freshBranch(root, run, pulls, replaced);
   if (!branch) {
@@ -298,9 +300,23 @@ function openPr(root, run, out, { pulls = timingPulls(root), replaced = [] } = {
   const fetchRef = `refs/toolkit/fetch/${process.pid}-${randomBytes(12).toString('hex')}`;
   let parent;
   let tree;
-  const drop = () => {
-    command('git', ['worktree', 'remove', '--force', tree], { cwd: root });
-    command('git', ['branch', '-D', branch], { cwd: root });
+  let written;
+  // The commits this run knows to be on GitHub.
+  const onGitHub = [];
+  // Takes away the temporary worktree, whose folder this run made. One with any other last commit stays, and so
+  // does one that is locked or holds any other file or edit than this run's own, one that git ignores included,
+  // whatever this computer's git settings hide (status.showUntrackedFiles, core.ignoreStat).
+  const removeTree = () => {
+    const at = gitCommand(tree, ['rev-parse', 'HEAD']);
+    if (!at.ok || !onGitHub.includes(at.stdout.trim())) {
+      out.write(`The temporary worktree ${tree} was left: its commit is not known to be on GitHub. Once nobody needs it, remove it with git worktree remove --force.\n`);
+      return;
+    }
+    const manifest = path.join(tree, shards.MANIFEST_REL);
+    if (fs.existsSync(manifest) && fs.readFileSync(manifest, 'utf8') === written) gitCommand(tree, ['checkout', '--quiet', 'HEAD', '--', shards.MANIFEST_REL]);
+    gitCommand(tree, ['update-index', '--really-refresh']);
+    const others = gitCommand(tree, ['status', '--porcelain', '--ignored', '--untracked-files=all']);
+    if (!others.ok || others.stdout || !gitCommand(root, ['worktree', 'remove', tree]).ok) throw new Error('it is locked, or holds more than this run put there');
   };
   const closed = [];
   // Whether the open ones changed since this run read them; it says what changed.
@@ -325,50 +341,49 @@ function openPr(root, run, out, { pulls = timingPulls(root), replaced = [] } = {
   try {
     command('git', ['fetch', '--quiet', '--no-tags', 'origin', `${BRANCH}:${fetchRef}`], { cwd: root });
     const fetchedCommit = command('git', ['rev-parse', `${fetchRef}^{commit}`], { cwd: root }).trim();
+    onGitHub.push(fetchedCommit);
     parent = fs.mkdtempSync(path.join(os.tmpdir(), 'shard-timings-wt-'));
     tree = path.join(parent, 'tree');
-    command('git', ['worktree', 'add', '--quiet', '-b', branch, tree, fetchedCommit], { cwd: root });
+    command('git', ['worktree', 'add', '--quiet', '--detach', tree, fetchedCommit], { cwd: root });
     const discovered = shards.discoverTestFiles(tree);
     const plan = planRefresh(shards.loadManifest(tree), discovered, timingsFromSummaries(downloadSummaries(root, run.databaseId), discovered));
     for (const finding of plan.findings) out.write(`- ${finding}\n`);
     if (!plan.refresh) {
-      drop();
       if (!closeEach(`No fresh one opens, because the shards on current ${BRANCH} need no refresh now.`)) return 0;
       out.write(`No refresh trigger crossed on origin/${BRANCH}; no pull request.\n`);
       return 0;
     }
-    fs.writeFileSync(path.join(tree, ...shards.MANIFEST_REL.split('/')), manifestText(plan.manifest));
+    written = manifestText(plan.manifest);
+    fs.writeFileSync(path.join(tree, shards.MANIFEST_REL), written);
     command('git', ['add', shards.MANIFEST_REL], { cwd: tree });
-    command('git', ['commit', '--quiet', '-m', `Refresh test shard timings from ${BRANCH} run ${run.databaseId}`], { cwd: tree });
     const env = publishEnv();
     const publish = { cwd: tree, ...(env ? { env } : {}) };
     const group = remoteGroupRefusal(command('git', SETTING_NAMES, publish).split(/\r?\n/));
     if (group) throw new Error(`${group.stopped} Next: ${group.next}`);
-    if (moved()) {
-      drop();
-      return 0;
-    }
-    command('git', ['push', '--quiet', '-u', 'origin', branch], publish);
+    if (moved()) return 0;
+    command('git', ['commit', '--quiet', '-m', `Refresh test shard timings from ${BRANCH} run ${run.databaseId}`], { cwd: tree });
+    const commit = command('git', ['rev-parse', 'HEAD'], { cwd: tree }).trim();
+    command('git', ['push', '--quiet', 'origin', `${commit}:refs/heads/${branch}`], publish);
+    onGitHub.push(commit);
     try {
       const published = { published: true };
-      if (!closeEach(`The fresh one from current ${BRANCH} is on branch \`${branch}\`.`, published) || moved(published)) {
-        drop();
-        return 0;
-      }
+      if (!closeEach(`The fresh one from current ${BRANCH} is on branch \`${branch}\`.`, published) || moved(published)) return 0;
       const url = command('gh', ['pr', 'create', '--base', BRANCH, '--head', branch, '--title', TITLE, '--body', prBody(run, plan, replaced)], publish).trim();
       out.write(`Opened ${url}\n`);
     } catch (error) {
       throw new Error(`${closed.length ? `${numbers(closed)} closed, but the` : 'the'} fresh pull request from branch ${branch} is not known to be open (${error.message}). The next run checks, and opens one if it is missing.`);
     }
-    command('git', ['worktree', 'remove', '--force', tree], { cwd: root });
     return 0;
   } finally {
     try {
       const cleanup = gitCommand(root, ['update-ref', '-d', fetchRef]);
       if (!cleanup.ok) out.write(`Warning: could not remove owned fetch ref ${fetchRef}; it may remain.\n`);
     } finally {
-      if (tree && fs.existsSync(tree)) out.write(`The temporary worktree ${tree} was left for inspection; remove it with git worktree remove.\n`);
-      else if (parent) fs.rmSync(parent, { recursive: true, force: true });
+      // Whatever goes wrong here, what the run itself did stands.
+      try { if (tree && fs.existsSync(tree)) removeTree(); } catch (error) { out.write(`Warning: could not remove the temporary worktree ${tree}; it may remain (${error.message}).\n`); }
+      if (parent && !fs.existsSync(tree)) {
+        try { fs.rmdirSync(parent); } catch { out.write(`Warning: could not remove the temporary folder ${parent}; it may remain.\n`); }
+      }
     }
   }
 }

@@ -22,10 +22,7 @@ function fetchFixture({ foreignRef = true } = {}) {
 }
 
 function loadWithCommands(script, names, spawnSync, tempRoot) {
-  const filename = path.resolve(__dirname, '../../scripts', script);
-  const localRequire = createRequire(filename);
-  const module = { exports: {} };
-  const requireWithCommands = (name) => {
+  return loadPrivate(script, names, (name, localRequire) => {
     if (name === 'node:child_process') return { ...childProcess, spawnSync };
     if (name === 'node:os') return { ...require('node:os'), tmpdir: () => tempRoot };
     // Through pipes: a stand-in gives its output back as text.
@@ -34,10 +31,17 @@ function loadWithCommands(script, names, spawnSync, tempRoot) {
       return { ...localRequire(name), runToEnd: (command, args, options) => runToEnd(command, args, options, { files: null }) };
     }
     return localRequire(name);
-  };
+  });
+}
+
+// The functions `names` of a script, private ones too; `given(name, localRequire)` answers what it requires.
+function loadPrivate(script, names, given = (name, localRequire) => localRequire(name)) {
+  const filename = path.resolve(__dirname, '../../scripts', script);
+  const localRequire = createRequire(filename);
+  const module = { exports: {} };
   const source = `${fs.readFileSync(filename, 'utf8').replace(/^#![^\n]*\n/, '')}\nmodule.exports = { ${names.join(', ')} };`;
   const wrapper = vm.runInThisContext(`(function(require, module, exports, __filename, __dirname) {${source}\n})`, { filename });
-  wrapper(requireWithCommands, module, module.exports, filename, path.dirname(filename));
+  wrapper((name) => given(name, localRequire), module, module.exports, filename, path.dirname(filename));
   return module.exports;
 }
 
@@ -45,4 +49,4 @@ function foreignFetch(fixture) {
   git(fixture.repo, ['fetch', 'origin', 'foreign:refs/toolkit/fetch/foreign-owner']);
 }
 
-module.exports = { fetchFixture, foreignFetch, loadWithCommands };
+module.exports = { fetchFixture, foreignFetch, loadPrivate, loadWithCommands };

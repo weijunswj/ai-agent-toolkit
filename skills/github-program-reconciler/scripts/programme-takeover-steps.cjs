@@ -100,7 +100,7 @@ function commandsOf({ writer, repoRoot }) {
 
 // ---- the command line -------------------------------------------------------------------------
 
-const TAKEOVER_KEYS = ['session', 'prefix', 'controller', 'surface', 'next', 'owner-stop', 'session-copy', 'apply', 'json', 'repo-root'];
+const TAKEOVER_KEYS = ['session', 'prefix', 'controller', 'surface', 'next', 'owner-stop', 'live-lanes', 'lanes-said', 'session-copy', 'apply', 'json', 'repo-root'];
 const STEP_KEYS = ['done', 'skip', 'reason', 'controller', 'session', 'prefix', 'json', 'repo-root'];
 const listed = keys => keys.map(key => `--${key}`).join(', ');
 const extraOf = (args, keys) => Object.keys(args).find(key => key !== 'command' && !keys.includes(key));
@@ -126,7 +126,7 @@ function argsProblem(args) {
   if (args.command === 'takeover') {
     const extra = extraOf(args, TAKEOVER_KEYS);
     if (extra) return `takeover takes only ${listed(TAKEOVER_KEYS)} (got --${extra}).`;
-  } else if (['surface', 'owner-stop', 'session-copy'].some(key => args[key] !== undefined)) return '--surface, --owner-stop and --session-copy go with takeover.';
+  } else if (['surface', 'owner-stop', 'live-lanes', 'lanes-said', 'session-copy'].some(key => args[key] !== undefined)) return '--surface, --owner-stop, --live-lanes, --lanes-said and --session-copy go with takeover.';
   if (args.command !== 'takeover-steps') return args.done === undefined && args.skip === undefined ? null : '--done and --skip go with takeover-steps.';
   const extra = extraOf(args, STEP_KEYS);
   if (extra) return `takeover-steps takes only ${listed(STEP_KEYS)} (got --${extra}).`;

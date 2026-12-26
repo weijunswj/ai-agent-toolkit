@@ -37,6 +37,8 @@ test('red-first (#1808): a question stays in front of the owner, whole, at every
     assert.equal(ownerFault(result.output), null, 'a step the owner may be shown');
   }
   assert.deepEqual(shown(fx.end('**Needs you:**\n1. **Question Q1: Which store do we use?** A. The old one (recommended): it is simpler; B. A new one: it is simpler.')), [], 'listed whole');
+  // The printed close line run as it stands records nothing: its blank is Toolkit's words, not the owner's.
+  for (const args of [['--answer', '<the owner\'s words>'], ['--answer', 'the owner\'s words'], ['--because', '<why it is not needed>']]) assert.match(fx.question(['close', 'Q1', ...args]).text, /^Not closed: those are the words this command prints as a blank/, args.join(' '));
   assert.deepEqual(fx.question(['close', 'Q1', '--answer', 'the old one']), { code: 0, text: 'Closed Q1.\n' });
   assert.deepEqual(fx.end(), { outcome: 'NOTHING_OWED', output: null });
 });

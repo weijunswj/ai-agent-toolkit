@@ -621,7 +621,7 @@ function settingsStatusLine(facts) {
 
 // The rows and steps for one governed repository. `facts`:
 //   repository, defaultBranch, store { repository, state } (state from the store check, or null),
-//   parents [issue numbers], task { auto_merge, merge_train }, requiredChecks [names],
+//   parents [issue numbers], task { auto_merge, merge_train, ask (the always-ask list's words, or null) }, requiredChecks [names],
 //   settings (settingsRows from this summary's live GitHub reads, or null where GitHub was not read),
 //   unread (why GitHub was not read then), finish (the finish record's on/unavailable/held, or null),
 //   drift (settings drift ids, or null),
@@ -780,7 +780,10 @@ function summaryRows(facts) {
     if (!unread.some(entry => entry.key === key) && /(^|; )Not checked here yet/.test(String(state))) raise(key, 'some of it could not be read from GitHub');
   }
   // What the short cells count, listed under the table.
-  const details = [[NAME.protection, finish.details?.protection || []], [NAME.security, finish.details?.security || []], ['Programme file', controllerItems]].filter(([, items]) => items.length);
+  // With auto-merge on: what always asks the owner here, or the offer to name it.
+  const asks = !on || task.ask === undefined ? [] : [task.ask ? `Always asks you first: ${listed(task.ask.map(words => `"${words}"`))}. Say change the always-ask list in your controller chat to change it.`
+    : 'No always-ask list yet. You can name the few things that should always wait for your OK, in your own words; everything else that passed its review then lands with no question. Say always-ask list in your controller chat, and it drafts one with you.'];
+  const details = [[NAME['task-auto-merge'], asks], [NAME.protection, finish.details?.protection || []], [NAME.security, finish.details?.security || []], ['Programme file', controllerItems]].filter(([, items]) => items.length);
   // Settings drift Toolkit fixes: asked after the programme file update, when that is asked too.
   if (finish.fix) step({ part: 'GitHub settings', text: `They have drifted from what governance needs, as the table shows, and one yes fixes them the way a turn-on sets them up. Answer question ${questions.fix} below.` }, null);
   for (const entry of later) step(entry, entry.next ?? null);

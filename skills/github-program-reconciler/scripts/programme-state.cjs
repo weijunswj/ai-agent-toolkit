@@ -2321,7 +2321,9 @@ function validateBinding(binding) {
     // The repository's task auto-merge switch (a missing key is off) and merge train switch (a
     // missing key is on, but only while governance is enabled).
     const taskPrs = binding.task_prs;
-    if (taskPrs !== undefined) check(errors, v2 && isObject(taskPrs) && Object.keys(taskPrs).every(key => ['auto_merge', 'merge_train'].includes(key)) && optional(taskPrs.auto_merge, value => ['off', 'after-gates'].includes(value)) && optional(taskPrs.merge_train, value => ['off', 'on'].includes(value)), 'task_prs may hold only auto_merge (off or after-gates) and merge_train (off or on), in a version 2 binding');
+    if (taskPrs !== undefined) check(errors, v2 && isObject(taskPrs) && Object.keys(taskPrs).every(key => ['auto_merge', 'merge_train', 'ask_owner'].includes(key)) && optional(taskPrs.auto_merge, value => ['off', 'after-gates'].includes(value)) && optional(taskPrs.merge_train, value => ['off', 'on'].includes(value)), 'task_prs may hold only auto_merge (off or after-gates) and merge_train (off or on), with ask_owner (the always-ask list), in a version 2 binding');
+    const askList = isObject(taskPrs) && taskPrs.ask_owner !== undefined ? require('./owner-ask.cjs').listProblem(taskPrs.ask_owner) : null;
+    check(errors, askList === null, askList);
     // Retired: the answer to the parallel CI shards offer, which Toolkit no longer makes. Nothing reads
     // it; it stays accepted so a binding an older Toolkit wrote stays valid (RETIRED_BINDING_KEYS).
     const ciShards = binding.ci_shards;
@@ -5733,8 +5735,9 @@ class StateStore {
   // }]), for the board's status rule: Map(`<issue>:<assignment>` -> ISO time, or null when it has no
   // journal). One GraphQL request reads up to JOURNAL_FOLDERS_PER_READ journal folders with their
   // files' text; a refused request, or a file too large for it, is read over REST (listJournals,
-  // readJournal). A journal that does not validate proves nothing, so it is left out.
-  journalTimes(wanted) {
+  // readJournal). A journal that does not validate proves nothing, so it is left out. `saved`, a map, is given each
+  // newest journal's checkpoint under the same key.
+  journalTimes(wanted, saved = new Map()) {
     const times = new Map();
     const assignments = new Map();
     for (const { issue, assignment } of wanted) {
@@ -5759,7 +5762,7 @@ class StateStore {
           }
           const written = Date.parse(String(doc?.volatile?.written_at ?? ''));
           const key = `${issue}:${match[1]}`;
-          if (Number.isFinite(written) && !(Date.parse(times.get(key) ?? '') >= written)) times.set(key, new Date(written).toISOString());
+          if (Number.isFinite(written) && !(Date.parse(times.get(key) ?? '') >= written)) { times.set(key, new Date(written).toISOString()); saved.set(key, doc.checkpoint ?? null); }
         }
       }
     }
@@ -6289,7 +6292,7 @@ class BranchStateStore extends StateStore {
   listJournals(issue) { return this.private.listJournals(issue); }
   journalListings(issues) { return this.private.journalListings(issues); }
   readJournal(issue, name) { return this.private.readJournal(issue, name); }
-  journalTimes(wanted) { return this.private.journalTimes(wanted); }
+  journalTimes(wanted, saved) { return this.private.journalTimes(wanted, saved); }
   writeJournal(issue, name, next, options) { return this.private.writeJournal(issue, name, next, options); }
 
   sidecarDir(name) { return `${this.binding.store.path}private/${name}`; }
@@ -6757,7 +6760,7 @@ class ProgrammeGraphReader {
         if (!pr || pr.number !== number || !isSha(pr.headRefOid)) throw new ProgrammeError('PR_DISCOVERY_INCOMPLETE', 'A batched pull request was not returned.');
         const commit = pr.commits?.nodes?.[0]?.commit;
         out.pulls.set(number, { head: pr.headRefOid, branch: typeof pr.headRefName === 'string' ? pr.headRefName : null, base: pr.baseRefName, draft: pr.isDraft === true, rollupOid: commit?.oid || null,
-          body: typeof pr.body === 'string' ? pr.body : '', files: (pr.files?.nodes || []).map(node => node?.path).filter(isText),
+          body: typeof pr.body === 'string' ? pr.body : '', files: (pr.files?.nodes || []).map(node => node?.path).filter(isText), files_whole: pr.files?.pageInfo?.hasNextPage === false,
           ...shortList(commit), workflows,
           comments: this.writers.bind((pr.comments?.nodes || []).map(node => ({ body: node.body, user: userOf(node.author), author_association: node.authorAssociation, created_at: node.createdAt, updated_at: node.updatedAt })), number) });
       }
@@ -7773,7 +7776,7 @@ function readBoarding(reader, binding, open, now) {
   const account = reader.ownAccount();
   if (!account.known) throw new ProgrammeError('ACCOUNT_UNREAD', `Your GitHub login could not be read (${account.reason}), so no pull request's landing or review was judged.`);
   return boardingOf(reader.boardingFacts(open.filter(pr => !pr.draft).map(pr => pr.number), { required: binding.required_checks || [] }), open, binding.required_checks || [], now,
-    { repository: binding.repository, trainsOff: binding.task_prs?.merge_train === 'off', autoMerge: binding.task_prs?.auto_merge ?? null, account });
+    { repository: binding.repository, trainsOff: binding.task_prs?.merge_train === 'off', autoMerge: binding.task_prs?.auto_merge ?? null, askOwner: binding.task_prs?.ask_owner, account });
 }
 
 // The open pull requests' G2 verdicts the board reads (a PASS listing fixes is the builder's fix due, not
@@ -8074,7 +8077,7 @@ function fixDueOf(task, verdicts = []) {
     builder: builder ? { assignment: builder.assignment, host: builder.host, session: builder.session } : null };
 }
 
-// The landings ready now that wait only for the owner's merge card (landing-route.cjs waitsForOwner):
+// The landings ready now that wait only for the owner's merge card (owner-ask.cjs OwnerAsk):
 // a ready pull request on no train, and an open train pull request whose required checks are green, each
 // { number, head, branch, members, reasons }. The scope is read from each one's first hundred changed
 // files; a pull request's tier is the higher of its G2 verdict's and the tier the repository's risk-tier
@@ -8085,7 +8088,7 @@ function fixDueOf(task, verdicts = []) {
 // merge train's land route reads the same switch through governance, which may also hold it off for a
 // missing setup part on that computer (then this names fewer owner waits, never more). Null only when
 // Toolkit's scripts are not beside this skill (a portable copy); any other load failure throws.
-function ownerMergeWaits(read, trainPrs, ready, required, { autoMerge = null } = {}) {
+function ownerMergeWaits(read, trainPrs, ready, required, { autoMerge = null, askOwner = undefined, account = null } = {}) {
   const scripts = (name, load) => {
     try { return load(); }
     catch (error) { if (error.code === 'MODULE_NOT_FOUND' && String(error.message).includes(name)) return null; throw error; }
@@ -8094,7 +8097,8 @@ function ownerMergeWaits(read, trainPrs, ready, required, { autoMerge = null } =
   const riskTier = scripts('toolkit-risk-tier.cjs', () => require('../../../repo/scripts/toolkit-risk-tier.cjs'));
   const trainOwner = scripts('toolkit-train-owner.cjs', () => require('../../../repo/scripts/toolkit-train-owner.cjs'));
   if (!eligible || !riskTier || !trainOwner) return null;
-  const { waitsForOwner } = require('./landing-route.cjs');
+  const { AskList, OwnerAsk } = require('./owner-ask.cjs');
+  const list = autoMerge === 'after-gates' ? AskList.of(askOwner) : AskList.none();
   let tiers = riskTier.DEFAULT_CONFIG;
   try { if (read.risk_tiers) tiers = riskTier.parseConfig(read.risk_tiers, '.github/toolkit-risk-tiers.json'); } catch { tiers = null; }
   const ORDER = ['LIGHT', 'NORMAL', 'RISKY'];
@@ -8110,17 +8114,25 @@ function ownerMergeWaits(read, trainPrs, ready, required, { autoMerge = null } =
       return tier === null || tier === 'RISKY';
     }).map(row => row.pr);
   };
+  // Under an always-ask list: what the list says of one pull request, read from this listing. A member boarded only
+  // after `find` proved its review, so a PASS at an earlier commit counts for it. The listing names a renamed file by its
+  // new name alone and no commits, so a file renamed out of an entry, and work merged into a pull request by hand, are seen
+  // only by the merge check, which asks. A train's own words and a failed review of it count beside its members'.
+  const listed = ({ pr, head }, aboard) => OwnerAsk.fromListing({ list, member: aboard ? pr : null, head, pull: read.pulls.get(pr), light: files => fileTier(files) === 'LIGHT', account, carries: () => aboard || 'unknown' });
   const waits = (number, head, risky, members = []) => {
     const pr = read.pulls.get(number);
     const files = pr?.files || [];
-    const reasons = waitsForOwner({ autoMerge, scopeReasons: eligible.eligibility({ files, toolkit: read.toolkit === true }).reasons, risky: risky.map(member => `#${member}`) });
-    return reasons.length ? { number, head, branch: pr?.branch || null, members, reasons } : null;
+    const landed = members.length ? members : [{ pr: number, head }];
+    const pulls = list.rule === 'none' ? [] : landed.map(row => listed(row, members.length > 0));
+    if (pulls.length && members.length) pulls.unshift(OwnerAsk.fromListing({ list, head, pull: pr, account, train: true }));
+    const ask = OwnerAsk.judge({ list, autoMerge, always: eligible.eligibility({ files, toolkit: read.toolkit === true }).reasons, risky, pulls });
+    return ask.asks ? { number, head, branch: pr?.branch || null, members: members.map(row => row.pr), reasons: ask.lines } : null;
   };
   const trains = trainPrs.filter(train => {
     const pr = read.pulls.get(train.number);
     return pr && !pr.draft && evaluateChecks({ head: pr.head, rollupOid: pr.rollupOid, contexts: pr.contexts, complete: pr.complete, workflows: pr.workflows, configured: required }).state === 'GREEN';
-  }).map(train => waits(train.number, train.head, trainRisky(train), train.train.map(row => row.pr)));
-  return [...ready.map(entry => waits(entry.number, entry.head, aloneRisky(entry))), ...trains].filter(Boolean).sort((a, b) => a.number - b.number);
+  }).map(train => waits(train.number, train.head, list.rule === 'none' ? trainRisky(train) : [], train.train));
+  return [...ready.map(entry => waits(entry.number, entry.head, list.rule === 'none' ? aloneRisky(entry) : [])), ...trains].filter(Boolean).sort((a, b) => a.number - b.number);
 }
 
 // The landing findings due now, read live from GitHub: the open pull requests, then the boarding read
@@ -8135,7 +8147,7 @@ function landingDue({ reader, binding, now, open = null, carries = null }) {
   const live = listed.filter(pr => !pr.draft).map(pr => pr.number);
   if (!live.length) return { inflight: null, main: 'free', route: 'NONE', ready: [], ...(carries ? { moved: [] } : {}) };
   const required = binding.required_checks || [], read = reader.boardingFacts(live, { required, whole: false });
-  const judge = how => boardingOf(read, listed, required, now, { repository: binding.repository, trainsOff: binding.task_prs?.merge_train === 'off', autoMerge: binding.task_prs?.auto_merge ?? null, account: reader.ownAccount(), ...how });
+  const judge = how => boardingOf(read, listed, required, now, { repository: binding.repository, trainsOff: binding.task_prs?.merge_train === 'off', autoMerge: binding.task_prs?.auto_merge ?? null, askOwner: binding.task_prs?.ask_owner, account: reader.ownAccount(), ...how });
   const due = judge({ carries });
   const green = new Set([...due.ready, ...(due.ejected || []), ...(due.owner_wait || [])].map(entry => entry.number));
   if (!green.size) return due;
@@ -8439,6 +8451,8 @@ class BoardFactsReader {
     this.verdictsUnread = verdictsUnread;
     this.owedMerged = owedMerged;
     this.times = new Map();
+    // The checkpoint each of those journals holds (journalTimes `saved`), for a takeover's report.
+    this.saved = new Map();
   }
 
   // Journals a pass read (issue -> { files }): only the live assignment's files are read in full there,
@@ -8464,7 +8478,7 @@ class BoardFactsReader {
   facts(parent, docs) {
     const needed = parent.outcomes.map(outcome => ({ issue: outcome.issue, assignments: journalsNeeded(outcome, docs.get(outcome.issue)) })).filter(entry => entry.assignments.length);
     const missing = needed.flatMap(({ issue, assignments }) => assignments.map(assignment => ({ issue, assignment }))).filter(entry => !this.times.has(`${entry.issue}:${entry.assignment}`));
-    if (missing.length) for (const [key, at] of this.store.journalTimes(missing)) this.times.set(key, at);
+    if (missing.length) for (const [key, at] of this.store.journalTimes(missing, this.saved)) this.times.set(key, at);
     const journals = new Map(needed.map(({ issue, assignments }) => [issue, new Map(assignments.map(id => [id, this.times.get(`${issue}:${id}`) ?? null]))]));
     return boardFacts(parent, docs, { now: this.now, journals, verdicts: this.verdicts, verdictsUnread: this.verdictsUnread, owedMerged: this.owedMerged });
   }

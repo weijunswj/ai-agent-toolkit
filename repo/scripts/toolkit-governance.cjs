@@ -1292,7 +1292,7 @@ class ToolkitGovernanceCli {
       defaultBranch: state.merged?.default_branch || null,
       store: store ? { repository: store, state: storeCheck?.state || null, ...(storeCheck?.saved ? { saved: true, checked_at: storeCheck.checked_at || null } : {}) } : null,
       parents: (merged?.parents || []).map(parent => parent.issue),
-      task: { auto_merge: switches.task, merge_train: switches.train, ...(merged ? { dependency: merged.dependency_updates?.auto_merge === 'patch-minor' ? 'patch-minor' : 'off' } : {}) },
+      task: { auto_merge: switches.task, merge_train: switches.train, ...(merged ? { dependency: merged.dependency_updates?.auto_merge === 'patch-minor' ? 'patch-minor' : 'off', ask: merged.task_prs?.ask_owner?.map(entry => entry.words) ?? null } : {}) },
       requiredChecks: merged?.required_checks || [],
       settings: settings.rows, unread: settings.unread, partly: settings.partly === true, finish, drift,
       files: this.#mergedFiles(state),

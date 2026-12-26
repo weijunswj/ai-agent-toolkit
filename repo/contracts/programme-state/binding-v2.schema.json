@@ -78,10 +78,24 @@
     "task_prs": {
       "type": "object",
       "additionalProperties": false,
-      "description": "The repository's task switches, read by every app and the Projects controller. auto_merge: after-gates lets a finished task pull request merge once its gates pass; off, or no key, waits for a typed merge. merge_train: on, or no key, lets ready pull requests land as merge trains; off lands each alone. Both count only while governance is enabled. Only the owner changes them, by merging a binding pull request.",
+      "description": "The repository's task switches, read by every app and the Projects controller. auto_merge: after-gates lets a finished task pull request merge once its gates pass; off, or no key, waits for a typed merge. merge_train: on, or no key, lets ready pull requests land as merge trains; off lands each alone. ask_owner: what always asks the owner though task auto-merge is on, each entry its words and the path patterns it covers; with a list, a reviewed pull request asks only when it touches an entry or an always-ask path of Toolkit's own, alone and in a train alike, and with no key the rule without a list stands. All count only while governance is enabled. Only the owner changes them, by merging a binding pull request.",
       "properties": {
         "auto_merge": { "enum": ["off", "after-gates"] },
-        "merge_train": { "enum": ["off", "on"] }
+        "merge_train": { "enum": ["off", "on"] },
+        "ask_owner": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 12,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["words", "paths"],
+            "properties": {
+              "words": { "type": "string", "minLength": 1, "maxLength": 100 },
+              "paths": { "type": "array", "minItems": 1, "maxItems": 40, "uniqueItems": true, "items": { "type": "string", "minLength": 1, "maxLength": 200 } }
+            }
+          }
+        }
       }
     },
     "ci_shards": {
