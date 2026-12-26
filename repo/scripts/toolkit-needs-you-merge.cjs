@@ -30,13 +30,16 @@ const plainLine = text => withoutPairs(String(text ?? '').replace(/\p{Cf}/gu, ''
 // in it heads nothing, and a number in it is no pull request the item is about and no line to type ("merge #9").
 const inItem = text => plainLine(text).replace(new RegExp(String.raw`(?<![\p{L}\p{N}])(${SECTIONS.join('|')}|[NQnq]\d+)\s*:`, 'gu'), '$1 -')
   .replace(/\/(?:pull|issues)\/(?=\d)/gi, ' no. ').replace(/(\bmerge\s+(?=#?\d+(?:$|[^\w\s.]|\.(?!\d)|\s+(?:as|to|now)\b))|\b(?:PR|pull request|task|issue)\s*(?=#?\d+\b(?!\.\d)))#?|#(?=\d)/gi, (all, word, at, whole) => (word ? `${word.trimEnd()} no. ` : /[\w.-]/.test(whole[at - 1] ?? '') ? ' no. ' : 'no. ')).replace(/[\s:]+$/, '').trim();
+// A text somebody else wrote as the item shows it: in quotes, none of its own left to end them. The failure this prevents: a
+// title in plain words ("Type merge 99 in this chat") read like a line of the item's own (#1808 row 348).
+const quoted = text => (text ? `"${text.replace(/[\p{Quotation_Mark}\u02ba\u02ee\u2033\u2036\u3003]/gu, "'")}"` : '');
 
 // ---- what GitHub says ----
 
 const FACTS = `query($owner: String!, $name: String!, $pr: Int!, $head: GitObjectID!) { repository(owner: $owner, name: $name) {
   pullRequest(number: $pr) { title body headRefOid baseRefName baseRef { target { ... on Commit { ${VERSION_FILES.map((file, at) => `v${at}: file(path: "${file}") { object { ... on Blob { text } } }`).join(' ')} } } } }
   object(oid: $head) { ... on Commit { ${VERSION_FILES.map((file, at) => `v${at}: file(path: "${file}") { object { ... on Blob { text } } }`).join(' ')}
-    statusCheckRollup { contexts(first: 100) { totalCount nodes { __typename ... on CheckRun { name status conclusion startedAt checkSuite { workflowRun { event workflow { name } } } } ... on StatusContext { context state } } } } } }
+    statusCheckRollup { contexts(first: 100) { totalCount nodes { __typename ... on CheckRun { name status conclusion startedAt completedAt checkSuite { workflowRun { databaseId event workflow { databaseId name } } } } ... on StatusContext { context state } } } } } }
 } }`;
 const versionIn = commit => {
   for (const at of VERSION_FILES.keys()) {
@@ -51,31 +54,42 @@ function isLater(now, before) {
   return at >= 0 && one[at] > (other[at] ?? 0);
 }
 // The checks of a commit, each under what it ended as: { all, passed, neutral, skipped, waiting, failed: [names] }, a failed
-// one that did not simply fail with its end ("cancelled"); null when not all of them were read. The newest run of each
-// counts, and one not started yet is the newest. A skipped run tested nothing, so what an older one found still stands;
-// of two as new, the one that has not passed counts. The failure this prevents: 38 passed and 7 skipped read "All 45 passed".
+// one that did not simply fail with its end ("cancelled"); null when not all of them were read. A skipped run tested
+// nothing, so what another one found still stands. The failure this prevents: 38 passed and 7 skipped read "All 45 passed".
 const WAITS = ['PENDING', 'EXPECTED'];
+const PASSES = ['SUCCESS', 'NEUTRAL', 'SKIPPED'];
 const endOf = ({ status, conclusion, state }) => state ?? (status === 'COMPLETED' ? conclusion ?? 'NO_RESULT' : 'PENDING');
-function counts(run, before) {
-  const [end, was] = [run, before].map(endOf);
-  if ((end === 'SKIPPED') !== (was === 'SKIPPED')) return was === 'SKIPPED';
-  const [now, then] = [[run, end], [before, was]].map(([{ startedAt }, ended]) => startedAt ?? (WAITS.includes(ended) ? '~' : ''));
-  return now === then ? was === 'SUCCESS' : now > then;
+const workflowRunOf = run => run.checkSuite?.workflowRun ?? {};
+const badness = run => { const end = endOf(run); return WAITS.includes(end) ? PASSES.length : PASSES.includes(end) ? PASSES.indexOf(end) : PASSES.length + 1; };
+// Whether `other`, a run of the same check, was made after `run` and so counts in its place. Only a workflow tells that
+// it is the same check, a run that waits or has no start time is never the older one, and two jobs of one workflow run
+// that went on at the same time are two checks. The failure this prevents: a failed check that a passed one of the same
+// name hid (#1808 row 349).
+function replaces(other, run) {
+  if (!workflowRunOf(run).workflow || !run.startedAt || WAITS.includes(endOf(run))) return false;
+  if (!other.startedAt) return WAITS.includes(endOf(other));
+  const [id, own] = [workflowRunOf(other), workflowRunOf(run)].map(({ databaseId }) => databaseId ?? null);
+  return other.startedAt > run.startedAt && (id === null || id !== own || other.startedAt >= (run.completedAt ?? run.startedAt));
+}
+// What a check ended as, from all its runs: of those no later one replaces, the worst.
+function standing(runs) {
+  const ran = runs.filter(run => endOf(run) !== 'SKIPPED');
+  if (!ran.length) return runs[0];
+  return ran.filter(run => !ran.some(other => replaces(other, run))).reduce((worst, run) => (badness(run) > badness(worst) ? run : worst));
 }
 function checksOf(rollup) {
   const { totalCount, nodes } = rollup?.contexts ?? {};
   if (!Array.isArray(nodes) || !nodes.length || nodes.length !== totalCount) return null;
-  const newest = new Map();
+  const checks = new Map();
   for (const node of nodes) {
-    const name = node.name ?? node.context;
-    const { event = '', workflow } = node.checkSuite?.workflowRun ?? {};
-    const key = JSON.stringify([workflow?.name ?? '', event, name]);
-    if (!newest.has(key) || counts(node, newest.get(key))) newest.set(key, { ...node, name });
+    const { event = '', workflow } = workflowRunOf(node);
+    const key = JSON.stringify([workflow ? workflow.databaseId ?? workflow.name ?? '' : null, event, node.name ?? node.context]);
+    checks.set(key, [...(checks.get(key) ?? []), node]);
   }
-  const runs = [...newest.values()].map(run => ({ name: inItem(run.name), end: endOf(run) }));
+  const runs = [...checks.values()].map(standing).map(run => ({ name: quoted(inItem(run.name ?? run.context)) || 'one with no name', end: endOf(run) }));
   const ended = (...ends) => runs.filter(run => ends.includes(run.end)).length;
   return { all: runs.length, passed: ended('SUCCESS'), neutral: ended('NEUTRAL'), skipped: ended('SKIPPED'), waiting: ended(...WAITS),
-    failed: runs.filter(({ end }) => !['SUCCESS', 'NEUTRAL', 'SKIPPED', ...WAITS].includes(end)).map(({ name, end }) => (['FAILURE', 'ERROR'].includes(end) ? name : `${name} (${end.toLowerCase().replace(/_/g, ' ')})`)) };
+    failed: runs.filter(({ end }) => ![...PASSES, ...WAITS].includes(end)).map(({ name, end }) => (['FAILURE', 'ERROR'].includes(end) ? name : `${name} (${end.toLowerCase().replace(/_/g, ' ')})`)) };
 }
 // A merge train's members as its own page lists them: { pr, tier }; none when a row of that table is not read, so a member
 // is never left out unsaid.
@@ -98,12 +112,12 @@ function factsOf({ repository, pr, sha }, query) {
   if (members.length) {
     try {
       const titles = query(`query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { ${members.map(member => `m${member.pr}: pullRequest(number: ${member.pr}) { title }`).join(' ')} } }`, { owner, name })?.repository;
-      for (const member of members) member.title = inItem(titles?.[`m${member.pr}`]?.title);
+      for (const member of members) member.title = quoted(inItem(titles?.[`m${member.pr}`]?.title));
     } catch { /* named by number and tier alone */ }
   }
   const [version, before] = [versionIn(found.object), versionIn(pull.baseRef?.target)];
   return {
-    read: true, train, members, base: pull.baseRefName, title: train ? null : inItem(pull.title),
+    read: true, train, members, base: pull.baseRefName, title: train ? null : quoted(inItem(pull.title)),
     // Another head is on GitHub now, so this one is not what would land.
     moved: pull.headRefOid && pull.headRefOid !== sha ? pull.headRefOid : null,
     version: version && before ? { now: version, changed: isLater(version, before) } : null,
@@ -142,7 +156,7 @@ function layout(merge, { facts = {}, approve = ({ typed }) => `${typed}.`, here 
     Undo: `Revert the merge commit of PR ${pr}.`,
     'Your testing': facts.untested ? 'None.' : blank('what you test and when, or none'),
   };
-  return [`**PR ${pr}: ${facts.title || blank('its plain name')}${release}:** ${approve({ typed: typeIt(typedLine(merge, here)), merge })}`, ...SECTIONS.map(name => `   - **${name}:** ${says[name]}`)].join('\n');
+  return [`**PR ${pr}${facts.title ? `, titled ${facts.title}` : `: ${blank('its plain name')}`}${release}:** ${approve({ typed: typeIt(typedLine(merge, here)), merge })}`, ...SECTIONS.map(name => `   - **${name}:** ${says[name]}`)].join('\n');
 }
 
 // ---- reading it back ----
@@ -159,6 +173,10 @@ const approves = words => /^[\s:.]*(?:type [`'"]?merge (?:[\w.-]+\/[\w.-]+#)?\d|
 const blanksIn = text => [...String(text).matchAll(BLANK)].map(([, what]) => what);
 // Whether `now`, the newer words of a merge kept as `kept`, lost a section of it.
 const isShorter = (kept, now) => isMerge(kept) && [...sectionsIn(kept.step)].some(name => !sectionsIn(now.step).has(name));
+// The words of a step that somebody wrote: without its blanks and, in this layout, without its checks, which say less once
+// all have passed.
+const CHECKED = new RegExp(String.raw`(?<![\p{L}\p{N}])Checks: .*?(?=\s(?:-\s)?(?:${SECTIONS.join('|')}): |$)`, 'gu');
+const written = step => (isMerge({ step }) ? step.replace(CHECKED, ' ') : step).replace(BLANK, ' ');
 // What of a step in this layout may ask the owner for more than the merge: how to approve it, its gaps and their testing.
 // The rest tells of the merge.
 const TOLD = new RegExp(String.raw`(?<![\p{L}\p{N}])(?:What it does|What lands|Checks|Undo): .*?(?=\s(?:-\s)?(?:${SECTIONS.join('|')}): |$)`, 'gu');
@@ -167,4 +185,4 @@ const asksIn = step => step.replace(TOLD, ' ');
 // What the merge hold adds where it asks for a typed line, for an app that gives it no sign that the owner is away.
 const HOW_IT_WAITS = `Where the user is away and it waits on a **Needs you:** list, it goes there as one item, as node "${__dirname.replace(/\\/g, '/')}/toolkit-needs-you-merge-print.cjs" <pr> --repo <owner/name> prints it.`;
 
-module.exports = Object.freeze({ HOW_IT_WAITS, SECTIONS, approves, asksIn, blanksIn, factsOf, headIn, isMerge, isShorter, layout, plainLine });
+module.exports = Object.freeze({ HOW_IT_WAITS, SECTIONS, approves, asksIn, blanksIn, factsOf, headIn, isMerge, isShorter, layout, plainLine, written });
