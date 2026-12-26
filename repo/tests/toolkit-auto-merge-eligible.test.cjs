@@ -397,11 +397,11 @@ test('the CLI with a pull request body: every waiting reason is named together, 
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'toolkit-eligible-uat-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const run = args => spawnSync('git', args, { cwd: root, encoding: 'utf8' });
-  const commit = (file, text) => {
+  const commit = (file, text, message = file) => {
     fs.mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
     fs.writeFileSync(path.join(root, file), text);
     assert.equal(run(['add', '-A']).status, 0);
-    assert.equal(run(['-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '-q', '-m', file]).status, 0);
+    assert.equal(run(['-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '-q', '-m', message]).status, 0);
     return run(['rev-parse', 'HEAD']).stdout.trim();
   };
   // A consumer repository: no Toolkit layout, only the general list applies.
@@ -462,6 +462,15 @@ test('the CLI with a pull request body: every waiting reason is named together, 
   assert.equal(eligible.main(['--base', base, '--head', docs, '--body-file', '-'], { ...io, stdin: 'UAT: NOT_REQUIRED (a)\n' }), 0);
   out.length = 0;
   assert.equal(eligible.main(['--base', base, '--head', docs, '--body-file', '-'], { ...io, stdin: '' }), 1, 'an empty body has no verdict');
+  // A head that is only a builder's save asks GitHub for no checks, so it is never ready; an ordinary commit on it is.
+  const saved = commit('docs/b.md', 'b\n', 'Save the work so far [skip ci]');
+  out.length = 0;
+  assert.equal(eligible.main(['--base', workflow, '--head', saved, '--body-file', '-'], { ...io, stdin: 'UAT: NOT_REQUIRED (a)\n' }), 1, 'a save');
+  assert.match(said(), /^Waits: the last commit is a save that asks GitHub for no checks/);
+  out.length = 0;
+  assert.equal(eligible.main(['--base', workflow, '--head', saved, '--body-file', '-', '--json'], { ...io, stdin: 'UAT: NOT_REQUIRED (a)\n' }), 1);
+  assert.deepEqual([JSON.parse(said()).no_checks_asked, JSON.parse(said()).ready], [true, false]);
+  assert.equal(eligible.main(['--base', workflow, '--head', commit('docs/c.md', 'c\n'), '--body-file', '-'], { ...io, stdin: 'UAT: NOT_REQUIRED (a)\n' }), 0, 'the commit after it');
   // Unreadable inputs make no readiness claim.
   out.length = 0;
   assert.equal(eligible.main(['--base', base, '--head', docs, '--body-file', path.join(bodies, 'missing.md')], io), 2);

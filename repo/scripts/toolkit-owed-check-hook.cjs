@@ -151,8 +151,8 @@
 // Separately, any governed local chat (not only the controller's) gets one line to the owner at its first
 // turn end while this computer's Toolkit permission lines are out of date (permissionsNote); never a stop.
 //
-// Codex is not covered: it runs toolkit-programme-checkpoint-hook.cjs alone at turn end, which never
-// prints; its session start carries the permissions line.
+// Codex is not covered: it runs toolkit-programme-checkpoint-hook.cjs alone at turn end, which speaks to a builder
+// only; its session start carries the permissions line.
 
 const crypto = require('node:crypto');
 const fs = require('node:fs');
@@ -180,6 +180,8 @@ const UNLAUNCHED_MS = 30 * 60 * 1000;
 const PAUSE_MS = 2 * 60 * 60 * 1000;
 // An attention cache this old says the background refresh keeps failing (it runs hourly).
 const CACHE_OLD_MS = 3 * 60 * 60 * 1000;
+// The folders of the open builds are read last, and not once the check has run this long.
+const FOLDERS_BY_MS = 40 * 1000;
 
 const { aside, freeSlots, movedHeads, nextBuilds, oneLine, reviewCapItems } = require('./toolkit-owed-landing-items.cjs');
 const waitingLaunches = () => require('./toolkit-claude-waiting-launches.cjs');
@@ -816,6 +818,17 @@ function unrecordedTurns(root, nowMs, deps) {
   }));
 }
 
+// The open builds on this computer whose work no remote has for two hours or more, and those not read (#1546,
+// toolkit-unsaved-work.cjs). The pass after a stop reads no folder again.
+function unsavedBuilds({ repository, recorded, cache, deps, gate, unread }) {
+  if (recorded === null) { unread.add('unsaved', 'the open builds on this computer could not be listed, so whether their work is on GitHub was not read'); return []; }
+  const { LIST_AFTER_MS, UnsavedBuilds } = require('./toolkit-unsaved-work.cjs');
+  const builds = new UnsavedBuilds({ repository, records: recorded, working: cache?.lanes?.working ?? null, elsewhere: host => ['claude-code-cloud', 'claude-projects'].includes(host), deps });
+  const found = builds.list(() => (gate.shut?.after ? 0 : FOLDERS_BY_MS - gate.runningMs));
+  for (const { key, text } of found.unread) unread.add(`unsaved:${key}`, text);
+  return found.items.map(({ key, text }) => ({ key: `unsaved:${key}`, section: 'unsaved', again: LIST_AFTER_MS, text }));
+}
+
 // The list, local files first: everything this computer holds is worked out before any live read, so a slow
 // computer still gets it (`gate`, toolkit-owed-live-reads.cjs LiveGate). What could not be read goes to
 // `unread` (toolkit-owed-unread.cjs), whose items the caller adds once every read is done.
@@ -963,7 +976,7 @@ function owedList({ root, repository, transcript, cache, cacheModule, refreshing
   // A moved head with no review running (#1808, INT-TK421-1703), after the ready lines it defers to.
   if (controller && landing.moved?.length) {
     const covered = new Set(items.flatMap(item => item.covers || []));
-    const heads = movedHeads({ repository, landing, transcript, recorded, cache, covered, cover, assignmentId });
+    const heads = movedHeads({ repository, landing, transcript, recorded, cache, covered, cover, assignmentId, nowMs });
     items.push(...heads.items);
     for (const head of heads.unfinished) unread.live(head.what, head);
   }
@@ -1016,6 +1029,7 @@ function owedList({ root, repository, transcript, cache, cacheModule, refreshing
     }
   }
   if (working.note) unread.addAll([working.note]);
+  if (controller) items.push(...unsavedBuilds({ repository, recorded, cache, deps, gate, unread }));
   // `read`: what the wind-down reads at this same turn end (the live landing read and the desktop app's sessions).
   return { items, unread, findings, command, landing: new (require('./toolkit-landing-commands.cjs').LandingCommands)(deps.home ? { userHome: deps.home } : {}), waiting: waitingRead.entries, ended: waitingRead.ended,
     automated: (transcript?.turns || []).at(-1)?.starts === false, turned: Boolean(transcript?.turns?.length),
@@ -1102,6 +1116,7 @@ const SECTIONS = Object.freeze({
   park: { title: 'Gates to start now, parked, so each begins with no owner turn', step: (command, rows) => `The app allows session starts in this turn and only messages in most later ones, so start each now: ${PARK}.${rows.some(row => row.queued) ? ' One build or plan is kept parked for the whole project, whatever number of lanes it has, so park the one named by queue number and no other.' : ''} Where no such gate will follow (a LIGHT change has no review), record the wait.` },
   newhead: { title: 'Reviews at work whose pull request has a new head', step: () => NEW_HEAD },
   deadreview: { title: 'Reviews that look dead', step: () => DEAD_REVIEW },
+  unsaved: { title: 'Builds whose work is only on this computer', step: () => 'Message each build\'s chat now to save its branch to GitHub at the end of the step it is on (its own turn end gives it the one line, privacy check first). Where the chat is gone, its work is in the folder it was bound in: save it from there before that folder is cleaned up.' },
   moved: { title: 'Pull requests whose head moved past their G2 PASS, with no review running (read live from GitHub)', step: (command, rows, landing) => `Each needs a delta review (\`${landing.train('find', '--pr <n>')}\` says so): assign it this turn (${command('assign --issue <task> --role G2 --assignment g2d-<task>-pr<n>')}, its id naming pr<n>) and start it, or send a reviewer parked for it its go-ahead. A builder saying only the owner's merge OK is left does not make it ready. If the head should not have moved, say why in the pull request.` },
   checksdone: { title: 'Builds whose checks finished with no hand-over (read live from GitHub)', step: () => require('./toolkit-owed-checks-done.cjs').STEP },
   result: { title: 'Session results not acted on', step: () => 'Read each session\'s final report now and act on it this turn: record it (gate-session, return, update), send the next step, or archive the session once its work is stored. One still at work (its own tests or CI) or parked on purpose has no result yet: mark it with `wait <ref> --because "<reason>" --check <hours>h` (the command below), and this check lists it again then, or once it reports.' },

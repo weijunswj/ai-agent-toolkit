@@ -46,6 +46,8 @@ class LiveGate {
   }
   // Whether a read ran out of time here.
   get slow() { return this.#slow; }
+  // How long the check has run, for the reads of this computer's own folders after the live ones.
+  get runningMs() { return this.#clock() - this.#startedAt; }
 }
 
 // The live landing read at a controller's turn end (#1430): a ready pull request left waiting against

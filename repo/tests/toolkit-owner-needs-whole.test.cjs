@@ -170,6 +170,8 @@ test('row 326: a fact that was not read, or is not so, is never written as one',
   const checks = change => /\*\*Checks:\*\* (.*)/.exec(itemWith({ head: { statusCheckRollup: change } }))[1];
   const runs = (...nodes) => ({ contexts: { totalCount: nodes.length, nodes: nodes.map(([name, conclusion, startedAt = '2026-12-24T01:00:00Z']) => ({ name, status: conclusion ? 'COMPLETED' : 'IN_PROGRESS', conclusion, startedAt, checkSuite: { workflowRun: { event: 'pull_request', workflow: { name: 'ci' } } } })) } });
   assert.match(checks(null), /^\[fill in: /, 'no check at all');
+  // A builder's save asks GitHub for no checks: what another app checked there never reads as "All 3 passed".
+  assert.match(itemWith({ head: { message: 'Save the work so far [skip ci]' } }), /\*\*Checks:\*\* None were asked for at this commit, which is only a save, so it is not ready to land on /);
   assert.match(checks({ contexts: { ...green(['a']).contexts, totalCount: 120 } }), /^\[fill in: /, 'not all of them read');
   assert.equal(checks(runs(['a', 'SUCCESS'], ['b', 'FAILURE'], ['c', null])), `1 of 3 passed, 1 still running, failed: "b" on ${HEAD}.`);
   assert.equal(checks(runs(['a', 'CANCELLED'], ['b', 'TIMED_OUT'])), `0 of 2 passed, failed: "a" (cancelled), "b" (timed out) on ${HEAD}.`);

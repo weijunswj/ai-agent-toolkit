@@ -49,11 +49,13 @@ function waitingBuilds({ repository, transcript, side, nowMs }) {
 }
 
 // When every check at a pull request's head finished, as GitHub's answer for it says: { head, at, green, pushed }, with
-// `running` while one still runs (`at` is then Infinity, so nothing counts as told since), or null when it has none or is not open.
+// `running` while one still runs (`at` is then Infinity, so nothing counts as told since), or null when it has none, is not open, or
+// its head is a save that asked for no checks: what another app checked there is not every check.
 function finishOf(pull) {
   const commit = pull?.commits?.nodes?.[0]?.commit;
   const rollup = commit?.statusCheckRollup;
   if (pull?.state !== 'OPEN' || !rollup || commit.oid !== pull.headRefOid) return null;
+  if (require(path.join(SCRIPTS, 'required-checks.cjs')).skipsChecks(commit.message)) return null;
   const pushed = Date.parse(commit.committedDate);
   const checks = (rollup.contexts?.nodes || []).filter(Boolean);
   // The whole reads FAILURE from its first red check on, so each one says for itself whether it still runs.
@@ -63,7 +65,7 @@ function finishOf(pull) {
   if (!times.length) return null;
   return { head: commit.oid, at: Math.max(...times), green: rollup.state === 'SUCCESS', pushed, running: false };
 }
-const CHECKS = 'state headRefOid commits(last:1) { nodes { commit { oid committedDate statusCheckRollup { state contexts(last:100) { nodes { __typename ... on CheckRun { completedAt } ... on StatusContext { state createdAt } } } } } } }';
+const CHECKS = 'state headRefOid commits(last:1) { nodes { commit { oid message committedDate statusCheckRollup { state contexts(last:100) { nodes { __typename ... on CheckRun { completedAt } ... on StatusContext { state createdAt } } } } } } }';
 
 // { items, pending, failed? }: `items` are the builds of waitingBuilds whose checks finished DONE_MS ago or more, with no
 // hand-over since the head was written and no message to the chat since they finished; `pending` the chats whose checks

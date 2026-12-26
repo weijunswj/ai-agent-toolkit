@@ -51,6 +51,7 @@ for (const [name, options] of [
   ['that handed over', { text: returnText() }],
   ['whose pull request is closed on GitHub', { pr: { state: 'CLOSED' } }],
   ['that is a review, not a build', { gate: 'G2' }],
+  ['whose head is a save that asked for no checks, another app\'s passed', { pr: { message: 'Save my work so far [skip ci]' } }],
 ]) {
   test(`(#1808 row 258): a session ${name} is not named`, t => assert.equal(sectionOf(build(t, options).run(WAITED), DONE), ''));
 }
