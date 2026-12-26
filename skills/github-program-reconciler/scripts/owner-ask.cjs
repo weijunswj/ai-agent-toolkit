@@ -21,7 +21,7 @@
 // This file reads nothing: its callers bring the facts (repo/scripts/toolkit-owner-ask.cjs for git and GitHub).
 
 const { VERDICT, carryFloor, movedPast, newestVerdict, verdictFor } = require('./g2-verdict.cjs');
-const { asDrawn } = require('./github-page.cjs');
+const { asDrawn, withoutComments } = require('./github-page.cjs');
 const { counted } = require('./writer-standing.cjs');
 
 const LIST_FILE = '.github/toolkit-programme.json';
@@ -202,19 +202,10 @@ class AskList {
 const TAG = /<(?:[/?]?|!(?!--))[a-z[][^<>]{0,200}>/gi;
 // The tags that start a new line on the page.
 const BREAK = /<[/]?(?:br|hr|p|div|details|summary|blockquote|pre|[uod]l|li|d[td]|table|t(?:head|body|foot|r|d|h)|h[1-6])(?![a-z0-9])[^<>]{0,200}>/gi;
-const COMMENT_END = /--!?>/g;
+// Each way a browser ends a comment, which Markdown alone would read on past (`--!>`, `--->`); `<!-->` is whole.
+const COMMENT_END = /(?<!<!-?)--!?>/g;
 const LETTER = /[\p{L}\p{N}]/u;
 const ASKS = /always[\s*_-]*asks?(?:[\s*_()-]+(?:me|us|the|owner|user|for|about|first))*[\s*_`()]*:/giu;
-function withoutComments(text) {
-  let out = '', from = 0;
-  for (let at = text.indexOf('<!--'); at >= 0; at = text.indexOf('<!--', from)) {
-    COMMENT_END.lastIndex = at + 2;
-    if (!COMMENT_END.test(text)) break;
-    out += text.slice(from, at);
-    from = COMMENT_END.lastIndex;
-  }
-  return out + text.slice(from);
-}
 // Whether what stands before `at` in a line is no word of the same sentence.
 function startsThere(line, at) {
   for (let index = at - 1; index >= 0; index -= 1) {
@@ -232,7 +223,7 @@ function wordsIn(text) {
   });
 }
 function askedWords(text) {
-  const written = String(text ?? '').replace(BREAK, '\n'), seen = withoutComments(written);
+  const written = String(text ?? '').replace(BREAK, '\n'), seen = withoutComments(written.replace(COMMENT_END, ' -->'));
   const found = new Map();
   for (const words of [...wordsIn(seen.replace(TAG, ' ')), ...wordsIn(seen.replace(TAG, '')), ...wordsIn(written.replace(TAG, ' ')).map(words => withoutComments(words).split(/--!?>/, 1)[0])]) {
     const said = trimmed(words.replace(/\s+/g, ' '), ' *_`', { start: true });

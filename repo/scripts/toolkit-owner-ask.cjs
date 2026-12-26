@@ -37,7 +37,9 @@ const timeLeft = deadline => () => {
   return left === Infinity ? undefined : Math.ceil(left);
 };
 
-// What git here says of the commits that land. `deadline` is the call's performance.now() end; `run` starts git, and
+// What git here says of the commits that land: the train check's own reader, kept here so the check of a lone pull request
+// uses the same one. Toolkit's other git helpers do not fit: they have no time limit, or (the push check's) one that is
+// told in words about a push. `deadline` is the call's performance.now() end; `run` starts git, and
 // `listedAt` is the eligibility check's reader of the listed files between two commits (toolkit-auto-merge-eligible.cjs).
 class GitFacts {
   #cwd; #left; #run; #deadline; #listedAt;
