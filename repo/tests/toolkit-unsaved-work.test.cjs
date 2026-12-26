@@ -102,7 +102,7 @@ test('git is read at most once in ten minutes, and the builder told at most once
     [[true, true], [false, false], [false, false], [false, true], [false, true], [false, false], [true, true], [false, false]]);
 });
 
-test('a folder that could not be read is "not read" with why, never saved, and the next call tries again', t => {
+test('a folder that could not be read is "not read" with why, never saved, and is asked about again ten minutes on', t => {
   const fx = builderFolder(t);
   fx.bind(SESSION);
   fx.commit(95);
@@ -120,8 +120,9 @@ test('a folder that could not be read is "not read" with why, never saved, and t
 
   const broken = { runGit: () => ({ status: null, stdout: Buffer.alloc(0) }) };
   assert.equal(run(fx, shellCall(), broken).answer, null);
-  assert.match(noteOf(run(fx, shellCall(), { later: 1 })), /1 commit of this build is only on this computer/, 'the next call, one minute on');
-  assert.equal(run(fx, stop(), { later: 2, ...broken }).answer, null, 'a turn end it could not read passes');
+  assert.deepEqual(run(fx, shellCall(), { later: 1 }), { answer: null, reads: 0 }, 'a failed look uses the ten minutes up like any other');
+  assert.match(noteOf(run(fx, shellCall(), { later: 10 })), /1 commit of this build is only on this computer/);
+  assert.equal(run(fx, stop(), { later: 12, ...broken }).answer, null, 'a turn end it could not read passes');
 });
 
 test('the real hook process tells a bound builder in the answer each host reads, once, and says nothing to any other chat', t => {
@@ -186,7 +187,7 @@ test('the save line is read whole by the push reader, pushes a clean branch and 
   fx.commit(95, 'clean.txt');
   const text = noteOf(run(fx, shellCall()));
   const line = text.split('\n').find(row => row.startsWith('node '));
-  assert.match(line, /personal-data-guard\.cjs" range HEAD --not origin\/main && git push origin feat\/build-9$/);
+  assert.match(line, /personal-data-guard\.cjs" range refs\/heads\/feat\/build-9 --not refs\/remotes\/origin\/main --repo "([^"]+)" && git -C "\1" push origin feat\/build-9$/);
   assert.match(text, /end the last commit's message with `\[skip ci\]`/);
   for (const shell of ['bash', 'powershell']) {
     const pushes = readPushes(line, { folder: fx.work, shell });
@@ -194,8 +195,8 @@ test('the save line is read whole by the push reader, pushes a clean branch and 
   }
   // Each half run as the shell runs them: the push only after a check that passed.
   const saves = () => {
-    const [, guard, base] = /^node "([^"]+)" range HEAD --not (\S+) && /.exec(line);
-    const check = spawnSync(process.execPath, [guard, 'range', 'HEAD', '--not', base], { cwd: fx.work, encoding: 'utf8', windowsHide: true });
+    const [, guard, range, base] = /^node "([^"]+)" range (\S+) --not (\S+) --repo /.exec(line);
+    const check = spawnSync(process.execPath, [guard, 'range', range, '--not', base], { cwd: fx.work, encoding: 'utf8', windowsHide: true });
     if (check.status === 0) fx.push();
     return check.status;
   };
@@ -222,6 +223,6 @@ test('on the default branch, on no branch or on a name a shell would split no pu
   fx.git('symbolic-ref', '--delete', 'refs/remotes/origin/HEAD');
   assert.match(said(2), /on `main`, the default branch/, 'found by its name where git did not record it');
   fx.git('switch', '--quiet', '-c', 'odd;name');
-  assert.match(said(3), /push this branch by its name only once it found nothing/);
-  for (const later of [0, 1, 2, 3]) assert.doesNotMatch(said(later), /git push/);
+  assert.match(said(3), /naming the branch and not `HEAD`, and push the same branch by its name only once it found nothing/);
+  for (const later of [0, 1, 2, 3]) assert.doesNotMatch(said(later), /push origin/);
 });

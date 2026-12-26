@@ -2,7 +2,8 @@
 
 // Each place where the unsaved-work reminder, the controller's list or a reader of a pull request's checks says nothing,
 // says saved or says done (#1546), with inputs that meet its condition as coded and must still be told, listed or held.
-// `[what it reads, what is right]`; the plain cases are in toolkit-unsaved-work.test.cjs and toolkit-owed-check-unsaved.test.cjs.
+// `[what it reads, what is right]`; the plain cases are in toolkit-unsaved-work.test.cjs and toolkit-owed-check-unsaved.test.cjs,
+// and the ways to break each rule of toolkit-unsaved-work.cjs in toolkit-unsaved-rules.test.cjs.
 
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -10,7 +11,6 @@ const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
 
-const { defaultRunGit } = require('../scripts/toolkit-governance-binding.cjs');
 const { skipsChecks } = require('../../skills/github-program-reconciler/scripts/required-checks.cjs');
 const { finishOf } = require('../scripts/toolkit-owed-checks-done.cjs');
 const { movedHeads, sayOnlySaved } = require('../scripts/toolkit-owed-landing-items.cjs');
@@ -18,19 +18,11 @@ const { factsOf, layout } = require('../scripts/toolkit-needs-you-merge.cjs');
 const checkpoint = require('../../skills/github-program-reconciler/scripts/programme-checkpoint.cjs');
 const hook = require('../scripts/toolkit-programme-checkpoint-hook.cjs');
 const { UnsavedBuilds, UnsavedWork, memoryOf } = require('../scripts/toolkit-unsaved-work.cjs');
-const { BRANCH, GOVERNED, MINUTE, builderFolder } = require('./support/unsaved-build.cjs');
+const { BRANCH, CHAT: SESSION, GOVERNED, MINUTE, builder, builderFolder, check, failing, look, told } = require('./support/unsaved-build.cjs');
 
-const check = (place, rows) => { for (const [what, read, right] of rows) test(`${place}: ${what}`, t => assert.deepEqual(read(t), right)); };
-const SESSION = 'break-list-chat';
 const [HEAD, OLD] = ['a', 'b'].map(letter => letter.repeat(40));
 
 // ---- one build's folder ----
-
-const look = (fx, { later = 0, runGit = defaultRunGit } = {}) => {
-  const found = new UnsavedWork({ folder: fx.work, memory: memoryOf('0123456789abcdef', { home: fx.home }), runGit, clock: () => 0, nowMs: fx.now + later * MINUTE }).look(20000);
-  return found.read ? { commits: found.commits, files: found.files, minutes: found.since === null ? null : Math.round((fx.now + later * MINUTE - found.since) / MINUTE) } : found.why;
-};
-const failing = word => (args, options) => (args.includes(word) ? { status: 128, stdout: Buffer.alloc(0) } : defaultRunGit(args, options));
 
 check('saved, since git names nothing', [
   ['a commit on no branch', t => { const fx = builderFolder(t); fx.git('switch', '--quiet', '--detach'); fx.commit(50); return look(fx); }, { commits: 1, files: 0, minutes: 50 }],
@@ -65,26 +57,18 @@ check('the clock starts again at a push', [
 
 // ---- the builder's reminder ----
 
-function told(fx, event, { later = 0, input = {}, ...deps } = {}) {
-  let printed = '';
-  hook.main({ home: fx.home, stdin: JSON.stringify({ hook_event_name: event, session_id: SESSION, tool_name: 'Bash', tool_input: { command: 'ls' }, tool_response: {}, last_assistant_message: 'x', ...input }),
-    nowMs: fx.now + later * MINUTE, governanceState: GOVERNED, runningClock: () => 0, print: text => { printed += text; }, transport: { request() { throw new Error('offline'); } }, ...deps });
-  return /only on this computer/.test(printed);
-}
-const builder = (t, minutes) => { const fx = builderFolder(t).bind(SESSION); fx.commit(minutes); return fx; };
-
 check('nothing said after a call', [
   ['the read before found it 85 minutes old, 11 minutes ago', t => { const fx = builder(t, 85); return [told(fx, 'PostToolUse'), told(fx, 'PostToolUse', { later: 11 })]; }, [false, true]],
   ['told 31 minutes ago and still not saved', t => { const fx = builder(t, 100); return [told(fx, 'PostToolUse'), told(fx, 'PostToolUse', { later: 31 })]; }, [true, true]],
   ['the computer\'s clock was put back an hour after the last read', t => { const fx = builder(t, 200); told(fx, 'PostToolUse', { later: 60 }); return told(fx, 'PostToolUse'); }, true],
-  ['the read a minute ago failed', t => { const fx = builder(t, 100); return [told(fx, 'PostToolUse', { runGit: failing('status') }), told(fx, 'PostToolUse', { later: 1 })]; }, [false, true]],
+  ['the read ten minutes ago failed', t => { const fx = builder(t, 100); return [told(fx, 'PostToolUse', { runGit: failing('status') }), told(fx, 'PostToolUse', { later: 9 }), told(fx, 'PostToolUse', { later: 10 })]; }, [false, false, true]],
 ]);
 
 check('nothing said at turn end', [
   ['31 minutes old', t => told(builder(t, 31), 'Stop'), true],
   ['the next turn, after one was asked and passed', t => { const fx = builder(t, 40); return [told(fx, 'Stop'), told(fx, 'Stop', { input: { stop_hook_active: true } }), told(fx, 'Stop', { later: 2 })]; }, [true, false, true]],
   ['a host that does not say whether it was stopped before', t => told(builder(t, 40), 'Stop', { input: { stop_hook_active: undefined } }), true],
-  ['the turn end could not read the folder: the next call does', t => { const fx = builder(t, 100); return [told(fx, 'Stop', { runGit: failing('rev-list') }), told(fx, 'PostToolUse', { later: 1 })]; }, [false, true]],
+  ['the turn end could not read the folder: a call ten minutes on does', t => { const fx = builder(t, 100); return [told(fx, 'Stop', { runGit: failing('rev-list') }), told(fx, 'PostToolUse', { later: 10 })]; }, [false, true]],
 ]);
 
 check('a chat that is no builder', [
@@ -101,7 +85,7 @@ test('the line that pushes: never the default branch, whatever it is called', t 
     let printed = '';
     hook.main({ home: fx.home, stdin: JSON.stringify({ hook_event_name: 'Stop', session_id: SESSION, last_assistant_message: 'x' }), nowMs: fx.now + (later += 1) * MINUTE, governanceState: GOVERNED, runningClock: () => 0, print: text => { printed += text; }, transport: { request() { throw new Error('offline'); } } });
     assert.match(printed, /only on this computer/);
-    return /git push origin (\S+?)\\n/.exec(printed)?.[1] ?? null;
+    return / push origin (\S+?)\\n/.exec(printed)?.[1] ?? null;
   };
   assert.equal(line(), BRANCH);
   fx.git('update-ref', 'refs/remotes/origin/trunk', 'refs/remotes/origin/main');

@@ -34,7 +34,7 @@
     "exit_code": 0,
     "stdout": "empty, except additionalContext that tells a builder its work is only on this computer, at 90 minutes and every 30 after; the call always stands",
     "input_fields": ["session_id", "cwd", "tool_name", "tool_input"],
-    "effect": "marks the session after a GitHub write (connector write tools, gh issue or pr writes, gh api writes, git push); no gh or network call, and git is read in a builder's session only, at most once in 10 minutes"
+    "effect": "marks the session after a GitHub write (connector write tools, gh issue or pr writes, gh api writes, git push); no gh or network call, and git is read in a builder's session only, at most once in 10 minutes whether or not the read worked"
   },
   "hosts": {
     "claude-code": {

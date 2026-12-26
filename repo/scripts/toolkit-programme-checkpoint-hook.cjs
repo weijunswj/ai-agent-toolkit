@@ -11,7 +11,7 @@
 //   once, and the turn end after that stop always passes.
 // Every other session returns before any git, gh or network call, and nothing is printed for it. The hook always exits
 // 0. A failure of the journal or the refresh is recorded locally, where the next checkpoint, `show --session` or the
-// refresh last-run file report it; work that could not be read is asked about again at the next call, and the
+// refresh last-run file report it; work that could not be read is asked about again ten minutes on, and the
 // controller's turn-end list names it.
 const fs = require('node:fs');
 const path = require('node:path');

@@ -79,6 +79,17 @@ test('the folders are read once in 30 minutes, the one unread for the longest fi
   assert.deepEqual([...new Set(all.reads)].sort(), [...names].sort());
 });
 
+test('folders git is always too slow for do not keep the others from being read', t => {
+  const { fx, build, end } = controller(t);
+  for (const n of [1, 2, 3]) build(n, { hours: 3 });
+  // The two git is asked about first are the slow ones: at the 5 seconds of one look they use up the 8 of a pass.
+  const slow = new Set();
+  let ran = 0;
+  Object.assign(fx.deps, { runningClock: () => ran, runGit(args, options) { if (slow.size < 2) slow.add(args[1]); if (!slow.has(args[1])) return defaultRunGit(args, options); ran += 5000; return { status: null, stdout: Buffer.alloc(0) }; } });
+  const lists = [0, 31].map(minutes => { ran = 0; return end(minutes).list; });
+  assert.match(lists.join(''), /g1-\d-a1 on #\d: 1 commit only on this computer/);
+});
+
 test('what the builder saved since is not listed again, and work still unsaved is told again after two hours', t => {
   const { build, end, memory } = controller(t);
   build(3, { hours: 3 });
