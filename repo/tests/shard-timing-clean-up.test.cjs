@@ -56,7 +56,7 @@ const ROWS = [
 
   ['before the look', 'an edit of the same size with its old times put back', { act: tree => edited(aged(path.join(tree, 'VERSION.txt'))) }, keeps(MORE)],
   ['while the files go', 'a program holds a folder for a moment', { act: tree => heldOnce(tree) }, goes],
-  ['while the files go', 'a program holds a folder for good', { act: tree => heldOnce(tree, () => {}, true) }, keepsRest(/it may remain \(Could not remove the folder \S+tests: still failing after \d+ ms of retries \(EBUSY/)],
+  ['while the files go', 'a program holds a folder for good', { act: tree => heldOnce(tree, () => {}, true) }, keepsRest(/it may remain \(a program still uses \S+tests \(EBUSY\), so the clean-up stopped half way\. Nothing is lost: each file is in commit [0-9a-f]{7}\. Close that program and run this again; it takes the rest\)/)],
   ['while the files go', 'a program holds a folder for a moment, and a file comes into it', { act: tree => heldOnce(tree, () => put(tree, 'repo', 'tests', 'notes.txt')) }, keepsRest(LATE, 'repo/tests/notes.txt')],
   ['while the files go', 'a program holds a folder for a moment, and a repository comes into it', { act: tree => heldOnce(tree, () => git(path.join(tree, 'repo', 'tests'), ['init', '--quiet'])) }, keepsRest(LATE)],
 

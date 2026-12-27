@@ -38,7 +38,7 @@ const { COLUMNS, spreadFromSummaries } = require('./measure-test-spread.cjs');
 const { REFRESH_BRANCH_PREFIX, ShardTimingPulls, TITLE } = require('./shard-timing-pulls.cjs');
 const { SETTING_NAMES, remoteGroupRefusal } = require('./toolkit-push-destinations.cjs');
 const { plainGit } = require('./toolkit-git-words.cjs');
-const { WorktreeRemoval } = require('./toolkit-worktree-remove.cjs');
+const { WorktreeRemoval, begunIn } = require('./toolkit-worktree-remove.cjs');
 
 const WORKFLOW_FILE = 'toolkit-tests.yml';
 const ARTIFACT_PATTERN = 'test-summary-*';
@@ -295,6 +295,57 @@ function freshBranch(root, run, pulls, replaced) {
   return { branch: `${name}-${last + 1}` };
 }
 
+// The temporary folder of a run, and the worktree in it.
+const TEMPORARY = 'shard-timings-wt-';
+const TREE = 'tree';
+const folderRemains = parent => `Warning: could not remove the temporary folder ${parent}; it may remain.\n`;
+const notRemoved = (tree, error) => `Warning: could not remove the temporary worktree ${tree}; it may remain (${error.message}).\n`;
+
+// A run's temporary worktree goes with no work of anybody else in it (toolkit-worktree-remove.cjs). `onGitHub` holds the
+// commits known to be there.
+function temporaryRemoval(tree, onGitHub, at = null) {
+  const more = 'it holds more than this run put there';
+  return new WorktreeRemoval(tree, {
+    git: gitCommand, at, saved: () => onGitHub, unchecked: /^[Ss] /,
+    words: { changed: more, ignored: more, unlisted: more, unchecked: 'git was told to skip a file in it, so an edit there would not show', unsaved: commit => `is not known to be on GitHub; to keep it, name it with git branch <name> ${commit}` },
+  });
+}
+
+// `held` is why it stays, or null. Git's record of it goes last, after the folder it is in, so that a later run finds
+// what a stop at any point leaves.
+function takeAway(root, tree, removal, out, held, ready = () => {}) {
+  if (held) {
+    out.write(`The temporary worktree ${tree} was left: ${held}. Once nobody needs it, remove it with git worktree remove --force.\n`);
+    return;
+  }
+  removal.refuseLocked();
+  ready();
+  const why = removal.look();
+  if (why) throw new Error(why);
+  removal.remove();
+  try { fs.rmdirSync(path.dirname(tree)); } catch (error) {
+    // Somebody's file beside it stays, and the caller says so. A folder that is gone needs nothing.
+    if (!['ENOTEMPTY', 'ENOENT'].includes(error.code)) throw new Error(`its folder is still in use (${error.code}); the next run takes it away`, { cause: error });
+  }
+  const removed = gitCommand(root, ['worktree', 'remove', tree]);
+  if (!removed.ok) throw new Error(`Git still has its record: ${removed.said || NO_REASON}; the next run drops it`);
+}
+
+// Ends each removal that an earlier run began and did not end. That run began only once the commit in its note was on
+// GitHub.
+function endEarlierRemovals(root, out) {
+  const common = gitCommand(root, ['rev-parse', '--path-format=absolute', '--git-common-dir']);
+  if (!common.ok) return;
+  for (const { at, tree, commit } of begunIn(common.stdout.trim())) {
+    if (path.basename(tree) !== TREE || !path.basename(path.dirname(tree)).startsWith(TEMPORARY)) continue;
+    try {
+      const removal = temporaryRemoval(tree, [commit], at);
+      takeAway(root, tree, removal, out, removal.held());
+      if (!fs.existsSync(tree) && fs.existsSync(path.dirname(tree))) out.write(folderRemains(path.dirname(tree)));
+    } catch (error) { out.write(notRemoved(tree, error)); }
+  }
+}
+
 // Opens one refresh pull request from current main. `replaced` are the run's own open ones that conflict:
 // they are closed only once the fresh branch is on GitHub, right before the fresh one opens. Each is
 // looked at again right before its own close, and once more before the opening: when anything changed, the
@@ -316,29 +367,16 @@ function openPr(root, runs, out, { pulls = timingPulls(root), replaced = [] } = 
   let written;
   // The commits this run knows to be on GitHub.
   const onGitHub = [];
-  // Takes away the temporary worktree, whose folder this run made, with no work of anybody else in it
-  // (toolkit-worktree-remove.cjs). One that is on any other commit stays too.
+  // One that is on a commit this run does not know to be on GitHub stays.
   const removeTree = () => {
-    const more = 'it holds more than this run put there';
-    const removal = new WorktreeRemoval(tree, {
-      git: (args, env) => gitCommand(tree, args, env), saved: () => onGitHub, unchecked: /^[Ss] /,
-      words: { changed: more, ignored: more, unlisted: more, unchecked: 'git was told to skip a file in it, so an edit there would not show', unsaved: 'is not known to be on GitHub' },
-    });
+    const removal = temporaryRemoval(tree, onGitHub);
     const at = gitCommand(tree, ['rev-parse', 'HEAD']);
-    const held = at.ok && onGitHub.includes(at.stdout.trim()) ? removal.held() : 'its commit is not known to be on GitHub';
-    if (held) {
-      out.write(`The temporary worktree ${tree} was left: ${held}. Once nobody needs it, remove it with git worktree remove --force.\n`);
-      return;
-    }
-    removal.refuseLocked();
-    const manifest = path.join(tree, shards.MANIFEST_REL);
-    const own = fs.existsSync(manifest) && fs.readFileSync(manifest, 'utf8') === written;
-    const taken = own ? gitCommand(tree, ['checkout', '--quiet', 'HEAD', '--', shards.MANIFEST_REL]) : { ok: true };
-    const why = taken.ok ? removal.look() : taken.said || NO_REASON;
-    if (why) throw new Error(why);
-    removal.remove();
-    const removed = gitCommand(root, ['worktree', 'remove', tree]);
-    if (!removed.ok) throw new Error(removed.said || NO_REASON);
+    takeAway(root, tree, removal, out, at.ok && onGitHub.includes(at.stdout.trim()) ? removal.held() : 'its commit is not known to be on GitHub', () => {
+      const manifest = path.join(tree, shards.MANIFEST_REL);
+      const own = fs.existsSync(manifest) && fs.readFileSync(manifest, 'utf8') === written;
+      const taken = own ? gitCommand(tree, ['checkout', '--quiet', 'HEAD', '--', shards.MANIFEST_REL]) : { ok: true };
+      if (!taken.ok) throw new Error(taken.said || NO_REASON);
+    });
   };
   const closed = [];
   // Whether the open ones changed since this run read them; it says what changed.
@@ -364,8 +402,8 @@ function openPr(root, runs, out, { pulls = timingPulls(root), replaced = [] } = 
     command('git', ['fetch', '--quiet', '--no-tags', 'origin', `${BRANCH}:${fetchRef}`], { cwd: root });
     const fetchedCommit = command('git', ['rev-parse', `${fetchRef}^{commit}`], { cwd: root }).trim();
     onGitHub.push(fetchedCommit);
-    parent = fs.mkdtempSync(path.join(os.tmpdir(), 'shard-timings-wt-'));
-    tree = path.join(parent, 'tree');
+    parent = fs.mkdtempSync(path.join(os.tmpdir(), TEMPORARY));
+    tree = path.join(parent, TREE);
     // With a record of each commit the folder is on, also where this computer's git settings keep none.
     command('git', ['worktree', 'add', '--quiet', '--detach', tree, fetchedCommit], { cwd: root, env: withGitSetting(process.env, 'core.logAllRefUpdates', 'true') });
     const discovered = shards.discoverTestFiles(tree);
@@ -403,9 +441,9 @@ function openPr(root, runs, out, { pulls = timingPulls(root), replaced = [] } = 
       if (!cleanup.ok) out.write(`Warning: could not remove owned fetch ref ${fetchRef}; it may remain.\n`);
     } finally {
       // Whatever goes wrong here, what the run itself did stands.
-      try { if (tree && fs.existsSync(tree)) removeTree(); } catch (error) { out.write(`Warning: could not remove the temporary worktree ${tree}; it may remain (${error.message}).\n`); }
-      if (parent && !fs.existsSync(tree)) {
-        try { fs.rmdirSync(parent); } catch { out.write(`Warning: could not remove the temporary folder ${parent}; it may remain.\n`); }
+      try { if (tree && fs.existsSync(tree)) removeTree(); } catch (error) { out.write(notRemoved(tree, error)); }
+      if (parent && fs.existsSync(parent) && !fs.existsSync(tree)) {
+        try { fs.rmdirSync(parent); } catch { out.write(folderRemains(parent)); }
       }
     }
   }
@@ -427,6 +465,7 @@ function main(argv = process.argv.slice(2), { root = shards.ROOT, out = process.
     for (const run of runs) out.write(`${WORKFLOW_NAME} run ${run.databaseId} on ${run.headBranch} (${run.headSha.slice(0, 7)})\n`);
     if (options.openPr) {
       if (runs.some((run) => run.headBranch !== BRANCH)) throw new Error(`--open-pr reads ${BRANCH} runs only`);
+      endEarlierRemovals(root, out);
       const pulls = pullsFor(root, { wait });
       const open = pulls.open().map(pull => pulls.look(pull));
       if (open.some(pull => pull.verdict !== 'conflict')) {

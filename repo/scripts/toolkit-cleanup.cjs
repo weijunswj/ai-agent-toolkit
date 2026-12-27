@@ -18,7 +18,8 @@
 //   ~/.ai-agent-toolkit/user-state/tmp/
 //   <OS temp>/ai-agent-toolkit-<name>/          only when named with --path, never the temp folder itself
 //
-// --path names your own scraps. --stale takes entries in the first two roots untouched for 7 days.
+// --path names your own scraps. --stale takes entries in the first two roots untouched for 7 days, and
+// each worktree there whose removal began and did not end.
 // A scrap is removed only when all of this holds; otherwise it is kept and reported:
 //   - its path is inside a scratch root, and no part of the path below that root is a link
 //     (symlink or junction): the real path must be the typed path;
@@ -27,7 +28,8 @@
 //     its path is `.git` in any spelling: a checkout goes only whole, as a worktree, never piece
 //     by piece;
 //   - it is not at, inside or around a path Git lists as a worktree of this repository, unless it
-//     is that whole worktree with its Git pointer file present;
+//     is that whole worktree with its Git pointer file present, or one this command began to remove
+//     and did not end (toolkit-worktree-remove.cjs notes that in the worktree's Git record);
 //   - its scratch root is a real folder, not a link;
 //   - inside a repository, Git ignores it and tracks nothing in it;
 //   - its scratch root is not itself a Git checkout or repository, and when a repository above
@@ -37,13 +39,15 @@
 //     (asked for by flag, so no Git setting can hide them), has no file marked assume-unchanged
 //     or skip-worktree, its commit is on a remote, and no commit, ref or repository is known only
 //     there; the files that were found go one by one (toolkit-worktree-remove.cjs), then its record
-//     with `git worktree remove` (never --force) and `git worktree prune`.
+//     with `git worktree remove` (never --force). The records of other worktrees are left alone, also
+//     when their folder is missing: such a record may be the only one that names a commit.
 // Git is run without the GIT_DIR family of environment variables, so it reads the folder it is
 // pointed at and nothing else.
 // --branch deletes a local branch with `git branch -d`, only when it is fully in the default
 // branch on the remote, is not the default branch and no worktree has it checked out.
 // It never deletes a remote branch, a file outside the roots, a dirty or unpushed worktree, or a
 // task or setting. It prints paths and counts only, never file contents.
+// When Git runs out of time, nothing it was asked about is removed, and the line says so.
 //
 // Exit codes: 0 done (kept items are listed), 1 stopped or a removal failed, 2 usage.
 
@@ -53,8 +57,9 @@ const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const { plainGit } = require('./toolkit-git-words.cjs');
 const { folderContents, removeHeld, TIMEOUT_MS: HELD_WAIT_MS } = require('./toolkit-held-remove.cjs');
+const { samePath } = require('./toolkit-canonical-path.cjs');
 const { githubSlug } = require('./toolkit-permissions.cjs');
-const { STATUS, WorktreeKept, WorktreeRemoval } = require('./toolkit-worktree-remove.cjs');
+const { STATUS, WorktreeKept, WorktreeRemoval, begunIn } = require('./toolkit-worktree-remove.cjs');
 
 const STALE_DAYS = 7;
 const WALK_LIMIT = 50000;
@@ -86,7 +91,7 @@ const fold = text => (path.sep === '\\' ? text.toLowerCase() : text);
 const isGitName = name => name.toLowerCase() === '.git';
 
 class ScratchCleaner {
-  #fs; #run; #home; #tmpdir; #cwd; #now; #heldWaitMs;
+  #fs; #run; #home; #tmpdir; #cwd; #now; #heldWaitMs; #late = null;
 
   constructor({ fs = nodeFs, run = spawnSync, home = os.homedir(), tmpdir = os.tmpdir(), cwd = process.cwd(), now = () => new Date(), heldWaitMs = HELD_WAIT_MS } = {}) {
     this.#fs = fs; this.#run = run; this.#home = home; this.#tmpdir = tmpdir; this.#cwd = cwd; this.#now = now; this.#heldWaitMs = heldWaitMs;
@@ -95,7 +100,16 @@ class ScratchCleaner {
   #git(cwd, args, { timeout = 30000, env: own = {} } = {}) {
     const env = plainGit({ ...Object.fromEntries(Object.entries(process.env).filter(([name]) => !GIT_REDIRECTS.test(name))), ...own });
     const result = this.#run('git', ['-C', cwd, ...args], { encoding: 'utf8', timeout, windowsHide: true, env, maxBuffer: GIT_OUTPUT_BYTES });
-    return { ok: Boolean(result) && result.status === 0, status: result ? result.status : null, out: String(result?.stdout || ''), err: String(result?.stderr || '').trim().split(/\r?\n/)[0] };
+    const late = result?.error?.code === 'ETIMEDOUT' ? `time ran out: Git was still working after ${timeout / 1000} seconds. Run this again, when the computer is less busy if you can` : null;
+    this.#late ||= late;
+    return { ok: Boolean(result) && result.status === 0, status: result ? result.status : null, out: String(result?.stdout || ''), err: late || String(result?.stderr || '').trim().split(/\r?\n/)[0] };
+  }
+
+  // What `ask` answers, and in `late` that Git ran out of time in it: then the answer rests on something nobody knows.
+  #timed(ask) { this.#late = null; const answer = ask(); return { answer, late: this.#late }; }
+  #judged(judge) {
+    const { answer, late } = this.#timed(judge);
+    return late && ['keep', 'remove'].includes(answer.action) ? { ...answer, action: 'keep', reason: late } : answer;
   }
 
   // The operating system's own answer, which also expands Windows short (8.3) names.
@@ -253,22 +267,47 @@ class ScratchCleaner {
   }
 
   // A worktree's own look and removal. A commit on a branch, a tag or a remote stays when the folder goes.
-  #removal(tree) {
-    const git = (args, env) => { const { ok, out, err } = this.#git(tree, args, { env, timeout: WORKTREE_LOOK_MS }); return { ok, stdout: out, said: err }; };
-    return new WorktreeRemoval(tree, { git, saved: () => ['--branches', '--tags', '--remotes'], fs: this.#fs, heldWaitMs: this.#heldWaitMs });
+  #removal(tree, at = null) {
+    const git = (cwd, args, env) => { const { ok, out, err } = this.#git(cwd, args, { env, timeout: WORKTREE_LOOK_MS }); return { ok, stdout: out, said: err }; };
+    return new WorktreeRemoval(tree, { git, at, saved: () => ['--branches', '--tags', '--remotes'], fs: this.#fs, heldWaitMs: this.#heldWaitMs });
+  }
+
+  // The worktrees of this repository whose removal began and did not end.
+  #begun(main) { return main ? begunIn(path.join(main, '.git'), { fs: this.#fs }) : []; }
+
+  // `cwd` is where Git still knows this repository: the worktree itself, or the main checkout when only its record is left.
+  #judgeWorktree(item, known, removal, cwd) {
+    if (known.locked) return { ...item, reason: 'the worktree is locked' };
+    const files = removal.look();
+    if (files) return { ...item, reason: files };
+    const pushed = this.#git(cwd, ['for-each-ref', '--contains', removal.commit, '--count=1', '--format=%(refname)', 'refs/remotes']);
+    if (!pushed.ok || !pushed.out.trim()) return { ...item, reason: 'its commit is not on any remote' };
+    const held = removal.held();
+    if (held) return { ...item, reason: `${held}. Once nobody needs it, git worktree remove --force takes the folder away` };
+    return { ...item, action: 'remove', branch: known.branch, removal };
+  }
+
+  // A worktree whose files, and maybe folder, an earlier removal took, and whose record is still there. Null when it is none.
+  #judgeRest(item, main, worktrees) {
+    const known = (worktrees || []).find(entry => samePath(entry.path, item.path));
+    const left = known && this.#begun(main).find(entry => samePath(entry.tree, item.path));
+    return left ? this.#judgeWorktree({ ...item, kind: 'worktree' }, known, this.#removal(item.path, left.at), main) : null;
   }
 
   // One scrap: { path, action: 'remove'|'keep'|'refuse'|'gone', kind, reason, files }.
-  classify(input, { main, roots, worktrees }) {
+  classify(input, context) { return this.#judged(() => this.#classify(input, context)); }
+
+  #classify(input, { main, roots, worktrees }) {
     const target = path.resolve(input);
     const item = { path: target, action: 'keep', kind: 'file', reason: null, files: 0 };
     const placed = this.#rootOf(target, roots);
-    if (placed.gone) return { ...item, action: 'gone', reason: 'already gone' };
+    const gone = () => this.#judgeRest(item, main, worktrees) || { ...item, action: 'gone', reason: 'already gone' };
+    if (placed.gone) return gone();
     if (placed.refuse) return { ...item, action: 'refuse', reason: placed.refuse };
     // Only a missing path is gone; one whose entry cannot be read may still be there, so it is kept.
     let stat;
     try { stat = this.#fs.lstatSync(target); } catch (error) {
-      if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return { ...item, action: 'gone', reason: 'already gone' };
+      if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return gone();
       return { ...item, reason: `it could not be read (${String(error.code || 'unknown error').slice(0, 40)})` };
     }
     if (stat.isSymbolicLink()) return { ...item, reason: 'it is a link; Toolkit never deletes through or around a link' };
@@ -320,20 +359,12 @@ class ScratchCleaner {
     }
     const gitName = stat.isDirectory() ? this.#gitName(target) : null;
     const pointer = gitName ? this.#lstat(path.join(target, gitName)) : null;
-    if (registered && !(pointer && pointer.isFile())) return { ...item, kind: 'worktree', reason: 'it is a registered worktree whose Git pointer file is missing, so its state cannot be read' };
+    if (registered && !(pointer && pointer.isFile())) return (!pointer && this.#judgeRest(item, main, worktrees)) || { ...item, kind: 'worktree', reason: 'it is a registered worktree whose Git pointer file is missing, so its state cannot be read' };
     if (pointer) {
       item.kind = 'worktree';
       const known = pointer.isFile() && registered;
       if (!known) return { ...item, reason: 'it is a Git checkout that is not a registered worktree of this repository' };
-      if (known.locked) return { ...item, reason: 'the worktree is locked' };
-      const removal = this.#removal(target);
-      const files = removal.look();
-      if (files) return { ...item, reason: files };
-      const pushed = this.#git(target, ['for-each-ref', '--contains', 'HEAD', '--count=1', '--format=%(refname)', 'refs/remotes']);
-      if (!pushed.ok || !pushed.out.trim()) return { ...item, reason: 'its commit is not on any remote' };
-      const held = removal.held();
-      if (held) return { ...item, reason: held };
-      return { ...item, action: 'remove', branch: known.branch, removal };
+      return this.#judgeWorktree(item, known, this.#removal(target), target);
     }
     if (stat.isDirectory()) {
       item.kind = 'folder';
@@ -345,7 +376,9 @@ class ScratchCleaner {
     return { ...item, action: 'remove' };
   }
 
-  classifyBranch(name, { main, worktrees }) {
+  classifyBranch(name, context) { return this.#judged(() => this.#classifyBranch(name, context)); }
+
+  #classifyBranch(name, { main, worktrees }) {
     const item = { branch: name, action: 'keep', kind: 'branch', reason: null };
     if (!BRANCH.test(name) || name.includes('..')) return { ...item, action: 'refuse', reason: 'that is not a plain branch name' };
     if (!main) return { ...item, action: 'refuse', reason: 'this folder is not inside a repository' };
@@ -361,9 +394,10 @@ class ScratchCleaner {
     return { ...item, action: 'remove' };
   }
 
-  #staleCandidates(roots) {
+  // A worktree this command began to remove counts too, however short ago: its folder just changed, or is gone.
+  #staleCandidates(roots, main) {
     const cutoff = this.#now().getTime() - STALE_DAYS * 24 * 60 * 60 * 1000;
-    const found = [];
+    const found = this.#begun(main).map(entry => entry.tree).filter(tree => roots.some(root => root.kind !== 'temp' && within(root.dir, tree, { strict: true })));
     const children = dir => { try { return this.#fs.readdirSync(dir).map(name => path.join(dir, name)); } catch { return []; } };
     for (const root of roots.filter(candidate => candidate.kind !== 'temp')) {
       for (const entry of children(root.dir)) {
@@ -379,6 +413,11 @@ class ScratchCleaner {
 
   // The evidence store read-back: its checkout is the bound store, clean, and fully on the remote.
   readBack(main, storePath) {
+    const { answer, late } = this.#timed(() => this.#readBack(main, storePath));
+    return late ? { ok: false, late: true, reason: late } : answer;
+  }
+
+  #readBack(main, storePath) {
     let binding = null;
     try { binding = main ? JSON.parse(this.#fs.readFileSync(path.join(main, '.github', 'toolkit-programme.json'), 'utf8').replace(/^﻿/, '')) : null; } catch { binding = null; }
     const store = binding?.store?.kind === 'github' && typeof binding.store.repository === 'string' ? binding.store : null;
@@ -396,12 +435,14 @@ class ScratchCleaner {
   }
 
   plan({ repoRoot = null, paths = [], stale = false, branches = [] } = {}) {
-    const main = this.mainCheckout(repoRoot);
-    const here = repoRoot ? this.mainCheckout(null) : null;
+    const { answer: { main, here, worktrees }, late } = this.#timed(() => {
+      const found = this.mainCheckout(repoRoot);
+      return { main: found, here: repoRoot ? this.mainCheckout(null) : null, worktrees: found ? this.#worktrees(found) : null };
+    });
+    if (late) throw new CleanupError(`${late}.`, 'nothing was removed.');
     if (repoRoot && here && this.#real(here) !== this.#real(main || '')) throw new CleanupError('--repo-root names a different repository from the one this session is in.', 'run cleanup from inside that repository, or drop --repo-root.');
     const roots = this.roots(main);
-    const worktrees = main ? this.#worktrees(main) : null;
-    const wanted = [...new Set([...paths.map(entry => path.resolve(entry)), ...(stale ? this.#staleCandidates(roots) : [])])];
+    const wanted = [...new Set([...paths.map(entry => path.resolve(entry)), ...(stale ? this.#staleCandidates(roots, main) : [])])];
     return {
       main, roots: roots.map(root => root.dir),
       items: wanted.map(target => this.classify(target, { main, roots, worktrees })).map(({ removal, ...item }) => item),
@@ -416,7 +457,8 @@ class ScratchCleaner {
     if (!todo.length) return result;
     result.read_back = this.readBack(planned.main, options.storePath || null);
     if (!result.read_back.ok) return result;
-    const worktrees = planned.main ? this.#worktrees(planned.main) : null;
+    const { answer: worktrees, late } = this.#timed(() => (planned.main ? this.#worktrees(planned.main) : null));
+    if (late) { result.read_back = { ok: false, late: true, reason: late }; return result; }
     const roots = this.roots(planned.main);
     for (const item of planned.items.filter(entry => entry.action === 'remove')) {
       // Checked again just before the delete, so a scrap that changed since the plan is kept, and
@@ -432,7 +474,7 @@ class ScratchCleaner {
         if (item.kind === 'worktree') {
           fresh.removal.remove();
           const removed = this.#git(planned.main, ['worktree', 'remove', '--', item.path]);
-          if (!removed.ok) throw new Error(removed.err || 'git refused to remove the worktree');
+          if (!removed.ok) throw new Error(`its files are gone, but Git still has its record (${removed.err || 'git refused to drop it'}). Run this again to end it`);
           result.cleaned.worktrees += 1;
         } else {
           removeHeld(item.path, { fs: this.#fs, recursive: item.kind === 'folder', force: false, timeoutMs: this.#heldWaitMs, what: 'the scrap', beforeRetry: () => this.#recheck(item, before, context) });
@@ -442,11 +484,10 @@ class ScratchCleaner {
         item.action = 'removed';
       } catch (error) {
         if (error instanceof ScrapChanged || error instanceof WorktreeKept) { Object.assign(item, { action: error.gone ? 'gone' : 'keep', reason: error.message }); continue; }
-        item.action = 'failed'; item.reason = String(error.code || error.message).slice(0, 200);
+        item.action = 'failed'; item.reason = item.kind === 'worktree' ? error.message : String(error.code || error.message).slice(0, 200);
         result.failed.push(item.path);
       }
     }
-    if (result.cleaned.worktrees) this.#git(planned.main, ['worktree', 'prune']);
     const after = planned.main ? this.#worktrees(planned.main) : null;
     for (const item of planned.branches.filter(entry => entry.action === 'remove')) {
       const fresh = this.classifyBranch(item.branch, { main: planned.main, worktrees: after });
@@ -488,7 +529,7 @@ function describe(result, applied) {
   if (applied) {
     const c = result.cleaned;
     const parts = [[c.worktrees, 'worktree'], [c.files, 'temp file'], [c.branches, 'merged branch']].filter(([count]) => count).map(([count, word]) => `${count} ${word}${count === 1 ? '' : word.endsWith('ch') ? 'es' : 's'}`);
-    if (result.read_back && !result.read_back.ok) lines.push(`Stopped: nothing was deleted, because ${result.read_back.reason}. Next: run cleanup inside the governed repository with --store <its evidence store folder>, after that store is committed and pushed; otherwise ask the owner.`);
+    if (result.read_back && !result.read_back.ok) lines.push(`Stopped: nothing was deleted, because ${result.read_back.reason}.${result.read_back.late ? '' : ' Next: run cleanup inside the governed repository with --store <its evidence store folder>, after that store is committed and pushed; otherwise ask the owner.'}`);
     else lines.push(`cleaned: ${parts.length ? parts.join(', ') : 'nothing'}${result.read_back?.note ? ` (${result.read_back.note})` : ''}`);
   } else {
     lines.push(...every.filter(item => item.action === 'remove').map(item => `- would remove (${item.kind}): ${label(item)}`));

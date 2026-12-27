@@ -4,7 +4,8 @@ require('./toolkit-test-temp-guard.cjs'); // private temp; fails if real update 
 // Setup and the session start's updater try a fetch again with the saved sign-in when Git could not sign in, whatever
 // language Git speaks. Git is a stand-in here: it speaks French or German unless it is started in plain English. One
 // row per input, for both: [what Git says in English, in the user's language, which helper holds the sign-in, the
-// tries, whether it was fetched]. Until Git was started in plain English, all but the last stopped after one try.
+// tries, whether it was fetched]. A failure that is no sign-in is tried once: also one of a file on this computer, or
+// of a name with such a word in it. Until Git was started in plain English, each of them stopped after one try.
 
 const assert = require('node:assert/strict');
 const os = require('node:os');
@@ -20,6 +21,12 @@ const ROWS = [
   ["fatal: Authentication failed for 'https://example.com/x.git/'", "Schwerwiegend: Anmeldung fehlgeschlagen bei 'https://example.com/x.git/'", SECOND, [PLAIN, FIRST, SECOND], true],
   ['fatal: unable to access: The requested URL returned error: 401', 'fatal : lecture impossible : 401', FIRST, [PLAIN, FIRST], true],
   ["fatal: could not read Username for 'https://example.com': No such device or address", 'fatal : impossible de lire le nom', null, [PLAIN, FIRST, SECOND], false],
+  ["fatal: could not read Password for 'https://somebody@example.com': No such device or address", 'fatal : impossible de lire le mot de passe', FIRST, [PLAIN, FIRST], true],
+  ['remote: Permission to example/x.git denied to somebody.\nfatal: unable to access: The requested URL returned error: 403', 'fatal : lecture impossible : 403', SECOND, [PLAIN, FIRST, SECOND], true],
+  ['git@example.com: Permission denied (publickey).\nfatal: Could not read from remote repository.', 'fatal : lecture du depot distant impossible', FIRST, [PLAIN, FIRST], true],
+  ["error: cannot open '.git/FETCH_HEAD': Permission denied", "erreur : impossible d'ouvrir '.git/FETCH_HEAD'", FIRST, [PLAIN], false],
+  ["fatal: couldn't find remote ref fix/authentication", 'fatal : fix/authentication introuvable', FIRST, [PLAIN], false],
+  ['fatal: unable to access: The requested URL returned error: 500', 'fatal : lecture impossible : 500', FIRST, [PLAIN], false],
   ['fatal: unable to access: Could not resolve host: example.com', 'fatal : adresse inconnue', FIRST, [PLAIN], false],
 ];
 
