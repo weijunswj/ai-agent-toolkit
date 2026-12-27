@@ -289,22 +289,24 @@ test('red-first: a group near its time budget is named with its share before it 
 
 // #1546 row 274: on a new Windows computer PowerShell's first start took 3 to 12 seconds, charged to the first rows of a hook
 // that has 10. In the app the session start and the check before the call went through PowerShell before it.
-test('red-first: on Windows the shell Codex runs hooks in is started once before the rows of a hook that follows a tool call', async () => {
+test('red-first: on Windows the shell a host runs hooks in is started once before the rows of a hook that follows a tool call', async () => {
   const row = (event, ...hosts) => ({ event, hosts });
-  const run = async (rows, { platform = 'win32', status = 0 } = {}) => {
-    const [started, times] = [[], [1000, 4400]];
+  const run = async (rows, { platform = 'win32', status = 0, host } = {}) => {
+    const [started, times] = [[], [1000, 4400, 5000, 5100]];
     let text = '';
-    await pack.startShellFirst(rows, async hook => { started.push([path.basename(hook.file), hook.args.at(-1)]); return { status, stdout: '', stderr: '' }; }, { write(chunk) { text += chunk; } }, { clock: () => times.shift(), platform });
+    const start = async hook => { started.push([path.basename(hook.file), hook.args.at(-1)]); return { status, stdout: '', stderr: '' }; };
+    await pack.startShellsFirst(rows, ({ hosts }) => hosts.filter(name => !host || name === host), start, { write(chunk) { text += chunk; } }, { clock: () => times.shift(), platform });
     return { started, text };
   };
-  const once = [['powershell.exe', 'exit 0']];
-  assert.deepEqual(await run([row('PreToolUse', 'codex'), row('PostToolUse', 'claude', 'codex'), row('PostToolUse', 'codex')]),
-    { started: once, text: "Started Codex's PowerShell once before the first row, as the app has by then: 3.4 s.\n" });
+  const once = { started: [['powershell.exe', 'exit 0']], text: 'Started the codex hook shell once before the first row, as the app has by then: 3.4 s.\n' };
+  assert.deepEqual(await run([row('PreToolUse', 'codex'), row('PostToolUse', 'codex'), row('PostToolUse', 'codex')]), once);
+  assert.deepEqual(await run([row('PostToolUse', 'claude', 'codex')], { host: 'codex' }), once, 'only the hosts this run starts');
+  if (process.platform === 'win32') assert.deepEqual((await run([row('PostToolUse', 'codex', 'claude')])).started.map(([, command]) => command), ['exit 0', 'exit 0'], 'each host once');
   assert.match((await run([row('PostToolUse', 'codex')], { status: 1 })).text, /it failed \(1\) after 3\.4 s, so the first rows may run out of time/);
   assert.match((await run([row('PostToolUse', 'codex')], { status: null })).text, /it failed \(stopped\) after 3\.4 s/);
   const none = { started: [], text: '' };
-  assert.deepEqual(await run([row('PostToolUse', 'codex')], { platform: 'linux' }), none, 'elsewhere no PowerShell starts a hook');
-  assert.deepEqual(await run([row('PostToolUse', 'claude'), row('PreToolUse', 'codex'), row(undefined, 'codex'), row('Stop', 'codex')]), none);
+  assert.deepEqual(await run([row('PostToolUse', 'codex')], { platform: 'linux' }), none, 'elsewhere no such shell starts a hook');
+  assert.deepEqual(await run([row('PreToolUse', 'codex'), row(undefined, 'codex'), row('Stop', 'codex')]), none);
 });
 
 // #2249: the runner built sample repositories on the thread that timed the hooks, so on a busy computer a

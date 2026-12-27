@@ -29,11 +29,8 @@ const TIME_MS = Object.freeze({ PostToolUse: 5000, Stop: 25000 });
 const LONGEST_MS = 30000;
 // How long ago that was. A start time that cannot be right (none, ahead of the clock, or longer ago than the app waits, as
 // after the clock was set) leaves the age of this process, so a wrong one never uses up the time to look.
-function runningMs(argv = process.argv, now = Date.now(), own = performance.now()) {
-  const at = argv.indexOf('--started');
-  const launched = at < 0 ? NaN : now - Number(argv[at + 1]);
-  return launched > own && launched <= LONGEST_MS ? launched : own;
-}
+const runningMs = (argv = process.argv, now = Date.now(), own = performance.now(), at = argv.indexOf('--started'), launched = at < 0 ? own : now - Number(argv[at + 1])) =>
+  (launched > own && launched <= LONGEST_MS ? launched : own);
 
 // What a builder is told, in the answer both hosts read: a note after a tool, a stop with its reason at turn end.
 const ANSWER = Object.freeze({

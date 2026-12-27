@@ -1432,17 +1432,20 @@ function unheard(row, host, observed) {
   return unheardHooks(row.expect_by_host?.[host] || row.expect, observed);
 }
 
-// Starts the shell Codex runs its hooks in once, before the rows of a hook that runs after a tool call. Its first start on a
-// computer took 3 to 12 seconds on GitHub's Windows runners and 0.2 from then on, and in the app such a hook never pays for it:
-// the session start and the check before that same call ran in that shell first. Charged to the first rows here, it left the
-// after-call check less than the app's 10 seconds, or none (#1546 row 274). The time is printed and counts for no row.
+// On Windows, starts the shell a host runs its hooks in once, before the rows of a hook that runs after a tool call. PowerShell's
+// first start on a computer took 3 to 12 seconds on GitHub's Windows runners and 0.2 from then on, and in the app such a hook
+// never pays for it: the session start and the check before that same call ran in that shell first. Charged to the first rows
+// here, it left the after-call check less than the app's 10 seconds, or none (#1546 row 274). The time is printed and counts
+// for no row.
 const SHELL_START_MS = 60000;
-async function startShellFirst(rows, start, out, { clock, platform }) {
-  if (platform !== 'win32' || !rows.some(row => row.hosts.includes('codex') && row.event === 'PostToolUse')) return;
-  const [shell, from] = [shellFor('codex', platform), clock()];
-  const { status } = await start({ file: shell.file, args: shell.args('exit 0'), input: '', env: process.env, cwd: ROOT, timeout: SHELL_START_MS });
-  const seconds = ((clock() - from) / 1000).toFixed(1);
-  out.write(`Started Codex's PowerShell once before the first row, as the app has by then: ${status === 0 ? `${seconds} s` : `it failed (${status ?? 'stopped'}) after ${seconds} s, so the first rows may run out of time`}.\n`);
+async function startShellsFirst(rows, hostsOf, start, out, { clock, platform }) {
+  if (platform !== 'win32') return;
+  for (const host of new Set(rows.filter(row => row.event === 'PostToolUse').flatMap(hostsOf))) {
+    const [shell, from] = [shellFor(host, platform), clock()];
+    const { status } = await start({ file: shell.file, args: shell.args('exit 0'), input: '', env: process.env, cwd: ROOT, timeout: SHELL_START_MS });
+    const seconds = ((clock() - from) / 1000).toFixed(1);
+    out.write(`Started the ${host} hook shell once before the first row, as the app has by then: ${status === 0 ? `${seconds} s` : `it failed (${status ?? 'stopped'}) after ${seconds} s, so the first rows may run out of time`}.\n`);
+  }
 }
 
 async function pool(items, concurrency, work) {
@@ -1499,7 +1502,7 @@ async function run(options, out = process.stdout) {
     const concurrency = options.concurrency || DEFAULT_CONCURRENCY;
     // Each family's own seconds (its rows' times added up), so CI can group families by measured time.
     const familySeconds = new Map();
-    if (options.host !== 'claude') await startShellFirst(rows, start, out, { clock, platform: process.platform });
+    await startShellsFirst(rows, hostsOf, start, out, { clock, platform: process.platform });
     const perRow = await pool(rows, concurrency, async row => {
       const hosts = hostsOf(row);
       let outcomes;
@@ -1603,5 +1606,5 @@ if (require.main === module) {
 
 module.exports = Object.freeze({
   CORPUS_REL, FAULTS, HOSTS, KINDS, KNOWN_BAD_DAYS, SCHEMA,
-  Fixture, agedKnownBad, closedIssueRows, expectationChanges, hookTimeoutMs, selectRows, explainedRows, combineDecisions, hookDecision, hookContext, contextProblems, failureKind, hostCommand, loadCorpus, main, matches, meets, parseArgs, parseCorpusFile, pinnedModel, readCall, rowErrors, selectHooks, startShellFirst, unheard,
+  Fixture, agedKnownBad, closedIssueRows, expectationChanges, hookTimeoutMs, selectRows, explainedRows, combineDecisions, hookDecision, hookContext, contextProblems, failureKind, hostCommand, loadCorpus, main, matches, meets, parseArgs, parseCorpusFile, pinnedModel, readCall, rowErrors, selectHooks, startShellsFirst, unheard,
 });
