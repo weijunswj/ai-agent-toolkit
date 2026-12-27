@@ -25,7 +25,7 @@ function scene(t, options) {
   const origin = repository => tidy.runGit(w.main, 'remote', 'set-url', 'origin', `https://github.com/${repository}.git`);
   origin(REPO);
   const fx = fixture();
-  const deps = { environment: w.env, home: w.home, repoRoot: w.main };
+  const deps = { home: w.home, repoRoot: w.main };
   const memory = (...argv) => tidy.cli(w, argv, { now: () => new Date(fx.now()) });
   const s = {
     t, w, fx, origin, memory, holder: NEW,

@@ -7,10 +7,10 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { spawnSync } = require('node:child_process');
 const test = require('node:test');
 const state = require('../../skills/github-program-reconciler/scripts/programme-state.cjs');
 const cli = require('../../skills/github-program-reconciler/scripts/programme.cjs');
+const { writeMemoryTidy } = require('../../skills/github-program-reconciler/scripts/programme-attention-cache.cjs');
 const { sessionHash } = require('../../skills/github-program-reconciler/scripts/programme-checkpoint.cjs');
 const { FakeGitHub } = require('./toolkit-programme-fake-github.cjs');
 const { placed } = require('./support/queue-numbers.cjs');
@@ -30,7 +30,7 @@ const OUTCOMES = [{ issue: 423, class: 'COMMITTED', parent: 421, order: 1 }];
 const STORE = { kind: 'github', repository: STORE_REPO, branch: 'main', path: STORE_PATH };
 const temps = [];
 test.after(() => { for (const dir of temps) fs.rmSync(dir, { recursive: true, force: true }); });
-// An empty home, so that no test reads this computer's own memory notes.
+// A home of its own, so that no test reads what this computer keeps.
 let home = null;
 const temporary = () => { const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'programme-takeover-')); temps.push(dir); return dir; };
 
@@ -46,15 +46,19 @@ function fixture({ held = true, missing = false, holder = controller, backend = 
   const binding = branch ? state.validateBinding({ ...v2, state: { kind: 'branch', branch: state.STATE_BRANCH, path: 'state/' } })
     : { schema: state.SCHEMA.binding, repository: REPO, parent_issue: 421, record_prefix: PREFIX, writer_prefix: PREFIX, store: STORE, required_checks: ['validate'] };
   const dir = branch ? temporary() : __dirname;
-  if (branch) assert.equal(spawnSync('git', ['init', '-q', dir]).status, 0);
   const fx = { github, binding, now, backend, output: '', errors: '' };
   fx.other = () => (branch ? state.openStore({ ...common, binding, localCheckpoint: null }) : new state.StateStore({ ...common, store: STORE }));
-  fx.deps = (extra = {}) => ({ transport: github, binding, originUrl: `https://github.com/${REPO}.git`, repoRoot: dir, toolkitVersion: '3.9.0', environment: { HOME: home ??= temporary(), USERPROFILE: home }, now, toolkitGit: () => ({ status: 128, stdout: '', stderr: '', error: null }),
+  fx.deps = (extra = {}) => ({ transport: github, binding, originUrl: `https://github.com/${REPO}.git`, repoRoot: dir, toolkitVersion: '3.9.0', environment: {}, home: home ??= temporary(), now, toolkitGit: () => ({ status: 128, stdout: '', stderr: '', error: null }),
     ...(branch ? { stateCheckpointDir: path.join(dir, 'checkpoints'), attentionDir: path.join(dir, 'attention') } : {}),
     stdout: { write: text => { fx.output += text; } }, stderr: { write: text => { fx.errors += text; } }, ...extra });
   fx.run = (argv, extra) => {
     fx.output = '';
     fx.errors = '';
+    // The steps are marked by a controller whose memory tidy ran after the claim, unless a test brings its own home.
+    if (['takeover-steps', 'run-order'].includes(argv[0]) && !extra?.home) {
+      github.clock += 1;
+      assert.ok(writeMemoryTidy(REPO, { at: now(), notes: 0, left: 0 }, fx.deps(extra)));
+    }
     const from = github.calls.length;
     try {
       const code = cli.main(argv, fx.deps(extra));
