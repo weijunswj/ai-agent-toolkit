@@ -3,8 +3,11 @@
 // Rule-refresh pull requests always stop for the owner to merge. No setup question, default,
 // "all recommended" answer or flag may authorise a rule-refresh merge.
 const assert = require('node:assert/strict');
+const { readFileSync } = require('node:fs');
+const { join } = require('node:path');
 const test = require('node:test');
 const core = require('../scripts/setup-toolkit-core.cjs');
+const { beyond } = require('./support/module-reach.cjs');
 
 
 function bankFor(host, extra = []) {
@@ -30,6 +33,67 @@ test('the old auto-merge flags are rejected', () => {
   }
 });
 
+// What the merge hold reads a typed approval with: the message, the chat's own log, and who sent it. Each script loads only
+// the modules named here and, of the file system, calls only the reads named here (support/module-reach.cjs has the rule).
+const sibling = name => `./toolkit-${name}.cjs`;
+const READERS = {
+  'typed-approval': {},
+  'numbered-approval': { loads: ['owner-steps', 'owner-held-steps', 'needs-you-list', 'needs-you-merge', 'typed-approval', 'transcript-tail'].map(sibling) },
+  'needs-you-list': { loads: ['landing-notice', 'own-words'].map(sibling) },
+  'needs-you-merge': {},
+  'owner-held-steps': { loads: ['needs-you-merge', 'own-words'].map(sibling) },
+  'own-words': {},
+  'landing-notice': { loads: ['own-words'].map(sibling) },
+  // It keeps the owner's steps in numbered files, through the module that does.
+  'owner-steps': { loads: ['node:path', 'node:util', ...['numbered-files', 'needs-you-list', 'needs-you-merge', 'own-words', 'owner-format', 'owner-held-steps', 'owner-questions'].map(sibling)] },
+  'transcript-tail': { loads: ['node:fs', sibling('transcript-head')], reads: ['closeSync', 'fstatSync', 'openSync', 'readSync', 'statSync'] },
+  'transcript-head': { loads: ['node:fs'], reads: ['closeSync', 'openSync', 'readSync', 'statSync'] },
+  'message-sender': { loads: ['node:crypto', 'node:fs', sibling('transcript-head')], reads: ['statSync'] },
+  'projects-cloud': { loads: [sibling('transcript-head')] },
+};
+const readerSource = name => readFileSync(join(__dirname, '..', 'scripts', `toolkit-${name}.cjs`), 'utf8');
+
+test('the readers of a typed approval write nothing, start nothing and ask no network', () => {
+  for (const [name, allowed] of Object.entries(READERS)) assert.deepEqual(beyond(readerSource(name), allowed), [], name);
+});
+
+// #1807 row 185. The first two passed the check that listed the bad names.
+const PLANTS = {
+  'a write by a name taken from its own fs': 'const { appendFileSync } = fs; function planted() { appendFileSync("x", "x"); }',
+  'a program started through process': 'function planted() { return process.getBuiltinModule("node:child_process").execSync("gh"); }',
+  'a write by another name for fs': 'const files = fs; function planted() { files.writeFileSync("x", "x"); }',
+  'a write by a method in brackets': 'function planted() { fs["writeFileSync"]("x", "x"); }',
+  'a write by a method kept for later': 'const keep = fs.writeFileSync;',
+  'a write through promises': 'function planted() { return fs.promises.writeFile("x", "x"); }',
+  'a write to a file opened for it': 'function planted() { return fs.openSync("x", "a"); }',
+  'fs handed to something else': 'function planted(run) { run(fs); }',
+  'a write by a module of its own': 'function planted() { require("node:fs").writeFileSync("x", "x"); }',
+  'a program started by a module of its own': 'function planted() { return require("child_process").spawnSync("gh"); }',
+  'require by another name': 'const load = require; function planted() { return load("child_process"); }',
+  'require of a name put together': 'function planted() { return require("child_" + "process"); }',
+  'require through module': 'function planted() { return module.require("child_process"); }',
+  'require through arguments': 'const load = arguments[1];',
+  'an import': 'function planted() { return import("node:child_process"); }',
+  'process through globalThis': 'function planted() { return globalThis["pro" + "cess"]; }',
+  'code made of text': 'function planted() { return (() => {}).constructor("return process")(); }',
+  'code made of text by a name taken': 'const { constructor: Make } = () => {};',
+  'code made of text by a member in ticks': 'function planted() { return (() => {})[`constructor`]("return process")(); }',
+  'process as a value nobody gave': 'function planted(host = process) { return host; }',
+  'process in a list of values': 'const planted = { process };',
+  'process behind a question mark': 'function planted() { return process?.binding("fs"); }',
+  'eval by another name': 'const run = eval;',
+  'the network': 'function planted() { return fetch("https://example.com"); }',
+  'the network by another name': 'const ask = fetch;',
+  'the network by a socket': 'function planted() { return new WebSocket("wss://example.com"); }',
+  'the network by what it is handed': 'function planted(transport) { return transport.request("GET", "user"); }',
+  'a real name hidden by its own': 'function planted(process) { return process; }',
+};
+test('red-first (#1807 row 185): a write, a program start or a network call planted in any of those readers is found, by any name', () => {
+  const missed = Object.entries(READERS).flatMap(([name, allowed]) => Object.entries(PLANTS)
+    .filter(([, code]) => !beyond(`${readerSource(name)}\n${code}\n`, allowed).length).map(([form]) => `${name}: ${form}`));
+  assert.deepEqual(missed, []);
+});
+
 test('no script, skill or plugin hook runs a pull request merge', () => {
   const fs = require('node:fs');
   const path = require('node:path');
@@ -51,37 +115,9 @@ test('no script, skill or plugin hook runs a pull request merge', () => {
         assert.deepEqual(loads.sort(), ["'../../skills/github-program-reconciler/scripts/own-account.cjs'", "'../../skills/github-program-reconciler/scripts/programme-state.cjs'", "'../../skills/github-program-reconciler/scripts/resolve-executable.cjs'", "'./toolkit-auto-merge-eligible.cjs'", "'./toolkit-checkout-exit.cjs'", "'./toolkit-copies-proof.cjs'", "'./toolkit-governance-binding.cjs'", "'./toolkit-governance-gate.cjs'", "'./toolkit-governance-ready.cjs'", "'./toolkit-governance-state.cjs'", "'./toolkit-host-launch.cjs'", "'./toolkit-landing-reader.cjs'", "'./toolkit-message-sender.cjs'", "'./toolkit-needs-you-merge.cjs'", "'./toolkit-numbered-approval.cjs'", "'./toolkit-plain-reads.cjs'", "'./toolkit-projects-cloud.cjs'", "'./toolkit-projects-delivery.cjs'", "'./toolkit-push-destinations.cjs'", "'./toolkit-push-reader.cjs'", "'./toolkit-repository-identity.cjs'", "'./toolkit-shell-call.cjs'", "'./toolkit-standing-merge.cjs'", "'./toolkit-typed-approval.cjs'", "'./toolkit-user-state.cjs'", "'node:crypto'", "'node:fs'", "'node:path'"]);
         // The user-state module (read only, proved with the governance scope above) gives it only the refused-merge step's text.
         assert.deepEqual([...source.matchAll(/require\('\.\/toolkit-user-state\.cjs'\)\.(\w+)/g)].map((match) => match[1]), ['refusedMergeStep']);
-        // The reader of a typed approval reads only the message's text: it loads nothing.
-        assert.doesNotMatch(fs.readFileSync(path.join(root, 'repo', 'scripts', 'toolkit-typed-approval.cjs'), 'utf8'), /\brequire\b|\bimport\b|\bprocess\.|\bfetch\s*\(/);
-        // The reader of a merge line with a list number reads the chat's own log, and that alone: through the tail reader,
-        // which only opens the file to read it. Of the owner-step store it takes only the reader of a step's text.
-        const numbered = fs.readFileSync(path.join(root, 'repo', 'scripts', 'toolkit-numbered-approval.cjs'), 'utf8');
-        assert.deepEqual([...numbered.matchAll(/\brequire\s*\(([^)]*)\)/g)].map((match) => match[1].trim()), ["'./toolkit-owner-steps.cjs'", "'./toolkit-owner-held-steps.cjs'", "'./toolkit-needs-you-list.cjs'", "'./toolkit-needs-you-merge.cjs'", "'./toolkit-typed-approval.cjs'", "'./toolkit-transcript-tail.cjs'"]);
-        assert.match(numbered, /const \{ shapedStep \} = require\('\.\/toolkit-owner-steps\.cjs'\);/);
-        // A module held to text alone: it loads only what is named here, by its plain name, and reaches nothing else.
-        const beyondText = /\brequire\b(?!\('\.\/[\w-]+\.cjs'\))|\bimport\s*\(|\bmodule\b(?!\.exports = )|child_process|\bprocess\b(?!\|)|\bglobalThis\b|\beval\b|\bFunction\b|\bfetch\s*\(|\bnode:|\bfs\b|\.request\(/;
-        assert.doesNotMatch(numbered, beyondText);
-        const TEXT_READERS = {
-          'toolkit-needs-you-list.cjs': ["'./toolkit-landing-notice.cjs'", "'./toolkit-own-words.cjs'"],
-          'toolkit-owner-held-steps.cjs': ["'./toolkit-needs-you-merge.cjs'", "'./toolkit-own-words.cjs'"],
-          'toolkit-own-words.cjs': [],
-          'toolkit-landing-notice.cjs': ["'./toolkit-own-words.cjs'"],
-        };
-        for (const [name, loads] of Object.entries(TEXT_READERS)) {
-          const reader = fs.readFileSync(path.join(root, 'repo', 'scripts', name), 'utf8');
-          assert.deepEqual([...reader.matchAll(/\brequire\s*\(([^)]*)\)/g)].map((match) => match[1].trim()), loads, name);
-          assert.doesNotMatch(reader, beyondText, name);
-        }
-        // The step file keeps the owner's steps in numbered files, and what it loads for that is named.
-        const steps = fs.readFileSync(path.join(root, 'repo', 'scripts', 'toolkit-owner-steps.cjs'), 'utf8');
-        assert.deepEqual([...steps.matchAll(/\brequire\s*\(([^)]*)\)/g)].map((match) => match[1].trim()), ["'node:path'", "'node:util'", "'./toolkit-numbered-files.cjs'", "'./toolkit-needs-you-list.cjs'", "'./toolkit-needs-you-merge.cjs'", "'./toolkit-own-words.cjs'", "'./toolkit-owner-format.cjs'", "'./toolkit-owner-held-steps.cjs'", "'./toolkit-owner-questions.cjs'"]);
-        assert.doesNotMatch(steps, /\brequire\b(?!\()|\bimport\s*\(|child_process|\bfetch\s*\(|\bfs\b|\.request\(/);
-        const tail = fs.readFileSync(path.join(root, 'repo', 'scripts', 'toolkit-transcript-tail.cjs'), 'utf8');
-        assert.deepEqual([...tail.matchAll(/\brequire\s*\(([^)]*)\)/g)].map((match) => match[1].trim()), ["'node:fs'", "'./toolkit-transcript-head.cjs'"]);
-        assert.deepEqual([...new Set([...tail.matchAll(/\bfs\.(\w+)/g)].map((match) => match[1]))].sort(), ['closeSync', 'fstatSync', 'openSync', 'readSync', 'statSync']);
-        assert.deepEqual([...new Set([...tail.matchAll(/fs\.openSync\(([^)]*)\)/g)].map((match) => match[1]))], ["file, 'r'"]);
-        // The layout of a merge that waits for the owner is text: it loads nothing, and every read is passed in.
-        assert.doesNotMatch(fs.readFileSync(path.join(root, 'repo', 'scripts', 'toolkit-needs-you-merge.cjs'), 'utf8'), /\brequire\s*\(|\bimport\b|\bprocess\.|\bfetch\s*\(|\.request\(/);
+        // What it reads a typed approval, the chat's own log and a message's sender with is held to that by READERS below.
+        // Of the owner-step store the reader of a numbered line takes only the reader of a step's text.
+        assert.match(readerSource('numbered-approval'), /const \{ shapedStep \} = require\('\.\/toolkit-owner-steps\.cjs'\);/);
         // The push reader it loads reads only the command's text: its one module is the shared shell reader.
         const pushes = fs.readFileSync(path.join(root, 'repo', 'scripts', 'toolkit-push-reader.cjs'), 'utf8');
         assert.deepEqual([...pushes.matchAll(/\brequire\s*\(([^)]*)\)/g)].map((match) => match[1].trim()), ["'./toolkit-shell-call.cjs'"]);
@@ -108,22 +144,6 @@ test('no script, skill or plugin hook runs a pull request merge', () => {
         assert.deepEqual([...own.matchAll(/\.request\(([^)]*)\)/g)].map(match => match[1]), ["'GET', 'user', undefined, timeoutMs ? { timeoutMs } : undefined"]);
         assert.deepEqual([...own.matchAll(/\bspawn\(([^,]+),\s*(\[[^\]]*\])/g)].map(match => match[2]), ["['api', 'user', '--jq', '.login']"]);
         assert.doesNotMatch(own, /\bimport\s*\(|\bfetch\s*\(|node:https?\b|node:net\b|--method|'-X'|'pr'|\bexecSync\b|\bexecFileSync\b|\bwriteFileSync\b/);
-        // The Projects cloud reader it loads only parses host text and the head of the session
-        // transcript, through a reader that loads only node:fs and writes nothing.
-        const cloud = fs.readFileSync(path.join(root, 'repo', 'scripts', 'toolkit-projects-cloud.cjs'), 'utf8');
-        assert.deepEqual([...cloud.matchAll(/\brequire\s*\(([^)]*)\)/g)].map((match) => match[1].trim()), ["'./toolkit-transcript-head.cjs'"]);
-        assert.doesNotMatch(cloud, /\bimport\s*\(|child_process|\bfetch\s*\(|node:https?\b|node:net\b/);
-        const head = fs.readFileSync(path.join(root, 'repo', 'scripts', 'toolkit-transcript-head.cjs'), 'utf8');
-        assert.deepEqual([...head.matchAll(/\brequire\s*\(([^)]*)\)/g)].map((match) => match[1].trim()), ["'node:fs'"]);
-        assert.deepEqual([...new Set([...head.matchAll(/\bfs\.(\w+)/g)].map((match) => match[1]))].sort(), ['closeSync', 'openSync', 'readSync', 'statSync']);
-        assert.deepEqual([...head.matchAll(/fs\.openSync\(([^)]*)\)/g)].map((match) => match[1]), ["file, 'r'"]);
-        // The sender reader it loads only looks up who sent a noted merge line in the host's transcript: it
-        // reads through that same reader, writes nothing and starts nothing.
-        const sender = fs.readFileSync(path.join(root, 'repo', 'scripts', 'toolkit-message-sender.cjs'), 'utf8');
-        assert.deepEqual([...sender.matchAll(/\brequire\s*\(([^)]*)\)/g)].map((match) => match[1].trim()), ["'node:crypto'", "'node:fs'", "'./toolkit-transcript-head.cjs'"]);
-        assert.deepEqual([...new Set([...sender.matchAll(/\bfs\.(\w+)/g)].map((match) => match[1]))], ['statSync']);
-        assert.doesNotMatch(sender, /\bimport\s*\(|child_process|\bfetch\s*\(|node:https?\b|node:net\b/);
-        assert.doesNotMatch(head, /\bimport\s*\(|child_process|\bfetch\s*\(|node:https?\b|node:net\b/);
         // The check of the pull request a standing answer merges starts nothing, and only reads: where the
         // default branch is, and the pull request.
         const standing = fs.readFileSync(path.join(root, 'repo', 'scripts', 'toolkit-standing-merge.cjs'), 'utf8');
