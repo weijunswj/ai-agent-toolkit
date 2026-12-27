@@ -19,9 +19,10 @@ const path = require('node:path');
 const SCRIPTS = path.join(__dirname, '..', '..', 'skills', 'github-program-reconciler', 'scripts');
 const CHECKPOINT = path.join(SCRIPTS, 'programme-checkpoint.cjs');
 const REFRESH = path.join(SCRIPTS, 'programme-refresh-trigger.cjs');
-// From the start of the process, well inside each event's limit in hooks.json (10 and 30 seconds): Node alone can take
-// seconds to load on a busy computer.
-const TIME_MS = Object.freeze({ PostToolUse: 7000, Stop: 25000 });
+// From the start of the process, inside each event's limit in hooks.json (10 and 30 seconds). The app counts from before
+// that: its shell and Node have to start first, which nothing here can measure and which took over 3 seconds on a busy
+// computer (27 December 2026). So 5 seconds of each limit are left for that and for ending.
+const TIME_MS = Object.freeze({ PostToolUse: 5000, Stop: 25000 });
 
 // What a builder is told, in the answer both hosts read: a note after a tool, a stop with its reason at turn end.
 const ANSWER = Object.freeze({

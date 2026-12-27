@@ -10,6 +10,7 @@ require('./toolkit-test-temp-guard.cjs');
 const test = require('node:test');
 const fs = require('node:fs');
 const path = require('node:path');
+const { edited } = require('./support/quiet-edit.cjs');
 const { git } = require('./support/toolkit-local-bridge-fixture.cjs');
 const { removeRepository, repository } = require('./support/shard-timing-github.cjs');
 const { LATE, LEFT, LOCKED, MORE, OWN, UNREAD, back, check, commitIn, goes, holds, ignore, keeps, keepsRest, put } = require('./support/shard-timing-clean-up.cjs');
@@ -22,7 +23,7 @@ const lock = (tree, ...reason) => git(repository().repo, ['worktree', 'lock', ..
 const both = (...rights) => (one) => { for (const right of rights) right(one); };
 const file = 'VERSION.txt';
 // An edit of the same size, with the times of the file put back.
-const quiet = (tree) => { const at = path.join(tree, file); const { size, atime, mtime } = fs.statSync(at); fs.writeFileSync(at, 'x'.repeat(size)); fs.utimesSync(at, atime, mtime); };
+const quiet = tree => edited(path.join(tree, file));
 const says = (tree, name, text) => { if (fs.readFileSync(path.join(tree, name), 'utf8') !== text) throw new Error(`${name} is not as somebody left it`); };
 
 const ROWS = [

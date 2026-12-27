@@ -16,7 +16,8 @@
 // - SaveReminder decides what a builder (a chat bound to a G1) is told after a shell call and at turn end.
 // - UnsavedBuilds lists the open builds of this computer for the controller, and a closed one for as long as work known to be
 //   unsaved in it was not found on `origin`: a takeover closes a lost chat's record while its folder still holds the work. Only
-//   the controller's word (`gone`) ends one earlier, and only where neither its folder nor this repository holds the work.
+//   the controller's word (`gone`) ends one earlier, and only where neither its folder nor this repository holds the work. A
+//   build's folder that git moved is followed to where it is now.
 //
 // Three rules hold every path here:
 // - After a shell call git is asked at most once in READ_GAP_MS, whatever the last look came to: a computer at full load is
@@ -27,11 +28,13 @@
 // Nothing here commits, pushes or stops a call; it only says what to do.
 //
 // Accepted gaps: one shell call that runs for hours, or a turn with no shell call, tells nothing until it ends. Stashes,
-// branches no look here found this folder on, worktrees other than the bound folder, commits inside a submodule and files
-// git was told to skip are not read, and a chat bound to a second folder leaves the first one's files unread. Only `origin` counts as
-// saved, since another remote may be a folder on this computer; git's own record of it is taken as it stands: a push to a
-// typed address or to another remote reads as unsaved, and a branch deleted there reads as saved until a fetch. A repository that merges by squash could carry `[skip ci]` to its default branch; governed
-// repositories use merge commits only, which governance checks.
+// branches no look here found this folder on, worktrees other than the bound folder, commits inside a submodule and files git
+// was told to skip are not read, nor is a closed build whose chat left no memory here (from before there was one); a chat bound
+// to a second folder leaves the first one's files unread. Only `origin` counts as saved, since another remote may be a folder
+// on this computer; git's own record of it is taken as it stands: a push to a typed address or to another remote reads as
+// unsaved, and a branch deleted there reads as saved until a fetch. A commit on no branch counts as written anew where its
+// branch holds a later one of the same author and author's second; the list and `gone` name both. A repository that merges by
+// squash could carry `[skip ci]` to its default branch; governed repositories use merge commits only, which governance checks.
 
 const crypto = require('node:crypto');
 const fs = require('node:fs');
@@ -56,6 +59,8 @@ const CLAIM_WAIT_MS = 200;
 
 const MEMORY_SCHEMA = 'toolkit.unsaved-work.v1';
 const GUARD = 'skills/secure-ci-cd/scripts/personal-data-guard.cjs';
+// The controller's word that a drive which is not there is gone for good.
+const DRIVE_LOST = '--drive-lost';
 // So many left-out files are remembered; one past them is asked about again.
 const LEFT_MAX = 1000;
 // A name that needs no quoting in any shell.
@@ -71,17 +76,34 @@ const amount = ({ commits, files }) => [commits ? plural(commits, 'commit') : ''
 
 class NotRead extends Error {}
 
-// Whether nothing is at `place`: true or false, or null where that is not known, since the system refused to say, or its drive
-// or a link on the way leads nowhere now.
-function absent(place) {
+// What is at `place`: 'there', 'gone', 'away' where its drive or a link on the way leads nowhere now, or null where the system
+// refused to say.
+function placeState(place) {
   try {
-    if (fs.statSync(place, { throwIfNoEntry: false })) return false;
+    if (fs.statSync(place, { throwIfNoEntry: false })) return 'there';
     for (let up = path.resolve(place); ; up = path.dirname(up)) {
-      if (fs.lstatSync(up, { throwIfNoEntry: false })) return fs.existsSync(up) ? true : null;
-      if (up === path.dirname(up)) return null;
+      if (fs.lstatSync(up, { throwIfNoEntry: false })) return fs.existsSync(up) ? 'gone' : 'away';
+      if (up === path.dirname(up)) return 'away';
     }
   } catch { return null; }
 }
+// Whether nothing is at `place`: true or false, or null where that is not known.
+const absent = place => ({ there: false, gone: true })[placeState(place)] ?? null;
+
+// Git's own record of the worktree in `folder`: { at, mark }, or null for none. A name of a removed worktree is given out
+// again, so `mark` tells one record from the next.
+const markOf = at => { const { ino, birthtimeMs } = fs.statSync(at); return `${ino}:${Math.round(birthtimeMs)}`; };
+function worktreeRecord(folder) {
+  try {
+    const at = path.resolve(folder, /^gitdir: (.+?)\s*$/.exec(fs.readFileSync(path.join(folder, '.git'), 'utf8'))[1]);
+    return { at, mark: markOf(at) };
+  } catch { return null; }
+}
+// The place that record gives now, or null where it is another's or gone: git writes a worktree's new place there when it moves one.
+function placeOf(record) {
+  try { return record.mark === markOf(record.at) ? path.dirname(path.resolve(record.at, fs.readFileSync(path.join(record.at, 'gitdir'), 'utf8').trim())) : null; } catch { return null; }
+}
+const movedTo = (folder, record) => (absent(path.join(folder, '.git')) === true && placeOf(record)) || folder;
 
 // The memory of the chat with this hash, kept beside its binding.
 function memoryOf(hash, deps) {
@@ -98,7 +120,7 @@ class UnsavedWork {
   // `runGit` is the shared git runner (toolkit-governance-binding.cjs defaultRunGit), `clock` a running clock for the time
   // limit and `nowMs` the time ages are counted from.
   constructor({ folder, memory, runGit, clock, nowMs }) {
-    this.#folder = folder;
+    this.#folder = movedTo(folder, memory.read()?.record);
     this.#memory = memory;
     this.#runGit = runGit;
     this.#clock = clock;
@@ -106,18 +128,33 @@ class UnsavedWork {
   }
 
   // What the last look that finished found, as the chat's memory holds it: { at, commits, files, since, asks }, or null;
-  // and why none has finished after it: { since, at, why, gone }, or null.
+  // and why none has finished after it: { since, at, why, gone, away, held }, or null.
   get last() { const kept = this.#memory.read(); return kept?.look && isTime(kept.look.at) ? kept.look : null; }
   get missed() { const kept = this.#memory.read(); return kept?.missed && isTime(kept.missed.at) ? kept.missed : null; }
-  // When a look last started here, whatever it came to; 0 for never.
-  get tried() { const at = this.#memory.read()?.tried_at; return isTime(at) ? at : 0; }
+  get folder() { return this.#folder; }
+  // The step that saves what `seek` last found in this repository, or ''; and what it let go as written anew, in words, or ''.
+  get step() { return heldStep(this.missed?.held); }
+  get letGo() { return olderText(this.missed?.older); }
+  // Whether its memory was damaged and no look finished since: what it knew may still be unsaved.
+  get lost() { const kept = this.#memory.read(); return kept ? kept.lost === true : this.#memory.kept; }
+  // Which of two builds is looked at first: the one not tried for the longest, and on equal times the one whose look did not
+  // finish.
+  before(other) {
+    const [one, two] = [this, other].map(work => { const kept = work.#memory.read(); return [isTime(kept?.tried_at) ? kept.tried_at : 0, kept?.missed ? 0 : 1]; });
+    return one[0] - two[0] || one[1] - two[1];
+  }
 
   // Notes that a look was due and did not finish. Whether the folder is gone is asked first, since that needs no git: only
-  // this says a build's folder is gone.
-  miss(reason, tried = false) {
+  // this says a build's folder is gone, or `away` with its drive. `tried` notes when it was tried. A memory that could not
+  // be read is noted as `lost` until a look finishes: what it knew may still be unsaved.
+  miss(reason, tried = {}) {
     const gone = this.#gone();
     const why = gone || reason;
-    this.#memory.update(kept => ({ ...kept, ...(tried ? { tried_at: this.#nowMs } : {}), missed: { since: [kept?.missed?.since, kept?.missed?.at].find(isTime) ?? this.#nowMs, at: this.#nowMs, why, gone: Boolean(gone) } }));
+    const away = !gone && placeState(this.#folder) === 'away';
+    this.#memory.update((kept, lost) => {
+      const { since, at, held, older, asked } = kept?.missed ?? {};
+      return { ...kept, ...tried, ...(lost ? { lost } : {}), missed: { since: [since, at].find(isTime) ?? this.#nowMs, at: this.#nowMs, why, gone: Boolean(gone), away, ...(gone || away ? { held, older, asked } : {}) } };
+    });
     return { read: false, why };
   }
   // A folder without its own .git would be read as the repository around it.
@@ -136,11 +173,12 @@ class UnsavedWork {
   // Reads the folder within `limitMs`: { read: true, commits, files, since, asks } with `since` null when nothing is unsaved,
   // or { read: false, why }. `asks` is what a builder is asked to save, { commits, files, since, branch, base, away }: the
   // same without the files it was asked about before and left unchanged. `away` says the commits are on `branch` while the
-  // folder is not.
-  look(limitMs) {
+  // folder is not. One that did not finish in the time others `left` it is no try: it goes first the next time.
+  look(limitMs, { left = false } = {}) {
     const until = this.#clock() + limitMs;
+    const tried = { tried_at: this.#nowMs };
     let found;
-    try { found = this.#read(until); } catch (error) { return this.miss(error instanceof NotRead ? error.message : 'git could not read it', true); }
+    try { found = this.#read(until); } catch (error) { return this.miss(error instanceof NotRead ? error.message : 'git could not read it', left ? {} : tried); }
     const { commits, files, pushed, head, branch, base, tips } = found;
     let look = null;
     const settle = kept => {
@@ -156,53 +194,94 @@ class UnsavedWork {
       return { ...kept, seen: look.since === null ? null : first, rest_seen: look.asks.since === null ? null : restFirst, left, pushed: pushed ?? kept?.pushed ?? null,
         // A branch is followed after the folder left it for as long as it holds a commit `origin` does not.
         branches: [...new Set([branch, ...[...tips].filter(([, sha]) => commits.some(commit => commit.sha === sha)).map(([name]) => name)])].filter(Boolean),
-        told_at: look.since === null ? null : kept?.told_at ?? null, tried_at: this.#nowMs, missed: null, look };
+        told_at: look.since === null ? null : kept?.told_at ?? null, ...tried, record: worktreeRecord(this.#folder), lost: undefined, missed: null, look };
     };
     // A memory that cannot be saved still gives this look's own answer.
     if (!this.#memory.update(settle) && !look) settle(this.#memory.read());
     return { read: true, keys: files.map(({ key }) => key).filter(Boolean), ...look };
   }
 
-  // For a folder that is gone: asks `root`, another checkout of this repository, for the commits last seen in it and for its
-  // branches. Once `origin` shows all of them they are off its list; a changed file that was never committed went with the folder.
-  // Else kept as `look.held` and returned: what is still to be saved from here, [{ sha, branches }], a commit on no branch only
-  // where the build's own branch is not here either (one that is, and is on `origin`, was written anew). Or { why } where
-  // `root` gave no answer.
+  // For a folder that is gone, or away with its drive: asks `root`, another checkout of this repository, for the commits last
+  // seen in it, for its branches, and for what git's own list of worktrees says it was on since. Once `origin` shows all of
+  // them they are off its list; a changed file that was never committed is only in the folder. Else kept as `missed.held` and
+  // returned: what is still to be saved from here, [{ sha, branches }], a commit on no branch only where the build's own branch
+  // holds none written anew from it; those are kept as `missed.older`, so that they are said. Or { why } where `root` gave no
+  // answer. `missed.asked`: it answered, and nothing can come after that: the folder is gone, or is a worktree of this
+  // repository, whose commits are all here, on a drive that is not.
   seek(root, limitMs) {
     const { last, missed } = this;
-    if (!missed?.gone || !last) return [];
+    if (!missed?.gone && !missed?.away) return [];
     let found;
-    try { found = this.#heldIn(root, last, this.#clock() + limitMs); } catch (error) { return { why: error instanceof NotRead ? error.message : 'git could not read it' }; }
+    try { found = this.#heldIn(root, last, this.#clock() + limitMs); } catch (error) {
+      const why = error instanceof NotRead ? error.message : 'git could not read it';
+      this.#memory.update(kept => (kept?.missed ? { ...kept, missed: { ...kept.missed, unasked: why } } : undefined));
+      return { why };
+    }
     const without = asks => asks && { ...asks, commits: 0, since: asks.files ? asks.since : null };
-    this.#memory.update(kept => (kept?.look?.at === last.at ? { ...kept, look: { ...kept.look, held: found.held, ...(found.saved ? { ...without(kept.look), asks: without(kept.look.asks), held: [] } : {}) } } : undefined));
+    this.#memory.update(kept => (kept?.missed && kept.look?.at === last?.at ? { ...kept, missed: { ...kept.missed, held: found.held, older: found.older, asked: kept.missed.gone || found.whole }, ...(found.saved ? { look: { ...without(kept.look), asks: without(kept.look.asks) } } : {}) } : undefined));
     return found.held;
   }
   #heldIn(root, last, until) {
     if (!root) throw new NotRead('no checkout of this repository was named');
     const git = this.#git(root, until);
     const lines = args => git(args).split('\n').filter(Boolean);
-    const { branch, base } = last.asks ?? {};
+    const { branch, base } = last?.asks ?? {};
+    const listed = this.#listed(git(['worktree', 'list', '--porcelain']));
     const named = name => typeof name === 'string' && name && ![base, 'main', 'master'].includes(name);
-    const names = [...new Set([branch, ...(this.#memory.read()?.branches ?? [])])].filter(named);
-    const own = names.length ? [...this.#refs(git(['for-each-ref', '--format=%(refname) %(objectname)', ...names.map(name => `refs/heads/${name}`)])).values()].map(({ sha }) => sha) : [];
-    const known = last.last ?? [];
-    const here = known.length ? lines(['rev-list', '--no-walk', '--ignore-missing', ...known]) : [];
-    const tips = [...new Set([...here, ...own])];
-    const unsaved = new Set(tips.length ? lines(['rev-list', ...tips, '--not', '--remotes=origin']) : []);
-    const held = tips.filter(sha => unsaved.has(sha)).map(sha => ({ sha, branches: lines(['for-each-ref', '--format=%(refname:lstrip=2)', '--contains', sha, 'refs/heads']) }));
-    // Its own branch first; the default branch is none to save it on.
+    const names = [...new Set([branch, ...(this.#memory.read()?.branches ?? []), listed.branch])].filter(named);
+    const refs = names.length ? this.#refs(git(['for-each-ref', '--format=%(refname) %(objectname)', ...names.map(name => `refs/heads/${name}`)])) : new Map();
+    const own = [...new Set([...refs.values()].map(({ sha }) => sha))];
+    const known = [...new Set([...(last?.last ?? []), listed.head])].filter(sha => /^(?!0+$)[0-9a-f]{40,64}$/.test(sha ?? ''));
+    const tips = [...new Set([...known, ...own])];
+    const unsaved = new Set(tips.length ? lines(['rev-list', '--ignore-missing', ...tips, '--not', '--remotes=origin']) : []);
+    // Its own branch first; the default branch is none to save it on. A tip of its own branches needs no asking.
     const order = branches => branches.filter(named).sort((one, other) => names.includes(other) - names.includes(one));
-    return { held: held.filter(({ branches }) => branches.length || !own.length).map(({ sha, branches }) => ({ sha, branches: order(branches) })), saved: last.commits > 0 && known.length > 0 && here.length === known.length && !held.length };
+    const held = tips.filter(sha => unsaved.has(sha)).map(sha => {
+      const at = names.filter(name => refs.get(`refs/heads/${name}`)?.sha === sha);
+      return { sha, branches: at.length ? at : lines(['for-each-ref', '--format=%(refname:lstrip=2)', '--contains', sha, 'refs/heads']) };
+    });
+    const saved = !held.length && last?.commits > 0 && known.length > 0 && lines(['rev-list', '--no-walk', '--ignore-missing', ...known]).length === known.length;
+    const older = held.filter(({ branches }) => !branches.length && own.length).map(({ sha }) => this.#writtenAnew(git, sha, own)).filter(Boolean);
+    return { saved, older, whole: Boolean(listed.head), held: held.filter(({ sha }) => !older.some(one => one.sha === sha)).map(({ sha, branches }) => ({ sha, branches: order(branches) })) };
+  }
+  // What git's own list of worktrees says of this folder, kept there after the folder is gone: { head, branch }, each undefined
+  // where it says none.
+  #listed(text) {
+    const { samePath } = require('./toolkit-canonical-path.cjs');
+    const places = [this.#folder, placeOf(this.#memory.read()?.record)];
+    const entry = text.split('\n\n').map(block => block.split('\n')).find(([first]) => first.startsWith('worktree ') && places.some(place => samePath(first.slice(9), place))) ?? [];
+    const said = word => entry.find(line => line.startsWith(word))?.slice(word.length);
+    return { head: said('HEAD '), branch: said('branch refs/heads/') };
+  }
+  // Where the branches at `own` hold a commit written anew from `sha` and from each one under it that no branch holds:
+  // { sha, copy, under }, `copy` the one taken for its later form and `under` how many it stands on went the same way; else null.
+  // An amend and a rebase keep the author and the author's date, and are committed later. Each such commit stands for one, and
+  // none that `sha` itself is built on.
+  #writtenAnew(git, sha, own) {
+    const written = args => git(['rev-list', '--format=%ct %at %ae %H', ...args]).split('\n').map(line => /^(\d+) (\d+ .*) ([0-9a-f]+)$/.exec(line)).filter(Boolean)
+      .map(([, at, by, id]) => ({ at: Number(at), by, id })).sort((one, other) => one.at - other.at);
+    const anew = written([...own, '--not', sha]);
+    const copies = new Map();
+    for (const { at, by, id } of written([sha, '--not', '--branches', '--remotes=origin'])) {
+      const found = anew.findIndex(copy => copy.by === by && copy.at >= at);
+      if (found < 0) return null;
+      copies.set(id, anew.splice(found, 1)[0].id);
+    }
+    return copies.has(sha) ? { sha, copy: copies.get(sha), under: copies.size - 1 } : null;
   }
 
   // The controller looked for this work and did not find it: named no more, until its folder is back or a look finds something.
   giveUp() { return this.#memory.update(kept => ({ ...kept, look: kept?.look ?? null, given_up: kept?.look?.at ?? null })); }
-  // For a closed build: whether it may still hold work. A memory that cannot be read says nothing, so it may.
-  get mayHold() {
+  // For a build closed at `closedAt`: whether it may still hold work. A memory that cannot be read says nothing, so it may. With
+  // nothing known in it, it may until one answer that nothing can come after: a look that finished after the close, or this
+  // repository's own (`missed.asked`). So a build with everything on `origin` is asked about once.
+  mayHold(closedAt) {
     const kept = this.#memory.read();
     if (!kept) return this.#memory.kept;
     if (kept.given_up !== undefined && kept.given_up === (kept.look?.at ?? null)) return this.filled === true;
-    return Number.isFinite(kept.look?.since);
+    if (Number.isFinite(kept.look?.since) || kept.lost === true || kept.missed?.held?.length || kept.missed?.older?.length) return true;
+    if (kept.missed) return !(kept.missed.asked && absent(this.#folder) !== false);
+    return !isTime(kept.look?.at) || kept.look.at <= closedAt;
   }
 
   #read(until) {
@@ -232,8 +311,9 @@ class UnsavedWork {
       const left = until - this.#clock();
       const late = () => new NotRead('this computer ran out of time for it');
       if (left <= 0) throw late();
-      // The checkout's own settings start no program here, and git's index lock is left to the builder.
-      const { status, stdout } = this.#runGit(['-C', folder, '--no-optional-locks', '-c', 'core.fsmonitor=false', ...args], { timeout: Math.ceil(left), maxBuffer: 16 * 1024 * 1024 });
+      // The checkout's own settings start no program here, and git's index lock is left to the builder. So nothing is lost by
+      // ending a git that ran out of time the hard way: one that ignored a plain stop would hold this hook past its limit.
+      const { status, stdout } = this.#runGit(['-C', folder, '--no-optional-locks', '-c', 'core.fsmonitor=false', ...args], { timeout: Math.ceil(left), killSignal: 'SIGKILL', maxBuffer: 16 * 1024 * 1024 });
       if (status !== 0) throw this.#clock() >= until ? late() : new NotRead('git could not read it');
       return stdout.toString('utf8');
     };
@@ -301,6 +381,14 @@ function heldStep(held) {
     loose.length ? `commit ${loose.join(', ')} is still in this repository on no branch of its own: put it on one (\`git branch <name> ${loose[0]}\`), run the personal-data check on it and push it` : ''].filter(Boolean).join('; ');
 }
 
+// What UnsavedWork.seek let go as written anew, each with the commit taken for its later form, or '' for nothing.
+function olderText(older) {
+  return (older ?? []).map(({ sha, copy, under }) => {
+    const [one, other] = [sha, copy].map(id => id.slice(0, 12));
+    return `commit ${one}${under ? ` (and ${under} under it)` : ''} is here on no branch and is taken for the older form of ${other} on the build's branch: compare them (\`git diff ${one} ${other}\`), and where something is missing put it on a branch (\`git branch <name> ${one}\`)`;
+  }).join('; ');
+}
+
 class SaveReminder {
   #deps;
   #hash;
@@ -340,7 +428,7 @@ class SaveReminder {
     if (recent(memory.read())) return null;
     // Claimed before the read, so calls that end together read once. Without a memory to claim in there is no "once":
     // the turn end asks instead.
-    if (!memory.update(kept => (recent(kept) ? undefined : { ...kept, read_at: this.#nowMs }), CLAIM_WAIT_MS)) return null;
+    if (!memory.update((kept, lost) => (recent(kept) ? undefined : { ...kept, ...(lost ? { lost } : {}), read_at: this.#nowMs }), CLAIM_WAIT_MS)) return null;
     if (!checkpoint().githubGovernanceOn(folder, this.#deps)) return null;
     const found = this.#look(folder, memory);
     const kept = memory.read();
@@ -358,7 +446,7 @@ class SaveReminder {
     if (!folder || !checkpoint().githubGovernanceOn(folder, this.#deps)) return null;
     const memory = memoryOf(this.#hash, this.#deps);
     // This look counts for the calls after it too.
-    memory.update(kept => ({ ...kept, read_at: this.#nowMs }), CLAIM_WAIT_MS);
+    memory.update((kept, lost) => ({ ...kept, ...(lost ? { lost } : {}), read_at: this.#nowMs }), CLAIM_WAIT_MS);
     const { read, asks, keys } = this.#look(folder, memory);
     if (!read || asks.since === null || this.#nowMs - asks.since < REST_AFTER_MS) return null;
     // What is still there unchanged at the next turn end was left on purpose.
@@ -398,17 +486,23 @@ class UnsavedBuilds {
     // A chat that went on under a newer build is bound to that one.
     const goneOn = record => records.some(other => other !== record && !other.closed && isBuild(other.assignment) && other.sessions.at(-1) === record.sessions.at(-1) && Date.parse(other.at) > Date.parse(record.at));
     // A closed build stays only with work the last finished look found unsaved, or where that is not known.
-    const mayHold = ({ repo_root: folder, session_hash: hash }) => workIn(folder, memoryOf(hash, deps), deps).mayHold;
-    this.#builds = records.filter(record => record.sessions.length).flatMap(record => {
+    const mayHold = ({ repo_root: folder, session_hash: hash }, at) => workIn(folder, memoryOf(hash, deps), deps).mayHold(at);
+    // A record goes 30 days after its close, and with it the word that there was a build: the chat's own binding still says so.
+    const forgotten = bindings.filter(({ issue, assignment, role }) => isBuild(assignment, role) && !records.some(record => record.issue === issue && record.assignment === assignment))
+      .filter(({ issue, assignment }, at, all) => all.findIndex(one => one.issue === issue && one.assignment === assignment) === at)
+      .map(({ issue, assignment, session_hash: hash, bound_at: at }) => ({ issue, assignment, host: null, sessions: [hash], closed: true, forgotten: true, at }));
+    this.#builds = [...records, ...forgotten].filter(record => record.sessions.length).flatMap(record => {
       const { issue, assignment, host, sessions, closed } = record;
-      const found = boundTo(record).filter(binding => !closed || mayHold(binding));
       const at = Date.parse(record.at);
+      const found = boundTo(record).filter(binding => !closed || mayHold(binding, record.forgotten ? 0 : at));
       const build = { name: `${assignment} on #${issue}`, assignment, key: `${issue}:${assignment}`, at, closed,
         // Over by the programme's own word, said after this build was handed out.
         over: working !== null && Date.parse(working.at) >= at && !working.sessions.some(session => sessions.includes(session)) };
       if (!found.length) return !closed && isBuild(assignment) && !goneOn(record) && !elsewhere(host) ? [{ ...build, work: null }] : [];
-      return found.filter(({ role }) => isBuild(assignment, role)).map(({ repo_root: folder, session_hash: hash }) => ({ ...build, work: workIn(folder, memoryOf(hash, deps), deps),
-        ...(found.length > 1 || closed ? { name: `${build.name} (${closed ? 'its record is closed; ' : ''}folder ${path.basename(folder)})` } : {}), ...(found.length > 1 ? { key: `${build.key}:${hash}` } : {}) }));
+      return found.filter(({ role }) => isBuild(assignment, role)).map(({ repo_root: folder, session_hash: hash }) => {
+        const work = workIn(folder, memoryOf(hash, deps), deps);
+        return { ...build, work, ...(found.length > 1 || closed ? { name: `${build.name} (${record.forgotten ? 'no record of it is kept any more; ' : closed ? 'its record is closed; ' : ''}folder ${path.basename(work.folder)})` } : {}), ...(found.length > 1 ? { key: `${build.key}:${hash}` } : {}) };
+      });
     });
   }
 
@@ -416,9 +510,9 @@ class UnsavedBuilds {
   each(timeLeft) {
     const withWork = this.#builds.filter(build => build.work);
     if (withWork.length) this.#lookAt(withWork, timeLeft);
-    return this.#builds.map(({ name, work }) => {
+    return this.#builds.filter(({ closed, work, at }) => !closed || work.mayHold(at)).map(({ name, work }) => {
       const [last, missed] = work ? [work.last, work.missed] : [null, null];
-      const step = missed?.gone ? heldStep(last?.held) : '';
+      const step = work && [work.step, work.letGo].filter(Boolean).join('; ');
       const failed = missed ? `not read since ${stamp([missed.since, missed.at].find(isTime))}: ${missed.why}${step && `, but ${step}`}` : work ? '' : 'not read: its chat has no folder on record on this computer';
       const found = last && `${last.asks?.branch ? `branch ${last.asks.branch}` : 'on no branch'}, ${last.since === null ? 'all of it on GitHub' : `${amount(last)} only on this computer`} (read ${ageText(this.#nowMs - last.at)} ago)`;
       return { text: `${name}: ${[found, failed].filter(Boolean).join('; ') || 'not read yet'}`, safe: Boolean(last) && last.since === null && !missed };
@@ -434,24 +528,26 @@ class UnsavedBuilds {
     const unread = [];
     for (const { name, assignment, key, work, over, at, closed } of this.#builds) {
       const [last, missed] = work ? [work.last, work.missed] : [null, null];
-      const step = missed?.gone ? heldStep(last?.held) : '';
-      const end = closed && missed?.gone && !step && work.filled === false ? `. Where it cannot be found, \`${require('./toolkit-user-state.cjs').scriptCommand('toolkit-owed-check-hook.cjs', `gone ${assignment}`, { userHome: this.#deps.home })}\` takes it off this list` : '';
+      const step = work && [work.step, work.letGo].filter(Boolean).join('; ');
+      const lost = missed?.gone ? work.filled === false : missed?.away;
+      const end = closed && lost && !work.step ? `. Where ${missed.away ? 'that drive or link is gone for good' : step ? 'nothing is missing' : 'it cannot be found'}, \`${require('./toolkit-user-state.cjs').scriptCommand('toolkit-owed-check-hook.cjs', `gone ${assignment}${missed.away ? ` ${DRIVE_LOST}` : ''}`, { userHome: this.#deps.home })}\` takes it off this list` : '';
       const since = missed && stamp([missed.since, missed.at].find(isTime));
       if (last && last.since !== null && this.#nowMs - last.since >= LIST_AFTER_MS) {
-        const failed = !missed ? '' : missed.gone ? `; since ${since} ${missed.why}${step ? `, but ${step}; this ends once \`origin\` shows it here` : `, so this may be lost${last.commits ? `: look for ${last.last?.length ? `commit ${last.last.map(sha => sha.slice(0, 7)).join(', ')}` : 'its commits'}${last.asks?.branch ? ` or branch ${last.asks.branch}` : ''} in the repository's other folders and push it; this ends once \`git fetch origin\` shows it here` : ''}`}${last.files ? `; the changed files ${work.filled === false ? 'went with the folder' : 'may still be in the folder: take out what belongs to the build'}` : ''}` : `; could not be read since ${since}: ${missed.why}`;
+        const failed = !missed ? '' : missed.gone ? `; since ${since} ${missed.why}${step ? `, but ${step}${work.step && '; this ends once `origin` shows it here'}` : `, so this may be lost${last.commits ? `: look for ${last.last?.length ? `commit ${last.last.map(sha => sha.slice(0, 7)).join(', ')}` : 'its commits'}${last.asks?.branch ? ` or branch ${last.asks.branch}` : ''} in the repository's other folders and push it; this ends once \`git fetch origin\` shows it here` : ''}${missed.unasked ? `; this repository was not read for it just now: ${missed.unasked}` : ''}`}${last.files ? `; the changed files ${work.filled === false ? 'went with the folder' : 'may still be in the folder: take out what belongs to the build'}` : ''}` : `; could not be read since ${since}: ${missed.why}${step && `, but ${step}`}`;
         items.push({ key, closed, text: `${name}: ${amount(last)} only on this computer, the oldest for about ${ageText(this.#nowMs - last.since)} (read ${ageText(this.#nowMs - last.at)} ago${failed}${end})` });
         continue;
       }
-      // A closed one whose last look finished says nothing more: its work was found on `origin`, or is not yet over the limit.
-      if (closed && last) continue;
-      // A build that is over leaves nothing to ask about where its folder was cleaned up with nothing known in it, where its
-      // last look finished, or where it has no folder on record.
-      if (over && (!work || (missed ? missed.gone && last?.since == null : last))) continue;
+      // A closed one goes by UnsavedWork.mayHold alone. One that is over leaves nothing to ask about where its last look
+      // finished, where it has no folder on record, or where its folder was cleaned up with nothing known in it, its memory whole
+      // and this repository asked.
+      const asked = missed?.asked || (missed?.gone && !this.#root);
+      if (closed ? !work.mayHold(at) : over && !step && (!work || (missed ? asked && !work.lost && last?.since == null : last))) continue;
       // A builder binds in its first minutes, and nothing of a younger one can be over the limit. A look as old as the limit
       // says nothing any more: turn ends with no time left take none.
       const stale = this.#nowMs - (last ? last.at : at) >= LIST_AFTER_MS;
+      if (closed && last && !step && !stale) continue;
       const why = missed ? missed.why : !stale ? null : work ? 'no turn end had the time' : 'its chat has no folder on record on this computer';
-      if (why) unread.push({ key, text: `${name}: whether its work is on GitHub was not read (${why})${missed ? ` since ${since}` : ''}${last ? `; last read ${ageText(this.#nowMs - last.at)} ago` : ''}${end}` });
+      if (why) unread.push({ key, text: `${name}: whether its work is on GitHub was not read (${why}${missed && step ? `, but ${step}` : ''}${missed?.unasked && this.#root ? `; this repository was not read for it just now: ${missed.unasked}` : ''})${missed ? ` since ${since}` : ''}${last ? `; last read ${ageText(this.#nowMs - last.at)} ago` : ''}${end}` });
     }
     return { items, unread };
   }
@@ -464,15 +560,15 @@ class UnsavedBuilds {
     return true;
   }
 
-  // The folder not tried for the longest first, all within one limit: by its last finished look, folders git is always too
+  // The folder not tried for the longest first (UnsavedWork.before), all within one limit: by its last finished look, folders git is always too
   // slow for would come first each time and take it all. Returns what this repository still holds of each (UnsavedWork.seek).
   #lookAt(builds, timeLeft) {
     const held = new Map();
     const clock = this.#deps.runningClock || (() => performance.now());
     const until = clock() + Math.min(PASS_MS, timeLeft());
-    for (const { work } of [...builds].sort((one, other) => one.work.tried - other.work.tried)) {
+    for (const [at, { work }] of [...builds].sort((one, other) => one.work.before(other.work)).entries()) {
       const left = until - clock();
-      if (left > 0) work.look(Math.min(LOOK_MS, left)); else work.miss('this computer ran out of time for it');
+      if (left > 0) work.look(Math.min(LOOK_MS, left), { left: at > 0 }); else work.miss('this computer ran out of time for it');
       held.set(work, work.seek(this.#root, Math.min(LOOK_MS, until - clock())));
     }
     return held;
@@ -480,30 +576,33 @@ class UnsavedBuilds {
 
   // `gone <assignment>`: ends a closed build by the controller's own word, only where a look just now says its folder is gone and
   // this repository holds none of its commits: whatever could not be read may still be saved. The words to print, or throws why
-  // nothing ended. Of several folders, the ones that are gone end.
-  gone(assignment) {
+  // nothing ended. Of several folders, the ones that are gone end. `driveLost` is the controller's word that a drive or link
+  // that is not there now never comes back; where it does, the build is named again.
+  gone(assignment, { driveLost = false } = {}) {
     const stop = why => { throw new Error(`Nothing ended: ${why}.`); };
     const named = this.#builds.filter(build => build.assignment === assignment && build.work);
     if (!named.length) stop(`no build ${assignment} with work only on this computer is on this list`);
     if (named.some(build => !build.closed)) stop(`the record of ${assignment} is open, so its chat can still save the work; close the record first where that chat is gone`);
     const held = this.#lookAt(named, () => PASS_MS);
-    const kept = named.map(({ name, work }) => ({ name, work, why: this.#savable(work, held.get(work)) }));
+    const kept = named.map(({ name, work, at }) => ({ name, work, why: this.#savable(work, held.get(work), driveLost, at) }));
     const ended = kept.filter(({ why }) => !why);
     const left = kept.filter(({ why }) => why).map(({ name, why }) => `${name}: ${why}`).join('; ');
     if (!ended.length) stop(left);
     if (!ended.every(({ work }) => work.giveUp())) stop('this computer\'s Toolkit state folder could not be written');
-    return `Named no more: ${ended.map(({ name, work: { last } }) => `${name}, ${last ? `${amount(last) || 'nothing'} not on GitHub${last.asks?.branch ? `, branch ${last.asks.branch}` : ''}` : 'what it held is not known'}`).join('; ')}.${left ? ` Still named: ${left}.` : ''}`;
+    return `Named no more: ${ended.map(({ name, work: { last, letGo } }) => `${name}, ${last ? `${amount(last) || 'nothing'} not on GitHub${last.asks?.branch ? `, branch ${last.asks.branch}` : ''}` : 'what it held is not known'}${letGo && `; ${letGo}`}`).join('; ')}.${left ? ` Still named: ${left}.` : ''}`;
   }
   // Why the work of a build just looked at can still be saved, or null where it is gone. `held` is what UnsavedWork.seek gave.
-  #savable(work, held) {
+  #savable(work, held, driveLost, closedAt) {
     const { last, missed } = work;
-    if (last && last.since === null) return 'its work was found on GitHub, so it leaves the list by itself';
+    const away = missed?.away && driveLost;
+    if (last && last.since === null && !work.mayHold(closedAt)) return 'its work was found on GitHub, so it leaves the list by itself';
     if (!missed) return 'its folder is there and can be read: save its work from it, or clear what does not belong to it';
-    if (!missed.gone) return `its folder could not be read just now (${missed.why}), so its work may still be there: run this again later, and where it stays so, repair the folder or take the work out of it`;
-    if (work.filled !== false) return `${missed.why}, but files may still be in it: take out what belongs to the build and leave the folder empty`;
+    if (missed.away && !driveLost) return `${missed.why}, so its work may still be there: run this again once it is back, or with ${DRIVE_LOST} where that drive or link is gone for good`;
+    if (!missed.gone && !away) return `its folder could not be read just now (${missed.why}), so its work may still be there: run this again later, and where it stays so, repair the folder or take the work out of it`;
+    if (!away && work.filled !== false) return `${missed.why}, but files may still be in it: take out what belongs to the build and leave the folder empty`;
     if (!Array.isArray(held)) return `this repository was not read for its commits (${held.why}): run this again`;
     return heldStep(held) || null;
   }
 }
 
-module.exports = Object.freeze({ LIST_AFTER_MS, SaveReminder, UnsavedBuilds, UnsavedWork, memoryOf });
+module.exports = Object.freeze({ DRIVE_LOST, LIST_AFTER_MS, SaveReminder, UnsavedBuilds, UnsavedWork, memoryOf });
