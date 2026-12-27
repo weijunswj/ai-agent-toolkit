@@ -1,5 +1,27 @@
 # Toolkit Changelog
 
+## 3.357.6
+
+### Fixed
+
+- **A merge answer that was cut off never counts as a yes:** a message longer than the 8,000 characters Toolkit reads approves no merge, for `merge 618` and `1. merge 618` alike, in Claude Code and Codex. Before, a last line such as "do not do it yet" with enough blanks behind it was lost and the merge was approved. The chat is told why, and the merge card asks.
+- **A merge line in a code block no longer counts by the look of a line inside it:** ticks behind a bullet, in a quote or further in no longer end the block, and list marks, long numbers or hidden characters before it no longer hide it. Where Toolkit cannot tell that a block ended, a merge line behind it does not count, the chat is told why in Claude Code and Codex, and the merge card asks.
+- **A merge line whose sender could not be read does not count:** where the app's own record of the message is cut in half, stands on one line with the next or cannot be read, Claude Code no longer takes it for an older app that keeps no such record. The merge card asks. The same goes for a newer **Needs you:** list that is cut: a numbered answer is never held against the older one.
+- **What a pasted plan does is said as it is:** one with any other step in it approves nothing, and one that reads exactly like an answer to the newest **Needs you:** list does count.
+
+## 3.357.5
+
+### Fixed
+
+- **A task is called ready to close only when nothing is owed:** a finished task whose merged pull request still owes the owner's test, or could not be read, is no longer called ready to close by `status`, `show --queue`, the turn-end list or the owner's list. They now say what the programme page says.
+- **Closing a task by hand checks the owner's test:** `gh issue close` is refused while a merged pull request of the task still owes the owner's test, and the refusal names it. It goes through once the owner's pass is recorded, or when no test is needed. A merge train that carried a passed pull request, a finished parent's own task list and a deleted pull request no longer hold a close.
+- **No test asked for that nobody owes:** when GitHub cannot be read, a finished task says its pull requests are not read yet instead of asking the owner for a test.
+- **A reverted change owes no test:** the record `OWNER-UAT-RESULT: PR #<n> REVERTED by #<m>` settles a change that was taken back whole, also when the revert took back the merge train that carried it. The controller or anyone with write access may post it. It counts only while GitHub shows that revert merged into the default branch, putting back every line, and still in place. A task whose UAT is still recorded as pending also needs that set to not required; the refusal says so.
+- **A pass that could not be checked is not a test owed:** when GitHub does not say whether the account that recorded a pass can write here, the task reads as not read yet. A pass posted before its pull request merged never counts.
+- **A recorded UAT counts everywhere:** a UAT the controller recorded as settled at a pull request's own head settles its test on the page, for a closing word and for a close by hand, unless a newer result says the test failed. A closing word can still be held for the merge train that carried the pull request. The task page's hidden status line now names that commit.
+- **Running out of time says so:** a closing check that runs out of its own time, or meets an issue too long to read, says that and what to do, and no longer blames GitHub. A programme parent's long history is no longer read for a close.
+- **Pull requests from any account count:** a merged pull request that owes the owner's test is found whoever opened it, also when the signed-in account is not known, as in an organisation's cloud refresh.
+
 ## 3.357.4
 
 ### Fixed
@@ -30,7 +52,7 @@
 
 ### Fixed
 
-- **A merge you type with its list number counts:** answer a numbered **Needs you:** list in one message, such as `1. merge 618` and `2. A`, and the merge is approved where item 1 is that merge. The message must be nothing but short answers by number (done, yes, no, ok, skip, a letter or a merge line), so a plan you paste approves nothing. Otherwise the chat is told why, and the merge card asks.
+- **A merge you type with its list number counts:** answer a numbered **Needs you:** list in one message, such as `1. merge 618` and `2. A`, and the merge is approved where item 1 is that merge. The message must be nothing but short answers by number (done, yes, no, ok, skip, a letter or a merge line), so a plan you paste with any other step in it approves nothing; one that reads exactly like an answer to the newest list does count. Otherwise the chat is told why, and the merge card asks.
 - **A teammate's failed review asks you:** in a repository with an always-ask list, a review that anybody who can write there failed now asks you before the merge, even if your own review passed first. A later pass answers it. A failed review also holds a pull request that only raises `min_toolkit`.
 - **Near misses of an "Always ask:" line ask you too:** "Always ask - prices", or an entry under an "Always ask" heading, now asks for that entry.
 - **A pull request built on another open one:** what was said on the lower one (an "Always ask:" line or a failed review) now asks you when the upper one lands.
