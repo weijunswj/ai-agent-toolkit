@@ -208,15 +208,178 @@ test('red-first (PR 2410 G2 L3): changed files lost with their folder end by the
   assert.match(end().list, /g1-3-a1 on #3: 1 changed file only/);
   assert.deepEqual(gone('g1-3-a1'), [1, 'Nothing ended: the record of g1-3-a1 is open, so its chat can still save the work; close the record first where that chat is gone.\n']);
   record(3, 'g1-3-a1', { closed: true, at: NOW });
-  assert.match(gone('g1-3-a1').join(), /^1,Nothing ended: the folder of g1-3-a1 is there and can be read/);
+  assert.match(gone('g1-3-a1').join(), /^1,Nothing ended: g1-3-a1 on #3 .*: its folder is there and can be read/);
   fs.rmSync(folder.work, { recursive: true, force: true, maxRetries: 5 });
-  assert.match(end(31).list, /its folder is gone, so this may be lost: the changed files went with the folder\. Where it cannot be found, /);
+  assert.match(end(31).list, /its folder is gone, so this may be lost; the changed files went with the folder\. Where it cannot be found, /);
   assert.match(end(26 * 60).list, /on #3/, 'still there a day later');
   assert.deepEqual(gone('g1-3-a1'), [0, 'Named no more: g1-3-a1 on #3 (its record is closed; folder work), 1 changed file not on GitHub, branch feat/build-9.\n']);
   const after = end(27 * 60);
   assert.doesNotMatch(after.list + after.unread, /on #3/);
   for (const args of [['g1-3-a1'], ['g1-9-a1']]) assert.match(gone(...args).join(), /^1,Nothing ended: no build /);
   for (const args of [[], ['a', 'b']]) assert.match(gone(...args).join(), /^1,Nothing ended: give one assignment id/);
+});
+
+// Rule: `gone` ends a build only where a look just then says nothing this computer can reach holds its work, and its line is
+// printed only there; whatever was not read, or is still here, keeps the build named, and so does its folder coming back.
+const gitIn = (dir, ...args) => {
+  const date = iso(NOW - 3 * HOUR);
+  const run = require('node:child_process').spawnSync('git', ['-C', dir, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.com', '-c', 'commit.gpgsign=false', ...args], { encoding: 'utf8', windowsHide: true, env: { ...process.env, GIT_COMMITTER_DATE: date, GIT_AUTHOR_DATE: date } });
+  assert.equal(run.status, 0, `${args}: ${run.stderr}`);
+  return run.stdout.trim();
+};
+const HINT = /gone g1-3-a1\`/;
+function lostBuild(t) {
+  const all = controller(t);
+  const { fx, bind, record } = all;
+  const end = minutes => { all.newChat(); return all.end(minutes); };
+  const gone = () => { let out = ''; const say = { write: text => { out += text; } }; const code = goneMain(['g1-3-a1'], { ...fx.deps, cwd: fx.work, stdout: say, stderr: say }); return [code, out]; };
+  const named = minutes => { const { list, unread } = end(minutes); return list + unread; };
+  return { ...all, gone, named, close: () => record(3, 'g1-3-a1', { closed: true, at: NOW }),
+    // A worktree of the controller's own repository, as builders here work, with one commit or one changed file.
+    worktree(branch = 'feat/work-3', { files = false } = {}) {
+      const tree = path.join(fx.dir, 'tree-3');
+      gitIn(fx.work, 'commit', '--quiet', '--allow-empty', '-m', 'Start');
+      gitIn(fx.work, 'update-ref', 'refs/remotes/origin/main', gitIn(fx.work, 'rev-parse', 'HEAD'));
+      gitIn(fx.work, 'worktree', 'add', '--quiet', ...(branch ? ['-b', branch] : ['--detach']), tree);
+      fs.writeFileSync(path.join(tree, 'work.txt'), 'work\n');
+      if (!files) { gitIn(tree, 'add', '--', 'work.txt'); gitIn(tree, 'commit', '--quiet', '-m', 'Work'); }
+      bind(3, 'g1-3-a1', tree);
+      record(3, 'g1-3-a1');
+      return tree;
+    },
+    // Refused with `why`, named a day later still, and the line that ends it printed only where `hint`.
+    refused(why, hint = false) {
+      const [code, out] = gone();
+      const later = named(24 * 60);
+      assert.deepEqual({ code, named: /g1-3-a1 on #3/.test(later), hint: HINT.test(later) }, { code: 1, named: true, hint }, out + later);
+      assert.match(out, /^Nothing ended: /);
+      assert.match(out, why);
+    },
+    ends(minutes = 48 * 60) {
+      const [code, out] = gone();
+      assert.equal(code, 0, out);
+      assert.match(out, /^Named no more: g1-3-a1/);
+      assert.doesNotMatch(named(minutes), /on #3/);
+      return out;
+    } };
+}
+const remove = folder => fs.rmSync(folder, { recursive: true, force: true, maxRetries: 5 });
+const freeDrive = () => `${[...'QXYZ'].find(name => !fs.existsSync(`${name}:\\`))}:\\lane\\work`;
+// Each: a build with unsaved work, then what became of its folder after its record was closed.
+const REFUSED = [
+  ['the computer was too busy to read a folder that is there', ({ build, git }) => { build(3, { hours: 3 }); return () => { git.takes = 3000; }; }, /could not be read just now \(this computer ran out of time for it\)/],
+  ['a crash cut the index file of the folder short', ({ build }) => { const { work } = build(3, { hours: 3 }); return () => fs.writeFileSync(path.join(work, '.git', 'index'), 'x'); }, /could not be read just now \(git could not read it\)/],
+  ['a worktree lost its git data in the repository, its files still there', ({ fx, worktree }) => { worktree(); return () => remove(path.join(fx.work, '.git', 'worktrees', 'tree-3')); }, /could not be read just now/],
+  ['the folder lost its .git, its files still there', ({ build }) => { const { work } = build(3, { hours: 3 }); return () => { fs.writeFileSync(path.join(work, 'x.txt'), 'x'); remove(path.join(work, '.git')); }; }, /no git checkout any more, but files may still be in it: take out/],
+  ['a worktree is gone, its branch is here', ({ worktree }) => { const tree = worktree(); return () => remove(tree); }, /still in this repository on branch feat\/work-3: run the personal-data check on it/],
+  ['a worktree is gone, its commit is here on no branch', ({ worktree }) => { const tree = worktree(null); return () => remove(tree); }, /commit [0-9a-f]{12} is still in this repository on no branch of its own: put it on one \(`git branch <name> [0-9a-f]{12}`\)/],
+  ['a worktree is gone, its branch here got a commit after the last look', ({ worktree, named }) => { const tree = worktree('feat/work-3', { files: true }); named(-150); return () => { gitIn(tree, 'add', '--', 'work.txt'); gitIn(tree, 'commit', '--quiet', '-m', 'Later'); remove(tree); }; }, /on branch feat\/work-3/],
+  ['a worktree is gone, its branch here was written anew', ({ worktree }) => { const tree = worktree(); return () => { gitIn(tree, 'commit', '--quiet', '--amend', '-m', 'Anew'); remove(tree); }; }, /on branch feat\/work-3/],
+  ['a worktree is gone, only the default branch here holds its commit', ({ fx, worktree }) => { const tree = worktree(null); const sha = gitIn(tree, 'rev-parse', 'HEAD'); return () => { remove(tree); gitIn(fx.work, 'update-ref', 'refs/heads/main', sha); }; }, /on no branch of its own/],
+  ['the folder is gone and there was no time to ask this repository', ({ build, git }) => { const { work } = build(3, { hours: 3 }); return () => { remove(work); git.takes = 6000; git.fail = () => true; }; }, /this repository was not read for its commits \(this computer ran out of time for it\): run this again/, true],
+  ['the folder is gone and this repository could not be read', ({ fx, build, git }) => { const { work } = build(3, { hours: 3 }); return () => { remove(work); git.fail = folder => path.resolve(folder) === path.resolve(fx.work); }; }, /this repository was not read for its commits \(git could not read it\)/, true],
+  ['the system does not let the folder be seen', ({ build }, t) => { const { work } = build(3, { hours: 3 }); return () => {
+    const real = { statSync: fs.statSync, existsSync: fs.existsSync };
+    t.after(() => Object.assign(fs, real));
+    fs.statSync = (place, options) => { if (String(place).startsWith(work)) throw Object.assign(new Error('no'), { code: 'EACCES' }); return real.statSync(place, options); };
+    fs.existsSync = place => !String(place).startsWith(work) && real.existsSync(place);
+  }; }, /cannot be reached now/],
+  ['the folder is behind a link that leads nowhere now', ({ fx, build, bind }) => { const { dir, work } = build(3, { hours: 3 }); const link = path.join(fx.dir, 'link'); fs.symlinkSync(dir, link, 'junction'); bind(3, 'g1-3-a1', path.join(link, path.basename(work))); return () => { fs.unlinkSync(link); fs.symlinkSync(path.join(fx.dir, 'nowhere'), link, 'junction'); }; }, /cannot be reached now/],
+  ...(process.platform === 'win32' ? [['the drive the folder is on is not there', ({ build, bind }) => { build(3, { hours: 3 }); return () => bind(3, 'g1-3-a1', freeDrive()); }, /cannot be reached now/]] : []),
+];
+for (const [name, set, why, hint] of REFUSED) {
+  test(`red-first (PR 2410 G2 M4): gone is refused, and the build stays named: ${name}`, t => {
+    const scene = lostBuild(t);
+    const then = set(scene, t);
+    assert.match(scene.named(), /g1-3-a1 on #3: 1 (?:commit|changed file) only/);
+    scene.close();
+    then();
+    scene.refused(why, hint);
+  });
+}
+
+test('red-first (PR 2410 G2 M4): a build ended by gone is named again when its folder is back', t => {
+  const { build, named, close, ends, refused } = lostBuild(t);
+  const { work } = build(3, { hours: 3 });
+  named();
+  close();
+  fs.renameSync(work, `${work}-away`);
+  assert.match(named(31), HINT);
+  ends(12 * 60);
+  fs.renameSync(`${work}-away`, work);
+  refused(/its folder is there and can be read/);
+});
+
+test('red-first (PR 2410 G2 M4): a build that is truly gone still leaves the list', async t => {
+  await t.test('an empty leftover of its folder', t2 => {
+    const { build, named, close, ends } = lostBuild(t2);
+    const { work } = build(3, { hours: 3 });
+    named();
+    close();
+    for (const name of fs.readdirSync(work)) remove(path.join(work, name));
+    ends();
+  });
+  await t.test('its branch here is on origin, written anew after the last look', t2 => {
+    const { fx, worktree, named, close, ends } = lostBuild(t2);
+    const tree = worktree();
+    named();
+    close();
+    gitIn(tree, 'commit', '--quiet', '--amend', '-m', 'Anew');
+    gitIn(fx.work, 'update-ref', 'refs/remotes/origin/feat/work-3', gitIn(tree, 'rev-parse', 'HEAD'));
+    remove(tree);
+    assert.match(named(31), HINT);
+    ends();
+  });
+  await t.test('a memory that cannot be read', t2 => {
+    const { fx, build, named, close, ends } = lostBuild(t2);
+    const { work } = build(3, { hours: 3 });
+    named();
+    close();
+    remove(work);
+    fs.writeFileSync(path.join(checkpoint.sessionsDir({ home: fx.home }), `${checkpoint.sessionHash('00000000-0000-4000-a000-000000000003')}.unsaved.json`), '{');
+    assert.match(ends(), /what it held is not known/);
+  });
+  await t.test('one of two folders, the other still named', t2 => {
+    const { fx, build, record, named, gone } = lostBuild(t2);
+    const [first, second] = [build(3, { hours: 3 }), build(4, { hours: 3 })];
+    checkpoint.writeLocalBinding({ session_hash: checkpoint.sessionHash('00000000-0000-4000-a000-000000000004'), repository: REPOSITORY, issue: 3, assignment: 'g1-3-a1', role: 'G1', repo_root: second.work, bound_at: iso(NOW - 5 * HOUR) }, { home: fx.home });
+    named();
+    for (const n of [3, 4]) record(n, `g1-${n}-a1`, { closed: true, at: NOW });
+    remove(first.work);
+    const [code, out] = gone();
+    assert.equal(code, 0, out);
+    assert.match(out, /^Named no more: g1-3-a1 on #3 .* Still named: g1-3-a1 on #3 .*its folder is there and can be read/);
+    assert.match(named(48 * 60), /g1-3-a1 on #3/);
+  });
+});
+
+test('red-first (PR 2410 G2 M4): the commits of a gone worktree leave the list once origin shows them and what its branch here got since', t => {
+  const { fx, worktree, named, close, gone } = lostBuild(t);
+  const tree = worktree();
+  named();
+  close();
+  const first = gitIn(tree, 'rev-parse', 'HEAD');
+  gitIn(tree, 'commit', '--quiet', '--allow-empty', '-m', 'Later');
+  const later = gitIn(tree, 'rev-parse', 'HEAD');
+  remove(tree);
+  gitIn(fx.work, 'update-ref', 'refs/remotes/origin/feat/work-3', first);
+  assert.match(named(125), /on branch feat\/work-3/);
+  gitIn(fx.work, 'update-ref', 'refs/remotes/origin/feat/work-3', later);
+  assert.match(gone().join(), /^1,Nothing ended: .*its work was found on GitHub, so it leaves the list by itself/);
+  assert.doesNotMatch(named(24 * 60), /on #3/);
+});
+
+test('red-first (PR 2410 G2 M4): the draft of the notes names the branch that still holds a gone build', t => {
+  const { fx, worktree, named, close } = lostBuild(t);
+  const tree = worktree();
+  named();
+  close();
+  remove(tree);
+  const { UnsavedBuilds } = require('../scripts/toolkit-unsaved-work.cjs');
+  const [{ text, safe }] = new UnsavedBuilds({ repository: REPOSITORY, root: fx.work, records: cache.readGateSessions(REPOSITORY, fx.deps), working: null, elsewhere: () => false, deps: fx.deps }).each(() => 8000);
+  assert.equal(safe, false);
+  assert.match(text, /its folder is gone, but its work is still in this repository on branch feat\/work-3/);
+  assert.deepEqual(require('../scripts/toolkit-controller-notes-file.cjs').ControllerNotes.faults(`- ${text}`), []);
 });
 
 test('red-first (#1546 row 269 L10): a closed build with nothing known in it is not named, and one whose memory cannot be read is looked at again', t => {

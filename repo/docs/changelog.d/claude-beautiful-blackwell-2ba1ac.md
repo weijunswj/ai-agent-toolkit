@@ -17,4 +17,4 @@ Title: A controller is always ready to be taken over
 
 ### Fixed
 
-- **A closed build's unsaved work stays named** until a finished look finds it on GitHub, also when the controller changes to a new chat in another folder. Where its folder is gone, the entry names the commit and branch to look for, and `gone <assignment>` ends it when nothing is found.
+- **A closed build's unsaved work stays named** until a finished look finds it on GitHub, also when the controller changes to a new chat in another folder. Where its folder is gone, the entry names the branch here that still holds the work, or the commit and branch to look for. `gone <assignment>` ends it when nothing is found; it is refused while the folder may still be there or a branch here holds the work, and the build is named again when its folder is back.
