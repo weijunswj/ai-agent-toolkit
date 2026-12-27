@@ -1,7 +1,0 @@
-### Fixed
-
-- **`toolkit cleanup` keeps a worktree with work that exists nowhere else, and says why:** a commit somebody made there and went back from (also after `git gc` cut the record of it), a ref only that folder has, an unfinished rebase, merge, merge of notes or bisect, Git settings that point at another folder, a repository made in a folder Git tracks, an edit whose size and times look unchanged, and anything that comes or changes after the look. It takes away only the files it found.
-- **A clean-up that stops half way can be finished:** when a program holds a file or the clean-up is killed, the line names what is held, and running it again takes the rest. A file somebody deleted themselves still keeps the folder. The test timing refresh ends what an earlier run left in the same way.
-- **`toolkit cleanup` says when time ran out:** it no longer gives another reason when Git did not answer in time, and removes nothing it could not check.
-- **The test timing refresh keeps two more kinds of work in its temporary folder:** a commit only a ref of that folder names, and an edit of the same size with its old times put back. A folder another program holds for a moment no longer stops its clean-up.
-- **Setup and the session-start update try the saved sign-in in every language:** when Git could not sign in, only English words were understood. A missing password and a refused account (HTTP 403) count too, and a file on this computer that may not be opened does not.
