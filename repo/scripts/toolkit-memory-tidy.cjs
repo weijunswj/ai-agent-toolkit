@@ -113,7 +113,7 @@ const { spawnSync } = require('node:child_process');
 const { findBlocks } = require('./toolkit-managed-block.cjs');
 const noteFacts = require('./toolkit-memory-tidy-facts.cjs');
 const {
-  INDEX, START_LINES, START_BYTES, MAX_NOTE, STRICT_UTF8, RELATIVE_PATH, TidyError, sha, normOrigin, git,
+  INDEX, START_LINES, START_BYTES, MAX_NOTE, STRICT_UTF8, RELATIVE_PATH, TidyError, sha, normOrigin, originOf, git,
   repositoryAt, transcriptFolders, frontmatter, readIssueStates, indexLines, indexProblems, filesIn,
   readFolder,
 } = require('./toolkit-memory-tidy-read.cjs');
@@ -460,7 +460,7 @@ class MemoryTidy {
 
   // Whether this is the Toolkit repository itself (its origin is this release's own).
   #isToolkit(repository) {
-    if (this.#toolkitOrigin === undefined) this.#toolkitOrigin = normOrigin(git(this.#root, ['config', '--get', 'remote.origin.url']));
+    if (this.#toolkitOrigin === undefined) this.#toolkitOrigin = originOf(this.#root);
     return Boolean(this.#toolkitOrigin) && repository.origin() === this.#toolkitOrigin;
   }
 
@@ -584,8 +584,7 @@ class MemoryTidy {
   // The repository a tie names, as { owner, name }, when it is this repository's github.com origin
   // (a bare #n means it), else null: no other repository is read.
   static #tieRepository(tie, repository) {
-    const match = /^github\.com\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)$/.exec(repository.origin() || '');
-    const own = match ? `${match[1]}/${match[2]}` : null;
+    const own = slugOf(repository.origin());
     const named = tie.repository ? tie.repository.toLowerCase() : own;
     if (!named || named !== own) return null;
     const [owner, name] = named.split('/');
@@ -812,17 +811,18 @@ class MemoryTidy {
     return { plan, list, summaryFile, counts: countsLine(sheet), left, keep: () => this.#keepList(repository, { notes: sheet.notes.length, left: left.length }) };
   }
 
-  // Keeps that this repository has no note here, so nothing to judge (as #keepList). Null: there is one, or something was not read.
+  // Keeps that this repository has no note here, so nothing to judge: { unkept } (as #keepList). Null: there is one, or something was not read.
   keepNone() {
     const { repository, included, unresolved, unread } = this.find();
-    return unread.length || [...included, ...unresolved].some(folder => holdsNotes(folder.path)) ? null : this.#keepList(repository, { notes: 0, left: 0 });
+    return unread.length || [...included, ...unresolved].some(folder => holdsNotes(folder.path)) ? null : { unkept: this.#keepList(repository, { notes: 0, left: 0 }) };
   }
 
   // Keeps on this computer that the list was printed, for a takeover's memory step (programme-takeover-steps.cjs memoryProof). Only a github.com
-  // repository has takeovers, so any other keeps nothing. False: it could not be kept.
+  // repository has takeovers, so any other keeps nothing. Why nothing was kept, in words, or null.
   #keepList(repository, { notes, left }) {
     const slug = slugOf(repository.origin());
-    return !slug || writeMemoryTidy(slug, { at: this.#now().toISOString(), notes, left }, { home: this.#home });
+    if (!slug) return NO_TAKEOVER;
+    return writeMemoryTidy(slug, { at: this.#now().toISOString(), notes, left }, { home: this.#home }) ? null : NOT_KEPT;
   }
 
   // A row's folder in words, when the tidy covers more than one.
@@ -1252,7 +1252,8 @@ const capital = text => text.charAt(0).toUpperCase() + text.slice(1);
 // The repository's short name: the last two parts of its origin (owner/name), else its folder name.
 const repoName = (origin, main) => (origin ? origin.split(/[\\/:]+/).filter(Boolean).slice(-2).join('/') : path.basename(main));
 // `owner/name` of a github.com origin (normOrigin), else null.
-const slugOf = origin => /^github\.com\/([^/]+\/[^/]+)$/.exec(origin || '')?.[1] ?? null;
+const slugOf = origin => /^github\.com\/([a-z0-9_.-]+\/[a-z0-9_.-]+)$/.exec(origin || '')?.[1] ?? null;
+const NO_TAKEOVER = 'This repository\'s origin is no github.com address, so nothing was kept for a takeover\'s memory step: only a github.com repository has takeovers.';
 const NOT_KEPT = 'This run could not be kept on this computer, so a takeover\'s memory step will not see it: run it again before you mark that step.';
 const leftText = count => `${plural(count, 'unresolved folder')} left out`;
 const repoLabel = repository => repoName(repository.origin(), repository.main);
@@ -1379,7 +1380,7 @@ function main(argv = process.argv.slice(2), { stdout = process.stdout, stderr = 
         const { file, sheet, carried } = tidy.check({ out: options.out, include: options.include, carry: options.carry });
         say(`Worksheet written: ${file}\n${plural(sheet.notes.length, 'note')} and ${plural(sheet.index.length, 'index row')} to judge, against Toolkit ${sheet.release.version}. Fill one verdict per note, then run verify. Compare ${sheet.release.version} with the Toolkit version your session started with; if they differ, refresh first.`);
         const none = sheet.notes.length ? null : tidy.keepNone();
-        if (none !== null) say(none ? 'No memory notes for this repository on this computer: there is nothing to judge.' : NOT_KEPT);
+        if (none) say(`No memory notes for this repository on this computer: there is nothing to judge.${none.unkept ? `\n${none.unkept}` : ''}`);
         if (carried) say(carriedText(carried, options.carry, sheet));
         const flagged = sheet.notes.filter(row => row.flags.includes('issue-closed'));
         if (flagged.length) say(`Workaround notes whose fix task has closed: ${flagged.map(row => `${row.n}. ${row.file} (${row.named['issue-closed'].join(', ')})`).join(', ')}. Check that the fix shipped in this release before you list it: if it did, give the note the outdated verdict with this release's quote or the path it lacks, and the owner's list marks it; if not, judge it as usual. Nothing goes until the owner picks it and says yes to the exact preview.`);
@@ -1400,7 +1401,8 @@ function main(argv = process.argv.slice(2), { stdout = process.stdout, stderr = 
         const { list, summaryFile, counts, left, keep } = tidy.verify({ worksheet: options.worksheet });
         say(`${list}\n\nStore summary written (file names, verdicts and cited Toolkit text only): ${summaryFile}\nFor GitHub (counts only): ${counts}`);
         if (left.length) say(`${capital(leftText(left.length))}, no chat in it names a folder that still exists: ${left.map(folder => folder.path).join(', ')}. To judge its notes too, run check with --include and its path.`);
-        if (!keep()) say(NOT_KEPT);
+        const unkept = keep();
+        if (unkept) say(unkept);
         return 0;
       }
       case 'preview': say(tidy.previewReport({ worksheet: options.worksheet, plan: options.plan, picks: options.picks }).text); return 0;

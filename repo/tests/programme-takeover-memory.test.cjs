@@ -11,6 +11,7 @@ const test = require('node:test');
 const { fixture, wroteNothing, NEW, PREFIX, REPO } = require('./programme-takeover-fixture.cjs');
 const tidy = require('./support/memory-tidy-fixture.cjs');
 const cache = require('../../skills/github-program-reconciler/scripts/programme-attention-cache.cjs');
+const { originSlug } = require('../../skills/github-program-reconciler/scripts/programme-state.cjs');
 const { STEPS } = require('../../skills/github-program-reconciler/scripts/programme-takeover-steps.cjs');
 const { takeoverCommands } = require('../../skills/github-program-reconciler/scripts/programme-takeover-asks.cjs');
 
@@ -22,13 +23,14 @@ const RELEASE = path.resolve(__dirname, '..', '..');
 // A repository with memory notes, its programme, and the two commands. `claim()` takes the programme over.
 function scene(t, options) {
   const w = tidy.world(t, options);
-  const origin = repository => tidy.runGit(w.main, 'remote', 'set-url', 'origin', `https://github.com/${repository}.git`);
+  const address = url => tidy.runGit(w.main, 'remote', 'set-url', 'origin', url);
+  const origin = repository => address(`https://github.com/${repository}.git`);
   origin(REPO);
   const fx = fixture();
   const deps = { home: w.home, repoRoot: w.main };
   const memory = (...argv) => tidy.cli(w, argv, { now: () => new Date(fx.now()) });
   const s = {
-    t, w, fx, origin, memory, holder: NEW,
+    t, w, fx, address, origin, memory, holder: NEW,
     steps: (...argv) => fx.run(['takeover-steps', ...argv, '--controller', '--session', s.holder], deps),
     claim: (session = NEW) => { const run = fx.takeover([], { session, deps }); assert.equal(run.error, null, run.error?.message); s.holder = session; fx.wait(1); },
     judge: change => { tidy.filled(w, change); return memory('verify', '--worksheet', tidy.sheetFile(w)); },
@@ -97,7 +99,6 @@ const STILL_OPEN = [
   ['the list is another repository\'s', s => { s.claim(); s.origin('acme/other'); s.listed(); s.origin(REPO); }, NO_LIST],
   ['the kept list is damaged', s => { s.claim(); s.listed(); const dir = cache.cacheDir({ home: s.w.home }); const [file] = fs.readdirSync(dir).filter(name => name.endsWith('.memory-tidy')); fs.writeFileSync(path.join(dir, file), '{"at":'); }, NO_LIST],
   ['the kept list is from a later time than now', s => { s.claim(); s.fx.wait(HOUR); s.listed(); s.fx.wait(-HOUR); }, NO_LIST],
-  ['the claim keeps no time', s => { s.claim(); s.listed(); s.fx.aside(() => s.fx.other().mutate('parent', 421, { writer: { session: NEW, prefix: PREFIX }, change: doc => { const next = structuredClone(doc); delete next.private.takeovers.at(-1).at; return next; } })); }, /the claim keeps no time/],
   ['only a folder whose chats are gone holds notes', s => { fs.rmSync(s.w.memory, { recursive: true }); unresolved(s); s.claim(); s.nothing(); }, NO_LIST],
   ['the folder of all projects cannot be read', s => { s.claim(); unreadable(s, path.join(s.w.config, 'projects'), 'EBUSY'); s.nothing(); }, NO_LIST],
   ['the notes\' own folder cannot be read', s => { s.claim(); unreadable(s, s.w.memory, 'EPERM'); s.nothing(); }, NO_LIST],
@@ -122,6 +123,62 @@ test('verify names a folder it left out, and says when its list could not be kep
   fs.mkdirSync(path.dirname(dir), { recursive: true });
   fs.writeFileSync(dir, 'a file where the folder goes');
   assert.match(blocked.judge().out, /could not be kept on this computer, so a takeover's memory step will not see it: run it again/);
+});
+
+// Every address the programme reads as this repository (PR 2431's first review, M1).
+const ADDRESSES = [
+  ['SSH over port 443', `ssh://git@ssh.github.com:443/${REPO}.git`],
+  ['an SSH alias', `git@github-work:${REPO}.git`],
+  ['HTTPS with its port', `https://github.com:443/${REPO}.git`],
+  ['a short form Git writes out', `gh:${REPO}`, 'https://github.com/'],
+  ['a short form for an SSH alias', `gh:${REPO}`, 'git@github-work:'],
+  ['in capitals', `https://GitHub.com/${REPO.toUpperCase()}`],
+  ['SSH, a slash last', 'ssh://git@github.com/' + REPO + '/'],
+];
+for (const [name, url, short] of ADDRESSES) {
+  test(`red-first (PR 2431 G2 M1): the memory step passes after the whole tidy, notes or none, where origin is ${name}`, t => {
+    for (const notes of [true, false]) {
+      const s = scene(t, { notes });
+      if (short) tidy.runGit(s.w.main, 'config', `url.${short}.insteadOf`, 'gh:');
+      s.address(url);
+      assert.equal(originSlug(tidy.runGit(s.w.main, 'remote', 'get-url', 'origin')).toLowerCase(), REPO.toLowerCase(), 'the programme knows this repository');
+      s.claim();
+      if (notes) assert.match(s.listed().out, new RegExp(REPO, 'i')); else assert.doesNotMatch(s.memory('check', '--out', tidy.sheetFile(s.w)).out, /was kept/);
+      passes(s, notes ? /^every note judged: 6 / : /^no memory notes for this repository/);
+    }
+  });
+}
+
+test('red-first (PR 2431 G2 M1): a run that keeps nothing says so and why, and the list is still printed', t => {
+  for (const [notes, act] of [[true, s => s.judge()], [false, s => s.memory('check', '--out', tidy.sheetFile(s.w))]]) {
+    for (const set of [s => s.address('https://git.example.test/acme/app.git'), s => s.address('https://github.com.example.test/acme/app.git'), s => tidy.runGit(s.w.main, 'remote', 'remove', 'origin')]) {
+      const s = scene(t, { notes });
+      set(s);
+      const { code, out } = act(s);
+      assert.equal(code, 0);
+      assert.match(out, /This repository's origin is no github\.com address, so nothing was kept for a takeover's memory step/);
+      assert.match(out, notes ? /Store summary written/ : /there is nothing to judge/);
+    }
+  }
+});
+
+test('red-first (PR 2431 G2 M1): notes of a second clone are found whichever way each names the repository', t => {
+  const s = scene(t, { extras: true });
+  s.address(`ssh://git@ssh.github.com:443/${REPO}.git`);
+  tidy.runGit(s.w.clone, 'remote', 'set-url', 'origin', `https://github.com/${REPO}.git`);
+  const folder = s.w.project('second-clone', s.w.clone);
+  tidy.writeNotes(folder);
+  assert.ok(s.memory('find').out.includes(folder), s.memory('find').out);
+});
+
+test('red-first (PR 2431 G2 L1): a takeover claimed before the time was kept says only a skip with a reason ends the step', t => {
+  const s = scene(t);
+  s.claim();
+  s.listed();
+  s.fx.aside(() => s.fx.other().mutate('parent', 421, { writer: { session: NEW, prefix: PREFIX }, change: doc => { const next = structuredClone(doc); delete next.private.takeovers.at(-1).at; return next; } }));
+  refused(s, /claimed before Toolkit kept the time of a claim, so no list can be shown to be newer and this refuses every time.*; only this ends the step: .*--skip memory --reason/);
+  assert.equal(s.steps('--skip', 'memory', '--reason', 'the whole tidy ran, its list is in the report').error, null);
+  assert.equal(s.mark().state, 'skipped');
 });
 
 test('red-first (#1546 row 277): each step names every command its done rests on', () => {
