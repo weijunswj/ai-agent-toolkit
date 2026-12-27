@@ -238,13 +238,19 @@ function mentionsMergeOrPush(input) {
   return [...new Set(paths)].some((reading) => landsIn(reading.replace(/\/{2,}/g, '/')));
 }
 
+// How Codex's session log keeps what this chat showed, for the reader of its newest Needs you list (toolkit-numbered-approval.cjs).
+const shownIn = (file) => ({ file, textOf: ({ type, payload }) => {
+  if (type !== 'response_item' || payload?.type !== 'message' || payload.role !== 'assistant') return null;
+  return Array.isArray(payload.content) ? payload.content.filter((part) => part?.type === 'output_text').map((part) => String(part.text)).join('\n') : undefined;
+} });
+
 // The UserPromptSubmit decision: { block: reason } or { context } or {}.
 function decidePrompt(input, environment = process.env) {
   let approvalNote = '';
   try {
     // The host is this entry point's own (Codex), never a payload field; Codex reconnects record nothing.
-    const count = require('./toolkit-merge-hold.cjs').recordPrompt(input || {}, { environment, host: 'codex' });
-    if (count) approvalNote = `Toolkit recorded ${count} explicit merge approval(s).`;
+    const { count, listNote = '' } = require('./toolkit-merge-hold.cjs').recordPromptNote(input || {}, { environment, host: 'codex', shown: shownIn(input?.transcript_path) });
+    approvalNote = [count ? `Toolkit recorded ${count} explicit merge approval(s).` : '', listNote].filter(Boolean).join('\n');
   } catch { approvalNote = 'Toolkit could not record merge approvals from this message. A later merge still needs an unused recorded approval.'; }
   const decision = new (gate().PromptHold)({ environment }).decide({ cwd: input?.cwd, prompt: input?.prompt, sessionId: gate().sessionIdOf(input) });
   if (decision.action === 'block') return { block: [decision.reason, approvalNote].filter(Boolean).join('\n') };

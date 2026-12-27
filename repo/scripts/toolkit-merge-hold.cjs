@@ -12,19 +12,15 @@
 //
 // What an approval is: the merge card (below) is the normal way; a typed line is the fallback. A
 // typed approval is one line of the user's own typed message (UserPromptSubmit) in one closed shape
-// and nothing else (toolkit-typed-approval.cjs): "merge 618", "yes, merge 618", "ok merge PR #618", "merge
-// owner/name#618", "merge <pull request link>", "merge 601, 605 and 609", "merge 618 at 62405eb",
-// with one optional "." or "!" at the end, read after trimming blanks and one matching run of 1 to 3
-// backticks around the line ("`merge 618`", the way hosts show a suggested reply). Any other line,
-// "618 merge", "ok to merge #618", "merge 618 if CI is green" and "merge 618?" included, approves
-// nothing, and the chat is told the shape (recordPromptNote); no line inside a fenced code block
-// (``` or ~~~) counts, nor does a line that reader's length limit cuts. Plain text may put other prose on separate lines, including comparisons such
-// as "Tests took < 2 seconds". Element tags (including unfinished tags), encoded tags, and embedded
-// or malformed wakes refuse the whole plain prompt; keep approval lines free of host or agent frame
-// markup. Bare text is recorded only
-// in a session the user started, not one another session or a Toolkit launcher started, and not a
-// forked run or a run resumed from a session's shell (the governance gate's session marks). A
-// Claude Code chat the app reopened on the same id (SessionStart resume, no host-session variable)
+// and nothing else, such as "merge 618" or "merge 601, 605 and 609" (toolkit-typed-approval.cjs has it whole). With a
+// list number in front ("1. merge 618") it counts only where that item of the newest Needs you list is that merge
+// (toolkit-numbered-approval.cjs). Any other line, "merge 618 if CI is green" and "merge 618?" included, approves nothing, and
+// the chat is told the shape (recordPromptNote); no line inside a fenced code block (``` or ~~~) counts, nor does a line that
+// reader's length limit cuts. Plain text may put other prose on separate lines, including comparisons such as "Tests took < 2
+// seconds". Element tags (including unfinished tags), encoded tags, and embedded or malformed wakes refuse the whole plain
+// prompt; keep approval lines free of host or agent frame markup. Bare text is recorded only in a session the user started, not
+// one another session or a Toolkit launcher started, and not a forked run or a run resumed from a session's shell (the governance
+// gate's session marks). A Claude Code chat the app reopened on the same id (SessionStart resume, no host-session variable)
 // is the user's own chat and records typed lines; a resume that ever carried the variable, a
 // Codex or unknown-host reconnect, and any resumed cloud session (CLAUDE_CODE_REMOTE=true), do not.
 // The reopened chat keeps its route through the start mark the app's resume finds for its id, so
@@ -1109,13 +1105,14 @@ function unrecordedNote(entries, reason) {
 // approval shape: nothing was approved, the shape, and that the merge card is the normal way.
 const SHAPE_NOTE = `Toolkit recorded no merge approval from this message: ${SHAPE_TEXT}, and nothing else on the line, whole within the message's first 8,000 characters. The merge card is the normal way to approve (the hold shows it when the merge runs); a typed line is the fallback. Do not ask the user to type it again unless they want to approve.`;
 
-// Keeps the approvals a typed message carries: { count, note }. count is how many were kept; note
-// is '' or one line naming approvals read in a plain message that this session could not record,
-// or, when no line is in the approval shape but one holds merge and a number, the shape note.
-// It never adds, changes or drops an approval. `host` is the hook entry's own host ('claude',
-// 'codex'), never the payload's; without it a resumed session records nothing. `sender` points at the message,
-// where the host records who sent it: MergeApprovals.find checks it.
-function recordPromptNote(input, { environment = process.env, registryOptions = {}, now, host = null, continuation = null, sender = null } = {}) {
+// Keeps the approvals a typed message carries: { count, note, listNote }. count is how many were kept; note is '' or one line
+// naming approvals read in a plain message that this session could not record, or, when no line is in the approval shape but
+// one holds merge and a number, the shape note; listNote names the lines with a list number that did not count, beside
+// whatever did (toolkit-numbered-approval.cjs, which reads the newest list from `shown`, how this host keeps its chat). It
+// never adds, changes or drops an approval. `host` is the hook entry's own host ('claude', 'codex'), never the payload's;
+// without it a resumed session records nothing. `sender` points at the message, where the host records who sent it:
+// MergeApprovals.find checks it.
+function recordPromptNote(input, { environment = process.env, registryOptions = {}, now, host = null, continuation = null, sender = null, shown = null } = {}) {
   // A Projects merge card tap (toolkit-projects-cloud.cjs) counts like a typed `merge N at <sha>`
   // from the same thread, once, under the same session-mark rule as a wrapped typed message.
   const tap = projectsCloud.mergeCardTap(input && input.prompt);
@@ -1124,12 +1121,14 @@ function recordPromptNote(input, { environment = process.env, registryOptions = 
     if (!new gate.SessionEpochs({ registryOptions, now }).get(sessionId)) return { count: 0, note: '' };
     return { count: new MergeApprovals({ registryOptions, now }).add([{ repository: tap.repository, pr: tap.pr, sha: tap.sha, session: sessionId }], { id: tap.id, sentAt: tap.sentAt }), note: '' };
   }
-  const { message, found, missed } = mergeLines(input && input.prompt, gate);
+  const read = mergeLines(input && input.prompt, gate);
+  const { message, missed } = read;
+  const typed = [...read.found, ...read.numbered.flatMap(line => line.approval ?? [])];
   // The reopened-chat rule is for Claude Code on this computer: a cloud session reads typed lines
   // with no host, as before, so a resumed cloud session records none, and gets no note either
   // (its routes are the Projects card and the typed line in the thread that merges).
   const cloud = (environment || {}).CLAUDE_CODE_REMOTE === 'true';
-  if (found.length === 0) return { count: 0, note: missed && !message.wrapped && !cloud ? SHAPE_NOTE : '' };
+  if (typed.length === 0) return { count: 0, note: missed && !message.wrapped && !cloud ? SHAPE_NOTE : '' };
   const sessionId = input && typeof input.session_id === 'string' ? input.session_id : null;
   const here = repositoryOf(input && input.cwd);
   // A direct Projects human trigger attests this message only. The standing-answer route still
@@ -1138,11 +1137,12 @@ function recordPromptNote(input, { environment = process.env, registryOptions = 
     if (!new gate.SessionEpochs({ registryOptions, now }).get(sessionId)) return { count: 0, note: '' };
   } else {
     const block = sessionBlock(sessionChecks(sessionId, environment || {}, registryOptions, now, cloud ? null : host, cloud ? null : continuation));
-    if (block) return { count: 0, note: cloud ? '' : unrecordedNote(found.map(entry => ({ ...entry, repository: entry.repository || here })), block) };
+    if (block) return { count: 0, note: cloud ? '' : unrecordedNote(typed.map(entry => ({ ...entry, repository: entry.repository || here })), block) };
   }
+  const { found, note: listNote } = typed.length > read.found.length ? require('./toolkit-numbered-approval.cjs').answered(read, { shown, here }) : read;
   const entries = found.map(entry => ({ repository: entry.repository || here, pr: entry.pr, sha: entry.sha, session: sessionId, ...(sender ? { sender } : {}) }))
     .filter(entry => typeof entry.repository === 'string');
-  return { count: new MergeApprovals({ registryOptions, now }).add(entries, message.wrapped ? message : null), note: '' };
+  return { count: new MergeApprovals({ registryOptions, now }).add(entries, message.wrapped ? message : null), note: '', ...(listNote ? { listNote } : {}) };
 }
 
 // Keeps the approvals a typed message carries; returns how many were kept.
