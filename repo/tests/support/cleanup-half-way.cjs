@@ -11,6 +11,15 @@ const path = require('node:path');
 const { byPath, git, world } = require('./cleanup-world.cjs');
 const { stopping } = require('./removal-stops.cjs');
 
+const OWN = 'of a person';
+const put = (...at) => { const file = path.join(...at); fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, OWN); return file; };
+const movedTo = tree => `${tree}-by-hand`;
+const moves = (act = () => {}) => (tree, w) => { act(tree, w); fs.renameSync(tree, movedTo(tree)); };
+
+// The reasons a half-removed folder stays.
+const NOT_ALL = /^its files are not there, and no clean-up took them all; if it was moved, git worktree repair <its new folder> ties it to Git again$/;
+const HALF = /^it has uncommitted changes or untracked files; an earlier clean-up stopped half way in it, .*; to end it, run git checkout-index --all --quiet --index in it, which puts back what is missing and leaves every edit, and then the clean-up again$/;
+
 const GOES = null;
 // Of a worktree of the world: its four files, the two folders in it, its pointer file, and the folder itself.
 const FILES = 4;
@@ -19,6 +28,8 @@ const RECORD = STEPS;
 const POINTER = FILES + 2;
 
 const listed = w => git(w.main, 'worktree', 'list', '--porcelain').split(/\r?\n/).filter(line => line.startsWith('worktree ')).map(line => path.resolve(line.slice(9)));
+// The files of a worktree in the order a clean-up takes them, by its note.
+const listOf = (w, tree) => JSON.parse(fs.readFileSync(path.join(w.main, '.git', 'worktrees', path.basename(tree), 'toolkit-removal'), 'utf8').split('\n')[0]).files;
 // One run in which each worktree of `stops` stops where it says; one that is to stop at the record stops in Git's step.
 function stopped(w, trees, stops) {
   const own = { ...fs };
@@ -58,4 +69,4 @@ const runsAgain = ROWS => async (t) => {
   }
 };
 
-module.exports = Object.freeze({ FILES, GOES, POINTER, RECORD, STEPS, listed, runsAgain, stopped });
+module.exports = Object.freeze({ FILES, GOES, HALF, NOT_ALL, OWN, POINTER, RECORD, STEPS, listOf, listed, movedTo, moves, put, runsAgain, stopped });

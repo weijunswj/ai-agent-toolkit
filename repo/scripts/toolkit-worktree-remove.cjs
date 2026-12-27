@@ -16,9 +16,10 @@
 // A removal can stop at any point: a program holds a file, or the clean-up is killed. So before the first file goes it
 // notes, in the worktree's Git record, the commit and each file in the order it takes them. The files go in that order
 // only, so the ones a stopped removal took are the first of the list and no others. A later look takes just those as
-// gone; a file that is missing in any other way is somebody's change. Before the pointer file goes, the note says that
-// all else went, so a folder that is missing without that was moved or taken by somebody. The record goes last of all, so
-// begunIn() finds each removal that did not end, also when the folder itself is gone by then.
+// gone; a file that is missing in any other way is somebody's change. Once the pointer file went, the note says so: a
+// folder that is missing without that was moved or taken by somebody. Two removals of one folder can be at work at once.
+// One that finds another note than its look read stops before it writes. The record goes last of all, so begunIn() finds
+// each removal that did not end, also when the folder itself is gone by then.
 
 const nodeFs = require('node:fs');
 const os = require('node:os');
@@ -54,12 +55,13 @@ const NOTHING = /^0+$/;
 // Names in one question to Git, so the command stays shorter than Windows allows.
 const NAMES_AT_ONCE = 400;
 // The note of a removal, in the worktree's Git folder: a line { commit, files }, then a line each time a removal went on
-// ({}), had only the pointer file and the empty folder left ({ ending }) or stopped ({ gone }: how many of the files were
-// gone by then). Each names its `run`. A line that a kill cut short is no line.
+// ({ pointer: true }, or {} when the pointer file was gone), once it took that file ({ pointer: false }) and when it stopped
+// ({ gone }: how many of the files were gone by then). Each names its `run`. A line that a kill cut short is no line.
+// `beside`: when the first line was written anew, another run may still have been at work.
 const NOTE = 'toolkit-removal';
 
 // Puts back each file that is missing, and leaves every other one as it is.
-const PUT_BACK = 'to end it, run git checkout-index --all --quiet in it, which puts back what is missing and leaves every edit, and then the clean-up again';
+const PUT_BACK = 'to end it, run git checkout-index --all --quiet --index in it, which puts back what is missing and leaves every edit, and then the clean-up again';
 const TIE = 'git worktree repair, run in the main folder of its repository, ties it to Git again';
 const MOVED = 'if it was moved, git worktree repair <its new folder> ties it to Git again';
 
@@ -76,15 +78,20 @@ function treeOf(at, fs) {
   try { return path.dirname(path.resolve(at, fs.readFileSync(path.join(at, 'gitdir'), 'utf8').trim())); } catch { return null; }
 }
 
-// `gone` is only known when the last line is a stop and no other removal was at work beside it: two at once each count
-// what they saw themselves.
-function noteOf(at, fs) {
-  let text;
-  try { text = fs.readFileSync(path.join(at, NOTE), 'utf8'); } catch { return null; }
-  const said = lines(text).flatMap((line) => { try { return [JSON.parse(line)]; } catch { return []; } });
+// The text of a record's note: null when there is none, empty when it cannot be read.
+function noteText(at, fs) {
+  try { return fs.readFileSync(path.join(at, NOTE), 'utf8'); } catch (error) { return error.code === 'ENOENT' ? null : ''; }
+}
+
+// `open`: a run that did not say it stopped was killed, or is still at work. Then, or when another run wrote in between,
+// nobody can tell from its count how many files are `gone`: each run counts only what it saw itself.
+function noteIn(text) {
+  const said = lines(text || '').flatMap((line) => { try { return [Object(JSON.parse(line))]; } catch { return []; } });
   if (!Array.isArray(said[0]?.files)) return null;
   const [before, last] = [said.at(-2), said.at(-1)];
-  return { ...said[0], ending: said.some(line => line?.ending), gone: before?.run === last?.run ? last?.gone : undefined };
+  const stopped = new Set(said.filter(line => 'gone' in line).map(line => line.run));
+  const open = Boolean(said[0].beside) || said.some(line => !stopped.has(line.run));
+  return { ...said[0], open, ended: said.findLast(line => 'pointer' in line)?.pointer === false, gone: !open && before?.run === last.run ? last.gone : undefined };
 }
 
 // Git's records of the worktrees of the repository with this common Git folder: [{ at, tree }].
@@ -97,11 +104,11 @@ function recordsIn(common, { fs = nodeFs } = {}) {
 
 // The removals among them that began and did not end: [{ at, tree, commit }].
 function begunIn(common, { fs = nodeFs } = {}) {
-  return recordsIn(common, { fs }).flatMap((record) => { const note = noteOf(record.at, fs); return note ? [{ ...record, commit: note.commit }] : []; });
+  return recordsIn(common, { fs }).flatMap((record) => { const note = noteIn(noteText(record.at, fs)); return note ? [{ ...record, commit: note.commit }] : []; });
 }
 
 class WorktreeRemoval {
-  #tree; #tie; #git; #saved; #unchecked; #words; #fs; #heldWaitMs; #at; #lost; #there = null; #commit = null; #note = null; #run = randomUUID();
+  #tree; #tie; #git; #saved; #unchecked; #words; #fs; #heldWaitMs; #at; #lost; #there = null; #commit = null; #note = null; #text = null; #run = randomUUID();
 
   // `saved()` names, for `git rev-list`, the commits that stay without this folder; `unchecked` matches the lines of
   // `git ls-files -v` that keep it. `at` is its record, from begunIn() or recordsIn(), for one whose folder may be gone.
@@ -116,7 +123,12 @@ class WorktreeRemoval {
   get commit() { return this.#commit; }
 
   held() { return reasonOf(() => this.#checkRecord()); }
-  look() { return reasonOf(() => (this.#lost ? this.#checkRest() : this.#checkFiles())); }
+  look() {
+    return reasonOf(() => {
+      this.#text = noteText(this.#record(), this.#fs);
+      if (this.#lost) this.#checkRest(); else this.#checkFiles();
+    });
+  }
 
   refuseLocked() {
     const lock = path.join(this.#record(), 'locked');
@@ -191,7 +203,7 @@ class WorktreeRemoval {
   // Reads the note of an earlier removal: whether that removal took a part of the folder, and which files it took. None are
   // its own when others are missing than the first of its list, or, where it could still count them, another number.
   #earlier(there) {
-    const note = noteOf(this.#at, this.#fs);
+    const note = noteIn(this.#text);
     const missing = note?.commit === this.#commit ? note.files.filter(name => !there.has(path.join(this.#tree, name))) : [];
     const own = missing.every((name, index) => name === note.files[index]) && [undefined, missing.length].includes(note?.gone);
     this.#note = missing.length && own ? note : null;
@@ -205,10 +217,10 @@ class WorktreeRemoval {
     const there = this.#fs.lstatSync(this.#tree, { throwIfNoEntry: false }) ? this.#contents() : new Map();
     if (!there || [...there.keys()].some(at => at !== this.#tree)) keep(`its Git pointer file is missing, so what is in it cannot be compared with its commit; ${TIE}`);
     this.#commit = this.#ask(['rev-parse', 'HEAD^{commit}']).trim();
-    this.#note = noteOf(this.#at, this.#fs);
+    this.#note = noteIn(this.#text);
     // Git writes its list of files anew when somebody puts them back.
     const written = name => this.#fs.statSync(path.join(this.#at, name)).mtimeMs;
-    if (this.#note?.commit !== this.#commit || !this.#note.ending || written('index') > written(NOTE)) keep(`its files are not there, and no clean-up took them all; ${MOVED}`);
+    if (this.#note?.commit !== this.#commit || !this.#note.ended || written('index') > written(NOTE)) keep(`its files are not there, and no clean-up took them all; ${MOVED}`);
     this.#there = there;
   }
 
@@ -259,6 +271,17 @@ class WorktreeRemoval {
     this.#fs.writeFileSync(path.join(this.#at, NOTE), `${flag === 'a' ? '\n' : ''}${JSON.stringify({ ...said, run: this.#run })}\n`, { flag, flush: true });
   }
 
+  // Another removal may have begun since the look: what it wrote stays, or the next look takes the files it took for lost.
+  #begin(files) {
+    if (noteText(this.#at, this.#fs) !== this.#text) keep(CHANGED);
+    if (this.#note) { this.#write(this.#lost ? {} : { pointer: true }); return; }
+    const beside = this.#text !== null && (noteIn(this.#text)?.open ?? true);
+    try { this.#write({ commit: this.#commit, files, beside }, this.#text === null ? 'wx' : 'w'); } catch (error) {
+      if (error.code === 'EEXIST') keep(CHANGED);
+      throw error;
+    }
+  }
+
   // Nothing goes when a second look differs or the folder's record names new work. The files go first, in the order of the
   // note, then the folders, and after one more check the file that ties the worktree to its repository and the folder.
   remove() {
@@ -270,7 +293,7 @@ class WorktreeRemoval {
     check();
     const inside = [...there].reverse().filter(([at]) => at !== this.#tree && at !== this.#tie);
     const files = this.#note?.files || inside.filter(([, mark]) => mark !== FOLDER).map(([at]) => path.relative(this.#tree, at).replaceAll(path.sep, '/'));
-    if (this.#note) this.#write({}); else this.#write({ commit: this.#commit, files }, 'w');
+    this.#begin(files);
     let gone = 0;
     let next = this.#tree;
     const take = (at) => { next = at; if (there.has(at)) this.#removeOne(at); };
@@ -279,8 +302,9 @@ class WorktreeRemoval {
       for (const [at, mark] of inside) if (mark === FOLDER) take(at);
       check();
       if (there.has(this.#tie) && this.#fs.readdirSync(this.#tree).length > 1) keep(CHANGED);
-      this.#write({ ending: true });
-      [this.#tie, this.#tree].forEach(take);
+      take(this.#tie);
+      this.#write({ pointer: false });
+      take(this.#tree);
     } catch (error) {
       // Without this line the next look still knows the files by their order.
       try { this.#write({ gone }); } catch { /* the reason below is the one to tell */ }

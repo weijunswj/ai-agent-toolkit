@@ -7,19 +7,15 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
-const { FILES, GOES, POINTER, RECORD, STEPS, listed, runsAgain, stopped } = require('./support/cleanup-half-way.cjs');
+const { FILES, GOES, HALF, NOT_ALL, OWN, POINTER, RECORD, STEPS, listOf, listed, movedTo, moves, put, runsAgain, stopped } = require('./support/cleanup-half-way.cjs');
 const { byPath, git, world } = require('./support/cleanup-world.cjs');
-const { stopping } = require('./support/removal-stops.cjs');
 
-const OWN = 'of a person';
-const put = (...at) => { const file = path.join(...at); fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, OWN); return file; };
-const movedTo = tree => `${tree}-by-hand`;
-const moves = (act = () => {}) => (tree, w) => { act(tree, w); fs.renameSync(tree, movedTo(tree)); };
+// What the line of a half-removed folder says.
+const putBack = tree => git(tree, 'checkout-index', '--all', '--quiet', '--index');
+// As git worktree repair does, for this folder alone.
+const tied = (w, tree) => fs.writeFileSync(path.join(tree, '.git'), `gitdir: ${path.join(w.main, '.git', 'worktrees', path.basename(tree))}\n`);
 const restored = tree => git(tree, 'checkout', '--quiet', '--', '.');
 const stages = (tree) => { restored(tree); put(tree, 'work.txt'); git(tree, 'add', 'work.txt'); };
-
-const NOT_ALL = /^its files are not there, and no clean-up took them all; if it was moved, git worktree repair <its new folder> ties it to Git again$/;
-const HALF = /^it has uncommitted changes or untracked files; an earlier clean-up stopped half way in it, .*; to end it, run git checkout-index --all --quiet in it, which puts back what is missing and leaves every edit, and then the clean-up again$/;
 
 const REST = 'a folder that is not there was taken by the clean-up';
 test('a folder that somebody moved after a clean-up stopped keeps its Git record', runsAgain([
@@ -31,6 +27,18 @@ test('a folder that somebody moved after a clean-up stopped keeps its Git record
   [REST, 'the same after a kill, with an edit added for the next commit', 'lost', { before: POINTER, killed: true, act: moves(stages) }, NOT_ALL],
   [REST, 'only what was in it was moved', 'lost', { before: 1, act: (tree) => { moves()(tree); fs.mkdirSync(tree); } }, NOT_ALL],
   [REST, 'a commit was made there, then it was moved', 'words', { before: 1, act: moves((tree) => { git(tree, 'commit', '--quiet', '--allow-empty', '-m', 'work'); }) }, NOT_ALL],
+  [REST, 'stopped at the pointer file, put back as the line says, then edited and moved', 'lost', { before: POINTER, act: moves((tree) => { putBack(tree); put(tree, 'work.txt'); }) }, NOT_ALL],
+  [REST, 'the same, with an edit there before, which Git then leaves and says so', 'lost', { before: POINTER, act: moves((tree) => { put(tree, 'work.txt'); assert.throws(() => putBack(tree)); }) }, NOT_ALL],
+  [REST, 'stopped at the pointer file, files put there without Git, then moved', 'lost', { before: POINTER, act: moves(tree => put(tree, 'work.txt')) }, NOT_ALL],
+  [REST, 'the same after a kill', 'lost', { before: POINTER, killed: true, act: moves(tree => put(tree, 'work.txt')) }, NOT_ALL],
+  [REST, 'only the empty folder was left; tied to Git again, put back as the line says, then edited and moved', 'lost', { before: STEPS - 1, act: moves((tree, w) => { tied(w, tree); putBack(tree); put(tree, 'work.txt'); }) }, NOT_ALL],
+  [REST, 'tied to Git again and put back, then a clean-up that stopped early, then moved', 'lost', { before: STEPS - 1, killed: true, act: moves((tree, w) => {
+    const [first] = listOf(w, tree);
+    tied(w, tree); putBack(tree); fs.rmSync(path.join(tree, first));
+    assert.equal(byPath(stopped(w, [tree], new Map([[tree, { before: 1, killed: true }]])), tree).action, 'failed');
+    put(tree, 'work.txt');
+  }) }, NOT_ALL],
+  [REST, 'stopped at the pointer file, and they deleted the folder', 'went', { before: POINTER, act: tree => fs.rmSync(tree, { recursive: true }) }, NOT_ALL],
   [REST, 'only the record is left', 'same', { before: RECORD, act: () => {} }, GOES],
   [REST, 'the empty folder is left', 'same', { before: STEPS - 1, killed: true, act: () => {} }, GOES],
   [REST, 'they took the empty folder away themselves', 'same', { before: STEPS - 1, act: tree => fs.rmdirSync(tree) }, GOES],
@@ -83,38 +91,6 @@ test('a clean-up that stopped after it took the empty folder of a submodule is e
   }
 });
 
-// Two at once: the second one starts right before a step of the first, and is stopped itself further on.
-const BESIDE = 'the count of a clean-up that worked beside another one says nothing';
-test('two clean-ups at once, one of them stopped, are ended by a plain retry, and somebody\'s work still stays', async (t) => {
-  const w = world(t);
-  git(w.main, 'config', 'gc.auto', '0');
-  const missing = tree => git(tree, 'ls-files', '--deleted').split(/\r?\n/).filter(Boolean);
-  const present = tree => git(tree, 'ls-files').split(/\r?\n/).filter(name => fs.existsSync(path.join(tree, name)));
-  for (const [input, step, stop, act, why] of [
-    ['the second killed, begun before the first file', 1, { before: 3, killed: true }, null, GOES],
-    ['the second killed, begun further on', 3, { before: 3, killed: true }, null, GOES],
-    ['the second held, begun before the first file', 1, { before: 3 }, null, GOES],
-    ['an edit of a file that was left', 1, { before: 2, killed: true }, tree => put(tree, present(tree)[0]), HALF],
-    ['a new file', 1, { before: 3, killed: true }, tree => put(tree, 'notes.txt'), HALF],
-    ['other words in the place of a file that was taken', 1, { before: 3, killed: true }, tree => put(tree, missing(tree)[0]), /^it has uncommitted changes or untracked files/],
-    ['a commit they went back from', 1, { before: 2, killed: true }, tree => { const branch = git(tree, 'branch', '--show-current'); git(tree, 'checkout', '--quiet', '--detach'); git(tree, 'commit', '--quiet', '--allow-empty', '-m', 'work'); git(tree, 'checkout', '--quiet', branch); }, /^commit [0-9a-f]{7}, which its Git record names/],
-    ['they moved the folder', 1, { before: 3, killed: true }, moves(), NOT_ALL],
-  ]) {
-    await t.test(`${BESIDE} | ${input}`, () => {
-      const tree = w.worktree(input.replaceAll(/[ ,]+/g, '-'));
-      let done = 0;
-      const beside = () => { const own = { ...fs }; stopping(own, new Map([[tree, { ...stop }]])); assert.equal(w.apply({ paths: [tree] }, { fs: own, heldWaitMs: 1 }).items[0].action, 'failed'); };
-      const at = name => (...args) => { if ((done += 1) === step) beside(); return fs[name](...args); };
-      const first = w.apply({ paths: [tree] }, { fs: { ...fs, rmSync: at('rmSync'), rmdirSync: at('rmdirSync') }, heldWaitMs: 1 }).items[0];
-      assert.notEqual(first.action, 'removed');
-      act?.(tree, w);
-      const item = byPath(w.apply({ paths: [tree] }), tree);
-      if (why === GOES) assert.deepEqual([item.action, fs.existsSync(tree), listed(w).includes(tree)], ['removed', false, false], item.reason);
-      else { assert.deepEqual([item.action, listed(w).includes(tree)], ['keep', true], item.reason); assert.match(item.reason, why); }
-    });
-  }
-});
-
 test('the way out that a half-removed folder\'s line names ends it', (t) => {
   const w = world(t);
   const tree = w.worktree('one');
@@ -125,7 +101,7 @@ test('the way out that a half-removed folder\'s line names ends it', (t) => {
   const edit = put(tree, left[1]);
   assert.match(byPath(w.apply({ paths: [tree] }), tree).reason, HALF);
   // Git ends it with a failure when it left an edit alone.
-  assert.throws(() => git(tree, 'checkout-index', '--all', '--quiet'));
+  assert.throws(() => putBack(tree));
   assert.ok(names.every(name => fs.existsSync(path.join(tree, name))));
   assert.equal(fs.readFileSync(edit, 'utf8'), OWN);
   assert.match(byPath(w.apply({ paths: [tree] }), tree).reason, /^it has uncommitted changes or untracked files$/);

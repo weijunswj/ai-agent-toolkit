@@ -18,7 +18,7 @@ const restored = tree => git(tree, 'checkout', '--quiet', '--', '.');
 const noteOf = tree => path.join(git(tree, 'rev-parse', '--absolute-git-dir'), 'toolkit-removal');
 const listOf = tree => JSON.parse(fs.readFileSync(noteOf(tree), 'utf8').split('\n')[0]).files;
 
-const HALF = '; an earlier clean-up stopped half way in it, and what that took is in commit [0-9a-f]{7}; to end it, run git checkout-index --all --quiet in it, .* the clean-up again';
+const HALF = '; an earlier clean-up stopped half way in it, and what that took is in commit [0-9a-f]{7}; to end it, run git checkout-index --all --quiet --index in it, .* the clean-up again';
 const CHANGED = /^it has uncommitted changes or untracked files$/;
 const DIRTY = new RegExp(`^it has uncommitted changes or untracked files${HALF}$`);
 
