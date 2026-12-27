@@ -7,7 +7,6 @@
 const assert = require('node:assert/strict');
 const { spawnSync } = require('node:child_process');
 const fs = require('node:fs');
-const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
 const { git, world } = require('./support/cleanup-world.cjs');
@@ -31,16 +30,17 @@ test('the merge train drops the record of its own temporary worktree and of no o
     await t.test(input, () => {
       const f = fixture(t);
       const made = byHand(f.repo, path.join(f.root, 'theirs'));
-      const had = fs.readdirSync(os.tmpdir()).filter(name => /^merge-train-[^bt]/.test(name));
+      const temp = path.join(f.root, 'temp');
+      fs.mkdirSync(temp);
       let drops = 0;
       const { run } = loadWithCommands('toolkit-merge-train.cjs', ['run'], (program, args, options) => (args[0] === 'worktree' && args[1] === 'remove' && refuses(drops += 1)
-        ? { status: 128, stdout: '', stderr: 'fatal: a file is in use' } : spawnSync(program, args, options)), os.tmpdir());
+        ? { status: 128, stdout: '', stderr: 'fatal: a file is in use' } : spawnSync(program, args, options)), temp);
       const built = run(['build', '--manifest', f.manifestFile({ members: [f.member(1, f.branch('pr-1', { 'b.txt': 'b\n' }))] }), '--branch', 'toolkit-train/one', '--main', 'main', '--live', f.noTrains, '--out', path.join(f.root, 'out.json')], f.repo, f.opts);
       assert.equal(built.ok, true, JSON.stringify(built));
       assert.ok(drops > 0);
       assert.deepEqual(records(f.repo), ['theirs']);
       assert.ok(git(f.repo, 'worktree', 'list', '--porcelain').includes(`HEAD ${made}`));
-      assert.deepEqual(fs.readdirSync(os.tmpdir()).filter(name => /^merge-train-[^bt]/.test(name) && !had.includes(name) && fs.existsSync(path.join(os.tmpdir(), name, 'tree', 'VERSION'))), []);
+      assert.deepEqual(fs.readdirSync(temp), []);
     });
   }
 });
