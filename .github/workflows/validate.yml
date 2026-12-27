@@ -171,10 +171,12 @@ jobs:
             families: fault-stall+governance-session
           - name: fault-stall-closure and 1 more
             families: fault-stall-closure+merge-folder
-          - name: gate-chat and 1 more
-            families: gate-chat+merge-auto
+          - name: gate-chat
+            families: gate-chat
           - name: issue-closure and 1 more
             families: issue-closure+merge-train
+          - name: merge-auto
+            families: merge-auto
           - name: merge-launch
             families: merge-launch
           - name: merge-sequence

@@ -113,13 +113,14 @@ const { spawnSync } = require('node:child_process');
 const { findBlocks } = require('./toolkit-managed-block.cjs');
 const noteFacts = require('./toolkit-memory-tidy-facts.cjs');
 const {
-  INDEX, START_LINES, START_BYTES, MAX_NOTE, STRICT_UTF8, RELATIVE_PATH, TidyError, sha, normOrigin, git,
+  INDEX, START_LINES, START_BYTES, MAX_NOTE, STRICT_UTF8, RELATIVE_PATH, TidyError, sha, normOrigin, originOf, git,
   repositoryAt, transcriptFolders, frontmatter, readIssueStates, indexLines, indexProblems, filesIn,
   readFolder,
 } = require('./toolkit-memory-tidy-read.cjs');
 const tombstones = require('./toolkit-memory-tidy-tombstones.cjs');
 const { countLines, linesAbove, quoteBelow, quoteContext, quoted, saidUnits, textsAt } = require('./toolkit-memory-tidy-words.cjs');
 const { VERDICTS, actionOf, ownerList, previewText, problemWords } = require('./toolkit-memory-tidy-text.cjs');
+const { writeMemoryTidy } = require('../../skills/github-program-reconciler/scripts/programme-attention-cache.cjs');
 
 const ROOT = path.resolve(__dirname, '..', '..');
 const SCHEMA = 'toolkit-memory-tidy/3';
@@ -160,6 +161,9 @@ const inside = (child, parent) => { const rel = path.relative(parent, child); re
 const projectName = folder => folder.replace(/[^A-Za-z0-9]/g, '-');
 const plural = (count, word) => `${count} ${word}${count === 1 ? '' : 's'}`;
 const kb = bytes => `${(bytes / 1024).toFixed(1)} KB`;
+// Whether a failed read left something unread; what is not there holds nothing.
+const unreadable = error => Boolean(error.code) && !['ENOENT', 'ENOTDIR'].includes(error.code);
+const holdsNotes = folder => { try { return fs.readdirSync(folder).some(name => name.endsWith('.md')); } catch (error) { return unreadable(error); } };
 // A failed read's reason for a visible note: its error code, else the start of its message.
 const reasonOf = error => (error && /^[A-Z][A-Z0-9_]{2,60}$/.test(String(error.code)) ? error.code : String((error && error.message) || 'no answer').slice(0, 80));
 
@@ -256,11 +260,11 @@ class MemoryTidy {
 
   // The memory folder `autoMemoryDirectory` names, and the settings file it came from, or null.
   // Precedence follows Claude Code's settings order: local over project over user.
-  #settingFolder(repository) {
+  #settingFolder(repository, unread = []) {
     const files = [path.join(repository.main, '.claude', 'settings.local.json'), path.join(repository.main, '.claude', 'settings.json'), path.join(this.#configDir, 'settings.json')];
     for (const file of files) {
       let value;
-      try { value = JSON.parse(fs.readFileSync(file, 'utf8')).autoMemoryDirectory; } catch { continue; }
+      try { value = JSON.parse(fs.readFileSync(file, 'utf8')).autoMemoryDirectory; } catch (error) { if (unreadable(error)) unread.push(file); continue; }
       if (typeof value !== 'string' || !value) continue;
       const folder = value.startsWith('~/') ? path.join(this.#home, value.slice(2)) : value;
       if (path.isAbsolute(folder)) return { folder: path.resolve(folder), from: file };
@@ -268,14 +272,16 @@ class MemoryTidy {
     return null;
   }
 
-  // The repository's memory folders on this computer: { repository, included, unresolved, empty, others }.
+  // The repository's memory folders on this computer: { repository, included, unresolved, empty, others, unread }, `unread`
+  // the folders and settings files that are there and could not be read.
   find() {
     const repository = this.#repository();
     const projects = path.join(this.#configDir, 'projects');
     const included = [];
     const unresolved = [];
+    const unread = [];
     const add = (list, folder, kind, extra = {}) => { if (![...included, ...unresolved].some(entry => canon(entry.path) === canon(folder))) list.push({ id: folderId(folder), path: folder, kind, ...extra }); };
-    const setting = this.#settingFolder(repository);
+    const setting = this.#settingFolder(repository, unread);
     if (setting) add(included, setting.folder, 'setting', { from: setting.from });
     const named = this.#environment.CLAUDE_CODE_PROJECT_DIR_NAME && this.#environment.CLAUDE_CONFIG_DIR ? this.#environment.CLAUDE_CODE_PROJECT_DIR_NAME : null;
     if (named && RELATIVE_PATH.test(named) && !named.includes('/')) add(included, path.join(projects, named, 'memory'), 'named');
@@ -283,14 +289,14 @@ class MemoryTidy {
     let empty = 0;
     let others = 0;
     let entries = [];
-    try { entries = fs.readdirSync(projects, { withFileTypes: true }).filter(entry => entry.isDirectory()); } catch { /* no projects yet */ }
+    try { entries = fs.readdirSync(projects, { withFileTypes: true }).filter(entry => entry.isDirectory()); } catch (error) { if (unreadable(error)) unread.push(projects); /* else no projects yet */ }
     const repositories = new Map();
     const identity = folder => { if (!repositories.has(folder)) repositories.set(folder, repositoryAt(folder)); return repositories.get(folder); };
     for (const entry of entries.sort((a, b) => (a.name < b.name ? -1 : 1))) {
       const project = path.join(projects, entry.name);
       const memory = path.join(project, 'memory');
       let hasNotes = false;
-      try { hasNotes = fs.readdirSync(memory).some(name => name.endsWith('.md')); } catch { continue; }
+      try { hasNotes = fs.readdirSync(memory).some(name => name.endsWith('.md')); } catch (error) { if (unreadable(error)) unread.push(memory); continue; }
       const mine = entry.name === mainName || entry.name.startsWith(`${mainName}-`);
       if (!hasNotes) { if (mine) empty += 1; continue; }
       const kind = this.#classify(project, repository, identity);
@@ -298,7 +304,7 @@ class MemoryTidy {
       else if (kind) add(included, memory, kind);
       else if (mine) others += 1;
     }
-    return { repository, included, unresolved, empty, others, setting, named, identity };
+    return { repository, included, unresolved, empty, others, unread, setting, named, identity };
   }
 
   // Whose memory a Claude Code project folder holds, from the working folders its chats recorded:
@@ -347,7 +353,8 @@ class MemoryTidy {
     };
     for (const folder of found.included) describe(folder, capital(FOLDER_KINDS[folder.kind]) + (folder.from ? ` (from ${folder.from})` : ''));
     for (const folder of found.unresolved) describe(folder, 'Unresolved (no chat in it names a folder that still exists; left out unless check gets --include with this path)');
-    if (!found.included.length && !found.unresolved.length) out.push('- **No memory notes** for this repository on this computer.');
+    if (found.unread.length) out.push(`- **Not read:** ${found.unread.map(file => `\`${file}\``).join(', ')}; whether notes of this repository are there is not known.`);
+    else if (!found.included.length && !found.unresolved.length) out.push('- **No memory notes** for this repository on this computer.');
     out.push(`- **Empty memory folders:** ${found.empty} (left alone).`);
     if (found.others) out.push(`- **Folders of other repositories with a similar name:** ${found.others} (left alone).`);
     out.push('- **Not visible here:** a memory folder set by a policy or --settings `autoMemoryDirectory`.');
@@ -453,7 +460,7 @@ class MemoryTidy {
 
   // Whether this is the Toolkit repository itself (its origin is this release's own).
   #isToolkit(repository) {
-    if (this.#toolkitOrigin === undefined) this.#toolkitOrigin = normOrigin(git(this.#root, ['config', '--get', 'remote.origin.url']));
+    if (this.#toolkitOrigin === undefined) this.#toolkitOrigin = originOf(this.#root);
     return Boolean(this.#toolkitOrigin) && repository.origin() === this.#toolkitOrigin;
   }
 
@@ -577,8 +584,7 @@ class MemoryTidy {
   // The repository a tie names, as { owner, name }, when it is this repository's github.com origin
   // (a bare #n means it), else null: no other repository is read.
   static #tieRepository(tie, repository) {
-    const match = /^github\.com\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)$/.exec(repository.origin() || '');
-    const own = match ? `${match[1]}/${match[2]}` : null;
+    const own = slugOf(repository.origin());
     const named = tie.repository ? tie.repository.toLowerCase() : own;
     if (!named || named !== own) return null;
     const [owner, name] = named.split('/');
@@ -784,6 +790,10 @@ class MemoryTidy {
 
   verify({ worksheet }) {
     const { sheet, folders, plan, now } = this.#checked(worksheet);
+    const { repository, included, unresolved, unread } = this.find();
+    const missing = [...included.filter(folder => !folders.some(row => row.id === folder.id)).map(folder => folder.path), ...unread];
+    if (missing.length) throw new TidyError('TIDY_STALE', `The worksheet leaves out ${missing.join(', ')}, so its list would not be of every note (a folder made since, or one that could not be read). Run check again.`);
+    const left = unresolved.filter(folder => !folders.some(row => row.id === folder.id));
     this.#confirmFindings(sheet, now);
     const about = new Map(sheet.notes.filter(row => actionOf(row) !== 'keep').map(row => [row.n, this.#about(row, folders, sheet.notes)]));
     const list = ownerList({ sheet, about, repository: repoName(sheet.repository.origin, sheet.repository.main), where: this.#where(folders), lines: now.indexTexts, plan });
@@ -798,7 +808,21 @@ class MemoryTidy {
     let earlier = '';
     try { earlier = fs.readFileSync(summaryFile, 'utf8').split('\n## Answers\n\n')[1] || ''; } catch { /* first run */ }
     fs.writeFileSync(summaryFile, `${summary}${earlier}`);
-    return { plan, list, summaryFile, counts: countsLine(sheet) };
+    return { plan, list, summaryFile, counts: countsLine(sheet), left, keep: () => this.#keepList(repository, { notes: sheet.notes.length, left: left.length }) };
+  }
+
+  // Keeps that this repository has no note here, so nothing to judge: { unkept } (as #keepList). Null: there is one, or something was not read.
+  keepNone() {
+    const { repository, included, unresolved, unread } = this.find();
+    return unread.length || [...included, ...unresolved].some(folder => holdsNotes(folder.path)) ? null : { unkept: this.#keepList(repository, { notes: 0, left: 0 }) };
+  }
+
+  // Keeps on this computer that the list was printed, for a takeover's memory step (programme-takeover-steps.cjs memoryProof). Only a github.com
+  // repository has takeovers, so any other keeps nothing. Why nothing was kept, in words, or null.
+  #keepList(repository, { notes, left }) {
+    const slug = slugOf(repository.origin());
+    if (!slug) return NO_TAKEOVER;
+    return writeMemoryTidy(slug, { at: this.#now().toISOString(), notes, left }, { home: this.#home }) ? null : NOT_KEPT;
   }
 
   // A row's folder in words, when the tidy covers more than one.
@@ -1227,6 +1251,11 @@ const tieText = tie => `${tie.repository || ''}#${tie.issue}`;
 const capital = text => text.charAt(0).toUpperCase() + text.slice(1);
 // The repository's short name: the last two parts of its origin (owner/name), else its folder name.
 const repoName = (origin, main) => (origin ? origin.split(/[\\/:]+/).filter(Boolean).slice(-2).join('/') : path.basename(main));
+// `owner/name` of a github.com origin (normOrigin), else null.
+const slugOf = origin => /^github\.com\/([a-z0-9_.-]+\/[a-z0-9_.-]+)$/.exec(origin || '')?.[1] ?? null;
+const NO_TAKEOVER = 'This repository\'s origin is no github.com address, so nothing was kept for a takeover\'s memory step: only a github.com repository has takeovers.';
+const NOT_KEPT = 'This run could not be kept on this computer, so a takeover\'s memory step will not see it: run it again before you mark that step.';
+const leftText = count => `${plural(count, 'unresolved folder')} left out`;
 const repoLabel = repository => repoName(repository.origin(), repository.main);
 
 // What check carried over from an earlier worksheet, for the agent.
@@ -1350,6 +1379,8 @@ function main(argv = process.argv.slice(2), { stdout = process.stdout, stderr = 
       case 'check': {
         const { file, sheet, carried } = tidy.check({ out: options.out, include: options.include, carry: options.carry });
         say(`Worksheet written: ${file}\n${plural(sheet.notes.length, 'note')} and ${plural(sheet.index.length, 'index row')} to judge, against Toolkit ${sheet.release.version}. Fill one verdict per note, then run verify. Compare ${sheet.release.version} with the Toolkit version your session started with; if they differ, refresh first.`);
+        const none = sheet.notes.length ? null : tidy.keepNone();
+        if (none) say(`No memory notes for this repository on this computer: there is nothing to judge.${none.unkept ? `\n${none.unkept}` : ''}`);
         if (carried) say(carriedText(carried, options.carry, sheet));
         const flagged = sheet.notes.filter(row => row.flags.includes('issue-closed'));
         if (flagged.length) say(`Workaround notes whose fix task has closed: ${flagged.map(row => `${row.n}. ${row.file} (${row.named['issue-closed'].join(', ')})`).join(', ')}. Check that the fix shipped in this release before you list it: if it did, give the note the outdated verdict with this release's quote or the path it lacks, and the owner's list marks it; if not, judge it as usual. Nothing goes until the owner picks it and says yes to the exact preview.`);
@@ -1367,8 +1398,11 @@ function main(argv = process.argv.slice(2), { stdout = process.stdout, stderr = 
         return 0;
       }
       case 'verify': {
-        const { list, summaryFile, counts } = tidy.verify({ worksheet: options.worksheet });
+        const { list, summaryFile, counts, left, keep } = tidy.verify({ worksheet: options.worksheet });
         say(`${list}\n\nStore summary written (file names, verdicts and cited Toolkit text only): ${summaryFile}\nFor GitHub (counts only): ${counts}`);
+        if (left.length) say(`${capital(leftText(left.length))}, no chat in it names a folder that still exists: ${left.map(folder => folder.path).join(', ')}. To judge its notes too, run check with --include and its path.`);
+        const unkept = keep();
+        if (unkept) say(unkept);
         return 0;
       }
       case 'preview': say(tidy.previewReport({ worksheet: options.worksheet, plan: options.plan, picks: options.picks }).text); return 0;

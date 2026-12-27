@@ -102,10 +102,10 @@ function writeNotes(memory) {
 const NO_PARENT = () => null;
 const NO_LANES = () => undefined;
 // `root` is the Toolkit release the tidy compares notes with (this checkout by default).
-function cli(w, argv, { env = w.env, cwd = w.main, files, refused, issues, programme = NO_PARENT, lanes = NO_LANES, root } = {}) {
+function cli(w, argv, { env = w.env, cwd = w.main, files, refused, issues, programme = NO_PARENT, lanes = NO_LANES, root, now = () => new Date('2026-11-26T10:00:00.000Z') } = {}) {
   let out = '';
   let err = '';
-  const code = tidyModule.main([...argv, '--repo-root', cwd], { stdout: { write: text => { out += text; return true; } }, stderr: { write: text => { err += text; return true; } }, environment: env, now: () => new Date('2026-11-26T10:00:00.000Z'), files, refused, issues, programme, lanes, ...(root ? { root } : {}) });
+  const code = tidyModule.main([...argv, '--repo-root', cwd], { stdout: { write: text => { out += text; return true; } }, stderr: { write: text => { err += text; return true; } }, environment: env, now, files, refused, issues, programme, lanes, ...(root ? { root } : {}) });
   return { code, out, err };
 }
 // For keep-all, which takes no --repo-root.

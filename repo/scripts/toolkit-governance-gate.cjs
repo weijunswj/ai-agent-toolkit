@@ -1693,7 +1693,7 @@ function verdictLine(verdict, registryOptions, programmeDeps, refresh = null, ho
   const later = !rulesAtStart && governedRulesCopy() !== null;
   const rules = state.state === 'ENABLED' && !later ? `\n\n${governedRules()}` : '';
   const text = fitLines(checkpoints, (kept, leftOut) => {
-    const more = leftOut ? [`Checkpoint: ${leftOut} more session${leftOut === 1 ? '' : 's'} here also failed their last turn's record (left out to keep this text within the host's session-start limit); each session's own ${programmeCommand('show --session <its id>', { userHome: programmeDeps.home })} shows it. ${FINDING_ACTIONS.checkpoint}`] : [];
+    const more = leftOut ? [`Checkpoint: ${leftOut} more session${leftOut === 1 ? '' : 's'} here also failed their last turn's record (left out to keep this text within the host's session-start limit); they are listed once these are settled. ${FINDING_ACTIONS.checkpoint}`] : [];
     return `${block}${[decidedLine(state, refresh, later ? RULES_WITH_MESSAGE : RULES_BELOW), ...(held ? [] : finish), ...unchecked, ...parts, ...permissions, ...lines, ...kept, ...more].join(' ')}${rules}`;
   }, stuck ? limit : room);
   return stuck ? text : lead(text);
@@ -1802,9 +1802,9 @@ function programmeLines(state, registryOptions = {}, deps = {}) {
   lines.push(...staleCopyLines(state, registryOptions, deps));
   lines.push(...noControllerLines(state, deps));
   try {
-    const checkpoint = require('../../skills/github-program-reconciler/scripts/programme-checkpoint.cjs');
-    for (const session of checkpoint.localSessionsFor(state.root, deps)) {
-      if (session.errors.pending) checkpoints.push(`Checkpoint: last turn's record failed (${session.errors.pending.code}); see ${programmeCommand('show --session <that session\'s id>', { userHome: deps.home })} (session ${session.hash.slice(0, 8)}). ${FINDING_ACTIONS.checkpoint}`);
+    const { unsavedWhy } = require('./toolkit-owed-unread.cjs');
+    for (const { name, hash, whose, byHand, code } of require('../../skills/github-program-reconciler/scripts/programme-checkpoint.cjs').failedRecordsAt(state.root, deps)) {
+      checkpoints.push(`Checkpoint: last turn's record failed for ${whose}: ${unsavedWhy(code)} (${code}); see ${programmeCommand(`show --session ${hash}`, { userHome: deps.home })}. ${FINDING_ACTIONS.checkpoint} ${byHand} Once checked, this ends the line: ${programmeCommand(`dispose --finding ${name} --reason "<what you found>" --controller --session <your writer name>`, { userHome: deps.home })}.`);
     }
   } catch { /* no checkpoint line */ }
   return { lines, checkpoints };

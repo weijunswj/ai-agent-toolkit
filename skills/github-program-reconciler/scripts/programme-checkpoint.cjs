@@ -59,25 +59,65 @@ function writeLocalBinding(binding, deps = {}) {
   writeJsonAtomically(bindingFile(binding.session_hash, deps), { schema: BINDING_SCHEMA, ...binding });
 }
 
+// The failures of a chat that nothing has ended yet, one for each piece of work it was on: `pending` the newest, `earlier`
+// the others. Each keeps whose turn it was, as the chat may be bound to other work by now, and how many `turns` failed.
 function readErrors(hash, deps = {}) {
   const value = readJson(errorsFile(hash, deps));
-  return { pending: value?.pending || null, recent: Array.isArray(value?.recent) ? value.recent : [] };
+  const list = part => (Array.isArray(part) ? part : []);
+  return { pending: value?.pending || null, earlier: list(value?.earlier), recent: list(value?.recent) };
+}
+const openErrors = ({ pending, earlier }) => (pending ? [pending, ...earlier] : earlier);
+const saveErrors = (hash, [pending = null, ...earlier], recent, deps) => writeJsonAtomically(errorsFile(hash, deps), { pending, ...(earlier.length ? { earlier } : {}), recent: recent.slice(-ERRORS_LIMIT) });
+
+const workKey = ({ repository, issue, assignment }) => `${String(repository).toLowerCase()}|${issue}|${assignment ?? ''}`;
+
+// Whose turn a kept failure was. One an older Toolkit kept names no task: it was the chat's present work only when the
+// chat was bound to it by then, else `issue` is null and only the controller's word ends it. This reading goes once
+// `show --session` prints no failure without its `issue` on any computer; none is written that way now.
+function workOf(error, binding) {
+  if (!error.issue && !(Date.parse(binding.bound_at) <= Date.parse(error.at))) return { repository: binding.repository, repo_root: binding.repo_root, issue: null, assignment: null };
+  const { repository, issue, assignment } = error.issue ? error : binding;
+  // In the chat's present folder, else (another repository's) where it was then.
+  const here = String(repository).toLowerCase() === String(binding.repository).toLowerCase();
+  return { repository, repo_root: here ? binding.repo_root : error.repo_root, issue, assignment: assignment ?? null };
 }
 
-// A failure is kept locally; the next journal write carries its code so the controller sees it, and
+const sameReturn = (a, b) => Boolean(a && b) && a.id === b.id && a.at_head === b.at_head;
+
+// A failure is kept locally; the next journal write of the same work carries its code so the controller sees it, and
 // `show --session` lists the recent ones. The message never holds a secret: it is the error code's text.
-function recordError(hash, code, message, deps = {}) {
+// `lost` are queued turns of one piece of work that were not written: the failure is theirs, whatever the chat is on now.
+// `entry` is the return the turn gave, where its block could be read and its id was free.
+function recordError(hash, code, message, deps = {}, { lost = null, entry: given = null } = {}) {
   try {
     const errors = readErrors(hash, deps);
-    const entry = { code: /^[A-Z][A-Z0-9_]{0,63}$/.test(String(code)) ? code : 'CHECKPOINT_FAILED', at: now(deps), message: String(message || '').slice(0, 300) };
-    writeJsonAtomically(errorsFile(hash, deps), { pending: { code: entry.code, at: entry.at }, recent: [...errors.recent, entry].slice(-ERRORS_LIMIT) });
+    const open = openErrors(errors);
+    const binding = readLocalBinding(hash, deps) || {};
+    const { repository, repo_root, issue, assignment } = { ...binding, ...(validWork(lost?.[0]) ? lost[0] : {}) };
+    const before = open.find(error => workKey(workOf(error, binding)) === workKey({ repository, issue, assignment }));
+    // Each open failure has a time of its own, which its name holds, so a word for one never ends another.
+    const at = new Date(Math.max(Date.parse(now(deps)), ...open.map(error => Date.parse(error.at) + 1 || 0))).toISOString();
+    const entry = { code: /^[A-Z][A-Z0-9_]{0,63}$/.test(String(code)) ? code : 'CHECKPOINT_FAILED', at, message: String(message || '').slice(0, 300) };
+    // A turn that fails in two ways (`deps.turn`) is one turn. An older Toolkit's failure counts none, and stays so.
+    const again = !lost && before && deps.turn && before.turn === deps.turn;
+    const more = lost ? lost.length : again ? 0 : 1;
+    const turns = before ? before.turns && before.turns + more : more;
+    // The one return that is lost, known only while one turn failed and each way it failed names the same.
+    const gave = lost?.length === 1 && validQueueItem(lost[0]) ? lost[0].entry : given;
+    const named = gave ? { id: gave.return_id, at_head: gave.at_head ?? null } : null;
+    const returned = !before || (again && sameReturn(before.returned, named)) ? named : null;
+    saveErrors(hash, [{ code: entry.code, at, repository, repo_root, issue, assignment, turns, turn: lost ? before?.turn : deps.turn, returned }, ...open.filter(error => error !== before)], [...errors.recent, entry], deps);
   } catch { /* the hook never fails because its error log could not be written */ }
 }
 
-function clearPending(hash, deps = {}) {
+// Ends the failure of the time `at` alone; a `reason` stays in the recent ones. False: it is still there, or a newer one
+// of its work is, and is reported again next time.
+function clearPending(hash, at, deps = {}, reason = null) {
   const errors = readErrors(hash, deps);
-  if (!errors.pending) return;
-  try { writeJsonAtomically(errorsFile(hash, deps), { pending: null, recent: errors.recent }); } catch { /* reported again next time */ }
+  const open = openErrors(errors);
+  if (!open.some(error => error.at === at)) return false;
+  const settled = reason === null ? [] : [{ code: 'SETTLED', at: now(deps), message: String(reason).slice(0, 300) }];
+  try { saveErrors(hash, open.filter(error => error.at !== at), [...errors.recent, ...settled], deps); return true; } catch { return false; }
 }
 
 function now(deps) { return (deps.now || (() => new Date().toISOString()))(); }
@@ -228,9 +268,9 @@ function readQueue(hash, deps = {}) { return loadQueue(hash, deps).entries; }
 
 // A queued turn as `queueEntry` writes it: its time, repository, issue and assignment, and facts and a
 // return entry a journal would accept. Anything else (a hand edit) is skipped, never replayed.
+const validWork = item => typeof item?.repository === 'string' && Number.isSafeInteger(item.issue) && item.issue >= 1 && typeof item.assignment === 'string' && Boolean(item.assignment);
 function validQueueItem(item) {
-  if (!item || typeof item !== 'object' || typeof item.at !== 'string' || Number.isNaN(Date.parse(item.at))) return false;
-  if (typeof item.repository !== 'string' || !Number.isSafeInteger(item.issue) || item.issue < 1 || typeof item.assignment !== 'string' || !item.assignment) return false;
+  if (!validWork(item) || typeof item.at !== 'string' || Number.isNaN(Date.parse(item.at))) return false;
   const state = require('./programme-state.cjs');
   const probe = { schema: state.SCHEMA.journal, repository: 'probe/probe', issue: 1, assignment: 'probe', session_hash: '0'.repeat(16),
     completion_mode: 'native', route: null, seq: 1, checkpoint: item.facts ?? null, returns: item.entry ? [item.entry] : [], last_error: null };
@@ -252,12 +292,22 @@ function loadQueue(hash, deps = {}) {
   return { entries, expired: valid.filter(item => !entries.includes(item)), invalid, noted: new Set(Array.isArray(doc.noted) ? doc.noted.filter(key => typeof key === 'string') : []) };
 }
 
-// Records one note for the turns in `items` not noted before, and remembers them in the queue file,
-// so a write that keeps failing never repeats it.
+// One failure for each piece of work whose queued turns were not written. A damaged entry that names none counts as the
+// chat's present work.
+function recordLost(hash, code, items, message, deps) {
+  const keyOf = item => workKey(validWork(item) ? item : {});
+  for (const key of new Set(items.map(keyOf))) {
+    const lost = items.filter(item => keyOf(item) === key);
+    recordError(hash, code, message(lost), deps, { lost });
+  }
+}
+
+// Notes the turns in `items` not noted before, and remembers them in the queue file, so a write that keeps failing never
+// repeats it.
 function noteOnce(hash, loaded, items, code, message, deps) {
   const fresh = items.filter(item => !loaded.noted.has(queueKey(item)));
   if (!fresh.length) return;
-  recordError(hash, code, message(fresh), deps);
+  recordLost(hash, code, fresh, message, deps);
   for (const item of fresh) loaded.noted.add(queueKey(item));
   try {
     const doc = readJson(queueFile(hash, deps));
@@ -278,7 +328,7 @@ function queueEntry(hash, item, deps = {}) {
   noteDropped(hash, loaded, deps);
   const entries = [...loaded.entries, item];
   const kept = entries.slice(-QUEUE_LIMIT);
-  if (kept.length < entries.length) recordError(hash, 'QUEUE_FULL', `The offline queue keeps the newest ${QUEUE_LIMIT} turns; ${entries.length - kept.length} older one was dropped.`, deps);
+  recordLost(hash, 'QUEUE_FULL', entries.slice(0, -QUEUE_LIMIT), lost => `The offline queue keeps the newest ${QUEUE_LIMIT} turns; ${lost.length} older one was dropped.`, deps);
   // Only notes for turns still queued are kept.
   const noted = [...loaded.noted].filter(key => kept.some(entry => queueKey(entry) === key));
   writeJsonAtomically(queueFile(hash, deps), { schema: QUEUE_SCHEMA, entries: kept, ...(noted.length ? { noted } : {}) });
@@ -311,7 +361,8 @@ function mergedBindingOf(repoRoot, deps = {}) {
 // One checkpoint for a bound session. Returns { outcome, ... } and throws only for a programme error
 // the caller records. `UNBOUND` means no binding for this session or repository: nothing else ran.
 // `QUEUED` means the turn was kept in the offline queue (see above).
-function runCheckpoint({ sessionId, message = null }, deps = {}) {
+function runCheckpoint({ sessionId, message = null }, given = {}) {
+  const deps = { turn: crypto.randomUUID(), ...given };
   const hash = sessionHash(sessionId);
   const local = readLocalBinding(hash, deps);
   if (!local) return { outcome: 'UNBOUND' };
@@ -323,7 +374,7 @@ function runCheckpoint({ sessionId, message = null }, deps = {}) {
     if (parsed.error) recordError(hash, parsed.error, 'The toolkit-return block could not be read; it was not recorded.', deps);
     const facts = collectFacts(local.repo_root, deps);
     // Each turn names the repository, issue and assignment it belongs to; a replay skips any other.
-    const queued = queueEntry(hash, { at: deps.now ? deps.now() : new Date().toISOString(), repository: String(local.repository).toLowerCase(), issue: local.issue, assignment: local.assignment, facts, entry: parsed.entry }, deps);
+    const queued = queueEntry(hash, { at: deps.now ? deps.now() : new Date().toISOString(), repository: String(local.repository).toLowerCase(), repo_root: local.repo_root, issue: local.issue, assignment: local.assignment, facts, entry: parsed.entry }, deps);
     return { outcome: 'QUEUED', queued, error: parsed.error };
   };
   if (!current || current.state !== 'ENABLED' || current.programme_records_bind !== true) {
@@ -369,13 +420,14 @@ function runCheckpoint({ sessionId, message = null }, deps = {}) {
   const hadQueue = loaded.entries.length || loaded.expired.length || loaded.invalid.length;
   const held = [...queued.map(item => item.entry), parsed.entry].filter(waits);
   if (held.length) {
-    recordError(hash, 'RETURN_BLOCK_INVALID', `The toolkit-return block requests ${[...new Set(held.map(entry => entry.verdict_requested))].join(' and ')}, which Toolkit copies before ${readers.RETURN_VERDICTS_READERS_SINCE} cannot read, and the repository's min_toolkit is below it, so the return was not recorded; report it in the thread for the controller's return --record.`, deps);
+    recordError(hash, 'RETURN_BLOCK_INVALID', `The toolkit-return block requests ${[...new Set(held.map(entry => entry.verdict_requested))].join(' and ')}, which Toolkit copies before ${readers.RETURN_VERDICTS_READERS_SINCE} cannot read, and the repository's min_toolkit is below it, so the return was not recorded; report it in the thread for the controller's return --record.`, deps, { entry: held.length === 1 ? held[0] : null });
   }
-  const pending = readErrors(hash, deps).pending;
+  // Only a failure of the work this journal is for is told in it, and ended by it.
+  const pending = openErrors(readErrors(hash, deps)).find(error => workKey(workOf(error, local)) === workKey(local));
   let next = previous;
   let changed = false;
   let lastIdError = null;
-  for (const item of [...queued, { facts, entry: parsed.entry, lastError: pending }]) {
+  for (const item of [...queued, { facts, entry: parsed.entry, lastError: pending && { code: pending.code, at: pending.at } }]) {
     const step = nextJournal(next, { facts: item.facts, entry: allowed(item.entry), lastError: item.lastError || null });
     if (step.error) lastIdError = step.error;
     if (step.doc) { next = step.doc; changed = true; }
@@ -394,7 +446,7 @@ function runCheckpoint({ sessionId, message = null }, deps = {}) {
     if (unreachable(error)) return queueTurn();
     throw error;
   }
-  if (pending) clearPending(hash, deps);
+  if (pending) clearPending(hash, pending.at, deps);
   // Deleted only now, after the write was confirmed; a failed write above keeps the queue.
   if (hadQueue) discardQueue(hash, deps);
   return { outcome: result.outcome, journal: name, seq: result.doc.seq, replayed: queued.length, error: parsed.error || (held.length ? 'RETURN_BLOCK_INVALID' : null) || lastIdError };
@@ -407,15 +459,30 @@ function localBindings(deps = {}) {
   return names.map(name => /^([0-9a-f]{16})\.json$/.exec(name)).filter(Boolean).map(([, hash]) => readLocalBinding(hash, deps)).filter(binding => binding && binding.repo_root);
 }
 
+const samePath = (a, b) => {
+  const norm = value => path.resolve(String(value || ''));
+  return process.platform === 'win32' ? norm(a).toLowerCase() === norm(b).toLowerCase() : norm(a) === norm(b);
+};
+
 // The sessions bound on this computer in the checkout at `root`: [{ hash, binding, errors, queue }].
 function localSessionsFor(root, deps = {}) {
-  const same = (a, b) => {
-    const norm = value => path.resolve(String(value || ''));
-    return process.platform === 'win32' ? norm(a).toLowerCase() === norm(b).toLowerCase() : norm(a) === norm(b);
-  };
-  return localBindings(deps).filter(binding => same(binding.repo_root, root))
+  return localBindings(deps).filter(binding => samePath(binding.repo_root, root))
     .map(binding => ({ hash: binding.session_hash, binding, errors: readErrors(binding.session_hash, deps), queue: loadQueue(binding.session_hash, deps).entries }));
 }
+
+// The turn-end records of this computer's chats that failed, one for each piece of work. `name` holds the chat and the
+// failure's time, so a word given for one failure never ends another (programme-failed-records.cjs says what ends one);
+// `whose` is what a line about it says, and `byHand` whether a return the controller records can end it: only `returned`,
+// that very turn's own, as another says nothing of what was lost.
+const FAILED_RECORD = /^record-[0-9a-f]{16}-\d{0,20}$/;
+const failedRecords = (deps = {}) => localBindings(deps).flatMap(binding => openErrors(readErrors(binding.session_hash, deps)).map(error => {
+  const [{ code, at, turns, returned = null }, hash, work] = [error, binding.session_hash, workOf(error, binding)];
+  const task = work.issue ? `#${work.issue}, assignment ${work.assignment || '(none)'}` : `a task it does not name (its chat is on #${binding.issue} now)`;
+  const others = turns > 1 ? `, after ${turns - 1} other failed turn${turns > 2 ? 's' : ''} there` : '';
+  return { name: `record-${hash}-${String(at ?? '').replace(/\D/g, '').slice(0, 20)}`, hash, ...work, code, at, returned, whose: `${task}, at ${String(at).slice(0, 16)}Z${others}`,
+    byHand: returned ? `Its own return, ${returned.id} ${returned.at_head ? `at ${returned.at_head.slice(0, 7)}` : 'with no head'}, recorded by hand ends the line.` : 'It is not known which return was lost, so none recorded by hand ends the line.' };
+}));
+const failedRecordsAt = (root, deps = {}) => failedRecords(deps).filter(entry => samePath(entry.repo_root, root));
 
 // Turns waiting in this computer's offline queues for the checkout at `root`: { count, oldest }.
 function queueSummary(root, deps = {}) {
@@ -438,17 +505,20 @@ function runHook(input, deps = {}) {
   let hash;
   try { hash = sessionHash(sessionId); } catch { return { outcome: 'UNBOUND' }; }
   if (!fs.existsSync(bindingFile(hash, deps))) return { outcome: 'UNBOUND' };
+  const turn = crypto.randomUUID();
+  let entry = null;
   try {
     const message = typeof input.last_assistant_message === 'string' ? input.last_assistant_message : null;
-    return runCheckpoint({ sessionId, message }, { deadline: Date.now() + HOOK_DEADLINE_MS, ...deps });
+    ({ entry } = parseReturnBlock(message));
+    return runCheckpoint({ sessionId, message }, { deadline: Date.now() + HOOK_DEADLINE_MS, turn, ...deps });
   } catch (error) {
-    recordError(hash, error.code || 'CHECKPOINT_FAILED', error.message, deps);
+    recordError(hash, error.code || 'CHECKPOINT_FAILED', error.message, { turn, ...deps }, { entry });
     return { outcome: 'FAILED', code: error.code || 'CHECKPOINT_FAILED' };
   }
 }
 
 module.exports = Object.freeze({
   BINDING_SCHEMA, HOOK_DEADLINE_MS, sessionHash, sessionsDir, bindingFile, errorsFile, readLocalBinding, writeLocalBinding,
-  readErrors, recordError, collectFacts, parseReturnBlock, newJournal, nextJournal, runCheckpoint, runHook, githubGovernanceOn,
-  queueFile, readQueue, QUEUE_LIMIT, QUEUE_MAX_AGE_MS, localBindings, localSessionsFor, queueSummary, discardQueuesFor,
+  readErrors, recordError, sameReturn, clearPending, collectFacts, parseReturnBlock, newJournal, nextJournal, runCheckpoint, runHook, githubGovernanceOn,
+  queueFile, readQueue, QUEUE_LIMIT, QUEUE_MAX_AGE_MS, localBindings, localSessionsFor, FAILED_RECORD, failedRecords, failedRecordsAt, queueSummary, discardQueuesFor,
 });

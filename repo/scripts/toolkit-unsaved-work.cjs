@@ -206,8 +206,8 @@ class UnsavedWork {
   // them they are off its list; a changed file that was never committed is only in the folder. Else kept as `missed.held` and
   // returned: what is still to be saved from here, [{ sha, branches }], a commit on no branch only where the build's own branch
   // holds none written anew from it; those are kept as `missed.older`, so that they are said. Or { why } where `root` gave no
-  // answer. `missed.asked`: it answered, and nothing can come after that: the folder is gone, or is a worktree of this
-  // repository, whose commits are all here, on a drive that is not.
+  // answer. `missed.asked`: when it gave an answer nothing in the folder can change any more: the folder is gone, or is a worktree
+  // of this repository, whose commits are all here, on a drive that is not. `missed.whole`: git's own list knows that worktree.
   seek(root, limitMs) {
     const { last, missed } = this;
     if (!missed?.gone && !missed?.away) return [];
@@ -218,7 +218,7 @@ class UnsavedWork {
       return { why };
     }
     const without = asks => asks && { ...asks, commits: 0, since: asks.files ? asks.since : null };
-    this.#memory.update(kept => (kept?.missed && kept.look?.at === last?.at ? { ...kept, missed: { ...kept.missed, held: found.held, older: found.older, asked: kept.missed.gone || found.whole }, ...(found.saved ? { look: { ...without(kept.look), asks: without(kept.look.asks) } } : {}) } : undefined));
+    this.#memory.update(kept => (kept?.missed && kept.look?.at === last?.at ? { ...kept, missed: { ...kept.missed, held: found.held, older: found.older, asked: kept.missed.gone || found.whole ? this.#nowMs : null, whole: found.whole }, ...(found.saved ? { look: { ...without(kept.look), asks: without(kept.look.asks) } } : {}) } : undefined));
     return found.held;
   }
   #heldIn(root, last, until) {
@@ -273,14 +273,15 @@ class UnsavedWork {
   // The controller looked for this work and did not find it: named no more, until its folder is back or a look finds something.
   giveUp() { return this.#memory.update(kept => ({ ...kept, look: kept?.look ?? null, given_up: kept?.look?.at ?? null })); }
   // For a build closed at `closedAt`: whether it may still hold work. A memory that cannot be read says nothing, so it may. With
-  // nothing known in it, it may until one answer that nothing can come after: a look that finished after the close, or this
-  // repository's own (`missed.asked`). So a build with everything on `origin` is asked about once.
+  // nothing known in it, it may until one answer given after the close: a look that finished, or this repository's own
+  // (`missed.asked`) while nothing is in the folder. That one counts only for a build this repository knows: one a look
+  // finished on, or one git's own list of worktrees names. So a build with everything on `origin` is asked about once.
   mayHold(closedAt) {
     const kept = this.#memory.read();
     if (!kept) return this.#memory.kept;
     if (kept.given_up !== undefined && kept.given_up === (kept.look?.at ?? null)) return this.filled === true;
     if (Number.isFinite(kept.look?.since) || kept.lost === true || kept.missed?.held?.length || kept.missed?.older?.length) return true;
-    if (kept.missed) return !(kept.missed.asked && absent(this.#folder) !== false);
+    if (kept.missed) return !(kept.missed.asked > closedAt && (kept.look || kept.missed.whole) && (absent(this.#folder) !== false || this.filled === false));
     return !isTime(kept.look?.at) || kept.look.at <= closedAt;
   }
 

@@ -19,10 +19,18 @@ const path = require('node:path');
 const SCRIPTS = path.join(__dirname, '..', '..', 'skills', 'github-program-reconciler', 'scripts');
 const CHECKPOINT = path.join(SCRIPTS, 'programme-checkpoint.cjs');
 const REFRESH = path.join(SCRIPTS, 'programme-refresh-trigger.cjs');
-// From the start of the process, inside each event's limit in hooks.json (10 and 30 seconds). The app counts from before
-// that: its shell and Node have to start first, which nothing here can measure and which took over 3 seconds on a busy
-// computer (27 December 2026). So 5 seconds of each limit are left for that and for ending.
+// Inside each event's limit in hooks.json (10 and 30 seconds), counted from when the Windows launcher began (`--started`, its
+// own start time) or, where Node is started directly, from the start of this process. The app counts from a little earlier:
+// the shell it runs the command in has to start first, which nothing here can see. That took up to 3.5 seconds where
+// PowerShell had not run before on that computer and 0.2 after (GitHub's Windows runner, 27 December 2026), so 5 seconds of
+// each limit are left for that and for ending.
 const TIME_MS = Object.freeze({ PostToolUse: 5000, Stop: 25000 });
+// The longest of those limits: a launcher that began earlier than this would have been stopped by now.
+const LONGEST_MS = 30000;
+// How long ago that was. A start time that cannot be right (none, ahead of the clock, or longer ago than the app waits, as
+// after the clock was set) leaves the age of this process, so a wrong one never uses up the time to look.
+const runningMs = (argv = process.argv, now = Date.now(), own = performance.now(), at = argv.indexOf('--started'), launched = at < 0 ? own : now - Number(argv[at + 1])) =>
+  (launched > own && launched <= LONGEST_MS ? launched : own);
 
 // What a builder is told, in the answer both hosts read: a note after a tool, a stop with its reason at turn end.
 const ANSWER = Object.freeze({
@@ -32,7 +40,7 @@ const ANSWER = Object.freeze({
 
 function remind(event, input, deps) {
   const { SaveReminder } = require('./toolkit-unsaved-work.cjs');
-  const running = deps.runningClock || (() => performance.now());
+  const running = deps.runningClock || (() => runningMs());
   const reminder = new SaveReminder(input, deps, () => TIME_MS[event] - running());
   const due = event === 'Stop' ? reminder.turnEnd() : reminder.afterCall();
   if (!due) return;
@@ -63,4 +71,4 @@ function main(deps = {}) {
 
 if (require.main === module) process.exitCode = main();
 
-module.exports = { main };
+module.exports = { main, runningMs };

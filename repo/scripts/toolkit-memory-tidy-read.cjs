@@ -28,8 +28,12 @@ class TidyError extends Error {
 
 const sha = data => crypto.createHash('sha256').update(data).digest('hex');
 
+// A repository's address in one form: github.com/<owner>/<name> for every address the programme reads as that repository
+// (programme-state.cjs originSlug: SSH over another port, an SSH alias, a port), small letters throughout; null for none.
 function normOrigin(url) {
   if (!url) return null;
+  const slug = require('../../skills/github-program-reconciler/scripts/programme-state.cjs').originSlug(url);
+  if (slug) return `github.com/${slug}`.toLowerCase();
   let value = url.trim().toLowerCase().replace(/\.git\/?$/, '').replace(/\/+$/, '');
   value = value.replace(/^[a-z+]+:\/\/(?:[^@/]+@)?/, '').replace(/^[^@/]+@([^:/]+):/, '$1/');
   return value || null;
@@ -37,8 +41,13 @@ function normOrigin(url) {
 
 function git(cwd, args) {
   const result = spawnSync('git', ['-C', cwd, ...args], { encoding: 'utf8', windowsHide: true });
+  // Git that did not run is no answer: taken as "no repository", a folder of notes would be left out unsaid.
+  if (result.error || result.status === null) throw new TidyError('TIDY_UNREADABLE', `git gave no answer in ${cwd} (${result.error?.code || result.signal || 'stopped'}), so nothing was decided. Run it again.`);
   return result.status === 0 ? result.stdout.trim() : null;
 }
+
+// The origin of the checkout at `folder`, as Git uses it: its short forms (url.<x>.insteadOf) written out.
+const originOf = folder => normOrigin(git(folder, ['remote', 'get-url', 'origin']));
 
 // The Git identity of the checkout at `folder`: { common, main, origin() }, or null outside Git.
 function repositoryAt(folder) {
@@ -48,7 +57,7 @@ function repositoryAt(folder) {
   const [common, top] = out.split(/\r?\n/);
   const main = path.basename(common) === '.git' ? path.dirname(path.resolve(common)) : path.resolve(top);
   let origin;
-  return { common: canon(common), main, origin: () => (origin === undefined ? (origin = normOrigin(git(folder, ['config', '--get', 'remote.origin.url']))) : origin) };
+  return { common: canon(common), main, origin: () => (origin === undefined ? (origin = originOf(folder)) : origin) };
 }
 
 // The working folders recorded in a project folder's chat transcripts (the first lines of each).
@@ -199,7 +208,7 @@ function readFolder(folder) {
 }
 
 module.exports = Object.freeze({
-  INDEX, START_LINES, START_BYTES, MAX_NOTE, STRICT_UTF8, RELATIVE_PATH, TidyError, sha, normOrigin, git,
+  INDEX, START_LINES, START_BYTES, MAX_NOTE, STRICT_UTF8, RELATIVE_PATH, TidyError, sha, normOrigin, originOf, git,
   repositoryAt, transcriptFolders, frontmatter, readIssueStates, indexLines, indexProblems, filesIn,
   readFolder,
 });
