@@ -547,7 +547,7 @@ class UnsavedBuilds {
       const stale = this.#nowMs - (last ? last.at : at) >= LIST_AFTER_MS;
       if (closed && last && !step && !stale) continue;
       const why = missed ? missed.why : !stale ? null : work ? 'no turn end had the time' : 'its chat has no folder on record on this computer';
-      if (why) unread.push({ key, text: `${name}: whether its work is on GitHub was not read (${why}${missed && step ? `, but ${step}` : ''}${missed?.unasked ? `; this repository was not read for it just now: ${missed.unasked}` : ''})${missed ? ` since ${since}` : ''}${last ? `; last read ${ageText(this.#nowMs - last.at)} ago` : ''}${end}` });
+      if (why) unread.push({ key, text: `${name}: whether its work is on GitHub was not read (${why}${missed && step ? `, but ${step}` : ''}${missed?.unasked && this.#root ? `; this repository was not read for it just now: ${missed.unasked}` : ''})${missed ? ` since ${since}` : ''}${last ? `; last read ${ageText(this.#nowMs - last.at)} ago` : ''}${end}` });
     }
     return { items, unread };
   }
