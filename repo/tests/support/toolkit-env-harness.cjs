@@ -43,7 +43,7 @@ function commandFor(binding) {
 // backup lives in the temp home at the test scrypt cost, and privateFiles lists each file it made private.
 // askPassphrase replaces those answers (a real PassphraseReader on a test terminal); alive and lockWaitMs say
 // which processes the backup's lock finds running and how long a command waits for it.
-function harness(t, { values = {}, answers = [], hidden = [], enters = [], passphrases = [], feeders = [], corruptReadBack = [], opener, environment = {}, tty = { stdin: true, stdout: true }, clipboard, scriptPath, clock, helpers = [], startHelper, findApp, cleanCopies, privateFile, askPassphrase, alive, lockWaitMs } = {}) {
+function harness(t, { values = {}, answers = [], hidden = [], enters = [], passphrases = [], feeders = [], corruptReadBack = [], opener, environment = {}, tty = { stdin: true, stdout: true }, clipboard, scriptPath, clock, helpers = [], startHelper, findApp, cleanCopies, privateFile, privateDirectory = noPrivateDirectory, askPassphrase, alive, lockWaitMs } = {}) {
   const home = tempHome(t);
   const paths = new EnvPaths({ homeDir: home, environment: {} });
   const store = new FakeEnvStore({ values, corruptReadBack });
@@ -63,7 +63,7 @@ function harness(t, { values = {}, answers = [], hidden = [], enters = [], passp
     store,
     manifest: new EnvManifest({ file: paths.manifest, now }),
     editSession: new EnvEditSession({
-      directory: paths.editDir, opener: opener || (async () => true), privateDirectory: noPrivateDirectory, now,
+      directory: paths.editDir, opener: opener || (async () => true), privateDirectory, now,
       startHelper: startHelper || ((file) => { helpers.push(file); return true; }),
     }),
     feeders,

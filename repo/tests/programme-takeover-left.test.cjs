@@ -428,6 +428,8 @@ const fixRound = (fx, issue, number) => { fx.task(issue, doc => ({ ...doc, priva
 const over = (state_, tip = sha('c')) => { const fx = built({}, { branches: [branch('toolkit/501', tip, '2026-11-02T00:00:00Z', 1)] }); fx.github.addPr(900, { head: sha('c'), branch: 'toolkit/501', body: 'Refs #501', state: 'CLOSED', merged: state_ === 'MERGED' }); return says(fx); };
 const edited = (fx, at, text = null) => { const comment = [...fx.github.comments.values()].findLast(entry => entry.issue === 900 && (!text || entry.body.includes(text))); comment.updated_at = at; return fx; };
 const doneLine = (change, argv = []) => { const here = home(change); const run = fixture().takeover(argv, { deps: { ...placed, settingsHome: here.settingsHome } }); return run.error ? run.error.code : run.result.done_line; };
+// The line for one lane number, once it reads the same for another: a printed number shows whatever versions, dates and ids the line holds.
+const sameLine = (one, other) => { const line = doneLine(...one); assert.equal(line, doneLine(...other), 'the lane number changes the line'); return line; };
 
 const COMMAND = / assign --issue 501 /;
 const FOR_PR = /--for-pr \d/;
@@ -478,8 +480,8 @@ const BREAKS = [
   ['lost chat: why', 'kept under another account', /its chat belongs to another account of this app, which this session cannot open, so it is lost/, /no such chat/, () => inApp({ mine: { org: { [LOCAL(9)]: {} } }, old: { org: { [LOCAL(1)]: {} } } })],
   ['question: what a yes gives up', 'whether files had changed was not read', /from GitHub\? A yes gives up [^\n]*#501 any changed files\./, null, () => says(built({ dirty: null }, { heldCommits: [sha('c')] }))],
   ['question: what a yes gives up', 'the commit read failed', /from GitHub\? A yes gives up [^\n]*#501 what it had not pushed: whether GitHub holds ccccccc was not read\./, null, () => says(built({}, { branchesRefused: true }))],
-  ['done line: the owner\'s lane number', 'a number they gave before', /controller settings: kept on this computer only/, /\b7\b(?! free)|\d live lanes?\b/, () => doneLine({ live_lanes: 7 })],
-  ['done line: the owner\'s lane number', 'a number given with this takeover', /controller settings: kept on this computer only/, /\b7\b(?! free)|seven/, () => doneLine(null, ['--live-lanes', '7', '--lanes-said', 'seven'])],
+  ['done line: the owner\'s lane number', 'a number they gave before', /controller settings: kept on this computer only/, /\d live lanes?\b/, () => sameLine([{ live_lanes: 7 }], [{ live_lanes: 4 }])],
+  ['done line: the owner\'s lane number', 'a number given with this takeover', /controller settings: kept on this computer only/, /\d live lanes?\b|seven/, () => sameLine([null, ['--live-lanes', '7', '--lanes-said', 'seven']], [null, ['--live-lanes', '4', '--lanes-said', 'four']])],
   ['verdict: which is this review\'s', 'one for the head before the last push', /its verdict \(PASS\) is for ccccccc/, RECORD, () => { const fx = judged(reviewed(), [sha('c')]); fx.github.prs.get(900).head = sha('d'); return says(fx); }],
   ['verdict: which is this review\'s', 'an earlier review\'s, at the same head', COMMAND, RECORD, () => says(judged(reviewed(), [sha('c'), { createdAt: '2026-10-31T00:00:00.000Z' }]))],
   ['verdict: which is this review\'s', 'another account\'s', COMMAND, RECORD, () => says(judged(reviewed(), [sha('c'), { login: 'a-stranger' }]))],
