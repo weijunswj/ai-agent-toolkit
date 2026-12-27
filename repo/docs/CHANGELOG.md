@@ -1,5 +1,18 @@
 # Toolkit Changelog
 
+## 3.357.5
+
+### Fixed
+
+- **A task is called ready to close only when nothing is owed:** a finished task whose merged pull request still owes the owner's test, or could not be read, is no longer called ready to close by `status`, `show --queue`, the turn-end list or the owner's list. They now say what the programme page says.
+- **Closing a task by hand checks the owner's test:** `gh issue close` is refused while a merged pull request of the task still owes the owner's test, and the refusal names it. It goes through once the owner's pass is recorded, or when no test is needed. A merge train that carried a passed pull request, a finished parent's own task list and a deleted pull request no longer hold a close.
+- **No test asked for that nobody owes:** when GitHub cannot be read, a finished task says its pull requests are not read yet instead of asking the owner for a test.
+- **A reverted change owes no test:** the record `OWNER-UAT-RESULT: PR #<n> REVERTED by #<m>` settles a change that was taken back whole, also when the revert took back the merge train that carried it. The controller or anyone with write access may post it. It counts only while GitHub shows that revert merged into the default branch, putting back every line, and still in place. A task whose UAT is still recorded as pending also needs that set to not required; the refusal says so.
+- **A pass that could not be checked is not a test owed:** when GitHub does not say whether the account that recorded a pass can write here, the task reads as not read yet. A pass posted before its pull request merged never counts.
+- **A recorded UAT counts everywhere:** a UAT the controller recorded as settled at a pull request's own head settles its test on the page, for a closing word and for a close by hand, unless a newer result says the test failed. A closing word can still be held for the merge train that carried the pull request. The task page's hidden status line now names that commit.
+- **Running out of time says so:** a closing check that runs out of its own time, or meets an issue too long to read, says that and what to do, and no longer blames GitHub. A programme parent's long history is no longer read for a close.
+- **Pull requests from any account count:** a merged pull request that owes the owner's test is found whoever opened it, also when the signed-in account is not known, as in an organisation's cloud refresh.
+
 ## 3.357.4
 
 ### Fixed
