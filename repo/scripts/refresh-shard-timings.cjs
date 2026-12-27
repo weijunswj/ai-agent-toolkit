@@ -38,7 +38,7 @@ const { COLUMNS, spreadFromSummaries } = require('./measure-test-spread.cjs');
 const { REFRESH_BRANCH_PREFIX, ShardTimingPulls, TITLE } = require('./shard-timing-pulls.cjs');
 const { SETTING_NAMES, remoteGroupRefusal } = require('./toolkit-push-destinations.cjs');
 const { plainGit } = require('./toolkit-git-words.cjs');
-const { WorktreeRemoval, begunIn } = require('./toolkit-worktree-remove.cjs');
+const { WorktreeKept, WorktreeRemoval, begunIn } = require('./toolkit-worktree-remove.cjs');
 
 const WORKFLOW_FILE = 'toolkit-tests.yml';
 const ARTIFACT_PATTERN = 'test-summary-*';
@@ -299,7 +299,8 @@ function freshBranch(root, run, pulls, replaced) {
 const TEMPORARY = 'shard-timings-wt-';
 const TREE = 'tree';
 const folderRemains = parent => `Warning: could not remove the temporary folder ${parent}; it may remain.\n`;
-const notRemoved = (tree, error) => `Warning: could not remove the temporary worktree ${tree}; it may remain (${error.message}).\n`;
+const FORCE = 'Once nobody needs it, remove it with git worktree remove --force.';
+const notRemoved = (tree, error) => `Warning: could not remove the temporary worktree ${tree}; it may remain (${error.message}).${error instanceof WorktreeKept ? ` ${FORCE}` : ''}\n`;
 
 // A run's temporary worktree goes with no work of anybody else in it (toolkit-worktree-remove.cjs). `onGitHub` holds the
 // commits known to be there.
@@ -307,7 +308,7 @@ function temporaryRemoval(tree, onGitHub, at = null) {
   const more = 'it holds more than this run put there';
   return new WorktreeRemoval(tree, {
     git: gitCommand, at, saved: () => onGitHub, unchecked: /^[Ss] /,
-    words: { changed: more, ignored: more, unlisted: more, unchecked: 'git was told to skip a file in it, so an edit there would not show', unsaved: commit => `is not known to be on GitHub; to keep it, name it with git branch <name> ${commit}` },
+    words: { changed: more, ignored: more, unlisted: more, unchecked: 'git was told to skip a file in it, so an edit there would not show', unsaved: (id, kind) => `is not known to be on GitHub; to keep it, name it with git ${kind} <name> ${id}` },
   });
 }
 
@@ -315,13 +316,13 @@ function temporaryRemoval(tree, onGitHub, at = null) {
 // what a stop at any point leaves.
 function takeAway(root, tree, removal, out, held, ready = () => {}) {
   if (held) {
-    out.write(`The temporary worktree ${tree} was left: ${held}. Once nobody needs it, remove it with git worktree remove --force.\n`);
+    out.write(`The temporary worktree ${tree} was left: ${held}. ${FORCE}\n`);
     return;
   }
   removal.refuseLocked();
   ready();
   const why = removal.look();
-  if (why) throw new Error(why);
+  if (why) throw new WorktreeKept(why);
   removal.remove();
   try { fs.rmdirSync(path.dirname(tree)); } catch (error) {
     // Somebody's file beside it stays, and the caller says so. A folder that is gone needs nothing.

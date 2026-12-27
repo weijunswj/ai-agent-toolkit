@@ -320,7 +320,7 @@
     {
       "file": "repo/CONTROLLER.md",
       "rule": "- [Evidence, progress and finish](controller/evidence-and-finish.md)",
-      "rule_sha": "519e696eb922",
+      "rule_sha": "00533db7dc6c",
       "covers": "The pages check fails when this page is missing or its hash is stale.",
       "enforced_by": [
         {
@@ -847,7 +847,7 @@
     {
       "file": "repo/controller/evidence-and-finish.md",
       "rule": "Scratch follows the global rules",
-      "rule_sha": "2b9f444a5bbc",
+      "rule_sha": "ba24c7497670",
       "instruction_only": {
         "basis": "planned",
         "why": "Which worktrees and branches are safe to remove follows this rule's tests in the workspace residue report; removing them after a lane lands is code-decidable but not yet run by any step.",

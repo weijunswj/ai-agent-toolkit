@@ -192,7 +192,7 @@ test('the text report names what to run and never suggests --force or -D as an a
   assert.match(text, /ready to remove: \.tmp\/worktrees\/merged \[lane\/merged, repo \.tmp\/worktrees\]/);
   for (const form of [path.dirname(f.repo), path.dirname(f.repo).replace(/\\/g, '/')]) assert.ok(!text.includes(form), 'no absolute path is printed');
   assert.match(text, /look first: .*dirty .*\(1 uncommitted change\(s\)\)/);
-  assert.match(text, /git worktree remove <path>, then git worktree prune\. A ready branch: git branch -d <name>\. Never --force or -D\./);
+  assert.match(text, /git worktree remove <path>, which drops its Git record too\. A ready branch: git branch -d <name>\. Never --force or -D\./);
   const json = sink();
   assert.equal(report.main(['--repo', f.repo, '--base', 'main', '--json'], { out: json, err: sink() }), 0);
   assert.equal(JSON.parse(json.text()).schema, 'toolkit-workspace-residue/v1');

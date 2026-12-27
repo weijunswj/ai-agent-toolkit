@@ -16,11 +16,14 @@
 // A removal can stop at any point: a program holds a file, or the clean-up is killed. So before the first file goes it
 // notes, in the worktree's Git record, the commit and each file in the order it takes them. The files go in that order
 // only, so the ones a stopped removal took are the first of the list and no others. A later look takes just those as
-// gone; a file that is missing in any other way is somebody's change. The record goes last of all, so begunIn() finds
+// gone; a file that is missing in any other way is somebody's change. Once the pointer file went, the note says so: a
+// folder that is missing without that was moved or taken by somebody. Two removals of one folder can be at work at once.
+// One that finds another note than its look read stops before it writes. The record goes last of all, so begunIn() finds
 // each removal that did not end, also when the folder itself is gone by then.
 
 const nodeFs = require('node:fs');
 const os = require('node:os');
+const { randomUUID } = require('node:crypto');
 const path = require('node:path');
 const { samePath } = require('./toolkit-canonical-path.cjs');
 const { FOLDER, HELD_CODES, folderContents, removeHeld, TIMEOUT_MS } = require('./toolkit-held-remove.cjs');
@@ -35,7 +38,7 @@ const WORDS = Object.freeze({
   ignored: 'it holds ignored files, which removal would delete',
   unlisted: 'it holds a file or a repository that Git does not list',
   unchecked: 'it has files Git was told not to check (assume-unchanged or skip-worktree), so an edit could be hidden',
-  unsaved: commit => `is not on any branch, tag or remote; to keep it, name it with git branch <name> ${commit}, and run the clean-up again`,
+  unsaved: (id, kind) => `is not on any branch, tag or remote; to keep it, name it with git ${kind} <name> ${id}, and run the clean-up again`,
 });
 const CHANGED = 'something changed in it while it was being removed';
 // In a worktree's own Git folder: what an unfinished step leaves (a rebase can hold unsaved edits there, a merge of notes
@@ -47,11 +50,20 @@ const NOTES = 'NOTES_MERGE_WORKTREE';
 // fetched there: a name, and in that list where it came from.
 const MOVE = /^([0-9a-f]{40,64}) ([0-9a-f]{40,64}) /;
 const NAME = /^([0-9a-f]{40,64})(?:\t|$)/;
+// The first move comes from nowhere.
+const NOTHING = /^0+$/;
 // Names in one question to Git, so the command stays shorter than Windows allows.
 const NAMES_AT_ONCE = 400;
-// The note of a removal, in the worktree's Git folder: a line { commit, files }, then a line each time the removal stopped
-// ({ gone }: how many of the files it had taken) or went on ({}). A line that a kill cut short is no line.
+// The note of a removal, in the worktree's Git folder: a line { commit, files }, then a line each time a removal went on
+// ({ pointer: true }, or {} when the pointer file was gone), once it took that file ({ pointer: false }) and when it stopped
+// ({ gone }: how many of the files were gone by then). Each names its `run`. A line that a kill cut short is no line.
+// `beside`: when the first line was written anew, another run may still have been at work.
 const NOTE = 'toolkit-removal';
+
+// Puts back each file that is missing, and leaves every other one as it is.
+const PUT_BACK = 'to end it, run git checkout-index --all --quiet --index in it, which puts back what is missing and leaves every edit, and then the clean-up again';
+const TIE = 'git worktree repair, run in the main folder of its repository, ties it to Git again';
+const MOVED = 'if it was moved, git worktree repair <its new folder> ties it to Git again';
 
 const lines = text => text.split(/\r?\n/).filter(Boolean);
 
@@ -66,30 +78,40 @@ function treeOf(at, fs) {
   try { return path.dirname(path.resolve(at, fs.readFileSync(path.join(at, 'gitdir'), 'utf8').trim())); } catch { return null; }
 }
 
-function noteOf(at, fs) {
-  let text;
-  try { text = fs.readFileSync(path.join(at, NOTE), 'utf8'); } catch { return null; }
-  const said = lines(text).flatMap((line) => { try { return [JSON.parse(line)]; } catch { return []; } });
-  return Array.isArray(said[0]?.files) ? { ...said[0], gone: said.at(-1).gone } : null;
+// The text of a record's note: null when there is none, empty when it cannot be read.
+function noteText(at, fs) {
+  try { return fs.readFileSync(path.join(at, NOTE), 'utf8'); } catch (error) { return error.code === 'ENOENT' ? null : ''; }
 }
 
-// The removals that began and did not end, in the repository with this common Git folder: [{ at, tree, commit }].
-function begunIn(common, { fs = nodeFs } = {}) {
+// `open`: a run that did not say it stopped was killed, or is still at work. Then, or when another run wrote in between,
+// nobody can tell from its count how many files are `gone`: each run counts only what it saw itself.
+function noteIn(text) {
+  const said = lines(text || '').flatMap((line) => { try { return [Object(JSON.parse(line))]; } catch { return []; } });
+  if (!Array.isArray(said[0]?.files)) return null;
+  const [before, last] = [said.at(-2), said.at(-1)];
+  const stopped = new Set(said.filter(line => 'gone' in line).map(line => line.run));
+  const open = Boolean(said[0].beside) || said.some(line => !stopped.has(line.run));
+  return { ...said[0], open, ended: said.findLast(line => 'pointer' in line)?.pointer === false, gone: !open && before?.run === last.run ? last.gone : undefined };
+}
+
+// Git's records of the worktrees of the repository with this common Git folder: [{ at, tree }].
+function recordsIn(common, { fs = nodeFs } = {}) {
   const all = path.join(common, 'worktrees');
   let names;
   try { names = fs.readdirSync(all); } catch { return []; }
-  return names.map(name => path.join(all, name)).flatMap((at) => {
-    const note = noteOf(at, fs);
-    const tree = note && treeOf(at, fs);
-    return tree ? [{ at, tree, commit: note.commit }] : [];
-  });
+  return names.map(name => path.join(all, name)).map(at => ({ at, tree: treeOf(at, fs) })).filter(({ tree }) => tree);
+}
+
+// The removals among them that began and did not end: [{ at, tree, commit }].
+function begunIn(common, { fs = nodeFs } = {}) {
+  return recordsIn(common, { fs }).flatMap((record) => { const note = noteIn(noteText(record.at, fs)); return note ? [{ ...record, commit: note.commit }] : []; });
 }
 
 class WorktreeRemoval {
-  #tree; #tie; #git; #saved; #unchecked; #words; #fs; #heldWaitMs; #at; #lost; #there = null; #commit = null; #note = null;
+  #tree; #tie; #git; #saved; #unchecked; #words; #fs; #heldWaitMs; #at; #lost; #there = null; #commit = null; #note = null; #text = null; #run = randomUUID();
 
   // `saved()` names, for `git rev-list`, the commits that stay without this folder; `unchecked` matches the lines of
-  // `git ls-files -v` that keep it. `at` is its record, from begunIn(), for a removal to be ended.
+  // `git ls-files -v` that keep it. `at` is its record, from begunIn() or recordsIn(), for one whose folder may be gone.
   constructor(tree, { git, saved, at = null, unchecked = /^[a-zS] /, words = {}, fs = nodeFs, heldWaitMs = TIMEOUT_MS }) {
     this.#tree = tree; this.#tie = path.join(tree, '.git'); this.#git = git; this.#saved = saved;
     this.#unchecked = unchecked; this.#words = { ...WORDS, ...words }; this.#fs = fs; this.#heldWaitMs = heldWaitMs;
@@ -101,11 +123,16 @@ class WorktreeRemoval {
   get commit() { return this.#commit; }
 
   held() { return reasonOf(() => this.#checkRecord()); }
-  look() { return reasonOf(() => (this.#lost ? this.#checkRest() : this.#checkFiles())); }
+  look() {
+    return reasonOf(() => {
+      this.#text = noteText(this.#record(), this.#fs);
+      if (this.#lost) this.#checkRest(); else this.#checkFiles();
+    });
+  }
 
   refuseLocked() {
     const lock = path.join(this.#record(), 'locked');
-    if (this.#fs.lstatSync(lock, { throwIfNoEntry: false })) keep(['it is a locked working tree', this.#fs.readFileSync(lock, 'utf8').trim()].filter(Boolean).join(', lock reason: '));
+    if (this.#fs.lstatSync(lock, { throwIfNoEntry: false })) keep(`${['it is a locked working tree', this.#fs.readFileSync(lock, 'utf8').trim()].filter(Boolean).join(', lock reason: ')}; git worktree unlock takes the lock off`);
   }
 
   #ask(args, { env, what = 'its state' } = {}) {
@@ -123,20 +150,22 @@ class WorktreeRemoval {
     return at;
   }
 
-  // Every commit that the folder's own Git record names: both sides of each move in its records of moves, and each file
-  // that holds names and nothing else, such as ORIG_HEAD, FETCH_HEAD or a name somebody gave. Git cuts old moves from anywhere in such a record, so a commit may be left on one side of one line
-  // only. Without the record of the folder's own moves, or with an empty or a damaged one, nobody can tell.
+  // Everything that the folder's own Git record names: both sides of each move in its records of moves, and each file
+  // that holds names and nothing else, such as ORIG_HEAD, FETCH_HEAD or a name somebody gave. Git cuts old moves from
+  // anywhere in such a record, so a commit may be left on one side of one line only. Git empties the record of a folder
+  // that nobody used for some weeks, and lets go of what it named: an empty one names nothing. Without the record of the
+  // folder's own moves, or with a damaged one, nobody can tell.
   #names(at, what) {
     const read = file => this.#fs.readFileSync(file, 'utf8');
     const own = path.join(at, 'logs', 'HEAD');
     const records = [...(folderContents(path.dirname(own), { fs: this.#fs }) || [])].filter(([, mark]) => mark !== FOLDER).map(([file]) => file);
-    if (!records.includes(own) || !read(own).trim()) keep(`${what} could not be read (its record of moves is missing or empty)`);
-    const moves = records.flatMap(file => lines(read(file))).map(line => MOVE.exec(line) || keep(`${what} could not be read (its record of moves is damaged)`));
+    if (!records.includes(own)) keep(`${what} could not be read (its record of moves is missing)`);
+    const moves = records.map(read).filter(Boolean).flatMap(text => (text.trim() ? lines(text) : [text])).map(line => MOVE.exec(line) || keep(`${what} could not be read (its record of moves is damaged)`));
     const refs = this.#fs.readdirSync(at).map(name => path.join(at, name)).filter(file => this.#fs.lstatSync(file).isFile()).map(file => lines(read(file)).map(line => NAME.exec(line))).filter(names => !names.includes(null)).flat();
     return new Set([...moves, ...refs].flatMap(([, ...names]) => names));
   }
 
-  // Each commit the record names must stay without it. One that Git does not have any more is lost already.
+  // Each thing the record names must stay without it. One that Git does not have any more is lost already.
   #checkRecord() {
     const what = 'which commits it was on';
     const at = this.#record();
@@ -145,15 +174,28 @@ class WorktreeRemoval {
     if (unfinished) keep(`a step of Git is not finished in it, or a repository of its own is kept with it (${unfinished})`);
     const [ref] = lines(this.#ask(['for-each-ref', '--format=%(refname)', 'refs/worktree', 'refs/bisect', 'refs/rewritten']));
     if (ref) keep(`only this folder has the ref ${ref}`);
+    if (this.#lost && this.#ask(['diff-index', '--cached', '--name-only', 'HEAD', '--'])) keep(`only its Git record has changes that were added for the next commit; ${MOVED}`);
     const named = this.#names(at, what);
     const saved = new Set(lines(this.#ask(['rev-list', ...this.#saved()], { what })));
-    const others = [...named].filter(name => !saved.has(name));
+    const others = [...named].filter(name => !saved.has(name) && !NOTHING.test(name));
+    const things = [];
     while (others.length) {
-      const there = lines(this.#ask(['rev-list', '--no-walk', '--ignore-missing', ...others.splice(0, NAMES_AT_ONCE)], { what }));
+      const some = others.splice(0, NAMES_AT_ONCE);
+      const there = lines(this.#ask(['rev-list', '--no-walk', '--ignore-missing', ...some], { what }));
       const unsaved = there.find(commit => !saved.has(commit));
-      if (unsaved) keep(`commit ${unsaved.slice(0, 7)}, which its Git record names, ${this.#words.unsaved(unsaved.slice(0, 7))}`);
+      if (unsaved) keep(`commit ${unsaved.slice(0, 7)}, which its Git record names, ${this.#words.unsaved(unsaved.slice(0, 7), 'branch')}`);
+      const rest = some.filter(name => !there.includes(name));
+      const found = rest.length ? this.#objects(['--no-walk', '--ignore-missing', ...rest], what) : null;
+      things.push(...rest.filter(name => found.has(name)));
     }
+    // What is left is no commit: a file, a list of files or the text of a tag. All that is saved is read only for these.
+    const kept = things.length ? this.#objects(this.#saved(), what) : null;
+    const only = things.find(name => !kept.has(name));
+    if (only) keep(`${only.slice(0, 7)}, a file, a list of files or a tag text that its Git record names, ${this.#words.unsaved(only.slice(0, 7), 'tag')}`);
   }
+
+  // Every commit, file, list of files and tag text that `git rev-list` reaches so.
+  #objects(args, what) { return new Set(lines(this.#ask(['rev-list', '--objects', ...args], { what })).map(line => line.split(' ')[0])); }
 
   // With the time of the last change of any kind, which nobody can put back as they can the time of the last edit.
   #contents(at = this.#tree) { return folderContents(at, { fs: this.#fs, mark: stat => `${stat.size}:${stat.mtimeMs}:${stat.ctimeMs}` }); }
@@ -161,26 +203,30 @@ class WorktreeRemoval {
   // Reads the note of an earlier removal: whether that removal took a part of the folder, and which files it took. None are
   // its own when others are missing than the first of its list, or, where it could still count them, another number.
   #earlier(there) {
-    const note = noteOf(this.#at, this.#fs);
+    const note = noteIn(this.#text);
     const missing = note?.commit === this.#commit ? note.files.filter(name => !there.has(path.join(this.#tree, name))) : [];
     const own = missing.every((name, index) => name === note.files[index]) && [undefined, missing.length].includes(note?.gone);
     this.#note = missing.length && own ? note : null;
-    return { half: missing.length > 0, taken: new Set(this.#note ? missing : []) };
+    // Once every file went, so did folders: the empty one of a submodule that nobody filled is on Git's list as well.
+    return { half: missing.length > 0, taken: new Set(this.#note ? missing : []), all: Boolean(this.#note) && missing.length === this.#note.files.length };
   }
 
   // What a removal leaves when only its last steps are open: the record, and the empty folder or no folder.
   #checkRest() {
     this.refuseLocked();
     const there = this.#fs.lstatSync(this.#tree, { throwIfNoEntry: false }) ? this.#contents() : new Map();
-    if (!there || [...there.keys()].some(at => at !== this.#tree)) keep('its Git pointer file is missing, so what is in it cannot be compared with its commit');
+    if (!there || [...there.keys()].some(at => at !== this.#tree)) keep(`its Git pointer file is missing, so what is in it cannot be compared with its commit; ${TIE}`);
     this.#commit = this.#ask(['rev-parse', 'HEAD^{commit}']).trim();
-    this.#note = noteOf(this.#at, this.#fs);
-    if (this.#note?.commit !== this.#commit) keep(CHANGED);
+    this.#note = noteIn(this.#text);
+    // Git writes its list of files anew when somebody puts them back.
+    const written = name => this.#fs.statSync(path.join(this.#at, name)).mtimeMs;
+    if (this.#note?.commit !== this.#commit || !this.#note.ended || written('index') > written(NOTE)) keep(`its files are not there, and no clean-up took them all; ${MOVED}`);
     this.#there = there;
   }
 
   // The files are compared with their commit through a new list of files, in which Git remembers no size or time and was
-  // told to skip nothing, so it reads each one. What was only added to the folder's own list is asked for beside it.
+  // told to skip nothing, so it reads each one. The folder's own list is asked beside it, for what was only added there and
+  // for an edit that a filter of Git's takes out of what it compares.
   #checkFiles() {
     this.refuseLocked();
     // The folder's own Git settings can make Git compare the files of another one.
@@ -188,7 +234,7 @@ class WorktreeRemoval {
     const there = this.#contents();
     if (!there) keep('a part of it could not be read');
     this.#commit = this.#ask(['rev-parse', 'HEAD^{commit}']).trim();
-    const { half, taken } = this.#earlier(there);
+    const { half, taken, all } = this.#earlier(there);
     const staged = this.#ask(['diff-index', '--cached', '--name-only', 'HEAD', '--']);
     const listed = this.#ask(['ls-files', '-v', '-z']).split('\0').filter(Boolean);
     const scratch = nodeFs.mkdtempSync(path.join(os.tmpdir(), 'toolkit-worktree-look-'));
@@ -198,9 +244,10 @@ class WorktreeRemoval {
       this.#ask(['-c', 'core.sparseCheckout=false', 'read-tree', 'HEAD'], { env });
       found = this.#ask([...STATUS, '-z', '--no-renames', '--ignored'], { env }).split('\0').filter(Boolean);
     } finally { removeHeld(scratch); }
+    found.push(...this.#ask(['--no-optional-locks', ...STATUS, '-z', '--no-renames']).split('\0').filter(Boolean));
     const unchecked = new Set(listed.filter(entry => this.#unchecked.test(entry)).map(entry => entry.slice(2)));
-    const known = entry => entry.startsWith('!! ') || unchecked.has(entry.slice(3)) || (entry.startsWith(' D ') && taken.has(entry.slice(3)));
-    if (staged || !found.every(known)) keep(`${this.#words.changed}${half ? `; an earlier clean-up stopped half way in it, and what that took is in commit ${this.#commit.slice(0, 7)}` : ''}`);
+    const known = entry => entry.startsWith('!! ') || unchecked.has(entry.slice(3)) || (entry.startsWith(' D ') && (all || taken.has(entry.slice(3))));
+    if (staged || !found.every(known)) keep(`${this.#words.changed}${half ? `; an earlier clean-up stopped half way in it, and what that took is in commit ${this.#commit.slice(0, 7)}; ${PUT_BACK}` : ''}`);
     if (found.some(entry => entry.startsWith('!! '))) keep(this.#words.ignored);
     if (unchecked.size) keep(this.#words.unchecked);
     const own = new Set([this.#tie, ...listed.map(entry => path.join(this.#tree, entry.slice(2)))]);
@@ -221,7 +268,18 @@ class WorktreeRemoval {
 
   // On the disk before the next file goes, so that it is there whatever stops the removal.
   #write(said, flag = 'a') {
-    this.#fs.writeFileSync(path.join(this.#at, NOTE), `${flag === 'a' ? '\n' : ''}${JSON.stringify(said)}\n`, { flag, flush: true });
+    this.#fs.writeFileSync(path.join(this.#at, NOTE), `${flag === 'a' ? '\n' : ''}${JSON.stringify({ ...said, run: this.#run })}\n`, { flag, flush: true });
+  }
+
+  // Another removal may have begun since the look: what it wrote stays, or the next look takes the files it took for lost.
+  #begin(files) {
+    if (noteText(this.#at, this.#fs) !== this.#text) keep(CHANGED);
+    if (this.#note) { this.#write(this.#lost ? {} : { pointer: true }); return; }
+    const beside = this.#text !== null && (noteIn(this.#text)?.open ?? true);
+    try { this.#write({ commit: this.#commit, files, beside }, this.#text === null ? 'wx' : 'w'); } catch (error) {
+      if (error.code === 'EEXIST') keep(CHANGED);
+      throw error;
+    }
   }
 
   // Nothing goes when a second look differs or the folder's record names new work. The files go first, in the order of the
@@ -235,7 +293,7 @@ class WorktreeRemoval {
     check();
     const inside = [...there].reverse().filter(([at]) => at !== this.#tree && at !== this.#tie);
     const files = this.#note?.files || inside.filter(([, mark]) => mark !== FOLDER).map(([at]) => path.relative(this.#tree, at).replaceAll(path.sep, '/'));
-    if (this.#note) this.#write({}); else this.#write({ commit: this.#commit, files }, 'w');
+    this.#begin(files);
     let gone = 0;
     let next = this.#tree;
     const take = (at) => { next = at; if (there.has(at)) this.#removeOne(at); };
@@ -244,7 +302,9 @@ class WorktreeRemoval {
       for (const [at, mark] of inside) if (mark === FOLDER) take(at);
       check();
       if (there.has(this.#tie) && this.#fs.readdirSync(this.#tree).length > 1) keep(CHANGED);
-      [this.#tie, this.#tree].forEach(take);
+      take(this.#tie);
+      this.#write({ pointer: false });
+      take(this.#tree);
     } catch (error) {
       // Without this line the next look still knows the files by their order.
       try { this.#write({ gone }); } catch { /* the reason below is the one to tell */ }
@@ -255,4 +315,4 @@ class WorktreeRemoval {
   }
 }
 
-module.exports = Object.freeze({ STATUS, WorktreeKept, WorktreeRemoval, begunIn });
+module.exports = Object.freeze({ STATUS, WorktreeKept, WorktreeRemoval, begunIn, recordsIn });

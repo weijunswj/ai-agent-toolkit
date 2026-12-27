@@ -228,6 +228,7 @@ const closure = require('../../skills/github-program-reconciler/scripts/issue-cl
 const { ClosingWords, joinWithout, rebuildWithout } = require('./toolkit-merge-train-closing.cjs');
 const residue = require('./workspace-residue-report.cjs');
 const regen = require('./toolkit-merge-train-regen.cjs');
+const { removeHeld } = require('./toolkit-held-remove.cjs');
 const { levelAt } = require('./toolkit-version-at-merge.cjs');
 const { parseRowsLine } = require('../../skills/github-program-reconciler/scripts/programme-rows.cjs');
 
@@ -1025,7 +1026,8 @@ function eject(cwd, manifest, options) {
   });
 }
 
-// Runs `work` in a scratch worktree detached at `commit`, then removes it.
+// Runs `work` in a scratch worktree detached at `commit`, then removes it, with its own Git record and no other: that of
+// a worktree somebody moved by hand can be the only one that names a commit.
 function inScratchTree(cwd, commit, work) {
   const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'merge-train-'));
   const tree = path.join(scratch, 'tree');
@@ -1034,8 +1036,12 @@ function inScratchTree(cwd, commit, work) {
     try {
       return work(tree);
     } finally {
-      git(cwd, ['worktree', 'remove', '--force', tree], { allowFail: true });
-      git(cwd, ['worktree', 'prune'], { allowFail: true });
+      const drop = () => git(cwd, ['worktree', 'remove', '--force', tree], { allowFail: true });
+      if (drop().status !== 0) {
+        // Something held a file in it. Git drops the record once the folder is gone.
+        removeHeld(tree);
+        drop();
+      }
     }
   } finally {
     fs.rmSync(scratch, { recursive: true, force: true });
