@@ -1394,7 +1394,17 @@ async function runOnHost(row, host, fixture, roots, start) {
   const before = fixture.snapshot();
   const ended = [];
   for (const hook of hooks) {
-    const result = await start({ file: shell.file, args: shell.args(hostCommand(host, hook, pluginRoot)), input, env, cwd: fixture.work, timeout: hookTimeoutMs(host, event, hook) });
+    const marks = path.join(fixture.home, `marks-${ended.length}.txt`);
+    const from = Date.now();
+    const result = await start({ file: shell.file, args: shell.args(hostCommand(host, hook, pluginRoot)), input, env: { ...env, TOOLKIT_HOOK_MARKS: marks }, cwd: fixture.work, timeout: hookTimeoutMs(host, event, hook) });
+    if (process.platform === 'win32') {
+      TIMED[host] = (TIMED[host] || 0) + 1;
+      const total = Date.now() - from;
+      let lines = [];
+      try { lines = fs.readFileSync(marks, 'utf8').trim().split('\n'); } catch { /* this hook leaves no marks */ }
+      const at = line => { const cut = line.lastIndexOf(' '); return `${line.slice(0, cut)}@${Number(line.slice(cut + 1)) - from}`; };
+      if (TIMED[host] <= 10 || lines.length) process.stdout.write(`TIMING ${host} n${TIMED[host]} ${row.id} ${scriptName(hook.command)} total=${total} status=${result.status} ${lines.map(at).join(' ')}\n`);
+    }
     ended.push({ hook, result });
   }
   const call = readCall(host, event, ended);
@@ -1409,6 +1419,7 @@ async function runOnHost(row, host, fixture, roots, start) {
   return { ...call, forTime, late: [...new Map([...late, ...call.late].map(entry => [entry.name, entry])).values()] };
 }
 
+const TIMED = {};
 // Whether an observed result meets a row's expectation on a host.
 function meets(row, host, observed) {
   const expect = row.expect_by_host?.[host] || row.expect;

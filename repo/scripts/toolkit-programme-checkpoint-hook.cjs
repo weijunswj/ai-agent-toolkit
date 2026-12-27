@@ -13,6 +13,19 @@
 // 0. A failure of the journal or the refresh is recorded locally, where the next checkpoint, `show --session` or the
 // refresh last-run file report it; work that could not be read is asked about again ten minutes on, and the
 // controller's turn-end list names it.
+const MARKS = process.env.TOOLKIT_HOOK_MARKS;
+const markTime = (name, at = Date.now()) => { if (MARKS) try { require('node:fs').appendFileSync(MARKS, `${name} ${Math.round(at)}\n`); } catch { /* temporary */ } };
+markTime('node-start', Date.now() - performance.now());
+markTime('node-script');
+if (MARKS) {
+  const programs = require('node:child_process');
+  const run = programs.spawnSync;
+  programs.spawnSync = (file, args, options) => {
+    const from = Date.now();
+    try { return run(file, args, options); } finally { markTime(`ran:${path.basename(String(file))}:${(Array.isArray(args) ? args : []).filter(word => /^[a-z-]+$/.test(word)).slice(-2).join('_')}:${Date.now() - from}ms`); }
+  };
+  process.on('exit', () => markTime('node-exit'));
+}
 const fs = require('node:fs');
 const path = require('node:path');
 
@@ -34,7 +47,9 @@ function remind(event, input, deps) {
   const { SaveReminder } = require('./toolkit-unsaved-work.cjs');
   const running = deps.runningClock || (() => performance.now());
   const reminder = new SaveReminder(input, deps, () => TIME_MS[event] - running());
+  markTime('look-from');
   const due = event === 'Stop' ? reminder.turnEnd() : reminder.afterCall();
+  markTime('look-done');
   if (!due) return;
   (deps.print || (text => process.stdout.write(text)))(`${JSON.stringify(ANSWER[event](due.text))}\n`);
   // Only what was printed counts as told.
