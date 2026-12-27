@@ -1,7 +1,7 @@
 'use strict';
 
 // The open rows with no check on record (#1808 row 299): listed once per task, answered by a tick, a reword or a confirm,
-// back every 7 days, and named at a takeover. Real refresh passes and commands over a fake GitHub; A2A_SOURCE_ROOT runs an
+// back each day, on its date or once reworded, and named at a takeover (row 361). Real refresh passes and commands over a fake GitHub; A2A_SOURCE_ROOT runs an
 // older source.
 
 const assert = require('node:assert/strict');
@@ -15,7 +15,7 @@ test('red-first: open rows nothing covers and nobody checked are one entry for t
   const fx = world();
   assert.equal(fx.look(), '|1-3');
   assert.equal(fx.parent().attention.filter(entry => entry.code === CODE && entry.issue === TASK).length, 1);
-  assert.match(fx.said(), /^3 open rows with no check on record in the last 7 days: 1-3$/);
+  assert.match(fx.said(), /^3 open rows with no check on record in the last day: 1-3$/);
   assert.match(fx.prints('attention'), /ROWS_UNCHECKED #30.*tick it, reword it, or confirm it/);
   assert.equal(fx.look(), '|1-3', 'and a pass that changes nothing leaves it as it is');
 });
@@ -34,7 +34,7 @@ const WAYS = {
   'taken off the page': fx => fx.body(row(1), row(3)),
   'confirmed as waiting on a person': fx => fx.confirm('2', 'person'),
   'confirmed as waiting on a reply': fx => fx.confirm('2', 'reply'),
-  'confirmed as waiting on a date': fx => fx.confirm('2', 'date'),
+  'confirmed as waiting on a date': fx => fx.confirm('2', 'date', 'the shop opens', TASK, '2027-01-15'),
   'confirmed as waiting on a live step': fx => fx.confirm('2', 'live'),
   'confirmed as waiting to be built': fx => fx.confirm('2', 'build'),
   'reworded': fx => fx.body(row(1), row(2, 'Thing 2, which waits for the vendor'), row(3)),
@@ -46,13 +46,13 @@ for (const [way, settle] of Object.entries(WAYS)) test(`a listed row that is ${w
   assert.equal(fx.look(), '|1,3');
 });
 
-test('a row checked 6 days ago is not listed and one checked 8 days ago is, with its earlier answer', () => {
+test('red-first (row 361): a row checked 23 hours ago is not listed and one checked a day ago is, with its earlier answer', () => {
   const fx = world();
   fx.look();
   fx.confirm('1-3', 'reply', 'asked the vendor on Monday');
   assert.equal(fx.open(CODE), null, 'the command ends the finding itself');
-  assert.equal(fx.look(6 * DAY), null);
-  assert.equal(fx.look(2 * DAY), '1-3|', 'and what waits on a reply comes first');
+  assert.equal(fx.look(23 * HOUR), null);
+  assert.equal(fx.look(HOUR), '1-3|', 'and what waits on a reply comes first');
   const [entry] = JSON.parse(fx.prints('attention', '--json')).findings.filter(finding => finding.code === CODE);
   assert.deepEqual(entry.confirmed_before.map(({ waits, rows, reason }) => [waits, rows, reason]), [['on a reply', [1, 2, 3], 'asked the vendor on Monday']]);
 });
@@ -109,18 +109,18 @@ test('a page with no row numbers knows its rows by their words', () => {
   assert.equal(fx.look(), '|2,4');
 });
 
-test('a new row and a new task have 7 days before they are listed', () => {
+test('red-first (row 361): a new row and a new task have a day before they are listed', () => {
   const fx = world();
   fx.look();
   fx.confirm('1-3', 'build');
   fx.body(row(1), row(2), row(3), row(4));
   assert.equal(fx.look(), null);
-  assert.equal(fx.look(6 * DAY), null);
-  assert.equal(fx.look(2 * DAY), '|4');
+  assert.equal(fx.look(23 * HOUR), null);
+  assert.equal(fx.look(HOUR), '|4');
   const young = world();
   young.github.issues.get(TASK).created_at = young.now();
   assert.equal(young.look(), null);
-  assert.equal(young.look(8 * DAY), '|1-3');
+  assert.equal(young.look(DAY), '|1-3');
 });
 
 test('a row with no number of its own is counted and confirmed by its words', () => {
@@ -138,15 +138,15 @@ test('one command confirms several rows with one reason, and a dry run writes no
   const fx = world({ rows: [row(1), row(2), row(3), row(4), row(5)] });
   fx.look();
   const before = JSON.stringify(fx.parent());
-  const dry = fx.ok(`row-write --issue ${TASK} --confirm 1,3-4 --waits date --dry-run`, '--reason', 'due in March');
+  const dry = fx.ok(`row-write --issue ${TASK} --confirm 1,3-4 --waits date --due 2027-01-15 --dry-run`, '--reason', 'due in March');
   assert.deepEqual([dry.outcome, dry.confirmed.map(entry => entry.row)], ['DRY_RUN', [1, 3, 4]]);
   assert.equal(JSON.stringify(fx.parent()), before);
   const calls = fx.github.calls.length;
-  assert.deepEqual(fx.confirm('1,3-4', 'date', 'due in March').confirmed.map(entry => entry.row), [1, 3, 4]);
+  assert.deepEqual(fx.confirm('1,3-4', 'date', 'due in March', TASK, '2027-01-15').confirmed.map(entry => entry.row), [1, 3, 4]);
   assert.ok(!fx.github.calls.slice(calls).some(call => call.method === 'PATCH' && /\/issues\/30$/.test(call.path)), 'the task page is not written');
   assert.deepEqual(fx.open(CODE).diagnostics, { rest: [[2, 2], [5, 5]] });
   const kept = fx.parent().private.row_checks[TASK];
-  assert.deepEqual(kept.filter(group => group.waits === 'date').map(group => [group.note, group.rows.map(([id]) => id)]), [['due in March', [1, 3, 4]]]);
+  assert.deepEqual(kept.filter(group => group.waits === 'date').map(group => [group.note, group.rows.map(([id]) => id)]), [['until 2027-01-15: due in March', [1, 3, 4]]]);
   assert.doesNotMatch(JSON.stringify(kept), /Thing/, 'no row text is kept');
 });
 
@@ -206,7 +206,7 @@ test('the pass judges what was not read as unread: the pull requests, and an acc
   const judge = (graph, account = { known: true }) => RowCheckPass.judge({ parent: { parent_issue: 421, outcomes: [{ issue: TASK }], attention: [] }, docs: new Map(), now: '2026-12-20T00:00:00Z', binding: { min_toolkit: '9.9.9', repository: 'acme/app' }, account, pageRows: load('programme-rows.cjs'),
     observed: { issues: new Map([[TASK, { state: 'open', body: THREE, created_at: '2026-11-01T00:00:00Z' }]]), prGraph: graph } }).findings.map(finding => finding.detail);
   const read = { openListed: [], openComplete: true, openReferences: new Map() };
-  assert.deepEqual(judge(read), ['3 open rows with no check on record in the last 7 days: 1-3']);
+  assert.deepEqual(judge(read), ['3 open rows with no check on record in the last day: 1-3']);
   for (const args of [[{ ...read, openComplete: false }], [read, { known: false }]]) assert.match(judge(...args)[0], /1-3; the open pull requests could not all be read this time, so a row one of them covers may be among these$/);
   assert.deepEqual(judge(undefined), [], 'a pass that reads no pull requests lists nothing of its own');
 });
@@ -255,9 +255,9 @@ test('a closed task drops out, and its rows are due again, as old as they were, 
   assert.doesNotMatch(load('programme-row-checks.cjs').takeoverLines(fx.parent(), fx.binding, 'x').join('\n'), /#30/);
   fx.github.issues.get(TASK).state = 'open';
   fx.body(row(1), row(2), row(3), row(4));
-  assert.equal(fx.look(6 * DAY), null, 'not one of them is 7 days old');
-  assert.equal(fx.look(2 * DAY), '|1-3', 'the new one has its own days');
-  assert.equal(fx.look(6 * DAY), '|1-4');
+  assert.equal(fx.look(22 * HOUR), null, 'not one of them is a day old');
+  assert.equal(fx.look(2 * HOUR), '|1-3', 'the new one has its own day');
+  assert.equal(fx.look(DAY), '|1-4');
 });
 
 test('below the readers gate nothing is stored or listed, the command refuses and a takeover says so', () => {
@@ -278,11 +278,11 @@ test('a takeover names every task with rows to check once, and the ones waiting 
   assert.match(lines().join('\n'), /^Open rows with no check on record: not looked for yet: the next complete refresh does$/);
   fx.look();
   fx.confirm('1-2', 'build');
-  assert.deepEqual(lines().map(line => line.replace(/\(`?.*row-write.*$/, '(...)')), ['Open rows with no check on record in the last 7 days, as of the last refresh: on 2 tasks; tick, reword or confirm each (...)',
-    '- #30: 1 open row with no check on record in the last 7 days: 3', '- #31: 3 open rows with no check on record in the last 7 days: 1-3', 'Rows confirmed as waiting to be built, not listed: 2 (#30: 2)']);
+  assert.deepEqual(lines().map(line => line.replace(/\(`?.*row-write.*$/, '(...)')), ['Open rows with no check on record in the last day, as of the last refresh: on 2 tasks; tick, reword or confirm each (...)',
+    '- #30: 1 open row with no check on record in the last day: 3', '- #31: 3 open rows with no check on record in the last day: 1-3', 'Rows confirmed as waiting to be built, not listed: 2 (#30: 2)']);
   fx.confirm('3', 'person');
   fx.confirm('1-3', 'build', 'later', 31);
-  assert.deepEqual(lines(), ['Open rows with no check on record in the last 7 days, as of the last refresh: none', 'Rows confirmed as waiting to be built, not listed: 5 (#30: 2, #31: 3)']);
+  assert.deepEqual(lines(), ['Open rows with no check on record in the last day, as of the last refresh: none', 'Rows confirmed as waiting to be built, not listed: 5 (#30: 2, #31: 3)']);
 });
 
 test('the claim of a takeover prints the same list as its dry run', () => {
@@ -326,13 +326,13 @@ const FAR = 30 * DAY;
 // Task #30 with every row ticked and looked at, a month before `act` adds to it.
 const ticked = act => { const fx = world({ rows: [row(1, 'One', 'x'), row(2, 'Two', 'x')] }); assert.equal(fx.look(), null); fx.later(FAR); act(fx); return fx; };
 
-test('red-first: a row added to a task whose other rows are all ticked has its own 7 days', () => {
+test('red-first: a row added to a task whose other rows are all ticked has its own day', () => {
   for (const [how, act, id] of [['by hand', fx => fx.body(row(1, 'One', 'x'), row(2, 'Two', 'x'), row(3)), 3], ['with row-write --add', fx => { const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'row-add-')), file = path.join(dir, 'rows.md'); try { fs.writeFileSync(file, 'A third thing\n'); fx.ok(`row-write --issue ${TASK} --add --file`, file); } finally { fs.rmSync(dir, { recursive: true, force: true }); } }, 3],
     ['by unticking one', fx => fx.body(row(1, 'One', 'x'), row(2, 'Two')), 2]]) {
     const fx = ticked(act);
     assert.equal(fx.look(), null, `${how}: a minute old`);
-    assert.equal(fx.look(6 * DAY), null, `${how}: 6 days old`);
-    assert.equal(fx.look(DAY), `|${id}`, `${how}: 7 days old`);
+    assert.equal(fx.look(23 * HOUR), null, `${how}: 23 hours old`);
+    assert.equal(fx.look(HOUR), `|${id}`, `${how}: a day old`);
   }
 });
 
@@ -354,11 +354,11 @@ test('red-first: a takeover says none only of tasks a complete refresh looked at
   early.confirm('1', 'build');
   assert.deepEqual(lines(early), ['Open rows with no check on record: not looked for yet: the next complete refresh does'], 'a confirm looks at no other row');
   early.confirm('2-3', 'build');
-  assert.deepEqual(lines(early).slice(0, 2), ['Open rows with no check on record in the last 7 days, as of the last refresh: none on the tasks it looked at', 'Not looked at yet: 1 task (#31); the next complete refresh does'], 'every row of #30 is answered');
+  assert.deepEqual(lines(early).slice(0, 2), ['Open rows with no check on record in the last day, as of the last refresh: none on the tasks it looked at', 'Not looked at yet: 1 task (#31); the next complete refresh does'], 'every row of #30 is answered');
   const clean = world({ rows: [row(1, 'One', 'x')] });
   clean.github.issues.get(31).body = clean.github.issues.get(31).body.replace(/\[ \]/g, '[x]');
   clean.look();
-  assert.deepEqual(lines(clean), ['Open rows with no check on record in the last 7 days, as of the last refresh: none']);
+  assert.deepEqual(lines(clean), ['Open rows with no check on record in the last day, as of the last refresh: none']);
 });
 
 test('red-first: a reconcile, which reads no pull requests, leaves what the last refresh listed as it is', () => {
@@ -372,4 +372,66 @@ test('red-first: a reconcile, which reads no pull requests, leaves what the last
   fx.ok('reconcile --apply');
   assert.deepEqual(fx.open(CODE), before[0], 'the next refresh clears it');
   assert.equal(fx.look(), '|3');
+});
+
+// ---- row 361: every day, on its date, and one wait named once ----
+
+test('red-first (row 361): a row that waits on a person, a reply or a live step comes back every day, answered or not', () => {
+  for (const waits of ['person', 'reply', 'live']) {
+    const fx = world();
+    fx.look();
+    for (let day = 0; day < 3; day += 1) { fx.confirm('1-3', waits); assert.equal(fx.look(12 * HOUR), null, waits); assert.equal(fx.look(12 * HOUR), '1-3|', `${waits}, day ${day + 1}`); }
+    assert.equal(fx.look(DAY), '1-3|', 'and one nobody answers stays');
+  }
+});
+
+test('red-first (row 361): a row that waits on a date is confirmed with it, and comes back that day', () => {
+  const fx = world(), run = `row-write --issue ${TASK} --confirm 1-3`, why = ['--reason', 'the shop opens'];
+  fx.look();
+  fx.refuses('USAGE', /--waits date takes the day it waits for as --due 2027-01-15/, `${run} --waits date`, ...why);
+  for (const due of ['soon', '2027-02-30', '2027-1-5', '2027-01-15T00:00:00Z']) fx.refuses('USAGE', /--due 2027-01-15/, `${run} --waits date --due ${due}`, ...why);
+  for (const waits of ['build', 'person', 'reply', 'live']) fx.refuses('USAGE', /no other --waits takes one/, `${run} --waits ${waits} --due 2027-01-15`, ...why);
+  fx.refuses('ROW_REFUSED', /2026-12-20 is here already/, `${run} --waits date --due 2026-12-20`, ...why);
+  fx.refuses('ROW_REFUSED', /2028-01-15 is over a year away/, `${run} --waits date --due 2028-01-15`, ...why);
+  fx.refuses('USAGE', /go with row-write --confirm/, `row-write --issue ${TASK} --tick 1 --due 2027-01-15`);
+  assert.equal(fx.confirm('1-3', 'date', 'the shop opens', TASK, '2027-01-15').back, '2027-01-15, if it is still open');
+  assert.equal(fx.look(Date.parse('2027-01-14T23:00:00Z') - Date.parse(fx.now())), null, 'the evening before');
+  assert.equal(fx.look(HOUR), '1-3|');
+  const [entry] = JSON.parse(fx.prints('attention', '--json')).findings.filter(finding => finding.code === CODE);
+  assert.deepEqual(entry.confirmed_before.map(({ waits, reason }) => [waits, reason]), [['on a date', 'until 2027-01-15: the shop opens']]);
+  // An answer from before dates were kept names none: it comes back like any other.
+  fx.store.mutate('parent', 421, { writer: controller, change: doc => { doc.private.row_checks[TASK] = doc.private.row_checks[TASK].map(group => ({ ...group, at: fx.now(), note: 'due in March' })); return doc; } });
+  assert.equal(fx.look(23 * HOUR), null);
+  assert.equal(fx.look(HOUR), '1-3|');
+});
+
+const OWNER = 'Owner test: the page on the phone.', ASKED = 'The vendor confirms the price by email.';
+
+test('red-first (row 361): a wait its rows say in full is named once a day, with its rows', () => {
+  for (const uat of [false, true]) {
+    const fx = world({ rows: [row(1, OWNER), row(2, ASKED)] }).leave({ uat });
+    assert.equal(fx.named(), CODE, uat ? 'the owner owes a test' : 'on hold');
+    assert.match(fx.said(), /look first at 1-2/);
+    fx.confirm('1-2', 'person');
+    assert.equal(fx.names(), '', 'and answered today it is not named again under the other name');
+    assert.equal(fx.names(DAY), CODE, 'the next day once more');
+    fx.confirm('2', 'date', 'they are back then', TASK, '2027-01-15');
+    assert.equal(fx.names(), CODE, 'one row stands until its date, the other is listed');
+  }
+});
+
+test('row 361: a wait the rows do not say in full is still named by itself', () => {
+  for (const [what, rows, act = () => {}, uat = false] of [
+    ['a row that waits to be built', [row(1, OWNER), row(2)]],
+    ['one confirmed as waiting to be built', [row(1, OWNER), row(2, ASKED)], fx => fx.confirm('2', 'build')],
+    ['only a row with a date to come', [row(1, OWNER)], fx => fx.confirm('1', 'date', 'back then', TASK, '2027-01-15')],
+    ['the owner\'s test, with a row that waits on somebody else', [row(1, ASKED)], () => {}, true],
+    ['a page not read for certain', [row(1, OWNER)], fx => { const issue = fx.github.issues.get(TASK); issue.body = issue.body.replace('F.\n', 'F.\rG.\n'); }],
+  ]) {
+    const fx = world({ rows });
+    fx.look();
+    fx.leave({ uat });
+    act(fx);
+    assert.match(fx.names(), /^WAIT_AGED/, what);
+  }
 });

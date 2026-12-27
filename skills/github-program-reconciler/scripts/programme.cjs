@@ -81,7 +81,7 @@
 //                                                      uses, after saving a copy of the page; the next
 //                                                      complete sweep moves the marked notes
 //   row-write --issue <n> (--add --file <rows> | --tick <words> ... | --untick <words> ... | --reword <words> --file <row>
-//                          | --move <words> --to <m> | --number | --confirm <rows> --waits <kind> --reason <why>) [--dry-run]
+//                          | --move <words> --to <m> | --number | --confirm <rows> --waits <kind> [--due <day>] --reason <why>) [--dry-run]
 //                                                      the DONE WHEN rows of an open task page, changed only here so
 //                                                      no other edit is lost; <words>: a row's number, or words only
 //                                                      it holds; --number gives each row that has none its number. On a page
@@ -259,7 +259,7 @@ function parseArgs(argv) {
   }
   if (command === 'checkpoint') needs(args.session, 'checkpoint needs --session <this session\'s own id>.');
   if (command === 'ack') needs(args.finding && args.next && !args.reason, `ack needs --finding <id> and --next <the step you will take, at most ${state.ATTENTION_NOTE_LIMIT} characters> (and no --reason; dispose takes one); --due <time> is optional.`);
-  needs(command === 'ack' || (args.due === undefined && (args.next === undefined || command === 'takeover')), '--next and --due go with ack (--next with takeover too).');
+  needs(command === 'ack' || ((args.due === undefined || command === 'row-write') && (args.next === undefined || command === 'takeover')), '--next and --due go with ack (--next with takeover too, --due with row-write --confirm).');
   needs(command === 'ack' || !args.owner, '--owner goes with ack (its next step is the owner\'s).');
   if (command === 'dispose') needs(args.finding && args.reason, 'dispose needs --finding <id> and --reason <text>.');
   if (command === 'migrate-state') {
