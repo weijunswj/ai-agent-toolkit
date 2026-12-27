@@ -6,10 +6,6 @@
 # turn-end stdout as JSON. What the hook prints (a builder's reminder to save its work) goes through as it is.
 
 $ErrorActionPreference = "Stop"
-if ($env:TOOLKIT_HOOK_MARKS) {
-  $began = ([DateTimeOffset][Diagnostics.Process]::GetCurrentProcess().StartTime).ToUnixTimeMilliseconds()
-  [IO.File]::AppendAllText($env:TOOLKIT_HOOK_MARKS, "ps-start $began`nps-script $([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds())`n")
-}
 
 try {
   $pluginRoot = [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot "..\.."))
@@ -29,6 +25,5 @@ try {
   exit 0
 }
 
-if ($env:TOOLKIT_HOOK_MARKS) { [IO.File]::AppendAllText($env:TOOLKIT_HOOK_MARKS, "ps-to-node $([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds())`n") }
 & $nodePath $hookPath
 exit 0
