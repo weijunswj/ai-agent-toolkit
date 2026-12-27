@@ -1,7 +1,7 @@
 'use strict';
 
-// ROWS_UNCHECKED: the open rows of an open task that nothing at work covers and nobody has checked for CHECK_DAYS
-// (#1808 row 299). A row settled by an email, an owner decision or a live step has no merged pull request to say so, and
+// ROWS_UNCHECKED: the open rows of an open task that nothing at work covers and nobody has checked for a day
+// (#1808 rows 299 and 361, INT-TK1808-29). A row settled by an email, an owner decision or a live step has no merged pull request to say so, and
 // no other check reads it: two such rows stood open for a month. One entry per task, never one per row, and it clears by
 // the work alone: the row is ticked, reworded or confirmed as still open (`row-write --confirm`).
 //
@@ -9,7 +9,9 @@
 //   row_checks: { "<task>": [{ at, waits, note?, rows: [[id, digest], ...] }, ...] }
 // `id` is the row's number (0: it has none), `digest` tells its words without holding them, and `waits` is what the
 // controller said it waits on, or for a row nobody answered yet `seen` once a refresh looked at it and `unseen` before that. A
-// row that waits to be built (`build`) is left out until it is reworded; any other comes back every CHECK_DAYS. A task a
+// row that waits to be built (`build`) is left out until it is reworded, one that waits on a date until that date, which
+// opens its note (`until 2027-01-15: `, so that a Toolkit copy that does not know it keeps it too); any other comes back
+// every CHECK_DAYS. A task a
 // refresh looked at and found no open row on keeps an empty list, so the next one is as new as the look that finds it, and
 // a task with no entry is one nothing has looked at. What does not read as written there counts as never checked.
 // Older Toolkit copies keep the key as it is; it and the finding are written only once the binding's min_toolkit is at
@@ -21,12 +23,15 @@ const crypto = require('node:crypto');
 // Whether two values say the same, in whatever order their keys stand: the store sorts them.
 const { isDeepStrictEqual: same } = require('node:util');
 const childRows = require('./programme-child-rows.cjs');
+const { UNCHECKED_FOR } = require('./programme-finding-facts.cjs');
 const { ROW_CHECKS_READERS_SINCE, readersReady } = require('./programme-readers.cjs');
 
 const CODE = 'ROWS_UNCHECKED';
-const CHECK_DAYS = 7;
+const CHECK_DAYS = 1;
 const DAY = 24 * 60 * 60 * 1000;
 const NOTE_LIMIT = 200;
+// A date further off than this is taken for a slip of the pen: it would hide the row for as long.
+const DATE_DAYS = 366;
 // At most this many task numbers in a takeover's line of the ones not looked at yet.
 const NAMED = 10;
 const SEEN = 'seen';
@@ -40,6 +45,9 @@ const NEVER = new Date(0).toISOString();
 const isObject = value => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 const isTime = value => typeof value === 'string' && /^\d{4}-\d\d-\d\dT[\d:.]+Z$/.test(value) && Number.isFinite(Date.parse(value));
 const digestOf = text => crypto.createHash('sha256').update(String(text).replace(/\s+/g, ' ').trim()).digest('hex').slice(0, 12);
+// The time a day given as 2027-01-15 starts (UTC), or null where it is no day of the calendar.
+const dayOf = text => { const at = /^\d{4}-\d\d-\d\d$/.test(text ?? '') ? Date.parse(text) : NaN; return Number.isFinite(at) && new Date(at).toISOString().startsWith(text) ? at : null; };
+const untilOf = note => dayOf(/^until (\S{10}): /.exec(note ?? '')?.[1]);
 const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
 const openEntry = (parent, issue) => (parent.attention || []).find(entry => entry.code === CODE && entry.issue === issue && ['new', 'acknowledged'].includes(entry.state)) || null;
 
@@ -100,8 +108,19 @@ class TaskChecks {
 
   // Whether a row is to be checked again. A check dated in the future (a clock that was wrong) counts for nothing.
   due({ check }) {
-    const age = this.now - Date.parse(check.at);
-    return check.waits !== 'build' && !(age < CHECK_DAYS * DAY && age > -DAY);
+    if (check.waits === 'build') return false;
+    const at = Date.parse(check.at), until = check.waits === 'date' ? untilOf(check.note) : null;
+    return !(this.now < (until ?? at + CHECK_DAYS * DAY) && this.now - at > -DAY);
+  }
+
+  // Whether these rows say all the task waits on, so that no other finding has to: each waits on a person, a reply, a live
+  // step or a date, and each was named to the controller within CHECK_DAYS (listed now, or answered) or stands until its
+  // date. `owner`: the task shows a wait on the owner, so one of the rows named must be about the owner.
+  sayTheWait(covered, { owner = false } = {}) {
+    const answered = ({ check }) => !UNANSWERED.includes(check.waits);
+    const named = this.rows.filter(row => this.due(row) || (answered(row) && row.check.waits !== 'date'));
+    return named.length > 0 && (!owner || named.some(row => /\bowner\b/i.test(row.text)))
+      && this.rows.every(row => !(row.id && covered.has(row.id)) && (answered(row) ? row.check.waits !== 'build' : this.due(row) && readsWaiting(row.text)));
   }
 
   // A refresh looked at these rows.
@@ -163,10 +182,18 @@ class RowCheckPass {
     this.before = isObject(parent.private?.row_checks) ? parent.private.row_checks : {};
     this.next = {};
     this.findings = [];
+    // Each task whose rows are known, for namesWait: { checks, covered }.
+    this.known = new Map();
     const graph = observed.prGraph, listed = graph?.openListed || [];
     if (!graph) {
       this.next = this.before;
-      for (const { issue } of parent.outcomes) { const entry = openEntry(parent, issue); if (entry && observed.issues.get(issue)?.state !== 'closed') this.raise(issue, entry.diagnostics); }
+      for (const { issue } of parent.outcomes) {
+        const entry = openEntry(parent, issue), page = observed.issues.get(issue);
+        if (!entry || page?.state === 'closed') continue;
+        this.raise(issue, entry.diagnostics);
+        const read = page ? openRows({ body: page.body, doc: docs.get(issue) || null, pageRows }) : { unread: true };
+        if (!read.unread && !read.partly) this.known.set(issue, { checks: new TaskChecks({ rows: read.rows, stored: this.before[issue], created: page.created_at, now }), covered: new Set() });
+      }
       return;
     }
     // Whose pull requests count is the graph's to say (openReferences): with the account unread, a person's may be missing.
@@ -189,6 +216,7 @@ class RowCheckPass {
       const checks = new TaskChecks({ rows: read.rows, stored: this.before[issue], created: page.created_at, now }).looked();
       this.next[issue] = checks.stored();
       const { covered, gate } = atWork(issue, doc, claimsOf(issue), pageRows), facts = checks.facts(covered);
+      if (!unread.length) this.known.set(issue, { checks, covered });
       if (Object.keys(facts).length || read.partly) this.raise(issue, { ...facts, ...(gate ? { gate: true } : {}), ...(unread.length ? { unread } : {}) });
     }
   }
@@ -196,6 +224,9 @@ class RowCheckPass {
   raise(issue, diagnostics) {
     this.findings.push({ code: CODE, issue, ...(diagnostics ? { diagnostics } : {}), detail: require('./programme-finding-facts.cjs').factsText({ code: CODE, diagnostics }) });
   }
+
+  // Whether a task's own rows, as this pass names them, say all it waits on (WAIT_AGED leaves it to them).
+  namesWait(issue, wait) { const task = this.known.get(issue); return Boolean(task?.checks.sayTheWait(task.covered, wait)); }
 
   get changed() { return !same(this.next, this.before); }
   // Whether the document still holds the checks this pass read. A row confirmed since then is a newer answer than this pass.
@@ -217,12 +248,13 @@ class RowCheckPass {
 
 // ---- row-write --confirm ----
 
-const CONFIRM = '--confirm <row numbers, as 3, 7-9, or words only one open row holds> --waits <build|person|reply|date|live> --reason <why>';
+const CONFIRM = '--confirm <row numbers, as 3, 7-9, or words only one open row holds> --waits <build|person|reply|date|live> --reason <why>, with --due <2027-01-15> for a date';
 
-// What is wrong with a command line's use of --confirm and --waits, or null.
+// What is wrong with a command line's use of --confirm, --waits and --due, or null.
 function argsProblem(args) {
-  if (args.confirm === undefined) return args.waits === undefined && args.reason === undefined ? null : '--waits and --reason go with row-write --confirm.';
+  if (args.confirm === undefined) return ['waits', 'reason', 'due'].every(key => args[key] === undefined) ? null : '--waits, --reason and --due go with row-write --confirm.';
   if (!Object.hasOwn(WAITS, args.waits ?? '') || !args.reason) return `row-write needs ${CONFIRM}.`;
+  if ((args.waits === 'date') !== (args.due !== undefined) || (args.due !== undefined && dayOf(args.due) === null)) return '--waits date takes the day it waits for as --due 2027-01-15, and no other --waits takes one.';
   return args.reason.trim().length > NOTE_LIMIT || /[\p{Cc}\p{Zl}\p{Zp}]/u.test(args.reason) ? `--reason is one line of at most ${NOTE_LIMIT} characters.` : null;
 }
 
@@ -254,11 +286,13 @@ function pick(rows, words, refuse) {
 function confirmRows({ args, parentDoc, context, writer, now, rehearsal = false, written, screen, pageRows, state }) {
   const { ProgrammeError, factsReady, settleFinding } = state;
   const refuse = why => new ProgrammeError('ROW_REFUSED', `${why}. Nothing was written.`);
-  const { issue, waits } = args, note = args.reason.trim();
+  const { issue, waits, due } = args, reason = args.reason.trim(), note = due ? `until ${due}: ${reason}` : reason;
   if (!readersReady(context.binding, ROW_CHECKS_READERS_SINCE)) throw new ProgrammeError('READERS_NOT_READY', `A row is confirmed only once every Toolkit copy here can read it: the binding's min_toolkit must be ${ROW_CHECKS_READERS_SINCE} or later (now ${context.binding?.min_toolkit || 'not set'}). Nothing was written.`);
   if (!parentDoc.outcomes.some(outcome => outcome.issue === issue)) throw refuse(`#${issue} is not a task of this programme`);
-  const [error] = screen(note, 'the reason');
+  const [error] = screen(reason, 'the reason');
   if (error) throw refuse(`The reason was not taken: ${error}`);
+  const ahead = due ? dayOf(due) - Date.parse(now) : null;
+  if (ahead !== null && (ahead <= 0 || ahead > DATE_DAYS * DAY)) throw refuse(ahead <= 0 ? `${due} is here already: settle the row, or give the day it waits for now` : `${due} is over a year away, and nothing would name the row until then`);
   const { status, json: page } = context.transport.request('GET', `repos/${context.repository}/issues/${issue}`);
   if (status !== 200 || typeof page?.state !== 'string') throw refuse(`#${issue} could not be read (${status})`);
   if (page.state !== 'open') throw refuse(`#${issue} is closed, so it has no open row to confirm`);
@@ -269,7 +303,7 @@ function confirmRows({ args, parentDoc, context, writer, now, rehearsal = false,
   if (rehearsal && !args['dry-run']) return { outcome: 'WOULD_RUN', issue };
   // A row left out for good is worth a second look when its own words say it waits on somebody.
   const look = waits === 'build' ? picked.filter(row => readsWaiting(row.text)).map(row => row.id ?? row.text.slice(0, 60)) : [];
-  const answer = { issue, waits, confirmed: shown, back: waits === 'build' ? 'once it is reworded; until then a takeover counts it' : `${new Date(Date.parse(now) + CHECK_DAYS * DAY).toISOString().slice(0, 10)}, if it is still open`,
+  const answer = { issue, waits, confirmed: shown, back: waits === 'build' ? 'once it is reworded; until then a takeover counts it' : due ? `${due}, if it is still open` : 'each day until it is settled',
     ...(look.length ? { look_again: `${look.length === 1 ? 'Row' : 'Rows'} ${look.join(', ')} read${look.length === 1 ? 's' : ''} like waiting on a person, a reply, a date or a live step: confirm with that --waits instead, or nothing brings ${look.length === 1 ? 'it' : 'them'} back` } : {}) };
   if (args['dry-run']) return { outcome: 'DRY_RUN', ...answer };
   const result = context.store.mutate('parent', parentDoc.parent_issue, { writer, change: doc => {
@@ -305,7 +339,7 @@ function takeoverLines(parent, binding, command) {
   const waiting = [...count].filter(([, n]) => n);
   const broken = built.filter(([, groups]) => !groups).map(([issue]) => `#${issue}`);
   const total = waiting.reduce((sum, [, n]) => sum + n, 0);
-  return [`Open rows with no check on record in the last ${CHECK_DAYS} days, as of the last refresh: ${due.length ? `on ${plural(due.length, 'task')}; tick, reword or confirm each (${command} --issue <n> --confirm <rows> --waits <build|person|reply|date|live> --reason <why>)` : unseen.length ? 'none on the tasks it looked at' : 'none'}`,
+  return [`Open rows with no check on record ${UNCHECKED_FOR}, as of the last refresh: ${due.length ? `on ${plural(due.length, 'task')}; tick, reword or confirm each (${command} --issue <n> --confirm <rows> --waits <build|person|reply|date|live> --reason <why>, and --due <day> with date)` : unseen.length ? 'none on the tasks it looked at' : 'none'}`,
     ...due.map(entry => `- #${entry.issue}: ${require('./programme-finding-facts.cjs').factsText(entry) || 'the rows were not kept: the next refresh names them'}`),
     ...(unseen.length ? [`Not looked at yet: ${plural(unseen.length, 'task')} (${unseen.slice(0, NAMED).map(issue => `#${issue}`).join(', ')}${unseen.length > NAMED ? ` and ${unseen.length - NAMED} more` : ''}); the next complete refresh does`] : []),
     ...(total ? [`Rows confirmed as waiting to be built, not listed: ${total} (${waiting.map(([issue, n]) => `#${issue}: ${n}`).join(', ')})`] : []),

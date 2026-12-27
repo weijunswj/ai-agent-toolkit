@@ -81,7 +81,7 @@
 //                                                      uses, after saving a copy of the page; the next
 //                                                      complete sweep moves the marked notes
 //   row-write --issue <n> (--add --file <rows> | --tick <words> ... | --untick <words> ... | --reword <words> --file <row>
-//                          | --move <words> --to <m> | --number | --confirm <rows> --waits <kind> --reason <why>) [--dry-run]
+//                          | --move <words> --to <m> | --number | --confirm <rows> --waits <kind> [--due <day>] --reason <why>) [--dry-run]
 //                                                      the DONE WHEN rows of an open task page, changed only here so
 //                                                      no other edit is lost; <words>: a row's number, or words only
 //                                                      it holds; --number gives each row that has none its number. On a page
@@ -126,7 +126,7 @@ const { formatAttention, formatBodyDiagnostics } = require('./programme-attentio
 const checkpoint = require('./programme-checkpoint.cjs');
 const attentionCache = require('./programme-attention-cache.cjs');
 const ownerStepsReader = require('./programme-owner-steps.cjs');
-const { SweepNotes, replaceOwnedNote } = require('./programme-sweep-notes.cjs');
+const { PassProgress, SweepNotes } = require('./programme-sweep-notes.cjs');
 const { SweepRequests, passCap } = require('./programme-sweep.cjs');
 const { SweepLease, RELEASE_TRIES } = require('./programme-sweep-lease.cjs');
 // Issues changed up to this long before the predecessor started (by GitHub's clock) are read again.
@@ -259,7 +259,7 @@ function parseArgs(argv) {
   }
   if (command === 'checkpoint') needs(args.session, 'checkpoint needs --session <this session\'s own id>.');
   if (command === 'ack') needs(args.finding && args.next && !args.reason, `ack needs --finding <id> and --next <the step you will take, at most ${state.ATTENTION_NOTE_LIMIT} characters> (and no --reason; dispose takes one); --due <time> is optional.`);
-  needs(command === 'ack' || (args.due === undefined && (args.next === undefined || command === 'takeover')), '--next and --due go with ack (--next with takeover too).');
+  needs(command === 'ack' || ((args.due === undefined || command === 'row-write') && (args.next === undefined || command === 'takeover')), '--next and --due go with ack (--next with takeover too, --due with row-write --confirm).');
   needs(command === 'ack' || !args.owner, '--owner goes with ack (its next step is the owner\'s).');
   if (command === 'dispose') needs(args.finding && args.reason, 'dispose needs --finding <id> and --reason <text>.');
   if (command === 'migrate-state') {
@@ -328,43 +328,6 @@ const againFile = file => `${file}.again`;
 const flagged = file => Boolean(file) && fs.existsSync(againFile(file));
 function setAgain(file) { fs.writeFileSync(againFile(file), `${new Date().toISOString()}\n`, { mode: 0o600 }); }
 function clearAgain(file) { try { fs.unlinkSync(againFile(file)); } catch { /* not set */ } }
-
-// Beside the lock, never inside it: a killed process leaves its last durable progress for the next
-// lock owner. Only that owner may replace or remove the note.
-class PassProgress {
-  constructor(file, lock) {
-    this.file = file ? `${file}.progress` : null;
-    this.lock = lock;
-    this.interrupted = null;
-    if (!this.file || !fs.existsSync(this.file)) return;
-    let note;
-    try { note = JSON.parse(fs.readFileSync(this.file, 'utf8')); }
-    catch { throw new ProgrammeError('PASS_PROGRESS_INVALID', 'The pass progress note is unreadable; preserve it for inspection before retrying.'); }
-    if (!note || typeof note !== 'object') throw new ProgrammeError('PASS_PROGRESS_INVALID', 'The pass progress note must be an object.');
-    const errors = [];
-    state.validatePassDiagnostics(errors, { cause: 'interrupted', phase: note.phase, done: note.done, total: note.total, started_at: note.started_at }, 'progress');
-    if (!note || Object.keys(note).some(key => !['token', 'started_at', 'phase', 'done', 'total', 'unreported'].includes(key))
-      || typeof note.token !== 'string' || !note.token || typeof note.unreported !== 'boolean' || errors.length) {
-      throw new ProgrammeError('PASS_PROGRESS_INVALID', 'The pass progress note is invalid; preserve it for inspection before retrying.');
-    }
-    if (note.unreported) this.interrupted = { cause: 'interrupted', phase: note.phase, done: note.done, total: note.total, started_at: note.started_at };
-  }
-  write(diagnostics) {
-    this.last = diagnostics;
-    if (!this.file) return;
-    if (!this.lock.owns()) throw new ProgrammeError('PASS_LOCK_LOST', 'The pass lost its lock before writing progress.');
-    // Preserve an interrupted predecessor until its finding has reached the attention document.
-    const d = this.interrupted || diagnostics;
-    const note = { token: this.lock.token, started_at: d.started_at, phase: d.phase, done: d.done, total: d.total, unreported: true };
-    const draft = `${this.file}.${this.lock.token}.draft`;
-    fs.writeFileSync(draft, `${JSON.stringify(note)}\n`, { mode: 0o600 });
-    replaceOwnedNote(draft, this.file, this.lock);
-  }
-  reported() { this.interrupted = null; this.onReported?.(); if (this.last) this.write(this.last); }
-  finish() {
-    if (this.file && this.lock.owns() && !this.interrupted) fs.rmSync(this.file, { force: true });
-  }
-}
 
 function readJsonFile(file, what) {
   try { return JSON.parse(fs.readFileSync(file, 'utf8').replace(/^﻿/, '')); }
@@ -2310,7 +2273,7 @@ function runPasses(args, deps, out) {
       }
     };
     try {
-      progress = new PassProgress(file, held);
+      progress = new PassProgress(file, held, state.validatePassDiagnostics);
       pass.progress = progress;
       if (!requests) { noteActive = true; progress.write(pass.snapshot()); }
       do {

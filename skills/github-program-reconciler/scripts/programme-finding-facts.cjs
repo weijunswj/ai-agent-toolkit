@@ -121,11 +121,13 @@ function withoutRows(value, rows, loose) {
   const left = rowRuns({ first: numbers(value.first), rest: numbers(value.rest), more: value.more, loose });
   return Object.keys(left).length || unread?.includes('page') ? { ...left, ...(gate ? { gate } : {}), ...(unread ? { unread } : {}) } : null;
 }
+// How long no check is on record for them: CHECK_DAYS (programme-row-checks.cjs) in words.
+const UNCHECKED_FOR = 'in the last day';
 function uncheckedText({ first, rest, more, loose, gate, unread = [] }) {
   const count = countOf(first) + countOf(rest) + (more || 0) + (loose || 0);
   const parts = [...(first ? [`look first at ${runsText(first)}, which ${countOf(first) === 1 ? 'seems' : 'seem'} to wait on a person, a reply, a date or a live step`] : []), ...(rest ? [`${first ? 'then ' : ''}${runsText(rest)}`] : []),
     ...(loose ? [`${loose} with no number of ${loose === 1 ? 'its' : 'their'} own`] : []), ...(more ? [`${more} more on the page`] : [])];
-  return [...(count ? [`${count} open ${count === 1 ? 'row' : 'rows'} with no check on record in the last 7 days: ${parts.join('; ')}`] : []), ...(gate ? ['a gate at work here names no rows, so one it builds may be among these'] : []), ...unread.map(what => UNREAD[what])].join('; ');
+  return [...(count ? [`${count} open ${count === 1 ? 'row' : 'rows'} with no check on record ${UNCHECKED_FOR}: ${parts.join('; ')}`] : []), ...(gate ? ['a gate at work here names no rows, so one it builds may be among these'] : []), ...unread.map(what => UNREAD[what])].join('; ');
 }
 
 const listText = (reasons, value) => [...value.list.map(entry => reasons[entry.why](entry)), ...(value.more ? [`and ${value.more} more`] : [])].join('; ');
@@ -211,4 +213,4 @@ const raisedFor = entry => [factsText(entry), historyText(entry)].filter(Boolean
 // The same for a listed finding's JSON: { raised_for?, history? }.
 const listed = entry => ({ ...(raisedFor(entry) ? { raised_for: raisedFor(entry) } : {}), ...(entry.history ? { history: entry.history } : {}) });
 
-module.exports = Object.freeze({ FACT_CODES, ID_REASONS, FACTS_LIMIT, ROWS_LIMIT, RETURN_HOURS, UNREAD_COMMENTS, bounded, factsText, factsValid, historyValid, listed, noteAnswer, noteReopened, noteResolved, raisedFor, rowRuns, withoutNotes, withoutRows });
+module.exports = Object.freeze({ FACT_CODES, ID_REASONS, FACTS_LIMIT, ROWS_LIMIT, RETURN_HOURS, UNCHECKED_FOR, UNREAD_COMMENTS, bounded, factsText, factsValid, historyValid, listed, noteAnswer, noteReopened, noteResolved, raisedFor, rowRuns, withoutNotes, withoutRows });
