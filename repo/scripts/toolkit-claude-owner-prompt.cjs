@@ -21,7 +21,7 @@
 //   run by the agent, for a Toolkit command typed behind a reminder: prints that command's line when this
 //   chat's transcript shows the owner sent it, else that nothing is started.
 
-const { afterReminders, pointerTo, recordSoon } = require('./toolkit-message-sender.cjs');
+const { afterReminders, blocksText, pointerTo, recordSoon } = require('./toolkit-message-sender.cjs');
 
 // The one list of what is not the owner's message, for every prompt hook: the wrappers the app puts around what it or
 // another session wrote, and the openings of the texts it writes as plain words (its notice about another session, that
@@ -66,9 +66,17 @@ function unprovenCommand(words, sender) {
 
 // The same for a merge line with nothing to check its sender by: none was noted.
 function unprovenMerge(words) {
-  if (!require('./toolkit-merge-hold.cjs').approvalsIn(words).length) return '';
+  if (!require('./toolkit-typed-approval.cjs').holdsMergeLine(words)) return '';
   return 'Toolkit: this message holds a merge approval line behind a note the app put in front of it, and Toolkit could not tell that the user typed it, so it recorded no approval. Run the merge when it is due: Toolkit\'s merge card asks the user.';
 }
+
+// How the transcript keeps what this chat showed the owner, for the reader of its newest Needs you list
+// (toolkit-numbered-approval.cjs): its own replies, none of a subagent or another chat.
+const shownIn = ({ transcript_path: file, session_id: session }) => ({ file, textOf: row => {
+  if (row.type !== 'assistant' || row.isSidechain || row.forkedFrom !== undefined || (typeof row.sessionId === 'string' && row.sessionId !== session)) return null;
+  const content = row.message?.content;
+  return typeof content === 'string' || Array.isArray(content) ? blocksText(content) : undefined;
+} });
 
 function main(argv = process.argv.slice(2), { environment = process.env, stdout = process.stdout, nowMs = Date.now() } = {}) {
   const match = argv.length === 2 && argv[0] === 'command' ? POINTER.exec(argv[1]) : null;
@@ -81,6 +89,6 @@ function main(argv = process.argv.slice(2), { environment = process.env, stdout 
   return line ? 0 : 1;
 }
 
-module.exports = Object.freeze({ fromElsewhere, main, ownerPrompt, unprovenCommand, unprovenMerge });
+module.exports = Object.freeze({ fromElsewhere, main, ownerPrompt, shownIn, unprovenCommand, unprovenMerge });
 
 if (require.main === module) process.exitCode = main();

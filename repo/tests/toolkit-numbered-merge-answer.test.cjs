@@ -1,0 +1,301 @@
+'use strict';
+
+// The owner answers a numbered Needs you list in one message (#1807 row 163): a merge line with its list number counts
+// only where that item of the newest list this chat showed is the merge of that very pull request. Each case is a
+// message the real prompt check reads (Claude Code's and Codex's) beside a scratch transcript that holds the list, and
+// what counts is what the merge hold's store then has. The must-refuse cases differ in one thing from one that counts.
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { spawnSync } = require('node:child_process');
+
+const claudeHook = require('../scripts/toolkit-governance-hook.cjs');
+const hold = require('../scripts/toolkit-merge-hold.cjs');
+const gate = require('../scripts/toolkit-governance-gate.cjs');
+const { recordAbsent } = require('./toolkit-governed-fixture-support.cjs');
+const { wake } = require('./support/projects-approval.cjs');
+
+const ROOT = path.resolve(__dirname, '..', '..');
+const made = [];
+test.after(() => { for (const root of made) fs.rmSync(root, { recursive: true, force: true, maxRetries: 5 }); });
+
+// One scratch repository of owner/a, with nothing decided on its governance, for every case.
+const world = (() => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'toolkit-numbered-merge-'));
+  made.push(root);
+  const repo = path.join(root, 'a'), home = path.join(root, 'home'), plain = path.join(root, 'plain');
+  for (const folder of [repo, plain]) fs.mkdirSync(folder, { recursive: true });
+  for (const args of [['init', '-q', '-b', 'feature'], ['remote', 'add', 'origin', 'https://github.com/owner/a.git']]) assert.equal(spawnSync('git', args, { cwd: repo }).status, 0);
+  recordAbsent(repo, { home });
+  return { root, repo, plain, home, registryOptions: { registryPath: path.join(home, '.ai-agent-toolkit', 'user-state', 'repository-governance.v1.json'), testOnly: true, home } };
+})();
+const STORE = path.join(path.dirname(world.registryOptions.registryPath), hold.APPROVALS_BASENAME);
+const stored = () => { try { return JSON.parse(fs.readFileSync(STORE, 'utf8')).approvals.map(({ repository, pr, sha }) => `${repository}#${pr}${sha ? ` at ${sha}` : ''}`); } catch (error) { if (error.code === 'ENOENT') return []; throw error; } };
+
+const SESSION = 'owner-chat';
+const row = (text, fields = {}) => ({ type: 'assistant', sessionId: SESSION, timestamp: '2026-12-26T09:00:00Z', message: { role: 'assistant', content: [{ type: 'text', text }] }, ...fields });
+const codexRow = text => ({ type: 'response_item', timestamp: '2026-12-26T09:00:00Z', payload: { type: 'message', role: 'assistant', content: [{ type: 'output_text', text }] } });
+let chats = 0;
+function transcript(rows) {
+  const file = path.join(world.root, `chat-${chats += 1}.jsonl`);
+  fs.writeFileSync(file, rows.map(entry => `${typeof entry === 'string' ? entry : JSON.stringify(entry)}\n`).join(''));
+  return file;
+}
+
+// The list the owner answered on 26 December 2026, with fake names.
+const N12 = '**N12: PR 2391: End setup\'s own steps when they are done, 3.351.3:** Type `merge 2391` as your whole message, or send anything and I\'ll put the card up.\n   - **What it does:** Setup ends its own steps.\n   - **What lands:** this pull request alone (RISKY).\n   - **Checks:** All 45 passed on 62405ebd4c27859d66036e18f13c856c645d366d.\n   - **Undo:** Revert the merge commit of PR 2391.\n   - **Your testing:** None.';
+const REAL = `The build is done.\n\n**Needs you:**\n1. ${N12}\n2. **Question Q122: Which name?**\n   - **A.** One (my pick)\n   - **B.** Two\n3. **Question Q123: Keep the old page?**\n   - **A.** Yes (my pick)\n   - **B.** No\n\nWhich of these first?`;
+const list = (...items) => `**Needs you:**\n${items.map((item, at) => `${at + 1}. ${item}`).join('\n')}`;
+const MERGE = '**Merge PR 9:** type `merge 9`.';
+const SIGN_IN = '**Sign in to the shop:** open its page and sign in.';
+
+// What a message leaves in the store and tells the chat, on each host's own prompt check.
+function claude(prompt, rows, { cwd = world.repo, file = transcript(rows) } = {}) {
+  fs.rmSync(STORE, { force: true });
+  const options = { registryOptions: world.registryOptions, environment: {} };
+  gate.startSession({ session_id: SESSION, source: 'startup', cwd }, { ...options, host: 'claude' });
+  const out = claudeHook.respond('UserPromptSubmit', { cwd, session_id: SESSION, transcript_path: file, hook_event_name: 'UserPromptSubmit', prompt, prompt_id: 'p1' }, options);
+  return { stored: stored(), says: out.reason || out.hookSpecificOutput?.additionalContext || '' };
+}
+const counts = (prompt, reply, options) => claude(prompt, [row(reply)], options).stored;
+
+test('red-first (#1807 row 163): the owner\'s own message of 26 December records its merge, and the same line for another item does not', () => {
+  const said = claude('1. merge 2391\n2. A\n3. A', [row(REAL)]);
+  assert.deepEqual(said.stored, ['owner/a#2391']);
+  assert.match(said.says, /Toolkit recorded 1 explicit merge approval\(s\)\./);
+  const wrong = claude('1. A\n2. merge 2391\n3. A', [row(REAL)]);
+  assert.deepEqual(wrong.stored, []);
+  assert.match(wrong.says, /Toolkit did not record "2\. merge 2391" \(item 2 of the newest Needs you list of this chat is not the merge of pull request 2391\)/);
+});
+
+test('red-first (#1807 row 163): the real prompt hook, as its own process, records it and refuses its twin', async () => {
+  const environment = { ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(?:TOOLKIT_|CLAUDE|ANTHROPIC|GIT_|GH_|GITHUB_|CODEX_|NODE_OPTIONS$)/i.test(key))), HOME: world.home, USERPROFILE: world.home };
+  const runs = { claude: ['toolkit-governance-hook.cjs', ['--event', 'UserPromptSubmit'], row], codex: ['toolkit-codex-helper-hook.cjs', [], codexRow] };
+  for (const [host, [script, args, asRow]] of Object.entries(runs)) {
+    gate.startSession({ session_id: SESSION, source: 'startup', cwd: world.repo }, { registryOptions: world.registryOptions, environment: {}, host });
+    for (const [prompt, wanted] of [['1. merge 2391\n2. A', ['owner/a#2391']], ['2. merge 2391\n1. A', []]]) {
+      fs.rmSync(STORE, { force: true });
+      const input = JSON.stringify({ hook_event_name: 'UserPromptSubmit', cwd: world.repo, session_id: SESSION, transcript_path: transcript([asRow(REAL)]), prompt, prompt_id: 'p1' });
+      const ran = spawnSync(process.execPath, [path.join(ROOT, 'repo', 'scripts', script), ...args], { input, env: environment, cwd: world.repo, encoding: 'utf8' });
+      assert.equal(ran.status, 0, `${host}: ${ran.stderr}`);
+      assert.deepEqual(stored(), wanted, `${host}: ${prompt}`);
+      assert.match(ran.stdout, wanted.length ? /recorded 1 explicit merge approval/ : /did not record \\"2\. merge 2391\\"/, host);
+    }
+  }
+});
+
+// What counts, each in one message with the list it answers.
+const COUNTS = {
+  'a closing bracket': ['1) merge 9', list(MERGE, SIGN_IN)],
+  'the second item': ['1. done\n2. merge 9', list(SIGN_IN, MERGE)],
+  'the shape\'s own words': ['1. yes, merge PR #9.', list(MERGE)],
+  'its head': ['1. merge 9 at 62405eb', list(MERGE), ['owner/a#9 at 62405eb']],
+  'in ticks': ['`1. merge 9`', list(MERGE)],
+  'the merge in ticks': ['1. `merge 9`', list(MERGE)],
+  'by its full name': ['1. merge owner/a#9', list(MERGE)],
+  'two merges': ['1. merge 9\n2. merge 10', list(MERGE, '**Merge PR 10:** type `merge 10`.'), ['owner/a#9', 'owner/a#10']],
+  'another repository\'s, which the item names': ['1. merge owner/b#9', list('**PR 9: A tidy page:** Type `merge owner/b#9` as your whole message.'), ['owner/b#9']],
+  'the layout Toolkit prints now': ['1. merge 9', list("**PR 9: A tidy page:** Type `merge 9` on its own line (or after this item's number, in a message of nothing but short numbered answers), or send anything and I'll put the card up.\n   - **What lands:** PR #7 and PR #8.")],
+  'the title programme state gives it': ['1. merge 9', list('**Merge OK #7:** type `merge 9`.')],
+  'an item with no line to type': ['1. merge 9', list('**Merge PR 9:** its checks are green.')],
+  'every short answer': ['1. merge 9\n2. done\n3. Yes.\n4. NO\n5. ok\n6. Okay!\n7. skip\n8. b\n9. **A**\n10. `C`', list(MERGE, ...Array(9).fill(SIGN_IN))],
+  'blank lines, tabs and Windows line ends': ['\r\n1. merge 9\r\n\r\n2.\tA  \r\n\t\r\n', list(MERGE, SIGN_IN)],
+  'its answers in another order': ['3. A\n1. done\n2. merge 9', list(SIGN_IN, MERGE, SIGN_IN)],
+  'one item of several': ['2. merge 9', list(SIGN_IN, MERGE, SIGN_IN)],
+  'ticks with a blank behind them': ['` 1. merge 9 `', list(MERGE)],
+  'an answer that starts as its item does': ['1. merge 9\n2. A', list(MERGE, 'A new key or the old one?')],
+  'with and without its number, the bare line alone': ['merge 9\n1. merge 9', list(MERGE)],
+  'a list that starts at another number': ['4. merge 9', `**Needs you:**\n4. ${MERGE}\n5. ${SIGN_IN}`],
+};
+test('#1807 row 163: a merge line with its own item\'s number counts as the bare line does, on both hosts', () => {
+  for (const [name, [prompt, reply, wanted = ['owner/a#9']]] of Object.entries(COUNTS)) assert.deepEqual(counts(prompt, reply), wanted, name);
+});
+
+// ---- break list ----
+
+// Each place that lets a numbered line count, or that says something of one, and inputs that meet its condition as it is
+// written but must not count. Main records none of them.
+const BREAK = {
+  'toolkit-typed-approval.cjs numberedLine: reads a line as a merge line with a number': {
+    'plain: a word behind it': ['1. merge 9 please', list(MERGE)],
+    'a condition behind it': ['1. merge 9 if CI is green', list(MERGE)],
+    'a question': ['1. merge 9?', list(MERGE)],
+    'two pull requests under one number': ['1. merge 9 and 10', list('**Merge PR 9:** type `merge 9`.', '**Merge PR 10:** type `merge 10`.')],
+    'a time, not a number': ['1.5 merge 9', list(MERGE)],
+    'no blank after the number': ['1.merge 9', list(MERGE)],
+    'a number of a list inside an answer': ['2. do these:\n   1. merge 9', list(MERGE, SIGN_IN)],
+    'quoted': ['> 1. merge 9', list(MERGE)],
+    'in quote marks': ['"1. merge 9"', list(MERGE)],
+    'in a code block': ['```\n1. merge 9\n```', list(MERGE)],
+    'a word before the number': ['item 1. merge 9', list(MERGE)],
+    'a bullet before it': ['- 1. merge 9', list(MERGE)],
+    'hidden letters in it': ['1. merge\u200b 9', list(MERGE)],
+    'another alphabet\'s number': ['\u0661. merge 9', list(MERGE)],
+    'a tag in the message': ['<b>x</b>\n1. merge 9', list(MERGE)],
+    'cut by the reader\'s limit': [`${'x'.repeat(8000 - 11)}\n1. merge 91`, list(MERGE)],
+  },
+  'toolkit-numbered-approval.cjs isMergeOf: takes the item as that merge': {
+    'plain: another item\'s number': ['2. merge 9', list(MERGE, SIGN_IN)],
+    'a number past the list': ['3. merge 9', list(MERGE, SIGN_IN)],
+    'another pull request': ['1. merge 10', list(MERGE)],
+    'the task\'s number, not the pull request\'s': ['1. merge 7', list('**Merge OK #7:** type `merge 9`.')],
+    'a merge OK by its task alone': ['1. merge 7', list('**Merge OK #7:** its checks are green.')],
+    'the same number in another repository': ['1. merge owner/b#9', list(MERGE)],
+    'a bare number for another repository\'s merge': ['1. merge 9', list('**PR 9: A tidy page:** Type `merge owner/b#9` as your whole message.')],
+    'its title names one pull request, its line another': ['1. merge 9', list('**PR 9: A tidy page:** Type `merge 10` as your whole message.')],
+    'its line names two': ['1. merge 9', list('**Merge the two:** type `merge 9 and 10`.')],
+    'a question about it': ['1. merge 9', list('**Question Q3: Hold PR 9 or take it now?**\n   - **A.** Hold')],
+    'a test of it': ['1. merge 9', list('**Test PR 9:** open the page.')],
+    'a closing of it': ['1. merge 9', list('**Close PR 9:** it is not needed.')],
+    'a step that only names it': ['1. merge 9', list('**Sign in to the shop:** so that PR 9 can deploy.')],
+    'a merge conflict on it': ['1. merge 9', list('**Merge conflict on PR 9:** pick a side.')],
+    'only what lands names it': ['1. merge 9', list('**PR 12: A train:** Type `merge 12` as your whole message.\n   - **What lands:** PR #9 (NORMAL) and PR #11 (NORMAL).')],
+    'more asked in the same item': ['1. merge 9', list('**Merge PR 9:** then sign in to the shop.')],
+  },
+  'toolkit-numbered-approval.cjs newestItems: takes a list as the newest this chat showed': {
+    'plain: no list at all': ['1. merge 9', 'All done.'],
+    'a list with no heading': ['1. merge 9', `Left to do:\n1. ${MERGE}`],
+    'a list in a code block': ['1. merge 9', `Like this:\n\`\`\`\n${list(MERGE)}\n\`\`\``],
+    'a list the reply quotes': ['1. merge 9', list(MERGE).replace(/^/gm, '> ')],
+    'a newer list has another item there': ['1. merge 9', [row(list(MERGE)), row(list(SIGN_IN, MERGE))]],
+    'a newer list is empty': ['1. merge 9', [row(list(MERGE)), row('**Needs you:** nothing right now.')]],
+    'a newer list has a heading that is not read': ['1. merge 9', [row(list(MERGE)), row(`**Needs you** in the shop:\n1. ${SIGN_IN}`)]],
+    'its numbers do not count up, so another one shows': ['3. merge 9', `**Needs you:**\n1. ${SIGN_IN}\n3. ${MERGE}`],
+    'two lists that each have an item 1': ['1. merge 9', `${list(SIGN_IN)}\n\n## Later\n\n${list(MERGE)}`],
+    'a subagent\'s list': ['1. merge 9', [row(list(MERGE), { isSidechain: true })]],
+    'a list copied from another chat': ['1. merge 9', [row(list(MERGE), { forkedFrom: { sessionId: 'x' } })]],
+    'another session\'s row': ['1. merge 9', [row(list(MERGE), { sessionId: 'other' })]],
+    'the owner\'s own copy of a list': ['1. merge 9', [{ ...row(list(MERGE)), type: 'user' }]],
+    'its read failed: half a row': ['1. merge 9', [JSON.stringify(row(list(MERGE))).slice(0, -9)]],
+    'the newest is half a row, an older one is whole': ['1. merge 9', [row(list(MERGE)), JSON.stringify(row(list(SIGN_IN, MERGE))).slice(0, -9)]],
+    'the newest is cut before its words': ['1. merge 9', [row(list(MERGE)), JSON.stringify(row(list(SIGN_IN, MERGE))).slice(0, 60)]],
+    'the newest lost its start': ['1. merge 9', [row(list(MERGE)), JSON.stringify(row(list(SIGN_IN, MERGE))).slice(60)]],
+    'the newest is written over with nothing': ['1. merge 9', [row(list(MERGE)), '\0'.repeat(400)]],
+    'half a row, and a whole reply with no list behind it': ['1. merge 9', [row(list(MERGE)), JSON.stringify(row(list(SIGN_IN))).slice(0, -9), row('All done.')]],
+    'the newest has a shape that is not known': ['1. merge 9', [row(list(MERGE)), row('', { message: { role: 'assistant', content: { text: list(SIGN_IN, MERGE) } } })]],
+    'the newest breaks its heading up': ['1. merge 9', [row(list(MERGE)), row(`**Needs** you:\n1. ${SIGN_IN}`)]],
+    'the newest has two blanks in its heading': ['1. merge 9', [row(list(MERGE)), row(`**Needs  you:**\n1. ${SIGN_IN}`)]],
+    'its read failed: no transcript': ['1. merge 9', [], { file: path.join(world.root, 'gone.jsonl') }],
+  },
+  'toolkit-numbered-approval.cjs answered: takes the whole message as short answers to the list': {
+    'plain: a pasted plan': ['Your plan says\n1. Merge PR 9\n2. Start the next build\nDo not do any of it yet, I am still reading.', list(MERGE, SIGN_IN)],
+    'a plan with nothing else, each number on the list': ['1. Merge PR 9\n2. Start the next build', list(MERGE, SIGN_IN)],
+    'a plan of one step more than the list': ['1. Merge PR 9\n2. done\n3. Tell me when it is live', list(MERGE, SIGN_IN)],
+    'a plan whose other steps are short, one past the list': ['1. merge 9\n2. done\n3. done', list(MERGE, SIGN_IN)],
+    'words above it': ['Thanks, looks good.\n1. merge 9', list(MERGE)],
+    'words between': ['1. merge 9\nand then\n2. A', list(MERGE, SIGN_IN)],
+    'words below it': ['1. merge 9\n2. done\n\nwait, not yet', list(MERGE, SIGN_IN)],
+    'a heading above it': ['## Plan\n1. Merge PR 9\n2. done', list(MERGE, SIGN_IN)],
+    'an opening quote mark on a line of its own': ['"\n1. merge 9\n2. done\n"', list(MERGE, SIGN_IN)],
+    'a rule under it': ['1. merge 9\n---', list(MERGE)],
+    'a word that hides': ['1. merge 9\n\u200b', list(MERGE)],
+    'a step under it': ['1. merge 9\n   - only after the tests', list(MERGE)],
+    'a code block below it': ['1. merge 9\n```\nis this right?\n```', list(MERGE)],
+    'a code block with nothing in it': ['1. merge 9\n```\n```', list(MERGE)],
+    'more than the limit reads below it': [`1. merge 9\n${'\n'.repeat(8000)}is this right?`, list(MERGE)],
+    'a longer answer beside it': ['1. merge 9\n2. I did that this morning', list(MERGE, SIGN_IN)],
+    'a condition as the other answer': ['1. merge 9\n2. yes, but wait for it', list(MERGE, SIGN_IN)],
+    'an empty answer beside it': ['1. merge 9\n2.', list(MERGE, SIGN_IN)],
+    'another merge that is not its item\'s': ['1. merge 9\n2. merge 10', list(MERGE, SIGN_IN)],
+    'another merge with a condition': ['1. merge 9\n2. merge 10 if CI is green', list(MERGE, '**Merge PR 10:** type `merge 10`.')],
+    'two merges under the other number': ['1. merge 9\n2. merge 10 and 11', list(MERGE, '**Merge PR 10:** type `merge 10`.')],
+    'a long answer behind a short one': ['1. merge 9\n2. done\n3. then archive the chats', list(MERGE, SIGN_IN, SIGN_IN)],
+    'another number twice': ['1. merge 9\n2. A\n2. B', list(MERGE, SIGN_IN)],
+    'a picture beside it': ['[Image #1]\n1. merge 9', list(MERGE)],
+    'plain: the list pasted whole': [`${list('merge 9', SIGN_IN)}`, list('merge 9', SIGN_IN)],
+    'its items pasted without the heading': [`1. merge 9\n2. ${SIGN_IN}`, list('merge 9', SIGN_IN)],
+    'pasted as it shows, half an item': ['what is this?\n1. merge 9\n2. Sign in to the shop: open', list('merge 9', SIGN_IN)],
+    'a second answer to the same item': ['1. merge 9\n1. no, wait', list(MERGE)],
+    'a second answer with a bracket': ['1. merge 9\n1) hold', list(MERGE)],
+    'the number alone again': ['1. merge 9\n1.', list(MERGE)],
+  },
+  'toolkit-merge-hold.cjs recordPromptNote: a bare number needs a repository': {
+    'plain: a folder with none': ['1. merge 9', list(MERGE), { cwd: world.plain }],
+    'the number sign': ['1. merge #9', list(MERGE), { cwd: world.plain }],
+    'beside another line': ['2. A\n1. merge 9', list(MERGE, SIGN_IN), { cwd: world.plain }],
+    'with its head': ['1. merge 9 at 62405eb', list(MERGE), { cwd: world.plain }],
+  },
+};
+test('break list (#1807 row 163): each place that lets a numbered line count refuses inputs that meet its condition', () => {
+  for (const [place, inputs] of Object.entries(BREAK)) {
+    for (const [name, [prompt, reply, options]] of Object.entries(inputs)) {
+      const { stored: kept, says } = claude(prompt, Array.isArray(reply) ? reply : [row(reply)], options);
+      assert.deepEqual(kept, [], `${place}: ${name}`);
+      if (!place.includes('numberedLine')) assert.match(says, /Toolkit did not record "\d\. merge /, `${place}: ${name} is said`);
+    }
+  }
+});
+
+test('#1807 row 163: a numbered line that does not count takes nothing from a bare one, and the chat is told why in plain words', () => {
+  const { stored: kept, says } = claude('merge 12\n1. merge 9', [row(list(MERGE, SIGN_IN))]);
+  assert.deepEqual(kept, ['owner/a#12']);
+  assert.match(says, /recorded 1 explicit merge approval\(s\)\.\nToolkit did not record "1\. merge 9" \(not every line of the message is a short answer to the newest Needs you list of this chat\)\./);
+  assert.match(says, /the card asks them when the merge runs\.$/);
+  const both = claude('1. merge 9\n2. merge 9', [row(list(MERGE, SIGN_IN))]);
+  assert.deepEqual(both.stored, [], 'one wrong merge line stops the other');
+  assert.match(both.says, /"1\. merge 9" \(not every line.*"2\. merge 9" \(item 2 of the newest/);
+});
+
+test('#1807 row 163: a message sent through Projects or behind the app\'s reminder is read by the same rule', () => {
+  const reminded = text => `<system-reminder>\nLinked sessions now\n</system-reminder>\n\n${text}`;
+  for (const [how, sent] of [['Projects', wake], ['a reminder', reminded]]) {
+    assert.deepEqual(counts(sent('1. merge 9\n2. done'), list(MERGE, SIGN_IN)), ['owner/a#9'], how);
+    for (const plan of ['Your plan says\n1. Merge PR 9\n2. done', '1. Merge PR 9\n2. Start the next build', '1. merge 9\n2. done\n3. done']) assert.deepEqual(counts(sent(plan), list(MERGE, SIGN_IN)), [], `${how}: ${plan}`);
+  }
+});
+
+// Every opening the reader counts is one the brief check refuses: the ticks and blanks a line may start with.
+test('#1807 row 163: each way to write the line that counts is one a brief may not hold', () => {
+  const { mergeLines, shapeStart } = require('../scripts/toolkit-typed-approval.cjs');
+  const missing = [];
+  let counted = 0;
+  for (const before of ['', ' ', '  ']) for (const ticks of ['', '`', '``', '```']) for (const blank of ['', ' ', '\t', '  ']) for (const mark of ['1.', '12)']) {
+    for (const gap of [' ', '\t', '   ']) for (const inner of ['', '`', '```']) for (const pad of ['', ' ']) for (const words of ['merge 9', 'Yes, merge PR #9', 'ok merge owner/a#9 at 62405eb']) {
+      const line = `${before}${ticks}${blank}${mark}${gap}${inner}${pad}${words}${pad}${inner}${blank}${ticks}`;
+      if (!mergeLines(line, gate).numbered.some(({ approval }) => approval)) continue;
+      counted += 1;
+      if (!shapeStart(line)) missing.push(line);
+    }
+  }
+  assert.ok(counted > 500, `${counted} counted`);
+  assert.deepEqual(missing, []);
+});
+
+test('#1807 row 163: a chat that records no typed approval records no numbered one, and says why', () => {
+  const options = { registryOptions: world.registryOptions, environment: { TOOLKIT_GATE_ROLE: 'G1' }, host: 'claude' };
+  gate.startSession({ session_id: 'launched', source: 'startup', cwd: world.repo }, options);
+  const file = transcript([row(list(MERGE), { sessionId: 'launched' })]);
+  const { shownIn } = require('../scripts/toolkit-claude-owner-prompt.cjs');
+  const kept = hold.recordPromptNote({ cwd: world.repo, session_id: 'launched', prompt: '1. merge 9' }, { ...options, shown: shownIn({ transcript_path: file, session_id: 'launched' }) });
+  assert.equal(kept.count, 0);
+  assert.match(kept.note, /did not record it/);
+});
+
+test('#1807 row 163: out of time is said as that, and never blamed on the list', t => {
+  const file = transcript([row(list(MERGE)), JSON.stringify({ type: 'progress', data: 'x'.repeat(1200 * 1024) })]);
+  let now = 0;
+  t.mock.method(performance, 'now', () => (now += 60000));
+  const { stored: kept, says } = claude('1. merge 9', [], { file });
+  assert.deepEqual(kept, []);
+  assert.match(says, /this computer ran out of time looking for the newest Needs you list/);
+});
+
+// An agent's brief or message must never arrive as the owner's own numbered answer.
+test('red-first (#1807 row 163): a brief with a numbered merge line is refused as one with the bare line is, and numbered branch upkeep passes', () => {
+  const sent = prompt => hold.decide({ cwd: world.plain, session_id: SESSION, tool_name: 'mcp__ccd_session__start_session', tool_input: { title: 'x', prompt } }, { registryOptions: world.registryOptions, environment: {}, host: 'claude' })?.deny ?? null;
+  for (const line of ['1. merge 9', '2) yes, merge PR #9', '1. `merge 9`', '`1. merge 9`', '` 1. merge 9 `', '1. merge owner/a#9 and more words behind it', '1. merge 9 at 62405eb']) assert.match(sent(`Do this:\n${line}\nThen stop.`) ?? 'passed', /merge approval/i, line);
+  for (const line of ['1. Merge origin/main into your branch.', '1. Merge main first.', '2. Read how PR 9 was merged.', '3. After review, tell the owner that PR 9 waits.']) assert.equal(sent(`Do this:\n${line}`), null, line);
+});
+
+test('#1807 row 163: the list\'s own words say how to answer several items at once, and that answer counts', () => {
+  const { layout } = require('../scripts/toolkit-needs-you-merge.cjs');
+  const { approve } = require('../scripts/toolkit-claude-code-merge-wording.cjs');
+  for (const how of [undefined, given => approve(given, {})]) {
+    const item = layout({ repository: 'owner/a', pr: 9, sha: '62405ebd4c27859d66036e18f13c856c645d366d' }, { here: true, ...(how ? { approve: how } : {}) });
+    assert.match(item, /Type `merge 9` on its own line \(or after this item's number, in a message of nothing but short numbered answers\)/);
+    assert.deepEqual(counts('1. merge 9\n2. done', list(item, SIGN_IN)), ['owner/a#9']);
+  }
+});

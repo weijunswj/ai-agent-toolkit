@@ -136,7 +136,7 @@ test('proposing a list changes only the list, and nothing before every copy can 
   assert.match(f.writer.show(), /has no always-ask list/);
   f.writer.propose(LIST);
   const [[repository, before, after, words, past]] = f.calls;
-  assert.deepEqual(past, { dependabot: false, armed: [] });
+  assert.deepEqual(past, { dependabot: false, armed: [], unheld: null });
   assert.deepEqual([repository, before, words], [SLUG, merged(), ['Who can sign in']]);
   assert.deepEqual(JSON.parse(after), { ...JSON.parse(merged()), task_prs: { auto_merge: 'after-gates', merge_train: 'on', ask_owner: LIST } });
   // Every line of the merged file is still there, so the pull request shows the list alone.
@@ -229,6 +229,18 @@ test('a list is offered only where the Dependabot workflow holds listed files, a
   const quiet = offer({ workflow: older }, off);
   assert.equal(quiet.code, 0, quiet.said);
   assert.match(quiet.said, /Dependabot auto-merge is off here, and \.github\/workflows\/dependency-auto-merge\.yml on the default branch is not the copy that holds a listed file/);
+  // The switch is Toolkit's own: a file somebody else wrote never read it, so neither place says that nothing merges here.
+  const own = /may merge updates by itself though Dependabot auto-merge is off here, and this list does not hold those/;
+  for (const [name, given, why] of [['a file of somebody else\'s', { workflow: 'name: merge\n' }, /is not Toolkit's, so it may/], ['the same beside one already armed', { workflow: 'name: merge\n', pulls: armed(7) }, /is not Toolkit's, so it may/],
+    ['Toolkit\'s with its first line gone', { workflow: current.split('\n').slice(1).join('\n') }, /is not Toolkit's, so it may/], ['an empty file', { workflow: '' }, /is not Toolkit's, so it may/], ['something there that is no file', { workflow: 'a folder' }, /could not be read, so it may/]]) {
+    const made = offer(given, off);
+    assert.equal(made.code, 0, `${name}: ${made.said}`);
+    for (const text of [made.said, made.body]) { assert.match(text, own, name); assert.match(text, why, name); }
+    assert.doesNotMatch(made.said, /before that is ever turned on/, name);
+    assert.equal(/already merges #7/.test(made.body), Boolean(given.pulls), name);
+  }
+  for (const text of [quiet.said, quiet.body]) assert.match(text, /is another version of Toolkit's: one changed by hand may merge updates by itself/);
+  assert.doesNotMatch(offer({ workflow: current }, off).said, /Dependabot/, 'the current one');
   const none = offer({}, off);
   assert.deepEqual([none.code, /Dependabot/.test(none.said + none.body)], [0, false], 'no Dependabot auto-merge and no workflow: not a word');
 });

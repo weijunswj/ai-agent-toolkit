@@ -13,7 +13,8 @@
 // With `rest` GitHub refuses GraphQL, as in a cloud session, and answers the same reads through REST. With
 // `issue` member #21 is an issue, not a pull request: GraphQL finds no pull request of that number, the open
 // ones do not list it, and REST gives its comments, as it does any issue's. `verdict` is what #22's review says at its
-// head (PASS unless given), and `marked` a line in #21's own description.
+// head (PASS unless given), `later` a verdict a teammate who can write here gave #22 there after it, and `marked` a line in
+// #21's own description. With `onTop` the pull request is one commit on top of #21, reviewed whole, and no train.
 const VERSIONED = 'scripts/setup-fixture.json';
 const version = number => `{\n  "version": "${number}"\n}\n`;
 const KINDS = Object.freeze({
@@ -22,6 +23,10 @@ const KINDS = Object.freeze({
   risky: { risky: true, rows: ['NORMAL', 'RISKY'] },
   marked: { risky: false, rows: ['NORMAL', 'NORMAL'], marked: 'Always ask: Who can sign in' },
   failed: { risky: false, rows: ['NORMAL', 'NORMAL'], verdict: 'FAIL' },
+  'failed-by-teammate': { risky: false, rows: ['NORMAL', 'NORMAL'], later: 'FAIL' },
+  'near-marked': { risky: false, rows: ['NORMAL', 'NORMAL'], marked: 'Always ask - who can sign in' },
+  'on-top': { risky: false, rows: [], onTop: true },
+  'on-top-marked': { risky: false, rows: [], onTop: true, marked: 'Always ask: Who can sign in' },
   'row-lowered': { risky: true, rows: ['NORMAL', 'NORMAL'] },
   'row-dropped': { risky: true, rows: ['NORMAL'] },
   'table-dropped': { risky: true, rows: [] },
@@ -42,17 +47,18 @@ const LOGIN = 'fixture-owner';
 // Boards the members and gives GitHub's answers about the train. `git(args)` runs git in the fixture's
 // folder, `write(files)` writes files there and `branch` is the fixture's branch.
 function boardOwnTrain(kind, { repository, branch, git, write }) {
-  const { risky, rows, silent, byHand, alone, rest, issue, verdict = 'PASS', marked = '', after = {} } = KINDS[kind];
+  const { risky, rows, silent, byHand, alone, rest, issue, onTop, verdict = 'PASS', later = null, marked = '', after = {} } = KINDS[kind];
   const commit = (files, message) => { write(files); git(['add', '-A']); git(['commit', '--quiet', '-m', message]); };
   const heads = (alone ? [] : [21, 22]).map(number => {
     git(['checkout', '--quiet', '-b', `member-${number}`, 'refs/remotes/origin/main']);
     commit({ [number === 22 && risky ? 'scripts/setup-fixture.cjs' : `member-${number}.txt`]: `member ${number}\n` }, `member ${number}`);
     const head = git(['rev-parse', 'HEAD']).trim();
     git(['checkout', '--quiet', branch]);
-    git(['merge', '--quiet', '--no-ff', '-m', byHand ? `Merge member-${number}` : `Merge train: board #${number} at ${head.slice(0, 12)}`, head]);
+    if (!onTop) git(['merge', '--quiet', '--no-ff', '-m', byHand ? `Merge member-${number}` : `Merge train: board #${number} at ${head.slice(0, 12)}`, head]);
     return head;
   });
-  if (alone) commit({ 'notes.txt': 'a change\n' }, 'a change');
+  if (onTop) git(['checkout', '--quiet', '-B', branch, heads[0]]);
+  if (alone || onTop) commit({ 'notes.txt': 'a change\n' }, 'a change');
   if (after.commit) commit(after.commit, 'by hand');
   if (after.merge) {
     git(['checkout', '--quiet', '-b', 'member-23', 'refs/remotes/origin/main']);
@@ -75,14 +81,15 @@ function boardOwnTrain(kind, { repository, branch, git, write }) {
   }
   const main = alone ? 'f'.repeat(40) : git(['rev-parse', 'refs/remotes/origin/main']).trim();
   const table = rows.length ? ['| Member | Reviewed head | Tier | Review |', '|---|---|---|---|', ...rows.map((tier, at) => `| #${21 + at} | \`${heads[at]}\` | ${tier} | G2 PASS |`)] : [];
-  const pull = { number: 5, title: alone ? 'A change' : 'Merge train', body: [alone ? 'Refs only' : '## Merge train', '', ...table, '', 'Tier: NORMAL', 'UAT: NOT_REQUIRED (fixture)'].join('\n'), commits: 0,
+  const pull = { number: 5, title: alone || onTop ? 'A change' : 'Merge train', body: [alone || onTop ? 'Refs only' : '## Merge train', '', ...table, '', 'Tier: NORMAL', 'UAT: NOT_REQUIRED (fixture)'].join('\n'), commits: 0,
     head: { sha: git(['rev-parse', 'HEAD']).trim() }, user: { login: LOGIN, type: 'User' } };
   const at = '2026-12-16T10:00:00Z';
+  const said = (state, head, login, on) => ({ body: `Toolkit-G2: ${state} ${head} tier=NORMAL\nMediums: 0\nLows: 0`, author: { login, __typename: 'User' }, authorAssociation: login === LOGIN ? 'OWNER' : 'COLLABORATOR', createdAt: on, updatedAt: on });
   const member = index => ({ number: 21 + index, title: `Change ${21 + index}`, body: `A change.\n\n${index === 0 ? marked : ''}\n\nUAT: NOT_REQUIRED (fixture)\n`, headRefName: `member-${21 + index}`, baseRefName: 'main',
     headRepository: { nameWithOwner: repository }, author: { login: LOGIN, __typename: 'User' }, comments: { pageInfo: { hasPreviousPage: false },
-    nodes: [{ body: `Toolkit-G2: ${index === 1 ? verdict : 'PASS'} ${heads[index]} tier=NORMAL\nMediums: 0\nLows: 0`, author: { login: LOGIN, __typename: 'User' }, authorAssociation: 'OWNER', createdAt: at, updatedAt: at }] } });
+    nodes: [said(index === 1 ? verdict : 'PASS', heads[index], LOGIN, at), ...(index === 1 && later ? [said(later, heads[index], 'teammate', '2026-12-17T10:00:00Z')] : [])] } });
   // The train itself, which nobody reviewed: an always-ask list is asked of it too.
-  const itself = { number: 5, title: pull.title, body: pull.body, headRefName: branch, baseRefName: 'main', headRepository: { nameWithOwner: repository }, author: { login: LOGIN, __typename: 'User' }, comments: { pageInfo: { hasPreviousPage: false }, nodes: [] } };
+  const itself = { number: 5, title: pull.title, body: pull.body, headRefName: branch, baseRefName: 'main', headRepository: { nameWithOwner: repository }, author: { login: LOGIN, __typename: 'User' }, comments: { pageInfo: { hasPreviousPage: false }, nodes: onTop ? [said('PASS', pull.head.sha, LOGIN, at)] : [] } };
   const open = [{ number: 5, headRefOid: pull.head.sha }, ...heads.map((headRefOid, index) => ({ number: 21 + index, headRefOid })).filter(({ number }) => !(issue && number === 21))];
   const answers = { [`repos/${repository}/pulls/5`]: pull, [`repos/${repository}/commits?per_page=1`]: [{ sha: main }] };
   if (rest || issue) {

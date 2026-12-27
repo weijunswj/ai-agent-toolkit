@@ -374,7 +374,12 @@ class TrainOwner {
       found.what = null;
       attempt(() => {
         const changes = this.#git.changes(base, head), lists = [base, head].map(commit => this.#git.tierList(commit));
-        found.pulls.push(this.#ask.of({ pull, head, base, changes, comments: this.#facts.comments([pull.number]).get(pull.number), lists, raised }));
+        const { open, comments } = this.#facts.read([pull.number]);
+        found.pulls.push(this.#ask.of({ pull, head, base, changes, comments: comments.get(pull.number), lists, raised }));
+        // The open pull requests it was built on land with it, though no commit merges them in.
+        const under = this.#under(base, head, open.filter(({ number }) => number !== pull.number));
+        const said = under.length ? this.#facts.comments(under.map(({ number }) => number)) : null;
+        for (const { number, head: at } of under) found.pulls.push(this.#ask.under({ member: number, pull: this.#pull(number, said.get(number)), head: at, comments: said.get(number) }));
       });
       return found;
     };
@@ -420,10 +425,31 @@ class TrainOwner {
     return found;
   }
 
-  #member({ number, head, base, comments, lists, stated }) {
+  // A pull request whose `comments` were read, as GitHub gives it.
+  #pull(number, comments) {
     const pull = comments && this.#facts.pull(number);
     if (!pull) throw new Unread(`#${number} could not be read`);
-    return this.#ask.of({ member: number, pull, head, base, changes: this.#git.changes(base, head), comments, lists, stated });
+    return pull;
+  }
+
+  // Every commit `heads` hold that `base` does not; one this folder does not have gives none.
+  #held(base, ...heads) { return new Set(this.#git.git(['rev-list', '--ignore-missing', ...heads, `^${base}`]).split('\n').filter(Boolean)); }
+
+  // Those of the open pull requests `others` whose work `head` holds, in full or as it was before they moved on: they share
+  // a commit the default branch lacks, and are not built on `head` themselves. One read of git where none is.
+  #under(base, head, others) {
+    const held = this.#held(base, head);
+    const shares = commits => [...commits].some(commit => held.has(commit));
+    if (!others.length || !shares(this.#held(base, ...others.map(other => other.head)))) return [];
+    return others.filter(({ head: at }) => {
+      if (held.has(at)) return true;
+      const own = this.#held(base, at);
+      return !own.has(head) && shares(own);
+    });
+  }
+
+  #member({ number, head, base, comments, lists, stated }) {
+    return this.#ask.of({ member: number, pull: this.#pull(number, comments), head, base, changes: this.#git.changes(base, head), comments, lists, stated });
   }
 
   // Why the merge of `pull` at `head` waits for the user's own approval, as { why, first }, `first` being the
@@ -454,7 +480,7 @@ class TrainOwner {
     const boardings = line.filter(commit => commit.parents.length > 1 && BOARDING.test(commit.subject));
     const train = boardings.length || rows.length;
     if (!train && line.every(commit => commit.parents.length < 2)) return null;
-    const held = new Set(this.#git.git(['rev-list', `${base}..${head}`]).split('\n').filter(Boolean));
+    const held = this.#held(base, head);
     if (!train && !line.some(commit => commit.parents.slice(1).some(parent => held.has(parent)))) return null;
     return { what: train ? TRAIN : BUNDLE, base, held, members: this.#boarded(boardings, rows, held) };
   }

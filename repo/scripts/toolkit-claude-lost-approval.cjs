@@ -48,7 +48,7 @@ function repositoryOf(cwd) {
 // check of it from `later`, the rows of its batch written after it, and all of them), { how: null } where a tap on its
 // card leaves it open, else null. The message is read as the message check reads it, so a line that check would not have
 // recorded is no approval here either.
-function saidIn(row, wanted) {
+function saidIn(row, wanted, transcript) {
   const { senderOf } = require('./toolkit-message-sender.cjs');
   const answers = row.type === 'user' ? row.toolUseResult?.answers : null;
   if (answers && typeof answers === 'object') {
@@ -63,7 +63,13 @@ function saidIn(row, wanted) {
   if (!['owner', 'person'].includes(senderOf(row))) return null;
   const sent = require('./toolkit-claude-owner-prompt.cjs').ownerPrompt({ prompt: textOf(row.type === 'attachment' ? row.attachment.prompt : row.message?.content) });
   if (sent.author === 'other') return null;
-  const { found } = require('./toolkit-typed-approval.cjs').mergeLines(sent.words ?? sent.prompt, require('./toolkit-governance-gate.cjs'));
+  const read = require('./toolkit-typed-approval.cjs').mergeLines(sent.words ?? sent.prompt, require('./toolkit-governance-gate.cjs'));
+  const found = [...read.found];
+  // A line with a list number would have counted only by the list this chat showed before it.
+  if (read.numbered.some(item => item.approval?.pr === wanted.pr)) {
+    const shown = { ...require('./toolkit-claude-owner-prompt.cjs').shownIn(transcript), before: Date.parse(row.timestamp) };
+    found.push(...require('./toolkit-numbered-approval.cjs').answered(read, { shown, here: repositoryOf(row.cwd) }).found);
+  }
   const line = found.find(item => item.pr === wanted.pr && same(item.repository ?? repositoryOf(row.cwd), wanted.repository));
   // The app writes a stopped check's row behind its own message's, before the next message's (15 of 15 seen, Dec 2026).
   const own = later => { const next = later.findIndex(other => senderOf(other) !== null); return next < 0 ? later : later.slice(0, next); };
@@ -79,7 +85,7 @@ function newestWord(file, sessionId, wanted, nowMs, until) {
   let batch = [];
   const inBatch = () => {
     for (const [index, row] of batch.entries()) {
-      const said = saidIn(row, wanted);
+      const said = saidIn(row, wanted, { transcript_path: file, session_id: sessionId });
       if (!said) continue;
       // The batch is read back from the end, so what was written after the row stands before it.
       const stopped = said.how ? said.stops(batch.slice(0, index).reverse(), batch) : [];
