@@ -78,7 +78,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const { asDrawn, readPage, withoutComments } = require('../../skills/github-program-reconciler/scripts/github-page.cjs');
-const { AskList, LIST_FILE, OwnerAsk, askedWords, repeatsMember } = require('../../skills/github-program-reconciler/scripts/owner-ask.cjs');
+const { AskList, LIST_FILE, OwnerAsk, repeatsMember } = require('../../skills/github-program-reconciler/scripts/owner-ask.cjs');
 
 // Any repository.
 const GENERAL = Object.freeze([
@@ -438,7 +438,7 @@ function renamed(cwd, from, head) {
 // What a scope's list asks for by path, and by the words in a pull request's description where it is given.
 function askOf(scope, body = '') {
   if (!scope.ask) return new OwnerAsk('none', []);
-  return OwnerAsk.judge({ list: scope.ask.list, pulls: [{ hits: scope.ask.hits, words: askedWords(body) }] });
+  return OwnerAsk.judge({ list: scope.ask.list, pulls: [{ hits: scope.ask.hits, words: scope.ask.list.said(body) }] });
 }
 
 // Why a scope waits for the owner, as the merge check says it of a pull request: { why, first }, `first` being a step

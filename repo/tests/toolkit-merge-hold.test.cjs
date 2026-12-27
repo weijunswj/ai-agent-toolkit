@@ -822,7 +822,7 @@ test('a typed approval is one line in the closed shape; a no, a doubt, a questio
   const ctx = context(t);
   const session = userSession(ctx);
   const note = (prompt, environment = {}) => hold.recordPromptNote({ cwd: ctx.repo, prompt, session_id: session }, { environment, host: 'claude', ...ctx.options });
-  for (const text of ['618 merge', 'merge 601 605', 'merge 618 62405ebd', '1. merge 612\n2. hold 613', '- merge 622', '- [ ] merge 622', '(1) merge 622', 'a) merge 622', '1.merge 612',
+  for (const text of ['618 merge', 'merge 601 605', 'merge 618 62405ebd', '- merge 622', '- [ ] merge 622', '(1) merge 622', 'a) merge 622', '1.merge 612',
     'ok to merge 622', 'can merge 622', 'proceed to merge #622', 'please merge 622', 'go ahead and merge 622', 'LGTM, merge 622', 'CI is green, merge 622', 'could you merge 622',
     'squash and merge 622', 'ok merge 622 now', 'merge 622 since CI is green', 'merge 622 (3 commits)', 'merge 622, 3 files', "fine, merge 622's branch now", 'merge pull request 622',
     'merge the PR at https://github.com/o/r/pull/622', 'merge https://github.com/owner/a/pull/618/files', 'merge https://www.github.com/other/repo/issues/622',
@@ -832,6 +832,10 @@ test('a typed approval is one line in the closed shape; a no, a doubt, a questio
     assert.equal(result.count, 0, text);
     assert.match(result.note, /^Toolkit recorded no merge approval from this message: a typed merge approval is one line that is only `merge 618`.*The merge card is the normal way to approve/, text);
   }
+  // One with a list number, and no list shown here that it could be of (toolkit-numbered-merge-answer.test.cjs).
+  const numbered = note('1. merge 612\n2. hold 613');
+  assert.deepEqual([numbered.count, numbered.note], [0, '']);
+  assert.match(numbered.listNote, /^Toolkit did not record "1\. merge 612"/);
   // No note for a shape line, for a message with no merge and number line, or in a cloud session.
   assert.equal(note('merge 618').note, '');
   assert.equal(note('please review the merge rules').note, '');
