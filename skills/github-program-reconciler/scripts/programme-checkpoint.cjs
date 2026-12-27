@@ -423,6 +423,13 @@ function localSessionsFor(root, deps = {}) {
     .map(binding => ({ hash: binding.session_hash, binding, errors: readErrors(binding.session_hash, deps), queue: loadQueue(binding.session_hash, deps).entries }));
 }
 
+// The chats of these bindings whose last turn-end record failed. `name` holds the chat and the failure's time, so a word
+// given for one failure never ends the chat's next (programme-failed-records.cjs says what ends one).
+const FAILED_RECORD = /^record-[0-9a-f]{16}-\d{0,20}$/;
+const failedRecords = (bindings, deps = {}) => bindings.map(binding => [binding, binding.session_hash, readErrors(binding.session_hash, deps).pending]).filter(([, , pending]) => pending)
+  .map(([binding, hash, { code, at, issue, assignment }]) => ({ name: `record-${hash}-${String(at ?? '').replace(/\D/g, '').slice(0, 20)}`, hash, issue: issue ?? binding.issue, assignment: assignment ?? binding.assignment ?? null, code, at }));
+const failedRecordsAt = (root, deps = {}) => failedRecords(localSessionsFor(root, deps).map(session => session.binding), deps);
+
 // Turns waiting in this computer's offline queues for the checkout at `root`: { count, oldest }.
 function queueSummary(root, deps = {}) {
   const entries = localSessionsFor(root, deps).flatMap(session => session.queue);
@@ -456,5 +463,5 @@ function runHook(input, deps = {}) {
 module.exports = Object.freeze({
   BINDING_SCHEMA, HOOK_DEADLINE_MS, sessionHash, sessionsDir, bindingFile, errorsFile, readLocalBinding, writeLocalBinding,
   readErrors, recordError, clearPending, collectFacts, parseReturnBlock, newJournal, nextJournal, runCheckpoint, runHook, githubGovernanceOn,
-  queueFile, readQueue, QUEUE_LIMIT, QUEUE_MAX_AGE_MS, localBindings, localSessionsFor, queueSummary, discardQueuesFor,
+  queueFile, readQueue, QUEUE_LIMIT, QUEUE_MAX_AGE_MS, localBindings, localSessionsFor, FAILED_RECORD, failedRecords, failedRecordsAt, queueSummary, discardQueuesFor,
 });

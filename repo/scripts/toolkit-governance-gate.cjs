@@ -1803,7 +1803,7 @@ function programmeLines(state, registryOptions = {}, deps = {}) {
   lines.push(...noControllerLines(state, deps));
   try {
     const { unsavedWhy } = require('./toolkit-owed-unread.cjs');
-    for (const { name, hash, issue, assignment, code, at } of new (require('../../skills/github-program-reconciler/scripts/programme-failed-records.cjs').FailedRecords)(deps).at(state.root)) {
+    for (const { name, hash, issue, assignment, code, at } of require('../../skills/github-program-reconciler/scripts/programme-checkpoint.cjs').failedRecordsAt(state.root, deps)) {
       checkpoints.push(`Checkpoint: last turn's record failed for #${issue}, assignment ${assignment || '(none)'}, at ${String(at).slice(0, 16)}Z: ${unsavedWhy(code)} (${code}); see ${programmeCommand(`show --session ${hash}`, { userHome: deps.home })}. ${FINDING_ACTIONS.checkpoint} Once checked, this ends the line: ${programmeCommand(`dispose --finding ${name} --reason "<what you found>" --controller --session <your writer name>`, { userHome: deps.home })}.`);
     }
   } catch { /* no checkpoint line */ }

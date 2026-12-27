@@ -124,7 +124,8 @@ const { AssignedStart, controllerSessions } = require('./programme-gate-starts.c
 const { ContentWrites, RowPainter } = require('./programme-row-paint.cjs');
 const { formatAttention, formatBodyDiagnostics } = require('./programme-attention-text.cjs');
 const checkpoint = require('./programme-checkpoint.cjs');
-const { FailedRecords, NAME: FAILED_RECORD } = require('./programme-failed-records.cjs');
+const { FAILED_RECORD } = checkpoint;
+const { FailedRecords } = require('./programme-failed-records.cjs');
 const attentionCache = require('./programme-attention-cache.cjs');
 const ownerStepsReader = require('./programme-owner-steps.cjs');
 const { PassProgress, SweepNotes } = require('./programme-sweep-notes.cjs');
@@ -1669,7 +1670,7 @@ const commands = {
   },
 
   ack(args, context, deps = {}) { return answer(args, context, deps, 'acknowledged'); },
-  // A failed record's name (programme-failed-records.cjs) is settled on this computer alone: no programme state holds it.
+  // A failed record's name (programme-checkpoint.cjs failedRecords) is settled on this computer alone: no programme state holds it.
   dispose(args, context, deps = {}) {
     if (!FAILED_RECORD.test(args.finding)) return answer(args, context, deps, 'disposed');
     requireParentHolder(context, readParent(context));
