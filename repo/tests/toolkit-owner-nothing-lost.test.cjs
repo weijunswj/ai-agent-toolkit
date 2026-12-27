@@ -138,6 +138,12 @@ const PLACES = {
     [under(HEAD, 'The bill is unpaid.'), 'named', 'named'], [under(HEAD, 'The page is faster.', 'Sign the form of PR 9.'), 'named', 'named'], [under(HEAD, 'PR 9 is open: the last tap is yours.'), 'named', 'silent'],
     [under(HEAD, 'The page waits until the form is signed.'), 'named', 'named'], [under(HEAD, '**Not done:** the phone test, which only the owner can do.'), 'named', 'named'],
   ],
+  'a line outside a notice, by the reader the notices share (row 353)': [
+    ['The build is running. Dismiss the old alert.', 'named', 'named'], ['PR 9 passed its review. Focus the camera on it.', 'named', 'named'], ['The build is running. PR 9 is green, and the last tap is yours.', 'named', 'silent'],
+    ['**Running now:**\n- PR 9: green, the last tap is yours.', 'named', 'silent'], ['PR 9 is not merged: the form is unsigned.', 'named', 'silent'], ['PR 9 gets merged: the form is unsigned.', 'named', 'silent'],
+    ['The build is running. Discuss the bill with Dan.', 'named', 'named'],
+    ['The build is running. Business rules moved to PR 9.', 'silent', 'silent'], ['PR 9 merged: the page is faster.', 'silent', 'silent'], ['Tests pass on PR 9.', 'silent', 'silent'],
+  ],
 };
 for (const [place, replies] of Object.entries(PLACES)) test(`red-first: ${place}`, () => {
   assert.deepEqual(replies.filter(([reply, right]) => word(reply) !== right), []);
