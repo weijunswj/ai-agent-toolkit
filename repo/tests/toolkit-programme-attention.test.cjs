@@ -387,8 +387,8 @@ test('E3: sessionLine appends Checkpoint lines for an ENABLED repository only, w
   // A session here whose last turn-end record failed.
   const hash = checkpoint.sessionHash('exec-a');
   checkpoint.writeLocalBinding({ session_hash: hash, repository: 'acme/app', issue: 423, assignment: 'g1-a1', repo_root: root, bound_at: 'x' }, { sessionsDir });
-  checkpoint.recordError(hash, 'GH_AUTH', 'gh is not signed in', { sessionsDir });
-  assert.match(evaluate(enabled), new RegExp(`Checkpoint: last turn's record failed \\(GH_AUTH\\); see node "[^"]*programme\\.cjs" show --session <that session's id> \\(session ${hash.slice(0, 8)}\\)`));
+  checkpoint.recordError(hash, 'GH_AUTH', 'gh is not signed in', { sessionsDir, now: () => now });
+  assert.match(evaluate(enabled), new RegExp(`Checkpoint: last turn's record failed for #423, assignment g1-a1, at 2026-10-28T13:00Z: gh is not signed in \\(GH_AUTH\\); see node "[^"]*programme\\.cjs" show --session ${hash}\\. .* this ends the line: node "[^"]*programme\\.cjs" dispose --finding record-${hash}-\\d{17} --reason`));
   fs.writeFileSync(checkpoint.errorsFile(hash, { sessionsDir }), JSON.stringify({ pending: null, recent: [] }));
   assert.doesNotMatch(evaluate(enabled), /Checkpoint:/, 'gone after a later good checkpoint');
 });

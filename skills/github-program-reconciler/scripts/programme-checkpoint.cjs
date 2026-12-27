@@ -70,14 +70,20 @@ function recordError(hash, code, message, deps = {}) {
   try {
     const errors = readErrors(hash, deps);
     const entry = { code: /^[A-Z][A-Z0-9_]{0,63}$/.test(String(code)) ? code : 'CHECKPOINT_FAILED', at: now(deps), message: String(message || '').slice(0, 300) };
-    writeJsonAtomically(errorsFile(hash, deps), { pending: { code: entry.code, at: entry.at }, recent: [...errors.recent, entry].slice(-ERRORS_LIMIT) });
+    // The chat may be bound to other work by the time this is read, so it keeps whose turn it was.
+    const { issue, assignment } = readLocalBinding(hash, deps) || {};
+    writeJsonAtomically(errorsFile(hash, deps), { pending: { code: entry.code, at: entry.at, issue, assignment }, recent: [...errors.recent, entry].slice(-ERRORS_LIMIT) });
   } catch { /* the hook never fails because its error log could not be written */ }
 }
 
-function clearPending(hash, deps = {}) {
+// With `settled` ({ at, reason }) only the failure of that time ends, and why stays in the recent ones. False: it is still
+// there, and is reported again next time.
+function clearPending(hash, deps = {}, settled = null) {
   const errors = readErrors(hash, deps);
-  if (!errors.pending) return;
-  try { writeJsonAtomically(errorsFile(hash, deps), { pending: null, recent: errors.recent }); } catch { /* reported again next time */ }
+  if (!errors.pending) return !settled;
+  if (settled && errors.pending.at !== settled.at) return false;
+  const recent = settled ? [...errors.recent, { code: 'SETTLED', at: now(deps), message: String(settled.reason).slice(0, 300) }].slice(-ERRORS_LIMIT) : errors.recent;
+  try { writeJsonAtomically(errorsFile(hash, deps), { pending: null, recent }); return true; } catch { return false; }
 }
 
 function now(deps) { return (deps.now || (() => new Date().toISOString()))(); }
@@ -371,11 +377,11 @@ function runCheckpoint({ sessionId, message = null }, deps = {}) {
   if (held.length) {
     recordError(hash, 'RETURN_BLOCK_INVALID', `The toolkit-return block requests ${[...new Set(held.map(entry => entry.verdict_requested))].join(' and ')}, which Toolkit copies before ${readers.RETURN_VERDICTS_READERS_SINCE} cannot read, and the repository's min_toolkit is below it, so the return was not recorded; report it in the thread for the controller's return --record.`, deps);
   }
-  const pending = readErrors(hash, deps).pending;
+  const { pending } = readErrors(hash, deps);
   let next = previous;
   let changed = false;
   let lastIdError = null;
-  for (const item of [...queued, { facts, entry: parsed.entry, lastError: pending }]) {
+  for (const item of [...queued, { facts, entry: parsed.entry, lastError: pending && { code: pending.code, at: pending.at } }]) {
     const step = nextJournal(next, { facts: item.facts, entry: allowed(item.entry), lastError: item.lastError || null });
     if (step.error) lastIdError = step.error;
     if (step.doc) { next = step.doc; changed = true; }
@@ -449,6 +455,6 @@ function runHook(input, deps = {}) {
 
 module.exports = Object.freeze({
   BINDING_SCHEMA, HOOK_DEADLINE_MS, sessionHash, sessionsDir, bindingFile, errorsFile, readLocalBinding, writeLocalBinding,
-  readErrors, recordError, collectFacts, parseReturnBlock, newJournal, nextJournal, runCheckpoint, runHook, githubGovernanceOn,
+  readErrors, recordError, clearPending, collectFacts, parseReturnBlock, newJournal, nextJournal, runCheckpoint, runHook, githubGovernanceOn,
   queueFile, readQueue, QUEUE_LIMIT, QUEUE_MAX_AGE_MS, localBindings, localSessionsFor, queueSummary, discardQueuesFor,
 });

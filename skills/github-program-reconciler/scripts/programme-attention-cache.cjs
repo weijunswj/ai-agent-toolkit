@@ -679,4 +679,23 @@ function writeTakeover(repository, doc, takeover, at, deps = {}) {
   } catch { return false; }
 }
 
-module.exports = Object.freeze({ readTakeover, takeoverRecord, writeTakeover, CACHE_SCHEMA, hashBuilders, HOLDERS, HELD_LIMIT, LANE_PICKS, CHORES_LIMIT, LANES_HELD_LIMIT, CHORE_KINDS, lanesOf, NET_LIMIT, OWNER_STEP_LIMIT, AGENT_UAT_LIMIT, BUILDER_LIMIT, OWNER_KINDS, agentUatsOf, agentUatDecidedAt, patchAgentUats, STALE_MS, START_GAP_MS, GATE_KEEP_MS, netOf, heldLandingsOf, ownerStepsOf, cacheDir, cacheFile, readCache, writeCache, patchOwnerSteps, claimBackgroundStart, ageText, gateSessionHash, readGateSessions, writeGateSession, buildersOf, patchBuilders, patchLanes, WAIT_LIMIT, WAIT_ON_LIMIT, waitsOf, patchWaits });
+// ---- the memory tidy's last list ----
+
+const MEMORY_TIDY_SCHEMA = 'toolkit.memory-tidy-listed.v1';
+const memoryTidyFile = (repository, deps) => { const file = cacheFile(repository, deps); return file ? file.replace(/\.json$/, '.memory-tidy') : null; };
+const isCount = value => Number.isSafeInteger(value) && value >= 0;
+
+// When `toolkit memory tidy` last printed its list of every judged note here: { at, notes, left }, `left` the unresolved
+// folders it left out; null for none, or for a file that is not whole.
+function readMemoryTidy(repository, deps = {}) {
+  let value;
+  try { value = JSON.parse(fs.readFileSync(memoryTidyFile(repository, deps), 'utf8')); } catch { return null; }
+  return value?.schema === MEMORY_TIDY_SCHEMA && ISO(value.at) && isCount(value.notes) && isCount(value.left) ? { at: value.at, notes: value.notes, left: value.left } : null;
+}
+
+// Keeps it. Never throws: false where it could not be kept.
+function writeMemoryTidy(repository, { at, notes, left }, deps = {}) {
+  try { writeAtomically(memoryTidyFile(repository, deps), { schema: MEMORY_TIDY_SCHEMA, at, notes, left }); return true; } catch { return false; }
+}
+
+module.exports = Object.freeze({ readMemoryTidy, writeMemoryTidy, readTakeover, takeoverRecord, writeTakeover, CACHE_SCHEMA, hashBuilders, HOLDERS, HELD_LIMIT, LANE_PICKS, CHORES_LIMIT, LANES_HELD_LIMIT, CHORE_KINDS, lanesOf, NET_LIMIT, OWNER_STEP_LIMIT, AGENT_UAT_LIMIT, BUILDER_LIMIT, OWNER_KINDS, agentUatsOf, agentUatDecidedAt, patchAgentUats, STALE_MS, START_GAP_MS, GATE_KEEP_MS, netOf, heldLandingsOf, ownerStepsOf, cacheDir, cacheFile, readCache, writeCache, patchOwnerSteps, claimBackgroundStart, ageText, gateSessionHash, readGateSessions, writeGateSession, buildersOf, patchBuilders, patchLanes, WAIT_LIMIT, WAIT_ON_LIMIT, waitsOf, patchWaits });

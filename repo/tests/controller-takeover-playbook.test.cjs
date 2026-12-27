@@ -46,10 +46,10 @@ test('T1a a governed takeover runs memory tidy once, and nothing changes without
   const checks = read(PLAYBOOK).split('### 9. Governance checks')[1].split('### 10.')[0];
   const step = checks.split('\n').find(line => line.startsWith('- **9d Memory tidy:**'));
   assert.ok(step, 'step 9d is in the governed checks');
-  assert.match(step, /after the claim, run `toolkit memory tidy` once and have its list ready for the owner/);
+  assert.match(step, /after the claim, run `toolkit memory tidy` once and have its list ready for the owner: `check`, a verdict for every note, then `verify`, whose list goes in the takeover's report\. `find` alone only counts the notes\./);
   // The predecessor's takeover note is flagged and offered, with its MEMORY.md line (#1980 T6).
-  assert.match(step, /the predecessor's takeover note, flagged as naming an earlier controller, is offered there: removed, or rewritten to the current holder and epoch with its MEMORY\.md line/);
-  assert.match(step, /nothing changes without their yes to the exact preview\./);
+  assert.match(step, /The predecessor's takeover note, flagged as naming an earlier controller, is offered there: removed, or rewritten to the current holder and epoch with its MEMORY\.md line/);
+  assert.match(step, /Nothing changes without their yes to the exact preview\./);
 });
 
 test('T1b the owner is asked before any wait, and the inherited gates come first and new work last', () => {
@@ -309,7 +309,8 @@ const closureRows = [
   ['ending-steps', '### The ending', '2. Each skipped or open step with its reason.'],
   ['ending-status', '### The ending', '3. One short status, one line each, "nothing" where there is nothing: **What runs** and **What is next**. Then a **Needs you:** heading with a numbered list under it, one line for each step only the owner can do, or "Needs you: nothing".'],
   ['ending-pulls', '### The ending', '4. For each Toolkit pull request this takeover opened, holds or landed (a refresh, or any that changes Toolkit\'s own files here), one bold line of its own'],
-  ['ending-table', '### The ending', "5. The governance table's text, exactly as printed, when it asks the owner something."],
+  ['ending-table', '### The ending', "6. The governance table's text, exactly as printed, when it asks the owner something."],
+  ['ending-memory', '### The ending', "5. The memory tidy's list, as `verify` printed it, where this takeover made one."],
   ['pack-no-authority', '## Relay packs and results', 'These formats carry prepared steps, not authority.'],
   ['read-pack', '### Step groups', "**Read pack:** step 7's dry run line (account, governance, stop, versions, sweep and epoch)"],
   ['read-pack-guard', '### Step groups', 'Guard all programme, cloud sweep and shard reads with fresh ENABLED. Read CURRENT, not an attention refresh that writes programme state.'],

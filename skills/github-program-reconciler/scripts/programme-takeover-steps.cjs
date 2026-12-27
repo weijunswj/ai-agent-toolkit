@@ -10,7 +10,7 @@
 // The failure this prevents (24 December 2026): a takeover claimed, opened new gate chats at once and ended with
 // most of its steps undone, and nobody was told.
 //
-// The one record is `steps` on the live claim's `private.takeovers` entry (liveAt): { <id>: { state: 'done'|'skipped', note, at } }.
+// The one record is `steps` on the live claim's `private.takeovers` entry (liveAt): { <id>: { state: 'done'|'skipped', note, at } }, beside the claim's time (`at`).
 // The claim writes it as {}, and after that only this command changes it. It counts for the live claim alone
 // (from_epoch + 1 is the parent's epoch) and ends when no step is open or the epoch moves, never by age. An entry
 // with no `steps` key is a claim an older Toolkit made: nothing is held, and every reader says so (remove that case
@@ -27,18 +27,25 @@ const NOTE_LIMIT = 200;
 const OLDER = 'claimed by an older Toolkit, no list kept';
 const isPlain = value => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 
-// In the order they are worked. `means` is what done means: placed, not answered. `how(commands, parent)` is the command
-// that shows the step's work; `commands` is takeoverCommands' answer (programme-takeover-asks.cjs) with `script`.
+// The whole memory tidy: `find` alone only counts the notes.
+const memoryRun = commands => {
+  const tidy = args => commands.script('repo/scripts/toolkit-memory-tidy.cjs', `${args} --repo-root ${commands.folder}`);
+  return `${tidy('check --out <worksheet.json in a scratch folder>')}, then give every note in that file its verdict, then ${tidy('verify --worksheet <the same file>')}`;
+};
+
+// In the order they are worked. `means` is what done means: placed, not answered. `how(commands, parent)` names every command
+// that done rests on, never a part of it as if it were all: a step named by one command was marked done after that one, and
+// twice no memory note was judged (27 December 2026). `commands` is takeoverCommands' answer (programme-takeover-asks.cjs) with `script`.
 const STEPS = Object.freeze([
   { id: 'numbers', title: 'Queue numbers', means: 'every open task has its own queue number; this command reads the live task list itself and settles it', how: commands => commands.read('number --check') },
-  { id: 'gates', title: 'Open gate chats', means: 'each one is told of its new controller, acted on, replaced, or archived and recorded closed', how: commands => commands.read('status --open') },
-  { id: 'orientation', title: 'Orientation', means: 'the repository map, CURRENT, the controller\'s notes, the handover file, the live decisions, the open pull requests and the latest evidence are read', how: (commands, parent) => commands.read(`trace ${parent}`) },
+  { id: 'gates', title: 'Open gate chats', means: 'each one is told of its new controller, acted on, replaced, or archived and recorded closed', how: commands => `${commands.read('status --open')} for the tasks that have one, then ${commands.read('show --issue <n> --include-private')} for the chats of each` },
+  { id: 'orientation', title: 'Orientation', means: 'the repository map, CURRENT, the controller\'s notes, the handover file, the live decisions, the open pull requests and the latest evidence are read', how: (commands, parent) => `${commands.read(`trace ${parent}`)}, which is the live decisions alone; ${commands.read('show --parent')} shows CURRENT, and the takeover playbook's step 8 says where the rest is` },
   { id: 'findings', title: 'Findings', means: 'each one has its planned answer; one whose answer is to start work goes on the new-work list and stays open', how: commands => commands.read('attention --refresh') },
-  { id: 'sweep', title: 'Cloud sweep', means: 'its latest run is read, and a failed, skipped or missing one is reported with its fix', how: commands => commands.script('repo/scripts/toolkit-governance.cjs', 'check') },
+  { id: 'sweep', title: 'Cloud sweep', means: 'its latest run is read, and a failed, skipped or missing one is reported with its fix', how: commands => `${commands.script('repo/scripts/toolkit-governance.cjs', 'check')} for what it runs, and \`gh run list --workflow toolkit-programme-sweep.yml --limit 1\` for its latest run, both in ${commands.folder}` },
   { id: 'shards', title: 'CI check-up', means: 'it is run, and each thing it names has its task or its reason not to', how: commands => commands.script('skills/secure-ci-cd/scripts/ci-checkup.cjs', `--repo ${commands.folder}`) },
-  { id: 'memory', title: 'Memory tidy', means: 'the list `toolkit memory tidy` makes is ready for the owner; nothing changes without their yes', how: commands => commands.script('repo/scripts/toolkit-memory-tidy.cjs', 'find') },
-  { id: 'table', title: 'Governance table', means: 'it is read, the controller\'s rows are placed, and the owner\'s text is ready for the end of the message', how: commands => commands.script('repo/scripts/toolkit-governance.cjs', 'takeover-check') },
-  { id: 'land', title: 'Ready merges', means: 'each has its landing step or its named wait', how: commands => commands.read('show --parent --queue') },
+  { id: 'memory', title: 'Memory tidy', means: 'every note is judged and the list `verify` prints is in the takeover\'s report; nothing changes without the owner\'s yes', how: memoryRun },
+  { id: 'table', title: 'Governance table', means: 'it is read, the controller\'s rows are placed, and the owner\'s text is ready for the end of the message', how: commands => `${commands.script('repo/scripts/toolkit-governance.cjs', 'takeover-check')} in ${commands.folder}` },
+  { id: 'land', title: 'Ready merges', means: 'each has its landing step or its named wait', how: commands => `${commands.script('repo/scripts/toolkit-merge-train.cjs', 'find --out <file>')} in ${commands.folder} for the ready ones, and ${commands.read('show --parent --queue')} for every open one` },
 ].map(Object.freeze));
 const IDS = Object.freeze(STEPS.map(step => step.id));
 
@@ -189,8 +196,21 @@ function refuseNewWork(parentDoc, { issue, role, newWork, passes, commands, also
 class TakeoverStepsCommand {
   // `holder(doc)` gives the writer that holds the parent, or refuses; `written(result, writer)` words a parent write;
   // `commands` prints commands (commandsOf); `tell(doc)` tells this computer's turn-end check
-  // and answers false when that could not be written.
-  constructor({ context, now, holder, written, commands, tell }) { Object.assign(this, { context, now, holder, written, commands, tell }); }
+  // and answers false when that could not be written; `tidied()` gives the memory tidy's last run for this
+  // repository here: { at, notes, left }, or null.
+  constructor({ context, now, holder, written, commands, tell, tidied }) { Object.assign(this, { context, now, holder, written, commands, tell, tidied }); }
+
+  // What "memory done" rests on, in words, or the refusal: ticked after a count of the notes, it said done with none judged.
+  memoryProof(parentDoc) {
+    const since = listOf(parentDoc)[liveAt(parentDoc)].at;
+    const kept = this.tidied();
+    const [from, at] = [since, kept?.at].map(time => Date.parse(time));
+    if (at > from && at <= Date.parse(this.now)) {
+      return (kept.notes || kept.left ? `every note judged: ${kept.notes} in the list made ${kept.at}` : `no memory notes for this repository on this computer, looked ${kept.at}`) + (kept.left ? `; unresolved folders left out: ${kept.left}` : '');
+    }
+    const why = Number.isNaN(from) ? 'the claim keeps no time to compare a list with' : `no list of this repository's judged notes was made on this computer after the claim (${since})${kept ? `; the last one is from ${kept.at}` : ''}`;
+    throw new ProgrammeError('STEP_NOT_DONE', `The memory step is not done, and nothing was marked: ${why}. Run ${memoryRun(this.commands)}; put its list in the takeover's report, then mark the step (with no notes here, check alone is enough). In an app that does not use these notes: ${this.commands.write('takeover-steps --skip memory --reason "<why>"')}.`);
+  }
 
   // The live queue numbers: { settled, open } or { unread } when the task list could not be read.
   numbers(parentDoc) {
@@ -211,18 +231,19 @@ class TakeoverStepsCommand {
     const before = takeoverOf(parentDoc);
     // Over, or never kept: there is nothing to mark, and no answer here may read as a mark made.
     if (!before.open.length) return this.report(parentDoc, { mode: 'mark', outcome: 'NOOP', numbers: null, unmarked: asked.ids });
+    const proofs = asked.state === 'done' && asked.ids.includes('memory') ? { memory: this.memoryProof(parentDoc) } : {};
     const numbers = this.numbers(parentDoc);
-    const result = this.context.store.mutate('parent', parentDoc.parent_issue, { writer, change: doc => this.mark(doc, asked, numbers) });
+    const result = this.context.store.mutate('parent', parentDoc.parent_issue, { writer, change: doc => this.mark(doc, asked, numbers, proofs) });
     const told = this.tell(result.doc);
     return { ...this.written(result, writer), ...this.report(result.doc, { mode: 'mark', numbers, told }) };
   }
 
-  mark(doc, { state: given, ids, note }, numbers) {
+  mark(doc, { state: given, ids, note }, numbers, proofs) {
     const list = doc.private.takeovers;
     const at = liveAt(doc);
     const entry = list[at];
     const { marks } = takeoverOf(doc);
-    const steps = { ...marks, ...Object.fromEntries(ids.map(id => [id, { state: given, note, at: this.now }])) };
+    const steps = { ...marks, ...Object.fromEntries(ids.map(id => [id, { state: given, note: note || proofs[id] || '', at: this.now }])) };
     if (!numbers.settled) delete steps.numbers;
     else if (!marks.numbers) steps.numbers = { state: 'done', note: `every open task has its own (${numbers.open})`, at: this.now };
     const next = Object.fromEntries(IDS.filter(id => Object.hasOwn(steps, id)).map(id => [id, steps[id]]));

@@ -808,10 +808,10 @@ function markRestated(items, net, nowMs) {
 // A gate chat's turn record that could not be saved in the last day (programme-checkpoint.cjs): the chat itself
 // cannot tell anyone, so its controller checks its work and records it.
 function unrecordedTurns(root, nowMs, deps) {
-  const sessions = require(path.join(SCRIPTS, 'programme-checkpoint.cjs')).localSessionsFor(root, deps);
-  return sessions.filter(session => session.errors.pending && nowMs - Date.parse(session.errors.pending.at) < LAUNCH_WINDOW_MS).map(({ hash, binding, errors: { pending } }) => ({
-    key: `gaterecord:${hash}:${pending.code}`, section: 'gaterecord',
-    text: `#${binding.issue} assignment ${binding.assignment || '(none)'}: the record of its turn at ${String(pending.at).slice(0, 16)}Z was not saved (${unsavedWhy(pending.code)})`,
+  const { FailedRecords } = require(path.join(SCRIPTS, 'programme-failed-records.cjs'));
+  return new FailedRecords(deps).at(root).filter(({ at }) => nowMs - Date.parse(at) < LAUNCH_WINDOW_MS).map(({ name, hash, issue, assignment, code, at }) => ({
+    key: `gaterecord:${hash}:${code}`, section: 'gaterecord',
+    text: `#${issue} assignment ${assignment || '(none)'}: the record of its turn at ${String(at).slice(0, 16)}Z was not saved (${unsavedWhy(code)}); its name is ${name}`,
   }));
 }
 
@@ -1150,7 +1150,7 @@ const SECTIONS = Object.freeze({
   refused: { title: 'Archive refused by the app', step: () => 'Give the owner, in one plain message, each chat\'s name and its link (the app\'s get_session tool gives its `link`) and ask them to archive it themselves in the app. Never call archive_session for these again: this check lists each one once and never asks for it again.' },
   record: { title: 'Gate launches with no gate-session record', step: command => `Record each: ${command('gate-session --issue <n> --assignment <id> --host claude-code --host-session <session_id>')}. If it answers STALE_ASSIGNMENT, the assignment predates session records and needs nothing more.` },
   closed: { title: 'Archived gate sessions with no close record', step: command => `Record each: ${command(`gate-session ${CLOSED}`)}.` },
-  gaterecord: { title: 'Gate chats whose last turn was not recorded', step: command => `Check each chat's work (${command('show --issue <n>')}, its branch and its report), then record its return yourself: ${command('return --record')} says how.` },
+  gaterecord: { title: 'Gate chats whose last turn was not recorded', step: command => `Check each chat's work (${command('show --issue <n>')}, its branch and its report), then record its return yourself: ${command('return --record')} says how. Where nothing is left to record, ${command('dispose --finding <its name> --reason "<what you found>"')} ends it.` },
   slowci: { title: 'This repository\'s own CI is slow', step: () => `Nothing waits on it: ${require('./toolkit-slow-ci.cjs').CONTROLLER_STEP}.` },
   reads: { title: 'Reads that did not finish', step: () => 'Do each step above yourself now; none of them is the owner\'s unless it says so.' },
   unlaunched: { title: 'Gate assignments with no launch recorded', step: command => `Start each gate now in its lane with its brief, or stop a live one: ${command('interrupt --issue <n> --reason <why>')}. If its session already runs (an earlier chat may have launched it), record it: ${command('gate-session --issue <n> --assignment <id> --host <host> [--host-session <id>]')}. If the assignment already ended (accepted, replaced or interrupted from another computer), close it here: ${command('gate-session --issue <n> --assignment <id> --closed')}.` },

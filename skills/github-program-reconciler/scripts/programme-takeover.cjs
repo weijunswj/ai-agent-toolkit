@@ -882,7 +882,7 @@ class TakeoverRun {
     // Setup's reserved holder never becomes a retired controller name.
     const retiring = facts.fence.holder_session && facts.fence.holder_session !== state.SETUP_HOLDER;
     next.private = { ...next.private, ...(retiring ? { retired_holders: [...list('retired_holders'), facts.fence.holder_session].slice(-LOG_LIMIT) } : {}),
-      takeovers: takeoverSteps.claimList(list('takeovers'), { comment_id: record.id, from_epoch: facts.fence.epoch }).slice(-LOG_LIMIT) };
+      takeovers: takeoverSteps.claimList(list('takeovers'), { comment_id: record.id, from_epoch: facts.fence.epoch, at: this.now() }).slice(-LOG_LIMIT) };
     return next;
   }
 

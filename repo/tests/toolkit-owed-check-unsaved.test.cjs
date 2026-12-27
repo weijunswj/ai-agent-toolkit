@@ -766,8 +766,59 @@ for (const [name, clean, change] of LET_GO) {
   });
 }
 
+// The answer that takes a closed build off the list counts only when it came after the close, and only for a build this
+// repository knows (#1546 row 281). Each starts in a worktree whose commit is on `origin`; `seen: false` lets no look finish.
+const reopened = ({ fx, tree, record }) => { record(3, 'g1-3-a1', { at: NOW + 20 * MINUTE }); gitIn(fx.work, 'worktree', 'prune'); gitIn(fx.work, 'worktree', 'add', '--quiet', tree, 'feat/work-3'); };
+const closedAt = ({ record }, minutes) => record(3, 'g1-3-a1', { closed: true, at: NOW + minutes * MINUTE });
+const TOO_EARLY = [
+  ['answered, then opened again with a commit and closed a second time', {}, scene => { const { tree, named } = scene; closedAt(scene, 0); remove(tree); named(15); reopened(scene); commitAt(tree, 5, 'After it was opened again'); closedAt(scene, 30); remove(tree); }, /on branch feat\/work-3/],
+  ['answered while its record was open, then a commit on its branch from a second folder', {}, scene => {
+    const { fx, tree, named } = scene;
+    remove(tree);
+    named(15);
+    const second = path.join(fx.dir, 'tree-b');
+    gitIn(fx.work, 'worktree', 'add', '--quiet', '--force', second, 'feat/work-3');
+    commitAt(second, 5, 'From a second folder');
+    closedAt(scene, 20);
+  }, /on branch feat\/work-3/],
+  ['answered while its drive was away, back for a while with a commit, and away again', {}, scene => {
+    const { fx, tree, named, bind } = scene;
+    const link = path.join(fx.dir, 'link');
+    const point = target => { fs.rmSync(link, { force: true }); fs.symlinkSync(target, link, 'junction'); };
+    point(path.dirname(tree));
+    bind(3, 'g1-3-a1', path.join(link, path.basename(tree)));
+    named(12);
+    point(path.join(fx.dir, 'nowhere'));
+    named(45);
+    point(path.dirname(tree));
+    commitAt(tree, 5, 'While the drive was back');
+    point(path.join(fx.dir, 'nowhere'));
+    closedAt(scene, 60);
+  }, /on branch feat\/work-3/],
+  ['never read, its folder moved with git', { seen: false }, scene => { commitAt(scene.tree, 170, 'In the moved folder'); moveTree(scene); closedAt(scene, 0); }],
+  ['never read, its worktree removed with git', { seen: false }, scene => { commitAt(scene.tree, 170, 'On its branch'); gitIn(scene.fx.work, 'worktree', 'remove', scene.tree); closedAt(scene, 0); }],
+];
+for (const [name, { seen = true }, change, words = /g1-3-a1 on #3/] of TOO_EARLY) {
+  test(`red-first (#1546 row 281): a closed build stays named: ${name}`, t => {
+    const scene = lostBuild(t);
+    const tree = scene.worktree();
+    onOrigin(scene.fx, gitIn(tree, 'rev-parse', 'HEAD'));
+    scene.git.fail = () => !seen;
+    scene.named(-20);
+    scene.git.fail = () => false;
+    // The programme says who is at work, and this build is not.
+    scene.fx.lanes = { in_use: 1, picks: [], chores: { items: [], count: 0 }, held: null, builds: null, blocked: null, working: [{ issue: 5, session: cache.gateSessionHash(CHILD(5)), queue: null, frees: null }] };
+    scene.fx.net([]);
+    change({ ...scene, tree });
+    const list = scene.named(80);
+    assert.match(list, /g1-3-a1 on #3/);
+    assert.match(list, words);
+  });
+}
+
 // And what is right stays right: a build with nothing left to find is named nowhere, and is asked about once.
 const LEFT = [
+  ['red-first (#1546 row 281): cleaned up with all on origin, its empty folder still there', {}, ({ fx, tree }) => { gitIn(fx.work, 'worktree', 'remove', tree); fs.mkdirSync(tree); }],
   ['all on origin, the folder there', {}, () => {}],
   ['all on origin, the worktree removed with git', {}, ({ fx, tree }) => { gitIn(fx.work, 'worktree', 'remove', tree); }],
   ['its later commit on origin too, the folder deleted', {}, ({ fx, tree }) => { onOrigin(fx, moreWork(tree)); remove(tree); }],

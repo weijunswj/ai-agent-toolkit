@@ -37,6 +37,8 @@ function normOrigin(url) {
 
 function git(cwd, args) {
   const result = spawnSync('git', ['-C', cwd, ...args], { encoding: 'utf8', windowsHide: true });
+  // Git that did not run is no answer: taken as "no repository", a folder of notes would be left out unsaid.
+  if (result.error || result.status === null) throw new TidyError('TIDY_UNREADABLE', `git gave no answer in ${cwd} (${result.error?.code || result.signal || 'stopped'}), so nothing was decided. Run it again.`);
   return result.status === 0 ? result.stdout.trim() : null;
 }
 
