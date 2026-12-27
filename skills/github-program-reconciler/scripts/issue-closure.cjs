@@ -76,6 +76,13 @@ function owedUat(body) {
   return null;
 }
 
+// The pull requests the task page's own PR GRAPH lists (programme-state.cjs prGraphLines): one to a table row, and the
+// older finished ones as one line of numbers.
+function graphPrs(body) {
+  const lines = [...String(body || '').matchAll(STATE_BLOCK)].flatMap(block => block[1].split(/\r?\n/));
+  return new Set(lines.flatMap(line => (/^#\d+(?:, #\d+)*$/.test(line) ? [...line.matchAll(/#(\d+)/g)] : [/^\|.*?\|#(\d+)\|/.exec(line)]).filter(Boolean).map(match => Number(match[1]))));
+}
+
 // A merge train pull request carries its members: it merges each member's reviewed head, Refs
 // every member's task and holds one UAT line for the whole train (the strictest member's). Its body
 // is recognised by the `## Merge train` heading and member table that toolkit-merge-train.cjs body
@@ -204,6 +211,16 @@ const ownTime = text => Object.assign(new Error(`${OWN_TIME} ${text}.`), { ownTi
 const allowed = extra => ({ status: 'allowed', ...extra });
 const unknown = reason => ({ status: 'unknown', reason });
 
+// Why a close of issue `target` is refused while its own page records an owed UAT; `how` adds what a closing word becomes instead.
+const uatOwed = (target, owed, how = '') => `Issue ${target.repository}#${target.number} records UAT ${owed}: the owner's test is still owed. Keep it open${how} until the controller records UAT PASSED.`;
+// The same while merged pull requests `waiting` still owe the owner's test.
+function testOwed(target, waiting, how = '') {
+  const lines = waiting.map(pr => `\`OWNER-UAT-RESULT: PR #${pr} PASSED\``);
+  const post = lines.length === 1 ? `after the PR merged, an account with write access posts a comment there whose first line is ${lines[0]}`
+    : `after the PRs merged, an account with write access posts one comment per PR there whose first lines are ${lines.slice(0, -1).join(', ')} and ${lines[lines.length - 1]}`;
+  return `Issue ${target.repository}#${target.number} is referenced by merged PR ${waiting.map(pr => `#${pr}`).join(', ')}, whose UAT line is still OWNER_TEST_NEEDED: the owner's test is still owed. Keep it open${how} until the owner's pass is recorded on ${target.repository}#${target.number}: ${post} (a record ID may go first) and whose second line is \`---\`. The merged PR's body stays as it is. An edited record never counts, and stripping a footer edits it, so post a fresh record through a route that adds no footer instead of editing one.`;
+}
+
 class IssueClosureGuard {
   // `uatState`, when given, reads a PR body's UAT verdict (NOT_REQUIRED, OWNER_TEST_NEEDED, PASSED or
   // invalid); with it, closing words are also refused for a task that a merged PR still waiting on
@@ -217,31 +234,39 @@ class IssueClosureGuard {
   // repository names are case-insensitive, so the lower-cased name reads the same repository.
   // `onTargets`, when given, is told every issue the texts close before the first is read, so a transport can
   // read them together.
-  constructor({ transport, repository, maxRequests = 500, maxPages = 50, deadlineMs = 30000, deadline, now = () => performance.now(), uatState = null, trainBump = null, readFloorMs = 0, rows = null, onTargets = null }) {
+  constructor({ transport, repository, maxRequests = 500, maxPages = 50, deadlineMs = 30000, deadline, now = () => performance.now(), uatState = null, trainBump = null, readFloorMs = 0, rows = null, onTargets = null, claims = null }) {
     if (!REPOSITORY.test(repository)) throw new Error('Invalid repository.');
-    Object.assign(this, { transport, repository: repository.toLowerCase(), maxRequests, maxPages, deadlineMs, deadline, now, uatState, trainBump, readFloorMs, rows, onTargets });
+    Object.assign(this, { transport, repository: repository.toLowerCase(), maxRequests, maxPages, deadlineMs, deadline, now, uatState, trainBump, readFloorMs, rows, onTargets, claims });
   }
 
   // Merged PRs in the same repository that reference the task and still say UAT: OWNER_TEST_NEEDED.
   // The task stays open, even when the PR only said Refs and the task's own page has not recorded the
   // owed test yet, until the task itself records the owner's pass (ownerTestRecord); the merged PR's
   // body is never edited for it.
-  ownerTestPrs(repository, number, budget) {
+  // With `own`, the pull requests the task page lists, only those and the ones whose body claims the task (`claims`) count, and
+  // one GitHub's timeline does not name (linked by hand) is read by its number.
+  ownerTestPrs(repository, number, budget, own = null) {
     if (typeof this.uatState !== 'function') return [];
     const events = this.pages(`repos/${repository}/issues/${number}/timeline`, budget);
-    const merged = new Map();
+    const merged = new Map(), named = new Set();
     for (const event of events) {
       if (event?.event !== 'cross-referenced') continue;
       const source = event.source?.issue;
-      if (!source?.pull_request?.merged_at || !Number.isSafeInteger(source.number)) continue;
+      if (!source?.pull_request || !Number.isSafeInteger(source.number)) continue;
       const from = /^https:\/\/api\.github\.com\/repos\/([^/]+\/[^/]+)\//.exec(source.repository_url ? `${source.repository_url}/` : '')?.[1]?.toLowerCase();
       if (from !== repository.toLowerCase()) continue;
+      named.add(source.number);
+      if (!source.pull_request.merged_at) continue;
       merged.set(source.number, { body: typeof source.body === 'string' ? source.body : '', merged_at: source.pull_request.merged_at });
+    }
+    for (const pr of own || []) {
+      const page = named.has(pr) ? null : this.get(`repos/${repository}/pulls/${pr}`, budget);
+      if (page?.merged_at) merged.set(pr, { body: page.body || '', merged_at: page.merged_at });
     }
     const found = new Set();
     const asMerged = entry => entry && { state: 'MERGED', merged_at: entry.merged_at };
     for (const [pr, { body, merged_at }] of merged) {
-      if (this.uatState(body) !== 'OWNER_TEST_NEEDED') continue;
+      if (this.uatState(body) !== 'OWNER_TEST_NEEDED' || own && !own.has(pr) && this.claims && !this.claims(body, number, pr, repository)) continue;
       // A merge train's UAT line is its strictest member's. It releases this task only when every
       // member it references here was carried by the train, owes nothing by its own strict UAT line
       // (NOT_REQUIRED or PASSED) and is not named by the train's line as owing the owner's test.
@@ -447,12 +472,26 @@ class IssueClosureGuard {
     }
     return { issue, children, descendants };
   }
-  assertClosable(number, repository = this.repository, budget = this.budget(), options = {}) {
+  nativeClosable(number, repository, budget, options = {}) {
     try {
       const tree = this.tree(repository, number, budget, new Set(), options);
       const open = tree.descendants.filter(child => child.state === 'open');
       return open.length ? { status: 'refused', reason: `Issue ${repository}#${number} has open native descendants. Keep it open and use Refs for parent links.`, open, tree } : allowed({ tree });
     } catch (error) { return unknown(`Native child state is incomplete or changed. ${error.message} Retry after GitHub can be read completely.`); }
+  }
+  // An explicit close of the task (`gh issue close` and the like): its open children, then the owner's test, which holds an open
+  // task whatever reason the close gives. As on the programme page, only a merged pull request that is the task's own counts, so one
+  // that only mentions it never keeps a finished task open.
+  assertClosable(number, repository = this.repository) {
+    const budget = this.budget(), target = { repository, number }, result = this.nativeClosable(number, repository, budget);
+    const issue = result.tree?.issue;
+    if (result.status !== 'allowed' || issue.state !== 'open' || issue.pull_request) return result;
+    const owed = owedUat(issue.body);
+    if (owed) return { status: 'refused', reason: uatOwed(target, owed) };
+    try {
+      const waiting = this.ownerTestPrs(repository, number, budget, graphPrs(issue.body));
+      return waiting.length ? { status: 'refused', reason: testOwed(target, waiting) } : result;
+    } catch (error) { return unknown(`Whether a merged pull request still owes the owner's test could not be read. ${error.message} Run the same close again when GitHub is readable.`); }
   }
   checkTexts(texts, budget = this.budget(), { sources = [], prRead = false } = {}) {
     try {
@@ -468,8 +507,8 @@ class IssueClosureGuard {
           const issue = this.get(`repos/${target.repository}/issues/${target.number}`, budget, { missing: prRead && target.repository === this.repository });
           if (!issue || issue.number === target.number && issue.pull_request) continue;
           const owed = issue.state === 'open' ? owedUat(issue.body) : null;
-          result = owed ? { status: 'refused', reason: `Issue ${target.repository}#${target.number} records UAT ${owed}: the owner's test is still owed. Keep it open and use Refs until the controller records UAT PASSED.` }
-            : this.assertClosable(target.number, target.repository, budget, { resolved: issue });
+          result = owed ? { status: 'refused', reason: uatOwed(target, owed, ' and use Refs') }
+            : this.nativeClosable(target.number, target.repository, budget, { resolved: issue });
           // A task that keeps rows this PR does not settle stays open: the PR says Refs (INT-TK421-1673).
           if (result.status === 'allowed' && issue.state === 'open') result = this.rowsLeft(target, issue, texts) || result;
           // Only a target the native tree allows is checked for merged owner-test PRs, so a proven
@@ -477,10 +516,7 @@ class IssueClosureGuard {
           if (result.status === 'allowed' && issue.state === 'open') {
             const waiting = this.ownerTestPrs(target.repository, target.number, budget);
             if (waiting.length) {
-              const lines = waiting.map(pr => `\`OWNER-UAT-RESULT: PR #${pr} PASSED\``);
-              const post = lines.length === 1 ? `after the PR merged, an account with write access posts a comment there whose first line is ${lines[0]}`
-                : `after the PRs merged, an account with write access posts one comment per PR there whose first lines are ${lines.slice(0, -1).join(', ')} and ${lines[lines.length - 1]}`;
-              result = { status: 'refused', reason: `Issue ${target.repository}#${target.number} is referenced by merged PR ${waiting.map(pr => `#${pr}`).join(', ')}, whose UAT line is still OWNER_TEST_NEEDED: the owner's test is still owed. Keep it open and use Refs until the owner's pass is recorded on ${target.repository}#${target.number}: ${post} (a record ID may go first) and whose second line is \`---\`. The merged PR's body stays as it is. An edited record never counts, and stripping a footer edits it, so post a fresh record through a route that adds no footer instead of editing one.` };
+              result = { status: 'refused', reason: testOwed(target, waiting, ' and use Refs') };
             }
           }
         } catch (error) { result = unknown(`Closing target could not be read. ${error.message} Use Refs or retry when GitHub is readable.`); }

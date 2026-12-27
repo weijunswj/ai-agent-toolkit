@@ -82,7 +82,7 @@ class TaskStatusReader {
     const snapshot = store.readSnapshot();
     const docOf = issue => store.snapshotDoc(snapshot, 'child', issue).doc || null;
     const docs = new Map(parentDoc.outcomes.map(outcome => [outcome.issue, docOf(outcome.issue)]));
-    const facts = this.boardFacts(parentDoc, docs);
+    const facts = this.boardFacts(parentDoc, docs, { owedMerged: require('./programme-owed-tests.cjs').OwedTests.now({ state, reader: this.reader, parent: parentDoc, docs }) });
     const wanted = issues || state.graphOrder(parentDoc, docs, new Map()).filter(outcome => !state.isFinished(outcome, docs.get(outcome.issue))).map(outcome => outcome.issue);
     const pages = this.pages(wanted);
     const tasks = wanted.map(issue => this.task(issue, parentDoc, docs.has(issue) ? docs.get(issue) : docOf(issue), pages.get(issue) || null, facts));
@@ -92,10 +92,11 @@ class TaskStatusReader {
   // The board facts (state.boardFacts) for the documents read: the clock and the journal times the
   // status rule needs, read once through the store, and the open PRs' G2 verdicts, read once as the
   // board and show --queue read them, so a cell here is the board's (Fix due, not a plain Merge due).
-  boardFacts(parentDoc, docs) {
+  // `owedMerged` is what finished tasks' merged pull requests owe (programme-owed-tests.cjs), for a read that shows the cell.
+  boardFacts(parentDoc, docs, { owedMerged = null } = {}) {
     const { state } = this;
     if (!this.verdictRead) this.verdictRead = state.readBoardVerdicts({ reader: this.reader, binding: this.binding, now: this.now() });
-    return new state.BoardFactsReader({ store: this.store, now: this.now(), verdicts: this.verdictRead.verdicts, verdictsUnread: this.verdictRead.unread }).facts(parentDoc, docs);
+    return new state.BoardFactsReader({ store: this.store, now: this.now(), verdicts: this.verdictRead.verdicts, verdictsUnread: this.verdictRead.unread, owedMerged }).facts(parentDoc, docs);
   }
 
   // The controller's turn-end read (INT-TK421-1425): every started task that lists blockers

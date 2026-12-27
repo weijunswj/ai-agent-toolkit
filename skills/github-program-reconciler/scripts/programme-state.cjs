@@ -3493,7 +3493,7 @@ function boardFacts(parent, docs, { now, journals = new Map(), verdicts = null, 
     // never a merge due and never the builder's fix.
     reviewHeld: Array.isArray(verdicts) ? new Map(verdicts.filter(entry => entry.verdict === 'PASS' && ['rows', 'invalid', 'unread'].includes(entry.state)).map(entry => [`${entry.number}:${entry.head}`, entry])) : new Map(),
     // The tasks whose newest merged PR, as a pass read it, still says `UAT: OWNER_TEST_NEEDED` with nothing
-    // settling it (issue -> PR number, null when its merged PRs are not read; owedMergedOf): the sign-off cell names it. Null: none looked for.
+    // settling it (issue -> PR number, null when its merged PRs are not read; owedMergedOf): the sign-off cell names it. Null: none looked for, so none is known.
     owedMerged: owedMerged instanceof Map ? owedMerged : null,
     // The pull request heads whose verdict nobody can be judged the writer of (OpenVerdicts byAuthor, a bot's pull request).
     unjudged: new Set((Array.isArray(verdicts) ? verdicts : []).filter(entry => entry.state === 'unjudged').map(entry => `${entry.number}:${entry.head}`)),
@@ -3668,6 +3668,14 @@ function jobWork(outcome, child, facts) {
 function signOffCandidate(outcome, child) {
   return Boolean(outcome && child && !isFinished(outcome, child) && rowsDone(child)
     && ![child.pr, ...(child.prs || [])].some(pr => ['OPEN', 'DRAFT'].includes(pr?.state)));
+}
+
+// The tasks whose owed merged-PR tests are read (owedMergedOf), as [issue, document]: those the sign-off cell may draw for,
+// those the list calls ready to close, and `also`.
+function closeCandidates(parent, docs, also = []) {
+  const { CLOSE_CODES } = require('./programme-owed-tests.cjs');
+  const named = new Set([...also, ...openFindings(parent.attention).filter(entry => CLOSE_CODES.includes(entry.code)).map(entry => entry.issue)]);
+  return parent.outcomes.filter(outcome => docs.get(outcome.issue) && (named.has(outcome.issue) || signOffCandidate(outcome, docs.get(outcome.issue)))).map(({ issue }) => [issue, docs.get(issue)]);
 }
 
 function rowsDone(child) {
@@ -3860,9 +3868,9 @@ function wholeBand(outcome, child, facts, own = null) {
     // merged PRs are not read (a null), else whose the close is, the owner's or the controller's.
     const handed = facts.closesHanded.has(outcome.issue);
     if (!handed && keptOpen(child)) return { ...due(''), reason: `Kept open: ${publicText(child.private.keep_open.reason)}` };
-    const owedPr = facts.owedMerged?.get(outcome.issue), { UNJUDGED, dueText } = require('./programme-owed-tests.cjs');
+    const owedPr = facts.owedMerged ? facts.owedMerged.get(outcome.issue) : null, { dueText } = require('./programme-owed-tests.cjs');
     if (owedPr !== undefined) return due(dueText(owedPr), { owner: owedPr !== null });
-    return handed ? due(OWNER_CLOSE, { owner: true }) : due(facts.owedMerged ? dueText() : UNJUDGED, { chore: 'close' });
+    return handed ? due(OWNER_CLOSE, { owner: true }) : due(dueText(), { chore: 'close' });
   }
   // A `pr #n` blocker naming the task's own pull request (its CI, review or merge) is its lane's own work
   // (INT-TK421-1603), never a prerequisite: it does not block, and with only such waits the lane holds it.
@@ -4281,10 +4289,16 @@ function agentStep(outcome, child) {
 // any gate but a RETIRED one, blocked or not), which `after` does not show for a gate on a task waiting on the
 // owner or a blocked gate; the stale-work net never offers the owner a close while one is. A close handed to the
 // owner (closesHanded) is a wait too, marked `close`, on a task with every row done and no other owner step.
-function ownerWaits(parent, children) {
+// `owed` is what the tasks' merged pull requests owe (OwedTests `of`): a test one names is the owner's wait, marked `test` with
+// its number, and without that answer no close is offered.
+function ownerWaits(parent, children, owed = null) {
   const handed = closesHanded(parent);
-  const closeStep = (outcome, child) => (handed.has(outcome.issue) && signOffCandidate(outcome, child) && !closeWaits(child, parent.parent_issue)
-    ? { ask: 'OK to close', after: gateAtWork(child), close: true } : null);
+  const closeStep = (outcome, child) => {
+    const mine = handed.has(outcome.issue), pr = owed ? owed.get(outcome.issue) : null;
+    if (pr === null || !signOffCandidate(outcome, child) || closeWaits(child, parent.parent_issue)) return null;
+    if (pr === undefined) return mine ? { ask: 'OK to close', after: gateAtWork(child), close: true } : null;
+    return (mine || !keptOpen(child)) && uatOwer(child) !== 'agent' && child.lifecycle !== 'HOLD' ? { ask: require('./programme-owed-tests.cjs').owedText(pr), after: gateAtWork(child), test: pr } : null;
+  };
   return graphOrder(parent, children, new Map()).flatMap(outcome => {
     const child = children.get(outcome.issue);
     const step = ownerStep(outcome, child, parent.parent_issue) || closeStep(outcome, child);
@@ -8967,6 +8981,7 @@ class Reconciler {
     const ours = pr => claimsFor(account, pr);
     const theirs = pr => Boolean(account) && account.claims(pr) === 'none';
     const references = referencedIssues(listed, { repository: this.binding.repository, account, recorded });
+    const named = referencedIssues(listed, { repository: this.binding.repository });
     const openReferences = referencedIssues(openListed, { repository: this.binding.repository, account, recorded });
     const listedCarriers = carrierNumbers(listed);
     const linked = new Set();
@@ -9028,7 +9043,9 @@ class Reconciler {
           const merged=own.filter(pr=>pr.state==='MERGED').map(pr=>({number:pr.number,merged_at:pr.merged_at,body:typeof pr.body==='string' ? pr.body : null}));
           // Every PR of the task with its state and body, for the rows' ticks (rowFacts); this pass only.
           const all=own.map(pr=>({number:pr.number,state:pr.state,merged_at:pr.merged_at||null,head:isSha(pr.head) ? pr.head : null,body:typeof pr.body==='string' ? pr.body : null}));
-          const result={complete:true,candidates,heads,merged,prs:all}; discovery.set(number,result);
+          // Every PR that claims the task, whoever opened it: an owner test is owed by the change, not the account (programme-owed-tests.cjs).
+          const landed=withoutCarriers(require('./programme-own-prs.cjs').onePerNumber([...own,...link.history,...listed.filter(pr=>(named.get(number)||[]).includes(pr.number))]));
+          const result={complete:true,candidates,heads,merged,prs:all,landed}; discovery.set(number,result);
           // A superseded PR: the task follows a newer PR that claims it (closing links and keyword
           // references, read this pass), by the rules in replacementPr. The issue read this pass also
           // counts, so a task closed in this same pass is already finished or retired.
@@ -10036,16 +10053,16 @@ class Reconciler {
     catch (error) { if (!error.code || error.code === 'GH_AUTH' || STOPS_PASS.has(error.code)) throw error; return null; }
   }
 
-  // Row 14: the tasks waiting for sign-off (every row done, no open PR) whose newest merged PR still owes an owner test
-  // (programme-owed-tests.cjs). Such a task is read on every sweep (queuedReads). A portable copy without the UAT reader
-  // adds nothing.
-  owedMergedOf(parent, docs, observed) {
+  // Row 14: the tasks waiting for sign-off (every row done, no open PR), and `also`, whose merged PRs still owe an owner test or
+  // are not all read (programme-owed-tests.cjs). Such a task is read on every sweep (queuedReads). A portable copy without the
+  // UAT reader knows none (null).
+  owedMergedOf(parent, docs, observed, also = []) {
     const uatState = uatLineReader();
-    if (!uatState) return new Map();
+    if (!uatState) return null;
     const { OwedTests } = require('./programme-owed-tests.cjs');
     const stored = issue => (this.snapshot ? this.store.snapshotDoc(this.snapshot, 'child', issue).doc : null);
-    return new OwedTests({ uatState, prBody: pr => this.prBody(pr), comments: issue => this.reader.comments(issue), extra: read => this.extraRead(read), stored, page: { findStateBlock, graphRowIssue, graphRowCells, shownRevisions } })
-      .of(parent.outcomes.filter(outcome => signOffCandidate(outcome, docs.get(outcome.issue))).map(({ issue }) => [issue, docs.get(issue)]), observed, observed.issues.get(parent.parent_issue)?.body);
+    return new OwedTests({ uatState, settled: CLOSABLE_UAT, prBody: pr => this.prBody(pr), comments: issue => this.reader.comments(issue), links: issues => this.reader.issuePullRequestLinks(issues, () => {}), extra: read => this.extraRead(read), stored, page: { findStateBlock, graphRowIssue, graphRowCells, shownRevisions } })
+      .of(closeCandidates(parent, docs, also), observed, observed.issues.get(parent.parent_issue)?.body);
   }
 
   // The board facts (boardFacts) for `docs` in the pass that observed `observed`: one reader per pass,
@@ -10928,7 +10945,7 @@ class Reconciler {
     const tasks = new Set(parent.outcomes.map(outcome => outcome.issue));
     // Open-pull-request findings are left out: their issue slot is a pull request, decided from the open
     // list and the stored documents, never from a task's own read (diffOpenPrs holds what it could not read).
-    const unread = !this.scope ? [] : attentionEntries(parent).filter(entry => !OPEN_PR_CODES.has(entry.code) && !['HANDOVER_STALE', 'ROWS_UNCHECKED'].includes(entry.code) && (tasks.has(entry.issue) ? !this.scope.has(entry.issue)
+    const unread = !this.scope ? [] : require('./programme-owed-tests.cjs').withoutOwed(attentionEntries(parent), this.owedCloses).filter(entry => !OPEN_PR_CODES.has(entry.code) && !['HANDOVER_STALE', 'ROWS_UNCHECKED'].includes(entry.code) && (tasks.has(entry.issue) ? !this.scope.has(entry.issue)
       : sweep && (!sweep.changedComplete || sweep.left.length || sweep.failed.length))).map(entry => entry.id);
     // A handover file is judged by the one folder read, not the task's own read (diffHandover). A closed
     // task's file is never judged again (the sweep keeps open tasks' files), so its finding is not held: it
@@ -11178,6 +11195,10 @@ class Reconciler {
     }
     if (!only) for (const loop of dependencyCycles(queuedOutcomes(parent, desiredDocs))) findings.push({ code: 'DEPENDENCY_CYCLE', issue: parent.parent_issue, detail: `${loop.map(number => `#${number}`).join(', ')} wait for each other in a loop (after), so their after is set aside. Controller: remove the wrong after entry with update-parent` });
     const closedPrs = this.closedPrPages(parent, observed);
+    // No task is called ready to close while its owner's test is owed or not read, neither by this pass nor by an entry it would hold.
+    const { CLOSE_CODES, withoutOwed } = require('./programme-owed-tests.cjs');
+    this.owedCloses = this.owedMergedOf(parent, desiredDocs, observed, findings.filter(finding => CLOSE_CODES.includes(finding.code)).map(finding => finding.issue));
+    findings.splice(0, findings.length, ...withoutOwed(findings, this.owedCloses));
     this.planAttention(parent, projected, observed, only, Boolean(parentOverride), inventory, effects, findings, holds, resolutions, blockHolds, closedPrs);
     this.pass.planning();
     for (const effect of effects) effect.text = describeEffect(effect);
@@ -12739,7 +12760,7 @@ module.exports = Object.freeze({
   SETUP_HOLDER, isSetupSession, newParent, newOutcome, newChild, isHolder, isLaneHolder, parentRefusal, authoriseWrite, claimDocument, claimLane, assignGate, assignedJob, reopenGate, reopenedJob, interruptGate,
   quietGate,
   recordReturn, consumeReturn, readyTasks, blockedTask, blockedTasks, foldJournals, validateJournal, currentGateAccepted, completionAccepted, applyPatch, noteOpenRows, refuseNewLegacy, legacyMigrationPatch, pickOrder, liveCycles, blockedCycles, cycleText, lanesInUse, freeLanePick, lanePickRow, tasksAhead, heldTasks, laneHeld, rowVariants, laneChores, controllerChore, CONTROLLER_CHORES, prerequisiteWaits, explainQueue, queueDueText, dependencyCycles, NOW_IN_PROGRESS, NOW_NEXT_UP, NOW_ON_HOLD, NOW_BLOCKED, QUIET_HOURS, AGENT_UAT_HOURS, boardFacts, BoardFactsReader, journalsNeeded, jobsOf, taskBand, liveWork, workLive, blockerRecheckDue, waitFindingOpen, WAIT_FINDING_CODES, statusCell, waitingCell, taskStarted, gateSessionLive, gateSessionRecorded, graphOrder, isFinished, findingCodeProblems, RETIRED_FINDING_CODES,
-  graphRow, queueCell, shownRevisions, pageAhead, pageWriteDecision, PAGE_WRITERS, frozenTask, CURRENT_BLOCK_NAME, completedAt, lastUpdatedAt, sgtMinute, newestBlockVersion, versionNewer, normalizeBlockBody,
+  CLOSABLE_UAT, uatLineReader, closeCandidates, graphRow, queueCell, shownRevisions, pageAhead, pageWriteDecision, PAGE_WRITERS, frozenTask, CURRENT_BLOCK_NAME, completedAt, lastUpdatedAt, sgtMinute, newestBlockVersion, versionNewer, normalizeBlockBody,
   evaluateChecks, frozenPage, titleCell, pageTitles, ownerWaits, waitsOnBlocker, OWED_UAT_STATES, uatOwer, agentUatUnstarted, agentUatsOwed, unstartedAgentUats, renderParentBlockBody, renderChildBlockBody, renderTraceBlockBody, renderCurrentBlockBody, renderRowsBlockBody, setRows, ROWS_BLOCK_NAME, renderBlock, blockDigest, findStateBlock, upsertStateBlock, upsertTraceBlock,
   orderMoves, intentId, describeEffect, resolveExecutable, isGitHubHost, originSlug, bindRepository,
   RELEASE_UPDATES, runReleaseUpdates, SECRET_SHAPES, screenSecrets, keyNames, referencedIssues, FINDING_CODES, ATTENTION_KEEP, ATTENTION_LIMIT, ATTENTION_KEPT_LIMIT, KEPT_ACK_HOURS, findingId, foldAttention, foldList, attentionEntries, parentAttentionWrite, writeParentAttention, settleQueueFinding, settleFinding, attentionFolds, factsReady, answerFinding, withNextAction, ackOverdue, ACK_DUE_HOURS, ACK_DUE_MAX_HOURS, ownerNext, ATTENTION_NOTE_LIMIT, DUE_TIME, attentionCounts, attentionLine, openFindings, cacheNet, findingText, attentionDigest, bodySizeDiagnostics,

@@ -65,9 +65,11 @@ function mergeHeld(outcome, child, carries) {
 // merge is its own step (a decision with `merge: true`), first on its task, and never folded into a test
 // owed there: it shows even while the agent owes that test, and replaces the plain decision the task's
 // wait would give.
-function ownerSteps({ parent, docs, versionAt, carries = () => false }) {
+// `owed` is what the tasks' merged pull requests owe (programme-owed-tests.cjs `of`): with a test owed, or without that answer,
+// no step is an OK to close.
+function ownerSteps({ parent, docs, versionAt, carries = () => false, owed = null }) {
   const closeOk = new Set(state.openFindings(parent.attention).filter(entry => entry.code === 'OWNER_OK_CLOSE').map(entry => entry.issue));
-  const waits = new Map(state.ownerWaits(parent, docs).map(wait => [wait.issue, wait]));
+  const waits = new Map(state.ownerWaits(parent, docs, owed).map(wait => [wait.issue, wait]));
   return state.graphOrder(parent, docs, new Map()).flatMap(outcome => {
     const { issue } = outcome;
     const child = docs.get(issue);
@@ -79,8 +81,12 @@ function ownerSteps({ parent, docs, versionAt, carries = () => false }) {
     // ownerWaits gives a full SHA or null for head, and an owner's UAT always has its full uat_head.
     if (wait.ask === 'decision') return held.length ? held : [{ issue, kind: 'decision', pr: wait.pr, at_head: wait.head, needs: null }];
     if (wait.close) return [...held, { issue, kind: 'close_ok', pr: owedPr(child, null), at_head: wait.head, needs: null }];
+    if (wait.test) {
+      const landed = (child.prs || []).find(pr => pr.number === wait.test)?.merge_sha ?? null;
+      return [...held, { issue, kind: 'uat', pr: wait.test, at_head: landed, needs: landed ? versionAt(landed) : 'unknown' }];
+    }
     const pr = owedPr(child, wait.uat_head);
-    if (closeOk.has(issue)) return [...held, { issue, kind: 'close_ok', pr, at_head: wait.uat_head, needs: null }];
+    if (closeOk.has(issue) && owed && !owed.has(issue)) return [...held, { issue, kind: 'close_ok', pr, at_head: wait.uat_head, needs: null }];
     return [...held, { issue, kind: 'uat', pr, at_head: wait.uat_head, needs: versionAt(wait.uat_head) }];
   });
 }

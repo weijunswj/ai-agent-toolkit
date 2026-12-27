@@ -894,6 +894,8 @@ class Fixture {
     for (const row of [parent, child, issue(3, 'open')]) {
       result[`repos/${repository}/issues/${row.number}`] = row;
       result[`repos/${repository}/issues/${row.number}/sub_issues?per_page=100&page=1`] = row.number === 1 ? [child] : row.number === 2 && spec.issue_closure === 'nested-open' ? [issue(3, 'open')] : [];
+      // Referenced by no pull request, unless a kind below says otherwise.
+      result[`repos/${repository}/issues/${row.number}/timeline?per_page=100&page=1`] = [];
     }
     result[`repos/${repository}/pulls/7`] = { number: 7, title: 'Update', body: 'Refs #1', head: { sha: this.head }, commits: 0 };
     result[`repos/${repository}/pulls/7/commits?per_page=100&page=1`] = [];
@@ -903,11 +905,9 @@ class Fixture {
     // Issue 1 (its child closed) keeps an unticked DONE WHEN row 2 (INT-TK421-1673).
     if (spec.issue_closure === 'rows-left') {
       parent.body = ['## DONE WHEN', '', '- [x] the first row', '- [ ] the second row', ''].join('\n');
-      result[`repos/${repository}/issues/1/timeline?per_page=100&page=1`] = [];
     }
     if (rowsTable().KINDS.includes(spec.issue_closure)) {
       parent.body = rowsTable().page(spec.issue_closure);
-      result[`repos/${repository}/issues/1/timeline?per_page=100&page=1`] = [];
     }
     if (/^train-/.test(spec.issue_closure)) Object.assign(result, this.#mergedTrainFixture(repository, spec.issue_closure.replace(/^train-/, ''), spec.train_bump_files || []));
     if (/^owner-test-/.test(spec.issue_closure)) Object.assign(result, this.#ownerTestFixture(repository, spec.issue_closure.replace(/^owner-test-/, '')));

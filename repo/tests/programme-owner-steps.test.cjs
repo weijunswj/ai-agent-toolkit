@@ -61,7 +61,7 @@ test('1.2 a decision, a close OK, an agent-owed UAT, a UAT after a gate at work 
     707: child => { owed(child, 807); agent(child, 'OWNER_ONLY'); },
   }, [closeFinding]);
   const { transport, reads } = versions({ [MERGE]: '3.213.3' });
-  assert.deepEqual(ownerSteps({ parent, docs, versionAt: versionReader({ transport, repository: 'acme/app' }) }), [
+  assert.deepEqual(ownerSteps({ parent, docs, owed: new Map(), versionAt: versionReader({ transport, repository: 'acme/app' }) }), [
     { issue: 701, kind: 'decision', pr: 801, at_head: PR_HEAD, needs: null },
     { issue: 702, kind: 'close_ok', pr: 802, at_head: MERGE, needs: null },
     { issue: 707, kind: 'uat', pr: 807, at_head: MERGE, needs: '3.213.3' },
@@ -69,7 +69,7 @@ test('1.2 a decision, a close OK, an agent-owed UAT, a UAT after a gate at work 
   assert.equal(reads.length, 1, 'one read for the one UAT head');
   // A disposed (closed) OWNER_OK_CLOSE no longer makes it a close OK.
   parent.attention = [{ ...closeFinding, state: 'disposed' }];
-  assert.equal(ownerSteps({ parent, docs, versionAt: () => '3.213.3' }).find(entry => entry.issue === 702).kind, 'uat');
+  assert.equal(ownerSteps({ parent, docs, owed: new Map(), versionAt: () => '3.213.3' }).find(entry => entry.issue === 702).kind, 'uat');
 });
 
 test('1.3 W3 and W4: present, missing and failed reads, and heads already read are not read again', () => {
@@ -111,7 +111,7 @@ test('1.8a the owed head is an earlier slice\'s merge: that slice\'s PR, not the
     901: child => { owed(child, 1612); agent(child, 'PASSED'); nextSlice(child, history); },
     902: child => { owed(child, 1612); agent(child, 'PASSED'); nextSlice(child, history); },
   }, [closeFinding]);
-  assert.deepEqual(ownerSteps({ parent, docs, versionAt: () => '3.213.3' }).map(entry => [entry.issue, entry.kind, entry.pr]),
+  assert.deepEqual(ownerSteps({ parent, docs, owed: new Map(), versionAt: () => '3.213.3' }).map(entry => [entry.issue, entry.kind, entry.pr]),
     [[901, 'uat', 1612], [902, 'close_ok', 1612]]);
 });
 
@@ -191,7 +191,7 @@ test('red-first (#1467 row 30): a step that waits on a blocker is not the owner\
     assert.deepEqual(ownerSteps({ parent, docs, versionAt: () => '3.245.0' }), [], blocker);
     // The wait cleared and the controller removed the blocker: the same steps are the owner's now.
     for (const child of docs.values()) child.blockers = [];
-    assert.deepEqual(byIssue(ownerSteps({ parent, docs, versionAt: () => '3.245.0' })), byIssue(ready), `${blocker}: cleared`);
+    assert.deepEqual(byIssue(ownerSteps({ parent, docs, owed: new Map(), versionAt: () => '3.245.0' })), byIssue(ready), `${blocker}: cleared`);
   }
   // A blocker that waits on the owner's own record is theirs to clear, and a question is answered now.
   const own = world({ 1701: child => { owed(child, 1801); agent(child, 'OWNER_ONLY'); child.blockers = ['owner #1701 after 2026-12-01: the owner picks the copy'] } });

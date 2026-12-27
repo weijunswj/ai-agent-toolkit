@@ -8,7 +8,7 @@ const { spawnSync } = require('node:child_process');
 const { performance } = require('node:perf_hooks');
 const { DOCUMENT_READ, ShellCall, closureReadings, connectorTarget, GRAPHQL_OPERATION, shellPath, wordText, stdinText, fileIsGenerated, ghCommand } = require('./toolkit-shell-call.cjs');
 const { IssueClosureGuard, closingReferences, patchChanges, unprovedClosing } = require('../../skills/github-program-reconciler/scripts/issue-closure.cjs');
-const { GitHubTransport } = require('../../skills/github-program-reconciler/scripts/programme-state.cjs');
+const { GitHubTransport, claimsIssue } = require('../../skills/github-program-reconciler/scripts/programme-state.cjs');
 const { resolveExecutable } = require('../../skills/github-program-reconciler/scripts/resolve-executable.cjs');
 const { uatVerdict } = require('./toolkit-auto-merge-eligible.cjs');
 const SLUG = /^[a-z0-9_.-]+\/[a-z0-9_.-]+$/i;
@@ -105,7 +105,7 @@ function guardFor(repository, cwd, options = {}) {
     return new GitHubTransport({ ghPath, timeoutMs: options.timeoutMs ?? 5000 }).request(...args);
   } };
   return new IssueClosureGuard({ transport, repository, deadline: options.deadline, deadlineMs: options.deadlineMs ?? 120000, maxRequests: options.maxRequests ?? 500,
-    uatState: body => uatVerdict(body).state, trainBump: trainBumpFiles, rows: require('../../skills/github-program-reconciler/scripts/programme-rows.cjs').closureRows });
+    uatState: body => uatVerdict(body).state, trainBump: trainBumpFiles, rows: require('../../skills/github-program-reconciler/scripts/programme-rows.cjs').closureRows, claims: claimsIssue });
 }
 const TABLES = {
   create: { values: ['repo:R','assignee:a','base:B','body:b','body-file:F','head:H','label:l','milestone:m','project:p','recover','reviewer:r','template:T','title:t'], booleans: ['draft:d','dry-run','editor:e','fill:f','fill-first','fill-verbose','no-maintainer-edit','web:w'] },
