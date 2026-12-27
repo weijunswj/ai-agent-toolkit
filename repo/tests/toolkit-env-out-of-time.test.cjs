@@ -85,7 +85,7 @@ const target = (options) => Buffer.from(JSON.parse(options.input).path, 'base64'
 // While PowerShell limits Toolkit's own folder, something else puts a folder, or a link, in the place it is for.
 const placeOf = (options) => target(options).replace(/\.[0-9a-f]{8}\.tmp$/, '');
 const meanwhile = () => (options) => { fs.mkdirSync(placeOf(options)); fs.writeFileSync(path.join(placeOf(options), 'in-use'), ''); return OK; };
-const linked = (options) => { const open = path.join(path.dirname(path.dirname(placeOf(options))), 'open'); fs.mkdirSync(open, { recursive: true }); fs.symlinkSync(open, placeOf(options), 'junction'); return OK; };
+const linked = (options) => { const open = path.join(path.dirname(placeOf(options)), 'open'); fs.mkdirSync(open, { recursive: true }); fs.symlinkSync(open, placeOf(options), 'junction'); return OK; };
 
 const TIME = 'ran out of time';
 const ROWS = [
@@ -120,7 +120,7 @@ const ROWS = [
   ['a folder that something else made', 'time ran out, and the next run does not trust it', twice([meanwhile(), slow(), slow()], [NO]), /could not make a private folder[\s\S]*1 starts$/],
   ['a folder that something else made', 'time ran out, and the next run makes it private', twice([meanwhile(), slow(), slow()], [OK]), /^made\n1 starts$/],
   ['a folder that something else made', 'made private on the second run, it is not asked for again', twice([meanwhile(), OK], []), /^made\n0 starts$/],
-  ['a folder that something else made', 'a link to another folder', folder(linked), /A link or a file has the place of Toolkit's private folder "edit", so nothing was written\. Move it away, then run this again\.\n1 starts\nleft: edit$/],
+  ['a folder that something else made', 'a link to another folder', folder(linked), /A link or a file has the place of Toolkit's private folder "edit", so nothing was written\. Move it away, then run this again\.\n1 starts\nleft: edit, open$/],
   ['a folder that something else made', 'the link is still there on the next run', twice([linked], []), /A link or a file has the place[\s\S]*0 starts$/],
 
   ['no memory is not a refusal', 'the folder, and then there is room', folder(full, OK), /^made\n2 starts\nleft: edit$/],
