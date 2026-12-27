@@ -33,14 +33,6 @@
 //                       Run again, it pushes the merge an earlier run kept.
 // delete-merged-branch  deletes a store branch, never the bound one, only while GitHub shows its tip in the bound branch.
 //
-// Commits the remote lacks are checked again right before every push, which names the exact commit that was checked and
-// goes only on top of the tip GitHub served at that try's read. Merges are made beside the checkout.
-//
-// A step says done only when every text it was given is in the store under a name it printed, or is named in left_out;
-// when it cannot read or place one, it stops and names it. A read that failed is never "not there".
-//
-// One store command at a time works in a checkout: sync, save, move and merge-branch take a lock in its Git folder.
-//
 // It never force-pushes, mirrors, rebases or resets anything on the remote, never pushes a branch but
 // the bound one (except the checked branch delete), never touches another repository and never runs a
 // program the caller names. It never deletes a file: a deletion by any subcommand, or in any commit
@@ -234,10 +226,10 @@ class EvidenceStore {
 
   // Every Git call: git by its full path, pathspec magic off, hooks pointed at this run's empty
   // hooks folder, the settings in PINNED_CONFIG. `buffer` returns the raw bytes; `input` is written to stdin.
-  // `index` names a file to use as Git's index in place of the checkout's own.
+  // `index` names a file to use as Git's index in place of the checkout's own; line ends never stop a step on it.
   #git(args, { timeout = CHECKOUT_WRITES.has(args[0]) ? 300000 : 60000, buffer = false, input, index } = {}) {
     if (this.#lock && (CHECKOUT_WRITES.has(args[0]) || args[0] === 'push')) this.#stillOurs();
-    const pinned = ['--literal-pathspecs', '-c', `core.hooksPath=${path.join(this.#own, 'hooks')}`, ...PINNED_CONFIG.flatMap(setting => ['-c', setting]), '-C', this.#dir];
+    const pinned = ['--literal-pathspecs', '-c', `core.hooksPath=${path.join(this.#own, 'hooks')}`, ...[...PINNED_CONFIG, ...(index ? ['core.safecrlf=false'] : [])].flatMap(setting => ['-c', setting]), '-C', this.#dir];
     const result = this.#run(this.#gitPath, [...pinned, ...args], { encoding: buffer ? 'buffer' : 'utf8', input, env: { ...this.#gitEnvironment(), ...(index ? { GIT_INDEX_FILE: index } : {}) }, timeout, windowsHide: true, maxBuffer: 64 * 1024 * 1024 });
     const ok = Boolean(result) && !result.error && result.status === 0;
     return { ok, status: result?.status ?? null, signal: result?.signal ?? null, timedOut: result?.error?.code === 'ETIMEDOUT', out: buffer ? result?.stdout || Buffer.alloc(0) : String(result?.stdout || ''), err: String(result?.stderr || '') || (result?.error ? `error: Git could not be run (${result.error.code || 'no code'})` : '') };
@@ -1019,7 +1011,7 @@ class EvidenceStore {
 
   // One step on a copy of Git's index, a file of this run's own. The copy keeps its time, by which Git tells what changed since.
   #onCopy(step) {
-    try { step(); } catch (error) { throw new StoreError(`Git's index could not be copied to this computer's temp folder (${error?.code || 'unknown'}), so nothing was changed.`, 'free some space there, or let this account write in it, then run the same store command again.'); }
+    try { return step(); } catch (error) { throw new StoreError(`Git's index could not be copied to this computer's temp folder (${error?.code || 'unknown'}), so nothing was changed.`, 'free some space there, or let this account write in it, then run the same store command again.'); }
   }
 
   // Cancels a half-done merge somebody left in the checkout. Git's own cancel also drops what anybody staged since and any
@@ -1035,13 +1027,16 @@ class EvidenceStore {
     const others = options => this.#rawEntries(this.#must(['diff', '--cached', ...RAW_DIFF, '--no-renames', tree], 'the half-done merge could not be read.', 'run sync again.', options));
     const look = others({ index });
     const clashes = look.filter(({ status }) => status === 'U').map(({ file }) => file);
-    const noted = this.#git(['update-index', '-z', '--add', '--remove', '--info-only', '--stdin'], { index, input: clashes.map(file => `${file}\0`).join('') });
+    const seen = [index, ...clashes.map(file => path.join(this.#dir, ...file.split('/')))];
+    const oldest = () => Math.max(1, Math.floor(Math.min(...seen.map(file => this.#fs.lstatSync(file, { throwIfNoEntry: false })?.mtimeMs ?? Infinity)) / 1000));
+    const before = this.#onCopy(oldest);
+    // The texts are stored too: by what it holds for a file, Git tells whether to change its line ends.
+    const noted = this.#git(['update-index', '-z', '--add', '--remove', '--stdin'], { index, input: clashes.map(file => `${file}\0`).join('') });
     const own = look.filter(({ status, file }) => status !== 'U' || this.#solved(tree, file)).map(({ file }) => file);
     if (own.length) throw new StoreError(`the half-done merge also holds work that is not the merge's own, so it was left as it is: ${firstOf(own)}.`, OWN_CANCEL);
     if (!noted.ok) throw new StoreError(`the files that conflict in the half-done merge could not be read, so it was left as it is: ${this.#why(noted)}.`, `run sync again; if it stops here again, ${OWN_CANCEL}`);
-    // Git takes a file with the same size and time for unchanged, unless the index is no newer: then it reads the file.
-    const seen = [index, ...clashes.map(file => path.join(this.#dir, ...file.split('/')))];
-    this.#onCopy(() => { const oldest = Math.max(1, Math.floor(Math.min(...seen.map(file => this.#fs.lstatSync(file, { throwIfNoEntry: false })?.mtimeMs ?? Infinity)) / 1000)); this.#fs.utimesSync(index, oldest, oldest); });
+    // Git takes a file with the same size and time for unchanged, unless the index is no newer than any time it had here.
+    this.#onCopy(() => { const time = Math.min(before, oldest()); this.#fs.utimesSync(index, time, time); });
     try { this.#must(['merge', '--abort'], 'the half-done merge could not be cancelled.', 'move the local files that are not saved aside, then run sync again.', { index }); } catch (error) {
       if (this.#merging() || /: Git said: /.test(error.stopped)) throw error; // else it was ended right after its last step
     }

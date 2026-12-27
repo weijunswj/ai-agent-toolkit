@@ -109,8 +109,15 @@ test('the command line refuses unknown commands, flags and messages, and the fla
     move: ['--store', '--repo-root', '--from', '--to', '--message'], 'merge-branch': ['--store', '--repo-root', '--branch', '--message'],
     'delete-merged-branch': ['--store', '--repo-root', '--branch'],
   });
+  // Git's own flags in the script. No command takes one from a caller, whatever else it is given.
+  const GITS = ['--literal-pathspecs', '--end-of-options', '--show-toplevel', '--push', '--all', '--list', '--show-scope', '--includes', '--quiet', '--no-tags', '--no-recurse-submodules', '--left-right', '--count', '--cached', '--raw', '--no-abbrev', '--ignore-removal', '--ff-only', '--abort', '--index-info', '--add', '--remove', '--stdin', '--is-ancestor', '--heads', '--name-only', '--verify', '--delete', '--porcelain', '--untracked-files=all', '--is-shallow-repository', '--objects', '--batch-check=%(objecttype) %(objectname)', '--absolute-git-dir', '--get', '--no-messages', '--no-renames', '--others', '--write-tree', '--messages', '--ignored', '--exclude-standard', '--no-follow', '--no-patch', '--no-squash', '--no-verify-signatures', '--no-autostash', '--no-overwrite-ignore', '--stdin-paths', '--no-filters', '--no-show-signature'];
+  for (const command of store.COMMANDS) {
+    const good = store.VALUE_FLAGS[command].flatMap(flag => [flag, 'x']);
+    assert.equal(store.parseArgs([command, ...good]).command, command);
+    for (const flag of GITS) for (const argv of [[...good, flag], [flag, ...good], [flag, 'x', ...good], [...good, `${flag}=x`]]) assert.throws(() => store.parseArgs([command, ...argv]), error => error.exitCode === 2 && error.message.includes(`unknown or incomplete argument "${flag}`), `${command} ${argv.join(' ')}`);
+  }
   const flags = [...fs.readFileSync(path.join(ROOT, 'repo', 'scripts', 'toolkit-store.cjs'), 'utf8').matchAll(/'(--[a-z-]+)'/g)].map(match => match[1]);
-  assert.deepEqual([...new Set(flags)].filter(flag => !['--literal-pathspecs', '--end-of-options', '--show-toplevel', '--push', '--all', '--list', '--show-scope', '--includes', '--quiet', '--no-tags', '--no-recurse-submodules', '--left-right', '--count', '--cached', '--raw', '--no-abbrev', '--ignore-removal', '--ff-only', '--abort', '--index-info', '--add', '--remove', '--info-only', '--stdin', '--is-ancestor', '--heads', '--name-only', '--verify', '--delete', '--porcelain', '--untracked-files=all', '--is-shallow-repository', '--objects', '--batch-check=%(objecttype) %(objectname)', '--absolute-git-dir', '--get', '--no-messages', '--no-renames', '--others', '--write-tree', '--messages', '--ignored', '--exclude-standard', '--no-follow', '--no-patch', '--no-squash', '--no-verify-signatures', '--no-autostash', '--no-overwrite-ignore', '--stdin-paths', '--no-filters', '--no-show-signature'].includes(flag)).sort(),
+  assert.deepEqual([...new Set(flags)].filter(flag => !GITS.includes(flag)).sort(),
     ['--branch', '--from', '--json', '--message', '--path', '--repo-root', '--store', '--to'], 'every caller flag is in the pinned table');
   assert.equal(store.mergedStoreBinding(os.tmpdir()).ok, false);
 });
