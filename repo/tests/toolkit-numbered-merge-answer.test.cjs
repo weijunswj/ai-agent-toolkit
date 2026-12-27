@@ -16,6 +16,7 @@ const claudeHook = require('../scripts/toolkit-governance-hook.cjs');
 const hold = require('../scripts/toolkit-merge-hold.cjs');
 const gate = require('../scripts/toolkit-governance-gate.cjs');
 const { recordAbsent } = require('./toolkit-governed-fixture-support.cjs');
+const { wake } = require('./support/projects-approval.cjs');
 
 const ROOT = path.resolve(__dirname, '..', '..');
 const made = [];
@@ -236,6 +237,14 @@ test('#1807 row 163: a numbered line that does not count takes nothing from a ba
   const both = claude('1. merge 9\n2. merge 9', [row(list(MERGE, SIGN_IN))]);
   assert.deepEqual(both.stored, [], 'one wrong merge line stops the other');
   assert.match(both.says, /"1\. merge 9" \(not every line.*"2\. merge 9" \(item 2 of the newest/);
+});
+
+test('#1807 row 163: a message sent through Projects or behind the app\'s reminder is read by the same rule', () => {
+  const reminded = text => `<system-reminder>\nLinked sessions now\n</system-reminder>\n\n${text}`;
+  for (const [how, sent] of [['Projects', wake], ['a reminder', reminded]]) {
+    assert.deepEqual(counts(sent('1. merge 9\n2. done'), list(MERGE, SIGN_IN)), ['owner/a#9'], how);
+    for (const plan of ['Your plan says\n1. Merge PR 9\n2. done', '1. Merge PR 9\n2. Start the next build', '1. merge 9\n2. done\n3. done']) assert.deepEqual(counts(sent(plan), list(MERGE, SIGN_IN)), [], `${how}: ${plan}`);
+  }
 });
 
 // Every opening the reader counts is one the brief check refuses: the ticks and blanks a line may start with.
