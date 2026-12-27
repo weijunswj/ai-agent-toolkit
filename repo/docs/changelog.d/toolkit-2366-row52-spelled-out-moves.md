@@ -1,3 +1,0 @@
-### Fixed
-
-- **Fewer refused commands that only move to a folder they spell out:** the check that guards Toolkit's own folder refused most Bash lines that set a folder once (`S=/work/x; cd "$S/sub"`) as soon as the line also held a loop, a condition, a group or a here-document. Such a line now runs where every command in it is one the check reads for certain, every folder and word is known and none leads to Toolkit's folder. The repository's own top folder (`cd "$(git rev-parse --show-toplevel)"`) and a loop over folders it lists are read the same way, and text that a line only writes to a file is no longer read as a move. A folder that is set twice, read from input or given by another program is still refused.
