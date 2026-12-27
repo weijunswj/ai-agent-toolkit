@@ -236,6 +236,14 @@
     },
     {
       "file": "repo/tests/codex-session-start-launcher.test.cjs",
+      "test": "the turn-end launcher starts Node only from a runtime file setup wrote, and says nothing otherwise",
+      "systems": [
+        "linux"
+      ],
+      "reason": "Windows-only behaviour; the test runs on the Windows leg"
+    },
+    {
+      "file": "repo/tests/codex-session-start-launcher.test.cjs",
       "test": "Windows hook commands never run a planted node or powershell from the opened folder, under cmd and PowerShell",
       "systems": [
         "linux"
