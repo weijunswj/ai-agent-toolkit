@@ -4,6 +4,7 @@
 // trying. toolkit-store.cjs asks both; nothing here runs Git or changes anything.
 
 const { scanText } = require('../../skills/secure-ci-cd/scripts/secret-patterns.cjs');
+const { signInFailed } = require('./toolkit-git-words.cjs');
 const { hideSecrets } = require('./toolkit-secret-words.cjs');
 
 // The branch moved after it was read: read it again and try again. The whole reason must match, since a
@@ -12,12 +13,15 @@ const MOVED = /^(?:fetch first|non-fast-forward|incorrect old value provided|can
 // A rejection that names a fault of the store's own and no rule. Some of these are also its words for a
 // lost race. A branch lock is one, except where a branch of a clashing name is in the way for good.
 const FAULT = /^(?:(?:(?:an? )?(?:unknown|unexpected|internal|server|internal server) )?(?:error|failure)|fatal error in commit_refs|failed to (?:update ref|lock|write)|transaction failed to start|missing necessary objects|unpacker error|(?:object )?unpack(?:ing)? failed|index-pack (?:failed|abnormal exit)|unable to (?:migrate|create|write) .*|cannot lock ref(?: '[^']+')?(?::(?!.*exists; cannot create).*)?|.*\b(?:timed? ?out|deadline exceeded|temporar(?:y|ily)|try again|unavailable|(?:server|service) is (?:too )?busy)\b.*)$/i;
+// Whether the sign-in is what failed. Git also asks for a name when its sign-in helper could not reach the network, so
+// the first line that names either one is the cause. The network the store's own computer writes of is not this one.
+const signInFirst = text => signInFailed(text.split(/\r?\n/).find(line => signInFailed(line) || (!/^remote:/.test(line) && UNREACHABLE.test(line))));
 // Trying again never helps these. The words are ours, since Git's own line names the address, which
 // can hold a sign-in.
 const REFUSALS = Object.freeze([
   [/\barchived\b.*\bread-only\b/i, 'the store is archived, so it is read-only'],
   [/Permission to \S+ denied|returned error: 403|key you are authenticating with has been marked as read.only/i, 'this account has no permission there'],
-  [/Authentication failed|returned error: 401|Permission denied \(publickey/i, 'Git could not sign in'],
+  [{ test: signInFirst }, 'Git could not sign in'],
   [/Repository not found|returned error: 404/i, 'the store was not found with this sign-in'],
   [/Host key verification failed/i, 'the ssh host key check failed'],
   [/returned error: 413/i, 'the push is larger than the store takes'],
@@ -100,10 +104,11 @@ function readFailure({ out = '', err = '', timedOut = false, status = null, sign
     return { kind: 'refused', reason: [plain(why), ...said].join('; '), doubt: false };
   }
   if (RATE_LIMIT.test(text)) return { kind: 'unreachable', reason: 'too many requests', doubt: true };
+  // Before the refusals: with no room to start its sign-in helper, Git says it could not sign in. Not the lines the
+  // store's own computer wrote.
+  if (STRAINED.test(text.replace(/^remote:.*$/gm, ''))) return { kind: 'strained', reason: 'this computer was out of memory or processes', doubt: true };
   const refusal = REFUSALS.find(([shape]) => shape.test(text));
   if (refusal) return { kind: 'refused', reason: refusal[1], doubt: false };
-  // Not the lines the store's own computer wrote.
-  if (STRAINED.test(text.replace(/^remote:.*$/gm, ''))) return { kind: 'strained', reason: 'this computer was out of memory or processes', doubt: true };
   if (UNREACHABLE.test(text)) return { kind: 'unreachable', reason: 'the network failed', doubt: true };
   // The line ended before the store said what became of the push.
   if (/^!\t[^\t\n]*\t\[remote failure\]/m.test(out)) return { kind: 'unreachable', reason: 'the store did not say how the push ended', doubt: true };

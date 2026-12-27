@@ -7,6 +7,7 @@
 // setup, reset and restore ask for the passphrase, and only in a PowerShell window the owner opened.
 
 const { BackupError, MIN_PASSPHRASE, passphraseProblem } = require('./toolkit-env-backup.cjs');
+const { OUT_OF_TIME } = require('./toolkit-env-store.cjs');
 
 function listNames(names) { return names.length ? names.join(', ') : 'none'; }
 
@@ -41,13 +42,14 @@ class EnvBackupCommands {
       return { missed: [], lines: [] };
     } catch (error) {
       const names = [...values.keys()].sort();
-      return { missed: names, lines: [this.failure(`did not take ${names.join(', ')}`, error)] };
+      // A save run again finds nothing to change, so only a sync adds what the backup missed.
+      return { missed: names, lines: [this.failure(`did not take ${names.join(', ')}`, error, error.code === OUT_OF_TIME ? `Run ${this.#commandLine('backup sync')} to add ${names.length === 1 ? 'it' : 'them'}.` : undefined)] };
     }
   }
 
-  failure(what, error) {
+  failure(what, error, next = `Check it with ${this.#commandLine('backup status')}.`) {
     const why = error instanceof BackupError ? error.message : `Toolkit hit an unexpected problem (${error?.name || 'Error'}).`;
-    return `Your key backup ${what}. ${why} Check it with ${this.#commandLine('backup status')}.`;
+    return `Your key backup ${what}. ${why} ${next}`;
   }
 
   // The names the backup holds, so a save never drops them from the key list: a Set (empty with no

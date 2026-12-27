@@ -52,6 +52,28 @@ function sortedNames(names) {
   return [...new Set(names)].sort();
 }
 
+// How long each start of Windows PowerShell may take. A computer at full load has needed over 30 seconds for one, so
+// a start stopped at its limit gets one more try with more room. Together they stay inside a test file's 120 seconds.
+const POWERSHELL_TRIES_MS = Object.freeze([30000, 60000]);
+// The code of an error that says time ran out, never that Windows refused.
+const OUT_OF_TIME = 'out-of-time';
+
+// Runs one of toolkit env's own scripts in the built-in Windows PowerShell: { answer, error }. `read` turns what the
+// program gave into its answer, or null when it gave none; `error` is why the program itself could not be started. Each
+// script does the same when run twice, since a stopped one may have finished its work. `doing` ends the sentence that
+// says time ran out. The input holds values, so no message repeats what went in or came out.
+function runWindowsScript(script, input, { read, doing, flags = [], environment = process.env, spawn = spawnSync, tries = POWERSHELL_TRIES_MS, ...options }) {
+  const root = environment.SystemRoot || environment.SYSTEMROOT || environment.windir || 'C:\\Windows';
+  const powershell = path.win32.join(root, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+  const args = ['-NoLogo', '-NoProfile', '-NonInteractive', ...flags, '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')];
+  for (const timeout of tries) {
+    const result = spawn(powershell, args, { ...options, input, encoding: 'utf8', windowsHide: true, timeout });
+    const answer = read(result);
+    if (answer !== null || result.error?.code !== 'ETIMEDOUT') return { answer, error: result.error };
+  }
+  throw new EnvStoreError(`This computer ran out of time ${doing}.`, OUT_OF_TIME);
+}
+
 // The Win32 credential calls, compiled by the built-in Windows PowerShell on each run. The request
 // arrives on stdin as JSON ({ ops: [...] }, values base64) and the answers leave on stdout as JSON.
 // The first line limits command lookup to PowerShell's own modules: with a cold module cache (as
@@ -171,7 +193,7 @@ function testRun(...environments) {
 function realPrefix(prefix) { return String(prefix).trim().replace(/\/+$/, '').toLowerCase() === STORE_PREFIX; }
 
 class WindowsCredentialStore {
-  #powershell; #prefix; #user; #spawn; #environment;
+  #prefix; #user; #spawn; #environment;
 
   // prefix: the target prefix (tests use their own, never the real one).
   constructor({ prefix = STORE_PREFIX, environment = process.env, spawn = spawnSync } = {}) {
@@ -179,40 +201,32 @@ class WindowsCredentialStore {
     this.#user = 'ai-agent-toolkit';
     this.#spawn = spawn;
     this.#environment = environment;
-    const root = environment.SystemRoot || environment.SYSTEMROOT || environment.windir || 'C:\\Windows';
-    this.#powershell = path.win32.join(root, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
   }
 
   get backend() { return 'Windows Credential Manager'; }
 
   #target(name) { return `${this.#prefix}/${name}`; }
 
-  #run(ops) {
+  #run(ops, tries) {
     if (realPrefix(this.#prefix) && testRun(process.env, this.#environment)) {
       throw new EnvStoreError('Toolkit env does not use your real key store during a test run; tests give the store their own prefix.', 'test-run');
     }
-    const encoded = Buffer.from(WINDOWS_SCRIPT, 'utf16le').toString('base64');
-    const result = this.#spawn(this.#powershell, ['-NoLogo', '-NoProfile', '-NonInteractive', '-EncodedCommand', encoded], {
-      input: JSON.stringify({ ops }),
-      encoding: 'utf8',
-      windowsHide: true,
-      timeout: 30000,
-      maxBuffer: 8 * 1024 * 1024,
-      env: this.#environment,
+    const { answer, error } = runWindowsScript(WINDOWS_SCRIPT, JSON.stringify({ ops }), {
+      read: ({ stdout }) => {
+        let parsed = null;
+        try { parsed = JSON.parse(String(stdout || '').trim()); } catch {}
+        return parsed?.ok === true && Array.isArray(parsed.answers) && parsed.answers.length === ops.length ? parsed.answers : null;
+      },
+      doing: 'waiting for Windows Credential Manager', environment: this.#environment, spawn: this.#spawn, tries, maxBuffer: 8 * 1024 * 1024, env: this.#environment,
     });
-    if (result.error && result.error.code === 'ENOENT') {
-      throw new EnvStoreError('Windows PowerShell was not found, so Windows Credential Manager cannot be reached.', 'backend-unavailable');
-    }
-    let parsed = null;
-    try { parsed = JSON.parse(String(result.stdout || '').trim()); } catch {}
-    if (!parsed || parsed.ok !== true || !Array.isArray(parsed.answers) || parsed.answers.length !== ops.length) {
-      throw new EnvStoreError('Windows Credential Manager did not answer.', 'backend-failed');
-    }
-    return parsed.answers;
+    if (error?.code === 'ENOENT') throw new EnvStoreError('Windows PowerShell was not found, so Windows Credential Manager cannot be reached.', 'backend-unavailable');
+    if (!answer) throw new EnvStoreError('Windows Credential Manager did not answer.', 'backend-failed');
+    return answer;
   }
 
-  list() {
-    const [answer] = this.#run([{ op: 'list', filter: `${this.#prefix}/*` }]);
+  // once: no second try when time runs out, for a check that has a time limit of its own.
+  list({ once = false } = {}) {
+    const [answer] = this.#run([{ op: 'list', filter: `${this.#prefix}/*` }], once ? POWERSHELL_TRIES_MS.slice(0, 1) : undefined);
     if (answer.code !== 0 && answer.code !== WIN32_NOT_FOUND) throw new EnvStoreError(`Windows Credential Manager could not list keys (error ${answer.code}).`, 'backend-failed');
     const start = `${this.#prefix}/`;
     return sortedNames((answer.targets || []).filter((target) => typeof target === 'string' && target.startsWith(start))
@@ -271,7 +285,7 @@ class PlatformStore {
   available() { return this.#platform === 'win32'; }
   #get() { this.#store ||= storeForPlatform(this.#platform, this.#options); return this.#store; }
   get backend() { return this.#get().backend; }
-  list() { return this.#get().list(); }
+  list(options) { return this.#get().list(options); }
   readAll(names) { return this.#get().readAll(names); }
   read(name) { return this.#get().read(name); }
   writeAll(entries) { return this.#get().writeAll(entries); }
@@ -287,11 +301,13 @@ module.exports = Object.freeze({
   EnvStoreError,
   PlatformStore,
   MAX_VALUE_BYTES,
+  OUT_OF_TIME,
   STORE_PREFIX,
   WindowsCredentialStore,
   assertName,
   assertValue,
   nameProblem,
+  runWindowsScript,
   storeForPlatform,
   supportReference,
   testRun,

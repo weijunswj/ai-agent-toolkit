@@ -65,6 +65,7 @@ const withRuns = (runs, act) => () => {
 };
 const ONLINE = { github: true, gh: process.execPath, jobTimes: undefined };
 const ignoring = (check, where, options, files) => says(check, { [CI]: workflow('CI', job('test', step('Test', 'npm test'))), ...files }, { settings: { ignore: [{ check, path: where, reason: 'kept as it is for now' }] }, ...options });
+const BIG = { '.github/workflows/big.yml': workflow('Big', job('test', step('Test', 'npm test'))) };
 const NO_GITHUB = { jobTimes: undefined };
 const NOT_CALLED_UNUSED = /^(?![\s\S]*matched nothing)/;
 const CALLED_UNUSED = /matched nothing; remove it$/;
@@ -72,13 +73,14 @@ const SPLIT = '.github/toolkit-tests.json';
 
 // This repository's own ignores, beside findings they were not written for.
 const OWN = JSON.parse(fs.readFileSync(path.join(__dirname, '../../.github/ci-checkup.json'), 'utf8'));
+const slotsEntry = (count, cap) => ({ ...OWN.ignore.find((entry) => entry.check === 'speed.slots'), says: `one Validate run started ${count} jobs and the account runs at most ${cap} at once` });
 const ownFile = (rel) => fs.readFileSync(path.join(__dirname, '../..', rel), 'utf8').replace(/\r\n/g, '\n');
 const ownIgnores = (check, wrong) => () => OWN.ignore.filter((entry) => entry.check === check && wrong(entry)).map((entry) => entry.path).join(', ') || 'each hides its own finding only';
 // Of the caps this count passes half of, an ignore hides the one it was written for.
 const overCap = (entry) => {
-  const [, name, count] = /one (.+) run started (\d+) jobs/.exec(entry.says);
+  const [, name, count, own] = /one (.+) run started (\d+) jobs(?: and the account runs at most (\d+))?/.exec(entry.says);
   const shown = (cap) => /run started/.test(says('speed.slots', { [entry.path]: ownFile(entry.path) }, { settings: { concurrent_jobs: cap, ignore: [entry] }, runJobs: new Map([[name, Number(count)]]) })());
-  return [20, 40].filter((cap) => !shown(cap)).length !== 1;
+  return [...new Set([20, 40, Number(own)])].filter((cap) => count * 2 > cap && !shown(cap)).join() !== own;
 };
 const hidesMore = (entry) => !/"Test something else"/.test(says('hygiene.masked', { [entry.path]: `${ownFile(entry.path).trimEnd()}\n${job('more', step('Test something else', 'npm test', HIDES))}` }, { settings: { ignore: [entry] } })());
 
@@ -168,12 +170,18 @@ const ROWS = [
   ['an ignore with no finding', 'the runs of its workflow could not be listed, those of another could', withRuns({ 'ci.yml': null, 'big.yml': [{ test: 9 }] }, ignoring('speed.slots', CI, ONLINE, { '.github/workflows/big.yml': workflow('Big', job('test', step('Test', 'npm test'))) })), NOT_CALLED_UNUSED],
   ['an ignore with no finding', 'the jobs of one of its runs could not be read', withRuns({ 'ci.yml': [{ test: 9 }, null] }, ignoring('speed.slots', CI, ONLINE)), NOT_CALLED_UNUSED],
   ['an ignore with no finding', 'its workflow has no finished run yet', withRuns({ 'ci.yml': [] }, ignoring('speed.shards', CI, ONLINE)), NOT_CALLED_UNUSED],
-  ...['speed.durations', 'speed.budget'].map((check) => ['an ignore with no finding', `${check}, and the test config cannot be read`, ignoring(check, SPLIT, {}, { [SPLIT]: '{ "schema":' }), NOT_CALLED_UNUSED]),
+  ...[['speed.slots', '.github/workflows/'], ['speed.shards', '.github/workflows/'], ['speed.jobs', '/']].map(([check, where]) => ['an ignore with no finding', `${check} for ${where}, beside a workflow with no finished run`, withRuns({ 'ci.yml': [{ test: 9 }], 'big.yml': [] }, ignoring(check, where, ONLINE, BIG)), CALLED_UNUSED]),
+  ['an ignore with no finding', 'speed.jobs for /, and the jobs of one run could not be read', withRuns({ 'ci.yml': [{ test: 9 }, null], 'big.yml': [] }, ignoring('speed.jobs', '/', ONLINE, BIG)), NOT_CALLED_UNUSED],
+  ['an ignore with no finding', 'one for the whole folder, beside a workflow whose runs could not be listed', withRuns({ 'ci.yml': [{ test: 9 }], 'big.yml': null }, ignoring('speed.slots', '.github/workflows/', ONLINE, BIG)), NOT_CALLED_UNUSED],
+  ...['speed.durations', 'speed.budget'].flatMap((check) => Object.entries({ 'cannot be read': '{ "schema":', 'is empty': '', 'is of an unknown schema': '{ "schema": "toolkit-tests/v99" }', 'holds null': 'null' })
+    .map(([how, text]) => ['an ignore with no finding', `${check}, and the test config ${how}`, ignoring(check, SPLIT, {}, { [SPLIT]: text }), NOT_CALLED_UNUSED])),
   ['an ignore with no finding', 'every number was read, so it is unused', withRuns({ 'ci.yml': [{ test: 9 }] }, ignoring('speed.slots', CI, ONLINE)), CALLED_UNUSED],
   ['an ignore with no finding', 'its workflow is gone, without GitHub', ignoring('speed.slots', '.github/workflows/gone.yml', NO_GITHUB), CALLED_UNUSED],
   ['an ignore with no finding', 'a check that reads files only, without GitHub', ignoring('hygiene.masked', CI, NO_GITHUB), CALLED_UNUSED],
 
   ["this repository's own ignores", 'the same job count under the cap of another plan', ownIgnores('speed.slots', overCap), /^each hides its own finding only$/],
+  ["this repository's own ignores", 'entries for other counts and caps', () => [[22, 40], [22, 20], [18, 20], [20, 20], [35, 60]].filter((entry) => overCap(slotsEntry(...entry))).join(' | ') || 'each is right', /^each is right$/],
+  ["this repository's own ignores", 'an entry that names no cap', () => String(overCap({ ...slotsEntry(22, 40), says: 'one Validate run started 22 jobs' })), /^true$/],
   ["this repository's own ignores", 'a new step that hides its failure, in the file of an ignored one', ownIgnores('hygiene.masked', hidesMore), /^each hides its own finding only$/],
 
   ['a run too old to read', 'its age cannot be read', refreshed([quiet, [2, { [A]: 130 }]], { change: { createdAt: 'soon' }, at: 1 }), /run 99 on main[\s\S]*took 130 s/],

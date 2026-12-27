@@ -41,11 +41,11 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const readline = require('node:readline');
-const { spawn, spawnSync } = require('node:child_process');
+const { spawn } = require('node:child_process');
 const processLaunch = require('./claude-process-launch.cjs');
 const ownerTerminal = require('./owner-terminal.cjs');
 const {
-  EnvStoreError, MAX_VALUE_BYTES, PlatformStore, assertName, assertValue, nameProblem, supportReference,
+  EnvStoreError, MAX_VALUE_BYTES, OUT_OF_TIME, PlatformStore, assertName, assertValue, nameProblem, runWindowsScript, supportReference,
 } = require('./toolkit-env-store.cjs');
 const editor = require('./toolkit-env-editor.cjs');
 const { BackupError, EnvKeyBackup, PassphraseReader } = require('./toolkit-env-backup.cjs');
@@ -78,7 +78,7 @@ const EDIT_OLDER = 'older-tabs.json';
 // The notes under an edit file's status line, one per line the outcome is about, names only.
 const EDIT_NOTE_START = '#  > ';
 const MAX_EDIT_NOTES = 10;
-const EDIT_LOCK_CEILING_MS = 120 * 1000;
+const EDIT_LOCK_CEILING_MS = 10 * 60 * 1000;
 const MAX_LAYOUT_LINES = 500;
 const MAX_COMMENT_CHARS = 200;
 const SCHEMES = new Set(['Bearer', 'none']);
@@ -162,16 +162,16 @@ try {
 }
 `;
 
+// The answer of a script that prints ok as its last step, or null.
+const saidOk = (result) => (!result.error && result.status === 0 && result.stdout === 'ok') || null;
+
 // Only the current user can open the file or folder: 0700/0600 elsewhere, one entry on Windows.
-// Returns false when it could not be done.
-function restrictToCurrentUser(target, folder, { platform = process.platform, environment = process.env, spawn: run = spawnSync } = {}) {
+// Returns false when it could not be done, and throws an OUT_OF_TIME error when the computer was too slow to tell.
+function restrictToCurrentUser(target, folder, { platform = process.platform, ...options } = {}) {
   if (platform !== 'win32') { fs.chmodSync(target, folder ? 0o700 : 0o600); return true; }
-  const root = environment.SystemRoot || environment.SYSTEMROOT || 'C:\\Windows';
-  const powershell = path.win32.join(root, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
-  const result = run(powershell, ['-NoLogo', '-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(WINDOWS_PRIVATE_SCRIPT, 'utf16le').toString('base64')], {
-    input: JSON.stringify({ path: Buffer.from(target, 'utf8').toString('base64'), folder }), encoding: 'utf8', windowsHide: true, timeout: 30000,
-  });
-  return !result.error && result.status === 0 && result.stdout === 'ok';
+  return Boolean(runWindowsScript(WINDOWS_PRIVATE_SCRIPT, JSON.stringify({ path: Buffer.from(target, 'utf8').toString('base64'), folder }), {
+    read: saidOk, doing: folder ? 'making a private folder, so nothing was written in it' : 'limiting a file to your account', ...options,
+  }).answer);
 }
 
 // Puts text on the Windows clipboard, marked so clipboard history and cloud sync skip it where
@@ -194,30 +194,26 @@ try {
 }
 `;
 
-// Returns false when the clipboard could not be set.
-function copyToClipboard(text, { platform = process.platform, environment = process.env, spawn: run = spawnSync } = {}) {
+// Returns false when the clipboard could not be set, and throws an OUT_OF_TIME error when the computer was too slow to tell.
+function copyToClipboard(text, { platform = process.platform, ...options } = {}) {
   if (platform !== 'win32') return false;
-  const root = environment.SystemRoot || environment.SYSTEMROOT || 'C:\\Windows';
-  const powershell = path.win32.join(root, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
-  const result = run(powershell, ['-NoLogo', '-NoProfile', '-NonInteractive', '-Sta', '-EncodedCommand', Buffer.from(WINDOWS_CLIPBOARD_SCRIPT, 'utf16le').toString('base64')], {
-    input: Buffer.from(text, 'utf8').toString('base64'), encoding: 'utf8', windowsHide: true, timeout: 30000,
-  });
-  return !result.error && result.status === 0 && result.stdout === 'ok';
+  return Boolean(runWindowsScript(WINDOWS_CLIPBOARD_SCRIPT, Buffer.from(text, 'utf8').toString('base64'), {
+    read: saidOk, doing: 'copying the value, so it may not be on the clipboard', flags: ['-Sta'], ...options,
+  }).answer);
 }
 
 function ensurePrivateDirectory(directory, options = {}) {
-  const existed = fs.existsSync(directory);
-  fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
-  if (existed) return;
-  if (!restrictToCurrentUser(directory, true, options)) {
-    fs.rmSync(directory, { recursive: true, force: true });
-    throw new EnvError('Toolkit could not make a private folder for this, so it stopped.');
+  if (fs.existsSync(directory)) return;
+  // Made private under another name first, since a folder that has the right name is taken as private from then on.
+  const fresh = `${directory}.${crypto.randomBytes(4).toString('hex')}.tmp`;
+  fs.mkdirSync(fresh, { recursive: true, mode: 0o700 });
+  try {
+    if (!restrictToCurrentUser(fresh, true, options)) throw new EnvError('Toolkit could not make a private folder for this, so it stopped.');
+    // Another command may have made the folder in the meantime.
+    try { fs.renameSync(fresh, directory); } catch (error) { if (!fs.existsSync(directory)) throw error; }
+  } finally {
+    try { fs.rmdirSync(fresh); } catch { /* it has its right name now */ }
   }
-}
-
-// A moved file keeps the permissions it had, so it gets its own.
-function makePrivateFile(file, options = {}) {
-  if (!restrictToCurrentUser(file, false, options)) throw new EnvError(`The file was moved to ${file}, but Toolkit could not limit it to your account; check its permissions.`);
 }
 
 function writeJsonAtomically(file, value) {
@@ -589,8 +585,8 @@ class EnvEditSession {
   // Runs one save, edit or sweep at a time across the helper and commands.
   // With no edit folder yet there is nothing to guard, and the folder is made private only by create.
   // The lock holds { pid, started_at }. It is taken over only when that process has ended, or after
-  // EDIT_LOCK_CEILING_MS as a last resort (a save makes several Credential Manager calls of about a
-  // second each, so a live holder can need well over 15 seconds).
+  // EDIT_LOCK_CEILING_MS as a last resort (a save makes several Credential Manager calls, and
+  // each can take a minute and a half on a computer at full load, so a live holder can need minutes).
   withLock(work) {
     if (!fs.existsSync(this.#directory)) return work();
     const lock = this.#path(EDIT_APPLY_LOCK);
@@ -1549,8 +1545,9 @@ class ToolkitEnv {
       return { state: actions.length ? 'action' : 'passed', summary: `${this.#store.backend}, ${count} key${count === 1 ? '' : 's'} saved, no connected entries.`, actions, unread };
     }
     let stored;
-    try { stored = this.#store.list(); }
+    try { stored = this.#store.list({ once: true }); }
     catch (error) {
+      if (error.code === OUT_OF_TIME) return { state: 'action', summary: `${this.#store.backend} was not read: this computer ran out of time.`, actions: [...actions, `Run ${this.commandLine('status')} to check your keys when this computer is less busy.`] };
       return { state: 'action', summary: `${this.#store.backend} could not be reached.`, actions: [...actions, error instanceof EnvStoreError ? error.message : `Run ${this.commandLine('status')} to see why.`] };
     }
     const missing = [...new Set(record.bindings.map((binding) => binding.name).filter((name) => !stored.includes(name)))].sort();
@@ -1659,11 +1656,12 @@ class ToolkitEnv {
     const kept = new Set(this.#manifest.read().layout);
     const onlyHere = fileLayout.refused.length + fileLayout.layout.filter((entry) => entry.startsWith('#') && !kept.has(entry)).length;
     ensurePrivateDirectory(this.#paths.backupsDir);
+    // A moved file keeps the permissions it had, so it gets its own before it moves: when that fails, nothing has moved.
+    if (!restrictToCurrentUser(file, false, { doing: 'limiting the file to your account, so nothing was moved' })) throw new EnvError(`Toolkit could not limit ${this.#paths.show(file)} to your account, so nothing was moved.`);
     const folder = path.join(this.#paths.backupsDir, `env-retire-${stamp(this.#now())}`);
     ensurePrivateDirectory(folder);
     const target = path.join(folder, 'codex.env');
     fs.renameSync(file, target);
-    makePrivateFile(target);
     return {
       code: 0,
       out: [
@@ -1812,7 +1810,7 @@ class ToolkitEnvCli {
       const reference = supportReference();
       const known = error instanceof EnvError || error instanceof EnvStoreError || error instanceof FeederError || error instanceof BackupError;
       this.#stderr.write(known
-        ? `${error.message} (${reference})\n`
+        ? `${error.message}${error.code === OUT_OF_TIME ? ' Run it again.' : ''} (${reference})\n`
         : `Toolkit env stopped because of an unexpected problem (${error?.name || 'Error'}${error?.code ? ` ${error.code}` : ''}). Nothing was shown or logged. (${reference})\n`);
       return 1;
     }

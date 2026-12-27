@@ -38,7 +38,10 @@ test('each failure is a lost race, an unreachable store, a fault of the store\'s
     [{ err: 'Host key verification failed.\nfatal: Could not read from remote repository.\n' }, 'refused'],
     [rejected('failed to update ref'), 'faulty'],
     [rejected('Internal Server Error'), 'faulty'],
-    [{ err: 'fatal: could not read Username for \'https://github.com\': terminal prompts disabled\n' }, 'unsure'],
+    [{ err: 'fatal: could not read Username for \'https://github.com\': terminal prompts disabled\n' }, 'refused'],
+    [{ err: 'git@github.com: Permission denied, please try again.\nfatal: Could not read from remote repository.\n' }, 'refused'],
+    [{ err: 'fatal: unable to access \'https://github.com/owner/store.git/\': schannel: AcquireCredentialsHandle failed: SEC_E_NO_CREDENTIALS (0x8009030e)\n' }, 'refused'],
+    [{ err: 'error: RPC failed; HTTP 401 curl 22 The requested URL returned error: 401\nfatal: the remote end hung up unexpectedly\n' }, 'refused'],
     [{ err: 'fatal: something new\n' }, 'unsure'],
     [{}, 'unsure'],
   ];
@@ -50,7 +53,15 @@ test('each failure is a lost race, an unreachable store, a fault of the store\'s
 // Each place that lets a failure through as something, with inputs that meet its first look and must
 // still be read as the right kind: plain, a second reason behind it, a second one beside it, a read
 // that failed.
+const NO_NAME = 'fatal: could not read Username for \'https://github.com\': terminal prompts disabled\n';
 const BREAKS = {
+  'taken for a failed sign-in': [
+    ['the sign-in helper could not reach the network', { err: `fatal: unable to connect: connection timed out\n${NO_NAME}` }, 'unreachable'],
+    ['the sign-in helper had no memory to start', { err: `error: cannot spawn git-credential-manager: Not enough memory resources\n${NO_NAME}` }, 'strained'],
+    ['a file on this computer that is locked', { err: 'error: unable to open .git/config: Permission denied\n' }, 'unsure'],
+    ['the account is known and has no permission', { err: `remote: Permission to owner/store.git denied to someone.\nfatal: unable to access: The requested URL returned error: 403\n` }, 'refused'],
+    ['the step ran out of time after the words', { err: NO_NAME, timedOut: true }, 'unreachable'],
+  ],
   'taken for a lost race': [
     ['a rule that starts with the same words', rejected('non-fast-forward updates are blocked by rule 12'), 'refused'],
     ['a refusal behind a lost race', { out: `${local('fetch first').out}${rejected('push declined due to repository rule violations').out}` }, 'refused'],
