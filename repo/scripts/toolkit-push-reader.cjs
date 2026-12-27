@@ -726,7 +726,8 @@ class PushReader {
     if (this.powershell && /^\w+=/.test(head.text)) refuse('NAME=value, which PowerShell runs as a command');
     if (this.powershell ? !/^[A-Za-z][\w.:~\\/-]*$/.test(head.text) || POWERSHELL_REFUSED.test(head.text) : BASH_REFUSED.has(head.text)) refuse('a shell word that changes how the rest of the line runs (a loop, condition, function, `eval` and the like)');
     if (this.powershell && !/^(?:git|gh)$/i.test(name) && words.some((word) => POWERSHELL_SETS.test(word.text) || (/^tee(?:-object)?$/i.test(name) && /^-v/i.test(word.text)))) refuse('a PowerShell command that writes a variable');
-    if (!this.leavesValues(byPath && !/^(?:git|gh|node)$/i.test(name) ? '' : name, words)) this.forget({ folder: this.powershell && !this.listed(name) });
+    command.unsettles = !this.leavesValues(byPath && !/^(?:git|gh|node)$/i.test(name) ? '' : name, words);
+    if (command.unsettles) this.forget({ folder: this.powershell && !this.listed(name) });
     const listed = this.listed(name) && (!byPath || /^(?:git|gh|node)$/i.test(name));
     if (!listed || (document && /^git$/i.test(name) && !this.message(words))) {
       if (this.said) refuse('a program that runs after push text was printed or stored');
@@ -956,7 +957,8 @@ function readPushes(command, { folder, confirmed = true, shell = null } = {}) {
 // Every command of a line, for a check that asks what the line only reads or where it moves
 // (toolkit-plain-reads.cjs): one list for each shell that may run it, or null when the line is not wholly
 // inside the stated set in every one of them. A command is as simple() and word() give it, with `piped`
-// for one of several in a pipeline, `opened`, the files its redirections name, and `to`, its first argument as
+// for one of several in a pipeline, `opened`, the files its redirections name, `unsettles` where it may change a value
+// its words do not name, and `to`, its first argument as
 // a folder, null when that is not certain.
 function readCommands(command, { folder, shell = null } = {}) {
   const shells = shell === 'posix' ? [false] : shell === 'powershell' ? [true] : [false, true];
