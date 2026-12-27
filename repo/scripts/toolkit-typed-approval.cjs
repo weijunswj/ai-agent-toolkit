@@ -104,6 +104,10 @@ function numberedLine(raw) {
 // Whether a line names a merge and a number, so that somebody may have meant it as an approval.
 const namesMerge = line => /merge/i.test(line) && /\d/.test(line);
 
+// What the chat is told when a plain message has a line with merge and a number but no line in the
+// approval shape: nothing was approved, the shape, and that the merge card is the normal way.
+const SHAPE_NOTE = `Toolkit recorded no merge approval from this message: ${SHAPE_TEXT}, and nothing else on the line, in a message of at most ${LONGEST}. The merge card is the normal way to approve (the hold shows it when the merge runs); a typed line is the fallback. Do not ask the user to type it again unless they want to approve.`;
+
 // What the chat is told of a message past the limit with such a line in it.
 const CUT_NOTE = `Toolkit recorded no merge approval from this message: it is longer than the ${LONGEST} Toolkit reads of one, and what stands past them may change what a merge line in it means. If the user meant to approve a merge with it, tell them in one line that it did not count and how to approve it; where this app has a merge card, the card asks them when the merge runs.`;
 
@@ -169,4 +173,4 @@ function mergeLines(prompt, gate) {
 // becomes the shape, and every line the reader counts starts this way (the brief check, S2).
 function shapeStart(line) { return SHAPE_START.test(line) || NUMBERED_START.test(line); }
 
-module.exports = Object.freeze({ LONGEST, MAX_APPROVAL_LINE, PROMPT_LINES, SHAPE_TEXT, SLUG, approvalsIn, holdsMergeLine, mergeLines, mergesNamed, shapeStart });
+module.exports = Object.freeze({ MAX_APPROVAL_LINE, PROMPT_LINES, SHAPE_NOTE, SLUG, approvalsIn, holdsMergeLine, mergeLines, mergesNamed, shapeStart });

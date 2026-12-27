@@ -254,7 +254,7 @@ const projectsCloud = require('./toolkit-projects-cloud.cjs');
 const standingParts = () => require('./toolkit-standing-merge.cjs');
 const bindingCache = require('./toolkit-governance-binding.cjs');
 const { UNREAD_LANDING, alwaysRefusedApi, landingWords, mayHoldUnreadLanding, prMergeAt } = require('./toolkit-landing-reader.cjs');
-const { LONGEST, MAX_APPROVAL_LINE, PROMPT_LINES, SHAPE_TEXT, SLUG, approvalsIn, mergeLines, shapeStart } = require('./toolkit-typed-approval.cjs');
+const { MAX_APPROVAL_LINE, PROMPT_LINES, SHAPE_NOTE, SLUG, approvalsIn, mergeLines, shapeStart } = require('./toolkit-typed-approval.cjs');
 const { HOST_NAMED, HostLaunches, hostProgram } = require('./toolkit-host-launch.cjs');
 const { validateRemoteIdentity, repositoryIdForCanonicalRemote } = require('./toolkit-repository-identity.cjs');
 const { GitHubTransport, IssueClosureGuard, closureRows } = require('../../skills/github-program-reconciler/scripts/programme-state.cjs');
@@ -1101,17 +1101,13 @@ function unrecordedNote(entries, reason) {
   return `Toolkit read a merge approval for ${names.join(', ')} in this message but did not record it: ${standingReason(reason)}. Approve it ${MERGE_ROUTES}. Do not ask the user to type it again in this chat.`;
 }
 
-// What the chat is told when a plain message has a line with merge and a number but no line in the
-// approval shape: nothing was approved, the shape, and that the merge card is the normal way.
-const SHAPE_NOTE = `Toolkit recorded no merge approval from this message: ${SHAPE_TEXT}, and nothing else on the line, in a message of at most ${LONGEST}. The merge card is the normal way to approve (the hold shows it when the merge runs); a typed line is the fallback. Do not ask the user to type it again unless they want to approve.`;
-
 // Keeps the approvals a typed message carries: { count, note, listNote }. count is how many were kept; note is '' or one line
 // naming approvals read in a plain message that this session could not record, or, when no line is in the approval shape but
 // one holds merge and a number, the shape note; listNote, which both hosts show, names the lines with a list number that did
 // not count, beside whatever did (toolkit-numbered-approval.cjs, which reads the newest list from `shown`, how this host
-// keeps its chat), or says that the message is too long for any line in it to count. It never adds, changes or drops an approval. `host` is the hook entry's own host ('claude', 'codex'), never the payload's;
-// without it a resumed session records nothing. `sender` points at the message, where the host records who sent it:
-// MergeApprovals.find checks it.
+// keeps its chat), or says the message is too long for any line in it to count. It never adds, changes or drops an approval.
+// `host` is the hook entry's own host ('claude', 'codex'), never the payload's; without it a resumed session records
+// nothing. `sender` points at the message, where the host records who sent it: MergeApprovals.find checks it.
 function recordPromptNote(input, { environment = process.env, registryOptions = {}, now, host = null, continuation = null, sender = null, shown = null } = {}) {
   // A Projects merge card tap (toolkit-projects-cloud.cjs) counts like a typed `merge N at <sha>`
   // from the same thread, once, under the same session-mark rule as a wrapped typed message.
