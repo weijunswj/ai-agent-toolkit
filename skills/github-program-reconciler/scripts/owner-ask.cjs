@@ -189,18 +189,21 @@ class AskList {
   named(words) { return this.#entries.find(entry => entry.key === fold(words))?.words ?? null; }
 
   // The words a text asks for: what its `Always ask:` lines give, and each entry a near miss of one names. That is a line
-  // that holds both "always ask" and the entry's words, or one below a line that says "always ask" and names nothing (a
-  // heading), up to the next heading. The adjective ("the always-ask list") is no ask, so a review may name the entries.
+  // that holds both "always ask" and the entry's words, or one below a line that says "always ask" and names no entry (a
+  // heading, "Always ask for these"), up to the next heading of its level. Unsure, it asks. The adjective in a sentence
+  // ("the always-ask list") is no ask, so a review may name the entries.
   said(text) {
     const near = new Set();
     for (const plain of this.#entries.length ? readings(text) : []) {
-      let below = false;
+      let below = 0;
       for (const line of linesOf(plain)) {
         const words = plainWords(line);
-        const asks = [...line.matchAll(NEAR)].some(match => !match[0].includes('-') || startsThere(line, match.index));
-        const bare = asks && words.replace(/ always ?asks? /, ' ').trim().split(' ').every(word => !word || ADDRESSED.has(word));
-        below = bare || (below && !/^\s*#{1,6}\s/.test(line));
-        if (asks || below) for (const entry of this.#entries) if (words.includes(entry.plain)) near.add(entry.words);
+        const asks = [...line.matchAll(NEAR)].some(match => !match[1] || startsThere(line, match.index));
+        const level = /^\s*(#{1,6})\s/.exec(line)?.[1].length ?? 0;
+        if (level && level <= below) below = 0;
+        const named = asks || below ? this.#entries.filter(entry => words.includes(entry.plain)) : [];
+        for (const entry of named) near.add(entry.words);
+        if (asks && !named.length) below = Math.min(below || 6, level || 6);
       }
     }
     return [...askedWords(text), ...near];
@@ -227,9 +230,8 @@ const BREAK = /<[/]?(?:br|hr|p|div|details|summary|blockquote|pre|[uod]l|li|d[td
 // Each way a browser ends a comment, which Markdown alone would read on past (`--!>`, `--->`); `<!-->` is whole.
 const COMMENT_END = /(?<!<!-?)--!?>/g;
 const LETTER = /[\p{L}\p{N}]/u;
-// "Always ask" with no colon to end it, and the words that may stand beside it in a line that names nothing yet.
-const NEAR = /(?<!\p{L})always[\s*_`-]*asks?(?!\p{L})/giu;
-const ADDRESSED = new Set(['me', 'us', 'you', 'the', 'owner', 'user', 'for', 'about', 'first', 'before', 'merging', 'merge', 'this', 'these', 'list', 'please']);
+// "Always ask" however it goes on; group 1 where it is the adjective, by its hyphen and the thing it describes.
+const NEAR = /(?<!\p{L})always[\s*_`-]*asks?(?!\p{L})((?<=-asks?)[\s*_`]+(?:lists?|entr(?:y|ies)|paths?|rules?|lines?|words?|files?|changes?|work|pull|merge|train|kind|check|reader|question)(?!\p{L}))?/giu;
 const ASKS = /always[\s*_-]*asks?(?:[\s*_()-]+(?:me|us|the|owner|user|for|about|first))*[\s*_`()]*:/giu;
 // Whether what stands before `at` in a line is no word of the same sentence.
 function startsThere(line, at) {

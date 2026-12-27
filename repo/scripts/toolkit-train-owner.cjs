@@ -377,7 +377,7 @@ class TrainOwner {
         const { open, comments } = this.#facts.read([pull.number]);
         found.pulls.push(this.#ask.of({ pull, head, base, changes, comments: comments.get(pull.number), lists, raised }));
         // The open pull requests it was built on land with it, though no commit merges them in.
-        const held = this.#held(base, head), under = open.filter(({ number, head: at }) => number !== pull.number && held.has(at));
+        const under = this.#under(base, head, open.filter(({ number }) => number !== pull.number));
         const said = under.length ? this.#facts.comments(under.map(({ number }) => number)) : null;
         for (const { number, head: at } of under) found.pulls.push(this.#ask.under({ member: number, pull: this.#pull(number, said.get(number)), head: at, comments: said.get(number) }));
       });
@@ -432,8 +432,21 @@ class TrainOwner {
     return pull;
   }
 
-  // Every commit `head` holds that `base` does not.
-  #held(base, head) { return new Set(this.#git.git(['rev-list', `${base}..${head}`]).split('\n').filter(Boolean)); }
+  // Every commit `heads` hold that `base` does not; one this folder does not have gives none.
+  #held(base, ...heads) { return new Set(this.#git.git(['rev-list', '--ignore-missing', ...heads, `^${base}`]).split('\n').filter(Boolean)); }
+
+  // Those of the open pull requests `others` whose work `head` holds, in full or as it was before they moved on: they share
+  // a commit the default branch lacks, and are not built on `head` themselves. One read of git where none is.
+  #under(base, head, others) {
+    const held = this.#held(base, head);
+    const shares = commits => [...commits].some(commit => held.has(commit));
+    if (!others.length || !shares(this.#held(base, ...others.map(other => other.head)))) return [];
+    return others.filter(({ head: at }) => {
+      if (held.has(at)) return true;
+      const own = this.#held(base, at);
+      return !own.has(head) && shares(own);
+    });
+  }
 
   #member({ number, head, base, comments, lists, stated }) {
     return this.#ask.of({ member: number, pull: this.#pull(number, comments), head, base, changes: this.#git.changes(base, head), comments, lists, stated });

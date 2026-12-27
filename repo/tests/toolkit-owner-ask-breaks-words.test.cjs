@@ -46,6 +46,10 @@ test('a pull request built on an open one asks for what was said on that one', (
   asks(on(s => { s.comments[1] = [verdict(s, 'PASS', 20, { head: s.heads[1] }), fail(s, 'teammate')]; }), /#1: no review stands at its head: teammate failed it/, 'a teammate failed it');
   asks(on(s => { s.bodies[1] = `${PLAIN}${WORD}\n`; }, { between: true }), /#1: its description or a review marks it/, 'the lowest of two under it');
   asks(on(s => { s.bodies[3] = `${PLAIN}${WORD}\n`; }, { between: true }), /#3: its description or a review marks it/, 'the one between');
+  // #1 got a commit after #50 was built on it, so #50 holds its older work; and one built on #50 is not under it.
+  const moved = commit(f, heads[1], { 'later.js': 'x\n' }), above = commit(f, tops[0], { 'above.js': 'x\n' });
+  asks(on(s => { s.open[0].headRefOid = moved; s.bodies[1] = `${PLAIN}${WORD}\n`; }), /#1: its description or a review marks it/, 'the lower one moved on since');
+  assert.equal(judged(on(s => { s.open[1].headRefOid = above; s.bodies[2] = `${PLAIN}${WORD}\n`; })), null, 'said on one built on this one');
   asks(on(s => { s.cut = 1; }), /could not tell all of what it asks for \(the review comments of #1 could not be read in full\)/, 'its comments could not be read');
   asks(on(s => { s.more = true; }), /this repository has more open pull requests than Toolkit reads/, 'the open ones could not all be read');
 });
@@ -56,12 +60,12 @@ test('a line that holds "always ask" and an entry\'s own words asks for that ent
   const X = 'Who can sign in';
   for (const text of [`Always ask you: ${X}`, `Always ask - ${X}`, `Always ask \u2013 ${X}`, `Always ask ${X}`, `Always ask before merging: ${X}`, `Please always ask: ${X}`, `Always ask list: ${X}`, `[Always ask](https://example.com/list): ${X}`,
     `Always-ask - ${X}`, 'This one, always ask about who can **sign in**.', `| Always ask | ${X} |`, `<b>Always ask</b> ${X}`, `<!-- Always ask ${X} -->`, 'Always\u200b ask who&nbsp;can sign in', `We always ask: is it safe?\nAlways ask ${X}`,
-    `## Always ask\n\n- ${X}\n`, `**Always ask**\n${X}`, `<h2>Always ask</h2><ul><li>Notes</li><li>${X}</li></ul>`, `Always ask the owner before merging\n\n1. Read this\n2. ${X}`]) assert.deepEqual(entries(text), [X], JSON.stringify(text));
+    `Please always-ask: ${X}`, `We use an always-ask list. Always ask who can sign in`, `## Always ask\n### Settings\n- ${X}\n`, `Always ask for these areas\n- ${X}`, `# Always ask\n## Always ask list\n\nNothing yet\n\n## Mine\n- ${X}`, `## Always ask\n\n- ${X}\n`, `**Always ask**\n${X}`, `<h2>Always ask</h2><ul><li>Notes</li><li>${X}</li></ul>`, `Always ask the owner before merging\n\n1. Read this\n2. ${X}`]) assert.deepEqual(entries(text), [X], JSON.stringify(text));
   assert.deepEqual(entries(`Always ask - Prices and ${X}`).sort(), ['Prices', X], 'two in one line');
   assert.deepEqual(entries(`## Always ask\n- ${X}\n- Prices\n`).sort(), ['Prices', X], 'two under one heading');
   assert.deepEqual(entries(`${WORD}\nAlways ask - Prices`).sort(), ['Prices', X], 'behind a line of the right shape');
   // Ordinary text: no entry's words, the adjective, or another heading's part.
-  for (const text of ['We always ask: is it safe?', 'Always ask questions early.', 'Always ask - the lift', `It touches no entry of the always-ask list: ${X}, Prices.`, `${X} changed.`, `## Always ask\n\nNothing.\n\n## What\n\n- ${X}`, `Always asking helps. ${X}`, 'Always ask pricesmith']) {
+  for (const text of ['We always ask: is it safe?', 'Always ask questions early.', 'Always ask - the lift', `It touches no entry of the always-ask list: ${X}, Prices.`, `${X} changed.`, `## Always ask\n\nNothing.\n\n## What\n\n- ${X}`, `Always asking helps. ${X}`, 'Always ask pricesmith', `Two always-ask entries stay as they are.\n- ${X}`]) {
     assert.deepEqual(entries(text), [], text);
   }
   assert.deepEqual(AskList.none().said(`Always ask - ${X}`), [], 'with no list a near miss names nothing');

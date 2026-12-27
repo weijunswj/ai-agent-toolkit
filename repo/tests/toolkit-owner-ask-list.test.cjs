@@ -239,7 +239,7 @@ test('a list is offered only where the Dependabot workflow holds listed files, a
     assert.doesNotMatch(made.said, /before that is ever turned on/, name);
     assert.equal(/already merges #7/.test(made.body), Boolean(given.pulls), name);
   }
-  assert.doesNotMatch(quiet.said + quiet.body, own, 'Toolkit\'s own older copy reads the switch');
+  for (const text of [quiet.said, quiet.body]) assert.match(text, /is another version of Toolkit's: one changed by hand may merge updates by itself/);
   assert.doesNotMatch(offer({ workflow: current }, off).said, /Dependabot/, 'the current one');
   const none = offer({}, off);
   assert.deepEqual([none.code, /Dependabot/.test(none.said + none.body)], [0, false], 'no Dependabot auto-merge and no workflow: not a word');
