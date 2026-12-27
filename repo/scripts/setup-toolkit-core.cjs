@@ -30,6 +30,7 @@ const { defineCodexSetup } = require('./setup-core-codex.cjs');
 const { defineClaudeSetup, claudeSettingKey, CLAUDE_SETTING_KEYS } = require('./setup-core-claude.cjs');
 const { userStateDirectory } = require('./toolkit-user-state.cjs');
 const updateMarker = require('./toolkit-update-marker.cjs');
+const { CREDENTIAL_HELPERS, plainGit, signInFailed } = require('./toolkit-git-words.cjs');
 const { WorkAfterQuestions, reportSetupError } = require('./setup-after-questions.cjs');
 const { hideSecrets, holdsSecret, say } = require('./toolkit-secret-words.cjs');
 const {
@@ -696,20 +697,15 @@ function recordValidation(validationResults, command, status) {
   validationResults.push({ command, status });
 }
 
-function isCredentialError(message = '') {
-  return /SEC_E_NO_CREDENTIALS|Authentication failed|could not read Username|Authentication|permission denied|terminal prompts disabled/i.test(message);
-}
-
 function fetchWithCredentialFallback(repoRoot, branch) {
   const fetchLabel = `git fetch origin ${branch}`;
   const fetchArgs = ['fetch', 'origin', branch];
   let lastError = '';
-  const fetchResult = runCommand(fetchLabel, 'git', fetchArgs, { cwd: repoRoot, capture: true, timeout: 120000, allowFailure: true });
+  const fetchResult = runCommand(fetchLabel, 'git', fetchArgs, { cwd: repoRoot, capture: true, timeout: 120000, allowFailure: true, env: plainGit() });
   if (fetchResult.status === 0) return;
   lastError = fetchResult.stderr || fetchResult.stdout || '';
-  if (isCredentialError(lastError)) {
-    const helpers = ['manager', 'manager-core'];
-    for (const helper of helpers) {
+  if (signInFailed(lastError)) {
+    for (const helper of CREDENTIAL_HELPERS) {
       const fallbackResult = runCommand(
         `git -c credential.helper=${helper} fetch origin ${branch}`,
         'git',
@@ -718,7 +714,8 @@ function fetchWithCredentialFallback(repoRoot, branch) {
           cwd: repoRoot,
           capture: true,
           timeout: 120000,
-          allowFailure: true
+          allowFailure: true,
+          env: plainGit()
         }
       );
       if (fallbackResult.status === 0) return;
@@ -3456,7 +3453,7 @@ function verifyAndUpdateTrustedRepo(args, validationResults) {
   try {
     fetchWithCredentialFallback(args.repoRoot, args.repoBranch);
   } catch (error) {
-    if (isCredentialError(error.message)) {
+    if (signInFailed(error.message)) {
       throw new Error(
         `${error.message}\n` +
         `Credential hint: this process could not authenticate to ${args.repoRemote}.\n` +
