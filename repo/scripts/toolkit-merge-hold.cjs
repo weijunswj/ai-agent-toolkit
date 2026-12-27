@@ -271,7 +271,7 @@ const { DOCUMENT_READ, STORE_PUSH_MESSAGE, WordsInOrder, bashWaits, braceBudget,
 const { readPushes } = require('./toolkit-push-reader.cjs');
 const { PlainReads } = require('./toolkit-plain-reads.cjs');
 const { SpelledLine } = require('./toolkit-spelled-moves.cjs');
-const { CLIMBS, CheckoutExit, pathsIn, realFolder, within } = require('./toolkit-checkout-exit.cjs');
+const { CLIMBS, CheckoutExit, climbs, mayLead, pathsIn, realFolder, within } = require('./toolkit-checkout-exit.cjs');
 const { PushDestinations, gitDirs } = require('./toolkit-push-destinations.cjs');
 // A connector's merge or auto-merge tool, whatever its server is called (a claude.ai connector's
 // server name is a UUID): the tool name ends in one of these after a _ or -.
@@ -490,7 +490,7 @@ class ToolkitFolders {
           if (seen.has(key)) continue;
           seen.add(key);
           const next = this.#realOf(shellPath(from, target));
-          if (folders.includes(next) || !(inside || this.#mayLead(next, later[index]))) continue;
+          if (folders.includes(next) || !(inside || mayLead(next, this.#home, later[index]))) continue;
           if (folders.length >= MOST_FOLDERS) { unknown = true; break; }
           folders.push(next);
           grew = loops;
@@ -500,15 +500,6 @@ class ToolkitFolders {
     }
     if (unknown && !folders.includes(this.#home)) folders.push(this.#home);
     return folders;
-  }
-
-  // Whether `folder` is in Toolkit's folder, or could get there with at most `steps` steps up (and any
-  // steps down).
-  #mayLead(folder, steps) {
-    if (within(folder, this.#home)) return true;
-    const relative = path.relative(folder, this.#home);
-    if (path.isAbsolute(relative)) return false;
-    return relative.split(path.sep).filter(name => name === '..').length <= steps;
   }
 
   // Whether one command part, run in `folder` (one `reaches` counts), could reach them. From a start inside
@@ -557,12 +548,6 @@ const MOST_PATHS = 2000;
 const LOOPS = /\b(?:for|while|until|select|do|foreach|function|foreach-object)\b|\(\s*\)/i;
 const MOVES = /^(?:cd|chdir|pushd|set-location|sl|push-location)$/i; const MOVE_PATH = /(?:^|[\\/])(?:cd|chdir|pushd|set-location|sl|push-location)$/i;
 
-// The `..` steps a move target takes (a target from the root or home takes none: it lands at a
-// folder judged on its own).
-function climbs(target) {
-  if (absoluteShellPath(target) || target.startsWith('~')) return 0;
-  return target.split(/[\\/]+/).filter(name => name === '..').length;
-}
 const MOVE_UNKNOWN = Symbol('unknown folder');
 const MOVE_BACK = Symbol('folder before');
 

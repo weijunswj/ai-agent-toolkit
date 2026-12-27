@@ -174,4 +174,19 @@ class CheckoutExit {
   }
 }
 
-module.exports = { CLIMBS, CheckoutExit, pathsIn, realFolder, within };
+// The `..` steps a move target takes (a target from the root or home takes none: it lands at a
+// folder judged on its own).
+function climbs(target) {
+  if (absoluteShellPath(target) || target.startsWith('~')) return 0;
+  return target.split(/[\\/]+/).filter(name => name === '..').length;
+}
+
+// Whether `folder` is in `base`, or could get there with at most `steps` steps up (and any steps down).
+function mayLead(folder, base, steps) {
+  if (within(folder, base)) return true;
+  const relative = path.relative(folder, base);
+  if (path.isAbsolute(relative)) return false;
+  return relative.split(path.sep).filter(name => name === '..').length <= steps;
+}
+
+module.exports = { CLIMBS, CheckoutExit, climbs, mayLead, pathsIn, realFolder, within };

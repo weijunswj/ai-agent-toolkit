@@ -39,7 +39,7 @@ const UNREAD = /^(?:pushd|popd|exec|eval|source|\.|alias|trap|shopt)$/;
 const SETS_NAMES = /^(?:read|mapfile|readarray|declare|typeset|local|export|readonly|let|unset|getopts|-v.*)$/;
 const TOP_COMMAND = '$(git rev-parse --show-toplevel';
 const TOP_FOLDER = /(?<=["=\s])\$\(git rev-parse --show-toplevel(?: 2> ?\/dev\/null)?\)/g;
-// What stands for a number (an exit code, a process, a count), as a word's own end.
+// What stands for a number (an exit code, a job, a count), as a word's own end.
 const NUMBERS = /(?<=[\s"=:(])\$[?#$!](?="?(?:[\s;&|)\]]|$))/g;
 // The words a command may stand behind, where bash takes a line break between just as well.
 const BEFORE_COMMAND = /^\s*(?:(?:do|then|else|elif|if|while|until|\{)(?=\s)\s*)+/;
