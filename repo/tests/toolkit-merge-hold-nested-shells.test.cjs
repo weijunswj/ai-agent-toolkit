@@ -28,6 +28,7 @@ function feature(t) {
   const registryPath = path.join(root, 'home', '.ai-agent-toolkit', 'user-state', 'repository-governance.v1.json');
   const options = { closureGuard: { checkPullRequest: () => ({ status: 'allowed' }) }, registryOptions: { registryPath, testOnly: true, home: path.join(root, 'home') }, environment: {} };
   const run = (command, { host = 'claude', tool = 'Bash', ...more } = {}) => hold.decide({ cwd: repo, tool_name: tool, tool_input: { command } }, { ...options, ...more, host })?.deny || null;
+  run.repo = repo;
   // The user types each line in a session they started.
   run.types = lines => {
     gate.startSession({ session_id: 'user', source: 'startup', cwd: repo }, options);
@@ -95,13 +96,15 @@ test('every approved merge in a command has its own text read, however often ano
   assert.ok(judge('Bash', `${merge(618)} --subject "merge${mark}0${mark}"`).deny);
 });
 
-// The words behind the script of ash, rbash or fish are looked through as well. That finds no second merge in one the user approved.
+// The words behind the script of ash, rbash or fish are looked through as well. That finds no second merge in one the user approved, and nothing
+// that ran before it: no command that wrote its body file, and none that moved its folder.
 test('an approved merge in the script of ash, rbash or fish counts, and one in the words behind it does not', t => {
   const merge = 'gh pr merge 618 --match-head-commit 62405ebd4c27859d66036e18f13c856c645d366d --merge';
   for (const shell of ['sh', 'ash', 'rbash', 'fish']) {
     const run = feature(t);
-    const texts = [`${shell} -c "${merge}"`, `${shell} -lc '${merge} --subject "a b"' >f`, `${shell} -c "${merge}" 2>&1 | tail -3`, `sudo ${shell} -c "${merge}" && ls`];
-    const asked = [...texts.flatMap(text => [['claude', 'Bash', text], ['codex', 'shell', text]]), ['codex', 'shell', [shell, '-lc', merge]]];
+    fs.writeFileSync(path.join(run.repo, 'body.md'), 'A body.\n'); const filed = `${merge} --body-file body.md`;
+    const texts = [`out=$(${shell} -c '${filed}')`, `echo "$(${shell} -lc '${filed}' 2>&1)"`, `${shell} -c 'npm test' a sh -c 'cat body.md'; ${filed}`, `${shell} -c '. ./f' a sh -c 'cd x'; ${merge}`, `${shell} -c "${merge}"`, `${shell} -lc '${merge} --subject "a b"' >f`, `${shell} -c "${merge}" 2>&1 | tail -3`, `sudo ${shell} -c "${merge}" && ls`];
+    const asked = [...texts.flatMap(text => [['claude', 'Bash', text], ['codex', 'shell', text]]), ...[[merge], [filed, 'a', 'body.md']].map(words => ['codex', 'shell', [shell, '-lc', ...words]])];
     for (const [host, tool, command] of asked) {
       assert.ok(run(command, { host, tool }), `not approved: ${command}`);
       run.types(['merge 618']);

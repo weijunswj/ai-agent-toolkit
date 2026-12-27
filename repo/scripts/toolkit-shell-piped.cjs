@@ -127,6 +127,10 @@ function pipedScripts(commands, inBash = false) {
 // The text watch hands to a shell again and again (`watch -n 5 'gh pr view 7'`): the launch check adds one that stands behind other programs.
 const watched = commands => commands.filter(({ words }) => lastPart(words[0]) === 'watch').flatMap(({ words }) => words.slice(1).filter(word => /\s/.test(word)).slice(0, 1));
 
+// The commands a text runs in their order, then by themselves those found in the words of a shell whose script is read already (`besideScript`):
+// they may run too, but not between the others, whose folder, files and pipes they leave alone.
+const inOrder = commands => [commands.filter(one => !one.besideScript), commands.filter(one => one.besideScript)];
+
 // Every text a shell runs of `texts`, each as written and as settledReadings settles it: those texts, and each script printed into a shell in
 // them, read the same way again. The launch check and the closing check both take their readings from here, so neither passes a text
 // for a reading the other one makes. Named failure: a close piped to a shell, or behind a quote only one shell sees, passed the
@@ -146,14 +150,16 @@ function* textsRun(texts, shell, read, { waits = false, inBash = false } = {}) {
       if (depth === MOST_PRINTED_DEPTH) continue;
       // Built once for all the scripts of a reading, and for none where there is none, so many scripts cost no more than their length.
       let around = null;
-      const moved = moves || (commands || []).some(command => command.movesTarget);
-      for (const script of [...scripts, ...pipedScripts(commands || [], inBash && depth === 0), ...watched(commands || [])]) {
-        const key = `${moved} ${script}`; if (seen.has(key)) continue;
-        around ??= [...outer, ...(commands || [])];
-        seen.add(key); queue.push({ text: script, depth: depth + 1, outer: around, moves: moved });
+      for (const [at, own] of inOrder(commands || []).entries()) {
+        const moved = moves || own.some(command => command.movesTarget);
+        for (const script of [...(at ? [] : scripts), ...pipedScripts(own, inBash && depth === 0), ...watched(own)]) {
+          const key = `${moved} ${script}`; if (seen.has(key)) continue;
+          around ??= [...outer, ...(commands || [])];
+          seen.add(key); queue.push({ text: script, depth: depth + 1, outer: around, moves: moved });
+        }
       }
     }
   }
 }
 
-module.exports = Object.freeze({ REDIRECTION, SHELLS, TAKES_FILE, expressionWords, lastPart, pipedScripts, readsStdin, redirectsLast, textsRun });
+module.exports = Object.freeze({ REDIRECTION, SHELLS, TAKES_FILE, expressionWords, inOrder, lastPart, pipedScripts, readsStdin, redirectsLast, textsRun });

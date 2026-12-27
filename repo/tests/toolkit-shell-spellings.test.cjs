@@ -4,6 +4,7 @@
 // a shell, given to one by a here-string or a file name, behind a redirection or behind another program. The text is only ever read, never run.
 
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const test = require('node:test');
@@ -288,18 +289,43 @@ for (const [place, rows] of Object.entries(PLACES)) test(`break list: ${place}`,
   assert.deepEqual(rows.map(([, , form]) => [answers(ctx, form), form]), rows.map(([, now, form]) => [now, form]));
 });
 
-// A Codex call may give its command as a list of words. The words behind the script of ash, rbash or fish are read too: a launch, a close, a close
-// that may be done (the hold and the closing check refuse the words of a text they cannot read) and a push, before the change, then now. WORDS is
-// the command given word by word.
+// A Codex call may give its command as a list of words. For ash, rbash and fish the words behind the script are read too, on their own and beside
+// what was read before, so nothing refused before passes: a launch, a close, a close that may be done (the closing check refuses the words of a
+// text it cannot read) and a push, before the change, then now. A push is answered as before. WORDS is the command given word by word.
 const LISTS = [
-  ['pppp', 'rrrr', ['ash', '-c', '. f', 'a', 'sh', '-c', 'X']], ['rppr', 'rrrr', ['/bin/rbash', '-c', '. f', 'a', 'bash', '-lc', 'ls; X']], ['pppp', 'rrpr', ['fish', '-lc', '$argv', 'sh', '-c', 'X']], ['pppp', 'rrpr', ['ash', '-c', '$s', 'env', 'sh', '-c', 'X']],
-  ['rppr', 'rrrr', ['ash', '-c', '"$@"', 'a', 'WORDS']], ['rppr', 'rrrr', ['ash', 'f.sh', 'sh', '-c', 'X']], ['rrpr', 'rrrr', ['ash', '-c', 'X', 'a', 'sh', '-c', 'X']], ['rppp', 'rrpr', ['fish', '-o', 'x', '-c', 'X']], ['rrpr', 'rrpr', ['ash', '-c', 'X']], ['rrpr', 'rrpr', ['fish', '-c', "echo 'X' | sh"]],
-  ['pppp', 'pppp', ['ash', '-c', '. f', 'a', 'b']], ['pppp', 'pppp', ['rbash', '-c', "echo 'X'", 'a', 'ls -l']], ['pppp', 'pppp', ['sh', '-c', 'ls', 'a', 'b']], // these pass
+  ['pppp', 'rrrp', ['ash', '-c', '. f', 'a', 'sh', '-c', 'X']], ['rppr', 'rrrr', ['/bin/rbash', '-c', '. f', 'a', 'bash', '-lc', 'ls; X']], ['pppp', 'rrpp', ['fish', '-lc', '$argv', 'sh', '-c', 'X']], ['pppp', 'rrpp', ['ash', '-c', '$s', 'env', 'sh', '-c', 'X']],
+  ['rppr', 'rrrr', ['ash', '-c', '"$@"', 'a', 'WORDS']], ['rppr', 'rrrr', ['ash', 'f.sh', 'sh', '-c', 'X']], ['rrpr', 'rrpr', ['ash', '-c', 'X', 'a', 'sh', '-c', 'X']], ['rppp', 'rrpp', ['fish', '-o', 'x', '-c', 'X']], ['rrpr', 'rrpr', ['ash', '-c', 'X']], ['rrpr', 'rrpr', ['fish', '-c', "echo 'X' | sh"]],
+  ['pppp', 'rrpp', ['ash', '-c', '. f', 'a', 'sh', '-c', "echo 'X' | sh"]], ['prrr', 'rrrr', ['ash', '-o', 'pipefail', '-c', 'f.sh', 'z', 'sh', '-c', "echo 'X' | sh"]],
+  // No script of its own: the words joined, as before, and each in its quotes.
+  ['prrp', 'prrp', ['fish', '--command', 'X']], ['prrp', 'prrp', ['fish', '-C', 'X']], ['prrp', 'prrp', ['fish', '--init-command', 'X']], ['prrr', 'prrr', ['ash', 'run.sh', 'X']], ['prrr', 'prrr', ['rbash', 'run.sh', 'a', 'X']], ['prrp', 'prrp', ['ash', '-s', 'X']], ['prrp', 'prrp', ['ash', 'X']],
+  // A quote left open in the script hides none of the words behind it.
+  ['pppp', 'rrpp', ['fish', '-c', "echo 'it\\'s'; command $argv", 'sh', '-c', 'X']], ['rppp', 'rrrp', ['ash', '-c', "it's", 'a', 'sh', '-c', 'X']], ['rppp', 'rrrp', ['rbash', '-c', '"', 'a', 'sh', '-c', 'X']],
+  ['pppp', 'pppp', ['ash', '-c', '. f', 'a', 'b']], ['pppp', 'pppp', ['rbash', '-c', "echo 'X'", 'a', 'ls -l']], ['pppp', 'pppp', ['sh', '-c', 'ls', 'a', 'b']], ['pppp', 'pppp', ['ash', '-c', 'grep "$1" f', 'a', 'X']], ['pppp', 'pppp', ['ash', 'run.sh', '--dry-run']], // these pass
 ];
 test('a list of words that starts one of those shells is read with the words behind its script', t => {
   const { repo, options } = context(t); const input = (list, act) => ({ cwd: repo, tool_name: 'shell', tool_input: { command: list.flatMap(word => (word === 'WORDS' ? act.split(' ') : [word.replace('X', act)])) } });
   const holds = (list, act) => (hold.decide(input(list, act), { ...options, host: 'codex' })?.deny ? 'r' : 'p'); const asks = (list, answer) => (closure.issueClosureDecision(input(list, CLOSE), { guard: answer, bashMayBePowershell: true })?.deny ? 'r' : 'p');
   assert.deepEqual(LISTS.map(([, , list]) => [holds(list, LAUNCH) + asks(list, GUARDS[0]) + asks(list, GUARDS[1]) + holds(list, PUSH), list]), LISTS.map(([, now, list]) => [now, list]));
+});
+
+// The rule: what is read beside the script of a shell is no command that ran before another one, so it makes no file, moves no folder and stands in
+// no command's place. S is the shell, G a pull request whose body is in a file and J one whose fields are, which GitHub allows: each form is
+// answered for ash, rbash and fish as for sh, which nothing is read beside. The r rows really may write the file first.
+const G = 'gh pr create -t a --body-file b.md'; const J = 'gh api -X PATCH repos/o/r/pulls/5 --input b.json';
+const BESIDE = [
+  ['p', "out=$(S -c 'G')"], ['p', "echo \"$(S -c 'G')\""], ['p', "out=$(S -lc 'G' 2>&1)"], ['p', "out=$(S -o pipefail -c 'G')"], ['p', "out=$(sudo S -c 'G')"], ['p', "out=$(env -S 'S' -c 'G')"], ['p', "out=$(S -c 'S -c \"G\"')"], ['p', "out=$(sh -c \"S -c 'G'\")"],
+  ['p', "S -c '. f' a b.md; G"], ['p', "S -c 'npm test' a sh -c 'cat b.md'; G"], ['p', "if S -c 'npm test' b.md; then G; fi"], ['p', "out=$(S -c 'npm test' b.md; G)"], ['p', "S -c '# b.md'; G"], ['p', "S -c '# a'; J"], ['p', "S -c 'G' b.md"], ['p', "S -c 'npm test' a sh -c 'cd x'; echo 'G' | cat"],
+  ['r', "S -c 'gen > b.md'; G"], ['r', "out=$(S -c 'gen > b.md; G')"], ['r', "S gen.sh b.md; G"], ['r', "S -c '. f' a sh -c 'gen > b.md; G'"], ['r', "out=$(S -c 'npm test'); J"],
+  ['p', "out=$(S -c 'G' a wsl --cd x ls)"], ['p', "0<<<a out=$(S -c 'G' a cat)"], ['r', "echo 'J' | S -c 'cat' a sh -c 'cat' | sh"], ['r', "S -c 'echo \"J\"' a sh -c 'cd x' | sh"],
+  ['p', ['-c', G]], ['p', ['-c', G, 'a', 'b.md']], ['p', ['-c', G, 'a', 'sh', '-c', 'cat b.md']], ['p', ['-c', G, 'a', 'sh', '-c', 'cd x']], ['p', ['-c', G, "it's"]], ['p', ['-c', J, 'a', 'b.json']], ['p', ['-o', 'pipefail', '-c', G]], ['p', ['-c', 'npm test', 'a', 'b.md']], ['r', ['-c', 'gen > b.md; ' + G]],
+];
+test('what is read beside the script of ash, rbash or fish is no command that ran before another one', t => {
+  const { repo } = context(t); fs.writeFileSync(path.join(repo, 'b.md'), 'A body.\n'); fs.writeFileSync(path.join(repo, 'b.json'), '{"title":"a"}\n');
+  const ask = (host, tool_name, command) => (closure.issueClosureDecision({ cwd: repo, tool_name, tool_input: { command } }, { guard: GUARDS[1], bashMayBePowershell: host === 'codex' })?.deny ? 'r' : 'p');
+  for (const shell of ['sh', 'ash', 'rbash', 'fish']) {
+    const said = form => (Array.isArray(form) ? ask('codex', 'shell', [shell, ...form]) : [...new Set(READERS.map(([host, tool]) => ask(host, tool, form.replaceAll('S', shell).replaceAll('G', G).replaceAll('J', J))))].join(''));
+    assert.deepEqual(BESIDE.map(([, form]) => [said(form), shell, form]), BESIDE.map(([now, form]) => [now, shell, form]));
+  }
 });
 
 // The forms refused now, with what the other readings must refuse in them.

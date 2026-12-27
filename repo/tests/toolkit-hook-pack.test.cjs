@@ -353,7 +353,7 @@ test('closure fixtures are bounded native-state cases and cover both hosts', () 
   const CODEX_ONLY = [...NO_SHELL_NAMED, 'CLOSURE.m3-merge-tools-shapes', 'CLOSURE.m3-trailer-tools-shapes', 'CLOSURE.m3-default-push-tools-shapes',
     'CLOSURE.m3-force-push-tools-shapes', 'CLOSURE.m3-credential-push-tools-shapes', 'CLOSURE.m3-feature-push-tools-shapes',
     'CLOSURE.unreadable-spellings-codex-tools', 'CLOSURE.close-named-behind-odd-quote', 'CLOSURE.close-behind-caret-line',
-    'CLOSURE.close-list-behind-script-ash', 'CLOSURE.close-list-behind-script-twin'];
+    ...['behind-script-ash', 'behind-script-twin', 'fish-command', 'fish-first-command', 'script-file-ash', 'open-quote'].map(name => `CLOSURE.close-list-${name}`)];
   // A stale name must not linger to cover a future row.
   for (const id of CODEX_ONLY) assert.ok(rows.some(row => row.id === id && row.hosts.join() === 'codex'), id);
   // The slow-read rows run the Claude Code governance hook with slow GitHub reads (its own-time
