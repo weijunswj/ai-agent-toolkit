@@ -115,7 +115,7 @@ const SLUG = 'toolkit-test-fixture/ask-list';
 const merged = extra => `${JSON.stringify({ schema: 'toolkit.programme-binding.v2', repository: SLUG, governance: 'enabled', parents: [{ issue: 1, record_prefix: 'INT-FX', writer_prefix: 'FX' }],
   store: { kind: 'github', repository: 'toolkit-test-fixture/store', branch: 'main', path: 'state/' }, required_checks: ['validate'], min_toolkit: ASK_LIST_READERS_SINCE, task_prs: { auto_merge: 'after-gates', merge_train: 'on' }, ...extra }, null, 2)}\n`;
 
-function proposal(t, text) {
+function proposal(t, text, gives = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'toolkit-ask-list-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const home = path.join(root, 'home');
@@ -124,18 +124,19 @@ function proposal(t, text) {
   fs.writeFileSync(path.join(repo, '.github', 'toolkit-programme.json'), text);
   recordMerged(repo, { registryPath, text, now: new Date() });
   const calls = [];
-  const transport = { publishAskList: (...args) => { calls.push(args); return { number: 12, url: `https://github.com/${SLUG}/pull/12`, head: 'a'.repeat(40) }; } };
+  const transport = { selfMerges: () => ({ workflow: 'missing', armed: [], ...gives }), publishAskList: (...args) => { calls.push(args); return { number: 12, url: `https://github.com/${SLUG}/pull/12`, head: 'a'.repeat(40) }; } };
   const registryOptions = { registryPath, testOnly: true };
   const git = { git: () => 'auth/a.ts\0readme.md\0' };
   const writer = new AskListProposal({ cwd: repo, registryOptions, transport, git });
-  return { root, repo, calls, writer, registryOptions, transport };
+  return { root, repo, calls, writer, registryOptions, transport, git };
 }
 
 test('proposing a list changes only the list, and nothing before every copy can read it', t => {
   const f = proposal(t, merged());
   assert.match(f.writer.show(), /has no always-ask list/);
   f.writer.propose(LIST);
-  const [[repository, before, after, words]] = f.calls;
+  const [[repository, before, after, words, past]] = f.calls;
+  assert.deepEqual(past, { dependabot: false, armed: [] });
   assert.deepEqual([repository, before, words], [SLUG, merged(), ['Who can sign in']]);
   assert.deepEqual(JSON.parse(after), { ...JSON.parse(merged()), task_prs: { auto_merge: 'after-gates', merge_train: 'on', ask_owner: LIST } });
   // Every line of the merged file is still there, so the pull request shows the list alone.
@@ -152,6 +153,84 @@ test('proposing a list changes only the list, and nothing before every copy can 
     assert.throws(() => other.writer.propose(LIST), expected, name);
     assert.equal(other.calls.length, 0, name);
   }
+});
+
+// The failure these prevent: a list offered where the Dependabot auto-merge workflow on the default branch knows no list,
+// or beside a pull request GitHub already merges by itself, so listed work lands and nobody was told. Red before: the
+// offer read neither.
+const ON = { dependency_updates: { auto_merge: 'patch-minor', github_actions: 'owner' } };
+// GitHub as `gh api` answers it: the default branch's programme file `text` and `workflow` (a text, null for no such file,
+// 'fails', or 'a folder'), and `pulls`, a page of a hundred each.
+function github(text, { workflow = null, pulls = [], page = null } = {}) {
+  const sent = [];
+  const gone = () => { throw Object.assign(new Error('PROPOSAL_NOT_FOUND'), { code: 'PROPOSAL_NOT_FOUND' }); };
+  const held = value => ({ type: 'file', sha: 'd'.repeat(40), encoding: 'base64', content: Buffer.from(value).toString('base64') });
+  const answer = (endpoint, input) => {
+    if (/dependency-auto-merge\.yml/.test(endpoint)) {
+      if (workflow === null) return gone();
+      if (workflow === 'fails') throw Object.assign(new Error('PROPOSAL_GITHUB_UNAVAILABLE'), { code: 'PROPOSAL_GITHUB_UNAVAILABLE' });
+      return workflow === 'a folder' ? [{ type: 'file' }] : held(workflow);
+    }
+    if (/\/pulls\?.*page=/.test(endpoint) && !/head=/.test(endpoint)) { const at = Number(/&page=(\d+)/.exec(endpoint)[1]); return page ?? pulls.slice((at - 1) * 100, at * 100); }
+    if (/\/pulls\?/.test(endpoint)) return [];
+    if (/\/pulls$/.test(endpoint)) return { number: 9, html_url: 'https://example.com/9' };
+    if (/git\/ref\/heads\/main$/.test(endpoint)) return { object: { sha: 'b'.repeat(40) } };
+    if (/git\/ref\/heads\//.test(endpoint)) return gone();
+    if (/contents\//.test(endpoint)) return input ? { commit: { sha: 'c'.repeat(40) } } : held(text);
+    return /git\/refs$/.test(endpoint) ? {} : { default_branch: 'main', login: 'owner' };
+  };
+  const run = (args, input) => { if (input) sent.push([args[1], input]); return JSON.stringify(answer(args[1], input)); };
+  return { transport: new GitHubProposalTransport({ run }), sent };
+}
+
+test('a list is offered only where the Dependabot workflow holds listed files, and names what GitHub already merges by itself', t => {
+  const { WORKFLOW_MARKER, WORKFLOW_TEMPLATE_REL } = require('../scripts/toolkit-governance-security.cjs');
+  const current = fs.readFileSync(path.join(__dirname, '../..', WORKFLOW_TEMPLATE_REL), 'utf8').replace(/\r\n/g, '\n');
+  const older = current.replace(/^(# Toolkit dependency auto-merge v)\d+/, '$15');
+  assert.ok(older !== current && older.startsWith(WORKFLOW_MARKER));
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'toolkit-ask-offer-')), 'list.json');
+  t.after(() => fs.rmSync(path.dirname(file), { recursive: true, force: true }));
+  fs.writeFileSync(file, JSON.stringify(LIST));
+  const f = proposal(t, merged(ON)), off = proposal(t, merged());
+  const offer = (given, on = f) => {
+    const { transport, sent } = github(merged(on === f ? ON : {}), given);
+    let said = '';
+    const io = { write: part => { said += part; } };
+    const code = main(['propose', '--file', file], { cwd: on.repo, stdout: io, stderr: io, registryOptions: on.registryOptions, transport, git: on.git });
+    return { code, said, sent: sent.length, body: sent.at(-1)?.[1].body };
+  };
+  const armed = (...numbers) => numbers.map(number => ({ number, armed: true }));
+  for (const [name, [given, why]] of Object.entries({
+    'an older copy': [{ workflow: older }, /has another version of it, mostly an older one: refresh Toolkit, then refresh governance/],
+    'no workflow': [{ workflow: null }, /does not have it: refresh governance/],
+    'a file of somebody else\'s': [{ workflow: 'name: merge\n' }, /is not Toolkit's: the owner replaces that file or turns Dependabot auto-merge off/],
+    'the current one with one line taken out': [{ workflow: current.split('\n').filter((line, at) => at !== 60).join('\n') }, /has another version of it/],
+    'an empty file': [{ workflow: '' }, /is not Toolkit's/],
+    'something there that is no file': [{ workflow: 'a folder' }, /copy could not be read: propose the list again/],
+    'its read fails': [{ workflow: 'fails' }, /could not be prepared \(PROPOSAL_GITHUB_UNAVAILABLE\)/],
+    'the open pull requests do not read': [{ workflow: current, page: { message: 'x' } }, /could not be prepared \(PROPOSAL_LIST_INCOMPLETE\)/],
+    'one of them says nothing of auto-merge': [{ workflow: current, pulls: [{ number: 3 }] }, /PROPOSAL_LIST_INCOMPLETE/],
+  })) {
+    const { code, said, sent } = offer(given);
+    assert.deepEqual([code, sent], [1, 0], `${name}: ${said}`);
+    assert.match(said, /^Nothing was written: /, name);
+    assert.match(said, why, name);
+  }
+  const plain = offer({ workflow: current });
+  assert.deepEqual([plain.code, / by itself|is off here/.test(plain.said)], [0, false], plain.said);
+  assert.match(plain.body, /A Dependabot update that GitHub is set to merge by itself before this list lands is not held by it either/);
+  assert.equal(offer({ workflow: current.replace(/\n/g, '\r\n') }).code, 0, 'the same file with Windows line ends');
+  const waiting = offer({ workflow: current, pulls: [{ number: 3, armed: false }, ...armed(7, 8)] });
+  for (const text of [waiting.said, waiting.body]) assert.match(text, /GitHub already merges #7, #8 by itself once the checks pass, and this list does not hold them/);
+  // One behind the first hundred, and one where Dependabot auto-merge is off now: armed is armed.
+  assert.match(offer({ workflow: current, pulls: [...Array.from({ length: 100 }, (_, at) => ({ number: at + 1, armed: false })), ...armed(200)] }).said, /already merges #200 by itself .* does not hold it:/);
+  assert.match(offer({ pulls: armed(7) }, off).said, /already merges #7 by itself/);
+  // With it off nothing merges by itself, so an older copy stops nothing: it is named for the day that is turned on.
+  const quiet = offer({ workflow: older }, off);
+  assert.equal(quiet.code, 0, quiet.said);
+  assert.match(quiet.said, /Dependabot auto-merge is off here, and \.github\/workflows\/dependency-auto-merge\.yml on the default branch is not the copy that holds a listed file/);
+  const none = offer({}, off);
+  assert.deepEqual([none.code, /Dependabot/.test(none.said + none.body)], [0, false], 'no Dependabot auto-merge and no workflow: not a word');
 });
 
 test('the command says what it did or why it wrote nothing', t => {

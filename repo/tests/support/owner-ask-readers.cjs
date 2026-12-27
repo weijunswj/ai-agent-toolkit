@@ -19,7 +19,7 @@ const eligible = require('../../scripts/toolkit-auto-merge-eligible.cjs');
 function liveFile(s, name) {
   const { f, heads } = s;
   const facts = routeFacts(s.head, []);
-  const main = f.git('rev-parse', 'main');
+  const main = s.base;
   const user = { login: LOGIN, type: 'User' };
   const body = pr => s.bodies[pr] ?? MEMBER_BODY;
   const members = Object.entries(heads);
@@ -29,7 +29,7 @@ function liveFile(s, name) {
   const files = Object.fromEntries([...members, ['50', s.head]].map(([pr, head]) => [pr, f.git('diff', '--name-only', `${main}...${head}`).split('\n').filter(Boolean)]));
   const LIST = '.github/toolkit-programme.json';
   const file = path.join(f.root, name);
-  fs.writeFileSync(file, JSON.stringify({ default_branch: 'main', main_head: main, contents: { [`${main}:${LIST}`]: f.git('show', `main:${LIST}`) }, ...facts, viewer: LOGIN,
+  fs.writeFileSync(file, JSON.stringify({ default_branch: 'main', main_head: main, contents: { [`${main}:${LIST}`]: f.git('show', `${main}:${LIST}`) }, ...facts, viewer: LOGIN,
     pulls: [...facts.pulls.map(pull => ({ ...pull, title: 'Landing', body: s.body, user: { ...user, login: s.user } })), ...pulls], comments, files,
     ...checkFacts.live(s.head, s.unasked ? [] : checkFacts.GREEN),
     50: { state: 'OPEN', base: 'main', head: s.head, body: s.body }, ...Object.fromEntries(members.map(([pr, head]) => [pr, { state: 'OPEN', head, body: body(pr) }])) }));
@@ -51,7 +51,7 @@ function checked(s, ...extra) {
   fs.writeFileSync(bodyFile, s.body);
   let text = '';
   const io = { write: part => { text += part; } };
-  const code = eligible.main(['--base', s.f.git('rev-parse', 'main'), '--head', s.head, '--body-file', bodyFile, ...extra], { cwd: s.f.repo, stdout: io, stderr: io });
+  const code = eligible.main(['--base', s.base, '--head', s.head, '--body-file', bodyFile, ...extra], { cwd: s.f.repo, stdout: io, stderr: io });
   return { silent: code === 0, text };
 }
 

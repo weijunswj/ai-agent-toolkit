@@ -81,6 +81,8 @@ function owedUat(body) {
 // is recognised by the `## Merge train` heading and member table that toolkit-merge-train.cjs body
 // writes. Returns the member PR numbers, sorted, or null for any other body.
 const TRAIN_HEADING = /^## Merge train[ \t]*$/m;
+// The subject of the merge commit that boards one member (toolkit-merge-train.cjs): its number and its head's first 12 letters.
+const BOARDED = /^Merge train: board #([1-9]\d{0,8}) at ([0-9a-f]{12})$/;
 const TRAIN_TABLE = /^\| Member \| Reviewed head \|/m;
 const TRAIN_ROW = /^\| #([1-9][0-9]*) \| `([0-9a-f]{40})` \|/gm;
 // The body's `### Ejected` table lists PRs that never boarded, in the same row shape as the member table.
@@ -545,4 +547,4 @@ class IssueClosureGuard {
     } catch (error) { return unknown(error?.ownTime ? `${error.message} Retry the same command.` : `PR metadata or commits could not be read completely. ${error.message} Retry with a current explicit PR and head.`); }
   }
 }
-module.exports = { closingReferences, unprovedClosing, owedUat, ownerTestResult, mergeTrainRows, mergeTrainMembers, mainCheckMayStart, patchChanges, trainCarried, TRAIN_MERGE_WINDOW_MS, IssueClosureGuard };
+module.exports = { BOARDED, closingReferences, unprovedClosing, owedUat, ownerTestResult, mergeTrainRows, mergeTrainMembers, mainCheckMayStart, patchChanges, trainCarried, TRAIN_MERGE_WINDOW_MS, IssueClosureGuard };

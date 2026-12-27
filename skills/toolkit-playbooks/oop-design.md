@@ -1,20 +1,24 @@
 # OOP Design
 
-Use this playbook when writing or changing code in any repository, and when planning, validating or reviewing a code change. It holds the full design policy. The global rules' OOP principle and the gate rules' design policy point here.
+Use this playbook when writing or changing code in any repository, and when planning, validating or reviewing a code change. It holds the full design policy. The global rules' OOP x DRY principle and the gate rules' design policy point here.
 
 ## Why
 
-Code organised around objects that own their state keeps each rule in one place and makes every dependency visible, so a change has one owner and a test can swap any dependency for a fake. Plug-ins written as adapters behind an interface slot in without touching shared code; plug-ins written as branches inside shared code spread through every file and make each new host, store or transport a rewrite.
+Code organised around objects that own their state keeps each rule in one place and makes every dependency visible, so a change has one owner and a test can swap any dependency for a fake. Plug-ins written as adapters behind an interface slot in without touching shared code; plug-ins written as branches inside shared code spread through every file and make each new host, store or transport a rewrite. New work that brings its own copy of a part that is already there does the same harm more slowly: each copy is fixed, tested and read again, and one of them is always missed.
 
 ## Design policy
 
-OOP by default.
+OOP x DRY by default.
 
+- **Shared part first:** before writing a file, a class or a helper, look for the part that already does this kind of work (search for the verb, the file it reads and the message it prints) and build on it. When it almost fits, widen it for every caller rather than write a second one beside it.
+- **Plug in, never inherit:** new work joins a shared part as a thing it is handed or a row in its table, never as a subclass of it.
+- **No second copy:** code that does the same thing lives once, and so does each value. A value with an owner (a model name, a limit, a path) is asked for; a truly fixed one is written once as a named constant that every user imports.
+- **The same rule, not a lookalike:** share two pieces when one change of the rule must change both. Two that only look alike today, and change for different reasons, stay apart; joining them makes every later change a flag.
 - **Owner objects:** Give stateful or effectful behaviour (application, runtime, resource, persistence, workflow) a cohesive owner object with explicit constructor dependencies and methods that enforce its invariants and effect order, composed through narrow interfaces. Organise code around domain objects that own their state and rules (for example a task page, a row, a merge train, a setup step, an evidence store, a hook, a finding, a review verdict).
 - **Interfaces for plug-ins:** an interface for each kind of plug-in the code supports (in Toolkit: host, store, GitHub transport and model route). Callers depend on the interface, never on one implementation.
 - **Dependencies come in:** pass every dependency through the constructor (a file reader, a clock, a process runner, a store, a transport), so tests pass fakes that implement the same interface.
 - **Value objects:** use small immutable value objects for SHAs, versions, issue references and rows, checked once where they are made.
-- **Composition over inheritance:** build behaviour by holding collaborators, not by extending classes.
+- **Composition over inheritance:** build behaviour by holding collaborators, not by extending classes (an error type may extend the language's own).
 - **Avoid:** no anemic objects, static-only classes, deep inheritance or hidden global state. No mutable state in module globals and no classes that only forward.
 - **Functions where they fit:** Pure transformations, data definitions, predicates and stateless adapters may stay functions. Pure helpers stay plain functions as the objects' internals, inside or beside the object that uses them.
 - **Thin shells:** CLI scripts are thin shells: they parse arguments, build the objects with their real dependencies, call one method and print the result.
@@ -22,6 +26,16 @@ OOP by default.
 - **Refactors:** Refactors keep public behaviour, approvals, independent readback, concurrency controls and recovery semantics.
 - **Exceptions:** Record the boundary and reason for a consequential exception, and have planning, validation and every review check the actual state and effect owners and their dependency contracts, not class counts.
 - **Other people's code:** Never refactor generated or third-party code as canonical source; keep its licences and provenance.
+
+## Worked example
+
+The job: stop a pull request from adding too much code in all. In Toolkit, a census already counted each file's lines and failed a file over its own limit.
+
+- **Look first:** a search for "lines" finds the census, which lists the code files, counts them and reads its numbers from one contract file. A search for "verdict" finds the one reader each landing asks.
+- **Build on it:** the new rule is one class, `GrowthCheck`, in the census's file. It is handed the census and the git reader through its constructor and counts nothing itself. The census runs it beside its other checks, and the landing's reader learns one more header line. A second script with its own line counter would have disagreed with the first one the day either changed.
+- **One value, one place:** the 300 lines sit in the contract file, because a repository sets its own. The words `Over the size limit` never vary, so they are one named constant which the description check, the verdict writer and the landing all import.
+- **What stays apart:** the limit per file and the limit per pull request both compare lines with a number, but they answer different questions and change for different reasons, so they are two checks over one count, not one check with a switch.
+- **What the pull request says:** its `Built on` bullet names the census as the shared part, and says why `GrowthCheck` is new: the census reads one tree, and a pull request is the difference between two.
 
 ## Not covered, and why
 
@@ -47,6 +61,6 @@ In Toolkit, a CI check (`repo/scripts/check-harness-fence.cjs`, with its list in
 
 ## Checks
 
-- **Planning:** name the owner object for each new piece of state or effect, its constructor dependencies and the interface each plug-in sits behind.
-- **Building:** new plug-in code goes into that plug-in's adapter; when no adapter exists yet, add one rather than a branch in shared code.
-- **Review:** check the actual state and effect owners, their dependency contracts and where plug-in code sits, not how many classes the diff adds.
+- **Planning:** name the shared part the work builds on, and for each new file, class or kind why that part could not hold it. Name the owner object for each new piece of state or effect, its constructor dependencies and the interface each plug-in sits behind.
+- **Building:** search for the shared part again before each new file, class or helper, since the plan may have missed one, and say what the change builds on in the pull request's `Built on` bullet. New plug-in code goes into that plug-in's adapter; when no adapter exists yet, add one rather than a branch in shared code.
+- **Review:** search for the shared part yourself, and confirm the `Built on` bullet only when it is true: a second copy of code or of a value is a finding. Check the actual state and effect owners, their dependency contracts and where plug-in code sits, not how many classes the diff adds.
