@@ -208,8 +208,9 @@ class TakeoverStepsCommand {
     if (at > from && at <= Date.parse(this.now)) {
       return (kept.notes || kept.left ? `every note judged: ${kept.notes} in the list made ${kept.at}` : `no memory notes for this repository on this computer, looked ${kept.at}`) + (kept.left ? `; unresolved folders left out: ${kept.left}` : '');
     }
-    const why = Number.isNaN(from) ? 'the claim keeps no time to compare a list with' : `no list of this repository's judged notes was made on this computer after the claim (${since})${kept ? `; the last one is from ${kept.at}` : ''}`;
-    throw new ProgrammeError('STEP_NOT_DONE', `The memory step is not done, and nothing was marked: ${why}. Run ${memoryRun(this.commands)}; put its list in the takeover's report, then mark the step (with no notes here, check alone is enough). In an app that does not use these notes: ${this.commands.write('takeover-steps --skip memory --reason "<why>"')}.`);
+    const untimed = Number.isNaN(from);
+    const why = untimed ? 'this takeover was claimed before Toolkit kept the time of a claim, so no list can be shown to be newer and this refuses every time' : `no list of this repository's judged notes was made on this computer after the claim (${since})${kept ? `; the last one is from ${kept.at}` : ''}`;
+    throw new ProgrammeError('STEP_NOT_DONE', `The memory step is not done, and nothing was marked: ${why}. Run ${memoryRun(this.commands)}; put its list in the takeover's report${untimed ? '; only this ends the step' : ', then mark the step (with no notes here, check alone is enough). In an app that does not use these notes'}: ${this.commands.write('takeover-steps --skip memory --reason "<why>"')}.`);
   }
 
   // The live queue numbers: { settled, open } or { unread } when the task list could not be read.

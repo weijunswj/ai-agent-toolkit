@@ -6,8 +6,10 @@
 // The failure it prevents (#1546 rows 197 and 280): chats that ended long ago, their work landed, were named at every
 // session start for good, by a short code that no command found.
 //
-// Proof is only what came after the failure: the chat recorded as closed, a pull request its assignment returned on
-// merged, or its return recorded by hand. An assignment that was only replaced or stopped proves nothing of its last turn.
+// Proof is only what came after the failure and is about the work it belongs to: the chat recorded as closed; a pull request
+// its assignment returned on merged, with none of the task's still open, as the lost turn may have handed over that one;
+// or its return recorded by hand, when one turn failed, as one return is one turn's. An assignment that was only replaced
+// or stopped proves nothing of its last turn.
 
 const checkpoint = require('./programme-checkpoint.cjs');
 const { ProgrammeError } = require('./resolve-executable.cjs');
@@ -20,14 +22,14 @@ class FailedRecords {
   constructor(deps = {}) { this.#deps = deps; }
 
   // Of every chat of `repository` here, whichever folder it works in.
-  #of(repository) { return checkpoint.failedRecords(checkpoint.localBindings(this.#deps).filter(binding => String(binding.repository).toLowerCase() === repository.toLowerCase()), this.#deps); }
+  #of(repository) { return checkpoint.failedRecords(this.#deps).filter(entry => String(entry.repository).toLowerCase() === repository.toLowerCase()); }
 
   // The controller checked this failure: `reason` is what they found. Refused where no such failure is open, one that the
   // chat's newer failure replaced included.
   settle(repository, name, reason) {
     const entry = this.#of(repository).find(item => item.name === name);
     if (!entry) throw new ProgrammeError('UNKNOWN_FINDING', `No failed record ${name} of ${repository} is open on this computer: it is settled, that chat failed again since (the session start names it by a new name), or it is kept on another computer. Nothing was written.`);
-    if (!checkpoint.clearPending(entry.hash, this.#deps, { at: entry.at, reason })) throw new ProgrammeError('NOT_SAVED', `${name} could not be settled: its file on this computer could not be written, or that chat failed again just now. Nothing was settled; run it again.`);
+    if (!checkpoint.clearPending(entry.hash, entry.at, this.#deps, reason)) throw new ProgrammeError('NOT_SAVED', `${name} could not be settled: its file on this computer could not be written, or that chat failed again just now. Nothing was settled; run it again.`);
     return entry;
   }
 
@@ -35,10 +37,12 @@ class FailedRecords {
   // task's document, or null; `mergedAt(pr)` when a pull request merged, or null; both may throw a coded error, and
   // then that failure stays named. `returned` ({ issue, assignment }) is whose return the controller recorded just now.
   settleProven(repository, { docOf, mergedAt, returned = null }) {
-    return this.#of(repository).filter(entry => {
+    const open = this.#of(repository).filter(entry => entry.issue !== null);
+    const byHand = open.filter(entry => returned?.issue === entry.issue && returned.assignment === entry.assignment);
+    return open.filter(entry => {
       try {
-        const why = returned?.issue === entry.issue && returned.assignment === entry.assignment ? 'its return was recorded by hand' : this.#proof(entry, docOf(entry.issue), mergedAt);
-        return Boolean(why) && checkpoint.clearPending(entry.hash, this.#deps, { at: entry.at, reason: why });
+        const why = byHand.length === 1 && byHand[0] === entry && entry.turns === 1 ? 'its return was recorded by hand' : this.#proof(entry, docOf(entry.issue), mergedAt);
+        return Boolean(why) && checkpoint.clearPending(entry.hash, entry.at, this.#deps, why);
       } catch (error) {
         if (!error.code) throw error;
         return false;
@@ -56,6 +60,7 @@ class FailedRecords {
     const name = jobs.ofAssignment(assignment);
     if (name === null) return null;
     const { prs, headPr } = taskPrHeads(doc);
+    if ([...prs.keys(), ...headPr.values()].some(number => !['MERGED', 'CLOSED'].includes(prs.get(number)?.state))) return null;
     const newest = listOf(jobs.view(name).gate?.returns).findLast(entry => entry.assignment === assignment);
     const pr = prs.get(headPr.get(newest?.at_head));
     return pr?.state === 'MERGED' && after(mergedAt(pr.number), at) ? `its pull request #${pr.number} merged after it` : null;

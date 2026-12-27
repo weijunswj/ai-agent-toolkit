@@ -12,10 +12,12 @@ const test = require('node:test');
 const { gate, world, controller, PREFIX, REPO } = require('./programme-takeover-fixture.cjs');
 const checkpoint = require('../../skills/github-program-reconciler/scripts/programme-checkpoint.cjs');
 const governance = require('../scripts/toolkit-governance-gate.cjs');
+const state = require('../../skills/github-program-reconciler/scripts/programme-state.cjs');
 
 const HEAD = 'a'.repeat(40);
 const OTHER = 'b'.repeat(40);
 const CHAT = 'builder-chat-1';
+const MINE = '#501, assignment g1-501';
 const AS = session => ['--controller', '--session', session];
 const launched = { host: 'claude-code', session: 'local_00000000-0000-4000-8000-000000000001', computer: { id: 'a'.repeat(12) }, active: true };
 
@@ -36,9 +38,26 @@ function scene(t, { change = doc => doc, chat = CHAT, bound = 'g1-501' } = {}) {
   const enabled = { state: 'ENABLED', rule: 'M1', materials_complete: true, programme_records_bind: true, root, repository: REPO };
   const text = () => governance.sessionLine(root, { stateReader: () => enabled, programmeDeps: { sessionsDir, attentionDir: path.join(dir, 'attention'), home: dir, mergedBinding: () => ({ repository: REPO }), startRefresh: () => {}, now: fx.now } });
   const run = (...argv) => fx.run(argv, { sessionsDir });
+  const programme = path.join(root, state.BINDING_FILE);
+  fs.mkdirSync(path.dirname(programme), { recursive: true });
+  fs.writeFileSync(programme, JSON.stringify(fx.binding));
   const ok = (...argv) => { const done = run(...argv); assert.equal(done.error, null, done.error?.message); return done.result; };
   const line = () => /Checkpoint: last turn's record failed .*?"<what you found>"[^.]*\./.exec(text())?.[0] ?? null;
-  return { t, fx, dir, hash, sessionsDir, deps, bind, fail, text, line, run, ok,
+  const errorsFile = checkpoint.errorsFile(hash, deps);
+  // The chat's turn ends with GitHub answering, or not (`answers`), and is recorded, or queued where records do not bind now.
+  const turn = (message = 'Work goes on.', answers = true, bind = true) => {
+    const done = checkpoint.runHook({ session_id: chat, last_assistant_message: message }, { ...deps, transport: answers ? fx.github : { request: () => ({ status: 403, json: { message: 'forbidden' } }), graphql: () => null },
+      run: () => ({ status: 0, stdout: '' }), gitPath: 'git', governanceState: () => ({ state: 'ENABLED', programme_records_bind: bind, governed_rules_bind: true }), mergedBinding: () => fx.binding, readiness: () => null });
+    fx.wait(1);
+    return done.outcome;
+  };
+  const assigned = (assignment, issue = '501') => { const done = fx.run(['bind', '--issue', issue, '--assignment', assignment, '--session', chat], { sessionsDir, repoRoot: root }); assert.equal(done.error, null, done.error?.message); fx.wait(1); };
+  return { t, fx, dir, root, hash, sessionsDir, deps, bind, fail, text, line, run, ok, turn, assigned,
+    // The controller gives the chat task #502 as well.
+    next: () => { fx.task(502, gate('g1-502', 'G1', launched)); assigned('g1-502', '502'); },
+    // The failure as a Toolkit before 3.357.7 kept it: no task, no count.
+    old: () => { const { pending: { code, at } } = JSON.parse(fs.readFileSync(errorsFile, 'utf8')); fs.writeFileSync(errorsFile, JSON.stringify({ pending: { code, at }, recent: [] })); },
+    named: () => [...text().matchAll(/record failed for (.+?), at \d/g)].map(match => match[1]),
     name: () => /--finding (record-\S+)/.exec(line())[1],
     task: (update, issue = 501) => fx.task(issue, update),
     record: (id = 'g1-501-r1', head = HEAD, issue = '501') => ok('return', '--issue', issue, '--record', id, '--assignment', 'g1-501', '--at-head', head, ...AS(controller.session)),
@@ -73,6 +92,11 @@ const ENDS = [
   ['its gate chat is recorded closed', s => s.close()],
   ['its return is recorded by hand', s => s.record()],
   ['its pull request has merged since', s => { merge(s); s.look(); }, { change: returnedOn30 }],
+  ['its return is recorded by hand, one turn having failed in two ways', s => { ended(s); const deps = { ...s.deps, turn: 'one' }; checkpoint.recordError(s.hash, 'RETURN_BLOCK_INVALID', 'x', deps); checkpoint.recordError(s.hash, 'GH_FAILED', 'x', deps); s.fx.wait(1); assert.match(s.line(), /GH_FAILED/); s.record('g1-501-r1'); }],
+  ['its pull request has merged since, its other one closed', s => { two(s, 'CLOSED'); s.look(); }, { change: returnedOn30 }],
+  ['its pull request has merged since, and then its other one', s => { two(s, 'OPEN'); s.look(); assert.ok(s.line()); two(s, 'MERGED'); s.look(); }, { change: returnedOn30 }],
+  ['an older Toolkit kept it, the chat was bound before it, and its chat is closed', s => { s.old(); assert.deepEqual(s.named(), [MINE]); s.close(); }],
+  ['the chat went on to another repository, and its gate chat here is closed', s => { checkpoint.writeLocalBinding({ ...checkpoint.readLocalBinding(s.hash, s.deps), repository: 'acme/other', repo_root: s.dir }, s.deps); assert.deepEqual(s.named(), [MINE], 'still named here'); s.close(); }],
   ['it was closed on another computer, found at the next look', s => { s.task(doc => { doc.private.gate_sessions[0].closed_at = s.fx.now(); return doc; }); s.look(); }],
 ];
 for (const [name, act, options] of ENDS) {
@@ -86,12 +110,22 @@ for (const [name, act, options] of ENDS) {
   });
 }
 
+// The build's pull request 30 merged, and its number 31, at another head, is in `state`.
+function two(s, other, record = true) {
+  s.fx.github.addPr(30, { head: HEAD, state: 'MERGED', merged: true, mergedAt: s.fx.now() });
+  s.task(doc => ({ ...doc, private: { ...doc.private, pr_heads: [{ pr: 30, head: HEAD }, { pr: 31, head: OTHER }] }, prs: [{ number: 30, state: 'MERGED', merge_sha: 'c'.repeat(40) }, ...(record ? [{ number: 31, state: other, merge_sha: other === 'MERGED' ? 'd'.repeat(40) : null }] : [])] }));
+  s.fx.wait(1);
+}
+// The chat's own failure is on record of a queued turn, as the queue keeps it.
+const queuedTurn = (s, given = {}) => fs.writeFileSync(checkpoint.queueFile(s.hash, s.deps), JSON.stringify({ schema: 'toolkit.programme-checkpoint-queue.v1', entries: [{ at: s.fx.now(), repository: REPO.toLowerCase(), repo_root: s.root, issue: 501, assignment: 'g1-501', facts: null, entry: null, ...given }] }));
+const ended = s => { s.ok('dispose', '--finding', s.name(), '--reason', 'checked', ...AS(controller.session)); assert.equal(s.line(), null); };
+
 // What looks like an end and is none: the result of that last turn is not on record.
 const STILL_NAMED = [
   ['its chat was closed before the turn that failed', s => { s.close(); s.fail(); s.look(); }],
   ['its own chat is not on record, and another assignment\'s was closed', s => { s.task(doc => { Object.assign(doc.private.gate_sessions[0], { assignment: 'g2-501', role: 'G2', closed_at: s.fx.now() }); return doc; }); s.look(); }],
   ['the chat works on another task now, whose gate is closed', s => { s.bind('g1-502', 502); s.task(doc => { const next = gate('g1-502', 'G1', { ...launched, closed: true })(doc); next.private.gate_sessions[0].closed_at = s.fx.now(); return next; }, 502); s.look(); }],
-  ['its chat works for another repository, where this name is closed too', s => { checkpoint.writeLocalBinding({ ...checkpoint.readLocalBinding(s.hash, s.deps), repository: 'acme/other' }, s.deps); s.close(); s.record(); }],
+  ['its chat works for another repository, where this name is closed too', s => { checkpoint.writeLocalBinding({ ...checkpoint.readLocalBinding(s.hash, s.deps), repository: 'acme/other' }, s.deps); s.fail(); s.close(); s.record(); }],
   ['a return of the same assignment name on another task was recorded', s => { s.task(gate('g1-501', 'G1', launched), 502); s.record('g1-502-r1', HEAD, '502'); }],
   ['its assignment was only stopped', s => { s.ok('interrupt', '--issue', '501', '--reason', 'the owner paused it', ...AS(controller.session)); s.look(); }],
   ['its pull request merged before the turn that failed', s => { merge(s); s.fail(); s.look(); }, { change: returnedOn30 }],
@@ -100,6 +134,21 @@ const STILL_NAMED = [
   ['its older pull request merged, and it returned on a newer one', s => { merge(s); s.look(); }, { change: doc => { const next = returnedOn30(doc); next.gate.returns.push({ ...next.gate.returns[0], return_id: 'g1-501-r1', at_head: OTHER }); return next; } }],
   ['its task cannot be read', s => { s.task(doc => { doc.private.gate_sessions[0].closed_at = s.fx.now(); return doc; }); s.fx.github.intercept(call => (/issue-501\.json|stateSnapshot|\/git\/blobs\//.test(call.path + JSON.stringify(call.body ?? null)) ? { status: 502, json: null } : undefined)); s.run('attention'); }],
   ['the return recorded is one it held already', s => { s.record(); s.fail(); s.record(); }],
+  // PR 2431's first review, M2: a line ends only on proof about the work it belongs to.
+  ['two turns failed, and one return was recorded by hand', s => { s.fail('GH_FAILED'); assert.match(s.line(), /Z, after 1 other failed turn there: /); s.record(); }],
+  ['an older Toolkit kept it with no count, and one return was recorded by hand', s => { s.old(); s.record(); }],
+  ['an older Toolkit kept it with no count, a turn failed since, and one return was recorded by hand', s => { s.old(); s.fail(); s.record(); }],
+  ['two chats of its assignment failed, and one return was recorded by hand', s => { const second = checkpoint.sessionHash('builder-chat-2'); checkpoint.writeLocalBinding({ ...checkpoint.readLocalBinding(s.hash, s.deps), session_hash: second }, s.deps); checkpoint.recordError(second, 'GH_FAILED', 'x', s.deps); s.record(); assert.equal(s.named().length, 2); }],
+  ['a queued turn of it was lost as well, and one return was recorded by hand', s => { ended(s); queuedTurn(s, { at: '2020-01-01T00:00:00.000Z' }); assert.equal(s.turn('```toolkit-return\nwords\n```', true, false), 'QUEUED'); assert.match(s.line(), /after 1 other failed turn there: .*QUEUE_EXPIRED/); s.record(); }],
+  ['a pull request of its task merged, and another is open', s => { two(s, 'OPEN'); s.look(); }, { change: returnedOn30 }],
+  ['a pull request of its task merged, and of another only a head is known', s => { two(s, null, false); s.look(); }, { change: returnedOn30 }],
+  ['the chat\'s next task was recorded well', s => { s.next(); assert.equal(s.turn(), 'WRITTEN'); assert.deepEqual(s.named(), [MINE]); }],
+  ['the chat\'s next task failed too', s => { s.next(); assert.equal(s.turn('x', false), 'FAILED'); assert.deepEqual(s.named(), ['#502, assignment g1-502', MINE]); }],
+  ['the chat\'s next task failed too, and that was recorded well since', s => { s.next(); s.turn('x', false); assert.equal(s.turn(), 'WRITTEN'); assert.deepEqual(s.named(), [MINE]); }],
+  ['the chat\'s next task failed too, and its gate chat was closed', s => { s.next(); s.turn('x', false); s.task(doc => { doc.private.gate_sessions[0].closed_at = s.fx.now(); return doc; }, 502); s.look(); assert.deepEqual(s.named(), [MINE]); }],
+  ['the chat\'s next task failed too, and the controller settled that', s => { s.next(); s.turn('x', false); s.ok('dispose', '--finding', s.name(), '--reason', 'checked', ...AS(controller.session)); assert.deepEqual(s.named(), [MINE]); }],
+  ['the chat\'s next assignment on the same task was recorded well', s => { s.ok('interrupt', '--issue', '501', '--reason', 'its plan changed', ...AS(controller.session)); s.task(gate('g1-501b', 'G1', { ...launched, session: 'local_00000000-0000-4000-8000-000000000002' })); s.assigned('g1-501b'); assert.equal(s.turn(), 'WRITTEN'); }],
+  ['a turn of it was queued when the chat took its next task, which was recorded well', s => { ended(s); queuedTurn(s); s.next(); assert.equal(s.turn(), 'WRITTEN'); assert.match(s.line(), /QUEUE_SKIPPED/); }],
   ['the settling word names its failure before this one', s => { const old = s.name(); s.fail(); const run = s.run('dispose', '--finding', old, '--reason', 'checked', ...AS(controller.session)); assert.equal(run.error?.code, 'UNKNOWN_FINDING', run.error?.message); }],
   ['the settling word is not the controller\'s', s => { const run = s.run('dispose', '--finding', s.name(), '--reason', 'checked', ...AS('someone-else')); assert.equal(run.error?.code, 'STALE_WRITER', run.error?.message); }],
   ['the settling word has no reason', s => { assert.equal(s.run('dispose', '--finding', s.name(), ...AS(controller.session)).error?.code, 'USAGE'); }],
@@ -109,9 +158,41 @@ for (const [name, act, options] of STILL_NAMED) {
   test(`#1546 rows 197 and 280: a failed record stays named: ${name}`, t => {
     const s = scene(t, options);
     act(s);
-    assert.match(s.line() ?? 'named nowhere', /for #501, assignment g1-501,/);
+    assert.match(s.text(), /record failed for #501, assignment g1-501,/);
   });
 }
+
+test('a later good record of the same work ends its line, tells its code in that work\'s journal, and leaves another\'s line', t => {
+  const s = scene(t);
+  s.next();
+  s.turn('x', false);
+  s.assigned('g1-501');
+  assert.equal(s.turn(), 'WRITTEN');
+  assert.deepEqual(s.named(), ['#502, assignment g1-502']);
+  const told = issue => s.fx.aside(() => s.fx.other().readJournal(issue, `g1-${issue}--${s.hash}.json`).doc.last_error);
+  assert.equal(told(501).code, 'RETURN_BLOCK_INVALID');
+  assert.equal(told(502), null, 'not told under the other task');
+});
+
+test('red-first (PR 2431 G2 L2): a failure an older Toolkit kept is no task\'s when the chat was bound after it, and only the controller\'s word ends it', t => {
+  const s = scene(t);
+  s.old();
+  s.next();
+  assert.equal(s.turn(), 'WRITTEN', 'a good record of the present task');
+  s.ok('return', '--issue', '502', '--record', 'g1-502-r1', '--assignment', 'g1-502', '--at-head', HEAD, ...AS(controller.session));
+  s.task(doc => { doc.private.gate_sessions[0].closed_at = s.fx.now(); return doc; }, 502);
+  s.look();
+  assert.deepEqual(s.named(), ['a task it does not name (its chat is on #502 now)']);
+  ended(s);
+});
+
+test('`show --session` gives every open failure of a chat, and no folder', t => {
+  const s = scene(t);
+  s.next();
+  s.turn('x', false);
+  const { errors } = s.ok('show', '--session', s.hash);
+  assert.deepEqual([errors.pending, ...errors.earlier].map(entry => [entry.issue, entry.turns, entry.repo_root]), [[502, 1, '(redacted)'], [501, 1, '(redacted)']]);
+});
 
 test('a failed record of a chat bound to no assignment stays named, and is settled by the controller', t => {
   const s = scene(t, { bound: null });

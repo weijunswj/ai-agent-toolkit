@@ -2093,7 +2093,9 @@ const localCommands = {
     const hash = /^[0-9a-f]{16}$/.test(args.session) && checkpoint.readLocalBinding(args.session, deps) ? args.session : checkpoint.sessionHash(args.session);
     const binding = checkpoint.readLocalBinding(hash, deps);
     const errors = checkpoint.readErrors(hash, deps);
-    return { session_hash: hash, ...(binding ? {} : { note: 'No chat of this name is bound on this computer, so this says nothing of its records.' }), binding: binding ? { ...binding, repo_root: args['include-private'] ? binding.repo_root : '(redacted)' } : null, errors };
+    const shown = kept => (args['include-private'] || !kept.repo_root ? kept : { ...kept, repo_root: '(redacted)' });
+    return { session_hash: hash, ...(binding ? {} : { note: 'No chat of this name is bound on this computer, so this says nothing of its records.' }), binding: binding && shown(binding),
+      errors: { ...errors, pending: errors.pending && shown(errors.pending), earlier: errors.earlier.map(shown) } };
   },
 };
 
