@@ -645,10 +645,11 @@ class GitHubProposalTransport {
   }
   // One pull request that sets only this repository's always-ask list (toolkit-governance-ask-list.cjs); `words` are
   // its entries', which the owner confirmed. `dependabot` is whether GitHub merges Dependabot updates by itself here, and
-  // `armed` what it already merges so (selfMerges), which no list holds.
-  publishAskList(repository, mergedText, text, words, { dependabot = false, armed = [] } = {}) {
+  // `armed` what it already merges so (selfMerges), which no list holds, and `unheld` what else may merge, in words.
+  publishAskList(repository, mergedText, text, words, { dependabot = false, armed = [], unheld = null } = {}) {
     const past = [...(armed.length ? [`GitHub already merges ${armed.map(number => `#${number}`).join(', ')} by itself once the checks pass, and this list does not hold ${armed.length === 1 ? 'it' : 'them'}.`] : []),
-      ...(dependabot ? ['A Dependabot update that GitHub is set to merge by itself before this list lands is not held by it either; every later one that touches the list waits for the owner.'] : [])].join(' ');
+      ...(dependabot ? ['A Dependabot update that GitHub is set to merge by itself before this list lands is not held by it either; every later one that touches the list waits for the owner.'] : []),
+      ...(unheld ? [`${unheld}.`] : [])].join(' ');
     return this.#publishBindingChange(repository, mergedText, text, { prefix: 'always-ask', title: 'Set what always asks the owner here',
       body: `This changes only \`task_prs.ask_owner\` in \`${cache.BINDING_PATH}\`: what always waits for the owner's OK here though task auto-merge is on.\n\n${words.map(entry => `- ${entry}`).join('\n')}\n\nOnce the owner merges it, a reviewed pull request that touches none of these, nor Toolkit's own always-ask paths, lands with no question at any tier, alone and in a merge train alike. One that changes this list always asks, judged by the list on the default branch.${past ? `\n\n${past}` : ''}\n\nAfter the merge, \`refresh governance\` reads it back on each computer.\n\nUAT: NOT_REQUIRED (settings only; the merge check's own tests cover the list)` });
   }

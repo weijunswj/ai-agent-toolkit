@@ -83,7 +83,9 @@ class AskListProposal {
     const dependabot = parsed.dependency_updates?.auto_merge === 'patch-minor';
     const { workflow, armed } = this.#transport.selfMerges(parsed.repository);
     if (dependabot && workflow !== 'current') throw new Refused(`Dependabot auto-merge is on here and ${WORKFLOW_WHY[workflow] || WORKFLOW_WHY.unread}`);
-    return { ...this.#transport.publishAskList(parsed.repository, text, proposal, list.map(entry => entry.words), { dependabot, armed }), armed, later: workflow !== 'current' && workflow !== 'missing' };
+    // Its own switch stops Toolkit's workflow, older copies too, and nobody else's.
+    const unheld = MAY_MERGE[workflow] ? `${WORKFLOW_REL} on the default branch ${MAY_MERGE[workflow]}, so it may merge updates by itself though Dependabot auto-merge is off here, and this list does not hold those` : null;
+    return { ...this.#transport.publishAskList(parsed.repository, text, proposal, list.map(entry => entry.words), { dependabot, armed, unheld }), armed, unheld, later: workflow === 'outdated' };
   }
 }
 
@@ -97,6 +99,10 @@ const WORKFLOW_WHY = Object.freeze({
   foreign: `${HOLDS}, but the file at that path is not Toolkit's: the owner replaces that file or turns Dependabot auto-merge off, then propose the list again`,
   unread: `${HOLDS}, but the default branch's copy could not be read: propose the list again in a few minutes`,
 });
+
+// What of the file at that path may merge whatever the switch says. The failure it prevents: the offer said that nothing
+// merges by itself here beside a workflow of somebody else's that does.
+const MAY_MERGE = Object.freeze({ foreign: 'is not Toolkit\'s', unread: 'could not be read' });
 
 // Why GitHub gave no pull request, in words.
 const CAUSES = Object.freeze({
@@ -114,7 +120,7 @@ function main(args, { cwd = process.cwd(), stdout = process.stdout, stderr = pro
     try { list = JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, '')); } catch (error) { throw new Refused(`${file} could not be read as JSON (${error.code || 'it does not parse'})`); }
     const pull = writer.propose(list);
     const armed = pull.armed.length ? ` GitHub already merges ${pull.armed.map(number => `#${number}`).join(', ')} by itself once the checks pass, and this list does not hold ${pull.armed.length === 1 ? 'it' : 'them'}: say so in that summary, or turn auto-merge off there first.` : '';
-    const later = pull.later ? ` Dependabot auto-merge is off here, and ${WORKFLOW_REL} on the default branch is not the copy that holds a listed file: bring it up to date before that is ever turned on.` : '';
+    const later = pull.later ? ` Dependabot auto-merge is off here, and ${WORKFLOW_REL} on the default branch is not the copy that holds a listed file: bring it up to date before that is ever turned on.` : pull.unheld ? ` ${pull.unheld}: say so in that summary.` : '';
     stdout.write(`Prepared ${pull.url} at ${pull.head}. It changes nothing until the owner merges it: post its summary with each entry's words, wait for its checks, then run the merge, which asks the owner.${armed}${later}\n`);
     return 0;
   } catch (error) {
