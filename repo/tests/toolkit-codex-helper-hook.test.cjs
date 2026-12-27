@@ -861,7 +861,7 @@ test('6A: the Codex quick screen resolves a named folder as the merge hold does'
   const hook = require('../scripts/toolkit-codex-helper-hook.cjs');
   const { shellPath } = require('../scripts/toolkit-shell-call.cjs');
   for (const [platform, base, home, temp] of [['win32', 'C:\\work\\repo', 'C:\\Users\\u', 'C:\\Users\\u\\AppData\\Local\\Temp'], ['linux', '/work/repo', '/home/u', '/tmp']]) {
-    for (const value of ['~', '~/', '~/tk', '~\\tk\\deep', '~x', '/c/Users/u/tk', '/C', '/cygdrive/d/x', '/tmp', '/tmp/x', '/tmpx', 'rel/sub', '..', '.', 'C:/x', 'D:\\y', '\\\\server\\share', '$HOME/x']) {
+    for (const value of ['~', '~/', '~/tk', '~\\tk\\deep', '~x', '/c/Users/u/tk', '/C', '/cygdrive/d/x', '/proc/cygdrive/d/x', '/tmp', '/tmp/x', '/tmpx', 'rel/sub', '..', '.', 'C:/x', 'D:\\y', '\\\\server\\share', '$HOME/x']) {
       const options = { platform, home, temp };
       assert.equal(hook.shellFolder(base, value, options), shellPath(base, value, options), `${platform} ${value}`);
     }

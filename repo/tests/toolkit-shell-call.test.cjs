@@ -476,6 +476,8 @@ test('shellPath reads the home folder, Git Bash drive paths and /tmp as the shel
     ['/d', 'D:\\'],
     ['/d/', 'D:\\'],
     ['/cygdrive/e/data', 'E:\\data'],
+    ['/proc/cygdrive/e/data', 'E:\\data'],
+    ['/proc/e/data', 'C:\\proc\\e\\data'],
     ['/c/Users/u/../v', 'C:\\Users\\v'],
     ['C:/Users/u/repo', 'C:\\Users\\u\\repo'],
     ['sub', 'C:\\Users\\u\\work\\sub'],

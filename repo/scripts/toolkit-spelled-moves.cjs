@@ -150,7 +150,7 @@ class SpelledLine {
     const { at, raw } = part;
     const [front] = LEADS.exec(raw);
     const leads = front.split(/\s+/).filter(Boolean);
-    // `((`, and a `(` behind a word, which is a function, a list or a process substitution.
+    // `((`, and a `(` behind a word, which is a function, a list or a `<(...)`.
     if (this.text.slice(at - 2, at) === '((' || (this.text[at + raw.length] === '(' && front.length < raw.length && !raw.endsWith('$'))) return false;
     for (const lead of leads) if (lead === 'done') this.#loops.pop(); else if (/^(?:while|until)$/.test(lead)) this.#loops.push(null);
     this.#opened ||= leads.length > 0;
