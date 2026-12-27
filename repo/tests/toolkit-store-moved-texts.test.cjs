@@ -35,7 +35,7 @@ test('BREAKS: a move says done only when every text went along, and one that was
       ['letters', 'that folder whole', 'less', (w, R) => { apart(w, { [`${R}/old/y.md`]: 'y\n', [`${R}/OLD/x.md`]: 'x\n' }); return move(`${R}/old`, `${R}/went`); }, /has other capital or small letters in Git/, (w, R, same, tip, run) => same && /^move its files one at a time/.test(run.result.next)],
     ]),
     ['letters', 'to a new folder', 'same', (w, R) => { start(w, R); return move(R, TO(R)); }, 'done', went],
-    ['time and size', 'another text there with the time and size Git remembers', 'silent', (w, R) => { start(w, R); quietly(w, `${R}/a.md`, 'z\n'); return move(R, TO(R)); }, /holds 1 file\(s\) whose text is not the one in the store: \S+a\.md\. Nothing was moved\.$/, unsent],
+    ['time and size', 'another text there with the time and size Git remembers', 'silent', (w, R) => { start(w, R); quietly(w, `${R}/a.md`, 'z\n'); return move(R, TO(R)); }, /^Git did not take 1 file\(s\) under the named paths as they are on the disk, so they would be left out: \S+a\.md\. Nothing was moved\.$/, unsent],
     ['stopped', 'an edit they staged once the files had moved', 'less', (w, R) => stopped(w, R, () => edit(w, R)), 'done', named],
     ['stopped', 'the same, unstaged as the line said', 'less', (w, R) => stopped(w, R, () => edit(w, R), () => git(w.dir, 'restore', '--staged', '.')), 'done', named],
     ['stopped', 'their merge was open, and they committed it with the move in it', 'less', (w, R) => {
