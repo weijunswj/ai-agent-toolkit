@@ -1803,8 +1803,8 @@ function programmeLines(state, registryOptions = {}, deps = {}) {
   lines.push(...noControllerLines(state, deps));
   try {
     const { unsavedWhy } = require('./toolkit-owed-unread.cjs');
-    for (const { name, hash, whose, code } of require('../../skills/github-program-reconciler/scripts/programme-checkpoint.cjs').failedRecordsAt(state.root, deps)) {
-      checkpoints.push(`Checkpoint: last turn's record failed for ${whose}: ${unsavedWhy(code)} (${code}); see ${programmeCommand(`show --session ${hash}`, { userHome: deps.home })}. ${FINDING_ACTIONS.checkpoint} Once checked, this ends the line: ${programmeCommand(`dispose --finding ${name} --reason "<what you found>" --controller --session <your writer name>`, { userHome: deps.home })}.`);
+    for (const { name, hash, whose, byHand, code } of require('../../skills/github-program-reconciler/scripts/programme-checkpoint.cjs').failedRecordsAt(state.root, deps)) {
+      checkpoints.push(`Checkpoint: last turn's record failed for ${whose}: ${unsavedWhy(code)} (${code}); see ${programmeCommand(`show --session ${hash}`, { userHome: deps.home })}. ${FINDING_ACTIONS.checkpoint} ${byHand} Once checked, this ends the line: ${programmeCommand(`dispose --finding ${name} --reason "<what you found>" --controller --session <your writer name>`, { userHome: deps.home })}.`);
     }
   } catch { /* no checkpoint line */ }
   return { lines, checkpoints };

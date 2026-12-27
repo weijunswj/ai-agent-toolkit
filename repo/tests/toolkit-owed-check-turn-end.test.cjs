@@ -498,7 +498,7 @@ test('red-first: a slow CI file, a gate chat\'s lost turn record and an old cach
   const stop = fx.run();
   assert.equal(stop.output.systemMessage, undefined);
   assert.match(sectionOf(stop, 'This repository\'s own CI is slow'), /\(1\):\n- [^\n]+'s CI would gain from shards: CI \/ Validate app [^\n]+\nNothing waits on it: put the slow file on its CI task/);
-  assert.match(sectionOf(stop, 'Gate chats whose last turn was not recorded'), /\(1\):\n- #9, assignment g1-9-a1, at 2026-11-23T11:00Z: the record of that turn was not saved \(the save failed\); its name is record-[0-9a-f]{16}-20261123110000000\nCheck each chat's work.* dispose --finding <its name> --reason "<what you found>" ends it\./);
+  assert.match(sectionOf(stop, 'Gate chats whose last turn was not recorded'), /\(1\):\n- #9, assignment g1-9-a1, at 2026-11-23T11:00Z: the record of that turn was not saved \(the save failed\); its name is record-[0-9a-f]{16}-20261123110000000\. It is not known which return was lost, so none recorded by hand ends the line\.\nCheck each chat's work.* dispose --finding <its name> --reason "<what you found>" ends it\./);
   assert.match(reads(stop), /- the attention cache is 4 h old, though a background refresh should run every hour\. Run node "[^"]+" attention; if this stays, read why the background refresh fails in \S+/);
   assert.deepEqual(fx.run(), SILENT, 'once');
   assert.deepEqual(build(fixture(t).brief(GATE_BRIEF).controller().writeTranscript().desktop()).run(), { outcome: 'GATE', output: null });

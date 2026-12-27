@@ -928,7 +928,7 @@ const workingChats = (...read) => state.workingChats(...read).map(({ session, fr
 const cacheLanes = (context, issue, doc, deps, part = {}) => attentionCache.patchLanes(context.repository, issue, { builds: state.buildTasks(new Map([[issue, doc]])).builds, started: state.jobsOf(doc).live().length > 0, working: workingChats(doc), ...part }, deps);
 
 // Ends the failed turn records of this computer's chats that the task documents now prove settled. `docs` are those in hand
-// (issue -> document), another is read from the store; `returned` ({ issue, assignment }) is whose return was recorded just now.
+// (issue -> document), another is read from the store; `returned` ({ issue, assignment, id, at_head }) is the return recorded just now.
 // Tests that bring their own GitHub write only to a folder they name.
 function settleRecords(context, docs, deps, returned = null) {
   if (deps.rehearsal || (deps.originUrl && !deps.sessionsDir)) return;
@@ -2044,7 +2044,7 @@ const commands = {
     }
     const result = context.store.mutate('child', args.issue, { writer, parentDoc, change });
     cacheOwnerStep(context, parentDoc, args.issue, result, deps);
-    if (args.record && result.outcome !== 'NOOP') settleRecords(context, new Map([[args.issue, result.doc]]), deps, { issue: args.issue, assignment: args.assignment });
+    if (args.record && result.outcome !== 'NOOP') settleRecords(context, new Map([[args.issue, result.doc]]), deps, { issue: args.issue, assignment: args.assignment, id: args.record, at_head: args['at-head'] || null });
     return { ...writeResult('child', args.issue, result, writer), ...(attention ? { attention } : {}), ...painted(paintTask(context, deps, args.issue, result, parentDoc)) };
   },
 

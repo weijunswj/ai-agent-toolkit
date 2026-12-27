@@ -19,6 +19,7 @@ const OTHER = 'b'.repeat(40);
 const CHAT = 'builder-chat-1';
 const MINE = '#501, assignment g1-501';
 const AS = session => ['--controller', '--session', session];
+const given = (id, head = HEAD) => ({ return_id: id, at_head: head });
 const launched = { host: 'claude-code', session: 'local_00000000-0000-4000-8000-000000000001', computer: { id: 'a'.repeat(12) }, active: true };
 
 // Task #501 with its build g1-501 at work, and this computer's record that the last turn of its chat failed.
@@ -32,7 +33,8 @@ function scene(t, { change = doc => doc, chat = CHAT, bound = 'g1-501' } = {}) {
   const deps = { sessionsDir, now: fx.now };
   const hash = checkpoint.sessionHash(chat);
   const bind = (assignment, issue = 501) => checkpoint.writeLocalBinding({ session_hash: hash, repository: REPO, issue, assignment, role: 'G1', repo_root: root, bound_at: fx.now() }, deps);
-  const fail = (code = 'RETURN_BLOCK_INVALID') => { checkpoint.recordError(hash, code, 'its words', deps); fx.wait(1); };
+  // A turn that gave the return `id` fails.
+  const fail = (code = 'RETURN_BLOCK_INVALID', id = 'g1-501-r1') => { checkpoint.recordError(hash, code, 'its words', deps, { entry: given(id) }); fx.wait(1); };
   bind(bound);
   fail();
   const enabled = { state: 'ENABLED', rule: 'M1', materials_complete: true, programme_records_bind: true, root, repository: REPO };
@@ -92,7 +94,7 @@ const ENDS = [
   ['its gate chat is recorded closed', s => s.close()],
   ['its return is recorded by hand', s => s.record()],
   ['its pull request has merged since', s => { merge(s); s.look(); }, { change: returnedOn30 }],
-  ['its return is recorded by hand, one turn having failed in two ways', s => { ended(s); const deps = { ...s.deps, turn: 'one' }; checkpoint.recordError(s.hash, 'RETURN_BLOCK_INVALID', 'x', deps); checkpoint.recordError(s.hash, 'GH_FAILED', 'x', deps); s.fx.wait(1); assert.match(s.line(), /GH_FAILED/); s.record('g1-501-r1'); }],
+  ['its return is recorded by hand, one turn having failed in two ways', s => { ended(s); const deps = { ...s.deps, turn: 'one' }; for (const code of ['RETURN_BLOCK_INVALID', 'GH_FAILED']) checkpoint.recordError(s.hash, code, 'x', deps, { entry: given('g1-501-r1') }); s.fx.wait(1); assert.match(s.line(), /GH_FAILED/); s.record('g1-501-r1'); }],
   ['its pull request has merged since, its other one closed', s => { two(s, 'CLOSED'); s.look(); }, { change: returnedOn30 }],
   ['its pull request has merged since, and then its other one', s => { two(s, 'OPEN'); s.look(); assert.ok(s.line()); two(s, 'MERGED'); s.look(); }, { change: returnedOn30 }],
   ['an older Toolkit kept it, the chat was bound before it, and its chat is closed', s => { s.old(); assert.deepEqual(s.named(), [MINE]); s.close(); }],
@@ -117,7 +119,7 @@ function two(s, other, record = true) {
   s.fx.wait(1);
 }
 // The chat's own failure is on record of a queued turn, as the queue keeps it.
-const queuedTurn = (s, given = {}) => fs.writeFileSync(checkpoint.queueFile(s.hash, s.deps), JSON.stringify({ schema: 'toolkit.programme-checkpoint-queue.v1', entries: [{ at: s.fx.now(), repository: REPO.toLowerCase(), repo_root: s.root, issue: 501, assignment: 'g1-501', facts: null, entry: null, ...given }] }));
+const queuedTurn = (s, rest = {}) => fs.writeFileSync(checkpoint.queueFile(s.hash, s.deps), JSON.stringify({ schema: 'toolkit.programme-checkpoint-queue.v1', entries: [{ at: s.fx.now(), repository: REPO.toLowerCase(), repo_root: s.root, issue: 501, assignment: 'g1-501', facts: null, entry: null, ...rest }] }));
 const ended = s => { s.ok('dispose', '--finding', s.name(), '--reason', 'checked', ...AS(controller.session)); assert.equal(s.line(), null); };
 
 // What looks like an end and is none: the result of that last turn is not on record.
@@ -138,7 +140,7 @@ const STILL_NAMED = [
   ['two turns failed, and one return was recorded by hand', s => { s.fail('GH_FAILED'); assert.match(s.line(), /Z, after 1 other failed turn there: /); s.record(); }],
   ['an older Toolkit kept it with no count, and one return was recorded by hand', s => { s.old(); s.record(); }],
   ['an older Toolkit kept it with no count, a turn failed since, and one return was recorded by hand', s => { s.old(); s.fail(); s.record(); }],
-  ['two chats of its assignment failed, and one return was recorded by hand', s => { const second = checkpoint.sessionHash('builder-chat-2'); checkpoint.writeLocalBinding({ ...checkpoint.readLocalBinding(s.hash, s.deps), session_hash: second }, s.deps); checkpoint.recordError(second, 'GH_FAILED', 'x', s.deps); s.record(); assert.equal(s.named().length, 2); }],
+  ['two chats of its assignment failed, and one return was recorded by hand', s => { const second = checkpoint.sessionHash('builder-chat-2'); checkpoint.writeLocalBinding({ ...checkpoint.readLocalBinding(s.hash, s.deps), session_hash: second }, s.deps); checkpoint.recordError(second, 'GH_FAILED', 'x', s.deps, { entry: given('g1-501-r1') }); s.record(); assert.equal(s.named().length, 2); }],
   ['a queued turn of it was lost as well, and one return was recorded by hand', s => { ended(s); queuedTurn(s, { at: '2020-01-01T00:00:00.000Z' }); assert.equal(s.turn('```toolkit-return\nwords\n```', true, false), 'QUEUED'); assert.match(s.line(), /after 1 other failed turn there: .*QUEUE_EXPIRED/); s.record(); }],
   ['a pull request of its task merged, and another is open', s => { two(s, 'OPEN'); s.look(); }, { change: returnedOn30 }],
   ['a pull request of its task merged, and of another only a head is known', s => { two(s, null, false); s.look(); }, { change: returnedOn30 }],
@@ -161,6 +163,53 @@ for (const [name, act, options] of STILL_NAMED) {
     assert.match(s.text(), /record failed for #501, assignment g1-501,/);
   });
 }
+
+// PR 2436's review, M3. The rule: a line ends by hand only when the return recorded is that very turn's own, its id and its
+// head. `ends` is what the line itself says about it. Each through the chat's real turn end and the controller's real command.
+const block = (id, head = HEAD) => `Done.\n\`\`\`toolkit-return\nreturn_id: ${id}\nverdict_requested: none\nat_head: ${head}\nnext_action: look\nblockers: none\n\`\`\``;
+const UNREADABLE = '```toolkit-return\nwords\n```';
+const NOT_KNOWN = /It is not known which return was lost, so none recorded by hand ends the line\./;
+const OWN = (id, head = HEAD) => new RegExp(`Its own return, ${id} at ${head.slice(0, 7)}, recorded by hand ends the line\\.`);
+const queuedReturn = (id, head = HEAD) => ({ entry: { ...given(id, head), verdict_requested: null, next_action: null, blockers: [] } });
+const reopen = (s, id) => s.ok('return', '--issue', '501', '--consume', id, '--verdict', 'REOPEN', '--reason', 'more to do', ...AS(controller.session));
+const BY_HAND = [
+  ['the turn before it was recorded well, and that one\'s return is recorded', s => { assert.equal(s.turn(block('g1-501-r1')), 'WRITTEN'); assert.equal(s.turn(block('g1-501-r2'), false), 'FAILED'); s.record('g1-501-r1'); }, OWN('g1-501-r2')],
+  ['an earlier lost return was told in the journal, and that one is recorded', s => { s.turn(block('g1-501-r1'), false); assert.equal(s.turn(), 'WRITTEN'); assert.equal(s.turn(block('g1-501-r2'), false), 'FAILED'); s.record('g1-501-r1'); }, OWN('g1-501-r2')],
+  ['its own return is recorded', s => { s.turn(block('g1-501-r1')); s.turn(block('g1-501-r2'), false); s.record('g1-501-r2'); }, null],
+  ['another return is recorded first, and then its own', s => { s.turn(block('g1-501-r2'), false); s.record('g1-501-r1'); assert.deepEqual(s.named(), [MINE]); reopen(s, 'g1-501-r1'); s.record('g1-501-r2'); }, null],
+  ['it used the id of an earlier return at another head, and that one is recorded', s => { s.turn(block('g1-501-r1')); s.turn(block('g1-501-r1', OTHER), false); s.record('g1-501-r1'); }, OWN('g1-501-r1', OTHER)],
+  ['it used the id of an earlier return, which was refused, and that one is recorded', s => { s.turn(block('g1-501-r1')); s.turn(block('g1-501-r1', OTHER)); assert.match(s.line(), /RETURN_ID_REUSED/); s.record('g1-501-r1'); }, NOT_KNOWN],
+  ['its return named a head, and one of that id is recorded with none', s => { s.turn(block('g1-501-r1'), false); s.ok('return', '--issue', '501', '--record', 'g1-501-r1', '--assignment', 'g1-501', ...AS(controller.session)); }, OWN('g1-501-r1')],
+  ['its return named no head, and is recorded with none', s => { s.turn(block('g1-501-r1').replace(/at_head: .*\n/, ''), false); assert.match(s.line(), /Its own return, g1-501-r1 with no head, recorded/); s.ok('return', '--issue', '501', '--record', 'g1-501-r1', '--assignment', 'g1-501', ...AS(controller.session)); }, null],
+  ['its block could not be read', s => { assert.equal(s.turn(UNREADABLE, false), 'FAILED'); s.record('g1-501-r1'); }, NOT_KNOWN],
+  ['it gave no return', s => { s.turn('Work goes on.', false); s.record('g1-501-r1'); }, NOT_KNOWN],
+  ['it failed in two ways, and one of them names no return', s => { const deps = { ...s.deps, turn: 'one' }; checkpoint.recordError(s.hash, 'RETURN_ID_REUSED', 'x', deps); checkpoint.recordError(s.hash, 'GH_FAILED', 'x', deps, { entry: given('g1-501-r1') }); s.fx.wait(1); s.record('g1-501-r1'); }, NOT_KNOWN],
+  ['the chat changed its task since, and another return is recorded', s => { s.turn(block('g1-501-r2'), false); s.next(); s.turn(); s.record('g1-501-r1'); }, OWN('g1-501-r2')],
+  ['the chat changed its task since, and its own return is recorded', s => { s.turn(block('g1-501-r2'), false); s.next(); s.turn(); s.record('g1-501-r2'); }, null],
+  ['it was a queued turn, and another return is recorded', s => { queuedTurn(s, queuedReturn('g1-501-r2')); s.next(); s.turn(); assert.match(s.line(), /QUEUE_SKIPPED/); s.record('g1-501-r1'); }, OWN('g1-501-r2')],
+  ['it was a queued turn whose copy is damaged, and its own return is recorded', s => { queuedTurn(s, { entry: given('g1-501-r2', 5) }); s.next(); s.turn(); assert.match(s.line(), /QUEUE_ENTRY_INVALID/); s.record('g1-501-r2'); }, NOT_KNOWN],
+  ['it was a queued turn, and its own return is recorded', s => { queuedTurn(s, queuedReturn('g1-501-r2')); s.next(); s.turn(); assert.match(s.line(), /QUEUE_SKIPPED/); s.record('g1-501-r2'); }, null],
+];
+for (const [name, act, ends] of BY_HAND) {
+  test(`red-first (PR 2436 G2 M3): recorded by hand, a failed record ${ends ? 'stays' : 'ends'}: ${name}`, t => {
+    const s = scene(t);
+    fs.rmSync(checkpoint.errorsFile(s.hash, s.deps), { force: true });
+    s.assigned('g1-501');
+    act(s);
+    assert.deepEqual(s.named(), ends ? [MINE] : []);
+    if (ends) assert.match(s.line(), ends);
+  });
+}
+
+test('red-first (PR 2436 G2 M3): two chats of one assignment each lost a return, and one recorded by hand ends its own line alone', t => {
+  const s = scene(t);
+  const second = checkpoint.sessionHash('builder-chat-2');
+  checkpoint.writeLocalBinding({ ...checkpoint.readLocalBinding(s.hash, s.deps), session_hash: second }, s.deps);
+  checkpoint.recordError(second, 'GH_FAILED', 'x', s.deps, { entry: given('g1-501-r2') });
+  s.record('g1-501-r2');
+  assert.deepEqual(s.named(), [MINE]);
+  assert.match(s.line(), OWN('g1-501-r1'));
+});
 
 test('a later good record of the same work ends its line, tells its code in that work\'s journal, and leaves another\'s line', t => {
   const s = scene(t);

@@ -8,8 +8,9 @@
 //
 // Proof is only what came after the failure and is about the work it belongs to: the chat recorded as closed; a pull request
 // its assignment returned on merged, with none of the task's still open, as the lost turn may have handed over that one;
-// or its return recorded by hand, when one turn failed, as one return is one turn's. An assignment that was only replaced
-// or stopped proves nothing of its last turn.
+// or that very turn's own return recorded by hand, by its id and head: another return says nothing of what was lost, and
+// where the lost one is not known only the controller's word ends the line. An assignment that was only replaced or
+// stopped proves nothing of its last turn.
 
 const checkpoint = require('./programme-checkpoint.cjs');
 const { ProgrammeError } = require('./resolve-executable.cjs');
@@ -35,13 +36,13 @@ class FailedRecords {
 
   // Ends each open failure of `repository` that task documents prove settled, and returns those. `docOf(issue)` gives a
   // task's document, or null; `mergedAt(pr)` when a pull request merged, or null; both may throw a coded error, and
-  // then that failure stays named. `returned` ({ issue, assignment }) is whose return the controller recorded just now.
+  // then that failure stays named. `returned` ({ issue, assignment, id, at_head }) is the return the controller recorded just now.
   settleProven(repository, { docOf, mergedAt, returned = null }) {
     const open = this.#of(repository).filter(entry => entry.issue !== null);
-    const byHand = open.filter(entry => returned?.issue === entry.issue && returned.assignment === entry.assignment);
+    const byHand = open.filter(entry => returned?.issue === entry.issue && returned.assignment === entry.assignment && checkpoint.sameReturn(entry.returned, returned));
     return open.filter(entry => {
       try {
-        const why = byHand.length === 1 && byHand[0] === entry && entry.turns === 1 ? 'its return was recorded by hand' : this.#proof(entry, docOf(entry.issue), mergedAt);
+        const why = byHand.length === 1 && byHand[0] === entry ? 'its return was recorded by hand' : this.#proof(entry, docOf(entry.issue), mergedAt);
         return Boolean(why) && checkpoint.clearPending(entry.hash, entry.at, this.#deps, why);
       } catch (error) {
         if (!error.code) throw error;
