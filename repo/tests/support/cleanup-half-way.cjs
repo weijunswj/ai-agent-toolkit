@@ -1,0 +1,61 @@
+'use strict';
+
+// toolkit cleanup stops at a step of a worktree's removal: a program holds a file or a folder, or the clean-up is killed.
+// Then it is run again. Git is real, in one throwaway world, with a worktree for each row: [place, input, what a plain
+// retry did while the removal left no note ('stuck' or 'same'), { before: the steps that were done, killed, again: a
+// second stop, act: what somebody does then }, the right answer].
+
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const { byPath, git, world } = require('./cleanup-world.cjs');
+const { stopping } = require('./removal-stops.cjs');
+
+const GOES = null;
+// Of a worktree of the world: its four files, the two folders in it, its pointer file, and the folder itself.
+const FILES = 4;
+const STEPS = FILES + 2 + 1 + 1;
+const RECORD = STEPS;
+const POINTER = FILES + 2;
+
+const listed = w => git(w.main, 'worktree', 'list', '--porcelain').split(/\r?\n/).filter(line => line.startsWith('worktree ')).map(line => path.resolve(line.slice(9)));
+// One run in which each worktree of `stops` stops where it says; one that is to stop at the record stops in Git's step.
+function stopped(w, trees, stops) {
+  const own = { ...fs };
+  stopping(own, stops);
+  const run = (cmd, args, options) => (args.includes('worktree') && args.includes('remove') && stops.get(args.at(-1))?.before === RECORD ? { status: 128, stdout: '', stderr: 'fatal: stopped here' } : w.run(cmd, args, options));
+  return w.apply({ paths: trees }, { fs: own, run, heldWaitMs: 1 });
+}
+
+// One run stops each worktree at its step, then somebody acts, then one plain run meets them all.
+const runsAgain = ROWS => async (t) => {
+  const w = world(t);
+  git(w.main, 'config', 'gc.auto', '0');
+  const trees = ROWS.map((row, index) => w.worktree(`row-${index}`, { push: false }));
+  git(w.main, 'push', '--quiet', '--set-upstream', 'origin', '--all');
+  const first = stopped(w, trees, new Map(ROWS.map(([, , , how], index) => [trees[index], { ...how }])));
+  const twice = ROWS.flatMap(([, , , { again }], index) => (again ? [[trees[index], { ...again }]] : []));
+  const second = stopped(w, twice.map(([tree]) => tree), new Map(twice));
+  for (const [index, [, , , { act }]] of ROWS.entries()) act?.(trees[index], w);
+  const last = w.apply({ paths: trees });
+  const known = listed(w);
+  for (const [index, [where, input, before, { before: step, again }, why]] of ROWS.entries()) {
+    await t.test(`${where} | ${input} (before: ${before})`, () => {
+      const tree = trees[index];
+      const stop = byPath(first, tree);
+      assert.equal(stop.action, 'failed', stop.reason);
+      if (step === RECORD) assert.match(stop.reason, /^its files are gone, but Git still has its record \(fatal: stopped here\)\. Run this again to end it$/);
+      else {
+        assert.match(stop.reason, new RegExp(`^a program still uses .+ \\(EBUSY\\), so the clean-up stopped ${step ? 'half way' : 'before any file was gone'}\\. .*run this again; it takes the rest$`));
+        assert.ok(stop.reason.includes(tree), stop.reason);
+      }
+      if (again) assert.equal(byPath(second, tree).action, 'failed', byPath(second, tree).reason);
+      const item = byPath(last, tree);
+      if (why === GOES) { assert.deepEqual([item.action, fs.existsSync(tree), known.includes(tree)], ['removed', false, false], item.reason); return; }
+      assert.deepEqual([item.action, known.includes(tree)], ['keep', true], item.reason);
+      assert.match(item.reason, why);
+    });
+  }
+};
+
+module.exports = Object.freeze({ FILES, GOES, POINTER, RECORD, STEPS, listed, runsAgain, stopped });

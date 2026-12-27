@@ -42,7 +42,7 @@ function once({ act = () => {}, late = null, meanwhile = {}, after = () => {}, g
   const answer = run(github, { fixture: repository(), git: (program, args, options) => {
     const result = speak(program, args, options);
     if (args.includes('--porcelain') && !looked) { looked = true; does(late); }
-    if (args.includes('--walk-reflogs') && (checks += 1) === 3) does(meanwhile.last);
+    if (args[0] === 'rev-list' && (checks += 1) === 3) does(meanwhile.last);
     return result;
   } });
   fs.rmdirSync = rmdirSync;
@@ -69,7 +69,7 @@ const MORE = /could not remove the temporary worktree \S+; it may remain \(it ho
 const LATE = /could not remove the temporary worktree \S+; it may remain \(something changed in it while it was being removed\)/;
 const LOCKED = /could not remove the temporary worktree \S+; it may remain \(it is a locked working tree/;
 const UNREAD = /which commits it was on could not be read/;
-const LEFT = /commit [0-9a-f]{7}, which it was on, is not known to be on GitHub/;
+const LEFT = /commit [0-9a-f]{7}, which its Git record names, is not known to be on GitHub/;
 const holds = message => (one) => {
   keeps(LEFT)(one);
   assert.ok(lines(git(one.tree, ['log', '--walk-reflogs', '--format=%s', 'HEAD'])).includes(message));
@@ -77,4 +77,4 @@ const holds = message => (one) => {
 const ignore = (...names) => () => { fs.mkdirSync(path.join(repository().repo, '.git', 'info'), { recursive: true }); fs.writeFileSync(path.join(repository().repo, '.git', 'info', 'exclude'), `${names.join('\n')}\n`); };
 const check = (how, right) => () => { const one = once(how); try { right(one); } finally { forced(one); ignore('')(); } };
 
-module.exports = Object.freeze({ LATE, LEFT, LOCKED, MORE, OWN, UNREAD, back, check, commitIn, goes, holds, ignore, keeps, keepsRest, locksIndex, put });
+module.exports = Object.freeze({ LATE, LEFT, LOCKED, MORE, OWN, UNREAD, back, check, commitIn, goes, holds, ignore, keeps, keepsRest, locksIndex, once, put, worktrees });

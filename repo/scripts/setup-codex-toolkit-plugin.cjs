@@ -92,6 +92,7 @@ const CACHE_FINGERPRINT_PATHS = [
   'repo/scripts/toolkit-staging-generations.cjs',
   'repo/scripts/toolkit-secret-words.cjs',
   'repo/scripts/toolkit-run-to-end.cjs',
+  'repo/scripts/toolkit-git-words.cjs',
   'skills/secure-ci-cd/scripts/secret-patterns.cjs',
   'repo/tests/toolkit-local-bridge-hook-light.test.cjs',
   'repo/scripts/toolkit-programme-checkpoint-hook.cjs',
