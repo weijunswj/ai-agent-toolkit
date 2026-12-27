@@ -4536,7 +4536,7 @@ function prGraphLines(child, titles = null, outcome = null) {
 function renderChildBlockBody(child, outcome, titles = null) {
   const status = outcome ? statusText(outcome, child) : '-';
   // A settled one says at which commit: the closing check reads it there (issue-closure.cjs settledUat).
-  const at = CLOSABLE_UAT.includes(uatText(child)) && isSha(child.uat.at_head) ? ` at ${shortSha(child.uat.at_head)}` : '';
+  const at = child.uat?.state && CLOSABLE_UAT.includes(uatText(child)) && isSha(child.uat.at_head) ? ` at ${shortSha(child.uat.at_head)}` : '';
   const uat = child.uat?.state ? ` · UAT: ${publicText(uatText(child))}${at}` : '';
   // A task the controller keeps open on purpose says why, under its graph, while the mark covers
   // every finished PR (keptOpen).
