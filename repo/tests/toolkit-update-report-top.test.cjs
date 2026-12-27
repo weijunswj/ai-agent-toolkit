@@ -170,7 +170,7 @@ test('a success says nothing to do, has no paste line and stays closed', () => {
     [CLAUDE, { repo: { status: 'updated', fromCommit: COMMIT_A, toCommit: COMMIT_B, changedFiles: ['a'] } }, 'Toolkit updated itself.'],
     [CLAUDE, { repo: { status: 'up-to-date', toCommit: COMMIT_B, externalAdvanceDetected: true, externalAdvanceFromCommit: COMMIT_A, externalAdvanceToCommit: COMMIT_B } }, 'Toolkit had already been updated before this start.'],
     [CODEX, { repo: { status: 'up-to-date' }, nativePluginCache: { status: 'refreshed', installed_version: '9.9.9' } }, 'Toolkit updated its copy in Codex.'],
-    [CLAUDE, { repo: { status: 'up-to-date', branch: 'main', branchSwitchedFrom: 'feature' } }, 'Toolkit put its own folder back on the version it follows.'],
+    [CLAUDE, { repo: { status: 'up-to-date', branch: 'main', branchSwitchedFrom: 'feature', switchedFromCommit: COMMIT_A } }, 'Toolkit put its own folder back on the version it follows.'],
     [CLAUDE, { repo: { status: 'up-to-date' }, installCheck: refreshed }, 'Toolkit brought its own files on this computer up to date.'],
   ];
   for (const [app, context, happened] of cases) {

@@ -80,6 +80,13 @@
 // (programme-child-rows.cjs knownLimits): it counts as rowed, never as ticked. One whose approval does not
 // hold blocks closing its task as an open row does, so it lands as an unticked row would.
 //
+// What a pull request's description asks its reviewer to confirm (#2068 row 54) is two bullets under WHAT: `Built on`, the
+// shared part the change grows from, and `Over the size limit`, why it adds more code than one may (the census asks for
+// both: repo/scripts/toolkit-census.cjs). A PASS confirms each in its header, `Built on: confirmed` and `Over the size
+// limit: confirmed`. The verdict writer refuses a PASS without the ones its description needs; the landing holds one on
+// the second alone (`invalid`), so a pull request reviewed before the rule lands as it was. The failure it prevents: a
+// reason nobody but its writer read lets any amount of code in.
+//
 // Accepted gap: a task whose rows are set (programme.cjs rows, a ROWS block) keeps no hand-written DONE WHEN
 // list, so a finding row has to be written in the words under it; one written as a table row is not read.
 // Pure: it loads its sibling readers and reads nothing but its arguments.
@@ -88,6 +95,7 @@ const g2 = require('./g2-verdict.cjs');
 const { counted } = require('./writer-standing.cjs');
 const { namedTasks } = require('./programme-rows.cjs');
 const layout = require('./programme-page-layout.cjs');
+const { readPage } = require('./github-page.cjs');
 const { doneWhenChecks, knownLimits } = require('./programme-child-rows.cjs');
 
 const ID = '[LM][1-9][0-9]?';
@@ -251,6 +259,50 @@ function proofProblems({ findings, proofs }) {
   return [...bad, ...stray, ...unproved];
 }
 
+// Whether a repository limits what one pull request may add, by its census contract on the default branch: the one
+// answer the verdict writer and the landing both ask, so no other repository's descriptions are read for the two
+// bullets. `read(file)` gives that file's text, or null where there is none; a read that throws is null here, not known.
+const LIMIT_FILE = 'repo/contracts/census-ratchets.json';
+function setsLimit(read) {
+  let text;
+  try { text = read(LIMIT_FILE); } catch { return null; }
+  if (text === null) return false;
+  // A contract that does not read is asked about: its own check says what is wrong with it.
+  try { return Boolean(JSON.parse(text)?.growth); } catch { return true; }
+}
+
+const CONFIRMS = Object.freeze({ built: 'Built on', over: 'Over the size limit' });
+const confirmLine = label => `${label}: confirmed`;
+
+// What the two bullets of a description say, as GitHub draws it: { built, over }, each its text or null with no such bullet.
+function bodyClaims(body) {
+  const { lines } = readPage(String(body ?? '').replace(/\r\n?/g, '\n'));
+  const said = label => {
+    const opens = new RegExp(`^[\\s*_]*${label}\\b[\\s*_:]*`, 'i');
+    const found = lines.flatMap((line, at) => {
+      const text = line.item ? line.item.text : line.shown;
+      if (line.kind !== 'text' || !line.starts || line.quote || !opens.test(text)) return [];
+      const next = lines.findIndex((other, index) => index > at && (other.kind !== 'text' || other.starts));
+      return [[text.replace(opens, ''), ...lines.slice(at + 1, next < 0 ? lines.length : next).map(other => other.shown)].join(' ')];
+    });
+    return found.length ? found.join('\n') : null;
+  };
+  return { built: said(CONFIRMS.built), over: said(CONFIRMS.over) };
+}
+
+// Why the text of such a bullet gives no reason, or null. One that opens as a denial ("no shared part does this yet")
+// stands when words after it say why; "see above" and the like do not.
+const SAYS_WHY = /[,;:.)](?=\s)|[\n(]|\s-{1,2}\s|\b(?:because|since|so)\b/i;
+function claimFault(text) {
+  const denial = NO_PROOF.exec(text);
+  const why = denial && SAYS_WHY.exec(text);
+  return wordsFault(text) || (denial && (!why || wordsFault(text.slice(why.index + why[0].length).replace(/\bsee\b[^]*/i, ''))) ? `it opens with \`${denial[1]}\` and does not say why` : null);
+}
+
+// The header lines a PASS still owes for the bullets a description holds.
+const unconfirmed = (header, claims) => Object.entries(CONFIRMS).filter(([key]) => claims[key] !== null).map(([, label]) => confirmLine(label))
+  .filter(line => !header.some(own => String(own).replace(/[ \t]+$/, '') === line));
+
 // The findings of a read block that owe the builder's fix in round 1: every Medium, and every Low marked
 // `then=fix` or not marked at all.
 const fixOwed = block => block.findings.filter(entry => entry.id[0] === 'M' || entry.then !== 'row' && entry.then !== 'text').map(entry => entry.id);
@@ -346,8 +398,9 @@ function tasksToRead({ comments, verdict, body, repository = null }) {
 // The landing state of `verdict` (g2-verdict.cjs verdictFor's answer for the verdict that stands) on pull
 // request `number`: { state, round, lows, mediums, findings, owed, unrowed, unticked, tasks, reason }, state
 // one of ready, fix, rows, invalid or unread (see the header). `issueBody(n)` gives a named task page's text,
-// or null when it could not be read; it is called only for a verdict whose findings land as rows.
-function landingReview({ comments, verdict, number, body, repository = null, issueBody = () => null }) {
+// or null when it could not be read; it is called only for a verdict whose findings land as rows. `limited()` says whether
+// the repository sets a size limit (setsLimit), asked only where a reason for going over one is not confirmed.
+function landingReview({ comments, verdict, number, body, repository = null, issueBody = () => null, limited = () => null }) {
   const round = roundOf(comments, verdict.line);
   const block = readBlock(verdict.header);
   const carriedMarks = carriedLows(comments, verdict.line);
@@ -360,8 +413,15 @@ function landingReview({ comments, verdict, number, body, repository = null, iss
   const listed = new Set(verdictComments(comments).flatMap(entry => entry.header.map(text => findingIn(text)?.[1])));
   const taken = block.accepted.map(({ id }) => id).filter(id => listed.has(id));
   if (taken.length) return invalid(`${taken.join(', ')} ${taken.length === 1 ? 'was' : 'were'} listed as a Finding by another verdict on this pull request, so what it owes stands: only a new Low, with a new id, is accepted`);
-  if (block.lows + block.mediums === 0 && !carried.length) return { ...base, state: 'ready', reason: null };
-  if (round < 2 && !rowsDecide(block, round)) return { ...base, owed: fixOwed(block), state: 'fix', reason: null };
+  const clean = block.lows + block.mediums === 0 && !carried.length;
+  if (!clean && round < 2 && !rowsDecide(block, round)) return { ...base, owed: fixOwed(block), state: 'fix', reason: null };
+  const over = confirmLine(CONFIRMS.over);
+  if (unconfirmed(verdict.header, bodyClaims(body)).includes(over)) {
+    const asked = limited();
+    if (asked === null) return { ...base, state: 'unread', reason: 'whether this repository limits what one pull request may add could not be read' };
+    if (asked) return { ...invalid(`no reviewer confirmed its reason for going over the size limit: the verdict lacks the line \`${over}\`, which Toolkit ${require('../../../repo/scripts/toolkit-version.cjs').TOOLKIT_VERSION} or later can write`), missing: over };
+  }
+  if (clean) return { ...base, state: 'ready', reason: null };
   if (block.blockless) return invalid(`a round-${round} verdict with findings needs ${FINDING_FORMAT}`);
   const again = base.findings.filter(id => reused.has(id));
   if (again.length) return invalid(`${again.join(', ')} ${again.length === 1 ? 'was' : 'were'} already used by an earlier verdict on this pull request: a new finding takes a new id (an open one from an earlier round keeps its row and is not listed again)`);
@@ -405,8 +465,9 @@ function skipText(review, { number, head, verdict = 'PASS' }) {
       (review.wording || []).length ? `fixes the pull request body or wording and ticks the row of ${review.wording.join(', ')}` : null].filter(Boolean);
     return `its round-${review.round} ${verdict} lists ${rowsText(review)}: the controller ${steps.join(', then ')} (${review.round < 2 ? 'Lows as rows' : 'round cap'}: no fix round)`;
   }
-  if (review.state === 'unread') return `its round-${review.round} ${verdict} lists findings and ${review.reason}: run it again`;
+  if (review.state === 'unread') return `its round-${review.round} ${verdict} ${review.unrowed.length ? 'lists findings' : 'needs one more read'} and ${review.reason}: run it again`;
+  if (review.missing) return `its ${verdict} for ${at} cannot land: ${review.reason}; once the reason holds, the reviewer posts the verdict again with it`;
   return `its ${verdict} for ${at} cannot land: ${review.reason}; the reviewer posts the verdict again with valid count lines and ${FINDING_FORMAT}`;
 }
 
-module.exports = Object.freeze({ ACCEPTED_FORMAT, FINDING, FINDING_FORMAT, PROOF_FORMAT, ROW_TAG, acceptedIn, proofProblems, readBlock, roundOf, rowTags, taskPageText, tasksToRead, landingReview, skipText });
+module.exports = Object.freeze({ ACCEPTED_FORMAT, CONFIRMS, FINDING, FINDING_FORMAT, LIMIT_FILE, PROOF_FORMAT, ROW_TAG, acceptedIn, bodyClaims, claimFault, confirmLine, unconfirmed, proofProblems, readBlock, roundOf, rowTags, taskPageText, setsLimit, tasksToRead, landingReview, skipText });

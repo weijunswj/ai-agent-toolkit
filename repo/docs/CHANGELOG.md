@@ -1,5 +1,33 @@
 # Toolkit Changelog
 
+## 3.355.0 (Work that asks you and work that asks nobody land apart)
+
+### Added
+
+- **Work you did not list never waits for your card:** in a repository with an always-ask list, pull requests that ask you and pull requests that ask nobody go in merge trains of their own. The train finder gives a plan for each kind and says why they are apart, and a train of both kinds is refused with the next step. A train that asks you may start behind one that asks nobody, never the other way round.
+- **A landing turn after your yes:** when you say yes to a train that asks you and something else has landed meanwhile, that yes gives the train one turn of at most 60 minutes. Other merges wait, the train catches up, its checks run again and you are asked once more. The turn ends when the train lands, when a required check of it fails or when the time is up. Your yes itself never counts for a new commit. Each yes gives one turn, also when a pull request is taken off the train or the train is rebuilt.
+- **Dependabot updates follow the list too:** an update that GitHub would merge by itself is held for you when it changes a file on the list, and also when the list or the update's files cannot be read. A list is offered only where that version of the Dependabot workflow is on the default branch, or Dependabot auto-merge is off, and the offer names each open pull request that GitHub already merges by itself, since no list holds those.
+- **A limit on how much code one pull request adds:** the codebase census now holds the total as well as each file. A pull request that adds more than 300 code lines, tests left out, fails and names the files that grew most, unless its description gives a reason under WHAT (`Over the size limit`) and its reviewer confirms it in the verdict. Code taken out earns room. The number comes from the 507 pull requests that landed between 26 November and 26 December 2026: 412 fit, and the other 95 brought 61 per cent of the growth.
+- **A pull request says what it is built on:** its `Built on` bullet names the shared part, and why that part could not hold each new file, class and reminder kind. The description check asks for it before the pull request is opened, CI asks again, and a passing verdict confirms it.
+- **What the limit leaves alone:** a pull request opened before it landed, or within a week of that for work already begun, is only told. A merge train answers for its members' lines once, on their own pull requests, and for nothing but what it adds beside them. Version bumps, shard timings and the other automatic updates add no code, so they need no reason.
+- **Your own numbers:** the limit, what it leaves out and the kinds of new part it asks about sit in `repo/contracts/census-ratchets.json`, and loosening any of them needs a decision. A pull request that changes them is still held to the old ones and names the change where its reviewer confirms it. A repository whose contract sets no limit is asked nothing, and nothing changes for it.
+
+### Changed
+
+- **The work queue says which kind a waiting pull request is:** where both kinds are ready, each line says whether it asks you or nobody, so nobody boards the two together.
+- **"OOP by default" is now "OOP x DRY by default":** find the shared part first and build on it, plug into it and never inherit from it, make no second copy of code or of a value, and share what is the same rule, not what only looks alike. The always-on rules are no longer than before. The OOP design playbook holds the detail with a worked example, and its planning, building and review checks ask for the shared part.
+
+### Older copies must update
+
+- **Governed repositories raise min_toolkit to this release before they get a list:** the readers gate `ASK_LIST_READERS_SINCE` moves to it. An older copy reads the list but puts both kinds on one train, so this release and later ones propose a list only once a repository's `min_toolkit` is at or above this release. Toolkit 3.353.0 and 3.354.0 themselves already propose one where `min_toolkit` is at or above 3.353.0: keep it lower until every copy has this release. With no list, nothing changes.
+
+### Fixed
+
+- **Every file a merge train changes by itself counts:** when a train's own commits changed several files and put some of them back, or a catch-up merge dropped a file the default branch just got, the merge check now names each one that is not really back as it was, and asks you. Work of the train's own that was put back once and then made again counts too, and so does half of a pull request that was taken off.
+- **The shard timing run keeps its folder when it cannot be sure of it:** its clean-up could take away an edit that a person made in the run's temporary folder, when git was told to skip that file or when the look for edits failed. The folder now stays in both cases, and the run says why, in git's own words where git gave some.
+- **Setup names the real reason when it cannot update your own clone:** it said that your clone had commits that are not on GitHub whenever git could not move it forward. It now says so only after git confirmed it, and else gives git's own words. A clone on no branch and a branch that could not be read are told apart.
+- **The update report tells of a branch switch:** when the updater moved the Toolkit folder from another branch to main, the report could say that nothing had changed, also when the update then stopped. It now names the old branch and the commit the folder was on before, whether the update then finishes or stops.
+
 ## 3.354.0
 
 ### Added

@@ -122,14 +122,20 @@ test('the session line names the problem when its report cannot be written or it
 
 // #1546 row 219 (PR 2291 G2 L5). Red before: the report said this start did not move the folder, that no commit
 // changed and that no check ran.
-test('a start that moved the folder and then cannot save its record says so in its report', () => {
+for (const [moves, onSide, newer] of [['updated it', false, true], ['switched its branch and updated it', true, true], ['switched its branch, with nothing newer', true, false]]) test(`a start that moved the folder and then cannot save its record says so in its report: it ${moves}`, () => {
   const fixture = createRepoAutoUpdateFixture();
   const { hub, env } = computer(fixture.root, fixture.repo, { origin: fixture.origin });
   const head = () => git(fixture.repo, ['rev-parse', 'HEAD']).trim();
+  if (onSide) {
+    git(fixture.repo, ['checkout', '-b', 'side']);
+    git(fixture.repo, ['commit', '--allow-empty', '-m', 'on the branch']);
+  }
   const before = head();
-  writeFile(path.join(fixture.upstream, 'VERSION.txt'), 'next\n');
-  commitAll(fixture.upstream, 'next release');
-  git(fixture.upstream, ['push', 'origin', 'main']);
+  if (newer) {
+    writeFile(path.join(fixture.upstream, 'VERSION.txt'), 'next\n');
+    commitAll(fixture.upstream, 'next release');
+    git(fixture.upstream, ['push', 'origin', 'main']);
+  }
   const { stdout } = driven('nothing-saved', { hub, env });
   const after = head();
   assert.notEqual(after, before, 'the start moved the folder');
@@ -137,7 +143,8 @@ test('a start that moved the folder and then cannot save its record says so in i
   const name = /Update report: (\S+\.md) in/.exec(stdout)[1];
   const text = fs.readFileSync(path.join(updateReportDir(), name), 'utf8');
   assert.ok(text.includes(`this start moved it there from \`${before}\`, then stopped`), text);
-  assert.match(text, /VERSION\.txt/, 'the changed files');
+  assert.equal(text.includes(`from \`side\` (commit \`${before}\`) to \`main\``), onSide, text);
+  if (newer) assert.match(text, /VERSION\.txt/, 'the changed files');
   assert.match(text, /hook-light validation: `?passed/);
   assert.doesNotMatch(text, /did not move it|No repo commit change/);
 });
