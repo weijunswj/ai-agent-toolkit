@@ -187,14 +187,6 @@ function rowRecords(entries, task) {
   return byRow;
 }
 
-// The pull requests a PR body reverts with GitHub's own words (`Reverts #n` or `Reverts owner/repo#n`
-// for `repository`), as numbers.
-function revertsOf(body, repository = '') {
-  const own = String(repository).toLowerCase();
-  return [...String(body ?? '').matchAll(/^Reverts (?:([\w.-]+\/[\w.-]+))?#([1-9][0-9]*)\b/gim)]
-    .filter(match => !match[1] || match[1].toLowerCase() === own).map(match => Number(match[2]));
-}
-
 // A task's rows, set once its scope is confirmed (programme.cjs rows, the #1540 plan 5.2): the child
 // document's `private.rows`, { record, set_at, taken, plan, items: [{ id, slice, text, waits, prs }] }.
 // `record` is the id of the comment that set them (a record comment on the task), `taken` the digest of
@@ -464,5 +456,5 @@ function mergedSettled(claims) {
 // the same `open`.
 const closureRows = Object.freeze({ open: openPageRows, settled: settledRows });
 
-module.exports = Object.freeze({ closureRows, pageRows, DROPPED_ROW, mergedSettled, parseRowsLine, rowsLines, drawsRowsLine, namedTasks, prClaims, recordClaim, newestVerdict, verdictAgrees, rowState, rowRecords, revertsOf,
+module.exports = Object.freeze({ closureRows, pageRows, DROPPED_ROW, mergedSettled, parseRowsLine, rowsLines, drawsRowsLine, namedTasks, prClaims, recordClaim, newestVerdict, verdictAgrees, rowState, rowRecords,
   ROWS_MAX, rowsProblems, rowsChangeProblems, doneWhenList, withoutDoneWhenList, storedStates, rowsCount, rowsLeft, rowsTableBody });

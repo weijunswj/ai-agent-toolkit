@@ -15,8 +15,8 @@
 // and nothing else, such as "merge 618" or "merge 601, 605 and 609" (toolkit-typed-approval.cjs has it whole). With a
 // list number in front ("1. merge 618") it counts only where that item of the newest Needs you list is that merge
 // (toolkit-numbered-approval.cjs). Any other line, "merge 618 if CI is green" and "merge 618?" included, approves nothing, and
-// the chat is told the shape (recordPromptNote); no line inside a fenced code block (``` or ~~~) counts, nor does a line that
-// reader's length limit cuts. Plain text may put other prose on separate lines, including comparisons such as "Tests took < 2
+// the chat is told the shape (recordPromptNote); no line inside a fenced code block (``` or ~~~) counts, nor does any in a
+// message longer than that reader reads. Plain text may put other prose on separate lines, including comparisons such as "Tests took < 2
 // seconds". Element tags (including unfinished tags), encoded tags, and embedded or malformed wakes refuse the whole plain
 // prompt; keep approval lines free of host or agent frame markup. Bare text is recorded only in a session the user started, not
 // one another session or a Toolkit launcher started, and not a forked run or a run resumed from a session's shell (the governance
@@ -254,7 +254,7 @@ const projectsCloud = require('./toolkit-projects-cloud.cjs');
 const standingParts = () => require('./toolkit-standing-merge.cjs');
 const bindingCache = require('./toolkit-governance-binding.cjs');
 const { UNREAD_LANDING, alwaysRefusedApi, landingWords, mayHoldUnreadLanding, prMergeAt } = require('./toolkit-landing-reader.cjs');
-const { MAX_APPROVAL_LINE, PROMPT_LINES, SHAPE_TEXT, SLUG, approvalsIn, mergeLines, shapeStart } = require('./toolkit-typed-approval.cjs');
+const { MAX_APPROVAL_LINE, PROMPT_LINES, SHAPE_NOTE, SLUG, approvalsIn, mergeLines, shapeStart } = require('./toolkit-typed-approval.cjs');
 const { HOST_NAMED, HostLaunches, hostProgram } = require('./toolkit-host-launch.cjs');
 const { validateRemoteIdentity, repositoryIdForCanonicalRemote } = require('./toolkit-repository-identity.cjs');
 const { GitHubTransport, IssueClosureGuard, closureRows } = require('../../skills/github-program-reconciler/scripts/programme-state.cjs');
@@ -1101,17 +1101,13 @@ function unrecordedNote(entries, reason) {
   return `Toolkit read a merge approval for ${names.join(', ')} in this message but did not record it: ${standingReason(reason)}. Approve it ${MERGE_ROUTES}. Do not ask the user to type it again in this chat.`;
 }
 
-// What the chat is told when a plain message has a line with merge and a number but no line in the
-// approval shape: nothing was approved, the shape, and that the merge card is the normal way.
-const SHAPE_NOTE = `Toolkit recorded no merge approval from this message: ${SHAPE_TEXT}, and nothing else on the line, whole within the message's first 8,000 characters. The merge card is the normal way to approve (the hold shows it when the merge runs); a typed line is the fallback. Do not ask the user to type it again unless they want to approve.`;
-
 // Keeps the approvals a typed message carries: { count, note, listNote }. count is how many were kept; note is '' or one line
 // naming approvals read in a plain message that this session could not record, or, when no line is in the approval shape but
-// one holds merge and a number, the shape note; listNote names the lines with a list number that did not count, beside
-// whatever did (toolkit-numbered-approval.cjs, which reads the newest list from `shown`, how this host keeps its chat). It
-// never adds, changes or drops an approval. `host` is the hook entry's own host ('claude', 'codex'), never the payload's;
-// without it a resumed session records nothing. `sender` points at the message, where the host records who sent it:
-// MergeApprovals.find checks it.
+// one holds merge and a number, the shape note; listNote, which both hosts show, names the lines with a list number that did
+// not count, beside whatever did (toolkit-numbered-approval.cjs, which reads the newest list from `shown`, how this host
+// keeps its chat), or says why a merge line was left out (toolkit-typed-approval.cjs). It never adds, changes or drops an approval.
+// `host` is the hook entry's own host ('claude', 'codex'), never the payload's; without it a resumed session records
+// nothing. `sender` points at the message, where the host records who sent it: MergeApprovals.find checks it.
 function recordPromptNote(input, { environment = process.env, registryOptions = {}, now, host = null, continuation = null, sender = null, shown = null } = {}) {
   // A Projects merge card tap (toolkit-projects-cloud.cjs) counts like a typed `merge N at <sha>`
   // from the same thread, once, under the same session-mark rule as a wrapped typed message.
@@ -1122,7 +1118,8 @@ function recordPromptNote(input, { environment = process.env, registryOptions = 
     return { count: new MergeApprovals({ registryOptions, now }).add([{ repository: tap.repository, pr: tap.pr, sha: tap.sha, session: sessionId }], { id: tap.id, sentAt: tap.sentAt }), note: '' };
   }
   const read = mergeLines(input && input.prompt, gate);
-  const { message, missed } = read;
+  const { message, missed, cutNote } = read;
+  if (cutNote) return { count: 0, note: '', listNote: cutNote };
   const typed = [...read.found, ...read.numbered.flatMap(line => line.approval ?? [])];
   // The reopened-chat rule is for Claude Code on this computer: a cloud session reads typed lines
   // with no host, as before, so a resumed cloud session records none, and gets no note either

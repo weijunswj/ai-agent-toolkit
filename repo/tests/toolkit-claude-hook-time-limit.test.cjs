@@ -151,7 +151,7 @@ function chat(t, rows, { environment = {}, start = 'startup' } = {}) {
   const root = folder(t);
   const home = path.join(root, 'home'), cwd = path.join(root, 'plain'), file = path.join(root, 'chat.jsonl');
   fs.mkdirSync(cwd, { recursive: true });
-  const write = list => fs.writeFileSync(file, `${list.map(row => JSON.stringify(row)).join('\n')}\n`);
+  const write = list => fs.writeFileSync(file, list.map(row => `${JSON.stringify(row)}\n`).join(''));
   write(rows);
   const options = { registryOptions: { registryPath: path.join(home, '.ai-agent-toolkit', 'user-state', 'repository-governance.v1.json'), testOnly: true, home }, environment, closureGuard: allowedFor(), transport: signedIn() };
   const send = (event, fields) => claudeHook.respond(event, { cwd, session_id: 'user', transcript_path: file, hook_event_name: event, ...fields }, options);

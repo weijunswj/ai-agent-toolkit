@@ -655,9 +655,11 @@ test('a line the reader\'s length limit cuts approves nothing, and the chat is t
   }
   const result = hold.recordPromptNote({ cwd: ctx.repo, prompt: at('merge 618', 8), session_id: 'user' }, { environment: {}, host: 'claude', ...ctx.options });
   assert.equal(result.count, 0);
-  assert.match(result.note, /recorded no merge approval from this message: .* whole within the message's first 8,000 characters/);
+  assert.match(result.listNote, /recorded no merge approval from this message: it is longer than the 8,000 characters Toolkit reads of one/);
   assert.equal(fs.existsSync(path.join(path.dirname(ctx.options.registryOptions.registryPath), hold.APPROVALS_BASENAME)), false, 'nothing is stored');
-  // Whole lines still count: one the limit ends exactly, with each line break after it, and earlier ones.
-  for (const next of ['', '\n', '\r\n', '\n more', '\u2028more']) assert.deepEqual(approved(at('merge 618', 9, next)), [[null, 618, null]], JSON.stringify(next));
-  assert.deepEqual(approved(`merge 619\n${at('merge 618', 8)}`.slice(0, 8005)), [[null, 619, null]]);
+  // A whole line counts in a message the limit ends exactly. In one that goes on nothing does (#1807 row 183): not a whole
+  // line, nor an earlier one.
+  assert.deepEqual(approved(at('merge 618', 9)), [[null, 618, null]]);
+  for (const next of ['\n', '\r\n', '\n more', '\u2028more']) assert.deepEqual(approved(at('merge 618', 9, next)), [], JSON.stringify(next));
+  assert.deepEqual(approved(`merge 619\n${at('merge 618', 8)}`.slice(0, 8005)), []);
 });

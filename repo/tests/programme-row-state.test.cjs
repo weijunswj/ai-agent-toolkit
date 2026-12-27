@@ -8,6 +8,7 @@ const path = require('node:path');
 const test = require('node:test');
 const ROOT = process.env.A2A_SOURCE_ROOT || path.resolve(__dirname, '../..');
 const rows = require(path.join(ROOT, 'skills/github-program-reconciler/scripts/programme-rows.cjs'));
+const { revertsOf } = require(path.join(ROOT, 'skills/github-program-reconciler/scripts/issue-closure.cjs'));
 const carry = require(path.join(ROOT, 'repo/scripts/toolkit-review-carry.cjs'));
 
 const SHA = 'a'.repeat(40);
@@ -80,7 +81,7 @@ test('R21, R29: record lines are read per row and task, only from comments with 
 });
 
 test('R16: GitHub\'s own revert words name the reverted PR in this repository only', () => {
-  assert.deepEqual(rows.revertsOf('Reverts #22\n\nThis reverts commit abc.', 'acme/app'), [22]);
-  assert.deepEqual(rows.revertsOf('Reverts acme/app#22\nReverts other/app#23', 'acme/app'), [22]);
-  assert.deepEqual(rows.revertsOf('This reverts #22 by hand', 'acme/app'), []);
+  assert.deepEqual(revertsOf('Reverts #22\n\nThis reverts commit abc.', 'acme/app'), [22]);
+  assert.deepEqual(revertsOf('Reverts acme/app#22\nReverts other/app#23', 'acme/app'), [22]);
+  assert.deepEqual(revertsOf('This reverts #22 by hand', 'acme/app'), []);
 });

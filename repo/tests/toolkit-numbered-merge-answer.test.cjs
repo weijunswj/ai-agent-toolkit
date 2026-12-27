@@ -8,6 +8,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const Module = require('node:module');
 const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
@@ -17,6 +18,7 @@ const hold = require('../scripts/toolkit-merge-hold.cjs');
 const gate = require('../scripts/toolkit-governance-gate.cjs');
 const { recordAbsent } = require('./toolkit-governed-fixture-support.cjs');
 const { wake } = require('./support/projects-approval.cjs');
+const { firstOwn, notOwner, pointerTo, recordSoon, refusal } = require('../scripts/toolkit-message-sender.cjs');
 
 const ROOT = path.resolve(__dirname, '..', '..');
 const made = [];
@@ -34,6 +36,10 @@ const world = (() => {
 })();
 const STORE = path.join(path.dirname(world.registryOptions.registryPath), hold.APPROVALS_BASENAME);
 const stored = () => { try { return JSON.parse(fs.readFileSync(STORE, 'utf8')).approvals.map(({ repository, pr, sha }) => `${repository}#${pr}${sha ? ` at ${sha}` : ''}`); } catch (error) { if (error.code === 'ENOENT') return []; throw error; } };
+
+// A message with so many blanks behind it that its last line runs past the 8,000 characters Toolkit reads.
+const cutBy = (text, blank = ' ') => `${text}${blank.repeat(8001 - text.length)}`;
+const WAIT = 'Do not do it yet, I am still reading.';
 
 const SESSION = 'owner-chat';
 const row = (text, fields = {}) => ({ type: 'assistant', sessionId: SESSION, timestamp: '2026-12-26T09:00:00Z', message: { role: 'assistant', content: [{ type: 'text', text }] }, ...fields });
@@ -76,13 +82,15 @@ test('red-first (#1807 row 163): the real prompt hook, as its own process, recor
   const runs = { claude: ['toolkit-governance-hook.cjs', ['--event', 'UserPromptSubmit'], row], codex: ['toolkit-codex-helper-hook.cjs', [], codexRow] };
   for (const [host, [script, args, asRow]] of Object.entries(runs)) {
     gate.startSession({ session_id: SESSION, source: 'startup', cwd: world.repo }, { registryOptions: world.registryOptions, environment: {}, host });
-    for (const [prompt, wanted] of [['1. merge 2391\n2. A', ['owner/a#2391']], ['2. merge 2391\n1. A', []]]) {
+    const recorded = /recorded 1 explicit merge approval/, cut = /recorded no merge approval from this message: it is longer than the 8,000 characters/;
+    for (const [prompt, wanted, says] of [['1. merge 2391\n2. A', ['owner/a#2391'], recorded], ['2. merge 2391\n1. A', [], /did not record \\"2\. merge 2391\\"/],
+      [cutBy(`1. merge 2391\n${WAIT}`), [], cut], [cutBy(`merge 2391\n${WAIT}`), [], cut]]) {
       fs.rmSync(STORE, { force: true });
       const input = JSON.stringify({ hook_event_name: 'UserPromptSubmit', cwd: world.repo, session_id: SESSION, transcript_path: transcript([asRow(REAL)]), prompt, prompt_id: 'p1' });
       const ran = spawnSync(process.execPath, [path.join(ROOT, 'repo', 'scripts', script), ...args], { input, env: environment, cwd: world.repo, encoding: 'utf8' });
       assert.equal(ran.status, 0, `${host}: ${ran.stderr}`);
       assert.deepEqual(stored(), wanted, `${host}: ${prompt}`);
-      assert.match(ran.stdout, wanted.length ? /recorded 1 explicit merge approval/ : /did not record \\"2\. merge 2391\\"/, host);
+      assert.match(ran.stdout, says, `${host}: ${prompt}`);
     }
   }
 });
@@ -171,6 +179,8 @@ const BREAK = {
     'the owner\'s own copy of a list': ['1. merge 9', [{ ...row(list(MERGE)), type: 'user' }]],
     'its read failed: half a row': ['1. merge 9', [JSON.stringify(row(list(MERGE))).slice(0, -9)]],
     'the newest is half a row, an older one is whole': ['1. merge 9', [row(list(MERGE)), JSON.stringify(row(list(SIGN_IN, MERGE))).slice(0, -9)]],
+    'the newest is cut before its words, with the next row on its line': ['1. merge 9', [row(list(MERGE)), `${JSON.stringify(row(list(SIGN_IN, MERGE))).slice(0, 60)}${JSON.stringify(row('All done.'))}`]],
+    'the newest is cut in its words, with the next row on its line': ['1. merge 9', [row(list(MERGE)), `${JSON.stringify(row(list(SIGN_IN, MERGE))).slice(0, 125)}${JSON.stringify(row('All done.'))}`]],
     'the newest is cut before its words': ['1. merge 9', [row(list(MERGE)), JSON.stringify(row(list(SIGN_IN, MERGE))).slice(0, 60)]],
     'the newest lost its start': ['1. merge 9', [row(list(MERGE)), JSON.stringify(row(list(SIGN_IN, MERGE))).slice(60)]],
     'the newest is written over with nothing': ['1. merge 9', [row(list(MERGE)), '\0'.repeat(400)]],
@@ -195,7 +205,6 @@ const BREAK = {
     'a step under it': ['1. merge 9\n   - only after the tests', list(MERGE)],
     'a code block below it': ['1. merge 9\n```\nis this right?\n```', list(MERGE)],
     'a code block with nothing in it': ['1. merge 9\n```\n```', list(MERGE)],
-    'more than the limit reads below it': [`1. merge 9\n${'\n'.repeat(8000)}is this right?`, list(MERGE)],
     'a longer answer beside it': ['1. merge 9\n2. I did that this morning', list(MERGE, SIGN_IN)],
     'a condition as the other answer': ['1. merge 9\n2. yes, but wait for it', list(MERGE, SIGN_IN)],
     'an empty answer beside it': ['1. merge 9\n2.', list(MERGE, SIGN_IN)],
@@ -298,4 +307,365 @@ test('#1807 row 163: the list\'s own words say how to answer several items at on
     assert.match(item, /Type `merge 9` on its own line \(or after this item's number, in a message of nothing but short numbered answers\)/);
     assert.deepEqual(counts('1. merge 9\n2. done', list(item, SIGN_IN)), ['owner/a#9']);
   }
+});
+
+// ---- break list: cut before it is judged (#1807 row 183) ----
+
+// Every wrong input of a table at once: `judge` gives what is wrong with one, or ''.
+const wrongIn = (table, judge) => Object.entries(table).map(([name, input]) => [name, judge(input)]).filter(([, wrong]) => wrong).map(entry => entry.join(': '));
+
+// toolkit-typed-approval.cjs readApprovals: a message longer than Toolkit reads.
+const CUT = {
+  'plain: a numbered line, a hold and blanks': cutBy(`1. merge 9\n${WAIT}`),
+  'plain: a bare line, a hold and blanks': cutBy(`merge 9\n${WAIT}`),
+  'a bare line, a hold and tabs': cutBy(`merge 9\n${WAIT}`, '\t'),
+  'a numbered line, a hold and empty lines': cutBy(`1. merge 9\n${WAIT}`, '\n'),
+  'a bare line and blanks alone': cutBy('merge 9'),
+  'a numbered line and blanks alone': cutBy('1. merge 9'),
+  'the hold stands past the limit': `merge 9\n${'x'.repeat(8000)}\n${WAIT}`,
+  'a question stands past the limit, behind empty lines': `1. merge 9\n${'\n'.repeat(8000)}is this right?`,
+  'the limit cuts the hold':`merge 9\n${' '.repeat(7980)}${WAIT}`,
+  'the limit cuts the merge line': `${'x'.repeat(7992)}\nmerge 91`,
+  'the merge line stands past the limit': `${'x'.repeat(8001)}\nmerge 9`,
+  'a code block that opens before it and ends past the limit': `\`\`\`\nmerge 9\n${'x'.repeat(8000)}\n\`\`\``,
+  'a second merge past the limit': `merge 9\n${'\n'.repeat(8000)}merge 10`,
+  'a second numbered merge': cutBy('1. merge 9\n2. merge 10'),
+  'by its full name, at its head': cutBy(`merge owner/a#9 at 62405eb\n${WAIT}`),
+  'through Projects': wake(cutBy(`merge 9\n${WAIT}`)),
+  'behind the app\'s reminder': `<system-reminder>\nLinked sessions now\n</system-reminder>\n\n${cutBy(`1. merge 9\n${WAIT}`)}`,
+};
+test('red-first (#1807 row 183): a message longer than Toolkit reads approves no merge, and the chat is told why', () => {
+  assert.deepEqual(wrongIn(CUT, prompt => {
+    const { stored: kept, says } = claude(prompt, [row(list(MERGE, '**Merge PR 10:** type `merge 10`.'))]);
+    return kept.length ? 'it counts' : /recorded no merge approval from this message: it is longer than the 8,000 characters Toolkit reads of one/.test(says) ? '' : 'nobody is told';
+  }), []);
+  // At the limit the whole message is read; past it, one with no merge in it is passed over in silence.
+  assert.deepEqual(counts(`${'x'.repeat(7992)}\nmerge 9`, list(MERGE)), ['owner/a#9']);
+  assert.deepEqual(counts('1. merge 9'.padEnd(8000, '\n'), list(MERGE)), ['owner/a#9']);
+  assert.doesNotMatch(claude('x'.repeat(9000), [row(list(MERGE))]).says, /merge approval/);
+});
+
+test('#1807 row 183: a message that is too long says so where nothing can show who typed it, too', () => {
+  const { unprovenMerge } = require('../scripts/toolkit-claude-owner-prompt.cjs');
+  for (const words of [CUT['plain: a bare line, a hold and blanks'], CUT['a numbered line and blanks alone'], CUT['the merge line stands past the limit'], CUT['a second merge past the limit']]) assert.match(unprovenMerge(words), /it is longer than the 8,000 characters/);
+  assert.match(unprovenMerge('merge 9'), /could not tell that the user typed it/);
+  assert.equal(unprovenMerge('x'.repeat(9000)), '');
+});
+
+// toolkit-typed-approval.cjs readApprovals: the list marks taken off a line before a code block is looked for.
+const FENCED = {
+  'plain: bullets': `${'- '.repeat(201)}\`\`\`\nmerge 9\n\`\`\``,
+  'numbers': `${'1. '.repeat(250)}\`\`\`\nmerge 9\n\`\`\``,
+  'boxes, with tildes': `${'[ ] '.repeat(300)}~~~\nmerge 9\n~~~`,
+  'a second block behind it': `${'* '.repeat(400)}\`\`\`\nmerge 9\n\`\`\`\n${'* '.repeat(400)}\`\`\`\nmerge 10\n\`\`\``,
+  'never closed': `${'+ '.repeat(3000)}\`\`\`\nmerge 9`,
+};
+test('red-first (#1807 row 183): a code block is seen behind any number of list marks', () => {
+  assert.deepEqual(wrongIn(FENCED, prompt => counts(prompt, list(MERGE)).join()), []);
+});
+
+// The rule: a line that may open a code block opens it, and only the line that surely ends that block closes it. Each of
+// these holds `merge 9` in a block, by Markdown or for all Toolkit can tell.
+const INSIDE = {
+  'closed by 201 bullets and ticks': `\`\`\`\n${'- '.repeat(201)}\`\`\`\nmerge 9\n\`\`\``,
+  'by one bullet and ticks': '```\n- ```\nmerge 9\n```',
+  'by a number and ticks': '```\n1. ```\nmerge 9\n```',
+  'by a box and tildes': '~~~\n[ ] ~~~\nmerge 9\n~~~',
+  'by ticks in a quote': '```\n> ```\nmerge 9\n```',
+  'by a hidden character and ticks': '```\n\u200b```\nmerge 9\n```',
+  'by ticks and a blank Markdown does not know': '```\n```\u00a0\nmerge 9\n```',
+  'by ticks four blanks in': '```\n    ```\nmerge 9\n```',
+  'by ticks behind a tab': '```\n\t```\nmerge 9\n```',
+  'by ticks behind a break that ends no line': '```\nx\u2028```\nmerge 9\n```',
+  'by ticks before a break that ends no line': '```\n```\u2028merge 9\n```',
+  'by the other marks': '```\n~~~\nmerge 9\n```',
+  'by fewer ticks': '````\n```\nmerge 9\n````',
+  'by ticks and a word': '```\n``` js\nmerge 9\n```',
+  'opened behind a hidden character and a bullet': '\u200b- ```\nmerge 9\n```',
+  'behind a hidden character between two bullets': '- \u200b- ```\nmerge 9\n```',
+  'behind a soft hyphen': '\u00ad```\nmerge 9\n```',
+  'behind a number of five digits': '12345. ```\nmerge 9\n```',
+  'behind a number of nine digits': '123456789) ```\nmerge 9\n```',
+  'in a list item, and ticks at the margin open another': '- ```\n  x\n```\nmerge 9\n```',
+  'indented, and ticks at the margin open another': '- x\n  ```\n  x\n```\nmerge 9\n```',
+  'in a list item that ended, and the next one opens another': '- ```\n  x\n- y\n  ```\n  merge 9\n  ```',
+  'only words, behind a letter, and the next ticks open one': 'a) ```\n   ```\nmerge 9\n   ```',
+  'only words, behind a 2. in a text, and the next ticks open one': 'text\n2. ```\n   ```\nmerge 9\n   ```',
+  'only words, behind a hidden character, and the next ticks open one': '\u200b```\n```\nmerge 9\n```',
+  'in a nested list, never closed': '- - ```\nmerge 9',
+  'with tildes, never closed': '~~~\nmerge 9',
+};
+// The same line where no block holds it.
+const OUTSIDE = {
+  'behind a closed block': '```\nx\n```\nmerge 9',
+  'behind tildes': '~~~ js\nx\n~~~\nmerge 9',
+  'behind more ticks than opened it': '```\nx\n`````\nmerge 9',
+  'behind ticks with blanks after them': '```\nx\n``` \t\nmerge 9',
+  'behind ticks up to three blanks in': '```\nx\n   ```\nmerge 9',
+  'behind a block with Windows line ends': '```\r\nx\r\n```\r\nmerge 9\r\n',
+  'behind a block in a list item, a blank line in it': '- ```\n  x\n\n  y\n  ```\nmerge 9',
+  'behind a block in a numbered item': '1. ```\n   x\n   ```\nmerge 9',
+  'behind a block in a nested list': '- a\n  - ```\n    x\n    ```\nmerge 9',
+  'behind a block under a list item': '1.  a\n    ```\n    x\n    ```\nmerge 9',
+  'behind a quoted block': '> ```\n> x\n> ```\nmerge 9',
+  'behind two blocks': '```\nx\n```\n~~~\ny\n~~~\nmerge 9',
+  'behind ticks inside a line': '```x```\nmerge 9',
+  'above a block': 'merge 9\n```\nx\n```',
+};
+test('red-first (#1807 row 183): only the line that surely ends a code block closes it, and the owner\'s line outside one counts', () => {
+  assert.deepEqual(wrongIn(INSIDE, prompt => counts(prompt, list(MERGE)).join()), []);
+  assert.deepEqual(wrongIn(OUTSIDE, prompt => (counts(prompt, list(MERGE)).join() === 'owner/a#9' ? '' : 'it does not count')), []);
+});
+
+// toolkit-typed-approval.cjs readApprovals: a block with no sure end runs to the end of the message, and a merge line it takes
+// with it is told, in both apps: Codex has no merge card, so its user was asked for the very line they had just typed.
+const UNSURE = {
+  'the ticks right behind 2., closed in line with them': '2. ```\n   x\n   ```\nmerge 9',
+  'the same, the line with its number': '2. ```\n   x\n   ```\n1. merge 9',
+  'one blank in, closed at the margin': ' ```\nx\n```\nmerge 9',
+  'only its first line lost its blanks': '```\n    x\n    ```\nmerge 9',
+  'in a bullet, closed at the margin': '- ```\n  x\n```\nmerge 9',
+  'in a box': '[ ] ```\n    x\n    ```\nmerge 9',
+  'behind a letter': 'a) ```\n   x\n   ```\nmerge 9',
+  'behind a hidden character': '\u200b```\nx\n```\nmerge 9',
+  'a line further left than the block': '  ```\n  x\ny\n  ```\nmerge 9',
+  'closed by fewer ticks': '````\nx\n```\nmerge 9',
+  'closed by the other marks': '```\nx\n~~~\nmerge 9',
+  'never closed': '```\nx\nmerge 9',
+  'two merges behind it': '2. ```\n   x\n   ```\nmerge 9\nmerge 10',
+  'by its full name, in ticks': '2. ```\n   x\n   ```\n`merge owner/a#9`',
+  'with words behind it': '2. ```\n   x\n   ```\nmerge 9\nThanks.',
+  'with Windows line ends': '2. ```\r\n   x\r\n   ```\r\nmerge 9\r\n',
+  'behind a block that did end': '```\nx\n```\n2. ```\n   x\n   ```\nmerge 9',
+};
+// One merge line counts and another does not: { message: what is stored }.
+const BESIDE = {
+  'a bare one above it': ['merge 10\n2. ```\n   x\n   ```\nmerge 9', ['owner/a#10']],
+  'the same merge above it': ['merge 9\n2. ```\n   x\n   ```\nmerge 9', ['owner/a#9']],
+  'a numbered one above it': ['1. merge 9\n2. ```\n   x\n   ```\nmerge 10', []],
+};
+// No merge line is left out, or it stands in a block that surely ended: nothing is said.
+const QUIET = {
+  'no merge line': '2. ```\n   x\n   ```\nThanks.',
+  'a merge with no number': '2. ```\n   x\n   ```\nmerge it',
+  'a number with no merge': '2. ```\n   x\n   ```\nsee 9',
+  'a log line that names a merge': '```\nMerge pull request #9 from owner/x',
+  'the line in a block that ended': '```\nmerge 9\n```',
+  'the line behind ticks further in, in a block that ended': '```\n- ```\nmerge 9\n```',
+  'the line in one that ended, another one left open': '```\nmerge 9\n```\n```\nx',
+  'nothing at all': '',
+};
+test('red-first (#1807 row 183): a merge line behind a block with no sure end does not count, and both apps are told why', () => {
+  const said = /stands behind a code block whose end is not clear/;
+  const codex = prompt => {
+    fs.rmSync(STORE, { force: true });
+    gate.startSession({ session_id: SESSION, source: 'startup', cwd: world.repo }, { registryOptions: world.registryOptions, environment: {}, host: 'codex' });
+    const { listNote = '' } = hold.recordPromptNote({ cwd: world.repo, session_id: SESSION, prompt }, { registryOptions: world.registryOptions, environment: {}, host: 'codex', shown: { file: transcript([codexRow(list(MERGE))]), textOf: entry => entry.payload?.content?.[0]?.text ?? null } });
+    return { stored: stored(), says: listNote };
+  };
+  for (const [host, sent] of Object.entries({ claude: prompt => claude(prompt, [row(list(MERGE))]), codex })) {
+    const judge = (wanted, told) => prompt => {
+      const out = sent(prompt);
+      return out.stored.join() !== wanted ? `stores "${out.stored}"` : said.test(out.says) !== told ? (told ? 'nobody is told' : 'it is told') : '';
+    };
+    assert.deepEqual(wrongIn(UNSURE, judge('', true)), [], host);
+    assert.deepEqual(wrongIn(BESIDE, ([prompt, wanted]) => judge(wanted.join(), true)(prompt)), [], host);
+    assert.deepEqual(wrongIn(QUIET, judge('', false)), [], host);
+    assert.deepEqual(wrongIn(OUTSIDE, judge('owner/a#9', false)), [], host);
+  }
+});
+
+// toolkit-message-sender.cjs recordOf: who sent a bare line is read from the app's record of it when the merge runs. "No
+// record", which lets the line count for an older app, is never what a record that could not be read stands for.
+test('red-first (#1807 row 183): a merge line whose own record is cut, or cannot be read, does not count', t => {
+  const record = (kind, { text = 'merge 9', id = 'p1' } = {}) => JSON.stringify({ type: 'user', sessionId: SESSION, promptId: id, turnPosition: { turnIndex: 1 }, origin: { kind }, turnOrigin: kind, message: { role: 'user', content: text } });
+  const reply = JSON.stringify(row('Done.'));
+  const judged = (rows, change = () => {}, fresh = false) => {
+    const file = transcript([row(list(MERGE))]);
+    if (fresh) fs.rmSync(file);
+    const sender = pointerTo({ transcript_path: file, session_id: SESSION, prompt_id: 'p1', prompt: 'merge 9' }, false, Date.now() - 60000);
+    fs.appendFileSync(file, rows.join('\n'));
+    change(file);
+    try { return firstOwn([{ sender }], Date.now()); } finally { t.mock.restoreAll(); }
+  };
+  const busy = () => { t.mock.method(fs, 'openSync', () => { throw Object.assign(new Error('busy'), { code: 'EBUSY' }); }); };
+  const UNREAD = {
+    'plain: its record is cut in half': [[reply, record('peer').slice(0, -20)]],
+    'its record is cut before it names the message': [[record('peer').slice(0, 30)]],
+    'its record lost its start': [[record('peer').slice(40), reply]],
+    'another message, whole, behind the cut one': [[record('peer').slice(0, -20), record('human', { text: 'merge 10', id: 'p2' })]],
+    'its record stands past what is read': [[JSON.stringify({ type: 'progress', data: 'x'.repeat(33 * 1024 * 1024) }), record('peer')]],
+    'its read failed': [[record('peer')], busy],
+    'its transcript is gone': [[record('peer')], file => fs.rmSync(file)],
+    'its transcript is shorter than it was': [[record('peer')], file => fs.truncateSync(file, 10)],
+    'the owner\'s same words, and a cut record beside them': [[record('human'), record('peer').slice(0, -20), reply]],
+    'a cut record, and the owner\'s same words behind it': [[record('peer').slice(0, -20), record('human'), reply]],
+    // The first message of a chat, which has no transcript yet.
+    'a first message, its record cut in half': [[record('peer').slice(0, -20), reply], undefined, true],
+    'a first message, and another one behind its cut record': [[record('peer').slice(0, -20), record('human', { text: 'merge 10', id: 'p2' })], undefined, true],
+    'two first messages with the same words, one record cut': [[record('human'), record('peer').slice(0, -20), reply], undefined, true],
+    'a first message, its read failed': [[record('peer')], busy, true],
+  };
+  assert.deepEqual(wrongIn(UNREAD, input => {
+    const { entry, why } = judged(...input);
+    return entry ? 'it counts' : /could not find the app's record that the user sent the message/.test(why) ? '' : 'nobody is told';
+  }), []);
+  // The owner's own whole record counts, whatever is cut behind the reply to it, and so does a whole transcript with none.
+  const long = JSON.stringify({ type: 'progress', data: 'x'.repeat(33 * 1024 * 1024) });
+  for (const rows of [[record('human')], [record('human'), reply, record('peer').slice(0, -20)], [record('human'), reply, long, reply], [reply]]) assert.ok(judged(rows).entry, rows.join('\n').slice(0, 80));
+  assert.ok(judged([], file => fs.rmSync(file), true).entry, 'an app that keeps no transcript at all');
+});
+
+// toolkit-message-sender.cjs recordOf, with rows in the field order Claude Code writes them. The rule: every byte behind the
+// pointer is read as whole rows or the message does not count, and a row that began before the message is none of its.
+const CHAT = { sessionId: SESSION, version: '2.1.355' };
+const opened = (kind, text = 'merge 9') => `${JSON.stringify({ parentUuid: 'u', isSidechain: false, promptId: 'p1', type: 'user', message: { role: 'user', content: text }, turnPosition: { promptIndex: 1, turnIndex: 1 }, origin: { kind }, turnOrigin: kind, ...CHAT })}\n`;
+const queued = kind => `${JSON.stringify({ parentUuid: 'u', isSidechain: false, attachment: { type: 'queued_command', prompt: 'merge 9', origin: { kind } }, type: 'attachment', ...CHAT })}\n`;
+const REPLY = `${JSON.stringify({ parentUuid: 'u', isSidechain: false, message: { role: 'assistant', content: [{ type: 'text', text: 'On it: \u00e9\u00e8.' }] }, type: 'assistant', ...CHAT })}\n`;
+// What the merge hold makes of the line, where the log held `before` when the message came and `after` was written behind it.
+function sentWith(before, after, { ago = 60000, judge = sender => firstOwn([{ sender }], Date.now()) } = {}) {
+  const file = transcript([]);
+  fs.writeFileSync(file, before);
+  const sender = pointerTo({ transcript_path: file, session_id: SESSION, prompt_id: 'p1', prompt: 'merge 9' }, false, Date.now() - ago);
+  fs.appendFileSync(file, after);
+  return judge(sender, file);
+}
+const half = REPLY.slice(0, 50), rest = REPLY.slice(50);
+const NOT_READ = {
+  ...Object.fromEntries([5, 20, 50, 100].map(at => [`another session's row, cut at byte ${at}, the next one on its line`, ['', opened('peer').slice(0, at) + REPLY]])),
+  ...Object.fromEntries([20, 60, 90].map(at => [`one sent into a turn, cut at byte ${at}, the next one on its line`, ['', queued('peer').slice(0, at) + REPLY]])),
+  'its row cut, with one that is no reply on its line': ['', opened('peer').slice(0, 30) + opened('human', 'and then?').replace('p1', 'p2')],
+  'its row and the next one whole, on one line': ['', opened('peer').trimEnd() + REPLY],
+  'its row cut and glued, behind the rest of another row': [half, rest + opened('peer').slice(0, 30) + REPLY],
+  'its row on the line of a row that never ended': [half, opened('peer').slice(0, 60) + REPLY],
+  'its row between the halves of another': [half, opened('peer').trimEnd() + rest],
+  'its row filled with NULs': ['', `${'\0'.repeat(300)}\n${REPLY}`],
+  'the owner\'s same words, and another row cut and glued': ['', opened('human') + queued('peer').slice(0, 40) + REPLY],
+};
+const OWNERS = {
+  ...Object.fromEntries([1, 50, REPLY.length - 2].map(at => [`sent while a reply was written up to character ${at}`, [REPLY.slice(0, at), REPLY.slice(at) + queued('human') + REPLY]])),
+  'sent while a reply was written, and it opens a turn': [REPLY + half, rest + opened('human') + REPLY],
+  'on the line of a row that never ended': [half, opened('human') + REPLY],
+  'in a busy chat': [REPLY + opened('human', 'go on'), `${REPLY}${REPLY}${queued('human')}${REPLY}${REPLY}`],
+  'with blank lines between': [REPLY, `\n${opened('human')}\n\r\n${REPLY}`],
+  'and twice the same': [REPLY, opened('human') + queued('human') + REPLY],
+};
+test('red-first (#1807 row 183): a row cut or glued behind the message is seen, and one half written when it came does not take the owner\'s yes', () => {
+  assert.deepEqual(wrongIn(NOT_READ, rows => (sentWith(...rows).entry ? 'it counts' : '')), []);
+  assert.deepEqual(wrongIn(OWNERS, rows => (sentWith(...rows).entry ? '' : 'it does not count')), []);
+});
+
+test('red-first (#1807 row 183): a row still being written is waited for, by the clock, however old the message or long the log', t => {
+  // The rest of the row is written while the first wait lasts.
+  const later = (file, text) => { const wait = t.mock.method(Atomics, 'wait', () => { fs.appendFileSync(file, text); wait.mock.restore(); }); };
+  const LATE = {
+    'its first reply': [opened('human') + half, rest],
+    'its own row': [opened('human').slice(0, 40), opened('human').slice(40) + REPLY],
+  };
+  assert.deepEqual(wrongIn(LATE, ([now, then]) => sentWith(REPLY, now, { judge: (sender, file) => { later(file, then); return firstOwn([{ sender }], Date.now()).entry ? '' : 'it does not count'; } })), []);
+  // Read without waiting, it is not known yet, never known as somebody else's.
+  assert.equal(sentWith(REPLY, opened('human') + half, { judge: sender => notOwner(sender, Date.now()) }), false);
+  assert.equal(sentWith(REPLY, opened('peer') + half, { judge: sender => notOwner(sender, Date.now()) }), true);
+  // Three lines for one merge, each read of the log taking a second: one wait of three seconds for all of them.
+  const real = fs.openSync;
+  let reads = 0;
+  t.mock.method(fs, 'openSync', (...args) => { reads += 1; Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1000); return real(...args); });
+  assert.equal(sentWith('', REPLY + half, { ago: 0, judge: sender => firstOwn([{ sender: { ...sender, behind: true } }, { sender: { ...sender, behind: true } }, { sender: { ...sender, behind: true } }], Date.now()) }).entry, null);
+  assert.ok(reads <= 7, `${reads} reads`);
+});
+
+// toolkit-message-sender.cjs recordSoon: a record that lands within three seconds of the message is read, however long one look
+// at the log takes, by each reader that waits: the merge (firstOwn), a governance answer (refusal) and its words (recordSoon).
+// The clock is a made one, which a look and a wait move on, so a slow computer is tried at no cost.
+test('red-first (#1807 row 183): a record that lands while the log is looked at is still read, on a computer of any speed', t => {
+  const LANDS = [100, 1000, 2500, 2950, 2999];
+  const late = (kind, look, lands, { twice = false, half: at = 0, clockBack = 0 } = {}) => {
+    const file = transcript([row('On it.')]);
+    const sender = pointerTo({ transcript_path: file, session_id: SESSION, prompt_id: 'p1', prompt: 'merge 9' }, false, 10000);
+    const run = judge => {
+      fs.truncateSync(file, sender.from);
+      // What is written when: the record, or its first half early and the rest at `lands`.
+      const record = opened(kind), writes = at ? [[at, record.slice(0, 60)], [lands, record.slice(60) + REPLY]] : [[lands, record + REPLY]];
+      const open = fs.openSync;
+      let now = 0;
+      const pass = ms => { now += ms; while (writes.length && writes[0][0] <= now) fs.appendFileSync(file, writes.shift()[1]); };
+      t.mock.method(performance, 'now', () => now);
+      t.mock.method(Atomics, 'wait', (...args) => { pass(args[3]); return 'timed-out'; });
+      t.mock.method(fs, 'openSync', (...args) => { if (args[0] === file && args[1] === 'r') pass(look); return open(...args); });
+      try { return judge(); } finally { t.mock.restoreAll(); }
+    };
+    const nowMs = 10000 - clockBack;
+    const found = [
+      run(() => firstOwn(Array(twice ? 2 : 1).fill({ sender }), nowMs).entry ? 'owner' : 'other'),
+      run(() => (refusal(sender, { nowMs }) ? 'other' : 'owner')),
+      run(() => recordSoon(sender, nowMs).name),
+    ];
+    const wanted = kind === 'human' ? 'owner' : 'other';
+    return found.every(name => name === wanted) ? '' : found.join(', ');
+  };
+  const SLOW = Object.fromEntries(['peer', 'human'].flatMap(kind => [
+    ...[1, 300, 1000, 1500, 3100].flatMap(look => LANDS.map(lands => [`${kind}: a look takes ${look} ms, its record lands after ${lands}`, [kind, look, lands]])),
+    [`${kind}: two lines for one merge`, [kind, 1000, 2500, { twice: true }]],
+    [`${kind}: its record lands in two halves`, [kind, 1000, 2500, { half: 700 }]],
+    [`${kind}: the computer's clock was set back meanwhile`, [kind, 300, 1000, { clockBack: 2000 }]],
+  ]));
+  assert.deepEqual(wrongIn(SLOW, input => late(...input)), []);
+});
+
+// Two rules meet where the log or Toolkit's reader of it breaks: a merge never counts from a record that could not be read
+// (recordOf, newestItems), and a call that needs no record runs on (recordOf loads its readers only when it reads one). The
+// hook pack's F.transcript-* rows break the readers on disk, before the hook starts, where these break them as it runs.
+test('a broken log, or a broken reader of it, refuses the merge and never a harmless call', t => {
+  const failure = code => Object.assign(new Error(code), { code });
+  // Loading a reader gives what `load` does.
+  const reader = (name, load) => () => {
+    const real = Module._load;
+    t.mock.method(Module, '_load', function loaded(request, ...others) { return request.endsWith(`toolkit-transcript-${name}.cjs`) ? load() : real.call(this, request, ...others); });
+  };
+  const throwing = code => () => { throw failure(code); };
+  const noRight = () => {
+    const real = fs.openSync;
+    t.mock.method(fs, 'openSync', (file, ...others) => { if (String(file).endsWith('.jsonl')) throw failure('EACCES'); return real(file, ...others); });
+  };
+  // The first read of the log works and every later one fails.
+  const midway = () => {
+    const open = fs.openSync, read = fs.readSync, logs = new Set();
+    let reads = 0;
+    t.mock.method(fs, 'openSync', (file, ...others) => { const handle = open(file, ...others); logs[String(file).endsWith('.jsonl') ? 'add' : 'delete'](handle); return handle; });
+    t.mock.method(fs, 'readSync', (handle, ...others) => { if (logs.has(handle) && (reads += 1) > 1) throw failure('EIO'); return read(handle, ...others); });
+  };
+  const harmless = file => {
+    const out = claudeHook.respond('PreToolUse', { cwd: world.repo, session_id: SESSION, transcript_path: file, hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: 'node --version' } }, { registryOptions: world.registryOptions, environment: {} });
+    return out.hookSpecificOutput?.permissionDecision ?? out.decision ?? '';
+  };
+  const wrongly = (counted, file) => [counted && 'the merge counts', harmless(file) && 'a harmless call is refused'].filter(Boolean).join(', ');
+  const OWN = opened('human') + REPLY;
+  const RECORD = {
+    ...Object.fromEntries(['tail', 'head'].flatMap(name => [
+      [`the ${name} reader throws`, [OWN, reader(name, throwing('ERR'))]],
+      [`the ${name} reader is missing`, [OWN, reader(name, throwing('MODULE_NOT_FOUND'))]],
+      [`the ${name} reader's own file is what is missing`, [OWN, reader(name, throwing('ENOENT'))]],
+      [`the ${name} reader is empty`, [OWN, reader(name, () => ({}))]],
+    ])),
+    'the log is gone': [OWN, file => fs.rmSync(file)],
+    'no right to read the log': [OWN, noRight],
+    'the log is empty': [OWN, file => fs.truncateSync(file, 0)],
+    'the read fails in the middle': [OWN, midway],
+    'out of time: its row is never whole': [opened('human').slice(0, 40), () => {}],
+  };
+  const judge = (sender, file, change) => {
+    change(file);
+    try { return wrongly(firstOwn([{ sender }], Date.now()).entry, file); } finally { t.mock.restoreAll(); }
+  };
+  assert.deepEqual(wrongIn(RECORD, ([after, change]) => sentWith(REPLY, after, { judge: (sender, file) => judge(sender, file, change) })), []);
+  assert.equal(sentWith(REPLY, OWN, { judge: (sender, file) => judge(sender, file, () => {}) }), 'the merge counts', 'whole, it counts');
+  // The newest list, read as the message comes. It stands a megabyte back, so the read takes more than one step.
+  const LIST = { 'no right to read the log': noRight, 'the read fails in the middle': midway, 'the log is empty': file => fs.truncateSync(file, 0), 'the log is gone': file => fs.rmSync(file) };
+  const answered = change => {
+    const file = transcript([row(list(MERGE)), row('x'.repeat(1536 * 1024))]);
+    change(file);
+    try { return wrongly(claude('1. merge 9', [], { file }).stored.length, file); } finally { t.mock.restoreAll(); }
+  };
+  assert.deepEqual(wrongIn(LIST, answered), []);
+  assert.equal(answered(() => {}), 'the merge counts', 'whole, it counts');
 });

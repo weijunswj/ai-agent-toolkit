@@ -252,11 +252,11 @@ function commitFiles(lane, sha) {
 }
 
 // #1808, PR 1891 G2 M4: the merge bump moves a gate the branch changed, and the reader that proves a
-// commit changes only version stamps (toolkit-issue-closure.cjs trainBumpFiles, used by the carry reader
+// commit changes only version stamps (toolkit-train-bump.cjs trainBumpFiles, used by the carry reader
 // and the issue-closure train check) refused it, so a PASS did not carry over a solo landing's bump and an
 // owner-test train was not proved a train. Red-first: false for the real bump commit and its revert.
 test('red-first: the real --next bump that moves a gate, and eject\'s revert of it, read as version-only', (t) => {
-  const { trainBumpFiles } = require('../scripts/toolkit-issue-closure.cjs');
+  const { trainBumpFiles } = require('../scripts/toolkit-train-bump.cjs');
   const lane = gatedLane(t, nextVersion(TOOLKIT_VERSION, 'major'));
   const bumped = lane.bump('--next', 'patch', '--base', 'base');
   assert.equal(bumped.status, 0, bumped.stderr || bumped.stdout);
