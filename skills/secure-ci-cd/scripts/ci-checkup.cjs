@@ -25,7 +25,8 @@
 //     "concurrent_jobs": 40, "concurrent_jobs_until": "2026-12-31",
 //     "ignore": [ { "check": "scripts.untested", "path": "tools/once.sh", "reason": "..." } ] }
 // `concurrent_jobs_until` is the last day (UTC) `concurrent_jobs` holds, for a plan that ends; after it the default counts.
-// Every ignore entry needs a reason; a path ending in "/" covers the whole folder. For speed.shards an
+// Every ignore entry needs a reason; a path ending in "/" covers the whole folder. "says" is optional: words of
+// the finding it answers, so another finding of that check in the same file still shows. For speed.shards an
 // entry may name one "job" ("<workflow> / <job>", as the report prints it) and "up_to_seconds", the longest
 // measured time its reason holds for: a slower job shows again. An entry with any other key is not used, and
 // the report names the key.
@@ -66,7 +67,7 @@ const TEST_PATTERNS = Object.freeze([
 // Enterprise 500); `concurrent_jobs` in the settings file sets the account's own cap.
 const DEFAULT_CONCURRENT_JOBS = 20;
 const MIN_REASON = 12;
-const IGNORE_KEYS = ['check', 'path', 'reason', 'job', 'up_to_seconds'];
+const IGNORE_KEYS = ['check', 'path', 'reason', 'says', 'job', 'up_to_seconds'];
 
 const SKIP_DIRS = new Set(['.git', 'node_modules', '.tmp', 'dist', 'build', 'vendor', '.venv', 'venv', '__pycache__', 'target', 'coverage', '.next', '.cache']);
 const SCRIPT_EXT = /\.(cjs|js|mjs|ts|py|sh|ps1)$/;
@@ -237,6 +238,7 @@ function loadSettings(root, now) {
     if (!CHECKS[entry.check]) errors.push(`ignore[${index}].check must be one of ${Object.keys(CHECKS).join(', ')}`);
     if (typeof entry.path !== 'string' || !entry.path.trim()) errors.push(`ignore[${index}].path must be a repository path`);
     if (typeof entry.reason !== 'string' || entry.reason.trim().length < MIN_REASON) errors.push(`ignore[${index}] needs a reason of at least ${MIN_REASON} characters`);
+    if (entry.says !== undefined && (typeof entry.says !== 'string' || !entry.says.trim())) errors.push(`ignore[${index}].says must be words of the finding as the report prints it`);
     if ((entry.job !== undefined || entry.up_to_seconds !== undefined) && entry.check !== 'speed.shards') errors.push(`ignore[${index}].job and up_to_seconds go with speed.shards only`);
     if (entry.job !== undefined && (typeof entry.job !== 'string' || !entry.job.trim())) errors.push(`ignore[${index}].job must be a job name as the report prints it`);
     if (entry.up_to_seconds !== undefined && (!Number.isFinite(entry.up_to_seconds) || entry.up_to_seconds <= 0)) errors.push(`ignore[${index}].up_to_seconds must be a positive number of seconds`);
@@ -1355,7 +1357,7 @@ function relevant(entry, changed) {
 function ignoredBy(entry, ignore) {
   const rel = entry.path.replace(/:\d+$/, '');
   return ignore.find((rule) => rule.check === entry.check && (rule.path.endsWith('/') ? `${rel}/`.startsWith(rule.path) : rule.path === rel)
-    && (rule.job === undefined || rule.job === entry.facts.job) && (rule.up_to_seconds === undefined || entry.facts.seconds <= rule.up_to_seconds));
+    && (rule.says === undefined || entry.message.includes(rule.says)) && (rule.job === undefined || rule.job === entry.facts.job) && (rule.up_to_seconds === undefined || entry.facts.seconds <= rule.up_to_seconds));
 }
 
 function checkup(root, options = {}) {

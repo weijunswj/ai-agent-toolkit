@@ -10,11 +10,10 @@
 const children = require('node:child_process');
 const path = require('node:path');
 
-// (`merge-tree` writes the tree of a merge of two commits as well, and the first run left it there.)
-const READS = new Set(['cat-file', 'diff', 'diff-tree', 'log', 'ls-tree', 'merge-base', 'merge-tree', 'rev-list', 'rev-parse', 'show']);
+const READS = new Set(['cat-file', 'diff', 'diff-tree', 'log', 'ls-tree', 'merge-base', 'rev-list', 'rev-parse', 'show']);
 // A whole id, its parents, its commit or tree, a file in it, or a range that ends at another whole id.
 const ID = /^[0-9a-f]{40}(?:(?:\^(?:\d+|\{(?:commit|tree)?\})?)*(?::[^\0]*)?|\.{2,3}[0-9a-f]{40})$/;
-const FLAG = /^(?:-\d+|-[lrsz]|--(?:batch|batch-check|first-parent|full-tree|ignore-submodules=none|is-ancestor|name-only|no-messages|no-relative|no-renames|no-show-signature|parents|quiet|remerge-diff|reverse|verify|write-tree))$/;
+const FLAG = /^(?:-\d+|-[lrsz]|--(?:batch|batch-check|first-parent|full-tree|ignore-submodules=none|is-ancestor|name-only|no-relative|no-renames|no-show-signature|parents|quiet|remerge-diff|reverse|verify))$/;
 // Every best common ancestor of two commits; of any other command it is every branch.
 const ALL_OF = { 'merge-base': '--all' };
 // What may stand before the command: neither changes what a kept question answers from one time to the next.

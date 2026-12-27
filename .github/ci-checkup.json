@@ -17,16 +17,19 @@
     {
       "check": "speed.concurrency",
       "path": ".github/workflows/personal-data-guard.yml",
+      "says": "cancel-in-progress with edited in the types",
       "reason": "An edit cancels the older run on purpose, because the newest title and body must be the ones checked. The last 10 green runs (27 December 2026) took 16 to 40 seconds."
     },
     {
       "check": "speed.concurrency",
       "path": ".github/workflows/plain-text.yml",
+      "says": "no concurrency group",
       "reason": "It is one job whose last 10 green runs (27 December 2026) took 14 to 59 seconds, so a run for an older commit holds one slot for a minute at most."
     },
     {
       "check": "speed.slots",
       "path": ".github/workflows/validate.yml",
+      "says": "one Validate run started 22 jobs",
       "reason": "Validate starts 22 jobs, and at most 19 ran at once in the last 10 green main runs (27 December 2026). 17 of them are hook pack groups, kept apart so each stays inside its time budget. Fewer, longer groups would free slots but could end after the test legs, which set the landing time today."
     },
     {
@@ -37,6 +40,7 @@
     {
       "check": "hygiene.masked",
       "path": ".github/workflows/toolkit-shard-timings.yml",
+      "says": "step \"Mint the publish token\"",
       "reason": "The App token mint step may fail so the next step can print the fixed sign-in message naming the App's variable and secret instead of GitHub's own text; that step reads the outcome and fails the job itself."
     },
     {

@@ -40,7 +40,6 @@ const LASTS = [
   ['whether a commit is an ancestor of another, when it is', ['merge-base', '--is-ancestor', one, two]],
   ['the files a commit has at a path', ['ls-tree', '-z', '--name-only', one, 'a.txt']],
   ['the sizes of those files, their names as they are', ['-c', 'core.quotePath=false', 'ls-tree', '-l', '-z', one, '--', 'a.txt']],
-  ['the tree of a merge of two commits', ['merge-tree', '--write-tree', '--no-messages', one, two]],
   ['the message of a commit, shown alone', ['show', '-s', '--no-show-signature', '--format=%B', two]],
   ['ids, parents and messages of a range', ['log', '--first-parent', '--format=%x01%H %P%x09%s', `${one}..${two}`]],
 ];
@@ -109,7 +108,7 @@ const CHANGES = [
   ['the files of a branch at a path', () => ['ls-tree', '--name-only', '-l', 'main', 'a.txt'], commit],
   ['the common ancestor of a commit and a branch', () => ['merge-base', '--all', git('rev-parse', 'HEAD'), 'main'], commit],
   ['a commit on all branches, beside another', () => ['rev-list', '--all', one], commit],
-  ['a merge of a commit and a branch', () => ['merge-tree', '--write-tree', '--no-messages', one, 'main'], commit],
+  ['a merge of two commits, which settings and an attributes file rule', () => ['merge-tree', '--write-tree', '--no-messages', one, two], () => fs.writeFileSync(path.join(root, '.gitattributes'), '*.txt -merge\n')],
   ['a file whose name a setting shows, with another setting before the command', () => ['-c', `user.name=${count}`, 'rev-parse', two], () => {}],
   ['the folder a question is asked from', () => ['rev-parse', '--abbrev-ref', '--show-toplevel', 'HEAD'], () => git('checkout', '-qb', 'moved')],
 ];

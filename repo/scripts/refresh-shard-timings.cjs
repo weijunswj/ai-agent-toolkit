@@ -203,7 +203,7 @@ function greenRuns(root, named, now) {
   }
   const list = JSON.parse(command('gh', ['run', 'list', '--workflow', WORKFLOW_FILE, '--branch', BRANCH, '--event', 'push', '--status', 'success', '--limit', String(RUNS), '--json', fields], { cwd: root }));
   if (!list.length) throw new Error(`no successful ${WORKFLOW_FILE} run on ${BRANCH} was found`);
-  return list.filter((run, index) => index === 0 || now - Date.parse(run.createdAt) <= RUN_DAYS * 86400000);
+  return list.filter((run, index) => index === 0 || !(now - Date.parse(run.createdAt) > RUN_DAYS * 86400000));
 }
 
 const runNames = (runs) => runs.map((run) => `${run.databaseId} (${run.headSha.slice(0, 7)})`).join(', ');

@@ -208,7 +208,7 @@ test('settings: an entry with an unknown key is not used and is named, and every
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const result = spawnSync(process.execPath, [SCRIPT, '--repo', dir, '--no-github'], { encoding: 'utf8' });
   assert.equal(result.status, 0, result.stderr);
-  assert.match(result.stdout, /^GAP {3}settings\.ignore {2}\.github\/ci-checkup\.json: ignore\[0\] has the unknown key "upto", so this entry is not used and hides nothing\. Fix: use only check, path, reason, job, up_to_seconds\.$/m);
+  assert.match(result.stdout, /^GAP {3}settings\.ignore {2}\.github\/ci-checkup\.json: ignore\[0\] has the unknown key "upto", so this entry is not used and hides nothing\. Fix: use only check, path, reason, says, job, up_to_seconds\.$/m);
   assert.match(result.stdout, /^\S+ +scripts\.untested {2}tools\/once\.sh/m, 'what it hid shows again');
   assert.doesNotMatch(result.stdout, /matched nothing/, 'and nobody is told to remove it as unused');
   // A report on one change names it too, though the change touches no settings.
