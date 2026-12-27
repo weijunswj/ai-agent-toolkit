@@ -4,6 +4,7 @@
 // whether it counts. The merge hold (toolkit-merge-hold.cjs) says what an approval is worth, records it and spends it.
 
 const MAX_PROMPT_CHARS = 8000;
+const LONGEST = `${MAX_PROMPT_CHARS.toLocaleString('en-GB')} characters`;
 const SLUG = '[A-Za-z0-9._-]+\\/[A-Za-z0-9._-]+';
 const MAX_APPROVAL_LINE = 200;
 // The closed approval shape (owner decision of 13 Dec 2026): a typed approval is one whole line of
@@ -47,14 +48,47 @@ const SHAPE_START = new RegExp(`^${SHAPE_BLANK}*\`{0,3}${SHAPE_BLANK}*${SHAPE_OP
 // What the chat is told when a line holds merge and a number but is not the shape (recordPromptNote).
 const SHAPE_TEXT = 'a typed merge approval is one line that is only `merge 618`, with an optional `yes, ` or `ok, ` before it, `PR` before the number, `#618`, `owner/name#618` or the pull request link for the number, a list such as `merge 601, 605 and 609` (only numbers, or only `owner/name#N` and links), `at <sha>` after a single pull request, and one `.` or `!` at the end';
 // One list marker: a bullet, a checkbox, (1), 1. 1) 1: (not the start of a time such as 17:00), or a
-// letter marker such as a) or b. A fence is looked for under any number of them (approvalsIn).
-const LIST_MARKER = /^\s*(?:[-*+\u2022]|\[[ x]?\]|\(\d{1,4}\)|\d{1,4}[.):](?!\d)|[a-z][.)](?!\d+\s))\s*/i;
+// letter marker such as a) or b. A fence is looked for under any number of them (openedBlock).
+const LIST_MARKER = /^\s*(?:[-*+\u2022]|\[[ x]?\]|\(\d{1,9}\)|\d{1,9}[.):](?!\d)|[a-z][.)](?!\d+\s))\s*/i;
 
 const PROMPT_LINES = /\r\n|[\n\r\v\f\x1c-\x1e\u0085\u2028\u2029]/;
 
 // A fenced code block's opening or closing line (``` or ~~~, after any indent or list marker); a
 // backtick fence never has a backtick after its run, so ```merge 618``` is a code span, not a fence.
 const FENCE = /^(`{3,})[^`]*$|^(~{3,})/;
+// The line ends Markdown knows. In a message that has them, what PROMPT_LINES breaks off elsewhere is no line of its own, so
+// it opens or closes nothing for sure.
+const LINE_ENDS = /\r\n|[\n\r]/;
+// Characters nobody sees, which hide no opening line.
+const HIDDEN = /\p{Default_Ignorable_Code_Point}/gu;
+// What stands before the ticks of a line that surely opens a block: blanks, bullets and 1. (another number may be text).
+const SURE_OPENING = /^[ \t]*(?:(?:[-*+]|1[.)])[ \t]+)*(?=`{3}|~{3})/;
+const CLOSING = /^([ \t]*)(`{3,}|~{3,})[ \t]*$/;
+// How many columns a text takes, a tab going on to the next fourth one as in Markdown.
+const columnsOf = text => [...text].reduce((columns, sign) => columns + (sign === '\t' ? 4 - columns % 4 : 1), 0);
+
+// The code block a line may open: { ticks, column }, or null. The rule: whatever may open a block opens it, and only what
+// surely ends that block closes it, so a line never counts where Markdown may show it as code. `column` is where the ticks
+// stand, Infinity where no line can be known to close the block: it then runs to the end of the message.
+function openedBlock({ raw, whole }) {
+  let text = raw.replace(HIDDEN, '').trim();
+  while (LIST_MARKER.test(text)) text = text.replace(LIST_MARKER, '');
+  const [, ticks, tildes] = FENCE.exec(text) ?? [];
+  if (!ticks && !tildes) return null;
+  const before = whole ? SURE_OPENING.exec(raw) : null;
+  return { ticks: ticks || tildes, column: before ? columnsOf(before[0]) : Infinity };
+}
+
+// The block that is open after a line inside `block`, or null where the line closes it: nothing but the same marks, as many
+// or more, in the column of the opening ones (or up to three blanks in). A line further left may end the list item that
+// holds the block, and the next ticks then open another, so nothing closes it for sure any more.
+function blockAfter(block, { raw, whole }) {
+  const [, blanks, ticks] = (whole && CLOSING.exec(raw)) || [];
+  const column = columnsOf(blanks ?? /^[ \t]*/.exec(raw)[0]);
+  if (ticks?.startsWith(block.ticks) && column >= block.column && column <= Math.max(block.column, 3)) return null;
+  return column < block.column && /[^ \t]/.test(raw) ? { ...block, column: Infinity } : block;
+}
+
 // A line without its blanks at the ends and one matching run of 1 to 3 backticks around it.
 function shapeLine(line) {
   const trimmed = line.replace(/^[ \t]+|[ \t]+$/g, '');
@@ -100,63 +134,69 @@ function numberedLine(raw) {
   return { number: Number(number), text, approval: items?.length === 1 ? items[0] : null };
 }
 
+// Whether a line names a merge and a number, so that somebody may have meant it as an approval.
+const namesMerge = line => /merge/i.test(line) && /\d/.test(line);
+
+// What the chat is told when a plain message has a line with merge and a number but no line in the
+// approval shape: nothing was approved, the shape, and that the merge card is the normal way.
+const SHAPE_NOTE = `Toolkit recorded no merge approval from this message: ${SHAPE_TEXT}, and nothing else on the line, in a message of at most ${LONGEST}. The merge card is the normal way to approve (the hold shows it when the merge runs); a typed line is the fallback. Do not ask the user to type it again unless they want to approve.`;
+
+// What the chat is told of a message past the limit with such a line in it.
+const CUT_NOTE = `Toolkit recorded no merge approval from this message: it is longer than the ${LONGEST} Toolkit reads of one, and what stands past them may change what a merge line in it means. If the user meant to approve a merge with it, tell them in one line that it did not count and how to approve it; where this app has a merge card, the card asks them when the merge runs.`;
+
+// What the chat is told of a merge line that a code block with no sure end took with it.
+const BLOCK_NOTE = 'Toolkit did not count a merge line in this message: it stands behind a code block whose end is not clear, so it may be part of the code. A block ends for sure only at a line with nothing but the marks that opened it, right below them. If the user meant to approve a merge with that line, tell them in one line that it did not count and that it does in a message of its own; where this app has a merge card, the card asks them when the merge runs.';
+
 // The approvals in one typed message, its lines with a list number (numberedLine), whether a line outside a fence held
-// merge and a number without being either, and whether anything at all stands beside the numbered lines, a fence and what
-// the limit leaves unread included: { found: [{ repository|null, pr, sha|null }], numbered, missed, loose }. Only the first
-// MAX_PROMPT_CHARS characters are read, and a line that limit cuts ("merge 618" to "merge 61") approves
-// nothing. No line inside a fenced code block counts, so pasted output in a fence carries no approval; a
-// fence left open runs to the end of the message.
+// merge and a number without being either, and whether anything at all stands beside the numbered lines, a fence
+// included: { found: [{ repository|null, pr, sha|null }], numbered, missed, loose, cutNote, note }. `cutNote` is what the chat
+// is told where a merge line was left out and none counts, `note` the same beside lines that may, each '' for nothing to say.
+// A message longer than MAX_PROMPT_CHARS approves nothing, whatever stands past them, blanks too.
+// The failure that prevents: "1. merge 5", "Do not do it yet" and blanks past the limit lost its last line without a word
+// and approved the merge. No line inside a fenced code block counts, so pasted output in a fence carries no approval; one
+// with no sure end runs to the end of the message, and a merge line in it is told (BLOCK_NOTE).
 function readApprovals(prompt) {
   const found = [];
   const numbered = [];
   let missed = false;
-  let fence = null;
-  const text = String(prompt || '');
-  let loose = text.slice(MAX_PROMPT_CHARS).trim() !== '';
-  const lines = text.slice(0, MAX_PROMPT_CHARS).split(PROMPT_LINES);
-  if (text.length > MAX_PROMPT_CHARS && !PROMPT_LINES.test(text[MAX_PROMPT_CHARS])) {
-    const start = MAX_PROMPT_CHARS - lines.pop().length;
-    const cut = text.slice(start, MAX_PROMPT_CHARS + MAX_APPROVAL_LINE).split(PROMPT_LINES)[0];
-    missed = /merge/i.test(cut) && /\d/.test(cut);
-  }
-  for (const raw of lines) {
-    // A fence is looked for under every list marker, however many, and zero-width characters do
-    // not hide it.
-    let fenceText = raw;
-    for (let strip = 0; strip < MAX_APPROVAL_LINE && LIST_MARKER.test(fenceText); strip += 1) fenceText = fenceText.replace(LIST_MARKER, '');
-    fenceText = fenceText.replace(/[\u200b-\u200d\u2060]/g, '').trim();
-    if (fence) {
-      // Closed only by a line of the same fence character, at least as long.
-      if (fenceText.length >= fence.length && fenceText === fence[0].repeat(fenceText.length)) fence = null;
-      continue;
-    }
-    const marker = FENCE.exec(fenceText);
-    if (marker) { fence = marker[1] || marker[2]; loose = true; continue; }
+  let loose = false;
+  let block = null, inBlock = [];
+  // A byte order mark at its head is no part of the first line.
+  const text = String(prompt || '').replace(/^\ufeff/, '');
+  if (text.length > MAX_PROMPT_CHARS) return { found, numbered, missed, loose: true, cutNote: text.split(PROMPT_LINES).some(namesMerge) ? CUT_NOTE : '', note: '' };
+  const lines = text.split(LINE_ENDS.test(text) ? LINE_ENDS : PROMPT_LINES).flatMap(line => line.split(PROMPT_LINES).map((raw, at, parts) => ({ raw, whole: parts.length === 1 })));
+  for (const line of lines) {
+    const { raw } = line;
+    if (block) { block = blockAfter(block, line); inBlock.push(raw); continue; }
+    block = openedBlock(line);
+    if (block) { loose = true; inBlock = []; continue; }
     const items = shapeApprovals(shapeLine(raw));
-    const line = items ? null : numberedLine(raw);
-    if (line) numbered.push(line);
+    const answer = items ? null : numberedLine(raw);
+    if (answer) numbered.push(answer);
     else if (raw.trim()) loose = true;
     if (items) found.push(...items);
-    else if (!line?.approval && /merge/i.test(raw) && /\d/.test(raw)) missed = true;
+    else if (!answer?.approval && namesMerge(raw)) missed = true;
   }
-  return { found, numbered, missed, loose };
+  const note = block && inBlock.some(raw => shapeApprovals(shapeLine(raw)) || numberedLine(raw)?.approval) ? BLOCK_NOTE : '';
+  return { found, numbered, missed, loose, cutNote: found.length || numbered.some(line => line.approval) ? '' : note, note };
 }
 
 // The approvals in one typed message: [{ repository|null, pr, sha|null }].
 function approvalsIn(prompt) { return readApprovals(prompt).found; }
 
-// Whether a message holds a merge line, with a list number in front of it or without.
+// Whether a message holds a merge line, with a list number in front of it or without, and what the chat is told where the
+// only ones were left out: { holds, cutNote }.
 function holdsMergeLine(prompt) {
-  const { found, numbered } = readApprovals(prompt);
-  return found.length > 0 || numbered.some(line => line.approval);
+  const { found, numbered, cutNote } = readApprovals(prompt);
+  return { holds: found.length > 0 || numbered.some(line => line.approval), cutNote };
 }
 
-// The merge lines one prompt can approve with, whichever chat it is in: { message, found, numbered, missed, loose }, with
+// The merge lines one prompt can approve with, whichever chat it is in: { message } and what readApprovals gives, with
 // `message` as `gate` (the governance gate module) reads the prompt, and no line where its markup bars it.
 function mergeLines(prompt, gate) {
   const message = gate.ownerMessage(prompt);
   const barred = message.wrapped ? !message.approvalEligible : message.markup || gate.hasFrameMarkup(message.text);
-  return { message, ...(barred ? { found: [], numbered: [], missed: false, loose: false } : readApprovals(message.text)) };
+  return { message, ...(barred ? { found: [], numbered: [], missed: false, loose: false, cutNote: '', note: '' } : readApprovals(message.text)) };
 }
 
 // Whether a line could become an approval when the host cuts it: it starts with the shape's opening
@@ -164,4 +204,4 @@ function mergeLines(prompt, gate) {
 // becomes the shape, and every line the reader counts starts this way (the brief check, S2).
 function shapeStart(line) { return SHAPE_START.test(line) || NUMBERED_START.test(line); }
 
-module.exports = Object.freeze({ MAX_APPROVAL_LINE, PROMPT_LINES, SHAPE_TEXT, SLUG, approvalsIn, holdsMergeLine, mergeLines, mergesNamed, shapeStart });
+module.exports = Object.freeze({ MAX_APPROVAL_LINE, PROMPT_LINES, SHAPE_NOTE, SLUG, approvalsIn, holdsMergeLine, mergeLines, mergesNamed, shapeStart });

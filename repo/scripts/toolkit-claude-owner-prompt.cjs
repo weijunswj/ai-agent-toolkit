@@ -66,7 +66,8 @@ function unprovenCommand(words, sender) {
 
 // The same for a merge line with nothing to check its sender by: none was noted.
 function unprovenMerge(words) {
-  if (!require('./toolkit-typed-approval.cjs').holdsMergeLine(words)) return '';
+  const { holds, cutNote } = require('./toolkit-typed-approval.cjs').holdsMergeLine(words);
+  if (!holds) return cutNote;
   return 'Toolkit: this message holds a merge approval line behind a note the app put in front of it, and Toolkit could not tell that the user typed it, so it recorded no approval. Run the merge when it is due: Toolkit\'s merge card asks the user.';
 }
 
