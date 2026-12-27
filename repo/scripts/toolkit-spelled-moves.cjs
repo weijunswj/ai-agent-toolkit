@@ -33,16 +33,19 @@ const FOR = /^for[ \t]+([A-Za-z_]\w*)[ \t]+in(?=\s)/;
 const TOP_FOLDER = /(?<=["=\s])\$\(git rev-parse --show-toplevel(?: 2> ?\/dev\/null)?\)/g;
 // The name the top folder's value has while the line is read.
 const TOP = 'TOOLKIT_TOP_FOLDER';
-// One output joined to another (`2>&1`), which the folder guard's reader parts at the `&`.
-const JOINED_OUTPUT = /(?:(?<=[\s)}])\d)?>&[012](?=[\s;|&)]|$)/g;
+// A blank that bash does not take as one, so it is part of a word there (a form feed, a carriage return, a wide space).
+const ODD_BLANK = /[^\S \t\n]/;
+// One output joined to another (`2>&1`), which the folder guard's reader parts at the `&`. It stands by itself: what is
+// glued to it is another file number or a word (`10>&1`, `{T}>&1`).
+const JOINED_OUTPUT = /(?<=^|(?:^|[^\\])[ \t\n])\d?>&[012](?=[ \t\n;|&)]|$)/g;
 const PROGRAM = /^(?:python3?|node)(?:\.exe)?$/;
 // The most a command may do (PlainReads.reach) in a line that writes a file of each kind.
 const LAST = { script: 0, note: 1, code: 2 };
 const MOST_READINGS = 64;
 // The longest line, its here-documents aside, read here.
 const MOST_CHARS = 10_000;
-// Where the output of a `( ... )` may go on to: a pipe, a value, a file.
-const ONWARD = /\$\(|(?<!\|)\|(?!\|)|\)(?:\s|\\\n)*(?:\d|&)?>/;
+// Where the output of a `( ... )`, or of what stands before a `&`, may go on to: a pipe, a value, a file.
+const ONWARD = /\$\(|(?<!\|)\|(?!\|)|&>|\)(?:\s|\\\n)*\d*<?>/;
 // A `sed` script that only swaps text, with no flag that writes a file or runs a command.
 const SED_SWAPS = /^s([/|#,:!@])(?:(?!\1)[^\\\n]|\\[^\n])*\1(?:(?!\1)[^\\\n]|\\[^\n])*\1[gpI\d]*$/;
 
@@ -94,8 +97,8 @@ class SpelledLine {
   // The line read whole, or null. `partsOf` and `targetOf` are the folder guard's readers of a line's parts and
   // of where one moves, and `top()` gives the repository folder the line starts in.
   static read(given, { cwd, partsOf, targetOf, top }) {
-    if (/\r/.test(given) || given.includes(TOP)) return null;
-    // One whose end never comes, or is not certain, is no text here. (`\r`, `either` and `ways` only back up the
+    if (ODD_BLANK.test(given) || given.includes(TOP)) return null;
+    // One whose end never comes, or is not certain, is no text here. (`either` and `ways` only back up the
     // closed reader, which refuses what such a line leaves behind.)
     const { opened, either, ways } = documentsIn(given);
     if (typeof either === 'number' || ways?.length || opened.some(({ heredoc, fills, from, body }) => !heredoc?.plain || (fills && /[$`\\]/.test(given.slice(from, body))))) return null;
@@ -111,14 +114,17 @@ class SpelledLine {
     if (!takers.every(SpelledLine.#takesText)) return null;
     text = withEdits(text, markers);
     text = withEdits(text, commentsIn(text).map(({ from, to }) => ({ from, to, as: '' })));
-    text = text.replace(TOP_FOLDER, `\${${TOP}}`).replace(JOINED_OUTPUT, ' ');
+    text = text.replace(TOP_FOLDER, `\${${TOP}}`);
+    const split = partsOf(text);
+    // One in quotes stands inside a part, and may be in the name of a folder.
+    text = text.replace(JOINED_OUTPUT, (whole, at) => (split.some(part => part.at <= at && at + whole.length < part.at + part.raw.length) ? whole : ' '));
     // Each command behind such a word gets a line of its own, where the folder guard's reader sees a move.
     text = withEdits(text, partsOf(text).flatMap(({ at, raw }) => { const [lead] = BEFORE_COMMAND.exec(raw) ?? []; return lead ? [{ from: at, to: at + lead.length, as: lead.replace(/\S+/g, word => `${word}\n`) }] : []; }));
     const line = new SpelledLine(text, opened.map(({ from, body }) => given.slice(from, body)), cwd);
     // What python or node is given may write files of its own.
     if (takers.some(({ words }) => words[0].text !== 'cat')) line.#saved.add('code');
     if (!line.#all(partsOf(text), targetOf, top) || !line.#keepsSaved()) return null;
-    line.text = text.replace(READ, (whole, braced, plain) => line.#settled.get(braced ?? plain) ?? whole);
+    line.text = line.#filled(text);
     return line;
   }
 
@@ -127,6 +133,9 @@ class SpelledLine {
     const own = words.filter(word => !word.target && !word.fd);
     return PROGRAM.test(own[0]?.text) || (own[0]?.text === 'cat' && words.length === 3 && raw.includes('>'));
   }
+
+  // The text with each value in quotes for its name, since bash reads no operator or NAME= out of one (`$S>x`, `$S=x`).
+  #filled(text) { return text.replace(READ, (whole, braced, plain) => (this.#settled.has(braced ?? plain) ? `"${this.#settled.get(braced ?? plain)}"` : whole)); }
 
   #all(parts, targetOf, top) {
     if (this.text.includes(TOP)) {
@@ -150,8 +159,10 @@ class SpelledLine {
     const { at, raw } = part;
     const [front] = LEADS.exec(raw);
     const leads = front.split(/\s+/).filter(Boolean);
-    // `((`, and a `(` behind a word, which is a function, a list or a `<(...)`.
-    if (this.text.slice(at - 2, at) === '((' || (this.text[at + raw.length] === '(' && front.length < raw.length && !raw.endsWith('$'))) return false;
+    // `((`, a `(` behind a word, which is a function, a list or a `<(...)`, and what follows the `&` of a `>&` still in the
+    // text. What follows a $(...), or stands beside a backtick, is the rest of a command that the parting cut in two.
+    const before = this.text.slice(Math.max(0, at - 2), at);
+    if (/^(?:\(\(|[<>]&)$/.test(before) || /`/.test((before.at(-1) ?? '') + (this.text[at + raw.length] ?? '')) || (before.endsWith(')') && this.text.includes('$(')) || (this.text[at + raw.length] === '(' && front.length < raw.length && !raw.endsWith('$'))) return false;
     for (const lead of leads) if (lead === 'done') this.#loops.pop(); else if (/^(?:while|until)$/.test(lead)) this.#loops.push(null);
     this.#opened ||= leads.length > 0;
     let own = raw.slice(front.length);
@@ -164,7 +175,7 @@ class SpelledLine {
       // Its list is read as the words of a command that does nothing.
       own = own.replace(FOR, ':');
     }
-    const commands = readCommands(own.replace(READ, (whole, braced, plain) => this.#settled.get(braced ?? plain) ?? whole), { folder: this.#cwd, shell: 'posix' })?.[0];
+    const commands = readCommands(this.#filled(own), { folder: this.#cwd, shell: 'posix' })?.[0];
     if (!commands || commands.some(command => command.unsettles) || !commands.every(command => this.#takes(command))) return false;
     const alone = commands.length === 1;
     return this.#words(part, words, alone, targetOf) && (this.#still &&= commands.every(PlainReads.onlyLooks), true);
@@ -207,7 +218,8 @@ class SpelledLine {
       if (value === undefined) return true;
       if (!this.#opened && !part.sub && this.#stands(part.at) && !this.#mixes(part) && settable(set[1]) && PLAIN_VALUE.test(value)) this.#settled.set(set[1], value);
     }
-    const prints = /^(?:echo|printf)$/.test(head.text) && !(part.sub && this.#onward) && !part.redirect && !this.#blockOut;
+    // What an unquoted $(...) gives printf may be its `-v`, with a name to set.
+    const prints = (head.text === 'echo' || (head.text === 'printf' && !own.some(word => word.lost))) && !(part.sub && this.#onward) && !part.redirect && !this.#blockOut;
     const passes = alone && (prints || /^(?:exit|test|\[)$/.test(head.text));
     const readings = part.words.map(word => (word.lost ? null : this.#readings(word)));
     if (!passes && readings.some(texts => !texts)) return false;
