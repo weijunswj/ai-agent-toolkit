@@ -124,8 +124,8 @@ class GitFacts {
 // `transport` a function giving the call's GitHub transport and `always` the always-ask paths the whole landing changes
 // ([{ path, why }], the eligibility check's reasons). `facts`, where given, answers what a moved head needs in place of
 // GitHub (the train tool's --live file: carries, resolution, issueBody).
-// `reviews` is a function giving the merge train finder's readers of a review (verdictFor, standingProblem,
-// carryReader, taskPageText), and `memberTier` the train check's tier rule.
+// `reviews` is a function giving the merge train finder's readers of a review (standingProblem, carryReader,
+// taskPageText), and `memberTier` the train check's tier rule.
 class PullAsk {
   #repository; #list; #account; #git; #transport; #left; #always; #facts; #reviews; #memberTier;
 

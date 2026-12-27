@@ -48,11 +48,21 @@ test('no script, skill or plugin hook runs a pull request merge', () => {
         const source = fs.readFileSync(full, 'utf8');
         const loads = [...source.matchAll(/\brequire\s*\(([^)]*)\)/g)].map((match) => match[1].trim());
         // Repository identity already loads through governance state; its direct import normalises the target identity.
-        assert.deepEqual(loads.sort(), ["'../../skills/github-program-reconciler/scripts/own-account.cjs'", "'../../skills/github-program-reconciler/scripts/programme-state.cjs'", "'../../skills/github-program-reconciler/scripts/resolve-executable.cjs'", "'./toolkit-auto-merge-eligible.cjs'", "'./toolkit-checkout-exit.cjs'", "'./toolkit-copies-proof.cjs'", "'./toolkit-governance-binding.cjs'", "'./toolkit-governance-gate.cjs'", "'./toolkit-governance-ready.cjs'", "'./toolkit-governance-state.cjs'", "'./toolkit-host-launch.cjs'", "'./toolkit-landing-reader.cjs'", "'./toolkit-message-sender.cjs'", "'./toolkit-needs-you-merge.cjs'", "'./toolkit-plain-reads.cjs'", "'./toolkit-projects-cloud.cjs'", "'./toolkit-projects-delivery.cjs'", "'./toolkit-push-destinations.cjs'", "'./toolkit-push-reader.cjs'", "'./toolkit-repository-identity.cjs'", "'./toolkit-shell-call.cjs'", "'./toolkit-standing-merge.cjs'", "'./toolkit-typed-approval.cjs'", "'./toolkit-user-state.cjs'", "'node:crypto'", "'node:fs'", "'node:path'"]);
+        assert.deepEqual(loads.sort(), ["'../../skills/github-program-reconciler/scripts/own-account.cjs'", "'../../skills/github-program-reconciler/scripts/programme-state.cjs'", "'../../skills/github-program-reconciler/scripts/resolve-executable.cjs'", "'./toolkit-auto-merge-eligible.cjs'", "'./toolkit-checkout-exit.cjs'", "'./toolkit-copies-proof.cjs'", "'./toolkit-governance-binding.cjs'", "'./toolkit-governance-gate.cjs'", "'./toolkit-governance-ready.cjs'", "'./toolkit-governance-state.cjs'", "'./toolkit-host-launch.cjs'", "'./toolkit-landing-reader.cjs'", "'./toolkit-message-sender.cjs'", "'./toolkit-needs-you-merge.cjs'", "'./toolkit-numbered-approval.cjs'", "'./toolkit-plain-reads.cjs'", "'./toolkit-projects-cloud.cjs'", "'./toolkit-projects-delivery.cjs'", "'./toolkit-push-destinations.cjs'", "'./toolkit-push-reader.cjs'", "'./toolkit-repository-identity.cjs'", "'./toolkit-shell-call.cjs'", "'./toolkit-standing-merge.cjs'", "'./toolkit-typed-approval.cjs'", "'./toolkit-user-state.cjs'", "'node:crypto'", "'node:fs'", "'node:path'"]);
         // The user-state module (read only, proved with the governance scope above) gives it only the refused-merge step's text.
         assert.deepEqual([...source.matchAll(/require\('\.\/toolkit-user-state\.cjs'\)\.(\w+)/g)].map((match) => match[1]), ['refusedMergeStep']);
         // The reader of a typed approval reads only the message's text: it loads nothing.
         assert.doesNotMatch(fs.readFileSync(path.join(root, 'repo', 'scripts', 'toolkit-typed-approval.cjs'), 'utf8'), /\brequire\b|\bimport\b|\bprocess\.|\bfetch\s*\(/);
+        // The reader of a merge line with a list number reads the chat's own log, and that alone: through the tail reader,
+        // which only opens the file to read it. Of the owner-step store it takes only the reader of a step's text.
+        const numbered = fs.readFileSync(path.join(root, 'repo', 'scripts', 'toolkit-numbered-approval.cjs'), 'utf8');
+        assert.deepEqual([...numbered.matchAll(/\brequire\s*\(([^)]*)\)/g)].map((match) => match[1].trim()), ["'./toolkit-owner-steps.cjs'", "'./toolkit-owner-held-steps.cjs'", "'./toolkit-needs-you-list.cjs'", "'./toolkit-needs-you-merge.cjs'", "'./toolkit-typed-approval.cjs'", "'./toolkit-transcript-tail.cjs'"]);
+        assert.match(numbered, /const \{ shapedStep \} = require\('\.\/toolkit-owner-steps\.cjs'\);/);
+        assert.doesNotMatch(numbered, /\bimport\b|child_process|\bprocess\.|\bfetch\s*\(|node:|\bfs\b|\.request\(/);
+        const tail = fs.readFileSync(path.join(root, 'repo', 'scripts', 'toolkit-transcript-tail.cjs'), 'utf8');
+        assert.deepEqual([...tail.matchAll(/\brequire\s*\(([^)]*)\)/g)].map((match) => match[1].trim()), ["'node:fs'", "'./toolkit-transcript-head.cjs'"]);
+        assert.deepEqual([...new Set([...tail.matchAll(/\bfs\.(\w+)/g)].map((match) => match[1]))].sort(), ['closeSync', 'fstatSync', 'openSync', 'readSync', 'statSync']);
+        assert.deepEqual([...new Set([...tail.matchAll(/fs\.openSync\(([^)]*)\)/g)].map((match) => match[1]))], ["file, 'r'"]);
         // The layout of a merge that waits for the owner is text: it loads nothing, and every read is passed in.
         assert.doesNotMatch(fs.readFileSync(path.join(root, 'repo', 'scripts', 'toolkit-needs-you-merge.cjs'), 'utf8'), /\brequire\s*\(|\bimport\b|\bprocess\.|\bfetch\s*\(|\.request\(/);
         // The push reader it loads reads only the command's text: its one module is the shared shell reader.
@@ -109,17 +119,20 @@ test('no script, skill or plugin hook runs a pull request merge', () => {
         const train = fs.readFileSync(path.join(root, 'repo', 'scripts', 'toolkit-train-owner.cjs'), 'utf8');
         assert.deepEqual([...train.matchAll(/\brequire\s*\(([^)]*)\)/g)].map((match) => match[1].trim()), ["'node:child_process'", "'./toolkit-risk-tier.cjs'", "'./toolkit-owner-ask.cjs'", "'../../skills/github-program-reconciler/scripts/owner-ask.cjs'", "'../../skills/github-program-reconciler/scripts/issue-closure.cjs'", "'../../skills/github-program-reconciler/scripts/g2-verdict.cjs'", "'../../skills/github-program-reconciler/scripts/writer-standing.cjs'"]);
         // Its git calls go through the fact reader (GitFacts), which the always-ask rule's reads share: that file starts
-        // only git, and its GitHub requests are GETs. It is given what judges a review and a listed file.
+        // only git, and its GitHub requests are GETs. It is given what judges a review and a listed file, and loads the verdict
+        // reader the rule itself loads, which reads the text it is given.
         const asked = fs.readFileSync(path.join(root, 'repo', 'scripts', 'toolkit-owner-ask.cjs'), 'utf8');
-        assert.deepEqual([...asked.matchAll(/\brequire\s*\(([^)]*)\)/g)].map((match) => match[1].trim()), ["'node:child_process'", "'./toolkit-risk-tier.cjs'", "'../../skills/github-program-reconciler/scripts/owner-ask.cjs'"]);
-        assert.deepEqual([...asked.matchAll(/const \{ ([^}]*) \} = this\.#reviews\(\)/g)].map((match) => match[1]), ['standingProblem, verdictFor', 'carryReader, taskPageText'], 'the finder only judges reviews here');
+        assert.deepEqual([...asked.matchAll(/\brequire\s*\(([^)]*)\)/g)].map((match) => match[1].trim()), ["'node:child_process'", "'./toolkit-risk-tier.cjs'", "'../../skills/github-program-reconciler/scripts/owner-ask.cjs'", "'../../skills/github-program-reconciler/scripts/g2-verdict.cjs'"]);
+        assert.deepEqual([...asked.matchAll(/const \{ ([^}]*) \} = this\.#reviews\(\)/g)].map((match) => match[1]), ['standingProblem', 'carryReader, taskPageText'], 'the finder only judges reviews here');
         assert.equal([...asked.matchAll(/this\.#reviews\(\)/g)].length, 2);
         assert.deepEqual([...asked.matchAll(/this\.#run\(([^,]*)/g)].map((match) => match[1].trim()), ["'git'"]);
         assert.deepEqual([...asked.matchAll(/\.request\(([^)]*)\)/g)].map((match) => match[1]), ["'GET', endpoint, undefined, { timeoutMs }"]);
         assert.doesNotMatch(asked, /\bmutation\b|\bimport\s*\(|\bfetch\s*\(|node:https?\b|node:net\b|\bfs\b/);
         // The rule itself reads nothing: it loads the readers of a verdict, of a page's text, of who wrote it and of a path pattern.
         const rule = fs.readFileSync(path.join(root, 'skills', 'github-program-reconciler', 'scripts', 'owner-ask.cjs'), 'utf8');
-        assert.deepEqual([...new Set([...rule.matchAll(/\brequire\s*\(([^)]*)\)/g)].map((match) => match[1].trim()))], ["'./g2-verdict.cjs'", "'./github-page.cjs'", "'./writer-standing.cjs'", "'../../../repo/scripts/toolkit-risk-tier.cjs'"]);
+        assert.deepEqual([...new Set([...rule.matchAll(/\brequire\s*\(([^)]*)\)/g)].map((match) => match[1].trim()))], ["'./g2-verdict.cjs'", "'./github-page.cjs'", "'./own-account.cjs'", "'./writer-standing.cjs'", "'../../../repo/scripts/toolkit-risk-tier.cjs'"]);
+        // Of the account reader, which can ask who is signed in, it takes only whose comment one is, read from the comment.
+        assert.match(rule, /const \{ commentAuthor \} = require\('\.\/own-account\.cjs'\);/);
         // The page reader it takes GitHub's character references from is text alone: it loads nothing.
         assert.doesNotMatch(fs.readFileSync(path.join(root, 'skills', 'github-program-reconciler', 'scripts', 'github-page.cjs'), 'utf8'), /\brequire\s*\(|\bimport\s*\(|\bprocess\.|\bfetch\s*\(/);
         assert.doesNotMatch(rule, /\bimport\s*\(|child_process|\bprocess\.|\bfetch\s*\(|node:|\.request\(/);

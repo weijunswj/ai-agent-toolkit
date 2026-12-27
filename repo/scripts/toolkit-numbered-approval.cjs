@@ -84,21 +84,23 @@ const saysItem = (said, item) => said === item || (said.length > 12 && item.star
 const isCopy = ({ message, numbered }, items) => needsYouLists(message.text).length > 0
   || numbered.some(({ number, text, approval }) => !approval && items.has(number) && saysItem(words(text), words(items.get(number)[0].text)));
 
-// { found, note }: the approvals the numbered lines of one message give, and what the chat is told of the others.
+// { found, note }: the approvals one message gives, its bare lines' first and one for a merge it approves both ways, and what
+// the chat is told of the numbered lines that give none.
 // `read` is the message as toolkit-typed-approval.cjs mergeLines read it, `here` the repository of a bare number.
 function answered(read, { shown, here }) {
   const lines = read.numbered;
   const { items, why } = shown?.file ? newestItems(shown) : { why: 'none' };
   const copied = Boolean(items) && isCopy(read, items);
-  const found = [];
+  const found = [...read.found];
+  const isFound = ({ pr, repository }) => found.some(one => one.pr === pr && sameName(one.repository ?? here, repository));
   const missed = [];
   for (const { number, approval } of lines.filter(line => line.approval)) {
     const wanted = { pr: approval.pr, repository: approval.repository ?? here };
     const twice = lines.filter(line => line.number === number).length > 1;
     const isThat = () => items.has(number) && isMergeOf(items.get(number), wanted, here);
     const reason = typeof wanted.repository !== 'string' ? 'nowhere' : why ?? (copied ? 'copy' : twice ? 'twice' : isThat() ? null : 'other');
-    if (reason === null) found.push(approval);
-    else missed.push(`"${number}. merge ${approval.repository ? `${approval.repository}#` : ''}${approval.pr}" (${WHY[reason](number, `pull request ${approval.pr}`)})`);
+    if (reason === null && !isFound(wanted)) found.push(approval);
+    if (reason !== null) missed.push(`"${number}. merge ${approval.repository ? `${approval.repository}#` : ''}${approval.pr}" (${WHY[reason](number, `pull request ${approval.pr}`)})`);
   }
   return { found, note: missed.length ? `Toolkit did not record ${missed.join(', ')}. A merge line with a list number counts only where that item is that merge; on a line of its own without the number it counts as it stands. Tell the user in one line that it did not count and how to approve it.` : '' };
 }
