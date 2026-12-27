@@ -294,8 +294,10 @@ test('Windows hook commands never run a planted node or powershell from the open
     "'use strict';\nlet input = '';\nprocess.stdin.on('data', (chunk) => { input += chunk; }).on('end', () => { process.stdout.write(JSON.stringify({ real_helper_hook: true, input: JSON.parse(input) })); });\n");
   // The turn-end checkpoint stand-in records its input in a file and answers, as the hook does for a builder whose work is only here.
   const checkpointMarker = path.join(root, 'checkpoint-input.txt');
+  const startedMarker = path.join(root, 'checkpoint-started.txt');
+  const launches = [];
   writeFile(path.join(pluginRoot, 'repo', 'scripts', 'toolkit-programme-checkpoint-hook.cjs'),
-    `'use strict';\nconst fs = require('node:fs');\nfs.appendFileSync(${JSON.stringify(checkpointMarker)}, fs.readFileSync(0, 'utf8') + '\\n');\nprocess.stdout.write(JSON.stringify({ decision: 'block', reason: 'caf\\u00e9' }) + '\\n');\nprocess.exitCode = 2;\n`);
+    `'use strict';\nconst fs = require('node:fs');\nfs.appendFileSync(${JSON.stringify(checkpointMarker)}, fs.readFileSync(0, 'utf8') + '\\n');\nfs.appendFileSync(${JSON.stringify(startedMarker)}, process.argv.slice(2).join(' ') + '\\n');\nprocess.stdout.write(JSON.stringify({ decision: 'block', reason: 'caf\\u00e9' }) + '\\n');\nprocess.exitCode = 2;\n`);
   const opened = path.join(root, 'opened folder');
   for (const name of ['node.bat', 'node.cmd', 'powershell.bat', 'powershell.cmd']) writeFile(path.join(opened, name), '@echo planted>"%~dp0planted-marker.txt"\r\n');
   const powershellPath = setup.defaultWindowsPowerShellPath();
@@ -311,15 +313,44 @@ test('Windows hook commands never run a planted node or powershell from the open
     const helper = runWindowsCommand(exe, args(installedWindowsCommand(pluginRoot, 'PreToolUse')), { cwd: opened, env, input: hookInput, windowsVerbatimArguments: shell === 'cmd' });
     assert.equal(helper.status, 0, `${shell}: ${helper.stderr}`);
     assert.deepEqual(JSON.parse(helper.stdout), { real_helper_hook: true, input: JSON.parse(hookInput) }, shell);
+    const before = Date.now();
     const stop = runWindowsCommand(exe, args(installedWindowsCommand(pluginRoot, 'Stop')), { cwd: opened, env, input: '{"hook_event_name":"Stop"}', windowsVerbatimArguments: shell === 'cmd' });
+    launches.push([before, Date.now()]);
     assert.equal(stop.status, 0, `${shell}: the turn-end launcher never fails a turn`);
     assert.deepEqual(JSON.parse(stop.stdout), { decision: 'block', reason: 'caf\u00e9' }, `${shell}: the hook's answer reaches Codex whole, with nothing of the launcher's own`);
   }
   assert.equal(fs.readFileSync(checkpointMarker, 'utf8'), '{"hook_event_name":"Stop"}\n{"hook_event_name":"Stop"}\n', 'the checkpoint hook got its input under both shells');
+  // #1546 row 274: the hook is told when its launcher began, before Node was started, so its own limit counts from there.
+  const started = fs.readFileSync(startedMarker, 'utf8').trim().split('\n').map(line => /^--started (\d{13})$/.exec(line)?.[1]);
+  launches.forEach(([before, after], index) => assert.ok(started[index] >= before && started[index] < after, `launcher ${index} began at ${started[index]}, between ${before} and ${after}`));
   assert.equal(fs.existsSync(path.join(opened, 'planted-marker.txt')), false, 'no planted file ran');
   // Control: a bare node under cmd.exe in that folder does run the planted file.
   spawnSync(process.env.ComSpec, ['/C', 'node -v'], { cwd: opened, env, encoding: 'utf8', timeout: 30000, windowsHide: true });
   assert.equal(fs.existsSync(path.join(opened, 'planted-marker.txt')), true, 'the control proves the plant would run for a bare name');
+});
+
+// #1546 row 274: the turn-end launcher reads setup's runtime file without PowerShell's JSON command.
+test('the turn-end launcher starts Node only from a runtime file setup wrote, and says nothing otherwise', { skip: process.platform !== 'win32' }, () => {
+  const pluginRoot = createPluginFixture(tmpRoot(), 'exports.run = () => ({ status: 0 });\n');
+  writeFile(path.join(pluginRoot, 'repo', 'scripts', 'toolkit-programme-checkpoint-hook.cjs'), "'use strict';\nprocess.stdout.write('ran');\n");
+  const runtime = path.join(pluginRoot, '.codex-plugin', 'session-start-runtime.json');
+  const node = JSON.stringify(process.execPath);
+  const command = installedWindowsCommand(pluginRoot, 'Stop');
+  for (const [what, text, right] of [
+    ['as setup writes it', fs.readFileSync(runtime, 'utf8'), 'ran'],
+    ['on one line, the fields the other way round', `{"node_path":${node},"schema":1}`, 'ran'],
+    ['a path with an escaped letter', `{"schema":1,"node_path":${node.replace(/n/, '\\u006e')}}`, 'ran'],
+    ['another schema', `{"schema":12,"node_path":${node}}`, ''],
+    ['no schema', `{"node_path":${node}}`, ''],
+    ['a bare name', '{"schema":1,"node_path":"node.exe"}', ''],
+    ['a path where nothing is', `{"schema":1,"node_path":${JSON.stringify(path.join(pluginRoot, 'node.exe'))}}`, ''],
+    ['an empty path', '{"schema":1,"node_path":""}', ''],
+    ['an empty file', '', ''],
+  ]) {
+    fs.writeFileSync(runtime, text);
+    const { status, stdout, stderr } = runWindowsCommand(setup.defaultWindowsPowerShellPath(), ['-NoProfile', '-NonInteractive', '-Command', command], { env: process.env, input: '{}' });
+    assert.deepEqual({ status, stdout, stderr }, { status: 0, stdout: right, stderr: '' }, what);
+  }
 });
 
 test('Codex Desktop Windows host shape reaches the wrapper and Node launcher without file association', { skip: process.platform !== 'win32' }, () => {
