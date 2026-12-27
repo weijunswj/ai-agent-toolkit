@@ -37,14 +37,15 @@
 //     nothing in it;
 //   - a worktree is registered, unlocked, clean including every untracked and ignored file
 //     (asked for by flag, so no Git setting can hide them), has no file marked assume-unchanged
-//     or skip-worktree, its commit is on a remote, and no commit, ref or repository is known only
-//     there; the files that were found go one by one (toolkit-worktree-remove.cjs), then its record
+//     or skip-worktree, its commit is on a remote, and no commit, file, tag text, ref or repository
+//     is known only there; the files that were found go one by one (toolkit-worktree-remove.cjs), then its record
 //     with `git worktree remove` (never --force). The records of other worktrees are left alone, also
 //     when their folder is missing: such a record may be the only one that names a commit.
 // Git is run without the GIT_DIR family of environment variables, so it reads the folder it is
 // pointed at and nothing else.
 // --branch deletes a local branch with `git branch -d`, only when it is fully in the default
-// branch on the remote, is not the default branch and no worktree has it checked out.
+// branch on the remote, is not the default branch and no worktree has it checked out. When the folder of
+// that worktree is gone, the line says how its record, and then the branch, can go.
 // It never deletes a remote branch, a file outside the roots, a dirty or unpushed worktree, or a
 // task or setting. It prints paths and counts only, never file contents.
 // When Git runs out of time, nothing it was asked about is removed, and the line says so.
@@ -59,13 +60,16 @@ const { plainGit } = require('./toolkit-git-words.cjs');
 const { folderContents, removeHeld, TIMEOUT_MS: HELD_WAIT_MS } = require('./toolkit-held-remove.cjs');
 const { samePath } = require('./toolkit-canonical-path.cjs');
 const { githubSlug } = require('./toolkit-permissions.cjs');
-const { STATUS, WorktreeKept, WorktreeRemoval, begunIn } = require('./toolkit-worktree-remove.cjs');
+const { STATUS, WorktreeKept, WorktreeRemoval, begunIn, recordsIn } = require('./toolkit-worktree-remove.cjs');
 
 const STALE_DAYS = 7;
 const WALK_LIMIT = 50000;
 const GIT_OUTPUT_BYTES = 256 * 1024 * 1024;
 // A look at a worktree reads each of its files.
 const WORKTREE_LOOK_MS = 120000;
+// How somebody ends what cleanup keeps.
+const FORCE = 'Once nobody needs it, git worktree remove --force takes the folder away';
+const REPAIR = 'if Git refuses that, run git worktree repair in the main folder of the repository first';
 const TEMP_NAME = /^ai-agent-toolkit-[A-Za-z0-9._-]+$/;
 const BRANCH = /^(?![-/.])[A-Za-z0-9._/-]{1,200}(?<![/.])$/;
 
@@ -109,12 +113,14 @@ class ScratchCleaner {
   #timed(ask) { this.#late = null; const answer = ask(); return { answer, late: this.#late }; }
   #judged(judge) {
     const { answer, late } = this.#timed(judge);
-    return late && ['keep', 'remove'].includes(answer.action) ? { ...answer, action: 'keep', reason: late } : answer;
+    return late && ['keep', 'remove'].includes(answer.action) ? { ...answer, action: 'keep', reason: late, way_out: undefined } : answer;
   }
 
   // The operating system's own answer, which also expands Windows short (8.3) names.
   #real(target) { try { return (this.#fs.realpathSync.native || this.#fs.realpathSync)(target); } catch { return null; } }
   #lstat(target) { try { return this.#fs.lstatSync(target); } catch { return null; } }
+  // Only a missing path is gone; one that cannot be read may still be there.
+  #gone(target) { try { this.#fs.lstatSync(target); return false; } catch (error) { return ['ENOENT', 'ENOTDIR'].includes(error.code); } }
 
   // The main checkout of the repository the run is for, or null outside a repository.
   mainCheckout(repoRoot) {
@@ -277,13 +283,13 @@ class ScratchCleaner {
 
   // `cwd` is where Git still knows this repository: the worktree itself, or the main checkout when only its record is left.
   #judgeWorktree(item, known, removal, cwd) {
-    if (known.locked) return { ...item, reason: 'the worktree is locked' };
+    if (known.locked) return { ...item, reason: 'the worktree is locked', way_out: 'Once nobody needs the lock, git worktree unlock takes it off' };
     const files = removal.look();
-    if (files) return { ...item, reason: files };
+    if (files) return { ...item, reason: files, way_out: `${FORCE}; ${REPAIR}` };
     const pushed = this.#git(cwd, ['for-each-ref', '--contains', removal.commit, '--count=1', '--format=%(refname)', 'refs/remotes']);
-    if (!pushed.ok || !pushed.out.trim()) return { ...item, reason: 'its commit is not on any remote' };
+    if (!pushed.ok || !pushed.out.trim()) return { ...item, reason: 'its commit is not on any remote', way_out: `Push it to a branch there, and run this again. ${FORCE}` };
     const held = removal.held();
-    if (held) return { ...item, reason: `${held}. Once nobody needs it, git worktree remove --force takes the folder away` };
+    if (held) return { ...item, reason: `${held}. ${FORCE}` };
     return { ...item, action: 'remove', branch: known.branch, removal };
   }
 
@@ -359,7 +365,7 @@ class ScratchCleaner {
     }
     const gitName = stat.isDirectory() ? this.#gitName(target) : null;
     const pointer = gitName ? this.#lstat(path.join(target, gitName)) : null;
-    if (registered && !(pointer && pointer.isFile())) return (!pointer && this.#judgeRest(item, main, worktrees)) || { ...item, kind: 'worktree', reason: 'it is a registered worktree whose Git pointer file is missing, so its state cannot be read' };
+    if (registered && !(pointer && pointer.isFile())) return (!pointer && this.#judgeRest(item, main, worktrees)) || { ...item, kind: 'worktree', reason: 'it is a registered worktree whose Git pointer file is missing, so its state cannot be read', way_out: 'git worktree repair, run in the main folder of the repository, writes that file again' };
     if (pointer) {
       item.kind = 'worktree';
       const known = pointer.isFile() && registered;
@@ -389,9 +395,18 @@ class ScratchCleaner {
     const base = head.ok ? head.out.trim() : null;
     if (!base) return { ...item, reason: 'the default branch on the remote is not known here (run git remote set-head origin --auto)' };
     if (name === base.replace(/^origin\//, '')) return { ...item, reason: 'it is the default branch' };
-    if ((worktrees || []).some(entry => entry.branch === name)) return { ...item, reason: 'a worktree has it checked out' };
+    const at = (worktrees || []).find(entry => entry.branch === name);
+    if (at) return { ...item, reason: `a worktree has it checked out${!this.#gone(at.path) ? '' : `, whose folder is gone. ${this.#endGone(main, at)}`}` };
     if (!this.#git(main, ['merge-base', '--is-ancestor', `refs/heads/${name}`, `refs/remotes/${base}`]).ok) return { ...item, reason: `it is not fully in ${base}` };
     return { ...item, action: 'remove' };
+  }
+
+  // How somebody ends Git's record of a worktree whose folder is gone, which keeps its branch: moved by hand, it may be the
+  // only one that names a commit.
+  #endGone(main, { path: tree, locked }) {
+    const record = recordsIn(path.join(main, '.git'), { fs: this.#fs }).find(entry => samePath(entry.tree, tree));
+    const held = record ? this.#removal(tree, record.at).held() : 'its Git record could not be read';
+    return `If it was moved, git worktree repair <its new folder> ties it to Git again. If it was deleted${held ? ` and nobody needs what is left (${held})` : ''}, ${locked ? `git worktree unlock "${tree}" and then ` : ''}git worktree remove "${tree}" drops its record; then run this again`;
   }
 
   // A worktree this command began to remove counts too, however short ago: its folder just changed, or is gone.
@@ -466,7 +481,7 @@ class ScratchCleaner {
       const context = { main: planned.main, roots, worktrees };
       const fresh = this.classify(item.path, context);
       if (fresh.action === 'gone') { Object.assign(item, { action: 'gone', reason: fresh.reason }); continue; }
-      if (fresh.action !== 'remove' || fresh.kind !== item.kind) { Object.assign(item, { action: 'keep', reason: fresh.reason || 'it changed while cleanup ran' }); continue; }
+      if (fresh.action !== 'remove' || fresh.kind !== item.kind) { Object.assign(item, { action: 'keep', reason: fresh.reason || 'it changed while cleanup ran', way_out: fresh.way_out }); continue; }
       // Counted as the pre-delete check found it, which is what is removed.
       item.files = fresh.files;
       const before = item.kind === 'worktree' ? null : this.#contents(item.path);
@@ -483,7 +498,7 @@ class ScratchCleaner {
         }
         item.action = 'removed';
       } catch (error) {
-        if (error instanceof ScrapChanged || error instanceof WorktreeKept) { Object.assign(item, { action: error.gone ? 'gone' : 'keep', reason: error.message }); continue; }
+        if (error instanceof ScrapChanged || error instanceof WorktreeKept) { Object.assign(item, { action: error.gone ? 'gone' : 'keep', reason: error.message, way_out: error instanceof WorktreeKept ? FORCE : undefined }); continue; }
         item.action = 'failed'; item.reason = item.kind === 'worktree' ? error.message : String(error.code || error.message).slice(0, 200);
         result.failed.push(item.path);
       }
@@ -535,7 +550,7 @@ function describe(result, applied) {
     lines.push(...every.filter(item => item.action === 'remove').map(item => `- would remove (${item.kind}): ${label(item)}`));
     if (!every.some(item => item.action === 'remove')) lines.push('Nothing here can be removed without asking.');
   }
-  lines.push(...every.filter(item => item.action === 'keep').map(item => `- kept, ask the owner: ${label(item)}: ${item.reason}`));
+  lines.push(...every.filter(item => item.action === 'keep').map(item => `- kept, ask the owner: ${label(item)}: ${[item.reason, item.way_out].filter(Boolean).join('. ')}`));
   lines.push(...every.filter(item => item.action === 'refuse').map(item => `- refused: ${label(item)}: ${item.reason}`));
   lines.push(...every.filter(item => item.action === 'failed').map(item => `- could not remove: ${label(item)}: ${item.reason}`));
   return lines;

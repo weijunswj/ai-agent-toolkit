@@ -67,7 +67,7 @@ const ROWS = [
   ['after the last look', 'nothing', {}, goes],
 
   ['git speaks another language', 'an edit it was told not to see, while another git works', { git: french, act: (tree) => { git(tree, ['update-index', '--assume-unchanged', 'VERSION.txt']); put(tree, 'VERSION.txt'); locksIndex(tree); } }, keeps(/it may remain \(fatal: Unable to create [^\n]*index\.lock/, 'VERSION.txt')],
-  ['git speaks another language', 'the folder is locked', { git: french, act: tree => git(repository().repo, ['worktree', 'lock', '--reason', 'a talk', tree]) }, keeps(/it may remain \(it is a locked working tree, lock reason: a talk\)/)],
+  ['git speaks another language', 'the folder is locked', { git: french, act: tree => git(repository().repo, ['worktree', 'lock', '--reason', 'a talk', tree]) }, keeps(/it may remain \(it is a locked working tree, lock reason: a talk; git worktree unlock takes the lock off\)/)],
 ];
 for (const [place, input, how, right] of ROWS) test(`${place} | ${input}`, check(how, right));
 

@@ -41,7 +41,7 @@ function once({ act = () => {}, late = null, meanwhile = {}, after = () => {}, g
   });
   const answer = run(github, { fixture: repository(), git: (program, args, options) => {
     const result = speak(program, args, options);
-    if (args.includes('--porcelain') && !looked) { looked = true; does(late); }
+    if (args.includes('--no-optional-locks') && !looked) { looked = true; does(late); }
     if (args[0] === 'rev-list' && (checks += 1) === 3) does(meanwhile.last);
     return result;
   } });
@@ -65,9 +65,9 @@ const stays = (whole, why, files) => (one) => {
 const keeps = (why, ...files) => stays(true, why, files);
 const keepsRest = (why, ...files) => stays(false, why, files);
 const goes = (one) => { assert.deepEqual([one.stays, one.known, fs.existsSync(path.dirname(one.tree))], [false, false, false], one.said); assert.doesNotMatch(one.said, /worktree|folder/); };
-const MORE = /could not remove the temporary worktree \S+; it may remain \(it holds more than this run put there\)/;
-const LATE = /could not remove the temporary worktree \S+; it may remain \(something changed in it while it was being removed\)/;
-const LOCKED = /could not remove the temporary worktree \S+; it may remain \(it is a locked working tree/;
+const MORE = /could not remove the temporary worktree \S+; it may remain \(it holds more than this run put there\)\. Once nobody needs it, remove it with git worktree remove --force\./;
+const LATE = /could not remove the temporary worktree \S+; it may remain \(something changed in it while it was being removed\)\. Once nobody needs it, remove it with git worktree remove --force\./;
+const LOCKED = /could not remove the temporary worktree \S+; it may remain \(it is a locked working tree[^)\n]*; git worktree unlock takes the lock off\)\. Once nobody needs it, remove it with git worktree remove --force\./;
 const UNREAD = /which commits it was on could not be read/;
 const LEFT = /commit [0-9a-f]{7}, which its Git record names, is not known to be on GitHub/;
 const holds = message => (one) => {

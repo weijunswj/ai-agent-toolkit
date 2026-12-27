@@ -376,7 +376,7 @@ function plainGitLine(text) {
 
 // A folder or file a shell command names, resolved against `base` as the shell would: a leading `~`
 // (alone, `~/` or `~\`) is the home folder in every shell. On Windows a Git Bash drive path
-// (`/c/Users/...`, `/cygdrive/c/...`, any drive letter) names that drive and `/tmp` the user's temp
+// (`/c/Users/...`, `/cygdrive/c/...`, `/proc/cygdrive/c/...`, any drive letter) names that drive and `/tmp` the user's temp
 // folder, as Git Bash reads them; it is the shell behind Claude Code's Bash tool there. Node alone
 // would read `/c/Users` as a folder `c` on the current drive, which does not exist, and the checks
 // would look in the wrong place. A variable or command substitution (`$HOME`, `$(...)`,
@@ -387,7 +387,7 @@ function shellPath(base, value, { platform = process.platform, home = os.homedir
   const tilde = /^~(?:[\\/](.*))?$/s.exec(text);
   if (tilde) return paths.resolve(home, tilde[1] || '');
   if (platform === 'win32') {
-    const drive = /^\/(?:cygdrive\/)?([A-Za-z])(?:\/(.*))?$/s.exec(text);
+    const drive = /^\/(?:(?:proc\/)?cygdrive\/)?([A-Za-z])(?:\/(.*))?$/s.exec(text);
     if (drive) return path.win32.resolve(`${drive[1].toUpperCase()}:\\`, drive[2] || '');
     const tmp = /^\/tmp(?:\/(.*))?$/s.exec(text);
     if (tmp) return path.win32.resolve(temp, tmp[1] || '');

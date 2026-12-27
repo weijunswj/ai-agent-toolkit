@@ -347,7 +347,7 @@ function packGroups(workflow, system) {
 // group as they are. A count of groups that names no system counts the Windows groups.
 const HOOK_PACK_README = 'repo/tests/hook-pack/README.md';
 const HOOK_PACK_TEXTS = Object.freeze([HOOK_PACK_README, 'repo/docs/VALIDATION-STRATEGY.md', 'repo/ARCHITECTURE.md', 'repo/docs/agent-playbooks/hook-design.md', '.github/workflows/validate.yml', 'repo/scripts/ci-test-shards.cjs']);
-const NUMBER_WORDS = Object.freeze(['zero', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten', 'eleven', 'twelve']);
+const NUMBER_WORDS = Object.freeze(['zero', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten', 'eleven', 'twelve', 'thirteen']);
 
 function hookPackTexts() {
   return Object.fromEntries(HOOK_PACK_TEXTS.map(rel => [rel, fs.readFileSync(path.join(ROOT, ...rel.split('/')), 'utf8')]));
@@ -391,7 +391,7 @@ test('the hook pack groups of each system cover every corpus host case exactly o
   const bySystem = { linux: packGroups(WORKFLOW, 'linux'), windows: packGroups(WORKFLOW, 'windows') };
   assert.deepEqual(bySystem, { linux: [...shards.HOOK_PACK_LINUX_GROUPS], windows: [...shards.HOOK_PACK_WINDOWS_GROUPS] }, 'the workflow runs the groups the shard script names');
   assert.equal(bySystem.linux.length, 5, 'five Linux jobs');
-  assert.equal(bySystem.windows.length, 12, 'twelve Windows jobs');
+  assert.equal(bySystem.windows.length, 13, 'thirteen Windows jobs');
   const families = [...new Set(corpus.rows.map(row => row.family))].sort();
   assert.deepEqual(packGroupProblems(bySystem, families, hookPackTexts()), []);
   const cases = rows => rows.flatMap(row => row.hosts.map(host => `${row.id}:${host}`)).sort();

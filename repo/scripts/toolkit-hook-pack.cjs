@@ -44,7 +44,7 @@ const { LATE, STOPPED, failureOf, readAnswer, readingOf, whyUnsure } = require('
 const { contextProblems, expectErrors, failedHookProblem, refusedForTime, unheardHooks, ownerMessageProblems, expectationChanges, explainedRows, fillPins, pinValue } = require('./toolkit-hook-pack-expectations.cjs');
 const { GIT_SHAPES } = require('./toolkit-hook-pack-git-shapes.cjs');
 const { failureKind, revertReport, scoreboard } = require('./toolkit-hook-pack-report.cjs');
-const { HookStarter } = require('./toolkit-hook-pack-starter.cjs');
+const { HookStarter, startShellsFirst } = require('./toolkit-hook-pack-starter.cjs');
 
 const ROOT = path.resolve(__dirname, '..', '..');
 const CORPUS_REL = 'repo/tests/hook-pack/corpus';
@@ -1491,6 +1491,7 @@ async function run(options, out = process.stdout) {
     const concurrency = options.concurrency || DEFAULT_CONCURRENCY;
     // Each family's own seconds (its rows' times added up), so CI can group families by measured time.
     const familySeconds = new Map();
+    await startShellsFirst(rows, { hostsOf, shellOf: shellFor, start, out, clock });
     const perRow = await pool(rows, concurrency, async row => {
       const hosts = hostsOf(row);
       let outcomes;

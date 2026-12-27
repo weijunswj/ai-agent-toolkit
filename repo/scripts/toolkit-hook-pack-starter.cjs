@@ -92,6 +92,22 @@ function stopTree(child) {
   } catch { child.kill('SIGKILL'); }
 }
 
+// On Windows, starts the shell a host runs its hooks in once, before the rows of a hook that runs after a tool call. PowerShell's
+// first start on a computer took 3 to 12 seconds on GitHub's Windows runners and 0.2 from then on, and in the app such a hook
+// never pays for it: the session start and the check before that same call ran in that shell first. Charged to the first rows
+// here, it left the after-call check less than the app's 10 seconds, or none (#1546 row 274). The time is printed and counts
+// for no row.
+const SHELL_START_MS = 60000;
+async function startShellsFirst(rows, { hostsOf, shellOf, start, out, clock, platform = process.platform }) {
+  if (platform !== 'win32') return;
+  for (const host of new Set(rows.filter(row => row.event === 'PostToolUse').flatMap(hostsOf))) {
+    const [shell, from] = [shellOf(host), clock()];
+    const { status } = await start({ file: shell.file, args: shell.args('exit 0'), input: '', env: process.env, cwd: __dirname, timeout: SHELL_START_MS });
+    const seconds = ((clock() - from) / 1000).toFixed(1);
+    out.write(`Started the ${host} hook shell once before the first row, as the app has by then: ${status === 0 ? `${seconds} s` : `it failed (${status ?? 'stopped'}) after ${seconds} s, so the first rows may run out of time`}.\n`);
+  }
+}
+
 if (!isMainThread && parentPort) parentPort.on('message', ({ id, ...hook }) => runProcess(hook).then(result => parentPort.postMessage({ id, result }), error => parentPort.postMessage({ id, failure: error.message })));
 
-module.exports = Object.freeze({ HookStarter });
+module.exports = Object.freeze({ HookStarter, startShellsFirst });

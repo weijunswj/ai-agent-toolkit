@@ -414,6 +414,9 @@ function documentsIn(text, { powershell = false, unsure = false, marked = false,
   return { ...others, either: others.either ?? behind, opened: [...others.opened.map(cut => ({ ...cut, runs: true })), ...heres].sort((one, two) => one.from - two.from) };
 }
 
+// The comments of a text as bash reads it, each ({ from, to }) without the line break that ends it.
+const commentsIn = text => (text.includes('#') ? shellLayout(text, {}, MOST_NESTED_BODIES).cuts.filter(cut => cut.comment) : []);
+
 // A text as PowerShell passes on what stands behind --%: a << there opens nothing, and a lone quote is text.
 const verbatimText = text => text.replace(new RegExp(`(?<=\\s)${VERBATIM.source}`, 'g'), rest => ["'", '"'].reduce((one, mark) => (one.split(mark).length % 2 ? one : one.replaceAll(mark, ' ')), rest.replaceAll('<<', '< <')));
 
@@ -499,4 +502,4 @@ function continuedReadings(given, shell, way = {}) {
   return { text, tight, readings: [...new Set([text, tight, ...(given.includes('<<') && LINE_GOES_ON.test(given) ? [textIn(shell, true), tightly(true)] : []), ...(shell !== 'powershell' && given.includes('<<') && TICK_ENDS_LINE.test(given) ? [joined(mark => (mark === '\\' ? '' : `${mark}\n`), 'posix')] : []), ...(!shell && SPAN_ENDS_LINE.test(given) ? [textIn('posix')] : []), ...(!shell && /\s--%\s/.test(given) ? [textIn('powershell')] : []), ...(/[\\`^]\r?\n/.test(given) ? waysOf(given, way).flatMap(one => continuedReadings(given, shell, one).readings) : [])])] };
 }
 
-module.exports = Object.freeze({ Onward, bashWaits, continuedReadings, documentsIn, runAt, settledReadings, settledText, splitAsShell, waysOf, withEdits });
+module.exports = Object.freeze({ Onward, bashWaits, commentsIn, continuedReadings, documentsIn, runAt, settledReadings, settledText, splitAsShell, waysOf, withEdits });

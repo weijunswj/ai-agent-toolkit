@@ -3328,6 +3328,40 @@
         "context_contains": ["your last reply asks the owner to say \"start\" or \"go\" for a gate", "A start the owner said No to is held. Start it only once the owner says yes, and never ask again"]
       },
       "status": "pass"
+    },
+    {
+      "id": "GOV.failed-record-says-task-assignment-and-command",
+      "source": "#1546 rows 197 and 280, 27 Dec 2026: chats that ended long ago were named at every session start by a short code no command found, and nothing ended the line",
+      "kind": "state",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "event": "SessionStart",
+      "payload": {
+        "source": "startup"
+      },
+      "fixture": {
+        "repo": {
+          "governance": "enabled"
+        },
+        "attention_holder": "setup",
+        "unsaved_work": {
+          "role": "G1",
+          "minutes": 30,
+          "saved": true,
+          "chat": "another",
+          "failed": 4000
+        }
+      },
+      "expect": {
+        "decision": "allow",
+        "context_contains": [
+          "Checkpoint: last turn's record failed for #9, assignment g1-9-a1, at",
+          "dispose --finding record-"
+        ]
+      },
+      "status": "pass"
     }
   ]
 }

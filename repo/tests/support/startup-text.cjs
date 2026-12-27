@@ -77,7 +77,7 @@ const SENT_LINES = Object.freeze([
   // toolkit-governance-gate.cjs: the computer session start (verdictLine) and the cloud one.
   { file: 'toolkit-governance-gate.cjs', fn: 'verdictLine', opens: 'Toolkit governance: not decided yet, so this repository coun', how: 'other', why: 'an undecided repository, never an ENABLED one' },
   { file: 'toolkit-governance-gate.cjs', fn: 'verdictLine', opens: 'Checkpoint: ${} more session${} here also failed their last ', how: 'named', group: 'computer', name: 'the checkpoint lines, which shrink or drop to fit' },
-  { file: 'toolkit-governance-gate.cjs', fn: 'programmeLines', opens: 'Checkpoint: last turn\'s record failed (${}); see ${} (sessio', how: 'named', group: 'computer', name: 'the checkpoint lines, which shrink or drop to fit' },
+  { file: 'toolkit-governance-gate.cjs', fn: 'programmeLines', opens: 'Checkpoint: last turn\'s record failed for ${}: ${} (${}); s', how: 'named', group: 'computer', name: 'the checkpoint lines, which shrink or drop to fit' },
   { file: 'toolkit-governance-gate.cjs', fn: 'UNCHECKED_LINE', opens: 'Toolkit governance: this computer has not checked the Govern', how: 'named', group: 'computer', name: 'the first-check line (this computer has not checked the Governance App and the evidence store yet)' },
   { file: 'toolkit-governance-gate.cjs', fn: 'heldBlock', opens: 'Toolkit governance: held until setup is complete. In your fi', how: 'named', group: 'computer', name: 'the held-setup block' },
   { file: 'toolkit-governance-gate.cjs', fn: 'heldBlock', opens: 'Held: ${}', how: 'named', group: 'computer', name: 'the held-setup block' },

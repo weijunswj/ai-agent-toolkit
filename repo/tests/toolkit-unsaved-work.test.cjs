@@ -163,23 +163,53 @@ async function hangingGit(t, dir) {
   fs.writeFileSync(path.join(dir, 'git'), '#!/bin/sh\ntrap "" TERM\nwhile :; do sleep 1; done\n', { mode: 0o755 });
   return { PATH: `${dir}${path.delimiter}${process.env.PATH}` };
 }
-test('red-first (#1546 row 274): with a git that hangs and a slow start the hook still answers, with 3 of the 10 seconds left', async t => {
+// #1546 row 274. The hook's process is 200 ms old at 1,000,000: what it takes as its running time for each start time it is given.
+test('the time the hook has been running counts from its launcher, and a start time that cannot be right changes nothing', () => {
+  const NOW = 1000000;
+  for (const [what, args, right] of [
+    ['the launcher began 3 s ago', ['--started', String(NOW - 3000)], 3000],
+    ['the launcher began as long ago as the app waits at most', ['--started', String(NOW - 30000)], 30000],
+    ['no launcher', [], 200],
+    ['a name without a time', ['--started'], 200],
+    ['a time that is no number', ['--started', 'now'], 200],
+    ['an empty time, which counts as 1970', ['--started', ''], 200],
+    ['a time in seconds', ['--started', String(NOW / 1000)], 200],
+    ['an hour ago, after the clock was set', ['--started', String(NOW - 3600000)], 200],
+    ['a time ahead of the clock', ['--started', String(NOW + 5000)], 200],
+    ['later than this process itself', ['--started', String(NOW - 50)], 200],
+  ]) assert.equal(hook.runningMs(['node', 'hook.cjs', ...args], NOW, 200), right, what);
+});
+
+// The real git, slow by a fixed time in a program it runs itself: a stop ends git, while that program lives on and holds git's output.
+const SLOW_GIT_MS = 12000;
+function slowGit(fx) {
+  const [config, attributes] = ['slow.gitconfig', 'slow.attributes'].map(name => path.join(fx.dir, name));
+  fs.writeFileSync(attributes, 'base.txt filter=slow\n');
+  fs.writeFileSync(config, `[core]\n\tattributesFile = ${JSON.stringify(attributes)}\n[filter "slow"]\n\tclean = "cd / && sleep ${SLOW_GIT_MS / 1000}"\n`);
+  // Same length, new time: git has to read it through the filter to tell whether it changed.
+  fx.write('base.txt', 'esab\n');
+  return { GIT_CONFIG_GLOBAL: config };
+}
+test('red-first (#1546 row 274): with a slow start and a git that hangs or outlives its stop the hook still answers, with 3 of the 10 seconds left', async t => {
   const TOLD = /1 commit of this build is only on this computer.*the folder could not be read since .*this computer ran out of time for it/;
   const hang = await hangingGit(t, fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'unsaved-git-')));
-  // Each: how old the process is when the hook begins, whether an earlier look found the work, what is said, and the age by
-  // which it has ended (none where the start alone took all the time: a busy computer decides that one).
+  // Each: how long before Node the app's launcher began (0: Node is started directly), how old the process is when the hook
+  // begins, whether an earlier look found the work, what is said, and the age by which it has ended, counted from the
+  // launcher (none where the start alone took all the time: a busy computer decides that one).
   // All folders are made before the first hook starts, which would else wait for its input.
-  const cases = [[3000, true, TOLD, 7000], [3000, false, null, 7000], [5500, true, TOLD, null], [5500, false, null, null]].map(([age, known, right, by]) => {
+  const cases = [[0, 3000, true, TOLD, 7000], [0, 3000, false, null, 7000], [0, 5500, true, TOLD, null], [0, 5500, false, null, null],
+    [3500, 0, true, TOLD, 7000], [3500, 0, false, null, 7000], [6000, 0, true, TOLD, null], [0, 3000, true, TOLD, 7000, slowGit], [3500, 0, true, TOLD, 7000, slowGit]].map(([launched, age, known, right, by, gitOf]) => {
     const fx = builderFolder(t);
     fx.bind(SESSION);
     fx.commit(100);
     if (known) assert.equal(run(fx, shellCall(), { later: -20 }).answer, null, 'found, not yet old enough to tell');
+    const env = gitOf ? gitOf(fx) : hang;
     const [slow, ended] = ['slow.cjs', 'ended'].map(name => path.join(fx.dir, name));
-    fs.writeFileSync(slow, `Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Math.max(0, ${age} - performance.now()));\nprocess.on('exit', () => require('node:fs').writeFileSync(${JSON.stringify(ended)}, String(performance.now())));\n`);
-    return { fx, slow, ended, right, by };
+    fs.writeFileSync(slow, `Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Math.max(0, ${age} - performance.now()));\nprocess.on('exit', () => require('node:fs').writeFileSync(${JSON.stringify(ended)}, String(performance.now() + ${launched})));\n`);
+    return { fx, slow, ended, launched, env, right, by };
   });
-  const answers = await Promise.all(cases.map(async ({ fx, slow, ended, right, by }) => {
-    const child = require('node:child_process').spawn(process.execPath, ['--require', slow, HOOK], { windowsHide: true, env: { ...process.env, HOME: fx.home, USERPROFILE: fx.home, TOOLKIT_GOVERNANCE_OFFLINE: '1', ...hang } });
+  const answers = await Promise.all(cases.map(async ({ fx, slow, ended, launched, env, right, by }) => {
+    const child = require('node:child_process').spawn(process.execPath, ['--require', slow, HOOK, ...(launched ? ['--started', String(Date.now() - launched)] : [])], { windowsHide: true, env: { ...process.env, HOME: fx.home, USERPROFILE: fx.home, TOOLKIT_GOVERNANCE_OFFLINE: '1', ...env } });
     const stop = setTimeout(() => child.kill('SIGKILL'), 30000);
     let out = '';
     child.stdout.on('data', part => { out += part; });

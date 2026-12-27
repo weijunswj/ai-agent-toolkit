@@ -52,6 +52,7 @@ const { remoteGroupRefusal } = require('./toolkit-push-destinations.cjs');
 const { scanText } = require('../../skills/secure-ci-cd/scripts/secret-patterns.cjs');
 const { resolveGit } = require('../../skills/secure-ci-cd/scripts/local-security-scan.cjs');
 const { takeLock, lockState } = require('../../skills/github-program-reconciler/scripts/programme-lock.cjs');
+const { plainGit } = require('./toolkit-git-words.cjs');
 const { StoreBudget, gitSaid, noReason, readFailure } = require('./toolkit-store-push.cjs');
 const { removeHeld } = require('./toolkit-held-remove.cjs');
 
@@ -220,8 +221,7 @@ class EvidenceStore {
     const kept = {};
     for (const [key, value] of Object.entries(this.#environment)) if (!/^GIT_/i.test(key) || KEPT_GIT_ENVIRONMENT.has(key.toUpperCase())) kept[key] = value;
     // A graft file that never exists: `.git/info/grafts` could otherwise make unrelated commits look related.
-    // Git's words are read to tell a lost race from a refusal, so they are always the English ones.
-    return { ...kept, LC_ALL: 'C', GIT_TERMINAL_PROMPT: '0', GIT_NO_REPLACE_OBJECTS: '1', GIT_GRAFT_FILE: path.join(this.#own, 'no-grafts') };
+    return { ...plainGit(kept), GIT_TERMINAL_PROMPT: '0', GIT_NO_REPLACE_OBJECTS: '1', GIT_GRAFT_FILE: path.join(this.#own, 'no-grafts') };
   }
 
   // Every Git call: git by its full path, pathspec magic off, hooks pointed at this run's empty

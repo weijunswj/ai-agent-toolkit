@@ -124,6 +124,8 @@ const { AssignedStart, controllerSessions } = require('./programme-gate-starts.c
 const { ContentWrites, RowPainter } = require('./programme-row-paint.cjs');
 const { formatAttention, formatBodyDiagnostics } = require('./programme-attention-text.cjs');
 const checkpoint = require('./programme-checkpoint.cjs');
+const { FAILED_RECORD } = checkpoint;
+const { FailedRecords } = require('./programme-failed-records.cjs');
 const attentionCache = require('./programme-attention-cache.cjs');
 const ownerStepsReader = require('./programme-owner-steps.cjs');
 const { PassProgress, SweepNotes } = require('./programme-sweep-notes.cjs');
@@ -297,7 +299,7 @@ function parseArgs(argv) {
     const extra = Object.keys(args).filter(key => !['command', 'issue', 'apply', 'json', 'repo-root', 'session', 'controller', 'prefix'].includes(key));
     needs(!extra.length, `done-when-rows takes only --issue, --apply, --json, --repo-root and, with --apply, --session and --controller (got --${extra[0]}).`);
   }
-  if (args.finding !== undefined) needs(/^[0-9a-f]{12}$/.test(args.finding), '--finding takes the 12-character finding id that programme.cjs attention lists.');
+  if (args.finding !== undefined) needs(/^[0-9a-f]{12}$/.test(args.finding) || (command === 'dispose' && FAILED_RECORD.test(args.finding)), '--finding takes the 12-character finding id that programme.cjs attention lists (dispose also the name of a failed record, as the session start gives it).');
   if (args.session !== undefined) refuseSetupSession(args.session);
   return args;
 }
@@ -925,6 +927,15 @@ function cacheOwnerStep(context, parentDoc, issue, result, deps = {}) {
 const workingChats = (...read) => state.workingChats(...read).map(({ session, frees }) => ({ session: attentionCache.gateSessionHash(session), frees }));
 const cacheLanes = (context, issue, doc, deps, part = {}) => attentionCache.patchLanes(context.repository, issue, { builds: state.buildTasks(new Map([[issue, doc]])).builds, started: state.jobsOf(doc).live().length > 0, working: workingChats(doc), ...part }, deps);
 
+// Ends the failed turn records of this computer's chats that the task documents now prove settled. `docs` are those in hand
+// (issue -> document), another is read from the store; `returned` ({ issue, assignment, id, at_head }) is the return recorded just now.
+// Tests that bring their own GitHub write only to a folder they name.
+function settleRecords(context, docs, deps, returned = null) {
+  if (deps.rehearsal || (deps.originUrl && !deps.sessionsDir)) return;
+  new FailedRecords(deps).settleProven(context.repository, { returned, docOf: issue => docs?.get(issue) ?? context.store.read('child', issue).doc,
+    mergedAt: number => context.transport.request('GET', `repos/${context.repository}/pulls/${number}`).json?.merged_at ?? null });
+}
+
 // The gate session entry an accepted gate-session, assign or reopen left, kept for the turn-end owed check as above, with its
 // host: null until the launch is recorded, so the check sees an assignment never launched (#1467).
 function cacheGateSession(context, args, doc, deps = {}) {
@@ -1436,7 +1447,9 @@ const commands = {
       complete: report.sweep.complete && !report.holds.length, noWrite: report.sweep.noWrite, reason: report.sweep.reason, read: report.sweep.read ?? 0, left: report.sweep.left ?? 0 };
     if (context.requests) report.metrics = `Sweep: requests=${context.requests.count}, cap=${context.requests.cap}, tasks read=${report.sweep?.read ?? 0}, queue left=${report.sweep?.left ?? 0}, complete=${context.sweepOutcome?.complete ? 'yes' : 'no'}`;
     const latest = context.store.read('parent', context.binding.parent_issue).doc;
-    cacheAttention(context, latest, inventory.complete, deps, latest && context.lease?.host !== 'cloud' ? childDocsOf(context, latest) : null);
+    const docs = latest && context.lease?.host !== 'cloud' ? childDocsOf(context, latest) : null;
+    cacheAttention(context, latest, inventory.complete, deps, docs);
+    if (docs) settleRecords(context, docs.map, deps);
     if (orders) report.orders = orders;
     return report;
   },
@@ -1454,6 +1467,7 @@ const commands = {
     const parentDoc = readParent(context);
     const docs = childDocsOf(context, parentDoc);
     cacheAttention(context, parentDoc, true, deps, docs);
+    settleRecords(context, docs.map, deps);
     // Work-queue findings lead, longest-stalled first; the rest stay newest first.
     const entries = withoutOwed(parentDoc.attention || [], docs.owed);
     const listed = [...state.workQueue(entries), ...state.openFindings(entries).filter(entry => !state.WORK_QUEUE_CODES.has(entry.code))];
@@ -1664,7 +1678,13 @@ const commands = {
   },
 
   ack(args, context, deps = {}) { return answer(args, context, deps, 'acknowledged'); },
-  dispose(args, context, deps = {}) { return answer(args, context, deps, 'disposed'); },
+  // A failed record's name (programme-checkpoint.cjs failedRecords) is settled on this computer alone: no programme state holds it.
+  dispose(args, context, deps = {}) {
+    if (!FAILED_RECORD.test(args.finding)) return answer(args, context, deps, 'disposed');
+    requireParentHolder(context, readParent(context));
+    const { issue, assignment } = new FailedRecords(deps).settle(context.repository, args.finding, args.reason);
+    return { outcome: 'SETTLED', finding: args.finding, state: 'disposed', issue, assignment };
+  },
 
   // Files one task in the fixed page shape (programme-task-shape.cjs): checks the spec, refuses an
   // open issue with the same title (so a lost reply never files twice), creates the issue, links it
@@ -1751,6 +1771,7 @@ const commands = {
   // The takeover's steps after its claim (programme-takeover-steps.cjs): listed by anyone, marked by the parent's holder.
   'takeover-steps'(args, context, deps = {}) {
     return new takeoverSteps.TakeoverStepsCommand({ context, now: nowText(deps), holder: doc => requireParentHolder(context, doc), commands: takeoverSteps.commandsOf(context), tell: doc => cacheTakeover(context, doc, deps),
+      tidied: () => attentionCache.readMemoryTidy(context.repository, deps),
       written: (result, writer) => writeResult('parent', context.binding.parent_issue, result, writer) }).run(args, readParent(context));
   },
 
@@ -1857,6 +1878,7 @@ const commands = {
       throw error;
     }
     cacheGateSession(context, args, result.doc, deps);
+    if (args.closed) settleRecords(context, new Map([[args.issue, result.doc]]), deps);
     const chats = args.closed ? gateChats(context, args, deps).release((result.doc?.private?.gate_sessions || []).filter(entry => entry.assignment === args.assignment && entry.role === 'G1' && entry.closed_at && entry.session).map(entry => attentionCache.gateSessionHash(entry.session)), result.doc)
       : args.host ? gateChats(context, args, deps).reopen(result.doc) : null;
     return { ...writeResult('child', args.issue, result, writer), ...painted(paintTask(context, deps, args.issue, result, parentDoc)), ...(chats ? { gate_chats: chats.said } : {}),
@@ -2022,6 +2044,7 @@ const commands = {
     }
     const result = context.store.mutate('child', args.issue, { writer, parentDoc, change });
     cacheOwnerStep(context, parentDoc, args.issue, result, deps);
+    if (args.record && result.outcome !== 'NOOP') settleRecords(context, new Map([[args.issue, result.doc]]), deps, { issue: args.issue, assignment: args.assignment, id: args.record, at_head: args['at-head'] || null });
     return { ...writeResult('child', args.issue, result, writer), ...(attention ? { attention } : {}), ...painted(paintTask(context, deps, args.issue, result, parentDoc)) };
   },
 
@@ -2066,10 +2089,13 @@ const localCommands = {
   },
 
   show(args, deps) {
-    const hash = checkpoint.sessionHash(args.session);
+    // A chat is named by its own id, or by the 16 characters this computer keeps of it (a failed record's name holds them).
+    const hash = /^[0-9a-f]{16}$/.test(args.session) && checkpoint.readLocalBinding(args.session, deps) ? args.session : checkpoint.sessionHash(args.session);
     const binding = checkpoint.readLocalBinding(hash, deps);
     const errors = checkpoint.readErrors(hash, deps);
-    return { session_hash: hash, binding: binding ? { ...binding, repo_root: args['include-private'] ? binding.repo_root : '(redacted)' } : null, errors };
+    const shown = kept => (args['include-private'] || !kept.repo_root ? kept : { ...kept, repo_root: '(redacted)' });
+    return { session_hash: hash, ...(binding ? {} : { note: 'No chat of this name is bound on this computer, so this says nothing of its records.' }), binding: binding && shown(binding),
+      errors: { ...errors, pending: errors.pending && shown(errors.pending), earlier: errors.earlier.map(shown) } };
   },
 };
 

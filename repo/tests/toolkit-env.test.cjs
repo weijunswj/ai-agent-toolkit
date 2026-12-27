@@ -294,7 +294,7 @@ test('retire moves ~/.codex/.env to a private backup only when every key is stor
       const aclScript = '$ErrorActionPreference = "Stop"; $p = [Console]::In.ReadToEnd(); $acl = if ([System.IO.Directory]::Exists($p)) { [System.IO.Directory]::GetAccessControl($p) } else { [System.IO.File]::GetAccessControl($p) }; $acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier]) | ForEach-Object { $_.IdentityReference.Value }';
       const access = spawnSync(path.join(process.env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'), [
         '-NoLogo', '-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(aclScript, 'utf16le').toString('base64'),
-      ], { input: target, encoding: 'utf8', windowsHide: true, timeout: 10000, env: Object.fromEntries(Object.entries(process.env).filter(([key]) => key.toLowerCase() !== 'psmodulepath')) });
+      ], { input: target, encoding: 'utf8', windowsHide: true, timeout: 90000, env: Object.fromEntries(Object.entries(process.env).filter(([key]) => key.toLowerCase() !== 'psmodulepath')) });
       assert.equal(access.status, 0, access.stderr);
       assert.equal(access.stdout.trim(), sid, 'the sole ACL entry must be the executing identity, not USERNAME');
     }
@@ -1843,23 +1843,23 @@ test('emptying the tab is refused even when a key was added elsewhere meanwhile'
   assert.equal(storeImage(h), before);
 });
 
-test('the save lock is taken over only when its holder has ended, or after two minutes', async (t) => {
+test('the save lock is taken over only when its holder has ended, or after ten minutes', async (t) => {
   const h = harness(t, { values: { X1_TEST_KEPT_KEY: sentinel() } });
   await h.run('edit');
   const lock = path.join(h.paths.editDir, 'apply.lock');
   const session = (alive) => new EnvEditSession({ directory: h.paths.editDir, privateDirectory: noPrivateDirectory, alive, lockWaitMs: 300 });
-  // A live holder, however old its lock under two minutes: wait, then say busy.
+  // A live holder, however old its lock under ten minutes: wait, then say busy.
   fs.writeFileSync(lock, JSON.stringify({ pid: 4242, started_at: new Date().toISOString() }));
-  const twentySeconds = new Date(Date.now() - 20 * 1000);
-  fs.utimesSync(lock, twentySeconds, twentySeconds);
+  const nineMinutes = new Date(Date.now() - 9 * 60 * 1000);
+  fs.utimesSync(lock, nineMinutes, nineMinutes);
   assert.throws(() => session(() => true).withLock(() => 'ran'), (error) => error.busy === true && /saving your keys right now/.test(error.message));
   assert.ok(fs.existsSync(lock), 'a live holder keeps its lock');
   // The holder has ended: taken over at once.
   assert.equal(session(() => false).withLock(() => 'ran'), 'ran');
   assert.equal(fs.existsSync(lock), false, 'released after the work');
-  // A live holder past the two-minute ceiling: taken over as a last resort.
+  // A live holder past the ten-minute ceiling: taken over as a last resort.
   fs.writeFileSync(lock, JSON.stringify({ pid: 4242, started_at: new Date().toISOString() }));
-  const old = new Date(Date.now() - 121 * 1000);
+  const old = new Date(Date.now() - 601 * 1000);
   fs.utimesSync(lock, old, old);
   assert.equal(session(() => true).withLock(() => 'ran'), 'ran');
   // While held, the lock names this process.
