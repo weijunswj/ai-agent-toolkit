@@ -21,11 +21,10 @@
 // It never merges, and the old branch stays: deleting a branch is the owner's.
 
 const { spawnSync } = require('node:child_process');
-const { mergeTrainRows } = require('../../skills/github-program-reconciler/scripts/issue-closure.cjs');
+const { BOARDED, mergeTrainRows } = require('../../skills/github-program-reconciler/scripts/issue-closure.cjs');
 const { standsOnReplaced } = require('./toolkit-merge-train-steps.cjs');
 
 const SHA = /^[0-9a-f]{40}$/;
-const BOARDED = /^Merge train: board #([1-9]\d{0,8}) at [0-9a-f]{12}$/;
 const EJECTED = /^Train-Eject-PR: #([1-9]\d{0,8})$/m;
 const short = sha => String(sha).slice(0, 12);
 

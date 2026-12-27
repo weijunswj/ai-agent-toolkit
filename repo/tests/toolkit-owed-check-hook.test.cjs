@@ -790,6 +790,35 @@ test('O-37m with main red at its head, the landing step says to fix main first, 
   assert.match(lines.find(line => line.startsWith('Main is red')) || result.output.reason, /^Main is red at [0-9a-f]{7} \(MAIN_RED\): fix main first \(gh run list --commit <main's head>, then gh run view <run> --log-failed; fix it or revert the change that broke it\) and land nothing on it until it is green\. Then land each by the landing rule: run node "[^"]+\/repo\/scripts\/toolkit-merge-train\.cjs" find --pr <n> --out <file>, alone/);
 });
 
+// Work that asks the owner and work that asks nobody land apart under an always-ask list. Red before: the step told the
+// controller to land both as one train, so the one nobody has to answer for waited for the owner's card.
+test('O-37a with an always-ask list the landing step says which ready pull requests ask the owner and that the two kinds land apart', t => {
+  const said = (list, files) => {
+    const fx = fixture(t).controller().writeTranscript().desktop().net([]);
+    const programme = { schema: 'toolkit.programme-binding.v2', repository: fx.repository, governance: 'enabled', parents: [{ issue: 1, record_prefix: 'INT-FX', writer_prefix: 'FX' }],
+      store: { kind: 'github', repository: 'toolkit-test-fixture/store', branch: 'main', path: 'state/' }, required_checks: ['validate'], task_prs: { auto_merge: 'after-gates', merge_train: 'on', ...(list ? { ask_owner: list } : {}) } };
+    fs.writeFileSync(path.join(fx.work, '.github', 'toolkit-programme.json'), JSON.stringify(programme));
+    support.recordMerged(fx.work, { home: fx.home });
+    fx.github.mainContexts = GREEN_RUN;
+    for (const [number, file] of Object.entries(files)) {
+      ready(fx, Number(number), number.repeat(40));
+      fx.github.prs.get(Number(number)).files = [file];
+    }
+    const { reason } = fx.run().output;
+    return { found: reason.split('\n').filter(line => line.startsWith('- LAND_DUE')), step: reason.split('\n').find(line => line.startsWith('Land each this turn')) };
+  };
+  const LIST = [{ words: 'Who can sign in', paths: ['auth/**'] }];
+  const both = said(LIST, { 2: 'b.txt', 3: 'auth/login.ts' });
+  assert.match(both.found[0], /^- LAND_DUE on PR #2: .*; it asks nobody, and the two kinds land apart$/);
+  assert.match(both.found[1], /^- LAND_DUE on PR #3: .*; it asks the owner, and the two kinds land apart$/);
+  assert.match(both.step, /Here some ask the owner and some ask nobody, so they land apart and find gives a step for each kind: land the ones that ask nobody without waiting for a card\. With main free .* Two or more of one kind go as one train/);
+  // One kind only, or no list: the step of today.
+  for (const other of [said(LIST, { 2: 'b.txt', 4: 'c.txt' }), said(null, { 2: 'b.txt', 3: 'auth/login.ts' })]) {
+    assert.doesNotMatch(other.found.join(' ') + other.step, /land apart|of one kind/);
+    assert.match(other.step, /Two or more go as one train/);
+  }
+});
+
 // #1467 row 8 (seen 3 Dec 2026): the owed check listed PR 1731 to board while `toolkit-merge-train.cjs find`
 // skipped it for its PASS's 2 Lows. The live ready read judges a verdict as find does: green checks and a
 // PASS listing Lows or open Mediums owe a fix (FIX_DUE), never LAND_DUE or TRAIN_BOARD_DUE, with main free

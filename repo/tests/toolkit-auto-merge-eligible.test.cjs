@@ -565,7 +565,7 @@ test('the rules say an eligible pull request lands with no card, with one notice
   const page = rel => fs.readFileSync(path.join(__dirname, '..', '..', ...rel.split('/')), 'utf8').replace(/\r\n/g, '\n');
   const gate = page('repo/contracts/agent-rules/gate-rules.md');
   const on = gate.split('\n').find(line => line.startsWith('- With On, the controller')) || '';
-  assert.match(on, /G2 PASS \(or required delta G2, or scripted carry\) is recorded, every required check is green, no other merge is running \(`find`\), no FAIL, disputed verdict or overdue promise is open/);
+  assert.match(on, /G2 PASS \(or required delta G2, or scripted carry\) is recorded, every required check is green, no other merge blocks it \(`find`\), no FAIL, disputed verdict or overdue promise is open/);
   assert.match(on, /It runs `gh pr merge N --merge --match-head-commit <full SHA>` with no card or question unless it asks, then posts one short notice: what landed, its effect, how to undo it\./);
   assert.match(gate, /Those wait for the owner's merge OK \(a proved refresh lands by `--land-refresh`\); no label grants anything\./, 'what the check refuses still waits for the owner');
   assert.match(gate, /Also asks: with an always-ask list \(`task_prs\.ask_owner`\), an entry hit by path or `Always ask: <words>` line \(body, verdict\), or no standing review; with none, a train's RISKY member; anything unread\./);

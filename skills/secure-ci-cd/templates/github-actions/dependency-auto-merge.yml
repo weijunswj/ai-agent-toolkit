@@ -1,4 +1,4 @@
-# Toolkit dependency auto-merge v5. Toolkit governance copies this file into governed repositories;
+# Toolkit dependency auto-merge v6. Toolkit governance copies this file into governed repositories;
 # change the template in the Toolkit, not a copy.
 #
 # Turns on GitHub auto-merge, merge commit only, for Dependabot patch and minor updates. GitHub then
@@ -12,7 +12,8 @@
 # updates from a 0.x version and any update from a 0.0.x version, updates whose maintainers changed,
 # and GitHub Actions updates unless the binding sets github_actions to "auto-merge" (the default
 # keeps them for the owner). A package named in the binding's dependency_updates.hold list never
-# auto-merges, whatever the policy, and an unreadable list holds every update. When anyone but Dependabot pushes to the pull request, re-runs it, or
+# auto-merges, whatever the policy, and an unreadable list holds every update. The same goes for an update that
+# changes a file on the repository's always-ask list (task_prs.ask_owner). When anyone but Dependabot pushes to the pull request, re-runs it, or
 # changes its base branch, auto-merge is turned off again and the owner is told; if that cannot be
 # confirmed, the job fails instead of saying so. GitHub starts no pull request workflow for a push
 # whose commit message asks to skip CI, so such a push does not turn auto-merge off; the required
@@ -93,6 +94,32 @@ jobs:
               flag "the updated packages could not be read, so the held-package list could not be checked"; exit 0
             fi
             if [ -n "$hit" ]; then flag "$hit is held in the programme binding: it needs its vet and the owner's merge"; exit 0; fi
+          fi
+          # An update that changes a file on the repository's always-ask list (task_prs.ask_owner) waits for the
+          # owner too. A pattern means what it means on that list: ** spans folders, * and ? stay inside one name,
+          # a pattern with no slash matches the name in any folder, in any letter case. A list that does not read,
+          # one written in the wrong place or twice included, holds every update.
+          if ! asked="$(printf '%s' "$binding" | jq -c --arg raw "$binding" '
+            def pattern: . as $whole | gsub("(?<m>\\*\\*/|\\*\\*|\\*|\\?|[.+^${}()|\\[\\]\\\\])"; .m as $m | {"**/": "(?:[\\s\\S]*/)?", "**": "[\\s\\S]*", "*": "[^/]*", "?": "[^/]"}[$m] // ("\\" + $m))
+              | (if ($whole | contains("/")) then "\\A" else "(?:\\A|/)" end) + . + "\\z";
+            ([.. | objects | keys[] | ascii_downcase | gsub("[^a-z]"; "") | select(test("^(?:always)?ask(?:the)?owners?(?:list)?\\z"))] | length) as $named
+            | ([$raw | scan("\"ask_owner\"\\s*:")] | length) as $lists | ([$raw | scan("\"task_prs\"\\s*:")] | length) as $homes
+            | if $named == 0 and $lists == 0 then []
+              elif $named == 1 and $lists == 1 and $homes == 1 and (.task_prs.ask_owner | type) == "array" and (.task_prs.ask_owner | length) > 0
+                and all(.task_prs.ask_owner[]; type == "object" and (.words | type) == "string" and (.paths | type) == "array" and (.paths | length) > 0 and all(.paths[]; type == "string" and length > 0))
+              then [.task_prs.ask_owner[] | .words as $words | .paths[] | {words: $words, pattern: pattern}]
+              else error("unreadable") end' 2>/dev/null)"; then
+            flag "the always-ask list in the programme binding could not be read"; exit 0
+          fi
+          if [ "$asked" != "[]" ]; then
+            # GitHub lists at most 3000 files, so a longer change is never read in full.
+            if ! files="$(gh api --paginate "repos/$REPOSITORY/pulls/$PR_NUMBER/files?per_page=100" --jq '.[] | [.filename, .previous_filename | select(. != null)]' | jq -sc 'if length > 0 and length < 3000 then add else error("unread") end' 2>/dev/null)" \
+              || ! listed="$(printf '%s' "$files" | jq -r --argjson asked "$asked" '
+                def clean: split("/") | map(sub("[. ]+\\z"; "") | select(. != "")) | join("/");
+                [.[] | (., clean)] as $paths | [$asked[] | select(.pattern as $pattern | any($paths[]; test($pattern; "i"))) | .words] | first // ""' 2>/dev/null)"; then
+              flag "the files it changes could not be read in full, so the always-ask list could not be checked"; exit 0
+            fi
+            if [ -n "$listed" ]; then flag "it changes a file under \"$listed\" on the always-ask list"; exit 0; fi
           fi
           policy="$(printf '%s' "$binding" | jq -r '.dependency_updates.auto_merge // "off"' 2>/dev/null)" || policy=off
           actions="$(printf '%s' "$binding" | jq -r '.dependency_updates.github_actions // "owner"' 2>/dev/null)" || actions=owner

@@ -10,13 +10,16 @@
 //
 // The file holds the list itself: [{ "words": "<the owner's words>", "paths": ["<path pattern>", ...] }, ...].
 // `propose` refuses, writing nothing, where an older Toolkit copy could still read the programme file (it would call
-// the new key invalid and stop task auto-merge), where the list does not read, and where an entry covers no file on
-// the default branch, since such an entry would never ask. Exit 0: shown or prepared. Exit 1: refused, with the cause.
+// the new key invalid and stop task auto-merge), where the list does not read, where an entry covers no file on the
+// default branch, since such an entry would never ask, and where Dependabot auto-merge is on with a workflow that knows no
+// list. It names each open pull request GitHub already merges by itself, which no list holds. Exit 0: shown or prepared.
+// Exit 1: refused, with the cause.
 
 const fs = require('node:fs');
 const util = require('node:util');
 const bindingCache = require('./toolkit-governance-binding.cjs');
 const governance = require('./toolkit-governance-state.cjs');
+const { WORKFLOW_REL } = require('./toolkit-governance-security.cjs');
 const { GitFacts } = require('./toolkit-owner-ask.cjs');
 const { AskList, listProblem } = require('../../skills/github-program-reconciler/scripts/owner-ask.cjs');
 const { ASK_LIST_READERS_SINCE, readersReady } = require('../../skills/github-program-reconciler/scripts/programme-readers.cjs');
@@ -77,9 +80,23 @@ class AskListProposal {
     const proposal = withList(text, parsed, list);
     const problems = governance.bindingProblems(JSON.parse(proposal.replace(/^\uFEFF/, '')), identity);
     if (problems.length) throw new Refused(`the programme file would not be valid: ${problems.join('; ')}`);
-    return this.#transport.publishAskList(parsed.repository, text, proposal, list.map(entry => entry.words));
+    const dependabot = parsed.dependency_updates?.auto_merge === 'patch-minor';
+    const { workflow, armed } = this.#transport.selfMerges(parsed.repository);
+    if (dependabot && workflow !== 'current') throw new Refused(`Dependabot auto-merge is on here and ${WORKFLOW_WHY[workflow] || WORKFLOW_WHY.unread}`);
+    return { ...this.#transport.publishAskList(parsed.repository, text, proposal, list.map(entry => entry.words), { dependabot, armed }), armed, later: workflow !== 'current' && workflow !== 'missing' };
   }
 }
+
+// Why the list waits for the Dependabot auto-merge workflow on the default branch (toolkit-governance-security.cjs
+// workflowState), with the next step. The failure it prevents: an older copy knows no list, so an update of a listed file
+// lands without the owner's OK and nobody is told.
+const HOLDS = `only ${WORKFLOW_REL} as this Toolkit copy ships it holds an update that touches the list`;
+const WORKFLOW_WHY = Object.freeze({
+  outdated: `${HOLDS}, but the default branch has another version of it, mostly an older one: refresh Toolkit, then refresh governance, merge the pull request that brings that file up to date, then propose the list again`,
+  missing: `${HOLDS}, but the default branch does not have it: refresh governance, merge the pull request that adds it, then propose the list again`,
+  foreign: `${HOLDS}, but the file at that path is not Toolkit's: the owner replaces that file or turns Dependabot auto-merge off, then propose the list again`,
+  unread: `${HOLDS}, but the default branch's copy could not be read: propose the list again in a few minutes`,
+});
 
 // Why GitHub gave no pull request, in words.
 const CAUSES = Object.freeze({
@@ -87,16 +104,18 @@ const CAUSES = Object.freeze({
   SWITCH_BRANCH_EXISTS: 'a branch for exactly this list is there with no open pull request: open one from it, or have the owner delete it',
 });
 
-function main(args, { cwd = process.cwd(), stdout = process.stdout, stderr = process.stderr, registryOptions = {}, transport = null } = {}) {
+function main(args, { cwd = process.cwd(), stdout = process.stdout, stderr = process.stderr, registryOptions = {}, transport = null, git = undefined } = {}) {
   const file = args[0] === 'propose' && args[1] === '--file' && args.length === 3 ? args[2] : null;
   if (!file && !(args[0] === 'show' && args.length === 1)) { stderr.write(`${USAGE}\n`); return 1; }
   try {
-    const writer = new AskListProposal({ cwd, registryOptions, transport: transport || new (require('./toolkit-governance-proposal.cjs').GitHubProposalTransport)() });
+    const writer = new AskListProposal({ cwd, registryOptions, git, transport: transport || new (require('./toolkit-governance-proposal.cjs').GitHubProposalTransport)() });
     if (!file) { stdout.write(`${writer.show()}\n`); return 0; }
     let list;
     try { list = JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, '')); } catch (error) { throw new Refused(`${file} could not be read as JSON (${error.code || 'it does not parse'})`); }
     const pull = writer.propose(list);
-    stdout.write(`Prepared ${pull.url} at ${pull.head}. It changes nothing until the owner merges it: post its summary with each entry's words, wait for its checks, then run the merge, which asks the owner.\n`);
+    const armed = pull.armed.length ? ` GitHub already merges ${pull.armed.map(number => `#${number}`).join(', ')} by itself once the checks pass, and this list does not hold ${pull.armed.length === 1 ? 'it' : 'them'}: say so in that summary, or turn auto-merge off there first.` : '';
+    const later = pull.later ? ` Dependabot auto-merge is off here, and ${WORKFLOW_REL} on the default branch is not the copy that holds a listed file: bring it up to date before that is ever turned on.` : '';
+    stdout.write(`Prepared ${pull.url} at ${pull.head}. It changes nothing until the owner merges it: post its summary with each entry's words, wait for its checks, then run the merge, which asks the owner.${armed}${later}\n`);
     return 0;
   } catch (error) {
     const why = error instanceof Refused ? error.message : CAUSES[error.code] || `the pull request could not be prepared (${error.code || error.message})`;

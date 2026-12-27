@@ -196,7 +196,7 @@ test('global rules hold the generic floor: precedence, entry routing, safety gat
     /\*\*Repository not ENABLED\*\*[^\n]*Do not edit its instruction files unless the user explicitly turns on Toolkit's GitHub governance[^\n]*never merge unless the user says so/,
     /\*\*Substantial software project with no repository yet:\*\*[^\n]*recommend them once; if the user declines, carry on as an ordinary task/,
     /\*\*Building:\*\* the design policy[^\n]*are in the gate rules/,
-    /- \*\*OOP by default:\*\* [^\n]*never branches in shared code \(OOP design playbook\)\./,
+    /- \*\*OOP x DRY by default:\*\* find the shared part first and build on it: [^\n]*never branches in shared code \(OOP design playbook\)\./,
     /\*\*Controller role:\*\* inactive unless the user explicitly appoints this session controller/,
     /is an executor even if an appointment is visible/,
     /read and bind `repo\/CONTROLLER\.md` from `weijunswj\/ai-agent-toolkit` `main`, never remembered governance/,

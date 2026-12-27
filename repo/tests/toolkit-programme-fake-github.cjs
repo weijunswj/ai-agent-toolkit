@@ -715,7 +715,9 @@ class FakeGitHub {
     if (/p\d+: pullRequest/.test(body.query) && body.query.includes('toolkitMarker')) {
       const repository = { defaultBranchRef: { name: 'main', target: { oid: this.mainHead || 'f'.repeat(40), committedDate: this.mainCommittedAt || '2026-01-01T00:00:00Z', statusCheckRollup: { contexts: { pageInfo: { hasNextPage: false }, nodes: checkFacts.rolled(this.mainContexts || []) } } } },
         // The repository's risk-tier list at its default branch (riskTiersText), if a test sets one.
-        riskTiers: typeof this.riskTiersText === 'string' ? { text: this.riskTiersText } : null, ...folder };
+        riskTiers: typeof this.riskTiersText === 'string' ? { text: this.riskTiersText } : null,
+        // Its census contract, likewise (sizeLimitText).
+        sizeLimit: typeof this.sizeLimitText === 'string' ? { text: this.sizeLimitText } : null, ...folder };
       for (const match of body.query.matchAll(/p(\d+): pullRequest/g)) {
         const pr = this.prs.get(Number(match[1]));
         repository[`p${match[1]}`] = pr ? { number: pr.number, isDraft: pr.isDraft, headRefOid: pr.head, headRefName: pr.branch || '', baseRefName: pr.base || 'main', body: pr.body || '',

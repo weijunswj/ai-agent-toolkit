@@ -187,6 +187,7 @@ class PullAsk {
         return bases[0];
       },
       text: (commit, file) => this.#git.text(commit, file),
+      mainText: file => this.#git.text(base, file),
     };
     if (this.#facts) return { ...git, carries: (from, to) => this.#facts.carries(from, to), resolution: (from, to) => this.#facts.resolution(from, to), issueBody: number => this.#facts.issueBody(number), finished: () => {} };
     let failed = null;
