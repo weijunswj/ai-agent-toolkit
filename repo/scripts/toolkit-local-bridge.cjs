@@ -708,7 +708,7 @@ function validateAndUpdateRepo(state, args = {}) {
   const started = { fromCommit: requireGit(repoPath, ['rev-parse', 'HEAD'], 'read current commit') };
   let { fromCommit } = started;
   if (currentBranch !== branch) {
-    const switchResult = throwIfReadersBusy(whileTreeMoves(controlRootOf(args), () => gitCommand(repoPath, ['switch', branch], { timeout: 120000 })), started);
+    const switchResult = throwIfReadersBusy(whileTreeMoves(controlRootOf(args), () => gitCommand(repoPath, ['switch', '--no-overwrite-ignore', branch], { timeout: 120000 })), started);
     // A switch can be done and its answer lost, or a hook of the folder can fail after it: then the folder itself tells.
     if (switchResult.ok || gitCommand(repoPath, ['rev-parse', '--abbrev-ref', 'HEAD']).stdout.trim() === branch) Object.assign(started, { branchSwitchedFrom: currentBranch, switchedFromCommit: started.fromCommit });
     if (!gitStepAnswered(switchResult, ['switch'], 120000, started).ok) {
@@ -746,7 +746,7 @@ function validateAndUpdateRepo(state, args = {}) {
     }
     if (!ancestor.ok) throw repoUpdateError('skipped', 'fetched update is not a fast-forward from the current repo commit', { ...fetched, error: REPO_ERRORS.NOT_FAST_FORWARD });
     if (fromCommit !== fetchedCommit) {
-      const merge = throwIfReadersBusy(whileTreeMoves(controlRootOf(args), () => updateGit(repoPath, ['merge', '--ff-only', fetchedCommit], { timeout: 120000, details: fetched })), fetched);
+      const merge = throwIfReadersBusy(whileTreeMoves(controlRootOf(args), () => updateGit(repoPath, ['merge', '--ff-only', '--no-overwrite-ignore', fetchedCommit], { timeout: 120000, details: fetched })), fetched);
       if (!merge.ok) {
         throw repoUpdateError('skipped', `git merge --ff-only ${fetchedCommit} failed: ${commandOutput(merge)}`, {
           ...fetched,
