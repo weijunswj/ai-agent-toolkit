@@ -4,6 +4,7 @@
 // trying. toolkit-store.cjs asks both; nothing here runs Git or changes anything.
 
 const { scanText } = require('../../skills/secure-ci-cd/scripts/secret-patterns.cjs');
+const { signInFailed } = require('./toolkit-git-words.cjs');
 const { hideSecrets } = require('./toolkit-secret-words.cjs');
 
 // The branch moved after it was read: read it again and try again. The whole reason must match, since a
@@ -12,12 +13,16 @@ const MOVED = /^(?:fetch first|non-fast-forward|incorrect old value provided|can
 // A rejection that names a fault of the store's own and no rule. Some of these are also its words for a
 // lost race. A branch lock is one, except where a branch of a clashing name is in the way for good.
 const FAULT = /^(?:(?:(?:an? )?(?:unknown|unexpected|internal|server|internal server) )?(?:error|failure)|fatal error in commit_refs|failed to (?:update ref|lock|write)|transaction failed to start|missing necessary objects|unpacker error|(?:object )?unpack(?:ing)? failed|index-pack (?:failed|abnormal exit)|unable to (?:migrate|create|write) .*|cannot lock ref(?: '[^']+')?(?::(?!.*exists; cannot create).*)?|.*\b(?:timed? ?out|deadline exceeded|temporar(?:y|ily)|try again|unavailable|(?:server|service) is (?:too )?busy)\b.*)$/i;
+// Whether the sign-in is what failed. Git also asks for a name when its sign-in helper could not reach the network or
+// had no room to run, so the first line that names one of these is the cause. The faults the store's own computer
+// writes of are not this one's.
+const signInFirst = text => signInFailed(text.split(/\r?\n/).find(line => signInFailed(line) || (!/^remote:/.test(line) && (UNREACHABLE.test(line) || STRAINED.test(line)))));
 // Trying again never helps these. The words are ours, since Git's own line names the address, which
 // can hold a sign-in.
 const REFUSALS = Object.freeze([
   [/\barchived\b.*\bread-only\b/i, 'the store is archived, so it is read-only'],
   [/Permission to \S+ denied|returned error: 403|key you are authenticating with has been marked as read.only/i, 'this account has no permission there'],
-  [/Authentication failed|returned error: 401|Permission denied \(publickey/i, 'Git could not sign in'],
+  [{ test: signInFirst }, 'Git could not sign in'],
   [/Repository not found|returned error: 404/i, 'the store was not found with this sign-in'],
   [/Host key verification failed/i, 'the ssh host key check failed'],
   [/returned error: 413/i, 'the push is larger than the store takes'],
@@ -31,10 +36,14 @@ const UNREACHABLE = new RegExp([
   '(?:connection|operation|request) (?:was |has )?(?:timed out|reset|refused|aborted|closed|died)|connection time(?:d )?out|timeout was reached|operation too slow',
   'failed to connect|couldn\'t connect|(?:recv|send) failure|caused connection abort|empty reply from server|transfer closed with',
   'SSL_ERROR_SYSCALL|unexpected eof while reading|SSL/TLS connection failed|failed to receive handshake|server closed abruptly|connection was non-properly terminated|unexpected length was received|error in the (?:pull|push) function|CRYPT_E_REVOCATION_OFFLINE',
+  // The same faults as Git's sign-in helpers name them: Git Credential Manager, then gh.
+  'no such host|(?:remote )?name could not be resolved|(?:name|nodename) .*not known|error occurred while sending the request|did not properly respond|unreachable (?:network|host)|HttpClient\\.Timeout|a task was canceled',
+  'SSL connection could not be established(?!.*certificate)|actively refused|forcibly closed|response ended prematurely|unable to read data from the transport|status code does not indicate success: (?:408|429|5\\d\\d)',
+  'dial tcp|i/o timeout|TLS handshake timeout|context deadline exceeded|Client\\.Timeout exceeded|error connecting to|unexpected EOF|HTTP (?:408|429|5\\d\\d)\\b',
   'HTTP/?2 (?:stream|framing)|RPC failed|early EOF|hung up (?:unexpectedly|upon initial contact)|unexpected disconnect|returned error: (?:408|429|5\\d\\d)',
 ].join('|'), 'i');
 // This computer had no room to run the step, which passes when its other work does.
-const STRAINED = /out of memory|cannot allocate memory|malloc failed|cannot (?:fork|spawn)\b.*(?:temporarily unavailable|not enough|memory)|not enough (?:memory|storage|quota)|insufficient system resources|paging file is too small|could not be run \((?:EAGAIN|ENOMEM)\)/i;
+const STRAINED = /out of ?memory|insufficient memory|0x8007000E|create CoreCLR|fork: (?:retry|Resource)|died (?:of signal|unexpectedly)|cannot create child process|cannot allocate memory|malloc failed|cannot (?:fork|spawn)\b.*(?:temporarily unavailable|not enough|memory)|not enough (?:memory|storage|quota)|insufficient system resources|paging file is too small|could not be run \((?:EAGAIN|ENOMEM)\)/i;
 
 // A web address, a sign-in, and anything with an @ between two parts, whatever letters or digits they hold.
 // `HEAD@{1}` is none, nor is a file or folder named for a picture size or a version (`a/logo@2x.png`): behind the

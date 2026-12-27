@@ -20,7 +20,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const readline = require('node:readline');
-const { MAX_VALUE_BYTES, nameProblem, testRun } = require('./toolkit-env-store.cjs');
+const { MAX_VALUE_BYTES, OUT_OF_TIME, nameProblem, testRun } = require('./toolkit-env-store.cjs');
 const { AGENT_SHELL_MARKERS } = require('./agent-shell-markers.cjs');
 
 const FORMAT = 'ai-agent-toolkit.env-backup.v1';
@@ -218,7 +218,7 @@ function inside(child, parent, platform) {
 class EnvKeyBackup {
   #file; #now; #privateFile; #kdf; #environment; #home; #platform; #alive; #lockWaitMs; #writing = false;
 
-  // privateFile(path) limits a file to the current user and returns false when it could not.
+  // privateFile(path) limits a file to the current user, returns false when it could not, and throws when time ran out.
   constructor({
     file, now = () => new Date(), privateFile = () => true, kdf = KDF, environment = process.env, home = accountHome(), platform = process.platform, alive = processAlive, lockWaitMs = 30000,
   }) {
@@ -421,6 +421,13 @@ class EnvKeyBackup {
     return Number.isInteger(pid) && pid > 0 && this.#alive(pid);
   }
 
+  #limit(file, refused) {
+    let done;
+    try { done = this.#privateFile(file); }
+    catch (error) { throw error.code === OUT_OF_TIME ? new BackupError(`${error.message.replace(/\.$/, '')}, so the key backup was not written.`, OUT_OF_TIME) : error; }
+    if (!done) throw new BackupError(refused, 'write-failed');
+  }
+
   // Inside the lock: a private temp file renamed into place, the old version kept as .prev, then read back.
   #write(doc) {
     const text = `${JSON.stringify(doc, null, 2)}\n`;
@@ -431,10 +438,10 @@ class EnvKeyBackup {
     const prevTemp = path.join(directory, `.key-backup.prev.${tag}.tmp`);
     try {
       fs.writeFileSync(temp, text, { mode: 0o600, flag: 'wx' });
-      if (!this.#privateFile(temp)) throw new BackupError('Toolkit could not limit the key backup to your account, so it was not written.', 'write-failed');
+      this.#limit(temp, 'Toolkit could not limit the key backup to your account, so it was not written.');
       if (fs.existsSync(this.#file)) {
         fs.copyFileSync(this.#file, prevTemp);
-        if (!this.#privateFile(prevTemp)) throw new BackupError('Toolkit could not limit the previous key backup to your account, so nothing was written.', 'write-failed');
+        this.#limit(prevTemp, 'Toolkit could not limit the previous key backup to your account, so nothing was written.');
         fs.renameSync(prevTemp, this.prevFile);
       }
       fs.renameSync(temp, this.#file);

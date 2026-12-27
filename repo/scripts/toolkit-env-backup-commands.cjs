@@ -7,6 +7,10 @@
 // setup, reset and restore ask for the passphrase, and only in a PowerShell window the owner opened.
 
 const { BackupError, MIN_PASSPHRASE, passphraseProblem } = require('./toolkit-env-backup.cjs');
+const { EnvStoreError, OUT_OF_TIME } = require('./toolkit-env-store.cjs');
+
+// What the record says a name owes the backup: the value a save stored, or its leaving after a deleted line.
+const OWED = Object.freeze({ VALUE: 'value', REMOVAL: 'removal' });
 
 function listNames(names) { return names.length ? names.join(', ') : 'none'; }
 
@@ -30,24 +34,88 @@ class EnvBackupCommands {
     this.#feederLines = feederLines;
   }
 
-  // After a store write that read back: seals `values` (Map name -> value) with the public key, no
-  // passphrase. With no backup there is nothing to keep. A failure never undoes the store write:
-  // { missed: [names], lines } names the keys and why. Whether there is a backup is asked as the only
-  // writer, so a save made while backup setup or reset makes one waits for it.
-  keep(values) {
-    if (!this.#backup || !values.size) return { missed: [], lines: [] };
-    try {
-      this.#backup.asOnlyWriter(() => { if (this.#backup.exists()) this.#backup.put(values); });
-      return { missed: [], lines: [] };
-    } catch (error) {
-      const names = [...values.keys()].sort();
-      return { missed: names, lines: [this.failure(`did not take ${names.join(', ')}`, error)] };
+  // Runs the store change of one save. The names it may change are written in the record first, as owed to the
+  // backup, and leave it only once the backup is right or there is none. So whatever stops a save half way, the
+  // next save or sync finishes the backup, and backup status names what it lacks until then.
+  owing({ saved = [], removed = [] }, change) {
+    const owe = () => {
+      if (!this.#backup || (!saved.length && !removed.length)) return;
+      // A first save that fails makes no record, unless there is a backup to keep right.
+      if (!this.#manifest.exists && !this.#backup.exists()) return;
+      this.#manifest.update((record) => {
+        for (const name of saved) record.backup_owed[name] = OWED.VALUE;
+        for (const name of removed) record.backup_owed[name] = OWED.REMOVAL;
+      });
+    };
+    owe();
+    // Written again on a failure, since another command may have settled the names while this one was at work.
+    try { return change(); } catch (error) {
+      try { owe(); } catch { /* the first writing stands, and the change's own error is the one to tell */ }
+      throw error;
     }
   }
 
-  failure(what, error) {
+  #notKept = (names) => `The store did not keep ${names}; check it with ${this.#commandLine('status')}.`;
+
+  // Stores `values` (Map name -> value) and reads each back. `refused` words the error for names the store did not keep.
+  #storeAll(values, refused) {
+    this.#store.writeAll(values);
+    const after = this.#store.readAll([...values.keys()]);
+    const failed = [...values.keys()].filter((name) => after.get(name) !== values.get(name)).sort();
+    if (failed.length) throw new BackupError(refused(failed.join(', ')), 'write-failed');
+  }
+
+  // The one way every save stores values: written, read back, noted in the record and sealed into the backup. With
+  // `record: false` the caller notes them itself. Returns what keep does. With no values it still seals what is owed.
+  save(values, { record = true, refused = this.#notKept } = {}) {
+    return this.owing({ saved: [...values.keys()] }, () => {
+      if (values.size) this.#storeAll(values, refused);
+      if (values.size && record) this.#manifest.update((current, at) => this.#manifest.touch(current, [...values.keys()], at));
+      return this.keep(values);
+    });
+  }
+
+  #owed(kind) {
+    const owed = this.#manifest.read().backup_owed;
+    return Object.keys(owed).filter((name) => owed[name] === kind).sort();
+  }
+
+  // Names whose line was deleted and whose backup entry may still be there. Only the edit-file save drops one.
+  owedRemovals() { return this.#owed(OWED.REMOVAL); }
+
+  // The backup is right for these names now.
+  settled(names) {
+    const owed = this.#manifest.read().backup_owed;
+    if (names.some((name) => Object.hasOwn(owed, name))) this.#manifest.update((record) => { for (const name of names) delete record.backup_owed[name]; });
+  }
+
+  // After a store write that read back: seals `values` (Map name -> value) with the public key, no
+  // passphrase, and with them the stored value of every name an earlier save still owes. With no backup
+  // there is nothing to keep. A failure never undoes the store write: { missed: [names], lines } names the
+  // keys and why. Whether there is a backup is asked as the only writer, so a save made while backup setup
+  // or reset makes one waits for it.
+  keep(values) {
+    const late = this.#backup ? this.#owed(OWED.VALUE).filter((name) => !values.has(name)) : [];
+    const names = [...values.keys(), ...late].sort();
+    if (!this.#backup || !names.length) return { missed: [], lines: [] };
+    try {
+      const added = this.#backup.asOnlyWriter(() => {
+        if (!this.#backup.exists()) return [];
+        const stored = this.#store.readAll(late);
+        this.#backup.put(new Map([...stored, ...values]));
+        return [...stored.keys()].sort();
+      });
+      this.settled(names);
+      return { missed: [], lines: added.length ? [`Your key backup now also has what an earlier save stored: ${added.join(', ')}.`] : [] };
+    } catch (error) {
+      if (error instanceof EnvStoreError) throw error;
+      return { missed: names, lines: [this.failure(`did not take ${names.join(', ')}`, error, error.code === OUT_OF_TIME ? `Run ${this.#commandLine('backup sync')} to add ${names.length === 1 ? 'it' : 'them'}.` : undefined)] };
+    }
+  }
+
+  failure(what, error, next = `Check it with ${this.#commandLine('backup status')}.`) {
     const why = error instanceof BackupError ? error.message : `Toolkit hit an unexpected problem (${error?.name || 'Error'}).`;
-    return `Your key backup ${what}. ${why} Check it with ${this.#commandLine('backup status')}.`;
+    return `Your key backup ${what}. ${why} ${next}`;
   }
 
   // The names the backup holds, so a save never drops them from the key list: a Set (empty with no
@@ -114,6 +182,7 @@ class EnvBackupCommands {
       this.#prove(passphrase, read);
       return read;
     });
+    this.settled(Object.keys(this.#manifest.read().backup_owed));
     const out = [`Backed up ${values.size} key${values.size === 1 ? '' : 's'}: ${listNames([...values.keys()].sort())}.`, `Backup file: ${this.#paths.show(this.#backup.file)}`];
     const record = this.#manifest.read();
     const unstored = Object.keys(record.names).filter((name) => record.names[name]?.placeholder !== true && !values.has(name)).sort();
@@ -129,15 +198,25 @@ class EnvBackupCommands {
     if (found.state === 'none') return { code: 0, out: [`Key backup: none yet. Set one up in a PowerShell window you opened yourself: ${this.#personCommand('backup setup')}`], err: [] };
     if (found.state === 'unreadable') return { code: 0, out: this.#unreadableLines(found), err: [] };
     const stored = new Set(this.#store.list());
-    const missing = found.names.filter((name) => !stored.has(name));
+    const leaving = this.#leaving(found.names, stored);
+    const missing = found.names.filter((name) => !stored.has(name) && !leaving.includes(name));
     const behind = [...stored].filter((name) => !found.names.includes(name)).sort();
+    const older = this.#owed(OWED.VALUE).filter((name) => stored.has(name) && found.names.includes(name));
     const backend = this.#store.backend;
     const out = [`Key backup: ${this.#paths.show(this.#backup.file)}, made ${found.created_at}, ${found.names.length} key${found.names.length === 1 ? '' : 's'}.`];
     if (missing.length) out.push(`In your backup but missing from ${backend}: ${missing.join(', ')}. Restore them in a PowerShell window you opened yourself: ${this.#personCommand('restore')}`);
     if (behind.length) out.push(`In ${backend} but not in your backup: ${behind.join(', ')}. Run ${this.#commandLine('backup sync')} to add them.`);
-    if (!missing.length && !behind.length) out.push(`Your backup holds every key in ${backend}.`);
+    if (older.length) out.push(`Your backup may hold an older value, because a save stopped half way: ${older.join(', ')}. Run ${this.#commandLine('backup sync')} to put the stored one in.`);
+    out.push(...this.#leavingLines(leaving));
+    if (![missing, behind, older, leaving].some((names) => names.length)) out.push(`Your backup holds every key in ${backend}.`);
     out.push('Values are never shown.');
     return { code: 0, out, err: [] };
+  }
+
+  #leaving(held, stored) { return this.owedRemovals().filter((name) => held.includes(name) && !stored.has(name)); }
+
+  #leavingLines(names) {
+    return names.length ? [`You deleted ${names.join(', ')}, but your backup still holds ${names.length === 1 ? 'it' : 'them'}. ${names.length === 1 ? 'It leaves' : 'They leave'} the backup with the next save of your edit file.`] : [];
   }
 
   // Seals every stored key into the backup (adds and replaces, never removes). No passphrase.
@@ -151,8 +230,11 @@ class EnvBackupCommands {
       this.#backup.put(read);
       return read;
     });
+    this.settled([...values.keys(), ...this.#owed(OWED.VALUE)]);
     const out = [`Sealed ${values.size} key${values.size === 1 ? '' : 's'} into your backup: ${listNames([...values.keys()].sort())}.`];
-    const missing = found.names.filter((name) => !values.has(name));
+    const leaving = this.#leaving(found.names, values);
+    out.push(...this.#leavingLines(leaving));
+    const missing = found.names.filter((name) => !values.has(name) && !leaving.includes(name));
     if (missing.length) out.push(`Still missing from ${this.#store.backend} (kept in your backup): ${missing.join(', ')}. Restore them in a PowerShell window you opened yourself: ${this.#personCommand('restore')}`);
     return { code: 0, out, err: [] };
   }
@@ -194,10 +276,7 @@ class EnvBackupCommands {
     const now = new Set(this.#store.list());
     for (const name of [...good.keys()]) if (now.has(name)) good.delete(name);
     if (good.size) {
-      this.#store.writeAll(good);
-      const after = this.#store.readAll([...good.keys()]);
-      const failed = [...good.keys()].filter((name) => after.get(name) !== good.get(name)).sort();
-      if (failed.length) throw new BackupError(`The store did not keep ${failed.join(', ')}; check it with ${this.#commandLine('status')}.`, 'write-failed');
+      this.#storeAll(good, this.#notKept);
       this.#manifest.update((record, at) => this.#manifest.touch(record, [...good.keys()], at));
       out.push(`restored: ${[...good.keys()].sort().join(', ')}`);
     } else if (lost.length) out.push('Nothing was restored.');
@@ -234,6 +313,7 @@ class EnvBackupCommands {
       this.#prove(passphrase, read);
       return { values: read, aside: old };
     });
+    this.settled(Object.keys(this.#manifest.read().backup_owed));
     out.push(`New backup made with ${values.size} key${values.size === 1 ? '' : 's'}: ${listNames([...values.keys()].sort())}.`, `Your old backup is kept at ${this.#paths.show(aside)}; delete it yourself once you no longer need it.`);
     return { code: 0, out, err: [] };
   }

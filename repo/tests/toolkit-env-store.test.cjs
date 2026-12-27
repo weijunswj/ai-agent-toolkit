@@ -82,8 +82,9 @@ test('Windows Credential Manager works with only the variables Codex gives a hea
   for (const name of CODEX_WINDOWS_CORE) if (process.env[name]) env[name] = process.env[name];
   // Codex allows its helper 10 seconds; the time is reported, since shared CI hosts are slower
   // than a desktop. The check here is that the store works with only these variables.
+  // It gets longer than the store's own two tries take.
   const started = Date.now();
-  const result = spawnSync(process.execPath, [script], { env, encoding: 'utf8', timeout: 60000 });
+  const result = spawnSync(process.execPath, [script], { env, encoding: 'utf8', timeout: 100000 });
   t.diagnostic(`read with only Codex's variables took ${Date.now() - started} ms`);
   assert.equal(result.status, 0, result.stderr);
   assert.equal(result.stdout, 'same');
