@@ -1597,17 +1597,18 @@ const pauseMain = name => (args, deps = {}) => {
   const root = require(path.join(SCRIPTS, 'programme-refresh-trigger.cjs')).governedRoot(deps.cwd || process.cwd());
   return PausedLanes.command(name, args, { lanes: PausedLanes.at(root, deps), nowMs: deps.nowMs ?? Date.now(), stdout: deps.stdout || process.stdout, stderr: deps.stderr || process.stderr });
 };
-// `gone <assignment>` (UnsavedBuilds.gone), in a checkout of the repository.
+// `gone <assignment> [--drive-lost]` (UnsavedBuilds.gone), in a checkout of the repository.
 function goneMain(args, deps = {}) {
   const root = require(path.join(SCRIPTS, 'programme-refresh-trigger.cjs')).governedRoot(deps.cwd || process.cwd());
   const say = (stream, text, code) => { stream.write(`${text}\n`); return code; };
   const stderr = deps.stderr || process.stderr;
-  if (args.length !== 1 || !root) return say(stderr, 'Nothing ended: give one assignment id, in a checkout of the repository whose controller this chat is.', 1);
+  const { DRIVE_LOST, UnsavedBuilds } = require('./toolkit-unsaved-work.cjs');
+  const driveLost = args[1] === DRIVE_LOST;
+  if (args.length !== (driveLost ? 2 : 1) || !root) return say(stderr, 'Nothing ended: give one assignment id, in a checkout of the repository whose controller this chat is.', 1);
   const repository = boundRepository(root);
   const records = require(path.join(SCRIPTS, 'programme-attention-cache.cjs')).readGateSessions(repository, deps);
   if (records === null) return say(stderr, 'Nothing ended: the gate records on this computer are damaged.', 1);
-  const { UnsavedBuilds } = require('./toolkit-unsaved-work.cjs');
-  try { return say(deps.stdout || process.stdout, new UnsavedBuilds({ repository, root, records, working: null, elsewhere: keptElsewhere, deps }).gone(args[0]), 0); } catch (error) { return say(stderr, error.message, 1); }
+  try { return say(deps.stdout || process.stdout, new UnsavedBuilds({ repository, root, records, working: null, elsewhere: keptElsewhere, deps }).gone(args[0], { driveLost }), 0); } catch (error) { return say(stderr, error.message, 1); }
 }
 const COMMANDS = Object.freeze({ gone: goneMain, wait: waitMain, question: questionMain, step: stepMain, pause: pauseMain('pause'), resume: pauseMain('resume') });
 

@@ -149,6 +149,50 @@ test('the real hook process tells a bound builder in the answer each host reads,
   assert.equal(require('../scripts/toolkit-codex-hook-answers.cjs').read(asked, 'Stop').output.decision, 'block');
 });
 
+// A git that never answers: on Windows the real one, whose settings are a pipe nobody writes to; elsewhere one that ignores a
+// plain stop.
+async function hangingGit(t, dir) {
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5 }));
+  if (process.platform === 'win32') {
+    const pipe = `//./pipe/unsaved-hang-${process.pid}`;
+    const server = require('node:net').createServer(socket => socket.on('error', () => {}));
+    await new Promise(resolve => server.listen(pipe.replace(/\//g, '\\'), resolve));
+    t.after(() => server.close());
+    return { GIT_CONFIG_GLOBAL: pipe };
+  }
+  fs.writeFileSync(path.join(dir, 'git'), '#!/bin/sh\ntrap "" TERM\nwhile :; do sleep 1; done\n', { mode: 0o755 });
+  return { PATH: `${dir}${path.delimiter}${process.env.PATH}` };
+}
+test('red-first (#1546 row 274): with a git that hangs and a slow start the hook still answers, with 3 of the 10 seconds left', async t => {
+  const TOLD = /1 commit of this build is only on this computer.*the folder could not be read since .*this computer ran out of time for it/;
+  const hang = await hangingGit(t, fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'unsaved-git-')));
+  // Each: how old the process is when the hook begins, whether an earlier look found the work, what is said, and the age by
+  // which it has ended (none where the start alone took all the time: a busy computer decides that one).
+  // All folders are made before the first hook starts, which would else wait for its input.
+  const cases = [[3000, true, TOLD, 7000], [3000, false, null, 7000], [5500, true, TOLD, null], [5500, false, null, null]].map(([age, known, right, by]) => {
+    const fx = builderFolder(t);
+    fx.bind(SESSION);
+    fx.commit(100);
+    if (known) assert.equal(run(fx, shellCall(), { later: -20 }).answer, null, 'found, not yet old enough to tell');
+    const [slow, ended] = ['slow.cjs', 'ended'].map(name => path.join(fx.dir, name));
+    fs.writeFileSync(slow, `Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Math.max(0, ${age} - performance.now()));\nprocess.on('exit', () => require('node:fs').writeFileSync(${JSON.stringify(ended)}, String(performance.now())));\n`);
+    return { fx, slow, ended, right, by };
+  });
+  const answers = await Promise.all(cases.map(async ({ fx, slow, ended, right, by }) => {
+    const child = require('node:child_process').spawn(process.execPath, ['--require', slow, HOOK], { windowsHide: true, env: { ...process.env, HOME: fx.home, USERPROFILE: fx.home, TOOLKIT_GOVERNANCE_OFFLINE: '1', ...hang } });
+    const stop = setTimeout(() => child.kill('SIGKILL'), 30000);
+    let out = '';
+    child.stdout.on('data', part => { out += part; });
+    child.stdin.end(JSON.stringify(shellCall()));
+    const code = await new Promise(resolve => child.on('close', resolve));
+    clearTimeout(stop);
+    const at = code === 0 ? Number(fs.readFileSync(ended, 'utf8')) : null;
+    const said = out && JSON.parse(out).hookSpecificOutput.additionalContext;
+    return { code, said: right ? right.test(said) : said === '', inTime: by === null || (at !== null && at < by) || at, missed: memoryOf(checkpoint.sessionHash(SESSION), { home: fx.home }).read()?.missed?.why };
+  }));
+  assert.deepEqual(answers, answers.map(() => ({ code: 0, said: true, inTime: true, missed: 'this computer ran out of time for it' })));
+});
+
 test('a planner, a reviewer, a helper, an unbound or unnamed chat and a repository with governance off are told nothing, and git is not run', t => {
   const fx = builderFolder(t);
   fx.commit(300);
