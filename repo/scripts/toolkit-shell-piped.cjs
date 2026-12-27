@@ -100,20 +100,21 @@ function pipedScripts(commands, inBash = false) {
   const scripts = []; let printed = []; let given = [];
   // What each group is given ({ list, from }: what was printed to it, and the group whose input goes on to it), taken once; and
   // the group whose own input the pipeline under way hands on.
-  const inputs = new Map(); let carried = null;
+  const inputs = new Map(); let carried = null; let handed = null;
   const take = input => { for (let one = input; one && !one.taken; one = one.from) { one.taken = true; for (const script of one.list) scripts.push(script); } };
   for (const command of commands) {
     const { words, allWords = words, pipes, fed, aside } = command;
-    const opens = allWords.at(-1) === '>';
+    const opens = command.opens || allWords.at(-1) === '>';
     if (fed && !inputs.has(fed)) { inputs.set(fed, { list: printed, from: carried, taken: false }); printed = []; carried = null; }
     const input = inputs.get(fed);
     // Another reading of the command behind it (`aside`) is given what that one is, and leaves it what was printed.
     if (aside) { if (readsStdin(words) && !(aside === 'options' && inBash && command.psLike === false)) { scripts.push(...printed); take(carried); take(input); } continue; }
-    // A second program tee writes to (`tee >(cat) >(sh)`) is given what the first was.
-    if (opens && !printed.length) printed = [...given];
+    // A second program tee writes to (`tee >(cat) >(sh)`) is given what the first was, a group's input too. Named failure: what was piped to
+    // `env -S 'tee f' >(cat) >(sh)` is the input of what env splits, and only the first program was given that.
+    if (opens && !printed.length) { printed = [...given]; carried ||= handed; }
     if (readsStdin(words) && !(inBash && command.psLike === false && ONLY_POWERSHELL.test(lastPart(words[0])))) { for (const script of printed) scripts.push(script); printed = []; take(carried); take(input); }
     else if (input && runsVariable(command)) take(input);
-    if (opens) given = [...printed];
+    if (opens) { given = [...printed]; handed = input || carried; }
     if (!pipes && !opens) { printed = []; carried = null; continue; }
     if (input) carried = input;
     // A value alone is printed, and so is each of a PowerShell list ('a', 'b').
@@ -125,6 +126,10 @@ function pipedScripts(commands, inBash = false) {
 
 // The text watch hands to a shell again and again (`watch -n 5 'gh pr view 7'`): the launch check adds one that stands behind other programs.
 const watched = commands => commands.filter(({ words }) => lastPart(words[0]) === 'watch').flatMap(({ words }) => words.slice(1).filter(word => /\s/.test(word)).slice(0, 1));
+
+// The commands a text runs in their order, then by themselves those found in the words of a shell whose script is read already (`besideScript`):
+// they may run too, but not between the others, whose folder, files and pipes they leave alone.
+const inOrder = commands => [commands.filter(one => !one.besideScript), commands.filter(one => one.besideScript)];
 
 // Every text a shell runs of `texts`, each as written and as settledReadings settles it: those texts, and each script printed into a shell in
 // them, read the same way again. The launch check and the closing check both take their readings from here, so neither passes a text
@@ -145,14 +150,16 @@ function* textsRun(texts, shell, read, { waits = false, inBash = false } = {}) {
       if (depth === MOST_PRINTED_DEPTH) continue;
       // Built once for all the scripts of a reading, and for none where there is none, so many scripts cost no more than their length.
       let around = null;
-      const moved = moves || (commands || []).some(command => command.movesTarget);
-      for (const script of [...scripts, ...pipedScripts(commands || [], inBash && depth === 0), ...watched(commands || [])]) {
-        const key = `${moved} ${script}`; if (seen.has(key)) continue;
-        around ??= [...outer, ...(commands || [])];
-        seen.add(key); queue.push({ text: script, depth: depth + 1, outer: around, moves: moved });
+      for (const [at, own] of inOrder(commands || []).entries()) {
+        const moved = moves || own.some(command => command.movesTarget);
+        for (const script of [...(at ? [] : scripts), ...pipedScripts(own, inBash && depth === 0), ...watched(own)]) {
+          const key = `${moved} ${script}`; if (seen.has(key)) continue;
+          around ??= [...outer, ...(commands || [])];
+          seen.add(key); queue.push({ text: script, depth: depth + 1, outer: around, moves: moved });
+        }
       }
     }
   }
 }
 
-module.exports = Object.freeze({ REDIRECTION, SHELLS, TAKES_FILE, expressionWords, lastPart, pipedScripts, readsStdin, redirectsLast, textsRun });
+module.exports = Object.freeze({ REDIRECTION, SHELLS, TAKES_FILE, expressionWords, inOrder, lastPart, pipedScripts, readsStdin, redirectsLast, textsRun });

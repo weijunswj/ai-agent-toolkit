@@ -267,7 +267,7 @@ const MAX_AGE_MS = 24 * 60 * 60 * 1000;
 const MAX_APPROVALS = 100;
 const MAX_COMMAND_CHARS = 1024 * 1024;
 
-const { DOCUMENT_READ, STORE_PUSH_MESSAGE, WordsInOrder, bashWaits, braceBudget, SHELLS, SHELL_TOOLS, ShellCall, MOVES_TARGET, connectorTarget, argvText, assignVariable, assignmentOf, absoluteShellPath, continuedReadings, folderWord, plainGitLine, readGaveUp, readingContext, runAt, scriptCommands, scriptContext, settledReadings, wordText, stdinText, fileIsGenerated, ghCommand, commandWord, mentions, runsProgram, shellCommands, shellOf, shellPath, shellReadings } = require('./toolkit-shell-call.cjs');
+const { DOCUMENT_READ, STORE_PUSH_MESSAGE, WordsInOrder, bashWaits, braceBudget, SHELLS, SHELL_TOOLS, ShellCall, MOVES_TARGET, connectorTarget, argvText, assignVariable, assignmentOf, absoluteShellPath, continuedReadings, folderWord, inOrder, plainGitLine, readGaveUp, readingContext, runAt, scriptCommands, scriptContext, settledReadings, wordText, stdinText, fileIsGenerated, ghCommand, commandWord, mentions, runsProgram, shellCommands, shellOf, shellPath, shellReadings } = require('./toolkit-shell-call.cjs');
 const { readPushes } = require('./toolkit-push-reader.cjs');
 const { PlainReads } = require('./toolkit-plain-reads.cjs');
 const { CLIMBS, CheckoutExit, pathsIn, realFolder, within } = require('./toolkit-checkout-exit.cjs');
@@ -1795,12 +1795,12 @@ function judge(merge, approvals, standing, evidence, others) {
 // How to see what a hook decides without feeding it: the repository's own tests and its hook pack.
 const HOOK_TESTS = 'To see what a hook decides, run its tests from the Toolkit repository instead: `node --test repo/tests/<the hook\'s test file>`, or its hook pack rows: `node repo/scripts/toolkit-hook-pack.cjs run --rows <row id>`.';
 // The launch reader's answers for one call, each text read once: an unknown shell is judged twice (shellReadings), and
-// whether a name is unset changes nothing here.
-function launchReads(waits) {
+// whether a name is unset changes nothing here. What a list says `beside` its script is asked for a launch too, and no merge is counted from it.
+function launchReads(waits, beside) {
   const found = new Map();
   return (text, shell) => {
     const key = `${shell === 'posix' || shell === 'powershell' ? shell : ''} ${text}`;
-    if (!found.has(key)) { const read = launches.reader(shell); let starts; found.set(key, { shared: read(text, { waits }), settled: () => settledReadings(text, shell).map(settled => read(text, { settled, waits })), printsPush: () => launches.printsPush(text, shell, read, waits), starts: () => (starts ??= launches.starts(text, shell, read, waits)) }); }
+    if (!found.has(key)) { const read = launches.reader(shell); let starts; found.set(key, { shared: read(text, { waits }), settled: () => settledReadings(text, shell).map(settled => read(text, { settled, waits })), printsPush: () => launches.printsPush(text, shell, read, waits), starts: () => (starts ??= launches.starts(text, shell, read, waits) || (beside && launches.starts(beside, shell, read, waits))) }); }
     return found.get(key);
   };
 }
@@ -1823,7 +1823,7 @@ function shellRefusal(text, cwd, registryOptions, shell, destinations, launched)
   const { shared } = read;
   if (shared === null && /\b(?:push|merge)\b/i.test(text)) return refuse('Toolkit\'s shell reader cannot read this command (shells nested too deeply), and it may push or merge, so it is refused. Split it into plain commands.');
   const started = mergeLetters(text) && read.starts(); if (started) return refuse(started === 'document' ? `${LAUNCH_REFUSAL} ${DOCUMENT_READ}` : LAUNCH_REFUSAL);
-  const partsOf = commands => (commands || []).filter(command => !command.unreadableGh).map(sharedSegment).filter(words => words.length > 0);
+  const partsOf = commands => commands.filter(command => !command.unreadableGh).map(sharedSegment).filter(words => words.length > 0);
   if (GH_REPO_SYNC.test(text)) return refuse('`gh repo sync` writes to a default branch without a pull request, so it is refused. Ask the user to run it themselves.');
   const unjudged = unjudgedMerge(text, shell);
   if (unjudged) return refuse(unjudged);
@@ -1831,7 +1831,7 @@ function shellRefusal(text, cwd, registryOptions, shell, destinations, launched)
   const api = /\bgh(?:\.exe)?\s+api\b/i.test(text);
   const alwaysRefused = alwaysRefusedApi(() => defaultBranchOf(cwd));
   if (api && alwaysRefused(text)) return refuse('this API call merges or moves a branch in a way an approval cannot cover (GraphQL merges, the merge queue, branch merges or a ref write to the default branch), so it is refused. Use `gh pr merge <number> --match-head-commit <sha>` after the user approves, or ask the user to do it.');
-  const reasons = [...new Set([...pushReasons(segments(text), cwd, { destinations, shell, read: readPushes(text, { folder: cwd, shell }).readings.flat().filter(({ sub, stored }) => sub === 'push' && !stored) }), ...[shared, ...(mentions(/\bpush\b/i, text) ? read.settled() : [])].flatMap(commands => pushReasons(partsOf(commands), cwd, { destinations, shell }))])];
+  const reasons = [...new Set([...pushReasons(segments(text), cwd, { destinations, shell, read: readPushes(text, { folder: cwd, shell }).readings.flat().filter(({ sub, stored }) => sub === 'push' && !stored) }), ...[shared, ...(mentions(/\bpush\b/i, text) ? read.settled() : [])].flatMap(commands => inOrder(commands || []).flatMap(own => pushReasons(partsOf(own), cwd, { destinations, shell })))])];
   if (reasons.length || (mentions(/\bpush\b/i, text) && read.printsPush())) return refuse(reasons.join(' Also: ') || NESTED_PUSH);
   // Any landing left once those judged as approvals (shellMerges) are out; only unjudgedMerge compares targets.
   if (mayHoldUnreadLanding(text, { judged: [{ pattern: GH_PR_MERGE, keep: 2 }, ...(api ? [{ pattern: PULL_MERGE_PATH }] : [])], commands: shared || [], shell, alwaysRefused, branchOf: () => defaultBranchOf(cwd) })) return refuse(UNREAD_LANDING);
@@ -2484,7 +2484,7 @@ function decideCall(input, { registryOptions = {}, now, environment = process.en
     const call = ShellCall.from(input);
     const { text, tight, readings } = continuedReadings(call.text, shellOf(input, host));
     cwd = call.folder;
-    if (text.length > MAX_COMMAND_CHARS) {
+    if (Math.max(text.length, call.beside.length) > MAX_COMMAND_CHARS) {
       return unreadableMayGuard(call, registryOptions, shellOf(input, host)) ? refuse('this command is too long to check for a merge, a push or Toolkit\'s user-state files, so it is refused. Split it.') : null;
     }
     // The host's shell wrapper is already unwrapped; only a runner inside its script is nested.
@@ -2498,7 +2498,7 @@ function decideCall(input, { registryOptions = {}, now, environment = process.en
     // git is asked once and its time limit covers every reading.
     const destinations = () => scopeProofs.get(PushDestinations) || scopeProofs.set(PushDestinations, new PushDestinations(governance, registryOptions)).get(PushDestinations);
     // An unknown shell is judged under each reading (shellReadings); the first refusal stands.
-    const launched = launchReads(!joined && !shellOf(input, host) && bashWaits(call.text));
+    const launched = launchReads(!joined && !shellOf(input, host) && bashWaits(call.text), call.beside);
     const refusal = shellReadings(shellOf(input, host)).flatMap(shell => readings.map(reading => shellRefusal(joined ? `${reading}\n${joined}` : reading, cwd, registryOptions, shell, destinations, launched))).find(Boolean);
     if (refusal) return refusal;
     if (isCheckCommand(text, cwd)) return { deny: checkText(input, cwd, { environment, registryOptions, now, host, continuation, startedBySession }) };
@@ -2523,7 +2523,7 @@ function decideCall(input, { registryOptions = {}, now, environment = process.en
     }
     // A wrapper option that moves the folder (`sudo -D x`, `env --chdir x`) moves it as a cd first does: the shared reader marks it.
     // Both are looked for in each reading a merge is read from, so one cut by a line continuation counts too.
-    const movedByWrapper = reading => shellReadings(shellOf(input, host)).some(shell => (sharedCommands(reading, shell) || []).some(command => command.movesTarget));
+    const movedByWrapper = reading => shellReadings(shellOf(input, host)).some(shell => inOrder(sharedCommands(reading, shell) || [])[0].some(command => command.movesTarget));
     if (merges.some(merge => !merge.explicit) && [text, ...others].some(reading => MOVES_TARGET.test(reading) || movedByWrapper(reading))) {
       return deny('this merge command changes folder or GH_REPO first, so Toolkit cannot tell which repository it merges in and it is refused. Name the repository with --repo owner/name or a pull request URL.');
     }
