@@ -355,7 +355,7 @@ test('the controller removes a merged lane worktree and branch without --force o
   // Lane worktrees and branches once outlived their merge; git worktree remove deletes ignored files
   // (kept evidence, .env) without --force, and git branch -d deletes a pushed unmerged branch.
   const controller = controllerText();
-  assert.match(controller, /after a lane's PR merges, remove its worktree \(`git worktree remove`, then `git worktree prune`\) and its branch \(`git branch -d` once `git merge-base --is-ancestor` shows it merged\), never `--force` or `-D`; keep and report a dirty, locked or unmerged worktree, one with ignored files \(`git status --ignored`: removal deletes them\) and a closed-unmerged PR's branch;/);
+  assert.match(controller, /after a lane's PR merges, remove its worktree \(`git worktree remove` with its folder, which drops its Git record too; never `git worktree prune`, which drops the records of others\) and its branch \(`git branch -d` once `git merge-base --is-ancestor` shows it merged\), never `--force` or `-D`; keep and report a dirty, locked or unmerged worktree, one with ignored files \(`git status --ignored`: removal deletes them\) and a closed-unmerged PR's branch;/);
 });
 
 test('gate rules hold the gate mechanics every gate session reads on demand', () => {
