@@ -9,6 +9,7 @@ const { spawnSync } = require('node:child_process');
 const test = require('node:test');
 const guard = require('../scripts/toolkit-attribution-guard.cjs');
 const closure = require('../scripts/toolkit-issue-closure.cjs');
+const hold = require('../scripts/toolkit-merge-hold.cjs');
 const { CLOSE, GUARDS, LAUNCH, PUSH, READERS, closes, context, held } = require('./toolkit-shell-checks-support.cjs');
 
 // The break list: every place of the change that skips something, ends something or takes two things as one, with inputs that meet its
@@ -220,6 +221,42 @@ const PLACES = {
     ['pppp pppp pppp', 'rrrr rrrr rrrr', "env -S 'sh\\_-c' 'X'"],
     ['rrrr rrrr rrrr', 'rrrr rrrr rrrr', "env -S 'dash -c' 'cat <<A\nq\nA)\nX'"],
   ],
+  'the words behind the script of ash, rbash or fish are looked through too': [
+    ['pppp rrrr rrrr', 'rrrr rrrr rrrr', "ash -c '. ./f' a sh -c 'X'"],
+    ['pppp rrrr rrrr', 'rrrr rrrr rrrr', "rbash -c '. f' a sh -c 'X'; ls"],
+    ['pppp rrrr rrrr', 'rrrr rrrr rrrr', "fish -c 'command $argv' bash -lc 'X'"],
+    ['pppp rrrr pppp', 'rrrr rrrr rrrr', "fish -c '$argv' env -S \"sh -c\" 'X'"],
+    ['pppp rrrr rrrr', 'rrrr rrrr rrrr', "ash -c '. f' a rbash -c '. g' b sh -c 'X'"],
+    ['pppp rrrr rrrr', 'rrrr rrrr rrrr', "sudo /bin/ash -ec 'ls' a sh -c 'ls' && fish -c '. f' sh -c 'X'"],
+    ['pppp rrrr rrrr', 'rrrr rrrr rrrr', "ash -c \"$s\" a sh -c 'X' 2>&1 | cat"],
+    ['pppp rrrr pppp', 'rrrr rrrr rrrr', "rbash -c '. f' a watch 'X'"],
+    ['pppp pppp pppp', 'pppp pppp pppp', "ash -c '. ./f' a b c; git status"], // passes
+    ['pppp pppp pppp', 'pppp pppp pppp', "fish -c 'command $argv' ls -l"], // passes
+  ],
+  'a second >(...) is given what the first was, the input of a group too': [
+    ['pppp pppp rrrr', 'rrrr rrrr rrrr', "echo 'X' | env -S 'tee f' >(cat) >(sh)"],
+    ['pppp pppp rrrr', 'rrrr rrrr rrrr', "echo 'X' | env -S 'tee' >(cat) >(wc -l) >(bash)"],
+    ['pppp pppp rrrr', 'rrrr rrrr rrrr', "echo 'X' | env -S 'tee -a f' >(wc -l) >(bash); ls"],
+    ['pppp pppp rrrr', 'rrrr rrrr rrrr', "echo 'X' | env -S 'tee f' >(cat <<< a) >(sh)"],
+    ['pppp pppp rrrr', 'rrrr rrrr rrrr', "echo a | cat; echo 'X' | env -S 'tee' >(echo b) >(sh)"],
+    ['pppp pppp rrrr', 'rrrr rrrr rrrr', "echo 'X' | env -S 'tee' >(tee >(cat) >(sh))"],
+    ['rrrr rrrr rrrr', 'rrrr rrrr rrrr', "echo 'X' | { cat | env -S 'tee' >(cat) >(sh); }"],
+    ['rrrr rrrr rrrr', 'rrrr rrrr rrrr', "echo 'X' | wsl tee f >(cat) >(sh)"],
+    ['pppp pppp pppp', 'pppp pppp pppp', "echo 'X' | env -S 'tee f' >(cat) >(wc -l)"], // passes
+    ['pppp pppp pppp', 'pppp pppp pppp', "echo 'git status' | env -S 'tee f' >(cat) >(sh)"], // passes
+  ],
+  'what a script writes goes to the >(...) behind its shell': [
+    ['pppp pppp rrrr', 'rrrr rrrr rrrr', "echo 'X' | ash -c 'tee' >(sh)"],
+    ['pppp pppp rrrr', 'rrrr rrrr rrrr', "echo 'X' | rbash -c 'tee' >(cat) >(sh)"],
+    ['pppp pppp rrrr', 'rrrr rrrr rrrr', "echo 'X' | fish -c 'tee f' >f >(cat) >(sh)"],
+    ['pppp pppp rrrr', 'rrrr rrrr rrrr', "echo 'X' | sh -c 'ls; tee' >(cat) >(sh)"],
+    ['pppp pppp rrrr', 'rrrr rrrr rrrr', "echo 'X' | sh -c 'tee; echo b' >(cat) >(sh)"],
+    ['pppp pppp rrrr', 'rrrr rrrr rrrr', "echo 'X' | sh -c 'sh -c tee' >(sh)"],
+    ['pppp pppp rrrr', 'rrrr rrrr rrrr', "sh -c \"echo 'X'\" > >(sh)"],
+    ['pppp pppp rrrr', 'rrrr rrrr rrrr', "eval \"echo 'X'\" > >(sh)"],
+    ['pppp pppp rrrr', 'pppp pppp rrrr', "echo 'X' | sh -c 'tee' >(cat) >(wc -l)"], // passes
+    ['pppp pppp pppp', 'pppp pppp pppp', "echo 'git status' | ash -c 'tee' >(sh)"], // passes
+  ],
   'gaps the Bridge doc names': [
     ['pppp pppp rrrr', 'pppp pppp rrrr', "echo 'X' | sh ${x%% #*}"],
     ['pppp pppp pppp', 'pppp pppp pppp', "env -S \"$s\" -c 'X'"],
@@ -249,6 +286,20 @@ const answers = (ctx, form) => `${held(ctx, form.replaceAll('X', LAUNCH))} ${clo
 for (const [place, rows] of Object.entries(PLACES)) test(`break list: ${place}`, t => {
   const ctx = context(t);
   assert.deepEqual(rows.map(([, , form]) => [answers(ctx, form), form]), rows.map(([, now, form]) => [now, form]));
+});
+
+// A Codex call may give its command as a list of words. The words behind the script of ash, rbash or fish are read too: a launch, a close, a close
+// that may be done (the hold and the closing check refuse the words of a text they cannot read) and a push, before the change, then now. WORDS is
+// the command given word by word.
+const LISTS = [
+  ['pppp', 'rrrr', ['ash', '-c', '. f', 'a', 'sh', '-c', 'X']], ['rppr', 'rrrr', ['/bin/rbash', '-c', '. f', 'a', 'bash', '-lc', 'ls; X']], ['pppp', 'rrpr', ['fish', '-lc', '$argv', 'sh', '-c', 'X']], ['pppp', 'rrpr', ['ash', '-c', '$s', 'env', 'sh', '-c', 'X']],
+  ['rppr', 'rrrr', ['ash', '-c', '"$@"', 'a', 'WORDS']], ['rppr', 'rrrr', ['ash', 'f.sh', 'sh', '-c', 'X']], ['rrpr', 'rrrr', ['ash', '-c', 'X', 'a', 'sh', '-c', 'X']], ['rppp', 'rrpr', ['fish', '-o', 'x', '-c', 'X']], ['rrpr', 'rrpr', ['ash', '-c', 'X']], ['rrpr', 'rrpr', ['fish', '-c', "echo 'X' | sh"]],
+  ['pppp', 'pppp', ['ash', '-c', '. f', 'a', 'b']], ['pppp', 'pppp', ['rbash', '-c', "echo 'X'", 'a', 'ls -l']], ['pppp', 'pppp', ['sh', '-c', 'ls', 'a', 'b']], // these pass
+];
+test('a list of words that starts one of those shells is read with the words behind its script', t => {
+  const { repo, options } = context(t); const input = (list, act) => ({ cwd: repo, tool_name: 'shell', tool_input: { command: list.flatMap(word => (word === 'WORDS' ? act.split(' ') : [word.replace('X', act)])) } });
+  const holds = (list, act) => (hold.decide(input(list, act), { ...options, host: 'codex' })?.deny ? 'r' : 'p'); const asks = (list, answer) => (closure.issueClosureDecision(input(list, CLOSE), { guard: answer, bashMayBePowershell: true })?.deny ? 'r' : 'p');
+  assert.deepEqual(LISTS.map(([, , list]) => [holds(list, LAUNCH) + asks(list, GUARDS[0]) + asks(list, GUARDS[1]) + holds(list, PUSH), list]), LISTS.map(([, now, list]) => [now, list]));
 });
 
 // The forms refused now, with what the other readings must refuse in them.

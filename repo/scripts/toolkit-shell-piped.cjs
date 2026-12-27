@@ -100,20 +100,21 @@ function pipedScripts(commands, inBash = false) {
   const scripts = []; let printed = []; let given = [];
   // What each group is given ({ list, from }: what was printed to it, and the group whose input goes on to it), taken once; and
   // the group whose own input the pipeline under way hands on.
-  const inputs = new Map(); let carried = null;
+  const inputs = new Map(); let carried = null; let handed = null;
   const take = input => { for (let one = input; one && !one.taken; one = one.from) { one.taken = true; for (const script of one.list) scripts.push(script); } };
   for (const command of commands) {
     const { words, allWords = words, pipes, fed, aside } = command;
-    const opens = allWords.at(-1) === '>';
+    const opens = command.opens || allWords.at(-1) === '>';
     if (fed && !inputs.has(fed)) { inputs.set(fed, { list: printed, from: carried, taken: false }); printed = []; carried = null; }
     const input = inputs.get(fed);
     // Another reading of the command behind it (`aside`) is given what that one is, and leaves it what was printed.
     if (aside) { if (readsStdin(words) && !(aside === 'options' && inBash && command.psLike === false)) { scripts.push(...printed); take(carried); take(input); } continue; }
-    // A second program tee writes to (`tee >(cat) >(sh)`) is given what the first was.
-    if (opens && !printed.length) printed = [...given];
+    // A second program tee writes to (`tee >(cat) >(sh)`) is given what the first was, a group's input too. Named failure: what was piped to
+    // `env -S 'tee f' >(cat) >(sh)` is the input of what env splits, and only the first program was given that.
+    if (opens && !printed.length) { printed = [...given]; carried ||= handed; }
     if (readsStdin(words) && !(inBash && command.psLike === false && ONLY_POWERSHELL.test(lastPart(words[0])))) { for (const script of printed) scripts.push(script); printed = []; take(carried); take(input); }
     else if (input && runsVariable(command)) take(input);
-    if (opens) given = [...printed];
+    if (opens) { given = [...printed]; handed = input || carried; }
     if (!pipes && !opens) { printed = []; carried = null; continue; }
     if (input) carried = input;
     // A value alone is printed, and so is each of a PowerShell list ('a', 'b').

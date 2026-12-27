@@ -94,3 +94,20 @@ test('every approved merge in a command has its own text read, however often ano
   const mark = String.fromCharCode(3);
   assert.ok(judge('Bash', `${merge(618)} --subject "merge${mark}0${mark}"`).deny);
 });
+
+// The words behind the script of ash, rbash or fish are looked through as well. That finds no second merge in one the user approved.
+test('an approved merge in the script of ash, rbash or fish counts, and one in the words behind it does not', t => {
+  const merge = 'gh pr merge 618 --match-head-commit 62405ebd4c27859d66036e18f13c856c645d366d --merge';
+  for (const shell of ['sh', 'ash', 'rbash', 'fish']) {
+    const run = feature(t);
+    const texts = [`${shell} -c "${merge}"`, `${shell} -lc '${merge} --subject "a b"' >f`, `${shell} -c "${merge}" 2>&1 | tail -3`, `sudo ${shell} -c "${merge}" && ls`];
+    const asked = [...texts.flatMap(text => [['claude', 'Bash', text], ['codex', 'shell', text]]), ['codex', 'shell', [shell, '-lc', merge]]];
+    for (const [host, tool, command] of asked) {
+      assert.ok(run(command, { host, tool }), `not approved: ${command}`);
+      run.types(['merge 618']);
+      assert.equal(run(command, { host, tool }), null, `approved, ${host} ${tool}: ${command}`);
+    }
+    run.types(['merge 618']);
+    for (const command of [`${shell} -c '. ./f' a sh -c '${merge}'`, `${shell} -c '"$@"' a ${merge}`]) assert.ok(run(command), command);
+  }
+});

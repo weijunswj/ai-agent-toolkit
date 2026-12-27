@@ -145,6 +145,9 @@ const SCRIPT_RUN = /[^$`\\"'()<#{}&;|\n]+/y;
 
 // A shell program at the start of an argument list, and the option that hands it a script.
 const POSIX_SHELL = /^(?:r?bash|sh|zsh|d?ash|ksh|fish)$/;
+// Those whose words are also looked through where they stand, as any program's are, since a script can run the words behind it
+// (`rbash -c '. f' a sh -c '...'`). Named failure: once these three were read as shells, a launch in those words passed.
+const LOOKED_THROUGH = /^(?:rbash|ash|fish)$/;
 const POWERSHELL = /^(?:pwsh|powershell)$/;
 // cmd runs what follows /c, /k or /r (an old spelling of /c), which may stand glued behind its other options (/q/c) and
 // in front of the script's first word (/cgit). CMD_PLAIN is /c or /k by itself or in front of that word, CMD_ALONE by
@@ -482,11 +485,13 @@ function cmdListWords(words, option) {
 
 // Every reading of an argument list. Where cmd hands words on in quotes, that reading stands first: an open quote in the
 // plain one (`cmd /c echo "a \"b" && ...`) hides all behind it. The plain one, then the words after a /c of its own again,
-// keep what is refused for such a quote, and for a later `cmd /c` the first only prints.
+// keep what is refused for such a quote, and for a later `cmd /c` the first only prints. For a shell in LOOKED_THROUGH the words behind
+// its script are one more, and where it has no script of its own all of its words are read, each in its quotes.
 function argvReadings(words) {
-  const plain = argvText(words); const alone = cmdListWords(words, CMD_ALONE);
+  const script = argvText(words); const through = LOOKED_THROUGH.test(programName(words[0] || '')); const at = words.indexOf(script);
+  const plain = through && at < 0 ? quoteWords(words) : script; const behind = through && at >= 0 ? quoteWords(words.slice(at + 1)) : ''; const alone = cmdListWords(words, CMD_ALONE);
   const first = [...new Set([cmdListWords(words, CMD_OPTION), alone])].filter(Boolean);
-  return [...first, [plain, alone].filter(Boolean).join('\n')].join('\n;\n');
+  return [...first, [plain, alone].filter(Boolean).join('\n'), ...(behind ? [behind] : [])].join('\n;\n');
 }
 
 // The command line an argument list runs.
@@ -1099,10 +1104,11 @@ function documentScript(script, docs) {
   return { text, expands };
 }
 // The commands `inner` of what `command` runs, where it stands. What a shell runs writes where the shell does, so a pipe behind it is theirs too
-// (`cmd /c more | bash`). What stands behind a | hands its input to the shell in its script (`| sh -c 'true; sh'`), as a group does, but for a
-// group in that script with an input of its own.
-function inPlaceOf({ pipes, behind, fed = behind && {} }, inner) {
-  return pipes || fed ? inner.map(one => ({ ...one, ...(pipes ? { pipes } : {}), ...(fed ? { fed: one.fed || fed, called: true } : {}) })) : inner;
+// (`cmd /c more | bash`), and so is a program it writes to (`ash -c 'tee' >(sh)`: `opens`). What stands behind a | hands its input to the shell
+// in its script (`| sh -c 'true; sh'`), as a group does, but for a group in that script with an input of its own.
+function inPlaceOf({ words, opensGroup, pipes, behind, fed = behind && {} }, inner) {
+  const opens = opensGroup && words.at(-1) === '>';
+  return pipes || opens || fed ? inner.map(one => ({ ...one, ...(pipes ? { pipes } : {}), ...(opens ? { opens } : {}), ...(fed ? { fed: one.fed || fed, called: true } : {}) })) : inner;
 }
 // The words of a command, the last of `command`, without its redirections, which are written as such in `raw`.
 function withoutRedirects(command, words, raw) {
@@ -1238,7 +1244,7 @@ function readCommands(text, depth, context) {
       script = expression ? expressionWords(asStands ? words : withoutRedirects(command, words, masked)).join(' ') : index >= 0 ? (kind === 'posix' ? words[scriptAt] : [attachedScript, ...words.slice(index + 1)].filter(Boolean).join(' ')) : here >= 0 ? words[here].replace(/^0?<<</, '') || words[here + 1] : program === 'powershell' ? words.slice(1).join(' ') : null;
       // Its options as written too, since a word taken for an option's value may be the text; and what stands behind a 0<<< as words of its own.
       if (expression && script !== words.slice(1).join(' ')) result.push(...executableCommands(words.slice(1).join(' '), depth + 1, { ...nextContext, outerExpansion: outerExpansion || expanding.slice(1).some(Boolean), movesTarget }).map(one => ({ ...one, aside: 'options', ...(command.fed ? { fed: command.fed } : {}) })));
-      standing ||= here >= 0 && words[here].startsWith('0');
+      standing ||= (here >= 0 && words[here].startsWith('0')) || LOOKED_THROUGH.test(program);
       // cmd hands a quoted word on whole, or drops its line's first and last quote: `script` is its words with no quotes,
       // cmdWords the same words with theirs, and both are read (`cmd /c bash -c "npx claude"`, `cmd /c "cd x &" claude`).
       if (kind === 'cmd' && index >= 0) {
