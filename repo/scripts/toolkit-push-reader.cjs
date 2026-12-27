@@ -957,9 +957,8 @@ function readPushes(command, { folder, confirmed = true, shell = null } = {}) {
 // Every command of a line, for a check that asks what the line only reads or where it moves
 // (toolkit-plain-reads.cjs): one list for each shell that may run it, or null when the line is not wholly
 // inside the stated set in every one of them. A command is as simple() and word() give it, with `piped`
-// for one of several in a pipeline, `opened`, the files its redirections name, `unsettles` where it may change a value
-// its words do not name, and `to`, its first argument as
-// a folder, null when that is not certain.
+// for one of several in a pipeline, `opened`, the files its redirections name, `unsettles` where it may change
+// a value its words do not name, and `to`, its first argument as a folder, null when that is not certain.
 function readCommands(command, { folder, shell = null } = {}) {
   const shells = shell === 'posix' ? [false] : shell === 'powershell' ? [true] : [false, true];
   try {

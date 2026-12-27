@@ -66,8 +66,6 @@ class SpelledLine {
   #cwd;
   #settled = new Map();
   #lists = new Map();
-  // How often the line has set each name so far.
-  #set = new Map();
   // The names of the loops the reading stands in, innermost last (null for one that sets no name).
   #loops = [];
   // Whether a loop, a condition or a group has begun, and whether the line has only read and printed so far.
@@ -97,8 +95,8 @@ class SpelledLine {
   // of where one moves, and `top()` gives the repository folder the line starts in.
   static read(given, { cwd, partsOf, targetOf, top }) {
     if (/\r/.test(given) || given.includes(TOP)) return null;
-    // One whose end never comes, or is not certain, is no text here. (`either` and `ways` only back up the closed
-    // reader, which refuses what such a line leaves behind.)
+    // One whose end never comes, or is not certain, is no text here. (`\r`, `either` and `ways` only back up the
+    // closed reader, which refuses what such a line leaves behind.)
     const { opened, either, ways } = documentsIn(given);
     if (typeof either === 'number' || ways?.length || opened.some(({ heredoc, fills, from, body }) => !heredoc?.plain || (fills && /[$`\\]/.test(given.slice(from, body))))) return null;
     let text = withEdits(given, opened.map(({ from, to }) => ({ from, to, as: '' })));
@@ -127,12 +125,13 @@ class SpelledLine {
   // Whether the command that is given a here-document takes it as text: python or node, or a `cat` that only saves it.
   static #takesText({ words, raw }) {
     const own = words.filter(word => !word.target && !word.fd);
-    return PROGRAM.test(own[0]?.text) || (own.length === 1 && own[0].text === 'cat' && words.length === 3 && raw.includes('>'));
+    return PROGRAM.test(own[0]?.text) || (own[0]?.text === 'cat' && words.length === 3 && raw.includes('>'));
   }
 
   #all(parts, targetOf, top) {
     if (this.text.includes(TOP)) {
       const folder = process.env.GIT_DIR || process.env.GIT_WORK_TREE ? null : top()?.replaceAll('\\', '/');
+      // One with a blank would be read as two words.
       if (!folder || !PLAIN_VALUE.test(folder)) return false;
       this.#settled.set(TOP, folder);
     }
@@ -151,9 +150,8 @@ class SpelledLine {
     const { at, raw } = part;
     const [front] = LEADS.exec(raw);
     const leads = front.split(/\s+/).filter(Boolean);
-    // `((`, a backtick, and a `(` behind a word, which is a function, a list or a process substitution.
-    const next = this.text[at + raw.length];
-    if (this.text.slice(at - 2, at) === '((' || next === '`' || (next === '(' && front.length < raw.length && !raw.endsWith('$'))) return false;
+    // `((`, and a `(` behind a word, which is a function, a list or a process substitution.
+    if (this.text.slice(at - 2, at) === '((' || (this.text[at + raw.length] === '(' && front.length < raw.length && !raw.endsWith('$'))) return false;
     for (const lead of leads) if (lead === 'done') this.#loops.pop(); else if (/^(?:while|until)$/.test(lead)) this.#loops.push(null);
     this.#opened ||= leads.length > 0;
     let own = raw.slice(front.length);
@@ -176,7 +174,6 @@ class SpelledLine {
   #takes(command) {
     for (const name of PlainReads.namesSet(command)) {
       if (this.#settled.has(name) || this.#lists.has(name)) return false;
-      this.#set.set(name, (this.#set.get(name) ?? 0) + 1);
       this.#setting ||= !PlainReads.onlyValue(name);
     }
     const reach = PlainReads.reach(command);
@@ -193,10 +190,9 @@ class SpelledLine {
     this.#setting ||= !PlainReads.onlyValue(name);
     const before = this.#lists.has(name) ? this.#lists.get(name) : [];
     const texts = items.map(item => (item.lost ? null : this.#readings(item)));
-    const known = before && texts.length && !this.#set.has(name) && texts.every(values => values?.every(value => PLAIN_VALUE.test(value)));
+    const known = before && texts.length && texts.every(values => values?.every(value => PLAIN_VALUE.test(value)));
     this.#lists.set(name, known ? [...before, ...texts.flat()] : null);
     this.#loops.push(name);
-    this.#opened = true;
     return true;
   }
 
@@ -209,7 +205,7 @@ class SpelledLine {
       if (head.lost) return alone;
       const value = this.#readings(head)?.[0].slice(set[0].length);
       if (value === undefined) return true;
-      if (!this.#opened && !part.sub && !part.redirect && this.#stands(part.at) && !this.#mixes(part) && settable(set[1]) && PLAIN_VALUE.test(value) && !/^[-+]/.test(value) && this.#set.get(set[1]) === 1) this.#settled.set(set[1], value);
+      if (!this.#opened && !part.sub && this.#stands(part.at) && !this.#mixes(part) && settable(set[1]) && PLAIN_VALUE.test(value)) this.#settled.set(set[1], value);
     }
     const prints = /^(?:echo|printf)$/.test(head.text) && !(part.sub && this.#onward) && !part.redirect && !this.#blockOut;
     const passes = alone && (prints || /^(?:exit|test|\[)$/.test(head.text));
