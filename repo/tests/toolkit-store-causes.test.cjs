@@ -139,13 +139,15 @@ test('BREAKS: Git\'s words are shown without a secret, an address or the checkou
       .flatMap(address => [`fatal: no name was given (got '${address}')\n`, `error: gpg failed:\ngpg: skipped "A Person <${address}>": No secret key\nfatal: failed\n`, `fatal: ${address}: Permission denied (publickey).\n`]
         .map(err => ['an address', err, /some|s\u00f6me/i])),
     // At the end of a path, with a host that starts as a size or a version does.
-    ...['someone@163.example', 'someone@1.example', 'someone@v1.example', 'someone@2x.example', 'someone@4x.example', 'someone@1.2.example', 'someone@v1.2.3.example', 'someone@163.test', 'someone@2x.invalid', 'someone@v2.example.com', 'someone@163.example,', 'someone@1.2.3.example.']
+    ...['someone@163.example', 'someone@1.example', 'someone@v1.example', 'someone@2x.example', 'someone@4x.example', 'someone@1.2.example', 'someone@v1.2.3.example', 'someone@163.test', 'someone@2x.invalid', 'someone@v2.example.com', 'someone@163.example,', 'someone@1.2.3.example.',
+      // An ending that mail hosts have too: nothing tells such a file from an address, so it is hidden.
+      'someone@2x.md', 'someone@2x.zip', 'someone@3x.zip', 'someone@18.2.0.md', 'someone@1.2.zip', 'SOMEONE@2X.ZIP', 'someone@2x.zip,']
       .flatMap(address => [`fatal: evidence/mail/${address}: broken\n`, `error: open("evidence/mail/${address}"): Permission denied\n`, `fatal: could not open 'evidence\\mail/${address}' for reading\n`].map(err => ['an address at the end of a path', err, /some/i])),
   ];
   for (const [label, err, hidden] of rows) assert.equal(said(err, HIDDEN).search(hidden), -1, `${label}: ${said(err, HIDDEN)}`);
   // What is no secret stays: the reason itself, a file name with an @ in it, and each reason once.
-  assert.equal(said('fatal: renaming \'archives/@scope/logo@2x.md\' failed: Permission denied\n'), 'fatal: renaming \'archives/@scope/logo@2x.md\' failed: Permission denied');
-  for (const kept of ['a/logo@2x.png', 'a/@scope/x.md', '@scope/x.md', 'a/react@18.2.0.md', 'a/node@18/out.md', 'a/icon@3x.webp', 'a/tool@v1.2/x.json', 'a/notes@3/x.txt', 'HEAD@{1}', 'main@{upstream}', '@{u}', 'a @ b']) assert.equal(said(`fatal: '${kept}' is broken\n`), `fatal: '${kept}' is broken`);
+  assert.equal(said('fatal: renaming \'archives/@scope/logo@2x.png\' failed: Permission denied\n'), 'fatal: renaming \'archives/@scope/logo@2x.png\' failed: Permission denied');
+  for (const kept of ['a/logo@2x.png', 'a/@scope/x.md', '@scope/x.md', 'a/react@18.2.0.json', 'a/node@18/out.md', 'a/logo@2x/out.zip', 'a/icon@3x.webp', 'a/icon@4x.json', 'a/tool@v1.2/x.json', 'a/notes@3/x.txt', 'HEAD@{1}', 'main@{upstream}', '@{u}', 'a @ b']) assert.equal(said(`fatal: '${kept}' is broken\n`), `fatal: '${kept}' is broken`);
   // A long path loses its middle, never the cause, which Git gives in front of it or behind it.
   const long = `archives/${'a-long-name/'.repeat(30)}x.md`;
   const causes = [
