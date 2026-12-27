@@ -1099,8 +1099,7 @@ class EvidenceStore {
 
   // What the store's branch held at `file` when it was last read, or null: after a save, the text that stands there.
   textAt(file) {
-    const read = args => this.#must(args, 'the saved file could not be read back.', 'run status, then the same store command again.');
-    return read(['ls-tree', '--name-only', this.#tracking, '--', file]).trim() ? read(['show', `${this.#tracking}:${file}`]) : null;
+    return this.#at(this.#tracking, file) && this.#must(['show', `${this.#tracking}:${file}`], 'the saved file could not be read back.', 'run status, then the same store command again.');
   }
 
   save({ paths, message }) {
