@@ -68,11 +68,13 @@ const isPart = piece => !instructs(piece) && !orders(piece) && (opens(piece) || 
 // That the owner will see nothing of it, which holds only where nothing is waited for: "If you do not sign in again, you won't
 // see any change." tells them what to do.
 const UNSEEN = /\byou won['\u2019]t (?:see|notice) any (?:change|difference)(?=\W*$)/i;
-const WAITS = /\b(?:until|till|if|when|once|before|after|unless|as soon as|as long as|while|without|assuming|provided|providing)\b/i;
+const WAITS = /\b(?:until|till|if|when|once|before|after|unless|as soon as|as long as|while|without|assuming|provided|providing|pending(?=,| an? | the )|on condition|in case|barring|due(?! to))\b/i;
 // A wait that holds all of its sentence, and a day or a time (with those of `minds`).
-const HOLDS = /\b(?:until|till|unless|as soon as|as long as)\b/i;
+const HOLDS = /\b(?:until|till|unless|as soon as|as long as|pending(?=,| an? | the )|on condition|in case)\b/i;
 const MONTH = '(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)';
-const DAY = new RegExp(String.raw`\b(?:\d{1,2}(?:st|nd|rd|th)? ${MONTH}|${MONTH} \d{1,2}|(?:in|from|by|since|of|after|before) ${MONTH}|\d{4}-\d\d-\d\d|\d{1,2}:\d\d|to(?:day|night)|noon|midnight|(?:next|this|the end of the) (?:week|month|year)|weekends?|(?:on|by|from|after|before) the \d{1,2}(?:st|nd|rd|th))\b`, 'i');
+// The time something took before ("instead of after 2 days") and a date that is only shown ("as 2027-01-15") are none.
+const COUNT = '(?:an?|one|two|three|four|five|six|seven|eight|nine|ten|twelve|a few|a couple of|\\d+)';
+const DAY = new RegExp(String.raw`\b(?:\d{1,2}(?:st|nd|rd|th)? ${MONTH}|${MONTH} \d{1,2}|(?:in|from|by|since|of|after|before|during)(?: (?:early|mid|late|the (?:start|middle|end) of))?[ -]${MONTH}|(?<!\b(?:as|like) )\d{4}-\d\d-\d\d|\d{1,2}/\d{1,2}/\d{2,4}|\d{1,2}\.\d{1,2}\.\d{4}|\d{1,2}:\d\d|to(?:day|night)|noon|midnight|(?:next|this|the end of the) (?:week|month|year)|this (?:morning|afternoon|evening)|weekends?|(?:mon|tues|wednes|thurs|fri|satur|sun)days|(?:on|by|from|after|before|next|this|every) (?:mon|tues?|wed|thu(?:rs?)?|fri|sat|sun)|christmas|easter|new year|(?:on|by|from|after|before) the \d{1,2}(?:st|nd|rd|th)|(?<!\binstead of )(?:in|within|after) ${COUNT} (?:hours?|days?|weeks?|fortnights?|months?|years?))\b`, 'i');
 
 // A sentence of a notice with what is harmless in it taken out. One with a part that is no statement stays as it is, and so
 // does a change with a duty or a day in it, and one that something is waited for in. The failures this prevents: "The lamp no
@@ -85,7 +87,7 @@ function withoutHarmless(sentence) {
   if (!WAITS.test(plain)) plain = plain.replace(UNSEEN, 'nothing changes');
   let told = plain;
   for (const [span, word] of CHANGE) told = told.replace(span, word);
-  if (HOLDS.test(told) || (told !== plain && (minds(told) || DAY.test(told)))) return left;
+  if (HOLDS.test(told) || (told !== plain && (minds(told) || DAY.test(plain)))) return left;
   return piecesOf(told).every(isPart) ? told : left;
 }
 

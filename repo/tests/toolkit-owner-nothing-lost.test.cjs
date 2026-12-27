@@ -112,7 +112,10 @@ const PLACES = {
     [landed("Once the router is reset, you won't see any change."), 'named', 'silent'], [landed("Assuming you sign in again, you won't see any change."), 'named', 'silent'],
     [landed("As long as the lamp is on, you won't see any change."), 'named', 'silent'], [landed("You won't see any change; reset the router."), 'named', 'named'],
     [landed('Until the app is restarted, older copies must update first.'), 'named', 'silent'], [landed('Until the form is signed, the page no longer jumps.'), 'named', 'silent'],
-    [landed("Nothing in the app calls it yet, so you won't see any change."), 'silent', 'silent'],
+    [landed("Pending a restart of the app, you won't see any change."), 'named', 'silent'], [landed("On condition that the form is signed, you won't see any change."), 'named', 'silent'],
+    [landed("A restart is due, and you won't see any change."), 'named', 'silent'], [landed("In case the app was closed, you won't see any change."), 'named', 'silent'], [landed("Barring a restart, you won't see any change."), 'named', 'silent'],
+    [landed("Nothing in the app calls it yet, so you won't see any change."), 'silent', 'silent'], [landed("The page loads pending rows first, so you won't see any change."), 'silent', 'silent'],
+    [landed("The switch is still off, so you won't see any change."), 'silent', 'silent'],
   ],
   'a change told with "no longer" or "instead" (row 353)': [
     [landed('Dismiss the old alert instead.'), 'named', 'silent'], [landed('Bypass the old lock instead.'), 'named', 'silent'], [landed('Dismiss alerts no longer needed.'), 'named', 'silent'],
@@ -120,7 +123,11 @@ const PLACES = {
     [landed('The page is faster. Guess the size instead.'), 'named', 'silent'], [landed('The old link no longer works after Friday.'), 'named', 'silent'],
     [landed('The old link no longer works after 3 January.'), 'named', 'silent'], [landed('The shop no longer opens on 2027-01-03.'), 'named', 'silent'],
     [landed('The old pass no longer opens the door from March.'), 'named', 'silent'], [landed('The bank no longer sends letters after the 3rd.'), 'named', 'silent'],
-    [landed('The lamp no longer works, so buy one.'), 'named', 'named'],
+    [landed('The lamp no longer works, so buy one.'), 'named', 'named'], [landed('Pending a signature, the hall no longer opens.'), 'named', 'silent'],
+    ...['in 2 days', 'in two weeks', 'within a week', 'after 48 hours', 'after Christmas', 'on 3/1/2027', 'on 03.01.2027', 'after Fri', 'on Sundays', 'this evening', 'in early January', 'by the end of March', 'in a fortnight', 'during May', 'every Mon', 'in a few days'].map(day => [landed(`The old link no longer works ${day}.`), 'named', 'silent']),
+    [landed('The files are freed at once instead of after 2 days.'), 'silent', 'silent'], [landed('The lock no longer stays for a day after Windows refuses.'), 'silent', 'silent'], [landed('A date no longer shows as 2026-12-01.'), 'silent', 'silent'], [landed('The list no longer sat behind the box.'), 'silent', 'silent'],
+    [landed('Bus the kids to school instead.'), 'named', 'silent'], [landed('Gas the car up instead.'), 'named', 'silent'], [landed('Witness forms instead.'), 'named', 'silent'], [landed('Assess the roof loads instead.'), 'named', 'silent'], [landed('Assess team needs instead.'), 'named', 'named'],
+    [landed('Bus stops no longer jump on the map.'), 'silent', 'silent'], [landed('Compass marks no longer turn.'), 'silent', 'silent'], [landed('Regress runs no longer count.'), 'silent', 'silent'], [landed('Focus no longer jumps to the top.'), 'silent', 'silent'],
     [landed('Business cards show the title instead of the number.'), 'silent', 'silent'], [landed('Progress is shown as a bar instead of a number.'), 'silent', 'silent'], [landed('Lists no longer jump.'), 'silent', 'silent'],
   ],
   'a line that starts with a pull request (row 353)': [
@@ -137,6 +144,11 @@ const PLACES = {
     [under('Merged PR 8 as 0123abc4, one tap left:', 'The build image is a row on #9.'), 'named', 'silent'], [under('Landed PR 8, still to be done by you:', 'The build image is a row on #9.'), 'named', 'silent'],
     [under(HEAD, 'The bill is unpaid.'), 'named', 'named'], [under(HEAD, 'The page is faster.', 'Sign the form of PR 9.'), 'named', 'named'], [under(HEAD, 'PR 9 is open: the last tap is yours.'), 'named', 'silent'],
     [under(HEAD, 'The page waits until the form is signed.'), 'named', 'named'], [under(HEAD, '**Not done:** the phone test, which only the owner can do.'), 'named', 'named'],
+  ],
+  'a report whose first word ends in ss, or is focus (row 353)': [
+    ...['Across the three runs, nothing failed.', 'Stress tests passed twice.', 'Regress runs passed.', 'Stress test failed once.'].flatMap(text => [[text, 'silent', 'silent'], [`The build is green. ${text}`, 'silent', 'silent'], [landed(text), 'silent', 'silent']]),
+    ...['Focus stays on the box after a save.', 'Focus moved to the first field.', 'Focus is kept on the box.', 'CSS files load first.', 'Less memory is used.', 'Stress tests run each night.', 'Witness names are kept.'].map(text => [landed(text), 'silent', 'silent']),
+    ...['Dismiss alerts raised by CodeQL.', 'Dismiss closed alerts.', 'Assess moved rows.', 'Assess what is open.', 'Toss it now.', 'Assess tests passed by the shop.'].map(text => [landed(text), 'named', 'silent']),
   ],
   'a line outside a notice, by the reader the notices share (row 353)': [
     ['The build is running. Dismiss the old alert.', 'named', 'named'], ['PR 9 passed its review. Focus the camera on it.', 'named', 'named'], ['The build is running. PR 9 is green, and the last tap is yours.', 'named', 'silent'],

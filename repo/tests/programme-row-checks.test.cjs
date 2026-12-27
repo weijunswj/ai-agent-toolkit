@@ -435,3 +435,26 @@ test('row 361: a wait the rows do not say in full is still named by itself', () 
     assert.match(fx.names(), /^WAIT_AGED/, what);
   }
 });
+
+// ---- when the turn end first tells a wait, and how often after ----
+
+// The turn end tells what netCallout gives (toolkit-owed-check-hook.cjs netItems), from the few fields its cache keeps. The
+// controller answers each time it is told, and only then. A wait told by WAIT_AGED alone came back there each day.
+for (const [wait, options] of Object.entries({
+  'on a person': {}, 'on a reply': { text: 'The vendor confirms the price by email.' }, 'on a live step': { text: 'The page is live on the shop.' }, "on the owner's test": { uat: true },
+})) test(`red-first (row 361): a task that waits ${wait} is told at the turn end at once and every day`, () => {
+  const state = load('programme-state.cjs');
+  const { text = 'Owner test: the page on the phone.', uat = false } = options;
+  const fx = world({ rows: [row(1, text)] }).leave({ uat }), start = Date.parse(fx.now()), told = [];
+  for (let step = 0; step < 27; step += 1) {
+    const open = fx.parent().attention.filter(entry => entry.issue === TASK && ['WAIT_AGED', CODE].includes(entry.code))
+      .map(({ id, code, issue, kind, state: at, changed_at, due }) => ({ id, code, issue, kind: kind ?? null, state: at, changed_at, due: due ?? null }));
+    const called = state.netCallout(open, fx.now()).entries;
+    if (called.length) told.push(Math.round((Date.parse(fx.now()) - start) / HOUR));
+    for (const { code, id } of called) { if (code === CODE) fx.confirm('1', 'person'); else fx.ok(`dispose --finding ${id}`, '--reason', 'known'); }
+    fx.look(2 * HOUR);
+  }
+  assert.equal(told[0], 0);
+  assert.equal(told.length, 3, told.join(', '));
+  assert.ok(told.every((at, nth) => nth === 0 || at - told[nth - 1] <= 26), `told after ${told.join(', ')} hours`);
+});

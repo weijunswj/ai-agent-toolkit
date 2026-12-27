@@ -167,7 +167,7 @@ for (const [what, bytes] of Object.entries(DAMAGED)) test(`red-first (row 363): 
     assert.equal(cliRun(f, lockFile).code, 0);
     const kept = fs.readdirSync(dir).filter(name => name.startsWith('pass.lock.progress'));
     assert.equal(kept.length, 1, kept.join());
-    assert.match(kept[0], /^pass\.lock\.progress\.damaged-/);
+    assert.match(kept[0], /^pass\.lock\.progress\.[\dTZ-]+\.[\da-f]{8}\.json$/);
     assert.equal(fs.readFileSync(path.join(dir, kept[0]), 'utf8'), bytes, 'kept as it was');
     const { started_at: at, ...told } = openStop(f).diagnostics;
     assert.deepEqual(told, { cause: 'interrupted', phase: 'unknown', done: 0, total: 0 });
@@ -191,13 +191,36 @@ test('row 363: a damaged note found by a pass that fails is still told by the ne
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
-test('row 363: a note that cannot be read is not taken for a damaged one', () => {
+// Another program holds the note: for good, or for the first two tries.
+for (const [held, tries] of [['for good', Infinity], ['for a moment', 2]]) test(`red-first (row 363): a progress note another program holds ${held} is not taken for a damaged one`, t => {
+  const f = fixture({ count: 2, added: 1 });
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'programme-budget-')), lockFile = path.join(dir, 'pass.lock');
+  try {
+    fs.writeFileSync(`${lockFile}.progress`, NOTE);
+    const read = fs.readFileSync;
+    let left = tries;
+    t.mock.method(fs, 'readFileSync', (file, ...rest) => { if (file === `${lockFile}.progress` && left-- > 0) throw Object.assign(new Error('busy'), { code: 'EBUSY' }); return read(file, ...rest); });
+    if (tries === Infinity) {
+      assert.throws(() => cliRun(f, lockFile), { code: 'PASS_PROGRESS_INVALID', message: /cannot be read \(file error EBUSY\); nothing changed, run this again/ });
+      t.mock.restoreAll();
+      assert.equal(fs.readFileSync(`${lockFile}.progress`, 'utf8'), NOTE, 'as it was');
+    } else {
+      assert.equal(cliRun(f, lockFile).code, 0);
+      assert.equal(openStop(f).diagnostics.phase, 'order', 'what it says is told');
+    }
+    assert.deepEqual(fs.readdirSync(dir).filter(name => name.endsWith('.json')), []);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('red-first (row 363): a folder in the place of the progress note is moved aside, told once, and the pass goes on', () => {
   const f = fixture({ count: 2, added: 1 });
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'programme-budget-')), lockFile = path.join(dir, 'pass.lock');
   try {
     fs.mkdirSync(`${lockFile}.progress`);
-    assert.throws(() => cliRun(f, lockFile), { code: 'PASS_PROGRESS_INVALID', message: /could not be read \(\w+\); nothing changed/ });
-    assert.deepEqual(fs.readdirSync(dir).filter(name => name.includes('damaged')), []);
+    assert.equal(cliRun(f, lockFile).code, 0);
+    assert.equal(openStop(f).diagnostics.phase, 'unknown');
+    assert.equal(cliRun(f, lockFile).code, 0);
+    assert.equal(openStop(f).state, 'resolved', 'told once');
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
