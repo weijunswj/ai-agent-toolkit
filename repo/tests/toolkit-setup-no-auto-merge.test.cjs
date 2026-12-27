@@ -48,7 +48,7 @@ const READERS = {
   'owner-steps': { loads: ['node:path', 'node:util', ...['numbered-files', 'needs-you-list', 'needs-you-merge', 'own-words', 'owner-format', 'owner-held-steps', 'owner-questions'].map(sibling)] },
   'transcript-tail': { loads: ['node:fs', sibling('transcript-head')], reads: ['closeSync', 'fstatSync', 'openSync', 'readSync', 'statSync'] },
   'transcript-head': { loads: ['node:fs'], reads: ['closeSync', 'openSync', 'readSync', 'statSync'] },
-  'message-sender': { loads: ['node:crypto', 'node:fs', sibling('transcript-head')], reads: ['statSync'] },
+  'message-sender': { loads: ['node:crypto', 'node:fs', sibling('transcript-head'), sibling('transcript-tail')], reads: ['statSync'] },
   'projects-cloud': { loads: [sibling('transcript-head')] },
 };
 const readerSource = name => readFileSync(join(__dirname, '..', 'scripts', `toolkit-${name}.cjs`), 'utf8');
@@ -78,6 +78,14 @@ const PLANTS = {
   'code made of text': 'function planted() { return (() => {}).constructor("return process")(); }',
   'code made of text by a name taken': 'const { constructor: Make } = () => {};',
   'code made of text by a member in ticks': 'function planted() { return (() => {})[`constructor`]("return process")(); }',
+  'code made of text by a name taken in ticks': 'const { [`constructor`]: Make } = () => {};',
+  'code made of text by a name taken later': 'let Make; ({ constructor: Make } = () => {});',
+  'code made of text by a name taken from what it is given': 'function planted({ constructor: Make }) { return Make("return process")(); }',
+  'code made of text by a name asked for': 'const planted = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(() => {}), "constructor").value;',
+  'code made of text by a name kept for later': 'const word = "constructor"; const planted = (() => {})[word];',
+  'code made of text by a name spelled with an escape': 'const planted = (() => {}).\\u0063onstructor;',
+  'code the parser takes for a pattern, behind ?.of': 'const counts = { of: 4 };\nconst part = counts?.of\n/ 2; const planted = () => process.version; const other = 4 /\n2;',
+  'code the parser takes for a pattern, behind ?.yield': 'function* planted(counts) { const part = counts?.yield\n/ 2; process.exit(); const other = 4 /\n2; }',
   'process as a value nobody gave': 'function planted(host = process) { return host; }',
   'process in a list of values': 'const planted = { process };',
   'process behind a question mark': 'function planted() { return process?.binding("fs"); }',
@@ -92,6 +100,9 @@ test('red-first (#1807 row 185): a write, a program start or a network call plan
   const missed = Object.entries(READERS).flatMap(([name, allowed]) => Object.entries(PLANTS)
     .filter(([, code]) => !beyond(`${readerSource(name)}\n${code}\n`, allowed).length).map(([form]) => `${name}: ${form}`));
   assert.deepEqual(missed, []);
+  // Outside strict mode `this` in a plain function is globalThis.
+  const loose = Object.entries(READERS).filter(([name, allowed]) => !beyond(`${readerSource(name).replace("'use strict';", '')}\nfunction planted() { return this; }\n`, allowed).length);
+  assert.deepEqual(loose, []);
 });
 
 test('no script, skill or plugin hook runs a pull request merge', () => {

@@ -8,11 +8,12 @@
 //
 // Not seen: what a function handed in from outside does, and a member name put together while the script runs.
 
-const acorn = require('acorn');
+const { PARSE_OPTIONS, codeParser } = require('../../scripts/toolkit-readers-first.cjs');
 
 const PURE = new Set(['Array', 'Atomics', 'Boolean', 'Buffer', 'Date', 'Error', 'Infinity', 'Int32Array', 'JSON', 'Map', 'Math', 'Number', 'Object', 'RegExp', 'Set', 'SharedArrayBuffer', 'String', '__dirname', 'parseInt', 'performance', 'undefined']);
 const PURE_MODULES = new Set(['node:crypto', 'node:path', 'node:util']);
-// Member names that lead from any value to code made of text, or that send a request.
+// Names that lead from any value to code made of text, or that send a request: found wherever one is written whole, since a
+// text that holds it can name a member as well.
 const MEMBERS = new Set(['constructor', 'request']);
 
 // The names a declaration's pattern gives.
@@ -35,13 +36,17 @@ function* nodesIn(node, key = '', around = []) {
   }
 }
 const isName = ({ node, key, around: [parent] }) => node.type === 'Identifier' && !(!parent.computed && ((parent.type === 'MemberExpression' && key === 'property') || (/^(?:Property|MethodDefinition|PropertyDefinition)$/.test(parent.type) && key === 'key' && !parent.shorthand)));
-const memberName = ({ computed, property }) => (computed ? property.value ?? (property.quasis?.length === 1 ? property.quasis[0].value.cooked : undefined) : property.name);
+const memberName = ({ computed, property }) => (computed ? property.value : property.name);
 
 // What `source` reaches beyond `loads` (the modules it may load, in its order) and `reads` (the fs methods it may call), as
 // a list of plain sentences; empty where it keeps to them.
 function beyond(source, { loads = [], reads = [] } = {}) {
-  const nodes = [...nodesIn(acorn.parse(source, { ecmaVersion: 'latest', sourceType: 'script', allowHashBang: true }))];
-  const found = [], loaded = [], files = new Set();
+  const { Parser, problem } = codeParser();
+  if (problem) throw new Error(problem);
+  const program = Parser.parse(source, PARSE_OPTIONS);
+  const nodes = [...nodesIn(program)];
+  const found = program.body[0]?.directive === 'use strict' ? [] : ['is not in strict mode, where a plain function is given globalThis as this'];
+  const loaded = [], files = new Set();
   const declared = new Set(nodes.flatMap(({ node }) => [
     ...(node.type === 'VariableDeclarator' || /Function|^Class(?:Declaration|Expression)$/.test(node.type) ? namesIn(node.id) : []),
     ...(node.params ?? []).flatMap(namesIn), ...(node.type === 'CatchClause' ? namesIn(node.param) : [])]));
@@ -61,8 +66,8 @@ function beyond(source, { loads = [], reads = [] } = {}) {
   for (const entry of nodes) {
     const { node, key, around: [parent, above] } = entry;
     if (['ImportExpression', 'MetaProperty', 'WithStatement'].includes(node.type)) found.push(`has ${node.type}`);
-    if (node.type === 'MemberExpression' && MEMBERS.has(memberName(node))) found.push(`takes .${memberName(node)}`);
-    if (node.type === 'ObjectPattern' && node.properties.some(property => MEMBERS.has(property.key?.name ?? property.key?.value))) found.push('takes a member that leads out by its name');
+    const written = node.type === 'TemplateElement' ? node.value.cooked : node.type === 'Literal' ? node.value : node.name;
+    if (MEMBERS.has(written) && parent?.kind !== 'constructor') found.push(`names ${written}`);
     if (!isName(entry)) continue;
     const { name } = node;
     if (files.has(name)) {

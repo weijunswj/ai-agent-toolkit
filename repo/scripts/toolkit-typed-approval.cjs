@@ -48,14 +48,47 @@ const SHAPE_START = new RegExp(`^${SHAPE_BLANK}*\`{0,3}${SHAPE_BLANK}*${SHAPE_OP
 // What the chat is told when a line holds merge and a number but is not the shape (recordPromptNote).
 const SHAPE_TEXT = 'a typed merge approval is one line that is only `merge 618`, with an optional `yes, ` or `ok, ` before it, `PR` before the number, `#618`, `owner/name#618` or the pull request link for the number, a list such as `merge 601, 605 and 609` (only numbers, or only `owner/name#N` and links), `at <sha>` after a single pull request, and one `.` or `!` at the end';
 // One list marker: a bullet, a checkbox, (1), 1. 1) 1: (not the start of a time such as 17:00), or a
-// letter marker such as a) or b. A fence is looked for under any number of them (approvalsIn).
-const LIST_MARKER = /^\s*(?:[-*+\u2022]|\[[ x]?\]|\(\d{1,4}\)|\d{1,4}[.):](?!\d)|[a-z][.)](?!\d+\s))\s*/i;
+// letter marker such as a) or b. A fence is looked for under any number of them (openedBlock).
+const LIST_MARKER = /^\s*(?:[-*+\u2022]|\[[ x]?\]|\(\d{1,9}\)|\d{1,9}[.):](?!\d)|[a-z][.)](?!\d+\s))\s*/i;
 
 const PROMPT_LINES = /\r\n|[\n\r\v\f\x1c-\x1e\u0085\u2028\u2029]/;
 
 // A fenced code block's opening or closing line (``` or ~~~, after any indent or list marker); a
 // backtick fence never has a backtick after its run, so ```merge 618``` is a code span, not a fence.
 const FENCE = /^(`{3,})[^`]*$|^(~{3,})/;
+// The line ends Markdown knows. In a message that has them, what PROMPT_LINES breaks off elsewhere is no line of its own, so
+// it opens or closes nothing for sure.
+const LINE_ENDS = /\r\n|[\n\r]/;
+// Characters nobody sees, which hide no opening line.
+const HIDDEN = /\p{Default_Ignorable_Code_Point}/gu;
+// What stands before the ticks of a line that surely opens a block: blanks, bullets and 1. (another number may be text).
+const SURE_OPENING = /^[ \t]*(?:(?:[-*+]|1[.)])[ \t]+)*(?=`{3}|~{3})/;
+const CLOSING = /^([ \t]*)(`{3,}|~{3,})[ \t]*$/;
+// How many columns a text takes, a tab going on to the next fourth one as in Markdown.
+const columnsOf = text => [...text].reduce((columns, sign) => columns + (sign === '\t' ? 4 - columns % 4 : 1), 0);
+
+// The code block a line may open: { ticks, column }, or null. The rule: whatever may open a block opens it, and only what
+// surely ends that block closes it, so a line never counts where Markdown may show it as code. `column` is where the ticks
+// stand, Infinity where no line can be known to close the block: it then runs to the end of the message.
+function openedBlock({ raw, whole }) {
+  let text = raw.replace(HIDDEN, '').trim();
+  while (LIST_MARKER.test(text)) text = text.replace(LIST_MARKER, '');
+  const [, ticks, tildes] = FENCE.exec(text) ?? [];
+  if (!ticks && !tildes) return null;
+  const before = whole ? SURE_OPENING.exec(raw) : null;
+  return { ticks: ticks || tildes, column: before ? columnsOf(before[0]) : Infinity };
+}
+
+// The block that is open after a line inside `block`, or null where the line closes it: nothing but the same marks, as many
+// or more, in the column of the opening ones (or up to three blanks in). A line further left may end the list item that
+// holds the block, and the next ticks then open another, so nothing closes it for sure any more.
+function blockAfter(block, { raw, whole }) {
+  const [, blanks, ticks] = (whole && CLOSING.exec(raw)) || [];
+  const column = columnsOf(blanks ?? /^[ \t]*/.exec(raw)[0]);
+  if (ticks?.startsWith(block.ticks) && column >= block.column && column <= Math.max(block.column, 3)) return null;
+  return column < block.column && /[^ \t]/.test(raw) ? { ...block, column: Infinity } : block;
+}
+
 // A line without its blanks at the ends and one matching run of 1 to 3 backticks around it.
 function shapeLine(line) {
   const trimmed = line.replace(/^[ \t]+|[ \t]+$/g, '');
@@ -123,29 +156,22 @@ function readApprovals(prompt) {
   const numbered = [];
   let missed = false;
   let loose = false;
-  let fence = null;
-  const text = String(prompt || '');
-  const lines = text.split(PROMPT_LINES);
-  if (text.length > MAX_PROMPT_CHARS) return { found, numbered, missed, loose: true, cutNote: lines.some(namesMerge) ? CUT_NOTE : '' };
-  for (const raw of lines) {
-    // A fence is looked for under every list marker, however many, and zero-width characters do
-    // not hide it.
-    let fenceText = raw;
-    while (LIST_MARKER.test(fenceText)) fenceText = fenceText.replace(LIST_MARKER, '');
-    fenceText = fenceText.replace(/[\u200b-\u200d\u2060]/g, '').trim();
-    if (fence) {
-      // Closed only by a line of the same fence character, at least as long.
-      if (fenceText.length >= fence.length && fenceText === fence[0].repeat(fenceText.length)) fence = null;
-      continue;
-    }
-    const marker = FENCE.exec(fenceText);
-    if (marker) { fence = marker[1] || marker[2]; loose = true; continue; }
+  let block = null;
+  // A byte order mark at its head is no part of the first line.
+  const text = String(prompt || '').replace(/^\ufeff/, '');
+  if (text.length > MAX_PROMPT_CHARS) return { found, numbered, missed, loose: true, cutNote: text.split(PROMPT_LINES).some(namesMerge) ? CUT_NOTE : '' };
+  const lines = text.split(LINE_ENDS.test(text) ? LINE_ENDS : PROMPT_LINES).flatMap(line => line.split(PROMPT_LINES).map((raw, at, parts) => ({ raw, whole: parts.length === 1 })));
+  for (const line of lines) {
+    const { raw } = line;
+    if (block) { block = blockAfter(block, line); continue; }
+    block = openedBlock(line);
+    if (block) { loose = true; continue; }
     const items = shapeApprovals(shapeLine(raw));
-    const line = items ? null : numberedLine(raw);
-    if (line) numbered.push(line);
+    const answer = items ? null : numberedLine(raw);
+    if (answer) numbered.push(answer);
     else if (raw.trim()) loose = true;
     if (items) found.push(...items);
-    else if (!line?.approval && namesMerge(raw)) missed = true;
+    else if (!answer?.approval && namesMerge(raw)) missed = true;
   }
   return { found, numbered, missed, loose, cutNote: '' };
 }
