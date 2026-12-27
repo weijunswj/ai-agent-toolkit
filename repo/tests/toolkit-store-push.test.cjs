@@ -38,7 +38,10 @@ test('each failure is a lost race, an unreachable store, a fault of the store\'s
     [{ err: 'Host key verification failed.\nfatal: Could not read from remote repository.\n' }, 'refused'],
     [rejected('failed to update ref'), 'faulty'],
     [rejected('Internal Server Error'), 'faulty'],
-    [{ err: 'fatal: could not read Username for \'https://github.com\': terminal prompts disabled\n' }, 'unsure'],
+    [{ err: 'fatal: could not read Username for \'https://github.com\': terminal prompts disabled\n' }, 'refused'],
+    [{ err: 'git@github.com: Permission denied, please try again.\nfatal: Could not read from remote repository.\n' }, 'refused'],
+    [{ err: 'fatal: unable to access \'https://github.com/owner/store.git/\': schannel: AcquireCredentialsHandle failed: SEC_E_NO_CREDENTIALS (0x8009030e)\n' }, 'refused'],
+    [{ err: 'error: RPC failed; HTTP 401 curl 22 The requested URL returned error: 401\nfatal: the remote end hung up unexpectedly\n' }, 'refused'],
     [{ err: 'fatal: something new\n' }, 'unsure'],
     [{}, 'unsure'],
   ];
@@ -50,7 +53,28 @@ test('each failure is a lost race, an unreachable store, a fault of the store\'s
 // Each place that lets a failure through as something, with inputs that meet its first look and must
 // still be read as the right kind: plain, a second reason behind it, a second one beside it, a read
 // that failed.
+const NO_NAME = 'fatal: could not read Username for \'https://github.com\': terminal prompts disabled\n';
 const BREAKS = {
+  'taken for a failed sign-in': [
+    ['the sign-in helper could not reach the network', { err: `fatal: unable to connect: connection timed out\n${NO_NAME}` }, 'unreachable'],
+    ['the sign-in helper had no memory to start', { err: `error: cannot spawn git-credential-manager: Not enough memory resources\n${NO_NAME}` }, 'strained'],
+    ['a file on this computer that is locked', { err: 'error: unable to open .git/config: Permission denied\n' }, 'unsure'],
+    ['the account is known and has no permission', { err: `remote: Permission to owner/store.git denied to someone.\nfatal: unable to access: The requested URL returned error: 403\n` }, 'refused'],
+    ['the step ran out of time after the words', { err: NO_NAME, timedOut: true }, 'unreachable'],
+    // The words of Git Credential Manager, of gh and of the shell that starts them.
+    ...[
+      'fatal: No such host is known. (github.com:443)', 'fatal: The remote name could not be resolved: \'github.com\'', 'fatal: An error occurred while sending the request.',
+      'fatal: A connection attempt failed because the connected party did not properly respond after a period of time', 'fatal: A socket operation was attempted to an unreachable network. (github.com:443)',
+      'fatal: The request was canceled due to the configured HttpClient.Timeout of 100 seconds elapsing.', 'fatal: A task was canceled.', 'fatal: The SSL connection could not be established, see inner exception.',
+      'fatal: No connection could be made because the target machine actively refused it. (github.com:443)', 'fatal: An existing connection was forcibly closed by the remote host.',
+      'fatal: Response status code does not indicate success: 503 (Service Unavailable).', 'error connecting to api.github.com\ndial tcp: lookup api.github.com: i/o timeout', 'dial tcp: lookup github.com: no such host',
+      'net/http: TLS handshake timeout', 'Post "https://api.github.com/graphql": unexpected EOF', 'HTTP 502: Bad Gateway (https://api.github.com/)',
+    ].map(line => [`the sign-in helper could not reach the network: ${line.slice(0, 60)}`, { err: `${line}\n${NO_NAME}` }, 'unreachable']),
+    ...[
+      'Failed to create CoreCLR, HRESULT: 0x8007000E', 'Out of memory.', 'System.OutOfMemoryException: Insufficient memory to continue the execution of the program.', 'error: git-credential-manager died of signal 15',
+      'sh: fork: retry: Resource temporarily unavailable', '0 [main] sh 1234 dofork: child -1 - forked process 5678 died unexpectedly, retry 0, exit code 0xC0000142, errno 11',
+    ].map(line => [`the sign-in helper had no room to run: ${line.slice(0, 60)}`, { err: `${line}\n${NO_NAME}` }, 'strained']),
+  ],
   'taken for a lost race': [
     ['a rule that starts with the same words', rejected('non-fast-forward updates are blocked by rule 12'), 'refused'],
     ['a refusal behind a lost race', { out: `${local('fetch first').out}${rejected('push declined due to repository rule violations').out}` }, 'refused'],
@@ -108,6 +132,12 @@ const BREAKS = {
     ['a time-out while a refusal was read', { ...http(403), timedOut: true }, 'unreachable'],
   ],
   'taken for a network fault': [
+    ['a sign-in that failed, and a network fault behind it', { err: `fatal: Authentication failed for 'https://github.com/owner/store.git/'\ndial tcp: i/o timeout\n` }, 'refused'],
+    ['the store\'s own network fault before a failed sign-in', { err: `remote: dial tcp: i/o timeout\n${NO_NAME}` }, 'refused'],
+    ['the owner closed the sign-in window', { err: `fatal: User cancelled dialog.\n${NO_NAME}` }, 'refused'],
+    ['a certificate the sign-in helper does not trust', { err: `fatal: The SSL connection could not be established: the remote certificate is invalid.\n${NO_NAME}` }, 'refused'],
+    ['the sign-in helper was answered with no permission', { err: `fatal: Response status code does not indicate success: 401 (Unauthorized).\n${NO_NAME}` }, 'refused'],
+    ['low memory, and then a refusal', { err: 'fatal: Out of memory, malloc failed (tried to allocate 1 bytes)\nfatal: The requested URL returned error: 403\n' }, 'refused'],
     ['a push over the size limit', { err: 'error: RPC failed; HTTP 413 curl 22 The requested URL returned error: 413\nfatal: the remote end hung up unexpectedly\n' }, 'refused'],
     ['a key that may only read', { err: 'ERROR: The key you are authenticating with has been marked as read only.\nfatal: Could not read from remote repository.\n' }, 'refused'],
     ['a refused key before the line hangs up', { err: 'ERROR: Permission to owner/store.git denied to someone.\nfatal: the remote end hung up unexpectedly\n' }, 'refused'],
