@@ -3758,6 +3758,11 @@ function afterLiveGate(outcome, child, facts) {
 // controller's chore when the lead has none. What the whole task waits on (its UAT, a blocker met, a merge due beside a
 // blocked slice) is said after its jobs, as no slice's words.
 function taskBand(outcome, task, facts) {
+  const { rows, rowsSay, ...band } = bandAndRows(outcome, task, facts);
+  return band;
+}
+// The band, with `rowsSay`: whether the task's own open rows say all it waits on. Only WAIT_AGED reads it (diffAged).
+function bandAndRows(outcome, task, facts) {
   const child = ownPrSteps().onOwnLane(task, facts); // Its words are of the pull request it holds a lane for.
   const [lead, ...others] = boardJobs(outcome, child, facts);
   const band = wholeBand(outcome, lead.doc, facts, lead.own);
@@ -9288,7 +9293,7 @@ class Reconciler {
       if ((only && outcome.issue !== only) || (this.scope && !this.scope.has(outcome.issue))) continue;
       const doc = docs.get(outcome.issue);
       if (!doc || observed.issues.get(outcome.issue)?.state === 'closed') continue;
-      const { status, reason, atWork, owner, rowsSay } = taskBand(outcome, doc, facts);
+      const { status, reason, atWork, owner, rowsSay } = bandAndRows(outcome, doc, facts);
       const quiet = atWork ? quietGate(outcome, doc, facts) : null;
       if (!quiet && rowsSay && !doc.blockers?.length && rows?.namesWait(outcome.issue, { owner })) continue;
       if (!quiet && (atWork || ![NOW_IN_PROGRESS, NOW_NEXT_UP, NOW_ON_HOLD].includes(status))) continue;
