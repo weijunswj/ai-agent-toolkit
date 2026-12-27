@@ -15,15 +15,16 @@
 //   --json       machine-readable report
 // Tests may pass `jobTimes` (a Map of "workflow / job" to seconds), `runJobs` (a Map of workflow
 // name to the most jobs one run started) and `requiredChecks` (a list, or null for unknown) to
-// checkup() instead of reading them through gh.
+// checkup() instead of reading them through gh, and `now` (milliseconds) as the time.
 // git and gh run by full path from PATH entries outside the target repository, from a working
 // folder outside it, so nothing the repository holds can run.
 // Settings: <repo>/.github/ci-checkup.json (optional), schema ci-checkup/v1:
 //   { "schema": "ci-checkup/v1",
 //     "status_doc": "docs/ci-cd/CURRENT_CICD_STATUS.md",
 //     "budgets": { "job_seconds": 600, "unsharded_test_job_seconds": 600 },
-//     "concurrent_jobs": 20,
+//     "concurrent_jobs": 40, "concurrent_jobs_until": "2026-12-31",
 //     "ignore": [ { "check": "scripts.untested", "path": "tools/once.sh", "reason": "..." } ] }
+// `concurrent_jobs_until` is the last day (UTC) `concurrent_jobs` holds, for a plan that ends; after it the default counts.
 // Every ignore entry needs a reason; a path ending in "/" covers the whole folder. For speed.shards an
 // entry may name one "job" ("<workflow> / <job>", as the report prints it) and "up_to_seconds", the longest
 // measured time its reason holds for: a slower job shows again. An entry with any other key is not used, and
@@ -198,7 +199,13 @@ function listFiles(root, tools) {
   return out.sort();
 }
 
-function loadSettings(root) {
+// Whether `value` is a real day written YYYY-MM-DD.
+function isDay(value) {
+  const at = typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value) ? Date.parse(value) : NaN;
+  return Number.isFinite(at) && new Date(at).toISOString().startsWith(value);
+}
+
+function loadSettings(root, now) {
   const text = readText(root, SETTINGS_REL);
   if (text === null) return { present: false, status_doc: null, budgets: {}, concurrent_jobs: DEFAULT_CONCURRENT_JOBS, ignore: [], refused: [] };
   let data;
@@ -206,7 +213,7 @@ function loadSettings(root) {
   const errors = [];
   if (!data || typeof data !== 'object' || Array.isArray(data)) throw new UsageError(`${SETTINGS_REL} must be a JSON object`);
   if (data.schema !== SETTINGS_SCHEMA) errors.push(`schema must be ${SETTINGS_SCHEMA}`);
-  for (const key of Object.keys(data)) if (!['schema', 'status_doc', 'budgets', 'concurrent_jobs', 'ignore'].includes(key)) errors.push(`unknown key ${key}`);
+  for (const key of Object.keys(data)) if (!['schema', 'status_doc', 'budgets', 'concurrent_jobs', 'concurrent_jobs_until', 'ignore'].includes(key)) errors.push(`unknown key ${key}`);
   if (data.status_doc !== undefined && (typeof data.status_doc !== 'string' || !data.status_doc.trim())) errors.push('status_doc must be a repository path');
   const budgets = data.budgets === undefined ? {} : data.budgets;
   if (!budgets || typeof budgets !== 'object' || Array.isArray(budgets)) errors.push('budgets must be an object');
@@ -215,6 +222,9 @@ function loadSettings(root) {
     else if (!Number.isFinite(value) || value <= 0) errors.push(`budgets.${key} must be a positive number of seconds`);
   }
   if (data.concurrent_jobs !== undefined && (!Number.isInteger(data.concurrent_jobs) || data.concurrent_jobs <= 0)) errors.push('concurrent_jobs must be a positive whole number');
+  const until = data.concurrent_jobs_until;
+  if (until !== undefined && !isDay(until)) errors.push('concurrent_jobs_until must be a day written YYYY-MM-DD');
+  if (until !== undefined && data.concurrent_jobs === undefined) errors.push('concurrent_jobs_until goes with concurrent_jobs');
   const ignore = data.ignore === undefined ? [] : data.ignore;
   // A key misspelt would widen what an entry hides. Such an entry is set aside and named in the report, and
   // the rest still runs: refusing the whole file would end every check over one word.
@@ -232,7 +242,8 @@ function loadSettings(root) {
     if (entry.up_to_seconds !== undefined && (!Number.isFinite(entry.up_to_seconds) || entry.up_to_seconds <= 0)) errors.push(`ignore[${index}].up_to_seconds must be a positive number of seconds`);
   });
   if (errors.length) throw new UsageError(`${SETTINGS_REL} refused: ${errors.join('; ')}`);
-  return { present: true, status_doc: data.status_doc ? norm(data.status_doc) : null, budgets: budgets || {}, concurrent_jobs: data.concurrent_jobs || DEFAULT_CONCURRENT_JOBS, ignore: ignore.filter((entry) => !refused.some((one) => one.entry === entry)), refused };
+  const ended = until !== undefined && now >= Date.parse(until) + 86400000 ? until : null;
+  return { present: true, status_doc: data.status_doc ? norm(data.status_doc) : null, budgets: budgets || {}, concurrent_jobs: (!ended && data.concurrent_jobs) || DEFAULT_CONCURRENT_JOBS, ended, ignore: ignore.filter((entry) => !refused.some((one) => one.entry === entry)), refused };
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -659,10 +670,22 @@ function startedFiles(files, cmd, dirs) {
   return out;
 }
 
+// The last part of every file's path, once per file list: a word that ends in none of them names no file, and most
+// words of a large repository's scripts are such words.
+const lastParts = new WeakMap();
+function lastPartsOf(files) {
+  if (!lastParts.has(files)) lastParts.set(files, new Set([...files].map((rel) => path.posix.basename(rel))));
+  return lastParts.get(files);
+}
+
 function fileTokens(files, text, dirs) {
   const out = new Set();
-  for (const token of tokens(text)) {
+  const known = lastPartsOf(files);
+  for (const token of new Set(tokens(text))) {
     const clean = token.replace(/\\/g, '/');
+    // A word that ends in a slash or a dot part (`a/`, `a/..`) ends in another part once it is read as a path.
+    const last = clean.slice(clean.lastIndexOf('/') + 1);
+    if (last && last !== '.' && last !== '..' && !known.has(last)) continue;
     for (const dir of dirs) {
       const rel = norm(path.posix.join(dir, clean));
       if (rel && files.has(rel)) out.add(rel);
@@ -783,7 +806,7 @@ function makeReachTest(analysis) {
   const named = new Set();
   const runnersAt = { js: [], py: [], go: [], rs: [] };
   for (const { text, dir, command } of analysis.texts) {
-    for (const token of tokens(text)) {
+    for (const token of new Set(tokens(text))) {
       const clean = token.replace(/\\/g, '/').replace(/\/\*\*?.*$/, '');
       named.add(norm(clean));
       named.add(norm(path.posix.join(dir, clean)));
@@ -1347,7 +1370,7 @@ function checkup(root, options = {}) {
   const tools = { cwd, git: resolveExecutable(opts.git || 'git', root), gh: opts.github ? resolveExecutable(opts.gh, root) : null };
   opts.tools = tools;
   if (opts.base !== null && opts.base !== undefined && (typeof opts.base !== 'string' || !opts.base || opts.base.startsWith('-'))) throw new UsageError('--base must be a ref that does not start with -');
-  const settings = loadSettings(root);
+  const settings = loadSettings(root, opts.now ?? Date.now());
   const fileList = listFiles(root, tools);
   const workflows = fileList.filter((rel) => /^\.github\/workflows\/[^/]+\.ya?ml$/.test(rel)).map((rel) => parseWorkflow(rel, readText(root, rel)));
   const analysis = reachAnalysis(root, fileList, workflows);
@@ -1381,6 +1404,7 @@ function checkup(root, options = {}) {
   const notes = [];
   if (!settings.present) notes.push(`no ${SETTINGS_REL}; defaults used (status document ${DEFAULT_STATUS_DOC}, no job budget)`);
   if (!workflows.length) notes.push('no workflow files under .github/workflows');
+  if (settings.ended) notes.push(`concurrent_jobs held until ${settings.ended}, so the default of ${DEFAULT_CONCURRENT_JOBS} counts now; remove both from ${SETTINGS_REL}, or set them for today's plan`);
   for (const rule of unusedIgnores) notes.push(`ignore for ${rule.check} ${rule.path} matched nothing; remove it`);
   return { schema: REPORT_SCHEMA, repo: root, base: opts.base, changed: changed ? changed.length : null, workflows: workflows.map((w) => w.rel), items, ignored: ignored.length, notes };
 }

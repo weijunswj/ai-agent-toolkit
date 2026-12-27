@@ -1128,3 +1128,26 @@ test('speed: a run that takes more than half the concurrent job cap is raised fr
   assert.deepEqual(slots([['CI', 20]], { concurrent_jobs: 40 }), [], 'a Pro cap of 40');
   assert.throws(() => slots([['CI', 20]], { concurrent_jobs: 0 }), /concurrent_jobs must be a positive whole number/);
 });
+
+test('speed: a job cap for a plan that ends holds through its last day, then the default counts and a note says so', () => {
+  const at = (now, settings) => {
+    const dir = fixture({ 'docs/ci-cd/CURRENT_CICD_STATUS.md': STATUS('ci.yml'), '.github/workflows/ci.yml': TWO_JOBS('  pull_request:', GROUP), '.github/ci-checkup.json': JSON.stringify({ schema: 'ci-checkup/v1', ...settings }) });
+    try {
+      const { items, notes } = checkup.checkup(dir, { github: false, jobTimes: new Map(), runJobs: new Map([['CI', 20]]), now: Date.parse(now) });
+      return [hits(items, 'speed.slots').length, notes.filter((note) => note.startsWith('concurrent_jobs')).length];
+    } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+  };
+  const month = { concurrent_jobs: 40, concurrent_jobs_until: '2027-01-22' };
+  assert.deepEqual(at('2027-01-22T23:59:59Z', month), [0, 0]);
+  assert.deepEqual(at('2027-01-23T00:00:00Z', month), [1, 1]);
+  assert.deepEqual(at('2040-01-01T00:00:00Z', { concurrent_jobs: 40 }), [0, 0], 'a cap with no last day always holds');
+  for (const day of ['2027-02-30', '22 January 2027', '2027-1-22', 20270122, null]) assert.throws(() => at('2027-01-01', { concurrent_jobs: 40, concurrent_jobs_until: day }), /concurrent_jobs_until must be a day written YYYY-MM-DD/, String(day));
+  assert.throws(() => at('2027-01-01', { concurrent_jobs_until: '2027-01-22' }), /concurrent_jobs_until goes with concurrent_jobs/);
+});
+
+test('scripts: a script is found however a step or a test writes its path', () => {
+  const untested = (run) => hits(report({ '.github/workflows/ci.yml': WORKFLOW(run), 'tools/go.sh': 'echo go\n', 'tools/other.sh': 'echo other\n' }), 'scripts.untested').map((e) => e.path);
+  for (const run of ['bash tools/go.sh', 'bash ./tools/go.sh', 'bash tools/../tools/go.sh', 'bash tools//go.sh', 'bash "tools/go.sh"', 'bash tools/go.sh tools/go.sh']) assert.deepEqual(untested(run), ['tools/other.sh'], run);
+  assert.deepEqual(untested('bash tools/gone.sh'), ['tools/go.sh', 'tools/other.sh'], 'a name no file has starts nothing');
+  assert.deepEqual(untested('bash elsewhere/go.sh'), ['tools/go.sh', 'tools/other.sh'], 'the same last name in another folder is another file');
+});
