@@ -149,6 +149,10 @@ test('E2-b: a local path, secret-shaped value or personal data is refused withou
     'mac home': 'The bridge read /Users/someone/Library/settings.json on every start',
     'temp folder': 'The test left scratch in /tmp/escape-run-1 after every single run',
     'project mount': 'The thread wrote the report to /mnt/project-files/838/report.md',
+    'a drive in Git Bash': 'The thread wrote the report to /d/work/report.md for every run',
+    'a program folder': 'The setup looked in /usr/local/share for the file on every run',
+    'after a colon': 'The test left scratch behind in:/tmp/escape-run-1 after every run',
+    'an encoded drive': 'The link opened C%3A%2Fwork%2Freport.md instead of the stored page',
     'tilde home': 'The bridge read ~/.claude/settings.json on every single start',
     'powershell env': 'The command used $env:USERPROFILE instead of the documented folder',
     'cmd env': 'The command used %USERPROFILE% instead of the documented folder path',
@@ -165,7 +169,8 @@ test('E2-b: a local path, secret-shaped value or personal data is refused withou
   }
   // A short commit hash, a lower-case full hash, a URL and a slash command are fine.
   for (const text of ['Merged at 625355e but the page kept the old order', 'Full head 625355e0d1c2b3a4f5e6d7c8b9a0f1e2d3c4b5a6 was not the reviewed one',
-    'The link https://github.com/weijunswj/ai-agent-toolkit/pull/763 lost its anchor', 'Typing /loop in a thread started the wrong command']) {
+    'The link https://github.com/weijunswj/ai-agent-toolkit/pull/763 lost its anchor', 'Typing /loop in a thread started the wrong command',
+    'The page docs/tmp/notes.md and https://example.com/tmp/x were read as folders', 'About ~5/6 of the runs and 3/4 of the tests were slower']) {
     assert.deepEqual(readAt(Buffer.from(line({ what_broke: text }))).errors, [], text);
   }
   const dir = store(t);

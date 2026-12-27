@@ -177,10 +177,10 @@ const ROWS = [
   // Git can say more than its reason: a warning about a setting it does not know, or its own trace.
   ...[
     ['an edit, and a setting that git does not know', ['core.fsyncMethod', 'none-such'], {}, tree => fs.writeFileSync(tracked(tree), 'of a person'), /it holds more than this run put there/],
-    ['a locked folder, and a setting that git does not know', ['core.fsyncMethod', 'none-such'], {}, tree => git(repository().repo, ['worktree', 'lock', tree]), /fatal: [^\n]*locked working tree/],
+    ['a locked folder, and a setting that git does not know', ['core.fsyncMethod', 'none-such'], {}, tree => git(repository().repo, ['worktree', 'lock', tree]), /it is a locked working tree/],
     ['an edit git takes as unchanged, another git at work, and a setting that git does not know', ['core.fsyncMethod', 'none-such'], {}, (tree) => { fs.writeFileSync(mark(tree, tracked(tree), 'assume-unchanged'), 'of a person'); fs.writeFileSync(path.join(gitDir(tree), 'index.lock'), ''); }, /fatal: Unable to create [^\n]*index\.lock/],
     ['an edit, while git traces what it does', null, { GIT_TRACE: '1' }, tree => fs.writeFileSync(tracked(tree), 'of a person'), /it holds more than this run put there/],
-    ['a locked folder, while git traces what it does', null, { GIT_TRACE: '1' }, tree => git(repository().repo, ['worktree', 'lock', tree]), /fatal: [^\n]*locked working tree/],
+    ['a locked folder, while git traces what it does', null, { GIT_TRACE: '1' }, tree => git(repository().repo, ['worktree', 'lock', tree]), /it is a locked working tree/],
   ].map(([input, setting, env, act, why]) => ['why the folder stays is git\'s own reason', input, {
     before: () => { if (setting) git(repository().repo, ['config', ...setting]); Object.assign(process.env, env); },
     between: () => { if (setting) git(repository().repo, ['config', '--unset', setting[0]]); for (const name of Object.keys(env)) delete process.env[name]; },

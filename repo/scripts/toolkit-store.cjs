@@ -1097,6 +1097,11 @@ class EvidenceStore {
     return { store: this.#store, branch: this.#branch, commit: this.#sha('HEAD'), ...(ahead > 0 ? { pending: ahead } : {}), ...(cancelled ? { cancelled_merge: true } : {}), ...this.#places() };
   }
 
+  // What the store's branch held at `file` when it was last read, or null: after a save, the text that stands there.
+  textAt(file) {
+    return this.#at(this.#tracking, file) && this.#must(['show', `${this.#tracking}:${file}`], 'the saved file could not be read back.', 'run status, then the same store command again.');
+  }
+
   save({ paths, message }) {
     const files = paths.map(storePath);
     if (!files.length || files.some(file => !file)) throw new StoreError('a --path is not a plain path inside the store.', 'name each path relative to the store top, with no .. or .git part.', 2);

@@ -21,6 +21,7 @@ const SESSION = '00000000-0000-4000-8000-0000000000b1';
 const PARENT = '00000000-0000-4000-8000-0000000000b2';
 const SELF = 'local_00000000-0000-4000-8000-000000000001';
 const CHILD = n => `local_00000000-0000-4000-9000-${String(n).padStart(12, '0')}`;
+const notesAnswers = require('./controller-notes-answers.cjs');
 const NOW = Date.parse('2026-11-23T12:00:00Z');
 const HOUR = 3600000;
 const iso = ms => new Date(ms).toISOString();
@@ -47,6 +48,12 @@ function fixture(t, { governed = true } = {}) {
   const transcript = path.join(chat, `${SESSION}.jsonl`);
   // GitHub as the live landing read sees it: no open pull request unless a test adds one.
   const github = new FakeGitHub({ repository: 'toolkit-test-fixture/owed', store: 'toolkit-test-fixture/store' });
+  // The controller's notes as the live read finds them, saved just now with nothing landed since unless a test sets
+  // `fx.notes` ({ text, landed, errors }, support/controller-notes-answers.cjs).
+  github.intercept(call => {
+    const json = call.path === 'graphql' && notesAnswers.answer(call.body?.query, fx.notes || { text: notesAnswers.stamped(fx.deps.nowMs) });
+    return json ? { status: 200, json } : undefined;
+  });
   const fx = {
     dir, chat, home, work, sessions, transcript, repository: 'toolkit-test-fixture/owed', github,
     deps: { home, nowMs: NOW, localAppData: path.join(dir, 'local'), startRefresh: () => {}, governanceState: () => (governed ? { state: 'ENABLED', programme_records_bind: true } : { state: 'DISABLED' }),
