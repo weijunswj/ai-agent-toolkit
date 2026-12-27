@@ -30,7 +30,7 @@ const ROWS = [
   ['no commit is held here only', 'on a branch without a parent, which is gone again', 'lost', { act: (tree) => { const was = headOf(tree); git(tree, ['checkout', '--quiet', '--orphan', 'own']); commitIn(tree, 'work'); back(tree, was); git(tree, ['branch', '-D', 'own']); } }, holds('work')],
   ['no commit is held here only', 'one more, made right after the last look', 'lost', { late: tree => commitIn(tree, 'work') }, keeps(LEFT)],
   ['no commit is held here only', 'made and left right after the last look', 'lost', { late: (tree) => { const was = headOf(tree); commitIn(tree, 'work'); back(tree, was); } }, holds('work')],
-  ['no commit is held here only', 'the record of commits was emptied', 'lost', { act: (tree) => { const was = headOf(tree); commitIn(tree, 'work'); back(tree, was); git(tree, ['reflog', 'expire', '--expire=now', '--expire-unreachable=now', 'HEAD']); } }, keeps(UNREAD)],
+  ['no commit is held here only', 'the record of commits was emptied by git', 'same', { act: (tree) => { const was = headOf(tree); commitIn(tree, 'work'); back(tree, was); git(tree, ['reflog', 'expire', '--expire=now', '--expire-unreachable=now', 'HEAD']); } }, goes],
   ['no commit is held here only', 'the record of commits cannot be read', 'lost', { act: (tree) => { const log = gitPath(tree, 'logs/HEAD'); fs.rmSync(log); fs.mkdirSync(log); } }, keeps(UNREAD)],
 
   ['no commit is held here only', 'made while the files go', 'lost', { meanwhile: { folder: tree => commitIn(tree, 'work') } }, keepsRest(LEFT)],

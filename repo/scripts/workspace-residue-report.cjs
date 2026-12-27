@@ -172,7 +172,7 @@ function inspectWorktree(item, ctx) {
   const merged = item.head ? inBase(ctx.repo, item.head, ctx.base, ctx.clock.timeoutMs()) : false;
   const age = known.age_hours;
   const reasons = [];
-  if (!exists) reasons.push('folder is gone (git worktree prune clears the record)');
+  if (!exists) reasons.push('folder is gone (if it was moved, git worktree repair <its new folder> ties it to Git again; else, once nobody needs the commits it names, git worktree remove <path> drops its record)');
   if (item.locked) reasons.push('locked');
   if (exists && changes === null) reasons.push('status unreadable');
   if (changes) reasons.push(`${changes} uncommitted change(s)`);
@@ -271,7 +271,7 @@ function render(report) {
   if (missed) lines.push('', `Stopped at the time budget: ${missed} worktree${missed === 1 ? '' : 's'} not checked; run again with a larger --budget-ms.`);
   lines.push('', `Local branches other than the current one: ${report.branches.length}`);
   for (const item of report.branches) lines.push(`- ${item.ready ? 'ready to remove' : 'look first'}: ${item.name}${reasonText(item)}`);
-  lines.push('', 'To remove a ready worktree: git worktree remove <path>, then git worktree prune. A ready branch: git branch -d <name>. Never --force or -D.');
+  lines.push('', 'To remove a ready worktree: git worktree remove <path>, which drops its Git record too. A ready branch: git branch -d <name>. Never --force or -D.');
   return `${lines.join('\n')}\n`;
 }
 
