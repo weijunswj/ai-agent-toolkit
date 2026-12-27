@@ -15,16 +15,18 @@
 //   --json       machine-readable report
 // Tests may pass `jobTimes` (a Map of "workflow / job" to seconds), `runJobs` (a Map of workflow
 // name to the most jobs one run started) and `requiredChecks` (a list, or null for unknown) to
-// checkup() instead of reading them through gh.
+// checkup() instead of reading them through gh, and `now` (milliseconds) as the time.
 // git and gh run by full path from PATH entries outside the target repository, from a working
 // folder outside it, so nothing the repository holds can run.
 // Settings: <repo>/.github/ci-checkup.json (optional), schema ci-checkup/v1:
 //   { "schema": "ci-checkup/v1",
 //     "status_doc": "docs/ci-cd/CURRENT_CICD_STATUS.md",
 //     "budgets": { "job_seconds": 600, "unsharded_test_job_seconds": 600 },
-//     "concurrent_jobs": 20,
+//     "concurrent_jobs": 40, "concurrent_jobs_until": "2026-12-31",
 //     "ignore": [ { "check": "scripts.untested", "path": "tools/once.sh", "reason": "..." } ] }
-// Every ignore entry needs a reason; a path ending in "/" covers the whole folder. For speed.shards an
+// `concurrent_jobs_until` is the last day (UTC) `concurrent_jobs` holds, for a plan that ends; after it the default counts.
+// Every ignore entry needs a reason; a path ending in "/" covers the whole folder. "says" is optional: words of
+// the finding it answers, so another finding of that check in the same file still shows. For speed.shards an
 // entry may name one "job" ("<workflow> / <job>", as the report prints it) and "up_to_seconds", the longest
 // measured time its reason holds for: a slower job shows again. An entry with any other key is not used, and
 // the report names the key.
@@ -65,7 +67,7 @@ const TEST_PATTERNS = Object.freeze([
 // Enterprise 500); `concurrent_jobs` in the settings file sets the account's own cap.
 const DEFAULT_CONCURRENT_JOBS = 20;
 const MIN_REASON = 12;
-const IGNORE_KEYS = ['check', 'path', 'reason', 'job', 'up_to_seconds'];
+const IGNORE_KEYS = ['check', 'path', 'reason', 'says', 'job', 'up_to_seconds'];
 
 const SKIP_DIRS = new Set(['.git', 'node_modules', '.tmp', 'dist', 'build', 'vendor', '.venv', 'venv', '__pycache__', 'target', 'coverage', '.next', '.cache']);
 const SCRIPT_EXT = /\.(cjs|js|mjs|ts|py|sh|ps1)$/;
@@ -115,6 +117,9 @@ const CHECKS = Object.freeze({
   'status.doc': 'a CI status document that is missing or does not match the workflows',
   'settings.ignore': 'an ignore entry with a key this check-up does not know, so it is not used',
 });
+
+// The checks whose findings come from the job times of finished runs.
+const MEASURED_CHECKS = ['speed.jobs', 'speed.shards', 'speed.shards-lopsided', 'speed.slots'];
 
 class UsageError extends Error {}
 
@@ -198,7 +203,13 @@ function listFiles(root, tools) {
   return out.sort();
 }
 
-function loadSettings(root) {
+// Whether `value` is a real day written YYYY-MM-DD.
+function isDay(value) {
+  const at = typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value) ? Date.parse(value) : NaN;
+  return Number.isFinite(at) && new Date(at).toISOString().startsWith(value);
+}
+
+function loadSettings(root, now) {
   const text = readText(root, SETTINGS_REL);
   if (text === null) return { present: false, status_doc: null, budgets: {}, concurrent_jobs: DEFAULT_CONCURRENT_JOBS, ignore: [], refused: [] };
   let data;
@@ -206,7 +217,7 @@ function loadSettings(root) {
   const errors = [];
   if (!data || typeof data !== 'object' || Array.isArray(data)) throw new UsageError(`${SETTINGS_REL} must be a JSON object`);
   if (data.schema !== SETTINGS_SCHEMA) errors.push(`schema must be ${SETTINGS_SCHEMA}`);
-  for (const key of Object.keys(data)) if (!['schema', 'status_doc', 'budgets', 'concurrent_jobs', 'ignore'].includes(key)) errors.push(`unknown key ${key}`);
+  for (const key of Object.keys(data)) if (!['schema', 'status_doc', 'budgets', 'concurrent_jobs', 'concurrent_jobs_until', 'ignore'].includes(key)) errors.push(`unknown key ${key}`);
   if (data.status_doc !== undefined && (typeof data.status_doc !== 'string' || !data.status_doc.trim())) errors.push('status_doc must be a repository path');
   const budgets = data.budgets === undefined ? {} : data.budgets;
   if (!budgets || typeof budgets !== 'object' || Array.isArray(budgets)) errors.push('budgets must be an object');
@@ -215,6 +226,9 @@ function loadSettings(root) {
     else if (!Number.isFinite(value) || value <= 0) errors.push(`budgets.${key} must be a positive number of seconds`);
   }
   if (data.concurrent_jobs !== undefined && (!Number.isInteger(data.concurrent_jobs) || data.concurrent_jobs <= 0)) errors.push('concurrent_jobs must be a positive whole number');
+  const until = data.concurrent_jobs_until;
+  if (until !== undefined && !isDay(until)) errors.push('concurrent_jobs_until must be a day written YYYY-MM-DD');
+  if (until !== undefined && data.concurrent_jobs === undefined) errors.push('concurrent_jobs_until goes with concurrent_jobs');
   const ignore = data.ignore === undefined ? [] : data.ignore;
   // A key misspelt would widen what an entry hides. Such an entry is set aside and named in the report, and
   // the rest still runs: refusing the whole file would end every check over one word.
@@ -227,12 +241,14 @@ function loadSettings(root) {
     if (!CHECKS[entry.check]) errors.push(`ignore[${index}].check must be one of ${Object.keys(CHECKS).join(', ')}`);
     if (typeof entry.path !== 'string' || !entry.path.trim()) errors.push(`ignore[${index}].path must be a repository path`);
     if (typeof entry.reason !== 'string' || entry.reason.trim().length < MIN_REASON) errors.push(`ignore[${index}] needs a reason of at least ${MIN_REASON} characters`);
+    if (entry.says !== undefined && (typeof entry.says !== 'string' || !entry.says.trim())) errors.push(`ignore[${index}].says must be words of the finding as the report prints it`);
     if ((entry.job !== undefined || entry.up_to_seconds !== undefined) && entry.check !== 'speed.shards') errors.push(`ignore[${index}].job and up_to_seconds go with speed.shards only`);
     if (entry.job !== undefined && (typeof entry.job !== 'string' || !entry.job.trim())) errors.push(`ignore[${index}].job must be a job name as the report prints it`);
     if (entry.up_to_seconds !== undefined && (!Number.isFinite(entry.up_to_seconds) || entry.up_to_seconds <= 0)) errors.push(`ignore[${index}].up_to_seconds must be a positive number of seconds`);
   });
   if (errors.length) throw new UsageError(`${SETTINGS_REL} refused: ${errors.join('; ')}`);
-  return { present: true, status_doc: data.status_doc ? norm(data.status_doc) : null, budgets: budgets || {}, concurrent_jobs: data.concurrent_jobs || DEFAULT_CONCURRENT_JOBS, ignore: ignore.filter((entry) => !refused.some((one) => one.entry === entry)), refused };
+  const ended = until !== undefined && now >= Date.parse(until) + 86400000 ? until : null;
+  return { present: true, status_doc: data.status_doc ? norm(data.status_doc) : null, budgets: budgets || {}, concurrent_jobs: (!ended && data.concurrent_jobs) || DEFAULT_CONCURRENT_JOBS, ended, ignore: ignore.filter((entry) => !refused.some((one) => one.entry === entry)), refused };
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -659,10 +675,22 @@ function startedFiles(files, cmd, dirs) {
   return out;
 }
 
+// The last part of every file's path, once per file list: a word that ends in none of them names no file, and most
+// words of a large repository's scripts are such words.
+const lastParts = new WeakMap();
+function lastPartsOf(files) {
+  if (!lastParts.has(files)) lastParts.set(files, new Set([...files].map((rel) => path.posix.basename(rel))));
+  return lastParts.get(files);
+}
+
 function fileTokens(files, text, dirs) {
   const out = new Set();
-  for (const token of tokens(text)) {
+  const known = lastPartsOf(files);
+  for (const token of new Set(tokens(text))) {
     const clean = token.replace(/\\/g, '/');
+    // A word that ends in a slash or a dot part (`a/`, `a/..`) ends in another part once it is read as a path.
+    const last = clean.slice(clean.lastIndexOf('/') + 1);
+    if (last && last !== '.' && last !== '..' && !known.has(last)) continue;
     for (const dir of dirs) {
       const rel = norm(path.posix.join(dir, clean));
       if (rel && files.has(rel)) out.add(rel);
@@ -783,7 +811,7 @@ function makeReachTest(analysis) {
   const named = new Set();
   const runnersAt = { js: [], py: [], go: [], rs: [] };
   for (const { text, dir, command } of analysis.texts) {
-    for (const token of tokens(text)) {
+    for (const token of new Set(tokens(text))) {
       const clean = token.replace(/\\/g, '/').replace(/\/\*\*?.*$/, '');
       named.add(norm(clean));
       named.add(norm(path.posix.join(dir, clean)));
@@ -935,12 +963,14 @@ function githubRepo(root, tools) {
 // parsed JSON, or null): their job times (jobStats). Listed per workflow, so frequent scheduled
 // runs never crowd out the CI runs; a workflow GitHub does not know yet (a new file) has no runs.
 // Null when no listing could be read at all, so a gh failure says "not checked", never "no runs";
-// `unread` names each workflow file whose listing could not be read, so its gap is never silent.
+// `unread` names each workflow file whose listing could not be read, so its gap is never silent;
+// `unmeasured` those and each one with no finished run, or with a run whose jobs could not be read.
 function recentRuns(repo, runs, workflows, readGh) {
   const listed = workflows.map((workflow) => readGh(['run', 'list', '-R', repo.slug, '--workflow', path.posix.basename(workflow.rel), '--branch', repo.branch, '--status', 'success', '--limit', String(runs), '--json', 'databaseId,workflowName']));
   if (listed.length && listed.every((list) => !Array.isArray(list))) return null;
-  const stats = jobStats(listed.flatMap((list) => list || []).map((entry) => ({ workflowName: entry.workflowName, jobs: (readGh(['run', 'view', String(entry.databaseId), '-R', repo.slug, '--json', 'jobs']) || {}).jobs })));
-  return { ...stats, unread: workflows.filter((workflow, i) => !Array.isArray(listed[i])).map((workflow) => workflow.rel) };
+  const read = listed.map((list) => (list || []).map((entry) => ({ workflowName: entry.workflowName, jobs: (readGh(['run', 'view', String(entry.databaseId), '-R', repo.slug, '--json', 'jobs']) || {}).jobs })));
+  const where = (test) => workflows.filter((workflow, i) => test(i)).map((workflow) => workflow.rel);
+  return { ...jobStats(read.flat()), unread: where((i) => !Array.isArray(listed[i])), unmeasured: where((i) => !read[i].length || read[i].some((entry) => !Array.isArray(entry.jobs))) };
 }
 
 // From runs of { workflowName, jobs }: each "workflow / job" key's longest time and median time,
@@ -1084,13 +1114,15 @@ function requiredChecksFor(root, tools) {
   return repo ? requiredCheckNames((args) => ghJson(tools, ['api', ...args]), repo.slug, repo.branch) : null;
 }
 
+// The findings, and in `unread` the { check, path } of each one that could not show because its numbers were not read.
 function checkSpeed(root, fileList, workflows, analysis, settings, options) {
   const items = [];
+  const unread = [];
   const ciText = analysis.texts.map((t) => t.text).join('\n');
   const budgets = { ...DEFAULTS, ...settings.budgets };
   const manifestText = fileList.includes(TOOLKIT_SHARDS_REL) ? readText(root, TOOLKIT_SHARDS_REL) : null;
   let manifest = null;
-  try { manifest = manifestText && JSON.parse(manifestText); } catch { manifest = null; }
+  try { manifest = manifestText && JSON.parse(manifestText); } catch { unread.push({ check: 'speed.budget', path: TOOLKIT_SHARDS_REL }, { check: 'speed.durations', path: TOOLKIT_SHARDS_REL }); }
   if (manifest && manifest.schema === TOOLKIT_SHARDS_SCHEMA) {
     if (manifest.budgets === undefined) items.push(item('GAP', 'speed.budget', TOOLKIT_SHARDS_REL, 'the test config declares no per-file time budget, so the duration check only reports', 'measure, then add budgets.seconds_per_file per system to the test config'));
     if (!/check-test-durations/.test(workflows.map((w) => w.text).join('\n'))) items.push(item('GAP', 'speed.budget', TOOLKIT_SHARDS_REL, 'no CI step runs the per-file duration check, so a slow file never fails anything', 'add the duration check to the CI job that reads the leg summaries'));
@@ -1109,9 +1141,12 @@ function checkSpeed(root, fileList, workflows, analysis, settings, options) {
     const repo = githubRepo(root, options.tools);
     if (repo) measured = recentRuns(repo, options.runs, workflows, (args) => ghJson(options.tools, args));
   }
+  // A job over its budget is raised for the repository, the others for their workflow file.
+  const unmeasured = measured ? measured.unmeasured || [] : workflows.map((workflow) => workflow.rel);
+  unread.push(...unmeasured.flatMap((rel) => MEASURED_CHECKS.map((check) => ({ check, path: check === 'speed.jobs' ? '' : rel }))));
   if (!measured) {
     items.push(item('CHECK', 'speed.jobs', '', 'job times not checked (no GitHub access)', 'run again with a working gh login to compare job times with budgets'));
-    return items;
+    return { items, unread };
   }
   if (measured.unread && measured.unread.length) items.push(item('CHECK', 'speed.jobs', '', `job times not read for ${measured.unread.join(', ')} (gh could not list their runs; a workflow GitHub does not know yet looks the same), so their speed rows are missing`, 'run again with a working gh login; a new workflow is measured once it has run on the default branch'));
   const times = measured.times;
@@ -1176,7 +1211,7 @@ function checkSpeed(root, fileList, workflows, analysis, settings, options) {
     if (slow.seconds < fast.seconds * LOPSIDED_RATIO || slow.seconds - fast.seconds < LOPSIDED_SECONDS) continue;
     items.push(item('GAP', 'speed.shards-lopsided', slow.workflow.rel, `${slow.name} took ${minutes(slow.seconds)} and ${fast.name} ${minutes(fast.seconds)} (median of recent green runs), so the shards are lopsided`, `rebalance the split from fresh per-file times (${SHARD_PLAYBOOK})`, { slow: slow.name, slow_seconds: Math.round(slow.seconds), fast: fast.name, fast_seconds: Math.round(fast.seconds) }));
   }
-  return items;
+  return { items, unread };
 }
 
 // A required check names a job by its id or name, with a matrix suffix ` (a, b)`, or as
@@ -1329,10 +1364,13 @@ function relevant(entry, changed) {
   return changed.some((file) => under(file, rel) || under(rel, file) || (entry.check === 'status.doc' && file.startsWith('.github/workflows/')));
 }
 
+// Whether an ignore entry's path covers `rel`: that file, or a folder it is in.
+function covers(rule, rel) { return rule.path.endsWith('/') ? `${rel}/`.startsWith(rule.path) : rule.path === rel; }
+
 function ignoredBy(entry, ignore) {
   const rel = entry.path.replace(/:\d+$/, '');
-  return ignore.find((rule) => rule.check === entry.check && (rule.path.endsWith('/') ? `${rel}/`.startsWith(rule.path) : rule.path === rel)
-    && (rule.job === undefined || rule.job === entry.facts.job) && (rule.up_to_seconds === undefined || entry.facts.seconds <= rule.up_to_seconds));
+  return ignore.find((rule) => rule.check === entry.check && covers(rule, rel)
+    && (rule.says === undefined || entry.message.includes(rule.says)) && (rule.job === undefined || rule.job === entry.facts.job) && (rule.up_to_seconds === undefined || entry.facts.seconds <= rule.up_to_seconds));
 }
 
 function checkup(root, options = {}) {
@@ -1347,7 +1385,7 @@ function checkup(root, options = {}) {
   const tools = { cwd, git: resolveExecutable(opts.git || 'git', root), gh: opts.github ? resolveExecutable(opts.gh, root) : null };
   opts.tools = tools;
   if (opts.base !== null && opts.base !== undefined && (typeof opts.base !== 'string' || !opts.base || opts.base.startsWith('-'))) throw new UsageError('--base must be a ref that does not start with -');
-  const settings = loadSettings(root);
+  const settings = loadSettings(root, opts.now ?? Date.now());
   const fileList = listFiles(root, tools);
   const workflows = fileList.filter((rel) => /^\.github\/workflows\/[^/]+\.ya?ml$/.test(rel)).map((rel) => parseWorkflow(rel, readText(root, rel)));
   const analysis = reachAnalysis(root, fileList, workflows);
@@ -1359,20 +1397,23 @@ function checkup(root, options = {}) {
     const count = (area) => coverage.filter((entry) => entry.check.startsWith(`${area}.`)).length;
     coverage = [item('GAP', 'parts.no-ci', '.github/workflows', `there is no CI workflow, so nothing here runs in CI (${count('parts')} parts, ${count('tests')} test files or folders and ${count('scripts')} scripts would be listed)`, 'add a workflow that builds and tests the repository, or ignore parts.no-ci with a reason if it needs no CI')];
   }
+  const speed = checkSpeed(root, fileList, workflows, analysis, settings, opts);
   let items = [
     ...coverage,
-    ...checkSpeed(root, fileList, workflows, analysis, settings, opts),
+    ...speed.items,
     ...checkHygiene(fileList, workflows, root, opts.requiredChecks !== undefined ? opts.requiredChecks : (opts.github ? requiredChecksFor(root, tools) : null)),
     ...checkStatusDoc(root, fileList, workflows, settings),
   ];
   const ignored = items.filter((entry) => ignoredBy(entry, settings.ignore));
   items = items.filter((entry) => !ignoredBy(entry, settings.ignore));
   // An entry for one job is still needed while that job runs unsharded, in a week it was quick or its times were not read.
-  const jobStays = (rule) => rule.job !== undefined && workflows.some((workflow) => (rule.path.endsWith('/') ? workflow.rel.startsWith(rule.path) : workflow.rel === rule.path)
+  const jobStays = (rule) => workflows.some((workflow) => covers(rule, workflow.rel)
     && workflow.jobs.some((job) => !job.matrix && [job.id, job.name].some((name) => name && `${rule.job} / `.startsWith(`${workflow.name || path.posix.basename(workflow.rel)} / ${name} / `))));
+  // Any other entry may still be needed while the numbers of its finding were not read.
+  const maybeNeeded = (rule) => (rule.job !== undefined ? jobStays(rule) : speed.unread.some((entry) => entry.check === rule.check && covers(rule, entry.path)));
   // Added after the ignores, so no entry can hide it.
   for (const { index, unknown } of settings.refused) items.push(item('GAP', 'settings.ignore', SETTINGS_REL, `ignore[${index}] has the unknown key${unknown.length > 1 ? 's' : ''} ${unknown.map((key) => JSON.stringify(key)).join(', ')}, so this entry is not used and hides nothing`, `use only ${IGNORE_KEYS.join(', ')}`));
-  const unusedIgnores = settings.ignore.filter((rule) => !jobStays(rule) && !ignored.some((entry) => ignoredBy(entry, [rule])));
+  const unusedIgnores = settings.ignore.filter((rule) => !maybeNeeded(rule) && !ignored.some((entry) => ignoredBy(entry, [rule])));
   let changed = null;
   if (opts.base) {
     changed = changedPaths(root, opts.base, tools);
@@ -1381,6 +1422,7 @@ function checkup(root, options = {}) {
   const notes = [];
   if (!settings.present) notes.push(`no ${SETTINGS_REL}; defaults used (status document ${DEFAULT_STATUS_DOC}, no job budget)`);
   if (!workflows.length) notes.push('no workflow files under .github/workflows');
+  if (settings.ended) notes.push(`concurrent_jobs held until ${settings.ended}, so the default of ${DEFAULT_CONCURRENT_JOBS} counts now; remove both from ${SETTINGS_REL}, or set them for today's plan`);
   for (const rule of unusedIgnores) notes.push(`ignore for ${rule.check} ${rule.path} matched nothing; remove it`);
   return { schema: REPORT_SCHEMA, repo: root, base: opts.base, changed: changed ? changed.length : null, workflows: workflows.map((w) => w.rel), items, ignored: ignored.length, notes };
 }

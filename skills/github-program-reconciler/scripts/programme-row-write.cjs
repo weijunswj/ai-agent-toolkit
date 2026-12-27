@@ -282,8 +282,8 @@ const ROW_CHANGES = ['add', 'tick', 'untick', 'reword', 'move', 'number', 'confi
 // Whether the command's options fit together; `needs(ok, why)` refuses. Any other command takes none of them.
 function checkArgs(command, args, needs) {
   if (command === 'row-write') {
-    const extra = Object.keys(args).filter(key => !['command', 'issue', ...ROW_CHANGES, 'to', 'file', 'waits', 'reason', 'dry-run', 'controller', 'session', 'prefix', 'json', 'repo-root'].includes(key));
-    needs(!extra.length, `row-write takes only --issue, --add, --tick, --untick, --reword, --move, --number, --to, --file, --confirm, --waits, --reason, --dry-run, --controller, --session, --json and --repo-root (got --${extra[0]}).`);
+    const extra = Object.keys(args).filter(key => !['command', 'issue', ...ROW_CHANGES, 'to', 'file', 'waits', 'due', 'reason', 'dry-run', 'controller', 'session', 'prefix', 'json', 'repo-root'].includes(key));
+    needs(!extra.length, `row-write takes only --issue, --add, --tick, --untick, --reword, --move, --number, --to, --file, --confirm, --waits, --due, --reason, --dry-run, --controller, --session, --json and --repo-root (got --${extra[0]}).`);
     needs(args.issue !== undefined && ROW_CHANGES.filter(key => args[key] !== undefined).length === 1, `row-write needs --issue <n> and exactly one of ${ROW_CHANGES.map(key => `--${key}`).join(', ')}.`);
     needs(Boolean(args.file) === Boolean(args.add || args.reword), 'row-write takes --file <text> with --add and --reword, and only there.');
     needs((args.to !== undefined) === (args.move !== undefined) && (args.to === undefined || (/^[1-9][0-9]*$/.test(args.to) && Number(args.to) !== args.issue)), 'row-write --move needs --to <another task\'s issue number>.');

@@ -366,7 +366,7 @@ Acceptance criteria:
 - The final cache `.codex-plugin/hooks/hooks.json` includes a `SessionStart` hook.
 - Package-critical cache files match the local repo, including Codex plugin metadata, Toolkit bridge/setup scripts, hook-light validation test, assets, and `skills/`.
 
-To qualify marketplace-source binding against a real CLI, set `CODEX_TOOLKIT_REAL_CODEX_CLI` to the exact executable and run `node --test --test-name-pattern="real Codex CLI" repo/tests/codex-toolkit-plugin-setup.test.cjs`. The test creates its own temporary `CODEX_HOME`, first proves the CLI reports no marketplaces there, then checks that a different-source binding is refused with no effects and that the gated rebind performs one transition and one replacement. It never uses the normal Codex home.
+To qualify marketplace-source binding against a real CLI, set `CODEX_TOOLKIT_REAL_CODEX_CLI` to the exact executable and run `node --test --test-name-pattern="real Codex CLI" repo/tests/codex-toolkit-plugin-binding.test.cjs`. The test creates its own temporary `CODEX_HOME`, first proves the CLI reports no marketplaces there, then checks that a different-source binding is refused with no effects and that the gated rebind performs one transition and one replacement. It never uses the normal Codex home.
 
 ## Repo-Backed Auto-Update
 

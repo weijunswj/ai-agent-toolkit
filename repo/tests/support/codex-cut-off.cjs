@@ -5,6 +5,7 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
+const test = require('node:test');
 const { EXPECTED_TOOLKIT_VERSION } = require('../../scripts/setup-codex-toolkit-plugin.cjs');
 const { describeRun, runSetupWrite } = require('./fake-codex-cli.cjs');
 
@@ -56,4 +57,36 @@ function assertFinished(scenario, result) {
   assert.equal(again.status, 0, `and the run after it has nothing to do: ${describeRun(again)}`);
 }
 
-module.exports = { assertFinished, cutOff, runCutAfter, stepsOf };
+// The steps of a run that replaces a copy.
+const REPLACE = ['record plugin-replacement', 'plugin remove', 'record plugin-add', 'plugin add at work', 'plugin add landed', 'record completed'];
+
+// The tests of each start [its name, the home it makes, the steps of a whole run]: those steps, and a run cut off after
+// each of them.
+function testEachCut(starts) {
+  for (const [start, make, steps] of starts) {
+    test(`the steps of a whole run from ${start} are the ones cut off below`, () => {
+      const scenario = make();
+      const whole = runCutAfter(scenario, 0);
+      assert.equal(whole.status, 0, describeRun(whole));
+      assert.deepEqual(stepsOf(scenario), steps);
+    });
+    // A run cut off after its last record has finished.
+    for (const [index, step] of steps.slice(0, -1).entries()) {
+      test(`from ${start}, a run cut off after "${step}" (step ${index + 1}) is finished by the next one`, () => {
+        const scenario = make();
+        const left = cutOff(scenario, index + 1, step);
+        assert.equal(left.status, 'in-progress');
+        const marketplaceAdds = scenario.calls().filter((call) => call.startsWith('plugin marketplace add')).length;
+        assertFinished(scenario, scenario.run());
+        const journal = scenario.journal();
+        const kept = [journal, journal.previous_entry].find((entry) => entry?.started_at === left.started_at);
+        assert.ok(kept, 'the record of the cut run is kept');
+        assert.ok(['carried-on', 'completed'].includes(kept.status), kept.status);
+        const added = scenario.calls().filter((call) => call.startsWith('plugin marketplace add')).length;
+        if (marketplaceAdds) assert.equal(added, marketplaceAdds, 'a marketplace that landed is not added again');
+      });
+    }
+  }
+}
+
+module.exports = { REPLACE, assertFinished, cutOff, runCutAfter, stepsOf, testEachCut };
