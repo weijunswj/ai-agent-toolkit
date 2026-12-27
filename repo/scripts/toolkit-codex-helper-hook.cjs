@@ -676,7 +676,7 @@ function inToolkitFolder(input) {
 }
 // A folder a call names, resolved as the merge hold resolves it (toolkit-shell-call.cjs shellPath, written
 // out because that module may be what stalls): a leading `~` is the home folder, and on Windows a Git Bash
-// drive path (`/c/...`, `/cygdrive/c/...`) names that drive and `/tmp` the temp folder. A test keeps the two
+// drive path (`/c/...`, `/cygdrive/c/...`, `/proc/cygdrive/c/...`) names that drive and `/tmp` the temp folder. A test keeps the two
 // the same.
 function shellFolder(base, value, { platform = process.platform, home = require('node:os').homedir(), temp = require('node:os').tmpdir() } = {}) {
   const path = require('node:path');
@@ -685,7 +685,7 @@ function shellFolder(base, value, { platform = process.platform, home = require(
   const tilde = /^~(?:[\\/](.*))?$/s.exec(text);
   if (tilde) return paths.resolve(home, tilde[1] || '');
   if (platform === 'win32') {
-    const drive = /^\/(?:cygdrive\/)?([A-Za-z])(?:\/(.*))?$/s.exec(text);
+    const drive = /^\/(?:(?:proc\/)?cygdrive\/)?([A-Za-z])(?:\/(.*))?$/s.exec(text);
     if (drive) return path.win32.resolve(`${drive[1].toUpperCase()}:\\`, drive[2] || '');
     const tmp = /^\/tmp(?:\/(.*))?$/s.exec(text);
     if (tmp) return path.win32.resolve(temp, tmp[1] || '');

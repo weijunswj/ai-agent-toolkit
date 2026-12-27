@@ -93,6 +93,8 @@ const NAME_FILTER = /^--(?:include|exclude|exclude-dir|glob)=[\w.@+*?-]*\.\w+$/;
 
 // The programs that only print, save or remove, so they run no file, whatever their words say.
 const SAVERS = /^(?:cat|tee|echo|printf|mkdir|rm|pwd|true|cd)$/;
+// Bash's own commands and programs that run no file, write none and stay where they are.
+const STILL = /^(?:echo|printf|pwd|true|false|:|test|\[|exit|set|export|sleep|wait|date)$/;
 const POWERSHELL_SAVERS = /^(?:set-content|add-content|out-file|write-output|write-host|set-location|cd)$/i;
 // The options of git's own steps that name no program to run (`git push --receive-pack` is not here).
 const GIT_STEPS = new Map([
@@ -100,6 +102,9 @@ const GIT_STEPS = new Map([
   ['commit', /^(?:-[aqsmF]|-[aq]+m|--all|--quiet|--amend|--no-edit|--allow-empty|--signoff|--(?:message|file)(?:=.*)?)$/s],
   ['push', /^(?:-[uqn]|--set-upstream|--quiet|--dry-run|--porcelain)$/],
 ]);
+// gh's own steps that run no file. Any other may: a setting that names a program (`config`), an alias, an extension, git
+// with options of its own (`repo clone`), ssh.
+const GH_STEPS = /^(?:api|(?:pr|issue) (?:create|view|edit|list|comment|checks|diff|status|ready|close)|run (?:list|view|watch)|(?:repo|release|workflow|label) (?:list|view)|search [a-z]+|auth status)(?: |$)/;
 // The places git runs or reads settings from: a hooks folder, Git's own folder, a settings file. Asked of the
 // line without its quote marks and backslashes, so a name in pieces is still seen.
 const GIT_RUNS_FROM = /hook|husky|\.git(?!hub|ignore|keep)|git\/?config/i;
@@ -108,6 +113,8 @@ const GIT_RUNS_IN = /^(?:\.git|\.?(?:git)?hooks|\.husky)$/i;
 // editor, a pager or any other program git starts has no ending or a program's, and a settings
 // file a dot in front or an ending of its own (`package.json`). cmake runs commands from its own text file.
 const NOTE = /^(?!cmakelists\.txt$)[^.].*\.(?:md|txt|log|csv|tsv|diff|patch)$/i;
+// Code of a program that is no shell.
+const CODE = /^[^.].*\.(?:html|css|svg|sql|[cm]?[jt]s|py)$/i;
 const OWN_OUTPUT = /^\/dev\/(?:null|stdout|stderr|tty)$/;
 // PowerShell's savers: an option that names the file, one whose value is no place, and one that takes no value. A `-v` is Value to
 // the two that have one, and Verbose to Out-File.
@@ -124,6 +131,16 @@ function matcher(wildcard) {
   if (/[[\]]/.test(wildcard) || wildcard.split('*').length > MOST_STARS + 1) return () => true;
   const pattern = new RegExp(`^${wildcard.replace(/[^\w*?]/g, '\\$&').replace(/\*/g, '.*').replace(/\?/g, '.')}$`, 'i');
   return name => /[^ -~]/.test(name) || pattern.test(name);
+}
+
+// Whether a path goes through the system's own folders, whose links are another process's (`/proc/self/cwd`), or climbs
+// out of the first folder it names, which Git Bash may keep on another disk (`/usr/../c`).
+function leadsUnseen(piece) {
+  if (!/^[\\/]/.test(piece) || OWN_OUTPUT.test(piece)) return false;
+  const first = spelled => /^\/*([^/]*)/.exec(spelled)[1].toLowerCase();
+  const spelled = piece.replaceAll('\\', '/');
+  const real = path.posix.normalize(spelled);
+  return /^(?:proc|dev)$/.test(first(real)) || first(real) !== first(spelled);
 }
 
 // The words of a command, without the `NAME=value` settings in front of them.
@@ -273,6 +290,65 @@ class PlainReads {
     return Boolean(commands) && commands.every(({ words, settings, opened }) => [...(words.length > settings ? words : []), ...opened].every(word => folders.every(folder => { budget -= 1; return budget >= 0 && this.#away(word, folder); })));
   }
 
+  // The words of one command that may name a file, for a listed reader, or null for any other command.
+  static files(words) { return filesRead({ words, settings: 0 }); }
+
+  // How much a command, as readCommands gives it, may do with a file its line saved: 0 for one that runs nothing, 1 for a
+  // listed step or read of git or gh, which runs no file but by a setting or a hook's place, 2 for python and node, and
+  // Infinity for any other, or for a word that is not known where an option could stand.
+  static reach(command) {
+    const [head, ...rest] = wordsOf(command);
+    if (head?.text === 'timeout' && /^\d+[smh]?$/.test(rest[0]?.text) && rest[1]) return PlainReads.reach({ words: rest.slice(1), settings: 0 });
+    if (!head || STILL.test(head.text) || SAVERS.test(head.text)) return 0;
+    const reads = PlainReads.files([head, ...rest]) !== null;
+    if (reads && head.text !== 'git') return 0;
+    if (!rest.every(word => word.known || word.sure)) return Infinity;
+    if (reads || (head.text === 'gh' && GH_STEPS.test(rest.slice(0, 2).map(word => word.text).join(' '))) || (head.text === 'git' && gitStep('git', rest))) return 1;
+    return /^(?:python3?|node)$/.test(head.text) ? 2 : Infinity;
+  }
+
+  // Whether a command only reads, prints, tests or sets a value, so the folder and the repository stay as they were.
+  static onlyLooks(command) {
+    const words = wordsOf(command);
+    return !command.opened.length && (!words.length || STILL.test(words[0].text) || PlainReads.files(words) !== null);
+  }
+
+  // The names one command sets, for itself or for the line.
+  static namesSet(command) {
+    const [head, ...rest] = wordsOf(command);
+    return [...command.names, ...(head?.text === 'export' ? rest.flatMap(word => /^(\w+)\+?=/.exec(word.text)?.[1] ?? []) : [])];
+  }
+
+  // Whether a name is only the line's own value, and no setting that a program reads.
+  static onlyValue(name) { return VALUE_NAME.test(name); }
+
+  // What kind of file each place is that a command writes, by its ending: a `note`, `code` for another program, or a
+  // `script`, which is any other and any that the line does not spell out.
+  static kindsSaved(command) {
+    if (!command.opened.length && wordsOf(command)[0]?.text !== 'tee') return [];
+    const { known, files } = placesOf(command);
+    return known ? files.filter(file => !OWN_OUTPUT.test(file)).map(file => (isNote(file) ? 'note' : CODE.test(file) ? 'code' : 'script')) : ['script'];
+  }
+
+  // Whether any of these texts, or the folder itself, names a place git runs files from.
+  static gitRunsFrom(texts, cwd) { return texts.some(text => GIT_RUNS_FROM.test(text.replace(/["'\\`]/g, ''))) || String(cwd).split(/[\\/]/).some(part => GIT_RUNS_IN.test(part)); }
+
+  // Whether none of the words and saved texts (`body`) a line holds, as SpelledLine gives them
+  // (toolkit-spelled-moves.cjs), leads into Toolkit's folder, or to one that holds it, from any of `folders`. A saved
+  // text is no path itself, and holds comments (`// x`) and divisions, so in it a piece names a place by a slash and a name.
+  leadsNowhere(words, folders) {
+    const pieces = [...new Set(words.filter(word => word.body).flatMap(({ text }) => PIECES.flatMap(split => text.split(split))))].filter(piece => /[\\/][^\\/]/.test(piece) && !/^[\\/]{2}/.test(piece));
+    let budget = MOST_WORDS;
+    if (words.some(({ text, body }) => !body && PIECES.some(split => text.split(split).some(leadsUnseen)))) return false;
+    return [...words.filter(word => !word.body), ...pieces.map(text => ({ text, known: true }))].every(word => folders.every(folder => { budget -= 1; return budget >= 0 && this.#away(word, folder); }));
+  }
+
+  // Whether no move goes through a link from any of `folders`, or none climbs: after such a move, `cd ..` goes up from
+  // the link's own name, and not from the folder it leads to.
+  climbsPlainly(targets, folders) {
+    return !targets.some(target => CLIMBS.test(target)) || folders.every(folder => targets.every(target => { const to = shellPath(folder, target); return path.relative(to, this.#realOf(to)) === ''; }));
+  }
+
   // Whether each command of the line is a listed reader, whatever it reads, or a move or a value.
   // A wildcard needs a folder in front of it, since `*` can match a file named like an option. No git: the
   // settings of the repository it runs in can name a program to run.
@@ -286,7 +362,7 @@ class PlainReads {
     const places = readings.flat().flatMap(placesOf);
     if (!places.every(({ known, files, folders }) => known && [...files, ...folders].every(named) && files.every(isNote))) return false;
     // A place spelled in pieces (`.g$'i't/config`) shows its name only once it is read.
-    const gitRuns = [text.replace(/["'\\`]/g, ''), ...places.flatMap(({ files, folders }) => [...files, ...folders])].some(words => GIT_RUNS_FROM.test(words)) || String(cwd).split(/[\\/]/).some(part => GIT_RUNS_IN.test(part));
+    const gitRuns = PlainReads.gitRunsFrom([text, ...places.flatMap(({ files, folders }) => [...files, ...folders])], cwd);
     return readings.every((commands, index) => {
       const powershell = shell === 'powershell' || (shell !== 'posix' && index === 1);
       return commands.every(command => {
