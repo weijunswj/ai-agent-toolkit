@@ -524,6 +524,36 @@ test('full walks distrust a zero descendant summary and share a remaining-time r
   assert.equal(guard.tree(repo, 1, guard.budget(), new Set(), { full: true }).descendants.some(c => c.number === 3 && c.state === 'open'), true);
 });
 
+test('a check that ran out of its own time, or of pages to read, says so and what to do, and never blames GitHub', () => {
+  const TOO_LONG = /If it stops here every time, this history is too long for the check: the owner closes the issue on github\.com, once no pull request of it still waits for their test\.$/;
+  // `slow`: the read that takes the time that is left. `status`: what GitHub answers for the timeline.
+  const answer = (command, slow, { deadlineMs = 1000, maxPages = 50, status = 200 } = {}) => {
+    const { github } = setup({ child: 'closed' }), plain = github.request.bind(github); let time = 0;
+    github.request = (method, endpoint, body) => {
+      if (slow?.test(endpoint)) time += 2000;
+      if (/\/timeline\?/.test(endpoint)) return { status, json: Array.from({ length: 100 }, () => ({ event: 'labeled' })) };
+      return /\/pulls\/7$/.test(endpoint) ? { status: 200, json: { number: 7, title: 'Part', body: '', commits: 0, head: { sha: SHA } } } : plain(method, endpoint, body);
+    };
+    const guard = new IssueClosureGuard({ repository: repo, transport: github, now: () => time, deadlineMs, maxPages, uatState: () => null });
+    return adapter.issueClosureDecision(shell(command), { guard });
+  };
+  const close = `gh issue close 1 -R ${repo}`, word = `gh pr create -R ${repo} --title Part --body 'Closes #1'`, change = `gh pr edit 7 -R ${repo} --body 'Closes #1'`;
+  for (const [what, command, slow, options, ends] of [
+    ['a close, reading the timeline', close, /timeline/, {}, TOO_LONG], ['a close, reading the issue', close, /issues\/1$/, {}, TOO_LONG], ['a closing word, reading the timeline', word, /timeline/, {}, TOO_LONG],
+    ['a closing word, reading the issue', word, /issues\/1$/, {}, TOO_LONG], ['an edit, reading the pull request', change, /pulls\/7$/, {}, /Retry the same command\.$/],
+    ['a close of an issue longer than the check reads', close, null, { maxPages: 2 }, TOO_LONG], ['a closing word for one', word, null, { maxPages: 2 }, TOO_LONG],
+  ]) {
+    const { status, deny } = answer(command, slow, options);
+    assert.equal(status, 'unknown', what);
+    assert.match(deny, slow ? /ran out of its own time/ : /pagination was incomplete/, what);
+    assert.match(deny, ends, what);
+    assert.doesNotMatch(deny, /GitHub is readable|GitHub can be read/, what);
+  }
+  const late = adapter.issueClosureDecision(shell('gh issue close 1'), { deadline: 0 });
+  assert.match(late.deny, /ran out of its own time: run the same command again\.$/);
+  for (const command of [close, word]) assert.match(answer(command, null, { status: 502 }).deny, /failed: HTTP 502\. .*GitHub is readable/, 'a read GitHub refused still says to wait for GitHub');
+});
+
 test('hidden writes refuse by name before any transport read and hidden API reads stay data',()=>{
   let calls=0;const guard={assertClosable(){calls++;return {status:'allowed'};},checkTexts(){calls++;return {status:'allowed'};},checkEdit(){calls++;return {status:'allowed'};}};
   for(const command of [`$x = gh issue close 1 -R ${repo}`,`$x=gh issue close 1 -R ${repo}`,`[string]$x += gh issue close 1 -R ${repo}`,`$pr = gh pr create -R ${repo} --title T --body 'Refs #1'`,`stdbuf gh pr edit 7 -R ${repo} --body 'Closes #1'`,`$r = gh api -X PATCH repos/${repo}/issues/1 -f state=closed`,`1 | Where-Object { gh issue close 1 -R ${repo} }`])for(const tool_name of ['Bash','PowerShell','exec_command']){
@@ -1011,7 +1041,7 @@ test('closure matrix B: a six-member train is proven in eleven reads beyond the 
   const members = prs.slice(0, 5).map(number => ({ number, body: 'Refs #1\n\nUAT: NOT_REQUIRED (x)', at: MEMBER_LATER }));
   const guard = timelineGuard([{ number: 970, body }, ...members]);
   const before = guard.github.calls.length;
-  assert.deepEqual(guard.ownerTestPrs(repo, 1, guard.budget()), [], 'the train releases the task');
+  assert.deepEqual(guard.ownerTestPrs(repo, { number: 1, body: '' }, guard.budget()), [], 'the train releases the task');
   const reads = guard.github.calls.slice(before).map(call => call.path);
   // One timeline page, five member PRs, then the train: its PR, merge commit, commit page, the PR of
   // the member that does not back the task (#946) and the bump.
@@ -1119,7 +1149,7 @@ for (const [id, label, options, expected, pattern] of [
   ['M15', 'a comments read longer than the page bound', { comments: [{ body: ownerRecord() }, ...Array.from({ length: 100 }, () => ({ body: 'noise', at: 6 }))], maxPages: 1 }, 'unknown', /pagination was incomplete/],
   ['M18', 'two held PRs and a record for one', { sources: [{ number: 77, body: OWES }, { number: 78, body: OWES }], comments: [{ body: ownerRecord(77) }] }, 'refused', /merged PR #78, whose/],
   ['M18b', 'two held PRs and no record', { sources: [{ number: 77, body: OWES }, { number: 78, body: OWES }] }, 'refused',
-    /merged PR #77, #78, whose .* posts one comment per PR there whose first lines are `OWNER-UAT-RESULT: PR #77 PASSED` and `OWNER-UAT-RESULT: PR #78 PASSED` \(a record ID may go first\) and whose second line is `---`\. Where another merged pull request took the whole change back, its record is `OWNER-UAT-RESULT: PR #<n> REVERTED by #<that one>`, then the same second line\. The merged PR's body stays as it is\. An edited record never counts/],
+    /merged PR #77, #78, whose .* posts one comment per PR there whose first lines are `OWNER-UAT-RESULT: PR #77 PASSED` and `OWNER-UAT-RESULT: PR #78 PASSED` \(a record ID may go first\) and whose second line is `---`\. Where a merged pull request took the whole change back, no test is left: the controller, or any account with write access, records that fact as `OWNER-UAT-RESULT: PR #<n> REVERTED by #<that pull request>`, then the same second line; it is not the owner's result\. The merged PR's body stays as it is\. An edited record never counts/],
   ['M19', 'a PASSED record while the task page owes UAT', { issueBody: '<!-- AI-AGENT-TOOLKIT:programme-state:BEGIN STATE v2 toolkit=3.70.1 sha256=0123456789ab -->\n- Status: ACTIVE\n- UAT: PENDING; review: PASSED\n<!-- AI-AGENT-TOOLKIT:programme-state:END STATE -->', comments: [{ body: ownerRecord() }] }, 'refused', /records UAT PENDING/],
   ['M20', 'a held train and a record naming only its owing member', { sources: TRAIN_HELD, comments: [{ body: ownerRecord(948) }] }, 'refused', /merged PR #970, whose/],
   ['M21', 'a held train and a record naming the train', { sources: TRAIN_HELD, comments: [{ body: ownerRecord(970) }] }, 'allowed'],
@@ -1131,7 +1161,7 @@ for (const [id, label, options, expected, pattern] of [
   if (expected === 'refused' && !['M18b', 'M19'].includes(id)) {
     const held = id === 'M18' ? 78 : id === 'M20' ? 970 : 77;
     // The refusal names the record to post, never an edit of the merged PR's body.
-    assert.ok(result.reason.endsWith(`merged PR #${held}, whose UAT line is still OWNER_TEST_NEEDED: the owner's test is still owed. Keep it open and use Refs until the owner's pass is recorded on ${repo}#1: after the PR merged, an account with write access posts a comment there whose first line is \`OWNER-UAT-RESULT: PR #${held} PASSED\` (a record ID may go first) and whose second line is \`---\`. Where another merged pull request took the whole change back, its record is \`OWNER-UAT-RESULT: PR #${held} REVERTED by #<that one>\`, then the same second line. The merged PR's body stays as it is. ${EDITED_CLAUSE}`), result.reason);
+    assert.ok(result.reason.endsWith(`merged PR #${held}, whose UAT line is still OWNER_TEST_NEEDED: the owner's test is still owed. Keep it open and use Refs until the owner's pass is recorded on ${repo}#1: after the PR merged, an account with write access posts a comment there whose first line is \`OWNER-UAT-RESULT: PR #${held} PASSED\` (a record ID may go first) and whose second line is \`---\`. Where a merged pull request took the whole change back, no test is left: the controller, or any account with write access, records that fact as \`OWNER-UAT-RESULT: PR #${held} REVERTED by #<that pull request>\`, then the same second line; it is not the owner's result. The merged PR's body stays as it is. ${EDITED_CLAUSE}`), result.reason);
     assert.doesNotMatch(result.reason, /makes that line UAT: PASSED/);
     assert.doesNotMatch(result.reason, new RegExp(`PR #${held === 77 ? 78 : 77}\\b`), 'only the held PR is named');
   }

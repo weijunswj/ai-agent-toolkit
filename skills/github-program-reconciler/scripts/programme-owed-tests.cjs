@@ -12,7 +12,7 @@
 // (issue-closure.cjs ownerTestSettled, the closure guard's own rule). A result that would settle it, by an author who could
 // not be read, is NOT_KNOWN, unless the page names that test already.
 
-const { IssueClosureGuard, ownerTestResult, ownerTestSettled } = require('./issue-closure.cjs');
+const { IssueClosureGuard, ownerTestResult, ownerTestSettled, uatSettles } = require('./issue-closure.cjs');
 const { unlessUnread } = require('./writer-standing.cjs');
 const { PullReads } = require('./programme-job-heads.cjs');
 
@@ -48,8 +48,8 @@ class OwedTests {
   // programme-state.cjs issuePullRequestLinks. `extra(read)`: a read the pass can do without: null when it has none to
   // spare, or it failed. `stored(issue)`: the task's document as it stood when the pass began, or null. `page`: how the
   // parent page is read back (programme-state.cjs findStateBlock, graphRowIssue, graphRowCells, shownRevisions).
-  // `settled`: the recorded UAT states that settle a test (programme-state.cjs CLOSABLE_UAT). `takenBack`: takenBackBy's answer.
-  constructor({ uatState, prBody, comments, links, extra, stored, page, settled, takenBack }) { Object.assign(this, { uatState, prBody, comments, links, extra, stored, page, settled, takenBack }); }
+  // `takenBack`: takenBackBy's answer.
+  constructor({ uatState, prBody, comments, links, extra, stored, page, takenBack }) { Object.assign(this, { uatState, prBody, comments, links, extra, stored, page, takenBack }); }
 
   // The closure guard's own reading of a pull request that took another back, null when it could not be read.
   static takenBackBy(transport, repository) {
@@ -66,7 +66,7 @@ class OwedTests {
     if (!uatState) return null;
     const pulls = new PullReads({ transport: reader.transport, repository: reader.repository, failure: state.ghFailure });
     const prBody = pr => { const page = pulls.page(pr.number); return page && (page.body || ''); };
-    const tests = new OwedTests({ uatState, prBody, settled: state.CLOSABLE_UAT, takenBack: OwedTests.takenBackBy(reader.transport, reader.repository), comments: issue => reader.comments(issue), links: issues => reader.issuePullRequestLinks(issues, () => {}),
+    const tests = new OwedTests({ uatState, prBody, takenBack: OwedTests.takenBackBy(reader.transport, reader.repository), comments: issue => reader.comments(issue), links: issues => reader.issuePullRequestLinks(issues, () => {}),
       extra: ask => { try { return ask(); } catch (error) { if (!error.code) throw error; return null; } } });
     return tests.of(state.closeCandidates(parent, docs), { comments: new Map() });
   }
@@ -111,7 +111,9 @@ class OwedTests {
       const body = pr.body || this.extra(() => this.prBody(pr)), line = body === null ? null : this.uatState(body);
       if (line !== null && line !== 'OWNER_TEST_NEEDED') continue;
       const head = pr.head || (doc.pr?.number === pr.number ? doc.pr.head : null);
-      if (head && doc.uat?.at_head === head && this.settled.includes(doc.uat.state)) continue;
+      if (uatSettles(doc.uat, head)) continue;
+      // A settled UAT is recorded and this one's head was not read: it may be this one's. A test the page already names stays owed.
+      if (!head && pr.number !== known && uatSettles(doc.uat, doc.uat?.at_head)) { sure = false; continue; }
       said ??= this.extra(() => this.comments(issue));
       const done = said ? ownerTestSettled(said, pr.number, { since: Date.parse(pr.merged_at) || -Infinity, takenBack: (...ask) => this.extra(() => this.takenBack(...ask)) }) : null;
       if (done) continue;

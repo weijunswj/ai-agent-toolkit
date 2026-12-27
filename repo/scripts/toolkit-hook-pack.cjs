@@ -907,8 +907,8 @@ class Fixture {
       parent.body = ['## DONE WHEN', '', '- [x] the first row', '- [ ] the second row', ''].join('\n');
     }
     if (rowsTable().KINDS.includes(spec.issue_closure)) {
-      parent.body = rowsTable().page(spec.issue_closure);
-      result[`repos/${repository}/pulls/2`] = { fixtureStatus: 404 }; // a task's number is no pull request
+      Object.assign(parent, { body: rowsTable().page(spec.issue_closure), user: { login: 'fixture-owner', type: 'User' }, author_association: 'OWNER' });
+      Object.assign(result, rowsTable().reads(spec.issue_closure, repository));
     }
     if (/^train-/.test(spec.issue_closure)) Object.assign(result, this.#mergedTrainFixture(repository, spec.issue_closure.replace(/^train-/, ''), spec.train_bump_files || []));
     if (/^owner-test-/.test(spec.issue_closure)) Object.assign(result, this.#ownerTestFixture(repository, spec.issue_closure.replace(/^owner-test-/, '')));
@@ -946,7 +946,7 @@ class Fixture {
     const merged = '2026-11-12T10:00:00Z';
     const record = { id: 7000000001, user: { login: kind === 'outsider' ? 'passer-by' : 'fixture-owner', type: 'User' }, author_association: kind === 'outsider' ? 'NONE' : 'OWNER',
       body: `OWNER-UAT-RESULT: PR #30 ${/^reverted/.test(kind) ? 'REVERTED by #31' : 'PASSED'}\n---\nThe owner's OK.`, created_at: '2026-11-13T10:00:00Z', updated_at: kind === 'edited' ? '2026-11-13T11:00:00Z' : '2026-11-13T10:00:00Z' };
-    const pull = (number, body, merged_at) => ({ [`repos/${repository}/pulls/${number}`]: { number, body, merged_at, base: { ref: 'main' } },
+    const pull = (number, body, merged_at) => ({ [`repos/${repository}/pulls/${number}`]: { number, body, merged_at, changed_files: 1, base: { ref: 'main', repo: { default_branch: 'main' } } },
       [`repos/${repository}/pulls/${number}/files?per_page=100&page=1`]: [{ filename: 'app.js', status: 'modified', patch: '@@ -1 +1 @@\n-a\n+b' }] });
     return {
       ...(/^reverted/.test(kind) ? { ...pull(30, 'Refs #1', merged), ...pull(31, 'Reverts #30', kind === 'reverted' ? '2026-11-12T12:00:00Z' : null), [`repos/${repository}/issues/31/timeline?per_page=100&page=1`]: [] } : {}),

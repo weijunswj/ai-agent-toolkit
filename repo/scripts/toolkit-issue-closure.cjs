@@ -8,7 +8,7 @@ const { spawnSync } = require('node:child_process');
 const { performance } = require('node:perf_hooks');
 const { DOCUMENT_READ, ShellCall, closureReadings, connectorTarget, GRAPHQL_OPERATION, shellPath, wordText, stdinText, fileIsGenerated, ghCommand } = require('./toolkit-shell-call.cjs');
 const { IssueClosureGuard, closingReferences, unprovedClosing } = require('../../skills/github-program-reconciler/scripts/issue-closure.cjs');
-const { GitHubTransport, claimsIssue } = require('../../skills/github-program-reconciler/scripts/programme-state.cjs');
+const { GitHubTransport, claimsIssue, findStateBlock } = require('../../skills/github-program-reconciler/scripts/programme-state.cjs');
 const { resolveExecutable } = require('../../skills/github-program-reconciler/scripts/resolve-executable.cjs');
 const { uatVerdict } = require('./toolkit-auto-merge-eligible.cjs');
 const { trainBumpFiles } = require('./toolkit-train-bump.cjs');
@@ -17,6 +17,8 @@ const RECOVERY = 'Provide an explicit repository, PR or issue number, and litera
 // GitHub text Toolkit cannot read before the call runs. Its refusal ends with the command that works for
 // the same call (textStep), instead of the general recovery line.
 const unread = message => Object.assign(new Error(message), { unread: true });
+// Toolkit's own time ran out: said so, and a plain retry works.
+const outOfTime = message => Object.assign(new Error(`${message} Toolkit's check ran out of its own time: run the same command again.`), { complete: true });
 const WRITTEN = '"<absolute path of the file you wrote>"';
 function textStep(kind, { flags, positional }) {
   if (kind === 'create') return `gh pr create --title "<title>" --body-file ${WRITTEN}`;
@@ -32,14 +34,14 @@ function readFile(file) {
 }
 function remaining(options) {
   const value = options.deadline === undefined ? 5000 : Math.ceil(options.deadline - performance.now());
-  if (value <= 0) throw new Error('Issue closure invocation deadline expired.');
+  if (value <= 0) throw outOfTime('Issue closure invocation deadline expired.');
   return Math.min(options.timeoutMs ?? 5000, value);
 }
 function originRepository(cwd, options) {
   let git;
   try { git = resolveExecutable('git', { cwd }); } catch { throw new Error('git is unavailable for repository origin lookup. Run setup toolkit.'); }
   const result = spawnSync(git, ['-C', cwd, 'config', '--get', 'remote.origin.url'], { encoding: 'utf8', timeout: remaining(options), windowsHide: true });
-  if (result.error?.code === 'ETIMEDOUT') throw new Error('Repository origin lookup exceeded the invocation deadline.');
+  if (result.error?.code === 'ETIMEDOUT') throw outOfTime('Repository origin lookup exceeded the invocation deadline.');
   if (result.status !== 0 || !result.stdout?.trim()) throw new Error('This repository has no readable origin remote. Name the repository explicitly.');
   const repository = /github\.com[:/]([^/\s]+\/[^/\s]+?)(?:\.git)?\s*$/.exec(result.stdout)?.[1];
   if (!repository) throw new Error('The origin remote is not on github.com. Name the repository explicitly.');
@@ -55,7 +57,8 @@ function guardFor(repository, cwd, options = {}) {
     return new GitHubTransport({ ghPath, timeoutMs: options.timeoutMs ?? 5000 }).request(...args);
   } };
   return new IssueClosureGuard({ transport, repository, deadline: options.deadline, deadlineMs: options.deadlineMs ?? 120000, maxRequests: options.maxRequests ?? 500,
-    uatState: body => uatVerdict(body).state, trainBump: trainBumpFiles, rows: require('../../skills/github-program-reconciler/scripts/programme-rows.cjs').closureRows, claims: claimsIssue });
+    uatState: body => uatVerdict(body).state, trainBump: trainBumpFiles, rows: require('../../skills/github-program-reconciler/scripts/programme-rows.cjs').closureRows, claims: claimsIssue,
+    stateBlock: body => { const { block } = findStateBlock(body); return block && !block.tampered ? block.body : null; } });
 }
 const TABLES = {
   create: { values: ['repo:R','assignee:a','base:B','body:b','body-file:F','head:H','label:l','milestone:m','project:p','recover','reviewer:r','template:T','title:t'], booleans: ['draft:d','dry-run','editor:e','fill:f','fill-first','fill-verbose','no-maintainer-edit','web:w'] },
@@ -336,7 +339,7 @@ function issueClosureDecision(input, options = {}) {
         if (op.title !== undefined && typeof op.title !== 'string' || op.body !== undefined && typeof op.body !== 'string') throw new Error('PR text must be explicit strings.');
         result = op.kind === 'edit' ? guard.checkEdit(op.number, { title: op.title, body: op.body }) : guard.checkTexts([op.title, op.body].filter(value => value !== undefined));
       }
-      if (result.status !== 'allowed') return { status: result.status, deny: `Toolkit: ${result.reason}${said}${result.status === 'unknown' ? ' ' + RECOVERY : ''}` };
+      if (result.status !== 'allowed') return { status: result.status, deny: `Toolkit: ${result.reason}${said}${result.status === 'unknown' && result.complete !== true ? ' ' + RECOVERY : ''}` };
     }
     return null;
   } catch (error) { return { status: 'unknown', deny: `Toolkit: ${error.message}${error.complete === true ? '' : ' ' + RECOVERY}` }; }

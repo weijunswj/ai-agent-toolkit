@@ -151,7 +151,7 @@ const TERMINAL_LIFECYCLES = ['DONE', 'RETIRED'];
 const HEAD_BOUND_UAT = ['PASSED', 'UAT_RETAINED', 'UAT_PARTIAL_REQUIRED'];
 const DECIDED_REVIEW = ['PASSED', 'NOT_PASSED'];
 // UAT must be settled on record: an unrecorded UAT never counts as not required.
-const CLOSABLE_UAT = ['NOT_REQUIRED', 'PASSED', 'UAT_RETAINED'];
+const CLOSABLE_UAT = require('./issue-closure.cjs').SETTLED_UAT;
 const PATCHABLE_PARENT_FIELDS = ['outcomes', 'outcome', 'release_plan', 'private'];
 // The catalogue fields a one-task `outcome` patch may set (applyOutcomePatch). The class,
 // parent, lane and owner stay with a whole `outcomes` patch; the queue number (`order`) is set only with the
@@ -4535,7 +4535,9 @@ function prGraphLines(child, titles = null, outcome = null) {
 // required by Toolkit are in capitals; a heading people add themselves is in Title Case.
 function renderChildBlockBody(child, outcome, titles = null) {
   const status = outcome ? statusText(outcome, child) : '-';
-  const uat = child.uat?.state ? ` · UAT: ${publicText(uatText(child))}` : '';
+  // A settled one says at which commit: the closing check reads it there (issue-closure.cjs settledUat).
+  const at = CLOSABLE_UAT.includes(uatText(child)) && isSha(child.uat.at_head) ? ` at ${shortSha(child.uat.at_head)}` : '';
+  const uat = child.uat?.state ? ` · UAT: ${publicText(uatText(child))}${at}` : '';
   // A task the controller keeps open on purpose says why, under its graph, while the mark covers
   // every finished PR (keptOpen).
   const kept = keptOpen(child) ? ['', `Kept open: ${publicText(child.private.keep_open.reason)}${keptSince(child)}`] : [];
@@ -10061,7 +10063,7 @@ class Reconciler {
     if (!uatState) return null;
     const { OwedTests } = require('./programme-owed-tests.cjs');
     const stored = issue => (this.snapshot ? this.store.snapshotDoc(this.snapshot, 'child', issue).doc : null);
-    return new OwedTests({ uatState, settled: CLOSABLE_UAT, takenBack: OwedTests.takenBackBy(this.reader.transport, this.binding.repository), prBody: pr => this.prBody(pr), comments: issue => this.reader.comments(issue), links: issues => this.reader.issuePullRequestLinks(issues, () => {}), extra: read => this.extraRead(read), stored, page: { findStateBlock, graphRowIssue, graphRowCells, shownRevisions } })
+    return new OwedTests({ uatState, takenBack: OwedTests.takenBackBy(this.reader.transport, this.binding.repository), prBody: pr => this.prBody(pr), comments: issue => this.reader.comments(issue), links: issues => this.reader.issuePullRequestLinks(issues, () => {}), extra: read => this.extraRead(read), stored, page: { findStateBlock, graphRowIssue, graphRowCells, shownRevisions } })
       .of(closeCandidates(parent, docs, also), observed, observed.issues.get(parent.parent_issue)?.body);
   }
 
