@@ -58,7 +58,24 @@ test('no script, skill or plugin hook runs a pull request merge', () => {
         const numbered = fs.readFileSync(path.join(root, 'repo', 'scripts', 'toolkit-numbered-approval.cjs'), 'utf8');
         assert.deepEqual([...numbered.matchAll(/\brequire\s*\(([^)]*)\)/g)].map((match) => match[1].trim()), ["'./toolkit-owner-steps.cjs'", "'./toolkit-owner-held-steps.cjs'", "'./toolkit-needs-you-list.cjs'", "'./toolkit-needs-you-merge.cjs'", "'./toolkit-typed-approval.cjs'", "'./toolkit-transcript-tail.cjs'"]);
         assert.match(numbered, /const \{ shapedStep \} = require\('\.\/toolkit-owner-steps\.cjs'\);/);
-        assert.doesNotMatch(numbered, /\bimport\b|child_process|\bprocess\.|\bfetch\s*\(|node:|\bfs\b|\.request\(/);
+        // A module held to text alone: it loads only what is named here, by its plain name, and reaches nothing else.
+        const beyondText = /\brequire\b(?!\('\.\/[\w-]+\.cjs'\))|\bimport\s*\(|\bmodule\b(?!\.exports = )|child_process|\bprocess\b(?!\|)|\bglobalThis\b|\beval\b|\bFunction\b|\bfetch\s*\(|\bnode:|\bfs\b|\.request\(/;
+        assert.doesNotMatch(numbered, beyondText);
+        const TEXT_READERS = {
+          'toolkit-needs-you-list.cjs': ["'./toolkit-landing-notice.cjs'", "'./toolkit-own-words.cjs'"],
+          'toolkit-owner-held-steps.cjs': ["'./toolkit-needs-you-merge.cjs'", "'./toolkit-own-words.cjs'"],
+          'toolkit-own-words.cjs': [],
+          'toolkit-landing-notice.cjs': ["'./toolkit-own-words.cjs'"],
+        };
+        for (const [name, loads] of Object.entries(TEXT_READERS)) {
+          const reader = fs.readFileSync(path.join(root, 'repo', 'scripts', name), 'utf8');
+          assert.deepEqual([...reader.matchAll(/\brequire\s*\(([^)]*)\)/g)].map((match) => match[1].trim()), loads, name);
+          assert.doesNotMatch(reader, beyondText, name);
+        }
+        // The step file keeps the owner's steps in numbered files, and what it loads for that is named.
+        const steps = fs.readFileSync(path.join(root, 'repo', 'scripts', 'toolkit-owner-steps.cjs'), 'utf8');
+        assert.deepEqual([...steps.matchAll(/\brequire\s*\(([^)]*)\)/g)].map((match) => match[1].trim()), ["'node:path'", "'node:util'", "'./toolkit-numbered-files.cjs'", "'./toolkit-needs-you-list.cjs'", "'./toolkit-needs-you-merge.cjs'", "'./toolkit-own-words.cjs'", "'./toolkit-owner-format.cjs'", "'./toolkit-owner-held-steps.cjs'", "'./toolkit-owner-questions.cjs'"]);
+        assert.doesNotMatch(steps, /\brequire\b(?!\()|\bimport\s*\(|child_process|\bfetch\s*\(|\bfs\b|\.request\(/);
         const tail = fs.readFileSync(path.join(root, 'repo', 'scripts', 'toolkit-transcript-tail.cjs'), 'utf8');
         assert.deepEqual([...tail.matchAll(/\brequire\s*\(([^)]*)\)/g)].map((match) => match[1].trim()), ["'node:fs'", "'./toolkit-transcript-head.cjs'"]);
         assert.deepEqual([...new Set([...tail.matchAll(/\bfs\.(\w+)/g)].map((match) => match[1]))].sort(), ['closeSync', 'fstatSync', 'openSync', 'readSync', 'statSync']);

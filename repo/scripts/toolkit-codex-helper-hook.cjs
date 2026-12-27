@@ -239,8 +239,10 @@ function mentionsMergeOrPush(input) {
 }
 
 // How Codex's session log keeps what this chat showed, for the reader of its newest Needs you list (toolkit-numbered-approval.cjs).
-const shownIn = (file) => ({ file, wanted: /needs you/i, textOf: ({ type, payload }) => (type === 'response_item' && payload?.type === 'message' && payload.role === 'assistant' && Array.isArray(payload.content)
-  ? payload.content.filter((part) => part?.type === 'output_text').map((part) => String(part.text)).join('\n') : null) });
+const shownIn = (file) => ({ file, textOf: ({ type, payload }) => {
+  if (type !== 'response_item' || payload?.type !== 'message' || payload.role !== 'assistant') return null;
+  return Array.isArray(payload.content) ? payload.content.filter((part) => part?.type === 'output_text').map((part) => String(part.text)).join('\n') : undefined;
+} });
 
 // The UserPromptSubmit decision: { block: reason } or { context } or {}.
 function decidePrompt(input, environment = process.env) {

@@ -152,14 +152,14 @@ test('red-first (row 326): the layout holds what GitHub says, and names each thi
   const NAME = '[fill in: its plain name]';
   const LEFT = ['What it does', 'What lands', 'Known gaps'];
   const train = itemWith({}, { here: true });
-  assert.equal(train.split('\n')[0], `**PR 43: ${NAME}, 3.351.0:** Type \`merge 43\` on its own line (after this item's number if you answer several at once), or send anything and I'll put the card up.`);
+  assert.equal(train.split('\n')[0], `**PR 43: ${NAME}, 3.351.0:** Type \`merge 43\` on its own line (or after this item's number, in a message of nothing but short numbered answers), or send anything and I'll put the card up.`);
   assert.deepEqual([...train.matchAll(/^ {3}- \*\*([^*]+):\*\* /gm)].map(([, name]) => name), ['What it does', 'What lands', 'Checks', 'Known gaps', 'Undo', 'Your testing'], 'the owner\'s order');
   assert.match(train, /\*\*What lands:\*\* PR #41 "Keep steps whole" \(RISKY\) and PR #42 "Keep questions whole" \(NORMAL\)\. \[fill in: /);
   assert.ok(train.includes(`**Checks:** All 3 passed on ${HEAD}.\n`));
   assert.match(train, /\*\*Undo:\*\* Revert the merge commit of PR 43\.\n {3}- \*\*Your testing:\*\* None\.$/);
   for (const name of LEFT) assert.match(train, new RegExp(`\\*\\*${name}:\\*\\*.*\\[fill in: `), name);
   const alone = itemWith({ pull: ALONE });
-  assert.match(alone, /^\*\*PR 43, titled "Keep steps whole", 3\.351\.0:\*\* Type `merge owner\/a#43` on its own line \(after this item's number if you answer several at once\), /, 'by its full name outside its folder');
+  assert.match(alone, /^\*\*PR 43, titled "Keep steps whole", 3\.351\.0:\*\* Type `merge owner\/a#43` on its own line \(or after this item's number, in a message of nothing but short numbered answers\), /, 'by its full name outside its folder');
   assert.match(alone, /this pull request alone \(RISKY\)\./);
   assert.match(alone, /\*\*Your testing:\*\* \[fill in: /);
 });
@@ -196,10 +196,10 @@ test('a merge under an always-ask list has a place for why it asks; every other 
 test('row 326: how to approve it fits the app', () => {
   const print = require(path.join(ROOT, 'repo/scripts/toolkit-needs-you-merge-print.cjs'));
   const how = environment => itemWith({ pull: ALONE }, { approve: environment ? wordedIn(environment) : undefined, here: true }).split('\n')[0].replace(/^.*?:\*\* /, '');
-  assert.equal(how({}), "Type `merge 43` on its own line (after this item's number if you answer several at once), or send anything and I'll put the card up.");
-  assert.equal(how(null), "Type `merge 43` on its own line (after this item's number if you answer several at once).", 'an app with no wording of its own');
+  assert.equal(how({}), "Type `merge 43` on its own line (or after this item's number, in a message of nothing but short numbered answers), or send anything and I'll put the card up.");
+  assert.equal(how(null), "Type `merge 43` on its own line (or after this item's number, in a message of nothing but short numbered answers).", 'an app with no wording of its own');
   assert.equal(how({ CLAUDE_CODE_REMOTE: 'true' }), `Tap Merge on the project's own card, "Merge owner/a#43 at ${HEAD}?".`);
-  for (const [environment, wanted] of [[{}, /answer several at once\)\.\n/], [{ CODEX_THREAD_ID: 'x' }, /Type `merge owner\/a#43` on its own line \(after this item's number if you answer several at once\)\.\n/], [{ CLAUDE_CODE_REMOTE: 'true', CLAUDECODE: '1' }, /own card/], [{ CLAUDECODE: '1' }, /put the card up/]]) {
+  for (const [environment, wanted] of [[{}, /nothing but short numbered answers\)\.\n/], [{ CODEX_THREAD_ID: 'x' }, /Type `merge owner\/a#43` on its own line \(or after this item's number, in a message of nothing but short numbered answers\)\.\n/], [{ CLAUDE_CODE_REMOTE: 'true', CLAUDECODE: '1' }, /own card/], [{ CLAUDECODE: '1' }, /put the card up/]]) {
     let out = '';
     assert.equal(print.main(['43', '--repo', 'owner/a'], { cwd: path.parse(ROOT).root, environment, transport: () => github({ pull: ALONE }), stdout: { write: text => { out += text; } } }), 0);
     assert.match(out, wanted);
@@ -397,7 +397,7 @@ const printed = (environment, transport = () => github({ pull: ALONE })) => {
   require(path.join(ROOT, 'repo/scripts/toolkit-needs-you-merge-print.cjs')).main(['43', '--repo', 'owner/a', '--head', HEAD], { cwd: path.parse(ROOT).root, environment, transport, stdout: { write: text => { out += text; } } });
   return out.split('\n')[0].replace(/^.*?:\*\* /, '');
 };
-const TYPED = "Type `merge owner/a#43` on its own line (after this item's number if you answer several at once).";
+const TYPED = "Type `merge owner/a#43` on its own line (or after this item's number, in a message of nothing but short numbered answers).";
 const TABLE = {
   'an app with no wording of its own gets the line to type (wordingHere)': {
     'plain: no sign of the app promises no card': [() => printed({ CLAUDE_CONFIG_DIR: 'x' }), TYPED],

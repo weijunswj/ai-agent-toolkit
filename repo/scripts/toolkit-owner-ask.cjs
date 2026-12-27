@@ -41,8 +41,8 @@ const timeLeft = deadline => () => {
 
 // What git here says of the commits that land: the train check's own reader, kept here so the check of a lone pull request
 // uses the same one. The hook graph's GitBlobs (toolkit-hook-graph.cjs) keeps to a deadline too, but reads files alone: no
-// merge base, log or merge of two commits. The other git helpers have no time limit, or (the push check's) one that is told
-// in words about a push. `deadline` is the call's performance.now() end; `run` starts git, and
+// merge base, log or merge of two commits. The other git helpers have a fixed time limit or none, never the call's own
+// deadline. `deadline` is the call's performance.now() end; `run` starts git, and
 // `listedAt` is the eligibility check's reader of the listed files between two commits (toolkit-auto-merge-eligible.cjs).
 class GitFacts {
   #cwd; #left; #run; #deadline; #listedAt;

@@ -72,8 +72,11 @@ function unprovenMerge(words) {
 
 // How the transcript keeps what this chat showed the owner, for the reader of its newest Needs you list
 // (toolkit-numbered-approval.cjs): its own replies, none of a subagent or another chat.
-const shownIn = ({ transcript_path: file, session_id: session }) => ({ file, wanted: /needs you/i, textOf: row => (row.type === 'assistant' && !row.isSidechain && row.forkedFrom === undefined
-  && (typeof row.sessionId !== 'string' || row.sessionId === session) ? blocksText(row.message?.content) : null) });
+const shownIn = ({ transcript_path: file, session_id: session }) => ({ file, textOf: row => {
+  if (row.type !== 'assistant' || row.isSidechain || row.forkedFrom !== undefined || (typeof row.sessionId === 'string' && row.sessionId !== session)) return null;
+  const content = row.message?.content;
+  return typeof content === 'string' || Array.isArray(content) ? blocksText(content) : undefined;
+} });
 
 function main(argv = process.argv.slice(2), { environment = process.env, stdout = process.stdout, nowMs = Date.now() } = {}) {
   const match = argv.length === 2 && argv[0] === 'command' ? POINTER.exec(argv[1]) : null;

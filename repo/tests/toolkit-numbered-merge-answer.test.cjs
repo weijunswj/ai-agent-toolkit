@@ -97,12 +97,16 @@ const COUNTS = {
   'by its full name': ['1. merge owner/a#9', list(MERGE)],
   'two merges': ['1. merge 9\n2. merge 10', list(MERGE, '**Merge PR 10:** type `merge 10`.'), ['owner/a#9', 'owner/a#10']],
   'another repository\'s, which the item names': ['1. merge owner/b#9', list('**PR 9: A tidy page:** Type `merge owner/b#9` as your whole message.'), ['owner/b#9']],
-  'the layout Toolkit prints now': ['1. merge 9', list("**PR 9: A tidy page:** Type `merge 9` on its own line (after this item's number if you answer several at once), or send anything and I'll put the card up.\n   - **What lands:** PR #7 and PR #8.")],
+  'the layout Toolkit prints now': ['1. merge 9', list("**PR 9: A tidy page:** Type `merge 9` on its own line (or after this item's number, in a message of nothing but short numbered answers), or send anything and I'll put the card up.\n   - **What lands:** PR #7 and PR #8.")],
   'the title programme state gives it': ['1. merge 9', list('**Merge OK #7:** type `merge 9`.')],
   'an item with no line to type': ['1. merge 9', list('**Merge PR 9:** its checks are green.')],
-  'with words around the line': ['Thanks, looks good.\n1. merge 9\n2. I did that this morning', list(MERGE, SIGN_IN)],
+  'every short answer': ['1. merge 9\n2. done\n3. Yes.\n4. NO\n5. ok\n6. Okay!\n7. skip\n8. b\n9. **A**\n10. `C`', list(MERGE, ...Array(9).fill(SIGN_IN))],
+  'blank lines, tabs and Windows line ends': ['\r\n1. merge 9\r\n\r\n2.\tA  \r\n\t\r\n', list(MERGE, SIGN_IN)],
+  'its answers in another order': ['3. A\n1. done\n2. merge 9', list(SIGN_IN, MERGE, SIGN_IN)],
+  'one item of several': ['2. merge 9', list(SIGN_IN, MERGE, SIGN_IN)],
+  'ticks with a blank behind them': ['` 1. merge 9 `', list(MERGE)],
   'an answer that starts as its item does': ['1. merge 9\n2. A', list(MERGE, 'A new key or the old one?')],
-  'with and without its number': ['merge 9\n1. merge 9', list(MERGE)],
+  'with and without its number, the bare line alone': ['merge 9\n1. merge 9', list(MERGE)],
   'a list that starts at another number': ['4. merge 9', `**Needs you:**\n4. ${MERGE}\n5. ${SIGN_IN}`],
 };
 test('#1807 row 163: a merge line with its own item\'s number counts as the bare line does, on both hosts', () => {
@@ -112,7 +116,7 @@ test('#1807 row 163: a merge line with its own item\'s number counts as the bare
 // ---- break list ----
 
 // Each place that lets a numbered line count, or that says something of one, and inputs that meet its condition as it is
-// written but must not count. Main records none of them: `runs` says what main does with the bare line beside them.
+// written but must not count. Main records none of them.
 const BREAK = {
   'toolkit-typed-approval.cjs numberedLine: reads a line as a merge line with a number': {
     'plain: a word behind it': ['1. merge 9 please', list(MERGE)],
@@ -165,9 +169,41 @@ const BREAK = {
     'another session\'s row': ['1. merge 9', [row(list(MERGE), { sessionId: 'other' })]],
     'the owner\'s own copy of a list': ['1. merge 9', [{ ...row(list(MERGE)), type: 'user' }]],
     'its read failed: half a row': ['1. merge 9', [JSON.stringify(row(list(MERGE))).slice(0, -9)]],
+    'the newest is half a row, an older one is whole': ['1. merge 9', [row(list(MERGE)), JSON.stringify(row(list(SIGN_IN, MERGE))).slice(0, -9)]],
+    'the newest is cut before its words': ['1. merge 9', [row(list(MERGE)), JSON.stringify(row(list(SIGN_IN, MERGE))).slice(0, 60)]],
+    'the newest lost its start': ['1. merge 9', [row(list(MERGE)), JSON.stringify(row(list(SIGN_IN, MERGE))).slice(60)]],
+    'the newest is written over with nothing': ['1. merge 9', [row(list(MERGE)), '\0'.repeat(400)]],
+    'half a row, and a whole reply with no list behind it': ['1. merge 9', [row(list(MERGE)), JSON.stringify(row(list(SIGN_IN))).slice(0, -9), row('All done.')]],
+    'the newest has a shape that is not known': ['1. merge 9', [row(list(MERGE)), row('', { message: { role: 'assistant', content: { text: list(SIGN_IN, MERGE) } } })]],
+    'the newest breaks its heading up': ['1. merge 9', [row(list(MERGE)), row(`**Needs** you:\n1. ${SIGN_IN}`)]],
+    'the newest has two blanks in its heading': ['1. merge 9', [row(list(MERGE)), row(`**Needs  you:**\n1. ${SIGN_IN}`)]],
     'its read failed: no transcript': ['1. merge 9', [], { file: path.join(world.root, 'gone.jsonl') }],
   },
-  'toolkit-numbered-approval.cjs isCopy, twice: leaves one line of the message as the answer': {
+  'toolkit-numbered-approval.cjs answered: takes the whole message as short answers to the list': {
+    'plain: a pasted plan': ['Your plan says\n1. Merge PR 9\n2. Start the next build\nDo not do any of it yet, I am still reading.', list(MERGE, SIGN_IN)],
+    'a plan with nothing else, each number on the list': ['1. Merge PR 9\n2. Start the next build', list(MERGE, SIGN_IN)],
+    'a plan of one step more than the list': ['1. Merge PR 9\n2. done\n3. Tell me when it is live', list(MERGE, SIGN_IN)],
+    'a plan whose other steps are short, one past the list': ['1. merge 9\n2. done\n3. done', list(MERGE, SIGN_IN)],
+    'words above it': ['Thanks, looks good.\n1. merge 9', list(MERGE)],
+    'words between': ['1. merge 9\nand then\n2. A', list(MERGE, SIGN_IN)],
+    'words below it': ['1. merge 9\n2. done\n\nwait, not yet', list(MERGE, SIGN_IN)],
+    'a heading above it': ['## Plan\n1. Merge PR 9\n2. done', list(MERGE, SIGN_IN)],
+    'an opening quote mark on a line of its own': ['"\n1. merge 9\n2. done\n"', list(MERGE, SIGN_IN)],
+    'a rule under it': ['1. merge 9\n---', list(MERGE)],
+    'a word that hides': ['1. merge 9\n\u200b', list(MERGE)],
+    'a step under it': ['1. merge 9\n   - only after the tests', list(MERGE)],
+    'a code block below it': ['1. merge 9\n```\nis this right?\n```', list(MERGE)],
+    'a code block with nothing in it': ['1. merge 9\n```\n```', list(MERGE)],
+    'more than the limit reads below it': [`1. merge 9\n${'\n'.repeat(8000)}is this right?`, list(MERGE)],
+    'a longer answer beside it': ['1. merge 9\n2. I did that this morning', list(MERGE, SIGN_IN)],
+    'a condition as the other answer': ['1. merge 9\n2. yes, but wait for it', list(MERGE, SIGN_IN)],
+    'an empty answer beside it': ['1. merge 9\n2.', list(MERGE, SIGN_IN)],
+    'another merge that is not its item\'s': ['1. merge 9\n2. merge 10', list(MERGE, SIGN_IN)],
+    'another merge with a condition': ['1. merge 9\n2. merge 10 if CI is green', list(MERGE, '**Merge PR 10:** type `merge 10`.')],
+    'two merges under the other number': ['1. merge 9\n2. merge 10 and 11', list(MERGE, '**Merge PR 10:** type `merge 10`.')],
+    'a long answer behind a short one': ['1. merge 9\n2. done\n3. then archive the chats', list(MERGE, SIGN_IN, SIGN_IN)],
+    'another number twice': ['1. merge 9\n2. A\n2. B', list(MERGE, SIGN_IN)],
+    'a picture beside it': ['[Image #1]\n1. merge 9', list(MERGE)],
     'plain: the list pasted whole': [`${list('merge 9', SIGN_IN)}`, list('merge 9', SIGN_IN)],
     'its items pasted without the heading': [`1. merge 9\n2. ${SIGN_IN}`, list('merge 9', SIGN_IN)],
     'pasted as it shows, half an item': ['what is this?\n1. merge 9\n2. Sign in to the shop: open', list('merge 9', SIGN_IN)],
@@ -192,10 +228,31 @@ test('break list (#1807 row 163): each place that lets a numbered line count ref
   }
 });
 
-test('#1807 row 163: a line that does not count takes nothing from one that does, and both are said', () => {
-  const { stored: kept, says } = claude('merge 12\n1. merge 9\n2. merge 9', [row(list(MERGE, SIGN_IN))]);
-  assert.deepEqual(kept, ['owner/a#12', 'owner/a#9']);
-  assert.match(says, /recorded 2 explicit merge approval\(s\)\.\nToolkit did not record "2\. merge 9"/);
+test('#1807 row 163: a numbered line that does not count takes nothing from a bare one, and the chat is told why in plain words', () => {
+  const { stored: kept, says } = claude('merge 12\n1. merge 9', [row(list(MERGE, SIGN_IN))]);
+  assert.deepEqual(kept, ['owner/a#12']);
+  assert.match(says, /recorded 1 explicit merge approval\(s\)\.\nToolkit did not record "1\. merge 9" \(not every line of the message is a short answer to the newest Needs you list of this chat\)\./);
+  assert.match(says, /the card asks them when the merge runs\.$/);
+  const both = claude('1. merge 9\n2. merge 9', [row(list(MERGE, SIGN_IN))]);
+  assert.deepEqual(both.stored, [], 'one wrong merge line stops the other');
+  assert.match(both.says, /"1\. merge 9" \(not every line.*"2\. merge 9" \(item 2 of the newest/);
+});
+
+// Every opening the reader counts is one the brief check refuses: the ticks and blanks a line may start with.
+test('#1807 row 163: each way to write the line that counts is one a brief may not hold', () => {
+  const { mergeLines, shapeStart } = require('../scripts/toolkit-typed-approval.cjs');
+  const missing = [];
+  let counted = 0;
+  for (const before of ['', ' ', '  ']) for (const ticks of ['', '`', '``', '```']) for (const blank of ['', ' ', '\t', '  ']) for (const mark of ['1.', '12)']) {
+    for (const gap of [' ', '\t', '   ']) for (const inner of ['', '`', '```']) for (const pad of ['', ' ']) for (const words of ['merge 9', 'Yes, merge PR #9', 'ok merge owner/a#9 at 62405eb']) {
+      const line = `${before}${ticks}${blank}${mark}${gap}${inner}${pad}${words}${pad}${inner}${blank}${ticks}`;
+      if (!mergeLines(line, gate).numbered.some(({ approval }) => approval)) continue;
+      counted += 1;
+      if (!shapeStart(line)) missing.push(line);
+    }
+  }
+  assert.ok(counted > 500, `${counted} counted`);
+  assert.deepEqual(missing, []);
 });
 
 test('#1807 row 163: a chat that records no typed approval records no numbered one, and says why', () => {
@@ -220,7 +277,7 @@ test('#1807 row 163: out of time is said as that, and never blamed on the list',
 // An agent's brief or message must never arrive as the owner's own numbered answer.
 test('red-first (#1807 row 163): a brief with a numbered merge line is refused as one with the bare line is, and numbered branch upkeep passes', () => {
   const sent = prompt => hold.decide({ cwd: world.plain, session_id: SESSION, tool_name: 'mcp__ccd_session__start_session', tool_input: { title: 'x', prompt } }, { registryOptions: world.registryOptions, environment: {}, host: 'claude' })?.deny ?? null;
-  for (const line of ['1. merge 9', '2) yes, merge PR #9', '1. `merge 9`', '`1. merge 9`', '1. merge owner/a#9 and more words behind it', '1. merge 9 at 62405eb']) assert.match(sent(`Do this:\n${line}\nThen stop.`) ?? 'passed', /merge approval/i, line);
+  for (const line of ['1. merge 9', '2) yes, merge PR #9', '1. `merge 9`', '`1. merge 9`', '` 1. merge 9 `', '1. merge owner/a#9 and more words behind it', '1. merge 9 at 62405eb']) assert.match(sent(`Do this:\n${line}\nThen stop.`) ?? 'passed', /merge approval/i, line);
   for (const line of ['1. Merge origin/main into your branch.', '1. Merge main first.', '2. Read how PR 9 was merged.', '3. After review, tell the owner that PR 9 waits.']) assert.equal(sent(`Do this:\n${line}`), null, line);
 });
 
@@ -229,7 +286,7 @@ test('#1807 row 163: the list\'s own words say how to answer several items at on
   const { approve } = require('../scripts/toolkit-claude-code-merge-wording.cjs');
   for (const how of [undefined, given => approve(given, {})]) {
     const item = layout({ repository: 'owner/a', pr: 9, sha: '62405ebd4c27859d66036e18f13c856c645d366d' }, { here: true, ...(how ? { approve: how } : {}) });
-    assert.match(item, /Type `merge 9` on its own line \(after this item's number if you answer several at once\)/);
+    assert.match(item, /Type `merge 9` on its own line \(or after this item's number, in a message of nothing but short numbered answers\)/);
     assert.deepEqual(counts('1. merge 9\n2. done', list(item, SIGN_IN)), ['owner/a#9']);
   }
 });

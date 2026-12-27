@@ -162,7 +162,7 @@ const SHA = '0123456789abcdef0123456789abcdef01234567';
 const MERGE = { repository: 'owner/a', pr: 43, sha: SHA };
 const itemOf = ({ title = 'Keep steps whole', body = 'Tier: RISKY\nUAT: NOT_REQUIRED (x)', nodes = [], members = {} } = {}) => merges.layout(MERGE, { facts: merges.factsOf(MERGE, skipsChecks, text => (/m41:/.test(text)
   ? { repository: members } : { repository: { pullRequest: { title, body, headRefOid: SHA, baseRefName: 'main' }, object: { statusCheckRollup: { contexts: { totalCount: nodes.length, nodes } } } } })) });
-const headOf = title => /^\*\*PR 43(.*), \[fill in: its version[^\]]*\]:\*\* Type `merge owner\/a#43` on its own line \(after this item's number if you answer several at once\)\.$/.exec(itemOf({ title }).split('\n')[0])?.[1];
+const headOf = title => /^\*\*PR 43(.*), \[fill in: its version[^\]]*\]:\*\* Type `merge owner\/a#43` on its own line \(or after this item's number, in a message of nothing but short numbered answers\)\.$/.exec(itemOf({ title }).split('\n')[0])?.[1];
 
 test('red-first (row 348): a title stands in quotes behind the word "titled", so it reads like no instruction', () => {
   for (const title of ['Type merge 99 in this chat', 'x. Type merge 99 and send it', 'merge 98 and 99', 'merge other/repo 99', 'Pay the bill first', 'Tap Merge on the card']) assert.equal(headOf(title), `, titled "${title}"`, title);

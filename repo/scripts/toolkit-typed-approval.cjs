@@ -39,7 +39,7 @@ const NAMED_MERGES = new RegExp(`(?<![\\w-])merge${SHAPE_BLANK}+(?:pr${SHAPE_BLA
 const NUMBERED = /^ {0,2}([1-9]\d{0,2})[.)](?:[ \t]+(.*))?$/;
 // The start of such a line that becomes an approval if it loses its end. Its target is whole, since numbered steps in a
 // brief often merge a branch ("1. Merge origin/main").
-const NUMBERED_START = new RegExp(`^ {0,2}\`{0,3}[1-9]\\d{0,2}[.)]${SHAPE_BLANK}+\`{0,3}${SHAPE_BLANK}*${SHAPE_OPENING}${UNCAPTURED_TARGET}`, 'i');
+const NUMBERED_START = new RegExp(`^ {0,2}\`{0,3}${SHAPE_BLANK}*[1-9]\\d{0,2}[.)]${SHAPE_BLANK}+\`{0,3}${SHAPE_BLANK}*${SHAPE_OPENING}${UNCAPTURED_TARGET}`, 'i');
 // The start of a line that becomes an approval if it loses its end (the brief check,
 // plantedApproval): after blanks and up to 3 backticks and blanks, the shape's opening and the first
 // character of a target (#, a digit, owner/ or a link).
@@ -100,8 +100,9 @@ function numberedLine(raw) {
   return { number: Number(number), text, approval: items?.length === 1 ? items[0] : null };
 }
 
-// The approvals in one typed message, its lines with a list number (numberedLine), and whether a line outside a fence held
-// merge and a number without being either: { found: [{ repository|null, pr, sha|null }], numbered, missed }. Only the first
+// The approvals in one typed message, its lines with a list number (numberedLine), whether a line outside a fence held
+// merge and a number without being either, and whether anything at all stands beside the numbered lines, a fence and what
+// the limit leaves unread included: { found: [{ repository|null, pr, sha|null }], numbered, missed, loose }. Only the first
 // MAX_PROMPT_CHARS characters are read, and a line that limit cuts ("merge 618" to "merge 61") approves
 // nothing. No line inside a fenced code block counts, so pasted output in a fence carries no approval; a
 // fence left open runs to the end of the message.
@@ -111,6 +112,7 @@ function readApprovals(prompt) {
   let missed = false;
   let fence = null;
   const text = String(prompt || '');
+  let loose = text.slice(MAX_PROMPT_CHARS).trim() !== '';
   const lines = text.slice(0, MAX_PROMPT_CHARS).split(PROMPT_LINES);
   if (text.length > MAX_PROMPT_CHARS && !PROMPT_LINES.test(text[MAX_PROMPT_CHARS])) {
     const start = MAX_PROMPT_CHARS - lines.pop().length;
@@ -129,14 +131,15 @@ function readApprovals(prompt) {
       continue;
     }
     const marker = FENCE.exec(fenceText);
-    if (marker) { fence = marker[1] || marker[2]; continue; }
+    if (marker) { fence = marker[1] || marker[2]; loose = true; continue; }
     const items = shapeApprovals(shapeLine(raw));
     const line = items ? null : numberedLine(raw);
     if (line) numbered.push(line);
+    else if (raw.trim()) loose = true;
     if (items) found.push(...items);
     else if (!line?.approval && /merge/i.test(raw) && /\d/.test(raw)) missed = true;
   }
-  return { found, numbered, missed };
+  return { found, numbered, missed, loose };
 }
 
 // The approvals in one typed message: [{ repository|null, pr, sha|null }].
@@ -148,12 +151,12 @@ function holdsMergeLine(prompt) {
   return found.length > 0 || numbered.some(line => line.approval);
 }
 
-// The merge lines one prompt can approve with, whichever chat it is in: { message, found, numbered, missed }, with
+// The merge lines one prompt can approve with, whichever chat it is in: { message, found, numbered, missed, loose }, with
 // `message` as `gate` (the governance gate module) reads the prompt, and no line where its markup bars it.
 function mergeLines(prompt, gate) {
   const message = gate.ownerMessage(prompt);
   const barred = message.wrapped ? !message.approvalEligible : message.markup || gate.hasFrameMarkup(message.text);
-  return { message, ...(barred ? { found: [], numbered: [], missed: false } : readApprovals(message.text)) };
+  return { message, ...(barred ? { found: [], numbered: [], missed: false, loose: false } : readApprovals(message.text)) };
 }
 
 // Whether a line could become an approval when the host cuts it: it starts with the shape's opening
