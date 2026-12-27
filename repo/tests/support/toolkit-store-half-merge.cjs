@@ -32,4 +32,22 @@ const listed = (w, file, now) => {
   git(w.dir, 'update-index', '--add', '--cacheinfo', `100644,${made.stdout.trim()},${file}`);
 };
 
-module.exports = { LINES, SOLVED, BOTH, half, text, back, stage, listed };
+// Somebody solves a conflict in that instant and does not stage it. Git names the file, the merge and the text stay, and
+// both the step it prints and a plain retry end with that text kept.
+const NAMES = file => new RegExp(`^the half-done merge could not be cancelled: Git said: .*${file.replace(/[.*+?^$()[\]{}|\\]/g, '\\$&')}`);
+const OWN = /^the half-done merge also holds work that is not the merge's own, so it was left as it is: /;
+const kept = (w, file, now) => merging(w) && text(w, file) === now;
+// `step` is what a stop for other work prints: a text that is staged too stays named until the merge is cancelled by hand.
+const STEP = w => { if (spawnSync('git', ['-C', w.dir, 'merge', '--abort']).status !== 0) git(w.dir, 'merge', '--quit'); };
+// Both sides start from `before`; `a` is their change of it, `b` ours.
+const shape = (w, R, before, a, b) => {
+  held(w, before);
+  theirs(w, a);
+  for (const [file, now] of Object.entries(b)) { if (now === null) git(w.dir, 'rm', '--quiet', file); else { w.write(file, now); git(w.dir, 'add', '--', file); } }
+  git(w.dir, 'commit', '--quiet', '-m', 'ours'); git(w.dir, 'fetch', '--quiet', 'origin');
+  spawnSync('git', ['-C', w.dir, 'merge', '--quiet', '--no-commit', '--no-ff', 'origin/main']);
+  assert.ok(merging(w));
+  return ['sync'];
+};
+
+module.exports = { LINES, SOLVED, BOTH, NAMES, OWN, STEP, kept, half, shape, text, back, stage, listed };
