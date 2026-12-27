@@ -153,6 +153,77 @@ test('A-T4: transport failure and a dead lock leave interrupted progress, then r
   }
 });
 
+// [what is in the note, its bytes]: damaged by a power cut, or by anything else.
+const FACTS = { token: 'dead', started_at: NOW, phase: 'order', done: 4, total: 17, unreported: true }, NOTE = JSON.stringify(FACTS);
+const DAMAGED = {
+  'nothing': '', 'half of it': NOTE.slice(0, 40), 'a word': '"order"', 'null': 'null', 'a list': '[]', 'zero bytes': '\0'.repeat(NOTE.length), 'two notes': `${NOTE}\n${NOTE}`,
+  'no phase': JSON.stringify({ token: 'dead', unreported: true }), 'a wrong count': JSON.stringify({ ...FACTS, done: 40 }), 'one key more': JSON.stringify({ ...FACTS, also: 1 }),
+};
+for (const [what, bytes] of Object.entries(DAMAGED)) test(`red-first (row 363): a progress note that holds ${what} is set aside, told once, and the pass goes on`, () => {
+  const f = fixture({ count: 2, added: 1 });
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'programme-budget-')), lockFile = path.join(dir, 'pass.lock');
+  try {
+    fs.writeFileSync(`${lockFile}.progress`, bytes);
+    assert.equal(cliRun(f, lockFile).code, 0);
+    const kept = fs.readdirSync(dir).filter(name => name.startsWith('pass.lock.progress'));
+    assert.equal(kept.length, 1, kept.join());
+    assert.match(kept[0], /^pass\.lock\.progress\.[\dTZ-]+\.[\da-f]{8}\.json$/);
+    assert.equal(fs.readFileSync(path.join(dir, kept[0]), 'utf8'), bytes, 'kept as it was');
+    const { started_at: at, ...told } = openStop(f).diagnostics;
+    assert.deepEqual(told, { cause: 'interrupted', phase: 'unknown', done: 0, total: 0 });
+    assert.ok(Date.parse(at), at);
+    assert.equal(f.store.read('parent', 421).doc.pending_effects.length, 0, 'the pass did its own work');
+    assert.equal(cliRun(f, lockFile).code, 0);
+    assert.equal(openStop(f).state, 'resolved', 'told once');
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('row 363: a damaged note found by a pass that fails is still told by the next one', () => {
+  const f = fixture({ count: 2, added: 1 });
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'programme-budget-')), lockFile = path.join(dir, 'pass.lock');
+  try {
+    fs.writeFileSync(`${lockFile}.progress`, '');
+    f.github.intercept(() => { throw Object.assign(new Error('transport interrupted'), { code: 'PASS_LOCK_LOST' }); });
+    assert.throws(() => cliRun(f, lockFile));
+    f.github.hooks = [];
+    assert.equal(cliRun(f, lockFile).code, 0);
+    assert.equal(openStop(f).diagnostics.phase, 'unknown');
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+// Another program holds the note: for good, or for the first two tries.
+for (const [held, tries] of [['for good', Infinity], ['for a moment', 2]]) test(`red-first (row 363): a progress note another program holds ${held} is not taken for a damaged one`, t => {
+  const f = fixture({ count: 2, added: 1 });
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'programme-budget-')), lockFile = path.join(dir, 'pass.lock');
+  try {
+    fs.writeFileSync(`${lockFile}.progress`, NOTE);
+    const read = fs.readFileSync;
+    let left = tries;
+    t.mock.method(fs, 'readFileSync', (file, ...rest) => { if (file === `${lockFile}.progress` && left-- > 0) throw Object.assign(new Error('busy'), { code: 'EBUSY' }); return read(file, ...rest); });
+    if (tries === Infinity) {
+      assert.throws(() => cliRun(f, lockFile), { code: 'PASS_PROGRESS_INVALID', message: /cannot be read \(file error EBUSY\); nothing changed, run this again/ });
+      t.mock.restoreAll();
+      assert.equal(fs.readFileSync(`${lockFile}.progress`, 'utf8'), NOTE, 'as it was');
+    } else {
+      assert.equal(cliRun(f, lockFile).code, 0);
+      assert.equal(openStop(f).diagnostics.phase, 'order', 'what it says is told');
+    }
+    assert.deepEqual(fs.readdirSync(dir).filter(name => name.endsWith('.json')), []);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('red-first (row 363): a folder in the place of the progress note is moved aside, told once, and the pass goes on', () => {
+  const f = fixture({ count: 2, added: 1 });
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'programme-budget-')), lockFile = path.join(dir, 'pass.lock');
+  try {
+    fs.mkdirSync(`${lockFile}.progress`);
+    assert.equal(cliRun(f, lockFile).code, 0);
+    assert.equal(openStop(f).diagnostics.phase, 'unknown');
+    assert.equal(cliRun(f, lockFile).code, 0);
+    assert.equal(openStop(f).state, 'resolved', 'told once');
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
 test('A-T5: planning exhaustion writes one finding commit and no page or queue', () => {
   const f = fixture(); let elapsed = 0;
   f.github.intercept(() => { elapsed += 800; });

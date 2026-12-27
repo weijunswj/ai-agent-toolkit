@@ -267,6 +267,15 @@
       "reason": "Windows-only behaviour; the test runs on the Windows leg"
     },
     {
+      "file": "repo/tests/codex-toolkit-plugin-binding.test.cjs",
+      "test": "real Codex CLI: mismatch is refused with no effects, then the gated rebind replaces once",
+      "systems": [
+        "linux",
+        "windows"
+      ],
+      "reason": "Needs a real Codex CLI, set by CODEX_TOOLKIT_REAL_CODEX_CLI in a qualification run"
+    },
+    {
       "file": "repo/tests/codex-toolkit-plugin-setup.test.cjs",
       "test": "Codex Toolkit verification route reports bare Windows alias access denied with remediation",
       "systems": [
@@ -281,15 +290,6 @@
         "linux"
       ],
       "reason": "Windows-only behaviour; the test runs on the Windows leg"
-    },
-    {
-      "file": "repo/tests/codex-toolkit-plugin-setup.test.cjs",
-      "test": "real Codex CLI: mismatch is refused with no effects, then the gated rebind replaces once",
-      "systems": [
-        "linux",
-        "windows"
-      ],
-      "reason": "Needs a real Codex CLI, set by CODEX_TOOLKIT_REAL_CODEX_CLI in a qualification run"
     },
     {
       "file": "repo/tests/codex-toolkit-plugin-setup.test.cjs",

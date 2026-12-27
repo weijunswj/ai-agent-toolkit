@@ -1,12 +1,12 @@
 'use strict';
 
 // The break list of the open rows with no check on record (#1808 row 299): every place that leaves a row out, takes two rows as
-// one or says none, each with inputs that meet its condition as coded and must still be listed, refused or said. `expected`
+// one or says none, and since row 361 every place that leaves a row out until a date or a wait to its rows alone, each with inputs that meet its condition as coded and must still be listed, refused or said. `expected`
 // was written before the run. A2A_SOURCE_ROOT runs an older source.
 
 const assert = require('node:assert/strict');
 const test = require('node:test');
-const { CODE, DAY, MINUTE, TASK, THREE, controller, load, row, world } = require('./support/row-checks-fixture.cjs');
+const { CODE, DAY, HOUR, MINUTE, TASK, THREE, controller, load, page, row, world } = require('./support/row-checks-fixture.cjs');
 
 const said = run => { try { return run(); } catch (error) { return error.code || `${error.name}: ${error.message}`; } };
 const BUILD = 'Refs #30\n\nRows #30: ';
@@ -14,6 +14,12 @@ const BUILD = 'Refs #30\n\nRows #30: ';
 const after = (act, { rows, ms } = {}) => { const fx = world(rows ? { rows } : {}); act(fx); return fx.look(ms); };
 const confirmed = (act, options = {}) => after(fx => { fx.look(); fx.confirm('1-3', options.waits || 'build'); act(fx); }, options);
 const takeover = act => { const fx = world(); fx.look(); act(fx); return load('programme-row-checks.cjs').takeoverLines(fx.parent(), fx.binding, 'x').map(line => line.replace(/ \(x .*$/, '')).join(' / '); };
+const dated = act => { const fx = world(); fx.look(); fx.confirm('1-3', 'date', 'the shop opens', TASK, '2026-12-24'); return act(fx); };
+const stored = (fx, change) => fx.store.mutate('parent', 421, { writer: controller, change: doc => { doc.private.row_checks[TASK] = doc.private.row_checks[TASK].map(change); return doc; } });
+const ON_THEM = row(1, 'Owner test: the page on the phone.');
+// What is named of a task's wait once `act` changed something, and with `again` a day after that with the other findings of a wait disposed of.
+const again = fx => { fx.look(DAY + HOUR); for (const code of ['TASK_IDLE', 'BLOCKED_RECHECK']) if (fx.open(code)) fx.ok(`dispose --finding ${fx.open(code).id}`, '--reason', 'x'); };
+const waits = (rows, act = () => {}, then = () => {}) => { const fx = world({ rows }); fx.look(); fx.leave(); act(fx); then(fx); return fx.names(); };
 const setRows = fx => fx.patch(doc => { doc.private = { ...doc.private, rows: { record: '1', set_at: fx.now(), taken: null, plan: null, items: [{ id: 1, slice: 'S1', text: 'One' }, { id: 2, slice: 'S2', text: 'Two' }] } }; });
 const BREAKS = {
   'a row an open pull request names is left out': [
@@ -36,11 +42,32 @@ const BREAKS = {
     ['a second row is added behind it', () => confirmed(fx => { fx.body(row(1), row(2), row(3), '- [ ] By hand'); fx.look(); }, { ms: 8 * DAY }), '|'],
     ['it was ticked and is opened again', () => confirmed(fx => { fx.ok(`row-write --issue ${TASK} --tick 2`); fx.look(); fx.ok(`row-write --issue ${TASK} --untick 2`); fx.look(); }, { ms: 8 * DAY }), '|2'],
   ],
-  'a row checked in the last 7 days is left out': [
-    ['the check is dated days ahead', () => { const { TaskChecks } = load('programme-row-checks.cjs'); const checks = at => new TaskChecks({ rows: [{ id: 1, text: 'a' }], stored: [{ at, waits: 'date', rows: [[1, 'ca978112ca1b']] }], now: '2026-12-20T00:00:00Z' }).facts(); return JSON.stringify([checks('2026-12-23T00:00:00Z'), checks('2026-12-19T00:00:00Z')]); }, '[{"first":[[1,1]]},{}]'],
+  'a row checked in the last day is left out': [
+    ['the check is dated days ahead', () => { const { TaskChecks } = load('programme-row-checks.cjs'); const checks = at => new TaskChecks({ rows: [{ id: 1, text: 'a' }], stored: [{ at, waits: 'date', rows: [[1, 'ca978112ca1b']] }], now: '2026-12-20T00:00:00Z' }).facts(); return JSON.stringify([checks('2026-12-23T00:00:00Z'), checks('2026-12-19T01:00:00Z')]); }, '[{"first":[[1,1]]},{}]'],
     ['the check has no date that reads', () => after(fx => { fx.look(); fx.confirm('1-3', 'reply'); fx.store.mutate('parent', 421, { writer: controller, change: doc => { doc.private.row_checks[TASK][0].at = 'yesterday'; return doc; } }); }), '|1-3'],
-    ['only one of them was', () => after(fx => { fx.look(); fx.confirm('1', 'reply'); fx.look(4 * DAY); fx.confirm('2', 'reply'); }, { ms: 4 * DAY }), '1|3'],
+    ['only one of them was', () => after(fx => { fx.look(); fx.confirm('1', 'reply'); fx.look(13 * HOUR); fx.confirm('2', 'reply'); }, { ms: 13 * HOUR }), '1|3'],
     ['it is reworded over and over', () => after(fx => { fx.look(); for (const text of ['a', 'b', 'c']) { fx.body(row(1), row(2), row(3, text)); fx.look(2 * DAY); } }, { ms: 8 * DAY }), '|1-3'],
+  ],
+  'a row confirmed with a date is left out until it (row 361)': [
+    ['plain: the day has come', () => dated(fx => fx.look(Date.parse('2026-12-24T00:00:00Z') - Date.parse(fx.now()))), '1-3|'],
+    ['a second row beside it has none', () => dated(fx => { fx.body(row(1), row(2), row(3), row(4)); fx.look(); return fx.look(DAY); }), '|4'],
+    ['it is reworded to wait for another thing', () => dated(fx => { fx.body(row(1), row(2), row(3, 'The vendor confirms the price by email.')); fx.look(); return fx.look(DAY); }), '3|'],
+    ['its note names no day of the calendar', () => dated(fx => { stored(fx, group => ({ ...group, note: 'until 2027-02-31: x' })); return fx.look(DAY); }), '1-3|'],
+    ['its note names a day further on', () => dated(fx => { stored(fx, group => ({ ...group, note: 'ask again, not until 2027-02-01: x' })); return fx.look(DAY); }), '1-3|'],
+    ['it was given another answer since', () => dated(fx => { fx.confirm('1', 'reply', 'until 2027-02-01: x'); return fx.look(DAY); }), '1|'],
+    ['the check is dated years ahead', () => dated(fx => { stored(fx, group => ({ ...group, at: '2031-01-01T00:00:00.000Z' })); return fx.look(); }), '1-3|'],
+    ['its page could not be read that day', () => dated(fx => { const issue = fx.github.issues.get(TASK); issue.body = issue.body.replace('F.\n', 'F.\rG.\n'); fx.look(5 * DAY); return fx.said(); }), /its page could not be read for certain/],
+  ],
+  'a wait is left to its rows (row 361)': [
+    ['plain: nothing of it is in a row', () => waits([row(1, 'The page of the shop')]), 'WAIT_AGED ROWS_UNCHECKED'],
+    ['a second thing to build beside the wait', () => waits([ON_THEM, row(2, 'The page of the shop')]), 'WAIT_AGED ROWS_UNCHECKED'],
+    ['a second row with no number, to build', () => waits([ON_THEM, '- [ ] The page of the shop']), 'WAIT_AGED ROWS_UNCHECKED'],
+    ['a row nobody was told of yet', () => waits([ON_THEM], fx => fx.body(ON_THEM, row(2, 'The vendor confirms the price by email.'))), 'WAIT_AGED ROWS_UNCHECKED'],
+    ['a row an open pull request builds', () => { const { TaskChecks } = load('programme-row-checks.cjs'); const checks = new TaskChecks({ rows: [{ id: 1, text: 'Owner test: the page.' }, { id: 2, text: 'Owner test: the phone.' }], stored: undefined, created: '2026-11-01T00:00:00Z', now: '2026-12-20T00:00:00Z' }); return [new Set([2]), new Set()].map(covered => checks.sayTheWait(covered)).join(); }, 'false,true'],
+    ['a blocker on one of its rows', () => waits([ON_THEM], fx => fx.patch(doc => { doc.blockers = ['task #31 closes, holds row 1']; }), again), 'WAIT_AGED ROWS_UNCHECKED'],
+    ['a gate that was stopped', () => waits([ON_THEM], fx => { fx.patch(doc => { doc.lifecycle = 'ACTIVE'; }); fx.gate('g1-a', 'G1'); fx.ok(`interrupt --issue ${TASK}`, '--reason', 'stopped'); }, again), 'WAIT_AGED ROWS_UNCHECKED'],
+    ['its page could not be read', () => waits([ON_THEM], fx => { const issue = fx.github.issues.get(TASK); issue.body = issue.body.replace('F.\n', 'F.\rG.\n'); }), 'WAIT_AGED ROWS_UNCHECKED'],
+    ['the open pull requests could not all be read', () => { const { RowCheckPass } = load('programme-row-checks.cjs'); return RowCheckPass.judge({ parent: { parent_issue: 421, outcomes: [{ issue: TASK }], attention: [] }, docs: new Map(), now: '2026-12-20T00:00:00Z', binding: { min_toolkit: '9.9.9', repository: 'acme/app' }, account: { known: true }, pageRows: load('programme-rows.cjs'), observed: { issues: new Map([[TASK, { state: 'open', body: page(ON_THEM), created_at: '2026-11-01T00:00:00Z' }]]), prGraph: { openListed: [], openComplete: false, openReferences: new Map() } } }).namesWait(TASK, {}); }, false],
   ],
   'a task is not looked at': [
     ['it was closed and is open again', () => after(fx => { fx.look(); Object.assign(fx.github.issues.get(TASK), { state: 'closed', state_reason: 'not_planned' }); fx.look(); fx.github.issues.get(TASK).state = 'open'; }), '|1-3'],
@@ -49,7 +76,7 @@ const BREAKS = {
     ['its rows are set and its page cannot be read', () => { const fx = world(); setRows(fx); fx.pass(); const issue = fx.github.issues.get(TASK); issue.body = issue.body.replace('F.\n', 'F.\rG.\n'); fx.look(); return fx.said(); }, /1-2; its page could not be read/],
   ],
   'a confirm ends the finding': [
-    ['a second row with no number is still due', () => { const fx = world({ rows: ['- [ ] **1.** One', '  - [ ] First inside', '  - [ ] Second inside'] }); fx.look(); fx.confirm('1', 'build'); fx.ok(`row-write --issue ${TASK} --waits build`, '--confirm', 'first inside', '--reason', 'x'); fx.ok(`row-write --issue ${TASK} --waits build`, '--confirm', 'first inside', '--reason', 'again'); return fx.said(); }, '1 open row with no check on record in the last 7 days: 1 with no number of its own'],
+    ['a second row with no number is still due', () => { const fx = world({ rows: ['- [ ] **1.** One', '  - [ ] First inside', '  - [ ] Second inside'] }); fx.look(); fx.confirm('1', 'build'); fx.ok(`row-write --issue ${TASK} --waits build`, '--confirm', 'first inside', '--reason', 'x'); fx.ok(`row-write --issue ${TASK} --waits build`, '--confirm', 'first inside', '--reason', 'again'); return fx.said(); }, '1 open row with no check on record in the last day: 1 with no number of its own'],
     ['the page read failed', () => { const fx = world(); fx.look(); fx.github.intercept(call => (call.method === 'GET' && /\/issues\/30$/.test(call.path) ? { status: 502, json: {} } : undefined)); const got = said(() => fx.confirm('1-3', 'build')); fx.github.intercept(() => undefined); return `${got} ${Boolean(fx.open(CODE))}`; }, 'ROW_REFUSED true'],
     ['the other task', () => { const fx = world(); fx.look(); fx.confirm('1-3', 'build'); return Boolean(fx.open(CODE, 31)); }, true],
     ['the page changed since the pass', () => { const fx = world(); fx.look(); fx.body(row(1), row(2), row(3), row(4)); fx.confirm('1-3', 'build'); return fx.look(8 * DAY); }, '|4'],

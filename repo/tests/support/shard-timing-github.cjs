@@ -93,15 +93,15 @@ class FakeGitHub {
   did() { return this.log.map(([what, number]) => `${what} ${number}`); }
 }
 
-// One --open-pr run against `github`. Without `fixture` no git command may run.
-function run(github, { fixture = null, wait = () => {}, now = NOW } = {}) {
+// One --open-pr run against `github`. Without `fixture` no git command may run; `git` starts each one.
+function run(github, { fixture = null, wait = () => {}, now = NOW, git: start = spawnSync } = {}) {
   const said = [];
   const errors = [];
   const invoke = (program, args, options) => {
     if (program === 'gh') return github.gh(args, options);
     if (!fixture) throw new Error(`nothing may be written here: git ${args.join(' ')}`);
     if (args[0] === 'push') { github.on('push', github); const failed = github.fail('push', args, github); if (failed) return { status: 1, stdout: '', stderr: failed }; github.log.push(['push', args.at(-1)]); }
-    return spawnSync(program, args, options);
+    return start(program, args, options);
   };
   const { main } = loadWithCommands('refresh-shard-timings.cjs', ['main'], invoke, fixture ? fixture.root : os.tmpdir());
   const code = main([...(fixture ? ['--repo-root', fixture.repo] : []), '--open-pr'], { now, wait: seconds => { github.waits.push(seconds); wait(); }, out: { write: text => said.push(text) }, err: { write: text => errors.push(text) } });

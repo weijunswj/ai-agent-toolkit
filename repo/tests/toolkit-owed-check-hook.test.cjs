@@ -205,8 +205,12 @@ test('O-11 the per-session memory holds hashes only: no session IDs, titles, fin
   const files = all.filter(name => name.endsWith('.json'));
   assert.equal(files.length, 1);
   const text = fs.readFileSync(path.join(folder, files[0]), 'utf8');
-  for (const secret of ['local_', 'Gate 1', 'Side 100', 'aaaaaaaaaaaa', fx.dir.replace(/\\/g, '\\\\'), SESSION]) assert.equal(text.includes(secret), false, secret);
-  assert.deepEqual(Object.keys(JSON.parse(text)).sort(), ['checked_at', 'fresh', 'keys', 'mark', 'schema', 'seen', 'stopped_at', 'waitable']);
+  for (const secret of [fx.repository, 'local_', 'Gate 1', 'Side 100', 'aaaaaaaaaaaa', fx.dir.replace(/\\/g, '\\\\'), SESSION]) assert.equal(text.includes(secret), false, secret);
+  assert.deepEqual(Object.keys(JSON.parse(text)).sort(), ['checked_at', 'fresh', 'keys', 'mark', 'notes', 'schema', 'seen', 'stopped_at', 'waitable']);
+  // The controller's notes: when they were saved, landed after and read, for which repository by its hash.
+  const { repository, ...rest } = JSON.parse(text).notes;
+  assert.match(repository, /^[0-9a-f]{16}$/);
+  assert.deepEqual(rest, { saved: true, saved_at: NOW, landed: null, read_at: NOW });
   assert.equal(JSON.parse(text).stopped_at, NOW, 'the last stop\'s time only');
 });
 

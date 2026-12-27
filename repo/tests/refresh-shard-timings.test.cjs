@@ -35,12 +35,15 @@ function summary(system, times) {
 }
 
 const even = Object.fromEntries(FILES.map((file) => [file, 10]));
+// The times of one run: its middle time is also its slowest.
+const oneRun = (times) => ({ middle: times, slowest: times });
 // The open refresh pull requests, each one that can still merge (shard-timing-pulls.test.cjs has the rest).
 const openPulls = (...pulls) => () => ({ open: () => pulls, look: (pull) => ({ ...pull, verdict: 'merges', why: 'it can still merge' }) });
 
 test('arguments: report by default, one of --write, --open-pr or --warn-if-due, numeric --run', () => {
-  assert.deepEqual(refresh.parseArgs([]), { run: null, write: false, openPr: false, warnIfDue: false });
-  assert.equal(refresh.parseArgs(['--run', '123', '--write']).run, '123');
+  assert.deepEqual(refresh.parseArgs([]), { runs: [], write: false, openPr: false, warnIfDue: false });
+  assert.deepEqual(refresh.parseArgs(['--run', '123', '--write']).runs, ['123']);
+  assert.deepEqual(refresh.parseArgs(['--run', '123', '--run', '456', '--run', '123']).runs, ['123', '456'], 'a run named twice counts once');
   assert.equal(refresh.parseArgs(['--warn-if-due']).warnIfDue, true);
   for (const pair of [['--write', '--open-pr'], ['--write', '--warn-if-due'], ['--open-pr', '--warn-if-due']]) assert.throws(() => refresh.parseArgs(pair), /Use one of --write, --open-pr or --warn-if-due/);
   assert.throws(() => refresh.parseArgs(['--fail-if-due']), /Unknown argument/, 'no run fails on a due refresh any more');
@@ -52,11 +55,10 @@ test('arguments: report by default, one of --write, --open-pr or --warn-if-due, 
 
 test('summaries give rounded times for discovered files only and refuse other files', () => {
   const fresh = refresh.timingsFromSummaries([summary('linux', { [FILES[0]]: 1.234, 'repo/tests/gone.test.cjs': 5 })], FILES);
-  assert.deepEqual(fresh.linux, { [FILES[0]]: 1.2 });
-  assert.deepEqual(fresh.windows, {});
+  assert.deepEqual(fresh, oneRun({ linux: { [FILES[0]]: 1.2 }, windows: {} }));
   // A failed shard uploads its summary too, but its times come from a failing run.
   const failed = { ...summary('windows', { [FILES[0]]: 99 }), exit_code: 1 };
-  assert.deepEqual(refresh.timingsFromSummaries([failed, summary('linux', { [FILES[0]]: 2 })], FILES), { linux: { [FILES[0]]: 2 }, windows: {} });
+  assert.deepEqual(refresh.timingsFromSummaries([failed, summary('linux', { [FILES[0]]: 2 })], FILES), oneRun({ linux: { [FILES[0]]: 2 }, windows: {} }));
   assert.throws(() => refresh.timingsFromSummaries([{ schema: 'other', system: 'linux', files: [] }], FILES), /not a toolkit-test-summary/);
 });
 
@@ -64,7 +66,54 @@ test('shard balancing reads the shard-run time, never a file re-measured alone',
   // A file run alone is quicker than among other files, so balancing on it would under-fill shards.
   const remeasured = summary('windows', { [FILES[0]]: 136.7 });
   remeasured.files[0].remeasure = { seconds: 61.2, exit_code: 0 };
-  assert.deepEqual(refresh.timingsFromSummaries([remeasured], FILES).windows, { [FILES[0]]: 136.7 });
+  assert.deepEqual(refresh.timingsFromSummaries([remeasured], FILES).middle.windows, { [FILES[0]]: 136.7 });
+});
+
+test('several runs: the middle time places a file, and the slowest one is held against its budget', () => {
+  const runs = [40, 11, 130, 12, 10].map((seconds) => summary('linux', { ...even, [FILES[2]]: seconds }));
+  const fresh = refresh.timingsFromSummaries(runs, FILES);
+  assert.equal(fresh.middle.linux[FILES[2]], 12, 'neither the slow run nor the quick one sets the time');
+  assert.equal(fresh.slowest.linux[FILES[2]], 130);
+  const current = manifest(even, { budgets: { seconds_per_file: { linux: 120, windows: 120 } } });
+  for (const name of shards.SYSTEMS) current.systems[name].shards[0].files = FILES.slice(0, 3);
+  const plan = refresh.planRefresh(current, FILES, { ...fresh, middle: { ...fresh.middle, windows: even } });
+  assert.equal(plan.refresh, false, 'one slow runner moves no file');
+  assert.deepEqual(plan.findings, [`linux: ${FILES[2]} took 130 s, over its 120 s budget; split it by area or make it faster (refreshing does not fix this)`]);
+});
+
+// `gh run list` as GitHub answers it, newest first; `days` is how old each run is.
+const runList = (now, days) => days.map((age, index) => ({ databaseId: 100 - index, headSha: String(index).repeat(40), headBranch: 'main', createdAt: new Date(now - age * 86400000).toISOString() }));
+for (const [what, days, read] of [
+  ['five new runs are all read', [0, 1, 2, 3, 4], [100, 99, 98, 97, 96]],
+  ['a run whose summaries are about to go is left out', [0, 1, 6, 6.1, 9], [100, 99, 98]],
+  ['the newest run is read however old it is', [30, 31], [100]],
+]) {
+  test(`the runs a refresh reads: ${what}`, () => {
+    const now = Date.parse('2026-12-27T03:00:00Z');
+    const { greenRuns } = loadWithCommands('refresh-shard-timings.cjs', ['greenRuns'], () => ({ status: 0, stdout: JSON.stringify(runList(now, days)) }), os.tmpdir());
+    assert.deepEqual(greenRuns(shards.ROOT, [], now).map((run) => run.databaseId), read);
+  });
+}
+
+test('every run read is downloaded and named, and one that cannot be read stops the refresh', (t) => {
+  const root = checkout(t);
+  const said = [];
+  const errors = [];
+  const read = [];
+  const deps = {
+    readRuns: () => runList(Date.now(), [0, 1, 2]),
+    readSummaries(_, id) { read.push(id); if (id === 98 && errors.stop) throw new Error('HTTP 502'); return shards.SYSTEMS.map((system) => summary(system, { ...even, [FILES[0]]: id })); },
+    out: { write(text) { said.push(text); } }, err: { write(text) { errors.push(text); } },
+  };
+  assert.equal(refresh.main(['--repo-root', root, '--write'], deps), 0);
+  assert.deepEqual(read, [100, 99, 98]);
+  for (const id of read) assert.match(said.join(''), new RegExp(`^Toolkit Tests run ${id} on main`, 'm'));
+  const written = fs.readFileSync(path.join(root, ...shards.MANIFEST_REL.split('/')), 'utf8');
+  assert.equal(JSON.parse(written).durations_seconds.linux[FILES[0]], 99);
+  errors.stop = true;
+  assert.equal(refresh.main(['--repo-root', root, '--write'], deps), 2, 'no refresh on part of the runs');
+  assert.match(errors.join(''), /could not run: HTTP 502/);
+  assert.equal(fs.readFileSync(path.join(root, ...shards.MANIFEST_REL.split('/')), 'utf8'), written);
 });
 
 test('balanced and fully timed shards cross no trigger and leave the manifest as it was', () => {
@@ -72,7 +121,7 @@ test('balanced and fully timed shards cross no trigger and leave the manifest as
     linux: { shards: [{ id: 'linux-1', files: FILES.slice(0, 3) }, { id: 'linux-2', rest: true }] },
     windows: { shards: [{ id: 'windows-1', files: FILES.slice(0, 3) }, { id: 'windows-2', rest: true }] },
   } });
-  const plan = refresh.planRefresh(current, FILES, { linux: even, windows: even });
+  const plan = refresh.planRefresh(current, FILES, oneRun({ linux: even, windows: even }));
   assert.equal(plan.refresh, false);
   assert.deepEqual(plan.findings, []);
   assert.equal(plan.manifest, current);
@@ -84,7 +133,7 @@ test('more than 10% untimed files trigger a refresh that records the measured ti
     linux: { shards: [{ id: 'linux-1', files: FILES.slice(0, 3) }, { id: 'linux-2', rest: true }] },
     windows: { shards: [{ id: 'windows-1', files: FILES.slice(0, 3) }, { id: 'windows-2', rest: true }] },
   } });
-  const plan = refresh.planRefresh(current, FILES, { linux: even, windows: even });
+  const plan = refresh.planRefresh(current, FILES, oneRun({ linux: even, windows: even }));
   assert.equal(plan.refresh, true);
   assert.match(plan.findings.join('\n'), /linux: 1 of 6 test files have no recorded time/);
   assert.deepEqual(plan.manifest.durations_seconds.linux, even);
@@ -96,7 +145,7 @@ test('an unbalanced system is rebalanced across the same shard ids, keeping the 
   const current = manifest(fresh.linux);
   current.systems.linux.shards = [{ id: 'linux-1', files: FILES.slice(1, 6) }, { id: 'linux-2', rest: true }];
   current.durations_seconds.linux[FILES[0]] = 1;
-  const plan = refresh.planRefresh(current, FILES, fresh);
+  const plan = refresh.planRefresh(current, FILES, oneRun(fresh));
   assert.equal(plan.refresh, true);
   assert.match(plan.findings.join('\n'), /linux: slowest shard is .*x the fastest \(over 1\.5x\); rebalanced/);
   const after = plan.manifest.systems.linux.shards;
@@ -112,7 +161,7 @@ test('a file over its budget is reported, not hidden, and refreshing does not cl
   const current = manifest(fresh.linux, { budgets: { seconds_per_file: { linux: 90, windows: 120 } } });
   current.systems.linux.shards = [{ id: 'linux-1', files: [FILES[2]] }, { id: 'linux-2', rest: true }];
   current.systems.windows.shards = [{ id: 'windows-1', files: FILES.slice(0, 3) }, { id: 'windows-2', rest: true }];
-  const plan = refresh.planRefresh(current, FILES, fresh);
+  const plan = refresh.planRefresh(current, FILES, oneRun(fresh));
   assert.match(plan.findings.join('\n'), /c\.test\.cjs took 95 s, over its 90 s budget; split it by area or make it faster/);
 });
 
@@ -148,7 +197,7 @@ test('report and write discover, measure and update only the selected repository
   const calls = [];
   const deps = {
     root: fallback,
-    readRun(root, run) { calls.push(['run', root, run]); return { databaseId: 123, headBranch: 'main', headSha: 'a'.repeat(40) }; },
+    readRuns(root, runs) { calls.push(['runs', root, runs]); return [{ databaseId: 123, headBranch: 'main', headSha: 'a'.repeat(40) }]; },
     readSummaries(root, run) { calls.push(['summaries', root, run]); return shards.SYSTEMS.map(system => summary(system, even)); },
     publish() { assert.fail('report/write must not publish'); },
     out: { write() {} }, err: { write(text) { assert.fail(text); } },
@@ -162,8 +211,8 @@ test('report and write discover, measure and update only the selected repository
   assert.deepEqual(fs.readFileSync(other), before, 'injected default repository stays untouched');
   assert.deepEqual(fs.readFileSync(path.join(shards.ROOT, ...shards.MANIFEST_REL.split('/'))), toolkitManifest, 'Toolkit stays untouched');
   assert.deepEqual(calls, [
-    ['run', selected, '123'], ['summaries', selected, 123],
-    ['run', selected, '123'], ['summaries', selected, 123],
+    ['runs', selected, ['123']], ['summaries', selected, 123],
+    ['runs', selected, ['123']], ['summaries', selected, 123],
   ]);
 });
 
@@ -174,14 +223,14 @@ test('--open-pr forwards the selected root and keeps the main-only guard; defaul
   const errors = [];
   const deps = {
     out: { write() {} }, err: { write(text) { errors.push(text); } },
-    readRun: () => run,
+    readRuns: () => [run],
     readSummaries() { assert.fail('publish owns summary reads'); },
-    publish(root, actualRun) { published.push([root, actualRun]); return 0; },
+    publish(root, actualRuns) { published.push([root, actualRuns]); return 0; },
     pullsFor: openPulls(),
   };
   assert.equal(refresh.main(['--repo-root', selected, '--open-pr'], deps), 0);
   assert.equal(refresh.main(['--open-pr'], deps), 0);
-  assert.deepEqual(published, [[selected, run], [shards.ROOT, run]]);
+  assert.deepEqual(published, [[selected, [run]], [shards.ROOT, [run]]]);
   run.headBranch = 'feature';
   assert.equal(refresh.main(['--repo-root', selected, '--open-pr'], deps), 2);
   assert.match(errors.join(''), /--open-pr reads main runs only/);
@@ -193,7 +242,7 @@ test('--warn-if-due: a run without the App stays green when a refresh is due and
   const before = fs.readFileSync(path.join(selected, ...shards.MANIFEST_REL.split('/')));
   const said = [];
   const deps = {
-    readRun: () => ({ databaseId: 123, headBranch: 'main', headSha: 'a'.repeat(40) }),
+    readRuns: () => [{ databaseId: 123, headBranch: 'main', headSha: 'a'.repeat(40) }],
     readSummaries: () => shards.SYSTEMS.map(system => summary(system, even)),
     publish() { assert.fail('a report run never publishes'); },
     out: { write(text) { said.push(text); } }, err: { write(text) { assert.fail(text); } },
@@ -212,7 +261,7 @@ test('--open-pr: a refresh pull request open over 7 days fails the run naming it
   const now = Date.parse('2026-11-14T00:00:00Z');
   const errors = [];
   const at = days => new Date(now - days * 86400000).toISOString();
-  const deps = open => ({ now, out: { write() {} }, err: { write(text) { errors.push(text); } }, readRun: () => run,
+  const deps = open => ({ now, out: { write() {} }, err: { write(text) { errors.push(text); } }, readRuns: () => [run],
     publish() { assert.fail('an open refresh pull request blocks a second one'); }, pullsFor: openPulls(...open) });
   assert.equal(refresh.main(['--open-pr'], deps([{ number: 41, headRefName: `${refresh.REFRESH_BRANCH_PREFIX}1`, createdAt: at(7) }])), 0, 'seven days is still within its time');
   assert.deepEqual(errors, []);
@@ -226,7 +275,7 @@ test('--open-pr opens nothing while an earlier shard timing pull request is open
   const asked = [];
   const deps = {
     out: { write(text) { out.push(text); } }, err: { write(text) { assert.fail(text); } },
-    readRun: () => run,
+    readRuns: () => [run],
     publish() { assert.fail('an open refresh pull request blocks a second one'); },
     pullsFor(root) { asked.push(root); return openPulls({ number: 41 })(); },
   };
@@ -259,7 +308,7 @@ for (const [system, ratio, expected] of [['linux', 1.38, false], ['linux', 1.50,
     for (const name of shards.SYSTEMS) current.systems[name].shards[0].files = FILES.slice(0, 3);
     const measured = { linux: { ...even }, windows: { ...even } };
     for (const file of FILES.slice(0, 3)) measured[system][file] = 10 * ratio;
-    const plan = refresh.planRefresh(current, FILES, measured);
+    const plan = refresh.planRefresh(current, FILES, oneRun(measured));
     assert.equal(plan.refresh, expected);
     assert.equal(plan.findings.length, expected ? 1 : 0);
     if (expected) assert.match(plan.findings[0], new RegExp(`^${system}: slowest shard`));
@@ -269,7 +318,7 @@ for (const [system, ratio, expected] of [['linux', 1.38, false], ['linux', 1.50,
 
 test('generated candidate body names the scripted carry route, its limits and the lines the finder reads', () => {
   const { prBody } = loadWithCommands('refresh-shard-timings.cjs', ['prBody'], spawnSync, __dirname);
-  const body = prBody({ databaseId: 123, headSha: 'a'.repeat(40) }, { findings: ['linux: trigger crossed'] });
+  const body = prBody([{ databaseId: 123, headSha: 'a'.repeat(40) }], { findings: ['linux: trigger crossed'] });
   assert.ok(body.includes('node <Toolkit>/repo/scripts/refresh-shard-timings.cjs --repo-root <checkout> --open-pr'));
   assert.match(body, /Review route: scripted carry \(shard-timings\)/);
   assert.match(body, /manifest-only redistribution.*budgets and every shard unchanged.*green on Linux and Windows/);
@@ -285,7 +334,7 @@ test('generated candidate body names the scripted carry route, its limits and th
 test('generated candidate body carries the UAT line the merge check and train finder read', () => {
   const { prBody } = loadWithCommands('refresh-shard-timings.cjs', ['prBody'], spawnSync, __dirname);
   const { uatVerdict } = require('../scripts/toolkit-auto-merge-eligible.cjs');
-  const body = prBody({ databaseId: 123, headSha: 'a'.repeat(40) }, { findings: ['linux: trigger crossed'] });
+  const body = prBody([{ databaseId: 123, headSha: 'a'.repeat(40) }], { findings: ['linux: trigger crossed'] });
   const uat = uatVerdict(body);
   assert.equal(uat.state, 'NOT_REQUIRED', uat.problem || 'no UAT line');
   assert.ok(uat.ready);
@@ -329,7 +378,7 @@ for (const mode of ['after-fetch', 'before-worktree', 'fetch-failure', 'resoluti
         return result;
       };
       const { openPr } = loadWithCommands('refresh-shard-timings.cjs', ['openPr'], invoke, fixture.root);
-      assert.throws(() => openPr(fixture.repo, { headSha: fixture.intended, databaseId: 123 }, { write(text) { output.push(text); } }), mode === 'cleanup-failure' ? /git worktree failed: injected worktree failure/ : mode.endsWith('failure') ? /failed/ : /stop after inspecting candidate/);
+      assert.throws(() => openPr(fixture.repo, [{ headSha: fixture.intended, databaseId: 123 }], { write(text) { output.push(text); } }), mode === 'cleanup-failure' ? /git worktree failed: injected worktree failure/ : mode.endsWith('failure') ? /failed/ : /stop after inspecting candidate/);
       assert.equal(git(fixture.repo, ['rev-parse', 'HEAD']), fixture.initialCommit, 'caller HEAD stays unchanged');
       if (!mode.endsWith('failure')) {
         assert.deepEqual(candidate, [fixture.intended, ''], 'its own commit, on no branch');
@@ -358,15 +407,16 @@ for (const mode of ['after-fetch', 'before-worktree', 'fetch-failure', 'resoluti
 
 test('the Toolkit root reads toolkit-tests.yml and Toolkit Tests runs and writes the test config', () => {
   const calls = [];
-  const { latestGreenRun, prBody } = loadWithCommands('refresh-shard-timings.cjs', ['latestGreenRun', 'prBody'], (program, args) => {
+  const { greenRuns, prBody } = loadWithCommands('refresh-shard-timings.cjs', ['greenRuns', 'prBody'], (program, args) => {
     calls.push([program, ...args]);
     if (args[1] === 'list') return { status: 0, stdout: JSON.stringify([{ databaseId: 1 }]) };
     return { status: 0, stdout: JSON.stringify({ databaseId: 2, conclusion: 'success', workflowName: 'Toolkit Test Shards' }) };
   }, os.tmpdir());
-  latestGreenRun(shards.ROOT, null);
-  assert.deepEqual(calls[0], ['gh', 'run', 'list', '--workflow', 'toolkit-tests.yml', '--branch', 'main', '--event', 'push', '--status', 'success', '--limit', '1', '--json', 'databaseId,headSha,conclusion,headBranch,workflowName']);
-  assert.throws(() => latestGreenRun(shards.ROOT, '2'), /^Error: run 2 is not a finished Toolkit Tests run$/);
-  assert.equal(prBody({ databaseId: 123, headSha: 'a'.repeat(40) }, { findings: [] }).split('\n')[0], 'Refreshes the measured test times in `.github/toolkit-tests.json` from the test summaries of Toolkit Tests run 123 on main (aaaaaaa).');
+  greenRuns(shards.ROOT, [], 0);
+  assert.deepEqual(calls[0], ['gh', 'run', 'list', '--workflow', 'toolkit-tests.yml', '--branch', 'main', '--event', 'push', '--status', 'success', '--limit', '5', '--json', 'databaseId,headSha,conclusion,headBranch,workflowName,createdAt']);
+  assert.throws(() => greenRuns(shards.ROOT, ['2'], 0), /^Error: run 2 is not a finished Toolkit Tests run$/);
+  assert.equal(prBody([{ databaseId: 123, headSha: 'a'.repeat(40) }], { findings: [] }).split('\n')[0], 'Refreshes the measured test times in `.github/toolkit-tests.json` to each file\'s middle time in the test summaries of Toolkit Tests run on main: 123 (aaaaaaa).');
+  assert.match(prBody([{ databaseId: 124, headSha: 'b'.repeat(40) }, { databaseId: 123, headSha: 'a'.repeat(40) }], { findings: [] }), /^.* of Toolkit Tests runs on main, newest first: 124 \(bbbbbbb\), 123 \(aaaaaaa\)\.$/m, 'every run read is named');
 });
 
 // Git answers one push to `origin` with a new push for each member of a remote group of that name, so a
@@ -400,7 +450,7 @@ test('--open-pr: a remote group in the computer\'s git settings stops the refres
     return spawnSync(program, args, options);
   };
   const { openPr } = loadWithCommands('refresh-shard-timings.cjs', ['openPr'], invoke, fixture.root);
-  const open = (headSha) => openPr(fixture.repo, { headSha, databaseId: 123 }, { write() {} });
+  const open = (headSha) => openPr(fixture.repo, [{ headSha, databaseId: 123 }], { write() {} });
   const who = '[user]\n\tname = Shard test\n\temail = shard@example.com\n';
   fs.writeFileSync(settings, who);
   assert.throws(() => open('a'.repeat(40)), /no push runs in this test/, 'with no group the refresh reaches its push');

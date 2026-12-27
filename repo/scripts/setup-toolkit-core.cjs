@@ -471,12 +471,12 @@ function setupPlan(options = {}) {
         commands: [
           `git clone --branch ${repoBranch} ${quote(shownRemote)} ${quote(repoRoot)} # only if missing`,
           'git status --short',
-          `git switch ${repoBranch}`,
+          `git switch --no-overwrite-ignore ${repoBranch}`,
           `git fetch origin ${repoBranch}`,
-          'git merge --ff-only FETCH_HEAD',
+          'git merge --ff-only --no-overwrite-ignore FETCH_HEAD',
           'node --test repo/tests/toolkit-local-bridge-hook-light.test.cjs'
         ],
-        stop_if: 'the managed checkout is dirty, remote is unexpected, fetch fails, update is not fast-forward, or hook-light validation fails'
+        stop_if: 'the managed checkout is dirty, remote is unexpected, fetch fails, update is not fast-forward, a file git ignores is in its way, or hook-light validation fails'
       },
       host === 'claude-code' ? (choices.claudePluginBehavior === 'install' ? {
         id: 'claude_native_plugin_install',
@@ -3351,7 +3351,8 @@ function updateBeforeChoices(args) {
 
 // The user's own clone of Toolkit (the folder setup was started from), when it is not the managed
 // checkout: fast-forward it to the default branch if it is clean and on that branch, else skip with the
-// reason. It never resets, forces, stashes or switches branches.
+// reason. It never resets, forces, stashes or switches branches, and git stops, naming the file, where the update
+// would write over one that git ignores (its default is to write over it).
 function fastForwardLocalClone(args, startFolder = process.env[SETUP_START_FOLDER_ENV] || process.cwd()) {
   const top = runGitCapture(startFolder, ['rev-parse', '--show-toplevel'], 'find the local Toolkit clone', true, true);
   if (!top) return null;
@@ -3370,7 +3371,7 @@ function fastForwardLocalClone(args, startFolder = process.env[SETUP_START_FOLDE
   if (fetched.status !== 0) return { status: 'skipped', reason: 'git fetch failed' };
   const before = runGitCapture(clone, ['rev-parse', 'HEAD'], 'read the local clone head', true, true);
   const step = (label, ...gitArgs) => runCommand(label, 'git', [...gitArgs, `origin/${args.repoBranch}`], { cwd: clone, capture: true, timeout: 120000, allowFailure: true, quiet: true });
-  const merged = step('fast-forward the local clone', 'merge', '--ff-only');
+  const merged = step('fast-forward the local clone', 'merge', '--ff-only', '--no-overwrite-ignore');
   const after = runGitCapture(clone, ['rev-parse', 'HEAD'], 'read the local clone head', true, true);
   const moved = before && after && after !== before;
   // Git that could not say what it did ends as failed, moved or not: then only the clone itself tells. The merge's own
@@ -3448,7 +3449,7 @@ function verifyAndUpdateTrustedRepo(args, validationResults) {
     throw new Error(`Unexpected origin remote for managed Toolkit source checkout: ${remote}`);
   }
 
-  whileManagedTreeMoves(args, () => runCommand(`git switch ${args.repoBranch}`, 'git', ['switch', args.repoBranch], { cwd: args.repoRoot, capture: true, timeout: 60000 }));
+  whileManagedTreeMoves(args, () => runCommand(`git switch ${args.repoBranch}`, 'git', ['switch', '--no-overwrite-ignore', args.repoBranch], { cwd: args.repoRoot, capture: true, timeout: 60000 }));
   const branch = runGitCapture(args.repoRoot, ['branch', '--show-current'], 'git branch --show-current');
   if (branch !== args.repoBranch) throw new Error(`Expected managed source branch ${args.repoBranch}, found ${branch || '<detached>'}`);
 
@@ -3474,7 +3475,7 @@ function verifyAndUpdateTrustedRepo(args, validationResults) {
   });
   if (![0, 1].includes(ancestor.status)) throw new Error(`git merge-base --is-ancestor HEAD FETCH_HEAD did not finish. ${ancestor.wordsMissing || ancestor.stderr.trim()}`);
   if (ancestor.status !== 0) throw new Error(`Managed source checkout cannot fast-forward from ${headBefore} to ${fetchedCommit}`);
-  whileManagedTreeMoves(args, () => runCommand('git merge --ff-only FETCH_HEAD', 'git', ['merge', '--ff-only', 'FETCH_HEAD'], { cwd: args.repoRoot, capture: true, timeout: 120000 }));
+  whileManagedTreeMoves(args, () => runCommand('git merge --ff-only FETCH_HEAD', 'git', ['merge', '--ff-only', '--no-overwrite-ignore', 'FETCH_HEAD'], { cwd: args.repoRoot, capture: true, timeout: 120000 }));
   runManagedHookLightValidation(args, validationResults);
   const headAfter = runGitCapture(args.repoRoot, ['rev-parse', 'HEAD'], 'git rev-parse HEAD');
   return {

@@ -69,13 +69,15 @@ const REPO_NAME = /^[A-Za-z0-9._-]{1,100}$/;
 // Text that names a place on someone's computer, beyond the home folders the personal-data guard
 // already finds. A slash command (/loop) or a URL path is not one of these.
 const LOCAL_PATHS = Object.freeze([
-  /(?:^|[^A-Za-z0-9])[A-Za-z]:[\\/]/,
-  /\\/,
-  /(?:^|[\s("'`=,;:])~[\\/]/,
-  /(?:^|[\s("'`=,;])\/(?:home|Users|root|tmp|mnt|var|private|opt|etc|srv|workspace|Volumes)(?:\/|$|[\s"'`),;])/,
-  /\$env:|\$\{?HOME\b|%[A-Za-z_][A-Za-z0-9_]*%/i,
+  /(?:^|[^A-Za-z0-9])[A-Za-z](?::|%3A)(?:[\\/]|%5C|%2F)/i,
+  /(?<![\w\\])\\\\[\w.$-]+\\|(?<![:\w/])\/\/[\w.-]+\/[\w.$-]+/,
+  /\b(?:Users|home|AppData)\\\w|\bAppData\//i,
+  /(?<![\w~])~(?:[a-z_][\w-]*)?[\\/]/i,
+  /(?<![\w./>}~])\/(?:(?:home|Users|root|tmp|mnt|var|private|opt|etc|srv|workspaces?|Volumes)(?![\w.-])|(?:usr|media|data|cygdrive|Library|Applications|System|[a-z])\/\w)/i,
+  /\$env:|\$\{?(?:HOME|USERPROFILE|(?:LOCAL)?APPDATA|TE?MP|TMPDIR)\b|%[A-Za-z_][A-Za-z0-9_]*%/i,
   /\bfile:\/\//i,
 ]);
+const namesLocalPath = text => LOCAL_PATHS.some(pattern => pattern.test(text));
 
 // A long unbroken run of token characters with upper case, lower case and digits looks like a
 // credential even when no provider format names it. Lower-case hex (commit hashes) does not.
@@ -86,7 +88,7 @@ function textProblem(text) {
   if (text !== text.trim()) return 'edge-space';
   if (text.length < MIN_TEXT) return 'too-short';
   if (text.length > MAX_TEXT) return 'too-long';
-  if (LOCAL_PATHS.some(pattern => pattern.test(text))) return 'local-path';
+  if (text.includes('\\') || namesLocalPath(text)) return 'local-path';
   for (const pattern of PATTERNS) {
     pattern.regex.lastIndex = 0;
     if (pattern.regex.test(text)) return 'secret-shaped';
@@ -418,5 +420,5 @@ if (require.main === module) process.exitCode = main(process.argv.slice(2));
 
 module.exports = Object.freeze({
   SCHEMA, GROUP_SCHEMA, KEYS, KINDS, FOUND_BY, MIN_TEXT, MAX_TEXT, MAX_LINE_BYTES, MAX_FILE_BYTES,
-  EscapeLedger, canonicalLine, entryErrors, formatError, ledgerPath, main, readLedger, summarise, textProblem,
+  EscapeLedger, canonicalLine, entryErrors, formatError, ledgerPath, main, namesLocalPath, readLedger, summarise, textProblem,
 });
