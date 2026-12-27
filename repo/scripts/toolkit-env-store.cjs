@@ -55,23 +55,27 @@ function sortedNames(names) {
 // How long each start of Windows PowerShell may take. A computer at full load has needed over 30 seconds for one, so
 // a start stopped at its limit gets one more try with more room. Together they stay inside a test file's 120 seconds.
 const POWERSHELL_TRIES_MS = Object.freeze([30000, 60000]);
-// The code of an error that says time ran out, never that Windows refused.
+// The code of an error that says this computer was too busy, never that Windows refused. Run again, it may work.
 const OUT_OF_TIME = 'out-of-time';
+// How a start of Windows PowerShell fails when the computer is too busy for it, and what to call that.
+const TOO_BUSY = Object.freeze({ ETIMEDOUT: 'ran out of time', ENOMEM: 'ran out of memory', EAGAIN: 'ran out of memory' });
 
 // Runs one of toolkit env's own scripts in the built-in Windows PowerShell: { answer, error }. `read` turns what the
 // program gave into its answer, or null when it gave none; `error` is why the program itself could not be started. Each
 // script does the same when run twice, since a stopped one may have finished its work. `doing` ends the sentence that
-// says time ran out. The input holds values, so no message repeats what went in or came out.
+// says time or memory ran out. The input holds values, so no message repeats what went in or came out.
 function runWindowsScript(script, input, { read, doing, flags = [], environment = process.env, spawn = spawnSync, tries = POWERSHELL_TRIES_MS, ...options }) {
   const root = environment.SystemRoot || environment.SYSTEMROOT || environment.windir || 'C:\\Windows';
   const powershell = path.win32.join(root, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
   const args = ['-NoLogo', '-NoProfile', '-NonInteractive', ...flags, '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')];
+  let busy;
   for (const timeout of tries) {
     const result = spawn(powershell, args, { ...options, input, encoding: 'utf8', windowsHide: true, timeout });
     const answer = read(result);
-    if (answer !== null || result.error?.code !== 'ETIMEDOUT') return { answer, error: result.error };
+    busy = TOO_BUSY[result.error?.code];
+    if (answer !== null || !busy) return { answer, error: result.error };
   }
-  throw new EnvStoreError(`This computer ran out of time ${doing}.`, OUT_OF_TIME);
+  throw new EnvStoreError(`This computer ${busy} ${doing}.`, OUT_OF_TIME);
 }
 
 // The Win32 credential calls, compiled by the built-in Windows PowerShell on each run. The request

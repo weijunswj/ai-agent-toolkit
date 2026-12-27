@@ -202,18 +202,32 @@ function copyToClipboard(text, { platform = process.platform, ...options } = {})
   }).answer);
 }
 
+// In a folder that something else made under the right name, until it is private.
+const NOT_PRIVATE_YET = 'not-private-yet';
+
 function ensurePrivateDirectory(directory, options = {}) {
-  if (fs.existsSync(directory)) return;
-  // Made private under another name first, since a folder that has the right name is taken as private from then on.
-  const fresh = `${directory}.${crypto.randomBytes(4).toString('hex')}.tmp`;
-  fs.mkdirSync(fresh, { recursive: true, mode: 0o700 });
-  try {
-    if (!restrictToCurrentUser(fresh, true, options)) throw new EnvError('Toolkit could not make a private folder for this, so it stopped.');
-    // Another command may have made the folder in the meantime.
-    try { fs.renameSync(fresh, directory); } catch (error) { if (!fs.existsSync(directory)) throw error; }
-  } finally {
-    try { fs.rmdirSync(fresh); } catch { /* it has its right name now */ }
+  const limit = (folder) => { if (!restrictToCurrentUser(folder, true, options)) throw new EnvError('Toolkit could not make a private folder for this, so it stopped.'); };
+  const isThere = () => {
+    const found = fs.lstatSync(directory, { throwIfNoEntry: false });
+    if (found && !found.isDirectory()) throw new EnvError(`A link or a file has the place of Toolkit's private folder "${path.basename(directory)}", so nothing was written. Move it away, then run this again.`);
+    return Boolean(found);
+  };
+  const mark = path.join(directory, NOT_PRIVATE_YET);
+  if (isThere()) { if (!fs.existsSync(mark)) return; } else {
+    // Made private under another name first, since a folder that has the right name is taken as private from then on.
+    const fresh = `${directory}.${crypto.randomBytes(4).toString('hex')}.tmp`;
+    fs.mkdirSync(fresh, { recursive: true, mode: 0o700 });
+    try {
+      limit(fresh);
+      try { fs.renameSync(fresh, directory); return; } catch (error) { if (!isThere()) throw error; }
+    } finally {
+      try { fs.rmdirSync(fresh); } catch { /* it has its right name now */ }
+    }
+    // Something else made the folder in the meantime. The mark stays when this stops, so the next run does not trust it.
+    fs.writeFileSync(mark, '');
   }
+  limit(directory);
+  fs.rmSync(mark, { force: true });
 }
 
 function writeJsonAtomically(file, value) {
@@ -227,9 +241,10 @@ function writeJsonAtomically(file, value) {
   }
 }
 
-// Names-only record: each key Toolkit saved (with times), each MCP entry connected to a key, and the
-// layout of the edit file (comment lines, key names and blank lines). Assignment values never
-// enter the layout. Comments are screened, but arbitrary prose cannot be certified secret-free.
+// Names-only record: each key Toolkit saved (with times), each MCP entry connected to a key, the names
+// the key backup is still owed (toolkit-env-backup-commands.cjs), and the layout of the edit file (comment
+// lines, key names and blank lines). Assignment values never enter the layout. Comments are screened, but
+// arbitrary prose cannot be certified secret-free.
 class EnvManifest {
   #file; #now;
 
@@ -245,12 +260,12 @@ class EnvManifest {
     let parsed;
     try { parsed = JSON.parse(fs.readFileSync(this.#file, 'utf8')); }
     catch (error) {
-      if (error.code === 'ENOENT') return { schema: MANIFEST_SCHEMA, names: {}, bindings: [], layout: [] };
+      if (error.code === 'ENOENT') return { schema: MANIFEST_SCHEMA, names: {}, bindings: [], layout: [], backup_owed: {} };
       throw new EnvError('The Toolkit env record (~/.ai-agent-toolkit/env/manifest.json) could not be read.');
     }
     if (parsed?.schema !== MANIFEST_SCHEMA) throw new EnvError('The Toolkit env record has an unknown format.');
     const layout = checkedLayout(parsed.layout === undefined ? [] : parsed.layout);
-    return { schema: MANIFEST_SCHEMA, names: parsed.names || {}, bindings: Array.isArray(parsed.bindings) ? parsed.bindings : [], layout };
+    return { schema: MANIFEST_SCHEMA, names: parsed.names || {}, bindings: Array.isArray(parsed.bindings) ? parsed.bindings : [], layout, backup_owed: parsed.backup_owed || {} };
   }
 
   // Re-reads the record, applies the change and replaces the file in one step.
@@ -870,13 +885,16 @@ class ToolkitEnv {
   #feeder(id) { return this.#feeders.find((feeder) => feeder.id === id); }
 
   // The one delete path's backup side: drops the entries of keys whose edit-file line was deleted, after
-  // the store delete read back. Returns the lines to report when it could not.
+  // the store delete read back. Returns the lines to report when it could not. Out of time it throws, so the edit stays
+  // open and the same save, run again, drops them.
   #dropFromBackup(names) {
     if (!this.#backup || !names.length) return [];
     try {
       this.#backup.dropForEditSave(names);
+      this.#backups.settled(names);
       return [];
     } catch (error) {
+      if (error.code === OUT_OF_TIME) throw error;
       return [this.#backups.failure(`still holds ${names.join(', ')}`, error)];
     }
   }
@@ -1234,27 +1252,34 @@ class ToolkitEnv {
       if (snapshot.has(name) ? !stored.has(name) || elsewhere(name) : stored.has(name)) conflicts.push(name);
       else writes.set(name, entry.value);
     }
+    // Stored by an earlier try of this same save that stopped before it was done: the store has the file's value,
+    // which is not the one this tab last knew, and no command recorded a save of it.
+    const landed = [...parsed.entries].filter(([name, entry]) => !entry.kept && !entry.empty && current.get(name) === entry.value
+      && !((record.names[name]?.updated_at || '') > state.baseline_at)
+      && (name in hashes ? hashes[name] !== sha256(Buffer.from(entry.value, 'utf8')) : !snapshot.has(name))).map(([name]) => name);
     const removals = [...snapshot].filter((name) => !parsed.entries.has(name) && stored.has(name)).sort();
     conflicts.push(...removals.filter(elsewhere));
     if (conflicts.length) return { ok: false, conflicts: [...new Set(conflicts)].sort() };
     // An emptied tab (select all, delete, save) removes every key it listed; a key added elsewhere
     // meanwhile must not turn that into an allowed save.
     if (removals.length && removals.length === [...snapshot].filter((name) => stored.has(name)).length) return { ok: false, removeAll: true };
-    if (writes.size) {
-      this.#store.writeAll(writes);
-      const after = this.#store.readAll([...writes.keys()]);
-      const failed = [...writes.keys()].filter((name) => after.get(name) !== writes.get(name)).sort();
-      if (failed.length) throw new EnvError(`The store did not keep ${failed.join(', ')}; check it with ${this.commandLine('status')}.`);
-    }
-    const sealed = this.#backups.keep(writes);
-    // A deleted line removes its key in this same save, after the writes have been read back.
-    for (const name of removals) this.#store.removeForEditSave(name);
-    // A name another command saves after this listing is recorded after listedAt, so it is never dropped below.
-    const listedAt = this.#now().toISOString();
-    const left = this.#store.list();
-    const stuck = removals.filter((name) => left.includes(name));
-    if (stuck.length) throw new EnvError(`The store did not remove ${stuck.join(', ')}; check it with ${this.commandLine('status')}.`);
-    const unsealed = this.#dropFromBackup(removals);
+    const { sealed, listedAt, left } = this.#backups.owing({ removed: removals }, () => {
+      const kept = this.#backups.save(writes, { record: false }); // noted in the record below, with the rest
+      // A deleted line removes its key in this same save, after the writes have been read back.
+      for (const name of removals) this.#store.removeForEditSave(name);
+      // A name another command saves after this listing is recorded after its time, so it is never dropped below.
+      const at = this.#now().toISOString();
+      const names = this.#store.list();
+      const stuck = removals.filter((name) => names.includes(name));
+      if (stuck.length) throw new EnvError(`The store did not remove ${stuck.join(', ')}; check it with ${this.commandLine('status')}.`);
+      return { sealed: kept, listedAt: at, left: names };
+    });
+    // With them go the lines an earlier save deleted before it stopped, unless the key is stored again.
+    const owed = this.#backups.owedRemovals();
+    this.#backups.settled(owed.filter((name) => left.includes(name)));
+    const late = owed.filter((name) => !left.includes(name) && !removals.includes(name));
+    const unsealed = this.#dropFromBackup([...removals, ...late].sort());
+    const removed = [...removals, ...late.filter((name) => snapshot.has(name) && !parsed.entries.has(name))].sort();
     // A name the backup holds is a wiped key waiting for restore, not an old one, so it stays listed.
     const held = this.#backups.heldNames();
     const placeholders = skipped.map(({ name }) => name).filter((name) => !left.includes(name));
@@ -1262,7 +1287,7 @@ class ToolkitEnv {
     let forgotten = [];
     this.#manifest.update((current, now) => {
       at = now;
-      this.#manifest.touch(current, [...writes.keys()], now);
+      this.#manifest.touch(current, [...writes.keys(), ...landed], now);
       // The record keeps only names with a stored value, and placeholders whose empty line is in this
       // file: a deleted line's key, a placeholder whose line was deleted, and a name whose value went
       // outside a save (a Windows wipe, a delete by hand) all leave, unless the key backup holds it (or
@@ -1270,15 +1295,15 @@ class ToolkitEnv {
       // never touched here.
       const gone = Object.keys(current.names).filter((name) => !left.includes(name) && !placeholders.includes(name)
         && !((current.names[name]?.updated_at || '') > listedAt)
-        && (removals.includes(name) || current.names[name]?.placeholder === true || (held !== null && !held.has(name))));
-      forgotten = gone.filter((name) => !removals.includes(name) && current.names[name]?.placeholder !== true).sort();
+        && (removed.includes(name) || current.names[name]?.placeholder === true || (held !== null && !held.has(name))));
+      forgotten = gone.filter((name) => !removed.includes(name) && current.names[name]?.placeholder !== true).sort();
       for (const name of gone) delete current.names[name];
       for (const name of placeholders) current.names[name] = { placeholder: true, added_at: current.names[name]?.added_at || now };
       current.layout = storedLayout(parsed.layout, [...left, ...placeholders]);
     });
     const kept = listed.filter((name) => left.includes(name));
     // App entries that read a removed key stop connecting; done says so, by name.
-    const notes = removals.flatMap((name) => {
+    const notes = removed.flatMap((name) => {
       const users = record.bindings.filter((binding) => binding.name === name)
         .map((binding) => `${this.#feeder(binding.harness)?.label || binding.harness} (${binding.server})`);
       return users.length ? [`${users.join(' and ')} will stop connecting until you add ${name} again.`] : [];
@@ -1288,14 +1313,14 @@ class ToolkitEnv {
     return {
       ok: true,
       notes,
-      backupTrouble: sealed.lines.length + unsealed.length > 0,
+      backupTrouble: sealed.missed.length + unsealed.length > 0,
       at,
       snapshot: kept.sort(),
       // What each listed key now holds: this save's value, or the stored one it left alone.
       hashes: valueHashes(new Map(kept.map((name) => [name, writes.has(name) ? writes.get(name) : current.get(name)]))),
-      changed: [...writes.keys()].filter((name) => stored.has(name)).sort(),
-      added: [...writes.keys()].filter((name) => !stored.has(name)).sort(),
-      removed: removals,
+      changed: [...[...writes.keys()].filter((name) => stored.has(name)), ...landed.filter((name) => snapshot.has(name))].sort(),
+      added: [...[...writes.keys()].filter((name) => !stored.has(name)), ...landed.filter((name) => !snapshot.has(name))].sort(),
+      removed,
       skipped,
     };
   }
@@ -1365,19 +1390,10 @@ class ToolkitEnv {
     const names = [...values.keys()].sort();
     const before = this.#store.readAll(names);
     const changes = new Map(names.filter((name) => before.get(name) !== values.get(name)).map((name) => [name, values.get(name)]));
-    let backupLines = [];
-    if (changes.size) {
-      this.#store.writeAll(changes);
-      const after = this.#store.readAll([...changes.keys()]);
-      const failed = [...changes.keys()].filter((name) => after.get(name) !== changes.get(name));
-      if (failed.length) throw new EnvError(`The store did not keep ${failed.join(', ')}; check it with ${this.commandLine('status')}.`);
-      this.#manifest.update((record, at) => this.#manifest.touch(record, [...changes.keys()], at));
-      backupLines = this.#backups.keep(changes).lines;
-    }
     return {
       changed: [...changes.keys()].filter((name) => before.has(name)),
       added: [...changes.keys()].filter((name) => !before.has(name)),
-      backupLines,
+      backupLines: this.#backups.save(changes).lines,
     };
   }
 
@@ -1547,7 +1563,7 @@ class ToolkitEnv {
     let stored;
     try { stored = this.#store.list({ once: true }); }
     catch (error) {
-      if (error.code === OUT_OF_TIME) return { state: 'action', summary: `${this.#store.backend} was not read: this computer ran out of time.`, actions: [...actions, `Run ${this.commandLine('status')} to check your keys when this computer is less busy.`] };
+      if (error.code === OUT_OF_TIME) return { state: 'action', summary: `${this.#store.backend} was not read: this computer was too busy.`, actions: [...actions, `Run ${this.commandLine('status')} to check your keys when this computer is less busy.`] };
       return { state: 'action', summary: `${this.#store.backend} could not be reached.`, actions: [...actions, error instanceof EnvStoreError ? error.message : `Run ${this.commandLine('status')} to see why.`] };
     }
     const missing = [...new Set(record.bindings.map((binding) => binding.name).filter((name) => !stored.includes(name)))].sort();
@@ -1595,14 +1611,7 @@ class ToolkitEnv {
     for (const name of differs) candidates.delete(name);
     const already = [...candidates.keys()].filter((name) => stored.get(name) === candidates.get(name));
     const toWrite = new Map([...candidates].filter(([name]) => !already.includes(name)));
-    if (toWrite.size) {
-      this.#store.writeAll(toWrite);
-      const back = this.#store.readAll([...toWrite.keys()]);
-      const failed = [...toWrite.keys()].filter((name) => back.get(name) !== toWrite.get(name));
-      if (failed.length) throw new EnvError(`Read-back failed for ${failed.join(', ')}. Nothing else was changed; keep ${this.#paths.show(file)}.`);
-      this.#manifest.update((record, at) => this.#manifest.touch(record, [...toWrite.keys()], at));
-    }
-    const sealed = this.#backups.keep(toWrite);
+    const sealed = this.#backups.save(toWrite, { refused: (names) => `Read-back failed for ${names}. Nothing else was changed; keep ${this.#paths.show(file)}.` });
     out.push(`imported: ${toWrite.size} name${toWrite.size === 1 ? '' : 's'}${toWrite.size ? ` (${[...toWrite.keys()].sort().join(', ')})` : ''}`, ...sealed.lines);
     if (already.length) out.push(`already in the store with the same value: ${already.sort().join(', ')}`);
     if (differs.length) out.push(`kept the store's value (it differs from the file): ${differs.sort().join(', ')}`);

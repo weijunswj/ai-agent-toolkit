@@ -21,6 +21,7 @@ const { WindowsCredentialStore } = require('../scripts/toolkit-env-store.cjs');
 const VALUE = sentinel();
 const KEY = 'X1_TEST_SLOW_KEY';
 const failed = (code) => Object.assign(new Error(`spawnSync powershell.exe ${code}`), { code });
+const full = { status: null, stdout: '', stderr: '', error: failed('ENOMEM') };
 const slow = (stdout = '') => ({ status: null, signal: 'SIGTERM', stdout, stderr: '', error: failed('ETIMEDOUT') });
 const said = (stdout, status = 0) => ({ status, stdout, stderr: '' });
 const [OK, NO, GONE] = [said('ok'), said('', 3), { status: null, stdout: null, stderr: null, error: failed('ENOENT') }];
@@ -81,6 +82,11 @@ const retire = (...rounds) => async (t) => {
 };
 const target = (options) => Buffer.from(JSON.parse(options.input).path, 'base64').toString('utf8');
 
+// While PowerShell limits Toolkit's own folder, something else puts a folder, or a link, in the place it is for.
+const placeOf = (options) => target(options).replace(/\.[0-9a-f]{8}\.tmp$/, '');
+const meanwhile = () => (options) => { fs.mkdirSync(placeOf(options)); fs.writeFileSync(path.join(placeOf(options), 'in-use'), ''); return OK; };
+const linked = (options) => { const open = path.join(path.dirname(path.dirname(placeOf(options))), 'open'); fs.mkdirSync(open, { recursive: true }); fs.symlinkSync(open, placeOf(options), 'junction'); return OK; };
+
 const TIME = 'ran out of time';
 const ROWS = [
   ['a second try', 'a slow first folder', folder(slow(), OK), /^made\n2 starts\nleft: edit$/],
@@ -109,7 +115,18 @@ const ROWS = [
   ['a folder of the right name is private', 'out of time, and asked again', twice([slow(), slow()], [OK]), /^made\n1 starts$/],
   ['a folder of the right name is private', 'refused while another program keeps a file in it', twice([(options) => { fs.writeFileSync(path.join(target(options), 'in-use'), ''); return NO; }], [NO]), /could not make a private folder[\s\S]*1 starts$/],
   ['a folder of the right name is private', 'the folder went away before it got its name', folder((options) => { fs.rmdirSync(target(options)); return OK; }), /^Error: ENOENT[\s\S]*left: nothing$/],
-  ['a folder of the right name is private', 'another command made it in the meantime', folder((options, home) => { fs.mkdirSync(path.join(home, 'env', 'edit'), { recursive: true }); return OK; }), /^made\n1 starts\nleft: edit$/],
+  ['a folder that something else made', 'it is made private too', folder(meanwhile(), OK), /^made\n2 starts\nleft: edit$/],
+  ['a folder that something else made', 'it cannot be made private', folder(meanwhile(), NO), /could not make a private folder[\s\S]*2 starts\nleft: edit$/],
+  ['a folder that something else made', 'time ran out, and the next run does not trust it', twice([meanwhile(), slow(), slow()], [NO]), /could not make a private folder[\s\S]*1 starts$/],
+  ['a folder that something else made', 'time ran out, and the next run makes it private', twice([meanwhile(), slow(), slow()], [OK]), /^made\n1 starts$/],
+  ['a folder that something else made', 'made private on the second run, it is not asked for again', twice([meanwhile(), OK], []), /^made\n0 starts$/],
+  ['a folder that something else made', 'a link to another folder', folder(linked), /A link or a file has the place of Toolkit's private folder "edit", so nothing was written\. Move it away, then run this again\.\n1 starts\nleft: edit$/],
+  ['a folder that something else made', 'the link is still there on the next run', twice([linked], []), /A link or a file has the place[\s\S]*0 starts$/],
+
+  ['no memory is not a refusal', 'the folder, and then there is room', folder(full, OK), /^made\n2 starts\nleft: edit$/],
+  ['no memory is not a refusal', 'the folder, twice', folder(full, full), /ran out of memory making a private folder, so nothing was written in it\.\n2 starts\nleft: nothing$/],
+  ['no memory is not a refusal', 'the clipboard, and then time runs out', show(full, slow()), new RegExp(`^1 This computer ${TIME} copying the value[\\s\\S]*Run it again\\.`)],
+  ['no memory is not a refusal', 'the store', store(list, full, full), /ran out of memory waiting for Windows Credential Manager\.\n2 starts$/],
 
   ['a retire that moves nothing', 'out of time at the backups folder', retire([slow(), slow()]), new RegExp(`^1 [\\s\\S]*${TIME}[\\s\\S]*Run it again\\.[\\s\\S]*still there; backups: 0$`)],
   ['a retire that moves nothing', 'out of time at the file', retire([OK, slow(), slow()]), new RegExp(`^1 [\\s\\S]*${TIME} limiting the file to your account, so nothing was moved\\. Run it again\\.[\\s\\S]*still there; backups: 0$`)],
@@ -156,6 +173,6 @@ test('the install check tries once and says that time ran out, not that the stor
   const it = new WindowsCredentialStore({ prefix: 'ai-agent-toolkit-test/slow' });
   h.store.list = (options) => it.list(options);
   const late = await on([slow()], () => JSON.stringify(h.env.health()));
-  assert.match(late, /"state":"action","summary":"Test store was not read: this computer ran out of time\."[\s\S]*toolkit-env[\s\S]*status to check your keys[\s\S]*\n1 starts$/);
+  assert.match(late, /"state":"action","summary":"Test store was not read: this computer was too busy\."[\s\S]*toolkit-env[\s\S]*status to check your keys[\s\S]*\n1 starts$/);
   assert.match(await on([said('', 1)], () => JSON.stringify(h.env.health())), /could not be reached/);
 });
