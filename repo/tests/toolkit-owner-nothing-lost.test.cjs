@@ -1,7 +1,7 @@
 'use strict';
 
 // What the owner must do or know is never lost or shortened in silence, and a right reply is never sent back (#1808 rows
-// 331, 332 and 346 to 350, December 2026). Through the real turn-end check of a controller's chat, with replies made up
+// 331, 332, 346 to 350 and 353 to 355, December 2026). Through the real turn-end check of a controller's chat, with replies made up
 // in the shape of real ones.
 //
 // `right` is the answer, written before the run; `main` is what main gave before this change (bc3b85a), where it differs.
@@ -97,6 +97,66 @@ test('red-first (row 350): what a landing notice asks, gives or leaves for the o
   const fx = own(SIGN)(t);
   for (const middle of ['Call the bank now about the old card.', 'It only needs a signature.', 'The backup stays off until you approve it in the store.', 'The new PIN 4471 works on every phone.', "The app's certificate expires tomorrow."]) {
     assert.equal(outcomeOf(fx.end(`${needs(SIGN.replace('**Sign', '**N1: Sign'))}\n\n${landed(middle)}`)), 'STEP_UNCLEAR', middle);
+  }
+});
+
+// ---- rows 353 and 354: what the harmless words of a notice hid, and a notice under a heading ----
+
+const under = (head, ...lines) => [head, ...lines.map(line => `- ${line}`), `- **Undo:** ${UNDO}`].join('\n');
+const beside = line => `${landed('It is faster.')}\n${line}`;
+const HEAD = 'Merged PR 8 (#4) as 0123abc4:';
+// Each place that leaves something of a notice off, and new wordings that meet it: [reply, right, what main gave (a422a4c)].
+const PLACES = {
+  'that nothing will be seen (row 353)': [
+    [landed("Until the app is restarted, you won't see any change."), 'named', 'silent'], [landed("If you do not sign in again, you won't see any change."), 'named', 'silent'],
+    [landed("Once the router is reset, you won't see any change."), 'named', 'silent'], [landed("Assuming you sign in again, you won't see any change."), 'named', 'silent'],
+    [landed("As long as the lamp is on, you won't see any change."), 'named', 'silent'], [landed("You won't see any change; reset the router."), 'named', 'named'],
+    [landed('Until the app is restarted, older copies must update first.'), 'named', 'silent'], [landed('Until the form is signed, the page no longer jumps.'), 'named', 'silent'],
+    [landed("Nothing in the app calls it yet, so you won't see any change."), 'silent', 'silent'],
+  ],
+  'a change told with "no longer" or "instead" (row 353)': [
+    [landed('Dismiss the old alert instead.'), 'named', 'silent'], [landed('Bypass the old lock instead.'), 'named', 'silent'], [landed('Dismiss alerts no longer needed.'), 'named', 'silent'],
+    [landed('Focus the camera instead.'), 'named', 'silent'], [landed('Compress the photos instead.'), 'named', 'silent'], [landed('Witness the form instead.'), 'named', 'silent'],
+    [landed('The page is faster. Guess the size instead.'), 'named', 'silent'], [landed('The old link no longer works after Friday.'), 'named', 'silent'],
+    [landed('The old link no longer works after 3 January.'), 'named', 'silent'], [landed('The shop no longer opens on 2027-01-03.'), 'named', 'silent'],
+    [landed('The old pass no longer opens the door from March.'), 'named', 'silent'], [landed('The bank no longer sends letters after the 3rd.'), 'named', 'silent'],
+    [landed('The lamp no longer works, so buy one.'), 'named', 'named'],
+    [landed('Business cards show the title instead of the number.'), 'silent', 'silent'], [landed('Progress is shown as a bar instead of a number.'), 'silent', 'silent'], [landed('Lists no longer jump.'), 'silent', 'silent'],
+  ],
+  'a line that starts with a pull request (row 353)': [
+    [beside('- PR 9 is open: the last tap is yours.'), 'named', 'silent'], [beside('- PR 9 is open, and the last tap is yours.'), 'named', 'silent'], [beside('- PR 9 is on hold: the invoice is due on 3 January.'), 'named', 'silent'],
+    [beside('- PR 9: the last tap is yours.'), 'named', 'silent'], [beside('- [PR 9](https://example.com/9) is open: the hall is dark.'), 'named', 'silent'], [beside('- PRs 8 and 9 are open: the hall is dark.'), 'named', 'silent'],
+    [beside('- PR 9 is merged: the last tap is yours.'), 'named', 'silent'], [beside('- PR 9 is not merged: the form is unsigned.'), 'named', 'silent'], [beside('PR 9 has not landed: the hall is dark.'), 'named', 'silent'],
+    [beside('- PR 9 stopped: the hall is dark.'), 'named', 'silent'],
+    [beside('- PR 9 merged as well: the page no longer jumps.'), 'silent', 'silent'], [beside('- PR 8: the page no longer jumps.'), 'silent', 'silent'],
+  ],
+  'a line under a heading that says what landed (row 354)': [
+    [under('Merged PR 8 as 0123abc4:', "**Effect:** the split that broke PR 7 won't happen again."), 'silent', 'named'],
+    [under(`**${HEAD}**`, "**Effect:** the split that broke PR 7 won't happen again.", '**Not watched yet:** the build image itself, now a row on #9.'), 'silent', 'named'],
+    [under('Merged PR 8 as 0123abc4, you must sign in again:', 'The page is faster.'), 'named', 'named'], [under('Merged PR 8, and order bulbs:', 'The page is faster.'), 'named', 'named'],
+    [under('Merged PR 8 as 0123abc4, one tap left:', 'The build image is a row on #9.'), 'named', 'silent'], [under('Landed PR 8, still to be done by you:', 'The build image is a row on #9.'), 'named', 'silent'],
+    [under(HEAD, 'The bill is unpaid.'), 'named', 'named'], [under(HEAD, 'The page is faster.', 'Sign the form of PR 9.'), 'named', 'named'], [under(HEAD, 'PR 9 is open: the last tap is yours.'), 'named', 'silent'],
+    [under(HEAD, 'The page waits until the form is signed.'), 'named', 'named'], [under(HEAD, '**Not done:** the phone test, which only the owner can do.'), 'named', 'named'],
+  ],
+};
+for (const [place, replies] of Object.entries(PLACES)) test(`red-first: ${place}`, () => {
+  assert.deepEqual(replies.filter(([reply, right]) => word(reply) !== right), []);
+});
+
+test('red-first (rows 353, 354): the turn end itself names the ask and lets the heading pass', t => {
+  const fx = own(SIGN)(t);
+  for (const [reply, right] of [
+    [beside('- PR 9 is open: the last tap is yours.'), 'STEP_UNCLEAR'], [landed("Until the app is restarted, you won't see any change."), 'STEP_UNCLEAR'], [landed('Dismiss the old alert instead.'), 'STEP_UNCLEAR'],
+    [under(HEAD, "**Effect:** the split that broke PR 7 won't happen again."), 'passes'], [under('Merged PR 8, sign in again:', 'The page is faster.'), 'STEP_UNCLEAR'],
+  ]) assert.equal(outcomeOf(fx.end(`${needs(SIGN.replace('**Sign', '**N1: Sign'))}\n\n${reply}`)), right, reply);
+});
+
+// A word is read once from its first letter, whatever its letters are: an accented one is no mark in front of it.
+test('red-first (row 355): one word of 60,000 letters is read in time', () => {
+  for (const letters of ['a', 'ab', 'ass', 'ing', '\u00e9']) for (const shape of [text => text, landed, text => under(HEAD, text)]) {
+    const started = process.hrtime.bigint();
+    asideOf(shape(letters.repeat(60000 / letters.length)));
+    assert.ok(Number(process.hrtime.bigint() - started) / 1e6 < 3000, `${letters} ${shape}`);
   }
 });
 

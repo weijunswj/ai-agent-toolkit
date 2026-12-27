@@ -153,6 +153,54 @@ test('A-T4: transport failure and a dead lock leave interrupted progress, then r
   }
 });
 
+// [what is in the note, its bytes]: damaged by a power cut, or by anything else.
+const NOTE = JSON.stringify({ token: 'dead', started_at: NOW, phase: 'order', done: 4, total: 17, unreported: true });
+const DAMAGED = {
+  'nothing': '', 'half of it': NOTE.slice(0, 40), 'a word': '"order"', 'null': 'null', 'a list': '[]', 'zero bytes': '\0'.repeat(NOTE.length), 'two notes': `${NOTE}\n${NOTE}`,
+  'no phase': JSON.stringify({ token: 'dead', unreported: true }), 'a wrong count': NOTE.replace('"done":4', '"done":40'), 'one key more': NOTE.replace('{', '{"also":1,'),
+};
+for (const [what, bytes] of Object.entries(DAMAGED)) test(`red-first (row 363): a progress note that holds ${what} is set aside, told once, and the pass goes on`, () => {
+  const f = fixture({ count: 2, added: 1 });
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'programme-budget-')), lockFile = path.join(dir, 'pass.lock');
+  try {
+    fs.writeFileSync(`${lockFile}.progress`, bytes);
+    assert.equal(cliRun(f, lockFile).code, 0);
+    const kept = fs.readdirSync(dir).filter(name => name.startsWith('pass.lock.progress'));
+    assert.equal(kept.length, 1, kept.join());
+    assert.match(kept[0], /^pass\.lock\.progress\.damaged-/);
+    assert.equal(fs.readFileSync(path.join(dir, kept[0]), 'utf8'), bytes, 'kept as it was');
+    const { started_at: at, ...told } = openStop(f).diagnostics;
+    assert.deepEqual(told, { cause: 'interrupted', phase: 'unknown', done: 0, total: 0 });
+    assert.ok(Date.parse(at), at);
+    assert.equal(f.store.read('parent', 421).doc.pending_effects.length, 0, 'the pass did its own work');
+    assert.equal(cliRun(f, lockFile).code, 0);
+    assert.equal(openStop(f).state, 'resolved', 'told once');
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('row 363: a damaged note found by a pass that fails is still told by the next one', () => {
+  const f = fixture({ count: 2, added: 1 });
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'programme-budget-')), lockFile = path.join(dir, 'pass.lock');
+  try {
+    fs.writeFileSync(`${lockFile}.progress`, '');
+    f.github.intercept(() => { throw Object.assign(new Error('transport interrupted'), { code: 'PASS_LOCK_LOST' }); });
+    assert.throws(() => cliRun(f, lockFile));
+    f.github.hooks = [];
+    assert.equal(cliRun(f, lockFile).code, 0);
+    assert.equal(openStop(f).diagnostics.phase, 'unknown');
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('row 363: a note that cannot be read is not taken for a damaged one', () => {
+  const f = fixture({ count: 2, added: 1 });
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'programme-budget-')), lockFile = path.join(dir, 'pass.lock');
+  try {
+    fs.mkdirSync(`${lockFile}.progress`);
+    assert.throws(() => cliRun(f, lockFile), { code: 'PASS_PROGRESS_INVALID', message: /could not be read \(\w+\); nothing changed/ });
+    assert.deepEqual(fs.readdirSync(dir).filter(name => name.includes('damaged')), []);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
 test('A-T5: planning exhaustion writes one finding commit and no page or queue', () => {
   const f = fixture(); let elapsed = 0;
   f.github.intercept(() => { elapsed += 800; });

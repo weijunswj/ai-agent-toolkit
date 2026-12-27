@@ -57,16 +57,19 @@ const THEY_DID = /^\W*you\s+(?:already\s+|just\s+)?(?!need|feed)(?:\p{L}+ed|said
 const WE_NEED = /\b(?:I|we)\b[^.;:]{0,20}?\b(?:need|want|ask|expect|can['\u2019]?t|cannot|rely)\b/i;
 const weNeedThem = text => text.split(/[.;:]/).some(part => { const found = WE_NEED.exec(part); return found !== null && /\byou(?:r|rs)?\b/i.test(part.slice(found.index + found[0].length)); });
 const NEEDS_YOURS = /\bneeds? you(?:r|rs)?\b(?!\s+(?:next|answers?|test))|\bwait(?:s|ing)? (?:for|on) your\b(?!\s+(?:typed\s+)?(?:next|answers?|reply|replies|messages?|decisions?|pick|tap|ok|yes|tests?|batched|release|merge)\b)/i;
-const WAITS_ON_THEM = /\bfor you to\b|\bfrom you\b|\bby you\b|\byou['\u2019]?(?:ll)? (?:must|need|have to|should|still)\b|\bup to you\b|\b(?:once|until|till|when|unless|before) you\b(?!\s+(?:next|reply|answer|send|say|come|open)\b)|\b(?:on|by|from|for|needs?|until|once) the owner\b/i;
+const WAITS_ON_THEM = /\bfor you to\b|\bfrom you\b|\bby you\b|\byou['\u2019]?(?:ll)? (?:must|need|have to|should|still)\b|\bup to you\b|\b(?:is|are) yours\b|\b(?:once|until|till|when|unless|before) you\b(?!\s+(?:next|reply|answer|send|say|come|open)\b)|\b(?:on|by|from|for|needs?|until|once) the owner\b/i;
 const needsThem = text => weNeedThem(text) || NEEDS_YOURS.test(text) || WAITS_ON_THEM.test(text);
 // What the owner must know or mind: a duty, a time, a warning, or a value.
 const DUTY = /\b(?:must|needs? to|has to|have to|should|never|not before|careful|be sure|make sure|remember|mind|by hand|yourself|personally|expires?|tomorrow|always|(?:mon|tues|wednes|thurs|fri|satur|sun)day|\d{1,2}(?::\d\d)? ?[ap]m)\b/i;
 const VALUE = /\b(?:password|passcode|pin|usernames?|user name|accounts?|licen[cs]es?|address|phone|computer|(?<!merge[ -])card|e-?mail)\b|[\w.+-]{1,64}@[\w-]{1,63}\.\w|(?<![#\w./-]|PRs? |train |task |and |, )\d{4,}(?![\w/-])|\b\d{1,3}(?:\.\d{1,3}){3}\b|(?<![\w./@-])(?!github\.com|(?:[\w-]{1,63}\.){0,6}(?:cjs|js|md|json|yml|py))(?:[\w-]{1,63}\.){1,6}(?:com|net|org|io|dev|app|test|sg|co|me)\b/i;
 const WARNS = /^\W*(?:note|careful|important|warning|tip|heads[ -]up|reminder|remember|optional|caution|attention)\b/i;
-// How a statement opens, and never an order: with a subject, or with what became of one.
-const OPENS = new RegExp(String.raw`^\W*(?:(?:meanwhile|so far|for now|right now|now|still|also|and|but|so|then|since then|after that|either|again)\b[\s,:]*)*(?:(?:in|on|at|after|since|for|with|under|during|from) [^,]{1,60},\s+)?(?:(?:the|a|an|this|that|these|those|its?|it['\u2019]s|they|their|there|my|our|your\s+(?:#\d+\s+)?(?:answers?|decisions?|yes|picks?|tap|messages?)|all|both|each|every|everything|some|one|two|three|four|five|six|seven|eight|nine|ten|no|none|nothing|other|another|any|old(?:er)?|newer|(?:new|free|further|more)\s+(?!the\b|a\b|your\b|it\b)\p{L}+|staff|I|we|PR['\u2019]?s?|CI|[A-Z]\d{1,2}[a-z]?|gate work|merge trains?|build slots?|toolkit|main|reviews|builds|tests|checks|slots|lanes?|rows|runs|trains?|chats?|sessions?|tasks?|findings|builders?|reviewers?)(?!\p{L})|(?:I|we|they|it|you)['\u2019]|(?!(?:[bfhnsw]|bl|br|sp)eed\b|(?:emb|sh|shr)ed\b)\p{L}*[aeiouy]\p{L}*(?:(?<=\p{L})ed|ing)\b(?!\s+(?:the\b|your\b))|(?!always|perhaps|besides|unless|press|discuss|cross|pass|address|process|access|express)\p{L}+s\b|(?:held|built|done|green|ready|ran|unfinished|on hold|under review|in review|${REF})(?!\p{L}))`, 'iu');
+// How a statement opens, and never an order: with a subject, or with what became of one. A first word in s is a name or what
+// something does ("Shows the title"), but for the few verbs that end so themselves ("Dismiss the alert", #1808 row 353). A word
+// in ed or ing is read from its first vowel alone, and a word from its first letter, though \W takes an accented one for a
+// mark: tried from each letter, one word of 60,000 took 19 s (row 355).
+const OPENS = new RegExp(String.raw`^\W*(?<!\p{L})(?:(?:meanwhile|so far|for now|right now|now|still|also|and|but|so|then|since then|after that|either|again)\b[\s,:]*)*(?:(?:in|on|at|after|since|for|with|under|during|from) [^,]{1,60},\s+)?(?:(?:the|a|an|this|that|these|those|its?|it['\u2019]s|they|their|there|my|our|your\s+(?:#\d+\s+)?(?:answers?|decisions?|yes|picks?|tap|messages?)|all|both|each|every|everything|some|one|two|three|four|five|six|seven|eight|nine|ten|no|none|nothing|other|another|any|old(?:er)?|newer|(?:new|free|further|more)\s+(?!the\b|a\b|your\b|it\b)\p{L}+|staff|I|we|PR['\u2019]?s?|CI|[A-Z]\d{1,2}[a-z]?|gate work|merge trains?|build slots?|toolkit|main|reviews|builds|tests|checks|slots|lanes?|rows|runs|trains?|chats?|sessions?|tasks?|findings|builders?|reviewers?)(?!\p{L})|(?:I|we|they|it|you)['\u2019]|(?!(?:[bfhnsw]|bl|br|sp)eed\b|(?:emb|sh|shr)ed\b)(?:(?![aeiouy])\p{L})*[aeiouy]\p{L}*(?:ed|ing)\b(?!\s+(?:the\b|your\b))|(?!always|perhaps|besides|unless|press|discuss|cross|pass|address|process|access|express|(?!(?:\p{L}+[nl]ess|class|glass|brass|grass|loss|boss|mess|success|progress)\b(?!\s+(?:the|an?|your|it|them|this|that)\b))(?:\p{L}*ss|(?:re)?focus)\b)\p{L}+s\b|(?:held|built|done|green|ready|ran|unfinished|on hold|under review|in review|${REF})(?!\p{L}))`, 'iu');
 // A noun, though it may start as an order does ("Run 3 of the tests is green.", "Review of PR 9", "Open pull requests").
-const NOUN = /^\W*(?:run|check|test|build|review|close|update|change|release|merge|plan)s?\s+#?\d+(?:\s+(?:of|on|for)\s+[^,.;:]{1,40}?)?\s+(?:is|are|was|were|has|have|passed|failed|landed|finished|started)\b|^\W*(?!dispose|think|beware|remind|hear)\p{L}+ of\b|^\W*open (?:questions|pull requests|PRs|issues|items|findings|tasks|rows|work|builds|reviews)\b|^\W*test runs?\b/iu;
+const NOUN = /^\W*(?:run|check|test|build|review|close|update|change|release|merge|plan)s?\s+#?\d+(?:\s+(?:of|on|for)\s+[^,.;:]{1,40}?)?\s+(?:is|are|was|were|has|have|passed|failed|landed|finished|started)\b|^\W*(?<!\p{L})(?!dispose|think|beware|remind|hear)\p{L}+ of\b|^\W*open (?:questions|pull requests|PRs|issues|items|findings|tasks|rows|work|builds|reviews)\b|^\W*test runs?\b/iu;
 // A label in front of a report ("Update: PR 9 passed", "Change since yesterday: two rows closed").
 const LABEL = /^\W*(?:updates?|changes?|status|news|progress|results?|report|fyi|background|next|meanwhile|so far)(?:\s+(?:since|from|for|of|in)\b[^:]{0,40})?\W*$/i;
 const UNDO = /^\W*(?:to undo\b|undo\b|revert(?:ing)?\b)/i;
@@ -101,8 +104,8 @@ function answersUs(sentence, asked) {
 }
 const CHOICE = /^\s*(?:[-*+][ \t]+)?(?:\*\*)?[(]?[A-H][.):][ \t*]/;
 const SUM_UP = /^\W*eli5\W{0,4}[:\u2013\u2014-]/i;
-// The one-line notice of a pull request that landed.
-const NOTICE = /^\W*(?:(?:task )?auto-merge\b[^.]{0,40}\blanded\b|(?:(?:merge )?trains?|PRs?|pull requests?)\b[^.]{0,80}\b(?:landed|merged)\b|landed\b|merged\b)/i;
+// The one-line notice of a pull request that landed, never one that did not ("PR 9 is not merged: ...").
+const NOTICE = /^\W*(?:(?:task )?auto-merge\b[^.]{0,40}\blanded\b|(?:(?:merge )?trains?|PRs?|pull requests?)\b[^.]{0,80}\b(?<!\b(?:(?:not|never)(?: yet)?(?: been)?|be|gets?) )(?:landed|merged)\b|landed\b|merged\b)/i;
 const isAfterList = line => SUM_UP.test(line) || NOTICE.test(line);
 
 // What a clause says is needed or waited for, up to the next small word: "a photo of the meter". It is the controller's own
@@ -150,7 +153,7 @@ function states(clause) {
 // A sentence as its clauses, each of which may be an order of its own ("..., so order the card").
 const clausesOf = sentence => sentence.split(/:\s+|;\s+|,\s+(?:(?:and|but)\s+)?(?:so|then|now)\s+|\s+and\s+(?:then|now)\s+|\s+[-\u2013\u2014]\s+/);
 // What the notice says of what landed, which may be a name alone; "order the card" is none.
-const ORDERS = /^\W*(?:(?:and|but|so|then|now|please|also|just)\s+)*(?!(?:its?|an?|all|both|and|but|so|or|then|now|please|also|just|because|since|while|which|that|this|who|where|when|if|with|without|for|from|to|in|into|on|at|by|of|as|than|only|once|until|till|after|before|under|over|about|like|per|plus|not|no|I|we|they|you|one|two|is|are|was|were|has|have|had|will|can|may|would|could|made|took|gave|put|kept|held|built|sent|left|read|than|though|although|unless|whether|how|what|why|did|does|do|let|lets|give|gives|get)\b)\p{L}+(?<!s|ed|ing) (?:the|an?|your|all|both|this|that|these|those|any|it|them|one|two|\d+)\b/iu;
+const ORDERS = /^\W*(?<!\p{L})(?:(?:and|but|so|then|now|please|also|just)\s+)*(?!(?:its?|an?|all|both|and|but|so|or|then|now|please|also|just|because|since|while|which|that|this|who|where|when|if|with|without|for|from|to|in|into|on|at|by|of|as|than|only|once|until|till|after|before|under|over|about|like|per|plus|not|no|I|we|they|you|one|two|is|are|was|were|has|have|had|will|can|may|would|could|made|took|gave|put|kept|held|built|sent|left|read|than|though|although|unless|whether|how|what|why|did|does|do|let|lets|give|gives|get)\b)\p{L}+(?<!s|ed|ing) (?:the|an?|your|all|both|this|that|these|those|any|it|them|one|two|\d+)\b/iu;
 const names = clause => !gives(clause) && !ORDERS.test(clause) && !instructs(clause) && !WARNS.test(clause) && !VALUE.test(clause) && !needsThem(clause) && !DUTY.test(clause);
 // Whether a clause that stands behind a comma or in brackets is an order ("I merged it, sign in again").
 const ordersToo = sentence => sentence.split(/,\s+(?:(?:and|but|or)\s+)?|\s*[()]\s*/).slice(1).some(clause => (instructs(clause) && !NOUN.test(clause)) || ORDERS.test(clause) || (/^\W*you\b/i.test(clause) && !THEY_DID.test(clause)));
@@ -236,5 +239,6 @@ function isBlank(words) {
 
 const orders = text => ORDERS.test(text);
 const opens = text => OPENS.test(text);
+const minds = text => DUTY.test(text);
 
-module.exports = Object.freeze({ headingKind, instructs, isAfterList, isBlank, isOwnWords, mayAsk, opens, orders, unmarked });
+module.exports = Object.freeze({ headingKind, instructs, isAfterList, isBlank, isOwnWords, mayAsk, minds, opens, orders, unmarked });

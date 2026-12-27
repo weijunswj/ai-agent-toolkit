@@ -337,24 +337,34 @@ class PassProgress {
     this.lock = lock;
     this.interrupted = null;
     if (!this.file || !fs.existsSync(this.file)) return;
-    let note;
-    try { note = JSON.parse(fs.readFileSync(this.file, 'utf8')); }
-    catch { throw new ProgrammeError('PASS_PROGRESS_INVALID', 'The pass progress note is unreadable; preserve it for inspection before retrying.'); }
-    if (!note || typeof note !== 'object') throw new ProgrammeError('PASS_PROGRESS_INVALID', 'The pass progress note must be an object.');
+    let text;
+    try { text = fs.readFileSync(this.file, 'utf8'); }
+    catch (error) { throw new ProgrammeError('PASS_PROGRESS_INVALID', `The pass progress note could not be read (${error.code}); nothing changed, run this again.`); }
+    let note = null;
+    try { note = JSON.parse(text); } catch { /* damaged: set aside below */ }
+    const found = { cause: 'interrupted', phase: note?.phase, done: note?.done, total: note?.total, started_at: note?.started_at };
     const errors = [];
-    state.validatePassDiagnostics(errors, { cause: 'interrupted', phase: note.phase, done: note.done, total: note.total, started_at: note.started_at }, 'progress');
-    if (!note || Object.keys(note).some(key => !['token', 'started_at', 'phase', 'done', 'total', 'unreported'].includes(key))
-      || typeof note.token !== 'string' || !note.token || typeof note.unreported !== 'boolean' || errors.length) {
-      throw new ProgrammeError('PASS_PROGRESS_INVALID', 'The pass progress note is invalid; preserve it for inspection before retrying.');
-    }
-    if (note.unreported) this.interrupted = { cause: 'interrupted', phase: note.phase, done: note.done, total: note.total, started_at: note.started_at };
+    state.validatePassDiagnostics(errors, found, 'progress');
+    if (errors.length || Object.keys(note).some(key => !['token', 'started_at', 'phase', 'done', 'total', 'unreported'].includes(key))
+      || typeof note.token !== 'string' || !note.token || typeof note.unreported !== 'boolean') this.setAside();
+    else if (note.unreported) this.interrupted = found;
+  }
+  // A power cut can leave the note empty or cut in half. It is kept beside itself for inspection, and the pass goes on with
+  // a stop nobody can place. The failure this prevents: one such note stopped every findings refresh of a computer until
+  // somebody removed it by hand (#1808 row 363).
+  setAside() {
+    const started_at = fs.statSync(this.file).mtime.toISOString();
+    fs.copyFileSync(this.file, `${this.file}.damaged-${this.lock.token}`);
+    this.interrupted = { cause: 'interrupted', phase: 'unknown', done: 0, total: 0, started_at };
+    this.save(this.interrupted);
   }
   write(diagnostics) {
     this.last = diagnostics;
-    if (!this.file) return;
-    if (!this.lock.owns()) throw new ProgrammeError('PASS_LOCK_LOST', 'The pass lost its lock before writing progress.');
     // Preserve an interrupted predecessor until its finding has reached the attention document.
-    const d = this.interrupted || diagnostics;
+    if (this.file) this.save(this.interrupted || diagnostics);
+  }
+  save(d) {
+    if (!this.lock.owns()) throw new ProgrammeError('PASS_LOCK_LOST', 'The pass lost its lock before writing progress.');
     const note = { token: this.lock.token, started_at: d.started_at, phase: d.phase, done: d.done, total: d.total, unreported: true };
     const draft = `${this.file}.${this.lock.token}.draft`;
     fs.writeFileSync(draft, `${JSON.stringify(note)}\n`, { mode: 0o600 });

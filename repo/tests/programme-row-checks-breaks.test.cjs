@@ -17,8 +17,8 @@ const takeover = act => { const fx = world(); fx.look(); act(fx); return load('p
 const dated = act => { const fx = world(); fx.look(); fx.confirm('1-3', 'date', 'the shop opens', TASK, '2026-12-24'); return act(fx); };
 const stored = (fx, change) => fx.store.mutate('parent', 421, { writer: controller, change: doc => { doc.private.row_checks[TASK] = doc.private.row_checks[TASK].map(change); return doc; } });
 const ON_THEM = row(1, 'Owner test: the page on the phone.');
-// What is named of a task's wait once `act` changed something, and with `again` a day after that with its TASK_IDLE disposed of.
-const again = fx => { fx.look(DAY + HOUR); if (fx.open('TASK_IDLE')) fx.ok(`dispose --finding ${fx.open('TASK_IDLE').id}`, '--reason', 'x'); };
+// What is named of a task's wait once `act` changed something, and with `again` a day after that with the other findings of a wait disposed of.
+const again = fx => { fx.look(DAY + HOUR); for (const code of ['TASK_IDLE', 'BLOCKED_RECHECK']) if (fx.open(code)) fx.ok(`dispose --finding ${fx.open(code).id}`, '--reason', 'x'); };
 const waits = (rows, act = () => {}, then = () => {}) => { const fx = world({ rows }); fx.look(); fx.leave(); act(fx); then(fx); return fx.names(); };
 const setRows = fx => fx.patch(doc => { doc.private = { ...doc.private, rows: { record: '1', set_at: fx.now(), taken: null, plan: null, items: [{ id: 1, slice: 'S1', text: 'One' }, { id: 2, slice: 'S2', text: 'Two' }] } }; });
 const BREAKS = {
