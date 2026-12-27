@@ -267,7 +267,7 @@ class FakeGitHub {
       const pr=this.prs.get(Number(match[1]));
       return pr ? ok(200,{number:pr.number,title:pr.title || '',body:pr.body,state:pr.merged || pr.state==='CLOSED' ? 'closed':'open',
         closed_at:pr.closedAt || pr.mergedAt || null,merged_at:pr.mergedAt,merge_commit_sha:pr.merged ? pr.head:null,
-        user:{login:pr.author || this.login},head:{ref:pr.branch || '',sha:pr.head,repo:pr.headRepository===null ? null : {full_name:pr.headRepository || this.repository}},base:{ref:pr.base || 'main',repo:{full_name:this.repository}}}) : ok(404,{});
+        user:{login:pr.author || this.login},head:{ref:pr.branch || '',sha:pr.head,repo:pr.headRepository===null ? null : {full_name:pr.headRepository || this.repository}},base:{ref:pr.base || 'main',repo:{full_name:this.repository,default_branch:'main'}}}) : ok(404,{});
     }
     if ((match = /^pulls\/(\d+)\/commits$/.exec(rest)) && method === 'GET') {
       const pr = this.prs.get(Number(match[1]));
@@ -737,7 +737,7 @@ class FakeGitHub {
       const repository = {};
       const node = value => typeof value === 'object' ? { author: { login: this.login, __typename: 'User' }, ...value } : (() => {
         const pr = this.prs.get(value);
-        return { __typename: 'PullRequest', number: value, title: pr?.title || '', body: pr?.body || '', state: pr?.state || 'OPEN', merged: pr?.merged || false, mergedAt: pr?.mergedAt || null,
+        return { __typename: 'PullRequest', number: value, title: pr?.title || '', body: pr?.body || '', state: pr?.state || 'OPEN', ...(/\bheadRefOid\b/.test(body.query) ? { headRefOid: pr?.head || null } : {}), merged: pr?.merged || false, mergedAt: pr?.mergedAt || null,
           mergeCommit: pr?.merged ? {oid:pr.head} : null, repository: { nameWithOwner: this.repository },
           author: { login: String(pr?.author || this.login).replace(/\[bot\]$/, ''), __typename: /\[bot\]$/.test(pr?.author || '') ? 'Bot' : 'User' } };
       })();

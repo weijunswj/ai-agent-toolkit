@@ -22,7 +22,8 @@ const BELOW = '3.343.0';
 const MINUTE = 60 * 1000;
 const HOUR = 60 * MINUTE;
 const controller = { session: 'controller-1', prefix: 'INT-TK421-' };
-const sha = n => n.toString(16).padStart(40, 'a');
+// Told apart by the first seven characters too, as a page shows them.
+const sha = n => n.toString(16).padStart(7, 'a').padEnd(40, 'a');
 const PAGE = '# TASK\n\n## WHY\n\n### PROBLEM\n\nP.\n\n### FIX\n\nF.\n\n### IF WE SKIP\n\nS.\n\n## DONE WHEN\n\n- [ ] 1. One\n- [ ] 2. Two\n- [ ] 3. Three\n\nNearest child: none, a new area.\n';
 const temps = [];
 const tmp = () => { const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'stale-findings-')); temps.push(dir); return dir; };

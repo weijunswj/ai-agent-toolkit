@@ -97,7 +97,7 @@ function isMergeOf(parts, { pr, repository }, here) {
 }
 
 // { found, note }: the approvals one message gives, its bare lines' first and one for a merge it approves both ways, and what
-// the chat is told of the numbered lines that give none.
+// the chat is told of the numbered lines that give none, and of what `read` itself left out.
 // `read` is the message as toolkit-typed-approval.cjs mergeLines read it, `here` the repository of a bare number.
 function answered(read, { shown, here }) {
   const lines = read.numbered;
@@ -122,7 +122,8 @@ function answered(read, { shown, here }) {
     if (reason === null && !isFound(targetOf(approval))) found.push(approval);
     if (reason !== null) missed.push(`"${number}. merge ${approval.repository ? `${approval.repository}#` : ''}${approval.pr}" (${WHY[reason](number, `pull request ${approval.pr}`)})`);
   }
-  return { found, note: missed.length ? `Toolkit did not record ${missed.join(', ')}. A merge line with a list number counts only where that item is that merge and the message is nothing but short answers to that list, each by its number: done, yes, no, ok, skip, a letter, or such a merge line. Without the number, on a line of its own, it counts as it stands. Tell the user in one line that it did not count and how to approve it; where this app has a merge card, the card asks them when the merge runs.` : '' };
+  const told = missed.length ? `Toolkit did not record ${missed.join(', ')}. A merge line with a list number counts only where that item is that merge and the message is nothing but short answers to that list, each by its number: done, yes, no, ok, skip, a letter, or such a merge line. Without the number, on a line of its own, it counts as it stands. Tell the user in one line that it did not count and how to approve it; where this app has a merge card, the card asks them when the merge runs.` : '';
+  return { found, note: [told, read.note].filter(Boolean).join('\n') };
 }
 
 module.exports = Object.freeze({ answered });

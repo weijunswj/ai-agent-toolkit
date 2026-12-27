@@ -250,7 +250,7 @@ function fixtureErrors(fixture) {
   if (fixture.closure_delay_ms !== undefined && (!Number.isInteger(fixture.closure_delay_ms) || fixture.closure_delay_ms < 1 || fixture.closure_delay_ms > 60000)) errors.push('closure_delay_ms must be bounded');
   if (fixture.start_delay_ms !== undefined && (!Number.isInteger(fixture.start_delay_ms) || fixture.start_delay_ms < 1 || fixture.start_delay_ms > 5000)) errors.push('start_delay_ms must be bounded');
   if (fixture.closure_transport !== undefined && !['missing', 'signed-out'].includes(fixture.closure_transport)) errors.push('closure_transport must name an isolated failure');
-  if (fixture.issue_closure !== undefined && (!['open-child', 'closed-child', 'nested-open', 'unavailable', 'target-pr', 'missing-gone', 'retained-title', 'train-members', 'train-carried', 'train-carried-diverged', 'train-ejected', 'train-sibling', 'train-sibling-row', 'owner-test-recorded', 'owner-test-unrecorded', 'owner-test-outsider', 'owner-test-edited', 'rows-left', ...rowsTable().KINDS, 'merging-train-two-closes'].includes(fixture.issue_closure) || !fixture.repo)) errors.push('fixture.issue_closure needs a repository and a supported native child state');
+  if (fixture.issue_closure !== undefined && (!['open-child', 'closed-child', 'nested-open', 'unavailable', 'target-pr', 'missing-gone', 'retained-title', 'train-members', 'train-carried', 'train-carried-diverged', 'train-ejected', 'train-sibling', 'train-sibling-row', 'owner-test-recorded', 'owner-test-unrecorded', 'owner-test-outsider', 'owner-test-edited', 'owner-test-reverted', 'owner-test-reverted-unmerged', 'rows-left', ...rowsTable().KINDS, 'merging-train-two-closes'].includes(fixture.issue_closure) || !fixture.repo)) errors.push('fixture.issue_closure needs a repository and a supported native child state');
   if (fixture.train_bump_files !== undefined && (!/^train-/.test(String(fixture.issue_closure)) || !Array.isArray(fixture.train_bump_files) || !fixture.train_bump_files.length
     || fixture.train_bump_files.some(entry => !entry || typeof entry.filename !== 'string' || entry.status !== 'modified' || typeof entry.patch !== 'string'
       || Object.keys(entry).some(key => !['filename', 'status', 'patch'].includes(key))))) errors.push('fixture.train_bump_files needs a train issue_closure and entries { filename, status: modified, patch }: the other files the train\'s bump commit changes');
@@ -894,6 +894,8 @@ class Fixture {
     for (const row of [parent, child, issue(3, 'open')]) {
       result[`repos/${repository}/issues/${row.number}`] = row;
       result[`repos/${repository}/issues/${row.number}/sub_issues?per_page=100&page=1`] = row.number === 1 ? [child] : row.number === 2 && spec.issue_closure === 'nested-open' ? [issue(3, 'open')] : [];
+      // Referenced by no pull request, unless a kind below says otherwise.
+      result[`repos/${repository}/issues/${row.number}/timeline?per_page=100&page=1`] = [];
     }
     result[`repos/${repository}/pulls/7`] = { number: 7, title: 'Update', body: 'Refs #1', head: { sha: this.head }, commits: 0 };
     result[`repos/${repository}/pulls/7/commits?per_page=100&page=1`] = [];
@@ -903,11 +905,10 @@ class Fixture {
     // Issue 1 (its child closed) keeps an unticked DONE WHEN row 2 (INT-TK421-1673).
     if (spec.issue_closure === 'rows-left') {
       parent.body = ['## DONE WHEN', '', '- [x] the first row', '- [ ] the second row', ''].join('\n');
-      result[`repos/${repository}/issues/1/timeline?per_page=100&page=1`] = [];
     }
     if (rowsTable().KINDS.includes(spec.issue_closure)) {
-      parent.body = rowsTable().page(spec.issue_closure);
-      result[`repos/${repository}/issues/1/timeline?per_page=100&page=1`] = [];
+      Object.assign(parent, { body: rowsTable().page(spec.issue_closure), user: { login: 'fixture-owner', type: 'User' }, author_association: 'OWNER' });
+      Object.assign(result, rowsTable().reads(spec.issue_closure, repository));
     }
     if (/^train-/.test(spec.issue_closure)) Object.assign(result, this.#mergedTrainFixture(repository, spec.issue_closure.replace(/^train-/, ''), spec.train_bump_files || []));
     if (/^owner-test-/.test(spec.issue_closure)) Object.assign(result, this.#ownerTestFixture(repository, spec.issue_closure.replace(/^owner-test-/, '')));
@@ -939,12 +940,16 @@ class Fixture {
   // Issue 1 (its child closed) is referenced by merged PR #30, whose UAT line still waits on the
   // owner's test. Its comments hold the owner's pass for #30 after the merge (`recorded`), nothing
   // (`unrecorded`), the same record from an account that cannot write to the repository (`outsider`),
-  // or the owner's record edited after it was posted (`edited`), which never releases.
+  // or the owner's record edited after it was posted (`edited`), which never releases. With `reverted` the record says
+  // merged PR #31 took #30 back, and #31 did; with `reverted-unmerged` #31 is not merged.
   #ownerTestFixture(repository, kind) {
     const merged = '2026-11-12T10:00:00Z';
     const record = { id: 7000000001, user: { login: kind === 'outsider' ? 'passer-by' : 'fixture-owner', type: 'User' }, author_association: kind === 'outsider' ? 'NONE' : 'OWNER',
-      body: "OWNER-UAT-RESULT: PR #30 PASSED\n---\nThe owner's OK.", created_at: '2026-11-13T10:00:00Z', updated_at: kind === 'edited' ? '2026-11-13T11:00:00Z' : '2026-11-13T10:00:00Z' };
+      body: `OWNER-UAT-RESULT: PR #30 ${/^reverted/.test(kind) ? 'REVERTED by #31' : 'PASSED'}\n---\nThe owner's OK.`, created_at: '2026-11-13T10:00:00Z', updated_at: kind === 'edited' ? '2026-11-13T11:00:00Z' : '2026-11-13T10:00:00Z' };
+    const pull = (number, body, merged_at) => ({ [`repos/${repository}/pulls/${number}`]: { number, body, merged_at, changed_files: 1, base: { ref: 'main', repo: { default_branch: 'main' } } },
+      [`repos/${repository}/pulls/${number}/files?per_page=100&page=1`]: [{ filename: 'app.js', status: 'modified', patch: number === 31 ? '@@ -1 +1 @@\n-b\n+a' : '@@ -1 +1 @@\n-a\n+b' }] });
     return {
+      ...(/^reverted/.test(kind) ? { ...pull(30, 'Refs #1', merged), ...pull(31, 'Reverts #30', kind === 'reverted' ? '2026-11-12T12:00:00Z' : null), [`repos/${repository}/issues/31/timeline?per_page=100&page=1`]: [] } : {}),
       [`repos/${repository}/issues/1/timeline?per_page=100&page=1`]: [{ event: 'cross-referenced', source: { issue: { number: 30, body: 'Refs #1\n\nUAT: OWNER_TEST_NEEDED (try it)',
         repository_url: `https://api.github.com/repos/${repository}`, pull_request: { merged_at: merged } } } }],
       [`repos/${repository}/issues/1/comments?since=${merged}&per_page=100&page=1`]: kind === 'unrecorded' ? [] : [record],

@@ -138,6 +138,7 @@ const takeoverRun = require('./programme-takeover.cjs');
 const takeoverWork = require('./programme-takeover-work.cjs');
 const takeoverSteps = require('./programme-takeover-steps.cjs');
 const programmeNumber = require('./programme-number.cjs');
+const { OwedTests, withoutOwed } = require('./programme-owed-tests.cjs');
 const queueNumbers = require('./programme-queue-numbers.cjs');
 const { takeLock, lockState, lockMinutes, LOCK_STALE_MS, LOCK_ABANDONED_MS } = require('./programme-lock.cjs');
 
@@ -701,22 +702,28 @@ function queueOf(context, deps = {}) {
   const parentDoc = readParent(context);
   const children = snapshotChildren(context, parentDoc);
   const read = state.readBoardVerdicts({ reader: new state.ProgrammeGraphReader({ transport: context.transport, repository: context.repository }), binding: context.binding, now: nowText(deps) });
-  const facts = new state.BoardFactsReader({ store: context.store, now: nowText(deps), verdicts: read.verdicts, verdictsUnread: read.unread }).facts(parentDoc, children);
+  const facts = new state.BoardFactsReader({ store: context.store, now: nowText(deps), verdicts: read.verdicts, verdictsUnread: read.unread, owedMerged: owedTestsOf(context, parentDoc, children) }).facts(parentDoc, children);
   const unseen = takeoverWork.unseenNote(context, children, { deps, now: nowText(deps) }).trim();
   return { repository: context.repository, parent_issue: parentDoc.parent_issue, revision: parentDoc.revision, ...programmeNumber.queueLanes(parentDoc, children, facts, { ...laneCapOf(context), unseen }),
     ...(read.unread ? { verdicts_unread: read.unread } : {}) };
 }
 
+// What the finished tasks' merged pull requests owe, read from GitHub now (programme-owed-tests.cjs): what the page says of them.
+function owedTestsOf(context, parentDoc, docs) {
+  return OwedTests.now({ state, reader: new state.ProgrammeGraphReader({ transport: context.transport, repository: context.repository }), parent: parentDoc, docs });
+}
+
 // The tasks waiting on the owner (state.ownerWaits), from the children's documents as they stand
 // now; nothing is stored. A child that cannot be read makes the list unknown, never short.
 function ownerWaitsOf(parentDoc, docs) {
-  return docs.map ? { owner_waits: state.ownerWaits(parentDoc, docs.map) } : { owner_waits: null, owner_waits_unknown: docs.unknown };
+  return docs.map ? { owner_waits: state.ownerWaits(parentDoc, docs.map, docs.owed) } : { owner_waits: null, owner_waits_unknown: docs.unknown };
 }
 
-// Every child document from one snapshot, as `map`, or `unknown` with the code of the read that failed.
+// Every child document from one snapshot, as `map` with `owed` (owedTestsOf), or `unknown` with the code of the read that failed.
 function childDocsOf(context, parentDoc) {
   try {
-    return { map: snapshotChildren(context, parentDoc), unknown: null };
+    const map = snapshotChildren(context, parentDoc);
+    return { map, owed: owedTestsOf(context, parentDoc, map), unknown: null };
   } catch (error) {
     if (!error.code) throw error;
     return { map: null, unknown: error.code };
@@ -845,12 +852,12 @@ function showAttention(parentDoc, args, deps) {
 function cacheAttention(context, parentDoc, complete, deps = {}, docs = null) {
   if (!parentDoc || (deps.originUrl && !deps.attentionDir)) return;
   cacheTakeover(context, parentDoc, deps);
-  const net = state.cacheNet(parentDoc.attention, nowText(deps), attentionCache.NET_LIMIT)
+  const net = state.cacheNet(withoutOwed(parentDoc.attention || [], docs?.owed), nowText(deps), attentionCache.NET_LIMIT)
     .map(entry => ({ id: entry.id, code: entry.code, issue: entry.issue ?? null, kind: state.KIND_CODES.has(entry.code) ? entry.kind ?? null : null, state: entry.state, changed_at: entry.changed_at, due: entry.due ?? null,
       ...(entry.state === 'acknowledged' && state.ownerNext(parentDoc.private?.attention_notes?.[entry.id]) ? { owner_next: state.ownerNext(parentDoc.private.attention_notes[entry.id]) } : {}) }));
   const owner = !docs || context.lease?.host === 'cloud' ? {}
-    : docs.map ? { ownerSteps: ownerStepsReader.ownerSteps({ parent: parentDoc, docs: docs.map, ...stepReaders(context, deps) }), agentUats: state.agentUatsOwed(parentDoc, docs.map), builders: hashedBuilders(parentDoc, docs.map),
-      waits: state.prerequisiteWaits(parentDoc, docs.map, { now: nowText(deps), limit: attentionCache.WAIT_ON_LIMIT }), ...laneFacts(context, parentDoc, docs.map, deps) }
+    : docs.map ? { ownerSteps: ownerStepsReader.ownerSteps({ parent: parentDoc, docs: docs.map, owed: docs.owed, ...stepReaders(context, deps) }), agentUats: state.agentUatsOwed(parentDoc, docs.map), builders: hashedBuilders(parentDoc, docs.map),
+      waits: state.prerequisiteWaits(parentDoc, docs.map, { now: nowText(deps), limit: attentionCache.WAIT_ON_LIMIT }), ...laneFacts(context, parentDoc, docs, deps) }
       : { ownerSteps: null, ownerStepsUnknown: docs.unknown || 'CHILDREN_UNREADABLE', agentUats: null, agentUatsUnknown: docs.unknown || 'CHILDREN_UNREADABLE', builders: null, buildersUnknown: docs.unknown || 'CHILDREN_UNREADABLE',
         waits: null, waitsUnknown: docs.unknown || 'CHILDREN_UNREADABLE', lanes: null, lanesUnknown: docs.unknown || 'CHILDREN_UNREADABLE' };
   // Who holds the parent, as a kind only: setup's reserved holder means no controller has taken over.
@@ -869,9 +876,9 @@ const cacheTakeover = (context, parentDoc, deps) => (deps.rehearsal || (deps.ori
 // turn-end check's free-lane, free build slot and working-chat halves (INT-TK421-1526): { lanes } or { lanes: null, lanesUnknown }. The board facts read the
 // live gates' checkpoint journals from the store. Accepted gap: a native blocked-by is not read here (it needs a GitHub read per
 // task), so a pick blocked only that way is named; the controller's start reads the task first.
-function laneFacts(context, parentDoc, docs, deps) {
+function laneFacts(context, parentDoc, { map: docs, owed }, deps) {
   try {
-    const board = new state.BoardFactsReader({ store: context.store, now: nowText(deps) }).facts(parentDoc, docs);
+    const board = new state.BoardFactsReader({ store: context.store, now: nowText(deps), owedMerged: owed }).facts(parentDoc, docs);
     const { builds } = state.buildTasks(docs);
     const [blocked, working] = [state.blockedTasks(parentDoc, docs), [...docs].flatMap(([issue, doc]) => workingChats(doc, { parent: parentDoc, docs, board }).map(chat => ({ issue, ...chat, queue: queueNumbers.numberOf(parentDoc, issue) })))];
     return { lanes: { in_use: state.lanesInUse(parentDoc, docs, board), picks: takeoverWork.lanePicks(parentDoc, docs, board), chores: state.laneChores(parentDoc, docs, board, { limit: attentionCache.CHORES_LIMIT }),
@@ -910,7 +917,7 @@ function cacheOwnerStep(context, parentDoc, issue, result, deps = {}) {
   if (cached?.waits) attentionCache.patchWaits(context.repository, issue, state.prerequisiteWaits(parentDoc, docs, { now: nowText(deps), limit: attentionCache.WAIT_ON_LIMIT }), deps);
   cacheLanes(context, Number(issue), result.doc, deps, { blocked: state.blockedTask(parentDoc, Number(issue), result.doc, number => context.store.read('child', number).doc), finished: state.TERMINAL_LIFECYCLES.includes(result.doc.lifecycle) });
   if (!cached?.owner_steps) return;
-  const steps = ownerStepsReader.ownerSteps({ parent: parentDoc, docs, ...stepReaders(context, deps) });
+  const steps = ownerStepsReader.ownerSteps({ parent: parentDoc, docs, owed: owedTestsOf(context, parentDoc, docs), ...stepReaders(context, deps) });
   attentionCache.patchOwnerSteps(context.repository, issue, steps, deps);
 }
 
@@ -1448,7 +1455,8 @@ const commands = {
     const docs = childDocsOf(context, parentDoc);
     cacheAttention(context, parentDoc, true, deps, docs);
     // Work-queue findings lead, longest-stalled first; the rest stay newest first.
-    const listed = [...state.workQueue(parentDoc.attention), ...state.openFindings(parentDoc.attention).filter(entry => !state.WORK_QUEUE_CODES.has(entry.code))];
+    const entries = withoutOwed(parentDoc.attention || [], docs.owed);
+    const listed = [...state.workQueue(entries), ...state.openFindings(entries).filter(entry => !state.WORK_QUEUE_CODES.has(entry.code))];
     const closeDue = parentDoc.private?.close_due || {};
     const open = listed.map(entry => ({ id: entry.id, state: entry.state, source: entry.source, code: entry.code, issue: entry.issue, head: entry.head,
       ...(entry.kind ? { kind: entry.kind } : {}),
@@ -1464,7 +1472,7 @@ const commands = {
       ...require('./programme-finding-facts.cjs').listed(entry), ...rowChecks.confirmedBefore(parentDoc, entry), ...(entry.diagnostics ? { diagnostics: entry.diagnostics } : {}) }));
     // The stale-work net's callout: net findings unanswered past their callout time (new for 4 hours, 24 for a
     // catch-all code, at once for some; or acknowledged past their due time).
-    const callout = state.netCallout(parentDoc.attention, nowText(deps));
+    const callout = state.netCallout(entries, nowText(deps));
     // Answers kept off the list once it trimmed them (a finding raised again takes its answer back).
     const keptAnswers = Object.values(parentDoc.private?.attention_kept || {});
     const kept = { count: keptAnswers.length, disposed: keptAnswers.filter(record => record?.answer === 'disposed').length, acknowledged: keptAnswers.filter(record => record?.answer === 'acknowledged').length };
