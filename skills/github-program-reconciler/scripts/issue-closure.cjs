@@ -364,11 +364,14 @@ class IssueClosureGuard {
     const writers = new WriterStanding({ ask: login => ({ status: 200, json: this.get(`repos/${repository}/collaborators/${login}/permission`, budget) }), stops: error => { failed ||= error; return error?.ownTime === true; } });
     const comments = writers.bind(this.pages(`repos/${repository}/issues/${number}/comments`, budget, since));
     const takenBack = (pr, by, at) => this.takenBack(pr, by, at, repository, budget);
-    return new Set([...merges].filter(([pr, merged]) => {
+    const passed = new Set([...merges].filter(([pr, merged]) => {
       const settled = ownerTestSettled(comments, pr, { since: merged, takenBack });
       if (settled === null) throw failed || new Error(`Who posted the owner's result for PR #${pr} on #${number} could not be read.`);
       return settled;
     }).map(([pr]) => pr));
+    // A test is said to be owed here only when every author asked for was read: until then a retry may settle it.
+    if (failed && passed.size < merges.size) throw failed;
+    return passed;
   }
 
   // A table and merge times can still be pasted. Each member must have merged at the head its row

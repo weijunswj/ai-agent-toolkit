@@ -255,7 +255,7 @@ Object.assign(BREAKS, {
     ['the same, one good read later', () => { const fx = owed(60); mate(fx, 'PASSED'); fx.sweep(); fx.down(); return `${both(fx)} | ${fx.everywhere()}`; }, `close goes through | ${READY}`],
     ['a pass, over an older pass that counts', () => { const fx = owed(60); fx.result('PASSED'); mate(fx, 'PASSED'); return both(fx); }, 'close goes through'],
     ['a pass, over an older failure that counts', () => { const fx = owed(60); fx.result('FAILED'); mate(fx, 'PASSED'); return both(fx); }, 'unread unread'],
-    ['a failure, over an older pass that counts', () => { const fx = owed(60); fx.result('PASSED'); mate(fx, 'FAILED'); return both(fx); }, '60 #60'],
+    ['a failure, over an older pass that counts', () => { const fx = owed(60); fx.result('PASSED'); mate(fx, 'FAILED'); return both(fx); }, '60 unread'],
     ['a pass, the page naming the test already', () => { const fx = owed(60); fx.sweep(); mate(fx, 'PASSED'); return both(fx); }, '60 unread'],
     ['an organisation\'s cloud sweep', () => { const fx = owed(60); mate(fx, 'PASSED'); const seen = [fx.cloud(), fx.cloud()]; fx.down(); return [...seen, fx.cloud()].join(' '); }, 'unread unread close'],
     ['a pass that counts, with one nobody could judge on another pull request', () => { const fx = owed(60, 61); fx.result('PASSED', 61); mate(fx, 'PASSED'); return fx.sweep(); }, 'unread'],
