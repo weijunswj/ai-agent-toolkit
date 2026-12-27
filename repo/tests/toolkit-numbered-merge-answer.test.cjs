@@ -8,6 +8,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const Module = require('node:module');
 const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
@@ -513,4 +514,62 @@ test('red-first (#1807 row 183): a row still being written is waited for, by the
   t.mock.method(fs, 'openSync', (...args) => { reads += 1; Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1000); return real(...args); });
   assert.equal(sentWith('', REPLY + half, { ago: 0, judge: sender => firstOwn([{ sender: { ...sender, behind: true } }, { sender: { ...sender, behind: true } }, { sender: { ...sender, behind: true } }], Date.now()) }).entry, null);
   assert.ok(reads <= 7, `${reads} reads`);
+});
+
+// Two rules meet where the log or Toolkit's reader of it breaks: a merge never counts from a record that could not be read
+// (recordOf, newestItems), and a call that needs no record runs on (recordOf loads its readers only when it reads one). The
+// hook pack's F.transcript-* rows break the readers on disk, before the hook starts, where these break them as it runs.
+test('a broken log, or a broken reader of it, refuses the merge and never a harmless call', t => {
+  const failure = code => Object.assign(new Error(code), { code });
+  // Loading a reader gives what `load` does.
+  const reader = (name, load) => () => {
+    const real = Module._load;
+    t.mock.method(Module, '_load', function loaded(request, ...others) { return request.endsWith(`toolkit-transcript-${name}.cjs`) ? load() : real.call(this, request, ...others); });
+  };
+  const throwing = code => () => { throw failure(code); };
+  const noRight = () => {
+    const real = fs.openSync;
+    t.mock.method(fs, 'openSync', (file, ...others) => { if (String(file).endsWith('.jsonl')) throw failure('EACCES'); return real(file, ...others); });
+  };
+  // The first read of the log works and every later one fails.
+  const midway = () => {
+    const open = fs.openSync, read = fs.readSync, logs = new Set();
+    let reads = 0;
+    t.mock.method(fs, 'openSync', (file, ...others) => { const handle = open(file, ...others); logs[String(file).endsWith('.jsonl') ? 'add' : 'delete'](handle); return handle; });
+    t.mock.method(fs, 'readSync', (handle, ...others) => { if (logs.has(handle) && (reads += 1) > 1) throw failure('EIO'); return read(handle, ...others); });
+  };
+  const harmless = file => {
+    const out = claudeHook.respond('PreToolUse', { cwd: world.repo, session_id: SESSION, transcript_path: file, hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: 'node --version' } }, { registryOptions: world.registryOptions, environment: {} });
+    return out.hookSpecificOutput?.permissionDecision ?? out.decision ?? '';
+  };
+  const wrongly = (counted, file) => [counted && 'the merge counts', harmless(file) && 'a harmless call is refused'].filter(Boolean).join(', ');
+  const OWN = opened('human') + REPLY;
+  const RECORD = {
+    ...Object.fromEntries(['tail', 'head'].flatMap(name => [
+      [`the ${name} reader throws`, [OWN, reader(name, throwing('ERR'))]],
+      [`the ${name} reader is missing`, [OWN, reader(name, throwing('MODULE_NOT_FOUND'))]],
+      [`the ${name} reader's own file is what is missing`, [OWN, reader(name, throwing('ENOENT'))]],
+      [`the ${name} reader is empty`, [OWN, reader(name, () => ({}))]],
+    ])),
+    'the log is gone': [OWN, file => fs.rmSync(file)],
+    'no right to read the log': [OWN, noRight],
+    'the log is empty': [OWN, file => fs.truncateSync(file, 0)],
+    'the read fails in the middle': [OWN, midway],
+    'out of time: its row is never whole': [opened('human').slice(0, 40), () => {}],
+  };
+  const judge = (sender, file, change) => {
+    change(file);
+    try { return wrongly(firstOwn([{ sender }], Date.now()).entry, file); } finally { t.mock.restoreAll(); }
+  };
+  assert.deepEqual(wrongIn(RECORD, ([after, change]) => sentWith(REPLY, after, { judge: (sender, file) => judge(sender, file, change) })), []);
+  assert.equal(sentWith(REPLY, OWN, { judge: (sender, file) => judge(sender, file, () => {}) }), 'the merge counts', 'whole, it counts');
+  // The newest list, read as the message comes. It stands a megabyte back, so the read takes more than one step.
+  const LIST = { 'no right to read the log': noRight, 'the read fails in the middle': midway, 'the log is empty': file => fs.truncateSync(file, 0), 'the log is gone': file => fs.rmSync(file) };
+  const answered = change => {
+    const file = transcript([row(list(MERGE)), row('x'.repeat(1536 * 1024))]);
+    change(file);
+    try { return wrongly(claude('1. merge 9', [], { file }).stored.length, file); } finally { t.mock.restoreAll(); }
+  };
+  assert.deepEqual(wrongIn(LIST, answered), []);
+  assert.equal(answered(() => {}), 'the merge counts', 'whole, it counts');
 });

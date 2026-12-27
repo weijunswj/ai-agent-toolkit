@@ -30,8 +30,6 @@
 
 const crypto = require('node:crypto');
 const fs = require('node:fs');
-const { readSlice } = require('./toolkit-transcript-head.cjs');
-const { lineStart } = require('./toolkit-transcript-tail.cjs');
 
 // What the app writes for messages no person sent: a record's origin kind, or its turn origin where it has none.
 const OTHERS = new Set(['host_synthetic', 'system', 'peer', 'task_notification', 'task-notification', 'scheduled', 'auto_continuation', 'auto-continuation']);
@@ -115,6 +113,9 @@ function recordOf(sender) {
   const found = [], opened = [];
   let unread = false, unfinished = false;
   try {
+    // The log readers are loaded here, not with this script: every tool call's check loads it, and a reader that cannot load
+    // must refuse this message alone, never a call that needs no record.
+    const { readSlice } = require('./toolkit-transcript-head.cjs'), { lineStart } = require('./toolkit-transcript-tail.cjs');
     const size = fs.statSync(sender.file).size;
     let past = size - sender.from > RECORD_BYTES;
     unread = size < sender.from;
