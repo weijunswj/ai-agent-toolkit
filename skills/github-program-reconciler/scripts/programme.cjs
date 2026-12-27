@@ -126,7 +126,7 @@ const { formatAttention, formatBodyDiagnostics } = require('./programme-attentio
 const checkpoint = require('./programme-checkpoint.cjs');
 const attentionCache = require('./programme-attention-cache.cjs');
 const ownerStepsReader = require('./programme-owner-steps.cjs');
-const { SweepNotes, replaceOwnedNote } = require('./programme-sweep-notes.cjs');
+const { PassProgress, SweepNotes } = require('./programme-sweep-notes.cjs');
 const { SweepRequests, passCap } = require('./programme-sweep.cjs');
 const { SweepLease, RELEASE_TRIES } = require('./programme-sweep-lease.cjs');
 // Issues changed up to this long before the predecessor started (by GitHub's clock) are read again.
@@ -328,53 +328,6 @@ const againFile = file => `${file}.again`;
 const flagged = file => Boolean(file) && fs.existsSync(againFile(file));
 function setAgain(file) { fs.writeFileSync(againFile(file), `${new Date().toISOString()}\n`, { mode: 0o600 }); }
 function clearAgain(file) { try { fs.unlinkSync(againFile(file)); } catch { /* not set */ } }
-
-// Beside the lock, never inside it: a killed process leaves its last durable progress for the next
-// lock owner. Only that owner may replace or remove the note.
-class PassProgress {
-  constructor(file, lock) {
-    this.file = file ? `${file}.progress` : null;
-    this.lock = lock;
-    this.interrupted = null;
-    if (!this.file || !fs.existsSync(this.file)) return;
-    let text;
-    try { text = fs.readFileSync(this.file, 'utf8'); }
-    catch (error) { throw new ProgrammeError('PASS_PROGRESS_INVALID', `The pass progress note could not be read (${error.code}); nothing changed, run this again.`); }
-    let note = null;
-    try { note = JSON.parse(text); } catch { /* damaged: set aside below */ }
-    const found = { cause: 'interrupted', phase: note?.phase, done: note?.done, total: note?.total, started_at: note?.started_at };
-    const errors = [];
-    state.validatePassDiagnostics(errors, found, 'progress');
-    if (errors.length || Object.keys(note).some(key => !['token', 'started_at', 'phase', 'done', 'total', 'unreported'].includes(key))
-      || typeof note.token !== 'string' || !note.token || typeof note.unreported !== 'boolean') this.setAside();
-    else if (note.unreported) this.interrupted = found;
-  }
-  // A power cut can leave the note empty or cut in half. It is kept beside itself for inspection, and the pass goes on with
-  // a stop nobody can place. The failure this prevents: one such note stopped every findings refresh of a computer until
-  // somebody removed it by hand (#1808 row 363).
-  setAside() {
-    const started_at = fs.statSync(this.file).mtime.toISOString();
-    fs.copyFileSync(this.file, `${this.file}.damaged-${this.lock.token}`);
-    this.interrupted = { cause: 'interrupted', phase: 'unknown', done: 0, total: 0, started_at };
-    this.save(this.interrupted);
-  }
-  write(diagnostics) {
-    this.last = diagnostics;
-    // Preserve an interrupted predecessor until its finding has reached the attention document.
-    if (this.file) this.save(this.interrupted || diagnostics);
-  }
-  save(d) {
-    if (!this.lock.owns()) throw new ProgrammeError('PASS_LOCK_LOST', 'The pass lost its lock before writing progress.');
-    const note = { token: this.lock.token, started_at: d.started_at, phase: d.phase, done: d.done, total: d.total, unreported: true };
-    const draft = `${this.file}.${this.lock.token}.draft`;
-    fs.writeFileSync(draft, `${JSON.stringify(note)}\n`, { mode: 0o600 });
-    replaceOwnedNote(draft, this.file, this.lock);
-  }
-  reported() { this.interrupted = null; this.onReported?.(); if (this.last) this.write(this.last); }
-  finish() {
-    if (this.file && this.lock.owns() && !this.interrupted) fs.rmSync(this.file, { force: true });
-  }
-}
 
 function readJsonFile(file, what) {
   try { return JSON.parse(fs.readFileSync(file, 'utf8').replace(/^﻿/, '')); }
@@ -2320,7 +2273,7 @@ function runPasses(args, deps, out) {
       }
     };
     try {
-      progress = new PassProgress(file, held);
+      progress = new PassProgress(file, held, state.validatePassDiagnostics);
       pass.progress = progress;
       if (!requests) { noteActive = true; progress.write(pass.snapshot()); }
       do {
