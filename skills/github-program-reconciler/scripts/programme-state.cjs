@@ -151,7 +151,9 @@ const TERMINAL_LIFECYCLES = ['DONE', 'RETIRED'];
 const HEAD_BOUND_UAT = ['PASSED', 'UAT_RETAINED', 'UAT_PARTIAL_REQUIRED'];
 const DECIDED_REVIEW = ['PASSED', 'NOT_PASSED'];
 // UAT must be settled on record: an unrecorded UAT never counts as not required.
-const CLOSABLE_UAT = require('./issue-closure.cjs').SETTLED_UAT;
+function closableUat() {
+  return require('./issue-closure.cjs').SETTLED_UAT;
+}
 const PATCHABLE_PARENT_FIELDS = ['outcomes', 'outcome', 'release_plan', 'private'];
 // The catalogue fields a one-task `outcome` patch may set (applyOutcomePatch). The class,
 // parent, lane and owner stay with a whole `outcomes` patch; the queue number (`order`) is set only with the
@@ -2597,7 +2599,7 @@ function acceptanceLogged(child) {
   const { review, pr } = jobsOf(child).final();
   const verdicts = pr.head ? review.verdicts.filter(verdict => verdict.head === pr.head) : review.verdicts.slice(-1);
   return review.state === 'PASSED' && verdicts.length > 0 && verdicts.every(verdict => verdict.verdict === 'PASSED')
-    && CLOSABLE_UAT.includes(uatText(child));
+    && closableUat().includes(uatText(child));
 }
 
 const GATE_HISTORY_LIMIT = 20;
@@ -3101,7 +3103,9 @@ const QUEUED = 'QUEUED';
 // An agent UAT is at work for this long after its recorded start: nothing records a sign from one.
 const AGENT_UAT_HOURS = 24;
 // Queue # is last, so a reader that finds a cell by its place (Status, Waiting on) reads the same cells.
-const GRAPH_HEADER = [require('./issue-closure.cjs').PROGRAMME_GRAPH_HEADER, '|---|---|---|---|---|---|'];
+function graphHeader() {
+  return [require('./issue-closure.cjs').PROGRAMME_GRAPH_HEADER, '|---|---|---|---|---|---|'];
+}
 // The parent keeps this many COMPLETED rows, the most recent; older ones and every RETIRED row sit
 // in archive comments behind one link line.
 const GRAPH_COMPLETED_SHOWN = 10;
@@ -3703,7 +3707,7 @@ function waitPhrase(wait) {
 function taskLeft(child) {
   const count = child.private?.done_when;
   return { rows: child.private?.rows ? rowsReader().rowsLeft(child.private.rows, { except: ['You'] }).map(row => row.id) : child.private?.open_rows ?? null,
-    open: rowsDone(child) ? 0 : count ? count.total - count.ticked : null, tested: CLOSABLE_UAT.includes(child.uat?.state), agent: uatOwer(child) === 'agent' };
+    open: rowsDone(child) ? 0 : count ? count.total - count.ticked : null, tested: closableUat().includes(child.uat?.state), agent: uatOwer(child) === 'agent' };
 }
 
 // True while a blocker holds the owner's test of the task (`holds the owner test`): it is not the owner's step until the
@@ -4379,7 +4383,7 @@ function renderParentBlockBody(parent, children, issues, facts) {
     '',
     `State revision ${parent.revision}. Order: every open task by Queue #, lowest first, whatever its status, then the latest ${GRAPH_COMPLETED_SHOWN} COMPLETED (most recent last). Queue # is each open task's own number: it keeps it until it closes, only the controller gives or changes one, and a free slot takes the lowest number that can start, after any task an earlier start skipped because no chat could open for it (a task that cannot start keeps its number; \`-\` is a task not placed yet, or finished). Last Updated is when the task was last worked on: a gate started, returned or was reviewed, a pull request opened, got a push, merged or closed, or a UAT result came in. Comments, records, row ticks, blockers, releases and next actions never move it. A finished task shows when it finished. PRs, review and UAT are on each task page.`,
     '',
-    ...GRAPH_HEADER,
+    ...graphHeader(),
     ...rows,
   ].join('\n');
 }
@@ -4536,7 +4540,7 @@ function prGraphLines(child, titles = null, outcome = null) {
 function renderChildBlockBody(child, outcome, titles = null) {
   const status = outcome ? statusText(outcome, child) : '-';
   // A settled one says at which commit: the closing check reads it there (issue-closure.cjs settledUat).
-  const at = child.uat?.state && CLOSABLE_UAT.includes(uatText(child)) && isSha(child.uat.at_head) ? ` at ${shortSha(child.uat.at_head)}` : '';
+  const at = child.uat?.state && closableUat().includes(uatText(child)) && isSha(child.uat.at_head) ? ` at ${shortSha(child.uat.at_head)}` : '';
   const uat = child.uat?.state ? ` · UAT: ${publicText(uatText(child))}${at}` : '';
   // A task the controller keeps open on purpose says why, under its graph, while the mark covers
   // every finished PR (keptOpen).
@@ -9507,7 +9511,7 @@ class Reconciler {
   rowFacts(parent, children, outcomes, prGraph, comments) {
     const facts = new Map();
     if (!prGraph) return facts;
-    const { prClaims, newestVerdict, rowState, rowRecords, revertsOf } = rowsReader();
+    const { prClaims, newestVerdict, rowState, rowRecords } = rowsReader(), { revertsOf } = require('./issue-closure.cjs');
     const { carryFloor } = require('./g2-verdict.cjs');
     const ready = new Map();
     for (const outcome of outcomes) {
@@ -10223,7 +10227,7 @@ class Reconciler {
         const headVerdicts = (last.review.verdicts || []).filter(verdict => verdict.head === pr.head);
         const reviewSettled = review === 'PASSED' ? headVerdicts.every(verdict => verdict.verdict === 'PASSED') : review === null && !(last.review.verdicts || []).length;
         const openSubs = issue.open_sub_issues > 0 || (observed.subIssues.get(issueNumber) || []).some(sub => observed.issues.get(sub.number)?.state !== 'closed');
-        const closable = accepted && CLOSABLE_UAT.includes(uat) && reviewSettled && Boolean(pr.base) && pr.base === pr.default_branch && !openSubs;
+        const closable = accepted && closableUat().includes(uat) && reviewSettled && Boolean(pr.base) && pr.base === pr.default_branch && !openSubs;
         // A task with rows set is ready to close only once every row is done, dropped or moved; one with no
         // rows set, once no DONE WHEN row on its page is open (it fired on pages with 10 and 2 open, 3 Dec 2026).
         // An accepted known limit that does not hold counts as an open row (INT-TK421-1583). A task that waits on
@@ -10448,7 +10452,7 @@ class Reconciler {
     const safe = Math.min(SAFE_LIMIT, this.threshold);
     const build = () => {
       const selected = new Set(moved.map(row => row.issue));
-      const graphs = archiveTools().graphComments(rows.filter(row => selected.has(row.issue)), GRAPH_HEADER);
+      const graphs = archiveTools().graphComments(rows.filter(row => selected.has(row.issue)), graphHeader());
       // Empty parts remain registered and are updated in place, never deleted or linked as rows.
       for (const entry of archive.filter(entry => entry.kind === 'graph' && !graphs.some(part => part.key === entry.key))) {
         graphs.push({ key: entry.key, kind: 'graph', group: entry.group, title: entry.group,
@@ -12762,7 +12766,7 @@ module.exports = Object.freeze({
   SETUP_HOLDER, isSetupSession, newParent, newOutcome, newChild, isHolder, isLaneHolder, parentRefusal, authoriseWrite, claimDocument, claimLane, assignGate, assignedJob, reopenGate, reopenedJob, interruptGate,
   quietGate,
   recordReturn, consumeReturn, readyTasks, blockedTask, blockedTasks, foldJournals, validateJournal, currentGateAccepted, completionAccepted, applyPatch, noteOpenRows, refuseNewLegacy, legacyMigrationPatch, pickOrder, liveCycles, blockedCycles, cycleText, lanesInUse, freeLanePick, lanePickRow, tasksAhead, heldTasks, laneHeld, rowVariants, laneChores, controllerChore, CONTROLLER_CHORES, prerequisiteWaits, explainQueue, queueDueText, dependencyCycles, NOW_IN_PROGRESS, NOW_NEXT_UP, NOW_ON_HOLD, NOW_BLOCKED, QUIET_HOURS, AGENT_UAT_HOURS, boardFacts, BoardFactsReader, journalsNeeded, jobsOf, taskBand, liveWork, workLive, blockerRecheckDue, waitFindingOpen, WAIT_FINDING_CODES, statusCell, waitingCell, taskStarted, gateSessionLive, gateSessionRecorded, graphOrder, isFinished, findingCodeProblems, RETIRED_FINDING_CODES,
-  CLOSABLE_UAT, uatLineReader, closeCandidates, graphRow, queueCell, shownRevisions, pageAhead, pageWriteDecision, PAGE_WRITERS, frozenTask, CURRENT_BLOCK_NAME, completedAt, lastUpdatedAt, sgtMinute, newestBlockVersion, versionNewer, normalizeBlockBody,
+  uatLineReader, closeCandidates, graphRow, queueCell, shownRevisions, pageAhead, pageWriteDecision, PAGE_WRITERS, frozenTask, CURRENT_BLOCK_NAME, completedAt, lastUpdatedAt, sgtMinute, newestBlockVersion, versionNewer, normalizeBlockBody,
   evaluateChecks, frozenPage, titleCell, pageTitles, ownerWaits, waitsOnBlocker, OWED_UAT_STATES, uatOwer, agentUatUnstarted, agentUatsOwed, unstartedAgentUats, renderParentBlockBody, renderChildBlockBody, renderTraceBlockBody, renderCurrentBlockBody, renderRowsBlockBody, setRows, ROWS_BLOCK_NAME, renderBlock, blockDigest, findStateBlock, upsertStateBlock, upsertTraceBlock,
   orderMoves, intentId, describeEffect, resolveExecutable, isGitHubHost, originSlug, bindRepository,
   RELEASE_UPDATES, runReleaseUpdates, SECRET_SHAPES, screenSecrets, keyNames, referencedIssues, FINDING_CODES, ATTENTION_KEEP, ATTENTION_LIMIT, ATTENTION_KEPT_LIMIT, KEPT_ACK_HOURS, findingId, foldAttention, foldList, attentionEntries, parentAttentionWrite, writeParentAttention, settleQueueFinding, settleFinding, attentionFolds, factsReady, answerFinding, withNextAction, ackOverdue, ACK_DUE_HOURS, ACK_DUE_MAX_HOURS, ownerNext, ATTENTION_NOTE_LIMIT, DUE_TIME, attentionCounts, attentionLine, openFindings, cacheNet, findingText, attentionDigest, bodySizeDiagnostics,

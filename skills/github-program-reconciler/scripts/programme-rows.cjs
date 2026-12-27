@@ -16,7 +16,6 @@
 // Default-deny: nothing is inferred from free text. Pure functions only.
 
 const layout = require('./programme-page-layout.cjs');
-const { revertsOf } = require('./issue-closure.cjs');
 
 const LINE = /^Rows(?: #([1-9][0-9]{0,8}))?: (.+)$/;
 const ITEM = /^([1-9][0-9]{0,3})(?: \((part|undo|dropped|moved #([1-9][0-9]{0,8}))\))?$/;
@@ -457,5 +456,5 @@ function mergedSettled(claims) {
 // the same `open`.
 const closureRows = Object.freeze({ open: openPageRows, settled: settledRows });
 
-module.exports = Object.freeze({ closureRows, pageRows, DROPPED_ROW, mergedSettled, parseRowsLine, rowsLines, drawsRowsLine, namedTasks, prClaims, recordClaim, newestVerdict, verdictAgrees, rowState, rowRecords, revertsOf,
+module.exports = Object.freeze({ closureRows, pageRows, DROPPED_ROW, mergedSettled, parseRowsLine, rowsLines, drawsRowsLine, namedTasks, prClaims, recordClaim, newestVerdict, verdictAgrees, rowState, rowRecords,
   ROWS_MAX, rowsProblems, rowsChangeProblems, doneWhenList, withoutDoneWhenList, storedStates, rowsCount, rowsLeft, rowsTableBody });

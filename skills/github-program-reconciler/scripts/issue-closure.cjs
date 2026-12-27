@@ -5,7 +5,6 @@
 const REPOSITORY = /^[a-z0-9_.-]+\/[a-z0-9_.-]+$/i;
 const { performance } = require('node:perf_hooks');
 const { WriterStanding, lastCounted, unlessUnread, writes } = require('./writer-standing.cjs');
-const { graphPrs } = require('./programme-child-rows.cjs');
 const KEYWORD = '\\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\\b';
 const TARGET = '(?:https://github\\.com/[a-z0-9_.-]+/[a-z0-9_.-]+/(?:issues|pull)/[1-9][0-9]*(?:#[a-z0-9_-]+)?|GH-0*[1-9][0-9]*|(?:[a-z0-9_.-]+/[a-z0-9_.-]+)?#0*[1-9][0-9]*)(?![a-z0-9_/#-])';
 const MARKDOWN = `\\[[^\\]\\r\\n]*\\]\\([ \\t]*(${TARGET})[ \\t]*\\)`;
@@ -620,7 +619,7 @@ class IssueClosureGuard {
     const owed = owedUat(issue.body);
     if (owed) return { status: 'refused', reason: uatOwed(target, owed) };
     try {
-      const waiting = this.ownerTestPrs(repository, issue, budget, new Set(graphPrs(issue.body)));
+      const waiting = this.ownerTestPrs(repository, issue, budget, new Set(require('./programme-child-rows.cjs').graphPrs(issue.body)));
       return waiting.length ? { status: 'refused', reason: testOwed(target, waiting) } : result;
     } catch (error) { return unread('Whether a merged pull request still owes the owner\'s test could not be read. ', error, 'Run the same close again when GitHub is readable.'); }
   }

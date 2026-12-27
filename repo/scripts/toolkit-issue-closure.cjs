@@ -11,7 +11,6 @@ const { IssueClosureGuard, closingReferences, unprovedClosing } = require('../..
 const { GitHubTransport, claimsIssue, findStateBlock } = require('../../skills/github-program-reconciler/scripts/programme-state.cjs');
 const { resolveExecutable } = require('../../skills/github-program-reconciler/scripts/resolve-executable.cjs');
 const { uatVerdict } = require('./toolkit-auto-merge-eligible.cjs');
-const { trainBumpFiles } = require('./toolkit-train-bump.cjs');
 const SLUG = /^[a-z0-9_.-]+\/[a-z0-9_.-]+$/i;
 const RECOVERY = 'Provide an explicit repository, PR or issue number, and literal title/body text or a readable body file; retry when GitHub is readable.';
 // GitHub text Toolkit cannot read before the call runs. Its refusal ends with the command that works for
@@ -57,7 +56,7 @@ function guardFor(repository, cwd, options = {}) {
     return new GitHubTransport({ ghPath, timeoutMs: options.timeoutMs ?? 5000 }).request(...args);
   } };
   return new IssueClosureGuard({ transport, repository, deadline: options.deadline, deadlineMs: options.deadlineMs ?? 120000, maxRequests: options.maxRequests ?? 500,
-    uatState: body => uatVerdict(body).state, trainBump: trainBumpFiles, rows: require('../../skills/github-program-reconciler/scripts/programme-rows.cjs').closureRows, claims: claimsIssue,
+    uatState: body => uatVerdict(body).state, trainBump: require('./toolkit-train-bump.cjs').trainBumpFiles, rows: require('../../skills/github-program-reconciler/scripts/programme-rows.cjs').closureRows, claims: claimsIssue,
     stateBlock: body => { const { block } = findStateBlock(body); return block && !block.tampered ? block.body : null; } });
 }
 const TABLES = {
