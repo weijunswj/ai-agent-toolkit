@@ -634,7 +634,8 @@ test('Codex cache fingerprints include every new installed setup dependency and 
     'repo/scripts/toolkit-agent-control.cjs',
     'repo/scripts/claude-process-launch.cjs',
     'repo/scripts/repo-ignore-hygiene.cjs',
-    'repo/scripts/repo-local-backup.cjs'
+    'repo/scripts/repo-local-backup.cjs',
+    'repo/scripts/toolkit-git-words.cjs'
   ];
   for (const relPath of dependencies) assert.equal(setup.CACHE_FINGERPRINT_PATHS.includes(relPath), true, relPath);
   for (const relPath of dependencies) {

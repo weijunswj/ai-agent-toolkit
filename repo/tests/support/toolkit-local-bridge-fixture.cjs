@@ -250,7 +250,8 @@ function writeRepoToolkitFixture(repoPath, label) {
     'claude-process-launch.cjs',
     'toolkit-staging-generations.cjs',
     'toolkit-secret-words.cjs',
-    'toolkit-run-to-end.cjs'
+    'toolkit-run-to-end.cjs',
+    'toolkit-git-words.cjs'
   ]) {
     writeFile(path.join(repoPath, 'repo', 'scripts', name), "'use strict';\n");
   }

@@ -966,7 +966,8 @@ test('installed enforcement byte verification covers every controller page the c
 
 test('every file the Codex plugin helper loads is one the installed copy is compared by', () => {
   const cache = enforcementCache();
-  const loaded = filesLoadedBy('repo/scripts/setup-codex-toolkit-plugin.cjs');
+  // With the one that the session-start updater and setup's core both load, so neither starts without it.
+  const loaded = [...filesLoadedBy('repo/scripts/setup-codex-toolkit-plugin.cjs'), 'repo/scripts/toolkit-git-words.cjs'];
   const unnoticed = (word) => {
     const { errors } = setup.evaluateClaudeToolkitPluginState(installedList({ installPath: cache }), { repoRoot });
     return loaded.filter((file) => !errors.includes(`installed plugin cache is ${word} ${file}`));
