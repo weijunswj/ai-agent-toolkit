@@ -285,6 +285,7 @@ Object.assign(BREAKS, {
     ['one of two taken back', () => { const fx = owed(60, 65); fx.revert(61, 60); return both(said(fx)); }, '65 #65'],
     ['the revert owes a test of its own', () => { const fx = owed(60); fx.land(61, OWES.replace('UAT: OWNER', 'Reverts #60\n\nUAT: OWNER')); fx.changed.set(61, ['f60.js']); return both(said(fx)); }, '61 #61'],
     ['its files cannot be read', () => { const fx = reverted(); fx.fails = (method, endpoint) => /\/files\?/.test(endpoint); return both(fx); }, 'unread unread'],
+    ['its files cannot be read, over an older pass', () => { const fx = owed(60); fx.result('PASSED'); fx.revert(61, 60); said(fx); fx.fails = (method, endpoint) => /\/files\?/.test(endpoint); return both(fx); }, 'unread unread'],
     ['another repository\'s pull request of the same number', () => both(reverted(undefined, 'Reverts other/app#60')), '60 #60'],
     ['this repository named in the line, as GitHub writes it', () => both(reverted(undefined, 'Reverts acme/app#60')), 'close goes through'],
   ],

@@ -194,15 +194,17 @@ function ownerTestResult(comments, pr, since = -Infinity) {
 
 // Whether those records settle the owner's test of #`pr`: true, false, or null where that hangs on something not read. The newest
 // record that counts decides. One that would settle it, by an account whose permission could not be read, leaves the answer open
-// unless an older one gives the same; one that would not keeps the test owed. `takenBack(pr, by, at)` answers for a REVERTED record.
+// unless an older one gives the same; one that would not keeps the test owed. `takenBack(pr, by, at)` answers for a
+// REVERTED record: true, false or null.
 function ownerTestSettled(comments, pr, { since = -Infinity, takenBack }) {
   let open = false;
   for (const { comment, record } of ownerTestRecords(comments, pr, since).reverse()) {
     const counts = unlessUnread(() => writes(comment), null);
     if (counts === false) continue;
     const settles = record.verdict === 'REVERTED' ? takenBack(pr, record.by, record.at) : record.verdict === 'PASSED';
+    if (settles === null) return null;
     if (settles === false) return open ? null : false;
-    if (counts && settles) return true;
+    if (counts) return true;
     open = true;
   }
   return open ? null : false;
