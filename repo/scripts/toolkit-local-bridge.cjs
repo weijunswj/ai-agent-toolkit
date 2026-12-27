@@ -25,6 +25,7 @@ const { samePath } = require('./toolkit-canonical-path.cjs');
 const { exitWhenWritten, runToEnd } = require('./toolkit-run-to-end.cjs');
 const { accountCopyBehind, claudeAccountPluginFolders, refreshReminder } = require('./toolkit-claude-account-copy.cjs');
 const { whileTreeMoves } = require('./toolkit-update-marker.cjs');
+const { CREDENTIAL_HELPERS, plainGit, signInFailed } = require('./toolkit-git-words.cjs');
 const { updateNotice } = require('./toolkit-update-notice.cjs');
 const { CAUSE_LIMIT, InstallChecks, OpenProblems, REPO_ERRORS, lookedAt, problemsIn, reportTop, successText } = require('./toolkit-update-report-causes.cjs');
 const { afterUpdateLine } = require('./toolkit-memory-tidy-tombstones.cjs');
@@ -56,7 +57,6 @@ const DELEGATED_SYNC_TIMEOUT_MS = 120000;
 const FETCH_TIMEOUT_MS = 120000;
 const PLUGIN_SETUP_HELPER_TIMEOUT_MS = 180000;
 const NATIVE_PLUGIN_CACHE_REPORT_ERROR_LIMIT = 5;
-const GIT_CREDENTIAL_HELPERS = ['manager', 'manager-core'];
 // Per host, the instruction files whose Toolkit markers make a repository Toolkit-managed. Toolkit
 // writes neither file any more; an older setup's marked CLAUDE.md shim still counts for Claude Code.
 const AGENT_RULES_PREFLIGHT_FILES = {
@@ -419,26 +419,20 @@ function saidReason(result) {
 // Its words, and that some of them may be missing.
 const withMissing = (words, { wordsMissing }) => [words.trim(), wordsMissing].filter(Boolean).join(' ');
 
-function isCredentialError(message = '') {
-  return /SEC_E_NO_CREDENTIALS|could not read Username|Authentication failed|Authentication|permission denied|terminal prompts disabled/i.test(
-    String(message)
-  );
-}
-
 function fetchWithCredentialFallback(repoPath, branch, fetchRef) {
   const refspec = `${branch}:${fetchRef}`;
   // A fetch that ran out of time keeps its outOfTime: the update reads it as out of time, never as offline.
-  const defaultFetch = gitCommand(repoPath, ['fetch', '--no-tags', 'origin', refspec], { timeout: FETCH_TIMEOUT_MS });
+  const defaultFetch = gitCommand(repoPath, ['fetch', '--no-tags', 'origin', refspec], { timeout: FETCH_TIMEOUT_MS, env: plainGit() });
   if (defaultFetch.ok) return defaultFetch;
 
   let lastError = commandOutput(defaultFetch);
-  if (!isCredentialError(lastError)) return defaultFetch;
+  if (!signInFailed(lastError)) return defaultFetch;
 
-  for (const helper of GIT_CREDENTIAL_HELPERS) {
+  for (const helper of CREDENTIAL_HELPERS) {
     const fallback = gitCommand(
       repoPath,
       ['-c', `credential.helper=${helper}`, 'fetch', '--no-tags', 'origin', refspec],
-      { timeout: FETCH_TIMEOUT_MS }
+      { timeout: FETCH_TIMEOUT_MS, env: plainGit() }
     );
     if (fallback.ok) return fallback;
     const fallbackOutput = commandOutput(fallback);
@@ -455,7 +449,7 @@ function fetchWithCredentialFallback(repoPath, branch, fetchRef) {
 
 // git comes from PATH by full path: Windows would otherwise run a git.exe in the working folder.
 function gitCommand(repoPath, args, options = {}) {
-  return runCommand(resolvePathExecutable('git'), args, { cwd: repoPath, timeout: options.timeout || 30000, readOnly: options.readOnly });
+  return runCommand(resolvePathExecutable('git'), args, { cwd: repoPath, timeout: options.timeout || 30000, readOnly: options.readOnly, env: options.env });
 }
 
 // A git step of the update stopped at its limit ran out of time, as on a busy computer or a slow connection: the
@@ -726,7 +720,7 @@ function validateAndUpdateRepo(state, args = {}) {
     const fetchResult = gitStepAnswered(fetchWithCredentialFallback(repoPath, branch, fetchRef), ['fetch'], FETCH_TIMEOUT_MS, started);
     if (!fetchResult.ok) {
       const fetchError = commandOutput(fetchResult) || 'fetch failed';
-      const hint = isCredentialError(fetchError)
+      const hint = signInFailed(fetchError)
         ? `Credential hint: fetch failed in this environment. Run this command from the same shell/profile that already works for git fetch, or run \`gh auth login\` in this context, then rerun setup/refresh.`
         : '';
       throw repoUpdateError('skipped', `git fetch origin ${branch} failed: ${fetchError}${hint && `\n${hint}`}`, {

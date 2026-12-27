@@ -37,7 +37,8 @@ const shards = require('./ci-test-shards.cjs');
 const { COLUMNS, spreadFromSummaries } = require('./measure-test-spread.cjs');
 const { REFRESH_BRANCH_PREFIX, ShardTimingPulls, TITLE } = require('./shard-timing-pulls.cjs');
 const { SETTING_NAMES, remoteGroupRefusal } = require('./toolkit-push-destinations.cjs');
-const { FOLDER, folderContents, removeHeld } = require('./toolkit-held-remove.cjs');
+const { plainGit } = require('./toolkit-git-words.cjs');
+const { WorktreeRemoval } = require('./toolkit-worktree-remove.cjs');
 
 const WORKFLOW_FILE = 'toolkit-tests.yml';
 const ARTIFACT_PATTERN = 'test-summary-*';
@@ -164,9 +165,6 @@ function manifestText(manifest) {
   return `${JSON.stringify(manifest, null, 2)}\n`;
 }
 
-// Git in plain C: the reasons below are read by the words git marks its lines with, which it says in the user's language.
-const plainGit = (env = process.env) => ({ ...env, LC_ALL: 'C' });
-
 // Runs git or gh with no shell; returns stdout or throws with the command's own error text.
 function command(program, args, options = {}) {
   const result = spawnSync(program, args, { encoding: 'utf8', windowsHide: true, ...options, ...(program === 'git' && { env: plainGit(options.env) }) });
@@ -181,13 +179,12 @@ function command(program, args, options = {}) {
 }
 
 const NO_REASON = 'git gave no reason';
-const lines = text => text.split(/\r?\n/).filter(Boolean);
 
 // Cleanup must preserve the primary result even when Git cannot start or delete the ref. Its reason is the line Git marks
 // as the error: other lines, as a warning, tell of something else.
-function gitCommand(root, args) {
+function gitCommand(root, args, env = {}) {
   try {
-    const result = spawnSync('git', args, { cwd: root, encoding: 'utf8', windowsHide: true, env: plainGit(), maxBuffer: 256 * 1024 * 1024 });
+    const result = spawnSync('git', args, { cwd: root, encoding: 'utf8', windowsHide: true, env: plainGit({ ...process.env, ...env }), maxBuffer: 256 * 1024 * 1024 });
     return { ok: !result.error && result.status === 0, stdout: result.stdout || '', said: result.error?.message || /^(?:error|fatal): .*/m.exec(result.stderr)?.[0] };
   } catch (error) {
     return { ok: false, stdout: '', said: error.message };
@@ -271,34 +268,6 @@ function publishEnv(env = process.env) {
   return out;
 }
 
-const CHANGED = 'something changed in it while it was being removed';
-// With the time of the last change of any kind, which nobody can put back as they can the time of the last edit.
-const looked = at => folderContents(at, { mark: stat => `${stat.size}:${stat.mtimeMs}:${stat.ctimeMs}` });
-
-// Takes away what `there` (looked) found in the worktree `tree`, and nothing that came or changed since. Nothing goes when
-// a second look differs or `check` throws; what comes while the files go stops it there and stays. The file that ties the
-// worktree to its repository goes last, after one more `check`, so what stays is still a worktree.
-function removeFound(tree, there, check) {
-  const tie = path.join(tree, '.git');
-  const remove = (at) => {
-    if (there.get(at) === FOLDER) {
-      try { fs.rmdirSync(at); } catch (error) { throw ['ENOTEMPTY', 'EEXIST'].includes(error.code) ? new Error(CHANGED) : error; }
-    } else {
-      const same = () => { if (looked(at)?.get(at) !== there.get(at)) throw new Error(CHANGED); };
-      same();
-      removeHeld(at, { recursive: false, what: 'the file', beforeRetry: same });
-    }
-  };
-  const now = looked(tree);
-  if (now?.size !== there.size || [...now].some(([at, mark]) => there.get(at) !== mark)) throw new Error(CHANGED);
-  check();
-  for (const at of [...there.keys()].reverse()) if (at !== tree && at !== tie) remove(at);
-  check();
-  if (fs.readdirSync(tree).length > 1) throw new Error(CHANGED);
-  remove(tie);
-  remove(tree);
-}
-
 // The refresh pull requests on GitHub, read with the plain sign-in and closed with the publishing one.
 // An App's token cannot ask who it is, so the workflow passes the App's name (APP_SLUG).
 function timingPulls(root, { env = process.env, wait = seconds => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, seconds * 1000) } = {}) {
@@ -347,50 +316,27 @@ function openPr(root, runs, out, { pulls = timingPulls(root), replaced = [] } = 
   let written;
   // The commits this run knows to be on GitHub.
   const onGitHub = [];
-  // Takes away the temporary worktree, whose folder this run made. One that is or was on any other commit stays, and so
-  // does one that is locked or holds any other file or edit than this run's own, one that git ignores and a repository
-  // of its own included, whatever this computer's git settings hide (status.showUntrackedFiles, core.ignoreStat,
-  // core.fsmonitor). So does one whose look failed, or where git was told to skip a file: an edit there would not show.
-  // Git's own remove takes ignored files too, so the run removes only the files it found here before git looked.
+  // Takes away the temporary worktree, whose folder this run made, with no work of anybody else in it
+  // (toolkit-worktree-remove.cjs). One that is on any other commit stays too.
   const removeTree = () => {
-    const at = gitCommand(tree, ['rev-parse', 'HEAD', '--git-path', 'locked']);
-    const [last, lockFile] = lines(at.stdout);
-    // The commit that only this folder may hold: the last one, or one that somebody made here and then went back from.
-    const holds = () => {
-      const been = gitCommand(tree, ['rev-list', '--walk-reflogs', 'HEAD']);
-      const unknown = lines(been.stdout).find(commit => !onGitHub.includes(commit));
-      return !been.ok || !been.stdout.trim() ? 'which commits it was on could not be read' : unknown && `commit ${unknown.slice(0, 7)}, which it was on, is not known to be on GitHub`;
-    };
-    const held = !at.ok || !onGitHub.includes(last) ? 'its commit is not known to be on GitHub' : holds();
+    const more = 'it holds more than this run put there';
+    const removal = new WorktreeRemoval(tree, {
+      git: (args, env) => gitCommand(tree, args, env), saved: () => onGitHub, unchecked: /^[Ss] /,
+      words: { changed: more, ignored: more, unlisted: more, unchecked: 'git was told to skip a file in it, so an edit there would not show', unsaved: 'is not known to be on GitHub' },
+    });
+    const at = gitCommand(tree, ['rev-parse', 'HEAD']);
+    const held = at.ok && onGitHub.includes(at.stdout.trim()) ? removal.held() : 'its commit is not known to be on GitHub';
     if (held) {
       out.write(`The temporary worktree ${tree} was left: ${held}. Once nobody needs it, remove it with git worktree remove --force.\n`);
       return;
     }
-    const refuseLocked = () => {
-      const lock = path.resolve(tree, lockFile);
-      if (fs.lstatSync(lock, { throwIfNoEntry: false })) throw new Error(['it is a locked working tree', fs.readFileSync(lock, 'utf8').trim()].filter(Boolean).join(', lock reason: '));
-    };
-    refuseLocked();
+    removal.refuseLocked();
     const manifest = path.join(tree, shards.MANIFEST_REL);
     const own = fs.existsSync(manifest) && fs.readFileSync(manifest, 'utf8') === written;
-    const look = (...args) => gitCommand(tree, ['-c', 'core.fsmonitor=false', ...args]);
-    const looks = [...(own ? [look('checkout', '--quiet', 'HEAD', '--', shards.MANIFEST_REL)] : []), look('update-index', '--really-refresh')];
-    const there = looked(tree);
-    const marks = look('ls-files', '-v', '-z');
-    const others = look('status', '--porcelain', '--ignored', '--untracked-files=all');
-    const failed = [...looks, marks, others].filter(one => !one.ok);
-    const tracked = marks.stdout.split('\0').filter(Boolean);
-    const known = new Set(['.git', ...tracked.map(entry => entry.slice(2))].map(file => path.join(tree, file)));
-    const more = others.stdout || [...there || []].some(([file, mark]) => mark !== FOLDER && !known.has(file));
-    // A look that failed and gave no reason found an edit.
-    const why = failed.find(one => one.said)?.said || (more && 'it holds more than this run put there') || (!there && 'a part of it could not be read')
-      || (tracked.some(entry => /^[Ss] /.test(entry)) && 'git was told to skip a file in it, so an edit there would not show') || (failed.length && NO_REASON);
+    const taken = own ? gitCommand(tree, ['checkout', '--quiet', 'HEAD', '--', shards.MANIFEST_REL]) : { ok: true };
+    const why = taken.ok ? removal.look() : taken.said || NO_REASON;
     if (why) throw new Error(why);
-    removeFound(tree, there, () => {
-      refuseLocked();
-      const now = holds();
-      if (now) throw new Error(now);
-    });
+    removal.remove();
     const removed = gitCommand(root, ['worktree', 'remove', tree]);
     if (!removed.ok) throw new Error(removed.said || NO_REASON);
   };

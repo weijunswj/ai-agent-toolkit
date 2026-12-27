@@ -11,9 +11,10 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
+const { aged, edited } = require('./support/quiet-edit.cjs');
 const { git } = require('./support/toolkit-local-bridge-fixture.cjs');
 const { FakeGitHub, removeRepository, repository, run } = require('./support/shard-timing-github.cjs');
-const { LATE, MORE, UNREAD, back, check, commitIn, goes, holds, ignore, keeps, locksIndex, put } = require('./support/shard-timing-clean-up.cjs');
+const { LATE, MORE, UNREAD, back, check, commitIn, goes, holds, ignore, keeps, keepsRest, locksIndex, put } = require('./support/shard-timing-clean-up.cjs');
 
 test.after(removeRepository);
 
@@ -21,6 +22,21 @@ test.after(removeRepository);
 const french = (program, args, options) => {
   const result = spawnSync(program, args, options);
   return options.env?.LC_ALL === 'C' ? result : { ...result, stderr: result.stderr.replace(/^fatal: /gm, 'fatal : ').replace(/^error: /gm, 'erreur : ') };
+};
+
+// A commit that only this ref of the folder names.
+const onlyRef = ref => [{ act: tree => git(tree, ['update-ref', ref, git(tree, ['-c', 'user.name=T', '-c', 'user.email=t@example.invalid', 'commit-tree', '-m', 'work', 'HEAD^{tree}'])]) }, keeps(new RegExp(`temporary worktree \\S+ was left: only this folder has the ref ${ref}`))];
+// A program that works in `repo/tests` for a moment: Windows does not let that folder go until it is done.
+// `then` is what somebody does there meanwhile.
+const heldOnce = (tree, then, forGood = false) => {
+  const { rmdirSync } = fs;
+  let held = true;
+  fs.rmdirSync = (at) => {
+    if (!held || at !== path.join(tree, 'repo', 'tests')) return rmdirSync(at);
+    held = forGood;
+    then?.();
+    throw Object.assign(new Error('EBUSY: resource busy or locked'), { code: 'EBUSY' });
+  };
 };
 
 const ROWS = [
@@ -34,6 +50,15 @@ const ROWS = [
   }, holds('first')],
   ['a commit somebody left', 'taken back with a reset', { act: (tree) => { const was = git(tree, ['rev-parse', 'HEAD']); put(tree, 'notes.txt'); git(tree, ['add', 'notes.txt']); commitIn(tree, 'work'); git(tree, ['reset', '--quiet', '--hard', was]); } }, holds('work')],
   ['a commit somebody left', 'the record of where the folder was is gone', { act: tree => fs.rmSync(git(tree, ['rev-parse', '--git-path', 'logs/HEAD'])) }, keeps(UNREAD)],
+
+  ['a commit somebody left', 'only a ref of the folder names it', ...onlyRef('refs/worktree/kept')],
+  ['a commit somebody left', 'only a search for a bad commit names it', ...onlyRef('refs/bisect/bad')],
+
+  ['before the look', 'an edit of the same size with its old times put back', { act: tree => edited(aged(path.join(tree, 'VERSION.txt'))) }, keeps(MORE)],
+  ['while the files go', 'a program holds a folder for a moment', { act: tree => heldOnce(tree) }, goes],
+  ['while the files go', 'a program holds a folder for good', { act: tree => heldOnce(tree, () => {}, true) }, keepsRest(/it may remain \(Could not remove the folder \S+tests: still failing after \d+ ms of retries \(EBUSY/)],
+  ['while the files go', 'a program holds a folder for a moment, and a file comes into it', { act: tree => heldOnce(tree, () => put(tree, 'repo', 'tests', 'notes.txt')) }, keepsRest(LATE, 'repo/tests/notes.txt')],
+  ['while the files go', 'a program holds a folder for a moment, and a repository comes into it', { act: tree => heldOnce(tree, () => git(path.join(tree, 'repo', 'tests'), ['init', '--quiet'])) }, keepsRest(LATE)],
 
   ['after the last look', 'a file git ignores', { act: ignore('notes.txt'), late: tree => put(tree, 'notes.txt') }, keeps(LATE, 'notes.txt')],
   ['after the last look', 'a file git ignores, in a folder git tracks', { act: ignore('notes.txt'), late: tree => put(tree, 'repo', 'tests', 'notes.txt') }, keeps(LATE, 'repo/tests/notes.txt')],

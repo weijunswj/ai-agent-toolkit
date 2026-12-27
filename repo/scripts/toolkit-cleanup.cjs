@@ -35,8 +35,9 @@
 //     nothing in it;
 //   - a worktree is registered, unlocked, clean including every untracked and ignored file
 //     (asked for by flag, so no Git setting can hide them), has no file marked assume-unchanged
-//     or skip-worktree, and its commit is on a remote; it is removed with `git worktree remove`
-//     (never --force), then `git worktree prune`.
+//     or skip-worktree, its commit is on a remote, and no commit, ref or repository is known only
+//     there; the files that were found go one by one (toolkit-worktree-remove.cjs), then its record
+//     with `git worktree remove` (never --force) and `git worktree prune`.
 // Git is run without the GIT_DIR family of environment variables, so it reads the folder it is
 // pointed at and nothing else.
 // --branch deletes a local branch with `git branch -d`, only when it is fully in the default
@@ -50,17 +51,19 @@ const nodeFs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
+const { plainGit } = require('./toolkit-git-words.cjs');
 const { folderContents, removeHeld, TIMEOUT_MS: HELD_WAIT_MS } = require('./toolkit-held-remove.cjs');
 const { githubSlug } = require('./toolkit-permissions.cjs');
+const { STATUS, WorktreeKept, WorktreeRemoval } = require('./toolkit-worktree-remove.cjs');
 
 const STALE_DAYS = 7;
 const WALK_LIMIT = 50000;
+const GIT_OUTPUT_BYTES = 256 * 1024 * 1024;
+// A look at a worktree reads each of its files.
+const WORKTREE_LOOK_MS = 120000;
 const TEMP_NAME = /^ai-agent-toolkit-[A-Za-z0-9._-]+$/;
 const BRANCH = /^(?![-/.])[A-Za-z0-9._/-]{1,200}(?<![/.])$/;
 
-// How a checkout's state is read. Flags and -c beat any config, so a setting that hides untracked
-// files, skips submodules or serves a cached answer cannot make unsaved work look clean.
-const STATUS = Object.freeze(['-c', 'core.fsmonitor=false', '-c', 'core.untrackedCache=false', 'status', '--porcelain', '--untracked-files=all', '--ignore-submodules=none']);
 // Environment variables that would point Git at another repository, index or work tree.
 const GIT_REDIRECTS = /^GIT_(?:DIR|WORK_TREE|INDEX_FILE|COMMON_DIR|OBJECT_DIRECTORY|ALTERNATE_OBJECT_DIRECTORIES|NAMESPACE|CONFIG_COUNT|CONFIG_PARAMETERS)$|^GIT_CONFIG_(?:KEY|VALUE)_\d+$/i;
 
@@ -89,9 +92,9 @@ class ScratchCleaner {
     this.#fs = fs; this.#run = run; this.#home = home; this.#tmpdir = tmpdir; this.#cwd = cwd; this.#now = now; this.#heldWaitMs = heldWaitMs;
   }
 
-  #git(cwd, args, { timeout = 30000 } = {}) {
-    const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !GIT_REDIRECTS.test(name)));
-    const result = this.#run('git', ['-C', cwd, ...args], { encoding: 'utf8', timeout, windowsHide: true, env });
+  #git(cwd, args, { timeout = 30000, env: own = {} } = {}) {
+    const env = plainGit({ ...Object.fromEntries(Object.entries(process.env).filter(([name]) => !GIT_REDIRECTS.test(name))), ...own });
+    const result = this.#run('git', ['-C', cwd, ...args], { encoding: 'utf8', timeout, windowsHide: true, env, maxBuffer: GIT_OUTPUT_BYTES });
     return { ok: Boolean(result) && result.status === 0, status: result ? result.status : null, out: String(result?.stdout || ''), err: String(result?.stderr || '').trim().split(/\r?\n/)[0] };
   }
 
@@ -249,6 +252,12 @@ class ScratchCleaner {
     }).filter(entry => entry.path);
   }
 
+  // A worktree's own look and removal. A commit on a branch, a tag or a remote stays when the folder goes.
+  #removal(tree) {
+    const git = (args, env) => { const { ok, out, err } = this.#git(tree, args, { env, timeout: WORKTREE_LOOK_MS }); return { ok, stdout: out, said: err }; };
+    return new WorktreeRemoval(tree, { git, saved: () => ['--branches', '--tags', '--remotes'], fs: this.#fs, heldWaitMs: this.#heldWaitMs });
+  }
+
   // One scrap: { path, action: 'remove'|'keep'|'refuse'|'gone', kind, reason, files }.
   classify(input, { main, roots, worktrees }) {
     const target = path.resolve(input);
@@ -317,18 +326,14 @@ class ScratchCleaner {
       const known = pointer.isFile() && registered;
       if (!known) return { ...item, reason: 'it is a Git checkout that is not a registered worktree of this repository' };
       if (known.locked) return { ...item, reason: 'the worktree is locked' };
-      const status = this.#git(target, [...STATUS, '--ignored']);
-      if (!status.ok) return { ...item, reason: 'its state could not be read' };
-      // An edit to a file marked assume-unchanged or skip-worktree never shows in the state.
-      const flags = this.#git(target, ['ls-files', '-v']);
-      if (!flags.ok) return { ...item, reason: 'its state could not be read' };
-      if (flags.out.split(/\r?\n/).some(line => /^[a-zS] /.test(line))) return { ...item, reason: 'it has files Git was told not to check (assume-unchanged or skip-worktree), so an edit could be hidden' };
-      const lines = status.out.split(/\r?\n/).filter(Boolean);
-      if (lines.some(line => !line.startsWith('!! '))) return { ...item, reason: 'it has uncommitted changes or untracked files' };
-      if (lines.length) return { ...item, reason: 'it holds ignored files, which removal would delete' };
+      const removal = this.#removal(target);
+      const files = removal.look();
+      if (files) return { ...item, reason: files };
       const pushed = this.#git(target, ['for-each-ref', '--contains', 'HEAD', '--count=1', '--format=%(refname)', 'refs/remotes']);
       if (!pushed.ok || !pushed.out.trim()) return { ...item, reason: 'its commit is not on any remote' };
-      return { ...item, action: 'remove', branch: known.branch };
+      const held = removal.held();
+      if (held) return { ...item, reason: held };
+      return { ...item, action: 'remove', branch: known.branch, removal };
     }
     if (stat.isDirectory()) {
       item.kind = 'folder';
@@ -399,7 +404,7 @@ class ScratchCleaner {
     const wanted = [...new Set([...paths.map(entry => path.resolve(entry)), ...(stale ? this.#staleCandidates(roots) : [])])];
     return {
       main, roots: roots.map(root => root.dir),
-      items: wanted.map(target => this.classify(target, { main, roots, worktrees })),
+      items: wanted.map(target => this.classify(target, { main, roots, worktrees })).map(({ removal, ...item }) => item),
       branches: [...new Set(branches)].map(name => this.classifyBranch(name, { main, worktrees })),
     };
   }
@@ -425,6 +430,7 @@ class ScratchCleaner {
       const before = item.kind === 'worktree' ? null : this.#contents(item.path);
       try {
         if (item.kind === 'worktree') {
+          fresh.removal.remove();
           const removed = this.#git(planned.main, ['worktree', 'remove', '--', item.path]);
           if (!removed.ok) throw new Error(removed.err || 'git refused to remove the worktree');
           result.cleaned.worktrees += 1;
@@ -435,7 +441,7 @@ class ScratchCleaner {
         }
         item.action = 'removed';
       } catch (error) {
-        if (error instanceof ScrapChanged) { Object.assign(item, { action: error.gone ? 'gone' : 'keep', reason: error.message }); continue; }
+        if (error instanceof ScrapChanged || error instanceof WorktreeKept) { Object.assign(item, { action: error.gone ? 'gone' : 'keep', reason: error.message }); continue; }
         item.action = 'failed'; item.reason = String(error.code || error.message).slice(0, 200);
         result.failed.push(item.path);
       }
