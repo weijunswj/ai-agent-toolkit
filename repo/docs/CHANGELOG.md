@@ -1,5 +1,14 @@
 # Toolkit Changelog
 
+## 3.357.6
+
+### Fixed
+
+- **A merge answer that was cut off never counts as a yes:** a message longer than the 8,000 characters Toolkit reads approves no merge, for `merge 618` and `1. merge 618` alike, in Claude Code and Codex. Before, a last line such as "do not do it yet" with enough blanks behind it was lost and the merge was approved. The chat is told why, and the merge card asks.
+- **A merge line in a code block no longer counts by the look of a line inside it:** ticks behind a bullet, in a quote or further in no longer end the block, and list marks, long numbers or hidden characters before it no longer hide it. Where Toolkit cannot tell that a block ended, a merge line behind it does not count, the chat is told why in Claude Code and Codex, and the merge card asks.
+- **A merge line whose sender could not be read does not count:** where the app's own record of the message is cut in half, stands on one line with the next or cannot be read, Claude Code no longer takes it for an older app that keeps no such record. The merge card asks. The same goes for a newer **Needs you:** list that is cut: a numbered answer is never held against the older one.
+- **What a pasted plan does is said as it is:** one with any other step in it approves nothing, and one that reads exactly like an answer to the newest **Needs you:** list does count.
+
 ## 3.357.5
 
 ### Fixed
@@ -43,7 +52,7 @@
 
 ### Fixed
 
-- **A merge you type with its list number counts:** answer a numbered **Needs you:** list in one message, such as `1. merge 618` and `2. A`, and the merge is approved where item 1 is that merge. The message must be nothing but short answers by number (done, yes, no, ok, skip, a letter or a merge line), so a plan you paste approves nothing. Otherwise the chat is told why, and the merge card asks.
+- **A merge you type with its list number counts:** answer a numbered **Needs you:** list in one message, such as `1. merge 618` and `2. A`, and the merge is approved where item 1 is that merge. The message must be nothing but short answers by number (done, yes, no, ok, skip, a letter or a merge line), so a plan you paste with any other step in it approves nothing; one that reads exactly like an answer to the newest list does count. Otherwise the chat is told why, and the merge card asks.
 - **A teammate's failed review asks you:** in a repository with an always-ask list, a review that anybody who can write there failed now asks you before the merge, even if your own review passed first. A later pass answers it. A failed review also holds a pull request that only raises `min_toolkit`.
 - **Near misses of an "Always ask:" line ask you too:** "Always ask - prices", or an entry under an "Always ask" heading, now asks for that entry.
 - **A pull request built on another open one:** what was said on the lower one (an "Always ask:" line or a failed review) now asks you when the upper one lands.

@@ -236,7 +236,7 @@ function callArguments(text, open) {
   return null;
 }
 
-// Code is read with acorn, an exactly pinned dev dependency vetted for this use only: parsing the
+// Code is read with acorn, an exactly pinned dev dependency vetted for these checks only: parsing the
 // repository's own scripts, never running them. It is loaded on each call that needs it, only by the
 // check against a base, so setup, the bridge and the bump, which load this module on installed
 // computers without node_modules, never need it. A parser that cannot be loaded is a problem naming
@@ -251,8 +251,9 @@ let loadedParser = null;
 // again. Without this each check parsed the state module afresh.
 const codeRead = new Map();
 const CODE_READ_KEPT = 4;
-// The code reader: readCode through the parser, loaded on first use.
-function loadParser() {
+// { tokTypes, Parser }, loaded on first use, or { problem }. The one JavaScript parser of Toolkit's checks: the test that
+// holds the approval readers to what they may reach (repo/tests/support/module-reach.cjs) reads code with it too.
+function codeParser() {
   if (!loadedParser) {
     let acorn;
     try {
@@ -277,7 +278,13 @@ function loadParser() {
       }),
     });
   }
-  const parser = loadedParser;
+  return loadedParser;
+}
+
+// The code reader: readCode through the parser.
+function loadParser() {
+  const parser = codeParser();
+  if (parser.problem) return parser;
   return {
     read: text => {
       let code = codeRead.get(text);
@@ -883,5 +890,5 @@ function readersFirstProblems({ workspace, base }) {
 }
 
 module.exports = Object.freeze({
-  GATE, STORED_VALUE_LISTS, neededRelease, readersFirstProblems, readersFirstRelease, setBranchGates,
+  GATE, PARSE_OPTIONS, STORED_VALUE_LISTS, codeParser, neededRelease, readersFirstProblems, readersFirstRelease, setBranchGates,
 });

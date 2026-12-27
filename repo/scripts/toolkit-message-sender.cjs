@@ -30,7 +30,6 @@
 
 const crypto = require('node:crypto');
 const fs = require('node:fs');
-const { readSlice } = require('./toolkit-transcript-head.cjs');
 
 // What the app writes for messages no person sent: a record's origin kind, or its turn origin where it has none.
 const OTHERS = new Set(['host_synthetic', 'system', 'peer', 'task_notification', 'task-notification', 'scheduled', 'auto_continuation', 'auto-continuation']);
@@ -101,44 +100,70 @@ function nameAll(names) {
   return names.every(name => name === 'owner' || name === 'person') ? 'person' : 'unnamed';
 }
 
-// { name, text, own } from the message's own record: `name` as nameOf gives it, or 'missing'. `own` says the
+const rowIn = text => { try { const row = JSON.parse(text); return row && typeof row === 'object' ? row : null; } catch { return null; } };
+
+// { name, text, own, unread, unfinished } from the message's own record: `name` as nameOf gives it, or 'missing'. `own` says the
 // record holds the message's text; without one, the row that opened the turn under the message's prompt id can
-// only refuse.
+// only refuse. So can rows that could not be read (`unread`: a row cut in half, one past RECORD_BYTES, a file
+// that is gone or shorter than it was), since the record, or another one of its batch, may be among them. The
+// failure that prevents: another session's plain "merge 5" with such a record counted as the owner's. So every row up to
+// the reply is parsed: one cut early holds no mark of the message, and with the next row on its line it looks whole.
+// `unfinished` says the last row is not whole, as one still being written is.
 function recordOf(sender) {
-  const missing = { name: 'missing', text: '', own: false };
   const found = [], opened = [];
+  let unread = false, unfinished = false;
   try {
+    // The log readers are loaded here, not with this script: every tool call's check loads it, and a reader that cannot load
+    // must refuse this message alone, never a call that needs no record.
+    const { readSlice } = require('./toolkit-transcript-head.cjs'), { lineStart } = require('./toolkit-transcript-tail.cjs');
     const size = fs.statSync(sender.file).size;
-    if (!(size > sender.from)) return missing;
-    for (const line of readSlice(sender.file, sender.from, Math.min(size - sender.from, RECORD_BYTES)).split('\n')) {
-      // Long transcripts: only a row that could be the record, or the reply after it, is parsed. The row that
-      // opened the turn never ends the search: a message sent into the turn may have its record after a reply.
-      if (!found.length && !line.includes(sender.prompt_id) && !line.includes('"queued_command"')) continue;
-      let row = null;
-      try { row = JSON.parse(line); } catch { continue; }
-      if (!row || typeof row !== 'object' || row.isSidechain || (typeof row.sessionId === 'string' && row.sessionId !== sender.session)) continue;
-      if (row.type === 'assistant' && found.length) break;
+    let past = size - sender.from > RECORD_BYTES;
+    unread = size < sender.from;
+    const lines = readSlice(sender.file, sender.from, Math.max(0, Math.min(size - sender.from, RECORD_BYTES))).split('\n');
+    // The message may come while another row is half written. That row began before it, so it is not the record, and the rest
+    // of it is passed over once the row is whole.
+    const start = sender.from > 0 && !unread ? lineStart(sender.file, sender.from, RECORD_BYTES) : sender.from;
+    if (start !== null && start < sender.from && rowIn(readSlice(sender.file, start, sender.from - start) + lines[0])) lines[0] = '';
+    for (const [at, line] of lines.entries()) {
+      // The row that opened the turn never ends the search: a message sent into the turn may have its record after a reply.
+      if (!line.trim()) continue;
+      const row = rowIn(line);
+      if (!row) { unread = true; unfinished = !past && at === lines.length - 1; continue; }
+      if (row.isSidechain || (typeof row.sessionId === 'string' && row.sessionId !== sender.session)) continue;
+      if (row.type === 'assistant' && found.length) { past = false; break; }
       const sentIn = row.type === 'attachment' && row.attachment?.type === 'queued_command' ? row.attachment : null;
       if (!sentIn && !(turnOpening(row) && row.promptId === sender.prompt_id)) continue;
-      const text = blocksText(sentIn ? sentIn.prompt : row.message?.content);
+      const said = blocksText(sentIn ? sentIn.prompt : row.message?.content);
       const name = sentIn ? nameOf(sentIn, null) : nameOf(row, row.turnOrigin);
-      if (textHash(text) === sender.text) found.push({ name, text });
+      if (textHash(said) === sender.text) found.push({ name, text: said });
       else if (!sentIn) opened.push(name);
     }
-  } catch { return missing; }
-  if (found.length) return { name: nameAll(found.map(item => item.name)), text: found[0].text, own: true };
-  const name = opened.length ? nameAll(opened) : 'missing';
-  return name === 'other' || name === 'unnamed' ? { name, text: '', own: false } : missing;
+    unread ||= past;
+  } catch (error) { unread = error.code !== 'ENOENT' || sender.from > 0; }
+  const names = found.length ? found.map(item => item.name) : opened;
+  const name = names.length ? nameAll(names) : 'missing';
+  const refused = name === 'other' || name === 'unnamed';
+  const given = refused || found.length ? name : 'missing';
+  return { name: unread && !refused ? 'unnamed' : given, text: found[0]?.text ?? '', own: found.length > 0, unread, unfinished };
 }
 
 const rest = ms => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 const pointed = sender => typeof sender === 'object' && typeof sender.file === 'string' && Number.isSafeInteger(sender.from) && typeof sender.text === 'string' && typeof sender.prompt_id === 'string';
 
-// The record of a message just sent may still be on its way, so it is looked for until RECORD_WAIT_MS after it.
-function recordSoon(sender, nowMs) {
-  let record = recordOf(sender);
-  for (let left = Number(sender.at) + RECORD_WAIT_MS - nowMs; !record.own && left > 0 && left <= RECORD_WAIT_MS; left -= 100) {
+const waitFrom = () => performance.now() + RECORD_WAIT_MS;
+
+// The record of a message just sent may still be on its way, so it is looked for until RECORD_WAIT_MS after it (from now,
+// where the computer's clock was set back meanwhile); a last row that is not whole may still be being written, whenever the
+// message came, and is waited for until `until`, on performance.now()'s clock. The last look is one that starts when the
+// time is up: a look takes a second on a long transcript or a busy computer, and what lands meanwhile is not in it. The
+// failure that prevents: another session's bare "merge 5" was judged by its text, its record there but not read.
+function recordSoon(sender, nowMs, until = waitFrom()) {
+  const left = Number(sender.at) + RECORD_WAIT_MS - nowMs;
+  const due = left > 0 ? performance.now() + left : -Infinity;
+  let started = performance.now(), record = recordOf(sender);
+  while ((!record.own || record.unread) && started < (record.unfinished ? until : Math.min(until, due))) {
     rest(100);
+    started = performance.now();
     record = recordOf(sender);
   }
   return record;
@@ -148,12 +173,13 @@ function recordSoon(sender, nowMs) {
 // names another sender) or 'unproved' (its record names nobody, or the words came behind the app's reminder and
 // no record shows the owner typed them). No pointer (another host, a Projects delivery, a tap) is no reason
 // here. `wait` false never waits: a record that may still be on its way is then 'early'.
-function refusal(sender, { nowMs = Date.now(), wait = true } = {}) {
+function refusal(sender, { nowMs = Date.now(), wait = true, until } = {}) {
   if (sender === null || sender === undefined) return null;
   if (!pointed(sender)) return 'unproved';
-  const { name, own } = wait ? recordSoon(sender, nowMs) : recordOf(sender);
+  const { name, own, unread, unfinished } = wait ? recordSoon(sender, nowMs, until) : recordOf(sender);
   if (name === 'owner') return null;
-  if (!wait && !own && nowMs - Number(sender.at) < RECORD_WAIT_MS) return 'early';
+  if (own && name === 'other') return 'other';
+  if (!wait && (!own || unread) && (unfinished || nowMs - Number(sender.at) < RECORD_WAIT_MS)) return 'early';
   if (name === 'other') return 'other';
   return name === 'unnamed' || sender.behind !== false ? 'unproved' : null;
 }
@@ -178,11 +204,12 @@ function sayOnce(told, what, sender, nowMs, answers = false) {
 }
 
 // Of merge lines noted for one pull request, newest first: { entry, why }, the first whose message was the
-// owner's own, or null with why the newest does not count, as a sentence.
+// owner's own, or null with why the newest does not count, as a sentence. They share one wait.
 function firstOwn(entries, nowMs) {
+  const until = waitFrom();
   let why = '';
   for (const entry of entries) {
-    const refused = refusal(entry.sender, { nowMs });
+    const refused = refusal(entry.sender, { nowMs, until });
     if (!refused) return { entry, why: '' };
     why ||= ` A merge line for it was noted and does not count: ${refused === 'other' ? 'the app\'s own record shows the user did not send the message it was in' : 'Toolkit could not find the app\'s record that the user sent the message it was in'}.`;
   }
