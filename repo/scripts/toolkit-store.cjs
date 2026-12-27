@@ -18,8 +18,7 @@
 // ends and what to do next.
 //
 // status   read-only: the checks above, clean or not, ahead or behind the last fetch.
-// sync     fetches the bound branch and fast-forwards only. It cancels a half-done merge somebody left there, on a
-//          copy of Git's index, so what is staged meanwhile stays.
+// sync     fetches the bound branch and fast-forwards only, and cancels a half-done merge somebody left there.
 // save     stages only the named paths (adds and changes, never deletions) inside the binding's store
 //          path, archives/ or evidence/, secret-scans exactly the staged content and the message,
 //          commits that and nothing else that is staged, sends the bound branch and reads it back with one
@@ -1018,25 +1017,31 @@ class EvidenceStore {
     return { store: this.#store, branch: this.#branch, folder: this.#dir, ahead: Number.isInteger(ahead) ? ahead : null, behind: Number.isInteger(behind) ? behind : null, changes, ...(this.#merging() ? { half_done_merge: true } : {}), checked: true };
   }
 
-  // Git's index as it is now, in a file of this run's own. It keeps its time, by which Git tells what changed since.
-  #indexCopy() {
-    const copy = path.join(this.#own, `index-${this.#indexes += 1}`);
-    try { this.#fs.cpSync(path.join(this.#gitDir, 'index'), copy, { preserveTimestamps: true }); } catch (error) { throw new StoreError(`Git's index could not be copied to this computer's temp folder (${error?.code || 'unknown'}), so nothing was changed.`, 'free some space there, or let this account write in it, then run the same store command again.'); }
-    return copy;
+  // One step on a copy of Git's index, a file of this run's own. The copy keeps its time, by which Git tells what changed since.
+  #onCopy(step) {
+    try { step(); } catch (error) { throw new StoreError(`Git's index could not be copied to this computer's temp folder (${error?.code || 'unknown'}), so nothing was changed.`, 'free some space there, or let this account write in it, then run the same store command again.'); }
   }
 
-  // Cancels a half-done merge somebody left in the checkout. Git's own cancel also drops what anybody staged
-  // since and any conflict solved by hand, so it runs only when all that is there came from the merge itself, and
-  // on the very index that was looked at: a file staged meanwhile is not in it, so the cancel does not touch it.
+  // Cancels a half-done merge somebody left in the checkout. Git's own cancel also drops what anybody staged since and any
+  // conflict solved by hand, so it runs only when all that is there came from the merge itself, and on a copy of Git's
+  // index: what is staged meanwhile is not in it. That copy first gets each conflicting file as the disk has it, before its
+  // text is judged, so when somebody changes one from there on, Git refuses the cancel and names it.
   #cancelMerge() {
     const { merged, tree } = this.#mergeTree('HEAD', 'MERGE_HEAD');
     if (!tree) throw new StoreError(`the half-done merge could not be told from other work, so it was left as it is: ${OLD_GIT.test(merged.err) ? 'this Git is too old for it' : this.#why(merged)}.`, OLD_GIT.test(merged.err) ? `${NEWER_GIT}, then run sync again.` : `run sync again; if it stops here again, ${OWN_CANCEL}`);
     if (this.#fs.existsSync(path.join(this.#gitDir, 'index.lock'))) throw this.#busy();
-    const index = this.#indexCopy();
+    const index = path.join(this.#own, `index-${this.#indexes += 1}`);
+    this.#onCopy(() => this.#fs.cpSync(path.join(this.#gitDir, 'index'), index, { preserveTimestamps: true }));
     const others = options => this.#rawEntries(this.#must(['diff', '--cached', ...RAW_DIFF, '--no-renames', tree], 'the half-done merge could not be read.', 'run sync again.', options));
     const look = others({ index });
+    const clashes = look.filter(({ status }) => status === 'U').map(({ file }) => file);
+    const noted = this.#git(['update-index', '-z', '--add', '--remove', '--info-only', '--stdin'], { index, input: clashes.map(file => `${file}\0`).join('') });
     const own = look.filter(({ status, file }) => status !== 'U' || this.#solved(tree, file)).map(({ file }) => file);
     if (own.length) throw new StoreError(`the half-done merge also holds work that is not the merge's own, so it was left as it is: ${firstOf(own)}.`, OWN_CANCEL);
+    if (!noted.ok) throw new StoreError(`the files that conflict in the half-done merge could not be read, so it was left as it is: ${this.#why(noted)}.`, `run sync again; if it stops here again, ${OWN_CANCEL}`);
+    // Git takes a file with the same size and time for unchanged, unless the index is no newer: then it reads the file.
+    const seen = [index, ...clashes.map(file => path.join(this.#dir, ...file.split('/')))];
+    this.#onCopy(() => { const oldest = Math.max(1, Math.floor(Math.min(...seen.map(file => this.#fs.lstatSync(file, { throwIfNoEntry: false })?.mtimeMs ?? Infinity)) / 1000)); this.#fs.utimesSync(index, oldest, oldest); });
     try { this.#must(['merge', '--abort'], 'the half-done merge could not be cancelled.', 'move the local files that are not saved aside, then run sync again.', { index }); } catch (error) {
       if (this.#merging() || /: Git said: /.test(error.stopped)) throw error; // else it was ended right after its last step
     }
@@ -1083,9 +1088,8 @@ class EvidenceStore {
     return read.ok && this.#contains(read.out.trim(), 'MERGE_HEAD');
   }
 
-  // Fetches and fast-forwards only. It never pushes and never merges; it cancels a half-done merge
-  // somebody left (every commit stays), and reports commits the remote lacks as pending: the
-  // next save, move or merge-branch that sends anything checks them again and pushes them.
+  // Fetches and fast-forwards only, after cancelling a half-done merge (every commit stays). It never pushes and never
+  // merges: commits the remote lacks are reported as pending, and the next step that sends anything checks and pushes them.
   sync() {
     this.#fetch();
     const cancelled = this.#merging();

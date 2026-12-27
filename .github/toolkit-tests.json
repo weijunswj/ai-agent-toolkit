@@ -802,6 +802,7 @@
             "repo/tests/toolkit-shell-call.test.cjs",
             "repo/tests/toolkit-staging-generations.test.cjs",
             "repo/tests/toolkit-store-branches.test.cjs",
+            "repo/tests/toolkit-store-cancel-unstaged.test.cjs",
             "repo/tests/toolkit-store-history.test.cjs",
             "repo/tests/toolkit-store-left-out.test.cjs",
             "repo/tests/toolkit-store-letters.test.cjs",
