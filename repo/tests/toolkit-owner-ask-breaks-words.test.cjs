@@ -3,7 +3,8 @@
 // Under an always-ask list, a near miss of an `Always ask:` line, and what was said on the open pull request this one was
 // built on. The failure this prevents: a change the owner asked to see landing with nobody told. Each place where the rule
 // lets one through has inputs that meet its condition as written and must still ask: a plain one, a second behind the
-// first, a second one open, and its read failing. What reviews say is in toolkit-owner-ask-breaks-late.test.cjs.
+// first, a second one open, and its read failing. Before this rule all 39 of them landed with no ask. What reviews say is in
+// toolkit-owner-ask-breaks-late.test.cjs.
 
 const assert = require('node:assert/strict');
 const test = require('node:test');
@@ -60,7 +61,7 @@ test('a line that holds "always ask" and an entry\'s own words asks for that ent
   const X = 'Who can sign in';
   for (const text of [`Always ask you: ${X}`, `Always ask - ${X}`, `Always ask \u2013 ${X}`, `Always ask ${X}`, `Always ask before merging: ${X}`, `Please always ask: ${X}`, `Always ask list: ${X}`, `[Always ask](https://example.com/list): ${X}`,
     `Always-ask - ${X}`, 'This one, always ask about who can **sign in**.', `| Always ask | ${X} |`, `<b>Always ask</b> ${X}`, `<!-- Always ask ${X} -->`, 'Always\u200b ask who&nbsp;can sign in', `We always ask: is it safe?\nAlways ask ${X}`,
-    `Please always-ask: ${X}`, `We use an always-ask list. Always ask who can sign in`, `## Always ask\n### Settings\n- ${X}\n`, `Always ask for these areas\n- ${X}`, `# Always ask\n## Always ask list\n\nNothing yet\n\n## Mine\n- ${X}`, `## Always ask\n\n- ${X}\n`, `**Always ask**\n${X}`, `<h2>Always ask</h2><ul><li>Notes</li><li>${X}</li></ul>`, `Always ask the owner before merging\n\n1. Read this\n2. ${X}`]) assert.deepEqual(entries(text), [X], JSON.stringify(text));
+    `Please always-ask: ${X}`, `Keep it always-ask, ${X}`, `We use an always-ask list. Always ask who can sign in`, `## Always ask\n### Settings\n- ${X}\n`, `Always ask for these areas\n- ${X}`, `# Always ask\n## Always ask list\n\nNothing yet\n\n## Mine\n- ${X}`, `## Always ask\n\n- ${X}\n`, `**Always ask**\n${X}`, `<h2>Always ask</h2><ul><li>Notes</li><li>${X}</li></ul>`, `Always ask the owner before merging\n\n1. Read this\n2. ${X}`]) assert.deepEqual(entries(text), [X], JSON.stringify(text));
   assert.deepEqual(entries(`Always ask - Prices and ${X}`).sort(), ['Prices', X], 'two in one line');
   assert.deepEqual(entries(`## Always ask\n- ${X}\n- Prices\n`).sort(), ['Prices', X], 'two under one heading');
   assert.deepEqual(entries(`${WORD}\nAlways ask - Prices`).sort(), ['Prices', X], 'behind a line of the right shape');

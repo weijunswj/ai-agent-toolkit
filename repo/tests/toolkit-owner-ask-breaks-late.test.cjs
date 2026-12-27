@@ -1,9 +1,10 @@
 'use strict';
 
 // Under an always-ask list, a review that failed and is easy to miss: a teammate's, after our own passed or on a change that
-// needs no review. The failure this prevents: such a change landing with nobody told. Each place where the rule lets one through has inputs that meet its
-// condition as written and must still ask: a plain one, a second behind the first, a second one open, and its read failing.
-// Judged by the merge hold itself; both hosts give one answer (support/owner-ask-matrix.cjs), so one is run here.
+// needs no review. The failure this prevents: such a change landing with nobody told. Each place where the rule lets one
+// through has inputs that meet its condition as written and must still ask: a plain one, a second behind the first, a second
+// one open, and its read failing. Before this rule all 24 of them landed with no ask. Judged by the merge hold itself; both
+// hosts give one answer (support/owner-ask-matrix.cjs), so one is run here.
 
 const assert = require('node:assert/strict');
 const test = require('node:test');
@@ -40,6 +41,11 @@ test('a review a teammate failed after our own passed asks the owner, whatever t
   const s = on(code, scene => [passed(scene), { ...mate(scene, 'FAIL', 21), authorAssociation: 'NONE' }]);
   s.permission = { status: 200, json: { permission: 'write', user: { login: 'teammate' } } };
   asks(s, LATER, 'one GitHub shows as an outsider, who can write here');
+  const outside = (scene, state, on, by = 'teammate') => ({ ...verdict(scene, state, on, { by }), authorAssociation: 'NONE' });
+  asks(on(code, scene => [passed(scene), outside(scene, 'FAIL', 21, 'teammate'), verdict(scene, 'PASS', 22, { head: scene.main })]), LATER, 'the same behind our PASS of another commit');
+  s.permission = { status: 200, json: { permission: 'read', user: { login: 'passer-by' } } };
+  asks(on(code, scene => [passed(scene), outside(scene, 'FAIL', 21, 'passer-by'), mate(scene, 'FAIL', 21)]), LATER, 'a passer-by\'s first, a teammate\'s behind it');
+  on(code, scene => [passed(scene), outside(scene, 'FAIL', 21)]);
   s.permission = { status: 502, json: null };
   asks(s, /Whether the author of .* can write to this repository could not be read/, 'whether they can write here could not be read');
   // What answers it, and who says nothing for this repository.

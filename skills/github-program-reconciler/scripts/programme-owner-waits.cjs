@@ -89,8 +89,9 @@ class OwnerWaits {
     };
     // Under an always-ask list: what the list says of one pull request, read from this listing. A member boarded only
     // after `find` proved its review, so a PASS at an earlier commit counts for it. The listing names a renamed file by its
-    // new name alone and no commits, so a file renamed out of an entry, and work of another pull request
-    // that one holds (merged in by hand, or built on), are seen only by the merge check, which asks. A train's own words and a failed review of it count beside its members'.
+    // new name alone and no commits, so a file renamed out of an entry, and work of another pull
+    // request that one holds (merged in by hand, or built on), are seen only by the merge check, which asks. A train's own
+    // words and a failed review of it count beside its members'.
     const listed = ({ pr, head }, aboard) => OwnerAsk.fromListing({ list, member: aboard ? pr : null, head, pull: read.pulls.get(pr), light: files => fileTier(files) === 'LIGHT', account, carries: () => aboard || 'unknown' });
     const waits = (number, head, risky, members = []) => {
       const pr = read.pulls.get(number);
