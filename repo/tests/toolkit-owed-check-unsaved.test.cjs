@@ -222,12 +222,14 @@ test('red-first (PR 2410 G2 L3): changed files lost with their folder end by the
 
 // Rule: `gone` ends a build only where a look just then says nothing this computer can reach holds its work, and its line is
 // printed only there; whatever was not read, or is still here, keeps the build named, and so does its folder coming back.
-const gitIn = (dir, ...args) => {
-  const date = iso(NOW - 3 * HOUR);
-  const run = require('node:child_process').spawnSync('git', ['-C', dir, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.com', '-c', 'commit.gpgsign=false', ...args], { encoding: 'utf8', windowsHide: true, env: { ...process.env, GIT_COMMITTER_DATE: date, GIT_AUTHOR_DATE: date } });
+// Git in `dir` as run `minutesAgo`; `amend` keeps the author's date the commit had.
+const gitAt = (dir, minutesAgo, args, { amend = false, author = 'fixture@example.com' } = {}) => {
+  const date = iso(NOW - minutesAgo * MINUTE);
+  const run = require('node:child_process').spawnSync('git', ['-C', dir, '-c', 'user.name=Fixture', '-c', `user.email=${author}`, '-c', 'commit.gpgsign=false', ...args], { encoding: 'utf8', windowsHide: true, env: { ...process.env, GIT_COMMITTER_DATE: date, ...(amend ? {} : { GIT_AUTHOR_DATE: date }) } });
   assert.equal(run.status, 0, `${args}: ${run.stderr}`);
   return run.stdout.trim();
 };
+const gitIn = (dir, ...args) => gitAt(dir, 180, args);
 const HINT = /gone g1-3-a1\`/;
 function lostBuild(t) {
   const all = controller(t);
@@ -455,13 +457,11 @@ test('red-first (#1546 row 270): of folders tried in one pass, the one whose loo
 });
 
 // A commit `minutesAgo`, by `author`; `amend` rewrites the last one, which keeps its author's date.
-const commitAt = (dir, minutesAgo, text, { amend = false, author = 'fixture@example.com' } = {}) => {
-  const at = iso(NOW - minutesAgo * MINUTE);
+const commitAt = (dir, minutesAgo, text, how = {}) => {
   fs.writeFileSync(path.join(dir, 'work.txt'), `${text}\n`);
-  const run = (...args) => { const { status, stdout, stderr } = require('node:child_process').spawnSync('git', ['-C', dir, '-c', 'user.name=Fixture', '-c', `user.email=${author}`, '-c', 'commit.gpgsign=false', ...args], { encoding: 'utf8', windowsHide: true, env: { ...process.env, GIT_COMMITTER_DATE: at, ...(amend ? {} : { GIT_AUTHOR_DATE: at }) } }); assert.equal(status, 0, stderr); return stdout.trim(); };
-  run('add', '--', 'work.txt');
-  run('commit', '--quiet', ...(amend ? ['--amend'] : []), '-m', text);
-  return run('rev-parse', 'HEAD');
+  gitIn(dir, 'add', '--', 'work.txt');
+  gitAt(dir, minutesAgo, ['commit', '--quiet', ...(how.amend ? ['--amend'] : []), '-m', text], how);
+  return gitIn(dir, 'rev-parse', 'HEAD');
 };
 const onOrigin = (fx, sha, branch = 'feat/work-3') => gitIn(fx.work, 'update-ref', `refs/remotes/origin/${branch}`, sha);
 const LOOSE = /commit [0-9a-f]{12} is still in this repository on no branch of its own: put it on one \(`git branch <name> [0-9a-f]{12}`\)/;
@@ -480,7 +480,7 @@ const REWRITTEN = [
     named(31);
     gitIn(fx.work, 'commit', '--quiet', '--allow-empty', '-m', 'Main went on');
     onOrigin(fx, gitIn(fx.work, 'rev-parse', 'HEAD'), 'main');
-    gitIn(tree, 'rebase', '--quiet', 'refs/remotes/origin/main');
+    gitAt(tree, 90, ['rebase', '--quiet', 'refs/remotes/origin/main']);
     onOrigin(fx, gitIn(tree, 'rev-parse', 'HEAD'));
   }],
 ];
