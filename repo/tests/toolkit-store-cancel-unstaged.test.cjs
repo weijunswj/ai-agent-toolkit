@@ -102,7 +102,8 @@ test('BREAKS: whatever somebody does to a conflicting file in that instant, its 
     // Where sync says done, no text of theirs is gone.
     ['done', 'the solved file is given another name', 'same', (w, R) => half(w, R, () => { w.write(BOTH(R), SOLVED); fs.renameSync(at(w, BOTH(R)), at(w, `${R}/mine.md`)); }), 'done', (w, R) => back(w, R) && text(w, `${R}/mine.md`) === SOLVED],
     ['done', 'a folder with a text is put in its place', 'same', (w, R) => half(w, R, () => { fs.rmSync(at(w, BOTH(R))); w.write(`${BOTH(R)}/in.md`, SOLVED); }), /^the half-done merge could not be cancelled: /, (w, R) => kept(w, `${BOTH(R)}/in.md`, SOLVED)],
-    ['done', 'the file is saved again as it was, then a plain retry', 'other', (w, R) => half(w, R, () => { const now = fs.readFileSync(at(w, BOTH(R))); fs.writeFileSync(at(w, BOTH(R)), now); }), NAMES('both file.md'), (w, R) => merging(w) && w.act(['sync']).code === 0 && back(w, R) && staged(w) === ''],
+    ['done', 'the file is saved again as it was, at another time, then a plain retry', 'other', (w, R) => half(w, R, () => { fs.writeFileSync(at(w, BOTH(R)), fs.readFileSync(at(w, BOTH(R)))); fs.utimesSync(at(w, BOTH(R)), old, old); }), NAMES('both file.md'), (w, R) => merging(w) && w.act(['sync']).code === 0 && back(w, R) && staged(w) === ''],
+    ['done', 'the file is saved again as it was, at the same time', 'same', (w, R) => slow(w, R, BOTH(R), now => now), 'done', (w, R) => untrust(w) && back(w, R) && staged(w) === ''],
     ['done', 'both are solved, one in each of two runs', 'lost', (w, R) => half(w, R, () => w.write(BOTH(R), SOLVED)), /./, (w, R) => { w.write(`${R}/gone.md`, SOLVED); const again = w.act(['sync']); return OWN.test(again.result.stopped) && again.result.stopped.includes(BOTH(R)) && again.result.stopped.includes(`${R}/gone.md`) && kept(w, BOTH(R), SOLVED) && kept(w, `${R}/gone.md`, SOLVED); }],
   ]);
 });
