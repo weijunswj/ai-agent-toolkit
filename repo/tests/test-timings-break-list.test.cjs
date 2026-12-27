@@ -9,7 +9,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { spawnSync } = require('node:child_process');
+const childProcess = require('node:child_process');
 const test = require('node:test');
 const { checkup } = require('../../skills/secure-ci-cd/scripts/ci-checkup.cjs');
 const shards = require('../scripts/ci-test-shards.cjs');
@@ -45,6 +45,42 @@ const MINT = { check: 'hygiene.masked', path: CI, says: 'step "Test sign-in"', r
 const masked = (jobs, ignore = MINT) => says('hygiene.masked', { [CI]: workflow('CI', ...jobs) }, { settings: { ignore: [ignore] } });
 const MONTH = { concurrent_jobs: 40, concurrent_jobs_until: '2027-01-22' };
 const slots = (runs, settings, now) => says('speed.slots', { [CI]: workflow('CI', job('test', step('Test', 'npm test'))), '.github/workflows/big.yml': workflow('Big', job('test', step('Test', 'npm test'))) }, { settings, runJobs: new Map(runs), now: Date.parse(now) });
+
+// The check-up while GitHub answers from `runs`: the finished runs of each workflow file, each the seconds of its
+// jobs; null is a listing, or the jobs of a run, that could not be read. The program that runs this test stands in for gh.
+const withRuns = (runs, act) => () => {
+  const real = childProcess.spawnSync;
+  const all = Object.values(runs).flatMap((list) => list || []);
+  const answer = (value) => ({ status: value === null ? 1 : 0, stdout: JSON.stringify(value) });
+  childProcess.spawnSync = (command, args, options) => {
+    if (args.includes('get-url')) return { status: 0, stdout: 'https://github.com/owner/app.git\n' };
+    if (command !== process.execPath) return real(command, args, options);
+    if (args[0] === 'auth') return answer({});
+    if (args[0] === 'repo') return answer({ nameWithOwner: 'owner/app', defaultBranchRef: { name: 'main' } });
+    if (args[1] === 'list') { const list = runs[args[args.indexOf('--workflow') + 1]]; return answer(list && list.map((one) => ({ databaseId: all.indexOf(one), workflowName: 'CI' }))); }
+    const jobs = args[1] === 'view' ? all[Number(args[2])] : null;
+    return answer(jobs && { jobs: Object.entries(jobs).map(([name, seconds]) => ({ name, conclusion: 'success', startedAt: new Date(0).toISOString(), completedAt: new Date(seconds * 1000).toISOString() })) });
+  };
+  try { return act(); } finally { childProcess.spawnSync = real; }
+};
+const ONLINE = { github: true, gh: process.execPath, jobTimes: undefined };
+const ignoring = (check, where, options, files) => says(check, { [CI]: workflow('CI', job('test', step('Test', 'npm test'))), ...files }, { settings: { ignore: [{ check, path: where, reason: 'kept as it is for now' }] }, ...options });
+const NO_GITHUB = { jobTimes: undefined };
+const NOT_CALLED_UNUSED = /^(?![\s\S]*matched nothing)/;
+const CALLED_UNUSED = /matched nothing; remove it$/;
+const SPLIT = '.github/toolkit-tests.json';
+
+// This repository's own ignores, beside findings they were not written for.
+const OWN = JSON.parse(fs.readFileSync(path.join(__dirname, '../../.github/ci-checkup.json'), 'utf8'));
+const ownFile = (rel) => fs.readFileSync(path.join(__dirname, '../..', rel), 'utf8').replace(/\r\n/g, '\n');
+const ownIgnores = (check, wrong) => () => OWN.ignore.filter((entry) => entry.check === check && wrong(entry)).map((entry) => entry.path).join(', ') || 'each hides its own finding only';
+// Of the caps this count passes half of, an ignore hides the one it was written for.
+const overCap = (entry) => {
+  const [, name, count] = /one (.+) run started (\d+) jobs/.exec(entry.says);
+  const shown = (cap) => /run started/.test(says('speed.slots', { [entry.path]: ownFile(entry.path) }, { settings: { concurrent_jobs: cap, ignore: [entry] }, runJobs: new Map([[name, Number(count)]]) })());
+  return [20, 40].filter((cap) => !shown(cap)).length !== 1;
+};
+const hidesMore = (entry) => !/"Test something else"/.test(says('hygiene.masked', { [entry.path]: `${ownFile(entry.path).trimEnd()}\n${job('more', step('Test something else', 'npm test', HIDES))}` }, { settings: { ignore: [entry] } })());
 
 const FILES = ['a', 'b', 'c', 'd'].map((name) => `repo/tests/${name}.test.cjs`);
 const [A, B] = FILES;
@@ -104,7 +140,7 @@ const asked = (body) => () => {
       return told(first) === told(now) ? 'the change changed nothing' : told(kept) === told(now) ? 'as git says' : 'an old answer';
     };
     ${body}`;
-  const result = spawnSync(process.execPath, ['-e', code], { encoding: 'utf8', windowsHide: true });
+  const result = childProcess.spawnSync(process.execPath, ['-e', code], { encoding: 'utf8', windowsHide: true });
   fs.rmSync(dir, { recursive: true, force: true });
   return result.stdout.trim() || result.stderr;
 };
@@ -125,6 +161,20 @@ const ROWS = [
   ['the job cap holds', 'a second workflow takes over half of it', slots([['CI', 20], ['Big', 21]], MONTH, '2027-01-10T00:00:00Z'), /^\.github\/workflows\/big\.yml one Big run started 21 jobs and the account runs at most 40 at once[^\n]*$/],
   ['the job cap holds', 'an ignore for the count of today, and a job more', slots([['CI', 23]], { ...MONTH, ignore: [{ check: 'speed.slots', path: CI, says: 'started 22 jobs', reason: 'kept apart to stay in their budgets' }] }, '2027-01-10T00:00:00Z'), /started 23 jobs/],
   ['the job cap holds', 'its last day cannot be read', slots([['CI', 21]], { ...MONTH, concurrent_jobs_until: '2027-13-01' }, '2027-01-10T00:00:00Z'), /^refused: .*concurrent_jobs_until must be a day/],
+
+  ...['speed.slots', 'speed.shards', 'speed.shards-lopsided'].map((check) => ['an ignore with no finding', `${check}, without GitHub`, ignoring(check, CI, NO_GITHUB), NOT_CALLED_UNUSED]),
+  ['an ignore with no finding', 'speed.jobs, without GitHub', says('speed.jobs', { [CI]: workflow('CI', job('test', step('Test', 'npm test'))) }, { settings: { budgets: { job_seconds: 60 }, ignore: [{ check: 'speed.jobs', path: '/', says: 'CI / test took', reason: 'it only waits for others' }] }, ...NO_GITHUB }), NOT_CALLED_UNUSED],
+  ['an ignore with no finding', 'one for the whole folder, without GitHub', ignoring('speed.slots', '.github/workflows/', NO_GITHUB), NOT_CALLED_UNUSED],
+  ['an ignore with no finding', 'the runs of its workflow could not be listed, those of another could', withRuns({ 'ci.yml': null, 'big.yml': [{ test: 9 }] }, ignoring('speed.slots', CI, ONLINE, { '.github/workflows/big.yml': workflow('Big', job('test', step('Test', 'npm test'))) })), NOT_CALLED_UNUSED],
+  ['an ignore with no finding', 'the jobs of one of its runs could not be read', withRuns({ 'ci.yml': [{ test: 9 }, null] }, ignoring('speed.slots', CI, ONLINE)), NOT_CALLED_UNUSED],
+  ['an ignore with no finding', 'its workflow has no finished run yet', withRuns({ 'ci.yml': [] }, ignoring('speed.shards', CI, ONLINE)), NOT_CALLED_UNUSED],
+  ...['speed.durations', 'speed.budget'].map((check) => ['an ignore with no finding', `${check}, and the test config cannot be read`, ignoring(check, SPLIT, {}, { [SPLIT]: '{ "schema":' }), NOT_CALLED_UNUSED]),
+  ['an ignore with no finding', 'every number was read, so it is unused', withRuns({ 'ci.yml': [{ test: 9 }] }, ignoring('speed.slots', CI, ONLINE)), CALLED_UNUSED],
+  ['an ignore with no finding', 'its workflow is gone, without GitHub', ignoring('speed.slots', '.github/workflows/gone.yml', NO_GITHUB), CALLED_UNUSED],
+  ['an ignore with no finding', 'a check that reads files only, without GitHub', ignoring('hygiene.masked', CI, NO_GITHUB), CALLED_UNUSED],
+
+  ["this repository's own ignores", 'the same job count under the cap of another plan', ownIgnores('speed.slots', overCap), /^each hides its own finding only$/],
+  ["this repository's own ignores", 'a new step that hides its failure, in the file of an ignored one', ownIgnores('hygiene.masked', hidesMore), /^each hides its own finding only$/],
 
   ['a run too old to read', 'its age cannot be read', refreshed([quiet, [2, { [A]: 130 }]], { change: { createdAt: 'soon' }, at: 1 }), /run 99 on main[\s\S]*took 130 s/],
   ['a run too old to read', 'one just young enough before one that is not', refreshed([quiet, [143, { [A]: 130 }], [145, { [B]: 140 }]]), /^0 (?![\s\S]*140 s)[\s\S]*run 99[\s\S]*took 130 s/],

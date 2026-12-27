@@ -29,13 +29,20 @@
     {
       "check": "speed.slots",
       "path": ".github/workflows/validate.yml",
-      "says": "one Validate run started 22 jobs",
+      "says": "one Validate run started 22 jobs and the account runs at most 40 at once",
       "reason": "Validate starts 22 jobs, and at most 19 ran at once in the last 10 green main runs (27 December 2026). 17 of them are hook pack groups, kept apart so each stays inside its time budget. Fewer, longer groups would free slots but could end after the test legs, which set the landing time today."
     },
     {
       "check": "hygiene.masked",
       "path": ".github/workflows/toolkit-programme-sweep.yml",
-      "reason": "The two App token mint steps may fail so the next step can print the fixed sign-in message naming the App's variable and secret instead of GitHub's own text; that step reads both outcomes and fails the job itself."
+      "says": "step \"Mint the governed repository token\"",
+      "reason": "This App token mint step may fail so a later step can print the fixed sign-in message naming the App's variable and secret instead of GitHub's own text; that step reads both mint outcomes and fails the job itself."
+    },
+    {
+      "check": "hygiene.masked",
+      "path": ".github/workflows/toolkit-programme-sweep.yml",
+      "says": "step \"Mint the evidence store token\"",
+      "reason": "This App token mint step may fail so a later step can print the fixed sign-in message naming the App's variable and secret instead of GitHub's own text; that step reads both mint outcomes and fails the job itself."
     },
     {
       "check": "hygiene.masked",
