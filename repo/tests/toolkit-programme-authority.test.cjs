@@ -1020,7 +1020,7 @@ test('UAT or review evidence without its head is refused on write and rendered s
   assert.throws(() => write({ review: { state: 'NOT_PASSED' } }), { code: 'STATE_INVALID' });
   write({ candidate: { branch: 'feature', head: SHA_A }, uat: { state: 'PASSED', at_head: SHA_A }, private: { agent_uat: { state: 'PASSED', at_head: SHA_A, evidence: 'evidence/agent-uat/REPORT.md' } }, review: { state: 'PASSED', verdicts: [{ reviewer: 'g2', head: SHA_A, verdict: 'PASSED' }] } });
   reconciler().run({ apply: true });
-  assert.match(state.findStateBlock(github.issues.get(423).body).block.body, / · UAT: PASSED -->/);
+  assert.match(state.findStateBlock(github.issues.get(423).body).block.body, new RegExp(` · UAT: PASSED at ${SHA_A.slice(0, 7)} -->`), 'a settled UAT names its commit');
   github.prs.get(540).head = SHA_B;
   github.prs.get(540).rollupOid = SHA_B;
   reconciler().run({ apply: true });

@@ -58,7 +58,10 @@ const BOX_WORDS = /^\[[\sxX]\](?:\s|$)/;
 const ROW_MARK = /^\s*(?:(?:[-*+]|\d{1,9}[.)])\s+)?\[[\sxX]\]\s*/;
 const STATE_BEGIN = /^<!-- AI-AGENT-TOOLKIT:programme-state:BEGIN STATE v\d+ .*-->$/;
 const STATE_END = /^<!-- AI-AGENT-TOOLKIT:programme-state:END STATE -->$/;
-const MERGED_ROW = /^\|.*\|#(\d+)\|MERGED(?: · [^|]*)?\|\[[0-9a-f]{7,40}\]\(https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/commit\/[0-9a-f]{40}\)\|$/;
+// A row of a task page's PR GRAPH (programme-state.cjs prGraphLines): its pull request, its state when drawn and, once merged, its commit.
+const PR_ROW = /^\|.*\|#(\d+)\|(OPEN|DRAFT|MERGED|CLOSED)(?: · [^|]*)?\|(?:-|\[([0-9a-f]{7,40})\]\(https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/commit\/[0-9a-f]{40}\))\|$/;
+// Its older finished pull requests, folded as one line of numbers, closed ones among them.
+const EARLIER_ROW = /^#[1-9]\d*(?:, #[1-9]\d*)*$/;
 // A generated block's BEGIN or END line (toolkit-managed-block.cjs markers).
 const MANAGED = /^<!-- AI-AGENT-TOOLKIT:[^\s:]+:(BEGIN|END) /;
 
@@ -161,20 +164,48 @@ function uncheckedRows(body) {
   return open + (page.unsure ? 1 : 0);
 }
 
+// What a walk finds between the BEGIN and END line of the page's one STATE block; nothing when there is not exactly one.
+function stateBlock() {
+  const begins = [], stops = [];
+  return {
+    see(line, index) {
+      if (line.opens && line.sure && STATE_BEGIN.test(line.text)) begins.push(index);
+      if (line.opens && line.sure && STATE_END.test(line.text)) stops.push(index);
+    },
+    inside: found => (begins.length === 1 && stops.length === 1 && begins[0] < stops[0] ? found.filter(([index]) => index > begins[0] && index < stops[0]).map(([, number]) => number) : []),
+  };
+}
+// The pull request a line of the PR GRAPH holds: { number, merged }, or null.
+function prOn(line) {
+  const row = line.sure && !line.hidden ? PR_ROW.exec(line.text) : null;
+  return row && { number: Number(row[1]), merged: row[2] === 'MERGED' && Boolean(row[3]) };
+}
+
+// The pull requests a task page's own PR GRAPH lists, its folded older ones too, each once and in whatever state: one drawn open may have
+// merged since. A parent page's rows are tasks: none.
+function graphPrs(body) {
+  const block = stateBlock(), found = [];
+  walkRows(body, (line, index) => {
+    block.see(line, index);
+    const row = prOn(line);
+    if (row) found.push([index, row.number]);
+    else if (line.sure && !line.hidden && EARLIER_ROW.test(line.text)) for (const number of line.text.match(/\d+/g)) found.push([index, Number(number)]);
+  });
+  return [...new Set(block.inside(found))];
+}
+
 function rowTicks(body) {
   let ticked = 0, unticked = 0, doneTicked = 0, doneTotal = 0;
-  const begins = [], stops = [], merges = [];
+  const block = stateBlock(), merges = [];
   const page = walkRows(body, (line, index, { doneWhen, row }) => {
-    if (line.opens && line.sure && STATE_BEGIN.test(line.text)) begins.push(index);
-    if (line.opens && line.sure && STATE_END.test(line.text)) stops.push(index);
-    const merged = line.sure && !line.hidden ? MERGED_ROW.exec(line.text) : null;
-    if (merged) merges.push([index, Number(merged[1])]);
+    block.see(line, index);
+    const pr = prOn(line);
+    if (pr?.merged) merges.push([index, pr.number]);
     if (!row || row.nested) return;
     if (row.ticked) ticked += 1; else unticked += 1;
     if (doneWhen) { doneTotal += 1; if (row.ticked) doneTicked += 1; }
   });
-  const merged = begins.length === 1 && stops.length === 1 && begins[0] < stops[0]
-    ? merges.filter(([index]) => index > begins[0] && index < stops[0]).map(([, number]) => number) : [];
+  const merged = block.inside(merges);
   const more = page.unsure ? 1 : 0, off = movedOff(body).length;
   return { ticked: ticked + off, unticked: unticked + more, merged: [...new Set(merged)].sort((a, b) => a - b), done_when: { ticked: doneTicked + off, total: doneTotal + off + more } };
 }
@@ -406,4 +437,4 @@ function limitsText(open) {
   return `${open.length} accepted known limit${open.length === 1 ? '' : 's'} not holding: ${open.map(entry => `line ${entry.line}: ${entry.problem}`).join('; ')}`;
 }
 
-module.exports = Object.freeze({ POLISH_CAP, DONE_WHEN, MOVED, LIMITS_TITLE, sectionOf, polishRows, uncheckedRows, rowTicks, ROW_NUMBER, ROW_NUMBER_MAX, numbersLine, movedOffLine, doneWhenNumbers, doneWhenChecks, openBoxes, unreadable, doneWhenRows, knownLimits, openLimits, limitsNote, limitsText });
+module.exports = Object.freeze({ POLISH_CAP, DONE_WHEN, MOVED, LIMITS_TITLE, sectionOf, polishRows, uncheckedRows, rowTicks, graphPrs, ROW_NUMBER, ROW_NUMBER_MAX, numbersLine, movedOffLine, doneWhenNumbers, doneWhenChecks, openBoxes, unreadable, doneWhenRows, knownLimits, openLimits, limitsNote, limitsText });

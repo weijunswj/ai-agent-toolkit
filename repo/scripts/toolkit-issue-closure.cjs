@@ -7,8 +7,8 @@ const fs = require('node:fs');
 const { spawnSync } = require('node:child_process');
 const { performance } = require('node:perf_hooks');
 const { DOCUMENT_READ, ShellCall, closureReadings, connectorTarget, GRAPHQL_OPERATION, shellPath, wordText, stdinText, fileIsGenerated, ghCommand, ranBefore } = require('./toolkit-shell-call.cjs');
-const { IssueClosureGuard, closingReferences, patchChanges, unprovedClosing } = require('../../skills/github-program-reconciler/scripts/issue-closure.cjs');
-const { GitHubTransport } = require('../../skills/github-program-reconciler/scripts/programme-state.cjs');
+const { IssueClosureGuard, closingReferences, unprovedClosing } = require('../../skills/github-program-reconciler/scripts/issue-closure.cjs');
+const { GitHubTransport, claimsIssue, findStateBlock } = require('../../skills/github-program-reconciler/scripts/programme-state.cjs');
 const { resolveExecutable } = require('../../skills/github-program-reconciler/scripts/resolve-executable.cjs');
 const { uatVerdict } = require('./toolkit-auto-merge-eligible.cjs');
 const SLUG = /^[a-z0-9_.-]+\/[a-z0-9_.-]+$/i;
@@ -16,6 +16,8 @@ const RECOVERY = 'Provide an explicit repository, PR or issue number, and litera
 // GitHub text Toolkit cannot read before the call runs. Its refusal ends with the command that works for
 // the same call (textStep), instead of the general recovery line.
 const unread = message => Object.assign(new Error(message), { unread: true });
+// Toolkit's own time ran out: said so, and a plain retry works.
+const outOfTime = message => Object.assign(new Error(`${message} Toolkit's check ran out of its own time: run the same command again.`), { complete: true });
 const WRITTEN = '"<absolute path of the file you wrote>"';
 function textStep(kind, { flags, positional }) {
   if (kind === 'create') return `gh pr create --title "<title>" --body-file ${WRITTEN}`;
@@ -31,69 +33,18 @@ function readFile(file) {
 }
 function remaining(options) {
   const value = options.deadline === undefined ? 5000 : Math.ceil(options.deadline - performance.now());
-  if (value <= 0) throw new Error('Issue closure invocation deadline expired.');
+  if (value <= 0) throw outOfTime('Issue closure invocation deadline expired.');
   return Math.min(options.timeoutMs ?? 5000, value);
 }
 function originRepository(cwd, options) {
   let git;
   try { git = resolveExecutable('git', { cwd }); } catch { throw new Error('git is unavailable for repository origin lookup. Run setup toolkit.'); }
   const result = spawnSync(git, ['-C', cwd, 'config', '--get', 'remote.origin.url'], { encoding: 'utf8', timeout: remaining(options), windowsHide: true });
-  if (result.error?.code === 'ETIMEDOUT') throw new Error('Repository origin lookup exceeded the invocation deadline.');
+  if (result.error?.code === 'ETIMEDOUT') throw outOfTime('Repository origin lookup exceeded the invocation deadline.');
   if (result.status !== 0 || !result.stdout?.trim()) throw new Error('This repository has no readable origin remote. Name the repository explicitly.');
   const repository = /github\.com[:/]([^/\s]+\/[^/\s]+?)(?:\.git)?\s*$/.exec(result.stdout)?.[1];
   if (!repository) throw new Error('The origin remote is not on github.com. Name the repository explicitly.');
   return repository;
-}
-// A merge train's bump commit (bump-version.cjs --next), read from GitHub's commit files: it may
-// change only version stamps (a line pair that differs only in the version, as the risk tier reads
-// one: a JSON "version", a managed-block marker's toolkit= value, the Projects skill's Version line),
-// the readers gates the bump sets (gateMoves), the changelog, and changelog fragments it folds
-// (removed) or that eject's bump revert puts back (added). Anything else, a rename or a file without a
-// readable patch is not a bump. The readers load only when a train must be proven, so the hook's
-// start-up stays as it was.
-function trainBumpFiles(files) {
-  const { versionOnly } = require('./toolkit-risk-tier.cjs');
-  const { CHANGELOG_REL_PATH, isFragment } = require('./toolkit-version-at-merge.cjs');
-  let moved;
-  return Array.isArray(files) && files.length > 0 && files.every(file => {
-    const name = file?.filename;
-    if (typeof name !== 'string') return false;
-    if (name === CHANGELOG_REL_PATH) return file.status === 'modified';
-    if (isFragment(name)) return ['added', 'removed'].includes(file.status);
-    if (file.status !== 'modified' || typeof file.patch !== 'string') return false;
-    const changes = patchChanges(file.patch);
-    if (versionOnly(name, changes, { risky: true })) return true;
-    if (moved === undefined) moved = versionMove(files);
-    return gateMoves(name, changes, moved);
-  });
-}
-// The Toolkit version a commit moves, from its version file's patch: { from, to }, or null when it does
-// not move it exactly once.
-function versionMove(files) {
-  const { VERSION_REL_PATH } = require('./toolkit-version.cjs');
-  const file = files.find(entry => entry?.filename === VERSION_REL_PATH);
-  if (!file || file.status !== 'modified' || typeof file.patch !== 'string') return null;
-  const { removed, added } = patchChanges(file.patch);
-  const value = line => /^\s*"version"\s*:\s*"(\d+\.\d+\.\d+)"\s*,?\s*$/.exec(line)?.[1] || null;
-  if (removed.length !== 1 || added.length !== 1 || !value(removed[0]) || !value(added[0]) || value(removed[0]) === value(added[0])) return null;
-  return { from: value(removed[0]), to: value(added[0]) };
-}
-// The readers gates a bump sets (#1808, PR 1891 G2 M4): bump-version.cjs --next sets each gate a branch
-// adds or changes to the release it becomes (toolkit-readers-first.cjs setBranchGates), and eject's
-// revert of that bump puts it back. In a script folder the readers gates live in, every changed line is a
-// gate line paired with the same gate at another value, each pair set to the version the commit moves
-// up to (a bump), or, when the version moves down, moved off the version the commit moves from (its
-// revert). Any other line, or a gate in a commit that moves no version, is not a bump; nor is a bump up
-// that moves a gate off the old version to any other release (PR 1974 G2 L1).
-function gateMoves(name, changes, moved) {
-  const { GATE } = require('./toolkit-readers-first.cjs');
-  if (!moved || !/^(?:repo\/scripts|skills\/[^/]+\/scripts)\/.+\.cjs$/.test(name) || !changes.hunks.length) return false;
-  const up = require('./toolkit-version.cjs').compareVersions(moved.to, moved.from) > 0;
-  return changes.hunks.every(hunk => hunk.removed.length > 0 && hunk.removed.length === hunk.added.length && hunk.removed.every((line, index) => {
-    const [was, now] = [GATE.exec(line), GATE.exec(hunk.added[index])];
-    if (!was || !now || was[1] !== now[1] || was[2] === now[2] || line.replace(`'${was[2]}'`, '') !== hunk.added[index].replace(`'${now[2]}'`, '')) return false;
-    return up ? now[2] === moved.to : was[2] === moved.from;
-  }));
 }
 function guardFor(repository, cwd, options = {}) {
   if (!SLUG.test(repository || '')) throw new Error('Repository unavailable.');
@@ -105,7 +56,8 @@ function guardFor(repository, cwd, options = {}) {
     return new GitHubTransport({ ghPath, timeoutMs: options.timeoutMs ?? 5000 }).request(...args);
   } };
   return new IssueClosureGuard({ transport, repository, deadline: options.deadline, deadlineMs: options.deadlineMs ?? 120000, maxRequests: options.maxRequests ?? 500,
-    uatState: body => uatVerdict(body).state, trainBump: trainBumpFiles, rows: require('../../skills/github-program-reconciler/scripts/programme-rows.cjs').closureRows });
+    uatState: body => uatVerdict(body).state, trainBump: require('./toolkit-train-bump.cjs').trainBumpFiles, rows: require('../../skills/github-program-reconciler/scripts/programme-rows.cjs').closureRows, claims: claimsIssue,
+    stateBlock: body => { const { block } = findStateBlock(body); return block && !block.tampered ? block.body : null; } });
 }
 const TABLES = {
   create: { values: ['repo:R','assignee:a','base:B','body:b','body-file:F','head:H','label:l','milestone:m','project:p','recover','reviewer:r','template:T','title:t'], booleans: ['draft:d','dry-run','editor:e','fill:f','fill-first','fill-verbose','no-maintainer-edit','web:w'] },
@@ -386,7 +338,7 @@ function issueClosureDecision(input, options = {}) {
         if (op.title !== undefined && typeof op.title !== 'string' || op.body !== undefined && typeof op.body !== 'string') throw new Error('PR text must be explicit strings.');
         result = op.kind === 'edit' ? guard.checkEdit(op.number, { title: op.title, body: op.body }) : guard.checkTexts([op.title, op.body].filter(value => value !== undefined));
       }
-      if (result.status !== 'allowed') return { status: result.status, deny: `Toolkit: ${result.reason}${said}${result.status === 'unknown' ? ' ' + RECOVERY : ''}` };
+      if (result.status !== 'allowed') return { status: result.status, deny: `Toolkit: ${result.reason}${said}${result.status === 'unknown' && result.complete !== true ? ' ' + RECOVERY : ''}` };
     }
     return null;
   } catch (error) { return { status: 'unknown', deny: `Toolkit: ${error.message}${error.complete === true ? '' : ' ' + RECOVERY}` }; }
@@ -401,4 +353,4 @@ function main() {
   process.stdout.write('Issue closure safety verified on the current PR head.\n');
 }
 if (require.main === module) { try { main(); } catch (error) { process.stderr.write(`${error.message}\n`); process.exitCode = 1; } }
-module.exports = { issueClosureDecision, uatClosingDecision, guardFor, trainBumpFiles, readFile, shellOperations, connectorOperations, flagValues, graphqlRelevant };
+module.exports = { issueClosureDecision, uatClosingDecision, guardFor, readFile, shellOperations, connectorOperations, flagValues, graphqlRelevant };
