@@ -7,9 +7,9 @@
 // owed. Only the last is a close, and only a line that was read makes a test owed. The page, the lists and the commands
 // all ask here, and whoever opened a pull request, its line counts: that needs no GitHub login.
 //
-// A test is owed until something read says it is settled: a UAT recorded on the task at the pull request's head, or the
-// newest result that counts among the task's comments saying PASSED, or that a named pull request took the change back
-// (issue-closure.cjs ownerTestSettled, the closure guard's own rule). A result that would settle it, by an author who could
+// A test is owed until something read says it is settled: the newest result that counts among the task's comments saying
+// PASSED, or that a named pull request took the change back, or, with no such result, a UAT recorded on the task at the pull
+// request's head (issue-closure.cjs ownerTestSettled, the closure guard's own rule). A result that would settle it, by an author who could
 // not be read, is NOT_KNOWN, unless the page names that test already.
 
 const { IssueClosureGuard, ownerTestResult, ownerTestSettled, uatSettles } = require('./issue-closure.cjs');
@@ -111,11 +111,10 @@ class OwedTests {
       const body = pr.body || this.extra(() => this.prBody(pr)), line = body === null ? null : this.uatState(body);
       if (line !== null && line !== 'OWNER_TEST_NEEDED') continue;
       const head = pr.head || (doc.pr?.number === pr.number ? doc.pr.head : null);
-      if (uatSettles(doc.uat, head)) continue;
       // A settled UAT is recorded and this one's head was not read: it may be this one's. A test the page already names stays owed.
       if (!head && pr.number !== known && uatSettles(doc.uat, doc.uat?.at_head)) { sure = false; continue; }
       said ??= this.extra(() => this.comments(issue));
-      const done = said ? ownerTestSettled(said, pr.number, { since: Date.parse(pr.merged_at) || -Infinity, takenBack: (...ask) => this.extra(() => this.takenBack(...ask)) }) : null;
+      const done = said ? ownerTestSettled(said, pr.number, { since: Date.parse(pr.merged_at) || -Infinity, recorded: uatSettles(doc.uat, head), takenBack: (...ask) => this.extra(() => this.takenBack(...ask)) }) : null;
       if (done) continue;
       if (pr.number === known || (line && done === false)) return pr.number;
       sure = false;

@@ -196,19 +196,20 @@ function ownerTestResult(comments, pr, since = -Infinity) {
 // Whether those records settle the owner's test of #`pr`: true, false, or null where that hangs on something not read. The newest
 // record that counts decides. One that would settle it, by an account whose permission could not be read, leaves the answer open
 // unless an older one gives the same; one that would not keeps the test owed. `takenBack(pr, by, at)` answers for a
-// REVERTED record: true, false or null.
-function ownerTestSettled(comments, pr, { since = -Infinity, takenBack }) {
-  let open = false;
+// REVERTED record: true, false or null. A false one is passed over for an older record. `recorded`: whether a UAT recorded at the
+// head settles it (uatSettles). That decides only with no record at all: after a false REVERTED the reason for it may be gone.
+function ownerTestSettled(comments, pr, { since = -Infinity, takenBack, recorded = false }) {
+  let open = false, otherwise = recorded;
   for (const { comment, record } of ownerTestRecords(comments, pr, since).reverse()) {
     const counts = unlessUnread(() => writes(comment), null);
     if (counts === false) continue;
     const settles = record.verdict === 'REVERTED' ? takenBack(pr, record.by, record.at) : record.verdict === 'PASSED';
     if (settles === null) return null;
-    if (settles === false) return open ? null : false;
-    if (counts) return true;
-    open = true;
+    if (!settles && record.verdict !== 'REVERTED') return open ? null : false;
+    if (settles && counts) return true;
+    if (settles) open = true; else otherwise = false;
   }
-  return open ? null : false;
+  return otherwise || (open ? null : false);
 }
 
 // The train's own commits (trainShape). GitHub lists at most 250 commits for a pull request and 300
@@ -241,6 +242,8 @@ function patchChanges(patch) {
   return { removed: hunks.flatMap(hunk => hunk.removed), added: hunks.flatMap(hunk => hunk.added), hunks };
 }
 const sameLines = (a, b) => a.length === b.length && JSON.stringify([...a].sort()) === JSON.stringify([...b].sort());
+// Whether one change takes out exactly the lines the other put in, and puts back those it took out.
+const undoesLines = (done, back) => sameLines(done.added, back.removed) && sameLines(done.removed, back.added);
 
 // What a read stopped by this check's own deadline says: Toolkit's time ran out, not GitHub's.
 const OWN_TIME = 'Toolkit\'s check ran out of its own time for this call';
@@ -253,7 +256,7 @@ const AGAIN = 'Run the same command again: a busy computer is slower. If it stop
 const unread = (what, error, otherwise) => unknown(`${what}${error.message} ${error.ownTime || error.tooLong ? AGAIN : otherwise}`, error.ownTime || error.tooLong ? { complete: true } : {});
 
 // Why a close of issue `target` is refused while its own page records an owed UAT; `how` adds what a closing word becomes instead.
-const uatOwed = (target, owed, how = '') => `Issue ${target.repository}#${target.number} records UAT ${owed}: the owner's test is still owed. Keep it open${how} until the controller records UAT PASSED.`;
+const uatOwed = (target, owed, how = '') => `Issue ${target.repository}#${target.number} records UAT ${owed}: the owner's test is still owed. Keep it open${how} until the owner passes it and the controller records UAT PASSED. Where a merged pull request took the whole change back, no test is left: the controller records UAT NOT_REQUIRED at that head instead. Never record a pass that did not happen.`;
 // The same while merged pull requests `waiting` still owe the owner's test.
 function testOwed(target, waiting, how = '') {
   const lines = waiting.map(pr => `\`OWNER-UAT-RESULT: PR #${pr} PASSED\``);
@@ -264,10 +267,23 @@ function testOwed(target, waiting, how = '') {
 
 // The files of a change that `undo` does not put back: each one's name after the change must be there before `undo`, and its name before the
 // change there after it. A renamed file has two names and an added or deleted one only one, so a file `undo` only edits or renames again is left.
+// The lines go back too: a part taken back, or a line changed besides, is left. An added file only has to be gone. A file GitHub
+// shows no lines for (a picture, a very long one) throws: whether it was taken back cannot be told.
 function undoneBy(changed, undo) {
+  const lines = file => {
+    if (typeof file.patch !== 'string' && (file.status !== 'renamed' || file.changes)) throw Object.assign(new Error(`GitHub shows no lines for ${file.filename}, so whether its change was taken back whole cannot be told.`), { tooLong: true });
+    return patchChanges(file.patch ?? '');
+  };
   const before = file => (['added', 'copied'].includes(file.status) ? null : file.previous_filename || file.filename), after = file => (file.status === 'removed' ? null : file.filename);
   const from = new Set(undo.map(before)), to = new Set(undo.map(after));
-  return changed.filter(file => { const [was, now] = [before(file), after(file)]; return !(now === null || from.has(now)) || !(was === null || to.has(was)) || now !== was && now !== null && to.has(now); });
+  return changed.filter(file => {
+    const [was, now] = [before(file), after(file)];
+    if (!(now === null || from.has(now)) || !(was === null || to.has(was)) || now !== was && now !== null && to.has(now)) return true;
+    if (was === null) return false;
+    const done = lines(file), back = undo.filter(entry => now !== null && before(entry) === now || after(entry) === was).map(lines);
+    // A rename taken back as one file deleted and one added shows both files whole.
+    return back.length === 1 ? !undoesLines(done, back[0]) : !sameLines([done, ...back].flatMap(({ added }) => added), [done, ...back].flatMap(({ removed }) => removed));
+  });
 }
 
 class IssueClosureGuard {
@@ -305,30 +321,31 @@ class IssueClosureGuard {
       if (page?.merged_at) merged.set(pr, { body: page.body || '', merged_at: page.merged_at });
     }
     const found = new Set();
+    const counts = (pr, body) => !own || own.has(pr) || !this.claims || this.claims(body, number, pr, repository);
     const asMerged = entry => entry && { state: 'MERGED', merged_at: entry.merged_at };
     for (const [pr, { body, merged_at }] of merged) {
-      if (this.uatState(body) !== 'OWNER_TEST_NEEDED' || own && !own.has(pr) && this.claims && !this.claims(body, number, pr, repository)) continue;
+      if (this.uatState(body) !== 'OWNER_TEST_NEEDED' || !counts(pr, body)) continue;
       // A merge train's UAT line is its strictest member's. It releases this task only when every
       // member it references here was carried by the train, owes nothing by its own strict UAT line
       // (NOT_REQUIRED or PASSED) and is not named by the train's line as owing the owner's test.
       const rows = mergeTrainRows(body);
       // An explicit close (`own`) leaves out a train that really carried a pull request counted here, as the programme page does
       // (programme-state.cjs withoutCarriers): the member answers for itself.
-      if (own && rows?.some(row => row.pr !== pr && trainCarried({ state: 'MERGED', merged_at }, asMerged(merged.get(row.pr)), row.head))) continue;
+      if (own && rows?.some(row => row.pr !== pr && merged.has(row.pr) && counts(row.pr, merged.get(row.pr).body) && trainCarried({ state: 'MERGED', merged_at }, asMerged(merged.get(row.pr)), row.head))) continue;
       if (rows) {
         const owing = trainOwing(body);
         const train = { state: 'MERGED', merged_at };
-        const backing = rows.filter(row => row.pr !== pr && merged.has(row.pr));
+        const backing = rows.filter(row => row.pr !== pr && merged.has(row.pr) && counts(row.pr, merged.get(row.pr).body));
         if (backing.length && backing.every(row => trainCarried(train, asMerged(merged.get(row.pr)), row.head) && !owing.has(row.pr)
           && ['NOT_REQUIRED', 'PASSED'].includes(this.uatState(merged.get(row.pr).body)))
           && this.carriedHeads(repository, pr, rows, backing, budget)) continue;
       }
       found.add(pr);
     }
-    let unreadPage = null;
-    if (found.size) try { for (const pr of this.settledOnPage(repository, issue, budget)) found.delete(pr); } catch (error) { if (error.ownTime) throw error; unreadPage = error; }
     if (!found.size) return [];
-    const passed = this.recordedPasses(repository, number, [...found].map(pr => [pr, merged.get(pr).merged_at]), budget);
+    let unreadPage = null, recorded = [];
+    try { recorded = this.settledOnPage(repository, issue, budget); } catch (error) { if (error.ownTime) throw error; unreadPage = error; }
+    const passed = this.recordedPasses(repository, number, [...found].map(pr => [pr, merged.get(pr).merged_at]), budget, recorded);
     const waiting = [...found].filter(pr => !passed.has(pr)).sort((a, b) => a - b);
     // A test the page may record as settled is not said to be owed until that was read.
     if (waiting.length && unreadPage) throw unreadPage;
@@ -370,7 +387,7 @@ class IssueClosureGuard {
 
   // Whether pull request #`by` took the whole change of #`pr` back and that still stands, for a record posted `at` (ms). It is merged
   // into the default branch, after #`pr` and before the record; its body has GitHub's own line `Reverts #<n>`, alone on it, for #`pr`
-  // or for the merged train that carried it; it undoes every file #`pr` changed, version stamps and changelog notes aside
+  // or for the merged train that carried it; it puts back every line of every file #`pr` changed, version stamps and changelog notes aside
   // (`trainBump`: a release folds those); and every later merged pull request that reverts it, in part or whole, was itself taken
   // back whole. What cannot be read, a file list GitHub cuts short included, throws.
   takenBack(pr, by, at, repository = this.repository, budget = this.budget()) {
@@ -380,8 +397,12 @@ class IssueClosureGuard {
     if (!main) throw new Error(`GitHub did not name the default branch for PR #${by}.`);
     if (undo.base.ref !== main || !(Date.parse(done.merged_at) < Date.parse(undo.merged_at) && Date.parse(undo.merged_at) <= at)) return false;
     const named = revertsOf(undo.body, repository, { whole: true });
-    if (!named.includes(pr) && !(named.length && this.carriersOf(repository, pr, done.merged_at, budget).trains.some(train => named.includes(train)))) return false;
-    const left = undoneBy(this.filesOf(repository, done, budget), this.filesOf(repository, undo, budget));
+    const train = !named.length || named.includes(pr) ? null : this.carriersOf(repository, pr, done.merged_at, budget).trains.find(number => named.includes(number));
+    if (!named.includes(pr) && !train) return false;
+    // Another member may have changed the same file, so a train's revert is held against the file as the train landed it.
+    const landed = train ? this.filesOf(repository, this.get(`repos/${repository}/pulls/${train}`, budget), budget) : [];
+    const changed = this.filesOf(repository, done, budget).map(file => landed.find(entry => entry.filename === file.filename) || file);
+    const left = undoneBy(changed, this.filesOf(repository, undo, budget));
     if (left.length && !(typeof this.trainBump === 'function' && this.trainBump(left) === true)) return false;
     // Each step looks only at later merges, so it ends.
     return this.revertersOf(repository, by, undo.merged_at, budget).every(([next, { merged_at }]) => this.revertersOf(repository, next, merged_at, budget, { whole: true })
@@ -413,8 +434,9 @@ class IssueClosureGuard {
   // record releases only the PR it names, on the task it sits on. One paged read of the task's
   // comments from the earliest merge on (GitHub's `since` filters by update time, which is never
   // before a comment's posting time, so no record posted after the merge is left out); a failed or
-  // incomplete read throws (an unknown, never a release).
-  recordedPasses(repository, number, held, budget) {
+  // incomplete read throws (an unknown, never a release). `recorded`: the PRs a UAT on the task's page settles, which counts only
+  // where no record of the PR says otherwise.
+  recordedPasses(repository, number, held, budget, recorded = []) {
     const merges = new Map(held.map(([pr, mergedAt]) => [pr, Date.parse(mergedAt)]));
     const earliest = Math.min(...[...merges.values()].filter(Number.isFinite));
     // Whole seconds, rounded down, so the read never starts after the merge.
@@ -423,7 +445,7 @@ class IssueClosureGuard {
     const comments = this.writersOf(repository, budget, seen).bind(this.pages(`repos/${repository}/issues/${number}/comments`, budget, since));
     const takenBack = (pr, by, at) => this.takenBack(pr, by, at, repository, budget);
     const passed = new Set([...merges].filter(([pr, merged]) => {
-      const settled = ownerTestSettled(comments, pr, { since: merged, takenBack });
+      const settled = ownerTestSettled(comments, pr, { since: merged, takenBack, recorded: recorded.includes(pr) });
       if (settled === null) throw seen.failed || new Error(`Who posted the owner's result for PR #${pr} on #${number} could not be read.`);
       return settled;
     }).map(([pr]) => pr));
@@ -527,8 +549,7 @@ class IssueClosureGuard {
     return byName.size === undo.length && done.every(file => {
       const back = byName.get(file?.filename);
       if (!back || !inverse[file.status] || back.status !== inverse[file.status] || typeof file.patch !== 'string' || typeof back.patch !== 'string') return false;
-      const [a, b] = [patchChanges(file.patch), patchChanges(back.patch)];
-      return sameLines(a.added, b.removed) && sameLines(a.removed, b.added);
+      return undoesLines(patchChanges(file.patch), patchChanges(back.patch));
     });
   }
   bumpOnly(repository, sha, budget) {

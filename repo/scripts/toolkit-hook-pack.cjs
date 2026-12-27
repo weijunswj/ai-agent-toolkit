@@ -947,7 +947,7 @@ class Fixture {
     const record = { id: 7000000001, user: { login: kind === 'outsider' ? 'passer-by' : 'fixture-owner', type: 'User' }, author_association: kind === 'outsider' ? 'NONE' : 'OWNER',
       body: `OWNER-UAT-RESULT: PR #30 ${/^reverted/.test(kind) ? 'REVERTED by #31' : 'PASSED'}\n---\nThe owner's OK.`, created_at: '2026-11-13T10:00:00Z', updated_at: kind === 'edited' ? '2026-11-13T11:00:00Z' : '2026-11-13T10:00:00Z' };
     const pull = (number, body, merged_at) => ({ [`repos/${repository}/pulls/${number}`]: { number, body, merged_at, changed_files: 1, base: { ref: 'main', repo: { default_branch: 'main' } } },
-      [`repos/${repository}/pulls/${number}/files?per_page=100&page=1`]: [{ filename: 'app.js', status: 'modified', patch: '@@ -1 +1 @@\n-a\n+b' }] });
+      [`repos/${repository}/pulls/${number}/files?per_page=100&page=1`]: [{ filename: 'app.js', status: 'modified', patch: number === 31 ? '@@ -1 +1 @@\n-b\n+a' : '@@ -1 +1 @@\n-a\n+b' }] });
     return {
       ...(/^reverted/.test(kind) ? { ...pull(30, 'Refs #1', merged), ...pull(31, 'Reverts #30', kind === 'reverted' ? '2026-11-12T12:00:00Z' : null), [`repos/${repository}/issues/31/timeline?per_page=100&page=1`]: [] } : {}),
       [`repos/${repository}/issues/1/timeline?per_page=100&page=1`]: [{ event: 'cross-referenced', source: { issue: { number: 30, body: 'Refs #1\n\nUAT: OWNER_TEST_NEEDED (try it)',

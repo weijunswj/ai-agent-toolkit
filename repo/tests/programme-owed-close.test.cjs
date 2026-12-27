@@ -22,6 +22,10 @@ const MINE = { author: 'owner', login: 'owner' }, THEIRS = { author: 'mate', log
 const word = text => /UAT on PR #(\d+)/.exec(text)?.[1] ?? (/its merged pull requests are not read yet/.test(text) ? 'unread' : /close it|OK to close/.test(text) ? 'close' : '-');
 const down = { closed: endpoint => /\/pulls\?state=closed/.test(endpoint), pulls: endpoint => /\/pulls(\?|\/|$)/.test(endpoint), login: endpoint => endpoint === 'user',
   links: (endpoint, body) => /graphql/.test(endpoint) && /closedByPullRequestsReferences/.test(body), all: (...read) => down.pulls(...read) || down.links(...read), comments: endpoint => /\/issues\/30\/comments/.test(endpoint) };
+// One file of a change as GitHub lists it: the lines taken out and put in. And the same file taken back.
+const edited = (filename, out, into, extra = {}) => ({ filename, status: 'modified', patch: ['@@ -1 +1 @@', ...out.map(line => `-${line}`), ...into.map(line => `+${line}`)].join('\n'), ...extra });
+const undone = ({ filename, status, previous_filename: from, patch }) => ({ filename: from || filename, status: { added: 'removed', removed: 'added' }[status] || status, ...(from ? { previous_filename: filename } : {}),
+  ...(patch === undefined ? {} : { patch: patch.replace(/^[-+]/gm, sign => (sign === '-' ? '+' : '-')) }) });
 function world() {
   const fx = fixture({ page: PAGE });
   fx.timeline = [];
@@ -62,12 +66,14 @@ function world() {
   };
   // What GitHub's timeline gives the closure guard: every pull request linked to the task, and for any other number those whose
   // body names it. `changed`: the files a pull request changed, one of its own unless a test says otherwise.
+  // A file given by name alone has one line changed in it. A revert puts back what the files it shares with the reverted one had.
   fx.changed = new Map(); fx.counted = new Map();
-  fx.revert = (number, of, files = fx.changed.get(of) || [`f${of}.js`], line = `Reverts #${of}`, land = true) => { fx.changed.set(number, files); if (land) fx.land(number, FREE.replace('UAT: NOT', `${line}\n\nUAT: NOT`)); else fx.openPr(number, FREE.replace('UAT: NOT', `${line}\n\nUAT: NOT`)); };
+  fx.files = number => (fx.changed.get(number) || [`f${number}.js`]).map(entry => (typeof entry === 'string' ? edited(entry, [`${entry} before`], [`${entry} after`]) : entry));
+  fx.revert = (number, of, files = fx.files(of).map(undone), line = `Reverts #${of}`, land = true) => { fx.changed.set(number, files.map(name => (typeof name === 'string' ? fx.files(of).filter(entry => entry.filename === name).map(undone)[0] || name : name))); if (land) fx.land(number, FREE.replace('UAT: NOT', `${line}\n\nUAT: NOT`)); else fx.openPr(number, FREE.replace('UAT: NOT', `${line}\n\nUAT: NOT`)); };
   const plain = fx.github.request.bind(fx.github);
   fx.github.request = (method, endpoint, body, options) => {
     const files = /\/pulls\/(\d+)\/files\?/.exec(endpoint), of = Number(/\/issues\/(\d+)\/timeline\?/.exec(endpoint)?.[1]);
-    if (method === 'GET' && files) return { status: 200, json: (fx.changed.get(Number(files[1])) || [`f${files[1]}.js`]).map(file => (typeof file === 'string' ? { filename: file, status: 'modified', patch: '@@ -1 +1 @@\n-a\n+b' } : file)) };
+    if (method === 'GET' && files) return { status: 200, json: fx.files(Number(files[1])) };
     // GitHub's own facts on one pull request, and which one brought a commit in: for a train's member, the train.
     const one = /\/pulls\/(\d+)$/.exec(endpoint), commit = /\/commits\/([0-9a-f]+)\/pulls$/.exec(endpoint)?.[1];
     if (method === 'GET' && commit) {
@@ -248,7 +254,9 @@ const page = (fx, change) => { const issue = fx.github.issues.get(TASK), before 
 const trainReverted = (files = ['f60.js', 'other.js'], line = 'Reverts #62') => { const fx = carried(); fx.changed.set(62, ['f60.js', 'other.js']); fx.revert(63, 62, files, line); return said(fx, 63); };
 // #60 changed `was`, #61 reverts it with `now`.
 const files = (was, now) => { const fx = owed(60); fx.changed.set(60, was); fx.revert(61, 60, now); return both(said(fx)); };
-const file = (status, filename, previous_filename) => ({ filename, status, ...(previous_filename ? { previous_filename } : {}) });
+const file = (status, filename, previous_filename) => ({ filename, status, ...(previous_filename ? { previous_filename } : { patch: `@@ -1 +1 @@\n${status === 'removed' ? '-' : '+'}its line` }) });
+const TWO = edited('app.js', ['save old', 'load old'], ['save new', 'load new']);
+const PICTURE = status => ({ filename: 'logo.png', status });
 const noCommit = (method, endpoint) => /\/commits\/[0-9a-f]+\/pulls/.test(endpoint);
 Object.assign(BREAKS, {
   'L1, a UAT recorded as settled at a pull request\'s own head settles it, on the page and at a close alike': [
@@ -328,7 +336,7 @@ Object.assign(BREAKS, {
     ['recorded by somebody without write access', () => { const fx = owed(60); fx.revert(61, 60); fx.github.permissions.set('passer', 'read'); fx.result('REVERTED by #61', 60, { login: 'passer', association: 'NONE' }); return both(fx); }, '60 #60'],
     ['a newer failure after it', () => { const fx = reverted(); fx.result('FAILED'); return both(fx); }, '60 #60'],
     ['one of two taken back', () => { const fx = owed(60, 65); fx.revert(61, 60); return both(said(fx)); }, '65 #65'],
-    ['the revert owes a test of its own', () => { const fx = owed(60); fx.land(61, OWES.replace('UAT: OWNER', 'Reverts #60\n\nUAT: OWNER')); fx.changed.set(61, ['f60.js']); return both(said(fx)); }, '61 #61'],
+    ['the revert owes a test of its own', () => { const fx = owed(60); fx.land(61, OWES.replace('UAT: OWNER', 'Reverts #60\n\nUAT: OWNER')); fx.changed.set(61, fx.files(60).map(undone)); return both(said(fx)); }, '61 #61'],
     ['its train taken back whole', () => { const fx = trainReverted(); return `${both(fx)} | ${fx.everywhere()}`; }, `close goes through | ${READY}`],
     ['its train taken back, but not its own file', () => both(trainReverted(['other.js'])), '60 #60'],
     ['its train taken back in part, said in the line', () => both(trainReverted(undefined, 'Reverts #62 (part)')), '60 #60'],
@@ -341,12 +349,12 @@ Object.assign(BREAKS, {
     ['its file list cut short', () => { const fx = reverted(); fx.counted.set(60, 2); return both(fx); }, 'unread unread'],
     ['the revert\'s file list cut short', () => { const fx = reverted(); fx.counted.set(61, 2); return both(fx); }, 'unread unread'],
     ['a renamed file, renamed back', () => files([file('renamed', 'new.js', 'old.js')], [file('renamed', 'old.js', 'new.js')]), 'close goes through'],
-    ['a renamed file, only edited', () => files([file('renamed', 'new.js', 'old.js')], ['new.js']), '60 #60'],
+    ['a renamed file, only edited', () => files([file('renamed', 'new.js', 'old.js')], [edited('new.js', ['a'], ['b'])]), '60 #60'],
     ['a renamed file, its old name added beside it', () => files([file('renamed', 'new.js', 'old.js')], [file('added', 'old.js')]), '60 #60'],
     ['a renamed file, taken back as one deleted and one added', () => files([file('renamed', 'new.js', 'old.js')], [file('added', 'old.js'), file('removed', 'new.js')]), 'close goes through'],
     ['a renamed file, renamed to a third name', () => files([file('renamed', 'new.js', 'old.js')], [file('renamed', 'third.js', 'new.js')]), '60 #60'],
     ['an added file, deleted', () => files([file('added', 'a.js')], [file('removed', 'a.js')]), 'close goes through'],
-    ['an added file, only edited', () => files([file('added', 'a.js')], ['a.js']), '60 #60'],
+    ['an added file, only edited', () => files([file('added', 'a.js')], [edited('a.js', ['a'], ['b'])]), '60 #60'],
     ['a deleted file, added again', () => files([file('removed', 'a.js')], [file('added', 'a.js')]), 'close goes through'],
     ['its files cannot be read', () => { const fx = reverted(); fx.fails = (method, endpoint) => /\/files\?/.test(endpoint); return both(fx); }, 'unread unread'],
     ['its files cannot be read, over an older pass', () => { const fx = owed(60); fx.result('PASSED'); fx.revert(61, 60); said(fx); fx.fails = (method, endpoint) => /\/files\?/.test(endpoint); return both(fx); }, 'unread unread'],
@@ -354,6 +362,83 @@ Object.assign(BREAKS, {
     ['this repository named in the line, as GitHub writes it', () => both(reverted(undefined, 'Reverts acme/app#60')), 'close goes through'],
   ],
 });
+// ---- the second review's findings, and every other way found to break the rule behind each ----
+
+// Two members landed with train 62: 60 with `first` as its text, 61 with `second`.
+const boarded = (first, second, extra = {}) => { const fx = ready(); fx.land(60, first, extra); fx.land(61, second, extra); fx.land(62, TRAIN.replace(/(\| #60 \|.*\n)/, `$1| #61 | \`${sha(61)}\` | NORMAL | patch | G2 PASS |\n`).replace('test after the merge: #60', 'test after the merge: #60, #61')); for (const number of [60, 61]) fx.github.prs.get(number).mergedAt = fx.now(); return fx; };
+const MENTION = OWES.replace(/#30/g, '#31') + '\n\nSee also #30.', NONE = OWES.replace(/Refs #30\n\nRows #30: 1\n\n/, '');
+// One file changed by #60 in train 62 beside what another member changed in it.
+const shared = undo => { const fx = carried(); fx.changed.set(60, [edited('app.js', ['save old'], ['save new'])]); fx.changed.set(62, [TWO]); fx.revert(63, 62, undo); return both(said(fx, 63)); };
+const pending = (fx, state = 'PENDING') => { fx.patch(doc => { doc.uat = { ...doc.uat, state, at_head: sha(60) }; doc.private = { ...doc.private, agent_uat: { state: 'PASSED', at_head: sha(60), evidence: 'run' } }; }); fx.sweep(); return fx; };
+Object.assign(BREAKS, {
+  'M5, the owner\'s newest word stands over a recorded UAT': [
+    ['a member that landed with its train, then failed', () => { const fx = uat(carried()); fx.sweep(); fx.result('FAILED'); return `${both(fx)} | ${fx.everywhere()}`; }, '60 #60 | 60 60 60 | - - 60 60'],
+    ['failed for one of two, both recorded elsewhere', () => { const fx = uat(owed(60, 61)); fx.result('PASSED', 61); fx.result('FAILED', 60); return both(fx); }, '60 #60'],
+    ['failed for another pull request', () => { const fx = uat(owed(60, 61)); fx.result('PASSED', 61); fx.result('FAILED', 59); return both(fx); }, 'close goes through'],
+    ['failed, by an account that could not be checked', () => { const fx = uat(owed(60)); mate(fx, 'FAILED'); return both(fx); }, '60 unread'],
+    ['passed, by an account that could not be checked', () => { const fx = uat(owed(60)); mate(fx, 'PASSED'); return both(fx); }, 'close goes through'],
+    ['a pass edited after it was posted', () => { const fx = uat(owed(60)); fx.result('PASSED'); const last = [...fx.github.comments.values()].at(-1); fx.later(MINUTE); last.updated_at = fx.now(); return both(fx); }, '60 #60'],
+    ['the comments cannot be read', () => { const fx = uat(owed(60)); fx.down('comments'); return `${fx.asked('status --issue 30')} ${fx.close()} ${closes(fx)}`; }, 'unread unread unread'],
+    ['failed before the merge, for an earlier head', () => { const fx = owed(60); fx.result('FAILED'); fx.later(MINUTE); fx.github.prs.get(60).mergedAt = fx.now(); return both(uat(fx)); }, 'close goes through'],
+  ],
+  'L7, taken back whole is told by the lines': [
+    ['one of two changes in a file', () => files([TWO], [edited('app.js', ['save new'], ['save old'])]), '60 #60'],
+    ['only another line of the same file', () => files([TWO], [edited('app.js', [], ['a log line'])]), '60 #60'],
+    ['the change made once more', () => files([TWO], [TWO]), '60 #60'],
+    ['both changes in a file', () => files([TWO], [undone(TWO)]), 'close goes through'],
+    ['both, with one line kept in another place', () => files([TWO], [edited('app.js', ['save new', 'load new'], ['save old', 'load old', 'save new'])]), '60 #60'],
+    ['whole, with another file mended beside it', () => files([TWO], [undone(TWO), edited('note.md', ['a'], ['b'])]), 'close goes through'],
+    ['a renamed and edited file, only its name put back', () => files([edited('new.js', ['a'], ['b'], { status: 'renamed', previous_filename: 'old.js' })], [file('renamed', 'old.js', 'new.js')]), '60 #60'],
+    ['a renamed and edited file, both put back', () => files([edited('new.js', ['a'], ['b'], { status: 'renamed', previous_filename: 'old.js' })], [edited('old.js', ['b'], ['a'], { status: 'renamed', previous_filename: 'new.js' })]), 'close goes through'],
+    ['the same as one deleted and one added', () => files([edited('new.js', ['a'], ['b'], { status: 'renamed', previous_filename: 'old.js' })], [edited('old.js', [], ['a', 'c'], { status: 'added' }), edited('new.js', ['b', 'c'], [], { status: 'removed' })]), 'close goes through'],
+    ['the same, the old file with the new line in it', () => files([edited('new.js', ['a'], ['b'], { status: 'renamed', previous_filename: 'old.js' })], [edited('old.js', [], ['b', 'c'], { status: 'added' }), edited('new.js', ['b', 'c'], [], { status: 'removed' })]), '60 #60'],
+    ['a deleted file, added again with other lines', () => files([file('removed', 'a.js')], [edited('a.js', [], ['something else'], { status: 'added' })]), '60 #60'],
+    ['an added file, deleted after it grew', () => files([file('added', 'a.js')], [edited('a.js', ['its line', 'one more'], [], { status: 'removed' })]), 'close goes through'],
+    ['an added picture, deleted', () => files([PICTURE('added')], [PICTURE('removed')]), 'close goes through'],
+    ['a changed picture: GitHub shows no lines', () => files([PICTURE('modified')], [PICTURE('modified')]), 'unread unread'],
+    ['a train taken back, another member in the same file', () => shared([undone(TWO)]), 'close goes through'],
+    ['the same, only the other member\'s line', () => shared([edited('app.js', ['load new'], ['load old'])]), '60 #60'],
+    ['a revert whose own revert was taken back by half', () => { const fx = owed(60); fx.changed.set(60, [TWO]); fx.revert(61, 60); said(fx); fx.revert(63, 61); fx.revert(64, 63, [edited('app.js', ['save new'], ['save old'])]); return both(fx); }, '60 #60'],
+  ],
+  'L9, a train is left out only for a member that is this task\'s own': [
+    ['one member mentions the task, the other names none', () => both(boarded(MENTION, NONE)), '62 #62'],
+    ['the same, the one that mentions it passed', () => { const fx = boarded(MENTION, NONE); fx.result('PASSED', 60); return both(fx); }, '62 #62'],
+    ['one mentions the task, the other is its own and passed', () => { const fx = boarded(MENTION, OWES); fx.result('PASSED', 61); return both(fx); }, 'close goes through'],
+    ['the same, not passed', () => both(boarded(MENTION, OWES)), '61 #61'],
+    ['one names no task but is on the page, and passed', () => { const fx = boarded(MENTION, NONE); fx.github.issuePrLinks.set(TASK, { timeline: [...fx.timeline], closing: [61] }); fx.sweep(); fx.result('PASSED', 61); return both(fx); }, 'close goes through'],
+  ],
+  'L10, after a revert the UAT still recorded as owed goes to NOT_REQUIRED': [
+    ['the record alone, then NOT_REQUIRED at that head', () => { const fx = reverted(); fx.own(60); fx.sweep(); const held = pending(fx).close(); return `${/NOT_REQUIRED/.test(held)} ${/never record a pass that did not happen/i.test(held)} ${both(pending(fx, 'NOT_REQUIRED'))} ${closes(fx)}`; }, 'true true close goes through goes through'],
+    ['the revert itself reverted after that', () => { const fx = reverted(); fx.own(60); fx.sweep(); pending(fx, 'NOT_REQUIRED'); fx.revert(63, 61); return `${both(fx)} ${closes(fx)}`; }, '60 #60 #60'],
+    ['failed, reverted and recorded, then NOT_REQUIRED', () => { const fx = owed(60); fx.result('FAILED'); fx.revert(61, 60); said(fx); fx.own(60); fx.sweep(); return both(pending(fx, 'NOT_REQUIRED')); }, 'close goes through'],
+    ['failed and only recorded as NOT_REQUIRED', () => { const fx = owed(60); fx.result('FAILED'); fx.own(60); fx.sweep(); return both(pending(fx, 'NOT_REQUIRED')); }, '60 #60'],
+  ],
+});
+// Every order of up to three of the owner's words for one pull request, beside each UAT the page can record: P passed, F failed,
+// R reverted and so on GitHub, U reverted by one that is not there. The newest that is true decides: F keeps the test owed,
+// P and R settle it. With no true word a U keeps it owed, and with no word at all the recorded UAT decides. An account
+// that cannot write here then says the opposite, which changes nothing.
+const WORDS = { P: 'PASSED', F: 'FAILED', R: 'REVERTED by #61', U: 'REVERTED by #99' };
+const orders = Array.from({ length: 3 }).reduce(all => [...all, ...all.filter(order => order.length === all.at(-1).length).flatMap(order => Object.keys(WORDS).map(word => order + word))], ['']);
+const settledBy = (order, recorded) => { const newest = order.replace(/U/g, '').at(-1); return newest ? newest !== 'F' : order === '' && recorded; };
+for (const [state, at, recorded] of [[null, 60, false], ['PASSED', 60, true], ['NOT_REQUIRED', 60, true], ['UAT_RETAINED', 60, true], ['PASSED', 59, false], ['NOT_REQUIRED', 59, false], ['UAT_RETAINED', 59, false]]) {
+  test(`BREAKS M5, every order of the owner's words with ${state ? `UAT ${state} at ${at === 60 ? 'the head' : 'another head'}` : 'no UAT recorded'}`, () => {
+    const fx = owed(60); fx.revert(61, 60); fx.github.permissions.set('passer', 'read'); fx.own(60); fx.sweep();
+    if (state) { uat(fx, at, state); fx.sweep(); }
+    const before = new Set(fx.github.comments.keys()), wrong = {};
+    for (const order of orders) {
+      for (const id of [...fx.github.comments.keys()]) if (!before.has(id)) fx.github.comments.delete(id);
+      for (const word of order) fx.result(WORDS[word]);
+      const settled = settledBy(order, recorded), expected = settled ? 'close goes through goes through' : '60 #60 #60';
+      for (const last of ['', settled ? 'FAILED' : 'PASSED']) {
+        if (last) fx.result(last, 60, { login: 'passer', association: 'NONE' });
+        const got = `${fx.asked('status --issue 30')} ${fx.close()} ${closes(fx)}`;
+        if (got !== expected) wrong[`${order || 'no word'}${last && `, then somebody else says ${last}`}`] = got;
+      }
+    }
+    assert.deepEqual(wrong, {});
+  });
+}
 for (const [place, inputs] of Object.entries(BREAKS)) for (const [what, run, expected] of inputs) test(`BREAKS ${place}: ${what}`, () => {
   let got; try { got = run(); } catch (error) { got = `${error.code || error.name}: ${error.message}`; }
   if (expected instanceof RegExp) assert.match(got, expected); else assert.equal(got, expected);
