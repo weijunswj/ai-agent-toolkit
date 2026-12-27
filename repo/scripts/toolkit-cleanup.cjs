@@ -50,7 +50,7 @@ const nodeFs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
-const { removeHeld, TIMEOUT_MS: HELD_WAIT_MS } = require('./toolkit-held-remove.cjs');
+const { folderContents, removeHeld, TIMEOUT_MS: HELD_WAIT_MS } = require('./toolkit-held-remove.cjs');
 const { githubSlug } = require('./toolkit-permissions.cjs');
 
 const STALE_DAYS = 7;
@@ -198,23 +198,7 @@ class ScratchCleaner {
     return { files, reason: null };
   }
 
-  // What a scrap holds, path by path: each file's size and modified time (mtimeMs), and each folder.
-  // Null when part of it cannot be read or it holds more entries than the walk allows.
-  #contents(target) {
-    const found = new Map();
-    const stack = [target];
-    while (stack.length) {
-      const current = stack.pop();
-      const stat = this.#lstat(current);
-      if (!stat || found.size > WALK_LIMIT) return null;
-      if (!stat.isDirectory() || stat.isSymbolicLink()) { found.set(current, `${stat.size}:${stat.mtimeMs}`); continue; }
-      found.set(current, 'folder');
-      let names;
-      try { names = this.#fs.readdirSync(current); } catch { return null; }
-      for (const name of names) stack.push(path.join(current, name));
-    }
-    return found;
-  }
+  #contents(target) { return folderContents(target, { fs: this.#fs, limit: WALK_LIMIT }); }
 
   // Run before each retry of a held scrap: it is checked again as just before the delete, and it
   // may only have lost what the tries removed. Anything new or changed in it throws, so it is kept;
