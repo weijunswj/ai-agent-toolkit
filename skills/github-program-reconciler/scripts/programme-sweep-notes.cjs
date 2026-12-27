@@ -1,8 +1,11 @@
 'use strict';
 
-// Private, per-computer measurements beside the existing refresh lock: how long each phase of the
-// latest refresh took and how many GitHub requests it made, by family. No facts, no payloads.
+// Private, per-computer notes beside the existing refresh lock: how long each phase of the latest
+// refresh took and how many GitHub requests it made, by family, and how far a pass came
+// (PassProgress). No facts, no payloads.
 const fs = require('node:fs');
+const path = require('node:path');
+const { RECORD, ToolkitRecordFile, recordTrouble } = require('../../../repo/scripts/toolkit-record-file.cjs');
 const { ProgrammeError } = require('./resolve-executable.cjs');
 
 const METRICS_SCHEMA = 'toolkit.programme-sweep-metrics.v1';
@@ -90,4 +93,52 @@ class SweepNotes {
   }
 }
 
-module.exports = { SweepNotes, replaceOwnedNote };
+// Beside the lock, never inside it: a killed process leaves its last durable progress for the next
+// lock owner. Only that owner may replace or remove the note. `validate` is the check of a stop's facts
+// (validatePassDiagnostics), handed in because programme state itself reads this module. It is read, and a damaged one kept,
+// as any record Toolkit keeps (toolkit-record-file.cjs); it is written by the lock's owner alone (replaceOwnedNote).
+const NOTE_KEYS = ['started_at', 'phase', 'done', 'total'];
+class PassProgress {
+  constructor(file, lock, validate) {
+    this.file = file ? `${file}.progress` : null;
+    this.lock = lock;
+    this.interrupted = null;
+    if (!this.file) return;
+    this.record = new ToolkitRecordFile(this.file, { backupDir: path.dirname(this.file), understand: ({ token, unreported, ...note }) => {
+      const stop = { cause: 'interrupted', phase: note.phase, done: note.done, total: note.total, started_at: note.started_at }, errors = [];
+      validate(errors, stop, 'progress');
+      return errors.length || Object.keys(note).some(key => !NOTE_KEYS.includes(key)) || typeof token !== 'string' || !token || typeof unreported !== 'boolean' ? null : { stop, unreported };
+    } });
+    const found = this.record.read();
+    if (found.state === RECORD.UNREADABLE) throw new ProgrammeError('PASS_PROGRESS_INVALID', `The pass progress note ${recordTrouble(found)}; nothing changed, run this again.`);
+    if (found.state === RECORD.DAMAGED) this.setAside();
+    else if (found.value?.unreported) this.interrupted = found.value.stop;
+  }
+  // A power cut can leave the note empty or cut in half. It is kept beside itself for inspection, and the pass goes on with
+  // a stop nobody can place. The failure this prevents: one such note stopped every findings refresh of a computer until
+  // somebody removed it by hand (#1808 row 363).
+  setAside() {
+    const started_at = fs.statSync(this.file).mtime.toISOString();
+    this.record.backUp();
+    this.interrupted = { cause: 'interrupted', phase: 'unknown', done: 0, total: 0, started_at };
+    this.save(this.interrupted);
+  }
+  write(diagnostics) {
+    this.last = diagnostics;
+    // Preserve an interrupted predecessor until its finding has reached the attention document.
+    if (this.file) this.save(this.interrupted || diagnostics);
+  }
+  save(d) {
+    if (!this.lock.owns()) throw new ProgrammeError('PASS_LOCK_LOST', 'The pass lost its lock before writing progress.');
+    const note = { token: this.lock.token, started_at: d.started_at, phase: d.phase, done: d.done, total: d.total, unreported: true };
+    const draft = `${this.file}.${this.lock.token}.draft`;
+    fs.writeFileSync(draft, `${JSON.stringify(note)}\n`, { mode: 0o600 });
+    replaceOwnedNote(draft, this.file, this.lock);
+  }
+  reported() { this.interrupted = null; this.onReported?.(); if (this.last) this.write(this.last); }
+  finish() {
+    if (this.file && this.lock.owns() && !this.interrupted) fs.rmSync(this.file, { force: true });
+  }
+}
+
+module.exports = { PassProgress, SweepNotes, replaceOwnedNote };

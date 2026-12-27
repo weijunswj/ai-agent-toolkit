@@ -541,7 +541,8 @@ const FINDING_CODES = Object.freeze({
   PAGE_SHAPE: { source: 'reconcile', net: true, next_action: 'Controller: this task page lacks a fixed part (the detail names it). Write PROBLEM, FIX, IF WE SKIP, DONE WHEN rows and a `Nearest child:` line from the task\'s own words, mark what nobody wrote as `Not written yet.` and ask the owner; new tasks are filed with the file command of the reconciler' },
   POLISH_CAP: { source: 'reconcile', net: true, no_dispose: true, next_action: 'Controller: the polish task is full (8 rows) or over its cap (more rows, or more than one polish task open): ship it as one PR and open a fresh one, or move rows out until it is under the cap and only one polish task is open' },
   ROWS_UNTICKED: { source: 'reconcile', queue: true, on_blocker: 'dispose', next_action: 'Controller: check each named row is what its merged PR built (ids with no row number can move), then tick it, or mark it `(part)` in the PR body if unfinished; if ids moved or it has no rows line, add a parent-series record comment on the task naming the PR with `Rows #<task>: <row ids>` or `: none`' },
-  ROWS_UNCHECKED: { source: 'reconcile', catch_all: true, no_dispose: true, next_action: 'Controller: check each open row named here against what really happened (an email, a decision, a live step), then tick it, reword it, or confirm it with row-write --confirm <rows> --waits <build|person|reply|date|live> --reason <why>; one waiting to be built is confirmed once' },
+  // At once: a row is listed only after a day with no check, so a list that waited again would name a wait every second day.
+  ROWS_UNCHECKED: { source: 'reconcile', net: true, callout_now: true, no_dispose: true, next_action: 'Controller: check each open row named here against what really happened (an email, a decision, a live step), then tick it, reword it, or confirm it with row-write --confirm <rows> --waits <build|person|reply|date|live> --reason <why>; one waiting to be built is confirmed once, one waiting on a date with --due <that day>, and any other comes back each day until it is settled' },
   CLOSED_ROWS_UNTICKED: { source: 'reconcile', net: true, no_dispose: true, next_action: 'Controller: this task closed as completed with a DONE WHEN or ROWS checkbox row unticked: tick each row its merged PRs delivered, tick a row moved to another task with where it went (moved to #n), or reopen the task for the rest. It resolves once every row is ticked' },
   LIMIT_NOT_HOLDING: { source: 'reconcile', net: true, next_action: 'Controller: an entry under ACCEPTED KNOWN LIMITS on this task page does not hold (the detail names its line and why), so it counts as an open row and the task cannot close: fix its `Approved:` record link or `Doc:` line, get the owner\'s record for it, or turn it back into a row. It resolves once every entry holds' },
   ROWS_CLAIM: { source: 'reconcile', net: true, next_action: 'Controller: a PR claims a row of this task that it does not have or that is dropped, or merged claiming a row its newest G2 verdict does not list. Have its builder fix the Rows line, or settle the row with a record line on the task. It resolves once the claims read clean' },
@@ -3758,6 +3759,11 @@ function afterLiveGate(outcome, child, facts) {
 // controller's chore when the lead has none. What the whole task waits on (its UAT, a blocker met, a merge due beside a
 // blocked slice) is said after its jobs, as no slice's words.
 function taskBand(outcome, task, facts) {
+  const { rows, rowsSay, ...band } = bandAndRows(outcome, task, facts);
+  return band;
+}
+// The band, with `rowsSay`: whether the task's own open rows say all it waits on. Only WAIT_AGED reads it (diffAged).
+function bandAndRows(outcome, task, facts) {
   const child = ownPrSteps().onOwnLane(task, facts); // Its words are of the pull request it holds a lane for.
   const [lead, ...others] = boardJobs(outcome, child, facts);
   const band = wholeBand(outcome, lead.doc, facts, lead.own);
@@ -3773,7 +3779,8 @@ function taskBand(outcome, task, facts) {
     cycles: facts.lanesOn(outcome.issue), stepOf, moving: [NOW_IN_PROGRESS, NOW_NEXT_UP].includes(whole.status), swapped: child !== task });
   const due = lead.own && whole.status === NOW_BLOCKED ? ownPrSteps().mergeNote(lead.doc, facts).replace(/^; /, '') : '';
   const reason = [jobs, whole.task, jobs.includes(due) ? null : due].filter(Boolean).join('; ');
-  return withQuiet(outcome, child, facts, { ...whole, reason, chore });
+  // With more to say than the lead's own words, its rows are not all it waits on.
+  return withQuiet(outcome, child, facts, { ...whole, reason, chore, rowsSay: reason === band.reason && Boolean(band.rows || band.owner) });
 }
 
 // The band with `quiet since <time>` at its reason's end where nobody worked on an IN PROGRESS row for the quiet limit
@@ -3883,7 +3890,7 @@ function wholeBand(outcome, child, facts, own = null) {
     return { status: NOW_IN_PROGRESS, reason: live.reason, chore: 'quiet', atWork: true, ...beside };
   }
   const idle = waitReason(outcome, child, facts, { waits, fact });
-  return { status: idleBand(child, facts, live), reason: idle.text, chore: idle.chore, ...(idle.owner ? { owner: true } : {}), ...beside };
+  return { status: idleBand(child, facts, live), reason: idle.text, chore: idle.chore, ...(idle.owner ? { owner: true } : {}), ...(idle.rows ? { rows: true } : {}), ...beside };
 }
 
 // The band of a started task, not blocked and with no sign-off due, that no session is at work on: ON HOLD while
@@ -3958,11 +3965,13 @@ function taskFact(outcome, child, facts, { waits, met, ower }) {
 function waitReason(outcome, child, facts, { waits, fact }) {
   const lane = text => ({ text, chore: null });
   const chore = (text, kind) => ({ text, chore: kind });
+  // Nothing but its own open rows says what it waits on (diffAged).
+  const rows = said => ({ ...said, rows: true });
   if (fact) return fact;
   const gate = child.gate || {};
   const role = gate.role ? publicText(gate.role) : null;
   if (role && gate.state === 'SUBMITTED') return chore(`${role} returned, controller's step`, 'returned');
-  if (child.lifecycle === 'HOLD') return lane('On hold');
+  if (child.lifecycle === 'HOLD') return rows(lane('On hold'));
   if (role && ['ASSIGNED', 'ACTIVE'].includes(gate.state)) {
     const state = gate.state.toLowerCase();
     if (!gateSessionOpen(child)) return lane(`${role} ${state}, session closed`);
@@ -3977,14 +3986,14 @@ function waitReason(outcome, child, facts, { waits, fact }) {
   const left = [child.pr, ...(child.prs || [])].some(entry => entry?.state === 'MERGED') && count && count.ticked < count.total ? count.total - count.ticked : 0;
   if (left && facts.rowsDue?.has(outcome.issue)) return chore(`Merged; ${left} of ${count.total} rows not ticked`, 'rows');
   // A planned task with its task PR open, or one only merged work started, has not been set back (setBack).
-  if (require('./programme-lane-cycles.cjs').setBack(child)) return lane('Set back to planned');
+  if (require('./programme-lane-cycles.cjs').setBack(child)) return rows(lane('Set back to planned'));
   const open = ownPrSteps().ownOpenPr(child, facts); // Its own open PR with no step read yet (prStep): checks or review.
   if (open !== null) return lane(ownPrSteps().openStep(child, facts, open));
   // A `You` row is the owner's own test, never build work (G2 M2 on PR 1888): rows set with only those left
   // stay the controller's rows chore. A page row cannot be told apart as the owner's.
-  if (left && child.private?.rows && !rowsReader().rowsLeft(child.private.rows, { except: ['You'] }).length) return chore(`Merged; ${left} of ${count.total} rows left: the owner's test`, 'rows');
-  if (left) return lane(`Merged; ${left} of ${count.total} rows left to build`);
-  return lane('Nobody on it');
+  if (left && child.private?.rows && !rowsReader().rowsLeft(child.private.rows, { except: ['You'] }).length) return rows(chore(`Merged; ${left} of ${count.total} rows left: the owner's test`, 'rows'));
+  if (left) return rows(lane(`Merged; ${left} of ${count.total} rows left to build`));
+  return rows(lane('Nobody on it'));
 }
 
 // The task's status: WORKING · IN PROGRESS, NEXT UP, BLOCKED, QUEUED, ON HOLD, COMPLETED or RETIRED (taskBand).
@@ -9274,9 +9283,10 @@ class Reconciler {
   // TASK_MERGED_OPEN, UNBLOCKED, BLOCKER_DEAD, BLOCKED_RECHECK) names it and is open after this pass
   // (waitFindingOpen): never because one was raised this pass or is disposed, so a disposal never ends the
   // daily repeat. It runs after diffIdle and diffBlockers, so it reads this pass's findings; a single-task
-  // pass reads the stored open ones too. It is a code older Toolkit copies refuse, so it is raised only once the binding's
+  // pass reads the stored open ones too. It also leaves a task to ROWS_UNCHECKED where that names every row the task waits
+  // on and nothing else holds it (RowCheckPass namesWait, `rows`), so one wait is named once a day. It is a code older Toolkit copies refuse, so it is raised only once the binding's
   // min_toolkit reads it (programme-readers.cjs). A pass that could not read every open PR raises none.
-  diffAged(parent, docs, observed, only, findings) {
+  diffAged(parent, docs, observed, only, findings, rows) {
     if (!newReadersReady(this.binding) || observed.prGraph?.openComplete === false) return;
     const facts = this.boardFactsFor(parent, docs, observed);
     const waitOpen = waitFindingOpen(parent, findings, { complete: !only, now: this.now() });
@@ -9284,8 +9294,9 @@ class Reconciler {
       if ((only && outcome.issue !== only) || (this.scope && !this.scope.has(outcome.issue))) continue;
       const doc = docs.get(outcome.issue);
       if (!doc || observed.issues.get(outcome.issue)?.state === 'closed') continue;
-      const { status, reason, atWork } = taskBand(outcome, doc, facts);
+      const { status, reason, atWork, owner, rowsSay } = bandAndRows(outcome, doc, facts);
       const quiet = atWork ? quietGate(outcome, doc, facts) : null;
+      if (!quiet && rowsSay && !doc.blockers?.length && rows?.namesWait(outcome.issue, { owner })) continue;
       if (!quiet && (atWork || ![NOW_IN_PROGRESS, NOW_NEXT_UP, NOW_ON_HOLD].includes(status))) continue;
       // A session holding the task's document (its fence holder) is working it; an open wait finding already
       // says why it waits. A task with nobody on it still ages, NEXT UP, ON HOLD or IN PROGRESS on its open PR alone.
@@ -11141,11 +11152,12 @@ class Reconciler {
     this.diffAgentUat(parent, desiredDocs, observed, only, findings);
     if (!only) this.diffBlockers(parent, desiredDocs, observed, findings);
     if (!only && newReadersReady(this.binding)) findings.push(...require('./programme-blocker-graph.cjs').blockerGraphFindings({ parent, docs: desiredDocs, observed, findings, board: this.boardFactsFor(parent, desiredDocs, observed), facts: this.passBlockerFacts, helpers: module.exports }));
-    this.diffAged(parent, desiredDocs, observed, only, findings);
+    // Open rows nobody has checked, on every open task, whichever ones this pass reads in full.
+    const rowChecks = parentOverride ? null : require('./programme-row-checks.cjs').RowCheckPass.judge({ parent, docs: desiredDocs, observed, now: this.now(), binding: this.binding, account: this.reader.ownAccount?.(), pageRows: rowsReader() });
+    this.rowChecks = only ? null : rowChecks;
+    this.diffAged(parent, desiredDocs, observed, only, findings, rowChecks);
     this.diffBoard(parent, desiredDocs, observed, only, findings);
     this.diffStaleNet(parent, desiredDocs, observed, only, findings, effects);
-    // Open rows nobody has checked, on every open task, whichever ones this pass reads in full.
-    this.rowChecks = only || parentOverride ? null : require('./programme-row-checks.cjs').RowCheckPass.judge({ parent, docs: desiredDocs, observed, now: this.now(), binding: this.binding, account: this.reader.ownAccount?.(), pageRows: rowsReader() });
     findings.push(...(this.rowChecks?.findings || []));
     this.diffOpenPrs(parent, desiredDocs, observed, findings);
     this.diffMergeWait(parent, desiredDocs, observed, findings);
