@@ -16,13 +16,15 @@
 // nobody reviewed would land unseen, since only its tier asked before.
 //
 // A word is a line `Always ask: <the entry's words>` in the pull request's description or in a review verdict
-// comment. It can only add an ask: words that name no entry ask too, and no line takes an ask away.
+// comment. It can only add an ask: words that name no entry ask too, and no line takes an ask away. A line that misses
+// that shape but holds "always ask" and an entry's own words asks for that entry (AskList.said).
 //
 // This file reads nothing: its callers bring the facts (repo/scripts/toolkit-owner-ask.cjs for git and GitHub).
 
 const { VERDICT, carryFloor, movedPast, newestVerdict, verdictFor } = require('./g2-verdict.cjs');
 const { asDrawn, withoutComments } = require('./github-page.cjs');
-const { counted } = require('./writer-standing.cjs');
+const { commentAuthor } = require('./own-account.cjs');
+const { counted, writes } = require('./writer-standing.cjs');
 
 const LIST_FILE = '.github/toolkit-programme.json';
 const LIST_KEY = 'task_prs.ask_owner';
@@ -48,6 +50,8 @@ function trimmed(text, marks, { start = false } = {}) {
 }
 // Words as they are compared: letter case, spacing, markup and an end mark aside.
 const fold = words => trimmed(String(words).normalize('NFKC').replace(/\p{Cf}/gu, '').replace(/[*_`"]/g, '').replace(/\s+/g, ' ').trim(), ' .;,').toLowerCase();
+// The same as single words, whatever signs stand between them.
+const plainWords = text => ` ${fold(text).replace(/[^\p{L}\p{N}]+/gu, ' ').trim()} `;
 // A path as a reason names it: whoever opens a pull request picks its file names, so an odd one is not repeated.
 const shown = file => (/^[\w.@+/-]{1,160}$/.test(file) ? file : 'a file with an unusual name');
 const several = (names, most = MOST_NAMED) => `${names.slice(0, most).join(', ')}${names.length > most ? ` and ${names.length - most} more` : ''}`;
@@ -138,7 +142,7 @@ class AskList {
     this.#problem = problem;
     // The matcher is the risk-tier list's, so one pattern means one thing in both.
     const matcher = entries.length ? require('../../../repo/scripts/toolkit-risk-tier.cjs') : null;
-    this.#entries = Object.freeze(entries.map(entry => Object.freeze({ words: entry.words, paths: Object.freeze([...entry.paths]), key: fold(entry.words),
+    this.#entries = Object.freeze(entries.map(entry => Object.freeze({ words: entry.words, paths: Object.freeze([...entry.paths]), key: fold(entry.words), plain: plainWords(entry.words),
       patterns: Object.freeze(entry.paths.map(pattern => matcher.globToRegExp(pattern, { ignoreCase: true }))) })));
   }
 
@@ -184,6 +188,27 @@ class AskList {
   // The entry an `Always ask:` line names, by its words, or null.
   named(words) { return this.#entries.find(entry => entry.key === fold(words))?.words ?? null; }
 
+  // The words a text asks for: what its `Always ask:` lines give, and each entry a near miss of one names. That is a line
+  // that holds both "always ask" and the entry's words, or one below a line that says "always ask" and names no entry (a
+  // heading, "Always ask for these"), up to the next heading of its level. Unsure, it asks. The adjective in a sentence
+  // ("the always-ask list") is no ask, so a review may name the entries.
+  said(text) {
+    const near = new Set();
+    for (const plain of this.#entries.length ? readings(text) : []) {
+      let below = 0;
+      for (const line of linesOf(plain)) {
+        const words = plainWords(line);
+        const asks = [...line.matchAll(NEAR)].some(match => !match[1] || startsThere(line, match.index));
+        const level = /^\s*(#{1,6})\s/.exec(line)?.[1].length ?? 0;
+        if (level && level <= below) below = 0;
+        const named = asks || below ? this.#entries.filter(entry => words.includes(entry.plain)) : [];
+        for (const entry of named) near.add(entry.words);
+        if (asks && !named.length) below = Math.min(below || 6, level || 6);
+      }
+    }
+    return [...askedWords(text), ...near];
+  }
+
   // The entries under which none of `files` is.
   empty(files) {
     const met = new Set();
@@ -205,6 +230,8 @@ const BREAK = /<[/]?(?:br|hr|p|div|details|summary|blockquote|pre|[uod]l|li|d[td
 // Each way a browser ends a comment, which Markdown alone would read on past (`--!>`, `--->`); `<!-->` is whole.
 const COMMENT_END = /(?<!<!-?)--!?>/g;
 const LETTER = /[\p{L}\p{N}]/u;
+// "Always ask" however it goes on; group 1 where it is the adjective, by its hyphen and the thing it describes.
+const NEAR = /(?<!\p{L})always[\s*_`-]*asks?(?!\p{L})((?<=-asks?)[\s*_`]+(?:lists?|entr(?:y|ies)|paths?|rules?|lines?|words?|files?|changes?|work|pull|merge|train|kind|check|reader|question)(?!\p{L}))?/giu;
 const ASKS = /always[\s*_-]*asks?(?:[\s*_()-]+(?:me|us|the|owner|user|for|about|first))*[\s*_`()]*:/giu;
 // Whether what stands before `at` in a line is no word of the same sentence.
 function startsThere(line, at) {
@@ -214,18 +241,23 @@ function startsThere(line, at) {
   }
   return true;
 }
+const linesOf = text => asDrawn(text).normalize('NFKC').replace(/\p{Cf}/gu, '').split(/\r\n|[\n\r\u0085\u2028\u2029\v\f]/);
 function wordsIn(text) {
-  const plain = asDrawn(text).normalize('NFKC').replace(/\p{Cf}/gu, '');
-  return plain.split(/\r\n|[\n\r\u0085\u2028\u2029\v\f]/).flatMap(line => {
+  return linesOf(text).flatMap(line => {
     const asks = [...line.matchAll(ASKS)].filter(match => startsThere(line, match.index));
     // An entry's words hold no "|", which ends a table's cell.
     return asks.map((match, at) => line.slice(match.index + match[0].length, asks[at + 1]?.index).split('|', 1)[0]);
   });
 }
-function askedWords(text) {
+// The ways it is read: as drawn with a tag as a space and as nothing, and with the comments in it.
+function readings(text) {
   const written = String(text ?? '').replace(BREAK, '\n'), seen = withoutComments(written.replace(COMMENT_END, ' -->'));
+  return [seen.replace(TAG, ' '), seen.replace(TAG, ''), written.replace(TAG, ' ')];
+}
+function askedWords(text) {
+  const [spaced, joined, whole] = readings(text);
   const found = new Map();
-  for (const words of [...wordsIn(seen.replace(TAG, ' ')), ...wordsIn(seen.replace(TAG, '')), ...wordsIn(written.replace(TAG, ' ')).map(words => withoutComments(words).split(/--!?>/, 1)[0])]) {
+  for (const words of [...wordsIn(spaced), ...wordsIn(joined), ...wordsIn(whole).map(words => withoutComments(words).split(/--!?>/, 1)[0])]) {
     const said = trimmed(words.replace(/\s+/g, ' '), ' *_`', { start: true });
     // One line read two ways is one line.
     const key = fold(said).replace(/ /g, '');
@@ -234,14 +266,28 @@ function askedWords(text) {
   return [...found.values()];
 }
 
+const verdictOf = comment => VERDICT.exec(String(comment?.body || '').split(/\r?\n/)[0]);
+
 // The words the review verdicts of a pull request's writers name, whichever head they were for and whatever came
 // after: a later verdict or description never takes one back.
-function verdictWords(comments) {
-  const said = comment => (VERDICT.test(String(comment.body || '').split(/\r?\n/)[0]) ? askedWords(comment.body) : []);
+function verdictWords(list, comments) {
+  const said = comment => (verdictOf(comment) ? list.said(comment.body) : []);
   return counted(comments, comment => said(comment).length > 0).flatMap(said);
 }
 // Whether the newest verdict of `comments` is a FAIL that still counts, `verdict` being the one at the head (verdictFor), or null.
 const failedLast = (comments, verdict) => (verdict ? verdict.verdict !== 'PASS' && !verdict.carry : newestVerdict(comments)?.verdict === 'FAIL');
+// Why a review by another account that can write here holds the landing of `head`, or null: it failed the pull request,
+// and nothing answered it since. Only a PASS written after it does, by that writer or by `account` (own-account.cjs), and a
+// FAIL of the very head that lands only one of that head. Two of one moment, or with no time to read, are not told apart.
+// Another account's PASS still never stands as a review (toolkit-owner-ask.cjs PullAsk). The failure it prevents: a change a
+// teammate failed after our own review passed it landing with nobody told.
+function failedByOther(comments, head, account) {
+  const verdicts = (Array.isArray(comments) ? comments : []).map(comment => ({ comment, by: commentAuthor(comment)?.toLowerCase(), match: verdictOf(comment) })).filter(({ match }) => match);
+  const answered = fail => verdicts.some(({ comment, by, match }) => match[1] === 'PASS' && (account.wrote(comment) || by === fail.by)
+    && Date.parse(comment.created_at) > Date.parse(fail.comment.updated_at || fail.comment.created_at) && (fail.match[2] !== head || match[2] === head));
+  const open = verdicts.find(entry => entry.match[1] === 'FAIL' && !account.wrote(entry.comment) && !answered(entry) && writes(entry.comment));
+  return open ? `${commentAuthor(open.comment)} failed it at ${open.match[2].slice(0, 7)}, and no later review answers that` : null;
+}
 const askLine = words => `Always ask: ${words}`;
 
 // One reason a merge asks: what kind, the entry's words, the path, the member pull request it comes from (null for the
@@ -324,12 +370,13 @@ class OwnerAsk {
     try {
       const own = account ? account.ownComments(pull.comments) : pull.comments;
       const verdict = verdictFor(own, head, { carryFloor });
-      const words = [...askedWords(pull.body), ...verdictWords(pull.comments)];
-      if (train) return { ...entry, words, review: failedLast(own, verdict) ? { why: 'its newest review failed' } : null };
+      const words = [...list.said(pull.body), ...verdictWords(list, pull.comments)];
+      const other = account && failedByOther(pull.comments, head, account);
+      if (train) return { ...entry, words, review: failedLast(own, verdict) ? { why: 'its newest review failed' } : other && { why: other } };
       const moved = verdict ? null : movedPast(own, head, carries);
       const stands = verdict ? verdict.verdict === 'PASS' || verdict.carry !== null : moved ? moved.carried === true : light(pull.files);
       return { ...entry, hits: pull.files.flatMap(path => list.covering(path).map(words => ({ entry: words, path }))), words,
-        review: stands ? null : { why: verdict ? `its newest review at ${head.slice(0, 7)} failed` : moved ? `its last review was at ${moved.from.slice(0, 7)}` : `no review names ${head.slice(0, 7)}` } };
+        review: stands ? other && { why: other } : { why: verdict ? `its newest review at ${head.slice(0, 7)} failed` : moved ? `its last review was at ${moved.from.slice(0, 7)}` : `no review names ${head.slice(0, 7)}` } };
     } catch (error) {
       if (error.code !== 'WRITER_UNREAD') throw error;
       return { ...entry, unread: error.message };
@@ -346,4 +393,4 @@ class OwnerAsk {
   toJSON() { return { rule: this.#rule, asks: this.asks, reasons: this.#reasons }; }
 }
 
-module.exports = Object.freeze({ AskList, LIST_FILE, LIST_KEY, OwnerAsk, askLine, askedWords, failedLast, listProblem, repeatsMember, several, shown, verdictWords, wordsProblem });
+module.exports = Object.freeze({ AskList, LIST_FILE, LIST_KEY, OwnerAsk, askLine, askedWords, failedByOther, failedLast, listProblem, repeatsMember, several, shown, verdictWords, wordsProblem });

@@ -146,7 +146,7 @@ function factsOf({ repository, pr, sha }, skipsChecks, query) {
 
 // The merge line the owner types: a bare number counts in that repository's own folder only (`here`).
 const typedLine = ({ repository, pr }, here) => `merge ${here ? pr : `${repository}#${pr}`}`;
-const typeIt = line => `Type \`${line}\` as your whole message`;
+const typeIt = line => `Type \`${line}\` on its own line (or after this item's number, in a message of nothing but short numbered answers)`;
 const listOf = items => (items.length < 2 ? items.join('') : `${items.slice(0, -1).join(', ')} and ${items.at(-1)}`);
 
 // One merge as one item of the list, without its number. The title names no other pull request, so the item is known as

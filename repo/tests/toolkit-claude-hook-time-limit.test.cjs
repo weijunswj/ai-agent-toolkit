@@ -142,6 +142,8 @@ const joined = (ago, text = TYPED, origin = 'human') => at(ago, { type: 'attachm
 // The row the app writes for a hook it stopped (Claude Code 2.1.355).
 const stop = (ago, event = 'UserPromptSubmit', fields = {}) => at(ago, { type: 'attachment', attachment: { type: 'hook_cancelled', hookName: event, toolUseID: 'toolu_hook', hookEvent: event, command: 'command hook 1', durationMs: 60120, timedOut: true, timeoutMs: hookOf(event, 'toolkit-governance-hook.cjs').timeout * 1000, ...fields } });
 const reply = ago => at(ago, { type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: 'On it.' }] } });
+const listed = (ago, ...items) => at(ago, { type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: `**Needs you:**\n${items.map((item, index) => `${index + 1}. ${item}`).join('\n')}` }] } });
+const MERGE_ITEM = '**PR 618: A tidy page:** Type `merge owner/a#618` on its own line.', OTHER_ITEM = '**Sign in to the shop:** open its page and sign in.';
 const tap = (ago, label = 'Merge', pr = 618) => at(ago, { type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_card', content: 'x' }] }, toolUseResult: { answers: { [`Merge owner/a#${pr} at 62405eb?`]: label } } });
 const cardStop = ago => stop(ago, 'PostToolUse', { toolUseID: 'toolu_card' });
 
@@ -173,6 +175,7 @@ test('red-first (#1808 row 319): a merge whose typed or tapped approval was lost
     ['with a later message about something else', [message(30), stop(29), reply(28), message(3, 'how long will it take?'), reply(1)]],
     ['with another message in the same batch', [message(3), stop(3), joined(2, 'and then?'), reply(1)]],
     ['the second message of a batch', [message(3, 'go on'), joined(2), stop(2), reply(1)]],
+    ['typed with its number on the list', [listed(5, MERGE_ITEM, OTHER_ITEM), message(3, `1. ${TYPED}\n2. done`), stop(2), reply(1)]],
   ]) {
     const refusal = chat(t, rows).merge();
     assert.match(refusal, LOST, name);
@@ -272,6 +275,10 @@ const BREAK = {
     'they paste an event with the line in it': [[message(3, `<task-notification>\n${TYPED}\n</task-notification>`), stop(2), reply(1)]],
     'a bare number typed outside a repository, which names none': [[message(3, 'merge 618', { cwd: os.tmpdir() }), stop(2), reply(1)]],
     'the check stopped was the next message\'s of the same batch': [[message(3), joined(2, 'go on'), stop(2), reply(1)]],
+    'a pasted plan with its line in it, which records nothing': [[listed(5, MERGE_ITEM, OTHER_ITEM), message(3, `Your plan says\n1. ${TYPED}\n2. Start the next build`), stop(2), reply(1)]],
+    'the same plan with nothing else': [[listed(5, MERGE_ITEM, OTHER_ITEM), message(3, `1. ${TYPED}\n2. Start the next build`), stop(2), reply(1)]],
+    'its number on the list shown after it': [[message(5, `1. ${TYPED}`), stop(4), listed(3, MERGE_ITEM), reply(1)]],
+    'its number, and a newer list whose time cannot be read': [[listed(9, MERGE_ITEM), { ...listed(5, OTHER_ITEM, MERGE_ITEM), timestamp: 'soon' }, message(3, `1. ${TYPED}`), stop(2), reply(1)]],
     'the check stopped was the message\'s before it': [[message(3, 'go on'), stop(3), joined(2), reply(1)]],
     'a chat that records no approval': [[message(3), stop(2), reply(1)], undefined, { start: null }],
   } },
