@@ -154,10 +154,10 @@ test('A-T4: transport failure and a dead lock leave interrupted progress, then r
 });
 
 // [what is in the note, its bytes]: damaged by a power cut, or by anything else.
-const NOTE = JSON.stringify({ token: 'dead', started_at: NOW, phase: 'order', done: 4, total: 17, unreported: true });
+const FACTS = { token: 'dead', started_at: NOW, phase: 'order', done: 4, total: 17, unreported: true }, NOTE = JSON.stringify(FACTS);
 const DAMAGED = {
   'nothing': '', 'half of it': NOTE.slice(0, 40), 'a word': '"order"', 'null': 'null', 'a list': '[]', 'zero bytes': '\0'.repeat(NOTE.length), 'two notes': `${NOTE}\n${NOTE}`,
-  'no phase': JSON.stringify({ token: 'dead', unreported: true }), 'a wrong count': NOTE.replace('"done":4', '"done":40'), 'one key more': NOTE.replace('{', '{"also":1,'),
+  'no phase': JSON.stringify({ token: 'dead', unreported: true }), 'a wrong count': JSON.stringify({ ...FACTS, done: 40 }), 'one key more': JSON.stringify({ ...FACTS, also: 1 }),
 };
 for (const [what, bytes] of Object.entries(DAMAGED)) test(`red-first (row 363): a progress note that holds ${what} is set aside, told once, and the pass goes on`, () => {
   const f = fixture({ count: 2, added: 1 });
