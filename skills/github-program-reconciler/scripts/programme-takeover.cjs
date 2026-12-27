@@ -1036,6 +1036,7 @@ class TakeoverRun {
       schema: SCHEMA, mode, ready: !facts.holds.length, repository: { name: this.repository, default_branch: facts.branch },
       governance: { state: 'ENABLED' }, account: { login: facts.login || null, permission: facts.permission },
       toolkit: { main: facts.toolkit.main, controller_blob: facts.toolkit.controller_blob }, versions: facts.versions, sweep: facts.sweep, settings: facts.settings ? { state: facts.settings.state, text: facts.settings.text } : null, attention: facts.attention,
+      notes: new (require('../../../repo/scripts/toolkit-controller-notes-file.cjs').ControllerNotes)(this.binding.store).line(this.transport, ms(this.now())),
       parent: { issue: this.parent, epoch: fence?.epoch ?? null, held: Boolean(fence?.holder_session), holder_prefix: fence?.holder_prefix ?? null, holder: facts.oldName,
         next_epoch: fence ? fence.epoch + 1 : null },
       stop: !fence || facts.appointment ? null : { proven: Boolean(stop) && !this.stopHold(stop, this.clock()), by: this.input.ownerStop ? 'owner' : 'quiet',
@@ -1237,7 +1238,7 @@ function stepText(steps) {
 
 function formatTakeover(result) {
   const { parent, stop, record } = result;
-  const owed = `${stepText(result.steps)}${result.owed?.length ? `Owed now, in the same order:\n${result.owed.map(line => `- ${line}`).join('\n')}\n` : ''}${result.work ? `${result.work.rows.join('\n')}\n` : ''}${result.steps?.ready_made ? `Read as empty just now, so mark them: ${result.steps.ready_made}\n` : ''}`;
+  const owed = `${result.notes ? `${result.notes}\n` : ''}${stepText(result.steps)}${result.owed?.length ? `Owed now, in the same order:\n${result.owed.map(line => `- ${line}`).join('\n')}\n` : ''}${result.work ? `${result.work.rows.join('\n')}\n` : ''}${result.steps?.ready_made ? `Read as empty just now, so mark them: ${result.steps.ready_made}\n` : ''}`;
   const table = tableLines(result.table).map(line => `${line}\n`).join('');
   if (result.done_line) return `${result.done_line}\n${owed}${result.next_action}\n${table}`;
   if (result.owed) return `${result.holds.map(entry => `${entry.code}: ${entry.detail}`).join('\n')}\nNothing was written. Parent #${parent.issue} is at epoch ${parent.epoch}; ${takeoverWork.gatesLine(result.work)}; ${takeoverWork.slotsLine(result.work)}.\n${owed}${table}`;
@@ -1246,6 +1247,7 @@ function formatTakeover(result) {
     ...(result.account ? [`Account: ${result.account.login || 'not read'} (${result.account.permission})`] : []),
     `Toolkit main ${result.toolkit.main || 'not read'}; CONTROLLER.md blob ${result.toolkit.controller_blob || 'not read'}`,
     `Versions: ${result.versions.line.slice('versions: '.length)}`,
+    ...(result.notes ? [result.notes] : []),
     ...(result.settings ? [`Controller settings: ${result.settings.text}`] : []),
     ...(result.sweep ? [`Latest sweep run: ${result.sweep.status}${result.sweep.url ? ` (${result.sweep.url})` : ''}`] : []),
     ...(parent?.epoch === null || !parent ? [] : [`Parent #${parent.issue}: epoch ${parent.epoch}, ${parent.held ? `held by ${parent.holder || `a ${parent.holder_prefix} controller no earlier record names`}` : 'held by nobody'}; a takeover makes it epoch ${parent.next_epoch}`]),

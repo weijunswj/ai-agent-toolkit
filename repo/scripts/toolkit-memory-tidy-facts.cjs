@@ -10,9 +10,9 @@
 // - bodyNew and readProblem: whether a note's body says more than its description, and whether an
 //   agent's `read` quote comes from the body. The failure it prevents: verdicts written from the
 //   index descriptions alone, with no note opened.
-// - controllerNamed, lanesNamed, missingPaths: the earlier controller writers and epochs, lane counts
-//   and missing Toolkit paths a note names. The failure it prevents: a note that contradicts the
-//   current holder, lane setting or release keeps steering later chats.
+// - controllerNamed, missingPaths: the earlier controller writers and epochs and the missing Toolkit
+//   paths a note names. The failure it prevents: a note that contradicts the current holder or release
+//   keeps steering later chats. The lane counts it names are read by toolkit-lane-text.cjs.
 // - notesLinked: the notes a MEMORY.md line links in any form but a plain one. The failure it prevents:
 //   such a line reported as pointing at no note, or left behind when its note goes.
 // - repeatedNotes and lineRepeats: the notes whose words are largely in another note, and what a
@@ -53,14 +53,6 @@ const SPANS_SHARED = 3;
 const SPAN_SHARE = 0.4;
 const LINE_WORDS = 4;
 const LINE_SHARE = 0.75;
-// Lane phrases and the value each names: "2 lanes", "5 live lanes", "5-lane cap", "live_lanes ... 9",
-// "lanes ... uncapped". Bounded gaps, one sentence and one line at most.
-const LANE_PHRASES = Object.freeze([
-  [/\b([0-9]{1,3})(?: live)? lanes?\b/gi, match => Number(match[1])],
-  [/\b([0-9]{1,3})-lane cap\b/gi, match => Number(match[1])],
-  [/\blive_lanes\b[^.\n]{0,40}?\b([0-9]{1,3}|uncapped)\b/gi, match => (match[1].toLowerCase() === 'uncapped' ? 'uncapped' : Number(match[1]))],
-  [/\blanes?\b[^.\n]{0,40}?\buncapped\b/gi, () => 'uncapped'],
-]);
 
 const fold = text => String(text).replace(/\s+/g, ' ').trim();
 // Words as a reader counts them (runs of non-space), for the 6-word minimum.
@@ -159,17 +151,6 @@ function controllerNamed(text, { holder, epoch }) {
   return unique([...unique(writers), ...unique(epochs)]);
 }
 
-// The lane phrases a text names whose value differs from `lanes` (a count; a note naming the retired 'uncapped'
-// always differs), in text order.
-function lanesNamed(text, lanes) {
-  const value = String(text);
-  const found = [];
-  for (const [pattern, valueOf] of LANE_PHRASES) {
-    for (const match of value.matchAll(pattern)) if (valueOf(match) !== lanes) found.push({ at: match.index, text: fold(match[0].replace(/`/g, '')) });
-  }
-  return unique(found.sort((a, b) => a.at - b.at).map(item => item.text));
-}
-
 // The Toolkit paths a text names that the release at `root` lacks. `pattern` is the anchored Toolkit
 // path pattern; wildcards and placeholders (a path followed by /<, /*, /{ and the like, or ending in a
 // one-letter name such as repo/tests/x) are skipped.
@@ -257,4 +238,4 @@ function readLiveLanes(main) {
   return require('./toolkit-controller-settings.cjs').liveLanes({ repositoryId, repository: named ? `${named[1]}/${named[2]}`.toLowerCase() : '' });
 }
 
-module.exports = Object.freeze({ INVISIBLE, TIES_PER_NOTE, bodyOf, tiesOf, bodyNew, readProblem, controllerNamed, lanesNamed, missingPaths, notesLinked, repeatedNotes, tellingWords, lineRepeats, readProgramme, readLiveLanes });
+module.exports = Object.freeze({ INVISIBLE, NAMED_PER_FLAG, TIES_PER_NOTE, bodyOf, tiesOf, bodyNew, readProblem, controllerNamed, missingPaths, notesLinked, repeatedNotes, tellingWords, lineRepeats, readProgramme, readLiveLanes });

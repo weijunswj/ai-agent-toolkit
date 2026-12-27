@@ -32,7 +32,7 @@ const isPlain = value => Boolean(value) && typeof value === 'object' && !Array.i
 const STEPS = Object.freeze([
   { id: 'numbers', title: 'Queue numbers', means: 'every open task has its own queue number; this command reads the live task list itself and settles it', how: commands => commands.read('number --check') },
   { id: 'gates', title: 'Open gate chats', means: 'each one is told of its new controller, acted on, replaced, or archived and recorded closed', how: commands => commands.read('status --open') },
-  { id: 'orientation', title: 'Orientation', means: 'the repository map, CURRENT, the handover file, the live decisions, the open pull requests and the latest evidence are read', how: (commands, parent) => commands.read(`trace ${parent}`) },
+  { id: 'orientation', title: 'Orientation', means: 'the repository map, CURRENT, the controller\'s notes, the handover file, the live decisions, the open pull requests and the latest evidence are read', how: (commands, parent) => commands.read(`trace ${parent}`) },
   { id: 'findings', title: 'Findings', means: 'each one has its planned answer; one whose answer is to start work goes on the new-work list and stays open', how: commands => commands.read('attention --refresh') },
   { id: 'sweep', title: 'Cloud sweep', means: 'its latest run is read, and a failed, skipped or missing one is reported with its fix', how: commands => commands.script('repo/scripts/toolkit-governance.cjs', 'check') },
   { id: 'shards', title: 'CI check-up', means: 'it is run, and each thing it names has its task or its reason not to', how: commands => commands.script('skills/secure-ci-cd/scripts/ci-checkup.cjs', `--repo ${commands.folder}`) },

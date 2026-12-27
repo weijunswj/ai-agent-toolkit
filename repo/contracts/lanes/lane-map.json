@@ -13,6 +13,7 @@
       "repo/scripts/toolkit-claude-chat-signs.cjs",
       "repo/scripts/toolkit-claude-code-archive-allow.cjs",
       "repo/scripts/toolkit-claude-code-merge-wording.cjs",
+      "repo/scripts/toolkit-claude-code-waiting-starts.cjs",
       "repo/scripts/toolkit-claude-desktop-chat.cjs",
       "repo/scripts/toolkit-claude-env-edit-hook.cjs",
       "repo/scripts/toolkit-claude-gate-launch-hook.cjs",
