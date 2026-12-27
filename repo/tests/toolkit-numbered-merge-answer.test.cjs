@@ -18,7 +18,7 @@ const hold = require('../scripts/toolkit-merge-hold.cjs');
 const gate = require('../scripts/toolkit-governance-gate.cjs');
 const { recordAbsent } = require('./toolkit-governed-fixture-support.cjs');
 const { wake } = require('./support/projects-approval.cjs');
-const { firstOwn, notOwner, pointerTo } = require('../scripts/toolkit-message-sender.cjs');
+const { firstOwn, notOwner, pointerTo, recordSoon, refusal } = require('../scripts/toolkit-message-sender.cjs');
 
 const ROOT = path.resolve(__dirname, '..', '..');
 const made = [];
@@ -417,6 +417,64 @@ test('red-first (#1807 row 183): only the line that surely ends a code block clo
   assert.deepEqual(wrongIn(OUTSIDE, prompt => (counts(prompt, list(MERGE)).join() === 'owner/a#9' ? '' : 'it does not count')), []);
 });
 
+// toolkit-typed-approval.cjs readApprovals: a block with no sure end runs to the end of the message, and a merge line it takes
+// with it is told, in both apps: Codex has no merge card, so its user was asked for the very line they had just typed.
+const UNSURE = {
+  'the ticks right behind 2., closed in line with them': '2. ```\n   x\n   ```\nmerge 9',
+  'the same, the line with its number': '2. ```\n   x\n   ```\n1. merge 9',
+  'one blank in, closed at the margin': ' ```\nx\n```\nmerge 9',
+  'only its first line lost its blanks': '```\n    x\n    ```\nmerge 9',
+  'in a bullet, closed at the margin': '- ```\n  x\n```\nmerge 9',
+  'in a box': '[ ] ```\n    x\n    ```\nmerge 9',
+  'behind a letter': 'a) ```\n   x\n   ```\nmerge 9',
+  'behind a hidden character': '\u200b```\nx\n```\nmerge 9',
+  'a line further left than the block': '  ```\n  x\ny\n  ```\nmerge 9',
+  'closed by fewer ticks': '````\nx\n```\nmerge 9',
+  'closed by the other marks': '```\nx\n~~~\nmerge 9',
+  'never closed': '```\nx\nmerge 9',
+  'two merges behind it': '2. ```\n   x\n   ```\nmerge 9\nmerge 10',
+  'by its full name, in ticks': '2. ```\n   x\n   ```\n`merge owner/a#9`',
+  'with words behind it': '2. ```\n   x\n   ```\nmerge 9\nThanks.',
+  'with Windows line ends': '2. ```\r\n   x\r\n   ```\r\nmerge 9\r\n',
+  'behind a block that did end': '```\nx\n```\n2. ```\n   x\n   ```\nmerge 9',
+};
+// One merge line counts and another does not: { message: what is stored }.
+const BESIDE = {
+  'a bare one above it': ['merge 10\n2. ```\n   x\n   ```\nmerge 9', ['owner/a#10']],
+  'the same merge above it': ['merge 9\n2. ```\n   x\n   ```\nmerge 9', ['owner/a#9']],
+  'a numbered one above it': ['1. merge 9\n2. ```\n   x\n   ```\nmerge 10', []],
+};
+// No merge line is left out, or it stands in a block that surely ended: nothing is said.
+const QUIET = {
+  'no merge line': '2. ```\n   x\n   ```\nThanks.',
+  'a merge with no number': '2. ```\n   x\n   ```\nmerge it',
+  'a number with no merge': '2. ```\n   x\n   ```\nsee 9',
+  'a log line that names a merge': '```\nMerge pull request #9 from owner/x',
+  'the line in a block that ended': '```\nmerge 9\n```',
+  'the line behind ticks further in, in a block that ended': '```\n- ```\nmerge 9\n```',
+  'the line in one that ended, another one left open': '```\nmerge 9\n```\n```\nx',
+  'nothing at all': '',
+};
+test('red-first (#1807 row 183): a merge line behind a block with no sure end does not count, and both apps are told why', () => {
+  const said = /stands behind a code block whose end is not clear/;
+  const codex = prompt => {
+    fs.rmSync(STORE, { force: true });
+    gate.startSession({ session_id: SESSION, source: 'startup', cwd: world.repo }, { registryOptions: world.registryOptions, environment: {}, host: 'codex' });
+    const { listNote = '' } = hold.recordPromptNote({ cwd: world.repo, session_id: SESSION, prompt }, { registryOptions: world.registryOptions, environment: {}, host: 'codex', shown: { file: transcript([codexRow(list(MERGE))]), textOf: entry => entry.payload?.content?.[0]?.text ?? null } });
+    return { stored: stored(), says: listNote };
+  };
+  for (const [host, sent] of Object.entries({ claude: prompt => claude(prompt, [row(list(MERGE))]), codex })) {
+    const judge = (wanted, told) => prompt => {
+      const out = sent(prompt);
+      return out.stored.join() !== wanted ? `stores "${out.stored}"` : said.test(out.says) !== told ? (told ? 'nobody is told' : 'it is told') : '';
+    };
+    assert.deepEqual(wrongIn(UNSURE, judge('', true)), [], host);
+    assert.deepEqual(wrongIn(BESIDE, ([prompt, wanted]) => judge(wanted.join(), true)(prompt)), [], host);
+    assert.deepEqual(wrongIn(QUIET, judge('', false)), [], host);
+    assert.deepEqual(wrongIn(OUTSIDE, judge('owner/a#9', false)), [], host);
+  }
+});
+
 // toolkit-message-sender.cjs recordOf: who sent a bare line is read from the app's record of it when the merge runs. "No
 // record", which lets the line count for an older app, is never what a record that could not be read stands for.
 test('red-first (#1807 row 183): a merge line whose own record is cut, or cannot be read, does not count', t => {
@@ -514,6 +572,44 @@ test('red-first (#1807 row 183): a row still being written is waited for, by the
   t.mock.method(fs, 'openSync', (...args) => { reads += 1; Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1000); return real(...args); });
   assert.equal(sentWith('', REPLY + half, { ago: 0, judge: sender => firstOwn([{ sender: { ...sender, behind: true } }, { sender: { ...sender, behind: true } }, { sender: { ...sender, behind: true } }], Date.now()) }).entry, null);
   assert.ok(reads <= 7, `${reads} reads`);
+});
+
+// toolkit-message-sender.cjs recordSoon: a record that lands within three seconds of the message is read, however long one look
+// at the log takes, by each reader that waits: the merge (firstOwn), a governance answer (refusal) and its words (recordSoon).
+// The clock is a made one, which a look and a wait move on, so a slow computer is tried at no cost.
+test('red-first (#1807 row 183): a record that lands while the log is looked at is still read, on a computer of any speed', t => {
+  const LANDS = [100, 1000, 2500, 2950, 2999];
+  const late = (kind, look, lands, { twice = false, half: at = 0, clockBack = 0 } = {}) => {
+    const file = transcript([row('On it.')]);
+    const sender = pointerTo({ transcript_path: file, session_id: SESSION, prompt_id: 'p1', prompt: 'merge 9' }, false, 10000);
+    const run = judge => {
+      fs.truncateSync(file, sender.from);
+      // What is written when: the record, or its first half early and the rest at `lands`.
+      const record = opened(kind), writes = at ? [[at, record.slice(0, 60)], [lands, record.slice(60) + REPLY]] : [[lands, record + REPLY]];
+      const open = fs.openSync;
+      let now = 0;
+      const pass = ms => { now += ms; while (writes.length && writes[0][0] <= now) fs.appendFileSync(file, writes.shift()[1]); };
+      t.mock.method(performance, 'now', () => now);
+      t.mock.method(Atomics, 'wait', (...args) => { pass(args[3]); return 'timed-out'; });
+      t.mock.method(fs, 'openSync', (...args) => { if (args[0] === file && args[1] === 'r') pass(look); return open(...args); });
+      try { return judge(); } finally { t.mock.restoreAll(); }
+    };
+    const nowMs = 10000 - clockBack;
+    const found = [
+      run(() => firstOwn(Array(twice ? 2 : 1).fill({ sender }), nowMs).entry ? 'owner' : 'other'),
+      run(() => (refusal(sender, { nowMs }) ? 'other' : 'owner')),
+      run(() => recordSoon(sender, nowMs).name),
+    ];
+    const wanted = kind === 'human' ? 'owner' : 'other';
+    return found.every(name => name === wanted) ? '' : found.join(', ');
+  };
+  const SLOW = Object.fromEntries(['peer', 'human'].flatMap(kind => [
+    ...[1, 300, 1000, 1500, 3100].flatMap(look => LANDS.map(lands => [`${kind}: a look takes ${look} ms, its record lands after ${lands}`, [kind, look, lands]])),
+    [`${kind}: two lines for one merge`, [kind, 1000, 2500, { twice: true }]],
+    [`${kind}: its record lands in two halves`, [kind, 1000, 2500, { half: 700 }]],
+    [`${kind}: the computer's clock was set back meanwhile`, [kind, 300, 1000, { clockBack: 2000 }]],
+  ]));
+  assert.deepEqual(wrongIn(SLOW, input => late(...input)), []);
 });
 
 // Two rules meet where the log or Toolkit's reader of it breaks: a merge never counts from a record that could not be read

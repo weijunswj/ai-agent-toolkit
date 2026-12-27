@@ -152,15 +152,18 @@ const pointed = sender => typeof sender === 'object' && typeof sender.file === '
 
 const waitFrom = () => performance.now() + RECORD_WAIT_MS;
 
-// The record of a message just sent may still be on its way, so it is looked for until RECORD_WAIT_MS after it; a last row
-// that is not whole may still be being written, whenever the message came. No look starts after `until`, on
-// performance.now()'s clock: a long transcript takes a second to read.
+// The record of a message just sent may still be on its way, so it is looked for until RECORD_WAIT_MS after it (from now,
+// where the computer's clock was set back meanwhile); a last row that is not whole may still be being written, whenever the
+// message came, and is waited for until `until`, on performance.now()'s clock. The last look is one that starts when the
+// time is up: a look takes a second on a long transcript or a busy computer, and what lands meanwhile is not in it. The
+// failure that prevents: another session's bare "merge 5" was judged by its text, its record there but not read.
 function recordSoon(sender, nowMs, until = waitFrom()) {
   const left = Number(sender.at) + RECORD_WAIT_MS - nowMs;
-  const due = left > 0 && left <= RECORD_WAIT_MS ? performance.now() + left : -Infinity;
-  let record = recordOf(sender);
-  while ((!record.own || record.unread) && performance.now() < (record.unfinished ? until : Math.min(until, due))) {
+  const due = left > 0 ? performance.now() + left : -Infinity;
+  let started = performance.now(), record = recordOf(sender);
+  while ((!record.own || record.unread) && started < (record.unfinished ? until : Math.min(until, due))) {
     rest(100);
+    started = performance.now();
     record = recordOf(sender);
   }
   return record;

@@ -1105,7 +1105,7 @@ function unrecordedNote(entries, reason) {
 // naming approvals read in a plain message that this session could not record, or, when no line is in the approval shape but
 // one holds merge and a number, the shape note; listNote, which both hosts show, names the lines with a list number that did
 // not count, beside whatever did (toolkit-numbered-approval.cjs, which reads the newest list from `shown`, how this host
-// keeps its chat), or says the message is too long for any line in it to count. It never adds, changes or drops an approval.
+// keeps its chat), or says why a merge line was left out (toolkit-typed-approval.cjs). It never adds, changes or drops an approval.
 // `host` is the hook entry's own host ('claude', 'codex'), never the payload's; without it a resumed session records
 // nothing. `sender` points at the message, where the host records who sent it: MergeApprovals.find checks it.
 function recordPromptNote(input, { environment = process.env, registryOptions = {}, now, host = null, continuation = null, sender = null, shown = null } = {}) {
