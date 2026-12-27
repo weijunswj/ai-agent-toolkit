@@ -969,4 +969,7 @@ function readCommands(command, { folder, shell = null } = {}) {
   } catch { return null; }
 }
 
-module.exports = Object.freeze({ readCommands, readPushes });
+// Whether a bash variable of this name holds what a line sets it to: the shell neither changes it nor steers by it.
+const settable = (name) => !STEERING.test(name) && !SHELL_OWNED.test(name);
+
+module.exports = Object.freeze({ readCommands, readPushes, settable });

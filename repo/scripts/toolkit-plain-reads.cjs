@@ -273,6 +273,28 @@ class PlainReads {
     return Boolean(commands) && commands.every(({ words, settings, opened }) => [...(words.length > settings ? words : []), ...opened].every(word => folders.every(folder => { budget -= 1; return budget >= 0 && this.#away(word, folder); })));
   }
 
+  // The words of one command that may name a file, for a listed reader, or null for any other command.
+  static files(words) { return filesRead({ words, settings: 0 }); }
+
+  // Whether a command only prints, saves, removes, moves or reads, so it runs no file that its line saved. Not
+  // git, whose settings can name a program.
+  static runsNoFile(words) { return SAVERS.test(words[0].text) || (words[0].text !== 'git' && PlainReads.files(words) !== null); }
+
+  // Whether none of the words and saved texts (`body`) a line holds, as SpelledLine gives them
+  // (toolkit-spelled-moves.cjs), leads into Toolkit's folder, or to one that holds it, from any of `folders`. A saved
+  // text is no path itself, and holds comments (`// x`) and divisions, so in it a piece names a place by a slash and a name.
+  leadsNowhere(words, folders) {
+    const pieces = [...new Set(words.filter(word => word.body).flatMap(({ text }) => PIECES.flatMap(split => text.split(split))))].filter(piece => /[\\/][^\\/]/.test(piece) && !/^[\\/]{2}/.test(piece));
+    let budget = MOST_WORDS;
+    return [...words.filter(word => !word.body), ...pieces.map(text => ({ text, known: true }))].every(word => folders.every(folder => { budget -= 1; return budget >= 0 && this.#away(word, folder); }));
+  }
+
+  // Whether no move goes through a link from any of `folders`, or none climbs: after such a move, `cd ..` goes up from
+  // the link's own name, and not from the folder it leads to.
+  climbsPlainly(targets, folders) {
+    return !targets.some(target => CLIMBS.test(target)) || folders.every(folder => targets.every(target => { const to = shellPath(folder, target); return path.relative(to, this.#realOf(to)) === ''; }));
+  }
+
   // Whether each command of the line is a listed reader, whatever it reads, or a move or a value.
   // A wildcard needs a folder in front of it, since `*` can match a file named like an option. No git: the
   // settings of the repository it runs in can name a program to run.

@@ -270,6 +270,7 @@ const MAX_COMMAND_CHARS = 1024 * 1024;
 const { DOCUMENT_READ, STORE_PUSH_MESSAGE, WordsInOrder, bashWaits, braceBudget, SHELLS, SHELL_TOOLS, ShellCall, MOVES_TARGET, connectorTarget, argvText, assignVariable, assignmentOf, absoluteShellPath, continuedReadings, folderWord, inOrder, plainGitLine, readGaveUp, readingContext, runAt, scriptCommands, scriptContext, settledReadings, wordText, stdinText, fileIsGenerated, ghCommand, commandWord, mentions, runsProgram, shellCommands, shellOf, shellPath, shellReadings } = require('./toolkit-shell-call.cjs');
 const { readPushes } = require('./toolkit-push-reader.cjs');
 const { PlainReads } = require('./toolkit-plain-reads.cjs');
+const { SpelledLine } = require('./toolkit-spelled-moves.cjs');
 const { CLIMBS, CheckoutExit, pathsIn, realFolder, within } = require('./toolkit-checkout-exit.cjs');
 const { PushDestinations, gitDirs } = require('./toolkit-push-destinations.cjs');
 // A connector's merge or auto-merge tool, whatever its server is called (a claude.ai connector's
@@ -368,7 +369,7 @@ class ToolkitFolders {
   // can follow each other; every part of each reading is judged in all of them.
   reaches(text, cwd, shell = null) {
     const left = shell === 'posix' ? this.#exit.leaving(text, cwd) : null;
-    return !(left && !this.#reached(left.rest, left.folder, shell, true)) && this.#reached(text, cwd, shell) && !this.#spelledOut(text, cwd, shell) && !this.#onlyReads(text, cwd, shell);
+    return !(left && !this.#reached(left.rest, left.folder, shell, true)) && this.#reached(text, cwd, shell) && !this.#spelledOut(text, cwd, shell) && !this.#followed(text, cwd, shell) && !this.#onlyReads(text, cwd, shell);
   }
 
   // Whether a bash command that starts outside Toolkit's folder spells out every folder it moves to (PlainReads), no
@@ -376,7 +377,17 @@ class ToolkitFolders {
   #spelledOut(text, cwd, shell) {
     const start = this.#realOf(cwd || process.cwd());
     const targets = within(start, this.#home) ? null : PlainReads.moves(text, cwd, shell);
-    return Boolean(targets?.length) && !this.#reached(text, cwd, shell, true, targets) && this.#plain.keepsAway(text, cwd, shell, this.#folders(targets, start, false, false, true));
+    return Boolean(targets?.length) && !this.#reached(text, cwd, shell, true, { targets, again: LOOPS.test(text) }) && this.#plain.keepsAway(text, cwd, shell, this.#folders(targets, start, false, false, true));
+  }
+
+  // The same for a line with a loop, a group or a here-document in it, which SpelledLine reads whole.
+  #followed(text, cwd, shell) {
+    const start = this.#realOf(cwd || process.cwd());
+    if (shell !== 'posix' || within(start, this.#home) || this.#names(text, [])) return false;
+    const line = SpelledLine.read(text, { partsOf: given => commandParts(given, shell), targetOf: part => moveTarget(part, shell, new Map()), top: () => governance.findGitRoot(start) });
+    if (!line || this.#reached(line.text, cwd, shell, true, line)) return false;
+    const folders = this.#folders(line.targets, start, line.again, false, true);
+    return this.#plain.climbsPlainly(['.', ...line.targets.flat()], [path.resolve(cwd || '.'), ...folders]) && this.#plain.leadsNowhere(line.words, folders);
   }
 
   // Whether the command only reads Toolkit's managed checkout (PlainReads): judged in every folder it may be in.
@@ -386,7 +397,8 @@ class ToolkitFolders {
 
   // `left`: the command moved out of Toolkit's checkout first (CheckoutExit). It is judged as strictly as from a
   // start inside, but for an unreadable word that cannot lead back; a move it does not spell
-  // out, or Toolkit's folder named, counts as reaching. `spelled`: every folder it moves to, read elsewhere.
+  // out, or Toolkit's folder named, counts as reaching. `spelled`: every folder it moves to (`targets`), read
+  // elsewhere, and whether a move may run more than once (`again`).
   #reached(text, cwd, shell, left = false, spelled = null) {
     // A line break other than LF (a lone CR, NEL, LS or PS) may end a command in one shell and not in
     // another, so the parts read here may not be the ones that run.
@@ -395,12 +407,12 @@ class ToolkitFolders {
     const readings = kinds.map(kind => { const parts = commandParts(text, kind); return { parts, ...this.#moves(parts, kind, left) }; });
     const start = this.#realOf(cwd || process.cwd());
     // A script the line hands to a shell holds moves of its own, which `spelled` does not.
-    if (spelled) for (const reading of readings) { reading.unknown = reading.parts.some(part => part.nests !== undefined); reading.targets.push(...spelled.map((target, at) => ({ at, target }))); }
+    if (spelled) for (const reading of readings) { reading.unknown = reading.parts.some(part => part.nests !== undefined); reading.targets.push(...spelled.targets.map((target, at) => ({ at, target }))); }
     // A move both readings read the same way counts once.
     const targets = [...new Map(readings.flatMap(reading => reading.targets).sort((a, b) => a.at - b.at).map(item => [`${item.at}\0${item.target}`, item.target])).values()];
     if (left && (oddBreaks || readings.some(reading => reading.unknown || reading.hidden) || this.#names(text, readings))) return true;
     const inside = left || within(start, this.#home);
-    const folders = this.#folders(targets, start, LOOPS.test(text), readings.some(reading => reading.unknown), inside);
+    const folders = this.#folders(targets, start, spelled ? spelled.again : LOOPS.test(text), readings.some(reading => reading.unknown), inside);
     // A word that may steer or hide a move counts only near Toolkit's folder: where the command starts
     // in it, reaches it by a folder it spells out, or names it. Elsewhere it is ordinary work.
     if (!folders.includes(this.#home) && readings.some(reading => reading.hidden) && (folders.some(folder => within(folder, this.#home)) || this.#names(text, readings))) folders.push(this.#home);
@@ -466,13 +478,14 @@ class ToolkitFolders {
     const folders = [start];
     // The `..` steps the moves after each one could take: a folder found there must be at most that
     // many steps below the folder it shares with Toolkit's folder to matter.
-    const steps = targets.map(climbs);
+    const steps = targets.map(target => Math.max(...[target].flat().map(climbs)));
     const later = steps.map((_, index) => (loops && steps.some(Boolean) ? Infinity : steps.slice(index + 1).reduce((sum, value) => sum + value, 0)));
     const seen = new Set();
     for (let pass = 0, grew = true; grew && !unknown && pass < MOST_FOLDERS; pass += 1) {
       grew = false;
-      for (const [index, target] of targets.entries()) {
-        for (const from of [...folders]) {
+      for (const [index, item] of targets.entries()) {
+        // One move that may go to more than one folder (a loop's name) is a list: it goes to one of them.
+        for (const [from, target] of folders.flatMap(folder => [item].flat().map(to => [folder, to]))) {
           const key = `${from}\0${target}`;
           if (seen.has(key)) continue;
           seen.add(key);
@@ -688,7 +701,8 @@ const QUOTED_RUNS = { posix: { single: /[^']+/y, double: /[^"\\`$]+/y }, powersh
 // text with quotes and escapes removed (a line continuation joins with nothing between), `vars` when
 // it uses a plain variable (kept as written), and `open` when an unquoted wildcard, brace, `%`, tilde
 // form other than `~` and `~/`, substitution, `$'...'` string or unclosed quote leaves its value
-// unknown. Each part keeps its raw text and whether it redirects.
+// unknown, and `lost` too when that value is not in its text (all of these but a wildcard, a brace and `%`). Each part keeps
+// its raw text and whether it redirects.
 function shellWords(text, kind) {
   const posix = kind !== 'powershell'; const runs = QUOTED_RUNS[posix ? 'posix' : 'powershell'];
   const source = String(text); const n = source.length;
@@ -726,7 +740,7 @@ function shellWords(text, kind) {
       let close = at + 2;
       while (close < n && nameChar.test(source[close])) close += 1;
       if (source[close] === '}' && close > at + 2) { current.text += source.slice(at, close + 1); current.vars = true; return close + 1; }
-      current.open = true;
+      current.open = current.lost = true;
       return at + 1;
     }
     if (/[A-Za-z_]/.test(source[at + 1] || '')) {
@@ -736,7 +750,7 @@ function shellWords(text, kind) {
       current.vars = true;
       return end;
     }
-    current.open = true;
+    current.open = current.lost = true;
     return at + 1;
   };
   let at = 0;
@@ -769,13 +783,13 @@ function shellWords(text, kind) {
       at += 2;
       continue;
     }
-    if (posix && c === '`') { take().open = true; endPart(at); tick = !tick; at += 1; continue; }
+    if (posix && c === '`') { word = take(); word.open = word.lost = true; endPart(at); tick = !tick; at += 1; continue; }
     if (singleQuote(c)) {
       const current = take();
       let end = at + 1;
       for (;;) {
         const run = runAt(runs.single, source, end); current.text += run; end += run.length;
-        if (end >= n) { current.open = true; break; }
+        if (end >= n) { current.open = current.lost = true; break; }
         // PowerShell reads two quotes in a row as one quote.
         if (!posix && singleQuote(source[end + 1] || '')) { current.text += "'"; end += 2; continue; }
         break;
@@ -792,17 +806,17 @@ function shellWords(text, kind) {
         if (posix && d === '\\' && '$`"\\\n'.includes(source[end + 1] ?? '')) { if (source[end + 1] !== '\n') current.text += source[end + 1]; end += 2; continue; }
         if (!posix && d === '`') { current.text += source[end + 1] ?? ''; end += 2; continue; }
         if (d === '$') { end = dollar(end); continue; }
-        if (posix && d === '`') current.open = true;
+        if (posix && d === '`') current.open = current.lost = true;
         else current.text += d;
         end += 1;
       }
-      if (end >= n) current.open = true;
+      if (end >= n) current.open = current.lost = true;
       at = end + 1;
       continue;
     }
     if (c === '$') {
       if (posix && source[at + 1] === "'") {
-        take().open = true;
+        word = take(); word.open = word.lost = true;
         let end = at + 2;
         while (end < n && source[end] !== "'") end += source[end] === '\\' ? 2 : 1;
         at = end + 1;
@@ -815,7 +829,7 @@ function shellWords(text, kind) {
       const next = source[at + 1];
       const current = take();
       current.text += '~';
-      if (!(next === undefined || /[\s;|&()<>/]/.test(next) || (!posix && next === '\\'))) current.open = true;
+      if (!(next === undefined || /[\s;|&()<>/]/.test(next) || (!posix && next === '\\'))) current.open = current.lost = true;
       at += 1;
       continue;
     }
