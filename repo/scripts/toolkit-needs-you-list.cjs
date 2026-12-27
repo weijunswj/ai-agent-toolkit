@@ -242,7 +242,7 @@ function passes(line, seen) {
 }
 
 // A reply's **Needs you:** lists, one per heading: { items, aside }, each item its parts ({ text, code }) without the
-// number, the first with `at`, the place of its line in the reply, and `place`, the words of a heading that says where it
+// number, the first with `at`, the place of its line in the reply, `number` as the list has it, and `place`, the words of a heading that says where it
 // is done, and `aside` the lines after the list that read as the
 // owner's and are in no item.
 function needsYouLists(message) {
@@ -354,7 +354,7 @@ function needsYouLists(message) {
       // A sub-step: under the item's own text, or a number of its own order a little further in.
       if (!(deeper && (indent >= (nested ?? own + 3) || numberOf(line) !== last + 1))) {
         settle(false);
-        open = { parts: [{ text: numberedItem(line).trim(), code: false, at: entry.at, ...(place ? { place } : {}) }], took: false, later: [] };
+        open = { parts: [{ text: numberedItem(line).trim(), code: false, at: entry.at, number: numberOf(line), ...(place ? { place } : {}) }], took: false, later: [] };
         [own, nested, last] = [indent, null, numberOf(line)];
         continue;
       }

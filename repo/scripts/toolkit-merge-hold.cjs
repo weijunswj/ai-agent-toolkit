@@ -15,7 +15,9 @@
 // and nothing else (toolkit-typed-approval.cjs): "merge 618", "yes, merge 618", "ok merge PR #618", "merge
 // owner/name#618", "merge <pull request link>", "merge 601, 605 and 609", "merge 618 at 62405eb",
 // with one optional "." or "!" at the end, read after trimming blanks and one matching run of 1 to 3
-// backticks around the line ("`merge 618`", the way hosts show a suggested reply). Any other line,
+// backticks around the line ("`merge 618`", the way hosts show a suggested reply). The same line for one pull
+// request with a list number in front ("1. merge 618") counts only where that item of the newest Needs you list the
+// chat showed is the merge of that pull request (toolkit-numbered-approval.cjs). Any other line,
 // "618 merge", "ok to merge #618", "merge 618 if CI is green" and "merge 618?" included, approves
 // nothing, and the chat is told the shape (recordPromptNote); no line inside a fenced code block
 // (``` or ~~~) counts, nor does a line that reader's length limit cuts. Plain text may put other prose on separate lines, including comparisons such
@@ -1109,13 +1111,15 @@ function unrecordedNote(entries, reason) {
 // approval shape: nothing was approved, the shape, and that the merge card is the normal way.
 const SHAPE_NOTE = `Toolkit recorded no merge approval from this message: ${SHAPE_TEXT}, and nothing else on the line, whole within the message's first 8,000 characters. The merge card is the normal way to approve (the hold shows it when the merge runs); a typed line is the fallback. Do not ask the user to type it again unless they want to approve.`;
 
-// Keeps the approvals a typed message carries: { count, note }. count is how many were kept; note
+// Keeps the approvals a typed message carries: { count, note, listNote }. count is how many were kept; note
 // is '' or one line naming approvals read in a plain message that this session could not record,
-// or, when no line is in the approval shape but one holds merge and a number, the shape note.
+// or, when no line is in the approval shape but one holds merge and a number, the shape note; listNote
+// names the merge lines with a list number that did not count, beside whatever did (toolkit-numbered-approval.cjs, which
+// reads the newest list from `shown`, how this host keeps what its chat showed).
 // It never adds, changes or drops an approval. `host` is the hook entry's own host ('claude',
 // 'codex'), never the payload's; without it a resumed session records nothing. `sender` points at the message,
 // where the host records who sent it: MergeApprovals.find checks it.
-function recordPromptNote(input, { environment = process.env, registryOptions = {}, now, host = null, continuation = null, sender = null } = {}) {
+function recordPromptNote(input, { environment = process.env, registryOptions = {}, now, host = null, continuation = null, sender = null, shown = null } = {}) {
   // A Projects merge card tap (toolkit-projects-cloud.cjs) counts like a typed `merge N at <sha>`
   // from the same thread, once, under the same session-mark rule as a wrapped typed message.
   const tap = projectsCloud.mergeCardTap(input && input.prompt);
@@ -1124,12 +1128,14 @@ function recordPromptNote(input, { environment = process.env, registryOptions = 
     if (!new gate.SessionEpochs({ registryOptions, now }).get(sessionId)) return { count: 0, note: '' };
     return { count: new MergeApprovals({ registryOptions, now }).add([{ repository: tap.repository, pr: tap.pr, sha: tap.sha, session: sessionId }], { id: tap.id, sentAt: tap.sentAt }), note: '' };
   }
-  const { message, found, missed } = mergeLines(input && input.prompt, gate);
+  const read = mergeLines(input && input.prompt, gate);
+  const { message, found: plain, missed } = read;
+  const behindNumbers = read.numbered.map(line => line.approval).filter(Boolean);
   // The reopened-chat rule is for Claude Code on this computer: a cloud session reads typed lines
   // with no host, as before, so a resumed cloud session records none, and gets no note either
   // (its routes are the Projects card and the typed line in the thread that merges).
   const cloud = (environment || {}).CLAUDE_CODE_REMOTE === 'true';
-  if (found.length === 0) return { count: 0, note: missed && !message.wrapped && !cloud ? SHAPE_NOTE : '' };
+  if (plain.length + behindNumbers.length === 0) return { count: 0, note: missed && !message.wrapped && !cloud ? SHAPE_NOTE : '' };
   const sessionId = input && typeof input.session_id === 'string' ? input.session_id : null;
   const here = repositoryOf(input && input.cwd);
   // A direct Projects human trigger attests this message only. The standing-answer route still
@@ -1138,11 +1144,13 @@ function recordPromptNote(input, { environment = process.env, registryOptions = 
     if (!new gate.SessionEpochs({ registryOptions, now }).get(sessionId)) return { count: 0, note: '' };
   } else {
     const block = sessionBlock(sessionChecks(sessionId, environment || {}, registryOptions, now, cloud ? null : host, cloud ? null : continuation));
-    if (block) return { count: 0, note: cloud ? '' : unrecordedNote(found.map(entry => ({ ...entry, repository: entry.repository || here })), block) };
+    if (block) return { count: 0, note: cloud ? '' : unrecordedNote([...plain, ...behindNumbers].map(entry => ({ ...entry, repository: entry.repository || here })), block) };
   }
-  const entries = found.map(entry => ({ repository: entry.repository || here, pr: entry.pr, sha: entry.sha, session: sessionId, ...(sender ? { sender } : {}) }))
-    .filter(entry => typeof entry.repository === 'string');
-  return { count: new MergeApprovals({ registryOptions, now }).add(entries, message.wrapped ? message : null), note: '' };
+  const answers = behindNumbers.length ? require('./toolkit-numbered-approval.cjs').answered(read, { shown, here }) : { found: [], note: '' };
+  const entries = [...plain, ...answers.found].map(entry => ({ repository: entry.repository || here, pr: entry.pr, sha: entry.sha, session: sessionId, ...(sender ? { sender } : {}) }))
+    // One merge a message approves twice, with its number and without, is one approval.
+    .filter((entry, at, all) => typeof entry.repository === 'string' && (at < plain.length || !all.slice(0, at).some(one => one.pr === entry.pr && String(one.repository).toLowerCase() === entry.repository.toLowerCase())));
+  return { count: new MergeApprovals({ registryOptions, now }).add(entries, message.wrapped ? message : null), note: '', ...(answers.note ? { listNote: answers.note } : {}) };
 }
 
 // Keeps the approvals a typed message carries; returns how many were kept.

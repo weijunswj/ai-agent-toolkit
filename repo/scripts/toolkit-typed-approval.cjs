@@ -32,6 +32,14 @@ const UNCAPTURED_TARGET = SHAPE_TARGET.replace(/\((?!\?)/g, '(?:');
 // Group 1: the targets; group 2: the head SHA.
 const APPROVAL_SHAPE = new RegExp(`^${SHAPE_OPENING}(${UNCAPTURED_TARGET}(?:${SHAPE_JOIN}${UNCAPTURED_TARGET})*)(?:${SHAPE_BLANK}+at${SHAPE_BLANK}+([0-9a-f]{7,40}))?[.!]?$`, 'i');
 const SHAPE_TARGETS = new RegExp(SHAPE_TARGET, 'gi');
+// The merges a text names anywhere, group 1 their targets.
+const NAMED_MERGES = new RegExp(`(?<![\\w-])merge${SHAPE_BLANK}+(?:pr${SHAPE_BLANK}+)?(${UNCAPTURED_TARGET}(?:${SHAPE_JOIN}${UNCAPTURED_TARGET})*)`, 'gi');
+// A line's list number as Markdown has one, up to two blanks in, and the rest of the line. A merge line behind one
+// (`1. merge 618`) counts only where that item of the list the owner was shown is that merge (toolkit-numbered-approval.cjs).
+const NUMBERED = /^ {0,2}([1-9]\d{0,2})[.)](?:[ \t]+(.*))?$/;
+// The start of such a line that becomes an approval if it loses its end. Its target is whole, since numbered steps in a
+// brief often merge a branch ("1. Merge origin/main").
+const NUMBERED_START = new RegExp(`^ {0,2}\`{0,3}[1-9]\\d{0,2}[.)]${SHAPE_BLANK}+\`{0,3}${SHAPE_BLANK}*${SHAPE_OPENING}${UNCAPTURED_TARGET}`, 'i');
 // The start of a line that becomes an approval if it loses its end (the brief check,
 // plantedApproval): after blanks and up to 3 backticks and blanks, the shape's opening and the first
 // character of a target (#, a digit, owner/ or a link).
@@ -54,37 +62,52 @@ function shapeLine(line) {
   return span ? span[2].replace(/^[ \t]+|[ \t]+$/g, '') : trimmed;
 }
 
+// The pull requests a text of targets names, each once: [{ repository|null, pr }].
+function targetsIn(text) {
+  const found = [];
+  for (const target of text.matchAll(SHAPE_TARGETS)) {
+    const repository = target[1] || target[3] || null;
+    const pr = Number(target[2] || target[4] || target[5]);
+    if (!found.some(item => item.pr === pr && (item.repository || '').toLowerCase() === (repository || '').toLowerCase())) found.push({ repository, pr });
+  }
+  return found;
+}
+// The merges a text names, wherever they stand in it: [{ repository|null, pr }].
+const mergesNamed = text => [...text.matchAll(NAMED_MERGES)].flatMap(([, targets]) => targetsIn(targets));
+
 // One line's approvals: [{ repository|null, pr, sha|null }], or null when the line is not the shape.
 function shapeApprovals(line) {
   if (line.length > MAX_APPROVAL_LINE) return null;
   const match = APPROVAL_SHAPE.exec(line);
   if (!match) return null;
-  const found = [];
-  let named = false;
-  let bare = false;
-  for (const target of match[1].matchAll(SHAPE_TARGETS)) {
-    const repository = target[1] || target[3] || null;
-    const pr = Number(target[2] || target[4] || target[5]);
-    if (repository) named = true; else bare = true;
-    if (!found.some(item => item.pr === pr && (item.repository || '').toLowerCase() === (repository || '').toLowerCase())) found.push({ repository, pr });
-  }
+  const found = targetsIn(match[1]);
   // A list that mixes a named target (owner/name#N or a link) with a bare N or #N names no single
   // repository for the bare one: "merge owner/b#5 and 6" may mean owner/b's 6, not this folder's,
   // so the line is not the shape in either order.
-  if (named && bare) return null;
+  if (found.some(item => item.repository) && found.some(item => !item.repository)) return null;
   // A head SHA pins one pull request; after a list it names no single head, so the line is not one.
   const sha = match[2] ? match[2].toLowerCase() : null;
   if (sha && found.length !== 1) return null;
   return found.map(item => ({ ...item, sha }));
 }
 
-// The approvals in one typed message, and whether a line outside a fence held merge and a number
-// without being the shape: { found: [{ repository|null, pr, sha|null }], missed }. Only the first
+// One line as { number, text, approval } where it starts with a list number, `approval` the one merge the rest of it
+// approves or null; else null. The ticks may stand around the whole line or around the merge alone.
+function numberedLine(raw) {
+  const [, number, text = ''] = NUMBERED.exec(raw) ?? NUMBERED.exec(/^ {0,2}`/.test(raw) ? shapeLine(raw) : '') ?? [];
+  if (!number) return null;
+  const items = raw.length > MAX_APPROVAL_LINE ? null : shapeApprovals(shapeLine(text));
+  return { number: Number(number), text, approval: items?.length === 1 ? items[0] : null };
+}
+
+// The approvals in one typed message, its lines with a list number (numberedLine), and whether a line outside a fence held
+// merge and a number without being either: { found: [{ repository|null, pr, sha|null }], numbered, missed }. Only the first
 // MAX_PROMPT_CHARS characters are read, and a line that limit cuts ("merge 618" to "merge 61") approves
 // nothing. No line inside a fenced code block counts, so pasted output in a fence carries no approval; a
 // fence left open runs to the end of the message.
 function readApprovals(prompt) {
   const found = [];
+  const numbered = [];
   let missed = false;
   let fence = null;
   const text = String(prompt || '');
@@ -108,26 +131,34 @@ function readApprovals(prompt) {
     const marker = FENCE.exec(fenceText);
     if (marker) { fence = marker[1] || marker[2]; continue; }
     const items = shapeApprovals(shapeLine(raw));
+    const line = items ? null : numberedLine(raw);
+    if (line) numbered.push(line);
     if (items) found.push(...items);
-    else if (/merge/i.test(raw) && /\d/.test(raw)) missed = true;
+    else if (!line?.approval && /merge/i.test(raw) && /\d/.test(raw)) missed = true;
   }
-  return { found, missed };
+  return { found, numbered, missed };
 }
 
 // The approvals in one typed message: [{ repository|null, pr, sha|null }].
 function approvalsIn(prompt) { return readApprovals(prompt).found; }
 
-// The merge lines one prompt can approve with, whichever chat it is in: { message, found, missed }, with `message` as
-// `gate` (the governance gate module) reads the prompt, and no line where its markup bars it.
+// Whether a message holds a merge line, with a list number in front of it or without.
+function holdsMergeLine(prompt) {
+  const { found, numbered } = readApprovals(prompt);
+  return found.length > 0 || numbered.some(line => line.approval);
+}
+
+// The merge lines one prompt can approve with, whichever chat it is in: { message, found, numbered, missed }, with
+// `message` as `gate` (the governance gate module) reads the prompt, and no line where its markup bars it.
 function mergeLines(prompt, gate) {
   const message = gate.ownerMessage(prompt);
   const barred = message.wrapped ? !message.approvalEligible : message.markup || gate.hasFrameMarkup(message.text);
-  return { message, ...(barred ? { found: [], missed: false } : readApprovals(message.text)) };
+  return { message, ...(barred ? { found: [], numbered: [], missed: false } : readApprovals(message.text)) };
 }
 
 // Whether a line could become an approval when the host cuts it: it starts with the shape's opening
 // and a target. A cut only ever removes a line's end, so a line that does not start this way never
 // becomes the shape, and every line the reader counts starts this way (the brief check, S2).
-function shapeStart(line) { return SHAPE_START.test(line); }
+function shapeStart(line) { return SHAPE_START.test(line) || NUMBERED_START.test(line); }
 
-module.exports = Object.freeze({ MAX_APPROVAL_LINE, PROMPT_LINES, SHAPE_TEXT, SLUG, approvalsIn, mergeLines, shapeStart });
+module.exports = Object.freeze({ MAX_APPROVAL_LINE, PROMPT_LINES, SHAPE_TEXT, SLUG, approvalsIn, holdsMergeLine, mergeLines, mergesNamed, shapeStart });
