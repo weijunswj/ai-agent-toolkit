@@ -42,8 +42,8 @@ const OPS = Object.freeze({
   // The shaped hand-written text inline, as `page`.
   shape: { required: ['issue', 'page'], optional: [] },
   // One row change: `add` (a list of rows), `tick` or `untick` (a list of words, each naming one row), `reword`
-  // (words) with `text`, `move` (words) with `to`, `number` (true), or `confirm` (row numbers) with `waits` and `reason`.
-  'row-write': { required: ['issue'], optional: ['add', 'tick', 'untick', 'reword', 'text', 'move', 'to', 'number', 'confirm', 'waits', 'reason'] },
+  // (words) with `text`, `move` (words) with `to`, `number` (true), or `confirm` (row numbers) with `waits`, `reason` and for a date `due`.
+  'row-write': { required: ['issue'], optional: ['add', 'tick', 'untick', 'reword', 'text', 'move', 'to', 'number', 'confirm', 'waits', 'due', 'reason'] },
 });
 // A `mark-archive` write names whole lines of the page: the line to put `## Archive` above, or the
 // link lines to remove.
@@ -97,7 +97,7 @@ function checkOp(op, at) {
   for (const key of ['next', 'reason']) {
     if (['ack', 'dispose'].includes(op.command) && op[key] !== undefined && op[key].length > ATTENTION_NOTE_LIMIT) throw refuse(`write ${at + 1} (${op.command}) needs ${key} of at most ${ATTENTION_NOTE_LIMIT} characters`);
   }
-  if (op.due !== undefined && !DUE_TIME.test(op.due)) throw refuse(`write ${at + 1} (ack) needs due as an ISO 8601 date and time with Z or an offset`);
+  if (op.command === 'ack' && op.due !== undefined && !DUE_TIME.test(op.due)) throw refuse(`write ${at + 1} (ack) needs due as an ISO 8601 date and time with Z or an offset`);
   if (op.command === 'mark-archive') {
     if ((op.before === undefined) === (op.remove === undefined)) throw refuse(`write ${at + 1} (mark-archive) needs exactly one of before or remove`);
     const line = value => typeof value === 'string' && value.trim() !== '' && value.length <= LINE_LIMIT && !/[\r\n]/.test(value);

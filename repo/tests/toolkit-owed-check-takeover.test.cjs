@@ -139,18 +139,14 @@ test('while steps are open the starts of new work are left out and counted; revi
   assert.match(after, /MERGE_WAIT_IDLE on #7/);
 });
 
-test('each section is left out by the one table: which starts wait while a takeover is open, and which only while a chat winds down', () => {
-  const { WindDown } = require(path.join(ROOT, 'repo', 'scripts', 'toolkit-owed-check-wind-down.cjs'));
-  const normal = new WindDown(null);
-  const winding = new WindDown({ answer: 'yes', answered_at: 1 });
-  const held = (wind, item, takeover) => wind.holds(item, { takeover });
-  for (const section of ['slots', 'freelane', 'unblocked', 'unlaunched', 'park', 'waitmiss']) assert.deepEqual([held(normal, { section }, false), held(normal, { section }, true), held(winding, { section }, false)], [false, true, true], section);
-  for (const section of ['controllerfix', 'govpause']) assert.deepEqual([held(normal, { section }, false), held(normal, { section }, true), held(winding, { section }, false)], [false, true, false], section);
-  for (const section of ['agentuat', 'moved']) assert.deepEqual([held(normal, { section }, true), held(winding, { section }, false)], [false, true], section);
-  for (const section of ['landing', 'fixdue', 'newhead', 'checksdone', 'result', 'message', 'owner', 'close', 'takesteps', 'reads', 'toString']) assert.deepEqual([held(normal, { section }, true), held(winding, { section }, true)], [false, false], section);
+test('which entries wait while a takeover is open: those that start new work, and no others', () => {
+  const { holds } = require(path.join(ROOT, 'repo', 'scripts', 'toolkit-owed-check-takeover.cjs'));
+  for (const section of ['slots', 'freelane', 'unblocked', 'unlaunched', 'park', 'waitmiss', 'controllerfix', 'govpause']) assert.deepEqual([holds({ section }), holds({ section, goesOn: true })], [true, false], section);
+  for (const section of ['agentuat', 'moved', 'landing', 'fixdue', 'newhead', 'checksdone', 'result', 'message', 'owner', 'close', 'takesteps', 'reads', 'unsaved', 'notes', 'toString']) assert.equal(holds({ section }), false, section);
   // A plan ready for its build waits, parked builder or not; a build ready for its review goes on.
-  for (const parked of [false, true]) assert.deepEqual([held(normal, { section: 'ready', next: 'G1', parked }, true), held(normal, { section: 'ready', next: 'G2', parked }, true)], [true, false]);
-  assert.equal(held(normal, { section: 'ready', parked: true }, true), false, 'an effort to raise in a chat at work');
+  for (const parked of [false, true]) assert.deepEqual([holds({ section: 'ready', next: 'G1', parked }), holds({ section: 'ready', next: 'G2', parked })], [true, false]);
+  assert.equal(holds({ section: 'ready', parked: true }), false, 'an effort to raise in a chat at work');
+  assert.deepEqual(['TASK_IDLE', 'MERGE_WAIT_IDLE', 'PR_UNOWNED'].map(code => holds({ section: 'findings', code })), [true, true, false]);
 });
 
 test('a claim by an older Toolkit holds nothing; a list that cannot be read is an unread item with its step', t => {

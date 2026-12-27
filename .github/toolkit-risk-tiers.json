@@ -59,6 +59,7 @@
     "repo/tests/support/landing-facts.cjs",
     "repo/tests/support/check-facts.cjs",
     "repo/tests/support/build-checks.cjs",
+    "repo/tests/support/controller-notes-answers.cjs",
     "repo/tests/toolkit-test-editor-preload.cjs",
     "skills/codex-ssh-hostinger-coolify-setup-maintainer/templates/*.env.example",
     "repo/docs/*-baseline.json",

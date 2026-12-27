@@ -1,9 +1,9 @@
 'use strict';
 
-// What a controller's chat (Claude Code) says while the owner is away or winds it down (#1808 rows 267, 280, 123, 188).
+// What a controller's chat (Claude Code) says while the owner is away (#1808 rows 267, 280, 123, 188).
 //   - Merge cards wait for a turn the owner's own message opened, or a few minutes after one: an open card holds the
 //     whole turn (repo/scripts/toolkit-claude-held-merges.cjs).
-//   - Waiting session starts are left out while the chat winds down, one can be dropped, and a prompt hook that runs out
+//   - A waiting session start can be dropped, and a prompt hook that runs out
 //     of time says so (repo/scripts/toolkit-claude-waiting-launches.cjs).
 // The merge cases run Claude Code's own hook entry over a temporary home, folder and transcript; the turn ends run the
 // owed check over its fixture. BREAK at the end holds the inputs that must still be stopped, asked or shown.
@@ -355,12 +355,6 @@ function startsWait(t, numbers = [6]) {
   for (const n of numbers) refuse(fx, n);
   turn(fx, 'event', 0.5).writeTranscript().desktop().net([]);
   fx.run();
-  fx.wind = (word, code = 0, flags = []) => {
-    let out = '';
-    const write = text => { out += text; };
-    assert.equal(owedCheck.windDownMain([word, ...flags], { ...fx.deps, cwd: fx.work, env: { CLAUDE_CONFIG_DIR: fx.dir, ...(flags.length ? {} : { CLAUDE_CODE_SESSION_ID: SESSION }) }, stdout: { write }, stderr: { write } }), code);
-    return out;
-  };
   // Every line the turn end shows, to the controller or the owner.
   fx.turnEnd = () => { const { output } = fx.run(); return [output?.reason, output?.systemMessage].filter(Boolean).join('\n'); };
   // The prompt hook's line at a message of the owner's that opens a turn; `room` false is a hook that started late.
@@ -383,94 +377,30 @@ function startsWait(t, numbers = [6]) {
   return fx;
 }
 
-test('red-first (#1808 row 280): winding down leaves waiting starts out of every line, and a wind-down no brings them back', t => {
-  const fx = startsWait(t, [6, 7]);
-  assert.match(fx.turnEnd(), LINE);
-  assert.match(fx.says(), /G1 #6; G1 #7/);
-  fx.wind('yes');
-  assert.doesNotMatch(fx.turnEnd(), LINE);
-  assert.equal(fx.says(), '');
-  assert.equal(fx.says({ room: false }), '');
-  assert.match(fx.main('list').out, /^The owner chose to wind this chat down, so start none of these here\.\n/, 'the list still holds them');
-  const refused = waiting.refusalContext({ hook_event_name: 'PostToolUseFailure', tool_name: 'mcp__ccd_session__start_session', tool_input: { title: 'G1 #8', prompt: 'x' }, error: REFUSED, cwd: fx.work, session_id: SESSION, transcript_path: fx.transcript }, { ...fx.deps, environment: {} });
-  assert.match(refused, /the owner chose to wind this chat down, so do not try it again here/);
-  fx.wind('no');
-  assert.match(fx.turnEnd(), LINE);
-  assert.match(fx.says(), /G1 #6; G1 #7/);
-  assert.match(fx.says({ room: false }), /G1 #6; G1 #7/);
-});
-
-test('red-first (PR 2327 G2 L5): the answer to a wind-down yes names what it leaves out, once', t => {
+test('red-first (#1546 row 258): an answer to wind down that this computer still keeps is read as nothing, and is gone after the next turn end', t => {
   const fx = startsWait(t, [6, 7]);
   const memory = owedCheck.chatMemory(SESSION, { home: fx.home });
-  memory.write({ ...memory.read(), starts: [{ name: 'G2 #9' }] });
-  assert.match(fx.wind('yes'), /^Recorded the owner's answer: yes\. .*\nLeft out from now on, and named again after a `wind-down no`: G1 #6; G1 #7; G2 #9\. See the refused ones with node "[^"]+toolkit-claude-waiting-launches\.cjs" list\.\n$/);
-  assert.doesNotMatch(fx.wind('yes'), /Left out/, 'a second yes');
-  assert.doesNotMatch(fx.wind('no'), /Left out/);
-  drop(fx);
-  assert.match(fx.wind('yes'), /no`: G1 #7; G2 #9\./, 'never a dropped one');
-  assert.doesNotMatch(startsWait(t, []).wind('yes'), /Left out/, 'none waits');
+  memory.write({ ...memory.read(), wind_down: { asked_at: 1, answer: 'yes', answered_at: 2, takeover_at: null } });
+  assert.match(fx.says({ room: false }), /G1 #6; G1 #7/);
+  assert.match(fx.says(), /G1 #6; G1 #7/);
+  assert.match(fx.main('list').out, /^2 sessions start on your next message: G1 #6; G1 #7\n/);
+  const refused = waiting.refusalContext({ hook_event_name: 'PostToolUseFailure', tool_name: 'mcp__ccd_session__start_session', tool_input: { title: 'G1 #8', prompt: 'x' }, error: REFUSED, cwd: fx.work, session_id: SESSION, transcript_path: fx.transcript }, { ...fx.deps, environment: {} });
+  assert.match(refused, /the app refused G1 #8; it waits for a turn the owner's own message opens/);
+  assert.match(fx.turnEnd(), LINE);
+  assert.equal(memory.read().wind_down, undefined);
 });
 
-// PR 2327 G2 L10: the answer named the starts of the last turn end. Red on 99c8c9c.
-test('red-first (PR 2327 G2 L10): the answer to a wind-down yes names what waits at that moment, not at the last turn end', t => {
-  const START = 'mcp__ccd_session__start_session';
-  const began = (fx, n, prompt, title = `G1 #${n}`) => fx.call({ name: START, hoursAgo: 0, input: { initiation: 'user_asked', title, prompt }, result: `Started session "${title}" (session_id: local_00000000-0000-4000-9000-${String(n).padStart(12, '0')}, name: g).` });
-  const g1 = n => `Gate: G1\nRoute: owner-claude BUILDER fixture-model/high\nAssignment: g1-${n}-s1\nBuild it.`;
-  const g2 = (id, job = '') => `Gate: G2\nRoute: owner-claude REVIEWER fixture-model/xhigh\nAssignment: ${id}\n${job}`;
-  // The owner's yes comes a minute after the turn end that asked; `then` is what the chat did in between.
-  const left = (numbers, then, { starts = [], flags = [] } = {}) => {
-    const fx = startsWait(t, numbers);
-    const memory = owedCheck.chatMemory(SESSION, { home: fx.home });
-    memory.write({ ...memory.read(), checked_at: NOW - 60000, starts: starts.map(name => ({ name })) });
-    then(fx);
-    fx.writeTranscript();
-    return /: ([^:]*)\. See the refused ones/.exec(fx.wind('yes', 0, flags))?.[1] ?? '';
-  };
-  assert.equal(left([6, 7], fx => began(fx, 6, g1(6))), 'G1 #7', 'one started since');
-  assert.equal(left([6], fx => began(fx, 6, g1(6))), '', 'the only one started since');
-  assert.equal(left([6], fx => refuse(fx, 8, 0)), 'G1 #6; G1 #8', 'one first refused in this turn');
-  assert.equal(left([6], fx => refuse(fx, 8, 0), { flags: ['--session', SESSION] }), 'G1 #6; G1 #8', 'for the chat the flag names');
-  // The gates that turn end named and nobody had tried.
-  assert.equal(left([], fx => began(fx, 9, g1(9)), { starts: ['the next gate of #9, #12', 'the build of #13'] }), 'the next gate of #12; the build of #13');
-  assert.equal(left([], fx => began(fx, 21, g2('g2-11-pr21-1'), 'Review'), { starts: ['the review of PR #21 (#11)', 'the review of PR #22 (#11)'] }), 'the review of PR #22 (#11)');
-  // The break list: a start since that ends none of the gates named, or only the one it is for.
-  for (const [why, starts, then, right] of [
-    ['of another task', ['the next gate of #9'], fx => began(fx, 12, g1(12)), 'the next gate of #9'],
-    ['a build, and the gate named is a review of its task', ['the review of PR #21 (#13)'], fx => began(fx, 13, g1(13)), 'the review of PR #21 (#13)'],
-    ['a review that names no pull request, with two of its task named', ['the review of PR #21 (#11)', 'the review of PR #22 (#11)'], fx => began(fx, 21, g2('g2-11-x'), 'Review'), 'the review of PR #21 (#11); the review of PR #22 (#11)'],
-    ['made before that turn end', ['the next gate of #9'], fx => fx.call({ name: START, hoursAgo: 1, input: { title: 'G1 #9', prompt: g1(9) }, result: 'Started session "G1 #9" (session_id: local_00000000-0000-4000-9000-000000000009, name: g).' }), 'the next gate of #9'],
-    ['denied by the safety check', ['the next gate of #9'], fx => fx.call({ name: START, hoursAgo: 0, error: true, input: { title: 'G1 #9', prompt: g1(9) }, result: 'Permission for this action was denied by the Claude Code auto mode classifier. Reason: [x].' }), 'G1 #9'],
-    ['that failed for another reason', ['the next gate of #9'], fx => fx.call({ name: START, hoursAgo: 0, error: true, input: { title: 'G1 #9', prompt: g1(9) }, result: 'The app is busy.' }), 'the next gate of #9'],
-  ]) assert.equal(left([], then, { starts }), right, why);
-  // With no transcript to read it says so, and names the last turn end's.
-  const lost = startsWait(t, [6]);
-  fs.rmSync(lost.transcript);
-  assert.match(lost.wind('yes'), /\nThis chat's transcript could not be read, so these are the ones its last turn end named, and a start made or refused since is not counted: G1 #6\. /);
-});
-
-// Rule: an answer that names nothing says why wherever the read behind it did not finish.
-test('red-first (PR 2338 G2 L2): the answer to a wind-down yes says that the read failed or was cut with no names to give too', t => {
-  const CUT = "Only the newest part of this chat's transcript was read, so a start refused before it is not counted.";
-  const after = said => said.split('first quiet point.\n')[1];
-  const none = then => { const fx = startsWait(t, []); then(fx); return after(fx.wind('yes')); };
-  assert.equal(none(fx => fs.rmSync(fx.transcript)), "This chat's transcript could not be read, so the starts that wait now are not known, and its last turn end named none.\n");
-  assert.equal(none(() => {}), '', 'read whole, and none waits');
+// Rule: a list that names nothing says why wherever the read behind it did not finish.
+test('red-first (PR 2338 G2 L2): the list says that the transcript was cut with no start to name too', t => {
   // Cut: the refused start is older than what is read.
-  const cut = numbers => { const fx = startsWait(t, numbers); fx.shell('x', { hoursAgo: 0.1, result: 'x'.repeat(4000) }).writeTranscript(); fx.deps.transcriptWindowBytes = 5000; return fx; };
-  assert.equal(after(cut([6]).wind('yes')), `No start that waits was found. ${CUT}\n`, 'none in the part read');
-  const some = cut([]);
-  refuse(some, 8, 0);
-  some.writeTranscript();
-  assert.ok(after(some.wind('yes')).startsWith(`Left out from now on, and named again after a \`wind-down no\`: G1 #8. ${CUT} See the refused ones with `));
-  // The list the answer points to says it too.
+  const fx = startsWait(t, [6]);
+  fx.shell('x', { hoursAgo: 0.1, result: 'x'.repeat(4000) }).writeTranscript();
   let listed = '';
-  const fx = cut([6]);
   waiting.main(['list'], { environment: { CLAUDE_CODE_SESSION_ID: SESSION, CLAUDE_CONFIG_DIR: fx.dir }, stdout: { write: text => { listed += text; } }, nowMs: NOW, localAppData: fx.deps.localAppData, home: fx.home, cwd: fx.work, windowBytes: 5000 });
-  assert.equal(listed, `No waiting launches.\n${CUT}\n`);
+  assert.equal(listed, 'No waiting launches.\nOnly the newest part of this chat\'s transcript was read, so a start refused before it is not counted.\n');
 });
 
-test('red-first (PR 2327 G2 L1): a drop, a wind-down answer and a recorded wait say they were not saved while another program holds the memory', t => {
+test('red-first (PR 2327 G2 L1): a drop and a recorded wait say they were not saved while another program holds the memory', t => {
   const fx = startsWait(t, [6]);
   const ref = fx.ref('G1 #6');
   const memory = owedCheck.chatMemory(SESSION, { home: fx.home });
@@ -478,7 +408,6 @@ test('red-first (PR 2327 G2 L1): a drop, a wind-down answer and a recorded wait 
   const wait = () => owedCheck.waitMain(['all', '--because', 'a build runs'], { ...fx.deps, env: { CLAUDE_CODE_SESSION_ID: SESSION }, stdout: { write() {} }, stderr: { write() {} } });
   const lock = takeLock(`${owedCheck.stateFile(SESSION, { home: fx.home })}.lock`);
   assert.equal(fx.main('drop', ref, '--because', 'done').code, 1);
-  assert.match(fx.wind('yes', 1), /could not be saved/);
   assert.equal(wait(), 1);
   lock.release();
   assert.equal(wait(), 0);
@@ -670,12 +599,6 @@ const BREAK = {
     'the other one, with the hook late': waitsFor(fx => drop(fx), late),
     'the other one, at the turn end': waitsFor(fx => drop(fx), fx => fx.turnEnd()),
     'the same one tried again and refused': waitsFor(fx => { drop(fx, 'G1 #7'); refuse(fx, 7, 0.2).writeTranscript(); }),
-  },
-  'winding down leaves the starts out: still named': {
-    'the owner said no': waitsFor(fx => fx.wind('no')),
-    'they said yes, then no': waitsFor(fx => { fx.wind('yes'); fx.turnEnd(); fx.wind('no'); }, late),
-    'the list while it winds down': waitsFor(fx => fx.wind('yes'), fx => fx.main('list').out),
-    'asked, with no answer yet': waitsFor(fx => { const memory = owedCheck.chatMemory(SESSION, { home: fx.home }); memory.write({ ...memory.read(), wind_down: { asked_at: 1 } }); }),
   },
   'the last turn end still counts for a late hook: never what a later start overtook': {
     'a start made since': t => { const fx = startsWait(t, [6]); return /^Toolkit waiting session starts: this computer ran out of time/.test(fx.says({ room: false, then: () => { turn(fx, 'owner', 0.3); refuse(fx, 6, 0.2); } })); },

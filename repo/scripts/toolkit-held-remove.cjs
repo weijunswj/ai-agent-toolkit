@@ -12,6 +12,7 @@
 // again uses it to keep a path that changed while it waited).
 
 const nodeFs = require('node:fs');
+const path = require('node:path');
 
 const HELD_CODES = new Set(['EBUSY', 'EMFILE', 'ENFILE', 'ENOTEMPTY', 'EPERM']);
 const RETRY_MS = 100;
@@ -34,4 +35,25 @@ function removeHeld(target, { timeoutMs = TIMEOUT_MS, recursive = true, force = 
   }
 }
 
-module.exports = Object.freeze({ HELD_CODES, TIMEOUT_MS, removeHeld });
+// What a file or folder holds, path by path, a folder before what is in it: the mark of each file (its size and modified
+// time, unless `mark` says another), and FOLDER for each folder. A link is a file and is never followed. A caller compares
+// it with a later look, so that nothing that came or changed in between is removed. Null when part of it cannot be read or
+// it holds more entries than `limit`.
+const FOLDER = 'folder';
+function folderContents(target, { fs = nodeFs, limit = Infinity, mark = stat => `${stat.size}:${stat.mtimeMs}` } = {}) {
+  const found = new Map();
+  const stack = [target];
+  while (stack.length) {
+    const current = stack.pop();
+    if (found.size > limit) return null;
+    try {
+      const stat = fs.lstatSync(current);
+      if (!stat.isDirectory() || stat.isSymbolicLink()) { found.set(current, mark(stat)); continue; }
+      found.set(current, FOLDER);
+      for (const name of fs.readdirSync(current)) stack.push(path.join(current, name));
+    } catch { return null; }
+  }
+  return found;
+}
+
+module.exports = Object.freeze({ FOLDER, HELD_CODES, TIMEOUT_MS, folderContents, removeHeld });

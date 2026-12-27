@@ -27,12 +27,26 @@ function world({ rows = [row(1), row(2), row(3)], ...options } = {}) {
     const text = runs => (runs || []).map(([from, to]) => (from === to ? `${from}` : `${from}-${to}`)).join(',');
     return entry ? `${text(entry.diagnostics?.first)}|${text(entry.diagnostics?.rest)}` : null;
   };
-  fx.confirm = (rows, waits, reason = 'the owner knows', issue = TASK) => fx.ok(`row-write --issue ${issue} --confirm ${rows} --waits ${waits}`, '--reason', reason);
+  fx.confirm = (rows, waits, reason = 'the owner knows', issue = TASK, due = null) => fx.ok(`row-write --issue ${issue} --confirm ${rows} --waits ${waits}${due ? ` --due ${due}` : ''}`, '--reason', reason);
   fx.refuses = (code, words, ...args) => {
     const before = JSON.stringify(fx.parent());
     assert.throws(() => fx.ok(...args), error => { assert.equal(error.code, code, error.message); assert.match(error.message, words); return true; });
     assert.equal(JSON.stringify(fx.parent()), before, 'nothing was written');
   };
+  // The task left alone: on hold with its TASK_IDLE disposed of, or, with `uat`, waiting for the owner's test of a merged
+  // pull request, as WAIT_AGED reads them. fx.names: what a refresh then names of its wait.
+  fx.leave = ({ uat = false } = {}) => {
+    if (uat) { fx.openPr(60); fx.look(); fx.merge(60); fx.look(); }
+    fx.patch(doc => {
+      doc.lifecycle = uat ? 'WAITING_OWNER' : 'HOLD';
+      if (uat) { doc.uat = { state: 'PENDING', at_head: doc.pr.head }; doc.private.agent_uat = { state: 'PASSED', at_head: doc.pr.head, evidence: 'evidence/uat/REPORT.md' }; }
+    });
+    fx.look(); fx.look(DAY + HOUR);
+    if (!uat) { fx.ok(`dispose --finding ${fx.open('TASK_IDLE').id}`, '--reason', 'on hold on purpose'); fx.look(); }
+    return fx;
+  };
+  fx.named = () => ['WAIT_AGED', CODE].filter(code => (fx.parent().attention || []).some(entry => entry.code === code && entry.issue === TASK && entry.state === 'new')).join(' ');
+  fx.names = (ms = MINUTE) => { fx.look(ms); return fx.named(); };
   fx.said = () => load('programme-finding-facts.cjs').factsText(fx.open(CODE));
   return fx;
 }

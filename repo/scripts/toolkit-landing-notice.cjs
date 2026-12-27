@@ -9,15 +9,15 @@
 // judges any line behind a landing. What is harmless is a short closed list: how to undo the landing, the other ways
 // out that Toolkit's own notice prints, the number of a pull request, of its commit or of a Toolkit version, that older
 // copies of Toolkit update and every computer runs it, that they will see no change, and "no longer" and "instead" in a
-// sentence whose every part is a statement. The known gap is that last one: "The bill is no longer paid by the shop." is
-// told as the change it is, though the owner may have to act on it.
+// sentence whose every part is a statement with no duty, day or wait in it. The known gap is that last one: "The bill is no
+// longer paid by the shop." is told as the change it is, though the owner may have to act on it.
 //
 // The failures this prevents: Toolkit asks for this notice after each landing, and 81 of 178 real ones were taken for words
 // the owner had to act on, so the turn went back for nothing (#1808 rows 331 and 347). A reader of its own that looked for
 // what asks let every order through that was on no list of it ("Call the bank now about the old card.", row 350). Here a
 // wording that is on no list is named: one more reply, never a lost step.
 
-const { isOwnWords, instructs, opens, orders, unmarked } = require('./toolkit-own-words.cjs');
+const { headingKind, isOwnWords, instructs, mayAsk, minds, opens, orders, unmarked } = require('./toolkit-own-words.cjs');
 
 // ---- the shape ----
 
@@ -56,7 +56,6 @@ const HARMLESS = [
   [/\b(?:older (?:Toolkit )?copies|(?:an?|any|every) computer (?:on|with) an older (?:Toolkit|copy)) (?:must|ha(?:s|ve) to|needs? to|(?:is|are) (?:asked|told) to) (?:update|refresh)(?=\W*$|[;)]|,\s+(?:and|but|so|then|which)\b| first\b| before (?:it|they)\b)/gi, 'older copies update'],
   [/\bevery(?: governed)? computer(?= (?:runs at least|reads the programme records|to run Toolkit)\b)/g, 'every copy'],
   [/\bToolkit(?: or newer)? on every computer\b/g, 'Toolkit'],
-  [/\byou won['\u2019]t (?:see|notice) any (?:change|difference)(?=\W*$)/gi, 'nothing changes'],
 ];
 // The change itself: what is no longer so, and what came instead.
 const CHANGE = [[/\bno longer\b(?! than\b)/gi, 'now'], [/\s*\binstead\b(?: of\b)?/gi, '']];
@@ -66,25 +65,66 @@ const piecesOf = sentence => sentence.split(/[,;:()]\s*|\s+(?:and|or|but|then|so
 const GOES_ON = /^\W*(?:(?:after|before|with|without|through|under|for|in|on|at|from|by|when|where|which|who|until|once|if|while|not|instead of|than|even|X)\b|PRs\b|Toolkit\b)/iu;
 const isPart = piece => !instructs(piece) && !orders(piece) && (opens(piece) || GOES_ON.test(piece));
 
-// A sentence of a notice with what is harmless in it taken out. One with a part that is no statement stays as it is: the
-// failure this prevents is "The lamp no longer works, order bulbs.", which was named for its "no longer" alone.
+// That the owner will see nothing of it, which holds only where nothing is waited for: "If you do not sign in again, you won't
+// see any change." tells them what to do.
+const UNSEEN = /\byou won['\u2019]t (?:see|notice) any (?:change|difference)(?=\W*$)/i;
+const WAITS = /\b(?:until|till|if|when|once|before|after|unless|as soon as|as long as|while|without|assuming|provided|providing|pending(?=,| an? | the )|on condition|in case|barring|due(?! to))\b/i;
+// A wait that holds all of its sentence, and a day or a time (with those of `minds`).
+const HOLDS = /\b(?:until|till|unless|as soon as|as long as|pending(?=,| an? | the )|on condition|in case)\b/i;
+const MONTH = '(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)';
+// The time something took before ("instead of after 2 days") and a date that is only shown ("as 2027-01-15") are none.
+const COUNT = '(?:an?|one|two|three|four|five|six|seven|eight|nine|ten|twelve|a few|a couple of|\\d+)';
+const DAY = new RegExp(String.raw`\b(?:\d{1,2}(?:st|nd|rd|th)? ${MONTH}|${MONTH} \d{1,2}|(?:in|from|by|since|of|after|before|during)(?: (?:early|mid|late|the (?:start|middle|end) of))?[ -]${MONTH}|(?<!\b(?:as|like) )\d{4}-\d\d-\d\d|\d{1,2}/\d{1,2}/\d{2,4}|\d{1,2}\.\d{1,2}\.\d{4}|\d{1,2}:\d\d|to(?:day|night)|noon|midnight|(?:next|this|the end of the) (?:week|month|year)|this (?:morning|afternoon|evening)|weekends?|(?:mon|tues|wednes|thurs|fri|satur|sun)days|(?:on|by|from|after|before|next|this|every) (?:mon|tues?|wed|thu(?:rs?)?|fri|sat|sun)|christmas|easter|new year|(?:on|by|from|after|before) the \d{1,2}(?:st|nd|rd|th)|(?<!\binstead of )(?:in|within|after) ${COUNT} (?:hours?|days?|weeks?|fortnights?|months?|years?))\b`, 'i');
+
+// A sentence of a notice with what is harmless in it taken out. One with a part that is no statement stays as it is, and so
+// does a change with a duty or a day in it, and one that something is waited for in. The failures this prevents: "The lamp no
+// longer works, order bulbs.", "The old link no longer works after Friday." and "Until the app is restarted, you won't see any
+// change." were named for "no longer" and "you won't see" alone, and went silent with them (#1808 row 353).
 function withoutHarmless(sentence) {
   const left = withoutBack(sentence);
   let plain = left;
-  for (const [span, word] of [...HARMLESS, ...CHANGE]) plain = plain.replace(span, word);
-  return piecesOf(plain).every(isPart) ? plain : left;
+  for (const [span, word] of HARMLESS) plain = plain.replace(span, word);
+  if (!WAITS.test(plain)) plain = plain.replace(UNSEEN, 'nothing changes');
+  let told = plain;
+  for (const [span, word] of CHANGE) told = told.replace(span, word);
+  if (HOLDS.test(told) || (told !== plain && (minds(told) || DAY.test(plain)))) return left;
+  return piecesOf(told).every(isPart) ? told : left;
 }
 
-// A line of the notice that names its own pull request, as a list of them does.
-const OF_IT = /^\W*PRs? #?\d/;
+// Pull requests by their numbers, and a line that starts with them.
+const NUMBERED = String.raw`\bPRs? (#?\d+(?:(?:,? and|,| &| \+) #?\d+)*)`;
+const OF_ONE = new RegExp(String.raw`^\W*${NUMBERED}(?: \([^()]*\))?(.*)`, 'i');
+const numbersIn = text => [...text.matchAll(new RegExp(NUMBERED, 'gi'))].flatMap(([, list]) => list.match(/\d+/g));
+// Words by which a pull request says that it landed, and what it changed.
+const DID_LAND = /^ (?:(?:has|have|is|are|was|were|also) )?(?:landed|merged)\b/i;
+const DID = /^:|^ (?:raised|lowered|added|removed|fixed|changed|moved|made|kept|brought|turned|replaced|renamed|stopped)\b/i;
+// Whether such a line tells of a landing, as the first line of a notice does: it says so itself, or it gives its change where
+// the first line names it, or names none and stands over a list. The failure this prevents: "PR 9 is open: the last tap is
+// yours." was read as what the landing of PR 8 changed (#1808 row 353).
+function ofLanding(line, first) {
+  const [found, numbers, rest] = OF_ONE.exec(line) || [];
+  if (!found || DID_LAND.test(rest)) return Boolean(found);
+  const named = numbersIn(first);
+  return DID.test(rest) && (!named.length || numbers.match(/\d+/g).every(number => named.includes(number)));
+}
+// Whether the first line is a heading of its own that says only what landed ("Merged PR 8 (#4) as 0123abc4:"). A line under it
+// may be left off as under any other heading over a report (mayAsk, #1808 row 354), but none with a duty, a day or a wait,
+// and none on another pull request.
+const ONLY_LANDED = /\b(?:task|auto-merge|merge|trains?|landed|merged|PRs|as|at|by|on|into|in|to|main|commit|itself|its|own|X)\b/g;
+const isHeading = first => /:\W*$/.test(first) && /\bPRs? #?\d/i.test(first) && !/[\p{L}\p{N}]/u.test(withoutHarmless(first).replace(/\(#\d+\)/g, '').replace(/^\W*(?:Landed|Merged|Train|Merge)\b/, '').replace(ONLY_LANDED, ''));
+const underHeading = line => !OF_ONE.test(line) && !mayAsk(line, 'report') && !minds(line) && !DAY.test(line) && !HOLDS.test(line);
 const startsAsLanded = line => LANDED.test(linkless(line));
 const startsAsWayBack = line => hasBack(sentencesOf(linkless(line))[0] ?? '');
 
 // For each line of a landing notice with its way back, whether nobody need be told of it; null when they are no such notice.
+// A first line that is a heading is also read as one ("Merged PR 8, one tap left:").
 function quietLines(lines) {
   if (!lines.length || !startsAsLanded(lines[0]) || !lines.some(line => sentencesOf(linkless(line)).some(hasBack))) return null;
+  const [first, ...rest] = lines.map(linkless), heading = isHeading(first);
   let after = true;
-  return lines.map((line, at) => (after = isOwnWords(sentencesOf(linkless(line)).map(withoutHarmless).join(' '), { after, landed: at === 0 || OF_IT.test(linkless(line)) })));
+  const quiet = (line, landed) => (after = isOwnWords(sentencesOf(line).map(withoutHarmless).join(' '), { after, landed }) || (heading && !landed && underHeading(line)));
+  const asks = /:\W*$/.test(first) && headingKind(withoutHarmless(first)) === 'plain';
+  return [quiet(first, true) && !asks, ...rest.map(line => quiet(line, ofLanding(line, first)))];
 }
 
 module.exports = Object.freeze({ quietLines, startsAsLanded, startsAsWayBack });

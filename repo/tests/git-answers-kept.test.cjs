@@ -36,6 +36,11 @@ const LASTS = [
   ['the kind of an object', ['cat-file', 'commit', one]],
   ['the files of the tree of a parent', ['ls-tree', '-r', '--name-only', `${two}^1^{tree}`]],
   ['what changed since two commits parted', ['diff', '--name-only', `${one}...${two}`]],
+  ['every best common ancestor of two commits', ['--no-replace-objects', 'merge-base', '--all', one, two]],
+  ['whether a commit is an ancestor of another, when it is', ['merge-base', '--is-ancestor', one, two]],
+  ['the files a commit has at a path', ['ls-tree', '-z', '--name-only', one, 'a.txt']],
+  ['the sizes of those files, their names as they are', ['-c', 'core.quotePath=false', 'ls-tree', '-l', '-z', one, '--', 'a.txt']],
+  ['the message of a commit, shown alone', ['show', '-s', '--no-show-signature', '--format=%B', two]],
   ['ids, parents and messages of a range', ['log', '--first-parent', '--format=%x01%H %P%x09%s', `${one}..${two}`]],
 ];
 for (const [name, args, more] of LASTS) {
@@ -100,6 +105,11 @@ const CHANGES = [
   ['the text of a change, which an attributes file rules', () => ['diff', one, two], () => fs.writeFileSync(path.join(root, '.gitattributes'), '*.txt binary\n')],
   ['the checked-out commit, while a commit is on standard input', () => ['log', '--format=%H'], commit, { input: `${two}\n` }],
   ['a commit against the folder, while a commit is on standard input', () => { const now = commit(); fs.writeFileSync(path.join(root, 'a.txt'), 'edited again\n'); return ['diff', '--name-only', now]; }, () => git('checkout', '--', 'a.txt'), { input: `${two}\n` }],
+  ['the files of a branch at a path', () => ['ls-tree', '--name-only', '-l', 'main', 'a.txt'], commit],
+  ['the common ancestor of a commit and a branch', () => ['merge-base', '--all', git('rev-parse', 'HEAD'), 'main'], commit],
+  ['a commit on all branches, beside another', () => ['rev-list', '--all', one], commit],
+  ['a merge of two commits, which settings and an attributes file rule', () => ['merge-tree', '--write-tree', '--no-messages', one, two], () => fs.writeFileSync(path.join(root, '.gitattributes'), '*.txt -merge\n')],
+  ['a file whose name a setting shows, with another setting before the command', () => ['-c', `user.name=${count}`, 'rev-parse', two], () => {}],
   ['the folder a question is asked from', () => ['rev-parse', '--abbrev-ref', '--show-toplevel', 'HEAD'], () => git('checkout', '-qb', 'moved')],
 ];
 for (const [name, args, change, more] of CHANGES) {
@@ -130,7 +140,7 @@ for (const [name, here, gone] of [
 
 test('a failure and an answer without words are asked again', () => {
   const missing = '0'.repeat(40);
-  for (const args of [['cat-file', '-e', one], ['merge-base', '--is-ancestor', two, one], ['show', missing]]) {
+  for (const args of [['cat-file', '-e', one], ['merge-base', '--is-ancestor', two, one], ['ls-tree', '-z', one, 'none/'], ['show', missing]]) {
     ask(args);
     assert.equal(ask(args).starts, 1, args.join(' '));
   }

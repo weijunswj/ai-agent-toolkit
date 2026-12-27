@@ -34,8 +34,7 @@
 // toolkit-claude-gate-launch-hook.cjs on PostToolUseFailure), `programme.cjs update` refuses
 // to record a refused agent UAT start as STARTED, and `node repo/scripts/toolkit-claude-waiting-launches.cjs
 // list` prints this chat's waiting launches with their briefs, so a context compaction loses none, and `drop`
-// takes one off that is no longer wanted. While the owner has the chat wind down none is named or started, and none is
-// lost: a `wind-down no` names them again (#1808 row 280). The owed
+// takes one off that is no longer wanted. The owed
 // check also asks for no start a waiting launch already covers (coverOf, #2069 S2). A later start clears a
 // refusal of the same title or the same assignment id (the first word of the Assignment line; `none` is no id),
 // as does a gate session recorded on this computer for that id after the refusal (#2069), and a later assignment of
@@ -583,7 +582,6 @@ function refusalContext(input, { environment = process.env, nowMs = Date.now(), 
     const tried = startOf({ input: input.tool_input });
     const held = heldStart(new Map(waitingLaunches({ ...scan.starts, nowMs }).denied.map(entry => [entry.own, entry])), tried.title || `proposal:${tried.proposal}`, tried);
     if (held) return `Toolkit: the app refused ${title}, whose gate the owner had said no to before. ${HELD_STEPS[held.kind]}`;
-    if (windingDown(memoryOf(chat.sessionId, home))) return `Toolkit waiting session start: the app refused ${title}, and the owner chose to wind this chat down, so do not try it again here: it is left to the next controller chat.`;
     return [`Toolkit waiting session start: the app refused ${title}; it waits for a turn the owner's own message opens, and an owner message sent while this turn runs joins it and opens none.`,
       'Keep chained background work in this turn short until it starts: no long waits, watchers or sleeps chained after this, so this turn can end.',
       'Never retry it in this turn; the owner owes no go-ahead for it.'].join(' ');
@@ -642,52 +640,6 @@ function overtaken({ file, sessionId }, mark, until) {
 const triedIn = row => row?.type === 'assistant' && Array.isArray(row.message?.content) && row.message.content.some(part => part?.type === 'tool_use' && START.test(String(part.name || '')));
 const memoryOf = (sessionId, home) => require('./toolkit-owed-check-hook.cjs').chatMemory(sessionId, { home }).read();
 const CUT = 'Only the newest part of this chat\'s transcript was read, so a start refused before it is not counted.';
-// What the owner's `wind-down yes` leaves out of every line from now on, or '': the starts that wait at this moment, read
-// from the chat's own transcript, and the gates the last turn end named that no start since was for (PR 2327 G2 L10: it
-// named that turn end's starts, so one started since read as left out and one first refused since was missing). Where the
-// transcript cannot be read it says so and names what that turn end did. A read that failed or was cut is said even with
-// nothing to name, since none found is then not none waiting (PR 2338 G2 L2).
-function leftOut(memory, environment, { sessionId, ...options }) {
-  const found = read({ ...environment, CLAUDE_CODE_SESSION_ID: sessionId }, options);
-  const names = found.note ? [...(Array.isArray(memory?.refused) ? memory.refused : []).map(toldAs), ...untriedStarts(memory).map(entry => entry.name)]
-    : [...found.entries.map(toldAs), ...stillUntried(memory, found)];
-  const see = `See the refused ones with ${listCommand()}.\n`;
-  const cut = found.cut ? ` ${CUT}` : '';
-  if (found.note) return `This chat's transcript could not be read, so ${names.length ? `these are the ones its last turn end named, and a start made or refused since is not counted: ${titlesOf(names, name => name)}. ${see}` : 'the starts that wait now are not known, and its last turn end named none.\n'}`;
-  if (!names.length) return cut ? `No start that waits was found.${cut}\n` : '';
-  return `Left out from now on, and named again after a \`wind-down no\`: ${titlesOf(names, name => name)}.${cut} ${see}`;
-}
-// The gates the last turn end named, by name, that no start tried since is for, whether it went through, waits or was
-// refused by the owner (`found`, read). A name of several tasks keeps the ones left. The names are the turn end's own:
-// "the next gate of #6, #9", "the build of #7", "the review of PR #21 (#7)", "the agent UAT of #34", "g1-7-a on #7".
-function stillUntried(memory, { entries, denied, begun, assigned }) {
-  const { launchPrs, taskOf } = require('./toolkit-owed-ready-line.cjs');
-  const used = new Set(assigned.map(assignmentId));
-  const since = [...begun, ...entries, ...denied].filter(entry => !(lastTry(entry) <= memory?.checked_at));
-  const builds = new Set(since.filter(entry => entry.gate === 'G0' || entry.gate === 'G1').map(entry => taskOf(entry.assignment)));
-  const reviews = since.filter(entry => entry.gate === 'G2').map(entry => ({ task: taskOf(entry.assignment), prs: launchPrs(entry.brief) }));
-  const uats = new Set(since.map(entry => entry.agentUat?.issue).filter(Boolean));
-  const reviewOf = name => { const [, prs = '', task = ''] = /^the (?:review|recheck) of (?:PR (#\d+(?:, #\d+)*))?(?: ?\(?#(\d+))?/.exec(name) || []; return prs || task ? { prs: numbersOf(prs), task: Number(task) } : null; };
-  const untried = untriedStarts(memory, { assigned });
-  return untried.flatMap(({ name }) => {
-    const review = reviewOf(name);
-    if (review) {
-      const left = review.prs.filter(number => !reviews.some(made => made.prs.includes(number)));
-      // A start that names no pull request may be for any of its task's reviews, so it ends one only where that is the one.
-      const alone = untried.filter(other => reviewOf(other.name)?.task === review.task).length === 1;
-      return (review.prs.length ? left.length : true) && !(alone && reviews.some(made => !made.prs.length && made.task === review.task)) ? [name] : [];
-    }
-    const uat = /^the agent UAT of #(\d+)/.exec(name);
-    if (uat) return uats.has(Number(uat[1])) ? [] : [name];
-    const next = /^(the (?:next gate|build)[^#]*)(#\d+(?:, #\d+)*)(.*)$/.exec(name);
-    if (next) {
-      const left = numbersOf(next[2]).filter(number => !builds.has(number));
-      return left.length ? [`${next[1]}${left.map(number => `#${number}`).join(', ')}${next[3]}`] : [];
-    }
-    return used.has(assignmentId(name)) ? [] : [name];
-  });
-}
-const numbersOf = text => [...text.matchAll(/#(\d+)/g)].map(match => Number(match[1]));
 // The waiting starts a turn end found over, by call id, as that memory holds them.
 const endedOf = memory => (Array.isArray(memory?.ended) ? memory.ended : []);
 // The ones the controller dropped, by call id: { id: { at, reason } }.
@@ -709,7 +661,6 @@ function uatNotStarted(found, issue) {
   if (dropped) return told(dropped, `the app and then dropped (${dropped.reason}), so it has not started`, 'Start it anew in a turn the owner\'s own message opens');
   return denied ? told(denied, 'the owner and has not started since', 'Only the owner brings it up again: wait for their yes, start it in the turn it opens') : null;
 }
-const windingDown = memory => new (require('./toolkit-owed-check-wind-down.cjs').WindDown)(memory?.wind_down).winding;
 // The gates the last turn end named and nobody started (the owed check's `memory`, `starts`: { name, id }), less those
 // a start here named since.
 function untriedStarts(memory, { assigned, denied } = {}) {
@@ -773,8 +724,6 @@ function promptContext(input, { environment = process.env, nowMs = Date.now(), l
     const { file, sessionId } = chat;
     const { by, rows } = turn;
     const memory = memoryOf(sessionId, home);
-    // Left to the next controller chat, and named again after a `wind-down no`.
-    if (windingDown(memory)) return '';
     const said = (...texts) => {
       const all = texts.filter(Boolean);
       if (all.length && by === 'unsure') all.push('If another session or the app sent this message, start none of them now.');
@@ -823,12 +772,11 @@ function main(argv = process.argv.slice(2), { environment = process.env, stdout 
     return saved ? 0 : 1;
   }
   const lines = entries.length ? [line(entries), ...entries.map(describe), `One no longer wanted: ${dropCommand('<ref>')}`] : ['No waiting launches.'];
-  if (entries.length && windingDown(memoryOf(environment.CLAUDE_CODE_SESSION_ID, home))) lines.unshift('The owner chose to wind this chat down, so start none of these here.');
   stdout.write(`${[...lines, ...dropped.map(entry => `Dropped: ${toldAs(entry)} (${entry.reason})`), ...(cut ? [CUT] : [])].join('\n')}\n`);
   return 0;
 }
 
-module.exports = Object.freeze({ HELD_STEPS, WINDOW_MS, boundOf, coverOf, droppedIn, droppedOf, endedOf, governed, leftOut, line, listCommand, main, openedTurn, ownerOpening, promptContext, promptOpening, read, refusalContext, refusalKind, sideEventOpening, startedFromHere, toKeep, turnEnd, turnRefused, turnUnderWay, uatNotStarted, waitingLaunches, without, workOf });
+module.exports = Object.freeze({ HELD_STEPS, WINDOW_MS, boundOf, coverOf, droppedIn, droppedOf, endedOf, governed, line, listCommand, main, openedTurn, ownerOpening, promptContext, promptOpening, read, refusalContext, refusalKind, sideEventOpening, startedFromHere, toKeep, turnEnd, turnRefused, turnUnderWay, uatNotStarted, waitingLaunches, without, workOf });
 
 // Run once this file has loaded: a module a command reads loads this one again by name, which Node refuses while the
 // running program is still loading and its exports are frozen.

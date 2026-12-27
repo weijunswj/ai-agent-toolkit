@@ -1,5 +1,54 @@
 # Toolkit Changelog
 
+## 3.357.0
+
+### Added
+
+- **A CI check-up reason can name the one finding it answers:** an `ignore` entry may hold `says`, words of that finding as the report prints it. Another finding of the same check in the same file still shows, and so does this one once it changes, such as one job more. Without `says` an entry covers the whole file, as before.
+- **A job cap can end with its plan:** `concurrent_jobs_until` in `.github/ci-checkup.json` is the last day `concurrent_jobs` holds. After it the default of 20 counts, and a note says so.
+
+### Changed
+
+- **The CI check-up is faster in a large repository:** on this one it takes 11 seconds instead of 26 without GitHub, with the same report.
+- **Test timings come from several runs:** the shard timing refresh takes each file's middle time over the newest 5 green runs on main, so one fast or slow runner moves no file. A file over its budget in any of them is still named. `--run` may be given once for each run.
+- **The slowest Windows test files are split or start fewer programs:** every test is kept.
+- **The CI check-up no longer calls a needed ignore unused:** it says nothing about removing one while the numbers of its finding were not read: no GitHub, a failed read, or no finished run yet.
+- **Open rows are checked every day:** a row that waits on a person, a reply or a live step comes back every day until it is settled, not every seven days. A row that waits for a date is confirmed with that date (`row-write --confirm <rows> --waits date --due 2027-01-15 --reason <why>`) and comes back then, at most a year away. A row that waits for a build is still asked once, and again when it is reworded.
+- **One wait is named once:** where the list of open rows names a task's wait, `WAIT_AGED` no longer names the same wait a second time in that pass. A task with a blocker, a wait the rows do not name, or a pass that could not read everything is still named as before. The end of a controller's turn now tells the list of open rows as soon as it is raised, not a day later, so a wait told by its rows is told there every day as before. A list of rows still to be built is told that much sooner too.
+
+### Fixed
+
+- **What a landing notice asks you is named again:** since 3.351.4, "no longer", "instead" and "you won't see any change" in a landing notice behind the **Needs you:** list hid what stood beside them: an order whose verb ends in s ("Dismiss the old alert instead."), a day ("The old link no longer works after Friday.") and a wait ("Until the app is restarted, you won't see any change."). A line about another pull request (one still open, whose last tap is yours) was read as part of what landed. All of these are now named to the controller. The notes of 3.351.4 gave one gap, a bill nobody pays any more, and these were gaps too.
+- **What still passes unnamed there, among others:** beside "no longer" or "instead", a time with no day in it ("soon", "in Q1", "on 3/1", "by month end", "overnight") and a wait told with "if", "when", "once", "before", "after", "while" or "without". Beside "you won't see any change", how something stands ("The app is still closed, so ..."), since a right notice says that the same way ("The switch is still off, so ...").
+- **A landing notice under its own heading passes:** a notice whose first line only says what landed (its pull request and commit) is no longer sent back. A heading that asks for something is still named.
+- **"Dismiss", "Bypass" and "Focus" are read as orders** wherever a controller's reply is checked, not as names, and so is a line that says something is yours. A report that opens with such a word still passes ("Stress tests passed twice.", "Focus stays on the box.").
+- **A very long word no longer holds up the end of a turn:** a word of 60,000 letters took 19 seconds to read, and now takes well under one.
+- **A damaged progress note no longer stops the refresh of findings:** a note that a power cut left empty or cut in half is kept beside itself under another name, one interrupted pass is reported and the refresh goes on. A note another program holds is tried again for a moment, then refused with nothing changed.
+
+## 3.356.0 (A controller is always ready to be taken over; updates and clean-ups that keep your files)
+
+### Added
+
+- **The controller's notes:** `toolkit-controller-notes.cjs` keeps what only the controller knows in one file of the private evidence store, so a new chat on any computer can take over at any time. `draft` prints the next version with the open questions, owner steps, builds and waiting session starts filled in, `save` stores it, and `status` shows its link, writer and age. Only the controller can save, at most 8 KB, and never a number of lanes, a path on a computer, a secret or personal data; each refusal names the line. An OK to merge is marked as one to ask again. It says saved only when the store's file holds that text; where another save got in first, it says whose text stands, where yours is and what to do next.
+- **A reminder to save them:** the controller's turn end asks for a save when work landed two hours ago or more since the last one, or when the last one is over a day old. Several landings remind once.
+
+### Changed
+
+- **Controller takeover** prints the notes' link, writer and age, in the dry run and at the claim, and says when there are none or they could not be read.
+- **The end of a takeover** lists the owner's own steps under "Needs you", so Toolkit keeps each one until it is done.
+- **A very long controller chat** gets one line, that `controller takeover` in a new chat works at any time.
+
+### Removed
+
+- **Winding down:** there is no question, no quiet point and no stop on session starts any more when a chat grows long. Answers given before are not used.
+
+### Fixed
+
+- **A closed build's unsaved work stays named** until a finished look finds it on GitHub, also when the controller changes to a new chat in another folder. Where its folder is gone, the entry names the branch here that still holds the work, or the commit and branch to look for. `gone <assignment>` ends it when nothing is found; it is refused while the folder may still be there or a branch here holds the work, and the build is named again when its folder is back.
+- **An update never writes over a file that Git ignores:** when a newer Toolkit brings a file of the same name as one of yours that Git ignores, setup's update of your own clone, setup's update of its managed copy and the session start's update now stop and name the file. Before, your file was silently replaced. Move it aside and run the same step again.
+- **The test timing refresh takes away only its own files:** its clean-up now keeps the temporary folder, and says why, when somebody made a repository inside it, made a commit there and went back, or put a file there after the last look, a file that Git ignores included.
+- **The test timing refresh gives Git's own reason in every language:** on a computer whose Git speaks another language, it said that Git gave no reason.
+
 ## 3.355.1
 
 ### Fixed

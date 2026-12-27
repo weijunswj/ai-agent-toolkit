@@ -2,19 +2,21 @@
 'use strict';
 
 // Refreshes the measured per-file test times in the legs of the test config (.github/toolkit-tests.json)
-// from the leg summaries of the latest green Toolkit Tests run on main. It makes no model calls.
+// from the leg summaries of the newest green Toolkit Tests runs on main: each file's middle time over up
+// to 5 runs, so one fast or slow runner moves no file. It makes no model calls.
 //
-//   node repo/scripts/refresh-shard-timings.cjs [--repo-root <checkout>] [--run <id>] [--write | --open-pr]
+//   node repo/scripts/refresh-shard-timings.cjs [--repo-root <checkout>] [--run <id> ...] [--write | --open-pr]
 // --repo-root selects another repository using the same test config and Toolkit Tests summary contract.
 //
 // Without a flag it only reports. Each shard job already uploads its run-tests.cjs summary (per-file
 // seconds) as a test-summary-<shard>-attempt-<n>-<commit> artifact, so this reads those through read-only `gh` and changes
-// nothing. --run <id> reads that finished Toolkit Tests run instead, for example a pull request's run
-// that measured a new or split test file. It reports the refresh triggers it checks:
+// nothing. A run over 6 days old is left out beside a newer one, because GitHub keeps the summaries 7 days.
+// --run <id>, once for each run, reads those finished Toolkit Tests runs instead, for example a pull request's
+// run that measured a new or split test file. It reports the refresh triggers it checks:
 //   - more than 10% of test files have no measured time;
 //   - with the fresh times, the slowest shard is over 1.5x its fastest on Linux, 1.3x on Windows;
-//   - a file is over its per-file budget (budgets in the manifest). Refreshing cannot fix this: the
-//     report says to split or speed up that file.
+//   - a file is over its per-file budget (budgets in the manifest) in the slowest of those runs.
+//     Refreshing cannot fix this: the report says to split or speed up that file.
 // --write updates the manifest in this checkout when the first two triggers fire: durations from
 // the run and, when the shards are out of balance, files moved between the named shards (the rest
 // shard keeps every file no named shard lists). --open-pr does the same on a new branch from
@@ -32,8 +34,10 @@ const path = require('node:path');
 const { randomBytes } = require('node:crypto');
 const { spawnSync } = require('node:child_process');
 const shards = require('./ci-test-shards.cjs');
+const { COLUMNS, spreadFromSummaries } = require('./measure-test-spread.cjs');
 const { REFRESH_BRANCH_PREFIX, ShardTimingPulls, TITLE } = require('./shard-timing-pulls.cjs');
 const { SETTING_NAMES, remoteGroupRefusal } = require('./toolkit-push-destinations.cjs');
+const { FOLDER, folderContents, removeHeld } = require('./toolkit-held-remove.cjs');
 
 const WORKFLOW_FILE = 'toolkit-tests.yml';
 const ARTIFACT_PATTERN = 'test-summary-*';
@@ -41,16 +45,18 @@ const UNTIMED_SHARE = 0.1;
 const IMBALANCE_RATIO = Object.freeze({ linux: 1.5, windows: 1.3 });
 const CONCURRENCY = 3; // run-tests.cjs default; node --test runs three files at a time per shard
 const STALE_PR_DAYS = 7;
+const RUNS = 5;
+const RUN_DAYS = 6; // GitHub keeps the summaries 7 days
 // What the refresh reads and writes: the test config's legs and its Toolkit Tests runs on main.
 const BRANCH = 'main';
 const WORKFLOW_NAME = 'Toolkit Tests';
 
-const USAGE = 'Usage: node repo/scripts/refresh-shard-timings.cjs [--repo-root <checkout>] [--run <id>] [--write | --open-pr | --warn-if-due]\nBalance trigger: over 1.5x on Linux, over 1.3x on Windows.';
+const USAGE = 'Usage: node repo/scripts/refresh-shard-timings.cjs [--repo-root <checkout>] [--run <id> ...] [--write | --open-pr | --warn-if-due]\nBalance trigger: over 1.5x on Linux, over 1.3x on Windows.';
 
 class UsageError extends Error {}
 
 function parseArgs(argv) {
-  const options = { run: null, write: false, openPr: false, warnIfDue: false };
+  const options = { runs: [], write: false, openPr: false, warnIfDue: false };
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
     if (arg === '--write') options.write = true;
@@ -64,7 +70,7 @@ function parseArgs(argv) {
     else if (arg === '--run') {
       const value = argv[index += 1];
       if (!/^[0-9]+$/.test(value || '')) throw new UsageError('--run needs a numeric run id');
-      options.run = value;
+      if (!options.runs.includes(value)) options.runs.push(value);
     } else if (arg === '--help' || arg === '-h') options.help = true;
     else throw new UsageError(`Unknown argument: ${arg}`);
   }
@@ -72,25 +78,12 @@ function parseArgs(argv) {
   return options;
 }
 
-// Per-file seconds by system from run-tests.cjs summaries, keeping only discovered test files. A
-// failed shard also uploads its summary; its times come from a failing run, so they are left out.
-// `discovered` is the discovered test files, the same list for both systems.
+// Per-file seconds by system from run-tests.cjs summaries, for discovered test files and passing shards
+// only (spreadFromSummaries): `middle` places the files, `slowest` is held against each file's budget.
 function timingsFromSummaries(summaries, discovered) {
-  const knownBySystem = Object.fromEntries(shards.SYSTEMS.map((system) => [system, new Set(discovered)]));
-  const result = Object.fromEntries(shards.SYSTEMS.map((system) => [system, {}]));
-  for (const summary of summaries) {
-    if (!summary || summary.schema !== shards.SUMMARY_SCHEMA || !shards.SYSTEMS.includes(summary.system) || !Array.isArray(summary.files)) {
-      throw new Error(`a downloaded summary is not a ${shards.SUMMARY_SCHEMA} file`);
-    }
-    if (summary.exit_code !== 0) continue;
-    const known = knownBySystem[summary.system];
-    for (const entry of summary.files) {
-      if (known.has(entry.file) && typeof entry.seconds === 'number' && Number.isFinite(entry.seconds) && entry.seconds >= 0) {
-        result[summary.system][entry.file] = Math.round(entry.seconds * 10) / 10;
-      }
-    }
-  }
-  return result;
+  const { files } = spreadFromSummaries(summaries, discovered);
+  const column = (name) => Object.fromEntries(shards.SYSTEMS.map((system) => [system, Object.fromEntries(Object.entries(files[system]).map(([file, row]) => [file, row[COLUMNS.indexOf(name)]]))]));
+  return { middle: column('p50'), slowest: column('max') };
 }
 
 function shardEstimates(manifest, system, discovered, durations) {
@@ -123,7 +116,7 @@ function rebalance(manifest, system, discovered, durations) {
 }
 
 // The report and, when a refresh trigger fired, the refreshed manifest. Never touches the file system.
-function planRefresh(manifest, discovered, fresh) {
+function planRefresh(manifest, discovered, { middle, slowest }) {
   const findings = [];
   const lines = [];
   const next = JSON.parse(JSON.stringify(manifest));
@@ -131,7 +124,7 @@ function planRefresh(manifest, discovered, fresh) {
   let refresh = false;
   for (const system of shards.SYSTEMS) {
     const recorded = (manifest.durations_seconds || {})[system] || {};
-    const measured = fresh[system] || {};
+    const measured = middle[system] || {};
     const files = discovered;
     const untimed = files.filter((file) => typeof recorded[file] !== 'number');
     if (untimed.length > files.length * UNTIMED_SHARE) {
@@ -139,7 +132,7 @@ function planRefresh(manifest, discovered, fresh) {
       findings.push(`${system}: ${untimed.length} of ${files.length} test files have no recorded time`);
     }
     const missing = files.filter((file) => typeof measured[file] !== 'number');
-    if (missing.length) lines.push(`${system}: the run has no time for ${missing.length} file(s); a recorded time is kept where there is one`);
+    if (missing.length) lines.push(`${system}: the runs have no time for ${missing.length} file(s); a recorded time is kept where there is one`);
     const merged = {};
     for (const file of files) {
       if (typeof measured[file] === 'number') merged[file] = measured[file];
@@ -156,7 +149,7 @@ function planRefresh(manifest, discovered, fresh) {
       const after = shardEstimates(next, system, discovered, merged);
       findings.push(`${system}: slowest shard is ${ratio.toFixed(2)}x the fastest (over ${IMBALANCE_RATIO[system]}x); rebalanced to ${after.map((item) => `${item.id} ${item.seconds}`).join(', ')}`);
     }
-    for (const [file, seconds] of Object.entries(measured)) {
+    for (const [file, seconds] of Object.entries(slowest[system] || {})) {
       const allowed = shards.fileLimit(budgets, system, file);
       if (allowed !== undefined) {
         if (seconds > allowed) findings.push(`${system}: ${file} took ${seconds} s, over its ${allowed} s budget; split it by area or make it faster (refreshing does not fix this)`);
@@ -171,9 +164,12 @@ function manifestText(manifest) {
   return `${JSON.stringify(manifest, null, 2)}\n`;
 }
 
+// Git in plain C: the reasons below are read by the words git marks its lines with, which it says in the user's language.
+const plainGit = (env = process.env) => ({ ...env, LC_ALL: 'C' });
+
 // Runs git or gh with no shell; returns stdout or throws with the command's own error text.
 function command(program, args, options = {}) {
-  const result = spawnSync(program, args, { encoding: 'utf8', windowsHide: true, ...options });
+  const result = spawnSync(program, args, { encoding: 'utf8', windowsHide: true, ...options, ...(program === 'git' && { env: plainGit(options.env) }) });
   if (result.error) throw new Error(`${program} could not start: ${result.error.message}`);
   if (result.status !== 0) {
     // A hint or a warning is no reason: it is told only when nothing else was said.
@@ -185,31 +181,37 @@ function command(program, args, options = {}) {
 }
 
 const NO_REASON = 'git gave no reason';
+const lines = text => text.split(/\r?\n/).filter(Boolean);
 
 // Cleanup must preserve the primary result even when Git cannot start or delete the ref. Its reason is the line Git marks
 // as the error: other lines, as a warning, tell of something else.
 function gitCommand(root, args) {
   try {
-    const result = spawnSync('git', args, { cwd: root, encoding: 'utf8', windowsHide: true, maxBuffer: 256 * 1024 * 1024 });
+    const result = spawnSync('git', args, { cwd: root, encoding: 'utf8', windowsHide: true, env: plainGit(), maxBuffer: 256 * 1024 * 1024 });
     return { ok: !result.error && result.status === 0, stdout: result.stdout || '', said: result.error?.message || /^(?:error|fatal): .*/m.exec(result.stderr)?.[0] };
   } catch (error) {
     return { ok: false, stdout: '', said: error.message };
   }
 }
 
-function latestGreenRun(root, run) {
-  const fields = 'databaseId,headSha,conclusion,headBranch,workflowName';
-  if (run) {
+// The runs to read: the named ones, else the newest green ones on main, newest first.
+function greenRuns(root, named, now) {
+  const fields = 'databaseId,headSha,conclusion,headBranch,workflowName,createdAt';
+  if (named.length) {
     // A named run may have failed, for example on a file over its budget or a failed shard. Only the
     // summaries of shards whose tests passed are read (timingsFromSummaries), so every time is from a passing run.
-    const value = JSON.parse(command('gh', ['run', 'view', run, '--json', fields], { cwd: root }));
-    if (!value.conclusion || value.workflowName !== WORKFLOW_NAME) throw new Error(`run ${run} is not a finished ${WORKFLOW_NAME} run`);
-    return value;
+    return named.map((run) => {
+      const value = JSON.parse(command('gh', ['run', 'view', run, '--json', fields], { cwd: root }));
+      if (!value.conclusion || value.workflowName !== WORKFLOW_NAME) throw new Error(`run ${run} is not a finished ${WORKFLOW_NAME} run`);
+      return value;
+    });
   }
-  const list = JSON.parse(command('gh', ['run', 'list', '--workflow', WORKFLOW_FILE, '--branch', BRANCH, '--event', 'push', '--status', 'success', '--limit', '1', '--json', fields], { cwd: root }));
+  const list = JSON.parse(command('gh', ['run', 'list', '--workflow', WORKFLOW_FILE, '--branch', BRANCH, '--event', 'push', '--status', 'success', '--limit', String(RUNS), '--json', fields], { cwd: root }));
   if (!list.length) throw new Error(`no successful ${WORKFLOW_FILE} run on ${BRANCH} was found`);
-  return list[0];
+  return list.filter((run, index) => index === 0 || !(now - Date.parse(run.createdAt) > RUN_DAYS * 86400000));
 }
+
+const runNames = (runs) => runs.map((run) => `${run.databaseId} (${run.headSha.slice(0, 7)})`).join(', ');
 
 function downloadSummaries(root, runId) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'shard-timings-'));
@@ -229,9 +231,9 @@ function downloadSummaries(root, runId) {
   }
 }
 
-function prBody(run, plan, replaced = []) {
+function prBody(runs, plan, replaced = []) {
   return [
-    `Refreshes the measured test times in \`${shards.MANIFEST_REL}\` from the test summaries of ${WORKFLOW_NAME} run ${run.databaseId} on ${BRANCH} (${run.headSha.slice(0, 7)}).`,
+    `Refreshes the measured test times in \`${shards.MANIFEST_REL}\` to each file's middle time in the test summaries of ${WORKFLOW_NAME} ${runs.length > 1 ? `runs on ${BRANCH}, newest first` : `run on ${BRANCH}`}: ${runNames(runs)}.`,
     '',
     ...(replaced.length ? [`Replaces ${numbers(replaced)}, which could no longer merge.`, ''] : []),
     'Triggers crossed:',
@@ -250,19 +252,51 @@ function prBody(run, plan, replaced = []) {
 
 const numbers = pulls => pulls.map(pull => `#${pull.number}`).join(', ');
 
+// The environment that gives one git command a setting, beside those it holds already.
+function withGitSetting(env, name, value) {
+  const index = Number.parseInt(env.GIT_CONFIG_COUNT || '0', 10) || 0;
+  return { ...env, GIT_CONFIG_COUNT: String(index + 1), [`GIT_CONFIG_KEY_${index}`]: name, [`GIT_CONFIG_VALUE_${index}`]: value };
+}
+
 // On GitHub the workflow reads runs with its built-in token and publishes with the governance App's
 // token, given as TOOLKIT_SHARD_PUBLISH_TOKEN. The push and the pull request then use that token, the
 // push through an environment-only git header (never a command-line argument or a saved config).
 function publishEnv(env = process.env) {
   const token = env.TOOLKIT_SHARD_PUBLISH_TOKEN;
   if (!token) return undefined;
-  const index = Number.parseInt(env.GIT_CONFIG_COUNT || '0', 10) || 0;
   const basic = Buffer.from(`x-access-token:${token}`, 'utf8').toString('base64');
-  const out = { ...env, GH_TOKEN: token, GIT_CONFIG_COUNT: String(index + 1),
-    [`GIT_CONFIG_KEY_${index}`]: 'http.https://github.com/.extraheader', [`GIT_CONFIG_VALUE_${index}`]: `AUTHORIZATION: basic ${basic}` };
+  const out = { ...withGitSetting(env, 'http.https://github.com/.extraheader', `AUTHORIZATION: basic ${basic}`), GH_TOKEN: token };
   delete out.TOOLKIT_SHARD_PUBLISH_TOKEN;
   delete out.GITHUB_TOKEN;
   return out;
+}
+
+const CHANGED = 'something changed in it while it was being removed';
+// With the time of the last change of any kind, which nobody can put back as they can the time of the last edit.
+const looked = at => folderContents(at, { mark: stat => `${stat.size}:${stat.mtimeMs}:${stat.ctimeMs}` });
+
+// Takes away what `there` (looked) found in the worktree `tree`, and nothing that came or changed since. Nothing goes when
+// a second look differs or `check` throws; what comes while the files go stops it there and stays. The file that ties the
+// worktree to its repository goes last, after one more `check`, so what stays is still a worktree.
+function removeFound(tree, there, check) {
+  const tie = path.join(tree, '.git');
+  const remove = (at) => {
+    if (there.get(at) === FOLDER) {
+      try { fs.rmdirSync(at); } catch (error) { throw ['ENOTEMPTY', 'EEXIST'].includes(error.code) ? new Error(CHANGED) : error; }
+    } else {
+      const same = () => { if (looked(at)?.get(at) !== there.get(at)) throw new Error(CHANGED); };
+      same();
+      removeHeld(at, { recursive: false, what: 'the file', beforeRetry: same });
+    }
+  };
+  const now = looked(tree);
+  if (now?.size !== there.size || [...now].some(([at, mark]) => there.get(at) !== mark)) throw new Error(CHANGED);
+  check();
+  for (const at of [...there.keys()].reverse()) if (at !== tree && at !== tie) remove(at);
+  check();
+  if (fs.readdirSync(tree).length > 1) throw new Error(CHANGED);
+  remove(tie);
+  remove(tree);
 }
 
 // The refresh pull requests on GitHub, read with the plain sign-in and closed with the publishing one.
@@ -299,7 +333,9 @@ function freshBranch(root, run, pulls, replaced) {
 // takes the next free name (freshBranch).
 // The work is done in a temporary worktree on no branch: the branch is made on GitHub only, so a failed run leaves
 // none on this computer to stop the next one, and one that somebody has there under the same name plays no part.
-function openPr(root, run, out, { pulls = timingPulls(root), replaced = [] } = {}) {
+// The newest run names the branch and the commit.
+function openPr(root, runs, out, { pulls = timingPulls(root), replaced = [] } = {}) {
+  const [run] = runs;
   const { branch, newest } = freshBranch(root, run, pulls, replaced);
   if (!branch) {
     out.write(`Branch ${newest} already had its pull request; no new pull request.\n`);
@@ -311,26 +347,50 @@ function openPr(root, run, out, { pulls = timingPulls(root), replaced = [] } = {
   let written;
   // The commits this run knows to be on GitHub.
   const onGitHub = [];
-  // Takes away the temporary worktree, whose folder this run made. One with any other last commit stays, and so
-  // does one that is locked or holds any other file or edit than this run's own, one that git ignores included,
-  // whatever this computer's git settings hide (status.showUntrackedFiles, core.ignoreStat, core.fsmonitor). So does one
-  // whose look failed, or where git was told to skip a file: an edit there would not show.
+  // Takes away the temporary worktree, whose folder this run made. One that is or was on any other commit stays, and so
+  // does one that is locked or holds any other file or edit than this run's own, one that git ignores and a repository
+  // of its own included, whatever this computer's git settings hide (status.showUntrackedFiles, core.ignoreStat,
+  // core.fsmonitor). So does one whose look failed, or where git was told to skip a file: an edit there would not show.
+  // Git's own remove takes ignored files too, so the run removes only the files it found here before git looked.
   const removeTree = () => {
-    const at = gitCommand(tree, ['rev-parse', 'HEAD']);
-    if (!at.ok || !onGitHub.includes(at.stdout.trim())) {
-      out.write(`The temporary worktree ${tree} was left: its commit is not known to be on GitHub. Once nobody needs it, remove it with git worktree remove --force.\n`);
+    const at = gitCommand(tree, ['rev-parse', 'HEAD', '--git-path', 'locked']);
+    const [last, lockFile] = lines(at.stdout);
+    // The commit that only this folder may hold: the last one, or one that somebody made here and then went back from.
+    const holds = () => {
+      const been = gitCommand(tree, ['rev-list', '--walk-reflogs', 'HEAD']);
+      const unknown = lines(been.stdout).find(commit => !onGitHub.includes(commit));
+      return !been.ok || !been.stdout.trim() ? 'which commits it was on could not be read' : unknown && `commit ${unknown.slice(0, 7)}, which it was on, is not known to be on GitHub`;
+    };
+    const held = !at.ok || !onGitHub.includes(last) ? 'its commit is not known to be on GitHub' : holds();
+    if (held) {
+      out.write(`The temporary worktree ${tree} was left: ${held}. Once nobody needs it, remove it with git worktree remove --force.\n`);
       return;
     }
+    const refuseLocked = () => {
+      const lock = path.resolve(tree, lockFile);
+      if (fs.lstatSync(lock, { throwIfNoEntry: false })) throw new Error(['it is a locked working tree', fs.readFileSync(lock, 'utf8').trim()].filter(Boolean).join(', lock reason: '));
+    };
+    refuseLocked();
     const manifest = path.join(tree, shards.MANIFEST_REL);
     const own = fs.existsSync(manifest) && fs.readFileSync(manifest, 'utf8') === written;
-    const looks = [...(own ? [['checkout', '--quiet', 'HEAD', '--', shards.MANIFEST_REL]] : []), ['update-index', '--really-refresh'], ['ls-files', '-v'],
-      ['status', '--porcelain', '--ignored', '--untracked-files=all']].map(args => gitCommand(tree, ['-c', 'core.fsmonitor=false', ...args]));
-    const [marks, others] = looks.slice(-2);
-    const failed = looks.filter(look => !look.ok);
+    const look = (...args) => gitCommand(tree, ['-c', 'core.fsmonitor=false', ...args]);
+    const looks = [...(own ? [look('checkout', '--quiet', 'HEAD', '--', shards.MANIFEST_REL)] : []), look('update-index', '--really-refresh')];
+    const there = looked(tree);
+    const marks = look('ls-files', '-v', '-z');
+    const others = look('status', '--porcelain', '--ignored', '--untracked-files=all');
+    const failed = [...looks, marks, others].filter(one => !one.ok);
+    const tracked = marks.stdout.split('\0').filter(Boolean);
+    const known = new Set(['.git', ...tracked.map(entry => entry.slice(2))].map(file => path.join(tree, file)));
+    const more = others.stdout || [...there || []].some(([file, mark]) => mark !== FOLDER && !known.has(file));
     // A look that failed and gave no reason found an edit.
-    const why = failed.find(look => look.said)?.said || (others.stdout && 'it holds more than this run put there')
-      || (/^[Ss] /m.test(marks.stdout) && 'git was told to skip a file in it, so an edit there would not show') || (failed.length && NO_REASON);
+    const why = failed.find(one => one.said)?.said || (more && 'it holds more than this run put there') || (!there && 'a part of it could not be read')
+      || (tracked.some(entry => /^[Ss] /.test(entry)) && 'git was told to skip a file in it, so an edit there would not show') || (failed.length && NO_REASON);
     if (why) throw new Error(why);
+    removeFound(tree, there, () => {
+      refuseLocked();
+      const now = holds();
+      if (now) throw new Error(now);
+    });
     const removed = gitCommand(root, ['worktree', 'remove', tree]);
     if (!removed.ok) throw new Error(removed.said || NO_REASON);
   };
@@ -360,9 +420,10 @@ function openPr(root, run, out, { pulls = timingPulls(root), replaced = [] } = {
     onGitHub.push(fetchedCommit);
     parent = fs.mkdtempSync(path.join(os.tmpdir(), 'shard-timings-wt-'));
     tree = path.join(parent, 'tree');
-    command('git', ['worktree', 'add', '--quiet', '--detach', tree, fetchedCommit], { cwd: root });
+    // With a record of each commit the folder is on, also where this computer's git settings keep none.
+    command('git', ['worktree', 'add', '--quiet', '--detach', tree, fetchedCommit], { cwd: root, env: withGitSetting(process.env, 'core.logAllRefUpdates', 'true') });
     const discovered = shards.discoverTestFiles(tree);
-    const plan = planRefresh(shards.loadManifest(tree), discovered, timingsFromSummaries(downloadSummaries(root, run.databaseId), discovered));
+    const plan = planRefresh(shards.loadManifest(tree), discovered, timingsFromSummaries(runs.flatMap((one) => downloadSummaries(root, one.databaseId)), discovered));
     for (const finding of plan.findings) out.write(`- ${finding}\n`);
     if (!plan.refresh) {
       if (!closeEach(`No fresh one opens, because the shards on current ${BRANCH} need no refresh now.`)) return 0;
@@ -384,7 +445,7 @@ function openPr(root, run, out, { pulls = timingPulls(root), replaced = [] } = {
     try {
       const published = { published: true };
       if (!closeEach(`The fresh one from current ${BRANCH} is on branch \`${branch}\`.`, published) || moved(published)) return 0;
-      const url = command('gh', ['pr', 'create', '--base', BRANCH, '--head', branch, '--title', TITLE, '--body', prBody(run, plan, replaced)], publish).trim();
+      const url = command('gh', ['pr', 'create', '--base', BRANCH, '--head', branch, '--title', TITLE, '--body', prBody(runs, plan, replaced)], publish).trim();
       out.write(`Opened ${url}\n`);
     } catch (error) {
       throw new Error(`${closed.length ? `${numbers(closed)} closed, but the` : 'the'} fresh pull request from branch ${branch} is not known to be open (${error.message}). The next run checks, and opens one if it is missing.`);
@@ -404,7 +465,7 @@ function openPr(root, run, out, { pulls = timingPulls(root), replaced = [] } = {
   }
 }
 
-function main(argv = process.argv.slice(2), { root = shards.ROOT, out = process.stdout, err = process.stderr, readRun = latestGreenRun, readSummaries = downloadSummaries, publish = openPr, wait, pullsFor = timingPulls, now = Date.now() } = {}) {
+function main(argv = process.argv.slice(2), { root = shards.ROOT, out = process.stdout, err = process.stderr, readRuns = greenRuns, readSummaries = downloadSummaries, publish = openPr, wait, pullsFor = timingPulls, now = Date.now() } = {}) {
   let options;
   try {
     options = parseArgs(argv);
@@ -416,10 +477,10 @@ function main(argv = process.argv.slice(2), { root = shards.ROOT, out = process.
   if (options.help) { out.write(`${USAGE}\n`); return 0; }
   root = options.root || root;
   try {
-    const run = readRun(root, options.run);
-    out.write(`${WORKFLOW_NAME} run ${run.databaseId} on ${run.headBranch} (${run.headSha.slice(0, 7)})\n`);
+    const runs = readRuns(root, options.runs, now);
+    for (const run of runs) out.write(`${WORKFLOW_NAME} run ${run.databaseId} on ${run.headBranch} (${run.headSha.slice(0, 7)})\n`);
     if (options.openPr) {
-      if (run.headBranch !== BRANCH) throw new Error(`--open-pr reads ${BRANCH} runs only`);
+      if (runs.some((run) => run.headBranch !== BRANCH)) throw new Error(`--open-pr reads ${BRANCH} runs only`);
       const pulls = pullsFor(root, { wait });
       const open = pulls.open().map(pull => pulls.look(pull));
       if (open.some(pull => pull.verdict !== 'conflict')) {
@@ -432,10 +493,10 @@ function main(argv = process.argv.slice(2), { root = shards.ROOT, out = process.
         }
         return 0;
       }
-      return publish(root, run, out, { pulls, replaced: open });
+      return publish(root, runs, out, { pulls, replaced: open });
     }
     const discovered = shards.discoverTestFiles(root);
-    const plan = planRefresh(shards.loadManifest(root), discovered, timingsFromSummaries(readSummaries(root, run.databaseId), discovered));
+    const plan = planRefresh(shards.loadManifest(root), discovered, timingsFromSummaries(runs.flatMap((run) => readSummaries(root, run.databaseId)), discovered));
     for (const line of plan.lines) out.write(`${line}\n`);
     for (const finding of plan.findings) out.write(`- ${finding}\n`);
     if (!plan.refresh) out.write('No refresh trigger crossed.\n');
