@@ -69,7 +69,7 @@ const MORE = /could not remove the temporary worktree \S+; it may remain \(it ho
 const LATE = /could not remove the temporary worktree \S+; it may remain \(something changed in it while it was being removed\)/;
 const LOCKED = /could not remove the temporary worktree \S+; it may remain \(it is a locked working tree/;
 const UNREAD = /which commits it was on could not be read/;
-const LEFT = /commit [0-9a-f]{7}, which it was on, is not known to be on GitHub/;
+const LEFT = /commit [0-9a-f]{7}, which its Git record names, is not known to be on GitHub/;
 const holds = message => (one) => {
   keeps(LEFT)(one);
   assert.ok(lines(git(one.tree, ['log', '--walk-reflogs', '--format=%s', 'HEAD'])).includes(message));

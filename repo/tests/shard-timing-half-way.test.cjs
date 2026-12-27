@@ -2,7 +2,7 @@
 require('./toolkit-test-temp-guard.cjs');
 
 // The shard timing run's clean-up can stop at any step: the next run takes up what the last one left of its temporary
-// worktree, and says what it cannot take. Each run here stops one step further on than the one before it, which it ends
+// worktree, and says what it cannot take. Each run here stops further on than the one before it, which it ends
 // first. Until the removal left a note, no later run looked, so each of these stayed for good.
 // Git is real, on a local repository; only GitHub's answers are faked.
 
@@ -12,7 +12,8 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const { stopping } = require('./support/removal-stops.cjs');
-const { removeRepository } = require('./support/shard-timing-github.cjs');
+const { git } = require('./support/toolkit-local-bridge-fixture.cjs');
+const { removeRepository, repository } = require('./support/shard-timing-github.cjs');
 const { once, put, worktrees } = require('./support/shard-timing-clean-up.cjs');
 
 test.after(removeRepository);
@@ -35,17 +36,24 @@ function run(before, how = {}) {
 }
 
 test('each run ends the clean-up that the last one could not end, whatever step that stopped at', () => {
+  // The files all go alike: the first, the second and the last one stand for them. Then each folder and all that comes
+  // after it, until no step is left to stop at.
+  const { repo } = repository();
+  const files = git(repo, ['ls-files']).split(/\r?\n/).length;
+  const steps = [0, 1, files - 1];
   let last = null;
-  let steps = 0;
-  for (;; steps += 1) {
-    const one = run(steps, { killed: steps % 2 === 1 });
+  let met = 0;
+  for (let step = steps.shift(); ; step = steps.shift() ?? step + 1) {
+    const one = run(step, { killed: met % 2 === 1 });
     if (last) gone(last);
     if (!one.met) { gone(one.tree); break; }
+    met += 1;
     assert.ok(known(one.tree), one.said);
     assert.match(one.said, /Warning: could not remove the temporary worktree \S+; it may remain \([^\n]+ (?:run this again; it takes the rest|the next run takes it away)\)/);
     last = one.tree;
   }
-  assert.ok(steps > 5, `it stopped at ${steps} steps`);
+  // Three files, at least two folders, the pointer file, the worktree and the folder around it.
+  assert.ok(met >= 8, `it stopped at ${met} steps`);
   const record = run(null);
   assert.match(record.said, /it may remain \(Git still has its record: fatal: stopped here; the next run drops it\)/);
   assert.ok(known(record.tree));

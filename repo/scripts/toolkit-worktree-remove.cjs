@@ -43,9 +43,10 @@ const CHANGED = 'something changed in it while it was being removed';
 const UNFINISHED = Object.freeze(['rebase-merge', 'rebase-apply', 'sequencer', 'modules', 'BISECT_START', 'MERGE_HEAD', 'MERGE_AUTOSTASH', 'CHERRY_PICK_HEAD', 'REVERT_HEAD', 'NOTES_MERGE_PARTIAL', 'NOTES_MERGE_REF', 'ADD_EDIT.patch', 'addp-hunk-edit.diff']);
 // Git leaves this one empty once a merge of notes is done.
 const NOTES = 'NOTES_MERGE_WORKTREE';
-// A move in a record of moves: from one commit to another. And a file that is a ref: it holds a name and nothing else.
+// A move in a record of moves: from one commit to another. And a line of a file that is a ref, or the list of what was
+// fetched there: a name, and in that list where it came from.
 const MOVE = /^([0-9a-f]{40,64}) ([0-9a-f]{40,64}) /;
-const ONE_NAME = /^[0-9a-f]{40,64}$/;
+const NAME = /^([0-9a-f]{40,64})(?:\t|$)/;
 // Names in one question to Git, so the command stays shorter than Windows allows.
 const NAMES_AT_ONCE = 400;
 // The note of a removal, in the worktree's Git folder: a line { commit, files }, then a line each time the removal stopped
@@ -123,17 +124,16 @@ class WorktreeRemoval {
   }
 
   // Every commit that the folder's own Git record names: both sides of each move in its records of moves, and each file
-  // that is a ref. Git cuts old moves from anywhere in such a record, so a commit may be left on one side of one line
-  // only. Without the record of the folder's own moves, or with an empty or a damaged one, nobody can tell. FETCH_HEAD is
-  // no ref in this sense: what it names was fetched, so another repository has it.
+  // that holds names and nothing else, such as ORIG_HEAD, FETCH_HEAD or a name somebody gave. Git cuts old moves from anywhere in such a record, so a commit may be left on one side of one line
+  // only. Without the record of the folder's own moves, or with an empty or a damaged one, nobody can tell.
   #names(at, what) {
     const read = file => this.#fs.readFileSync(file, 'utf8');
     const own = path.join(at, 'logs', 'HEAD');
     const records = [...(folderContents(path.dirname(own), { fs: this.#fs }) || [])].filter(([, mark]) => mark !== FOLDER).map(([file]) => file);
     if (!records.includes(own) || !read(own).trim()) keep(`${what} could not be read (its record of moves is missing or empty)`);
     const moves = records.flatMap(file => lines(read(file))).map(line => MOVE.exec(line) || keep(`${what} could not be read (its record of moves is damaged)`));
-    const refs = this.#fs.readdirSync(at).map(name => path.join(at, name)).filter(file => this.#fs.lstatSync(file).isFile()).map(file => read(file).trim()).filter(name => ONE_NAME.test(name));
-    return new Set([...moves.flatMap(([, from, to]) => [from, to]), ...refs]);
+    const refs = this.#fs.readdirSync(at).map(name => path.join(at, name)).filter(file => this.#fs.lstatSync(file).isFile()).map(file => lines(read(file)).map(line => NAME.exec(line))).filter(names => !names.includes(null)).flat();
+    return new Set([...moves, ...refs].flatMap(([, ...names]) => names));
   }
 
   // Each commit the record names must stay without it. One that Git does not have any more is lost already.
@@ -151,7 +151,7 @@ class WorktreeRemoval {
     while (others.length) {
       const there = lines(this.#ask(['rev-list', '--no-walk', '--ignore-missing', ...others.splice(0, NAMES_AT_ONCE)], { what }));
       const unsaved = there.find(commit => !saved.has(commit));
-      if (unsaved) keep(`commit ${unsaved.slice(0, 7)}, which it was on, ${this.#words.unsaved(unsaved.slice(0, 7))}`);
+      if (unsaved) keep(`commit ${unsaved.slice(0, 7)}, which its Git record names, ${this.#words.unsaved(unsaved.slice(0, 7))}`);
     }
   }
 

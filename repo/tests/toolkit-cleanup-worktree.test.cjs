@@ -45,7 +45,7 @@ const NO_COMMIT = '1'.repeat(40);
 const place = (tree, name) => path.resolve(tree, git(tree, 'rev-parse', '--git-path', name));
 
 // Each reason that Git's record of the folder gives ends with the other way out.
-const COMMIT = /^commit ([0-9a-f]{7}), which it was on, is not on any branch, tag or remote; to keep it, name it with git branch <name> \1, and run the clean-up again\. Once nobody needs it, git worktree remove --force takes the folder away$/;
+const COMMIT = /^commit ([0-9a-f]{7}), which its Git record names, is not on any branch, tag or remote; to keep it, name it with git branch <name> \1, and run the clean-up again\. Once nobody needs it, git worktree remove --force takes the folder away$/;
 const UNREAD = /^which commits it was on could not be read/;
 const DIRTY = /^it has uncommitted changes or untracked files$/;
 const UNLISTED = /^it holds a file or a repository that Git does not list$/;
@@ -62,10 +62,12 @@ const ROWS = [
   ['no commit is held here only', 'made and left right after the look', 'lost', { late: tree => away(tree, () => commit(tree)) }, COMMIT],
   ['no commit is held here only', 'git gc cut the move that made it, and left the one away from it', 'lost', { act: (tree) => {
     away(tree, () => commit(tree));
-    daysAgo(tree, 20, 40);
+    // The moves before that stay, as they do while the branch has their commits.
+    daysAgo(tree, 20, 40, 0);
     git(tree, 'reflog', 'expire', 'HEAD');
-    const [from, to] = fs.readFileSync(place(tree, 'logs/HEAD'), 'utf8').trimEnd().split('\n').at(-1).split(' ');
-    assert.ok(from !== to && !git(tree, 'log', '--walk-reflogs', '--format=%H', 'HEAD').includes(from), 'only the left side of a move names it');
+    const moves = fs.readFileSync(place(tree, 'logs/HEAD'), 'utf8').trimEnd().split('\n').map(move => move.split(' '));
+    const [from] = moves.at(-1);
+    assert.ok(moves.length > 1 && !moves.some(([before], index) => before === from && index < moves.length - 1) && !git(tree, 'log', '--walk-reflogs', '--format=%H', 'HEAD').includes(from), 'only the left side of a move names it');
   } }, COMMIT],
   ['no commit is held here only', 'somebody took the move that made it out of the record', 'lost', { act: (tree) => { away(tree, () => commit(tree)); git(tree, 'reflog', 'delete', 'HEAD@{1}'); } }, COMMIT],
   ['no commit is held here only', 'a line of that record is damaged', 'lost', { act: (tree) => { away(tree, () => commit(tree)); const log = place(tree, 'logs/HEAD'); const moves = fs.readFileSync(log, 'utf8').split('\n'); moves[2] = '\0'.repeat(moves[2].length); fs.writeFileSync(log, moves.join('\n')); } }, UNREAD],
@@ -76,7 +78,8 @@ const ROWS = [
   ['no commit is held here only', 'git does not have it any more, and the place before the last big move names it', 'same', { act: tree => fs.writeFileSync(place(tree, 'ORIG_HEAD'), `${NO_COMMIT}\n`) }, GOES],
   ['no commit is held here only', 'git does not have it any more, and a move names it', 'same', { act: (tree) => { const log = place(tree, 'logs/HEAD'); const [first] = fs.readFileSync(log, 'utf8').split('\n'); fs.appendFileSync(log, [[git(tree, 'rev-parse', 'HEAD'), NO_COMMIT], [NO_COMMIT, git(tree, 'rev-parse', 'HEAD')]].map(([from, to]) => `${from} ${to}${first.slice(81)}\n`).join('')); } }, GOES],
   ['no commit is held here only', 'the last message only speaks of it', 'same', { act: tree => fs.writeFileSync(place(tree, 'COMMIT_EDITMSG'), `This reverts commit ${loose(tree)}.\n`) }, GOES],
-  ['no commit is held here only', 'it was fetched from another repository', 'same', { act: tree => git(tree, 'fetch', '--quiet', shared.w.storeDir, 'main') }, GOES],
+  ['no commit is held here only', 'only the list of what was fetched there names it', 'lost', { act: tree => git(tree, 'fetch', '--quiet', shared.w.storeDir, 'main') }, COMMIT],
+  ['no commit is held here only', 'it was fetched from the remote, which has it', 'same', { act: tree => git(tree, 'fetch', '--quiet', 'origin') }, GOES],
   ['no commit is held here only', 'a branch has it', 'same', { act: tree => away(tree, () => { commit(tree); git(tree, 'branch', 'kept-by-a-branch'); }) }, GOES],
   ['no commit is held here only', 'a tag has it', 'same', { act: tree => away(tree, () => { commit(tree); git(tree, 'tag', 'kept-by-a-tag'); }) }, GOES],
 
