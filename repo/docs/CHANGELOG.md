@@ -1,5 +1,22 @@
 # Toolkit Changelog
 
+## 3.357.7
+
+### Fixed
+
+- **Old worktrees can go again:** `toolkit cleanup` kept a worktree for good once Git had emptied its record of moves, which Git does by itself after some weeks. An empty record names nothing now; a missing or damaged one still keeps the folder.
+- **An edit that `git status` shows always keeps the folder,** also when a Git filter takes it out of what Git compares, as with the results in a notebook.
+- **A stopped clean-up ends on a plain retry in two more cases:** when two ran at once, and when it stopped right after the empty folder of a submodule. Otherwise the line names the command that ends it.
+- **More work that exists nowhere else stays:** a file, a list of files or a tag text that only a name in the worktree keeps, and the Git record of a half-removed folder that somebody moved by hand.
+- **Each kept worktree's line says how to end it,** and so does the line of a branch whose worktree's folder is gone.
+- **The merge train and the controller's finish step drop only their own worktree's Git record,** never those of others, which can be the only ones that name a commit.
+- **A slow computer no longer looks like a refusal in `toolkit env`:** when Windows PowerShell does not answer in 30 seconds, making a folder private, copying to the clipboard and reading the key store each try once more for 60 seconds. If that is not enough, the message says that this computer ran out of time and to run the command again. Low memory is told apart from a refusal in the same way. A folder that truly cannot be made private is still refused, and nothing is written in it. The same holds for a folder that another program made in the meantime, and a link in its place stops the command.
+- **Moving `~/.codex/.env` away is safe to run again:** the file is limited to your account before it moves, so when that step fails the file is still where it was.
+- **Running a stopped save again finishes the key backup:** when a save stored a key and then stopped, the second run said that nothing had changed and the backup kept the old value. Toolkit now writes down which keys a save still owes the backup, by name only. The next save or `backup sync` puts them right, a deleted line leaves the backup too, and `backup status` names them until then.
+- **The CI check-up is right about ignores that nothing uses:** one for a whole folder is called unused although a workflow in it never runs on the default branch. One for a test config that is empty or of an unknown schema is no longer called unused, since nothing was read.
+- **The evidence store knows every form of a failed sign-in that setup knows:** a save that Git could not sign in for says so and stops, instead of trying again. A sign-in helper that could not reach the network, or had no memory to run, is still tried again, also when Git Credential Manager or `gh` says so in its own words.
+- **Fewer refused commands that only move to a folder they spell out:** the check that guards Toolkit's own folder refused most Bash lines that set a folder once (`S=/work/x; cd "$S/sub"`) as soon as the line also held a loop, a condition, a group or a here-document. Such a line now runs where every command in it is one the check reads for certain, every folder and word is known and none leads to Toolkit's folder. The repository's own top folder (`cd "$(git rev-parse --show-toplevel)"`) and a loop over folders it lists are read the same way, and text that a line only writes to a file is no longer read as a move. A folder that is set twice, read from input or given by another program is still refused.
+
 ## 3.357.6
 
 ### Fixed
