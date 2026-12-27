@@ -426,7 +426,7 @@ function carryReader({ transport, repository }) {
     for (const sha of path) {
       const parents = commits.get(sha);
       if (parents.length === 1) {
-        const { trainBumpFiles } = require('../../../repo/scripts/toolkit-issue-closure.cjs');
+        const { trainBumpFiles } = require('../../../repo/scripts/toolkit-train-bump.cjs');
         const changed = get(`repos/${repository}/commits/${sha}`).files;
         const carries = trainBumpFiles(changed) || ownNoteWording(sha, parents[0], changed, from, to);
         if (!carries) return { verdict: 'FULL' };

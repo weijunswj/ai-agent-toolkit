@@ -3101,7 +3101,7 @@ const QUEUED = 'QUEUED';
 // An agent UAT is at work for this long after its recorded start: nothing records a sign from one.
 const AGENT_UAT_HOURS = 24;
 // Queue # is last, so a reader that finds a cell by its place (Status, Waiting on) reads the same cells.
-const GRAPH_HEADER = ['| Task | Child # | Status | Waiting on | Last Updated (SGT) | Queue # |', '|---|---|---|---|---|---|'];
+const GRAPH_HEADER = [require('./issue-closure.cjs').PROGRAMME_GRAPH_HEADER, '|---|---|---|---|---|---|'];
 // The parent keeps this many COMPLETED rows, the most recent; older ones and every RETIRED row sit
 // in archive comments behind one link line.
 const GRAPH_COMPLETED_SHOWN = 10;
@@ -4521,7 +4521,7 @@ function prGraphLines(child, titles = null, outcome = null) {
   const under = [...gates.filter(gate => hidden(gate.on)).map(gate => gate.text), ...(hidden(trackedPr) ? own : []), ...(apart && (uatOn === null || hidden(uatOn)) ? [uatOn ? `${uat} on PR #${uatOn}` : uat] : [])];
   const merged = pr => (pr.state === 'MERGED' && isSha(pr.merge_sha) ? `[${shortSha(pr.merge_sha)}](https://github.com/${child.repository}/commit/${pr.merge_sha})` : '-');
   const earlier = finished.slice(PR_GRAPH_FINISHED);
-  return ['| PR Task | PR # | Status | Merged SHA |', '|---|---|---|---|',
+  return [require('./issue-closure.cjs').PR_GRAPH_HEADER, '|---|---|---|---|',
     ...shown.map(pr => `|${titleCell(titles?.get(pr.number))}|#${pr.number}|${status(pr)}|${merged(pr)}|`),
     // Older finished PRs: their count, with every number in a fold, so a long history never fills the page.
     ...(earlier.length ? ['', `<details><summary>Earlier: ${earlier.length} PR${earlier.length === 1 ? '' : 's'}</summary>`, '', earlier.map(pr => `#${pr.number}`).join(', '), '', '</details>'] : []),
@@ -10061,7 +10061,7 @@ class Reconciler {
     if (!uatState) return null;
     const { OwedTests } = require('./programme-owed-tests.cjs');
     const stored = issue => (this.snapshot ? this.store.snapshotDoc(this.snapshot, 'child', issue).doc : null);
-    return new OwedTests({ uatState, settled: CLOSABLE_UAT, prBody: pr => this.prBody(pr), comments: issue => this.reader.comments(issue), links: issues => this.reader.issuePullRequestLinks(issues, () => {}), extra: read => this.extraRead(read), stored, page: { findStateBlock, graphRowIssue, graphRowCells, shownRevisions } })
+    return new OwedTests({ uatState, settled: CLOSABLE_UAT, takenBack: OwedTests.takenBackBy(this.reader.transport, this.binding.repository), prBody: pr => this.prBody(pr), comments: issue => this.reader.comments(issue), links: issues => this.reader.issuePullRequestLinks(issues, () => {}), extra: read => this.extraRead(read), stored, page: { findStateBlock, graphRowIssue, graphRowCells, shownRevisions } })
       .of(closeCandidates(parent, docs, also), observed, observed.issues.get(parent.parent_issue)?.body);
   }
 

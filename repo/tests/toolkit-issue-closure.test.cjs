@@ -6,6 +6,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { closingReferences, IssueClosureGuard } = require('../../skills/github-program-reconciler/scripts/issue-closure.cjs');
 const adapter = require('../scripts/toolkit-issue-closure.cjs');
+const { trainBumpFiles } = require('../scripts/toolkit-train-bump.cjs');
 const { GitHubTransport } = require('../../skills/github-program-reconciler/scripts/programme-state.cjs');
 const { FakeGitHub } = require('./toolkit-programme-fake-github.cjs');
 const closing = require('./support/closing-facts.cjs');
@@ -857,7 +858,7 @@ function mergedTrain(github, number, { chain, start = MAIN, squash = false, comm
 // train may set `chain` and the other mergedTrain options (default: every row boarded, then a bump),
 // and `pulls` ({ <number>: { merged, head: { sha } } | null }) overrides how GitHub answers a row's
 // pull request (null: not found). A row that is no source otherwise reads as merged at its row head.
-function timelineGuard(sources, { trainBump = adapter.trainBumpFiles } = {}) {
+function timelineGuard(sources, { trainBump = trainBumpFiles } = {}) {
   const pulls = Object.assign({}, ...sources.map(source => source.pulls || {}));
   const github = new FakeGitHub({ repository: repo });
   github.addIssue(1);
@@ -1033,7 +1034,7 @@ test('the hook guard passes the UAT reader', () => {
   const adapter = require('../scripts/toolkit-issue-closure.cjs');
   const guard = adapter.guardFor(repo, process.cwd(), { ghPath: process.execPath });
   assert.equal(typeof guard.uatState, 'function');
-  assert.equal(guard.trainBump, adapter.trainBumpFiles);
+  assert.equal(guard.trainBump, trainBumpFiles);
 });
 
 // Closure matrix C: a merged OWNER_TEST_NEEDED PR stops holding a task once the task itself records
@@ -1118,7 +1119,7 @@ for (const [id, label, options, expected, pattern] of [
   ['M15', 'a comments read longer than the page bound', { comments: [{ body: ownerRecord() }, ...Array.from({ length: 100 }, () => ({ body: 'noise', at: 6 }))], maxPages: 1 }, 'unknown', /pagination was incomplete/],
   ['M18', 'two held PRs and a record for one', { sources: [{ number: 77, body: OWES }, { number: 78, body: OWES }], comments: [{ body: ownerRecord(77) }] }, 'refused', /merged PR #78, whose/],
   ['M18b', 'two held PRs and no record', { sources: [{ number: 77, body: OWES }, { number: 78, body: OWES }] }, 'refused',
-    /merged PR #77, #78, whose .* posts one comment per PR there whose first lines are `OWNER-UAT-RESULT: PR #77 PASSED` and `OWNER-UAT-RESULT: PR #78 PASSED` \(a record ID may go first\) and whose second line is `---`\. The merged PR's body stays as it is\. An edited record never counts/],
+    /merged PR #77, #78, whose .* posts one comment per PR there whose first lines are `OWNER-UAT-RESULT: PR #77 PASSED` and `OWNER-UAT-RESULT: PR #78 PASSED` \(a record ID may go first\) and whose second line is `---`\. Where another merged pull request took the whole change back, its record is `OWNER-UAT-RESULT: PR #<n> REVERTED by #<that one>`, then the same second line\. The merged PR's body stays as it is\. An edited record never counts/],
   ['M19', 'a PASSED record while the task page owes UAT', { issueBody: '<!-- AI-AGENT-TOOLKIT:programme-state:BEGIN STATE v2 toolkit=3.70.1 sha256=0123456789ab -->\n- Status: ACTIVE\n- UAT: PENDING; review: PASSED\n<!-- AI-AGENT-TOOLKIT:programme-state:END STATE -->', comments: [{ body: ownerRecord() }] }, 'refused', /records UAT PENDING/],
   ['M20', 'a held train and a record naming only its owing member', { sources: TRAIN_HELD, comments: [{ body: ownerRecord(948) }] }, 'refused', /merged PR #970, whose/],
   ['M21', 'a held train and a record naming the train', { sources: TRAIN_HELD, comments: [{ body: ownerRecord(970) }] }, 'allowed'],
@@ -1130,7 +1131,7 @@ for (const [id, label, options, expected, pattern] of [
   if (expected === 'refused' && !['M18b', 'M19'].includes(id)) {
     const held = id === 'M18' ? 78 : id === 'M20' ? 970 : 77;
     // The refusal names the record to post, never an edit of the merged PR's body.
-    assert.ok(result.reason.endsWith(`merged PR #${held}, whose UAT line is still OWNER_TEST_NEEDED: the owner's test is still owed. Keep it open and use Refs until the owner's pass is recorded on ${repo}#1: after the PR merged, an account with write access posts a comment there whose first line is \`OWNER-UAT-RESULT: PR #${held} PASSED\` (a record ID may go first) and whose second line is \`---\`. The merged PR's body stays as it is. ${EDITED_CLAUSE}`), result.reason);
+    assert.ok(result.reason.endsWith(`merged PR #${held}, whose UAT line is still OWNER_TEST_NEEDED: the owner's test is still owed. Keep it open and use Refs until the owner's pass is recorded on ${repo}#1: after the PR merged, an account with write access posts a comment there whose first line is \`OWNER-UAT-RESULT: PR #${held} PASSED\` (a record ID may go first) and whose second line is \`---\`. Where another merged pull request took the whole change back, its record is \`OWNER-UAT-RESULT: PR #${held} REVERTED by #<that one>\`, then the same second line. The merged PR's body stays as it is. ${EDITED_CLAUSE}`), result.reason);
     assert.doesNotMatch(result.reason, /makes that line UAT: PASSED/);
     assert.doesNotMatch(result.reason, new RegExp(`PR #${held === 77 ? 78 : 77}\\b`), 'only the held PR is named');
   }

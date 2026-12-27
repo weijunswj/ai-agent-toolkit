@@ -8,10 +8,11 @@
 // all ask here, and whoever opened a pull request, its line counts: that needs no GitHub login.
 //
 // A test is owed until something read says it is settled: a UAT recorded on the task at the pull request's head, or the
-// newest result that counts among the task's comments saying PASSED (issue-closure.cjs ownerTestResult, the closure
-// guard's own rule). A result whose author could not be read settles nothing.
+// newest result that counts among the task's comments saying PASSED, or that a named pull request took the change back
+// (issue-closure.cjs ownerTestSettled, the closure guard's own rule). A result that would settle it, by an author who could
+// not be read, is NOT_KNOWN, unless the page names that test already.
 
-const { ownerTestResult } = require('./issue-closure.cjs');
+const { IssueClosureGuard, ownerTestResult, ownerTestSettled } = require('./issue-closure.cjs');
 const { unlessUnread } = require('./writer-standing.cjs');
 const { PullReads } = require('./programme-job-heads.cjs');
 
@@ -47,8 +48,16 @@ class OwedTests {
   // programme-state.cjs issuePullRequestLinks. `extra(read)`: a read the pass can do without: null when it has none to
   // spare, or it failed. `stored(issue)`: the task's document as it stood when the pass began, or null. `page`: how the
   // parent page is read back (programme-state.cjs findStateBlock, graphRowIssue, graphRowCells, shownRevisions).
-  // `settled`: the recorded UAT states that settle a test (programme-state.cjs CLOSABLE_UAT).
-  constructor({ uatState, prBody, comments, links, extra, stored, page, settled }) { Object.assign(this, { uatState, prBody, comments, links, extra, stored, page, settled }); }
+  // `settled`: the recorded UAT states that settle a test (programme-state.cjs CLOSABLE_UAT). `takenBack`: takenBackBy's answer.
+  constructor({ uatState, prBody, comments, links, extra, stored, page, settled, takenBack }) { Object.assign(this, { uatState, prBody, comments, links, extra, stored, page, settled, takenBack }); }
+
+  // The closure guard's own reading of a pull request that took another back, null when it could not be read.
+  static takenBackBy(transport, repository) {
+    return (pr, by, at) => {
+      const guard = new IssueClosureGuard({ transport, repository, deadlineMs: 120000, trainBump: require('../../../repo/scripts/toolkit-train-bump.cjs').trainBumpFiles });
+      try { return guard.takenBack(pr, by, at); } catch { return null; }
+    };
+  }
 
   // The answers a command gives (`of`), read from GitHub now: a command has no pass behind it. Nothing is asked when no
   // task is finished, and what cannot be read is NOT_KNOWN, so running it again reads it.
@@ -57,7 +66,7 @@ class OwedTests {
     if (!uatState) return null;
     const pulls = new PullReads({ transport: reader.transport, repository: reader.repository, failure: state.ghFailure });
     const prBody = pr => { const page = pulls.page(pr.number); return page && (page.body || ''); };
-    const tests = new OwedTests({ uatState, prBody, settled: state.CLOSABLE_UAT, comments: issue => reader.comments(issue), links: issues => reader.issuePullRequestLinks(issues, () => {}),
+    const tests = new OwedTests({ uatState, prBody, settled: state.CLOSABLE_UAT, takenBack: OwedTests.takenBackBy(reader.transport, reader.repository), comments: issue => reader.comments(issue), links: issues => reader.issuePullRequestLinks(issues, () => {}),
       extra: ask => { try { return ask(); } catch (error) { if (!error.code) throw error; return null; } } });
     return tests.of(state.closeCandidates(parent, docs), { comments: new Map() });
   }
@@ -104,8 +113,9 @@ class OwedTests {
       const head = pr.head || (doc.pr?.number === pr.number ? doc.pr.head : null);
       if (head && doc.uat?.at_head === head && this.settled.includes(doc.uat.state)) continue;
       said ??= this.extra(() => this.comments(issue));
-      if (said && unlessUnread(() => ownerTestResult(said, pr.number) === 'PASSED', false)) continue;
-      if (pr.number === known || (line && said)) return pr.number;
+      const done = said ? ownerTestSettled(said, pr.number, { since: Date.parse(pr.merged_at) || -Infinity, takenBack: (...ask) => this.extra(() => this.takenBack(...ask)) }) : null;
+      if (done) continue;
+      if (pr.number === known || (line && done === false)) return pr.number;
       sure = false;
     }
     return sure ? undefined : NOT_KNOWN;

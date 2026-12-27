@@ -4,7 +4,7 @@
 // shipped with the copyable skill; transport and policy are explicit constructor inputs.
 const REPOSITORY = /^[a-z0-9_.-]+\/[a-z0-9_.-]+$/i;
 const { performance } = require('node:perf_hooks');
-const { WriterStanding, lastCounted } = require('./writer-standing.cjs');
+const { WriterStanding, lastCounted, unlessUnread, writes } = require('./writer-standing.cjs');
 const KEYWORD = '\\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\\b';
 const TARGET = '(?:https://github\\.com/[a-z0-9_.-]+/[a-z0-9_.-]+/(?:issues|pull)/[1-9][0-9]*(?:#[a-z0-9_-]+)?|GH-0*[1-9][0-9]*|(?:[a-z0-9_.-]+/[a-z0-9_.-]+)?#0*[1-9][0-9]*)(?![a-z0-9_/#-])';
 const MARKDOWN = `\\[[^\\]\\r\\n]*\\]\\([ \\t]*(${TARGET})[ \\t]*\\)`;
@@ -76,6 +76,19 @@ function owedUat(body) {
   return null;
 }
 
+// The pull requests a PR body reverts with GitHub's own words (`Reverts #n` or `Reverts owner/repo#n`
+// for `repository`), as numbers. `whole`: only those on a line of their own, as GitHub writes it, so `Reverts #n (part)` is none.
+function revertsOf(body, repository = '', { whole = false } = {}) {
+  const own = String(repository).toLowerCase();
+  return [...String(body ?? '').matchAll(whole ? /^Reverts (?:([\w.-]+\/[\w.-]+))?#([1-9][0-9]*)[ \t]*\r?$/gim : /^Reverts (?:([\w.-]+\/[\w.-]+))?#([1-9][0-9]*)\b/gim)]
+    .filter(match => !match[1] || match[1].toLowerCase() === own).map(match => Number(match[2]));
+}
+// The head of a programme parent page's table of tasks.
+const PROGRAMME_GRAPH_HEADER = '| Task | Child # | Status | Waiting on | Last Updated (SGT) | Queue # |';
+// And of a task page's table of pull requests, which a parent page never has.
+const PR_GRAPH_HEADER = '| PR Task | PR # | Status | Merged SHA |';
+// Whether a page is a programme parent's. Its tasks may be unlinked by the time it is finished, so its children do not tell.
+const isParentPage = body => !String(body || '').includes(PR_GRAPH_HEADER) && [...String(body || '').matchAll(STATE_BLOCK)].some(block => block[1].includes(PROGRAMME_GRAPH_HEADER));
 // The pull requests the task page's own PR GRAPH lists (programme-state.cjs prGraphLines): one to a table row, and the
 // older finished ones as one line of numbers.
 function graphPrs(body) {
@@ -154,7 +167,9 @@ function trainOwing(body) {
 // record as first posted counts: `at` is its posting time, and a record edited after posting (its
 // update time differs from its posting time, or is missing) never releases, so it reads as FAILED
 // and keeps the hold from its posting time; a change means posting a new record (owner decision).
-const OWNER_TEST_RECORD = /^(?:[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)*-[1-9][0-9]* )?OWNER-UAT-(?:RESULT|RERUN): PR #([1-9][0-9]*) (PASSED|FAILED)(?: at [0-9a-f]{40})?$/;
+// `REVERTED by #<m>` in place of the verdict says pull request #m took the whole change back, so there is nothing left to test: it
+// counts only while that is so on GitHub (IssueClosureGuard takenBack). `by` is then #m.
+const OWNER_TEST_RECORD = /^(?:[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)*-[1-9][0-9]* )?OWNER-UAT-(?:RESULT|RERUN): PR #([1-9][0-9]*) (?:(PASSED|FAILED)(?: at [0-9a-f]{40})?|(REVERTED) by #([1-9][0-9]*))$/;
 function ownerTestRecord(comment) {
   const login = comment?.user?.login;
   if (typeof login !== 'string' || typeof comment.body !== 'string') return null;
@@ -163,17 +178,34 @@ function ownerTestRecord(comment) {
   const pr = Number(match?.[1]);
   const at = Date.parse(comment.created_at);
   if (!match || second !== '---' || !Number.isSafeInteger(pr) || !Number.isFinite(at)) return null;
-  return { pr, verdict: Date.parse(comment.updated_at) === at ? match[2] : 'FAILED', at };
+  return { pr, verdict: Date.parse(comment.updated_at) === at ? match[2] || match[3] : 'FAILED', at, ...(match[4] ? { by: Number(match[4]) } : {}) };
 }
+// The records for pull request #`pr` dated at or after `since`, oldest first (of two at one time FAILED is the later).
+const ownerTestRecords = (comments, pr, since) => (Array.isArray(comments) ? comments : []).map(comment => ({ comment, record: ownerTestRecord(comment) }))
+  .filter(({ record }) => record?.pr === pr && record.at >= since)
+  .sort((a, b) => a.record.at - b.record.at || (a.record.verdict === 'FAILED') - (b.record.verdict === 'FAILED'));
 
 // What the newest record for pull request #`pr`, dated at or after `since` and written by an account that can write
-// here, says: PASSED or FAILED (a tie goes to FAILED), or null with none. Its author is asked last (writer-standing.cjs),
+// here, says: PASSED, FAILED (a tie goes to FAILED) or REVERTED, or null with none. Its author is asked last (writer-standing.cjs),
 // once it is a record for that very pull request; one that could not be read throws WriterUnread.
 function ownerTestResult(comments, pr, since = -Infinity) {
-  const found = (Array.isArray(comments) ? comments : []).map(comment => ({ comment, record: ownerTestRecord(comment) }))
-    .filter(({ record }) => record?.pr === pr && record.at >= since)
-    .sort((a, b) => a.record.at - b.record.at || (a.record.verdict === 'FAILED') - (b.record.verdict === 'FAILED'));
-  return lastCounted(found)?.record.verdict ?? null;
+  return lastCounted(ownerTestRecords(comments, pr, since))?.record.verdict ?? null;
+}
+
+// Whether those records settle the owner's test of #`pr`: true, false, or null where that hangs on something not read. The newest
+// record that counts decides. One that would settle it, by an account whose permission could not be read, leaves the answer open
+// unless an older one gives the same; one that would not keeps the test owed. `takenBack(pr, by, at)` answers for a REVERTED record.
+function ownerTestSettled(comments, pr, { since = -Infinity, takenBack }) {
+  let open = false;
+  for (const { comment, record } of ownerTestRecords(comments, pr, since).reverse()) {
+    const counts = unlessUnread(() => writes(comment), null);
+    if (counts === false) continue;
+    const settles = record.verdict === 'REVERTED' ? takenBack(pr, record.by, record.at) : record.verdict === 'PASSED';
+    if (settles === false) return open ? null : false;
+    if (counts && settles) return true;
+    open = true;
+  }
+  return open ? null : false;
 }
 
 // The train's own commits (trainShape). GitHub lists at most 250 commits for a pull request and 300
@@ -181,6 +213,8 @@ function ownerTestResult(comments, pr, since = -Infinity) {
 const SHA40 = /^[0-9a-f]{40}$/;
 const MAX_TRAIN_COMMITS = 250;
 const MAX_COMMIT_FILES = 300;
+// The most files GitHub lists for one pull request; a list that long may be cut.
+const MAX_PR_FILES = 3000;
 const lower = value => (typeof value === 'string' ? value.toLowerCase() : '');
 function parentShas(parents) {
   if (!Array.isArray(parents)) return null;
@@ -218,7 +252,7 @@ function testOwed(target, waiting, how = '') {
   const lines = waiting.map(pr => `\`OWNER-UAT-RESULT: PR #${pr} PASSED\``);
   const post = lines.length === 1 ? `after the PR merged, an account with write access posts a comment there whose first line is ${lines[0]}`
     : `after the PRs merged, an account with write access posts one comment per PR there whose first lines are ${lines.slice(0, -1).join(', ')} and ${lines[lines.length - 1]}`;
-  return `Issue ${target.repository}#${target.number} is referenced by merged PR ${waiting.map(pr => `#${pr}`).join(', ')}, whose UAT line is still OWNER_TEST_NEEDED: the owner's test is still owed. Keep it open${how} until the owner's pass is recorded on ${target.repository}#${target.number}: ${post} (a record ID may go first) and whose second line is \`---\`. The merged PR's body stays as it is. An edited record never counts, and stripping a footer edits it, so post a fresh record through a route that adds no footer instead of editing one.`;
+  return `Issue ${target.repository}#${target.number} is referenced by merged PR ${waiting.map(pr => `#${pr}`).join(', ')}, whose UAT line is still OWNER_TEST_NEEDED: the owner's test is still owed. Keep it open${how} until the owner's pass is recorded on ${target.repository}#${target.number}: ${post} (a record ID may go first) and whose second line is \`---\`. Where another merged pull request took the whole change back, its record is \`OWNER-UAT-RESULT: PR #${waiting.length === 1 ? waiting[0] : '<n>'} REVERTED by #<that one>\`, then the same second line. The merged PR's body stays as it is. An edited record never counts, and stripping a footer edits it, so post a fresh record through a route that adds no footer instead of editing one.`;
 }
 
 class IssueClosureGuard {
@@ -247,20 +281,9 @@ class IssueClosureGuard {
   // one GitHub's timeline does not name (linked by hand) is read by its number.
   ownerTestPrs(repository, number, budget, own = null) {
     if (typeof this.uatState !== 'function') return [];
-    const events = this.pages(`repos/${repository}/issues/${number}/timeline`, budget);
-    const merged = new Map(), named = new Set();
-    for (const event of events) {
-      if (event?.event !== 'cross-referenced') continue;
-      const source = event.source?.issue;
-      if (!source?.pull_request || !Number.isSafeInteger(source.number)) continue;
-      const from = /^https:\/\/api\.github\.com\/repos\/([^/]+\/[^/]+)\//.exec(source.repository_url ? `${source.repository_url}/` : '')?.[1]?.toLowerCase();
-      if (from !== repository.toLowerCase()) continue;
-      named.add(source.number);
-      if (!source.pull_request.merged_at) continue;
-      merged.set(source.number, { body: typeof source.body === 'string' ? source.body : '', merged_at: source.pull_request.merged_at });
-    }
+    const { merged, named } = this.linkedPrs(repository, number, budget);
     for (const pr of own || []) {
-      const page = named.has(pr) ? null : this.get(`repos/${repository}/pulls/${pr}`, budget);
+      const page = named.has(pr) ? null : this.get(`repos/${repository}/pulls/${pr}`, budget, { missing: true });
       if (page?.merged_at) merged.set(pr, { body: page.body || '', merged_at: page.merged_at });
     }
     const found = new Set();
@@ -271,6 +294,9 @@ class IssueClosureGuard {
       // member it references here was carried by the train, owes nothing by its own strict UAT line
       // (NOT_REQUIRED or PASSED) and is not named by the train's line as owing the owner's test.
       const rows = mergeTrainRows(body);
+      // An explicit close (`own`) leaves out a train that really carried a pull request counted here, as the programme page does
+      // (programme-state.cjs withoutCarriers): the member answers for itself.
+      if (own && rows?.some(row => row.pr !== pr && trainCarried({ state: 'MERGED', merged_at }, asMerged(merged.get(row.pr)), row.head))) continue;
       if (rows) {
         const owing = trainOwing(body);
         const train = { state: 'MERGED', merged_at };
@@ -286,6 +312,43 @@ class IssueClosureGuard {
     return [...found].filter(pr => !passed.has(pr)).sort((a, b) => a - b);
   }
 
+  // This repository's pull requests that GitHub's timeline of issue or pull request #`number` names: `merged`, Map(number ->
+  // { body, merged_at }), and `named`, every number, merged or not.
+  linkedPrs(repository, number, budget) {
+    const events = this.pages(`repos/${repository}/issues/${number}/timeline`, budget);
+    const merged = new Map(), named = new Set();
+    for (const event of events) {
+      if (event?.event !== 'cross-referenced') continue;
+      const source = event.source?.issue;
+      if (!source?.pull_request || !Number.isSafeInteger(source.number)) continue;
+      const from = /^https:\/\/api\.github\.com\/repos\/([^/]+\/[^/]+)\//.exec(source.repository_url ? `${source.repository_url}/` : '')?.[1]?.toLowerCase();
+      if (from !== repository.toLowerCase()) continue;
+      named.add(source.number);
+      if (!source.pull_request.merged_at) continue;
+      merged.set(source.number, { body: typeof source.body === 'string' ? source.body : '', merged_at: source.pull_request.merged_at });
+    }
+    return { merged, named };
+  }
+
+  // Whether pull request #`by` took the whole change of #`pr` back and that still stands, for a record posted `at` (ms). It is
+  // merged, after #`pr` and before the record; its body has GitHub's own line `Reverts #<pr>`, alone on it; it changes every file
+  // #`pr` changed, on the same base branch, version stamps and changelog notes aside (`trainBump`: a release folds those); and
+  // every later merged pull request that reverts it, in part or whole, was itself taken back whole. A read that fails throws.
+  takenBack(pr, by, at, repository = this.repository, budget = this.budget()) {
+    const [done, undo] = [pr, by].map(number => this.get(`repos/${repository}/pulls/${number}`, budget, { missing: true }));
+    if (!done?.merged_at || !undo?.merged_at || done.base?.ref !== undo.base?.ref || !revertsOf(undo.body, repository, { whole: true }).includes(pr)) return false;
+    if (!(Date.parse(done.merged_at) < Date.parse(undo.merged_at) && Date.parse(undo.merged_at) <= at)) return false;
+    const [changed, back] = [pr, by].map(number => this.pages(`repos/${repository}/pulls/${number}/files`, budget));
+    const touched = new Set(back.flatMap(file => [file?.filename, file?.previous_filename]));
+    const left = changed.filter(file => [file?.filename, file?.previous_filename].some(name => name && !touched.has(name)));
+    if (!changed.length || changed.length >= MAX_PR_FILES || left.length && !(typeof this.trainBump === 'function' && this.trainBump(left) === true)) return false;
+    // Each step looks only at later merges, so it ends.
+    const reverters = (number, since, how) => [...this.linkedPrs(repository, number, budget).merged]
+      .filter(([, { body, merged_at }]) => Date.parse(merged_at) > Date.parse(since) && revertsOf(body, repository, how).includes(number));
+    return reverters(by, undo.merged_at).every(([next, { merged_at }]) => reverters(next, merged_at, { whole: true })
+      .some(([fix]) => this.takenBack(next, fix, Infinity, repository, budget)));
+  }
+
   // The held PRs ([pr, merged_at]) whose owner test the task's own comments record as passed: the
   // newest record naming the PR, dated at or after its merge, says PASSED (a tie goes to FAILED). A
   // record releases only the PR it names, on the task it sits on. One paged read of the task's
@@ -297,9 +360,15 @@ class IssueClosureGuard {
     const earliest = Math.min(...[...merges.values()].filter(Number.isFinite));
     // Whole seconds, rounded down, so the read never starts after the merge.
     const since = Number.isFinite(earliest) ? `since=${new Date(earliest).toISOString().replace(/\.\d{3}Z$/, 'Z')}&` : '';
-    const writers = new WriterStanding({ ask: login => ({ status: 200, json: this.get(`repos/${repository}/collaborators/${login}/permission`, budget) }), stops: () => true });
+    let failed = null;
+    const writers = new WriterStanding({ ask: login => ({ status: 200, json: this.get(`repos/${repository}/collaborators/${login}/permission`, budget) }), stops: error => { failed ||= error; return error?.ownTime === true; } });
     const comments = writers.bind(this.pages(`repos/${repository}/issues/${number}/comments`, budget, since));
-    return new Set([...merges].filter(([pr, merged]) => ownerTestResult(comments, pr, merged) === 'PASSED').map(([pr]) => pr));
+    const takenBack = (pr, by, at) => this.takenBack(pr, by, at, repository, budget);
+    return new Set([...merges].filter(([pr, merged]) => {
+      const settled = ownerTestSettled(comments, pr, { since: merged, takenBack });
+      if (settled === null) throw failed || new Error(`Who posted the owner's result for PR #${pr} on #${number} could not be read.`);
+      return settled;
+    }).map(([pr]) => pr));
   }
 
   // A table and merge times can still be pasted. Each member must have merged at the head its row
@@ -488,6 +557,8 @@ class IssueClosureGuard {
     if (result.status !== 'allowed' || issue.state !== 'open' || issue.pull_request) return result;
     const owed = owedUat(issue.body);
     if (owed) return { status: 'refused', reason: uatOwed(target, owed) };
+    // A parent owes no test itself: its table lists tasks, each checked when it closed, and its timeline can be too long to read.
+    if (isParentPage(issue.body)) return result;
     try {
       const waiting = this.ownerTestPrs(repository, number, budget, graphPrs(issue.body));
       return waiting.length ? { status: 'refused', reason: testOwed(target, waiting) } : result;
@@ -583,4 +654,4 @@ class IssueClosureGuard {
     } catch (error) { return unknown(error?.ownTime ? `${error.message} Retry the same command.` : `PR metadata or commits could not be read completely. ${error.message} Retry with a current explicit PR and head.`); }
   }
 }
-module.exports = { BOARDED, closingReferences, unprovedClosing, owedUat, ownerTestResult, mergeTrainRows, mergeTrainMembers, mainCheckMayStart, patchChanges, trainCarried, TRAIN_MERGE_WINDOW_MS, IssueClosureGuard };
+module.exports = { BOARDED, revertsOf, PROGRAMME_GRAPH_HEADER, PR_GRAPH_HEADER, closingReferences, unprovedClosing, owedUat, ownerTestResult, ownerTestSettled, mergeTrainRows, mergeTrainMembers, mainCheckMayStart, patchChanges, trainCarried, TRAIN_MERGE_WINDOW_MS, IssueClosureGuard };

@@ -60,11 +60,16 @@ function world() {
     const answer = closure.issueClosureDecision({ tool_name: 'Bash', tool_input: { command }, cwd: ROOT }, { transport: fx.deps().transport });
     return !answer ? 'goes through' : answer.status === 'unknown' ? 'unread' : /merged PR (#\d+(?:, #\d+)*)/.exec(answer.deny)?.[1] ?? answer.deny;
   };
-  // What GitHub's timeline of the task gives the closure guard: every pull request linked to it.
+  // What GitHub's timeline gives the closure guard: every pull request linked to the task, and for any other number those whose
+  // body names it. `changed`: the files a pull request changed, one of its own unless a test says otherwise.
+  fx.changed = new Map();
+  fx.revert = (number, of, files = fx.changed.get(of) || [`f${of}.js`], line = `Reverts #${of}`, land = true) => { fx.changed.set(number, files); if (land) fx.land(number, FREE.replace('UAT: NOT', `${line}\n\nUAT: NOT`)); else fx.openPr(number, FREE.replace('UAT: NOT', `${line}\n\nUAT: NOT`)); };
   const plain = fx.github.request.bind(fx.github);
   fx.github.request = (method, endpoint, body, options) => {
-    if (method !== 'GET' || !/\/timeline\?/.test(endpoint)) return plain(method, endpoint, body, options);
-    return { status: 200, json: (/\/issues\/30\//.test(endpoint) ? fx.timeline : []).map(number => { const pr = fx.github.prs.get(number); return { event: 'cross-referenced', source: { issue: { number, body: pr.body, repository_url: 'https://api.github.com/repos/acme/app', pull_request: { merged_at: pr.merged ? pr.mergedAt : null } } } }; }) };
+    const files = /\/pulls\/(\d+)\/files\?/.exec(endpoint), of = Number(/\/issues\/(\d+)\/timeline\?/.exec(endpoint)?.[1]);
+    if (method === 'GET' && files) return { status: 200, json: (fx.changed.get(Number(files[1])) || [`f${files[1]}.js`]).map(file => (typeof file === 'string' ? { filename: file, status: 'modified', patch: '@@ -1 +1 @@\n-a\n+b' } : file)) };
+    if (method !== 'GET' || !of) return plain(method, endpoint, body, options);
+    return { status: 200, json: (of === TASK ? fx.timeline : [...fx.github.prs.keys()].filter(number => new RegExp(`#${of}\\b`).test(fx.github.prs.get(number).body))).map(number => { const pr = fx.github.prs.get(number); return { event: 'cross-referenced', source: { issue: { number, body: pr.body, repository_url: 'https://api.github.com/repos/acme/app', pull_request: { merged_at: pr.merged ? pr.mergedAt : null } } } }; }) };
   };
   return fx;
 }
@@ -216,6 +221,74 @@ const BREAKS = {
     }, '60 70'],
   ],
 };
+// ---- the first review's findings, and every other way found to break the rule behind each ----
+
+const mate = (fx, verdict, association = 'CONTRIBUTOR') => { fx.github.permissions.set('mate', 'write'); fx.result(verdict, 60, { login: 'mate', association }); fx.fails = (method, endpoint) => /collaborators\/.+\/permission/.test(endpoint); };
+const carried = () => { const fx = owed(60); fx.land(62, TRAIN); fx.github.prs.get(60).mergedAt = fx.now(); return fx; };
+// The parent, every task of it closed, closed by hand.
+const parent = change => { const fx = ready(); for (const [number, issue] of fx.github.issues) if (number !== 421) issue.state = 'closed'; change?.(fx); return fx.close('gh issue close 421 -R acme/app'); };
+const listed = (fx, row) => { const issue = fx.github.issues.get(TASK); issue.body = issue.body.replace('|---|---|---|---|\n', `|---|---|---|---|\n${row}\n`); assert.ok(issue.body.includes(row)); return fx.close(); };
+const said = (fx, by = 61, number = 60) => { fx.result(`REVERTED by #${by}`, number); return fx; };
+const reverted = (...revert) => { const fx = owed(60); fx.revert(61, 60, ...revert); return said(fx); };
+Object.assign(BREAKS, {
+  'M1 and M3, a close is refused only for a test really owed on this task\'s own work': [
+    ['a pass posted before the pull request merged', () => { const fx = ready(); fx.openPr(60, OWES); fx.timeline.push(60); fx.github.issuePrLinks.set(TASK, { timeline: [60] }); fx.result('PASSED'); fx.later(MINUTE); fx.merge(60); return both(fx); }, '60 #60'],
+    ['a train whose member the owner passed', () => { const fx = carried(); fx.result('PASSED'); return both(fx); }, 'close goes through'],
+    ['the same train, the member not passed', () => both(carried()), '60 #60'],
+    ['the same train, the member failed', () => { const fx = carried(); fx.result('FAILED'); return both(fx); }, '60 #60'],
+    ['a table naming a member that landed a day before', () => { const fx = owed(60); fx.result('PASSED'); fx.later(24 * HOUR); fx.land(62, TRAIN); return both(fx); }, '62 #62'],
+    ['a member of a train, the train itself not linked', () => { const fx = owed(60); fx.result('PASSED'); return both(fx); }, 'close goes through'],
+    ['a finished parent: its rows are tasks', () => parent(), 'goes through'],
+    ['a finished parent with a timeline too long to read', () => parent(fx => { fx.fails = (method, endpoint) => /issues\/421\/timeline/.test(endpoint); }), 'goes through'],
+    ['the same parent, its done tasks unlinked', () => { const fx = ready(); const plain = fx.github.request.bind(fx.github); fx.fails = (method, endpoint) => /issues\/421\/timeline/.test(endpoint); fx.github.request = (method, endpoint, ...rest) => { const answer = plain(method, endpoint, ...rest); return /issues\/421\/sub_issues/.test(endpoint) ? { status: 200, json: [] } : /issues\/421$/.test(endpoint) ? { ...answer, json: { ...answer.json, sub_issues_summary: { total: 0 } } } : answer; }; return fx.close('gh issue close 421 -R acme/app'); }, 'goes through'],
+    ['a task page with a parent\'s table pasted in', () => { const fx = owed(60); const issue = fx.github.issues.get(TASK); issue.body = issue.body.replace(/(<!-- AI-AGENT-TOOLKIT:programme-state:END STATE -->)/, '| Task | Child # | Status | Waiting on | Last Updated (SGT) | Queue # |\n|---|---|---|---|---|---|\n|x|#31|DONE|-|-|-|\n$1'); return fx.close(); }, '#60'],
+    ['a parent with a task still open', () => parent(fx => { fx.github.issues.get(30).state = 'open'; }), /open/],
+    ['a pull request closed and never merged', () => { const fx = ready(); fx.openPr(61, OWES); fx.github.prs.get(61).state = 'CLOSED'; fx.timeline.push(61); return both(fx); }, 'close goes through'],
+    ['a deleted one on the page', () => listed(ready(), '|-|#99|MERGED|-|'), 'goes through'],
+    ['one of another repository', () => listed(ready(), '|-|other/app#60|MERGED|-|'), 'goes through'],
+    ['a very old one with no UAT line', () => { const fx = ready(); fx.land(61, 'Refs #30'); return both(fx); }, 'close goes through'],
+    ['one on the page that could not be read', () => { const fx = ready(); fx.byHand(60); fx.down('pulls'); return fx.close(); }, 'unread'],
+    ['one that owes behind a closed one and a train', () => { const fx = carried(); fx.openPr(63, FREE); fx.github.prs.get(63).state = 'CLOSED'; fx.timeline.push(63); return both(fx); }, '60 #60'],
+  ],
+  'M2, a result nobody could judge is not read yet': [
+    ['a pass', () => { const fx = owed(60); mate(fx, 'PASSED'); return `${both(fx)} | ${fx.everywhere()}`; }, 'unread unread | unread unread unread | - - - -'],
+    ['the same, one good read later', () => { const fx = owed(60); mate(fx, 'PASSED'); fx.sweep(); fx.down(); return `${both(fx)} | ${fx.everywhere()}`; }, `close goes through | ${READY}`],
+    ['a pass, over an older pass that counts', () => { const fx = owed(60); fx.result('PASSED'); mate(fx, 'PASSED'); return both(fx); }, 'close goes through'],
+    ['a pass, over an older failure that counts', () => { const fx = owed(60); fx.result('FAILED'); mate(fx, 'PASSED'); return both(fx); }, 'unread unread'],
+    ['a failure, over an older pass that counts', () => { const fx = owed(60); fx.result('PASSED'); mate(fx, 'FAILED'); return both(fx); }, '60 #60'],
+    ['a pass, the page naming the test already', () => { const fx = owed(60); fx.sweep(); mate(fx, 'PASSED'); return both(fx); }, '60 unread'],
+    ['an organisation\'s cloud sweep', () => { const fx = owed(60); mate(fx, 'PASSED'); const seen = [fx.cloud(), fx.cloud()]; fx.down(); return [...seen, fx.cloud()].join(' '); }, 'unread unread close'],
+    ['a pass that counts, with one nobody could judge on another pull request', () => { const fx = owed(60, 61); fx.result('PASSED', 61); mate(fx, 'PASSED'); return fx.sweep(); }, 'unread'],
+    ['somebody without write access, read', () => { const fx = owed(60); mate(fx, 'PASSED'); fx.down(); fx.github.permissions.set('mate', 'read'); return both(fx); }, '60 #60'],
+  ],
+  'M4, a change taken back whole owes no test, and only then': [
+    ['reverted and recorded', () => { const fx = reverted(); return `${both(fx)} | ${fx.everywhere()}`; }, `close goes through | ${READY}`],
+    ['reverted, and nobody recorded it', () => { const fx = owed(60); fx.revert(61, 60); return both(fx); }, '60 #60'],
+    ['a part taken back, said in the line', () => both(reverted(undefined, 'Reverts #60 (part)')), '60 #60'],
+    ['a part taken back: one file of two', () => { const fx = owed(60); fx.changed.set(60, ['a.js', 'b.js']); fx.revert(61, 60, ['a.js']); return both(said(fx)); }, '60 #60'],
+    ['whole, but for a changelog note a release folded', () => { const fx = owed(60); fx.changed.set(60, ['a.js', { filename: 'repo/docs/changelog.d/x.md', status: 'added', patch: '@@ -0,0 +1 @@\n+### Fixed' }]); fx.revert(61, 60, ['a.js']); return both(said(fx)); }, 'close goes through'],
+    ['a revert that is not merged', () => { const fx = owed(60); fx.revert(61, 60, undefined, undefined, false); return said(fx).close(); }, '#60'],
+    ['a revert closed unmerged', () => { const fx = owed(60); fx.revert(61, 60, undefined, undefined, false); fx.github.prs.get(61).state = 'CLOSED'; return both(said(fx)); }, '60 #60'],
+    ['a revert itself reverted', () => { const fx = reverted(); fx.sweep(); fx.revert(63, 61); return both(fx); }, '60 #60'],
+    ['a revert itself reverted in part', () => { const fx = reverted(); fx.revert(63, 61, undefined, 'Reverts #61 (part)'); return both(fx); }, '60 #60'],
+    ['a revert whose own revert was reverted too', () => { const fx = reverted(); fx.revert(63, 61); fx.revert(64, 63); return both(fx); }, 'close goes through'],
+    ['a revert whose own revert was reverted only in part', () => { const fx = reverted(); fx.revert(63, 61); fx.revert(64, 63, undefined, 'Reverts #63 (part)'); return both(fx); }, '60 #60'],
+    ['a revert whose own revert was reverted, and that one too', () => { const fx = reverted(); fx.revert(63, 61); fx.revert(64, 63); fx.revert(65, 64); return both(fx); }, '60 #60'],
+    ['a revert merged into another branch', () => { const fx = reverted(); fx.github.prs.get(61).base = 'release'; return both(fx); }, '60 #60'],
+    ['two that revert each other in their words', () => { const fx = reverted(undefined, 'Reverts #60\nReverts #63'); fx.revert(63, 61); return both(fx); }, '60 #60'],
+    ['a revert whose own revert is only open', () => { const fx = reverted(); fx.revert(63, 61, undefined, undefined, false); return fx.close(); }, 'goes through'],
+    ['the record names a pull request that reverts another', () => { const fx = owed(60); fx.revert(61, 59); return both(said(fx)); }, '60 #60'],
+    ['the record names a pull request that does not exist', () => both(said(owed(60), 99)), '60 #60'],
+    ['recorded before the revert merged', () => { const fx = said(owed(60)); fx.later(MINUTE); fx.revert(61, 60); return both(fx); }, '60 #60'],
+    ['recorded by somebody without write access', () => { const fx = owed(60); fx.revert(61, 60); fx.github.permissions.set('passer', 'read'); fx.result('REVERTED by #61', 60, { login: 'passer', association: 'NONE' }); return both(fx); }, '60 #60'],
+    ['a newer failure after it', () => { const fx = reverted(); fx.result('FAILED'); return both(fx); }, '60 #60'],
+    ['one of two taken back', () => { const fx = owed(60, 65); fx.revert(61, 60); return both(said(fx)); }, '65 #65'],
+    ['the revert owes a test of its own', () => { const fx = owed(60); fx.land(61, OWES.replace('UAT: OWNER', 'Reverts #60\n\nUAT: OWNER')); fx.changed.set(61, ['f60.js']); return both(said(fx)); }, '61 #61'],
+    ['its files cannot be read', () => { const fx = reverted(); fx.fails = (method, endpoint) => /\/files\?/.test(endpoint); return both(fx); }, 'unread unread'],
+    ['another repository\'s pull request of the same number', () => both(reverted(undefined, 'Reverts other/app#60')), '60 #60'],
+    ['this repository named in the line, as GitHub writes it', () => both(reverted(undefined, 'Reverts acme/app#60')), 'close goes through'],
+  ],
+});
 for (const [place, inputs] of Object.entries(BREAKS)) for (const [what, run, expected] of inputs) test(`BREAKS ${place}: ${what}`, () => {
   let got; try { got = run(); } catch (error) { got = `${error.code || error.name}: ${error.message}`; }
   if (expected instanceof RegExp) assert.match(got, expected); else assert.equal(got, expected);

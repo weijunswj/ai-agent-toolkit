@@ -16,6 +16,7 @@
 // Default-deny: nothing is inferred from free text. Pure functions only.
 
 const layout = require('./programme-page-layout.cjs');
+const { revertsOf } = require('./issue-closure.cjs');
 
 const LINE = /^Rows(?: #([1-9][0-9]{0,8}))?: (.+)$/;
 const ITEM = /^([1-9][0-9]{0,3})(?: \((part|undo|dropped|moved #([1-9][0-9]{0,8}))\))?$/;
@@ -185,14 +186,6 @@ function rowRecords(entries, task) {
     }
   }
   return byRow;
-}
-
-// The pull requests a PR body reverts with GitHub's own words (`Reverts #n` or `Reverts owner/repo#n`
-// for `repository`), as numbers.
-function revertsOf(body, repository = '') {
-  const own = String(repository).toLowerCase();
-  return [...String(body ?? '').matchAll(/^Reverts (?:([\w.-]+\/[\w.-]+))?#([1-9][0-9]*)\b/gim)]
-    .filter(match => !match[1] || match[1].toLowerCase() === own).map(match => Number(match[2]));
 }
 
 // A task's rows, set once its scope is confirmed (programme.cjs rows, the #1540 plan 5.2): the child
