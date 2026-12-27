@@ -102,6 +102,9 @@ const GIT_STEPS = new Map([
   ['commit', /^(?:-[aqsmF]|-[aq]+m|--all|--quiet|--amend|--no-edit|--allow-empty|--signoff|--(?:message|file)(?:=.*)?)$/s],
   ['push', /^(?:-[uqn]|--set-upstream|--quiet|--dry-run|--porcelain)$/],
 ]);
+// gh's own steps that run no file. Any other may: a setting that names a program (`config`), an alias, an extension, git
+// with options of its own (`repo clone`), ssh.
+const GH_STEPS = /^(?:api|(?:pr|issue) (?:create|view|edit|list|comment|checks|diff|status|ready|close)|run (?:list|view|watch)|(?:repo|release|workflow|label) (?:list|view)|search [a-z]+|auth status)(?: |$)/;
 // The places git runs or reads settings from: a hooks folder, Git's own folder, a settings file. Asked of the
 // line without its quote marks and backslashes, so a name in pieces is still seen.
 const GIT_RUNS_FROM = /hook|husky|\.git(?!hub|ignore|keep)|git\/?config/i;
@@ -291,7 +294,7 @@ class PlainReads {
   static files(words) { return filesRead({ words, settings: 0 }); }
 
   // How much a command, as readCommands gives it, may do with a file its line saved: 0 for one that runs nothing, 1 for a
-  // listed step or read of git, and gh, which run no file but by a setting or a hook's place, 2 for python and node, and
+  // listed step or read of git or gh, which runs no file but by a setting or a hook's place, 2 for python and node, and
   // Infinity for any other, or for a word that is not known where an option could stand.
   static reach(command) {
     const [head, ...rest] = wordsOf(command);
@@ -300,7 +303,7 @@ class PlainReads {
     const reads = PlainReads.files([head, ...rest]) !== null;
     if (reads && head.text !== 'git') return 0;
     if (!rest.every(word => word.known || word.sure)) return Infinity;
-    if (head.text === 'gh' || reads || (head.text === 'git' && gitStep('git', rest))) return 1;
+    if (reads || (head.text === 'gh' && GH_STEPS.test(rest.slice(0, 2).map(word => word.text).join(' '))) || (head.text === 'git' && gitStep('git', rest))) return 1;
     return /^(?:python3?|node)$/.test(head.text) ? 2 : Infinity;
   }
 
