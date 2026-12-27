@@ -133,7 +133,7 @@ const ADDRESSES = [
   ['a short form Git writes out', `gh:${REPO}`, 'https://github.com/'],
   ['a short form for an SSH alias', `gh:${REPO}`, 'git@github-work:'],
   ['in capitals', `https://GitHub.com/${REPO.toUpperCase()}`],
-  ['SSH, a slash last', `ssh://git@github.com/${REPO}/`],
+  ['SSH, a slash last', 'ssh://git@github.com/' + REPO + '/'],
 ];
 for (const [name, url, short] of ADDRESSES) {
   test(`red-first (PR 2431 G2 M1): the memory step passes after the whole tidy, notes or none, where origin is ${name}`, t => {
