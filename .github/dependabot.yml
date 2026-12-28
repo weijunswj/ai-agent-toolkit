@@ -4,7 +4,14 @@
 version: 2
 updates:
   - package-ecosystem: "github-actions"
-    directory: "/"
+    # "/" is .github/workflows. The other folders hold the templates those workflows are made from, and
+    # the test setup action: an update changes a workflow and its template in one pull request.
+    directories:
+      - "/"
+      - "/.github/actions/toolkit-test-setup"
+      - "/repo/contracts/ci"
+      - "/skills/github-program-reconciler/templates"
+      - "/skills/secure-ci-cd/templates/github-actions"
     schedule:
       interval: "weekly"
     cooldown:
@@ -12,6 +19,14 @@ updates:
     groups:
       github-actions-patch-and-minor:
         update-types: ["patch", "minor"]
+      # A major update or a security fix outside a group would come as one pull request per folder. A
+      # major still comes one action at a time.
+      github-actions-major:
+        group-by: "dependency-name"
+        update-types: ["major"]
+      github-actions-security:
+        applies-to: security-updates
+        patterns: ["*"]
     ignore:
       - dependency-name: "dependabot/fetch-metadata"  # pinned by Toolkit's auto-merge template
   - package-ecosystem: "npm"
