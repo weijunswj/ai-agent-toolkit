@@ -51,6 +51,7 @@ const util = require('node:util');
 const parts = require('./toolkit-remove-parts.cjs');
 const { HOST_LABELS } = require('./agent-host-markers.cjs');
 const { hideSecrets } = require('./toolkit-secret-words.cjs');
+const quotedPath = at => require('./toolkit-printed-path.cjs').quotedPath(at);
 
 const SCHEMA = 'toolkit.remove-plan.v1';
 const USAGE = 'Usage: node repo/scripts/toolkit-remove.cjs plan --app codex|claude-code|all [--full] [--json]\n'
@@ -432,7 +433,7 @@ function describeResult(result) {
   // After the plugin goes, the remove toolkit skill may be gone too, so the exact line is given.
   // The step names what the folder itself waits for (its reason under Kept), not a guess from the plugins.
   const once = result.plugins?.length ? 'the plugin is uninstalled and the owner says `remove toolkit` again, and the skill is gone' : (FOLDER_WAITS[result.folder_wait] || FOLDER_WAITS.other);
-  if (result.folder_kept) agent.push(`- Once ${once}, run: node "${path.resolve(__filename)}" plan --app ${result.app || 'all'}`);
+  if (result.folder_kept) agent.push(`- Once ${once}, run: node ${quotedPath(path.resolve(__filename))} plan --app ${result.app || 'all'}`);
   if (agent.length) lines.push('', AGENT_LINE, ...agent);
   return lines;
 }

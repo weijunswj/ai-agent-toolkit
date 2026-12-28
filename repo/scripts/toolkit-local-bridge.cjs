@@ -22,6 +22,7 @@ const { addSessionRefreshChecks, AntigravitySessionRefresh, copyPortableSkills, 
 const { ClaudePluginRegistry, namedBash } = require('./toolkit-claude-plugin-registry.cjs');
 const { GitBash, MISSING_LINE } = require('./toolkit-git-bash.cjs');
 const { samePath } = require('./toolkit-canonical-path.cjs');
+const quotedPath = at => require('./toolkit-printed-path.cjs').quotedPath(at);
 const { exitWhenWritten, runToEnd } = require('./toolkit-run-to-end.cjs');
 const { accountCopyBehind, claudeAccountPluginFolders, refreshReminder } = require('./toolkit-claude-account-copy.cjs');
 const { whileTreeMoves } = require('./toolkit-update-marker.cjs');
@@ -2524,7 +2525,7 @@ function downgradeRemediation(syncSource) {
     // Claude Code runs the installed copy in place from the managed checkout, so a newer
     // record comes from another Toolkit copy, such as a test candidate, that ran here.
     const script = slash(path.join(runtimeClaudePluginRoot(), 'repo', 'scripts', 'toolkit-local-bridge.cjs'));
-    return `a newer Toolkit copy, such as a test candidate, ran a session here and recorded its version. If the installed version ${BRIDGE_VERSION} is the one you want, clear that record once with: node "${script}" --sync-enabled --write --sync-source claude-plugin --force-downgrade. Otherwise run \`setup toolkit\` to install the newer version`;
+    return `a newer Toolkit copy, such as a test candidate, ran a session here and recorded its version. If the installed version ${BRIDGE_VERSION} is the one you want, clear that record once with: node ${quotedPath(script)} --sync-enabled --write --sync-source claude-plugin --force-downgrade. Otherwise run \`setup toolkit\` to install the newer version`;
   }
   if (syncSource === 'codex-plugin') {
     return 'the installed Codex plugin cache is stale; run `setup toolkit` in Codex to refresh it';

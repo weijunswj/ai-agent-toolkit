@@ -33,6 +33,7 @@ const path = require('node:path');
 const { removeHeld, TIMEOUT_MS: HELD_WAIT_MS } = require('./toolkit-held-remove.cjs');
 const { CopiesRecordUnread } = require('./toolkit-skill-copies.cjs');
 const { hideSecrets } = require('./toolkit-secret-words.cjs');
+const quotedPath = at => require('./toolkit-printed-path.cjs').quotedPath(at);
 
 const PLUGIN_ID = 'ai-agent-toolkit@ai-agent-toolkit-local';
 const MARKETPLACE = 'ai-agent-toolkit-local';
@@ -559,7 +560,7 @@ class PermissionLinesPart {
     // a PowerShell block (`command`).
     return found.map(item => ({ what: `${display(this.#home, item.target)}: ${plural(item.toolkit, item.host === 'codex' ? 'Toolkit rule' : 'Toolkit line')}`, action: 'keep', app: item.host === 'codex' ? 'codex' : 'claude-code',
       detail: `removed by your own command below the plan, not by this list; it takes out only Toolkit's${item.other ? ` and keeps your ${plural(item.other, 'other line')}` : ''}`,
-      command: `node "${this.#script()}" --remove --host ${item.host}` }));
+      command: `node ${quotedPath(this.#script())} --remove --host ${item.host}` }));
   }
   apply() { return []; }
 }

@@ -5,7 +5,9 @@
 //
 // The failure it prevents: a reply that could not count ended in silence, or with the owner told to type a
 // command again, so the owner believed they had answered and nothing was recorded (automation, 16-17 Dec
-// 2026). It records nothing, gives no ticket and loads nothing.
+// 2026). It records nothing, gives no ticket and loads only what quotes a path.
+
+const quotedPath = at => require('./toolkit-printed-path.cjs').quotedPath(at);
 
 // Ends everything Toolkit says about an answer.
 const NEVER_OWNER = 'Never act as the user: do not answer the governance question yourself, start a session or script to answer it, or click a confirmation through a UI or computer use.';
@@ -36,8 +38,8 @@ class UnheardReply {
   // Shows the questions again by the same command that showed them: the plan for remove toolkit's question.
   #showAgain(entry) {
     return entry && entry.repository_id === this.#removeQuestion
-      ? `run node "${this.#managedScript('toolkit-remove.cjs')}" plan --app <app> again, with the app as before`
-      : `run node "${this.#managedScript('toolkit-governance.cjs')}" setup in this repository`;
+      ? `run node ${quotedPath(this.#managedScript('toolkit-remove.cjs'))} plan --app <app> again, with the app as before`
+      : `run node ${quotedPath(this.#managedScript('toolkit-governance.cjs'))} setup in this repository`;
   }
 
   // Said to the agent with a message that may be the reply and cannot count. It records nothing and gives no

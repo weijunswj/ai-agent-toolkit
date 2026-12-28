@@ -251,6 +251,7 @@ const { TrainCatchup } = require('./toolkit-merge-train-catchup.cjs');
 const { PullRequestCalls, TrainReplacement } = require('./toolkit-merge-train-replace.cjs');
 const moveTrain = require('./toolkit-merge-train-move.cjs').trainMover(git);
 const MAX_MEMBERS = require('../../skills/github-program-reconciler/scripts/landing-route.cjs').TRAIN_CAP;
+const quotedPath = at => require('./toolkit-printed-path.cjs').quotedPath(at);
 const COMMANDS = Object.freeze(['find', 'build', 'join', 'catchup', 'verify', 'body', 'split', 'land', 'eject', 'close-replaced', 'load']);
 // The commands that start, grow or land a train; the others only check or unwind one.
 const SWITCHED = Object.freeze(['find', 'build', 'join', 'catchup', 'land', 'close-replaced']);
@@ -1003,7 +1004,7 @@ function eject(cwd, manifest, options) {
     };
     moveTrain(cwd, branch, head, out, options.out || options.manifest);
     // The member is off the train now, so this eject cannot run again: verify checks what is left (task 1030 row 124).
-    const again = `run ${commands.train('verify', `--manifest "${path.resolve(cwd, options.out || options.manifest).replace(/\\/g, '/')}" --head ${head} --main ${options.main}`)}`;
+    const again = `run ${commands.train('verify', `--manifest ${quotedPath(path.resolve(cwd, options.out || options.manifest).replace(/\\/g, '/'))} --head ${head} --main ${options.main}`)}`;
     const stray = commitClosings(cwd, out, base, head, { again });
     // An ejected member is a failed boarding: the train takes no more joiners, recorded at once for find.
     const recorded = failures(options).record(manifest.repository, branch, { ...member, reason });
@@ -1596,8 +1597,8 @@ function worktreeSteps(cwd, heads) {
     if (!heads.has(entry.head)) continue;
     const place = residue.placeOf(entry.path, primary.path);
     if (place === 'Claude Code' || place === 'Codex') { lines.push(`worktree ${entry.path}: made by ${place}, left to its own clean-up`); continue; }
-    lines.push(`worktree: git -C "${primary.path}" worktree remove "${entry.path}"`);
-    if (entry.branch && !['main', 'master'].includes(entry.branch)) lines.push(`branch: git -C "${primary.path}" branch -d ${entry.branch}`);
+    lines.push(`worktree: git -C ${quotedPath(primary.path)} worktree remove ${quotedPath(entry.path)}`);
+    if (entry.branch && !['main', 'master'].includes(entry.branch)) lines.push(`branch: git -C ${quotedPath(primary.path)} branch -d ${entry.branch}`);
   }
   return lines;
 }

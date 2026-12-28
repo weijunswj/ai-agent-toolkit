@@ -98,7 +98,7 @@ const SENT_LINES = Object.freeze([
   { file: 'toolkit-governance-parts.cjs', fn: 'sessionLines', opens: 'Toolkit governance: the Governance App is only partly set up', how: 'named', group: 'computer', name: 'the Governance App lines (not set up, partly set up)' },
   { file: 'toolkit-governance-parts.cjs', fn: 'sessionLines', opens: 'Toolkit governance: the evidence store ${} named in the prog', how: 'named', group: 'computer', name: 'the evidence store line' },
   { file: 'toolkit-governance-parts.cjs', fn: 'sessionLines', opens: 'Toolkit governance: ${}\'s settings have drifted from what go', how: 'named', group: 'computer', name: 'the settings-drift line' },
-  { file: 'toolkit-governance-parts.cjs', fn: 'sessionLines', opens: 'Once you have done what the user asked, run node "${}" setup', how: 'named', group: 'computer', name: 'the settings-drift line' },
+  { file: 'toolkit-governance-parts.cjs', fn: 'sessionLines', opens: 'Once you have done what the user asked, run node ${} setup', how: 'named', group: 'computer', name: 'the settings-drift line' },
   { file: 'toolkit-governance-parts.cjs', fn: 'sessionLines', opens: 'In your first reply, tell the user once, in one line, what d', how: 'named', group: 'computer', name: 'the settings-drift line' },
   { file: 'toolkit-governance-parts.cjs', fn: 'sessionLines', opens: 'Toolkit governance: Toolkit cannot confirm default-branch pr', how: 'named', group: 'computer', name: 'the line that default-branch protection cannot be confirmed because of workflow files' },
   { file: 'toolkit-governance-parts.cjs', fn: 'sessionLines', opens: 'Toolkit governance: GitHub refused to start ${}: GitHub stop', how: 'named', group: 'computer', name: 'the line that GitHub refused to start a workflow' },

@@ -31,6 +31,7 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
+const quotedPath = at => require('./toolkit-printed-path.cjs').quotedPath(at);
 
 // The block's own cap, in bytes, within whatever room the host's session-start limit leaves.
 const BLOCK_LIMIT = 2000;
@@ -114,7 +115,7 @@ class KeepThis {
         },
       },
       commands: {
-        controller: () => `node "${userState.managedScript('toolkit-controller-check.cjs', commandOptions)}"`,
+        controller: () => `node ${quotedPath(userState.managedScript('toolkit-controller-check.cjs', commandOptions))}`,
         attention: () => userState.programmeCommand('attention', commandOptions),
         steps: () => userState.programmeCommand('takeover-steps', commandOptions),
         handover: issue => userState.programmeCommand(`handover --issue ${issue}`, commandOptions),

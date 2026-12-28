@@ -22,6 +22,7 @@
 //   chat's transcript shows the owner sent it, else that nothing is started.
 
 const { afterReminders, blocksText, pointerTo, recordSoon } = require('./toolkit-message-sender.cjs');
+const quotedPath = at => require('./toolkit-printed-path.cjs').quotedPath(at);
 
 // The one list of what is not the owner's message, for every prompt hook: the wrappers the app puts around what it or
 // another session wrote, and the openings of the texts it writes as plain words (its notice about another session, that
@@ -60,7 +61,7 @@ function unprovenCommand(words, sender) {
   if (!intent) return '';
   const named = (intent.ask || [intent.phrase]).map(phrase => `\`${phrase}\``).join(' or ');
   return sender
-    ? `Toolkit: this message holds what reads as the Toolkit command ${named}, behind a note the app put in front of it, and who sent it shows only now. Run exactly \`node "${require('./toolkit-user-state.cjs').managedScript('toolkit-claude-owner-prompt.cjs')}" command ${sender.from}.${sender.text}.${sender.prompt_id}\` once, first, and do what it prints. Start nothing for it before that.`
+    ? `Toolkit: this message holds what reads as the Toolkit command ${named}, behind a note the app put in front of it, and who sent it shows only now. Run exactly \`node ${quotedPath(require('./toolkit-user-state.cjs').managedScript('toolkit-claude-owner-prompt.cjs'))} command ${sender.from}.${sender.text}.${sender.prompt_id}\` once, first, and do what it prints. Start nothing for it before that.`
     : `Toolkit: this message holds the Toolkit command ${named}, but Toolkit could not tell that the user typed it, so nothing was started for it. Ask the user once whether to run it, unless another session sent this message.`;
 }
 

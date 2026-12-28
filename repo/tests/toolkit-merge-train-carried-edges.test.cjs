@@ -15,6 +15,7 @@ const checkFacts = require('./support/check-facts.cjs');
 const { fixture, built, MEMBER_BODY } = require('./support/merge-train-fixture.cjs');
 const { buildTrain, commitOn, mergedOn, openPulls, read, run } = require('./support/merge-train-carried.cjs');
 const TRAIN = new (require('../scripts/toolkit-landing-commands.cjs').LandingCommands)().script('toolkit-merge-train.cjs');
+const { quotedWord } = require('../scripts/toolkit-printed-path.cjs');
 
 const ejectFrom = (f, out, branch, pr) => run(f, 'eject', '--manifest', out, '--branch', branch, '--pr', String(pr), '--reason', 'failed review', '--main', 'main');
 
@@ -48,7 +49,7 @@ test('join refuses a joiner inside a member that boarded before the join, and le
   const add = f.manifestFile({ join: { pr: 50, branch: 'toolkit-train/one', head: first.result.head }, members: [f.member(7, j)] }, 'add-inside.json');
   const joined = run(f, 'join', '--manifest', first.out, '--add', add, '--main', 'main', '--live', openPulls(f, 'open-inside', [[7, j], [2, m]]));
   assert.equal(joined.ok, false, 'main carried #7 and the joined train no longer verified');
-  assert.deepEqual(joined.problems, ['nothing joined', `#7 is inside #2, which boarded before this join, so it cannot join this train. To board it, run find for it alone (node "${TRAIN}" find --pr 7 --out <file>), add the member entry it writes for #7 to the members in ${first.out}, then rebuild the train with it on a new branch (node "${TRAIN}" build --manifest ${first.out} --branch toolkit-train/one-r2 --replaces 50 --out ${first.out}), where it boards as carried, and follow build's steps to open that train's pull request and close #50`]);
+  assert.deepEqual(joined.problems, ['nothing joined', `#7 is inside #2, which boarded before this join, so it cannot join this train. To board it, run find for it alone (node "${TRAIN}" find --pr 7 --out <file>), add the member entry it writes for #7 to the members in ${first.out}, then rebuild the train with it on a new branch (node "${TRAIN}" build --manifest ${quotedWord(first.out)} --branch toolkit-train/one-r2 --replaces 50 --out ${quotedWord(first.out)}), where it boards as carried, and follow build's steps to open that train's pull request and close #50`]);
   assert.equal(f.git('rev-parse', 'toolkit-train/one'), first.result.head);
   assert.equal(fs.readFileSync(first.out, 'utf8'), before);
   // Rebuilt with it listed, it boards as carried and the train verifies.

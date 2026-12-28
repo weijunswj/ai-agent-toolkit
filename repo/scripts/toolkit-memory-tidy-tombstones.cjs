@@ -37,6 +37,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const { spawnSync } = require('node:child_process');
 const { quoted, saidUnits, scriptUnits, takenBackSince } = require('./toolkit-memory-tidy-words.cjs');
+const quotedPath = at => require('./toolkit-printed-path.cjs').quotedPath(at);
 
 const SCHEMA = 'toolkit-memory-tidy-removed/1';
 const MANIFEST_SCHEMA = 'toolkit-memory-tidy-backup/1';
@@ -442,7 +443,7 @@ function recheckText(result, { script, environment = process.env, quiet = false,
   // over it), the backup copy to compare with it by hand.
   const putBack = item => (item.reused
     ? `A different note of that name is in the folder now, so restore-note will not put it back over it: compare that note with the backup copy \`${homeRelative(path.join(item.dir, 'files', item.file), environment)}\` by hand with the owner.`
-    : `**Offer the owner:** put it back from its backup on their yes: \`node "${script}" restore-note --backup "${item.dir}" --note ${item.file}\``);
+    : `**Offer the owner:** put it back from its backup on their yes: \`node ${quotedPath(script)} restore-note --backup ${quotedPath(item.dir)} --note ${item.file}\``);
   for (const item of results) {
     if (item.status === 'lost') out.push(`- **Needs a look: ${item.file}** (${where(item)}): the Toolkit text its removal quoted is no longer in this release: "${fold(item.evidence.quote)}" (\`${item.evidence.file}\`). ${putBack(item)}`);
     else if (item.status === 'note-lost') out.push(`- **Needs a look: ${item.file}** (${where(item)}): it went because ${item.evidence.note} said the same, and now no note there and no Toolkit file still says "${fold(item.evidence.quote)}". ${putBack(item)}`);

@@ -7,7 +7,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
-const { FILES, GOES, HALF, NOT_ALL, OWN, POINTER, RECORD, STEPS, listOf, listed, movedTo, moves, put, runsAgain, stopped } = require('./support/cleanup-half-way.cjs');
+const { FILES, GOES, HALF, NOT_ALL, OWN, POINTER, RECORD, SINCE, STEPS, listOf, listed, movedTo, moves, put, runsAgain, stopped } = require('./support/cleanup-half-way.cjs');
 const { byPath, git, world } = require('./support/cleanup-world.cjs');
 
 // What the line of a half-removed folder says.
@@ -31,7 +31,7 @@ test('a folder that somebody moved after a clean-up stopped keeps its Git record
   [REST, 'the same, with an edit there before, which Git then leaves and says so', 'lost', { before: POINTER, act: moves((tree) => { put(tree, 'work.txt'); assert.throws(() => putBack(tree)); }) }, NOT_ALL],
   [REST, 'stopped at the pointer file, files put there without Git, then moved', 'lost', { before: POINTER, act: moves(tree => put(tree, 'work.txt')) }, NOT_ALL],
   [REST, 'the same after a kill', 'lost', { before: POINTER, killed: true, act: moves(tree => put(tree, 'work.txt')) }, NOT_ALL],
-  [REST, 'only the empty folder was left; tied to Git again, put back as the line says, then edited and moved', 'lost', { before: STEPS - 1, act: moves((tree, w) => { tied(w, tree); putBack(tree); put(tree, 'work.txt'); }) }, NOT_ALL],
+  [REST, 'only the empty folder was left; tied to Git again, put back as the line says, then edited and moved', 'lost', { before: STEPS - 1, act: moves((tree, w) => { tied(w, tree); putBack(tree); put(tree, 'work.txt'); }) }, SINCE],
   [REST, 'tied to Git again and put back, then a clean-up that stopped early, then moved', 'lost', { before: STEPS - 1, killed: true, act: moves((tree, w) => {
     const [first] = listOf(w, tree);
     tied(w, tree); putBack(tree); fs.rmSync(path.join(tree, first));

@@ -14,7 +14,7 @@ const { Calls, ME, pass, rebuilt } =require('./support/merge-train-replace-fixtu
 test('row 153: the rebuild\'s step closes the train it replaces, says where every member is, and leaves the branch', t => {
   const { f, one, two, first, result, manifest, open, close } = rebuilt(t);
   assert.deepEqual(manifest.replaces, { pr: 50, branch: 'toolkit-train/one', head: first.result.head });
-  assert.match(result.steps[0], /then close train #50, which this train replaces, with node "[^"]+\/repo\/scripts\/toolkit-merge-train\.cjs" close-replaced --manifest .*again\.json --pr <the new train's number>$/);
+  assert.match(result.steps[0], /then close train #50, which this train replaces, with node "[^"]+\/repo\/scripts\/toolkit-merge-train\.cjs" close-replaced --manifest .*again\.json"? --pr <the new train's number>$/);
   const { result: answer, writes, calls } = close();
   assert.equal(answer.ok, true, JSON.stringify(answer));
   assert.equal(answer.closed, 50);
