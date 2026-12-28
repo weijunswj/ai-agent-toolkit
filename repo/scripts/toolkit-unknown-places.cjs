@@ -64,17 +64,19 @@ function rootNames(text) {
   return spelled.startsWith('/') ? spelled.split('/').filter(name => name && name !== '.') : null;
 }
 
-// Whether a path is, or goes through, a system path that is a link of a process: its folder, root or open files. As a
-// move, any place in there counts, since the next word goes on from it.
+// Whether a path is, or goes through, a system path that is a link of a process: its folder, root or open files, but
+// for its own input and output as a file (`/dev/fd/0`). As a move, any place in there counts, since the next word goes
+// on from it, but for `/dev` itself and its shared memory, from where the next words are read (#climbsOut).
 function isProcessLink(text, move) {
   const names = [];
+  if (!move && /^dev\/fd\/[012]$/.test(rootNames(text)?.join('/'))) return false;
   // Asked at each name on the way, since a `..` behind a link steps up from where the link leads.
   return (rootNames(text) ?? []).some(name => {
     if (name === '..') names.pop(); else names.push(name.toLowerCase());
     const [first, second = '', ...rest] = names;
     if (first === 'dev') return second === 'fd' || /[*?[{$]/.test(second) || (/^std(?:in|out|err)$/.test(second) && rest.length > 0);
     return first === 'proc' && (/^(?:sys|cwd|root|fd)$/.test(second) || rest.some(part => /^(?:cwd|root|fd|map_files)$|[*?[{$]/.test(part)));
-  }) || (move && (names[0] === 'proc' || (names[0] === 'dev' && !/^(?:shm|null)$/.test(names[1]))));
+  }) || (move && (names[0] === 'proc' || (names[0] === 'dev' && names.length > 1 && !/^(?:shm|null)$/.test(names[1]))));
 }
 
 // The paths one word may hold: itself, what stands behind its `=`, and what is glued to an option letter.
@@ -293,19 +295,31 @@ class UnknownPlaces {
     const leaves = (text, depth) => {
       const names = namesOf(text);
       // From the root itself, a relative name is a disk or one of Git Bash's own folders.
-      if (depth === 0) return names[0] === '..' || (/[\\/]/.test(text) && /^(?:[a-z]|cygdrive|proc|dev|tmp)$/i.test(names[0] ?? ''));
+      if (depth === 0) return names[0] === '..' || isProcessLink(`/${text}`, false) || (/[\\/]/.test(text) && /^(?:[a-z]|cygdrive|tmp)$/i.test(names[0] ?? ''));
       return walk(names, depth) === null;
     };
-    for (const command of this.#commands) {
+    // Whether the line may be in /dev, or only in its shared memory, from where a step up leads there.
+    let devices = '';
+    const linksFromDevices = (text, move) => {
+      const names = namesOf(text);
+      const up = names.lastIndexOf('..');
+      return [...(devices === 'dev' ? [names] : []), ...(up < 0 ? [] : [names.slice(up + 1)])].some(rest => isProcessLink(['/dev', ...rest, ...(move && rest.length ? ['.', 'x'] : [])].join('/'), false));
+    };
+    // What may run again is read a second time, from where the first time led.
+    for (const command of this.#again ? [...this.#commands, ...this.#commands] : this.#commands) {
       const move = MOVE.test(command.head);
       for (const text of this.#files(command)) {
         const names = rootNames(text);
+        if (devices && !names && linksFromDevices(text, move)) return true;
         if (isProcessLink(text, false) || (names?.length && walk(names, 0) === null)) return true;
         if (!names && (CLIMBS.test(text) || depths.has(0)) && !/^-|^\w+:\/\//.test(text) && [...depths].some(depth => leaves(text, depth))) return true;
       }
       const to = move && command.words.slice(1).find(word => !MOVE_OPTION.test(word.text))?.text;
       if (!to) continue;
       const names = rootNames(to);
+      const [first, second, ...rest] = (names ?? []).map(name => name.toLowerCase());
+      // Nothing can move into /dev/null.
+      if (names ? first === 'dev' && !(second === 'null' && !rest.length) : devices && namesOf(to).includes('..')) devices = devices === 'dev' || second !== 'shm' || rest.includes('..') ? 'dev' : 'shm';
       const next = names ? [walk(names, 0) ?? 0] : [...depths].map(depth => (depth === 0 && namesOf(to).length ? null : walk(namesOf(to), depth)));
       if (next.includes(null)) return true;
       for (const depth of next) depths.add(depth);
