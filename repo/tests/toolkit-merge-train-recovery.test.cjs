@@ -57,7 +57,7 @@ function findFacts(f, { ready, trains, main }) {
 function printedBuild(text) {
   const match = /node "[^"]+\/repo\/scripts\/toolkit-merge-train\.cjs" (build --manifest [^);]+?)(?:\)|;)/.exec(text);
   assert.ok(match, text);
-  return match[1].split(' ');
+  return match[1].split(' ').map(word => word.replace(/^"(.*)"$/, '$1'));
 }
 
 // The rebuild of open train #pr on `branch`'s next branch, as a printed step names it.
