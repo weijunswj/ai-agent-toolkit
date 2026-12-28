@@ -14523,7 +14523,7 @@
     },
     {
       "id": "GOV.after-gate-start-quoting-zeroed",
-      "source": "issue 2249 (PR 2445 G2 M1): the same damage took away the steps after a gate start; a step that names a path is then said to be missing",
+      "source": "issue 2249 (PR 2445 G2 M1): the same damage took away the steps after a gate start; #2249 row 134: they come in full, the one that names a path too",
       "kind": "fault",
       "hosts": [
         "claude"
@@ -14562,8 +14562,10 @@
       "expect": {
         "decision": "allow",
         "context_contains": [
-          "the next steps could not be worked out",
-          "record its assignment"
+          "2) It binds to assignment 1265-g2-pr1480, and bind refuses until that assignment is recorded: if `node \""
+        ],
+        "context_excludes": [
+          "could not be worked out"
         ]
       },
       "status": "pass"
