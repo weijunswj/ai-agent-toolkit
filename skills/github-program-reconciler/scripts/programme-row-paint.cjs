@@ -220,8 +220,8 @@ class RowPainter {
   static reads({ store, repository, issue, child, parentDoc, writer }) {
     const outcome = (parentDoc.outcomes || []).find(entry => entry.issue === issue);
     if (!outcome || !writer || !state.isHolder(parentDoc, writer)) return [];
-    return [...(state.journalsNeeded(outcome, child).length ? [store.journalFoldersRead([issue])] : []),
-      RowPainter.pagesRead(repository, [issue, parentDoc.parent_issue]), ...store.documentReads('parent', parentDoc.parent_issue)];
+    return [...(state.journalsNeeded(outcome, child).length ? store.early.toReadJournals([issue]) : []),
+      RowPainter.pagesRead(repository, [issue, parentDoc.parent_issue]), ...store.early.toRead('parent', parentDoc.parent_issue)];
   }
 
   // After a write to task `issue`: its STATE block and its row, from `child` (the document just

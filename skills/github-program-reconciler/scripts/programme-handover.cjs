@@ -13,6 +13,7 @@
 // Without --apply it prints the file. Any session may write it: it is evidence, not programme state.
 
 const { ProgrammeError } = require('./resolve-executable.cjs');
+const { githubReads } = require('./programme-reads.cjs');
 const { MAIN } = require('./programme-jobs.cjs');
 const { leftOut, standing } = require('./writer-standing.cjs');
 const { plainLine: titleLine } = require('../../../repo/scripts/toolkit-needs-you-merge.cjs');
@@ -78,7 +79,6 @@ function pathOf(reader, issue, parentIssue) {
 // The requests this file reads a task with, as a caller may start them ahead (programme-side-calls.cjs).
 const commentsRead = (repository, issue, page = 1) => ['GET', `repos/${repository}/issues/${issue}/comments?per_page=100&page=${page}`];
 const fileRead = (store, file, ref = store.branch) => ['GET', `repos/${store.repository}/contents/${encodePath(file)}?ref=${encodeURIComponent(ref)}`];
-const privateRead = store => ['GET', `repos/${store.repository}`];
 
 function comments(transport, repository, issue) {
   const all = [];
@@ -180,7 +180,7 @@ function readFile(transport, store, file) {
 
 // The store must be private before any handover file is written to it.
 function checkPrivate(transport, store) {
-  const repo = transport.request(...privateRead(store));
+  const repo = transport.request(...githubReads.repository(store.repository));
   if (repo.status !== 200) throw new ProgrammeError('GH_FAILED', `Reading the store ${store.repository} failed (${repo.status}).`);
   if (repo.json?.private !== true) throw new ProgrammeError('STORE_NOT_PRIVATE', `The store ${store.repository} is not private, so no handover file was written.`);
 }
@@ -423,8 +423,8 @@ class HandoverKeeper {
   // The requests a task's file reads after a state write, for a caller to start ahead.
   reads(issue) {
     const { binding, repository, store } = this.context;
-    return [...store.documentReads('parent', binding.parent_issue), ...store.documentReads('child', issue), new this.state.ProgrammeGraphReader({ transport: this.context.transport, repository }).issueRead(issue),
-      commentsRead(repository, issue), fileRead(binding.store, handoverPath(binding.store, issue)), privateRead(binding.store)];
+    return [...store.early.toRead('parent', binding.parent_issue), ...store.early.toRead('child', issue), githubReads.issue(repository, issue),
+      commentsRead(repository, issue), fileRead(binding.store, handoverPath(binding.store, issue)), githubReads.repository(binding.store.repository)];
   }
 
   // After a state write: never undoes it and never stops the command. `draw` draws the file now and gives the function

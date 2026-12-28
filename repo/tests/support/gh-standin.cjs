@@ -6,21 +6,25 @@
 // as `gh api -i` does.
 //
 // The server answers by the first word of the path and keeps a log of every request that reached it:
-//   ok/<any>          200 { path, method, body }
+//   ok/<any>          200 { path }
 //   status/<n>        that status with { message }
-//   slow/<ms>/<any>   200 after that time
+//   slow/<any>        200 { path } after a moment (SLOW_MS), so that several are open at once
+//   stuck/<any>       200 { path } after a minute
 //   cut/<any>         takes the request, then closes the connection without an answer
 //   words             200 with text that is no JSON
-//   large/<n>         200 { text } with n letters
+//   large             200 { text } with three million letters
 //   signed-out        `gh` says it is not signed in, and nothing reaches the server
 // With `board`, it is GitHub for one drawn programme board instead (programme-paint-board.cjs), each answer after
 // `board.wait` milliseconds (a number, or one per kind of call: see `waitOf`).
 
 const http = require('node:http');
 const path = require('node:path');
-const { Worker, isMainThread, workerData } = require('node:worker_threads');
+const { once } = require('node:events');
+const { Worker, isMainThread, parentPort, workerData } = require('node:worker_threads');
 
 const KIND = 'gh-standin';
+const SLOW_MS = 300;
+const JSON_TYPE = { 'Content-Type': 'application/json' };
 
 if (isMainThread && process.env.GH_STANDIN && path.basename(process.argv[1] || '') === 'api') {
   const [, , , , method, endpoint, ...rest] = process.argv;
@@ -40,15 +44,16 @@ if (isMainThread && process.env.GH_STANDIN && path.basename(process.argv[1] || '
   require('node:module')._load = () => {};
 }
 
-function told(log, request, response, body) {
+function told(request, response) {
   const [, word, value] = request.url.split(/[/?]/);
-  const say = (status, json) => { response.writeHead(status, { 'Content-Type': 'application/json', 'X-RateLimit-Remaining': '4999' }); response.end(typeof json === 'string' ? json : JSON.stringify(json)); };
-  const answer = { path: request.url, method: request.method, body: body ? JSON.parse(body) : null };
+  const say = (status, json) => { response.writeHead(status, JSON_TYPE); response.end(typeof json === 'string' ? json : JSON.stringify(json)); };
+  const answer = { path: request.url };
   if (word === 'status') say(Number(value), { message: `status ${value}` });
-  else if (word === 'slow') setTimeout(() => say(200, answer), Number(value));
+  else if (word === 'slow') setTimeout(() => say(200, answer), SLOW_MS);
+  else if (word === 'stuck') setTimeout(() => say(200, answer), 60 * 1000);
   else if (word === 'cut') request.socket.destroy();
   else if (word === 'words') say(200, 'Bad gateway, in words');
-  else if (word === 'large') say(200, { text: 'x'.repeat(Number(value)) });
+  else if (word === 'large') say(200, { text: 'x'.repeat(3e6) });
   else say(200, answer);
 }
 
@@ -64,11 +69,14 @@ function waitOf(wait, method, url, body) {
 
 if (!isMainThread && workerData?.kind === KIND) {
   const { board, port } = workerData;
-  const github = board && require('./programme-paint-board.cjs').fixture(board).github;
+  const boards = board && require('./programme-paint-board.cjs');
+  const github = boards?.fixture(board).github;
+  // The end of the test: the board's own temporary folders go with it.
+  parentPort.once('message', () => { boards?.removeTemps(); process.exit(); });
   const log = [];
   let open = 0; let most = 0;
   const server = http.createServer((request, response) => {
-    if (request.url === '/log') { response.end(JSON.stringify({ calls: log, most })); return; }
+    if (request.url === '/log') { response.writeHead(200, JSON_TYPE); response.end(JSON.stringify({ calls: log, most })); return; }
     open += 1; most = Math.max(most, open);
     response.on('close', () => { open -= 1; });
     const chunks = [];
@@ -76,10 +84,10 @@ if (!isMainThread && workerData?.kind === KIND) {
     request.on('end', () => {
       const body = Buffer.concat(chunks).toString('utf8');
       log.push(`${request.method} ${request.url}`);
-      if (!github) { told(log, request, response, body); return; }
+      if (!github) { told(request, response); return; }
       const input = body ? JSON.parse(body) : undefined;
       const { status, json } = github.request(request.method, request.url.slice(1), input);
-      setTimeout(() => { response.writeHead(status, { 'Content-Type': 'application/json' }); response.end(JSON.stringify(json)); }, waitOf(board.wait || 0, request.method, request.url, input));
+      setTimeout(() => { response.writeHead(status, JSON_TYPE); response.end(JSON.stringify(json)); }, waitOf(board.wait || 0, request.method, request.url, input));
     });
   });
   server.listen(0, '127.0.0.1', () => { port[0] = server.address().port; Atomics.notify(port, 0); });
@@ -96,9 +104,11 @@ function ghStandin(t, { board = null } = {}) {
   const before = { GH_STANDIN: process.env.GH_STANDIN, NODE_OPTIONS: process.env.NODE_OPTIONS };
   process.env.GH_STANDIN = api;
   process.env.NODE_OPTIONS = `${before.NODE_OPTIONS || ''} --require "${__filename.replaceAll('\\', '/')}"`.trim();
-  t.after(() => {
+  t.after(async () => {
     for (const [name, value] of Object.entries(before)) if (value === undefined) delete process.env[name]; else process.env[name] = value;
-    return server.terminate();
+    server.ref();
+    server.postMessage('end');
+    await once(server, 'exit');
   });
   return { gh: process.execPath, log: async () => (await fetch(`${api}log`)).json() };
 }

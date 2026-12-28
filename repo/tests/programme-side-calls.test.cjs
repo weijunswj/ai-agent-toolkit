@@ -266,7 +266,7 @@ const JOIN_ROWS = [
 for (const [place, input, run, right] of JOIN_ROWS) test(`break list: ${place} | ${input}`, () => assert.deepEqual(run(), right));
 
 const ALONE_ROWS = [
-  ['the whole board', new state.StateStore({ transport: null, store: { repository: 'acme/state-store', branch: 'main', path: 'state/acme/app/' } }).treeRead(COMMIT)],
+  ['the whole board', new state.StateStore({ transport: null, store: { repository: 'acme/state-store', branch: 'main', path: 'state/acme/app/' } }).reads.tree(COMMIT)],
   ['a page of a list', ['GET', 'repos/acme/app/issues/1/comments?per_page=100&page=1']],
   ['a file with no place in history', ['GET', `${STORE}/contents/a`]],
   ['a file with a second question', ['GET', `${STORE}/contents/a?ref=main&x=1`]],
@@ -281,15 +281,15 @@ for (const [input, read] of ALONE_ROWS) test(`break list: which reads are joined
 // The real thread, each call a real program start. [place, input, options, path, what the caller gets, the calls that
 // reached the server and those made in turn].
 const THREAD_ROWS = [
-  ['an answer', 'a path', {}, 'ok/a', /^200 \{"path":"\/ok\/a","method":"GET","body":null\}$/, [1, 0]],
+  ['an answer', 'a path', {}, 'ok/a', /^200 \{"path":"\/ok\/a"\}$/, [1, 0]],
   ['an answer', 'a refusal', {}, 'status/404', /^404 \{"message":"status 404"\}$/, [1, 0]],
   ['an answer', 'words', {}, 'words', /^200 \{"message":"Bad gateway, in words"\}$/, [1, 0]],
-  ['an answer', 'three million letters', {}, 'large/3000000', /^200 \{"text":"x{100}/, [1, 0]],
+  ['an answer', 'three million letters', {}, 'large', /^200 \{"text":"x{100}/, [1, 0]],
 
   ['no good answer', 'its connection closed', {}, 'cut/a', /in turn/, [1, 1]],
   ['no good answer', 'GitHub failed', {}, 'status/502', /in turn/, [1, 1]],
   ['no good answer', 'gh is signed out', {}, 'signed-out', /in turn/, [0, 1]],
-  ['no good answer', 'an answer after its limit is not waited for again', { timeoutMs: 4000 }, 'slow/60000', /^late/, [1, 0]],
+  ['no good answer', 'an answer after its limit is not waited for again', { timeoutMs: 4000 }, 'stuck/a', /^late/, [1, 0]],
 
   ['a call that never started', 'gh is not there', { gh: '/no/such/gh' }, 'ok/a', /in turn/, [0, 1]],
   ['a call that never started', 'the thread does not come up in time', { startMs: 0 }, 'ok/a', /in turn/, [0, 1]],
@@ -312,7 +312,7 @@ test('break list: how many reads run at once | a dozen reads', async t => {
   const { gh, log } = ghStandin(t);
   const transport = new state.GitHubTransport({ ghPath: gh });
   const api = sideCalls(transport, new GhThread({ transport }));
-  const reads = Array.from({ length: 12 }, (_, n) => ['GET', `slow/300/${n}`]);
+  const reads = Array.from({ length: 12 }, (_, n) => ['GET', `slow/${n}`]);
   api.ahead(reads);
   assert.deepEqual(reads.map(read => api.request(...read).json.path), reads.map(([, path]) => `/${path}`));
   const first = await log();

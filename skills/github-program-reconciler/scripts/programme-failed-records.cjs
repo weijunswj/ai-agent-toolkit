@@ -25,6 +25,9 @@ class FailedRecords {
   // Of every chat of `repository` here, whichever folder it works in.
   #of(repository) { return checkpoint.failedRecords(this.#deps).filter(entry => String(entry.repository).toLowerCase() === repository.toLowerCase()); }
 
+  // Whether this command ends records: not in a rehearsal, and a test that brings its own GitHub writes only to a folder it names.
+  static kept(deps) { return !deps.rehearsal && (!deps.originUrl || Boolean(deps.sessionsDir)); }
+
   // The tasks whose documents settleProven asks for, each once.
   tasks(repository) { return [...new Set(this.#of(repository).map(entry => entry.issue).filter(issue => issue !== null))]; }
 
@@ -38,14 +41,16 @@ class FailedRecords {
   }
 
   // Ends each open failure of `repository` that task documents prove settled, and returns those. `docOf(issue)` gives a
-  // task's document, or null; `mergedAt(pr)` when a pull request merged, or null; both may throw a coded error, and
+  // task's document, or null, and is asked once a task; `mergedAt(pr)` when a pull request merged, or null; both may throw a coded error, and
   // then that failure stays named. `returned` ({ issue, assignment, id, at_head }) is the return the controller recorded just now.
   settleProven(repository, { docOf, mergedAt, returned = null }) {
     const open = this.#of(repository).filter(entry => entry.issue !== null);
+    const docs = new Map();
+    const doc = issue => { if (!docs.has(issue)) docs.set(issue, docOf(issue)); return docs.get(issue); };
     const byHand = open.filter(entry => returned?.issue === entry.issue && returned.assignment === entry.assignment && checkpoint.sameReturn(entry.returned, returned));
     return open.filter(entry => {
       try {
-        const why = byHand.length === 1 && byHand[0] === entry ? 'its return was recorded by hand' : this.#proof(entry, docOf(entry.issue), mergedAt);
+        const why = byHand.length === 1 && byHand[0] === entry ? 'its return was recorded by hand' : this.#proof(entry, doc(entry.issue), mergedAt);
         return Boolean(why) && checkpoint.clearPending(entry.hash, entry.at, this.#deps, why);
       } catch (error) {
         if (!error.code) throw error;

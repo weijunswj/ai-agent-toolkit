@@ -107,9 +107,9 @@ class GhThread {
     this.#open();
     const id = this.#next;
     this.#next += 1;
-    const command = this.#transport.command(method, endpoint, body);
-    const until = Date.now() + this.#startMs + TURNS * command.options.timeout;
-    this.#port.postMessage({ id, ...command });
+    const [file, args, { input, ...options }] = this.#transport.command(method, endpoint, body);
+    const until = Date.now() + this.#startMs + TURNS * options.timeout;
+    this.#port.postMessage({ id, file, args, input, options });
     return () => {
       if (!this.#up()) throw new ProgrammeError('GH_FAILED', 'gh could not be started.');
       return this.#transport.answered(this.#wait(id, until));
@@ -175,4 +175,10 @@ function serve({ state, port }) {
 }
 if (!isMainThread && workerData && workerData.kind === WORKER_KIND) serve(workerData);
 
-module.exports = Object.freeze({ sideCalls, readAhead, readsOnly, GhThread, AT_ONCE });
+// The transport of one command: its reads side by side on a computer. A pass, which counts and times each request, the
+// cloud sweep (both `inTurn`) and a transport a test brings without a `runner` make every call in its turn.
+function commandTransport(transport, { inTurn, given, runner = given ? null : new GhThread({ transport }) }) {
+  return inTurn || !runner ? transport : sideCalls(transport, runner);
+}
+
+module.exports = Object.freeze({ sideCalls, commandTransport, readAhead, readsOnly, GhThread, AT_ONCE });

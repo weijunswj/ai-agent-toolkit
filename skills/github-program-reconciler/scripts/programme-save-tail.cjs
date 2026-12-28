@@ -14,6 +14,7 @@
 //    painter marks a page it could not draw) has it drawn again first.
 
 const { readAhead } = require('./programme-side-calls.cjs');
+const { HANDOVER_AFTER, savedTask, afterSave } = require('./programme-early-reads.cjs');
 const { RowPainter } = require('./programme-row-paint.cjs');
 
 class SaveTail {
@@ -41,7 +42,7 @@ class SaveTail {
     if (kind !== 'child' || number !== this.#issue || this.#started) return;
     this.#started = true;
     const { store, transport, repository, parentDoc, writer } = this.#context;
-    readAhead(transport, [store.pathRead(store.docPath(kind, number), commit),
+    readAhead(transport, [store.reads.path(store.docPath(kind, number), commit),
       ...(parentDoc ? RowPainter.reads({ store, repository, issue: number, child: doc, parentDoc, writer }) : []),
       ...(this.#keeper ? this.#keeper.reads(number) : []), ...this.#also()]);
   }
@@ -52,6 +53,26 @@ class SaveTail {
   finish() {
     this.drawFile();
     return this.#write ? this.#write() : null;
+  }
+
+  // Runs one command (`command()` gives its result), and with it what follows its save.
+  static run(args, { context, deps, now, command }) {
+    const issue = savedTask(args);
+    if (!issue) return command();
+    const keeper = HANDOVER_AFTER.has(args.command) ? new (require('./programme-handover.cjs').HandoverKeeper)({ context, now }) : null;
+    const tail = new SaveTail({ context, issue, keeper, gate: `after ${args.command}`, also: () => afterSave(args, context, deps) });
+    context.tail = tail;
+    context.store.alongside = saved => tail.answered(saved);
+    try {
+      const result = command();
+      const handover = tail.finish();
+      if (!handover) return result;
+      if (handover.outcome === 'FAILED') (deps.stderr || process.stderr).write(`Handover not rewritten: ${handover.reason}\n`);
+      return { ...result, handover };
+    } finally {
+      context.tail = null;
+      context.store.alongside = null;
+    }
   }
 }
 
