@@ -531,7 +531,7 @@ class UnknownPlaces {
         const [start] = word.text.split(/[+=[]/);
         // An `export NAME=text` was counted by its `=` already, unless quotes stand in it.
         if (start === name && !(word.text.includes('=') && !/['"\\]/.test(part.raw))) return Infinity;
-        if (GLUES.test(setter) && start.length > name.length && start.endsWith(name) && /^-\w+$/.test(start)) return Infinity;
+        if (word.text.startsWith('-') && GLUES.test(setter) && new RegExp(`^-\\w*${name}$`).test(word.text)) return Infinity;
         if (setter === 'let' && new RegExp(`(?<![\\w$])${name}(?!\\w)`).test(word.text)) return Infinity;
         if (/^(?:declare|typeset|local)$/.test(setter) && /^-\w*n/.test(word.text)) return Infinity;
         // A name that is put together when the line runs may be this one.
