@@ -196,6 +196,24 @@ test('red-first (row 365 c): the recorded assignment says what a chat works on, 
   assert.equal(paired([], { third: false })(t), '#7: Gate 2', 'no record: the first messages pair them');
 });
 
+// What the check itself lists of a chat whose record lacks a part the hook always reads (`more` stands in for it): review 2
+// was launched, #9's own assignment g1-9-late never was, and `records` were written for it.
+const os = require('node:os');
+const attention = require(path.join(ROOT, 'skills/github-program-reconciler/scripts/programme-attention-cache.cjs'));
+const owedKeys = (more, { tasks = RUNNING, records = [] } = {}) => t => {
+  const attentionDir = fs.mkdtempSync(path.join(os.tmpdir(), 'toolkit-asked-once-'));
+  t.after(() => fs.rmSync(attentionDir, { recursive: true, force: true }));
+  for (const record of [{ issue: 9, assignment: 'g1-9-late', host: null }, ...records]) assert.equal(attention.writeGateSession('acme/app', record, { attentionDir, now: () => new Date(NOW - 2 * HOUR).toISOString() }), true);
+  const transcript = { launches: [{ session: CHILD(2), gate: 'G2', title: 'Review', held: false, assignment: 'g2-7-x' }], archived: [], ...more };
+  return require(path.join(ROOT, 'repo/scripts/toolkit-owed-check-hook.cjs')).owedList({ repository: 'acme/app', transcript, tasks, cache: { net: [] }, cacheModule: attention, env: {}, deps: { attentionDir, nowMs: NOW } }).items.map(item => item.key).sort().join();
+};
+const BOTH = `record:${CHILD(2)},unlaunched:9:g1-9-late`;
+
+test('red-first (row 365 d): with no list of what the turn started, the check still names each launch and assignment owed', t => {
+  assert.equal(owedKeys({})(t), BOTH);
+  assert.equal(owedKeys({ assigns: [{ task: 'b7x', at: NOW - HOUR / 10, sessions: [CHILD(2)] }] })(t), 'unlaunched:9:g1-9-late', 'with the list, the one at work is left out alone');
+});
+
 Object.assign(BREAKS, {
   'toolkit-owed-builds.cjs passedOn: a message to the other gate chat of its pull request acts on this one': [
     ['plain: the reviewer was told of the old head only', messages([says(1, MOVED), tells(11, `Carry on with PR 21 at ${OLD}.`)]), 1],
@@ -249,6 +267,12 @@ Object.assign(BREAKS, {
     ['the id it had on another task is not its own any more', paired([GIVEN[0]], { third: false, brief: { 2: 'built by g1-7-tidy' } }), '#9: not started', '#7: Gate 2'],
     ['a second build has that id now', t => { const fx = gates(t, [fx => fx.record(1, 'g1-7-part2', { issue: 7, closed: true }).record(1, 'g1-7-part1b', { issue: 7 }).record(2, 'g1-7-part2', { issue: 7 }), says(1, MOVED), tells(12, `PR 21 is at ${NEW} now.`)], { builds: [[1, 21], [2, 22]] }); return Number(/\((\d+)\)/.exec(sectionOf(fx.run(), MESSAGES))?.[1] ?? 0); }, 1],
     ['a review parked for the new id is found too', paired([[1, 'g1-7-tidy', 7, true], [1, 'g1-7-more', 7]], { third: false, brief: { 2: 'built by g1-7-more' } }), '#7: Gate 2', '#7: not started'],
+  ],
+  'toolkit-controller-runs.cjs beingAssigned and toolkit-owed-builds.cjs recordedWork: a part of the chat was not read': [
+    ['plain: the list of what it started is null', owedKeys({ assigns: null }), BOTH],
+    ['the host lists no tasks either', owedKeys({}, { tasks: undefined }), BOTH],
+    ['a second launch beside it', owedKeys({ launches: [2, 3].map(n => ({ session: CHILD(n), gate: 'G2', title: 'Review', held: false, assignment: 'g2-7-x' })) }), `record:${CHILD(2)},record:${CHILD(3)},unlaunched:9:g1-9-late`],
+    ['its messages were not read, and its record names another assignment, now archived', owedKeys({ archived: [CHILD(2)] }, { records: [{ issue: 9, assignment: 'g2-9-other', host: 'claude-code', session: CHILD(2) }] }), 'closed:g2-9-other,unlaunched:9:g1-9-late'],
   ],
 });
 for (const [place, inputs] of Object.entries(BREAKS)) {

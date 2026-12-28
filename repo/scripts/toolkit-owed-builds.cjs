@@ -109,7 +109,7 @@ function givenWork(launch, message) {
 // records, null when they could not be read), one still open first. A chat parked for one task and given another by its
 // go-ahead is of that other one; its first message says so only where no record names the chat (#1808 row 365). The record
 // holds no pull request, so that is the one its id names, else the one a message gave it last, else, on the same task, what
-// its first message says.
+// its first message says. A chat whose messages were not read (`messages`) is read by its record.
 function recordedWork(transcript, recorded) {
   const { gateSessionHash } = require('../../skills/github-program-reconciler/scripts/programme-attention-cache.cjs');
   const launches = transcript.launches.map(launch => {
@@ -121,7 +121,7 @@ function recordedWork(transcript, recorded) {
     const ids = [...new Set([...mine.filter(record => record.issue === last.issue).map(record => record.assignment.toLowerCase()), ...(stays ? [idOf(launch)] : [])])];
     if (last.assignment.toLowerCase() === idOf(launch)) return { ...launch, ids };
     const assignment = `${last.assignment} (issue #${last.issue})`;
-    const sent = transcript.messages.filter(message => launch.names.includes(message.target));
+    const sent = (transcript.messages || []).filter(message => launch.names?.includes(message.target));
     const goAhead = launch.gate === 'G2' ? sent.find(message => message.at === launch.goAheadAt)?.prs : null;
     const [given] = sent.findLast(message => message.job.length)?.job ?? goAhead ?? [];
     const work = workNamed(`Gate: ${launch.gate}\nAssignment: ${assignment}${given ? `\nJob: PR ${given}` : ''}`);

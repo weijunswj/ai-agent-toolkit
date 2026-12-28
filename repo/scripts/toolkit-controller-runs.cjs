@@ -66,10 +66,11 @@ function backgroundAssign({ name, input, at }, text) {
 }
 // The chats an assign of `assigns` still at work names, by the host's own `tasks` (the turn end's background_tasks). An
 // assign that ended, failed or not, names none: what it wrote is in the records by then. Nor does one the host does not
-// list, one it lists nothing of, or one at work for ASSIGN_MS.
+// list, one it lists nothing of, or one at work for ASSIGN_MS. With no `assigns` to read, no chat is named, so each launch
+// with no record is still listed.
 function beingAssigned(assigns, tasks, nowMs) {
   const running = new Set((Array.isArray(tasks) ? tasks : []).filter(task => task?.status === 'running').map(task => String(task.id)));
-  return new Set(assigns.filter(({ task, at }) => running.has(task) && nowMs - at < ASSIGN_MS).flatMap(({ sessions }) => sessions));
+  return new Set((Array.isArray(assigns) ? assigns : []).filter(({ task, at }) => running.has(task) && nowMs - at < ASSIGN_MS).flatMap(({ sessions }) => sessions));
 }
 
 module.exports = Object.freeze({ backgroundAssign, beingAssigned, controllerRuns });
