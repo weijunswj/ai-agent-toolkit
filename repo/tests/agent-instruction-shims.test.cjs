@@ -358,6 +358,43 @@ test('the controller removes a merged lane worktree and branch without --force o
   assert.match(controller, /after a lane's PR merges, remove its worktree \(`git worktree remove` with its folder, which drops its Git record too; never `git worktree prune`, which drops the records of others\) and its branch \(`git branch -d` once `git merge-base --is-ancestor` shows it merged\), never `--force` or `-D`; keep and report a dirty, locked or unmerged worktree, one with ignored files \(`git status --ignored`: removal deletes them\) and a closed-unmerged PR's branch;/);
 });
 
+// The passages of a text that name `git worktree prune`, in full or as a step beside a worktree, without plainly
+// forbidding it. Any wording but a forbidding one counts, so a new way to say it is found too. A script's comments are
+// for its builders, and each of its other lines stands alone; in a document a sentence or step is read with the one before.
+function prunesWorktrees(text, isScript = false) {
+  const sentences = text.replace(/^\s*(?:[-*]|\d+\.)\s+/gm, '\n').split(/(?<=[.;])\s+|\n+/);
+  const passages = isScript ? text.split('\n').filter(line => !/^\s*(?:\/\/|#)/.test(line)) : sentences.map((sentence, index) => `${sentences[index - 1] || ''} ${sentence}`);
+  const forbidden = /\b(?:never|not|don't)(?:\s+(?:ever|run|use|call))*\s+`?(?:git\s+)?worktree\s+prune\b/gi;
+  return passages.filter(passage => /work(?:ing[ -]?)?trees?\b/i.test(passage) && /(?<![-\w])prun(?:e|ing)\b(?!-)/i.test(passage.replace(forbidden, '')));
+}
+
+test('red-first: no Toolkit text for agents tells them to run git worktree prune', () => {
+  // It drops the records of other chats' worktrees. The controller rules forbade it while the Projects block said
+  // "Remove worktrees with `git worktree remove`, then `prune`" (#2249 row 126).
+  const files = require('node:child_process').execFileSync('git', ['-C', repoRoot, 'ls-files', '-z', '--', '*.md', 'repo/scripts/*.cjs', 'skills/*.cjs'], { encoding: 'utf8', windowsHide: true }).split('\0').filter(Boolean)
+    .filter(file => exists(file) && !/^repo\/(?:docs\/CHANGELOG\.md$|docs\/changelog\.d\/|contracts\/third-party\/|tests\/)/.test(file));
+  assert.ok(files.includes('repo/contracts/claude-projects/web-controller-projects/project-instructions.md') && files.includes('repo/controller/evidence-and-finish.md'), 'the files are listed');
+  assert.deepEqual(files.flatMap(file => prunesWorktrees(readText(file), file.endsWith('.cjs')).map(passage => `${file}: ${passage.slice(0, 200)}`)), []);
+  assert.match(readText('repo/contracts/claude-projects/web-controller-projects/project-instructions.md'), /Remove a worktree with `git worktree remove` and its folder, and never run `git worktree prune`\./);
+});
+
+// The break list: a passage passes only when it forbids the command. [what it says, the text, is it found, is it a script]
+for (const [input, text, found, isScript] of [
+  ['the wording that hid', 'Remove worktrees with `git worktree remove`, then `prune`.', true],
+  ['forbidden first, then asked', 'Never run `git worktree prune` in a shared clone. In your own, git worktree prune is fine.', true],
+  ['a never that is about something else', 'Never use --force, run `git worktree prune`.', true],
+  ['a never that asks for it', 'Never forget to run `git worktree prune`.', true],
+  ['on the line below, as a step', '1. `git worktree remove <path>`\n2. prune', true],
+  ['in the next sentence', 'Remove a worktree with its folder. Then prune.', true],
+  ['in other words', 'Clear old working trees by pruning them.', true],
+  ['in a message a script prints', "  say('Remove the worktree, then run git worktree prune');", true, true],
+  ['forbidden, as the controller rules say it', '(`git worktree remove` with its folder; never `git worktree prune`, which drops the records of others)', false],
+  ['forbidden in other words', 'Do not run git worktree prune.', false],
+  ['about something else, two sentences on', 'It names each worktree. The report follows. A failed prune of old backups is a note.', false],
+  ['another prune', 'A worktree runs the check with `--prune-baseline`.', false],
+  ['a script\'s comment', '  // one `git worktree prune` would drop', false, true],
+]) test(`break list: a text that names git worktree prune: ${input}`, () => assert.equal(prunesWorktrees(text, isScript).length > 0, found));
+
 test('gate rules hold the gate mechanics every gate session reads on demand', () => {
   const text = readText('repo/contracts/agent-rules/gate-rules.md');
   for (const rule of [

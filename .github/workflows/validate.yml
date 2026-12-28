@@ -127,8 +127,8 @@ jobs:
             families: env-edit+fault-stall-closure+issue-closure
           - name: fault-stall and 1 more
             families: fault-stall+merge-sequence
-          - name: merge and 5 more
-            families: merge+merge-auto+merge-launch+merge-train+owner-replies+push
+          - name: merge and 6 more
+            families: merge+merge-auto+merge-launch+merge-train+merge-unread+owner-replies+push
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -158,25 +158,25 @@ jobs:
       matrix:
         pack:
           - name: attribution and 1 more
-            families: attribution+governance
+            families: attribution+issue-closure
           - name: closure-matrix
             families: closure-matrix
           - name: closure-powershell and 1 more
-            families: closure-powershell+fault-stall-screen
+            families: closure-powershell+governance-session
           - name: closure-shell and 1 more
-            families: closure-shell+owner-replies
-          - name: env-edit and 2 more
-            families: env-edit+fault+merge
+            families: closure-shell+merge-unread
+          - name: env-edit and 1 more
+            families: env-edit+merge-auto
+          - name: fault and 1 more
+            families: fault+merge
           - name: fault-stall and 1 more
-            families: fault-stall+governance-session
+            families: fault-stall+merge-folder
           - name: fault-stall-closure and 1 more
-            families: fault-stall-closure+merge-folder
-          - name: gate-chat
-            families: gate-chat
-          - name: issue-closure and 1 more
-            families: issue-closure+merge-train
-          - name: merge-auto
-            families: merge-auto
+            families: fault-stall-closure+fault-stall-screen
+          - name: gate-chat and 2 more
+            families: gate-chat+merge-train+owner-replies
+          - name: governance
+            families: governance
           - name: merge-launch
             families: merge-launch
           - name: merge-sequence
