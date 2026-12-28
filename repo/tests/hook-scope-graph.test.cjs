@@ -859,3 +859,111 @@ test('a file nested too deep to check is named, by the walk and by the check', t
     has(fixture(t, { claude: { Stop: ['repo/scripts/c.cjs'] }, files: { 'repo/scripts/c.cjs': ENTRY('./deep.cjs'), 'repo/scripts/deep.cjs': text } })(), /^repo\/scripts\/deep\.cjs is nested too deep to check$/);
   }
 });
+
+// Where a line ends in a script, by name. Node ends a `//` comment and the `#!` line at each of them.
+const LINE_ENDS = { 'line feed': '\n', 'carriage return': '\r', 'CR LF': '\r\n', 'line separator': String.fromCharCode(0x2028), 'paragraph separator': String.fromCharCode(0x2029) };
+const LOAD = "require('./t.cjs')";
+// What Node loads when it runs `source`, or the name of its error: each row below holds what Node does, not what somebody thinks it does.
+const loadedByNode = source => {
+  const loads = [];
+  try { require('node:vm').runInNewContext(source, { require: name => loads.push(name) }); } catch (error) { return error.name; }
+  return loads;
+};
+// What the walk says of `source` as a.cjs: 'followed' (an edge to t.cjs), 'flagged' (a load it cannot follow) or 'missed'.
+const walkOver = (t, name) => {
+  const root = tempRoot(t, name);
+  for (const file of ['a', 't']) write(root, `repo/scripts/${file}.cjs`, "'use strict';\n");
+  return source => {
+    const { loads, unresolved } = edgesOf(new TreeReader(root), 'repo/scripts/a.cjs', source);
+    return loads.includes('repo/scripts/t.cjs') ? 'followed' : unresolved.length ? 'flagged' : 'missed';
+  };
+};
+
+test('a load behind any line end that Node knows is found, after a comment, a #! line, a quoted text and a division', async t => {
+  const seen = walkOver(t, 'line-ends');
+  const FORMS = {
+    'a // comment': end => `// why${end}${LOAD};`,
+    'a comment after a block comment': end => `/* why */ // more${end}${LOAD};`,
+    'the #! line': end => `#!/usr/bin/env node${end}${LOAD};`,
+    'a division, its slash the last one of the line': end => `let n = 1; n++ / 2${end}${LOAD};`,
+    'a quoted text that goes on in the next line': end => `const a = 'x\\${end}y'; ${LOAD};`,
+    'its own path, that goes on in the next line': end => `require('\\${end}./t.cjs');`,
+    'white space in the call': end => `require${end}(${end}'./t.cjs'${end});`,
+  };
+  for (const [form, make] of Object.entries(FORMS)) for (const [name, end] of Object.entries(LINE_ENDS)) {
+    await t.test(`${form}: ${name}`, () => {
+      assert.deepEqual(loadedByNode(make(end)), ['./t.cjs'], 'Node runs it');
+      assert.equal(seen(make(end)), 'followed');
+    });
+  }
+  // The other way round: what is behind a line end that ends nothing there stays a text or a comment.
+  for (const [name, end] of Object.entries(LINE_ENDS)) {
+    assert.equal(seen(`/* why${end}${LOAD} */`), 'missed', `a block comment goes on: ${name}`);
+    assert.equal(seen(`const a = \`x${end}${LOAD}\`;`), 'missed', `so does a template: ${name}`);
+  }
+  for (const name of ['line separator', 'paragraph separator']) assert.equal(seen(`const a = "x${LINE_ENDS[name]}${LOAD}";`), 'missed', `and a quoted text: ${name}`);
+});
+
+test('the scope check names a file that a hook loads behind a lone carriage return', t => {
+  for (const [name, end] of Object.entries(LINE_ENDS)) {
+    has(sharedLib(t, `'use strict';\n// why${end}require('./more.cjs');\n`)(), /lib\.cjs: require\('\.\/more\.cjs'\) finds no file/, name);
+  }
+});
+
+// The break list of the reader's line ends (repo/scripts/toolkit-js-tokens.cjs): each place that skips something or takes two
+// things as the same, with inputs that meet its condition and must still be found. [place, input, on main, source]; the
+// right answer of each is that the walk follows the load, or flags it, whenever Node runs it.
+test('break list of the line ends: what Node loads is never missed', async t => {
+  const seen = walkOver(t, 'break-list');
+  const { 'carriage return': CR, 'CR LF': CRLF, 'line separator': LS, 'paragraph separator': PS } = LINE_ENDS;
+  const COMMENT = 'a comment ends at a line end (lineEndAt)';
+  const HASH = 'the #! line ends at a line end';
+  const QUOTE = 'a quoted text goes on past a Unicode line end, and a line end behind a backslash is no part of it';
+  const VALUE = 'a slash behind a value divides (regexAllowed)';
+  const SLASH = 'a slash whose pattern does not close on its line divides (patternEnd)';
+  const ONCE = 'a place from which no pattern closed is not tried again (unclosed)';
+  const RETURN = 'a line end after return opens a block (objectLiteral)';
+  const ROWS = [
+    [COMMENT, 'plain', 'missed', `// why${CR}${LOAD}`],
+    [COMMENT, 'a second comment behind it', 'missed', `// why${CR}// more${LS}${LOAD}`],
+    [COMMENT, 'a block comment opens in it', 'missed', `// /*${PS}${LOAD}`],
+    [COMMENT, 'a quote opens in it', 'missed', `// it's${CR}${LOAD}`],
+    [HASH, 'plain', 'missed', `#!/usr/bin/env node${CR}${LOAD}`],
+    [HASH, 'a comment behind it', 'missed', `#!/usr/bin/env node${CR}// why${CR}${LOAD}`],
+    [HASH, 'a quote in it', 'missed', `#!/usr/bin/env -S node 'x${LS}${LOAD}`],
+    [HASH, 'nothing in it', 'missed', `#!${PS}${LOAD}`],
+    [QUOTE, 'a Unicode line end and then a load', 'followed', `const a = 'x${LS}y'; ${LOAD}`],
+    [QUOTE, 'CR LF behind a backslash', 'missed', `const a = 'x\\${CRLF}y'; ${LOAD}`],
+    [QUOTE, 'two of them', 'missed', `const a = 'x\\${CRLF}\\${CRLF}y'; ${LOAD}`],
+    [QUOTE, 'a backslash of its own before the end', 'followed', `const a = 'x\\\\'${CR}; ${LOAD}`],
+    [VALUE, 'plain', 'missed', `let n = 1; n++ / 2; ${LOAD}`],
+    [VALUE, 'a second division behind it', 'followed', `let n = 1; n-- / 2 / 2; ${LOAD}`],
+    [VALUE, 'a name that is also a word of the language', 'missed', `const o = { in: 4 }; o.in / 2; ${LOAD}`],
+    [VALUE, 'a pattern with a quote in it, raised by one', 'followed', `++/'/.lastIndex; ${LOAD}`],
+    [SLASH, 'plain, with a line feed', 'missed', `const of = 4; of / 2\n${LOAD}`],
+    [SLASH, 'the text of the next line has a slash too', 'missed', `const of = 4; of / 2${CR}${LOAD} / 2`],
+    [SLASH, 'a list opens behind it', 'missed', `const of = 4; of / [2]${LS}${LOAD}`],
+    [SLASH, 'a quoted text opens behind it', 'missed', `const of = 4; of / 'a\\${CRLF}'; ${LOAD}`],
+    [ONCE, 'a pattern that closes behind one that does not', 'followed', `const of = 4; of / [2]; /[/]'/.test('') || ${LOAD}`],
+    [ONCE, 'two divisions on two lines', 'followed', `const of = 4; of / 2\nof / 2\n${LOAD}`],
+    [ONCE, 'a pattern with a quote in it on the next line', 'missed', `const of = 4; of / 2;\n/'/.test(''); ${LOAD}`],
+    [ONCE, 'the text ends behind it', 'followed', `${LOAD}; const of = 4; of / 2`],
+    [RETURN, 'a block with a load call', 'followed', `(() => { return${CR}{ ${LOAD} } })`],
+    [RETURN, 'a comment between them', 'missed', `(() => { return // why${CR}{ ${LOAD} } })`],
+    [RETURN, 'a comment over two lines between them', 'followed', `(() => { return /* a${LS}b */ { ${LOAD} } })`],
+    [RETURN, 'no line end between them', 'followed', `(() => { return { a: ${LOAD} } })()`],
+  ];
+  for (const [place, input, main, source] of ROWS) {
+    await t.test(`${place} | ${input} (main: ${main})`, () => {
+      if (place !== RETURN) assert.deepEqual(loadedByNode(source), ['./t.cjs'], 'Node runs it');
+      assert.notEqual(seen(source), 'missed');
+    });
+  }
+});
+
+test('a long line of slashes that open no pattern is read in linear time', () => {
+  for (const [name, unit] of [['open lists', '=/[ '], ['slashes behind backslashes', '\\/'], ['divisions', '= / 2\n']]) {
+    const read = hostile.pace(text => edgesOf(new TreeReader(ROOT), 'repo/scripts/a.cjs', text), `=/${unit.repeat(20000)}`, { maxPasses: 400 });
+    assert.ok(read.ok, `${name}: ${read.message}`);
+  }
+});
