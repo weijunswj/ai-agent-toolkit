@@ -49,6 +49,26 @@ function redirectsLast(command, raw, powershell, asStands) {
   if (moved) for (const key of ['words', 'offsets', 'expanding']) { const all = command[key]; command[key] = order.map(at => all[at]); }
   return moved;
 }
+// Whether the word of a command at `at` opens a redirection, written as one in `raw`, and the files that a command's redirections write to.
+const redirects = ({ words, offsets }, at, raw) => REDIRECTION.test(words[at]) && /[\d*<>&{]/.test(raw[offsets[at]]);
+const WRITES = /^(?:\d*|\*|\{\w+\})&?<?>>?[&|]?(.*)$/s;
+const writtenFiles = (command, raw) => command.words.flatMap((word, at) => { const [, file] = (redirects(command, at, raw) && WRITES.exec(word)) || []; return file === undefined ? [] : [file || command.words[at + 1] || '']; });
+// Whether a shell around a command writes to a file that `names` finds: `into` holds the files of each such shell, one list that all its commands
+// share. A list is asked once, so many commands beside many files cost no more than their length.
+const writesInto = names => { const asked = new Set(); return ({ into = [] }) => into.some(files => !asked.has(files) && Boolean(asked.add(files)) && files.some(names)); };
+// The words of a command, the last of `command`, without its redirections, which are written as such in `raw`.
+function withoutRedirects(command, words, raw) {
+  const lead = command.words.length - words.length; let file = false;
+  return words.filter((word, at) => {
+    if (file) { file = false; return false; }
+    const opens = redirects(command, lead + at, raw);
+    file = opens && TAKES_FILE.test(word); return !opens;
+  });
+}
+// The texts here-strings give a command's input (`cat <<< '...'`), of which bash takes the last. PowerShell has none.
+function givenTexts({ words, offsets }, raw, powershell) {
+  return powershell ? [] : words.flatMap((word, at) => (/^0?<<</.test(word) && /[0<]/.test(raw[offsets[at]]) ? [word.replace(/^0?<<</, '') || words[at + 1] || ''] : []));
+}
 // PowerShell's own command for running a text, which bash has none of (`inBash`, below), and its options: a value is glued on behind a
 // colon, or is the next word of one that takes any. Every other option is a switch, or none it has, and then it runs nothing.
 const ONLY_POWERSHELL = /^(?:iex|invoke-expression)$/;
@@ -88,7 +108,7 @@ const PRINTS_WORDS = /^(?:echo|printf|write-output|write-host)$/i;
 // The scripts a command prints into a shell (`echo 'claude -p x' | bash`), past the programs between them, one a
 // program writes to (`tee >(bash)`) among them: each printed word, since printf's first is its format, and all of
 // them joined, with written line breaks as such.
-// A group behind a | reads what was printed to it wherever in the group its shell stands (`echo '...' | (true; sh)`), as the
+// A group behind a |, or in a `>( )`, reads what was printed to it wherever in the group its shell stands (`echo '...' | (true; sh)`, `| tee >(true; sh)`), as the
 // program a variable names (`while read -r l; do $l; done`) or as that variable's own text (`sh -c "$l"`) too. In PowerShell a
 // variable runs only when it is called, by & or a dot (`% { & $_ }`) or as a shell's text (`iex $_`): alone it is printed.
 const RUNS_VARIABLE = /^"?\$(?:\w|\{\w)/;
@@ -96,32 +116,47 @@ function runsVariable({ words: [first = '', second = ''], powershell, psLike, ca
   if (psLike && (first === '.' ? RUNS_VARIABLE.test(second) : first.startsWith('.') && RUNS_VARIABLE.test(first.slice(1)))) return true;
   return RUNS_VARIABLE.test(first) && (called || !(powershell || fed?.loop));
 }
+// A text on its way to a shell ({ said, from }: what was printed, and what goes on with it), or null for none. Each is shared by all that are
+// given it, never copied, and taken once, so many groups and programs that hand it on cost no more than their length.
+const flow = (said, ...from) => { const given = [...new Set(from.filter(Boolean))]; return said.length || given.length > 1 ? { said, from: given, taken: false } : given[0] || null; };
 function pipedScripts(commands, inBash = false) {
-  const scripts = []; let printed = []; let given = [];
-  // What each group is given ({ list, from }: what was printed to it, and the group whose input goes on to it), taken once; and
-  // the group whose own input the pipeline under way hands on.
-  const inputs = new Map(); let carried = null; let handed = null;
-  const take = input => { for (let one = input; one && !one.taken; one = one.from) { one.taken = true; for (const script of one.list) scripts.push(script); } };
+  // What was printed into the pipeline under way and the input of its groups that it hands on, both again as the last program written to was given
+  // them, and what each group is given.
+  const scripts = []; let printed = null; let carried = null; let given = null; let handed = null; const inputs = new Map();
+  const take = (...from) => { for (const left = from; left.length;) { const one = left.pop(); if (!one || one.taken) continue; one.taken = true; left.push(...one.from); for (const script of one.said) scripts.push(script); } };
   for (const command of commands) {
     const { words, allWords = words, pipes, fed, aside } = command;
     const opens = command.opens || allWords.at(-1) === '>';
-    if (fed && !inputs.has(fed)) { inputs.set(fed, { list: printed, from: carried, taken: false }); printed = []; carried = null; }
+    // Another reading of the command behind it (`aside`) is given what that one is, and leaves it all of that: no group in it takes any. Named
+    // failure: `echo '...' | env -S "bash -c 'tee >(cat > log) | bash'"` passed, since a `>( )` of the first reading had taken what was printed.
+    if (aside) { if (readsStdin(words) && !(aside === 'options' && inBash && command.psLike === false)) take(inputs.get(fed), carried, printed); continue; }
+    // A group is given what was printed before any that stands in it (`after`), so the others in it are given that too. Named failure:
+    // `echo '...' | if sh -c 'ls'; then sh; fi` passed, since the script of the condition had taken what the whole `if` is given.
+    const unread = []; for (let one = fed; one && !inputs.has(one); one = one.after) unread.push(one);
+    for (const one of unread.reverse()) { inputs.set(one, flow([], printed, carried, inputs.get(one.after))); printed = null; carried = null; }
     const input = inputs.get(fed);
-    // Another reading of the command behind it (`aside`) is given what that one is, and leaves it what was printed.
-    if (aside) { if (readsStdin(words) && !(aside === 'options' && inBash && command.psLike === false)) { scripts.push(...printed); take(carried); take(input); } continue; }
     // A second program tee writes to (`tee >(cat) >(sh)`) is given what the first was, a group's input too. Named failure: what was piped to
     // `env -S 'tee f' >(cat) >(sh)` is the input of what env splits, and only the first program was given that.
-    if (opens && !printed.length) { printed = [...given]; carried ||= handed; }
-    if (readsStdin(words) && !(inBash && command.psLike === false && ONLY_POWERSHELL.test(lastPart(words[0])))) { for (const script of printed) scripts.push(script); printed = []; take(carried); take(input); }
+    if (opens && !printed) { printed = given; carried = flow([], carried, handed); }
+    if (command.runsGiven || readsStdin(words) && !(inBash && command.psLike === false && ONLY_POWERSHELL.test(lastPart(words[0])))) { take(input, carried, printed); printed = null; }
     else if (input && runsVariable(command)) take(input);
-    if (opens) { given = [...printed]; handed = input || carried; }
-    if (!pipes && !opens) { printed = []; carried = null; continue; }
-    if (input) carried = input;
+    if (opens) { given = printed; handed = flow([], input, carried); }
+    if (!pipes && !opens) { printed = null; carried = null; continue; }
+    carried = flow([], carried, input);
     // A value alone is printed, and so is each of a PowerShell list ('a', 'b').
     const said = PRINTS_WORDS.test(words[0] || '') ? words.slice(1) : words.slice(0, -1).every(word => word.endsWith(',')) ? words.flatMap(word => [word, ...word.split(',')]) : [];
-    printed.push(...new Set([...said, said.join(' ')].filter(Boolean).map(script => script.replace(/\\[nr]/g, '\n'))));
+    printed = flow([...new Set([...said, said.join(' ')].filter(Boolean).map(script => script.replace(/\\[nr]/g, '\n')))], printed);
   }
   return scripts;
+}
+
+// The commands of a text read before, in groups of their own (`fed`): the same text run a second time is given an input of its own. Named failure:
+// `sh -c 'cat | (ls; sh)'; echo '...' | sh -c 'cat | (ls; sh)'` passed, since the second group was taken for the first. Those that stand in no
+// other group of the text stand in `around`, the group the text itself runs in.
+function ownGroups(commands, around) {
+  const own = new Map(); for (const { fed } of commands) for (let one = fed; one && !own.has(one); one = one.after) own.set(one, { ...one });
+  for (const one of own.values()) one.after = own.get(one.after) || around;
+  return commands.map(one => (one.fed ? { ...one, fed: own.get(one.fed) } : one));
 }
 
 // The text watch hands to a shell again and again (`watch -n 5 'gh pr view 7'`): the launch check adds one that stands behind other programs.
@@ -162,4 +197,4 @@ function* textsRun(texts, shell, read, { waits = false, inBash = false } = {}) {
   }
 }
 
-module.exports = Object.freeze({ REDIRECTION, SHELLS, TAKES_FILE, expressionWords, inOrder, lastPart, pipedScripts, readsStdin, redirectsLast, textsRun });
+module.exports = Object.freeze({ REDIRECTION, SHELLS, TAKES_FILE, expressionWords, givenTexts, inOrder, lastPart, ownGroups, pipedScripts, readsStdin, redirectsLast, textsRun, withoutRedirects, writesInto, writtenFiles });

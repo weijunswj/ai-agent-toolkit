@@ -88,8 +88,15 @@ function unwrap(command, wrappers = WRAPPERS) {
     if (before === (command.words.length - at)) break;
   }
   const rest = command.words.slice(at); if (tight !== null) rest[0] = tight;
-  if (!rest.length && linux) rest.push('sh');
-  return { words: rest, expanding: command.expanding.slice(at), movesTarget, hidden, past, script, scriptExpanding };
+  const bare = !rest.length; if (bare && linux) rest.push('sh');
+  return { words: rest, bare, expanding: command.expanding.slice(at), movesTarget, hidden, past, script, scriptExpanding };
+}
+const xargsAt = words => words.findIndex(word => programName(word) === 'xargs');
+// Whether xargs hands its input to a program that only starts another (`xargs env`, `xargs watch`) in these words, which hold no redirection: with
+// no program behind it, the input is what runs.
+function runsGiven(words) {
+  const at = xargsAt(words);
+  return at >= 0 && words.slice(at + 1).some(word => Object.hasOwn(RUNNERS, programName(word))) && unwrap({ words, expanding: [] }, RUNNERS).bare;
 }
 
-module.exports = Object.freeze({ ENV_SPLITS, MORE_WRAPPERS, RUNNERS, programName, shortens, unwrap, valueFollows });
+module.exports = Object.freeze({ ENV_SPLITS, MORE_WRAPPERS, RUNNERS, programName, runsGiven, shortens, unwrap, valueFollows, xargsAt });

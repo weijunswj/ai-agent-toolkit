@@ -320,14 +320,24 @@ function authoredText(layout) {
 
 // The page with its managed blocks cut out: equal before and after a write that moves no
 // hand-written text.
-function withoutBlocks(source, names = KNOWN_BLOCKS) {
+function withoutBlocks(source, names = KNOWN_BLOCKS) { return outsideBlocks(source, names).map(([start, end]) => String(source).slice(start, end)).join(''); }
+
+// The parts of `source` outside those blocks, in order, as [start, end] each.
+function outsideBlocks(source, names = KNOWN_BLOCKS) {
   const { findStateBlock } = state();
-  let text = String(source || '');
+  const text = String(source || '');
+  let parts = [[0, text.length]];
   for (const name of names) {
-    const { block } = findStateBlock(text, name);
-    if (block) text = text.slice(0, block.start) + text.slice(block.end);
+    const { block } = findStateBlock(parts.map(([start, end]) => text.slice(start, end)).join(''), name);
+    if (!block) continue;
+    let before = 0;
+    parts = parts.flatMap(([start, end]) => {
+      const [low, high] = [block.start, block.end].map(at => Math.min(Math.max(start + at - before, start), end));
+      before += end - start;
+      return [[start, low], [high, end]].filter(([from, to]) => to > from);
+    });
   }
-  return text;
+  return parts;
 }
 
 // Notes marked under one `## Archive` line on a task page: the line and what follows it, up to the
@@ -415,4 +425,4 @@ function layoutTaskPage(original, generated, version, { archiveLink = null, rows
   return { body, sections: [...layout.specs.keys()], more: layout.extra.length > 0, archived: source !== original, moves: withoutBlocks(body) !== withoutBlocks(original) };
 }
 
-module.exports = Object.freeze({ SPEC_SECTIONS, TASK_HEADING, PLAN_HEADING, MORE_HEADING, TASK_BLOCKS, ROWS_BLOCK, TASK_PAGE_BLOCKS, ARCHIVE_LINE, markdownLines, splitPage, buildPage, inOrder, authoredText, withoutBlocks, archiveArea, withoutArchive, layoutTaskPage });
+module.exports = Object.freeze({ SPEC_SECTIONS, TASK_HEADING, PLAN_HEADING, MORE_HEADING, TASK_BLOCKS, ROWS_BLOCK, TASK_PAGE_BLOCKS, ARCHIVE_LINE, markdownLines, splitPage, buildPage, inOrder, authoredText, withoutBlocks, outsideBlocks, archiveArea, withoutArchive, layoutTaskPage });

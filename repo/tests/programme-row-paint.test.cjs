@@ -13,7 +13,7 @@ const path = require('node:path');
 const test = require('node:test');
 const state = require('../../skills/github-program-reconciler/scripts/programme-state.cjs');
 const cli = require('../../skills/github-program-reconciler/scripts/programme.cjs');
-const { fixture, tmp, removeTemps, PARENT, LIVE, TASK, LANE, VERSION, controller, lane } = require('./support/programme-paint-board.cjs');
+const { fixture, lateEditList, tmp, removeTemps, PARENT, LIVE, TASK, LANE, VERSION, controller, lane } = require('./support/programme-paint-board.cjs');
 
 test.after(removeTemps);
 
@@ -548,19 +548,6 @@ test('an edit GitHub refuses after another page was written reads nothing back a
   assert.deepEqual([result.paint.task.marked, result.paint.parent.marked], [true, true], 'both pages are marked for the next pass');
   assert.match(result.paint.task.detail, /refused the edit \(429\)/);
 });
-
-// GitHub may list a page's edits late: for the next `reads` read-backs, each page's edit list leaves out its newest
-// edit (the painter's own), as a list that does not show that edit yet would.
-function lateEditList(fx, reads) {
-  let left = reads;
-  fx.github.intercept((call, github) => {
-    if (left <= 0 || call.path !== 'graphql' || !String(call.body?.query || '').includes('paintPages') || !call.body.query.includes('userContentEdits')) return undefined;
-    left -= 1;
-    const answer = github.route(call.method, call.path, { ...call.body, query: call.body.query.replace(/userContentEdits\(first:(\d+)\)/g, (_, n) => `userContentEdits(first:${Number(n) + 1})`) });
-    for (const node of Object.values(answer.json.data.repository)) if (node?.userContentEdits) node.userContentEdits.nodes = node.userContentEdits.nodes.slice(1);
-    return answer;
-  });
-}
 
 test('an edit list GitHub shows late is read again after a wait, so another writer\'s dropped edit is still drawn again', () => {
   const fx = fixture();

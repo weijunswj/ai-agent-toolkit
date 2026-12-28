@@ -12,6 +12,11 @@
 // is ever taken after it. A transport without `ahead` (a refresh pass's, the cloud sweep's) makes every call as it comes:
 // callers use `readAhead`, which works on both.
 //
+// A check that stands right before a write is no such hint: its answer must be the last thing GitHub said before that
+// write. `latest(reads)` (`readLatest`) names those. An answer already here is good for one only while the call it came
+// with is the newest one made, up to the moment it is taken; with any other call since, it is asked for again. So reads
+// far apart in the code can share one call, and one that had to be asked for in between never makes a check older.
+//
 // Each read keeps the form its caller sends and reads back. A joined answer gives a read none, wherever it does not prove
 // one: the call failed or named any error, a value is missing or has another form than GitHub gives it, or a file's text is
 // not the very bytes its blob id names (a binary, cut or re-coded one). A file that is not there is said (404) only when
@@ -32,9 +37,10 @@ const RIDES = new Map([
   // A folder that is not there is null.
   ['journalTimes', node => node === null || (Array.isArray(node?.entries) && node.entries.every(entry => isText(entry?.name) && KINDS.has(entry.type)))],
   ['pageHistory', isPage],
+  ['taskFacts', (node, ask, field) => field === `t${node?.number}` && Array.isArray(node.comments?.nodes) && Array.isArray(node.blockedBy?.nodes)],
 ]);
 const RIDE = /^query (\w+)\(([^)]*)\)\s*\{\s*repository\(owner:\$owner,name:\$name\)\s*\{([\s\S]*)\}\s*\}\s*$/;
-const RIDE_FIELD = /\b(\w+): ?(?:issueOrPullRequest|object)\(/g;
+const RIDE_FIELD = /\b(\w+): ?(?:issueOrPullRequest|issue|object)\(/g;
 const FILE = '__typename ... on Blob{oid isBinary isTruncated text} ... on Tree{entries{name type oid}}';
 const KINDS = new Map([['blob', 'file'], ['tree', 'dir']]);
 const VISIBILITIES = new Set(['PUBLIC', 'PRIVATE', 'INTERNAL']);
@@ -139,16 +145,23 @@ function readsOnly(method, endpoint, body) {
 const keyOf = (method, endpoint, body) => JSON.stringify([String(method).toUpperCase(), endpoint, body ?? null]);
 
 function joinedCalls(transport) {
+  // The answers here by read, oldest first: { answer(), newest(), last }, `last` for one a check before a write stands on.
   const waiting = new Map();
-  // The answers of one joined call, asked for at the first use and kept however it ended.
+  let calls = 0;
+  const send = (...call) => { calls += 1; return transport.request(...call); };
+  // The answers of one joined call, asked for at the first use and kept however it ended. A call not made yet will be the
+  // newest one when it is.
   const made = joined => {
-    let answers = null;
-    return at => {
-      if (!answers) {
-        answers = [];
-        try { answers = joined.answers(transport.request(...joined.call)); } catch (error) { if (!error.code) throw error; }
-      }
-      return answers[at];
+    let answers = null, call = null;
+    return {
+      newest: () => call === null || call === calls,
+      answer: at => {
+        if (!answers) {
+          answers = [];
+          try { answers = joined.answers(send(...joined.call)); } catch (error) { if (!error.code) throw error; } finally { call = calls; }
+        }
+        return answers[at];
+      },
     };
   };
   return Object.assign(Object.create(transport), {
@@ -158,16 +171,28 @@ function joinedCalls(transport) {
       for (const read of reads) waiting.delete(keyOf(...read));
       const joined = joinReads(reads);
       if (!joined) return;
-      const answer = made(joined);
-      joined.reads.forEach((read, at) => { const key = keyOf(...read); waiting.set(key, [...(waiting.get(key) || []), () => answer(at)]); });
+      const { newest, answer } = made(joined);
+      joined.reads.forEach((read, at) => { const key = keyOf(...read); waiting.set(key, [...(waiting.get(key) || []), { newest, answer: () => answer(at), last: false }]); });
+    },
+    latest(reads) {
+      const keys = [...new Set(reads.map(read => keyOf(...read)))];
+      const here = key => (waiting.get(key) || []).filter(kept => kept.newest());
+      if (!keys.every(key => here(key).length)) this.ahead(reads);
+      for (const key of keys) if (waiting.has(key)) waiting.set(key, here(key).map(kept => ({ ...kept, last: true })));
     },
     request(...call) {
       if (!readsOnly(...call)) waiting.clear();
-      return waiting.get(keyOf(...call))?.shift()?.() || transport.request(...call);
+      const kept = waiting.get(keyOf(...call))?.shift();
+      // Asking for it makes its joined call, where nothing made that one yet.
+      const answer = kept?.answer();
+      return answer && (!kept.last || kept.newest()) ? answer : send(...call);
     },
   });
 }
 
 function readAhead(transport, reads) { if (typeof transport.ahead === 'function') transport.ahead(reads); }
 
-module.exports = Object.freeze({ joinReads, joinedCalls, readAhead, readsOnly });
+// The reads a write right after them stands on: see `latest` above.
+function readLatest(transport, reads) { if (typeof transport.latest === 'function') transport.latest(reads); }
+
+module.exports = Object.freeze({ joinReads, joinedCalls, readAhead, readLatest, readsOnly });

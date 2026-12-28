@@ -4,12 +4,27 @@
 // ahead (programme-joined-reads.cjs) that is not letter for letter the one its reader asks for would answer nobody, so a
 // reader and whoever starts its read early take the request from here.
 
+// A task's comments, in the form ProgrammeGraphReader.taskFacts reads.
+const TASK_COMMENTS = 'pageInfo { hasPreviousPage startCursor } nodes { fullDatabaseId author { login __typename } authorAssociation body createdAt updatedAt }';
+const TASK_FACTS = 'number fullDatabaseId state stateReason title body createdAt updatedAt closedAt parent { number repository { nameWithOwner } } issueDependenciesSummary { totalBlockedBy } subIssuesSummary { total completed }';
+
 const githubReads = Object.freeze({
   user: () => ['GET', 'user'],
   repository: slug => ['GET', `repos/${slug}`],
   issue: (slug, number) => ['GET', `repos/${slug}/issues/${number}`],
   // By update time, so a newly closed old pull request cannot fall behind a watermark.
   pulls: (slug, status, page = 1) => ['GET', `repos/${slug}/pulls?state=${status}&per_page=100&sort=updated&direction=desc&page=${page}`],
+  // The issue, comments and blockers of several tasks, as t<number> each (ProgrammeGraphReader.taskFacts).
+  taskFacts: (slug, numbers) => {
+    const [owner, name] = slug.split('/');
+    const fields = numbers.map(number => `t${number}: issue(number:${number}) { ${TASK_FACTS} comments(last:100) { totalCount ${TASK_COMMENTS} } blockedBy(first:100) { totalCount nodes { number } } }`).join('\n');
+    return ['POST', 'graphql', { query: `query taskFacts($owner:String!,$name:String!){repository(owner:$owner,name:$name){${fields}}}`, variables: { owner, name } }];
+  },
+  // The hundred comments of one task before the cursor `before`.
+  earlierComments: (slug, number, before) => {
+    const [owner, name] = slug.split('/');
+    return ['POST', 'graphql', { query: `query taskFacts($owner:String!,$name:String!,$number:Int!,$before:String!){repository(owner:$owner,name:$name){issue(number:$number){comments(last:100,before:$before){${TASK_COMMENTS}}}}}`, variables: { owner, name, number, before } }];
+  },
 });
 
 // The reads of one state store (programme-state.cjs StateStore), which gives its paths.
