@@ -113,9 +113,19 @@ test('the log reader takes stored and compressed files, and refuses an archive t
 
 test('arguments: one source, real days in order, absolute folders', () => {
   assert.deepEqual(times.parseArgs(['--days', '2026-12-22']), { write: false, days: { from: '2026-12-22', to: '2026-12-22' } });
-  for (const bad of [[], ['--write'], ['--days'], ['--days', '2026-02-30'], ['--days', '2026-12-23..2026-12-22'], ['--days', '2026-12-22', '--from', path.resolve('x')], ['--from', 'x'], ['--from', path.resolve('x'), '--keep', path.resolve('y')], ['--runs', '3']]) {
+  for (const bad of [[], ['--write'], ['--days'], ['--days', '2026-02-30'], ['--days', '2026-12-23..2026-12-22'], ['--days', '2026-12-22', '--from', path.resolve('x')], ['--from', 'x'], ['--from', path.resolve('x'), '--keep', path.resolve('y')], ['--runs', '3'], ['--days', '2026-12-22', '--faster'], ['--days', '2026-12-22', '--faster', '4,'], ['--days', '2026-12-22', '--faster', 'x'], ['--days', '2026-12-22', '--faster', '--write']]) {
     assert.throws(() => times.parseArgs(bad), Error, bad.join(' '));
   }
+});
+
+test('red-first: --faster cuts the older times by what the runs of a faster pack show, and the record says so', async t => {
+  // The middle older run takes 10 s a case for push; the faster pack's slowest takes 8, so 80% of an older time is left.
+  const { code, record, out } = await measure(t, [run(1, [clean(100, 300)]), run(2, [clean(180, 300)]), run(3, [clean(90, 300)]), run(4, [clean(70, 330)]), run(5, [clean(80, 330)])], { args: ['--faster', '4,5', '--write'] });
+  assert.equal(code, 0);
+  assert.deepEqual(record.faster, [4, 5]);
+  assert.deepEqual(record.windows.push, { seconds: 144, measured: 180, cases: 10, share: 0.8, run: 2 });
+  assert.deepEqual(record.windows.fault, { seconds: 330, measured: 330, cases: 20, run: 4 }, 'a family that is no faster keeps every time whole');
+  assert.match(out, /^push +144\.0 s {2}\(180 s for 10 of today's 10 cases, 0\.8 of it left, run 2\)$/m);
 });
 
 // The break list: each place that leaves a run or a time out, or takes one as it is. `right` is the slowest push time
@@ -149,6 +159,14 @@ for (const [place, input, runs, right, options] of [
   ['a time counts as it is', 'its run had most of its cases missing', [run(1, [clean(180, 300, 5)])], 180],
   ['a time counts as it is', 'its run had more cases', [run(1, [clean(180, 300, 12)])], 180],
   ['a time counts as it is', 'a shorter time with fewer cases beats a longer one', [run(1, [clean(180, 300, 9)]), run(2, [clean(190, 300)])], 200],
+  ['an older time is cut', 'one faster run was slow, and the slowest one counts', [run(1, [clean(100, 300)]), run(2, [clean(200, 300)]), run(3, [clean(100, 300)]), run(4, [clean(50, 300)]), run(5, [clean(90, 300)])], 180, { args: ['--faster', '4,5', '--write'] }],
+  ['an older time is cut', 'the faster run is slower than the cut leaves', [run(1, [clean(100, 300)]), run(2, [clean(110, 300)]), run(3, [clean(100, 300)]), run(4, [clean(95, 300)])], 104.5, { args: ['--faster', '4', '--write'] }],
+  ['an older time is cut', 'the faster run took longer than the older ones', [run(1, [clean(100, 300)]), run(2, [clean(130, 300)])], 130, { args: ['--faster', '2', '--write'] }],
+  ['an older time is cut', 'the family failed in the faster run', [run(1, [clean(100, 300)]), run(2, [{ ...clean(1, 300), ...job('push', [['push', 10, 9, 0, 1, 20]]) }])], 100, { args: ['--faster', '2', '--write'] }],
+  ['an older time is cut', 'the faster run had most of its cases missing', [run(1, [clean(100, 300)]), run(2, [clean(20, 300, 5)])], 100, { args: ['--faster', '2', '--write'] }],
+  ['an older time is cut', 'every older run had most of its cases missing', [run(1, [clean(180, 300, 5)]), run(2, [clean(100, 300)])], 180, { args: ['--faster', '2', '--write'] }],
+  ['an older time is cut', 'the named run is a light one', [run(1, [clean(100, 300)]), run(2, [{ '1_gate.txt': 'light run' }])], /--faster names 2, which is no full run of/, { args: ['--faster', '2', '--write'] }],
+  ['an older time is cut', 'the second named run is of another day', [run(1, [clean(100, 300)]), run(2, [clean(50, 300)])], /--faster names 9, which is no full run of/, { args: ['--faster', '2,9', '--write'] }],
   ['a job has no table', 'the pack was stopped before its end', [run(1, [clean(100, 300)]), run(2, [{ ...clean(1, 300), ...job('push', [['push', 10, 10, 0, 0, 900]], { ended: false }) }])], 100],
   ['a job has no table', 'the table is of another system', [run(1, [clean(100, 300)]), run(2, [{ ...clean(1, 300), ...job('push', [['push', 10, 10, 0, 0, 900]], { system: 'linux' }) }])], 100],
   ['the list of runs is whole', 'GitHub stops at 1,000', many, /1,000 runs or more/],

@@ -26,13 +26,14 @@ function governedHome() {
   return scratchHome;
 }
 
-// With `enable: false` nothing is recorded and the process's home is left alone.
-function makeGoverned(repo, name, { home, enable = true, now } = {}) {
+// With `enable: false` nothing is recorded and the process's home is left alone. With `isCopy` the repository is there
+// already, its config included (a copied sample of the hook pack's), so only the files and the record are written.
+function makeGoverned(repo, name, { home, enable = true, now, isCopy = false } = {}) {
   const slug = `toolkit-test-fixture/${name}`;
   fs.mkdirSync(repo, { recursive: true });
-  if (enable) require('node:child_process').execFileSync('git', ['init', '--quiet', repo], { stdio: 'ignore', windowsHide: true });
+  if (enable && !isCopy) require('node:child_process').execFileSync('git', ['init', '--quiet', repo], { stdio: 'ignore', windowsHide: true });
   fs.mkdirSync(path.join(repo, '.git'), { recursive: true });
-  fs.writeFileSync(path.join(repo, '.git', 'config'), `[core]\n\trepositoryformatversion = 0\n[remote "origin"]\n\turl = https://github.com/${slug}.git\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n`);
+  if (!isCopy) fs.writeFileSync(path.join(repo, '.git', 'config'), `[core]\n\trepositoryformatversion = 0\n[remote "origin"]\n\turl = https://github.com/${slug}.git\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n`);
   fs.writeFileSync(path.join(repo, 'AGENTS.md'), managedAgentsCopy());
   fs.mkdirSync(path.join(repo, '.github'), { recursive: true });
   fs.writeFileSync(path.join(repo, '.github', 'toolkit-programme.json'), `${JSON.stringify({
