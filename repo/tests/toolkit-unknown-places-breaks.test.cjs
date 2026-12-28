@@ -788,7 +788,7 @@ const BREAKS = {
     [`H=([a]=b); cat \${H[a]} /${deep(300)}b`, '-'],
     [`cp -r sub/. .; cat ${deep(300)}inlink/x`, '+'],
     [`H=(${many(100, at => `[k${at}]=b${at}/${'c/'.repeat(200)}`)}); cat \${H[k1]}`, '-'],
-    [`H=(${many(2000, at => `[k${at}]=${'v'.repeat(20)}${at}`)}); echo "${'w'.repeat(4000)}\${H[k2]}"; cat \${H[k1]}`, '-'],
+    [`H=(${many(2000, at => `[k${at}]=${'v'.repeat(20)}${at}`)}); echo "${'w'.repeat(4000)}$x"; cat \${H[k1]}`, '-'],
     [`H=([a]=b); a=${'(a=('.repeat(60)}; cat \${H[a]}`, '-'],
   ],
 };
