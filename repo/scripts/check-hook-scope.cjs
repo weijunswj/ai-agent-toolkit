@@ -59,8 +59,7 @@ const isRecord = value => value !== null && typeof value === 'object' && !Array.
 // an environment name read as a member (process.env.CLAUDE_X, env?.CLAUDE_X) or as a string (a
 // constant that only starts with the prefix is not one); a hook output field; and a harness name as a
 // whole string or an object key (`'codex'`), however it is then compared or looked up.
-function vocabularyOf(source, vocabulary) {
-  const tokens = tokenize(source);
+function vocabularyOf(source, vocabulary, tokens = tokenize(source)) {
   const tools = new Set(vocabulary.tool_names);
   const fields = new Set(vocabulary.output_fields);
   const harnesses = new Set(vocabulary.harness_names);
@@ -118,6 +117,28 @@ function moduleRows(scope) {
   return scope.modules.flatMap(row => (Array.isArray(row?.paths) ? row.paths : [row?.path]).map(rel => ({ rel, row })));
 }
 
+// The working tree as one check sees it. The check walks each harness's graph and the owner's over mostly the same files
+// and then reads them again for their data files and words, so each file is read and split into tokens once.
+class OnceReader {
+  #tree;
+  #texts = new Map();
+  #tokens = new Map();
+  constructor(root) { this.#tree = new TreeReader(root); }
+  get root() { return this.#tree.root; }
+  isFile(rel) { return this.#tree.isFile(rel); }
+  readMany(rels) {
+    for (const [rel, text] of this.#tree.readMany(rels.filter(each => !this.#texts.has(each)))) this.#texts.set(rel, text);
+    return new Map(rels.map(rel => [rel, this.#texts.get(rel)]));
+  }
+  // One file's text; a file no walk could read is read here, so the reason it cannot be is thrown.
+  textOf(rel) { return this.#texts.get(rel) ?? fs.readFileSync(path.join(this.root, rel), 'utf8'); }
+  // Tokens are kept with the text they came from, so another text never gets them.
+  tokensOf(rel, text) {
+    if (this.#tokens.get(rel)?.text !== text) this.#tokens.set(rel, { text, tokens: tokenize(text) });
+    return this.#tokens.get(rel).tokens;
+  }
+}
+
 function inventory(root, scope) {
   const errors = [];
   const harnesses = Object.keys(scope.hook_files);
@@ -133,11 +154,11 @@ function inventory(root, scope) {
   const scripts = new Map(harnesses.map(h => [h, [...new Set(entriesByHarness.get(h).map(e => e.script))].sort()]));
   const stops = new Set((scope.boundaries || []).filter(b => isText(b?.path)).map(b => b.path));
   const dynamic = new Map((scope.dynamic_requires || []).filter(d => isText(d?.file)).map(d => [d.file, d]));
-  const reader = new TreeReader(root);
+  const reader = new OnceReader(root);
   const graphs = new Map(harnesses.map(h => [h, graph(reader, scripts.get(h), { stops, dynamic })]));
   const reach = new Map();
   for (const [harness, nodes] of graphs) for (const rel of nodes.keys()) reach.set(rel, [...(reach.get(rel) || []), harness]);
-  return { errors, harnesses, entriesByHarness, scripts, graphs, reach };
+  return { errors, harnesses, entriesByHarness, scripts, graphs, reach, reader };
 }
 
 // The owner-merge graph (toolkit-hook-graph.cjs ownerReach walks the same one at a commit): every
@@ -148,7 +169,7 @@ function inventory(root, scope) {
 function ownerGraph(root, scope, inv = inventory(root, scope)) {
   const declared = key => new Map((scope[key] || []).filter(d => isText(d?.file)).map(d => [d.file, d]));
   const entries = [...new Set([...[...inv.scripts.values()].flat(), ...(scope.package_entries || []).map(item => item.file)])].sort();
-  return graph(new TreeReader(root), entries, { dynamic: declared('dynamic_requires'), dynamicSpawns: declared('dynamic_spawns'), spawns: true });
+  return graph(inv.reader, entries, { dynamic: declared('dynamic_requires'), dynamicSpawns: declared('dynamic_spawns'), spawns: true });
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -258,7 +279,7 @@ function checkTree(root, { baseScope = null, trackedFiles } = {}) {
   for (const [rel, item] of declaredSpawns) {
     for (const script of owner.get(rel)?.specScripts || []) if (!item.loads.includes(script)) errors.push(`dynamic_spawns ${rel}: its launch spec starts ${script}, which its loads do not list`);
   }
-  errors.push(...dataReadErrors(root, scope, owner));
+  errors.push(...dataReadErrors(root, scope, owner, inv.reader));
   for (const item of scope.boundaries || []) {
     if (!isText(item?.path) || !isText(item?.reason)) errors.push('every boundary needs a path and a reason');
     else if (!inv.reach.has(item.path)) errors.push(`boundary ${item.path} is a file no hook loads: remove it`);
@@ -287,7 +308,8 @@ function checkTree(root, { baseScope = null, trackedFiles } = {}) {
   }
   for (const [rel, row] of modules) {
     if (!fs.existsSync(path.join(root, rel))) { errors.push(`module row ${rel} names a missing file`); continue; }
-    const terms = vocabularyOf(fs.readFileSync(path.join(root, rel), 'utf8'), scope.vocabulary);
+    const text = inv.reader.textOf(rel);
+    const terms = vocabularyOf(text, scope.vocabulary, inv.reader.tokensOf(rel, text));
     // not_vocabulary: a term that is a plain word here, not a harness fact, with the reason.
     for (const [term, why] of Object.entries(isRecord(row.not_vocabulary) ? row.not_vocabulary : {})) {
       if (!isText(why)) errors.push(`module row ${rel}: not_vocabulary ${term} needs a reason`);
@@ -333,15 +355,15 @@ function checkTree(root, { baseScope = null, trackedFiles } = {}) {
 // (toolkit-hook-graph.cjs dataPathsOf), both ways: every such file is listed with each module that
 // names it among its readers, and every listed file exists and is named by each reader it lists. A
 // file a hook already reaches (required, or a module) needs no item.
-function dataReadErrors(root, scope, owner) {
+function dataReadErrors(root, scope, owner, reader) {
   const errors = [];
-  const reader = new TreeReader(root);
   const reached = new Set(owner.keys());
   for (const node of owner.values()) for (const data of node.data) reached.add(data);
   const named = new Map();
   for (const [rel, node] of owner) {
     if (node.missing || !SCRIPT_EXTENSIONS.includes(path.extname(rel))) continue;
-    for (const file of dataPathsOf(reader, rel, fs.readFileSync(path.join(root, rel), 'utf8'))) {
+    const text = reader.textOf(rel);
+    for (const file of dataPathsOf(reader, rel, text, reader.tokensOf(rel, text))) {
       if (!reached.has(file)) named.set(file, [...(named.get(file) || []), rel]);
     }
   }
