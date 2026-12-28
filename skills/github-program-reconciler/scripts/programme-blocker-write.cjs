@@ -36,7 +36,7 @@ function rowsNamed(text, page) {
 }
 
 // Whether a blocker's words are about the owner's test: `the owner's test`, `owner UAT`, `the owner tests it`, `a test by the owner`.
-const OWNER_TEST_WORDS = /\bowner(?:['\u2019]s)?(?: [a-z-]+)? (?:uat|tests?|testing)\b|\b(?:uat|tests?|testing|tested) by the owner\b/i;
+const OWNER_TEST_WORDS = /\bowner(?:['\u2019]s)?(?: [a-z-]+)? (?:uat|tests?|testing|tested)\b|\b(?:uat|tests?|testing|tested) (?:by the owner|(?:that )?the owner (?:runs|does))\b/i;
 
 class BlockerWrite {
   constructor({ ProgrammeError, binding, request, repository, facts = new BlockerFacts({ request, repository, pageRows: rowReader({ request, repository }) }) }) {
