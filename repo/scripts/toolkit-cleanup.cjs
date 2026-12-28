@@ -5,7 +5,8 @@
 // reported for the owner; nothing outside a scratch root is ever touched.
 //
 //   node repo/scripts/toolkit-cleanup.cjs plan  [--repo-root <checkout>] [--path <scrap>]... [--stale]
-//                                               [--branch <name>]... [--store <evidence store checkout>] [--json]
+//                                               [--branch <name>]... [--store <evidence store checkout>]
+//                                               [--minutes <n>] [--json]
 //   node repo/scripts/toolkit-cleanup.cjs apply (same options)
 //
 // plan is read-only. apply removes what plan would list as `remove`, and only after the evidence
@@ -19,7 +20,12 @@
 //   <OS temp>/ai-agent-toolkit-<name>/          only when named with --path, never the temp folder itself
 //
 // --path names your own scraps. --stale takes entries in the first two roots untouched for 7 days, and
-// each worktree there whose removal began and did not end.
+// each worktree there whose removal began and did not end. One whose age could not be read is kept and named.
+// plan prints each line as it judges it, with how many are left, and ends with "Looked at all"; a list without that line
+// was cut off. Both commands say on the error output what they are at when 10 seconds passed without a word. --minutes ends the
+// looking after the one at work then; in apply half of it goes to the looking and the rest to the removing. What the time did
+// not reach is named and nothing of it goes.
+// --json prints one answer at the end, with `complete` and `not_looked_at`.
 // A scrap is removed only when all of this holds; otherwise it is kept and reported:
 //   - its path is inside a scratch root, and no part of the path below that root is a link
 //     (symlink or junction): the real path must be the typed path;
@@ -50,7 +56,7 @@
 // task or setting. It prints paths and counts only, never file contents.
 // When Git runs out of time, nothing it was asked about is removed, and the line says so.
 //
-// Exit codes: 0 done (kept items are listed), 1 stopped or a removal failed, 2 usage.
+// Exit codes: 0 done (kept items are listed), 1 stopped, not complete or a removal failed, 2 usage.
 
 const nodeFs = require('node:fs');
 const os = require('node:os');
@@ -68,6 +74,8 @@ const WALK_LIMIT = 50000;
 const GIT_OUTPUT_BYTES = 256 * 1024 * 1024;
 // A look at a worktree reads each of its files.
 const WORKTREE_LOOK_MS = 120000;
+// So long without a word, and a person is told what the command is at.
+const QUIET_MS = 10000;
 // How somebody ends what cleanup keeps.
 const FORCE = 'Once nobody needs it, git worktree remove --force takes the folder away';
 const REPAIR = 'if Git refuses that, run git worktree repair in the main folder of the repository first';
@@ -93,18 +101,69 @@ function within(parent, child, { strict = false } = {}) {
 
 // Windows paths ignore case; compare them the way the file system does.
 const fold = text => (path.sep === '\\' ? text.toLowerCase() : text);
+// How a scrap or a branch is named to a person.
+const labelOf = ({ path: at, branch }) => at || `branch ${branch}`;
 const isGitName = name => name.toLowerCase() === '.git';
 
-class ScratchCleaner {
-  #fs; #run; #home; #tmpdir; #cwd; #now; #heldWaitMs; #late = null;
+// What Git and the disk say of a scrap, asked for it alone and at that moment. Whatever goes rests on these.
+class OwnAnswers {
+  #git; #real;
+  constructor({ git, real }) { this.#git = git; this.#real = real; }
+  real(at) { return this.#real(at); }
+  // Why Git wants a path of the repository kept, or null when it tracks nothing there and ignores it.
+  wanted(main, target) {
+    const tracked = this.#git(main, ['ls-files', '--', target]);
+    if (!tracked.ok || tracked.out.trim()) return 'Git tracks files in it';
+    return this.#git(main, ['check-ignore', '-q', '--', target]).ok ? null : 'Git does not ignore it, so it may be real work';
+  }
+}
 
-  constructor({ fs = nodeFs, run = spawnSync, home = os.homedir(), tmpdir = os.tmpdir(), cwd = process.cwd(), now = () => new Date(), heldWaitMs = HELD_WAIT_MS } = {}) {
-    this.#fs = fs; this.#run = run; this.#home = home; this.#tmpdir = tmpdir; this.#cwd = cwd; this.#now = now; this.#heldWaitMs = heldWaitMs;
+// The same for a list, which removes nothing: Git is asked once for all the `targets` in `scratch`, and each real path once.
+// Only a plain yes is taken from the one question: nothing in all of `scratch` is tracked, and Git names this very path as
+// ignored. For any other path, and when the question failed, that path is asked for by itself.
+class ListAnswers {
+  #own; #ignored = new Set(); #places = new Map();
+  constructor({ git, real, main, scratch, targets }) {
+    this.#own = new OwnAnswers({ git, real });
+    if (targets.length < 2) return;
+    const tracked = git(main, ['ls-files', '-z', '--', scratch]);
+    if (!tracked.ok || tracked.out) return;
+    const ignored = git(main, ['check-ignore', '-z', '--stdin'], { input: targets.map(target => `${target}\0`).join('') });
+    if (ignored.ok) this.#ignored = new Set(ignored.out.split('\0'));
+  }
+  real(at) {
+    if (!this.#places.has(at)) { const found = this.#own.real(at); if (!found) return found; this.#places.set(at, found); }
+    return this.#places.get(at);
+  }
+  wanted(main, target) { return this.#ignored.has(target) ? null : this.#own.wanted(main, target); }
+}
+
+// How far a run is: `begin` takes the number to look at, `line` each judged item with the number that is left, and `still` a
+// word after a quiet while.
+class Progress {
+  #begin; #line; #still; #clock; #last; #at = null;
+  constructor({ begin = () => {}, line = () => {}, still = () => {}, clock }) { this.#begin = begin; this.#line = line; this.#still = still; this.#clock = clock; this.#last = clock(); }
+  begin(total) { this.#last = this.#clock(); this.#begin(total); }
+  at(doing, what, left = null) { this.#at = `Still ${doing} ${what}${left === null ? '' : `: ${left} left after it`}.`; this.tick(); }
+  tick() { if (this.#at && this.#clock() - this.#last >= QUIET_MS) { this.#last = this.#clock(); this.#still(this.#at); } }
+  judged(item, left) { this.#last = this.#clock(); this.#line(item, left); }
+}
+
+class ScratchCleaner {
+  #fs; #run; #home; #tmpdir; #cwd; #now; #clock; #heldWaitMs; #own; #progress; #late = null;
+
+  constructor({ fs = nodeFs, run = spawnSync, home = os.homedir(), tmpdir = os.tmpdir(), cwd = process.cwd(), now = () => new Date(), clock = () => performance.now(), heldWaitMs = HELD_WAIT_MS, begin, line, still } = {}) {
+    this.#fs = fs; this.#run = run; this.#home = home; this.#tmpdir = tmpdir; this.#cwd = cwd; this.#now = now; this.#clock = clock; this.#heldWaitMs = heldWaitMs;
+    this.#own = new OwnAnswers(this.#asks);
+    this.#progress = new Progress({ begin, line, still, clock });
   }
 
-  #git(cwd, args, { timeout = 30000, env: own = {} } = {}) {
+  get #asks() { return { git: (...question) => this.#git(...question), real: at => this.#real(at) }; }
+
+  #git(cwd, args, { timeout = 30000, env: own = {}, input } = {}) {
+    this.#progress.tick();
     const env = plainGit({ ...Object.fromEntries(Object.entries(process.env).filter(([name]) => !GIT_REDIRECTS.test(name))), ...own });
-    const result = this.#run('git', ['-C', cwd, ...args], { encoding: 'utf8', timeout, windowsHide: true, env, maxBuffer: GIT_OUTPUT_BYTES });
+    const result = this.#run('git', ['-C', cwd, ...args], { encoding: 'utf8', timeout, windowsHide: true, env, maxBuffer: GIT_OUTPUT_BYTES, ...(input === undefined ? {} : { input }) });
     const late = result?.error?.code === 'ETIMEDOUT' ? `time ran out: Git was still working after ${timeout / 1000} seconds. Run this again, when the computer is less busy if you can` : null;
     this.#late ||= late;
     return { ok: Boolean(result) && result.status === 0, status: result ? result.status : null, out: String(result?.stdout || ''), err: late || String(result?.stderr || '').trim().split(/\r?\n/)[0] };
@@ -236,26 +295,27 @@ class ScratchCleaner {
     if (!now || [...now].some(([place, mark]) => before.get(place) !== mark)) throw new ScrapChanged('it changed while cleanup waited for a held file in it, so it was kept with what is left in it');
   }
 
-  #newest(target, stat) {
-    // The newest change anywhere inside, so live work nested deep down is never called stale.
-    // Anything unreadable or too large counts as fresh.
-    let newest = stat.mtimeMs, seen = 0;
-    if (!stat.isDirectory() || stat.isSymbolicLink()) return newest;
+  // Whether something in it changed since `cutoff`, anywhere inside, so live work nested deep down is never called stale. The
+  // first such change answers it. { recent } or, when nobody can tell, { unread }: why.
+  #age(target, stat, cutoff) {
+    if (stat.mtimeMs >= cutoff) return { recent: true };
+    if (!stat.isDirectory() || stat.isSymbolicLink()) return { recent: false };
+    let seen = 0, unread = null;
     const stack = [target];
     while (stack.length) {
       const current = stack.pop();
-      let names;
-      try { names = this.#fs.readdirSync(current); } catch { return Infinity; }
+      let names = [];
+      try { names = this.#fs.readdirSync(current); } catch { if (this.#gone(current)) return { recent: true }; unread = 'part of it could not be read'; }
       for (const name of names) {
-        if ((seen += 1) > WALK_LIMIT) return Infinity;
+        if ((seen += 1) > WALK_LIMIT) return { unread: `it holds more than ${WALK_LIMIT} entries` };
         const full = path.join(current, name);
         const inner = this.#lstat(full);
-        if (!inner) return Infinity;
-        newest = Math.max(newest, inner.mtimeMs);
-        if (inner.isDirectory() && !inner.isSymbolicLink()) stack.push(full);
+        if (inner ? inner.mtimeMs >= cutoff : this.#gone(full)) return { recent: true };
+        if (!inner) unread = 'part of it could not be read';
+        else if (inner.isDirectory() && !inner.isSymbolicLink()) stack.push(full);
       }
     }
-    return newest;
+    return unread ? { unread } : { recent: false };
   }
 
   #worktrees(main) {
@@ -304,7 +364,8 @@ class ScratchCleaner {
   // One scrap: { path, action: 'remove'|'keep'|'refuse'|'gone', kind, reason, files }.
   classify(input, context) { return this.#judged(() => this.#classify(input, context)); }
 
-  #classify(input, { main, roots, worktrees }) {
+  // `answers`: a list's own (ListAnswers); without them each question is asked for this scrap alone.
+  #classify(input, { main, roots, worktrees, answers = this.#own }) {
     const target = path.resolve(input);
     const item = { path: target, action: 'keep', kind: 'file', reason: null, files: 0 };
     const placed = this.#rootOf(target, roots);
@@ -351,18 +412,18 @@ class ScratchCleaner {
       if (!worktrees) return { ...item, reason: 'the list of worktrees could not be read, so it may be part of one' };
       const forms = [target, placed.real];
       const same = (a, b) => within(a, b) && within(b, a);
+      const mainReal = answers.real(main) || main;
       for (const entry of worktrees) {
-        const places = [entry.path, this.#real(entry.path)].filter(Boolean);
-        if (places.some(place => same(place, main) || same(place, this.#real(main) || main))) continue;
+        const places = [entry.path, answers.real(entry.path)].filter(Boolean);
+        if (places.some(place => same(place, main) || same(place, mainReal))) continue;
         if (places.some(place => forms.some(form => same(place, form)))) { registered = entry; continue; }
         if (places.some(place => forms.some(form => within(place, form)))) return { ...item, reason: 'it is inside a registered worktree; Toolkit removes a whole clean worktree, never part of one' };
         if (places.some(place => forms.some(form => within(form, place)))) return { ...item, reason: 'it holds a registered worktree, which may carry work that exists nowhere else' };
       }
     }
     if (placed.root.kind === 'repo') {
-      const tracked = this.#git(main, ['ls-files', '--', target]);
-      if (!tracked.ok || tracked.out.trim()) return { ...item, reason: 'Git tracks files in it' };
-      if (!this.#git(main, ['check-ignore', '-q', '--', target]).ok) return { ...item, reason: 'Git does not ignore it, so it may be real work' };
+      const wanted = answers.wanted(main, target);
+      if (wanted) return { ...item, reason: wanted };
     }
     const gitName = stat.isDirectory() ? this.#gitName(target) : null;
     const pointer = gitName ? this.#lstat(path.join(target, gitName)) : null;
@@ -410,21 +471,29 @@ class ScratchCleaner {
     return `If it was moved, git worktree repair <its new folder> ties it to Git again. If it was deleted${held ? ` and nobody needs what is left (${held})` : ''}, ${locked ? `git worktree unlock ${quotedPath(tree)} and then ` : ''}git worktree remove ${quotedPath(tree)} drops its record; then run this again`;
   }
 
-  // A worktree this command began to remove counts too, however short ago: its folder just changed, or is gone.
-  #staleCandidates(roots, main) {
-    const cutoff = this.#now().getTime() - STALE_DAYS * 24 * 60 * 60 * 1000;
-    const found = this.#begun(main).map(entry => entry.tree).filter(tree => roots.some(root => root.kind !== 'temp' && within(root.dir, tree, { strict: true })));
-    const children = dir => { try { return this.#fs.readdirSync(dir).map(name => path.join(dir, name)); } catch { return []; } };
-    for (const root of roots.filter(candidate => candidate.kind !== 'temp')) {
-      for (const entry of children(root.dir)) {
-        const expand = root.kind === 'repo' && path.basename(entry) === 'worktrees' && this.#lstat(entry)?.isDirectory() && !this.#lstat(entry).isSymbolicLink();
-        for (const candidate of expand ? children(entry) : [entry]) {
-          const stat = this.#lstat(candidate);
-          if (stat && this.#newest(candidate, stat) < cutoff) found.push(candidate);
-        }
-      }
-    }
-    return found;
+  // What --stale looks at: [{ path }]. `aged`: only when nothing in it changed for so long. `unread`: a folder of scraps that
+  // could not be read. A worktree this command began to remove counts however short ago: its folder just changed, or is gone.
+  #staleWork(roots, main) {
+    const scratch = roots.filter(root => root.kind !== 'temp');
+    const begun = this.#begun(main).map(entry => entry.tree).filter(tree => scratch.some(root => within(root.dir, tree, { strict: true })));
+    const children = (dir) => {
+      try { return this.#fs.readdirSync(dir).map(name => ({ path: path.join(dir, name), aged: true })); }
+      catch (error) { return this.#gone(dir) ? [] : [{ path: dir, unread: `it could not be read (${String(error.code || 'unknown error').slice(0, 40)}), so nobody can tell what is in it` }]; }
+    };
+    const expands = (root, entry) => root.kind === 'repo' && path.basename(entry.path) === 'worktrees' && this.#lstat(entry.path)?.isDirectory();
+    return [...begun.map(tree => ({ path: tree })), ...scratch.flatMap(root => children(root.dir).flatMap(entry => (expands(root, entry) ? children(entry.path) : [entry])))];
+  }
+
+  // One entry of a list, or null for one that --stale found and in which something changed lately.
+  #judgeEntry({ path: target, branch, aged, unread }, cutoff, context) {
+    if (branch !== undefined) return this.classifyBranch(branch, context);
+    const kept = reason => ({ path: target, action: 'keep', kind: 'folder', reason, files: 0 });
+    if (unread) return kept(unread);
+    if (!aged) return this.classify(target, context);
+    const stat = this.#lstat(target);
+    const age = stat ? this.#age(target, stat, cutoff) : { recent: this.#gone(target) };
+    if (age.unread) return kept(`${age.unread}, so nobody can tell whether something in it changed in the last ${STALE_DAYS} days`);
+    return age.recent ? null : this.classify(target, context);
   }
 
   // The evidence store read-back: its checkout is the bound store, clean, and fully on the remote.
@@ -450,7 +519,13 @@ class ScratchCleaner {
     return { ok: true, note: 'evidence store read back' };
   }
 
-  plan({ repoRoot = null, paths = [], stale = false, branches = [] } = {}) {
+  plan(options = {}) { return this.#look(options, this.#endOf(options)); }
+
+  // When that `share` of the time that was given is over, on the clock.
+  #endOf({ minutes = null }, share = 1) { return minutes === null ? Infinity : this.#clock() + minutes * share * 60000; }
+
+  #look({ repoRoot = null, paths = [], stale = false, branches = [] }, end) {
+    this.#progress.at('reading', 'the list of worktrees');
     const { answer: { main, here, worktrees }, late } = this.#timed(() => {
       const found = this.mainCheckout(repoRoot);
       return { main: found, here: repoRoot ? this.mainCheckout(null) : null, worktrees: found ? this.#worktrees(found) : null };
@@ -458,25 +533,56 @@ class ScratchCleaner {
     if (late) throw new CleanupError(`${late}.`, 'nothing was removed.');
     if (repoRoot && here && this.#real(here) !== this.#real(main || '')) throw new CleanupError('--repo-root names a different repository from the one this session is in.', 'run cleanup from inside that repository, or drop --repo-root.');
     const roots = this.roots(main);
-    const wanted = [...new Set([...paths.map(entry => path.resolve(entry)), ...(stale ? this.#staleCandidates(roots, main) : [])])];
-    return {
-      main, roots: roots.map(root => root.dir),
-      items: wanted.map(target => this.classify(target, { main, roots, worktrees })).map(({ removal, ...item }) => item),
-      branches: [...new Set(branches)].map(name => this.classifyBranch(name, { main, worktrees })),
-    };
+    const work = new Map();
+    // What was named by its path is looked at whatever its age, so the first of two stays.
+    for (const entry of [...paths.map(at => ({ path: path.resolve(at) })), ...(stale ? this.#staleWork(roots, main) : [])]) if (!work.has(entry.path)) work.set(entry.path, entry);
+    const queue = [...work.values(), ...[...new Set(branches)].map(branch => ({ branch }))];
+    const scratch = roots.find(root => root.kind === 'repo')?.dir;
+    const targets = scratch ? [...work.keys()].filter(target => within(scratch, target, { strict: true })) : [];
+    // A question for all that Git does not answer costs only time: each path is then asked for by itself.
+    const { answer: answers } = this.#timed(() => new ListAnswers({ ...this.#asks, main, scratch, targets }));
+    const context = { main, roots, worktrees, answers };
+    const cutoff = this.#now().getTime() - STALE_DAYS * 24 * 60 * 60 * 1000;
+    const result = { main, roots: roots.map(root => root.dir), complete: true, not_looked_at: [], total: queue.length, recent: 0, items: [], branches: [] };
+    this.#progress.begin(queue.length);
+    for (const [index, entry] of queue.entries()) {
+      if (this.#clock() >= end) { result.complete = false; result.not_looked_at = queue.slice(index).map(labelOf); break; }
+      const left = queue.length - index - 1;
+      this.#progress.at('looking at', labelOf(entry), left);
+      const judged = this.#judgeEntry(entry, cutoff, context);
+      if (!judged) { result.recent += 1; continue; }
+      const { removal, ...item } = judged;
+      (entry.branch === undefined ? result.items : result.branches).push(item);
+      this.#progress.judged(item, left);
+    }
+    return result;
   }
 
   apply(options = {}) {
-    const planned = this.plan(options);
+    const end = this.#endOf(options);
+    // Looking gets half, or a run in which it takes all the time would remove nothing, however often somebody runs it again.
+    const planned = this.#look(options, this.#endOf(options, 0.5));
     const result = { ...planned, read_back: null, cleaned: { worktrees: 0, files: 0, folders: 0, branches: 0 }, failed: [] };
     const todo = [...planned.items, ...planned.branches].filter(item => item.action === 'remove');
     if (!todo.length) return result;
+    this.#progress.at('reading back', 'the evidence store');
     result.read_back = this.readBack(planned.main, options.storePath || null);
     if (!result.read_back.ok) return result;
     const { answer: worktrees, late } = this.#timed(() => (planned.main ? this.#worktrees(planned.main) : null));
     if (late) { result.read_back = { ok: false, late: true, reason: late }; return result; }
     const roots = this.roots(planned.main);
+    // What the time did not reach stays, and is named.
+    let left = todo.length;
+    const inTime = (item) => {
+      left -= 1;
+      this.#progress.at('removing', labelOf(item), left);
+      if (this.#clock() < end) return true;
+      result.complete = false;
+      Object.assign(item, { action: 'keep', reason: 'the time that was given was over before its last look, so nothing of it went. Run this again' });
+      return false;
+    };
     for (const item of planned.items.filter(entry => entry.action === 'remove')) {
+      if (!inTime(item)) continue;
       // Checked again just before the delete, so a scrap that changed since the plan is kept, and
       // again before each retry of a held file in it.
       const context = { main: planned.main, roots, worktrees };
@@ -506,6 +612,7 @@ class ScratchCleaner {
     }
     const after = planned.main ? this.#worktrees(planned.main) : null;
     for (const item of planned.branches.filter(entry => entry.action === 'remove')) {
+      if (!inTime(item)) continue;
       const fresh = this.classifyBranch(item.branch, { main: planned.main, worktrees: after });
       if (fresh.action !== 'remove') { Object.assign(item, { action: fresh.action === 'gone' ? 'gone' : 'keep', reason: fresh.reason }); continue; }
       const removed = this.#git(planned.main, ['branch', '-d', '--', item.branch]);
@@ -517,44 +624,66 @@ class ScratchCleaner {
 
 // ---- command line --------------------------------------------------------------------------------
 
-const USAGE = 'Usage: node repo/scripts/toolkit-cleanup.cjs plan|apply [--repo-root <checkout>] [--path <scrap>]... [--stale] [--branch <name>]... [--store <evidence store checkout>] [--json]\n';
+const USAGE = 'Usage: node repo/scripts/toolkit-cleanup.cjs plan|apply [--repo-root <checkout>] [--path <scrap>]... [--stale] [--branch <name>]... [--store <evidence store checkout>] [--minutes <n>] [--json]\n';
+
+const MINUTES = /^\d{1,4}(?:\.\d{1,3})?$/;
 
 function parseArgs(argv) {
   const [command, ...rest] = argv;
   if (!['plan', 'apply'].includes(command)) throw new CleanupError('give a command: plan or apply.', 'see the usage line.', 2);
-  const options = { command, json: false, stale: false, paths: [], branches: [], repoRoot: null, storePath: null };
+  const options = { command, json: false, stale: false, paths: [], branches: [], repoRoot: null, storePath: null, minutes: null };
   for (let index = 0; index < rest.length; index += 1) {
     const arg = rest[index];
     if (arg === '--json') { options.json = true; continue; }
     if (arg === '--stale') { options.stale = true; continue; }
-    const value = ['--repo-root', '--path', '--branch', '--store'].includes(arg) ? rest[index += 1] : undefined;
+    const value = ['--repo-root', '--path', '--branch', '--store', '--minutes'].includes(arg) ? rest[index += 1] : undefined;
     if (value === undefined || value.startsWith('--')) throw new CleanupError(`unknown or incomplete argument ${JSON.stringify(arg)}.`, 'see the usage line.', 2);
     if (arg === '--path') options.paths.push(value);
     else if (arg === '--branch') options.branches.push(value);
     else if (arg === '--repo-root') options.repoRoot = value;
-    else options.storePath = value;
+    else if (arg === '--store') options.storePath = value;
+    else if (MINUTES.test(value) && Number(value) > 0) options.minutes = Number(value);
+    else throw new CleanupError(`--minutes ${JSON.stringify(value)} is not a number of minutes.`, 'give a plain number above 0, such as 5.', 2);
   }
   if (!options.paths.length && !options.stale && !options.branches.length) throw new CleanupError('nothing was named to clean.', 'name your scraps with --path, a merged branch with --branch, or use --stale.', 2);
   return options;
 }
 
-function describe(result, applied) {
+const SAID = Object.freeze({
+  remove: item => `- would remove (${item.kind}): ${labelOf(item)}`,
+  keep: item => `- kept, ask the owner: ${labelOf(item)}: ${[item.reason, item.way_out].filter(Boolean).join('. ')}`,
+  refuse: item => `- refused: ${labelOf(item)}: ${item.reason}`,
+  failed: item => `- could not remove: ${labelOf(item)}: ${item.reason}`,
+});
+const LEFT = left => (left ? ` (${left} left to look at)` : '');
+
+// What a run that ran out of time did not come to.
+function unfinished({ complete, not_looked_at: missed, total }) {
+  if (complete) return [];
+  return [...missed.map(what => `- not looked at: ${what}`), missed.length
+    ? `Not complete: the time that was given was over with ${missed.length} of ${total} not looked at. Nothing is known about those, and nothing of them went. Next: run this again with more --minutes, or name some of them with --path.`
+    : 'Not complete: the time that was given was over before everything was removed. Next: run this again.'];
+}
+
+// The end of a plan whose lines are out: what became of every entry, or what it did not look at.
+function planEnd(result) {
   const every = [...result.items, ...result.branches];
-  const label = item => item.path || `branch ${item.branch}`;
+  const count = action => every.filter(item => item.action === action).length;
+  const lines = count('remove') ? [] : [`Nothing ${result.complete ? 'here' : 'it looked at'} can be removed without asking.`];
+  if (!result.complete) return [...lines, ...unfinished(result)];
+  const parts = [[count('remove'), 'would go'], [count('keep'), 'kept'], [count('refuse'), 'refused'], [count('gone'), 'already gone'], [result.recent, `changed in the last ${STALE_DAYS} days`]];
+  return [...lines, `Looked at all ${result.total}${result.total ? `: ${parts.filter(([some]) => some).map(([some, words]) => `${some} ${words}`).join(', ')}` : ''}.`];
+}
+
+function describe(result) {
+  const every = [...result.items, ...result.branches];
   const lines = [];
-  if (applied) {
-    const c = result.cleaned;
-    const parts = [[c.worktrees, 'worktree'], [c.files, 'temp file'], [c.branches, 'merged branch']].filter(([count]) => count).map(([count, word]) => `${count} ${word}${count === 1 ? '' : word.endsWith('ch') ? 'es' : 's'}`);
-    if (result.read_back && !result.read_back.ok) lines.push(`Stopped: nothing was deleted, because ${result.read_back.reason}.${result.read_back.late ? '' : ' Next: run cleanup inside the governed repository with --store <its evidence store folder>, after that store is committed and pushed; otherwise ask the owner.'}`);
-    else lines.push(`cleaned: ${parts.length ? parts.join(', ') : 'nothing'}${result.read_back?.note ? ` (${result.read_back.note})` : ''}`);
-  } else {
-    lines.push(...every.filter(item => item.action === 'remove').map(item => `- would remove (${item.kind}): ${label(item)}`));
-    if (!every.some(item => item.action === 'remove')) lines.push('Nothing here can be removed without asking.');
-  }
-  lines.push(...every.filter(item => item.action === 'keep').map(item => `- kept, ask the owner: ${label(item)}: ${[item.reason, item.way_out].filter(Boolean).join('. ')}`));
-  lines.push(...every.filter(item => item.action === 'refuse').map(item => `- refused: ${label(item)}: ${item.reason}`));
-  lines.push(...every.filter(item => item.action === 'failed').map(item => `- could not remove: ${label(item)}: ${item.reason}`));
-  return lines;
+  const c = result.cleaned;
+  const parts = [[c.worktrees, 'worktree'], [c.files, 'temp file'], [c.branches, 'merged branch']].filter(([count]) => count).map(([count, word]) => `${count} ${word}${count === 1 ? '' : word.endsWith('ch') ? 'es' : 's'}`);
+  if (result.read_back && !result.read_back.ok) lines.push(`Stopped: nothing was deleted, because ${result.read_back.reason}.${result.read_back.late ? '' : ' Next: run cleanup inside the governed repository with --store <its evidence store folder>, after that store is committed and pushed; otherwise ask the owner.'}`);
+  else lines.push(`cleaned: ${parts.length ? parts.join(', ') : 'nothing'}${result.read_back?.note ? ` (${result.read_back.note})` : ''}`);
+  for (const action of ['keep', 'refuse', 'failed']) lines.push(...every.filter(item => item.action === action).map(SAID[action]));
+  return [...lines, ...unfinished(result)];
 }
 
 function main(argv = process.argv.slice(2), deps = {}) {
@@ -563,13 +692,15 @@ function main(argv = process.argv.slice(2), deps = {}) {
   let options;
   try { options = parseArgs(argv); }
   catch (error) { err(`${error.message}\n${USAGE}`); return 2; }
-  const cleaner = new ScratchCleaner(deps);
   const applied = options.command === 'apply';
+  // A program that reads the one answer gets nothing beside it.
+  const told = options.json ? {} : { still: text => err(`${text}\n`), ...(applied ? {} : { begin: total => { if (total > 1) out(`Looking at ${total}. A list that ends without "Looked at all ${total}" was cut off: what its last line says is left was not looked at.\n`); }, line: (item, left) => { if (SAID[item.action]) out(`${SAID[item.action](item)}${LEFT(left)}\n`); } }) };
+  const cleaner = new ScratchCleaner({ ...deps, ...told });
   let result;
   try { result = applied ? cleaner.apply(options) : cleaner.plan(options); }
   catch (error) { if (!(error instanceof CleanupError)) throw error; err(`${error.message}\n`); return error.exitCode; }
-  out(options.json ? `${JSON.stringify(result, null, 2)}\n` : `${describe(result, applied).join('\n')}\n`);
-  return applied && (result.failed.length || (result.read_back && !result.read_back.ok)) ? 1 : 0;
+  out(options.json ? `${JSON.stringify(result, null, 2)}\n` : `${(applied ? describe(result) : planEnd(result)).join('\n')}\n`);
+  return !result.complete || (applied && (result.failed.length || (result.read_back && !result.read_back.ok))) ? 1 : 0;
 }
 
 if (require.main === module) process.exitCode = main();

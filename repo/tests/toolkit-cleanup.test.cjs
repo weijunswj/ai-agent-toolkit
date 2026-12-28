@@ -214,7 +214,7 @@ test('the command line refuses a run that names nothing, and plan prints what it
   const scrap = path.join(w.main, '.tmp', 'a.txt'); fs.writeFileSync(scrap, 'x');
   const lines = [];
   assert.equal(cleanup.main(['plan', '--path', scrap, '--path', path.join(w.main, 'src')], { home: w.home, tmpdir: w.tmp, cwd: w.main, stdout: text => lines.push(text) }), 0);
-  assert.match(lines.join(''), /- would remove \(file\): .*a\.txt\n- refused: .*src: it is outside every scratch root\n$/);
+  assert.match(lines.join(''), /^Looking at 2\. [^\n]*\n- would remove \(file\): .*a\.txt \(1 left to look at\)\n- refused: .*src: it is outside every scratch root\nLooked at all 2: 1 would go, 1 refused\.\n$/);
 });
 
 // ---- review findings: each test below reproduces one finding and holds the fix ------------------
