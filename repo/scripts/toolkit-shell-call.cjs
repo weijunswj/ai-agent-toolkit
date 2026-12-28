@@ -28,7 +28,7 @@
 const os = require('node:os');
 const path = require('node:path');
 const { Onward, bashWaits, continuedReadings, documentsIn, runAt, settledReadings, settledText, splitAsShell, waysOf, withEdits } = require('./toolkit-shell-layout.cjs');
-const { REDIRECTION, SHELLS, TAKES_FILE, expressionWords, inOrder, lastPart, readsStdin, redirectsLast, textsRun } = require('./toolkit-shell-piped.cjs');
+const { REDIRECTION, SHELLS, TAKES_FILE, expressionWords, givenTexts, inOrder, lastPart, ownGroups, readsStdin, redirectsLast, textsRun, withoutRedirects, writtenFiles } = require('./toolkit-shell-piped.cjs');
 const { ENV_SPLITS, MORE_WRAPPERS, RUNNERS, programName, runsGiven, shortens, unwrap, valueFollows } = require('./toolkit-shell-wrappers.cjs');
 
 // Every tool that runs a command line. A new one goes here and in the Claude attribution hook's
@@ -1142,19 +1142,6 @@ function inPlaceOf({ words, opensGroup, writes, pipes, behind, fed: around }, in
   const opens = writes || (opensGroup && words.at(-1) === '>'); const commands = inner.length || !into.length ? inner : [{ words: [], expanding: [], docs: new Map() }];
   return pipes || opens || fed || into.length ? commands.map(one => ({ ...one, ...(pipes ? { pipes } : {}), ...(opens ? { opens } : {}), ...(fed ? { fed: one.fed || fed, called: true } : {}), ...(into.length ? { into: [...(one.into || []), ...into] } : {}) })) : commands;
 }
-// Whether the word of a command at `at` opens a redirection, written as one in `raw`, and the files that a command's redirections write to.
-const redirects = ({ words, offsets }, at, raw) => REDIRECTION.test(words[at]) && /[\d*<>&{]/.test(raw[offsets[at]]);
-const WRITES = /^(?:\d*|\*|\{\w+\})&?<?>>?[&|]?(.*)$/s;
-const writtenFiles = (command, raw) => command.words.flatMap((word, at) => { const [, file] = (redirects(command, at, raw) && WRITES.exec(word)) || []; return file === undefined ? [] : [file || command.words[at + 1] || '']; });
-// The words of a command, the last of `command`, without its redirections, which are written as such in `raw`.
-function withoutRedirects(command, words, raw) {
-  const lead = command.words.length - words.length; let file = false;
-  return words.filter((word, at) => {
-    if (file) { file = false; return false; }
-    const opens = redirects(command, lead + at, raw);
-    file = opens && TAKES_FILE.test(word); return !opens;
-  });
-}
 function scriptWords(words, expanding) {
   if (words.length === 1) return words[0];
   return words.map((word,i) => expanding[i] ? '"' + word.replace(/["\\]/g, '\\$&') + '"' : quoteWords([word])).join(' ');
@@ -1169,10 +1156,6 @@ function handedScripts(program, words, expanding) {
   if (words[at] === '--') at += 1;
   const rest = words.slice(at); if (linux && !rest.length) return ['sh'];
   return [...(starts || linux ? [scriptWords(rest, expanding.slice(at))] : []), ...(starts && !linux ? [] : [rest.join(' ')])];
-}
-// The texts here-strings give a command's input (`cat <<< '...'`), of which bash takes the last. PowerShell has none.
-function givenTexts({ words, offsets }, raw, powershell) {
-  return powershell ? [] : words.flatMap((word, at) => (/^0?<<</.test(word) && /[0<]/.test(raw[offsets[at]]) ? [word.replace(/^0?<<</, '') || words[at + 1] || ''] : []));
 }
 // The commands of a text. Where its reading looked past something that stands before a program (a redirection, a here-string, setsid, watch), the
 // text is read a second time with each word left where it stands, and gives the commands of both, the first marked `looksPast`. Named failure: a guarded gh write in words that
@@ -1208,12 +1191,6 @@ function executableCommands(text, depth = 0, context = {}) {
   const commands = readCommands(text, depth, context);
   reads.set(key, { commands, left: left - braces.left, steps: steps - placements.steps, chars: chars - placements.chars });
   return commands;
-}
-// The commands of a text read before, in groups of their own (`fed`): the same text run a second time is given an input of its own. Named failure:
-// `sh -c 'cat | (ls; sh)'; echo '...' | sh -c 'cat | (ls; sh)'` passed, since the second group was taken for the first.
-function ownGroups(commands) {
-  const own = new Map(commands.filter(one => one.fed).map(({ fed }) => [fed, { ...fed }]));
-  return commands.map(one => (one.fed ? { ...one, fed: own.get(one.fed) } : one));
 }
 function readCommands(text, depth, context) {
   if (context.uncertainShell || context.cmd) text = text.replace(/\^\r?\n/g, ' ');

@@ -49,6 +49,23 @@ function redirectsLast(command, raw, powershell, asStands) {
   if (moved) for (const key of ['words', 'offsets', 'expanding']) { const all = command[key]; command[key] = order.map(at => all[at]); }
   return moved;
 }
+// Whether the word of a command at `at` opens a redirection, written as one in `raw`, and the files that a command's redirections write to.
+const redirects = ({ words, offsets }, at, raw) => REDIRECTION.test(words[at]) && /[\d*<>&{]/.test(raw[offsets[at]]);
+const WRITES = /^(?:\d*|\*|\{\w+\})&?<?>>?[&|]?(.*)$/s;
+const writtenFiles = (command, raw) => command.words.flatMap((word, at) => { const [, file] = (redirects(command, at, raw) && WRITES.exec(word)) || []; return file === undefined ? [] : [file || command.words[at + 1] || '']; });
+// The words of a command, the last of `command`, without its redirections, which are written as such in `raw`.
+function withoutRedirects(command, words, raw) {
+  const lead = command.words.length - words.length; let file = false;
+  return words.filter((word, at) => {
+    if (file) { file = false; return false; }
+    const opens = redirects(command, lead + at, raw);
+    file = opens && TAKES_FILE.test(word); return !opens;
+  });
+}
+// The texts here-strings give a command's input (`cat <<< '...'`), of which bash takes the last. PowerShell has none.
+function givenTexts({ words, offsets }, raw, powershell) {
+  return powershell ? [] : words.flatMap((word, at) => (/^0?<<</.test(word) && /[0<]/.test(raw[offsets[at]]) ? [word.replace(/^0?<<</, '') || words[at + 1] || ''] : []));
+}
 // PowerShell's own command for running a text, which bash has none of (`inBash`, below), and its options: a value is glued on behind a
 // colon, or is the next word of one that takes any. Every other option is a switch, or none it has, and then it runs nothing.
 const ONLY_POWERSHELL = /^(?:iex|invoke-expression)$/;
@@ -124,6 +141,13 @@ function pipedScripts(commands, inBash = false) {
   return scripts;
 }
 
+// The commands of a text read before, in groups of their own (`fed`): the same text run a second time is given an input of its own. Named failure:
+// `sh -c 'cat | (ls; sh)'; echo '...' | sh -c 'cat | (ls; sh)'` passed, since the second group was taken for the first.
+function ownGroups(commands) {
+  const own = new Map(commands.filter(one => one.fed).map(({ fed }) => [fed, { ...fed }]));
+  return commands.map(one => (one.fed ? { ...one, fed: own.get(one.fed) } : one));
+}
+
 // The text watch hands to a shell again and again (`watch -n 5 'gh pr view 7'`): the launch check adds one that stands behind other programs.
 const watched = commands => commands.filter(({ words }) => lastPart(words[0]) === 'watch').flatMap(({ words }) => words.slice(1).filter(word => /\s/.test(word)).slice(0, 1));
 
@@ -162,4 +186,4 @@ function* textsRun(texts, shell, read, { waits = false, inBash = false } = {}) {
   }
 }
 
-module.exports = Object.freeze({ REDIRECTION, SHELLS, TAKES_FILE, expressionWords, inOrder, lastPart, pipedScripts, readsStdin, redirectsLast, textsRun });
+module.exports = Object.freeze({ REDIRECTION, SHELLS, TAKES_FILE, expressionWords, givenTexts, inOrder, lastPart, ownGroups, pipedScripts, readsStdin, redirectsLast, textsRun, withoutRedirects, writtenFiles });
