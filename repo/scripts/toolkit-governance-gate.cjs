@@ -41,7 +41,7 @@ const governance = require('./toolkit-governance-state.cjs');
 const bindingCache = require('./toolkit-governance-binding.cjs');
 const { normaliseHost } = governance;
 const { MAX_DELIVERIES, deliveryHash, currentReceipts, deliveryReceipt } = require('./toolkit-projects-delivery.cjs');
-const { BEHIND_NOTE, BankTickets, REMOVE_QUESTION, REMOVE_TURN_OFF, UNHEARD_REPLY, bankTicketContext, bankTicketCommand, removeTicketCommand } = require('./toolkit-governance-bank.cjs');
+const { BEHIND_NOTE, BankTickets, REMOVE_QUESTION, REMOVE_TURN_OFF, UNHEARD_REPLY, bankTicketContext, bankTicketCommand, overNow, removeTicketCommand } = require('./toolkit-governance-bank.cjs');
 const { NEVER_OWNER, UNHEARD, answersLike, refusedText, unreadReason } = require('./toolkit-governance-unheard.cjs');
 const { KeptAnswers, OwnerWords } = require('./toolkit-governance-words.cjs');
 const { AskedRuns, EPOCH, NOT_NOW_BASENAME } = require('./toolkit-governance-asked-runs.cjs');
@@ -1076,7 +1076,7 @@ function waitingQuestionLine(input, { registryOptions = {}, now } = {}) {
     const epoch = new SessionEpochs({ registryOptions, now }).get(sessionId);
     tickets.settle(sessionId);
     const { state, entry } = tickets.standing(sessionId, epoch);
-    return state === 'waits' ? UNHEARD_REPLY.waits(entry) : '';
+    return state === 'waits' && !overNow(entry, () => governance.governanceState(input.cwd, registryOptions)) ? UNHEARD_REPLY.waits(entry) : '';
   } catch { return ''; }
 }
 
@@ -1142,7 +1142,7 @@ class PromptHold {
   #decide({ cwd, prompt, sessionId = null, card = null, author = null, sender = null }) {
     this.#hear(prompt, sessionId, { card, author, sender });
     // The owner's reply to Toolkit's governance questions shown in this run comes first, in any repository state.
-    const banked = this.#bankReply(prompt, sessionId, card, author, sender);
+    const banked = this.#bankReply(prompt, sessionId, card, author, sender, () => this.#gate.evaluate(cwd, { sessionId }).state);
     if (banked) return banked;
     const verdict = this.#gate.evaluate(cwd, { sessionId, refreshPending: !card });
     if (!verdict.open) {
@@ -1265,12 +1265,12 @@ class PromptHold {
   // tap on a question card in place of a typed message. A reply that cannot count never ends in silence: the
   // agent is told why, once per question and reason, and shows the question again (toolkit-governance-unheard.cjs).
   // A message the app or another session sent is no reply: it changes nothing, or the ticket it got is put back
-  // (BankTickets.settle), and the question waits on.
-  #bankReply(prompt, sessionId, card = null, author = null, sender = null) {
+  // (BankTickets.settle), and the question waits on. `over` in the answer: what was shown asks nothing now (overNow, `stateOf`).
+  #bankReply(prompt, sessionId, card, author, sender, stateOf) {
     if (typeof sessionId !== 'string' || sessionId === '') return null;
     if (!card && author === 'other') return null;
     const epoch = this.#epochs.get(sessionId);
-    const told = (why, entry) => ({ action: 'pass', context: UNHEARD_REPLY.told(why, entry) });
+    const pass = (entry, context) => ({ action: 'pass', context, ...(overNow(entry, stateOf) ? { over: true } : {}) }), told = (why, entry) => pass(entry, UNHEARD_REPLY.told(why, entry));
     let answers = false;
     const once = (why, entry, as = why) => {
       let first = true;
@@ -1328,7 +1328,7 @@ class PromptHold {
     }
     let ticket = null;
     try { ticket = this.#bank.issue(sessionId, epoch, sender, { late }); } catch { ticket = null; }
-    return ticket ? { action: 'pass', context: bankTicketContext(shown, ticket, card, author === 'claimed', late) } : told('lost', shown);
+    return ticket ? pass(shown, bankTicketContext(shown, ticket, card, author === 'claimed', late)) : told('lost', shown);
   }
 
   // Every message that is or may be the owner's own, before anything else is done with it: their newest words end an

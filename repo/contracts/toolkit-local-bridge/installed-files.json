@@ -264,6 +264,7 @@
     "repo/scripts/toolkit-computer-id.cjs",
     "repo/scripts/toolkit-controller-check.cjs",
     "repo/scripts/toolkit-controller-notes-file.cjs",
+    "repo/scripts/toolkit-controller-runs.cjs",
     "repo/scripts/toolkit-controller-settings.cjs",
     "repo/scripts/toolkit-copies-proof.cjs",
     "repo/scripts/toolkit-copies-receipt.cjs",

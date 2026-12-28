@@ -242,7 +242,8 @@ const cardLater = (reason, input, options) => lostToo(heldMerges('refusalNow', r
 const lostToo = (reason, input, options) => { try { return require('./toolkit-claude-lost-approval.cjs').withLost(reason, input, options); } catch { return reason; } };
 
 // Which open owner question this message answers (toolkit-claude-owner-questions.cjs promptContext): advice only.
-// `governance` says the governance gate read the message first, `room` whether there is time left to read the list.
+// `governance` says a question of the governance gate may be open too (it read the message first, and what it showed still
+// asks something), `room` whether there is time left to read the list.
 // It reads the words after the app's reminder; the app's own notice or another session's message answers nothing.
 function openQuestions(input, sent, options, { governance, room }) {
   if (sent.author === 'other') return '';
@@ -305,7 +306,7 @@ function respondSteady(event, input, options) {
       const typed = decision.context || sent.author === 'other' ? '' : sent.author ? unprovenCommand(sent) : commandLine(sent.prompt);
       const room = () => options.deadline === undefined || options.deadline - require('node:perf_hooks').performance.now() >= OPTIONAL_READ_MS;
       const said = [cloud ? '' : waitingStarts(input, options, room()), heldMerges('promptContext', '', input, options), decision.context, approvalNote, typed,
-        cloud ? '' : openQuestions(input, sent, options, { governance: Boolean(decision.context), room: room() })].filter(Boolean).join('\n');
+        cloud ? '' : openQuestions(input, sent, options, { governance: Boolean(decision.context) && decision.over !== true, room: room() })].filter(Boolean).join('\n');
       // The chat's governed rules: whole with its first message, or the new ones once Toolkit moved.
       const refresh = cloud ? null : messageRules(input, gate, options, HOST_TEXT_LIMIT - (said ? Buffer.byteLength(`${said}\n\n`, 'utf8') : 0), states);
       const text = [said, refresh].filter(Boolean).join('\n\n');

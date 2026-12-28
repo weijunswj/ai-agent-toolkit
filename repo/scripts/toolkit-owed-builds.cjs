@@ -25,6 +25,8 @@ const idsIn = (text, pattern) => [...new Set([...String(text).matchAll(pattern)]
 // rounds and pull requests name none.
 const sliceOf = id => String(id).toLowerCase().replace(/^[a-z]+\d*[a-z]*-\d+/, '').split('-').filter(part => part && !/^(?:\d+|r\d+|pr\d+)$/.test(part)).join('-');
 const idOf = item => assignmentId(item.assignment).toLowerCase();
+// Every id a chat has had on its task: a fix round gives a builder a new one, while its reviewer's brief names the first.
+const idsOf = item => item.ids || [idOf(item)];
 
 // What a brief says of the work it is for: { prs, makers, rounds, others, train }: the pull requests it states, never one
 // it only links; from its Assignment, Job and Task lines alone (the rest may mention the builds beside it), the builds (or
@@ -78,14 +80,14 @@ class BuildLinks {
     const having = numbers => all.filter(build => this.#prsOf(build).some(number => numbers.includes(number)));
     const stated = having(prs);
     if (stated.length) return match('pr', stated);
-    if (makers.length) return match('maker', all.filter(build => makers.includes(idOf(build))));
-    const earlier = this.#launches.filter(other => other.gate === item.gate && !seen.has(other) && rounds.includes(idOf(other))).flatMap(other => this.#find(other, seen).builds);
+    if (makers.length) return match('maker', all.filter(build => makers.some(id => idsOf(build).includes(id))));
+    const earlier = this.#launches.filter(other => other.gate === item.gate && !seen.has(other) && rounds.some(id => idsOf(other).includes(id))).flatMap(other => this.#find(other, seen).builds);
     if (earlier.length) return match('round', earlier);
     // A build whose pull requests are known is never the one of a chat that states another.
     const open = prs.length ? all.filter(build => !this.#prsOf(build).length) : all;
     const slice = sliceOf(idOf(item));
     const links = prs.length ? [] : item.prs;
-    const told = one('slice', slice ? open.filter(build => sliceOf(idOf(build)) === slice) : []) || one('link', having(links).filter(build => this.#goesOn(build)));
+    const told = one('slice', slice ? open.filter(build => idsOf(build).some(id => sliceOf(id) === slice)) : []) || one('link', having(links).filter(build => this.#goesOn(build)));
     if (told) return told;
     const live = all.filter(build => !this.#gone(build) && (build.held || this.#goesOn(build)));
     const pool = live.length ? live : all.filter(build => !build.held && !this.#gone(build));
@@ -103,4 +105,75 @@ function givenWork(launch, message) {
   return { commits: [...launch.commits, ...commitsIn(message)], ...(prs.length ? { prs, work: { ...launch.work, prs } } : {}) };
 }
 
-module.exports = Object.freeze({ BuildLinks, givenWork, workNamed });
+// `transcript` with each launch read by the assignment this computer recorded for its chat last (`recorded`: its gate session
+// records, null when they could not be read), one still open first. A chat parked for one task and given another by its
+// go-ahead is of that other one; its first message says so only where no record names the chat (#1808 row 365). The record
+// holds no pull request, so that is the one its id names, else the one a message gave it last, else, on the same task, what
+// its first message says. A chat whose messages were not read (`messages`) is read by its record.
+function recordedWork(transcript, recorded) {
+  const { gateSessionHash } = require('../../skills/github-program-reconciler/scripts/programme-attention-cache.cjs');
+  const launches = transcript.launches.map(launch => {
+    const own = gateSessionHash(launch.session);
+    const mine = (recorded || []).filter(record => record.sessions.at(-1) === own).sort((a, b) => a.closed - b.closed || Date.parse(b.at) - Date.parse(a.at));
+    const [last] = mine;
+    const stays = taskOf(launch.assignment) === last?.issue;
+    if (!last || (last.assignment.toLowerCase() === idOf(launch) && mine.length === 1)) return launch;
+    const ids = [...new Set([...mine.filter(record => record.issue === last.issue).map(record => record.assignment.toLowerCase()), ...(stays ? [idOf(launch)] : [])])];
+    if (last.assignment.toLowerCase() === idOf(launch)) return { ...launch, ids };
+    const assignment = `${last.assignment} (issue #${last.issue})`;
+    const sent = (transcript.messages || []).filter(message => launch.names?.includes(message.target));
+    const goAhead = launch.gate === 'G2' ? sent.find(message => message.at === launch.goAheadAt)?.prs : null;
+    const [given] = sent.findLast(message => message.job.length)?.job ?? goAhead ?? [];
+    const work = workNamed(`Gate: ${launch.gate}\nAssignment: ${assignment}${given ? `\nJob: PR ${given}` : ''}`);
+    return { ...launch, assignment, ids, ...(stays && !work.prs.length && !work.train ? {} : { work, prs: work.prs }) };
+  });
+  return { ...transcript, launches };
+}
+
+// A message from a gate chat, as its own words: the app wraps them in a tag and adds a note of its own. They go up to the
+// last closing tag, and one with no tag is read whole, so nothing of it is left out.
+const wordsOf = text => /<cross-session-message\b[^>]*>([\s\S]*)<\/cross-session-message>/.exec(text)?.[1] ?? String(text ?? '');
+// The plain news a gate chat sends, each a whole sentence that asks for nothing but the review it is passed on for. Any
+// other sentence may ask for more, in words no list knows, so it keeps its message listed (PR 2459 G2 M1). One line too many
+// is right here and one too few is the fault: add a sentence only where it can ask for nothing.
+const PR = '(?:PR|pull request) #?(?<pr>\\d+)';
+const SHA = '(?<commit>[0-9a-f]{7,40})';
+const SOME = '(?:no|one|two|three|four|five|six|seven|eight|nine|\\d+)';
+const NEWS = [
+  `(?:${PR}(?: has a|'s) )?(?<fresh>new head)(?: is|[:,])? ${SHA}`, `${PR} is (?:now )?at ${SHA}(?: now)?`, `(?:I )?pushed ${SHA}`,
+  '(?:please )?review (?:that|this) one(?:,? (?:and )?not [0-9a-f]{7,40})?',
+  `(?:${PR}: )?(?:PASS|FAIL) at ${SHA}(?:(?:,| and|, and) ${SOME} (?:High|Medium|Low)s?)*`,
+  `(?:${PR}: )?(?:its |the |all )?(?:CI|checks|tests) (?:(?:is|are) )?(?:still |now )?(?:runs?|running|green|pass|passed|passing)(?: (?:at|on) (?:it|that head|this head|${SHA}))?`,
+  '(?:toolkit-return)?', 'return_id: [\\w.-]+', 'verdict_requested: (?:READY_FOR_G2|DELTA_REVIEW|ACCEPT|none)', `at_head: ${SHA}`, 'blockers: none',
+  `next_action: (?:none|(?:Controller: )?(?:start|launch) (?:the )?(?:(?:first|second|third|next|delta|G2) )*(?:G2|review|recheck)(?: (?:of|on|for) ${PR})?(?: at this head)?)`,
+].map(sentence => new RegExp(`^(?:${sentence})$`, 'i'));
+// What a message tells, sentence by sentence, as [{ pr, commit, fresh }], null for what a sentence does not name (`fresh`: it
+// calls the commit a new head). Null where any sentence of it is no plain news.
+function newsIn(text) {
+  const told = [];
+  for (const sentence of wordsOf(text).split(/[\r\n]+|(?<=[.;!?]) +/)) {
+    const words = sentence.replace(/[*`]/g, '').replace(/[ \t]+/g, ' ').trim().replace(/^- /, '').replace(/[.;]$/, '');
+    const found = NEWS.map(news => news.exec(words)).find(Boolean);
+    if (!found) return null;
+    const { pr, commit, fresh } = found.groups ?? {};
+    told.push({ pr: pr ? Number(pr) : null, commit: commit?.toLowerCase() ?? null, fresh: Boolean(fresh) });
+  }
+  return told;
+}
+const sameCommit = (one, other) => one.startsWith(other) || other.startsWith(one);
+// Whether `peer`, a gate chat's message about the pull requests `prs`, was acted on by what this chat sent the other gate
+// chats of those: `sent`, each { prs, at, commits }. Every sentence of it is plain news, and for each pull request one such
+// message after it names each commit it tells of (a new head may have been given before it came), or is any message where
+// it tells of none. A sentence that names no pull request is about the one named before it, else about them all.
+function passedOn(peer, prs, sent) {
+  const told = prs.length && /\S/.test(wordsOf(peer.text)) ? newsIn(peer.text) : null;
+  if (!told) return false;
+  let about = prs;
+  const owed = told.map(({ pr, commit, fresh }) => { if (pr) about = [pr]; return { about, commit, fresh }; });
+  const reached = (pr, commit, fresh) => sent.some(message => (fresh || message.at > peer.at) && message.prs.includes(pr) && (!commit || message.commits.some(given => sameCommit(given.toLowerCase(), commit))));
+  const heads = owed.filter(({ commit }) => commit);
+  return heads.every(({ about: on, commit, fresh }) => on.every(pr => reached(pr, commit, fresh)))
+    && owed.every(({ about: on }) => on.every(pr => heads.some(head => head.about.includes(pr)) || reached(pr, null, false)));
+}
+
+module.exports = Object.freeze({ BuildLinks, givenWork, passedOn, recordedWork, workNamed });

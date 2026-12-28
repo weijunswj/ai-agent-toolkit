@@ -80,23 +80,27 @@ function ownerAway(input, options) {
 }
 const LATE = 'Toolkit: this computer ran out of time checking whether the user is here, so the merge card goes up as it does when they are.';
 
-// The merge's item for the list, its facts read from GitHub in the time that is left, or all of it to fill in.
+// The merge's item for the list, its facts read from GitHub in the time that is left, or all of it to fill in, and why it cannot land yet.
 function itemOf(card, input, options) {
   const { approve } = require('./toolkit-claude-code-merge-wording.cjs');
   try {
     return require('./toolkit-needs-you-merge-print.cjs').itemFor(card, { cwd: input.cwd, environment: options.environment || process.env, approve, until: options.deadline, ...(options.transport ? { transport: () => options.transport } : {}) });
-  } catch { return require('./toolkit-needs-you-merge.cjs').layout(card, { approve }); }
+  } catch { return { item: require('./toolkit-needs-you-merge.cjs').layout(card, { approve }), reasons: [] }; }
 }
 
-// What to do with a merge whose card waits; `saved` false means nothing brings it back by itself. The item comes last:
-// what the refusal goes on to say after it starts a line of its own.
+// What to do with a merge whose card waits; `saved` false means nothing brings it back by itself. One that cannot land yet
+// is the controller's to put right, and no item for the owner. The item comes last: what the refusal goes on to say after
+// it starts a line of its own.
 function waitText(card, saved, input, options) {
   const { repository, pr, sha } = card;
+  const { item, reasons } = itemOf(card, input, options);
+  const named = `pull request ${pr} of ${repository} at ${sha.slice(0, 7)}`;
   const steps = [`The user is not here to answer a merge card (no message of theirs opened this turn, and none and no card tap came in the last ${NEAR_MS / 60000} minutes), and an open card would hold all other work, so show none now and ask no merge question of your own.`,
-    `Put this merge, pull request ${pr} of ${repository} at ${sha.slice(0, 7)}, on the **Needs you:** list as the item below: fill in every blank, keep it whole each time the list is shown, and give each waiting merge an item of its own. Nothing else waits for it: go on with other work and let this turn end.`,
+    reasons.length ? `This merge, ${named}, cannot land yet: ${reasons.join('; ')}. That is yours to put right, so keep it off the **Needs you:** list and tell the user nothing of it to approve; run it again at the newest green head to get its item.` : `Put this merge, ${named}, on the **Needs you:** list as the item below: fill in every blank, keep it whole each time the list is shown, and give each waiting merge an item of its own.`,
+    'Nothing else waits for it: go on with other work and let this turn end.',
     saved ? 'Toolkit names it at the top of the user\'s next turn, and the card goes up then, for the newest green head.' : 'Toolkit could not save it, so run this merge again yourself at the top of the user\'s next turn.',
     'A merge line the user types still counts.'];
-  return `${steps.join(' ')}\n\n${itemOf(card, input, options)}`;
+  return [steps.join(' '), ...(reasons.length ? [] : [item])].join('\n\n');
 }
 
 // PreToolUse, the merge card itself: { deny } with why it waits, { note } where it goes up for want of time, or null.
@@ -147,7 +151,7 @@ function promptContext(input, options) {
     if (lost) options.afterAnswer?.push(() => store.restart());
     const named = merges.map(item => `${item.repository}#${item.pr} (then at ${item.sha.slice(0, 7)})`).join('; ');
     return [`Toolkit merges waiting for the user: ${lost ? 'which ones could not be read, so take every merge on your last Needs you list.' : `the merge card for ${named} was held back until the user was here, as they are now.`}`,
-      `After any session starts named here and before other work, take each in turn: read its state, newest head and checks. One merged or closed needs nothing. One whose checks are green gets its merge summary, then its merge run at that newest head (${LandingCommands.merge('<n>', '<its full head>')}), which lands it or gives the card to show. One not green stays on the Needs you list, and work goes on.`,
+      `After any session starts named here and before other work, take each in turn: read its state, newest head and checks. One merged or closed needs nothing. One whose checks are green gets its merge summary, then its merge run at that newest head (${LandingCommands.merge('<n>', '<its full head>')}), which lands it or gives the card to show. One not green is not put to the user until it is: where the Needs you list holds it, set that step aside (step wait), and go on with other work.`,
       'A merge this message already approves needs no card.', ...(by !== 'owner' ? ['If another session or the app sent this message, show no card now.'] : [])].join(' ');
   } catch { return ''; }
 }
