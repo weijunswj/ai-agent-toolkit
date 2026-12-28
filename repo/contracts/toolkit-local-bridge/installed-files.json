@@ -348,6 +348,7 @@
     "repo/scripts/toolkit-landing-reads.cjs",
     "repo/scripts/toolkit-lane-text.cjs",
     "repo/scripts/toolkit-leftover-files.cjs",
+    "repo/scripts/toolkit-line-order.cjs",
     "repo/scripts/toolkit-local-bridge.cjs",
     "repo/scripts/toolkit-local-main-merges.cjs",
     "repo/scripts/toolkit-lone-landing.cjs",

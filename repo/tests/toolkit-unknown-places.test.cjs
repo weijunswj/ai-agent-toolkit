@@ -1068,7 +1068,7 @@ const UNKNOWN = [
   ['a step up behind `&&`', 'cd /tmp && cd r && cat ../x', ROOT, ROOT],
   ['a step up behind `&&`', 'cd /tmp && ln -s /x r && cd r && cat ../x', '-', '-'],
   ['a step up behind `&&`', 'f() { cd r && cd ..; }; cd /tmp && f', ROOT, ROOT],
-  ['a step up behind `&&`', 'r() { cd /tmp; }; cd /tmp && cd q && r && cd ..', ROOT, ROOT],
+  ['a step up behind `&&`', 'r() { cd /tmp; }; cd /tmp && cd q && r && cd ..', '-', '-'],
   ['a step up behind `&&`', 'cd /tmp && pushd /c/x && cd r && popd && cd ..', ROOT, ROOT],
   ['a step up behind `&&`', 'cd /tmp && pushd -n r && cd ..', ROOT, ROOT],
   ['a step up behind `&&`', 'false && X=r; cd /tmp && cd ./$X && cd ..', '-', '-'],
