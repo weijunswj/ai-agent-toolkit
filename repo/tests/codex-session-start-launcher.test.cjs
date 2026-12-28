@@ -11,6 +11,7 @@ const test = require('node:test');
 const repoRoot = path.resolve(__dirname, '..', '..');
 const setup = require('../scripts/setup-codex-toolkit-plugin.cjs');
 const launcher = require('../scripts/toolkit-codex-session-start.cjs');
+const { addRunningFiles } = require('./support/installed-copy.cjs');
 
 function tmpRoot() {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'toolkit-session-start-'));
@@ -58,49 +59,7 @@ function createPluginFixture(root, bridgeText) {
 
 function createRealBridgePluginFixture(root) {
   const pluginRoot = path.join(root, 'real bridge plugin');
-  for (const relPath of [
-    setup.SESSION_START_LAUNCHER_REL_PATH,
-    setup.SESSION_START_POWERSHELL_REL_PATH,
-    'repo/scripts/toolkit-local-bridge.cjs',
-    'repo/scripts/setup-codex-toolkit-plugin.cjs',
-    'repo/scripts/toolkit-staging-generations.cjs',
-    'repo/scripts/toolkit-antigravity-project-skills.cjs',
-    'repo/scripts/toolkit-skill-copies.cjs',
-    'repo/scripts/toolkit-record-file.cjs',
-    'repo/scripts/toolkit-n8n-official-skills.cjs',
-    'repo/scripts/claude-process-launch.cjs',
-    'repo/scripts/toolkit-claude-plugin-registry.cjs',
-    'repo/scripts/toolkit-git-bash.cjs',
-    'repo/scripts/toolkit-claude-account-copy.cjs',
-    'repo/scripts/toolkit-update-marker.cjs',
-    'repo/scripts/toolkit-update-lock.cjs',
-    'repo/scripts/toolkit-process-owner.cjs',
-    'repo/scripts/toolkit-update-notice.cjs',
-    'repo/scripts/toolkit-update-report-causes.cjs',
-    'repo/scripts/toolkit-memory-tidy-tombstones.cjs',
-    'repo/scripts/toolkit-memory-tidy-words.cjs',
-    'repo/scripts/toolkit-canonical-path.cjs',
-    'repo/scripts/toolkit-global-rules.cjs',
-    'repo/scripts/toolkit-managed-block.cjs',
-    'repo/scripts/codex-delegation-common.cjs',
-    'repo/scripts/codex-delegation-backup.cjs',
-    'repo/scripts/codex-config-load-check.cjs',
-    'repo/scripts/codex-previous-folder.cjs',
-    'repo/scripts/codex-setup-journal.cjs',
-    'repo/scripts/codex-setup-refusals.cjs',
-    'repo/scripts/codex-toml-sections.cjs',
-    'repo/scripts/codex-app-server.cjs',
-    'repo/scripts/toolkit-secret-words.cjs',
-    'repo/scripts/toolkit-run-to-end.cjs',
-    'repo/scripts/toolkit-git-words.cjs',
-    'skills/secure-ci-cd/scripts/secret-patterns.cjs',
-    'repo/contracts/agent-rules/global-rules.md',
-    'repo/contracts/agent-rules/n8n-safety-router-adapter.md',
-    'repo/contracts/toolkit-local-bridge/version.json',
-    'repo/scripts/toolkit-version.cjs',
-    'repo/scripts/toolkit-user-state.cjs',
-  ]) copyFile(relPath, pluginRoot);
-  writeSourceHooks(pluginRoot);
+  addRunningFiles(pluginRoot);
   setup.prepareInstalledSessionStart(pluginRoot);
   return pluginRoot;
 }

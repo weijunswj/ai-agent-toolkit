@@ -29,7 +29,6 @@ const {
   pluginVersionRow
 } = require('../scripts/toolkit-local-bridge.cjs');
 const {
-  CACHE_FINGERPRINT_PATHS,
   prepareInstalledSessionStart
 } = require('../scripts/setup-codex-toolkit-plugin.cjs');
 const {
@@ -50,13 +49,13 @@ const {
   git,
   writeFile,
   writeDisabledHookHub,
-  completeCoreCacheFixture,
   createMinimalToolkitSource,
   readLatestReport,
   commitAll,
   createRepoAutoUpdateFixture,
   currentCommit
 } = require('./support/toolkit-local-bridge-fixture.cjs');
+const { addRunningFiles } = require('./support/installed-copy.cjs');
 
 // Runs `fn` with this process's home, Claude config folder and Toolkit control root inside the
 // isolated `root`. An in-process bridge run then reads the isolated plugin registry, and the install
@@ -143,25 +142,12 @@ function createActiveNoTargetFixture(initialSource = 'codex-plugin') {
   const root = tmpRoot();
   const hub = path.join(root, 'hub', 'current');
   const sourceRepo = createMinimalToolkitSource(root, { alpha: 'alpha no-target fixture\n' });
-  for (const relPath of CACHE_FINGERPRINT_PATHS) {
-    const sourcePath = path.join(repoRoot, ...relPath.split('/'));
-    const fixturePath = path.join(sourceRepo, ...relPath.split('/'));
-    fs.mkdirSync(path.dirname(fixturePath), { recursive: true });
-    fs.copyFileSync(sourcePath, fixturePath);
-  }
-  completeCoreCacheFixture(sourceRepo, false);
-  fs.cpSync(path.join(repoRoot, 'repo', 'scripts'), path.join(sourceRepo, 'repo', 'scripts'), { recursive: true, force: false });
-  fs.cpSync(path.join(repoRoot, '.claude-plugin'), path.join(sourceRepo, '.claude-plugin'), { recursive: true });
-  fs.cpSync(
-    path.join(repoRoot, '.codex-plugin', 'assets'),
-    path.join(sourceRepo, '.codex-plugin', 'assets'),
-    { recursive: true }
-  );
   fs.cpSync(
     path.join(repoRoot, 'skills', 'repository-agent-rules'),
     path.join(sourceRepo, 'skills', 'repository-agent-rules'),
     { recursive: true }
   );
+  addRunningFiles(sourceRepo);
   const pluginRoot = path.join(root, 'codex-cache', 'ai-agent-toolkit');
   fs.cpSync(sourceRepo, pluginRoot, {
     recursive: true,

@@ -111,7 +111,7 @@ class SpelledLine {
       return { from: heredoc.from - gone, to: heredoc.to - gone, as: ' </dev/null ' };
     });
     const takers = markers.map(({ from }) => parts.findLast(({ at }) => at <= from));
-    if (!takers.every(SpelledLine.#takesText)) return null;
+    if (!takers.every(SpelledLine.takesText)) return null;
     text = withEdits(text, markers);
     text = withEdits(text, commentsIn(text).map(({ from, to }) => ({ from, to, as: '' })));
     text = text.replace(TOP_FOLDER, `\${${TOP}}`);
@@ -129,10 +129,13 @@ class SpelledLine {
   }
 
   // Whether the command that is given a here-document takes it as text: python or node, or a `cat` that only saves it.
-  static #takesText({ words, raw }) {
+  static takesText({ words, raw }) {
     const own = words.filter(word => !word.target && !word.fd);
     return PROGRAM.test(own[0]?.text) || (own[0]?.text === 'cat' && words.length === 3 && raw.includes('>'));
   }
+
+  // The words of one command, as the folder guard's reader gives them, that may name a place (toolkit-unknown-places.cjs).
+  static places(words) { return places(words.map(word => wordOf(word.text, word.open))); }
 
   // The text with each value in quotes for its name, since bash reads no operator or NAME= out of one (`$S>x`, `$S=x`).
   #filled(text) { return text.replace(READ, (whole, braced, plain) => (this.#settled.has(braced ?? plain) ? `"${this.#settled.get(braced ?? plain)}"` : whole)); }

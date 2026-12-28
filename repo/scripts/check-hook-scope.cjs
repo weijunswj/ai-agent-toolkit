@@ -108,7 +108,8 @@ function readScope(text) {
   if (!isRecord(scope?.hook_files)) errors.push(`${SCOPE} needs "hook_files": { harness: [hooks.json paths] }`);
   const v = scope?.vocabulary;
   if (!isRecord(v) || !['tool_names', 'env_prefixes', 'output_fields', 'harness_names'].every(key => Array.isArray(v[key]))) errors.push(`${SCOPE} needs "vocabulary" with tool_names, env_prefixes, output_fields and harness_names lists`);
-  for (const key of ['dynamic_requires', 'dynamic_spawns', 'boundaries', 'data_reads']) if (!Array.isArray(scope?.[key] ?? [])) errors.push(`${SCOPE} "${key}" is a list`);
+  for (const key of ['dynamic_requires', 'dynamic_spawns', 'boundaries', 'data_reads', 'package_entries']) if (!Array.isArray(scope?.[key] ?? [])) errors.push(`${SCOPE} "${key}" is a list`);
+  for (const item of Array.isArray(scope?.package_entries) ? scope.package_entries : []) if (!isText(item?.file) || !isText(item?.reason)) errors.push(`every ${SCOPE} package_entries item needs file and reason`);
   return { scope, errors };
 }
 
@@ -141,11 +142,12 @@ function inventory(root, scope) {
 
 // The owner-merge graph (toolkit-hook-graph.cjs ownerReach walks the same one at a commit): every
 // entry of every harness, through the boundaries, with node child processes and the declared dynamic
-// requires and spawns. Every edge in it must be followed or declared, or the merge scope check finds
-// the graph unknown and every pull request waits for the owner.
+// requires and spawns, and beside them the `package_entries`, which make it the graph a version bump
+// walks (toolkit-installed-files.cjs). Every edge in it must be followed or declared, or the merge scope check finds the
+// graph unknown and every pull request waits for the owner, and a bump stops.
 function ownerGraph(root, scope, inv = inventory(root, scope)) {
   const declared = key => new Map((scope[key] || []).filter(d => isText(d?.file)).map(d => [d.file, d]));
-  const entries = [...new Set([...inv.scripts.values()].flat())].sort();
+  const entries = [...new Set([...[...inv.scripts.values()].flat(), ...(scope.package_entries || []).map(item => item.file)])].sort();
   return graph(new TreeReader(root), entries, { dynamic: declared('dynamic_requires'), dynamicSpawns: declared('dynamic_spawns'), spawns: true });
 }
 

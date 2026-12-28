@@ -15,6 +15,7 @@ const {
   ClaudePluginRegistry, TOOLKIT_PLUGIN_NAME, TOOLKIT_MARKETPLACE_NAME, TOOLKIT_PLUGIN_ID, REGISTRATION_STALE_EXIT,
 } = require('./toolkit-claude-plugin-registry.cjs');
 const { managedSettingsDirectory } = require('./toolkit-claude-helper-policy.cjs');
+const { installedProblems } = require('./toolkit-installed-files.cjs');
 const { say } = require('./toolkit-secret-words.cjs');
 
 const PLUGIN_MANIFEST_REL_PATH = '.claude-plugin/plugin.json';
@@ -252,120 +253,19 @@ function validateInstalledEnforcement(installed, repoRoot, expectedVersion) {
   const errors = [];
   const installPath = pluginRunFolder(installed);
   if (!installPath) return ['installed plugin state does not expose the folder Claude Code runs it from'];
-  const pairs = [
-    ["repo/scripts/toolkit-stack-selection.cjs",false],
-    ["repo/scripts/toolkit-repository-identity.cjs",false],
-    ["repo/scripts/toolkit-user-state.cjs",false],
-    ["repo/scripts/toolkit-governance-proposal.cjs",false],
-    ["repo/contracts/controller-kernel/controller-decision-v2.schema.json",true],
-    ["repo/contracts/controller-kernel/gate-contract-ir-v3.schema.json",true],
-    ["repo/contracts/controller-kernel/codex-host-adapter-v2.schema.json",true],
-    ['.claude-plugin/plugin.json', true],
-    ['.claude-plugin/hooks/hooks.json', true],
-    ['repo/scripts/toolkit-agent-control.cjs', false],
-    ['repo/scripts/claude-process-launch.cjs', false],
-    ['repo/scripts/toolkit-claude-agent-hook.cjs', false],
-    ['repo/scripts/toolkit-claude-task-session.cjs', false],
-    ['repo/scripts/toolkit-v3-native-helper-adapter-codex.cjs', false],
-    ['repo/scripts/toolkit-gate-contract-compiler.cjs', false],
-    ['repo/contracts/controller-kernel/stack-registry-v3.json', true],
-    ['repo/contracts/controller-kernel/stack-registry-v3.schema.json', true],
-    ['repo/contracts/controller-kernel/qualification-overrides-v1.json', true],
-    ['repo/scripts/toolkit-local-bridge.cjs', false],
-    ['repo/scripts/toolkit-claude-attribution-hook.cjs', false],
-    ['repo/scripts/toolkit-claude-env-edit-hook.cjs', false],
-    ['repo/scripts/toolkit-claude-time-limit.cjs', false],
-    ['repo/scripts/toolkit-attribution-guard.cjs', false],
-    ['repo/scripts/toolkit-push-reader.cjs', false],
-    ['repo/scripts/toolkit-push-destinations.cjs', false],
-    ['repo/scripts/toolkit-push-check.cjs', false],
-    ['skills/secure-ci-cd/scripts/secret-patterns.cjs', false],
-    ['skills/secure-ci-cd/scripts/plain-text-check.cjs', false],
-    ['repo/scripts/toolkit-github-footer-hook.cjs', false],
-    ['repo/scripts/toolkit-github-footer-guard.cjs', false],
-    ['repo/scripts/repo-ignore-hygiene.cjs', false],
-    ['repo/scripts/repo-local-backup.cjs', false],
-    ["repo/scripts/toolkit-antigravity-project-skills.cjs",false],
-    ["repo/scripts/toolkit-staging-generations.cjs",false],
-    ["repo/scripts/toolkit-secret-words.cjs",false],
-    ["repo/scripts/toolkit-run-to-end.cjs",false],
-    ["repo/scripts/toolkit-git-words.cjs",false],
-    ["repo/scripts/setup-codex-toolkit-plugin.cjs",false],
-    ["repo/scripts/setup-toolkit-core.cjs",false],
-    ["repo/scripts/agent-host-markers.cjs",false],
-    ["repo/scripts/setup-core-claude.cjs",false],
-    ["repo/scripts/setup-core-codex.cjs",false],
-    ["repo/scripts/setup-toolkit.cjs",false],
-    ["repo/scripts/codex-delegation-backup.cjs",false],
-    ["repo/scripts/codex-config-load-check.cjs",false],
-    ["repo/scripts/codex-previous-folder.cjs",false],
-    ["repo/scripts/codex-setup-journal.cjs",false],
-    ["repo/scripts/codex-setup-refusals.cjs",false],
-    ["repo/scripts/codex-toml-sections.cjs",false],
-    ["repo/scripts/toolkit-codex-install-state.cjs",false],
-    ["repo/scripts/codex-app-server.cjs",false],
-    ["repo/scripts/host-json-config-write.cjs",false],
-    ["repo/scripts/codex-delegation-common.cjs",false],
-    ["repo/scripts/codex-delegation-config.cjs",false],
-    ["repo/scripts/codex-delegation-layout.cjs",false],
-    ["repo/scripts/codex-delegation-state.cjs",false],
-    ["repo/scripts/toolkit-codex-helper-hook.cjs",false],
-    ["repo/scripts/toolkit-codex-session-start.cjs",false],
-    ["repo/scripts/toolkit-codex-session-start.ps1",false],
-    ["repo/contracts/toolkit-local-bridge/claude-plugin/hooks/hooks.json",true],
-    ["repo/contracts/toolkit-local-bridge/claude-plugin/marketplace.json",true],
-    ["repo/contracts/toolkit-local-bridge/claude-plugin/plugin.json",true],
-    ["repo/contracts/toolkit-local-bridge/codex-plugin/assets/composer-icon.png",false],
-    ["repo/contracts/toolkit-local-bridge/codex-plugin/assets/logo.png",false],
-    ["repo/contracts/toolkit-local-bridge/codex-plugin/hooks/hooks.json",true],
-    ["repo/contracts/toolkit-local-bridge/codex-plugin/plugin.json",true],
-    ["repo/contracts/toolkit-local-bridge/version.json",true],
-    ["repo/scripts/toolkit-version.cjs",false],
-    ["repo/scripts/toolkit-global-rules.cjs",false],
-    ["repo/scripts/toolkit-managed-block.cjs",false],
-    ["repo/contracts/agent-rules/global-rules.md",false],
-    ["repo/contracts/agent-rules/n8n-safety-router-adapter.md",false],
-    ["repo/CONTROLLER.md",false],
-    ["repo/controller/principles.md",false],
-    ["repo/controller/roles-and-routes.md",false],
-    ["repo/controller/gates.md",false],
-    ["repo/controller/evidence-and-finish.md",false],
-    ["repo/scripts/toolkit-programme-checkpoint-hook.cjs",false],
-    ["repo/scripts/toolkit-owed-check-hook.cjs",false],
-    ["skills/github-program-reconciler/scripts/programme-checkpoint.cjs",false],
-    ["skills/github-program-reconciler/scripts/programme-refresh-trigger.cjs",false],
-  ];
-  for (const [relPath, json] of pairs) {
-    const source = path.join(repoRoot, ...relPath.split('/'));
-    const installedFile = path.join(installPath, ...relPath.split('/'));
-    if (!fs.existsSync(installedFile)) {
-      errors.push(`installed plugin cache is missing ${relPath}`);
-      continue;
-    }
-    if (!fs.lstatSync(installedFile).isFile()) {
-      errors.push(`installed plugin cache entry is not a regular file: ${relPath}`);
-      continue;
-    }
-    const sourceBytes = fs.readFileSync(source);
-    const installedBytes = fs.readFileSync(installedFile);
-    if (!sourceBytes.equals(installedBytes)) errors.push(`installed plugin cache is stale for ${relPath}`);
-    if (json && relPath === '.claude-plugin/plugin.json') {
-      try {
-        const manifest = JSON.parse(installedBytes.toString('utf8'));
-        if (manifest.name !== TOOLKIT_PLUGIN_NAME || manifest.version !== expectedVersion) errors.push('installed plugin identity or version is not current');
-      } catch { errors.push('installed plugin manifest is invalid'); }
-    }
-    if (json && relPath === '.claude-plugin/hooks/hooks.json') {
-      try {
-        const hooks = JSON.parse(installedBytes.toString('utf8'));
-        const groups = hooks?.hooks?.PreToolUse;
-        const exact = Array.isArray(groups) && groups.some((group) => group?.matcher === 'Agent|Task'
-          && Array.isArray(group.hooks) && group.hooks.some((hook) => hook?.type === 'command'
-            && hook.command === 'node "${CLAUDE_PLUGIN_ROOT}/repo/scripts/toolkit-claude-agent-hook.cjs"'));
-        if (!exact) errors.push('installed plugin cache lacks the exact Agent|Task PreToolUse Toolkit hook');
-      } catch { errors.push('installed plugin hooks are invalid'); }
-    }
-  }
+  errors.push(...installedProblems(repoRoot, installPath));
+  const installedJson = (relPath) => readJson(path.join(installPath, ...relPath.split('/')));
+  try {
+    const manifest = installedJson(PLUGIN_MANIFEST_REL_PATH);
+    if (manifest.name !== TOOLKIT_PLUGIN_NAME || manifest.version !== expectedVersion) errors.push('installed plugin identity or version is not current');
+  } catch { errors.push('installed plugin manifest is invalid'); }
+  try {
+    const groups = installedJson('.claude-plugin/hooks/hooks.json')?.hooks?.PreToolUse;
+    const exact = Array.isArray(groups) && groups.some((group) => group?.matcher === 'Agent|Task'
+      && Array.isArray(group.hooks) && group.hooks.some((hook) => hook?.type === 'command'
+        && hook.command === 'node "${CLAUDE_PLUGIN_ROOT}/repo/scripts/toolkit-claude-agent-hook.cjs"'));
+    if (!exact) errors.push('installed plugin cache lacks the exact Agent|Task PreToolUse Toolkit hook');
+  } catch { errors.push('installed plugin hooks are invalid'); }
   return errors;
 }
 

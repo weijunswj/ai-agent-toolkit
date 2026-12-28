@@ -14,6 +14,7 @@ const test = require('node:test');
 const { FRAGMENT, NOTES, SKILL, gitCopy, trackedFiles, withParser } = require('./support/version-lane.cjs');
 const { TOOLKIT_VERSION, VERSION_REL_PATH, compareVersions, readToolkitVersion } = require('../scripts/toolkit-version.cjs');
 const { MANIFEST_REL_PATHS, parseArgs } = require('../scripts/bump-version.cjs');
+const { LIST_REL_PATH } = require('../scripts/toolkit-installed-files.cjs');
 const {
   CHANGELOG_REL_PATH, changelogAt, filesAtCommit, headingOf, heldHeadingsProblem, levelAt, mergeSections, nextSkillVersion, nextVersion, topChangelogVersion,
   unreleasedProblems, versionAt, versionProblems,
@@ -254,6 +255,10 @@ test('the CI guard fails stale, skipped and half-done versions', (t) => {
 test('the validator runs the CI guard against DIFF_BASE and fails closed', (t) => {
   const lane = gitCopy(t);
   lane.write(FRAGMENT, NOTES);
+  // The version bump writes the list of files setup compares, so a head that holds main's version may be behind.
+  const LISTED = 'repo/scripts/toolkit-canonical-path.cjs';
+  const forget = () => { const list = JSON.parse(lane.read(LIST_REL_PATH)); lane.write(LIST_REL_PATH, `${JSON.stringify({ ...list, files: list.files.filter(rel => rel !== LISTED) }, null, 2)}\n`); };
+  forget();
   lane.commit('lane work');
   const validate = (base) => spawnSync(process.execPath, [path.join(lane.copy, 'repo', 'scripts', 'validate-toolkit.cjs')], {
     cwd: lane.copy, encoding: 'utf8', env: withParser({ ...process.env, DIFF_BASE: base }),
@@ -261,10 +266,18 @@ test('the validator runs the CI guard against DIFF_BASE and fails closed', (t) =
   const held = validate('base');
   assert.equal(held.status, 0, held.stderr || held.stdout);
   const skipped = nextVersion(nextVersion(TOOLKIT_VERSION, 'patch'), 'patch');
+  lane.write(LISTED, `${lane.read(LISTED)}\nmodule.exports.extra = name => require(name);\n`);
+  const stopped = lane.bump(skipped);
+  assert.equal(stopped.status, 1, 'a load the list cannot follow stops the bump');
+  assert.match(`${stopped.stdout}${stopped.stderr}`, /toolkit-canonical-path\.cjs: require\(name\) cannot be followed/);
+  lane.run('checkout', '-q', '--', '.');
   assert.equal(lane.bump(skipped).status, 0);
+  assert.ok(JSON.parse(lane.read(LIST_REL_PATH)).files.includes(LISTED), 'the bump writes the list again');
+  forget();
   const stale = validate('base');
   assert.equal(stale.status, 1);
   assert.ok(`${stale.stdout}${stale.stderr}`.includes(`version ${skipped} is not the next version`), stale.stderr);
+  assert.match(`${stale.stdout}${stale.stderr}`, /installed-files\.json is not the one this version needs \(it lacks repo\/scripts\/toolkit-canonical-path\.cjs\)/);
   lane.run('checkout', '-q', '--', '.');
   const unknown = validate('no-such-commit');
   assert.equal(unknown.status, 1);

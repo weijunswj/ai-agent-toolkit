@@ -1408,6 +1408,11 @@ class CommitReader {
 // reached file, or an edge the scope file does not declare site by site (by count, for a declaration
 // from before sites).
 function ownerReach(reader) {
+  return declaredReach(reader, () => []);
+}
+
+// ownerReach with more entries beside the hooks', which `moreEntries(scope)` names (toolkit-installed-files.cjs).
+function declaredReach(reader, moreEntries) {
   const scopeText = reader.readMany([SCOPE]).get(SCOPE);
   if (scopeText === null || scopeText === undefined) {
     if (reader.isFile(SCOPE)) throw new GraphError(`${SCOPE} could not be read`, SCOPE);
@@ -1432,10 +1437,11 @@ function ownerReach(reader) {
     if (read.errors.length) throw new GraphError(read.errors[0], rel);
     entries.push(...read.entries.map(entry => entry.script));
   }
+  entries.push(...moreEntries(scope));
   const nodes = graph(reader, [...new Set(entries)], { dynamic, dynamicSpawns, spawns: true });
   const reached = new Map();
   for (const [rel, node] of nodes) {
-    if (node.missing) throw new GraphError(`${rel}, which a hook reaches (${chainTo(nodes, rel).join(' -> ')}), is missing`, rel);
+    if (node.missing) throw new GraphError(`${rel}, reached through ${chainTo(nodes, rel).join(' -> ')}, is missing`, rel);
     for (const [found, declared, kind] of [[node.unresolved, dynamic.get(rel), 'dynamic_requires'], [node.unresolvedSpawns, dynamicSpawns.get(rel), 'dynamic_spawns']]) {
       if (!found.length) continue;
       // A declaration lists each site in the walker's own words; one from a commit before sites
@@ -1455,7 +1461,7 @@ function ownerReach(reader) {
     const reader = (Array.isArray(item.readers) ? item.readers : []).find(rel => nodes.has(rel));
     reads.set(item.file, reader ? chainTo(nodes, reader, item.file) : [item.file]);
   }
-  return { reached, nodes, reads };
+  return { reached, nodes, reads, hookFiles };
 }
 
 // Whether a declaration's `sites` are exactly what the walker cannot follow in its file (`found`,
@@ -1477,5 +1483,5 @@ function siteMismatch(kind, declared, found) {
 
 module.exports = Object.freeze({
   SCOPE, SCRIPT_EXTENSIONS, CommitReader, GitBlobs, GraphError, LIKELY_LOADED, TreeReader,
-  chainTo, dataPathsOf, edgesOf, graph, hookEntriesOf, ownerReach, siteMismatch, tokenize,
+  chainTo, dataPathsOf, edgesOf, declaredReach, graph, hookEntriesOf, ownerReach, siteMismatch, tokenize,
 });

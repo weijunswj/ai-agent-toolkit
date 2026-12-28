@@ -11,7 +11,7 @@ const test = require('node:test');
 const { repoRoot, setup, tmpRoot, writeJson, expectedVersion, installedList, runSetup, writeFakeClaude, readFakeClaudeState, listWhileHalfWritten } = require('./support/claude-plugin-run.cjs');
 const { readWhole, writeWhole } = require('./support/whole-file.cjs');
 const { controllerFiles } = require('./support/controller-text.cjs');
-const { filesLoadedBy } = require('./support/loaded-files.cjs');
+const { placeCopy, sharedCopy } = require('./support/installed-copy.cjs');
 
 test('Claude Toolkit plugin source validates manifest and marketplace wrapper', () => {
   assert.deepEqual(setup.validateRepoPluginSource(repoRoot), []);
@@ -934,20 +934,13 @@ test('Claude Toolkit plugin setup rejects an unusable Claude CLI', () => {
   assert.match(result.stderr, /no usable claude code cli/i);
 });
 
-// A package fixture with the actual canonical runtime, contracts and every controller page the
-// core lists, so a page added later is in the fixture without editing it.
-function enforcementCache() {
-  const cache = tmpRoot();
-  for (const directory of ['repo/scripts','repo/contracts','.claude-plugin','skills/github-program-reconciler/scripts','skills/secure-ci-cd/scripts']) {
-    fs.cpSync(path.join(repoRoot,directory),path.join(cache,directory),{recursive:true});
-  }
-  fs.mkdirSync(path.join(cache,'repo','controller'),{recursive:true});
-  for(const file of controllerFiles(repoRoot))fs.copyFileSync(path.join(repoRoot,file),path.join(cache,file));
-  return cache;
+// An installed copy of this checkout, with folders of its own where a test changes them.
+function enforcementCache(own = ['repo/scripts']) {
+  return placeCopy(sharedCopy(), tmpRoot(), own);
 }
 
 test('installed enforcement byte verification covers every controller page the core lists', () => {
-  const cache = enforcementCache();
+  const cache = enforcementCache(['repo/contracts', 'repo/controller']);
   const evaluate = () => setup.evaluateClaudeToolkitPluginState(installedList({ installPath: cache }), { repoRoot });
   assert.equal(evaluate().ok, true);
   for (const rel of controllerFiles(repoRoot)) {
@@ -955,27 +948,13 @@ test('installed enforcement byte verification covers every controller page the c
     fs.appendFileSync(file, ' ');
     let state = evaluate();
     assert.equal(state.ok, false, rel);
-    assert.ok(state.errors.includes(`installed plugin cache is stale for ${rel}`), `${rel}: ${state.errors.join('; ')}`);
+    assert.ok(state.errors.includes(`installed plugin cache is stale for repo file: ${rel}`), `${rel}: ${state.errors.join('; ')}`);
     fs.rmSync(file);
     state = evaluate();
-    assert.ok(state.errors.includes(`installed plugin cache is missing ${rel}`), `${rel}: ${state.errors.join('; ')}`);
+    assert.ok(state.errors.includes(`installed plugin cache is missing repo file: ${rel}`), `${rel}: ${state.errors.join('; ')}`);
     fs.copyFileSync(path.join(repoRoot, ...rel.split('/')), file);
   }
   assert.equal(evaluate().ok, true);
-});
-
-test('every file the Codex plugin helper loads is one the installed copy is compared by', () => {
-  const cache = enforcementCache();
-  // With the one that the session-start updater and setup's core both load, so neither starts without it.
-  const loaded = [...filesLoadedBy('repo/scripts/setup-codex-toolkit-plugin.cjs'), 'repo/scripts/toolkit-git-words.cjs'];
-  const unnoticed = (word) => {
-    const { errors } = setup.evaluateClaudeToolkitPluginState(installedList({ installPath: cache }), { repoRoot });
-    return loaded.filter((file) => !errors.includes(`installed plugin cache is ${word} ${file}`));
-  };
-  for (const file of loaded) fs.appendFileSync(path.join(cache, ...file.split('/')), ' ');
-  assert.deepEqual(unnoticed('stale for'), []);
-  for (const file of loaded) fs.rmSync(path.join(cache, ...file.split('/')));
-  assert.deepEqual(unnoticed('missing'), []);
 });
 
 test('installed enforcement byte verification rejects missing and stale cache files', () => {
@@ -1003,16 +982,7 @@ test('installed enforcement byte verification rejects missing and stale cache fi
 });
 
 test('installed Claude SessionStart bridge must remain a regular cache file', { skip: process.platform === 'win32' }, (t) => {
-  const cache = tmpRoot();
-  for (const relPath of [
-    '.claude-plugin/plugin.json', '.claude-plugin/hooks/hooks.json',
-    'repo/scripts/toolkit-agent-control.cjs', 'repo/scripts/claude-process-launch.cjs',
-    'repo/scripts/toolkit-claude-agent-hook.cjs', 'repo/scripts/toolkit-local-bridge.cjs',
-    'repo/scripts/repo-ignore-hygiene.cjs', 'repo/scripts/repo-local-backup.cjs',"repo/scripts/toolkit-claude-task-session.cjs","repo/scripts/toolkit-gate-contract-compiler.cjs","repo/contracts/controller-kernel/stack-registry-v3.json","repo/contracts/controller-kernel/stack-registry-v3.schema.json"]) {
-    const target = path.join(cache, ...relPath.split('/'));
-    fs.mkdirSync(path.dirname(target), { recursive: true });
-    fs.copyFileSync(path.join(repoRoot, ...relPath.split('/')), target);
-  }
+  const cache = enforcementCache();
   const bridge = path.join(cache, 'repo', 'scripts', 'toolkit-local-bridge.cjs');
   const replacement = path.join(cache, 'bridge-replacement.cjs');
   fs.copyFileSync(bridge, replacement);

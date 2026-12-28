@@ -21,6 +21,7 @@ const scripts = path.join(repoRoot, 'repo', 'scripts');
 const readers = require(path.join(scripts, 'toolkit-readers-first.cjs'));
 const versionAtMerge = require(path.join(scripts, 'toolkit-version-at-merge.cjs'));
 const { readToolkitVersion, VERSION_REL_PATH } = require(path.join(scripts, 'toolkit-version.cjs'));
+const { LIST_REL_PATH, listFor } = require(path.join(scripts, 'toolkit-installed-files.cjs'));
 
 const HEADING = '### Older copies must update';
 const CHANGELOG = 'repo/docs/CHANGELOG.md';
@@ -207,6 +208,9 @@ test('validate fails a pull request that adds what older copies cannot read with
   for (const rel of [STATE, READERS, FREEZE, ARCHIVE, VERSION_REL_PATH, ...schemaFiles]) atBase.set(rel, [READERS, FREEZE].includes(rel) ? pinPendingGates(real(rel), { version: realVersion }) : real(rel));
   atBase.set(CHANGELOG, baseChangelog);
   atBase.set('repo/docs/changelog.d/README.md', real('repo/docs/changelog.d/README.md'));
+  // What the bump needs to write its list of installed files (toolkit-installed-files.cjs).
+  atBase.set('repo/contracts/hooks/hook-scope.json', JSON.stringify({ hook_files: {}, package_entries: [{ file: 'repo/scripts/start.cjs', reason: 'test' }] }));
+  for (const rel of ['repo/scripts/start.cjs', 'repo/CONTROLLER.md']) atBase.set(rel, '\n');
   for (const [rel, text] of atBase) write(rel, text);
   touched.clear();
   run('add', '-A');
@@ -365,6 +369,7 @@ test('validate fails a pull request that adds what older copies cannot read with
       restore();
       row.change();
       for (const [rel, text] of Object.entries(files(row))) write(rel, text);
+      if (column === 'bumped') write(LIST_REL_PATH, JSON.stringify(listFor(root)));
       const errors = validate(base);
       const label = `${row.id}, ${column}: ${errors.join(' | ')}`;
       if (EXPECTED[row.id][column]) {

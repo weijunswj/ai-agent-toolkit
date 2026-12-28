@@ -298,6 +298,12 @@ test('a node child process the check cannot follow fails closed unless declared,
   // The same file starting another script the same way keeps the count but not the site.
   has(sharedLib(t, lib.replace('[script]', '[other]'), undefined, declared(1))(), /dynamic_spawns repo\/scripts\/lib\.cjs declares spawnSync\(process\.execPath, \[script\]\).*, but the check finds spawnSync\(process\.execPath, \[other\]\)/);
   has(sharedLib(t, lib, undefined, { dynamic_spawns: [{ file: 'repo/scripts/lib.cjs', count: 1, sites: [SITE], loads: ['repo/scripts/gone.cjs'], reason: 'x' }] })(), /dynamic_spawns repo\/scripts\/lib\.cjs loads repo\/scripts\/gone\.cjs, which is missing/);
+  // A file setup starts from beside the hooks (package_entries) is walked too, since a version bump walks it.
+  const entry = (...items) => sharedLib(t, "'use strict';\n", undefined, { package_entries: items });
+  assert.deepEqual(entry({ file: 'repo/scripts/lib.cjs', reason: 'Setup.' })({ baseScope: null }).errors, []);
+  has(entry({ file: 'repo/scripts/gone.cjs', reason: 'Setup.' })(), /repo\/scripts\/gone\.cjs/);
+  has(entry({ file: 'repo/scripts/lib.cjs' })(), /every .*hook-scope\.json package_entries item needs file and reason/);
+  has(sharedLib(t, "'use strict';\n", undefined, { package_entries: {} })(), /"package_entries" is a list/);
   // Inside a boundary the harness rules are not walked, but the owner-merge graph still is.
   const files = { 'repo/scripts/c.cjs': ENTRY('./updater.cjs'), 'repo/scripts/x.cjs': ENTRY('./updater.cjs'), 'repo/scripts/updater.cjs': ENTRY('./inner.cjs'), 'repo/scripts/inner.cjs': lib };
   const scope = { hooks: [row('claude', 'repo/scripts/c.cjs', ['Stop']), row('codex', 'repo/scripts/x.cjs', ['Stop'])], modules: [{ path: 'repo/scripts/updater.cjs', kind: 'library', reason: 'The updater.' }], boundaries: [{ path: 'repo/scripts/updater.cjs', reason: 'The updater serves every harness.' }] };
