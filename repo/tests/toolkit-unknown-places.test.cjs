@@ -1114,6 +1114,7 @@ const UNKNOWN = [
   ['a chain that is sure again', 'P="cd ../far"; $P && ls', '+', '+'],
   ['a chain that is sure again', 'PY="python -X utf8"; cd /tmp && $PY a.py && ls', '+', '+'],
   ['a chain that is sure again', 'P="echo ../x"; cd /tmp && $P', '+', '+'],
+  ['a chain that is sure again', 'P="cd .."; cd /usr && S=$P && ls', '+', '+'],
   ['a chain that is sure again', 'cd /tmp && cd r && mapfile -t -c 1 A < f && cd ..', '+', '+'],
   ['a chain that is sure again', 'cd /usr && mapfile -t -C "cd ..;:" A < f && cd /tmp && cd r && cd ..', '+', '+'],
   ['a list beside other values', 'declare -A H=([a]=1 [b]=2 [c]=3); echo "$q $r $s $t $u $v $w $x"; git show ${H[a]}', '-', '+'],

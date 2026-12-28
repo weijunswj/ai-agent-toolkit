@@ -379,11 +379,11 @@ class UnknownPlaces {
     for (const { opened } of [...feeds.filter(({ part }) => shells.has(part)), ...(first ? this.#feeds.slice(this.#fedFrom(first)) : [])]) for (const script of opened) this.#scripts.add(script);
   }
 
-  // The command that a value gives with its words (`P="cd .."; $P`), read beside the one of a single word. Its first word stays
+  // The command that a value gives with its words (`P="cd .."; $P`; not `S=$P`), read beside the one of a single word. Its first word stays
   // one that the line does not spell out, so a chain never counts it as a move that is sure.
   #byValue(command) {
     const [first, ...rest] = command.words;
-    if (this.#tooMany || !first?.vars || !/\s/.test(first.text)) return [];
+    if (this.#tooMany || command.set || !first?.vars || !/\s/.test(first.text)) return [];
     const [head, ...more] = first.text.trim().split(/\s+/);
     if (!more.length) return [];
     this.#byValues += more.length;

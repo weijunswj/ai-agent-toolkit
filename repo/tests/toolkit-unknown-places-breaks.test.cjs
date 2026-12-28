@@ -873,6 +873,8 @@ test('a long value that gives many commands their words is refused in time', t =
   // Fewer commands than are followed, so only the limit on a value's words stops it.
   assert.ok(c.run(['', 'bash', 'work', `P="${'a/b '.repeat(2000)}"; ${'$P; '.repeat(1900)}`]).includes('more loops, commands or moved names than Toolkit follows'));
   assert.ok(performance.now() - began < 20000);
+  // One that only goes on to other names gives no command its words.
+  assert.equal(c.run(['', 'bash', 'work', `P="${'a/b '.repeat(2000)}"; A=$P; B=$P; C=$P; ls`]), '');
 });
 
 const longLine = ([front, piece, back, , second = '', middle = ''], size) => { const half = size / (second ? 2 : 1); return front + Array.from({ length: Math.floor(half / piece.length) }, (_, at) => piece.replace('#', at)).join('') + middle + (second && second.repeat(Math.floor(half / second.length))) + back; };
