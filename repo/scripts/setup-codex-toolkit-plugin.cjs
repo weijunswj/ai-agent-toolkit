@@ -252,7 +252,8 @@ function validateMarketplaceWrapper(marketplace) {
 
 function verifySessionStartHook(hooksPath, options = {}) {
   const errors = [];
-  const hooks = options.hooks || readJson(hooksPath);
+  let hooks = options.hooks;
+  try { hooks ||= readJson(hooksPath); } catch { return ['hooks file cannot be read as JSON']; }
   const sessionStart = hooks?.hooks?.SessionStart;
   if (!Array.isArray(sessionStart) || sessionStart.length !== 1) {
     return ['must include a SessionStart hook'];

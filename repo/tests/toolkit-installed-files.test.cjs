@@ -79,7 +79,7 @@ function tree(code) {
   put(root, SCOPE, scopeText());
   return root;
 }
-const loadsOf = root => [...packageFiles(root)].filter(rel => rel !== SCOPE).sort();
+const loadsOf = root => [...packageFiles(root).files].filter(rel => rel !== SCOPE).sort();
 
 for (const [code, loads] of FORMS) {
   test(`${loads === STOPS ? 'stops at' : 'finds'}: ${code}`, () => {
@@ -165,3 +165,114 @@ for (const [app, problems] of Object.entries(APPS)) {
     assert.deepEqual(unnamed('missing').filter(rel => lost.includes(rel)), []);
   });
 }
+
+// The places where the comparison lets something through or calls it the same, each with inputs that meet its
+// condition and must still be named. `main`: what the two setups said before they had this list, tried on whole
+// copies: 'named' by both, 'missed' by one or both, 'stopped' by an error with no answer, '-' for a place main did not
+// have or an input not tried there. NEW is a loaded file the two old lists lacked, OLD one they had.
+const NEW = 'repo/scripts/toolkit-canonical-path.cjs';
+const OLD = 'repo/scripts/toolkit-agent-control.cjs';
+const CI = 'repo/contracts/ci/budgets.json';
+const GUIDE = 'skills/guide/SKILL.md';
+const SMALL = [NEW, OLD, GUIDE, 'skills/guide/ci/notes.md', '.codex-plugin/hooks/hooks.json', 'repo/contracts/rules.md'];
+const smallList = (more = {}) => JSON.stringify({ note: '', folders: ['.codex-plugin', 'repo/contracts', 'skills'], except: ['repo/contracts/ci'], files: [LIST_REL_PATH, ...SMALL], ...more });
+const git = (root, ...args) => { const run = spawnSync('git', args, { cwd: root, encoding: 'utf8', windowsHide: true }); assert.equal(run.status, 0, run.stderr); };
+const both = (pair, act) => pair.forEach(act);
+const unreadable = (t, method, file) => { const real = fs[method]; t.mock.method(fs, method, (target, ...rest) => { if (String(target) === file) throw Object.assign(new Error('no access'), { code: 'EACCES' }); return real(target, ...rest); }); };
+const TABLE = [
+  // Nothing is said about a file that both copies lack and Git no longer tracks: the source dropped it on purpose.
+  ['dropped on purpose', (t, [source, installed]) => { git(source, 'rm', '-qf', NEW); drop(installed, NEW); }, [], '-'],
+  ['lost from both', (t, pair) => both(pair, root => drop(root, NEW)), [`repo and installed plugin cache are both missing file: ${NEW}`], 'missed'],
+  ['one dropped, a second lost', (t, [source, installed]) => { git(source, 'rm', '-qf', NEW); drop(installed, NEW); both([source, installed], root => drop(root, OLD)); }, [`repo and installed plugin cache are both missing file: ${OLD}`], 'named'],
+  ['dropped, still installed', (t, [source]) => git(source, 'rm', '-qf', NEW), [`installed plugin cache contains stale file absent from repo: ${NEW}`], 'missed'],
+  ['lost, and no Git to ask', (t, pair) => { drop(pair[0], '.git'); both(pair, root => drop(root, NEW)); }, [`repo and installed plugin cache are both missing file: ${NEW}`], 'missed'],
+  ['lost, and only another repository around it', (t, pair) => { drop(pair[0], '.git'); git(path.dirname(pair[0]), 'init', '-q'); both(pair, root => drop(root, NEW)); }, [`repo and installed plugin cache are both missing file: ${NEW}`], 'missed'],
+  // Nothing is said about repo/contracts/ci, which only this repository's own CI reads.
+  ['a CI file differs', (t, [, installed]) => put(installed, CI, 'other'), [], 'missed'],
+  ['a CI file that a script loads differs', (t, pair) => { both(pair, root => put(root, LIST_REL_PATH, smallList({ files: [LIST_REL_PATH, ...SMALL, CI] }))); put(pair[1], CI, 'other'); }, [`installed plugin cache is stale for repo file: ${CI}`], 'missed'],
+  ['another folder named ci', (t, [, installed]) => put(installed, 'skills/guide/ci/notes.md', 'other'), ['installed plugin cache is stale for repo file: skills/guide/ci/notes.md'], 'missed'],
+  ['a folder whose name starts the same', (t, [, installed]) => put(installed, 'repo/contracts/ci-more/a.json', '{}'), ['installed plugin cache contains stale file absent from repo: repo/contracts/ci-more/a.json'], 'missed'],
+  // A folder that is not there gives no files of its own.
+  ['a whole folder gone', (t, [, installed]) => drop(installed, 'skills'), [`installed plugin cache is missing repo file: ${GUIDE}`, 'installed plugin cache is missing repo file: skills/guide/ci/notes.md'], 'named'],
+  ['a file in place of the folder, and a file newer than the list', (t, [source, installed]) => { put(source, 'skills/new/SKILL.md', 'new'); drop(installed, 'skills'); put(installed, 'skills'); }, [`installed plugin cache is missing repo file: ${GUIDE}`, 'installed plugin cache is missing repo file: skills/guide/ci/notes.md', 'installed plugin cache is missing repo file: skills/new/SKILL.md'], 'stopped'],
+  ['a folder that cannot be read', (t, [, installed]) => unreadable(t, 'readdirSync', path.join(installed, 'skills')), ['installed plugin cache folder cannot be read: skills (EACCES)'], 'stopped'],
+  ['a link to a folder with other files', (t, [, installed]) => { const other = temp(); put(other, 'guide/SKILL.md', 'other'); drop(installed, 'skills'); fs.symlinkSync(other, path.join(installed, 'skills'), 'junction'); }, [`installed plugin cache is stale for repo file: ${GUIDE}`, 'installed plugin cache is missing repo file: skills/guide/ci/notes.md'], '-'],
+  // Nothing is said about a script that nothing loads, but a file too many in a folder compared whole is named.
+  ['a script nothing loads', (t, [, installed]) => put(installed, 'repo/scripts/old.cjs'), [], 'missed'],
+  ['a skill too many', (t, [, installed]) => put(installed, 'skills/old/SKILL.md'), ['installed plugin cache contains stale file absent from repo: skills/old/SKILL.md'], '-'],
+  // Two files are the same only when both are plain files with the same bytes.
+  ['damaged', (t, [, installed]) => put(installed, NEW, 'other'), [`installed plugin cache is stale for repo file: ${NEW}`], 'missed'],
+  ['two damaged', (t, [, installed]) => { put(installed, NEW, 'other'); put(installed, OLD, ''); }, [`installed plugin cache is stale for repo file: ${OLD}`, `installed plugin cache is stale for repo file: ${NEW}`], 'missed'],
+  ['a folder in place of the file', (t, [, installed]) => { drop(installed, NEW); put(installed, `${NEW}/x`); }, [`installed plugin cache entry is not a regular file that can be read: ${NEW}`], 'missed'],
+  ['the installed file cannot be read', (t, [, installed]) => unreadable(t, 'readFileSync', path.join(installed, ...NEW.split('/'))), [`installed plugin cache entry is not a regular file that can be read: ${NEW}`], 'missed'],
+  ['neither file can be read', (t, pair) => { const real = fs.readFileSync; t.mock.method(fs, 'readFileSync', (file, ...rest) => { if (String(file).endsWith('toolkit-canonical-path.cjs')) throw Object.assign(new Error('no access'), { code: 'EACCES' }); return real(file, ...rest); }); return pair; }, [`repo entry is not a regular file that can be read: ${NEW}`], 'missed'],
+  // Without a list there is nothing to compare by, which is never "current".
+  ...[['no list', null], ['a list that is no JSON', '{'], ['a list with no folders', smallList({ folders: [] })], ['a list that lacks itself', smallList({ files: SMALL })], ['a list that leads outside', smallList({ files: [LIST_REL_PATH, '../x'] })]]
+    .map(([name, text]) => [name, (t, pair) => both(pair, root => (text === null ? drop(root, LIST_REL_PATH) : put(root, LIST_REL_PATH, text))), /^the source's list of its files cannot be read, so the installed plugin cache cannot be compared: /, '-']),
+];
+for (const [name, change, expected] of TABLE) {
+  test(`compared: ${name}`, t => {
+    const parent = temp();
+    const pair = ['source', 'installed'].map(half => path.join(parent, half));
+    for (const root of pair) { put(root, LIST_REL_PATH, smallList()); for (const rel of [...SMALL, CI]) put(root, rel, `${rel}\n`); }
+    git(pair[0], 'init', '-q'); git(pair[0], 'add', '-A');
+    assert.deepEqual(installedProblems(...pair), []);
+    change(t, pair);
+    const found = installedProblems(...pair);
+    if (expected instanceof RegExp) { assert.equal(found.length, 1); assert.match(found[0], expected); } else assert.deepEqual(found, expected);
+  });
+}
+
+// On Windows setup writes the hooks file of a Codex copy, so the comparison leaves that one to a check of its own.
+test('Codex: the hooks file that setup writes on Windows is still checked', { skip: process.platform !== 'win32' }, () => {
+  const installed = copies('Codex');
+  const file = path.join(installed, '.codex-plugin', 'hooks', 'hooks.json');
+  const good = fs.readFileSync(file, 'utf8');
+  const change = act => { const hooks = JSON.parse(good); act(hooks.hooks); return `${JSON.stringify(hooks, null, 2)}\n`; };
+  assert.deepEqual(APPS.Codex(installed), []);
+  for (const [name, text] of [
+    ['one hook gone', change(hooks => { delete hooks.Stop; })],
+    ['another matcher', change(hooks => { hooks.PostToolUse[0].matcher = 'Bash'; })],
+    ['a second command', change(hooks => { hooks.Stop[0].hooks = [...hooks.Stop[0].hooks, { type: 'command', command: 'node other.cjs' }]; })],
+    ['a start that is not the one setup writes', change(hooks => { hooks.SessionStart[0].hooks[0].commandWindows = 'other.exe'; })],
+    ['no JSON', '{'], ['gone', null],
+  ]) {
+    if (text === null) fs.rmSync(file); else fs.writeFileSync(file, text);
+    let said;
+    try { said = APPS.Codex(installed); } catch (error) { said = [`stopped: ${error.message}`]; }
+    assert.ok(said.some(line => /hook|SessionStart/i.test(line) && !line.startsWith('stopped')), `${name}: ${said.join('; ')}`);
+  }
+});
+
+test('the written list is held to the code: what it lacks, still names or cannot say', () => {
+  const root = tree("require('./b.cjs');");
+  // Of an app the list takes the whole folder that holds its hooks file.
+  const HOOKS = '.app-plugin/hooks/hooks.json';
+  const OTHER = 'repo/controller/hooks.json';
+  put(root, SCOPE, scopeText({ hook_files: { app: [HOOKS, OTHER] } }));
+  for (const rel of [HOOKS, OTHER]) put(root, rel, '{"hooks":{}}');
+  for (const folder of ['.app-plugin', '.other', 'repo/contracts/ci', 'repo/controller', 'skills/guide']) put(root, `${folder}/a.md`);
+  put(root, 'repo/CONTROLLER.md');
+  put(root, 'repo/scripts/start.ps1');
+  const cli = mode => { const run = spawnSync(process.execPath, [path.join(repoRoot, 'repo/scripts/toolkit-installed-files.cjs'), mode, '--workspace', root], { encoding: 'utf8', windowsHide: true }); return [run.status, `${run.stdout}${run.stderr}`]; };
+  const file = path.join(root, ...LIST_REL_PATH.split('/'));
+  put(root, LIST_REL_PATH, 'old');
+  assert.match(listProblem(root), /cannot be read/);
+  assert.equal(cli('--write')[0], 0);
+  assert.equal(listProblem(root), '');
+  const { files, note } = JSON.parse(fs.readFileSync(file, 'utf8'));
+  assert.match(note, /Nobody edits this file/);
+  assert.deepEqual(files, ['.app-plugin/a.md', HOOKS, 'a/b.cjs', 'a/main.cjs', 'repo/CONTROLLER.md', SCOPE, LIST_REL_PATH, 'repo/controller/a.md', OTHER, 'repo/scripts/start.ps1', 'skills/guide/a.md'].sort());
+  put(root, 'skills/guide/new.md');
+  drop(root, 'repo/scripts/start.ps1');
+  assert.match(listProblem(root), /\(it lacks skills\/guide\/new\.md; it still names repo\/scripts\/start\.ps1\)/);
+  assert.equal(cli('--check')[0], 1);
+  // A load that cannot be followed stops the bump with the file's name, and the old list stays as it was.
+  const before = fs.readFileSync(file, 'utf8');
+  put(root, 'a/b.cjs', 'require(process.env.EXTRA);\n');
+  const [status, text] = cli('--write');
+  assert.equal(status, 1);
+  assert.match(text, /a\/b\.cjs: require\(process\.env\.EXTRA\) cannot be followed/);
+  assert.equal(fs.readFileSync(file, 'utf8'), before);
+  assert.equal(cli('--other')[0], 2);
+});

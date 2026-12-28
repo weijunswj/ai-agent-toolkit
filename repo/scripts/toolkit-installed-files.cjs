@@ -3,8 +3,9 @@
 
 // Whether an installed copy of Toolkit holds the same files as its source: one comparison for the setup of every app.
 // The files are the ones in LIST_REL_PATH, which bump-version.cjs has this script write from the code itself
-// (packageFiles, with the reader the merge scope check has), so nobody keeps a list by hand. WHOLE_FOLDERS hold files that are only read,
-// some under names built while running, which no reader can follow: they are compared whole, file by file in both copies.
+// (packageFiles, with the reader the merge scope check has), so nobody keeps a list by hand. WHOLE_FOLDERS and the
+// folder of each app's hooks file hold files that are read under names built while running, which no reader can follow:
+// they are compared whole, file by file in both copies.
 //
 // Between two version bumps the source can be ahead of its list: a file it dropped on purpose is no difference, and Git
 // tells that from a file the source lost. Whatever cannot be read or told is a difference, never a match.
@@ -19,7 +20,7 @@ const { runToEnd } = require('./toolkit-run-to-end.cjs');
 
 const LIST_REL_PATH = 'repo/contracts/toolkit-local-bridge/installed-files.json';
 const NOTE = 'Written by repo/scripts/bump-version.cjs at each version bump. Nobody edits this file.';
-const WHOLE_FOLDERS = Object.freeze(['.claude-plugin', '.codex-plugin', 'repo/contracts', 'repo/controller', 'skills']);
+const WHOLE_FOLDERS = Object.freeze(['repo/contracts', 'repo/controller', 'skills']);
 // Read by this repository's own CI only, and changed without a version bump.
 const NOT_INSTALLED_FOR_USE = Object.freeze(['repo/contracts/ci']);
 const CONTROLLER_REL_PATH = 'repo/CONTROLLER.md';
@@ -43,7 +44,7 @@ function filesUnder(root, folder, except = []) {
 }
 
 // Every file an installed copy loads, starts or reads by a fixed path, from the hooks and the scope file's
-// `package_entries`. A file that cannot be followed throws with its name, never is left out.
+// `package_entries`, and the hooks files themselves. A file that cannot be followed throws with its name, never is left out.
 function packageFiles(root) {
   const { SCOPE, SCRIPT_EXTENSIONS, GraphError, TreeReader, dataPathsOf, declaredReach } = require('./toolkit-hook-graph.cjs');
   const reader = new TreeReader(root);
@@ -61,16 +62,19 @@ function packageFiles(root) {
     if (unlisted) throw new GraphError(`${rel}: starts ${unlisted}, which dynamic_spawns does not list`, rel);
     for (const data of dataPathsOf(reader, rel, texts.get(rel))) files.add(data);
   }
-  return files;
+  return { files, hookFiles: reach.hookFiles };
 }
 
 // The list as the code of `root` asks for it.
 function listFor(root) {
   const starters = fs.readdirSync(at(root, 'repo/scripts')).filter(name => STARTER.test(name)).map(name => `repo/scripts/${name}`);
-  const files = new Set([LIST_REL_PATH, CONTROLLER_REL_PATH, ...starters, ...packageFiles(root), ...WHOLE_FOLDERS.flatMap(folder => filesUnder(root, folder, NOT_INSTALLED_FOR_USE))]);
+  const { files: followed, hookFiles } = packageFiles(root);
+  const appFolders = hookFiles.filter(rel => !rel.startsWith('repo/')).map(rel => rel.split('/')[0]);
+  const folders = [...new Set([...appFolders, ...WHOLE_FOLDERS])].sort();
+  const files = new Set([LIST_REL_PATH, CONTROLLER_REL_PATH, ...starters, ...followed, ...folders.flatMap(folder => filesUnder(root, folder, NOT_INSTALLED_FOR_USE))]);
   const absent = [...files].find(rel => rel !== LIST_REL_PATH && !fs.existsSync(at(root, rel)));
   if (absent) throw new Error(`${absent} is read by Toolkit and is missing`);
-  return { note: NOTE, folders: WHOLE_FOLDERS, except: NOT_INSTALLED_FOR_USE, files: [...files].sort() };
+  return { note: NOTE, folders, except: NOT_INSTALLED_FOR_USE, files: [...files].sort() };
 }
 
 function readList(root) {
