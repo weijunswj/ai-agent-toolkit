@@ -102,6 +102,25 @@ test('red-first (#1808 row 267): with the owner away a merge offers no card and 
   assert.equal(fx.merge({ pr: 619 }).includes('pull request 619 of owner/a'), true);
 });
 
+test('red-first (#1808 row 368): a merge that cannot land yet is told to the controller, with no item for the owner, and comes back at their next turn', t => {
+  const graph = change => signedIn(undefined, (method, endpoint) => (endpoint !== 'graphql' ? { status: 404 } : { status: 200, json: { data: { repository: { pullRequest: { title: 'Work', body: '', headRefOid: SHA, ...change.pull },
+    object: { message: 'Work', statusCheckRollup: { contexts: { totalCount: 1, nodes: [{ __typename: 'CheckRun', name: 'validate', status: 'COMPLETED', conclusion: 'SUCCESS', isRequired: true, ...change.run }] } } } } } } }));
+  for (const [change, why] of [[{ run: { conclusion: 'FAILURE' } }, 'its required check "validate" is not green'], [{ run: { status: 'QUEUED', conclusion: null } }, 'its required check "validate" has not finished'], [{ pull: { headRefOid: NEXT } }, `the head on GitHub is ${NEXT} now`]]) {
+    const fx = chat(t, AWAY);
+    fx.options.transport = graph(change);
+    for (const said of [fx.merge(), fx.card()]) {
+      assert.ok(said.includes(`This merge, pull request 618 of owner/a at 62405eb, cannot land yet: ${why}. That is yours to put right, so keep it off the **Needs you:** list`), said);
+      assert.doesNotMatch(said, /What it does|"question":/, 'no item and no card');
+      assert.match(said, /A merge line the user types still counts\./);
+    }
+    fx.write(back());
+    assert.match(fx.says('K'), WAITS);
+  }
+  const fx = chat(t, AWAY);
+  fx.options.transport = graph({});
+  assert.match(fx.card(), HELD, 'a green one is the owner\'s');
+});
+
 test('#1808 row 267: the card goes up in the owner\'s own turn, within five minutes of their message, and in every other chat', t => {
   for (const [name, rows, options] of [
     ['a turn the owner opened two hours ago', [opens(1, 120, 'owner'), works(119)]],

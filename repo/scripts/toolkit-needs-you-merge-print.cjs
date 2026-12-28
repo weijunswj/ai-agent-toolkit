@@ -3,12 +3,13 @@
 
 // Prints a merge that waits for the owner as one item of a controller's Needs you list, in the layout that
 // toolkit-needs-you-merge.cjs holds: `node toolkit-needs-you-merge-print.cjs <pr> --repo <owner/name>`. The merge hold's
-// "put this merge on the list" answer uses it too (itemFor). It only reads GitHub, and approves nothing.
+// "put this merge on the list" answer uses it too (itemFor). A merge that cannot land yet gets no item: the controller is
+// told why. It only reads GitHub, and approves nothing.
 
 const fs = require('node:fs');
 const path = require('node:path');
 const { detectAgentHost } = require('./agent-host-markers.cjs');
-const { factsOf, layout } = require('./toolkit-needs-you-merge.cjs');
+const { factsOf, layout, notReady } = require('./toolkit-needs-you-merge.cjs');
 const { skipsChecks } = require('../../skills/github-program-reconciler/scripts/required-checks.cjs');
 
 // How long the reads may take: with the merge hold's own 90 seconds and the 10 for who opened the turn before them, still
@@ -41,10 +42,10 @@ function wordingHere(environment) {
   const file = path.join(__dirname, `toolkit-${detectAgentHost(environment)}-merge-wording.cjs`);
   return fs.existsSync(file) ? given => require(file).approve(given, environment) : undefined;
 }
-// A merge's item with what GitHub says filled in. What cannot be read in time is a blank.
+// A merge's `item` with what GitHub says filled in, what cannot be read in time a blank, and `reasons`, why it cannot land yet.
 function itemFor(merge, { cwd = process.cwd(), environment = process.env, approve = wordingHere(environment), transport = transportIn(cwd, environment), until = Infinity } = {}) {
   const facts = factsOf(merge, skipsChecks, queryOf(transport, Math.min(until, performance.now() + READ_MS)));
-  return layout(merge, { facts, approve, here: isHere(merge.repository, cwd) });
+  return { item: layout(merge, { facts, approve, here: isHere(merge.repository, cwd) }), reasons: notReady(facts) };
 }
 const USAGE = 'Usage: toolkit-needs-you-merge-print.cjs <pr> --repo <owner/name> [--head <full SHA>]';
 function main(args, { cwd = process.cwd(), environment = process.env, transport = transportIn(cwd, environment), stdout = process.stdout, stderr = process.stderr } = {}) {
@@ -54,7 +55,9 @@ function main(args, { cwd = process.cwd(), environment = process.env, transport 
   let sha = given[3]?.toLowerCase();
   try { sha ??= transport().request('GET', `repos/${repository}/pulls/${pr}`, undefined, { timeoutMs: READ_MS }).json?.head?.sha; } catch { /* said below */ }
   if (!/^[0-9a-f]{40}$/.test(sha ?? '')) { stderr.write(`The head of ${repository}#${pr} could not be read from GitHub. Name it with --head <full SHA>.\n`); return 1; }
-  stdout.write(`${itemFor({ repository, pr, sha }, { cwd, environment, transport })}\n`);
+  const { item, reasons } = itemFor({ repository, pr, sha }, { cwd, environment, transport });
+  if (reasons.length) { stderr.write(`${repository}#${pr} is not for the Needs you list yet: ${reasons.join('; ')}. Put that right, then print its item again.\n`); return 1; }
+  stdout.write(`${item}\n`);
   return 0;
 }
 

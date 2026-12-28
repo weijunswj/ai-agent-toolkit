@@ -16,6 +16,7 @@ const ROOT = process.env.OWNER_STEPS_ROOT || path.join(__dirname, '..', '..');
 const { needsYouLists } = require(path.join(ROOT, 'repo/scripts/toolkit-needs-you-list.cjs'));
 const { NOW, SESSION } = require(path.join(ROOT, 'repo/tests/support/owed-check-fixture.cjs'));
 const { controller, shown } = require(path.join(ROOT, 'repo/tests/support/owner-lists-fixture.cjs'));
+const { gapsIn } = require('./support/merge-item.cjs');
 
 const AGAIN = { stop_hook_active: true };
 const needs = (...items) => `**Needs you:**\n${items.map((text, index) => `${index + 1}. ${text}`).join('\n')}`;
@@ -148,49 +149,30 @@ const wordedIn = environment => given => require(path.join(ROOT, 'repo/scripts/t
 const itemWith = (change, options = {}) => layoutFile().layout(MERGE, { approve: wordedIn({}), facts: layoutFile().factsOf(MERGE, skipsChecks, github(change).query), ...options });
 const ALONE = { title: 'Keep steps whole', body: 'Text.\n\n**Tier:** RISKY.\n\nUAT: OWNER_TEST_NEEDED (one test)\n' };
 
-test('red-first (row 326): the layout holds what GitHub says, and names each thing that is left to write', () => {
-  const NAME = '[fill in: its plain name]';
-  const LEFT = ['What it does', 'What lands', 'Known gaps'];
+test('red-first (rows 326, 368): the layout holds only what the owner reads, and names each thing that is left to write', () => {
   const train = itemWith({}, { here: true });
-  assert.equal(train.split('\n')[0], `**PR 43: ${NAME}, 3.351.0:** Type \`merge 43\` on its own line (or after this item's number, in a message of nothing but short numbered answers), or send anything and I'll put the card up.`);
-  assert.deepEqual([...train.matchAll(/^ {3}- \*\*([^*]+):\*\* /gm)].map(([, name]) => name), ['What it does', 'What lands', 'Checks', 'Known gaps', 'Undo', 'Your testing'], 'the owner\'s order');
-  assert.match(train, /\*\*What lands:\*\* PR #41 "Keep steps whole" \(RISKY\) and PR #42 "Keep questions whole" \(NORMAL\)\. \[fill in: /);
-  assert.ok(train.includes(`**Checks:** All 3 passed on ${HEAD}.\n`));
-  assert.match(train, /\*\*Undo:\*\* Revert the merge commit of PR 43\.\n {3}- \*\*Your testing:\*\* None\.$/);
-  for (const name of LEFT) assert.match(train, new RegExp(`\\*\\*${name}:\\*\\*.*\\[fill in: `), name);
+  assert.equal(train.split('\n')[0], `**PR 43: [fill in: its plain name], 3.351.0:** Type \`merge 43\` on its own line (or after this item's number, in a message of nothing but short numbered answers), or send anything and I'll put the card up.`);
+  assert.deepEqual([...train.matchAll(/^ {3}- \*\*([^*]+):\*\* /gm)].map(([, name]) => name), ['What it does', 'Known gaps', 'Your testing'], 'the owner\'s order');
+  assert.match(train, /\*\*What it does:\*\* \[fill in: what is different [^\]]*\] \[fill in: in one plain sentence, what the merge changes outside the repository \(a deploy, a message sent, an update you must do\), or that it changes nothing there\]\n/);
+  assert.match(train, /\*\*Known gaps:\*\* \[fill in: each gap and where it is tracked, or none\]\n {3}- \*\*Your testing:\*\* None\.$/);
   const alone = itemWith({ pull: ALONE });
   assert.match(alone, /^\*\*PR 43, titled "Keep steps whole", 3\.351\.0:\*\* Type `merge owner\/a#43` on its own line \(or after this item's number, in a message of nothing but short numbered answers\), /, 'by its full name outside its folder');
-  assert.match(alone, /this pull request alone \(RISKY\)\./);
   assert.match(alone, /\*\*Your testing:\*\* \[fill in: /);
 });
 
 test('row 326: a fact that was not read, or is not so, is never written as one', () => {
   const none = layoutFile().layout(MERGE, { facts: layoutFile().factsOf(MERGE, skipsChecks, () => { throw new Error('GitHub is away'); }) });
-  for (const name of ['What it does', 'What lands', 'Checks', 'Known gaps', 'Your testing']) assert.match(none, new RegExp(`\\*\\*${name}:\\*\\* \\[fill in: `), name);
-  assert.doesNotMatch(none, /passed|this pull request alone/);
-  const checks = change => /\*\*Checks:\*\* (.*)/.exec(itemWith({ head: { statusCheckRollup: change } }))[1];
+  for (const name of ['What it does', 'Known gaps', 'Your testing']) assert.match(none, new RegExp(`\\*\\*${name}:\\*\\* \\[fill in: `), name);
+  assert.equal(gapsIn(none), 'not read');
+  const checks = change => gapsIn(itemWith({ head: { statusCheckRollup: change } }));
   const runs = (...nodes) => ({ contexts: { totalCount: nodes.length, nodes: nodes.map(([name, conclusion, startedAt = '2026-12-24T01:00:00Z']) => ({ name, status: conclusion ? 'COMPLETED' : 'IN_PROGRESS', conclusion, startedAt, checkSuite: { workflowRun: { event: 'pull_request', workflow: { name: 'ci' } } } })) } });
-  assert.match(checks(null), /^\[fill in: /, 'no check at all');
-  // A builder's save asks GitHub for no checks: what another app checked there never reads as "All 3 passed".
-  assert.match(itemWith({ head: { message: 'Save the work so far [skip ci]' } }), /\*\*Checks:\*\* None were asked for at this commit, which is only a save, so it is not ready to land on /);
-  assert.match(checks({ contexts: { ...green(['a']).contexts, totalCount: 120 } }), /^\[fill in: /, 'not all of them read');
-  assert.equal(checks(runs(['a', 'SUCCESS'], ['b', 'FAILURE'], ['c', null])), `1 of 3 passed, 1 still running, failed: "b" on ${HEAD}.`);
-  assert.equal(checks(runs(['a', 'CANCELLED'], ['b', 'TIMED_OUT'])), `0 of 2 passed, failed: "a" (cancelled), "b" (timed out) on ${HEAD}.`);
-  assert.equal(checks(runs(['a', 'SUCCESS', '2026-12-24T02:00:00Z'], ['a', 'FAILURE'])), `All 1 passed on ${HEAD}.`, 'the newest run counts');
-  assert.match(itemWith({ pull: { ...ALONE, headRefOid: SHA } }), new RegExp(`\\[fill in: the head on GitHub is ${SHA} now`), 'another head');
-  assert.match(itemWith({ pull: { body: 'Nothing here.' } }), /\*\*What lands:\*\* \[fill in: each member with its tier\]/, 'a train whose members cannot be read');
-  assert.match(itemWith({ pull: { ...ALONE, body: 'x' } }), /alone \(\[fill in: its tier\]\)/);
+  assert.equal(checks(null), 'not read', 'no check at all');
+  assert.equal(checks({ contexts: { ...green(['a']).contexts, totalCount: 120 } }), 'not read', 'not all of them read');
+  assert.equal(checks(runs(['a', 'SUCCESS'], ['b', 'FAILURE'], ['c', null])), 'failed: "b"; not finished');
+  assert.equal(checks(runs(['a', 'CANCELLED'], ['b', 'TIMED_OUT'])), 'failed: "a" (cancelled), "b" (timed out)');
+  assert.equal(checks(runs(['a', 'SUCCESS', '2026-12-24T02:00:00Z'], ['a', 'FAILURE'])), 'none', 'the newest run counts');
   assert.match(itemWith({ head: { v0: null } }), /, \[fill in: its version, or that it changes none\]:\*\*/);
   for (const version of ['3.350.2', '3.349.9', '2.999.9']) assert.match(itemWith({ pull: ALONE, head: at(version) }), /^\*\*PR 43, titled "Keep steps whole":\*\*/, `${version}: it changes none`);
-});
-
-test('a merge under an always-ask list has a place for why it asks; every other keeps the layout as it is', () => {
-  const holding = programme => ({ pull: { ...ALONE, baseRef: { target: { ...at('3.350.2'), programme } } } });
-  const programme = text => holding({ object: { text } });
-  assert.match(itemWith(programme('{"task_prs":{"ask_owner":[]}}')), /\*\*Why you are asked:\*\* \[fill in: each reason the merge check gives, in its words\]/);
-  // The merge check asks for each of these too (owner-ask.cjs AskList.read): a list nobody can read.
-  for (const text of ['{"task_prs":{"Ask-Owner":[]}}', '{"task_prs":{"ask\\u005fowner":[]}}', '{"task_prs":{"ask_owner":[', '[{"ask_owner":[]}]', null]) assert.match(itemWith(programme(text)), /\*\*Why you are asked:\*\*/, String(text));
-  for (const none of [programme('{"task_prs":{"auto_merge":"after-gates"}}'), programme('{"labels":["task-owner"]}'), programme('{"task_prs":'), holding(null)]) assert.equal(itemWith(none), itemWith({ pull: ALONE }));
 });
 
 test('row 326: how to approve it fits the app', () => {
@@ -211,14 +193,14 @@ test('row 326: how to approve it fits the app', () => {
 
 // The layout filled in, as the controller lists it.
 const filled = (pr = 43) => itemWith({}).replaceAll('43', String(pr)).replace(/\[fill in: its plain name\]/, 'Steps and questions stay whole').replace(/\[fill in: what is different[^\]]*\]/, 'Before, a long step was cut. After, it is not.')
-  .replace(/\[fill in: what updates[^\]]*\]/, 'The plugin updates itself on the next start.').replace(/\[fill in: each gap[^\]]*\]/, 'None.');
+  .replace(/\[fill in: in one plain sentence[^\]]*\]/, 'The plugin updates itself on the next start.').replace(/\[fill in: each gap[^\]]*\]/, 'None.');
 
 test('red-first (row 326): a blank left on the list is named each time, and one filled in is not', t => {
   const fx = controller(t);
-  const blank = fx.end(needs(filled().replace('None.\n   - **Undo', '[fill in: each gap and where it is tracked, or none]\n   - **Undo')));
+  const blank = fx.end(needs(filled().replace('None.\n   - **Your testing', '[fill in: each gap and where it is tracked, or none]\n   - **Your testing')));
   assert.equal(blank.outcome, 'STEP_UNCLEAR');
   assert.match(blank.output.reason, /"PR 43: Steps and questions stay whole, 3\.351\.0" still has blanks to fill in: each gap and where it is tracked, or none\. /);
-  assert.equal(fx.end(needs(filled().replace('**PR', '**N1: PR').replace('None.\n   - **Undo', '[Fill in: the gaps]\n   - **Undo'))).outcome, 'STEP_UNCLEAR', 'again');
+  assert.equal(fx.end(needs(filled().replace('**PR', '**N1: PR').replace('None.\n   - **Your testing', '[Fill in: the gaps]\n   - **Your testing'))).outcome, 'STEP_UNCLEAR', 'again');
   assert.notEqual(fx.end(needs(filled().replace('**PR', '**N1: PR'))).outcome, 'STEP_UNCLEAR', 'filled in');
   assert.equal(oneOf(fx).length, 1);
 });
@@ -280,7 +262,7 @@ test('red-first (rows 324, 333): a merge programme state holds keeps its summary
   const whole = `N1: ${here().replace(/\*\*/g, '').replace(/\s+/g, ' ')}`;
   assert.deepEqual(listed(fx), [`${whole} (programme state holds it)`]);
   assert.equal(fx.end(needs(here())).output?.decision, undefined, 'the same again');
-  for (const thin of ['**Merge OK #7:** type merge 43.', here().split('\n').slice(0, 4).join('\n')]) {
+  for (const thin of ['**Merge OK #7:** type merge 43.', here().split('\n').slice(0, 3).join('\n')]) {
     const stop = fx.end(needs(thin));
     assert.ok(stop.output.reason.includes(`your list shows less of a merge than the owner saw. Put all of it back: "${whole.slice(4)}".`), stop.output.reason);
     assert.equal(fx.end(needs(thin)).output?.decision, undefined, 'once');
@@ -503,10 +485,10 @@ const TABLE = {
     'a code block in it': [t => { const fx = controller(t); fx.end(asks(`${STORE}\n   \`\`\`\n   use new\n   \`\`\``)); return fx.list().includes('use new'); }, true],
   },
   'what GitHub says is written as it is (factsOf)': {
-    'plain: a check that needs a person has not passed': [() => /All \d/.test(itemWith({ head: { statusCheckRollup: { contexts: { totalCount: 1, nodes: [{ name: 'a', status: 'COMPLETED', conclusion: 'ACTION_REQUIRED' }] } } } })), false],
+    'plain: a check that needs a person has not passed': [() => gapsIn(itemWith({ head: { statusCheckRollup: { contexts: { totalCount: 1, nodes: [{ name: 'a', status: 'COMPLETED', conclusion: 'ACTION_REQUIRED' }] } } } })), 'failed: "a" (action required)'],
     'a second line on testing behind the first': [() => /Your testing:\*\* None/.test(itemWith({ pull: { ...ALONE, body: 'UAT: OWNER_TEST_NEEDED (one)\nUAT: NOT_REQUIRED (x)' } })), false],
-    'a second member it cannot read': [() => /\[fill in: each member/.test(itemWith({ pull: { body: TRAIN_BODY.replace('| NORMAL |', '| unknown |') } })), true],
-    'its read failed: the names of the members': [() => /PR #41 \(RISKY\) and PR #42 \(NORMAL\)/.test(layoutFile().layout(MERGE, { facts: layoutFile().factsOf(MERGE, skipsChecks, (text, variables) => { if (/m41:/.test(text)) throw new Error('away'); return github().query(text, variables); }) })), true],
+    'a second check it cannot read': [() => gapsIn(itemWith({ head: { statusCheckRollup: { contexts: { ...green(['a']).contexts, totalCount: 2 } } } })), 'not read'],
+    'its read failed: how it is approved still stands': [() => layoutFile().layout(MERGE, { facts: layoutFile().factsOf(MERGE, skipsChecks, () => { throw new Error('away'); }) }).includes('Type `merge owner/a#43`'), true],
   },
 };
 // ---- the siblings of what the first review found (#1808 rows 343, 344 and 345) ----
@@ -535,14 +517,14 @@ const DAY = ['--text', 'Which day?', '--option', 'Today: it is quiet.', '--optio
 const told = args => t => { const fx = controller(t); fx.end(asks(STORE)); return /It holds (.*?)\. If the owner/.exec(fx.question(['reword', 'Q1', ...args]).text)?.[1] ?? 'nothing left out'; };
 
 const run = (name, end, startedAt = '2026-12-24T01:00:00Z', { event = 'pull_request', workflow = 'ci' } = {}) => ({ __typename: 'CheckRun', name, status: end === null ? 'QUEUED' : 'COMPLETED', conclusion: end, startedAt, checkSuite: { workflowRun: { event, workflow: { name: workflow } } } });
-const says = (...nodes) => () => /\*\*Checks:\*\* (.*) on [0-9a-f]{40}/.exec(itemWith({ pull: ALONE, head: { statusCheckRollup: { contexts: { totalCount: nodes.length, nodes } } } }))[1];
+const says = (...nodes) => () => gapsIn(itemWith({ pull: ALONE, head: { statusCheckRollup: { contexts: { totalCount: nodes.length, nodes } } } }));
 const LATER = '2026-12-24T02:00:00Z';
 
 // An item's first line without what is the same in each, once the item has its own lines, sections and one line to type only.
 const titled = (title, change = {}) => () => {
   const text = itemWith({ pull: { ...ALONE, title }, head: at('3.350.2'), ...change });
-  const plainOnes = text.split('\n').length === 7 && [...text.matchAll(/(?:What it does|What lands|Checks|Known gaps|Undo|Your testing):/g)].length === 6 && text.match(/merge (?:[\w.-]+\/[\w.-]+)?#?\d+/g).length === 1 && text.split('\n')[0].split('**').length === 3;
-  return plainOnes ? /^\*\*PR 43(?:, titled "|: )(.*?)"?(, \[fill in: .*\])?:\*\* /.exec(text).slice(1).join('') : text;
+  const plainOnes = text.split('\n').length === 4 && [...text.matchAll(/(?:What it does|What lands|Checks|Known gaps|Undo|Your testing):/g)].length === 3 && text.match(/merge (?:[\w.-]+\/[\w.-]+)?#?\d+/g).length === 1 && text.split('\n')[0].split('**').length === 3;
+  return plainOnes ? /^\*\*PR 43(?:, titled "|: )(.*?)"?(, \[fill in: [^\]]*\])?:\*\* /.exec(text).slice(1).join('') : text;
 };
 
 const SIBLINGS = {
@@ -592,22 +574,22 @@ const SIBLINGS = {
     'its other line': [told([...WHICH, ...OLD_ONE, ...NEW_ONE]), 'fewer other lines than before'],
     'right: a changed fact with all the rest': [told([...WHICH, ...OLD_ONE, '--option', 'A new one: open all night; it costs S$25 a month.', ...NOTE]), 'nothing left out'],
   },
-  'row 344: a check is counted under what it ended as (checksOf)': {
-    'some skipped': [says(run('a', 'SUCCESS'), run('b', 'SKIPPED'), run('c', 'SKIPPED')), '1 of 3 passed, 2 skipped'],
-    'all skipped': [says(run('a', 'SKIPPED'), run('b', 'SKIPPED')), '0 of 2 passed, 2 skipped'],
-    'neutral': [says(run('a', 'SUCCESS'), run('b', 'NEUTRAL')), '1 of 2 passed, 1 neutral'],
-    'each kind at once': [says(run('a', 'SUCCESS'), run('b', 'SKIPPED'), run('c', null, null), run('d', 'FAILURE')), '1 of 4 passed, 1 skipped, 1 still running, failed: "d"'],
-    'stopped, out of time, or waiting for a person': [says(run('a', 'CANCELLED'), run('b', 'TIMED_OUT'), run('c', 'ACTION_REQUIRED')), '0 of 3 passed, failed: "a" (cancelled), "b" (timed out), "c" (action required)'],
-    'finished with no result': [says(run('a', undefined)), '0 of 1 passed, failed: "a" (no result)'],
-    'run again and not started yet': [says(run('a', null, null), run('a', 'SUCCESS')), '0 of 1 passed, 1 still running'],
-    'run again and not started yet, listed after': [says(run('a', 'SUCCESS'), run('a', null, null)), '0 of 1 passed, 1 still running'],
-    'a failure, then a run that skipped it': [says(run('a', 'FAILURE'), run('a', 'SKIPPED', LATER)), '0 of 1 passed, failed: "a"'],
-    'one check for two events, one of them failed': [says(run('a', 'FAILURE', undefined, { event: 'push' }), run('a', 'SUCCESS', LATER)), '1 of 2 passed, failed: "a"'],
-    'two runs as new, one failed': [says(run('a', 'FAILURE'), run('a', 'SUCCESS')), '0 of 1 passed, failed: "a"'],
-    'a status that is not a run': [says({ __typename: 'StatusContext', context: 'a', state: 'EXPECTED' }, { __typename: 'StatusContext', context: 'b', state: 'ERROR' }), '0 of 2 passed, 1 still running, failed: "b"'],
-    'right: all passed': [says(run('a', 'SUCCESS'), run('b', 'SUCCESS')), 'All 2 passed'],
-    'right: a failure run again that passed': [says(run('a', 'FAILURE'), run('a', 'SUCCESS', LATER)), 'All 1 passed'],
-    'right: a pass, then a run that skipped it': [says(run('a', 'SKIPPED', LATER), run('a', 'SUCCESS')), 'All 1 passed'],
+  'row 344: a check is named by what it ended as (checksOf)': {
+    'some skipped': [says(run('a', 'SUCCESS'), run('b', 'SKIPPED'), run('c', 'SKIPPED')), 'none'],
+    'all skipped': [says(run('a', 'SKIPPED'), run('b', 'SKIPPED')), 'none'],
+    'neutral': [says(run('a', 'SUCCESS'), run('b', 'NEUTRAL')), 'none'],
+    'each kind at once': [says(run('a', 'SUCCESS'), run('b', 'SKIPPED'), run('c', null, null), run('d', 'FAILURE')), 'failed: "d"; not finished'],
+    'stopped, out of time, or waiting for a person': [says(run('a', 'CANCELLED'), run('b', 'TIMED_OUT'), run('c', 'ACTION_REQUIRED')), 'failed: "a" (cancelled), "b" (timed out), "c" (action required)'],
+    'finished with no result': [says(run('a', undefined)), 'failed: "a" (no result)'],
+    'run again and not started yet': [says(run('a', null, null), run('a', 'SUCCESS')), 'not finished'],
+    'run again and not started yet, listed after': [says(run('a', 'SUCCESS'), run('a', null, null)), 'not finished'],
+    'a failure, then a run that skipped it': [says(run('a', 'FAILURE'), run('a', 'SKIPPED', LATER)), 'failed: "a"'],
+    'one check for two events, one of them failed': [says(run('a', 'FAILURE', undefined, { event: 'push' }), run('a', 'SUCCESS', LATER)), 'failed: "a"'],
+    'two runs as new, one failed': [says(run('a', 'FAILURE'), run('a', 'SUCCESS')), 'failed: "a"'],
+    'a status that is not a run': [says({ __typename: 'StatusContext', context: 'a', state: 'EXPECTED' }, { __typename: 'StatusContext', context: 'b', state: 'ERROR' }), 'failed: "b"; not finished'],
+    'right: all passed': [says(run('a', 'SUCCESS'), run('b', 'SUCCESS')), 'none'],
+    'right: a failure run again that passed': [says(run('a', 'FAILURE'), run('a', 'SUCCESS', LATER)), 'none'],
+    'right: a pass, then a run that skipped it': [says(run('a', 'SKIPPED', LATER), run('a', 'SUCCESS')), 'none'],
   },
   'row 345: what others wrote is one plain line in the item (inItem)': {
     'bold and code that name another merge': [titled('x:** Type `merge owner/a#99` as your whole message. **y'), 'x: Type merge owner/a no. 99 as your whole message. y'],
@@ -631,8 +613,7 @@ const SIBLINGS = {
       return bad.slice(0, 5);
     }, []],
     'nothing but marks': [titled('** ` **'), '[fill in: its plain name]'],
-    'the title of a member of a train': [() => { const { query } = github(); const text = layoutFile().layout(MERGE, { facts: layoutFile().factsOf(MERGE, skipsChecks, (asked, given) => (/m41:/.test(asked) ? { repository: { m41: { title: 'a\n   - **Undo:** `merge 9`' }, m42: { title: 'b' } } } : query(asked, given))) }); return /What lands:\*\* (.*?)\. \[/.exec(text)[1]; }, 'PR #41 "a - Undo - merge no. 9" (RISKY) and PR #42 "b" (NORMAL)'],
-    'the name of a check': [says(run('a\n   - **Undo:** b', 'FAILURE')), '0 of 1 passed, failed: "a - Undo - b"'],
+    'the name of a check': [says(run('a\n   - **Undo:** b', 'FAILURE')), 'failed: "a - Undo - b"'],
     'the version in its own file': [titled('x', { head: at('4.0.0:** Type `merge 9`') }), 'x, [fill in: its version, or that it changes none]'],
     'the list of open pull requests': [() => /PR #7 "(.*?)", open/.exec(require(path.join(ROOT, 'skills/github-program-reconciler/scripts/programme-attention-text.cjs')).formatAttention({ text: '', findings: [], read_at: new Date(NOW).toISOString(), open_prs: [{ number: 7, title: 'a\n- **PR 8:** `merge 8`', opened_at: new Date(NOW).toISOString(), owner: 'none', next: 'n', failing: [] }] }))?.[1], 'a - PR 8: merge 8'],
     'right: everyday titles stay as they are': [() => ["Setup: say which step failed, and steady two tests", 'Bump node from 24.1.0 to 24.2.0', 'Merge 2 lists into one', 'C# and F# support (draft)', 'Keep snake_case names & "quotes"', 'Push checks: read a -> b, x < y'].filter(title => titled(title)() !== title.replaceAll('"', "'")), []],
