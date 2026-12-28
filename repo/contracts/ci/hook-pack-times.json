@@ -5,17 +5,17 @@
     "from": "2026-12-28",
     "to": "2026-12-28"
   },
-  "runs": 29,
+  "runs": 33,
   "runs_on_main": 4,
   "first_run": 52197684455,
-  "last_run": 52238099443,
+  "last_run": 52249535179,
   "windows": {
     "attribution": { "seconds": 70.1, "measured": 70.1, "cases": 42, "run": 52224547304 },
-    "closure-matrix": { "seconds": 593.4, "measured": 593.4, "cases": 412, "run": 52213728757 },
+    "closure-matrix": { "seconds": 602.2, "measured": 602.2, "cases": 412, "run": 52246280701 },
     "closure-powershell": { "seconds": 304.6, "measured": 304.6, "cases": 281, "run": 52229209378 },
     "closure-shell": { "seconds": 586.2, "measured": 586.2, "cases": 500, "run": 52237183427 },
     "env-edit": { "seconds": 17.1, "measured": 17.1, "cases": 16, "run": 52214736527 },
-    "fault": { "seconds": 145.7, "measured": 145.7, "cases": 129, "run": 52224891640 },
+    "fault": { "seconds": 196.8, "measured": 196.8, "cases": 129, "run": 52249535179 },
     "fault-stall": { "seconds": 422.3, "measured": 422.3, "cases": 18, "run": 52199840158 },
     "fault-stall-closure": { "seconds": 420.9, "measured": 420.9, "cases": 17, "run": 52209389584 },
     "fault-stall-screen": { "seconds": 371.8, "measured": 371.8, "cases": 14, "run": 52209389584 },
@@ -29,7 +29,7 @@
     "merge-launch": { "seconds": 518.3, "measured": 518.3, "cases": 569, "run": 52217173067 },
     "merge-sequence": { "seconds": 550.1, "measured": 550.1, "cases": 206, "run": 52210498205 },
     "merge-train": { "seconds": 217.9, "measured": 217.9, "cases": 68, "run": 52209730863 },
-    "merge-unread": { "seconds": 69.7, "measured": 69.7, "cases": 69, "run": 52227446929 },
+    "merge-unread": { "seconds": 75.5, "measured": 75.5, "cases": 69, "run": 52248599787 },
     "owner-replies": { "seconds": 115.6, "measured": 115.6, "cases": 101, "run": 52232790037 },
     "push": { "seconds": 565.8, "measured": 565.8, "cases": 466, "run": 52197684455 }
   }
