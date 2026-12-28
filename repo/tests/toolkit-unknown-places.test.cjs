@@ -425,6 +425,8 @@ const UNKNOWN = [
   ['a link that leads elsewhere, in a folder that was moved', 'mv clean c2; cd c2; cd again; cd again; ls ../../again/again/again', '+', '-'],
   ['a link that leads elsewhere, in a folder that was moved', 'mv sub s2; mv s2 s3; ls s3/inlink', '+', '-'],
   ['a link that leads elsewhere, in a folder that was moved', 'rsync -a sub/ s2; ls s2/inlink/x', '+', '-'],
+  ['a link that leads elsewhere, in a folder that was moved', 'cp -r ../far/deep G; cd G/UpLink; ls', '+', '-'],
+  ['a link that leads elsewhere, in a folder that was moved', 'cp -r ../far/deep G; cd G; ls UpLink', '+', '-'],
   ['a folder that is there already', 'mv sub/inl* clean; cd clean/inlink; ls', '+', '-'],
   ['a folder that is there already', 'mv $(cat x) clean; ls clean/up/..', '+', '-'],
   ['a folder that is there already', 'mv $(cat x) .; cd up; ls', '+', '-'],
@@ -479,6 +481,24 @@ test('a line that goes where nobody can place is refused, and its nearest harmle
   // The same behind a changed folder, with a loop in the line, for the first of each place.
   const firsts = UNKNOWN.filter(([place, , , now], at) => now === '-' && UNKNOWN.slice(0, at).filter(row => row[0] === place && row[3] === '-').length < 6);
   assert.deepEqual(firsts.filter(([, line]) => !c.run(['', 'bash', 'work', inSub(line)])).map(row => row.slice(0, 2).join(' | ')), []);
+});
+
+// A look at the disk that fails for any reason but that nothing is there leaves the place not known.
+test('a link or folder that cannot be looked up is not known, so the line is refused', (t) => {
+  const c = computer(t);
+  const ask = line => (c.run(['', 'bash', 'work', line]) ? '-' : '+');
+  const lines = ['cp -r clean c2; cd c2; ls', 'mv clean c2 && ls c2/again', 'cp -r cl* c2; cd c2; ls'];
+  assert.deepEqual(lines.map(ask), ['+', '+', '+']);
+  const failed = () => { throw Object.assign(new Error('no right to look'), { code: 'EPERM' }); };
+  const failsAt = (real, last) => (place, ...rest) => (path.basename(String(place)) === last ? failed() : real(place, ...rest));
+  t.mock.method(fs, 'lstatSync', failsAt(fs.lstatSync, 'clean'));
+  assert.deepEqual(lines.slice(0, 1).map(ask), ['-']);
+  t.mock.restoreAll();
+  t.mock.method(fs, 'readdirSync', failsAt(fs.readdirSync, 'work'));
+  assert.deepEqual(lines.slice(2).map(ask), ['-']);
+  t.mock.restoreAll();
+  t.mock.method(fs.realpathSync, 'native', failsAt(fs.realpathSync.native, 'again'));
+  assert.deepEqual(lines.slice(1, 2).map(ask), ['-']);
 });
 
 test('Codex runs the same Bash lines, and PowerShell keeps its own rules', (t) => {

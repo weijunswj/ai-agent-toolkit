@@ -34,6 +34,7 @@ function computer(t) {
   fs.symlinkSync(path.join(toolkit, 'env'), path.join(work, 'sub', 'inlink'), 'junction');
   fs.symlinkSync(path.join(root, 'far', 'deep'), path.join(work, 'sub', 'away'), 'junction');
   fs.symlinkSync(home, path.join(work, 'clean', 'again', 'again', 'again'), 'junction');
+  fs.symlinkSync(home, path.join(root, 'far', 'deep', 'UpLink'), 'junction');
   // Windows allows no `>` in a name.
   if (process.platform !== 'win32') fs.symlinkSync(home, path.join(work, 'sub', 'up >&1 x'));
   const options = { closureGuard: { checkPullRequest: () => ({ status: 'allowed' }) }, environment: {},

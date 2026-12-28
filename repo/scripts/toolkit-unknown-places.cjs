@@ -103,6 +103,9 @@ function unquoted(text) {
   return out;
 }
 
+// Whether a look at the disk failed because nothing is there. After any other failure the place is not known.
+const isMissing = error => error.code === 'ENOENT' || error.code === 'ENOTDIR';
+
 class UnknownPlaces {
   #cwd;
   #text;
@@ -344,23 +347,24 @@ class UnknownPlaces {
     // The real folders (`at`) behind the names that the line has moved into so far, each in one that was brought (`root`).
     const stands = [];
     return this.#commands.some((command, place) => this.#files(command).some(text => {
-      const names = namesOf(text).map(part => part.toLowerCase());
+      const parts = namesOf(text);
+      const names = parts.map(part => part.toLowerCase());
       const move = MOVE.test(command.head);
-      if (!rootNames(text) && stands.some(stand => this.#through(stand, names, move, stands))) return true;
+      if (!rootNames(text) && stands.some(stand => this.#through(stand, parts, move, stands))) return true;
       return made.some(({ name, from, at }) => {
         // Where it was moved away from, or before it was, the name is the one the guard has looked at.
         if (this.#again ? command === this.#commands[at] : place <= at) return false;
         if (name === null) return names.some((part, index) => part !== '..' && names[index + 1] === '..') || (move && !rootNames(text) && names[0] !== '..' && !this.#isFolder(text, folders));
         const found = name === '..' ? -1 : names.indexOf(name);
         if (found < 0) return false;
-        const deeper = names.slice(found + 1);
+        const deeper = parts.slice(found + 1);
         return from ? this.#through({ root: from, at: from }, deeper, move, stands) : (from === null && move) || deeper.includes('..');
       });
     }));
   }
 
-  // Whether a path from a real folder in one that was brought goes through a link, as bash takes each step, to where Toolkit's folder may be
-  // reached. Where a move goes on from is noted in `stands`.
+  // Whether a path from a real folder in one that was brought goes through a link, as bash takes each step, to where
+  // Toolkit's folder may be reached, or cannot be followed. Where a move goes on from is noted in `stands`.
   #through({ root, at: from }, names, move, stands) {
     // One line may ask the same many times over.
     const key = JSON.stringify([root, from, move, names]);
@@ -374,7 +378,7 @@ class UnknownPlaces {
       const next = name === '..' ? path.dirname(at) : path.join(at, name);
       at = this.#real(next);
       // No link stands behind a name that is not there.
-      if (at === null) return false;
+      if (!at) return at === null;
       crossed ||= next !== at && path.relative(next, at) !== '';
       if (crossed && this.#leads(at, move ? Infinity : 0)) return true;
     }
@@ -401,24 +405,24 @@ class UnknownPlaces {
     }
     return [...brought, ...here.flatMap(place => {
       let entries;
-      try { entries = fs.readdirSync(path.dirname(place), { withFileTypes: true }); } catch { return []; }
+      try { entries = fs.readdirSync(path.dirname(place), { withFileTypes: true }); } catch (error) { return isMissing(error) ? [] : [{ name: null, from: null }]; }
       return entries.filter(entry => globs(name, entry.name)).map(entry => ({ name: entry.name.toLowerCase(), from: entry.isSymbolicLink() ? null : path.join(path.dirname(place), entry.name) }));
     })];
   }
 
   #found(place, name) {
-    try { return [{ name, from: fs.lstatSync(place).isSymbolicLink() ? null : this.#real(place) }]; } catch { return []; }
+    try { return [{ name, from: fs.lstatSync(place).isSymbolicLink() ? null : this.#real(place) }]; } catch (error) { return isMissing(error) ? [] : [{ name, from: null }]; }
   }
 
   // Whether a text is a folder, and no link, in each folder the line may be in where it is there at all.
   #isFolder(text, folders) {
-    const there = folders.flatMap(folder => { try { return [fs.lstatSync(shellPath(folder, text))]; } catch { return []; } });
-    return there.length > 0 && there.every(stat => stat.isDirectory());
+    const there = folders.flatMap(folder => { try { return [fs.lstatSync(shellPath(folder, text))]; } catch (error) { return isMissing(error) ? [] : [null]; } });
+    return there.length > 0 && there.every(stat => stat?.isDirectory());
   }
 
-  // A place through its links, or null where it is not there.
+  // A place through its links, undefined where it is not there, or null where it cannot be looked up.
   #real(place) {
-    if (!this.#reals.has(place)) this.#reals.set(place, (() => { try { return fs.realpathSync.native(place); } catch { return null; } })());
+    if (!this.#reals.has(place)) this.#reals.set(place, (() => { try { return fs.realpathSync.native(place); } catch (error) { return isMissing(error) ? undefined : null; } })());
     return this.#reals.get(place);
   }
 }
