@@ -24,7 +24,8 @@
 // plan prints each line as it judges it, with how many are left, and ends with "Looked at all"; a list without that line
 // was cut off. Both commands say on the error output what they are at when 10 seconds passed without a word. --minutes ends the
 // looking after the one at work then; in apply half of it goes to the looking and the rest to the removing. What the time did
-// not reach is named and nothing of it goes.
+// not reach is named and nothing of it goes. Such a run starts at a random scrap, so that a few of them reach all; one may
+// remove nothing. What --stale found by its age is asked for its age again right before it goes.
 // --json prints one answer at the end, with `complete` and `not_looked_at`.
 // A scrap is removed only when all of this holds; otherwise it is kept and reported:
 //   - its path is inside a scratch root, and no part of the path below that root is a link
@@ -103,6 +104,7 @@ function within(parent, child, { strict = false } = {}) {
 const fold = text => (path.sep === '\\' ? text.toLowerCase() : text);
 // How a scrap or a branch is named to a person.
 const labelOf = ({ path: at, branch }) => at || `branch ${branch}`;
+const ageUnknown = ({ unread }) => `${unread}, so nobody can tell whether something in it changed in the last ${STALE_DAYS} days`;
 const isGitName = name => name.toLowerCase() === '.git';
 
 // What Git and the disk say of a scrap, asked for it alone and at that moment. Whatever goes rests on these.
@@ -150,10 +152,10 @@ class Progress {
 }
 
 class ScratchCleaner {
-  #fs; #run; #home; #tmpdir; #cwd; #now; #clock; #heldWaitMs; #own; #progress; #late = null;
+  #fs; #run; #home; #tmpdir; #cwd; #now; #clock; #startAt; #heldWaitMs; #own; #progress; #late = null;
 
-  constructor({ fs = nodeFs, run = spawnSync, home = os.homedir(), tmpdir = os.tmpdir(), cwd = process.cwd(), now = () => new Date(), clock = () => performance.now(), heldWaitMs = HELD_WAIT_MS, begin, line, still } = {}) {
-    this.#fs = fs; this.#run = run; this.#home = home; this.#tmpdir = tmpdir; this.#cwd = cwd; this.#now = now; this.#clock = clock; this.#heldWaitMs = heldWaitMs;
+  constructor({ fs = nodeFs, run = spawnSync, home = os.homedir(), tmpdir = os.tmpdir(), cwd = process.cwd(), now = () => new Date(), clock = () => performance.now(), startAt = total => Math.floor(Math.random() * total), heldWaitMs = HELD_WAIT_MS, begin, line, still } = {}) {
+    this.#fs = fs; this.#run = run; this.#home = home; this.#tmpdir = tmpdir; this.#cwd = cwd; this.#now = now; this.#clock = clock; this.#startAt = startAt; this.#heldWaitMs = heldWaitMs;
     this.#own = new OwnAnswers(this.#asks);
     this.#progress = new Progress({ begin, line, still, clock });
   }
@@ -297,7 +299,9 @@ class ScratchCleaner {
 
   // Whether something in it changed since `cutoff`, anywhere inside, so live work nested deep down is never called stale. The
   // first such change answers it. { recent } or, when nobody can tell, { unread }: why.
-  #age(target, stat, cutoff) {
+  #age(target, cutoff) {
+    const stat = this.#lstat(target);
+    if (!stat) return this.#gone(target) ? { recent: true } : { unread: 'it could not be read' };
     if (stat.mtimeMs >= cutoff) return { recent: true };
     if (!stat.isDirectory() || stat.isSymbolicLink()) return { recent: false };
     let seen = 0, unread = null;
@@ -490,9 +494,8 @@ class ScratchCleaner {
     const kept = reason => ({ path: target, action: 'keep', kind: 'folder', reason, files: 0 });
     if (unread) return kept(unread);
     if (!aged) return this.classify(target, context);
-    const stat = this.#lstat(target);
-    const age = stat ? this.#age(target, stat, cutoff) : { recent: this.#gone(target) };
-    if (age.unread) return kept(`${age.unread}, so nobody can tell whether something in it changed in the last ${STALE_DAYS} days`);
+    const age = this.#age(target, cutoff);
+    if (age.unread) return kept(ageUnknown(age));
     return age.recent ? null : this.classify(target, context);
   }
 
@@ -519,11 +522,12 @@ class ScratchCleaner {
     return { ok: true, note: 'evidence store read back' };
   }
 
-  plan(options = {}) { return this.#look(options, this.#endOf(options)); }
+  plan(options = {}) { return this.#look(options, this.#endOf(options)).result; }
 
   // When that `share` of the time that was given is over, on the clock.
   #endOf({ minutes = null }, share = 1) { return minutes === null ? Infinity : this.#clock() + minutes * share * 60000; }
 
+  // { result, whyYoung }: the answer, and what says right before a scrap goes why its age keeps it now, or null.
   #look({ repoRoot = null, paths = [], stale = false, branches = [] }, end) {
     this.#progress.at('reading', 'the list of worktrees');
     const { answer: { main, here, worktrees }, late } = this.#timed(() => {
@@ -536,7 +540,10 @@ class ScratchCleaner {
     const work = new Map();
     // What was named by its path is looked at whatever its age, so the first of two stays.
     for (const entry of [...paths.map(at => ({ path: path.resolve(at) })), ...(stale ? this.#staleWork(roots, main) : [])]) if (!work.has(entry.path)) work.set(entry.path, entry);
-    const queue = [...work.values(), ...[...new Set(branches)].map(branch => ({ branch }))];
+    const every = [...work.values(), ...[...new Set(branches)].map(branch => ({ branch }))];
+    // A run that may end early starts somewhere else each time, or it would stop at the same scraps for ever.
+    const from = end === Infinity ? 0 : this.#startAt(every.length);
+    const queue = [...every.slice(from), ...every.slice(0, from)];
     const scratch = roots.find(root => root.kind === 'repo')?.dir;
     const targets = scratch ? [...work.keys()].filter(target => within(scratch, target, { strict: true })) : [];
     // A question for all that Git does not answer costs only time: each path is then asked for by itself.
@@ -555,13 +562,19 @@ class ScratchCleaner {
       (entry.branch === undefined ? result.items : result.branches).push(item);
       this.#progress.judged(item, left);
     }
-    return result;
+    // What --stale found by its age is asked for its age once more: somebody may have saved a file in it since the look.
+    const whyYoung = (item) => {
+      if (!work.get(item.path)?.aged) return null;
+      const age = this.#age(item.path, cutoff);
+      return age.unread ? ageUnknown(age) : age.recent ? 'something in it changed while cleanup ran, so somebody may use it' : null;
+    };
+    return { result, whyYoung };
   }
 
   apply(options = {}) {
     const end = this.#endOf(options);
-    // Looking gets half, or a run in which it takes all the time would remove nothing, however often somebody runs it again.
-    const planned = this.#look(options, this.#endOf(options, 0.5));
+    // Looking gets half, or a run in which it takes all the time would remove nothing.
+    const { result: planned, whyYoung } = this.#look(options, this.#endOf(options, 0.5));
     const result = { ...planned, read_back: null, cleaned: { worktrees: 0, files: 0, folders: 0, branches: 0 }, failed: [] };
     const todo = [...planned.items, ...planned.branches].filter(item => item.action === 'remove');
     if (!todo.length) return result;
@@ -578,7 +591,7 @@ class ScratchCleaner {
       this.#progress.at('removing', labelOf(item), left);
       if (this.#clock() < end) return true;
       result.complete = false;
-      Object.assign(item, { action: 'keep', reason: 'the time that was given was over before its last look, so nothing of it went. Run this again' });
+      Object.assign(item, { action: 'keep', reason: 'the time that was given was over before its last look, so nothing of it went' });
       return false;
     };
     for (const item of planned.items.filter(entry => entry.action === 'remove')) {
@@ -592,6 +605,9 @@ class ScratchCleaner {
       // Counted as the pre-delete check found it, which is what is removed.
       item.files = fresh.files;
       const before = item.kind === 'worktree' ? null : this.#contents(item.path);
+      // The last question before the first file goes.
+      const young = whyYoung(item);
+      if (young) { Object.assign(item, { action: 'keep', reason: young }); continue; }
       try {
         if (item.kind === 'worktree') {
           fresh.removal.remove();
@@ -657,12 +673,15 @@ const SAID = Object.freeze({
 });
 const LEFT = left => (left ? ` (${left} left to look at)` : '');
 
+// What helps a run that ran out of time: the same again may stop at the same place.
+const MORE_TIME = 'Next: run this again with more --minutes, or name some of the scraps with --path.';
+
 // What a run that ran out of time did not come to.
 function unfinished({ complete, not_looked_at: missed, total }) {
   if (complete) return [];
   return [...missed.map(what => `- not looked at: ${what}`), missed.length
-    ? `Not complete: the time that was given was over with ${missed.length} of ${total} not looked at. Nothing is known about those, and nothing of them went. Next: run this again with more --minutes, or name some of them with --path.`
-    : 'Not complete: the time that was given was over before everything was removed. Next: run this again.'];
+    ? `Not complete: the time that was given was over with ${missed.length} of ${total} not looked at. Nothing is known about those, and nothing of them went. ${MORE_TIME}`
+    : `Not complete: the time that was given was over before everything was removed. ${MORE_TIME}`];
 }
 
 // The end of a plan whose lines are out: what became of every entry, or what it did not look at.
@@ -689,6 +708,8 @@ function describe(result) {
 function main(argv = process.argv.slice(2), deps = {}) {
   const out = deps.stdout || (text => process.stdout.write(text));
   const err = deps.stderr || (text => process.stderr.write(text));
+  // Somebody may have closed it. A word that cannot be written there changes nothing about how the run ends.
+  if (!deps.stderr) process.stderr.on('error', () => {});
   let options;
   try { options = parseArgs(argv); }
   catch (error) { err(`${error.message}\n${USAGE}`); return 2; }

@@ -6,7 +6,7 @@
 // object member can stand (MemberSlots, so `name(x) { ... }` there reads as a method). Enough to find
 // requires and literals without running the code. It loads nothing and reads no files.
 
-const KEYWORDS_BEFORE_REGEX = new Set(['return', 'typeof', 'instanceof', 'in', 'of', 'new', 'delete', 'void', 'throw', 'case', 'do', 'else', 'yield', 'await']);
+const KEYWORDS_BEFORE_REGEX = new Set(['return', 'typeof', 'instanceof', 'in', 'of', 'new', 'delete', 'void', 'throw', 'case', 'default', 'do', 'else', 'yield', 'await']);
 
 const PUNCTUATORS = ['>>>=', '...', '===', '!==', '**=', '<<=', '>>=', '>>>', '&&=', '||=', '??=', '=>', '==', '!=', '<=', '>=', '&&', '||', '??', '?.', '++', '--', '+=', '-=', '*=', '/=', '%=', '&=', '|=', '^=', '**', '<<', '>>'];
 // The punctuators by first character, longest first as in the list, so a lookup tries only a few.
@@ -24,10 +24,10 @@ const isIdentPart = code => code < 128 && IDENT_PART[code] === 1;
 const isSpace = (code, c) => (code < 128 ? code === 32 || (code >= 9 && code <= 13) : /\s/.test(c));
 // Where a line ends for Node: a line feed, a carriage return (alone too) and the two Unicode line ends.
 const isLineEnd = code => code === 10 || code === 13 || code === 0x2028 || code === 0x2029;
-// The first line end of `src` at or after `from`, or the text's end.
-function lineEndAt(src, from) {
+// The first line end of `src` from `from` up to `to`, or `to`.
+function lineEndAt(src, from, to = src.length) {
   let at = from;
-  while (at < src.length && !isLineEnd(src.charCodeAt(at))) at += 1;
+  while (at < to && !isLineEnd(src.charCodeAt(at))) at += 1;
   return at;
 }
 
@@ -36,12 +36,18 @@ function tokenize(src) {
   let i = 0;
   // The states (place, and whether in a `[...]`) from which no pattern closes on its line, so each is tried once.
   const unclosed = new Set();
-  // Whether a slash here opens a pattern: not behind a value. `n++` is one when `n` is, and so is `o.in`.
+  // The first token of the innermost `${...}`: what stands before it says nothing of a slash in it. Behind the
+  // closed template its own token follows, so nobody sets it back.
+  let first = 0;
+  // Whether a slash here opens a pattern: not behind a value. `n++` is one when `n` is, and so is `o.in`. Behind a line end, a
+  // `)` or a `}`, the last `++` can belong to what follows it, and then a pattern can stand here.
   const regexAllowed = () => {
-    let at = tokens.length - 1;
-    while (at >= 0 && tokens[at].type === 'punct' && ['++', '--'].includes(tokens[at].value)) at -= 1;
+    const last = tokens.length - 1;
+    let at = last;
+    while (at >= first && tokens[at].type === 'punct' && ['++', '--'].includes(tokens[at].value)) at -= 1;
+    if (at < first) return true;
     const prev = tokens[at];
-    if (!prev) return true;
+    if (at < last && ((prev.type === 'punct' && [')', '}'].includes(prev.value)) || lineEndAt(src, prev.at, tokens[last].at) < tokens[last].at)) return true;
     if (prev.type === 'punct') return ![')', ']', '}'].includes(prev.value);
     if (prev.type === 'ident') return KEYWORDS_BEFORE_REGEX.has(prev.value) && !['.', '?.'].includes(tokens[at - 1]?.value);
     return false;
@@ -60,6 +66,7 @@ function tokenize(src) {
         expressions = true;
         i += 2;
         const from = tokens.length;
+        first = from;
         let depth = 0;
         while (i < src.length) {
           const before = tokens.length;
@@ -267,7 +274,7 @@ class MemberSlots {
     const before = tokens[open - 1];
     if (!before) return false;
     if (before.type === 'ident') {
-      if (ENDS_AT_LINE_END.has(before.value) && lineEndAt(this.#source, before.at) < tokens[open].at) return false;
+      if (ENDS_AT_LINE_END.has(before.value) && lineEndAt(this.#source, before.at, tokens[open].at) < tokens[open].at) return false;
       return BEFORE_OBJECT_WORDS.has(before.value);
     }
     if (before.type !== 'punct') return false;

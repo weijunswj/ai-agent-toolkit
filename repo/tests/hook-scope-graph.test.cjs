@@ -923,6 +923,10 @@ test('break list of the line ends: what Node loads is never missed', async t => 
   const SLASH = 'a slash whose pattern does not close on its line divides (patternEnd)';
   const ONCE = 'a place from which no pattern closed is not tried again (unclosed)';
   const RETURN = 'a line end after return opens a block (objectLiteral)';
+  const YIELD = 'so does one after yield, and Node runs that block';
+  const RAISED = 'a slash behind a ++ that belongs to what follows it opens a pattern (regexAllowed)';
+  const MODULE = 'a pattern can stand behind export default (KEYWORDS_BEFORE_REGEX)';
+  const HOLE = 'the first slash in a ${...} opens a pattern (regexAllowed)';
   const ROWS = [
     [COMMENT, 'plain', 'missed', `// why${CR}${LOAD}`],
     [COMMENT, 'a second comment behind it', 'missed', `// why${CR}// more${LS}${LOAD}`],
@@ -948,21 +952,44 @@ test('break list of the line ends: what Node loads is never missed', async t => 
     [ONCE, 'two divisions on two lines', 'followed', `const of = 4; of / 2\nof / 2\n${LOAD}`],
     [ONCE, 'a pattern with a quote in it on the next line', 'missed', `const of = 4; of / 2;\n/'/.test(''); ${LOAD}`],
     [ONCE, 'the text ends behind it', 'followed', `${LOAD}; const of = 4; of / 2`],
-    [RETURN, 'a block with a load call', 'followed', `(() => { return${CR}{ ${LOAD} } })`],
-    [RETURN, 'a comment between them', 'missed', `(() => { return // why${CR}{ ${LOAD} } })`],
-    [RETURN, 'a comment over two lines between them', 'followed', `(() => { return /* a${LS}b */ { ${LOAD} } })`],
-    [RETURN, 'no line end between them', 'followed', `(() => { return { a: ${LOAD} } })()`],
+    ...Object.entries(LINE_ENDS).flatMap(([name, end]) => [
+      [RETURN, `a call and a block in it, behind return: ${name}`, 'followed', `(() => { return${end}{ ${LOAD}\n{} } })`],
+      [YIELD, `the same behind yield: ${name}`, 'followed', `[...(function* () { yield${end}{ ${LOAD}\n{} } })()]`],
+    ]),
+    [YIELD, 'a line comment between them', 'missed', `[...(function* () { yield // why${CR}{ ${LOAD}\n{} } })()]`],
+    [YIELD, 'a comment over two lines between them', 'followed', `[...(function* () { yield /* a${LS}b */ { ${LOAD}\n{} } })()]`],
+    [YIELD, 'no line end between them', 'followed', `[...(function* () { yield { a: ${LOAD} } })()]`],
+    // What stands before the `++`, and behind the pattern where it stands in a `${...}`. Each is asked with `--` too.
+    ...[
+      ...Object.entries(LINE_ENDS).map(([name, end]) => [`a name and a line end: ${name}`, `n${end}`]),
+      ['a number', '1\n'], ['a quoted text', '"x"\n'], ['a template', '`x`\n'], ['a pattern', '/x/\n'], ['a call', 'String()\n'], ['a list', '[1]\n'],
+      ['a condition', 'if (n) '], ['a block', '{} '], ['a word of the language', 'typeof '], ['a sign', '- '], ['o?.in', 'o?.in\n'],
+      ['a line comment', 'n // why\n'], ['a block comment over two lines', 'n /* a\nb */ '], ['another ++', 'n++\n'], ['another -- two lines up', 'n--\n\n'],
+      ['nothing: the first ${...}', 'n + `${', '}`'], ['nothing: a ${...} behind a value', '`${n}${', '}`'],
+    ].flatMap(([what, before, after = '']) => ['++', '--'].map(raise => [RAISED, `${raise} behind ${what}`, 'followed', `let n = 1; const o = { in: 4 }; ${before}${raise}/'/.lastIndex${after}; ${LOAD}`])),
+    ...[
+      ['a name', 'n++', 'missed'], ['a member', 'o.a--', 'missed'], ['a member in brackets', "o['a']++", 'missed'], ['a sign and a name', '-n--', 'missed'], ['a comment and ++', 'n /* why */ ++', 'missed'],
+      ['++ and a comment over two lines', 'n++ /* a\nb */', 'missed'], ['o?.in', 'o?.in', 'missed'], ['a number', '1', 'followed'], ['a template', '`x`', 'followed'], ['a value in brackets', '(n)', 'followed'],
+    ].map(([what, value, main]) => [VALUE, `a real division behind ${what}`, main, `let n = 1; const o = { in: 4, a: 1 }; ${value} / 2; ${LOAD}`]),
+    [MODULE, 'plain', 'missed', `export default /'/.test(''); ${LOAD}`],
+    [MODULE, 'raised by one', 'followed', `export default ++/'/.lastIndex; ${LOAD}`],
+    [HOLE, 'plain: behind a value', 'missed', `let n = 1; \`\${n}\${/'/.test('')}\`; ${LOAD}`],
+    [HOLE, 'behind the name that takes the template', 'missed', `String.raw\`\${/'/.test('')}\`; ${LOAD}`],
+    [HOLE, 'in a template in a ${...}', 'missed', `\`\${\`\${1}\${/"/.test('')}\`}\`; ${LOAD}`],
+    [HOLE, 'a real division in it', 'followed', `let n = 4; \`\${n / 2}\${n / 2}\`; ${LOAD}`],
+    [HOLE, 'a real division behind a template in it', 'followed', `\`\${\`\${4}\` / 2}\`; ${LOAD}`],
   ];
   for (const [place, input, main, source] of ROWS) {
     await t.test(`${place} | ${input} (main: ${main})`, () => {
-      if (place !== RETURN) assert.deepEqual(loadedByNode(source), ['./t.cjs'], 'Node runs it');
+      // Nothing runs behind a return, and the walk lists that load too. A module is no script that this can run.
+      if (![RETURN, MODULE].includes(place)) assert.deepEqual(loadedByNode(source), ['./t.cjs'], 'Node runs it');
       assert.notEqual(seen(source), 'missed');
     });
   }
 });
 
 test('a long line of slashes that open no pattern is read in linear time', () => {
-  for (const [name, unit] of [['open lists', '=/[ '], ['slashes behind backslashes', '\\/'], ['divisions', '= / 2\n']]) {
+  for (const [name, unit] of [['open lists', '=/[ '], ['slashes behind backslashes', '\\/'], ['divisions', '= / 2\n'], ['raised values', 'n++/2;'], ['blocks behind return', "return{require('x'){}};"]]) {
     const read = hostile.pace(text => edgesOf(new TreeReader(ROOT), 'repo/scripts/a.cjs', text), `=/${unit.repeat(20000)}`, { maxPasses: 400 });
     assert.ok(read.ok, `${name}: ${read.message}`);
   }
