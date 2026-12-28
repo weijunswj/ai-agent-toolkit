@@ -10,7 +10,7 @@ const { spawnSync } = require('node:child_process');
 const test = require('node:test');
 const hostile = require('./support/hostile-inputs.cjs');
 const { GraphError, TreeReader, dataPathsOf, edgesOf, graph } = require('../scripts/toolkit-hook-graph.cjs');
-const { ENTRY, ROOT, fixture, has, row, tempRoot, write } = require('./support/hook-scope-fixture.cjs');
+const { ENTRY, ROOT, fixture, has, row, sharedLib, tempRoot, write } = require('./support/hook-scope-fixture.cjs');
 
 test('node child-process edges: node with a script path through any call, fork and workers, not other programs', t => {
   const root = tempRoot(t, 'spawn');
@@ -805,6 +805,33 @@ test('the scripts a declared launch spec names are in its loads', t => {
   })({ baseScope: null });
   assert.deepEqual(run('t.cjs', ['repo/scripts/t.cjs']).errors, []);
   has(run('u.cjs', ['repo/scripts/t.cjs']), /^dynamic_spawns repo\/scripts\/spec\.cjs: its launch spec starts repo\/scripts\/u\.cjs, which its loads do not list$/);
+});
+
+// Each harness's graph, the owner's, the data files and the harness words are read from mostly the same files. The check read
+// each file up to five times, which was most of this check's time on Windows.
+test('red-first: one check reads each file once, and the next check reads it again', t => {
+  const CLEAN = "'use strict';\nmodule.exports = 1;\n";
+  const run = sharedLib(t, CLEAN);
+  const real = fs.readFileSync;
+  t.after(() => { fs.readFileSync = real; });
+  let lib = null;
+  const reads = () => {
+    const seen = [];
+    fs.readFileSync = (file, ...rest) => { const name = path.basename(String(file)); if (name === 'lib.cjs') lib = file; seen.push(name); return real(file, ...rest); };
+    assert.deepEqual(run({ baseScope: null }).errors, []);
+    fs.readFileSync = real;
+    return seen.filter(name => ['c.cjs', 'lib.cjs', 'x.cjs'].includes(name)).sort();
+  };
+  for (const time of ['first', 'second']) assert.deepEqual(reads(), ['c.cjs', 'lib.cjs', 'x.cjs'], time);
+  // What changed since the last check is seen by the next one: its words, its loads, the file gone and back.
+  fs.writeFileSync(lib, "'use strict';\nconst SHELLS = ['exec_command'];\n");
+  has(run(), /lib\.cjs is a shared module holding harness vocabulary/);
+  fs.writeFileSync(lib, "'use strict';\nrequire('./more.cjs');\n");
+  has(run(), /lib\.cjs: require\('\.\/more\.cjs'\) finds no file/);
+  fs.rmSync(lib);
+  has(run(), /require\('\.\/lib\.cjs'\) finds no file/);
+  fs.writeFileSync(lib, CLEAN);
+  assert.deepEqual(run({ baseScope: null }).errors, []);
 });
 
 // The walk over the real hooks runs on every standing merge and in every hook pack merge row, so it
