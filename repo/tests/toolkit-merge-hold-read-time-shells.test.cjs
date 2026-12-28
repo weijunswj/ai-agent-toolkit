@@ -71,13 +71,13 @@ test('the hold and the closing check read shells inside one another in step with
 
 test('the hold and the closing check read what goes into a >( ) or a shell\'s own files in step with its length', t => {
   const ctx = context(t); const closes = closing(ctx); const holds = text => decide(ctx, BASH[2], text); const edit = '; gh pr edit 5 --body-file b.md';
-  const many = (piece, size) => piece.repeat(Math.floor(size / piece.length)); const nest = (open, close, size) => open.repeat(size / (open.length + close.length)) + 'ls' + close.repeat(size / (open.length + close.length));
+  const many = (piece, size) => piece.repeat(Math.floor(size / piece.length)); const nest = (open, close, size, core = 'ls') => open.repeat(size / (open.length + close.length)) + core + close.repeat(size / (open.length + close.length));
   // Red before (PR 2446 G2 M2): every command of a script had a copy of each file its shell writes to, and every group in another one marked and handed
   // on again what the ones inside it had, so four times the text took 12 to 16 times as long.
   const texts = {
     'a script of many commands, many files': size => `sh -c '${many('ls; ', size / 2)}' ${many('> l.md ', size / 2)}${edit}`,
     'groups in groups, each into a >( )': size => nest('(ls; ', ') > >(cat)', size) + edit,
-    'a >( ) in a >( )': size => `echo a | ${nest('tee >(', ')', size)}${edit}`,
+    'a >( ) in a >( ), a shell in the last': size => `echo a | ${nest('tee >(', ')', size, 'sh')}${edit}`,
     'one tee into many >( ) and a shell': size => `echo ${many('a ', size / 2)} | tee ${many('>(cat) ', size / 2)}| sh${edit}`,
   };
   for (const [name, text] of Object.entries(texts)) for (const [reader, read] of [['the closing check', closes], ['the hold', holds]]) {
