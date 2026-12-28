@@ -158,7 +158,7 @@ const BREAKS = {
     ["sed -n '/a..b/p' x; cat /proc/self/cwd/x", '-'],
     ["sed -n '/../p' x | sed -n '/../p' /proc/self/cwd/y", '-'],
     [`sed -n '/../p' "$(cat x)" /proc/self/cwd/y`, '-'],
-    ["sed -n '/../w /proc/self/cwd/x' y", '-'],
+    ["sed -n '/../w /proc/self/cwd/x' y", ROOT, ROOT],
   ],
   'a move to /dev/null': [
     ['cd /dev/null/../fd; cat 3', '-'],
@@ -224,6 +224,17 @@ test('break list: what meets the condition of a place that lets a line through i
   const ask = line => (c.run(['', 'bash', 'work', line]) ? '-' : '+');
   assert.deepEqual(Object.entries(BREAKS).flatMap(([place, rows]) => rows.filter(([line, , now = '-']) => ask(line) !== now).map(([line]) => `${place} | ${line.slice(0, 200)}`)), []);
   assert.deepEqual(TWINS.filter(line => ask(line) !== '+'), []);
+});
+
+// Such a program is read as main reads it: refused on Windows for the `..` in front, and run elsewhere, where nothing reads
+// what a program in quotes opens.
+test('a sed or awk program that also writes, reads or runs something is never taken for a pattern', t => {
+  const c = computer(t);
+  const sed = ['w P', 'W P', 'r P', 'R P', 'wP', 'e cat P', 's/a/b/w P', 's/a/b/gw P', 's/a/cat P/e', 'p;w P', '{p;w P\n}'];
+  const awk = ['{print > "P"}', '{print >> "P"}', '{system("cat P")}', '{getline < "P"}', '{print | "tee P"}', '{"cat P" | getline}', '{printf "%s", $0 > "P"}'];
+  const programs = [...sed.map(program => ['sed -n', program]), ...awk.map(program => ['awk', program])];
+  const lines = ['/proc/self/cwd/x', '/dev/fd/3', '/proc/self/root/x'].flatMap(place => ['/../', '/..\\/x/'].flatMap(front => programs.map(([tool, program]) => `${tool} '${front}${program.replace('P', place)}' y`)));
+  assert.deepEqual(lines.filter(line => (c.run(['', 'bash', 'work', line]) ? '-' : '+') !== ROOT), []);
 });
 
 // Red before (PR 2447): each took 16 times as long for four times the text, or more, so 154,000 characters outlasted the hook.
