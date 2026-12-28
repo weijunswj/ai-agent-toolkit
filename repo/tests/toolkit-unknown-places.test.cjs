@@ -1127,6 +1127,53 @@ const UNKNOWN = [
   ['a list whose items a word reads many times', 'declare -A H=([a]=1 [b]=2 [c]=3 [d]=4 [e]=5 [f]=6); git log "${H[a]} ${H[b]} ${H[c]} ${H[d]} ${H[e]} ${H[f]}"', '-', '+'],
   ['a list whose items a word reads many times', 'declare -A H=([a]=1 [b]=2 [c]=3 [d]=4 [e]=5 [f]=6); git log "${H[a]}/${H[b]}/${H[c]}/${H[d]}/${H[e]}"', '-', '-'],
   ['a list whose items a word reads many times', 'declare -A H=([a]=sub/to [b]=link/x [c]=3 [d]=4 [e]=5 [f]=6); cat "${H[a]}${H[c]} ${H[b]}${H[c]} ${H[c]} ${H[c]}"', '-', '-'],
+  ['a copy with its options or sources joined', 'cp -at. sub/inlink; cat inlink/x', '+', '+'],
+  ['a copy with its options or sources joined', 'cp -at. sub/inlink; cd inlink; ls', '+', '-'],
+  ['a copy with its options or sources joined', 'cp -at. sub/inlink; cat inlink/../x', '+', '-'],
+  ['a copy with its options or sources joined', 'cp -a {sub/inlink,clean} .; cat inlink/../x', '+', '-'],
+  ['a copy with its options or sources joined', 'cp -a {sub/inlink,clean} .; cd inlink; ls', '+', '-'],
+  ['a copy with its options or sources joined', 'cp -a {sub/inlink,.}; cat inlink/../x', '+', '-'],
+  ['a copy with its options or sources joined', 'cp {-a,sub/inlink} .; cat inlink/../x', '+', '-'],
+  ['a copy with its options or sources joined', 'cp -a sub/{inlink,x} .; cat inlink/../x', '+', '-'],
+  ['a copy with its options or sources joined', 'cp -a sub/inlin{k..k} .; cat inlink/../x', '+', '-'],
+  ['a copy with its options or sources joined', 'cp -a {{sub/inlink,b},clean} .; cat inlink/../x', '+', '-'],
+  ['a copy with its options or sources joined', 'cp -a {clean,"sub/inlink"} .; cat inlink/../x', '+', '-'],
+  ['a copy with its options or sources joined', 'mv {sub/inlink,x} .; cat inlink/../x', '+', '-'],
+  ['a copy with its options or sources joined', 'cp --arch sub/inlink .; cat inlink/../x', '+', '-'],
+  ['a copy with its options or sources joined', 'cp -at. clean; cat clean/x', '+', '+'],
+  ['a copy with its options or sources joined', 'cp -a {clean,README.md} .; cat clean/x', '+', '+'],
+  [`a wildcard given by a loop's input, printf or set`, `while read S; do cat $S/x; done <<< 'inl*'`, '+', '-'],
+  [`a wildcard given by a loop's input, printf or set`, `while read -r S T; do cat $T/x; done <<< 'x inl*'`, '+', '-'],
+  [`a wildcard given by a loop's input, printf or set`, `{ read S; cat $S/x; } <<< 'inl*'`, '+', '-'],
+  [`a wildcard given by a loop's input, printf or set`, `(read S; cat $S/x) <<< 'inl*'`, '+', '-'],
+  [`a wildcard given by a loop's input, printf or set`, `if read S; then cat $S/x; fi <<< 'inl*'`, '+', '-'],
+  [`a wildcard given by a loop's input, printf or set`, `while read S; do cat "$S/x"; done <<< 'inl*'`, '+', '+'],
+  [`a wildcard given by a loop's input, printf or set`, `while read S; do cat $S/x; done <<< 'a b'`, '+', '+'],
+  [`a wildcard given by a loop's input, printf or set`, `printf -v S 'inl*'; cat $S/x`, '+', '-'],
+  [`a wildcard given by a loop's input, printf or set`, `printf -vS 'inl*'; cat $S/x`, '+', '-'],
+  [`a wildcard given by a loop's input, printf or set`, `printf -v S %s 'inl*'; cat $S/x`, '+', '-'],
+  [`a wildcard given by a loop's input, printf or set`, `printf -v S 'inl%s' '*'; cat $S/x`, '+', '-'],
+  [`a wildcard given by a loop's input, printf or set`, `printf -v S '%*s' 5 ''; cat $S/x`, '+', '+'],
+  [`a wildcard given by a loop's input, printf or set`, `printf -v S 'a%s' b; cat $S/x`, '+', '+'],
+  [`a wildcard given by a loop's input, printf or set`, `set -- 'inl*'; cat $1/x`, '+', '-'],
+  [`a wildcard given by a loop's input, printf or set`, `set -- 'inl*'; cat $@`, '+', '-'],
+  [`a wildcard given by a loop's input, printf or set`, `set -- 'inl*'; cat $*`, '+', '-'],
+  [`a wildcard given by a loop's input, printf or set`, 'set \'inl*\'; cat ${1}/x', '+', '-'],
+  [`a wildcard given by a loop's input, printf or set`, `set -- a 'inl*'; shift; cat $1/x`, '+', '-'],
+  [`a wildcard given by a loop's input, printf or set`, `set -- 'inl*'; S=$1; cat $S/x`, '+', '-'],
+  [`a wildcard given by a loop's input, printf or set`, `set -- 'inl*'; S=$@; cat $S/x`, '+', '-'],
+  [`a wildcard given by a loop's input, printf or set`, `set -- 'inl*'; cat "$1/x"`, '+', '+'],
+  [`a wildcard given by a loop's input, printf or set`, 'set -- a b; cat $1/x', '+', '+'],
+  ['a script that a shell reads from its input', `D=sub; sh <<< 'cd $D'`, '+', '-'],
+  ['a script that a shell reads from its input', `D=sub; bash <<< 'cd $D; ls'`, '+', '-'],
+  ['a script that a shell reads from its input', `D=sub; sh <<< 'cd "$D"; ls'`, '+', '-'],
+  ['a script that a shell reads from its input', `D=sub; bash -s <<< 'cd $D'`, '+', '-'],
+  ['a script that a shell reads from its input', 'D=sub; sh <<< "cd $D"', '+', '+'],
+  ['a script that a shell reads from its input', `export D=sub; sh <<< 'cd $D'`, '+', '-'],
+  ['a script that a shell reads from its input', `sh <<< 'D=sub; cd $D; ls'`, '+', '+'],
+  ['a script that a shell reads from its input', `sh <<< 'ls clean'`, '+', '+'],
+  ['a script that a shell reads from its input', `D=sub; cat <<< 'cd $D'`, '+', '+'],
+  ['a script that a shell reads from its input', `. ./env.sh <<< 'ls clean'`, '+', '+'],
   // ---- A value that may not be set by then
   ['a value that may not be set by then', '(D=sub); cd $D; ls', '+', '-'],
   ['a value that may not be set by then', 'false && D=sub; cd $D; ls', '+', '-'],
@@ -1252,6 +1299,9 @@ test('a step up out of a folder in the root is refused off Windows only where th
   const links = /^[\\/](?:bin|var[\\/]run)$/;
   t.mock.method(fs, 'lstatSync', (place, ...rest) => (/^[\\/](?:bin|usr|var)(?:[\\/][a-z]+)?$/.test(String(place)) ? { isSymbolicLink: () => links.test(String(place)), isDirectory: () => !links.test(String(place)) } : lstat(place, ...rest)));
   assert.equal(ask(['cat /var/run/../proc/self/cwd/x', 'cd /var/run; cat ../x', 'cd /var; cat run/../x', 'cd /var; cd run; cat ../x', 'ls /b*/../home', 'ls /{bin,usr}/../home', 'ls /{usr,var/run}/../x', 'ls /$X/../home', 'ls /$(echo bin)/../home', 'ls "/$(echo bin)/../home"']), '----------');
+  // A wildcard further up may stand for a folder that holds one. Red before: only the last name counted.
+  assert.equal(ask(['ls /v*/run/..', 'cat /v?r/run/../x', 'cat /[v]ar/run/../x', 'cd /v* && cat run/../x', 'cat /{v,b}*/run/../x', 'cat /$X/run/../x', 'cat </v*/run/../x', 'cat --file=/v*/run/../x', 'cat /v*/log/../run/../x', 'ls; cat /*/run/../x']), '----------');
+  assert.equal(ask(['ls /v*/run', 'cat /v*/run/x', 'cat /v*/log/a/../x']), '+++');
   assert.equal(ask(['cat /var/log/../x', 'cd /var/log; cat ../x', 'cat /usr/bin/../lib/x', 'ls /b*/x', 'ls /{usr,var/log}/x', 'cat /var/run/x', "sed -n '/..\\/x/p' a.mjs"]), '+++++++');
 });
 

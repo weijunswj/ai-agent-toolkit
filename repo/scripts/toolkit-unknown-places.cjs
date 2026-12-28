@@ -52,7 +52,8 @@ const OWN_FOLDER = /^\s*\w+=("?)\$\((?:pwd|git rev-parse --show-toplevel|mktemp 
 // Commands whose words are printed or compared and name no file.
 const TEXT_ONLY = /^(?:echo|printf|:|true|exit|return|test|\[|\[\[|case)$/;
 const QUOTED = /\\[\s\S]|'[^']*'|"(?:\\[\s\S]|[^"\\])*"/g;
-const COPIES_LINKS = /^(?:-\w*[aRrdP]\w*|--(?:archive|recursive|no-dereference|links|preserve.*))$/;
+// The options that do, whatever is glued to them (`-at.`), and long ones by the front that names them alone.
+const COPIES_LINKS = /^(?:-\w*[aRrdP]|--(?:ar|rec|no-d|li|pre))/;
 const FILTER = /(?<=^["']?|\s)--[a-z-]+=[\w.*?-]*(?=["']?$|\s)/g;
 const BRINGS = /^(?:.*[\\/])?(?:mv|cp|ln|rsync)(?:\.exe)?$/;
 // A folder named so that what it holds is copied, and not the folder.
@@ -66,7 +67,8 @@ const MOST_COMMANDS = 4000;
 const MOST_SPANS = 16;
 // The most names one line may bring before it is too much to follow, and that are looked at for what they may hold.
 const MOST_BROUGHT = 256;
-// The most paths that shellCommands makes of one word's braces.
+// A word that bash makes several of by its braces, and the most paths that shellCommands makes of one.
+const SPREADS = /\{[^{}]*(?:,|\.\.)/;
 const MOST_SPREAD = 64;
 // Text that bash may run more than once, or later than it stands: a loop, a function, a trap.
 const REPEATS = /(?:^|[\s;&|({])(?:for|while|until|select|function|trap)\s|\w\s*\(\s*\)/;
@@ -78,6 +80,14 @@ const HERE = /(\b(?:mv|cp|ln|rsync)(?:\.exe)?["']?\s)|(\$\(\s*pwd(?:\s+-[LP])?\s
 // A program that runs a script given to it as text, in a shell of its own.
 const SHELL = /^(?:.*[\\/])?(?:ba|da|z|k)?sh(?:\.exe)?$/;
 const FILLS = /^(?:read|mapfile|readarray)$/;
+// What ends a loop or a block, whose input a `read` in it takes, or what the reader leaves in front of an input behind `2>&1`; and
+// any word that `set` gives a line.
+const CLOSES = /^(?:done|fi|esac|\}|\d+|-|\{\w+\})?$/;
+const ARGUMENT = '(?:\\d+|[@*])';
+// A wildcard as `printf` or `$'...'` may be given it, and the options of `set` with which bash puts in no names for one.
+const NUMBERED = /\\(?:x|u0*|U0*)(?:2a|3f|5b)|\\0*(?:52|77|133)/gi;
+const NO_GLOB = /^-\w*f|^noglob$/;
+const IN_QUOTES = new RegExp(`\\$'(?:\\\\[\\s\\S]|[^'\\\\])*'|${QUOTED.source}`, 'g');
 // A word of grep that makes it print the names of files, or that may be one.
 const LISTS_NAMES = /^-(?!-)\w*[lL]|^--files|^-{0,2}\w*\$/;
 // An item of a list with its key (`[a]=x`), both spelled out: the key is a name and no wildcard.
@@ -301,6 +311,11 @@ class UnknownPlaces {
   #kept = new Map();
   // The plain scripts that a shell in the line runs.
   #scripts;
+  // The commands with a `<<<`, and whether an `exec` may give one to all behind it, once asked for.
+  #feeds;
+  #lasting;
+  // Whether a `set` in the line may stop bash from putting in names for a wildcard, once asked for.
+  #keepsAll;
 
   constructor(text, { cwd, partsOf, foldersOf, leads }) {
     this.#cwd = cwd;
@@ -350,6 +365,8 @@ class UnknownPlaces {
         this.#commands.push(command, ...this.#byValue(command));
       }
     }
+    // A text that a shell is given to read is a script too.
+    for (const { part, words, head } of this.#commands) if (/^(?:source|\.)$/.test(head) || (part.opaque && words.some(({ text }) => SHELL.test(text)))) for (const { opened } of this.#feeding(part)) for (const script of opened) this.#scripts.add(script);
   }
 
   // The command that a value gives with its words (`P="cd .."; $P`), read beside the one of a single word. Its first word stays
@@ -512,7 +529,9 @@ class UnknownPlaces {
     const found = new Set();
     const reads = (raw, name, quotes) => new RegExp(`\\$\\{?!?${name}(?!\\w)`).test(quotes ? raw : unquoted(raw));
     for (const command of this.#commands) {
-      for (const [name, value, list] of this.#given(command, targets)) {
+      for (const [name, ...given] of this.#given(command, targets)) {
+        // In `$'...'` a wildcard may be written by its number.
+        const [value, list] = given.map(text => (text.includes("$'") ? text.replace(NUMBERED, '*') : text));
         // Not a wildcard: a long option that filters names, `$?`, what cuts a value (`${x%.*}`), and an address.
         const whole = (value + list).replace(/[^\]]*(?:\]\}?|$)/g, piece => (piece.endsWith(']}') ? piece.replace(/\$\{(\w+)\[.*$/s, '$$$1') : piece));
         // A list is made of what it holds, whatever prints it.
@@ -524,39 +543,67 @@ class UnknownPlaces {
           return '';
         });
         const text = kept.replace(FILTER, '').replace(/\$[?*@#$!-]|\$\{[!#]?\w+(?:\[[^\]]*\])?(?:[%#/^,]|:(?![-=+?]))[^}]*\}/g, '');
-        if ((/[*?[]/.test(text) && !/^["']?\w+:\/\//.test(text)) || [...wild.keys(), ...found].some(other => reads(text, other, true))) wild.set(name, list);
+        if ((/[*?[]/.test(text) && !/^["']?\w+:\/\//.test(text)) || [...wild.keys(), ...found].some(other => reads(other === ARGUMENT ? kept : text, other, true))) wild.set(name, list);
       }
     }
     // As a part of a path, or in the list of a loop, a name that was found may lead through a link.
     const leads = (raw, name, head) => reads(raw, name) && (/^(?:for|select|set)$/.test(head) || TEXT_ONLY.test(head) || raw.includes('<<<') || new RegExp(`[^\\s'"]\\$\\{?${name}(?!\\w)|\\$(?:${name}(?!\\w)|\\{${name}\\})[^\\s'"]|\\$\\{${name}[^}]`).test(raw));
     for (const { part, words, set, head } of this.#commands) {
       if (set || (TEXT_ONLY.test(head) && !part.sub)) continue;
-      const name = [...wild].find(([one, list]) => reads(part.raw, one, list))?.[0] ?? [...found].find(one => leads(part.raw, one, words[0]?.text ?? ''));
+      // The shell around a script puts its own words into it (`bash -c "cat $1/x"`).
+      const name = [...wild].find(([one, list]) => reads(part.raw, one, list || (one === ARGUMENT && part.nests)))?.[0] ?? [...found].find(one => leads(part.raw, one, words[0]?.text ?? ''));
       if (name) return this.#instead(name, wild.get(name) ?? '');
     }
     return '';
   }
 
   // What to write instead of a name that holds a wildcard, or a list that does or has keys.
-  #instead(name, list) {
+  #instead(read, list) {
+    const name = read === ARGUMENT ? '1' : read;
     const items = wordsOf(list);
     if (!items.some(item => KEYED.test(item)) || items.some(item => WILD.test(item.replace(KEYED, '')))) return INSTEAD.wildcard(name, list);
     return this.#beyond ? INSTEAD.many(name) : INSTEAD.keyed(name);
+  }
+
+  // The commands with a `<<<` whose text a part may read: its own, or that of the loop, block, function or script it stands in.
+  #feeding(part) {
+    const feeds = this.#feeds ??= this.#commands.filter(one => one.part.raw.includes('<<<'));
+    this.#lasting ??= this.#commands.some(({ words }) => words.some(({ text }) => text === 'exec'));
+    const own = feeds.filter(one => one.part === part);
+    return own.length ? own : feeds.filter(({ part: from }) => this.#lasting || (from.at >= part.at && (this.#defines || from.nests || CLOSES.test(from.words.find(({ target }) => !target)?.text ?? ''))));
+  }
+
+  // The texts that a part gives its command to read, each behind a sign, or null.
+  #inputsOf(part, signs) {
+    const own = this.#text.startsWith(part.raw, part.at);
+    const text = own ? this.#text : part.raw;
+    const found = [...part.raw.matchAll(signs)].map(({ 0: sign, index }) => {
+      const begin = (own ? part.at : 0) + index + sign.length;
+      const start = begin + /^\s*/.exec(text.slice(begin))[0].length;
+      return (sign === '<<<' ? '' : '$') + text.slice(start, own ? this.#endOf(start) : wordEnd(text, start));
+    });
+    return found.length ? found : null;
   }
 
   // Each name a command gives a value by its words, with the text of it, and that of a list's items.
   #given({ part, words, set, head }, targets) {
     const own = this.#text.startsWith(part.raw, part.at);
     if (FILLS.test(head)) {
-      const [sign] = /<<<|<\s*<\s*$/.exec(part.raw) ?? [];
-      if (!sign) return [];
-      const from = part.raw.indexOf(sign) + sign.length;
-      const text = own ? this.#text : part.raw;
-      const begin = (own ? part.at : 0) + from;
-      const start = begin + /^\s*/.exec(text.slice(begin))[0].length;
-      const value = (sign === '<<<' ? '' : '$') + text.slice(start, own ? this.#endOf(start) : wordEnd(text, start));
+      const values = this.#inputsOf(part, /<<<|<\s*<\s*$/g) ?? this.#feeding(part).flatMap(one => this.#inputsOf(one.part, /<<</g));
       const names = words.slice(1).flatMap(word => /^-\w*a(\w+)$|^([A-Za-z_]\w*)$/.exec(word.text)?.slice(1).filter(Boolean) ?? []);
-      return (names.length ? names : ['REPLY', 'MAPFILE']).map(name => [name, value, '']);
+      return values.flatMap(value => (names.length ? names : ['REPLY', 'MAPFILE']).map(name => [name, value, '']));
+    }
+    if (head === 'printf') {
+      // A `*` in a format may be a width (`%*s`), and a wildcard be written by its number.
+      const texts = words.flatMap(({ text }) => this.#spread(text));
+      const at = texts.findIndex(text => text.startsWith('-v'));
+      const [name] = (at < 0 ? '' : texts[at].slice(2) || texts[at + 1] || '').split('[');
+      return name ? [[name, part.raw.replace(/%%|%[-+ #\d.]*\*/g, '%').replace(NUMBERED, '*'), '']] : [];
+    }
+    // Bash puts in the names that a wildcard outside quotes matches, but keeps one in quotes, or with `set -f` any.
+    if (head === 'set') {
+      this.#keepsAll ??= this.#commands.some(one => one.head === 'set' && one.words.some(({ text }) => NO_GLOB.test(text)));
+      return [[ARGUMENT, this.#keepsAll ? part.raw : (part.raw.match(IN_QUOTES) ?? []).join(' '), '']];
     }
     if (!set && !/^(?:(?:export|declare|typeset|local|readonly)$|\w+\[[^\]]*\]\+?=)/.test(words[0]?.text ?? part.words[0]?.text ?? '')) return [];
     return [...part.raw.matchAll(new RegExp(`(?<![\\w$.:/{-])(${NAME})(?:\\[[^\\]]*\\])?\\+?=((?:${QUOTED.source}|[^\\s;&|'"\\\\])*)`, 'g'))].map(([, name, value]) => {
@@ -795,7 +842,7 @@ class UnknownPlaces {
     const looked = new Map();
     const twofold = names => {
       const text = `/${names.join('/')}`;
-      if (!looked.has(text)) looked.set(text, !PLAIN_NAME.test(names.at(-1)) || this.#found(text, '').some(({ from }) => from === null));
+      if (!looked.has(text)) looked.set(text, names.some(name => !PLAIN_NAME.test(name)) || this.#found(text, '').some(({ from }) => from === null));
       return looked.get(text);
     };
     // Each folder the line may be in: how many names below the root it is (`at`), and the first two of them (`top`).
@@ -898,7 +945,10 @@ class UnknownPlaces {
     const make = (name, from, at) => { if (!made.some(one => one.name === name && one.from === from)) made.push({ name, from, at }); };
     let folders = null;
     const last = text => namesOf(text).at(-1)?.toLowerCase();
-    for (const [at, { part, words, head }] of this.#commands.entries()) {
+    for (const [at, { part, words: given, head }] of this.#commands.entries()) {
+      // Bash makes words of braces before it runs any, so an option, a source or the program itself may stand in them. Braces
+      // that are not read here may give any word.
+      const words = given.flatMap(word => { const [, ...made] = this.#spread(word.text); return made.length ? made.map(text => ({ ...word, text })) : [SPREADS.test(word.text) ? { ...word, text: ANY, lost: true } : word]; });
       // It may stand behind another program (`env mv`, `git mv`, `xargs cp`).
       const first = TEXT_ONLY.test(head) ? -1 : words.findIndex(({ text }) => BRINGS.test(text));
       const program = first < 0 ? '' : namesOf(words[first].text).at(-1).replace(/\.exe$/i, '');
@@ -914,7 +964,7 @@ class UnknownPlaces {
       // After a move, the line may stand in a folder that it brought itself.
       const stays = !this.#again && !(made.length && this.#commands.slice(0, at).some(command => MOVE.test(command.head)));
       // With `-t` the folder it goes to is an option's.
-      const byOption = rest.some(({ text }) => /^-\w*t|^--target/.test(text));
+      const byOption = rest.some(({ text }) => /^-\w*t|^--ta/.test(text));
       const around = byOption || !into || into.lost || into.text.includes('$') || folders.some(folder => { const to = shellPath(folder, into.text); return folders.some(one => within(one, this.#real(to) ?? to)); });
       const whole = rest.some(({ text }) => /^-\w*T|^--no-target-directory$/.test(text));
       for (const source of byOption ? operands : operands.slice(0, -1)) {
