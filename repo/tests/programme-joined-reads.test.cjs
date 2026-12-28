@@ -12,7 +12,8 @@ const checkpoint = require('../../skills/github-program-reconciler/scripts/progr
 const { RowPainter } = require('../../skills/github-program-reconciler/scripts/programme-row-paint.cjs');
 const { PageWriter } = require('../../skills/github-program-reconciler/scripts/programme-page-write.cjs');
 const { joinReads, joinedCalls } = require('../../skills/github-program-reconciler/scripts/programme-joined-reads.cjs');
-const { fixture, tmp, removeTemps, PARENT, LIVE, TASK, controller } = require('./support/programme-paint-board.cjs');
+const { githubReads } = require('../../skills/github-program-reconciler/scripts/programme-reads.cjs');
+const { fixture, lateEditList, tmp, removeTemps, PARENT, LIVE, TASK, controller } = require('./support/programme-paint-board.cjs');
 const { laneSettingsHome } = require('./support/lane-settings.cjs');
 
 test.after(removeTemps);
@@ -51,19 +52,23 @@ const edited = calls => count(calls, 'PATCH ');
 test('red-first: a save starts gh a few times, not once per read', () => {
   const fx = fixture({ quiet: 3, rows: true });
   const on = ['--issue', String(TASK)];
-  // Starts at most; before, these were 20, 9, 33, 21, 22 and 14.
+  // Starts at most. With a read of its own each, these were 20, 9, 33, 21, 22 and 14; with the pages, the holder and the
+  // task's issue and comments each asked for after the save, 11, 5, 16, 11, 11 and 7.
   const most = {
-    update: [11, ['update', ...on, '--patch', fx.patch(PATCH)]],
+    update: [8, ['update', ...on, '--patch', fx.patch(PATCH)]],
     'a ticked row': [5, ['row-write', ...on, '--tick', 'First row']],
-    'a new build': [16, ['assign', ...on, '--assignment', 'g1-424-a', '--role', 'G1']],
-    'a recorded return': [11, ['return', ...on, '--record', 'r1', '--assignment', 'g1-424-a', '--at-head', 'a'.repeat(40)]],
-    'an answered return': [11, ['return', ...on, '--consume', 'r1', '--verdict', 'REOPEN', '--reason', 'fix it']],
-    'a closed gate chat': [7, ['gate-session', ...on, '--assignment', 'g1-424-a', '--closed']],
+    'a new build': [13, ['assign', ...on, '--assignment', 'g1-424-a', '--role', 'G1']],
+    'a recorded return': [8, ['return', ...on, '--record', 'r1', '--assignment', 'g1-424-a', '--at-head', 'a'.repeat(40)]],
+    'an answered return': [8, ['return', ...on, '--consume', 'r1', '--verdict', 'REOPEN', '--reason', 'fix it']],
+    'a closed gate chat': [6, ['gate-session', ...on, '--assignment', 'g1-424-a', '--closed']],
   };
   for (const [name, [starts, argv]] of Object.entries(most)) {
     const seen = timed(fx);
     fx.run(argv);
     assert.ok(seen.calls.length <= starts, `${name}: ${seen.calls.length} starts, ${starts} at most:\n${seen.calls.join('\n')}`);
+    // The longest part of a real save was from its record to its first page edit: four calls, one after another. It is one.
+    const saved = seen.calls.indexOf(ORDER[0]);
+    if (saved !== -1) assert.deepEqual(seen.calls.slice(saved + 1, saved + 3), [JOINED, ORDER[1]], `${name}: ${seen.calls.join('\n')}`);
   }
 });
 
@@ -88,10 +93,10 @@ function closeWith(records, meanwhile = () => undefined) {
 // Read of #500 refused: the joined call, then each read of it alone.
 const no500 = call => (call.path.includes('issue-500.json') ? { status: 502, json: { message: 'bad' } } : undefined);
 for (const [input, records, right, meanwhile] of [
-  ['three tasks', [[500], [501], [502]], [[500, 501, 502], 7, 3]],
-  ['two records of one task', [[501], [501]], [[501], 7, 2]],
-  ['a record of the closed task itself', [[TASK]], [[], 7, 1]],
-  ['a record of another repository', [[500, 'acme/other'], [501]], [[501], 7, 2]],
+  ['three tasks', [[500], [501], [502]], [[500, 501, 502], 6, 3]],
+  ['two records of one task', [[501], [501]], [[501], 6, 2]],
+  ['a record of the closed task itself', [[TASK]], [[], 6, 1]],
+  ['a record of another repository', [[500, 'acme/other'], [501]], [[501], 6, 2]],
   ['a task that cannot be read, twice, and one that can', [[500], [500], [501]], [[500, 500, 500, 501, 501], 12, 3], no500],
 ]) test(`red-first and break list: a task with a failed turn record is read once, in the save's own call | ${input}`, () => assert.deepEqual(closeWith(records, meanwhile), right));
 
@@ -115,8 +120,10 @@ const readsOf = call => call.body.query.match(/\br\d+:/g).length;
 test('a save through gh itself is right in GitHub, and a joined call that lost its connection costs that one call and its reads alone', () => {
   const plain = fixture(); const all = throughGh(plain);
   assert.ok(claimsDone(update(plain)));
-  assert.equal(count(all, JOINED), 4, all.join('\n'));
-  for (let nth = 1; nth <= 4; nth += 1) {
+  assert.equal(count(all, JOINED), 3, all.join('\n'));
+  // With the one after the save lost, the pages and their holder are not taken from reads made one by one: they are asked
+  // for together again, right before the first edit.
+  for (const [nth, joinedAgain] of [[1, 0], [2, 1], [3, 0]]) {
     const fx = fixture();
     let seen = 0;
     const calls = throughGh(fx, name => { if (name === JOINED) seen += 1; return name === JOINED && seen === nth; });
@@ -124,7 +131,7 @@ test('a save through gh itself is right in GitHub, and a joined call that lost i
     assert.ok(claimsDone(result), `joined call ${nth}: ${JSON.stringify(result)}`);
     const joined = plain.github.calls.filter(call => String(call.body?.query || '').startsWith('query joinedReads'))[nth - 1];
     assert.equal(calls.length, all.length + readsOf(joined), `joined call ${nth}:\n${calls.join('\n')}`);
-    assert.equal(count(calls, JOINED), 4);
+    assert.equal(count(calls, JOINED), 3 + joinedAgain);
   }
 });
 
@@ -204,10 +211,12 @@ const tells = (api, call) => {
     return status === 200 ? json.login || json.full_name || Object.values(json.data.repository)[0].title : String(status);
   } catch (error) { return error.details?.timed_out ? 'late' : error.code || error.message; }
 };
-// Every step's answer (a list of reads is named ahead, which says nothing), then every call that went out.
+// Every step's answer (a list of reads is named ahead, or with `latest` as what a write stands on, which says nothing), then every
+// call that went out.
+const latest = (...reads) => ({ reads });
 const steps = (meets, ...todo) => () => {
   const { api, log } = side(meets);
-  const said = todo.flatMap(step => (Array.isArray(step[0]) ? (api.ahead(step), []) : [tells(api, step)]));
+  const said = todo.flatMap(step => (step.reads ? (api.latest(step.reads), []) : Array.isArray(step[0]) ? (api.ahead(step), []) : [tells(api, step)]));
   return `${said.join(', ')} | ${log.join(', ')}`;
 };
 const put = ['PUT', 'repos/o/p', {}];
@@ -241,6 +250,19 @@ const CALL_ROWS = [
   ['a joined call that ended badly is made once', 'the computer stopped', steps(at1(() => new Error('stopped')), THREE, ...THREE), 'stopped, call 2, call 3 | joined, b, user'],
   ['a joined call that ended badly is made once', 'the last read asked for first', steps(at1(lost), THREE, USER, B, A), 'call 2, call 3, call 4 | joined, user, b, a'],
   ['a joined call that ended badly is made once', 'two joined calls, the first one lost', steps(at1(lost), [A, B], [USER, PAGE(1)], A, USER, B, PAGE(1)), 'call 2, call 3, call 4, call 3 | joined, a, joined, b'],
+
+  ['a check before a write takes the last answer', 'it came with the newest call', steps(never, [A, B], A, latest(B), B), 'call 1, call 1 | joined'],
+  ['a check before a write takes the last answer', 'another call went out before it was named', steps(never, [A, B], A, USER, latest(B), B), 'call 1, call 2, call 3 | joined, user, b'],
+  ['a check before a write takes the last answer', 'another call went out after it was named', steps(never, [A, B], A, latest(B), USER, B), 'call 1, call 2, call 3 | joined, user, b'],
+  ['a check before a write takes the last answer', 'another joined call went out after it was named', steps(never, [A, B], [USER, PAGE(1)], A, latest(B), USER, B), 'call 1, call 2, call 3 | joined, joined, b'],
+  ['a check before a write takes the last answer', 'a call that failed went out after it was named', steps(what => (what === 'user' ? lost() : null), [A, B], A, latest(B), USER, B), 'call 1, GH_FAILED, call 3 | joined, user, b'],
+  ['a check before a write takes the last answer', 'another read of that call had to be asked alone', steps((what, at) => (at === 2 ? 502 : null), [A, B], A, latest(B, PAGE(1)), PAGE(1), B), 'call 1, call 3, call 4 | joined, joined, i1, b'],
+  ['a check before a write takes the last answer', 'one of two was taken already', steps(never, [A, B], A, latest(A, B), A, B), 'call 1, call 2, call 2 | joined, joined'],
+  ['a check before a write takes the last answer', 'its call was named and not made yet', steps(never, [A, B], latest(A, B), USER, A, B), 'call 1, call 2, call 2 | user, joined'],
+  ['a check before a write takes the last answer', 'its call was lost', steps(at1(lost), [A, B], latest(A, B), A, B), 'call 2, call 3 | joined, a, b'],
+  ['a check before a write takes the last answer', 'a write went out after it was named', steps(never, [A, B], A, latest(B), put, B), 'call 1, call 2, call 3 | joined, PUT p, b'],
+  ['a check before a write takes the last answer', 'an older answer to the same read waits too', steps(never, [A, B, B], A, B, [USER, PAGE(1)], USER, latest(B), B, B), 'call 1, call 1, call 2, call 3, call 4 | joined, joined, b, b'],
+  ['a check before a write takes the last answer', 'only a write among them', () => { assert.throws(() => side(never).api.latest([put]), TypeError); }, undefined],
 
   ['only reads go ahead', 'a write among the reads', () => { const { api, log } = side(never); assert.throws(() => api.ahead([A, B, put]), TypeError); return `${tells(api, A)} | ${log}`; }, 'call 1 | a'],
   ['only reads go ahead', 'a deletion', () => { assert.throws(() => side(never).api.ahead([['DELETE', 'b']]), TypeError); }, undefined],
@@ -310,6 +332,8 @@ const SHAPES = [
   ['the journals', JOURNALS, { j0: { entries: [{ name: 'a.json', type: 'blob', object: { text: '{}', isTruncated: false } }] } }, [/^j0$/, /object/]],
   ['two pages', RowPainter.pagesRead('acme/app', [1, 2]), { i1: { ...PAGE_NODE }, i2: { ...PAGE_NODE, number: 2 } }, [/closedAt|userContentEdits/]],
   ['a page and its edits', RowPainter.pagesRead('acme/app', [1], 2), { i1: PAGE_NODE }, [/closedAt|nodes\.0/]],
+  // Its reader proves the rest of a task's facts, or reads them over REST.
+  ['a task\'s facts', githubReads.taskFacts('acme/app', [1]), { t1: { number: 1, comments: { nodes: [] }, blockedBy: { nodes: [] } } }, [/^t1$/]],
   ['a page with its history', PageWriter.pageRead('acme/app', 1), { issue: { state: 'OPEN', body: 'B', userContentEdits: { nodes: [{ id: 'e', editedAt: 't', diff: 'B' }] } } }, [/nodes\.0/]],
 ];
 const pieces = (value, path = []) => (value && typeof value === 'object' ? Object.entries(value).flatMap(([key, inner]) => [[...path, key], ...pieces(inner, [...path, key])]) : []);
@@ -360,19 +384,23 @@ for (const inTurn of [false, true]) test(`the writes of a save keep their order:
 
 // A check that stands right before a write is read right before it. What it guards against is let in after every call from the
 // save to that write: only one that lands after the very last read may be missed, as in turn.
+// Where GitHub lists a page's edits late, the pages are read again after a wait, and the privacy with them each time.
+const LATE = [['', () => {}], [', the edit list late once', fx => lateEditList(fx, 1)], [', the edit list late twice', fx => lateEditList(fx, 2)], [', the edit list never there', fx => lateEditList(fx, Infinity)],
+  [', the edit list late and its re-read refused', fx => { lateEditList(fx, 1); let reads = 0; fx.github.intercept(call => (String(call.body?.query || '').includes('userContentEdits') && (reads += 1) > 1 ? { status: 502, json: { message: 'bad' } } : undefined)); }]];
 const GUARDS = [
-  ['a takeover', 'the first page edit', `PATCH repos/acme/app/issues/${TASK}`, fx => takeover(fx), seen => edited(seen.calls) === 0],
-  ['the store turning public', 'the handover file', ORDER[3], fx => { fx.github.repos.set('acme/state-store', { ...fx.github.repos.get('acme/state-store'), private: false }); }, seen => count(seen.calls, ORDER[3]) === 0],
+  ['a takeover', 'the first page edit', `PATCH repos/acme/app/issues/${TASK}`, fx => takeover(fx), seen => edited(seen.calls) === 0, LATE.slice(0, 1)],
+  ['the store turning public', 'the handover file', ORDER[3], fx => { fx.github.repos.set('acme/state-store', { ...fx.github.repos.get('acme/state-store'), private: false }); }, seen => count(seen.calls, ORDER[3]) === 0, LATE],
 ];
-for (const [what, write, sent, act, held] of GUARDS) for (const inTurn of [false, true]) for (const argv of [['update'], ['assign', '--assignment', 'g1-424-a', '--role', 'G1']]) {
-  test(`break list: a check right before a write | ${what} after each call before ${write}, ${argv[0]} (${inTurn ? 'in turn' : 'joined'})`, () => {
+for (const [what, write, sent, act, held, boards] of GUARDS) for (const [meanwhile, setUp] of boards) for (const inTurn of [false, true]) for (const argv of [['update'], ['assign', '--assignment', 'g1-424-a', '--role', 'G1']]) {
+  test(`break list: a check right before a write | ${what} after each call before ${write}, ${argv[0]}${meanwhile} (${inTurn ? 'in turn' : 'joined'})`, () => {
     const run = fx => fx.run([argv[0], '--issue', String(TASK), ...(argv[0] === 'update' ? ['--patch', fx.patch(PATCH)] : argv.slice(1))]);
-    const plain = fixture(); const order = timed(plain, undefined, { inTurn }); run(plain);
-    const [from, to] = [order.calls.indexOf(ORDER[0]) + 1, order.calls.indexOf(sent)];
-    assert.ok(from > 0 && to > from + 1, order.calls.join('\n'));
+    const plain = fixture(); setUp(plain); const order = timed(plain, undefined, { inTurn }); run(plain);
+    // The last one: a page that could not be proved is marked in the task's document, and the file goes out after that.
+    const [from, to] = [order.calls.indexOf(ORDER[0]) + 1, order.calls.lastIndexOf(sent)];
+    assert.ok(from > 0 && to > from, order.calls.join('\n'));
     const missed = [];
     for (let at = from; at <= to; at += 1) {
-      const fx = fixture();
+      const fx = fixture(); setUp(fx);
       const seen = timed(fx, undefined, { inTurn, after: (_, n) => { if (n === at) act(fx); } });
       run(fx);
       if (!held(seen)) missed.push(at);
@@ -416,7 +444,8 @@ const SAVE_ROWS = [
   ['the file is said written once it read back', 'another session wrote it first', fx => fx.github.intercept(call => (onFile(call) ? { status: 409, json: { message: 'moved' } } : undefined)), /^WRITTEN pages DONE DONE file FAILED STATE_CONFLICT/, '1 save, 2 pages, 1 file'],
   ['the file is said written once it read back', 'its read-back is missing', fx => fx.github.intercept(call => (call.method === 'GET' && call.path.includes(`${FILE}?ref=c`) ? { status: 404, json: { message: 'Not Found' } } : undefined)), /^WRITTEN pages DONE DONE file FAILED STATE_READBACK_MISMATCH/, '1 save, 2 pages, 1 file'],
   ['the file is said written once it read back', 'the store turned public', fx => { let saved = false; fx.github.intercept(call => { if (onSave(call)) saved = true; return saved && call.method === 'GET' && call.path === 'repos/acme/state-store' ? { status: 200, json: { private: false } } : undefined; }); }, /^WRITTEN pages DONE DONE file FAILED STORE_NOT_PRIVATE/, '1 save, 2 pages, 0 file'],
-  ['the file is said written once it read back', 'the read of its task fails', fx => fx.github.intercept(call => (call.method === 'GET' && call.path === `repos/acme/app/issues/${TASK}` ? { status: 502, json: { message: 'bad' } } : undefined)), /^WRITTEN pages DONE DONE file FAILED/, '1 save, 2 pages, 0 file'],
+  ['the file is said written once it read back', 'the task and its comments cannot be read in one request', fx => { fx.github.taskFactsRefused = true; }, /^WRITTEN pages DONE DONE file WRITTEN$/, '1 save, 2 pages, 1 file'],
+  ['the file is said written once it read back', 'the read of its task fails', fx => fx.github.intercept(call => (String(call.body?.query || '').includes('taskFacts') || (call.method === 'GET' && call.path === `repos/acme/app/issues/${TASK}`) ? { status: 502, json: { message: 'bad' } } : undefined)), /^WRITTEN pages DONE DONE file FAILED/, '1 save, 2 pages, 0 file'],
 ];
 for (const [place, input, setUp, right, went] of SAVE_ROWS) {
   for (const inTurn of [false, true]) test(`break list: ${place} | ${input} (${inTurn ? 'in turn' : 'joined'})`, () => {
@@ -430,6 +459,37 @@ for (const [place, input, setUp, right, went] of SAVE_ROWS) {
     assert.equal(wrote(seen), went);
   });
 }
+
+// The file reads the task and its comments in one request. Where that request cannot prove them, it reads them over REST: the file is
+// the same as one drawn from REST alone. [input, set up, the decisions the file lists].
+const says = (fx, id, more = {}) => fx.github.addComment(TASK, { body: `${id === 901 ? 'SCOPE' : 'PLAN'}\n---\nINT-TK421-${id} Decision ${id}.`, ...more });
+const facts = (fx, answer) => fx.github.intercept((call, github) => (String(call.body?.query || '').includes('query taskFacts') ? answer(call, github) : undefined));
+const altered = change => fx => { says(fx, 901); says(fx, 902); facts(fx, (call, github) => { const said = github.route(call.method, call.path, call.body); change(said.json.data.repository[`t${TASK}`]); return said; }); };
+const FACT_ROWS = [
+  ['two decisions', fx => { says(fx, 901); says(fx, 902); }, [901, 902]],
+  ['a decision before two hundred other comments', fx => { says(fx, 901); for (let at = 0; at < 205; at += 1) fx.github.addComment(TASK, { body: `Note ${at}` }); }, [901]],
+  ['the same, and the earlier comments cannot be read back', fx => { says(fx, 901); for (let at = 0; at < 205; at += 1) fx.github.addComment(TASK, { body: `Note ${at}` }); facts(fx, call => (call.body.variables.before ? { status: 502, json: { message: 'bad' } } : undefined)); }, [901]],
+  ['one by somebody who cannot write here', fx => { says(fx, 901); says(fx, 902, { login: 'stranger', association: 'NONE' }); }, [901]],
+  ['one by an account that is gone', fx => { says(fx, 901); says(fx, 902, { login: 'ghost', association: 'NONE' }); }, [901]],
+  ['fewer comments than the count says', altered(task => { task.comments.nodes.pop(); }), [901, 902]],
+  ['a comment without its text', altered(task => { task.comments.nodes[0].body = null; }), [901, 902]],
+  ['whether earlier comments are there is not said', altered(task => { delete task.comments.pageInfo.hasPreviousPage; }), [901, 902]],
+  ['another task\'s facts', altered(task => { task.number = 999; }), [901, 902]],
+  ['no title', altered(task => { task.title = null; }), [901, 902]],
+  ['a state of another name', altered(task => { task.state = 'LOCKED'; }), [901, 902]],
+  ['its parent without a repository', altered(task => { task.parent.repository = null; }), [901, 902]],
+];
+for (const [input, setUp, right] of FACT_ROWS) test(`break list: the task's facts in one request | ${input}`, () => {
+  const [joined, alone] = [false, true].map(refused => {
+    const fx = fixture(); setUp(fx);
+    if (refused) facts(fx, () => ({ status: 502, json: { message: 'bad' } }));
+    timed(fx);
+    assert.equal(update(fx).handover.outcome, 'WRITTEN');
+    return String(fx.github.files.get(`state/acme/app/${FILE}`)?.text ?? fx.github.files.get(`state/acme/app/${FILE}`)).replace(/^- Last updated: .*$/m, '');
+  });
+  assert.equal(joined, alone);
+  assert.deepEqual([...joined.matchAll(/INT-TK421-(\d+) Decision/g)].map(match => Number(match[1])).sort(), right);
+});
 
 // The board a start is judged on is the newest one: with one lane, another task's start that lands before the check's own
 // read of the branch (the second one) is seen.

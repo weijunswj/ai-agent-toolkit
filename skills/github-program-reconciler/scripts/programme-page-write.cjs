@@ -12,7 +12,8 @@
 // edit changed is read line by line (PageEdit), by the lines' text and never by their place in the list. GitHub does
 // not say which page an edit was made from, so one that can be read in two ways is never called kept.
 // A pass draws whole pages through the same writer (replacePage). The row commands are in programme-row-write.cjs.
-// It needs nothing of the programme state: `withoutBlocks`, which cuts the drawn blocks out of a page, is given to it.
+// It needs nothing of the programme state: `outside`, which gives the parts of a page outside its drawn blocks as [start, end]
+// each, is given to it.
 
 const { ProgrammeError } = require('./resolve-executable.cjs');
 const { NUMBERS, tally, NumberLedger } = require('./programme-row-numbers.cjs');
@@ -45,6 +46,7 @@ const waitMs = ms => { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0,
 // The line pairs a comparison may look at before it gives up (two pages of 2,000 changed lines each).
 const DIFF_WORK = 4e6;
 const HEADING = /^ {0,3}#{1,6}(?:[ \t]|$)/;
+const MARK = /^<!-- AI-AGENT-TOOLKIT:programme-state:((?:BEGIN|END) \S+)/;
 
 // A row's number stands after its box (programme-child-rows.cjs ROW_NUMBER). Two writers that add rows at once may each give
 // a new row a number before one of them settles it, so a line is the same line whatever number it has.
@@ -52,30 +54,48 @@ const NUMBER = /^(\s*[-*+] \[[ xX]\] +)(\*\*[1-9]\d{0,3}\.\*\* +)/;
 const ROW = /^(\s*[-*+] \[[ xX]\] +)/;
 const numberless = text => (text.includes('**') ? text.replace(NUMBER, '$1') : text);
 
-// A page's lines: { text, key, ending, under }, `key` the text without a row number and `under` the heading line they stand below.
-function linesOf(body) {
-  const lines = [];
-  let under = '';
-  for (const [, text, ending] of String(body).matchAll(/([^\n]*?)(\r?\n|$)/g)) if (text || ending) {
-    if (HEADING.test(text)) under = text.trim();
-    lines.push({ text, key: numberless(text), ending, under });
+// The whole page, for a writer whose own edits draw the blocks.
+const wholePage = text => [[0, text.length]];
+// A page without its highest-number line, which follows from the rows.
+const unmarked = body => body.replace(NUMBERS, '');
+
+// A page's lines: { text, key, ending, under, drawn, marks, above }, `key` the text without a row number and `under` the heading line they
+// stand below, which a drawn block ends. A line of a drawn block (`drawn`) is no line of any edit: an edit is read without those
+// lines, and has to find its place on a page that has them. `marks` are the first and last lines of the page's drawn blocks, by name,
+// the first `above` of them above the line.
+function linesOf(body, outside = wholePage) {
+  const lines = [], marks = [], parts = outside(String(body));
+  let under = '', part = 0;
+  for (const { 1: text, 2: ending, index } of String(body).matchAll(/([^\n]*?)(\r?\n|$)/g)) if (text || ending) {
+    while (part < parts.length && parts[part][1] <= index) part += 1;
+    const drawn = !(part < parts.length && parts[part][0] <= index);
+    const mark = drawn && MARK.exec(text)?.[1];
+    if (mark) { marks.push(mark); under = ''; } else if (!drawn && HEADING.test(text)) under = text.trim();
+    lines.push({ text, key: numberless(text), ending, under, drawn, marks, above: marks.length });
   }
   return lines;
 }
+// Whether two lines, each of its own page, stand in the same part: on the same side of every drawn block both pages hold. A line keeps
+// its part wherever an edit is read or put on a page: a DONE WHEN row below a block is one no row reader counts.
+const samePart = (one, other) => one.marks.every((mark, at) => { const there = other.marks.indexOf(mark); return there === -1 || at < one.above === there < other.above; });
+const samePlace = (one, other) => one.under === other.under && samePart(one, other);
+const sameLine = (one, other) => one.key === other.key && samePart(one, other);
+// The lines an edit is read from: all but the highest-number line and the drawn blocks'.
+const editable = (body, outside) => linesOf(unmarked(body), outside).filter(line => !line.drawn);
 
-const sameLines = (was, now) => was.length === now.length && was.every((line, at) => line.key === now[at].key);
+const sameLines = (was, now) => was.length === now.length && was.every((line, at) => sameLine(line, now[at]));
 
 // Which line of `now` each line of `was` is (-1: none), by the longest run of lines the two share in order. Null when
 // there is too much to compare.
 function pairsOf(was, now) {
   const pairs = new Array(was.length).fill(-1);
   let start = 0, end = 0;
-  while (start < was.length && start < now.length && was[start].key === now[start].key) { pairs[start] = start; start += 1; }
-  while (end < was.length - start && end < now.length - start && was.at(-1 - end).key === now.at(-1 - end).key) { pairs[was.length - 1 - end] = now.length - 1 - end; end += 1; }
+  while (start < was.length && start < now.length && sameLine(was[start], now[start])) { pairs[start] = start; start += 1; }
+  while (end < was.length - start && end < now.length - start && sameLine(was.at(-1 - end), now.at(-1 - end))) { pairs[was.length - 1 - end] = now.length - 1 - end; end += 1; }
   const high = was.length - start - end, wide = now.length - start - end + 1;
   if (high * wide > DIFF_WORK) return null;
   const best = new Int32Array((high + 1) * wide);
-  const same = (row, at) => was[start + row].key === now[start + at].key;
+  const same = (row, at) => sameLine(was[start + row], now[start + at]);
   for (let row = high - 1; row >= 0; row -= 1) for (let at = wide - 2; at >= 0; at -= 1) {
     best[row * wide + at] = same(row, at) ? best[(row + 1) * wide + at + 1] + 1 : Math.max(best[(row + 1) * wide + at], best[row * wide + at + 1]);
   }
@@ -83,6 +103,11 @@ function pairsOf(was, now) {
     if (same(row, at)) { pairs[start + row] = start + at; row += 1; at += 1; } else if (best[(row + 1) * wide + at] >= best[row * wide + at + 1]) row += 1; else at += 1;
   }
   return pairs;
+}
+// The same for a page with drawn blocks, whose lines are never one of `was`.
+function placesOf(was, page) {
+  const own = [...page.keys()].filter(at => !page[at].drawn);
+  return pairsOf(was, own.map(at => page[at]))?.map(at => (at === -1 ? -1 : own[at])) ?? null;
 }
 
 const blank = line => !line.text.trim();
@@ -105,8 +130,9 @@ const within = (some, more) => { const counts = tally(more); return [...tally(so
 // One edit of a page, from the page it was made from to the page it left. The blocks the sweep draws are redrawn by it,
 // so they are no part of an edit.
 class PageEdit {
-  constructor(from, to, withoutBlocks = text => text) {
-    [this.from, this.to] = [from, to].map(text => linesOf(withoutBlocks(text)));
+  constructor(from, to, outside = wholePage) {
+    this.outside = outside;
+    [this.from, this.to] = [from, to].map(text => editable(text, outside));
     this.pairs = pairsOf(this.from, this.to);
     // Its pieces: the lines `start` up to `end` of the older page became `lines`. A row whose box alone or place in a longer piece
     // changed is a piece of its own.
@@ -151,7 +177,7 @@ class PageEdit {
   // `body` with this edit's blank lines as it left them: null when the words they stood between are not there to tell by.
   #spaced(body) {
     if (!this.gaps.length) return body;
-    const page = linesOf(body), at = pairsOf(this.to, page);
+    const page = linesOf(body, this.outside), at = placesOf(this.to, page);
     if (!at) return null;
     const eol = page.find(line => line.ending)?.ending || '\n', cuts = [];
     for (const { before, after, count, was } of this.gaps) {
@@ -177,10 +203,10 @@ class PageEdit {
   }
 
   #worded(body) {
-    const page = linesOf(body), at = pairsOf(this.from, page);
+    const page = linesOf(body, this.outside), at = placesOf(this.from, page);
     if (!this.pairs || !at) return null;
     const eol = page.find(line => line.ending)?.ending || '\n';
-    const own = new Set(page.keys());
+    const own = new Set([...page.keys()].filter(place => !page[place].drawn));
     for (const place of at) own.delete(place);
     const out = new Set(), put = new Map();
     // Its new lines first, so a line it took out is never looked for among them.
@@ -190,11 +216,11 @@ class PageEdit {
       for (let line = start; line < end; line += 1) if (this.from[line].text.trim()) olds.push(line);
       const news = lines.filter(line => line.text.trim());
       if (!olds.length && !news.length) continue;
-      // A line the page has of its own under the same heading is there already, whatever its place among new ones.
+      // A line the page has of its own in the same place is there already, wherever it stands among new ones.
       const missing = [];
       for (const line of news) {
         const there = [...own].filter(place => page[place].key === line.key);
-        const same = there.find(place => page[place].under === line.under);
+        const same = there.find(place => samePlace(page[place], line));
         if (same !== undefined) own.delete(same); else if (there.length) return null; else missing.push(line);
         // A row this edit changed keeps the number the page has for it: the row it had the same number on, or, on a page from before
         // the first numbers, the row in its place among as many.
@@ -205,28 +231,34 @@ class PageEdit {
       const stand = olds.filter(line => at[line] !== -1), taken = out.size;
       // A line it took out may stand elsewhere under its heading, where the page that holds it has it in another place.
       if (!news.length) for (const line of olds) if (at[line] === -1) {
-        const moved = [...own].find(place => page[place].key === this.from[line].key && page[place].under === this.from[line].under);
+        const moved = [...own].find(place => page[place].key === this.from[line].key && samePlace(page[place], this.from[line]));
         if (moved !== undefined) { own.delete(moved); out.add(moved); }
       }
       const before = start ? at[start - 1] : -1, after = end < at.length ? at[end] : page.length;
       const known = { before: !start || before !== -1, after: end === at.length || after !== -1 };
       if (!stand.length) {
         if (olds.length && missing.length) return null;
-        if (olds.length && !news.length && out.size === taken && !(known.before && known.after && !page.slice(before + 1, after).some(line => line.text.trim()))) return null;
+        if (olds.length && !news.length && out.size === taken && !(known.before && known.after && !page.slice(before + 1, after).some(line => !line.drawn && line.text.trim()))) return null;
         if (!missing.length) continue;
       } else if (stand.length < olds.length) return null;
-      let place;
       if (stand.length) {
-        place = at[stand[0]];
-        for (let line = place; line <= at[stand.at(-1)]; line += 1) if (page[line].text.trim() && !stand.some(old => at[old] === line)) return null;
+        for (let line = at[stand[0]]; line <= at[stand.at(-1)]; line += 1) if (!page[line].drawn && page[line].text.trim() && !stand.some(old => at[old] === line)) return null;
         for (let line = start; line < end; line += 1) if (at[line] !== -1) out.add(at[line]);
-      } else if (known.before && known.after) {
-        // After what the page itself added there, but never under a heading that came in.
-        const heading = page.findIndex((line, index) => index > before && index < after && HEADING.test(line.text));
-        place = heading === -1 || HEADING.test(missing[0].text) ? after : heading;
-      } else if (known.before || known.after) place = known.after ? after : before + 1;
-      else return null;
-      put.set(place, [...(put.get(place) || []), ...(missing.length === news.length ? lines.map(line => (line.text.trim() ? missing.shift() : line)) : missing)]);
+      } else if (!known.before && !known.after) return null;
+      // The places between its neighbours.
+      const low = known.before ? before + 1 : stand.length ? at[stand[0]] : after, high = known.after ? after : stand.length ? at[stand.at(-1)] + 1 : before + 1;
+      const top = { marks: page[0]?.marks ?? [], above: 0 }, places = Array.from({ length: high - low + 1 }, (_, index) => low + index);
+      const coming = missing.length === news.length ? lines.map(line => (line.text.trim() ? missing.shift() : line)) : missing;
+      // What it brought to one part of the page goes there as one: in the place of what it took out there, else after what the page itself
+      // added, but never under a heading that came in.
+      while (coming.length) {
+        const other = coming.findIndex(line => !samePart(line, coming[0])), some = coming.splice(0, other === -1 ? coming.length : other);
+        const lead = some.find(line => !blank(line)), old = stand.find(line => samePart(page[at[line]], some[0]));
+        const room = places.filter(index => samePart(some[0], page[index - 1] ?? top));
+        const heading = lead && HEADING.test(lead.text) ? undefined : room.find(index => page[index] && !page[index].drawn && HEADING.test(page[index].text));
+        const place = old === undefined ? (known.after ? heading ?? room.at(-1) : room[0]) : at[old];
+        if (place !== undefined) put.set(place, [...(put.get(place) || []), ...some]); else if (lead) return null;
+      }
     }
     if (!out.size && !put.size) return body;
     const made = [];
@@ -236,12 +268,9 @@ class PageEdit {
     }
     made.forEach((line, index) => { if (!line.ending && index < made.length - 1) made[index] = { ...line, ending: eol }; });
     const text = made.map(line => line.text + line.ending).join('');
-    return linesOf(text).some((line, index) => typeof made[index]?.want === 'string' && made[index].want !== line.under) ? null : text;
+    return linesOf(text, this.outside).some((line, index) => typeof made[index]?.want === 'string' && (line.drawn || made[index].want !== line.under)) ? null : text;
   }
 }
-
-// A page without its highest-number line, which follows from the rows.
-const unmarked = body => body.replace(NUMBERS, '');
 
 // The oldest of `olders` (newest first) an edit that left `text` may have been made from, by its place. Where it left words, or a line of
 // a drawn block, that the page under it had and an older page had not, it was not made from that older page, and what it took off there is
@@ -256,17 +285,17 @@ function oldestBase(text, olders) {
 }
 
 // Whether the edit that left `text` drew a block: it holds a block line that none of `olders` had.
-function drew(text, olders, withoutBlocks) {
-  const keys = body => linesOf(unmarked(body)).map(({ key }) => key), had = new Set([withoutBlocks(text), ...olders].flatMap(keys));
+function drew(text, olders, outside) {
+  const keys = body => linesOf(unmarked(body)).map(({ key }) => key), had = new Set([...editable(text, outside).map(({ key }) => key), ...olders.flatMap(keys)]);
   return keys(text).some(key => !had.has(key));
 }
 
 // An edit this writer's own edit replaced. `olders` are the page's texts before it, newest first, `through` puts this writer's
 // change on a page, `first` is the page as this run found it and `mine` the pages this run wrote.
 class ReplacedEdit {
-  constructor({ at, over, text, olders }, { through, first, withoutBlocks, mine = [] }) {
+  constructor({ at, over, text, olders }, { through, first, outside, mine = [] }) {
     Object.assign(this, { at, over, text, olders, seen: false, doubt: null, again: null });
-    const after = through(text), edit = (older, newer) => new PageEdit(older, newer, withoutBlocks), raw = edit(olders[0], text);
+    const after = through(text), edit = (older, newer) => new PageEdit(older, newer, outside), raw = edit(olders[0], text);
     // This writer's own change stands on both sides, so it is no part of the edit; where it touches nothing the edit changed, the
     // edit is read from the pages as they are, which keeps its place among newer rows.
     const from = (older, left = text) => {
@@ -293,7 +322,7 @@ class ReplacedEdit {
     })) this.again = this.ways;
     // A pass that drew a block changed no row: where an older page reads the same without its blocks, it ticked nothing and put nothing
     // back. But what another pass's drawing took off in between, nobody took off, and that goes on again.
-    const redrawn = drew(text, olders, withoutBlocks) ? olders.slice(0, olders.findIndex((page, at) => drew(page, olders.slice(at + 1), withoutBlocks)) + 1 || olders.length) : [];
+    const redrawn = drew(text, olders, outside) ? olders.slice(0, olders.findIndex((page, at) => drew(page, olders.slice(at + 1), outside)) + 1 || olders.length) : [];
     if (newest.pairs && (off || back)) for (const page of older) {
       const ways = from(page), [other] = ways;
       if (other.pairs && within(newest.changed, other.changed)) continue;
@@ -346,8 +375,8 @@ class ReplacedEdit {
 }
 
 class PageWriter {
-  constructor({ transport, repository, withoutBlocks, pause = waitMs, history = HISTORY }) {
-    Object.assign(this, { transport, repository, withoutBlocks, pause, history });
+  constructor({ transport, repository, outside = wholePage, pause = waitMs, history = HISTORY }) {
+    Object.assign(this, { transport, repository, outside, pause, history });
   }
 
   // The variables of the read below, and the read as a caller may start it ahead (programme-joined-reads.cjs).
@@ -419,7 +448,7 @@ class PageWriter {
     const made = at => { try { return new NumberLedger(textsOf(page.edits.slice(at))).changed(change, page.edits[at].text) === page.edits[first].text; } catch { return false; } };
     for (let base = first + 1; base < page.edits.length; base += 1) if (made(base)) {
       // One this change's own page held was never off it, and one that came back later and went again was taken off on purpose.
-      return this.between(page.edits, first, base).map(edit => new ReplacedEdit(edit, { through, first: page.edits[base].text, withoutBlocks: this.withoutBlocks }))
+      return this.between(page.edits, first, base).map(edit => new ReplacedEdit(edit, { through, first: page.edits[base].text, outside: this.outside }))
         .filter(edit => (edit.doubt || !edit.on(page.edits[first].text)) && !page.edits.slice(0, first).some(later => typeof later.text === 'string' && edit.on(later.text)));
     }
     return [];
@@ -476,7 +505,7 @@ class PageWriter {
         // A replaced page this change no longer fits goes back as it was, and the change is refused.
         if (!failed) try { next = new NumberLedger(textsOf(page.edits)).changed(change, from, mine); } catch (error) { if (from === page.body) throw error; failed = error; }
         // A page put together again that differs from the page now in its rows' numbers alone puts nothing back.
-        if (next !== page.body && from !== page.body && through(page.body) === page.body && sameLines(...[next, page.body].map(text => linesOf(this.withoutBlocks(text))))) next = page.body;
+        if (next !== page.body && from !== page.body && through(page.body) === page.body && sameLines(...[next, page.body].map(text => editable(text, this.outside)))) next = page.body;
         if (next === page.body) {
           if (failed) throw failed;
           // A dropped edit's own writer may be putting it back: wait for it, then put it back here.
@@ -514,7 +543,7 @@ class PageWriter {
           failed = error;
           continue;
         }
-        const latest = done.replaced.map(edit => new ReplacedEdit(edit, { through, first, mine, withoutBlocks: this.withoutBlocks })).reverse();
+        const latest = done.replaced.map(edit => new ReplacedEdit(edit, { through, first, mine, outside: this.outside })).reverse();
         latest.forEach((edit, at) => { for (const later of latest.slice(at + 1)) edit.join(later); });
         replaced.push(...latest);
         mine.push(next);
@@ -555,9 +584,9 @@ class PageWriter {
   // page as it is, and an edit a try wrote over goes on again too. Every edit to put back is added to `over`. True when the page
   // certainly holds them all and nothing of the write.
   putBack(issue, before, next, replaced, over) {
-    const undo = new PageEdit(next, before, this.withoutBlocks);
+    const undo = new PageEdit(next, before, this.outside);
     const add = edits => {
-      const read = edits.map(edit => new ReplacedEdit(edit, { through: text => text, first: before, withoutBlocks: this.withoutBlocks })).reverse();
+      const read = edits.map(edit => new ReplacedEdit(edit, { through: text => text, first: before, outside: this.outside })).reverse();
       read.forEach((edit, at) => { for (const later of read.slice(at + 1)) edit.join(later); });
       over.push(...read);
     };
@@ -587,8 +616,7 @@ class PageWriter {
 function replacePage({ transport, repository, issue, before, next, pause, stops }) {
   let sent = false;
   const watched = { graphql: (...args) => transport.graphql(...args), request: (...args) => { sent = true; return transport.request(...args); } };
-  // The row numbers line follows from the rows, so it is no part of an edit.
-  const writer = new PageWriter({ transport: watched, repository, history: DRAWN_HISTORY, withoutBlocks: text => text.replace(NUMBERS, ''), ...(pause ? { pause } : {}) });
+  const writer = new PageWriter({ transport: watched, repository, history: DRAWN_HISTORY, ...(pause ? { pause } : {}) });
   try {
     writer.replace(issue, before, next);
     return { outcome: 'DONE', detail: null };

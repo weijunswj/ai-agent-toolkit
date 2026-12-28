@@ -5,6 +5,8 @@
 // alone is an error of the whole call, as GitHub says it, and a file that is not there is null.
 
 const PERMISSION = push => (push === true ? 'WRITE' : push === false ? 'READ' : null);
+// Our own reads, each by the first field it asks for.
+const OWN = [['paintPages', /\bi\d+: issueOrPullRequest/], ['taskFacts', /\bt\d+: issue\(/], ['journalTimes', /\bj\d+:object/], ['pageHistory', /\bissue: issueOrPullRequest/]];
 const encoded = text => text.split('/').map(encodeURIComponent).join('/');
 
 function fileNode({ json }) {
@@ -29,7 +31,8 @@ function joinedAnswer(github, { query, variables }) {
     const input = key => variables[`${name}_${key}`];
     if (kind === 'viewer') { const user = ask(name, 'GET', 'user'); data[name] = user && { login: user.json.login }; return; }
     const repository = `repos/${input('owner')}/${input('name')}`;
-    if (text.includes('nameWithOwner')) {
+    const own = OWN.find(([, field]) => field.test(text))?.[0];
+    if (!own && text.includes('nameWithOwner')) {
       const found = ask(name, 'GET', repository);
       data[name] = found && { nameWithOwner: found.json.full_name, isPrivate: found.json.private, visibility: found.json.private ? 'PRIVATE' : 'PUBLIC', viewerPermission: PERMISSION(found.json.permissions?.push) };
       if (!found) errors.push({ type: 'NOT_FOUND', path: [name] });
@@ -41,7 +44,6 @@ function joinedAnswer(github, { query, variables }) {
       const found = ask(name, 'GET', `${repository}/contents/${encoded(input('file').slice(split + 1))}?ref=${encodeURIComponent(input('file').slice(0, split))}`);
       data[name] = { file: found && fileNode(found) };
     } else {
-      const own = /\bi\d+: issueOrPullRequest/.test(text) ? 'paintPages' : /\bj\d+:object/.test(text) ? 'journalTimes' : 'pageHistory';
       const body = text.slice(text.indexOf('{') + 1, text.lastIndexOf('}')).replaceAll(`$${name}_`, '$');
       const given = Object.fromEntries(Object.entries(variables).filter(([key]) => key.startsWith(`${name}_`)).map(([key, value]) => [key.slice(name.length + 1), value]));
       const found = ask(name, 'POST', 'graphql', { query: `query ${own}(){repository(){${body}}}`, variables: given });

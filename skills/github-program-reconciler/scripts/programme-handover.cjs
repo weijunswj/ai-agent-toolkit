@@ -76,14 +76,13 @@ function pathOf(reader, issue, parentIssue) {
   return chain;
 }
 
-// The requests this file reads a task with, as a caller may start them ahead (programme-joined-reads.cjs).
-const commentsRead = (repository, issue, page = 1) => ['GET', `repos/${repository}/issues/${issue}/comments?per_page=100&page=${page}`];
+// The request this file reads itself with, as a caller may start it ahead (programme-joined-reads.cjs).
 const fileRead = (store, file, ref = store.branch) => ['GET', `repos/${store.repository}/contents/${encodePath(file)}?ref=${encodeURIComponent(ref)}`];
 
 function comments(transport, repository, issue) {
   const all = [];
   for (let page = 1; page < 100; page += 1) {
-    const response = transport.request(...commentsRead(repository, issue, page));
+    const response = transport.request('GET', `repos/${repository}/issues/${issue}/comments?per_page=100&page=${page}`);
     if (response.status !== 200 || !Array.isArray(response.json)) throw new ProgrammeError('GH_FAILED', `Reading the comments of #${issue} failed (${response.status}).`);
     all.push(...response.json);
     if (response.json.length < 100) break;
@@ -371,10 +370,12 @@ function taskFile(context, args, state, history, parentDoc, now, known = {}) {
   const { binding, transport, repository, store } = context;
   const child = known.child || store.read('child', args.issue).doc;
   if (!child) throw missing(args.issue);
-  const reader = new state.ProgrammeGraphReader({ transport, repository });
-  const issue = known.issue || reader.issue(args.issue);
+  const reader = new state.ProgrammeGraphReader({ transport, repository, writers: context.writers });
+  // The issue and its comments in one request; one that request does not wholly answer is read on its own.
+  const facts = known.issue && known.comments ? null : reader.taskFacts([args.issue])?.get(args.issue);
+  const issue = known.issue || facts?.issue || reader.issue(args.issue);
   if (!issue) throw new ProgrammeError('ISSUE_MISSING', `#${args.issue} could not be read.`);
-  const decisions = recentDecisions(state, history, binding, args.issue, known.comments || boundComments(context, state, args.issue));
+  const decisions = recentDecisions(state, history, binding, args.issue, known.comments || facts?.comments || boundComments(context, state, args.issue));
   const findings = state.openFindings(parentDoc?.attention).filter(entry => entry.issue === args.issue).slice(0, FINDINGS).map(entry => state.findingText(entry));
   const earlier = known.earlier || readFile(transport, binding.store, handoverPath(binding.store, args.issue));
   const carried = sectionLines(earlier.text, 'EVIDENCE').map(line => line.slice(2)).filter(value => URL.test(value));
@@ -425,8 +426,8 @@ class HandoverKeeper {
   // The requests a task's file reads after a state write, for a caller to make ahead.
   reads(issue) {
     const { binding, repository, store } = this.context;
-    return [...store.early.toRead('parent', binding.parent_issue), ...store.early.toRead('child', issue), githubReads.issue(repository, issue),
-      commentsRead(repository, issue), fileRead(binding.store, handoverPath(binding.store, issue))];
+    return [...store.early.toRead('parent', binding.parent_issue), ...store.early.toRead('child', issue), githubReads.taskFacts(repository, [issue]),
+      fileRead(binding.store, handoverPath(binding.store, issue))];
   }
   // And the one before it writes the file.
   checks() { return [githubReads.repository(this.context.binding.store.repository)]; }

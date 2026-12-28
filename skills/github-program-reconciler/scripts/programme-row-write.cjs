@@ -8,7 +8,7 @@ const rows = require('./programme-child-rows.cjs');
 const { readPage } = require('./github-page.cjs');
 const pages = require('./programme-page-write.cjs');
 const { ProgrammeError, screenSecrets } = require('./programme-state.cjs');
-const { withoutBlocks } = require('./programme-page-layout.cjs');
+const { outsideBlocks } = require('./programme-page-layout.cjs');
 const { DEFAULT_THRESHOLD } = require('./decision-trace-audit.cjs');
 const { ROW_NUMBERS_READERS_SINCE, MOVED_ROWS_READERS_SINCE, readersReady } = require('./programme-readers.cjs');
 const { NUMBERED, NUMBERS, ROW_WORDS, plain, headingEnd, rowEnd, putNumbers, misread, alike } = require('./programme-row-numbers.cjs');
@@ -17,7 +17,7 @@ const { MOVE_AT, RowCopies, RowMover, SweepMoves, bringBack } = require('./progr
 const ROW_LIMIT = 4000;
 // A page at this size is drawn no more (programme-state.cjs), so first numbers never take one there.
 const PAGE_ROOM = DEFAULT_THRESHOLD - 1;
-class PageWriter extends pages.PageWriter { constructor(options) { super({ ...options, withoutBlocks: text => withoutBlocks(text).replace(NUMBERS, '') }); } }
+class PageWriter extends pages.PageWriter { constructor(options) { super({ ...options, outside: outsideBlocks }); } }
 
 // Every write a controller command makes to a page's own text goes through this writer.
 function pageWriter(context, deps) {
