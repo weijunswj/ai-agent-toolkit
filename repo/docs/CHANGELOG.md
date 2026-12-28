@@ -1,5 +1,19 @@
 # Toolkit Changelog
 
+## 3.357.17
+
+### Changed
+
+- **Programme saves:** the call right after a save now also reads the task's issue and comments, both pages and who holds the programme. An `update` or `return` starts `gh` 8 times instead of 11, an `assign` 13 instead of 16.
+
+### Fixed
+
+- **Handover file:** its store's privacy is read again with every late re-read of a page, so the file never goes out on an older answer.
+- **`row-write`:** a line another writer put at the end of a page, or a word in its first text, at the moment of the command's own edit is now put back. Headings inside the drawn blocks hid its place, also when the command ran again. What goes back stays on its side of every drawn block, so a new DONE WHEN row still counts.
+- **The closing check notices a body file that a shell of the same command writes:** `sh -c '...' > body.md; gh pr edit 5 --body-file body.md` was read with the file as it stood before, and passed. It is refused as `... > body.md; gh pr edit ...` always was. A log beside the body file (`> body.md.log`) stops nothing, and an approved merge still counts. A gate chat's verdict file is read the same way.
+- **A Codex list of words that starts `ash`, `fish` or `rbash` hides no close behind the script's own name:** the first word behind the script was read as a program, so `echo`, `cat` or `git` there hid the rest.
+- **A shell anywhere in a `>( )` counts as reading what is written there:** `echo '...' | tee >(ls; sh)` passed the launch check and the closing check, as did `tee >(xargs env)`, `> >(ls; sh)` and a group's output into `> >(sh)`. `xargs` with only a program that starts another one (`echo '...' | xargs env`, `| xargs watch`) counts as running its input. A shell behind a condition that is a group (`| if (ls); then sh; fi`) counts too. Logging into `>(tee log)` passes as before.
+
 ## 3.357.16 (Action updates reach Toolkit's own templates)
 
 ### Changed
