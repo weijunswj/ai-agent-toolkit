@@ -37,7 +37,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const { spawnSync } = require('node:child_process');
 const { quoted, saidUnits, scriptUnits, takenBackSince } = require('./toolkit-memory-tidy-words.cjs');
-const quotedPath = at => require('./toolkit-printed-path.cjs').quotedPath(at);
+const quotedPath = at => { try { return require('./toolkit-printed-path.cjs').quotedPath(at); } catch { return `"${at}"`; } };
 
 const SCHEMA = 'toolkit-memory-tidy-removed/1';
 const MANIFEST_SCHEMA = 'toolkit-memory-tidy-backup/1';

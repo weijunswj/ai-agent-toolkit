@@ -148,22 +148,62 @@ test('red-first: the commands the Codex setup expects name its folder, whatever 
 
 const scripts = () => execFileSync('git', ['-C', root, 'ls-files', '-z', '--', 'repo/scripts/*.cjs', 'skills/*.cjs'], { encoding: 'utf8', windowsHide: true }).split('\0').filter(file => file && fs.existsSync(path.join(root, file)));
 
-test('red-first: damage to the file that quotes a path stops no script from loading, and three hooks load no Toolkit file at their top', () => {
-  const users = scripts().filter(file => !file.endsWith('/toolkit-printed-path.cjs') && fs.readFileSync(path.join(root, file), 'utf8').includes('toolkit-printed-path.cjs'));
-  const hooks = ['claude', 'codex'].flatMap(host => [...fs.readFileSync(path.join(root, `repo/contracts/toolkit-local-bridge/${host}-plugin/hooks/hooks.json`), 'utf8').matchAll(/([\w-]+\.cjs)/g)].map(match => match[1]));
-  const files = [...new Set([...users, ...scripts().filter(file => hooks.includes(path.basename(file)))])].map(file => path.join(root, file));
-  assert.ok(users.length > 40 && files.length > users.length, 'the scripts are listed');
-  // [the damage, what loading the file then does]: zeroed or cut off, empty, and one that throws.
-  for (const [damage, act] of [['zeroed', 'throw new SyntaxError("damaged")'], ['empty', 'return {}'], ['throws', 'throw new Error("damaged")']]) {
-    const code = `const Module = require('node:module'), load = Module._load, failed = [], own = {}; let now;
-      Module._load = function (request, parent, main) { if (/toolkit-printed-path/.test(request)) { ${act}; } if (parent?.filename === now && request.startsWith('.')) (own[now] ||= []).push(request); return load.call(this, request, parent, main); };
-      for (now of process.argv.slice(1)) { try { require(now); } catch (error) { failed.push(now + ': ' + error.message); } }
-      process.stdout.write('\\n' + JSON.stringify({ failed, own }), () => process.exit(0));`;
-    const ran = spawnSync(process.execPath, ['-e', code, ...files], { encoding: 'utf8', input: '', windowsHide: true, timeout: 60000 });
-    const { failed, own } = JSON.parse(ran.stdout.trim().split('\n').at(-1) || 'null') ?? { failed: [ran.stderr], own: {} };
-    assert.deepEqual(failed, [], damage);
-    for (const hook of ['toolkit-governance-hook', 'toolkit-claude-gate-launch-hook', 'toolkit-lookup-prompt-hook']) assert.deepEqual(own[path.join(root, 'repo', 'scripts', `${hook}.cjs`)] ?? [], [], hook);
+// The one way a script takes a quoting function: where it makes the line, with what stands in while the file is damaged.
+const QUOTING = 'toolkit-printed-path';
+const TAKES = /^const (quotedPath|quotedWord) = at => \{ try \{ return require\('(?:\.\/|\.\.\/\.\.\/\.\.\/repo\/scripts\/)toolkit-printed-path\.cjs'\)\.\1\(at\); \} catch \{ return `"\$\{at\}"`; \} \};$/;
+// The lines of a script that name the file in any other way.
+const otherWays = text => text.split(/\r?\n/).filter(line => line.includes(QUOTING) && !/^\s*\/\//.test(line) && !TAKES.test(line));
+// [the damage, what is left of the file; null: it is gone]
+const DAMAGE = [
+  ['whole', whole => whole], ['zeroed', whole => Buffer.alloc(whole.length)], ['cut in half', whole => whole.subarray(0, whole.length >> 1)],
+  ['cut before its exports', whole => whole.subarray(0, whole.indexOf('module.exports'))], ['empty', () => ''], ['throws while it loads', () => 'throw new Error("damaged");'],
+  ['no function in it', () => 'module.exports = Object.freeze({ quotedPath: null });'], ['gone', null],
+];
+// Runs in a process of its own: every script loads with the real file replaced, then each line that takes a function is asked.
+const ASKS = `const Module = require('node:module'), fs = require('node:fs');
+  const { stand, files, takes, asked } = JSON.parse(fs.readFileSync(0, 'utf8')), find = Module._resolveFilename, load = Module._load, failed = [], own = {}, answers = {};
+  Module._resolveFilename = function (request, ...rest) { return /toolkit-printed-path/.test(request) ? stand : find.call(this, request, ...rest); };
+  Module._load = function (request, parent, main) { if (parent?.filename && request.startsWith('.')) (own[parent.filename] ||= []).push(request); return load.call(this, request, parent, main); };
+  for (const file of files) { try { require(file); } catch (error) { failed.push(file + ': ' + error.message); } }
+  const atTop = structuredClone(own);
+  for (const [file, name, line] of takes) { try { answers[file + ' ' + name] = asked.map(new Function('require', line + '; return ' + name)(Module.createRequire(file))); } catch (error) { answers[file + ' ' + name] = error.message; } }
+  process.stdout.write('\\n' + JSON.stringify({ failed, atTop, answers }), () => process.exit(0));`;
+
+test('red-first: with the file that quotes a path damaged every script loads and puts plain double quotes round it, and three hooks load no Toolkit file at their top', async (t) => {
+  const texts = scripts().filter(file => !file.endsWith(`/${QUOTING}.cjs`)).map(file => [path.join(root, file), fs.readFileSync(path.join(root, file), 'utf8')]);
+  assert.deepEqual(texts.flatMap(([file, text]) => otherWays(text).map(line => `${path.relative(root, file)}: ${line.trim().slice(0, 160)}`)), [], 'each script takes it in the one way');
+  const takes = texts.flatMap(([file, text]) => text.split(/\r?\n/).filter(line => TAKES.test(line)).map(line => [file, TAKES.exec(line)[1], line]));
+  // Loading these runs nothing: they have a guard, or only export.
+  const files = texts.filter(([, text]) => /require\.main\s*[!=]==?\s*module/.test(text) || (/^(?:module\.)?exports\b/m.test(text) && !text.startsWith('#!'))).map(([file]) => file);
+  assert.ok(takes.length > 50 && files.length > 400, 'the scripts are listed');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tk-damaged-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const whole = fs.readFileSync(path.join(root, 'repo', 'scripts', `${QUOTING}.cjs`));
+  const asked = ['C:/Users/me/code', 'C:/Users/me and you/code', '/srv/cost$', '<its manifest>'];
+  for (const [index, [damage, left]] of DAMAGE.entries()) {
+    await t.test(damage, () => {
+      const stand = path.join(dir, `${index}.cjs`);
+      if (left) fs.writeFileSync(stand, left(whole));
+      const ran = spawnSync(process.execPath, ['-e', ASKS], { encoding: 'utf8', input: JSON.stringify({ stand, files, takes, asked }), windowsHide: true, timeout: 60000 });
+      const { failed, atTop, answers } = JSON.parse(ran.stdout.trim().split('\n').at(-1) || 'null') ?? { failed: [ran.error?.message || ran.stderr], atTop: {}, answers: {} };
+      assert.deepEqual(failed, []);
+      const right = name => asked.map(damage === 'whole' ? { quotedPath, quotedWord }[name] : at => `"${at}"`);
+      assert.deepEqual(answers, Object.fromEntries(takes.map(([file, name]) => [`${file} ${name}`, right(name)])));
+      for (const hook of ['toolkit-governance-hook', 'toolkit-claude-gate-launch-hook', 'toolkit-lookup-prompt-hook']) assert.deepEqual(atTop[path.join(root, 'repo', 'scripts', `${hook}.cjs`)] ?? [], [], hook);
+    });
   }
+});
+
+// The break list of that search, how the next script could name the file: [the line, is it found]
+test('a script that takes a quoting function in any other way is found', () => {
+  const line = "const quotedPath = at => { try { return require('./toolkit-printed-path.cjs').quotedPath(at); } catch { return `\"${at}\"`; } };";
+  for (const [named, right] of [
+    [line, false], [line.replaceAll('quotedPath', 'quotedWord'), false], [line.replace('./', '../../../repo/scripts/'), false], ['// see toolkit-printed-path.cjs', false],
+    ["const quotedPath = at => require('./toolkit-printed-path.cjs').quotedPath(at);", true], ["const { quotedPath } = require('./toolkit-printed-path.cjs');", true],
+    ["const quoting = require('./toolkit-printed-path');", true], ["const quoting = () => require(path.join(__dirname, 'toolkit-printed-path.cjs'));", true],
+    [line.replace('.quotedPath(at)', '.quotedWord(at)'), true], [line.replace('`"${at}"`', '`${at}`'), true], [line.replace('`"${at}"`', 'null'), true],
+    [`${line} const more = require('./toolkit-printed-path.cjs');`, true], [`  ${line}`, true],
+  ]) assert.equal(otherWays(named).length === 1, right, named);
 });
 
 test('no Toolkit script puts quotes round a path itself, or leaves it bare, in a command it prints', () => {

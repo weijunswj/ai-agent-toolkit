@@ -57,7 +57,7 @@
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
-const quotedPath = at => require('./toolkit-printed-path.cjs').quotedPath(at);
+const quotedPath = at => { try { return require('./toolkit-printed-path.cjs').quotedPath(at); } catch { return `"${at}"`; } };
 
 const SCHEMA = 'toolkit.gate-chat.v1';
 const GATES = Object.freeze(['G0', 'G1', 'G2']);

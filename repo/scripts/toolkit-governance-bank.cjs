@@ -37,7 +37,7 @@ const { managedScript } = require('./toolkit-user-state.cjs');
 const { notOwner, refusal, sayOnce } = require('./toolkit-message-sender.cjs');
 const { UnheardReply } = require('./toolkit-governance-unheard.cjs');
 const { OwnerWords, REMOVE_QUESTION } = require('./toolkit-governance-words.cjs');
-const quotedPath = at => require('./toolkit-printed-path.cjs').quotedPath(at);
+const quotedPath = at => { try { return require('./toolkit-printed-path.cjs').quotedPath(at); } catch { return `"${at}"`; } };
 
 const BANK_HOST = 'governance';
 // What a yes to Turn on also covers: the settings Toolkit adds on its own after the merge

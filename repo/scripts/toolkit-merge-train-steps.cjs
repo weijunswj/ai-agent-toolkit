@@ -4,8 +4,8 @@
 // pull request lines of a stacked or rebuilt train, and what happens to each pull request a build or
 // join leaves off, and why join refuses a stacked train. Text only: nothing here reads Git or GitHub.
 const { LandingCommands } = require('./toolkit-landing-commands.cjs'); // its steps' commands, by installed path
-const quotedPath = at => require('./toolkit-printed-path.cjs').quotedPath(at);
-const quotedWord = at => require('./toolkit-printed-path.cjs').quotedWord(at);
+const quotedPath = at => { try { return require('./toolkit-printed-path.cjs').quotedPath(at); } catch { return `"${at}"`; } };
+const quotedWord = at => { try { return require('./toolkit-printed-path.cjs').quotedWord(at); } catch { return `"${at}"`; } };
 const commands = new LandingCommands();
 
 // Build's reason for a member that conflicts, which every reader matches by its start (landing-route.cjs
