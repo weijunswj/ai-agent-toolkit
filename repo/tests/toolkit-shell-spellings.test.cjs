@@ -258,6 +258,104 @@ const PLACES = {
     ['pppp pppp rrrr', 'pppp pppp rrrr', "echo 'X' | sh -c 'tee' >(cat) >(wc -l)"], // passes
     ['pppp pppp pppp', 'pppp pppp pppp', "echo 'git status' | ash -c 'tee' >(sh)"], // passes
   ],
+  'a shell anywhere in a >(...) reads what is written there': [
+    ['pppp pppp rrrr', 'rrrp rrrp rrrr', "echo 'X' | tee >(ls; sh)"],
+    ['pppp pppp rrrr', 'rrrp rrrp rrrr', "echo 'X' | tee f >(cat; sh) && ls"],
+    ['pppp pppp pppp', 'rrrp rrrp rrrp', "echo 'X' | tee >(cat > log; . /dev/stdin)"],
+    ['pppp pppp rrrr', 'rrrp rrrp rrrr', "echo 'X' > >(ls; sh)"],
+    ['pppp pppp rrrr', 'rrrp rrrp rrrr', "echo 'X' &> >(true && bash -s)"],
+    ['pppp pppp rrrr', 'rrrp rrrp rrrr', "printf '%s\\n' 'X' | tee -a f >(sleep 1; exec sh) > log"],
+    ['pppp pppp pppp', 'rrrp rrrp rrrp', "echo 'X' | tee >(while read -r l; do $l; done)"],
+    ['pppp pppp rrrr', 'rrrp rrrp rrrr', "echo 'X' | tee >(read -r l; sh -c \"$l\")"],
+    ['pppp pppp rrrr', 'rrrp rrrp rrrr', "echo 'X' | tee >(if true; then sh; fi)"],
+    ['pppp pppp rrrr', 'rrrp rrrp rrrr', "echo 'X' | tee >({ ls; sh; })"],
+    ['rrrr rrrr rrrr', 'rrrr rrrr rrrr', "echo 'X' | tee >((ls; sh) | cat)"],
+    ['pppp pppp rrrr', 'rrrp rrrp rrrr', "echo 'X' | tee >(ls; cat | sh)"],
+    ['pppp pppp rrrr', 'rrrp rrrp rrrr', "echo 'X' | tee >(ls; sudo sh)"],
+    ['pppp pppp rrrr', 'rrrp rrrp rrrr', "echo 'X' | tee >(ls; sh -c 'ls; sh')"],
+    ['pppp pppp pppp', 'rrrp rrrp rrrp', "echo 'X' | tee >(ls; env -S 'sh -s' a)"],
+    ['pppp pppp rrrr', 'rrrp rrrp rrrr', "echo 'X' | env -S 'tee f' >(ls; sh)"],
+    ['pppp pppp rrrr', 'rrrp rrrp rrrr', "echo 'X' | sh -c 'tee' >(ls; sh)"],
+    ['pppp pppp rrrr', 'rrrp rrrp rrrr', "echo 'X' | sh -c 'ls; tee' >(ls; sh)"],
+    ['pppp pppp rrrr', 'rrrr rrrr rrrr', "sh -c \"echo 'X' | tee >(ls; sh)\""],
+    ['pppp pppp rrrr', 'rrrp rrrp rrrr', "sh -c \"echo 'X'\" > >(ls; sh)"],
+    ['pppp pppp rrrr', 'rrrp rrrp rrrr', "eval \"echo 'X'\" > >(ls; sh)"],
+    ['pppp pppp rrrr', 'rrrp rrrp rrrr', "a=$(echo 'X' | tee >(ls; sh))"],
+    ['pppp pppp rrrr', 'rrrp rrrp rrrr', "echo a | tee >(ls; sh); echo 'X' | tee >(ls; sh)"],
+    ['pppp pppp rrrr', 'rrrp rrrp rrrr', "echo 'X' | tee >(ls; tee log) | cat; echo 'X' | tee >(ls; sh)"],
+    ['pppp pppp rrrr', 'rrrp rrrp rrrr', "cat <<< 'X' | tee >(ls; sh)"],
+    ['rrrr rrrr rrrr', 'rrrr rrrr rrrr', "cat <<A | tee >(ls; sh)\nX\nA"],
+    ['pppp pppp rrrr', 'rrrp rrrp rrrr', "true | echo 'X' | tee >(ls; sh"],
+    ['pppp pppp rrrr', 'rrrp rrrp rrrr', "echo \"it's\" | cat; echo 'X' | tee >(ls; sh)"],
+    ['pppp pppp pppp', 'pppp pppp pppp', "echo 'X' | tee >(ls; tee log)"], // passes
+    ['pppp pppp pppp', 'pppp pppp pppp', "echo 'X' > >(tee log) 2> >(tee err >&2)"], // passes
+    ['pppp pppp pppp', 'pppp pppp pppp', "echo 'X' | tee >(tee log | cat)"], // passes
+    ['pppp pppp rrrr', 'pppp pppp rrrr', "echo 'X' | tee >(ls; bash notify.sh)"], // passes
+    ['pppp pppp pppp', 'pppp pppp pppp', "echo 'X' > >(while read -r l; do echo \"$l\"; done)"], // passes
+    ['pppp pppp rrrr', 'pppp pppp rrrr', "echo 'X' | tee log; ls > >(ls; sh)"], // passes
+    ['pppp pppp pppp', 'pppp pppp pppp', "echo 'git status' | tee >(ls; sh)"], // passes
+    ['pppp pppp pppp', 'pppp pppp pppp', "echo 'X' | tee >(grep a > f) >(wc -l)"], // passes
+  ],
+  'a second >(...), one in another and one behind a group are given it too': [
+    ['pppp pppp rrrr', 'rrrp rrrp rrrr', "echo 'X' | tee >(ls) >(ls; sh)"],
+    ['pppp pppp rrrr', 'rrrp rrrp rrrr', "echo 'X' | tee >(cat) a >(ls) b >(ls; sh) c"],
+    ['rrrr rrrr rrrr', 'rrrr rrrr rrrr', "echo 'X' | tee >(sh) >(ls; sh)"],
+    ['pppp pppp rrrr', 'rrrp rrrp rrrr', "echo 'X' > >(ls) > >(ls; sh)"],
+    ['pppp pppp rrrr', 'rrrp rrrp rrrr', "echo 'X' > >(tee log) 2> >(ls; sh)"],
+    ['pppp pppp rrrr', 'rrrp rrrp rrrr', "echo 'X' | tee >(echo a | tee >(cat)) >(ls; sh)"],
+    ['pppp pppp rrrr', 'rrrp rrrp rrrr', "echo 'X' | tee >(tee >(ls; sh))"],
+    ['pppp pppp rrrr', 'rrrp rrrp rrrr', "echo 'X' | tee >(ls; tee >(ls; sh))"],
+    ['rrrr rrrr rrrr', 'rrrr rrrr rrrr', "echo 'X' | (ls; tee >(ls; sh))"],
+    ['rrrr rrrr rrrr', 'rrrr rrrr rrrr', "echo 'X' | (ls; tee >(ls) >(sh))"],
+    ['rrrr rrrr rrrr', 'rrrr rrrr rrrr', "echo 'X' | tee >(ls; cat) | (ls; sh)"],
+    ['rrrr rrrr rrrr', 'rrrr rrrr rrrr', "echo 'X' | tee >(cat) b | sh -c 'ls; sh'"],
+    ['pppp pppp rrrr', 'rrrp rrrp rrrr', "(echo 'X') > >(sh)"],
+    ['pppp pppp rrrr', 'rrrp rrrp rrrr', "(ls; echo 'X') 2>&1 > >(ls; sh)"],
+    ['pppp pppp rrrr', 'rrrp rrrp rrrr', "{ echo 'X'; ls; } > >(cat) 2> >(sh)"],
+    ['pppp pppp rrrr', 'rrrp rrrp rrrr', "if true; then echo 'X'; fi > >(sh)"],
+    ['rrrr rrrr rrrr', 'rrrr rrrr rrrr', "ls > >(echo 'X' | sh -c 'ls; sh')"],
+    ['pppp pppp rrrr', 'rrrr rrrr rrrr', "ls | (echo 'X' | sh -c 'ls; sh')"],
+    ['pppp pppp rrrr', 'rrrp rrrp rrrr', "(echo a) > >(sh); (echo 'X') > >(sh)"],
+    ['rrrr rrrr rrrr', 'rrrr rrrr rrrr', "ls | tee >(echo 'X' >(cat) b | sh)"],
+    ['pppp pppp pppp', 'pppp pppp pppp', "(echo 'X') > >(tee log)"], // passes
+    ['pppp pppp pppp', 'pppp pppp pppp', "(echo 'X'; ls) > >(tee log) 2> >(tee err)"], // passes
+    ['pppp pppp rrrr', 'pppp pppp rrrr', "ls | tee >(echo 'X') >(sh)"], // passes
+    ['pppp pppp rrrr', 'pppp pppp rrrr', "(echo 'X'; true); ls > >(ls; sh)"], // passes
+    ['pppp pppp rrrr', 'pppp pppp rrrr', "ls > >(echo 'X' | sh -c 'ls; tee log')"], // passes
+  ],
+  'xargs with only a program that starts another one runs its input': [
+    ['pppp pppp pppp', 'rrrr rrrr rrrr', "echo 'X' | xargs env"],
+    ['pppp pppp pppp', 'rrrr rrrr rrrr', "echo 'X' | tee >(xargs env)"],
+    ['pppp pppp pppp', 'rrrr rrrr rrrr', "echo 'X' > >(xargs env)"],
+    ['pppp pppp pppp', 'rrrr rrrr rrrr', "echo 'X' | (ls; xargs env)"],
+    ['pppp pppp pppp', 'rrrr rrrr rrrr', "echo 'X' | tee >(ls; xargs -0 env A=b) | cat"],
+    ['pppp pppp pppp', 'rrrr rrrr rrrr', "echo 'X' | nohup xargs -n 9 nice -n 3"],
+    ['pppp pppp pppp', 'rrrr rrrr rrrr', "echo 'X' | xargs env > log 2>&1"],
+    ['pppp pppp pppp', 'rrrr rrrr rrrr', "echo 'X' | xargs env > >(tee log)"],
+    ['pppp pppp pppp', 'rrrr rrrr rrrr', "echo 'X' | /usr/bin/xargs /usr/bin/env -i"],
+    ['pppp pppp rrrr', 'rrrr rrrr rrrr', "echo 'X' | sh -c 'xargs env'"],
+    ['pppp pppp pppp', 'rrrr rrrr rrrr', "echo 'X' | env -S 'xargs env'"],
+    ['pppp pppp pppp', 'rrrr rrrr rrrr', "echo 'X' | tee >(xargs setsid)"],
+    ['pppp pppp pppp', 'rrrr rrrr rrrr', "echo 'X' | xargs; echo 'X' | xargs env"],
+    ['pppp pppp pppp', 'rrrp rrrp rrrp', "xargs env <<< 'X'"],
+    ['pppp pppp pppp', 'rrrr rrrr rrrr', "echo 'X' | xargs timeout 9"],
+    ['pppp pppp pppp', 'pppp pppp pppp', "echo 'X' | xargs"], // passes
+    ['pppp pppp pppp', 'pppp pppp pppp', "echo 'X' | xargs -n1"], // passes
+    ['pppp pppp pppp', 'pppp pppp pppp', "echo 'X' | xargs echo env"], // passes
+    ['pppp pppp pppp', 'pppp pppp pppp', "echo 'X' | xargs env ls"], // passes
+    ['pppp pppp pppp', 'pppp pppp pppp', "echo 'X' | tee >(xargs > log)"], // passes
+    ['pppp pppp pppp', 'pppp pppp pppp', "echo 'X' | grep xargs env"], // passes
+    ['pppp pppp pppp', 'pppp pppp pppp', "echo 'git status' | xargs env"], // passes
+    ['pppp pppp pppp', 'pppp pppp pppp', "echo 'X' > log; ls | xargs env"], // passes
+  ],
+  'the same text run twice has an input for each run': [
+    ['pppp pppp rrrr', 'rrrr rrrr rrrr', "sh -c 'cat | (ls; sh)'; echo 'X' | sh -c 'cat | (ls; sh)'"],
+    ['rrrr rrrr rrrr', 'rrrr rrrr rrrr', "sh -c 'tee >(sh)'; echo 'X' | sh -c 'tee >(sh)'"],
+    ['rrrr rrrr rrrr', 'rrrr rrrr rrrr', "sh -c 'tee >(ls) >(ls; sh)'; echo 'X' | sh -c 'tee >(ls) >(ls; sh)' && ls"],
+    ['rrrr rrrr rrrr', 'rrrr rrrr rrrr', "echo a | sh -c 'tee >(ls; sh)'; sh -c 'tee >(ls; sh)'; echo 'X' | sh -c 'tee >(ls; sh)'"],
+    ['pppp pppp rrrr', 'pppp pppp rrrr', "echo 'X' | sh -c 'tee >(cat)'; sh -c 'tee >(cat)'"], // passes
+    ['pppp pppp rrrr', 'pppp pppp rrrr', "sh -c 'cat | (ls; cat)'; echo 'X' | sh -c 'cat | (ls; cat)'"], // passes
+  ],
   'gaps the Bridge doc names': [
     ['pppp pppp rrrr', 'pppp pppp rrrr', "echo 'X' | sh ${x%% #*}"],
     ['pppp pppp pppp', 'pppp pppp pppp', "env -S \"$s\" -c 'X'"],
@@ -281,6 +379,12 @@ const PLACES = {
     ['pppp pppp rrrr', 'pppp pppp rrrr', "Write-Output --% \"a|b <<A\nX\nA"],
     ['pppr pppr rrrr', 'pppr pppr rrrr', "Write-Output \\' <<A '\nX\nA"],
     ['pppr prrr rrrr', 'pppr prrr rrrr', "Write-Output \\\"<<A\"\nX\nA"],
+    ['pppp pppp rrrr', 'pppp pppp rrrr', "echo 'X' | cat <(sh)"],
+    ['pppp pppp rrrr', 'pppp pppp rrrr', "sh <<A > >(sh)\necho 'X'\nA"],
+    ['pppp pppp rrrr', 'pppp pppp rrrr', "echo \"echo 'X'\" | sh | sh"],
+    ['pppp pppp rrrr', 'pppp pppp rrrr', "xargs env <<A\nX\nA"],
+    ['pppp pppp rrrr', 'pppp pppp rrrr', "echo 'X' | xargs -I{} sh -c '{}'"],
+    ['pppp pppp pppp', 'pppp pppp pppp', "echo 'X' | xargs -I{} env {}"],
   ],
 };
 const answers = (ctx, form) => `${held(ctx, form.replaceAll('X', LAUNCH))} ${closes(form.replaceAll('X', CLOSE))} ${held(ctx, form.replaceAll('X', PUSH))}`;

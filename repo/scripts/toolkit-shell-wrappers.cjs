@@ -91,5 +91,10 @@ function unwrap(command, wrappers = WRAPPERS) {
   if (!rest.length && linux) rest.push('sh');
   return { words: rest, expanding: command.expanding.slice(at), movesTarget, hidden, past, script, scriptExpanding };
 }
+// Whether xargs hands its input to a program that only starts another (`xargs env`) in these words: with no program behind it, the input is what runs.
+function runsGiven(words) {
+  const at = words.findIndex(word => programName(word) === 'xargs');
+  return at >= 0 && words.slice(at + 1).some(word => Object.hasOwn(MORE_WRAPPERS, programName(word)));
+}
 
-module.exports = Object.freeze({ ENV_SPLITS, MORE_WRAPPERS, RUNNERS, programName, shortens, unwrap, valueFollows });
+module.exports = Object.freeze({ ENV_SPLITS, MORE_WRAPPERS, RUNNERS, programName, runsGiven, shortens, unwrap, valueFollows });

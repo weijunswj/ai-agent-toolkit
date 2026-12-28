@@ -29,7 +29,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { Onward, bashWaits, continuedReadings, documentsIn, runAt, settledReadings, settledText, splitAsShell, waysOf, withEdits } = require('./toolkit-shell-layout.cjs');
 const { REDIRECTION, SHELLS, TAKES_FILE, expressionWords, inOrder, lastPart, readsStdin, redirectsLast, textsRun } = require('./toolkit-shell-piped.cjs');
-const { ENV_SPLITS, MORE_WRAPPERS, RUNNERS, programName, shortens, unwrap, valueFollows } = require('./toolkit-shell-wrappers.cjs');
+const { ENV_SPLITS, MORE_WRAPPERS, RUNNERS, programName, runsGiven, shortens, unwrap, valueFollows } = require('./toolkit-shell-wrappers.cjs');
 
 // Every tool that runs a command line. A new one goes here and in the Claude attribution hook's
 // matcher; repo/tests/toolkit-shell-call.test.cjs fails when a known command tool is missing.
@@ -175,7 +175,8 @@ const PLAIN_WORD = /^[A-Za-z0-9_@%+=:,./-]+$/;
 // is the group's value, which this reader does not see. One whose output a `|` hands on is marked `pipes`, and so is each
 // command of a group that a `|` follows, in parentheses or in bash's if, case and loops, whatever redirections stand between
 // (`(cat; true) 2>&1 | sh`). Each command of a group that stands behind a `|` holds the same `fed`, an object of that group's own:
-// any of them may read what was piped to it (`loop` says PowerShell's % or ? opened it). One in several such groups holds the innermost one's. A command that stands behind a
+// any of them may read what was piped to it (`loop` says PowerShell's % or ? opened it), and so does each in a `>( )`, which reads what is
+// written there (`after` is the `fed` of the one before it in the same command, which is given the same: `tee >(ls) >(sh)`); a group that writes there itself (`(echo a; ls) > >(sh)`) is marked `writes`. One in several such groups holds the innermost one's. A command that stands behind a
 // `|` itself is marked `behind`. `line` counts the lines the commands start on, a line that a |, && or || carries on as one with the next.
 // By default a backtick escapes the next character, as PowerShell reads it, so one reading stands for
 // both shells. `backtickSpans` (a bash-only reading, never with `powershell`) reads a backtick span as
@@ -201,12 +202,12 @@ function shellCommands(text, { powershell = false, uncertainShell = false, cmd =
   // nothing but words after it (-1 for none).
   // `piped` gives where the marked commands from a place on end, so groups inside one another are marked once. `behind` says a
   // `|` stands before the command under way.
-  const groups = []; let ended = -1; const piped = new Map(); let behind = false; let fed = null; let line = 0; let carries = false;
-  const openGroup = (from, end, stands, loop = false) => { groups.push({ from, around: fed, end, cases: (end && groups.at(-1)?.end ? groups.at(-1).cases : 0) + (end === 'esac' ? 1 : 0) }); if (stands) fed = { loop }; };
-  const closeGroup = () => { const group = groups.pop(); fed = group.around; return group.from; };
+  const groups = []; let ended = -1; const piped = new Map(); let behind = false; let fed = null; let before = null; let line = 0; let carries = false;
+  const openGroup = (from, end, stands, loop = false, writes = null) => { groups.push({ from, around: fed, end, writes, cases: (end && groups.at(-1)?.end ? groups.at(-1).cases : 0) + (end === 'esac' ? 1 : 0) }); if (writes || stands) fed = { loop, ...writes }; };
+  const closeGroup = () => { const group = groups.pop(); before = group.writes && fed; fed = group.around; return group.from; };
   // A word ends the group it belongs to alone: in a case, `fi)` is a pattern. esac ends what a pattern such as `if)` seemed to open.
   const endsGroup = word => { const group = groups.at(-1); if (!group?.end) return false; if (word === 'esac' && group.cases) { while (groups.at(-1).end !== word) closeGroup(); return true; } return group.end === word; };
-  const finishCommand = (opensGroup = false, pipes = false) => {
+  const finishCommand = (opensGroup = false, pipes = false, writes = false) => {
     finishWord();
     const stands = behind; if (words.length) { behind = false; carries = false; }
     if (!powershell && !cmd && words.length) {
@@ -219,10 +220,13 @@ function shellCommands(text, { powershell = false, uncertainShell = false, cmd =
       for (let at = ended; at < commands.length; at = onward.to(piped.get(at) ?? at + 1)) commands[at].pipes = true;
       piped.set(ended, commands.length);
     }
+    const after = ended >= 0 && before;
+    if (writes && ended >= 0 && !after) for (let at = ended; at < commands.length; at += 1) commands[at].writes = true;
     ended = -1;
-    // What opens the group stands in it for what is piped to it (`| % { iex $_ }`), but for a file made of one (`| tee >(sh)`).
-    if (opensGroup) { openGroup(commands.length + (words.length ? 1 : 0), '', stands && !/^[<>]$/.test(words.at(-1) || ''), LOOP_BLOCK.test(words[0] || '')); behind = false; }
-    if (words.length) commands.push({ words, offsets, expanding, line, ...(opensGroup ? { opensGroup } : {}), ...(pipes ? { pipes } : {}), ...(fed ? { fed } : {}), ...(stands ? { behind: true } : {}) });
+    // What opens the group stands in it for what is piped to it (`| % { iex $_ }`), but for a file made of one (`| cat <(sh)`, `| tee >(sh)`).
+    const around = fed;
+    if (opensGroup) { openGroup(commands.length + (words.length ? 1 : 0), '', stands && !/^[<>]$/.test(words.at(-1) || ''), LOOP_BLOCK.test(words[0] || ''), writes && { after }); behind = false; }
+    if (words.length) commands.push({ words, offsets, expanding, line, ...(opensGroup ? { opensGroup } : {}), ...(pipes ? { pipes } : {}), ...((writes ? around : fed) ? { fed: writes ? around : fed } : {}), ...(stands ? { behind: true } : {}), ...(writes ? { writes } : {}) });
     words = []; offsets = []; expanding = [];
     if (pipes) behind = true;
   };
@@ -277,7 +281,7 @@ function shellCommands(text, { powershell = false, uncertainShell = false, cmd =
       continue;
     }
     if (char === ';' || char === '|' || char === '\n' || char === '(' || char === ')' || (char === '&' && next === '&')) {
-      finishCommand(char === '(', char === '|' && next !== '|');
+      finishCommand(char === '(', char === '|' && next !== '|', !powershell && !cmd && char === '(' && started && redirectAt === index - 1 && text[redirectAt] === '>');
       if (char === '\n') line += carries ? 0 : 1; else if (char === '|' || char === '&') carries = true;
       if (char === ')') { while (groups.at(-1)?.end) closeGroup(); if (groups.length) ended = closeGroup(); }
       if ((char === '|' || char === '&') && next === char) index += 1;
@@ -1130,11 +1134,12 @@ function documentScript(script, docs) {
 }
 // The commands `inner` of what `command` runs, where it stands. What a shell runs writes where the shell does, so a pipe behind it is theirs too
 // (`cmd /c more | bash`), and so is a program it writes to (`ash -c 'tee' >(sh)`: `opens`). What stands behind a | hands its input to the shell
-// in its script (`| sh -c 'true; sh'`), as a group does, but for a group in that script with an input of its own. The files the shell writes to
+// in its script (`| sh -c 'true; sh'`), as a group does (one of its own, in a group too), but for a group in that script with an input of its own. The files the shell writes to
 // (`into`) are theirs as well, and a script with no command in it still opens them. Named failure: a body file that a shell's own output went into
 // (`sh -c 'gen' > b.md; gh pr edit 5 --body-file b.md`) was read as it stood before the command.
-function inPlaceOf({ words, opensGroup, pipes, behind, fed = behind && {} }, inner, into) {
-  const opens = opensGroup && words.at(-1) === '>'; const commands = inner.length || !into.length ? inner : [{ words: [], expanding: [], docs: new Map() }];
+function inPlaceOf({ words, opensGroup, writes, pipes, behind, fed: around }, inner, into) {
+  const fed = behind ? { after: around } : around;
+  const opens = writes || (opensGroup && words.at(-1) === '>'); const commands = inner.length || !into.length ? inner : [{ words: [], expanding: [], docs: new Map() }];
   return pipes || opens || fed || into.length ? commands.map(one => ({ ...one, ...(pipes ? { pipes } : {}), ...(opens ? { opens } : {}), ...(fed ? { fed: one.fed || fed, called: true } : {}), ...(into.length ? { into: [...(one.into || []), ...into] } : {}) })) : commands;
 }
 // Whether the word of a command at `at` opens a redirection, written as one in `raw`, and the files that a command's redirections write to.
@@ -1197,12 +1202,18 @@ function executableCommands(text, depth = 0, context = {}) {
   const spent = reads.get(key);
   if (spent && braces.left > spent.left && placements.steps >= spent.steps && placements.chars >= spent.chars) {
     braces.left -= spent.left; placements.steps -= spent.steps; placements.chars -= spent.chars;
-    return spent.commands;
+    return ownGroups(spent.commands);
   }
   const { left } = braces; const { steps, chars } = placements;
   const commands = readCommands(text, depth, context);
   reads.set(key, { commands, left: left - braces.left, steps: steps - placements.steps, chars: chars - placements.chars });
   return commands;
+}
+// The commands of a text read before, in groups of their own (`fed`): the same text run a second time is given an input of its own. Named failure:
+// `sh -c 'cat | (ls; sh)'; echo '...' | sh -c 'cat | (ls; sh)'` passed, since the second group was taken for the first.
+function ownGroups(commands) {
+  const own = new Map(commands.filter(one => one.fed).map(({ fed }) => [fed, { ...fed }])); for (const fed of own.values()) fed.after = own.get(fed.after);
+  return commands.map(one => (one.fed ? { ...one, fed: own.get(one.fed) } : one));
 }
 function readCommands(text, depth, context) {
   if (context.uncertainShell || context.cmd) text = text.replace(/\^\r?\n/g, ' ');
@@ -1249,7 +1260,8 @@ function readCommands(text, depth, context) {
     }
     // What env splits is env's own words again, with those behind it (`env -S 'sh -c' 'gh ...'`), and is read alone too.
     if (unwrapped.script !== undefined) { result.push(...executableCommands(unwrapped.script, depth + 1, { ...nextContext, outerExpansion: context.outerExpansion || unwrapped.scriptExpanding, movesTarget }).map(one => ({ ...one, aside: 'env' })), ...inPlaceOf(command, executableCommands(scriptWords(['env', ...words], [false, ...expanding]).replace('env', env => `${env} ${unwrapped.script}`), depth + 1, { ...nextContext, outerExpansion: context.outerExpansion || unwrapped.scriptExpanding, movesTarget }), writtenFiles(command, masked))); continue; }
-    if (!words.length) { result.push({ words, expanding, allWords: command.words, sourceWords: command.words, powershell: context.powershell, docs, movesTarget, offsets: command.offsets }); continue; }
+    const place = { ...(command.writes ? { opens: true } : {}), ...(runsGiven(command.words) && !withoutRedirects(command, words, masked).length ? { runsGiven: true } : {}), ...(command.fed ? { fed: command.fed, called: CALLS.test(masked.slice(Math.max(0, command.offsets[0] - 64), command.offsets[0])) } : {}) };
+    if (!words.length) { result.push({ words, expanding, allWords: command.words, sourceWords: command.words, powershell: context.powershell, docs, movesTarget, offsets: command.offsets, ...place }); continue; }
     if (/^(?:for|foreach|done|fi|esac)$/i.test(words[0])) continue;
     if (/^(?:export|unset)$/i.test(words[0]) && words.slice(1).some(word => /^GH_REPO(?:=|$)/.test(word))) movesTarget = true;
     if (MOVES_TARGET.test(words[0] + ' ') || /^\$env:GH_REPO$/i.test(words[0])) movesTarget = true;
@@ -1347,7 +1359,7 @@ function readCommands(text, depth, context) {
       if (redirect && masked.slice(offset, offset + redirect[0].length) === redirect[0]) { if (words[i] === redirect[0]) i++; continue; }
       kept.push(words[i]); keptFlags.push(expanding[i] || context.powershell && words[i] === '{' && masked[offset] === '{');
     }
-    const record = { words: kept, expanding: keptFlags, allWords, sourceWords: command.words, powershell: context.powershell, psLike: powershellLike(context), docs, movesTarget, hidden, unreadableInput: allWords.some(word => docs.has(word)), offsets: command.offsets, ...(command.pipes ? { pipes: true } : {}), ...(command.fed ? { fed: command.fed, called: CALLS.test(masked.slice(Math.max(0, command.offsets[0] - 64), command.offsets[0])) } : {}), ...beside };
+    const record = { words: kept, expanding: keptFlags, allWords, sourceWords: command.words, powershell: context.powershell, psLike: powershellLike(context), docs, movesTarget, hidden, unreadableInput: allWords.some(word => docs.has(word)), offsets: command.offsets, ...(command.pipes ? { pipes: true } : {}), ...place, ...beside };
     // gh (...) or gh api (...): PowerShell passes the group's value as the next argument.
     const grouped = command.opensGroup && powershellLike(context) && ghCommand(kept);
     if (grouped && (!grouped.noun || ['pr','issue'].includes(grouped.noun) && !grouped.verb || guardedGh(grouped))) {
