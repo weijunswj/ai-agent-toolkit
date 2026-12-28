@@ -14,6 +14,7 @@
 
 const crypto = require('node:crypto');
 const checkFacts = require('./support/check-facts.cjs');
+const { joinedAnswer } = require('./support/joined-answer.cjs');
 
 const blobSha = text => crypto.createHash('sha1').update(`blob ${Buffer.byteLength(text)}\0${text}`).digest('hex');
 // GitHub's create-tree answer: the new root tree's own entries. A nested path shows only as its
@@ -501,6 +502,7 @@ class FakeGitHub {
   }
 
   graphqlRoute(body) {
+    if (body.query.startsWith('query joinedReads')) return ok(200, joinedAnswer(this, body));
     if (body.query.includes('pageHistory')) {
       const issue = this.issues.get(body.variables.number) || this.prs.get(body.variables.number);
       return ok(200, { data: { repository: { issue: issue ? { state: issue.state.toUpperCase(), body: issue.body, userContentEdits: { nodes: this.pageEdits(issue).slice(0, body.variables.edits).map(edit => ({ ...edit })) } } : null } } });
