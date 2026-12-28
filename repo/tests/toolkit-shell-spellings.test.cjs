@@ -326,7 +326,46 @@ const PLACES = {
     ['pppp pppp rrrr', 'pppp pppp rrrr', "(echo 'X'; true); ls > >(ls; sh)"], // passes
     ['pppp pppp rrrr', 'pppp pppp rrrr', "ls > >(echo 'X' | sh -c 'ls; tee log')"], // passes
   ],
+  'a script that env -S or eval starts is given what is piped to it, whatever its first reading does with that': [
+    ['rrrr rrrr rrrr', 'rrrr rrrr rrrr', "echo 'X' | env -S \"bash -c 'tee >(cat > log) | bash'\""],
+    ['rrrr rrrr rrrr', 'rrrr rrrr rrrr', "echo 'X' | env -S \"bash -c 'cat 2> >(tee err) | sh'\""],
+    ['rrrr rrrr rrrr', 'rrrr rrrr rrrr', "echo 'X' | env -S \"bash -c 'ls > >(cat); sh'\""],
+    ['rrrr rrrr rrrr', 'rrrr rrrr rrrr', "echo 'X' | env -S \"bash -c 'tee >(tee >(sh))'\""],
+    ['rrrr rrrr rrrr', 'rrrr rrrr rrrr', "echo 'X' | env -S 'sh -c' 'tee >(cat) | sh'"],
+    ['rrrr rrrr rrrr', 'rrrr rrrr rrrr', "echo 'X' | env -S \"sh -c 'cat | (ls; cat) | sh'\""],
+    ['rrrr rrrr rrrr', 'rrrr rrrr rrrr', "env -S \"sh -c 'tee >(ls) >(sh)'\"; echo 'X' | env -S \"sh -c 'tee >(ls) >(sh)'\""],
+    ['rrrr rrrr rrrr', 'rrrr rrrr rrrr', "echo 'X' | (ls; env -S \"sh -c 'tee >(cat) | sh'\")"],
+    ['rrrr rrrr rrrr', 'rrrr rrrr rrrr', "echo 'X' | tee >(env -S \"sh -c 'tee >(cat) | sh'\")"],
+    ['rrrr rrrr rrrr', 'rrrr rrrr rrrr', "echo 'X' | sh -c \"env -S 'tee f' >(cat) | sh\""],
+    ['pppp pppp pppp', 'pppp pppp pppp', "echo 'X' | env -S \"bash -c 'tee >(cat > log) | cat'\""], // passes
+    ['pppp pppp pppp', 'pppp pppp pppp', "echo 'X' | env -S \"bash -c 'tee >(cat)'\" > log; ls | wc -l"], // passes
+    ['rrrr rrrr rrrr', 'rrrr rrrr rrrr', "echo 'X' | eval -- 'tee >(cat > log) | bash'"],
+    ['rrrr rrrr rrrr', 'rrrr rrrr rrrr', "echo 'X' | eval 'tee >(cat > log) | bash' 2> err"],
+    ['rrrr rrrr rrrr', 'rrrr rrrr rrrr', "echo 'X' | 2> err eval 'tee >(cat) | sh'"],
+    ['rrrr rrrr rrrr', 'rrrr rrrr rrrr', "echo 'X' | eval -- 'tee >(sh)'"],
+    ['rrrr rrrr rrrr', 'rrrr rrrr rrrr', "echo 'X' | eval 'ls > >(cat); sh' > log"],
+    ['pppp pppp rrrr', 'rrrr rrrr rrrr', "echo 'X' | eval -- 'cat | (ls; cat) | sh'"],
+    ['rrrr rrrr rrrr', 'rrrr rrrr rrrr', "echo 'X' | eval -- eval -- \"'tee >(cat) | sh'\""],
+    ['rrrr rrrr rrrr', 'rrrr rrrr rrrr', "echo 'X' | env -S \"sh -c \\\"eval -- 'tee >(cat) | sh'\\\"\""],
+    ['rrrr rrrr rrrr', 'rrrr rrrr rrrr', "echo 'X' | sh -c \"eval 'tee >(cat) | sh' 2> err\""],
+    ['rrrr rrrr rrrr', 'rrrr rrrr rrrr', "echo 'X' | (ls; eval -- 'tee >(cat) | sh')"],
+    ['rrrr rrrr rrrr', 'rrrr rrrr rrrr', "echo 'X' | tee >(eval -- 'tee >(cat) | sh')"],
+    ['rrrr rrrr rrrr', 'rrrr rrrr rrrr', "echo 'X' | iex -Command 'tee >(cat) | sh'"],
+    ['pppp pppp rrrr', 'pppp pppp rrrr', "echo 'X' | eval -- 'tee >(cat > log) | cat'"], // passes
+    ['pppp pppp rrrr', 'pppp pppp rrrr', "echo 'X' | eval 'tee >(cat > log)' 2> err; ls | wc -l"], // passes
+    ['pppp pppp pppp', 'pppp pppp pppp', "echo 'git status' | eval -- 'tee >(cat > log) | bash'"], // passes
+  ],
   'xargs with only a program that starts another one runs its input': [
+    ['pppp pppp pppp', 'rrrr rrrr rrrr', "echo 'X' | xargs watch"],
+    ['pppp pppp pppp', 'rrrr rrrr rrrr', "echo 'X' | tee >(xargs watch -n 5)"],
+    ['pppp pppp pppp', 'rrrr rrrr rrrr', "echo 'X' | xargs env watch > log"],
+    ['pppp pppp rrrr', 'rrrr rrrr rrrr', "echo 'X' | eval -- 'xargs watch'"],
+    ['pppp pppp pppp', 'rrrr rrrr rrrr', "echo 'X' | xargs env -S 'env'"],
+    ['pppp pppp pppp', 'rrrr rrrr rrrr', "echo 'X' | xargs env -S 'watch -x'"],
+    ['pppp pppp pppp', 'pppp pppp pppp', "echo 'X' | xargs watch ls"], // passes
+    ['pppp pppp pppp', 'pppp pppp pppp', "echo 'X' | xargs env -S 'ls -l'"], // passes
+    ['pppp pppp pppp', 'pppp pppp pppp', "echo 'X' | grep xargs watch"], // passes
+    ['pppp pppp pppp', 'pppp pppp pppp', "echo 'git status' | xargs watch"], // passes
     ['pppp pppp pppp', 'rrrr rrrr rrrr', "echo 'X' | xargs env"],
     ['pppp pppp pppp', 'rrrr rrrr rrrr', "echo 'X' | tee >(xargs env)"],
     ['pppp pppp pppp', 'rrrr rrrr rrrr', "echo 'X' > >(xargs env)"],
@@ -352,6 +391,8 @@ const PLACES = {
     ['pppp pppp pppp', 'pppp pppp pppp', "echo 'X' > log; ls | xargs env"], // passes
   ],
   'the same text run twice has an input for each run': [
+    ['rrrr rrrr rrrr', 'rrrr rrrr rrrr', "sh -c 'tee >(echo a | tee >(cat)) >(ls; sh)'; echo 'X' | sh -c 'tee >(echo a | tee >(cat)) >(ls; sh)'"],
+    ['pppp pppp rrrr', 'pppp pppp rrrr', "sh -c 'tee >(echo a | tee >(cat)) >(ls; cat)'; echo 'X' | sh -c 'tee >(echo a | tee >(cat)) >(ls; cat)'"], // passes
     ['pppp pppp rrrr', 'rrrr rrrr rrrr', "sh -c 'cat | (ls; sh)'; echo 'X' | sh -c 'cat | (ls; sh)'"],
     ['rrrr rrrr rrrr', 'rrrr rrrr rrrr', "sh -c 'tee >(sh)'; echo 'X' | sh -c 'tee >(sh)'"],
     ['rrrr rrrr rrrr', 'rrrr rrrr rrrr', "sh -c 'tee >(ls) >(ls; sh)'; echo 'X' | sh -c 'tee >(ls) >(ls; sh)' && ls"],
@@ -388,6 +429,11 @@ const PLACES = {
     ['pppp pppp rrrr', 'pppp pppp rrrr', "xargs env <<A\nX\nA"],
     ['pppp pppp rrrr', 'pppp pppp rrrr', "echo 'X' | xargs -I{} sh -c '{}'"],
     ['pppp pppp pppp', 'pppp pppp pppp', "echo 'X' | xargs -I{} env {}"],
+    ['pppp pppp rrrr', 'pppp pppp rrrr', "echo 'X' | cat - <(ls) | sh"],
+    ['pppp pppp rrrr', 'pppp pppp rrrr', "echo 'X' | tee <(ls) >(sh)"],
+    ['pppp pppp rrrr', 'pppp pppp rrrr', "exec > >(sh); echo 'X'"],
+    ['pppp pppp rrrr', 'pppp pppp rrrr', "exec 3> >(sh); echo 'X' >&3"],
+    ['pppp pppp pppp', 'pppp pppp pppp', "echo 'X' | xargs -I{} watch {}"],
   ],
 };
 const answers = (ctx, form) => `${held(ctx, form.replaceAll('X', LAUNCH))} ${closes(form.replaceAll('X', CLOSE))} ${held(ctx, form.replaceAll('X', PUSH))}`;
@@ -404,10 +450,10 @@ const OWN_OUTPUT = [
   ['p', 'r', "S -c 'gen' > b.md; E"], ['p', 'r', "S -c 'gen' >b.md && E"], ['p', 'r', "S -lc 'gen' >> b.md; E"], ['p', 'r', "S -c 'gen' &> b.md; E"], ['p', 'r', "S -c 'gen' &>>b.md; E"], ['p', 'r', "S -c 'gen' >& b.md; E"], ['p', 'r', "S -c 'gen' 2> b.md; E"], ['p', 'r', "S -c 'gen' {x}> b.md; E"], ['p', 'r', "S -c 'gen' 1<> b.md; E"],
   ['p', 'r', "S -c 'gen' 2>&1 > b.md; E"], ['p', 'r', "S -c 'gen' > ./x/../b.md; E"], ['p', 'r', "S -c 'gen' > \"$D\"b.md; E"], ['p', 'r', "S -c 'gen' > b.md.; E"], ['p', 'r', "S -c 'gen' > 'b.md::$DATA'; E"], ['p', 'r', "S -c 'gen' > B.MD; E"], ['p', 'r', "S -c 'gen' a b > b.md; E"],
   ['p', 'r', "sudo S -c 'gen' > b.md; E"], ['p', 'r', "time S -c 'gen' > b.md; E"], ['p', 'r', "env -S 'S -c' 'gen' > b.md; E"], ['p', 'r', "x=$(S -c 'gen' > b.md); E"], ['p', 'r', "out=$(S -c 'gen' > b.md; E)"], ['p', 'r', "(S -c 'gen' > b.md); E"], ['p', 'r', "if S -c 'gen' > b.md; then E; fi"], ['p', 'r', "S -c 'gen' > b.md | cat; E"],
-  ['p', 'r', "S -c \"S -c 'gen'\" > b.md; E"], ['p', 'r', "S -c \"S -c 'gen' > b.md; E\""], ['p', 'r', "S -c 'gen; E' > b.md"], ['p', 'r', "S -c '# a' > b.md; E"], ['p', 'r', "echo a | S -c 'cat' > b.md; E"], ['p', 'r', "S <<< 'gen' > b.md; E"], ['p', 'r', "S -c 'gen' > b.md; gh pr create -R o/r -t a -F b.md"], ['p', 'r', "S -c 'gen' > b.md; gh api -X PATCH repos/o/r/pulls/5 -F body=@b.md"],
+  ['p', 'r', "S -c \"S -c 'gen'\" > b.md; E"], ['p', 'r', "S -c \"S -c 'gen' > b.md; E\""], ['p', 'r', "S -c \"S -c 'gen' > b.md\" > log; E"], ['p', 'r', "sudo S -c \"S -c 'gen' &> b.md\" 2> err; E"], ['p', 'r', "S -c 'gen; E' > b.md"], ['p', 'r', "S -c '# a' > b.md; E"], ['p', 'r', "echo a | S -c 'cat' > b.md; E"], ['p', 'r', "S <<< 'gen' > b.md; E"], ['p', 'r', "S -c 'gen' > b.md; gh pr create -R o/r -t a -F b.md"], ['p', 'r', "S -c 'gen' > b.md; gh api -X PATCH repos/o/r/pulls/5 -F body=@b.md"],
   ['p', 'r', "Start-Process S -ArgumentList '-c gen' -RedirectStandardOutput b.md; E"], ['p', 'r', "Start-Process S -ArgumentList '-c gen' -RedirectStandardError b.md; E"], ['r', 'r', 'gen > b.md; E'], ['r', 'r', "S -c 'gen > b.md'; E"],
   ['p', 'p', "S -c 'npm test' > log; E"], ['p', 'p', "S -c 'npm test' > b.md.log; E"], ['p', 'p', "S -c 'npm test' > \"$LOG\" 2>&1; E"], ['p', 'p', "S -c 'npm test' < b.md; E"], ['p', 'p', "S -c 'gen' > ab.md; E"], ['p', 'p', "S -c 'E' > log"], ['p', 'p', "S -c 'E' > b.md.log 2>&1"], ['p', 'p', "x=$(S -c 'E' > b.md.log)"], ['p', 'p', "x=$(S -c 'npm test; E' 2> b.md.err)"],
-  ['p', 'p', "E; S -c 'gen' > b.md"], ['p', 'p', "sudo S -c 'npm test' >/dev/null 2>&1 && E"], ['p', 'p', "S -c \"S -c 'E'\" > log"], ['p', 'p', "Start-Process S -ArgumentList '-c gen' -RedirectStandardOutput log; E"],
+  ['p', 'p', "E; S -c 'gen' > b.md"], ['p', 'p', "sudo S -c 'npm test' >/dev/null 2>&1 && E"], ['p', 'p', "S -c \"S -c 'E'\" > log"], ['p', 'p', "S -c \"S -c 'gen' > l.md\" > log; E"], ['p', 'p', "Start-Process S -ArgumentList '-c gen' -RedirectStandardOutput log; E"],
 ];
 test('a file that a shell of the call prints into counts as written by it', t => {
   const { repo } = context(t); fs.writeFileSync(path.join(repo, 'b.md'), 'A body.\n');

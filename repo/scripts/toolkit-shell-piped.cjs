@@ -53,6 +53,9 @@ function redirectsLast(command, raw, powershell, asStands) {
 const redirects = ({ words, offsets }, at, raw) => REDIRECTION.test(words[at]) && /[\d*<>&{]/.test(raw[offsets[at]]);
 const WRITES = /^(?:\d*|\*|\{\w+\})&?<?>>?[&|]?(.*)$/s;
 const writtenFiles = (command, raw) => command.words.flatMap((word, at) => { const [, file] = (redirects(command, at, raw) && WRITES.exec(word)) || []; return file === undefined ? [] : [file || command.words[at + 1] || '']; });
+// Whether a shell around a command writes to a file that `names` finds: `into` holds the files of each such shell, one list that all its commands
+// share. A list is asked once, so many commands beside many files cost no more than their length.
+const writesInto = names => { const asked = new Set(); return ({ into = [] }) => into.some(files => !asked.has(files) && Boolean(asked.add(files)) && files.some(names)); };
 // The words of a command, the last of `command`, without its redirections, which are written as such in `raw`.
 function withoutRedirects(command, words, raw) {
   const lead = command.words.length - words.length; let file = false;
@@ -113,30 +116,33 @@ function runsVariable({ words: [first = '', second = ''], powershell, psLike, ca
   if (psLike && (first === '.' ? RUNS_VARIABLE.test(second) : first.startsWith('.') && RUNS_VARIABLE.test(first.slice(1)))) return true;
   return RUNS_VARIABLE.test(first) && (called || !(powershell || fed?.loop));
 }
+// A text on its way to a shell ({ said, from }: what was printed, and what goes on with it), or null for none. Each is shared by all that are
+// given it, never copied, and taken once, so many groups and programs that hand it on cost no more than their length.
+const flow = (said, ...from) => { const given = [...new Set(from.filter(Boolean))]; return said.length || given.length > 1 ? { said, from: given, taken: false } : given[0] || null; };
 function pipedScripts(commands, inBash = false) {
-  const scripts = []; let printed = []; let given = [];
-  // What each group is given ({ list, from }: what was printed to it, and the groups whose input goes on to it), taken once; and
-  // the groups whose own input the pipeline under way hands on.
-  const inputs = new Map(); let carried = new Set(); let handed = [];
-  const take = (...from) => { for (const left = from; left.length;) { const one = left.pop(); if (!one || one.taken) continue; one.taken = true; left.push(...one.from); for (const script of one.list) scripts.push(script); } };
+  // What was printed into the pipeline under way and the input of its groups that it hands on, both again as the last program written to was given
+  // them, and what each group is given.
+  const scripts = []; let printed = null; let carried = null; let given = null; let handed = null; const inputs = new Map();
+  const take = (...from) => { for (const left = from; left.length;) { const one = left.pop(); if (!one || one.taken) continue; one.taken = true; left.push(...one.from); for (const script of one.said) scripts.push(script); } };
   for (const command of commands) {
     const { words, allWords = words, pipes, fed, aside } = command;
     const opens = command.opens || allWords.at(-1) === '>';
-    if (fed && !inputs.has(fed)) { inputs.set(fed, { list: printed, from: [...carried, inputs.get(fed.after)], taken: false }); printed = []; carried = new Set(); }
+    // Another reading of the command behind it (`aside`) is given what that one is, and leaves it all of that: no group in it takes any. Named
+    // failure: `echo '...' | env -S "bash -c 'tee >(cat > log) | bash'"` passed, since a `>( )` of the first reading had taken what was printed.
+    if (aside) { if (readsStdin(words) && !(aside === 'options' && inBash && command.psLike === false)) take(inputs.get(fed), carried, printed); continue; }
+    if (fed && !inputs.has(fed)) { inputs.set(fed, flow([], printed, carried, inputs.get(fed.after))); printed = null; carried = null; }
     const input = inputs.get(fed);
-    // Another reading of the command behind it (`aside`) is given what that one is, and leaves it what was printed.
-    if (aside) { if (readsStdin(words) && !(aside === 'options' && inBash && command.psLike === false)) { scripts.push(...printed); take(...carried, input); } continue; }
     // A second program tee writes to (`tee >(cat) >(sh)`) is given what the first was, a group's input too. Named failure: what was piped to
     // `env -S 'tee f' >(cat) >(sh)` is the input of what env splits, and only the first program was given that.
-    if (opens && !printed.length) { printed = [...given]; carried = new Set([...carried, ...handed]); }
-    if (command.runsGiven || readsStdin(words) && !(inBash && command.psLike === false && ONLY_POWERSHELL.test(lastPart(words[0])))) { for (const script of printed) scripts.push(script); printed = []; take(...carried, input); }
+    if (opens && !printed) { printed = given; carried = flow([], carried, handed); }
+    if (command.runsGiven || readsStdin(words) && !(inBash && command.psLike === false && ONLY_POWERSHELL.test(lastPart(words[0])))) { take(input, carried, printed); printed = null; }
     else if (input && runsVariable(command)) take(input);
-    if (opens) { given = [...printed]; handed = [input, ...carried]; }
-    if (!pipes && !opens) { printed = []; carried = new Set(); continue; }
-    if (input) carried.add(input);
+    if (opens) { given = printed; handed = flow([], input, carried); }
+    if (!pipes && !opens) { printed = null; carried = null; continue; }
+    carried = flow([], carried, input);
     // A value alone is printed, and so is each of a PowerShell list ('a', 'b').
     const said = PRINTS_WORDS.test(words[0] || '') ? words.slice(1) : words.slice(0, -1).every(word => word.endsWith(',')) ? words.flatMap(word => [word, ...word.split(',')]) : [];
-    printed.push(...new Set([...said, said.join(' ')].filter(Boolean).map(script => script.replace(/\\[nr]/g, '\n'))));
+    printed = flow([...new Set([...said, said.join(' ')].filter(Boolean).map(script => script.replace(/\\[nr]/g, '\n')))], printed);
   }
   return scripts;
 }
@@ -186,4 +192,4 @@ function* textsRun(texts, shell, read, { waits = false, inBash = false } = {}) {
   }
 }
 
-module.exports = Object.freeze({ REDIRECTION, SHELLS, TAKES_FILE, expressionWords, givenTexts, inOrder, lastPart, ownGroups, pipedScripts, readsStdin, redirectsLast, textsRun, withoutRedirects, writtenFiles });
+module.exports = Object.freeze({ REDIRECTION, SHELLS, TAKES_FILE, expressionWords, givenTexts, inOrder, lastPart, ownGroups, pipedScripts, readsStdin, redirectsLast, textsRun, withoutRedirects, writesInto, writtenFiles });
