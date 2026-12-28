@@ -250,7 +250,8 @@ class UnknownPlaces {
   // Each command: the part it stands in, its words with known values put in (`words`), the files its redirections name
   // (`opened`), its text outside quotes (`bare`), and whether it does nothing but set a name (`set`).
   #commands = [];
-  // The plain values each name is set to, and those a loop gives it: null where its list is not all plain text.
+  // The plain values each name is set to, and those a loop gives it: null where its list is not all plain text. A list is added to
+  // in place: copied for each value, a line of 128,000 characters that sets one name again and again took 12 seconds.
   #values = new Map();
   #loops = new Map();
   #counts = new Map();
@@ -308,7 +309,8 @@ class UnknownPlaces {
         // A value may name others that stand before it (`P=$S/sub`), but for a `$` that may be only text (`'$S'`).
         const plain = name && !only.open && (!only.vars || (!/['\\]/.test(raw) && namesIn(only.text).every(other => other === 'HOME' || known.has(other))));
         if (!plain) continue;
-        this.#values.set(name, [...(this.#values.get(name) ?? []), this.#filled(only).slice(whole.length)]);
+        const value = this.#filled(only).slice(whole.length);
+        if (known.has(name)) this.#values.get(name).push(value); else this.#values.set(name, [value]);
         known.add(name);
         if (exports) this.#exported.set(name, only);
       }
@@ -317,7 +319,8 @@ class UnknownPlaces {
       const list = words.slice(at + 3).filter(word => !word.fd && !word.target);
       const loop = words[at + 1].text;
       const texts = list.length && list.every(word => !word.open && namesIn(word.text).every(other => word.vars && known.has(other))) ? list.map(word => this.#filled(word)) : null;
-      this.#loops.set(loop, texts && this.#loops.get(loop) !== null ? [...(this.#loops.get(loop) ?? []), ...texts] : null);
+      const before = this.#loops.get(loop);
+      if (texts && before) for (const text of texts) before.push(text); else this.#loops.set(loop, before === null ? null : texts);
     }
     for (const part of parts) {
       const plain = part.words.filter(word => !word.fd && !word.target);

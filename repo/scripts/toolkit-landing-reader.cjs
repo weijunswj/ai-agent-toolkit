@@ -98,6 +98,8 @@ const API_PART = /^(?:actions|autolinks|branches|check-runs|check-suites|collabo
 // Characters withHoles() gives no meaning, and a value in braces with something the shell fills in.
 const HOLE_RUN = /[^$<>`()}]+/y;
 const FILLED_BRACES = /\$\{[^}\n]{0,200}[$`]/;
+const BRACES_END = /[}\n]/g;
+const MOST_IN_BRACES = 200;
 // The text with every hole in place of what the shell fills in, and what stood inside each one as a
 // command of its own after it. `spans` reads a backtick pair as bash's substitution; without it a
 // backtick is PowerShell's escape and stays for the spelling readings to drop. A value in braces ends at its first }.
@@ -107,6 +109,13 @@ function withHoles(text, spans, nested = false) {
   const inner = []; let values = 0;
   const open = [];
   let out = [];
+  // Whether the value in braces that starts at a place ends where VARIABLE still reads it. The next end is looked for once. Named
+  // failure: VARIABLE read 200 characters for each `${` with no end, there and back, most of the time that a line of them took.
+  let ends = -1;
+  const closes = index => {
+    if (ends < index + 2) { BRACES_END.lastIndex = index + 2; ends = BRACES_END.exec(text)?.index ?? text.length; }
+    return text[ends] === '}' && ends - index - 2 <= MOST_IN_BRACES;
+  };
   const enter = (kind, file = false) => { open.push({ kind, out, file }); out = []; };
   const leave = () => { const last = open.pop(); if (!nested || values) inner.push(out.join('')); if (last.kind === '{') values -= 1; out = last.out; out.push(last.file ? '/dev/fd/9' : HOLE); };
   for (let index = 0; index < text.length; index += 1) {
@@ -117,7 +126,7 @@ function withHoles(text, spans, nested = false) {
     if ((char === '$' || char === '<' || char === '>') && text[index + 1] === '(') { enter('(', char !== '$'); index += 1; continue; }
     if (char === '$') {
       VARIABLE.lastIndex = index;
-      const name = VARIABLE.exec(text);
+      const name = text[index + 1] !== '{' || closes(index) ? VARIABLE.exec(text) : null;
       if (name) {
         if (nested && FILLED_BRACES.test(name[0])) { enter('{'); values += 1; index += 1; continue; }
         // A default or a pattern in the braces (${V:-merge}) is text of its own.
