@@ -43,7 +43,7 @@ const path = require('node:path');
 const state = require('./programme-state.cjs');
 const { byNumber } = require('./programme-queue-numbers.cjs');
 const { rateLimited } = require('./required-checks.cjs');
-const { readsOnly } = require('./programme-side-calls.cjs');
+const { readAhead, readsOnly } = require('./programme-joined-reads.cjs');
 
 // A graph row: Task, Child #, Status, Waiting on, Last Updated and Queue #. A row of an older layout
 // (no Queue #) does not read, so the painter leaves that page to the pass, which draws the new layout.
@@ -197,9 +197,9 @@ class RowPainter {
   // checkpoint journals); `writer` is the session that made the write; `version` the Toolkit version
   // that draws the blocks; `now` the command's clock (ISO text); `pause` waits a number of milliseconds;
   // `contentWrites` is this computer's count of content writes (ContentWrites), null where none is kept.
-  // `beforeEdits` is called when a page edit is about to go out, with everything this drawing reads read.
-  constructor({ transport, repository, store, writer, version, now, pause = waitMs, contentWrites = null, beforeEdits = null }) {
-    this.beforeEdits = beforeEdits;
+  // `tail` is what the command does after its save (programme-save-tail.cjs), null for one with nothing more to do.
+  constructor({ transport, repository, store, writer, version, now, pause = waitMs, contentWrites = null, tail = null }) {
+    this.tail = tail;
     this.transport = transport;
     this.repository = repository;
     this.store = store;
@@ -215,13 +215,11 @@ class RowPainter {
     this.stopped = null;
   }
 
-  // The requests paintTask makes before it edits a page, for a caller to start ahead (programme-side-calls.cjs): the
-  // newest checkpoint times, both pages and the parent's fence. None for a writer who draws nothing.
-  static reads({ store, repository, issue, child, parentDoc, writer }) {
+  // The request for the newest checkpoint times paintTask reads, for a caller to make ahead (programme-joined-reads.cjs).
+  // None for a writer who draws nothing.
+  static reads({ store, issue, child, parentDoc, writer }) {
     const outcome = (parentDoc.outcomes || []).find(entry => entry.issue === issue);
-    if (!outcome || !writer || !state.isHolder(parentDoc, writer)) return [];
-    return [...(state.journalsNeeded(outcome, child).length ? store.early.toReadJournals([issue]) : []),
-      RowPainter.pagesRead(repository, [issue, parentDoc.parent_issue]), ...store.early.toRead('parent', parentDoc.parent_issue)];
+    return outcome && writer && state.isHolder(parentDoc, writer) && state.journalsNeeded(outcome, child).length ? store.early.toReadJournals([issue]) : [];
   }
 
   // After a write to task `issue`: its STATE block and its row, from `child` (the document just
@@ -236,6 +234,9 @@ class RowPainter {
     const wanted = state.journalsNeeded(outcome, child).map(assignment => ({ issue, assignment }));
     const times = wanted.length ? this.store.journalTimes(wanted) : new Map();
     const journals = new Map([[issue, new Map(wanted.map(({ assignment }) => [assignment, times.get(`${issue}:${assignment}`) ?? null]))]]);
+    // The handover file is drawn first, so that the pages and the parent's fence are the last thing read before an edit.
+    this.tail?.drawFile();
+    readAhead(this.transport, [RowPainter.pagesRead(this.repository, [issue, parentNumber]), ...this.store.early.toRead('parent', parentNumber)]);
     const pages = this.readPages([issue, parentNumber]);
     const taskPage = pages.get(issue) || null;
     const plans = [
@@ -430,12 +431,13 @@ class RowPainter {
       if (sameText(plan.next, page.body)) { result.outcome = { outcome: 'UNCHANGED' }; continue; }
       if (fenced === null) fenced = state.isHolder(this.store.read('parent', parentDoc.parent_issue).doc, this.writer);
       if (!fenced) { result.outcome = { outcome: 'NOT_DRAWN', detail: holderChanged().detail }; continue; }
-      this.beforeEdits?.();
       if (this.stopped || !send(result.entry.number, plan.next)) { result.outcome = { outcome: 'NOT_DONE', detail: this.stopped }; plan.mark = true; continue; }
       written.push(result);
     }
     if (written.length) {
-      const back = this.readPages(written.map(result => result.entry.number), READ_BACK_EDITS);
+      const numbers = written.map(result => result.entry.number);
+      readAhead(this.transport, [RowPainter.pagesRead(this.repository, numbers, READ_BACK_EDITS), ...(this.tail?.besideReadBack() || [])]);
+      const back = this.readPages(numbers, READ_BACK_EDITS);
       // A page that shows this edit while its edit list does not yet: read again after a wait. A page read over REST
       // (readPages) carries no edit list, so nothing about it can be checked or waited for.
       const listLate = result => {

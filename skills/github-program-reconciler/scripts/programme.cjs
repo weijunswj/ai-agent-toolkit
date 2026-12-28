@@ -122,7 +122,7 @@ const { MAIN, withHeads } = require('./programme-jobs.cjs');
 const { GateChatClose } = require('./gate-chat-close.cjs');
 const { AssignedStart, controllerSessions } = require('./programme-gate-starts.cjs');
 const { ContentWrites, RowPainter } = require('./programme-row-paint.cjs');
-const { commandTransport } = require('./programme-side-calls.cjs');
+const { joinedCalls } = require('./programme-joined-reads.cjs');
 const earlyReads = require('./programme-early-reads.cjs');
 const { SaveTail } = require('./programme-save-tail.cjs');
 const { formatAttention, formatBodyDiagnostics } = require('./programme-attention-text.cjs');
@@ -439,8 +439,9 @@ function openContext(args, deps = {}) {
   // exact commit this run checked out.
   const cloud = environment.GITHUB_ACTIONS === 'true' && environment.TOOLKIT_PROGRAMME_CLOUD_SWEEP === '1';
   if (cloud && args.command !== 'refresh') throw new ProgrammeError('ROLE_REFUSED', 'The cloud sweep runs refresh only.');
-  const given = deps.transport || (cloud ? cloudTransport(environment) : new state.GitHubTransport({ ghPath: state.resolveExecutable('gh') }));
-  const base = commandTransport(given, { inTurn: cloud || Boolean(deps.heartbeat), given: deps.transport, runner: deps.sideRunner });
+  // One command makes several of its reads as one call. A pass, which counts and times each request, and the sweep do not.
+  const github = () => new state.GitHubTransport({ ghPath: state.resolveExecutable('gh') });
+  const base = deps.transport || (cloud ? cloudTransport(environment) : deps.heartbeat ? github() : joinedCalls(github()));
   if (cloud && typeof base.verify === 'function') base.verify();
   const online = cloud ? new MergedSweepBindingReader({ transport: base, repository: state.originSlug(originUrl), checkedOut: environment.GITHUB_SHA }) : null;
   const merged = deps.originUrl ? null : requireGitHubGovernance(repoRoot, online, { args, readiness: deps.readiness || null });
@@ -1026,7 +1027,7 @@ function paint(context, deps, run) {
   if (deps.rehearsal || context.lease) return null;
   try {
     return run(new RowPainter({ transport: context.transport, repository: context.repository, store: context.store, writer: context.writer, version: context.version, now: () => nowText(deps),
-      pause: deps.pause, contentWrites: context.contentWrites, beforeEdits: context.tail && (() => context.tail.drawFile()) }));
+      pause: deps.pause, contentWrites: context.contentWrites, tail: context.tail }));
   } catch (error) {
     (deps.stderr || process.stderr).write(`Pages not drawn: ${error.code || 'error'}; the next pass draws them.\n`);
     return { outcome: 'FAILED', detail: error.code || 'error' };

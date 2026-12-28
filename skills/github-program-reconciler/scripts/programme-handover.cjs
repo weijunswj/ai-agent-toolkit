@@ -76,7 +76,7 @@ function pathOf(reader, issue, parentIssue) {
   return chain;
 }
 
-// The requests this file reads a task with, as a caller may start them ahead (programme-side-calls.cjs).
+// The requests this file reads a task with, as a caller may start them ahead (programme-joined-reads.cjs).
 const commentsRead = (repository, issue, page = 1) => ['GET', `repos/${repository}/issues/${issue}/comments?per_page=100&page=${page}`];
 const fileRead = (store, file, ref = store.branch) => ['GET', `repos/${store.repository}/contents/${encodePath(file)}?ref=${encodeURIComponent(ref)}`];
 
@@ -408,24 +408,28 @@ class HandoverKeeper {
   }
 
   // Draws the file and gives the function that writes it when it differs: { outcome: 'WRITTEN' | 'NOOP', commit, text }.
-  // Either throws what a read or the write threw.
+  // Either throws what a read or the write threw. The store is checked to be private right before the write.
   prepare(issue, options = {}) {
     const { binding, transport } = this.context;
     const { text, earlier } = this.render(issue, options);
     if (sameText(earlier.text, text)) return () => ({ outcome: 'NOOP', commit: null, text });
-    // One privacy check per keeper: a refresh pass writes up to five files with one.
-    if (!this.checked) { checkPrivate(transport, binding.store); this.checked = true; }
-    return () => ({ outcome: 'WRITTEN', commit: writeFile(transport, binding.store, handoverPath(binding.store, issue), text, earlier, { checked: true }), text });
+    return () => {
+      // One privacy check per keeper: a refresh pass writes up to five files with one.
+      if (!this.checked) { checkPrivate(transport, binding.store); this.checked = true; }
+      return { outcome: 'WRITTEN', commit: writeFile(transport, binding.store, handoverPath(binding.store, issue), text, earlier, { checked: true }), text };
+    };
   }
 
   write(issue, options = {}) { return this.prepare(issue, options)(); }
 
-  // The requests a task's file reads after a state write, for a caller to start ahead.
+  // The requests a task's file reads after a state write, for a caller to make ahead.
   reads(issue) {
     const { binding, repository, store } = this.context;
     return [...store.early.toRead('parent', binding.parent_issue), ...store.early.toRead('child', issue), githubReads.issue(repository, issue),
-      commentsRead(repository, issue), fileRead(binding.store, handoverPath(binding.store, issue)), githubReads.repository(binding.store.repository)];
+      commentsRead(repository, issue), fileRead(binding.store, handoverPath(binding.store, issue))];
   }
+  // And the one before it writes the file.
+  checks() { return [githubReads.repository(this.context.binding.store.repository)]; }
 
   // After a state write: never undoes it and never stops the command. `draw` draws the file now and gives the function
   // that writes it, whose answer is { outcome, reason? }; `refresh` does both.

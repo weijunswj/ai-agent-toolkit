@@ -1,10 +1,8 @@
 'use strict';
 
 // The GitHub reads of a programme, each as [method, path, body], in one place. The failure it prevents: a read started
-// ahead (programme-side-calls.cjs) that is not letter for letter the one its reader asks for would answer nobody, so a
+// ahead (programme-joined-reads.cjs) that is not letter for letter the one its reader asks for would answer nobody, so a
 // reader and whoever starts its read early take the request from here.
-
-const SHA = /^[0-9a-f]{40}$/;
 
 const githubReads = Object.freeze({
   user: () => ['GET', 'user'],
@@ -17,8 +15,6 @@ const githubReads = Object.freeze({
 // The reads of one state store (programme-state.cjs StateStore), which gives its paths.
 class StoreReads {
   #store;
-  // The commit the branch was last seen at, null before.
-  #head = null;
 
   constructor(store) { this.#store = store; }
 
@@ -26,7 +22,6 @@ class StoreReads {
 
   repository() { return githubReads.repository(this.#place.repository); }
   branch() { return ['GET', `repos/${this.#place.repository}/branches/${encodeURIComponent(this.#place.branch)}`]; }
-  sawBranch(answer) { const sha = answer.json?.commit?.sha; this.#head = SHA.test(sha) ? sha : null; }
   path(docPath, ref = null) { return ['GET', `${this.#store.encodedContents(docPath)}?ref=${encodeURIComponent(ref || this.#place.branch)}`]; }
 
   // The state folder at commit `ref`, with the file `extra` of it.
@@ -51,14 +46,12 @@ class StoreReads {
     }];
   }
 
-  // What each of the store's own steps reads, as a list, for a caller to start ahead.
+  // What each of the store's own steps reads, as a list, for a caller to make ahead.
   toVerify() { return [this.repository(), this.branch()]; }
   toRead(kind, number) { return [this.path(this.#store.docPath(kind, number))]; }
   toListJournals(issue) { return [this.path(this.#store.journalDir(issue))]; }
   toReadJournals(issues) { return [this.journalFolders(issues)]; }
-  // The whole board at the commit the branch was last seen at. When the branch moved since, the snapshot asks for another
-  // commit and that answer is never taken.
-  toSnapshot() { return [this.branch(), ...(this.#head ? [this.tree(this.#head)] : [])]; }
+  toSnapshot() { return [this.branch()]; }
 }
 
 // What a store on a public branch (BranchStateStore) can have started ahead: its private store's reads. Its documents are

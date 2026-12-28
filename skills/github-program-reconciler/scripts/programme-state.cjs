@@ -5180,18 +5180,13 @@ class GitHubTransport {
   }
 
   request(method, apiPath, body, { timeoutMs = this.timeoutMs } = {}) {
-    return this.answered(this.run(...this.command(method, apiPath, body, timeoutMs)));
-  }
-
-  // One call as spawnSync takes it, and the answer in its result: programme-side-calls.cjs GhThread runs `gh` itself.
-  command(method, apiPath, body, timeoutMs = this.timeoutMs) {
     const args = ['api', '-i', '-X', method, apiPath, '-H', 'Accept: application/vnd.github+json'];
     if (body !== undefined) args.push('--input', '-');
-    return [this.ghPath, args, { encoding: 'utf8', input: body === undefined ? undefined : JSON.stringify(body), maxBuffer: 64 * 1024 * 1024, windowsHide: true,
-      timeout: Math.max(1, Math.floor(Math.min(this.timeoutMs, timeoutMs))), ...(this.env ? { env: this.env } : {}) }];
-  }
-
-  answered(result) {
+    const result = this.run(this.ghPath, args, {
+      encoding: 'utf8', input: body === undefined ? undefined : JSON.stringify(body),
+      maxBuffer: 64 * 1024 * 1024, windowsHide: true, timeout: Math.max(1, Math.floor(Math.min(this.timeoutMs, timeoutMs))),
+      ...(this.env ? { env: this.env } : {}),
+    });
     if (result.error) throw new ProgrammeError('GH_FAILED', `gh could not run: ${result.error.message}`, { timed_out: result.error.code === 'ETIMEDOUT' });
     // gh exits 4 when it is not signed in, before any request: a refusal, never "unreachable".
     if (result.status === 4 && !/^HTTP\/[\d.]+ \d{3}/m.test(String(result.stdout || ''))) {
@@ -5332,7 +5327,7 @@ class StateStore {
     // Per document this process wrote: the blob its write replaced and the version it wrote.
     // GitHub can serve the replaced version on a branch read made right after the write.
     this.ownWrites = new Map();
-    this.early = this.reads = new StoreReads(this); // its requests, and those a caller may start ahead
+    this.early = this.reads = new StoreReads(this); // its requests, and those a caller may make ahead
     this.alongside = null; // told { kind, number, doc, commit } once GitHub answered a document's write (programme-save-tail.cjs)
   }
 
@@ -5372,7 +5367,6 @@ class StateStore {
     if (reason) throw new ProgrammeError('STATE_STORE_UNVERIFIED', `The state store ${this.store.repository} was not used because ${reason}. Choose a private repository you can write to in .github/toolkit-programme.json.`);
     const branch = this.transport.request(...this.reads.branch());
     if (branch.status !== 200) throw new ProgrammeError('STATE_STORE_UNVERIFIED', `The state store branch ${this.store.branch} could not be read (${branch.status}).`);
-    this.reads.sawBranch(branch);
     return true;
   }
 

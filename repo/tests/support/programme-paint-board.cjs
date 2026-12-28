@@ -1,7 +1,7 @@
 'use strict';
 
 // A programme board on the GitHub stand-in, drawn once by a full pass, and one way to run a command on it: what the tests
-// of a write's own drawing (programme-row-paint.test.cjs) and of its GitHub calls (programme-side-calls.test.cjs) share.
+// of a write's own drawing (programme-row-paint.test.cjs) and of its GitHub calls (programme-joined-reads.test.cjs) share.
 
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -52,7 +52,7 @@ function fixture({ quiet = 0, rows = false } = {}) {
   // Gate starts on several tasks: this computer has 9 lanes, Toolkit's default.
   // `pauses` holds every wait the painter asked for (no test sleeps); `writesFile`, when a test sets it, is this
   // computer's hourly count of content writes (programme-row-paint.cjs ContentWrites); `more` is what a test gives the
-  // command besides (another transport, its runner).
+  // command besides (another transport).
   const fx = { github, store, binding, output: '', errors: '', lanesHome: laneSettingsHome({ repository, directory: tmp() }), pauses: [], writesFile: null, more: {} };
   fx.parent = () => store.read('parent', PARENT).doc;
   fx.child = n => store.read('child', n).doc;

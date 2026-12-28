@@ -1,9 +1,9 @@
 'use strict';
 
-// Which reads a programme command starts together, and when (programme-side-calls.cjs). Each function names reads the
+// Which reads a programme command makes in one call, and when (programme-joined-reads.cjs). Each function names reads the
 // command is about to make anyway, so one left out costs a wait and one too many costs a call; neither changes an answer.
 
-const { readAhead } = require('./programme-side-calls.cjs');
+const { readAhead } = require('./programme-joined-reads.cjs');
 const { githubReads } = require('./programme-reads.cjs');
 const { PageWriter } = require('./programme-page-write.cjs');
 const { FailedRecords } = require('./programme-failed-records.cjs');
@@ -29,10 +29,10 @@ function atOpening(args, { transport, origin, binding, store, writes }) {
     ...(rows && Number.isInteger(args.issue) && args.confirm === undefined ? [PageWriter.pageRead(binding.repository, args.issue)] : [])]);
 }
 
-// Before a gate's start is judged: the task, the whole board, and for a new build the open pull requests.
-function atStart({ transport, repository, store }, { issue, role, forPr, successor }) {
+// Before a gate's start is judged: the task, the commit the whole board is read at, and for a new build the account.
+function atStart({ transport, store }, { issue, role, forPr, successor }) {
   const build = role === 'G1' && forPr === null && !successor;
-  readAhead(transport, [...store.early.toRead('child', issue), ...store.early.toSnapshot(), ...(build ? [githubReads.pulls(repository, 'open'), githubReads.user()] : [])]);
+  readAhead(transport, [...store.early.toRead('child', issue), ...store.early.toSnapshot(), ...(build ? [githubReads.user()] : [])]);
 }
 
 // Right before a gate's write: the task's journal list and its document, which the write is made from.

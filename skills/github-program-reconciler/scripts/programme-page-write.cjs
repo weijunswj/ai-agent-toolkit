@@ -350,7 +350,7 @@ class PageWriter {
     Object.assign(this, { transport, repository, withoutBlocks, pause, history });
   }
 
-  // The variables of the read below, and the read as a caller may start it ahead (programme-side-calls.cjs).
+  // The variables of the read below, and the read as a caller may start it ahead (programme-joined-reads.cjs).
   static wanted(repository, issue, history = HISTORY) { const [owner, name] = repository.split('/'); return { owner, name, number: issue, edits: history }; }
   static pageRead(repository, issue) { return ['POST', 'graphql', { query: QUERY, variables: PageWriter.wanted(repository, issue) }]; }
 

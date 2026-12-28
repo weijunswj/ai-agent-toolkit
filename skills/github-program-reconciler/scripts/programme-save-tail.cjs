@@ -5,15 +5,16 @@
 // command keeps one. The failure it prevents: these made fourteen GitHub calls one after another, more than half of a
 // save's time.
 //
-// The order that matters is kept, and only reads share a wait:
-// 1. GitHub answered the document's write: its read-back and every read the pages and the file need start together. A
-//    save that does not read back stops the command there, before a page or the file is written.
-// 2. The page plans are made, the holder is checked and the file is drawn (`drawFile`), all from those reads.
-// 3. The page edits go out one by one and are read back.
+// The order that matters is kept, and only reads share a call. A check that stands right before a write is read right
+// before that write:
+// 1. GitHub answered the document's write: its read-back and the reads the file needs are one call. A save that does not
+//    read back stops the command there, before a page or the file is written.
+// 2. The file is drawn (`drawFile`), before the painter reads the pages and the holder together and edits.
+// 3. The page edits go out one by one and are read back, with the file's own check of its store beside (`besideReadBack`).
 // 4. `finish` writes the file, last, against the version read in 1. A document saved since the file was drawn (the
 //    painter marks a page it could not draw) has it drawn again first.
 
-const { readAhead } = require('./programme-side-calls.cjs');
+const { readAhead } = require('./programme-joined-reads.cjs');
 const { HANDOVER_AFTER, savedTask, afterSave } = require('./programme-early-reads.cjs');
 const { RowPainter } = require('./programme-row-paint.cjs');
 
@@ -36,16 +37,19 @@ class SaveTail {
     this.#also = also;
   }
 
-  // Told by the store once GitHub answered a write (StateStore `alongside`). Only this task's own save starts the reads.
+  // Told by the store once GitHub answered a write (StateStore `alongside`). Only this task's own save names the reads.
   answered({ kind, number, doc, commit }) {
     this.#write = null;
     if (kind !== 'child' || number !== this.#issue || this.#started) return;
     this.#started = true;
-    const { store, transport, repository, parentDoc, writer } = this.#context;
+    const { store, transport, parentDoc, writer } = this.#context;
     readAhead(transport, [store.reads.path(store.docPath(kind, number), commit),
-      ...(parentDoc ? RowPainter.reads({ store, repository, issue: number, child: doc, parentDoc, writer }) : []),
+      ...(parentDoc ? RowPainter.reads({ store, issue: number, child: doc, parentDoc, writer }) : []),
       ...(this.#keeper ? this.#keeper.reads(number) : []), ...this.#also()]);
   }
+
+  // What the file's write reads right before it, while there is a file to write.
+  besideReadBack() { return this.#keeper ? this.#keeper.checks() : []; }
 
   drawFile() { if (this.#keeper) this.#write ??= this.#keeper.draw(this.#issue, { gate: this.#gate }); }
 
