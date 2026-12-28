@@ -64,7 +64,7 @@ const MOST_READINGS = 512;
 const MOST_COMMANDS = 4000;
 // The most times over that one line is read for where its lists end.
 const MOST_SPANS = 16;
-// The most names one line may bring before it is too much to follow.
+// The most names one line may bring before it is too much to follow, and that are looked at for what they may hold.
 const MOST_BROUGHT = 256;
 // The most paths that shellCommands makes of one word's braces.
 const MOST_SPREAD = 64;
@@ -99,6 +99,11 @@ const ONE_ITEM = /^\w+\[[^\]]*\](?:\+?=|$)/;
 // The front of one, and what that reader drops.
 const VALUE = /(?:\$\{?|\{[!#]?)\w/;
 const UNKEPT = /\$['"\d@*]|`/;
+// A plain read of a name, and the names that the shell itself gives a text of the line.
+const PLAIN_READ = new RegExp(`\\$\\{(${NAME})\\}|\\$(${NAME})|\\{(${NAME})\\}`, 'g');
+const BY_SHELL = /^(?:_|(?:OLD)?PWD|REPLY|MAPFILE|COPROC|DIRSTACK|OPTARG|BASH\w*|MATCH|ARGV)$/i;
+// A read that quotes keep from the letters behind it (`"$x"y`), which the guard's reader joins.
+const JOINED = /\$\w+(?:\\\n|["'\\])+\w/;
 // The most places to look up for the texts that the items of the line's lists make of its words, each word counted once,
 // and of places that are looked at on the disk for that.
 const MOST_MADE = 6000;
@@ -226,6 +231,9 @@ const meetsOutput = text => text.split(/\s+/).some(word => {
   return value >= 0 && (word.lastIndexOf('(') > value || (from >= 0 && VALUE.test(word.slice(from))));
 });
 
+// A name as a disk that takes two spellings for the same one reads it.
+const nameAs = name => name.normalize('NFC').toLowerCase();
+
 // Whether a look at the disk failed because nothing is there. After any other failure the place is not known.
 const isMissing = error => error.code === 'ENOENT' || error.code === 'ENOTDIR';
 
@@ -271,6 +279,11 @@ class UnknownPlaces {
   #judged = new Set();
   #made = 0;
   #lengths = 0;
+  // By name, whether it holds no item of a list, whatever the line does.
+  #free = new Map();
+  #written;
+  // The names with a space in them that each folder which was looked into holds.
+  #held = new Map();
   // What #through answered no to.
   #asked = new Set();
   // Whether a command may run again after one that stands behind it, and whether the line gives commands of its own a
@@ -592,11 +605,12 @@ class UnknownPlaces {
     const plain = part.words.filter(({ fd, target }) => !fd && !target);
     const front = plain.slice(0, plain.length - words.length).map(word => ({ ...word, text: this.#filled(word) }));
     const files = part.words.filter(({ target }) => target).map((word, at) => ({ ...word, text: opened[at] }));
-    const reads = [...front, ...words, ...files].filter(({ text, vars, lost }) => (vars || lost) && text.search(UNREAD) >= 0);
+    const reads = [...front, ...words, ...files].filter(({ text, vars, lost }) => (vars || lost) && this.#withoutFree(text).search(UNREAD) >= 0);
     // What a program prints right in front of a value, or behind it, is one word with it.
     const end = part.at + part.raw.length;
     const around = this.#text.slice(Math.max(0, part.at - 1), part.at) + part.raw + this.#text.slice(end, end + 1);
-    if (reads.some(({ text }) => meetsOutput(text)) || (reads.length > 0 && (/^\)\S*\$[\w{]/.test(around) || (around.endsWith('$(') && /\$[\w{]/.test(around.slice(0, -2).split(/\s/).at(-1)))))) return true;
+    const near = this.#withoutFree(around);
+    if (reads.some(({ text }) => meetsOutput(text)) || (reads.length > 0 && (/^\)\S*\$[\w{]/.test(near) || (near.endsWith('$(') && /\$[\w{]/.test(near.slice(0, -2).split(/\s/).at(-1)))))) return true;
     const lost = [...front, ...words, ...files].filter(word => word.lost);
     if (lost.some(({ text }) => CHANGED.test(text)) || (lost.length > 0 && UNKEPT.test(around.replace(/(?<!\$)'[^']*'/g, ''))) || plain.some(({ text }) => ONE_ITEM.test(text))) return true;
     // A name, or a function's own word, that is given a text put together with a value holds none of the items.
@@ -605,14 +619,51 @@ class UnknownPlaces {
     if (reads.some(({ text }) => this.#leadsOff(text, items, folders))) return true;
     // A command by a value. Words that go on with a command in front are none, where that is spelled out; behind a
     // redirection at its front, any of them may be the command.
-    const before = this.#order.goesOn(part);
+    if (this.#hasFront(part)) return false;
+    return !set && (this.#order.goesOn(part) ? words : words.slice(0, 1)).some(({ text, lost }) => lost || text.includes('$'));
+  }
+
+  // Whether a part only goes on with the words of a command in front of it.
+  #hasFront(part) {
     this.#led ??= new Set(this.#commands.filter(one => one.words.length > 0 && !one.set).map(one => one.part));
-    if (this.#led.has(before)) return false;
-    return !set && (before ? words : words.slice(0, 1)).some(({ text, lost }) => lost || text.includes('$'));
+    return this.#led.has(this.#order.goesOn(part));
   }
 
   // Notes and gives whether there is more than is looked up.
   #past(more) { this.#beyond ||= more; return more; }
+
+  // A text without the reads of names that hold no item.
+  #withoutFree(text) {
+    return text.replace(PLAIN_READ, (read, braced, plain, kept) => (this.#isFree(braced ?? plain ?? kept) ? '' : read));
+  }
+
+  // Whether a name holds no item of a list: nothing in the line sets it, or only plain text does.
+  #isFree(name) {
+    if (!this.#free.has(name)) this.#free.set(name, this.#free.size < MOST_BROUGHT && !BY_SHELL.test(name) && this.#writtenNames() !== null && (!this.#written.has(name) || this.#onlyPlain(name)));
+    return this.#free.get(name);
+  }
+
+  // The names that stand in the line, also ones put together of quotes and values, but for the plain reads of them; null where
+  // it may set one that it does not write out, or gives one a text that it does not (`x=${H[a]}`, `x=$(...)`).
+  #writtenNames() {
+    if (this.#written !== undefined) return this.#written;
+    const wild = this.#commands.some(({ part, words, head }) => {
+      const at = words.findIndex(({ text }) => SETTERS.test(text));
+      const sets = at >= 0 && (words[at].text !== 'printf' || words.some(({ text }) => text.startsWith('-v')));
+      const [{ text, vars, lost } = {}] = words;
+      return ((lost || (vars && text.includes('$'))) && !this.#hasFront(part)) || (/^(?:mapfile|readarray)$/.test(head) && words.some(word => RUNS_AS_IT_READS.test(word.text))) || (sets && words.slice(at + 1).some(word => /[*?[{]/.test(word.text)));
+    });
+    // Asked for a name that no line holds, the setters tell whether one may set any.
+    this.#written = wild || JOINED.test(this.#text) || this.#setters('\0') ? null
+      : new Set([this.#text, ...this.#commands.flatMap(({ part, words }) => [...part.words, ...words].map(({ text }) => text))].flatMap(text => text.replace(READ, ' ').match(new RegExp(NAME, 'g')) ?? []));
+    return this.#written;
+  }
+
+  // Whether every command that sets a name is a plain `NAME=text` or a loop: with a value in one, no name is known here.
+  #onlyPlain(name) {
+    const given = [...new Set(this.#commands.filter(({ part, set }) => set === name || (part.words[0].text === 'for' && part.words[1]?.text === name)).map(({ part }) => part))];
+    return given.length > 0 && this.#setters(name) === given.length;
+  }
 
   // Whether a word that reads values leads somewhere that is not known, or to Toolkit's folder, with some of the items in
   // their places.
@@ -621,11 +672,57 @@ class UnknownPlaces {
     this.#judged.add(`read ${word}`);
     // A name that holds no item (`$PWD`, or what a program gave it) may be any folder in front of one.
     if (word.split(/\s+/).map(piece => piece.match(UNREAD) ?? []).some(reads => reads.length > 1 && reads.some(read => read.startsWith('$')))) return true;
-    const [first, ...rest] = word.split(UNREAD);
-    this.#made += items.length ** rest.length * folders.length;
-    this.#lengths += word.length * items.length ** rest.length;
-    if (/[{}$`]/.test(first + rest.join('')) || this.#past(this.#made > MOST_MADE || this.#lengths > MOST_TEXT)) return true;
-    const made = rest.reduce((texts, piece) => texts.flatMap(text => items.map(item => text + item + piece)), [first]);
+    const around = word.split(UNREAD);
+    if (/[{}$`]/.test(around.join(''))) return true;
+    const ways = texts => items.length ** (texts.length - 1);
+    const fits = count => this.#made + count * folders.length <= MOST_MADE && this.#lengths + word.length * count <= MOST_TEXT;
+    const fill = ([first, ...rest]) => {
+      this.#made += items.length ** rest.length * folders.length;
+      this.#lengths += word.length * items.length ** rest.length;
+      return rest.reduce((texts, piece) => texts.flatMap(text => items.map(item => text + item + piece)), [first]);
+    };
+    const whole = () => this.#past(!fits(ways(around))) || this.#anyOff(fill(around), folders);
+    // The parts between its spaces are looked at one by one. They are all there is to it, where nothing is there that has a
+    // space in its name and that the word as a whole may name: else each way to fill all of it is looked at too.
+    const parts = [];
+    for (const [at, text] of around.entries()) {
+      const [first, ...rest] = text.split(/(\s+)/);
+      if (at) parts.at(-1).texts.push(first); else parts.push({ gap: '', texts: [first] });
+      for (let next = 0; next < rest.length; next += 2) parts.push({ gap: rest[next], texts: [rest[next + 1]] });
+    }
+    const count = parts.reduce((sum, { texts }) => sum + ways(texts), 0);
+    if (count >= ways(around)) return whole();
+    if (this.#past(!fits(count))) return true;
+    const made = parts.map(({ texts }) => fill(texts));
+    // A folder of a drive's own, or on a server, is not looked into.
+    if (made.some(texts => texts.flatMap(pathsOf).some(text => /^(?:[A-Za-z]:(?![\\/])|[\\/]{2})/.test(text)))) return whole();
+    // Behind the first part, only what an `=` stands in front of begins a path.
+    return made.some(texts => this.#anyOff(texts, folders)) || (made.slice(0, -1).some((texts, at) => [...new Set(texts.flatMap(text => pathsOf(text).slice(at ? 1 : 0)))].some(text => this.#goesOn(text + parts[at + 1].gap, folders))) && whole());
+  }
+
+  // Whether something may be there whose name starts with the last one of a path that ends in a space.
+  #goesOn(text, folders) {
+    const cut = Math.max(text.lastIndexOf('/'), text.lastIndexOf('\\')) + 1;
+    const start = nameAs(text.slice(cut));
+    return folders.some(folder => {
+      const held = this.#holds(shellPath(folder, text.slice(0, cut) || '.'));
+      this.#lengths += held?.length ?? 0;
+      return held === null || this.#lengths > MOST_TEXT || held.some(name => name.startsWith(start));
+    });
+  }
+
+  // The names with a space in them that a folder holds, none where it is not there, or null where that cannot be looked up.
+  #holds(folder) {
+    if (!this.#held.has(folder)) {
+      let names = [];
+      try { names = fs.readdirSync(folder).filter(name => /\s/.test(name)).map(nameAs); } catch (error) { if (!isMissing(error)) names = null; }
+      this.#held.set(folder, names);
+    }
+    return this.#held.get(folder);
+  }
+
+  // Whether one of the texts that the items made is, or holds, a step up, a process's link or a path to Toolkit's folder.
+  #anyOff(made, folders) {
     const texts = new Set(made.flatMap(text => [text, ...text.split(/\s+/)]).flatMap(pathsOf));
     return [...texts].filter(text => text && !this.#judged.has(text)).some(text => this.#judged.add(text) && (this.#past(namesOf(text).length > MOST_STEPS) || CLIMBS.test(text) || isProcessLink(text, false) || folders.some(folder => {
       if (this.#past(this.#reals.size > MOST_MADE)) return true;
@@ -918,7 +1015,7 @@ class UnknownPlaces {
 
   // A place through its links, undefined where it is not there, or null where it cannot be looked up.
   #real(place) {
-    if (!this.#reals.has(place)) this.#reals.set(place, (() => { try { return fs.realpathSync.native(place); } catch (error) { return isMissing(error) ? undefined : null; } })());
+    if (!this.#reals.has(place)) this.#reals.set(place, (() => { try { return fs.lstatSync(place, { throwIfNoEntry: false }) && fs.realpathSync.native(place); } catch (error) { return isMissing(error) ? undefined : null; } })());
     return this.#reals.get(place);
   }
 }

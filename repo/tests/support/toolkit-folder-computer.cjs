@@ -32,6 +32,7 @@ function computer(t) {
   fs.symlinkSync(path.join(toolkit, 'env'), path.join(checkout, 'lines', 'a\u2028b.txt'), 'junction');
   fs.symlinkSync(home, path.join(work, 'uplink'), 'junction');
   fs.symlinkSync(path.join(toolkit, 'env'), path.join(work, 'sub', 'inlink'), 'junction');
+  fs.symlinkSync(path.join(toolkit, 'env'), path.join(work, 'sub', 'to link'), 'junction');
   fs.symlinkSync(path.join(root, 'far', 'deep'), path.join(work, 'sub', 'away'), 'junction');
   fs.symlinkSync(home, path.join(work, 'clean', 'again', 'again', 'again'), 'junction');
   fs.symlinkSync(home, path.join(root, 'far', 'deep', 'UpLink'), 'junction');

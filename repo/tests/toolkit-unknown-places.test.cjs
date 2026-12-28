@@ -1116,6 +1116,17 @@ const UNKNOWN = [
   ['a chain that is sure again', 'P="echo ../x"; cd /tmp && $P', '+', '+'],
   ['a chain that is sure again', 'cd /tmp && cd r && mapfile -t -c 1 A < f && cd ..', '+', '+'],
   ['a chain that is sure again', 'cd /usr && mapfile -t -C "cd ..;:" A < f && cd /tmp && cd r && cd ..', '+', '+'],
+  ['a list beside values that hold none of it', 'declare -A H=([a]=1 [b]=2); echo "$x/$y"; git show ${H[a]}', '-', '+'],
+  ['a list beside values that hold none of it', 'declare -A H=([a]=1 [b]=2 [c]=3); echo "$q $r $s $t $u $v $w $x"; git show ${H[a]}', '-', '+'],
+  ['a list beside values that hold none of it', 'declare -A H=([a]=1 [b]=2 [c]=3); echo "$q$r$s$t$u$v$w$x"; git show ${H[a]}', '-', '+'],
+  ['a list beside values that hold none of it', 'declare -A H=([a]=1 [b]=2 [c]=3 [d]=4 [e]=5 [f]=6); echo "$q $r $s $t $u"; git show ${H[a]}', '-', '+'],
+  ['a list beside values that hold none of it', 'declare -A H=([a]=1 [b]=2); S=out; for k in a b; do git show ${H[$k]}:x > $S/$k/$(basename x); done', '-', '+'],
+  ['a list beside values that hold none of it', 'declare -A H=([a]=sub [b]=inlink); read x y < t; cat "$x/$y/z"; git show ${H[a]}', '-', '-'],
+  ['a list beside values that hold none of it', 'declare -A H=([a]=sub [b]=inlink); for x in "${H[@]}"; do cat $x/$(basename y)/z; done', '-', '-'],
+  ['a list whose items a word reads many times', 'declare -A H=([a]=1 [b]=2 [c]=3 [d]=4 [e]=5 [f]=6); read q r s t u < f.txt; echo "$q $r $s $t $u"; git show ${H[a]}', '-', '+'],
+  ['a list whose items a word reads many times', 'declare -A H=([a]=1 [b]=2 [c]=3 [d]=4 [e]=5 [f]=6); git log "${H[a]} ${H[b]} ${H[c]} ${H[d]} ${H[e]} ${H[f]}"', '-', '+'],
+  ['a list whose items a word reads many times', 'declare -A H=([a]=1 [b]=2 [c]=3 [d]=4 [e]=5 [f]=6); git log "${H[a]}/${H[b]}/${H[c]}/${H[d]}/${H[e]}"', '-', '-'],
+  ['a list whose items a word reads many times', 'declare -A H=([a]=sub/to [b]=link/x [c]=3 [d]=4 [e]=5 [f]=6); cat "${H[a]}${H[c]} ${H[b]}${H[c]} ${H[c]} ${H[c]}"', '-', '-'],
   // ---- A value that may not be set by then
   ['a value that may not be set by then', '(D=sub); cd $D; ls', '+', '-'],
   ['a value that may not be set by then', 'false && D=sub; cd $D; ls', '+', '-'],
@@ -1297,10 +1308,28 @@ test('a link or folder that cannot be looked up is not known, so the line is ref
   t.mock.method(fs.realpathSync, 'native', failsAt(fs.realpathSync.native, 'again'));
   assert.deepEqual(lines.slice(1, 2).map(ask), ['-']);
   t.mock.restoreAll();
-  const item = ['H=([a]=again); cat clean/${H[a]}'];
-  assert.deepEqual(item.map(ask), ['+']);
+  const item = ['H=([a]=again); cat clean/${H[a]}', `H=([a]=1 [b]=2 [c]=3 [d]=4 [e]=5 [f]=6); cat "clean/${['a', 'b', 'c', 'd', 'e', 'f'].map(key => `\${H[${key}]}`).join(' ')}"`];
+  assert.deepEqual(item.map(ask), ['+', '+']);
   t.mock.method(fs.realpathSync, 'native', failsAt(fs.realpathSync.native, 'again'));
-  assert.deepEqual(item.map(ask), ['-']);
+  assert.deepEqual(item.slice(0, 1).map(ask), ['-']);
+  t.mock.restoreAll();
+  t.mock.method(fs, 'lstatSync', failsAt(fs.lstatSync, 'again'));
+  assert.deepEqual(item.slice(0, 1).map(ask), ['-']);
+  t.mock.restoreAll();
+  t.mock.method(fs, 'readdirSync', failsAt(fs.readdirSync, 'clean'));
+  assert.deepEqual(item.slice(1).map(ask), ['-']);
+});
+
+// Red before: a line near the limit asked for the way through its links of each place that is not there, for 0.7 to 1.5 s.
+test('a list whose items make nearly too many paths is answered with few looks at the disk', t => {
+  const c = computer(t);
+  const list = length => `H=(${Array.from({ length }, (_, at) => `[k${at}]=v${at}`).join(' ')})`;
+  const real = t.mock.method(fs.realpathSync, 'native');
+  for (const line of [`${list(17)}; cat a\${H[k1]}b\${H[k2]}c\${H[k3]}`, `${list(3)}; cat sub/${'\${H[k1]}/'.repeat(6)}x`]) {
+    real.mock.resetCalls();
+    assert.equal(c.run(['', 'bash', 'work', line]), '', line.slice(0, 40));
+    assert.ok(real.mock.callCount() < 100, `${real.mock.callCount()} looks`);
+  }
 });
 
 test('Codex runs the same Bash lines, and PowerShell keeps its own rules', (t) => {
@@ -1318,9 +1347,12 @@ test('a line with more loops, commands or moved names than Toolkit follows is re
   for (const line of [`for a in ${list(600, at => `a${at}`).join(' ')}; do cat $a; done`, `for a in ${list(400, at => `a${at}`).join(' ')}; do ${'cat $a; '.repeat(20)}done`, list(300, at => `mv a${at} b${at}`).join('; ')]) assert.notEqual(c.run(['', 'bash', 'work', line]), '', line.slice(0, 40));
   assert.equal(c.run(['', 'bash', 'work', `for a in ${list(400, at => `a${at}`).join(' ')}; do cat $a; done`]), '');
   // The items of a list are put in the place of each value in a word: 30 for each of two is few, 30 for each of three is not, nor many such words.
+  // Parted by spaces, or in a value that holds no item, they are few.
   const items = `H=(${list(30, at => `[k${at}]=v${at}`).join(' ')})`;
   assert.equal(c.run(['', 'bash', 'work', `${items}; ${'echo "$a $b"; '.repeat(40)}cat \${H[k1]}`]), '');
-  for (const many of ['echo "$a $b $c"', list(40, at => `echo "x${at} $a $b"`).join('; ')]) assert.notEqual(c.run(['', 'bash', 'work', `${items}; ${many}; cat \${H[k1]}`]), '', many.slice(0, 40));
+  const [read, reads] = ['${H[k1]}${H[k2]}${H[k3]}', list(40, at => `echo "x${at}\${H[k1]}\${H[k2]}"`).join('; ')];
+  for (const many of [`echo "${read}"`, reads]) assert.match(c.run(['', 'bash', 'work', `${items}; ${many}; cat \${H[k1]}`]), /make more paths in this line than Toolkit looks up/, many.slice(0, 40));
+  for (const few of [read, reads].flatMap(many => [many.replaceAll('}$', '} $'), many.replace(/\$\{H\[k(\d)\]\}/g, '$q$1')])) assert.equal(c.run(['', 'bash', 'work', `${items}; echo ${few}; cat \${H[k1]}`]), '', few.slice(0, 40));
   // A key of many values in one another is read once, from its front.
   assert.notEqual(c.run(['', 'bash', 'work', `H=([a]=1); ls "\${H[${'$00'.repeat(4000)}"; ls ~/\${H[a]}`]), '');
   // Each name and link is looked up once, so a line that copies the same folders many times stays quick.
