@@ -8,8 +8,9 @@
 //   - a system path that points somewhere else (`/proc/self/cwd`, `/dev/fd/3`), as a move or as a file;
 //   - a value with a wildcard, read outside quotes (`S=in*; cat $S/x`);
 //   - a move that names no folder, so it goes home;
-//   - a step up out of a folder that stands in the root (`/usr`, `/tmp`, `/c`): Git Bash keeps the root's folders in
-//     places of its own, so Windows reads the same step as another place;
+//   - on Windows, a step up out of a folder that stands in the root (`/usr`, `/tmp`, `/c`): Git Bash keeps the root's
+//     folders in places of its own, so Windows reads the same step as another place. Elsewhere only a folder in the
+//     root that is a link (`/bin`) has two readings;
 //   - a move into, or a step up out of, a link that the line itself makes, moves or copies, since the guard looks
 //     before the line runs.
 // It only ever adds a refusal: the guard asks it about a line it would let go. It has no shell reader of its own: the
@@ -108,10 +109,23 @@ function unquoted(text) {
 // Whether a look at the disk failed because nothing is there. After any other failure the place is not known.
 const isMissing = error => error.code === 'ENOENT' || error.code === 'ENOTDIR';
 
+// What to write instead, by what stopped the line. For a move, the guard has its own words (CheckoutExit.instead).
+const INSTEAD = {
+  long: 'This line has more loops, commands or moved names than Toolkit follows. Run this instead: the same work in smaller calls.',
+  wildcard: (name, list) => (list ? `What stopped it: the list \`${name}\` is made with a wildcard. Run this instead: the same command with the wildcard, or each file, written in it.`
+    : `What stopped it: \`$${name}\` holds a wildcard and is read outside quotes, where bash puts in every name it matches. Run this instead: the same command with quotes around it (\`"$${name}"\`) where it is a search text, else with the wildcard, or each file, written in it.`),
+  path: text => `What stopped it: \`${text.slice(0, 80)}\` goes through a system path that points somewhere else, or steps up out of a folder in the root. Run this instead: the same command with that file or folder named by its own absolute path, with no \`..\`.`,
+  link: text => `What stopped it: \`${text.slice(0, 80)}\` may go through a link that this command itself makes, moves or copies. Run this instead: two calls, first the one that makes, moves or copies it, then the one that uses it.`,
+};
+// The end of a "$(...)" that prints only a count, and the programs that only pass on some of the lines they get.
+const COUNTS = /(?:^|\|)\s*(?:wc(?:\s+-\w+)*|grep\s+-\w*c(?!\w)[^|]*)\s*$/;
+const PASSES = /^(?:head|tail|sort|uniq)(?: -\S+| \d+)*$/;
+
 class UnknownPlaces {
   #cwd;
   #text;
   #foldersOf;
+  #partsOf;
   #leads;
   // Each command: the part it stands in, its words with known values put in (`words`), the files its redirections name
   // (`opened`), its text outside quotes (`bare`), and whether it does nothing but set a name (`set`).
@@ -120,6 +134,8 @@ class UnknownPlaces {
   #values = new Map();
   #loops = new Map();
   #counts = new Map();
+  // The word that gives each name exported with plain text (`export NAME=text`).
+  #exported = new Map();
   // Each real path that was looked up, so one line reads it once.
   #reals = new Map();
   #tooMany = false;
@@ -132,16 +148,22 @@ class UnknownPlaces {
     this.#cwd = cwd;
     this.#text = text;
     this.#foldersOf = foldersOf;
+    this.#partsOf = partsOf;
     this.#leads = leads;
     const parts = partsOf(text).map((part, order) => ({ part, order })).sort((one, two) => one.part.at - two.part.at || one.order - two.order).map(({ part }) => part);
     this.#again = REPEATS.test(unquoted(text));
     const known = new Set();
     for (const { words, raw } of parts) {
-      const [only, more] = words;
-      const [whole, name] = (!more && SETS.exec(only.text)) || [];
-      // A value may name others that stand before it (`P=$S/sub`), but for a `$` that may be only text (`'$S'`).
-      const plain = name && !only.open && (!only.vars || (!/['\\]/.test(raw) && namesIn(only.text).every(other => other === 'HOME' || known.has(other))));
-      if (plain) { this.#values.set(name, [...(this.#values.get(name) ?? []), this.#filled(only).slice(whole.length)]); known.add(name); }
+      const exports = words[0].text === 'export';
+      for (const only of exports ? words.slice(1) : words.slice(0, Number(words.length === 1))) {
+        const [whole, name] = SETS.exec(only.text) || [];
+        // A value may name others that stand before it (`P=$S/sub`), but for a `$` that may be only text (`'$S'`).
+        const plain = name && !only.open && (!only.vars || (!/['\\]/.test(raw) && namesIn(only.text).every(other => other === 'HOME' || known.has(other))));
+        if (!plain) continue;
+        this.#values.set(name, [...(this.#values.get(name) ?? []), this.#filled(only).slice(whole.length)]);
+        known.add(name);
+        if (exports) this.#exported.set(name, only);
+      }
       const at = words.findIndex((word, place) => word.text === 'for' && words[place + 2]?.text === 'in');
       if (at < 0) continue;
       const list = words.slice(at + 3).filter(word => !word.fd && !word.target);
@@ -164,9 +186,10 @@ class UnknownPlaces {
     }
   }
 
-  // Whether the line goes somewhere that is not known. `partsOf` is the guard's reader of a line's parts, and
-  // `foldersOf(targets)` gives the real folders a line may be in after such moves. `leads(folder, steps)` says whether
-  // Toolkit's folder is in, above or at most so many steps up from a real folder.
+  // What to write instead where the line goes somewhere that is not known: true for a move, or '' where it does not.
+  // `partsOf` is the guard's reader of a line's parts, and `foldersOf(targets)` gives the real folders a line may be in
+  // after such moves. `leads(folder, steps)` says whether Toolkit's folder is in, above or at most so many steps up from
+  // a real folder.
   static in(given, how) {
     const { opened, either, ways } = documentsIn(given);
     // Where the end of a here-document is not certain, all of it counts as commands.
@@ -178,7 +201,7 @@ class UnknownPlaces {
     // One that a program or a file takes as text is code of its own, and not read.
     const takers = how.partsOf(given);
     const taken = ({ heredoc }) => { const taker = heredoc && takers.findLast(({ at }) => at <= heredoc.from); return Boolean(taker) && SpelledLine.takesText(taker); };
-    return line.#goes() || (runs && opened.some(one => !taken(one) && new UnknownPlaces(given.slice(one.from, one.body), how).#goes()));
+    return [line, ...(runs ? opened.filter(one => !taken(one)).map(one => new UnknownPlaces(given.slice(one.from, one.body), how)) : [])].reduce((found, one) => found || one.#goes(), '');
   }
 
   // A word's text with the value of each name in it that the line sets to plain text (its last one), or that `names` gives.
@@ -197,7 +220,8 @@ class UnknownPlaces {
 
   #goes() {
     const moves = this.#commands.filter(({ head }) => MOVE.test(head)).map(command => ({ command, to: command.words.slice(1).find(word => !MOVE_OPTION.test(word.text)) }));
-    return this.#tooMany || moves.some(move => this.#lost(move)) || this.#wildcards() || this.#climbsOut() || this.#links(moves.flatMap(({ to }) => to?.text ?? []));
+    const targets = moves.flatMap(({ to }) => to?.text ?? []);
+    return (this.#tooMany && INSTEAD.long) || moves.some(move => this.#lost(move)) || this.#wildcards(targets) || this.#climbsOut() || this.#links(targets);
   }
 
   // Whether one move names no folder, a value that is not certain, or a system path that points somewhere else.
@@ -215,6 +239,9 @@ class UnknownPlaces {
 
   // Whether one plain `NAME=text`, or loops over plain lists, and nothing else in the line, set a name that `reader` reads.
   #setOnce(name, reader) {
+    // An export gives a value as a plain setting does; which folder it is, the guard has judged.
+    const given = this.#exported.get(name);
+    if (given && this.#setters(name) === 1) return !given.vars || namesIn(given.text).every(other => (other === 'HOME' ? !this.#setters(other) : this.#setOnce(other, reader)));
     const own = this.#commands.filter(({ set }) => set === name);
     if (!own.length && this.#loops.get(name)) return Number.isFinite(this.#setters(name));
     if (own.length !== 1 || this.#setters(name) !== 1) return false;
@@ -245,6 +272,12 @@ class UnknownPlaces {
       if (at < 0 && !unread) continue;
       const setter = at < 0 ? '' : words[at].text;
       const given = words.slice(at + 1, /^(?:for|select)$/.test(setter) ? at + 2 : undefined);
+      // A name alone keeps its value there, but in a function, where `declare` makes a new one.
+      if ((/^(?:export|readonly)$/.test(setter) || (/^(?:declare|typeset)$/.test(setter) && !REPEATS.test(unquoted(this.#text)))) && given.every(({ text, lost }) => !lost && /^(?:-[rx]+$|\w+(?:\+?=|$))/.test(text))) {
+        const sets = given.filter(({ text }) => text.startsWith(`${name}=`) || text.startsWith(`${name}+=`)).length;
+        if (sets !== [...bare.matchAll(assigns)].length) return Infinity;
+        continue;
+      }
       if (setter === 'for' && this.#loops.get(words[at + 1]?.given)) { count += Number(words[at + 1].given === name); continue; }
       for (const [place, word] of given.entries()) {
         const [start] = word.text.split(/[+=[]/);
@@ -262,19 +295,50 @@ class UnknownPlaces {
   }
 
   // Whether a value with a wildcard in it is read outside quotes, where bash puts in every name it matches.
-  #wildcards() {
+  #wildcards(targets) {
     const wild = new Map();
+    // The names that hold what a program in quotes found by a wildcard of its own: read alone, they hold none.
+    const found = new Set();
     const reads = (raw, name, quotes) => new RegExp(`\\$\\{?${name}(?!\\w)`).test(quotes ? raw : unquoted(raw));
     for (const { part, words, set } of this.#commands) {
-      for (const [, name, value] of part.raw.matchAll(new RegExp(`(?<![\\w$.:/{-])(${NAME})\\+?=((?:${QUOTED.source}|[^\\s;&|'"\\\\])*)`, 'g'))) {
-        if (!set && !/^(?:export|declare|typeset|local|readonly)$/.test(words[0]?.text ?? '')) continue;
+      for (const [, name, value] of part.raw.matchAll(new RegExp(`(?<![\\w$.:/{-])(${NAME})(?:\\[[^\\]]*\\])?\\+?=((?:${QUOTED.source}|[^\\s;&|'"\\\\])*)`, 'g'))) {
+        if (!set && !/^(?:(?:export|declare|typeset|local|readonly)$|\w+\[[^\]]*\]\+?=)/.test(words[0]?.text ?? part.words[0]?.text ?? '')) continue;
         const list = value === '' && this.#text[part.at + part.raw.length] === '(' ? this.#text.slice(part.at + part.raw.length + 1).split(')')[0] : '';
         // Not a wildcard: a long option that filters names, `$?`, what cuts a value (`${x%.*}`), and an address.
-        const text = (value + list).replace(FILTER, '').replace(/\$[?*@#$!-]|\$\{[!#]?\w+(?:\[[^\]]*\])?(?:[%#/^,]|:(?![-=+?]))[^}]*\}/g, '');
-        if ((/[*?[]/.test(text) && !/^["']?\w+:\/\//.test(text)) || [...wild.keys()].some(other => reads(text, other, true))) wild.set(name, Boolean(list));
+        const whole = (value + list).replace(/\$\{(\w+)\[[^\]]*\]\}/g, '$$$1');
+        const kept = whole.replace(/\$\(([^()`&;\n]*)\)/g, (all, inner) => {
+          if (COUNTS.test(inner)) return '';
+          if (!WILD.test(inner) || !this.#findsFiles(inner, targets)) return all;
+          found.add(name);
+          return '';
+        });
+        const text = kept.replace(FILTER, '').replace(/\$[?*@#$!-]|\$\{[!#]?\w+(?:\[[^\]]*\])?(?:[%#/^,]|:(?![-=+?]))[^}]*\}/g, '');
+        if ((/[*?[]/.test(text) && !/^["']?\w+:\/\//.test(text)) || [...wild.keys(), ...found].some(other => reads(text, other, true))) wild.set(name, Boolean(list));
       }
     }
-    return wild.size > 0 && this.#commands.some(({ part, set, head }) => !set && !(TEXT_ONLY.test(head) && !part.sub) && [...wild].some(([name, list]) => reads(part.raw, name, list)));
+    // As a part of a path, or in the list of a loop, a name that was found may lead through a link.
+    const leads = (raw, name, head) => reads(raw, name) && (/^(?:for|select|set)$/.test(head) || TEXT_ONLY.test(head) || raw.includes('<<<') || new RegExp(`[^\\s'"]\\$\\{?${name}(?!\\w)|\\$(?:${name}(?!\\w)|\\{${name}\\})[^\\s'"]|\\$\\{${name}[^}]`).test(raw));
+    for (const { part, words, set, head } of this.#commands) {
+      if (set || (TEXT_ONLY.test(head) && !part.sub)) continue;
+      const name = [...wild].find(([one, list]) => reads(part.raw, one, list))?.[0] ?? [...found].find(one => leads(part.raw, one, words[0]?.text ?? ''));
+      if (name) return INSTEAD.wildcard(name, wild.get(name));
+    }
+    return '';
+  }
+
+  // Whether what stands in a "$(...)" prints only files that `ls` lists, each looked up here and neither a link nor a
+  // folder, or what `gh` picks out, and no pattern of its own.
+  #findsFiles(inner, targets) {
+    if (/<|\$[\w{]/.test(inner)) return false;
+    const folders = this.#foldersOf(targets);
+    const linked = place => { const real = this.#real(path.dirname(place)); return real === null || (real !== undefined && path.relative(path.dirname(place), real) !== ''); };
+    const file = text => !folders.some(folder => linked(shellPath(folder, text))) && this.#sources({ text }, folders, []).every(({ from }) => from !== null && !(from && this.#isFolder(from, folders)));
+    return this.#partsOf(inner).every(({ words: [program, ...given] }, at) => {
+      const texts = given.filter(word => !word.fd && !word.target).map(({ text }) => text);
+      if (at > 0) return PASSES.test([program.text, ...texts].join(' '));
+      if (program.text === 'gh') return !texts.some(text => /["']|^(?:-t|--template)/.test(text));
+      return program.text === 'ls' && texts.every(text => (text.startsWith('-') ? !WILD.test(text) : file(text)));
+    });
   }
 
   // The words of a command that may name a file, with what its redirections open.
@@ -284,19 +348,34 @@ class UnknownPlaces {
     return [...(TEXT_ONLY.test(head) ? [] : SpelledLine.places(tail || MOVE.test(head) ? words.slice(1) : words).map(({ text }) => text)), ...opened].flatMap(pathsOf);
   }
 
-  // Whether a word goes through a process's link, or steps up out of a folder in the root: from the root, or from any
-  // folder that a move before it may have led to, since any move may fail.
+  // Whether a word goes through a process's link, or steps up out of a folder in the root that has two readings: from the
+  // root, or from any folder that a move before it may have led to, since any move may fail. All of the root has two on
+  // Windows; elsewhere only a folder in it that is itself a link (`/bin`) has.
   #climbsOut() {
     const windows = process.platform === 'win32';
-    // How many names below the root the line may be. The start counts only where the root has two readings.
-    const depths = new Set(windows ? [rootNames(this.#cwd)?.length ?? Infinity] : []);
-    // The depth a path leads to from `depth`, or null where it leaves the root's folder on its way.
-    const walk = (names, depth) => { let at = depth; for (const name of names) { at += name === '..' ? -1 : 1; if (at < 1) return null; } return at; };
-    const leaves = (text, depth) => {
+    const twofold = name => windows || this.#found(`/${name}`, name).some(({ from }) => from === null);
+    // How many names below the root the line may be, each with whether the folder it is in there has two readings.
+    const depths = new Map([[rootNames(this.#cwd)?.length ?? Infinity, windows]]);
+    // Where a path leads to from `depth`, with its names from the root (`full`) where it comes by it, or null where it
+    // steps up out of a folder with two readings on its way.
+    const walk = (names, depth, twice) => {
+      let at = depth;
+      let two = twice;
+      let full = depth === 0 ? names : null;
+      for (const [place, name] of names.entries()) {
+        if (at === 0 && name !== '..') two = twofold(name);
+        at += name === '..' ? -1 : 1;
+        if (at < 1 && two) return null;
+        if (at < 1) { at = 0; full ??= names.slice(place + 1); }
+      }
+      return { at, two, full };
+    };
+    const leaves = (text, depth, twice, move) => {
       const names = namesOf(text);
       // From the root itself, a relative name is a disk or one of Git Bash's own folders.
-      if (depth === 0) return names[0] === '..' || isProcessLink(`/${text}`, false) || (/[\\/]/.test(text) && /^(?:[a-z]|cygdrive|tmp)$/i.test(names[0] ?? ''));
-      return walk(names, depth) === null;
+      if (depth === 0 && windows) return names[0] === '..' || isProcessLink(`/${text}`, false) || (/[\\/]/.test(text) && /^(?:[a-z]|cygdrive|tmp)$/i.test(names[0] ?? ''));
+      const to = walk(names, depth, twice);
+      return !to || Boolean(to.full && isProcessLink(`/${to.full.join('/')}`, move));
     };
     // Whether the line may be in /dev, or only in its shared memory, from where a step up leads there.
     let devices = '';
@@ -310,21 +389,24 @@ class UnknownPlaces {
       const move = MOVE.test(command.head);
       for (const text of this.#files(command)) {
         const names = rootNames(text);
-        if (devices && !names && linksFromDevices(text, move)) return true;
-        if (isProcessLink(text, false) || (names?.length && walk(names, 0) === null)) return true;
-        if (!names && (CLIMBS.test(text) || depths.has(0)) && !/^-|^\w+:\/\//.test(text) && [...depths].some(depth => leaves(text, depth))) return true;
+        if (devices && !names && linksFromDevices(text, move)) return INSTEAD.path(text);
+        if (isProcessLink(text, false) || (names?.length && !walk(names, 0, windows))) return INSTEAD.path(text);
+        if (!names && (CLIMBS.test(text) || depths.has(0)) && !/^-|^\w+:\/\//.test(text) && [...depths].some(([depth, twice]) => leaves(text, depth, twice, move))) return INSTEAD.path(text);
       }
       const to = move && command.words.slice(1).find(word => !MOVE_OPTION.test(word.text))?.text;
       if (!to) continue;
       const names = rootNames(to);
-      const [first, second, ...rest] = (names ?? []).map(name => name.toLowerCase());
-      // Nothing can move into /dev/null.
-      if (names ? first === 'dev' && !(second === 'null' && !rest.length) : devices && namesOf(to).includes('..')) devices = devices === 'dev' || second !== 'shm' || rest.includes('..') ? 'dev' : 'shm';
-      const next = names ? [walk(names, 0) ?? 0] : [...depths].map(depth => (depth === 0 && namesOf(to).length ? null : walk(namesOf(to), depth)));
-      if (next.includes(null)) return true;
-      for (const depth of next) depths.add(depth);
+      const next = names ? [walk(names, 0, windows)] : [...depths].map(([depth, twice]) => (windows && depth === 0 && namesOf(to).length ? null : walk(namesOf(to), depth, twice)));
+      if (next.includes(null)) return INSTEAD.path(to);
+      if (devices && !names && namesOf(to).includes('..')) devices = 'dev';
+      for (const { at, two, full } of next) {
+        const [first, second, ...rest] = (full ?? []).map(name => name.toLowerCase());
+        // Nothing can move into /dev/null.
+        if (first === 'dev' && !(second === 'null' && !rest.length)) devices = devices === 'dev' || second !== 'shm' || rest.includes('..') ? 'dev' : 'shm';
+        depths.set(at, two || Boolean(depths.get(at)));
+      }
     }
-    return false;
+    return '';
   }
 
   // Whether the line moves into, or steps up out of, a link it makes, moves or copies.
@@ -349,18 +431,20 @@ class UnknownPlaces {
       const into = operands.at(-1);
       // What stands behind a $(...) in it is a part of its own, so where it goes to is not known.
       if (this.#text[part.at + part.raw.length] === '(' && part.raw.endsWith('$')) make(null, null, at);
+      // After a move, the line may stand in a folder that it brought itself.
+      const stays = !this.#again && !(made.length && this.#commands.slice(0, at).some(command => MOVE.test(command.head)));
       // With `-t` the folder it goes to is an option's.
       for (const source of rest.some(({ text }) => /^-\w*t|^--target/.test(text)) ? operands : operands.slice(0, -1)) {
-        for (const { name, from } of this.#sources(source, folders, made)) {
+        for (const { name, from } of this.#sources(source, folders, made, stays)) {
           if (into && (name || !this.#isFolder(into.text, folders))) make(last(into.text), from, at);
           make(name, from, at);
         }
       }
-      if (made.length > MOST_BROUGHT) return true;
+      if (made.length > MOST_BROUGHT) return INSTEAD.long;
     }
     // The real folders (`at`) behind the names that the line has moved into so far, each in one that was brought (`root`).
     const stands = [];
-    return this.#commands.some((command, place) => this.#files(command).some(text => {
+    const through = (command, place) => this.#files(command).find(text => {
       const parts = namesOf(text);
       const names = parts.map(part => part.toLowerCase());
       const move = MOVE.test(command.head);
@@ -374,7 +458,12 @@ class UnknownPlaces {
         const deeper = parts.slice(found + 1);
         return from ? this.#through({ root: from, at: from }, deeper, move, stands) : (from === null && move) || deeper.includes('..');
       });
-    }));
+    });
+    for (const [place, command] of this.#commands.entries()) {
+      const text = through(command, place);
+      if (text !== undefined) return INSTEAD.link(text);
+    }
+    return '';
   }
 
   // Whether a path from a real folder in one that was brought goes through a link, as bash takes each step, to where
@@ -402,9 +491,11 @@ class UnknownPlaces {
 
   // What a source of a move or copy may bring: its name, and the real folder or file it is, or null where it is a link
   // or is not certain. It is undefined for one that is not there, and that nothing before it in the line brought.
-  #sources({ text, lost }, folders, made) {
+  #sources({ text, lost }, folders, made, stays) {
     const names = namesOf(text);
     const name = names.at(-1)?.toLowerCase();
+    // The folder the line stands in, where that is one of `folders` and holds none of Toolkit's.
+    if (!lost && /^\.[\\/]*$/.test(text) && stays) return folders.flatMap(folder => this.#found(folder, '.')).map(one => (one.from && this.#leads(one.from, 0) ? { name: null, from: null } : one));
     if (lost || names.slice(0, -1).some(part => /[$*?[]/.test(part)) || /[$`]/.test(name ?? '$')) return [{ name: /[$*?[`]/.test(name ?? '$') ? null : name, from: null }];
     // One that the line brought itself is where that came from.
     const brought = made.filter(one => one.name === null || names.some(part => part.toLowerCase() === one.name)).flatMap(one => {
