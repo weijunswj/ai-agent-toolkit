@@ -361,11 +361,12 @@ test('the controller removes a merged lane worktree and branch without --force o
 // The passages of a text that name `git worktree prune`, in full or as a step beside a worktree, without plainly
 // forbidding it. Any wording but a forbidding one counts, so a new way to say it is found too. A script's comments are
 // for its builders, and each of its other lines stands alone; in a document a sentence or step is read with the one before.
+// A ban with an exception ("unless", "before") forbids nothing.
 function prunesWorktrees(text, isScript = false) {
   const sentences = text.replace(/^\s*(?:[-*]|\d+\.)\s+/gm, '\n').split(/(?<=[.;])\s+|\n+/);
   const passages = isScript ? text.split('\n').filter(line => !/^\s*(?:\/\/|#)/.test(line)) : sentences.map((sentence, index) => `${sentences[index - 1] || ''} ${sentence}`);
-  const forbidden = /\b(?:never|not|don't)(?:\s+(?:ever|run|use|call))*\s+`?(?:git\s+)?worktree\s+prune\b/gi;
-  return passages.filter(passage => /work(?:ing[ -]?)?trees?\b/i.test(passage) && /(?<![-\w])prun(?:e|ing)\b(?!-)/i.test(passage.replace(forbidden, '')));
+  const forbidden = /\b(?:never|not|don't)(?:\s+(?:ever|run|use|call))*\s+`?(?:git\s+)?worktree\s+prune\b(?![^.;]*\b(?:unless|until|except|before|after|if|when|while|without|but|other than|as long as)\b)/gi;
+  return passages.filter(passage => /work(?:ing[ -]?)?trees?\b/i.test(passage) && /(?<![-\w])prun(?:e|es|ed|ing)\b(?!-)/i.test(passage.replace(forbidden, '')));
 }
 
 test('red-first: no Toolkit text for agents tells them to run git worktree prune', () => {
@@ -387,6 +388,14 @@ for (const [input, text, found, isScript] of [
   ['on the line below, as a step', '1. `git worktree remove <path>`\n2. prune', true],
   ['in the next sentence', 'Remove a worktree with its folder. Then prune.', true],
   ['in other words', 'Clear old working trees by pruning them.', true],
+  ['a ban until something happens', 'Never run `git worktree prune` unless the lane has merged.', true],
+  ['a ban before something happens', 'Do not run `git worktree prune` before the merge, run it after.', true],
+  ['a ban but for a way to do it', 'Never run `git worktree prune` without asking the other chats.', true],
+  ['a ban for a while', 'Do not run `git worktree prune` while a chat works, and once it ends you may.', true],
+  ['a ban, and who may', 'Never run `git worktree prune`, but the controller can.', true],
+  ['a ban, then a second one that asks', 'Never run `git worktree prune` here; run git worktree prune in the main folder.', true],
+  ['what somebody does', 'The last chat prunes the worktrees.', true],
+  ['what is done to them', 'Make sure stale worktrees are pruned.', true],
   ['in a message a script prints', "  say('Remove the worktree, then run git worktree prune');", true, true],
   ['forbidden, as the controller rules say it', '(`git worktree remove` with its folder; never `git worktree prune`, which drops the records of others)', false],
   ['forbidden in other words', 'Do not run git worktree prune.', false],
