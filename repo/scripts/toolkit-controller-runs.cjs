@@ -2,7 +2,10 @@
 
 // What a controller chat's own shell calls run of the programme, for the turn-end owed check
 // (toolkit-owed-check-hook.cjs): each `programme.cjs ... --controller` in a command, and the chats whose assignment one of
-// its background commands is still writing. It reads the commands and the host's list of running tasks, and runs nothing.
+// its background commands is still writing. It reads the commands, the shell files they read in and the host's list of running tasks, and runs nothing.
+
+const fs = require('node:fs');
+const path = require('node:path');
 
 // The arguments of each programme.cjs run with --controller in a shell call: `node <...>/programme.cjs ... --controller`
 // as a command it executes, with the script or the flags written out or held in a variable the same call
@@ -39,22 +42,42 @@ function controllerRuns(name, command) {
 
 // A command that runs this long says nothing any more of the assign in it.
 const ASSIGN_MS = 60 * 60 * 1000;
+// The values shell text gives its variables, each as it is written: [["O", "/work/tmp"]].
+const valuesIn = text => [...text.matchAll(/(?:^|[;&]\s*)([A-Za-z_]\w*)=("[^"\n]*"|'[^'\n]*'|[^\s;&"']+)(?=\s*(?:[;&\n]|$))/gm)].map(match => [match[1], match[2]]);
+// The functions of shell text that hand all their arguments on to `programme.cjs --controller`, each read by its own body;
+// the last one of a name counts.
+function handsOn(name, text) {
+  const values = valuesIn(text).map(pair => pair.join('=')).join('\n');
+  const found = new Map();
+  for (const match of text.matchAll(/(?:^|[\s;&])(?:function\s+)?([\w-]+)\s*\(\)\s*\{/g)) {
+    const from = match.index + match[0].length;
+    let end = from;
+    for (let deep = 1; end < text.length; end += 1) if (!(deep += { '{': 1, '}': -1 }[text[end]] ?? 0)) break;
+    found.set(match[1], controllerRuns(name, `${values}\n${text.slice(from, end)}`).some(words => /^\$(?:[@*]|\{[@*](?::\d+)?\})$/.test(words[0]) && !words.includes('--dry-run')));
+  }
+  return found;
+}
+// The text of the shell files `commands` read in (`. "$O/rec.sh"`), as far as they can be read now.
+const READ_BYTES = 256 * 1024;
+function readIn(commands, command) {
+  const values = new Map(valuesIn(command).map(([variable, value]) => [variable, value.replace(/^["']|["']$/g, '')]));
+  return commands.filter(([first]) => first === '.' || first === 'source').map(([, file = '']) => {
+    const at = file.replace(/\$(?:\{(\w+)\}|(\w+))/g, (all, one, two) => values.get(one ?? two) ?? all);
+    try { return path.isAbsolute(at) && !/^[\\/]{2}/.test(at) && fs.statSync(at).isFile() && fs.statSync(at).size <= READ_BYTES ? fs.readFileSync(at, 'utf8') : ''; } catch { return ''; }
+  }).join('\n');
+}
 // The chats the `assign` runs of a command name (--host-session): run as they stand, or handed to programme.cjs by a function
-// of the same command, or of a file it reads in, as controllers write them (`run a1 assign --issue 7 ...`). One that only
-// tries it out (--dry-run, --help) or prints the words writes nothing.
-const PRINTS = /^(?:echo|printf|grep|rg|cat|git|gh|sed|awk)$/;
+// of the same command, or of a file it reads in, as controllers write them (`run a1 assign --issue 7 ...`). Only a function
+// seen to hand them on counts, so a launch whose assign cannot be told is still listed. One that only tries it out
+// (--dry-run, --help) writes nothing.
 function assignsIn(name, command) {
   if (!/\bassign\b/.test(command) || !command.includes('--host-session')) return [];
   const { scriptCommands, scriptContext } = require('./toolkit-shell-call.cjs');
   let commands;
   try { commands = scriptCommands(command, scriptContext({ tool_name: name, tool_input: { command } })).filter(one => !one.looksPast).map(({ words }) => words); } catch { return []; }
-  const own = new Set([...command.matchAll(/(?:^|[\s;&])(?:function\s+)?([\w-]+)\s*\(\)\s*\{/g)].map(match => match[1]));
-  const runs = controllerRuns(name, command);
-  const passes = runs.some(words => words.some(word => /^\$[@*]$/.test(word)));
-  const reads = commands.some(([first]) => first === '.' || first === 'source');
-  const hands = ([first]) => (own.has(first) ? passes : reads && /^[\w-]+$/.test(first) && !PRINTS.test(first));
-  const handed = commands.filter(words => words.indexOf('assign') > 0 && hands(words)).map(words => words.slice(words.indexOf('assign')));
-  return [...runs, ...handed].filter(words => words[0] === 'assign' && words.includes('--assignment') && !words.includes('--dry-run') && !words.includes('--help'))
+  const hands = handsOn(name, `${readIn(commands, command)}\n${command}`);
+  const handed = commands.filter(words => words.indexOf('assign') > 0 && hands.get(words[0])).map(words => words.slice(words.indexOf('assign')));
+  return [...controllerRuns(name, command), ...handed].filter(words => words[0] === 'assign' && words.includes('--assignment') && !words.includes('--dry-run') && !words.includes('--help'))
     .map(words => words[words.indexOf('--host-session') + 1]).filter((session, index, all) => /^local_/.test(session) && all.indexOf(session) === index);
 }
 // The background command `call` ({ name, input, at }) as { task, at, sessions }: the host's id for it, from its own answer

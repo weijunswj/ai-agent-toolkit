@@ -82,7 +82,7 @@
 //   nothing, is no result), naming the end of the newest working turn; a transcript that cannot be read
 //   is listed. A turn with no return block, verdict, plain-word hand-over or question is a pause, not a result, while a background job
 //   the session started is not back or it is already on a newer turn; a pause of 2 hours is listed as one. Also a message from such a session with nothing sent to it, archived or
-//   recorded for it here since, nor its new head passed on to the other gate chat of its pull request, once per message. While sessions it started are at work, also a missing waiter:
+//   recorded for it here since, nor its plain news passed on to the other gate chat of its pull request, once per message. While sessions it started are at work, also a missing waiter:
 //   the background command whose end wakes this chat when one returns (toolkit-claude-session-waiter.cjs, #1808).
 // - session starts the app refused (toolkit-claude-waiting-launches.cjs) are never owed and never the
 //   owner's step (#1467 S1): every turn end that does not stop shows the owner one line naming the starts

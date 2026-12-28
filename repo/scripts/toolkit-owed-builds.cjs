@@ -130,31 +130,50 @@ function recordedWork(transcript, recorded) {
   return { ...transcript, launches };
 }
 
-// A message from a gate chat, as its own words: the app wraps them in a tag and adds a note of its own.
-const wordsOf = text => /<cross-session-message\b[^>]*>([\s\S]*?)<\/cross-session-message>/.exec(text)?.[1] ?? String(text ?? '');
-// Whether it asks something, or says it cannot go on: only an answer to its sender settles that.
-const ASKS = /\?(?=[\s"')*_\x60]|$)|^blockers:[ \t]*(?!none\b|-?[ \t]*$)\S|\b(?:blocked|stuck|(?:cannot|can't|could not) (?:go on|finish|continue|proceed)|needs? (?:you\b|your|the owner|the controller)|your (?:call|decision|ok|word|go-ahead|answer)|tell me|let me know|say (?:if|whether|which)|should I|please (?:say|decide|confirm|answer|tell|send|give|record)|wait(?:s|ing)? (?:for|on) (?:you|the owner|the controller)\b)/im;
-// The heads a message announces, as { commit, fresh }: a commit named after the word head, or where work was pushed; `fresh`
-// for one it calls a new head.
-const HEADS = /\b(new[ \t]+)?(?:head|at_head|pushed)\b[^\n]{0,60}?\b([0-9a-f]{7,40})\b/gi;
-const headsIn = text => [...text.matchAll(HEADS)].map(match => ({ commit: match[2].toLowerCase(), fresh: Boolean(match[1]) }));
+// A message from a gate chat, as its own words: the app wraps them in a tag and adds a note of its own. They go up to the
+// last closing tag, and one with no tag is read whole, so nothing of it is left out.
+const wordsOf = text => /<cross-session-message\b[^>]*>([\s\S]*)<\/cross-session-message>/.exec(text)?.[1] ?? String(text ?? '');
+// The plain news a gate chat sends, each a whole sentence that asks for nothing but the review it is passed on for. Any
+// other sentence may ask for more, in words no list knows, so it keeps its message listed (PR 2459 G2 M1). One line too many
+// is right here and one too few is the fault: add a sentence only where it can ask for nothing.
+const PR = '(?:PR|pull request) #?(?<pr>\\d+)';
+const SHA = '(?<commit>[0-9a-f]{7,40})';
+const SOME = '(?:no|one|two|three|four|five|six|seven|eight|nine|\\d+)';
+const NEWS = [
+  `(?:${PR}(?: has a|'s) )?(?<fresh>new head)(?: is|[:,])? ${SHA}`, `${PR} is (?:now )?at ${SHA}(?: now)?`, `(?:I )?pushed ${SHA}`,
+  '(?:please )?review (?:that|this) one(?:,? (?:and )?not [0-9a-f]{7,40})?',
+  `(?:${PR}: )?(?:PASS|FAIL) at ${SHA}(?:(?:,| and|, and) ${SOME} (?:High|Medium|Low)s?)*`,
+  `(?:${PR}: )?(?:its |the |all )?(?:CI|checks|tests) (?:(?:is|are) )?(?:still |now )?(?:runs?|running|green|pass|passed|passing)(?: (?:at|on) (?:it|that head|this head|${SHA}))?`,
+  '(?:toolkit-return)?', 'return_id: [\\w.-]+', 'verdict_requested: (?:READY_FOR_G2|DELTA_REVIEW|ACCEPT|none)', `at_head: ${SHA}`, 'blockers: none',
+  `next_action: (?:none|(?:Controller: )?(?:start|launch) (?:the )?(?:(?:first|second|third|next|delta|G2) )*(?:G2|review|recheck)(?: (?:of|on|for) ${PR})?(?: at this head)?)`,
+].map(sentence => new RegExp(`^(?:${sentence})$`, 'i'));
+// What a message tells, sentence by sentence, as [{ pr, commit, fresh }], null for what a sentence does not name (`fresh`: it
+// calls the commit a new head). Null where any sentence of it is no plain news.
+function newsIn(text) {
+  const told = [];
+  for (const sentence of wordsOf(text).split(/[\r\n]+|(?<=[.;!?]) +/)) {
+    const words = sentence.replace(/[*`]/g, '').replace(/[ \t]+/g, ' ').trim().replace(/^- /, '').replace(/[.;]$/, '');
+    const found = NEWS.map(news => news.exec(words)).find(Boolean);
+    if (!found) return null;
+    const { pr, commit, fresh } = found.groups ?? {};
+    told.push({ pr: pr ? Number(pr) : null, commit: commit?.toLowerCase() ?? null, fresh: Boolean(fresh) });
+  }
+  return told;
+}
 const sameCommit = (one, other) => one.startsWith(other) || other.startsWith(one);
 // Whether `peer`, a gate chat's message about the pull requests `prs`, was acted on by what this chat sent the other gate
-// chats of those: `sent`, each { prs, at, commits }. One such message after it does for each pull request, and it names each head
-// the message announces (or a commit the message names, where it announces none). A new head such a chat was given before
-// the message came was passed on too. A message that asks something never counts as passed on.
+// chats of those: `sent`, each { prs, at, commits }. Every sentence of it is plain news, and for each pull request one such
+// message after it names each commit it tells of (a new head may have been given before it came), or is any message where
+// it tells of none. A sentence that names no pull request is about the one named before it, else about them all.
 function passedOn(peer, prs, sent) {
-  const words = wordsOf(peer.text);
-  if (!words.trim() || ASKS.test(words)) return false;
-  const named = plainPrs(words).filter(number => prs.includes(number));
-  const about = named.length ? named : prs;
-  const heads = headsIn(words);
-  const commits = commitsIn(words).map(commit => commit.toLowerCase());
-  const names = (message, commit) => message.commits.some(given => sameCommit(given, commit));
-  const after = sent.filter(message => message.at > peer.at);
-  const told = heads.length ? heads.map(({ commit, fresh }) => (fresh ? sent : after).filter(message => names(message, commit)))
-    : [after.filter(message => !commits.length || commits.some(commit => names(message, commit)))];
-  return about.length > 0 && told.every(found => found.length) && about.every(number => told.flat().some(message => message.prs.includes(number)));
+  const told = prs.length && /\S/.test(wordsOf(peer.text)) ? newsIn(peer.text) : null;
+  if (!told) return false;
+  let about = prs;
+  const owed = told.map(({ pr, commit, fresh }) => { if (pr) about = [pr]; return { about, commit, fresh }; });
+  const reached = (pr, commit, fresh) => sent.some(message => (fresh || message.at > peer.at) && message.prs.includes(pr) && (!commit || message.commits.some(given => sameCommit(given.toLowerCase(), commit))));
+  const heads = owed.filter(({ commit }) => commit);
+  return heads.every(({ about: on, commit, fresh }) => on.every(pr => reached(pr, commit, fresh)))
+    && owed.every(({ about: on }) => on.every(pr => heads.some(head => head.about.includes(pr)) || reached(pr, null, false)));
 }
 
 module.exports = Object.freeze({ BuildLinks, givenWork, passedOn, recordedWork, workNamed });

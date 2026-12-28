@@ -178,12 +178,28 @@ class ParkedGates {
   // reviewer, or a review's builder (#1808 row 365). `messages` are this chat's own; one sent to a name two chats share is none's.
   passedOn(peer, launch, messages) {
     const other = { G1: 'G2', G2: 'G1' }[launch?.gate];
-    const own = other ? this.#known(launch) : [];
-    const chats = own.length ? this.#launches.filter(item => item.gate === other).map(item => ({ names: item.names, prs: this.#known(item).filter(number => own.includes(number)) })) : [];
-    return passedOn(peer, own, messages.flatMap(message => {
-      const to = chats.filter(chat => chat.names.includes(message.target));
-      return to.length === 1 && to[0].prs.length && this.#launches.filter(item => item.names.includes(message.target)).length === 1 ? [{ ...message, prs: to[0].prs }] : [];
+    if (!other) return false;
+    this.#chats ??= this.#readChats(messages);
+    const own = this.#chats.get(launch)?.prs ?? [];
+    return passedOn(peer, own, [...this.#chats].flatMap(([item, { prs, sent }]) => {
+      const shared = item.gate === other ? prs.filter(number => own.includes(number)) : [];
+      return shared.length ? sent.map(message => ({ ...message, prs: shared })) : [];
     }));
+  }
+  // Each launch with its pull requests and what was sent to it, read once: a turn end asks for every open message, and there
+  // may be thousands of either (PR 2459 G2 L5).
+  #chats = null;
+  #readChats(messages) {
+    const byName = new Map(), chats = new Map();
+    for (const item of this.#launches) {
+      chats.set(item, { prs: this.#known(item), sent: [] });
+      for (const name of new Set(item.names)) byName.set(name, [...(byName.get(name) ?? []), item]);
+    }
+    for (const message of messages) {
+      const to = byName.get(message.target) ?? [];
+      if (to.length === 1) chats.get(to[0]).sent.push(message);
+    }
+    return chats;
   }
   // The review among `next` that is at work on the pull request `number`, or null: it has its go-ahead and gave no
   // verdict yet (#1808 row 287).

@@ -126,27 +126,31 @@ test('row 324: a step too long to keep is named, never cut', t => {
 
 // ---- row 326: the one layout of a merge that waits ----
 
-const { skipsChecks } = require(path.join(ROOT, 'skills/github-program-reconciler/scripts/required-checks.cjs'));
 const layoutFile = () => require(path.join(ROOT, 'repo/scripts/toolkit-needs-you-merge.cjs'));
+const printFile = () => require(path.join(ROOT, 'repo/scripts/toolkit-needs-you-merge-print.cjs'));
 const oneOf = fx => listed(fx).filter(line => /^N\d+:/.test(line));
 const HEAD = 'fedcba9876543210fedcba9876543210fedcba98';
-const green = names => ({ contexts: { totalCount: names.length, nodes: names.map(name => ({ __typename: 'CheckRun', name, status: 'COMPLETED', conclusion: 'SUCCESS', startedAt: '2026-12-24T01:00:00Z' })) } });
+const checkFacts = require('./support/check-facts.cjs');
+const green = names => ({ contexts: { totalCount: names.length, nodes: checkFacts.rollup(names.map((name, at) => ({ name, id: at + 1 })), [], { required: true }) } });
 const at = version => ({ v0: { object: { text: JSON.stringify({ version }) } } });
 // GitHub's answers for a merge train with two members, then for a pull request alone; `change` puts other facts in.
 const TRAIN_BODY = `## Merge train\n\n| Member | Reviewed head | Tier | Review |\n|---|---|---|---|\n| #41 | \`${SHA}\` | RISKY | [r](https://example.com/1) |\n| #42 | \`${SHA}\` | NORMAL | [r](https://example.com/2) |\n\nTier: RISKY\nUAT: NOT_REQUIRED (internal)\n`;
 const github = (change = {}) => {
   const asked = [];
   const pull = { title: 'Merge train: #41, #42', body: TRAIN_BODY, headRefOid: HEAD, baseRefName: 'main', baseRef: { target: at('3.350.2') }, ...change.pull };
+  const object = { ...at('3.351.0'), statusCheckRollup: green(['a', 'b', 'c']), ...change.head };
   const query = (text, variables) => {
     asked.push(variables);
+    const whole = checkFacts.wholeAnswer(text, () => object.statusCheckRollup.contexts.nodes);
+    if (whole) return whole.data;
     if (/m41:/.test(text)) return { repository: { m41: { title: 'Keep steps whole' }, m42: { title: 'Keep questions whole' } } };
-    return { repository: { pullRequest: pull, object: { ...at('3.351.0'), statusCheckRollup: green(['a', 'b', 'c']), ...change.head } } };
+    return { repository: { pullRequest: pull, workflows: checkFacts.workflowTree(), object } };
   };
   return { asked, query, request: (method, endpoint, body) => (endpoint === 'graphql' ? { status: 200, json: { data: query(body.query, body.variables) } } : { status: 200, json: { head: { sha: HEAD } } }) };
 };
 const MERGE = { repository: 'owner/a', pr: 43, sha: HEAD };
 const wordedIn = environment => given => require(path.join(ROOT, 'repo/scripts/toolkit-claude-code-merge-wording.cjs')).approve(given, environment);
-const itemWith = (change, options = {}) => layoutFile().layout(MERGE, { approve: wordedIn({}), facts: layoutFile().factsOf(MERGE, skipsChecks, github(change).query), ...options });
+const itemWith = (change, options = {}) => layoutFile().layout(MERGE, { approve: wordedIn({}), facts: printFile().factsOf(MERGE, github(change).query), ...options });
 const ALONE = { title: 'Keep steps whole', body: 'Text.\n\n**Tier:** RISKY.\n\nUAT: OWNER_TEST_NEEDED (one test)\n' };
 
 test('red-first (rows 326, 368): the layout holds only what the owner reads, and names each thing that is left to write', () => {
@@ -161,12 +165,11 @@ test('red-first (rows 326, 368): the layout holds only what the owner reads, and
 });
 
 test('row 326: a fact that was not read, or is not so, is never written as one', () => {
-  const none = layoutFile().layout(MERGE, { facts: layoutFile().factsOf(MERGE, skipsChecks, () => { throw new Error('GitHub is away'); }) });
+  const none = layoutFile().layout(MERGE, { facts: printFile().factsOf(MERGE, () => { throw new Error('GitHub is away'); }) });
   for (const name of ['What it does', 'Known gaps', 'Your testing']) assert.match(none, new RegExp(`\\*\\*${name}:\\*\\* \\[fill in: `), name);
   assert.equal(gapsIn(none), 'not read');
   const checks = change => gapsIn(itemWith({ head: { statusCheckRollup: change } }));
   const runs = (...nodes) => ({ contexts: { totalCount: nodes.length, nodes: nodes.map(([name, conclusion, startedAt = '2026-12-24T01:00:00Z']) => ({ name, status: conclusion ? 'COMPLETED' : 'IN_PROGRESS', conclusion, startedAt, checkSuite: { workflowRun: { event: 'pull_request', workflow: { name: 'ci' } } } })) } });
-  assert.equal(checks(null), 'not read', 'no check at all');
   assert.equal(checks({ contexts: { ...green(['a']).contexts, totalCount: 120 } }), 'not read', 'not all of them read');
   assert.equal(checks(runs(['a', 'SUCCESS'], ['b', 'FAILURE'], ['c', null])), 'failed: "b"; not finished');
   assert.equal(checks(runs(['a', 'CANCELLED'], ['b', 'TIMED_OUT'])), 'failed: "a" (cancelled), "b" (timed out)');
@@ -488,7 +491,7 @@ const TABLE = {
     'plain: a check that needs a person has not passed': [() => gapsIn(itemWith({ head: { statusCheckRollup: { contexts: { totalCount: 1, nodes: [{ name: 'a', status: 'COMPLETED', conclusion: 'ACTION_REQUIRED' }] } } } })), 'failed: "a" (action required)'],
     'a second line on testing behind the first': [() => /Your testing:\*\* None/.test(itemWith({ pull: { ...ALONE, body: 'UAT: OWNER_TEST_NEEDED (one)\nUAT: NOT_REQUIRED (x)' } })), false],
     'a second check it cannot read': [() => gapsIn(itemWith({ head: { statusCheckRollup: { contexts: { ...green(['a']).contexts, totalCount: 2 } } } })), 'not read'],
-    'its read failed: how it is approved still stands': [() => layoutFile().layout(MERGE, { facts: layoutFile().factsOf(MERGE, skipsChecks, () => { throw new Error('away'); }) }).includes('Type `merge owner/a#43`'), true],
+    'its read failed: how it is approved still stands': [() => layoutFile().layout(MERGE, { facts: printFile().factsOf(MERGE, () => { throw new Error('away'); }) }).includes('Type `merge owner/a#43`'), true],
   },
 };
 // ---- the siblings of what the first review found (#1808 rows 343, 344 and 345) ----

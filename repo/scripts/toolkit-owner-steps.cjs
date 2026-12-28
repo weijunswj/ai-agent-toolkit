@@ -41,7 +41,7 @@ const { isDeepStrictEqual } = require('node:util');
 const { NumberedFiles } = require('./toolkit-numbered-files.cjs');
 const { needsYouLists, partsOf, unreadHeadings } = require('./toolkit-needs-you-list.cjs');
 const merges = require('./toolkit-needs-you-merge.cjs');
-const { isBlank, isOwnWords } = require('./toolkit-own-words.cjs');
+const { isBlank, isOwnWords, tellsOnly } = require('./toolkit-own-words.cjs');
 const { ownerFormat } = require('./toolkit-owner-format.cjs');
 const { heldAs, saysMore } = require('./toolkit-owner-held-steps.cjs');
 const { questionsIn } = require('./toolkit-owner-questions.cjs');
@@ -122,7 +122,12 @@ function keptAs(entries, item, named, said) {
 // sections, or with less said of its gaps and of the owner's testing; what is no word of a merge's own is not counted
 // (toolkit-needs-you-merge.cjs written). As many or more words for the same step are the controller's to choose.
 const inWords = text => text.normalize('NFC').toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
-const isThinner = (entry, item) => merges.isShorter(entry, item) || [merges.written, merges.owedIn].some(of => inWords(of(item.step)).length < inWords(of(entry.step)).length);
+const fewer = (now, before) => inWords(now).length < inWords(before).length;
+const isThinner = (entry, item) => merges.isShorter(entry, item) || fewer(merges.written(item.step), merges.written(entry.step))
+  || merges.owedIn(entry.step).some((part, at) => fewer(merges.owedIn(item.step)[at], part)) || dropsAsk(entry.step, item.step);
+// Whether an older section of a merge's step held a sentence that is no plain statement, and the newer words do not say it.
+// Those sections went from the layout for what they tell of the merge, never for something the owner has to do.
+const dropsAsk = (step, now) => merges.olderIn(step).flatMap(says => says.split(/(?<=[.!?])\s+/)).some(sentence => !tellsOnly(sentence) && !` ${inWords(now).join(' ')} `.includes(` ${inWords(sentence).join(' ')} `));
 // Whether `step` says all of `words` again, in their order.
 function saysAgain(step, words) {
   const now = inWords(step);

@@ -44,11 +44,19 @@ const quoted = text => (text ? `"${text.replace(/[\p{Quotation_Mark}\u02ba\u02ee
 
 // ---- what GitHub says ----
 
-const FACTS = `query($owner: String!, $name: String!, $pr: Int!, $head: GitObjectID!) { repository(owner: $owner, name: $name) {
-  pullRequest(number: $pr) { title body headRefOid baseRef { target { ... on Commit { programme: file(path: ".github/toolkit-programme.json") { object { ... on Blob { text } } } ${VERSION_FILES.map((file, at) => `v${at}: file(path: "${file}") { object { ... on Blob { text } } }`).join(' ')} } } } }
-  object(oid: $head) { ... on Commit { message ${VERSION_FILES.map((file, at) => `v${at}: file(path: "${file}") { object { ... on Blob { text } } }`).join(' ')}
-    statusCheckRollup { contexts(first: 100) { totalCount nodes { __typename ... on CheckRun { name status conclusion startedAt completedAt isRequired(pullRequestNumber: $pr) checkSuite { workflowRun { databaseId event workflow { databaseId name } } } } ... on StatusContext { context state isRequired(pullRequestNumber: $pr) } } } } } }
+// Whether a required check is green has one reader for every landing path, and this asks it: required-checks.cjs, over every
+// check at the commit (commit-checks.cjs), each passing only from its own workflow file (toolkit-governance-protection.cjs).
+// They are handed in as `strict` by the script that reads GitHub, so this file does not load them.
+const VERSIONS = VERSION_FILES.map((file, at) => `v${at}: file(path: "${file}") { object { ... on Blob { text } } }`).join(' ');
+const checksAt = (strict, after) => `statusCheckRollup { contexts(first: 100${after}) { totalCount pageInfo { hasNextPage endCursor } nodes { __typename
+  ... on CheckRun { ${strict.ROLLUP_CHECK_RUN} startedAt completedAt isRequired(pullRequestNumber: $pr) checkSuite { workflowRun { databaseId workflow { databaseId name } } } } ... on StatusContext { context state isRequired(pullRequestNumber: $pr) } } } }`;
+const ASKED = '$owner: String!, $name: String!, $pr: Int!, $head: GitObjectID!';
+const factsQuery = strict => `query(${ASKED}) { repository(owner: $owner, name: $name) {
+  pullRequest(number: $pr) { title body headRefOid baseRef { target { ... on Commit { programme: file(path: ".github/toolkit-programme.json") { object { ... on Blob { text } } } ${VERSIONS} } } } }
+  workflows: object(expression: "HEAD:.github/workflows") { ${strict.WORKFLOW_TREE_FIELDS} }
+  object(oid: $head) { ... on Commit { message ${VERSIONS} ${checksAt(strict, '')} } }
 } }`;
+const pageQuery = strict => `query(${ASKED}, $after: String!) { repository(owner: $owner, name: $name) { object(oid: $head) { ... on Commit { ${checksAt(strict, ', after: $after')} } } } }`;
 const versionIn = commit => {
   for (const at of VERSION_FILES.keys()) {
     try { const { version } = JSON.parse(commit?.[`v${at}`]?.object?.text); if (/^\d[\w.+-]{0,60}$/.test(version)) return version; } catch { /* the next file */ }
@@ -61,9 +69,7 @@ function isLater(now, before) {
   const at = one.findIndex((part, index) => part !== other[index]);
   return at >= 0 && one[at] > (other[at] ?? 0);
 }
-// The checks of a commit that are not green: { failed, waiting }, those that are not required ones, by name, a failed one
-// that did not simply fail with its end ("cancelled"), and { required }, what is wrong with each required one; null when not
-// all of them were read. A skipped run tested nothing, so what another one found still stands.
+// How the checks that are not required ended. A skipped run tested nothing, so what another one found still stands.
 const WAITS = ['PENDING', 'EXPECTED'];
 const PASSES = ['SUCCESS', 'NEUTRAL', 'SKIPPED'];
 const endOf = ({ status, conclusion, state }) => state ?? (status === 'COMPLETED' ? conclusion ?? 'NO_RESULT' : 'PENDING');
@@ -93,33 +99,66 @@ function requiredIn(file) {
     return governance === 'disabled' ? [] : Array.isArray(names) ? names : null;
   } catch { return null; }
 }
-function checksOf(rollup, listed) {
-  const { totalCount, nodes } = rollup?.contexts ?? {};
-  if (!listed || !Array.isArray(nodes) || !nodes.length || nodes.length !== totalCount || !nodes.every(Boolean)) return null;
+// Every check of GitHub's list at a commit, from its first page on (`next(cursor)` reads another); null when not all came.
+function nodesOf(page, next) {
+  const nodes = [...(page?.nodes ?? [])];
+  while (page?.pageInfo?.hasNextPage) {
+    page = next(page.pageInfo.endCursor);
+    nodes.push(...page.nodes);
+  }
+  return nodes.length === page?.totalCount && nodes.every(Boolean) ? nodes : null;
+}
+const nameOf = node => node.name ?? node.context;
+const shown = name => quoted(inItem(name)) || 'one with no name';
+// The checks among `nodes` that are not green: { failed, waiting }, by name, a failed one that did not simply fail with its
+// end ("cancelled").
+function notGreen(nodes) {
   const checks = new Map();
   for (const node of nodes) {
     const { event = '', workflow } = workflowRunOf(node);
-    const key = JSON.stringify([workflow ? workflow.databaseId ?? workflow.name ?? '' : null, event, node.name ?? node.context]);
+    const key = JSON.stringify([workflow ? workflow.databaseId ?? workflow.name ?? '' : null, event, nameOf(node)]);
     checks.set(key, [...(checks.get(key) ?? []), node]);
   }
-  const shown = name => quoted(inItem(name)) || 'one with no name';
-  const runs = [...checks.values()].map(standing).map(run => ({ name: run.name ?? run.context, end: endOf(run) }));
-  // Every run of a name counts as required where one of them is. A skipped one passes for GitHub, never for the programme file.
-  const needed = new Set([...listed, ...nodes.filter(node => node.isRequired).map(node => node.name ?? node.context)]);
-  const isGreen = ({ name, end }) => (listed.includes(name) ? end === 'SUCCESS' : PASSES.includes(end));
+  const runs = [...checks.values()].map(standing).map(run => ({ name: nameOf(run), end: endOf(run) }));
   const named = ({ name, end }) => (['FAILURE', 'ERROR'].includes(end) ? shown(name) : `${shown(name)} (${end.toLowerCase().replace(/_/g, ' ')})`);
-  const others = runs.filter(({ name }) => !needed.has(name));
-  return { failed: others.filter(({ end }) => ![...PASSES, ...WAITS].includes(end)).map(named), waiting: others.filter(({ end }) => WAITS.includes(end)).map(({ name }) => shown(name)),
-    required: [...runs.filter(run => needed.has(run.name) && !isGreen(run)).map(run => (WAITS.includes(run.end) ? `its required check ${shown(run.name)} has not finished` : `its required check ${named(run)} is not green`)),
-      ...listed.filter(name => !runs.some(run => run.name === name)).map(name => `its required check ${shown(name)} has not run`)] };
+  return { failed: runs.filter(({ end }) => ![...PASSES, ...WAITS].includes(end)).map(named), waiting: runs.filter(({ end }) => WAITS.includes(end)).map(({ name }) => shown(name)) };
+}
+// Why the required checks `names` hold a merge, each reason by name; null where the strict reader cannot tell.
+function holding({ repository, sha }, { nodes, names, workflows }, query, strict) {
+  const { CommitChecks, evaluate, fromRollup, requiredCheckProducers } = strict;
+  const pull = { state: 'OPEN', head: sha, rollupOid: sha, complete: true, contexts: nodes.map(fromRollup) };
+  const ask = selection => query(`query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { ${selection} } }`)?.repository;
+  if (new CommitChecks({ repository, ask }).confirm(new Map([[sha, pull]]), names).refused.length) return null;
+  const { state, failing, pending, missing } = evaluate({ ...pull, required: names, producers: workflows && requiredCheckProducers(names, workflows) });
+  if (state === 'UNKNOWN') return null;
+  const ran = name => pull.contexts.some(context => context.name === name);
+  const why = (list, says) => list.map(name => `its required check ${shown(name)} ${says(name)}`);
+  return [...why(failing, () => 'is not green'), ...why(pending, () => 'has not finished'), ...why(missing, name => (ran(name) ? 'has no pass from its own workflow' : 'has not run'))];
+}
+// The checks at a merge's head: { failed, waiting }, those that are not required, and { required }, why the required ones
+// hold the merge, with `marked`, whether any is known to be required; null when they were not all read. `found` is GitHub's answer, and `query` reads more of it.
+function checksOf(merge, { pullRequest, object, workflows: folder }, query, strict) {
+  const list = object?.statusCheckRollup === null ? { totalCount: 0 } : object?.statusCheckRollup?.contexts;
+  const listed = requiredIn(pullRequest.baseRef?.target?.programme?.object);
+  const workflows = strict.workflowsFromTree(folder);
+  // With no workflow and nothing required, GitHub does not say whether any check will ever start there.
+  if (list?.totalCount === 0) return workflows?.length === 0 && listed?.length === 0 ? null : { failed: [], waiting: [], required: ['no check has started at this commit yet'] };
+  const nodes = listed && nodesOf(list, after => query(pageQuery(strict), { after }).repository.object.statusCheckRollup.contexts);
+  if (!nodes) return null;
+  // Every run of a name counts as required where one of them is.
+  const names = [...new Set([...listed, ...nodes.filter(node => node.isRequired).map(nameOf)])];
+  const required = names.length ? holding(merge, { nodes, names, workflows }, query, strict) : [];
+  return required && { ...notGreen(nodes.filter(node => !names.includes(nameOf(node)))), required, marked: names.length > 0 };
 }
 
 // What GitHub says of a merge, each fact null where it was not read: `query(text, variables)` gives a GraphQL answer's
-// data and throws when there is none; `skipsChecks(message)` says whether a commit asked for no checks.
-function factsOf({ repository, pr, sha }, skipsChecks, query) {
-  const [owner, name] = repository.split('/');
-  let found;
-  try { found = query(FACTS, { owner, name, pr, head: sha })?.repository; } catch { return {}; }
+// data and throws when there is none; `strict` holds the readers a landing uses.
+function factsOf(merge, query, strict) {
+  const { sha } = merge;
+  const [owner, name] = merge.repository.split('/');
+  const read = (text, more = {}) => query(text, { owner, name, pr: merge.pr, head: sha, ...more });
+  const orNull = part => { try { return part(); } catch { return null; } };
+  const found = orNull(() => read(factsQuery(strict))?.repository);
   const pull = found?.pullRequest;
   if (!pull) return {};
   const body = String(pull.body ?? '');
@@ -133,14 +172,14 @@ function factsOf({ repository, pr, sha }, skipsChecks, query) {
     version: version && before ? { now: version, changed: isLater(version, before) } : null,
     // Every line on testing has to say so.
     untested: /^UAT:/m.test(body) && [...body.matchAll(/^UAT:(.*)$/gm)].every(([, says]) => /^\s*NOT_REQUIRED\b/.test(says)),
-    checks: checksOf(found.object?.statusCheckRollup, requiredIn(base?.programme?.object)),
+    checks: orNull(() => checksOf(merge, found, read, strict)),
     // A builder's save: what other apps checked there is not what the checks say.
-    unasked: skipsChecks(found.object?.message),
+    unasked: strict.skipsChecks(found.object?.message),
   };
 }
 // Why a merge cannot land as it stands, by what GitHub says, each reason in words for the controller; [] for none. What was
 // not read is no reason: its blank in the item says so.
-const notReady = ({ moved, unasked, checks }) => [...(moved ? [`the head on GitHub is ${moved} now`] : []), ...(unasked ? ['no checks were asked for at this commit, which is only a save'] : []), ...(checks?.required ?? [])];
+const notReady = ({ moved, unasked, checks }) => [...(moved ? [`the head on GitHub is ${moved} now`] : []), ...(unasked ? ['no checks were asked for at this commit, which is only a save'] : checks?.required ?? [])];
 
 // ---- the layout ----
 
@@ -161,6 +200,7 @@ function layout(merge, { facts = {}, approve = ({ typed }) => `${typed}.`, here 
     ...(checks?.failed.length ? [`Failed, but not required: ${checks.failed.join(', ')}.`] : []),
     ...(checks?.waiting.length ? [`${UNFINISHED}${checks.waiting.join(', ')}.`] : []),
     ...(checks ? [] : [blank('each failed check that is not a required one, and that every required one is green; the checks could not be read')]),
+    ...(checks && !checks.marked ? [blank('that no required check is missing: none is marked as required here, and GitHub does not list one that has not started')] : []),
     blank(`each ${checks?.failed.length ? 'other ' : ''}gap and where it is tracked, or none`),
   ];
   const says = {
@@ -192,8 +232,10 @@ const mergeIn = item => (isMerge(item) ? /(?:\btype [`'"]?|\bown card, ")merge (
 const blanksIn = text => [...String(text).matchAll(BLANK)].map(([, what]) => what);
 // Whether `now`, the newer words of a merge kept as `kept`, lost a section the owner still reads.
 const isShorter = (kept, now) => isMerge(kept) && SECTIONS.some(name => sectionsIn(kept.step).has(name) && !sectionsIn(now.step).has(name));
+// A named section of a step's text, up to the next one.
+const sectionOf = names => new RegExp(String.raw`(?<![\p{L}\p{N}])(?:${names}): (.*?)(?=\s(?:-\s)?(?:${NAMES}): |$)`, 'gu');
 // A step's text without the named sections.
-const without = (step, names) => (!names.length ? step : step.replace(new RegExp(String.raw`(?<![\p{L}\p{N}])(?:${names.join('|')}): .*?(?=\s(?:-\s)?(?:${NAMES}): |$)`, 'gu'), ' '));
+const without = (step, names) => (!names.length ? step : step.replace(sectionOf(names.join('|')), ' '));
 // The older sections of a step that was kept with them; one name alone is a word of somebody's.
 const oldIn = step => (OLD_SECTIONS.filter(name => sectionsIn(step).has(name)).length > 1 ? OLD_SECTIONS : []);
 // The words of a step that somebody wrote for the owner: without its blanks and, in this layout, without the older sections
@@ -201,8 +243,10 @@ const oldIn = step => (OLD_SECTIONS.filter(name => sectionsIn(step).has(name)).l
 const RAN = new RegExp(String.raw`${UNFINISHED}(?:(?:"[^"]*"|one with no name)(?:, )?)+\.`, 'g');
 const ownWords = text => text.replace(RAN, ' ').replace(BLANK, ' ');
 const written = step => ownWords(isMerge({ step }) ? without(step, oldIn(step)) : step);
-// What a merge's item says of its gaps and of the owner's testing; '' for any other step.
-const owedIn = step => (isMerge({ step }) ? ownWords(without(step.slice(headIn(step).length), ['What it does', ...oldIn(step)])) : '');
+// What a merge's item says of its gaps, then of the owner's testing; '' for any other step.
+const owedIn = step => ['Your testing', 'Known gaps'].map(other => (isMerge({ step }) ? ownWords(without(step.slice(headIn(step).length), ['What it does', other, ...oldIn(step)])) : ''));
+// What a step's older sections say, each by itself.
+const olderIn = step => oldIn(step).flatMap(name => [...step.matchAll(sectionOf(name))].map(([, says]) => ownWords(says)));
 // What of a step in this layout may ask the owner for more than the merge: how to approve it, its gaps and their testing.
 // The rest tells of the merge.
 const asksIn = step => without(step, ['What it does', ...oldIn(step)]);
@@ -210,4 +254,4 @@ const asksIn = step => without(step, ['What it does', ...oldIn(step)]);
 // What the merge hold adds where it asks for a typed line, for an app that gives it no sign that the owner is away.
 const HOW_IT_WAITS = `Where the user is away and it waits on a **Needs you:** list, it goes there as one item, as node ${quotedPath(`${__dirname.replace(/\\/g, '/')}/toolkit-needs-you-merge-print.cjs`)} <pr> --repo <owner/name> prints it.`;
 
-module.exports = Object.freeze({ HOW_IT_WAITS, SECTIONS, approves, asksIn, blanksIn, factsOf, headIn, isMerge, isShorter, layout, mergeIn, notReady, owedIn, plainLine, written });
+module.exports = Object.freeze({ HOW_IT_WAITS, SECTIONS, approves, asksIn, blanksIn, factsOf, headIn, isMerge, isShorter, layout, mergeIn, notReady, olderIn, owedIn, plainLine, written });

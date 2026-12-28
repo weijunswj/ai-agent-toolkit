@@ -16,7 +16,6 @@ const ROOT = process.env.OWNER_STEPS_ROOT || path.join(__dirname, '..', '..');
 const HERE = !process.env.OWNER_STEPS_ROOT;
 const { needsYouLists } = require(path.join(ROOT, 'repo/scripts/toolkit-needs-you-list.cjs'));
 const { OwnerSteps, lineOf } = require(path.join(ROOT, 'repo/scripts/toolkit-owner-steps.cjs'));
-const { skipsChecks } = require(path.join(ROOT, 'skills/github-program-reconciler/scripts/required-checks.cjs'));
 const merges = require(path.join(ROOT, 'repo/scripts/toolkit-needs-you-merge.cjs'));
 const { heldAs } = require(path.join(ROOT, 'repo/scripts/toolkit-owner-held-steps.cjs'));
 const { controller } = require(path.join(ROOT, 'repo/tests/support/owner-lists-fixture.cjs'));
@@ -239,7 +238,7 @@ const PAY = 'N1: Pay the bill: use the card. The code is 471. (named)', ROOM = '
 
 const SHA = '0123456789abcdef0123456789abcdef01234567';
 const MERGE = { repository: 'owner/a', pr: 43, sha: SHA };
-const itemOf = ({ title = 'Keep steps whole', body = 'Tier: RISKY\nUAT: NOT_REQUIRED (x)', nodes = [] } = {}) => merges.layout(MERGE, { facts: merges.factsOf(MERGE, skipsChecks, () => ({ repository: { pullRequest: { title, body, headRefOid: SHA }, object: { statusCheckRollup: { contexts: { totalCount: nodes.length, nodes } } } } })) });
+const itemOf = ({ title = 'Keep steps whole', body = 'Tier: RISKY\nUAT: NOT_REQUIRED (x)', nodes = [] } = {}) => merges.layout(MERGE, { facts: require('../scripts/toolkit-needs-you-merge-print.cjs').factsOf(MERGE, () => ({ repository: { pullRequest: { title, body, headRefOid: SHA }, object: { statusCheckRollup: { contexts: { totalCount: nodes.length, nodes } } } } })) });
 const headOf = title => /^\*\*PR 43(.*), \[fill in: its version[^\]]*\]:\*\* Type `merge owner\/a#43` on its own line \(or after this item's number, in a message of nothing but short numbered answers\)\.$/.exec(itemOf({ title }).split('\n')[0])?.[1];
 
 test('red-first (row 348): a title stands in quotes behind the word "titled", so it reads like no instruction', () => {

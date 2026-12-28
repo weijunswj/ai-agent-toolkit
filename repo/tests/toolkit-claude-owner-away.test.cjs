@@ -20,6 +20,7 @@ const owedCheck = require('../scripts/toolkit-owed-check-hook.cjs');
 const waiting = require('../scripts/toolkit-claude-waiting-launches.cjs');
 const { ownerFormat } = require('../scripts/toolkit-owner-format.cjs');
 const { takeLock } = require('../../skills/github-program-reconciler/scripts/programme-lock.cjs');
+const facts = require('./support/check-facts.cjs');
 const { allowedFor, signedIn } = require('./support/own-account-github.cjs');
 const { SESSION, NOW, HOUR, iso, fixture, GREEN_RUN } = require('./support/owed-check-fixture.cjs');
 
@@ -103,8 +104,12 @@ test('red-first (#1808 row 267): with the owner away a merge offers no card and 
 });
 
 test('red-first (#1808 row 368): a merge that cannot land yet is told to the controller, with no item for the owner, and comes back at their next turn', t => {
-  const graph = change => signedIn(undefined, (method, endpoint) => (endpoint !== 'graphql' ? { status: 404 } : { status: 200, json: { data: { repository: { pullRequest: { title: 'Work', body: '', headRefOid: SHA, ...change.pull },
-    object: { message: 'Work', statusCheckRollup: { contexts: { totalCount: 1, nodes: [{ __typename: 'CheckRun', name: 'validate', status: 'COMPLETED', conclusion: 'SUCCESS', isRequired: true, ...change.run }] } } } } } } }));
+  const graph = change => {
+    const nodes = [{ ...facts.rollup([{}], [], { required: true })[0], ...change.run }];
+    const list = { totalCount: 1, nodes };
+    return signedIn(undefined, facts.answering(() => nodes, (method, endpoint) => (endpoint !== 'graphql' ? { status: 404 } : { status: 200, json: { data: { repository: { pullRequest: { title: 'Work', body: '', headRefOid: SHA, ...change.pull },
+      workflows: facts.workflowTree(), object: { message: 'Work', statusCheckRollup: { contexts: list } } } } } })));
+  };
   for (const [change, why] of [[{ run: { conclusion: 'FAILURE' } }, 'its required check "validate" is not green'], [{ run: { status: 'QUEUED', conclusion: null } }, 'its required check "validate" has not finished'], [{ pull: { headRefOid: NEXT } }, `the head on GitHub is ${NEXT} now`]]) {
     const fx = chat(t, AWAY);
     fx.options.transport = graph(change);
