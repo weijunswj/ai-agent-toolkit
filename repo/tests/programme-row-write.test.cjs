@@ -954,6 +954,24 @@ for (const [mode, options] of [['read back at once', {}], ['cut off right after 
   });
 }
 
+// Which text counts as a drawn block: [page, what stands outside its blocks]. A block that cannot be read for certain is text like any other.
+for (const [name, page, right] of [
+  ['one block', `a\n${BLOCKS[0]}\nb\n`, 'a\n\nb\n'],
+  ['blocks in another order than their names are looked for', `${BLOCKS[2]}\na\n${BLOCKS[0]}\n${BLOCKS[1]}\nb`, '\na\n\n\nb'],
+  ['a block at the very end, no line break', `a\n${BLOCKS[1]}`, 'a\n'],
+  ['nothing but a block', BLOCKS[0], ''],
+  ['line breaks as Windows writes them', `a\r\n${BLOCKS[0].replace(/\n/g, '\r\n')}\r\nb\r\n`, 'a\r\n\r\nb\r\n'],
+  ['a block that never ends', `a\n${BLOCKS[0].split('\n').slice(0, 3).join('\n')}\nb\n`, null],
+  ['the same block twice', `${BLOCKS[0]}\na\n${BLOCKS[0]}\n`, null],
+  ['a block begun inside another', `${BLOCKS[1].replace('Same text', BLOCKS[0].split('\n')[0])}\na\n`, null],
+  ['a block of a name nobody draws', `a\n${drawnBlock('OTHER', '# X')}\nb\n`, null],
+  ['no text', '', ''],
+]) test(`break list: what is a drawn block | ${name}`, () => {
+  const { outsideBlocks, withoutBlocks } = require(path.join(SCRIPTS, 'programme-page-layout.cjs'));
+  assert.equal(withoutBlocks(page), right ?? page);
+  assert.equal(outsideBlocks(page).map(([start, end]) => page.slice(start, end)).join(''), right ?? page);
+});
+
 // A pass drawing the page again, as the sweep does (programme-page-write.cjs replacePage).
 const drawing = (github, stamp) => () => stepped(github, (writer, { transport, pause }) => {
   const { body } = writer.read(30);
