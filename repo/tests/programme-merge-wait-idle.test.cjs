@@ -297,8 +297,8 @@ test('red-first (G2 L1 on PR 1733): the sweep shows a PASS listing Lows as Fix d
   fx.github.addComment(90, { body: `Toolkit-G2: PASS ${sha('9')} tier=NORMAL\nRoute: host-verified opus-5.5/xhigh pin=owner-claude/opus\nLows: 2\nMediums: 0`, association: 'OWNER' });
   fx.pass();
   const page = fx.github.issues.get(421).body;
-  assert.match(page, /Fix due: PR #90 \(its G2 PASS lists fixes\)/);
-  assert.doesNotMatch(page, /Merge due: PR #90/);
+  assert.match(page, /PR #90 - G1 fix due/);
+  assert.doesNotMatch(page, /PR #90 - merge due/);
 });
 
 // G2 L1 on PR 1733, round 3 (and M1 on PR 1737, round 2, the same cause): a pass that reads no open-PR
@@ -313,20 +313,20 @@ test('red-first (G2 L1 on PR 1733, round 3): a single-task or holder pass keeps 
   fx.github.addComment(90, { body: `Toolkit-G2: PASS ${sha('9')} tier=NORMAL\nRoute: host-verified opus-5.5/xhigh pin=owner-claude/opus\nLows: 2\nMediums: 0`, association: 'OWNER' });
   const page = () => fx.github.issues.get(421).body;
   fx.pass();
-  assert.match(page(), /Fix due: PR #90 \(its G2 PASS lists fixes\)/, 'the refresh draws Fix due');
+  assert.match(page(), /PR #90 - G1 fix due/, 'the refresh draws Fix due');
   // Another task's cell moves, so the single-task pass writes the parent page.
   fx.store.mutate('child', 1, { writer: controller, parentDoc: fx.parent(), change: current => ({ ...current, lifecycle: 'HOLD' }) });
   const before = fx.github.issues.get(421).body;
   fx.holderPass(1);
   assert.notEqual(page(), before, 'the single-task pass redrew the parent page');
-  assert.match(page(), /Fix due: PR #90 \(its G2 PASS lists fixes\)/, 'a single-task pass on #1 keeps #9 as Fix due');
-  assert.doesNotMatch(page(), /Merge due: PR #90/);
+  assert.match(page(), /PR #90 - G1 fix due/, 'a single-task pass on #1 keeps #9 as Fix due');
+  assert.doesNotMatch(page(), /PR #90 - merge due/);
   fx.store.mutate('child', 2, { writer: controller, parentDoc: fx.parent(), change: current => ({ ...current, lifecycle: 'HOLD' }) });
   const again = page();
   fx.holderPass();
   assert.notEqual(page(), again, 'the holder\'s reconcile redrew the parent page');
-  assert.match(page(), /Fix due: PR #90 \(its G2 PASS lists fixes\)/, 'the holder\'s whole-parent reconcile keeps it too');
-  assert.doesNotMatch(page(), /Merge due: PR #90/);
+  assert.match(page(), /PR #90 - G1 fix due/, 'the holder\'s whole-parent reconcile keeps it too');
+  assert.doesNotMatch(page(), /PR #90 - merge due/);
 });
 
 // G2 L1 (rest) on PR 1733, round 2: `show --queue`, the controller's pick view, reads the same verdicts as
@@ -369,13 +369,13 @@ test('red-first (#1467): the status read draws the same Fix due as the board for
   fx.github.addComment(90, { body: `Toolkit-G2: PASS ${sha('9')} tier=NORMAL\nRoute: host-verified opus-5.5/xhigh pin=owner-claude/opus\nLows: 2\nMediums: 0`, association: 'OWNER' });
   fx.pass();
   const board = fx.github.issues.get(421).body.split('\n').find(line => line.startsWith('|Issue 9|') && line.includes('PR #90')) || '';
-  assert.match(board, /Fix due: PR #90 \(its G2 PASS lists fixes\)/, 'the board draws Fix due');
+  assert.match(board, /PR #90 - G1 fix due/, 'the board draws Fix due');
   const reader = new (require('../../skills/github-program-reconciler/scripts/programme-status.cjs').TaskStatusReader)({ state, store: fx.store,
     reader: new state.ProgrammeGraphReader({ transport: fx.github, repository: 'acme/app' }), history: require('../../skills/github-program-reconciler/scripts/decision-history.cjs'),
     rows: require('../../skills/github-program-reconciler/scripts/programme-child-rows.cjs'), isBot: require('../../skills/github-program-reconciler/scripts/decision-trace-audit.cjs').isBot,
     binding: { ...fx.binding, parent_issue: 421, repository: 'acme/app' }, now: () => iso(START) });
   const task = reader.read({ issues: [9] }).tasks[0];
-  assert.equal(task.waiting, 'Fix due: PR #90 (its G2 PASS lists fixes)', 'status draws the same Fix due');
+  assert.equal(task.waiting, 'PR #90 - G1 fix due', 'status draws the same Fix due');
   // The board's last cell is the task's Queue # (the pick order), which the status read does not draw.
   assert.equal(board.replace(/[^|]*\|$/, ''), `|Issue 9|#9|${task.status} · 1 lane|${task.waiting}|2026-11-30 17:00|`, 'the board line carries the same cells, and the lanes on the task');
 });
@@ -393,8 +393,8 @@ test('red-first (#1467): a failed G2 verdict read never draws Merge due silently
     fx.store.mutate('child', 1, { writer: controller, parentDoc: fx.parent(), change: current => ({ ...current, lifecycle: 'HOLD' }) });
     run(fx);
     const page = fx.github.issues.get(421).body;
-    assert.match(page, /Merge or fix due: PR #90 \(its G2 verdict could not be read this time\)/);
-    assert.doesNotMatch(page, /Merge due: PR #90/);
+    assert.match(page, /PR #90 - merge or fix due, review not read/);
+    assert.doesNotMatch(page, /PR #90 - merge due/);
   }
 });
 
