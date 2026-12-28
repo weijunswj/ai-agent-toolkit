@@ -682,14 +682,19 @@ test('SE-10: the auto-merge workflow stays guarded, and this repository carries 
   assert.equal(security.workflowState(ROOT), 'current');
   const own = security.dependencySecurity(ROOT, { offline: true });
   assert.equal(own.checks.S3.status, 'ok', 'this repository covers its own ecosystems');
-  // One repository-only addition: the npm group leaves out acorn, the readers-first check's parser,
+  // Two repository-only additions. The GitHub Actions entry also reads the folders of Toolkit's own
+  // templates, with a group for majors and one for security fixes (action-pin-updates.test.cjs checks
+  // them); a governed repository has no templates. And the npm group leaves out acorn, the readers-first check's parser,
   // which the programme binding holds, and a security-update group of acorn alone follows it, so an
   // acorn update or security fix is a pull request of its own (toolkit-readers-first.test.cjs checks
   // the hold, the exclusion and the group). Everything else is exactly the config Toolkit writes.
   const ownConfig = fs.readFileSync(path.join(ROOT, '.github', 'dependabot.yml'), 'utf8').replace(/\r\n/g, '\n');
   const acornHold = /\n {8}# acorn \(the readers-first check's parser\)[^\n]*\n(?: {8}#[^\n]*\n)* {8}exclude-patterns: \["acorn"\]\n(?: {6}#[^\n]*\n)* {6}npm-held-acorn-security:\n {8}applies-to: security-updates\n {8}patterns: \["acorn"\]\n/g;
   assert.equal((ownConfig.match(acornHold) || []).length, 1, 'the acorn hold, once, at the end of the npm entry');
-  assert.equal(ownConfig.replace(acornHold, '\n'), security.renderDependabotConfig(security.detectEcosystems(ROOT)), 'this repository carries the config Toolkit writes, the acorn hold aside');
+  const templateFolders = /\n(?: {4}#[^\n]*\n)* {4}directories:\n {6}- "\/"\n(?: {6}- "\/[\w./-]+"\n)+/g;
+  const templateGroups = /\n(?: {6}#[^\n]*\n)* {6}github-actions-major:\n {8}group-by: "dependency-name"\n {8}update-types: \["major"\]\n {6}github-actions-security:\n {8}applies-to: security-updates\n {8}patterns: \["\*"\]\n/g;
+  for (const addition of [templateFolders, templateGroups]) assert.equal((ownConfig.match(addition) || []).length, 1, 'the template folders and their groups, once each');
+  assert.equal(ownConfig.replace(acornHold, '\n').replace(templateFolders, '\n    directory: "/"\n').replace(templateGroups, '\n'), security.renderDependabotConfig(security.detectEcosystems(ROOT)), 'this repository carries the config Toolkit writes, the acorn hold and the template folders aside');
 });
 
 // Each job's text, by name.
