@@ -478,6 +478,156 @@ const BREAKS = {
     [`printf -v S 'inl%(*)T' 0; cat $S/x`, '+'],
     [`printf -v S %q 'inl*'; cat $S/x`, '+'],
   ],
+  'a name beside a keyed list, set by read': [
+    ['declare -A H=([a]=inlink [b]=x); read -aS <<< "${H[a]}"; cat sub/$S/x; git show ${H[b]}', '-'],
+    ['declare -A H=([a]=inlink [b]=x); read -raS <<< "${H[a]}"; cat sub/$S/x; git show ${H[b]}', '-'],
+    ['declare -A H=([a]=inlink [b]=x); read -r -aS <<< "${H[a]}"; cat sub/$S/x; git show ${H[b]}', '-'],
+    ['declare -A H=([a]=inlink [b]=x); read -"raS" <<< "${H[a]}"; cat sub/$S/x; git show ${H[b]}', '-'],
+    ['declare -A H=([a]=inlink [b]=x); read -ra\'S\' <<< "${H[a]}"; cat sub/$S/x; git show ${H[b]}', '-'],
+    ['declare -A H=([a]=inlink [b]=x); read -r\\aS <<< "${H[a]}"; cat sub/$S/x; git show ${H[b]}', '-'],
+    ['declare -A H=([a]=inlink [b]=x); read -raS[0] <<< "${H[a]}"; cat sub/$S/x; git show ${H[b]}', '-'],
+    ['declare -A H=([a]=inlink [b]=x); n=S; n+=T; read $n <<< "${H[a]}"; cat sub/$ST/x; git show ${H[b]}', '-'],
+    ['declare -A H=([a]=inlink [b]=x); n=S; read n < f; read T$n <<< "${H[a]}"; cat sub/$TU/x; git show ${H[b]}', '-'],
+    ['declare -A H=([a]=inlink [b]=x); n=S; n+=T; read -ra$n <<< "${H[a]}"; cat sub/$ST/x; git show ${H[b]}', '-'],
+    ['declare -A H=([a]=inlink [b]=x); P=ls; P+=x; $P x <<< "${H[a]}"; cat sub/$S/x; git show ${H[b]}', '-'],
+    ['declare -A H=([a]=inlink [b]=x); P=ls; read P < f; ls | $P x <<< "${H[a]}"; cat sub/$S/x; git show ${H[b]}', '-'],
+    ['declare -A H=([a]=inlink [b]=x); P=ls; read P < f; X=1 $P x <<< "${H[a]}"; cat sub/$S/x; git show ${H[b]}', '-'],
+    ['declare -A H=([a]=inlink [b]=x); P=ls; read P < f; if $P x <<< "${H[a]}"; then ls; fi; cat sub/$S/x; git show ${H[b]}', '-'],
+    ['declare -A H=([a]=inlink [b]=x); builtin read -raS <<< "${H[a]}"; cat sub/$S/x; git show ${H[b]}', '-'],
+    ['declare -A H=([a]=inlink [b]=x); (n=T); n=S; n+=1; while read -r $n; do ls; done <<< "${H[a]}"; cat sub/$S1/x; git show ${H[b]}', '-'],
+  ],
+  'a name beside a keyed list, set by mapfile and readarray': [
+    ['declare -A H=([a]=inlink [b]=x); mapfile -t S <<< "${H[a]}"; cat sub/$S/x; git show ${H[b]}', '-'],
+    ['declare -A H=([a]=inlink [b]=x); n=S; n+=T; mapfile -t $n <<< "${H[a]}"; cat sub/$ST/x; git show ${H[b]}', '-'],
+    ['declare -A H=([a]=inlink [b]=x); n=S; read n < f; readarray -t T$n <<< "${H[a]}"; cat sub/$TU/x; git show ${H[b]}', '-'],
+    ['declare -A H=([a]=inlink [b]=x); readarray -t S <<< "${H[a]}"; cat sub/$S/x; git show ${H[b]}', '-'],
+    ['declare -A H=([a]=inlink [b]=x); n=S; n+=T; readarray $n < f; cat sub/$ST/x; git show ${H[b]}', '-'],
+  ],
+  'a name beside a keyed list, set by printf -v': [
+    ['declare -A H=([a]=inlink [b]=x); printf -vS %s "${H[a]}"; cat sub/$S/x; git show ${H[b]}', '-'],
+    ['declare -A H=([a]=inlink [b]=x); printf -v S %s "${H[a]}"; cat sub/$S/x; git show ${H[b]}', '-'],
+    ['declare -A H=([a]=inlink [b]=x); printf "-vS" %s "${H[a]}"; cat sub/$S/x; git show ${H[b]}', '-'],
+    ['declare -A H=([a]=inlink [b]=x); printf -vS[0] %s "${H[a]}"; cat sub/$S/x; git show ${H[b]}', '-'],
+    ['declare -A H=([a]=inlink [b]=x); read y <<< "${H[a]}"; printf -vS %s "$y"; cat sub/$S/x; git show ${H[b]}', '-'],
+    ['declare -A H=([a]=inlink [b]=x); read y <<< "${H[a]}"; printf -vS[0] %s "$y"; cat sub/$S/x; git show ${H[b]}', '-'],
+    ['declare -A H=([a]=inlink [b]=x); read y <<< "${H[a]}"; n=S; n+=T; printf -v $n %s "$y"; cat sub/$ST/x; git show ${H[b]}', '-'],
+    ['declare -A H=([a]=inlink [b]=x); read y <<< "${H[a]}"; n=S; n+=T; printf -v$n %s "$y"; cat sub/$ST/x; git show ${H[b]}', '-'],
+    ['declare -A H=([a]=inlink [b]=x); read y <<< "${H[a]}"; n=S; read n < f; printf -v "T$n" %s "$y"; cat sub/$TU/x; git show ${H[b]}', '-'],
+  ],
+  'a name beside a keyed list, set by wait -p': [
+    ['declare -A H=([a]=inlink [b]=x); wait -pS; cat sub/$S/x; git show ${H[b]}', '-'],
+    ['declare -A H=([a]=inlink [b]=x); wait -npS; cat sub/$S/x; git show ${H[b]}', '-'],
+    ['declare -A H=([a]=inlink [b]=x); wait -n -pS; cat sub/$S/x; git show ${H[b]}', '-'],
+    ['declare -A H=([a]=inlink [b]=x); n=S; n+=T; wait -p $n; cat sub/$ST/x; git show ${H[b]}', '-'],
+    ['declare -A H=([a]=inlink [b]=x); n=S; n+=T; wait -np$n; cat sub/$ST/x; git show ${H[b]}', '-'],
+    ['declare -A H=([a]=inlink [b]=x); wait -np "S"; cat sub/$S/x; git show ${H[b]}', '-'],
+  ],
+  'a name beside a keyed list, set by compgen -V': [
+    ['declare -A H=([a]=inlink [b]=x); compgen -VS -W "inlink"; cat sub/$S/x; git show ${H[b]}', '-'],
+    ['declare -A H=([a]=inlink [b]=x); compgen -V S -W "inlink"; cat sub/$S/x; git show ${H[b]}', '-'],
+    ['declare -A H=([a]=inlink [b]=x); compgen -cVS; cat sub/$S/x; git show ${H[b]}', '-'],
+    ['declare -A H=([a]=inlink [b]=x); compgen -W "inlink" -VS; cat sub/$S/x; git show ${H[b]}', '-'],
+    ['declare -A H=([a]=inlink [b]=x); n=S; n+=T; compgen -V $n -W "inlink"; cat sub/$ST/x; git show ${H[b]}', '-'],
+    ['declare -A H=([a]=inlink [b]=x); n=S; n+=T; compgen -V$n -W "inlink"; cat sub/$ST/x; git show ${H[b]}', '-'],
+    ['declare -A H=([a]=inlink [b]=x); builtin compgen -VS -W "inlink"; cat sub/$S/x; git show ${H[b]}', '-'],
+  ],
+  'a name beside a keyed list, set by getopts': [
+    ['declare -A H=([a]=inlink [b]=x); getopts ab S; cat sub/$S/x; git show ${H[b]}', '-'],
+    ['declare -A H=([a]=inlink [b]=x); getopts a:b S -a "${H[a]}"; cat sub/$S/x; git show ${H[b]}', '-'],
+    ['declare -A H=([a]=inlink [b]=x); n=S; n+=T; getopts ab $n; cat sub/$ST/x; git show ${H[b]}', '-'],
+    ['declare -A H=([a]=inlink [b]=x); n=S; read n < f; getopts ab T$n; cat sub/$TU/x; git show ${H[b]}', '-'],
+    ['declare -A H=([a]=inlink [b]=x); getopts a: o -a${H[a]}; cat sub/$OPTARG/x; git show ${H[b]}', '-'],
+  ],
+  'a name beside a keyed list, set by declare': [
+    ['declare -A H=([a]=inlink [b]=x); declare S="${H[a]}"; cat sub/$S/x; git show ${H[b]}', '-'],
+    ['declare -A H=([a]=inlink [b]=x); declare "S=${H[a]}"; cat sub/$S/x; git show ${H[b]}', '-'],
+    ['declare -A H=([a]=inlink [b]=x); declare S""="${H[a]}"; cat sub/$S/x; git show ${H[b]}', '-'],
+    ['declare -A H=([a]=inlink [b]=x); n=S; n+=T; declare $n="${H[a]}"; cat sub/$ST/x; git show ${H[b]}', '-'],
+    ['declare -A H=([a]=inlink [b]=x); n=S; n+=T; declare "$n=${H[a]}"; cat sub/$ST/x; git show ${H[b]}', '-'],
+    ['declare -A H=([a]=inlink [b]=x); n=S; read n < f; declare T$n="${H[a]}"; cat sub/$TU/x; git show ${H[b]}', '-'],
+    ['declare -A H=([a]=inlink [b]=x); n=S=inlink; n+=x; declare $n; cat sub/$S/x; git show ${H[b]}', '-'],
+    ['declare -A H=([a]=inlink [b]=x); read y <<< "${H[a]}"; declare S=$y; cat sub/$S/x; git show ${H[b]}', '-'],
+  ],
+  'a name beside a keyed list, set by local': [
+    ['declare -A H=([a]=inlink [b]=x); local S="${H[a]}"; cat sub/$S/x; git show ${H[b]}', '-'],
+    ['declare -A H=([a]=inlink [b]=x); local "S=${H[a]}"; cat sub/$S/x; git show ${H[b]}', '-'],
+    ['declare -A H=([a]=inlink [b]=x); local S""="${H[a]}"; cat sub/$S/x; git show ${H[b]}', '-'],
+    ['declare -A H=([a]=inlink [b]=x); n=S; n+=T; local $n="${H[a]}"; cat sub/$ST/x; git show ${H[b]}', '-'],
+    ['declare -A H=([a]=inlink [b]=x); n=S; n+=T; local "$n=${H[a]}"; cat sub/$ST/x; git show ${H[b]}', '-'],
+    ['declare -A H=([a]=inlink [b]=x); n=S; read n < f; local T$n="${H[a]}"; cat sub/$TU/x; git show ${H[b]}', '-'],
+    ['declare -A H=([a]=inlink [b]=x); n=S=inlink; n+=x; local $n; cat sub/$S/x; git show ${H[b]}', '-'],
+    ['declare -A H=([a]=inlink [b]=x); read y <<< "${H[a]}"; local S=$y; cat sub/$S/x; git show ${H[b]}', '-'],
+  ],
+  'a name beside a keyed list, set by export': [
+    ['declare -A H=([a]=inlink [b]=x); export S="${H[a]}"; cat sub/$S/x; git show ${H[b]}', '-'],
+    ['declare -A H=([a]=inlink [b]=x); export "S=${H[a]}"; cat sub/$S/x; git show ${H[b]}', '-'],
+    ['declare -A H=([a]=inlink [b]=x); export S""="${H[a]}"; cat sub/$S/x; git show ${H[b]}', '-'],
+    ['declare -A H=([a]=inlink [b]=x); n=S; n+=T; export $n="${H[a]}"; cat sub/$ST/x; git show ${H[b]}', '-'],
+    ['declare -A H=([a]=inlink [b]=x); n=S; n+=T; export "$n=${H[a]}"; cat sub/$ST/x; git show ${H[b]}', '-'],
+    ['declare -A H=([a]=inlink [b]=x); n=S; read n < f; export T$n="${H[a]}"; cat sub/$TU/x; git show ${H[b]}', '-'],
+    ['declare -A H=([a]=inlink [b]=x); n=S=inlink; n+=x; export $n; cat sub/$S/x; git show ${H[b]}', '-'],
+    ['declare -A H=([a]=inlink [b]=x); read y <<< "${H[a]}"; export S=$y; cat sub/$S/x; git show ${H[b]}', '-'],
+  ],
+  'a name beside a keyed list, set by a nameref': [
+    ['declare -A H=([a]=inlink [b]=x); declare -n R=S; read R <<< "${H[a]}"; cat sub/$S/x; git show ${H[b]}', '-'],
+    ['declare -A H=([a]=inlink [b]=x); n=S; n+=T; declare -n R=$n; R="${H[a]}"; cat sub/$ST/x; git show ${H[b]}', '-'],
+    ['declare -A H=([a]=inlink [b]=x); declare -nR=S; read R <<< "${H[a]}"; cat sub/$S/x; git show ${H[b]}', '-'],
+    ['declare -A H=([a]=inlink [b]=x); local -n R=S; R="${H[a]}"; cat sub/$S/x; git show ${H[b]}', '-'],
+  ],
+  'a name beside a keyed list, set by unset': [
+    ['declare -A H=([a]=inlink [b]=x); unset n; n=S; read $n <<< "${H[a]}"; cat sub/$S/x; git show ${H[b]}', '-'],
+    ['declare -A H=([a]=inlink [b]=x); n=S; unset n; read $n <<< "${H[a]}"; cat sub/$S/x; git show ${H[b]}', '-'],
+    ['declare -A H=([a]=inlink [b]=x); P=ls; unset P; $P x <<< "${H[a]}"; cat sub/$S/x; git show ${H[b]}', '-'],
+  ],
+  'a name beside a keyed list, set by others': [
+    ['declare -A H=([a]=inlink [b]=x); exec {S}< f; cat sub/$S/x; git show ${H[b]}', '-'],
+    ['declare -A H=([a]=inlink [b]=x); coproc S { ls; }; cat sub/$S/x; git show ${H[b]}', '-'],
+    ['declare -A H=([a]=inlink [b]=x); let S=1; cat sub/$S/x; git show ${H[b]}', '-'],
+    ['declare -A H=([a]=inlink [b]=x); n=S; n+=T; let $n=1; cat sub/$ST/x; git show ${H[b]}', '-'],
+    ['declare -A H=([a]=inlink [b]=x); (( S = 1 )); cat sub/$S/x; git show ${H[b]}', '-'],
+    ['declare -A H=([a]=inlink [b]=x); select S in inlink; do ls; done; cat sub/$S/x; git show ${H[b]}', '-'],
+    ['declare -A H=([a]=inlink [b]=x); for S in "${H[a]}"; do ls; done; cat sub/$S/x; git show ${H[b]}', '-'],
+    ['declare -A H=([a]=inlink [b]=x); n=S; n+=T; for i in 1; do printf -v $n %s inlink; done; cat sub/$ST/x; git show ${H[b]}', '-'],
+    ['declare -A H=([a]=inlink [b]=x); trap \'read S""T <<< "${H[a]}"; cat sub/$ST/x\' DEBUG; git show ${H[b]}', '-'],
+    ['declare -A H=([a]=inlink [b]=x); n=\'read -aS\'; n+=x; $n <<< "${H[a]}"; cat sub/$S/x; git show ${H[b]}', '-'],
+    ['declare -A H=([a]=inlink [b]=x); alias r=\'read -raS\'; r <<< "${H[a]}"; cat sub/$S/x; git show ${H[b]}', '-'],
+    ['declare -A H=([a]=inlink [b]=x); X=; X=; $X read -raS <<< "${H[a]}"; cat sub/$S/x; git show ${H[b]}', '-'],
+  ],
+  'which of the inputs of a block a command reads': [
+    [`{ read S; read T; cat $T/x; } <<< a <<< 'inl*'`, '+'],
+    [`{ read S; read T; cat $T/x; } <<< 'inl*' <<< a`, '+'],
+    [`{ read S; } <<< a; { read T; cat $T/x; } <<< 'inl*'`, '+'],
+    [`{ read S; } <<< 'a'; { read T; cat $T/x; } <<< 'a' <<< a <<< 'inl*'`, '+'],
+    [`{ read S <<< a; read T; cat $T/x; } <<< 'inl*'`, '+'],
+    [`W='inl*'; { read S; cat $S/x; } <<< a <<< "$W"`, '+'],
+    [`{ read W; read S; cat $S/x; } <<< 'inl*' <<< "$W"`, '+'],
+    [`{ read A; } <<< 'inl*'; { read B; } <<< "$A"; { read C; cat $C/x; } <<< b <<< "$B"`, '+'],
+    ['{ read S; cat $S/x; } <<< a <<< "$(ls -d inl*)"', '+'],
+    ['{ read A; } <<< "$(ls -d inl*)"; { read B; cat $B/x; } <<< b <<< "$A"', '+'],
+    [`{ read S S S; cat $S/x; } <<< a <<< a <<< 'inl*'`, '+'],
+    [`{ read a b c d; cat $c/x; } <<< 'inl*' <<< a`, '+'],
+    [`f() { read S; cat $S/x; }; f <<< a; f <<< 'inl*'`, '+'],
+    [`exec <<< 'inl*'; read A; exec <<< a; read S; cat $S/x`, '+'],
+    [`exec <<< a; read S; cat $S/x; exec <<< 'inl*'`, '+'],
+    ['{ mapfile A; cat ${A[0]}/x; } <<< a <<< \'inl*\'', '+'],
+    [`{ read; cat $REPLY/x; } <<< a <<< 'inl*'`, '+'],
+    [`{ sh; sh; } <<< 'ls' <<< 'cd; ls'`, '+'],
+    [`sh <<< 'ls'; { sh; } <<< 'cd; ls'`, '+'],
+    [`{ sh; } <<< 'ls'; (sh) <<< 'cd; ls'`, '+'],
+    [`{ sh; } <<< 'cd; ls'; sh <<< 'ls'`, '+'],
+    [`D=sub; { ls; sh; } <<< 'cd $D' <<< 'ls'`, '+'],
+    [`sh <<< 'ls' <<< 'cd; ls'; sh`, '+'],
+  ],
+  'a read of a word of the line with a letter behind it': [
+    [`set -- 'in*'; cat $1k/x`, '+'],
+    [`set -- 'in*'; ls; cat $1k/x $1`, '+'],
+    [`set -- a 'in*'; cat $2k/x`, '+'],
+    [`set -- 'inl*'; cat $10/x`, '+'],
+    [`set -- 'inl*'; bash -c "cat $1k/x"`, '+'],
+    [`set -- 'inl*'; S=$1x; cat $S/y`, '+'],
+    ['set -- "$(ls -d inl*)"; cat $1k/x', '+'],
+    [`set -- 'inl*'; cat $*x/y`, '+'],
+  ],
   'more than is followed': [
     [`H=([a]=${deep(300)}b); cat \${H[a]}`, '-'],
     [`H=([a]=b); cat ${deep(300)}\${H[a]}; ls`, '-'],
@@ -490,6 +640,52 @@ const BREAKS = {
 };
 
 const TWINS = [
+  // A name beside a keyed list that nothing puts an item into, next to each command that sets one.
+  'declare -A H=([a]=1 [b]=2); read -ra z < f; echo "$x/$y"; git show ${H[b]}',
+  'declare -A H=([a]=1 [b]=2); read -raz < f; echo "$x/$y"; git show ${H[b]}',
+  'declare -A H=([a]=1 [b]=2); read -r -p "a b" z; echo "$x/$y"; git show ${H[b]}',
+  'declare -A H=([a]=1 [b]=2); n=z; read $n < f; echo "$x/$y"; git show ${H[b]}',
+  'declare -A H=([a]=1 [b]=2); n=z; read -ra$n < f; echo "$x/$y"; git show ${H[b]}',
+  'declare -A H=([a]=1 [b]=2); P=ls; $P sub; echo "$x/$y"; git show ${H[b]}',
+  'declare -A H=([a]=1 [b]=2); mapfile -t L < f; echo "$x/$y"; git show ${H[b]}',
+  'declare -A H=([a]=1 [b]=2); readarray -tn 5 L < f; echo "$x/$y"; git show ${H[b]}',
+  'declare -A H=([a]=1 [b]=2); n=L; mapfile -t $n < f; echo "$x/$y"; git show ${H[b]}',
+  'declare -A H=([a]=1 [b]=2); printf -v L %s 1; echo "$x/$y"; git show ${H[b]}',
+  'declare -A H=([a]=1 [b]=2); printf -vL %s 1; echo "$x/$y"; git show ${H[b]}',
+  'declare -A H=([a]=1 [b]=2); S=1; S=2; printf "%s" "$S"; echo "$x/$y"; git show ${H[b]}',
+  'declare -A H=([a]=1 [b]=2); S=1; S=2; printf -v L %s "$S"; echo "$x/$y"; git show ${H[b]}',
+  'declare -A H=([a]=1 [b]=2); n=L; printf -v "$n" %s 1; echo "$x/$y"; git show ${H[b]}',
+  'declare -A H=([a]=1 [b]=2); sleep 1 & wait; echo "$x/$y"; git show ${H[b]}',
+  'declare -A H=([a]=1 [b]=2); sleep 1 & wait -n; echo "$x/$y"; git show ${H[b]}',
+  'declare -A H=([a]=1 [b]=2); wait -pL; echo "$x/$y"; git show ${H[b]}',
+  'declare -A H=([a]=1 [b]=2); compgen -c git; echo "$x/$y"; git show ${H[b]}',
+  'declare -A H=([a]=1 [b]=2); compgen -W "a b" a; echo "$x/$y"; git show ${H[b]}',
+  'declare -A H=([a]=1 [b]=2); compgen -VL -W "a b"; echo "$x/$y"; git show ${H[b]}',
+  'declare -A H=([a]=1 [b]=2); S=1; S=2; compgen -W "$S" a; echo "$x/$y"; git show ${H[b]}',
+  'declare -A H=([a]=1 [b]=2); getopts ab o; echo "$x/$y"; git show ${H[b]}',
+  'declare -A H=([a]=1 [b]=2); while getopts ab o; do ls; done; echo "$x/$y"; git show ${H[b]}',
+  'declare -A H=([a]=1 [b]=2); n=o; getopts ab $n; echo "$x/$y"; git show ${H[b]}',
+  'declare -A H=([a]=1 [b]=2); declare Z=1; echo "$x/$y"; git show ${H[b]}',
+  'declare -A H=([a]=1 [b]=2); S=1; S=2; declare Z="$S"; echo "$x/$y"; git show ${H[b]}',
+  'declare -A H=([a]=1 [b]=2); n=Z=1; declare $n; echo "$x/$y"; git show ${H[b]}',
+  'declare -A H=([a]=1 [b]=2); local Z=1; echo "$x/$y"; git show ${H[b]}',
+  'declare -A H=([a]=1 [b]=2); S=1; S=2; local Z="$S"; echo "$x/$y"; git show ${H[b]}',
+  'declare -A H=([a]=1 [b]=2); n=Z=1; local $n; echo "$x/$y"; git show ${H[b]}',
+  'declare -A H=([a]=1 [b]=2); export Z=1; echo "$x/$y"; git show ${H[b]}',
+  'declare -A H=([a]=1 [b]=2); S=1; S=2; export Z="$S"; echo "$x/$y"; git show ${H[b]}',
+  'declare -A H=([a]=1 [b]=2); n=Z=1; export $n; echo "$x/$y"; git show ${H[b]}',
+  'declare -A H=([a]=1 [b]=2); unset Z; echo "$x/$y"; git show ${H[b]}',
+  'declare -A H=([a]=1 [b]=2); unset -v Z; echo "$x/$y"; git show ${H[b]}',
+  'declare -A H=([a]=1 [b]=2); n=Z; unset $n; echo "$x/$y"; git show ${H[b]}',
+  'declare -A H=([a]=1 [b]=2); let L=1; echo "$x/$y"; git show ${H[b]}',
+  'declare -A H=([a]=1 [b]=2); (( L = 1 )); echo "$x/$y"; git show ${H[b]}',
+  'declare -A H=([a]=1 [b]=2); for i in 1 2; do ls $i; done; echo "$x/$y"; git show ${H[b]}',
+  // Inputs of a block, and words of the line, that hold no wildcard or are read in quotes.
+  '{ read S; read T; cat $T/x; } <<< a <<< b',
+  'set -- a b; cat $1k/x',
+  `{ read S; cat "$S/x"; } <<< a <<< 'inl*'`,
+  `{ sh; } <<< 'ls' <<< 'ls clean'`,
+  `{ read S; cat $S/x; } <<< a; echo 'inl*'`,
   // The words behind a script are its own, and none is a script of its own.
   "sh -c 'ls' a sh -c 'cd x'; ls", "sh -c '. ./f' a sh -c 'cd x'; ls", `sh -c "sh -c 'ls' a sh -c 'cd x'"; ls`,
   // A function that nothing before the value may call.
@@ -544,6 +740,10 @@ const LONG = {
   'values that hold no item of a list': [['H=([a]=b); echo ', '"$n/$m" ', '; cat ${H[a]}'], ['H=([a]=b); echo ', '$x"', '; cat ${H[a]}'], ['H=([a]=b); echo ', '$x\\', '; cat ${H[a]}'], ['H=([a]=b); ', 'x=1; ', 'cat "$x/$y" ${H[a]}']],
   'the parts of a word between its spaces': [['H=([a]=b); echo "', 'a ', '${H[a]}"'], ['H=([a]=b); echo "', ' ', '${H[a]} ${H[a]}"'], ['H=([a]=b); echo "', 'a ${H[a]} ', '"']],
   'an input that a loop or a shell reads': [['', 'read S; ', "x <<< 'a'"], ['read S', " <<< 'a'", ''], ['read S <', ' ', '<'], ['', '. ./x; ', "x <<< 'a'"], ['', "sh <<< 'ls'; ", '']],
+  // Red before (PR 2453), 13 times for four times the text, and at 60,000 characters the hook ran out of memory: each input was listed
+  // anew for each `read` and each name. Two things grow here: the first is repeated, then what stands last, half of the line each.
+  'many reads together with many inputs': [['{ read ', 'S ', '; ls', 8192, ' <<<a', '; }'], ['', 'read S; ', 'ls', 8192, "} <<< 'a'; "], ['', "exec <<< 'a'; read S; ", ''], ['{ ', 'read S; ', '; ls', 8192, ' <<<a', '}']],
+  'many names, shells or values together with many commands': [['{ read ', 'S ', "} <<< 'x*'", 8192, 'ls; ', '; '], ['{ ', 'sh; ', '', 8192, " <<< 'ls'", '}'], ['H=([a]=b); P=ls; P=cat; ', '$P x; ', 'cat ${H[a]}'], ['H=([a]=b); n=S; ', 'read $n; ', 'echo "$x/$y"; cat ${H[a]}']],
   'what printf and set give': [["printf -v S '", '%', "'; cat $S"], ["printf -v S '%", '1', "'; cat $S"], ["printf -v S '", '\\u0', "'; cat $S"], ["printf -v S '\\", '0', "'; cat $S"], ['set -- ', "'", '; cat $1'], ['set -- ', "$'", '; cat $1'], ['', 'set -- a; ', 'cat $1']],
   'the braces and options of a copy': [['cp -a ', '{a', ', .'], ['cp -a {', 'a.', '} .'], ['cp -', 'b', ' x .']],
   'the braces of a path': [['cat {', ',', '']],
@@ -553,17 +753,20 @@ const LONG = {
 test('a long value that gives many commands their words is refused in time', t => {
   const c = computer(t);
   const began = performance.now();
-  assert.ok(c.run(['', 'bash', 'work', `P="${'a/b '.repeat(4000)}"; ${'$P; '.repeat(3000)}`]).includes('more loops, commands or moved names than Toolkit follows'));
+  // Fewer commands than are followed, so only the limit on a value's words stops it.
+  assert.ok(c.run(['', 'bash', 'work', `P="${'a/b '.repeat(2000)}"; ${'$P; '.repeat(1900)}`]).includes('more loops, commands or moved names than Toolkit follows'));
   assert.ok(performance.now() - began < 20000);
 });
 
+const longLine = ([front, piece, back, , second = '', middle = ''], size) => { const half = size / (second ? 2 : 1); return front + piece.repeat(Math.floor(half / piece.length)) + middle + (second && second.repeat(Math.floor(half / second.length))) + back; };
 for (const [what, lines] of Object.entries(LONG)) {
   test(`a long line is read in step with its length: ${what}`, t => {
     const c = computer(t);
-    for (const [front, piece, back, startSize = 8192] of lines) {
-      const read = hostile.timing(text => c.run(['', 'bash', 'work', text]), size => front + piece.repeat(Math.floor(size / piece.length)) + back, { startSize, maxSize: 1 << 17 });
-      assert.ok(read.ok, `${JSON.stringify(front + piece)}: ${read.message}`);
-      t.diagnostic(`${JSON.stringify(front + piece)}: ${read.message}`);
+    for (const line of lines) {
+      const [front, piece, , startSize = 8192, second = ''] = line;
+      const read = hostile.timing(text => c.run(['', 'bash', 'work', text]), size => longLine(line, size), { startSize, maxSize: 1 << 17 });
+      assert.ok(read.ok, `${JSON.stringify(front + piece + second)}: ${read.message}`);
+      t.diagnostic(`${JSON.stringify(front + piece + second)}: ${read.message}`);
     }
   });
 }
@@ -583,8 +786,8 @@ test('a value in braces that never ends costs few passes over the text where Nod
 // that the text in front of it is read again at every character. Without that shortcut each Node shows it.
 test('a long line is read in step with its length where Node takes no shortcut in its expressions', t => {
   const asks = `const hostile = require(${JSON.stringify(require.resolve('./support/hostile-inputs.cjs'))}), { computer } = require(${JSON.stringify(require.resolve('./support/toolkit-folder-computer.cjs'))});
-    const after = [], c = computer({ after: one => after.push(one) });
-    const reads = ${JSON.stringify(Object.values(LONG).flat())}.map(([front, piece, back, startSize = 8192]) => ({ line: front + piece, ...hostile.timing(text => c.run(['', 'bash', 'work', text]), size => front + piece.repeat(Math.floor(size / piece.length)) + back, { startSize, maxSize: 1 << 17 }) }));
+    const after = [], c = computer({ after: one => after.push(one) }), longLine = ${longLine};
+    const reads = ${JSON.stringify(Object.values(LONG).flat())}.map(([front, piece, back, startSize = 8192, second = '', middle]) => ({ line: front + piece + second, ...hostile.timing(text => c.run(['', 'bash', 'work', text]), size => longLine([front, piece, back, startSize, second, middle], size), { startSize, maxSize: 1 << 17 }) }));
     for (const one of after.reverse()) one();
     console.log(JSON.stringify(reads.map(({ ok, line, message }) => ({ ok, message: JSON.stringify(line) + ': ' + message }))));`;
   const ran = spawnSync(process.execPath, ['--no-regexp-optimization', '-e', asks], { encoding: 'utf8', windowsHide: true, timeout: 240000 });
