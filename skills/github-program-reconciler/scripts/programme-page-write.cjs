@@ -517,17 +517,16 @@ class PageWriter {
   // A person who takes words off again can leave the very page such a write would. What tells the two apart is what lies between: an edit
   // that leaves a page as one in between had it, or that was made where this change stood with nothing left to put back, reads as a
   // person's, and is no write of a run, unless it follows a write of the run within the same moment, as a run's own next write does.
-  // Where it cannot be told, what it replaced is put back and said to be in doubt.
+  // Only what the run's first write replaced is certain: one edit by hand can put its lost words back and take newer ones off within the
+  // same second, and reads just like the run's next write. What any later one replaced is put back and said to be in doubt.
   unproved({ body, edits }, changes) {
     const run = new PageRun({ change: changes[0], outside: this.outside });
     let latest = [];
     const holds = (change, text) => { try { return change(text) === text; } catch { return false; } };
     const find = text => { for (const page of pages.toReversed()) { const write = page.writes(text); if (write) return { ...write, base: page.at }; } return null; };
     const pages = []; // the pages the next write may be made from, oldest first
-    // The newest edit that brought the change in: a write of the run however long after what it replaced. The change is read without the
-    // numbers it gives: a row still waiting for one does not say that the change was off the page.
-    const plain = changes[0].plain ?? changes[0];
-    const brought = () => edits.findIndex(({ text }, at) => typeof text === 'string' && holds(plain, text) && edits[at + 1] && !holds(plain, edits[at + 1].text));
+    // The newest edit that brought the change in: a write of the run however long after what it replaced.
+    const brought = () => edits.findIndex(({ text }, at) => typeof text === 'string' && holds(changes[0], text) && edits[at + 1] && !holds(changes[0], edits[at + 1].text));
     for (let at = edits.length - 1; at >= 0; at -= 1) {
       const { text } = edits[at], write = typeof text === 'string' ? find(text) : null;
       if (write) {
@@ -537,7 +536,7 @@ class PageWriter {
         const moment = !since.length || Date.parse(edits[at].at) - Date.parse(since.at(-1).at) <= SETTLE_MS;
         if (!undone || (run.mine.length && moment)) {
           latest = run.took(this.between(edits, at, base));
-          if (undone || !(moment || at === brought())) for (const edit of latest) if (!edit.on(text)) edit.doubt ??= 'was on the page until an edit that may have taken it off on purpose';
+          if (run.mine.length || !(moment || at === brought())) for (const edit of latest) if (!edit.on(text)) edit.doubt ??= 'was on the page until an edit that may have taken it off on purpose';
           run.mine.push(text);
         }
       }
@@ -548,9 +547,8 @@ class PageWriter {
       pages.push({ at, writes: run.writer(page, changes, latest) });
     }
     const off = run.replaced.filter(edit => !edits.slice(0, edits.findIndex(({ id }) => id === edit.over)).some(({ text }) => typeof text === 'string' && edit.on(text)));
-    // An edit that took words off reads as done on a page that never had them. Once an older edit brings those words back, it is due again.
-    const again = run.again(body, off), from = run.replaced.indexOf(off[0]);
-    const due = run.replaced.filter((edit, at) => off.includes(edit) || (at > from && edit.on(body) && !edit.on(again)));
+    // An edit that took words off reads as done on a page that never had them. Once another edit brings those words back, it is due again.
+    const again = run.again(body, off), due = run.replaced.filter(edit => off.includes(edit) || (edit.on(body) && !edit.on(again)));
     return { due, from: due.length ? run.mend({ body, edits }, latest) : body };
   }
 
