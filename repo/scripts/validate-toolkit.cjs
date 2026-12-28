@@ -79,7 +79,7 @@ const skillProductMigrationEntryKeys = Object.freeze([
 const ignoredDirs = new Set(['.git', 'node_modules', '_dist', 'dist', 'coverage', '.tmp', '.ai-agent-toolkit', '.n8n-local', '.n8n-production-cloudflare', '.n8n-workflow-backups', '.claude']);
 const allowedRootEntries = new Set([
   '.git', '.github', '.gitattributes', '.gitignore', '.codex-plugin', '.claude-plugin', '.claude', '.agents',
-  'AGENTS.md', 'README.md', 'package.json', 'package-lock.json', 'repo', 'skills'
+  'AGENTS.md', 'LICENSE.md', 'README.md', 'package.json', 'package-lock.json', 'repo', 'skills'
 ]);
 const secretPatterns = [
   /\bsk-[A-Za-z0-9_-]{20,}/,

@@ -76,6 +76,10 @@ How risky each skill is and what it may touch: [Skill Safety Matrix](repo/docs/S
 
 Maintainers start with [AGENTS.md](AGENTS.md). There is no repo-wide MCP server; n8n work uses the [official n8n Skills](https://github.com/n8n-io/skills) and the n8n API.
 
+## Licence
+
+Toolkit is free to use for non-commercial purposes only ([PolyForm Noncommercial License 1.0.0](LICENSE.md)); parts from other projects keep their own licences.
+
 ## Appendix: Source-of-Truth Contract
 
 <!-- AI-AGENT-TOOLKIT:repo/contracts/source-of-truth-contract.md:BEGIN SOURCE-OF-TRUTH-CONTRACT v2 toolkit=3.357.8 sha256=215a18769520 -->
