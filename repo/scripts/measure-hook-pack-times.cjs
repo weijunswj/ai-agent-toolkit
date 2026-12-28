@@ -19,8 +19,9 @@
 //
 // --faster names the full runs of a pull request that makes the pack itself faster. They are too few to hold a slow
 // runner, and the older runs hold times no row takes any more. So each older time is cut by what the named runs show
-// for its family: their slowest time a case over the middle one of the older runs, never above 1. A family they have no
-// clean time for keeps its older times whole. Once the days hold only runs of the faster pack, leave it out.
+// for its family: their slowest time a case over the middle one of the older runs, never above 1, and never below the
+// middle such share of all the families, since a family may have met only fast runners. A family they have no clean
+// time for keeps its older times whole. Once the days hold only runs of the faster pack, leave it out.
 //
 // Without --write it only reports. --write records the days, the runs and each family's slowest time in
 // repo/contracts/ci/hook-pack-times.json. repo/tests/ci-test-shards.test.cjs fails a grouping that would pass 90% of
@@ -168,13 +169,13 @@ function readKept(folder) {
 
 const round = seconds => Math.round(seconds * 10) / 10;
 
-// How much of an older run's time a family still takes, by the `newer` runs of a faster pack: 1 when either side has no
-// clean time to tell from. Only runs with about today's rows are compared, since other rows take another time a case.
+// How much of an older run's time a family still takes, by the `newer` runs of a faster pack; null when either side has
+// no clean time to tell from. Only runs with about today's rows are compared, since other rows take another time a case.
 function shareLeft(name, cases, newer, older) {
   const aCase = runs => runs.map(run => run.families[name]).filter(time => time && time.clean && time.cases >= SAME_ROWS * cases).map(time => time.seconds / time.cases).sort((a, b) => a - b);
   const [now, before] = [aCase(newer), aCase(older)];
-  if (!now.length || !before.length) return 1;
-  return Math.min(1, Math.ceil(1000 * now.at(-1) / before[Math.floor(before.length / 2)]) / 1000);
+  if (!now.length || !before.length) return null;
+  return Math.ceil(1000 * now.at(-1) / before[Math.floor(before.length / 2)]) / 1000;
 }
 
 // The record of a measurement: each family's slowest time over the full runs. `cases` is today's number of cases by
@@ -188,9 +189,12 @@ function recordOf({ days, runs }, cases, last = [], faster = []) {
   const strange = faster.filter(id => !full.some(run => run.id === id));
   if (strange.length) throw new Error(`--faster names ${strange.join(', ')}, which is no full run of ${days.from} to ${days.to}`);
   const [newer, older] = [true, false].map(named => full.filter(run => faster.includes(run.id) === named));
+  const left = Object.fromEntries(names.map(name => [name, shareLeft(name, cases[name], newer, older)]));
+  const shares = Object.values(left).filter(share => share !== null).sort((a, b) => a - b);
+  const middle = shares[Math.floor((shares.length - 1) / 2)];
   const windows = {};
   for (const name of names) {
-    const share = faster.length ? shareLeft(name, cases[name], newer, older) : 1;
+    const share = left[name] === null ? 1 : Math.min(1, Math.max(left[name], middle));
     const times = full.filter(run => run.families[name] && run.families[name].clean).map(run => {
       const { cases: ran, seconds } = run.families[name];
       const raised = ran < cases[name] && ran >= SAME_ROWS * cases[name];

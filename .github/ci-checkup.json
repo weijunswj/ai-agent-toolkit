@@ -34,8 +34,8 @@
     {
       "check": "speed.slots",
       "path": ".github/workflows/validate.yml",
-      "says": "one Validate run started 22 jobs and the account runs at most 40 at once",
-      "reason": "Validate starts 22 jobs, and at most 19 ran at once in the last 10 green main runs (27 December 2026). 17 of them are hook pack groups, kept apart so each stays inside its time budget. Fewer, longer groups would free slots but could end after the test legs, which set the landing time today."
+      "says": "one Validate run started 23 jobs and the account runs at most 40 at once",
+      "reason": "Validate starts 23 jobs, and at most 19 ran at once in the last 10 green main runs (28 December 2026). 18 of them are hook pack groups, kept apart so each stays inside its time budget. Fewer, longer groups would free slots but could end after the test legs, which set the landing time today."
     },
     {
       "check": "hygiene.masked",
