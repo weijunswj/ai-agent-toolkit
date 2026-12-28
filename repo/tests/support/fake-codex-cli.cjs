@@ -11,6 +11,7 @@ const { spawnSync } = require('node:child_process');
 const repoRoot = path.resolve(__dirname, '..', '..', '..');
 const setup = require('../../scripts/setup-codex-toolkit-plugin.cjs');
 const { SHARED_FOLDERS, placeCopy, sharedCopy } = require('./installed-copy.cjs');
+const { readWhole } = require('./whole-file.cjs');
 
 function tmpRoot() {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'codex-toolkit-plugin-'));
@@ -69,6 +70,8 @@ function writeFakeCodex(codexHome, options = {}) {
 const fs = require('node:fs');
 const path = require('node:path');
 const { SHARED_FOLDERS, placeCopy } = require(${JSON.stringify(require.resolve('./installed-copy.cjs'))});
+// A run cut off stops this program at any point, so its own files are only ever replaced whole.
+const { readWhole, writeWhole } = require(${JSON.stringify(require.resolve('./whole-file.cjs'))});
 
 const codexHome = process.env.CODEX_HOME;
 const statePath = path.join(codexHome, 'state.json');
@@ -122,7 +125,7 @@ const configPrefix = ${JSON.stringify(FAKE_CONFIG_PREFIX)};
 const behaviour = ${JSON.stringify(options.behaviour || {})};
 
 function readState() {
-  return JSON.parse(fs.readFileSync(statePath, 'utf8'));
+  return JSON.parse(readWhole(statePath));
 }
 
 function renderConfig(state) {
@@ -133,11 +136,15 @@ function renderConfig(state) {
   }
   for (const other of state.others) text += '\\n[marketplaces.' + other.name + ']\\n' + (other.source ? 'source_type = "local"\\nsource = ' + JSON.stringify(other.source) : 'source_type = "git"\\nsource = "https://example.com/' + other.name + '.git"') + '\\n';
   if (state.installed) text += '\\n[plugins."ai-agent-toolkit@ai-agent-toolkit-local"]\\nenabled = true\\n';
-  fs.writeFileSync(configPath, text);
+  writeWhole(configPath, text);
+}
+
+function saveState(state) {
+  writeWhole(statePath, JSON.stringify(state, null, 2) + '\\n');
 }
 
 function writeState(state) {
-  fs.writeFileSync(statePath, JSON.stringify(state, null, 2) + '\\n');
+  saveState(state);
   renderConfig(state);
 }
 
@@ -219,12 +226,12 @@ if (args[0] === 'plugin' && args[1] === 'marketplace' && args[2] === 'list') {
 if (args[0] === 'plugin' && args[1] === 'marketplace' && args[2] === 'add') {
   const state = readState();
   recordCall(state);
-  fs.writeFileSync(statePath, JSON.stringify(state, null, 2) + '\\n');
+  saveState(state);
   const requested = path.resolve(args[3]);
   if (behaviour.marketplaceAddFails) fail('marketplace add refused by fixture');
   if ((state.addFailures || 0) < (behaviour.marketplaceAddFailCount || 0)) {
     state.addFailures = (state.addFailures || 0) + 1;
-    fs.writeFileSync(statePath, JSON.stringify(state, null, 2) + '\\n');
+    saveState(state);
     fail('marketplace add interrupted by fixture');
   }
   if (behaviour.marketplaceAddFailsForRoot && sameRoot(requested, behaviour.marketplaceAddFailsForRoot)) fail('marketplace add refused for this source by fixture');
@@ -256,7 +263,7 @@ if (args[0] === 'plugin' && args[1] === 'marketplace' && args[2] === 'remove') {
     writeJson({ marketplaceName: args[3], installedRoot: null });
     process.exit(0);
   }
-  fs.writeFileSync(statePath, JSON.stringify(state, null, 2) + '\\n');
+  saveState(state);
   if (!state.marketplaceRoot) fail('marketplace \\x60ai-agent-toolkit-local\\x60 is not configured or installed');
   if (behaviour.marketplaceRemoveFails) fail('marketplace remove refused by fixture');
   state.marketplaceRoot = '';
@@ -273,7 +280,7 @@ if (args[0] === 'plugin' && args[1] === 'marketplace' && args[2] === 'remove') {
 if (args[0] === 'plugin' && args[1] === 'marketplace' && args[2] === 'upgrade') {
   const state = readState();
   recordCall(state);
-  fs.writeFileSync(statePath, JSON.stringify(state, null, 2) + '\\n');
+  saveState(state);
   const other = state.others.find(({ name, source }) => name === args[3] && !source);
   if (!other) fail('marketplace \x60' + args[3] + '\x60 is not configured as a Git marketplace');
   fs.mkdirSync(path.join(folderOf(other), '.claude-plugin'), { recursive: true });
@@ -337,7 +344,7 @@ if (args[0] === 'plugin' && args[1] === 'add') {
   const broken = adds <= (behaviour.brokenAdds || 0);
   const missesScript = adds <= (behaviour.addsMissScript || 0);
   const landsNothing = addLandsNothing || adds <= (behaviour.addsLandNothing || 0);
-  fs.writeFileSync(statePath, JSON.stringify(startState, null, 2) + '\\n');
+  saveState(startState);
   fs.writeFileSync(beside('add-started'), String(process.pid));
   const addDone = () => fs.writeFileSync(beside('add-done'), '');
   process.on('exit', addDone);
@@ -413,7 +420,7 @@ function pathWithoutCodex() {
 const NO_REAL_CODEX = { PATH: pathWithoutCodex(), CODEX_CLI_PATH: '' };
 
 function readFakeState(codexHome) {
-  return JSON.parse(fs.readFileSync(path.join(codexHome, 'state.json'), 'utf8'));
+  return JSON.parse(readWhole(path.join(codexHome, 'state.json')));
 }
 
 function runSetupWrite(codexHome, fakeCodexPath, options = {}) {
