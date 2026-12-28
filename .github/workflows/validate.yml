@@ -163,8 +163,8 @@ jobs:
             families: closure-matrix
           - name: closure-powershell and 1 more
             families: closure-powershell+governance-session
-          - name: closure-shell and 1 more
-            families: closure-shell+merge-unread
+          - name: closure-shell
+            families: closure-shell
           - name: env-edit and 1 more
             families: env-edit+merge-auto
           - name: fault and 1 more
@@ -179,8 +179,8 @@ jobs:
             families: governance+owner-replies
           - name: merge-launch
             families: merge-launch
-          - name: merge-sequence
-            families: merge-sequence
+          - name: merge-sequence and 1 more
+            families: merge-sequence+merge-unread
           - name: push
             families: push
     steps:

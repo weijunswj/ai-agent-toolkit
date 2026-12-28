@@ -1800,7 +1800,7 @@ function launchReads(waits, beside) {
   const found = new Map();
   return (text, shell) => {
     const key = `${shell === 'posix' || shell === 'powershell' ? shell : ''} ${text}`;
-    if (!found.has(key)) { const read = launches.reader(shell); let starts; found.set(key, { shared: read(text, { waits }), settled: () => settledReadings(text, shell).map(settled => read(text, { settled, waits })), printsPush: () => launches.printsPush(text, shell, read, waits), starts: () => (starts ??= launches.starts(text, shell, read, waits) || (beside && launches.starts(beside, shell, read, waits))) }); }
+    if (!found.has(key)) { const read = launches.reader(shell); let starts; found.set(key, { shared: read(text, { waits }), settled: () => settledReadings(text, shell).map(settled => read(text, { settled, waits })), printsPush: () => launches.printsPush(text, shell, read, waits), starts: () => (starts ??= [text, ...beside].reduce((started, one) => started || launches.starts(one, shell, read, waits), false)) }); }
     return found.get(key);
   };
 }
@@ -2484,7 +2484,7 @@ function decideCall(input, { registryOptions = {}, now, environment = process.en
     const call = ShellCall.from(input);
     const { text, tight, readings } = continuedReadings(call.text, shellOf(input, host));
     cwd = call.folder;
-    if (Math.max(text.length, call.beside.length) > MAX_COMMAND_CHARS) {
+    if (Math.max(text.length, ...call.beside.map(one => one.length)) > MAX_COMMAND_CHARS) {
       return unreadableMayGuard(call, registryOptions, shellOf(input, host)) ? refuse('this command is too long to check for a merge, a push or Toolkit\'s user-state files, so it is refused. Split it.') : null;
     }
     // The host's shell wrapper is already unwrapped; only a runner inside its script is nested.
