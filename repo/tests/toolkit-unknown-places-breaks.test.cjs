@@ -15,7 +15,7 @@ const hostile = require('./support/hostile-inputs.cjs');
 const ROOT = process.platform === 'win32' ? '-' : '+';
 const many = (length, item) => Array.from({ length }, (_, at) => item(at)).join(' ');
 const deep = names => 'a/'.repeat(names);
-// By place: [line, the answer before keyed lists were read, today's where it is not a refusal]. `-` is refused, `+` runs.
+// By place: [line, the answer before the change that brought it, today's where it is not a refusal]. `-` is refused, `+` runs.
 const BREAKS = {
   'an `&` that belongs to a redirection': [
     ['D={work}& >x; cd $D', '+'],
@@ -230,6 +230,38 @@ const BREAKS = {
     ['false && _=sub; cd "$_"', '+'],
     ['false && USERPROFILE=sub; cd "$USERPROFILE"', '+'],
   ],
+  'a command that a value gives in one word': [
+    ['P=popd; cd /usr && $P && cd usr && cd .. && cat proc/self/cwd/x', '+'],
+    ['P=popd; cd /usr && $P && ls && cd usr && cd .. && cat proc/self/cwd/x; ls', '+'],
+    ['P=cd; Q=..; cd /usr && $P $Q && cat proc/self/cwd/x', '-'],
+    ['P=$(cat x); cd /usr && $P && cd usr && cd .. && cat proc/self/cwd/x', '+'],
+  ],
+  'a value read as a command with its words': [
+    ['P="cd /proc/self"; $P && cat cwd/x', '+'],
+    ['P="cd .."; ls; cd /usr; $P 2>/dev/null; cat proc/self/cwd/x', '+'],
+    ['P="env cd .."; Q="cd .."; cd /usr; $P; $Q; cat proc/self/cwd/x', '+'],
+    ['P="cd $(cat x)"; cd /usr && $P && cd usr && cd .. && cat proc/self/cwd/x', '+'],
+    ['P="cat /proc/self/cwd/x"; $P', '+'],
+    ['P="ln -s"; $P ~ g; cd g; ls', '+'],
+  ],
+  'a `mapfile` that runs no text': [
+    ['cd /usr && cd lib && mapfile -t -d C -C "cd .." A < f && cd .. && cat proc/self/cwd/x', '+'],
+    ['cd /usr && cd lib && mapfile -t A < f && mapfile -C "cd .." A < f && cd .. && cat proc/self/cwd/x; ls', '+'],
+    ['cd /usr && cd lib && mapfile {-C,"cd ..;:"} A < f && cd .. && cat proc/self/cwd/x', '+'],
+    ['cd /usr && cd lib && mapfile $(cat x) A < f && cd .. && cat proc/self/cwd/x', '-'],
+    ['cd /usr && cd lib && mapfile "-C" "cd ..;:" A < f && cd .. && cat proc/self/cwd/x', '+'],
+  ],
+  'a plain `cd` from the root behind a move that is not seen': [
+    ['cd /usr && . ./f && (cd /tmp && ls) && cd usr && cd .. && cat proc/self/cwd/x', '+'],
+    ['cd /usr && . ./f && cd /tmp && cd r && popd && cd usr && cd .. && cat proc/self/cwd/x; ls', '+'],
+    ['cd /usr && . ./f && cd /tmp; . ./g && cd usr && cd .. && cat proc/self/cwd/x', '+'],
+    ['cd /usr && . ./f && cd /$(cat x) && cd usr && cd .. && cat proc/self/cwd/x', '-'],
+    ['cd /usr && . ./f && cd /tmp | cat && cd usr && cd .. && cat proc/self/cwd/x', '+'],
+    ['cd /usr && . ./f && if cd /tmp; then ls; fi && cd usr && cd .. && cat proc/self/cwd/x', '+'],
+    ['cd /usr && . ./f && cd /tmp/$X && cd usr && cd .. && cat proc/self/cwd/x', '-'],
+    ['cd /usr && . ./f && cd ~- && cd usr && cd .. && cat proc/self/cwd/x', '-'],
+    ['cd /usr && . ./f && cd /tmp && cd - && cd usr && cd .. && cat proc/self/cwd/x', '+'],
+  ],
   'more than is followed': [
     [`H=([a]=${deep(300)}b); cat \${H[a]}`, '-'],
     [`H=([a]=b); cat ${deep(300)}\${H[a]}; ls`, '-'],
@@ -286,9 +318,18 @@ const LONG = {
   'the front of a list': [['H=([a]=b); cat ', 'a[', ' ${H[a]}']],
   'output beside a value': [['H=([a]=b); cat "', ')', ' $x" ${H[a]}']],
   'a value that is changed': [['H=([a]=b); cat "', '${a[', '" ${H[a]}']],
+  'the words that a value gives to a command': [['P="', 'a ', '"; $P'], ['P="cd a"; ', '$P; ', ''], ['P="cd a"; ', '$P && ', 'ls'], ['P="a', ' ', '"; $P']],
   'the braces of a path': [['cat {', ',', '']],
   'the folders of a path': [['H=([a]=b); cat ', '/a', ' ${H[a]}'], ['H=([a]=', 'a/', 'b); cat ${H[a]}'], ['cp -r sub/. .; cat ', 'a/', 'x']],
 };
+// A value of a thousand words that a thousand commands read is more than is followed, not a check that never ends.
+test('a long value that gives many commands their words is refused in time', t => {
+  const c = computer(t);
+  const began = performance.now();
+  assert.ok(c.run(['', 'bash', 'work', `P="${'a/b '.repeat(4000)}"; ${'$P; '.repeat(3000)}`]).includes('more loops, commands or moved names than Toolkit follows'));
+  assert.ok(performance.now() - began < 20000);
+});
+
 for (const [what, lines] of Object.entries(LONG)) {
   test(`a long line is read in step with its length: ${what}`, t => {
     const c = computer(t);

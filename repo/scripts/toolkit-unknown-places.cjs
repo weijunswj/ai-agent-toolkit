@@ -60,7 +60,7 @@ const HOLDS_ALL = /(?:^|[\\/])\.{0,2}$/;
 const MAKES_LINK = /^(?:mklink|junction|symboliclink)\b|\bmklink\b/i;
 // The most ways the loops of a line may fill in one command, and places it may be in; a line with more is not known.
 const MOST_READINGS = 512;
-// The most commands of one line read here, each way of a loop's counted.
+// The most commands of one line read here, each way of a loop's counted, and the most words that values give to commands.
 const MOST_COMMANDS = 4000;
 // The most times over that one line is read for where its lists end.
 const MOST_SPANS = 16;
@@ -87,6 +87,8 @@ const KEYED = /^\[[^\]]*\]\+?=/;
 const ITEM = new RegExp(String.raw`^(?:\[(${TEXT}+|[\w./:@ -]+)\]\+?=)?(${TEXT}*)$`);
 // The words behind `command --` are a command that is not read here.
 const MOVES_UNSEEN = /^(?:popd|source|\.|eval|--)$/;
+// The option of `mapfile` that has bash run a text as it reads, or a word that may be that option.
+const RUNS_AS_IT_READS = /^-\w*C|[$`{]/;
 // A text that is an option, or names a command which moves, brings a link, or runs a text or another command.
 const COMMANDS = [MOVE, BRINGS, MAKES_LINK, SHELL, MOVES_UNSEEN, /^--?\w/, /^(?:.*[\\/])?(?:pwsh|powershell|cmd|node|python[\d.]*|perl|ruby|xargs|env|git|gh)(?:\.exe)?$/i];
 // A read of a value that the line does not spell out, as the guard's reader keeps it in a word: `$x`, `{H[a]}`.
@@ -259,6 +261,8 @@ class UnknownPlaces {
   // Each real path that was looked up, so one line reads it once.
   #reals = new Map();
   #tooMany = false;
+  // How many words values gave to the commands they name.
+  #byValues = 0;
   // Whether the line does the same with the items of its lists as with plain words; null until it is asked. And whether
   // that was not looked up to its end, since there are too many places.
   #harmless = null;
@@ -329,9 +333,22 @@ class UnknownPlaces {
       if (this.#commands.length + ways.length > MOST_COMMANDS) { this.#tooMany = true; break; }
       for (const names of ways) {
         const words = from < 0 ? [] : plain.slice(from).map(word => ({ ...word, given: word.text, text: this.#filled(word, names) }));
-        this.#commands.push({ part, bare, set, words, head: words[0]?.text ?? '', opened: part.words.filter(word => word.target).map(word => this.#filled(word, names)) });
+        const command = { part, bare, set, words, head: words[0]?.text ?? '', opened: part.words.filter(word => word.target).map(word => this.#filled(word, names)) };
+        this.#commands.push(command, ...this.#byValue(command));
       }
     }
+  }
+
+  // The command that a value gives with its words (`P="cd .."; $P`), read beside the one of a single word. Its first word stays
+  // one that the line does not spell out, so a chain never counts it as a move that is sure.
+  #byValue(command) {
+    const [first, ...rest] = command.words;
+    if (this.#tooMany || !first?.vars || !/\s/.test(first.text)) return [];
+    const [head, ...more] = first.text.trim().split(/\s+/);
+    if (!more.length) return [];
+    this.#byValues += more.length;
+    if (this.#byValues > MOST_COMMANDS) { this.#tooMany = true; return []; }
+    return [{ ...command, head, words: [{ ...first, text: head }, ...more.map(text => ({ ...first, text, given: text, vars: false })), ...rest] }];
   }
 
   // What to write instead where the line goes somewhere that is not known: true for a move, or '' where it does not.
@@ -722,6 +739,10 @@ class UnknownPlaces {
     // Behind `&&`, the folders the moves in front of it lead to, where each is a plain `cd`; else all of them.
     const chains = !this.#again && !STEERS.test(this.#text);
     let here = all;
+    // Whether a command in front may have moved to a folder that is not among those (`$P`, `. ./f`, `popd`), and whether the
+    // chain is sure all the same, since a plain `cd` from the root stands behind the last such command in it.
+    let unseen = false;
+    let sure = true;
     // Where the part starts from, and where it leads: each way to read it is the same one command.
     let starts = all;
     let led = new Map();
@@ -730,7 +751,7 @@ class UnknownPlaces {
     for (const command of this.#again ? [...this.#commands, ...this.#commands] : this.#commands) {
       const { part, head, words, set } = command;
       if (part !== last) {
-        if (!(chains && last && this.#order.onlyAfter(last, part))) here = all;
+        if (!(chains && last && this.#order.onlyAfter(last, part))) [here, sure] = [all, !unseen];
         [starts, led] = [here, new Map()];
       }
       last = part;
@@ -747,7 +768,7 @@ class UnknownPlaces {
       // A command that the line does not spell out may be a move too, whatever value it has.
       const [{ given = ':', vars = false, open = false, lost = false } = {}] = words;
       const spelled = set || TEXT_ONLY.test(given) || (PLAIN_NAME.test(given) && !vars && !open && !lost);
-      if (MOVES_UNSEEN.test(head) || !spelled) here = all;
+      if (MOVES_UNSEEN.test(head) || !spelled || (/^(?:mapfile|readarray)$/.test(head) && words.some(({ text }) => RUNS_AS_IT_READS.test(text)))) [here, unseen, sure] = [all, true, false];
       const target = move && words.slice(1).find(word => !MOVE_OPTION.test(word.text));
       const to = target?.text;
       if (!to) continue;
@@ -762,7 +783,10 @@ class UnknownPlaces {
         note(led, place);
         note(all, place);
       }
-      here = spelled && head === 'cd' && this.#order.isPlain(part) && !target.vars && !target.open && PLAIN_MOVE.test(to) ? led : all;
+      const plain = spelled && head === 'cd' && this.#order.isPlain(part) && !target.vars && !target.open && PLAIN_MOVE.test(to);
+      // Any other move may go back to where the unseen one led (`cd -`).
+      sure = plain ? sure || names !== null : !unseen;
+      here = plain && sure ? led : all;
       if (all.size > MOST_READINGS) return INSTEAD.long;
     }
     return '';
