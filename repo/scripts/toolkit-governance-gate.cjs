@@ -1834,8 +1834,7 @@ function staleCopyLines(state, registryOptions = {}, deps = {}) {
   } catch { return []; }
 }
 
-// The copies command for one repository, named by the absolute path of the Toolkit checkout it runs from: the
-// session's own Toolkit clone (`toolkitRoot`), else this computer's installed one.
+// The copies command for one repository, by absolute path: the session's own Toolkit clone (`toolkitRoot`), else the installed one.
 function copiesCommand(root, flag, { toolkitRoot = null, home } = {}) {
   const slashes = value => String(value).replace(/\\/g, '/');
   const args = `--repo ${quotedPath(slashes(root))} ${flag}`;

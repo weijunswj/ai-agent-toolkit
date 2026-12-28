@@ -39,7 +39,7 @@
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
-const { quotedPath } = require('./toolkit-canonical-path.cjs');
+const { quotedPath, samePath } = require('./toolkit-canonical-path.cjs');
 
 const MINUTE_MS = 60 * 1000;
 const HOUR_MS = 60 * MINUTE_MS;
@@ -248,7 +248,6 @@ class UnsavedWork {
   // What git's own list of worktrees says of this folder, kept there after the folder is gone: { head, branch }, each undefined
   // where it says none.
   #listed(text) {
-    const { samePath } = require('./toolkit-canonical-path.cjs');
     const places = [this.#folder, placeOf(this.#memory.read()?.record)];
     const entry = text.split('\n\n').map(block => block.split('\n')).find(([first]) => first.startsWith('worktree ') && places.some(place => samePath(first.slice(9), place))) ?? [];
     const said = word => entry.find(line => line.startsWith(word))?.slice(word.length);

@@ -109,11 +109,14 @@ test('no Toolkit script puts a path in double quotes itself in a command it prin
   const root = path.resolve(__dirname, '..', '..');
   const files = execFileSync('git', ['-C', root, 'ls-files', '-z', '--', 'repo/scripts/*.cjs', 'skills/*.cjs'], { encoding: 'utf8', windowsHide: true }).split('\0').filter(file => file && fs.existsSync(path.join(root, file)));
   assert.ok(files.length > 300, 'the scripts are listed');
-  // The words that have a path behind them.
-  const BY_HAND = /(?:\bnode|\bcd|\bgit -C|\bworktree (?:add|lock|move|remove|repair|unlock)|--(?:backup|body-file|claude-cli|codex-cli|hub|manifest|out|repo|repo-root|root|store)) \\?"\$\{/;
+  // The words that have a path behind them. The host itself fills in the folder of a command of hooks.json.
+  const BY_HAND = /(?:\bnode|\bcd|\bgit -C|\bworktree (?:add|lock|move|remove|repair|unlock)(?: --?[a-z]+)*|--(?:backup|body-file|claude-cli|codex-cli|hub|manifest|out|repo|repo-root|root|store))[ =]\\?"\$\{(?!CLAUDE_PLUGIN_ROOT\})/;
   const found = text => text.split('\n').filter(line => !/^\s*\/\//.test(line) && BY_HAND.test(line));
-  assert.equal(found('say(`git worktree remove "${tree}"`)\nsay(`run node "${script}" plan`)\n// node "${script}"\nsay(`node ${quotedPath(script)}`)').length, 2);
-  // A command of hooks.json, whose folder the host fills in.
-  const HOST_FILLS = 'hook.command === \'node "${CLAUDE_PLUGIN_ROOT}/';
-  assert.deepEqual(files.flatMap(file => found(fs.readFileSync(path.join(root, file), 'utf8')).filter(line => !line.includes(HOST_FILLS)).map(line => `${file}: ${line.trim().slice(0, 160)}`)), []);
+  // The break list: [the line, is it found]
+  for (const [line, right] of [
+    ['say(`git worktree remove "${tree}"`)', true], ['say(`git worktree remove --force "${tree}"`)', true], ['say(`run node "${script}" plan`)', true],
+    ['say(`run --repo-root="${root}"`)', true], ["say(\"run node \\\"${script}\\\"\")", true], ['say(`node "${CLAUDE_PLUGIN_ROOT}/a.cjs" --repo "${root}"`)', true],
+    ['say(`node ${quotedPath(guard)} --repo "${at}"`) // by hand', true], ['say(`node ${quotedPath(script)}`)', false], ['say(`node "${CLAUDE_PLUGIN_ROOT}/a.cjs"`)', false], ['  // node "${script}"', false],
+  ]) assert.equal(found(line).length === 1, right, line);
+  assert.deepEqual(files.flatMap(file => found(fs.readFileSync(path.join(root, file), 'utf8')).map(line => `${file}: ${line.trim().slice(0, 160)}`)), []);
 });

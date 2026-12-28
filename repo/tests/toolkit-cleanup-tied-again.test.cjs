@@ -36,6 +36,17 @@ test('git gc since a clean-up took the files keeps the Git record', runsAgain([
   [TIED, 'only git gc in the main folder', 'went', { before: STEPS - 1, act: (tree, w) => git(w.main, 'gc', '--quiet') }, SINCE],
 ]));
 
+// Another clean-up that saw the pointer file there notes that, and how much of the note it had read.
+const NOTED = 'it only noted the pointer file from before that went';
+const notes = (...reads) => (tree, w) => { const at = path.join(w.main, '.git', 'worktrees', path.basename(tree), 'toolkit-removal'); for (const read of reads) fs.appendFileSync(at, `${JSON.stringify({ pointer: true, read: read(fs.readFileSync(at, 'utf8').trim().split('\n').length) })}\n`); };
+test('a clean-up that noted the pointer file after it had read that it went saw a new one', runsAgain([
+  [NOTED, 'it had read all of the note', 'same', { before: STEPS - 1, act: notes(all => all) }, NOT_ALL],
+  [NOTED, 'it did not say how much it had read', 'same', { before: STEPS - 1, act: notes(() => undefined) }, NOT_ALL],
+  [NOTED, 'one that had not read it, then one that had', 'same', { before: STEPS - 1, act: notes(() => 1, all => all) }, NOT_ALL],
+  [NOTED, 'one that had, then one that had not', 'same', { before: STEPS - 1, act: notes(all => all, () => 1) }, NOT_ALL],
+  [NOTED, 'two that had not', 'stays', { before: STEPS - 1, act: notes(() => 1, () => 1) }, GOES],
+]));
+
 const POINTER_GONE = /^its Git pointer file is missing, so what is in it cannot be compared with its commit; /;
 const TOOK = { before: POINTER + 1, unnoted: true };
 const marker = tree => path.join(tree, TAKEN);

@@ -90,9 +90,8 @@ const { AGENT_SHELL_MARKERS: AGENT_MARKERS } = require('./agent-shell-markers.cj
 
 function agentContext(environment) { return AGENT_MARKERS.some((name) => Boolean(environment[name])); }
 
-// The PowerShell line a person pastes to run this script: $env:USERPROFILE\... when the script is
-// under the home folder in a folder that needs no other quoting, else its absolute path. Never %USERPROFILE%, which
-// PowerShell leaves as is.
+// The PowerShell line a person pastes to run this script: $env:USERPROFILE\... when it is under the home folder and needs
+// no other quoting, else its absolute path. Never %USERPROFILE%, which PowerShell leaves as is.
 function personCommand(scriptPath, home, sub) {
   const relative = path.relative(home, scriptPath);
   const inHome = relative && !relative.startsWith('..') && !path.isAbsolute(relative) && quotedPath(relative) === `"${relative}"`;
