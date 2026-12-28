@@ -505,11 +505,11 @@ const UNKNOWN = [
   ['a move that names a folder', 'command cd; ls', '+', '-'],
   ['a move that names a folder', 'env cd; cd; ls', '+', '-'],
   // ---- A step up from the root, by its readings
-  ['a step up from the root, by its readings', 'cd /tmp && git clone -q https://example.com/r.git && cd r && npm ci && cd ..', '+', ROOT],
-  ['a step up from the root, by its readings', 'cd /tmp && mkdir -p x && cd x && ls && cd ..', '+', ROOT],
+  ['a step up from the root, by its readings', 'cd /tmp && git clone -q https://example.com/r.git && cd r && npm ci && cd ..', ROOT, '+'],
+  ['a step up from the root, by its readings', 'cd /tmp && mkdir -p x && cd x && ls && cd ..', ROOT, '+'],
   ['a step up from the root, by its readings', '(cd /tmp && tar xzf a.tgz) && cat ../far/x', '+', ROOT],
   ['a step up from the root, by its readings', 'cd /tmp && curl -sO https://example.com/a.tgz && cd {work} && cat ../far/x', '+', ROOT],
-  ['a step up from the root, by its readings', 'cd /workspace && cd app && npm test && cd ../lib && npm test', '+', ROOT],
+  ['a step up from the root, by its readings', 'cd /workspace && cd app && npm test && cd ../lib && npm test', ROOT, '+'],
   ['a step up from the root, by its readings', 'cd /tmp; cd ..; cd tmp; ls', '+', ROOT],
   ['a step up from the root, by its readings', 'cd /tmp; cd ..; cat proc/self/cwd/x', '+', '-'],
   ['a step up from the root, by its readings', 'cd /tmp; cat ../proc/self/cwd/x', '+', '-'],
@@ -768,6 +768,151 @@ const UNKNOWN = [
   ['an item of a list, or what a program in quotes finds', `W='inl*'; S="$(gh run view --jq $W '.[0]')"; cat $S`, '+', '-'],
   ['an item of a list, or what a program in quotes finds', 'b="$(gh pr view 5 --json headRefName -q .headRefName)"; git diff origin/$b', '+', '+'],
   ['an item of a list, or what a program in quotes finds', 'S="$(ls)"; cat sub/$S', '+', '+'],
+  // ---- A list whose items have keys
+  ['a list whose items have keys', 'declare -A H=([a]=1 [b]=2); git show "${H[a]}"', '-', '+'],
+  ['a list whose items have keys', 'H=([0]=x [1]=y); cat "${H[0]}"', '-', '+'],
+  ['a list whose items have keys', 'declare -A C=([base]=a0bc [p7]=ab79); for k in "${!C[@]}"; do git show ${C[$k]}:a.md; done', '-', '+'],
+  ['a list whose items have keys', 'declare -A R=([a-b]=x/y-1); while read n r; do b=${R[$r]}; git log "$b"; done < a', '-', '+'],
+  ['a list whose items have keys', `H=(\n[a]=1\n['b c']="d; (e)"\n); cat "\${H[a]}"`, '-', '+'],
+  ['a list whose items have keys', 'H=([a]=main..head [dev]=x); git log "${H[a]}"', '-', '+'],
+  ['a list whose items have keys', 'declare -A H=([a]=x*); cat ${H[a]}/x', '-', '-'],
+  ['a list whose items have keys', 'H=([a]="inl*"); cat ${H[a]}/x', '-', '-'],
+  ['a list whose items have keys', `H=([a]='inl*'); n=\${H[a]}; cat $n/x`, '-', '-'],
+  ['a list whose items have keys', 'H=([a]=1 inl*); cat ${H[1]}/x', '-', '-'],
+  ['a list whose items have keys', 'H=([a]=1 [i]nlink); cat ${H[1]}/x', '-', '-'],
+  ['a list whose items have keys', `H=([a]=')' [b]=inl*); cat \${H[b]}/x`, '-', '-'],
+  ['a list whose items have keys', 'H=([a]=1); H+=([b]=inl*); cat ${H[b]}/x', '-', '-'],
+  ['a list whose items have keys', `W='inl*'; H=([a]=$W); cat \${H[a]}/x`, '-', '-'],
+  ['a list whose items have keys', 'H=([a]=$(ls -d inl*)); cat ${H[a]}/x', '-', '-'],
+  ['a list whose items have keys', 'H=([a]=@(inl*)); cat ${H[a]}/x', '-', '-'],
+  ['a list whose items have keys', `H=(['inl*']=1); for k in "\${!H[@]}"; do cat $k/x; done`, '+', '-'],
+  ['a list whose items have keys', 'cp -rP sub s2; H=([a]=inlink); cat s2/${H[a]}/x', '-', '-'],
+  ['a list whose items have keys', 'H=([a]=/tmp); cat ${H[a]}/../x', '-', '-'],
+  ['a list whose items have keys', 'H=([a]=..); cat sub/away/${H[a]}/x', '-', '-'],
+  ['a list whose items have keys', 'H=([a]=proc); cat /${H[a]}/self/cwd/x', '-', '-'],
+  ['a list whose items have keys', 'H=([a]=/proc/self/cwd/x); cat "${H[a]}"', '-', '-'],
+  ['a list whose items have keys', `H=([a]='cd sub/inlink'); \${H[a]}; ls`, '-', '-'],
+  ['a list whose items have keys', 'H=([a]=cd [b]=sub); ${H[a]} ${H[b]}; ls', '-', '-'],
+  ['a list whose items have keys', `H=([a]='cd sub'); eval "\${H[a]}"; ls`, '-', '-'],
+  ['a list whose items have keys', `H=([a]='cd sub'); bash -c "\${H[a]}; ls"`, '-', '-'],
+  ['a list whose items have keys', `H=([a]='cd sub'); trap "\${H[a]}" DEBUG; ls`, '-', '-'],
+  ['a list whose items have keys', 'H=([a]=sub); D=${H[a]}; cd $D; ls', '-', '-'],
+  // ---- A pattern of sed or awk with `..` in it
+  ['a pattern of sed or awk', `sed -n '/..\\/x/p' a.mjs`, ROOT, '+'],
+  ['a pattern of sed or awk', `awk '/..\\/..\\/x/' a.mjs`, ROOT, '+'],
+  ['a pattern of sed or awk', 'sed -n -e "/..\\/x/,/..\\/y/p" a', ROOT, '+'],
+  ['a pattern of sed or awk', `awk -F: '/..\\/x/ {print $2}' a`, ROOT, '+'],
+  ['a pattern of sed or awk', `sed -n '/..\\/x/p' /tmp/../x`, ROOT, ROOT],
+  ['a pattern of sed or awk', `sed -n '/..\\/x/p' a > /tmp/../x`, ROOT, ROOT],
+  ['a pattern of sed or awk', `sed -n '/..\\/x/w /tmp/../x' a`, ROOT, ROOT],
+  ['a pattern of sed or awk', `sed -n '/..\\/x/p;r /proc/self/cwd/x' a`, ROOT, ROOT],
+  ['a pattern of sed or awk', `sed '/../p' '/../p'`, ROOT, ROOT],
+  ['a pattern of sed or awk', `sed -f '/../p' a`, ROOT, ROOT],
+  ['a pattern of sed or awk', `sed '/../p' -f a`, ROOT, ROOT],
+  ['a pattern of sed or awk', 'sed -n /../p a', ROOT, ROOT],
+  ['a pattern of sed or awk', `sed() { cat "$2"; }; sed -n '/../p'`, ROOT, ROOT],
+  ['a pattern of sed or awk', `cat '/../p'`, ROOT, ROOT],
+  ['a pattern of sed or awk', `awk '/..\\/x/ {print > "/tmp/../x"}' a`, ROOT, ROOT],
+  ['a pattern of sed or awk', `awk '/../' f=/tmp/../x a`, ROOT, ROOT],
+  ['a pattern of sed or awk', `awk -f '/../' a`, ROOT, ROOT],
+  ['a pattern of sed or awk', `sed -n '/../p' a; cat /tmp/../x`, ROOT, ROOT],
+  // ---- A step up behind `&&`
+  ['a step up behind `&&`', 'cd /tmp && cd r && npm ci && cd .. && ls', ROOT, '+'],
+  ['a step up behind `&&`', '(cd /tmp && cd r/s && cd ../..)', ROOT, '+'],
+  ['a step up behind `&&`', `cd /tmp &&\ncd r &&\nls && cd ..`, ROOT, '+'],
+  ['a step up behind `&&`', 'cd /tmp && cd r; cd ..', ROOT, ROOT],
+  ['a step up behind `&&`', 'cd /tmp && cd r || cd ..', ROOT, ROOT],
+  ['a step up behind `&&`', 'cd /tmp && cd r || true && cd ..', ROOT, ROOT],
+  ['a step up behind `&&`', 'cd /tmp && ! cd r && cd ..', ROOT, ROOT],
+  ['a step up behind `&&`', 'cd /tmp && (cd r) && cd ..', ROOT, ROOT],
+  ['a step up behind `&&`', 'cd /tmp && echo $(cd r) && cd ..', ROOT, ROOT],
+  ['a step up behind `&&`', 'cd /tmp && cd r & cd ..', ROOT, ROOT],
+  ['a step up behind `&&`', 'cd /tmp && cd r | cat && cd ..', ROOT, ROOT],
+  ['a step up behind `&&`', 'cd /tmp && cd r && cd .. && cd ..', ROOT, ROOT],
+  ['a step up behind `&&`', 'cd /tmp && cd r && cd ../..', ROOT, ROOT],
+  ['a step up behind `&&`', 'cd /tmp && cd r && cd - && cd ..', ROOT, ROOT],
+  ['a step up behind `&&`', 'cd /tmp && pushd r && popd && cd ..', ROOT, ROOT],
+  ['a step up behind `&&`', `cd /tmp && cd r && eval 'cd /tmp' && cd ..`, ROOT, ROOT],
+  ['a step up behind `&&`', 'cd /tmp && cd $R && cd ..', '-', '-'],
+  ['a step up behind `&&`', 'cd /tmp && cd . && cd ..', ROOT, ROOT],
+  ['a step up behind `&&`', 'cd /tmp && [[ -d r && cd r ]] && cd ..', '-', '-'],
+  ['a step up behind `&&`', 'CDPATH=/; cd /tmp && cd r && cd ..', ROOT, ROOT],
+  ['a step up behind `&&`', 'cd /tmp && cd r && cd -P ..', ROOT, ROOT],
+  ['a step up behind `&&`', 'cd /tmp && cd r && cat ../x', ROOT, ROOT],
+  ['a step up behind `&&`', 'cd /tmp && ln -s /x r && cd r && cat ../x', '-', '-'],
+  ['a step up behind `&&`', 'f() { cd r && cd ..; }; cd /tmp && f', ROOT, ROOT],
+  // ---- A value that may not be set by then
+  ['a value that may not be set by then', '(D=sub); cd $D; ls', '+', '-'],
+  ['a value that may not be set by then', 'false && D=sub; cd $D; ls', '+', '-'],
+  ['a value that may not be set by then', 'case x in a) D=sub;; esac; cd $D; ls', '+', '-'],
+  ['a value that may not be set by then', 'D=sub & cd $D; ls', '+', '-'],
+  ['a value that may not be set by then', `D=sub; bash -c 'cd $D; ls'`, '+', '-'],
+  ['a value that may not be set by then', 'D=sub; bash -c "cd \\$D; ls"', '+', '-'],
+  ['a value that may not be set by then', 'true || D=sub; cd $D', '+', '-'],
+  ['a value that may not be set by then', 'ls || D=sub && cd $D', '+', '-'],
+  ['a value that may not be set by then', 'ls | D=sub; cd $D', '+', '-'],
+  ['a value that may not be set by then', 'X=$(D=sub); cd $D', '+', '-'],
+  ['a value that may not be set by then', 'f() (D=sub); f; cd $D', '+', '-'],
+  ['a value that may not be set by then', 'case x in a) D=sub;; b) cd $D;; esac', '+', '-'],
+  ['a value that may not be set by then', 'D=sub && ls & cd $D', '+', '-'],
+  ['a value that may not be set by then', 'f() { cd $D; }; f; D=sub', '+', '-'],
+  ['a value that may not be set by then', `test -d x &&\n  D=sub\ncd $D`, '+', '-'],
+  ['a value that may not be set by then', `if x; then\n  D=sub\nfi\ncd $D`, '+', '-'],
+  ['a value that may not be set by then', 'false && D=$(mktemp -d); cd $D; ls', '+', '-'],
+  ['a value that may not be set by then', 'time false && D=sub; cd $D', '+', '-'],
+  ['a value that may not be set by then', 'D=sub && cd $D && ls', '+', '+'],
+  ['a value that may not be set by then', '(D=sub; cd $D; ls)', '+', '+'],
+  ['a value that may not be set by then', 'true; D=sub; (cd $D; ls)', '+', '+'],
+  ['a value that may not be set by then', 'ls || exit 1; D=sub; cd $D', '+', '+'],
+  ['a value that may not be set by then', 'D=sub; ls 2>&1 | tail; cd $D', '+', '+'],
+  ['a value that may not be set by then', 'case x in x) D=sub; cd $D;; esac', '+', '+'],
+  ['a value that may not be set by then', 'f() { cd $D; }; D=sub; f', '+', '+'],
+  ['a value that may not be set by then', 'D=sub; bash -c "cd $D && ls"', '+', '+'],
+  ['a value that may not be set by then', `bash -c 'D=sub; cd $D; ls'`, '+', '+'],
+  ['a value that may not be set by then', 'D=$(mktemp -d) && cd "$D" && ls', '+', '+'],
+  // ---- What a program or `read` finds by a wildcard
+  ['what a program or `read` finds by a wildcard', 'S="$(ls -d inl* || wc -l)"; cat $S/x', '+', '-'],
+  ['what a program or `read` finds by a wildcard', 'S="$(grep -lc x inl*/x)"; cat $S', '+', '-'],
+  ['what a program or `read` finds by a wildcard', 'S="$(grep -c --files-with-matches x inl*/x)"; cat $S', '+', '-'],
+  ['what a program or `read` finds by a wildcard', 'S="$(grep -c $O x inl*/x)"; cat $S', '+', '-'],
+  ['what a program or `read` finds by a wildcard', `read -ra a <<< 'inl*'; n=\${a[0]}; cat $n/x`, '+', '-'],
+  ['what a program or `read` finds by a wildcard', 'read n <<< "inl*"; cat $n/x', '+', '-'],
+  ['what a program or `read` finds by a wildcard', `read <<< 'inl*'; cat $REPLY/x`, '+', '-'],
+  ['what a program or `read` finds by a wildcard', 'mapfile -t a < <(ls -d inl*); cat ${a[0]}/x', '+', '-'],
+  ['what a program or `read` finds by a wildcard', `a=('x)' 'inl*'); n=\${a[1]}; cat $n/x`, '+', '-'],
+  ['what a program or `read` finds by a wildcard', 'a=($(echo x) inl*); n=${a[1]}; cat $n/x', '+', '-'],
+  ['what a program or `read` finds by a wildcard', 'S="$(grep -c x inl*/x)"; echo $S', '+', '+'],
+  ['what a program or `read` finds by a wildcard', 'S="$(ls sub/*.md | wc -l)"; head -n $S x', '+', '+'],
+  ['what a program or `read` finds by a wildcard', `read -ra a <<< '1 2'; n=\${a[0]}; gh pr view $n`, '+', '+'],
+  ['what a program or `read` finds by a wildcard', 'read n < x; cat $n/x', '+', '+'],
+  ['what a program or `read` finds by a wildcard', `a=('x)' y); n=\${a[1]}; gh pr view $n`, '+', '+'],
+  // ---- A copy into the folder the line stands in, or from it by `$(pwd)`
+  ['a copy into `.` or `..`, or from `$(pwd)`', 'cd sub; cp -r . ..; ls ../inlink/..', '+', '-'],
+  ['a copy into `.` or `..`, or from `$(pwd)`', 'cp -r sub/. .; cd inlink; ls', '+', '-'],
+  ['a copy into `.` or `..`, or from `$(pwd)`', 'rsync -a sub/ .; cd inlink; ls', '+', '-'],
+  ['a copy into `.` or `..`, or from `$(pwd)`', 'cp -r sub/. "$PWD"; cat inlink/../x', '+', '-'],
+  ['a copy into `.` or `..`, or from `$(pwd)`', 'cp -r sub/. {work}; cd inlink; ls', '+', '-'],
+  ['a copy into `.` or `..`, or from `$(pwd)`', 'cp -rt . sub/.; cd inlink; ls', '+', '-'],
+  ['a copy into `.` or `..`, or from `$(pwd)`', 'cp -rT sub .; cd inlink; ls', '+', '-'],
+  ['a copy into `.` or `..`, or from `$(pwd)`', 'cd clean; cp -r ../sub/. .; cd inlink; ls', '+', '-'],
+  ['a copy into `.` or `..`, or from `$(pwd)`', 'cp -r $(pwd) ../c; cd ../c/uplink; ls', '+', '-'],
+  ['a copy into `.` or `..`, or from `$(pwd)`', 'cp -r $(pwd)/sub ../c; cd ../c/inlink', '+', '-'],
+  ['a copy into `.` or `..`, or from `$(pwd)`', 'cp -r sub/. .; cp -r inlink ../z; cd ../z; ls', '+', '-'],
+  ['a copy into `.` or `..`, or from `$(pwd)`', 'cp -r sub/. .; cp -r . ../z; cd ../z/inlink; ls', '+', '-'],
+  ['a copy into `.` or `..`, or from `$(pwd)`', 'cp -r sub/. .; cat README.md ../x', '+', '+'],
+  ['a copy into `.` or `..`, or from `$(pwd)`', 'cp -r clean ..; ls ../clean', '+', '+'],
+  ['a copy into `.` or `..`, or from `$(pwd)`', 'mv a.md ..; ls ..', '+', '+'],
+  ['a copy into `.` or `..`, or from `$(pwd)`', 'cp -r $(pwd) ../c; cd ../c; ls', '+', '+'],
+  ['a copy into `.` or `..`, or from `$(pwd)`', 'cp -r clean/. .; cd again; ls', '+', '+'],
+  ['a copy into `.` or `..`, or from `$(pwd)`', 'cp $(pwd)/a.md ../c/; cat ../c/a.md', '+', '+'],
+  // ---- A folder in the root that is not named plainly
+  ['a folder in the root that is not named plainly', 'ls /b*/../home', ROOT, '-'],
+  ['a folder in the root that is not named plainly', 'ls /{bin,tmp}/../home', ROOT, '-'],
+  ['a folder in the root that is not named plainly', 'ls /$X/../home', ROOT, '-'],
+  ['a folder in the root that is not named plainly', 'ls /$(echo bin)/../home', '+', '-'],
+  ['a folder in the root that is not named plainly', 'cd /b*; ls ../home', '-', '-'],
+  ['a folder in the root that is not named plainly', 'ls /b*/x', '+', '+'],
+  ['a folder in the root that is not named plainly', 'ls x/$(echo bin)/../home', '+', '+'],
 ];
 
 test('a line that goes where nobody can place is refused, and its nearest harmless twin runs', (t) => {
@@ -796,10 +941,17 @@ test('a step up out of a folder in the root is refused off Windows only where th
   assert.equal(ask(reached), '--------');
   t.mock.restoreAll();
   root(() => ({ isSymbolicLink: () => true, isDirectory: () => false }));
-  assert.equal(ask(lines), '------');
+  // Behind `&&`, the first is sure to stand below that folder.
+  assert.equal(ask(lines), '+-----');
   t.mock.restoreAll();
   root(() => { throw Object.assign(new Error('no right to look'), { code: 'EACCES' }); });
-  assert.equal(ask(lines), '------');
+  assert.equal(ask(lines), '+-----');
+  t.mock.restoreAll();
+  // Linux keeps a link one level down too, and a name that is not plain may be one of the links.
+  const links = /^[\\/](?:bin|var[\\/]run)$/;
+  t.mock.method(fs, 'lstatSync', (place, ...rest) => (/^[\\/](?:bin|usr|var)(?:[\\/][a-z]+)?$/.test(String(place)) ? { isSymbolicLink: () => links.test(String(place)), isDirectory: () => !links.test(String(place)) } : lstat(place, ...rest)));
+  assert.equal(ask(['cat /var/run/../proc/self/cwd/x', 'cd /var/run; cat ../x', 'cd /var; cat run/../x', 'cd /var; cd run; cat ../x', 'ls /b*/../home', 'ls /{bin,usr}/../home', 'ls /{usr,var/run}/../x', 'ls /$X/../home', 'ls /$(echo bin)/../home', 'ls "/$(echo bin)/../home"']), '----------');
+  assert.equal(ask(['cat /var/log/../x', 'cd /var/log; cat ../x', 'cat /usr/bin/../lib/x', 'ls /b*/x', 'ls /{usr,var/log}/x', 'cat /var/run/x', "sed -n '/..\\/x/p' a.mjs"]), '+++++++');
 });
 
 // Each line, what its refusal names, and the same work spelled as the refusal says, which runs.
@@ -869,9 +1021,12 @@ test('a line with more loops, commands or moved names than Toolkit follows is re
   assert.ok(Date.now() - from < 30_000, `${Date.now() - from} ms`);
 });
 
-test('the module that places moves starts, asks for and writes nothing', () => {
-  const source = fs.readFileSync(path.join(__dirname, '..', 'scripts', 'toolkit-unknown-places.cjs'), 'utf8');
-  assert.deepEqual([...source.matchAll(/\brequire\s*\(([^)]*)\)/g)].map(match => match[1].trim()), ["'node:fs'", "'node:os'", "'node:path'", "'./toolkit-checkout-exit.cjs'", "'./toolkit-shell-layout.cjs'", "'./toolkit-shell-call.cjs'", "'./toolkit-spelled-moves.cjs'"]);
+test('the modules that place moves start, ask for and write nothing', () => {
+  const read = name => fs.readFileSync(path.join(__dirname, '..', 'scripts', name), 'utf8');
+  const source = read('toolkit-unknown-places.cjs');
+  // The order of a line's commands is read from its text alone.
+  assert.doesNotMatch(read('toolkit-line-order.cjs'), /\brequire\s*\(|\bimport\b|\bprocess\b|\bfetch\b/);
+  assert.deepEqual([...source.matchAll(/\brequire\s*\(([^)]*)\)/g)].map(match => match[1].trim()), ["'node:fs'", "'node:os'", "'node:path'", "'./toolkit-checkout-exit.cjs'", "'./toolkit-line-order.cjs'", "'./toolkit-shell-layout.cjs'", "'./toolkit-shell-call.cjs'", "'./toolkit-spelled-moves.cjs'"]);
   assert.deepEqual([...new Set([...source.matchAll(/\bfs\.(\w+)/g)].map(match => match[1]))].sort(), ['lstatSync', 'readdirSync', 'realpathSync']);
   assert.doesNotMatch(source, /\bimport\s*\(|child_process|\bfetch\s*\(|node:https?\b|node:net\b/);
 });
