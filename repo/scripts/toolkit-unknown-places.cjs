@@ -79,8 +79,8 @@ const LISTS_NAMES = /^-(?!-)\w*[lL]|^--files|^-{0,2}\w*\$/;
 const TEXT = String.raw`(?:[\w./:@%+,#~=-]|"(?:[^"\\\`$]|\$(?:${NAME}(?!\[)|\{${NAME}\}))*"|'[^']*')`;
 const ITEM = new RegExp(String.raw`^(?:\[(${TEXT}+|[\w./:@ -]+)\]\+?=)?(${TEXT}*)$`);
 const MOVES_UNSEEN = /^(?:popd|source|\.|eval)$/;
-// A text that names a command which moves, brings a link or runs a text.
-const COMMANDS = [MOVE, BRINGS, MAKES_LINK, SHELL, MOVES_UNSEEN];
+// A text that is an option, or names a command which moves, brings a link, or runs a text or another command.
+const COMMANDS = [MOVE, BRINGS, MAKES_LINK, SHELL, MOVES_UNSEEN, /^--?\w/, /^(?:.*[\\/])?(?:pwsh|powershell|cmd|node|python[\d.]*|perl|ruby|xargs|env|git|gh)(?:\.exe)?$/i];
 // A read of a value that the line does not spell out, as the guard's reader keeps it in a word: `$x`, `{H[a]}`.
 const UNREAD = /\$\{\w+\}|\$\w+|\{[!#]?\w+(?:\[(?:[^[\]{}$]|\$\w+|\$\{\w+\})*\])?\}/g;
 // One that bash changes as it reads it (`${H[a]/x/y}`), and one item that is set on its own.
@@ -89,8 +89,8 @@ const ONE_ITEM = /^\w+\[[^\]]*\](?:\+?=|$)/;
 // One that a program's output stands against, inside quotes or outside, and what that reader drops.
 const MEETS_OUTPUT = /\)\S*(?:\$\{?|\{[!#]?)\w|(?:\$\{?|\{[!#]?)\w\S*\(/;
 const UNKEPT = /\$['"\d@*]|`/;
-// The most texts that the items of the line's lists may make of one word.
-const MOST_MADE = 1024;
+// The most texts that the items of the line's lists may make of its words, each word counted once.
+const MOST_MADE = 4096;
 // A setting that cuts values at something else than spaces.
 const SPLITS = /\bIFS=(?!(?:""|'')?(?:\s|$))/;
 // Where a list begins.
@@ -236,6 +236,9 @@ class UnknownPlaces {
   #tooMany = false;
   // Whether the line does the same with the items of its lists as with plain words; null until it is asked.
   #harmless = null;
+  // The words asked about that, and how many texts the items made of them.
+  #judged = new Set();
+  #made = 0;
   // What #through answered no to.
   #asked = new Set();
   // Whether a command may run again after one that stands behind it.
@@ -470,13 +473,16 @@ class UnknownPlaces {
     if (this.#harmless === null) {
       const items = this.#items();
       const folders = this.#foldersOf(targets);
-      this.#harmless = items !== null && !this.#commands.some(command => this.#steers(command, items, folders));
+      // A program may read an item from a folder that another word gives it (`git -C ~ add ...`, `xargs -I% ls ~/%`).
+      const named = this.#commands.flatMap(({ words }) => words.flatMap(({ text }) => pathsOf(text))).filter(text => rootNames(text)).map(text => shellPath(this.#cwd, text));
+      const all = [...new Set([...folders, ...named.flatMap(place => [place, path.dirname(place)])])];
+      this.#harmless = items !== null && !this.#commands.some(command => this.#steers(command, items, all));
     }
     return this.#harmless ? '' : list;
   }
 
   // What the items of all lists in the line hold, and none; or null where one is not spelled out, holds a wildcard, or
-  // names a command that moves, brings a link or runs a text.
+  // is one of COMMANDS.
   #items() {
     const items = [...this.#text.matchAll(LIST)].flatMap(({ 0: { length }, index }) => wordsOf(this.#text.slice(index + length, wordEnd(this.#text, index + length - 1) - 1))).map(word => ITEM.exec(word));
     if (items.includes(null)) return null;
@@ -489,7 +495,7 @@ class UnknownPlaces {
     const texts = items.flatMap(([, key, text]) => (READS_KEYS.test(this.#text) ? [key ?? '', text] : [text])).map(spelled);
     // An item may fall apart at its spaces, and at other places where the line says so, and a name be given one piece.
     if (SPLITS.test(this.#text)) return null;
-    if (this.#defines() || this.#commands.some(({ head, words, bare }) => FILLS.test(head) || (words.some(({ text }) => /^(?:for|select|set)$/.test(text)) && bare.includes('$')))) texts.push(...texts.flatMap(text => text.split(/\s+/)));
+    if (this.#commands.some(({ head, words, bare }) => FILLS.test(head) || (words.some(({ text }) => /^(?:for|select|set)$/.test(text)) && bare.includes('$')))) texts.push(...texts.flatMap(text => text.split(/\s+/)));
     return known && !texts.some(text => WILD.test(text) || text.split(/\s+/).some(word => COMMANDS.some(one => one.test(word)))) ? [...new Set(['', ...texts])] : null;
   }
 
@@ -524,8 +530,11 @@ class UnknownPlaces {
   // Whether a word that reads values leads somewhere that is not known, or to Toolkit's folder, with some of the items in
   // their places.
   #leadsOff(word, items, folders) {
+    if (this.#judged.has(word)) return false;
+    this.#judged.add(word);
     const [first, ...rest] = word.split(UNREAD);
-    if (/[{}$`]/.test(first + rest.join('')) || items.length ** rest.length > MOST_MADE) return true;
+    this.#made += items.length ** rest.length;
+    if (/[{}$`]/.test(first + rest.join('')) || this.#made > MOST_MADE) return true;
     const made = rest.reduce((texts, piece) => texts.flatMap(text => items.map(item => text + item + piece)), [first]);
     return made.flatMap(text => [text, ...text.split(/\s+/)]).flatMap(pathsOf).some(text => text && (CLIMBS.test(text) || isProcessLink(text, false) || folders.some(folder => {
       let place = shellPath(folder, text);

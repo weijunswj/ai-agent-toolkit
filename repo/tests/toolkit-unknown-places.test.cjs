@@ -957,6 +957,56 @@ const UNKNOWN = [
   ['a list whose items have keys', 'H=([a]=uplink); ls ${H[a]}/.ai-agent-toolkit', '-', '-'],
   ['a list whose items have keys', 'H=([a]=link); ls up${H[a]}/.ai-agent-toolkit/x', '-', '-'],
   ['a list whose items have keys', 'H=([a]=clean); cat ${H[a]}/x', '-', '+'],
+  ['a list whose items have keys', 'H=([a]=.ai-agent-toolkit); tar -C ~ -cf x ${H[a]}', '-', '-'],
+  ['a list whose items have keys', 'H=([a]=.ai-agent-toolkit); git -C ~ add ${H[a]}', '-', '-'],
+  ['a list whose items have keys', 'H=([a]=.ai-agent-toolkit); env -C ~ ls ${H[a]}', '-', '-'],
+  ['a list whose items have keys', 'H=([a]=.ai-agent-toolkit); (cd ~ && ls ${H[a]})', '-', '-'],
+  ['a list whose items have keys', 'H=([a]=.ai-agent-toolkit); D=~; cd "$D"; ls ${H[a]}', '-', '-'],
+  ['a list whose items have keys', 'H=([a]=.ai-agent-toolkit); cd uplink; ls ${H[a]}', '-', '-'],
+  ['a list whose items have keys', 'H=([a]=.ai-agent-toolkit); cd ../; cd ~; ls ${H[a]}', '-', '-'],
+  ['a list whose items have keys', 'H=([a]=toolkit); bash -c "ls ~/.ai-agent-${H[a]}"', '-', '-'],
+  ['a list whose items have keys', 'H=([a]=toolkit); bash <<< "ls ~/.ai-agent-${H[a]}"', '-', '-'],
+  ['a list whose items have keys', 'H=([a]=toolkit); echo "ls ~/.ai-agent-${H[a]}" | bash', '-', '-'],
+  ['a list whose items have keys', "H=([a]=toolkit); node -e \"require('fs').readdirSync('/x/.ai-agent-${H[a]}')\"", '-', '-'],
+  ['a list whose items have keys', 'H=([a]=agent); find ~ -name ".ai-${H[a]}-toolkit"', '-', '-'],
+  ['a list whose items have keys', 'H=([a]=.ai-agent-toolkit); find ~/${H[a]} -type f', '-', '-'],
+  ['a list whose items have keys', 'H=([a]=.ai-agent-toolkit); xargs -I% ls ~/% <<< "${H[a]}"', '-', '-'],
+  ['a list whose items have keys', 'H=([a]=.ai-agent-toolkit); echo ${H[a]} | xargs -I% ls ~/%', '-', '-'],
+  ['a list whose items have keys', 'H=([a]=.ai-agent-toolkit); echo ${H[a]} | (cd ~; xargs ls)', '-', '-'],
+  ['a list whose items have keys', 'H=([a]=-C); git ${H[a]} ~/.ai-agent-toolkit status', '-', '-'],
+  ['a list whose items have keys', 'H=([a]="-C ~/.ai-agent-toolkit"); git ${H[a]} status', '-', '-'],
+  ['a list whose items have keys', 'H=([a]=--git-dir=/x/.git); git ${H[a]} status', '-', '-'],
+  ['a list whose items have keys', 'H=([a]=-c); bash ${H[a]} "cd ~"', '-', '-'],
+  ['a list whose items have keys', 'H=([a]=rsync); env ${H[a]} -a sub/ .', '-', '-'],
+  ['a list whose items have keys', 'H=([a]=pwsh); ${H[a]} -c ls', '-', '-'],
+  ['a list whose items have keys', 'H=([a]=pwsh); env ${H[a]} -c "ls ~"', '-', '-'],
+  ['a list whose items have keys', 'H=([a]=xargs); ls | env ${H[a]} cat', '-', '-'],
+  ['a list whose items have keys', 'H=([a]="x toolkit"); for n in ${H[a]}; do ls ~/.ai-agent-$n; done', '-', '-'],
+  ['a list whose items have keys', 'H=([a]="x toolkit"); set -- ${H[a]}; for n; do ls ~/.ai-agent-$n; done', '-', '-'],
+  ['a list whose items have keys', 'H=([a]="x toolkit"); set -- ${H[a]}; for n in "$@"; do ls ~/.ai-agent-$n; done', '-', '-'],
+  ['a list whose items have keys', 'f() { for n; do ls ~/.ai-agent-$n; done; }; H=([a]="x toolkit"); f ${H[a]}', '-', '-'],
+  ['a list whose items have keys', 'H=([a]="x toolkit"); read n m <<< "${H[a]}"; ls ~/.ai-agent-$m', '-', '-'],
+  ['a list whose items have keys', 'f() { for n; do ls ~/.ai-$n; done; }; H=([a]=agent); f ${H[a]}-toolkit', '-', '-'],
+  ['a list whose items have keys', 'H=([a]=agent); set -- ${H[a]}-toolkit; for n; do ls ~/.ai-$n; done', '-', '-'],
+  ['a list whose items have keys', 'H=([a]=agent); read n <<< "${H[a]}-toolkit"; ls ~/.ai-$n', '-', '-'],
+  ['a list whose items have keys', 'H=([a]=agent); for n in ${H[a]}-toolkit; do ls ~/.ai-$n; done', '-', '-'],
+  ['a list whose items have keys', 'H=([a]=agent); ls ~/.ai-${H[a]}$(echo -toolkit)', '-', '-'],
+  ['a list whose items have keys', 'H=([a]=agent); ls ~/.ai-${H[a]}-$(echo toolkit)', '-', '-'],
+  ['a list whose items have keys', 'H=([a]=agent); ls "$HOME"/.ai-${H[a]}$(echo -toolkit)', '-', '-'],
+  ['a list whose items have keys', 'H=([a]=toolkit); X=~/.ai-agent-${H[a]} node x.cjs', '-', '-'],
+  ['a list whose items have keys', 'H=([a]=toolkit); GIT_DIR=~/.ai-agent-${H[a]} git status', '-', '-'],
+  ['a list whose items have keys', 'H=([a]=.ai-agent-toolkit); HOME=~/${H[a]} ls', '-', '-'],
+  ['a list whose items have keys', 'H=([a]=toolkit); echo ${H[a]} | bash x.sh', '-', '-'],
+  ['a list whose items have keys', 'H=([a]=toolkit); echo ${H[a]} | bash', '-', '-'],
+  ['a list whose items have keys', 'H=([a]=1); bash -ce "ls"; git show ${H[a]}', '-', '-'],
+  ['a list whose items have keys', 'H=([a]=1); cat x | bash; git show ${H[a]}', '-', '-'],
+  ['a list whose items have keys', 'H=([a]=1); bash < x; git show ${H[a]}', '-', '-'],
+  ['a list whose items have keys', "H=([a]=toolkit); bash -c 'ls ~/.ai-agent-$0' ${H[a]}", '-', '-'],
+  ['a list whose items have keys', "H=([a]=toolkit); export H; bash -c 'ls ~/.ai-agent-$H'", '-', '-'],
+  ['a list whose items have keys', "H=([a]=toolkit); trap 'ls ~/.ai-agent-${H[a]}' EXIT", '-', '-'],
+  ['a list whose items have keys', "H=([a]=toolkit); alias k='ls ~/.ai-agent-${H[a]}'", '-', '-'],
+  ['a list whose items have keys', "H=([a]=toolkit); n=${H[a]} bash -c 'ls ~/.ai-agent-$n'", '-', '-'],
+  ['a list whose items have keys', 'H=([a]=1); bash -c "ls"; git show ${H[a]}', '-', '-'],
   // ---- A pattern of sed or awk with `..` in it
   ['a pattern of sed or awk', `sed -n '/..\\/x/p' a.mjs`, ROOT, '+'],
   ['a pattern of sed or awk', `awk '/..\\/..\\/x/' a.mjs`, ROOT, '+'],
@@ -1184,6 +1234,11 @@ test('a link or folder that cannot be looked up is not known, so the line is ref
   t.mock.restoreAll();
   t.mock.method(fs.realpathSync, 'native', failsAt(fs.realpathSync.native, 'again'));
   assert.deepEqual(lines.slice(1, 2).map(ask), ['-']);
+  t.mock.restoreAll();
+  const item = ['H=([a]=again); cat clean/${H[a]}'];
+  assert.deepEqual(item.map(ask), ['+']);
+  t.mock.method(fs.realpathSync, 'native', failsAt(fs.realpathSync.native, 'again'));
+  assert.deepEqual(item.map(ask), ['-']);
 });
 
 test('Codex runs the same Bash lines, and PowerShell keeps its own rules', (t) => {
@@ -1200,6 +1255,10 @@ test('a line with more loops, commands or moved names than Toolkit follows is re
   const from = Date.now();
   for (const line of [`for a in ${list(600, at => `a${at}`).join(' ')}; do cat $a; done`, `for a in ${list(400, at => `a${at}`).join(' ')}; do ${'cat $a; '.repeat(20)}done`, list(300, at => `mv a${at} b${at}`).join('; ')]) assert.notEqual(c.run(['', 'bash', 'work', line]), '', line.slice(0, 40));
   assert.equal(c.run(['', 'bash', 'work', `for a in ${list(400, at => `a${at}`).join(' ')}; do cat $a; done`]), '');
+  // The items of a list are put in the place of each value in a word: 30 for each of two is few, 30 for each of three is not, nor many such words.
+  const items = `H=(${list(30, at => `[k${at}]=v${at}`).join(' ')})`;
+  assert.equal(c.run(['', 'bash', 'work', `${items}; ${'echo "$a $b"; '.repeat(40)}cat \${H[k1]}`]), '');
+  for (const many of ['echo "$a $b $c"', list(40, at => `echo "x${at} $a $b"`).join('; ')]) assert.notEqual(c.run(['', 'bash', 'work', `${items}; ${many}; cat \${H[k1]}`]), '', many.slice(0, 40));
   // Each name and link is looked up once, so a line that copies the same folders many times stays quick.
   const copies = `for v in a b c; do cp -r sub/$v $v; cp -r sub/$v/x $v/; cp -r sub/$v/y $v/; done; for v in a b c; do cp -r $v $v-fix; done; ${'ls a/x b/y c/x; '.repeat(40)}`;
   assert.equal(c.run(['', 'bash', 'work', copies]), '');
