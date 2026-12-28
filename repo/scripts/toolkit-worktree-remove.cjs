@@ -235,7 +235,10 @@ class WorktreeRemoval {
     // Git writes its list of files anew when somebody puts them back. Where it refused one of them it does not, but its lock
     // was in the record's folder, whose time that changes. Notes and reads of a clean-up do not.
     const written = name => this.#fs.statSync(path.join(this.#at, name)).mtimeMs;
-    if (['index', '.'].some(name => written(name) > written(NOTE))) keep(`its files are not there, and Git changed its record after a clean-up took them, so somebody may have put them back; ${MOVED}`);
+    if (['index', '.'].some(name => written(name) > written(NOTE))) {
+      this.#checkRecord(); // What only the record has says more.
+      keep(`its files are not there, and Git changed its record after a clean-up took them, so somebody may have put them back; ${MOVED}`);
+    }
     this.#there = there;
   }
 
