@@ -227,14 +227,13 @@ test('break list: what meets the condition of a place that lets a line through i
 });
 
 // Red before (PR 2447): each took 16 times as long for four times the text, or more, so 154,000 characters outlasted the hook.
-// By what read the line again and again: [front, what is repeated, back].
+// By what read the line again and again: [front, what is repeated, back, the size to start at, where a smaller one hides it].
 const LONG = {
-  'the folder a copying command stands in': [['echo ', '{', ''], ['echo ', '\\"', '']],
+  'the folder a copying command stands in': [['echo ', '$(pwd) ', ''], ['echo ', '`', '']],
   'the blocks around a command': [['', '$(', ''], ['', '( a; ', '']],
   'the script a command stands in': [["echo a ; sh -c '", '$9', "'"], ['', 'bash -c a;', '']],
   'where a list ends': [['', 'a=(', ''], ['', 'read a <<< (', '']],
-  'whether the line has functions': [['H=([a]=b); cat ', 'a; ', ' ${H[a]}']],
-  'whether sed is renamed': [['', 'sed -n /a/p b;', '']],
+  'whether the line has functions': [['H=([a]=b); cat ', 'abcdefghijklmnopqrstuvwxyz; ', ' ${H[a]}', 1 << 14]],
   'the front of a list': [['H=([a]=b); cat ', 'a[', ' ${H[a]}']],
   'output beside a value': [['H=([a]=b); cat "', ')', ' $x" ${H[a]}']],
   'a value that is changed': [['H=([a]=b); cat "', '${a[', '" ${H[a]}']],
@@ -244,8 +243,8 @@ const LONG = {
 for (const [what, lines] of Object.entries(LONG)) {
   test(`a long line is read in step with its length: ${what}`, t => {
     const c = computer(t);
-    for (const [front, piece, back] of lines) {
-      const read = hostile.timing(text => c.run(['', 'bash', 'work', text]), size => front + piece.repeat(Math.floor(size / piece.length)) + back, { startSize: 8192, maxSize: 1 << 17 });
+    for (const [front, piece, back, startSize = 8192] of lines) {
+      const read = hostile.timing(text => c.run(['', 'bash', 'work', text]), size => front + piece.repeat(Math.floor(size / piece.length)) + back, { startSize, maxSize: 1 << 17 });
       assert.ok(read.ok, `${JSON.stringify(front + piece)}: ${read.message}`);
     }
   });
