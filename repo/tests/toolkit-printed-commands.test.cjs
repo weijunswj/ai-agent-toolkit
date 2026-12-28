@@ -178,6 +178,8 @@ test('red-first: with the file that quotes a path damaged every script loads and
   // Loading these runs nothing: they have a guard, or only export.
   const files = texts.filter(([, text]) => /require\.main\s*[!=]==?\s*module/.test(text) || (/^(?:module\.)?exports\b/m.test(text) && !text.startsWith('#!'))).map(([file]) => file);
   assert.ok(takes.length > 50 && files.length > 400, 'the scripts are listed');
+  const hosts = ['claude', 'codex'].flatMap(host => [...fs.readFileSync(path.join(root, `repo/contracts/toolkit-local-bridge/${host}-plugin/hooks/hooks.json`), 'utf8').matchAll(/([\w-]+\.cjs)/g)].map(match => path.join(root, 'repo', 'scripts', match[1])));
+  assert.deepEqual([...hosts, ...takes.map(([file]) => file)].filter(file => !files.includes(file)), [], 'no script that a host starts or that takes a function is left out');
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tk-damaged-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const whole = fs.readFileSync(path.join(root, 'repo', 'scripts', `${QUOTING}.cjs`));
