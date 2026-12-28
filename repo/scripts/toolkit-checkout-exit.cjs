@@ -189,4 +189,4 @@ function mayLead(folder, base, steps) {
   return relative.split(path.sep).filter(name => name === '..').length <= steps;
 }
 
-module.exports = { CLIMBS, CheckoutExit, climbs, mayLead, pathsIn, realFolder, within };
+module.exports = { CLIMBS, CheckoutExit, climbs, globs, mayLead, pathsIn, realFolder, within };
