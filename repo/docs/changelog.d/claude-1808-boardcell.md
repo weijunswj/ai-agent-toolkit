@@ -1,7 +1,7 @@
 ### Changed
 
 - **Licence:** Toolkit is free to use for non-commercial purposes only, under the PolyForm Noncommercial License 1.0.0 in `LICENSE.md`. Parts from other projects keep their own licences.
-- **The page names pull requests, not slices:** a task in progress reads `PR #2420 - G1 fix / PR #2416 - merge due`, one entry for each lane it counts, or `new plan - G0` and `new build - G1` before there is a pull request. A short note says why a lane is stuck or since when it is quiet. The graph, CURRENT and `status` use the same words.
+- **The page names pull requests, not slices:** a task in progress reads `PR #<n> - G1 fix / PR #<m> - merge due`, one entry for each lane it counts, or `new plan - G0` and `new build - G1` before there is a pull request. A short note says why a lane is stuck or since when it is quiet. The graph, CURRENT and `status` use the same words.
 
 ### Fixed
 
