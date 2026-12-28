@@ -7,7 +7,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
-const { GOES, HALF, NOT_ALL, listOf, listed, moves, put, stopped } = require('./support/cleanup-half-way.cjs');
+const { GOES, HALF, NOT_ALL, POINTER, STEPS, listOf, listed, moves, put, stopped } = require('./support/cleanup-half-way.cjs');
 const { byPath, git, world } = require('./support/cleanup-world.cjs');
 const { stopping } = require('./support/removal-stops.cjs');
 
@@ -92,4 +92,21 @@ test('a clean-up that looked before another one took files leaves what a plain r
       retried(w, tree, act, why);
     });
   }
+});
+
+// One has read the note and is about to write that the pointer file is there. Right then the other one takes that file,
+// notes it and is killed.
+test('a pointer file that went right before another clean-up noted it as there counts as gone', (t) => {
+  const w = world(t);
+  const tree = w.worktree('one');
+  stopped(w, [tree], new Map([[tree, { before: POINTER }]]));
+  let met = false;
+  const own = { ...fs, writeFileSync: (file, said, how) => {
+    if (!met && how?.flag === 'a') { met = true; assert.equal(byPath(stopped(w, [tree], new Map([[tree, { before: STEPS - POINTER - 1, killed: true }]])), tree).action, 'failed'); }
+    return fs.writeFileSync(file, said, how);
+  } };
+  assert.notEqual(byPath(w.apply({ paths: [tree] }, { fs: own, heldWaitMs: 1 }), tree).action, 'removed');
+  assert.ok(met);
+  assert.deepEqual(fs.readdirSync(tree), [], 'only the empty folder is left');
+  retried(w, tree, null, GOES);
 });
