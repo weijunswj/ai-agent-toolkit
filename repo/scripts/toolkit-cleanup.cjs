@@ -24,7 +24,7 @@
 // plan prints each line as it judges it, with how many are left, and ends with "Looked at all"; a list without that line
 // was cut off. Both commands say on the error output what they are at when 10 seconds passed without a word. --minutes ends the
 // looking after the one at work then; in apply half of it goes to the looking and the rest to the removing. What the time did
-// not reach is named and nothing of it goes. Such a run starts at a random scrap, so that a few of them reach all; one may
+// not reach is named and nothing of it goes. Such a run starts at a random scrap, so that enough of them reach all; one may
 // remove nothing. What --stale found by its age is asked for its age again right before it goes.
 // --json prints one answer at the end, with `complete` and `not_looked_at`.
 // A scrap is removed only when all of this holds; otherwise it is kept and reported:

@@ -219,6 +219,8 @@ const ROWS = [
   [AGE, 'a part of it cannot be read, the rest is old', 'said nothing', () => {}, /^part of it could not be read, so nobody can tell whether something in it changed in the last 7 days$/, { stale: true, disk: (w, at) => deny(path.join(at, 'deep')) }],
   [AGE, 'the entry of one file cannot be read', 'said nothing', () => {}, /^part of it could not be read, so nobody can tell/, { stale: true, disk: (w, at) => deny(path.join(at, 'deep', 'b.txt'), 'lstatSync', 'EPERM') }],
   [AGE, 'a part of it cannot be read, and a file is new', 'same', (w, at) => fs.writeFileSync(path.join(at, 'a.txt'), 'new'), notNamed, { stale: true, disk: (w, at) => deny(path.join(at, 'deep')) }],
+  [AGE, 'its own entry cannot be read', 'said nothing', () => {}, /^it could not be read, so nobody can tell whether something in it changed in the last 7 days$/, { stale: true, disk: (w, at) => deny(at, 'lstatSync', 'EPERM') }],
+  [AGE, 'it went meanwhile', 'same', () => {}, notNamed, { stale: true, disk: (w, at) => deny(at, 'lstatSync', 'ENOENT') }],
   [AGE, 'it holds more than anybody looks at', 'said nothing', () => {}, /^it holds more than 50000 entries, so nobody can tell/, { stale: true, disk: (w, at) => ({ fs: { ...fs, readdirSync: (target, ...rest) => (target === path.join(at, 'deep') ? Array(50001).fill('b.txt') : fs.readdirSync(target, ...rest)) } }) }],
   [AGE, 'a file of it went while it was looked at', 'same', () => {}, notNamed, { stale: true, disk: (w, at) => deny(path.join(at, 'a.txt'), 'lstatSync', 'ENOENT') }],
 ];

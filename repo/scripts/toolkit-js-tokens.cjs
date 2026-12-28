@@ -30,6 +30,9 @@ function lineEndAt(src, from, to = src.length) {
   while (at < to && !isLineEnd(src.charCodeAt(at))) at += 1;
   return at;
 }
+// Whether the word at token `at` is the name of a member, whatever it spells: `o.in`, `o?.in`, `this.#in`.
+const MEMBER_MARKS = new Set(['.', '?.', '#']);
+const isMemberName = (tokens, at) => tokens[at - 1]?.type === 'punct' && MEMBER_MARKS.has(tokens[at - 1].value);
 
 function tokenize(src) {
   const tokens = [];
@@ -40,16 +43,16 @@ function tokenize(src) {
   // closed template its own token follows, so nobody sets it back.
   let first = 0;
   // Whether a slash here opens a pattern: not behind a value. `n++` is one when `n` is, and so is `o.in`. Behind a line end, a
-  // `)` or a `}`, the last `++` can belong to what follows it, and then a pattern can stand here.
+  // `)`, a `}` or a template, the last `++` can belong to what follows it, and then a pattern can stand here.
   const regexAllowed = () => {
     const last = tokens.length - 1;
     let at = last;
     while (at >= first && tokens[at].type === 'punct' && ['++', '--'].includes(tokens[at].value)) at -= 1;
     if (at < first) return true;
     const prev = tokens[at];
-    if (at < last && ((prev.type === 'punct' && [')', '}'].includes(prev.value)) || lineEndAt(src, prev.at, tokens[last].at) < tokens[last].at)) return true;
+    if (at < last && (prev.type === 'template' || (prev.type === 'punct' && [')', '}'].includes(prev.value)) || lineEndAt(src, prev.at, tokens[last].at) < tokens[last].at)) return true;
     if (prev.type === 'punct') return ![')', ']', '}'].includes(prev.value);
-    if (prev.type === 'ident') return KEYWORDS_BEFORE_REGEX.has(prev.value) && !['.', '?.'].includes(tokens[at - 1]?.value);
+    if (prev.type === 'ident') return KEYWORDS_BEFORE_REGEX.has(prev.value) && !isMemberName(tokens, at);
     return false;
   };
   // Reads a template literal from the opening backtick; `${...}` parts are tokenized in place, and `holes`
@@ -257,12 +260,12 @@ class MemberSlots {
     const tokens = this.#tokens;
     for (let at = open - 1; at >= 0; at -= 1) {
       const token = tokens[at];
-      if (token.type === 'ident' && token.value === 'class' && !['.', '?.'].includes(tokens[at - 1]?.value)) return true;
+      if (token.type === 'ident' && token.value === 'class' && !isMemberName(tokens, at)) return true;
       if (token.type !== 'punct') continue;
       if (token.value === ')' || token.value === ']') {
         if (!this.#opens.has(at)) return false;
         at = this.#opens.get(at);
-      } else if (token.value !== '.' && token.value !== '?.') return false;
+      } else if (!MEMBER_MARKS.has(token.value)) return false;
     }
     return false;
   }
@@ -274,6 +277,7 @@ class MemberSlots {
     const before = tokens[open - 1];
     if (!before) return false;
     if (before.type === 'ident') {
+      if (isMemberName(tokens, open - 1)) return false;
       if (ENDS_AT_LINE_END.has(before.value) && lineEndAt(this.#source, before.at, tokens[open].at) < tokens[open].at) return false;
       return BEFORE_OBJECT_WORDS.has(before.value);
     }

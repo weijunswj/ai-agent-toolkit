@@ -925,6 +925,7 @@ test('break list of the line ends: what Node loads is never missed', async t => 
   const RETURN = 'a line end after return opens a block (objectLiteral)';
   const YIELD = 'so does one after yield, and Node runs that block';
   const RAISED = 'a slash behind a ++ that belongs to what follows it opens a pattern (regexAllowed)';
+  const NAME = 'a word behind a . or a # is a name (isMemberName)';
   const MODULE = 'a pattern can stand behind export default (KEYWORDS_BEFORE_REGEX)';
   const HOLE = 'the first slash in a ${...} opens a pattern (regexAllowed)';
   const ROWS = [
@@ -971,6 +972,13 @@ test('break list of the line ends: what Node loads is never missed', async t => 
       ['a name', 'n++', 'missed'], ['a member', 'o.a--', 'missed'], ['a member in brackets', "o['a']++", 'missed'], ['a sign and a name', '-n--', 'missed'], ['a comment and ++', 'n /* why */ ++', 'missed'],
       ['++ and a comment over two lines', 'n++ /* a\nb */', 'missed'], ['o?.in', 'o?.in', 'missed'], ['a number', '1', 'followed'], ['a template', '`x`', 'followed'], ['a value in brackets', '(n)', 'followed'],
     ].map(([what, value, main]) => [VALUE, `a real division behind ${what}`, main, `let n = 1; const o = { in: 4, a: 1 }; ${value} / 2; ${LOAD}`]),
+    [NAME, 'a private field, the load behind it on its line', 'followed', `class A { static #default = 4; static { this.#default / 2; ${LOAD}; } }`],
+    [NAME, 'the same in a method, the load behind the class', 'followed', `class A { #default = 4; half() { return this.#default / 2; } } ${LOAD}`],
+    [NAME, 'a backtick in the comment behind it', 'followed', `class A { #default = 4; half() { return this.#default / 2; // a \` here\n } }\n${LOAD}`],
+    [NAME, 'a private class before a block with a call and a block', 'missed', `class A { static #class = 4; static { this.#class\n{ ${LOAD}\n{} } } }`],
+    [NAME, 'a text that is a dot, before the word itself', 'followed', `'.' in /'/; ${LOAD}`],
+    [NAME, 'a text that is a #, before the word itself', 'followed', `'#' in /'/; ${LOAD}`],
+    [NAME, 'a template that is a #, before the word itself', 'followed', `\`#\` in /'/; ${LOAD}`],
     [MODULE, 'plain', 'missed', `export default /'/.test(''); ${LOAD}`],
     [MODULE, 'raised by one', 'followed', `export default ++/'/.lastIndex; ${LOAD}`],
     [HOLE, 'plain: behind a value', 'missed', `let n = 1; \`\${n}\${/'/.test('')}\`; ${LOAD}`],
@@ -988,9 +996,54 @@ test('break list of the line ends: what Node loads is never missed', async t => 
   }
 });
 
+// Each word that can stand before a pattern, as a name. [role, on main, source]; main found only #default in 'some'.
+test('a word of the language that is only a name is read as one, wherever a name can stand', async t => {
+  const seen = walkOver(t, 'names');
+  const WORDS = ['return', 'typeof', 'instanceof', 'in', 'of', 'new', 'delete', 'void', 'throw', 'case', 'default', 'do', 'else', 'yield', 'await'];
+  const inClass = (word, body) => `class A { static #${word} = 4; static { ${body} } }`;
+  for (const [role, main, make] of [
+    ['a member', 'some', word => `const o = { ${word}: 4 }; o.${word} / 2; ${LOAD}`],
+    ['a member behind ?.', 'some', word => `const o = { ${word}: 4 }; o?.${word} / 2; ${LOAD}`],
+    ['a member, raised', 'missed', word => `const o = { ${word}: 4 }; o.${word}++ / 2; ${LOAD}`],
+    ['a member before a block with a call and a block', 'some', word => `const o = { ${word}: 4 }; o.${word}\n{ ${LOAD}\n{} }`],
+    ['a private field', 'some', word => inClass(word, `this.#${word} / 2; ${LOAD}`)],
+    ['a private field behind ?.', 'some', word => inClass(word, `this?.#${word} / 2; ${LOAD}`)],
+    ['a private field, raised', 'missed', word => inClass(word, `this.#${word}++ / 2; ${LOAD}`)],
+    ['a private field, and a raised pattern on the next line', 'followed', word => inClass(word, `this.#${word}\n++/'/.lastIndex; ${LOAD}`)],
+    ['a private field before a block with a call and a block', 'some', word => inClass(word, `this.#${word}\n{ ${LOAD}\n{} }`)],
+    ['a private name that is asked for in a pattern', 'followed', word => inClass(word, `#${word} in /'/; ${LOAD}`)],
+    ['a key', 'followed', word => `const o = { ${word}: /'/, b: 4 / 2 }; ${LOAD}`],
+    ['a method', 'followed', word => `const o = { ${word}() { return /'/; } }; ${LOAD}`],
+    ['a class field', 'followed', word => `class A { static ${word} = /'/; } ${LOAD}`],
+  ]) {
+    await t.test(`${role} (main: ${main})`, () => {
+      for (const word of WORDS) {
+        assert.deepEqual(loadedByNode(make(word)), ['./t.cjs'], `Node runs it: ${word}`);
+        assert.notEqual(seen(make(word)), 'missed', word);
+      }
+    });
+  }
+  // The other way round: a method of that name loads nothing, whatever the class grows from.
+  for (const [base, main] of [['class', 'missed'], ['in', 'missed'], ['base', 'flagged']]) {
+    await t.test(`a class that extends this.#${base}, with a method named require (main: ${main})`, () => {
+      const source = `class A { static #${base} = Object; static make() { return class extends this.#${base} { require(x) { return x; } }; } } A.make();`;
+      assert.deepEqual(loadedByNode(source), []);
+      assert.equal(seen(source), 'missed');
+    });
+  }
+  await t.test('a label (main: followed)', () => {
+    for (const word of ['of', 'yield', 'await']) { const source = `${word}: /'/; ${LOAD}`; assert.deepEqual(loadedByNode(source), ['./t.cjs'], word); assert.notEqual(seen(source), 'missed', word); }
+  });
+});
+
 test('a long line of slashes that open no pattern is read in linear time', () => {
   for (const [name, unit] of [['open lists', '=/[ '], ['slashes behind backslashes', '\\/'], ['divisions', '= / 2\n'], ['raised values', 'n++/2;'], ['blocks behind return', "return{require('x'){}};"]]) {
     const read = hostile.pace(text => edgesOf(new TreeReader(ROOT), 'repo/scripts/a.cjs', text), `=/${unit.repeat(20000)}`, { maxPasses: 400 });
     assert.ok(read.ok, `${name}: ${read.message}`);
   }
+  // Templates in templates, as deep as the walk follows them, with a value raised behind each.
+  const depth = 1500;
+  const wide = ' '.repeat(130);
+  const read = hostile.pace(text => edgesOf(new TreeReader(ROOT), 'repo/scripts/a.cjs', text), `${`\`\${${wide}`.repeat(depth)}n${`}\`++/2${wide}`.repeat(depth)}`, { maxPasses: 10 });
+  assert.ok(read.ok, `templates in templates: ${read.message}`);
 });
