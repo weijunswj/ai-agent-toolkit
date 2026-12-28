@@ -846,8 +846,7 @@ const rowCommand = (github, args) => () => stepped(github, writer => require(pat
 // The blocks a pass draws hold headings of their own. An edit was read from the page without them and put back on the page with them,
 // so a line whose nearest heading stood in a block had two places: a line at the end of a page, or a word in its first text, that landed
 // between row-write's last read and its edit stayed off the page, and the same command again left it off too.
-const drawnBlock = (name, text) => `<!-- AI-AGENT-TOOLKIT:programme-state:BEGIN ${name} v2 toolkit=3.0.0 sha256=000000000000 -->\n${text}\n<!-- AI-AGENT-TOOLKIT:programme-state:END ${name} -->`;
-const BLOCKS = [drawnBlock('NAV', '# PATH\n\nParent task'), drawnBlock('STATE', '# STATUS\n\n- [ ] Same words\n\nSame text\n\n## Notes'), drawnBlock('TRACE', '# AGENT CONTEXT\n\nSame text')];
+const { BLOCKS } = require('./support/programme-page-fixture.cjs');
 const DRAWN_PAGE = `${BLOCKS[0]}\n\nThe first text.\n\n## WHY\n\nRows get lost.\n\n## DONE WHEN\n\n- [ ] Alpha row\n- [ ] Bravo row\n\n## Notes\n\nA note.\n\n${BLOCKS[1]}\n\n${BLOCKS[2]}\n`;
 const ADDED = 'A line another writer added.';
 // What another writer does to the page: [name, edit, the lines the page must hold after it, the lines it must not hold].
@@ -909,7 +908,6 @@ for (const stop of [false, true]) for (const before of [false, true]) for (const
   });
 }
 
-
 // Break list: what an edit changed is found again on a page with drawn blocks as on the same page without them, where every answer
 // was right before: the same outcome, and the same lines in the same order outside the blocks. That holds for what must not be called
 // done too: the command's own row changed, a line that stands twice, an edit from an older page, a read that failed.
@@ -953,24 +951,6 @@ for (const [mode, options] of [['read back at once', {}], ['cut off right after 
     assert.deepEqual(wrong, []);
   });
 }
-
-// Which text counts as a drawn block: [page, what stands outside its blocks]. A block that cannot be read for certain is text like any other.
-for (const [name, page, right] of [
-  ['one block', `a\n${BLOCKS[0]}\nb\n`, 'a\n\nb\n'],
-  ['blocks in another order than their names are looked for', `${BLOCKS[2]}\na\n${BLOCKS[0]}\n${BLOCKS[1]}\nb`, '\na\n\n\nb'],
-  ['a block at the very end, no line break', `a\n${BLOCKS[1]}`, 'a\n'],
-  ['nothing but a block', BLOCKS[0], ''],
-  ['line breaks as Windows writes them', `a\r\n${BLOCKS[0].replace(/\n/g, '\r\n')}\r\nb\r\n`, 'a\r\n\r\nb\r\n'],
-  ['a block that never ends', `a\n${BLOCKS[0].split('\n').slice(0, 3).join('\n')}\nb\n`, null],
-  ['the same block twice', `${BLOCKS[0]}\na\n${BLOCKS[0]}\n`, null],
-  ['a block begun inside another', `${BLOCKS[1].replace('Same text', BLOCKS[0].split('\n')[0])}\na\n`, null],
-  ['a block of a name nobody draws', `a\n${drawnBlock('OTHER', '# X')}\nb\n`, null],
-  ['no text', '', ''],
-]) test(`break list: what is a drawn block | ${name}`, () => {
-  const { outsideBlocks, withoutBlocks } = require(path.join(SCRIPTS, 'programme-page-layout.cjs'));
-  assert.equal(withoutBlocks(page), right ?? page);
-  assert.equal(outsideBlocks(page).map(([start, end]) => page.slice(start, end)).join(''), right ?? page);
-});
 
 // A pass drawing the page again, as the sweep does (programme-page-write.cjs replacePage).
 const drawing = (github, stamp) => () => stepped(github, (writer, { transport, pause }) => {

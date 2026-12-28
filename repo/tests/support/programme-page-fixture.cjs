@@ -45,4 +45,8 @@ function pageFixture(state, { count = 0, hand = '# Programme\n\nUnmarked notes.\
   const rename = (number, title) => { Object.assign(github.issues.get(number), { title, updated_at: github.tick() }); };
   return { github, binding, store, make, parent, project, children, issues, posts, edits, page, rename, writer, NOW, facts };
 }
-module.exports = { pageFixture };
+// Three blocks as a pass draws them on a page, each with a heading of its own.
+const drawnBlock = (name, text) => `<!-- AI-AGENT-TOOLKIT:programme-state:BEGIN ${name} v2 toolkit=3.0.0 sha256=000000000000 -->\n${text}\n<!-- AI-AGENT-TOOLKIT:programme-state:END ${name} -->`;
+const BLOCKS = [drawnBlock('NAV', '# PATH\n\nParent task'), drawnBlock('STATE', '# STATUS\n\n- [ ] Same words\n\nSame text\n\n## Notes'), drawnBlock('TRACE', '# AGENT CONTEXT\n\nSame text')];
+
+module.exports = { BLOCKS, drawnBlock, pageFixture };
