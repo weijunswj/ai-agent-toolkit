@@ -89,8 +89,8 @@ const ONE_ITEM = /^\w+\[[^\]]*\](?:\+?=|$)/;
 // One that a program's output stands against, inside quotes or outside, and what that reader drops.
 const MEETS_OUTPUT = /\)\S*(?:\$\{?|\{[!#]?)\w|(?:\$\{?|\{[!#]?)\w\S*\(/;
 const UNKEPT = /\$['"\d@*]|`/;
-// The most texts that the items of the line's lists may make of its words, each word counted once.
-const MOST_MADE = 4096;
+// The most places to look up for the texts that the items of the line's lists make of its words, each word counted once.
+const MOST_MADE = 6000;
 // A setting that cuts values at something else than spaces.
 const SPLITS = /\bIFS=(?!(?:""|'')?(?:\s|$))/;
 // Where a list begins.
@@ -236,7 +236,7 @@ class UnknownPlaces {
   #tooMany = false;
   // Whether the line does the same with the items of its lists as with plain words; null until it is asked.
   #harmless = null;
-  // The words asked about that, and how many texts the items made of them.
+  // The words asked about that, the texts that the items made of them, and how many places those are.
   #judged = new Set();
   #made = 0;
   // What #through answered no to.
@@ -530,13 +530,14 @@ class UnknownPlaces {
   // Whether a word that reads values leads somewhere that is not known, or to Toolkit's folder, with some of the items in
   // their places.
   #leadsOff(word, items, folders) {
-    if (this.#judged.has(word)) return false;
-    this.#judged.add(word);
+    if (this.#judged.has(`read ${word}`)) return false;
+    this.#judged.add(`read ${word}`);
     const [first, ...rest] = word.split(UNREAD);
-    this.#made += items.length ** rest.length;
+    this.#made += items.length ** rest.length * folders.length;
     if (/[{}$`]/.test(first + rest.join('')) || this.#made > MOST_MADE) return true;
     const made = rest.reduce((texts, piece) => texts.flatMap(text => items.map(item => text + item + piece)), [first]);
-    return made.flatMap(text => [text, ...text.split(/\s+/)]).flatMap(pathsOf).some(text => text && (CLIMBS.test(text) || isProcessLink(text, false) || folders.some(folder => {
+    const texts = new Set(made.flatMap(text => [text, ...text.split(/\s+/)]).flatMap(pathsOf));
+    return [...texts].filter(text => text && !this.#judged.has(text)).some(text => this.#judged.add(text) && (CLIMBS.test(text) || isProcessLink(text, false) || folders.some(folder => {
       let place = shellPath(folder, text);
       // What is not there stands in the nearest folder that is.
       while (this.#real(place) === undefined && path.dirname(place) !== place) place = path.dirname(place);
