@@ -59,7 +59,7 @@ class LineOrder {
     let named = null;
     for (const [at, { 0: sign, index }] of found.entries()) {
       const block = this.#blocks.at(-1);
-      if (sign === '&' && ((from && index === 0) || (to && index === gap.length - 1))) { step.torn = last; continue; }
+      if (sign === '&' && ((from && index === 0) || (to && index === gap.length - 1))) { if (at === 0) step.torn = last; continue; }
       if (sign === '(') {
         const opener = at === 0 && index === 0 ? last : null;
         this.#open('(', { opener, body: named });
@@ -87,7 +87,6 @@ class LineOrder {
         // A line break behind `&&` ends nothing.
         if (sign === '\n' && block.waits) continue;
         if (sign === '&') block.list.job = true;
-        if (sign.length > 1 && block.kind === 'case') block.id = Symbol('case');
         this.#list();
         continue;
       }
@@ -131,6 +130,9 @@ class LineOrder {
     const [first, then] = [this.#steps.get(one), this.#steps.get(two)];
     return Boolean(then.next && first.blocks && !first.piped && then.order === first.order + 1 && then.blocks.every(({ run }) => !run));
   }
+
+  // The part whose words a part goes on with, behind a `$(...)` or a redirection (`2>&1`), or null.
+  goesOn(part) { return this.#steps.get(part).torn?.part ?? null; }
 
   // The part whose script a part stands in, or null.
   runsIn(part) { return this.#steps.get(part).inside ?? null; }

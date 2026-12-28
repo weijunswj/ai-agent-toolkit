@@ -35,6 +35,7 @@ const { SpelledLine } = require('./toolkit-spelled-moves.cjs');
 const NAME = '[A-Za-z_]\\w*';
 const READ = new RegExp(`\\$(?:\\{(${NAME})\\}|(${NAME}))`, 'g');
 const SETS = new RegExp(`^(${NAME})(\\+?)=`);
+const PLAIN_SET = new RegExp(`^${NAME}=`);
 // What may stand in front of a command: bash's own words, a setting for that command, and what runs a builtin.
 const BEFORE = new RegExp(`^(?:if|elif|while|until|do|then|else|time|builtin|command|[{}!]|-p|${NAME}\\+?=.*)$`, 's');
 const MOVE = /^(?:cd|chdir|pushd)$/;
@@ -75,10 +76,27 @@ const FILLS = /^(?:read|mapfile|readarray)$/;
 // A word of grep that makes it print the names of files, or that may be one.
 const LISTS_NAMES = /^-(?!-)\w*[lL]|^--files|^-{0,2}\w*\$/;
 // An item of a list with its key (`[a]=x`), both spelled out: the key is a name and no wildcard.
-const TEXT = String.raw`(?:[\w./:@%+,#~=-]|"[^"\\\`$]*"|'[^']*')`;
+const TEXT = String.raw`(?:[\w./:@%+,#~=-]|"(?:[^"\\\`$]|\$(?:${NAME}(?!\[)|\{${NAME}\}))*"|'[^']*')`;
 const ITEM = new RegExp(String.raw`^(?:\[(${TEXT}+|[\w./:@ -]+)\]\+?=)?(${TEXT}*)$`);
-// A folder of the system that holds links to other places, as an item may name it.
-const SYSTEM = /^(?:proc|dev|cygdrive)$/i;
+const MOVES_UNSEEN = /^(?:popd|source|\.|eval)$/;
+// A text that names a command which moves, brings a link or runs a text.
+const COMMANDS = [MOVE, BRINGS, MAKES_LINK, SHELL, MOVES_UNSEEN];
+// A read of a value that the line does not spell out, as the guard's reader keeps it in a word: `$x`, `{H[a]}`.
+const UNREAD = /\$\{\w+\}|\$\w+|\{[!#]?\w+(?:\[(?:[^[\]{}$]|\$\w+|\$\{\w+\})*\])?\}/g;
+// One that bash changes as it reads it (`${H[a]/x/y}`), and one item that is set on its own.
+const CHANGED = /\{[!#]?\w+(?:\[[^\]]*\][^}]|[:%#/^,@+=?-])/;
+const ONE_ITEM = /^\w+\[[^\]]*\](?:\+?=|$)/;
+// One that a program's output stands against, inside quotes or outside, and what that reader drops.
+const MEETS_OUTPUT = /\)\S*(?:\$\{?|\{[!#]?)\w|(?:\$\{?|\{[!#]?)\w\S*\(/;
+const UNKEPT = /\$['"\d@*]|`/;
+// The most texts that the items of the line's lists may make of one word.
+const MOST_MADE = 1024;
+// A setting that cuts values at something else than spaces.
+const SPLITS = /\bIFS=(?!(?:""|'')?(?:\s|$))/;
+// Where a list begins.
+const LIST = /(?<![\w$])[A-Za-z_]\w*(?:\[[^\]]*\])?\+?=\(/g;
+// The front of a loop, which gives no word of its own to what stands in it.
+const LOOPS = /(?:^|[\s;&|({])(?:for|while|until|select)\s/g;
 // Bash's ways to read a list's keys.
 const READS_KEYS = /\$\{!|@[AKk]\}/;
 // A sed script or an awk program that only picks lines by a pattern: no slash in it is a path's. One with a slash in
@@ -89,11 +107,10 @@ const PICKS = {
   sed: new RegExp(String.raw`^${LINES}(?:,${LINES})?!?(?:[pdq=]|\{(?:[pdq=];?)+\})(?:; ?${LINES}(?:,${LINES})?!?[pdq=])*$`),
   awk: new RegExp(String.raw`^!?${PATTERN}(?: ?(?:&&|\|\||,) ?!?${PATTERN})*(?: ?\{[^<>|()/\\=]*\})?$`),
 };
-const PICKS_WITH = { sed: /^-[nErsuz]+$/, awk: /^-F[^\\/]+$/ };
+const PICKS_WITH = { sed: /^-(?:[nErsuz]+|[nErsuz]*i(?:\.\w+)?)$/, awk: /^-F[^\\/]+$/ };
 // Text that gives one of these names another meaning.
 const RENAMES = /\balias\b|\b(?:sed|awk)\s*\(\s*\)|\bfunction\s+(?:sed|awk)\b/;
 // Text that may send a plain `cd` somewhere else than its word says.
-const MOVES_UNSEEN = /^(?:popd|source|\.|eval)$/;
 const PLAIN_MOVE = /^[\w./][\w./:@+ -]*$/;
 const STEERS = /\b(?:CDPATH|alias|set|shopt)\b|\s-\w*P/;
 // A folder in the root that a program names, and a step up out of it: the reader parts the line at its brackets.
@@ -217,6 +234,8 @@ class UnknownPlaces {
   // Each real path that was looked up, so one line reads it once.
   #reals = new Map();
   #tooMany = false;
+  // Whether the line does the same with the items of its lists as with plain words; null until it is asked.
+  #harmless = null;
   // What #through answered no to.
   #asked = new Set();
   // Whether a command may run again after one that stands behind it.
@@ -399,7 +418,7 @@ class UnknownPlaces {
     const found = new Set();
     const reads = (raw, name, quotes) => new RegExp(`\\$\\{?!?${name}(?!\\w)`).test(quotes ? raw : unquoted(raw));
     for (const command of this.#commands) {
-      for (const [name, value, list] of this.#given(command)) {
+      for (const [name, value, list] of this.#given(command, targets)) {
         // Not a wildcard: a long option that filters names, `$?`, what cuts a value (`${x%.*}`), and an address.
         const whole = (value + list).replace(/\$\{(\w+)\[[^\]]*\]\}/g, '$$$1');
         // A list is made of what it holds, whatever prints it.
@@ -425,7 +444,7 @@ class UnknownPlaces {
   }
 
   // Each name a command gives a value by its words, with the text of it, and that of a list's items.
-  #given({ part, words, set, head }) {
+  #given({ part, words, set, head }, targets) {
     const own = this.#text.startsWith(part.raw, part.at);
     if (FILLS.test(head)) {
       const [sign] = /<<<|<\s*<\s*$/.exec(part.raw) ?? [];
@@ -440,19 +459,82 @@ class UnknownPlaces {
     if (!set && !/^(?:(?:export|declare|typeset|local|readonly)$|\w+\[[^\]]*\]\+?=)/.test(words[0]?.text ?? part.words[0]?.text ?? '')) return [];
     return [...part.raw.matchAll(new RegExp(`(?<![\\w$.:/{-])(${NAME})(?:\\[[^\\]]*\\])?\\+?=((?:${QUOTED.source}|[^\\s;&|'"\\\\])*)`, 'g'))].map(([, name, value]) => {
       const end = part.at + part.raw.length;
-      return [name, value, value === '' && own && this.#text[end] === '(' ? this.#listed(this.#text.slice(end + 1, wordEnd(this.#text, end) - 1)) : ''];
+      return [name, value, value === '' && own && this.#text[end] === '(' ? this.#listed(this.#text.slice(end + 1, wordEnd(this.#text, end) - 1), targets) : ''];
     });
   }
 
-  // A list's text, or none where its items have keys and all of them are plain: each is spelled out, holds no wildcard,
-  // and cannot be a move, a step up or a link, since nothing in the line would make it one. Else a key counts as the
-  // wildcard it looks like.
-  #listed(list) {
-    const items = wordsOf(list).map(word => ITEM.exec(word));
-    if (items.includes(null) || !items.some(([, key]) => key)) return list;
-    const texts = items.flatMap(([, key, text]) => (READS_KEYS.test(this.#text) ? [key ?? '', text] : [text])).map(text => text.replace(/["']/g, ''));
-    const steers = CLIMBS.test(this.#text) || this.#commands.some(({ part, words, head }) => part.opaque || part.nests || words[0]?.lost || head.includes('$') || RUNS_HERE.test(head) || words.some(({ text }) => BRINGS.test(text) || MAKES_LINK.test(text)));
-    return steers || texts.some(text => WILD.test(text) || text === '.' || namesOf(text).some(part => part === '..' || SYSTEM.test(part))) ? list : '';
+  // A list's text, or none where its items have keys and the line does the same with any of them as with plain words.
+  // Else a key counts as the wildcard it looks like.
+  #listed(list, targets) {
+    if (!wordsOf(list).some(word => ITEM.exec(word)?.[1])) return list;
+    if (this.#harmless === null) {
+      const items = this.#items();
+      const folders = this.#foldersOf(targets);
+      this.#harmless = items !== null && !this.#commands.some(command => this.#steers(command, items, folders));
+    }
+    return this.#harmless ? '' : list;
+  }
+
+  // What the items of all lists in the line hold, and none; or null where one is not spelled out, holds a wildcard, or
+  // names a command that moves, brings a link or runs a text.
+  #items() {
+    const items = [...this.#text.matchAll(LIST)].flatMap(({ 0: { length }, index }) => wordsOf(this.#text.slice(index + length, wordEnd(this.#text, index + length - 1) - 1))).map(word => ITEM.exec(word));
+    if (items.includes(null)) return null;
+    let known = true;
+    const spelled = text => text.replace(QUOTED, quoted => (quoted.startsWith("'") ? quoted.slice(1, -1) : quoted.slice(1, -1).replace(READ, (all, braced, plain) => {
+      const values = this.#values.get(braced ?? plain) ?? [];
+      known &&= values.length === 1 && this.#setters(braced ?? plain) === 1;
+      return values[0] ?? '';
+    })));
+    const texts = items.flatMap(([, key, text]) => (READS_KEYS.test(this.#text) ? [key ?? '', text] : [text])).map(spelled);
+    // An item may fall apart at its spaces, and at other places where the line says so, and a name be given one piece.
+    if (SPLITS.test(this.#text)) return null;
+    if (this.#defines() || this.#commands.some(({ head, words, bare }) => FILLS.test(head) || (words.some(({ text }) => /^(?:for|select|set)$/.test(text)) && bare.includes('$')))) texts.push(...texts.flatMap(text => text.split(/\s+/)));
+    return known && !texts.some(text => WILD.test(text) || text.split(/\s+/).some(word => COMMANDS.some(one => one.test(word)))) ? [...new Set(['', ...texts])] : null;
+  }
+
+  // Whether the line gives commands of its own a name (`f() { ls $1; }`).
+  #defines() { return REPEATS.test(unquoted(this.#text).replace(LOOPS, '')); }
+
+  // Whether a command may do something else with a value it reads than with a plain word: it is the command, it brings a
+  // link, or an item in its place makes a step up, a process's link or a way to Toolkit's folder.
+  #steers({ part, words, head, set, opened }, items, folders) {
+    if (part.opaque || part.nests || RUNS_HERE.test(head) || words.some(({ text }) => BRINGS.test(text) || MAKES_LINK.test(text))) return true;
+    const plain = part.words.filter(({ fd, target }) => !fd && !target);
+    const front = plain.slice(0, plain.length - words.length).map(word => ({ ...word, text: this.#filled(word) }));
+    const files = part.words.filter(({ target }) => target).map((word, at) => ({ ...word, text: opened[at] }));
+    const reads = [...front, ...words, ...files].filter(({ text, vars, lost }) => (vars || lost) && text.search(UNREAD) >= 0);
+    // What a program prints right in front of a value, or behind it, is one word with it.
+    const end = part.at + part.raw.length;
+    const around = this.#text.slice(Math.max(0, part.at - 1), part.at) + part.raw + this.#text.slice(end, end + 1);
+    if (reads.some(({ text }) => MEETS_OUTPUT.test(text)) || (reads.length > 0 && /^\)\S*\$[\w{]|\$[\w{]\S*\$\($/.test(around))) return true;
+    const lost = [...front, ...words, ...files].filter(word => word.lost);
+    if (lost.some(({ text }) => CHANGED.test(text)) || (lost.length > 0 && UNKEPT.test(around.replace(/(?<!\$)'[^']*'/g, ''))) || plain.some(({ text }) => ONE_ITEM.test(text))) return true;
+    // A name, or a function's own word, that is given a text put together with a value holds none of the items.
+    const gives = set || this.#defines() || words.some(({ text }) => SETTERS.test(text) || text === 'set');
+    if (gives && reads.some(({ text }) => text.replace(PLAIN_SET, '').replace(UNREAD, '') !== '')) return true;
+    if (reads.some(({ text }) => this.#leadsOff(text, items, folders))) return true;
+    // A command by a value. Words that go on with a command in front are none, where that is spelled out; behind a
+    // redirection at its front, any of them may be the command.
+    const before = this.#order.goesOn(part);
+    if (before && this.#commands.some(one => one.part === before && one.words.length > 0 && !one.set)) return false;
+    return !set && (before ? words : words.slice(0, 1)).some(({ text, lost }) => lost || text.includes('$'));
+  }
+
+  // Whether a word that reads values leads somewhere that is not known, or to Toolkit's folder, with some of the items in
+  // their places.
+  #leadsOff(word, items, folders) {
+    const [first, ...rest] = word.split(UNREAD);
+    if (/[{}$`]/.test(first + rest.join('')) || items.length ** rest.length > MOST_MADE) return true;
+    const made = rest.reduce((texts, piece) => texts.flatMap(text => items.map(item => text + item + piece)), [first]);
+    return made.flatMap(text => [text, ...text.split(/\s+/)]).flatMap(pathsOf).some(text => text && (CLIMBS.test(text) || isProcessLink(text, false) || folders.some(folder => {
+      let place = shellPath(folder, text);
+      // What is not there stands in the nearest folder that is.
+      while (this.#real(place) === undefined && path.dirname(place) !== place) place = path.dirname(place);
+      const real = this.#real(place);
+      // On a disk that is not there, nothing is.
+      return real === null || Boolean(real) && this.#leads(path.join(real, path.relative(place, shellPath(folder, text))), 0);
+    })));
   }
 
   // Whether what stands in a "$(...)" prints only a count.
@@ -681,7 +763,7 @@ class UnknownPlaces {
     const names = namesOf(text);
     const name = names.at(-1)?.toLowerCase();
     // The folder the line stands in, where that is one of `folders` and holds none of Toolkit's.
-    if (!lost && /^\.[\\/]*$/.test(text) && stays) return [...folders.flatMap(folder => this.#found(folder, '.')).map(one => (one.from && this.#leads(one.from, 0) ? { name: null, from: null } : one)), ...made.filter(one => one.name === ANY && one.from).map(({ from }) => ({ name: '.', from }))];
+    if (!lost && /^\.[\\/]*$/.test(text) && stays) return folders.flatMap(folder => this.#found(folder, '.')).map(one => (one.from && this.#leads(one.from, 0) ? { name: null, from: null } : one));
     if (lost || names.slice(0, -1).some(part => /[$*?[]/.test(part)) || /[$`]/.test(name ?? '$')) return [{ name: /[$*?[`]/.test(name ?? '$') ? null : name, from: null }];
     // One that the line brought itself is where that came from.
     const brought = made.filter(one => one.name === null || names.some(part => part.toLowerCase() === one.name) || (one.name === ANY && one.from)).flatMap(one => {
