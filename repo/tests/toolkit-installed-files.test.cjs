@@ -135,14 +135,14 @@ test('every file node loads for the session start and for setup is on the list',
 
 // A source with the list its code asks for now, and an installed copy of it.
 let source;
-function copies(app) {
+function copies(app, options) {
   if (!source) addRunningFiles(source = temp());
   const installed = placeCopy(source, temp(), SHARED_FOLDERS);
-  if (app === 'Codex' && process.platform === 'win32') codex.prepareInstalledSessionStart(installed);
+  if (app === 'Codex') codex.prepareInstalledSessionStart(installed, options);
   return installed;
 }
 const APPS = {
-  Codex: installed => codex.verifyInstalledCacheFreshness(installed, source).map(line => line.replace('ai-agent-toolkit@ai-agent-toolkit-local ', '')),
+  Codex: (installed, options) => codex.verifyInstalledCacheFreshness(installed, source, options).map(line => line.replace('ai-agent-toolkit@ai-agent-toolkit-local ', '')),
   Claude: installed => claude.evaluateClaudeToolkitPluginState([{ id: 'ai-agent-toolkit@ai-agent-toolkit-local', version: JSON.parse(fs.readFileSync(path.join(source, '.claude-plugin/plugin.json'), 'utf8')).version, scope: 'user', enabled: true, projectPath: source, installPath: installed }], { repoRoot: source }).errors,
 };
 
@@ -224,12 +224,14 @@ for (const [name, change, expected] of TABLE) {
 }
 
 // On Windows setup writes the hooks file of a Codex copy, so the comparison leaves that one to a check of its own.
-test('Codex: the hooks file that setup writes on Windows is still checked', { skip: process.platform !== 'win32' }, () => {
-  const installed = copies('Codex');
+// PowerShell is only named here, so on another system than Windows any program file stands in for it.
+test('Codex: the hooks file that setup writes on Windows is still checked', () => {
+  const windows = process.platform === 'win32' ? {} : { platform: 'win32', powershellPath: fs.realpathSync(process.execPath) };
+  const installed = copies('Codex', windows);
   const file = path.join(installed, '.codex-plugin', 'hooks', 'hooks.json');
   const good = fs.readFileSync(file, 'utf8');
   const change = act => { const hooks = JSON.parse(good); act(hooks.hooks); return `${JSON.stringify(hooks, null, 2)}\n`; };
-  assert.deepEqual(APPS.Codex(installed), []);
+  assert.deepEqual(APPS.Codex(installed, windows), []);
   for (const [name, text] of [
     ['one hook gone', change(hooks => { delete hooks.Stop; })],
     ['another matcher', change(hooks => { hooks.PostToolUse[0].matcher = 'Bash'; })],
@@ -239,7 +241,7 @@ test('Codex: the hooks file that setup writes on Windows is still checked', { sk
   ]) {
     if (text === null) fs.rmSync(file); else fs.writeFileSync(file, text);
     let said;
-    try { said = APPS.Codex(installed); } catch (error) { said = [`stopped: ${error.message}`]; }
+    try { said = APPS.Codex(installed, windows); } catch (error) { said = [`stopped: ${error.message}`]; }
     assert.ok(said.some(line => /hook|SessionStart/i.test(line) && !line.startsWith('stopped')), `${name}: ${said.join('; ')}`);
   }
 });
