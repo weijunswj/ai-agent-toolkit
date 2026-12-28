@@ -26,7 +26,7 @@ const { DEFAULT_THRESHOLD, INDEX_COMMENT_MARKER, DIRECTORY_COMMENT_MARKER, MAX_I
 const { OTHER_COMMENTS } = require('./decision-tags.cjs');
 const { ProgrammeError, resolveExecutable } = require('./resolve-executable.cjs');
 const queueNumbers = require('./programme-queue-numbers.cjs');
-const { MAIN, TaskJobs, builtByOthers, jobsProblems, sliceText, taskPrHeads, withHeads } = require('./programme-jobs.cjs');
+const { AGENT_UAT_HANDED, MAIN, OWED_UAT_STATES, TaskJobs, agentUatAt, builtByOthers, jobsProblems, owedUat, sliceText, taskPrHeads, uatOwer, uatPr, withHeads } = require('./programme-jobs.cjs');
 const quietRule = require('./programme-quiet.cjs');
 const { WriterStanding, lastCounted, leftOut, unlessUnread, userOf, writes } = require('./writer-standing.cjs');
 const { QUIET_HOURS } = quietRule;
@@ -1853,8 +1853,6 @@ function noteOpenRows(child, body, limits = 0) {
 // for AGENT_UAT_HOURS after it). Only the controller writes it (applyPatch). Like pr_heads it lives in
 // the child's private part. STARTED keeps the UAT the agent's (uatOwer).
 const AGENT_UAT_STATES = Object.freeze(['STARTED', 'PASSED', 'FAILED', 'OWNER_ONLY']);
-// Agent results that hand an owed UAT to the owner.
-const AGENT_UAT_HANDED = Object.freeze(['PASSED', 'OWNER_ONLY']);
 function validateAgentUat(errors, record) {
   check(errors, isObject(record) && Object.keys(record).every(key => ['state', 'at_head', 'evidence', 'at'].includes(key)) && AGENT_UAT_STATES.includes(record.state) && isSha(record.at_head)
     && isText(record.evidence) && record.evidence.length <= JOURNAL_TEXT_LIMIT && !secretShaped(record.evidence) && (record.at === undefined || utcTime(record.at)),
@@ -4208,39 +4206,6 @@ function closeCheckDue(outcome, child) {
     && ![child.pr, ...(child.prs || [])].some(pr => ['OPEN', 'DRAFT'].includes(pr?.state));
 }
 
-// The task PR a UAT was recorded on: the one whose head is the UAT's head, from the tracked PR and
-// the heads the sweep saw (private.pr_heads), or null when no known PR has that head.
-function uatPr(child) {
-  const at = child?.uat?.at_head;
-  if (!isSha(at)) return null;
-  if (child.pr?.head === at && child.pr.number) return child.pr.number;
-  return (child.private?.pr_heads || []).find(entry => entry.head === at)?.pr || null;
-}
-
-// The UAT a task still owes, whoever owes it, or null: `UAT on PR #n` for the PR it was recorded on (uatPr),
-// or `UAT at <short head>` when no known PR has its head. A UAT with no recorded head names the
-// tracked PR, or no PR.
-function owedUat(child) {
-  if (!OWED_UAT_STATES.includes(child?.uat?.state)) return null;
-  if (!isSha(child.uat.at_head)) return `UAT${child.pr?.number ? ` on PR #${child.pr.number}` : ''}`;
-  const pr = uatPr(child);
-  return pr ? `UAT on PR #${pr}` : `UAT at ${shortSha(child.uat.at_head)}`;
-}
-
-// The agent's UAT result at `head` (private.agent_uat), or null when none is recorded at that head.
-function agentUatAt(child, head) {
-  const record = child?.private?.agent_uat;
-  return isObject(record) && isSha(head) && record.at_head === head ? record.state : null;
-}
-
-// Who owes a task's owed UAT: null when none is owed; `owner` once the agent's UAT PASSED, or was
-// found OWNER_ONLY, at the owed UAT's head; else `agent` (agent UAT first). A UAT owed at a new head
-// is the agent's again. Every place that says whose UAT step it is reads this.
-function uatOwer(child) {
-  if (!OWED_UAT_STATES.includes(child?.uat?.state)) return null;
-  return AGENT_UAT_HANDED.includes(agentUatAt(child, child.uat.at_head)) ? 'owner' : 'agent';
-}
-
 // True while a stored gate of the task (any of its jobs') is assigned, active, submitted or waiting on the owner
 // (LIVE_GATE_STATES) and its current assignment has a session with no close recorded (gateSessionOpen,
 // with its narrow fallback). This is the stored gate the owner's and agent's next steps wait behind
@@ -4365,32 +4330,6 @@ function waitingCell(outcome, child, facts) {
 // What the page says of a row: its lanes and what the task waits on (bandAndRows `page`), else the rule's reason.
 const rowWords = band => band.page ?? band.reason;
 
-// The issue number a graph row names: its Child # cell.
-function graphRowIssue(line) {
-  if (!line.startsWith('|')) return null;
-  const match = /^#(\d+)$/.exec(graphRowCells(line)[1] || '');
-  return match ? Number(match[1]) : null;
-}
-
-// A graph row's cells, split at the column bars and never at an escaped `\|` inside a cell.
-function graphRowCells(line) {
-  const cells = [];
-  let cell = '';
-  for (let at = 1; at < line.length; at += 1) {
-    if (line[at] === '\\') { cell += line.slice(at, at + 2); at += 1; continue; }
-    if (line[at] === '|') { cells.push(cell); cell = ''; continue; }
-    cell += line[at];
-  }
-  return cells;
-}
-
-// The texts an archive part may hold a graph row as: the row as drawn now, and, for a six-column row, the
-// older five-column form without its Queue # cell, which parts written before that column still hold.
-function archivedRowForms(line) {
-  const cells = graphRowCells(line);
-  return cells.length === 6 ? [line, `|${cells.slice(0, -1).join('|')}|`] : [line];
-}
-
 // A task's DONE WHEN progress, `Progress: <ticked>/<all>`, from the count its state keeps
 // (private.done_when, noteDoneWhen), or null when its page had no DONE WHEN checkbox row. Read from
 // state alone, a row draws the same for the same state, whichever pages a pass read.
@@ -4513,9 +4452,6 @@ function renderNavBlockBody(chain, pr) {
 function renderPrNavBlockBody(chains, pr) {
   return ['# PATH', '<!-- programme-nav -->', ...chains.map(chain => `${chains.length > 1 ? '- ' : ''}${chain.map(number => `#${number}`).join(' > ')} > PR #${pr}`)].join('\n');
 }
-
-// The UAT states that leave a UAT still owed, whoever owes it.
-const OWED_UAT_STATES = Object.freeze(['PENDING', 'UAT_PARTIAL_REQUIRED', 'UAT_FULL_REQUIRED']);
 
 // The PR GRAPH of a task page: every open PR, then the latest PR_GRAPH_FINISHED finished ones, then the older ones' count with their numbers in a fold.
 // A row is the PR's title (titleCell), its number, its status and its merge commit. The tracked PR's status cell also carries
@@ -10115,7 +10051,7 @@ class Reconciler {
     if (!uatState) return null;
     const { OwedTests } = require('./programme-owed-tests.cjs');
     const stored = issue => (this.snapshot ? this.store.snapshotDoc(this.snapshot, 'child', issue).doc : null);
-    return new OwedTests({ uatState, takenBack: OwedTests.takenBackBy(this.reader.transport, this.binding.repository), prBody: pr => this.prBody(pr), comments: issue => this.reader.comments(issue), links: issues => this.reader.issuePullRequestLinks(issues, () => {}), extra: read => this.extraRead(read), stored, page: { findStateBlock, graphRowIssue, graphRowCells, shownRevisions } })
+    return new OwedTests({ uatState, takenBack: OwedTests.takenBackBy(this.reader.transport, this.binding.repository), prBody: pr => this.prBody(pr), comments: issue => this.reader.comments(issue), links: issues => this.reader.issuePullRequestLinks(issues, () => {}), extra: read => this.extraRead(read), stored, page: { findStateBlock, graphRowIssue: archiveTools().graphRowIssue, graphRowCells: archiveTools().graphRowCells, shownRevisions } })
       .of(closeCandidates(parent, docs, also), observed, observed.issues.get(parent.parent_issue)?.body);
   }
 
@@ -10487,8 +10423,8 @@ class Reconciler {
     const date = sgtDate(this.now());
     const noteParts = (notes?.parts || []).map(part => ({ ...part, title: archive.find(entry => entry.key === part.key)?.title
       || `Notes archived ${date} (part ${part.key.split('-').at(-1)} of ${notes.parts.length})` }));
-    const rowLines = stateBody.split('\n').filter(line => graphRowIssue(line) !== null);
-    const rows = rowLines.map(text => ({ text, issue: graphRowIssue(text), group: archiveTools().statusGroup(graphRowCells(text)[2]) }));
+    const rowLines = stateBody.split('\n').filter(line => archiveTools().graphRowIssue(line) !== null);
+    const rows = rowLines.map(text => ({ text, issue: archiveTools().graphRowIssue(text), group: archiveTools().statusGroup(archiveTools().graphRowCells(text)[2]) }));
     // What leaves the page, in this order: retired rows, completed rows oldest first, then open rows from the
     // end of the list, the highest queue number first whatever its status, so the page keeps its top.
     const inGroup = group => rows.filter(row => row.group === group);
@@ -10519,7 +10455,7 @@ class Reconciler {
         return count ? `[${label} (${count})](${link(parts[0])})${parts.slice(1).map((part, i) => ` [part ${i + 2}](${link(part)})`).join('')}` : null;
       }).filter(Boolean);
       const hidden = new Set(moved.map(row => row.issue));
-      let graph = stateBody.split('\n').filter(line => !hidden.has(graphRowIssue(line))).join('\n');
+      let graph = stateBody.split('\n').filter(line => !hidden.has(archiveTools().graphRowIssue(line))).join('\n');
       if (summary.length) graph = `${graph}\n\n${summary.join(' · ')}`;
       // Moved notes stay listed from the registry; the current area's parts follow them.
       const listed = [...archive.filter(entry => entry.kind === 'note' && entry.state === 'moved' && entry.comment_id && !noteParts.some(part => part.key === entry.key))
@@ -10555,7 +10491,7 @@ class Reconciler {
     if (registeredOnly) {
       for (const row of candidates) {
         const registered = archive.filter(entry => entry.kind === 'graph' && entry.group === row.group && entry.state === 'moved');
-        const forms = archivedRowForms(row.text);
+        const forms = archiveTools().archivedRowForms(row.text);
         if (registered.some(entry => comments.some(comment => comment.id === entry.comment_id && comment.user?.login === entry.login && archiveTools().digest(comment.body) === entry.digest
           && comment.body.split('\n').some(line => forms.includes(line))))) moved.push(row);
       }

@@ -75,10 +75,7 @@ How risky each skill is and what it may touch: [Skill Safety Matrix](repo/docs/S
 | [repo/docs/](repo/docs/) | Everything else: policy, safety, architecture and the changelog. |
 
 Maintainers start with [AGENTS.md](AGENTS.md). There is no repo-wide MCP server; n8n work uses the [official n8n Skills](https://github.com/n8n-io/skills) and the n8n API.
-
-## Licence
-
-Toolkit is free to use for non-commercial purposes only ([PolyForm Noncommercial License 1.0.0](LICENSE.md)); parts from other projects keep their own licences.
+**Licence:** Toolkit is free to use for non-commercial purposes only ([PolyForm Noncommercial License 1.0.0](LICENSE.md)); parts from other projects keep their own licences.
 
 ## Appendix: Source-of-Truth Contract
 

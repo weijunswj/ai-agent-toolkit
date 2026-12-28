@@ -97,7 +97,7 @@ test('programme-state.cjs keeps exactly these top-level requires, each light eno
     [26, "const { OTHER_COMMENTS } = require('./decision-tags.cjs');"],
     [27, "const { ProgrammeError, resolveExecutable } = require('./resolve-executable.cjs');"],
     [28, "const queueNumbers = require('./programme-queue-numbers.cjs');"],
-    [29, "const { MAIN, TaskJobs, builtByOthers, jobsProblems, sliceText, taskPrHeads, withHeads } = require('./programme-jobs.cjs');"],
+    [29, "const { AGENT_UAT_HANDED, MAIN, OWED_UAT_STATES, TaskJobs, agentUatAt, builtByOthers, jobsProblems, owedUat, sliceText, taskPrHeads, uatOwer, uatPr, withHeads } = require('./programme-jobs.cjs');"],
     [30, "const quietRule = require('./programme-quiet.cjs');"],
     [31, "const { WriterStanding, lastCounted, leftOut, unlessUnread, userOf, writes } = require('./writer-standing.cjs');"],
   ]);
