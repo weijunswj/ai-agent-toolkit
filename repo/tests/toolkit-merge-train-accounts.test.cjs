@@ -354,7 +354,7 @@ test('cloud sweep: acts for the repository owner when it is a user account; an o
 // request's own author wrote; the landing findings stay held, and another account's verdict still counts for nothing.
 const reviewed = (issue, number) => ({ issue, change: doc => ({ ...doc, lifecycle: 'ACTIVE', pr: { ...doc.pr, number, state: 'OPEN', head: sha(number) },
   review: { ...doc.review, state: 'PASSED', verdicts: [{ reviewer: 'reviewer-1', head: sha(number), verdict: 'PASSED' }] } }) });
-test('red-first (row 259): an organisation\'s cloud sweep says "Merge due" and "Fix due" as the controller\'s own pass does, and no board line shows an internal code', () => {
+test('red-first (row 259): an organisation\'s cloud sweep says "merge due" and "G1 fix due" as the controller\'s own pass does, and no board line shows an internal code', () => {
   const world = () => {
     const fx = sweep({}, [reviewed(11, 8), reviewed(12, 9), reviewed(13, 10)]);
     fx.github.repos.get('acme/app').owner.type = 'Organization';
@@ -366,12 +366,12 @@ test('red-first (row 259): an organisation\'s cloud sweep says "Merge due" and "
     fx.github.addComment(10, { body: `Toolkit-G2: PASS ${sha(10)} tier=NORMAL\n${G2_STAMP}\nLows: 1\nMediums: 0`, login: MATE, association: 'COLLABORATOR' });
     return fx;
   };
-  const steps = fx => fx.github.issues.get(421).body.split('\n').filter(line => /^\|Issue 1\d\|/.test(line)).map(line => /(?:Merge|Fix|Merge or fix) due[^|;<]*/.exec(line)?.[0].trim() ?? line);
+  const steps = fx => fx.github.issues.get(421).body.split('\n').filter(line => /^\|Issue 1\d\|/.test(line)).map(line => /PR #\d+ - [^|;<]*/.exec(line)?.[0].trim() ?? line);
   const own = world();
   own.run();
   const cloud = world();
   cloud.cloud('acme');
-  assert.deepEqual(steps(cloud), ['Merge due: PR #8', 'Fix due: PR #9 (its G2 PASS lists fixes)', 'Merge due: PR #10']);
+  assert.deepEqual(steps(cloud), ['PR #8 - merge due', 'PR #9 - G1 fix due', 'PR #10 - merge due']);
   assert.deepEqual(steps(cloud), steps(own), 'the same words on both');
   assert.deepEqual([own.open('LAND_DUE'), cloud.open('LAND_DUE')], [[8], []], 'the landing findings stay the controller\'s');
   // Its verdict read fails, or a bot opened the pull request: words, never a code.
@@ -383,8 +383,8 @@ test('red-first (row 259): an organisation\'s cloud sweep says "Merge due" and "
   bot.github.prs.get(8).author = 'renovate[bot]';
   bot.cloud('acme');
   for (const [what, fx] of [['cloud', cloud], ['unread', refused], ['bot', bot]]) assert.doesNotMatch(fx.github.issues.get(421).body, /ACCOUNT_UNREAD|GITHUB_|HTTP_|\(([A-Z]+_)+[A-Z]+\)/, what);
-  assert.match(steps(bot)[0], /^Merge or fix due: PR #8 \(its G2 verdict could not be read this time\)$/);
-  assert.match(steps(refused)[0], /^Merge or fix due: PR #8 \(its G2 verdict could not be read this time\)$/);
+  assert.match(steps(bot)[0], /^PR #8 - merge or fix due, review not read$/);
+  assert.match(steps(refused)[0], /^PR #8 - merge or fix due, review not read$/);
 });
 
 // PR 2073 G2 M1: the cloud sweep of an organisation's repository reads no login, so it judges none of a

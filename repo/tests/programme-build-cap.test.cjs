@@ -177,10 +177,10 @@ test('M2 row 13 through assign: builds with no PR yet count toward the cap; one 
   assert.equal(fx.assign('G1', 'g1-a3').error, null, 'eight: assigned');
 });
 
-// INT-TK421-1759 (owner, 17 Dec 2026): a pull request whose task another open task blocks held a slot for three days
+// INT-TK421-1759 (owner, 17 Dec 2026), and INT-TK421-1837: a build at work counts whatever blocks its task. A pull request whose task another open task blocks held a slot for three days
 // while its task waited. Red on the parent: both refusals below count 9 and name nothing left out.
 const WAITS_FOR_OTHER = { blockers: [`task #${OTHER}: the contract lands first`] };
-test('the pull request and the build of a task another open task blocks hold no slot, and are named', () => {
+test('the idle pull request of a task another open task blocks holds no slot and is named; a build at work on one counts', () => {
   const cache = require('../../skills/github-program-reconciler/scripts/programme-attention-cache.cjs');
   const fx = fixture();
   fx.openPrs(OPEN_PR_CAP - 2);
@@ -190,12 +190,12 @@ test('the pull request and the build of a task another open task blocks hold no 
   fx.setGate(430, {}, WAITS_FOR_OTHER);
   fx.setGate(431, {}, WAITS_FOR_OTHER);
   const load = fx.load();
-  assert.deepEqual([load.count, load.waits], [7, [{ pr: 140, issue: 430, on: [OTHER] }, { pr: null, issue: 431, on: [OTHER] }]]);
-  assert.match(load.line, /7 of 9 .*; not counted while another task blocks it: PR #140 on #430, which waits for #425; the build on #431, which waits for #425\); new builds may start/);
+  assert.deepEqual([load.count, load.waits], [8, [{ pr: 140, issue: 430, on: [OTHER] }]]);
+  assert.match(load.line, /8 of 9 .*; not counted while another task blocks it: PR #140 on #430, which waits for #425\); new builds may start/);
   assert.equal(fx.run(['attention'], { as: [] }).error, null);
   const blocked = () => cache.readCache(REPOSITORY, { attentionDir: fx.attentionDir }).lanes.blocked;
-  assert.deepEqual(blocked(), [{ issue: 430, pr: null, on: [OTHER] }, { issue: 431, pr: null, on: [OTHER] }]);
-  assert.equal(fx.assign('G1', 'g1-a2').error, null, 'the freed slots take a new build');
+  assert.deepEqual(blocked(), [{ issue: 430, pr: null, on: [OTHER] }]);
+  assert.equal(fx.assign('G1', 'g1-a2').error, null, 'the freed slot takes a new build');
   // Unblocked, both count again: over the limit nothing running stops, and only a new build waits.
   fx.setGate(430, {}, { blockers: [] });
   fx.setGate(431, {}, { blockers: [] });

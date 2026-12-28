@@ -37,6 +37,7 @@ const crypto = require('node:crypto');
 const nodeFs = require('node:fs');
 const path = require('node:path');
 const { RETIRED_SCRIPTS, nodeScript, shippedScripts, oldToolkitLine } = require('./toolkit-permissions.cjs');
+const quotedPath = at => require('./toolkit-printed-path.cjs').quotedPath(at);
 
 const CLASS_ORDER = Object.freeze(['risky', 'dead', 'own']);
 const LETTER = Object.freeze({ risky: 'R', dead: 'D', own: 'Y' });
@@ -562,7 +563,7 @@ function toolkitStatus(model) {
 
 function applyCommand(model, extra = '') {
   const root = model.repoRoot || null;
-  return `node "${model.managed}/repo/scripts/toolkit-permissions.cjs" --apply --host claude${root ? ` --repo-root "${root}"` : ''}${extra}`;
+  return `node ${quotedPath(`${model.managed}/repo/scripts/toolkit-permissions.cjs`)} --apply --host claude${root ? ` --repo-root ${quotedPath(root)}` : ''}${extra}`;
 }
 
 const fence = command => ['```powershell', command, '```'];

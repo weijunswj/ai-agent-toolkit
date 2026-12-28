@@ -47,6 +47,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
 const { managedScript, userStateDirectory } = require('./toolkit-user-state.cjs');
+const quotedPath = at => require('./toolkit-printed-path.cjs').quotedPath(at);
 
 const SCHEMA = 'toolkit.governance-parts.v1';
 const BASENAME = 'governance-parts.v1.json';
@@ -513,7 +514,7 @@ function sessionLines(state, registryOptions = {}, deps = {}) {
       // since the drift waited on the controller's fix; then the agent asked in its own words first, and the
       // owner had to say yes twice (automation, 17 December 2026).
       const step = settings.fix === true
-        ? `Once you have done what the user asked, run node "${managedScript('toolkit-governance.cjs')}" setup in this repository and end your first reply with its output as its Agents line says: it asks one question for what Toolkit can fix, and their yes to that question fixes it (they run no command). Never ask about this in your own words first, since only a reply to that question counts, and never change these settings without that yes. In a chat another session started, only say in one line what drifted. Nothing waits on it.`
+        ? `Once you have done what the user asked, run node ${quotedPath(managedScript('toolkit-governance.cjs'))} setup in this repository and end your first reply with its output as its Agents line says: it asks one question for what Toolkit can fix, and their yes to that question fixes it (they run no command). Never ask about this in your own words first, since only a reply to that question counts, and never change these settings without that yes. In a chat another session started, only say in one line what drifted. Nothing waits on it.`
         : 'In your first reply, tell the user once, in one line, what drifted and that refresh governance shows who it waits on, and ask them nothing about it: refresh governance asks its own question only when Toolkit can fix it now. Never change these settings yourself.';
       lines.push(`Toolkit governance: ${slug}'s settings have drifted from what governance needs: ${settings.drift.map(id => SETTINGS[id]).join('; ')}. ${step}`);
     }

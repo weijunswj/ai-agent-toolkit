@@ -218,7 +218,7 @@ function landingTurn(comments, account, train, now) {
 // counted pull request claims yet. Never counted: a merge train (this repository's own pull request with
 // the member table; its members count once each), a bot's pull request (dependency updates included),
 // an automation branch (AUTOMATION_BRANCHES), or a fork's head (or one whose head repository is gone).
-// Nor does the work of a task another open task blocks (INT-TK421-1759): `blocked` names each of those tasks, and a
+// Nor does the work of a task another open task blocks with nobody at work on it (INT-TK421-1759, -1837): `blocked` names each of those tasks, and a
 // pull request whose every task is one of them, or a build on one, is listed in `waits` and counts again once the
 // task is unblocked. A pull request another task shares, or no task owns, counts. The failure it prevents: on 17 Dec
 // 2026 a pull request held a slot for three days while its task waited for another one.

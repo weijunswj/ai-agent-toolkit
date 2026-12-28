@@ -14418,6 +14418,230 @@
       },
       "note": "The one free lane named goes to the skipped task, with the reason, not to the lower number.",
       "status": "pass"
+    },
+    {
+      "id": "GOV.first-message-quoting-zeroed",
+      "source": "issue 2249 (PR 2445 G2 M1): the hooks loaded the file that puts quotes round a printed path at their top, so damage to it left a chat with no rules and no word",
+      "kind": "fault",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "event": "UserPromptSubmit",
+      "payload": {
+        "prompt": "Start the task."
+      },
+      "fixture": {
+        "repo": {
+          "governance": "enabled"
+        }
+      },
+      "fault": {
+        "type": "zero-file",
+        "file": "repo/scripts/toolkit-printed-path.cjs"
+      },
+      "note": "Claude Code gives the rules with the first message, Codex at the start, so its first message carries none.",
+      "expect": {
+        "decision": "allow",
+        "context_contains": [
+          "Toolkit-governed rules (Toolkit "
+        ],
+        "context_excludes": [
+          "the prompt check failed"
+        ]
+      },
+      "expect_by_host": {
+        "codex": {
+          "decision": "allow",
+          "context_excludes": [
+            "check failed"
+          ]
+        }
+      },
+      "status": "pass"
+    },
+    {
+      "id": "GOV.session-start-quoting-zeroed",
+      "source": "issue 2249 (PR 2445 G2 M1): the same damage at a session start, where the bridge loaded the file too",
+      "kind": "fault",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "event": "SessionStart",
+      "payload": {
+        "source": "startup"
+      },
+      "fixture": {
+        "repo": {
+          "governance": "enabled"
+        }
+      },
+      "fault": {
+        "type": "zero-file",
+        "file": "repo/scripts/toolkit-printed-path.cjs"
+      },
+      "expect": {
+        "decision": "allow",
+        "context_contains": [
+          "Toolkit governance: ENABLED for this repository."
+        ],
+        "context_excludes": [
+          "could not read its governed rules"
+        ]
+      },
+      "status": "pass"
+    },
+    {
+      "id": "GOV.commit-quoting-zeroed",
+      "source": "issue 2249 (PR 2445 G2 M1): the same damage refused every call that changes something, a plain commit too",
+      "kind": "fault",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "payload": {
+        "tool_name": "Bash",
+        "tool_input": {
+          "command": "git commit -m \"Fix a typo in the readme\""
+        }
+      },
+      "fixture": {
+        "repo": {
+          "governance": "enabled",
+          "branch": "feature"
+        }
+      },
+      "fault": {
+        "type": "zero-file",
+        "file": "repo/scripts/toolkit-printed-path.cjs"
+      },
+      "expect": {
+        "decision": "allow"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "GOV.after-gate-start-quoting-zeroed",
+      "source": "issue 2249 (PR 2445 G2 M1): the same damage took away the steps after a gate start; a step that names a path is then said to be missing",
+      "kind": "fault",
+      "hosts": [
+        "claude"
+      ],
+      "event": "PostToolUse",
+      "payload": {
+        "tool_name": "mcp__ccd_session__start_session",
+        "effort": {
+          "level": "high"
+        },
+        "tool_input": {
+          "initiation": "user_asked",
+          "title": "G2 PR 1480",
+          "model": "{pin-model:owner-claude/opus}",
+          "effort": "high",
+          "prompt": "Gate: G2\nRoute: owner-claude opus {pin-model:owner-claude/opus}/xhigh\nAssignment: 1265-g2-pr1480\n\nReview PR 1480.",
+          "background": "Background for the gate: the plan is in the evidence store; branch from origin/main and keep the diff narrow."
+        },
+        "tool_response": [
+          {
+            "type": "text",
+            "text": "Started session \"G2 PR 1480\" (session_id: local_1234abcd-0000-4000-8000-000000000001, name: g2-1480). It runs on its own."
+          }
+        ]
+      },
+      "fixture": {
+        "repo": {
+          "governance": "enabled",
+          "branch": "feature"
+        }
+      },
+      "fault": {
+        "type": "zero-file",
+        "file": "repo/scripts/toolkit-printed-path.cjs"
+      },
+      "expect": {
+        "decision": "allow",
+        "context_contains": [
+          "the next steps could not be worked out",
+          "record its assignment"
+        ]
+      },
+      "status": "pass"
+    },
+    {
+      "id": "GOV.start-refused-quoting-zeroed",
+      "source": "issue 2249 (PR 2445 G2 M1): the same damage took away what to do after a refused start",
+      "kind": "fault",
+      "hosts": [
+        "claude"
+      ],
+      "event": "PostToolUseFailure",
+      "payload": {
+        "tool_name": "mcp__ccd_session__start_session",
+        "tool_input": {
+          "initiation": "user_asked",
+          "title": "G1 fixture",
+          "prompt": "Build it."
+        },
+        "error": "Start sessions only on the user's own words to you here; this turn runs an automated event, another session's message, or the task another session gave you."
+      },
+      "fixture": {
+        "repo": {
+          "governance": "enabled",
+          "name": "owed"
+        },
+        "transcript": [
+          {
+            "type": "assistant",
+            "timestamp": "{now}",
+            "message": {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "tool_use",
+                  "id": "toolu_owed_1",
+                  "name": "Bash",
+                  "input": {
+                    "command": "node programme.cjs ack --finding abcdefabcdef --next \"x\" --session fixture --controller"
+                  }
+                }
+              ]
+            }
+          },
+          {
+            "type": "assistant",
+            "timestamp": "{now}",
+            "sessionId": "hook-pack",
+            "message": {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "tool_use",
+                  "id": "toolu_start_1",
+                  "name": "mcp__ccd_session__start_session",
+                  "input": {
+                    "initiation": "user_asked",
+                    "title": "G1 fixture",
+                    "prompt": "Build it."
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "fault": {
+        "type": "zero-file",
+        "file": "repo/scripts/toolkit-printed-path.cjs"
+      },
+      "expect": {
+        "decision": "allow",
+        "context_contains": [
+          "Keep chained background work in this turn short until it starts",
+          "the app refused G1 fixture"
+        ]
+      },
+      "status": "pass"
     }
   ]
 }

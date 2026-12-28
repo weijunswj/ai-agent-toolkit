@@ -36,6 +36,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
+const quotedPath = at => require('./toolkit-printed-path.cjs').quotedPath(at);
 
 const SHA = /^[0-9a-f]{40}$/;
 const BRANCH = /^[A-Za-z0-9_][A-Za-z0-9._/-]{0,199}$/;
@@ -192,7 +193,7 @@ function landCommand(root) {
   try { script = require('./toolkit-user-state.cjs').managedScript('toolkit-cloud-workflows.cjs'); } catch { /* the plain path still names it */ }
   // Quoted and with forward slashes, as programmeCommand gives it: a folder may hold a space, and Git
   // Bash drops backslashes (G2 L1).
-  return `node "${String(script).replace(/\\/g, '/')}" --repo "${String(root).replace(/\\/g, '/')}" --land-refresh`;
+  return `node ${quotedPath(String(script).replace(/\\/g, '/'))} --repo ${quotedPath(String(root).replace(/\\/g, '/'))} --land-refresh`;
 }
 
 // The merge scope (toolkit-auto-merge-eligible.cjs eligibilityOf, with the hook load graph in the

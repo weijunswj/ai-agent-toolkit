@@ -5,6 +5,7 @@
 skills/skill-product-review/templates/ci/*.yml text eol=lf
 
 # Canonical byte-for-byte text copies must stay platform-stable across checkouts.
+/LICENSE.md text eol=lf
 /README.md text eol=lf
 /CLAUDE.md text eol=lf
 repo/contracts/agent-rules/repo-local/** text eol=lf

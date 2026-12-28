@@ -128,7 +128,7 @@ test('red-first: the status read agrees with the board: a gate whose session che
   }
   f.store.writeJournal(2, `g1-2--${'1'.repeat(16)}.json`, checkpoint.newJournal({ repository: 'example.test/app', issue: 2, assignment: 'g1-2', hash: '1'.repeat(16) }), {});
   const open = f.json(['status', '--open']);
-  assert.deepEqual(open.tasks.map(task => [task.issue, task.status, task.waiting]), [[2, 'WORKING · IN PROGRESS', 'G1'], [3, 'WORKING · IN PROGRESS', 'G1 quiet since 2026-11-28 07:00 SGT, controller to confirm']]);
+  assert.deepEqual(open.tasks.map(task => [task.issue, task.status, task.waiting]), [[2, 'WORKING · IN PROGRESS', 'new build - G1'], [3, 'WORKING · IN PROGRESS', 'new build - G1, quiet since 28 Nov 07:00']]);
 });
 
 test('status writes nothing, needs no --controller and leaves no journal or checkpoint', () => {

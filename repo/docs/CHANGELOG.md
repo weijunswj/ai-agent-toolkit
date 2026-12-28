@@ -1,5 +1,27 @@
 # Toolkit Changelog
 
+## 3.357.12
+
+### Fixed
+
+- **A clean-up that is killed at its last steps always ends on a retry:** a kill between taking a worktree's pointer file and noting that no longer leaves an empty folder that every later run keeps.
+- **A folder tied to Git again by hand and then moved keeps its Git record:** the clean-up sees that Git worked in the record after the files went, also when Git refused to put a file back. A lock put on and taken off or `git gc` looks the same, so then the record stays and the line names the command that ends it.
+- **A test of the evidence store no longer fails by chance:** it picks a text whose object folder is not there yet.
+- **Printed commands work for a folder with `$` or a backtick in its name:** every command Toolkit prints quotes a path one way, which Bash and PowerShell both take as it is. Before, such a command could name another folder.
+
+## 3.357.11
+
+### Changed
+
+- **Licence:** Toolkit is free to use for non-commercial purposes only, under the PolyForm Noncommercial License 1.0.0 in `LICENSE.md`. Parts from other projects keep their own licences.
+- **The page names pull requests, not slices:** a task in progress reads `PR #<n> - G1 fix / PR #<m> - merge due`, one entry for each lane it counts, or `new plan - G0` and `new build - G1` before there is a pull request. A short note says why a lane is stuck or since when it is quiet. The graph, CURRENT and `status` use the same words.
+
+### Fixed
+
+- **Blocked work holds its lane:** a plan, build or review at work on a task another task blocks reads `WORKING · IN PROGRESS`, with its wait beside it, and counts as a lane on the page, at a start and in the turn-end check. With nobody at work the task reads `BLOCKED` and its idle pull request takes no lane, also when only the owner's test waits; once a review of it has passed, that wait never takes its lane, whatever its newest commit is. A chat gone quiet on a blocked task is raised for the controller like any other. A pull request that serves two tasks is one lane.
+- **The next step is the right one:** `merge due` shows only while the checks are green, and a failed or running check is named instead. After a failed review the page says `G1 fix due` until a builder is on it. A review refused at the lane limit because its task is blocked says so.
+- **Waits on the owner's test:** a blocker on a whole task whose words are about the owner's test is refused with the form that holds only that test.
+
 ## 3.357.10
 
 ### Fixed

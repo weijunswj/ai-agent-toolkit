@@ -24,6 +24,7 @@ const { spawnSync } = require('node:child_process');
 const test = require('node:test');
 const train = require('../scripts/toolkit-merge-train.cjs');
 const steps = require('../scripts/toolkit-merge-train-steps.cjs');
+const { quotedWord } = require('../scripts/toolkit-printed-path.cjs');
 const checkFacts = require('./support/check-facts.cjs');
 const { fixture, built, MEMBER_BODY, routeFacts } = require('./support/merge-train-fixture.cjs');
 const { buildTrain, commitOn, onMain, openPulls, read, run } = require('./support/merge-train-carried.cjs');
@@ -56,11 +57,11 @@ function findFacts(f, { ready, trains, main }) {
 function printedBuild(text) {
   const match = /node "[^"]+\/repo\/scripts\/toolkit-merge-train\.cjs" (build --manifest [^);]+?)(?:\)|;)/.exec(text);
   assert.ok(match, text);
-  return match[1].split(' ');
+  return match[1].split(' ').map(word => word.replace(/^"(.*)"$/, '$1'));
 }
 
 // The rebuild of open train #pr on `branch`'s next branch, as a printed step names it.
-const rebuildOn = (manifest, branch, pr) => `node "${TRAIN}" build --manifest ${manifest} --branch ${branch} --replaces ${pr} --out ${manifest}`;
+const rebuildOn = (manifest, branch, pr) => `node "${TRAIN}" build --manifest ${quotedWord(manifest)} --branch ${branch} --replaces ${pr} --out ${quotedWord(manifest)}`;
 const boardStep = (n, manifest, branch, pr) => `run find for it alone (node "${TRAIN}" find --pr ${n} --out <file>), add the member entry it writes for #${n} to the members in ${manifest}, then rebuild the train with it on a new branch (${rebuildOn(manifest, branch, pr)}), where it boards as carried, and follow build's steps to open that train's pull request and close #${pr}`;
 // An open train pull request in find's --live format.
 const trainPullOf = (number, branch, head, manifest, base = 'main') => ({ number, draft: false, user: { login: 'example-builder', type: 'User' }, base: { ref: base }, head: { sha: head, ref: branch, repo: { full_name: 'example/repo' } }, body: train.body(train.checkManifest(manifest)) });
@@ -280,7 +281,7 @@ test('M3: a rebuild of an open train never moves its pushed branch: it goes on a
   assert.equal(f.git('rev-parse', 'toolkit-train/one'), pushed, 'the rebuild moved the pushed train branch');
   assert.equal(f.git('rev-parse', 'toolkit-train/one-r2'), rebuilt.head);
   assert.equal(spawnSync('git', ['merge-base', '--is-ancestor', f.git('rev-parse', 'main'), rebuilt.head], { cwd: f.repo }).status, 0, 'the rebuild is on main');
-  const close = new (require('../scripts/toolkit-landing-commands.cjs').LandingCommands)().train('close-replaced', `--manifest ${first.out} --pr <the new train's number>`);
+  const close = new (require('../scripts/toolkit-landing-commands.cjs').LandingCommands)().train('close-replaced', `--manifest ${quotedWord(first.out)} --pr <the new train's number>`);
   assert.deepEqual(rebuilt.steps, [
     `push toolkit-train/one-r2 (git push origin toolkit-train/one-r2) and open its train pull request (gh pr create --head toolkit-train/one-r2 --base main, with the body from body), then close train #50, which this train replaces, with ${close}`,
     'train #60 is stacked on #50\'s old branch: no train replaces it, so closing it is the owner\'s: ask them, then run find for its members, which boards them behind this train',

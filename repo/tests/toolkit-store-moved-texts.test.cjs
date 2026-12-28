@@ -61,13 +61,23 @@ test('BREAKS: a stop names the real cause, never GitHub for a read that ran out 
   const [out, signedOut] = github({ status: 4, stdout: '', stderr: 'gh auth login' }, () => true);
   let tries = 0;
   const heldOpen = { fs: { ...fs, rmSync: (file, ...rest) => { if (!/ai-agent-toolkit-store-/.test(String(file))) return fs.rmSync(file, ...rest); tries += 1; throw Object.assign(new Error('held'), { code: 'EBUSY' }); } } };
+  // Git keeps a text in a folder named by the first two characters of its id. Which folders the sample store has changes
+  // with each run, as its commits hold the time, so the text is one whose folder is not there yet.
+  const objectsOf = w => path.join(w.dir, '.git', 'objects');
+  const folderOf = (w, text) => path.join(objectsOf(w), spawnSync('git', ['hash-object', '--stdin'], { encoding: 'utf8', input: text }).stdout.trim().slice(0, 2));
+  const SHUT = Array.from({ length: 40 }, (_, more) => `shut out${'!'.repeat(more)}\n`);
+  const shut = (w, R) => {
+    const text = SHUT.find(one => !fs.existsSync(folderOf(w, one)));
+    assert.ok(text, `the sample store has an object folder for each of the ${SHUT.length} texts, so none can be shut`);
+    fs.writeFileSync(folderOf(w, text), ''); w.write(`${R}/a.md`, text); return save(`${R}/a.md`);
+  };
+  const SHUT_OUT = /^git add refused the paths: Git said: error: unable to create temporary file: [^;]+; .*fatal: adding files failed\.$/;
+  const opened = (w, R, unchanged) => { for (const name of fs.readdirSync(objectsOf(w))) { const file = path.join(objectsOf(w), name); if (fs.statSync(file).isFile()) fs.rmSync(file); } return unchanged; };
   // No path of this account in anything the step printed.
   const hides = (w, run) => { const text = `${JSON.stringify(run.result)}${run.err}`.replace(/\\+/g, '/'); return [os.homedir(), w.base].every(folder => !text.toLowerCase().includes(folder.replace(/\\/g, '/').toLowerCase())); };
   ask(t, [
-    ['cause', 'the objects folder is shut: Git gives four reasons, and the first is the cause', 'less', (w, R) => {
-      const sha = spawnSync('git', ['hash-object', '--stdin'], { encoding: 'utf8', input: 'shut out\n' }).stdout.trim();
-      fs.writeFileSync(path.join(w.dir, '.git', 'objects', sha.slice(0, 2)), ''); w.write(`${R}/a.md`, 'shut out\n'); return save(`${R}/a.md`);
-    }, /^git add refused the paths: Git said: error: unable to create temporary file: [^;]+; .*fatal: adding files failed\.$/, (w, R, unchanged) => { for (const name of fs.readdirSync(path.join(w.dir, '.git', 'objects'))) { const file = path.join(w.dir, '.git', 'objects', name); if (fs.statSync(file).isFile()) fs.rmSync(file); } return unchanged; }],
+    ['cause', 'the objects folder is shut: Git gives four reasons, and the first is the cause', 'less', shut, SHUT_OUT, opened],
+    ['cause', 'the same, in a store that has the folder of the first text already', 'less', (w, R) => { fs.mkdirSync(folderOf(w, SHUT[0]), { recursive: true }); return shut(w, R); }, SHUT_OUT, opened],
     ['cause', 'the first read of GitHub runs out of time', 'less', first, /^the store could not be checked on GitHub as private and writable: the read ran out of time \(a slow network or a busy computer\)\.$/, same, firstLate],
     ['cause', 'the compare after the send runs out of time', 'less', after, /^commit \w{7} was sent and the store took it; .*: the read ran out of time \(a slow network or a busy computer\)\.$/, (w, R) => texts(w, { [`${R}/a.md`]: 'mine\n' }), afterLate],
     ['cause', 'gh is not signed in', 'less', out, /: gh is not signed in on this computer\.$/, same, signedOut],

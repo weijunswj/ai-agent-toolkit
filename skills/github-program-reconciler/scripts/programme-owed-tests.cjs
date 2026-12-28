@@ -47,7 +47,7 @@ class OwedTests {
   // `comments(issue)`: a task's comments. `links(issues)`: the pull requests GitHub links to each task, as
   // programme-state.cjs issuePullRequestLinks. `extra(read)`: a read the pass can do without: null when it has none to
   // spare, or it failed. `stored(issue)`: the task's document as it stood when the pass began, or null. `page`: how the
-  // parent page is read back (programme-state.cjs findStateBlock, graphRowIssue, graphRowCells, shownRevisions).
+  // parent page is read back (programme-state.cjs findStateBlock, shownRevisions; programme-page-archive.cjs graphRowIssue, graphRowCells).
   // `takenBack`: takenBackBy's answer.
   constructor({ uatState, prBody, comments, links, extra, stored, page, takenBack }) { Object.assign(this, { uatState, prBody, comments, links, extra, stored, page, takenBack }); }
 

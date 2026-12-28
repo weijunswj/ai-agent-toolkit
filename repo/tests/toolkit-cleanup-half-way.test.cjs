@@ -13,6 +13,8 @@ test('a removal that stopped at any step ends when it is run again', runsAgain([
   // Every step in turn. The last is Git's own: it drops the record.
   ...Array.from({ length: STEPS + 1 }, (_, before) => [`stops before step ${before + 1}`, 'the clean-up is killed', before ? 'stuck' : 'same', { before, killed: true }, GOES]),
   ...[0, 1, POINTER, STEPS - 1].map(before => [`stops before step ${before + 1}`, 'a program holds the next thing', before ? 'stuck' : 'same', { before }, GOES]),
+  ['stops before it notes that the pointer file went', 'the clean-up is killed', 'stuck', { before: POINTER + 1, unnoted: true }, GOES],
+  ['stops before it notes that the pointer file went', 'the same, and so is the next one', 'stuck', { before: POINTER + 1, unnoted: true, again: { before: 0, killed: true } }, GOES],
   ['stops twice', 'held, then killed further on', 'stuck', { before: 1, again: { before: 3, killed: true } }, GOES],
   ['stops twice', 'killed, then held further on', 'stuck', { before: 2, killed: true, again: { before: 1 } }, GOES],
 ]));
