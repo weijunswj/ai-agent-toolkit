@@ -91,7 +91,7 @@ class LineOrder {
         this.#list();
         continue;
       }
-      Object.assign(block, { tied: true, waits: true, run: block.run + Number(sign !== '&&') });
+      Object.assign(block, { tied: true, waits: true, run: block.run + Number(sign === '||') });
       if (sign === '|' || sign === '|&') { step.piped = true; if (last) last.piped = true; }
     }
     if (torn) step.torn = torn;
@@ -119,7 +119,7 @@ class LineOrder {
     if (set.order >= read.order && !(deeper && !this.#parts.some(({ words }, order) => order < set.order && order !== deeper.order && words.some(({ text }) => text === deeper.name)))) return false;
     const [mine, its] = [set.blocks.at(-1), read.blocks[set.blocks.length - 1]];
     const together = mine.list === its.list;
-    // Behind an `&&` it has run only for what goes on by `&&` alone.
+    // Behind an `&&` it has run only for what goes on by `&&`, through pipes too, and no `||`.
     return mine.tied ? together && !mine.run && !its.run : together || !mine.list.job;
   }
 
@@ -129,7 +129,7 @@ class LineOrder {
   // Whether `two` runs only where `one`, right in front of it, has ended well, and all in front of that in their list.
   onlyAfter(one, two) {
     const [first, then] = [this.#steps.get(one), this.#steps.get(two)];
-    return Boolean(then.next && first.blocks && then.order === first.order + 1 && then.blocks.every(({ run }) => !run));
+    return Boolean(then.next && first.blocks && !first.piped && then.order === first.order + 1 && then.blocks.every(({ run }) => !run));
   }
 
   // The part whose script a part stands in, or null.
