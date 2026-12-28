@@ -287,10 +287,12 @@ const LONG = {
   'the front of a list': [['H=([a]=b); cat ', 'a[', ' ${H[a]}']],
   'output beside a value': [['H=([a]=b); cat "', ')', ' $x" ${H[a]}']],
   'a value that is changed': [['H=([a]=b); cat "', '${a[', '" ${H[a]}']],
-  // Red before (#2366 row 67), the first on Node 22 only: 200 characters were read again for each `${` with no end, and all
-  // earlier values of a name were copied for each new one, which shows from 32,768 characters on.
+  // Red before (#2366 row 67), the first on Node 22 only: the text was read back at every character for the front of an item. And
+  // on any Node: all earlier values of a name were copied for each new one, which shows from 32,768 characters on, and the rest
+  // of the line was read for each name that is counted up.
   'a value in braces that never ends': [['H=([a]=b); cat "', '${', '" ${H[a]}'], ['echo "', '${a ', '"']],
   'a name that is set again': [['', 'a=b; ', '', 1 << 15], ['', 'a=(', '', 1 << 15], ['', 'for a in b; ', '', 1 << 15]],
+  'a name that is counted up': [['a=../..; cd $a; echo ', '++a ', '', 1 << 15]],
   'the braces of a path': [['cat {', ',', '']],
   'the folders of a path': [['H=([a]=b); cat ', '/a', ' ${H[a]}'], ['H=([a]=', 'a/', 'b); cat ${H[a]}'], ['cp -r sub/. .; cat ', 'a/', 'x']],
 };
@@ -305,14 +307,30 @@ for (const [what, lines] of Object.entries(LONG)) {
   });
 }
 
-// Red before on any Node (#2366 row 67): some 80 plain passes over the text, and under 10 since. Node may run an expression compiled or
-// interpreted, so the slower of the two is asked for here.
+// Red before on any Node (#2366 row 67): some 80 to 90 plain passes over the text, and 10 to 13 since, as 200 characters are no longer
+// read again for each `${` with no end. That took time in step with the length. Node may run an expression compiled or interpreted,
+// so the slower of the two is asked for here.
 test('a value in braces that never ends costs few passes over the text where Node interprets its expressions', () => {
   const asks = `const hostile = require(${JSON.stringify(require.resolve('./support/hostile-inputs.cjs'))}), { mayHoldUnreadLanding } = require(${JSON.stringify(require.resolve('../scripts/toolkit-landing-reader.cjs'))});
     console.log(JSON.stringify(hostile.pace(text => mayHoldUnreadLanding(text), 'cat "' + '\${'.repeat(1 << 16) + '" \${H[a]}', { maxPasses: 30 })));`;
   const ran = spawnSync(process.execPath, ['--regexp-interpret-all', '-e', asks], { encoding: 'utf8', windowsHide: true, timeout: 60000 });
   const read = JSON.parse(ran.stdout || JSON.stringify({ ok: false, message: ran.error?.message || ran.stderr }));
   assert.ok(read.ok, read.message);
+});
+
+// Red before on any Node (#2366 row 67), 13 times for four times the text: Node 24 looks for the ] of an expression first and hides
+// that the text in front of it is read again at every character. Without that shortcut each Node shows it.
+test('a long line is read in step with its length where Node takes no shortcut in its expressions', t => {
+  const asks = `const hostile = require(${JSON.stringify(require.resolve('./support/hostile-inputs.cjs'))}), { computer } = require(${JSON.stringify(require.resolve('./support/toolkit-folder-computer.cjs'))});
+    const after = [], c = computer({ after: one => after.push(one) });
+    const reads = ${JSON.stringify(Object.values(LONG).flat())}.map(([front, piece, back, startSize = 8192]) => ({ line: front + piece, ...hostile.timing(text => c.run(['', 'bash', 'work', text]), size => front + piece.repeat(Math.floor(size / piece.length)) + back, { startSize, maxSize: 1 << 17 }) }));
+    for (const one of after.reverse()) one();
+    console.log(JSON.stringify(reads.map(({ ok, line, message }) => ({ ok, message: JSON.stringify(line) + ': ' + message }))));`;
+  const ran = spawnSync(process.execPath, ['--no-regexp-optimization', '-e', asks], { encoding: 'utf8', windowsHide: true, timeout: 240000 });
+  const reads = JSON.parse(ran.stdout || JSON.stringify([{ ok: false, message: ran.error?.message || ran.stderr }]));
+  for (const { message } of reads) t.diagnostic(message);
+  assert.deepEqual(reads.filter(({ ok }) => !ok).map(({ message }) => message), []);
+  assert.equal(reads.length, Object.values(LONG).flat().length);
 });
 
 // Red before (PR 2447): the `^` of `[^a]` could be read in two ways, so each made the read twice as long: 40 of them, not 200
@@ -335,12 +353,4 @@ test('a list item that reads many names is read in step with their number', t =>
   const c = computer(t);
   const read = hostile.timing(text => c.run(['', 'bash', 'work', text]), names => `H=([k]="${'$abcd'.repeat(names)}"*); cat \${H[k]}`, { startSize: 3, maxSize: 12, minMs: 200 });
   assert.ok(read.ok, read.message);
-});
-
-// Temporary, taken out again with the repair of #2366 row 67.
-test('temporary: where Node spends the time of a long line of open braces', t => {
-  for (const args of [[], ['--no-opt'], ['--regexp-interpret-all'], ['--no-regexp-tier-up'], ['--max-semi-space-size=64']]) {
-    const ran = spawnSync(process.execPath, [...args, require.resolve('./support/long-line-cost.cjs'), ...(args.length ? [] : ['top'])], { encoding: 'utf8', windowsHide: true, timeout: 60000 });
-    t.diagnostic(`${ran.stdout}${ran.error?.message || ran.stderr}`);
-  }
 });
