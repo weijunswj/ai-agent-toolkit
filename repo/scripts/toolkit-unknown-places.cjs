@@ -91,8 +91,10 @@ const MOVES_UNSEEN = /^(?:popd|source|\.|eval|--)$/;
 const COMMANDS = [MOVE, BRINGS, MAKES_LINK, SHELL, MOVES_UNSEEN, /^--?\w/, /^(?:.*[\\/])?(?:pwsh|powershell|cmd|node|python[\d.]*|perl|ruby|xargs|env|git|gh)(?:\.exe)?$/i];
 // A read of a value that the line does not spell out, as the guard's reader keeps it in a word: `$x`, `{H[a]}`.
 const UNREAD = /\$\{\w+\}|\$\w+|\{[!#]?\w+(?:\[(?:[^[\]{}]|\{\w+\})*\])?\}/g;
-// One that bash changes as it reads it (`${H[a]/x/y}`), and one item that is set on its own.
-const CHANGED = /(?<=\{[!#]?\w+\[[^\]]*)\][^}]|\{[!#]?\w+[:%#/^,@+=?-]/;
+// One that bash changes as it reads it (`${H[a]/x/y}`), and one item that is set on its own. The ] is asked for before what stands in
+// front of it. Named failure: asked for behind it, a Node that does not look for the ] first read back to the last one at every
+// character, so four times the text took 16 times as long.
+const CHANGED = /\](?<=\{[!#]?\w+\[[^\]]*\])[^}]|\{[!#]?\w+[:%#/^,@+=?-]/;
 const ONE_ITEM = /^\w+\[[^\]]*\](?:\+?=|$)/;
 // The front of one, and what that reader drops.
 const VALUE = /(?:\$\{?|\{[!#]?)\w/;
@@ -105,8 +107,8 @@ const MOST_TEXT = 2_000_000;
 const MOST_STEPS = 256;
 // A setting that cuts values at something else than spaces.
 const SPLITS = /\bIFS=(?!(?:""|'')?(?:\s|$))/;
-// Where a list begins.
-const LIST = /(?<=(?<![\w$])[A-Za-z_]\w*(?:\[[^\]]*\])?\+?)=\(/g;
+// Where a list begins: its =( is asked for first, as the ] of CHANGED is.
+const LIST = /=\((?<=(?<![\w$])[A-Za-z_]\w*(?:\[[^\]]*\])?\+?=\()/g;
 // The front of a loop, which gives no word of its own to what stands in it.
 const LOOPS = /(?:^|[\s;&|({])(?:for|while|until|select)\s/g;
 // Bash's ways to read a list's keys.
@@ -250,7 +252,8 @@ class UnknownPlaces {
   // Each command: the part it stands in, its words with known values put in (`words`), the files its redirections name
   // (`opened`), its text outside quotes (`bare`), and whether it does nothing but set a name (`set`).
   #commands = [];
-  // The plain values each name is set to, and those a loop gives it: null where its list is not all plain text.
+  // The plain values each name is set to, and those a loop gives it: null where its list is not all plain text. A list is added to
+  // in place: copied for each value, a line of 128,000 characters that sets one name again and again took 12 seconds.
   #values = new Map();
   #loops = new Map();
   #counts = new Map();
@@ -280,6 +283,8 @@ class UnknownPlaces {
   // Where the list that starts at a place ends, and how many characters were read for that.
   #ends = new Map();
   #spanned = 0;
+  // Each line up to its last )), where a sum may count a name up or down: cut once, not looked for behind each such name.
+  #sums;
   // Whether quotes keep a name in a script from the shell around it, by where the script stands.
   #kept = new Map();
   // The plain scripts that a shell in the line runs.
@@ -288,6 +293,7 @@ class UnknownPlaces {
   constructor(text, { cwd, partsOf, foldersOf, leads }) {
     this.#cwd = cwd;
     this.#text = text;
+    this.#sums = text.split('\n').map(line => line.slice(0, Math.max(0, line.lastIndexOf('))')))).join('\n');
     this.#foldersOf = foldersOf;
     this.#partsOf = partsOf;
     this.#leads = leads;
@@ -308,7 +314,8 @@ class UnknownPlaces {
         // A value may name others that stand before it (`P=$S/sub`), but for a `$` that may be only text (`'$S'`).
         const plain = name && !only.open && (!only.vars || (!/['\\]/.test(raw) && namesIn(only.text).every(other => other === 'HOME' || known.has(other))));
         if (!plain) continue;
-        this.#values.set(name, [...(this.#values.get(name) ?? []), this.#filled(only).slice(whole.length)]);
+        const value = this.#filled(only).slice(whole.length);
+        if (known.has(name)) this.#values.get(name).push(value); else this.#values.set(name, [value]);
         known.add(name);
         if (exports) this.#exported.set(name, only);
       }
@@ -317,7 +324,8 @@ class UnknownPlaces {
       const list = words.slice(at + 3).filter(word => !word.fd && !word.target);
       const loop = words[at + 1].text;
       const texts = list.length && list.every(word => !word.open && namesIn(word.text).every(other => word.vars && known.has(other))) ? list.map(word => this.#filled(word)) : null;
-      this.#loops.set(loop, texts && this.#loops.get(loop) !== null ? [...(this.#loops.get(loop) ?? []), ...texts] : null);
+      const before = this.#loops.get(loop);
+      if (texts && before) for (const text of texts) before.push(text); else this.#loops.set(loop, before === null ? null : texts);
     }
     for (const part of parts) {
       const plain = part.words.filter(word => !word.fd && !word.target);
@@ -443,8 +451,8 @@ class UnknownPlaces {
 
   #counted(name) {
     const assigns = new RegExp(`(?<![\\w$.:/{-])${name}(?:\\[[^\\]]*\\])?\\s*(?:\\+\\+|--|(?:[-+*/%&|^]|<<|>>)?=(?![=~]))`, 'g');
-    const hidden = new RegExp(`\\$\\{${name}:?=|(?<!\\$)\\{${name}\\}[<>]|(?:\\+\\+|--)${name}(?!\\w)(?=[^\\n]*\\)\\))`);
-    let count = hidden.test(this.#text) ? Infinity : 0;
+    const hidden = new RegExp(`\\$\\{${name}:?=|(?<!\\$)\\{${name}\\}[<>]`);
+    let count = hidden.test(this.#text) || new RegExp(`(?:\\+\\+|--)${name}(?!\\w)`).test(this.#sums) ? Infinity : 0;
     for (const { part, words, head, bare } of this.#commands) {
       if (bare.includes(name)) count += [...bare.matchAll(assigns)].length;
       if (RUNS_HERE.test(head) && (head !== 'eval' || words.some(word => word.lost || word.vars))) return Infinity;
