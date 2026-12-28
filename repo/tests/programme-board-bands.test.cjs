@@ -65,7 +65,7 @@ const MATRIX = [
   { name: 'Claude Code G1, last checkpoint 30 h ago, seen working 2 h ago', task: () => shape(46, { gate: { role: 'G1', id: 'g1-46-build', state: 'ACTIVE', at: T0 - 40 * HOUR, session: 'open', seen: T0 - 2 * HOUR } }),
     journal: T0 - 30 * HOUR, status: 'WORKING · IN PROGRESS', waiting: 'G1' },
   { name: 'a quiet gate with a readable blocker reads BLOCKED (the controller recorded it blocked)', task: () => shape(47, { gate: { role: 'G1', id: 'g1-47-build', state: 'ACTIVE', at: T0 - 30 * HOUR, session: 'open', host: 'codex-app' },
-    blockers: ['task #48: its schema lands first'] }), journal: null, status: 'BLOCKED', waiting: 'Blocked: task #48: its schema lands first' },
+    blockers: ['task #48: its schema lands first'] }), journal: null, status: 'BLOCKED', waiting: 'Blocked: task #48: its schema lands first; G1 quiet since 2026-12-01 19:00 SGT' },
   { name: 'a quiet gate on hold reads ON HOLD (the controller put it on hold)', task: () => shape(49, { lifecycle: 'HOLD', gate: { role: 'G1', id: 'g1-49-build', state: 'ACTIVE', at: T0 - 30 * HOUR, session: 'open', host: 'codex-app' } }),
     journal: null, status: 'ON HOLD', waiting: 'On hold' },
   { name: 'a quiet gate whose task waits on the owner\'s UAT reads IN PROGRESS with that fact (a live gate assignment)', task: () => shape(50, { gate: { role: 'G2', id: 'g2-50-review', state: 'ACTIVE', at: T0 - 30 * HOUR, session: 'open' },
@@ -183,8 +183,12 @@ const MATRIX = [
     status: 'WORKING · IN PROGRESS', waiting: 'G0, then Owner: decision' },
   { name: 'G0 waiting on the owner, hand-off over', task: () => shape(14, { gate: { role: 'G0', id: 'g0-14-plan', state: 'WAITING_OWNER', session: 'open' } }), journal: T0 - 8 * HOUR,
     status: 'BLOCKED', waiting: 'Owner: decision' },
-  { name: 'another open task blocks it, its gate bound (INT-TK421-1759)', task: () => shape(15, { gate: { role: 'G1', id: 'g1-15-build', state: 'ACTIVE', session: 'open' }, blockers: ['task #16: its schema lands first'] }), journal: T0 - HOUR,
-    status: 'BLOCKED', waiting: 'Blocked: task #16: its schema lands first; G1 still at work' },
+  { name: 'another open task blocks it, its gate bound (INT-TK421-1837)', task: () => shape(15, { gate: { role: 'G1', id: 'g1-15-build', state: 'ACTIVE', session: 'open' }, blockers: ['task #16: its schema lands first'] }), journal: T0 - HOUR,
+    status: 'WORKING · IN PROGRESS', waiting: 'G1, then waits on task #16: its schema lands first' },
+  { name: 'another open task blocks it, its gate just launched', task: () => shape(15, { gate: { role: 'G1', id: 'g1-15-build', state: 'ASSIGNED', at: T0 - HOUR, session: 'open' }, blockers: ['task #16: its schema lands first'] }), journal: null,
+    status: 'WORKING · IN PROGRESS', waiting: 'G1 starting, then waits on task #16: its schema lands first' },
+  { name: 'another open task blocks it, its gate returned an hour ago: nobody is at work', task: () => shape(15, { gate: { role: 'G1', id: 'g1-15-build', state: 'SUBMITTED', session: 'open' }, blockers: ['task #16: its schema lands first'] }), journal: T0 - HOUR,
+    status: 'BLOCKED', waiting: 'Blocked: task #16: its schema lands first; G1 returned, controller\'s step' },
   { name: 'a bound gate outranks any other blocker', task: () => shape(15, { gate: { role: 'G1', id: 'g1-15-build', state: 'ACTIVE', session: 'open' }, blockers: ['pr #16: its schema lands first'] }), journal: T0 - HOUR,
     status: 'WORKING · IN PROGRESS', waiting: 'G1, then waits on pr #16: its schema lands first' },
   { name: 'an older assignment with no session entry, bound an hour ago', task: () => shape(17, { gate: { role: 'G1', id: 'g1-17-build', state: 'ACTIVE', session: 'none' } }), journal: T0 - HOUR,
@@ -242,6 +246,7 @@ const CHORES = new Map([
   ['G2 returned 3 h ago, session open (#1466 at 17:00Z)', 'returned'],
   ['G2 returned 10 h ago, session open (#1466 at 23:55Z): past the hand-off', 'returned'],
   ['G1 returned 38 min ago with its session closed', 'returned'],
+  ['another open task blocks it, its gate returned an hour ago: nobody is at work', 'returned'],
   ['#1808 S2 M6: set back to planned after a merge, rows 2 of 7, an open ROWS_UNTICKED', 'rows'],
   ['#1808 S2 M1: merged, rows 1 of 3, an open ROWS_UNTICKED (#1258 on 8 Dec)', 'rows'],
   ['rows 3 of 3, task PR merged, nothing owed (#1390, SQAG #442)', 'close'],
@@ -881,13 +886,14 @@ test('red-first: a Claude Code gate that never wrote a checkpoint is starting fo
   assert.match(report.findings.find(entry => entry.code === 'TASK_IDLE').detail, /has no checkpoint since 2026-12-02T15:00Z \(over 3 hours\)/);
 });
 
-test('a quiet gate counts as a lane while it reads IN PROGRESS, and frees it once the controller records the task blocked', () => {
+test('a quiet gate reads as work while it reads IN PROGRESS, and BLOCKED once the controller records the task blocked', () => {
   const quiet = shape(61, { gate: { role: 'G1', id: 'g1-61-build', state: 'ACTIVE', at: T0 - 30 * HOUR, session: 'open', host: 'claude-projects' } });
   const facts = factsFor(quiet, { journal: null });
   assert.equal(state.workLive(quiet.outcome, quiet.doc, facts), true);
   const blocked = { ...quiet.doc, blockers: ['task #62: its schema lands first'] };
   assert.equal(state.statusCell(quiet.outcome, blocked, facts), 'BLOCKED');
-  assert.equal(state.workLive(quiet.outcome, blocked, facts), false, 'a blocked task takes no lane');
+  assert.equal(state.workLive(quiet.outcome, blocked, facts), false);
+  assert.equal(state.liveCycles({ outcomes: [quiet.outcome] }, new Map([[61, blocked]]), facts).length, 1, 'nothing says it stopped, so it holds its lane until it is stopped (#1808 row 372)');
   assert.equal(state.blockerRecheckDue(quiet.outcome, blocked, facts), true, 'its blockers are checked again');
 });
 
@@ -984,8 +990,8 @@ test('red-first: work resumed with the met blocker still listed, then stopped, r
 });
 
 // S1 review round 2, L4: while a gate works, a blocker that is not met still reads as a blocker; one on another open
-// task makes the whole task read BLOCKED (INT-TK421-1759).
-test('red-first: a working gate\'s unmet task blocker reads BLOCKED, and once it is met "then Ready: ... met"', () => {
+// task too, since work at work always reads IN PROGRESS (INT-TK421-1837, which replaced INT-TK421-1759 here).
+test('red-first: a working gate\'s unmet task blocker shows beside it, and once it is met "then Ready: ... met"', () => {
   const f = fixture([{ issue: 70, lifecycle: 'ACTIVE' }, { issue: 71, lifecycle: 'ACTIVE' }]);
   f.at(T0 - 10 * MIN);
   f.mutate(70, () => ({ blockers: ['task #71: the first part lands first'] }));
@@ -993,7 +999,7 @@ test('red-first: a working gate\'s unmet task blocker reads BLOCKED, and once it
   f.journal(70, { assignment: 'g1-70-build', when: T0 - MIN });
   f.at(T0);
   f.run();
-  assert.deepEqual(f.row(70), ['#70', 'BLOCKED', 'Blocked: task #71: the first part lands first; G1 still at work']);
+  assert.deepEqual(f.row(70), ['#70', 'WORKING · IN PROGRESS', 'G1, then waits on task #71: the first part lands first']);
   f.mutate(71, () => ({ lifecycle: 'DONE' }));
   f.github.issues.get(71).state = 'closed';
   f.at(T0 + HOUR);

@@ -81,8 +81,19 @@ function openStep(task, facts, number) {
   if (pr.number && child.review?.state === 'NOT_PASSED' && verdictAt(child, pr) === 'NOT_PASSED') return `Fix due: PR #${number} (its G2 did not pass)`;
   if (pr.checks?.state === 'RED' && pr.checks.at_head === pr.head) return `Fix due: PR #${number} (its checks failed)`;
   if (pr.checks?.state === 'PENDING' && pr.checks.at_head === pr.head) return `Checks running: PR #${number}`;
-  return `PR #${number} open: checks or review`;
+  return noStep(number);
 }
+
+// The open pull requests of a task with nobody at work that wait for nobody's next step: `PR #<n> open: checks or review` for
+// each, or null when it has none open or one of them has a step due or its checks running (openStep). It asks for no lane
+// (`facts.lanesOn`), as the lane count reads it.
+function idlePrs(child, facts) {
+  const others = number => [...(facts?.tracked?.get?.(number) || [])].some(issue => issue !== child.issue);
+  const open = [...new Set([child.pr, ...(child.prs || [])].filter(pr => isOpen(pr) && (pr.number === child.pr?.number || !others(pr.number))).map(pr => pr.number))];
+  const steps = open.map(number => openStep(child, facts, number));
+  return open.length && steps.every((step, index) => step === noStep(open[index])) ? steps.join('; ') : null;
+}
+const noStep = number => `PR #${number} open: checks or review`;
 
 // What a BLOCKED row adds when its open pull request is due to merge (prStep), else ''.
 function mergeNote(child, facts) {
@@ -102,4 +113,4 @@ function onePerNumber(entries) {
   return [...byNumber.values()];
 }
 
-module.exports = Object.freeze({ onePerNumber, onOwnLane, ownPrs, ownPrWait, ownOpenPr, openStep, prStep, mergeNote });
+module.exports = Object.freeze({ onePerNumber, onOwnLane, ownPrs, ownPrWait, ownOpenPr, openStep, idlePrs, prStep, mergeNote });

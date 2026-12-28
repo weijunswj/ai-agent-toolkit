@@ -170,8 +170,10 @@ test('red-first (row 49): update refuses a whole-task blocker whose words name a
   // PR 2211 G2 L3: only a form the next command takes is offered. Red on 47f6dad: `task #12 row 4` was.
   refused(2, 'task #12: row 4 is read first', /row 4 of #12 is settled already/);
   refused(2, 'task #12: rows 4 and 5 land first', /Write `task #12 row 5: \.\.\.`, met/);
+  // #1808 row 372: a wait on the whole task whose words are about the owner's test is offered the form for that test alone.
+  for (const words of ['the owner\'s test needs its page', 'owner UAT runs on what it ships', 'the owner tests it there', 'a test by the owner comes first', 'the owner\'s final test is of both']) refused(2, `task #12: ${words}`, /Write `task #12 holds the owner test: \.\.\.`, which holds only that test/);
   assert.deepEqual(f.docs().get(2).blockers, [], 'nothing was written');
-  for (const text of ['task #12: the schema change lands first', 'task #12: row 8 of another list', 'pr #20: row 5 of #12 lands with it']) {
+  for (const text of ['task #12 holds the owner test: the owner\'s test needs its page', 'task #12: the owner picks the format there', 'task #12: its tests are shared', 'task #12: the schema change lands first', 'task #12: row 8 of another list', 'pr #20: row 5 of #12 lands with it']) {
     f.block(2, text);
     assert.deepEqual(f.docs().get(2).blockers, [text]);
   }

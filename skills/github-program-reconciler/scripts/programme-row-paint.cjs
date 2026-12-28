@@ -335,11 +335,11 @@ class RowPainter {
     // A newer revision on the page may not include this write: the next pass reads the task and draws it.
     if (decision !== 'write') return { decision, detail: ahead ? `the page shows ${ahead}` : 'the block cannot be drawn here', mark: Boolean(ahead) };
     const lines = block.body.split('\n');
-    const drawn = graphRows(lines).find(entry => entry.issue === issue);
+    const rowsHere = graphRows(lines), drawn = rowsHere.find(entry => entry.issue === issue);
     if (!drawn) return { decision: 'skip', detail: 'the page has no row for the task yet', mark: true };
     const docs = new Map([[issue, child]]);
     // A task's `after` waits: finished in the catalogue, or shown finished (or archived off) on the page.
-    const shown = new Map(graphRows(lines).map(entry => [entry.issue, entry.status]));
+    const shown = new Map(rowsHere.map(entry => [entry.issue, entry.status]));
     const finished = new Set((parentDoc.outcomes || []).filter(entry => state.isFinished(entry, entry.issue === issue ? child : null)
       || FINISHED.includes(shown.get(entry.issue)) || !shown.has(entry.issue)).map(entry => entry.issue));
     // Whether a merged pull request owes an owner test is a pass's to find: while the task's document is the one the page was
@@ -353,6 +353,9 @@ class RowPainter {
     // A row the other tasks' documents could change (which task tracks a PR the page lists)
     // is a pass's to draw: it reads every document. Any other row draws the same whatever they hold.
     const [facts, ...others] = state.rowVariants(outcome, child, read);
+    // So is one for a lane on a pull request another open row names: one of the two holds that lane, and only a pass can say which.
+    const names = number => rowsHere.some(entry => entry.issue !== issue && !FINISHED.includes(entry.status) && new RegExp(`PR #${number}\\b`).test(entry.text));
+    if (read.lanesOn(issue).some(({ pr }) => pr !== null && names(pr))) return { decision: 'skip', detail: 'another task\'s row names the same pull request, and only a pass reads which holds its lane', mark: true };
     const draw = variant => state.graphRow(outcome, child, taskIssue, variant, at);
     const row = draw(facts);
     if (others.some(variant => draw(variant).text !== row.text)) return { decision: 'skip', detail: 'the row rests on other tasks\' PRs, which only a pass reads', mark: true };

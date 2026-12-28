@@ -314,7 +314,7 @@ test('the page lists every status by queue number: a gate starting over a note, 
   f.mutate(6, () => ({ blockers: ['task #2: lands first'] }));
   f.run();
   assert.deepEqual(f.rows().map(([issue, status, waiting]) => `${issue} ${status} ${waiting}`), ['#2 QUEUED -', '#3 NEXT UP Agent: UAT on PR #33 owed, not started',
-    '#4 WORKING · IN PROGRESS · 0 lanes Sign-off due: Controller: close it', '#5 WORKING · IN PROGRESS · 1 lane G1 starting', '#6 BLOCKED Blocked: task #2: lands first']);
+    '#4 WORKING · IN PROGRESS · 0 lanes Sign-off due: Controller: close it', '#5 WORKING · IN PROGRESS · 1 lane G1 starting, then waits: Waiting for a key', '#6 BLOCKED Blocked: task #2: lands first']);
   const current = f.github.issues.get(1).body.split('**In progress**')[1].split('\n\n')[0];
   assert.deepEqual(current.trim().split('\n').map(line => line.split(' ')[1]), ['#4', '#5'], 'the two rows the graph shows in progress');
   assert.match(f.github.issues.get(1).body, /Holds: 2 /, 'the owed agent UAT and the blocked task are holds');

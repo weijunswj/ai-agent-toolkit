@@ -10,6 +10,8 @@
 //   - a blocker on a whole task (`task #<n>:`) whose words name a row of that task is refused with the row form: it
 //     would wait until every other row of that task is done too. Until the row form may be written, it is taken as it
 //     always was, and only a form this command takes is ever offered (PR 2211 G2 L3);
+//   - one whose words are about the owner's test is refused with `holds the owner test:`, since it would hold the build,
+//     the review and the merge as well (#1808 row 372);
 //   - the task a blocker waits for exists here.
 // Only a blocker this write adds is checked; one already stored may stay or be removed. A page that could not be read
 // refuses the write, and a plain retry works.
@@ -32,6 +34,9 @@ function rowsNamed(text, page) {
     return numbers.has(row.id) || (/ |[0-9]/.test(label) && words.includes(` ${label} `));
   }).map(row => (page.numbered ? row.id : null) ?? (row.label ? String(row.label).replace(/:$/, '') : null));
 }
+
+// Whether a blocker's words are about the owner's test: `the owner's test`, `owner UAT`, `the owner tests it`, `a test by the owner`.
+const OWNER_TEST_WORDS = /\bowner(?:['\u2019]s)?(?: [a-z-]+)? (?:uat|tests?|testing)\b|\b(?:uat|tests?|testing|tested) by the owner\b/i;
 
 class BlockerWrite {
   constructor({ ProgrammeError, binding, request, repository, facts = new BlockerFacts({ request, repository, pageRows: rowReader({ request, repository }) }) }) {
@@ -79,7 +84,10 @@ class BlockerWrite {
     if (!page) this.refuse(text, `#${wait.target} is no task here`);
     const read = ready ? this.facts.pageRows(page.body, wait.target) : {};
     const named = read.rows ? rowsNamed(text.slice(text.indexOf(': ') + 2), read) : [];
-    if (!named.length) return;
+    if (!named.length) {
+      if (ready && !wait.holds && OWNER_TEST_WORDS.test(text.slice(text.indexOf(': ') + 2))) this.refuse(text, `it holds the whole task until #${wait.target} closes, but its words are about the owner's test. Write \`task #${wait.target} holds the owner test: ...\`, which holds only that test and lets the build, review and merge go on; when the whole task must wait, say why without naming the owner's test`);
+      return;
+    }
     const whole = 'when the whole task must close first, say why without naming a row';
     const form = id => `\`task #${wait.target} row ${id}: ...\``;
     // Each form offered is one this command would take: the row reads open by that name.

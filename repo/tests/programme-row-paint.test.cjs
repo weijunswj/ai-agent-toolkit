@@ -946,3 +946,18 @@ test('the nightly audit pass reads every task, whatever changed', () => {
   assert.equal(audit.sweep.read, 3, JSON.stringify(audit.sweep));
   assert.ok(scheduled().sweep.read < 3);
 });
+
+// #1808 row 372: a write on one of two tasks that share a pull request drew a lane on its row, though the other's held it.
+test('red-first (row 372): a row whose pull request another open row names is left to a pass, so one lane is never drawn twice', () => {
+  const fx = fixture();
+  const shared = { number: 140, state: 'OPEN', head: 'a'.repeat(40) };
+  for (const issue of [LIVE, TASK]) fx.store.mutate('child', issue, { writer: controller, parentDoc: fx.parent(), change: doc => ({ ...doc, lifecycle: 'ACTIVE', pr: { ...doc.pr, ...shared }, prs: [{ number: 140, state: 'OPEN', merge_sha: null }] }) });
+  const lanes = issue => Number(/· (\d+) lanes?\|/.exec(fx.page(PARENT).split('\n').find(line => line.includes(`|#${issue}|`)))?.[1] ?? 0);
+  const write = issue => fx.run(['update', '--issue', String(issue), '--patch', fx.patch({ next_action: `Executor: go on with #${issue}` })]).paint.parent;
+  assert.equal(write(LIVE).outcome, 'DONE');
+  const second = write(TASK);
+  assert.equal(second.outcome, 'SKIPPED');
+  assert.match(second.detail, /another task's row names the same pull request/);
+  assert.deepEqual([lanes(LIVE), lanes(TASK)], [1, 0]);
+  assert.equal(fx.child(TASK).pending_effects.length, 1, 'the next pass draws it');
+});
