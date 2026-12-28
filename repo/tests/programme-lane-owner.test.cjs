@@ -169,11 +169,11 @@ test('red-first (row 296): the row of a task names the pull request its lane is 
   const w = world();
   ownBuild(w);
   w.passed(250, 697);
-  assert.deepEqual([w.row(250), w.row(260)], [[1, 'Merge due: PR #697'], [1, 'Merge due: PR #690']]);
+  assert.deepEqual([w.row(250), w.row(260)], [[1, 'PR #697 - merge due'], [1, 'PR #690 - merge due']]);
   // With a second one of its own just returned, each lane has its words.
   w.reopened(250, 'G1', 'g1-698');
   w.built(250, 698, { fresh: false, tracks: 690, others: [697, 698] });
-  assert.deepEqual(w.row(250), [2, 'G1 returned, controller\'s step (PR #698); Merge due: PR #697']);
+  assert.deepEqual(w.row(250), [2, 'PR #697 - merge due / PR #698 - G1 returned']);
 });
 
 test('red-first (row 296): a second pull request of a task is said by its own review, never by the other one\'s', () => {
@@ -182,7 +182,7 @@ test('red-first (row 296): a second pull request of a task is said by its own re
   w.built(250, 141, { fresh: false, tracks: 140, others: [141] });
   w.reviewed(250, 141, 'FAIL');
   w.ok('interrupt --issue 250 --reason its-review-is-over');
-  assert.deepEqual(w.row(250), [2, 'G2 interrupted; PR #140 open: checks or review; Fix due: PR #141 (its G2 did not pass)']);
+  assert.deepEqual(w.row(250), [2, 'PR #140 - G2 interrupted / PR #141 - G1 fix due']);
 });
 
 test('row 296: a review or a fix round starts at a full cap wherever its pull request already holds a lane', () => {

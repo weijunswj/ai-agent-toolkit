@@ -199,6 +199,13 @@ class TaskJobs {
       build: id === null ? null : { line, pr, head, seeking: pr === null && (named === null || head !== null || (current && AT_WORK.includes(gate.state))) } };
   }
 
+  // Whether the build at work in job `name` fixes pull request `number`: a fix round on it, or one a review there did not pass.
+  fixes(name, number) {
+    const view = this.view(name), fix = this.#fixOf(name), { headPr } = taskPrHeads(this.#doc);
+    return isNumber(number) && ((fix?.pr === number && fix.assignment === view.gate?.assignment?.id)
+      || listOf(view.review?.verdicts).some(entry => entry.verdict === 'NOT_PASSED' && headPr.get(entry.head) === number));
+  }
+
   // The open pull request the job of assignment `id` goes on with, or null for a start that is new work.
   goesOnWith(id) { const name = this.ofAssignment(id); return name === null ? null : this.worked(name).build?.pr ?? null; }
 

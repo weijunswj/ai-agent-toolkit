@@ -172,4 +172,28 @@ function nameLanes({ lead, beside, cycles, stepOf, moving, swapped = false }) {
   return [...said, ...waiting.map(({ name, reason }) => label(name, reason))].filter(text => text !== '-').join('; ') || '-';
 }
 
-module.exports = Object.freeze({ LaneCycles, laneParked, nameLanes, setBack });
+// The lanes of an IN PROGRESS row as the page names them (#1808 row 367, INT-TK421-1829): `PR #<n> - <step>` for each, a gate at
+// work first, or `new plan - G0` and `new build - G1` while there is no pull request, joined by ` / `; never a slice's name. `jobs`
+// are the task's jobs (programme-jobs.cjs), `workOf(view)` what is at work on one (programme-state.cjs jobWork) and `stepOf(cycle)`
+// the step of a pull request nobody is at work on (programme-own-prs.cjs openStep). The step is the gate's own while it is at
+// work, or returned, stopped or closed there with no step known; a note follows only where nothing moves. Also gives `held`, the
+// names of the jobs whose gate one of the lanes stands for.
+function laneWords(cycles, { jobs, workOf, stepOf }) {
+  const held = new Set();
+  const said = [...cycles].sort((a, b) => (b.role !== null) - (a.role !== null)).map(cycle => {
+    const name = cycle.slice ?? MAIN, view = jobs.view(name), { gate = {} } = view, { build } = jobs.worked(name);
+    // The gate at work on another of its lanes, and a plan, say nothing of this one.
+    const elsewhere = gate.role === 'G0' || cycles.some(other => other.role !== null && (other.slice ?? MAIN) === name);
+    const on = cycle.role !== null || (!elsewhere && (cycle.pr === null || cycle.pr === (gate.role === 'G1' ? build?.pr ?? view.pr?.number : view.pr?.number)));
+    if (on) held.add(name);
+    const role = on && gate.role ? `${gate.role}${gate.role === 'G1' && jobs.fixes(name, cycle.pr) ? ' fix' : ''}` : null;
+    const rest = { SUBMITTED: ' returned', WAITING_OWNER: ', waits for the owner', INTERRUPTED: ' interrupted', ASSIGNED: ', chat closed', ACTIVE: ', chat closed' }[gate.state];
+    const step = cycle.role === null && cycle.pr !== null ? stepOf(cycle) : null;
+    const work = cycle.role === null ? null : workOf(view)?.brief;
+    const words = cycle.role !== null ? `${role}${work ? `, ${work}` : ''}` : role && rest && (!step || step.none) ? `${role}${rest}` : step?.brief ?? 'G1 returned';
+    return `${cycle.pr === null ? `new ${cycle.role === 'G0' ? 'plan' : 'build'}` : `PR #${cycle.pr}`} - ${words}`;
+  });
+  return { text: said.join(' / '), held };
+}
+
+module.exports = Object.freeze({ LaneCycles, laneParked, laneWords, nameLanes, setBack });

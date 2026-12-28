@@ -34,7 +34,7 @@ test('red-first (row 372): builds at work on tasks another task blocks are lanes
   const docs = w.docs(), facts = w.board(docs);
   const outcome = w.parent().outcomes.find(entry => entry.issue === B);
   assert.equal(state.statusCell(outcome, docs.get(B), facts), 'WORKING · IN PROGRESS');
-  assert.match(state.waitingCell(outcome, docs.get(B), facts), new RegExp(`^G1 starting, then waits on ${WHOLE}$`));
+  assert.match(state.waitingCell(outcome, docs.get(B), facts), new RegExp(`^new build - G1; then waits on ${WHOLE}$`));
   // One of them stops: its lane is free, and the start goes.
   w.ok(`interrupt --issue ${B} --reason parked`);
   assert.deepEqual(w.told(), { board: 3, queue: 3, cached: 3 });
@@ -78,7 +78,7 @@ const BREAKS = [
   // programme-state.cjs bandAndRows `said`: the wait is said once, and any other part's wait still is.
   ['the wait is said once', 'the owner\'s test alone', () => cell(A, w => idle(w, A, 140, TEST)), `Blocked: ${TEST}; PR #140 open: checks or review`],
   ['the wait is said once', 'the owner\'s test beside a wait on a release for it', () => cell(A, w => idle(w, A, 140, TEST, 'toolkit 99.0.0 holds the owner test: the fix ships there')), `Blocked: ${TEST}; PR #140 open: checks or review; the owner test waits on toolkit 99.0.0`],
-  ['the wait is said once', 'a build at work beside the same wait', () => cell(A, w => { holds(w, A, 'g1-a'); waits(w, A, TEST); }), `G1; the owner test waits on task #${E}`],
-  ['the wait is said once', 'the whole task waits too, with a plan at work', () => cell(A, w => { holds(w, A, 'g0-a', 'G0'); waits(w, A, WHOLE, TEST); }), `G0, then waits on ${WHOLE}; the owner test waits on task #${E}`],
+  ['the wait is said once', 'a build at work beside the same wait', () => cell(A, w => { holds(w, A, 'g1-a'); waits(w, A, TEST); }), `new build - G1; the owner test waits on task #${E}`],
+  ['the wait is said once', 'the whole task waits too, with a plan at work', () => cell(A, w => { holds(w, A, 'g0-a', 'G0'); waits(w, A, WHOLE, TEST); }), `new plan - G0; then waits on ${WHOLE}; the owner test waits on task #${E}`],
 ];
 for (const [place, input, run, expected] of BREAKS) test(`breaks (row 372): ${place}: ${input}`, () => assert.equal(run(), expected));

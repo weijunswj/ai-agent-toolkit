@@ -59,30 +59,33 @@ function rowsDue(held) {
 const verdictAt = (child, pr) => (child.review?.verdicts || []).findLast(entry => entry.head === pr.head)?.verdict ?? null;
 
 // The next step on the task's open tracked pull request once its G2 PASS is at its head, or null: a fix due
-// (lane work), rows due or a review held (the findings chore), or a merge due (the merge chore).
+// (lane work), rows due or a review held (the findings chore), or a merge due (the merge chore). `brief` is what the
+// page's row says of it (programme-lane-cycles.cjs laneWords): the step, and in a few words what it is stuck on.
 function prStep(child, facts) {
   const pr = child.pr || {};
   if (!isOpen(pr) || child.review?.state !== 'PASSED' || verdictAt(child, pr) !== 'PASSED') return null;
-  if (facts.fixOwed?.has(`${pr.number}:${pr.head}`)) return { text: `Fix due: PR #${pr.number} (its G2 PASS lists fixes)`, chore: null };
+  if (facts.fixOwed?.has(`${pr.number}:${pr.head}`)) return { text: `Fix due: PR #${pr.number} (its G2 PASS lists fixes)`, brief: FIX_DUE, chore: null };
   const held = facts.reviewHeld?.get(`${pr.number}:${pr.head}`);
-  if (held?.state === 'rows') return { text: `Rows due: PR #${pr.number} (its round-${held.round} G2 findings ${rowsDue(held)}; no fix round)`, chore: 'findings' };
-  if (held) return { text: `Review held: PR #${pr.number} (${held.state === 'unread' ? 'a task page for its G2 findings was not read' : 'its G2 verdict cannot land: the reviewer posts it again'})`, chore: 'findings' };
-  if (facts.verdictsUnread || facts.unjudged?.has(`${pr.number}:${pr.head}`)) return { text: `Merge or fix due: PR #${pr.number} (its G2 verdict could not be read this time)`, chore: 'merge' };
-  return { text: `Merge due: PR #${pr.number}`, chore: 'merge' };
+  if (held?.state === 'rows') return { text: `Rows due: PR #${pr.number} (its round-${held.round} G2 findings ${rowsDue(held)}; no fix round)`, brief: `merge due, stuck: ${held.unrowed.some(id => !(held.unticked || []).includes(id)) ? 'missing row' : 'row to tick'}`, chore: 'findings' };
+  if (held) return { text: `Review held: PR #${pr.number} (${held.state === 'unread' ? 'a task page for its G2 findings was not read' : 'its G2 verdict cannot land: the reviewer posts it again'})`, brief: `merge due, stuck: ${held.state === 'unread' ? 'review not read' : 'review to post again'}`, chore: 'findings' };
+  if (facts.verdictsUnread || facts.unjudged?.has(`${pr.number}:${pr.head}`)) return { text: `Merge or fix due: PR #${pr.number} (its G2 verdict could not be read this time)`, brief: 'merge or fix due, review not read', chore: 'merge' };
+  return { text: `Merge due: PR #${pr.number}`, brief: 'merge due', chore: 'merge' };
 }
 
 // What the open pull request `number` of a task or of one of its jobs (`task`) waits for, with no session at work on it: its
-// step after a G2 PASS (prStep), a fix once its G2 or its checks failed at its head, its running checks, else its checks or its review.
+// step after a G2 PASS (prStep), a fix once its G2 or its checks failed at its head, its running checks, else its checks or its
+// review (`none`: no step is known): { text, brief }.
 function openStep(task, facts, number) {
   const child = task.pr?.number === number ? task : withPr(task, number);
   const pr = child.pr?.number === number ? child.pr : {};
-  const step = pr.number ? prStep(child, facts)?.text : null;
+  const step = pr.number ? prStep(child, facts) : null;
   if (step) return step;
-  if (pr.number && child.review?.state === 'NOT_PASSED' && verdictAt(child, pr) === 'NOT_PASSED') return `Fix due: PR #${number} (its G2 did not pass)`;
-  if (pr.checks?.state === 'RED' && pr.checks.at_head === pr.head) return `Fix due: PR #${number} (its checks failed)`;
-  if (pr.checks?.state === 'PENDING' && pr.checks.at_head === pr.head) return `Checks running: PR #${number}`;
-  return noStep(number);
+  if (pr.number && child.review?.state === 'NOT_PASSED' && verdictAt(child, pr) === 'NOT_PASSED') return { text: `Fix due: PR #${number} (its G2 did not pass)`, brief: FIX_DUE };
+  if (pr.checks?.state === 'RED' && pr.checks.at_head === pr.head) return { text: `Fix due: PR #${number} (its checks failed)`, brief: `${FIX_DUE}, checks failed` };
+  if (pr.checks?.state === 'PENDING' && pr.checks.at_head === pr.head) return { text: `Checks running: PR #${number}`, brief: 'checks running' };
+  return { text: `PR #${number} open: checks or review`, brief: 'checks or review', none: true };
 }
+const FIX_DUE = 'G1 fix due';
 
 // The open pull requests of a task with nobody at work that wait for nobody's next step: `PR #<n> open: checks or review` for
 // each, or null when it has none open or one of them has a step due or its checks running (openStep). It asks for no lane
@@ -91,9 +94,8 @@ function idlePrs(child, facts) {
   const others = number => [...(facts?.tracked?.get?.(number) || [])].some(issue => issue !== child.issue);
   const open = [...new Set([child.pr, ...(child.prs || [])].filter(pr => isOpen(pr) && (pr.number === child.pr?.number || !others(pr.number))).map(pr => pr.number))];
   const steps = open.map(number => openStep(child, facts, number));
-  return open.length && steps.every((step, index) => step === noStep(open[index])) ? steps.join('; ') : null;
+  return open.length && steps.every(step => step.none) ? steps.map(step => step.text).join('; ') : null;
 }
-const noStep = number => `PR #${number} open: checks or review`;
 
 // What a BLOCKED row adds when its open pull request is due to merge (prStep), else ''.
 function mergeNote(child, facts) {

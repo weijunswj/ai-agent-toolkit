@@ -3209,6 +3209,11 @@ function lastUpdatedAt(outcome, child, issue) {
 function sgtMinute(ms) {
   return new Date(ms + 8 * HOUR_MS).toISOString().slice(0, 16).replace('T', ' ');
 }
+// The same time in a row's short words: the clock alone on the day of `now`, else after its day (`27 Dec 15:00`).
+const sgtShort = now => ms => {
+  const [day, clock] = [new Date(ms + 8 * HOUR_MS).toUTCString().slice(5, 11).replace(/^0/, ''), sgtMinute(ms).slice(11)];
+  return sgtMinute(ms).slice(0, 10) === sgtMinute(now).slice(0, 10) ? clock : `${day} ${clock}`;
+};
 
 // The one order of the programme's tasks (INT-TK421-1783): every open task by queue number, lowest first,
 // whatever its status (programme-queue-numbers.cjs byNumber: tasks with none last, then by issue), then the
@@ -3639,7 +3644,7 @@ function sessionSignAt(child) {
 }
 
 // The work a session is doing on the task now (rows 3 to 5b of the status rule), or null:
-// { kind, role, reason }. A gate in ASSIGNED or ACTIVE with an open session is at work while its
+// { kind, role, reason }, and `brief`, the page's short note on a gate that does not move. A gate in ASSIGNED or ACTIVE with an open session is at work while its
 // newest checkpoint is under QUIET_HOURS old (`gate`): its assignment's journal, or a sign its
 // sessions record (sessionSignAt). Before its first checkpoint it is at work for QUIET_HOURS
 // after its launch (`starting`), on every host (a G2 left unbound an hour after launch is caught sooner by
@@ -3664,13 +3669,13 @@ function jobWork(outcome, child, facts) {
     if (['ASSIGNED', 'ACTIVE'].includes(gate.state)) {
       const signs = [journal, sessionSignAt(child)].filter(value => value !== null);
       const last = signs.length ? Math.max(...signs) : null;
-      const stopped = quietRule.chatStopped(currentGateSessions(child).filter(entry => !entry.closed_at), { last, now: facts.now, time: sgtMinute });
-      if (stopped) return { kind: 'stopped', role, reason: `${role} ${stopped.text}`, chore: stopped.chore };
+      const stopped = quietRule.chatStopped(currentGateSessions(child).filter(entry => !entry.closed_at), { last, now: facts.now, time: sgtMinute, short: sgtShort(facts.now) });
+      if (stopped) return { kind: 'stopped', role, reason: `${role} ${stopped.text}`, brief: stopped.brief, chore: stopped.chore };
       if (last !== null && facts.now - last < QUIET_HOURS * HOUR_MS) return { kind: 'gate', role, reason: role };
       const launched = launchAt(child);
       if (last === null && launched !== null && facts.now - launched < QUIET_HOURS * HOUR_MS) return { kind: 'starting', role, reason: `${role} starting` };
       const since = last ?? launched;
-      return { kind: 'quiet', role, since, reason: `${role} quiet${since === null ? '' : ` since ${sgtMinute(since)} SGT`}, controller to confirm` };
+      return { kind: 'quiet', role, since, reason: `${role} quiet${since === null ? '' : ` since ${sgtMinute(since)} SGT`}, controller to confirm`, brief: since === null ? 'quiet' : `quiet since ${sgtShort(facts.now)(since)}` };
     } else if (age !== null && age < TASK_IDLE_HOURS * HOUR_MS) {
       return { kind: 'returned', role, reason: gate.state === 'SUBMITTED' ? `${role} returned, controller's step` : `${role}, then Owner: decision` };
     }
@@ -3768,7 +3773,7 @@ function blockerNote(outcome, child, facts) {
 }
 
 // The status rule (INT-TK421-1507, -1516), in precedence order, as { status, reason }; the Status and
-// Waiting on cells, CURRENT and every status read take it from here:
+// Waiting on cells, CURRENT and every status read take it from here (an IN PROGRESS row's page words are `page`, bandAndRows):
 //   finished: COMPLETED or RETIRED; never started: QUEUED (its blockers, or the unfinished tasks it
 //   waits on after); live work (liveWork, but a quiet gate): WORKING · IN PROGRESS with its wait beside it, whatever
 //   blocks it (INT-TK421-1837), except a returned gate of a task another open task blocks (blockingTasks), which
@@ -3792,7 +3797,7 @@ function blockerNote(outcome, child, facts) {
 // controller's chore when the lead has none. What the whole task waits on (its UAT, a blocker met, a merge due beside a
 // blocked slice) is said after its jobs, as no slice's words.
 function taskBand(outcome, task, facts) {
-  const { rows, rowsSay, said, ...band } = bandAndRows(outcome, task, facts);
+  const { rows, rowsSay, said, more, ...band } = bandAndRows(outcome, task, facts);
   return band;
 }
 // The band, with `rowsSay`: whether the task's own open rows say all it waits on. Only WAIT_AGED reads it (diffAged).
@@ -3807,23 +3812,32 @@ function bandAndRows(outcome, task, facts) {
   const ofJob = job => ({ name: job.name, pr: (job.own ?? job.doc)?.pr?.number, built: jobsOf(child).worked(job.name).build?.pr });
   const beside = others.filter(isLive).map(job => ({ ...ofJob(job), live: true, ...besideWork(outcome, job.doc, facts) }));
   const chore = whole.chore ?? ['returned', 'quiet'].find(kind => beside.some(job => job.chore === kind)) ?? null;
-  const stepOf = ({ slice, pr, head }) => (pr === null ? `build returned at ${shortSha(head)}` : ownPrSteps().openStep(slice === null ? child : jobsOf(child).view(slice), facts, pr));
+  const cycles = facts.lanesOn(outcome.issue);
+  const openStep = ({ slice, pr }) => ownPrSteps().openStep(slice === null ? child : jobsOf(child).view(slice), facts, pr);
+  const stepOf = cycle => (cycle.pr === null ? `build returned at ${shortSha(cycle.head)}` : openStep(cycle).text);
   const jobs = require('./programme-lane-cycles.cjs').nameLanes({ lead: { ...ofJob(lead), reason: whole.reason, live: isLive(lead) && !whole.signOff }, beside,
-    cycles: facts.lanesOn(outcome.issue), stepOf, moving: [NOW_IN_PROGRESS, NOW_NEXT_UP].includes(whole.status), swapped: child !== task });
+    cycles, stepOf, moving: [NOW_IN_PROGRESS, NOW_NEXT_UP].includes(whole.status), swapped: child !== task });
   const due = lead.own && whole.status === NOW_BLOCKED ? ownPrSteps().mergeNote(lead.doc, facts).replace(/^; /, '') : '';
   const reason = [jobs, whole.task, jobs.includes(due) ? null : due].filter(Boolean).join('; ');
   // With more to say than the lead's own words, its rows are not all it waits on.
-  return withQuiet(outcome, child, facts, { ...whole, reason, chore, rowsSay: reason === band.reason && Boolean(band.rows || band.owner) });
+  const quiet = withQuiet(outcome, child, facts, { ...whole, reason, chore, rowsSay: reason === band.reason && Boolean(band.rows || band.owner) });
+  if (whole.status !== NOW_IN_PROGRESS || whole.signOff) return quiet;
+  // The page's own words (`page`): each lane by its pull request and step (laneWords), then what the whole task waits on and any
+  // live job with no lane, such as a returned plan. A row with no lane keeps its words, with no slice named.
+  const lanes = require('./programme-lane-cycles.cjs').laneWords(cycles, { jobs: jobsOf(child), workOf: view => jobWork(outcome, view, facts), stepOf: openStep });
+  const loose = [{ ...ofJob(lead), live: isLive(lead), reason: whole.reason }, ...beside].filter(job => job.live && !lanes.held.has(job.name)).map(job => job.reason);
+  const cell = cycles.length ? [lanes.text, whole.more, whole.task, note, ...loose] : [whole.reason, whole.task, ...beside.map(job => job.reason)];
+  return { ...quiet, page: withQuiet(outcome, child, facts, { ...whole, reason: [...new Set(cell.filter(Boolean))].join('; ') }, sgtShort(facts.now)).reason };
 }
 
 // The band with `quiet since <time>` at its reason's end where nobody worked on an IN PROGRESS row for the quiet limit
 // (programme-quiet.cjs quietBand): its last work is its Last Updated (lastUpdatedAt) or the newest sign of a live gate's chat.
 // A task that asks the owner for a decision, by any of its jobs, never gets one, at any age.
-function withQuiet(outcome, child, facts, band) {
+function withQuiet(outcome, child, facts, band, time = ms => `${sgtMinute(ms)} SGT`) {
   if (!child || band.status !== NOW_IN_PROGRESS || ownerAsk(child)) return band;
   const views = jobsOf(child).views().map(({ doc }) => doc);
   const signs = views.filter(view => journalsNeeded(outcome, view).length).flatMap(view => [journalAt(view, facts), sessionSignAt(view), launchAt(view)]);
-  return quietRule.quietBand(band, { live: views.map(view => jobWork(outcome, view, facts)), prs: views.map(view => view.pr), signs: [lastUpdatedAt(outcome, child), ...signs], now: facts.now, time: sgtMinute });
+  return quietRule.quietBand(band, { live: views.map(view => jobWork(outcome, view, facts)), prs: views.map(view => view.pr), signs: [lastUpdatedAt(outcome, child), ...signs], now: facts.now, time });
 }
 
 // What a live job does beside the one its task's row leads with: its work (jobWork), or why nothing is at work on it.
@@ -3860,7 +3874,8 @@ function wholeBand(outcome, child, facts, own = null) {
     // A running agent UAT is the whole task's work, never the slice's: the slice says its own step beside it.
     if (own && live.kind === 'agent_uat') return { status: NOW_IN_PROGRESS, reason: ownPrSteps().prStep(own, facts)?.text ?? besideWork(outcome, child, facts).reason, chore, atWork: true, task: [live.reason, blockerNote(outcome, child, facts)].filter(Boolean).join(', then ') };
     const then = ['gate', 'stopped'].includes(live.kind) ? afterLiveGate(outcome, child, facts) : live.kind === 'returned' ? null : blockerNote(outcome, child, facts);
-    return { status: NOW_IN_PROGRESS, reason: then ? `${live.reason}, then ${then}` : live.reason, chore, atWork: true };
+    const reason = then ? `${live.reason}, then ${then}` : live.reason;
+    return { status: NOW_IN_PROGRESS, reason, more: live.kind === 'agent_uat' ? reason : then && `then ${then}`, chore, atWork: true };
   }
   if (ownerAsk(child) === 'decision') {
     if (!waitsOnBlocker(child, facts.parent)) return { status: NOW_BLOCKED, reason: `Owner: ${ownerDecision(child)}${mergeNote()}` };
@@ -3912,7 +3927,11 @@ function wholeBand(outcome, child, facts, own = null) {
     // A free-text note beside them shows too (PR 1823 G2 L5): it is the controller's to clear. A free-text
     // lane wait (a slot wait written without a clause) shows once, as a lane wait, never as a note.
     const parts = [[ownWait, 'Own PR'], [entry => entry.lane, 'Lane wait'], [entry => !entry.wait && !entry.lane, 'Note']].map(([is, label]) => [label, waits.filter(is)]).filter(([, list]) => list.length);
-    return { status: idleBand(child, facts, live), reason: `${parts.map(([label, list]) => `${label}: ${list.map(entry => publicText(entry.text)).join('; ')}`).join('; ')}`, chore: waits.some(entry => !entry.wait && !entry.lane) ? 'note' : null };
+    // On the page the lane of a pull request says its own step, so a wait on that one is not said again.
+    const laned = new Set(facts.lanesOn(outcome.issue).map(cycle => cycle.pr));
+    const said = lists => lists.map(([label, list]) => `${label}: ${list.map(entry => publicText(entry.text)).join('; ')}`).join('; ');
+    const more = said(parts.map(([label, list]) => [label, list.filter(entry => !(ownWait(entry) && laned.has(entry.wait.target)))]).filter(([, list]) => list.length));
+    return { status: idleBand(child, facts, live), reason: said(parts), more, chore: waits.some(entry => !entry.wait && !entry.lane) ? 'note' : null };
   }
   // A quiet gate stays IN PROGRESS until the controller records the task still working, stopped (on
   // hold, its session closed, its gate interrupted) or blocked (any blocker), unless a fact comes first: what
@@ -3924,8 +3943,9 @@ function wholeBand(outcome, child, facts, own = null) {
   if (live?.kind === 'quiet' && !holding.length && child.lifecycle !== 'HOLD' && !fact) {
     return { status: NOW_IN_PROGRESS, reason: live.reason, chore: 'quiet', atWork: true, ...beside };
   }
-  const idle = waitReason(outcome, child, facts, { waits, fact });
-  return { status: idleBand(child, facts, live), reason: idle.text, chore: idle.chore, ...(idle.owner ? { owner: true } : {}), ...(idle.rows ? { rows: true } : {}), ...beside };
+  const notes = waits.filter(entry => !entry.wait && !entry.lane);
+  const idle = waitReason(outcome, child, facts, { notes, fact });
+  return { status: idleBand(child, facts, live), reason: idle.text, more: [(task && fact === task) || idle.chore === 'rows' ? idle.text : null, notes.length ? notesText(notes) : null].filter(Boolean).join('; '), chore: idle.chore, ...(idle.owner ? { owner: true } : {}), ...(idle.rows ? { rows: true } : {}), ...beside };
 }
 
 // The band of a started task, not blocked and with no sign-off due, that no session is at work on: ON HOLD while
@@ -3990,6 +4010,9 @@ function taskFact(outcome, child, facts, { waits, met, ower }) {
   return null;
 }
 
+// A task's free-text blockers, as its row and the controller's chore say them.
+const notesText = notes => `Note: ${notes.map(entry => publicText(entry.text)).join('; ')} (replace with a readable blocker)`;
+
 // Why a started task nobody is on waits, the first that applies: what it waits on (wholeBand `fact`), a
 // returned gate, on hold (holding the task is the controller's confirmation of a quiet gate, so it is no
 // chore: G2 L2 on PR 1733), its gate's state (session closed, assigned and never started, active with no
@@ -3997,7 +4020,7 @@ function taskFact(outcome, child, facts, { waits, met, ower }) {
 // still to tick (an open ROWS_UNTICKED, facts.rowsDue: the controller's chore), set back to planned, rows
 // set with only the owner's test rows left after a merge (the rows chore), rows left after a merge that no
 // merged PR settled (lane work: rows nobody built yet), else nobody on it.
-function waitReason(outcome, child, facts, { waits, fact }) {
+function waitReason(outcome, child, facts, { notes, fact }) {
   const lane = text => ({ text, chore: null });
   const chore = (text, kind) => ({ text, chore: kind });
   // Nothing but its own open rows says what it waits on (diffAged).
@@ -4015,15 +4038,14 @@ function waitReason(outcome, child, facts, { waits, fact }) {
     return chore(gate.state === 'ASSIGNED' ? `${role} assigned, not started` : `${role} active, no checkpoint`, 'quiet');
   }
   if (role && gate.state === 'INTERRUPTED') return lane(`${role} interrupted`);
-  const notes = waits.filter(entry => !entry.wait && !entry.lane);
-  if (notes.length) return chore(`Note: ${notes.map(entry => publicText(entry.text)).join('; ')} (replace with a readable blocker)`, 'note');
+  if (notes.length) return chore(notesText(notes), 'note');
   const count = child.private?.done_when;
   const left = [child.pr, ...(child.prs || [])].some(entry => entry?.state === 'MERGED') && count && count.ticked < count.total ? count.total - count.ticked : 0;
   if (left && facts.rowsDue?.has(outcome.issue)) return chore(`Merged; ${left} of ${count.total} rows not ticked`, 'rows');
   // A planned task with its task PR open, or one only merged work started, has not been set back (setBack).
   if (require('./programme-lane-cycles.cjs').setBack(child)) return rows(lane('Set back to planned'));
   const open = ownPrSteps().ownOpenPr(child, facts); // Its own open PR with no step read yet (prStep): checks or review.
-  if (open !== null) return lane(ownPrSteps().openStep(child, facts, open));
+  if (open !== null) return lane(ownPrSteps().openStep(child, facts, open).text);
   // A `You` row is the owner's own test, never build work (G2 M2 on PR 1888): rows set with only those left
   // stay the controller's rows chore. A page row cannot be told apart as the owner's.
   if (left && child.private?.rows && !rowsReader().rowsLeft(child.private.rows, { except: ['You'] }).length) return rows(chore(`Merged; ${left} of ${count.total} rows left: the owner's test`, 'rows'));
@@ -4338,8 +4360,10 @@ function ownerWaits(parent, children, owed = null) {
 
 // The Waiting on cell of a row: the status rule's reason (taskBand), `-` for a finished row.
 function waitingCell(outcome, child, facts) {
-  return taskBand(outcome, child, facts).reason;
+  return rowWords(taskBand(outcome, child, facts));
 }
+// What the page says of a row: its lanes and what the task waits on (bandAndRows `page`), else the rule's reason.
+const rowWords = band => band.page ?? band.reason;
 
 // The issue number a graph row names: its Child # cell.
 function graphRowIssue(line) {
@@ -4380,9 +4404,10 @@ function progressText(child) {
 // row's status counts the lanes on the task now, never the cap (#1808 row 193), and any other row's when it holds one, so the
 // page adds up to the lanes in use.
 function graphRow(outcome, child, issue, facts, at) {
-  const { status, reason } = taskBand(outcome, child, facts);
+  const band = taskBand(outcome, child, facts);
+  const { status } = band, words = rowWords(band);
   const progress = progressText(child);
-  const cell = !progress ? reason : reason === '-' ? progress : `${progress}, ${reason}`;
+  const cell = !progress ? words : words === '-' ? progress : `${progress}, ${words}`;
   const lanes = facts.lanesOn(outcome.issue).length;
   return { status, text: `|${taskName(outcome, issue, facts.titles)}|#${outcome.issue}|${status}${!lanes && status !== NOW_IN_PROGRESS ? '' : ` · ${lanes} ${lanes === 1 ? 'lane' : 'lanes'}`}|${cell}|${at === null ? '-' : sgtMinute(at)}|${queueCell(outcome, isFinished(outcome, child))}|` };
 }
@@ -4450,12 +4475,12 @@ function renderTraceBlockBody(number, comments = [], repository = '', handover =
 // this read (boardFacts).
 function renderCurrentBlockBody(parent, children, issues, now, board, facts) {
   const rows = graphOrder(parent, children, issues).map(outcome => ({ outcome, child: children.get(outcome.issue), band: taskBand(outcome, children.get(outcome.issue), facts) }));
-  // Only an open pull request is named, and not twice when nobody is at work and the reason names it.
+  // Only an open pull request is named, and not twice when the row's words name it.
   const named = reason => new Set([...String(reason).matchAll(/PR #(\d+)/g)].map(match => Number(match[1])));
   const openPr = row => (row.child.pr.number && ['OPEN', 'DRAFT'].includes(row.child.pr.state)
-    && (row.band.atWork || !named(row.band.reason).has(row.child.pr.number)) ? `PR #${row.child.pr.number}` : null);
+    && !named(rowWords(row.band)).has(row.child.pr.number) ? `PR #${row.child.pr.number}` : null);
   const working = rows.filter(row => row.band.status === NOW_IN_PROGRESS).map(row => `- ${[`#${row.outcome.issue} ${taskName(row.outcome, issues.get(row.outcome.issue), facts.titles)}`,
-    openPr(row), row.band.reason].filter(Boolean).join(' · ')}`);
+    openPr(row), rowWords(row.band)].filter(Boolean).join(' · ')}`);
   const holds = rows.filter(row => row.child && !isFinished(row.outcome, row.child) && row.band.status !== NOW_IN_PROGRESS
     && (row.band.status !== QUEUED || listsBlocker(row.child))).length;
   return [
