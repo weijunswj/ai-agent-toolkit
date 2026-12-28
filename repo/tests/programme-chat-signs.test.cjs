@@ -64,7 +64,7 @@ test('red-first (#1808 row 258): a pass on the controller\'s computer records th
   };
   const here = pass(false);
   assert.equal(here.stopped?.why, 'limit');
-  assert.match(here.page, /\|#1\|WORKING · IN PROGRESS · 1 lane\|G1 stopped at a usage limit since /);
+  assert.match(here.page, /\|#1\|WORKING · IN PROGRESS · 1 lane\|new build - G1, stopped at a usage limit(?: until [^|]+)?\|/);
   assert.equal(pass(true).stopped, undefined);
 });
 

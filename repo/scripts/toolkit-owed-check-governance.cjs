@@ -49,7 +49,8 @@ function governanceStarts(cache, tasks) {
 // request yet, frees one (the cache's `frees`): of those the one with the highest queue number is named, its chat keeping
 // its context for the assignment that goes on from there. With none, the entry says so and what does start the
 // governance gate (#1808 row 218). Lanes that cannot be read are the free-lane check's note. `liveLanes` reads the lane cap.
-// A chat on a task another open task blocks is left out: it takes no lane, so an interrupt frees none (#1808 row 257).
+// A task another open task blocks with nobody at work on it (the cache's `blocked`) is left out: it takes no lane, so an
+// interrupt frees none (#1808 row 257).
 // A lane already paused for that task (`paused`, toolkit-owed-check-paused.cjs) is enough: no second one is named.
 function governancePause({ cache, governed, liveLanes, paused = [] }) {
   if (!governed.length || !cache?.lanes || paused.some(entry => entry.for === governed[0])) return [];

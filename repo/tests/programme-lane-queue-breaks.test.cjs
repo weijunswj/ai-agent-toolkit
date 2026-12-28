@@ -110,10 +110,10 @@ const BREAKS = [
   ['whose fix', 'both tasks built it, the later one last', () => wakes(690, w => { launched(w, 260, 'g1-690'); shared2(w); w.pass(250, 690); launched(w, 250, 'g1-fix', { fix: 690 }); }), 'chat-g1-fix'],
   ['whose fix', 'no return says who made it', () => wakes(690, w => { launched(w, 260, 'g1-690'); w.pr(690, [250, 260]); w.pass(260, 690); }), 'chat-g1-690'],
   // programme-own-prs.cjs onOwnLane: a row speaks of its own lane, not of the other task's pull request.
-  ['whose words', 'the shared one waits to land, its own build has none yet', () => row(250, w => { shared(w); w.passed(260, 690); w.gate(250, 'G1', 'g1-own'); }), 'G1 starting'],
-  ['whose words', 'its own second one is in a fix round', () => row(250, w => { shared(w); w.built(250, 697, { tracks: 690, others: [697] }); w.reviewed(250, 697, 'FAIL'); w.gate(250, 'G1', 'g1-fix', { over: true, fix: 697 }); }), 'G1 starting (PR #697)'],
-  ['whose words', 'the builder\'s own row still says what its pull request waits for', () => row(260, w => { shared(w); w.passed(260, 690); w.gate(250, 'G1', 'g1-own'); }), 'Merge due: PR #690'],
-  ['whose words', 'a review nobody finished, on the task\'s own one', () => row(250, w => { shared(w); w.built(250, 697, { tracks: 690, others: [697] }); w.gate(250, 'G2', 'g2-697', { over: true }); w.ok('interrupt --issue 250 --reason lost'); }), 'G2 interrupted (PR #697)'],
+  ['whose words', 'the shared one waits to land, its own build has none yet', () => row(250, w => { shared(w); w.passed(260, 690); w.gate(250, 'G1', 'g1-own'); }), 'new build - G1'],
+  ['whose words', 'its own second one is in a fix round', () => row(250, w => { shared(w); w.built(250, 697, { tracks: 690, others: [697] }); w.reviewed(250, 697, 'FAIL'); w.gate(250, 'G1', 'g1-fix', { over: true, fix: 697 }); }), 'PR #697 - G1 fix'],
+  ['whose words', 'the builder\'s own row still says what its pull request waits for', () => row(260, w => { shared(w); w.passed(260, 690); w.gate(250, 'G1', 'g1-own'); }), 'PR #690 - merge due'],
+  ['whose words', 'a review nobody finished, on the task\'s own one', () => row(250, w => { shared(w); w.built(250, 697, { tracks: 690, others: [697] }); w.gate(250, 'G2', 'g2-697', { over: true }); w.ok('interrupt --issue 250 --reason lost'); }), 'PR #697 - G2 interrupted'],
   // programme-job-heads.cjs cyclesNow: what merged since the last pass holds no lane at a start.
   ['read live', 'the shared one merged, the other task\'s build goes on', () => atCap(1, w => { shared(w); w.gate(250, 'G1', 'g1-own'); w.merged(690); }), 'LANE_CAP'],
   ['read live', 'one of a task\'s two merged behind the other', () => atCap(1, w => { waiting(w); w.reopened(250, 'G1', 'g1-141'); w.built(250, 141, { fresh: false, tracks: 140, others: [141] }); w.merged(140); }), 'LANE_CAP'],

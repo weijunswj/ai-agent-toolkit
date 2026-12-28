@@ -891,3 +891,52 @@ test('the nightly audit pass reads every task, whatever changed', () => {
   assert.equal(audit.sweep.read, 3, JSON.stringify(audit.sweep));
   assert.ok(scheduled().sweep.read < 3);
 });
+
+// #1808 row 372: a write on one of two tasks that share a pull request drew a lane on its row, though the other's held it.
+// The break list of that place: each other row that names the pull request in a way of its own still leaves the drawing to a pass.
+const SHARED = { number: 140, state: 'OPEN', head: 'a'.repeat(40) };
+for (const [what, other, passDrew = null] of [
+  ['no step known', {}],
+  ['its merge due, as a pass drew it', {}, ['WORKING · IN PROGRESS · 1 lane', 'PR #140 - merge due']],
+  ['its checks running', { pr: { ...SHARED, checks: { state: 'PENDING', at_head: SHARED.head, required_total: 1, required_passed: 0 } } }],
+  ['its second lane, as a pass drew it', {}, ['WORKING · IN PROGRESS · 2 lanes', 'Progress: 1/2, new build - G1 / PR #140 - merge due; then waits on the host']],
+  ['a merge due on a blocked task, as a pass drew it', {}, ['BLOCKED · 1 lane', `Merge due: PR #140; waits on task #${TASK}`]],
+]) test(`red-first (row 372): a row whose pull request another open row names is left to a pass, so one lane is never drawn twice: ${what}`, () => {
+  const fx = fixture();
+  for (const [issue, extra] of [[LIVE, other], [TASK, {}]]) fx.store.mutate('child', issue, { writer: controller, parentDoc: fx.parent(), change: doc => ({ ...doc, lifecycle: 'ACTIVE', prs: [{ number: 140, state: 'OPEN', merge_sha: null }], ...extra, pr: { ...doc.pr, ...SHARED, ...extra.pr } }) });
+  const lanes = issue => Number(/· (\d+) lanes?\|/.exec(fx.page(PARENT).split('\n').find(line => line.includes(`|#${issue}|`)))?.[1] ?? 0);
+  const write = issue => fx.run(['update', '--issue', String(issue), '--patch', fx.patch({ next_action: `Executor: go on with #${issue}` })]).paint.parent;
+  const first = write(LIVE);
+  assert.equal(first.outcome, 'DONE', first.detail);
+  // Only a pass draws a merge due: its row is put on the page in its words.
+  if (passDrew) {
+    const page = fx.page(PARENT), { block } = state.findStateBlock(page), cells = rowOf(page, LIVE).split('|');
+    [cells[3], cells[4]] = passDrew;
+    fx.github.issues.get(PARENT).body = `${page.slice(0, block.start)}${state.renderBlock(block.body.replace(rowOf(page, LIVE), cells.join('|')), VERSION, state.BLOCK_NAME)}${page.slice(block.end)}`;
+  }
+  const drawn = lanes(LIVE), second = write(TASK);
+  assert.equal(second.outcome, 'SKIPPED');
+  assert.match(second.detail, /another task's row names the same pull request/);
+  assert.deepEqual([lanes(LIVE), lanes(TASK)], [drawn, 0]);
+  assert.equal(fx.child(TASK).pending_effects.length, 1, 'the next pass draws it');
+});
+
+// A row that counts no lane for the pull request cannot hold it, whatever its words name.
+const LANE_ROW = 'WORKING · IN PROGRESS · 1 lane';
+for (const [what, cells] of [
+  ['the words of its wait, no lane', ['BLOCKED', `Blocked: task #${TASK}: PR #140 lands the schema first`]],
+  ['its own idle pull request, no lane', ['BLOCKED', `Blocked: task #${TASK} holds the owner test: it opens there; PR #140 open: checks or review`]],
+  ['a wait beside a lane of its own', [LANE_ROW, 'Progress: 1/2, PR #150 - G1; then waits on the host: PR #140 lands first']],
+  ['a wait beside a plan', [LANE_ROW, `new plan - G0; then waits on task #${TASK}: PR #140 lands first`]],
+  ['a lane of a longer number', [LANE_ROW, 'PR #1400 - G2']],
+  ['a wait whose words look like a lane', [LANE_ROW, 'PR #150 - G1; then waits on the host / PR #140 - the old one']],
+]) test(`red-first (PR 2443 review L5): a row that names the pull request but counts no lane for it leaves nothing to a pass: ${what}`, () => {
+  const fx = fixture();
+  fx.store.mutate('child', TASK, { writer: controller, parentDoc: fx.parent(), change: doc => ({ ...doc, lifecycle: 'ACTIVE', prs: [{ number: 140, state: 'OPEN', merge_sha: null }], pr: { ...doc.pr, ...SHARED } }) });
+  const page = fx.page(PARENT), { block } = state.findStateBlock(page), drawn = rowOf(page, LIVE).split('|');
+  [drawn[3], drawn[4]] = cells;
+  fx.github.issues.get(PARENT).body = `${page.slice(0, block.start)}${state.renderBlock(block.body.replace(rowOf(page, LIVE), drawn.join('|')), VERSION, state.BLOCK_NAME)}${page.slice(block.end)}`;
+  const { outcome, detail } = fx.run(['update', '--issue', String(TASK), '--patch', fx.patch({ next_action: 'Executor: go on' })]).paint.parent;
+  assert.equal(outcome, 'DONE', detail);
+  assert.match(rowOf(fx.page(PARENT), TASK), /· 1 lane\|PR #140 - checks or review\|/);
+});
