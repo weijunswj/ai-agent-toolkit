@@ -51,7 +51,7 @@ const {
 const { CodexConfigLoadCheck } = require('./codex-config-load-check.cjs');
 
 const { appServerCandidates, runAppServerRequest } = require('./codex-app-server.cjs');
-const { quotedPath } = require('./toolkit-canonical-path.cjs');
+const { quotedPath } = require('./toolkit-printed-path.cjs');
 const TRANSIENT_CLEANUP_CODES = new Set(['EBUSY', 'ENOTEMPTY', 'EPERM']);
 const APPROVAL_BINDING_SCHEMA = 'ai-agent-toolkit.codex-config-proposal-approval.v2';
 

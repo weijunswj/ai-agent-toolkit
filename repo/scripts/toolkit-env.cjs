@@ -48,7 +48,7 @@ const {
   EnvStoreError, MAX_VALUE_BYTES, OUT_OF_TIME, PlatformStore, assertName, assertValue, nameProblem, runWindowsScript, supportReference,
 } = require('./toolkit-env-store.cjs');
 const editor = require('./toolkit-env-editor.cjs');
-const { quotedPath } = require('./toolkit-canonical-path.cjs');
+const { quotedPath } = require('./toolkit-printed-path.cjs');
 const { BackupError, EnvKeyBackup, PassphraseReader } = require('./toolkit-env-backup.cjs');
 const { EnvBackupCommands } = require('./toolkit-env-backup-commands.cjs');
 const {

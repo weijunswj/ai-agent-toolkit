@@ -43,7 +43,7 @@ const nodeFs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
-const { quotedPath } = require('./toolkit-canonical-path.cjs');
+const { quotedPath } = require('./toolkit-printed-path.cjs');
 
 class PermissionsError extends Error {
   constructor(stopped, next, exitCode = 1) { super(`Stopped: ${stopped} Next: ${next}`); this.exitCode = exitCode; }

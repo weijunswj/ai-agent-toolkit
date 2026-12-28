@@ -52,7 +52,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { afterReminders, senderOf, turnOpening } = require('./toolkit-message-sender.cjs');
 const { interrupted } = require('./toolkit-side-turns.cjs');
-const { quotedPath } = require('./toolkit-canonical-path.cjs');
+const { quotedPath } = require('./toolkit-printed-path.cjs');
 
 const START = /(?:^|__)start_session$/;
 const WINDOW_MS = 24 * 60 * 60 * 1000;

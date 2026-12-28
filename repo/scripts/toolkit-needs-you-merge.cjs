@@ -12,7 +12,7 @@
 //
 // It approves nothing. Only a tap on the app's merge card or a merge line the owner types does (toolkit-merge-hold.cjs).
 
-const { quotedPath } = require('./toolkit-canonical-path.cjs');
+const { quotedPath } = require('./toolkit-printed-path.cjs');
 
 // Where a repository keeps its version; the first one there counts.
 const VERSION_FILES = Object.freeze(['repo/contracts/toolkit-local-bridge/version.json', 'package.json']);

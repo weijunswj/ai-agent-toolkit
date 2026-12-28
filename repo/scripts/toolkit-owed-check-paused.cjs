@@ -10,7 +10,7 @@
 
 const path = require('node:path');
 const records = require('./toolkit-governance-parts.cjs');
-const { quotedPath } = require('./toolkit-canonical-path.cjs');
+const { quotedPath } = require('./toolkit-printed-path.cjs');
 
 const ISSUE = /^#?([1-9]\d{0,8})$/;
 const USAGE = 'Usage: toolkit-owed-check-hook.cjs pause <issue> --for <governance task> --because "<reason>", or resume <issue>';

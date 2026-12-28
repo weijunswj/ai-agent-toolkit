@@ -41,7 +41,7 @@ const os = require('node:os');
 const path = require('node:path');
 
 const { HOST_SESSION_VARIABLE, LAUNCHER_MARKERS } = require('./toolkit-governed-repo.cjs');
-const { quotedPath } = require('./toolkit-canonical-path.cjs');
+const { quotedPath } = require('./toolkit-printed-path.cjs');
 
 const CHAT_ID = /^local_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const SESSION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;

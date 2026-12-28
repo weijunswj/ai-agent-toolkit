@@ -52,7 +52,7 @@
 // ordinary title is not read.
 
 const fs = require('node:fs');
-const { quotedPath } = require('./toolkit-canonical-path.cjs');
+const { quotedPath } = require('./toolkit-printed-path.cjs');
 
 const TOOL = /^mcp__ccd_session__start_session$/;
 const TITLE_GATE = /^[ \t]*(?:\*\*)?G([012])\b/i;

@@ -33,7 +33,7 @@ const path = require('node:path');
 const { removeHeld, TIMEOUT_MS: HELD_WAIT_MS } = require('./toolkit-held-remove.cjs');
 const { CopiesRecordUnread } = require('./toolkit-skill-copies.cjs');
 const { hideSecrets } = require('./toolkit-secret-words.cjs');
-const { quotedPath } = require('./toolkit-canonical-path.cjs');
+const { quotedPath } = require('./toolkit-printed-path.cjs');
 
 const PLUGIN_ID = 'ai-agent-toolkit@ai-agent-toolkit-local';
 const MARKETPLACE = 'ai-agent-toolkit-local';

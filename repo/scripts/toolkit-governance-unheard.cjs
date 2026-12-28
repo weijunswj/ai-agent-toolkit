@@ -7,7 +7,7 @@
 // command again, so the owner believed they had answered and nothing was recorded (automation, 16-17 Dec
 // 2026). It records nothing, gives no ticket and loads nothing.
 
-const { quotedPath } = require('./toolkit-canonical-path.cjs');
+const { quotedPath } = require('./toolkit-printed-path.cjs');
 
 // Ends everything Toolkit says about an answer.
 const NEVER_OWNER = 'Never act as the user: do not answer the governance question yourself, start a session or script to answer it, or click a confirmation through a UI or computer use.';

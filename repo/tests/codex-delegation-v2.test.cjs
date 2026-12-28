@@ -8,7 +8,7 @@ const { spawnSync } = require('node:child_process');
 const test = require('node:test');
 
 const config = require('../scripts/codex-delegation-config.cjs');
-const { quotedPath } = require('../scripts/toolkit-canonical-path.cjs');
+const { quotedPath } = require('../scripts/toolkit-printed-path.cjs');
 
 // Every temp folder a test makes is removed after the file's tests, also when they fail.
 const tempFolders = [];

@@ -21,7 +21,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const childProcess = require('node:child_process');
-const { quotedWord } = require('./toolkit-canonical-path.cjs');
+const { quotedWord } = require('./toolkit-printed-path.cjs');
 
 const USAGE = 'Usage: node repo/scripts/workspace-residue-report.cjs [--repo <checkout>] [--base <ref>] [--budget-ms <n>] [--min-age-hours <n>] [--worktree <path>] [--json]';
 const DEFAULT_BUDGET_MS = 60000;

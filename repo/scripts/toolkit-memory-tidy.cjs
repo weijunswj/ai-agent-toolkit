@@ -121,7 +121,7 @@ const tombstones = require('./toolkit-memory-tidy-tombstones.cjs');
 const { countLines, linesAbove, quoteBelow, quoteContext, quoted, saidUnits, textsAt } = require('./toolkit-memory-tidy-words.cjs');
 const { VERDICTS, actionOf, ownerList, previewText, problemWords } = require('./toolkit-memory-tidy-text.cjs');
 const { writeMemoryTidy } = require('../../skills/github-program-reconciler/scripts/programme-attention-cache.cjs');
-const { quotedPath } = require('./toolkit-canonical-path.cjs');
+const { quotedPath } = require('./toolkit-printed-path.cjs');
 
 const ROOT = path.resolve(__dirname, '..', '..');
 const SCHEMA = 'toolkit-memory-tidy/3';

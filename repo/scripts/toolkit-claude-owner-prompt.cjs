@@ -22,7 +22,7 @@
 //   chat's transcript shows the owner sent it, else that nothing is started.
 
 const { afterReminders, blocksText, pointerTo, recordSoon } = require('./toolkit-message-sender.cjs');
-const { quotedPath } = require('./toolkit-canonical-path.cjs');
+const { quotedPath } = require('./toolkit-printed-path.cjs');
 
 // The one list of what is not the owner's message, for every prompt hook: the wrappers the app puts around what it or
 // another session wrote, and the openings of the texts it writes as plain words (its notice about another session, that
