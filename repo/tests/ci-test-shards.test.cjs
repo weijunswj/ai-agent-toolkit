@@ -405,20 +405,23 @@ test('the hook pack groups of each system cover every corpus host case exactly o
 // #2249 row 14: closure-powershell+merge-auto took 423.1 s of its 420 s on main with every case passing (Validate run
 // 51281152846), and nothing said the group could not fit on a slow runner. Row 16: the times are the ones
 // measure-hook-pack-times.cjs read from every full run of the days it records, never typed: the typed ones missed
-// slower runs, and with those fault+issue-closure came to 95% of its budget.
-const { loadTimes } = require('../scripts/measure-hook-pack-times.cjs');
+// slower runs, and with those fault+issue-closure came to 95% of its budget. Row 131: rows added since the times were
+// recorded count too, or a group they fill turns red only when somebody measures again.
+const { corpusCases, loadTimes } = require('../scripts/measure-hook-pack-times.cjs');
 test('red-first: every Windows hook pack group stays under 90% of its budget with each family at its slowest', () => {
   const families = [...new Set(shards.HOOK_PACK_WINDOWS_GROUPS.flatMap(group => group.split('+')))].sort();
-  const slowest = loadTimes().windows;
-  assert.deepEqual(Object.keys(slowest).sort(), families, 'each family has its slowest measured time');
+  const recorded = loadTimes().windows;
+  assert.deepEqual(Object.keys(recorded).sort(), families, 'each family has its slowest measured time');
+  const today = corpusCases();
+  const slowest = family => { const { seconds: kept, measured, cases, share = 1 } = recorded[family]; return Math.max(kept, measured * share * today[family] / cases); };
   const budget = Number(/hook-pack-windows:[\s\S]*?--budget-seconds (\d+)/.exec(WORKFLOW)[1]);
   assert.equal(budget, 420, 'the budget is not raised to make a group fit');
   // A Windows runner has four processors, so the pack runs two rows at a time; its own start and end add 2%.
-  const seconds = group => group.split('+').reduce((sum, family) => sum + slowest[family].seconds, 0) / 2 * 1.02;
+  const seconds = group => group.split('+').reduce((sum, family) => sum + slowest(family), 0) / 2 * 1.02;
   const over = groups => groups.filter(group => seconds(group) >= 0.9 * budget);
   assert.deepEqual(over(shards.HOOK_PACK_WINDOWS_GROUPS), []);
-  const tooLong = ['closure-powershell+merge-auto', 'fault+issue-closure', 'closure-shell+fault-stall-screen', 'governance-session+merge-launch'];
-  assert.deepEqual(over(tooLong), tooLong, 'the grouping that turned main red, the one the typed times let through, and the two that one train of new rows filled');
+  const tooLong = ['closure-powershell+merge-auto', 'closure-shell+fault-stall-screen', 'governance-session+merge-launch', 'fault-stall-closure+fault-stall-screen', 'fault-stall+fault-stall-screen'];
+  assert.deepEqual(over(tooLong), tooLong, 'the grouping that turned main red, the two that one train of new rows filled, and two that the older times let through');
 });
 
 // Red before: GitHub cuts a check name after 100 characters, and a hook-pack job's name held all the families of its
@@ -638,7 +641,7 @@ function assertValidateGuard(WORKFLOW) {
     ['the hook pack dropped on Windows', WORKFLOW.replace('    runs-on: windows-latest\n    timeout-minutes: 15', '    runs-on: ubuntu-latest\n    timeout-minutes: 15')],
     ['the Windows pack job removed', WORKFLOW.replace(/\n  hook-pack-windows:\n[\s\S]*?(?=\n  issue-closure:\n)/, '')],
     ['the closure matrix family dropped', WORKFLOW.replace('families: closure-matrix+fault-stall-screen', 'families: fault-stall-screen')],
-    ['a Windows family dropped', WORKFLOW.replace('families: fault-stall+merge-folder\n', 'families: fault-stall\n')],
+    ['a Windows family dropped', WORKFLOW.replace('families: fault-stall+gate-chat\n', 'families: fault-stall\n')],
     ['a Windows family duplicated', WORKFLOW.replace('families: push\n', 'families: push+merge\n')],
     ['a Windows group dropped', WORKFLOW.replace('          - name: push\n            families: push\n', '')],
     ['the Windows group left unquoted for PowerShell', WORKFLOW.replace('--family "${{ matrix.pack.families }}" --budget-seconds 420', '--family ${{ matrix.pack.families }} --budget-seconds 420')],
