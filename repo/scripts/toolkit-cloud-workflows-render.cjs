@@ -21,7 +21,6 @@ const crypto = require('node:crypto');
 
 const TOOLKIT_REPOSITORY = 'weijunswj/ai-agent-toolkit';
 const TOOLKIT_PATH = '.toolkit';
-const CHECKOUT = 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1';
 // A copy from before LAYOUT 1 has no layout field and pins every Toolkit checkout to the marker's
 // commit; it still parses, so it reads as outdated, never as unmanaged.
 const MARKER = /^# AI-AGENT-TOOLKIT:cloud-workflows:RENDERED ([a-z-]+) toolkit=([0-9a-f]{40}) sha256=([0-9a-f]{12})(?: layout=([1-9][0-9]{0,3}))?$/m;
@@ -51,19 +50,29 @@ function replaceOnce(text, from, to, what) {
   return text.slice(0, at) + to + text.slice(at + from.length);
 }
 
-const RUN_COMMIT_CHECKOUT = '      - name: Check out this run\'s commit\n        uses: ' + CHECKOUT + '\n        with:\n          ref: ${{ github.sha }}\n          persist-credentials: false\n';
+// The checkout action as the template pins it, for the checkouts a render adds: the template is the one
+// place that names the commit, so an update of the action there needs no change here. Every spelling of a
+// checkout counts, and null, which stops the render, is the answer unless all of them are the one plain
+// line with the same full commit and version.
+function checkoutPin(source) {
+  const [pin, ...others] = new Set([...source.matchAll(/^[^#\n]*\buses["']?\s*:\s*(["']?actions\/checkout\b[^\n]*)$/gim)].map(([, value]) => value));
+  return !others.length && /^actions\/checkout@[0-9a-f]{40} # v\d+\.\d+\.\d+$/.test(pin) ? pin : null;
+}
 
 function renderBody(id, source, ci) {
+  const checkout = checkoutPin(source);
+  if (!checkout) throw new InstallError(`the Toolkit's workflow changed shape (${id}'s checkouts do not all name the same full commit and version); the render needs an update.`);
+  const runCommitCheckout = '      - name: Check out this run\'s commit\n        uses: ' + checkout + '\n        with:\n          ref: ${{ github.sha }}\n          persist-credentials: false\n';
   const toolkitScript = `        with:\n          repository: ${TOOLKIT_REPOSITORY}\n          ref: ${TOOLKIT_REF}\n          path: ${TOOLKIT_PATH}\n`;
-  const toolkitCheckout = '      - name: Check out the Toolkit\n        uses: ' + CHECKOUT + '\n' + toolkitScript + '          persist-credentials: false\n';
+  const toolkitCheckout = '      - name: Check out the Toolkit\n        uses: ' + checkout + '\n' + toolkitScript + '          persist-credentials: false\n';
   let text = source;
   if (id === 'programme-sweep') {
-    text = replaceOnce(text, RUN_COMMIT_CHECKOUT, `${RUN_COMMIT_CHECKOUT}\n${toolkitCheckout}`, 'sweep checkout');
-    text = replaceOnce(text, '      - name: Check out the follow-up script\n        uses: ' + CHECKOUT + '\n        with:\n          ref: ${{ github.sha }}\n',
-      '      - name: Check out the follow-up script\n        uses: ' + CHECKOUT + '\n' + toolkitScript, 'follow-up checkout');
+    text = replaceOnce(text, runCommitCheckout, `${runCommitCheckout}\n${toolkitCheckout}`, 'sweep checkout');
+    text = replaceOnce(text, '      - name: Check out the follow-up script\n        uses: ' + checkout + '\n        with:\n          ref: ${{ github.sha }}\n',
+      '      - name: Check out the follow-up script\n        uses: ' + checkout + '\n' + toolkitScript, 'follow-up checkout');
   } else {
-    text = replaceOnce(text, '      - name: Check out the gate from main\n        uses: ' + CHECKOUT + '\n        with:\n          ref: main\n',
-      '      - name: Check out the gate from the Toolkit\n        uses: ' + CHECKOUT + '\n' + toolkitScript, 'gate checkout');
+    text = replaceOnce(text, '      - name: Check out the gate from main\n        uses: ' + checkout + '\n        with:\n          ref: main\n',
+      '      - name: Check out the gate from the Toolkit\n        uses: ' + checkout + '\n' + toolkitScript, 'gate checkout');
     if (ci) {
       text = replaceOnce(text, '    workflows: [Validate]\n', `    workflows: [${JSON.stringify(ci.name)}]\n`, 'gate CI trigger');
       text = replaceOnce(text, '          CI_WORKFLOW: validate.yml\n', `          CI_WORKFLOW: ${ci.file}\n`, 'gate CI workflow');
@@ -86,4 +95,4 @@ function render(id, source, commit, input = null) {
   return `# AI-AGENT-TOOLKIT:cloud-workflows:RENDERED ${id} toolkit=${commit} sha256=${bodyHash(body)} layout=${LAYOUT}\n${body}`;
 }
 
-module.exports = Object.freeze({ TOOLKIT_REPOSITORY, TOOLKIT_PATH, TOOLKIT_REF, LAYOUT, MARKER, SHA, InstallError, normalise, withoutPins, bodyHash, render });
+module.exports = Object.freeze({ TOOLKIT_REPOSITORY, TOOLKIT_PATH, TOOLKIT_REF, LAYOUT, MARKER, SHA, InstallError, normalise, withoutPins, bodyHash, checkoutPin, render });

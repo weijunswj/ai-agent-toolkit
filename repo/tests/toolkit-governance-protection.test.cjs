@@ -846,7 +846,7 @@ const SERVICE_OPTIONS = [
   '      CI: "true"',
   '    steps:',
   '      - name: Check out repository',
-  '        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1',
+  '        uses: actions/checkout@0123456789abcdef0123456789abcdef01234567 # v7.0.1',
   '        with:',
   '          ref: ${{ github.event.pull_request.head.sha || github.sha }}',
   '      - name: Script',
@@ -1201,6 +1201,7 @@ test('P-25: P4 accepts the pinned .toolkit aggregate only beside a Toolkit check
   const renderer = require(path.join(scripts, 'toolkit-tests-workflow.cjs'));
   const { testConfig } = require('./support/test-config-fixture.cjs');
   const template = fs.readFileSync(path.join(__dirname, '..', '..', renderer.TEMPLATE_REL), 'utf8').replace(/\r\n/g, '\n');
+  const pin = require(path.join(scripts, 'toolkit-cloud-workflows-render.cjs')).checkoutPin(template);
   const commit = '0123456789abcdef0123456789abcdef01234567';
   const pinned = renderer.render(template, testConfig(), { commit, pinned: true });
   const [before, testsJob] = [pinned.slice(0, pinned.indexOf('\n  tests:\n')), pinned.slice(pinned.indexOf('\n  tests:\n'))];
@@ -1208,7 +1209,7 @@ test('P-25: P4 accepts the pinned .toolkit aggregate only beside a Toolkit check
   const verdict = job => protection.producerVerdict(['tests'], [{ file: 'toolkit-tests.yml', workflow: protection.readWorkflow(`${before}${job}`) }], 'main').P4;
   assert.equal(verdict(testsJob).status, 'ok', verdict(testsJob).details.join('\n'));
   assert.equal(verdict(testsJob.replace(/\n/g, '\r\n')).status, 'ok', 'CRLF copy');
-  const checkout = `      - name: Check out the Toolkit\n        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1\n        with:\n          repository: weijunswj/ai-agent-toolkit\n          ref: ${commit}\n          path: .toolkit\n          persist-credentials: false\n`;
+  const checkout = `      - name: Check out the Toolkit\n        uses: ${pin}\n        with:\n          repository: weijunswj/ai-agent-toolkit\n          ref: ${commit}\n          path: .toolkit\n          persist-credentials: false\n`;
   assert.ok(testsJob.includes(checkout), 'the render has the checkout these cases change');
   const aggregate = '      - name: Check every job passed\n';
   const without = testsJob.replace(`${checkout}\n`, '');
@@ -1221,8 +1222,8 @@ test('P-25: P4 accepts the pinned .toolkit aggregate only beside a Toolkit check
     'another repository': testsJob.replace('repository: weijunswj/ai-agent-toolkit', 'repository: someone-else/ai-agent-toolkit'),
     'no repository': testsJob.replace('          repository: weijunswj/ai-agent-toolkit\n', ''),
     'another path': testsJob.replace('path: .toolkit', 'path: toolkit'),
-    'checkout action by tag': testsJob.replace('actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1\n        with:\n          repository', 'actions/checkout@v7\n        with:\n          repository'),
-    'another action': testsJob.replace('actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1\n        with:\n          repository', 'someone/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1\n        with:\n          repository'),
+    'checkout action by tag': testsJob.replace(`${pin}\n        with:\n          repository`, 'actions/checkout@v7\n        with:\n          repository'),
+    'another action': testsJob.replace(`${pin}\n        with:\n          repository`, 'someone/checkout@0123456789abcdef0123456789abcdef01234567\n        with:\n          repository'),
     'checkout after the aggregate': `${without}\n${checkout}`,
     'a second checkout into .toolkit': testsJob.replace(aggregate, `${checkout.replace(`ref: ${commit}`, 'ref: main').replace('Check out the Toolkit', 'Again')}\n${aggregate}`),
     'a flow-mapping with': testsJob.replace(`        with:\n          repository: weijunswj/ai-agent-toolkit\n          ref: ${commit}\n          path: .toolkit\n          persist-credentials: false\n`, `        with: {repository: weijunswj/ai-agent-toolkit, ref: ${commit}, path: .toolkit}\n`),
@@ -1259,7 +1260,7 @@ test('P-25: P4 accepts the pinned .toolkit aggregate only beside a Toolkit check
   }
   // A checkout into a folder below .toolkit, or into .Toolkit (one folder on Windows), replaces part
   // of the Toolkit's files; a block-scalar input is skipped unread, so it is never taken as a value.
-  const second = path => testsJob.replace(aggregate, `      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1\n        with:\n          repository: someone-else/scripts\n          path: ${path}\n\n${aggregate}`);
+  const second = path => testsJob.replace(aggregate, `      - uses: actions/checkout@0123456789abcdef0123456789abcdef01234567\n        with:\n          repository: someone-else/scripts\n          path: ${path}\n\n${aggregate}`);
   for (const below of ['.toolkit/repo', '.toolkit/repo/scripts', '.Toolkit', '.toolkit\\repo', '.\\.toolkit']) {
     assert.match(verdict(second(below)).details.join('\n'), /2 steps check out into \.toolkit/, below);
   }
@@ -1378,7 +1379,7 @@ const WEEKLY = [
   '      issues: write',
   '    steps:',
   '      - name: Check out repository',
-  '        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1',
+  '        uses: actions/checkout@0123456789abcdef0123456789abcdef01234567 # v7.0.1',
   '        with: {}',
   '      - name: Check',
   '        env: { }',
