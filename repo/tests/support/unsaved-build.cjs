@@ -1,7 +1,7 @@
 'use strict';
 
 // One builder's folder for the unsaved-work tests (repo/tests/toolkit-unsaved-work.test.cjs and
-// toolkit-owed-check-unsaved.test.cjs): a real governed repository with a local bare remote, on its own branch, and the
+// unsaved-builds-scene.cjs): a real governed repository with a local bare remote, on its own branch, and the
 // chat bound to it. Times are given as minutes before `now`. Beside it, what the two tables of cases share.
 
 const assert = require('node:assert/strict');
@@ -14,6 +14,7 @@ const { spawnSync } = require('node:child_process');
 const support = require('../toolkit-governed-fixture-support.cjs');
 const checkpoint = require('../../../skills/github-program-reconciler/scripts/programme-checkpoint.cjs');
 const { defaultRunGit } = require('../../scripts/toolkit-governance-binding.cjs');
+const { gitDirs } = require('../../scripts/toolkit-push-destinations.cjs');
 const hook = require('../../scripts/toolkit-programme-checkpoint-hook.cjs');
 const { UnsavedWork, memoryOf } = require('../../scripts/toolkit-unsaved-work.cjs');
 
@@ -28,13 +29,38 @@ function git(folder, args, env = {}) {
   return run.stdout.trim();
 }
 
-// The repository every fixture is a copy of: a base commit on main, pushed, and an empty branch. Made once per file, since
-// each git call takes a while on a busy computer.
-let template = null;
-function templateOf(name) {
-  if (template) return template;
-  template = fs.mkdtempSync(path.join(os.tmpdir(), 'unsaved-template-'));
-  process.on('exit', () => fs.rmSync(template, { recursive: true, force: true, maxRetries: 5 }));
+// The commit a ref of the checkout `folder` is at, read from its git files: starting git to ask takes far longer.
+function refOf(folder, ref = 'HEAD') {
+  const { gitDir, common } = gitDirs(folder);
+  const text = fs.readFileSync(path.join(ref === 'HEAD' ? gitDir : common, ...ref.split('/')), 'utf8').trim();
+  if (text.startsWith('ref: ')) return refOf(folder, text.slice(5));
+  assert.match(text, /^[0-9a-f]{40}$/, `${ref} in ${folder}`);
+  return text;
+}
+
+// One commit of `file`, `minutesAgo` before `now`.
+function commitIn(work, now, minutesAgo, file = 'work.txt', message = `Change ${file}`) {
+  fs.writeFileSync(path.join(work, file), `${file} ${minutesAgo}\n`);
+  git(work, ['add', '--', file]);
+  const date = new Date(now - minutesAgo * MINUTE).toISOString();
+  git(work, ['commit', '--quiet', '-m', message], { GIT_COMMITTER_DATE: date, GIT_AUTHOR_DATE: date });
+}
+
+// The folders every fixture is a copy of, each made once per file, since each git call takes a while on a busy computer. No
+// test gets one of these itself, so none can change what the next one starts from.
+const templates = new Map();
+process.on('exit', () => { for (const template of templates.values()) fs.rmSync(template, { recursive: true, force: true, maxRetries: 5 }); });
+function templateOf(key, make) {
+  if (!templates.has(key)) {
+    const template = fs.mkdtempSync(path.join(os.tmpdir(), 'unsaved-template-'));
+    make(template);
+    templates.set(key, template);
+  }
+  return templates.get(key);
+}
+
+// A base commit on main, pushed, and an empty branch.
+const baseOf = name => templateOf(name, template => {
   const [work, home] = [path.join(template, 'work'), path.join(template, 'home')];
   fs.mkdirSync(home);
   support.makeGoverned(work, name, { home });
@@ -50,24 +76,27 @@ function templateOf(name) {
   git(work, ['push', '--quiet', 'origin', 'main']);
   git(work, ['symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/main']);
   git(work, ['switch', '--quiet', '-c', BRANCH]);
-  return template;
-}
+  // Git's own example hooks are most of a new repository's files, and it never runs them.
+  for (const hooks of [path.join(work, '.git', 'hooks'), path.join(template, 'remote.git', 'hooks')]) {
+    for (const file of fs.readdirSync(hooks).filter(each => each.endsWith('.sample'))) fs.rmSync(path.join(hooks, file));
+  }
+});
+// The same with one commit, `minutesAgo` old, that is only here.
+const committedOf = (name, now, minutesAgo) => templateOf(`${name} ${now} ${minutesAgo}`, template => {
+  fs.cpSync(baseOf(name), template, { recursive: true });
+  commitIn(path.join(template, 'work'), now, minutesAgo);
+});
 
-// `now` is the tests' clock: ages are counted back from it.
-function builderFolder(t, { now = Date.now(), name = 'unsaved' } = {}) {
+// `now` is the tests' clock: ages are counted back from it. With `committed` the folder starts with one commit that many
+// minutes old.
+function builderFolder(t, { now = Date.now(), name = 'unsaved', committed = null } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'unsaved-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5 }));
-  fs.cpSync(templateOf(name), dir, { recursive: true });
+  fs.cpSync(committed === null ? baseOf(name) : committedOf(name, now, committed), dir, { recursive: true });
   const [work, remote, own] = ['work', 'remote.git', 'home'].map(part => path.join(dir, part));
   const fx = {
     dir, work, remote, home: own, now,
-    commit(minutesAgo, file = 'work.txt', { message = `Change ${file}` } = {}) {
-      fs.writeFileSync(path.join(work, file), `${file} ${minutesAgo}\n`);
-      git(work, ['add', '--', file]);
-      const date = new Date(now - minutesAgo * MINUTE).toISOString();
-      git(work, ['commit', '--quiet', '-m', message], { GIT_COMMITTER_DATE: date, GIT_AUTHOR_DATE: date });
-      return git(work, ['rev-parse', 'HEAD']);
-    },
+    commit(minutesAgo, file, { message } = {}) { commitIn(work, now, minutesAgo, file, message); return refOf(work); },
     // The file's time is the tests' clock too: the disk's own stays behind when a run moves only Node's clock.
     write(file, text = 'text\n') {
       const full = path.join(work, file);
@@ -75,7 +104,7 @@ function builderFolder(t, { now = Date.now(), name = 'unsaved' } = {}) {
       fs.writeFileSync(full, text);
       fs.utimesSync(full, new Date(now), new Date(now));
     },
-    push() { return git(work, ['push', '--quiet', 'origin', git(work, ['branch', '--show-current'])]); },
+    push() { return git(work, ['push', '--quiet', 'origin', 'HEAD']); },
     git: (...args) => git(work, args),
     remoteHas: ref => spawnSync('git', ['-C', remote, 'rev-parse', '--verify', '--quiet', `refs/heads/${ref}`], { encoding: 'utf8', windowsHide: true }).stdout.trim() || null,
     // The chat's binding as `programme.cjs bind` writes it.
@@ -107,4 +136,4 @@ function told(fx, event, { later = 0, input = {}, ...deps } = {}) {
 }
 const builder = (t, minutes) => { const fx = builderFolder(t).bind(CHAT); fx.commit(minutes); return fx; };
 
-module.exports = Object.freeze({ BRANCH, CHAT, GOVERNED, MINUTE, builder, builderFolder, check, failing, look, told });
+module.exports = Object.freeze({ BRANCH, CHAT, GOVERNED, MINUTE, builder, builderFolder, check, failing, look, refOf, told });

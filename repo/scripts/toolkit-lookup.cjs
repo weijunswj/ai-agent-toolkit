@@ -29,7 +29,7 @@ const { DisposableCopy } = require('./toolkit-lookup-copy.cjs');
 const { Lookup } = require('./toolkit-lookup-finder.cjs');
 const { ownName } = require('./toolkit-lookup-records.cjs');
 const { lineOf, linesWithin, minuteOf, plainLine } = require('./toolkit-lookup-lines.cjs');
-const quotedPath = at => require('./toolkit-printed-path.cjs').quotedPath(at);
+const quotedPath = at => { try { return require('./toolkit-printed-path.cjs').quotedPath(at); } catch { return `"${at}"`; } };
 
 // The command's own answers are read once, on request, so they may be longer than the message hook's.
 const ANSWER_BYTES = 6000;

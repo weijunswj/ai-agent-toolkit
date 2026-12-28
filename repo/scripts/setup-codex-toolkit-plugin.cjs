@@ -19,8 +19,8 @@ const { captureCodexConfigSnapshot } = require('./codex-delegation-backup.cjs');
 const { backupRoot: codexBackupRoot } = require('./codex-delegation-common.cjs');
 const { installedProblems } = require('./toolkit-installed-files.cjs');
 const { say } = require('./toolkit-secret-words.cjs');
-const quotedPath = at => require('./toolkit-printed-path.cjs').quotedPath(at);
-const quotedWord = at => require('./toolkit-printed-path.cjs').quotedWord(at);
+const quotedPath = at => { try { return require('./toolkit-printed-path.cjs').quotedPath(at); } catch { return `"${at}"`; } };
+const quotedWord = at => { try { return require('./toolkit-printed-path.cjs').quotedWord(at); } catch { return `"${at}"`; } };
 
 const TOOLKIT_PLUGIN_NAME = 'ai-agent-toolkit';
 const TOOLKIT_MARKETPLACE_NAME = 'ai-agent-toolkit-local';

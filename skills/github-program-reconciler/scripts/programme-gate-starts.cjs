@@ -29,7 +29,7 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const cache = require('./programme-attention-cache.cjs');
-const quotedPath = at => require('../../../repo/scripts/toolkit-printed-path.cjs').quotedPath(at);
+const quotedPath = at => { try { return require('../../../repo/scripts/toolkit-printed-path.cjs').quotedPath(at); } catch { return `"${at}"`; } };
 
 const PROGRAMME = path.join(__dirname, 'programme.cjs');
 const REPO_SCRIPTS = path.join(__dirname, '..', '..', '..', 'repo', 'scripts');

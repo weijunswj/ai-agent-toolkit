@@ -248,7 +248,7 @@ function wentOn(file, sessionId, sinceMs) {
 // Whether a brief holds the started session at its first turn (its `First turn:` line names READY); any
 // other wording holds nothing, so its record is owed. One reader, shared with the route check.
 const { heldBrief } = require('./toolkit-gate-brief.cjs');
-const quotedPath = at => require('./toolkit-printed-path.cjs').quotedPath(at);
+const quotedPath = at => { try { return require('./toolkit-printed-path.cjs').quotedPath(at); } catch { return `"${at}"`; } };
 
 // The session a message was sent to: its id, the name or title the app gave it, or that title with the
 // `[ref]` the agent listing adds. A message with no text (a bare idle subscription) sends nothing on.
