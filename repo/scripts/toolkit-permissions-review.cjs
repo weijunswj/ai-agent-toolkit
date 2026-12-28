@@ -37,7 +37,7 @@ const crypto = require('node:crypto');
 const nodeFs = require('node:fs');
 const path = require('node:path');
 const { RETIRED_SCRIPTS, nodeScript, shippedScripts, oldToolkitLine } = require('./toolkit-permissions.cjs');
-const { quotedPath } = require('./toolkit-printed-path.cjs');
+const quotedPath = at => require('./toolkit-printed-path.cjs').quotedPath(at);
 
 const CLASS_ORDER = Object.freeze(['risky', 'dead', 'own']);
 const LETTER = Object.freeze({ risky: 'R', dead: 'D', own: 'Y' });

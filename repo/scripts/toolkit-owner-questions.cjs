@@ -35,7 +35,7 @@ const path = require('node:path');
 const { KEEP_MS, NumberedFiles } = require('./toolkit-numbered-files.cjs');
 const { isBlank } = require('./toolkit-own-words.cjs');
 const { ATX_HEADING, fenceStep, needsYouRest, numberedItem, replyLines } = require('./toolkit-needs-you-list.cjs');
-const { quotedPath } = require('./toolkit-printed-path.cjs');
+const quotedPath = at => { try { return require('./toolkit-printed-path.cjs').quotedPath(at); } catch { return `"${at}"`; } };
 
 const SCHEMA = 'toolkit.owner-question.v1';
 // A question is kept and shown whole, never cut: two long ones that start alike would read as one.

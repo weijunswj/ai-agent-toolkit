@@ -43,7 +43,7 @@ const takeoverWork = require('./programme-takeover-work.cjs');
 const takeoverSteps = require('./programme-takeover-steps.cjs');
 const { readersReady } = require('./programme-readers.cjs');
 const { WriterStanding, firstCounted, lastCounted, writes } = require('./writer-standing.cjs');
-const { quotedPath } = require('../../../repo/scripts/toolkit-printed-path.cjs');
+const quotedPath = at => require('../../../repo/scripts/toolkit-printed-path.cjs').quotedPath(at);
 
 const { ProgrammeError } = state;
 const escapeRegExp = text => String(text).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');

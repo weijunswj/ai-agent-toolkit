@@ -15,6 +15,10 @@ const { GitBash } = require('../scripts/toolkit-git-bash.cjs');
 const residue = require('../scripts/workspace-residue-report.cjs');
 const { ToolkitEnv } = require('../scripts/toolkit-env.cjs');
 const { git, world } = require('./support/cleanup-world.cjs');
+const codex = require('./support/fake-codex-cli.cjs');
+const { facts, running } = require('./support/landing-facts.cjs');
+const { fixture } = require('./support/merge-train-fixture.cjs');
+const train = require('../scripts/toolkit-merge-train.cjs');
 
 const WINDOWS = process.platform === 'win32';
 const ps = program => ({ program, argv: line => ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(line, 'utf16le').toString('base64')] });
@@ -105,18 +109,88 @@ test('red-first: the line that opens the key window finds the script, whatever t
   }
 });
 
-test('no Toolkit script puts a path in double quotes itself in a command it prints', () => {
-  const root = path.resolve(__dirname, '..', '..');
-  const files = execFileSync('git', ['-C', root, 'ls-files', '-z', '--', 'repo/scripts/*.cjs', 'skills/*.cjs'], { encoding: 'utf8', windowsHide: true }).split('\0').filter(file => file && fs.existsSync(path.join(root, file)));
+const root = path.resolve(__dirname, '..', '..');
+// What the shell hands on of the words in a printed command, as the program would get them.
+const wordsIn = (t, shell, words) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tk-words-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const show = path.join(dir, 'show.cjs');
+  fs.writeFileSync(show, 'console.log(Buffer.from(JSON.stringify(process.argv.slice(2))).toString("base64"));');
+  const ran = runs(shell, `node ${quotedPath(show)} ${words}\n`, dir);
+  assert.equal(ran.status, 0, ran.error?.message || ran.stderr);
+  return JSON.parse(Buffer.from(ran.stdout.trim(), 'base64').toString());
+};
+
+test('red-first: the join step that find of the merge train prints names the file it wrote', { timeout: 120000 }, (t) => {
+  const f = fixture(t);
+  const [one, two] = [f.branch('pr-1', { 'b.txt': 'b\n' }), f.branch('pr-2', { 'c.txt': 'c\n' })];
+  const live = facts(f, { ready: [2], trains: [{ pr: 50, branch: 'toolkit-train/one', members: [1] }], main: running, heads: { 1: one, 2: two, 50: one } });
+  // An ordinary path of this computer, and one with all that a shell reads.
+  for (const name of ['found.json', 'my $HOME `two`.json']) {
+    const out = path.join(f.root, name);
+    const { next } = train.run(['find', '--out', out, '--live', live], f.repo, f.opts);
+    const add = / join --manifest <[^>]+> (--add .+?); push it/.exec(next[0]);
+    assert.ok(add, next[0]);
+    for (const [shellName, shell] of Object.entries(SHELLS)) if (!missing(shell)) assert.deepEqual(wordsIn(t, shell, add[1]), ['--add', out], `${shellName}: ${add[1]}`);
+  }
+});
+
+test('red-first: the commands the Codex setup expects name its folder, whatever it is called', (t) => {
+  const home = codex.tmpRoot();
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const folder = path.join(home, 'my $HOME `two`');
+  for (const part of ['.codex-plugin', '.agents/plugins/marketplace.json']) fs.cpSync(path.join(root, part), path.join(folder, part), { recursive: true });
+  const { stderr } = codex.runSetupVerify(home, codex.writeFakeCodex(home), {}, folder);
+  const line = /Expected commands: codex (.+?) ; codex /.exec(stderr);
+  assert.ok(line, stderr);
+  for (const [shellName, shell] of Object.entries(SHELLS)) if (!missing(shell)) assert.deepEqual(wordsIn(t, shell, line[1]), ['plugin', 'marketplace', 'add', folder, '--json'], `${shellName}: ${line[1]}`);
+});
+
+const scripts = () => execFileSync('git', ['-C', root, 'ls-files', '-z', '--', 'repo/scripts/*.cjs', 'skills/*.cjs'], { encoding: 'utf8', windowsHide: true }).split('\0').filter(file => file && fs.existsSync(path.join(root, file)));
+
+test('red-first: damage to the file that quotes a path stops no script from loading, and three hooks load no Toolkit file at their top', () => {
+  const users = scripts().filter(file => !file.endsWith('/toolkit-printed-path.cjs') && fs.readFileSync(path.join(root, file), 'utf8').includes('toolkit-printed-path.cjs'));
+  const hooks = ['claude', 'codex'].flatMap(host => [...fs.readFileSync(path.join(root, `repo/contracts/toolkit-local-bridge/${host}-plugin/hooks/hooks.json`), 'utf8').matchAll(/([\w-]+\.cjs)/g)].map(match => match[1]));
+  const files = [...new Set([...users, ...scripts().filter(file => hooks.includes(path.basename(file)))])].map(file => path.join(root, file));
+  assert.ok(users.length > 40 && files.length > users.length, 'the scripts are listed');
+  // [the damage, what loading the file then does]: zeroed or cut off, empty, and one that throws.
+  for (const [damage, act] of [['zeroed', 'throw new SyntaxError("damaged")'], ['empty', 'return {}'], ['throws', 'throw new Error("damaged")']]) {
+    const code = `const Module = require('node:module'), load = Module._load, failed = [], own = {}; let now;
+      Module._load = function (request, parent, main) { if (/toolkit-printed-path/.test(request)) { ${act}; } if (parent?.filename === now && request.startsWith('.')) (own[now] ||= []).push(request); return load.call(this, request, parent, main); };
+      for (now of process.argv.slice(1)) { try { require(now); } catch (error) { failed.push(now + ': ' + error.message); } }
+      process.stdout.write('\\n' + JSON.stringify({ failed, own }), () => process.exit(0));`;
+    const ran = spawnSync(process.execPath, ['-e', code, ...files], { encoding: 'utf8', input: '', windowsHide: true, timeout: 60000 });
+    const { failed, own } = JSON.parse(ran.stdout.trim().split('\n').at(-1) || 'null') ?? { failed: [ran.stderr], own: {} };
+    assert.deepEqual(failed, [], damage);
+    for (const hook of ['toolkit-governance-hook', 'toolkit-claude-gate-launch-hook', 'toolkit-lookup-prompt-hook']) assert.deepEqual(own[path.join(root, 'repo', 'scripts', `${hook}.cjs`)] ?? [], [], hook);
+  }
+});
+
+test('no Toolkit script puts quotes round a path itself, or leaves it bare, in a command it prints', () => {
+  const files = scripts();
   assert.ok(files.length > 300, 'the scripts are listed');
   // The words that have a path behind them. The host itself fills in the folder of a command of hooks.json.
-  const BY_HAND = /(?:\bnode|\bcd|\bgit -C|\bworktree (?:add|lock|move|remove|repair|unlock)(?: --?[a-z]+)*|--(?:backup|body-file|claude-cli|codex-cli|hub|manifest|out|repo|repo-root|root|store))[ =]\\?"\$\{(?!CLAUDE_PLUGIN_ROOT\})/;
-  const found = text => text.split('\n').filter(line => !/^\s*\/\//.test(line) && BY_HAND.test(line));
+  const FLAGS = '--(?:add|backup|body-file|claude-cli|codex-cli|hub|manifest|out|repo-root|root|session-copy|store|worksheet)';
+  const BY_HAND = new RegExp(String.raw`(?:\bnode|\bcd|\bgit -C|\bworktree (?:add|lock|move|remove|repair|unlock)(?: --?[a-z]+)*|--repo|${FLAGS})[ =]\\?"\$\{(?!CLAUDE_PLUGIN_ROOT\})`);
+  // Bare: any value behind such a flag, and behind any other flag a value that is a path by its name.
+  const BARE = /(?<![\w-])(--?[a-z][\w-]*)[ =]\$\{((?:[^{}]|\{[^{}]*\})*)\}/gi;
+  const A_PATH = /(?:^|[^a-z])(?:at|copy|dir|file|folder|home|hub|manifest|out|path|root|script|store|tree|worksheet)$|(?:Copy|Dir|File|Folder|Home|Manifest|Path|Root|Script|Tree)\b/;
+  const QUOTED = /^(?:quotedPath|quotedWord|folder)\(/;
+  // Each stands behind such a flag and is right as it is: [the value, why].
+  const RIGHT = new Map([
+    ['shown', 'names the option in a refusal, no command'], ['WRITTEN', 'a placeholder in quotes'], ['bodyFile', 'a placeholder'], ['commands.folder', 'quoted where it is made'],
+    ['store', 'an <owner>/<name>'], ['item.file', 'a note name of plain letters, checked where it is read'], ['resultsFile', 'an argument, no printed command'],
+  ]);
+  const bare = line => [...line.matchAll(BARE)].some(([, flag, value]) => !QUOTED.test(value) && !RIGHT.has(value) && (new RegExp(`^${FLAGS}$`).test(flag) || A_PATH.test(value)));
+  const found = text => text.split('\n').filter(line => !/^\s*\/\//.test(line) && (BY_HAND.test(line) || bare(line)));
   // The break list: [the line, is it found]
   for (const [line, right] of [
     ['say(`git worktree remove "${tree}"`)', true], ['say(`git worktree remove --force "${tree}"`)', true], ['say(`run node "${script}" plan`)', true],
     ['say(`run --repo-root="${root}"`)', true], ["say(\"run node \\\"${script}\\\"\")", true], ['say(`node "${CLAUDE_PLUGIN_ROOT}/a.cjs" --repo "${root}"`)', true],
     ['say(`node ${quotedPath(guard)} --repo "${at}"`) // by hand', true], ['say(`node ${quotedPath(script)}`)', false], ['say(`node "${CLAUDE_PLUGIN_ROOT}/a.cjs"`)', false], ['  // node "${script}"', false],
+    ['say(`join --manifest <its manifest> --add ${options.out}`)', true], ['say(`join --add ${quotedWord(options.out)}`)', false], ['say(`x --add ${what} --pr ${number}`)', true], ['say(`x --new-flag ${options.out}`)', true],
+    ['say(`x --new-flag=${repoRoot}`)', true], ['say(`x --add ${quotedPath(a)} --log ${logFile}`)', true], ['say(`x --out ${path.join(dir, `a`)}`)', true], ['say(`x --pr ${number} --head ${sha}`)', false],
+    ['say(`x --pr ${pr} --app ${args.app}`)', false], ['say(`x --profile ${profile}`)', false],
   ]) assert.equal(found(line).length === 1, right, line);
   assert.deepEqual(files.flatMap(file => found(fs.readFileSync(path.join(root, file), 'utf8')).map(line => `${file}: ${line.trim().slice(0, 160)}`)), []);
 });

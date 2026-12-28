@@ -4,7 +4,7 @@
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { quotedPath } = require('./toolkit-printed-path.cjs');
+const quotedPath = at => require('./toolkit-printed-path.cjs').quotedPath(at);
 function userStateDirectory(options = {}) {
   const overridden = ['stateDirectory', 'registryPath', 'userHome'].some(key => options[key] !== undefined);
   if (overridden && options.testOnly !== true) throw Object.assign(new Error('STATE_PATH_OVERRIDE_FORBIDDEN'), { code: 'STATE_PATH_OVERRIDE_FORBIDDEN' });

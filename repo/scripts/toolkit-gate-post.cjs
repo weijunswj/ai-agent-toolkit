@@ -39,7 +39,7 @@ const prBody = require('./toolkit-pr-body.cjs');
 const { descriptionGrowth } = require('./toolkit-census.cjs');
 const { githubSlug } = require('./toolkit-permissions.cjs');
 const { cloudSession } = require('./toolkit-governance-binding.cjs');
-const { quotedPath } = require('./toolkit-printed-path.cjs');
+const quotedPath = at => require('./toolkit-printed-path.cjs').quotedPath(at);
 const RECONCILER = path.join(__dirname, '..', '..', 'skills', 'github-program-reconciler', 'scripts');
 const g2 = require(path.join(RECONCILER, 'g2-verdict.cjs'));
 const { WRITERS } = require(path.join(RECONCILER, 'writer-standing.cjs'));

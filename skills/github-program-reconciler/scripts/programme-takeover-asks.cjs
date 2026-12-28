@@ -10,7 +10,7 @@
 // from any folder: a chat working in another governed repository would else act on that one's programme.
 
 const path = require('node:path');
-const { quotedPath } = require('../../../repo/scripts/toolkit-printed-path.cjs');
+const quotedPath = at => require('../../../repo/scripts/toolkit-printed-path.cjs').quotedPath(at);
 
 // The holds the owner's word can lift. With any other hold a takeover cannot go on, so nothing is asked.
 const STOP_CODES = new Set(['OLD_WRITER_ACTIVE', 'STOP_UNREADABLE']);

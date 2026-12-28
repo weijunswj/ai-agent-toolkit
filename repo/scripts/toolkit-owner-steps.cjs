@@ -45,7 +45,7 @@ const { isBlank, isOwnWords } = require('./toolkit-own-words.cjs');
 const { ownerFormat } = require('./toolkit-owner-format.cjs');
 const { heldAs, saysMore } = require('./toolkit-owner-held-steps.cjs');
 const { questionsIn } = require('./toolkit-owner-questions.cjs');
-const { quotedPath } = require('./toolkit-printed-path.cjs');
+const quotedPath = at => { try { return require('./toolkit-printed-path.cjs').quotedPath(at); } catch { return `"${at}"`; } };
 
 const SCHEMA = 'toolkit.owner-step.v1';
 const DAY_MS = 24 * 60 * 60 * 1000;

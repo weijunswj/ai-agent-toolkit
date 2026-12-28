@@ -59,7 +59,7 @@ const { spawnSync } = require('node:child_process');
 const { plainGit } = require('./toolkit-git-words.cjs');
 const { folderContents, removeHeld, TIMEOUT_MS: HELD_WAIT_MS } = require('./toolkit-held-remove.cjs');
 const { samePath } = require('./toolkit-canonical-path.cjs');
-const { quotedPath } = require('./toolkit-printed-path.cjs');
+const quotedPath = at => require('./toolkit-printed-path.cjs').quotedPath(at);
 const { githubSlug } = require('./toolkit-permissions.cjs');
 const { STATUS, WorktreeKept, WorktreeRemoval, begunIn, recordsIn } = require('./toolkit-worktree-remove.cjs');
 

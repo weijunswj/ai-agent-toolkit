@@ -12,7 +12,7 @@ const bindingCache = require('./toolkit-governance-binding.cjs');
 const managedBlock = require('./toolkit-managed-block.cjs');
 const { validateRemoteIdentity } = repositoryIdentity;
 const programmeState = require('../../skills/github-program-reconciler/scripts/programme-state.cjs');
-const { quotedPath } = require('./toolkit-printed-path.cjs');
+const quotedPath = at => require('./toolkit-printed-path.cjs').quotedPath(at);
 
 const SCHEMA = 'toolkit.governance-state.v1';
 // GitHub governance (the reconciler and its records) supports github.com: github.com itself, its

@@ -14,7 +14,7 @@
 const childProcess = require('node:child_process');
 const path = require('node:path');
 const { resolvePathExecutable } = require('./claude-process-launch.cjs');
-const { quotedPath } = require('./toolkit-printed-path.cjs');
+const quotedPath = at => require('./toolkit-printed-path.cjs').quotedPath(at);
 
 // The App's one permission list, with its display names and levels. Every workflow narrows its own
 // token to a part of it (a test holds the workflows to it), and the cloud jobs contract names only

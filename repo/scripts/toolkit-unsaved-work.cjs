@@ -39,7 +39,7 @@
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
-const { quotedPath } = require('./toolkit-printed-path.cjs');
+const quotedPath = at => require('./toolkit-printed-path.cjs').quotedPath(at);
 const { samePath } = require('./toolkit-canonical-path.cjs');
 
 const MINUTE_MS = 60 * 1000;

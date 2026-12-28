@@ -22,7 +22,7 @@ const { addSessionRefreshChecks, AntigravitySessionRefresh, copyPortableSkills, 
 const { ClaudePluginRegistry, namedBash } = require('./toolkit-claude-plugin-registry.cjs');
 const { GitBash, MISSING_LINE } = require('./toolkit-git-bash.cjs');
 const { samePath } = require('./toolkit-canonical-path.cjs');
-const { quotedPath } = require('./toolkit-printed-path.cjs');
+const quotedPath = at => require('./toolkit-printed-path.cjs').quotedPath(at);
 const { exitWhenWritten, runToEnd } = require('./toolkit-run-to-end.cjs');
 const { accountCopyBehind, claudeAccountPluginFolders, refreshReminder } = require('./toolkit-claude-account-copy.cjs');
 const { whileTreeMoves } = require('./toolkit-update-marker.cjs');

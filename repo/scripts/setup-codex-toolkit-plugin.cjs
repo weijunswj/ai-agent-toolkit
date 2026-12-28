@@ -19,7 +19,8 @@ const { captureCodexConfigSnapshot } = require('./codex-delegation-backup.cjs');
 const { backupRoot: codexBackupRoot } = require('./codex-delegation-common.cjs');
 const { installedProblems } = require('./toolkit-installed-files.cjs');
 const { say } = require('./toolkit-secret-words.cjs');
-const { quotedPath } = require('./toolkit-printed-path.cjs');
+const quotedPath = at => require('./toolkit-printed-path.cjs').quotedPath(at);
+const quotedWord = at => require('./toolkit-printed-path.cjs').quotedWord(at);
 
 const TOOLKIT_PLUGIN_NAME = 'ai-agent-toolkit';
 const TOOLKIT_MARKETPLACE_NAME = 'ai-agent-toolkit-local';
@@ -1681,7 +1682,7 @@ async function main(argv = process.argv.slice(2), dependencies = {}) {
   if (!state.ok) {
     for (const error of state.errors) say.error(`FAIL: ${error}`);
     say.error('Run with --write to install or update through the supported Codex local marketplace path.');
-    say.error(`Expected commands: ${codexToolkitInstallCommands(options.repoRoot).map((args) => `codex ${args.join(' ')}`).join(' ; ')}`);
+    say.error(`Expected commands: ${codexToolkitInstallCommands(options.repoRoot).map((args) => ['codex', ...args.map(quotedWord)].join(' ')).join(' ; ')}`);
     return 1;
   }
 

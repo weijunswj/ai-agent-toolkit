@@ -505,12 +505,12 @@ function describeRun(result) {
   return `status=${result.status} signal=${result.signal} error=${result.error ? result.error.message : 'none'}\n${result.stdout}\n${result.stderr}`;
 }
 
-function runSetupVerify(codexHome, fakeCodexPath, extraEnv = {}) {
+function runSetupVerify(codexHome, fakeCodexPath, extraEnv = {}, folder = repoRoot) {
   const args = [
     path.join(repoRoot, 'repo', 'scripts', 'setup-codex-toolkit-plugin.cjs'),
     '--verify',
     '--repo-root',
-    repoRoot,
+    folder,
     '--codex-home',
     codexHome
   ];

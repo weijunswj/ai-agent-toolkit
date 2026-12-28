@@ -59,7 +59,7 @@
 // the repository default branch.
 
 const fs = require('node:fs');
-const { quotedPath } = require('./toolkit-printed-path.cjs');
+const quotedPath = at => { try { return require('./toolkit-printed-path.cjs').quotedPath(at); } catch { return `"${at}"`; } };
 
 const EVENTS = Object.freeze(['UserPromptSubmit', 'PreToolUse', 'PostToolUse', 'SessionStart', 'PermissionDenied']);
 

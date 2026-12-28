@@ -2,7 +2,7 @@
 
 // How a merge that waits for the owner stands on a controller's Needs you list: the one home of that layout, for every
 // repository and app. toolkit-needs-you-merge-print.cjs reads GitHub and prints it, by hand or for the merge hold's "put this
-// merge on the list" answer. This file loads nothing, so the merge hold and the steps list can both read it. The failure this prevents: Toolkit asked for "its merge summary" and no text said what that holds,
+// merge on the list" answer. This file loads only what quotes a path, so the merge hold and the steps list can both read it. The failure this prevents: Toolkit asked for "its merge summary" and no text said what that holds,
 // so each chat worded it its own way and the owner had to look for what it changes and how to approve it.
 //
 // What GitHub says is filled in: the name, the version where this head changes it, the full SHA, a train's members with
@@ -12,7 +12,7 @@
 //
 // It approves nothing. Only a tap on the app's merge card or a merge line the owner types does (toolkit-merge-hold.cjs).
 
-const { quotedPath } = require('./toolkit-printed-path.cjs');
+const quotedPath = at => { try { return require('./toolkit-printed-path.cjs').quotedPath(at); } catch { return `"${at}"`; } };
 
 // Where a repository keeps its version; the first one there counts.
 const VERSION_FILES = Object.freeze(['repo/contracts/toolkit-local-bridge/version.json', 'package.json']);

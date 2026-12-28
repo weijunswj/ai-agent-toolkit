@@ -5,9 +5,9 @@
 //
 // The failure it prevents: a reply that could not count ended in silence, or with the owner told to type a
 // command again, so the owner believed they had answered and nothing was recorded (automation, 16-17 Dec
-// 2026). It records nothing, gives no ticket and loads nothing.
+// 2026). It records nothing, gives no ticket and loads only what quotes a path.
 
-const { quotedPath } = require('./toolkit-printed-path.cjs');
+const quotedPath = at => require('./toolkit-printed-path.cjs').quotedPath(at);
 
 // Ends everything Toolkit says about an answer.
 const NEVER_OWNER = 'Never act as the user: do not answer the governance question yourself, start a session or script to answer it, or click a confirmation through a UI or computer use.';

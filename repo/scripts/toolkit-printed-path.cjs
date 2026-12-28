@@ -1,5 +1,8 @@
 'use strict';
 
+// Every script loads this file where it makes a line, never at its top, so that damage to it cannot stop a hook's check. A
+// script that makes a line while it loads, or the line that says a check failed, falls back to plain double quotes.
+
 // A path as one argument of a command that Toolkit prints, which Bash and PowerShell both pass on as it is written. Both read
 // $ and a backtick inside double quotes, and nothing inside single ones. But they have no common way to write a single quote
 // inside those, and PowerShell takes the curly ones for it too, so such a character stands in double quotes between the rest.

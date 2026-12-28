@@ -251,7 +251,7 @@ const { TrainCatchup } = require('./toolkit-merge-train-catchup.cjs');
 const { PullRequestCalls, TrainReplacement } = require('./toolkit-merge-train-replace.cjs');
 const moveTrain = require('./toolkit-merge-train-move.cjs').trainMover(git);
 const MAX_MEMBERS = require('../../skills/github-program-reconciler/scripts/landing-route.cjs').TRAIN_CAP;
-const { quotedPath } = require('./toolkit-printed-path.cjs');
+const quotedPath = at => require('./toolkit-printed-path.cjs').quotedPath(at);
 const COMMANDS = Object.freeze(['find', 'build', 'join', 'catchup', 'verify', 'body', 'split', 'land', 'eject', 'close-replaced', 'load']);
 // The commands that start, grow or land a train; the others only check or unwind one.
 const SWITCHED = Object.freeze(['find', 'build', 'join', 'catchup', 'land', 'close-replaced']);

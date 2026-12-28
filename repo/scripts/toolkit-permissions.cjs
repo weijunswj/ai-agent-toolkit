@@ -43,7 +43,7 @@ const nodeFs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
-const { quotedPath } = require('./toolkit-printed-path.cjs');
+const quotedPath = at => require('./toolkit-printed-path.cjs').quotedPath(at);
 
 class PermissionsError extends Error {
   constructor(stopped, next, exitCode = 1) { super(`Stopped: ${stopped} Next: ${next}`); this.exitCode = exitCode; }
@@ -256,7 +256,6 @@ function safePath(input, platform) {
   if (/\/$/.test(text) || /\/\//.test(text) || /(?:^|\/) | (?:\/|$)/.test(text)) return null;
   return text;
 }
-// Toolkit's own convention for a path in a command: forward slashes inside double quotes.
 
 // owner/name from a github.com remote URL, lower case; null for anything else.
 function githubSlug(remote) {

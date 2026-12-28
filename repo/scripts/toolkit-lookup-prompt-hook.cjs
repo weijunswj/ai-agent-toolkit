@@ -21,7 +21,7 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
-const { quotedPath } = require('./toolkit-printed-path.cjs');
+const quotedPath = at => { try { return require('./toolkit-printed-path.cjs').quotedPath(at); } catch { return `"${at}"`; } };
 
 const ANSWER_MS = 4000;
 // GitHub is asked until here; the rest of the time is for choosing and writing the lines.
