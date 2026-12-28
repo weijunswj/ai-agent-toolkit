@@ -413,15 +413,19 @@ test('red-first: every Windows hook pack group stays under 90% of its budget wit
   const recorded = loadTimes().windows;
   assert.deepEqual(Object.keys(recorded).sort(), families, 'each family has its slowest measured time');
   const today = corpusCases();
-  const slowest = family => { const { seconds: kept, measured, cases, share = 1 } = recorded[family]; return Math.max(kept, measured * share * today[family] / cases); };
+  const slowest = (family, added = {}) => { const { seconds: kept, measured, cases, share = 1 } = recorded[family]; return Math.max(kept, measured * share * (today[family] + (added[family] || 0)) / cases); };
   const budget = Number(/hook-pack-windows:[\s\S]*?--budget-seconds (\d+)/.exec(WORKFLOW)[1]);
   assert.equal(budget, 420, 'the budget is not raised to make a group fit');
   // A Windows runner has four processors, so the pack runs two rows at a time; its own start and end add 2%.
-  const seconds = group => group.split('+').reduce((sum, family) => sum + slowest(family), 0) / 2 * 1.02;
-  const over = groups => groups.filter(group => seconds(group) >= 0.9 * budget);
+  const seconds = (group, added) => group.split('+').reduce((sum, family) => sum + slowest(family, added), 0) / 2 * 1.02;
+  const over = (groups, added) => groups.filter(group => seconds(group, added) >= 0.9 * budget);
   assert.deepEqual(over(shards.HOOK_PACK_WINDOWS_GROUPS), []);
   const tooLong = ['closure-powershell+merge-auto', 'closure-shell+fault-stall-screen', 'governance-session+merge-launch', 'fault-stall-closure+fault-stall-screen', 'fault-stall+fault-stall-screen'];
   assert.deepEqual(over(tooLong), tooLong, 'the grouping that turned main red, the two that one train of new rows filled, and two that the older times let through');
+  // Rows added since the times were recorded: each fills its group at once, not when somebody next measures.
+  for (const [family, rows] of Object.entries({ 'merge-folder': 250, 'closure-matrix': 200, 'fault-stall': 8, push: 300 })) {
+    assert.deepEqual(over(shards.HOOK_PACK_WINDOWS_GROUPS, { [family]: rows }), shards.HOOK_PACK_WINDOWS_GROUPS.filter(group => group.split('+').includes(family)), `${rows} more ${family} cases`);
+  }
 });
 
 // Red before: GitHub cuts a check name after 100 characters, and a hook-pack job's name held all the families of its
