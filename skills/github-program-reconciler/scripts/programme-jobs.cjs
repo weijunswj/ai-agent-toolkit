@@ -199,6 +199,13 @@ class TaskJobs {
       build: id === null ? null : { line, pr, head, seeking: pr === null && (named === null || head !== null || (current && AT_WORK.includes(gate.state))) } };
   }
 
+  // Whether the build at work in job `name` fixes pull request `number`: a fix round on it, or one a review there did not pass.
+  fixes(name, number) {
+    const view = this.view(name), fix = this.#fixOf(name), { headPr } = taskPrHeads(this.#doc);
+    return isNumber(number) && ((fix?.pr === number && fix.assignment === view.gate?.assignment?.id)
+      || listOf(view.review?.verdicts).some(entry => entry.verdict === 'NOT_PASSED' && headPr.get(entry.head) === number));
+  }
+
   // The open pull request the job of assignment `id` goes on with, or null for a start that is new work.
   goesOnWith(id) { const name = this.ofAssignment(id); return name === null ? null : this.worked(name).build?.pr ?? null; }
 
@@ -450,4 +457,44 @@ function boundSessions(list, live, limit) {
   return kept;
 }
 
-module.exports = Object.freeze({ MAIN, JOBS_LIMIT, TaskJobs, builtByOthers, jobsProblems, knownPr, sliceText, standing, taskPrHeads, withEnded, withHeads });
+// What a task's document says of its owed UAT, whichever job landed the change.
+
+// The UAT states that leave a UAT still owed, whoever owes it.
+const OWED_UAT_STATES = Object.freeze(['PENDING', 'UAT_PARTIAL_REQUIRED', 'UAT_FULL_REQUIRED']);
+// Agent results that hand an owed UAT to the owner.
+const AGENT_UAT_HANDED = Object.freeze(['PASSED', 'OWNER_ONLY']);
+
+// The task PR a UAT was recorded on: the one whose head is the UAT's head, from the tracked PR and
+// the heads the sweep saw (private.pr_heads), or null when no known PR has that head.
+function uatPr(child) {
+  const at = child?.uat?.at_head;
+  if (!isSha(at)) return null;
+  if (child.pr?.head === at && child.pr.number) return child.pr.number;
+  return (child.private?.pr_heads || []).find(entry => entry.head === at)?.pr || null;
+}
+
+// The UAT a task still owes, whoever owes it, or null: `UAT on PR #n` for the PR it was recorded on (uatPr),
+// or `UAT at <short head>` when no known PR has its head. A UAT with no recorded head names the
+// tracked PR, or no PR.
+function owedUat(child) {
+  if (!OWED_UAT_STATES.includes(child?.uat?.state)) return null;
+  if (!isSha(child.uat.at_head)) return `UAT${child.pr?.number ? ` on PR #${child.pr.number}` : ''}`;
+  const pr = uatPr(child);
+  return pr ? `UAT on PR #${pr}` : `UAT at ${child.uat.at_head.slice(0, 7)}`;
+}
+
+// The agent's UAT result at `head` (private.agent_uat), or null when none is recorded at that head.
+function agentUatAt(child, head) {
+  const record = child?.private?.agent_uat;
+  return record && isSha(head) && record.at_head === head ? record.state : null;
+}
+
+// Who owes a task's owed UAT: null when none is owed; `owner` once the agent's UAT PASSED, or was
+// found OWNER_ONLY, at the owed UAT's head; else `agent` (agent UAT first). A UAT owed at a new head
+// is the agent's again. Every place that says whose UAT step it is reads this.
+function uatOwer(child) {
+  if (!OWED_UAT_STATES.includes(child?.uat?.state)) return null;
+  return AGENT_UAT_HANDED.includes(agentUatAt(child, child.uat.at_head)) ? 'owner' : 'agent';
+}
+
+module.exports = Object.freeze({ AGENT_UAT_HANDED, MAIN, JOBS_LIMIT, OWED_UAT_STATES, TaskJobs, agentUatAt, builtByOthers, jobsProblems, knownPr, owedUat, sliceText, standing, taskPrHeads, uatOwer, uatPr, withEnded, withHeads });

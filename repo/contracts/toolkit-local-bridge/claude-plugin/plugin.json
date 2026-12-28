@@ -8,7 +8,7 @@
   },
   "homepage": "https://github.com/weijunswj/ai-agent-toolkit",
   "repository": "https://github.com/weijunswj/ai-agent-toolkit",
-  "license": "UNLICENSED",
+  "license": "PolyForm-Noncommercial-1.0.0",
   "keywords": [
     "ai-agent",
     "claude-code",
@@ -18,5 +18,5 @@
   ],
   "skills": "./skills",
   "hooks": "./.claude-plugin/hooks/hooks.json",
-  "version": "3.357.10"
+  "version": "3.357.11"
 }

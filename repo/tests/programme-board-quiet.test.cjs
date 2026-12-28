@@ -109,9 +109,9 @@ test('red-first (#1808 rows 193, 194): each IN PROGRESS row counts its lanes as 
   const body = state.renderParentBlockBody(parent, docs, new Map(), facts);
   const rows = body.split('\n').filter(line => /^\|[^|]*\|#\d+\|/.test(line)).map(line => line.split('|').slice(2, 5).map(cell => cell.trim()).join(' | '));
   assert.deepEqual(rows, [
-    '#170 | WORKING · IN PROGRESS · 2 lanes | G0; PR #1700 open: checks or review',
-    '#171 | WORKING · IN PROGRESS · 1 lane | G1',
-    '#172 | WORKING · IN PROGRESS · 1 lane | Merge due: PR #1720',
+    '#170 | WORKING · IN PROGRESS · 2 lanes | new plan - G0 / PR #1700 - checks or review',
+    '#171 | WORKING · IN PROGRESS · 1 lane | new build - G1',
+    '#172 | WORKING · IN PROGRESS · 1 lane | PR #1720 - merge due',
     '#173 | WORKING · IN PROGRESS · 0 lanes | Progress: 2/2, Sign-off due: Controller: close it',
     '#174 | WORKING · IN PROGRESS · 0 lanes | Progress: 2/2, Sign-off due: Owner: UAT on PR #1740',
     '#175 | BLOCKED | Blocked: task #171: its schema lands first',
@@ -147,11 +147,11 @@ test('red-first (#1808 row 266): a row names every lane it counts, the slice who
   const live = [['answers', 'G1', 'ACTIVE'], ['stories', 'G1', 'ACTIVE']];
   const NOT = { state: 'NOT_PASSED', verdicts: [{ reviewer: 'g2', head: SHA, verdict: 'NOT_PASSED' }] };
   const waits = [
-    [{ pr: open(180), review: PASSED }, 'Merge due: PR #1800'],
-    [{ pr: open(180), review: NOT }, 'Fix due: PR #1800 (its G2 did not pass)'],
-    [{ pr: open(180, { checks: { ...checks(false), state: 'RED', required_passed: 0 } }) }, 'Fix due: PR #1800 (its checks failed)'],
-    [{ pr: open(180, { checks: checks(true) }) }, 'Checks running: PR #1800'],
-    [{ pr: open(180) }, 'PR #1800 open: checks or review'],
+    [{ pr: open(180), review: PASSED }, 'merge due'],
+    [{ pr: open(180), review: NOT }, 'G1 fix due'],
+    [{ pr: open(180, { checks: { ...checks(false), state: 'RED', required_passed: 0 } }) }, 'G1 fix due, checks failed'],
+    [{ pr: open(180, { checks: checks(true) }) }, 'checks running'],
+    [{ pr: open(180) }, 'checks or review'],
   ];
   for (const [options, step] of waits) {
     // The task's own job built that pull request: its review returned at the head and was read.
@@ -159,12 +159,12 @@ test('red-first (#1808 row 266): a row names every lane it counts, the slice who
     task.doc.gate.returns = [{ return_id: 'g2-180-a-r1', assignment: 'g2-180-a', verdict: 'ACCEPT', at_head: SHA, consumed: true, epoch: 1 }];
     const { row, inUse } = board([slices(task, live)]);
     const [status, reason] = row(180);
-    assert.equal(reason, `slice answers: G1; slice stories: G1; slice main: ${step}`);
+    assert.equal(reason, `new build - G1 / new build - G1 / PR #1800 - ${step}`);
     assert.equal(status, 'WORKING · IN PROGRESS · 3 lanes');
-    assert.deepEqual([reason.split('; ').length, inUse], [3, 3], 'the lanes it names, the lanes it counts and the lanes in use are one number');
+    assert.deepEqual([reason.split(' / ').length, inUse], [3, 3], 'the lanes it names, the lanes it counts and the lanes in use are one number');
   }
   const returned = board([slices(shape(182), [['answers', 'G1', 'ACTIVE'], ['plan', 'G0', 'SUBMITTED']])]);
-  assert.deepEqual(returned.row(182), ['WORKING · IN PROGRESS · 1 lane', "slice answers: G1; slice plan: G0 returned, controller's step (no lane)"], 'a returned plan holds none and says so');
+  assert.deepEqual(returned.row(182), ['WORKING · IN PROGRESS · 1 lane', "new build - G1; G0 returned, controller's step"], 'a returned plan holds none and says so');
 });
 
 // A task whose first build has a pull request of its own, with G1 slices beside it: { name, ago (hours since its last checkpoint),
@@ -260,6 +260,6 @@ test('red-first (#1808 row 266): a task never started says what it waits on, and
   assert.deepEqual(row(190), ['QUEUED', 'Not started, waits on task #193: the refactor lands first']);
   assert.deepEqual(row(191), ['QUEUED', 'Not started, waits on #193']);
   assert.deepEqual(row(192), ['QUEUED', 'Not started, waits for the vendor; Laptop offline']);
-  assert.deepEqual(row(193), ['WORKING · IN PROGRESS · 1 lane', 'G1, then waits on pr #16: its schema lands first']);
+  assert.deepEqual(row(193), ['WORKING · IN PROGRESS · 1 lane', 'new build - G1; then waits on pr #16: its schema lands first']);
   assert.deepEqual(row(194), ['BLOCKED', 'Blocked: task #193: the refactor lands first']);
 });

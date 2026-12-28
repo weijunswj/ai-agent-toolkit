@@ -605,7 +605,8 @@ function refuseStart(context, parentDoc, { issue, role, assignment, forPr = null
 
 // The lane cap's layer of the start check (owner, 21 Dec 2026, INT-TK1808-9, -10; #1808 row 180): a start that would
 // add a live pull request cycle (state.liveCycles) past this computer's lane cap is refused, naming the cycles. A
-// review, fix round or successor inside a cycle adds none, so it passes at a full cap; so does a repeated order.
+// review, fix round or successor inside a cycle adds none, so it passes at a full cap, but for one on a blocked task nobody
+// was at work on, whose cycle held no lane (gateStart.noLaneText); so does a repeated order.
 // Nothing running is stopped: over a lowered cap, every running cycle goes on and only new ones wait.
 function laneCapRefusal(context, parentDoc, { issue, role, next, fixRoundOf, picture }, deps) {
   const { live, cloud } = laneCapOf(context);
@@ -618,7 +619,7 @@ function laneCapRefusal(context, parentDoc, { issue, role, next, fixRoundOf, pic
   if (!full) return;
   const { docs, board, cycles, unread } = full;
   const where = cloud ? ` (no controller settings are kept where this runs, as in the cloud sweep, so it uses Toolkit's default of ${live})` : '';
-  throw new ProgrammeError('LANE_CAP', `${role} not assigned: the lane cap${where} comes first, and every lane is in use (${cycles.length} of ${live}${cycles.length ? `: ${cycles.map(state.cycleText).join(', ')}` : ''}). A lane is one pull request's cycle, whichever task it is on: a G0 plan until it returns, or a G1 build through CI, its reviews and fix rounds and the owner's merge until its pull request merges or closes; a review, fix round or successor inside a cycle takes none.${takeoverWork.unseenNote(context, docs, { deps, now: nowText(deps) })} The open-PR cap never frees a lane. Nothing running is stopped: wait for a cycle to end, or the owner raises the cap (toolkit governance, Live lanes).${gateStart.nextLaneText(state.lanePickRow(parentDoc, docs, board))}${fixRoundOf(state.jobsOf(gateStart.startedDoc(next, docs.get(issue))))}${unread} Nothing was written.`);
+  throw new ProgrammeError('LANE_CAP', `${role} not assigned: the lane cap${where} comes first, and every lane is in use (${cycles.length} of ${live}${cycles.length ? `: ${cycles.map(state.cycleText).join(', ')}` : ''}). A lane is one pull request's cycle, whichever task it is on: a G0 plan until it returns, or a G1 build through CI, its reviews and fix rounds and the owner's merge until its pull request merges or closes${gateStart.noLaneText({ role, then: full.then, idle: state.blockedCycles(parentDoc, docs, board) })}${takeoverWork.unseenNote(context, docs, { deps, now: nowText(deps) })} The open-PR cap never frees a lane. Nothing running is stopped: wait for a cycle to end, or the owner raises the cap (toolkit governance, Live lanes).${gateStart.nextLaneText(state.lanePickRow(parentDoc, docs, board))}${fixRoundOf(state.jobsOf(gateStart.startedDoc(next, docs.get(issue))))}${unread} Nothing was written.`);
 }
 
 // For gateStart.refuseOutOfOrder: the tasks ahead of `issue` (state.tasksAhead), its queue number, what is at work on each task and the day.

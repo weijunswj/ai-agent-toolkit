@@ -19,25 +19,25 @@ const CHAT_STOPS = Object.freeze(['limit', 'returned', 'owner', 'parked']);
 const stopValid = (value, utcTime) => isObject(value) && Object.keys(value).every(key => ['why', 'at', 'until'].includes(key)) && CHAT_STOPS.includes(value.why) && utcTime(value.at)
   && (value.until === undefined || (value.why === 'limit' && utcTime(value.until)));
 
-// Why the chat of the job's current assignment stopped, from its open gate session entries (`open`) and its newest sign (`last`), as its row says it, or null (#1808 row 258): { text, chore }. This
+// Why the chat of the job's current assignment stopped, from its open gate session entries (`open`) and its newest sign (`last`), as its row says it, or null (#1808 row 258): { text, brief, chore }, `brief` the page's short words with `short` times. This
 // computer reads it from the chat itself and keeps it on the gate session entry (programme-chat-signs.cjs). It counts
 // until the chat goes on: a sign more than CHAT_STOP_SLACK_MS after the stop (the checkpoint its own last turn wrote comes a
 // little later than its last reply) ends it, and a usage limit counts until QUIET_HOURS after it resets.
 // The failure it prevents: a chat parked at a weekly limit read "quiet, controller to confirm" for days.
 const CHAT_STOP_SLACK_MS = 10 * 60 * 1000;
 const CHAT_STOP_TEXT = Object.freeze({
-  limit: { text: ({ at, until }, time) => `stopped at a usage limit since ${time(Date.parse(at))} SGT${until ? `, which resets ${time(Date.parse(until))} SGT` : ''}`, chore: null },
-  returned: { text: () => "handed over, controller's step", chore: 'returned' },
-  owner: { text: () => "waits for the owner's answer", chore: null },
-  parked: { text: () => 'parked, waits for its go-ahead', chore: null },
+  limit: { text: ({ at, until }, time) => `stopped at a usage limit since ${time(Date.parse(at))} SGT${until ? `, which resets ${time(Date.parse(until))} SGT` : ''}`, brief: ({ until }, short) => `stopped at a usage limit${until ? ` until ${short(Date.parse(until))}` : ''}`, chore: null },
+  returned: { text: () => "handed over, controller's step", brief: () => 'handed over', chore: 'returned' },
+  owner: { text: () => "waits for the owner's answer", brief: () => "waits for the owner's answer", chore: null },
+  parked: { text: () => 'parked, waits for its go-ahead', brief: () => 'parked', chore: null },
 });
-function chatStopped(open, { last, now, time }) {
+function chatStopped(open, { last, now, time, short }) {
   if (!open.length || !open.every(entry => entry.stopped)) return null;
   const { stopped } = open.reduce((a, b) => (Date.parse(b.stopped.at) > Date.parse(a.stopped.at) ? b : a));
   if (last !== null && last - Date.parse(stopped.at) > CHAT_STOP_SLACK_MS) return null;
   if (stopped.until && now - Date.parse(stopped.until) >= QUIET_HOURS * HOUR_MS) return null;
-  const { text, chore } = CHAT_STOP_TEXT[stopped.why];
-  return { text: text(stopped, time), chore };
+  const { text, brief, chore } = CHAT_STOP_TEXT[stopped.why];
+  return { text: text(stopped, time), brief: brief(stopped, short), chore };
 }
 
 // The band with `quiet since <time>` at its reason's end when an IN PROGRESS row had no work for QUIET_HOURS (#1808 row 259),
@@ -52,7 +52,7 @@ function quietBand(band, { live, prs, signs, now, time }) {
   if (prs.some(pr => ['OPEN', 'DRAFT'].includes(pr?.state) && pr.checks?.state === 'PENDING' && pr.checks.at_head === pr.head)) return band;
   const since = Math.max(...signs.filter(Number.isFinite));
   if (!Number.isFinite(since) || now - since < QUIET_HOURS * HOUR_MS) return band;
-  const said = `quiet since ${time(since)} SGT`;
+  const said = `quiet since ${time(since)}`;
   return { ...band, reason: band.reason === '-' ? said : `${band.reason}; ${said}` };
 }
 

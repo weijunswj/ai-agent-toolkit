@@ -141,8 +141,8 @@ function pastLaneCap({ docs, issue, next, live, count, liveDocs }) {
     const after = startedDoc(next, map.get(issue));
     if (!after) return null;
     const now = count(map);
-    const total = count(new Map(map).set(issue, after)).cycles.length;
-    return total <= now.cycles.length || total <= live ? null : { docs: map, ...now, unread: '' };
+    const then = count(new Map(map).set(issue, after)).cycles;
+    return then.length <= now.cycles.length || then.length <= live ? null : { docs: map, ...now, then, unread: '' };
   };
   const full = over(docs);
   if (!full) return null;
@@ -150,6 +150,15 @@ function pastLaneCap({ docs, issue, next, live, count, liveDocs }) {
     if (!error.code) throw error;
     return { ...full, unread: ` Whether one of them merged or closed since the last pass could not be read (${error.code}), so run it again if one did.` };
   }
+}
+
+// What a LANE_CAP refusal says of the starts that take no lane, where `then` are the cycles this start would leave and `idle` those
+// that hold none now, as nobody is at work in them and their task waits on another (state.blockedCycles). The failure it prevents: a
+// review of such a pull request was refused with the words that a review takes no lane.
+function noLaneText({ role, then, idle }) {
+  const own = role === 'G0' ? null : idle.find(cycle => then.some(({ issue, slice, pr, head, role: at }) => at !== null && (cycle.pr === null ? issue === cycle.issue && slice === cycle.slice && pr === null && head === cycle.head : pr === cycle.pr)));
+  if (!own) return '; a review, fix round or successor inside a cycle takes none.';
+  return `. #${own.issue} waits on another open task, and nobody was at work on ${own.pr === null ? 'its returned build' : `its PR #${own.pr}`}, so that held no lane and this ${role} needs a free one.`;
 }
 
 // Where the next free lane goes, as the LANE_CAP refusal says it: `row` is state.lanePickRow, the lowest queue
@@ -169,4 +178,4 @@ function unstartedUatRefusal(role, waiting) {
   return new ProgrammeError('AGENT_UAT_UNSTARTED', `${role} not assigned: the agent UAT of ${named} has not started. Controller: start it now in its own lane, in parallel with the gate lane, and record its start (update --issue <n> --patch with private.agent_uat state STARTED, at_head <the full head> and where it runs), then assign again; or dispose --finding ${waiting.map(entry => entry.id).join(' / ')} --reason <why>. A started agent UAT never blocks.`);
 }
 
-module.exports = Object.freeze({ SUCCESSOR_STATES, unstartedUatRefusal, assignCommand, reopenCommand, refuseAssign, refuseNewBuild, refuseOutOfOrder, pastLaneCap, nextLaneText, startedDoc, fixRoundText });
+module.exports = Object.freeze({ SUCCESSOR_STATES, unstartedUatRefusal, assignCommand, reopenCommand, refuseAssign, refuseNewBuild, refuseOutOfOrder, pastLaneCap, noLaneText, nextLaneText, startedDoc, fixRoundText });
