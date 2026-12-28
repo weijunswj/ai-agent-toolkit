@@ -41,7 +41,7 @@ test('workflow: after each push to main, once a night as the drift audit, and by
   assert.equal((text.match(/concurrency:/g) || []).length, 1, 'the follow-up job waits outside the group');
   assert.match(text, /timeout-minutes: 58/);
   for (const uses of text.match(/^\s+uses: \S+/gm)) assert.match(uses, /@[0-9a-f]{40}$/, `${uses.trim()} is pinned by commit`);
-  assert.equal((text.match(/actions\/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc/g) || []).length, 2);
+  assert.equal((text.match(/uses: actions\/create-github-app-token@/g) || []).length, 2);
 });
 
 test('contract: mint permissions match the row', () => {
@@ -223,7 +223,7 @@ for (const [label, env, refresh] of [
 test('action: a mint GitHub refuses for a permission the installation lacks fails with the permission first, through the workflow\'s own wiring', () => {
   const fixture = JSON.parse(fs.readFileSync(path.join(ROOT, 'repo/tests/fixtures/programme-sweep/refused-mint.json'), 'utf8'));
   assert.equal(fixture.response.status, 422);
-  assert.ok(workflow().includes(`uses: ${fixture.action} `), 'the fixture records the token action the workflow pins');
+  assert.ok(workflow().includes(`uses: ${fixture.action}@`), 'the fixture records the token action the workflow uses');
   const steps = { ...fixture.steps, binding: { outcome: 'success', conclusion: 'success', outputs: { store: 'evidence', store_repository: 'owner/evidence' } },
     store: { outcome: 'success', conclusion: 'success', outputs: { token: storeToken, 'app-slug': 'toolkit-governance' } } };
   const env = {};

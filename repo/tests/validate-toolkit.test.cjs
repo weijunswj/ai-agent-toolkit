@@ -404,7 +404,7 @@ function jobCheckoutErrors(source, jobName) {
   if (checkouts.length !== 1) errors.push('job must have exactly one checkout action');
   const checkout = checkouts[0];
   if (!checkout) return errors;
-  if (!/^actions\/checkout@[0-9a-f]{40} # v7\.\d+\.\d+$/.test(checkout.uses)) errors.push('checkout must use actions/checkout v7 pinned to a commit SHA');
+  if (!/^actions\/checkout@[0-9a-f]{40} # v(?:[7-9]|[1-9]\d+)\.\d+\.\d+$/.test(checkout.uses)) errors.push('checkout must use actions/checkout v7 or later pinned to a commit SHA');
   if (checkout.inputs['fetch-depth'] !== '0') errors.push('checkout must fetch full history');
   if (checkout.inputs['persist-credentials'] !== 'false') errors.push('checkout must disable persisted credentials');
   if (checkout.inputs.ref !== undefined) errors.push('checkout must preserve event-ref selection');
@@ -776,6 +776,7 @@ test('validation workflow checkout regressions reject missing, shallow, misplace
       ['omitted fetch depth', withoutDepth],
       ['shallow depth one', source.replace('fetch-depth: 0', 'fetch-depth: 1')],
       ['depth placed on setup-node', withoutDepth.replace('          node-version: 22', '          node-version: 22\n          fetch-depth: 0')],
+      ['checkout one major too old', source.replace(/(actions\/checkout@[0-9a-f]{40}) # v[\d.]+/, '$1 # v6.9.9')],
       ['checkout overridden to I', source.replace('          persist-credentials: false', '          persist-credentials: false\n          ref: d04dea7938e791725e7e43b293b6fe35be14ac9e')],
       ['checkout overridden to main', source.replace('          persist-credentials: false', '          persist-credentials: false\n          ref: main')],
       ['checkout acquisition bypassed', source.replace(/^      - name: Checkout\n[\s\S]*?(?=^      - name: Set up Node)/m, '')]
