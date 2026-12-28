@@ -97,13 +97,16 @@ test('programme-state.cjs keeps exactly these top-level requires, each light eno
     [26, "const { OTHER_COMMENTS } = require('./decision-tags.cjs');"],
     [27, "const { ProgrammeError, resolveExecutable } = require('./resolve-executable.cjs');"],
     [28, "const queueNumbers = require('./programme-queue-numbers.cjs');"],
-    [29, "const { MAIN, TaskJobs, builtByOthers, jobsProblems, sliceText, taskPrHeads, withHeads } = require('./programme-jobs.cjs');"],
-    [30, "const quietRule = require('./programme-quiet.cjs');"],
-    [31, "const { WriterStanding, lastCounted, leftOut, unlessUnread, userOf, writes } = require('./writer-standing.cjs');"],
+    [29, "const { githubReads, StoreReads, PrivateReads } = require('./programme-reads.cjs');"],
+    [30, "const { MAIN, TaskJobs, builtByOthers, jobsProblems, sliceText, taskPrHeads, withHeads } = require('./programme-jobs.cjs');"],
+    [31, "const quietRule = require('./programme-quiet.cjs');"],
+    [32, "const { WriterStanding, lastCounted, leftOut, unlessUnread, userOf, writes } = require('./writer-standing.cjs');"],
   ]);
   // The queue numbers load with it because the record shapes name their retired fields; they load nothing in turn.
   const loaded = require('node:child_process').spawnSync(process.execPath, ['-e', `const before = Object.keys(require.cache).length; require(${JSON.stringify(path.join(path.dirname(STATE_FILE), 'programme-queue-numbers.cjs'))}); console.log(Object.keys(require.cache).length - before)`], { encoding: 'utf8' });
   assert.equal(loaded.stdout.trim(), '1');
+  // The requests load with it because every read of the store is made from them; they load nothing.
+  assert.doesNotMatch(fs.readFileSync(path.join(path.dirname(STATE_FILE), 'programme-reads.cjs'), 'utf8'), /\brequire\(/);
   // The jobs of a task load with it because every reader of a task's gate goes through them; their one require is above.
   const jobs = fs.readFileSync(path.join(path.dirname(STATE_FILE), 'programme-jobs.cjs'), 'utf8').split(/\r?\n/).filter(line => /^(?:const|let|var)\b.*\brequire\(/.test(line));
   assert.deepEqual(jobs, ["const { ProgrammeError } = require('./resolve-executable.cjs');"]);
