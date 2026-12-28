@@ -130,7 +130,10 @@ function pipedScripts(commands, inBash = false) {
     // Another reading of the command behind it (`aside`) is given what that one is, and leaves it all of that: no group in it takes any. Named
     // failure: `echo '...' | env -S "bash -c 'tee >(cat > log) | bash'"` passed, since a `>( )` of the first reading had taken what was printed.
     if (aside) { if (readsStdin(words) && !(aside === 'options' && inBash && command.psLike === false)) take(inputs.get(fed), carried, printed); continue; }
-    if (fed && !inputs.has(fed)) { inputs.set(fed, flow([], printed, carried, inputs.get(fed.after))); printed = null; carried = null; }
+    // A group is given what was printed before any that stands in it (`after`), so the others in it are given that too. Named failure:
+    // `echo '...' | if sh -c 'ls'; then sh; fi` passed, since the script of the condition had taken what the whole `if` is given.
+    const unread = []; for (let one = fed; one && !inputs.has(one); one = one.after) unread.push(one);
+    for (const one of unread.reverse()) { inputs.set(one, flow([], printed, carried, inputs.get(one.after))); printed = null; carried = null; }
     const input = inputs.get(fed);
     // A second program tee writes to (`tee >(cat) >(sh)`) is given what the first was, a group's input too. Named failure: what was piped to
     // `env -S 'tee f' >(cat) >(sh)` is the input of what env splits, and only the first program was given that.
@@ -148,9 +151,11 @@ function pipedScripts(commands, inBash = false) {
 }
 
 // The commands of a text read before, in groups of their own (`fed`): the same text run a second time is given an input of its own. Named failure:
-// `sh -c 'cat | (ls; sh)'; echo '...' | sh -c 'cat | (ls; sh)'` passed, since the second group was taken for the first.
-function ownGroups(commands) {
-  const own = new Map(commands.filter(one => one.fed).map(({ fed }) => [fed, { ...fed }]));
+// `sh -c 'cat | (ls; sh)'; echo '...' | sh -c 'cat | (ls; sh)'` passed, since the second group was taken for the first. Those that stand in no
+// other group of the text stand in `around`, the group the text itself runs in.
+function ownGroups(commands, around) {
+  const own = new Map(); for (const { fed } of commands) for (let one = fed; one && !own.has(one); one = one.after) own.set(one, { ...one });
+  for (const one of own.values()) one.after = own.get(one.after) || around;
   return commands.map(one => (one.fed ? { ...one, fed: own.get(one.fed) } : one));
 }
 

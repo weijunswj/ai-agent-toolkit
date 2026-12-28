@@ -176,7 +176,7 @@ const PLAIN_WORD = /^[A-Za-z0-9_@%+=:,./-]+$/;
 // command of a group that a `|` follows, in parentheses or in bash's if, case and loops, whatever redirections stand between
 // (`(cat; true) 2>&1 | sh`). Each command of a group that stands behind a `|` holds the same `fed`, an object of that group's own:
 // any of them may read what was piped to it (`loop` says PowerShell's % or ? opened it), and so does each in a `>( )`, which reads what is
-// written there (`after` is the `fed` of the one before it in the same command, which is given the same: `tee >(ls) >(sh)`); a group that writes there itself (`(echo a; ls) > >(sh)`) is marked `writes`. One in several such groups holds the innermost one's. A command that stands behind a
+// written there. `after` is the `fed` that is given the text first: that of the group around it or, for a `>( )`, of the one before it in the same command (`tee >(ls) >(sh)`). A group that writes there itself (`(echo a; ls) > >(sh)`) is marked `writes`. One in several such groups holds the innermost one's. A command that stands behind a
 // `|` itself is marked `behind`. `line` counts the lines the commands start on, a line that a |, && or || carries on as one with the next.
 // By default a backtick escapes the next character, as PowerShell reads it, so one reading stands for
 // both shells. `backtickSpans` (a bash-only reading, never with `powershell`) reads a backtick span as
@@ -203,7 +203,7 @@ function shellCommands(text, { powershell = false, uncertainShell = false, cmd =
   // `marked` gives where the commands from a place on that have a mark end, so groups inside one another are marked once. `behind` says a
   // `|` stands before the command under way.
   const groups = []; let ended = -1; const marked = { pipes: new Map(), writes: new Map() }; let behind = false; let fed = null; let before = null; let line = 0; let carries = false;
-  const openGroup = (from, end, stands, loop = false, writes = null) => { groups.push({ from, around: fed, end, writes, cases: (end && groups.at(-1)?.end ? groups.at(-1).cases : 0) + (end === 'esac' ? 1 : 0) }); if (writes || stands) fed = { loop, ...writes }; };
+  const openGroup = (from, end, stands, loop = false, writes = null) => { groups.push({ from, around: fed, end, writes, cases: (end && groups.at(-1)?.end ? groups.at(-1).cases : 0) + (end === 'esac' ? 1 : 0) }); if (writes || stands) fed = { loop, after: writes?.after || fed }; };
   const closeGroup = () => { const group = groups.pop(); before = group.writes && fed; fed = group.around; return group.from; };
   // A word ends the group it belongs to alone: in a case, `fi)` is a pattern. esac ends what a pattern such as `if)` seemed to open.
   const endsGroup = word => { const group = groups.at(-1); if (!group?.end) return false; if (word === 'esac' && group.cases) { while (groups.at(-1).end !== word) closeGroup(); return true; } return group.end === word; };
@@ -1138,7 +1138,7 @@ function documentScript(script, docs) {
 // (`sh -c 'gen' > b.md; gh pr edit 5 --body-file b.md`) was read as it stood before the command.
 function inPlaceOf({ words, opensGroup, writes, pipes, behind, fed: around }, inner, into) {
   const fed = behind ? { after: around } : around;
-  const opens = writes || (opensGroup && words.at(-1) === '>'); const commands = inner.length || !into.length ? inner : [{ words: [], expanding: [], docs: new Map() }];
+  const opens = writes || (opensGroup && words.at(-1) === '>'); const commands = inner.length || !into.length ? ownGroups(inner, fed) : [{ words: [], expanding: [], docs: new Map() }];
   return pipes || opens || fed || into.length ? commands.map(one => ({ ...one, ...(pipes ? { pipes } : {}), ...(opens ? { opens } : {}), ...(fed ? { fed: one.fed || fed, called: true } : {}), ...(into.length ? { into: [...(one.into || []), into] } : {}) })) : commands;
 }
 function scriptWords(words, expanding) {

@@ -355,6 +355,38 @@ const PLACES = {
     ['pppp pppp rrrr', 'pppp pppp rrrr', "echo 'X' | eval 'tee >(cat > log)' 2> err; ls | wc -l"], // passes
     ['pppp pppp pppp', 'pppp pppp pppp', "echo 'git status' | eval -- 'tee >(cat > log) | bash'"], // passes
   ],
+  'a script in a condition or another group leaves what that group is given to the others in it': [
+    ['rrrp rrrp rrrr', 'rrrp rrrp rrrr', "echo 'X' | if sh -c 'ls'; then sh; fi"],
+    ['rrrp rrrp rrrr', 'rrrp rrrp rrrr', "echo 'X' | if bash -c 'npm test' > log 2>&1; then bash; fi"],
+    ['rrrp rrrp rrrr', 'rrrp rrrp rrrr', "echo 'X' | while sh -c 'test -f a'; do sh; done"],
+    ['rrrp rrrp rrrr', 'rrrp rrrp rrrr', "echo 'X' | until sh -c 'ls'; do cat | sh; done"],
+    ['rrrp rrrp rrrr', 'rrrp rrrp rrrr', "echo 'X' | if ! sh -c 'npm test'; then ls; else bash; fi"],
+    ['rrrp rrrp rrrr', 'rrrp rrrp rrrr', "echo 'X' | if ls; then ls; elif sh -c 'ls'; then sh; fi"],
+    ['rrrp rrrp rrrr', 'rrrp rrrp rrrr', "echo 'X' | time if sh -c 'ls'; then sh; fi"],
+    ['rrrp rrrp rrrr', 'rrrp rrrp rrrr', "echo 'X' | ! if sh -c 'ls'; then sh; fi"],
+    ['rrrp rrrp rrrr', 'rrrp rrrp rrrr', "echo 'X' | if eval 'ls' 2> err; then sh; fi"],
+    ['rrrp rrrp rrrr', 'rrrp rrrp rrrr', "echo 'X' | if eval -- 'ls'; then sh; fi"],
+    ['rrrp rrrp rrrr', 'rrrp rrrp rrrr', "echo 'X' | if env -S \"sh -c 'ls'\"; then sh; fi"],
+    ['rrrp rrrp rrrr', 'rrrp rrrp rrrr', "echo 'X' | if nohup sh -c 'ls'; then sh; fi"],
+    ['rrrp rrrp rrrr', 'rrrp rrrp rrrr', "echo 'X' | if sh -c 'ls'; then sh -c 'ls; sh'; fi"],
+    ['pppp pppp rrrr', 'rrrp rrrp rrrr', "echo 'X' | if if sh -c 'ls'; then ls; fi; then sh; fi"],
+    ['rrrp rrrp rrrr', 'rrrp rrrp rrrr', "echo 'X' | cat | if sh -c 'ls'; then sh; fi"],
+    ['pppp pppp rrrr', 'rrrp rrrp rrrr', "echo 'X' | tee >(if sh -c 'ls'; then sh; fi)"],
+    ['rrrr rrrr rrrr', 'rrrr rrrr rrrr', "echo 'X' | sh -c \"if sh -c 'ls'; then sh; fi\""],
+    ['pppp pppp rrrr', 'rrrr rrrr rrrr', "sh -c \"cat | if sh -c 'ls'; then sh; fi\"; echo 'X' | sh -c \"cat | if sh -c 'ls'; then sh; fi\""],
+    ['rrrr rrrr rrrr', 'rrrr rrrr rrrr', "echo 'X' | (sh -c '# a' | sh -c 'ls'; sh)"],
+    ['rrrr rrrr rrrr', 'rrrr rrrr rrrr', "echo 'X' | sh -c \"(sh -c '# a' | eval 'ls' 2> err; sh)\""],
+    ['rrrr rrrr rrrr', 'rrrr rrrr rrrr', "echo 'X' | eval \"tee >(sh -c 'eval \\\"\\$1\\\"' x 'ls'; sh)\""],
+    ['pppp pppp rrrr', 'rrrp rrrp rrrr', "echo 'X' | if (ls); then sh; fi"],
+    ['pppp pppp rrrr', 'rrrp rrrp rrrr', "echo 'X' | while { ls; }; do sh; done"],
+    ['pppp pppp rrrr', 'rrrp rrrp rrrr', "echo 'X' | if if ls; then ls; fi; then sh; fi"],
+    ['pppp pppp rrrr', 'pppp pppp rrrr', "echo 'X' | if sh -c 'ls'; then ls; fi"], // passes
+    ['pppp pppp rrrr', 'pppp pppp rrrr', "echo 'X' | while sh -c 'ls'; do cat; done"], // passes
+    ['pppp pppp rrrr', 'pppp pppp rrrr', "echo 'X' | if sh -c 'ls'; then cat; fi > log; sh -c 'ls'"], // passes
+    ['pppp pppp rrrr', 'pppp pppp rrrr', "sh -c \"cat | if sh -c 'ls'; then sh; fi\"; echo 'X' | sh -c \"cat | if sh -c 'ls'; then ls; fi\""], // passes
+    ['pppp pppp rrrr', 'pppp pppp rrrr', "echo 'X' | (if sh -c 'ls'; then cat; fi | wc -l)"], // passes
+    ['pppp pppp pppp', 'pppp pppp pppp', "echo 'X' | if (ls); then ls; fi"], // passes
+  ],
   'xargs with only a program that starts another one runs its input': [
     ['pppp pppp pppp', 'rrrr rrrr rrrr', "echo 'X' | xargs watch"],
     ['pppp pppp pppp', 'rrrr rrrr rrrr', "echo 'X' | tee >(xargs watch -n 5)"],
@@ -434,6 +466,7 @@ const PLACES = {
     ['pppp pppp rrrr', 'pppp pppp rrrr', "exec > >(sh); echo 'X'"],
     ['pppp pppp rrrr', 'pppp pppp rrrr', "exec 3> >(sh); echo 'X' >&3"],
     ['pppp pppp pppp', 'pppp pppp pppp', "echo 'X' | xargs -I{} watch {}"],
+    ['rrrr rrrr rrrr', 'pppp pppp rrrr', "echo 'X' | sh -c 'eval \"$1\" > log; sh' x '# a'"],
   ],
 };
 const answers = (ctx, form) => `${held(ctx, form.replaceAll('X', LAUNCH))} ${closes(form.replaceAll('X', CLOSE))} ${held(ctx, form.replaceAll('X', PUSH))}`;
