@@ -15,7 +15,7 @@
 
 const { NEXT_GATE, assignmentId, taskOf } = require('./toolkit-owed-ready-line.cjs');
 const { FIRST_TURN_LINE } = require('./toolkit-gate-brief.cjs');
-const { BuildLinks } = require('./toolkit-owed-builds.cjs');
+const { BuildLinks, passedOn } = require('./toolkit-owed-builds.cjs');
 const { LaneOrder } = require('./toolkit-owed-lane-order.cjs');
 
 // A parked gate with no live work it may be for is named for archiving once it waited this long.
@@ -167,6 +167,24 @@ class ParkedGates {
   }
   // Whether a review is for the pull request `number` (null: whatever its build made): it names that one, or none.
   isFor(item, number) { const named = this.#named(item); return number === null || !named.length || named.includes(number); }
+  // The pull requests a build or review is known to be on: a build's own, a review's (#named), else those of the build its
+  // brief names. A build that is only its task's sole one is a guess, so it gives none.
+  #known(item) {
+    if (item.gate !== 'G2') return this.#pullRequests(item);
+    const { by, builds } = this.#links.of(item);
+    return this.#named(item).length || by === 'alone' ? this.#named(item) : [...new Set(builds.flatMap(build => this.#pullRequests(build)))];
+  }
+  // Whether the message `peer` from the chat of `launch` was passed on to the other gate chat of its pull request: a build's
+  // reviewer, or a review's builder (#1808 row 365). `messages` are this chat's own; one sent to a name two chats share is none's.
+  passedOn(peer, launch, messages) {
+    const other = { G1: 'G2', G2: 'G1' }[launch?.gate];
+    const own = other ? this.#known(launch) : [];
+    const chats = own.length ? this.#launches.filter(item => item.gate === other).map(item => ({ names: item.names, prs: this.#known(item).filter(number => own.includes(number)) })) : [];
+    return passedOn(peer, own, messages.flatMap(message => {
+      const to = chats.filter(chat => chat.names.includes(message.target));
+      return to.length === 1 && to[0].prs.length && this.#launches.filter(item => item.names.includes(message.target)).length === 1 ? [{ ...message, prs: to[0].prs }] : [];
+    }));
+  }
   // The review among `next` that is at work on the pull request `number`, or null: it has its go-ahead and gave no
   // verdict yet (#1808 row 287).
   atWork(next, number, landing) {

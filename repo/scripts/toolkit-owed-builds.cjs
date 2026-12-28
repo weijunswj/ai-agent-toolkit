@@ -25,6 +25,8 @@ const idsIn = (text, pattern) => [...new Set([...String(text).matchAll(pattern)]
 // rounds and pull requests name none.
 const sliceOf = id => String(id).toLowerCase().replace(/^[a-z]+\d*[a-z]*-\d+/, '').split('-').filter(part => part && !/^(?:\d+|r\d+|pr\d+)$/.test(part)).join('-');
 const idOf = item => assignmentId(item.assignment).toLowerCase();
+// Every id a chat has had on its task: a fix round gives a builder a new one, while its reviewer's brief names the first.
+const idsOf = item => item.ids || [idOf(item)];
 
 // What a brief says of the work it is for: { prs, makers, rounds, others, train }: the pull requests it states, never one
 // it only links; from its Assignment, Job and Task lines alone (the rest may mention the builds beside it), the builds (or
@@ -78,14 +80,14 @@ class BuildLinks {
     const having = numbers => all.filter(build => this.#prsOf(build).some(number => numbers.includes(number)));
     const stated = having(prs);
     if (stated.length) return match('pr', stated);
-    if (makers.length) return match('maker', all.filter(build => makers.includes(idOf(build))));
-    const earlier = this.#launches.filter(other => other.gate === item.gate && !seen.has(other) && rounds.includes(idOf(other))).flatMap(other => this.#find(other, seen).builds);
+    if (makers.length) return match('maker', all.filter(build => makers.some(id => idsOf(build).includes(id))));
+    const earlier = this.#launches.filter(other => other.gate === item.gate && !seen.has(other) && rounds.some(id => idsOf(other).includes(id))).flatMap(other => this.#find(other, seen).builds);
     if (earlier.length) return match('round', earlier);
     // A build whose pull requests are known is never the one of a chat that states another.
     const open = prs.length ? all.filter(build => !this.#prsOf(build).length) : all;
     const slice = sliceOf(idOf(item));
     const links = prs.length ? [] : item.prs;
-    const told = one('slice', slice ? open.filter(build => sliceOf(idOf(build)) === slice) : []) || one('link', having(links).filter(build => this.#goesOn(build)));
+    const told = one('slice', slice ? open.filter(build => idsOf(build).some(id => sliceOf(id) === slice)) : []) || one('link', having(links).filter(build => this.#goesOn(build)));
     if (told) return told;
     const live = all.filter(build => !this.#gone(build) && (build.held || this.#goesOn(build)));
     const pool = live.length ? live : all.filter(build => !build.held && !this.#gone(build));
@@ -103,4 +105,56 @@ function givenWork(launch, message) {
   return { commits: [...launch.commits, ...commitsIn(message)], ...(prs.length ? { prs, work: { ...launch.work, prs } } : {}) };
 }
 
-module.exports = Object.freeze({ BuildLinks, givenWork, workNamed });
+// `transcript` with each launch read by the assignment this computer recorded for its chat last (`recorded`: its gate session
+// records, null when they could not be read), one still open first. A chat parked for one task and given another by its
+// go-ahead is of that other one; its first message says so only where no record names the chat (#1808 row 365). The record
+// holds no pull request, so that is the one its id names, else the one a message gave it last, else, on the same task, what
+// its first message says.
+function recordedWork(transcript, recorded) {
+  const { gateSessionHash } = require('../../skills/github-program-reconciler/scripts/programme-attention-cache.cjs');
+  const launches = transcript.launches.map(launch => {
+    const own = gateSessionHash(launch.session);
+    const mine = (recorded || []).filter(record => record.sessions.at(-1) === own).sort((a, b) => a.closed - b.closed || Date.parse(b.at) - Date.parse(a.at));
+    const [last] = mine;
+    const stays = taskOf(launch.assignment) === last?.issue;
+    if (!last || (last.assignment.toLowerCase() === idOf(launch) && mine.length === 1)) return launch;
+    const ids = [...new Set([...mine.filter(record => record.issue === last.issue).map(record => record.assignment.toLowerCase()), ...(stays ? [idOf(launch)] : [])])];
+    if (last.assignment.toLowerCase() === idOf(launch)) return { ...launch, ids };
+    const assignment = `${last.assignment} (issue #${last.issue})`;
+    const sent = transcript.messages.filter(message => launch.names.includes(message.target));
+    const goAhead = launch.gate === 'G2' ? sent.find(message => message.at === launch.goAheadAt)?.prs : null;
+    const [given] = sent.findLast(message => message.job.length)?.job ?? goAhead ?? [];
+    const work = workNamed(`Gate: ${launch.gate}\nAssignment: ${assignment}${given ? `\nJob: PR ${given}` : ''}`);
+    return { ...launch, assignment, ids, ...(stays && !work.prs.length && !work.train ? {} : { work, prs: work.prs }) };
+  });
+  return { ...transcript, launches };
+}
+
+// A message from a gate chat, as its own words: the app wraps them in a tag and adds a note of its own.
+const wordsOf = text => /<cross-session-message\b[^>]*>([\s\S]*?)<\/cross-session-message>/.exec(text)?.[1] ?? String(text ?? '');
+// Whether it asks something, or says it cannot go on: only an answer to its sender settles that.
+const ASKS = /\?(?=[\s"')*_\x60]|$)|^blockers:[ \t]*(?!none\b|-?[ \t]*$)\S|\b(?:blocked|stuck|(?:cannot|can't|could not) (?:go on|finish|continue|proceed)|needs? (?:you\b|your|the owner|the controller)|your (?:call|decision|ok|word|go-ahead|answer)|tell me|let me know|say (?:if|whether|which)|should I|please (?:say|decide|confirm|answer|tell|send|give|record)|wait(?:s|ing)? (?:for|on) (?:you|the owner|the controller)\b)/im;
+// The heads a message announces, as { commit, fresh }: a commit named after the word head, or where work was pushed; `fresh`
+// for one it calls a new head.
+const HEADS = /\b(new[ \t]+)?(?:head|at_head|pushed)\b[^\n]{0,60}?\b([0-9a-f]{7,40})\b/gi;
+const headsIn = text => [...text.matchAll(HEADS)].map(match => ({ commit: match[2].toLowerCase(), fresh: Boolean(match[1]) }));
+const sameCommit = (one, other) => one.startsWith(other) || other.startsWith(one);
+// Whether `peer`, a gate chat's message about the pull requests `prs`, was acted on by what this chat sent the other gate
+// chats of those: `sent`, each { prs, at, commits }. One such message after it does for each pull request, and it names each head
+// the message announces (or a commit the message names, where it announces none). A new head such a chat was given before
+// the message came was passed on too. A message that asks something never counts as passed on.
+function passedOn(peer, prs, sent) {
+  const words = wordsOf(peer.text);
+  if (!words.trim() || ASKS.test(words)) return false;
+  const named = plainPrs(words).filter(number => prs.includes(number));
+  const about = named.length ? named : prs;
+  const heads = headsIn(words);
+  const commits = commitsIn(words).map(commit => commit.toLowerCase());
+  const names = (message, commit) => message.commits.some(given => sameCommit(given, commit));
+  const after = sent.filter(message => message.at > peer.at);
+  const told = heads.length ? heads.map(({ commit, fresh }) => (fresh ? sent : after).filter(message => names(message, commit)))
+    : [after.filter(message => !commits.length || commits.some(commit => names(message, commit)))];
+  return about.length > 0 && told.every(found => found.length) && about.every(number => told.flat().some(message => message.prs.includes(number)));
+}
+
+module.exports = Object.freeze({ BuildLinks, givenWork, passedOn, recordedWork, workNamed });

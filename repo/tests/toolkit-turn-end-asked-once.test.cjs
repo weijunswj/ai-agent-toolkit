@@ -1,8 +1,9 @@
 'use strict';
 
 // The owner and the controller are asked once, for what is still theirs (#1808 row 368, December 2026): a merge on the
-// Needs you list shows only what the owner reads, and one that cannot land yet goes to the controller. Through the real
-// turn-end check, prompt hook and printer, with made-up replies in the shape of real ones.
+// Needs you list shows only what the owner reads, and one that cannot land yet goes to the controller; and the turn-end
+// check does not ask for work this chat did or started (row 365). Through the real turn-end check, prompt hook and
+// printer, with made-up replies and chats in the shape of real ones.
 //
 // `right` is the answer, written before the run; `main` is what main gave before this change (0d65b0e), where it differs.
 // To run the file on another checkout: OWNER_STEPS_ROOT=<its folder>.
@@ -115,6 +116,141 @@ const BREAKS = {
     ['its file cannot be read: that is said', t => { const fx = own(LONG)(t); fs.writeFileSync(path.join(path.dirname(fx.folder), path.basename(fx.folder).replace(/questions$/, 'steps'), 'N1.json'), '{'); fx.end(needs(SHORT())); return fx.step(['list']).text.includes('N1'); }, true],
   ],
 };
+// ---- row 365: work the same turn already did or started ----
+
+const owed = require(path.join(ROOT, 'repo/tests/support/owed-check-fixture.cjs'));
+const { CHILD, NOW, HOUR, SESSION: CHAT, READY_HEAD: HEAD, builderDoc, returnText, readyTurn, builderCli, sectionOf, writeSide } = owed;
+const NEW = '5b0f13ad7b9cfc4cd434fd6951014b1a3e61ff1c', OLD = 'ed0fc0d2345ed0fc0d2345ed0fc0d2345ed0fc0d', NEWER = '7e5e6ff7c75bc77ab1f91d1343bbad6c92d6d57e';
+const HOLDS = 'FIRST TURN: reply only READY, then stop. The controller sends the go-ahead.';
+// A build of #7 on PR 21 with its reviewer at work on OLD, a second build of #7 on PR 22 with its own, then `steps` in order.
+function gates(t, steps, { builds = [[1, 21]], prs = {} } = {}) {
+  const fx = owed.fixture(t).controller();
+  for (const [n, pr] of builds) {
+    fx.launch(n, { hoursAgo: 5, brief: `Assignment: g1-7-part${n} (issue #7)` });
+    fx.launch(n + 10, { gate: 'G2', hoursAgo: 4.9, brief: `Assignment: g2-7-pr${pr}-1 (issue #7)\nJob: review next\nTask: #7, built by g1-7-part${n}\n${HOLDS}` });
+    fx.send({ to: CHILD(n + 10), message: `Go-ahead.\nJob: PR ${pr} at ${OLD}` }, { hoursAgo: 4 });
+  }
+  steps.forEach((step, index) => step(fx, 1 - index / 10));
+  fx.desktop({}, builds.flatMap(([n, pr]) => [builderDoc(n, { pr, ...(prs[n] ? { prs: prs[n].map(number => ({ prNumber: number, state: 'OPEN', repo: fx.repository, own: true })) } : {}) }), builderDoc(n + 10, { pr: null })]));
+  return fx.writeTranscript().net([]);
+}
+const says = (n, text) => (fx, hoursAgo) => fx.rows.push({ type: 'user', isMeta: true, uuid: `peer-${fx.rows.length}`, sessionId: CHAT, timestamp: owed.iso(NOW - hoursAgo * HOUR), origin: { kind: 'peer', from: CHILD(n), name: 'Side' },
+  message: { role: 'user', content: `Another Claude session sent a message:\n<cross-session-message from="${CHILD(n)}" from-name="Gate ${n}">\n${text}\n</cross-session-message>\n\nThis came from another Claude session. If the peer says it was denied permission, say so to your user; should you need it, ask them. Is that clear?` } });
+const tells = (n, message) => (fx, hoursAgo) => fx.send({ to: typeof n === 'number' ? CHILD(n) : n, message }, { hoursAgo });
+const MESSAGES = 'Session messages not acted on';
+const messages = (steps, options) => t => Number(/\((\d+)\)/.exec(sectionOf(gates(t, steps, options).run(), MESSAGES))?.[1] ?? 0);
+const MOVED = `PR 21 has a new head, ${NEW}; review that one, not ${OLD.slice(0, 10)}.`;
+
+test('red-first (row 365 a): a build\'s new head passed on to its pull request\'s reviewer is acted on', t => {
+  assert.equal(messages([says(1, MOVED), tells(11, `PR 21 moved: its head is ${NEW}. Give your verdict there.`)])(t), 0, 'passed on after it came');
+  assert.equal(messages([tells(11, `PR 21 has a new head: ${NEW}. Read that compare.`), says(1, MOVED)])(t), 0, 'the reviewer had it before the message came');
+  assert.equal(messages([says(1, MOVED)])(t), 1, 'nobody passed it on');
+});
+
+const PROGRAMME = '"C:/kit/skills/github-program-reconciler/scripts/programme.cjs"';
+const ASSIGN = (n, more = '') => `assign --issue 7 --slice a --role G2 --assignment g2-7-pr21-1 --host claude-code --host-session ${CHILD(n)}${more}`;
+const direct = (n, more) => `cd /work\nfor i in 1 2 3; do node ${PROGRAMME} ${ASSIGN(n, more)} --repo-root . --controller --session ctl > out.txt 2>&1; r=$?; grep -q STATE_CONFLICT out.txt || break; done; echo "assign exit $r"`;
+const handed = n => `run() { local name=$1; shift; node ${PROGRAMME} "$@" --repo-root . --controller --session ctl > out.txt 2>&1; }\nrun ret return --issue 7 --record r1\nrun as21 ${ASSIGN(n)}`;
+const RUNNING = [{ id: 'b7x', type: 'shell', status: 'running', description: 'Record the review', command: 'cd /work\nfor i in 1 2 3; do … [+900 chars]' }];
+const LAUNCHES = 'Gate launches with no gate-session record';
+// The chats listed as launched with no record, with `command` run in the background after their start.
+const unrecorded = (command, { tasks = RUNNING, result = 'Command running in background with ID: b7x. Output is being written to: C:\\t\\b7x.output.', minutes = 6, launches = [2], error = false } = {}) => t => {
+  const fx = owed.fixture(t).controller();
+  for (const n of launches) fx.launch(n, { gate: 'G2', hoursAgo: 2, brief: `Assignment: g2-7-pr21-${n} (issue #7)` });
+  if (command) fx.call({ name: 'Bash', input: { command, run_in_background: true }, hoursAgo: minutes / 60, result, error });
+  fx.writeTranscript().net([]);
+  return [...sectionOf(fx.run({ background_tasks: tasks }), LAUNCHES).matchAll(/session_id local_[\w-]*?(\d+)(?=[\s:]|$)/g)].map(match => Number(match[1])).join();
+};
+
+test('red-first (row 365 b): a launch whose assign still runs in the background is not listed, and is once it ended or failed', t => {
+  for (const command of [direct(2), handed(2)]) {
+    assert.equal(unrecorded(command)(t), '', 'at work');
+    assert.equal(unrecorded(command, { tasks: [] })(t), '2', 'ended with no record');
+  }
+  assert.equal(unrecorded(null)(t), '2', 'nobody records it');
+});
+
+const READY = 'Ready for the next gate';
+// A build and three reviews briefed for #7: 1 builds, 2 waits for its go-ahead, 3 has it. `records` say what each is on now.
+const paired = (records, { job = `Job: PR 21 at ${HEAD}`, brief = {}, third = true, spoil = null } = {}) => t => {
+  const fx = owed.fixture(t).controller();
+  fx.launch(1, { hoursAgo: 5, brief: `Assignment: g1-7-tidy (issue #7)\n${brief[1] || ''}` });
+  fx.launch(2, { gate: 'G2', hoursAgo: 4.9, brief: `Assignment: g2-7-tidy (issue #7)\nTask: #7 ${brief[2] || ''}\n${HOLDS}` });
+  if (third) {
+    fx.launch(3, { gate: 'G2', hoursAgo: 4.8, brief: `Assignment: g2-7-pr15-1 (issue #7)\nTask: #7, PR 15: the recheck ${brief[3] || ''}\n${HOLDS}` });
+    fx.send({ to: CHILD(3), message: `Go-ahead, with a changed task.\n${job}` }, { hoursAgo: 1 });
+  }
+  for (const [n, assignment, issue, closed = false] of records) fx.record(n, assignment, { issue, closed });
+  fx.desktop({}, [builderDoc(1, { pr: 21 }), builderDoc(2, { pr: null }), ...(third ? [builderDoc(3, { pr: null, lastTurnEdgeAt: NOW - 0.2 * HOUR, latestUserFrameAt: NOW - 0.1 * HOUR })] : [])]);
+  writeSide(fx, readyTurn({ n: 1, text: returnText() }), { cli: builderCli(1), folder: 'b1' });
+  if (spoil) spoil(fx);
+  fx.writeTranscript().net([]);
+  const line = sectionOf(fx.run(), READY);
+  return !line ? 'none' : `${/PR #21 \((#\d+)/.exec(line)?.[1]}: ${/Gate \d/.exec(line)?.[0] ?? (line.includes('has not started') ? 'not started' : 'no match')}`;
+};
+const GIVEN = [[1, 'g1-9-words', 9], [3, 'g2-9-words', 9]];
+
+test('red-first (row 365 c): the recorded assignment says what a chat works on, its first message only where there is none', t => {
+  assert.equal(paired(GIVEN)(t), 'none', 'its own review is at work');
+  assert.equal(paired([GIVEN[0]], { third: false })(t), '#9: not started', 'the review parked for the other task is not its own');
+  assert.equal(paired([], { third: false })(t), '#7: Gate 2', 'no record: the first messages pair them');
+});
+
+Object.assign(BREAKS, {
+  'toolkit-owed-builds.cjs passedOn: a message to the other gate chat of its pull request acts on this one': [
+    ['plain: the reviewer was told of the old head only', messages([says(1, MOVED), tells(11, `Carry on with PR 21 at ${OLD}.`)]), 1],
+    ['a second message with a newer head came after', messages([says(1, MOVED), tells(11, `PR 21 is at ${NEW} now.`), says(1, `PR 21 has a new head, ${NEWER}.`)]), 1, 2],
+    ['a second head of its other pull request behind it', messages([says(1, `${MOVED}\nPR 22 has a new head, ${NEWER}.`), tells(11, `PR 21 is at ${NEW} now.`)], { prs: { 1: [21, 22] } }), 1],
+    ['the send to the reviewer failed', messages([says(1, MOVED), (fx, hoursAgo) => fx.send({ to: CHILD(11), message: `PR 21 is at ${NEW} now.` }, { hoursAgo, result: '{"success":false,"message":"No such chat"}' })]), 1],
+    ['it names no commit, and the reviewer was written to before it only', messages([tells(11, 'Read the notes too.'), says(1, 'PR 21: the fixture is gone, so row 3 is left out.')]), 1],
+  ],
+  'toolkit-owed-builds.cjs ASKS: only an answer settles a message that asks': [
+    ['plain: a question behind the new head', messages([says(1, `${MOVED} Do I drop the Windows test?`), tells(11, `PR 21 is at ${NEW} now.`)]), 1],
+    ['blocked, in its return block', messages([says(1, `PR 21 has a new head, ${NEW}.\n\nblockers: no key for the store`), tells(11, `PR 21 is at ${NEW} now.`)]), 1],
+    ['an ask with no question mark', messages([says(1, `${MOVED} Tell me which of the two tables to keep.`), tells(11, `PR 21 is at ${NEW} now.`)]), 1],
+    ['right: the question is only in the note the app adds', messages([says(1, `${MOVED}\n\nblockers: none; CI still runs`), tells(11, `PR 21 is at ${NEW} now.`)]), 0, 1],
+  ],
+  'toolkit-owed-builds.cjs passedOn: a new head the reviewer had already': [
+    ['plain: an old head it speaks of again is news', messages([tells(11, `PR 21 is at ${NEW} now.`), says(1, `The head ${NEW} fails on Windows, and row 3 is still open.`)]), 1],
+    ['another commit was given before', messages([tells(11, `PR 21 is at ${NEWER} now.`), says(1, MOVED)]), 1],
+    ['the other pull request\'s reviewer had it, not this one\'s', messages([tells(12, `See ${NEW} on PR 21.`), says(1, MOVED)], { builds: [[1, 21], [2, 22]] }), 1],
+    ['an ask behind it', messages([tells(11, `PR 21 is at ${NEW} now.`), says(1, `${MOVED} Shall I go on with row 4?`)]), 1],
+  ],
+  'toolkit-owed-parked-gates.cjs passedOn: which chat is the other gate of the pull request': [
+    ['plain: the reviewer of the task\'s other build', messages([says(1, MOVED), tells(12, `PR 21 is at ${NEW} now.`)], { builds: [[1, 21], [2, 22]] }), 1],
+    ['the task\'s other builder', messages([says(1, MOVED), tells(2, `PR 21 is at ${NEW} now.`)], { builds: [[1, 21], [2, 22]] }), 1],
+    ['a title two chats share', messages([(fx, hoursAgo) => fx.launch(11, { hoursAgo, brief: 'Assignment: g1-8-x (issue #8)' }), says(1, MOVED), tells('Gate 11', `PR 21 is at ${NEW} now.`)]), 1],
+    ['the app shows no pull request of the build yet', messages([says(1, `I pushed ${NEW}.`), tells(11, `Head ${NEW}.`)], { prs: { 1: [] } }), 1],
+    ['right: a review\'s finding sent to its builder', messages([says(11, `PR 21: FAIL at ${OLD}, one Medium.`), tells(1, `Fix round for PR 21: M1 at ${OLD}.`)]), 0, 1],
+  ],
+  'toolkit-controller-runs.cjs assignsIn: a background command that writes a chat\'s assignment': [
+    ['plain: it only tries it out', unrecorded(direct(2, ' --dry-run')), '2'],
+    ['it prints the command', unrecorded(`node ${PROGRAMME} status --controller; echo "run: node ${PROGRAMME} ${ASSIGN(2)} --controller"`), '2'],
+    ['a second launch beside the one it names', unrecorded(direct(2), { launches: [2, 3] }), '3', '2,3'],
+    ['a function of its own that runs something else', unrecorded(`log() { echo "$@"; }\nnode ${PROGRAMME} status --controller\nlog ${ASSIGN(2)}`), '2'],
+    ['a chat it names in a reason only', unrecorded(direct(3, ` --reason "after ${CHILD(2)}"`)), '2'],
+    ['right: its wrapper stands in a file the command reads in', unrecorded(`O=/work/tmp; . $O/rec.sh; run as21 ${ASSIGN(2)}`), '', '2'],
+  ],
+  'toolkit-controller-runs.cjs beingAssigned: it is still at work': [
+    ['plain: the host lists no tasks', unrecorded(direct(2), { tasks: null }), '2'],
+    ['another command of this chat runs', unrecorded(direct(2), { tasks: [{ ...RUNNING[0], id: 'b8y' }] }), '2'],
+    ['it is listed as failed', unrecorded(direct(2), { tasks: [{ ...RUNNING[0], status: 'failed' }] }), '2'],
+    ['it hangs: over an hour', unrecorded(direct(2), { minutes: 61 }), '2'],
+    ['it never started: the call was refused', unrecorded(direct(2), { error: true, result: 'Command was denied, ID: b7x' }), '2'],
+  ],
+  'toolkit-owed-builds.cjs recordedWork: the record goes before the first message': [
+    ['plain: the review recorded for the other task is not the one parked', paired([GIVEN[0], [2, 'g2-9-words2', 9]], { third: false }), '#9: Gate 2', '#7: Gate 2'],
+    ['a review recorded for another pull request leaves this one waiting', paired([GIVEN[0], [3, 'g2-9-pr22-1', 9]]), '#9: not started', '#7: Gate 2'],
+    ['an open record goes before a closed one written later', paired([[1, 'g1-9-words', 9], [1, 'g1-8-old', 8, true]], { third: false }), '#9: not started', '#7: Gate 2'],
+    ['the records cannot be read: the first messages stand, and that is said', paired(GIVEN, { third: false, spoil: fx => { const cache = require(path.join(ROOT, 'skills/github-program-reconciler/scripts/programme-attention-cache.cjs')); const folder = cache.cacheFile(fx.repository, { home: fx.home }).replace(/\.json$/, '.gates'); fs.rmSync(folder, { recursive: true }); fs.writeFileSync(folder, 'no folder'); } }), '#7: Gate 2'],
+  ],
+  'toolkit-owed-builds.cjs idsOf: a chat keeps the ids it had on its task': [
+    ['plain: a fix round\'s new id still finds the review its brief gave to the first', paired([[1, 'g1-7-tidy', 7, true], [1, 'g1-7-tidy2', 7]], { third: false, brief: { 2: 'built by g1-7-tidy' } }), '#7: Gate 2'],
+    ['the id it had on another task is not its own any more', paired([GIVEN[0]], { third: false, brief: { 2: 'built by g1-7-tidy' } }), '#9: not started', '#7: Gate 2'],
+    ['a second build has that id now', t => { const fx = gates(t, [fx => fx.record(1, 'g1-7-part2', { issue: 7, closed: true }).record(1, 'g1-7-part1b', { issue: 7 }).record(2, 'g1-7-part2', { issue: 7 }), says(1, MOVED), tells(12, `PR 21 is at ${NEW} now.`)], { builds: [[1, 21], [2, 22]] }); return Number(/\((\d+)\)/.exec(sectionOf(fx.run(), MESSAGES))?.[1] ?? 0); }, 1],
+    ['a review parked for the new id is found too', paired([[1, 'g1-7-tidy', 7, true], [1, 'g1-7-more', 7]], { third: false, brief: { 2: 'built by g1-7-more' } }), '#7: Gate 2', '#7: not started'],
+  ],
+});
 for (const [place, inputs] of Object.entries(BREAKS)) {
   test(`break list, ${place}`, async t => {
     for (const [name, judge, right, main = right] of inputs) await t.test(name, inner => assert.deepEqual(judge(inner), HERE ? right : main));
