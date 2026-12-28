@@ -1,0 +1,260 @@
+'use strict';
+
+// The break list of the reader of places that nobody can know (toolkit-unknown-places.cjs, toolkit-line-order.cjs), and how
+// long it takes to read a long line. BREAKS has, for every place in the two that lets a line through, skips something or takes
+// two things as one, lines that meet its condition as coded and must still be refused: a plain one, one with a second command
+// behind it, one with a second of its kind, and one where a value or file cannot be read. TWINS are harmless and run.
+
+const assert = require('node:assert/strict');
+const test = require('node:test');
+
+const { computer } = require('./support/toolkit-folder-computer.cjs');
+const hostile = require('./support/hostile-inputs.cjs');
+
+// Only on Windows does a step up out of any folder in the root have two readings.
+const ROOT = process.platform === 'win32' ? '-' : '+';
+const many = (length, item) => Array.from({ length }, (_, at) => item(at)).join(' ');
+const deep = names => 'a/'.repeat(names);
+// By place: [line, the answer before keyed lists were read, today's where it is not a refusal]. `-` is refused, `+` runs.
+const BREAKS = {
+  'an `&` that belongs to a redirection': [
+    ['D={work}& >x; cd $D', '+'],
+    ['ls; D={work}& >x; cd $D && ls', '+'],
+    ['D={work}& >x; E=1 2>&1; cd $D', '+'],
+    ['D={work}& >"$(cat x)"; cd $D', '+'],
+  ],
+  'a `)` that ends a pattern of a case': [
+    ['case $1 in (a) D={work};; esac; cd $D', '+'],
+    ['ls; case $1 in a) :;; b) D={work};; esac; cd $D; ls', '+'],
+    ['case $1 in a) case b in c) D={work};; esac;; esac; cd $D', '+'],
+    ['case "$(cat x)" in (a) D={work};; esac; cd $D', '+'],
+  ],
+  'a line break behind `&&`': [
+    [`false &&\nD={work}; cd $D`, '+'],
+    [`ls; false &&\n\nD={work}; cd $D; ls`, '+'],
+    [`false &&\nfalse &&\nD={work}; cd $D`, '+'],
+    [`grep -q a "$(cat x)" &&\nD={work}\ncd $D`, '+'],
+  ],
+  'commands of one script': [
+    ["bash -c 'false && D={work}; cd $D'", '+'],
+    ["bash -c 'ls; (D={work}); cd $D'; ls", '+'],
+    [`bash -c "bash -c 'false && D={work}; cd \\$D'"`, '+'],
+    ["bash -c 'D=$(cat x); cd $D'", '-'],
+  ],
+  'a function that is called later': [
+    ['f() { cd $D; }; f; D={work}', '+'],
+    ['f() { cd $D; }; ls; f; D={work}; f', '+'],
+    ['f() { cd $D; }; g() { f; }; g; D={work}; f', '+'],
+    ['f() { cd $D; }; D="$(cat x)"; f', '-'],
+    ['f() { cd $D; }; X=f; $X; D={work}; f', '+'],
+    ['f() { cd $D; }; eval "f x"; D={work}; f', '+'],
+    ['f() { cd $D; }; if $(cat x); then D={work}; fi; f', '-'],
+  ],
+  'a value set behind `&&` in the same list': [
+    ['false && D={work} || cd $D', '+'],
+    ['ls && D={work} && ls; cd $D; ls', '+'],
+    ['ls x && D={work} && ls y || cd $D', '+'],
+    ['cat x && D={work} | cat; cd $D', '+'],
+  ],
+  'words behind a `$(...)` that only sets names': [
+    ['E=1$(ls) D={work} ls; cd $D', '-'],
+    ['ls; E=$(ls) ls D={work}; cd $D; ls', '-'],
+    ['E=$(ls) $(ls) D={work}; cd $D', '+'],
+    ['D={work} $(cat x); cd $D', '-'],
+  ],
+  'a move right behind `&&`': [
+    ['cd /usr && cd r; ls; cd ..', ROOT, ROOT],
+    ['cd /usr && cd r && ls | cat; cd ..', ROOT, ROOT],
+    ['cd /usr && (cd /usr && cd q); cd ..', ROOT, ROOT],
+    ['cd /tmp && cd $(cat x) && cd ..', '-'],
+  ],
+  'the folder a copying command stands in': [
+    ['cp -a sub/inlink $(pwd); cd inlink; ls', '-'],
+    ['ls; cp -a sub/inlink `pwd`; cat inlink/../x; ls', '-'],
+    ['cp -a clean $(pwd) && cp -a sub/inlink $(pwd -P); cd inlink', '-'],
+    ['cp -a "$(cat x)" $(pwd); cd inlink; ls', '-'],
+  ],
+  'the name of a function `cd`': [
+    ['cd; (ls)', '-'],
+    ['cd() { :; }; builtin cd; ls', '-'],
+    ['cd() { cd() { :; }; cd; }; cd', '-'],
+    ['cd() { :; }; builtin cd; cd "$(cat x)"', '-'],
+  ],
+  'a value given once by `export`': [
+    ['export D; ls; cd "$D"', '-'],
+    ['export D={work}; unset D; cd $D; ls', '-'],
+    ['export D={work} D=; cd $D', '-'],
+    ['export D=$(cat x); ls; cd $D', '-'],
+  ],
+  'a value the shell around a script puts in': [
+    ["D={work}; bash -c 'cd $D'", '+'],
+    ["D={work}; ls; bash -c 'ls; cd $D'; ls", '+'],
+    [`D={work}; bash -c "bash -c 'cd \\$D'"`, '+'],
+    ['D="$(cat x)"; bash -c "cd $D"', '-'],
+    ['bash -c "cd $D"; D={work}', '+'],
+  ],
+  'a name alone that `declare` keeps': [
+    ['f() { declare D; cd $D; }; D={work}; f', '-'],
+    ['D={work}; declare D=; cd $D; ls', '-'],
+    ['D={work}; f() { D=; }; declare D; f; cd $D', '-'],
+    ['D={work}; declare "$(cat x)"; cd $D', '-'],
+  ],
+  'a program that prints only a count': [
+    ['S="$(grep -lc x sub/*)"; cat $S/x', '+'],
+    ['S="$(ls -d * && ls | wc -l)"; cat $S/x; ls', '-'],
+    ['S="$(ls -d *)$(ls | wc -l)"; cat $S/x', '-'],
+    ['S="$(ls -d * | grep -c x || ls -d *)"; cat $S/x', '-'],
+  ],
+  'files that `ls` lists': [
+    ['S="$(ls -d up*)"; cat $S/x', '-'],
+    ['S="$(ls -d clean* | head -1)"; cat $S/again/again/again/x; ls', '-'],
+    ['S="$(ls x*)"; T="$(ls -d up*)"; cat $T/x', '-'],
+    ['S="$(ls -d $(cat x)*)"; cat $S/x', '-'],
+  ],
+  'a value that is only set or printed': [
+    ['S=up*; T=$S/x; cat $T', '-'],
+    ['S=up*; echo a; tee $S/x; ls', '-'],
+    ['S=up*; echo $(cat $S/x)', '-'],
+    ['S="$(cat x)*"; cat $S', '-'],
+  ],
+  '`read` with no text of its own': [
+    ['read S < x; ls; cd $S', '-'],
+    ['ls | read S; cd $S; ls', '-'],
+    ['read -a S <<< "up*"; cat ${S[0]}/x', '+'],
+    ['read S <<< "$(cat x)"; cd $S', '-'],
+  ],
+  'a list whose items do as plain words': [
+    ['H=([a]=uplink); cat ${H[a]}/.ai-agent-toolkit/env/x', '-'],
+    ['ls; H=([a]=b); H+=([c]=sub/inlink); cat ${H[c]}; ls', '-'],
+    ['H=([a]=b); J=([c]=~); ls ${J[c]}/.ai-agent-toolkit/env', '-'],
+    ['H=([a]="$(cat x)"); cat ${H[a]}', '-'],
+  ],
+  'words that go on with a command': [
+    ['H=([a]=b); 2>&1 ${H[a]} x', '-'],
+    ['H=([a]=b); ls; >y ${H[a]}; ls', '-'],
+    ['H=([a]=b); $(ls) ${H[a]}', '-'],
+    ['H=([a]=b); "$(cat x)" ${H[a]}', '-'],
+  ],
+  'a word that was judged before': [
+    ['H=([a]=uplink); echo ${H[a]}; cat ${H[a]}', '-'],
+    ['H=([a]=inlink); ls ${H[a]}; cd sub; cat ${H[a]}/x', '-'],
+    ['H=([a]=sub [b]=inlink); ls ${H[a]} ${H[b]}; cat ${H[a]}/${H[b]}/x', '-'],
+    ['H=([a]=inlink); ls ${H[a]}; cd "$(cat x)"; cat ${H[a]}', '-'],
+  ],
+  'an item that names nothing yet': [
+    ['H=([a]=new); ln -s ~ new; cat ${H[a]}/x', '-'],
+    ['H=([a]=new/../uplink); cat ${H[a]}; ls', '-'],
+    ['mkdir new; H=([a]=new); cp -a uplink new; cat ${H[a]}/uplink/x', '-'],
+    ['H=([a]=new); cp -a "$(cat x)" new; cat ${H[a]}/x', '-'],
+  ],
+  'what stands behind a `$(...)` with `..`': [
+    ['cat $(echo a)/../x /proc/self/cwd/y', '-'],
+    ['cat $(echo a)/../x; cat /dev/fd/3; ls', '-'],
+    ['cat $(echo a)/../x $(echo b)/../y /proc/self/cwd/z', '-'],
+    ['cat $(cat x)/../y > /proc/self/cwd/z', '-'],
+  ],
+  'a pattern of sed or awk': [
+    ["sed -n '/../p' /proc/self/cwd/x", '-'],
+    ["sed -n '/a..b/p' x; cat /proc/self/cwd/x", '-'],
+    ["sed -n '/../p' x | sed -n '/../p' /proc/self/cwd/y", '-'],
+    [`sed -n '/../p' "$(cat x)" /proc/self/cwd/y`, '-'],
+    ["sed -n '/../w /proc/self/cwd/x' y", '-'],
+  ],
+  'a move to /dev/null': [
+    ['cd /dev/null/../fd; cat 3', '-'],
+    ['cd /dev/null/..; cat fd/3; ls', '-'],
+    ['cd /dev/null; cd /dev/shm; cat ../fd/3', '-'],
+    ['cd /dev/null; cd $(cat x)', '-'],
+  ],
+  'a link used before it is made': [
+    ['cd g; ln -s ~ g; cd g; ls', '-'],
+    ['for i in 1 2; do cd g; ln -s ~ g; done', '-'],
+    ['mv uplink g; cat uplink/x; cd g; ls', '-'],
+    ['ln -s "$(cat x)" g; cd g; ls', '-'],
+  ],
+  'a copy of the folder it stands in': [
+    ['cp -a . c2; cat c2/uplink/x', '-'],
+    ['ls; cp -a sub/. c2; cat c2/inlink/x; ls', '-'],
+    ['cp -a sub/. c2; cp -a c2/. c3; cat c3/inlink/x', '-'],
+    ['cp -a "$(cat x)"/. c2; cd c2/inlink; ls', '-'],
+  ],
+  'a path that was asked before': [
+    ['cp -a sub c2; cat c2/a; cat c2/inlink/x', '-'],
+    ['cp -a sub c2; cp -a sub c3; cat c2/inlink/x; ls', '-'],
+    ['cp -a sub c2; cd c2; cd inlink; ls', '-'],
+    ['cp -a sub c2; cat $(cat c2/inlink/x)', '-'],
+  ],
+  'the words behind a script, joined anew': [
+    [`sh -c '"$@"' a sh -c 'cd; ls'`, '-'],
+    ["sh -c 'ls' a sh -c 'ls'; sh -c 'cd; ls'", '-'],
+    [`sh -c "sh -c 'cd; ls' a b" c sh -c 'ls'`, '-'],
+    ["sh -c '$(cat x)' a sh -c 'cd'", '-'],
+    ["sh -c 'false && D=x; cd $D' a sh -c 'ls'", '-'],
+  ],
+  'a script that was read before': [
+    ["sh -c 'ls'; sh -c 'ls'; sh -c 'false && D=x; cd $D'", '+'],
+    ["sh -c 'false && D=x; cd $D'; sh -c 'false && D=x; cd $D'; ls", '-'],
+    [`sh -c 'ls'; sh -c "sh -c 'ls'; sh -c 'false && D=x; cd \\$D'"`, '+'],
+    ["sh -c 'ls'; sh -c 'ls; D=$(cat x); cd $D'", '-'],
+  ],
+  'more than is followed': [
+    [`H=([a]=${deep(300)}b); cat \${H[a]}`, '-'],
+    [`H=([a]=b); cat ${deep(300)}\${H[a]}; ls`, '-'],
+    [`H=([a]=b); cat \${H[a]} /${deep(300)}b`, '-'],
+    [`cp -r sub/. .; cat ${deep(300)}inlink/x`, '+'],
+    [`H=(${many(100, at => `[k${at}]=b${at}/${'c/'.repeat(200)}`)}); cat \${H[k1]}`, '-'],
+    [`H=(${many(2000, at => `[k${at}]=${'v'.repeat(20)}${at}`)}); echo "${'w'.repeat(4000)}$x"; cat \${H[k1]}`, '-'],
+    [`H=([a]=b); a=${'(a=('.repeat(60)}; cat \${H[a]}`, '-'],
+  ],
+};
+
+const TWINS = [
+  // The words behind a script are its own, and none is a script of its own.
+  "sh -c 'ls' a sh -c 'cd x'; ls", "sh -c '. ./f' a sh -c 'cd x'; ls", `sh -c "sh -c 'ls' a sh -c 'cd x'"; ls`,
+  // A function that nothing before the value may call.
+  'f() { cd $D; }; ls $X; D={work}; f', 'f() { cd $D; }; E=f ls; D={work}; f',
+  // Less than the most that is followed.
+  `H=([a]=${deep(100)}b); cat \${H[a]}`, `cp -r clean/. .; cat ${deep(100)}x`, `H=(${many(300, at => `[k${at}]=v${at}`)}); cat \${H[k1]}`,
+  // A copy of the folder it stands in, and one named by a program where nothing is copied.
+  'cp -a clean/a $(pwd); cat a/x', 'echo cp; ls $(pwd)', 'cp a b\nls $(pwd)',
+];
+
+test('break list: what meets the condition of a place that lets a line through is still refused', t => {
+  const c = computer(t);
+  const ask = line => (c.run(['', 'bash', 'work', line]) ? '-' : '+');
+  assert.deepEqual(Object.entries(BREAKS).flatMap(([place, rows]) => rows.filter(([line, , now = '-']) => ask(line) !== now).map(([line]) => `${place} | ${line.slice(0, 200)}`)), []);
+  assert.deepEqual(TWINS.filter(line => ask(line) !== '+'), []);
+});
+
+// Red before (PR 2447): each took 16 times as long for four times the text, or more, so 154,000 characters outlasted the hook.
+// By what read the line again and again: [front, what is repeated, back].
+const LONG = {
+  'the folder a copying command stands in': [['echo ', '{', ''], ['echo ', '\\"', '']],
+  'the blocks around a command': [['', '$(', ''], ['', '( a; ', '']],
+  'the script a command stands in': [["echo a ; sh -c '", '$9', "'"], ['', 'bash -c a;', '']],
+  'where a list ends': [['', 'a=(', ''], ['', 'read a <<< (', '']],
+  'whether the line has functions': [['H=([a]=b); cat ', 'a; ', ' ${H[a]}']],
+  'whether sed is renamed': [['', 'sed -n /a/p b;', '']],
+  'the front of a list': [['H=([a]=b); cat ', 'a[', ' ${H[a]}']],
+  'output beside a value': [['H=([a]=b); cat "', ')', ' $x" ${H[a]}']],
+  'a value that is changed': [['H=([a]=b); cat "', '${a[', '" ${H[a]}']],
+  'the braces of a path': [['cat {', ',', '']],
+  'the folders of a path': [['H=([a]=b); cat ', '/a', ' ${H[a]}'], ['H=([a]=', 'a/', 'b); cat ${H[a]}'], ['cp -r sub/. .; cat ', 'a/', 'x']],
+};
+for (const [what, lines] of Object.entries(LONG)) {
+  test(`a long line is read in step with its length: ${what}`, t => {
+    const c = computer(t);
+    for (const [front, piece, back] of lines) {
+      const read = hostile.timing(text => c.run(['', 'bash', 'work', text]), size => front + piece.repeat(Math.floor(size / piece.length)) + back, { startSize: 8192, maxSize: 1 << 17 });
+      assert.ok(read.ok, `${JSON.stringify(front + piece)}: ${read.message}`);
+    }
+  });
+}
+
+// Red before (PR 2447): `$abcd` could end after each of its letters, so every such name in the quotes of one item made the read
+// four times as long: 20 of them, some hundred characters, took hours.
+test('a list item that reads many names is read in step with their number', t => {
+  const c = computer(t);
+  const read = hostile.timing(text => c.run(['', 'bash', 'work', text]), names => `H=([k]="${'$abcd'.repeat(names)}"*); cat \${H[k]}`, { startSize: 3, maxSize: 12, minMs: 200 });
+  assert.ok(read.ok, read.message);
+});

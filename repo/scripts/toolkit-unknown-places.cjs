@@ -91,12 +91,11 @@ const ONE_ITEM = /^\w+\[[^\]]*\](?:\+?=|$)/;
 // The front of one, and what that reader drops.
 const VALUE = /(?:\$\{?|\{[!#]?)\w/;
 const UNKEPT = /\$['"\d@*]|`/;
-// The most places to look up for the texts that the items of the line's lists make of its words, each word counted once.
+// The most places to look up for the texts that the items of the line's lists make of its words, each word counted once,
+// and of places that are looked at on the disk for that.
 const MOST_MADE = 6000;
-// The most characters of those texts, places looked at on the disk for them, and folders in one path of them or of what a
-// copy brings to a folder.
+// The most characters of those texts, and folders in one path of them or of what a copy brings to a folder.
 const MOST_TEXT = 2_000_000;
-const MOST_LOOKS = 12_000;
 const MOST_STEPS = 256;
 // A setting that cuts values at something else than spaces.
 const SPLITS = /\bIFS=(?!(?:""|'')?(?:\s|$))/;
@@ -584,7 +583,7 @@ class UnknownPlaces {
     const made = rest.reduce((texts, piece) => texts.flatMap(text => items.map(item => text + item + piece)), [first]);
     const texts = new Set(made.flatMap(text => [text, ...text.split(/\s+/)]).flatMap(pathsOf));
     return [...texts].filter(text => text && !this.#judged.has(text)).some(text => this.#judged.add(text) && (namesOf(text).length > MOST_STEPS || CLIMBS.test(text) || isProcessLink(text, false) || folders.some(folder => {
-      if (this.#reals.size > MOST_LOOKS) return true;
+      if (this.#reals.size > MOST_MADE) return true;
       let place = shellPath(folder, text);
       // What is not there stands in the nearest folder that is.
       while (this.#real(place) === undefined && path.dirname(place) !== place) place = path.dirname(place);

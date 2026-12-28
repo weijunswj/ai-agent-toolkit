@@ -12,6 +12,8 @@
 const BETWEEN = /\|&|\|\||&&|;;&?|;&|[|&;\n()`]/g;
 const ENDS_LIST = /^(?:;|\n|&|;;&?|;&)$/;
 const SETS = /^[A-Za-z_]\w*\+?=/;
+// Bash's own words that may stand in front of a command.
+const FRONT = /^(?:if|elif|while|until|then|do|else|fi|done|esac|[{}!]|time|-p|function)$/;
 // A block at the start of a list of commands: tied to nothing, no `||` in it yet (`run`), no `&&` that waits for more.
 const FRESH = () => ({ list: { job: false }, tied: false, run: 0, waits: false });
 
@@ -22,8 +24,9 @@ class LineOrder {
   // is never changed, only replaced, so every part keeps the one it saw and a deep line needs no copy of them all.
   #block = null;
   #parts;
-  // The first two parts that hold each word, by their order.
-  #first = null;
+  // The first two parts that hold each word, by their order, and those whose command the line does not spell out.
+  #first = new Map();
+  #unnamed = [];
 
   // `parts` are what the guard's reader gives for `text`: its own parts in order, then those of the scripts they run.
   constructor(text, parts) {
@@ -47,6 +50,14 @@ class LineOrder {
       step.block = this.#block;
       this.#steps.set(part, step);
       byPlace.set(part.at, part);
+      for (const text of words) {
+        for (const word of new Set([text, ...text.split(/[\s;&|()]+/)])) {
+          const orders = this.#first.get(word) ?? [];
+          if (orders.length < 2 && orders.at(-1) !== order) this.#first.set(word, [...orders, order]);
+        }
+      }
+      const command = part.words.find(({ text }) => !SETS.test(text) && !FRONT.test(text));
+      if (this.#unnamed.length < 2 && (command?.vars || command?.open)) this.#unnamed.push(order);
       last = step;
     }
     // What follows the last part may still pipe it on or send it to the background.
@@ -142,20 +153,11 @@ class LineOrder {
     let deeper = null;
     for (; its.depth > mine.depth; its = its.outer) deeper = its.body ?? deeper;
     if (its.id !== mine.id) return false;
-    // What stands in a function runs where its name is called.
-    if (set.order >= read.order && !(deeper && !this.#holds(deeper.name).some(order => order < set.order && order !== deeper.order))) return false;
+    // What stands in a function runs where its name is called, or a command that may be that name.
+    if (set.order >= read.order && !(deeper && ![...this.#first.get(deeper.name) ?? [], ...this.#unnamed].some(order => order < set.order && order !== deeper.order))) return false;
     const together = mine.list === its.list;
     // Behind an `&&` it has run only for what goes on by `&&`, through pipes too, and no `||`.
     return mine.tied ? together && !mine.run && !its.run : together || !mine.list.job;
-  }
-
-  // The first two parts that hold a word, by their order: enough to know of one that is not the given one.
-  #holds(word) {
-    if (!this.#first) {
-      this.#first = new Map();
-      for (const [order, { words }] of this.#parts.entries()) for (const { text } of words) { const orders = this.#first.get(text) ?? []; if (orders.length < 2 && orders.at(-1) !== order) this.#first.set(text, [...orders, order]); }
-    }
-    return this.#first.get(word) ?? [];
   }
 
   // Whether `two` runs only where `one`, right in front of it, has ended well, and all in front of that in their list.
