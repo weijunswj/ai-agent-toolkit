@@ -162,7 +162,7 @@ jobs:
           - name: closure-matrix
             families: closure-matrix
           - name: closure-powershell and 1 more
-            families: closure-powershell+fault-stall-screen
+            families: closure-powershell+governance-session
           - name: closure-shell and 1 more
             families: closure-shell+merge-unread
           - name: env-edit and 1 more
@@ -172,11 +172,11 @@ jobs:
           - name: fault-stall and 1 more
             families: fault-stall+gate-chat
           - name: fault-stall-closure and 1 more
-            families: fault-stall-closure+governance-session
-          - name: governance
-            families: governance
-          - name: merge-folder and 2 more
-            families: merge-folder+merge-train+owner-replies
+            families: fault-stall-closure+merge-train
+          - name: fault-stall-screen and 1 more
+            families: fault-stall-screen+merge-folder
+          - name: governance and 1 more
+            families: governance+owner-replies
           - name: merge-launch
             families: merge-launch
           - name: merge-sequence
