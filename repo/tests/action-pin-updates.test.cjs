@@ -19,7 +19,7 @@ const testsWorkflow = require(path.join(ROOT, 'repo/scripts/toolkit-tests-workfl
 
 const SWEEP = '.github/workflows/toolkit-programme-sweep.yml';
 const SWEEP_TEMPLATE = 'skills/github-program-reconciler/templates/toolkit-programme-sweep.yml';
-const PIN = /(uses: )([\w.-]+\/[\w./-]+)@([0-9a-f]{40} # v[\d.]+)/g;
+const PIN = /(uses: )([\w.-]+\/[\w./-]+)@([0-9a-f]{40}(?: # v[\d.]+)?)/g;
 const NEXT = `${'ab'.repeat(20)} # v99.0.0`;
 const lf = text => text.replace(/\r\n/g, '\n');
 
@@ -33,6 +33,8 @@ const read = file => lf(fs.readFileSync(path.join(ROOT, file), 'utf8'));
 const pinsOf = text => [...text.matchAll(PIN)].map(([, , action, commit]) => ({ action, commit }));
 const YAML = git(ROOT, ['ls-files', '-z', '--', '*.yml', '*.yaml']).split('\0').filter(Boolean);
 const PINNED = YAML.filter(file => pinsOf(read(file)).length);
+
+const bump = action => text => text.replace(PIN, (whole, uses, name) => (name === action ? `${uses}${name}@${NEXT}` : whole));
 
 // The folders Dependabot reads for GitHub Actions: "/" stands for .github/workflows, any other folder
 // for the YAML files directly in it.
@@ -66,11 +68,33 @@ function differences(commit) {
   return [...rows.map(row => row.file), ...testsWorkflow.checkoutErrors(dir)];
 }
 
-const bump = action => text => text.replace(PIN, (whole, uses, name) => (name === action ? `${uses}${name}@${NEXT}` : whole));
-
 test('every file that pins an action by commit sits in a folder Dependabot updates, and every listed folder has one', () => {
   assert.deepEqual(PINNED.filter(file => !covered(file)), [], 'add the folder to directories in .github/dependabot.yml');
   assert.deepEqual(FOLDERS.filter(folder => !PINNED.some(file => path.posix.dirname(file) === folder)), []);
+  // An ignored action gets no update at all, so each one here is a choice.
+  assert.deepEqual(IGNORED, ['dependabot/fetch-metadata']);
+  // Outside a group an update comes as one pull request per folder, so each kind of update has one.
+  const actions = read('.github/dependabot.yml').split('  - package-ecosystem: ')[1];
+  assert.match(actions, /^"github-actions"/);
+  for (const group of [/^ {6}[\w-]+:\n {8}update-types: \["patch", "minor"\]$/m, /^ {6}[\w-]+:\n {8}group-by: "dependency-name"\n {8}update-types: \["major"\]$/m, /^ {6}[\w-]+:\n {8}applies-to: security-updates\n {8}patterns: \["\*"\]$/m]) assert.match(actions, group);
+});
+
+// Actions that two pinned files name at different commits, each with its files. `change` as in updated().
+function split(change = (file, text) => text) {
+  const commits = new Map();
+  for (const file of PINNED) for (const { action, commit } of pinsOf(change(file, read(file)))) commits.set(action, (commits.get(action) || new Set()).add(commit));
+  return [...commits].filter(([, named]) => named.size > 1).map(([action]) => action);
+}
+
+test('an action has one commit and version in every workflow, template and setup action', () => {
+  assert.deepEqual(split(), []);
+  // Each of these is one file moved by hand; the copy readers alone do not compare all of them.
+  for (const [file, action] of [
+    ['.github/workflows/toolkit-shard-timings.yml', 'actions/create-github-app-token'],
+    ['.github/workflows/toolkit-tests.yml', 'actions/setup-node'],
+    ['.github/actions/toolkit-test-setup/action.yml', 'actions/setup-python'],
+    ['skills/secure-ci-cd/templates/github-actions/dependency-auto-merge.yml', 'dependabot/fetch-metadata'],
+  ]) assert.deepEqual(split((at, text) => (at === file ? bump(action)(text) : text)), [action], file);
 });
 
 const TEMPLATE_ACTIONS = [...new Set(PINNED.filter(file => !file.startsWith('.github/')).flatMap(file => pinsOf(read(file)).map(pin => pin.action)))].sort();
@@ -95,6 +119,9 @@ test('a workflow and a template that name different commits are still a differen
     ['only the workflow', only(SWEEP)],
     ['only the template', only(SWEEP_TEMPLATE)],
     ['only the template\'s checkouts', (at, text) => (at === SWEEP_TEMPLATE ? bump('actions/checkout')(text) : text)],
+    ['both on a tag', (at, text) => ([SWEEP, SWEEP_TEMPLATE].includes(at) ? text.replace(/(create-github-app-token@)[^\n]+/g, '$1v3') : text)],
+    ['both on a short commit', (at, text) => ([SWEEP, SWEEP_TEMPLATE].includes(at) ? text.replace(/(create-github-app-token@)[^\n]+/g, '$1acaece7 # v3.5.0') : text)],
+    ['the same commit under another version', (at, text) => (at === SWEEP ? text.replace(/(create-github-app-token@[0-9a-f]{40}) # v3\.5\.0/g, '$1 # v3.4.0') : text)],
     ['one of the workflow\'s two token steps', (at, text) => (at === SWEEP ? text.replace(PIN, (whole, uses, action, _, offset) => (action === token && offset === text.indexOf(whole) ? `${uses}${action}@${NEXT}` : whole)) : text)],
   ]) {
     await t.test(name, () => assert.deepEqual(differences(updated(change)), [SWEEP]));
@@ -112,6 +139,9 @@ test('a template whose checkouts name two commits, a tag, a short commit or no v
     ['a branch', text => text.replace(new RegExp(pin, 'g'), 'actions/checkout@main # v7.0.1')],
     ['a short commit', text => text.replace(new RegExp(pin, 'g'), 'actions/checkout@3d3c42e # v7.0.1')],
     ['no version', text => text.replace(new RegExp(pin, 'g'), `actions/checkout@${'a'.repeat(40)}`)],
+    ['a second checkout, quoted, at another commit', text => `${text}      - uses: "actions/checkout@${'a'.repeat(40)}"\n`],
+    ['a second checkout, inline, at another commit', text => `${text}      - { uses: actions/checkout@${'a'.repeat(40)} }\n`],
+    ['a second checkout in other letter case', text => `${text}      - uses: Actions/Checkout@${'a'.repeat(40)} # v7.0.1\n`],
     ['no checkout', text => text.replace(new RegExp(pin, 'g'), `example/other@${NEXT}`)],
   ]) {
     assert.throws(() => render('programme-sweep', change(template), commit), /changed shape/, name);

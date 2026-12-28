@@ -51,10 +51,11 @@ function replaceOnce(text, from, to, what) {
 }
 
 // The checkout action as the template pins it, for the checkouts a render adds: the template is the one
-// place that names the commit, so an update of the action there needs no change here. null when its
-// checkouts do not all name the same full commit and version, which stops the render.
+// place that names the commit, so an update of the action there needs no change here. Every spelling of a
+// checkout counts, and null, which stops the render, is the answer unless all of them are the one plain
+// line with the same full commit and version.
 function checkoutPin(source) {
-  const [pin, ...others] = new Set([...source.matchAll(/^\s+(?:- )?uses: (actions\/checkout\b[^\n]*)$/gm)].map(([, value]) => value));
+  const [pin, ...others] = new Set([...source.matchAll(/^[^#\n]*\buses["']?\s*:\s*(["']?actions\/checkout\b[^\n]*)$/gim)].map(([, value]) => value));
   return !others.length && /^actions\/checkout@[0-9a-f]{40} # v\d+\.\d+\.\d+$/.test(pin) ? pin : null;
 }
 
