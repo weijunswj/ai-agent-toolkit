@@ -11,49 +11,9 @@ const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
 
-const hold = require('../scripts/toolkit-merge-hold.cjs');
+const { computer } = require('./support/toolkit-folder-computer.cjs');
 
-const slashed = folder => folder.replaceAll('\\', '/');
 const HOOK = 'repo/scripts/toolkit-governance-hook.cjs';
-
-// A temporary computer: a managed checkout with a link out of it, a key and a file named like an option, and
-// a working folder outside Toolkit's.
-function computer(t) {
-  const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'toolkit-plain-reads-')));
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
-  const home = path.join(root, 'home');
-  // `~` is this home too.
-  for (const name of ['HOME', 'USERPROFILE']) {
-    const before = process.env[name];
-    process.env[name] = home;
-    t.after(() => { if (before === undefined) delete process.env[name]; else process.env[name] = before; });
-  }
-  const toolkit = path.join(home, '.ai-agent-toolkit');
-  const checkout = path.join(toolkit, 'source', 'ai-agent-toolkit');
-  const work = path.join(root, 'work');
-  for (const folder of [path.join(toolkit, 'user-state'), path.join(toolkit, 'env'), path.join(checkout, 'repo'), path.join(checkout, 'keys'), path.join(checkout, 'odd'), path.join(checkout, 'links'), path.join(checkout, 'lines'), path.join(checkout, '.git'), path.join(work, 'clean'), path.join(work, 'sub'), path.join(work, '.git'), path.join(work, 'clean', 'again', 'again'), path.join(root, 'far', 'deep')]) fs.mkdirSync(folder, { recursive: true });
-  for (const file of ['README.md', 'package.json', '.env', 'repo/a.cjs', 'keys/a.md', 'keys/a.key', 'odd/-a.md', 'links/a.md']) fs.writeFileSync(path.join(checkout, file), 'x\n');
-  fs.symlinkSync(path.join(toolkit, 'env'), path.join(checkout, 'links', 'out.md'), 'junction');
-  fs.symlinkSync(path.join(toolkit, 'env'), path.join(checkout, 'lines', 'a\u2028b.txt'), 'junction');
-  fs.symlinkSync(home, path.join(work, 'uplink'), 'junction');
-  fs.symlinkSync(path.join(toolkit, 'env'), path.join(work, 'sub', 'inlink'), 'junction');
-  fs.symlinkSync(path.join(root, 'far', 'deep'), path.join(work, 'sub', 'away'), 'junction');
-  fs.symlinkSync(home, path.join(work, 'clean', 'again', 'again', 'again'), 'junction');
-  // Windows allows no `>` in a name.
-  if (process.platform !== 'win32') fs.symlinkSync(home, path.join(work, 'sub', 'up >&1 x'));
-  const options = { closureGuard: { checkPullRequest: () => ({ status: 'allowed' }) }, environment: {},
-    registryOptions: { registryPath: path.join(toolkit, 'user-state', 'repository-governance.v1.json'), testOnly: true, home } };
-  const ask = (input, host) => hold.decide(input, { ...options, host })?.deny || '';
-  const names = { '{checkout}': slashed(checkout), '{toolkit}': slashed(toolkit), '{work}': slashed(work), '{home}': slashed(home) };
-  const filled = text => text.replace(/\{\w+\}/g, name => names[name] ?? name);
-  const tools = {
-    bash: (cwd, command) => ask({ cwd, tool_name: 'Bash', tool_input: { command } }, 'claude'),
-    powershell: (cwd, command) => ask({ cwd, tool_name: 'PowerShell', tool_input: { command } }, 'claude'),
-    codex: (cwd, command) => ask({ cwd: os.tmpdir(), tool_name: 'exec_command', tool_input: { cmd: command, workdir: cwd } }, 'codex'),
-  };
-  const starts = { checkout, work, home };
-  return { run: ([, tool, from, command]) => tools[tool](starts[from], filled(command)) };
-}
 
 // On Windows the drive letter of a path is read as a piece of its own, a name in the start folder, so a bare `*`
 // after a full path is judged by that folder too, which here holds a link to the home, and stays refused.
@@ -677,8 +637,6 @@ test('the plain-reads module starts, asks for and writes nothing', () => {
   assert.deepEqual([...source.matchAll(/\bfs\.(\w+)/g)].map(match => match[1]), ['readdirSync', 'readdirSync']);
   assert.doesNotMatch(source, /\bimport\s*\(|child_process|\bfetch\s*\(|node:https?\b|node:net\b/);
 });
-
-module.exports = { ROWS, computer };
 
 // The gate chat check ties a builder to the branch it pushes. A push spelled out in text that the line only
 // saves or prints ties nothing; one that anything in the line may run still counts. Per row: the shell, the
