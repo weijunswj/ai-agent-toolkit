@@ -1006,6 +1006,7 @@ const UNKNOWN = [
   ['a list whose items have keys', "H=([a]=toolkit); trap 'ls ~/.ai-agent-${H[a]}' EXIT", '-', '-'],
   ['a list whose items have keys', "H=([a]=toolkit); alias k='ls ~/.ai-agent-${H[a]}'", '-', '-'],
   ['a list whose items have keys', "H=([a]=toolkit); n=${H[a]} bash -c 'ls ~/.ai-agent-$n'", '-', '-'],
+  ['a list whose items have keys', 'H=([a]=1); source x.sh; git show ${H[a]}', '-', '-'],
   ['a list whose items have keys', 'H=([a]=1); bash -c "ls"; git show ${H[a]}', '-', '-'],
   // ---- A pattern of sed or awk with `..` in it
   ['a pattern of sed or awk', `sed -n '/..\\/x/p' a.mjs`, ROOT, '+'],
