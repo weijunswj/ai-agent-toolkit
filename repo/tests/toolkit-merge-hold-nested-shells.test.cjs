@@ -111,6 +111,9 @@ test('an approved merge in the script of ash, rbash or fish counts, and one in t
       assert.equal(run(command, { host, tool }), null, `approved, ${host} ${tool}: ${command}`);
     }
     run.types(['merge 618']);
+    // What the shell prints beside the body file changes nothing, and what it prints into that file is not what the user saw.
+    for (const command of [`${shell} -c 'npm test' > body.md.log; ${filed}`, `out=$(${shell} -c '${filed}' > body.md.log)`]) { run.types(['merge 618']); assert.equal(run(command), null, command); }
+    run.types(['merge 618']); assert.ok(run(`${shell} -c 'gen' > body.md; ${filed}`), shell); run.types(['merge 618']);
     for (const command of [`${shell} -c '. ./f' a sh -c '${merge}'`, `${shell} -c '"$@"' a ${merge}`]) assert.ok(run(command), command);
   }
 });

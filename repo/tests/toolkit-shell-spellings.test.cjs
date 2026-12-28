@@ -289,17 +289,40 @@ for (const [place, rows] of Object.entries(PLACES)) test(`break list: ${place}`,
   assert.deepEqual(rows.map(([, , form]) => [answers(ctx, form), form]), rows.map(([, now, form]) => [now, form]));
 });
 
+// What a shell's script prints goes where that shell's own output does, so a file it is sent to is written by the call, as one that a plain command
+// is sent to is. A body file named by a later write is then not the one on disk. S is each shell, E a write that GitHub allows, so only a file that
+// cannot be read yet refuses it. In front, what main answers for sh in bash, then here. The twins name another file, or one the write is done with.
+const E = 'gh pr edit 5 -R o/r --body-file b.md';
+const OWN_OUTPUT = [
+  ['p', 'r', "S -c 'gen' > b.md; E"], ['p', 'r', "S -c 'gen' >b.md && E"], ['p', 'r', "S -lc 'gen' >> b.md; E"], ['p', 'r', "S -c 'gen' &> b.md; E"], ['p', 'r', "S -c 'gen' &>>b.md; E"], ['p', 'r', "S -c 'gen' >& b.md; E"], ['p', 'r', "S -c 'gen' 2> b.md; E"], ['p', 'r', "S -c 'gen' {x}> b.md; E"], ['p', 'r', "S -c 'gen' 1<> b.md; E"],
+  ['p', 'r', "S -c 'gen' 2>&1 > b.md; E"], ['p', 'r', "S -c 'gen' > ./x/../b.md; E"], ['p', 'r', "S -c 'gen' > \"$D\"b.md; E"], ['p', 'r', "S -c 'gen' > b.md.; E"], ['p', 'r', "S -c 'gen' > 'b.md::$DATA'; E"], ['p', 'r', "S -c 'gen' > B.MD; E"], ['p', 'r', "S -c 'gen' a b > b.md; E"],
+  ['p', 'r', "sudo S -c 'gen' > b.md; E"], ['p', 'r', "time S -c 'gen' > b.md; E"], ['p', 'r', "env -S 'S -c' 'gen' > b.md; E"], ['p', 'r', "x=$(S -c 'gen' > b.md); E"], ['p', 'r', "out=$(S -c 'gen' > b.md; E)"], ['p', 'r', "(S -c 'gen' > b.md); E"], ['p', 'r', "if S -c 'gen' > b.md; then E; fi"], ['p', 'r', "S -c 'gen' > b.md | cat; E"],
+  ['p', 'r', "S -c \"S -c 'gen'\" > b.md; E"], ['p', 'r', "S -c \"S -c 'gen' > b.md; E\""], ['p', 'r', "S -c 'gen; E' > b.md"], ['p', 'r', "S -c '# a' > b.md; E"], ['p', 'r', "echo a | S -c 'cat' > b.md; E"], ['p', 'r', "S <<< 'gen' > b.md; E"], ['p', 'r', "S -c 'gen' > b.md; gh pr create -R o/r -t a -F b.md"], ['p', 'r', "S -c 'gen' > b.md; gh api -X PATCH repos/o/r/pulls/5 -F body=@b.md"],
+  ['p', 'r', "Start-Process S -ArgumentList '-c gen' -RedirectStandardOutput b.md; E"], ['p', 'r', "Start-Process S -ArgumentList '-c gen' -RedirectStandardError b.md; E"], ['r', 'r', 'gen > b.md; E'], ['r', 'r', "S -c 'gen > b.md'; E"],
+  ['p', 'p', "S -c 'npm test' > log; E"], ['p', 'p', "S -c 'npm test' > b.md.log; E"], ['p', 'p', "S -c 'npm test' > \"$LOG\" 2>&1; E"], ['p', 'p', "S -c 'npm test' < b.md; E"], ['p', 'p', "S -c 'gen' > ab.md; E"], ['p', 'p', "S -c 'E' > log"], ['p', 'p', "S -c 'E' > b.md.log 2>&1"], ['p', 'p', "x=$(S -c 'E' > b.md.log)"], ['p', 'p', "x=$(S -c 'npm test; E' 2> b.md.err)"],
+  ['p', 'p', "E; S -c 'gen' > b.md"], ['p', 'p', "sudo S -c 'npm test' >/dev/null 2>&1 && E"], ['p', 'p', "S -c \"S -c 'E'\" > log"], ['p', 'p', "Start-Process S -ArgumentList '-c gen' -RedirectStandardOutput log; E"],
+];
+test('a file that a shell of the call prints into counts as written by it', t => {
+  const { repo } = context(t); fs.writeFileSync(path.join(repo, 'b.md'), 'A body.\n');
+  const ask = (host, tool_name, command) => (closure.issueClosureDecision({ cwd: repo, tool_name, tool_input: { command } }, { guard: GUARDS[1], bashMayBePowershell: host === 'codex' })?.deny ? 'r' : 'p');
+  for (const shell of ['sh', 'bash', 'ash', 'rbash', 'fish']) assert.deepEqual(OWN_OUTPUT.map(([, , form]) => [[...new Set(READERS.map(([host, tool]) => ask(host, tool, form.replaceAll('S -', `${shell} -`).replace(/\bS (?=<<<)/, `${shell} `).replace("'S ", `'${shell} `).replace(/\bE\b/g, E))))].join(''), shell, form]), OWN_OUTPUT.map(([, now, form]) => [now, shell, form]));
+});
+
 // A Codex call may give its command as a list of words. For ash, rbash and fish the words behind the script are read too, on their own and beside
 // what was read before, so nothing refused before passes: a launch, a close, a close that may be done (the closing check refuses the words of a
 // text it cannot read) and a push, before the change, then now. A push is answered as before. WORDS is the command given word by word.
 const LISTS = [
-  ['pppp', 'rrrp', ['ash', '-c', '. f', 'a', 'sh', '-c', 'X']], ['rppr', 'rrrr', ['/bin/rbash', '-c', '. f', 'a', 'bash', '-lc', 'ls; X']], ['pppp', 'rrpp', ['fish', '-lc', '$argv', 'sh', '-c', 'X']], ['pppp', 'rrpp', ['ash', '-c', '$s', 'env', 'sh', '-c', 'X']],
+  ['pppp', 'rrrp', ['ash', '-c', '. f', 'a', 'sh', '-c', 'X']], ['rppr', 'rrrr', ['/bin/rbash', '-c', '. f', 'a', 'bash', '-lc', 'ls; X']], ['pppp', 'rrpp', ['fish', '-lc', '$argv', 'sh', '-c', 'X']], ['pppp', 'rrrp', ['ash', '-c', '$s', 'env', 'sh', '-c', 'X']],
   ['rppr', 'rrrr', ['ash', '-c', '"$@"', 'a', 'WORDS']], ['rppr', 'rrrr', ['ash', 'f.sh', 'sh', '-c', 'X']], ['rrpr', 'rrpr', ['ash', '-c', 'X', 'a', 'sh', '-c', 'X']], ['rppp', 'rrpp', ['fish', '-o', 'x', '-c', 'X']], ['rrpr', 'rrpr', ['ash', '-c', 'X']], ['rrpr', 'rrpr', ['fish', '-c', "echo 'X' | sh"]],
   ['pppp', 'rrpp', ['ash', '-c', '. f', 'a', 'sh', '-c', "echo 'X' | sh"]], ['prrr', 'rrrr', ['ash', '-o', 'pipefail', '-c', 'f.sh', 'z', 'sh', '-c', "echo 'X' | sh"]],
   // No script of its own: the words joined, as before, and each in its quotes.
   ['prrp', 'prrp', ['fish', '--command', 'X']], ['prrp', 'prrp', ['fish', '-C', 'X']], ['prrp', 'prrp', ['fish', '--init-command', 'X']], ['prrr', 'prrr', ['ash', 'run.sh', 'X']], ['prrr', 'prrr', ['rbash', 'run.sh', 'a', 'X']], ['prrp', 'prrp', ['ash', '-s', 'X']], ['prrp', 'prrp', ['ash', 'X']],
   // A quote left open in the script hides none of the words behind it.
   ['pppp', 'rrpp', ['fish', '-c', "echo 'it\\'s'; command $argv", 'sh', '-c', 'X']], ['rppp', 'rrrp', ['ash', '-c', "it's", 'a', 'sh', '-c', 'X']], ['rppp', 'rrrp', ['rbash', '-c', '"', 'a', 'sh', '-c', 'X']],
+  // The first word behind the script is its own name, whatever program it spells, and the words behind that are looked through as behind any other.
+  ['rppp', 'rrrp', ['ash', '-c', '. ./f', 'echo', 'sh', '-c', 'X']], ['rppr', 'rrrr', ['fish', '-c', '. ./f', 'cat', 'bash', '-lc', 'ls; X']], ['rppp', 'rrrp', ['rbash', '-c', '"$@"', 'git', 'sh', '-c', 'X']], ['rppp', 'rrrp', ['ash', '-c', '. ./f', 'gh', 'sh', '-c', 'X']],
+  ['rppp', 'rrrp', ['ash', '-lc', '. ./f', 'grep', 'ash', '-c', 'X']], ['rppp', 'rrrp', ['ash', '-c', 'shift; "$@"', 'echo', 'echo', 'sh', '-c', 'X']], ['rppp', 'rrrp', ['ash', '-c', '. ./f', 'for', 'sh', '-c', 'X']], ['pppp', 'rrpp', ['ash', '-c', '. ./f', 'echo', 'sh', '-c', "echo 'X' | sh"]],
+  ['pppp', 'pppp', ['ash', '-c', '. ./f', 'echo', 'sh', '-c', 'ls -l']], ['pppp', 'pppp', ['fish', '-c', '. ./f', 'cat', 'a.md', 'b.md']], ['pppp', 'pppp', ['ash', '-c', 'gh issue view "$1"', 'gh', '5']], ['pppp', 'pppp', ['ash', '-c', '. ./f', 'echo', 'gh', 'issue', 'view', '1']], ['pppp', 'pppp', ['ash', '-c', '. ./f', 'echo']], // these pass
   ['pppp', 'pppp', ['ash', '-c', '. f', 'a', 'b']], ['pppp', 'pppp', ['rbash', '-c', "echo 'X'", 'a', 'ls -l']], ['pppp', 'pppp', ['sh', '-c', 'ls', 'a', 'b']], ['pppp', 'pppp', ['ash', '-c', 'grep "$1" f', 'a', 'X']], ['pppp', 'pppp', ['ash', 'run.sh', '--dry-run']], // these pass
 ];
 test('a list of words that starts one of those shells is read with the words behind its script', t => {
@@ -325,6 +348,18 @@ test('what is read beside the script of ash, rbash or fish is no command that ra
   for (const shell of ['sh', 'ash', 'rbash', 'fish']) {
     const said = form => (Array.isArray(form) ? ask('codex', 'shell', [shell, ...form]) : [...new Set(READERS.map(([host, tool]) => ask(host, tool, form.replaceAll('S', shell).replaceAll('G', G).replaceAll('J', J))))].join(''));
     assert.deepEqual(BESIDE.map(([, form]) => [said(form), shell, form]), BESIDE.map(([now, form]) => [now, shell, form]));
+  }
+});
+// A folder named only in the words behind a script moves no push, so one behind it is judged where the call stands, however it is spelled. The
+// other folder has a remote of its own, where the same push is allowed.
+test('a folder move in the words behind a script takes no push to the default branch out of its repository', t => {
+  const ctx = context(t); const base = path.join(ctx.repo, '..', 'base.git'); const other = path.join(ctx.repo, '..', 'other').replace(/\\/g, '/');
+  for (const args of [['init', '-q', '--bare', base], ['init', '-q', '-b', 'main', other], ['-C', other, 'remote', 'add', 'origin', base]]) assert.equal(spawnSync('git', args).status, 0);
+  const said = command => held(ctx, command, [READERS[0], READERS[2]]); const push = 'g""it push origin HEAD:main';
+  assert.equal(said(`cd ${other}; ${push}`), 'pp', 'the other folder may be pushed from');
+  for (const shell of ['ash', 'rbash', 'fish']) {
+    for (const wrap of ['sudo ', 'nohup ', '']) assert.equal(said(`${shell} -c '. ./f' a sh -c 'cd ${other}'; ${wrap}${push}`), 'rr', `${shell} ${wrap}`);
+    for (const command of [`cd ${other} && ${shell} -c 'npm test' a b; sudo ${push}`, `${shell} -c '. ./f' a sh -c 'cd ${other}'; sudo g""it push origin feature`]) assert.equal(said(command), 'pp', command);
   }
 });
 

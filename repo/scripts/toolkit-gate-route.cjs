@@ -699,6 +699,8 @@ function writtenBody(file, commands, index, cwd) {
     }
     // Where this command's output goes ('> file', '>file', '2>> file'). A variable there may name the file.
     const targets = words.flatMap((word, i) => { const redirect = /^(?:\d*|&)>{1,2}[|&]?(.*)$/.exec(word); return redirect ? [redirect[1] || words[i + 1] || ''] : []; });
+    // What a shell runs prints where that shell does (`sh -c '...' > file`).
+    if ((command.into || []).some((target) => base(target) === name || /[$`]|__subst__/.test(target))) unread();
     if (targets.some((target) => base(target) === name ||/[$`]|__subst__/.test(target))) {
       const doc = words.find((word) => /^__heredoc_\d+__$/.test(word));
       const found = doc && command.docs && command.docs.get(doc);
