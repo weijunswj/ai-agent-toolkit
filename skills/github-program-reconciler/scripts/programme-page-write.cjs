@@ -350,10 +350,13 @@ class PageWriter {
     Object.assign(this, { transport, repository, withoutBlocks, pause, history });
   }
 
+  // The variables of the read below, and the read as a caller may start it ahead (programme-side-calls.cjs).
+  static wanted(repository, issue, history = HISTORY) { const [owner, name] = repository.split('/'); return { owner, name, number: issue, edits: history }; }
+  static pageRead(repository, issue) { return ['POST', 'graphql', { query: QUERY, variables: PageWriter.wanted(repository, issue) }]; }
+
   // The page now: { state, body, edits: [{ id, at, text }] }, newest edit first (none on a page never edited).
   read(issue) {
-    const [owner, name] = this.repository.split('/');
-    const found = this.transport.graphql(QUERY, { owner, name, number: issue, edits: this.history })?.repository?.issue;
+    const found = this.transport.graphql(QUERY, PageWriter.wanted(this.repository, issue, this.history))?.repository?.issue;
     if (!found || typeof found.body !== 'string' || !Array.isArray(found.userContentEdits?.nodes)) throw new ProgrammeError('ISSUE_MISSING', `#${issue} and its edits could not be read.`);
     return { state: String(found.state).toLowerCase(), body: found.body, edits: found.userContentEdits.nodes.map(edit => ({ id: edit?.id, at: edit?.editedAt, text: edit?.diff })) };
   }

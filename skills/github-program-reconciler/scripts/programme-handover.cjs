@@ -15,7 +15,6 @@
 const { ProgrammeError } = require('./resolve-executable.cjs');
 const { MAIN } = require('./programme-jobs.cjs');
 const { leftOut, standing } = require('./writer-standing.cjs');
-const { readAhead, beginWrite } = require('./programme-side-calls.cjs');
 const { plainLine: titleLine } = require('../../../repo/scripts/toolkit-needs-you-merge.cjs');
 
 const USAGE = 'Usage: programme.cjs handover --issue <n> [--gate G0|G1|G2|controller] [--plan <https url>] [--evidence <https url>]... [--note <text>] [--apply] [--json] [--repo-root <dir>]';
@@ -186,58 +185,21 @@ function checkPrivate(transport, store) {
   if (repo.json?.private !== true) throw new ProgrammeError('STORE_NOT_PRIVATE', `The store ${store.repository} is not private, so no handover file was written.`);
 }
 
-// One file's write to a store the caller checked is private (checkPrivate), against the version read, in the steps a
-// caller may do other work between: made, it is on its way; `answered` waits for GitHub's answer; `finish` reads the
-// file back at the commit the write made and gives that commit. Either throws why the file does not count as written.
-class FileWrite {
-  constructor(transport, store, file, text, previous) {
-    Object.assign(this, { transport, store, file, text, previous, commit: null });
-    this.answer = beginWrite(transport, 'PUT', `repos/${store.repository}/contents/${encodePath(file)}`, {
-      message: `programme handover: ${file.split('/').pop()}`, content: Buffer.from(text, 'utf8').toString('base64'), branch: store.branch, ...(previous.sha ? { sha: previous.sha } : {}),
-    });
+// Written only to a private store (checked here unless `checked` says this run checked it already),
+// against the version read, and read back at the commit it made.
+function writeFile(transport, store, file, text, previous, { checked = false } = {}) {
+  if (!checked) checkPrivate(transport, store);
+  const response = transport.request('PUT', `repos/${store.repository}/contents/${encodePath(file)}`, {
+    message: `programme handover: ${file.split('/').pop()}`, content: Buffer.from(text, 'utf8').toString('base64'), branch: store.branch, ...(previous.sha ? { sha: previous.sha } : {}),
+  });
+  if (response.status === 409 || (response.status === 422 && !previous.sha)) throw new ProgrammeError('STATE_CONFLICT', `${file} moved since it was read; run handover again.`);
+  if (response.status < 200 || response.status >= 300) throw new ProgrammeError('GH_FAILED', `Writing ${file} failed (${response.status}).`);
+  const commit = response.json?.commit?.sha;
+  const readback = commit ? transport.request(...fileRead(store, file, commit)) : null;
+  if (readback?.status !== 200 || Buffer.from(readback.json.content || '', 'base64').toString('utf8') !== text) {
+    throw new ProgrammeError('STATE_READBACK_MISMATCH', `${file} did not read back as written.`);
   }
-
-  answered() {
-    if (this.commit) return;
-    const { file, previous } = this;
-    const response = this.answer();
-    if (response.status === 409 || (response.status === 422 && !previous.sha)) throw new ProgrammeError('STATE_CONFLICT', `${file} moved since it was read; run handover again.`);
-    if (response.status < 200 || response.status >= 300) throw new ProgrammeError('GH_FAILED', `Writing ${file} failed (${response.status}).`);
-    this.commit = response.json?.commit?.sha;
-    if (!this.commit) throw new ProgrammeError('STATE_READBACK_MISMATCH', `${file} did not read back as written.`);
-    readAhead(this.transport, [fileRead(this.store, file, this.commit)]);
-  }
-
-  finish() {
-    this.answered();
-    const readback = this.transport.request(...fileRead(this.store, this.file, this.commit));
-    if (readback?.status !== 200 || Buffer.from(readback.json.content || '', 'base64').toString('utf8') !== this.text) {
-      throw new ProgrammeError('STATE_READBACK_MISMATCH', `${this.file} did not read back as written.`);
-    }
-    return this.commit;
-  }
-}
-
-// A task's file on its way after a state write (HandoverKeeper.begin). What stops it is kept until `finish` says it, so it
-// never stops the work beside it.
-class FileTurn {
-  constructor(start) {
-    this.failed = null;
-    this.write = null;
-    this.step(() => { this.write = start(); });
-  }
-
-  step(run) { if (!this.failed) try { run(); } catch (error) { this.failed = error; } }
-
-  answered() { this.step(() => this.write?.answered()); }
-
-  // { outcome: 'WRITTEN' | 'NOOP' }, or { outcome: 'FAILED', reason }.
-  finish() {
-    this.step(() => this.write?.finish());
-    if (!this.failed) return { outcome: this.write ? 'WRITTEN' : 'NOOP' };
-    if (!this.failed.code) throw this.failed;
-    return { outcome: 'FAILED', reason: `${this.failed.code}: ${this.failed.message}` };
-  }
+  return commit;
 }
 
 // The recent tagged decisions on an issue, newest first, as the lines of RECENT DECISIONS: those by accounts that
@@ -445,22 +407,18 @@ class HandoverKeeper {
     return issue === binding.parent_issue ? parentFile(this.context, args, this.state, parentDoc, now) : taskFile(this.context, args, this.state, this.history, parentDoc, now, known);
   }
 
-  // The file's write, started when it differs: { text, write }, `write` a FileWrite or null. Throws what a read threw.
-  start(issue, options = {}) {
+  // Draws the file and gives the function that writes it when it differs: { outcome: 'WRITTEN' | 'NOOP', commit, text }.
+  // Either throws what a read or the write threw.
+  prepare(issue, options = {}) {
     const { binding, transport } = this.context;
     const { text, earlier } = this.render(issue, options);
-    if (sameText(earlier.text, text)) return { text, write: null };
+    if (sameText(earlier.text, text)) return () => ({ outcome: 'NOOP', commit: null, text });
     // One privacy check per keeper: a refresh pass writes up to five files with one.
     if (!this.checked) { checkPrivate(transport, binding.store); this.checked = true; }
-    return { text, write: new FileWrite(transport, binding.store, handoverPath(binding.store, issue), text, earlier) };
+    return () => ({ outcome: 'WRITTEN', commit: writeFile(transport, binding.store, handoverPath(binding.store, issue), text, earlier, { checked: true }), text });
   }
 
-  // Writes the file when it differs: { outcome: 'WRITTEN' | 'NOOP', commit, text }. Throws what the read
-  // or write threw.
-  write(issue, options = {}) {
-    const { text, write } = this.start(issue, options);
-    return write ? { outcome: 'WRITTEN', commit: write.finish(), text } : { outcome: 'NOOP', commit: null, text };
-  }
+  write(issue, options = {}) { return this.prepare(issue, options)(); }
 
   // The requests a task's file reads after a state write, for a caller to start ahead.
   reads(issue) {
@@ -469,10 +427,17 @@ class HandoverKeeper {
       commentsRead(repository, issue), fileRead(binding.store, handoverPath(binding.store, issue)), privateRead(binding.store)];
   }
 
-  // After a state write: never undoes it and never stops the command. `refresh` gives { outcome, reason? }; `begin` the
-  // same in steps (FileTurn).
-  begin(issue, options = {}) { return new FileTurn(() => this.start(issue, options).write); }
-  refresh(issue, options = {}) { return this.begin(issue, options).finish(); }
+  // After a state write: never undoes it and never stops the command. `draw` draws the file now and gives the function
+  // that writes it, whose answer is { outcome, reason? }; `refresh` does both.
+  draw(issue, options = {}) {
+    let write;
+    try { write = this.prepare(issue, options); } catch (error) { write = () => { throw error; }; }
+    return () => {
+      try { return { outcome: write().outcome }; }
+      catch (error) { if (!error.code) throw error; return { outcome: 'FAILED', reason: `${error.code}: ${error.message}` }; }
+    };
+  }
+  refresh(issue, options = {}) { return this.draw(issue, options)(); }
 }
 
 function command(argv, deps, out, openContext) {

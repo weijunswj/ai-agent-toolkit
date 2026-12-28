@@ -5179,13 +5179,20 @@ class GitHubTransport {
   }
 
   request(method, apiPath, body, { timeoutMs = this.timeoutMs } = {}) {
+    const { file, args, input, options } = this.command(method, apiPath, body, timeoutMs);
+    return this.answered(this.run(file, args, { ...options, input }));
+  }
+
+  // One call as the program to run and its input, and the answer in what that run gave: a caller that runs `gh` itself
+  // uses the same two (programme-side-calls.cjs GhThread).
+  command(method, apiPath, body, timeoutMs = this.timeoutMs) {
     const args = ['api', '-i', '-X', method, apiPath, '-H', 'Accept: application/vnd.github+json'];
     if (body !== undefined) args.push('--input', '-');
-    const result = this.run(this.ghPath, args, {
-      encoding: 'utf8', input: body === undefined ? undefined : JSON.stringify(body),
-      maxBuffer: 64 * 1024 * 1024, windowsHide: true, timeout: Math.max(1, Math.floor(Math.min(this.timeoutMs, timeoutMs))),
-      ...(this.env ? { env: this.env } : {}),
-    });
+    return { file: this.ghPath, args, input: body === undefined ? undefined : JSON.stringify(body),
+      options: { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, windowsHide: true, timeout: Math.max(1, Math.floor(Math.min(this.timeoutMs, timeoutMs))), ...(this.env ? { env: this.env } : {}) } };
+  }
+
+  answered(result) {
     if (result.error) throw new ProgrammeError('GH_FAILED', `gh could not run: ${result.error.message}`, { timed_out: result.error.code === 'ETIMEDOUT' });
     // gh exits 4 when it is not signed in, before any request: a refusal, never "unreachable".
     if (result.status === 4 && !/^HTTP\/[\d.]+ \d{3}/m.test(String(result.stdout || ''))) {
@@ -5201,25 +5208,18 @@ class GitHubTransport {
     const last = statuses.at(-1);
     const rest = stdout.slice(last.index);
     const split = rest.search(/\r?\n\r?\n/);
-    const headers = Object.fromEntries(rest.slice(0, split === -1 ? rest.length : split).split(/\r?\n/).slice(1)
-      .map(line => /^([^:]+):\s*(.*)$/.exec(line)).filter(Boolean).map(match => [match[1].toLowerCase(), match[2].trim()]));
-    return GitHubTransport.answer({ status: Number(last[1]), headers, text: split === -1 ? '' : rest.slice(split).replace(/^\r?\n\r?\n/, '') });
-  }
-
-  // One answer of GitHub's, as every caller reads it, from its status, its headers (names in small letters) and its text.
-  static answer({ status, headers, text }) {
+    const text = split === -1 ? '' : rest.slice(split).replace(/^\r?\n\r?\n/, '');
     let json = null;
     if (text.trim()) {
       try { json = JSON.parse(text); }
       catch { json = { message: text.trim().slice(0, 300) }; }
     }
+    const headers = Object.fromEntries(rest.slice(0, split === -1 ? rest.length : split).split(/\r?\n/).slice(1)
+      .map(line => /^([^:]+):\s*(.*)$/.exec(line)).filter(Boolean).map(match => [match[1].toLowerCase(), match[2].trim()]));
     // The rate-limit headers ride along for the sweep's request budget without changing the answer
     // every other caller compares, prints or stores.
-    return Object.defineProperty({ status, json }, 'headers', { value: headers, enumerable: false });
+    return Object.defineProperty({ status: Number(last[1]), json }, 'headers', { value: headers, enumerable: false });
   }
-
-  // The same for a call made without `gh` (programme-side-calls.cjs GitHubThread).
-  response(parts) { return GitHubTransport.answer(parts); }
 
   graphql(query, variables) {
     const response = this.request('POST', 'graphql', { query, variables });

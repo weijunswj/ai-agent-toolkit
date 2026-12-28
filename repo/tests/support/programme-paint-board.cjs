@@ -25,8 +25,8 @@ const tmp = () => { const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'row-paint
 const removeTemps = () => { for (const dir of temps.splice(0)) fs.rmSync(dir, { recursive: true, force: true }); };
 
 // A board drawn once by a full pass: #423 under a live G1 gate, #424 queued, #425 delegated to a lane,
-// and `quiet` more queued tasks from #500 on (a larger board).
-function fixture({ quiet = 0 } = {}) {
+// `quiet` more queued tasks from #500 on (a larger board), and with `rows` two DONE WHEN rows on the page of #424.
+function fixture({ quiet = 0, rows = false } = {}) {
   const repository = 'acme/app';
   const github = new FakeGitHub({ repository, store: 'acme/state-store' });
   const catalogue = [
@@ -40,7 +40,7 @@ function fixture({ quiet = 0 } = {}) {
     store: { kind: 'github', repository: 'acme/state-store', branch: 'main', path: `state/${repository}/` }, required_checks: ['validate'],
   });
   github.addIssue(PARENT, { body: '## CURRENT\n' });
-  for (const outcome of catalogue) github.addIssue(outcome.issue, { title: `Task ${outcome.issue}`, parent: PARENT, body: `Task ${outcome.issue}.\n` });
+  for (const outcome of catalogue) github.addIssue(outcome.issue, { title: `Task ${outcome.issue}`, parent: PARENT, body: `Task ${outcome.issue}.\n${rows && outcome.issue === TASK ? '\n## DONE WHEN\n\n- [ ] First row\n- [ ] Second row\n' : ''}` });
   const store = new state.StateStore({ transport: github, store: binding.store, now: () => new Date(github.clock).toISOString(), toolkitVersion: VERSION });
   store.write('parent', PARENT, state.claimDocument(state.newParent({ repository, parentIssue: PARENT, outcomes: catalogue }), controller, {}), { sha: null, previous: null });
   const live = state.newChild({ repository, outcome: catalogue[0] });

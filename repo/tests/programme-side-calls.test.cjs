@@ -1,33 +1,37 @@
 'use strict';
 
-// A programme save's GitHub calls (programme-side-calls.cjs, programme-save-tail.cjs): a command starts no program per
-// call, and calls that do not wait for each other share a wait. Time is counted in waits on a clock of the test's own,
-// where every call takes one unit, so a full computer changes nothing here. On the code before this, `update` waited 20
-// times in a row, `assign` 33, and each wait was one start of `gh`.
+// A programme save's GitHub calls (programme-side-calls.cjs, programme-joined-reads.cjs, programme-save-tail.cjs): one
+// start of `gh` answers many reads, and reads that do not wait for each other share a wait. Time is counted in waits on a
+// clock of the test's own, where every call takes one unit, so a full computer changes nothing here. On the code before
+// this every call was a start and a wait of its own: 20 for `update`, 33 for `assign`.
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const { createHash } = require('node:crypto');
 const state = require('../../skills/github-program-reconciler/scripts/programme-state.cjs');
-const { sideCalls, GitHubThread } = require('../../skills/github-program-reconciler/scripts/programme-side-calls.cjs');
+const { sideCalls, GhThread, AT_ONCE } = require('../../skills/github-program-reconciler/scripts/programme-side-calls.cjs');
+const checkpoint = require('../../skills/github-program-reconciler/scripts/programme-checkpoint.cjs');
+const { RowPainter } = require('../../skills/github-program-reconciler/scripts/programme-row-paint.cjs');
+const { joinReads } = require('../../skills/github-program-reconciler/scripts/programme-joined-reads.cjs');
 const { fixture, tmp, removeTemps, PARENT, LIVE, TASK, controller } = require('./support/programme-paint-board.cjs');
 const { laneSettingsHome } = require('./support/lane-settings.cjs');
-const { githubApi, GH } = require('./support/github-api-standin.cjs');
+const { ghStandin } = require('./support/gh-standin.cjs');
 
 test.after(removeTemps);
 
 const DOC = `state/acme/app/issue-${TASK}.json`;
 const FILE = `handover/issue-${TASK}.md`;
 const nameOf = (method, endpoint, body) => `${method} ${endpoint}${endpoint === 'graphql' ? ` ${/(?:query|mutation)\s*(\w+)/.exec(body?.query || '')?.[1]}` : ''}`;
-const lost = () => new state.ProgrammeError('GH_FAILED', 'GitHub gave no answer: read ECONNRESET', { timed_out: false });
-const late = () => new state.ProgrammeError('GH_FAILED', 'GitHub gave no answer: none came in time', { timed_out: true });
-const unstarted = () => Object.assign(new Error('the call was not started'), { code: 'NOT_STARTED', notStarted: true });
+const lost = () => new state.ProgrammeError('GH_FAILED', 'gh returned no HTTP status: read ECONNRESET');
+const late = () => new state.ProgrammeError('GH_FAILED', 'gh could not run: no answer came in time', { timed_out: true });
+const unstarted = () => new state.ProgrammeError('GH_FAILED', 'gh could not be started.');
 
 // Puts a runner on the board whose calls GitHub's stand-in answers when they start, each one unit of time long.
 // `fault(name, at)` may return an error for the call numbered `at`: `before` it reaches GitHub, or after. Gives
-// { waits, calls, gh }: the units one command took, its calls by name, and those that went through `gh`. With `inTurn`
-// there is no runner, as in the cloud sweep.
+// { waits, calls }: the units one command took and its calls, each one start of `gh`, by name. With `inTurn` there is no
+// runner, as in the cloud sweep.
 function timed(fx, fault = () => null, { inTurn = false } = {}) {
-  const seen = { waits: 0, calls: [], gh: [] };
+  const seen = { waits: 0, calls: [] };
   const send = (method, endpoint, body) => {
     const name = nameOf(method, endpoint, body);
     seen.calls.push(name);
@@ -38,7 +42,7 @@ function timed(fx, fault = () => null, { inTurn = false } = {}) {
     return response;
   };
   fx.more = {
-    transport: Object.assign(Object.create(fx.github), { request: (...call) => { seen.waits += 1; seen.gh.push(nameOf(...call)); return send(...call); } }),
+    transport: Object.assign(Object.create(fx.github), { request: (...call) => { seen.waits += 1; return send(...call); } }),
     ...(inTurn ? {} : { sideRunner: { start(...call) {
       const end = seen.waits + 1;
       let response; let failed = null;
@@ -54,39 +58,64 @@ const update = fx => fx.run(['update', '--issue', String(TASK), '--patch', fx.pa
 const count = (calls, words) => calls.filter(name => name.includes(words)).length;
 const edited = calls => count(calls, 'PATCH ');
 
-test('red-first: a save waits for GitHub a few times, not once per call, and starts no gh', () => {
-  const fx = fixture({ quiet: 3 });
-  const took = argv => { const seen = timed(fx); fx.run(argv); return [seen.waits, seen.gh.length]; };
+test('red-first: a save starts gh and waits for GitHub a few times, not once per read', () => {
+  const fx = fixture({ quiet: 3, rows: true });
+  const on = ['--issue', String(TASK)];
+  // [starts, waits] at most; before, each was one number: 20, 9, 33, 21, 22 and 14.
   const most = {
-    update: [6, ['update', '--issue', String(TASK), '--patch', fx.patch(PATCH)]],
-    'a new build': [9, ['assign', '--issue', String(TASK), '--assignment', 'g1-424-a', '--role', 'G1']],
-    'a recorded return': [6, ['return', '--issue', String(TASK), '--record', 'r1', '--assignment', 'g1-424-a', '--at-head', 'a'.repeat(40)]],
-    'an answered return': [7, ['return', '--issue', String(TASK), '--consume', 'r1', '--verdict', 'REOPEN', '--reason', 'fix it']],
+    update: [10, 8, ['update', ...on, '--patch', fx.patch(PATCH)]],
+    'a ticked row': [5, 5, ['row-write', ...on, '--tick', 'First row']],
+    'a new build': [15, 11, ['assign', ...on, '--assignment', 'g1-424-a', '--role', 'G1']],
+    'a recorded return': [10, 8, ['return', ...on, '--record', 'r1', '--assignment', 'g1-424-a', '--at-head', 'a'.repeat(40)]],
+    'an answered return': [10, 8, ['return', ...on, '--consume', 'r1', '--verdict', 'REOPEN', '--reason', 'fix it']],
+    'a closed gate chat': [6, 6, ['gate-session', ...on, '--assignment', 'g1-424-a', '--closed']],
   };
-  for (const [name, [waits, argv]] of Object.entries(most)) {
-    const [took_, gh] = took(argv);
-    assert.ok(took_ <= waits, `${name}: ${took_} waits in a row, ${waits} at most`);
-    assert.equal(gh, 0, `${name}: no call through gh`);
+  for (const [name, [starts, waits, argv]] of Object.entries(most)) {
+    const seen = timed(fx);
+    fx.run(argv);
+    assert.ok(seen.calls.length <= starts && seen.waits <= waits, `${name}: ${seen.calls.length} starts in ${seen.waits} waits, ${starts} in ${waits} at most:\n${seen.calls.join('\n')}`);
   }
 });
 
-test('red-first: a start reads the whole board once, for the lane cap, the queue and the open pull request cap', () => {
+// Closes the gate chat of #424 while this computer keeps a failed turn record for each of `records` ([task, repository]).
+// Gives the other tasks read, how often gh started, and how many of the records are still open.
+function closeWith(records, meanwhile = () => undefined) {
   const fx = fixture({ quiet: 3 });
-  const seen = timed(fx);
   fx.run(['assign', '--issue', String(TASK), '--assignment', 'g1-424-a', '--role', 'G1']);
-  assert.equal(count(seen.calls, 'stateSnapshot'), 1, seen.calls.join('\n'));
-});
+  const sessionsDir = tmp();
+  records.forEach(([issue, repository = 'acme/app'], at) => {
+    const hash = checkpoint.sessionHash(`chat-${at}`);
+    checkpoint.writeLocalBinding({ session_hash: hash, repository, issue, assignment: `g1-${issue}-${at}`, role: 'G1', repo_root: sessionsDir, bound_at: '2026-08-01T00:00:00Z' }, { sessionsDir });
+    checkpoint.recordError(hash, 'GH_FAILED', 'no answer', { sessionsDir });
+  });
+  const seen = timed(fx);
+  Object.assign(fx.more, { sessionsDir });
+  const reads = [];
+  fx.github.intercept(call => { const read = /issue-(50\d)\.json/.exec(call.path); if (read) reads.push(Number(read[1])); return meanwhile(call); });
+  assert.equal(fx.run(['gate-session', '--issue', String(TASK), '--assignment', 'g1-424-a', '--closed']).outcome, 'WRITTEN');
+  return [reads.sort(), seen.calls.length, checkpoint.failedRecords({ sessionsDir }).length];
+}
+// Read of #500 refused: the joined call, then each read of it alone.
+const no500 = call => (call.path.includes('issue-500.json') ? { status: 502, json: { message: 'bad' } } : undefined);
+for (const [input, records, right, meanwhile] of [
+  ['three tasks', [[500], [501], [502]], [[500, 501, 502], 6, 3]],
+  ['two records of one task', [[501], [501]], [[501], 6, 2]],
+  ['a record of the closed task itself', [[TASK]], [[], 6, 1]],
+  ['a record of another repository', [[500, 'acme/other'], [501]], [[501], 6, 2]],
+  ['a task that cannot be read, twice, and one that can', [[500], [500], [501]], [[500, 500, 500, 501, 501], 13, 3], no500],
+]) test(`red-first and break list: a task with a failed turn record is read once, in the save's own call | ${input}`, () => assert.deepEqual(closeWith(records, meanwhile), right));
 
-test('a save, its pages and its handover file through the real thread: right in GitHub, and gh never starts', async t => {
-  const github = githubApi(t, { board: {} });
+test('a save, its pages and its handover file through real starts of gh: right in GitHub', async t => {
+  const { gh, log } = ghStandin(t, { board: {} });
   const fx = fixture();
-  const transport = new state.GitHubTransport({ ghPath: GH, run: () => { throw new Error('gh was started'); } });
-  fx.more = { transport, sideRunner: new GitHubThread({ transport, api: github.api }) };
+  const transport = new state.GitHubTransport({ ghPath: gh });
+  fx.more = { transport, sideRunner: new GhThread({ transport }) };
   const result = update(fx);
   assert.deepEqual([result.outcome, result.paint.task.outcome, result.paint.parent.outcome, result.handover.outcome], ['WRITTEN', 'DONE', 'DONE', 'WRITTEN'], JSON.stringify(result));
-  const calls = await github.log();
+  const { calls } = await log();
   assert.equal(count(calls, `PUT /repos/acme/state-store/contents/${DOC}`), 1);
   assert.equal(edited(calls), 2);
+  assert.ok(calls.length <= 10, calls.join('\n'));
 });
 
 // The save is right whatever stops it: the document, both pages and the handover file, after the same command ran again.
@@ -139,7 +168,8 @@ for (const [name, error] of [['never answered in time', late], ['lost its connec
 }
 
 // One answer in a row of its own: what a caller gets, and what went where. `answers` holds, by `<who> <path>`, the
-// error or status that `run` (the runner) or `gh` (the transport) meets there.
+// error or status that `run` (the runner) or `gh` (the transport, in turn) meets there. The paths here are ones no joined
+// call can answer, so each is a call of its own.
 const SAYS = { lost, late, unstarted };
 function side(answers = {}) {
   const log = [];
@@ -159,88 +189,156 @@ const steps = (answers, ...todo) => () => { const { api, log } = side(answers); 
 const ahead = (...paths) => api => api.ahead(paths.map(path => (Array.isArray(path) ? path : ['GET', path])));
 const get = path => api => api.request('GET', path);
 const put = path => api => api.request('PUT', path, {});
-const begin = path => api => api.begin('PUT', path, {})();
 const query = (text, variables) => ['POST', 'graphql', { query: text, variables }];
 
 // The break list: each place that takes two things as the same, drops, skips or says done. [place, input, run, answer].
 const CALL_ROWS = [
-  ['the same read', 'at a commit, after one at the branch', steps({}, ahead('a?ref=main'), get('a?ref=c1')), '200 from call 2: run GET a?ref=main, run GET a?ref=c1'],
-  ['the same read', 'asked twice, started once', steps({}, ahead('a'), get('a'), get('a')), '200 from call 2: run GET a, run GET a'],
-  ['the same read', 'started twice, asked three times', steps({}, ahead('a', 'a'), get('a'), get('a'), get('a')), '200 from call 3: run GET a, run GET a, run GET a'],
-  ['the same read', 'one query with other variables', steps({}, ahead(query('query q', { n: 1 })), api => api.request(...query('query q', { n: 2 }))), '200 from call 2: run POST graphql, run POST graphql'],
-  ['the same read', 'its read failed at GitHub', steps({ 'run a': [502, 200] }, ahead('a'), get('a')), '200 from call 2: run GET a, run GET a'],
-  ['the same read', 'its read failed twice at GitHub', steps({ 'run a': 502 }, ahead('a'), get('a')), '502 from call 2: run GET a, run GET a'],
+  ['the same read', 'at a commit, after one at the branch', steps({}, ahead('a?ref=main'), get('a?ref=c1')), '200 from call 2: run GET a?ref=main, gh GET a?ref=c1'],
+  ['the same read', 'asked twice, started once', steps({}, ahead('a'), get('a'), get('a')), '200 from call 2: run GET a, gh GET a'],
+  ['the same read', 'started twice, asked three times', steps({}, ahead('a', 'a'), get('a'), get('a'), get('a')), '200 from call 3: run GET a, run GET a, gh GET a'],
+  ['the same read', 'started again before it was taken', steps({}, ahead('a'), ahead('a'), get('a')), '200 from call 2: run GET a, run GET a'],
+  ['the same read', 'started again among others', steps({}, ahead('a', 'c'), ahead('d', 'a'), get('c'), get('a')), '200 from call 4: run GET a, run GET c, run GET d, run GET a'],
+  ['the same read', 'one query with other variables', steps({}, ahead(query('query q', { n: 1 })), api => api.request(...query('query q', { n: 2 }))), '200 from call 2: run POST graphql, gh POST graphql'],
+  ['the same read', 'its read failed at GitHub', steps({ 'run a': 502 }, ahead('a'), get('a')), '200 from call 2: run GET a, gh GET a'],
+  ['the same read', 'its read failed twice at GitHub', steps({ 'run a': 502, 'gh a': 502 }, ahead('a'), get('a')), '502 from call 2: run GET a, gh GET a'],
 
-  ['a write drops what was started', 'a write between', steps({}, ahead('a'), put('b'), get('a')), '200 from call 3: run GET a, run PUT b, run GET a'],
-  ['a write drops what was started', 'two started, one taken before the write', steps({}, ahead('a', 'c'), get('a'), put('b'), get('c')), '200 from call 4: run GET a, run GET c, run PUT b, run GET c'],
-  ['a write drops what was started', 'a write that runs beside', steps({}, ahead('a'), begin('b'), get('a')), '200 from call 3: run GET a, run PUT b, run GET a'],
-  ['a write drops what was started', 'a mutation', steps({}, ahead('a'), api => api.request(...query('mutation m')), get('a')), '200 from call 3: run GET a, run POST graphql, run GET a'],
-  ['a write drops what was started', 'a write that failed', steps({ 'run b': 'lost' }, ahead('a'), put('b'), get('a')), '200 from call 3: run GET a, run PUT b, run GET a'],
+  ['a write drops what was started', 'a write between', steps({}, ahead('a'), put('b'), get('a')), '200 from call 3: run GET a, gh PUT b, gh GET a'],
+  ['a write drops what was started', 'two started, one taken before the write', steps({}, ahead('a', 'c'), get('a'), put('b'), get('c')), '200 from call 4: run GET a, run GET c, gh PUT b, gh GET c'],
+  ['a write drops what was started', 'a mutation', steps({}, ahead('a'), api => api.request(...query('mutation m')), get('a')), '200 from call 3: run GET a, gh POST graphql, gh GET a'],
+  ['a write drops what was started', 'a write that failed', steps({ 'gh b': 'lost' }, ahead('a'), put('b'), get('a')), '200 from call 3: run GET a, gh PUT b, gh GET a'],
 
-  ['through gh instead', 'a read that lost its connection', steps({ 'run a': 'lost' }, get('a')), '200 from call 2: run GET a, gh GET a'],
-  ['through gh instead', 'a write that lost its connection', steps({ 'run b': 'lost' }, put('b')), 'GH_FAILED: run PUT b'],
-  ['through gh instead', 'a write beside that lost its connection', steps({ 'run b': 'lost' }, begin('b')), 'GH_FAILED: run PUT b'],
-  ['through gh instead', 'a write GitHub answered late', steps({ 'run b': 'late' }, put('b')), 'late: run PUT b'],
-  ['through gh instead', 'a read GitHub answered late waits no second time', steps({ 'run a': 'late' }, ahead('a'), get('a')), 'late: run GET a'],
-  ['through gh instead', 'a write that never started', steps({ 'run b': 'unstarted' }, put('b')), '200 from call 2: run PUT b, gh PUT b'],
-  ['through gh instead', 'a write that never started, and gh loses it', steps({ 'run b': 'unstarted', 'gh b': 'lost' }, put('b')), 'GH_FAILED: run PUT b, gh PUT b'],
-  ['through gh instead', 'a write beside that never started', steps({ 'run b': 'unstarted' }, begin('b')), '200 from call 2: run PUT b, gh PUT b'],
-  ['through gh instead', 'a write GitHub refused', steps({ 'run b': 409 }, put('b')), '409 from call 1: run PUT b'],
-  ['through gh instead', 'a write GitHub failed on', steps({ 'run b': 502 }, put('b')), '502 from call 1: run PUT b'],
-  ['through gh instead', 'a deletion that lost its connection', steps({ 'run b': 'lost' }, api => api.request('DELETE', 'b')), 'GH_FAILED: run DELETE b'],
+  ['asked again in turn', 'a read that lost its connection', steps({ 'run a': 'lost' }, ahead('a'), get('a')), '200 from call 2: run GET a, gh GET a'],
+  ['asked again in turn', 'a read GitHub answered late waits no second time', steps({ 'run a': 'late' }, ahead('a'), get('a')), 'late: run GET a'],
+  ['asked again in turn', 'a read that never started', steps({ 'run a': 'unstarted' }, ahead('a'), get('a')), '200 from call 2: run GET a, gh GET a'],
+  ['asked again in turn', 'a read lost both ways', steps({ 'run a': 'lost', 'gh a': 'lost' }, ahead('a'), get('a')), 'GH_FAILED: run GET a, gh GET a'],
+  ['asked again in turn', 'a read GitHub refused', steps({ 'run a': 403 }, ahead('a'), get('a')), '403 from call 1: run GET a'],
+  ['asked again in turn', 'a write that lost its connection', steps({ 'gh b': 'lost' }, ahead('b'), put('b')), 'GH_FAILED: run GET b, gh PUT b'],
+  ['asked again in turn', 'a write GitHub answered late', steps({ 'gh b': 'late' }, put('b')), 'late: gh PUT b'],
 
-  ['no more than so many ahead', 'the thirteenth', () => { const { api, log } = side(); api.ahead(Array.from({ length: 13 }, (_, at) => ['GET', `r${at}`])); const started = log.length; api.request('GET', 'r12'); return `${started}, then ${log.at(-1)}`; }, '12, then run GET r12'],
-  ['no more than so many ahead', 'a second dozen while the first waits', () => { const { api, log } = side(); const list = Array.from({ length: 12 }, (_, at) => ['GET', `r${at}`]); api.ahead(list); api.ahead(list); return String(log.length); }, '12'],
-  ['no more than so many ahead', 'room again after a write', () => { const { api, log } = side(); const list = Array.from({ length: 12 }, (_, at) => ['GET', `r${at}`]); api.ahead(list); api.request('PUT', 'b', {}); api.ahead(list); return String(log.length); }, '25'],
-  ['no more than so many ahead', 'a write among the reads', () => { const { api, log } = side(); assert.throws(() => api.ahead([['PUT', 'b', {}]]), TypeError); return String(log.length); }, '0'],
+  ['only reads go ahead', 'a write among the reads', () => { const { api, log } = side(); assert.throws(() => api.ahead([['GET', 'a'], ['PUT', 'b', {}]]), TypeError); return String(log.length); }, '0'],
+  ['only reads go ahead', 'a deletion', () => { const { api, log } = side(); assert.throws(() => api.ahead([['DELETE', 'b']]), TypeError); return String(log.length); }, '0'],
+  ['only reads go ahead', 'a mutation', () => { const { api, log } = side(); assert.throws(() => api.ahead([query('mutation m')]), TypeError); return String(log.length); }, '0'],
+  ['only reads go ahead', 'a mutation after a line break', () => { const { api, log } = side(); assert.throws(() => api.ahead([query('\n  mutation m')]), TypeError); return String(log.length); }, '0'],
 ];
 for (const [place, input, run, right] of CALL_ROWS) test(`break list: ${place} | ${input}`, () => assert.equal(run(), right));
 
-// The real thread against a server on this computer. `gh` answers what went through it.
-const THREAD_ROWS = [
-  ['an answer', 'a read', {}, api => api.request('GET', 'ok/a b'), /^200 \{"path":"\/ok\/a%20b","method":"GET","body":null,"signedIn":true\}$/, { gh: 0, server: 1 }],
-  ['an answer', 'a write with a body', {}, api => api.request('PUT', 'ok/a', { text: 'n\u00e9' }), /"method":"PUT","body":\{"text":"n\u00e9"\},"signedIn":true/, { gh: 0, server: 1 }],
-  ['an answer', 'a refusal', {}, api => api.request('PUT', 'status/409', {}), /^409 \{"message":"status 409"\}$/, { gh: 0, server: 1 }],
-  ['an answer', 'words, as gh gives them', {}, api => api.request('GET', 'words'), /^200 \{"message":"Bad gateway, in words"\}$/, { gh: 0, server: 1 }],
-  ['an answer', 'three million letters, packed', {}, api => ({ status: 200, json: api.request('GET', 'large/3000000').json.text.length }), /^200 3000000$/, { gh: 0, server: 1 }],
+// What a joined call proves. `answer(data)` is what GitHub says, by the name of each read; null: that read asks alone.
+const STORE = 'repos/acme/state-store';
+const at = (file, ref = 'main') => ['GET', `${STORE}/contents/${file}?ref=${ref}`];
+const text = (value, more = {}) => ({ file: { __typename: 'Blob', oid: createHash('sha1').update(`blob ${Buffer.byteLength(value)}\0${value}`).digest('hex'), isBinary: false, isTruncated: false, text: value, ...more } });
+const repo = more => ({ nameWithOwner: 'acme/state-store', isPrivate: true, visibility: 'PRIVATE', viewerPermission: 'WRITE', ...more });
+const joined = (reads, data, { status = 200, errors } = {}) => {
+  const { joined: call, alone } = joinReads(reads);
+  assert.equal(alone.length, 0);
+  return call.answers({ status, headers: {}, json: { data, ...(errors ? { errors } : {}) } }).map(said => said && (said.status !== 200 ? said.status : said.json.content ? Buffer.from(said.json.content, 'base64').toString('utf8') : said.json));
+};
+const [REPO, USER] = [['GET', STORE], ['GET', 'user']];
+const COMMIT = 'c'.repeat(40);
+const branchOf = target => ({ ref: target && { target } });
+const JOIN_ROWS = [
+  ['a file that is not there', 'beside a file read at the same branch', () => joined([at('a'), at('b')], { r0: text('A'), r1: { file: null } }), ['A', 404]],
+  ['a file that is not there', 'with no other file read there', () => joined([at('a'), REPO], { r0: { file: null }, r1: repo() }), [null, { full_name: 'acme/state-store', private: true, visibility: 'private', permissions: { push: true } }]],
+  ['a file that is not there', 'at a commit, beside a file at the branch', () => joined([at('a'), at('a', COMMIT)], { r0: text('A'), r1: { file: null } }), ['A', null]],
+  ['a file that is not there', 'in another repository', () => joined([at('a'), ['GET', 'repos/acme/app/contents/a?ref=main']], { r0: text('A'), r1: { file: null } }), ['A', null]],
+  ['a file that is not there', 'and GitHub named an error', () => joined([at('a'), at('b')], { r0: text('A'), r1: { file: null } }, { errors: [{ message: 'timeout' }] }), [null, null]],
+  ['a file that is not there', 'where the other file could not be proved', () => joined([at('a'), at('b')], { r0: text('A', { isTruncated: true }), r1: { file: null } }), [null, null]],
 
-  ['nothing was sent', 'a read GitHub sends elsewhere', {}, api => api.request('GET', 'away'), /by gh/, { gh: 1, server: 1 }],
-  ['nothing was sent', 'a write GitHub sends elsewhere', {}, api => api.request('PUT', 'away', {}), /by gh/, { gh: 1, server: 1 }],
-  ['nothing was sent', 'another host by its whole address', {}, api => api.request('GET', 'https://example.com/a'), /by gh/, { gh: 1, server: 0 }],
-  ['nothing was sent', 'another host by two slashes', {}, api => api.request('PUT', '//example.com/a', {}), /by gh/, { gh: 1, server: 0 }],
-  ['nothing was sent', 'a write to a server that is not there', { api: 'http://127.0.0.1:1/' }, api => api.request('PUT', 'ok/a', {}), /by gh/, { gh: 1, server: 0 }],
+  ['a text is the file', 'letters past plain ones', () => joined([at('a'), at('b')], { r0: text('n\u00e9 \u{1f600}\r\n'), r1: text('B') }), ['n\u00e9 \u{1f600}\r\n', 'B']],
+  ['a text is the file', 'cut by GitHub', () => joined([at('a'), at('b')], { r0: text('A', { isTruncated: true }), r1: text('B') }), [null, 'B']],
+  ['a text is the file', 'a binary', () => joined([at('a'), at('b')], { r0: text('A', { isBinary: true, text: null }), r1: text('B') }), [null, 'B']],
+  ['a text is the file', 'its bytes are not those its id names', () => joined([at('a'), at('b')], { r0: { file: { ...text('A').file, text: 'A\ufffd' } }, r1: text('B') }), [null, 'B']],
+  ['a text is the file', 'whether it is a binary is not said', () => joined([at('a'), at('b')], { r0: text('A', { isBinary: null }), r1: text('B') }), [null, 'B']],
 
-  ['a write that was sent', 'its connection closed with no answer', {}, api => api.request('PUT', 'cut/a', {}), /^GH_FAILED/, { gh: 0, server: 1 }],
-  ['a write that was sent', 'half an answer', {}, api => api.request('PUT', 'half/a', {}), /^GH_FAILED/, { gh: 0, server: 1 }],
-  ['a write that was sent', 'an answer after its limit', { timeoutMs: 1500 }, api => api.request('PUT', 'slow/60000', {}), /^late/, { gh: 0, server: 1 }],
-  ['a write that was sent', 'a mutation cut off', {}, api => api.request('POST', 'cut/graphql', { query: 'mutation m' }), /^GH_FAILED/, { gh: 0, server: 1 }],
-  ['a write that was sent', 'a read cut off is asked again by gh', {}, api => api.request('GET', 'cut/a'), /by gh/, { gh: 1, server: 1 }],
+  ['the store can be used', 'read only', () => joined([REPO, USER], { r0: repo({ viewerPermission: 'READ' }), r1: { login: 'wj' } })[0].permissions, { push: false }],
+  ['the store can be used', 'triage only', () => joined([REPO, USER], { r0: repo({ viewerPermission: 'TRIAGE' }), r1: { login: 'wj' } })[0].permissions, { push: false }],
+  ['the store can be used', 'the permission is not said', () => joined([REPO, USER], { r0: repo({ viewerPermission: null }), r1: { login: 'wj' } })[0], null],
+  ['the store can be used', 'a permission of a new name', () => joined([REPO, USER], { r0: repo({ viewerPermission: 'constructor' }), r1: { login: 'wj' } })[0], null],
+  ['the store can be used', 'it turned public', () => joined([REPO, USER], { r0: repo({ isPrivate: false, visibility: 'PUBLIC' }), r1: { login: 'wj' } })[0].private, false],
+  ['the store can be used', 'whether it is private is not said', () => joined([REPO, USER], { r0: repo({ isPrivate: null }), r1: { login: 'wj' } })[0], null],
 
-  ['no sign-in', 'gh is not signed in', { signIn: 'none' }, api => api.request('GET', 'ok/a'), /by gh/, { gh: 1, server: 0 }],
-  ['no sign-in', 'gh prints words instead', { signIn: 'words' }, api => api.request('PUT', 'ok/a', {}), /by gh/, { gh: 1, server: 0 }],
-  ['no sign-in', 'gh is not there', { ghPath: '/no/such/gh' }, api => api.request('GET', 'ok/a'), /by gh/, { gh: 1, server: 0 }],
-  ['no sign-in', 'two calls, one started ahead', { signIn: 'none' }, api => { api.ahead([['GET', 'ok/a']]); api.request('PUT', 'ok/b', {}); return api.request('GET', 'ok/a'); }, /by gh/, { gh: 2, server: 0 }],
-  ['no sign-in', 'the thread does not come up in time', { startMs: 0 }, api => api.request('PUT', 'ok/a', {}), /by gh/, { gh: 1, server: 0 }],
+  ['a joined answer', 'the call failed', () => joined([at('a'), USER], { r0: text('A'), r1: { login: 'wj' } }, { status: 502 }), [null, null]],
+  ['a joined answer', 'one piece is missing', () => joined([at('a'), USER], { r0: text('A') }), ['A', null]],
+  ['a joined answer', 'the branch is not there', () => joined([['GET', `${STORE}/branches/main`], USER], { r0: branchOf(null), r1: { login: 'wj' } }), [null, { login: 'wj' }]],
+  ['a joined answer', 'the branch names no commit', () => joined([['GET', `${STORE}/branches/main`], USER], { r0: branchOf({ oid: COMMIT }), r1: { login: 'wj' } }), [null, { login: 'wj' }]],
+  ['a joined answer', 'the same file asked twice', () => joined([at('a'), at('a')], { r0: text('A') }), ['A', 'A']],
+  ['a joined answer', 'a page GitHub does not have', () => joined([RowPainter.pagesRead('acme/app', [1]), USER], { r0: { i1: null }, r1: { login: 'wj' } }, { errors: [{ type: 'NOT_FOUND' }] }), [null, null]],
 ];
-for (const [place, input, { signIn, ...given }, run, right, went] of THREAD_ROWS) {
+for (const [place, input, run, right] of JOIN_ROWS) test(`break list: ${place} | ${input}`, () => assert.deepEqual(run(), right));
+
+const ALONE_ROWS = [
+  ['the whole board', new state.StateStore({ transport: null, store: { repository: 'acme/state-store', branch: 'main', path: 'state/acme/app/' } }).treeRead(COMMIT)],
+  ['a page of a list', ['GET', 'repos/acme/app/issues/1/comments?per_page=100&page=1']],
+  ['a file with no place in history', ['GET', `${STORE}/contents/a`]],
+  ['a file with a second question', ['GET', `${STORE}/contents/a?ref=main&x=1`]],
+  ['a query of another shape', query('query paintPages($owner:String!){viewer{login}}', {})],
+  ['a repository as gh writes it', ['HEAD', STORE]],
+];
+for (const [input, read] of ALONE_ROWS) test(`break list: which reads are joined | ${input} is asked alone`, () => {
+  assert.deepEqual(joinReads([read, USER, REPO]).alone, [read]);
+  assert.deepEqual(joinReads([read, USER]), { joined: null, alone: [read, USER] }, 'one read left is no joined call');
+});
+
+// The real thread, each call a real program start. [place, input, options, path, what the caller gets, the calls that
+// reached the server and those made in turn].
+const THREAD_ROWS = [
+  ['an answer', 'a path', {}, 'ok/a', /^200 \{"path":"\/ok\/a","method":"GET","body":null\}$/, [1, 0]],
+  ['an answer', 'a refusal', {}, 'status/404', /^404 \{"message":"status 404"\}$/, [1, 0]],
+  ['an answer', 'words', {}, 'words', /^200 \{"message":"Bad gateway, in words"\}$/, [1, 0]],
+  ['an answer', 'three million letters', {}, 'large/3000000', /^200 \{"text":"x{100}/, [1, 0]],
+
+  ['no good answer', 'its connection closed', {}, 'cut/a', /in turn/, [1, 1]],
+  ['no good answer', 'GitHub failed', {}, 'status/502', /in turn/, [1, 1]],
+  ['no good answer', 'gh is signed out', {}, 'signed-out', /in turn/, [0, 1]],
+  ['no good answer', 'an answer after its limit is not waited for again', { timeoutMs: 4000 }, 'slow/60000', /^late/, [1, 0]],
+
+  ['a call that never started', 'gh is not there', { gh: '/no/such/gh' }, 'ok/a', /in turn/, [0, 1]],
+  ['a call that never started', 'the thread does not come up in time', { startMs: 0 }, 'ok/a', /in turn/, [0, 1]],
+];
+for (const [place, input, { gh: other, startMs, timeoutMs }, path, right, went] of THREAD_ROWS) {
   test(`break list: ${place} | ${input}`, async t => {
-    const github = githubApi(t, { ...(signIn ? { signIn } : {}) });
-    let gh = 0;
-    const transport = Object.assign(new state.GitHubTransport({ ghPath: given.ghPath || GH, ...(given.timeoutMs ? { timeoutMs: given.timeoutMs } : {}) }), { request: () => { gh += 1; return { status: 200, json: 'by gh' }; } });
-    const api = sideCalls(transport, new GitHubThread({ transport, api: given.api || github.api, ...(given.startMs === undefined ? {} : { startMs: given.startMs }) }));
+    const { gh, log } = ghStandin(t);
+    let inTurn = 0;
+    const transport = Object.assign(new state.GitHubTransport({ ghPath: other || gh, ...(timeoutMs ? { timeoutMs } : {}) }), { request: () => { inTurn += 1; return { status: 200, json: 'in turn' }; } });
+    const api = sideCalls(transport, new GhThread({ transport, ...(startMs === undefined ? {} : { startMs }) }));
     let said;
-    try { const { status, json } = run(api); said = `${status} ${JSON.stringify(json)}`; } catch (error) { said = `${error.details?.timed_out ? 'late' : error.code}: ${error.message}`; }
+    api.ahead([['GET', path]]);
+    try { const { status, json } = api.request('GET', path); said = `${status} ${JSON.stringify(json)}`; } catch (error) { said = `${error.details?.timed_out ? 'late' : error.code}: ${error.message}`; }
     assert.match(said, right);
-    assert.ok(!said.includes('stand-in-sign-in'), 'the sign-in is never said');
-    assert.deepEqual({ gh, server: (await github.log()).length }, went);
+    assert.deepEqual([(await log()).calls.length, inTurn], went);
   });
 }
 
-test('break list: gh goes elsewhere | another host or a proxy leaves every call to gh', t => {
-  githubApi(t);
-  const transport = new state.GitHubTransport({ ghPath: GH });
-  const on = environment => (GitHubThread.on({ transport, environment }) === null ? 'gh' : 'thread');
-  assert.deepEqual([{ GH_HOST: 'github.example.com' }, { HTTPS_PROXY: 'http://proxy.test:1' }, { https_proxy: 'http://proxy.test:1' }, { GH_HOST: 'GitHub.com', HTTPS_PROXY: 'http://proxy.test:1' }, { GH_HOST: 'GitHub.com' }, {}].map(on), ['gh', 'gh', 'gh', 'gh', 'thread', 'thread']);
+test('break list: how many reads run at once | a dozen reads', async t => {
+  const { gh, log } = ghStandin(t);
+  const transport = new state.GitHubTransport({ ghPath: gh });
+  const api = sideCalls(transport, new GhThread({ transport }));
+  const reads = Array.from({ length: 12 }, (_, n) => ['GET', `slow/300/${n}`]);
+  api.ahead(reads);
+  assert.deepEqual(reads.map(read => api.request(...read).json.path), reads.map(([, path]) => `/${path}`));
+  const first = await log();
+  assert.equal(first.calls.length, 12);
+  assert.ok(first.most > 1 && first.most <= AT_ONCE, `${first.most} at once`);
+});
+
+// The writes of one command go out in the order they always did, each after the answer to the one before it.
+const ORDER = [`PUT repos/acme/state-store/contents/${DOC}`, `PATCH repos/acme/app/issues/${TASK}`, `PATCH repos/acme/app/issues/${PARENT}`, `PUT repos/acme/state-store/contents/state/acme/app/${FILE}`];
+for (const inTurn of [false, true]) test(`the writes of a save keep their order: the document, the two pages, then the handover file (${inTurn ? 'in turn' : 'side by side'})`, () => {
+  const fx = fixture();
+  const seen = timed(fx, undefined, { inTurn });
+  const kept = fx.more.sideRunner;
+  if (kept) fx.more.sideRunner = { start(...call) { assert.match(nameOf(...call), /^(?:GET|POST graphql (?!undefined))/); return kept.start(...call); } };
+  update(fx);
+  assert.deepEqual(seen.calls.filter(call => /^(?:PUT|PATCH) /.test(call)), ORDER);
+});
+
+test('a file drawn before a page was marked in the task document is drawn again from the marked one', () => {
+  const fx = fixture();
+  const seen = timed(fx);
+  fx.github.intercept(call => (call.method === 'PATCH' && call.path.endsWith(`/${PARENT}`) ? { status: 429, json: { message: 'secondary rate limit' } } : undefined));
+  assert.equal(update(fx).handover.outcome, 'WRITTEN');
+  const last = seen.calls.findLastIndex(call => call === ORDER[0]);
+  const reads = seen.calls.slice(last, seen.calls.indexOf(ORDER[3]));
+  assert.ok(reads.some(call => call.startsWith(`GET repos/acme/state-store/contents/${DOC}?ref=main`)), reads.join('\n'));
 });
 
 // What one update says and does when GitHub or another session gets in between: [place, input, set up, its result, what it

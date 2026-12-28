@@ -185,7 +185,7 @@ class ContentWrites {
     return Object.assign(Object.create(transport), { request: (method, endpoint, body, options) => {
       if (ContentWrites.counts(method, endpoint, body)) this.record();
       return transport.request(method, endpoint, body, options);
-    }, ...(typeof transport.begin === 'function' ? { begin: (...call) => { if (ContentWrites.counts(...call)) this.record(); return transport.begin(...call); } } : {}) });
+    } });
   }
 }
 
@@ -197,9 +197,9 @@ class RowPainter {
   // checkpoint journals); `writer` is the session that made the write; `version` the Toolkit version
   // that draws the blocks; `now` the command's clock (ISO text); `pause` waits a number of milliseconds;
   // `contentWrites` is this computer's count of content writes (ContentWrites), null where none is kept.
-  // `beside` is the command's other work after its save (programme-save-tail.cjs), null where there is none.
-  constructor({ transport, repository, store, writer, version, now, pause = waitMs, contentWrites = null, beside = null }) {
-    this.beside = beside;
+  // `beforeEdits` is called when a page edit is about to go out, with everything this drawing reads read.
+  constructor({ transport, repository, store, writer, version, now, pause = waitMs, contentWrites = null, beforeEdits = null }) {
+    this.beforeEdits = beforeEdits;
     this.transport = transport;
     this.repository = repository;
     this.store = store;
@@ -430,12 +430,10 @@ class RowPainter {
       if (sameText(plan.next, page.body)) { result.outcome = { outcome: 'UNCHANGED' }; continue; }
       if (fenced === null) fenced = state.isHolder(this.store.read('parent', parentDoc.parent_issue).doc, this.writer);
       if (!fenced) { result.outcome = { outcome: 'NOT_DRAWN', detail: holderChanged().detail }; continue; }
-      // Everything this drawing reads is read: the work beside it may write now.
-      this.beside?.beforeEdits();
+      this.beforeEdits?.();
       if (this.stopped || !send(result.entry.number, plan.next)) { result.outcome = { outcome: 'NOT_DONE', detail: this.stopped }; plan.mark = true; continue; }
       written.push(result);
     }
-    this.beside?.afterEdits();
     if (written.length) {
       const back = this.readPages(written.map(result => result.entry.number), READ_BACK_EDITS);
       // A page that shows this edit while its edit list does not yet: read again after a wait. A page read over REST

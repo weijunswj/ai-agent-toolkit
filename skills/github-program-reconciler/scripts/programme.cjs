@@ -122,8 +122,9 @@ const { MAIN, withHeads } = require('./programme-jobs.cjs');
 const { GateChatClose } = require('./gate-chat-close.cjs');
 const { AssignedStart, controllerSessions } = require('./programme-gate-starts.cjs');
 const { ContentWrites, RowPainter } = require('./programme-row-paint.cjs');
-const { sideCalls, readAhead, GitHubThread } = require('./programme-side-calls.cjs');
+const { sideCalls, readAhead, GhThread } = require('./programme-side-calls.cjs');
 const { SaveTail } = require('./programme-save-tail.cjs');
+const { PageWriter } = require('./programme-page-write.cjs');
 const { formatAttention, formatBodyDiagnostics } = require('./programme-attention-text.cjs');
 const checkpoint = require('./programme-checkpoint.cjs');
 const { FAILED_RECORD } = checkpoint;
@@ -439,9 +440,9 @@ function openContext(args, deps = {}) {
   const cloud = environment.GITHUB_ACTIONS === 'true' && environment.TOOLKIT_PROGRAMME_CLOUD_SWEEP === '1';
   if (cloud && args.command !== 'refresh') throw new ProgrammeError('ROLE_REFUSED', 'The cloud sweep runs refresh only.');
   const given = deps.transport || (cloud ? cloudTransport(environment) : new state.GitHubTransport({ ghPath: state.resolveExecutable('gh') }));
-  // One command on a computer starts no program per call and makes the calls that do not wait for each other side by side
-  // (programme-side-calls.cjs). A pass, which counts and times each request, and the cloud sweep make every call in its turn.
-  const runner = cloud || deps.heartbeat ? null : deps.sideRunner || (deps.transport ? null : GitHubThread.on({ transport: given, environment }));
+  // One command on a computer makes the reads that do not wait for each other side by side (programme-side-calls.cjs). A
+  // pass, which counts and times each request, and the cloud sweep make every call in its turn.
+  const runner = cloud || deps.heartbeat ? null : deps.sideRunner || (deps.transport ? null : new GhThread({ transport: given }));
   const base = runner ? sideCalls(given, runner) : given;
   if (cloud && typeof base.verify === 'function') base.verify();
   const online = cloud ? new MergedSweepBindingReader({ transport: base, repository: state.originSlug(originUrl), checkedOut: environment.GITHUB_SHA }) : null;
@@ -481,10 +482,13 @@ function openContext(args, deps = {}) {
 function openingReads(args, { originUrl, binding, store }) {
   const origin = state.originSlug(originUrl);
   if (!origin) return [];
-  const issue = handoverTask(args);
+  const issue = savedTask(args);
+  const rows = args.command === 'row-write';
   return [state.repositoryRead(origin), ...store.verifyReads(),
-    ...(isWrite(args) || issue || args.command === 'row-write' ? store.documentReads('parent', binding.parent_issue) : []),
-    ...(issue ? store.documentReads('child', issue) : [])];
+    ...(isWrite(args) || issue || rows ? store.documentReads('parent', binding.parent_issue) : []),
+    // Once to judge the command and once to write from: a document that moved in between is refused by its write.
+    ...(issue ? [...store.documentReads('child', issue), ...store.documentReads('child', issue)] : []),
+    ...(rows && Number.isInteger(args.issue) && args.confirm === undefined ? [PageWriter.pageRead(binding.repository, args.issue)] : [])];
 }
 
 // Where this computer keeps the controller settings for the repository (toolkit-controller-settings.cjs
@@ -954,9 +958,12 @@ const cacheLanes = (context, issue, doc, deps, part = {}) => attentionCache.patc
 // Ends the failed turn records of this computer's chats that the task documents now prove settled. `docs` are those in hand
 // (issue -> document), another is read from the store; `returned` ({ issue, assignment, id, at_head }) is the return recorded just now.
 // Tests that bring their own GitHub write only to a folder they name.
+const keepsRecords = deps => !deps.rehearsal && (!deps.originUrl || Boolean(deps.sessionsDir));
 function settleRecords(context, docs, deps, returned = null) {
-  if (deps.rehearsal || (deps.originUrl && !deps.sessionsDir)) return;
-  new FailedRecords(deps).settleProven(context.repository, { returned, docOf: issue => docs?.get(issue) ?? context.store.read('child', issue).doc,
+  if (!keepsRecords(deps)) return;
+  const read = new Map(docs);
+  const docOf = issue => { if (!read.has(issue)) read.set(issue, context.store.read('child', issue).doc); return read.get(issue); };
+  new FailedRecords(deps).settleProven(context.repository, { returned, docOf,
     mergedAt: number => context.transport.request('GET', `repos/${context.repository}/pulls/${number}`).json?.merged_at ?? null });
 }
 
@@ -1042,7 +1049,7 @@ function paint(context, deps, run) {
   if (deps.rehearsal || context.lease) return null;
   try {
     return run(new RowPainter({ transport: context.transport, repository: context.repository, store: context.store, writer: context.writer, version: context.version, now: () => nowText(deps),
-      pause: deps.pause, contentWrites: context.contentWrites, beside: context.tail || null }));
+      pause: deps.pause, contentWrites: context.contentWrites, beforeEdits: context.tail && (() => context.tail.drawFile()) }));
   } catch (error) {
     (deps.stderr || process.stderr).write(`Pages not drawn: ${error.code || 'error'}; the next pass draws them.\n`);
     return { outcome: 'FAILED', detail: error.code || 'error' };
@@ -2526,20 +2533,25 @@ function releaseLease(context, pass, { error = null, noteHolds = false, stderr =
 // the takeover would make the takeover read every task. A failed rewrite never undoes the state write or stops the command: it is
 // said on standard error (and as `handover` in the JSON), and the sweep heals or flags it.
 const HANDOVER_AFTER = new Set(['assign', 'reopen', 'interrupt', 'return', 'update', 'claim']);
-const handoverTask = args => (HANDOVER_AFTER.has(args.command) && Number.isInteger(args.issue) ? args.issue : null);
+// The task whose document a command saves, whose pages it then draws: these, and a gate session's.
+const savedTask = args => ((HANDOVER_AFTER.has(args.command) || args.command === 'gate-session') && Number.isInteger(args.issue) ? args.issue : null);
+// The task documents settleRecords reads after a save: it follows a closed gate session and a recorded return.
+const settledReads = (args, context, deps) => (keepsRecords(deps) && (args.closed || args.record)
+  ? new FailedRecords(deps).tasks(context.repository).filter(issue => issue !== args.issue).flatMap(issue => context.store.documentReads('child', issue)) : []);
 
 // Runs one command, and with it what follows its save: the pages and the handover file share their waits
 // (programme-save-tail.cjs).
 function runCommand(args, context, deps) {
-  const issue = handoverTask(args);
+  const issue = savedTask(args);
   if (!issue) return commands[args.command](args, context, deps);
-  const keeper = new (require('./programme-handover.cjs').HandoverKeeper)({ context, now: () => nowText(deps) });
-  const tail = new SaveTail({ context, issue, keeper, gate: `after ${args.command}` });
+  const keeper = HANDOVER_AFTER.has(args.command) ? new (require('./programme-handover.cjs').HandoverKeeper)({ context, now: () => nowText(deps) }) : null;
+  const tail = new SaveTail({ context, issue, keeper, gate: `after ${args.command}`, also: () => settledReads(args, context, deps) });
   context.tail = tail;
   context.store.alongside = saved => tail.answered(saved);
   try {
     const result = commands[args.command](args, context, deps);
     const handover = tail.finish();
+    if (!handover) return result;
     if (handover.outcome === 'FAILED') (deps.stderr || process.stderr).write(`Handover not rewritten: ${handover.reason}\n`);
     return { ...result, handover };
   } finally {

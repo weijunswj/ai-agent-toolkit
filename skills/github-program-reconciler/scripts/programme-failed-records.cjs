@@ -25,6 +25,9 @@ class FailedRecords {
   // Of every chat of `repository` here, whichever folder it works in.
   #of(repository) { return checkpoint.failedRecords(this.#deps).filter(entry => String(entry.repository).toLowerCase() === repository.toLowerCase()); }
 
+  // The tasks whose documents settleProven asks for, each once.
+  tasks(repository) { return [...new Set(this.#of(repository).map(entry => entry.issue).filter(issue => issue !== null))]; }
+
   // The controller checked this failure: `reason` is what they found. Refused where no such failure is open, one that the
   // chat's newer failure replaced included.
   settle(repository, name, reason) {
