@@ -58,6 +58,8 @@ const numberless = text => (text.includes('**') ? text.replace(NUMBER, '$1') : t
 const wholePage = text => [[0, text.length]];
 // A page without its highest-number line, which follows from the rows.
 const unmarked = body => body.replace(NUMBERS, '');
+// A page without its blank lines.
+const solid = body => body.split('\n').filter(line => line.trim()).join('\n');
 
 // A page's lines: { text, key, ending, under, head, since, drawn, marks, above }, `key` the text without a row number and `under` the
 // heading line they stand below, which a drawn block ends. A line of a drawn block (`drawn`) is no line of any edit: an edit is read
@@ -432,13 +434,13 @@ class PageRun {
   // Its numbers follow from the edit list, which takes the longest to read, so they are worked out only where all else is the same.
   // Blank lines in what it puts together are read past: they hang on which of two pages with the same text it read.
   writer(page, changes, latest) {
-    const solid = text => text.split(/\r?\n/).filter(line => line.trim()), bare = text => solid(unmarked(text)).map(numberless).join('\n');
+    const bare = text => solid(unmarked(text)).split('\n').map(numberless).join('\n');
     const froms = [...new Set([page.body, this.mend(page, latest)])].map(from => [from, bare(this.through(from))]);
     const mine = [...this.mine];
     return text => froms.flatMap(([from, same]) => (same === bare(text) ? changes.map(change => ({ from, change })) : [])).find(({ from, change }) => {
       let next = from;
       try { next = new NumberLedger(textsOf(page.edits)).changed(change, from, mine); } catch { /* the page it goes back to as it was */ }
-      return next !== page.body && (next === text || (from !== page.body && solid(next).join('\n') === solid(text).join('\n')));
+      return next !== page.body && (next === text || (from !== page.body && solid(next) === solid(text)));
     });
   }
 }
@@ -512,25 +514,30 @@ class PageWriter {
   // its own replaced. The edit list tells its writes: each is what that run, with what it knew then, writes from an older page than the
   // one its edit stands on, and the edits in between are what it replaced. Gives those of them that no page since has shown (`due`), and
   // the page to write from (`from`).
+  // A person who takes words off again can leave the very page such a write would. What tells the two apart is what lies between: an edit
+  // that leaves a page as one in between had it, or that was made where this change stood with nothing left to put back, reads as a
+  // person's, and is no write of a run, unless it follows a write of the run within the same moment, as a run's own next write does.
+  // Where it cannot be told, what it replaced is put back and said to be in doubt.
   unproved({ body, edits }, changes) {
     const run = new PageRun({ change: changes[0], outside: this.outside });
     let latest = [];
     const holds = (change, text) => { try { return change(text) === text; } catch { return false; } };
     const find = text => { for (const page of pages.toReversed()) { const write = page.writes(text); if (write) return { ...write, base: page.at }; } return null; };
     const pages = []; // the pages the next write may be made from, oldest first
-    let made = -1; // where the newest edit that reads as a write of this change stands
+    // The newest edit that brought the change in: a write of the run however long after what it replaced. The change is read without the
+    // numbers it gives: a row still waiting for one does not say that the change was off the page.
+    const plain = changes[0].plain ?? changes[0];
+    const brought = () => edits.findIndex(({ text }, at) => typeof text === 'string' && holds(plain, text) && edits[at + 1] && !holds(plain, edits[at + 1].text));
     for (let at = edits.length - 1; at >= 0; at -= 1) {
       const { text } = edits[at], write = typeof text === 'string' ? find(text) : null;
       if (write) {
-        const { base } = write, over = this.between(edits, at, base), older = edits[base].text;
-        // An edit that left a page as it had been already, or that wrote this change where the page under it held it, reads as somebody who
-        // took off what others had added since, most likely on purpose. Only where one edit made just this change before it, and all of
-        // it falls in the moment another writer's read and write take, may both have made it at once.
-        const undone = over.some(edit => edit.text === text) || (over.length > 0 && write.from === older && holds(write.change, edits[at + 1].text));
-        if (!undone || (made > at && made < base && Date.parse(edits[at].at) - Date.parse(over.at(-1).at) <= SETTLE_MS)) {
-          made = at;
-          latest = run.took(over);
-          if (undone) for (const edit of latest) if (!edit.on(text)) edit.doubt ??= 'was on the page until an edit that may have taken it off on purpose';
+        const { base, from, change } = write, since = edits.slice(at + 1, base), older = edits[base].text, under = edits[at + 1].text;
+        run.first = older;
+        const undone = since.some(edit => typeof edit.text === 'string' && solid(edit.text) === solid(text)) || (holds(change, under) && (from === older || !run.lost(under).length));
+        const moment = !since.length || Date.parse(edits[at].at) - Date.parse(since.at(-1).at) <= SETTLE_MS;
+        if (!undone || (run.mine.length && moment)) {
+          latest = run.took(this.between(edits, at, base));
+          if (undone || !(moment || at === brought())) for (const edit of latest) if (!edit.on(text)) edit.doubt ??= 'was on the page until an edit that may have taken it off on purpose';
           run.mine.push(text);
         }
       }
@@ -540,11 +547,10 @@ class PageWriter {
       if (run.mine.at(-1) !== text) latest = [];
       pages.push({ at, writes: run.writer(page, changes, latest) });
     }
-    const since = edit => edits.slice(0, edits.findIndex(({ id }) => id === edit.over) + 1).map(({ text }) => text);
-    const off = run.replaced.filter(edit => { const texts = since(edit), by = texts.pop(); return (edit.doubt || !edit.on(by)) && !texts.some(text => typeof text === 'string' && edit.on(text)); });
+    const off = run.replaced.filter(edit => !edits.slice(0, edits.findIndex(({ id }) => id === edit.over)).some(({ text }) => typeof text === 'string' && edit.on(text)));
     // An edit that took words off reads as done on a page that never had them. Once an older edit brings those words back, it is due again.
     const again = run.again(body, off), from = run.replaced.indexOf(off[0]);
-    const due = run.replaced.filter((edit, at) => off.includes(edit) || (off.length && at > from && edit.on(body) && !edit.on(again)));
+    const due = run.replaced.filter((edit, at) => off.includes(edit) || (at > from && edit.on(body) && !edit.on(again)));
     return { due, from: due.length ? run.mend({ body, edits }, latest) : body };
   }
 

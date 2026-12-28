@@ -210,6 +210,7 @@ for (const [what, from, to, now, right] of [
   ['a line below two blocks that changed places since', `${NAV}\n${STATE}\n`, `${NAV}\n${STATE}\nA new note.\n`, `${STATE}\n${NAV}\n`, null],
   ['a line whose neighbour is gone, beside a block that is new since', 'Last words.\n', 'Last words.\nA new note.\n', `${NAV}\n`, null],
   ['a second heading of the same words, beside a block that is new since', '## One\nFirst words.\n', '## One\nFirst words.\n## One\n', `## One\nFirst words.\n${NAV}\n`, null],
+  ['a section it added goes below one that came in after it', ...['', '## New\n', '## Later\n', '## Later\n## New\n'].map(text => `Last words.\n${text}`)],
   ['words it added stay above a heading that came in after them', ...['More', 'A new note.\nMore', '## Later\nLater words.\nMore', 'A new note.\n## Later\nLater words.\nMore'].map(text => swap('Middle words.\n', `Middle words.\n${text} words.\n`)(FROM))],
   ['words it took out right beside a block, gone already', swap('Middle words.\n\n', 'Middle words.\n')(FROM), swap('Middle words.\n\n', '')(FROM), swap('Middle words.\n\n', '')(FROM), swap('Middle words.\n\n', '')(FROM)],
 ]) test(`an edit is put on a page part by part | ${what}`, () => {
@@ -255,8 +256,9 @@ for (const [what, steps, again] of [
 
 // Each place where the writer takes two things as the same, leaves something out or says done: the right answer first, then four inputs. The
 // plain one, a second command behind it, a second edit at the same moment, and the first read after the command's edit failing.
-// A move is an edit by hand, a number (the page after that many moves, put back by hand), or a run: { does, at: { n: the edits right before
-// its n-th edit }, cut: stopped right after that many, numbers: with the page's first row numbers, whole: a writer of whole pages makes this edit instead }.
+// A move is an edit by hand, a number (the page after that many moves, put back by hand), 'no text' (the newest edit's text was removed from
+// the list), or a run: { does, at: { n: the edits right before its n-th edit }, slow: how long after them it sends its own, cut: stopped right
+// after that many, numbers: with the page's first row numbers, whole: a writer of whole pages makes this edit instead }.
 const SPLIT = `## WHY\n\nRows get lost.\n\n${ROWS}\n${STATE}\n\nLast words.\n`, UNDRAWN = `Task words.\n\n## WHY\n\nRows get lost.\n\n${ROWS}`;
 const [TICKS, ADDS] = [['tick', ['Alpha row']], ['add', ['Echo row']]], echo = '- [ ] Echo row';
 const row = swap('- [ ] Bravo row\n', `- [ ] Bravo row\n${NEW}`), noRow = swap(NEW, ''), end = page => `${page}\nA new note.\n`, tick = swap('- [ ] Alpha', '- [x] Alpha');
@@ -279,6 +281,17 @@ const BREAKS = {
   'the page a command left, put back by hand: what came after it stays off': [SPLIT, [{ does: TICKS }, row, 1, { does: TICKS }], ['DONE', 'NOOP'], NO_ROW],
   'the very same change by another writer, all in one moment: put back, and said': [SPLIT, [{ does: TICKS, at: { 1: [tick, row] }, cut: 1 }, { does: TICKS }], ['cut off', 'BODY_MOVED'], RIGHT],
   'an edit that was back on the page and went again: it stays off': [SPLIT, [{ does: TICKS, at: { 1: [row] }, cut: 1 }, { does: TICKS }, noRow, { does: TICKS }], ['cut off', 'DONE', 'NOOP'], NO_ROW],
+  'the change made by hand long before this command made it, with a note taken off: the note is back, and that is said': [SPLIT, [end, all(tick, page => page.replace('\nA new note.\n', '')), swap('- [x] Alpha', '- [ ] Alpha'), { does: TICKS }, { does: TICKS }], ['DONE', 'BODY_MOVED'], `${NO_ROW} / A new note.`],
+  'a row the earlier run\'s second edit put back, then taken off by hand: only what that edit replaced comes back': [SPLIT, [{ does: TICKS, at: { 1: [row], 2: [end] }, cut: 2 }, noRow, { does: TICKS }], ['cut off', 'DONE'], `${NO_ROW} / A new note.`],
+  'of two lost edits, one put back by hand and taken off again: only the other comes back': [SPLIT, [{ does: TICKS, at: { 1: [end, row] }, cut: 1 }, row, noRow, { does: TICKS }], ['cut off', 'DONE'], `${NO_ROW} / A new note.`],
+  'a note taken off by hand, a blank line left, and put on again: nothing was lost': [SPLIT, [{ does: TICKS, at: { 1: [row, end] }, cut: 2 }, page => page.replace('A new note.\n', ''), end, { does: TICKS }], ['cut off', 'NOOP'], `${RIGHT} / A new note.`],
+  'a row taken off right before the second write, which brought it back: it is off again': [SPLIT, [row, { does: TICKS, at: { 1: [swap('Rows get lost.\n', 'Rows get lost.\n\nMore words.\n')], 2: [noRow] }, cut: 2 }, { does: TICKS }], ['cut off', 'DONE'], NO_ROW.replace('lost. /', 'lost. / More words. /')],
+  'an edit whose text was removed from the list since: a lost one still comes back': [SPLIT, [{ does: TICKS, at: { 1: [row] }, cut: 1 }, swap('Last words.', 'Last words!'), 'no text', swap('Last words!', 'Last words.'), { does: TICKS }], ['cut off', 'DONE'], RIGHT],
+  'an edit long before the write that replaced it, as on a computer at full load: put back': [SPLIT, [{ does: TICKS, at: { 1: [row] }, slow: 20000, cut: 1 }, { does: TICKS }], ['cut off', 'DONE'], RIGHT],
+  'an edit long before the second write, which replaced it: put back, and said': [SPLIT, [{ does: TICKS, at: { 1: [row], 2: [end] }, slow: 20000, cut: 2 }, { does: TICKS }], ['cut off', 'BODY_MOVED'], `${RIGHT} / A new note.`],
+  'a row taken off before the first write, one put on before the second: only what is off is made again': [SPLIT, [{ does: TICKS, at: { 1: [swap('- [ ] Bravo row\n', '')], 2: [swap('Alpha row\n', `Alpha row\n${NEW}`)] }, cut: 2 }, { does: TICKS }], ['cut off', 'DONE'], RIGHT.replace(' / - [ ] Bravo row', '')],
+  'a note put on and taken off again beside a lost one: that one alone comes back': [SPLIT, [{ does: TICKS, at: { 1: [row, end, page => page.replace('A new note.\n', '')] }, cut: 1 }, end, { does: TICKS }], ['cut off', 'DONE'], `${RIGHT} / A new note.`],
+  'a row moved, then a page from before the move: the row stays where it was moved to': [SPLIT, [{ does: TICKS, at: { 1: stale(all(swap('- [ ] Bravo row\n', ''), swap('- [ ] Alpha', '- [ ] Bravo row\n- [ ] Alpha')), end) }, cut: 1 }, { does: TICKS }], ['cut off', 'BODY_MOVED'], '## WHY / Rows get lost. / ## DONE WHEN / - [ ] Bravo row / - [x] Alpha row / [STATE] / Last words. / A new note.'],
   'words in two sections, taken out of one: they stay out of that one': [SPLIT, [{ does: TICKS, at: { 1: [twoNotes, oneNote] }, cut: 1 }, { does: TICKS }], ['cut off', 'BODY_MOVED'], `${NO_ROW} / A new note.`],
 };
 function play(page, moves, { behind = false, second = false, failed = false }) {
@@ -286,11 +299,11 @@ function play(page, moves, { behind = false, second = false, failed = false }) {
   github.addIssue(30, { body: page });
   const issue = github.issues.get(30), hand = next => { github.pageEdits(issue); issue.body = next; github.pageEdits(issue); };
   const answered = github.request.bind(github), first = moves.find(move => move.at) ?? moves.find(move => move.does);
-  const run = ({ does, whole, numbers = false, at = {}, cut = 0 }, extra) => {
+  const run = ({ does, whole, numbers = false, at = {}, cut = 0, slow = 0 }, extra) => {
     let sends = 0, reads = 0, stopped = false;
     github.request = (method, ...rest) => {
       if (stopped) throw new Error('cut off');
-      if (method === 'PATCH') { sends += 1; for (const edit of [...(at[sends] ?? []), ...(sends === 1 && extra && second ? [swap('Rows get lost.', 'Rows get lost, says a person.')] : [])]) hand(edit(issue.body)); }
+      if (method === 'PATCH') { sends += 1; for (const edit of [...(at[sends] ?? []), ...(sends === 1 && extra && second ? [swap('Rows get lost.', 'Rows get lost, says a person.')] : [])]) hand(edit(issue.body)); github.clock += slow; }
       if (method === 'POST' && sends === 1 && extra && failed && (reads += 1) === 1) return { status: 502, json: { message: 'bad' } };
       const answer = answered(method, ...rest);
       stopped = method === 'PATCH' && sends === cut;
@@ -303,11 +316,36 @@ function play(page, moves, { behind = false, second = false, failed = false }) {
   };
   for (const move of [...moves, ...(behind ? [{ does: ADDS }] : [])]) {
     github.clock += 20000;
-    if (typeof move === 'object') run(move, move === first); else hand(typeof move === 'number' ? pages[move] : move(issue.body));
+    if (move === 'no text') issue.edits[0].diff = null; else if (typeof move === 'object') run(move, move === first); else hand(typeof move === 'number' ? pages[move] : move(issue.body));
     pages.push(issue.body);
   }
   return { said, page: show(issue.body) };
 }
+
+// What a person put on the page after a command had ended, and how that was taken off again: it stays off when the command runs once more,
+// after a run that put back what a cut-off one had replaced, and after a whole one with a page that differs in its blank lines or line ends.
+const LATER = {
+  'a note': [swap('Last words.\n', 'Last words.\n\nLater words.\n'), swap('\nLater words.\n', '')],
+  'a tick': [swap('- [ ] Bravo', '- [x] Bravo'), swap('- [x] Bravo', '- [ ] Bravo')],
+  'a new row': [swap('- [ ] Bravo row\n', '- [ ] Bravo row\n- [ ] Later row\n'), swap('- [ ] Later row\n', '')],
+  'new words of a row': [swap('Bravo row', 'Bravo row, said better'), swap('Bravo row, said better', 'Bravo row')],
+  'a row taken off': [swap('- [ ] Bravo row\n', ''), swap('- [x] Alpha row\n', '- [x] Alpha row\n- [ ] Bravo row\n')],
+};
+const SAVED = { 'as it was': page => page, 'a blank line more': swap('## DONE WHEN\n', '\n## DONE WHEN\n'), 'a line end more': page => `${page}\n`, 'Windows line ends': page => page.replace(/\n/g, '\r\n') };
+const RUN = { 'cut off, then run again': [{ does: TICKS, at: { 1: [row] }, cut: 1 }, { does: TICKS }], 'one whole run': [{ does: TICKS, at: { 1: [row] } }] };
+for (const [what, [on, off]] of Object.entries(LATER)) for (const [how, saved] of Object.entries(SAVED)) for (const [runs, [first, ...more]] of Object.entries(RUN)) test(`taken off by hand after a command, it stays off when that runs once more | ${what} | ${how} | ${runs}`, () => {
+  const { said, page } = play(SPLIT, [first, on, ...more, all(off, saved), { does: TICKS }], {});
+  assert.deepEqual({ said: said.slice(1), page }, { said: more.length ? ['DONE', 'NOOP'] : ['NOOP'], page: RIGHT });
+});
+// One edit by hand that puts lost words back and takes newer ones off reads just like the cut-off run's next edit, but for the time.
+for (const [what, lost, on, off, numbers, page] of [
+  ['a note', row, end, swap('\nA new note.\n', ''), false, `${RIGHT} / A new note.`],
+  ['a row that has no number yet', end, page => page.replace(/.*Bravo row\n/, line => line + NEW), noRow, true, `${RIGHT.replace('New row', 'New row / - [ ] Echo row')} / A new note.`],
+]) test(`taken off by hand in the edit that puts lost words back, a while later: both are on the page, and that is said | ${what}`, () => {
+  const again = { does: TICKS, numbers }, others = numbers ? [{ does: ADDS, numbers }] : [];
+  const told = play(SPLIT, [{ ...again, at: { 1: [lost] }, cut: 1 }, ...others, on, all(lost, off), again], {});
+  assert.deepEqual({ said: told.said.at(-1), page: told.page }, { said: 'BODY_MOVED', page });
+});
 const INPUTS = { 'plain': {}, 'a second command behind it': { behind: true }, 'a second edit at the same moment': { second: true }, 'the first read after its edit fails': { failed: true } };
 for (const [place, [page, moves, says, right]] of Object.entries(BREAKS)) for (const [input, how] of Object.entries(INPUTS)) test(`break list | ${place} | ${input}`, () => {
   const rows = right.split(' / '), last = rows.slice(0, rows.findIndex(line => line[0] === '[') + 1 || rows.length).findLastIndex(line => /^- \[/.test(line));
