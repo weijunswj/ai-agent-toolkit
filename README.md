@@ -75,10 +75,11 @@ How risky each skill is and what it may touch: [Skill Safety Matrix](repo/docs/S
 | [repo/docs/](repo/docs/) | Everything else: policy, safety, architecture and the changelog. |
 
 Maintainers start with [AGENTS.md](AGENTS.md). There is no repo-wide MCP server; n8n work uses the [official n8n Skills](https://github.com/n8n-io/skills) and the n8n API.
+**Licence:** Toolkit is free to use for non-commercial purposes only ([PolyForm Noncommercial License 1.0.0](LICENSE.md)); parts from other projects keep their own licences.
 
 ## Appendix: Source-of-Truth Contract
 
-<!-- AI-AGENT-TOOLKIT:repo/contracts/source-of-truth-contract.md:BEGIN SOURCE-OF-TRUTH-CONTRACT v2 toolkit=3.357.10 sha256=12ed37d8adc2 -->
+<!-- AI-AGENT-TOOLKIT:repo/contracts/source-of-truth-contract.md:BEGIN SOURCE-OF-TRUTH-CONTRACT v2 toolkit=3.357.12 sha256=12ed37d8adc2 -->
 ## Source-of-Truth Contract
 
 - `skills/**` is the canonical product surface; each skill folder is the install unit and is edited directly. Portable skills may be copied into other agents; Toolkit's own skills ship in the plugin and are not for copying. `skills/controller-bootstrap/` is an explicit-only re-entry procedure for an assigned Toolkit controller; it depends on the live `repo/CONTROLLER.md` and `repo/contracts/controller-kernel/stack-registry-v3.json` and is not a policy copy, role assignment or permission.

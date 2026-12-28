@@ -59,6 +59,7 @@ const { spawnSync } = require('node:child_process');
 const { plainGit } = require('./toolkit-git-words.cjs');
 const { folderContents, removeHeld, TIMEOUT_MS: HELD_WAIT_MS } = require('./toolkit-held-remove.cjs');
 const { samePath } = require('./toolkit-canonical-path.cjs');
+const quotedPath = at => require('./toolkit-printed-path.cjs').quotedPath(at);
 const { githubSlug } = require('./toolkit-permissions.cjs');
 const { STATUS, WorktreeKept, WorktreeRemoval, begunIn, recordsIn } = require('./toolkit-worktree-remove.cjs');
 
@@ -406,7 +407,7 @@ class ScratchCleaner {
   #endGone(main, { path: tree, locked }) {
     const record = recordsIn(path.join(main, '.git'), { fs: this.#fs }).find(entry => samePath(entry.tree, tree));
     const held = record ? this.#removal(tree, record.at).held() : 'its Git record could not be read';
-    return `If it was moved, git worktree repair <its new folder> ties it to Git again. If it was deleted${held ? ` and nobody needs what is left (${held})` : ''}, ${locked ? `git worktree unlock "${tree}" and then ` : ''}git worktree remove "${tree}" drops its record; then run this again`;
+    return `If it was moved, git worktree repair <its new folder> ties it to Git again. If it was deleted${held ? ` and nobody needs what is left (${held})` : ''}, ${locked ? `git worktree unlock ${quotedPath(tree)} and then ` : ''}git worktree remove ${quotedPath(tree)} drops its record; then run this again`;
   }
 
   // A worktree this command began to remove counts too, however short ago: its folder just changed, or is gone.

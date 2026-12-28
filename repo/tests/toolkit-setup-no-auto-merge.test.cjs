@@ -40,12 +40,14 @@ const READERS = {
   'typed-approval': {},
   'numbered-approval': { loads: ['owner-steps', 'owner-held-steps', 'needs-you-list', 'needs-you-merge', 'typed-approval', 'transcript-tail'].map(sibling) },
   'needs-you-list': { loads: ['landing-notice', 'own-words'].map(sibling) },
-  'needs-you-merge': {},
+  'needs-you-merge': { loads: [sibling('printed-path')] },
+  // It only puts a path in quotes.
+  'printed-path': {},
   'owner-held-steps': { loads: ['needs-you-merge', 'own-words'].map(sibling) },
   'own-words': {},
   'landing-notice': { loads: ['own-words'].map(sibling) },
   // It keeps the owner's steps in numbered files, through the module that does.
-  'owner-steps': { loads: ['node:path', 'node:util', ...['numbered-files', 'needs-you-list', 'needs-you-merge', 'own-words', 'owner-format', 'owner-held-steps', 'owner-questions'].map(sibling)] },
+  'owner-steps': { loads: ['node:path', 'node:util', ...['numbered-files', 'needs-you-list', 'needs-you-merge', 'own-words', 'owner-format', 'owner-held-steps', 'owner-questions', 'printed-path'].map(sibling)] },
   'transcript-tail': { loads: ['node:fs', sibling('transcript-head')], reads: ['closeSync', 'fstatSync', 'openSync', 'readSync', 'statSync'] },
   'transcript-head': { loads: ['node:fs'], reads: ['closeSync', 'openSync', 'readSync', 'statSync'] },
   'message-sender': { loads: ['node:crypto', 'node:fs', sibling('transcript-head'), sibling('transcript-tail')], reads: ['statSync'] },
@@ -245,7 +247,7 @@ test('no script, skill or plugin hook runs a pull request merge', () => {
         assert.deepEqual([...new Set([...hookGraph.matchAll(/\bfs\.(\w+)/g)].map((match) => match[1]))].sort(), ['readFileSync', 'statSync']);
         assert.doesNotMatch(hookGraph, /\bimport\s*\(|\bfetch\s*\(|node:https?\b|node:net\b|\.request\(/);
         const userState = fs.readFileSync(path.join(root, 'repo', 'scripts', 'toolkit-user-state.cjs'), 'utf8');
-        assert.deepEqual([...userState.matchAll(/\brequire\s*\(([^)]*)\)/g)].map((match) => match[1].trim()), ["'node:fs'", "'node:os'", "'node:path'", "'./toolkit-permissions.cjs'"]);
+        assert.deepEqual([...userState.matchAll(/\brequire\s*\(([^)]*)\)/g)].map((match) => match[1].trim()), ["'node:fs'", "'node:os'", "'node:path'", "'./toolkit-printed-path.cjs'", "'./toolkit-permissions.cjs'"]);
         assert.deepEqual([...new Set([...userState.matchAll(/\bfs\.(\w+)/g)].map((match) => match[1]))].sort(), ['existsSync', 'readFileSync']);
         assert.match(scope, /require\('\.\/toolkit-governance-binding\.cjs'\)\.BINDING_READ_LIMIT;/);
         const versionReader = fs.readFileSync(path.join(root, 'repo', 'scripts', 'toolkit-version.cjs'), 'utf8');
@@ -259,7 +261,7 @@ test('no script, skill or plugin hook runs a pull request merge', () => {
         // subcommands, and takes from the refresh module only its snapshot, its render of the changes
         // and two names: never the code that writes to GitHub.
         const proof = fs.readFileSync(path.join(root, 'repo', 'scripts', 'toolkit-copies-proof.cjs'), 'utf8');
-        assert.deepEqual([...new Set([...proof.matchAll(/\brequire\s*\(([^)]*)\)/g)].map((match) => match[1].trim()))].sort(), ["'./toolkit-auto-merge-eligible.cjs'", "'./toolkit-cloud-workflows-refresh.cjs'", "'./toolkit-cloud-workflows.cjs'", "'./toolkit-copies-receipt.cjs'", "'./toolkit-governance-state.cjs'", "'./toolkit-user-state.cjs'", "'node:child_process'", "'node:fs'", "'node:path'"]);
+        assert.deepEqual([...new Set([...proof.matchAll(/\brequire\s*\(([^)]*)\)/g)].map((match) => match[1].trim()))].sort(), ["'./toolkit-auto-merge-eligible.cjs'", "'./toolkit-cloud-workflows-refresh.cjs'", "'./toolkit-cloud-workflows.cjs'", "'./toolkit-copies-receipt.cjs'", "'./toolkit-governance-state.cjs'", "'./toolkit-printed-path.cjs'", "'./toolkit-user-state.cjs'", "'node:child_process'", "'node:fs'", "'node:path'"]);
         assert.deepEqual([...proof.matchAll(/(?<![.\w])(?:spawn|exec|execFile|fork)(?:Sync)?\s*\(([^,]*)/g)].map((match) => match[1].trim()), ["'git'"]);
         assert.deepEqual([...new Set([...proof.matchAll(/\bgit\([\w.#]+, \['([\w-]+)'/g)].map((match) => match[1]))].sort(), ['cat-file', 'diff', 'log', 'merge-base', 'rev-parse']);
         assert.deepEqual([...new Set([...proof.matchAll(/(?<![\w-])refresh\.(\w+)/g)].map((match) => match[1]))].sort(), ['BranchSnapshot', 'GUARD_CONFIG', 'TITLE', 'changes']);
@@ -320,7 +322,7 @@ test('no script, skill or plugin hook runs a pull request merge', () => {
         const source = fs.readFileSync(full, 'utf8').replace(/\r\n/g, '\n');
         const named = source.split('\n').filter(line => /gh\s+pr\s+merge/i.test(line)).map(line => line.trim());
         assert.deepEqual(named, ["static merge(pr, head) { return `gh pr merge ${pr} --merge --match-head-commit ${head}`; }"]);
-        assert.deepEqual([...new Set([...source.matchAll(/\brequire\s*\(([^)]*)\)/g)].map(match => match[1].trim()))].sort(), ["'./toolkit-permissions.cjs'", "'./toolkit-user-state.cjs'"]);
+        assert.deepEqual([...new Set([...source.matchAll(/\brequire\s*\(([^)]*)\)/g)].map(match => match[1].trim()))].sort(), ["'./toolkit-permissions.cjs'", "'./toolkit-printed-path.cjs'", "'./toolkit-user-state.cjs'"]);
         assert.doesNotMatch(source, /child_process|(?<![.\w])(?:spawn|exec|execFile|fork|execSync|execFileSync|spawnSync)\s*\(|\bimport\s*\(|\bfetch\s*\(|node:https?\b|\.request\(|enablePullRequestAutoMerge|merge\s+--auto\b|--auto-merge\b/i);
         continue;
       }

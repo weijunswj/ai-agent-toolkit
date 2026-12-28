@@ -9,6 +9,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
 const train = require('../scripts/toolkit-merge-train.cjs');
+const { quotedWord } = require('../scripts/toolkit-printed-path.cjs');
 const { fixture, built, MEMBER_BODY } = require('./support/merge-train-fixture.cjs');
 const checkFacts = require('./support/check-facts.cjs');
 const TRAIN = new (require('../scripts/toolkit-landing-commands.cjs').LandingCommands)().script('toolkit-merge-train.cjs');
@@ -90,7 +91,7 @@ test('build stacks onto the manifest onto at the head find saw, prints the base 
   assert.equal(stacked.bump, null, 'a stacked train takes no bump');
   assert.deepEqual(stacked.steps, [
     "open this train's pull request against train #50's branch, not main: gh pr create --head toolkit-train/two --base toolkit-train/one (with the body from body)",
-    `once train #50 lands: gh pr edit toolkit-train/two --base main, then node "${TRAIN}" catchup --manifest ${out} --branch toolkit-train/two`,
+    `once train #50 lands: gh pr edit toolkit-train/two --base main, then node "${TRAIN}" catchup --manifest ${quotedWord(out)} --branch toolkit-train/two`,
   ]);
   const boarded = JSON.parse(fs.readFileSync(out, 'utf8'));
   assert.deepEqual([boarded.stacked, boarded.onto], [true, onto]);

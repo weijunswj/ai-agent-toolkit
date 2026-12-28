@@ -136,6 +136,7 @@ const { ejectedAt, ejectedWhy, failedBoardings, landingPlans, landingRoute, stac
 const g2 = require('../../skills/github-program-reconciler/scripts/g2-verdict.cjs');
 const { prClaims } = require('../../skills/github-program-reconciler/scripts/programme-rows.cjs');
 const { nextBranch, rebuildLine, rebuildOf } = require('./toolkit-merge-train-steps.cjs');
+const quotedWord = at => require('./toolkit-printed-path.cjs').quotedWord(at);
 const reviewCap = require('../../skills/github-program-reconciler/scripts/review-cap.cjs');
 const { carryReader } = require('../../skills/github-program-reconciler/scripts/programme-owner-steps.cjs');
 const resolutionCheck = require('./toolkit-merge-resolution.cjs');
@@ -1186,7 +1187,7 @@ function landingStep(plan, options, { survey, repository, ready, skipped }) {
   if (plan.route === 'JOIN') {
     const join = { pr: tip.pr, branch: tip.branch, head: tip.head };
     fs.writeFileSync(options.out, `${JSON.stringify({ repository, join, members }, null, 2)}\n`);
-    const next = [`join ${members.map(member => `#${member.pr}`).join(', ')} to train #${tip.pr} (${tip.branch} at ${tip.head.slice(0, 12)}; ${tip.base !== branch ? 'it waits behind another train' : tip.new_head ? `${tip.new_head}, so it takes joiners` : `${state}, so it still takes joiners`}): fetch it, then ${landing.train('join', `--manifest <train #${tip.pr}'s manifest> --add ${options.out}`)}; push it (no force) and its CI runs again`];
+    const next = [`join ${members.map(member => `#${member.pr}`).join(', ')} to train #${tip.pr} (${tip.branch} at ${tip.head.slice(0, 12)}; ${tip.base !== branch ? 'it waits behind another train' : tip.new_head ? `${tip.new_head}, so it takes joiners` : `${state}, so it still takes joiners`}): fetch it, then ${landing.train('join', `--manifest <train #${tip.pr}'s manifest> --add ${quotedWord(options.out)}`)}; push it (no force) and its CI runs again`];
     if (others.length) next.push(`${others.map(entry => `#${entry.pr}`).join(', ')} ${others.length > 1 ? 'are' : 'is'} also open on a chain of its own: this joins the newest, #${tip.pr}`);
     if (later.length) next.push(`train #${tip.pr} is full: ${later.join(', ')} start${later.length === 1 ? 's' : ''} the next train behind it (find --next-train)`);
     return { ok: true, written: true, out: options.out, ready: members.map(member => `#${member.pr}`), skipped, main_ci: running ? 'running' : 'done', join, next };

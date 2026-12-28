@@ -43,6 +43,7 @@ const nodeFs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
+const quotedPath = at => require('./toolkit-printed-path.cjs').quotedPath(at);
 
 class PermissionsError extends Error {
   constructor(stopped, next, exitCode = 1) { super(`Stopped: ${stopped} Next: ${next}`); this.exitCode = exitCode; }
@@ -206,7 +207,7 @@ function allowedCommand(id, rest = '', { userHome } = {}) {
   // redirection.
   if (NOT_ALONE.test(String(rest).replace(/<[^<>\r\n]+>/g, 'x'))) throw new Error(`${id}: the command must run alone, with no pipe, redirection or second command.`);
   const script = require('./toolkit-user-state.cjs').managedToolkitFile(row.script, userHome ? { userHome } : {}).replace(/\\/g, '/');
-  const base = `node ${quoted(script)}${row.sub ? ` ${row.sub}` : ''}`;
+  const base = `node ${quotedPath(script)}${row.sub ? ` ${row.sub}` : ''}`;
   const command = rest ? `${base} ${rest}` : base;
   if (!(row.forms || [' *']).some(form => allowLineMatches(`Bash(${base}${form})`, command))) throw new Error(`${id}: ${command} matches none of its allow lines.`);
   return command;
@@ -255,8 +256,6 @@ function safePath(input, platform) {
   if (/\/$/.test(text) || /\/\//.test(text) || /(?:^|\/) | (?:\/|$)/.test(text)) return null;
   return text;
 }
-// Toolkit's own convention for a path in a command: forward slashes inside double quotes.
-const quoted = text => `"${text}"`;
 
 // owner/name from a github.com remote URL, lower case; null for anything else.
 function githubSlug(remote) {
@@ -326,7 +325,7 @@ class PermissionBlocks {
     const blocks = [];
     const coverage = [];
     const tableIds = new Set();
-    const commandOf = row => (row.kind === 'script' ? `node ${quoted(`${managed.safe}/${row.script}`)}${row.sub ? ` ${row.sub}` : ''}` : row.command);
+    const commandOf = row => (row.kind === 'script' ? `node ${quotedPath(`${managed.safe}/${row.script}`)}${row.sub ? ` ${row.sub}` : ''}` : row.command);
     const emit = rows => {
       const allow = [], ask = [], entries = [], prompts = [];
       for (const row of rows) {
@@ -350,9 +349,9 @@ class PermissionBlocks {
     if (scope === 'computer' || scope === 'all') {
       const made = emit(ROWS.filter(row => row.scope === 'computer'));
       const excluded = [
-        ...Object.keys(PROGRAMME_ASK).map(sub => ({ command: `node ${quoted(`${managed.safe}/${PROGRAMME}`)} ${sub}`, tokens: ['node', `${managed.safe}/${PROGRAMME}`, sub], why: PROGRAMME_ASK[sub] })),
+        ...Object.keys(PROGRAMME_ASK).map(sub => ({ command: `node ${quotedPath(`${managed.safe}/${PROGRAMME}`)} ${sub}`, tokens: ['node', `${managed.safe}/${PROGRAMME}`, sub], why: PROGRAMME_ASK[sub] })),
         // Codex rules match from the start of the command, so --apply and --remove must be the first argument.
-        ...OWNER_FLAGS.map(flag => ({ command: `node ${quoted(`${managed.safe}/repo/scripts/toolkit-permissions.cjs`)} ${flag}`, tokens: ['node', `${managed.safe}/repo/scripts/toolkit-permissions.cjs`, flag], why: APPLY_WHY })),
+        ...OWNER_FLAGS.map(flag => ({ command: `node ${quotedPath(`${managed.safe}/repo/scripts/toolkit-permissions.cjs`)} ${flag}`, tokens: ['node', `${managed.safe}/repo/scripts/toolkit-permissions.cjs`, flag], why: APPLY_WHY })),
       ];
       blocks.push(this.#block({ host, scope: 'computer', made, excluded: [...excluded, ...made.prompts],
         target: host === 'claude' ? path.join(this.#environment.CLAUDE_CONFIG_DIR || path.join(this.#home, '.claude'), 'settings.json') : path.join(this.#environment.CODEX_HOME || path.join(this.#home, '.codex'), 'rules', 'toolkit.rules') }));
@@ -554,7 +553,7 @@ function permissionsTable(built) {
 // `host` limits it to one app (the governance bank asks per app).
 function applyLine(built, flag = '--apply', host = null) {
   const repo = built.blocks.find(block => block.host === 'claude' && block.scope === 'repo');
-  const command = `node ${quoted(`${built.managed}/repo/scripts/toolkit-permissions.cjs`)} ${flag}${host ? ` --host ${host}` : ''}${repo && repo.root ? ` --repo-root ${quoted(repo.root)}` : ''}`;
+  const command = `node ${quotedPath(`${built.managed}/repo/scripts/toolkit-permissions.cjs`)} ${flag}${host ? ` --host ${host}` : ''}${repo && repo.root ? ` --repo-root ${quotedPath(repo.root)}` : ''}`;
   const what = repo ? (repo.root ? 'the computer blocks and this repository\'s Claude Code block' : 'the computer blocks, and this repository\'s Claude Code block when you run it from the repository\'s folder') : 'the computer blocks';
   return { command, what };
 }

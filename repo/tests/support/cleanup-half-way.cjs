@@ -18,14 +18,17 @@ const moves = (act = () => {}) => (tree, w) => { act(tree, w); fs.renameSync(tre
 
 // The reasons a half-removed folder stays.
 const NOT_ALL = /^its files are not there, and no clean-up took them all; if it was moved, git worktree repair <its new folder> ties it to Git again$/;
+const SINCE = /^its files are not there, and Git changed its record after a clean-up took them, so somebody may have put them back; if it was moved, git worktree repair <its new folder> ties it to Git again$/;
 const HALF = /^it has uncommitted changes or untracked files; an earlier clean-up stopped half way in it, .*; to end it, run git checkout-index --all --quiet --index in it, which puts back what is missing and leaves every edit, and then the clean-up again$/;
 
 const GOES = null;
-// Of a worktree of the world: its four files, the two folders in it, its pointer file, and the folder itself.
+// Of a worktree of the world: its four files, the two folders in it, its pointer file, which gets another name and then
+// goes, and the folder itself.
 const FILES = 4;
-const STEPS = FILES + 2 + 1 + 1;
+const STEPS = FILES + 2 + 2 + 1;
 const RECORD = STEPS;
 const POINTER = FILES + 2;
+const TAKEN = '.git-toolkit-removal';
 
 const listed = w => git(w.main, 'worktree', 'list', '--porcelain').split(/\r?\n/).filter(line => line.startsWith('worktree ')).map(line => path.resolve(line.slice(9)));
 // The files of a worktree in the order a clean-up takes them, by its note.
@@ -69,4 +72,4 @@ const runsAgain = ROWS => async (t) => {
   }
 };
 
-module.exports = Object.freeze({ FILES, GOES, HALF, NOT_ALL, OWN, POINTER, RECORD, STEPS, listOf, listed, movedTo, moves, put, runsAgain, stopped });
+module.exports = Object.freeze({ FILES, GOES, HALF, NOT_ALL, OWN, POINTER, RECORD, SINCE, STEPS, TAKEN, listOf, listed, movedTo, moves, put, runsAgain, stopped });

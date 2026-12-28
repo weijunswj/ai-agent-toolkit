@@ -29,6 +29,8 @@ const { legacyTaskAnswersPresent } = require('./toolkit-governance-state.cjs');
 const { defineCodexSetup } = require('./setup-core-codex.cjs');
 const { defineClaudeSetup, claudeSettingKey, CLAUDE_SETTING_KEYS } = require('./setup-core-claude.cjs');
 const { userStateDirectory } = require('./toolkit-user-state.cjs');
+const quotedPath = at => require('./toolkit-printed-path.cjs').quotedPath(at);
+const quotedWord = at => require('./toolkit-printed-path.cjs').quotedWord(at);
 const updateMarker = require('./toolkit-update-marker.cjs');
 const { CREDENTIAL_HELPERS, plainGit, signInFailed } = require('./toolkit-git-words.cjs');
 const { WorkAfterQuestions, reportSetupError } = require('./setup-after-questions.cjs');
@@ -79,10 +81,6 @@ function defaultManagedSourcePath() {
 
 function defaultManagedSetupScriptPath() {
   return path.join(defaultManagedSourcePath(), 'repo', 'scripts', 'setup-toolkit.cjs');
-}
-
-function quote(value) {
-  return JSON.stringify(String(value));
 }
 
 function slash(value) {
@@ -341,7 +339,7 @@ function parseArgs(argv = process.argv.slice(2)) {
 
 // The line an agent runs to start this setup again with these arguments.
 function setupCommand(argv) {
-  return ['node', `"${path.join(__dirname, 'setup-toolkit.cjs')}"`, ...argv.map((part) => (/^[\w./:=-]+$/.test(part) ? part : `"${part}"`))].join(' ');
+  return ['node', quotedPath(path.join(__dirname, 'setup-toolkit.cjs')), ...argv.map(quotedWord)].join(' ');
 }
 
 // A text with that line in it, as setup prints it: a sign-in or token is hidden, so the person puts it back.
@@ -407,9 +405,9 @@ function setupPlan(options = {}) {
   const shownRemote = hideSecrets(options.repoRemote || DEFAULT_REPO_REMOTE);
   const host = options.host || 'codex';
   if (!SUPPORTED_HOSTS.includes(host)) throw new Error(`Unsupported host: ${host}`);
-  const hubArgs = options.hub ? ['--hub', quote(path.resolve(options.hub))] : [];
-  const codexCliArgs = options.codexCli ? ['--codex-cli', quote(options.codexCli)] : [];
-  const claudeCliArgs = options.claudeCli ? ['--claude-cli', quote(options.claudeCli)] : [];
+  const hubArgs = options.hub ? ['--hub', quotedPath(path.resolve(options.hub))] : [];
+  const codexCliArgs = options.codexCli ? ['--codex-cli', quotedPath(options.codexCli)] : [];
+  const claudeCliArgs = options.claudeCli ? ['--claude-cli', quotedPath(options.claudeCli)] : [];
   const retentionDays = options.updateReportRetentionDays || DEFAULT_UPDATE_REPORT_RETENTION_DAYS;
   const choices = options.setupChoices || emptySetupChoices();
   // The setup rows this app's run showed are recorded as seen, so a later release's new row is counted for it.
@@ -426,11 +424,11 @@ function setupPlan(options = {}) {
   // Automatic updates are always on: recording the managed checkout as the update source turns them on.
   const repoAutoArgs = [
     '--repo-path',
-    quote(repoRoot),
+    quotedPath(repoRoot),
     '--repo-branch',
     repoBranch,
     '--repo-remote',
-    quote(shownRemote),
+    quotedPath(shownRemote),
     '--enable-auto-sync',
     '--write',
     ...hubArgs
@@ -470,7 +468,7 @@ function setupPlan(options = {}) {
         id: 'managed_main_checkout',
         title: 'Create or verify the managed clean main checkout',
         commands: [
-          `git clone --branch ${repoBranch} ${quote(shownRemote)} ${quote(repoRoot)} # only if missing`,
+          `git clone --branch ${repoBranch} ${quotedPath(shownRemote)} ${quotedPath(repoRoot)} # only if missing`,
           'git status --short',
           `git switch --no-overwrite-ignore ${repoBranch}`,
           `git fetch origin ${repoBranch}`,
@@ -483,15 +481,15 @@ function setupPlan(options = {}) {
         id: 'claude_native_plugin_install',
         title: 'Verify and install the Claude Code native plugin from this local marketplace when missing or disabled',
         commands: [
-          relNodeCommand('repo/scripts/setup-claude-toolkit-plugin.cjs', ['--verify', '--json', '--repo-root', quote(repoRoot), ...claudeCliArgs]),
-          relNodeCommand('repo/scripts/setup-claude-toolkit-plugin.cjs', ['--write', '--json', '--scope', 'user', '--repo-root', quote(repoRoot), ...claudeCliArgs]),
-          relNodeCommand('repo/scripts/setup-claude-toolkit-plugin.cjs', ['--verify', '--json', '--repo-root', quote(repoRoot), ...claudeCliArgs])
+          relNodeCommand('repo/scripts/setup-claude-toolkit-plugin.cjs', ['--verify', '--json', '--repo-root', quotedPath(repoRoot), ...claudeCliArgs]),
+          relNodeCommand('repo/scripts/setup-claude-toolkit-plugin.cjs', ['--write', '--json', '--scope', 'user', '--repo-root', quotedPath(repoRoot), ...claudeCliArgs]),
+          relNodeCommand('repo/scripts/setup-claude-toolkit-plugin.cjs', ['--verify', '--json', '--repo-root', quotedPath(repoRoot), ...claudeCliArgs])
         ],
         conditional_write: 'run --write --json only when --verify reports the plugin missing, disabled, wrong-version, or wrong-source'
       } : {
         id: 'claude_native_plugin_cache',
         title: 'Verify Claude Code native plugin metadata and report manual native refresh action if needed',
-        commands: [relNodeCommand('repo/scripts/setup-toolkit.cjs', ['--verify-claude-plugin', '--host', 'claude-code', '--repo-root', quote(repoRoot)])]
+        commands: [relNodeCommand('repo/scripts/setup-toolkit.cjs', ['--verify-claude-plugin', '--host', 'claude-code', '--repo-root', quotedPath(repoRoot)])]
       }) : ['keep', 'instructions'].includes(choices.codexPluginBehavior) ? {
         id: 'codex_native_plugin_cache',
         title: 'Leave the Codex native plugin as it is and report its state from the Codex files',
@@ -500,9 +498,9 @@ function setupPlan(options = {}) {
         id: 'codex_native_plugin_cache',
         title: 'Verify and refresh only the Codex native plugin cache when stale',
         commands: [
-          relNodeCommand('repo/scripts/setup-codex-toolkit-plugin.cjs', ['--verify', '--json', '--repo-root', quote(repoRoot), ...codexCliArgs]),
-          relNodeCommand('repo/scripts/setup-codex-toolkit-plugin.cjs', ['--write', '--json', '--repo-root', quote(repoRoot), ...codexCliArgs]),
-          relNodeCommand('repo/scripts/setup-codex-toolkit-plugin.cjs', ['--verify', '--json', '--repo-root', quote(repoRoot), ...codexCliArgs])
+          relNodeCommand('repo/scripts/setup-codex-toolkit-plugin.cjs', ['--verify', '--json', '--repo-root', quotedPath(repoRoot), ...codexCliArgs]),
+          relNodeCommand('repo/scripts/setup-codex-toolkit-plugin.cjs', ['--write', '--json', '--repo-root', quotedPath(repoRoot), ...codexCliArgs]),
+          relNodeCommand('repo/scripts/setup-codex-toolkit-plugin.cjs', ['--verify', '--json', '--repo-root', quotedPath(repoRoot), ...codexCliArgs])
         ],
         conditional_write: 'run --write --json only when --verify reports missing, disabled, stale, wrong-source, or invalid installed cache state'
       },

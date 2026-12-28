@@ -421,4 +421,30 @@ function markArchive(body, { before, remove } = {}, { parent = false } = {}) {
   return next;
 }
 
-module.exports = { COMMENT_LIMIT, GROUPS, LEGACY_GROUPS, OPEN_GROUP, statusGroup, groupHeading, GRAPH_KEY, digest, marker, graphComments, NOTE_MARKER_LINE, NOTE_KEY, NOTE_REASONS, noteArea, noteText, markArchive };
+// The issue number a graph row names: its Child # cell.
+function graphRowIssue(line) {
+  if (!line.startsWith('|')) return null;
+  const match = /^#(\d+)$/.exec(graphRowCells(line)[1] || '');
+  return match ? Number(match[1]) : null;
+}
+
+// A graph row's cells, split at the column bars and never at an escaped `\|` inside a cell.
+function graphRowCells(line) {
+  const cells = [];
+  let cell = '';
+  for (let at = 1; at < line.length; at += 1) {
+    if (line[at] === '\\') { cell += line.slice(at, at + 2); at += 1; continue; }
+    if (line[at] === '|') { cells.push(cell); cell = ''; continue; }
+    cell += line[at];
+  }
+  return cells;
+}
+
+// The texts an archive part may hold a graph row as: the row as drawn now, and, for a six-column row, the
+// older five-column form without its Queue # cell, which parts written before that column still hold.
+function archivedRowForms(line) {
+  const cells = graphRowCells(line);
+  return cells.length === 6 ? [line, `|${cells.slice(0, -1).join('|')}|`] : [line];
+}
+
+module.exports = { archivedRowForms, graphRowCells, graphRowIssue, COMMENT_LIMIT, GROUPS, LEGACY_GROUPS, OPEN_GROUP, statusGroup, groupHeading, GRAPH_KEY, digest, marker, graphComments, NOTE_MARKER_LINE, NOTE_KEY, NOTE_REASONS, noteArea, noteText, markArchive };

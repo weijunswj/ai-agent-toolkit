@@ -403,6 +403,7 @@
     "repo/scripts/toolkit-plain-git-read.cjs",
     "repo/scripts/toolkit-plain-reads.cjs",
     "repo/scripts/toolkit-playbooks.cjs",
+    "repo/scripts/toolkit-printed-path.cjs",
     "repo/scripts/toolkit-process-owner.cjs",
     "repo/scripts/toolkit-programme-checkpoint-hook.cjs",
     "repo/scripts/toolkit-programme-checkpoint-hook.ps1",

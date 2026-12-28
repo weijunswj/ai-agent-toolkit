@@ -39,6 +39,8 @@
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
+const quotedPath = at => require('./toolkit-printed-path.cjs').quotedPath(at);
+const { samePath } = require('./toolkit-canonical-path.cjs');
 
 const MINUTE_MS = 60 * 1000;
 const HOUR_MS = 60 * MINUTE_MS;
@@ -247,7 +249,6 @@ class UnsavedWork {
   // What git's own list of worktrees says of this folder, kept there after the folder is gone: { head, branch }, each undefined
   // where it says none.
   #listed(text) {
-    const { samePath } = require('./toolkit-canonical-path.cjs');
     const places = [this.#folder, placeOf(this.#memory.read()?.record)];
     const entry = text.split('\n\n').map(block => block.split('\n')).find(([first]) => first.startsWith('worktree ') && places.some(place => samePath(first.slice(9), place))) ?? [];
     const said = word => entry.find(line => line.startsWith(word))?.slice(word.length);
@@ -369,7 +370,7 @@ function saveStep({ commits, files, branch, base, away }, folder, deps) {
   }
   const guard = require('./toolkit-user-state.cjs').managedToolkitFile(GUARD, { userHome: deps.home }).replace(/\\/g, '/');
   return `${commit} Then run this one line, which pushes only when the personal-data check finds nothing (in a shell without \`&&\`, run its second half only after the first passed):\n`
-    + `node "${guard}" range refs/heads/${branch} --not refs/remotes/origin/${base} --repo "${at}" && git -C "${at}" push origin ${branch}\n`
+    + `node ${quotedPath(guard)} range refs/heads/${branch} --not refs/remotes/origin/${base} --repo ${quotedPath(at)} && git -C ${quotedPath(at)} push origin ${branch}\n`
     + 'If the check finds something, correct the local commit first: once pushed, it cannot be taken back. A save is no hand-over; ready is still said by your return. Only what `origin` holds counts as saved.';
 }
 

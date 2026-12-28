@@ -35,6 +35,7 @@ const path = require('node:path');
 const { KEEP_MS, NumberedFiles } = require('./toolkit-numbered-files.cjs');
 const { isBlank } = require('./toolkit-own-words.cjs');
 const { ATX_HEADING, fenceStep, needsYouRest, numberedItem, replyLines } = require('./toolkit-needs-you-list.cjs');
+const quotedPath = at => { try { return require('./toolkit-printed-path.cjs').quotedPath(at); } catch { return `"${at}"`; } };
 
 const SCHEMA = 'toolkit.owner-question.v1';
 // A question is kept and shown whole, never cut: two long ones that start alike would read as one.
@@ -61,7 +62,7 @@ const sameQuestion = (a, b) => sameWords(a.question, b.question) && a.options.le
 // A question asked under a listed one's own label and in its own words: that one, whatever its choices say.
 const ownLabel = (entry, ask) => ask.number === entry.number && sameWords(entry.question, ask.question);
 const nameOf = number => `Q${number}`;
-const command = args => `node "${path.join(__dirname, 'toolkit-owed-check-hook.cjs')}" question ${args}`;
+const command = args => `node ${quotedPath(path.join(__dirname, 'toolkit-owed-check-hook.cjs'))} question ${args}`;
 // All that a question holds, as `question add` and `question reword` take it: the one wording for every text that gives such
 // a command, since an agent copies it as it stands. The failure this prevents: a stop asked for the choices alone, so their
 // reasons, the pick and the line behind the question were gone from the list with no word (#1808 row 343).

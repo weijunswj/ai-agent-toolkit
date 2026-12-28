@@ -59,6 +59,7 @@
 // the repository default branch.
 
 const fs = require('node:fs');
+const quotedPath = at => { try { return require('./toolkit-printed-path.cjs').quotedPath(at); } catch { return `"${at}"`; } };
 
 const EVENTS = Object.freeze(['UserPromptSubmit', 'PreToolUse', 'PostToolUse', 'SessionStart', 'PermissionDenied']);
 
@@ -818,7 +819,7 @@ function failed(event, input, gate, error, options = {}) {
   return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: `Toolkit: the governance check failed, so nothing runs in this repository until it works again. ${NEVER_OWNER}` } };
 }
 const governanceSetup = () => { try { return require('./toolkit-user-state.cjs').managedScript('toolkit-governance.cjs'); } catch { return require('node:path').join(__dirname, 'toolkit-governance.cjs'); } };
-const promptCheckFailed = () => `Toolkit: the prompt check failed, so this message was sent without it. If a question of Toolkit's was waiting and the user wrote this message as their answer, tell them in one line that it was not recorded and why, then in this same turn run node "${governanceSetup()}" setup in this repository and put its output in your closing message as printed. A merge approval or governance answer in it counts only if Toolkit recorded it before failing: a later merge is refused until Toolkit holds an approval, and an unanswered governance question is asked again. If this keeps happening, open Claude Code in a folder outside any git repository and say \`setup toolkit\` to repair the installed hooks. ${NEVER_OWNER}`;
+const promptCheckFailed = () => `Toolkit: the prompt check failed, so this message was sent without it. If a question of Toolkit's was waiting and the user wrote this message as their answer, tell them in one line that it was not recorded and why, then in this same turn run node ${quotedPath(governanceSetup())} setup in this repository and put its output in your closing message as printed. A merge approval or governance answer in it counts only if Toolkit recorded it before failing: a later merge is refused until Toolkit holds an approval, and an unanswered governance question is asked again. If this keeps happening, open Claude Code in a folder outside any git repository and say \`setup toolkit\` to repair the installed hooks. ${NEVER_OWNER}`;
 
 // An unknown --event is a broken install. A prompt (the host names UserPromptSubmit and no tool) passes
 // as a failed prompt check does; anything else may be a tool call, so it is held inside a repository.

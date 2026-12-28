@@ -52,6 +52,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { afterReminders, senderOf, turnOpening } = require('./toolkit-message-sender.cjs');
 const { interrupted } = require('./toolkit-side-turns.cjs');
+const quotedPath = at => require('./toolkit-printed-path.cjs').quotedPath(at);
 
 const START = /(?:^|__)start_session$/;
 const WINDOW_MS = 24 * 60 * 60 * 1000;
@@ -423,8 +424,8 @@ function describe(entry) {
 }
 
 // This script's commands as the agent runs them, from this copy of Toolkit.
-const listCommand = () => `node "${__filename}" list`;
-const dropCommand = ref => `node "${__filename}" drop ${ref} --because "<reason>"`;
+const listCommand = () => `node ${quotedPath(__filename)} list`;
+const dropCommand = ref => `node ${quotedPath(__filename)} drop ${ref} --because "<reason>"`;
 // A waiting start's short name for `drop`, as the owed check names its entries.
 const refOf = entry => require('./toolkit-owed-turn-end.cjs').refOf({ key: entry.id });
 
