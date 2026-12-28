@@ -840,6 +840,120 @@ function replay(github, order, make) {
 }
 const STAMP = '<!-- AI-AGENT-TOOLKIT:programme-state:BEGIN STATE v2 toolkit=3.0.0 sha256=000000000000 -->\nstamp 1\n<!-- AI-AGENT-TOOLKIT:programme-state:END STATE -->\n';
 const rowCommand = (github, args) => () => stepped(github, writer => require(path.join(SCRIPTS, 'programme-row-write.cjs')).runRowWrite({ args: { issue: 30, ...args }, tasks: [30], writer, binding: { min_toolkit: SINCE } }));
+
+// ---- A page with drawn blocks ----
+
+// The blocks a pass draws hold headings of their own. An edit was read from the page without them and put back on the page with them,
+// so a line whose nearest heading stood in a block had two places: a line at the end of a page, or a word in its first text, that landed
+// between row-write's last read and its edit stayed off the page, and the same command again left it off too.
+const drawnBlock = (name, text) => `<!-- AI-AGENT-TOOLKIT:programme-state:BEGIN ${name} v2 toolkit=3.0.0 sha256=000000000000 -->\n${text}\n<!-- AI-AGENT-TOOLKIT:programme-state:END ${name} -->`;
+const BLOCKS = [drawnBlock('NAV', '# PATH\n\nParent task'), drawnBlock('STATE', '# STATUS\n\n- [ ] Same words\n\nSame text\n\n## Notes'), drawnBlock('TRACE', '# AGENT CONTEXT\n\nSame text')];
+const DRAWN_PAGE = `${BLOCKS[0]}\n\nThe first text.\n\n## WHY\n\nRows get lost.\n\n## DONE WHEN\n\n- [ ] Alpha row\n- [ ] Bravo row\n\n## Notes\n\nA note.\n\n${BLOCKS[1]}\n\n${BLOCKS[2]}\n`;
+const ADDED = 'A line another writer added.';
+// What another writer does to the page: [name, edit, the lines the page must hold after it, the lines it must not hold].
+const OTHER_EDITS = [
+  ['a line at the end', body => `${body}\n${ADDED}\n`, [ADDED]],
+  ['a line at the end, no blank line before it', body => `${body}${ADDED}\n`, [ADDED]],
+  ['a line at the end, no line break after it', body => `${body}\n${ADDED}`, [ADDED]],
+  ['two lines at the end', body => `${body}\n${ADDED}\n\nAnd one more.\n`, [ADDED, 'And one more.']],
+  ['a section at the end', body => `${body}\n## Later\n\n${ADDED}\n`, ['## Later', ADDED]],
+  ['a line at the top', body => `${ADDED}\n\n${body}`, [ADDED]],
+  ['a line between two blocks', body => body.replace(`${BLOCKS[1]}\n`, () => `${BLOCKS[1]}\n\n${ADDED}\n`), [ADDED]],
+  ['a line right before a block', body => body.replace(`\n${BLOCKS[1]}`, () => `\n${ADDED}\n${BLOCKS[1]}`), [ADDED]],
+  ['a word in the first text', body => body.replace('The first text.', 'The first text, said better.'), ['The first text, said better.'], ['The first text.']],
+  ['the first text taken out', body => body.replace('The first text.\n\n', ''), [], ['The first text.']],
+  ['a line that a block holds too', body => `${body}\nSame text\n`, ['Same text', 'Same text', 'Same text']],
+  ['a row that a block holds too', body => body.replace('- [ ] Bravo row', '- [ ] Bravo row\n- [ ] Same words'), ['- [ ] Same words', '- [ ] Same words']],
+  ['a note under a heading a block holds too', body => body.replace('A note.', `A note.\n\n${ADDED}`), ['A note.', ADDED]],
+  ['the other row ticked', body => body.replace('- [ ] Bravo row', '- [x] Bravo row'), ['- [x] Bravo row'], ['- [ ] Bravo row']],
+  ['a block drawn anew and a line at the end', body => `${body.replace('Parent task', 'Parent task, newer')}\n${ADDED}\n`, [ADDED]],
+];
+// The command gives the rows their numbers, which are no part of what another writer wrote.
+const linesIn = body => body.replace(/\*\*\d+\.\*\* /g, '').split(/\r?\n/);
+const often = (body, line) => linesIn(body).filter(text => text === line).length;
+// Runs the command while `other` lands right before its edit. With `stop` the command is cut off right after that edit, so only the
+// same command again can put the line back.
+function landing({ page = DRAWN_PAGE, before = false, other, stop = false, failed = [], argv = { tick: ['Alpha row'] } }) {
+  const github = pages({ 30: page });
+  const hand = edit => { const issue = github.issues.get(30); github.pageEdits(issue); issue.body = edit(issue.body); github.pageEdits(issue); };
+  if (before) hand(body => body.replace('A note.', 'A note, older.').replace('A note, older.', 'A note.').replace('Rows get lost.', 'Rows get lost, once.'));
+  let landed = false;
+  let reads = 0;
+  github.intercept(call => {
+    if (landed && failed.includes(reads += call.method === 'POST' ? 1 : 0) && call.method === 'POST') return { status: 502, json: { message: 'bad' } };
+    if (landed || call.method !== 'PATCH') return null;
+    landed = true;
+    for (const one of [other].flat()) hand(one);
+    return null;
+  });
+  const work = rowCommand(github, argv);
+  const first = work();
+  while (!first.done && !(stop && first.steps.includes('PATCH'))) first.step();
+  assert.ok(landed, 'the other edit landed');
+  const left = bodyOf(github), again = work();
+  while (!again.done) again.step();
+  return { first, again, left, body: bodyOf(github) };
+}
+for (const stop of [false, true]) for (const before of [false, true]) for (const crlf of [false, true]) {
+  test(`red-first: an edit row-write replaced is on the page after ${stop ? 'the same command again, the first run cut off right after its edit' : 'the command'}, on a page with drawn blocks, ${before ? 'edited' : 'only drawn'} before${crlf ? ', CRLF' : ''}`, () => {
+    const wrong = [];
+    for (const [name, edit, there, gone = []] of OTHER_EDITS) {
+      const ends = text => (crlf ? text.replace(/\r?\n/g, '\r\n') : text), other = body => ends(edit(body.replace(/\r\n/g, '\n')));
+      const run = landing({ page: ends(DRAWN_PAGE), before, other, stop });
+      const missing = there.filter(line => often(run.body, line) !== there.filter(same => same === line).length);
+      const blocks = BLOCKS.filter(block => !run.body.replace(/\r\n/g, '\n').replace('Parent task, newer', 'Parent task').includes(block));
+      const said = [run.first, run.again].map(({ done, result, error }) => (done ? result?.outcome ?? error.message.slice(0, 260) : 'cut off'));
+      if (missing.length || gone.some(line => often(run.body, line)) || blocks.length || !often(run.body, '- [x] Alpha row') || (stop && often(run.left, there[0]) === there.length && there.length)) wrong.push([name, said, missing, blocks.length, run.body]);
+    }
+    assert.deepEqual(wrong.map(([name, said, missing]) => [name, said, missing]), []);
+  });
+}
+
+
+// Break list: what an edit changed is found again on a page with drawn blocks as on the same page without them, where every answer
+// was right before: the same outcome, and the same lines in the same order outside the blocks. That holds for what must not be called
+// done too: the command's own row changed, a line that stands twice, an edit from an older page, a read that failed.
+const PLAIN_PAGE = BLOCKS.reduce((page, block) => page.replace(`${block}\n`, ''), DRAWN_PAGE);
+const swapped = (from, to) => body => body.replace(from, () => to);
+const stalePage = make => { let kept = null; return [body => { kept = body; return body.replace('A note.', 'A note, newer.'); }, () => make(kept)]; };
+const BREAK_EDITS = [
+  ...OTHER_EDITS.filter(([name]) => !/block/.test(name)).map(([name, change]) => [name, change]),
+  ['its own row reworded', swapped('Alpha row', 'Alpha row, said better')],
+  ['its own row taken out', swapped('- [ ] Alpha row\n', '')],
+  ['its own row ticked, and a line at the end', body => `${body.replace('- [ ] Alpha row', '- [x] Alpha row')}\n${ADDED}\n`],
+  ['its own row moved under another heading', body => `${body.replace('- [ ] Alpha row\n', '')}\n- [ ] Alpha row\n`],
+  ['the other row moved to the end', body => `${body.replace('- [ ] Bravo row\n', '')}\n- [ ] Bravo row\n`],
+  ['the other row taken out', swapped('- [ ] Bravo row\n', '')],
+  ['the last text taken out', swapped('A note.\n', '')],
+  ['a heading reworded', swapped('## Notes', '## Remarks')],
+  ['a heading reworded and a line under it', swapped('## Notes\n', `## Remarks\n\n${ADDED}\n`)],
+  ['a text that stands twice, the first one reworded', swapped('Rows get lost.', 'A note.')],
+  ['a second copy of a line, under another heading', swapped('Rows get lost.', 'Rows get lost.\n\nA note.')],
+  ['a second copy of a line, under the same heading', swapped('A note.', 'A note.\n\nA note.')],
+  ['two sections in the other order', body => { const [at, to] = [body.indexOf('## WHY'), body.indexOf('## DONE WHEN')]; const why = body.slice(at, to); return body.replace(why, '').replace('## Notes', () => `${why}## Notes`); }],
+  ['blank lines alone', swapped('A note.\n', 'A note.\n\n\n')],
+  ['a first text and a last line at once', body => `${body.replace('The first text.', 'The first text, said better.')}\n${ADDED}\n`],
+  ['two edits, one on the other', [body => `${body}\n${ADDED}\n`, body => `${body}\nAnd one more.\n`]],
+  ['two edits, the second takes the first out', [body => `${body}\n${ADDED}\n`, swapped(`\n${ADDED}\n`, '')]],
+  ['two edits, the second rewords the first', [body => `${body}\n${ADDED}\n`, swapped(ADDED, 'Said better.')]],
+  ['a second edit from an older page, a line at the end', stalePage(body => `${body}\n${ADDED}\n`)],
+  ['a second edit from an older page, a word in the first text', stalePage(swapped('The first text.', 'The first text, said better.'))],
+];
+const outside = body => linesIn(require(path.join(SCRIPTS, 'programme-page-layout.cjs')).withoutBlocks(body)).filter(line => line.trim());
+for (const [mode, options] of [['read back at once', {}], ['cut off right after its edit', { stop: true }], ['its first read back failed', { failed: [1] }], ['every read back failed', { failed: [1, 2, 3, 4, 5] }], ['a row added, not ticked', { argv: { add: ['Echo row'] } }], ['a row added, cut off right after its edit', { argv: { add: ['Echo row'] }, stop: true }]]) {
+  test(`break list: a drawn block changes nothing about what the command keeps and says | ${mode}`, () => {
+    const wrong = [];
+    for (const [name, other] of BREAK_EDITS) {
+      const [drawn, plain] = [DRAWN_PAGE, PLAIN_PAGE].map(page => {
+        const run = landing({ page, other, ...options });
+        return { said: [run.first, run.again].map(({ done, result, error }) => (done ? result?.outcome ?? `${error.code}` : 'cut off')), lines: outside(run.body), blocks: BLOCKS.filter(block => run.body.includes(block)).length };
+      });
+      if (drawn.blocks !== BLOCKS.length || JSON.stringify([drawn.said, drawn.lines]) !== JSON.stringify([plain.said, plain.lines])) wrong.push([name, drawn, plain]);
+    }
+    assert.deepEqual(wrong, []);
+  });
+}
+
 // A pass drawing the page again, as the sweep does (programme-page-write.cjs replacePage).
 const drawing = (github, stamp) => () => stepped(github, (writer, { transport, pause }) => {
   const { body } = writer.read(30);

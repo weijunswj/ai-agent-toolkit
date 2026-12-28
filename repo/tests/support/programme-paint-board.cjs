@@ -74,4 +74,17 @@ function fixture({ quiet = 0, rows = false } = {}) {
   return fx;
 }
 
-module.exports = Object.freeze({ fixture, tmp, removeTemps, PARENT, LIVE, TASK, LANE, VERSION, controller, lane });
+// GitHub may list a page's edits late: for the next `reads` read-backs, each page's edit list leaves out its newest
+// edit (the painter's own), as a list that does not show that edit yet would.
+function lateEditList(fx, reads) {
+  let left = reads;
+  fx.github.intercept((call, github) => {
+    if (left <= 0 || call.path !== 'graphql' || !String(call.body?.query || '').includes('paintPages') || !call.body.query.includes('userContentEdits')) return undefined;
+    left -= 1;
+    const answer = github.route(call.method, call.path, { ...call.body, query: call.body.query.replace(/userContentEdits\(first:(\d+)\)/g, (_, n) => `userContentEdits(first:${Number(n) + 1})`) });
+    for (const node of Object.values(answer.json.data.repository)) if (node?.userContentEdits) node.userContentEdits.nodes = node.userContentEdits.nodes.slice(1);
+    return answer;
+  });
+}
+
+module.exports = Object.freeze({ fixture, lateEditList, tmp, removeTemps, PARENT, LIVE, TASK, LANE, VERSION, controller, lane });

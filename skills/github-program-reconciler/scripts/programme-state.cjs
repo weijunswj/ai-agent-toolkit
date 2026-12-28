@@ -7044,8 +7044,6 @@ class ProgrammeGraphReader {
     const unique = [...new Set(numbers)];
     if (!unique.length) return new Map();
     if (!unique.every(number => isInt(number, 1)) || unique.length > TASK_FACTS_PER_READ) throw new ProgrammeError('USAGE', `Task numbers must be at most ${TASK_FACTS_PER_READ} positive integers.`);
-    const [owner, name] = this.repository.split('/');
-    const query = selection => this.transport.request('POST', 'graphql', { query: `query taskFacts($owner:String!,$name:String!){repository(owner:$owner,name:$name){${selection}}}`, variables: { owner, name } });
     // `aliases`: the task aliases this request names, each of which GitHub may answer NOT_FOUND alone.
     const answer = (response, aliases = new Set()) => {
       if (response.status === 401) throw new ProgrammeError('GH_AUTH', 'GitHub rejected the sign-in.');
@@ -7061,9 +7059,7 @@ class ProgrammeGraphReader {
       if (typeof user.login !== 'string' || !user.login) return null;
       return { id, user, body: node.body, created_at: node.createdAt, updated_at: node.updatedAt, ...(node.authorAssociation ? { author_association: node.authorAssociation } : {}) };
     };
-    const COMMENT = 'pageInfo { hasPreviousPage startCursor } nodes { fullDatabaseId author { login __typename } authorAssociation body createdAt updatedAt }';
-    const FACTS = 'number fullDatabaseId state stateReason title body createdAt updatedAt closedAt parent { number repository { nameWithOwner } } issueDependenciesSummary { totalBlockedBy } subIssuesSummary { total completed }';
-    const repo = answer(query(unique.map(number => `t${number}: issue(number:${number}) { ${FACTS} comments(last:100) { totalCount ${COMMENT} } blockedBy(first:100) { totalCount nodes { number } } }`).join('\n')), new Set(unique.map(number => `t${number}`)));
+    const repo = answer(this.transport.request(...githubReads.taskFacts(this.repository, unique)), new Set(unique.map(number => `t${number}`)));
     if (!repo) return null;
     const out = new Map();
     for (const number of unique) {
@@ -7091,7 +7087,7 @@ class ProgrammeGraphReader {
         if (pagedBack >= pageBacks) { page = null; break; }
         pagedBack += 1;
         if (!isText(page.pageInfo.startCursor)) { page = null; break; }
-        const earlier = answer(this.transport.request('POST', 'graphql', { query: `query taskFacts($owner:String!,$name:String!,$number:Int!,$before:String!){repository(owner:$owner,name:$name){issue(number:$number){comments(last:100,before:$before){${COMMENT}}}}}`, variables: { owner, name, number, before: page.pageInfo.startCursor } }));
+        const earlier = answer(this.transport.request(...githubReads.earlierComments(this.repository, number, page.pageInfo.startCursor)));
         page = earlier?.issue?.comments;
         if (!page || !Array.isArray(page.nodes)) { page = null; break; }
         nodes.unshift(...page.nodes);
