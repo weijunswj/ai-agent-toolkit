@@ -36,11 +36,30 @@ const PINNED = YAML.filter(file => pinsOf(read(file)).length);
 
 const bump = action => text => text.replace(PIN, (whole, uses, name) => (name === action ? `${uses}${name}@${NEXT}` : whole));
 
-// The folders Dependabot reads for GitHub Actions: "/" stands for .github/workflows, any other folder
-// for the YAML files directly in it.
-const FOLDERS = security.readDependabotConfig(ROOT).get('github-actions').map(folder => (folder === '/' ? '.github/workflows' : folder.slice(1)));
+const SETTINGS = '.github/dependabot.yml';
+// The GitHub Actions entry of the settings, and the folders it reads: "/" stands for .github/workflows,
+// any other folder for the YAML files directly in it.
+const entryOf = text => text.split('  - package-ecosystem: ').find(part => part.startsWith('"github-actions"')) || '';
+const foldersOf = text => (security.readDependabotConfig({ has: rel => rel === SETTINGS, read: () => text }).get('github-actions') || []).map(folder => (folder === '/' ? '.github/workflows' : folder.slice(1)));
+const FOLDERS = foldersOf(read(SETTINGS));
 const covered = file => FOLDERS.includes(path.posix.dirname(file));
-const IGNORED = [...read('.github/dependabot.yml').matchAll(/^ +- dependency-name: "([^"]+)"/gm)].map(([, name]) => name);
+const IGNORED = ['dependabot/fetch-metadata'];
+const KNOWN = ['directories', 'schedule', 'interval', 'cooldown', 'default-days', 'groups', 'github-actions-patch-and-minor', 'github-actions-major', 'github-actions-security', 'update-types', 'group-by', 'applies-to', 'patterns', 'ignore', 'dependency-name'];
+// Outside a group an update comes as one pull request per folder, so each kind of update needs one.
+const GROUPS = { 'patch-and-minor': 'update-types: ["patch", "minor"]', major: 'group-by: "dependency-name"\n        update-types: ["major"]', security: 'applies-to: security-updates\n        patterns: ["*"]' };
+
+// What the settings leave out of an update: a pinned file in no listed folder, a listed folder with none,
+// an ignored action, a kind of update with no group, and any setting this list does not know.
+function gaps(text, pinned = PINNED) {
+  const entry = entryOf(text), folders = foldersOf(text), lines = entry.split('\n').slice(1).filter(line => !/^\s*(#|$)/.test(line));
+  return [
+    ...pinned.filter(file => !folders.includes(path.posix.dirname(file))),
+    ...folders.filter(folder => !pinned.some(file => path.posix.dirname(file) === folder)),
+    ...lines.map(line => /^\s*(?:- )?dependency-name:\s*"?([^"\s]+)/.exec(line)?.[1]).filter(name => name && !IGNORED.includes(name)),
+    ...Object.entries(GROUPS).filter(([name, rules]) => !`${entry}\n`.includes(`      github-actions-${name}:\n        ${rules}\n`)).map(([name]) => name),
+    ...lines.map(line => /^\s*(?:- )?([\w-]+):/.exec(line)?.[1]).filter(key => key && !KNOWN.includes(key)),
+  ];
+}
 
 // One scratch Toolkit with only what the copy readers read: the .github folder, the pinned files and the
 // sources of the copied files. Each case commits its own pinned files on top.
@@ -68,15 +87,23 @@ function differences(commit) {
   return [...rows.map(row => row.file), ...testsWorkflow.checkoutErrors(dir)];
 }
 
-test('every file that pins an action by commit sits in a folder Dependabot updates, and every listed folder has one', () => {
-  assert.deepEqual(PINNED.filter(file => !covered(file)), [], 'add the folder to directories in .github/dependabot.yml');
-  assert.deepEqual(FOLDERS.filter(folder => !PINNED.some(file => path.posix.dirname(file) === folder)), []);
-  // An ignored action gets no update at all, so each one here is a choice.
-  assert.deepEqual(IGNORED, ['dependabot/fetch-metadata']);
-  // Outside a group an update comes as one pull request per folder, so each kind of update has one.
-  const actions = read('.github/dependabot.yml').split('  - package-ecosystem: ')[1];
-  assert.match(actions, /^"github-actions"/);
-  for (const group of [/^ {6}[\w-]+:\n {8}update-types: \["patch", "minor"\]$/m, /^ {6}[\w-]+:\n {8}group-by: "dependency-name"\n {8}update-types: \["major"\]$/m, /^ {6}[\w-]+:\n {8}applies-to: security-updates\n {8}patterns: \["\*"\]$/m]) assert.match(actions, group);
+test('Dependabot updates every file that pins an action by commit, each kind of update in one pull request', () => {
+  const settings = read(SETTINGS), swap = (from, to) => { assert.ok(settings.includes(from), from); return settings.replace(from, to); };
+  assert.deepEqual(gaps(settings), []);
+  for (const [name, text, pinned, gap] of [
+    ['a template folder taken off', swap('      - "/repo/contracts/ci"\n', ''), PINNED, 'repo/contracts/ci/toolkit-tests.yml'],
+    ['a new template folder', settings, [...PINNED, 'skills/example/templates/ci.yml'], 'skills/example/templates/ci.yml'],
+    ['a template one folder deeper', settings, [...PINNED, 'repo/contracts/ci/more/ci.yml'], 'repo/contracts/ci/more/ci.yml'],
+    ['a listed folder with no pin', swap('      - "/"\n', '      - "/"\n      - "/repo/docs"\n'), PINNED, 'repo/docs'],
+    ['a second ignored action', swap('    ignore:\n', '    ignore:\n      - dependency-name: actions/checkout\n'), PINNED, 'actions/checkout'],
+    ['majors ignored', swap('    ignore:\n', '    ignore:\n      - dependency-name: "*"\n        update-types: ["version-update:semver-major"]\n'), PINNED, '*'],
+    ['majors in no group', swap('        update-types: ["major"]\n', ''), PINNED, 'major'],
+    ['majors one per folder', swap('        group-by: "dependency-name"\n', ''), PINNED, 'major'],
+    ['security fixes in no group', swap('        applies-to: security-updates\n        patterns: ["*"]\n', ''), PINNED, 'security'],
+    ['an action left out of a group', swap('        update-types: ["patch", "minor"]\n', '        update-types: ["patch", "minor"]\n        exclude-patterns: ["actions/checkout"]\n'), PINNED, 'exclude-patterns'],
+    ['a template left out by path', swap('    ignore:\n', '    exclude-paths: ["toolkit-tests.yml"]\n    ignore:\n'), PINNED, 'exclude-paths'],
+    ['no actions entry', settings.replace('"github-actions"', '"docker"'), PINNED, SWEEP],
+  ]) assert.ok(gaps(text, pinned).includes(gap), name);
 });
 
 // Actions that two pinned files name at different commits, each with its files. `change` as in updated().
@@ -95,6 +122,15 @@ test('an action has one commit and version in every workflow, template and setup
     ['.github/actions/toolkit-test-setup/action.yml', 'actions/setup-python'],
     ['skills/secure-ci-cd/templates/github-actions/dependency-auto-merge.yml', 'dependabot/fetch-metadata'],
   ]) assert.deepEqual(split((at, text) => (at === file ? bump(action)(text) : text)), [action], file);
+});
+
+// Dependabot changes YAML only, so a commit named anywhere else goes stale at the next update.
+// ci-test-shards.cjs holds validate.yml's expected text and accepts a pin update there.
+test('no script, test, fixture or document names a commit the workflows pin', () => {
+  const commits = [...new Set(PINNED.flatMap(file => pinsOf(read(file)).map(pin => pin.commit.slice(0, 40))))];
+  const found = spawnSync('git', ['grep', '-l', '-F', ...commits.flatMap(commit => ['-e', commit]), '--', '.', ':!*.yml', ':!*.yaml'], { cwd: ROOT, encoding: 'utf8', windowsHide: true });
+  assert.ok(found.status === 0 || found.status === 1, found.stderr);
+  assert.deepEqual(found.stdout.split('\n').filter(file => file && file !== 'repo/scripts/ci-test-shards.cjs'), []);
 });
 
 const TEMPLATE_ACTIONS = [...new Set(PINNED.filter(file => !file.startsWith('.github/')).flatMap(file => pinsOf(read(file)).map(pin => pin.action)))].sort();
