@@ -21,6 +21,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const childProcess = require('node:child_process');
+const { quotedWord } = require('./toolkit-canonical-path.cjs');
 
 const USAGE = 'Usage: node repo/scripts/workspace-residue-report.cjs [--repo <checkout>] [--base <ref>] [--budget-ms <n>] [--min-age-hours <n>] [--worktree <path>] [--json]';
 const DEFAULT_BUDGET_MS = 60000;
@@ -125,11 +126,6 @@ function samePath(left, right) {
   return process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b;
 }
 
-// A shown path inside a command: double quotes when it has a space.
-function quoted(shownPath) {
-  return shownPath.includes(' ') ? `"${shownPath}"` : shownPath;
-}
-
 function inBase(repo, commit, base, timeoutMs) {
   return git(repo, ['merge-base', '--is-ancestor', commit, base], timeoutMs).ok;
 }
@@ -210,10 +206,10 @@ function branchReports(repo, base, listed) {
 }
 
 // The commands for a ready worktree. The branch is included only when it is merged, is not a default
-// branch and no other worktree holds it. Never --force or -D.
-function removeCommands(item, listed, repo, base) {
+// branch and no other worktree holds it. Never --force or -D. `folder` is its real path: a shell reads no ~ in quotes.
+function removeCommands(item, folder, listed, repo, base) {
   if (!item.ready) return [];
-  const commands = [`git worktree remove ${quoted(item.path)}`];
+  const commands = [`git worktree remove ${quotedWord(item.path.startsWith('~') ? folder : item.path)}`];
   const branch = item.branch;
   const holders = branch ? listed.filter((other) => other.branch === branch).length : 0;
   if (branch && holders === 1 && !defaultBranches(repo, base).has(branch) && inBase(repo, `refs/heads/${branch}`, base)) {
@@ -250,7 +246,7 @@ function collect(repo, base, options = {}) {
     worktrees,
     branches: single ? [] : branchReports(repo, base, listed),
   };
-  if (single) report.remove_commands = removeCommands(worktrees[0], listed, repo, base);
+  if (single) report.remove_commands = removeCommands(worktrees[0], extras[0].path, listed, repo, base);
   return report;
 }
 

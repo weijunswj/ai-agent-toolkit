@@ -51,6 +51,7 @@ const {
 const { CodexConfigLoadCheck } = require('./codex-config-load-check.cjs');
 
 const { appServerCandidates, runAppServerRequest } = require('./codex-app-server.cjs');
+const { quotedPath } = require('./toolkit-canonical-path.cjs');
 const TRANSIENT_CLEANUP_CODES = new Set(['EBUSY', 'ENOTEMPTY', 'EPERM']);
 const APPROVAL_BINDING_SCHEMA = 'ai-agent-toolkit.codex-config-proposal-approval.v2';
 
@@ -794,10 +795,6 @@ function concurrentEditResult(current, error) {
   return { ...current, status: 'conflicting', changed: false, detail: 'config.toml changed on disk after setup read it. Codex or another program may have rewritten it. Setup wrote nothing. Close Codex, then run setup again.' };
 }
 
-function quotePowerShellArgument(value) {
-  return `'${String(value).replace(/'/g, "''")}'`;
-}
-
 function verifiedSetupScriptPath(setupScriptPath = path.join(__dirname, 'setup-toolkit.cjs')) {
   const resolved = path.resolve(setupScriptPath);
   let stat;
@@ -810,7 +807,7 @@ function restoreCommands(metadataPath, setupScriptPath) {
   const scriptPath = verifiedSetupScriptPath(setupScriptPath);
   return {
     setup_script_path: scriptPath,
-    powershell: `node ${quotePowerShellArgument(scriptPath)} ${RESTORE_FLAG} ${quotePowerShellArgument(path.resolve(metadataPath))}`,
+    powershell: `node ${quotedPath(scriptPath)} ${RESTORE_FLAG} ${quotedPath(path.resolve(metadataPath))}`,
   };
 }
 
@@ -1104,7 +1101,6 @@ module.exports = {
   editWithCodexAppServer,
   appServerCandidates,
   runAppServerRequest,
-  quotePowerShellArgument,
   canReplaceUserOwnedRuntimeControls,
   restoreCommands,
   createCodexConfigBackup,

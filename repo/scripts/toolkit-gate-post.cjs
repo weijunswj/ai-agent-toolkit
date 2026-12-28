@@ -39,6 +39,7 @@ const prBody = require('./toolkit-pr-body.cjs');
 const { descriptionGrowth } = require('./toolkit-census.cjs');
 const { githubSlug } = require('./toolkit-permissions.cjs');
 const { cloudSession } = require('./toolkit-governance-binding.cjs');
+const { quotedPath } = require('./toolkit-canonical-path.cjs');
 const RECONCILER = path.join(__dirname, '..', '..', 'skills', 'github-program-reconciler', 'scripts');
 const g2 = require(path.join(RECONCILER, 'g2-verdict.cjs'));
 const { WRITERS } = require(path.join(RECONCILER, 'writer-standing.cjs'));
@@ -362,7 +363,7 @@ function main(argv = process.argv.slice(2), { cwd = process.cwd(), environment =
     if (command === 'verdict') {
       const { text, link } = report.read(options['--report']);
       const slug = repository();
-      const post = `gh pr comment ${options['--pr']} --repo ${slug} --body-file "${shown}"`;
+      const post = `gh pr comment ${options['--pr']} --repo ${slug} --body-file ${quotedPath(shown)}`;
       const named = options['--always-ask'] ?? [];
       const wrong = named.map(wordsProblem).find(Boolean);
       if (wrong) throw new Refused(`--always-ask takes an entry's words as the always-ask list has them: ${wrong}.`);
@@ -380,13 +381,13 @@ function main(argv = process.argv.slice(2), { cwd = process.cwd(), environment =
       if (!Buffer.from(draft, 'utf8').equals(raw)) throw new Refused('the body file is not UTF-8 text. Save it as UTF-8.');
       // A chat that is no declared gate has only `Route: UNVERIFIED` to give, so a builder's stamp stays as it is.
       const stamped = decision.gate ? new BodyPost({ stamp: decision.stamp }).build(draft) : draft;
-      const post = options['--pr'] ? `gh pr edit ${options['--pr']} --repo ${repository()} --body-file "${shown}"` : `gh pr create --body-file "${shown}"`;
+      const post = options['--pr'] ? `gh pr edit ${options['--pr']} --repo ${repository()} --body-file ${quotedPath(shown)}` : `gh pr create --body-file ${quotedPath(shown)}`;
       // The pre-flight makes the file only once the body passes; a refused body (1) leaves none, a failed write (2) its part.
       const code = prBody.main(['--body-file', '-', '--title', options['--title'], '--out', full], { cwd, stdout, stderr, stdin: stamped, write: (_, text) => fill(text),
         growth: (root, text) => descriptionGrowth(root, text, { environment, pull: options['--pr'] ? () => head.at(repository(), options['--pr']) : null }) });
       if (code !== 0) { const left = wrote ? removed() : ''; if (left) stderr.write(`${left}\n`); return code; }
       checked(post);
-      lines.push(...(options['--pr'] ? ['Run this line alone, as its own call:', post] : ['Give this part to `gh pr create`, in a call of its own:', `--body-file "${shown}"`]));
+      lines.push(...(options['--pr'] ? ['Run this line alone, as its own call:', post] : ['Give this part to `gh pr create`, in a call of its own:', `--body-file ${quotedPath(shown)}`]));
     }
     if (cloudSession(environment)) lines.splice(-1, 0, `In a cloud session, post the text of ${shown} with the GitHub connector instead of:`);
     stdout.write(`${lines.filter(Boolean).join('\n')}\n`);

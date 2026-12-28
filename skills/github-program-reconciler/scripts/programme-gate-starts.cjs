@@ -29,6 +29,7 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const cache = require('./programme-attention-cache.cjs');
+const { quotedPath } = require('../../../repo/scripts/toolkit-canonical-path.cjs');
 
 const PROGRAMME = path.join(__dirname, 'programme.cjs');
 const REPO_SCRIPTS = path.join(__dirname, '..', '..', '..', 'repo', 'scripts');
@@ -46,7 +47,7 @@ function hereOf(environment) {
   return null;
 }
 // `root`: the checkout to run it for, where that is not the reader's own.
-const recordArgs = ({ issue, assignment, host, session, root = null, replace = false }) => `gate-session --issue ${issue} --assignment ${assignment} --host ${host} --host-session ${session}${replace ? ' --replace --reason <why>' : ''}${root ? ` --repo-root "${root}"` : ''}`;
+const recordArgs = ({ issue, assignment, host, session, root = null, replace = false }) => `gate-session --issue ${issue} --assignment ${assignment} --host ${host} --host-session ${session}${replace ? ' --replace --reason <why>' : ''}${root ? ` --repo-root ${quotedPath(root)}` : ''}`;
 
 function writeWhole(file, value) {
   fs.mkdirSync(path.dirname(file), { recursive: true });

@@ -10,10 +10,11 @@
 
 const path = require('node:path');
 const records = require('./toolkit-governance-parts.cjs');
+const { quotedPath } = require('./toolkit-canonical-path.cjs');
 
 const ISSUE = /^#?([1-9]\d{0,8})$/;
 const USAGE = 'Usage: toolkit-owed-check-hook.cjs pause <issue> --for <governance task> --because "<reason>", or resume <issue>';
-const command = args => `node "${path.join(__dirname, 'toolkit-owed-check-hook.cjs')}" ${args}`;
+const command = args => `node ${quotedPath(path.join(__dirname, 'toolkit-owed-check-hook.cjs'))} ${args}`;
 
 class PausedLanes {
   #registryOptions; #id; #repository;

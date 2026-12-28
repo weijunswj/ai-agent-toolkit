@@ -21,6 +21,7 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
+const { quotedPath } = require('./toolkit-canonical-path.cjs');
 
 const ANSWER_MS = 4000;
 // GitHub is asked until here; the rest of the time is for choosing and writing the lines.
@@ -93,7 +94,7 @@ function run() {
   let input = null;
   try { input = JSON.parse(fs.readFileSync(0, 'utf8')); } catch { end(null); return; }
   const reading = new AbortController();
-  const tooLate = () => end({ text: `Toolkit lookup: no lines, because the time limit (${ANSWER_MS / 1000} seconds) ended the search before it finished.`, step: `To look before you answer, run the lookup: node "${path.join(__dirname, 'toolkit-lookup.cjs').replaceAll('\\', '/')}" --find "<topic>"` });
+  const tooLate = () => end({ text: `Toolkit lookup: no lines, because the time limit (${ANSWER_MS / 1000} seconds) ended the search before it finished.`, step: `To look before you answer, run the lookup: node ${quotedPath(path.join(__dirname, 'toolkit-lookup.cjs').replaceAll('\\', '/'))} --find "<topic>"` });
   // A computer so busy that reading only now reached its limit still gets the time meant for writing the lines.
   setTimeout(() => { reading.abort(); setTimeout(tooLate, Math.max(left(ANSWER_MS), ANSWER_MS - READ_MS)); }, left(READ_MS));
   linesFor(input, { signal: reading.signal, late: () => performance.now() > READ_MS }).then(end, () => {

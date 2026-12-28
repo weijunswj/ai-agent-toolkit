@@ -48,6 +48,7 @@ const {
   EnvStoreError, MAX_VALUE_BYTES, OUT_OF_TIME, PlatformStore, assertName, assertValue, nameProblem, runWindowsScript, supportReference,
 } = require('./toolkit-env-store.cjs');
 const editor = require('./toolkit-env-editor.cjs');
+const { quotedPath } = require('./toolkit-canonical-path.cjs');
 const { BackupError, EnvKeyBackup, PassphraseReader } = require('./toolkit-env-backup.cjs');
 const { EnvBackupCommands } = require('./toolkit-env-backup-commands.cjs');
 const {
@@ -90,11 +91,12 @@ const { AGENT_SHELL_MARKERS: AGENT_MARKERS } = require('./agent-shell-markers.cj
 function agentContext(environment) { return AGENT_MARKERS.some((name) => Boolean(environment[name])); }
 
 // The PowerShell line a person pastes to run this script: $env:USERPROFILE\... when the script is
-// under the home folder, else its absolute path. Never %USERPROFILE%, which PowerShell leaves as is.
+// under the home folder in a folder that needs no other quoting, else its absolute path. Never %USERPROFILE%, which
+// PowerShell leaves as is.
 function personCommand(scriptPath, home, sub) {
   const relative = path.relative(home, scriptPath);
-  const where = relative && !relative.startsWith('..') && !path.isAbsolute(relative) ? `$env:USERPROFILE\\${relative.replace(/\//g, '\\')}` : scriptPath;
-  return `node "${where}" ${sub}`;
+  const inHome = relative && !relative.startsWith('..') && !path.isAbsolute(relative) && quotedPath(relative) === `"${relative}"`;
+  return `node ${inHome ? `"$env:USERPROFILE\\${relative.replace(/\//g, '\\')}"` : quotedPath(scriptPath)} ${sub}`;
 }
 
 class EnvError extends Error {

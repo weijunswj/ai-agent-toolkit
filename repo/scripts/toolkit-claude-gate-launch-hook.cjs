@@ -52,6 +52,7 @@
 // ordinary title is not read.
 
 const fs = require('node:fs');
+const { quotedPath } = require('./toolkit-canonical-path.cjs');
 
 const TOOL = /^mcp__ccd_session__start_session$/;
 const TITLE_GATE = /^[ \t]*(?:\*\*)?G([012])\b/i;
@@ -266,7 +267,7 @@ function postToolUse(input, { environment = process.env, registry, governanceSta
       if (record?.said === 'writing') steps.push(`its session is being recorded in the background for assignment ${assignment}, so no gate-session is needed. Should that write not land, the turn-end check lists it with the command.`);
       else if (record?.said === 'over') steps.push(`assignment ${assignment} is closed or over on this computer's record, so nothing records this session for it: give the work a new assignment, and name that chat on it (${record.args}).`);
       else {
-        steps.push(`it binds to assignment ${assignment}, and bind refuses until that assignment is recorded: if \`${programmeCommand(`assign --issue <n> --role ${gate} --assignment ${assignment}${record?.root ? ` --repo-root "${record.root}"` : ''}`)}\` has not run yet, run it now${record?.said === 'noted' ? ` from this chat; that assign records this session too, so no gate-session is needed. If it ran where this computer does not see it, run \`${programmeCommand(record.args)}\`` : ''}.`);
+        steps.push(`it binds to assignment ${assignment}, and bind refuses until that assignment is recorded: if \`${programmeCommand(`assign --issue <n> --role ${gate} --assignment ${assignment}${record?.root ? ` --repo-root ${quotedPath(record.root)}` : ''}`)}\` has not run yet, run it now${record?.said === 'noted' ? ` from this chat; that assign records this session too, so no gate-session is needed. If it ran where this computer does not see it, run \`${programmeCommand(record.args)}\`` : ''}.`);
         if (record?.said === 'by-hand') steps.push(`its session does NOT record itself (${record.why}): with the assignment recorded, and if this is the session that has it, run \`${programmeCommand(record.args)}\`.`);
       }
     }

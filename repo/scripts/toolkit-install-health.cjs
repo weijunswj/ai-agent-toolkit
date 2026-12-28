@@ -26,7 +26,7 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { samePath } = require('./toolkit-canonical-path.cjs');
+const { samePath, quotedPath } = require('./toolkit-canonical-path.cjs');
 const { RetiredHelperPresets, describe: describeHelperPresets } = require('./toolkit-helper-preset-retirement.cjs');
 const { GlobalRules, describeResult: describeGlobalRules } = require('./toolkit-global-rules.cjs');
 const { ClaudeSubagentDepthSetting, SETTING: DEPTH_SETTING, STATES: DEPTH } = require('./toolkit-claude-subagent-depth.cjs');
@@ -219,7 +219,7 @@ class ToolkitInstallHealthCheck {
     const versions = newer.map((source) => `${source} ${recorded[source]}`).join(', ');
     return this.#check('update-record', label, STATUS.ACTION,
       `The update record holds a newer version (${versions}) than this install (${this.#expectedVersion}), so session starts refuse to update. A newer Toolkit copy, such as a test candidate, probably ran here.`,
-      `If ${this.#expectedVersion} is the version you want, clear the record once with: ${newer.map((source) => `node "${script}" --sync-enabled --write --sync-source ${source} --force-downgrade`).join(' ; ')}. Otherwise run \`setup toolkit\` to install the newer version.`);
+      `If ${this.#expectedVersion} is the version you want, clear the record once with: ${newer.map((source) => `node ${quotedPath(script)} --sync-enabled --write --sync-source ${source} --force-downgrade`).join(' ; ')}. Otherwise run \`setup toolkit\` to install the newer version.`);
   }
 
   // The retired helper presets (toolkit-helper-preset-retirement.cjs): a refresh removes the copies

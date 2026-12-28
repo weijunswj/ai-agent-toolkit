@@ -5,6 +5,7 @@
 // the refusal's facts as one JSON line, and refusalFrom() writes the same words again from those facts. A fact that is
 // not of its listed shape hides the whole refusal: no text of Codex, of a record or of another program goes through.
 const path = require('node:path');
+const { quotedPath } = require('./toolkit-canonical-path.cjs');
 
 const MARKETPLACE = 'ai-agent-toolkit-local';
 const PLUGIN = `ai-agent-toolkit@${MARKETPLACE}`;
@@ -75,7 +76,7 @@ function readFacts(reason, given) {
 
 // ---- the words -----------------------------------------------------------------------------------
 
-const addCommand = (folder) => `codex plugin marketplace add "${folder}" --json`;
+const addCommand = (folder) => `codex plugin marketplace add ${quotedPath(folder)} --json`;
 const NO_COMMAND = 'has a sign in its name that a command cannot carry safely';
 const samePath = (left, right) => path.win32.resolve(left).toLowerCase() === path.win32.resolve(right).toLowerCase();
 
@@ -161,11 +162,11 @@ const WORDS = {
     if (facts.previous === 'unusable') return [...start,
       '  The folder bound now is there, but it holds no Toolkit copy that setup could go back to.',
       `  Next: to use this copy instead, ${switchByHand(facts)}`, SWITCHED];
-    const cli = facts.codex_cli === UNKNOWN ? '' : facts.codex_cli && ` --codex-cli "${facts.codex_cli}"`;
+    const cli = facts.codex_cli === UNKNOWN ? '' : facts.codex_cli && ` --codex-cli ${quotedPath(facts.codex_cli)}`;
     const script = facts.this_folder.includes('\\') ? path.win32 : path.posix;
     return [...start, ...(facts.previous === 'gone' ? ['  The folder bound now is not there any more, so there is nothing to go back to after the switch.', '  Is it on a disk that is not connected now? Then connect that disk and run setup again.'] : []),
       '  Next: to use this copy instead, approve the switch by running:',
-      `  node "${script.join(facts.this_folder, 'repo', 'scripts', 'setup-codex-toolkit-plugin.cjs')}" --write --repo-root "${facts.this_folder}"${cli} --rebind-marketplace-from "${facts.current_source}"`,
+      `  node ${quotedPath(script.join(facts.this_folder, 'repo', 'scripts', 'setup-codex-toolkit-plugin.cjs'))} --write --repo-root ${quotedPath(facts.this_folder)}${cli} --rebind-marketplace-from ${quotedPath(facts.current_source)}`,
       `  then run setup again.${facts.codex_cli === UNKNOWN ? ' Add --codex-cli with the Codex command line you gave setup.' : ''}`,
     ];
   },

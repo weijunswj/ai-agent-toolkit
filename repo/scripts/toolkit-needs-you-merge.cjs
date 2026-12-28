@@ -12,6 +12,8 @@
 //
 // It approves nothing. Only a tap on the app's merge card or a merge line the owner types does (toolkit-merge-hold.cjs).
 
+const { quotedPath } = require('./toolkit-canonical-path.cjs');
+
 // Where a repository keeps its version; the first one there counts.
 const VERSION_FILES = Object.freeze(['repo/contracts/toolkit-local-bridge/version.json', 'package.json']);
 const TIERS = 'RISKY|NORMAL|LIGHT';
@@ -198,6 +200,6 @@ const TOLD = new RegExp(String.raw`(?<![\p{L}\p{N}])(?:What it does|Why you are 
 const asksIn = step => step.replace(TOLD, ' ');
 
 // What the merge hold adds where it asks for a typed line, for an app that gives it no sign that the owner is away.
-const HOW_IT_WAITS = `Where the user is away and it waits on a **Needs you:** list, it goes there as one item, as node "${__dirname.replace(/\\/g, '/')}/toolkit-needs-you-merge-print.cjs" <pr> --repo <owner/name> prints it.`;
+const HOW_IT_WAITS = `Where the user is away and it waits on a **Needs you:** list, it goes there as one item, as node ${quotedPath(`${__dirname.replace(/\\/g, '/')}/toolkit-needs-you-merge-print.cjs`)} <pr> --repo <owner/name> prints it.`;
 
 module.exports = Object.freeze({ HOW_IT_WAITS, SECTIONS, approves, asksIn, blanksIn, factsOf, holdsList, headIn, isMerge, isShorter, layout, plainLine, written });

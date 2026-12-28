@@ -4,6 +4,7 @@
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { quotedPath } = require('./toolkit-canonical-path.cjs');
 function userStateDirectory(options = {}) {
   const overridden = ['stateDirectory', 'registryPath', 'userHome'].some(key => options[key] !== undefined);
   if (overridden && options.testOnly !== true) throw Object.assign(new Error('STATE_PATH_OVERRIDE_FORBIDDEN'), { code: 'STATE_PATH_OVERRIDE_FORBIDDEN' });
@@ -35,7 +36,7 @@ function managedToolkitFile(relative, { userHome = os.homedir() } = {}) {
 function managedScript(name, options) { return managedToolkitFile(`repo/scripts/${name}`, options); }
 
 // The command that runs a Toolkit script on this computer, its path in forward slashes (Git Bash drops backslashes).
-function scriptCommand(name, args = '', options) { return `node "${managedScript(name, options).replace(/\\/g, '/')}"${args ? ` ${args}` : ''}`; }
+function scriptCommand(name, args = '', options) { return `node ${quotedPath(managedScript(name, options).replace(/\\/g, '/'))}${args ? ` ${args}` : ''}`; }
 
 // The programme script sits with its skill, not in repo/scripts with most Toolkit scripts, so a bare
 // "programme.cjs" in a hint once sent a session looking in the wrong folder (it said the script was
@@ -43,7 +44,7 @@ function scriptCommand(name, args = '', options) { return `node "${managedScript
 // programmeCommand. Text kept on GitHub or in the evidence store is read on other computers, so it
 // names PROGRAMME_SCRIPT from the Toolkit root instead.
 const PROGRAMME_SCRIPT = 'skills/github-program-reconciler/scripts/programme.cjs';
-function programmeCommand(args, options) { return `node "${managedToolkitFile(PROGRAMME_SCRIPT, options)}" ${args}`; }
+function programmeCommand(args, options) { return `node ${quotedPath(managedToolkitFile(PROGRAMME_SCRIPT, options))} ${args}`; }
 
 // What a landing step does when a merge is refused: GitHub's refusal with no reason is tried once more at
 // the same head before the owner hears of it (17 Dec 2026: every check had passed, GitHub refused, and the

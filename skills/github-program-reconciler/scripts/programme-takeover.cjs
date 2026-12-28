@@ -43,6 +43,7 @@ const takeoverWork = require('./programme-takeover-work.cjs');
 const takeoverSteps = require('./programme-takeover-steps.cjs');
 const { readersReady } = require('./programme-readers.cjs');
 const { WriterStanding, firstCounted, lastCounted, writes } = require('./writer-standing.cjs');
+const { quotedPath } = require('../../../repo/scripts/toolkit-canonical-path.cjs');
 
 const { ProgrammeError } = state;
 const escapeRegExp = text => String(text).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -319,9 +320,9 @@ function versionsOf({ get, main, chat = null, repository = null, branch = 'main'
   const { pin, unread: sweepUnread, ...sweep } = repository ? sweepOf(get, repository, branch, main) : { state: 'unread', text: 'not read here' };
   const script = name => require('../../../repo/scripts/toolkit-user-state.cjs').managedScript(name).replace(/\\/g, '/');
   const notCompared = [...(ran.state === 'not compared' ? ['the copy that ran'] : []), ...(loaded?.state === 'not compared' ? ['this chat\'s copy'] : []), ...(sweepUnread ? [sweepUnread] : [])];
-  const refresh = ['behind', 'not at main'].includes(ran.state) ? `run ${checkout?.command || `node "${script('toolkit-local-bridge.cjs')}" --repo-update-now --write`}, then reread CONTROLLER.md and the global rules`
+  const refresh = ['behind', 'not at main'].includes(ran.state) ? `run ${checkout?.command || `node ${quotedPath(script('toolkit-local-bridge.cjs'))} --repo-update-now --write`}, then reread CONTROLLER.md and the global rules`
     : loaded?.state === 'behind' ? 'say `refresh toolkit`, then go on in a fresh chat'
-      : sweep.state === 'outdated' ? `run node "${script('toolkit-cloud-workflows.cjs')}" --repo <target checkout> --refresh-pr`
+      : sweep.state === 'outdated' ? `run node ${quotedPath(script('toolkit-cloud-workflows.cjs'))} --repo <target checkout> --refresh-pr`
         : ['edited', 'unmanaged', 'missing'].includes(sweep.state) ? 'refresh the repository rules (say `refresh governance`)'
           : pin ? `ask the owner whether the TOOLKIT_REF variable still pins ${repository} at ${pin}`
             : notCompared.length ? `none (not compared: ${notCompared.join(', ')})` : 'none';

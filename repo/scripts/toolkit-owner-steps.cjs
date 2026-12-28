@@ -45,6 +45,7 @@ const { isBlank, isOwnWords } = require('./toolkit-own-words.cjs');
 const { ownerFormat } = require('./toolkit-owner-format.cjs');
 const { heldAs, saysMore } = require('./toolkit-owner-held-steps.cjs');
 const { questionsIn } = require('./toolkit-owner-questions.cjs');
+const { quotedPath } = require('./toolkit-canonical-path.cjs');
 
 const SCHEMA = 'toolkit.owner-step.v1';
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -61,7 +62,7 @@ const NAMED_MAX = 12;
 const oneLine = text => String(text ?? '').replace(/[\s\x85]+/g, ' ').trim();
 const cut = (text, max) => { const line = oneLine(text); return line.length > max ? `${line.slice(0, max - 3).trimEnd()}...` : line; };
 const nameOf = number => `N${number}`;
-const command = args => `node "${path.join(__dirname, 'toolkit-owed-check-hook.cjs')}" step ${args}`;
+const command = args => `node ${quotedPath(path.join(__dirname, 'toolkit-owed-check-hook.cjs'))} step ${args}`;
 const CLOSE_ANY = `${command('close N<n> --answer "<the owner\'s words>"')} (or --read "<what you read>", or --because "<why it is not needed>")`;
 
 // ---- a step's words ----

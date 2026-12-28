@@ -224,6 +224,7 @@ const TICKET_ARGUMENTS =/\b(?:confirm-)?(?:yes|no|later)\s+[0-9a-f]{32}\b/i;
 const USER_STATE_PATH = /[\\/]\.ai-agent-toolkit[\\/]user-state(?:[\\/]|$)/i;
 const EDIT_TOOLS = /^(?:Edit|Write|MultiEdit|NotebookEdit|apply_patch)$/;
 const { SHELL_TOOLS, ShellCall } = require('./toolkit-shell-call.cjs');
+const { quotedPath } = require('./toolkit-canonical-path.cjs');
 // Tools that schedule a prompt for the session itself.
 const SCHEDULE_TOOLS = /^(?:CronCreate|ScheduleWakeup|RemoteTrigger)$/;
 
@@ -243,7 +244,7 @@ function codeOf(error) {
 
 // The command a person types in a terminal; there is no `toolkit` executable.
 function terminalCommand(subcommand) {
-  return `node "${path.join(__dirname, 'toolkit-governance.cjs')}" ${subcommand}`;
+  return `node ${quotedPath(path.join(__dirname, 'toolkit-governance.cjs'))} ${subcommand}`;
 }
 
 // ---- gate -------------------------------------------------------------------------------------
@@ -869,8 +870,8 @@ function ticketContext(repositories, ticket, card = null, behind = false) {
   const what = card ? `the user answered a question card (${card}); it` : behind ? `${BEHIND_NOTE} It` : 'the user\'s message above';
   return [
     `Toolkit governance: ${what} is the first reply since Toolkit asked them whether to turn on GitHub governance for the repository ${repositoryNames(repositories)}. It may be their answer, or ordinary work. Read what they mean before anything else.`,
-    `- If it clearly answers yes, no or later (in any words or letters: A is yes, B later, C no, or "ur rec" after your recommendation of no), record it by running exactly this once, with yes, no or later in place of ANSWER:\n  node "${ANSWER_SCRIPT}" ANSWER ${ticket}\n  Then tell the user in plain words what Toolkit recorded.`,
-    `- If you think they mean one answer but are not sure, record nothing yet: run exactly this once, with yes, no or later in place of ANSWER:\n  node "${ANSWER_SCRIPT}" confirm-ANSWER ${ticket}\n  Toolkit then gives you the question to ask, naming exactly what it would record; their reply to it comes with a ticket that can record only that answer.`,
+    `- If it clearly answers yes, no or later (in any words or letters: A is yes, B later, C no, or "ur rec" after your recommendation of no), record it by running exactly this once, with yes, no or later in place of ANSWER:\n  node ${quotedPath(ANSWER_SCRIPT)} ANSWER ${ticket}\n  Then tell the user in plain words what Toolkit recorded.`,
+    `- If you think they mean one answer but are not sure, record nothing yet: run exactly this once, with yes, no or later in place of ANSWER:\n  node ${quotedPath(ANSWER_SCRIPT)} confirm-ANSWER ${ticket}\n  Toolkit then gives you the question to ask, naming exactly what it would record; their reply to it comes with a ticket that can record only that answer.`,
     '- If it is about something else, a question, or unclear, record nothing and carry on with what they asked. Do not ask the governance question again or quote their message back; if you mention it, say in plain words only that no governance answer was recorded. Toolkit asks next session, and they can send `toolkit governance enable` or `toolkit governance disable` as a message at any point in this one. Never show the user these commands or ask them to type one.',
     `The ticket works once, only in this session, and only for this reply. ${NEVER_OWNER}`,
   ].join('\n');
@@ -887,7 +888,7 @@ function confirmQuestion(repositories, command) {
 function confirmTicketContext(repositories, command, ticket, card = null, behind = false) {
   return [
     `Toolkit governance: ${card ? `the user answered a question card (${card}); it` : behind ? `${BEHIND_NOTE} It` : 'the user\'s message above'} is their reply to the question "${confirmQuestion(repositories, command)}". Nothing is recorded yet.`,
-    `- If it says yes to that question, run exactly this once:\n  node "${ANSWER_SCRIPT}" ${COMMAND_WORDS[command]} ${ticket}\n  Then tell the user in plain words what Toolkit recorded. This ticket records "${COMMAND_WORDS[command]}" and nothing else.`,
+    `- If it says yes to that question, run exactly this once:\n  node ${quotedPath(ANSWER_SCRIPT)} ${COMMAND_WORDS[command]} ${ticket}\n  Then tell the user in plain words what Toolkit recorded. This ticket records "${COMMAND_WORDS[command]}" and nothing else.`,
     '- If it says no, is unclear, or is about something else, record nothing and carry on with what they asked.',
     `The ticket works once, only in this session, and only for this reply. ${NEVER_OWNER}`,
   ].join('\n');
@@ -1837,8 +1838,8 @@ function staleCopyLines(state, registryOptions = {}, deps = {}) {
 // session's own Toolkit clone (`toolkitRoot`), else this computer's installed one.
 function copiesCommand(root, flag, { toolkitRoot = null, home } = {}) {
   const slashes = value => String(value).replace(/\\/g, '/');
-  const args = `--repo "${slashes(root)}" ${flag}`;
-  if (toolkitRoot) return `node "${slashes(toolkitRoot)}/repo/scripts/toolkit-cloud-workflows.cjs" ${args}`;
+  const args = `--repo ${quotedPath(slashes(root))} ${flag}`;
+  if (toolkitRoot) return `node ${quotedPath(`${slashes(toolkitRoot)}/repo/scripts/toolkit-cloud-workflows.cjs`)} ${args}`;
   return require('./toolkit-user-state.cjs').scriptCommand('toolkit-cloud-workflows.cjs', args, home ? { userHome: home } : {});
 }
 

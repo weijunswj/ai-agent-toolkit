@@ -39,6 +39,7 @@
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
+const { quotedPath } = require('./toolkit-canonical-path.cjs');
 
 const MINUTE_MS = 60 * 1000;
 const HOUR_MS = 60 * MINUTE_MS;
@@ -369,7 +370,7 @@ function saveStep({ commits, files, branch, base, away }, folder, deps) {
   }
   const guard = require('./toolkit-user-state.cjs').managedToolkitFile(GUARD, { userHome: deps.home }).replace(/\\/g, '/');
   return `${commit} Then run this one line, which pushes only when the personal-data check finds nothing (in a shell without \`&&\`, run its second half only after the first passed):\n`
-    + `node "${guard}" range refs/heads/${branch} --not refs/remotes/origin/${base} --repo "${at}" && git -C "${at}" push origin ${branch}\n`
+    + `node ${quotedPath(guard)} range refs/heads/${branch} --not refs/remotes/origin/${base} --repo ${quotedPath(at)} && git -C ${quotedPath(at)} push origin ${branch}\n`
     + 'If the check finds something, correct the local commit first: once pushed, it cannot be taken back. A save is no hand-over; ready is still said by your return. Only what `origin` holds counts as saved.';
 }
 

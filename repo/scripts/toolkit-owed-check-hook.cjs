@@ -248,6 +248,7 @@ function wentOn(file, sessionId, sinceMs) {
 // Whether a brief holds the started session at its first turn (its `First turn:` line names READY); any
 // other wording holds nothing, so its record is owed. One reader, shared with the route check.
 const { heldBrief } = require('./toolkit-gate-brief.cjs');
+const { quotedPath } = require('./toolkit-canonical-path.cjs');
 
 // The session a message was sent to: its id, the name or title the app gave it, or that title with the
 // `[ref]` the agent listing adds. A message with no text (a bare idle subscription) sends nothing on.
@@ -1551,7 +1552,7 @@ function main(deps = {}) {
 }
 
 // A command of this script as the controller runs it, in this chat's own shell.
-const hookCommand = args => `node "${__filename}" ${args}`;
+const hookCommand = args => `node ${quotedPath(__filename)} ${args}`;
 const CLI_SESSION = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 // `wait <ref>|all --because "<reason>" [--check <hours>h] [--session <id>]` (TurnEnd.command): the chat is the Claude Code

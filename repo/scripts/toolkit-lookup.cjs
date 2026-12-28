@@ -29,13 +29,14 @@ const { DisposableCopy } = require('./toolkit-lookup-copy.cjs');
 const { Lookup } = require('./toolkit-lookup-finder.cjs');
 const { ownName } = require('./toolkit-lookup-records.cjs');
 const { lineOf, linesWithin, minuteOf, plainLine } = require('./toolkit-lookup-lines.cjs');
+const { quotedPath } = require('./toolkit-canonical-path.cjs');
 
 // The command's own answers are read once, on request, so they may be longer than the message hook's.
 const ANSWER_BYTES = 6000;
 const LIST_BYTES = 12000;
 const DRAFT_BYTES = 64 * 1024;
 
-const command = args => `node "${managedScript('toolkit-lookup.cjs').replaceAll('\\', '/')}" ${args}`;
+const command = args => `node ${quotedPath(managedScript('toolkit-lookup.cjs').replaceAll('\\', '/'))} ${args}`;
 
 // The repository of a folder and the names its records use: { root, repository, names, governed }, or { problem }.
 function contextOf(cwd) {

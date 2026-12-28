@@ -57,6 +57,7 @@
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
+const { quotedPath } = require('./toolkit-canonical-path.cjs');
 
 const SCHEMA = 'toolkit.gate-chat.v1';
 const GATES = Object.freeze(['G0', 'G1', 'G2']);
@@ -494,7 +495,7 @@ function briefMismatch(gate, job, expected, tie) {
 
 function heldElsewhere(gate, tie, other) {
   const who = other.name ? `${other.name} (${other.id})` : other.id;
-  return `the ${gate} chat ${who} on this computer already holds ${describe(gate, tie)}. ${gate === 'G1' ? `A builder whose gate record the controller closed (\`${closeCommand()}\`) holds nothing. ` : ''}A second chat on one job comes only when the old one cannot be reused or found (failed, stopped, gone or faulty) or a required model, effort or app switch needs one: the controller then marks it lost with \`node "${scriptPath()}" lost --chat ${other.id} --reason "<why>"\`, and this chat may go on.`;
+  return `the ${gate} chat ${who} on this computer already holds ${describe(gate, tie)}. ${gate === 'G1' ? `A builder whose gate record the controller closed (\`${closeCommand()}\`) holds nothing. ` : ''}A second chat on one job comes only when the old one cannot be reused or found (failed, stopped, gone or faulty) or a required model, effort or app switch needs one: the controller then marks it lost with \`node ${quotedPath(scriptPath())} lost --chat ${other.id} --reason "<why>"\`, and this chat may go on.`;
 }
 
 // The controller's close of a gate record, as a session on this computer runs it.

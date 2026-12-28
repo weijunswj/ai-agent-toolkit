@@ -12,6 +12,7 @@ const bindingCache = require('./toolkit-governance-binding.cjs');
 const managedBlock = require('./toolkit-managed-block.cjs');
 const { validateRemoteIdentity } = repositoryIdentity;
 const programmeState = require('../../skills/github-program-reconciler/scripts/programme-state.cjs');
+const { quotedPath } = require('./toolkit-canonical-path.cjs');
 
 const SCHEMA = 'toolkit.governance-state.v1';
 // GitHub governance (the reconciler and its records) supports github.com: github.com itself, its
@@ -979,7 +980,7 @@ function findGitRootQuietly(cwd) {
 // The command a person types to run the governance CLI, from the managed Toolkit checkout when there
 // is one (managedScript). There is no `toolkit` executable, so messages show the real path.
 function governanceCommand(subcommand) {
-  return `node "${managedScript('toolkit-governance.cjs')}" ${subcommand}`;
+  return `node ${quotedPath(managedScript('toolkit-governance.cjs'))} ${subcommand}`;
 }
 
 function governanceState(cwd, options = {}) {

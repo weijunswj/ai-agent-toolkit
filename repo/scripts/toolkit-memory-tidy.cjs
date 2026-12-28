@@ -121,6 +121,7 @@ const tombstones = require('./toolkit-memory-tidy-tombstones.cjs');
 const { countLines, linesAbove, quoteBelow, quoteContext, quoted, saidUnits, textsAt } = require('./toolkit-memory-tidy-words.cjs');
 const { VERDICTS, actionOf, ownerList, previewText, problemWords } = require('./toolkit-memory-tidy-text.cjs');
 const { writeMemoryTidy } = require('../../skills/github-program-reconciler/scripts/programme-attention-cache.cjs');
+const { quotedPath } = require('./toolkit-canonical-path.cjs');
 
 const ROOT = path.resolve(__dirname, '..', '..');
 const SCHEMA = 'toolkit-memory-tidy/3';
@@ -1033,7 +1034,7 @@ class MemoryTidy {
       const states = written.map(change => {
         const dir = backups.get(change).dir;
         try { this.#putBack(dir, change.folder.path); return `- ${change.folder.path}: put back and read back (backup ${dir})`; } catch (restoreError) {
-          return `- ${change.folder.path}: NOT put back (${restoreError.message}); restore it with node "${__filename}" restore --backup "${dir}"`;
+          return `- ${change.folder.path}: NOT put back (${restoreError.message}); restore it with node ${quotedPath(__filename)} restore --backup ${quotedPath(dir)}`;
         }
       });
       // A folder put back, or never changed, lost no note; one not put back keeps its record pending.
@@ -1308,7 +1309,7 @@ function appliedText(done, preview) {
     if (change.drops.length) out.push(`- **${INDEX} lines removed:** ${change.drops.length}`);
     if (change.held.length) out.push(`- **Held (new home lacks the line):** ${change.held.map(entry => entry.row.file).join(', ')}`);
     if (change.links.length) out.push(`- **[[links]] now pointing at a removed note:** ${change.links.map(link => `${link.file} (${link.to.join(', ')})`).join('; ')}`);
-    if (backup) out.push(`- **Backup (read back):** \`${backup}\``, `- **Undo, on the owner's OK:** \`node "${__filename}" restore --backup "${backup}"\``);
+    if (backup) out.push(`- **Backup (read back):** \`${backup}\``, `- **Undo, on the owner's OK:** \`node ${quotedPath(__filename)} restore --backup ${quotedPath(backup)}\``);
     else out.push('- **Nothing changed** in this folder, so no backup was made.');
   }
   return out.join('\n');
@@ -1425,7 +1426,7 @@ function main(argv = process.argv.slice(2), { stdout = process.stdout, stderr = 
   } catch (error) {
     const known = /^TIDY_/.test(String(error && error.code));
     const carries = known && error.code === 'TIDY_STALE' && options.worksheet && / Run check again/.test(error.message);
-    stderr.write(known ? `${error.message}${carries ? ` To keep the verdicts already given, add --carry "${path.resolve(options.worksheet)}" (and the same --include, if any) and name a new --out file; only the rows check marks need judging again.` : ''}\n` : `Memory tidy stopped on an unexpected problem (${(error && (error.code || error.name)) || 'Error'}: ${error && error.message}). Nothing after that point ran.\n`);
+    stderr.write(known ? `${error.message}${carries ? ` To keep the verdicts already given, add --carry ${quotedPath(path.resolve(options.worksheet))} (and the same --include, if any) and name a new --out file; only the rows check marks need judging again.` : ''}\n` : `Memory tidy stopped on an unexpected problem (${(error && (error.code || error.name)) || 'Error'}: ${error && error.message}). Nothing after that point ran.\n`);
     return known && error.code !== 'TIDY_ARGUMENTS' ? 1 : 2;
   }
 }

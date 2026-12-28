@@ -41,6 +41,7 @@ const os = require('node:os');
 const path = require('node:path');
 
 const { HOST_SESSION_VARIABLE, LAUNCHER_MARKERS } = require('./toolkit-governed-repo.cjs');
+const { quotedPath } = require('./toolkit-canonical-path.cjs');
 
 const CHAT_ID = /^local_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const SESSION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -231,7 +232,7 @@ function recordStartedBy(record, chat) {
 const WAITER = path.join(__dirname, 'toolkit-claude-session-waiter.cjs');
 const titles = working => working.map(entry => entry.title || '(no title)').join('; ');
 // How the controller starts the waiter, one home for every text that asks for it.
-const startStep = () => `Start the waiter now, as a background command of the Bash tool (run_in_background true) on its own, exactly: \`node "${WAITER.replace(/\\/g, '/')}"\`. It ends when one returns, which opens a turn here; read its output then.`;
+const startStep = () => `Start the waiter now, as a background command of the Bash tool (run_in_background true) on its own, exactly: \`node ${quotedPath(WAITER.replace(/\\/g, '/'))}\`. It ends when one returns, which opens a turn here; read its output then.`;
 
 // The entry while sessions this chat started are at work (`working`), or wait for something else `doing` names, and no
 // waiter runs among the host's `tasks` (the turn end's background_tasks).

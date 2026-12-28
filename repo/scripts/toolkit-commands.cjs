@@ -25,6 +25,7 @@
 const os = require('node:os');
 const path = require('node:path');
 const { managedScript } = require('./toolkit-user-state.cjs');
+const { quotedPath } = require('./toolkit-canonical-path.cjs');
 
 // Each command the printed list shows, as the user types it, its group and what it does in one
 // line. The list holds only commands a user would type themselves; the phrases in ACTIONS below are
@@ -196,7 +197,7 @@ function takeoverContext({ folder = process.cwd(), environment = process.env, ho
       + 'After the claim, settle its open steps in the playbook\'s one order before any new plan or build, and end as its "The ending" says.';
   }
   if (governance.state === 'UNAVAILABLE') {
-    return `Nothing is started. Run exactly \`node "${managedScript('toolkit-governance.cjs')}" status --json\` in this folder once, then this command once more. `
+    return `Nothing is started. Run exactly \`node ${quotedPath(managedScript('toolkit-governance.cjs'))} status --json\` in this folder once, then this command once more. `
       + `Only if it says this again, tell the user exactly this, then end your turn: "\`controller takeover\` could not check Toolkit's GitHub governance for ${name}, so nothing was started. Type it again in a moment."`;
   }
   if (governance.rule === 'E1') return refuse(`found that ${require('./toolkit-governance-state.cjs').unreadableRepositoryText(governance.reason)} in this folder, so governance cannot be read: restore that file from a good copy, then type it again.`);
@@ -205,7 +206,7 @@ function takeoverContext({ folder = process.cwd(), environment = process.env, ho
   if (governance.reason === 'no-git') return refuse(`${takes} its folder is in no Git repository. Open a chat in the repository's folder and type it there. ${TAKEOVER_SENTENCE}`);
   if (governance.rule === 'R8') return refuse(`${takes} its folder's repository is not on github.com, so Toolkit's GitHub governance is off there. ${TAKEOVER_SENTENCE}`);
   // Off is checked, never taken from the saved answer alone (toolkit-governance-takeover.cjs offCheck).
-  return `Nothing is started. Run exactly \`node "${managedScript('toolkit-governance.cjs')}" takeover-check\` in this folder once; it changes nothing. Where its \`state\` is \`off\`, ${tell(`${takes} Toolkit's GitHub governance is off for ${name}. ${TAKEOVER_SENTENCE}`).replace(/^T/, 't')} `
+  return `Nothing is started. Run exactly \`node ${quotedPath(managedScript('toolkit-governance.cjs'))} takeover-check\` in this folder once; it changes nothing. Where its \`state\` is \`off\`, ${tell(`${takes} Toolkit's GitHub governance is off for ${name}. ${TAKEOVER_SENTENCE}`).replace(/^T/, 't')} `
     + 'For any other state, show the user its `text` exactly as printed instead, change nothing, then end your turn.';
 }
 
@@ -215,13 +216,13 @@ const CONTEXT = Object.freeze({
   refresh: () => 'Treat it exactly as `refresh toolkit`: follow the toolkit-setup skill.',
   env: () => 'Open the env editor: follow the toolkit-env skill and run its `edit` route. Never run the one-key `set` prompt for this phrase, and never print a key value in chat.',
   guide: () => {
-    const command = subcommand => `node "${managedScript('toolkit-governance.cjs')}" ${subcommand}`;
+    const command = subcommand => `node ${quotedPath(managedScript('toolkit-governance.cjs'))} ${subcommand}`;
     return `Show the user Toolkit's governance setup for this repository: the one setup step not done yet where governance is not on, its summary table where it is. Run exactly \`${command('setup')}\` in this repository, then do what its paragraph that starts with \`Agents\` says. That paragraph is for you alone: never show the user any of it. Show them the rest of the output once, as printed, never in a code block of your own, and never summarise, shorten or repeat it. Then stop. Run no other governance subcommand first. `
       + 'Each step asks one question, answered in the user\'s own words or with its letter, such as `1A`; how it shows (text, a card or the end-of-turn box) is the app\'s choice. Their reply, typed or tapped, comes back to you with a one-use ticket and the exact command to send it with; every change to governance or task auto-merge is one pull request for the user to merge. '
       + 'Each step is shown once: after their reply, show only what Toolkit prints (the next step included), and never show a step again unless they type toolkit governance. '
       + 'Never answer for the user.';
   },
-  off: () => `Show the user Toolkit's turn-off for this repository. Run exactly \`node "${managedScript('toolkit-governance.cjs')}" off\` in this repository, then do what its paragraph that starts with \`Agents\` says. That paragraph is for you alone: never show the user any of it. Show them the rest of the output once, as printed, never in a code block of your own. Their reply comes back to you with a one-use ticket and the exact command to send it with. Never answer for the user.`,
+  off: () => `Show the user Toolkit's turn-off for this repository. Run exactly \`node ${quotedPath(managedScript('toolkit-governance.cjs'))} off\` in this repository, then do what its paragraph that starts with \`Agents\` says. That paragraph is for you alone: never show the user any of it. Show them the rest of the output once, as printed, never in a code block of your own. Their reply comes back to you with a one-use ticket and the exact command to send it with. Never answer for the user.`,
   takeover: takeoverContext,
   memory: () => "Follow the Memory tidy section of the toolkit-setup skill for the repository of the folder this chat is open in. Only that repository's controller runs it: in a gate, helper or launched session, say so in one line and stop.",
 });

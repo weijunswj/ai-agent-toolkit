@@ -4,6 +4,7 @@
 // pull request lines of a stacked or rebuilt train, and what happens to each pull request a build or
 // join leaves off, and why join refuses a stacked train. Text only: nothing here reads Git or GitHub.
 const { LandingCommands } = require('./toolkit-landing-commands.cjs'); // its steps' commands, by installed path
+const { quotedPath, quotedWord } = require('./toolkit-canonical-path.cjs');
 const commands = new LandingCommands();
 
 // Build's reason for a member that conflicts, which every reader matches by its start (landing-route.cjs
@@ -38,13 +39,13 @@ const rebuildOf = train => ({ branch: nextBranch(train.branch), replaces: train.
 // The build line that rebuilds from `manifest` as `rebuild` says ({ branch, replaces }), writing the
 // rebuilt manifest back over it (build writes no manifest without --out).
 function rebuildLine(manifest, rebuild) {
-  return commands.train('build', `--manifest ${manifest} --branch ${rebuild.branch} --replaces ${rebuild.replaces} --out ${manifest}`);
+  return commands.train('build', `--manifest ${quotedWord(manifest)} --branch ${rebuild.branch} --replaces ${rebuild.replaces} --out ${quotedWord(manifest)}`);
 }
 
 // How a train main moved past goes on: its own branch takes the new main and a fresh bump (catchup), so the
 // same pull request goes on; where catchup refuses, the rebuild that replaces it.
 const REBUILD_ON_MAIN = 'rebuild the train on main on a new branch (build with --replaces <its pull request>), leaving out any member that no longer merges cleanly onto main';
-const CATCH_UP = (options, branch = "<this train's branch>") => `run catchup on its branch (${commands.train('catchup', `--manifest ${options.manifest || '<its manifest>'} --branch ${branch}`)}) and push it; where catchup refuses, ${REBUILD_ON_MAIN}`;
+const CATCH_UP = (options, branch = "<this train's branch>") => `run catchup on its branch (${commands.train('catchup', `--manifest ${quotedWord(options.manifest || '<its manifest>')} --branch ${branch}`)}) and push it; where catchup refuses, ${REBUILD_ON_MAIN}`;
 const CATCH_UP_FIRST = (branch, options) => `main moved past this train, so it catches up first: ${CATCH_UP(options, branch)}. Then run find again, which says where the pull requests go`;
 // Why land refuses a train whose listed checks passed while GitHub does not call its merge ready (`state`: REST
 // mergeable_state, null when it could not be read), and the way out of each. GitHub can require a check the merged
@@ -64,7 +65,7 @@ function mergeStateLine(state, { pr, head, branch, repository }, options) {
 // closing it is the owner's; its members then board again from find. The old branches stay: deleting a
 // branch is the owner's.
 function replaceSteps(replaced, branch, { stacked, above = [], defaultBranch, manifest }) {
-  const close = `close train #${replaced.pr}, which this train replaces, with ${commands.train('close-replaced', `--manifest ${manifest} --pr <the new train's number>`)}`;
+  const close = `close train #${replaced.pr}, which this train replaces, with ${commands.train('close-replaced', `--manifest ${quotedWord(manifest)} --pr <the new train's number>`)}`;
   return [
     stacked ? `push ${branch} (git push origin ${branch}), open its pull request as below, then ${close}`
       : `push ${branch} (git push origin ${branch}) and open its train pull request (gh pr create --head ${branch} --base ${defaultBranch}, with the body from body), then ${close}`,
@@ -91,7 +92,7 @@ function stackSteps(train, branch, defaultBranch, options) {
   const manifest = options.out || options.manifest;
   return [
     `open this train's pull request against train #${train.pr}'s branch, not ${defaultBranch}: gh pr create --head ${branch} --base ${train.branch} (with the body from body)`,
-    `once train #${train.pr} lands: gh pr edit ${branch} --base ${defaultBranch}, then ${commands.train('catchup', `--manifest ${manifest} --branch ${branch}`)}`,
+    `once train #${train.pr} lands: gh pr edit ${branch} --base ${defaultBranch}, then ${commands.train('catchup', `--manifest ${quotedWord(manifest)} --branch ${branch}`)}`,
   ];
 }
 
@@ -142,7 +143,7 @@ function ownerOkStep({ card, pr, head, manifest, members, blocked, risky = true 
   const typed = `ask them to type "merge ${pr} at ${head}" as a message of its own`;
   const ask = card ? `show them Toolkit's merge card once, with exactly this input (where this chat has no such card, ${typed}): ${JSON.stringify(card)}. ${require('./toolkit-landing-commands.cjs').LandingCommands.card}` : typed;
   let again;
-  try { again = commands.land(`--manifest "${String(manifest).replace(/\\/g, '/')}" --pr ${pr} --head ${head}`); } catch { again = commands.land(`--manifest <that manifest> --pr ${pr} --head ${head}`); }
+  try { again = commands.land(`--manifest ${quotedPath(String(manifest).replace(/\\/g, '/'))} --pr ${pr} --head ${head}`); } catch { again = commands.land(`--manifest <that manifest> --pr ${pr} --head ${head}`); }
   return `${blocked ? 'clear the other problems first, since an OK is for one head only; then ' : ''}give the owner this train's external effects, naming ${risky ? 'RISKY ' : ''}${names}${risky ? '' : ' and why each asks'}, and ${ask}. Once they approve, set "owner_ok" on ${names} in ${manifest} to a link to that answer, then run ${again}`;
 }
 

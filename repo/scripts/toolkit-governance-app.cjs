@@ -14,6 +14,7 @@
 const childProcess = require('node:child_process');
 const path = require('node:path');
 const { resolvePathExecutable } = require('./claude-process-launch.cjs');
+const { quotedPath } = require('./toolkit-canonical-path.cjs');
 
 // The App's one permission list, with its display names and levels. Every workflow narrows its own
 // token to a part of it (a test holds the workflows to it), and the cloud jobs contract names only
@@ -225,7 +226,7 @@ const unknown = state => state.variable === 'unverified' || state.secret === 'un
 // stdin and reads both names back. The names never change, so every repository is found and cleaned
 // the same way.
 function saveCommands(slug, which = 'both', { replace = false } = {}) {
-  const parts = [`node "${SETUP_SCRIPT}" --repo ${slug} --save ${which}`];
+  const parts = [`node ${quotedPath(SETUP_SCRIPT)} --repo ${slug} --save ${which}`];
   if (which !== 'secret') parts.push('--client-id "<Client ID>"');
   if (which !== 'variable') parts.push('--key-file "<key file>.pem"');
   if (replace) parts.push('--replace');
@@ -257,7 +258,7 @@ function manualSteps(slug, which = 'both') {
 // choose): the setup script with this repository and its evidence store filled in. It runs only in
 // the owner's own terminal, so the App's private key never passes through an agent.
 function setupCommand(slug, store = null) {
-  return `node "${SETUP_SCRIPT}" --repo ${slug}${store ? ` --store ${store}` : ''}`;
+  return `node ${quotedPath(SETUP_SCRIPT)} --repo ${slug}${store ? ` --store ${store}` : ''}`;
 }
 // What the owner does after pasting it, as the setup script asks for it.
 const SETUP_STEPS = 'It asks for Enter before it opens GitHub and again before it checks the installation; on GitHub you click Create, then Install. It runs only outside an agent, so the App\'s private key never passes through one.';
