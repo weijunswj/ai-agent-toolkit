@@ -336,3 +336,11 @@ test('a list item that reads many names is read in step with their number', t =>
   const read = hostile.timing(text => c.run(['', 'bash', 'work', text]), names => `H=([k]="${'$abcd'.repeat(names)}"*); cat \${H[k]}`, { startSize: 3, maxSize: 12, minMs: 200 });
   assert.ok(read.ok, read.message);
 });
+
+// Temporary, taken out again with the repair of #2366 row 67.
+test('temporary: where Node spends the time of a long line of open braces', t => {
+  for (const args of [[], ['--no-opt'], ['--regexp-interpret-all'], ['--no-regexp-tier-up'], ['--max-semi-space-size=64']]) {
+    const ran = spawnSync(process.execPath, [...args, require.resolve('./support/long-line-cost.cjs'), ...(args.length ? [] : ['top'])], { encoding: 'utf8', windowsHide: true, timeout: 60000 });
+    t.diagnostic(`${ran.stdout}${ran.error?.message || ran.stderr}`);
+  }
+});
