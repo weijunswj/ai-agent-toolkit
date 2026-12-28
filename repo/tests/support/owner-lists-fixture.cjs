@@ -33,14 +33,14 @@ function controller(t) {
       return out;
     },
     list: () => fx.question(['list']).text,
-    // A message to this chat. A `governance` ticket is what Toolkit's own question made of it first; `rowFirst` is
+    // A message to this chat. A `governance` ticket is what Toolkit's own question made of it first, `over` that it asks nothing now; `rowFirst` is
     // the rare order, the message's row written before the hook ran.
-    prompt(text, { session = SESSION, governance = '', deadline, rowFirst = false } = {}) {
+    prompt(text, { session = SESSION, governance = '', over = false, deadline, rowFirst = false } = {}) {
       const index = fx.rows.length;
       const id = `00000000-0000-4000-8000-${String(index).padStart(12, '0')}`;
       const row = { type: 'user', sessionId: session, promptId: id, timestamp: iso(fx.deps.nowMs ?? NOW), turnPosition: { promptIndex: index, turnIndex: index }, origin: { kind: 'human' }, turnOrigin: 'human', message: { role: 'user', content: text } };
       if (rowFirst) says([row]);
-      const stubGate = { ...gate, PromptHold: class { decide() { return { action: 'pass', ...(governance ? { context: governance } : {}) }; } }, sessionIdOf: () => session };
+      const stubGate = { ...gate, PromptHold: class { decide() { return { action: 'pass', ...(governance ? { context: governance, ...(over ? { over } : {}) } : {}) }; } }, sessionIdOf: () => session };
       const out = promptHook.respond('UserPromptSubmit', { cwd: fx.work, prompt: text, session_id: session, transcript_path: fx.transcript, hook_event_name: 'UserPromptSubmit', prompt_id: id },
         { gate: stubGate, mergeHold: { recordPromptNote: () => ({ count: 0, note: '' }) }, sessionRules: { given: () => null }, environment: {}, nowMs: NOW, deadline, home: fx.home, localAppData: fx.deps.localAppData, governanceState: fx.deps.governanceState });
       if (!rowFirst) says([row]);
