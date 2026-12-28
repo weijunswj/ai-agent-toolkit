@@ -8,6 +8,7 @@ const { spawnSync } = require('node:child_process');
 const test = require('node:test');
 
 const config = require('../scripts/codex-delegation-config.cjs');
+const { quotedPath } = require('../scripts/toolkit-printed-path.cjs');
 
 // Every temp folder a test makes is removed after the file's tests, also when they fail.
 const tempFolders = [];
@@ -592,12 +593,12 @@ test('whole-file proposal validation rejects adversarial security-setting mutati
   }
 });
 
-test('the exact restore command quotes absolute hostile script and metadata paths for PowerShell', () => {
+test('the exact restore command quotes absolute hostile script and metadata paths for PowerShell and Bash', () => {
   const hostile = `C:\\Users\\O'Brien\\A & B;$(bad)\\restore.json`;
   const commands = config.restoreCommands(hostile);
   assert.ok(path.isAbsolute(commands.setup_script_path));
-  assert.match(commands.powershell, new RegExp(config.quotePowerShellArgument(commands.setup_script_path).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
-  assert.match(commands.powershell, /O''Brien/);
+  assert.ok(commands.powershell.startsWith(`node ${quotedPath(commands.setup_script_path)} `));
+  assert.ok(commands.powershell.endsWith(` ${quotedPath(path.resolve(hostile))}`));
   assert.equal(Object.hasOwn(commands, 'posix'), false, 'Windows only: no POSIX restore command');
   assert.doesNotMatch(commands.powershell, /\["/);
 });

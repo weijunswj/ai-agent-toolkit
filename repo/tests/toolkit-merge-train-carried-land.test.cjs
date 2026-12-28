@@ -9,6 +9,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
 const train = require('../scripts/toolkit-merge-train.cjs');
+const { quotedWord } = require('../scripts/toolkit-printed-path.cjs');
 const checkFacts = require('./support/check-facts.cjs');
 const { fixture, MEMBER_BODY } = require('./support/merge-train-fixture.cjs');
 const { buildTrain, read, run, stackedPair } = require('./support/merge-train-carried.cjs');
@@ -108,7 +109,7 @@ const ROWS = [
       }));
       const landing = landWith(f, built, { pulls });
       assert.equal(landing.ok, false);
-      assert.deepEqual(landing.problems, [`#7 is open and not on this train's manifest, but its head ${built.a1.slice(0, 12)} is inside the train (#2's head holds it): GitHub would mark it merged when the train lands without the train counting it. To board it, run find for it alone (node "${TRAIN}" find --pr 7 --out <file>), add the member entry it writes for #7 to the members in ${built.out}, then rebuild the train with it on a new branch (node "${TRAIN}" build --manifest ${built.out} --branch pr-70-r2 --replaces 70 --out ${built.out}), where it boards as carried, and follow build's steps to open that train's pull request and close #70; or close #7 or push its next commit first`]);
+      assert.deepEqual(landing.problems, [`#7 is open and not on this train's manifest, but its head ${built.a1.slice(0, 12)} is inside the train (#2's head holds it): GitHub would mark it merged when the train lands without the train counting it. To board it, run find for it alone (node "${TRAIN}" find --pr 7 --out <file>), add the member entry it writes for #7 to the members in ${built.out}, then rebuild the train with it on a new branch (node "${TRAIN}" build --manifest ${quotedWord(built.out)} --branch pr-70-r2 --replaces 70 --out ${quotedWord(built.out)}), where it boards as carried, and follow build's steps to open that train's pull request and close #70; or close #7 or push its next commit first`]);
     },
   },
   {

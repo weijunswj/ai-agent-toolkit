@@ -10,6 +10,7 @@ const { resolvePathExecutable } = require('./claude-process-launch.cjs');
 const { userStateDirectory } = require('./toolkit-user-state.cjs');
 const cache = require('./toolkit-governance-binding.cjs');
 const { OwnerWords } = require('./toolkit-governance-words.cjs');
+const quotedPath = at => require('./toolkit-printed-path.cjs').quotedPath(at);
 const SCHEMA = 'toolkit.governance-proposals.v1';
 const MARKER = '<!-- toolkit-governance-decision -->';
 const LIMIT = 256 * 1024;
@@ -48,7 +49,7 @@ function missingFiles(files) { return REQUIRED_FILES.filter(name => typeof files
 // The fix is shown on this computer only, so it names the installed commands.
 function cloudFix(cwd) {
   const { scriptCommand } = require('./toolkit-user-state.cjs');
-  return `with this computer's Toolkit checkout on the latest main, run ${scriptCommand('toolkit-cloud-workflows.cjs', `--repo "${String(cwd).replace(/\\/g, '/')}"`)}, commit the copies to the governance pull request, then run the governance check (${scriptCommand('toolkit-governance.cjs', 'check')}) in this repository`;
+  return `with this computer's Toolkit checkout on the latest main, run ${scriptCommand('toolkit-cloud-workflows.cjs', `--repo ${quotedPath(String(cwd).replace(/\\/g, '/'))}`)}, commit the copies to the governance pull request, then run the governance check (${scriptCommand('toolkit-governance.cjs', 'check')}) in this repository`;
 }
 // `root` and `commit` (the Toolkit checkout and the commit to pin) are only for tests.
 // `source` is the Toolkit git checkout to render from (by default this copy, or the managed checkout
@@ -214,7 +215,7 @@ class GovernanceProposals {
     const run = sessionId && EPOCH.test(epoch) ? key(`${sessionId}:${epoch}`) : null;
     const request = value.requests.find(item => item.run === run && ['yes', 'no'].includes(item.answer) && this.#now() - new Date(item.at) >= 0 && this.#now() - new Date(item.at) <= cache.FRESH_MS);
     if (!request) return null;
-    return { kind: 'preparing', ...request, text: `Toolkit: the owner's ${request.answer} is pending for this run. ${request.answer === 'yes' ? `${BANK_ONLY} Show the owner the setup questions again with node "${path.join(__dirname, 'toolkit-governance.cjs')}" setup and build nothing by hand.` : `Prepare and publish one governance decision pull request with node "${path.join(__dirname, 'toolkit-governance.cjs')}" publish --run ${request.run}. Then show its external effects and run its merge in the same turn: Toolkit's merge hold asks the owner. ${CHECKS_RUNNING}`} Governance stays as merged on the default branch.` };
+    return { kind: 'preparing', ...request, text: `Toolkit: the owner's ${request.answer} is pending for this run. ${request.answer === 'yes' ? `${BANK_ONLY} Show the owner the setup questions again with node ${quotedPath(path.join(__dirname, 'toolkit-governance.cjs'))} setup and build nothing by hand.` : `Prepare and publish one governance decision pull request with node ${quotedPath(path.join(__dirname, 'toolkit-governance.cjs'))} publish --run ${request.run}. Then show its external effects and run its merge in the same turn: Toolkit's merge hold asks the owner. ${CHECKS_RUNNING}`} Governance stays as merged on the default branch.` };
   }
   // A failed query is unknown, never "there are no proposals". Closed unmerged PRs end requests.
   // One PR-state read per minute across chats. Claim before I/O, so even a killed hook is throttled.

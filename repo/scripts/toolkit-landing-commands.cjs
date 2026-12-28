@@ -13,6 +13,8 @@
 // Text kept on GitHub or in the evidence store is read on other computers, so it names the script from
 // the Toolkit root (`node <Toolkit>/repo/scripts/...`) instead, as programme-state's own lines do.
 
+const quotedPath = at => require('./toolkit-printed-path.cjs').quotedPath(at);
+
 class LandingCommands {
   #userHome;
 
@@ -29,7 +31,7 @@ class LandingCommands {
   // The programme script, which sits with its skill, the same way.
   programme(args = '') {
     const { managedToolkitFile, PROGRAMME_SCRIPT } = require('./toolkit-user-state.cjs');
-    return `node "${managedToolkitFile(PROGRAMME_SCRIPT, this.#options()).replace(/\\/g, '/')}"${args ? ` ${args}` : ''}`;
+    return `node ${quotedPath(managedToolkitFile(PROGRAMME_SCRIPT, this.#options()).replace(/\\/g, '/'))}${args ? ` ${args}` : ''}`;
   }
 
   // A merge train subcommand; `land` is the allowed exact form. `find` refuses to run without the file
@@ -42,7 +44,7 @@ class LandingCommands {
 
   land(args) { return require('./toolkit-permissions.cjs').allowedCommand('train-land', args, this.#options()); }
 
-  landRefresh(root) { return require('./toolkit-permissions.cjs').allowedCommand('refresh-land', `--repo "${String(root).replace(/\\/g, '/')}" --land-refresh`, this.#options()); }
+  landRefresh(root) { return require('./toolkit-permissions.cjs').allowedCommand('refresh-land', `--repo ${quotedPath(String(root).replace(/\\/g, '/'))} --land-refresh`, this.#options()); }
 
   // The task auto-merge check for one exact head. `bodyFile` is the pull request body as GitHub has it
   // now, saved to a file by its own command first, so this one runs alone.

@@ -10,6 +10,7 @@
 // from any folder: a chat working in another governed repository would else act on that one's programme.
 
 const path = require('node:path');
+const quotedPath = at => require('../../../repo/scripts/toolkit-printed-path.cjs').quotedPath(at);
 
 // The holds the owner's word can lift. With any other hold a takeover cannot go on, so nothing is asked.
 const STOP_CODES = new Set(['OLD_WRITER_ACTIVE', 'STOP_UNREADABLE']);
@@ -19,12 +20,8 @@ const OWNER_CODES = new Set([...STOP_CODES, LANES_UNSAID]);
 // A value inside a double-quoted argument of a command line: no quote, and nothing a shell expands.
 const argument = text => `"${String(text).replace(/["`]/g, '\'').replace(/\$/g, '')}"`;
 
-// A folder as one argument in PowerShell and in Bash: forward slashes on Windows, and single quotes where
-// double quotes would expand a character of it.
-function folder(dir) {
-  const full = process.platform === 'win32' ? path.resolve(dir).replace(/\\/g, '/') : path.resolve(dir);
-  return /["`$]/.test(full) ? `'${full}'` : `"${full}"`;
-}
+// A folder as one argument, with forward slashes on Windows.
+const folder = dir => quotedPath(process.platform === 'win32' ? path.resolve(dir).replaceAll('\\', '/') : path.resolve(dir));
 
 // The programme commands a takeover prints, each in backticks and bound to the repository it ran for:
 // { read, write, script, folder }, a write as the new controller, `script` any other Toolkit script by its path from the
@@ -32,7 +29,7 @@ function folder(dir) {
 function takeoverCommands({ input, repoRoot }) {
   const { managedToolkitFile, programmeCommand } = require('../../../repo/scripts/toolkit-user-state.cjs');
   const at = repoRoot ? ` --repo-root ${folder(repoRoot)}` : '';
-  return { folder: repoRoot ? folder(repoRoot) : '.', script: (file, args) => `\`node "${managedToolkitFile(file).replace(/\\/g, '/')}" ${args}\``,
+  return { folder: repoRoot ? folder(repoRoot) : '.', script: (file, args) => `\`node ${quotedPath(managedToolkitFile(file).replace(/\\/g, '/'))} ${args}\``,
     read: text => `\`${programmeCommand(`${text}${at}`)}\``,
     write: text => `\`${programmeCommand(`${text}${at} --controller --session ${input.session}${input.prefix ? ` --prefix ${input.prefix}` : ''}`)}\`` };
 }

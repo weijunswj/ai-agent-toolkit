@@ -19,6 +19,8 @@ const { captureCodexConfigSnapshot } = require('./codex-delegation-backup.cjs');
 const { backupRoot: codexBackupRoot } = require('./codex-delegation-common.cjs');
 const { installedProblems } = require('./toolkit-installed-files.cjs');
 const { say } = require('./toolkit-secret-words.cjs');
+const quotedPath = at => require('./toolkit-printed-path.cjs').quotedPath(at);
+const quotedWord = at => require('./toolkit-printed-path.cjs').quotedWord(at);
 
 const TOOLKIT_PLUGIN_NAME = 'ai-agent-toolkit';
 const TOOLKIT_MARKETPLACE_NAME = 'ai-agent-toolkit-local';
@@ -737,7 +739,7 @@ function formatWindowsAliasFailure(command, output) {
     return [
       `${command}: ${detail}`,
       '  Known condition: `codex` likely resolved to a non-runnable WindowsApps alias.',
-      `  Use the app-managed CLI at ${WINDOWS_USERPROFILE_CLI_HINT} or pass --codex-cli "${windowsAliasCliCandidate()}".`
+      `  Use the app-managed CLI at ${WINDOWS_USERPROFILE_CLI_HINT} or pass --codex-cli ${quotedPath(windowsAliasCliCandidate())}.`
     ].join('\n');
   }
   return `${command}: ${detail}`;
@@ -1606,7 +1608,7 @@ function usage() {
     '  next step to take, when the record cannot be read or readback shows a state it does not know.',
     '',
     'On Windows, pass the app-managed Codex CLI directly if bare `codex` resolves to WindowsApps:',
-    `  node repo/scripts/setup-codex-toolkit-plugin.cjs --write --codex-cli "${windowsAliasCliCandidate()}"`,
+    `  node repo/scripts/setup-codex-toolkit-plugin.cjs --write --codex-cli ${quotedPath(windowsAliasCliCandidate())}`,
     '',
     'The local repo must expose .agents/plugins/marketplace.json and .codex-plugin/plugin.json.',
     'This script is Codex-only; it never installs or updates Claude Code.'
@@ -1680,7 +1682,7 @@ async function main(argv = process.argv.slice(2), dependencies = {}) {
   if (!state.ok) {
     for (const error of state.errors) say.error(`FAIL: ${error}`);
     say.error('Run with --write to install or update through the supported Codex local marketplace path.');
-    say.error(`Expected commands: ${codexToolkitInstallCommands(options.repoRoot).map((args) => `codex ${args.join(' ')}`).join(' ; ')}`);
+    say.error(`Expected commands: ${codexToolkitInstallCommands(options.repoRoot).map((args) => ['codex', ...args.map(quotedWord)].join(' ')).join(' ; ')}`);
     return 1;
   }
 
@@ -1739,7 +1741,7 @@ function refreshOutOfTime(before, message, setupScript) {
     ...before,
     status: 'refresh-failed',
     kind: 'cut-part-way',
-    errors: [message, `The Toolkit plugin in Codex may be missing or half replaced: ${doubt}. If Codex no longer knows "setup toolkit", run: node "${setupScript}" --write`]
+    errors: [message, `The Toolkit plugin in Codex may be missing or half replaced: ${doubt}. If Codex no longer knows "setup toolkit", run: node ${quotedPath(setupScript)} --write`]
   };
 }
 
