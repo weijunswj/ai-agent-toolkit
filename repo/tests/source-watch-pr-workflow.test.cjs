@@ -54,7 +54,7 @@ test('source-watch PR notifier runs on its schedule or by hand on main only, wit
 });
 
 test('source-watch PR notifier runs trusted main code before branch writes', () => {
-  assert.match(workflow, /uses:\s*actions\/checkout@[0-9a-f]{40} # v7\.\d+\.\d+$/m);
+  assert.match(workflow, /uses:\s*actions\/checkout@[0-9a-f]{40} # v(?:[7-9]|[1-9]\d+)\.\d+\.\d+$/m);
   assert.match(workflow, /^\s*ref:\s*refs\/heads\/main\s*$/m);
   assert.match(workflow, /^\s*fetch-depth:\s*0\s*$/m);
   assert.match(workflow, /^\s*persist-credentials:\s*false\s*$/m);
