@@ -9,84 +9,28 @@
 
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
-const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
 const state = require('../../skills/github-program-reconciler/scripts/programme-state.cjs');
 const cli = require('../../skills/github-program-reconciler/scripts/programme.cjs');
-const { FakeGitHub } = require('./toolkit-programme-fake-github.cjs');
+const { fixture, tmp, removeTemps, PARENT, LIVE, TASK, LANE, VERSION, controller, lane } = require('./support/programme-paint-board.cjs');
 
-const PARENT = 421;
-const LIVE = 423;
-const TASK = 424;
-const LANE = 425;
-const VERSION = '3.9.0';
-const controller = { session: 'controller-1', prefix: 'INT-TK421-' };
-const lane = { session: 'lane-1', prefix: 'INT-TK422-' };
-const { laneSettingsHome } = require('./support/lane-settings.cjs');
-const temps = [];
-const tmp = () => { const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'row-paint-')); temps.push(dir); return dir; };
-test.after(() => { for (const dir of temps) fs.rmSync(dir, { recursive: true, force: true }); });
+test.after(removeTemps);
 
-// A board drawn once by a full pass: #423 under a live G1 gate, #424 queued, #425 delegated to a lane,
-// and `quiet` more queued tasks from #500 on (a larger board).
-function fixture({ quiet = 0 } = {}) {
-  const repository = 'acme/app';
-  const github = new FakeGitHub({ repository, store: 'acme/state-store' });
-  const catalogue = [
-    { issue: LIVE, class: 'COMMITTED', parent: PARENT, order: 1 },
-    { issue: TASK, class: 'COMMITTED', parent: PARENT, order: 2 },
-    { issue: LANE, class: 'COMMITTED', parent: PARENT, order: 3, owner_prefix: lane.prefix },
-    ...Array.from({ length: quiet }, (_, at) => ({ issue: 500 + at, class: 'COMMITTED', parent: PARENT, order: 4 + at })),
-  ];
-  const binding = state.validateBinding({
-    schema: state.SCHEMA.bindingV2, repository, governance: 'enabled', parents: [{ issue: PARENT, record_prefix: 'INT-TK421-' }],
-    store: { kind: 'github', repository: 'acme/state-store', branch: 'main', path: `state/${repository}/` }, required_checks: ['validate'],
-  });
-  github.addIssue(PARENT, { body: '## CURRENT\n' });
-  for (const outcome of catalogue) github.addIssue(outcome.issue, { title: `Task ${outcome.issue}`, parent: PARENT, body: `Task ${outcome.issue}.\n` });
-  const store = new state.StateStore({ transport: github, store: binding.store, now: () => new Date(github.clock).toISOString(), toolkitVersion: VERSION });
-  store.write('parent', PARENT, state.claimDocument(state.newParent({ repository, parentIssue: PARENT, outcomes: catalogue }), controller, {}), { sha: null, previous: null });
-  const live = state.newChild({ repository, outcome: catalogue[0] });
-  Object.assign(live, { lifecycle: 'ACTIVE', next_action: 'Executor: build slice one' });
-  store.write('child', LIVE, live, { sha: null, previous: null });
-  store.write('child', TASK, state.newChild({ repository, outcome: catalogue[1] }), { sha: null, previous: null });
-  store.write('child', LANE, state.newChild({ repository, outcome: catalogue[2] }), { sha: null, previous: null });
-  for (const outcome of catalogue.slice(3)) store.write('child', outcome.issue, state.newChild({ repository, outcome }), { sha: null, previous: null });
-  // Gate starts on several tasks: this computer has 9 lanes, Toolkit's default.
-  // `pauses` holds every wait the painter asked for (no test sleeps); `writesFile`, when a test sets it, is this
-  // computer's hourly count of content writes (programme-row-paint.cjs ContentWrites).
-  const fx = { github, store, binding, output: '', errors: '', lanesHome: laneSettingsHome({ repository, directory: tmp() }), pauses: [], writesFile: null };
-  fx.parent = () => store.read('parent', PARENT).doc;
-  fx.child = n => store.read('child', n).doc;
-  fx.page = n => github.issues.get(n).body;
-  fx.patch = value => { const file = path.join(tmp(), 'patch.json'); fs.writeFileSync(file, JSON.stringify(value)); return file; };
-  fx.run = (argv, as = controller) => {
-    fx.output = '';
-    const deps = { transport: github, binding, originUrl: 'https://github.com/acme/app.git', settingsHome: fx.lanesHome, repoRoot: tmp(), toolkitVersion: VERSION, lockFile: path.join(tmp(), 'pass.lock'),
-      environment: {}, localAppData: tmp(), now: () => new Date(github.clock).toISOString(), pause: ms => { fx.pauses.push(ms); }, ...(fx.writesFile ? { contentWritesFile: fx.writesFile } : {}), stdout: { write: text => { fx.output += text; } }, stderr: { write: text => { fx.errors += text; } } };
-    const session = as ? ['--session', as.session, ...(as.prefix !== controller.prefix ? ['--prefix', as.prefix] : []), '--controller'] : [];
-    cli.main([...argv, ...session, '--json'], deps);
-    return JSON.parse(fx.output.split(/\n(?=\{)/).at(-1));
-  };
-  // A full pass, as the parent's holder runs it; `pageWriter` names which pass it stands for.
-  fx.pass = (pageWriter = 'refresh') => new state.Reconciler({ store, reader: new state.ProgrammeGraphReader({ transport: github, repository }), mutator: new state.GitHubMutator({ transport: github, repository }),
-    binding, writer: controller, toolkitVersion: VERSION, now: () => new Date(github.clock).toISOString(), pageWriter }).run({ apply: true });
-  const first = fx.pass();
-  assert.equal(first.holds.length, 0, JSON.stringify(first.holds));
-  return fx;
-}
-
-// The calls a command made after its own state write: every call after the last one to the task's
-// stored document (its write's read-back), up to the handover refresh every write already ends with
-// (it starts by reading the parent document, then the task's, again; the painter's own read of the
-// parent's fence is followed by its edits).
+// The painter's calls after a command's own state write: every call after the last one to the task's stored document
+// (its write's read-back), but the handover file's. Those start by reading the parent document, then the task's, again
+// (the painter's own read of the parent's fence is not followed by the task's), go on to the file's read or write, and
+// end with the file's read-back.
 function afterWrite(fx, before, issue) {
   const calls = fx.github.calls.slice(before);
   const write = calls.findIndex(call => call.method === 'PUT' && call.path.endsWith(`issue-${issue}.json`));
   const start = calls.findIndex((call, at) => at > write && call.path.includes(`issue-${issue}.json`)) + 1;
-  const end = calls.findIndex((call, at) => at >= start && call.path.includes(`parent-${PARENT}.json`) && calls[at + 1]?.path.includes(`issue-${issue}.json`));
-  return calls.slice(start, end === -1 ? calls.length : end);
+  const file = call => call.path.includes(`/handover/issue-${issue}.md`);
+  const from = calls.findIndex((call, at) => at >= start && call.path.includes(`parent-${PARENT}.json`) && calls[at + 1]?.path.includes(`issue-${issue}.json`));
+  if (from === -1) return calls.slice(start);
+  const put = calls.findIndex((call, at) => at > from && call.method === 'PUT' && file(call));
+  const to = put === -1 ? calls.findIndex((call, at) => at > from && file(call)) : put;
+  return [...calls.slice(start, from), ...(to === -1 ? [] : calls.slice(to + 1).filter(call => !file(call)))];
 }
 const edits = (calls, issue) => calls.filter(call => call.method === 'PATCH' && call.path === `repos/acme/app/issues/${issue}`);
 // The revisions a page shows, read from its own markers (the line each drawing carries).

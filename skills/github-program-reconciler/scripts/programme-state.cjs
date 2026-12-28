@@ -5201,18 +5201,25 @@ class GitHubTransport {
     const last = statuses.at(-1);
     const rest = stdout.slice(last.index);
     const split = rest.search(/\r?\n\r?\n/);
-    const text = split === -1 ? '' : rest.slice(split).replace(/^\r?\n\r?\n/, '');
+    const headers = Object.fromEntries(rest.slice(0, split === -1 ? rest.length : split).split(/\r?\n/).slice(1)
+      .map(line => /^([^:]+):\s*(.*)$/.exec(line)).filter(Boolean).map(match => [match[1].toLowerCase(), match[2].trim()]));
+    return GitHubTransport.answer({ status: Number(last[1]), headers, text: split === -1 ? '' : rest.slice(split).replace(/^\r?\n\r?\n/, '') });
+  }
+
+  // One answer of GitHub's, as every caller reads it, from its status, its headers (names in small letters) and its text.
+  static answer({ status, headers, text }) {
     let json = null;
     if (text.trim()) {
       try { json = JSON.parse(text); }
       catch { json = { message: text.trim().slice(0, 300) }; }
     }
-    const headers = Object.fromEntries(rest.slice(0, split === -1 ? rest.length : split).split(/\r?\n/).slice(1)
-      .map(line => /^([^:]+):\s*(.*)$/.exec(line)).filter(Boolean).map(match => [match[1].toLowerCase(), match[2].trim()]));
     // The rate-limit headers ride along for the sweep's request budget without changing the answer
     // every other caller compares, prints or stores.
-    return Object.defineProperty({ status: Number(last[1]), json }, 'headers', { value: headers, enumerable: false });
+    return Object.defineProperty({ status, json }, 'headers', { value: headers, enumerable: false });
   }
+
+  // The same for a call made without `gh` (programme-side-calls.cjs GitHubThread).
+  response(parts) { return GitHubTransport.answer(parts); }
 
   graphql(query, variables) {
     const response = this.request('POST', 'graphql', { query, variables });
@@ -5326,6 +5333,11 @@ class StateStore {
     // Per document this process wrote: the blob its write replaced and the version it wrote.
     // GitHub can serve the replaced version on a branch read made right after the write.
     this.ownWrites = new Map();
+    // Called with { kind, number, doc, commit } once GitHub answered a document's write, before it is read back: the
+    // caller starts the reads that come after a save beside that read-back (programme-save-tail.cjs).
+    this.alongside = null;
+    // The commit `verify` saw the branch at (snapshotReads).
+    this.seenHead = null;
   }
 
   docPath(kind, number) {
@@ -5345,13 +5357,32 @@ class StateStore {
 
   journalPath(issue, name) { return `${this.journalDir(issue)}/${name}`; }
 
+  // The requests a caller may start ahead (programme-side-calls.cjs), each as the reader below it sends it.
+  branchRead() { return ['GET', `repos/${this.store.repository}/branches/${encodeURIComponent(this.store.branch)}`]; }
+  verifyReads() { return [['GET', `repos/${this.store.repository}`], this.branchRead()]; }
+  treeRead(ref, extra = null) {
+    const dir = this.store.path.replace(/\/$/, '');
+    const [owner, name] = this.store.repository.split('/');
+    return ['POST', 'graphql', {
+      query: `query stateSnapshot($owner:String!,$name:String!,$directory:String!${extra ? ',$extra:String!' : ''}){repository(owner:$owner,name:$name){snapshot:object(expression:$directory){... on Tree{entries{name oid type object{... on Blob{text isTruncated}}}}}${extra ? ' extra:object(expression:$extra){... on Blob{oid text isTruncated}}' : ''}}}`,
+      variables: { owner, name, directory: `${ref}:${dir}`, ...(extra ? { extra: `${ref}:${dir}/${extra}` } : {}) },
+    }];
+  }
+  // A snapshot's branch read, and its documents at the commit this command last saw the branch at. When the branch
+  // moved since, the snapshot asks for another commit and that answer is never taken.
+  snapshotReads() { return [this.branchRead(), ...(this.seenHead ? [this.treeRead(this.seenHead)] : [])]; }
+  pathRead(docPath, ref = null) { return ['GET', `${this.encodedContents(docPath)}?ref=${encodeURIComponent(ref || this.store.branch)}`]; }
+  documentReads(kind, number) { return [this.pathRead(this.docPath(kind, number))]; }
+  journalReads(issue) { return [this.pathRead(this.journalDir(issue))]; }
+
   // The store must exist, be private and be writable, and the branch must exist. No fallback store.
   // A signed-in account's read shows its push access. An App installation token's read does not
   // reliably show the token's own access (it may omit `permissions` or report every value false), so
   // the cloud sweep skips that one check: its workflow minted the token with Contents write for this
   // one store, and the sweep lease's write, which comes before any state is saved, proves it.
   verify() {
-    const repo = this.transport.request('GET', `repos/${this.store.repository}`);
+    const [ofRepository, ofBranch] = this.verifyReads();
+    const repo = this.transport.request(...ofRepository);
     // In a cloud session a refused or hidden store is most often one not attached to the session, not
     // a wrong store, so the advice is to wait for the owner's computer, never to pick another store.
     if (this.cloudSession && [401, 403, 404].includes(repo.status)) {
@@ -5362,8 +5393,9 @@ class StateStore {
       : repo.json.private !== true ? 'it is not private'
         : !writable ? 'this account cannot write to it' : null;
     if (reason) throw new ProgrammeError('STATE_STORE_UNVERIFIED', `The state store ${this.store.repository} was not used because ${reason}. Choose a private repository you can write to in .github/toolkit-programme.json.`);
-    const branch = this.transport.request('GET', `repos/${this.store.repository}/branches/${encodeURIComponent(this.store.branch)}`);
+    const branch = this.transport.request(...ofBranch);
     if (branch.status !== 200) throw new ProgrammeError('STATE_STORE_UNVERIFIED', `The state store branch ${this.store.branch} could not be read (${branch.status}).`);
+    this.seenHead = isSha(branch.json?.commit?.sha) ? branch.json.commit.sha : null;
     return true;
   }
 
@@ -5382,11 +5414,7 @@ class StateStore {
   // in `files` under that relative name, and is absent when the commit has no such file.
   readTree(ref, { texts = true, extra = null } = {}) {
     const dir = this.store.path.replace(/\/$/, '');
-    const [owner, name] = this.store.repository.split('/');
-    const response = this.transport.request('POST', 'graphql', {
-      query: `query stateSnapshot($owner:String!,$name:String!,$directory:String!${extra ? ',$extra:String!' : ''}){repository(owner:$owner,name:$name){snapshot:object(expression:$directory){... on Tree{entries{name oid type object{... on Blob{text isTruncated}}}}}${extra ? ' extra:object(expression:$extra){... on Blob{oid text isTruncated}}' : ''}}}`,
-      variables: { owner, name, directory: `${ref}:${dir}`, ...(extra ? { extra: `${ref}:${dir}/${extra}` } : {}) },
-    });
+    const response = this.transport.request(...this.treeRead(ref, extra));
     if (response.status === 401) throw new ProgrammeError('GH_AUTH', 'GitHub rejected the sign-in.');
     const repo = response.json?.data?.repository;
     if (response.status === 200 && !response.json?.errors?.length && repo) {
@@ -5448,7 +5476,7 @@ class StateStore {
   // compare-and-swap checks. A document that cannot be used holds only when it is read. `extra` (see
   // readTree) is kept on the snapshot, so a re-read after a race reads the same file again.
   readSnapshot({ extra = null } = {}) {
-    const branch = this.transport.request('GET', `repos/${this.store.repository}/branches/${encodeURIComponent(this.store.branch)}`);
+    const branch = this.transport.request(...this.branchRead());
     if (branch.status !== 200) throw ghFailure(branch, `Reading the state branch ${this.store.branch}`);
     const head = branch.json?.commit?.sha;
     const tree = branch.json?.commit?.commit?.tree?.sha;
@@ -5593,7 +5621,7 @@ class StateStore {
   // Reads the branch, or a fixed commit when `ref` is given. A branch read that still shows the
   // version this process's own write replaced returns the written version instead.
   readPath(docPath, kind, ref = null) {
-    const response = this.transport.request('GET', `${this.encodedContents(docPath)}?ref=${encodeURIComponent(ref || this.store.branch)}`);
+    const response = this.transport.request(...this.pathRead(docPath, ref));
     const own = ref ? null : this.ownWrites.get(docPath);
     if (own && (response.status === 404 ? own.replaced === null : response.status === 200 && response.json?.sha === own.replaced)) {
       return { doc: clone(own.doc), sha: own.sha };
@@ -5674,7 +5702,7 @@ class StateStore {
   // (422) is STATE_CONFLICT. `put` is the caller's record of how far this one write got, whatever is
   // thrown: `sent` (a request may have gone out), `refused` (GitHub answered that it wrote nothing),
   // `commit` (the commit GitHub answered with) and `verified` (read back as written).
-  putVerified(docPath, kind, text, sha, message, put = {}) {
+  putVerified(docPath, kind, text, sha, message, put = {}, answered = null) {
     put.sent = true;
     let response;
     try {
@@ -5701,6 +5729,7 @@ class StateStore {
     const commit = response.json?.commit?.sha;
     const blob = response.json?.content?.sha;
     if (!commit || !blob) throw new ProgrammeError('STATE_READBACK_MISMATCH', `${docPath} was written but GitHub returned no commit to read it back from.`);
+    answered?.(commit);
     const readback = this.readPath(docPath, kind, commit);
     if (!readback.doc || canonicalText(readback.doc) !== text || readback.sha !== blob) {
       throw new ProgrammeError('STATE_READBACK_MISMATCH', `${docPath} did not read back as written.`);
@@ -5718,7 +5747,7 @@ class StateStore {
 
   listJournals(issue) {
     const dir = this.journalDir(issue);
-    const response = this.transport.request('GET', `${this.encodedContents(dir)}?ref=${encodeURIComponent(this.store.branch)}`);
+    const response = this.transport.request(...this.pathRead(dir));
     if (response.status === 404) return [];
     if (response.status !== 200 || !Array.isArray(response.json)) throw ghFailure(response, `Listing ${dir}`);
     return response.json.filter(entry => entry?.type === 'file').map(entry => {
@@ -5823,19 +5852,23 @@ class StateStore {
   // when the file is too large for the request), an absent folder as no files; null when GitHub
   // refused the request, so the caller reads over REST.
   journalFolders(issues) {
-    const [owner, name] = this.store.repository.split('/');
-    const variables = { owner, name };
-    issues.forEach((issue, index) => { variables[`e${index}`] = `${this.store.branch}:${this.journalDir(issue)}`; });
-    const fields = issues.map((issue, index) => `j${index}:object(expression:$e${index}){... on Tree{entries{name type object{... on Blob{text isTruncated}}}}}`).join(' ');
-    const response = this.transport.request('POST', 'graphql', {
-      query: `query journalTimes($owner:String!,$name:String!,${issues.map((issue, index) => `$e${index}:String!`).join(',')}){repository(owner:$owner,name:$name){${fields}}}`,
-      variables,
-    });
+    const response = this.transport.request(...this.journalFoldersRead(issues));
     if (response.status === 401) throw new ProgrammeError('GH_AUTH', 'GitHub rejected the sign-in.');
     const repo = response.json?.data?.repository;
     if (response.status !== 200 || response.json?.errors?.length || !repo) return null;
     return new Map(issues.map((issue, index) => [issue, (repo[`j${index}`]?.entries || []).filter(entry => entry.type === 'blob')
       .map(entry => ({ name: entry.name, text: entry.object?.isTruncated || typeof entry.object?.text !== 'string' ? null : entry.object.text }))]));
+  }
+
+  journalFoldersRead(issues) {
+    const [owner, name] = this.store.repository.split('/');
+    const variables = { owner, name };
+    issues.forEach((issue, index) => { variables[`e${index}`] = `${this.store.branch}:${this.journalDir(issue)}`; });
+    const fields = issues.map((issue, index) => `j${index}:object(expression:$e${index}){... on Tree{entries{name type object{... on Blob{text isTruncated}}}}}`).join(' ');
+    return ['POST', 'graphql', {
+      query: `query journalTimes($owner:String!,$name:String!,${issues.map((issue, index) => `$e${index}:String!`).join(',')}){repository(owner:$owner,name:$name){${fields}}}`,
+      variables,
+    }];
   }
 
   // Writes a journal only when something besides its timestamp changed.
@@ -5867,7 +5900,8 @@ class StateStore {
     doc.volatile = { written_at: this.now(), ...(this.toolkitVersion ? { toolkit: this.toolkitVersion } : {}) };
     assertValid(kind, doc);
     return this.putVerified(this.docPath(kind, number), kind, canonicalText(doc), sha,
-      `programme state: ${kind === 'parent' ? 'parent' : 'issue'}-${number} revision ${doc.revision}${refreshMark(writer)}`, put);
+      `programme state: ${kind === 'parent' ? 'parent' : 'issue'}-${number} revision ${doc.revision}${refreshMark(writer)}`, put,
+      this.alongside && (commit => this.alongside({ kind, number, doc, commit })));
   }
 
   // Read, authorise, change and write with compare-and-swap. On a conflict the change is re-applied
@@ -6313,11 +6347,17 @@ class BranchStateStore extends StateStore {
   // The private store must be private, readable and writable. The bound repository is checked by
   // bindRepository; the branch itself by the read path.
   verify() { return this.private.verify(); }
+  verifyReads() { return this.private.verifyReads(); }
+  // A document here is joined from the branch, its checkpoint and its sidecar, so none is started ahead.
+  documentReads() { return []; }
+  snapshotReads() { return []; }
 
 
   // Journals stay in the private store, unchanged.
   journalDir(issue) { return this.private.journalDir(issue); }
   journalPath(issue, name) { return this.private.journalPath(issue, name); }
+  journalReads(issue) { return this.private.journalReads(issue); }
+  journalFoldersRead(issues) { return this.private.journalFoldersRead(issues); }
   listJournals(issue) { return this.private.listJournals(issue); }
   journalListings(issues) { return this.private.journalListings(issues); }
   readJournal(issue, name) { return this.private.readJournal(issue, name); }
@@ -6899,11 +6939,12 @@ class ProgrammeGraphReader {
   // The account whose pull requests this controller acts on (own-account.cjs, #1934): in the cloud sweep
   // the repository's owner (cloudOwnerAccount), else the signed-in user, read once. A read that fails is an unknown account, which every reader of it treats as fail closed; an
   // expired sign-in still stops the pass.
+  accountRead() { return ['GET', 'user']; }
   ownAccount() {
     if (this.account) return this.account;
     const { OwnAccount, accountOfUser } = require('./own-account.cjs');
     if (this.cloudOwner !== null) return (this.account = this.cloudOwnerAccount(OwnAccount));
-    const response = this.transport.request('GET', 'user');
+    const response = this.transport.request(...this.accountRead());
     if (response.status === 401) throw new ProgrammeError('GH_AUTH', 'GitHub rejected the sign-in.');
     return (this.account = accountOfUser(response));
   }
@@ -6962,8 +7003,10 @@ class ProgrammeGraphReader {
     return repo.private === false ? 'public' : repo.visibility === 'internal' ? 'internal' : 'private';
   }
 
+  issueRead(number) { return ['GET', `repos/${this.repository}/issues/${number}`]; }
+
   issue(number) {
-    const response = this.transport.request('GET', `repos/${this.repository}/issues/${number}`);
+    const response = this.transport.request(...this.issueRead(number));
     if (response.status === 404 || response.status === 410) return null;
     if (response.status !== 200) throw ghFailure(response, `Reading issue ${number}`);
     return this.issueFacts(response.json, number);
@@ -7218,12 +7261,14 @@ class ProgrammeGraphReader {
 
   // The refresh graph shares the discovery budget across lists, reference batches and detail reads.
   // Closed PRs are sorted by update time so a newly closed old PR cannot fall behind a watermark.
+  pullsRead(status, page = 1) { return ['GET', `repos/${this.repository}/pulls?state=${status}&per_page=100&sort=updated&direction=desc&page=${page}`]; }
+
   graphPullRequests(status, spend, watermark = null) {
     const all = [];
     const cutoff = status === 'closed' && watermark ? Date.parse(watermark) - 5 * 60000 : null;
     for (let page = 1; page <= LIST_PAGE_GUARD; page += 1) {
       spend();
-      const response = this.transport.request('GET', `repos/${this.repository}/pulls?state=${status}&per_page=100&sort=updated&direction=desc&page=${page}`);
+      const response = this.transport.request(...this.pullsRead(status, page));
       if (response.status !== 200) throw ghFailure(response, 'Reading programme PR history');
       if (!Array.isArray(response.json)) throw new ProgrammeError('PR_DISCOVERY_INCOMPLETE', 'The PR list was not readable.');
       for (const pr of response.json) {
@@ -12743,10 +12788,11 @@ function originSlug(url) {
 
 // The repository is the `origin` remote, confirmed by GitHub's own name for it. The binding file
 // must name the same repository and cannot override it.
+const repositoryRead = origin => ['GET', `repos/${origin}`];
 function bindRepository({ transport, originUrl, binding }) {
   const origin = originSlug(originUrl);
   if (!origin) throw new ProgrammeError('REPO_IDENTITY_MISMATCH', 'The origin remote is not a GitHub repository.');
-  const response = transport.request('GET', `repos/${origin}`);
+  const response = transport.request(...repositoryRead(origin));
   if (response.status !== 200) throw ghFailure(response, `Reading ${origin}`);
   const live = response.json.full_name;
   if (live.toLowerCase() !== origin.toLowerCase() || live.toLowerCase() !== binding.repository.toLowerCase()) {
@@ -12768,7 +12814,7 @@ module.exports = Object.freeze({
   recordReturn, consumeReturn, readyTasks, blockedTask, blockedTasks, foldJournals, validateJournal, currentGateAccepted, completionAccepted, applyPatch, noteOpenRows, refuseNewLegacy, legacyMigrationPatch, pickOrder, liveCycles, blockedCycles, cycleText, lanesInUse, freeLanePick, lanePickRow, tasksAhead, heldTasks, laneHeld, rowVariants, laneChores, controllerChore, CONTROLLER_CHORES, prerequisiteWaits, explainQueue, queueDueText, dependencyCycles, NOW_IN_PROGRESS, NOW_NEXT_UP, NOW_ON_HOLD, NOW_BLOCKED, QUIET_HOURS, AGENT_UAT_HOURS, boardFacts, BoardFactsReader, journalsNeeded, jobsOf, taskBand, liveWork, workLive, blockerRecheckDue, waitFindingOpen, WAIT_FINDING_CODES, statusCell, waitingCell, taskStarted, gateSessionLive, gateSessionRecorded, graphOrder, isFinished, findingCodeProblems, RETIRED_FINDING_CODES,
   uatLineReader, closeCandidates, graphRow, queueCell, shownRevisions, pageAhead, pageWriteDecision, PAGE_WRITERS, frozenTask, CURRENT_BLOCK_NAME, completedAt, lastUpdatedAt, sgtMinute, newestBlockVersion, versionNewer, normalizeBlockBody,
   evaluateChecks, frozenPage, titleCell, pageTitles, ownerWaits, waitsOnBlocker, OWED_UAT_STATES, uatOwer, agentUatUnstarted, agentUatsOwed, unstartedAgentUats, renderParentBlockBody, renderChildBlockBody, renderTraceBlockBody, renderCurrentBlockBody, renderRowsBlockBody, setRows, ROWS_BLOCK_NAME, renderBlock, blockDigest, findStateBlock, upsertStateBlock, upsertTraceBlock,
-  orderMoves, intentId, describeEffect, resolveExecutable, isGitHubHost, originSlug, bindRepository,
+  orderMoves, intentId, describeEffect, resolveExecutable, isGitHubHost, originSlug, repositoryRead, bindRepository,
   RELEASE_UPDATES, runReleaseUpdates, SECRET_SHAPES, screenSecrets, keyNames, referencedIssues, FINDING_CODES, ATTENTION_KEEP, ATTENTION_LIMIT, ATTENTION_KEPT_LIMIT, KEPT_ACK_HOURS, findingId, foldAttention, foldList, attentionEntries, parentAttentionWrite, writeParentAttention, settleQueueFinding, settleFinding, attentionFolds, factsReady, answerFinding, withNextAction, ackOverdue, ACK_DUE_HOURS, ACK_DUE_MAX_HOURS, ownerNext, ATTENTION_NOTE_LIMIT, DUE_TIME, attentionCounts, attentionLine, openFindings, cacheNet, findingText, attentionDigest, bodySizeDiagnostics,
   RefreshBudget, REFRESH_BUDGET_MS, PASS_BUDGETS, PAGE_RESERVE_MS, END_RESERVE_MS, AGAIN_RESERVE_MS, validatePassDiagnostics,
   ProgrammeInventory, INVENTORY_CLASSES, INVENTORY_DEADLINE_MS, registeredParents,

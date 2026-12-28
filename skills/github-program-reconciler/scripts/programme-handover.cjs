@@ -15,6 +15,7 @@
 const { ProgrammeError } = require('./resolve-executable.cjs');
 const { MAIN } = require('./programme-jobs.cjs');
 const { leftOut, standing } = require('./writer-standing.cjs');
+const { readAhead, beginWrite } = require('./programme-side-calls.cjs');
 const { plainLine: titleLine } = require('../../../repo/scripts/toolkit-needs-you-merge.cjs');
 
 const USAGE = 'Usage: programme.cjs handover --issue <n> [--gate G0|G1|G2|controller] [--plan <https url>] [--evidence <https url>]... [--note <text>] [--apply] [--json] [--repo-root <dir>]';
@@ -75,10 +76,15 @@ function pathOf(reader, issue, parentIssue) {
   return chain;
 }
 
+// The requests this file reads a task with, as a caller may start them ahead (programme-side-calls.cjs).
+const commentsRead = (repository, issue, page = 1) => ['GET', `repos/${repository}/issues/${issue}/comments?per_page=100&page=${page}`];
+const fileRead = (store, file, ref = store.branch) => ['GET', `repos/${store.repository}/contents/${encodePath(file)}?ref=${encodeURIComponent(ref)}`];
+const privateRead = store => ['GET', `repos/${store.repository}`];
+
 function comments(transport, repository, issue) {
   const all = [];
   for (let page = 1; page < 100; page += 1) {
-    const response = transport.request('GET', `repos/${repository}/issues/${issue}/comments?per_page=100&page=${page}`);
+    const response = transport.request(...commentsRead(repository, issue, page));
     if (response.status !== 200 || !Array.isArray(response.json)) throw new ProgrammeError('GH_FAILED', `Reading the comments of #${issue} failed (${response.status}).`);
     all.push(...response.json);
     if (response.json.length < 100) break;
@@ -167,7 +173,7 @@ function renderHandover(facts) {
 }
 
 function readFile(transport, store, file) {
-  const response = transport.request('GET', `repos/${store.repository}/contents/${encodePath(file)}?ref=${encodeURIComponent(store.branch)}`);
+  const response = transport.request(...fileRead(store, file));
   if (response.status === 404) return { text: null, sha: null };
   if (response.status !== 200 || response.json?.encoding !== 'base64') throw new ProgrammeError('GH_FAILED', `Reading ${file} failed (${response.status}).`);
   return { text: Buffer.from(response.json.content, 'base64').toString('utf8'), sha: response.json.sha };
@@ -175,26 +181,63 @@ function readFile(transport, store, file) {
 
 // The store must be private before any handover file is written to it.
 function checkPrivate(transport, store) {
-  const repo = transport.request('GET', `repos/${store.repository}`);
+  const repo = transport.request(...privateRead(store));
   if (repo.status !== 200) throw new ProgrammeError('GH_FAILED', `Reading the store ${store.repository} failed (${repo.status}).`);
   if (repo.json?.private !== true) throw new ProgrammeError('STORE_NOT_PRIVATE', `The store ${store.repository} is not private, so no handover file was written.`);
 }
 
-// Written only to a private store (checked here unless `checked` says this run checked it already),
-// against the version read, and read back at the commit it made.
-function writeFile(transport, store, file, text, previous, { checked = false } = {}) {
-  if (!checked) checkPrivate(transport, store);
-  const response = transport.request('PUT', `repos/${store.repository}/contents/${encodePath(file)}`, {
-    message: `programme handover: ${file.split('/').pop()}`, content: Buffer.from(text, 'utf8').toString('base64'), branch: store.branch, ...(previous.sha ? { sha: previous.sha } : {}),
-  });
-  if (response.status === 409 || (response.status === 422 && !previous.sha)) throw new ProgrammeError('STATE_CONFLICT', `${file} moved since it was read; run handover again.`);
-  if (response.status < 200 || response.status >= 300) throw new ProgrammeError('GH_FAILED', `Writing ${file} failed (${response.status}).`);
-  const commit = response.json?.commit?.sha;
-  const readback = commit ? transport.request('GET', `repos/${store.repository}/contents/${encodePath(file)}?ref=${encodeURIComponent(commit)}`) : null;
-  if (readback?.status !== 200 || Buffer.from(readback.json.content || '', 'base64').toString('utf8') !== text) {
-    throw new ProgrammeError('STATE_READBACK_MISMATCH', `${file} did not read back as written.`);
+// One file's write to a store the caller checked is private (checkPrivate), against the version read, in the steps a
+// caller may do other work between: made, it is on its way; `answered` waits for GitHub's answer; `finish` reads the
+// file back at the commit the write made and gives that commit. Either throws why the file does not count as written.
+class FileWrite {
+  constructor(transport, store, file, text, previous) {
+    Object.assign(this, { transport, store, file, text, previous, commit: null });
+    this.answer = beginWrite(transport, 'PUT', `repos/${store.repository}/contents/${encodePath(file)}`, {
+      message: `programme handover: ${file.split('/').pop()}`, content: Buffer.from(text, 'utf8').toString('base64'), branch: store.branch, ...(previous.sha ? { sha: previous.sha } : {}),
+    });
   }
-  return commit;
+
+  answered() {
+    if (this.commit) return;
+    const { file, previous } = this;
+    const response = this.answer();
+    if (response.status === 409 || (response.status === 422 && !previous.sha)) throw new ProgrammeError('STATE_CONFLICT', `${file} moved since it was read; run handover again.`);
+    if (response.status < 200 || response.status >= 300) throw new ProgrammeError('GH_FAILED', `Writing ${file} failed (${response.status}).`);
+    this.commit = response.json?.commit?.sha;
+    if (!this.commit) throw new ProgrammeError('STATE_READBACK_MISMATCH', `${file} did not read back as written.`);
+    readAhead(this.transport, [fileRead(this.store, file, this.commit)]);
+  }
+
+  finish() {
+    this.answered();
+    const readback = this.transport.request(...fileRead(this.store, this.file, this.commit));
+    if (readback?.status !== 200 || Buffer.from(readback.json.content || '', 'base64').toString('utf8') !== this.text) {
+      throw new ProgrammeError('STATE_READBACK_MISMATCH', `${this.file} did not read back as written.`);
+    }
+    return this.commit;
+  }
+}
+
+// A task's file on its way after a state write (HandoverKeeper.begin). What stops it is kept until `finish` says it, so it
+// never stops the work beside it.
+class FileTurn {
+  constructor(start) {
+    this.failed = null;
+    this.write = null;
+    this.step(() => { this.write = start(); });
+  }
+
+  step(run) { if (!this.failed) try { run(); } catch (error) { this.failed = error; } }
+
+  answered() { this.step(() => this.write?.answered()); }
+
+  // { outcome: 'WRITTEN' | 'NOOP' }, or { outcome: 'FAILED', reason }.
+  finish() {
+    this.step(() => this.write?.finish());
+    if (!this.failed) return { outcome: this.write ? 'WRITTEN' : 'NOOP' };
+    if (!this.failed.code) throw this.failed;
+    return { outcome: 'FAILED', reason: `${this.failed.code}: ${this.failed.message}` };
+  }
 }
 
 // The recent tagged decisions on an issue, newest first, as the lines of RECENT DECISIONS: those by accounts that
@@ -402,22 +445,34 @@ class HandoverKeeper {
     return issue === binding.parent_issue ? parentFile(this.context, args, this.state, parentDoc, now) : taskFile(this.context, args, this.state, this.history, parentDoc, now, known);
   }
 
+  // The file's write, started when it differs: { text, write }, `write` a FileWrite or null. Throws what a read threw.
+  start(issue, options = {}) {
+    const { binding, transport } = this.context;
+    const { text, earlier } = this.render(issue, options);
+    if (sameText(earlier.text, text)) return { text, write: null };
+    // One privacy check per keeper: a refresh pass writes up to five files with one.
+    if (!this.checked) { checkPrivate(transport, binding.store); this.checked = true; }
+    return { text, write: new FileWrite(transport, binding.store, handoverPath(binding.store, issue), text, earlier) };
+  }
+
   // Writes the file when it differs: { outcome: 'WRITTEN' | 'NOOP', commit, text }. Throws what the read
   // or write threw.
   write(issue, options = {}) {
-    const { binding, transport } = this.context;
-    const { text, earlier } = this.render(issue, options);
-    if (sameText(earlier.text, text)) return { outcome: 'NOOP', commit: null, text };
-    // One privacy check per keeper: a refresh pass writes up to five files with one.
-    if (!this.checked) { checkPrivate(transport, binding.store); this.checked = true; }
-    return { outcome: 'WRITTEN', commit: writeFile(transport, binding.store, handoverPath(binding.store, issue), text, earlier, { checked: true }), text };
+    const { text, write } = this.start(issue, options);
+    return write ? { outcome: 'WRITTEN', commit: write.finish(), text } : { outcome: 'NOOP', commit: null, text };
   }
 
-  // After a state write: never undoes it and never stops the command. { outcome, reason? }.
-  refresh(issue, options = {}) {
-    try { return { outcome: this.write(issue, options).outcome }; }
-    catch (error) { if (!error.code) throw error; return { outcome: 'FAILED', reason: `${error.code}: ${error.message}` }; }
+  // The requests a task's file reads after a state write, for a caller to start ahead.
+  reads(issue) {
+    const { binding, repository, store } = this.context;
+    return [...store.documentReads('parent', binding.parent_issue), ...store.documentReads('child', issue), new this.state.ProgrammeGraphReader({ transport: this.context.transport, repository }).issueRead(issue),
+      commentsRead(repository, issue), fileRead(binding.store, handoverPath(binding.store, issue)), privateRead(binding.store)];
   }
+
+  // After a state write: never undoes it and never stops the command. `refresh` gives { outcome, reason? }; `begin` the
+  // same in steps (FileTurn).
+  begin(issue, options = {}) { return new FileTurn(() => this.start(issue, options).write); }
+  refresh(issue, options = {}) { return this.begin(issue, options).finish(); }
 }
 
 function command(argv, deps, out, openContext) {

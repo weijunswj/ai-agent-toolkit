@@ -43,6 +43,7 @@ const path = require('node:path');
 const state = require('./programme-state.cjs');
 const { byNumber } = require('./programme-queue-numbers.cjs');
 const { rateLimited } = require('./required-checks.cjs');
+const { readsOnly } = require('./programme-side-calls.cjs');
 
 // A graph row: Task, Child #, Status, Waiting on, Last Updated and Queue #. A row of an older layout
 // (no Queue #) does not read, so the painter leaves that page to the pass, which draws the new layout.
@@ -158,11 +159,7 @@ class ContentWrites {
   }
 
   // Whether a request is a content write: any request but a read, a GraphQL query being a read and a mutation not.
-  static counts(method, endpoint, body) {
-    const verb = String(method || '').toUpperCase();
-    if (verb === 'GET' || verb === 'HEAD') return false;
-    return endpoint !== 'graphql' || /^\s*mutation\b/.test(String(body?.query || ''));
-  }
+  static counts(method, endpoint, body) { return !readsOnly(method, endpoint, body); }
 
   record() {
     try {
@@ -188,7 +185,7 @@ class ContentWrites {
     return Object.assign(Object.create(transport), { request: (method, endpoint, body, options) => {
       if (ContentWrites.counts(method, endpoint, body)) this.record();
       return transport.request(method, endpoint, body, options);
-    } });
+    }, ...(typeof transport.begin === 'function' ? { begin: (...call) => { if (ContentWrites.counts(...call)) this.record(); return transport.begin(...call); } } : {}) });
   }
 }
 
@@ -200,7 +197,9 @@ class RowPainter {
   // checkpoint journals); `writer` is the session that made the write; `version` the Toolkit version
   // that draws the blocks; `now` the command's clock (ISO text); `pause` waits a number of milliseconds;
   // `contentWrites` is this computer's count of content writes (ContentWrites), null where none is kept.
-  constructor({ transport, repository, store, writer, version, now, pause = waitMs, contentWrites = null }) {
+  // `beside` is the command's other work after its save (programme-save-tail.cjs), null where there is none.
+  constructor({ transport, repository, store, writer, version, now, pause = waitMs, contentWrites = null, beside = null }) {
+    this.beside = beside;
     this.transport = transport;
     this.repository = repository;
     this.store = store;
@@ -214,6 +213,15 @@ class RowPainter {
     // Why GitHub stopped this command's drawing, once it refused an edit or refused a page read under a
     // rate limit: no further edit or page read is sent, rather than retrying into the limit.
     this.stopped = null;
+  }
+
+  // The requests paintTask makes before it edits a page, for a caller to start ahead (programme-side-calls.cjs): the
+  // newest checkpoint times, both pages and the parent's fence. None for a writer who draws nothing.
+  static reads({ store, repository, issue, child, parentDoc, writer }) {
+    const outcome = (parentDoc.outcomes || []).find(entry => entry.issue === issue);
+    if (!outcome || !writer || !state.isHolder(parentDoc, writer)) return [];
+    return [...(state.journalsNeeded(outcome, child).length ? [store.journalFoldersRead([issue])] : []),
+      RowPainter.pagesRead(repository, [issue, parentDoc.parent_issue]), ...store.documentReads('parent', parentDoc.parent_issue)];
   }
 
   // After a write to task `issue`: its STATE block and its row, from `child` (the document just
@@ -422,9 +430,12 @@ class RowPainter {
       if (sameText(plan.next, page.body)) { result.outcome = { outcome: 'UNCHANGED' }; continue; }
       if (fenced === null) fenced = state.isHolder(this.store.read('parent', parentDoc.parent_issue).doc, this.writer);
       if (!fenced) { result.outcome = { outcome: 'NOT_DRAWN', detail: holderChanged().detail }; continue; }
+      // Everything this drawing reads is read: the work beside it may write now.
+      this.beside?.beforeEdits();
       if (this.stopped || !send(result.entry.number, plan.next)) { result.outcome = { outcome: 'NOT_DONE', detail: this.stopped }; plan.mark = true; continue; }
       written.push(result);
     }
+    this.beside?.afterEdits();
     if (written.length) {
       const back = this.readPages(written.map(result => result.entry.number), READ_BACK_EDITS);
       // A page that shows this edit while its edit list does not yet: read again after a wait. A page read over REST
@@ -495,6 +506,13 @@ class RowPainter {
     }
   }
 
+  static pagesRead(repository, numbers, edits = 0) {
+    const [owner, name] = repository.split('/');
+    const history = edits ? ` userContentEdits(first:${edits}) { nodes { diff } }` : '';
+    const fields = numbers.map(number => `i${number}: issueOrPullRequest(number:${number}) { __typename ... on Issue { number title body state closedAt${history} } }`).join(' ');
+    return ['POST', 'graphql', { query: `query paintPages($owner:String!,$name:String!){repository(owner:$owner,name:$name){${fields}}}`, variables: { owner, name } }];
+  }
+
   // The pages, in one GraphQL request: Map(number -> { number, title, body, state, closed_at }), a
   // number that is not an issue left out; with `edits`, each page also carries the texts of its newest
   // edits, newest first (`edits`, null for an edit GitHub keeps no text of). A request GitHub refuses under
@@ -504,10 +522,7 @@ class RowPainter {
     const pages = new Map();
     if (this.stopped) return pages;
     const unique = [...new Set(numbers)];
-    const [owner, name] = this.repository.split('/');
-    const history = edits ? ` userContentEdits(first:${edits}) { nodes { diff } }` : '';
-    const fields = unique.map(number => `i${number}: issueOrPullRequest(number:${number}) { __typename ... on Issue { number title body state closedAt${history} } }`).join(' ');
-    const response = this.transport.request('POST', 'graphql', { query: `query paintPages($owner:String!,$name:String!){repository(owner:$owner,name:$name){${fields}}}`, variables: { owner, name } });
+    const response = this.transport.request(...RowPainter.pagesRead(this.repository, unique, edits));
     if (response.status === 401) throw new state.ProgrammeError('GH_AUTH', 'GitHub rejected the sign-in.');
     if (rateLimited({ status: response.status, message: response.json?.message, headers: response.headers, errors: response.json?.errors })) {
       this.stopped = `GitHub refused the page read (${response.status}) under its rate limit; the next pass draws the page`;
