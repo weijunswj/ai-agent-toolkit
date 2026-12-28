@@ -6,7 +6,7 @@ const path = require('node:path');
 const HANDOVER = 'https://github.com/example.test/store/blob/main/state/handover/issue-12.md';
 const ROOT = process.env.A2A_SOURCE_ROOT || path.resolve(__dirname, '../..');
 const state = require(path.join(ROOT, 'skills/github-program-reconciler/scripts/programme-state.cjs'));
-const { pageFixture } = require('./support/programme-page-fixture.cjs');
+const { BLOCKS, drawnBlock, pageFixture } = require('./support/programme-page-fixture.cjs');
 
 test('B-T1: the parent owns three capital H1 headings in order and settles', () => {
   const f = pageFixture(state, { count: 2 });
@@ -427,4 +427,22 @@ test('a long comment history on a large page posts no index comments and links o
   const pages = f.github.commentsOf(12).filter(comment => comment.body.includes('<!-- decision-trace-index -->'));
   assert.equal(pages.length, 0, 'nothing pages into index comments');
   assert.equal(f.make().run({ apply: true }).summary, 'No changes');
+});
+
+// Which text counts as a drawn block: [page, what stands outside its blocks]. A block that cannot be read for certain is text like any other.
+for (const [name, page, right] of [
+  ['one block', `a\n${BLOCKS[0]}\nb\n`, 'a\n\nb\n'],
+  ['blocks in another order than their names are looked for', `${BLOCKS[2]}\na\n${BLOCKS[0]}\n${BLOCKS[1]}\nb`, '\na\n\n\nb'],
+  ['a block at the very end, no line break', `a\n${BLOCKS[1]}`, 'a\n'],
+  ['nothing but a block', BLOCKS[0], ''],
+  ['line breaks as Windows writes them', `a\r\n${BLOCKS[0].replace(/\n/g, '\r\n')}\r\nb\r\n`, 'a\r\n\r\nb\r\n'],
+  ['a block that never ends', `a\n${BLOCKS[0].split('\n').slice(0, 3).join('\n')}\nb\n`, null],
+  ['the same block twice', `${BLOCKS[0]}\na\n${BLOCKS[0]}\n`, null],
+  ['a block begun inside another', `${BLOCKS[1].replace('Same text', BLOCKS[0].split('\n')[0])}\na\n`, null],
+  ['a block of a name nobody draws', `a\n${drawnBlock('OTHER', '# X')}\nb\n`, null],
+  ['no text', '', ''],
+]) test(`break list: what is a drawn block | ${name}`, () => {
+  const { outsideBlocks, withoutBlocks } = require(path.join(ROOT, 'skills/github-program-reconciler/scripts/programme-page-layout.cjs'));
+  assert.equal(withoutBlocks(page), right ?? page);
+  assert.equal(outsideBlocks(page).map(([start, end]) => page.slice(start, end)).join(''), right ?? page);
 });

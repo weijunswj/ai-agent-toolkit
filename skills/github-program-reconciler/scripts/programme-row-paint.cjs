@@ -43,7 +43,7 @@ const path = require('node:path');
 const state = require('./programme-state.cjs');
 const { byNumber } = require('./programme-queue-numbers.cjs');
 const { rateLimited } = require('./required-checks.cjs');
-const { readAhead, readsOnly } = require('./programme-joined-reads.cjs');
+const { readAhead, readLatest, readsOnly } = require('./programme-joined-reads.cjs');
 
 // A graph row: Task, Child #, Status, Waiting on, Last Updated and Queue #. A row of an older layout
 // (no Queue #) does not read, so the painter leaves that page to the pass, which draws the new layout.
@@ -215,11 +215,17 @@ class RowPainter {
     this.stopped = null;
   }
 
-  // The request for the newest checkpoint times paintTask reads, for a caller to make ahead (programme-joined-reads.cjs).
-  // None for a writer who draws nothing.
-  static reads({ store, issue, child, parentDoc, writer }) {
+  // What paintTask reads, for a caller to make ahead (programme-joined-reads.cjs): the newest checkpoint times where its
+  // row needs them, and what its first edit stands on. None for a writer who draws nothing.
+  static reads({ store, repository, issue, child, parentDoc, writer }) {
     const outcome = (parentDoc.outcomes || []).find(entry => entry.issue === issue);
-    return outcome && writer && state.isHolder(parentDoc, writer) && state.journalsNeeded(outcome, child).length ? store.early.toReadJournals([issue]) : [];
+    if (!outcome || !writer || !state.isHolder(parentDoc, writer)) return [];
+    return [...(state.journalsNeeded(outcome, child).length ? store.early.toReadJournals([issue]) : []), ...RowPainter.beforeEdit({ store, repository, issue, parentDoc })];
+  }
+
+  // The two pages, and the parent document that says who holds it now.
+  static beforeEdit({ store, repository, issue, parentDoc }) {
+    return [RowPainter.pagesRead(repository, [issue, parentDoc.parent_issue]), ...store.early.toRead('parent', parentDoc.parent_issue)];
   }
 
   // After a write to task `issue`: its STATE block and its row, from `child` (the document just
@@ -234,9 +240,10 @@ class RowPainter {
     const wanted = state.journalsNeeded(outcome, child).map(assignment => ({ issue, assignment }));
     const times = wanted.length ? this.store.journalTimes(wanted) : new Map();
     const journals = new Map([[issue, new Map(wanted.map(({ assignment }) => [assignment, times.get(`${issue}:${assignment}`) ?? null]))]]);
-    // The handover file is drawn first, so that the pages and the parent's fence are the last thing read before an edit.
+    // The handover file is drawn first, so that the pages and the parent's fence are the last thing read before an edit:
+    // the ones that came with the save's read-back, unless anything had to be asked for since.
     this.tail?.drawFile();
-    readAhead(this.transport, [RowPainter.pagesRead(this.repository, [issue, parentNumber]), ...this.store.early.toRead('parent', parentNumber)]);
+    readLatest(this.transport, RowPainter.beforeEdit({ store: this.store, repository: this.repository, issue, parentDoc }));
     const pages = this.readPages([issue, parentNumber]);
     const taskPage = pages.get(issue) || null;
     const plans = [
@@ -441,8 +448,15 @@ class RowPainter {
     }
     if (written.length) {
       const numbers = written.map(result => result.entry.number);
-      readAhead(this.transport, [RowPainter.pagesRead(this.repository, numbers, READ_BACK_EDITS), ...(this.tail?.besideReadBack() || [])]);
-      const back = this.readPages(numbers, READ_BACK_EDITS);
+      // The file's own check of its store rides with every read-back, a late one's too: it is good only while that is the
+      // newest call, so the file never goes out on an answer from before the last read.
+      const readBack = wanted => {
+        const beside = this.tail?.besideReadBack() || [];
+        readAhead(this.transport, [RowPainter.pagesRead(this.repository, wanted, READ_BACK_EDITS), ...beside]);
+        readLatest(this.transport, beside);
+        return this.readPages(wanted, READ_BACK_EDITS);
+      };
+      const back = readBack(numbers);
       // A page that shows this edit while its edit list does not yet: read again after a wait. A page read over REST
       // (readPages) carries no edit list, so nothing about it can be checked or waited for.
       const listLate = result => {
@@ -454,7 +468,7 @@ class RowPainter {
         if (!late.length) break;
         this.pause(LIST_WAIT_MS);
         // A re-read GraphQL did not answer comes over REST with no edit list, which proves nothing: the late page stands.
-        for (const [number, page] of this.readPages(late, READ_BACK_EDITS)) if (Array.isArray(page.edits)) back.set(number, page);
+        for (const [number, page] of readBack(late)) if (Array.isArray(page.edits)) back.set(number, page);
       }
       for (const result of written) {
         let page = back.get(result.entry.number) || null;

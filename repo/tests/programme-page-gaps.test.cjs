@@ -13,7 +13,7 @@ const load = name => require(path.join(SCRIPTS, name));
 
 // People by name: [association the App reads, permission here]. `left` could write once; `gone` is a login GitHub does not know.
 const PEOPLE = { owner: ['OWNER', 502], quiet: ['CONTRIBUTOR', 'write'], passer: ['CONTRIBUTOR', 'read'], failed: ['CONTRIBUTOR', 502], down: ['NONE', 503], left: ['NONE', 'none'], gone: ['NONE', null], ghost: ['NONE'] };
-const BOT = { login: 'helper[bot]', userType: 'Bot', association: 'NONE' };
+const BOT = { login: 'helper[bot]', type: 'Bot', association: 'NONE' };
 const by = name => (name === 'bot' ? BOT : { login: name, association: PEOPLE[name][0] });
 const permit = github => { for (const [login, [, permission]] of Object.entries(PEOPLE)) if (permission !== undefined) github.permissions.set(login, permission); return github; };
 const say = (fx, name, body, issue = TASK) => { fx.later(MINUTE); return fx.github.addComment(issue, { body, createdAt: fx.now(), ...by(name) }); };

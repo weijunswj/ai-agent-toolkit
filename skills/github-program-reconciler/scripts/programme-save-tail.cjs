@@ -7,10 +7,12 @@
 //
 // The order that matters is kept, and only reads share a call. A check that stands right before a write is read right
 // before that write:
-// 1. GitHub answered the document's write: its read-back and the reads the file needs are one call. A save that does not
-//    read back stops the command there, before a page or the file is written.
-// 2. The file is drawn (`drawFile`), before the painter reads the pages and the holder together and edits.
-// 3. The page edits go out one by one and are read back, with the file's own check of its store beside (`besideReadBack`).
+// 1. GitHub answered the document's write: its read-back, the reads the file needs, the pages and the holder are one
+//    call. A save that does not read back stops the command there, before a page or the file is written.
+// 2. The file is drawn (`drawFile`). The painter then edits, on the pages and the holder of that call while it is the
+//    newest one; where anything was asked for since, it reads both again first (programme-joined-reads.cjs `latest`).
+// 3. The page edits go out one by one and are read back, with the file's own check of its store beside (`besideReadBack`),
+//    asked again with every re-read of a page.
 // 4. `finish` writes the file, last, against the version read in 1. A document saved since the file was drawn (the
 //    painter marks a page it could not draw) has it drawn again first.
 
@@ -42,9 +44,9 @@ class SaveTail {
     this.#write = null;
     if (kind !== 'child' || number !== this.#issue || this.#started) return;
     this.#started = true;
-    const { store, transport, parentDoc, writer } = this.#context;
+    const { store, transport, repository, parentDoc, writer } = this.#context;
     readAhead(transport, [store.reads.path(store.docPath(kind, number), commit),
-      ...(parentDoc ? RowPainter.reads({ store, issue: number, child: doc, parentDoc, writer }) : []),
+      ...(parentDoc ? RowPainter.reads({ store, repository, issue: number, child: doc, parentDoc, writer }) : []),
       ...(this.#keeper ? this.#keeper.reads(number) : []), ...this.#also()]);
   }
 
