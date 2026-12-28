@@ -43,6 +43,7 @@ const path = require('node:path');
 const state = require('./programme-state.cjs');
 const { byNumber } = require('./programme-queue-numbers.cjs');
 const { rateLimited } = require('./required-checks.cjs');
+const { readAhead, readsOnly } = require('./programme-joined-reads.cjs');
 
 // A graph row: Task, Child #, Status, Waiting on, Last Updated and Queue #. A row of an older layout
 // (no Queue #) does not read, so the painter leaves that page to the pass, which draws the new layout.
@@ -158,11 +159,7 @@ class ContentWrites {
   }
 
   // Whether a request is a content write: any request but a read, a GraphQL query being a read and a mutation not.
-  static counts(method, endpoint, body) {
-    const verb = String(method || '').toUpperCase();
-    if (verb === 'GET' || verb === 'HEAD') return false;
-    return endpoint !== 'graphql' || /^\s*mutation\b/.test(String(body?.query || ''));
-  }
+  static counts(method, endpoint, body) { return !readsOnly(method, endpoint, body); }
 
   record() {
     try {
@@ -200,7 +197,9 @@ class RowPainter {
   // checkpoint journals); `writer` is the session that made the write; `version` the Toolkit version
   // that draws the blocks; `now` the command's clock (ISO text); `pause` waits a number of milliseconds;
   // `contentWrites` is this computer's count of content writes (ContentWrites), null where none is kept.
-  constructor({ transport, repository, store, writer, version, now, pause = waitMs, contentWrites = null }) {
+  // `tail` is what the command does after its save (programme-save-tail.cjs), null for one with nothing more to do.
+  constructor({ transport, repository, store, writer, version, now, pause = waitMs, contentWrites = null, tail = null }) {
+    this.tail = tail;
     this.transport = transport;
     this.repository = repository;
     this.store = store;
@@ -216,6 +215,13 @@ class RowPainter {
     this.stopped = null;
   }
 
+  // The request for the newest checkpoint times paintTask reads, for a caller to make ahead (programme-joined-reads.cjs).
+  // None for a writer who draws nothing.
+  static reads({ store, issue, child, parentDoc, writer }) {
+    const outcome = (parentDoc.outcomes || []).find(entry => entry.issue === issue);
+    return outcome && writer && state.isHolder(parentDoc, writer) && state.journalsNeeded(outcome, child).length ? store.early.toReadJournals([issue]) : [];
+  }
+
   // After a write to task `issue`: its STATE block and its row, from `child` (the document just
   // written) and `parentDoc` (the parent document the write was authorised against).
   paintTask({ issue, child, parentDoc }) {
@@ -228,6 +234,9 @@ class RowPainter {
     const wanted = state.journalsNeeded(outcome, child).map(assignment => ({ issue, assignment }));
     const times = wanted.length ? this.store.journalTimes(wanted) : new Map();
     const journals = new Map([[issue, new Map(wanted.map(({ assignment }) => [assignment, times.get(`${issue}:${assignment}`) ?? null]))]]);
+    // The handover file is drawn first, so that the pages and the parent's fence are the last thing read before an edit.
+    this.tail?.drawFile();
+    readAhead(this.transport, [RowPainter.pagesRead(this.repository, [issue, parentNumber]), ...this.store.early.toRead('parent', parentNumber)]);
     const pages = this.readPages([issue, parentNumber]);
     const taskPage = pages.get(issue) || null;
     const plans = [
@@ -426,7 +435,9 @@ class RowPainter {
       written.push(result);
     }
     if (written.length) {
-      const back = this.readPages(written.map(result => result.entry.number), READ_BACK_EDITS);
+      const numbers = written.map(result => result.entry.number);
+      readAhead(this.transport, [RowPainter.pagesRead(this.repository, numbers, READ_BACK_EDITS), ...(this.tail?.besideReadBack() || [])]);
+      const back = this.readPages(numbers, READ_BACK_EDITS);
       // A page that shows this edit while its edit list does not yet: read again after a wait. A page read over REST
       // (readPages) carries no edit list, so nothing about it can be checked or waited for.
       const listLate = result => {
@@ -495,6 +506,13 @@ class RowPainter {
     }
   }
 
+  static pagesRead(repository, numbers, edits = 0) {
+    const [owner, name] = repository.split('/');
+    const history = edits ? ` userContentEdits(first:${edits}) { nodes { diff } }` : '';
+    const fields = numbers.map(number => `i${number}: issueOrPullRequest(number:${number}) { __typename ... on Issue { number title body state closedAt${history} } }`).join(' ');
+    return ['POST', 'graphql', { query: `query paintPages($owner:String!,$name:String!){repository(owner:$owner,name:$name){${fields}}}`, variables: { owner, name } }];
+  }
+
   // The pages, in one GraphQL request: Map(number -> { number, title, body, state, closed_at }), a
   // number that is not an issue left out; with `edits`, each page also carries the texts of its newest
   // edits, newest first (`edits`, null for an edit GitHub keeps no text of). A request GitHub refuses under
@@ -504,10 +522,7 @@ class RowPainter {
     const pages = new Map();
     if (this.stopped) return pages;
     const unique = [...new Set(numbers)];
-    const [owner, name] = this.repository.split('/');
-    const history = edits ? ` userContentEdits(first:${edits}) { nodes { diff } }` : '';
-    const fields = unique.map(number => `i${number}: issueOrPullRequest(number:${number}) { __typename ... on Issue { number title body state closedAt${history} } }`).join(' ');
-    const response = this.transport.request('POST', 'graphql', { query: `query paintPages($owner:String!,$name:String!){repository(owner:$owner,name:$name){${fields}}}`, variables: { owner, name } });
+    const response = this.transport.request(...RowPainter.pagesRead(this.repository, unique, edits));
     if (response.status === 401) throw new state.ProgrammeError('GH_AUTH', 'GitHub rejected the sign-in.');
     if (rateLimited({ status: response.status, message: response.json?.message, headers: response.headers, errors: response.json?.errors })) {
       this.stopped = `GitHub refused the page read (${response.status}) under its rate limit; the next pass draws the page`;
