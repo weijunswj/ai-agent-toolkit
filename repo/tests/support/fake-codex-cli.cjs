@@ -10,6 +10,7 @@ const { spawnSync } = require('node:child_process');
 
 const repoRoot = path.resolve(__dirname, '..', '..', '..');
 const setup = require('../../scripts/setup-codex-toolkit-plugin.cjs');
+const { SHARED_FOLDERS, placeCopy, sharedCopy } = require('./installed-copy.cjs');
 
 function tmpRoot() {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'codex-toolkit-plugin-'));
@@ -20,39 +21,12 @@ function writeJson(filePath, value) {
   fs.writeFileSync(filePath, `${JSON.stringify(value, null, 2)}\n`, 'utf8');
 }
 
-function copyPath(sourcePath, targetPath, { materialiseSkills = false } = {}) {
-  if (!fs.existsSync(sourcePath)) return;
-  const stat = fs.statSync(sourcePath);
-  if (stat.isDirectory()) {
-    if (path.basename(sourcePath) === 'skills' && !materialiseSkills) {
-      try {
-        fs.mkdirSync(path.dirname(targetPath), { recursive: true });
-        fs.symlinkSync(sourcePath, targetPath, process.platform === 'win32' ? 'junction' : 'dir');
-        return;
-      } catch (error) {
-        if (error.code !== 'EEXIST') throw error;
-      }
-    }
-    fs.cpSync(sourcePath, targetPath, { recursive: true });
-  } else if (stat.isFile()) {
-    fs.mkdirSync(path.dirname(targetPath), { recursive: true });
-    fs.copyFileSync(sourcePath, targetPath);
-  }
-}
-
-function copyPackageFingerprint(sourceRoot, cacheRoot, options = {}) {
-  for (const relPath of setup.CACHE_FINGERPRINT_PATHS) {
-    copyPath(path.join(sourceRoot, ...relPath.split('/')), path.join(cacheRoot, ...relPath.split('/')));
-  }
-  for (const relDir of setup.CACHE_FINGERPRINT_DIRS) {
-    copyPath(path.join(sourceRoot, ...relDir.split('/')), path.join(cacheRoot, ...relDir.split('/')), options);
-  }
-}
-
 function writeInstalledCache(codexHome, options = {}) {
   const version = options.version || setup.EXPECTED_TOOLKIT_VERSION;
   const root = path.join(codexHome, 'plugins', 'cache', 'ai-agent-toolkit-local', 'ai-agent-toolkit', version);
-  copyPackageFingerprint(repoRoot, root, { materialiseSkills: options.readableBundle === true });
+  // Codex reads no file behind a link, so a test of what it reads takes a whole copy of its own (readableBundle).
+  // The scripts are its own in every case: many tests break one.
+  placeCopy(sharedCopy(), root, options.readableBundle ? SHARED_FOLDERS : ['repo/scripts']);
   // A plain copy is what Codex installs by itself: no Windows hook launchers or runtime metadata.
   if (process.platform === 'win32' && !options.plain) setup.prepareInstalledSessionStart(root);
   if (version !== setup.EXPECTED_TOOLKIT_VERSION) {
@@ -94,6 +68,7 @@ function writeFakeCodex(codexHome, options = {}) {
 
 const fs = require('node:fs');
 const path = require('node:path');
+const { SHARED_FOLDERS, placeCopy } = require(${JSON.stringify(require.resolve('./installed-copy.cjs'))});
 
 const codexHome = process.env.CODEX_HOME;
 const statePath = path.join(codexHome, 'state.json');
@@ -179,39 +154,14 @@ function writeJson(value) {
   process.stdout.write(JSON.stringify(value, null, 2) + '\\n');
 }
 
-function copyPath(sourcePath, targetPath) {
-  if (!fs.existsSync(sourcePath)) return;
-  const stat = fs.statSync(sourcePath);
-  if (stat.isDirectory()) {
-    if (path.basename(sourcePath) === 'skills') {
-      try {
-        fs.mkdirSync(path.dirname(targetPath), { recursive: true });
-        fs.symlinkSync(sourcePath, targetPath, process.platform === 'win32' ? 'junction' : 'dir');
-        return;
-      } catch (error) {
-        if (error.code !== 'EEXIST') throw error;
-      }
-    }
-    fs.cpSync(sourcePath, targetPath, { recursive: true });
-  } else if (stat.isFile()) {
-    fs.mkdirSync(path.dirname(targetPath), { recursive: true });
-    fs.copyFileSync(sourcePath, targetPath);
-  }
-}
-
-function copyPackageFingerprint(repoRoot, cacheRoot) {
-  const files = ${JSON.stringify(setup.CACHE_FINGERPRINT_PATHS)};
-  const dirs = ${JSON.stringify(setup.CACHE_FINGERPRINT_DIRS)};
-  for (const relPath of files) copyPath(path.join(repoRoot, ...relPath.split('/')), path.join(cacheRoot, ...relPath.split('/')));
-  for (const relPath of dirs) copyPath(path.join(repoRoot, ...relPath.split('/')), path.join(cacheRoot, ...relPath.split('/')));
-}
-
 function installCache(repoRoot, withoutHooks, withoutScript) {
   const root = path.join(codexHome, 'plugins', 'cache', 'ai-agent-toolkit-local', 'ai-agent-toolkit', ${JSON.stringify(expectedToolkitVersion)});
   // Publish the finished cache in one rename so a concurrent setup poll never sees a partial cache.
   const staging = root + '.staging';
   fs.rmSync(staging, { recursive: true, force: true });
-  copyPackageFingerprint(repoRoot, staging);
+  // A source that a test made may change after this, so its copy shares nothing with it.
+  if (sameRoot(repoRoot, ${JSON.stringify(repoRoot)})) placeCopy(${JSON.stringify(sharedCopy())}, staging, withoutScript ? ['repo/scripts'] : []);
+  else placeCopy(repoRoot, staging, SHARED_FOLDERS);
   if (withoutHooks) {
     fs.writeFileSync(path.join(staging, '.codex-plugin', 'hooks', 'hooks.json'), JSON.stringify({ hooks: {} }, null, 2) + '\\n');
   }
@@ -526,6 +476,8 @@ function treeDigest(root) {
         stack.push(absPath);
       } else if (entry.isFile()) {
         entries.push(`${relPath}:${crypto.createHash('sha256').update(fs.readFileSync(absPath)).digest('hex')}`);
+      } else {
+        entries.push(`${relPath}:link:${fs.readlinkSync(absPath)}`);
       }
     }
   }
@@ -647,7 +599,6 @@ module.exports = {
   PLUGIN_REMOVE_CALL,
   bindingScenario,
   describeRun,
-  copyPackageFingerprint,
   readFakeState,
   repoRoot,
   runSetupVerify,

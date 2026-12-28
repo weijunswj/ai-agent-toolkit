@@ -3,7 +3,8 @@
 
 // Sets the Toolkit version in one step: writes version.json (the one version source) and the four
 // plugin manifests hosts read, then refreshes the generated surfaces that carry the version
-// (managed-block markers, the README contract block and the published-surface baseline).
+// (managed-block markers, the README contract block and the published-surface baseline) and the list of files setup
+// compares an installed copy by. A file that list's reader cannot follow stops the bump with its name.
 // The merging agent runs --next on the PR branch at merge time, after merging main and only when the
 // landing route says the pull request lands alone (toolkit-lone-landing.cjs refuses it otherwise), to fold the
 // PR's changelog fragments and set each readers gate the branch adds or changes to the version it picks.
@@ -31,6 +32,7 @@ const MANIFEST_REL_PATHS = Object.freeze([
   '.claude-plugin/plugin.json',
 ]);
 const REFRESH_COMMANDS = Object.freeze([
+  ['repo/scripts/toolkit-installed-files.cjs', '--write'],
   ['repo/scripts/sync-agent-instruction-shims.cjs', '--write'],
   ['repo/scripts/sync-repo-doc-contract.cjs', '--write'],
   ['repo/scripts/audit-published-surfaces.cjs', '--write-baseline'],

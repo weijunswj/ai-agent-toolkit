@@ -14,6 +14,7 @@ const { FRAGMENT, NOTES, SKILL, gitCopy, withParser } = require('./support/versi
 const { readersFirstProblems } = require('../scripts/toolkit-readers-first.cjs');
 const { TOOLKIT_VERSION, VERSION_REL_PATH, readToolkitVersion } = require('../scripts/toolkit-version.cjs');
 const { MANIFEST_REL_PATHS, bumpNext } = require('../scripts/bump-version.cjs');
+const { LIST_REL_PATH } = require('../scripts/toolkit-installed-files.cjs');
 const { CHANGELOG_REL_PATH, changelogAt, changelogHeadings, nextVersion, topChangelogVersion, versionProblems } = require('../scripts/toolkit-version-at-merge.cjs');
 
 const repoRoot = path.resolve(__dirname, '..', '..');
@@ -284,6 +285,15 @@ test('red-first: the real --next bump that moves a gate, and eject\'s revert of 
       .replace(`-const FREEZE_REASONS_READERS_SINCE = '${old}';`, `-const FREEZE_REASONS_READERS_SINCE = '${TOOLKIT_VERSION}';`)
       .replace(`+const FREEZE_REASONS_READERS_SINCE = '${becomes}';`, `+const FREEZE_REASONS_READERS_SINCE = '${value}';`) } : file));
     assert.equal(trainBumpFiles(offFrom), false, `a bump up that moves a gate off the old version to ${value}`);
+  }
+  // The bump also writes the list of files setup compares an installed copy by: paths in it, beside a moved version.
+  const listed = (...lines) => ({ filename: LIST_REL_PATH, status: 'modified', patch: `@@ -9,1 +9,${lines.length + 1} @@\n     "repo/scripts/a.cjs",\n${lines.join('\n')}` });
+  const withList = (...lines) => trainBumpFiles([...bump.filter(file => file.filename !== LIST_REL_PATH), listed(...lines)]);
+  assert.equal(withList('+    "repo/scripts/new.cjs",', '-    "repo/scripts/old.cjs",'), true, 'a path in, a path out');
+  assert.equal(trainBumpFiles([listed('-    "repo/scripts/old.cjs",')]), false, 'the list alone, with no version moved');
+  assert.equal(trainBumpFiles([...bump.filter(file => file.filename !== LIST_REL_PATH), { filename: LIST_REL_PATH, status: 'removed' }]), false, 'the list removed');
+  for (const line of ['+    "../outside.cjs",', '+  "files": [],', '-  "note": "Written by a script."', '+    "repo/scripts/a.cjs", "repo/scripts/b.cjs",', '+    "repo/scripts/a.cjs" // kept']) {
+    assert.equal(withList('+    "repo/scripts/new.cjs",', line), false, line);
   }
 });
 

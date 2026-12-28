@@ -13,6 +13,7 @@ const { SETTING_NAMES, remoteGroupRefusal } = require('./toolkit-push-destinatio
 const { OwnAccount } = require('../../skills/github-program-reconciler/scripts/own-account.cjs');
 const { VERSION_REL_PATH, SEMVER } = require('./toolkit-version.cjs');
 const { MANIFEST_REL_PATHS } = require('./bump-version.cjs');
+const { LIST_REL_PATH } = require('./toolkit-installed-files.cjs');
 const { LEVELS, CHANGELOG_REL_PATH, FRAGMENT_DIR_REL_PATH, PROJECTS_SKILL_REL_PATH,
   nextVersion, headingOf, topChangelogVersion, fragmentProblems, foldFragments } = require('./toolkit-version-at-merge.cjs');
 
@@ -154,6 +155,8 @@ class PrRebumpOperation {
     return { status: contained ? 'unchanged' : 'eligible', main, head, base, level, target, notes, mainLog };
   }
   mergeText(cwd, rel, base, head, main) {
+    // The bump that follows writes this list again from the merged code.
+    if (rel === LIST_REL_PATH) return this.read(cwd, main, rel);
     const texts = [base, head, main].map(sha => this.read(cwd, sha, rel));
     let restore;
     let normalised;

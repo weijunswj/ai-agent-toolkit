@@ -23,7 +23,6 @@ const {
   git,
   writeFile,
   writeDisabledHookHub,
-  completeCoreCacheFixture,
   createMinimalToolkitSource,
   readLatestReport,
   commitAll,
@@ -31,6 +30,7 @@ const {
   currentCommit,
   script
 } = require('./support/toolkit-local-bridge-fixture.cjs');
+const { addRunningFiles } = require('./support/installed-copy.cjs');
 const { spawnSync } = require('node:child_process');
 
 function writeCodexPluginRefreshFixture(repoPath) {
@@ -42,15 +42,7 @@ function writeCodexPluginRefreshFixture(repoPath) {
   writeFile(path.join(repoPath, '.codex-plugin', 'assets', 'fixture.txt'), 'fixture asset\n');
   // The real source hooks, so the fixture keeps up with every hook the plugin ships.
   writeFile(path.join(repoPath, '.codex-plugin', 'hooks', 'hooks.json'), fs.readFileSync(path.join(repoRoot, '.codex-plugin', 'hooks', 'hooks.json'), 'utf8'));
-  for (const relPath of [
-    'repo/scripts/toolkit-codex-session-start.cjs',
-    'repo/scripts/toolkit-codex-session-start.ps1',
-  ]) {
-    const target = path.join(repoPath, ...relPath.split('/'));
-    fs.mkdirSync(path.dirname(target), { recursive: true });
-    fs.copyFileSync(path.join(repoRoot, ...relPath.split('/')), target);
-  }
-  completeCoreCacheFixture(repoPath);
+  addRunningFiles(repoPath);
   writeFile(path.join(repoPath, 'repo', 'scripts', 'setup-toolkit.cjs'), [
     '#!/usr/bin/env node',
     "'use strict';",

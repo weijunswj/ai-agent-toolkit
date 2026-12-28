@@ -9,6 +9,7 @@ const { PrRebumpOperation } = require('../../scripts/toolkit-rebump-prs.cjs');
 const { VERSION_REL_PATH } = require('../../scripts/toolkit-version.cjs');
 const { MANIFEST_REL_PATHS } = require('../../scripts/bump-version.cjs');
 const { CHANGELOG_REL_PATH, foldFragments, nextVersion, versionProblems } = require('../../scripts/toolkit-version-at-merge.cjs');
+const { LIST_REL_PATH } = require('../../scripts/toolkit-installed-files.cjs');
 const ROOT = path.resolve(__dirname, '../../..');
 const NOTES = '### Changed\n\n- Keep the branch change.\n';
 const BASE_LOG = '# Toolkit Changelog\n\n## 3.1.0\n\n### Changed\n\n- A released note.\n';
@@ -45,6 +46,9 @@ function fixture(t, level = 'minor') {
   for (const file of ['sync-agent-instruction-shims.cjs', 'sync-repo-doc-contract.cjs', 'audit-published-surfaces.cjs']) {
     write(repo, `repo/scripts/${file}`, "const fs=require('fs');const v=JSON.parse(fs.readFileSync('repo/contracts/toolkit-local-bridge/version.json')).version;fs.writeFileSync('README.md', '<!-- toolkit='+v+' sha256=0123456789ab -->\\n');");
   }
+  // Its list differs at every version, so a branch and main that both moved always conflict in it.
+  const listOf = version => `{ "files": ["${version}"] }\n`;
+  write(repo, 'repo/scripts/toolkit-installed-files.cjs', `const fs=require('fs');const v=JSON.parse(fs.readFileSync('repo/contracts/toolkit-local-bridge/version.json')).version;fs.writeFileSync('${LIST_REL_PATH}', '{ "files": ["'+v+'"] }\\n');`);
   write(repo, 'repo/docs/changelog.d/README.md', '# Fragments\n');
   write(repo, '.gitignore', '.tmp/\n');
   write(repo, CHANGELOG_REL_PATH, BASE_LOG);
@@ -55,6 +59,7 @@ function fixture(t, level = 'minor') {
       write(repo, rel, `${JSON.stringify({ ...value, version }, null, 2)}\n`);
     }
     write(repo, 'README.md', `<!-- toolkit=${version} sha256=0123456789ab -->\n`);
+    write(repo, LIST_REL_PATH, listOf(version));
   };
   const commit = message => { git(repo, 'add', '--all'); git(repo, 'commit', '-q', '-m', message); return git(repo, 'rev-parse', 'HEAD'); };
   setVersion('3.1.0');

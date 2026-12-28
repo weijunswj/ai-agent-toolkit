@@ -17,6 +17,7 @@ const { PreviousFolder, marketplacesWithoutFolder } = require('./codex-previous-
 const { CONFIG_CHECK_LIMIT_MS, CodexConfigLoadCheck } = require('./codex-config-load-check.cjs');
 const { captureCodexConfigSnapshot } = require('./codex-delegation-backup.cjs');
 const { backupRoot: codexBackupRoot } = require('./codex-delegation-common.cjs');
+const { installedProblems } = require('./toolkit-installed-files.cjs');
 const { say } = require('./toolkit-secret-words.cjs');
 
 const TOOLKIT_PLUGIN_NAME = 'ai-agent-toolkit';
@@ -25,6 +26,7 @@ const EXPECTED_TOOLKIT_VERSION = TOOLKIT_VERSION;
 const MARKETPLACE_REL_PATH = '.agents/plugins/marketplace.json';
 const SESSION_START_LAUNCHER_REL_PATH = 'repo/scripts/toolkit-codex-session-start.cjs';
 const SESSION_START_POWERSHELL_REL_PATH = 'repo/scripts/toolkit-codex-session-start.ps1';
+const HOOKS_REL_PATH = '.codex-plugin/hooks/hooks.json';
 const SESSION_START_RUNTIME_REL_PATH = '.codex-plugin/session-start-runtime.json';
 const HELPER_HOOK_REL_PATH = 'repo/scripts/toolkit-codex-helper-hook.cjs';
 const HELPER_HOOK_POWERSHELL_REL_PATH = 'repo/scripts/toolkit-codex-helper-hook.ps1';
@@ -34,75 +36,6 @@ const CHECKPOINT_HOOK_TIMEOUT_SECONDS = 30;
 const SESSION_START_ARGS = ['--hook', '--sync-enabled', '--write', '--sync-source', 'codex-plugin'];
 // Real `codex plugin list --json --available` catalogues exceed spawnSync's 1 MiB default (~3 MiB observed).
 const CODEX_JSON_MAX_OUTPUT_BYTES = 32 * 1024 * 1024;
-const CACHE_FINGERPRINT_PATHS = [
-  "repo/contracts/toolkit-local-bridge/version.json",
-  "repo/scripts/toolkit-version.cjs",
-  "repo/scripts/toolkit-antigravity-project-skills.cjs",
-  "repo/scripts/toolkit-stack-selection.cjs",
-  "repo/scripts/toolkit-claude-task-session.cjs",
-  "repo/scripts/toolkit-v3-native-helper-adapter-codex.cjs",
-  "repo/scripts/toolkit-codex-helper-hook.cjs",
-  "repo/scripts/toolkit-attribution-guard.cjs",
-  "repo/scripts/toolkit-push-reader.cjs",
-  "repo/scripts/toolkit-push-destinations.cjs",
-  "repo/scripts/toolkit-push-check.cjs",
-  "repo/scripts/toolkit-claude-agent-hook.cjs",
-  "repo/scripts/toolkit-gate-contract-compiler.cjs",
-  "repo/scripts/toolkit-repository-identity.cjs",
-  "repo/scripts/toolkit-user-state.cjs",
-  "repo/scripts/toolkit-governance-proposal.cjs",
-  "repo/CONTROLLER.md",
-  "repo/controller/principles.md",
-  "repo/controller/roles-and-routes.md",
-  "repo/controller/gates.md",
-  "repo/controller/evidence-and-finish.md",
-  '.codex-plugin/plugin.json',
-  '.codex-plugin/hooks/hooks.json',
-  'repo/scripts/codex-delegation-backup.cjs',
-  'repo/scripts/codex-config-load-check.cjs',
-  'repo/scripts/codex-previous-folder.cjs',
-  'repo/scripts/codex-setup-journal.cjs',
-  'repo/scripts/codex-setup-refusals.cjs',
-  'repo/scripts/codex-toml-sections.cjs',
-  'repo/scripts/codex-app-server.cjs',
-  'repo/scripts/host-json-config-write.cjs',
-  'repo/scripts/codex-delegation-common.cjs',
-  'repo/scripts/codex-delegation-config.cjs',
-  'repo/scripts/codex-delegation-layout.cjs',
-  'repo/scripts/codex-delegation-state.cjs',
-  'repo/scripts/setup-toolkit-core.cjs',
-  'repo/scripts/agent-host-markers.cjs',
-  'repo/scripts/setup-core-claude.cjs',
-  'repo/scripts/setup-core-codex.cjs',
-  'repo/scripts/setup-toolkit.cjs',
-  'repo/scripts/setup-codex-toolkit-plugin.cjs',
-  'repo/scripts/toolkit-codex-install-state.cjs',
-  'repo/scripts/repo-ignore-hygiene.cjs',
-  'repo/scripts/repo-local-backup.cjs',
-  'repo/scripts/toolkit-agent-control.cjs',
-  'repo/scripts/claude-process-launch.cjs',
-  SESSION_START_LAUNCHER_REL_PATH,
-  SESSION_START_POWERSHELL_REL_PATH,
-  HELPER_HOOK_POWERSHELL_REL_PATH,
-  'repo/scripts/toolkit-local-bridge.cjs',
-  'repo/scripts/toolkit-global-rules.cjs',
-  'repo/scripts/toolkit-managed-block.cjs',
-  'repo/contracts/agent-rules/global-rules.md',
-  'repo/contracts/agent-rules/n8n-safety-router-adapter.md',
-  'repo/scripts/toolkit-staging-generations.cjs',
-  'repo/scripts/toolkit-secret-words.cjs',
-  'repo/scripts/toolkit-run-to-end.cjs',
-  'repo/scripts/toolkit-git-words.cjs',
-  'skills/secure-ci-cd/scripts/secret-patterns.cjs',
-  'repo/tests/toolkit-local-bridge-hook-light.test.cjs',
-  'repo/scripts/toolkit-programme-checkpoint-hook.cjs',
-  'repo/scripts/toolkit-programme-checkpoint-hook.ps1',
-];
-const CACHE_FINGERPRINT_DIRS = [
-  "repo/contracts/controller-kernel",
-  '.codex-plugin/assets',
-  'skills'
-];
 const WINDOWS_USERPROFILE_CLI_HINT = path.join('%USERPROFILE%', '.codex', 'plugins', '.plugin-appserver', 'codex.exe');
 const CODEX_PLUGIN_ICON_SPECS = [
   {
@@ -467,93 +400,30 @@ function cacheRootFor(codexHome, version = EXPECTED_TOOLKIT_VERSION) {
   return path.join(codexHome, 'plugins', 'cache', TOOLKIT_MARKETPLACE_NAME, TOOLKIT_PLUGIN_NAME, version);
 }
 
-function listFingerprintFiles(root) {
-  const files = [];
-  for (const relPath of CACHE_FINGERPRINT_PATHS) {
-    files.push(relPath);
-  }
-  for (const relDir of CACHE_FINGERPRINT_DIRS) {
-    const absDir = path.join(root, ...relDir.split('/'));
-    if (!fs.existsSync(absDir)) {
-      files.push(`${relDir}/`);
-      continue;
-    }
-    const stack = [absDir];
-    while (stack.length) {
-      const current = stack.pop();
-      for (const entry of fs.readdirSync(current, { withFileTypes: true })) {
-        const absPath = path.join(current, entry.name);
-        const relPath = slash(path.relative(root, absPath));
-        if (entry.isDirectory()) stack.push(absPath);
-        else if (entry.isFile()) files.push(relPath);
-      }
-    }
-  }
-  return [...new Set(files)].sort((left, right) => left.localeCompare(right));
-}
-
-function fileFingerprint(filePath) {
-  if (!fs.existsSync(filePath)) return { exists: false, size: 0, hash: '' };
-  const stat = fs.statSync(filePath);
-  if (!stat.isFile()) return { exists: false, size: 0, hash: '' };
-  return {
-    exists: true,
-    size: stat.size,
-    hash: crypto.createHash('sha256').update(fs.readFileSync(filePath)).digest('hex')
-  };
-}
-
+// Setup writes the runtime record, and on Windows the hook commands, into the installed copy: those hooks are compared
+// without them, and the record is checked by verifySessionStartRuntime.
 function verifyInstalledCacheFreshness(cacheRoot, repoRoot, options = {}) {
-  const errors = [];
-  if (!repoRoot) return errors;
+  if (!repoRoot) return [];
   const sourceRoot = path.resolve(repoRoot);
   const installedRoot = path.resolve(cacheRoot);
-  const relFiles = new Set([
-    ...listFingerprintFiles(sourceRoot),
-    ...listFingerprintFiles(installedRoot)
-  ]);
-  for (const relPath of [...relFiles].sort((left, right) => left.localeCompare(right))) {
-    if (relPath.endsWith('/')) {
-      const sourceDir = path.join(sourceRoot, ...relPath.slice(0, -1).split('/'));
-      const cacheDir = path.join(installedRoot, ...relPath.slice(0, -1).split('/'));
-      if (!fs.existsSync(sourceDir)) errors.push(`${pluginId()} cache contains stale directory absent from repo: ${relPath}`);
-      if (!fs.existsSync(cacheDir)) errors.push(`${pluginId()} installed plugin cache is missing directory from repo: ${relPath}`);
-      continue;
-    }
-    const sourceFile = path.join(sourceRoot, ...relPath.split('/'));
-    const cacheFile = path.join(installedRoot, ...relPath.split('/'));
-    if (relPath === '.codex-plugin/hooks/hooks.json' && (options.platform || process.platform).startsWith('win')) {
-      let sourceHookErrors = [];
-      let cacheHookErrors = [];
-      if (!fs.existsSync(sourceFile)) errors.push(`${pluginId()} repo is missing file: ${relPath}`);
-      else {
-        sourceHookErrors = verifySessionStartHook(sourceFile);
-        errors.push(...sourceHookErrors.map((error) => `${pluginId()} repo ${error}`));
-      }
-      if (!fs.existsSync(cacheFile)) errors.push(`${pluginId()} installed plugin cache is missing repo file: ${relPath}`);
-      else {
-        cacheHookErrors = verifySessionStartHook(cacheFile, { windows: true, powershellPath: options.powershellPath });
-        errors.push(...cacheHookErrors.map((error) => `${pluginId()} cache ${error}`));
-      }
-      if (!sourceHookErrors.length && !cacheHookErrors.length && fs.existsSync(sourceFile) && fs.existsSync(cacheFile)) {
-        const normalizedCacheBytes = Buffer.from(`${JSON.stringify(withoutWindowsCommands(readJson(cacheFile)), null, 2)}\n`, 'utf8');
-        if (!fs.readFileSync(sourceFile).equals(normalizedCacheBytes)) {
-          errors.push(`${pluginId()} installed plugin cache is stale for repo file after removing the Windows hook commands: ${relPath}`);
-        }
-      }
-      continue;
-    }
-    const source = fileFingerprint(sourceFile);
-    const cache = fileFingerprint(cacheFile);
-    if (!source.exists) {
-      errors.push(`${pluginId()} cache contains stale file absent from repo: ${relPath}`);
-    } else if (!cache.exists) {
-      errors.push(`${pluginId()} installed plugin cache is missing repo file: ${relPath}`);
-    } else if (source.hash !== cache.hash || source.size !== cache.size) {
-      errors.push(`${pluginId()} installed plugin cache is stale for repo file: ${relPath}`);
-    }
-  }
-  return errors;
+  const windows = (options.platform || process.platform).startsWith('win');
+  const apart = [SESSION_START_RUNTIME_REL_PATH, ...(windows ? [HOOKS_REL_PATH] : [])];
+  return [...(windows ? windowsHooksProblems(sourceRoot, installedRoot, options) : []), ...installedProblems(sourceRoot, installedRoot, { apart })]
+    .map((problem) => `${pluginId()} ${problem}`);
+}
+
+function windowsHooksProblems(sourceRoot, installedRoot, options) {
+  const sourceFile = path.join(sourceRoot, ...HOOKS_REL_PATH.split('/'));
+  const cacheFile = path.join(installedRoot, ...HOOKS_REL_PATH.split('/'));
+  const errors = [];
+  if (!fs.existsSync(sourceFile)) errors.push(`repo is missing file: ${HOOKS_REL_PATH}`);
+  else errors.push(...verifySessionStartHook(sourceFile).map((error) => `repo ${error}`));
+  if (!fs.existsSync(cacheFile)) errors.push(`installed plugin cache is missing repo file: ${HOOKS_REL_PATH}`);
+  else errors.push(...verifySessionStartHook(cacheFile, { windows: true, powershellPath: options.powershellPath }).map((error) => `cache ${error}`));
+  if (errors.length) return errors;
+  const normalizedCacheBytes = Buffer.from(`${JSON.stringify(withoutWindowsCommands(readJson(cacheFile)), null, 2)}\n`, 'utf8');
+  return fs.readFileSync(sourceFile).equals(normalizedCacheBytes) ? []
+    : [`installed plugin cache is stale for repo file after removing the Windows hook commands: ${HOOKS_REL_PATH}`];
 }
 
 function codexConfigPath(codexHome) {
@@ -1879,8 +1749,6 @@ module.exports = {
   EXPECTED_TOOLKIT_VERSION,
   CODEX_JSON_MAX_OUTPUT_BYTES,
   MARKETPLACE_REL_PATH,
-  CACHE_FINGERPRINT_PATHS,
-  CACHE_FINGERPRINT_DIRS,
   SESSION_START_LAUNCHER_REL_PATH,
   SESSION_START_POWERSHELL_REL_PATH,
   SESSION_START_RUNTIME_REL_PATH,

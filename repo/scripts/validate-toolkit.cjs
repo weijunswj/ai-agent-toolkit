@@ -11,6 +11,7 @@ const sourceWatchReviewState = require('./source-watch-review-state.cjs');
 const surfaceAudit = require('./audit-published-surfaces.cjs');
 const skillPortabilityAudit = require('./audit-skill-portability.cjs');
 const versionAtMerge = require('./toolkit-version-at-merge.cjs');
+const { VERSION_REL_PATH, readToolkitVersion } = require('./toolkit-version.cjs');
 const readersFirst = require('./toolkit-readers-first.cjs');
 
 function workspaceRootFromArgs(args = process.argv.slice(2)) {
@@ -871,6 +872,11 @@ function validateVersionAgainstBase(errors) {
   }
   const commit = verified ? verified.stdout.trim() : '';
   for (const problem of versionAtMerge.versionProblems({ workspace: root, base: commit })) fail(errors, problem);
+  // The bump writes the list of files setup compares, so only a head that sets a version of its own is held to it.
+  if (commit && versionAtMerge.versionAt(root, commit) !== readToolkitVersion(path.join(root, ...VERSION_REL_PATH.split('/')))) {
+    const problem = require('./toolkit-installed-files.cjs').listProblem(root);
+    if (problem) fail(errors, problem);
+  }
   // What older Toolkit copies cannot read needs the "Older copies must update" section naming it.
   for (const problem of readersFirst.readersFirstProblems({ workspace: root, base: commit })) fail(errors, problem);
 }

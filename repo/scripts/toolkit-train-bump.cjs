@@ -4,16 +4,20 @@
 // bump, the programme page's of a change taken back, and the owner list's of a verdict carried over a bump.
 const { patchChanges } = require('../../skills/github-program-reconciler/scripts/issue-closure.cjs');
 
+// One path in the "files" of the list of installed files, as its writer writes it.
+const LISTED_PATH = /^    "(?!.*\.\.\/)[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)+",?$/;
 // A merge train's bump commit (bump-version.cjs --next), read from GitHub's commit files: it may
 // change only version stamps (a line pair that differs only in the version, as the risk tier reads
 // one: a JSON "version", a managed-block marker's toolkit= value, the Projects skill's Version line),
-// the readers gates the bump sets (gateMoves), the changelog, and changelog fragments it folds
+// the readers gates the bump sets (gateMoves), paths in the list of installed files beside a moved version (CI
+// holds that list to the code on every head that sets a version), the changelog, and changelog fragments it folds
 // (removed) or that eject's bump revert puts back (added). Anything else, a rename or a file without a
 // readable patch is not a bump. The readers load only when a train must be proven, so the hook's
 // start-up stays as it was.
 function trainBumpFiles(files) {
   const { versionOnly } = require('./toolkit-risk-tier.cjs');
   const { CHANGELOG_REL_PATH, isFragment } = require('./toolkit-version-at-merge.cjs');
+  const { LIST_REL_PATH } = require('./toolkit-installed-files.cjs');
   let moved;
   return Array.isArray(files) && files.length > 0 && files.every(file => {
     const name = file?.filename;
@@ -24,6 +28,7 @@ function trainBumpFiles(files) {
     const changes = patchChanges(file.patch);
     if (versionOnly(name, changes, { risky: true })) return true;
     if (moved === undefined) moved = versionMove(files);
+    if (name === LIST_REL_PATH) return moved !== null && changes.hunks.length > 0 && [...changes.removed, ...changes.added].every(line => LISTED_PATH.test(line));
     return gateMoves(name, changes, moved);
   });
 }
