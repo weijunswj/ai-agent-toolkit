@@ -197,6 +197,39 @@ const BREAKS = {
     [`sh -c 'ls'; sh -c "sh -c 'ls'; sh -c 'false && D=x; cd \\$D'"`, '+'],
     ["sh -c 'ls'; sh -c 'ls; D=$(cat x); cd $D'", '-'],
   ],
+  'one command that is read once for each value of a name': [
+    ['X=a; X=b; cd /tmp && cd r 2>$X && cd .. && cd ..', ROOT, ROOT],
+    ['X=a; X=b; cd /usr && cd lib 2>$X && cd .. && cd .. && cat proc/self/cwd/x', '-'],
+    ['X=a; X=b; cd /usr && E=$X cd lib && cd .. && cd .. && cat dev/fd/3; ls', '-'],
+    ['X=a; X=b; Y=c; Y=d; cd /usr && cd lib >$X 2>$Y && cd .. && cd .. && cat proc/self/cwd/x', '-'],
+    ['X=a; X=b; cd /usr && command cd lib <$X && cd .. 2>$X && cd .. && cat proc/self/cwd/x', '-'],
+    ['X=$(cat x); X=b; X=c; cd /usr && cd lib 2>$X && cd .. && cd .. && cat proc/self/cwd/x', '-'],
+  ],
+  'a command in a chain that is no move': [
+    ['cd /tmp && cd r && $X && cd ..', ROOT, ROOT],
+    ['X="cd .."; cd /usr && cd lib && $X && cd .. && cat proc/self/cwd/x', '-'],
+    ['X=ls; X="cd .."; cd /usr && cd lib && ls && E=1 $X && cd .. && cat proc/self/cwd/x; ls', '-'],
+    ['X=echo; read X < f; cd /usr && cd lib && command $X && cd .. && cat proc/self/cwd/x', '-'],
+    ['A=(cd ..); cd /usr && cd lib && "${A[@]}" && cd .. && cat proc/self/cwd/x', '-'],
+    ['cd /usr && cd lib && command -- popd && cd .. && cat proc/self/cwd/x', '-'],
+    ['cd /usr && cd lib && {popd,} && cd .. && cat proc/self/cwd/x', '-'],
+    ['cd /usr && cd lib && p?pd && cd .. && cat proc/self/cwd/x', '-'],
+    ['cd /usr && cd lib && "$(cat x)" && cd .. && cat proc/self/cwd/x', '-'],
+  ],
+  'a move in quotes to a value that may be empty': [
+    ['false && D=sub; cd $D', '+'],
+    ['false && D=sub; cd "$D"; cd $D', '+'],
+    ['false && D=sub; ls "$D"; cd ${D}; ls', '+'],
+    ['false && D=sub; read D < x; cd "$D"', '-'],
+    ['false && D=sub; ls && D=clean; cd "$D"', '-'],
+    ['false && D=$(cat x); cd "$D"', '-'],
+    ['false && A=x; ls && D=$A/y; cd "$D"', '-'],
+    ['false && D=sub; cd "/$D"', '-'],
+    // These hold a folder without the line.
+    ['false && OLDPWD=sub; cd "$OLDPWD"', '+'],
+    ['false && _=sub; cd "$_"', '+'],
+    ['false && USERPROFILE=sub; cd "$USERPROFILE"', '+'],
+  ],
   'more than is followed': [
     [`H=([a]=${deep(300)}b); cat \${H[a]}`, '-'],
     [`H=([a]=b); cat ${deep(300)}\${H[a]}; ls`, '-'],
@@ -213,6 +246,11 @@ const TWINS = [
   "sh -c 'ls' a sh -c 'cd x'; ls", "sh -c '. ./f' a sh -c 'cd x'; ls", `sh -c "sh -c 'ls' a sh -c 'cd x'"; ls`,
   // A function that nothing before the value may call.
   'f() { cd $D; }; ls $X; D={work}; f', 'f() { cd $D; }; E=f ls; D={work}; f',
+  // One command with two readings, and commands that are spelled out.
+  'X=a; X=b; cd /tmp && cd r 2>$X && cd ..', 'X=a; X=b; cd /tmp && echo $X && cd r && cd ..', 'cd /tmp && cd r && [[ -d x ]] && cd ..', 'cd /tmp && cd r && [ -d $X ] && cd ..',
+  'cd /tmp && cd r && E=$X npm ci && cd ..', 'cd /tmp && E=1 F=2 && cd r && cd ..', 'cd /tmp && cd r && command -v node && cd ..', 'cd /tmp && cd r && ls *.js && cd ..', 'cd /tmp && cd r && "./a b" && cd ..',
+  // An empty value in quotes stays in the folder.
+  'cd sub && D={work}/clean; ls; cd "$D" && ls', '(D=sub); cd "${D}"', 'case $1 in a) D=sub;; esac; cd "$D" || exit', 'D=sub & cd "$D"', 'f() { cd "$D"; }; f; D=sub', `bash -c 'ls && D=sub; cd "$D"'`, 'ls && D=$(pwd)/sub; cd -- "$D" 2>/dev/null',
   // Less than the most that is followed.
   `H=([a]=${deep(100)}b); cat \${H[a]}`, `cp -r clean/. .; cat ${deep(100)}x`, `H=(${many(300, at => `[k${at}]=v${at}`)}); cat \${H[k1]}`,
   // A copy of the folder it stands in, and one named by a program where nothing is copied.
@@ -260,6 +298,20 @@ for (const [what, lines] of Object.entries(LONG)) {
     }
   });
 }
+
+// Red before (PR 2447): the `^` of `[^a]` could be read in two ways, so each made the read twice as long: 40 of them, not 200
+// characters, outlasted the hook, and Codex then ran the line.
+test('a pattern of sed or awk is read in step with its length, whatever stands in its brackets', t => {
+  const c = computer(t);
+  for (const [front, back] of [["sed -n '/..", "/w x' f"], ["sed -n '/a/,/..", "/{p;w x' f"], ["awk '/..", "/ {print > x}' f"], ["awk '/a/ && !/..", "/ || x' f"]]) {
+    for (const piece of ['[^a]', '[^^]', '[[:a:]]', '\\/']) {
+      const read = sizes => { const { ok, message } = hostile.timing(text => c.run(['', 'bash', 'work', text]), pieces => front + piece.repeat(pieces) + back, sizes); assert.ok(ok, `${front + piece}: ${message}`); };
+      read({ startSize: 6, maxSize: 24, minMs: 200 });
+      // A long one too, once a few are known to be quick.
+      if (piece === '[^a]') read({ startSize: 2048, maxSize: 1 << 13 });
+    }
+  }
+});
 
 // Red before (PR 2447): `$abcd` could end after each of its letters, so every such name in the quotes of one item made the read
 // four times as long: 20 of them, some hundred characters, took hours.

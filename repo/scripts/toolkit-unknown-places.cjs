@@ -5,7 +5,8 @@
 // so the line went on, and could list or change Toolkit's folder unseen. Six kinds are not known:
 //   - a move to a value that is not set once, by one plain `NAME=text` or loops over plain text: something else in the
 //     line sets it (`read S`), a program gives it, but for one that names its own new or present folder (OWN_FOLDER), or
-//     it may not be set by then (`false && D=x`, `(D=x)`), which LineOrder tells;
+//     it may not be set by then (`false && D=x`, `(D=x)`), which LineOrder tells, and it is read outside quotes, where an
+//     empty one goes home;
 //   - a system path that points somewhere else (`/proc/self/cwd`, `/dev/fd/3`), as a move or as a file;
 //   - a value with a wildcard, read outside quotes (`S=in*; cat $S/x`), typed or found by a program in quotes or `read`;
 //   - a move that names no folder, so it goes home;
@@ -36,6 +37,8 @@ const NAME = '[A-Za-z_]\\w*';
 const READ = new RegExp(`\\$(?:\\{(${NAME})\\}|(${NAME}))`, 'g');
 const SETS = new RegExp(`^(${NAME})(\\+?)=`);
 const PLAIN_SET = new RegExp(`^${NAME}=`);
+// The names bash gives a value that is a folder or may be one, besides those it has from the environment.
+const KEPT = /^(?:_|OLDPWD)$/;
 // What may stand in front of a command: bash's own words, a setting for that command, and what runs a builtin.
 const BEFORE = new RegExp(`^(?:if|elif|while|until|do|then|else|time|builtin|command|[{}!]|-p|${NAME}\\+?=.*)$`, 's');
 const MOVE = /^(?:cd|chdir|pushd)$/;
@@ -79,8 +82,11 @@ const FILLS = /^(?:read|mapfile|readarray)$/;
 const LISTS_NAMES = /^-(?!-)\w*[lL]|^--files|^-{0,2}\w*\$/;
 // An item of a list with its key (`[a]=x`), both spelled out: the key is a name and no wildcard.
 const TEXT = String.raw`(?:[\w./:@%+,#~=-]|"(?:[^"\\\`$]|\$(?:${NAME}(?![\w[])|\{${NAME}\}))*"|'[^']*')`;
+// The key of such an item, whatever stands behind it.
+const KEYED = /^\[[^\]]*\]\+?=/;
 const ITEM = new RegExp(String.raw`^(?:\[(${TEXT}+|[\w./:@ -]+)\]\+?=)?(${TEXT}*)$`);
-const MOVES_UNSEEN = /^(?:popd|source|\.|eval)$/;
+// The words behind `command --` are a command that is not read here.
+const MOVES_UNSEEN = /^(?:popd|source|\.|eval|--)$/;
 // A text that is an option, or names a command which moves, brings a link, or runs a text or another command.
 const COMMANDS = [MOVE, BRINGS, MAKES_LINK, SHELL, MOVES_UNSEEN, /^--?\w/, /^(?:.*[\\/])?(?:pwsh|powershell|cmd|node|python[\d.]*|perl|ruby|xargs|env|git|gh)(?:\.exe)?$/i];
 // A read of a value that the line does not spell out, as the guard's reader keeps it in a word: `$x`, `{H[a]}`.
@@ -106,8 +112,9 @@ const LOOPS = /(?:^|[\s;&|({])(?:for|while|until|select)\s/g;
 // Bash's ways to read a list's keys.
 const READS_KEYS = /\$\{!|@[AKk]\}/;
 // A sed script or an awk program that only picks lines by a pattern: no slash in it is a path's. One with a slash in
-// `[...]` may be read in two ways, so it counts as words.
-const PATTERN = String.raw`/(?:\\[^\n]|\[\^?[^\]/\\\n]+\]|[^\\\n/[])+/`;
+// `[...]` may be read in two ways, so it counts as words. Each sign has one reading here, a `^` in `[^a]` too: with two, a
+// script that is no such pattern takes twice as long for each.
+const PATTERN = String.raw`/(?:\\[^\n]|\[[^\]/\\\n]+\]|[^\\\n/[])+/`;
 const LINES = String.raw`(?:${PATTERN}|\d+|\$)`;
 const PICKS = {
   sed: new RegExp(String.raw`^${LINES}(?:,${LINES})?!?(?:[pdq=]|\{(?:[pdq=];?)+\})(?:; ?${LINES}(?:,${LINES})?!?[pdq=])*$`),
@@ -223,6 +230,8 @@ const isMissing = error => error.code === 'ENOENT' || error.code === 'ENOTDIR';
 // What to write instead, by what stopped the line. For a move, the guard has its own words (CheckoutExit.instead).
 const INSTEAD = {
   long: 'This line has more loops, commands or moved names than Toolkit follows. Run this instead: the same work in smaller calls.',
+  many: name => `What stopped it: the items of the list \`${name}\` make more paths in this line than Toolkit looks up. Run this instead: the same command with the item written in it where the list is read, in smaller calls where there are many.`,
+  keyed: name => `What stopped it: this line may use an item of the list \`${name}\`, which has keys, as something else than a plain word that Toolkit can place, such as a command or a step up. Run this instead: the same command with the item written in it.`,
   wildcard: (name, list) => (list ? `What stopped it: the list \`${name}\` is made with a wildcard. Run this instead: the same command with the wildcard, or each file, written in it.`
     : `What stopped it: \`$${name}\` holds a wildcard and is read outside quotes, where bash puts in every name it matches. Run this instead: the same command with quotes around it (\`"$${name}"\`) where it is a search text, else with the wildcard, or each file, written in it.`),
   path: text => `What stopped it: \`${text.slice(0, 80)}\` goes through a system path that points somewhere else, or steps up out of a folder in the root. Run this instead: the same command with that file or folder named by its own absolute path, with no \`..\`.`,
@@ -250,8 +259,10 @@ class UnknownPlaces {
   // Each real path that was looked up, so one line reads it once.
   #reals = new Map();
   #tooMany = false;
-  // Whether the line does the same with the items of its lists as with plain words; null until it is asked.
+  // Whether the line does the same with the items of its lists as with plain words; null until it is asked. And whether
+  // that was not looked up to its end, since there are too many places.
   #harmless = null;
+  #beyond = false;
   // The words asked about that, the texts that the items made of them, and how many places those are.
   #judged = new Set();
   #made = 0;
@@ -374,13 +385,20 @@ class UnknownPlaces {
     if (!to) return false;
     const [, braced, plain] = new RegExp(`^${READ.source}$`).exec(to.given) ?? [];
     const name = braced ?? plain;
-    if (name && name !== 'HOME' && !this.#setOnce(name, command)) return true;
+    if (name && name !== 'HOME' && !this.#setOnce(name, command, command, UnknownPlaces.#stays(name, command.part))) return true;
     return (/^~(?=$|[\\/])/.test(to.text) && this.#setters('HOME') > 0) || isProcessLink(to.text, true);
   }
 
+  // Whether a move to a name stays in the folder where the line has not set it: an empty value in quotes is a word that
+  // moves nowhere, and no other value is there.
+  static #stays(name, { raw }) {
+    return !KEPT.test(name) && !(name in process.env) && !new RegExp(`\\$\\{?${name}(?!\\w)`).test(raw.replace(new RegExp(`"\\$(?:${name}|\\{${name}\\})"`, 'g'), ''));
+  }
+
   // Whether one plain `NAME=text`, or loops over plain lists, and nothing else in the line, set a name that `reader`
-  // reads, and have certainly done so in its shell by then. `user` is the command that `reader` has the value from.
-  #setOnce(name, reader, user = reader) {
+  // reads, and have certainly done so in its shell by then, but where an empty value `stays` in the folder. `user` is the
+  // command that `reader` has the value from.
+  #setOnce(name, reader, user = reader, stays = false) {
     // An export gives a value as a plain setting does; which folder it is, the guard has judged.
     const given = this.#exported.get(name);
     if (given && this.#setters(name) === 1) return !given.vars || namesIn(given.text).every(other => (other === 'HOME' ? !this.#setters(other) : this.#setOnce(other, reader)));
@@ -388,7 +406,7 @@ class UnknownPlaces {
     if (!own.length && this.#loops.get(name)) return Number.isFinite(this.#setters(name));
     if (own.length !== 1 || this.#setters(name) !== 1) return false;
     const [{ part, words: [word] }] = own;
-    if (!this.#order.ranBefore(part, user.part) && !this.#readsOutside(name, part, user.part)) return false;
+    if (!stays && !this.#order.ranBefore(part, user.part) && !this.#readsOutside(name, part, user.part)) return false;
     const after = this.#text[part.at + part.raw.length];
     if (!word.open) return !(after === '(' && part.raw.trimEnd().endsWith('=')) && (!word.vars || (this.#values.has(name) && namesIn(word.given).every(other => (other === 'HOME' ? !this.#setters(other) : this.#setOnce(other, reader, own[0])))));
     // A step up from a folder that only the program knows leads to one that nobody knows.
@@ -476,7 +494,7 @@ class UnknownPlaces {
           return '';
         });
         const text = kept.replace(FILTER, '').replace(/\$[?*@#$!-]|\$\{[!#]?\w+(?:\[[^\]]*\])?(?:[%#/^,]|:(?![-=+?]))[^}]*\}/g, '');
-        if ((/[*?[]/.test(text) && !/^["']?\w+:\/\//.test(text)) || [...wild.keys(), ...found].some(other => reads(text, other, true))) wild.set(name, Boolean(list));
+        if ((/[*?[]/.test(text) && !/^["']?\w+:\/\//.test(text)) || [...wild.keys(), ...found].some(other => reads(text, other, true))) wild.set(name, list);
       }
     }
     // As a part of a path, or in the list of a loop, a name that was found may lead through a link.
@@ -484,9 +502,16 @@ class UnknownPlaces {
     for (const { part, words, set, head } of this.#commands) {
       if (set || (TEXT_ONLY.test(head) && !part.sub)) continue;
       const name = [...wild].find(([one, list]) => reads(part.raw, one, list))?.[0] ?? [...found].find(one => leads(part.raw, one, words[0]?.text ?? ''));
-      if (name) return INSTEAD.wildcard(name, wild.get(name));
+      if (name) return this.#instead(name, wild.get(name) ?? '');
     }
     return '';
+  }
+
+  // What to write instead of a name that holds a wildcard, or a list that does or has keys.
+  #instead(name, list) {
+    const items = wordsOf(list);
+    if (!items.some(item => KEYED.test(item)) || items.some(item => WILD.test(item.replace(KEYED, '')))) return INSTEAD.wildcard(name, list);
+    return this.#beyond ? INSTEAD.many(name) : INSTEAD.keyed(name);
   }
 
   // Each name a command gives a value by its words, with the text of it, and that of a list's items.
@@ -520,7 +545,7 @@ class UnknownPlaces {
       // A program may read an item from a folder that another word gives it (`git -C ~ add ...`, `xargs -I% ls ~/%`).
       const named = this.#commands.flatMap(({ words }) => words.flatMap(({ text }) => pathsOf(text))).filter(text => rootNames(text)).map(text => shellPath(this.#cwd, text));
       const all = [...new Set([...folders, ...named.flatMap(place => [place, path.dirname(place)])])];
-      this.#harmless = items !== null && all.every(folder => namesOf(folder).length <= MOST_STEPS) && !this.#commands.some(command => this.#steers(command, items, all));
+      this.#harmless = items !== null && !all.some(folder => this.#past(namesOf(folder).length > MOST_STEPS)) && !this.#commands.some(command => this.#steers(command, items, all));
     }
     return this.#harmless ? '' : list;
   }
@@ -544,7 +569,7 @@ class UnknownPlaces {
   }
 
   // Whether a command may do something else with a value it reads than with a plain word: it is the command, it brings a
-  // link, or an item in its place makes a step up, a process's link or a way to Toolkit's folder.
+  // link, or an item in its place makes a step up, a process's link or a path to Toolkit's folder.
   #steers({ part, words, head, set, opened }, items, folders) {
     if (part.opaque || part.nests || RUNS_HERE.test(head) || words.some(({ text }) => BRINGS.test(text) || MAKES_LINK.test(text))) return true;
     const plain = part.words.filter(({ fd, target }) => !fd && !target);
@@ -569,6 +594,9 @@ class UnknownPlaces {
     return !set && (before ? words : words.slice(0, 1)).some(({ text, lost }) => lost || text.includes('$'));
   }
 
+  // Notes and gives whether there is more than is looked up.
+  #past(more) { this.#beyond ||= more; return more; }
+
   // Whether a word that reads values leads somewhere that is not known, or to Toolkit's folder, with some of the items in
   // their places.
   #leadsOff(word, items, folders) {
@@ -579,11 +607,11 @@ class UnknownPlaces {
     const [first, ...rest] = word.split(UNREAD);
     this.#made += items.length ** rest.length * folders.length;
     this.#lengths += word.length * items.length ** rest.length;
-    if (/[{}$`]/.test(first + rest.join('')) || this.#made > MOST_MADE || this.#lengths > MOST_TEXT) return true;
+    if (/[{}$`]/.test(first + rest.join('')) || this.#past(this.#made > MOST_MADE || this.#lengths > MOST_TEXT)) return true;
     const made = rest.reduce((texts, piece) => texts.flatMap(text => items.map(item => text + item + piece)), [first]);
     const texts = new Set(made.flatMap(text => [text, ...text.split(/\s+/)]).flatMap(pathsOf));
-    return [...texts].filter(text => text && !this.#judged.has(text)).some(text => this.#judged.add(text) && (namesOf(text).length > MOST_STEPS || CLIMBS.test(text) || isProcessLink(text, false) || folders.some(folder => {
-      if (this.#reals.size > MOST_MADE) return true;
+    return [...texts].filter(text => text && !this.#judged.has(text)).some(text => this.#judged.add(text) && (this.#past(namesOf(text).length > MOST_STEPS) || CLIMBS.test(text) || isProcessLink(text, false) || folders.some(folder => {
+      if (this.#past(this.#reals.size > MOST_MADE)) return true;
       let place = shellPath(folder, text);
       // What is not there stands in the nearest folder that is.
       while (this.#real(place) === undefined && path.dirname(place) !== place) place = path.dirname(place);
@@ -694,14 +722,20 @@ class UnknownPlaces {
     // Behind `&&`, the folders the moves in front of it lead to, where each is a plain `cd`; else all of them.
     const chains = !this.#again && !STEERS.test(this.#text);
     let here = all;
+    // Where the part starts from, and where it leads: each way to read it is the same one command.
+    let starts = all;
+    let led = new Map();
     let last = null;
     // What may run again is read a second time, from where the first time led.
     for (const command of this.#again ? [...this.#commands, ...this.#commands] : this.#commands) {
-      const { part, head, words } = command;
-      if (part !== last && !(chains && last && this.#order.onlyAfter(last, part))) here = all;
+      const { part, head, words, set } = command;
+      if (part !== last) {
+        if (!(chains && last && this.#order.onlyAfter(last, part))) here = all;
+        [starts, led] = [here, new Map()];
+      }
       last = part;
       const move = MOVE.test(head);
-      const from = [...here.values()];
+      const from = [...starts.values()];
       // Where a folder is itself a link, a file's `..` steps up from where it leads, but a plain `cd ..` goes back.
       const reads = move ? from : [...all.values()];
       for (const text of this.#files(command)) {
@@ -710,7 +744,10 @@ class UnknownPlaces {
         if (isProcessLink(text, false) || (names?.length && !walk(names, root))) return INSTEAD.path(text);
         if (!names && (CLIMBS.test(text) || reads.some(({ at }) => at === 0)) && !/^-|^\w+:\/\//.test(text) && reads.some(place => leaves(text, place, move))) return INSTEAD.path(text);
       }
-      if (MOVES_UNSEEN.test(head)) here = all;
+      // A command that the line does not spell out may be a move too, whatever value it has.
+      const [{ given = ':', vars = false, open = false, lost = false } = {}] = words;
+      const spelled = set || TEXT_ONLY.test(given) || (PLAIN_NAME.test(given) && !vars && !open && !lost);
+      if (MOVES_UNSEEN.test(head) || !spelled) here = all;
       const target = move && words.slice(1).find(word => !MOVE_OPTION.test(word.text));
       const to = target?.text;
       if (!to) continue;
@@ -718,7 +755,6 @@ class UnknownPlaces {
       const next = names ? [walk(names, root)] : from.map(place => (windows && place.at === 0 && namesOf(to).length ? null : walk(namesOf(to), place)));
       if (next.includes(null)) return INSTEAD.path(to);
       if (devices && !names && namesOf(to).includes('..')) devices = 'dev';
-      const led = new Map();
       for (const place of next) {
         const [first, second, ...rest] = (place.full ?? []).map(name => name.toLowerCase());
         // Nothing can move into /dev/null.
@@ -726,7 +762,7 @@ class UnknownPlaces {
         note(led, place);
         note(all, place);
       }
-      here = head === 'cd' && this.#order.isPlain(part) && !target.vars && !target.open && PLAIN_MOVE.test(to) ? led : all;
+      here = spelled && head === 'cd' && this.#order.isPlain(part) && !target.vars && !target.open && PLAIN_MOVE.test(to) ? led : all;
       if (all.size > MOST_READINGS) return INSTEAD.long;
     }
     return '';

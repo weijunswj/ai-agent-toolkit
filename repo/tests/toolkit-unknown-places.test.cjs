@@ -18,6 +18,7 @@ const inSub = line => `Q="{work}"; cd "$Q/sub"; ${line}; ${LOOP}`;
 // Only Windows reads all of the root in two ways, so only there a step up out of any folder in it is refused.
 const ROOT = process.platform === 'win32' ? '-' : '+';
 const MANY = Array.from({ length: 70 }, (_, at) => `a${at}`).join(' ');
+const MANY_PATHS = 'H=([a]=1 [b]=2 [c]=3); cat a${H[a]}b${H[b]}c${H[c]}d${H[a]}e${H[b]}f${H[c]}g${H[a]}h';
 const UNKNOWN = [
   // ---- The six kinds, and their nearest harmless twins
   ['a value that is set again, or by a program', 'S="{work}"; read S < x; cd "$S"; ls', '+', '-'],
@@ -1075,6 +1076,9 @@ const UNKNOWN = [
   ['a step up behind `&&`', 'cd /tmp && trap "cd /tmp" DEBUG && cd q && cd ..', ROOT, ROOT],
   ['a step up behind `&&`', 'false || cd /tmp && cd q && cd ..', ROOT, ROOT],
   ['a step up behind `&&`', 'X=r; cd /tmp && cd $X && cd ..', ROOT, ROOT],
+  ['a step up behind `&&`', 'X=a; X=b; cd /tmp && cd r 2>$X && cd .. && cd .. && ls', ROOT, ROOT],
+  ['a step up behind `&&`', 'X="cd .."; cd /tmp && cd r && $X && cd ..', ROOT, ROOT],
+  ['a step up behind `&&`', 'cd /tmp && cd r && [[ -d x ]] && cd ..', ROOT, '+'],
   // ---- A value that may not be set by then
   ['a value that may not be set by then', '(D=sub); cd $D; ls', '+', '-'],
   ['a value that may not be set by then', 'false && D=sub; cd $D; ls', '+', '-'],
@@ -1098,6 +1102,9 @@ const UNKNOWN = [
   ['a value that may not be set by then', 'true && D=sub && ls | tail -1 && cd $D', '+', '+'],
   ['a value that may not be set by then', 'true && D=sub | cat && cd $D', '+', '-'],
   ['a value that may not be set by then', 'ls | D=sub && cd $D', '+', '-'],
+  ['a value that may not be set by then', 'cd sub && D={work}/clean; ls; cd $D && ls', '+', '-'],
+  ['a value that may not be set by then', 'cd sub && D={work}/clean; ls; cd "$D" && ls', '+', '+'],
+  ['a value that may not be set by then', 'false && D=sub; cd "$D"; ls', '+', '+'],
   ['a value that may not be set by then', '(D=sub; cd $D; ls)', '+', '+'],
   ['a value that may not be set by then', 'true; D=sub; (cd $D; ls)', '+', '+'],
   ['a value that may not be set by then', 'ls || exit 1; D=sub; cd $D', '+', '+'],
@@ -1211,6 +1218,13 @@ test('a refusal says what stopped the line, and what it says to write instead ru
     [`J='{"a":[1,2]}'; echo $J | jq .`, '`$J` holds a wildcard', quoted, [`J='{"a":[1,2]}'; echo "$J" | jq .`]],
     ["FILES='src/*.js'; npx eslint $FILES", '`$FILES` holds a wildcard', 'the wildcard, or each file, written in it', ['npx eslint src/*.js', 'npx eslint src/a.js src/b.js']],
     ['arr=(src/*.js); node "${arr[0]}"', 'the list `arr` is made with a wildcard', 'the wildcard, or each file, written in it', ['node src/*.js', 'node src/a.js']],
+    ['H=([a]=x*); cat ${H[a]}', 'the list `H` is made with a wildcard', 'the wildcard, or each file, written in it', ['cat x*']],
+    // One with keys and no wildcard: more places than are looked up, and an item that is no plain word.
+    [MANY_PATHS, 'the items of the list `H` make more paths in this line than Toolkit looks up', 'with the item written in it where the list is read', ['cat a1b2c3d1e2f3g1h']],
+    [`H=([a]=${'a/'.repeat(300)}b); cat \${H[a]}`, 'the items of the list `H` make more paths', 'with the item written in it where the list is read', []],
+    ['H=([a]=..); cat ${H[a]}/x', 'an item of the list `H`, which has keys, as something else than a plain word', 'the same command with the item written in it', ['cat ../x']],
+    ['H=([a]=ls); ${H[a]} x', 'an item of the list `H`, which has keys, as something else than a plain word', 'the same command with the item written in it', ['ls x']],
+    ['H=([a]=$(cat x)); cat ${H[a]}', 'an item of the list `H`, which has keys, as something else than a plain word', 'the same command with the item written in it', ['cat y']],
     ['cat /proc/self/cwd/x', '`/proc/self/cwd/x` goes through a system path', own, ['cat {work}/x']],
     ['cd /bin; cat ../c/x', '`../c/x` goes through a system path that points somewhere else, or steps up', own, ['cat /c/x']],
     ['mv sub/inlink g; cat g/../x', '`g/../x` may go through a link', 'two calls', ['mv sub/inlink g']],
