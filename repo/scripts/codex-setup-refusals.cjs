@@ -5,7 +5,7 @@
 // the refusal's facts as one JSON line, and refusalFrom() writes the same words again from those facts. A fact that is
 // not of its listed shape hides the whole refusal: no text of Codex, of a record or of another program goes through.
 const path = require('node:path');
-const quotedPath = at => require('./toolkit-printed-path.cjs').quotedPath(at);
+const quotedPath = at => { try { return require('./toolkit-printed-path.cjs').quotedPath(at); } catch { return `"${at}"`; } };
 
 const MARKETPLACE = 'ai-agent-toolkit-local';
 const PLUGIN = `ai-agent-toolkit@${MARKETPLACE}`;

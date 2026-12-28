@@ -13,7 +13,7 @@
 // Text kept on GitHub or in the evidence store is read on other computers, so it names the script from
 // the Toolkit root (`node <Toolkit>/repo/scripts/...`) instead, as programme-state's own lines do.
 
-const quotedPath = at => require('./toolkit-printed-path.cjs').quotedPath(at);
+const quotedPath = at => { try { return require('./toolkit-printed-path.cjs').quotedPath(at); } catch { return `"${at}"`; } };
 
 class LandingCommands {
   #userHome;

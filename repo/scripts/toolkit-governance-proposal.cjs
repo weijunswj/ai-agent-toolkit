@@ -10,7 +10,7 @@ const { resolvePathExecutable } = require('./claude-process-launch.cjs');
 const { userStateDirectory } = require('./toolkit-user-state.cjs');
 const cache = require('./toolkit-governance-binding.cjs');
 const { OwnerWords } = require('./toolkit-governance-words.cjs');
-const quotedPath = at => require('./toolkit-printed-path.cjs').quotedPath(at);
+const quotedPath = at => { try { return require('./toolkit-printed-path.cjs').quotedPath(at); } catch { return `"${at}"`; } };
 const SCHEMA = 'toolkit.governance-proposals.v1';
 const MARKER = '<!-- toolkit-governance-decision -->';
 const LIMIT = 256 * 1024;
