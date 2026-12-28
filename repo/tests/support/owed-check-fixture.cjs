@@ -15,6 +15,7 @@ const cache = require(path.join(ROOT, 'skills', 'github-program-reconciler', 'sc
 const state = require(path.join(ROOT, 'skills', 'github-program-reconciler', 'scripts', 'programme-state.cjs'));
 const support = require('../toolkit-governed-fixture-support.cjs');
 const { FakeGitHub } = require('../toolkit-programme-fake-github.cjs');
+const { SampleRepositories } = require(path.join(ROOT, 'repo', 'scripts', 'toolkit-hook-pack-samples.cjs'));
 
 // This session's id, and the id of a chat its transcript may be copied from.
 const SESSION = '00000000-0000-4000-8000-0000000000b1';
@@ -32,13 +33,20 @@ const finding = ({ code, issue = 7, kind = null, state: at = 'new', changed_at, 
     ...(kind ? { kind } : {}), ...(due ? { due } : {}) };
 };
 
+// The repositories a test file's fixtures are copies of: git builds each once. No test gets the kept one itself.
+const samplesFolder = fs.mkdtempSync(path.join(os.tmpdir(), 'owed-check-samples-'));
+process.on('exit', () => fs.rmSync(samplesFolder, { recursive: true, force: true, maxRetries: 5 }));
+const samples = new SampleRepositories(samplesFolder);
+
 function fixture(t, { governed = true } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'owed-check-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const home = path.join(dir, 'home');
   const work = path.join(dir, 'work');
   fs.mkdirSync(home, { recursive: true });
-  support.makeGoverned(work, 'owed', { home });
+  const sample = samples.open('owed', work, () => assert.fail('the plain repository has no git step of its own'));
+  support.makeGoverned(work, 'owed', { home, isCopy: sample.isCopy });
+  sample.keep();
   const sessions = path.join(dir, 'local', 'Claude-Data', 'claude_fx', 'claude-code-sessions', 'a', 'b');
   fs.mkdirSync(sessions, { recursive: true });
   // This chat's project folder under its own projects folder, as Claude Code keeps them; a side
@@ -208,4 +216,4 @@ const noMemory = fx => { const folder = path.join(fx.home, '.ai-agent-toolkit', 
 // What a turn end's input carries while this chat's waiter runs (toolkit-claude-session-waiter.cjs).
 const WAITED = { background_tasks: [{ id: 'b1', type: 'shell', status: 'running', description: 'Wait for sessions', command: 'node "C:/x/repo/scripts/toolkit-claude-session-waiter.cjs"' }] };
 
-module.exports = { WAITED, reads, ready, noMemory, SESSION, PARENT, SELF, CHILD, NOW, HOUR, iso, finding, fixture, finished, SIDE_CLI, SIDE_ENDED, turnRows, writeSide, PUSH, SAVE, GREEN_RUN, READY_HEAD, READY_ENDED, builderCli, returnText, readyTurn, builderDoc, sectionOf };
+module.exports = { samples, WAITED, reads, ready, noMemory, SESSION, PARENT, SELF, CHILD, NOW, HOUR, iso, finding, fixture, finished, SIDE_CLI, SIDE_ENDED, turnRows, writeSide, PUSH, SAVE, GREEN_RUN, READY_HEAD, READY_ENDED, builderCli, returnText, readyTurn, builderDoc, sectionOf };

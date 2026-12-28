@@ -878,6 +878,7 @@
             "repo/tests/toolkit-merge-train-regen.test.cjs",
             "repo/tests/toolkit-merge-train-stack.test.cjs",
             "repo/tests/toolkit-owed-check-unsaved.test.cjs",
+            "repo/tests/toolkit-owed-check-unsaved-gone.test.cjs",
             "repo/tests/toolkit-owed-check-waiting-starts.test.cjs",
             "repo/tests/toolkit-owed-review-at-work.test.cjs",
             "repo/tests/toolkit-owner-ask-breaks-reviews.test.cjs",

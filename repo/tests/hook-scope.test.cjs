@@ -29,22 +29,46 @@ const tempRoot = (t, name) => {
   return root;
 };
 
-// A throwaway copy of the real hooks.json files, the scope file, every script the hooks load or
-// start (the owner-merge graph, which holds every harness graph) and the data files they read.
-function realCopy(t) {
-  const root = tempRoot(t, 'real');
-  const scope = realScope();
-  const files = new Set([SCOPE, ...Object.values(scope.hook_files).flat()]);
-  for (const [rel, node] of ownerGraph(ROOT, scope)) for (const file of [rel, ...(node.data || [])]) files.add(file);
-  for (const item of [...scope.dynamic_requires, ...scope.dynamic_spawns]) for (const rel of item.loads) files.add(rel);
-  for (const item of scope.data_reads) files.add(item.file);
-  for (const rel of files) write(root, rel, fs.readFileSync(path.join(ROOT, ...rel.split('/'))));
-  return { root, scope, tracked: Object.values(scope.hook_files).flat() };
+// A throwaway copy of the real hooks.json files, the scope file, every script the hooks load or start (the owner-merge
+// graph, which holds every harness graph) and the data files they read: hundreds of files, so it is made once for this file.
+// A test changes it only through `write` and `append`, which note what a file held, and when the test ends each changed file
+// is put back and each new one is gone. So a test gets the copy as the real files are, whichever ran before it.
+class RealCopy {
+  static #root = null;
+  #before = new Map();
+  constructor(t) {
+    this.scope = realScope();
+    this.tracked = Object.values(this.scope.hook_files).flat();
+    RealCopy.#root ??= RealCopy.#make(this.scope, this.tracked);
+    this.root = RealCopy.#root;
+    t.after(() => this.#putBack());
+  }
+  static #make(scope, tracked) {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'hook-scope-real-'));
+    process.on('exit', () => fs.rmSync(root, { recursive: true, force: true }));
+    const files = new Set([SCOPE, ...tracked]);
+    for (const [rel, node] of ownerGraph(ROOT, scope)) for (const file of [rel, ...(node.data || [])]) files.add(file);
+    for (const item of [...scope.dynamic_requires, ...scope.dynamic_spawns]) for (const rel of item.loads) files.add(rel);
+    for (const item of scope.data_reads) files.add(item.file);
+    for (const rel of files) write(root, rel, fs.readFileSync(path.join(ROOT, ...rel.split('/'))));
+    return root;
+  }
+  #file(rel) { return path.join(this.root, ...rel.split('/')); }
+  #putBack() {
+    for (const [rel, bytes] of this.#before) { if (bytes) fs.writeFileSync(this.#file(rel), bytes); else fs.rmSync(this.#file(rel)); }
+  }
+  read(rel) { return fs.readFileSync(this.#file(rel), 'utf8'); }
+  write(rel, text) {
+    if (!this.#before.has(rel)) this.#before.set(rel, fs.existsSync(this.#file(rel)) ? fs.readFileSync(this.#file(rel)) : null);
+    write(this.root, rel, text);
+  }
+  append(rel, text) { this.write(rel, this.read(rel) + text); }
+  // The check over the copy, with `scope` as its scope file.
+  run(scope = this.scope) {
+    this.write(SCOPE, `${JSON.stringify(scope, null, 2)}\n`);
+    return check(this.root, { trackedFiles: this.tracked });
+  }
 }
-const runReal = (copy, scope = copy.scope, options = {}) => {
-  write(copy.root, SCOPE, `${JSON.stringify(scope, null, 2)}\n`);
-  return check(copy.root, { trackedFiles: copy.tracked, ...options });
-};
 
 // A small fixture: one hooks.json per harness, the scripts they run and a scope file.
 const hookFile = commands => ({ hooks: Object.fromEntries(Object.entries(commands).map(([event, scripts]) => [event, [{ hooks: scripts.map(script => ({ type: 'command', command: `node "\${PLUGIN_ROOT}/${script}"` })) }]])) });
@@ -77,12 +101,12 @@ test('the repository passes with its known_open list, and the CLI says clear', (
 });
 
 test('a hooks.json command with no scope row fails, in the real hook files and in a fixture', t => {
-  const copy = realCopy(t);
-  const hooks = JSON.parse(fs.readFileSync(path.join(copy.root, CLAUDE_HOOKS), 'utf8'));
+  const copy = new RealCopy(t);
+  const hooks = JSON.parse(copy.read(CLAUDE_HOOKS));
   hooks.hooks.PreToolUse.push({ matcher: 'Bash', hooks: [{ type: 'command', command: 'node "${CLAUDE_PLUGIN_ROOT}/repo/scripts/toolkit-new-check.cjs"' }] });
-  write(copy.root, CLAUDE_HOOKS, JSON.stringify(hooks));
-  write(copy.root, 'repo/scripts/toolkit-new-check.cjs', "'use strict';\n");
-  has(runReal(copy), /runs repo\/scripts\/toolkit-new-check\.cjs on PreToolUse, but .* has no claude row for it/);
+  copy.write(CLAUDE_HOOKS, JSON.stringify(hooks));
+  copy.write('repo/scripts/toolkit-new-check.cjs', "'use strict';\n");
+  has(copy.run(), /runs repo\/scripts\/toolkit-new-check\.cjs on PreToolUse, but .* has no claude row for it/);
 
   const run = fixture(t, { claude: { PreToolUse: ['repo/scripts/a.cjs'] }, files: { 'repo/scripts/a.cjs': "'use strict';\n" } });
   has(run(), /has no claude row for it/);
@@ -97,13 +121,13 @@ test('a command that is not a node script in the repository fails', t => {
 });
 
 test('a second command chained after the script, or a path that leaves its folder, is not a node script in the repository', t => {
-  const copy = realCopy(t);
+  const copy = new RealCopy(t);
   const rel = copy.scope.hook_files.claude[0];
-  const hooks = JSON.parse(fs.readFileSync(path.join(copy.root, ...rel.split('/')), 'utf8'));
+  const hooks = JSON.parse(copy.read(rel));
   const stop = hooks.hooks.Stop[0].hooks.find(hook => hook.command.includes('toolkit-owed-check-hook.cjs'));
   stop.command += ' && node "${CLAUDE_PLUGIN_ROOT}/repo/scripts/toolkit-codex-helper-hook.cjs"';
-  write(copy.root, rel, JSON.stringify(hooks));
-  has(runReal(copy), /toolkit-owed-check-hook\.cjs" && node .* is not a node script in the repository/);
+  copy.write(rel, JSON.stringify(hooks));
+  has(copy.run(), /toolkit-owed-check-hook\.cjs" && node .* is not a node script in the repository/);
 
   const tails = [' && node x.cjs', '; node x.cjs', ' | node x.cjs', ' $(node x.cjs)', ' `node x.cjs`', ' --flag=$(id)', ' > out.txt', '; exit 0', '; exit 0 # words\nnode x.cjs', '; exit 0 & # words', '; exit 0 # words `id`', '; exit 1 # words'];
   for (const tail of tails) {
@@ -125,18 +149,18 @@ test('a second command chained after the script, or a path that leaves its folde
 test('a scope row for a hook no hooks.json runs any more fails until the row goes', t => {
   // The shape of removing a hook: its hooks.json entries go, its row stays. Shown on a real hook that
   // only Claude Code runs.
-  const copy = realCopy(t);
+  const copy = new RealCopy(t);
   const script = 'repo/scripts/toolkit-github-footer-hook.cjs';
   assert.ok(copy.scope.hooks.some(item => item.script === script), `${script} has a row`);
   for (const rel of copy.scope.hook_files.claude) {
-    const hooks = JSON.parse(fs.readFileSync(path.join(copy.root, ...rel.split('/')), 'utf8'));
+    const hooks = JSON.parse(copy.read(rel));
     for (const [event, groups] of Object.entries(hooks.hooks)) hooks.hooks[event] = groups.filter(group => !group.hooks.some(hook => hook.command.includes(script)));
-    write(copy.root, rel, JSON.stringify(hooks));
+    copy.write(rel, JSON.stringify(hooks));
   }
-  const result = runReal(copy);
+  const result = copy.run();
   assert.ok(result.errors.includes(`hook row claude ${script} names a script no claude hooks.json runs: remove the row`), result.errors.join('\n'));
   const scope = { ...copy.scope, hooks: copy.scope.hooks.filter(item => item.script !== script) };
-  assert.deepEqual(runReal(copy, scope).errors, []);
+  assert.deepEqual(copy.run(scope).errors, []);
 });
 
 test('an entry on an event its row does not list, or a listed event with no why_event line, fails', t => {
@@ -157,10 +181,10 @@ test('a row naming a hard rule off the closed list, or harness-only with no reas
 });
 
 test('a script in two harnesses\' hooks.json files fails, in the real hook files and in a fixture', t => {
-  const copy = realCopy(t);
+  const copy = new RealCopy(t);
   const scope = copy.scope;
   scope.known_open = scope.known_open.filter(item => item.id !== 'two-harnesses:repo/scripts/toolkit-programme-checkpoint-hook.cjs');
-  has(runReal(copy, scope), /toolkit-programme-checkpoint-hook\.cjs runs from the claude and codex hooks\.json files/);
+  has(copy.run(scope), /toolkit-programme-checkpoint-hook\.cjs runs from the claude and codex hooks\.json files/);
 
   const files = { 'repo/scripts/a.cjs': "'use strict';\n" };
   const rows = [row('claude', 'repo/scripts/a.cjs', ['Stop']), row('codex', 'repo/scripts/a.cjs', ['Stop'])];
@@ -188,12 +212,12 @@ test('a module both harnesses load needs a policy or library row', t => {
 });
 
 test('a shared module given another harness\'s tool name fails, in the real hook files and in a fixture', t => {
-  const copy = realCopy(t);
+  const copy = new RealCopy(t);
   const rel = 'repo/scripts/toolkit-issue-closure.cjs';
   assert.ok(copy.scope.modules.some(m => m.path === rel || m.paths?.includes(rel)), `${rel} has a module row`);
-  assert.deepEqual(runReal(copy).errors, [], 'the copy starts clean');
-  fs.appendFileSync(path.join(copy.root, ...rel.split('/')), "\nconst PATCH_TOOLS = new Set(['apply_patch']);\n");
-  has(runReal(copy), /toolkit-issue-closure\.cjs is a shared module holding harness vocabulary \(apply_patch at line \d+\)/);
+  assert.deepEqual(copy.run().errors, [], 'the copy starts clean');
+  copy.append(rel, "\nconst PATCH_TOOLS = new Set(['apply_patch']);\n");
+  has(copy.run(), /toolkit-issue-closure\.cjs is a shared module holding harness vocabulary \(apply_patch at line \d+\)/);
 
   has(sharedLib(t, "'use strict';\nconst SHELLS = ['exec_command'];\n")(), /lib\.cjs is a shared module holding harness vocabulary \(exec_command at line 2\)/);
 });
@@ -236,19 +260,19 @@ test('not_vocabulary takes a plain word out with its reason, and fails once the 
 });
 
 test('a clean known_open item fails, in the real hook files and in a fixture', t => {
-  const copy = realCopy(t);
+  const copy = new RealCopy(t);
   const scope = copy.scope;
   const id = 'two-harnesses:repo/scripts/toolkit-programme-checkpoint-hook.cjs';
   assert.ok(scope.known_open.some(item => item.id === id), `${id} is open`);
   // The shape S5 lands: Codex keeps the shared checkpoint file and Claude gets its own entry.
   for (const rel of scope.hook_files.claude) {
-    const hooks = JSON.parse(fs.readFileSync(path.join(copy.root, ...rel.split('/')), 'utf8'));
+    const hooks = JSON.parse(copy.read(rel));
     for (const groups of Object.values(hooks.hooks)) for (const group of groups) for (const hook of group.hooks) hook.command = hook.command.replace('toolkit-programme-checkpoint-hook.cjs', 'toolkit-claude-checkpoint-hook.cjs');
-    write(copy.root, rel, JSON.stringify(hooks));
+    copy.write(rel, JSON.stringify(hooks));
   }
-  write(copy.root, 'repo/scripts/toolkit-claude-checkpoint-hook.cjs', "'use strict';\n");
+  copy.write('repo/scripts/toolkit-claude-checkpoint-hook.cjs', "'use strict';\n");
   for (const item of scope.hooks) if (item.harness === 'claude' && item.script.endsWith('toolkit-programme-checkpoint-hook.cjs')) item.script = 'repo/scripts/toolkit-claude-checkpoint-hook.cjs';
-  const result = runReal(copy, scope);
+  const result = copy.run(scope);
   assert.ok(result.errors.includes(`known_open item ${id} is already clean: remove it from the list`), result.errors.join('\n'));
 
   const open = { id: 'vocabulary:repo/scripts/lib.cjs', terms: ['Bash'], owner: '#1474 S1' };
@@ -309,10 +333,10 @@ test('a node child process the check cannot follow fails closed unless declared,
   const scope = { hooks: [row('claude', 'repo/scripts/c.cjs', ['Stop']), row('codex', 'repo/scripts/x.cjs', ['Stop'])], modules: [{ path: 'repo/scripts/updater.cjs', kind: 'library', reason: 'The updater.' }], boundaries: [{ path: 'repo/scripts/updater.cjs', reason: 'The updater serves every harness.' }] };
   has(fixture(t, { claude: { Stop: ['repo/scripts/c.cjs'] }, codex: { Stop: ['repo/scripts/x.cjs'] }, files, scope })(), /inner\.cjs: spawnSync\(process\.execPath.* this node child process cannot be followed/);
   // In the real hook files: an undeclared one added to a module a hook reaches fails.
-  const copy = realCopy(t);
-  assert.deepEqual(runReal(copy).errors, [], 'the copy starts clean');
-  fs.appendFileSync(path.join(copy.root, 'repo', 'scripts', 'toolkit-gate-route.cjs'), "\nfunction later(name) { return require('node:child_process').spawnSync(process.execPath, [name]); }\n");
-  has(runReal(copy), /toolkit-gate-route\.cjs: spawnSync\(process\.execPath, \[name\]\) names no script the check can follow/);
+  const copy = new RealCopy(t);
+  assert.deepEqual(copy.run().errors, [], 'the copy starts clean');
+  copy.append('repo/scripts/toolkit-gate-route.cjs', "\nfunction later(name) { return require('node:child_process').spawnSync(process.execPath, [name]); }\n");
+  has(copy.run(), /toolkit-gate-route\.cjs: spawnSync\(process\.execPath, \[name\]\) names no script the check can follow/);
 });
 
 test('node child-process edges: node with a script path through any call, fork and workers, not other programs', t => {
@@ -1087,10 +1111,10 @@ test('data files a reached module names from its own folder are declared in data
   has(run({}), /"data_reads" is a list/);
   // In the real hook files: the stack registry the gate route check reads is declared, and dropping it
   // fails.
-  const copy = realCopy(t);
+  const copy = new RealCopy(t);
   const item = copy.scope.data_reads.find(entry => entry.file === 'repo/contracts/controller-kernel/stack-registry-v3.json');
   assert.ok(item && !item.ordinary && item.readers.includes('repo/scripts/toolkit-gate-route.cjs'), 'the stack registry waits for the owner');
-  has(runReal(copy, { ...copy.scope, data_reads: copy.scope.data_reads.filter(entry => entry !== item) }), /toolkit-gate-route\.cjs reads repo\/contracts\/controller-kernel\/stack-registry-v3\.json .*declare it in data_reads/);
+  has(copy.run({ ...copy.scope, data_reads: copy.scope.data_reads.filter(entry => entry !== item) }), /toolkit-gate-route\.cjs reads repo\/contracts\/controller-kernel\/stack-registry-v3\.json .*declare it in data_reads/);
 });
 
 // A data file named from the module's own folder through a parameter's default value (`root =
