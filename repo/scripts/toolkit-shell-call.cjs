@@ -1212,7 +1212,7 @@ function executableCommands(text, depth = 0, context = {}) {
 // The commands of a text read before, in groups of their own (`fed`): the same text run a second time is given an input of its own. Named failure:
 // `sh -c 'cat | (ls; sh)'; echo '...' | sh -c 'cat | (ls; sh)'` passed, since the second group was taken for the first.
 function ownGroups(commands) {
-  const own = new Map(commands.filter(one => one.fed).map(({ fed }) => [fed, { ...fed }])); for (const fed of own.values()) fed.after = own.get(fed.after);
+  const own = new Map(commands.filter(one => one.fed).map(({ fed }) => [fed, { ...fed }]));
   return commands.map(one => (one.fed ? { ...one, fed: own.get(one.fed) } : one));
 }
 function readCommands(text, depth, context) {

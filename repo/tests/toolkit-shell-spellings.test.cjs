@@ -316,7 +316,10 @@ const PLACES = {
     ['rrrr rrrr rrrr', 'rrrr rrrr rrrr', "ls > >(echo 'X' | sh -c 'ls; sh')"],
     ['pppp pppp rrrr', 'rrrr rrrr rrrr', "ls | (echo 'X' | sh -c 'ls; sh')"],
     ['pppp pppp rrrr', 'rrrp rrrp rrrr', "(echo a) > >(sh); (echo 'X') > >(sh)"],
+    ['pppp pppp rrrr', 'rrrp rrrp rrrr', "(ls; sh -c \"echo 'X'\") > >(ls; sh)"],
     ['rrrr rrrr rrrr', 'rrrr rrrr rrrr', "ls | tee >(echo 'X' >(cat) b | sh)"],
+    ['rrrr rrrr rrrr', 'rrrr rrrr rrrr', "echo 'X' | (ls | x=1 | sh -c 'ls; sh')"],
+    ['rrrp rrrp rrrr', 'rrrp rrrp rrrr', "ls > >({ echo 'X'; } | >(cat) b | >(true)) >(sh)"],
     ['pppp pppp pppp', 'pppp pppp pppp', "(echo 'X') > >(tee log)"], // passes
     ['pppp pppp pppp', 'pppp pppp pppp', "(echo 'X'; ls) > >(tee log) 2> >(tee err)"], // passes
     ['pppp pppp rrrr', 'pppp pppp rrrr', "ls | tee >(echo 'X') >(sh)"], // passes
