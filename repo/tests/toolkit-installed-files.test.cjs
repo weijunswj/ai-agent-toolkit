@@ -256,6 +256,7 @@ test('the written list is held to the code: what it lacks, still names or cannot
   put(root, 'repo/scripts/start.ps1');
   const cli = mode => { const run = spawnSync(process.execPath, [path.join(repoRoot, 'repo/scripts/toolkit-installed-files.cjs'), mode, '--workspace', root], { encoding: 'utf8', windowsHide: true }); return [run.status, `${run.stdout}${run.stderr}`]; };
   const file = path.join(root, ...LIST_REL_PATH.split('/'));
+  assert.match(listProblem(root), /installed-files\.json cannot be read: it is missing; run node /);
   put(root, LIST_REL_PATH, 'old');
   assert.match(listProblem(root), /cannot be read/);
   assert.equal(cli('--write')[0], 0);
@@ -275,4 +276,7 @@ test('the written list is held to the code: what it lacks, still names or cannot
   assert.match(text, /a\/b\.cjs: require\(process\.env\.EXTRA\) cannot be followed/);
   assert.equal(fs.readFileSync(file, 'utf8'), before);
   assert.equal(cli('--other')[0], 2);
+  // A folder that holds no Toolkit is told in plain words.
+  drop(root, 'repo/scripts');
+  for (const mode of ['--write', '--check']) assert.match(cli(mode)[1], /repo\/scripts is missing, so this folder is no whole Toolkit checkout\s*$/, mode);
 });

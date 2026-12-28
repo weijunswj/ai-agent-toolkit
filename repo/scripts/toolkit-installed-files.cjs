@@ -67,6 +67,7 @@ function packageFiles(root) {
 
 // The list as the code of `root` asks for it.
 function listFor(root) {
+  if (!fs.existsSync(at(root, 'repo/scripts'))) throw new Error('repo/scripts is missing, so this folder is no whole Toolkit checkout');
   const starters = fs.readdirSync(at(root, 'repo/scripts')).filter(name => STARTER.test(name)).map(name => `repo/scripts/${name}`);
   const { files: followed, hookFiles } = packageFiles(root);
   const appFolders = hookFiles.filter(rel => !rel.startsWith('repo/')).map(rel => rel.split('/')[0]);
@@ -78,6 +79,7 @@ function listFor(root) {
 }
 
 function readList(root) {
+  if (!fs.existsSync(at(root, LIST_REL_PATH))) throw new Error('it is missing');
   const list = JSON.parse(fs.readFileSync(at(root, LIST_REL_PATH), 'utf8'));
   for (const key of ['folders', 'except', 'files']) if (!Array.isArray(list?.[key]) || !list[key].every(isPath)) throw new Error(`its "${key}" is no list of paths`);
   if (!list.folders.length || !list.files.includes(LIST_REL_PATH)) throw new Error('it does not name its files');
