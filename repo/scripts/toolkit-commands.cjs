@@ -25,7 +25,7 @@
 const os = require('node:os');
 const path = require('node:path');
 const { managedScript } = require('./toolkit-user-state.cjs');
-const quotedPath = at => require('./toolkit-printed-path.cjs').quotedPath(at);
+const quotedPath = at => { try { return require('./toolkit-printed-path.cjs').quotedPath(at); } catch { return `"${at}"`; } };
 
 // Each command the printed list shows, as the user types it, its group and what it does in one
 // line. The list holds only commands a user would type themselves; the phrases in ACTIONS below are

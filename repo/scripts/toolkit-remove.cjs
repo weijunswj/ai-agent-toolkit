@@ -51,7 +51,7 @@ const util = require('node:util');
 const parts = require('./toolkit-remove-parts.cjs');
 const { HOST_LABELS } = require('./agent-host-markers.cjs');
 const { hideSecrets } = require('./toolkit-secret-words.cjs');
-const quotedPath = at => require('./toolkit-printed-path.cjs').quotedPath(at);
+const quotedPath = at => { try { return require('./toolkit-printed-path.cjs').quotedPath(at); } catch { return `"${at}"`; } };
 
 const SCHEMA = 'toolkit.remove-plan.v1';
 const USAGE = 'Usage: node repo/scripts/toolkit-remove.cjs plan --app codex|claude-code|all [--full] [--json]\n'

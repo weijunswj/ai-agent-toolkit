@@ -30,6 +30,13 @@ const RECORD = STEPS;
 const POINTER = FILES + 2;
 const TAKEN = '.git-toolkit-removal';
 
+// A worktree per name, on branches that one push brings to origin.
+function pushedTrees(w, names) {
+  const trees = names.map(name => w.worktree(name, { push: false }));
+  git(w.main, 'push', '--quiet', '--set-upstream', 'origin', '--all');
+  return trees;
+}
+
 const listed = w => git(w.main, 'worktree', 'list', '--porcelain').split(/\r?\n/).filter(line => line.startsWith('worktree ')).map(line => path.resolve(line.slice(9)));
 // The files of a worktree in the order a clean-up takes them, by its note.
 const listOf = (w, tree) => JSON.parse(fs.readFileSync(path.join(w.main, '.git', 'worktrees', path.basename(tree), 'toolkit-removal'), 'utf8').split('\n')[0]).files;
@@ -45,8 +52,7 @@ function stopped(w, trees, stops) {
 const runsAgain = ROWS => async (t) => {
   const w = world(t);
   git(w.main, 'config', 'gc.auto', '0');
-  const trees = ROWS.map((row, index) => w.worktree(`row-${index}`, { push: false }));
-  git(w.main, 'push', '--quiet', '--set-upstream', 'origin', '--all');
+  const trees = pushedTrees(w, ROWS.map((row, index) => `row-${index}`));
   const first = stopped(w, trees, new Map(ROWS.map(([, , , how], index) => [trees[index], { ...how }])));
   const twice = ROWS.flatMap(([, , , { again }], index) => (again ? [[trees[index], { ...again }]] : []));
   const second = stopped(w, twice.map(([tree]) => tree), new Map(twice));
@@ -72,4 +78,17 @@ const runsAgain = ROWS => async (t) => {
   }
 };
 
-module.exports = Object.freeze({ FILES, GOES, HALF, NOT_ALL, OWN, POINTER, RECORD, SINCE, STEPS, TAKEN, listOf, listed, movedTo, moves, put, runsAgain, stopped });
+// Two clean-ups of one worktree at once: what somebody does in between, and the plain retry that comes after.
+const missing = tree => git(tree, 'ls-files', '--deleted').split(/\r?\n/).filter(Boolean);
+const nextOf = (w, tree) => listOf(w, tree).find(name => fs.existsSync(path.join(tree, name)));
+const present = tree => git(tree, 'ls-files').split(/\r?\n/).filter(name => fs.existsSync(path.join(tree, name)));
+const away = (tree) => { const branch = git(tree, 'branch', '--show-current'); git(tree, 'checkout', '--quiet', '--detach'); git(tree, 'commit', '--quiet', '--allow-empty', '-m', 'work'); git(tree, 'checkout', '--quiet', branch); };
+const COMMIT = /^commit [0-9a-f]{7}, which its Git record names/;
+const retried = (w, tree, act, why) => {
+  act?.(tree, w);
+  const item = byPath(w.apply({ paths: [tree] }), tree);
+  if (why === GOES) assert.deepEqual([item.action, fs.existsSync(tree), listed(w).includes(tree)], ['removed', false, false], item.reason);
+  else { assert.deepEqual([item.action, listed(w).includes(tree)], ['keep', true], item.reason); assert.match(item.reason, why); }
+};
+
+module.exports = Object.freeze({ COMMIT, FILES, GOES, HALF, NOT_ALL, OWN, POINTER, RECORD, SINCE, STEPS, TAKEN, away, listOf, listed, missing, movedTo, moves, nextOf, present, pushedTrees, put, retried, runsAgain, stopped });

@@ -136,7 +136,7 @@ const { ejectedAt, ejectedWhy, failedBoardings, landingPlans, landingRoute, stac
 const g2 = require('../../skills/github-program-reconciler/scripts/g2-verdict.cjs');
 const { prClaims } = require('../../skills/github-program-reconciler/scripts/programme-rows.cjs');
 const { nextBranch, rebuildLine, rebuildOf } = require('./toolkit-merge-train-steps.cjs');
-const quotedWord = at => require('./toolkit-printed-path.cjs').quotedWord(at);
+const quotedWord = at => { try { return require('./toolkit-printed-path.cjs').quotedWord(at); } catch { return `"${at}"`; } };
 const reviewCap = require('../../skills/github-program-reconciler/scripts/review-cap.cjs');
 const { carryReader } = require('../../skills/github-program-reconciler/scripts/programme-owner-steps.cjs');
 const resolutionCheck = require('./toolkit-merge-resolution.cjs');
