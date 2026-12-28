@@ -2,8 +2,9 @@
 
 // Every script takes a function of this file in the same one line, where it makes the text and never at its top, and puts
 // plain double quotes round the path itself while this file cannot be loaded. So damage to it stops no script and loses no
-// answer; only a path that holds a $ or a backtick can then reach a shell as another one. The line is in each script
-// because a shared file for it could be damaged too, and would then stop them all.
+// answer; only a path that READ_IN_DOUBLE finds can then reach a shell as another one. The line is in each script because a
+// shared file for it could be damaged too, and would then stop them all. It also hides a wrong folder in the line itself:
+// toolkit-printed-commands.test.cjs asks each one from the folder of its script.
 
 // A path as one argument of a command that Toolkit prints, which Bash and PowerShell both pass on as it is written. Both read
 // $ and a backtick inside double quotes, and nothing inside single ones. But they have no common way to write a single quote
