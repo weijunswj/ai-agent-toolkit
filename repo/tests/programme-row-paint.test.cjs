@@ -18,19 +18,20 @@ const { fixture, tmp, removeTemps, PARENT, LIVE, TASK, LANE, VERSION, controller
 test.after(removeTemps);
 
 // The painter's calls after a command's own state write: every call after the last one to the task's stored document
-// (its write's read-back), but the handover file's. Those start by reading the parent document, then the task's, again
-// (the painter's own read of the parent's fence is not followed by the task's), go on to the file's read or write, and
-// end with the file's read-back.
+// (its write's read-back), but the handover file's. A drawing of the file starts by reading the parent document, then the
+// task's, again (the painter's own read of the parent's fence is not followed by the task's) and ends with the file; it
+// is drawn once before the page edits, and again when a mark was saved since. Its store is checked to be private.
 function afterWrite(fx, before, issue) {
   const calls = fx.github.calls.slice(before);
-  const write = calls.findIndex(call => call.method === 'PUT' && call.path.endsWith(`issue-${issue}.json`));
-  const start = calls.findIndex((call, at) => at > write && call.path.includes(`issue-${issue}.json`)) + 1;
   const file = call => call.path.includes(`/handover/issue-${issue}.md`);
-  const from = calls.findIndex((call, at) => at >= start && call.path.includes(`parent-${PARENT}.json`) && calls[at + 1]?.path.includes(`issue-${issue}.json`));
-  if (from === -1) return calls.slice(start);
-  const put = calls.findIndex((call, at) => at > from && call.method === 'PUT' && file(call));
-  const to = put === -1 ? calls.findIndex((call, at) => at > from && file(call)) : put;
-  return [...calls.slice(start, from), ...(to === -1 ? [] : calls.slice(to + 1).filter(call => !file(call)))];
+  const write = calls.findIndex(call => call.method === 'PUT' && call.path.endsWith(`issue-${issue}.json`));
+  let left = calls.slice(calls.findIndex((call, at) => at > write && call.path.includes(`issue-${issue}.json`)) + 1);
+  for (;;) {
+    const from = left.findIndex((call, at) => call.path.includes(`parent-${PARENT}.json`) && left[at + 1]?.path.includes(`issue-${issue}.json`));
+    if (from === -1) return left.filter(call => !file(call) && call.path !== 'repos/acme/state-store');
+    const to = left.findIndex((call, at) => at > from && file(call));
+    left = [...left.slice(0, from), ...(to === -1 ? [] : left.slice(to))];
+  }
 }
 const edits = (calls, issue) => calls.filter(call => call.method === 'PATCH' && call.path === `repos/acme/app/issues/${issue}`);
 // The revisions a page shows, read from its own markers (the line each drawing carries).
