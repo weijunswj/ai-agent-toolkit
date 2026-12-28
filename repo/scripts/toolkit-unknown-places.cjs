@@ -532,6 +532,8 @@ class UnknownPlaces {
   #leadsOff(word, items, folders) {
     if (this.#judged.has(`read ${word}`)) return false;
     this.#judged.add(`read ${word}`);
+    // A name that holds no item (`$PWD`, or what a program gave it) may be any folder in front of one.
+    if (word.split(/\s+/).map(piece => piece.match(UNREAD) ?? []).some(reads => reads.length > 1 && reads.some(read => read.startsWith('$')))) return true;
     const [first, ...rest] = word.split(UNREAD);
     this.#made += items.length ** rest.length * folders.length;
     if (/[{}$`]/.test(first + rest.join('')) || this.#made > MOST_MADE) return true;
