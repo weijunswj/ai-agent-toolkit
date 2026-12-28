@@ -170,13 +170,13 @@ jobs:
           - name: fault and 1 more
             families: fault+merge
           - name: fault-stall and 1 more
-            families: fault-stall+merge-folder
+            families: fault-stall+gate-chat
           - name: fault-stall-closure and 1 more
-            families: fault-stall-closure+fault-stall-screen
-          - name: gate-chat and 2 more
-            families: gate-chat+merge-train+owner-replies
-          - name: governance
-            families: governance
+            families: fault-stall-closure+merge-train
+          - name: fault-stall-screen and 1 more
+            families: fault-stall-screen+merge-folder
+          - name: governance and 1 more
+            families: governance+owner-replies
           - name: merge-launch
             families: merge-launch
           - name: merge-sequence
