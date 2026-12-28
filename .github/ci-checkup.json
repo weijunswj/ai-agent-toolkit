@@ -15,6 +15,11 @@
       "reason": "The hook pack loads it by a name it builds from the host, so no test names it. Every hook pack job reads the Claude answers through it."
     },
     {
+      "check": "scripts.untested",
+      "path": "repo/scripts/toolkit-claude-code-waiting-starts.cjs",
+      "reason": "The controller's notes load it by a name built from the app's id, so no test names it. repo/tests/toolkit-controller-notes.test.cjs drafts notes through it, a chat too long to read whole included."
+    },
+    {
       "check": "speed.concurrency",
       "path": ".github/workflows/personal-data-guard.yml",
       "says": "cancel-in-progress with edited in the types",
@@ -29,8 +34,8 @@
     {
       "check": "speed.slots",
       "path": ".github/workflows/validate.yml",
-      "says": "one Validate run started 22 jobs and the account runs at most 40 at once",
-      "reason": "Validate starts 22 jobs, and at most 19 ran at once in the last 10 green main runs (27 December 2026). 17 of them are hook pack groups, kept apart so each stays inside its time budget. Fewer, longer groups would free slots but could end after the test legs, which set the landing time today."
+      "says": "one Validate run started 23 jobs and the account runs at most 40 at once",
+      "reason": "Validate starts 23 jobs, and at most 19 ran at once in the last 10 green main runs (28 December 2026). 18 of them are hook pack groups, kept apart so each stays inside its time budget. Fewer, longer groups would free slots but could end after the test legs, which set the landing time today."
     },
     {
       "check": "hygiene.masked",
