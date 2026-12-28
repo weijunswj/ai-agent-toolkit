@@ -44,6 +44,7 @@ const { LATE, STOPPED, failureOf, readAnswer, readingOf, whyUnsure } = require('
 const { contextProblems, expectErrors, failedHookProblem, refusedForTime, unheardHooks, ownerMessageProblems, expectationChanges, explainedRows, fillPins, pinValue } = require('./toolkit-hook-pack-expectations.cjs');
 const { GIT_SHAPES } = require('./toolkit-hook-pack-git-shapes.cjs');
 const { failureKind, revertReport, scoreboard } = require('./toolkit-hook-pack-report.cjs');
+const { SampleRepositories } = require('./toolkit-hook-pack-samples.cjs');
 const { HookStarter, startShellsFirst } = require('./toolkit-hook-pack-starter.cjs');
 
 const ROOT = path.resolve(__dirname, '..', '..');
@@ -566,9 +567,9 @@ function git(cwd, args, options = {}) {
 const transcripts = () => require(path.join(ROOT, 'repo', 'tests', 'hook-pack', 'long-transcript.cjs'));
 const rowsTable = () => require(path.join(ROOT, 'repo', 'tests', 'hook-pack', 'rows-table.cjs'));
 class Fixture {
-  #pluginRoot; // the plugin copy the row's hooks run from, for a fixture value read from it
-  constructor(dir, spec = {}, { pluginRoot = null } = {}) {
-    this.#pluginRoot = pluginRoot;
+  #pluginRoot; #samples; // the plugin copy the row's hooks run from, for a fixture value read from it; the run's sample repositories
+  constructor(dir, spec = {}, { pluginRoot = null, samples = new SampleRepositories() } = {}) {
+    this.#pluginRoot = pluginRoot; this.#samples = samples;
     this.dir = dir;
     this.home = path.join(dir, 'home');
     this.desktopSessions = path.join(spec.desktop_folder !== 'app' ? path.join(this.home, 'AppData', 'Local', 'Claude-Data', 'claude_fixture') : process.platform === 'win32' ? path.join(this.home, 'AppData', 'Roaming', 'Claude') : process.platform === 'darwin' ? path.join(this.home, 'Library', 'Application Support', 'Claude') : path.join(this.home, '.config', 'Claude'), 'claude-code-sessions', 'a', 'b');
@@ -783,18 +784,21 @@ class Fixture {
 
   #repo(spec) {
     const name = spec.name || 'fixture';
+    // These steps write to the repository themselves, by the row's own folder, so theirs is built each time.
+    const own = spec.toolkit_refresh || spec.proof_receipt || spec.origin_copies || spec.own_train;
+    const sample = this.#samples.open(own ? null : JSON.stringify(this.expand(spec)), this.work, args => this.#git(this.work, args));
     if (['enabled', 'disabled'].includes(spec.governance)) {
       const support = require(path.join(ROOT, 'repo', 'tests', 'toolkit-governed-fixture-support.cjs'));
-      support.makeGoverned(this.work, `hook-pack-${name}`, { home: this.home, now: this.#now() });
+      support.makeGoverned(this.work, `hook-pack-${name}`, { home: this.home, now: this.#now(), isCopy: sample.isCopy });
       if (spec.governance === 'disabled') support.recordMerged(this.work, { home: this.home, text: JSON.stringify({
         schema: 'toolkit.programme-binding.v2', repository: `toolkit-test-fixture/hook-pack-${name}`, governance: 'disabled',
       }), now: this.#now() });
       if (spec.task_auto_merge || spec.min_toolkit) this.#enabledBinding(`toolkit-test-fixture/hook-pack-${name}`, spec, support);
       if (spec.cached_refresh_error) this.#cachedRefreshError(spec.cached_refresh_error);
     } else {
-      this.#git(this.work, ['init', '--quiet']);
+      sample.git(['init', '--quiet']);
       if (spec.governance === 'undecided') {
-        this.#git(this.work, ['remote', 'add', 'origin', `https://github.com/${spec.owner || 'toolkit-test-fixture'}/${name}.git`]);
+        sample.git(['remote', 'add', 'origin', `https://github.com/${spec.owner || 'toolkit-test-fixture'}/${name}.git`]);
         if (spec.binding_status !== 'unavailable') require(path.join(ROOT, 'repo', 'tests', 'toolkit-governed-fixture-support.cjs')).recordAbsent(this.work, { home: this.home, now: this.#now() });
         if (spec.can_write === false) {
           const { GovernanceProposals } = require(path.join(ROOT, 'repo', 'scripts', 'toolkit-governance-proposal.cjs'));
@@ -803,22 +807,16 @@ class Fixture {
       }
       if (spec.cached_binding_store) this.#bindingNamingStore(`toolkit-test-fixture/${name}`);
     }
-    this.#git(this.work, ['checkout', '--quiet', '-B', spec.branch || 'main']);
-    const commits = spec.commits || [{ files: { 'README.md': 'fixture\n' }, message: 'base' }];
-    for (const commit of commits) {
-      this.#files(this.work, commit.files);
-      this.#git(this.work, ['add', '-A']);
-      this.#git(this.work, ['commit', '--quiet', '--allow-empty', '-m', commit.message || 'fixture commit']);
-      // Under task auto-merge, the first commit is this folder's copy of the remote's default
-      // branch, so the merge hold's scope check reads the later commits as the pull request.
-      if (spec.task_auto_merge && commit === commits[0]) this.#git(this.work, ['update-ref', 'refs/remotes/origin/main', 'HEAD']);
-    }
+    // Under task auto-merge, the first commit is this folder's copy of the remote's default
+    // branch, so the merge hold's scope check reads the later commits as the pull request.
+    sample.commit({ branch: spec.branch || 'main', commits: spec.commits || [{ files: { 'README.md': 'fixture\n' }, message: 'base' }], write: files => this.#files(this.work, files), mainAtFirst: Boolean(spec.task_auto_merge) });
     if (spec.toolkit_refresh) this.#toolkitRefresh(spec.toolkit_refresh);
     if (spec.proof_receipt) this.#proofReceipt();
     if (spec.origin_copies) this.#originCopies();
     if (spec.own_train) this.ownTrain = require(path.join(ROOT, 'repo', 'tests', 'support', 'hook-pack-own-train.cjs')).boardOwnTrain(spec.own_train, { repository: `toolkit-test-fixture/hook-pack-${name}`, branch: spec.branch || 'main', git: args => this.#git(this.work, args), write: files => this.#files(this.work, files) });
-    this.head = this.#git(this.work, ['rev-parse', 'HEAD']).trim();
-    if (spec.remote_main) require(path.join(ROOT, 'repo', 'tests', 'support', 'hook-pack-remotes.cjs')).addRemotes(spec, { name, head: this.head, git: args => this.#git(this.work, args) });
+    this.head = sample.head();
+    if (spec.remote_main && !sample.isCopy) require(path.join(ROOT, 'repo', 'tests', 'support', 'hook-pack-remotes.cjs')).addRemotes(spec, { name, head: this.head, git: args => this.#git(this.work, args) });
+    sample.keep();
     for (const branch of spec.worktrees || []) this.#git(this.work, ['worktree', 'add', '--quiet', '-b', branch, path.join(this.trees, branch)]);
     // Lane worktrees nested in the working folder's ignored .tmp/, as a controller's checkout has
     // them, each with its own commits.
@@ -1342,10 +1340,10 @@ function hookEnvironment(home) {
 // One row on each of its hosts, one fixture between them: [{ host, observed }], where observed is
 // { decision, reason, problems[] }. The fixture's home is put back as it was built before each host,
 // so what one host's hooks record there never reaches the other's.
-async function runRow(row, hosts, { roots, scratch, start }) {
-  const fixture = new Fixture(fs.mkdtempSync(path.join(scratch, `${row.id}-`)), row.fixture, { pluginRoot: roots.base });
+async function runRow(row, hosts, { roots, scratch, start, samples }) {
+  const fixture = new Fixture(fs.mkdtempSync(path.join(scratch, `${row.id}-`)), row.fixture, { pluginRoot: roots.base, samples });
   const pristine = path.join(fixture.dir, 'home-as-built');
-  fs.cpSync(fixture.home, pristine, { recursive: true });
+  if (hosts.length > 1) fs.cpSync(fixture.home, pristine, { recursive: true });
   const results = [];
   try {
     for (const [index, host] of hosts.entries()) {
@@ -1484,6 +1482,7 @@ async function run(options, out = process.stdout) {
   const start = options.start || (hook => starter.start(hook));
   try {
     const roots = new PluginRoots(scratch, { against: options.against });
+    const samples = new SampleRepositories(path.join(scratch, 'samples'));
     // Past its budget the run names the rows still running, so a stalled row shows in the log.
     const running = new Set();
     const watchdog = options.budgetSeconds ? setTimeout(() => out.write(`Still running after ${options.budgetSeconds} s: ${[...running].join(', ')}\n`), options.budgetSeconds * 1000) : null;
@@ -1497,7 +1496,7 @@ async function run(options, out = process.stdout) {
       let outcomes;
       running.add(row.id);
       const rowStarted = clock();
-      try { outcomes = await runRow(row, hosts, { roots, scratch, start }); } catch (error) { outcomes = hosts.map(host => ({ host, observed: { decision: 'error', problems: [`the runner failed: ${error.message}`], failed: [] } })); }
+      try { outcomes = await runRow(row, hosts, { roots, scratch, start, samples }); } catch (error) { outcomes = hosts.map(host => ({ host, observed: { decision: 'error', problems: [`the runner failed: ${error.message}`], failed: [] } })); }
       familySeconds.set(row.family, (familySeconds.get(row.family) || 0) + (clock() - rowStarted) / 1000);
       if (options.verbose) out.write(`row outcome ${row.id}: ${JSON.stringify(outcomes)}\n`);
       running.delete(row.id);

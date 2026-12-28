@@ -8,7 +8,7 @@
 - Owner commands: PowerShell-ready, `$env:USERPROFILE`, never `%USERPROFILE%`.
 - No tool attribution in commits or PRs: no "Generated with" footer, Co-Authored-By or Claude-Session trailers, session or thread links, or requester header. Strip what the platform adds; CI fails it.
 - Archive evidence to the transport store once at gate end; in Git the commit is the manifest and a push plus one fetch the read-back. Never delete the only copy.
-- Put scratch first in a gitignored repo/worktree temp folder (`.tmp/`); a user-profile folder only for an outside path or more permission, never a drive root. Delete scratch once its report and evidence are stored and read back; test scratch at run/turn end. Remove worktrees with `git worktree remove`, then `prune`.
+- Put scratch first in a gitignored repo/worktree temp folder (`.tmp/`); a user-profile folder only for an outside path or more permission, never a drive root. Delete scratch once its report and evidence are stored and read back; test scratch at run/turn end. Remove a worktree with `git worktree remove` and its folder, and never run `git worktree prune`.
 - Record every "I'll ..." at once in project memory's promise list. Follow-ups travel in briefs keyed to their trigger; event-triggering work ends with a checklist: done, or "coordinator:" plus what remains, which the coordinator acts on that turn; periodic runs read the list and report each overdue item under **Overdue promise:**.
 - Vet feedback against current `main` and rules (evidenced, current, new, in scope); record only rejections and downgrades, with reasons.
 - Waiting on CI or any outside event: arm your own check-in about 15 minutes out before ending the turn; never rely on the event alone.

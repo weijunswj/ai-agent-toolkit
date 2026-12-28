@@ -1,35 +1,44 @@
 {
   "schema": "toolkit-hook-pack-times/v1",
-  "description": "The slowest time each hook pack family took on a Windows CI runner, in seconds (its rows' own times added up), over every full Validate run of the days named: `measured` as the run printed it, `seconds` raised to today's number of cases. Refresh with node repo/scripts/measure-hook-pack-times.cjs --days <first>..<last> --write.",
+  "description": "The slowest time each hook pack family took on a Windows CI runner, in seconds (its rows' own times added up), over every full Validate run of the days named: `measured` as the run printed it, `seconds` raised to today's number of cases, and for a run from before the pack was made faster cut to the `share` of it that is left, by the `faster` runs. A time printed `of` another family is the part of it that today's cases take, from before a `split`. Refresh with node repo/scripts/measure-hook-pack-times.cjs --days <first>..<last> --write.",
   "days": {
-    "from": "2026-12-22",
-    "to": "2026-12-24"
+    "from": "2026-12-25",
+    "to": "2026-12-28"
   },
-  "runs": 219,
-  "runs_on_main": 33,
-  "first_run": 50934861359,
-  "last_run": 51477750200,
+  "runs": 232,
+  "runs_on_main": 31,
+  "first_run": 51695915512,
+  "last_run": 52197910699,
+  "faster": [
+    52192158536,
+    52194785963,
+    52197684455
+  ],
+  "split": {
+    "merge-unread": "merge-launch"
+  },
   "windows": {
-    "attribution": { "seconds": 91.6, "measured": 91.6, "cases": 42, "run": 51109086441 },
-    "closure-matrix": { "seconds": 679.4, "measured": 679.4, "cases": 412, "run": 50978765523 },
-    "closure-powershell": { "seconds": 363.4, "measured": 360.7, "cases": 270, "run": 51009514473 },
-    "closure-shell": { "seconds": 447.4, "measured": 398.5, "cases": 326, "run": 51003658966 },
-    "env-edit": { "seconds": 33.5, "measured": 33.5, "cases": 16, "run": 51014920113 },
-    "fault": { "seconds": 219.2, "measured": 219.2, "cases": 123, "run": 50963004813 },
-    "fault-stall": { "seconds": 375.8, "measured": 375.8, "cases": 18, "run": 51259356130 },
-    "fault-stall-closure": { "seconds": 417.4, "measured": 417.4, "cases": 17, "run": 51242069755 },
-    "fault-stall-screen": { "seconds": 327.7, "measured": 327.7, "cases": 14, "run": 51204064774 },
-    "gate-chat": { "seconds": 132.3, "measured": 132.3, "cases": 54, "run": 51373758245 },
-    "governance": { "seconds": 623.6, "measured": 557.5, "cases": 388, "run": 50946487335 },
-    "governance-session": { "seconds": 276.7, "measured": 276.7, "cases": 167, "run": 51101583130 },
-    "issue-closure": { "seconds": 566, "measured": 560.8, "cases": 432, "run": 50953974480 },
-    "merge": { "seconds": 454.3, "measured": 408.3, "cases": 311, "run": 51063817643 },
-    "merge-auto": { "seconds": 567.9, "measured": 567.9, "cases": 241, "run": 51281152846 },
-    "merge-folder": { "seconds": 239.5, "measured": 239.5, "cases": 215, "run": 51080050256 },
-    "merge-launch": { "seconds": 501.2, "measured": 404.3, "cases": 409, "run": 51253370836 },
-    "merge-sequence": { "seconds": 593.2, "measured": 565.1, "cases": 181, "run": 51271440360 },
-    "merge-train": { "seconds": 154.6, "measured": 141.7, "cases": 44, "run": 51253161673 },
-    "owner-replies": { "seconds": 124.6, "measured": 124.6, "cases": 57, "run": 51297472413 },
-    "push": { "seconds": 662.4, "measured": 653.8, "cases": 454, "run": 50952504305 }
+    "attribution": { "seconds": 75.2, "measured": 78.8, "cases": 42, "share": 0.954, "run": 52131309331 },
+    "closure-matrix": { "seconds": 724.4, "measured": 724.4, "cases": 412, "run": 51748020708 },
+    "closure-powershell": { "seconds": 366, "measured": 383.7, "cases": 281, "share": 0.954, "run": 52079322854 },
+    "closure-shell": { "seconds": 605.8, "measured": 607.1, "cases": 478, "share": 0.954, "run": 52080422427 },
+    "env-edit": { "seconds": 25.3, "measured": 26.5, "cases": 16, "share": 0.954, "run": 52072299592 },
+    "fault": { "seconds": 197.5, "measured": 197.4, "cases": 123, "share": 0.954, "run": 52090497879 },
+    "fault-stall": { "seconds": 425.7, "measured": 426.1, "cases": 18, "share": 0.999, "run": 51832663591 },
+    "fault-stall-closure": { "seconds": 391.2, "measured": 394.4, "cases": 17, "share": 0.992, "run": 52093087662 },
+    "fault-stall-screen": { "seconds": 307.1, "measured": 310.5, "cases": 14, "share": 0.989, "run": 52197910699 },
+    "gate-chat": { "seconds": 235.7, "measured": 244.6, "cases": 101, "share": 0.954, "run": 52121429239 },
+    "governance": { "seconds": 662.6, "measured": 691.4, "cases": 446, "share": 0.954, "run": 51986820245 },
+    "governance-session": { "seconds": 345.6, "measured": 358.5, "cases": 192, "share": 0.954, "run": 52083846362 },
+    "issue-closure": { "seconds": 630.1, "measured": 634.3, "cases": 436, "share": 0.954, "run": 51726359596 },
+    "merge": { "seconds": 521.2, "measured": 521.2, "cases": 346, "run": 52139336599 },
+    "merge-auto": { "seconds": 617.9, "measured": 598.4, "cases": 245, "run": 52111874337 },
+    "merge-folder": { "seconds": 309.9, "measured": 291.2, "cases": 247, "share": 0.963, "run": 52097846131 },
+    "merge-launch": { "seconds": 693.7, "measured": 784.9, "cases": 638, "of": "merge-launch", "share": 0.991, "run": 52195367221 },
+    "merge-sequence": { "seconds": 739.3, "measured": 718.5, "cases": 191, "share": 0.954, "run": 51925387228 },
+    "merge-train": { "seconds": 238, "measured": 238, "cases": 68, "run": 52123120563 },
+    "merge-unread": { "seconds": 84.1, "measured": 784.9, "cases": 638, "of": "merge-launch", "share": 0.991, "run": 52195367221 },
+    "owner-replies": { "seconds": 233.4, "measured": 244.7, "cases": 101, "share": 0.954, "run": 52095179585 },
+    "push": { "seconds": 677.4, "measured": 677.4, "cases": 466, "run": 52086193983 }
   }
 }
