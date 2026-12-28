@@ -1259,6 +1259,8 @@ test('a line with more loops, commands or moved names than Toolkit follows is re
   const items = `H=(${list(30, at => `[k${at}]=v${at}`).join(' ')})`;
   assert.equal(c.run(['', 'bash', 'work', `${items}; ${'echo "$a $b"; '.repeat(40)}cat \${H[k1]}`]), '');
   for (const many of ['echo "$a $b $c"', list(40, at => `echo "x${at} $a $b"`).join('; ')]) assert.notEqual(c.run(['', 'bash', 'work', `${items}; ${many}; cat \${H[k1]}`]), '', many.slice(0, 40));
+  // A key of many values in one another is read once, from its front.
+  assert.notEqual(c.run(['', 'bash', 'work', `H=([a]=1); ls "\${H[${'$00'.repeat(4000)}"; ls ~/\${H[a]}`]), '');
   // Each name and link is looked up once, so a line that copies the same folders many times stays quick.
   const copies = `for v in a b c; do cp -r sub/$v $v; cp -r sub/$v/x $v/; cp -r sub/$v/y $v/; done; for v in a b c; do cp -r $v $v-fix; done; ${'ls a/x b/y c/x; '.repeat(40)}`;
   assert.equal(c.run(['', 'bash', 'work', copies]), '');

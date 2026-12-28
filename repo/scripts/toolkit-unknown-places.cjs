@@ -82,7 +82,7 @@ const MOVES_UNSEEN = /^(?:popd|source|\.|eval)$/;
 // A text that is an option, or names a command which moves, brings a link, or runs a text or another command.
 const COMMANDS = [MOVE, BRINGS, MAKES_LINK, SHELL, MOVES_UNSEEN, /^--?\w/, /^(?:.*[\\/])?(?:pwsh|powershell|cmd|node|python[\d.]*|perl|ruby|xargs|env|git|gh)(?:\.exe)?$/i];
 // A read of a value that the line does not spell out, as the guard's reader keeps it in a word: `$x`, `{H[a]}`.
-const UNREAD = /\$\{\w+\}|\$\w+|\{[!#]?\w+(?:\[(?:[^[\]{}$]|\$\w+|\$\{\w+\})*\])?\}/g;
+const UNREAD = /\$\{\w+\}|\$\w+|\{[!#]?\w+(?:\[(?:[^[\]{}]|\{\w+\})*\])?\}/g;
 // One that bash changes as it reads it (`${H[a]/x/y}`), and one item that is set on its own.
 const CHANGED = /\{[!#]?\w+(?:\[[^\]]*\][^}]|[:%#/^,@+=?-])/;
 const ONE_ITEM = /^\w+\[[^\]]*\](?:\+?=|$)/;
