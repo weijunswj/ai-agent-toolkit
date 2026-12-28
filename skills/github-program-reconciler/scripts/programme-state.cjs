@@ -504,7 +504,7 @@ const FINDING_CODES = Object.freeze({
   GRAPHQL_REFUSED: { source: 'reconcile', catch_all: true, next_action: 'Controller: GitHub refused GraphQL to three sweeps in a row; check the sign-in and GitHub status, the sweep reads one document at a time meanwhile' },
   TRACE_UNLINKED: { source: 'reconcile', catch_all: true, next_action: 'Controller: link the decision comments with decision-trace-audit --repair' },
   TRACE_SUPERSEDED_UNMARKED: { source: 'reconcile', catch_all: true, next_action: 'Controller: mark the superseded decision record' },
-  TASK_IDLE: { source: 'reconcile', queue: true, next_action: 'Controller: hand the task to a lane, record what it waits on as a blocker (update --patch; a slot, lane or pick-order wait goes in next_action instead), put its decision on record or retire it; for a quiet gate, check its session and record it still working (gate-session --seen), stopped or blocked' },
+  TASK_IDLE: { source: 'reconcile', queue: true, next_action: 'Controller: hand the task to a lane, record what it waits on as a blocker (update --patch; a slot, lane or pick-order wait goes in next_action instead), put its decision on record or retire it; for a quiet gate, check its session and record it still working (gate-session --seen) or stopped' },
   TASK_MERGED_OPEN: { source: 'reconcile', queue: true, next_action: 'Controller: judge its done-when, then close it as completed, plan and hand out its next slice, record what it waits on as a blocker (update --patch; a slot, lane or pick-order wait goes in next_action instead), or mark it kept open on purpose with a new keep_open reason' },
   UNBLOCKED: { source: 'reconcile', queue: true, next_action: 'Controller: every blocker this task lists is met now (its row reads Ready): remove them with update --patch and resume the task in its own lane when it waited only on its own pull request, else at its own queue number' },
   HANDOVER_STALE: { source: 'reconcile', net: true, ack_max_hours: 24, next_action: 'Controller: rewrite the file with the handover command (handover --issue <n> --apply; any session may), or acknowledge with the next step and a due time while the store cannot be written' },
@@ -3472,7 +3472,7 @@ function boardFacts(parent, docs, { now, journals = new Map(), verdicts = null, 
     if (doc && Number.isSafeInteger(doc.pr?.number) && !isFinished(outcome, doc)) map.set(doc.pr.number, new Set([...(map.get(doc.pr.number) || []), outcome.issue]));
     return map;
   }, new Map());
-  let lanes = null;
+  let lanes = null, passed = null;
   const facts = Object.freeze({
     now: at,
     journals,
@@ -3489,6 +3489,8 @@ function boardFacts(parent, docs, { now, journals = new Map(), verdicts = null, 
     closesHanded: closesHanded(parent),
     // The pull request each unfinished task tracks, by number: Map<PR number, Set<issue>> (ownPrs).
     tracked,
+    // Whether a review recorded on any task ever passed a pull request (passedPrs), read when first asked.
+    passed: number => (passed ??= new Set([...(docs?.values() || [])].filter(Boolean).flatMap(doc => ownPrSteps().passedPrs(doc, jobsOf(doc))))).has(number),
     // The pull request heads whose newest G2 verdict a pass read is a PASS the round cap reads as a fix owed
     // (`<number>:<head>`, boardingOf's state fix): the builder owes a fix first (FIX_DUE), as the landing read
     // says. The recorded verdict holds no Lows, so a read with no verdicts (null) cannot tell, and a PASS
@@ -3533,7 +3535,7 @@ function blockingTasks(outcome, child, facts) {
 }
 
 // The other open tasks that leave this one with nothing moving, ascending: those that block the whole of it (blockingTasks), or,
-// with nobody at work on it and its open pull request idle (idlePrs), those its owner's test waits for (#1808 row 372). The status
+// with nobody at work on it and its open pull request idle, no review of it ever passed (idlePrs), those its owner's test waits for (#1808 row 372). The status
 // rule and the lane count (programme-lane-cycles.cjs) both read it. The failure it prevents: a draft nobody was on read as a lane
 // in progress once the wait on it was narrowed to the owner's test.
 function heldByTask(outcome, child, facts) {
@@ -3543,9 +3545,9 @@ function heldByTask(outcome, child, facts) {
 function idleTestWaits(outcome, child, facts) {
   if (!child || isFinished(outcome, child) || facts.unblocked.has(outcome.issue)) return [];
   const waits = splitWaits(child, facts.parent).parts.filter(({ wait }) => wait.holds.owner_test && wait.kind === 'task' && !facts.finished.has(wait.target));
-  // A returned gate is the controller's step, and a running agent UAT (jobWork) is work.
-  if (!waits.length || workingRole(child) !== null || anyJob(child, doc => ['SUBMITTED', 'WAITING_OWNER'].includes(doc?.gate?.state)) || jobWork(outcome, child, facts)) return [];
-  return ownPrSteps().idlePrs(child, facts) === null ? [] : waits;
+  // A returned gate is the controller's step, an owed UAT the agent's, and a running one (jobWork) is work.
+  if (!waits.length || uatOwer(child) === 'agent' || workingRole(child) !== null || anyJob(child, doc => ['SUBMITTED', 'WAITING_OWNER'].includes(doc?.gate?.state)) || jobWork(outcome, child, facts)) return [];
+  return ownPrSteps().idlePrs(child, facts, jobsOf(child)) === null ? [] : waits;
 }
 
 // The tasks whose work the open-PR cap leaves out (landing-route.cjs openPrLoad `blocked`): [{ issue, pr, on }], lowest
@@ -3649,7 +3651,7 @@ function sessionSignAt(child) {
 // REVIEW_DUE, reviewDueOf). One whose chat stopped for a known reason is `stopped` and says which (chatStopped):
 // never quiet. Past the limit it is `quiet` (INT-TK421-1520): the board never moves it out
 // of IN PROGRESS by itself; it shows "quiet since <time>, controller to confirm" and raises TASK_IDLE
-// until the controller records it still working (gate-session --seen), stopped or blocked. A gate that
+// until the controller records it still working (gate-session --seen) or stopped; a blocker frees no lane. A gate that
 // returned (SUBMITTED, or WAITING_OWNER) with its session still open is the lane's hand-off for
 // TASK_IDLE_HOURS after its last checkpoint (`returned`). An agent UAT recorded STARTED at the owed
 // head is at work for AGENT_UAT_HOURS after its recorded start (`agent_uat`). jobWork reads one job's
@@ -3783,7 +3785,7 @@ function blockerNote(outcome, child, facts) {
 //   (keptOpen, its close not handed to the owner), else the owner test a merged PR owes or that its merged PRs are not read (owedMerged), else `Owner: OK to
 //   close` (closesHanded), else `Controller: close it`; a
 //   readable blocker with no open or disposed UNBLOCKED for its current blockers, or its owner's test waiting for
-//   another open task with its pull request idle (idleTestWaits): BLOCKED, naming a quiet gate, which still holds its lane; a quiet
+//   another open task with its pull request idle (idleTestWaits): BLOCKED, naming a quiet gate, the controller's chore as it holds its lane; a quiet
 //   gate with no blocker, not on hold, and no fact it waits on first (wholeBand `fact`): WORKING · IN PROGRESS
 //   `<gate> quiet since <time>, controller to confirm`; anything else started: idleBand (ON HOLD, IN PROGRESS
 //   or NEXT UP), with the first reason that applies (waitReason).
@@ -3802,7 +3804,7 @@ function taskBand(outcome, task, facts) {
 function bandAndRows(outcome, task, facts) {
   const child = ownPrSteps().onOwnLane(task, facts); // Its words are of the pull request it holds a lane for.
   const [lead, ...others] = boardJobs(outcome, child, facts);
-  const band = wholeBand(outcome, lead.doc, facts, lead.own);
+  const band = wholeBand(outcome, lead.doc, facts, lead.own, child);
   const note = child && graphClass(outcome, child) !== '-' ? require('./programme-blockers.cjs').partsNote(splitWaits(child, facts.parent).parts.filter(({ text }) => !band.said?.includes(text)), facts.unblocked.has(outcome.issue)) : '';
   const whole = note ? { ...band, reason: band.reason === '-' ? note : `${band.reason}; ${note}` } : band;
   if (graphClass(outcome, child) !== 'NOW') return whole;
@@ -3823,7 +3825,7 @@ function bandAndRows(outcome, task, facts) {
   // The page's own words (`page`): each lane by its pull request and step (laneWords), then what the whole task waits on and any
   // live job with no lane, such as a returned plan. A row with no lane keeps its words, with no slice named.
   const lanes = require('./programme-lane-cycles.cjs').laneWords(cycles, { jobs: jobsOf(child), workOf: view => jobWork(outcome, view, facts), stepOf: openStep });
-  const loose = [{ ...ofJob(lead), live: isLive(lead), reason: whole.reason }, ...beside].filter(job => job.live && !lanes.held.has(job.name)).map(job => job.reason);
+  const loose = [{ ...ofJob(lead), live: isLive(lead), reason: band.reason }, ...beside].filter(job => job.live && !lanes.held.has(job.name)).map(job => job.reason);
   const cell = cycles.length ? [lanes.text, whole.more, whole.task, note, ...loose] : [whole.reason, whole.task, ...beside.map(job => job.reason)];
   return { ...quiet, page: withQuiet(outcome, child, facts, { ...whole, reason: [...new Set(cell.filter(Boolean))].join('; ') }, sgtShort(facts.now)).reason };
 }
@@ -3853,7 +3855,7 @@ function besideWork(outcome, child, facts) {
 // its words then take a pull request's step from it alone, and what the whole task waits on is `task`.
 // The failure it prevents: a slice silent for 3 hours read as the merge due on the task's own pull request, so one lane was named
 // twice and nobody was told of the silent builder.
-function wholeBand(outcome, child, facts, own = null) {
+function wholeBand(outcome, child, facts, own = null, task = child) {
   const cls = graphClass(outcome, child);
   if (cls === '-') return { status: statusText(outcome, child), reason: '-' };
   if (cls !== 'NOW') {
@@ -3875,6 +3877,7 @@ function wholeBand(outcome, child, facts, own = null) {
     const reason = then ? `${live.reason}, then ${then}` : live.reason;
     return { status: NOW_IN_PROGRESS, reason, more: live.kind === 'agent_uat' ? reason : then && `then ${then}`, chore, atWork: true };
   }
+  const confirm = live && child.lifecycle !== 'HOLD' ? 'quiet' : null; // On hold is the controller's own word on a quiet gate.
   if (ownerAsk(child) === 'decision') {
     if (!waitsOnBlocker(child, facts.parent)) return { status: NOW_BLOCKED, reason: `Owner: ${ownerDecision(child)}${mergeNote()}` };
     // A blocker holds the owner's decision (waitsOnBlocker): the task stays blocked on it, never a free
@@ -3918,9 +3921,9 @@ function wholeBand(outcome, child, facts, own = null) {
   const ownWait = ownPrSteps().ownPrWait(child, facts);
   // Every open row held by a blocker of its own, the owner's test is still theirs to do now.
   const yours = ower === 'owner' && holding.every(entry => entry.wait?.holds?.rows) && !ownerTestHeld(child, facts.parent) ? `Owner: ${owedUat(child)} owed; ` : '';
-  if (!met && holding.some(entry => entry.wait && !ownWait(entry))) return { status: NOW_BLOCKED, reason: `${yours}Blocked: ${holding.map(entry => publicText(entry.text)).join('; ')}${mergeNote()}${live ? `; ${live.reason.replace(', controller to confirm', '')}` : ''}` };
-  const tests = idleTestWaits(outcome, child, facts);
-  if (tests.length) return { status: NOW_BLOCKED, reason: `Blocked: ${tests.map(entry => publicText(entry.text)).join('; ')}; ${ownPrSteps().idlePrs(child, facts)}`, said: tests.map(entry => entry.text) };
+  if (!met && holding.some(entry => entry.wait && !ownWait(entry))) return { status: NOW_BLOCKED, reason: `${yours}Blocked: ${holding.map(entry => publicText(entry.text)).join('; ')}${mergeNote()}${live ? `; ${confirm ? live.reason : live.reason.replace(', controller to confirm', '')}` : ''}`, chore: confirm };
+  const tests = idleTestWaits(outcome, task, facts);
+  if (tests.length) return { status: NOW_BLOCKED, reason: `Blocked: ${tests.map(entry => publicText(entry.text)).join('; ')}; ${ownPrSteps().idlePrs(task, facts, jobsOf(task))}`, said: tests.map(entry => entry.text) };
   if (!met && waits.some(entry => ownWait(entry) || entry.lane) && laneHeld(outcome, child, facts)) {
     // A free-text note beside them shows too (PR 1823 G2 L5): it is the controller's to clear. A free-text
     // lane wait (a slot wait written without a clause) shows once, as a lane wait, never as a note.
@@ -3929,21 +3932,21 @@ function wholeBand(outcome, child, facts, own = null) {
     const laned = new Set(facts.lanesOn(outcome.issue).map(cycle => cycle.pr));
     const said = lists => lists.map(([label, list]) => `${label}: ${list.map(entry => publicText(entry.text)).join('; ')}`).join('; ');
     const more = said(parts.map(([label, list]) => [label, list.filter(entry => !(ownWait(entry) && laned.has(entry.wait.target)))]).filter(([, list]) => list.length));
-    return { status: idleBand(child, facts, live), reason: said(parts), more, chore: waits.some(entry => !entry.wait && !entry.lane) ? 'note' : null };
+    return { status: idleBand(child, facts, live), reason: said(parts), more, chore: waits.some(entry => !entry.wait && !entry.lane) ? 'note' : confirm };
   }
-  // A quiet gate stays IN PROGRESS until the controller records the task still working, stopped (on
-  // hold, its session closed, its gate interrupted) or blocked (any blocker), unless a fact comes first: what
-  // the task waits on (taskFact), else its pull request's step (prStep), a fix or a merge due. A slice's gate waits only
+  // A quiet gate stays IN PROGRESS until the controller records the task still working or stopped (on hold, its session
+  // closed, its gate interrupted), unless a fact comes first: what the task waits on (taskFact), else its pull request's step
+  // (prStep), a fix or a merge due, where it stays the controller's chore unless the step is one. A slice's gate waits only
   // on the step of its own pull request.
-  const task = taskFact(outcome, child, facts, { waits, met, ower });
-  const fact = own ? ownPrSteps().prStep(own, facts) : task ?? ownPrSteps().prStep(child, facts);
-  const beside = own && task ? { task: task.text, ...(task.owner ? { owner: true } : {}) } : {};
+  const said = taskFact(outcome, child, facts, { waits, met, ower });
+  const fact = own ? ownPrSteps().prStep(own, facts) : said ?? ownPrSteps().prStep(child, facts);
+  const beside = own && said ? { task: said.text, ...(said.owner ? { owner: true } : {}) } : {};
   if (live?.kind === 'quiet' && !holding.length && child.lifecycle !== 'HOLD' && !fact) {
     return { status: NOW_IN_PROGRESS, reason: live.reason, chore: 'quiet', atWork: true, ...beside };
   }
   const notes = waits.filter(entry => !entry.wait && !entry.lane);
   const idle = waitReason(outcome, child, facts, { notes, fact });
-  return { status: idleBand(child, facts, live), reason: idle.text, more: [(task && fact === task) || idle.chore === 'rows' ? idle.text : null, notes.length ? notesText(notes) : null].filter(Boolean).join('; '), chore: idle.chore, ...(idle.owner ? { owner: true } : {}), ...(idle.rows ? { rows: true } : {}), ...beside };
+  return { status: idleBand(child, facts, live), reason: idle.text, more: [(said && fact === said) || idle.chore === 'rows' ? idle.text : null, notes.length ? notesText(notes) : null].filter(Boolean).join('; '), chore: idle.chore ?? (fact && fact !== said ? confirm : null), ...(idle.owner ? { owner: true } : {}), ...(idle.rows ? { rows: true } : {}), ...beside };
 }
 
 // The band of a started task, not blocked and with no sign-off due, that no session is at work on: ON HOLD while
@@ -4063,12 +4066,12 @@ function shownAs(outcome, child, facts) {
 }
 
 // The task's quiet gate (liveWork kind `quiet`) while the task still reads at work for it (taskBand's
-// atWork), or null: what TASK_IDLE raises at once. Each job is read by itself, so one gone quiet shows beside one
-// at work; a named task's `role` says which.
+// atWork) or confirming it is the controller's chore, as on a blocked task, whose lane it holds; or null: what TASK_IDLE raises at
+// once. Each job is read by itself, so one gone quiet shows beside one at work; a named task's `role` says which.
 function quietGate(outcome, child, facts) {
   const jobs = boardJobs(outcome, child, facts);
   const quiet = jobs.map(job => ({ ...job, live: jobWork(outcome, job.doc, facts) }))
-    .find(({ doc, own, live }) => live?.kind === 'quiet' && wholeBand(outcome, doc, facts, own).atWork);
+    .find(({ doc, own, live }) => { if (live?.kind !== 'quiet') return false; const { atWork, chore } = wholeBand(outcome, doc, facts, own, child); return atWork || chore === 'quiet'; });
   if (!quiet) return null;
   return jobsOf(child).named ? { ...quiet.live, role: `${sliceText(quiet.name)} ${quiet.live.role}` } : quiet.live;
 }
@@ -4102,7 +4105,7 @@ function waitFindingOpen(parent, raised, { complete, now }) {
 function workLive(outcome, child, facts) {
   return boardJobs(outcome, child, facts).some(({ doc, own }) => {
     const live = jobWork(outcome, doc, facts);
-    return Boolean(live) && (live.kind !== 'quiet' || Boolean(wholeBand(outcome, doc, facts, own).atWork));
+    return Boolean(live) && (live.kind !== 'quiet' || Boolean(wholeBand(outcome, doc, facts, own, child).atWork));
   });
 }
 
@@ -9244,11 +9247,11 @@ class Reconciler {
     };
     for (const outcome of parent.outcomes) {
       if ((only && outcome.issue !== only) || (this.scope && !this.scope.has(outcome.issue))) continue;
-      // A quiet gate (liveWork) keeps its task IN PROGRESS, so the controller is told at once
-      // (INT-TK421-1520): it checks the session and records it still working, stopped or blocked.
+      // A quiet gate (liveWork) holds its lane, on a blocked task too, so the controller is told at once
+      // (INT-TK421-1520): it checks the session and records it still working or stopped.
       const quiet = quietGate(outcome, docs.get(outcome.issue), facts);
       if (quiet) {
-        findings.push({ code: 'TASK_IDLE', issue: outcome.issue, detail: `shown ${NOW_IN_PROGRESS}, but its ${quiet.role} ${quiet.since === null ? 'has never written a checkpoint' : `has no checkpoint since ${new Date(quiet.since).toISOString().slice(0, 16)}Z (over ${QUIET_HOURS} hours)`}: check its session, then record it still working (gate-session --seen), stopped or blocked` });
+        findings.push({ code: 'TASK_IDLE', issue: outcome.issue, detail: `shown ${statusCell(outcome, docs.get(outcome.issue), facts)}, but its ${quiet.role} ${quiet.since === null ? 'has never written a checkpoint' : `has no checkpoint since ${new Date(quiet.since).toISOString().slice(0, 16)}Z (over ${QUIET_HOURS} hours)`}: check its session, then record it still working (gate-session --seen) or stopped` });
         continue;
       }
       const found = stall(outcome);
@@ -9302,7 +9305,7 @@ class Reconciler {
       const doc = docs.get(outcome.issue);
       if (!doc || observed.issues.get(outcome.issue)?.state === 'closed') continue;
       const { status, reason, atWork, owner, rowsSay } = bandAndRows(outcome, doc, facts);
-      const quiet = atWork ? quietGate(outcome, doc, facts) : null;
+      const quiet = quietGate(outcome, doc, facts);
       if (!quiet && rowsSay && !doc.blockers?.length && rows?.namesWait(outcome.issue, { owner })) continue;
       if (!quiet && (atWork || ![NOW_IN_PROGRESS, NOW_NEXT_UP, NOW_ON_HOLD].includes(status))) continue;
       // A session holding the task's document (its fence holder) is working it; an open wait finding already

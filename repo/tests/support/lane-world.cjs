@@ -109,12 +109,12 @@ class LaneWorld {
     this.github.commitPulls.set(head(number, turn), [number]);
   }
   merged(number) { Object.assign(this.github.prs.get(number), { merged: true, state: 'MERGED', mergedAt: this.now() }); }
-  // What a pass writes on a task: the pull request it tracks, the ones its page lists and the heads it saw.
+  // What a pass writes on a task: the pull request it tracks with its checks green, the ones its page lists and the heads it saw.
   pass(issue, number, others = []) {
     const listed = [number, ...others].map(n => ({ n, on: this.github.prs.get(n) }));
     const [first] = listed;
     this.change(issue, doc => {
-      doc.pr = { ...doc.pr, number, state: first.on.merged ? 'MERGED' : 'OPEN', head: first.on.head };
+      doc.pr = { ...doc.pr, number, state: first.on.merged ? 'MERGED' : 'OPEN', head: first.on.head, checks: { state: 'GREEN', at_head: first.on.head, required_total: 1, required_passed: 1 } };
       doc.prs = listed.map(({ n, on }) => ({ number: n, state: on.merged ? 'MERGED' : 'OPEN', merge_sha: null }));
       const kept = (doc.private.pr_heads || []).filter(entry => !listed.some(({ on }) => on.head === entry.head));
       doc.private = { ...doc.private, pr_heads: [...kept, ...listed.map(({ n, on }) => ({ pr: n, head: on.head }))] };

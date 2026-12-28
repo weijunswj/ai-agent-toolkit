@@ -353,8 +353,10 @@ class RowPainter {
     // A row the other tasks' documents could change (which task tracks a PR the page lists)
     // is a pass's to draw: it reads every document. Any other row draws the same whatever they hold.
     const [facts, ...others] = state.rowVariants(outcome, child, read);
-    // So is one for a lane on a pull request another open row names: one of the two holds that lane, and only a pass can say which.
-    const names = number => rowsHere.some(entry => entry.issue !== issue && !FINISHED.includes(entry.status) && new RegExp(`PR #${number}\\b`).test(entry.text));
+    // So is one for a lane on a pull request another open row counts one for: only a pass can say which of the two holds it. A row
+    // that counts no lane, or names the pull request only in the words of a wait, cannot hold it.
+    const counted = rowsHere.filter(entry => entry.issue !== issue && !FINISHED.includes(entry.status)).map(entry => { const [, , , status, words] = entry.text.split('|'); return { words, prs: require('./programme-lane-cycles.cjs').lanesDrawn(status, words) }; });
+    const names = number => counted.some(({ prs, words }) => (prs ? prs.includes(number) : new RegExp(`PR #${number}\\b`).test(words)));
     if (read.lanesOn(issue).some(({ pr }) => pr !== null && names(pr))) return { decision: 'skip', detail: 'another task\'s row names the same pull request, and only a pass reads which holds its lane', mark: true };
     const draw = variant => state.graphRow(outcome, child, taskIssue, variant, at);
     const row = draw(facts);

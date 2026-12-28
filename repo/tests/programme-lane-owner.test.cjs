@@ -169,11 +169,11 @@ test('red-first (row 296): the row of a task names the pull request its lane is 
   const w = world();
   ownBuild(w);
   w.passed(250, 697);
-  assert.deepEqual([w.row(250), w.row(260)], [[1, 'PR #697 - merge due'], [1, 'PR #690 - merge due']]);
+  assert.deepEqual([w.row(250), w.row(260)], [[1, 'PR #697 - review passed, checks not known'], [1, 'PR #690 - merge due']]);
   // With a second one of its own just returned, each lane has its words.
   w.reopened(250, 'G1', 'g1-698');
   w.built(250, 698, { fresh: false, tracks: 690, others: [697, 698] });
-  assert.deepEqual(w.row(250), [2, 'PR #697 - merge due / PR #698 - G1 returned']);
+  assert.deepEqual(w.row(250), [2, 'PR #697 - review passed, checks not known / PR #698 - G1 returned']);
 });
 
 test('red-first (row 296): a second pull request of a task is said by its own review, never by the other one\'s', () => {

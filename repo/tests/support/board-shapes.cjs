@@ -23,7 +23,8 @@ function boardShapes(state, { at: T0, repository: REPO }) {
       if (gate.state) doc.gate.state = gate.state;
     }
     doc.lifecycle = lifecycle;
-    if (pr) doc.pr = { ...doc.pr, ...pr };
+    // A pull request whose review passed has green checks at its head, unless the test gives its checks.
+    if (pr) doc.pr = { ...doc.pr, ...(review?.state === 'PASSED' && pr.head ? { checks: { state: 'GREEN', at_head: pr.head, required_total: 1, required_passed: 1 } } : {}), ...pr };
     if (prs) doc.prs = prs;
     if (uat) doc.uat = uat;
     if (agent) doc.private = { ...doc.private, agent_uat: agent };

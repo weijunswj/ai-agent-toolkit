@@ -8,7 +8,7 @@
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const state = require('../../skills/github-program-reconciler/scripts/programme-state.cjs');
-const { LaneWorld } = require('./support/lane-world.cjs');
+const { LaneWorld, head } = require('./support/lane-world.cjs');
 
 const [A, B, C, D, E] = [250, 260, 270, 300, 310];
 const WHOLE = `task #${E}: its contract lands first`;
@@ -41,6 +41,24 @@ test('red-first (row 372): builds at work on tasks another task blocks are lanes
   assert.equal(w.start(E, 'G0', 'g0-310').error, null);
 });
 
+// The pull request of a task passed its review and waits only for the owner's test; then it gets head `turn` as a pass reads it.
+function passedWait(w, issue, number, ...blockers) { w.built(issue, number); w.passed(issue, number); waits(w, issue, ...blockers); }
+const moved = (w, issue, number, turn = 2, others = []) => { w.pr(number, [issue], turn); w.pass(issue, number, others); };
+const judged = (w, issue, number, turn, verdict) => w.change(issue, doc => { doc.review = { state: verdict, verdicts: [...doc.review.verdicts, { reviewer: `g2-${turn}`, head: head(number, turn), verdict }] }; return doc; });
+const checksAt = (w, issue, state) => w.change(issue, doc => { doc.pr.checks = { ...doc.pr.checks, state, required_passed: 0 }; return doc; });
+
+test('red-first (PR 2443 review M1): main merged into a passed pull request keeps its lane while the owner\'s test waits, and its delta review starts at a full cap', () => {
+  const w = world();
+  w.lanes(1);
+  passedWait(w, A, 140, TEST);
+  assert.deepEqual(w.row(A), [1, `PR #140 - merge due; the owner test waits on task #${E}`]);
+  moved(w, A, 140);
+  assert.deepEqual(w.row(A), [1, `PR #140 - checks or review; the owner test waits on task #${E}`]);
+  assert.deepEqual(w.told(), { board: 1, queue: 1, cached: 1 });
+  assert.equal(w.start(B, 'G0', 'g0-b').error?.code, 'LANE_CAP');
+  assert.equal(w.reopen(A, 'G2', 'g2-delta').error, null);
+});
+
 const at = (issue, steps) => {
   const w = world();
   steps(w);
@@ -54,6 +72,27 @@ const out = steps => { const w = world(); steps(w); return state.blockedTasks(w.
 const cell = (issue, steps) => { const w = world(); steps(w); return w.row(issue)[1]; };
 const holds = (w, issue, id, role = 'G1') => { w.gate(issue, role, id); w.launched(issue, id); };
 const quiet = w => { w.github.clock += 5 * 3600000; };
+// Who is told of a chat: the chore the turn end lists for the task, its findings after a whole pass, and the lanes in use.
+const told = (issue, steps) => {
+  const w = world();
+  steps(w);
+  const { in_use: lanes, chores } = w.cached();
+  w.ok('reconcile --apply');
+  const found = (w.parent().attention || []).filter(entry => entry.issue === issue && entry.code === 'TASK_IDLE' && entry.state === 'new').map(entry => entry.code);
+  return `${lanes} ${chores.items.find(entry => entry.issue === issue)?.kind ?? '-'} ${found.join() || '-'}`;
+};
+// What a start refused at a cap of 1 says of the starts that take no lane; another task's plan has the lane.
+const refused = (steps, start) => {
+  const w = world();
+  w.lanes(1);
+  steps(w);
+  w.gate(B, 'G0', 'g0-b');
+  const { error } = start(w);
+  if (!error) return 'goes';
+  assert.equal(error.code, 'LANE_CAP');
+  return /takes none\./.test(error.message) ? 'takes none' : /merges or closes\. (.*?) The open-PR cap/.exec(error.message)[1];
+};
+const over = (issue, id, options = {}) => w => w.start(issue, options.role || 'G2', id, { over: true, ...options });
 
 // [the place, the input, what comes out, the right answer]
 const BREAKS = [
@@ -77,6 +116,47 @@ const BREAKS = [
   ['only the owner\'s test waits', 'no pull request open: its rows can be built', () => at(A, w => { w.gate(A, 'G0', 'g0-a'); w.ok(`interrupt --issue ${A} --reason done`); waits(w, A, TEST); }), 'UP 0 of 0'],
   ['only the owner\'s test waits', 'the task it waits for is done', () => at(A, w => { idle(w, A, 140, TEST); w.change(E, doc => { doc.lifecycle = 'DONE'; return doc; }); }), 'PROGRESS 1 of 1'],
   ['only the owner\'s test waits', 'another task\'s pull request is on its page, none of its own', () => at(A, w => { w.gate(A, 'G0', 'g0-a'); w.ok(`interrupt --issue ${A} --reason done`); w.built(B, 150, { names: [A, B] }); w.change(A, doc => { doc.prs = [{ number: 150, state: 'OPEN', merge_sha: null }]; doc.blockers = [TEST]; return doc; }); }), 'UP 0 of 1'],
+  // programme-own-prs.cjs idlePrs: a pull request whose review once passed is never idle, however its new head came.
+  ['a passed one is not idle', 'the version bump at the merge, its checks running', () => at(A, w => { passedWait(w, A, 140, TEST); moved(w, A, 140); checksAt(w, A, 'PENDING'); }), 'PROGRESS 1 of 1'],
+  ['a passed one is not idle', 'a push of somebody else that no pass has read', () => at(A, w => { passedWait(w, A, 140, TEST); w.pr(140, [A], 2); }), 'PROGRESS 1 of 1'],
+  ['a passed one is not idle', 'a real pass reads the new head', () => at(A, w => { passedWait(w, A, 140, TEST); w.pr(140, [A], 2); w.ok('reconcile --apply'); }), 'PROGRESS 1 of 1'],
+  ['a passed one is not idle', 'three new heads, one after the other', () => at(A, w => { passedWait(w, A, 140, TEST); for (const turn of [2, 3, 4]) moved(w, A, 140, turn); }), 'PROGRESS 1 of 1'],
+  ['a passed one is not idle', 'its delta review is running', () => at(A, w => { passedWait(w, A, 140, TEST); moved(w, A, 140); w.reopened(A, 'G2', 'g2-delta'); }), 'PROGRESS 1 of 1'],
+  ['a passed one is not idle', 'its delta review was stopped', () => at(A, w => { passedWait(w, A, 140, TEST); moved(w, A, 140); w.reopened(A, 'G2', 'g2-delta'); w.ok(`interrupt --issue ${A} --reason lost`); }), 'PROGRESS 1 of 1'],
+  ['a passed one is not idle', 'its delta review failed', () => at(A, w => { passedWait(w, A, 140, TEST); moved(w, A, 140); judged(w, A, 140, 2, 'NOT_PASSED'); }), 'PROGRESS 1 of 1'],
+  ['a passed one is not idle', 'its delta review failed, then another head', () => at(A, w => { passedWait(w, A, 140, TEST); moved(w, A, 140); judged(w, A, 140, 2, 'NOT_PASSED'); moved(w, A, 140, 3); }), 'PROGRESS 1 of 1'],
+  ['a passed one is not idle', 'a merge train carries it', () => at(A, w => { passedWait(w, A, 140, TEST); w.pr(900, []); moved(w, A, 140, 2); }), 'PROGRESS 1 of 1'],
+  ['a passed one is not idle', 'turned back to a draft', () => at(A, w => { passedWait(w, A, 140, TEST); moved(w, A, 140); w.change(A, doc => { doc.pr.state = 'DRAFT'; return doc; }); }), 'PROGRESS 1 of 1'],
+  ['a passed one is not idle', 'its passed head was never noted by a pass', () => at(A, w => { passedWait(w, A, 140, TEST); moved(w, A, 140); w.change(A, doc => { doc.private.pr_heads = [{ pr: 140, head: head(140, 2) }]; return doc; }); }), 'PROGRESS 1 of 1'],
+  ['a passed one is not idle', 'the pull request of a slice, passed by the slice\'s own review', () => at(A, w => { w.gate(A, 'G1', 'g1-b', { slice: 'b' }); w.pr(141, [A]); w.back(A, 'g1-b', head(141)); w.pass(A, 141); w.change(A, doc => { const job = doc.private.jobs[0]; job.gate.state = 'RETIRED'; job.review = { state: 'PASSED', verdicts: [{ reviewer: 'g2-b', head: head(141), verdict: 'PASSED' }] }; return doc; }); waits(w, A, TEST); moved(w, A, 141); }), 'PROGRESS 1 of 1'],
+  ['a passed one is not idle', 'its review ran on the other task it serves', () => at(A, w => { idle(w, A, 140, TEST); w.pr(140, [A, B]); w.pass(B, 140); judged(w, B, 140, 1, 'PASSED'); w.pr(140, [A, B], 2); w.pass(A, 140); }), 'PROGRESS 1 of 1'],
+  ['a passed one is not idle', 'nothing waits: a free task', () => at(A, w => { passedWait(w, A, 140); moved(w, A, 140); }), 'PROGRESS 1 of 1'],
+  ['a passed one is not idle', 'the whole task waits for another, as before the new head', () => at(A, w => { passedWait(w, A, 140, WHOLE); moved(w, A, 140); }), 'BLOCKED 0 of 0'],
+  ['a passed one is not idle', 'the whole task waits, its delta review running', () => at(A, w => { passedWait(w, A, 140, WHOLE); moved(w, A, 140); w.reopened(A, 'G2', 'g2-delta'); }), 'PROGRESS 1 of 1'],
+  ['a passed one is not idle', 'an earlier one passed and merged, this draft is idle', () => at(A, w => { w.built(A, 139); w.passed(A, 139); w.merged(139); w.pass(A, 139); w.reopened(A, 'G1', 'g1-140'); w.built(A, 140, { fresh: false, others: [139] }); w.change(A, doc => { doc.gate.state = 'RETIRED'; doc.pr.state = 'DRAFT'; return doc; }); waits(w, A, TEST); }), 'BLOCKED 0 of 0'],
+  ['a passed one is not idle', 'its first review failed and its fix waits for the recheck: it never passed', () => at(A, w => { idle(w, A, 140, TEST); judged(w, A, 140, 1, 'NOT_PASSED'); moved(w, A, 140); }), 'BLOCKED 0 of 0'],
+  ['a passed one is not idle', 'never reviewed, but the agent owes its test', () => at(A, w => { idle(w, A, 140, TEST); w.change(A, doc => { doc.uat = { ...doc.uat, state: 'PENDING', at_head: head(140) }; return doc; }); }), 'PROGRESS 1 of 1'],
+  // programme-state.cjs quietGate: a chat gone quiet holds its lane, so the controller is told whatever its task waits for.
+  ['a quiet chat is told', 'a build on a free task', () => told(A, w => { holds(w, A, 'g1-a'); quiet(w); }), '1 quiet TASK_IDLE'],
+  ['a quiet chat is told', 'a build on a task another blocks', () => told(A, w => { holds(w, A, 'g1-a'); waits(w, A, WHOLE); quiet(w); }), '1 quiet TASK_IDLE'],
+  ['a quiet chat is told', 'a plan on a task another blocks', () => told(A, w => { holds(w, A, 'g0-a', 'G0'); waits(w, A, WHOLE); quiet(w); }), '1 quiet TASK_IDLE'],
+  ['a quiet chat is told', 'a review on a task another blocks', () => told(A, w => { w.built(A, 140); waits(w, A, WHOLE); w.gate(A, 'G2', 'g2-140', { over: true }); w.launched(A, 'g2-140'); quiet(w); }), '1 quiet TASK_IDLE'],
+  ['a quiet chat is told', 'a second slice of a blocked task', () => told(A, w => { idle(w, A, 140, WHOLE); w.gate(A, 'G1', 'g1-b', { slice: 'b' }); w.launched(A, 'g1-b'); quiet(w); }), '1 quiet TASK_IDLE'],
+  ['a quiet chat is told', 'a task that waits for a release', () => told(A, w => { holds(w, A, 'g1-a'); waits(w, A, 'toolkit 99.0.0: the fix ships there'); quiet(w); }), '1 quiet TASK_IDLE'],
+  ['a quiet chat is told', 'a task that waits for its own pull request', () => told(A, w => { idle(w, A, 140); w.reopened(A, 'G1', 'g1-fix', { fix: 140 }); w.launched(A, 'g1-fix'); waits(w, A, 'pr #140: its review runs'); quiet(w); }), '1 quiet TASK_IDLE'],
+  ['a quiet chat is told', 'a fix of failed checks after its review passed', () => told(A, w => { w.built(A, 140); w.passed(A, 140); w.reopened(A, 'G1', 'g1-ci', { fix: 140 }); w.launched(A, 'g1-ci'); w.github.prs.get(140).contexts = w.github.prs.get(140).contexts.map(check => ({ ...check, conclusion: 'FAILURE' })); checksAt(w, A, 'RED'); quiet(w); }), '1 quiet TASK_IDLE'],
+  ['a quiet chat is told', 'an hour of silence is no quiet', () => told(A, w => { holds(w, A, 'g1-a'); waits(w, A, WHOLE); w.github.clock += 3600000; }), '1 - -'],
+  ['a quiet chat is told', 'the controller saw it working', () => told(A, w => { holds(w, A, 'g1-a'); waits(w, A, WHOLE); quiet(w); w.ok(`gate-session --issue ${A} --assignment g1-a --seen`); }), '1 - -'],
+  ['a quiet chat is told', 'the controller put the blocked task on hold', () => told(A, w => { holds(w, A, 'g1-a'); waits(w, A, WHOLE); quiet(w); w.change(A, doc => { doc.lifecycle = 'HOLD'; return doc; }); }), '1 - -'],
+  // programme-gate-start.cjs noLaneText: a refusal says a review takes no lane only where that is so.
+  ['the refusal says why', 'a review on a task another blocks', () => refused(w => { w.built(A, 140); waits(w, A, WHOLE); }, over(A, 'g2-140')), `#${A} waits on another open task, and nobody was at work on its PR #140, so that held no lane and this G2 needs a free one.`],
+  ['the refusal says why', 'a fix round on a task another blocks', () => refused(w => idle(w, A, 140, WHOLE), w => w.reopen(A, 'G1', 'g1-fix', { fix: 140 })), `#${A} waits on another open task, and nobody was at work on its PR #140, so that held no lane and this G1 needs a free one.`],
+  ['the refusal says why', 'the first review of an idle draft whose owner\'s test waits', () => refused(w => idle(w, A, 140, TEST), w => w.reopen(A, 'G2', 'g2-140')), `#${A} waits on another open task, and nobody was at work on its PR #140, so that held no lane and this G2 needs a free one.`],
+  ['the refusal says why', 'a review of a build whose pull request no pass has seen', () => refused(w => { w.built(A, 140, { seen: false }); waits(w, A, WHOLE); }, over(A, 'g2-140')), `#${A} waits on another open task, and nobody was at work on its PR #140, so that held no lane and this G2 needs a free one.`],
+  ['the refusal says why', 'a review of a returned build with no pull request yet', () => refused(w => { w.gate(A, 'G1', 'g1-a'); w.back(A, 'g1-a', head(999)); waits(w, A, WHOLE); }, over(A, 'g2-a')), `#${A} waits on another open task, and nobody was at work on its returned build, so that held no lane and this G2 needs a free one.`],
+  ['the refusal says why', 'a plan on the blocked task', () => refused(w => idle(w, A, 140, WHOLE), w => w.reopen(A, 'G0', 'g0-a')), 'takes none'],
+  ['the refusal says why', 'a new slice of the blocked task', () => refused(w => idle(w, A, 140, WHOLE), w => w.start(A, 'G1', 'g1-b', { slice: 'b' })), 'takes none'],
+  ['the refusal says why', 'a plan on a free task', () => refused(() => {}, w => w.start(C, 'G0', 'g0-c')), 'takes none'],
   // programme-state.cjs blockedTasks: the open-PR cap leaves out a blocked task only while nobody is at work on it.
   ['left out of the open-PR cap', 'a build just handed out on the blocked task, no chat recorded yet', () => out(w => { w.gate(A, 'G1', 'g1-a'); waits(w, A, WHOLE); }), 'none'],
   ['left out of the open-PR cap', 'a second slice at work, the task\'s own build stopped', () => out(w => { holds(w, A, 'g1-a'); w.gate(A, 'G1', 'g1-b', { slice: 'b' }); w.ok(`interrupt --issue ${A} --slice main --reason parked`); waits(w, A, WHOLE); }), 'none'],

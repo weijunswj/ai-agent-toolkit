@@ -177,10 +177,14 @@ function nameLanes({ lead, beside, cycles, stepOf, moving, swapped = false }) {
 // are the task's jobs (programme-jobs.cjs), `workOf(view)` what is at work on one (programme-state.cjs jobWork) and `stepOf(cycle)`
 // the step of a pull request nobody is at work on (programme-own-prs.cjs openStep). The step is the gate's own while it is at
 // work, or returned, stopped or closed there with no step known; a note follows only where nothing moves. Also gives `held`, the
-// names of the jobs whose gate one of the lanes stands for.
+// names of the jobs whose gate one of the lanes stands for. A review that failed at the head and was taken in is over though its
+// chat is open: its lane says the fix that is due.
 function laneWords(cycles, { jobs, workOf, stepOf }) {
   const held = new Set();
-  const said = [...cycles].sort((a, b) => (b.role !== null) - (a.role !== null)).map(cycle => {
+  const over = ({ role, slice, assignment }, step) => role === 'G2' && Boolean(step?.failed) && (jobs.view(slice ?? MAIN).gate?.returns || []).some(entry => entry.assignment === assignment && entry.consumed);
+  const read = cycles.map(cycle => { const step = cycle.pr === null ? null : stepOf(cycle); return { cycle, step, ended: over(cycle, step) }; });
+  const works = ({ cycle, ended }) => cycle.role !== null && !ended;
+  const said = read.sort((a, b) => works(b) - works(a)).map(({ cycle, step: known, ended }) => {
     const name = cycle.slice ?? MAIN, view = jobs.view(name), { gate = {} } = view, { build } = jobs.worked(name);
     // The gate at work on another of its lanes, and a plan, say nothing of this one.
     const elsewhere = gate.role === 'G0' || cycles.some(other => other.role !== null && (other.slice ?? MAIN) === name);
@@ -188,12 +192,20 @@ function laneWords(cycles, { jobs, workOf, stepOf }) {
     if (on) held.add(name);
     const role = on && gate.role ? `${gate.role}${gate.role === 'G1' && jobs.fixes(name, cycle.pr) ? ' fix' : ''}` : null;
     const rest = { SUBMITTED: ' returned', WAITING_OWNER: ', waits for the owner', INTERRUPTED: ' interrupted', ASSIGNED: ', chat closed', ACTIVE: ', chat closed' }[gate.state];
-    const step = cycle.role === null && cycle.pr !== null ? stepOf(cycle) : null;
+    const step = cycle.role === null || ended ? known : null;
     const work = cycle.role === null ? null : workOf(view)?.brief;
-    const words = cycle.role !== null ? `${role}${work ? `, ${work}` : ''}` : role && rest && (!step || step.none) ? `${role}${rest}` : step?.brief ?? 'G1 returned';
+    const words = ended ? step.brief : cycle.role !== null ? `${role}${work ? `, ${work}` : ''}` : role && rest && (!step || step.none) ? `${role}${rest}` : step?.brief ?? 'G1 returned';
     return `${cycle.pr === null ? `new ${cycle.role === 'G0' ? 'plan' : 'build'}` : `PR #${cycle.pr}`} - ${words}`;
   });
   return { text: said.join(' / '), held };
 }
 
-module.exports = Object.freeze({ LaneCycles, laneParked, laneWords, nameLanes, setBack });
+// The pull requests a drawn row counts a lane for, by its Status cell and its words (laneWords): their numbers, [] when it counts
+// none, or null when it counts some and its words do not list them one by one, as a BLOCKED row's.
+function lanesDrawn(status, words) {
+  const count = Number(/ · (\d+) lanes?$/.exec(status)?.[1] ?? 0);
+  const said = words.replace(/^Progress: \d+\/\d+, /, '').split(' / ').slice(0, count).map(text => /^(?:PR #(\d+)|new (?:plan|build)) - /.exec(text));
+  return said.length === count && said.every(Boolean) ? said.filter(([, number]) => number).map(([, number]) => Number(number)) : null;
+}
+
+module.exports = Object.freeze({ LaneCycles, laneParked, lanesDrawn, laneWords, nameLanes, setBack });
