@@ -284,4 +284,4 @@ const loadTimes = (root = ROOT) => JSON.parse(fs.readFileSync(path.join(root, ..
 
 if (require.main === module) main().then(code => { process.exitCode = code; });
 
-module.exports = Object.freeze({ TIMES_REL, TIMES_SCHEMA, loadTimes, main, parseArgs, recordOf, tableOf, zipTexts });
+module.exports = Object.freeze({ TIMES_REL, TIMES_SCHEMA, corpusCases, loadTimes, main, parseArgs, recordOf, tableOf, zipTexts });
