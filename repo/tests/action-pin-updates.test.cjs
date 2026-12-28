@@ -157,7 +157,7 @@ test('a workflow and a template that name different commits are still a differen
     ['only the template\'s checkouts', (at, text) => (at === SWEEP_TEMPLATE ? bump('actions/checkout')(text) : text)],
     ['both on a tag', (at, text) => ([SWEEP, SWEEP_TEMPLATE].includes(at) ? text.replace(/(create-github-app-token@)[^\n]+/g, '$1v3') : text)],
     ['both on a short commit', (at, text) => ([SWEEP, SWEEP_TEMPLATE].includes(at) ? text.replace(/(create-github-app-token@)[^\n]+/g, '$1acaece7 # v3.5.0') : text)],
-    ['the same commit under another version', (at, text) => (at === SWEEP ? text.replace(/(create-github-app-token@[0-9a-f]{40}) # v3\.5\.0/g, '$1 # v3.4.0') : text)],
+    ['the same commit under another version', (at, text) => (at === SWEEP ? text.replace(/(create-github-app-token@[0-9a-f]{40}) # v[\d.]+/g, '$1 # v0.0.1') : text)],
     ['one of the workflow\'s two token steps', (at, text) => (at === SWEEP ? text.replace(PIN, (whole, uses, action, _, offset) => (action === token && offset === text.indexOf(whole) ? `${uses}${action}@${NEXT}` : whole)) : text)],
   ]) {
     await t.test(name, () => assert.deepEqual(differences(updated(change)), [SWEEP]));
