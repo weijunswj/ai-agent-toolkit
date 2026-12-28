@@ -157,8 +157,8 @@ const FOUND = 'a scratch folder with nothing in it (#staleWork)';
 const TRACKED = /^Git tracks files in it$/;
 const NOT_IGNORED = /^Git does not ignore it, so it may be real work$/;
 const LATE = /^time ran out: Git was still working/;
-// Git ignores everything in the scratch folder but this one.
-const free = (w, at) => fs.writeFileSync(path.join(w.main, '.gitignore'), `/.tmp/*\n!/.tmp/${path.basename(at).replace('[', '\\[')}\n`);
+// Git ignores everything in the scratch folder but this one. A ? in a rule stands for any one character.
+const free = (w, at) => fs.writeFileSync(path.join(w.main, '.gitignore'), `/.tmp/*\n!/.tmp/${path.basename(at).replace(/\W/g, '?')}\n`);
 const all = args => asks(args, '--stdin');
 const deny = (at, call = 'readdirSync', code = 'EACCES') => ({ fs: { ...fs, [call]: (target, ...rest) => { if (String(target) === at) throw Object.assign(new Error(code), { code }); return fs[call](target, ...rest); } } });
 const notNamed = 'unnamed';
