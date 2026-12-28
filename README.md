@@ -78,7 +78,7 @@ Maintainers start with [AGENTS.md](AGENTS.md). There is no repo-wide MCP server;
 
 ## Appendix: Source-of-Truth Contract
 
-<!-- AI-AGENT-TOOLKIT:repo/contracts/source-of-truth-contract.md:BEGIN SOURCE-OF-TRUTH-CONTRACT v2 toolkit=3.357.8 sha256=215a18769520 -->
+<!-- AI-AGENT-TOOLKIT:repo/contracts/source-of-truth-contract.md:BEGIN SOURCE-OF-TRUTH-CONTRACT v2 toolkit=3.357.9 sha256=12ed37d8adc2 -->
 ## Source-of-Truth Contract
 
 - `skills/**` is the canonical product surface; each skill folder is the install unit and is edited directly. Portable skills may be copied into other agents; Toolkit's own skills ship in the plugin and are not for copying. `skills/controller-bootstrap/` is an explicit-only re-entry procedure for an assigned Toolkit controller; it depends on the live `repo/CONTROLLER.md` and `repo/contracts/controller-kernel/stack-registry-v3.json` and is not a policy copy, role assignment or permission.
@@ -91,6 +91,8 @@ Maintainers start with [AGENTS.md](AGENTS.md). There is no repo-wide MCP server;
 ### Version bumps
 
 For version bumps, plugin-packaged content means files read or copied by an installed plugin, installed skill, setup or Bridge, including their dependencies. Files used only from a development or CI checkout do not require a bump merely because the package physically contains them. Check the actual consumers rather than deciding by path alone.
+
+The bump also writes `repo/contracts/toolkit-local-bridge/installed-files.json`, the list of files Toolkit setup compares an installed copy by. It comes from what the code loads, starts and reads, so nobody edits it, and a pull request that holds `main`'s version leaves it alone. A load the bump cannot follow stops it with the file's name: write the load plainly, or declare it in `repo/contracts/hooks/hook-scope.json`.
 
 For example, the test config `.github/toolkit-tests.json` is read from the target development or CI checkout. The scheduled refresh uses that checkout's refresh script, which prepares its candidate from fetched main. A change of only its measured times or of which leg runs which file does not require a Toolkit bump; changes to the Bridge or installed skill guidance do.
 <!-- AI-AGENT-TOOLKIT:repo/contracts/source-of-truth-contract.md:END SOURCE-OF-TRUTH-CONTRACT -->

@@ -10,6 +10,8 @@ const { spawnSync } = require('node:child_process');
 
 const repoRoot = path.resolve(__dirname, '..', '..', '..');
 const setup = require('../../scripts/setup-codex-toolkit-plugin.cjs');
+const { SHARED_FOLDERS, placeCopy, sharedCopy } = require('./installed-copy.cjs');
+const { readWhole } = require('./whole-file.cjs');
 
 function tmpRoot() {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'codex-toolkit-plugin-'));
@@ -20,39 +22,12 @@ function writeJson(filePath, value) {
   fs.writeFileSync(filePath, `${JSON.stringify(value, null, 2)}\n`, 'utf8');
 }
 
-function copyPath(sourcePath, targetPath, { materialiseSkills = false } = {}) {
-  if (!fs.existsSync(sourcePath)) return;
-  const stat = fs.statSync(sourcePath);
-  if (stat.isDirectory()) {
-    if (path.basename(sourcePath) === 'skills' && !materialiseSkills) {
-      try {
-        fs.mkdirSync(path.dirname(targetPath), { recursive: true });
-        fs.symlinkSync(sourcePath, targetPath, process.platform === 'win32' ? 'junction' : 'dir');
-        return;
-      } catch (error) {
-        if (error.code !== 'EEXIST') throw error;
-      }
-    }
-    fs.cpSync(sourcePath, targetPath, { recursive: true });
-  } else if (stat.isFile()) {
-    fs.mkdirSync(path.dirname(targetPath), { recursive: true });
-    fs.copyFileSync(sourcePath, targetPath);
-  }
-}
-
-function copyPackageFingerprint(sourceRoot, cacheRoot, options = {}) {
-  for (const relPath of setup.CACHE_FINGERPRINT_PATHS) {
-    copyPath(path.join(sourceRoot, ...relPath.split('/')), path.join(cacheRoot, ...relPath.split('/')));
-  }
-  for (const relDir of setup.CACHE_FINGERPRINT_DIRS) {
-    copyPath(path.join(sourceRoot, ...relDir.split('/')), path.join(cacheRoot, ...relDir.split('/')), options);
-  }
-}
-
 function writeInstalledCache(codexHome, options = {}) {
   const version = options.version || setup.EXPECTED_TOOLKIT_VERSION;
   const root = path.join(codexHome, 'plugins', 'cache', 'ai-agent-toolkit-local', 'ai-agent-toolkit', version);
-  copyPackageFingerprint(repoRoot, root, { materialiseSkills: options.readableBundle === true });
+  // Codex reads no file behind a link, so a test of what it reads takes a whole copy of its own (readableBundle).
+  // The scripts are its own in every case: many tests break one.
+  placeCopy(sharedCopy(), root, options.readableBundle ? SHARED_FOLDERS : ['repo/scripts']);
   // A plain copy is what Codex installs by itself: no Windows hook launchers or runtime metadata.
   if (process.platform === 'win32' && !options.plain) setup.prepareInstalledSessionStart(root);
   if (version !== setup.EXPECTED_TOOLKIT_VERSION) {
@@ -94,6 +69,9 @@ function writeFakeCodex(codexHome, options = {}) {
 
 const fs = require('node:fs');
 const path = require('node:path');
+const { SHARED_FOLDERS, placeCopy } = require(${JSON.stringify(require.resolve('./installed-copy.cjs'))});
+// A run cut off stops this program at any point, so its own files are only ever replaced whole.
+const { readWhole, writeWhole } = require(${JSON.stringify(require.resolve('./whole-file.cjs'))});
 
 const codexHome = process.env.CODEX_HOME;
 const statePath = path.join(codexHome, 'state.json');
@@ -147,7 +125,7 @@ const configPrefix = ${JSON.stringify(FAKE_CONFIG_PREFIX)};
 const behaviour = ${JSON.stringify(options.behaviour || {})};
 
 function readState() {
-  return JSON.parse(fs.readFileSync(statePath, 'utf8'));
+  return JSON.parse(readWhole(statePath));
 }
 
 function renderConfig(state) {
@@ -158,11 +136,15 @@ function renderConfig(state) {
   }
   for (const other of state.others) text += '\\n[marketplaces.' + other.name + ']\\n' + (other.source ? 'source_type = "local"\\nsource = ' + JSON.stringify(other.source) : 'source_type = "git"\\nsource = "https://example.com/' + other.name + '.git"') + '\\n';
   if (state.installed) text += '\\n[plugins."ai-agent-toolkit@ai-agent-toolkit-local"]\\nenabled = true\\n';
-  fs.writeFileSync(configPath, text);
+  writeWhole(configPath, text);
+}
+
+function saveState(state) {
+  writeWhole(statePath, JSON.stringify(state, null, 2) + '\\n');
 }
 
 function writeState(state) {
-  fs.writeFileSync(statePath, JSON.stringify(state, null, 2) + '\\n');
+  saveState(state);
   renderConfig(state);
 }
 
@@ -179,39 +161,14 @@ function writeJson(value) {
   process.stdout.write(JSON.stringify(value, null, 2) + '\\n');
 }
 
-function copyPath(sourcePath, targetPath) {
-  if (!fs.existsSync(sourcePath)) return;
-  const stat = fs.statSync(sourcePath);
-  if (stat.isDirectory()) {
-    if (path.basename(sourcePath) === 'skills') {
-      try {
-        fs.mkdirSync(path.dirname(targetPath), { recursive: true });
-        fs.symlinkSync(sourcePath, targetPath, process.platform === 'win32' ? 'junction' : 'dir');
-        return;
-      } catch (error) {
-        if (error.code !== 'EEXIST') throw error;
-      }
-    }
-    fs.cpSync(sourcePath, targetPath, { recursive: true });
-  } else if (stat.isFile()) {
-    fs.mkdirSync(path.dirname(targetPath), { recursive: true });
-    fs.copyFileSync(sourcePath, targetPath);
-  }
-}
-
-function copyPackageFingerprint(repoRoot, cacheRoot) {
-  const files = ${JSON.stringify(setup.CACHE_FINGERPRINT_PATHS)};
-  const dirs = ${JSON.stringify(setup.CACHE_FINGERPRINT_DIRS)};
-  for (const relPath of files) copyPath(path.join(repoRoot, ...relPath.split('/')), path.join(cacheRoot, ...relPath.split('/')));
-  for (const relPath of dirs) copyPath(path.join(repoRoot, ...relPath.split('/')), path.join(cacheRoot, ...relPath.split('/')));
-}
-
 function installCache(repoRoot, withoutHooks, withoutScript) {
   const root = path.join(codexHome, 'plugins', 'cache', 'ai-agent-toolkit-local', 'ai-agent-toolkit', ${JSON.stringify(expectedToolkitVersion)});
   // Publish the finished cache in one rename so a concurrent setup poll never sees a partial cache.
   const staging = root + '.staging';
   fs.rmSync(staging, { recursive: true, force: true });
-  copyPackageFingerprint(repoRoot, staging);
+  // A source that a test made may change after this, so its copy shares nothing with it.
+  if (sameRoot(repoRoot, ${JSON.stringify(repoRoot)})) placeCopy(${JSON.stringify(sharedCopy())}, staging, withoutScript ? ['repo/scripts'] : []);
+  else placeCopy(repoRoot, staging, SHARED_FOLDERS);
   if (withoutHooks) {
     fs.writeFileSync(path.join(staging, '.codex-plugin', 'hooks', 'hooks.json'), JSON.stringify({ hooks: {} }, null, 2) + '\\n');
   }
@@ -269,12 +226,12 @@ if (args[0] === 'plugin' && args[1] === 'marketplace' && args[2] === 'list') {
 if (args[0] === 'plugin' && args[1] === 'marketplace' && args[2] === 'add') {
   const state = readState();
   recordCall(state);
-  fs.writeFileSync(statePath, JSON.stringify(state, null, 2) + '\\n');
+  saveState(state);
   const requested = path.resolve(args[3]);
   if (behaviour.marketplaceAddFails) fail('marketplace add refused by fixture');
   if ((state.addFailures || 0) < (behaviour.marketplaceAddFailCount || 0)) {
     state.addFailures = (state.addFailures || 0) + 1;
-    fs.writeFileSync(statePath, JSON.stringify(state, null, 2) + '\\n');
+    saveState(state);
     fail('marketplace add interrupted by fixture');
   }
   if (behaviour.marketplaceAddFailsForRoot && sameRoot(requested, behaviour.marketplaceAddFailsForRoot)) fail('marketplace add refused for this source by fixture');
@@ -306,7 +263,7 @@ if (args[0] === 'plugin' && args[1] === 'marketplace' && args[2] === 'remove') {
     writeJson({ marketplaceName: args[3], installedRoot: null });
     process.exit(0);
   }
-  fs.writeFileSync(statePath, JSON.stringify(state, null, 2) + '\\n');
+  saveState(state);
   if (!state.marketplaceRoot) fail('marketplace \\x60ai-agent-toolkit-local\\x60 is not configured or installed');
   if (behaviour.marketplaceRemoveFails) fail('marketplace remove refused by fixture');
   state.marketplaceRoot = '';
@@ -323,7 +280,7 @@ if (args[0] === 'plugin' && args[1] === 'marketplace' && args[2] === 'remove') {
 if (args[0] === 'plugin' && args[1] === 'marketplace' && args[2] === 'upgrade') {
   const state = readState();
   recordCall(state);
-  fs.writeFileSync(statePath, JSON.stringify(state, null, 2) + '\\n');
+  saveState(state);
   const other = state.others.find(({ name, source }) => name === args[3] && !source);
   if (!other) fail('marketplace \x60' + args[3] + '\x60 is not configured as a Git marketplace');
   fs.mkdirSync(path.join(folderOf(other), '.claude-plugin'), { recursive: true });
@@ -387,7 +344,7 @@ if (args[0] === 'plugin' && args[1] === 'add') {
   const broken = adds <= (behaviour.brokenAdds || 0);
   const missesScript = adds <= (behaviour.addsMissScript || 0);
   const landsNothing = addLandsNothing || adds <= (behaviour.addsLandNothing || 0);
-  fs.writeFileSync(statePath, JSON.stringify(startState, null, 2) + '\\n');
+  saveState(startState);
   fs.writeFileSync(beside('add-started'), String(process.pid));
   const addDone = () => fs.writeFileSync(beside('add-done'), '');
   process.on('exit', addDone);
@@ -463,7 +420,7 @@ function pathWithoutCodex() {
 const NO_REAL_CODEX = { PATH: pathWithoutCodex(), CODEX_CLI_PATH: '' };
 
 function readFakeState(codexHome) {
-  return JSON.parse(fs.readFileSync(path.join(codexHome, 'state.json'), 'utf8'));
+  return JSON.parse(readWhole(path.join(codexHome, 'state.json')));
 }
 
 function runSetupWrite(codexHome, fakeCodexPath, options = {}) {
@@ -526,6 +483,8 @@ function treeDigest(root) {
         stack.push(absPath);
       } else if (entry.isFile()) {
         entries.push(`${relPath}:${crypto.createHash('sha256').update(fs.readFileSync(absPath)).digest('hex')}`);
+      } else {
+        entries.push(`${relPath}:link:${fs.readlinkSync(absPath)}`);
       }
     }
   }
@@ -647,7 +606,6 @@ module.exports = {
   PLUGIN_REMOVE_CALL,
   bindingScenario,
   describeRun,
-  copyPackageFingerprint,
   readFakeState,
   repoRoot,
   runSetupVerify,

@@ -273,6 +273,8 @@ Before reporting `setup toolkit` complete, run:
 node repo/scripts/setup-codex-toolkit-plugin.cjs --verify
 ```
 
+Setup compares the installed copy with this repo file by file, for Codex and Claude Code alike, by the list the version bump writes (`repo/contracts/toolkit-local-bridge/installed-files.json`): each file that Toolkit loads, starts or reads, and every file of the folders it compares whole (named in that list). It names each file that is missing, damaged, left over or unreadable.
+
 If the plugin is missing, disabled, stale, points at another source path, has same-version cache content that does not match this repo, or its installed plugin cache does not contain the current Toolkit manifest version with `.codex-plugin/hooks/hooks.json` and a Codex `SessionStart` hook, install or update it with:
 
 ```bash

@@ -5,6 +5,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
 const { MANIFEST_REL_PATHS } = require('../scripts/bump-version.cjs');
+const { LIST_REL_PATH } = require('../scripts/toolkit-installed-files.cjs');
 const { CHANGELOG_REL_PATH, nextVersion } = require('../scripts/toolkit-version-at-merge.cjs');
 const write = (root, rel, text) => { const target = path.join(root, rel); fs.mkdirSync(path.dirname(target), { recursive: true }); fs.writeFileSync(target, text); };
 const read = (root, rel) => fs.readFileSync(path.join(root, rel), 'utf8');
@@ -103,6 +104,8 @@ test('mechanical version conflicts preserve independent manifest fields from bot
   f.git(f.repo, 'fetch', '-q', 'origin', 'lane');
   const merged = JSON.parse(f.git(f.repo, 'show', `FETCH_HEAD:${MANIFEST_REL_PATHS[0]}`));
   assert.equal(merged.branchField, 'keep'); assert.equal(merged.mainField, 'keep');
+  // The list of installed files, which both sides wrote for their own version, is the bump's own again.
+  assert.deepEqual(JSON.parse(f.git(f.repo, 'show', `FETCH_HEAD:${LIST_REL_PATH}`)).files, [merged.version]);
 });
 
 test('non-version manifest conflicts and edited frozen notes hold without push', t => {

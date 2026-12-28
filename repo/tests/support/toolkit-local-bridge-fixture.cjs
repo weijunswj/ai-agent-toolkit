@@ -108,36 +108,6 @@ function writeDisabledHookHub(hub) {
   });
 }
 
-const CORE_CACHE_FIXTURE_PATHS = Object.freeze([
-  'repo/contracts/toolkit-local-bridge/version.json',
-  'repo/scripts/toolkit-gate-contract-compiler.cjs',
-  'repo/scripts/toolkit-repository-identity.cjs',
-  'repo/scripts/toolkit-user-state.cjs',
-  'repo/scripts/toolkit-governance-proposal.cjs',
-  'repo/contracts/agent-rules/global-rules.md',
-  'repo/contracts/agent-rules/n8n-safety-router-adapter.md',
-  'repo/CONTROLLER.md',
-  'skills/secure-ci-cd/scripts/secret-patterns.cjs', // toolkit-secret-words.cjs loads it
-]);
-// The whole controller folder, so every page the core lists is in the fixture, now and later.
-const CORE_CACHE_FIXTURE_DIRS = Object.freeze([
-  'repo/contracts/controller-kernel',
-  'repo/controller',
-]);
-
-function completeCoreCacheFixture(repoPath, includeFiles = true) {
-  if (includeFiles) fs.cpSync(path.join(repoRoot,'repo/scripts'),path.join(repoPath,'repo/scripts'),{recursive:true,force:false});
-  for (const relPath of includeFiles ? CORE_CACHE_FIXTURE_PATHS : []) {
-    const target = path.join(repoPath, ...relPath.split('/'));
-    fs.mkdirSync(path.dirname(target), { recursive: true });
-    fs.copyFileSync(path.join(repoRoot, ...relPath.split('/')), target);
-  }
-  for (const relPath of CORE_CACHE_FIXTURE_DIRS) {
-    fs.cpSync(path.join(repoRoot, ...relPath.split('/')),
-      path.join(repoPath, ...relPath.split('/')), { recursive: true });
-  }
-}
-
 function createMinimalToolkitSource(root, skills = { alpha: 'alpha v1\n', beta: 'beta v1\n' }) {
   const repo = path.join(root, 'source-repo');
   fs.mkdirSync(repo, { recursive: true });
@@ -230,31 +200,6 @@ function writeRepoToolkitFixture(repoPath, label) {
     '}',
     ''
   ].join('\n'));
-  for (const name of [
-    'codex-delegation-backup.cjs',
-    'codex-config-load-check.cjs',
-    'codex-previous-folder.cjs',
-    'codex-setup-journal.cjs',
-    'codex-setup-refusals.cjs',
-    'codex-toml-sections.cjs',
-    'codex-app-server.cjs',
-    'host-json-config-write.cjs',
-    'codex-delegation-common.cjs',
-    'codex-delegation-config.cjs',
-    'codex-delegation-layout.cjs',
-    'codex-delegation-state.cjs',
-    'setup-toolkit-core.cjs',
-    'repo-ignore-hygiene.cjs',
-    'repo-local-backup.cjs',
-    'toolkit-agent-control.cjs',
-    'claude-process-launch.cjs',
-    'toolkit-staging-generations.cjs',
-    'toolkit-secret-words.cjs',
-    'toolkit-run-to-end.cjs',
-    'toolkit-git-words.cjs'
-  ]) {
-    writeFile(path.join(repoPath, 'repo', 'scripts', name), "'use strict';\n");
-  }
 }
 
 function commitAll(repoPath, message) {
@@ -301,9 +246,6 @@ module.exports = {
   git,
   writeFile,
   writeDisabledHookHub,
-  CORE_CACHE_FIXTURE_PATHS,
-  CORE_CACHE_FIXTURE_DIRS,
-  completeCoreCacheFixture,
   createMinimalToolkitSource,
   readLatestReport,
   configureGitUser,
