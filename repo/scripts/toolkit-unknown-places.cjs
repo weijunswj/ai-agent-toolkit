@@ -35,6 +35,7 @@ const { SpelledLine } = require('./toolkit-spelled-moves.cjs');
 
 const NAME = '[A-Za-z_]\\w*';
 const READ = new RegExp(`\\$(?:\\{(${NAME})\\}|(${NAME}))`, 'g');
+const EACH_NAME = new RegExp(NAME, 'g');
 const SETS = new RegExp(`^(${NAME})(\\+?)=`);
 const PLAIN_SET = new RegExp(`^${NAME}=`);
 // The names bash gives a value that is a folder or may be one, besides those it has from the environment.
@@ -45,8 +46,12 @@ const MOVE = /^(?:cd|chdir|pushd)$/;
 const MOVE_OPTION = /^-(?:-|[LPe@n]+)$/;
 // Bash's commands that set a name their words give, those that take one glued to an option, and those that run a file here.
 const SETTERS = /^(?:read|mapfile|readarray|getopts|unset|export|declare|typeset|local|readonly|let|wait|printf|for|select|coproc)$/;
-const GLUES = /^(?:read|mapfile|readarray|wait|printf|compgen)$/;
+const GLUES = /^(?:read|mapfile|readarray|wait|printf)$/;
 const RUNS_HERE = /^(?:source|\.|eval)$/;
+// Those whose every word must be spelled out for #standing (the last ones are zsh's), the words that a command stands behind, and what else may be in front.
+const GIVES_NAMES = /^(?:read|mapfile|readarray|getopts|unset|export|declare|typeset|local|readonly|let|wait|compgen|coproc|set|print|vared|integer|float|private|zstyle|zparseopts|strftime|sysread|zstat)$/;
+const REOPENS = /^(?:do|then|else|\{)$/;
+const IN_FRONT = new RegExp(`^(?:if|elif|while|until|!|time|builtin|command|exec|noglob|nocorrect|function|-\\w*|--|\\d+|${NAME}\\+?=.*|)$`, 's');
 // A value that a program gives and that is still a folder of the line's own: where it stands, its repository, or a new folder.
 const OWN_FOLDER = /^\s*\w+=("?)\$\((?:pwd|git rev-parse --show-toplevel|mktemp -d[^()`]*)(?: 2>\/dev\/null)?\)(?:\/[\w.@+-]+)*\/?\1(?=[\s;&|]|$)/;
 // Commands whose words are printed or compared and name no file.
@@ -116,8 +121,9 @@ const UNKEPT = /\$['"\d@*]|`/;
 // A plain read of a name, and the names that the shell itself gives a text of the line.
 const PLAIN_READ = new RegExp(`\\$\\{(${NAME})\\}|\\$(${NAME})|\\{(${NAME})\\}`, 'g');
 const BY_SHELL = /^(?:_|(?:OLD)?PWD|REPLY|MAPFILE|COPROC|DIRSTACK|OPTARG|BASH\w*|MATCH|ARGV)$/i;
-// A read that quotes keep from the letters behind it (`"$x"y`), which the guard's reader joins.
-const JOINED = /\$\w+(?:\\\n|["'\\])+\w/;
+// A read that quotes keep from the letters behind it (`"$x"y`), which the guard's reader joins, a read through another name,
+// which may set that (`${!n:=x}`, zsh `${(P)n::=x}`), and a text that bash runs unasked.
+const JOINED = /\$\w+(?:\\\n|["'\\])+\w|\$\{(?:!\w+(?:\[[^@*]|[^\w[])|\(\w*P)|PROMPT_COMMAND/;
 // The most places to look up for the texts that the items of the line's lists make of its words, each word counted once,
 // and of places that are looked at on the disk for that.
 const MOST_MADE = 6000;
@@ -174,8 +180,6 @@ function isProcessLink(text, move) {
 
 // The paths one word may hold: itself, what stands behind its `=`, and what is glued to an option letter.
 const pathsOf = text => [text, ...(text.includes('=') ? [text.slice(text.indexOf('=') + 1)] : []), ...(/^-\w./.test(text) ? [text.slice(2)] : [])];
-// Where the command stands that sets names by its words, or -1: `compgen` is one only with `-V`.
-const setterAt = words => words.findIndex(({ text }, at) => SETTERS.test(text) || (text === 'compgen' && words.slice(at + 1).some(word => /^-\w*V/.test(word.text))));
 const readsOf = text => new Set([...text.matchAll(READS)].map(([, name]) => name ?? ARGUMENT));
 // The names a text reads, with '' for a `$` that is not a plain read of one.
 const namesIn = text => { const names = [...text.matchAll(READ)].map(([, braced, plain]) => braced ?? plain); return text.replace(READ, '').includes('$') ? [...names, ''] : names; };
@@ -297,9 +301,9 @@ class UnknownPlaces {
   #judged = new Set();
   #made = 0;
   #lengths = 0;
-  // By name, whether it holds no item of a list, whatever the line does.
-  #free = new Map();
-  #written;
+  // The line with its here-documents and comments, and the names that stand there, once asked for.
+  #whole;
+  #named;
   // The names with a space in them that each folder which was looked into holds.
   #held = new Map();
   // What #through answered no to.
@@ -328,9 +332,10 @@ class UnknownPlaces {
   // Whether a `set` in the line may stop bash from putting in names for a wildcard, once asked for.
   #keepsAll;
 
-  constructor(text, { cwd, partsOf, foldersOf, leads }) {
+  constructor(text, { cwd, partsOf, foldersOf, leads, whole }) {
     this.#cwd = cwd;
     this.#text = text;
+    this.#whole = whole;
     this.#sums = text.split('\n').map(line => line.slice(0, Math.max(0, line.lastIndexOf('))')))).join('\n');
     this.#foldersOf = foldersOf;
     this.#partsOf = partsOf;
@@ -405,7 +410,8 @@ class UnknownPlaces {
   // `partsOf` is the guard's reader of a line's parts, and `foldersOf(targets)` gives the real folders a line may be in
   // after such moves. `leads(folder, steps)` says whether Toolkit's folder is in, above or at most so many steps up from
   // a real folder.
-  static in(given, how) {
+  static in(given, asked) {
+    const how = { ...asked, whole: given };
     const { opened, either, ways } = documentsIn(given);
     // Where the end of a here-document is not certain, all of it counts as commands.
     const certain = typeof either !== 'number' && !ways?.length;
@@ -515,7 +521,7 @@ class UnknownPlaces {
     for (const { part, words, head, bare } of this.#commands) {
       if (bare.includes(name)) count += [...bare.matchAll(assigns)].length;
       if (RUNS_HERE.test(head) && (head !== 'eval' || words.some(word => word.lost || word.vars))) return Infinity;
-      const at = setterAt(words);
+      const at = words.findIndex(({ text }) => SETTERS.test(text));
       const unread = words[0]?.vars && words[0].text.includes('$');
       if (at < 0 && !unread) continue;
       const setter = at < 0 ? '' : words[at].text;
@@ -531,28 +537,15 @@ class UnknownPlaces {
         const [start] = word.text.split(/[+=[]/);
         // An `export NAME=text` was counted by its `=` already, unless quotes stand in it.
         if (start === name && !(word.text.includes('=') && !/['"\\]/.test(part.raw))) return Infinity;
-        if (word.text.startsWith('-') && GLUES.test(setter) && new RegExp(`^-\\w*${name}$`).test(word.text)) return Infinity;
+        if (GLUES.test(setter) && new RegExp(`^-\\w*${name}$`).test(word.text)) return Infinity;
         if (setter === 'let' && new RegExp(`(?<![\\w$])${name}(?!\\w)`).test(word.text)) return Infinity;
         if (/^(?:declare|typeset|local)$/.test(setter) && /^-\w*n/.test(word.text)) return Infinity;
         // A name that is put together when the line runs may be this one.
-        if (UnknownPlaces.#builds(setter, given, place, part)) return Infinity;
+        const built = start.includes('$') || (word.lost && !(/^\w+$/.test(start) && new RegExp(`(?:^|\\s)${start}\\+?="?[$\`]`).test(part.raw)));
+        if (built && (setter === 'printf' ? /^-v/.test(given[place - 1]?.text ?? '') || /^-v/.test(word.text) || /%[^A-Za-z%(]*[hlLjzt]*n/.test(given.map(({ text }) => text).join(' ')) : setter)) return Infinity;
       }
     }
     return count;
-  }
-
-  // Whether a word that a setter is given names what it sets by text that is only put together when the line runs.
-  static #builds(setter, given, place, part) {
-    const { text, lost } = given[place];
-    const [start] = text.split(/[+=[]/);
-    if (!start.includes('$') && !(lost && !(/^\w+$/.test(start) && new RegExp(`(?:^|\\s)${start}\\+?="?[$\`]`).test(part.raw)))) return false;
-    return setter === 'printf' ? /^-v/.test(given[place - 1]?.text ?? '') || /^-v/.test(text) || /%[^A-Za-z%(]*[hlLjzt]*n/.test(given.map(word => word.text).join(' ')) : Boolean(setter);
-  }
-
-  // Whether a word reads a value that is not sure when `reader` runs, so that what the check put in for it may not be all. `asked`
-  // holds the names looked at so far: more than MOST_BROUGHT are not.
-  #unsure(word, reader, asked) {
-    return Boolean(word?.vars) && namesIn(word.given).some(name => asked.add(name).size > MOST_BROUGHT || (name === 'HOME' ? this.#setters(name) > 0 : !this.#setOnce(name, reader)));
   }
 
   // What a value may hold: a wildcard (`wild`), what a program in quotes found by one of its own (`finds`), and the names it reads.
@@ -723,7 +716,7 @@ class UnknownPlaces {
     const lost = [...front, ...words, ...files].filter(word => word.lost);
     if (lost.some(({ text }) => CHANGED.test(text)) || (lost.length > 0 && UNKEPT.test(around.replace(/(?<!\$)'[^']*'/g, ''))) || plain.some(({ text }) => ONE_ITEM.test(text))) return true;
     // A name, or a function's own word, that is given a text put together with a value holds none of the items.
-    const gives = set || this.#defines || setterAt(words) >= 0 || words.some(({ text }) => text === 'set');
+    const gives = set || this.#defines || words.some(({ text }) => SETTERS.test(text) || text === 'set');
     if (gives && reads.some(({ text }) => text.replace(PLAIN_SET, '').replace(UNREAD, '') !== '')) return true;
     if (reads.some(({ text }) => this.#leadsOff(text, items, folders))) return true;
     // A command by a value. Words that go on with a command in front are none, where that is spelled out; behind a
@@ -746,38 +739,57 @@ class UnknownPlaces {
     return text.replace(PLAIN_READ, (read, braced, plain, kept) => (this.#isFree(braced ?? plain ?? kept) ? '' : read));
   }
 
-  // Whether a name holds no item of a list: nothing in the line sets it, or only plain text does. What sets a name is only known in
-  // `#counted`, which is asked for one that does not stand in the line too: it may be glued to an option (`read -raS`).
+  // Whether a name holds no item of a list, since nothing in the line sets it, or only plain text does.
   #isFree(name) {
-    if (!this.#free.has(name)) this.#free.set(name, this.#free.size < MOST_BROUGHT && !BY_SHELL.test(name) && this.#writtenNames() !== null && (this.#written.has(name) ? this.#onlyPlain(name) : this.#setters(name) === 0));
-    return this.#free.get(name);
+    if (this.#named === undefined) this.#named = this.#standing();
+    return this.#named !== null && !this.#named.has(name) && !BY_SHELL.test(name);
   }
 
-  // The names that stand in the line, also ones put together of quotes and values, but for the plain reads of them; null where
-  // it may set one that it does not write out, or gives one a text that it does not (`x=${H[a]}`, `x=$(...)`).
-  #writtenNames() {
-    if (this.#written !== undefined) return this.#written;
-    const asked = new Set();
-    const wild = this.#commands.some(command => {
-      const { part, words, head } = command;
-      const at = setterAt(words);
-      const sets = at >= 0 && (words[at].text !== 'printf' || words.some(({ text }) => text.startsWith('-v')));
-      const [{ text, vars, lost } = {}] = words;
-      // By a value that is not sure, it may be any command, or set any name.
-      const given = words.slice(at + 1).map(word => ({ ...word, text: word.given }));
-      if (sets && given.some((word, place) => UnknownPlaces.#builds(words[at].text, given, place, part) && this.#unsure(word, command, asked))) return true;
-      return ((lost || (vars && text.includes('$')) || this.#unsure(words[0], command, asked)) && !this.#hasFront(part)) || (/^(?:mapfile|readarray)$/.test(head) && words.some(word => RUNS_AS_IT_READS.test(word.text))) || (sets && words.slice(at + 1).some(word => /[*?[{]/.test(word.text)));
-    });
-    // Asked for a name that no line holds, the setters tell whether one may set any.
-    this.#written = wild || JOINED.test(this.#text) || this.#setters('\0') ? null
-      : new Set([this.#text, ...this.#commands.flatMap(({ part, words }) => [...part.words, ...words].map(({ text }) => text))].flatMap(text => text.replace(READ, ' ').match(new RegExp(NAME, 'g')) ?? []));
-    return this.#written;
-  }
-
-  // Whether every command that sets a name is a plain `NAME=text` or a loop: with a value in one, no name is known here.
-  #onlyPlain(name) {
-    const given = [...new Set(this.#commands.filter(({ part, set }) => set === name || (part.words[0].text === 'for' && part.words[1]?.text === name)).map(({ part }) => part))];
-    return given.length > 0 && this.#setters(name) === given.length;
+  // The names that stand in the line, but for the plain reads of them and those that only `NAME=text` or a loop over plain
+  // words sets, or null where it may set any other: each command must be spelled out, and one that may set a name with all its words.
+  // Named failure: looked for in every spelling bash has, the next one was missed each time (`O="-r -aP"; read $O`), and a line
+  // that reaches Toolkit's folder ran.
+  #standing() {
+    if (JOINED.test(this.#whole)) return null;
+    const spelled = word => word && !word.vars && !word.lost && !(word.open && /[*?[{]/.test(word.text)) && word.text.length <= MOST_BROUGHT;
+    const parts = [...new Set(this.#commands.map(({ part }) => part))];
+    const named = new Map();
+    const plain = new Map();
+    const add = (names, name) => names.set(name, (names.get(name) ?? 0) + 1);
+    // Where the reading of a part ended: a command may stand `next`, one `gives` names, or its words set nothing (`done`).
+    const ends = new Map();
+    for (const part of parts) {
+      // The items of a list are no command.
+      if (this.#text.startsWith('=(', part.at - 2)) continue;
+      let how = ends.get(this.#order.goesOn(part)) ?? 'next';
+      const words = part.words.filter(({ fd, target }) => !fd && !target);
+      for (const [at, word] of words.entries()) {
+        const { text } = word;
+        const [, name] = (how === 'next' && spelled(word) && SETS.exec(text)) || [];
+        if (name) add(plain, name);
+        if (how === 'gives') {
+          // `mapfile -C` runs a text, as `coproc .` does a file. Behind an option's letters, each ending may be a name.
+          if (!spelled(word) || RUNS_HERE.test(text) || /^-\w*C/.test(text)) return null;
+          for (let letters = /^-\w(\w+)/.exec(text)?.[1]; letters; letters = letters.slice(1)) add(named, letters);
+        } else if (REOPENS.test(text)) how = 'next'; else if (how !== 'next' || !IN_FRONT.test(text) || (word.lost && !SETS.test(text))) {
+          if (how === 'next' && (RUNS_HERE.test(text) || (/^(?:for|select)$/.test(text) && words[at + 1] && !spelled(words[at + 1])) || (!spelled(word) && (word.lost || !/^\[\[?$/.test(text)) && !KEYED.test(text)))) return null;
+          if (text === 'for' && words[at + 2]?.text === 'in' && words.slice(at + 1).every(spelled)) add(plain, words[at + 1].text);
+          // Behind a plain format with no `%n`, `printf` only prints.
+          const format = text === 'printf' && words[at + 1];
+          how = 'done';
+          if (spelled(format) && !/^-|%[^A-Za-z%(]*[hlLjzt]*n/.test(format.text)) break;
+          if (format !== false || GIVES_NAMES.test(text)) how = 'gives';
+        }
+      }
+      ends.set(part, how);
+    }
+    const standing = text => [...text.replace(READ, ' ').matchAll(EACH_NAME)].map(([name]) => name);
+    for (const name of standing(this.#whole)) add(named, name);
+    // One that quotes part in the line stands only in its word.
+    for (const name of parts.flatMap(({ words }) => words.flatMap(({ text }) => standing(text)))) if (!named.has(name)) named.set(name, Infinity);
+    // Each place where it stands sets it to plain text.
+    for (const [name, times] of plain) if (named.get(name) === times) named.delete(name);
+    return named;
   }
 
   // Whether a word that reads values leads somewhere that is not known, or to Toolkit's folder, with some of the items in

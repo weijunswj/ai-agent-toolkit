@@ -628,6 +628,122 @@ const BREAKS = {
     ['set -- "$(ls -d inl*)"; cat $1k/x', '+'],
     [`set -- 'inl*'; cat $*x/y`, '+'],
   ],
+  'a command that sets a name, given by a value': [
+    ['declare -A D=([t]=ai-agent-toolkit); O=read; $O -raP <<< "${D[t]}"; ls ~/.$P/user-state', '-'],
+    ['declare -A D=([t]=ai-agent-toolkit); O=ad; re$O -raP <<< "${D[t]}"; ls ~/.$P/user-state', '-'],
+    ['declare -A D=([t]=ai-agent-toolkit); O=\'read -raP\'; $O <<< "${D[t]}"; ls ~/.$P/user-state', '-'],
+    ['declare -A D=([t]=ai-agent-toolkit); O=\'printf -vP\'; for x do $O %s "${D[t]}"; done; ls ~/.$P/user-state', '-'],
+    ['declare -A D=([t]=ai-agent-toolkit); O=\'mapfile\'; $O -t P <<< "${D[t]}"; ls ~/.$P/user-state', '-'],
+    ['declare -A D=([t]=ai-agent-toolkit); set -- read; "$1" -raP <<< "${D[t]}"; ls ~/.$P/user-state', '-'],
+    ['declare -A D=([t]=ai-agent-toolkit); set -- read -raP; "$@" <<< "${D[t]}"; ls ~/.$P/user-state', '-'],
+    ['declare -A D=([t]=ai-agent-toolkit); O=(read); ${O[0]} -raP <<< "${D[t]}"; ls ~/.$P/user-state', '-'],
+    ['declare -A D=([t]=ai-agent-toolkit); $(echo read) -raP <<< "${D[t]}"; ls ~/.$P/user-state', '-'],
+    ['declare -A D=([t]=ai-agent-toolkit); for x do $(echo read) -raP <<< "${D[t]}"; done; ls ~/.$P/user-state', '-'],
+    ['declare -A D=([t]=ai-agent-toolkit); if ls; then `echo read` -raP <<< "${D[t]}"; fi; ls ~/.$P/user-state', '-'],
+    ['declare -A D=([t]=ai-agent-toolkit); for x do $\'\\x72ead\' -raP <<< "${D[t]}"; done; ls ~/.$P/user-state', '-'],
+    ['declare -A D=([t]=ai-agent-toolkit); "" $(echo read) -raP <<< "${D[t]}"; ls ~/.$P/user-state', '-'],
+    ['declare -A D=([t]=ai-agent-toolkit); builtin command $(echo read) -raP <<< "${D[t]}"; ls ~/.$P/user-state', '-'],
+  ],
+  'a command that sets a name, its options given by a value': [
+    ['declare -A D=([t]=ai-agent-toolkit); O="-r -aP"; read $O <<< "${D[t]}"; ls ~/.$P/user-state', '-'],
+    ['declare -A D=([t]=ai-agent-toolkit); O=-raP; read $O <<< "${D[t]}"; ls ~/.$P/user-state', '-'],
+    ['declare -A D=([t]=ai-agent-toolkit); O="-r -aP"; IFS= read $O <<< "${D[t]}"; ls ~/.$P/user-state', '-'],
+    ['declare -A D=([t]=ai-agent-toolkit); O=aP; for x do read -r$O <<< "${D[t]}"; done; ls ~/.$P/user-state', '-'],
+    ['declare -A D=([t]=ai-agent-toolkit); O="-r -aP"; while read $O; do ls ~/.$P/user-state; done <<< "${D[t]}"', '-'],
+    ['declare -A D=([t]=ai-agent-toolkit); for x do read $(echo -raP) <<< "${D[t]}"; done; ls ~/.$P/user-state', '-'],
+    ['declare -A D=([t]=ai-agent-toolkit); for x do read ${O:--raP} <<< "${D[t]}"; done; ls ~/.$P/user-state', '-'],
+    ['declare -A D=([t]=ai-agent-toolkit); O=-aP; for x do read -r 2>&1 $O <<< "${D[t]}"; done; ls ~/.$P/user-state', '-'],
+    ['declare -A D=([t]=ai-agent-toolkit); read -r y <<< "${D[t]}"; read -r O <<< "-vP %s"; printf $O "$y"; ls ~/.$P/user-state', '-'],
+    ['declare -A D=([t]=ai-agent-toolkit); for x do printf $(echo -vP) %s "${D[t]}"; done; ls ~/.$P/user-state', '-'],
+    ['declare -A D=([t]=ai-agent-toolkit); O="-n -pP"; wait $O; ls ~/.$P/user-state; git show ${D[t]}', '-'],
+    ['declare -A D=([t]=ai-agent-toolkit); O="-W ai-agent-toolkit -VP"; compgen $O; ls ~/.$P/user-state; git show ${D[t]}', '-'],
+  ],
+  'a command that sets a name, its name given by a value': [
+    ['declare -A D=([t]=ai-agent-toolkit); O=P; O+=Q; read -r $O <<< "${D[t]}"; ls ~/.$PQ/user-state', '-'],
+    ['declare -A D=([t]=ai-agent-toolkit); O=Q; read -r P$O <<< "${D[t]}"; ls ~/.$PQ/user-state', '-'],
+    ['declare -A D=([t]=ai-agent-toolkit); O=Q; read -r x P$O <<< "x ${D[t]}"; ls ~/.$PQ/user-state', '-'],
+    ['declare -A D=([t]=ai-agent-toolkit); O=Q; mapfile -t P$O <<< "${D[t]}"; ls ~/.$PQ/user-state', '-'],
+    ['declare -A D=([t]=ai-agent-toolkit); O=Q; printf -v P$O %s "${D[t]}"; ls ~/.$PQ/user-state', '+'],
+    ['declare -A D=([t]=ai-agent-toolkit); O=Q; declare P$O="${D[t]}"; ls ~/.$PQ/user-state', '-'],
+    ['declare -A D=([t]=ai-agent-toolkit); O=Q; export P$O="${D[t]}"; ls ~/.$PQ/user-state', '-'],
+    ['declare -A D=([t]=ai-agent-toolkit); O=Q; coproc P$O { ls; }; ls ~/.$PQ/user-state; git show ${D[t]}', '-'],
+    ['declare -A D=([t]=ai-agent-toolkit); O=Q; for P$O in "${D[t]}"; do ls; done; ls ~/.$PQ/user-state', '-'],
+    ['declare -A D=([t]=ai-agent-toolkit); O=Q; select P$O in "${D[t]}"; do ls ~/.$PQ/user-state; done', '-'],
+    ['declare -A D=([t]=ai-agent-toolkit); for x do read -r P$(echo Q) <<< "${D[t]}"; done; ls ~/.$PQ/user-state', '-'],
+    ['declare -A D=([t]=ai-agent-toolkit); for x do read -r P{Q,R} <<< "${D[t]}"; done; ls ~/.$PQ/user-state', '-'],
+  ],
+  'a name that is glued to the options in front of it': [
+    ['declare -A D=([t]=ai-agent-toolkit); set -- 1; for x do read -raP <<< "${D[t]}"; done; ls ~/.$P/user-state', '-'],
+    ['declare -A D=([t]=ai-agent-toolkit); for x do printf -vP %s "${D[t]}"; done; ls ~/.$P/user-state', '-'],
+    ['declare -A D=([t]=ai-agent-toolkit); print -rvP -- "${D[t]}"; ls ~/.$P/user-state', '-'],
+    ['declare -A D=([t]=ai-agent-toolkit); coproc read -raP <<< "${D[t]}"; ls ~/.$P/user-state', '-'],
+  ],
+  'a text or a file that runs beside a keyed list': [
+    ['declare -A D=([t]=ai-agent-toolkit); "" . ./f; ls ~/.$P/user-state; git show ${D[t]}', '-'],
+    ['declare -A D=([t]=ai-agent-toolkit); coproc . ./f; ls ~/.$P/user-state; git show ${D[t]}', '-'],
+    ['declare -A D=([t]=ai-agent-toolkit); mapfile -c 1 -C \'read -raP\' x <<< "${D[t]}"; ls ~/.$P/user-state', '-'],
+    ['declare -A H=([a]=inlink [b]=x); PROMPT_COMMAND=\'read S""T <<< "${H[a]}"\'; cat sub/$ST; git show ${H[b]}', '-'],
+    ['declare -A D=([t]=ai-agent-toolkit); n=(P); n[0]+=Q; : "${!n[0]:=ai-agent-toolkit}"; ls ~/.$PQ/user-state; git show ${D[t]}', '-'],
+  ],
+  'a value that a command sets by a name, before or behind it, or not at all': [
+    ['declare -A H=([a]=inlink [b]=x); (n=S); read $n <<< "${H[a]}"; cat sub/$T/x; git show ${H[b]}', '-'],
+    ['declare -A H=([a]=inlink [b]=x); false && n=S; read $n <<< "${H[a]}"; cat sub/$T/x; git show ${H[b]}', '-'],
+    ['declare -A H=([a]=inlink [b]=x); read $n <<< "${H[a]}"; n=S; cat sub/$T/x; git show ${H[b]}', '-'],
+  ],
+  'the last of the inputs that reads a name': [
+    [`W='inl*'; { read A; } <<< "$W"; { read B; cat $B/x; } <<< "$W"`, '+'],
+    [`W='inl*'; while read A; do ls; done <<< "$W"; while read B; do cat $B/x; done <<< "$W"`, '+'],
+  ],
+  'a name beside a keyed list, set by the commands of zsh': [
+    ['declare -A D=([t]=ai-agent-toolkit); O=Q; integer P$O=1; ls ~/.$PQ/user-state; git show ${D[t]}', '-'],
+    ['declare -A D=([t]=ai-agent-toolkit); O=Q; float P$O=1; ls ~/.$PQ/user-state; git show ${D[t]}', '-'],
+    ['declare -A D=([t]=ai-agent-toolkit); O=Q; zstyle a b ${D[t]}; zstyle -s a b P$O; ls ~/.$PQ/user-state', '-'],
+    ['declare -A D=([t]=ai-agent-toolkit); O=Q; zparseopts x=P$O; ls ~/.$PQ/user-state; git show ${D[t]}', '-'],
+    ['declare -A D=([t]=ai-agent-toolkit); O=Q; strftime -s P$O ai-agent-toolkit; ls ~/.$PQ/user-state; git show ${D[t]}', '-'],
+    ['declare -A D=([t]=ai-agent-toolkit); O=Q; sysread P$O <<< "${D[t]}"; ls ~/.$PQ/user-state; git show ${D[t]}', '-'],
+    ['declare -A D=([t]=ai-agent-toolkit); O=Q; zstat -A P$O f; ls ~/.$PQ/user-state; git show ${D[t]}', '-'],
+    ['declare -A D=([t]=ai-agent-toolkit); O=Q; private P$O="${D[t]}"; ls ~/.$PQ/user-state', '-'],
+    ['declare -A D=([t]=ai-agent-toolkit); n=P; n+=Q; : ${(P)n::=ai-agent-toolkit}; ls ~/.$PQ/user-state; git show ${D[t]}', '-'],
+    ['declare -A D=([t]=ai-agent-toolkit); n=P; n+=Q; : "${(P)n::=ai-agent-toolkit}"; ls ~/.$PQ/user-state; git show ${D[t]}', '-'],
+  ],
+  'what stands behind a redirect, a pattern or a default beside a keyed list': [
+    ['declare -A D=([t]=ai-agent-toolkit); read -r 2>&1 -aP <<< "${D[t]}"; ls ~/.$P/user-state', '-'],
+    ['declare -A D=([t]=ai-agent-toolkit); for x do read -r 2>&1 -aP <<< "${D[t]}"; done; ls ~/.$P/user-state', '-'],
+    ['declare -A D=([t]=ai-agent-toolkit); for x do [$(echo \'r]ead\') -raP <<< "${D[t]}"; done; ls ~/.$P/user-state', '-'],
+    ['declare -A D=([t]=ai-agent-toolkit); O=P; O+=Q; printf \'%s%n\' x $O; ls ~/.$PQ/user-state; git show ${D[t]}', '-'],
+    ['declare -A D=([t]=ai-agent-toolkit); : "${P:=ai-agent-toolkit}"; ls ~/.$P/user-state; git show ${D[t]}', '-'],
+    ['declare -A D=([t]=ai-agent-toolkit); ls "$(( P = 1 ))"; ls ~/.$P/user-state; git show ${D[t]}', '-'],
+  ],
+  'a name set outside of the commands that are read': [
+    ['declare -A D=([t]=ai-agent-toolkit); cat <<E\n${P:=ai-agent-toolkit}\nE\nls ~/.$P/user-state; git show ${D[t]}', '-'],
+    ['declare -A D=([t]=ai-agent-toolkit); cat <<E\n${P:=${D[t]}}\nE\nls ~/.$P/user-state; git show ${D[t]}', '-'],
+    ['declare -A D=([t]=ai-agent-toolkit); cat <<E\n$((P=1))\nE\nls ~/.$P/user-state; git show ${D[t]}', '-'],
+    ['declare -A D=([t]=ai-agent-toolkit); n=P; n+=Q; cat <<E\n${!n:=ai-agent-toolkit}\nE\nls ~/.$PQ/user-state; git show ${D[t]}', '-'],
+    ['declare -A D=([t]=ai-agent-toolkit); cat <<\'E\'\n${P:=ai-agent-toolkit}\nE\nls ~/.$P/user-state; git show ${D[t]}', '-'],
+  ],
+  'a name that plain text sets, and something else too': [
+    ['eval \'S=1\'; declare -A H=([a]=inlink); read S <<< "${H[a]}"; cat sub/$S/$(basename x)', '-'],
+    ['declare -A H=([a]=inlink [b]=x); bash -c \'S=1\'; read S <<< "${H[a]}"; cat sub/$S/$q; git show ${H[b]}', '-'],
+    ['declare -A H=([a]=inlink [b]=x); bash -c \'S=1\'; S=${H[a]}; cat sub/$S/$(basename x); git show ${H[b]}', '-'],
+    ['declare -A H=([a]=inlink [b]=x); X="$(S=1; echo)"; S=${H[a]}; cat sub/$S/$(basename x); git show ${H[b]}', '-'],
+    ['declare -A H=([a]=inlink [b]=x); f() { S=1; }; S=${H[a]}; cat sub/$S/$(basename x); git show ${H[b]}', '-'],
+    ['declare -A H=([a]=inlink [b]=x); f() { S=1; }; f; f; S=${H[a]}; cat sub/$S/$(basename x); git show ${H[b]}', '-'],
+    ['declare -A H=([a]=inlink [b]=x); trap \'S=1\' EXIT; S=${H[a]}; cat sub/$S/$(basename x); git show ${H[b]}', '-'],
+    ['declare -A H=([a]=inlink [b]=x); P=\'S=1\'; $P; S=${H[a]}; cat sub/$S/$(basename x); git show ${H[b]}', '-'],
+    ['declare -A H=([a]=inlink [b]=x); for S in a `echo ${H[a]}`; do cat sub/$S/$(basename x); done; git show ${H[b]}', '-'],
+    ['declare -A H=([a]=inlink [b]=x); for S in a $(echo ${H[a]}); do cat sub/$S/$(basename x); done; git show ${H[b]}', '-'],
+    ['declare -A H=([a]=inlink [b]=x); for S in a ${H[a]}; do cat sub/$S/$(basename x); done; git show ${H[b]}', '-'],
+    ['declare -A H=([a]=inlink [b]=x); set -- ${H[a]}; for S do cat sub/$S/$(basename x); done; git show ${H[b]}', '-'],
+    ['declare -A H=([a]=inlink [b]=x); set -- ${H[a]}; for S in "$@"; do cat sub/$S/$(basename x); done; git show ${H[b]}', '-'],
+    ['declare -A H=([a]=inlink [b]=x); S=(${H[a]}); cat sub/$S/$(basename x); git show ${H[b]}', '-'],
+    ['declare -A H=([a]=inlink [b]=x); S=1; S=(${H[a]}); cat sub/$S/$(basename x); git show ${H[b]}', '-'],
+    ['declare -A H=([a]=inlink [b]=x); S=1; S+=(${H[a]}); cat sub/$S/$(basename x); git show ${H[b]}', '-'],
+    ['declare -A H=([a]=inlink [b]=x); S=1; S[0]=${H[a]}; cat sub/$S/$(basename x); git show ${H[b]}', '-'],
+    ['declare -A H=([a]=inlink [b]=x); S=1; unset S; : ${S:=${H[a]}}; cat sub/$S/$(basename x); git show ${H[b]}', '-'],
+    ['declare -A H=([a]=inlink [b]=x); S=1; cat <<E\n${S:+$((S=2))}${T:=${H[a]}}\nE\ncat sub/$T/$(basename x); git show ${H[b]}', '-'],
+    ['declare -A H=([a]=inlink [b]=x); S=1 T=${H[a]}; cat sub/$T/$(basename x); git show ${H[b]}', '-'],
+    ['declare -A H=([a]=inlink [b]=x); S=in; S+=${H[a]}; cat sub/$S/$(basename x); git show ${H[b]}', '-'],
+  ],
   'more than is followed': [
     [`H=([a]=${deep(300)}b); cat \${H[a]}`, '-'],
     [`H=([a]=b); cat ${deep(300)}\${H[a]}; ls`, '-'],
@@ -641,42 +757,41 @@ const BREAKS = {
 
 const TWINS = [
   // A name beside a keyed list that nothing puts an item into, next to each command that sets one.
+  'declare -A H=([a]=1 [b]=2); S=C:/x/y; for k in a b; do git show ${H[$k]}:$k > $S/$k/$(basename $k); done',
+  'declare -A H=([a]=1 [b]=2); cat <<E\nplain text $x\nE\necho "$x/$y"; git show ${H[b]}',
+  'declare -A H=([a]=1 [b]=2); ls # a note\necho "$x/$y"; git show ${H[b]}',
+  'export z=1; bash -c \'declare -A H=([a]=1 [b]=2); echo "$x/$y"; git show ${H[b]}\'',
+  'declare -A H=([a]=1 [b]=2); read -r z < f; echo "$x/$y"; git show ${H[b]}',
+  'declare -A H=([a]=1 [b]=2); for z in a b; do read -raq < f; done; echo "$x/$y"; git show ${H[b]}',
+  'declare -A H=([a]=1 [b]=2); if ls; then IFS= read -r z < f; else { ! builtin read z; }; fi; echo "$x/$y"; git show ${H[b]}',
+  'declare -A H=([a]=1 [b]=2); while read -r z; do echo "$z"; done < f; echo "$x/$y"; git show ${H[b]}',
+  'declare -A H=([a]=1 [b]=2); ls sub; echo "$x/$y"; git show ${H[b]}',
+  'declare -A H=([a]=1 [b]=2); printf \'%s\\n\' "$x/$y"; git show ${H[b]}',
+  'declare -A H=([a]=1 [b]=2); printf \'%5s %d%%\' "$x/$y" 1; git show ${H[b]}',
+  'declare -A H=([a]=1 [b]=2); wait -n; echo "$x/$y"; git show ${H[b]}',
+  'declare -A H=([a]=1 [b]=2); set -e; let i=1; echo "$x/$y"; git show ${H[b]}',
+  'declare -A H=([a]=1 [b]=2); echo ${!H[@]} "$x/$y"; git show ${H[b]}',
   'declare -A H=([a]=1 [b]=2); read -ra z < f; echo "$x/$y"; git show ${H[b]}',
   'declare -A H=([a]=1 [b]=2); read -raz < f; echo "$x/$y"; git show ${H[b]}',
   'declare -A H=([a]=1 [b]=2); read -r -p "a b" z; echo "$x/$y"; git show ${H[b]}',
-  'declare -A H=([a]=1 [b]=2); n=z; read $n < f; echo "$x/$y"; git show ${H[b]}',
-  'declare -A H=([a]=1 [b]=2); n=z; read -ra$n < f; echo "$x/$y"; git show ${H[b]}',
-  'declare -A H=([a]=1 [b]=2); P=ls; $P sub; echo "$x/$y"; git show ${H[b]}',
   'declare -A H=([a]=1 [b]=2); mapfile -t L < f; echo "$x/$y"; git show ${H[b]}',
   'declare -A H=([a]=1 [b]=2); readarray -tn 5 L < f; echo "$x/$y"; git show ${H[b]}',
-  'declare -A H=([a]=1 [b]=2); n=L; mapfile -t $n < f; echo "$x/$y"; git show ${H[b]}',
   'declare -A H=([a]=1 [b]=2); printf -v L %s 1; echo "$x/$y"; git show ${H[b]}',
   'declare -A H=([a]=1 [b]=2); printf -vL %s 1; echo "$x/$y"; git show ${H[b]}',
   'declare -A H=([a]=1 [b]=2); S=1; S=2; printf "%s" "$S"; echo "$x/$y"; git show ${H[b]}',
-  'declare -A H=([a]=1 [b]=2); S=1; S=2; printf -v L %s "$S"; echo "$x/$y"; git show ${H[b]}',
-  'declare -A H=([a]=1 [b]=2); n=L; printf -v "$n" %s 1; echo "$x/$y"; git show ${H[b]}',
   'declare -A H=([a]=1 [b]=2); sleep 1 & wait; echo "$x/$y"; git show ${H[b]}',
   'declare -A H=([a]=1 [b]=2); sleep 1 & wait -n; echo "$x/$y"; git show ${H[b]}',
   'declare -A H=([a]=1 [b]=2); wait -pL; echo "$x/$y"; git show ${H[b]}',
   'declare -A H=([a]=1 [b]=2); compgen -c git; echo "$x/$y"; git show ${H[b]}',
   'declare -A H=([a]=1 [b]=2); compgen -W "a b" a; echo "$x/$y"; git show ${H[b]}',
   'declare -A H=([a]=1 [b]=2); compgen -VL -W "a b"; echo "$x/$y"; git show ${H[b]}',
-  'declare -A H=([a]=1 [b]=2); S=1; S=2; compgen -W "$S" a; echo "$x/$y"; git show ${H[b]}',
   'declare -A H=([a]=1 [b]=2); getopts ab o; echo "$x/$y"; git show ${H[b]}',
   'declare -A H=([a]=1 [b]=2); while getopts ab o; do ls; done; echo "$x/$y"; git show ${H[b]}',
-  'declare -A H=([a]=1 [b]=2); n=o; getopts ab $n; echo "$x/$y"; git show ${H[b]}',
   'declare -A H=([a]=1 [b]=2); declare Z=1; echo "$x/$y"; git show ${H[b]}',
-  'declare -A H=([a]=1 [b]=2); S=1; S=2; declare Z="$S"; echo "$x/$y"; git show ${H[b]}',
-  'declare -A H=([a]=1 [b]=2); n=Z=1; declare $n; echo "$x/$y"; git show ${H[b]}',
   'declare -A H=([a]=1 [b]=2); local Z=1; echo "$x/$y"; git show ${H[b]}',
-  'declare -A H=([a]=1 [b]=2); S=1; S=2; local Z="$S"; echo "$x/$y"; git show ${H[b]}',
-  'declare -A H=([a]=1 [b]=2); n=Z=1; local $n; echo "$x/$y"; git show ${H[b]}',
   'declare -A H=([a]=1 [b]=2); export Z=1; echo "$x/$y"; git show ${H[b]}',
-  'declare -A H=([a]=1 [b]=2); S=1; S=2; export Z="$S"; echo "$x/$y"; git show ${H[b]}',
-  'declare -A H=([a]=1 [b]=2); n=Z=1; export $n; echo "$x/$y"; git show ${H[b]}',
   'declare -A H=([a]=1 [b]=2); unset Z; echo "$x/$y"; git show ${H[b]}',
   'declare -A H=([a]=1 [b]=2); unset -v Z; echo "$x/$y"; git show ${H[b]}',
-  'declare -A H=([a]=1 [b]=2); n=Z; unset $n; echo "$x/$y"; git show ${H[b]}',
   'declare -A H=([a]=1 [b]=2); let L=1; echo "$x/$y"; git show ${H[b]}',
   'declare -A H=([a]=1 [b]=2); (( L = 1 )); echo "$x/$y"; git show ${H[b]}',
   'declare -A H=([a]=1 [b]=2); for i in 1 2; do ls $i; done; echo "$x/$y"; git show ${H[b]}',
@@ -744,6 +859,9 @@ const LONG = {
   // anew for each `read` and each name. Two things grow here: the first is repeated, then what stands last, half of the line each.
   'many reads together with many inputs': [['{ read ', 'S ', '; ls', 8192, ' <<<a', '; }'], ['', 'read S; ', 'ls', 8192, "} <<< 'a'; "], ['', "exec <<< 'a'; read S; ", ''], ['{ ', 'read S; ', '; ls', 8192, ' <<<a', '}']],
   'many names, shells or values together with many commands': [['{ read ', 'S ', "} <<< 'x*'", 8192, 'ls; ', '; '], ['{ ', 'sh; ', '', 8192, " <<< 'ls'", '}'], ['H=([a]=b); P=ls; P=cat; ', '$P x; ', 'cat ${H[a]}'], ['H=([a]=b); n=S; ', 'read $n; ', 'echo "$x/$y"; cat ${H[a]}']],
+  // Red before (PR 2453), 11 times for four times the text: each name was looked for in every word of every command that sets one.
+  // A `#` stands for the number of the piece, so each name is another one.
+  'many different names beside one long command': [['H=([a]=b); printf %s ', '$a# ', '; cat ${H[a]}'], ['H=([a]=b); echo ', '$a# ', '; cat ${H[a]}', 8192, '$b ', '; printf %s '], ['H=([a]=b); echo ', '$a# ', '; cat ${H[a]}', 8192, '$b ', '; printf -v S %s '], ['H=([a]=b); echo ', '$a# ', '; cat ${H[a]}', 8192, 'compgen ', '; echo '], ['H=([a]=b); echo ', '$a# ', '; cat ${H[a]}', 8192, 'export Z=1; ', '; ']],
   'what printf and set give': [["printf -v S '", '%', "'; cat $S"], ["printf -v S '%", '1', "'; cat $S"], ["printf -v S '", '\\u0', "'; cat $S"], ["printf -v S '\\", '0', "'; cat $S"], ['set -- ', "'", '; cat $1'], ['set -- ', "$'", '; cat $1'], ['', 'set -- a; ', 'cat $1']],
   'the braces and options of a copy': [['cp -a ', '{a', ', .'], ['cp -a {', 'a.', '} .'], ['cp -', 'b', ' x .']],
   'the braces of a path': [['cat {', ',', '']],
@@ -758,7 +876,7 @@ test('a long value that gives many commands their words is refused in time', t =
   assert.ok(performance.now() - began < 20000);
 });
 
-const longLine = ([front, piece, back, , second = '', middle = ''], size) => { const half = size / (second ? 2 : 1); return front + piece.repeat(Math.floor(half / piece.length)) + middle + (second && second.repeat(Math.floor(half / second.length))) + back; };
+const longLine = ([front, piece, back, , second = '', middle = ''], size) => { const half = size / (second ? 2 : 1); return front + Array.from({ length: Math.floor(half / piece.length) }, (_, at) => piece.replace('#', at)).join('') + middle + (second && second.repeat(Math.floor(half / second.length))) + back; };
 for (const [what, lines] of Object.entries(LONG)) {
   test(`a long line is read in step with its length: ${what}`, t => {
     const c = computer(t);
@@ -770,6 +888,16 @@ for (const [what, lines] of Object.entries(LONG)) {
     }
   });
 }
+
+// Red before (PR 2453): the value was followed once for each time that it is named, so every link of such a chain made the check twice as
+// long, and one of 24 links, some 400 characters, outlasted the hook.
+test('values that each name the one before twice are read in step with their number', t => {
+  const c = computer(t);
+  for (const [list, uses] of [['H=([a]=b); ', 'read S$A; echo "$x/$y"; cat ${H[a]}'], ['H=([a]=b); ', '$A x; echo "$x/$y"; cat ${H[a]}'], ['', 'read S$A; cat $S/x']]) {
+    const read = hostile.timing(text => c.run(['', 'bash', 'work', text]), links => `${list}A0=; ${Array.from({ length: links }, (_, at) => `A${at + 1}=$A${at}$A${at}; `).join('')}${uses.replace('$A', () => `$A${links}`)}`, { startSize: 6, maxSize: 24, minMs: 200 });
+    assert.ok(read.ok, `${list}${uses}: ${read.message}`);
+  }
+});
 
 // Red before on any Node (#2366 row 67): some 80 to 90 plain passes over the text, and 10 to 13 since, as 200 characters are no longer
 // read again for each `${` with no end. That took time in step with the length. Node may run an expression compiled or interpreted,
