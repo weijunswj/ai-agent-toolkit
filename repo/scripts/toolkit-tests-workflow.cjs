@@ -30,7 +30,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
-const { MARKER, TOOLKIT_REPOSITORY, TOOLKIT_PATH, bodyHash, normalise } = require('./toolkit-cloud-workflows-render.cjs');
+const { MARKER, TOOLKIT_REPOSITORY, TOOLKIT_PATH, bodyHash, checkoutPin, normalise } = require('./toolkit-cloud-workflows-render.cjs');
 const { CONFIG_REL, SETUP_ACTION, configErrors } = require('./test-split/config.cjs');
 
 const ROOT = path.resolve(__dirname, '..', '..');
@@ -40,8 +40,6 @@ const TEMPLATE_REL = 'repo/contracts/ci/toolkit-tests.yml';
 const WORKFLOW_REL = '.github/workflows/toolkit-tests.yml';
 const SETUP_ACTION_REL = `${SETUP_ACTION}/action.yml`;
 const SHA = /^[0-9a-f]{40}$/;
-const CHECKOUT = 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1';
-const CHECKOUT_STEP = `      - name: Checkout\n        uses: ${CHECKOUT}\n        with:\n          fetch-depth: 0\n          persist-credentials: false\n`;
 const NOTE_SELF = `# Rendered from the Toolkit's template (${TEMPLATE_REL}) and this repository's ${CONFIG_REL}. Do not edit it here: change the template or the config, then run node repo/scripts/toolkit-tests-workflow.cjs --write.`;
 const NOTE_PINNED = '# A copy of the Toolkit\'s test workflow, rendered at the Toolkit commit above for this repository\'s .github/toolkit-tests.json. It runs the Toolkit\'s test engine at that commit. Do not edit it here: refresh the repository rules to update it.';
 const PLACEHOLDERS = Object.freeze({ services: 1, setup: 2, secrets: 2 });
@@ -122,11 +120,13 @@ function renderBody(template, config, toolkit = null) {
   text = replacePlaceholder(text, 'setup', config.setup ? `      - name: Set up the repository\n        uses: ./${SETUP_ACTION}\n\n` : '');
   text = replacePlaceholder(text, 'secrets', secretsText(config.secrets));
   if (toolkit !== null) {
-    const checkouts = text.split(CHECKOUT_STEP).length - 1;
+    const checkout = checkoutPin(text);
+    const checkoutStep = `      - name: Checkout\n        uses: ${checkout}\n        with:\n          fetch-depth: 0\n          persist-credentials: false\n`;
+    const checkouts = checkout ? text.split(checkoutStep).length - 1 : 0;
     const jobs = (text.slice(text.indexOf('\njobs:\n')).match(/^ {2}[a-z-]+:\n/gm) || []).length;
     if (!checkouts || checkouts !== jobs) throw new RenderError('the template\'s checkout steps changed shape; the render needs an update.');
-    const toolkitCheckout = `      - name: Check out the Toolkit\n        uses: ${CHECKOUT}\n        with:\n          repository: ${TOOLKIT_REPOSITORY}\n          ref: ${toolkit}\n          path: ${TOOLKIT_PATH}\n          persist-credentials: false\n`;
-    text = text.split(CHECKOUT_STEP).join(`${CHECKOUT_STEP}\n${toolkitCheckout}`);
+    const toolkitCheckout = `      - name: Check out the Toolkit\n        uses: ${checkout}\n        with:\n          repository: ${TOOLKIT_REPOSITORY}\n          ref: ${toolkit}\n          path: ${TOOLKIT_PATH}\n          persist-credentials: false\n`;
+    text = text.split(checkoutStep).join(`${checkoutStep}\n${toolkitCheckout}`);
     text = text.replace(/node repo\/scripts\//g, `node ${TOOLKIT_PATH}/repo/scripts/`);
   }
   if (/#toolkit-tests:/.test(text)) throw new RenderError('the template has a placeholder the render does not know.');
