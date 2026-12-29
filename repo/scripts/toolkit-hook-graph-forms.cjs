@@ -24,7 +24,7 @@
 // t"`, then `git log | sh`), or printed by a shell inside the line (`bash -c 'echo node t' | sh`).
 // The tokenizer takes a slash wrongly, and can lose the load behind it on that line, behind a variable named `yield` or
 // `await`, and where a pattern starts the line behind `let a = 1, z` or `import x from 'y'` with no semicolon. It does not
-// read an escape in a quoted path (`require('\x2e/t.cjs')`).
+// read an escape in a quoted path (`'\x2e/t.cjs'`).
 
 // A word that names node: node or a path to it, also as an option's or a setting's value (`node@20` as
 // npx names a version, `--exec=node`, `RUN=/usr/bin/node`) or after a git alias's `!`, cmd's `@` or `^`.
