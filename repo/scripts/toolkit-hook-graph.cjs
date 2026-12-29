@@ -70,7 +70,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const { MemberSlots, isMark, isWord, matchedBrackets, tokenize } = require('./toolkit-js-tokens.cjs');
-const { GivenTexts, NODE_NAMED, PRELOAD_FLAGS, PROCESS_MODULES, PROCESS_RUNNERS, SITE_TOKENS, aliasesOf, calleeOf, clauseOf, endsCommand, featuresOf, listStartsNode, moduleNamesOf, namesNodeText, nodeNamesOf, plainOptions, preloadsIn, preloadsOf, processNamesOf, readList, shown, startsNode } = require('./toolkit-hook-graph-forms.cjs');
+const { GivenTexts, NODE_NAMED, PRELOAD_FLAGS, PROCESS_MODULES, PROCESS_RUNNERS, SITE_TOKENS, aliasesOf, calleeOf, clauseOf, endsCommand, featuresOf, hiddenLoad, listStartsNode, moduleNamesOf, namesNodeText, nodeNamesOf, plainOptions, preloadsIn, preloadsOf, processNamesOf, readList, shown, startsNode } = require('./toolkit-hook-graph-forms.cjs');
 const { Bindings, CONTROL_WORDS } = require('./toolkit-hook-graph-bindings.cjs');
 
 const SCOPE = 'repo/contracts/hooks/hook-scope.json';
@@ -337,76 +337,6 @@ class FileContext {
     if (!this.#texts.has(name)) this.#texts.set(name, this.#assigned.get(name).map(at => this.#tokens[at]).some(({ type, value }) => type === 'string' || type === 'template' || (type === 'ident' && (PATH_WORDS.has(value) || this.#assigned.has(value)))));
     return this.#texts.get(name);
   }
-}
-
-// The words of a load or a start, by what must follow each where Node runs it: a path in quotes (HIDDEN_PATHS), a call
-// (HIDDEN_CALLS, and import too), or anything that can follow a value (HIDDEN_VALUES, with this file's own names for them).
-const HIDDEN_PATHS = new Set(['from', 'import']);
-const HIDDEN_CALLS = new Set(['import', 'createRequire', 'spawn', 'spawnSync', 'exec', 'execSync', 'execFile', 'execFileSync']);
-const HIDDEN_VALUES = ['require', '_load', 'fork', 'Worker', 'execPath', 'argv0', 'execArgv'];
-const QUOTED_PATH = /^(?:'(?:[./\\]|[\w@#%][^'\s]*')|"(?:[./\\]|[\w@#%][^"\s]*"))/;
-// The words of the language that can stand right before a name, and right behind a value.
-const BEFORE_NAME = new Set(['as', 'async', 'await', 'case', 'class', 'const', 'default', 'delete', 'do', 'else', 'export', 'extends', 'from', 'function', 'get', 'import', 'in', 'instanceof', 'let', 'new', 'of', 'return', 'set', 'static', 'throw', 'typeof', 'using', 'var', 'void', 'yield']);
-const BEHIND_VALUE = new Set(['as', 'from', 'in', 'instanceof', 'of']);
-// Where the next code stands behind the blanks and comments at a place, each comment and each comment's end looked for once.
-function codeAfter(source) {
-  const known = new Map();
-  const ends = { '//': { mark: /[\r\n\u2028\u2029]|$/g, from: 0, at: -1 }, '/*': { mark: /\*\/|$/g, from: 0, at: -1 } };
-  const code = /[^\s]|$/g;
-  return start => {
-    const passed = [];
-    for (let at = start; ;) {
-      code.lastIndex = at;
-      at = code.exec(source).index;
-      const end = ends[source.slice(at, at + 2)];
-      if (end && !known.has(at)) {
-        passed.push(at);
-        if (at + 2 < end.from || at + 2 > end.at) {
-          end.mark.lastIndex = at + 2;
-          Object.assign(end, { from: at + 2, at: end.mark.exec(source).index });
-        }
-        at = Math.min(source.length, end.at + (end === ends['/*'] ? 2 : 0));
-        continue;
-      }
-      if (end) at = known.get(at);
-      for (const one of passed) known.set(one, at);
-      return at;
-    }
-  };
-}
-// Whether Node could run source[at, end) as a load, by what stands around it on its line and what follows it: a word between
-// other words, one right behind a quote and one that ends a sentence are prose.
-function canLoad(source, at, end, word, next) {
-  const rest = source.slice(next, next + 260);
-  if (HIDDEN_PATHS.has(word) && QUOTED_PATH.test(rest)) return true;
-  const line = source.slice(Math.max(0, at - 40), at);
-  if (/['"`]$/.test(line)) return false;
-  const before = /(?<![\p{L}\p{N}_$])([\p{L}\p{N}_$]+)[ \t]+$/u.exec(line);
-  if (before && !BEFORE_NAME.has(before[1])) return false;
-  if (HIDDEN_CALLS.has(word)) return /^(?:\(|\?\.|\.\s*(?:call|apply|bind)\b)/.test(rest);
-  if (HIDDEN_PATHS.has(word)) return false;
-  if (rest[0] === '.') return (word === 'require' ? /^\.\s*(?:call|apply|bind)\b/ : /^\.(?:[\p{L}_$]|\s*[\p{L}\p{N}_$]+\()/u).test(rest);
-  const behind = /^[\p{L}\p{N}_$]+/u.exec(rest);
-  return !behind || BEHIND_VALUE.has(behind[0]) || /[\r\n\u2028\u2029]/.test(source.slice(end, next));
-}
-// The first place where a stretch that a slash can hide (`spans`) shows a load, and that slash; or null.
-function hiddenLoad(spans, source, names) {
-  if (!spans?.length) return null;
-  const words = [...HIDDEN_PATHS, ...HIDDEN_CALLS, ...HIDDEN_VALUES, ...names].map(name => name.replace(/\W/g, '\\$&')).join('|');
-  const word = `(?<![\\p{L}\\p{N}_$])(?:${words}|[nN][oO][dD][eE]_[oO][pP][tT][iI][oO][nN][sS])(?![\\p{L}\\p{N}_$])`;
-  const loads = new RegExp(`(['"])(?:${words}|[nN][oO][dD][eE]_[oO][pP][tT][iI][oO][nN][sS])\\1|${word}|(?:['"\`]|(?<=[/\\\\]))[nN][oO][dD][eE](?:\\.[eE][xX][eE])?['"\`]`, 'gu');
-  const after = codeAfter(source);
-  const lineOf = at => source.slice(0, at).split('\n').length;
-  let found = { index: -1 };
-  for (const [from, to, slash] of spans) {
-    if (found.index <= from) { loads.lastIndex = from + 1; found = loads.exec(source); }
-    for (; found && found.index < to; found = loads.exec(source)) {
-      const end = found.index + found[0].length;
-      if (canLoad(source, found.index, end, found[0], after(end))) return `a slash that can divide or open a pattern (line ${lineOf(slash)}) can hide a load (line ${lineOf(found.index)}: ${found[0]}): reword that place, or give the slash a line with no text, comment or backtick behind it`;
-    }
-    if (!found) break;
-  }
-  return null;
 }
 
 // What one script loads: the repository scripts it requires or imports (`loads`), the other files it
