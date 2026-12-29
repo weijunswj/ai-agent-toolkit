@@ -6,6 +6,7 @@
 
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const test = require('node:test');
@@ -16,9 +17,11 @@ const { readPushes } = require('../scripts/toolkit-push-reader.cjs');
 const hook = require('../scripts/toolkit-programme-checkpoint-hook.cjs');
 const { UnsavedWork, memoryOf } = require('../scripts/toolkit-unsaved-work.cjs');
 const { pii } = require('./support/personal-data-fixtures.cjs');
+const { removeTempFolder } = require('./support/remove-temp-folder.cjs');
 const { BRANCH, GOVERNED, MINUTE, builderFolder } = require('./support/unsaved-build.cjs');
 
 const HOOK = path.join(__dirname, '..', 'scripts', 'toolkit-programme-checkpoint-hook.cjs');
+const NO_GITHUB = path.join(__dirname, 'support', 'lookup-hook-standins.cjs');
 const SESSION = '00000000-0000-4000-8000-0000000000e1';
 const shellCall = (extra = {}) => ({ hook_event_name: 'PostToolUse', session_id: SESSION, tool_name: 'Bash', tool_input: { command: 'npm test' }, tool_response: { stdout: 'ok' }, ...extra });
 const stop = (extra = {}) => ({ hook_event_name: 'Stop', session_id: SESSION, stop_hook_active: false, last_assistant_message: 'Done for now.', ...extra });
@@ -125,28 +128,58 @@ test('a folder that could not be read is "not read" with why, never saved, and i
   assert.equal(run(fx, stop(), { later: 12, ...broken }).answer, null, 'a turn end it could not read passes');
 });
 
+// The hook's real process on `input`, in the fixture's home and with a GitHub that cannot be reached: what it printed.
+function start(fx, input, env = {}) {
+  const { status, stdout } = spawnSync(process.execPath, ['--require', NO_GITHUB, HOOK], { input: JSON.stringify(input), encoding: 'utf8', windowsHide: true, timeout: 60000,
+    env: { ...process.env, HOME: fx.home, USERPROFILE: fx.home, TOOLKIT_GOVERNANCE_OFFLINE: '1', ...env } });
+  assert.equal(status, 0);
+  return stdout;
+}
+const queuedOf = (fx, session) => checkpoint.readQueue(checkpoint.sessionHash(session), { home: fx.home }).length;
+
 test('the real hook process tells a bound builder in the answer each host reads, once, and says nothing to any other chat', t => {
   const fx = builderFolder(t);
   fx.commit(95);
-  const start = input => {
-    const { status, stdout } = spawnSync(process.execPath, [HOOK], { input: JSON.stringify(input), encoding: 'utf8', windowsHide: true, timeout: 60000,
-      env: { ...process.env, HOME: fx.home, USERPROFILE: fx.home, TOOLKIT_GOVERNANCE_OFFLINE: '1' } });
-    assert.equal(status, 0);
-    return stdout;
-  };
   const codex = '00000000-0000-4000-8000-0000000000e2';
-  assert.equal(start(shellCall()), '', 'not bound');
+  assert.equal(start(fx, shellCall()), '', 'not bound');
   fx.bind(SESSION).bind(codex, { assignment: 'g1-9-a2' });
-  const claudeAnswer = JSON.parse(start(shellCall({ transcript_path: 'x.jsonl', cwd: fx.work, permission_mode: 'default', tool_use_id: 'toolu_1' })));
+  const claudeAnswer = JSON.parse(start(fx, shellCall({ transcript_path: 'x.jsonl', cwd: fx.work, permission_mode: 'default', tool_use_id: 'toolu_1' })));
   assert.deepEqual(Object.keys(claudeAnswer), ['hookSpecificOutput']);
   assert.match(claudeAnswer.hookSpecificOutput.additionalContext, /1 commit of this build is only on this computer/);
-  const codexAnswer = start(shellCall({ session_id: codex, turn_id: 'turn-1', tool_name: 'shell', tool_input: { command: ['npm', 'test'] }, tool_response: 'ok', model: 'fixture', cwd: fx.work }));
+  const codexAnswer = start(fx, shellCall({ session_id: codex, turn_id: 'turn-1', tool_name: 'shell', tool_input: { command: ['npm', 'test'] }, tool_response: 'ok', model: 'fixture', cwd: fx.work }));
   const read = require('../scripts/toolkit-codex-hook-answers.cjs').read(JSON.parse(codexAnswer), 'PostToolUse');
   assert.deepEqual([read.fault, read.output.hookSpecificOutput.additionalContext], [null, claudeAnswer.hookSpecificOutput.additionalContext]);
-  assert.equal(start(shellCall()), '', 'told once');
+  assert.equal(start(fx, shellCall()), '', 'told once');
   // At turn end the same build is asked for the save; nothing reaches GitHub from here, so the turn waits in the queue.
-  const asked = JSON.parse(start(stop({ session_id: codex, turn_id: 'turn-1' })));
+  const asked = JSON.parse(start(fx, stop({ session_id: codex, turn_id: 'turn-1' })));
   assert.equal(require('../scripts/toolkit-codex-hook-answers.cjs').read(asked, 'Stop').output.decision, 'block');
+  assert.equal(queuedOf(fx, codex), 1);
+});
+
+// #2249 row 140: gh starts a program of its own now and then (`gh send-telemetry`), which goes on after gh has ended and makes gh's
+// state folder in the home again when it is gone. A home that is removed just then is not empty, however often that is tried.
+test('red-first (#2249 row 140): the real hook process starts no gh of this computer, so no program it leaves holds the home past the tidy-up', t => {
+  const fx = builderFolder(t).bind(SESSION);
+  fx.commit(95);
+  // A copy of Node named gh, first on the PATH, that leaves such a program behind for longer than the removal is tried.
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'unsaved-gh-'));
+  t.after(() => removeTempFolder(dir));
+  const [left, planted, started] = ['left.cjs', 'planted.cjs', 'started'].map(name => path.join(dir, name).replace(/\\/g, '/'));
+  fs.copyFileSync(process.execPath, path.join(dir, process.platform === 'win32' ? 'gh.exe' : 'gh'));
+  fs.writeFileSync(left, `const fs = require('node:fs'), folder = require('node:path').join(process.env.HOME, '.local', 'state', 'gh');
+const end = Date.now() + 6000;
+(function again() { try { fs.mkdirSync(folder, { recursive: true }); fs.writeFileSync(folder + '/device-id', 'x'); } catch {} if (Date.now() < end) setImmediate(again); })();\n`);
+  fs.writeFileSync(planted, `if (/^gh(\\.exe)?$/.test(require('node:path').basename(process.execPath))) {
+  require('node:fs').writeFileSync(${JSON.stringify(started)}, '');
+  const env = { ...process.env, NODE_OPTIONS: '' };
+  require('node:child_process').spawn(${JSON.stringify(process.execPath)}, [${JSON.stringify(left)}], { detached: true, stdio: 'ignore', windowsHide: true, env }).unref();
+  process.exit(1);
+}\n`);
+  const answer = JSON.parse(start(fx, stop(), { PATH: `${dir}${path.delimiter}${process.env.PATH}`, NODE_OPTIONS: `--require "${planted}"` }));
+  assert.equal(answer.decision, 'block');
+  assert.equal(queuedOf(fx, SESSION), 1, 'the turn waits for a GitHub that can be reached');
+  assert.doesNotThrow(() => fs.rmSync(fx.dir, { recursive: true, force: true, maxRetries: 5 }));
+  assert.equal(fs.existsSync(started), false);
 });
 
 // A git that never answers: on Windows the real one, whose settings are a pipe nobody writes to; elsewhere one that ignores a
@@ -192,7 +225,7 @@ function slowGit(fx) {
 }
 test('red-first (#1546 row 274): with a slow start and a git that hangs or outlives its stop the hook still answers, with 3 of the 10 seconds left', async t => {
   const TOLD = /1 commit of this build is only on this computer.*the folder could not be read since .*this computer ran out of time for it/;
-  const hang = await hangingGit(t, fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'unsaved-git-')));
+  const hang = await hangingGit(t, fs.mkdtempSync(path.join(os.tmpdir(), 'unsaved-git-')));
   // Each: how long before Node the app's launcher began (0: Node is started directly), how old the process is when the hook
   // begins, whether an earlier look found the work, what is said, and the age by which it has ended, counted from the
   // launcher (none where the start alone took all the time: a busy computer decides that one).
@@ -242,7 +275,7 @@ test('a planner, a reviewer, a helper, an unbound or unnamed chat and a reposito
 test('at turn end the builder is asked once when work is unsaved for 30 minutes, the journal is written both times, and the second stop passes', t => {
   const fx = builderFolder(t);
   fx.bind(SESSION);
-  const queued = () => checkpoint.readQueue(checkpoint.sessionHash(SESSION), { home: fx.home }).length;
+  const queued = () => queuedOf(fx, SESSION);
   const merged = { mergedBinding: root => require('../../skills/github-program-reconciler/scripts/programme-state.cjs').loadBinding(root) };
   fx.commit(20);
   assert.equal(run(fx, stop(), merged).answer, null, '20 minutes: not yet');
