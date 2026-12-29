@@ -10,8 +10,13 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
+const { pathToFileURL } = require('node:url');
 const { spawnSync } = require('node:child_process');
+const historyTime = require('../scripts/ci-whole-history.cjs');
+const { PARSE_OPTIONS, codeParser } = require('../scripts/toolkit-readers-first.cjs');
+const testsWorkflow = require('../scripts/toolkit-tests-workflow.cjs');
 const { runProbes } = require('./support/probe-runner.cjs');
+const { testConfig } = require('./support/test-config-fixture.cjs');
 
 const ROOT = path.resolve(__dirname, '..', '..');
 const read = rel => fs.readFileSync(path.join(ROOT, ...rel.split('/')), 'utf8').replace(/\r\n/g, '\n');
@@ -114,25 +119,171 @@ test('red-first: a job of 10 minutes or less downloads no more than it reads', (
 
 // Every job, however long it may take, whose workflow downloads more than the commit it runs, and what it reads from
 // that. All others fetch one commit: 12 MB and not 54, so the time they have left does not shrink as the history grows. A
-// new job goes here only when a command of it reads an older commit. Only the workflow files are read here: a
-// download inside a script they start is not seen. `refresh` in toolkit-shard-timings.yml has one today: it checks out
-// one commit, and its script then fetches main, with all its history once main has moved.
+// new job goes here only when a command of it reads an older commit. Only the workflow files are read here; the downloads
+// inside scripts are in IN_SCRIPTS below. The test jobs fetch one commit too: a test that needs an old commit makes it.
 const WHOLE_HISTORY = Object.freeze({
   'personal-data-guard.yml personal-data: fetch-depth 0': 'every commit of a pull request or a push, with its files',
   'personal-data-push.yml personal-data-push: fetch-depth 0': 'every new commit of a branch, with its files',
   'personal-data-sweep.yml sweep: fetch-depth 0': 'every commit message; of the files, only those of the commit it runs',
   'source-watch-pr.yml notify: fetch-depth 0': 'main and the review branch it adds a commit to',
   'source-watch-pr.yml notify: a download in a command': 'main as it is at that moment',
-  'toolkit-rebump.yml rebump: fetch-depth 0': 'nothing today: each pull request is prepared in a clone of its own, which its script makes',
-  'toolkit-tests.yml tests-linux: fetch-depth 0': 'what the tests of a repository ask for; here old commits, by name and by path',
-  'toolkit-tests.yml tests-windows: fetch-depth 0': 'the same tests',
-  'validate.yml tests-clock-ahead: fetch-depth 0': 'the same tests, those that pin a date',
   'validate.yml gate: fetch-depth 0': 'the base of the change, the commits since, and main before the base, for the commit that brought the growth limit',
 });
 
 test('red-first: a job of any length that downloads more than the commit it runs is one that is known to read it', () => {
   const found = trackedWorkflows().filter(file => !WITHOUT.includes(file)).flatMap(file => moreThanRead(read(file), Infinity).map(what => `${path.posix.basename(file)} ${what}`));
   assert.deepEqual([...new Set(found)].sort(), Object.keys(WHOLE_HISTORY).sort());
+});
+
+// The jobs that download the whole history have the time for it at the slowest speed seen, half a year of growth on. The
+// time is worked out from the size, so no slow day changes the answer. CI's gate asks the same of the real size.
+const MEASURED = 54800000, HALF_A_YEAR = 26;
+test('red-first: every job that downloads the whole history has the time for it, and for half a year of growth', () => {
+  const jobs = historyTime.jobsIn(ROOT);
+  assert.deepEqual(jobs.map(({ file, job }) => `${file} ${job}: fetch-depth 0`).sort(), Object.keys(WHOLE_HISTORY).filter(what => what.endsWith(': fetch-depth 0')).sort(), 'the command sees each job the list names');
+  assert.deepEqual(historyTime.timeErrors(jobs, MEASURED + HALF_A_YEAR * historyTime.WEEK_BYTES), []);
+  // What the jobs do besides the download keeps a limit of its own, so a check that hangs ends as early as before.
+  for (const [file, name, most] of [['personal-data-guard.yml', 'Check for personal data', 15], ['personal-data-push.yml', 'Check for personal data', 15], ['personal-data-sweep.yml', 'Sweep what is already here', 60], ['validate.yml', 'Run validation', 15]]) {
+    const step = read(`.github/workflows/${file}`).split(/^(?= {6}- )/m).find(text => text.startsWith(`      - name: ${name}\n`));
+    assert.equal(minutesOf(step, ' {6}(?:- | {2})'), most, file);
+  }
+  assert.ok(read('.github/workflows/validate.yml').includes('\n          node repo/scripts/ci-whole-history.cjs\n'), 'the gate asks it of the real size');
+});
+
+const jobOf = minutes => [{ file: 'x.yml', job: 'reads', minutes }];
+for (const [input, jobs, bytes, right] of [
+  ['the size of December 2026 in 15 minutes, as before', jobOf(15), MEASURED, /^x\.yml reads: 15 minutes hold a history of 42\.0 MB .* it has 54\.8 MB now; give the job at least 126 minutes/],
+  ['the size of December 2026 in 130 minutes', jobOf(130), MEASURED, null],
+  ['the last size that leaves four weeks', jobOf(130), historyTime.mostBytes(130) - 4 * historyTime.WEEK_BYTES, null],
+  ['one download of a second more', jobOf(130), historyTime.mostBytes(130) - 4 * historyTime.WEEK_BYTES + historyTime.SLOWEST, /^x\.yml reads: 130 minutes hold/],
+  ['a second job that is too short behind one that is not', [...jobOf(130), ...jobOf(20)], 1e8, /^x\.yml reads: 20 minutes hold/],
+  ['a limit that is no plain number', jobOf(NaN), 1, /no plain number/],
+  ['a size that was not read', jobOf(360), NaN, /could not be read/],
+  ['no size', jobOf(360), 0, /could not be read/],
+  ['no job', [], 1, /no job was found/],
+]) test(`the time for the whole history | ${input}: ${right ? 'named' : 'let through'}`, () => {
+  const errors = historyTime.timeErrors(jobs, bytes);
+  if (right) { assert.equal(errors.length, 1); assert.match(errors[0], right); } else assert.deepEqual(errors, []);
+});
+
+test('the whole history is asked of a real repository: a full clone is measured and its map read, one of one commit is refused', (t) => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'history-time-'));
+  t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+  const work = path.join(base, 'work'), one = path.join(base, 'one'), file = path.join(work, '.github', 'workflows', 'check.yml');
+  const git = (...args) => { const ran = spawnSync('git', ['-c', 'user.name=T', '-c', 'user.email=t@example.invalid', '-c', 'commit.gpgsign=false', ...args], { cwd: base, encoding: 'utf8', windowsHide: true }); assert.equal(ran.status, 0, ran.stderr); return ran.stdout; };
+  const ask = root => { let said = ''; const to = { write: text => { said += text; } }; return [historyTime.main({ root, out: to, err: to }), said]; };
+  const job = minutes => `on: push\njobs:\n  reads:\n    runs-on: ubuntu-latest\n${minutes ? `    timeout-minutes: ${minutes}\n` : ''}    steps:\n      - uses: actions/checkout@v7\n        with:\n          fetch-depth: 0\n`;
+  const map = path.join(work, 'repo', 'ARCHITECTURE.md'), mapOf = named => fs.writeFileSync(map, named ? `Last reviewed against \`main\` \`${named}\`.\n` : 'A map.\n');
+  for (const folder of [path.dirname(file), path.dirname(map)]) fs.mkdirSync(folder, { recursive: true });
+  git('init', '--quiet', '-b', 'main', work);
+  for (const text of ['one', 'two']) { fs.writeFileSync(path.join(work, 'file.txt'), text); fs.writeFileSync(file, job(30)); mapOf('0'.repeat(7)); git('-C', work, 'add', '-A'); git('-C', work, 'commit', '--quiet', '-m', text); }
+  const first = git('-C', work, 'rev-parse', 'HEAD~1').trim(), blob = git('-C', work, 'rev-parse', 'HEAD~1:file.txt').trim();
+  mapOf(first.slice(0, 12));
+  git('clone', '--quiet', '--depth=1', pathToFileURL(work).href, one);
+  assert.match(ask(work)[1], /^The whole history has 0\.0 MB: 30\d seconds at the slowest speed seen, and every job that downloads it has the time\. The commit the repository map names is in it\.\n$/);
+  assert.equal(ask(work)[0], 0);
+  assert.deepEqual(ask(one), [1, 'What the whole history shows:\n- this checkout does not hold the whole history, so its size is not known: fetch full history\n']);
+  // The map's commit: one that is not there, a file's name and not a commit's, one of a branch that was never merged,
+  // a second one that is not there behind a right one, and none at all.
+  const aside = git('-C', work, 'commit-tree', 'HEAD^{tree}', '-p', first, '-m', 'aside').trim();
+  git('-C', work, 'branch', 'aside', aside);
+  for (const [named, says] of [['0'.repeat(12), /was last reviewed against 0{12}, which is not one commit of this history/], [blob.slice(0, 12), /which is not one commit of this history/], [aside.slice(0, 12), /which is not one commit of this history/],
+    [`${first.slice(0, 12)}\`. Last reviewed against \`main\` \`${'0'.repeat(12)}`, /was last reviewed against 0{12}, which/], ['', /does not name the commit/]]) {
+    mapOf(named);
+    assert.equal(ask(work)[0], 1);
+    assert.match(ask(work)[1], says);
+  }
+  mapOf(first.slice(0, 12));
+  for (const [minutes, status] of [['15', 1], ['', 0], ['${{ inputs.minutes }}', 1], ['"30"', 1]]) { fs.writeFileSync(file, job(minutes)); assert.equal(ask(work)[0], status, minutes); }
+  fs.writeFileSync(file, job(30).replace('fetch-depth: 0', 'fetch-depth: 1'));
+  assert.match(ask(work)[1], /no job was found that fetches the whole history/);
+});
+
+// Each download inside a script of this repository: '<file> <word>': [how many, what it reads and who starts it]. A
+// script a workflow starts fetches one commit where the clone is shallow, and never cuts a full clone; what needs more
+// says so. The words are looked for as Git gets them: in a list of arguments, or on a line of a shell script.
+const PERSON = 'on a computer, never in a workflow: ';
+const IN_SCRIPTS = Object.freeze({
+  'repo/scripts/refresh-shard-timings.cjs fetch': [1, 'toolkit-shard-timings.yml refresh: main\'s newest commit, one commit where the clone is shallow'],
+  'repo/scripts/toolkit-rebump-prs.cjs clone': [1, 'toolkit-rebump.yml rebump, with a push key only: the whole repository, as it merges main into a branch and so needs the commit where the two parted'],
+  'repo/scripts/update-source-watch-review-branch.sh fetch': [1, 'source-watch-pr.yml notify, in a full clone: the commits of the review branch that main lacks'],
+  'repo/scripts/setup-toolkit-core.cjs clone': [1, `${PERSON}the managed Toolkit checkout`],
+  'repo/scripts/setup-toolkit-core.cjs fetch': [3, `${PERSON}what main got since`],
+  'repo/scripts/toolkit-local-bridge.cjs fetch': [3, `${PERSON}what main got since; one is a word in a message`],
+  'repo/scripts/toolkit-governance-binding.cjs fetch': [1, `${PERSON}what the default branch got since`],
+  'repo/scripts/toolkit-cleanup.cjs fetch': [1, `${PERSON}what the evidence store got since`],
+  'repo/scripts/toolkit-store.cjs fetch': [3, `${PERSON}what a branch of the evidence store got since; one is a word in a message`],
+  'repo/scripts/toolkit-cloud-workflows-land.cjs fetch': [1, `${PERSON}the branches a refresh lands`],
+  'repo/scripts/toolkit-cloud-workflows-refresh.cjs fetch': [1, `${PERSON}the default branch's head, where the checkout lacks it`],
+  'repo/scripts/toolkit-attribution-guard.cjs fetch': [1, 'nothing: a list of Git words'],
+  'repo/scripts/generate-n8n-stack-launcher-flow.cjs pull': [1, 'nothing of Git: Docker images, on a computer'],
+  'skills/secure-ci-cd/scripts/ci-checkup.cjs fetch': [1, 'nothing: a list of words of package managers'],
+});
+const WORDS = 'fetch|clone|pull|submodule|lfs';
+const IN_A_LIST = new RegExp(`(?<=[[,(]\\s*)(['"\`])(${WORDS})\\1(?=\\s*[,\\])])`, 'g');
+const IN_A_TEXT = new RegExp(`\\bexec(?:Sync)?\\(\\s*['"\`][^'"\`\\n]*\\bgit\\b[^'"\`\\n]*?\\s(${WORDS})\\b`, 'g');
+const ON_A_LINE = new RegExp(`\\bgit\\b[^\\n]*?\\s(${WORDS}|remote update)\\b|\\bgh\\s+(repo clone|pr checkout)\\b`, 'g');
+// The text without its comments. In JavaScript the parser of Toolkit's checks says what is one, as code can open a line
+// with # or * too; a script it cannot read is an error here. In the other languages a line that opens with # is one,
+// but not where it ends a comment of PowerShell (#>) or runs a command in a text of more lines ($(...)).
+function codeOf(file, text) {
+  if (!/\.[cm]?js$/.test(file)) return text.replace(/^[ \t]*#(?!>|.*\$\().*$/gm, '');
+  const parts = [];
+  let at = 0;
+  codeParser().Parser.parse(text, { ...PARSE_OPTIONS, onComment: (_block, _said, start, end) => { parts.push(text.slice(at, start)); at = end; } });
+  return [...parts, text.slice(at)].join(' ');
+}
+function downloadsIn(file, text) {
+  const code = codeOf(file, text.replace(/\r\n/g, '\n')).replace(/\\\n\s*/g, ' ');
+  return (/\.(?:sh|ps1)$/.test(file) ? [ON_A_LINE] : [IN_A_LIST, IN_A_TEXT]).flatMap(pattern => [...code.matchAll(pattern)].map(found => (pattern === IN_A_LIST ? found[2] : found[1] || found[2])));
+}
+test('red-first: each download inside a script is named with what it reads', () => {
+  const listed = spawnSync('git', ['ls-files', '-z'], { cwd: ROOT, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+  assert.equal(listed.status, 0, listed.stderr);
+  const scripts = listed.stdout.split('\0').filter(file => /\.(?:[cm]?js|sh|ps1|py)$/.test(file) && !/(?:^|\/)tests?\//.test(file));
+  assert.ok(scripts.length > 100);
+  const found = {};
+  for (const file of scripts) for (const word of downloadsIn(file, read(file))) found[`${file} ${word}`] = (found[`${file} ${word}`] || 0) + 1;
+  assert.deepEqual(found, Object.fromEntries(Object.entries(IN_SCRIPTS).map(([what, [times]]) => [what, times])));
+});
+for (const [input, file, text, right] of [
+  ['a list of arguments', 'a.cjs', "run('git', ['fetch', 'origin']);", ['fetch']],
+  ['a setting before it', 'a.cjs', "run('git', ['-c', 'x=y', 'clone', url]);", ['clone']],
+  ['a list over some lines', 'a.cjs', "run('git', [\n  '-C', folder,\n  \"pull\",\n]);", ['pull']],
+  ['the one word of a call', 'a.cjs', "git('fetch');", ['fetch']],
+  ['a second one behind the first', 'a.cjs', "git(['fetch', 'a']); git(['submodule', 'update']);", ['fetch', 'submodule']],
+  ['one text for a shell', 'a.cjs', "execSync('git -C x fetch origin');", ['fetch']],
+  ['a line of a shell script', 'a.sh', 'if ! git -C "$x" fetch origin; then', ['fetch']],
+  ['a line of a shell script over two lines', 'a.sh', 'git \\\n  clone "$url"', ['clone']],
+  ['a comment', 'a.cjs', "// run('git', ['fetch', 'origin']);", []],
+  ['advice in a message', 'a.cjs', "throw new Error('run git fetch origin');", []],
+  // What opens a line like a comment and is code, in each language read here.
+  ['a private method on one line', 'a.cjs', "class A {\n  #update(root) { return this.git(['fetch', 'origin'], root); }\n}", ['fetch']],
+  ['a private field', 'a.cjs', "class A {\n  #words = ['clone', 'x'];\n}", ['clone']],
+  ['a generator method', 'a.cjs', "class A {\n  *all() { yield git(['fetch', 'origin']); }\n}", ['fetch']],
+  ['a number times a call', 'a.cjs', "const n = 2\n  * git(['fetch', 'origin']).status;", ['fetch']],
+  ['code behind the end of a comment', 'a.cjs', "/* first\n */ git(['fetch', 'origin']);", ['fetch']],
+  ['a call in a text whose line starts with two slashes', 'a.cjs', "const a = `\n// ${git(['fetch', 'origin'])}`;", ['fetch']],
+  ['a comment before the word', 'a.cjs', "git([/* now */ 'fetch', 'origin']);", ['fetch']],
+  ['the last branch of a case', 'a.sh', 'case "$1" in\n  *) git fetch origin ;;\nesac', ['fetch']],
+  ['a command in a text whose line starts with a hash', 'a.sh', 'echo "\n# $(git fetch origin)"', ['fetch']],
+  ['code behind the end of a comment in PowerShell', 'a.ps1', '<# first\n#> git fetch origin', ['fetch']],
+  ['a list handed on in Python', 'a.py', "run(\n  *['fetch', 'origin'],\n)", ['fetch']],
+  // What is a comment stays one.
+  ['a comment over some lines', 'a.cjs', "/*\n * run('git', ['fetch', 'origin']);\n   run('git', ['clone', 'x']);\n */", []],
+  ['a comment behind code', 'a.cjs', "go(); // run('git', ['fetch', 'origin']);", []],
+  ['a comment in a class', 'a.cjs', "class A {\n  // git(['fetch', 'origin'])\n  #a = 1;\n}", []],
+  ['a comment in a shell script', 'a.sh', '#!/bin/sh\n  # git fetch origin', []],
+  ['a comment in PowerShell', 'a.ps1', '# git fetch origin', []],
+  ['a comment in Python', 'a.py', "# run(['fetch', 'origin'])", []],
+]) test(`a download inside a script | ${input}: ${right.length ? 'named' : 'let through'}`, () => assert.deepEqual(downloadsIn(file, text), right));
+test('a download inside a script | a script that cannot be read: an error, not a script without one', () => assert.throws(() => downloadsIn('a.cjs', "git(['fetch', 'origin'"), SyntaxError));
+
+test('red-first: in another repository of 50 MB, each job that fetches one commit has the time for it and the Toolkit\'s', () => {
+  const OWN = 50000000, TOOLKITS = 12000000;
+  const jobs = jobsOf(testsWorkflow.renderBody(read(testsWorkflow.TEMPLATE_REL), testConfig(), 'a'.repeat(40))).filter(job => job.steps.every(step => !moreThanOne(step)));
+  assert.deepEqual(jobs.map(({ name, steps }) => [name, steps.length]), [['route', 2], ['tests-gate', 2], ['tests', 2]]);
+  for (const { name, minutes } of jobs) assert.ok((OWN + TOOLKITS) / historyTime.SLOWEST + REST_OF_JOB <= minutes * 60, `${name}: ${minutes} minutes`);
 });
 
 const VALIDATE = read('.github/workflows/validate.yml');
@@ -317,9 +468,12 @@ test('the short jobs of the test workflows start no program, so their answer nee
     .filter(job => job.steps.length && job.steps.every(step => !moreThanOne(step))).map(job => [file, job.name, commandsOf(job).map(({ command }) => command)]));
   // Every job with one commit has its proof. issue-closure and tests-gate have a test of their own below; the hook pack is
   // its own proof, as CI runs all of it with one commit, and a row that misses an older one fails.
-  const OTHERS = ['issue-closure', 'tests-gate', 'hook-pack', 'hook-pack-windows'];
-  const inTests = ['toolkit-tests.yml route', 'toolkit-tests.yml tests-gate', 'toolkit-tests.yml tests'];
-  assert.deepEqual(oneCommit.map(([file, job]) => `${path.posix.basename(file)} ${job}`), [...inTests, ...inTests, 'validate.yml route', 'validate.yml hook-pack', 'validate.yml hook-pack-windows', 'validate.yml issue-closure', 'validate.yml validate']);
+  // So are the jobs that run this repository's tests: a test that misses an older commit fails there. In the template
+  // their depth is the repository's own choice, and a line that names none is taken as one commit here.
+  const TESTS = ['tests-linux', 'tests-windows', 'tests-clock-ahead'];
+  const OTHERS = ['issue-closure', 'tests-gate', 'hook-pack', 'hook-pack-windows', ...TESTS];
+  const inTests = ['route', 'tests-linux', 'tests-windows', 'tests-gate', 'tests'].map(job => `toolkit-tests.yml ${job}`);
+  assert.deepEqual(oneCommit.map(([file, job]) => `${path.posix.basename(file)} ${job}`), [...inTests, ...inTests, 'validate.yml route', 'validate.yml tests-clock-ahead', 'validate.yml hook-pack', 'validate.yml hook-pack-windows', 'validate.yml issue-closure', 'validate.yml validate']);
   const commands = new Set(oneCommit.filter(([, job]) => !OTHERS.includes(job)).flatMap(([, , [command, ...more]]) => { assert.deepEqual(more, [], 'one command'); return command; }));
   assert.equal(commands.size, 4);
   const passed = { TEST_LEGS: JSON.stringify(Object.fromEntries(['gate', 'issue-closure', 'tests-gate'].map(job => [job, { result: 'success' }]))) };

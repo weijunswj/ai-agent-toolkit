@@ -381,6 +381,7 @@ test('cloud workflows: a plugin copy with no git renders from the managed Toolki
   state(managed);
   assert.equal(workflows.sourceRoot({ home, self: plugin }), path.resolve(managed), 'the recorded managed checkout');
   assert.equal(workflows.sourceRoot({ home, self: ROOT }), ROOT, 'a Toolkit git checkout renders from itself');
+  assert.equal(workflows.sourceRoot({ home }), ROOT, 'and that is the checkout the code runs from');
   state(other);
   assert.equal(workflows.sourceRoot({ home, self: plugin }), plugin, 'a checkout of another repository is never used');
   const fallback = path.join(home, '.ai-agent-toolkit', 'source', 'ai-agent-toolkit');

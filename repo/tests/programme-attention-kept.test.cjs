@@ -11,7 +11,6 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
-const { spawnSync } = require('node:child_process');
 const ROOT = path.resolve(__dirname, '../..');
 const state = require(path.join(ROOT, 'skills/github-program-reconciler/scripts/programme-state.cjs'));
 const cli = require(path.join(ROOT, 'skills/github-program-reconciler/scripts/programme.cjs'));
@@ -402,13 +401,8 @@ test('I3: the pass report names the kept answers the bound dropped', () => {
 // I6 readers first: the reader released before this change (main at 0a26066) accepts a parent written now.
 
 test('I6: the previous release\'s validator and older writers keep a parent that carries attention_kept', () => {
-  const dir = tmp();
-  const archived = spawnSync('git', ['archive', '0a26066f06', '-o', path.join(dir, 'reader.tar'), 'skills/github-program-reconciler', 'repo/scripts'], { cwd: ROOT, encoding: 'utf8', windowsHide: true });
-  assert.equal(archived.status, 0, archived.stderr);
-  const extracted = spawnSync('tar', ['-xf', 'reader.tar'], { cwd: dir, encoding: 'utf8', windowsHide: true });
-  assert.equal(extracted.status, 0, extracted.stderr);
-  const old = require(path.join(dir, 'skills/github-program-reconciler/scripts/programme-state.cjs'));
-  assert.equal(typeof old.writeParentAttention, 'undefined', 'the archived reader predates the kept store');
+  const old = require('./support/old-parent-reader.cjs');
+  assert.doesNotMatch(fs.readFileSync(require.resolve('./support/old-parent-reader.cjs'), 'utf8').replace(/^\/\/.*$/gm, ''), /attention_kept/, 'the older reader predates the kept store');
   const { doc } = disposedAndPruned({ code: 'CLOSED_WITHOUT_ACCEPTANCE', issue: 977 }, 'close confirmed');
   assert.ok(Object.keys(doc.private.attention_kept).length);
   assert.deepEqual(old.validateParent(doc), [], 'the older reader accepts the new key');

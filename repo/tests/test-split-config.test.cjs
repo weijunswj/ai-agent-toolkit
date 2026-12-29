@@ -30,6 +30,7 @@ test("Toolkit's own test config is usable and binds node --test and the design-s
   assert.deepEqual(own.pieces[1].dirs, ['skills/frontend-art-direction/tools/design-system-generator/tests']);
   assert.equal(own.setup, true, 'Toolkit legs install dependencies and Python through the setup action');
   assert.deepEqual([own.services, own.secrets], [{}, []]);
+  assert.equal(own.history, 'one-commit', 'no test here reads an old commit of this repository');
 });
 
 test('a usable config takes every piece kind, services and secrets; the fixture is usable', () => {
@@ -54,6 +55,10 @@ test('the reader refuses every key, piece, service and secret outside its shape'
     ['unittest with a parent folder', { pieces: [{ runner: 'unittest', dirs: ['../x'] }] }, /piece 1:/],
     ['a generic piece without a count', { pieces: [{ ...GENERIC, count: undefined }] }, /piece 1:/],
     ['setup as text', { setup: 'true' }, /setup must be true or false/],
+    ['a history of another name', { history: 'some' }, /history must be one of whole, one-commit/],
+    ['a number of commits as the history', { history: 1 }, /history must be one of/],
+    ['no value for the history', { history: null }, /history must be one of/],
+    ['a list for the history', { history: ['one-commit'] }, /history must be one of/],
     ['services as a list', { services: [] }, /services must be an object/],
     ['a service with an unknown key', { services: { db: { ...SERVICE, volumes: ['/x'] } } }, /service db must be an object with image/],
     ['a service name with upper case', { services: { DB: SERVICE } }, /service DB: a name is/],
@@ -78,7 +83,7 @@ test('the reader refuses every key, piece, service and secret outside its shape'
     const errors = Array.isArray(overrides) ? config.configErrors(overrides) : errorsOf(overrides);
     assert.match(errors.join('\n'), pattern, label);
   }
-  for (const key of config.KEYS.filter((name) => !['description', 'durations_seconds'].includes(name))) {
+  for (const key of config.KEYS.filter((name) => !['description', 'durations_seconds', 'history'].includes(name))) {
     const missing = testConfig();
     delete missing[key];
     assert.match(config.configErrors(missing).join('\n'), new RegExp(`${key} is missing`), key);

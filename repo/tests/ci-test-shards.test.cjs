@@ -259,13 +259,15 @@ test('each job that checks needs its own job set, and the tests-gate job every s
 // GitHub counts a skipped required check as passed and promises a run in a cancelled workflow only under
 // always(), so a required check that waits for other jobs runs always(). GitHub also leaves a running
 // always() job to finish after a cancel, so the same job holds nothing but the check of the jobs it
-// needs, within 5 minutes: the next run of the pull request waits behind it.
+// needs, within 5 minutes: the next run of the pull request waits behind it. In a governed repository it also
+// downloads the Toolkit, so there it has 20 (toolkit-tests-workflow.cjs TWO_DOWNLOADS).
 test('a required check that waits for other jobs always runs and only checks their results, in both workflows and the copy a governed repository gets', () => {
   const governed = testsWorkflow.render(TESTS_TEMPLATE, TEST_CONFIG, { commit: 'a'.repeat(40), pinned: true });
-  const cases = [['validate', WORKFLOW, 'node repo/', []], ['tests', TESTS_WORKFLOW, 'node repo/', []], ['tests', governed, 'node .toolkit/repo/', ['Check out the Toolkit']]];
-  for (const [id, text, run, checkout] of cases) {
+  const cases = [['validate', WORKFLOW, 'node repo/', [], 5], ['tests', TESTS_WORKFLOW, 'node repo/', [], 5], ['tests', governed, 'node .toolkit/repo/', ['Check out the Toolkit'], 20]];
+  for (const [id, text, run, checkout, minutes] of cases) {
     const job = shards.workflowJobs(text).get(id);
-    assert.match(job, /^ {4}needs: \[[a-z-]+(?:, [a-z-]+)*\]\n {4}if: \$\{\{ always\(\) \}\}\n {4}runs-on: ubuntu-latest\n {4}timeout-minutes: 5\n/m);
+    assert.match(job, /^ {4}needs: \[[a-z-]+(?:, [a-z-]+)*\]\n {4}if: \$\{\{ always\(\) \}\}\n {4}runs-on: ubuntu-latest\n/m);
+    assert.deepEqual([...job.matchAll(/timeout-minutes: *(.+)$/gm)].map((match) => match[1]), [String(minutes)]);
     assert.deepEqual([...job.matchAll(/^ {8}run: (.+)$/gm)].map((match) => match[1]), [`${run}scripts/run-tests.cjs --verify-jobs ${id}`]);
     assert.deepEqual([...job.matchAll(/^ {6}- name: (.+)$/gm)].map((match) => match[1]), ['Checkout', ...checkout, 'Set up Node', 'Check every job passed']);
   }
