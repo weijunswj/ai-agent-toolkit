@@ -51,6 +51,21 @@ test('red-first: ten started tasks hold the lanes of the four at work, before an
   assert.deepEqual(tasks.map(issue => status(w, issue)), [...Array(4).fill('IN PROGRESS'), ...Array(3).fill('WAITING MERGE'), ...Array(3).fill('UNBLOCKED')]);
 });
 
+for (const [say, checks] of [['still run', 'RUNNING'], ['could not be read', 'UNREAD']]) {
+  test(`red-first: a blocked task whose checks ${say} keeps its lane and is still never the next pick`, () => {
+    const [held, other, fresh] = [110, 900, 120];
+    const w = new LaneWorld({ tasks: [held, other, fresh] });
+    w.lanes(4);
+    w.built(held, 1100);
+    w.change(held, doc => { doc.gate.state = 'RETIRED'; Object.assign(doc.private.open_prs[0], { checks }); return doc; });
+    waits(w, held, `task #${other}: its contract lands first`);
+    assert.deepEqual([lanes(w), status(w, held)], [1, 'IN PROGRESS']);
+    const picks = w.cached().picks.map(({ issue }) => issue);
+    assert.ok(!picks.includes(held), `picked: ${picks}`);
+    assert.ok(picks.includes(fresh), `picked: ${picks}`);
+  });
+}
+
 test('red-first: twenty tasks freed at once with one lane free take it one at a time', () => {
   const tasks = Array.from({ length: 20 }, (_, i) => 200 + i), [busy, other] = [300, 301];
   const w = new LaneWorld({ tasks: [...tasks, busy, other] });

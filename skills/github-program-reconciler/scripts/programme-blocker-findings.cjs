@@ -69,11 +69,12 @@ function boardRowFindings({ parent, docs, observed, findings, board: facts, fact
   for (const outcome of parent.outcomes) {
     const doc = docs.get(outcome.issue);
     if (!doc || graphClass(outcome, doc) !== 'NOW') continue;
-    const { status, reason, atWork, signOff } = taskBand(outcome, doc, facts);
+    // `held`: what still holds a task whose row reads as moving, such as a blocked one with checks running.
+    const { status, held = status, reason, atWork, signOff } = taskBand(outcome, doc, facts);
     const said = [];
     const shown = [];
     const say = (text, why, fact = {}) => { said.push(text); shown.push({ why, ...fact }); };
-    if (status === NOW_BLOCKED && !unblocked.has(outcome.issue)) {
+    if (held === NOW_BLOCKED && !unblocked.has(outcome.issue)) {
       for (const text of doc.blockers || []) {
         const wait = blockerWait(text);
         if (wait?.row || wait?.holds) continue;
@@ -83,7 +84,7 @@ function boardRowFindings({ parent, docs, observed, findings, board: facts, fact
       }
     }
     // An idle row waiting on its own PR: a note keeps UNBLOCKED from being raised once it merges (PR 1823 G2 L5).
-    if (!atWork && !signOff && ![NOW_BLOCKED, NOW_ON_HOLD].includes(status) && !unblocked.has(outcome.issue)) {
+    if (!atWork && !signOff && ![NOW_BLOCKED, NOW_ON_HOLD].includes(held) && !unblocked.has(outcome.issue)) {
       const own = ownPrWait(doc, facts);
       for (const text of doc.blockers || []) {
         const wait = blockerWait(text);

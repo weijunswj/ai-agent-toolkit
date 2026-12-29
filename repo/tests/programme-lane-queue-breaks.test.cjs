@@ -68,7 +68,7 @@ function asks(answers, { skips = [], w = line(), issue = START, role = 'G0', opt
   const numbers = text => text.match(/#\d+/g).join(' ');
   if (error.code === 'USAGE') return `unread ${numbers(/says of (.*?) is not one/.exec(error.message)[1])}`;
   assert.equal(error.code, 'QUEUE_ORDER', error.message);
-  const held = error.message.split('waiting on the owner. ')[1].split('A lane goes to')[0];
+  const held = error.message.split('waiting on the owner. ')[1].split('A lane takes')[0];
   const over = held.split('. ').map(part => /^#\d+(?=: )/.exec(part)?.[0]).filter(Boolean);
   return over.length ? `over ${over.join(' ')}` : `first ${numbers(/: (#\d+ \(.*?\)) comes? first/.exec(error.message)[1])}`;
 }

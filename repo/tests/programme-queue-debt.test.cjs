@@ -83,7 +83,7 @@ for (const [kind, said] of Object.entries(HOLDS)) test(`red-first (row 298): wha
   for (const why of said) {
     const w = busy();
     const run = start(w, ...full([LOW, GOOD], [SHORT, 'building g0-short'], [SKIP, why]));
-    if (kind === 'passes') passes(w, run); else assert.match(refused(run), /#390: [^:]*: (?:no such|that day)[^;]*\. A lane goes to .*390=<choice>"/, why);
+    if (kind === 'passes') passes(w, run); else assert.match(refused(run), /#390: [^:]*: (?:no such|that day)[^;]*\. A lane takes .*390=<choice>"/, why);
   }
 });
 

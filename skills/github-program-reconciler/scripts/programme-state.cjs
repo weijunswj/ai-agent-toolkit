@@ -3284,7 +3284,7 @@ function pickOrder(parent, children, facts) {
       || (outcome.after || []).some(number => open.has(number) && !loopOf.get(outcome.issue)?.includes(number));
     const ownWaits = () => !facts.unblocked.has(outcome.issue) && [...blockerWaits(child).filter(entry => !entry.wait?.holds), ...holdingWaits(child, parent.parent_issue)].some(ownPrSteps().ownPrWait(child, facts));
     // An ON HOLD task is parked on purpose: the pick never takes it, and it keeps its number (INT-TK421-1679).
-    const stands = Boolean(read.signOff) || [NOW_BLOCKED, NOW_ON_HOLD].includes(band);
+    const stands = Boolean(read.signOff) || [NOW_BLOCKED, NOW_ON_HOLD].includes(band === NOW_IN_PROGRESS ? read.held : band);
     const held = stands || (band === QUEUED ? queuedWaits() : ownWaits());
     const owner = Boolean(child) && (boardJobs(outcome, child, facts)[0].doc.gate?.state === 'WAITING_OWNER' || (child.lifecycle === 'WAITING_OWNER' && ownerAsk(child) !== null));
     // What a start past this task asks about (tasksAhead): open rows some lane could take now. A wait on the task's own
@@ -3785,8 +3785,8 @@ function bandAndRows(outcome, task, facts) {
   const band = wholeBand(outcome, lead.doc, facts, lead.own, child);
   const note = child && graphClass(outcome, child) !== '-' ? require('./programme-blockers.cjs').partsNote(splitWaits(child, facts.parent).parts.filter(({ text }) => !band.said?.includes(text)), facts.unblocked.has(outcome.issue)) : '';
   const cycles = facts.cyclesOn(outcome.issue), lanes = cycles.filter(cycle => cycle.moves);
-  // Work that moves is in progress whatever holds the rest of the task, which is said beside it.
-  const stands = lanes.length && [NOW_BLOCKED, NOW_ON_HOLD].includes(band.status) ? { ...band, status: NOW_IN_PROGRESS, more: band.reason } : band.status === NOW_BLOCKED && idleStatus().landsBeside(outcome, child, facts) ? { ...band, status: WAITING_MERGE } : band;
+  // Work that moves is in progress whatever holds the rest of the task, which is said beside it; `held` keeps the status that hides.
+  const stands = lanes.length && [NOW_BLOCKED, NOW_ON_HOLD].includes(band.status) ? { ...band, status: NOW_IN_PROGRESS, held: band.status, more: band.reason } : band.status === NOW_BLOCKED && idleStatus().landsBeside(outcome, child, facts) ? { ...band, status: WAITING_MERGE, held: band.status } : band;
   const whole = note ? { ...stands, reason: band.reason === '-' ? note : `${band.reason}; ${note}` } : stands;
   if (graphClass(outcome, child) !== 'NOW') return whole;
   const isLive = ({ doc }) => LIVE_GATE_STATES.includes(doc?.gate?.state);
