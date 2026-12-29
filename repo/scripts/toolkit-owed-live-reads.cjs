@@ -121,7 +121,7 @@ class LiveRead {
 
 function landingRead({ root, repository, env, deps, gate = new LiveGate() }) {
   const nothing = { read: false, items: [], verdicts: null, ownerWait: null, moved: null, open: null, notes: [] };
-  const unread = failure => ({ ...nothing, failed: { what: 'the open pull requests (ready ones left waiting, moved heads, findings with no row, free build slots)', ...failure } });
+  const unread = failure => ({ ...nothing, failed: { what: 'the open pull requests (ready ones left waiting, moved heads, findings with no row, free lanes)', ...failure } });
   if (!deps.landingTransport && env.TOOLKIT_GOVERNANCE_OFFLINE === '1') return nothing;
   if (gate.shut) return gate.shut.after ? nothing : unread(gate.shut);
   const state = require(path.join(SCRIPTS, 'programme-state.cjs'));
@@ -148,7 +148,7 @@ function landingRead({ root, repository, env, deps, gate = new LiveGate() }) {
       else if (verdict === 'UNKNOWN' && rounds >= ROUND_CAP && merges.late) unchecked.set(to, { cause: 'slow', why: `git here ran out of its ${MERGES_DEADLINE_MS / 1000} seconds and GitHub cut its comparison short` });
       return answer;
     };
-    // The open list once, for the landing rule and the free build slot count (slotsHere) alike.
+    // The open list once, for the landing rule and the free lanes to fill (slotsHere) alike.
     const reader = new state.ProgrammeGraphReader({ transport, repository });
     const open = reader.graphPullRequests('open', () => {}).filter(pr => pr.state === 'OPEN');
     // First, so its boarding read also names our login: ownAccount then needs no call of its own.

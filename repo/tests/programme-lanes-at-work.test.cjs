@@ -71,7 +71,7 @@ const at = (issue, steps) => {
   assert.deepEqual([queue, cached], [board, board], 'the page, the queue and the turn-end check count the same lanes');
   return `${state.statusCell(outcome, docs.get(issue), facts).split(' ').at(-1)} ${facts.lanesOn(issue).length} of ${board}`;
 };
-// The tasks the open-PR cap leaves out, by the start check's own read.
+// The tasks another open task blocks, with nobody at work on them, which the turn-end check starts nothing on.
 const out = steps => { const w = world(); steps(w); return state.blockedTasks(w.parent(), w.docs()).map(entry => entry.issue).join() || 'none'; };
 const cell = (issue, steps) => { const w = world(); steps(w); return w.row(issue)[1]; };
 const holds = (w, issue, id, role = 'G1') => { w.gate(issue, role, id); w.launched(issue, id); };
@@ -161,11 +161,11 @@ const BREAKS = [
   ['the refusal says why', 'a plan on the blocked task', () => refused(w => idle(w, A, 140, WHOLE), w => w.reopen(A, 'G0', 'g0-a')), 'takes none'],
   ['the refusal says why', 'a new slice of the blocked task', () => refused(w => idle(w, A, 140, WHOLE), w => w.start(A, 'G1', 'g1-b', { slice: 'b' })), 'takes none'],
   ['the refusal says why', 'a plan on a free task', () => refused(() => {}, w => w.start(C, 'G0', 'g0-c')), 'takes none'],
-  // programme-state.cjs blockedTasks: the open-PR cap leaves out a blocked task only while nobody is at work on it.
-  ['left out of the open-PR cap', 'a build just handed out on the blocked task, no chat recorded yet', () => out(w => { w.gate(A, 'G1', 'g1-a'); waits(w, A, WHOLE); }), 'none'],
-  ['left out of the open-PR cap', 'a second slice at work, the task\'s own build stopped', () => out(w => { holds(w, A, 'g1-a'); w.gate(A, 'G1', 'g1-b', { slice: 'b' }); w.ok(`interrupt --issue ${A} --slice main --reason parked`); waits(w, A, WHOLE); }), 'none'],
-  ['left out of the open-PR cap', 'its build quiet for hours, another blocked one idle', () => out(w => { holds(w, A, 'g1-a'); idle(w, B, 150, WHOLE); waits(w, A, WHOLE); quiet(w); }), String(B)],
-  ['left out of the open-PR cap', 'its build stopped by the controller', () => out(w => { holds(w, A, 'g1-a'); waits(w, A, WHOLE); w.ok(`interrupt --issue ${A} --reason parked`); }), String(A)],
+  // programme-state.cjs blockedTasks: a blocked task is listed only while nobody is at work on it.
+  ['listed as blocked', 'a build just handed out on the blocked task, no chat recorded yet', () => out(w => { w.gate(A, 'G1', 'g1-a'); waits(w, A, WHOLE); }), 'none'],
+  ['listed as blocked', 'a second slice at work, the task\'s own build stopped', () => out(w => { holds(w, A, 'g1-a'); w.gate(A, 'G1', 'g1-b', { slice: 'b' }); w.ok(`interrupt --issue ${A} --slice main --reason parked`); waits(w, A, WHOLE); }), 'none'],
+  ['listed as blocked', 'its build quiet for hours, another blocked one idle', () => out(w => { holds(w, A, 'g1-a'); idle(w, B, 150, WHOLE); waits(w, A, WHOLE); quiet(w); }), String(B)],
+  ['listed as blocked', 'its build stopped by the controller', () => out(w => { holds(w, A, 'g1-a'); waits(w, A, WHOLE); w.ok(`interrupt --issue ${A} --reason parked`); }), String(A)],
   // programme-state.cjs bandAndRows `said`: the wait is said once, and any other part's wait still is.
   ['the wait is said once', 'the owner\'s test alone', () => cell(A, w => idle(w, A, 140, TEST)), `Blocked: ${TEST}; PR #140 open: waits for its review`],
   ['the wait is said once', 'the owner\'s test beside a wait on a release for it', () => cell(A, w => idle(w, A, 140, TEST, 'toolkit 99.0.0 holds the owner test: the fix ships there')), `Blocked: ${TEST}; PR #140 open: waits for its review; the owner test waits on toolkit 99.0.0`],

@@ -25,7 +25,7 @@ function controllerItems(repository, deps) {
 }
 
 // The tasks those items name (`task #n`), lowest first: work a governance row waits on takes the next lane
-// and build slot before any queue pick (#1546 row 161: a task governance filed has no queue number, so the
+// before any queue pick (#1546 row 161: a task governance filed has no queue number, so the
 // pick order never reached it).
 function governanceTasks(repository, deps) {
   const found = require('./toolkit-governance-parts.cjs').owedOf(deps.home ? { userHome: deps.home, testOnly: true } : {}, repository);
@@ -34,7 +34,7 @@ function governanceTasks(repository, deps) {
 }
 
 // The tasks a governance row waits on (governanceTasks) that can start:
-// none of their chats at work and no build the open-PR cap counts. With the working chats or builds not
+// none of their chats at work and no build at work. With the working chats or builds not
 // known, none is named, since one may already be at work (#1546 row 161).
 function governanceStarts(cache, tasks) {
   const working = cache?.lanes?.working;

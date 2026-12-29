@@ -1,12 +1,12 @@
 'use strict';
 
 // What a takeover inherits, read live from the evidence store: the gate chats the old controller left open
-// (with the ones it assigned and never started), the build slots that are free, and the open tasks with no queue
+// (with the ones it assigned and never started), the lanes that are free, and the open tasks with no queue
 // number or a shared one, read from the live task list so a sweep that did not run hides none. programme-takeover.cjs
 // reports all three in its dry run and, read again after the claim, beside its claim line. They feed three of the nine
 // steps (programme-takeover-steps.cjs); the takeover is done once every step is settled. Failures this prevents
 // (seen 10 and 13 December 2026): gate chats left reporting to a chat nobody reads, launches nobody made,
-// and free slots nobody filled.
+// and free lanes nobody filled.
 //
 // For each build it also says what GitHub holds (its pull request, its branch), what its last saved state shows was
 // never pushed, and the one command that carries it on (LeftWork), so a takeover on another computer or account goes on
@@ -61,14 +61,13 @@ function launchComputer(context, host, deps = {}) {
 // out for new work), `landing` for a finished one to land with all that can land beside it, `more` true for a task with live work, whose lane is for another
 // conflict-free slice beside its running one. `owed` marks a task a start skipped with no chat to open, which goes
 // first in its group; the queue number orders the rest, and no lane goes back to a home. One
-// per build slot (landing-route.cjs OPEN_PR_CAP), within the size the turn-end check's cache keeps
-// (programme-attention-cache.cjs LANE_PICKS; programme.cjs laneFacts). `unreadable` tasks are never picked: nothing
+// per lane of the highest lane cap, the size the turn-end check's cache keeps (programme-attention-cache.cjs LANE_PICKS;
+// programme.cjs laneFacts). `unreadable` tasks are never picked: nothing
 // says whether one is at work.
 function lanePicks(parent, docs, board, unreadable = []) {
-  const { OPEN_PR_CAP: slots } = require('./landing-route.cjs');
   const picks = [];
   const skip = new Set(unreadable);
-  for (let row = state.lanePickRow(parent, docs, board, { skip }); row && picks.length < slots; row = state.lanePickRow(parent, docs, board, { skip })) {
+  for (let row = state.lanePickRow(parent, docs, board, { skip }); row && picks.length < attentionCache.LANE_PICKS; row = state.lanePickRow(parent, docs, board, { skip })) {
     const next = row.outcome.issue;
     skip.add(next);
     const pr = docs.get(next)?.pr;
@@ -246,7 +245,7 @@ class LeftWork {
 
   #here(number) { return String(this.#at.open.get(number)?.head_repo || '').toLowerCase() === this.#at.repository.toLowerCase(); }
 
-  // What the records say of job `name`'s build and its pull requests (landing-route.cjs buildOf, the build count's reader).
+  // What the records say of job `name`'s build and its pull requests (landing-route.cjs buildOf).
   #buildOf(issue, name) {
     const jobs = state.jobsOf(this.#at.docs.get(issue));
     return require('./landing-route.cjs').buildOf(issue, jobs.view(name), this.#at.madeByOthers(issue, name), jobs.worked(name).build);
@@ -274,7 +273,7 @@ class LeftWork {
   #tracks(number, { issue }) { return this.#claims.find(claim => claim.issue !== issue && claim.tracks === number) ?? null; }
 
   // The gate's open pull request, only where the records or its saved branch say it is this gate's: one that merely names the
-  // task may be another task's build. From the build count's rule (landing-route.cjs ownPrs), narrowed, the surest first:
+  // task may be another task's build. From the rule for a build's own pull requests (landing-route.cjs ownPrs), narrowed, the surest first:
   // the one its records say it works on, the one on its branch, then the one its task tracks, where no other job of the task
   // runs and no branch of its own is on GitHub. One that another live gate works on or saved the branch of is never
   // offered, nor one only tracked here that another live gate tracks too. A review takes only the one its task's build
@@ -442,7 +441,7 @@ class TakeoverWork {
   // `epoch` is the one the new controller holds, or is about to.
   read(parent, { lanes = null, epoch = parent.fence.epoch } = {}) {
     // `numbers`: the live open tasks with no queue number or a shared one (numberProblems), null when there are none.
-    // `merges`: the tasks whose merge is due ({ issue, pr }), which no build slot names; null when they were not read.
+    // `merges`: the tasks whose merge is due ({ issue, pr }), which no free lane names; null when they were not read.
     // `loose`: the branches on GitHub with no pull request and no gate's record (HeldBranches), null when not read.
     // `rows`: the open rows with no check on record, as lines, from the parent document alone (programme-row-checks.cjs).
     const work = { unread: { gates: null, slots: null, numbers: null, branches: null }, unreadable: [], gates: [], slots: null, numbers: null, merges: null, loose: null,
@@ -471,7 +470,7 @@ class TakeoverWork {
     return work;
   }
 
-  // The open pull requests and the account this runs as, for the build slots and for each gate's own.
+  // The open pull requests and the account this runs as, for the free lanes and for each gate's own.
   pulls() {
     const graph = new state.ProgrammeGraphReader({ transport: this.transport, repository: this.repository });
     return { graph, open: graph.graphPullRequests('open', () => {}).filter(pr => pr.state === 'OPEN'), account: graph.ownAccount() };
@@ -546,41 +545,34 @@ class TakeoverWork {
     return own ? { place: 'here', computer: null } : { place: 'unknown', computer: named };
   }
 
-  // ---- the build slots -----------------------------------------------------------------------
+  // ---- the free lanes ------------------------------------------------------------------------
 
-  // The open task work against the cap, as `assign` counts it (buildLoad), and what to start in the free
-  // slots. A task whose own open pull request is not a draft is named to land, never to start. A task whose
-  // document could not be read may be building, so it counts as in use, in slots and lanes alike.
+  // What to start in the free lanes. A task whose own open pull request is not a draft is named to land, never to
+  // start. A task whose document could not be read may be at work, so it counts as a lane in use. `lanes` is this
+  // computer's lane cap, or null where it is not known: then every next task is named and no lane is counted free.
   slots(parent, docs, board, lanes, unreadable, { open, account }) {
-    const { OPEN_PR_CAP: cap } = require('./landing-route.cjs');
     const { recordedOn } = require('./own-account.cjs');
-    const { builds } = state.buildTasks(docs);
-    const load = state.buildLoad({ open, builds, blocked: state.blockedTasks(parent, docs), repository: this.repository, account });
-    const inUse = load.count + unreadable.length;
-    const free = Math.max(0, cap - inUse);
-    const lanesUsed = state.lanesInUse(parent, docs, board) + unreadable.length;
-    const lanesFree = Number.isInteger(lanes) ? Math.max(0, lanes - lanesUsed) : null;
+    const free = Number.isInteger(lanes) ? Math.max(0, lanes - state.lanesInUse(parent, docs, board) - unreadable.length) : null;
     // A task's own pull request: the one its record tracks, or one that claims the task and no pass has
     // recorded yet. Another account's pull request claims none (own-account.cjs).
     const ready = new Set(open.filter(pr => !pr.draft).map(pr => pr.number));
     const claims = state.referencedIssues(open, { repository: this.repository, account, recorded: recordedOn(issue => docs.get(issue)) });
     // A task with live work keeps its place for another conflict-free slice; its own pull request is its running cycle, never one to land first.
     const picks = lanePicks(parent, docs, board, unreadable).map(({ issue, pr, more, landing }) => ({ issue, more, landing, pr: landing ? pr : more ? null : [pr, ...(claims.get(issue) || [])].find(number => ready.has(number)) || null }));
-    const chosen = startPicks(picks.filter(pick => !pick.pr), { lanesFree: lanesFree ?? Infinity, limit: free });
-    return { cap, in_use: inUse, waits: load.waits, unreadable, account_unread: !account.known, free, lanes_free: lanesFree, start: chosen.map(pick => pick.issue), more: chosen.filter(pick => pick.more).map(pick => pick.issue),
-      land: picks.filter(pick => pick.pr).flatMap(({ issue, pr, landing }) => landing?.prs ?? [{ issue, pr }]).slice(0, cap) };
+    const chosen = startPicks(picks.filter(pick => !pick.pr), { lanesFree: free ?? Infinity });
+    return { unreadable, free, start: chosen.map(pick => pick.issue), more: chosen.filter(pick => pick.more).map(pick => pick.issue),
+      land: picks.filter(pick => pick.pr).flatMap(({ issue, pr, landing }) => landing?.prs ?? [{ issue, pr }]) };
   }
 }
 
-// The slots in one line for the report and the done line. `lanes` false leaves the count of free lanes out: with nothing
+// The free lanes in one line for the report and the done line. `lanes` false leaves their count out: with nothing
 // at work it is the owner's own lane number.
 function slotsLine({ slots, unread }, { lanes = true } = {}) {
-  if (!slots) return `build slots: not read (${unread.slots})`;
-  const notes = [...(slots.unreadable.length ? [`${refs(slots.unreadable)} not read, counted as in use`] : []), ...(slots.account_unread ? ['your GitHub login was not read, so every open pull request counts'] : [])];
-  const used = `build slots: ${slots.in_use} of ${slots.cap} in use${notes.length ? ` (${notes.join('; ')})` : ''}${require('./landing-route.cjs').waitsNote(slots)}`;
-  if (!slots.free) return used;
-  const short = slots.lanes_free !== null && slots.lanes_free < slots.free ? (lanes ? ` (${plural(slots.lanes_free, 'live lane')} free)` : ' (fewer live lanes are free)') : '';
-  return `${used}, ${slots.free} free${short}: ${slots.start.length ? `${fillText(slots)} can start once every step of the takeover is settled` : 'no task with a queue number can start'}`;
+  if (!slots) return `free lanes: not read (${unread.slots})`;
+  const notes = slots.unreadable.length ? ` (${refs(slots.unreadable)} not read, counted as in use)` : '';
+  if (slots.free === 0) return `free lanes: none${notes}`;
+  const count = slots.free === null ? 'not known, as no lane cap was read' : lanes ? String(slots.free) : 'some';
+  return `free lanes: ${count}${notes}: ${slots.start.length ? `${fillText(slots)} can start once every step of the takeover is settled` : 'no task with a queue number can start'}`;
 }
 
 // The starts in queue order, each run of tasks with live work marked once as lanes for another conflict-free slice
@@ -619,7 +611,7 @@ function numbersLine({ numbers, unread }) {
   return `queue numbers: ${numbers ? problemText(numbers) : 'every open task has its own'}`;
 }
 
-// The pull requests ready to merge: every task whose merge is due, then those a free slot found open and ready.
+// The pull requests ready to merge: every task whose merge is due, then those the picks found open and ready.
 function readyMerges({ merges, slots }) {
   const due = (merges || []).map(entry => ({ ...entry, due: true }));
   return [...due, ...(slots?.land || []).filter(pick => !due.some(entry => entry.issue === pick.issue)).map(pick => ({ ...pick, due: false }))];
@@ -627,10 +619,10 @@ function readyMerges({ merges, slots }) {
 const mergeLine = ({ issue, pr, due }) => `#${issue}: ${due ? `its merge${pr ? ` of PR #${pr}` : ''} is due: give it its landing step or its named wait.` : `its PR #${pr} is open: land it or give it its next gate before a new build.`}`;
 
 // The new plans and builds, which start only after the takeover's last step: those assigned and never started, then the
-// free slots' next tasks.
+// free lanes' next tasks.
 function lastLine(gates, slots, commands) {
   const parts = [...gates.map(gate => `#${gate.issue} ${gate.role} ${gate.assignment}, assigned and never started: start it with this same assignment, then run ${commands.write(`gate-session --issue ${gate.issue} --assignment ${gate.assignment} --host <host> --host-session <id>`)}`),
-    ...(slots?.start.length ? [`start ${fillText(slots)}: ${plural(slots.free, 'build slot')} free`] : [])];
+    ...(slots?.start.length ? [`start ${fillText(slots)}${slots.free === null ? '' : `: ${plural(slots.free, 'lane')} free`}`] : [])];
   return parts.length ? [`Last, once every step is settled: ${parts.join('; ')}.`] : [];
 }
 
@@ -655,7 +647,7 @@ function owedLines(work, { controller, commands, seen, table = [] }) {
     ...table.map(line => `Governance table, ${line}`),
     ...(work.merges ? [] : [`The ready merges were not read: run ${commands.read('show --parent --queue')}`]),
     ...readyMerges(work).map(mergeLine),
-    ...(work.unread.slots ? [`The free build slots were not read (${work.unread.slots}): take the next tasks from ${commands.read('show --parent --queue')} once every step is settled (assign refuses a build past the cap)`] : []),
+    ...(work.unread.slots ? [`The free lanes were not read (${work.unread.slots}): take the next tasks from ${commands.read('show --parent --queue')} once every step is settled (assign refuses a start past the lane cap)`] : []),
     ...lastLine(last, work.slots, commands)];
 }
 

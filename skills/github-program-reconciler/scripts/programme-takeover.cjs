@@ -26,7 +26,7 @@
 // A claim is not the end of a takeover: its steps (programme-takeover-steps.cjs) come next, each open until it is marked,
 // and no new plan or build starts before the last mark.
 //
-// What it inherits (the open gate chats and the free build slots) comes from programme-takeover-work.cjs, and
+// What it inherits (the open gate chats and the free lanes) comes from programme-takeover-work.cjs, and
 // what only the owner can answer is put as questions (programme-takeover-asks.cjs), so the dry run asks before
 // it waits.
 //
@@ -340,8 +340,8 @@ function versionsOf({ get, main, chat = null, repository = null, branch = 'main'
 // folder for them (a test that brings its own GitHub). A fact the controller acts on, never a hold. The
 // text names no device or folder. It holds the owner's lane number, so the done line leaves it out.
 function settingsOf(get, binding, local) {
-  if (!local) return { state: 'unread', text: 'not read (this run names no folder for them), so starts here use Toolkit\'s default lane number, not one of the owner\'s', store: null };
   const settings = require('../../../repo/scripts/toolkit-controller-settings.cjs');
+  if (!local) return { state: 'unread', text: 'not read (this run names no folder for them), so starts here use Toolkit\'s default lane number, not one of the owner\'s', store: null, lanes: settings.lanesFrom(null) };
   const profiles = Object.keys(JSON.parse(fs.readFileSync(path.join(TOOLKIT_ROOT, 'repo', 'contracts', 'controller-kernel', 'stack-registry-v3.json'), 'utf8')).profiles || {});
   // The values with where each comes from; the stack profile follows the app this takeover runs in.
   const describe = value => settings.stated({ settings: value, app: appOf(local) }).text;
@@ -1007,7 +1007,7 @@ class TakeoverRun {
 
   // ---- what it inherits, and what only the owner can answer ----------------------------------
 
-  // The open gate chats and the build slots as the store holds them now, under the parent document `doc`, for the epoch
+  // The open gate chats and the free lanes as the store holds them now, under the parent document `doc`, for the epoch
   // this controller holds or is about to.
   inherited(doc, facts) {
     const epoch = state.isHolder(doc, this.writer) ? doc.fence.epoch : doc.fence.epoch + 1;
@@ -1199,14 +1199,14 @@ function takeover(args, context, { attention, git, here, gateRecords, governance
   return args.apply ? run.apply() : run.dryRun();
 }
 
-// The open gate chats, build slots, queue numbers and unchecked rows of a dry run.
+// The open gate chats, free lanes, queue numbers and unchecked rows of a dry run.
 function workLines(work) {
   if (!work) return [];
   const { unread, unreadable, gates } = work;
   return [...(unread.gates ? [`Open gate chats: not read (${unread.gates}): run this dry run again before you ask the owner or apply`]
     : [`Open gate chats the old controller leaves: ${gates.length || (unreadable.length ? 'none in the documents read' : 'none')}`, ...gates.map(gate => `- ${gate.line()}`),
       ...(unreadable.length ? [`Task documents that could not be read, so their gates are not listed: ${unreadable.map(issue => `#${issue}`).join(', ')}`] : [])]),
-    takeoverWork.slotsLine(work).replace(/^b/, 'B'), takeoverWork.numbersLine(work).replace(/^q/, 'Q'), ...(unread.gates ? [] : takeoverWork.looseLines(work)), `${takeoverWork.MERGE_OKS}.`, ...work.rows];
+    takeoverWork.slotsLine(work).replace(/^f/, 'F'), takeoverWork.numbersLine(work).replace(/^q/, 'Q'), ...(unread.gates ? [] : takeoverWork.looseLines(work)), `${takeoverWork.MERGE_OKS}.`, ...work.rows];
 }
 
 // What a takeover says about governance, from its own read (repo/scripts/toolkit-governance-takeover.cjs): one

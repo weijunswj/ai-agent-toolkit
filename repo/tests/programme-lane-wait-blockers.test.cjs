@@ -210,7 +210,7 @@ test('red-first (row 63): update refuses a slot-wait blocker and says to use nex
   const patch = blockers => state.applyPatch('child', doc, { blockers }, { writer: holder, parentDoc });
   for (const text of [...SLOT_WAITS, ...SLOT_WAITS_ON_PR]) {
     assert.throws(() => patch([text]), error => error.code === 'PATCH_REFUSED' && /lane's own wait, not a prerequisite, so it is never written/.test(error.message)
-      && /a build slot, a free lane or the pick order/.test(error.message) && /in next_action instead/.test(error.message), text);
+      && /waiting for a free lane or the pick order/.test(error.message) && /in next_action instead/.test(error.message), text);
     assert.throws(() => state.applyPatch('child', doc, { blockers: [text] }, { writer: holder, parentDoc: null }), /PATCH_REFUSED|never written/, 'refused without the parent too');
   }
   for (const text of SLOT_MENTIONS) {
@@ -248,7 +248,7 @@ test('red-first (row 47): status --turn-end reads every BLOCKED task first, and 
     [[3, 'BLOCKED', false, ['unmet']], [2, 'UNBLOCKED', true, ['lane']]]);
   out = ''; cli.main(['status', '--turn-end'], deps);
   assert.match(out, /^#3 BLOCKED: still blocked\n- unmet: task #1592: automation reruns/m);
-  assert.match(out, /^#2 UNBLOCKED: UNBLOCKED: remove its blockers \(a blocker naming the task itself or the parent, or waiting for a build slot, a free lane or the pick order, is no prerequisite: put that wait in next_action\) and resume it when a free lane comes to it: after a finished pull request to land and before new work, by its own queue number\n- lane: task #2: PR 1960 landed/m);
+  assert.match(out, /^#2 UNBLOCKED: UNBLOCKED: remove its blockers \(a blocker naming the task itself or the parent, or waiting for a free lane or the pick order, is no prerequisite: put that wait in next_action\) and resume it when a free lane comes to it: after a finished pull request to land and before new work, by its own queue number\n- lane: task #2: PR 1960 landed/m);
   assert.ok(out.indexOf('#3 BLOCKED') < out.indexOf('#2 UNBLOCKED'), 'blocked first');
 });
 

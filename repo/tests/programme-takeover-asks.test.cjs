@@ -1,7 +1,7 @@
 'use strict';
 
 // What a takeover asks the owner before it waits, and what it hands the new controller: the open gate
-// chats, the ones never started, and the free build slots, all from the records alone.
+// chats, the ones never started, and the free lanes, all from the records alone.
 
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -56,7 +56,7 @@ test('a takeover cut off during the table check: the retry names the way back, a
     assert.deepEqual([back.result.ready, back.result.holds.map(hold => hold.code), back.result.table], [false, ['ALREADY_HOLDER'], TABLE], label);
     assert.deepEqual(back.result.owed, whole.owed, `${label}: what is owed is what the whole run said`);
     const text = fx.run(['takeover', '--session', NEW, ...WORDS], { governanceCheck: () => TABLE }).result;
-    assert.match(text, /^ALREADY_HOLDER: .*\nNothing was written\. Parent #421 is at epoch \d+; open gate chats: #501 g1-501 [^;]*; build slots: /s, text);
+    assert.match(text, /^ALREADY_HOLDER: .*\nNothing was written\. Parent #421 is at epoch \d+; open gate chats: #501 g1-501 [^;]*; free lanes: /s, text);
     assert.ok(text.endsWith(`---\n${TABLE.text}\n---\nAgents: wait for the reply.\n`), text);
     for (const line of whole.owed) assert.ok(text.includes(`- ${line}`), line);
   }
@@ -206,14 +206,14 @@ test('a gate that has checkpointed was started, whatever its launch record says'
   assert.deepEqual([row.place, row.route, row.seen], ['unknown', 'ask', at]);
 });
 
-test('the done line names each gate and the free build slots with the tasks to start, and shows no computer or session', () => {
+test('the done line names each gate and the free lanes with the tasks to start, and shows no computer or session', () => {
   const tasks = { 501: gate('g1-501', 'G1'), 502: gate('g1-502', 'G1', { host: 'claude-code', session: LOCAL(2), computer: { id: HERE }, active: true }), 503: gate('g2-503', 'G2', { host: 'claude-code', session: LOCAL(3), computer: { id: AWAY, name: 'desk-two' }, active: true }) };
   for (let issue = 510; issue < 520; issue += 1) tasks[issue] = doc => doc;
   const fx = world(tasks);
   fx.binding.min_toolkit = readers.NEW_READERS_SINCE;
   fx.github.addPr(900, { head: 'c'.repeat(40), body: 'Refs #510' });
   const before = fx.dry().result.work.slots;
-  assert.deepEqual([before.cap, before.in_use, before.free], [9, 3, 6], 'one open PR and two builds with no PR');
+  assert.equal(before.free, 6, 'three gates at work, and a lane cap of 9');
   // The old controller assigns one more gate after the dry run: the done line still has it.
   fx.task(511, gate('g1-511', 'G1'));
   fx.wait(60);
@@ -222,9 +222,9 @@ test('the done line names each gate and the free build slots with the tasks to s
   const line = done.result.done_line;
   assert.ok(line.includes('; open gate chats: #501 g1-501 (never started), #502 g1-502 (message it), #503 g2-503 (not reachable here), #511 g1-511 (never started); '), line);
   // The four tasks at work keep their places first, lowest queue number first, for another conflict-free slice (#1808 row 181).
-  assert.ok(line.includes('; build slots: 4 of 9 in use, 5 free: #501, #502, #503, #511 (each at work: another conflict-free slice beside its running one, as many as it has), then #512 can start once every step of the takeover is settled; '), line);
+  assert.ok(line.includes('; free lanes: some: #501, #502, #503, #511 (each at work: another conflict-free slice beside its running one, as many as it has), then #512 can start once every step of the takeover is settled; '), line);
   assert.doesNotMatch(line, /desk-two|bbbbbbbbbbbb|local_/);
-  // A new build the old controller assigned and never started comes last, with the free slots: no step of the takeover is it.
+  // A new build the old controller assigned and never started comes last, with the free lanes: no step of the takeover is it.
   const first = done.result.owed.at(-1);
   assert.ok(first.startsWith('Last, once every step is settled: #501 G1 g1-501, assigned and never started: start it with this same assignment, then run `node "'), done.result.owed.join('\n'));
   assert.ok(!done.result.owed.slice(0, -1).some(entry => entry.includes('g1-501')), 'and it is said once');
@@ -235,7 +235,7 @@ test('the done line names each gate and the free build slots with the tasks to s
   const answered = fx.run([...printed(known)[0], '--json'], { ...placed, toolkitVersion: readers.GATE_COMPUTER_READERS_SINCE });
   assert.equal(answered.error, null, answered.error?.message);
   assert.ok(done.result.owed.includes('#510: its PR #900 is open: land it or give it its next gate before a new build.'), 'a PR that claims its task counts before any pass records it');
-  assert.ok(first.endsWith('; start #501, #502, #503, #511 (each at work: another conflict-free slice beside its running one, as many as it has), then #512: 5 build slots free.'), first);
+  assert.ok(first.endsWith('; start #501, #502, #503, #511 (each at work: another conflict-free slice beside its running one, as many as it has), then #512: 5 lanes free.'), first);
 });
 
 test('a numeric lane setting limits the starts, a full cap names none, and a ready pull request is landed, not rebuilt', () => {
@@ -249,28 +249,29 @@ test('a numeric lane setting limits the starts, a full cap names none, and a rea
   const slotsLine = slots => lineOf({ slots, unread: {} });
   const two = read(2);
   // No pass has read the checks of #510's open pull request, so it counts and one of the two lanes is free.
-  assert.deepEqual([two.lanes_free, two.start.length, two.start.includes(510)], [1, 1, false]);
-  assert.match(slotsLine(two), /^build slots: 1 of 9 in use, 8 free \(1 live lane free\): #51\d can start once every step of the takeover is settled$/);
+  assert.deepEqual([two.free, two.start.length, two.start.includes(510)], [1, 1, false]);
+  assert.match(slotsLine(two), /^free lanes: 1: #51\d can start once every step of the takeover is settled$/);
   assert.deepEqual(two.land, [{ issue: 510, pr: 900 }]);
-  assert.equal(read(null).lanes_free, null);
+  assert.equal(slotsLine(read(1)), 'free lanes: none');
+  // The owner's lane number unread: no lane is called free, and the next tasks are still named.
+  assert.equal(read(null).free, null);
+  assert.match(slotsLine(read(null)), /^free lanes: not known, as no lane cap was read: #51\d.* can start once every step of the takeover is settled$/);
   // Their own draft is still being built: nothing to land yet.
   fx.github.prs.get(900).isDraft = true;
   assert.deepEqual(read(null).land, []);
   fx.github.prs.get(900).isDraft = false;
-  for (let number = 901; number < 910; number += 1) fx.github.addPr(number, { head: 'd'.repeat(40), body: 'Refs #511', branch: `b-${number}` });
-  assert.equal(slotsLine(read(null)), 'build slots: 10 of 9 in use');
 });
 
-test('a failed pull request read hides no gate, and the takeover says the slots were not read', () => {
+test('a failed pull request read hides no gate, and the takeover says the free lanes were not read', () => {
   const fx = world({ 501: gate('g1-501', 'G1') });
   let failing = true;
   fx.github.intercept(call => (failing && call.path.includes(`repos/${REPO}/pulls?state=open`) ? { status: 502, json: {} } : undefined));
   const done = fx.takeover();
   assert.equal(done.error, null, done.error?.message);
-  assert.match(done.result.done_line, /; open gate chats: #501 g1-501 \(never started\); build slots: not read \([A-Z_]+\); /);
+  assert.match(done.result.done_line, /; open gate chats: #501 g1-501 \(never started\); free lanes: not read \([A-Z_]+\); /);
   assert.match(done.result.owed.at(-1), /^Last, once every step is settled: #501 G1 g1-501, assigned and never started: /);
   // The way back it names works once the claim stands, where a dry run only says this chat is the holder.
-  const way = done.result.owed.find(entry => entry.startsWith('The free build slots were not read'));
+  const way = done.result.owed.find(entry => entry.startsWith('The free lanes were not read'));
   failing = false;
   const [queue] = printed(way);
   const shown = fx.run(queue);
@@ -285,10 +286,10 @@ test('gates that could not be read are said as not read, never as none, and the 
   // The checkpoint times are read with the board: one refused read there fails both halves.
   const broken = effect => { BoardFactsReader.prototype.facts = () => { throw new state.ProgrammeError('GH_FAILED', 'refused'); }; try { return effect(); } finally { BoardFactsReader.prototype.facts = facts; } };
   const text = broken(() => fx.run(['takeover', '--session', NEW, '--surface', 'test harness', '--next', 'read the map'], placed)).result;
-  assert.match(text, /\nOpen gate chats: not read \(GH_FAILED\): run this dry run again before you ask the owner or apply\nBuild slots: not read \(GH_FAILED\)/);
+  assert.match(text, /\nOpen gate chats: not read \(GH_FAILED\): run this dry run again before you ask the owner or apply\nFree lanes: not read \(GH_FAILED\)/);
   const done = broken(() => fx.takeover([], { deps: placed }));
   assert.equal(done.error, null, done.error?.message);
-  assert.match(done.result.done_line, /; open gate chats: not read \(GH_FAILED\); build slots: not read \(GH_FAILED\); /);
+  assert.match(done.result.done_line, /; open gate chats: not read \(GH_FAILED\); free lanes: not read \(GH_FAILED\); /);
   const [list, one] = printed(done.result.owed[0], { '<n>': '501' }).map(words => fx.run(words));
   for (const run of [list, one]) assert.equal(run.error, null, run.error?.message);
   assert.match(list.result, /#501/);
@@ -300,15 +301,15 @@ test('a task whose document cannot be read is named everywhere, counted as in us
   fx.github.putFile([...fx.github.files.keys()].find(key => key.endsWith('issue-501.json')), '{ not json', 'programme state: issue-501 revision 9 (refresh)');
   fx.wait(60);
   const { work } = fx.dry([], { deps: placed }).result;
-  assert.deepEqual([work.unreadable, work.slots.in_use, work.slots.free, work.slots.start], [[501], 1, 8, [510]]);
+  assert.deepEqual([work.unreadable, work.slots.free, work.slots.start], [[501], 8, [510]]);
   const { TakeoverWork } = require('../../skills/github-program-reconciler/scripts/programme-takeover-work.cjs');
   const one = new TakeoverWork({ store: fx.other(), transport: fx.github, repository: REPO, binding: fx.binding, now: fx.now() }).read(fx.parentDoc(), { lanes: 1 }).slots;
-  assert.deepEqual([one.lanes_free, one.start], [0, []], 'it may hold the one lane');
+  assert.deepEqual([one.free, one.start], [0, []], 'it may hold the one lane');
   const text = fx.run(['takeover', '--session', NEW, '--surface', 'test harness', '--next', 'read the map'], placed).result;
-  assert.match(text, /\nOpen gate chats the old controller leaves: none in the documents read\nTask documents that could not be read, so their gates are not listed: #501\nBuild slots: 1 of 9 in use \(#501 not read, counted as in use\), 8 free: #510 can start once every step of the takeover is settled/);
+  assert.match(text, /\nOpen gate chats the old controller leaves: none in the documents read\nTask documents that could not be read, so their gates are not listed: #501\nFree lanes: 8 \(#501 not read, counted as in use\): #510 can start once every step of the takeover is settled/);
   const done = fx.takeover([], { deps: placed });
   assert.equal(done.error, null, done.error?.message);
-  assert.ok(done.result.done_line.includes('; open gate chats: #501 (not read); build slots: 1 of 9 in use (#501 not read, counted as in use), 8 free: #510 can start once every step of the takeover is settled; '), done.result.done_line);
+  assert.ok(done.result.done_line.includes('; open gate chats: #501 (not read); free lanes: some (#501 not read, counted as in use): #510 can start once every step of the takeover is settled; '), done.result.done_line);
   assert.match(done.result.owed[0], /^#501: its task document could not be read, so its gate is not listed and nothing is started on it: run `node /);
   assert.equal(done.result.owed.filter(entry => entry.includes('#501')).length, 1, 'and nothing says to start it');
 });
@@ -355,13 +356,13 @@ test('a takeover that could not read the live task list is not done, and says wh
   assert.match(run.result, /every open task has its own/);
 });
 
-test('another account\'s pull request claims no task and fills no build slot', () => {
+test('another account\'s pull request claims no task and holds no lane', () => {
   const fx = world({ 510: doc => doc, 511: doc => doc, 512: doc => doc });
   const own = fx.dry().result.work.slots;
   fx.github.addPr(900, { head: 'c'.repeat(40), body: 'Refs #510, #511, #512', author: 'a-stranger', headRepository: 'a-stranger/app' });
   const { slots } = fx.dry().result.work;
   assert.deepEqual(slots, own);
-  assert.deepEqual([slots.in_use, slots.start, slots.land], [0, [510, 511, 512], []]);
+  assert.deepEqual([slots.free, slots.start, slots.land], [9, [510, 511, 512], []]);
   const done = fx.takeover();
   assert.equal(done.error, null, done.error?.message);
   assert.doesNotMatch(done.result.owed.join('\n'), /#900/);
@@ -495,7 +496,7 @@ test('the live-lane setting this computer already holds limits the starts a take
   new settingsModule.ControllerSettings({ file: settingsModule.localFile(settingsHome.repositoryId, registryOptions), environment: {} }).set({ repository: REPO, live_lanes: 2 }, { ownerSaid: 'two lanes' });
   const fx = world({ 510: doc => doc, 511: doc => doc, 512: doc => doc, 513: doc => doc });
   const { slots } = fx.dry([], { deps: { settingsHome } }).result.work;
-  assert.deepEqual([slots.lanes_free, slots.start], [2, [510, 511]]);
+  assert.deepEqual([slots.free, slots.start], [2, [510, 511]]);
   const done = fx.takeover([], { deps: { settingsHome } });
   assert.equal(done.error, null, done.error?.message);
   // The done line may be posted, so it says that lanes limit the starts and never how many the owner allows.

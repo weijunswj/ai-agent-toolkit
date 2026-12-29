@@ -536,24 +536,24 @@ test('show --queue lists the pull request cycles running against this computer\'
 
 // The turn-end check names its picks from this computer's cache, which keeps the lanes part whole or not at all. Red
 // on 3004cdc: the writer passed the cache's size as the limit per kind, so with 19 or more tasks to keep the cache
-// refused the list (MALFORMED) and both the free-lane line and the build slot line went blank.
+// refused the list (MALFORMED) and both free-lane lines went blank.
 const attentionCache = require(path.join(ROOT, 'skills/github-program-reconciler/scripts/programme-attention-cache.cjs'));
 const landingRoute = require(path.join(ROOT, 'skills/github-program-reconciler/scripts/landing-route.cjs'));
 const { freeSlots } = require(path.join(ROOT, 'repo/scripts/toolkit-owed-landing-items.cjs'));
-// The tasks a free build slot line names, in its order: "fill in the order lanes are taken: #a, then #b (...".
+// The tasks the free lanes line names, in its order: "fill in the order lanes are taken: #a, then #b (...".
 const slotsNamed = text => [.../are taken: (.*?) \(a task that waits/.exec(text)[1].matchAll(/#(\d+)/g)].map(match => Number(match[1]));
-for (const [queued, held] of [[16, 2], [17, 2], [18, 1], [25, 2], [9, 18], [30, 30]]) test(`with ${queued} queued tasks and ${held} started ones behind them, the turn-end cache keeps the picks and the build slot line names them`, () => {
+for (const [queued, held] of [[16, 2], [17, 2], [18, 1], [25, 2], [9, 18], [30, 30]]) test(`with ${queued} queued tasks and ${held} started ones behind them, the turn-end cache keeps the picks and the free lanes line names them`, () => {
   const f = fixture(Array.from({ length: queued + held }, (_, i) => ({ issue: i + 2, ...(i < queued ? {} : { lifecycle: 'ACTIVE' }) })));
   const { error, dir } = f.command(['attention'], { writer: null });
   assert.equal(error, undefined, error?.message);
   const cache = attentionCache.readCache(f.binding.repository, { attentionDir: path.join(dir, 'attention'), now: () => new Date(epoch).toISOString() });
   assert.ok(cache.lanes, `the lanes part was dropped: ${cache.lanes_unknown}`);
-  const cap = landingRoute.OPEN_PR_CAP;
+  const cap = attentionCache.LANE_PICKS;
   const line = live => freeSlots({ repository: f.binding.repository, cache, landing: { read: true, open: [] }, cover: null, liveLanes: () => live,
-    loadReport: builds => landingRoute.loadReport({ load: { count: builds.length, prs: [], builds: builds.map(entry => entry.issue) } }) }).items[0]?.text;
+    report: () => landingRoute.readyReport({}) }).items[0]?.text;
   const named = slotsNamed;
   const first = (from, count) => Array.from({ length: count }, (_, i) => from + i);
-  assert.deepEqual(named(line(cap)), first(2, cap), 'one per free build slot, lowest number first');
+  assert.deepEqual(named(line(cap)), first(2, cap), 'one per free lane, lowest number first');
   // A started task nobody is on takes no lane, so no lane is in use, and a lane cap lets the lowest numbers start.
   assert.equal(cache.lanes.in_use, 0);
   assert.deepEqual(named(line(3)), first(2, 3), 'one per free lane');
@@ -571,7 +571,7 @@ test('red-first (#1808 row 181): a free lane goes by the queue number alone', ()
   assert.equal(cache.lanes.in_use, 0, cache.lanes_unknown);
   const named = (live, lanes = cache.lanes) => {
     const text = freeSlots({ repository: f.binding.repository, cache: { ...cache, lanes }, landing: { read: true, open: [] }, cover: null, liveLanes: () => live,
-      loadReport: () => landingRoute.loadReport({ load: { count: 0, prs: [], builds: [] } }) }).items[0]?.text;
+      report: () => landingRoute.readyReport({}) }).items[0]?.text;
     return text ? slotsNamed(text) : [];
   };
   assert.deepEqual(named(1), [2], 'the one free lane goes to the top of the queue');
@@ -585,7 +585,7 @@ test('red-first (#1808 row 181): a free lane goes by the queue number alone', ()
 
 // Wording for #1808 row 214 (INT-TK1808-19): a pick whose start was refused and is held (the safety check, or the
 // owner said No) is named neutrally, so the line stays true whichever held it.
-test('a free build slot whose start was refused names it as refused and held', () => {
+test('a free lane whose start was refused names it as refused and held', () => {
   const f = fixture([{ issue: 2 }, { issue: 3 }, { issue: 4 }]);
   const { error, dir } = f.command(['attention'], { writer: null });
   assert.equal(error, undefined, error?.message);
@@ -593,7 +593,7 @@ test('a free build slot whose start was refused names it as refused and held', (
   const held = { id: 'held-1', kind: 'denied', gate: 'G1', assignment: 'g1-3-s1', title: 'G1 #3', brief: 'Gate: G1', at: epoch - 3600000 };
   const cover = require(path.join(ROOT, 'repo/scripts/toolkit-claude-waiting-launches.cjs')).coverOf([], [held]);
   const text = freeSlots({ repository: f.binding.repository, cache, landing: { read: true, open: [] }, cover, liveLanes: () => 3,
-    loadReport: builds => landingRoute.loadReport({ load: { count: builds.length, prs: [], builds: builds.map(entry => entry.issue) } }) }).items[0]?.text;
+    report: () => landingRoute.readyReport({}) }).items[0]?.text;
   assert.match(text, /; the start of #3 was refused and is held/);
   assert.doesNotMatch(text, /safety check/);
   assert.deepEqual(slotsNamed(text), [2, 4]);
@@ -622,8 +622,8 @@ test('red-first (#1808 row 181): a task at work stays in its place for another s
   const cache = attentionCache.readCache(f.binding.repository, { attentionDir: path.join(dir, 'attention'), now: () => new Date(epoch).toISOString() });
   assert.deepEqual([cache.lanes.picks.map(entry => entry.issue), cache.lanes.working.map(entry => entry.issue), cache.lanes.in_use], [[2, 3, 4], [2], 1], cache.lanes_unknown);
   const text = freeSlots({ repository: f.binding.repository, cache, landing: { read: true, open: [] }, cover: null, liveLanes: () => 3,
-    loadReport: builds => landingRoute.loadReport({ load: { count: builds.length, prs: [], builds: builds.map(entry => entry.issue) } }) }).items[0]?.text;
-  assert.match(text, /free: fill in the order lanes are taken: #2 \(another conflict-free slice beside its running one, as many as it has\), then #3 \(a task that waits/);
+    report: () => landingRoute.readyReport({}) }).items[0]?.text;
+  assert.match(text, /2 lanes free \(1 in use, cap 3\): fill in the order lanes are taken: #2 \(another conflict-free slice beside its running one, as many as it has\), then #3 \(a task that waits/);
   assert.doesNotMatch(text, /one start each/);
   assert.deepEqual(slotsNamed(text), [2, 3]);
   const { parent, children, facts } = boardOf(f);

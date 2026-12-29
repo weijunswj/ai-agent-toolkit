@@ -88,6 +88,25 @@ test('red-first: twenty tasks freed at once with one lane free take it one at a 
   assert.equal(w.start(tasks[1], 'G0', 'g0-second').error?.code, 'LANE_CAP');
 });
 
+// #1808 row 19 (INT-TK1808-6): the owner lowers the cap below the lanes held. Nothing is stopped, and nothing new starts
+// until the lanes held are under it.
+test('a cap of 5 with 8 lanes held starts no plan or build until fewer than 5 are held', () => {
+  const holders = Array.from({ length: 8 }, (_, i) => 200 + i), [plan, build] = [300, 301];
+  const w = new LaneWorld({ tasks: [...holders, plan, build] });
+  w.lanes(9);
+  for (const issue of holders) w.gate(issue, 'G1', `g1-${issue}`);
+  w.lanes(5);
+  const refused = () => [w.start(plan, 'G0', 'g0-plan').error?.code, w.start(build, 'G1', 'g1-build').error?.code];
+  assert.equal(lanes(w), 8);
+  assert.deepEqual(refused(), ['LANE_CAP', 'LANE_CAP']);
+  for (const issue of holders.slice(0, 3)) w.change(issue, doc => { doc.gate.state = 'RETIRED'; return doc; });
+  assert.equal(lanes(w), 5);
+  assert.deepEqual(refused(), ['LANE_CAP', 'LANE_CAP']);
+  w.change(holders[3], doc => { doc.gate.state = 'RETIRED'; return doc; });
+  assert.equal(w.start(build, 'G1', 'g1-build').error, null);
+  assert.equal(w.start(plan, 'G0', 'g0-plan').error?.code, 'LANE_CAP');
+});
+
 test('red-first: a lane that opens goes to a finished pull request with a high number, then an unblocked task, then queue 0', () => {
   const [low, urgent, freed, finished] = [110, 120, 130, 140];
   const w = new LaneWorld({ tasks: [low, urgent, freed, finished, 150] });

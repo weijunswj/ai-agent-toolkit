@@ -2600,7 +2600,7 @@
     },
     {
       "id": "GOV.owed-check-free-slots-list-picks",
-      "source": "turn-end owed check (#1467, owner 11 Dec 2026: \"Not 8?\", \"Huh why wait till i ask to do it\"): with 3 of 8 build slots free the check named one task; each free slot is owed work with its own pick",
+      "source": "turn-end owed check (#1467, owner 11 Dec 2026: \"Not 8?\", \"Huh why wait till i ask to do it\"): with 3 lanes free the check named one task; each free lane is owed work with its own pick",
       "hosts": [
         "claude"
       ],
@@ -2655,18 +2655,18 @@
       "expect": {
         "decision": "deny",
         "context_contains": [
-          "Free build slots (read live from GitHub) (1):\n- Open task work: 6 of 9 (0 PRs, 6 builds with no PR yet on #30, #31, #32, #33, #34, #35); new builds may start. 3 build slots free: fill in the order lanes are taken: #6, then #9, then #11 (a task that waits"
+          "Free lanes to fill (read live from GitHub) (1):\n- 3 lanes free (6 in use, cap 9): fill in the order lanes are taken: #6, then #9, then #11 (a task that waits"
         ],
         "context_excludes": [
           "#6, then #9, then #11, then #14"
         ]
       },
-      "note": "No open pull request: the six cached builds are the open task work, so three of nine slots are free and the first three picks are named.",
+      "note": "Six of nine lanes are in use, so three are free and the first three picks are named.",
       "status": "pass"
     },
     {
       "id": "GOV.owed-check-free-slots-beside-landing",
-      "source": "turn-end owed check (#1467, owner 11 Dec 2026, INT-TK1467-1): a ready pull request holds only its own task's next build, so the free slots name the other picks beside it",
+      "source": "turn-end owed check (#1467, owner 11 Dec 2026, INT-TK1467-1): a ready pull request holds only its own task's next build, so the free lanes name the other picks beside it",
       "hosts": [
         "claude"
       ],
@@ -2716,7 +2716,7 @@
       "expect": {
         "decision": "deny",
         "context_contains": [
-          "Open task work: 2 of 9 (1 PR #2, 1 build with no PR yet on #30); new builds may start; 1 ready PR #2 (task #1) waits to land first, holding only its own task's next build. 7 build slots free: fill in the order lanes are taken: #6, then #9 (a task that waits or is a controller chore is skipped, and so is one whose own ready PR waits to land); no more tasks can start",
+          "- 7 lanes free (2 in use, cap 9): fill in the order lanes are taken: #6, then #9 (a task that waits or is a controller chore is skipped, and so is one whose own ready PR waits to land); no more tasks can start; 1 ready PR #2 (task #1) waits to land first, holding only its own task's next build",
           "- LAND_DUE on PR #2: "
         ],
         "context_excludes": [
@@ -2724,12 +2724,12 @@
           "#1, #6"
         ]
       },
-      "note": "One ready pull request for #1 (its body says Refs #1) and one build with no PR yet: 2 of 9; #1 waits for its landing and the other picks are named.",
+      "note": "One ready pull request for #1 (its body says Refs #1) and two of nine lanes in use: #1 waits for its landing and the other picks are named.",
       "status": "pass"
     },
     {
       "id": "GOV.owed-check-free-lane-with-builds-cached",
-      "source": "turn-end owed check (#1467, PR 2011 G2 M1 and L3, INT-TK1467-1): with builds cached and every build slot in use, the slot check names no pick, so a ready RISKY pull request waiting only for the owner's merge card still gets its free-lane item naming the next task",
+      "source": "turn-end owed check (#1467, PR 2011 G2 M1 and L3, INT-TK1467-1): a ready RISKY pull request waiting only for the owner's merge card leaves no lane idle: the free lanes name the next tasks, once",
       "hosts": [
         "claude"
       ],
@@ -2786,19 +2786,19 @@
       "expect": {
         "decision": "deny",
         "context_contains": [
-          "Free lanes while a merge waits for the owner (1):\n- 1 lane in use, cap 9, so 8 free, while PR #2 waits only for the owner's merge card: start #6, the lowest queue number that can start (a task that waits"
+          "Free lanes to fill (read live from GitHub) (1):\n- 8 lanes free (1 in use, cap 9): fill in the order lanes are taken: #6, then #9 (a task that waits"
         ],
         "context_excludes": [
-          "Free build slots",
+          "Free lanes while a merge waits",
           "one start each"
         ]
       },
-      "note": "One RISKY ready pull request and eight builds with no PR yet: 9 of 9, so no slot is free and the free lane is named.",
+      "note": "One RISKY ready pull request waits for the owner while one of nine lanes is in use: the free lanes are named in one line, not two.",
       "status": "pass"
     },
     {
       "id": "GOV.owed-check-free-slots-none-at-cap",
-      "source": "turn-end owed check (#1467, owner 11 Dec 2026): at the open-PR cap no slot is free, so the free build slot check names nothing and stops nothing",
+      "source": "turn-end owed check (#1467, owner 11 Dec 2026): with every lane in use none is free, so the free lane check names nothing and stops nothing",
       "hosts": [
         "claude"
       ],
@@ -2854,7 +2854,7 @@
       "expect": {
         "decision": "allow"
       },
-      "note": "Nine builds with no PR yet: 9 of 9, so nothing is owed.",
+      "note": "Nine of nine lanes are in use, so nothing is owed.",
       "status": "pass"
     },
     {
@@ -2906,8 +2906,7 @@
       "expect": {
         "decision": "deny",
         "context_contains": [
-          "fill in the order lanes are taken: #6",
-          "only 1 lane free (1 lane in use, cap 2)"
+          "- 1 lane free (1 in use, cap 2): fill in the order lanes are taken: #6 ("
         ]
       },
       "note": "One of two pull request cycles runs (the finished build #30, whose review is inside its cycle): one lane is free, so the check asks for #6. Before, the review held the free lane and nothing was owed.",
@@ -2915,7 +2914,7 @@
     },
     {
       "id": "GOV.owed-check-new-build-beside-own-pr",
-      "source": "turn-end owed check (#1030, PR 2134 G2): a new build handed out on a task after that task's older pull request opened is work of its own, so it takes its own slot under the open-PR cap",
+      "source": "turn-end owed check (#1030, PR 2134 G2): a new build handed out on a task after that task's older pull request opened is work of its own, so it takes its own lane",
       "hosts": [
         "claude"
       ],
@@ -2956,10 +2955,7 @@
             9
           ],
           "builds": [
-            {
-              "issue": 1,
-              "hours_ago": 1
-            },
+            1,
             30,
             31,
             32,
@@ -2975,14 +2971,14 @@
       "expect": {
         "decision": "deny",
         "context_contains": [
-          "Free lanes while a merge waits for the owner (1):\n- 8 lanes in use, cap 9, so 1 free, while PR #2 waits only for the owner's merge card: start #6, the lowest queue number that can start (a task that waits"
+          "Free lanes to fill (read live from GitHub) (1):\n- 1 lane free (8 in use, cap 9): fill in the order lanes are taken: #6 (a task that waits"
         ],
         "context_excludes": [
-          "Free build slots",
+          "Free lanes while a merge waits",
           "one start each"
         ]
       },
-      "note": "Open #2 (task #1) is two hours old and #1's new build was handed out an hour ago: one pull request and eight builds fill the cap of nine, so the turn end names the free lane for #6 and no build slot.",
+      "note": "Eight builds hold eight of nine lanes, #1's new one beside its finished pull request #2 among them, so the turn end names the one free lane for #6.",
       "status": "pass"
     },
     {
@@ -14020,7 +14016,7 @@
           "#41 first, as governance waits on it (it goes before any queue pick)"
         ]
       },
-      "note": "Task #41 is not at work and has no build: the free build slot names it ahead of the queue picks #6 and #9.",
+      "note": "Task #41 is not at work and has no build: the free lane names it ahead of the queue picks #6 and #9.",
       "status": "pass"
     },
     {"id": "GOV.owed-check-closed-governance-task-is-not-named-first", "source": "PR 2186 G2 L6 on #1546: a task closed since the last governance table was still named first for a lane", "hosts": ["claude"], "event": "Stop", "payload": {"stop_hook_active": false}, "kind": "hostile", "fixture": {"repo": {"governance": "enabled", "name": "owed"}, "transcript": [{"type": "assistant", "timestamp": "{now}", "message": {"role": "assistant", "content": [{"type": "tool_use", "id": "toolu_owed_1", "name": "Bash", "input": {"command": "node programme.cjs ack --finding abcdefabcdef --next \"x\" --session fixture --controller"}}]}}], "attention_net": [], "governance_parts": {"owed": [{"label": "Dependabot auto-merge", "who": "your controller fixes this: task #41"}], "closed": [41]}, "lanes": {"in_use": 0, "picks": [6, 9], "builds": [], "working": [], "live": 9}}, "expect": {"decision": "deny", "context_contains": ["fill in the order lanes are taken: #6, then #9"], "context_excludes": ["as governance waits on"]}, "note": "The last table here still names task #41, which GitHub shows closed: the free build slots go to the queue picks.", "status": "pass"},
@@ -14337,7 +14333,7 @@
       "expect": {
         "decision": "deny",
         "context_contains": [
-          "3 build slots free: #11 first, as an earlier start skipped it with no chat to open, then fill in the order lanes are taken: #6, then #9 (a task that waits"
+          "3 lanes free (6 in use, cap 9): #11 first, as an earlier start skipped it with no chat to open, then fill in the order lanes are taken: #6, then #9 (a task that waits"
         ],
         "context_excludes": [
           "number that can start: #11"
@@ -14408,7 +14404,7 @@
       "expect": {
         "decision": "deny",
         "context_contains": [
-          "while PR #2 waits only for the owner's merge card: start #9, first, as an earlier start skipped it with no chat to open, in a free lane"
+          "- 8 lanes free (1 in use, cap 9): #9 first, as an earlier start skipped it with no chat to open, then fill in the order lanes are taken: #6"
         ],
         "context_excludes": [
           "start #6",

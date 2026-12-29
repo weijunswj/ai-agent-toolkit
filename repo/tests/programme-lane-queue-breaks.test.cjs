@@ -7,7 +7,7 @@
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const state = require('../../skills/github-program-reconciler/scripts/programme-state.cjs');
-const { OwnAccount } = require('../../skills/github-program-reconciler/scripts/own-account.cjs');
+const { ownPrs, readyReport } = require('../../skills/github-program-reconciler/scripts/landing-route.cjs');
 const { LaneWorld, REPOSITORY, head } = require('./support/lane-world.cjs');
 
 const world = () => new LaneWorld({ tasks: [250, 260, 270, 300] });
@@ -23,13 +23,13 @@ const lanes = steps => { const w = world(); steps(w); return w.cycles().join(', 
 const row = (issue, steps) => { const w = world(); steps(w); return w.row(issue)[1]; };
 const NO_TRAIL = doc => { doc.gate.assignment = null; doc.private = { ...doc.private, gate_history: [], gate_sessions: [] }; return doc; };
 
-// The open task work the build slots count: its pull requests and its builds with none.
-function slots(steps, change = pr => pr) {
+// Each build at work with the open pull requests that are its own, of those that name its task.
+function owns(steps, change = pr => pr) {
   const w = world();
   steps(w);
   const open = [...w.github.prs.values()].map(pr => change({ number: pr.number, state: 'OPEN', head_repo: REPOSITORY, author: 'someone', branch: pr.branch, body: pr.body, created_at: pr.createdAt, train: [] }));
-  const { prs, builds } = state.buildLoad({ open, builds: state.buildTasks(w.docs()).builds, blocked: [], repository: REPOSITORY, account: new OwnAccount('someone', null) });
-  return `${prs.join(',')} + ${builds.join(',') || 'none'}`;
+  const claims = state.referencedIssues(open, { repository: REPOSITORY });
+  return state.buildTasks(w.docs()).map(build => `${build.issue}: ${ownPrs(build, open.filter(pr => (claims.get(build.issue) || []).includes(pr.number))).join('+') || 'none'}`).sort().join(', ');
 }
 // Which slice the turn-end check says to pause for a free lane, per chat of the task.
 const frees = steps => { const w = world(); steps(w); return w.cached().working.filter(entry => entry.issue === 250).map(entry => String(entry.frees)).sort().join(', '); };
@@ -96,10 +96,10 @@ const BREAKS = [
   ['closed ones left out', 'two open beside a merged one', () => lanes(w => { w.checking.add(141); w.checking.add(142); waiting(w); w.merged(140); for (const n of [141, 142]) { w.reopened(250, 'G1', `g1-${n}`); w.built(250, n, { fresh: false, others: [140, ...(n === 142 ? [141] : [])] }); w.passed(250, n); } }), '#250 PR #141, #250 PR #142'],
   ['closed ones left out', 'only the other task\'s page was read since it merged', () => lanes(w => { shared(w); w.merged(690); w.pass(250, 690); }), '#260 PR #690'],
   // landing-route.cjs ownPrs: a pull request another builder made does not stand in for a build.
-  ['build slots', 'two slices building beside another task\'s pull request that names theirs', () => slots(w => { shared(w); w.gate(250, 'G1', 'g1-a', { slice: 'a' }); w.gate(250, 'G1', 'g1-b', { slice: 'b' }); }), '690 + 250,250'],
-  ['build slots', 'two other tasks build beside it', () => slots(w => { shared(w, [250, 270]); w.gate(250, 'G1', 'g1-a'); w.gate(270, 'G1', 'g1-b'); }), '690 + 250,270'],
-  ['build slots', 'a fix round on it beside a new build of the same task', () => slots(w => { shared(w); w.gate(250, 'G1', 'g1-fix', { slice: 'fix', fix: 690 }); w.gate(250, 'G1', 'g1-new', { slice: 'new' }); }), '690 + 250'],
-  ['build slots', 'GitHub gave no time it was opened', () => slots(w => { shared(w); w.gate(250, 'G1', 'g1-a'); }, pr => ({ ...pr, created_at: null })), '690 + 250'],
+  ['its own pull request', 'two slices building beside another task\'s pull request that names theirs', () => owns(w => { shared(w); w.gate(250, 'G1', 'g1-a', { slice: 'a' }); w.gate(250, 'G1', 'g1-b', { slice: 'b' }); }), '250: none, 250: none, 260: 690'],
+  ['its own pull request', 'two other tasks build beside it', () => owns(w => { shared(w, [250, 270]); w.gate(250, 'G1', 'g1-a'); w.gate(270, 'G1', 'g1-b'); }), '250: none, 260: 690, 270: none'],
+  ['its own pull request', 'a fix round on it beside a new build of the same task', () => owns(w => { shared(w); w.gate(250, 'G1', 'g1-fix', { slice: 'fix', fix: 690 }); w.gate(250, 'G1', 'g1-new', { slice: 'new' }); }), '250: 690, 250: none, 260: 690'],
+  ['its own pull request', 'GitHub gave no time it was opened', () => owns(w => { shared(w); w.gate(250, 'G1', 'g1-a'); }, pr => ({ ...pr, created_at: null })), '250: none, 260: 690'],
   // programme-lane-cycles.cjs frees: a chat whose stop frees no lane is not named as one to pause.
   ['frees a lane', 'a build beside the task\'s own one that waits to land', () => frees(w => { waiting(w); w.reopened(250, 'G1', 'g1-141'); w.launched(250, 'g1-141'); }), 'main'],
   ['frees a lane', 'a second slice at work behind it', () => frees(w => { shared(w); launched(w, 250, 'g1-a', { slice: 'a' }); launched(w, 250, 'g1-b', { slice: 'b' }); }), 'a, b'],
@@ -174,8 +174,8 @@ function named(picks, { working = [], governed = [] } = {}) {
   const cache = require('../../skills/github-program-reconciler/scripts/programme-attention-cache.cjs');
   const { freeSlots } = require('../scripts/toolkit-owed-landing-items.cjs');
   const lanesPart = cache.lanesOf({ in_use: 1, picks: picks.map(entry => ({ pr: null, ...entry })), chores: { items: [], count: 0 }, held: [], builds: [], working: working.map(issue => ({ issue, session: 'a'.repeat(32), queue: 9 })), blocked: [] });
-  const { items } = freeSlots({ cache: { lanes: lanesPart, net: [] }, landing: { read: true, open: [], ownerWait: [] }, governed, liveLanes: () => 9, loadReport: () => ({ cap: 9, count: 1, held: [], line: 'Load' }) });
-  return /free: (.*) \(a task that waits/.exec(items[0].text)[1];
+  const { items } = freeSlots({ cache: { lanes: lanesPart, net: [] }, landing: { read: true, open: [], ownerWait: [] }, governed, liveLanes: () => 9, report: () => readyReport({}) });
+  return /free \(.*?\): (.*) \(a task that waits/.exec(items[0].text)[1];
 }
 
 for (const [place, input, run, expected] of BREAKS) test(`breaks (rows 296 and 298): ${place}: ${input}`, () => assert.equal(run(), expected));

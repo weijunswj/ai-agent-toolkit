@@ -25,16 +25,13 @@
 //   node repo/scripts/toolkit-merge-train.cjs eject  --manifest <file> --branch <train branch> --pr <member PR> --reason <text> [--main <ref>] [--out <file>] [--json]
 //   node repo/scripts/toolkit-merge-train.cjs land   --manifest <file> --pr <train PR> --head <sha> [--main <ref>] [--live <file>] [--json]
 //   node repo/scripts/toolkit-merge-train.cjs close-replaced --manifest <new train's manifest> --pr <new train PR> [--main <ref>] [--json]   (toolkit-merge-train-replace.cjs)
-//   node repo/scripts/toolkit-merge-train.cjs load   [--json]
+//   node repo/scripts/toolkit-merge-train.cjs ready  [--json]
 //
-// load only reads: the open-PR cap's load (INT-TK421-1643), the very read `programme.cjs assign` refuses a
-// new G1 build from (programme.cjs buildLoadOf, landing-route.cjs loadReport). It prints one line,
-// `Open task work: <n> of 9 (...); new builds wait (...)` or `...; new builds may start`, then any ready PRs
-// with the task each holds (only its own task's next build), and each with its `find --pr <n>` step; --json gives { ok, governance, count, cap, prs, builds,
-// skipped, ready, held, wait, line, steps }. Where Toolkit's GitHub governance is off there is no cap: it says
-// so (governance "off", wait false). A read that fails exits 2. find prints the same line as `load:`
-// under its own result (with --live, only when the caller brings the programme read too); a load that
-// could not be read there is named, and find goes on, since assign still refuses on its own read.
+// ready only reads: the ready pull requests, by the very read `programme.cjs assign` refuses a new G1 build
+// from (programme.cjs readyOf, landing-route.cjs readyReport). It prints one line that names each with the task it
+// holds (only its own task's next build), then each with its `find --pr <n>` step; --json gives { ok, governance,
+// ready, held, line, steps }. Where Toolkit's GitHub governance is off nothing is held: it says so (governance
+// "off"). A read that fails exits 2.
 //
 // The manifest (JSON) lists the members in the order they board:
 //   { "repository": "owner/name",
@@ -252,7 +249,7 @@ const { PullRequestCalls, TrainReplacement } = require('./toolkit-merge-train-re
 const moveTrain = require('./toolkit-merge-train-move.cjs').trainMover(git);
 const MAX_MEMBERS = require('../../skills/github-program-reconciler/scripts/landing-route.cjs').TRAIN_CAP;
 const quotedPath = at => { try { return require('./toolkit-printed-path.cjs').quotedPath(at); } catch { return `"${at}"`; } };
-const COMMANDS = Object.freeze(['find', 'build', 'join', 'catchup', 'verify', 'body', 'split', 'land', 'eject', 'close-replaced', 'load']);
+const COMMANDS = Object.freeze(['find', 'build', 'join', 'catchup', 'verify', 'body', 'split', 'land', 'eject', 'close-replaced', 'ready']);
 // The commands that start, grow or land a train; the others only check or unwind one.
 const SWITCHED = Object.freeze(['find', 'build', 'join', 'catchup', 'land', 'close-replaced']);
 
@@ -1640,7 +1637,7 @@ function parseArgs(argv) {
     const key = arg.slice(2).replace(/-([a-z])/g, (_, letter) => letter.toUpperCase());
     options[key] = rest[++index];
   }
-  if (!options.manifest && !['find', 'load'].includes(command)) throw new TrainError('--manifest is required');
+  if (!options.manifest && !['find', 'ready'].includes(command)) throw new TrainError('--manifest is required');
   // find takes the pull requests to consider (the owner-approved members); the other commands one number.
   if (options.pr !== undefined && command === 'find') {
     const named = String(options.pr).split(',').map(part => part.trim());
@@ -1652,55 +1649,45 @@ function parseArgs(argv) {
   } else if (options.pr !== undefined) options.pr = /^\d+$/.test(options.pr) ? Number(options.pr) : -1;
   if (options.replaces !== undefined && (command !== 'build' || !/^[1-9]\d*$/.test(options.replaces))) throw new TrainError('--replaces takes, for build only, the number of the open train pull request this build rebuilds');
   if (options.replaces !== undefined) options.replaces = Number(options.replaces);
-  if (command === 'load' && Object.keys(options).some(key => !['command', 'main', 'json'].includes(key))) throw new TrainError('load takes only --json');
+  if (command === 'ready' && Object.keys(options).some(key => !['command', 'main', 'json'].includes(key))) throw new TrainError('ready takes only --json');
   return options;
 }
 
-// The open-PR cap's load for the checkout at `cwd` (programme.cjs buildLoadOf): { governance: 'on', ...loadReport },
-// or { governance: 'off', wait: false, line } where Toolkit's GitHub governance is off (DISABLED or
-// UNDECIDED, as requireTrains decides), since no cap holds there. Governance that is ENABLED but whose
-// merged binding read is stale or incomplete is no "off": assign refuses there, so the load is unknown and
+// The ready pull requests for the checkout at `cwd` (programme.cjs readyOf): { governance: 'on', ...readyReport },
+// or { governance: 'off', line } where Toolkit's GitHub governance is off (DISABLED or
+// UNDECIDED, as requireTrains decides), since nothing is held there. Governance that is ENABLED but whose
+// merged binding read is stale or incomplete is no "off": assign refuses there, so what is ready is unknown and
 // this throws, naming the governance status step; ERROR governance throws too, naming that step without the
 // stale-read reason, which is not its cause. Any other read that fails throws, naming why.
 // `programmeDeps` is only for tests (programme.cjs openContext's).
-function readLoad(cwd, options) {
+function readReady(cwd, options) {
   const programme = require('../../skills/github-program-reconciler/scripts/programme.cjs');
   try {
-    return { governance: 'on', ...programme.buildLoadOf(cwd, options.programmeDeps || {}) };
+    return { governance: 'on', ...programme.readyOf(cwd, options.programmeDeps || {}) };
   } catch (error) {
     if (error.code === 'GITHUB_GOVERNANCE_OFF' && ['DISABLED', 'UNDECIDED'].includes(error.details?.governance)) {
-      return { governance: 'off', wait: false, line: "Open task work: no open-PR cap here, since Toolkit's GitHub governance is off; new builds may start" };
+      return { governance: 'off', line: "no ready PR holds a build here, since Toolkit's GitHub governance is off" };
     }
     // Only ENABLED governance waits on a fresh binding read; any other state (ERROR: an invalid merged binding,
     // or one that asks for a newer Toolkit) has a reason the status step names.
     if (error.code === 'GITHUB_GOVERNANCE_OFF' && error.details?.governance === 'ENABLED') {
-      throw new TrainError(`governance is ENABLED here but programme commands cannot run yet (the merged binding read is stale or incomplete), so the open-PR cap's load is unknown and assign refuses new builds: read it again online with ${governance.governanceCommand('status')}, then retry`);
+      throw new TrainError(`governance is ENABLED here but programme commands cannot run yet (the merged binding read is stale or incomplete), so which PRs are ready is unknown and assign refuses new builds: read it again online with ${governance.governanceCommand('status')}, then retry`);
     }
     if (error.code === 'GITHUB_GOVERNANCE_OFF') {
-      throw new TrainError(`governance is ${error.details?.governance || 'not readable'} here, so programme commands cannot run and the open-PR cap's load is unknown; assign refuses new builds: run ${governance.governanceCommand('status')} to see why (such as an invalid merged binding, or one that asks for a newer Toolkit), fix that, then retry`);
+      throw new TrainError(`governance is ${error.details?.governance || 'not readable'} here, so programme commands cannot run and which PRs are ready is unknown; assign refuses new builds: run ${governance.governanceCommand('status')} to see why (such as an invalid merged binding, or one that asks for a newer Toolkit), fix that, then retry`);
     }
-    throw new TrainError(`the open PRs and task states could not be read (${error.code || error.message}), so the open-PR cap's load is unknown; run it again`);
+    throw new TrainError(`the open PRs and task states could not be read (${error.code || error.message}), so which PRs are ready is unknown; run it again`);
   }
-}
-
-// find's load line, under its own result. With --live the other facts come from a file, so the load is
-// read only when the caller brings the programme read too. A load that cannot be read is named, never
-// guessed, and find goes on: assign makes the same read itself before any build starts.
-function findLoad(cwd, options) {
-  if (options.live && !options.programmeDeps) return {};
-  try { return { load: readLoad(cwd, options).line }; } catch (error) { return { load: `not read: ${error.message}` }; }
 }
 
 // `registryOptions`, `programmeDeps` and `pullCalls` are only for tests (an isolated Toolkit user-state folder, the
 // programme read's GitHub and store, and what stands in for close-replaced's calls to GitHub).
 function run(argv, cwd = process.cwd(), { registryOptions, programmeDeps, pullCalls } = {}) {
   const options = { ...parseArgs(argv), ...(registryOptions ? { registryOptions } : {}), ...(programmeDeps ? { programmeDeps } : {}), ...(pullCalls ? { pullCalls } : {}) };
-  if (options.command === 'load') return { ok: true, command: 'load', ...readLoad(cwd, options) };
+  if (options.command === 'ready') return { ok: true, command: 'ready', ...readReady(cwd, options) };
   if (SWITCHED.includes(options.command)) requireTrains(cwd, options);
   if (options.command === 'find') {
-    let found;
-    try { found = finder.find(cwd, options, MAX_MEMBERS); } catch (error) { throw new TrainError(error.message); }
-    return { ...found, ...findLoad(cwd, options) };
+    try { return finder.find(cwd, options, MAX_MEMBERS); } catch (error) { throw new TrainError(error.message); }
   }
   const manifest = readManifest(options.manifest);
   if (options.command === 'build') return build(cwd, manifest, options);
@@ -1730,7 +1717,7 @@ function closeReplaced(cwd, manifest, options) {
 // A result as the command prints it without --json.
 function render(result) {
   if (result.body) return result.body;
-  if (result.command === 'load') return `${[result.line, ...(result.steps || []).map(step => `- ${step}`)].join('\n')}\n`;
+  if (result.command === 'ready') return `${[result.line, ...(result.steps || []).map(step => `- ${step}`)].join('\n')}\n`;
   const lines = [result.ok ? 'OK' : 'REFUSED'];
   for (const [key, value] of Object.entries(result)) {
     if (key === 'ok' || key === 'problems' || key === 'next' || key === 'steps' || key === 'merge_step' || value === undefined) continue;

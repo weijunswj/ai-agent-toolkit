@@ -349,7 +349,7 @@ const lastTry = entry => entry.again?.at ?? entry.at;
 // not open never calls start_session for it again (on 12-13 Dec 2026, 5 of 24 waiting refusals repeated a
 // title that already waited). Each entry is read by its brief's Assignment line (its task: taskOf; its pull
 // requests: launchPrs) and its Agent UAT line, the same readers the owed check reads its launches with:
-// `task(n)` any start for task n; `build(n)` a G0 or G1 for task n (a build slot's start); `agentUat(n, head)` an
+// `task(n)` any start for task n; `build(n)` a G0 or G1 for task n (a free lane's start); `agentUat(n, head)` an
 // agent UAT of task n at that head (or at no head); `review(pr, since)` a G2 for that pull request; `next(gate,
 // task, prs, since, ours)` that gate for the task, on one of the pull requests when any are given, and of this build
 // alone where its brief says which it is for (`ours`, toolkit-owed-parked-gates.cjs); `parked` how many G0 and G1 starts

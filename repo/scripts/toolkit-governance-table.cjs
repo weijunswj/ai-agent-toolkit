@@ -14,8 +14,7 @@
 const cell = text => String(text || '').replace(/\r?\n/g, ' ').replace(/\\/g, '\\\\').replace(/\|/g, '\\|');
 
 // Each row's number, name and description, the same in every repository (the owner's words for governance,
-// auto-merge, store, permissions, the App and live lanes). The permissions row names the app it checked, and
-// the lanes row the open pull request cap, which the caller passes from its one home (landing-route.cjs).
+// auto-merge, store, permissions, the App and live lanes). The permissions row names the app it checked.
 const ROWS = Object.freeze({
   governance: ['1', 'Governance', 'Turns governance on'],
   'task-auto-merge': ['1.1', 'Auto-merge', 'PRs, merge trains, dependabot'],
@@ -24,7 +23,7 @@ const ROWS = Object.freeze({
   app: ['1.4', 'GitHub App', 'For repo automation'],
   protection: ['1.5', 'Branch protection and rulesets', 'Set up with governance, as the visibility allows'],
   security: ['1.6', 'Security settings', 'Set up with governance, as the plan allows'],
-  lanes: ['1.7', 'Live lanes', cap => `Max pull request cycles running at once (open PRs are capped at ${cap})`],
+  lanes: ['1.7', 'Live lanes', 'Max pull request cycles running at once'],
   parent: ['1.8', 'Parent issue', 'Tracks every task as a sub-issue'],
   checks: ['1.9', 'Required checks', 'Every pull request passes these first'],
   workflows: ['1.10', 'Cloud workflows', 'Keep records in step from GitHub'],

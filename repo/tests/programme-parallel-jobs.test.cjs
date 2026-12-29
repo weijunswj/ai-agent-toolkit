@@ -19,8 +19,6 @@ const cli = require('../../skills/github-program-reconciler/scripts/programme.cj
 const cache = require('../../skills/github-program-reconciler/scripts/programme-attention-cache.cjs');
 const holderOrder = require('../../skills/github-program-reconciler/scripts/programme-holder-order.cjs');
 const readers = require('../../skills/github-program-reconciler/scripts/programme-readers.cjs');
-const { OPEN_PR_CAP, openPrLoad } = require('../../skills/github-program-reconciler/scripts/landing-route.cjs');
-const { OwnAccount } = require('../../skills/github-program-reconciler/scripts/own-account.cjs');
 const { JOBS_LIMIT } = require('../../skills/github-program-reconciler/scripts/programme-jobs.cjs');
 const { renderHandover, stateDigest } = require('../../skills/github-program-reconciler/scripts/programme-handover.cjs');
 const { FakeGitHub } = require('./toolkit-programme-fake-github.cjs');
@@ -350,7 +348,7 @@ test('each job is bound by its own assignment, and a checkpoint of one is never 
   assert.equal(refused.error?.code, 'STALE_ASSIGNMENT', 'an ended assignment binds nobody');
 });
 
-test('each job takes one lane, and each build one build slot', () => {
+test('each job takes one lane, and each build at work is listed', () => {
   const fx = fixture();
   fx.lanes(2);
   fx.ok(assign('g1-a1'));
@@ -365,26 +363,9 @@ test('each job takes one lane, and each build one build slot', () => {
   const builds = () => cache.readCache(REPOSITORY, { attentionDir: fx.attentionDir }).lanes.builds.map(entry => entry.issue);
   assert.deepEqual(builds(), [TASK, TASK]);
   fx.ok(`interrupt --issue ${TASK} --slice beta --reason lost`);
-  assert.deepEqual(builds(), [TASK], 'the other build keeps its slot');
+  assert.deepEqual(builds(), [TASK], 'the other build stays');
   fx.ok(`gate-session --issue ${TASK} --assignment g1-b1 --closed`);
   fx.ok(`assign --issue ${OTHER} --role G0 --assignment g0-c1 --queue-skip INT-TEST-1`);
-});
-
-test('the open build cap counts every slice at build', () => {
-  const fx = fixture();
-  for (let n = 1; n <= OPEN_PR_CAP - 2; n += 1) fx.pr(100 + n, sha(`1${n}`), { body: `Refs #${900 + n}` });
-  fx.ok(assign('g1-a1'));
-  fx.ok(assign('g1-b1', 'G1', 'beta'));
-  assert.match(fx.refuses('OPEN_PR_CAP', assign('g1-c1', 'G1', 'gamma')), /builds with no PR yet on #424, #424/);
-});
-
-test('one pull request stands in for one build of its task, never for two', () => {
-  const open = [10, 11].map(number => ({ number, state: 'OPEN', branch: `task/${number}`, author: 'me', head_repo: REPOSITORY, train: [], tasks: [7] }));
-  const alone = (prs, ...list) => openPrLoad({ open: open.slice(0, prs), builds: list.map(own => ({ issue: 7, prs: own })), repository: REPOSITORY, isBot: () => false, account: new OwnAccount('me', null) }).builds;
-  assert.deepEqual(alone(1, [10], [10]), [7], 'one of the two has no pull request of its own');
-  assert.deepEqual(alone(2, [10, 11], [10]), [], 'the one that could take either leaves #10 to the other');
-  assert.deepEqual(alone(1, [10]), []);
-  assert.deepEqual(alone(0, [], []), [7, 7]);
 });
 
 test('the board row names every live job, and a task is not over while one is', () => {

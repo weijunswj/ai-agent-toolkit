@@ -219,7 +219,7 @@ test('red-first (row 118): a blocker that holds one row leaves the rest of the t
   assert.match(reason, /; row 2 waits on task #12 row 5$/);
   assert.equal(f.can(2), true);
   assert.deepEqual(state.pickOrder(f.parent(), f.docs(), f.facts()).rows.filter(state.canStart).map(row => row.outcome.issue)[0], 2, 'its number 1 comes first');
-  assert.deepEqual(state.blockedTasks(f.parent(), f.docs()), [], 'and its pull request holds its build slot');
+  assert.deepEqual(state.blockedTasks(f.parent(), f.docs()), [], 'and it is no blocked task');
   // Row 3 done: nothing but the held row is left, so the task is blocked as a whole.
   f.rows(2, ticked(OWN, 3));
   f.hour();

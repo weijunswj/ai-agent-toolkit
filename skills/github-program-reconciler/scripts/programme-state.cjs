@@ -2850,7 +2850,7 @@ function refuseLaneWaitBlockers(previous, next, parentDoc) {
   const own = { issue: next.issue, parent: Number.isSafeInteger(parentDoc?.parent_issue) ? parentDoc.parent_issue : null };
   const added = (Array.isArray(next.blockers) ? next.blockers : []).filter(text => !before.has(text) && laneWait(text, own));
   if (!added.length) return;
-  throw new ProgrammeError('PATCH_REFUSED', `A blocker naming this task (#${next.issue})${own.parent ? ` or the parent (#${own.parent})` : ''}, or waiting for a build slot, a free lane or the pick order whatever it names, is the lane's own wait, not a prerequisite, so it is never written: ${added.map(text => `"${cutText(text, 120)}"`).join('; ')}. Put that wait (a build slot, a free lane or the pick order, its own gate or a controller handover) in next_action instead; a blocker names another task, a pull request, a Toolkit release or an owner record.`);
+  throw new ProgrammeError('PATCH_REFUSED', `A blocker naming this task (#${next.issue})${own.parent ? ` or the parent (#${own.parent})` : ''}, or waiting for a free lane or the pick order whatever it names, is the lane's own wait, not a prerequisite, so it is never written: ${added.map(text => `"${cutText(text, 120)}"`).join('; ')}. Put that wait (a build slot, a free lane or the pick order, its own gate or a controller handover) in next_action instead; a blocker names another task, a pull request, a Toolkit release or an owner record.`);
 }
 
 // Agent UAT first. The agent's UAT record is the controller's, like `uat`: any other writer that
@@ -3139,6 +3139,11 @@ function isFinished(outcome, child) {
   return outcome.class === 'COMPLETED' || outcome.class === 'RETIRED' || Boolean(child && TERMINAL_LIFECYCLES.includes(child.lifecycle));
 }
 
+// Whether a task has a gate again after it was completed: the catalogue still calls it COMPLETED, its document does not.
+function reopened(child) {
+  return !TERMINAL_LIFECYCLES.includes(child.lifecycle) && jobsOf(child).live().length > 0;
+}
+
 function isRetired(outcome, child) {
   return outcome.class === 'RETIRED' || child?.lifecycle === 'RETIRED';
 }
@@ -3313,7 +3318,7 @@ const lanePick = row => row.number !== null && !row.aboard && (Boolean(row.landi
 // The pull request cycles that hold a lane now, the open ones that hold none, and the lanes on each task: one count, which the
 // lane cap, `show --queue`, the turn end and the board all read (programme-lane-cycles.cjs).
 function laneCycles() {
-  return new (require('./programme-lane-cycles.cjs').LaneCycles)({ isFinished, heldByTask, jobsOf, gateSessionOpen, jobWork, assignmentRole, reviewEnded: IdleStatus.reviewEnded, handOver: (...args) => idleStatus().handOver(...args) });
+  return new (require('./programme-lane-cycles.cjs').LaneCycles)({ isFinished, reopened, heldByTask, jobsOf, gateSessionOpen, jobWork, assignmentRole, reviewEnded: IdleStatus.reviewEnded, handOver: (...args) => idleStatus().handOver(...args) });
 }
 const liveCycles = (parent, docs, board) => laneCycles().live(parent, docs, board);
 const waitingCycles = (parent, docs, board) => laneCycles().waiting(parent, docs, board);
@@ -3504,7 +3509,7 @@ function finishedTasks(parent, docs) {
 // The other open tasks that block an unfinished task, ascending (INT-TK421-1759): each readable `task #<n>` blocker
 // that is not the lane's own wait and whose task is not finished, until an UNBLOCKED says they are met. A wait for a
 // pull request, CI, a review, a landing, the owner, a Toolkit version or a slot is none of these. The status rule and
-// the open-PR cap (blockedTasks) both read it: with nobody at work the task reads BLOCKED and is out of the cap. `facts` gives `parent`,
+// blockedTasks both read it: with nobody at work the task reads BLOCKED. `facts` gives `parent`,
 // `unblocked` and `finished` (boardFacts).
 function blockingTasks(outcome, child, facts) {
   if (!child || isFinished(outcome, child) || facts.unblocked.has(outcome.issue)) return [];
@@ -3528,9 +3533,9 @@ function idleTestWaits(outcome, child, facts) {
   return ownPrSteps().idlePrs(child, facts, jobsOf(child)) === null ? [] : waits;
 }
 
-// The tasks whose work the open-PR cap leaves out (landing-route.cjs openPrLoad `blocked`): [{ issue, pr, on }], lowest
+// The tasks another open task blocks with nobody at work on them: [{ issue, pr, on }], lowest
 // issue first, each with the pull request it tracks (or null) and the open tasks that block it (blockingTasks). One with
-// a gate at work (workingRole) counts whatever blocks it (INT-TK421-1837).
+// a gate at work (workingRole) is none, whatever blocks it (INT-TK421-1837).
 function blockedTasks(parent, docs) {
   const facts = { parent: parent.parent_issue ?? null, unblocked: unblockedTasks(parent, docs), finished: finishedTasks(parent, docs) };
   return parent.outcomes.map(outcome => { const doc = docs.get(outcome.issue); return { issue: outcome.issue, pr: doc?.pr?.number ?? null, on: doc && workingRole(doc) !== null ? [] : blockingTasks(outcome, doc, facts) }; })
@@ -8123,41 +8128,24 @@ function landingDue({ reader, binding, now, open = null, carries = null }) {
 
 // The ready pull requests held on purpose: each LAND_DUE or TRAIN_BOARD_DUE the controller disposed with
 // its reason, as { pr, head } at the head it was disposed at. The attention cache keeps them for the
-// turn-end check, and the open-PR cap leaves them out of the ready list, until the head moves.
+// turn-end check, and a new build's check leaves them out of the ready list, until the head moves.
 function heldLandings(parent) {
   return attentionEntries(parent).filter(entry => ['LAND_DUE', 'TRAIN_BOARD_DUE'].includes(entry.code) && entry.state === 'disposed'
     && Number.isSafeInteger(entry.issue) && entry.issue > 0 && /^[0-9a-f]{40}$/.test(String(entry.head || ''))).map(entry => ({ pr: entry.issue, head: entry.head }));
 }
 
-// The tasks the open-PR cap counts as builds: { builds: [{ issue, pr, since, fix, others }], skipped: [issue] }, each ascending.
-// A build is a live G1 gate of one of a task's jobs, so two slices at build are two, on a task whose lifecycle is not finished (DONE or RETIRED), whatever its
-// catalogue class, as landing-route.cjs buildOf gives it; a G1 gate left live on a finished task builds nothing and is only named, in `skipped`. `children` maps each task number to its
-// document. BuildCapReader (assign) and the attention cache's lanes part (the turn-end free-slot check)
-// both read builds here, so they count the same tasks.
+// The builds at work, by task: [{ issue, pr, since, fix, others }], ascending. A build is a live G1 gate of one of a
+// task's jobs, so two slices at build are two, on a task whose lifecycle is not finished (DONE or RETIRED), whatever its
+// catalogue class, as landing-route.cjs buildOf gives it; a G1 gate left live on a finished task builds nothing.
+// `children` maps each task number to its document. The takeover and the attention cache's lanes part both read builds here.
 function buildTasks(children) {
   const others = builtByOthers(new Map([...children].map(([issue, doc]) => [issue, jobsOf(doc)])));
-  const live = [...children].flatMap(([issue, doc]) => jobsOf(doc).live().filter(({ doc: view }) => view.gate.role === 'G1').map(({ name, doc: view }) => [issue, view, name]));
-  const finished = ([, doc]) => TERMINAL_LIFECYCLES.includes(doc.lifecycle);
-  const builds = live.filter(entry => !finished(entry)).map(([issue, doc, name]) => require('./landing-route.cjs').buildOf(issue, doc, others(issue, name), jobsOf(children.get(issue)).worked(name).build)).sort((a, b) => a.issue - b.issue);
-  return { builds, skipped: [...new Set(live.filter(finished).map(([issue]) => issue))].sort((a, b) => a - b) };
+  return [...children].filter(([, doc]) => !TERMINAL_LIFECYCLES.includes(doc.lifecycle))
+    .flatMap(([issue, doc]) => jobsOf(doc).live().filter(({ doc: view }) => view.gate.role === 'G1').map(({ name, doc: view }) => require('./landing-route.cjs').buildOf(issue, view, others(issue, name), jobsOf(doc).worked(name).build)))
+    .sort((a, b) => a.issue - b.issue);
 }
 
-// The open-PR cap's load (landing-route.cjs openPrLoad) from the live open list and buildTasks' builds:
-// each build with its own pull requests (ownPrs) among the open ones that claim its task (referencedIssues) or
-// that it tracks, so a build whose pull request is open is counted once, as that pull request. Only `account`'s own pull requests
-// (own-account.cjs, #1934) claim or stand in for a build, as only they count; with the account unknown every
-// pull request counts and claims, as openPrLoad counts them all. Each pull request carries the tasks it belongs to:
-// those that claim it here, and any build or any of `blocked` (blockedTasks) that tracks it.
-function buildLoad({ open, builds, blocked, repository, account }) {
-  const { openPrLoad, ownPrs } = require('./landing-route.cjs');
-  const mine = account?.known ? open.filter(pr => account.actsOn(pr)) : open;
-  const claims = referencedIssues(mine, { repository });
-  const tasksOf = number => [...new Set([...[...claims].filter(([, prs]) => prs.includes(number)).map(([issue]) => issue), ...[...builds, ...blocked].filter(entry => entry.pr === number).map(entry => entry.issue)])].sort((a, b) => a - b);
-  return openPrLoad({ open: open.map(pr => ({ ...pr, tasks: tasksOf(pr.number) })), blocked, builds: builds.map(build => ({ issue: build.issue, on: build.fix, prs: ownPrs(build, mine.filter(pr => pr.number === build.pr || claims.get(build.issue)?.includes(pr.number))) })),
-    repository, isBot: author => reviewNotices().isBot({ author }), account });
-}
-
-// The tasks each ready pull request belongs to, for the open-PR cap (INT-TK1467-1: a ready PR holds only its
+// The tasks each ready pull request belongs to (INT-TK1467-1: a ready PR holds only its
 // own task's next build): the tasks that track it (`tracked`: [{ issue, pr }]) and the tasks its body claims
 // (referencedIssues over the open list `open`: Refs, Closes and the like, or its PATH block). Returns each
 // ready entry with `tasks`, ascending; a ready PR no task owns gets [] and holds no build.
@@ -8167,15 +8155,14 @@ function readyTasks(ready, { open, repository, tracked = [] }) {
     ...claims.filter(([, prs]) => prs.includes(entry.number)).map(([issue]) => issue)])].sort((a, b) => a - b) }));
 }
 
-// What a new G1 build waits on (landing-route.cjs openPrLoad and buildRefusal), read live and never
+// What a new G1 build waits on (landing-route.cjs buildRefusal), read live and never
 // stored: the open list once, then landingDue's boarding read of the ones not drafts, so assign, the
 // turn-end check and the sweep agree on what is ready. A ready pull request held on purpose at its head
-// (heldLandings) is left out, as the turn-end check leaves it out. The builds counted are the tasks whose
-// live gate is a G1 (buildLoad).
+// (heldLandings) is left out, as the turn-end check leaves it out.
 // It also checks the pull request a fix round names (fixRoundPr). Throws what the reads throw.
-class BuildCapReader {
+class NewBuildReader {
   constructor({ reader, binding, now }) {
-    if (!reader || !binding?.repository || !now) throw new TypeError('BuildCapReader needs a graph reader, the binding and the time');
+    if (!reader || !binding?.repository || !now) throw new TypeError('NewBuildReader needs a graph reader, the binding and the time');
     this.reader = reader;
     this.binding = binding;
     this.now = now;
@@ -8183,29 +8170,23 @@ class BuildCapReader {
 
   openList() { return this.reader.graphPullRequests('open', () => {}).filter(pr => pr.state === 'OPEN'); }
 
-  // { load, ready, skipped }: `children` maps each task number to its document; each ready entry names its
-  // tasks (readyTasks). The builds are buildTasks'
-  // (a follow-up G1 on a task the catalogue calls COMPLETED reopens its lifecycle and is a running build),
-  // counted by buildLoad; a G1 gate left live on a finished task is only named, in `skipped`, ascending.
+  // The ready pull requests, each with its tasks (readyTasks): `children` maps each task number to its document.
   read({ parent, children }) {
     const open = this.openList();
     const due = landingDue({ reader: this.reader, binding: this.binding, now: this.now, open });
     const held = new Set(heldLandings(parent).map(entry => `${entry.pr}:${entry.head}`));
     const tracked = [...children].map(([issue, doc]) => ({ issue, pr: doc?.pr?.number ?? null }));
-    const ready = readyTasks([...(due.ready || []), ...(due.ejected || [])].filter(entry => !held.has(`${entry.number}:${entry.head}`)).map(({ number, head, ejected }) => ({ number, head, ...(ejected ? { ejected } : {}) })),
+    return readyTasks([...(due.ready || []), ...(due.ejected || [])].filter(entry => !held.has(`${entry.number}:${entry.head}`)).map(({ number, head, ejected }) => ({ number, head, ...(ejected ? { ejected } : {}) })),
       { open, repository: this.binding.repository, tracked });
-    const { builds, skipped } = buildTasks(children);
-    return { load: buildLoad({ open, builds, blocked: blockedTasks(parent, children), repository: this.binding.repository, account: this.reader.ownAccount() }), ready, skipped };
   }
 
   // A fix round works on an open pull request of this repository (its head here, not a fork's), opened by
-  // our own account (#1934: another account's pull request is never ours to build on, and it holds no slot
-  // of ours), that the task tracks or that claims it; anything else is refused, since a build named a fix
-  // round would pass the cap.
+  // our own account (#1934: another account's pull request is never ours to build on), that the task tracks or that
+  // claims it; anything else is refused, since a build named a fix round would pass a ready pull request.
   fixRoundPr({ issue, doc, number }) {
     const pr = this.openList().find(entry => entry.number === number);
     const here = this.binding.repository.toLowerCase();
-    if (!pr) throw new ProgrammeError('USAGE', `--for-pr #${number} is not an open pull request here, so this is no fix round. Nothing was written: a fix round names its task's open PR; a new build waits for the open-PR cap.`);
+    if (!pr) throw new ProgrammeError('USAGE', `--for-pr #${number} is not an open pull request here, so this is no fix round. Nothing was written: a fix round names its task's open PR; a new build starts without --for-pr.`);
     if (String(pr.head_repo || '').toLowerCase() !== here) throw new ProgrammeError('USAGE', `--for-pr #${number} comes from another repository's branch, so this is no fix round. Nothing was written.`);
     const alone = this.reader.ownAccount().leftAlone(pr);
     if (alone) throw new ProgrammeError('USAGE', `--for-pr #${number} is no fix round of ours: ${alone}. Nothing was written.`);
@@ -12772,7 +12753,7 @@ module.exports = Object.freeze({
   ProgrammeInventory, INVENTORY_CLASSES, INVENTORY_DEADLINE_MS, registeredParents,
   STATE_BRANCH, STATE_PATH, STATE_SCHEMA, SIDECAR_KEEP, BranchStateStore, STATE_BACKENDS, openStore, publicView, validatePublic, documentName,
   refreshWriter, isDecisionHolder, sha256, sessionsOf,
-  SAFE_LIMIT, PAGE_BUDGETS, pageBudgetFinding, CHILD_REOPEN_PER_PASS, childReopenNotice, renderContextBlockBody, renderNavBlockBody, renderPrNavBlockBody, upsertPrLinks, oldPrStatus, upsertNavBlock, assertBlocksReadBack, NAV_BLOCK_NAME, latestPr, MAX_RELAYS_PER_PASS, TASK_IDLE_HOURS, TASK_MERGED_OPEN_HOURS, REVIEW_BIND_HOURS, KEPT_OPEN_IDLE_HOURS, stampChild, PR_STALE_HOURS, BLOCKED_SKIP_DAYS, WORK_QUEUE_CODES, workQueue, findingNextAction, NET_CODES, WAIT_AGED_HOURS, NET_CALLOUT_HOURS, CATCH_ALL_HOURS, NEAREST_WINDOW_DAYS, netCallout, GATE_SESSION_HOSTS, GATE_SESSIONS_LIMIT, recordGateSession, closeDueOf, workingGates, unseenReturns, closeDueSessions, KIND_CODES, refText, OPEN_PR_CODES, openPrRows, DEPENDENCY_BOTS, dependencyUpdate, readOpenPrFacts, readBoardVerdicts, notePrHeads, boardingOf, landingDue, heldLandings, buildTasks, buildLoad, BuildCapReader, reviewDueOf, reviewsDueOf, fixDueOf, prBuilders,
+  SAFE_LIMIT, PAGE_BUDGETS, pageBudgetFinding, CHILD_REOPEN_PER_PASS, childReopenNotice, renderContextBlockBody, renderNavBlockBody, renderPrNavBlockBody, upsertPrLinks, oldPrStatus, upsertNavBlock, assertBlocksReadBack, NAV_BLOCK_NAME, latestPr, MAX_RELAYS_PER_PASS, TASK_IDLE_HOURS, TASK_MERGED_OPEN_HOURS, REVIEW_BIND_HOURS, KEPT_OPEN_IDLE_HOURS, stampChild, PR_STALE_HOURS, BLOCKED_SKIP_DAYS, WORK_QUEUE_CODES, workQueue, findingNextAction, NET_CODES, WAIT_AGED_HOURS, NET_CALLOUT_HOURS, CATCH_ALL_HOURS, NEAREST_WINDOW_DAYS, netCallout, GATE_SESSION_HOSTS, GATE_SESSIONS_LIMIT, recordGateSession, closeDueOf, workingGates, unseenReturns, closeDueSessions, KIND_CODES, refText, OPEN_PR_CODES, openPrRows, DEPENDENCY_BOTS, dependencyUpdate, readOpenPrFacts, readBoardVerdicts, notePrHeads, boardingOf, landingDue, heldLandings, buildTasks, NewBuildReader, reviewDueOf, reviewsDueOf, fixDueOf, prBuilders,
   contextCommentIds, excludedGraphPr, StateBatch, validateSweepRecord, validateSweepHistory, SWEEP_HISTORY_SCHEMA, ROTATION_PASSES, PASS_PHASES, STOPS_PASS, writersThrough,
   DISCOVERY_BASE, discoveryBudget, CHANGED_PAGES, LIST_PAGE_GUARD, LIVE_GATE_STATES, TERMINAL_LIFECYCLES, cutText, publicText, graphClass, agentUatAt, shortSha, splitWaits, holdingWaits, canStart, ownerAsk,
 });

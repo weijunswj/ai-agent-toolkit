@@ -204,7 +204,7 @@ function formatTurnEnd(result) {
   if (!result.blocked.length) lines.push('No started task lists a blocker.');
   for (const task of result.blocked) {
     const lane = task.entries.some(entry => entry.result === 'lane');
-    const verdict = task.unblocked ? `UNBLOCKED: remove its blockers${lane ? ' (a blocker naming the task itself or the parent, or waiting for a build slot, a free lane or the pick order, is no prerequisite: put that wait in next_action)' : ''} and resume it when a free lane comes to it: after a finished pull request to land and before new work, by its own queue number` : task.dead ? `a blocker can never be met (${[...new Set(task.entries.map(entry => entry.result === 'dead' && entry.why).filter(Boolean))].join('; ')}): rewrite it`
+    const verdict = task.unblocked ? `UNBLOCKED: remove its blockers${lane ? ' (a blocker naming the task itself or the parent, or waiting for a free lane or the pick order, is no prerequisite: put that wait in next_action)' : ''} and resume it when a free lane comes to it: after a finished pull request to land and before new work, by its own queue number` : task.dead ? `a blocker can never be met (${[...new Set(task.entries.map(entry => entry.result === 'dead' && entry.why).filter(Boolean))].join('; ')}): rewrite it`
       : task.unreadable ? 'recheck its free-text blocker by hand' : 'still blocked';
     lines.push('', `#${task.issue} ${task.status}: ${verdict}`);
     for (const entry of task.entries) lines.push(`- ${entry.result}: ${entry.text}${entry.why ? ` (${entry.why})` : ''}`);

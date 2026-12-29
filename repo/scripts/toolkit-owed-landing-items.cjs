@@ -30,6 +30,7 @@ function assignmentPrs(assignment) {
 // A head that is only a builder's save (it asks GitHub for no checks) is work half done: it waits for no review, and is
 // named for its builder once it has stood for SAVE_MS.
 const SAVE_MS = 2 * 60 * 60 * 1000;
+const LANES_UNREAD = 'this computer\'s controller settings file for this repository cannot be used, so free lanes were not checked (toolkit-controller-settings.cjs show --here says what is wrong with it)';
 function movedHeads({ repository, landing, transcript, recorded, cache, covered, cover, assignmentId, nowMs }) {
   const launchedFor = assignment => transcript.launches.filter(launch => assignmentId(launch.assignment) === assignment).flatMap(launch => launch.prs);
   const items = [];
@@ -90,56 +91,47 @@ function reviewCapItems(landing) {
   return out;
 }
 
-// Free build slots are owed work (#1467, owner 11 Dec 2026), at a controller's turn end: the open-PR cap (landing-route.cjs OPEN_PR_CAP)
-// less the open task work is how many new G1 builds may start now. The work is counted as assign counts it
-// (programme-state.cjs buildLoad, landing-route.cjs openPrLoad): the open task pull requests from this turn
-// end's live landing read, plus the builds with no PR yet from the attention cache's lanes part (its
-// `builds`, programme-state.cjs buildTasks), less the idle pull requests of a task another open task blocks (its
-// `blocked`, INT-TK421-1759; a cache without it leaves none out); G0 and fix rounds on an open PR take no slot. Each free slot
-// gets one pick, in the order the lanes take them (programme-state.cjs pickOrder), as
-// the cache holds them (leaving out a task the sweep
-// names to start stacked or whose own pull request waits for the owner's merge card), filled in that order with no
-// lane going back to a home (INT-TK1808-9, -10). A task with a chat at work (the cache's `working`) stays in its
-// place, named for another conflict-free slice beside its running one, as many as it has. Where a lane cap is set,
-// each start needs a free lane (programme-queue-numbers.cjs startPicks). A ready pull request holds only its own task's next build
-// (INT-TK1467-1, landing-route.cjs loadReport `held`), so a task it holds is left out of the picks and the rest
-// are named beside it. With no free slot nothing is listed. The failure it prevents: on 11 Dec 2026 the check
-// named one task while 3 of the then 8 slots sat free, the free count shown only in the landing finder's load
-// line. A pick whose start already waits for the owner's next message (`cover`, toolkit-claude-waiting-launches.cjs
-// coverOf, #2069 S2) keeps its slot and is named as waiting, never asked for again. `loadReport(builds)` is
-// landing-route.cjs loadReport over that count and `liveLanes()` the lane cap. Returns { items, notes, picked };
-// `picked` only when it named picks, so the free-lane item, which names a single pick, is left out only then:
-// at the cap, or with no pick to name, a merge waiting for the owner's card still names its free lane, which a G0,
-// G2 or fix round can take. `governed` are the tasks a governance row waits on that can start
+// Free lanes are owed work (#1467, owner 11 Dec 2026), at a controller's turn end: this computer's lane cap less the lanes in
+// use (the attention cache's `in_use`, programme-state.cjs lanesInUse), less one for each landing the picks hold and nobody
+// does, is how many plans and builds may start now. Each free lane gets one pick, in the order the lanes take them
+// (programme-state.cjs pickOrder), as the cache holds them (leaving out a task the sweep names to start stacked or whose own
+// pull request waits for the owner's merge card), with no lane going back to a home (INT-TK1808-9, -10). A task with a chat at
+// work (the cache's `working`) stays in its place, named for another conflict-free slice beside its running one, as many as it
+// has. A ready pull request holds only its own task's next build (INT-TK1467-1, landing-route.cjs readyReport `held`), so a
+// task it holds is left out of the picks and the rest are named beside it. No other number limits builds (INT-TK1808-6). With
+// no free lane nothing is listed. The failure it prevents: on 11 Dec 2026 the check named one task while 3 lanes sat free.
+// A pick whose start already waits for the owner's next message (`cover`, toolkit-claude-waiting-launches.cjs coverOf, #2069
+// S2) keeps its lane and is named as waiting, never asked for again. `report` is landing-route.cjs readyReport and
+// `liveLanes()` the lane cap. Returns { items, notes, picked }; `picked` only when it named picks, so the free-lane item,
+// which names a single pick, is left out only then. `governed` are the tasks a governance row waits on that can start
 // (governanceStarts): they come before any queue pick (#1546 row 161). `held` are the tasks whose own ready pull request
 // waits to land, for the builds to park (nextBuilds).
-function freeSlots({ repository, cache, landing, loadReport, liveLanes, cover, governed = [] }) {
+function freeSlots({ cache, landing, report, liveLanes, cover, governed = [] }) {
   const out = { items: [], notes: [], picked: false, held: [] };
   if (!landing.read || !Array.isArray(landing.open)) return out;
-  const builds = cache?.lanes?.builds;
-  // A ready pull request holds its own task whether or not the builds with none could be read.
-  const report = loadReport(Array.isArray(builds) ? builds : []);
-  out.held = report.held;
-  if (!Array.isArray(builds)) {
-    // A cache with no lanes part at all (NOT_RECORDED: never written by a Toolkit that keeps lanes, or held by
-    // the cloud sweep) says nothing, as the free-lane check says nothing until a merge waits; lanes an older
-    // Toolkit wrote, or a list its writer could not read, is a note.
-    if (!cache?.lanes && (!cache || cache.lanes_unknown === 'NOT_RECORDED')) return out;
-    out.notes.push({ kind: 'cache:builds', text: `free build slots were not checked: the attention cache does not hold the builds the open-PR cap counts (${cache?.lanes ? 'an older Toolkit wrote it, or it had more builds than it keeps' : heldWhy(cache?.lanes_unknown)})` });
+  // A ready pull request holds its own task whether or not the lanes could be read.
+  out.held = report().held;
+  // A cache with no lanes part at all (NOT_RECORDED: never written by a Toolkit that keeps lanes, or held by the cloud
+  // sweep) says nothing, as the free-lane check says nothing until a merge waits; lanes its writer could not read are a note.
+  if (!cache?.lanes) {
+    if (cache && cache.lanes_unknown !== 'NOT_RECORDED') out.notes.push({ kind: 'cache:lanes', text: lanesNotHeld(cache.lanes_unknown) });
     return out;
   }
-  const free = report.cap - report.count;
-  if (free <= 0) return out;
   const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
-  const held = new Set(report.held);
+  const held = new Set(out.held);
+  const ahead = governed.filter(issue => !held.has(issue));
+  const startable = nextBuilds({ cache, landing, held: out.held }).filter(entry => !governed.includes(entry.issue));
+  if (!ahead.length && !startable.length) return out;
   let live = null;
   try { live = liveLanes(); } catch { live = null; }
+  if (!Number.isInteger(live)) {
+    out.notes.push({ kind: 'settings', text: LANES_UNREAD });
+    return out;
+  }
   // A free lane goes to a landing first, one for all that can land together: each the picks hold and nobody else does takes one before any build.
-  const lands = picksWithout(cache.lanes.picks || [], landing.ownerWait || []).filter(entry => entry.group === LANDING && !governed.includes(entry.issue));
-  const lanesFree = Number.isInteger(live) ? Math.max(0, live - cache.lanes.in_use - lands.length) : Infinity;
-  const startable = nextBuilds({ cache, landing, held: report.held }).filter(entry => !governed.includes(entry.issue));
-  const ahead = governed.filter(issue => !held.has(issue)).slice(0, Math.min(free, lanesFree));
-  const chosen = [...ahead, ...startPicks(startable, { lanesFree: lanesFree - ahead.length, limit: free - ahead.length }).map(entry => entry.issue)];
+  const lands = picksWithout(cache.lanes.picks, landing.ownerWait || []).filter(entry => entry.group === LANDING && !governed.includes(entry.issue));
+  const free = Math.max(0, live - cache.lanes.in_use - lands.length);
+  const chosen = startPicks([...ahead.map(issue => ({ issue })), ...startable], { lanesFree: free }).map(entry => entry.issue);
   const running = new Set((cache.lanes.working || []).map(entry => entry.issue));
   const waiting = chosen.filter(issue => cover?.build(issue));
   const picks = chosen.filter(issue => !waiting.includes(issue));
@@ -147,7 +139,7 @@ function freeSlots({ repository, cache, landing, loadReport, liveLanes, cover, g
   const refused = waiting.filter(issue => cover.refused('G0', issue) || cover.refused('G1', issue));
   const queuedUp = waiting.filter(issue => !refused.includes(issue));
   const already = `${queuedUp.length ? `; ${queuedUp.map(issue => `#${issue}`).join(', ')} already wait${queuedUp.length === 1 ? 's' : ''} to start at the owner's next message` : ''}${refused.length ? `; the start of ${refused.map(issue => `#${issue}`).join(', ')} was refused and is held` : ''}`;
-  const short = chosen.length < free ? `; ${lanesFree < free ? `only ${plural(lanesFree, 'lane')} free (${plural(cache.lanes.in_use, 'lane')} in use, cap ${live}${lands.length ? `, and ${lands.map(entry => landingText(entry.landing)).join(', then ')} ${lands.length === 1 && lands[0].landing.prs.length === 1 ? 'lands' : 'land'} first` : ''})` : 'no more tasks can start'}` : '';
+  const landsFirst = lands.length ? `, and ${lands.map(entry => landingText(entry.landing)).join(', then ')} ${lands.length === 1 && lands[0].landing.prs.length === 1 ? 'lands' : 'land'} first` : '';
   const first = picks.filter(issue => ahead.includes(issue));
   const queued = picks.filter(issue => !ahead.includes(issue));
   const governs = first.length ? `${first.map(issue => `#${issue}`).join(', ')} first, as governance waits on ${first.length === 1 ? 'it' : 'them'} (it goes before any queue pick)${queued.length ? ', then ' : ''}` : '';
@@ -155,8 +147,8 @@ function freeSlots({ repository, cache, landing, loadReport, liveLanes, cover, g
   const owed = queued.filter(issue => startable.some(entry => entry.issue === issue && entry.owed));
   const rest = queued.filter(issue => !owed.includes(issue));
   const lowest = [owed.length ? `${list(owed)} first, as an earlier start skipped ${owed.length === 1 ? 'it' : 'them'} with no chat to open` : '', rest.length ? `fill in the order lanes are taken: ${list(rest)}` : ''].filter(Boolean).join(', then ');
-  out.items.push({ key: `slots:${picks.join(',')}:${report.count}`, section: 'slots', daily: true, live: true, name: `the next gate of ${picks.map(issue => `#${issue}`).join(', ')}`,
-    text: `${report.line}. ${plural(free, 'build slot')} free: ${governs}${lowest} (a task that waits or is a controller chore is skipped${held.size ? `, and so is one whose own ready PR waits to land` : ''})${already}${short}` });
+  out.items.push({ key: `slots:${picks.join(',')}:${cache.lanes.in_use}`, section: 'slots', daily: true, live: true, name: `the next gate of ${picks.map(issue => `#${issue}`).join(', ')}`,
+    text: `${plural(free, 'lane')} free (${cache.lanes.in_use} in use, cap ${live}${landsFirst}): ${governs}${lowest} (a task that waits or is a controller chore is skipped${held.size ? `, and so is one whose own ready PR waits to land` : ''})${already}${chosen.length < free ? '; no more tasks can start' : ''}${held.size ? `; ${report().line}` : ''}` });
   out.picked = true;
   return out;
 }
@@ -177,4 +169,7 @@ function aside({ cache, landing, held = [] }) {
   return { waiting: [...held, ...owners], stacked };
 }
 
-module.exports = Object.freeze({ aside, assignmentPrs, freeSlots, movedHeads, nextBuilds, oneLine, reviewCapItems, sayOnlySaved });
+// What both free-lane reads (freeSlots, the hook's freeLanes) say where the cache holds no lanes, so it is said once.
+const lanesNotHeld = why => `free lanes were not checked: the attention cache does not hold the lanes in use (${heldWhy(why)})`;
+
+module.exports = Object.freeze({ LANES_UNREAD, lanesNotHeld, aside, assignmentPrs, freeSlots, movedHeads, nextBuilds, oneLine, reviewCapItems, sayOnlySaved });

@@ -576,7 +576,7 @@ function requireGateWriter(context, parentDoc, child, outcome) {
 }
 
 // The one start check for a gate: a takeover's open steps with the agent UATs not started (said together where both hold it),
-// the lane cap (laneCapRefusal), the queue order and the PR cap, in that order (programme-gate-start.cjs). Nothing is written here. `next` turns the
+// the lane cap (laneCapRefusal), the queue order and the ready pull requests, in that order (programme-gate-start.cjs). Nothing is written here. `next` turns the
 // task's document into the one the start would write; `replaces` marks a same-role successor of its gate still at work (ASSIGNED or ACTIVE);
 // `goesFirst` says whether the start may go before a takeover's steps. It returns the start's answer to the queue (refuseOutOfOrder), or null.
 function refuseStart(context, parentDoc, { issue, role, assignment, forPr = null, successor = false, replaces = false, queueSkip = null, queueFull = null, queueNoChat = null, again, next, goesFirst = () => false }, deps) {
@@ -589,17 +589,14 @@ function refuseStart(context, parentDoc, { issue, role, assignment, forPr = null
   takeoverSteps.refuseNewWork(parentDoc, { issue, role, newWork: fresh, commands: takeoverSteps.commandsOf(context), also: uat?.message, passes: () => Boolean(queueSkip) || queueNumbers.numberOf(parentDoc, issue) === queueNumbers.QUEUE_ZERO || goesFirst() });
   if (uat) throw uat;
   const fixRoundOf = task => gateStart.fixRoundText({ role, forPr, assignment, again, jobs: task });
-  // One picture of every task for the whole check, read once: the lane cap, the queue and the build cap judge the same board.
+  // One picture of every task for the whole check, read once: the lane cap, the queue and the ready pull requests judge the same board.
   let picture = null;
   const board = () => (picture ||= { docs: snapshotChildren(context, parentDoc), facts: new state.BoardFactsReader({ store: context.store, now: nowText(deps) }) });
   laneCapRefusal(context, parentDoc, { issue, role, step: role === 'G2' || forPr !== null ? assignment : null, next, fixRoundOf, picture: board }, deps);
   const skipped = gateStart.refuseOutOfOrder({ issue, role, newWork: newWork && !replaces, queueSkip, queueFull, queueNoChat, again, fixRound: fixRoundOf(jobs) }, () => queueAheadRead(parentDoc, issue, board(), deps));
   gateStart.refuseNewBuild({ role, forPr, successor, again }, {
-    fixRoundPr: number => buildCapReader(context, deps).fixRoundPr({ issue, doc: context.store.read('child', issue).doc, number }),
-    buildRefusal: () => {
-      const interruptStep = require('../../../repo/scripts/toolkit-user-state.cjs').programmeCommand('interrupt --issue <n> --reason <why>');
-      return require('./landing-route.cjs').buildRefusal({ ...buildCapRead(context, parentDoc, deps, board().docs), issue, interruptStep, findStep: findCommand });
-    },
+    fixRoundPr: number => newBuildReader(context, deps).fixRoundPr({ issue, doc: context.store.read('child', issue).doc, number }),
+    buildRefusal: () => require('./landing-route.cjs').buildRefusal({ ready: readyRead(context, parentDoc, deps, board().docs), issue, findStep: findCommand }),
   });
   return skipped;
 }
@@ -620,7 +617,7 @@ function laneCapRefusal(context, parentDoc, { issue, role, step, next, fixRoundO
   if (!full) return;
   const { docs, board, cycles, unread } = full;
   const where = cloud ? ` (no controller settings are kept where this runs, as in the cloud sweep, so it uses Toolkit's default of ${live})` : '';
-  throw new ProgrammeError('LANE_CAP', `${role} not assigned: the lane cap${where} comes first, and every lane is in use (${cycles.length} of ${live}${cycles.length ? `: ${cycles.map(cycleText).join(', ')}` : ''}). A lane is held only by work that moves, whichever task it is on: a plan, build, fix round or review at work, checks that run, or a landing under way; a pull request that waits holds none${gateStart.noLaneText({ role, then: full.then, idle: state.waitingCycles(parentDoc, docs, board) })}${takeoverWork.unseenNote(context, docs, { deps, now: nowText(deps) })} The open-PR cap never frees a lane. Nothing running is stopped: wait for one of them to end or stop, or the owner raises the cap (toolkit governance, Live lanes).${gateStart.nextLaneText(state.lanePickRow(parentDoc, docs, board))}${fixRoundOf(state.jobsOf(gateStart.startedDoc(next, docs.get(issue))))}${unread} Nothing was written.`);
+  throw new ProgrammeError('LANE_CAP', `${role} not assigned: the lane cap${where} comes first, and every lane is in use (${cycles.length} of ${live}${cycles.length ? `: ${cycles.map(cycleText).join(', ')}` : ''}). A lane is held only by work that moves, whichever task it is on: a plan, build, fix round or review at work, checks that run, or a landing under way; a pull request that waits holds none${gateStart.noLaneText({ role, then: full.then, idle: state.waitingCycles(parentDoc, docs, board) })}${takeoverWork.unseenNote(context, docs, { deps, now: nowText(deps) })} Nothing running is stopped: wait for one of them to end or stop, or the owner raises the cap (toolkit governance, Live lanes).${gateStart.nextLaneText(state.lanePickRow(parentDoc, docs, board))}${fixRoundOf(state.jobsOf(gateStart.startedDoc(next, docs.get(issue))))}${unread} Nothing was written.`);
 }
 
 // For gateStart.refuseOutOfOrder: the tasks ahead of `issue` (state.tasksAhead), its queue number, what is at work on each task and the day.
@@ -642,28 +639,27 @@ function laneCapOf(context) {
 // The merge train's find as this computer runs it, by the installed copy's absolute path.
 function findCommand(args) { return new (require('../../../repo/scripts/toolkit-landing-commands.cjs').LandingCommands)().train('find', args); }
 
-function buildCapReader(context, deps) {
-  return new state.BuildCapReader({ reader: new state.ProgrammeGraphReader({ transport: context.transport, repository: context.repository }),
+function newBuildReader(context, deps) {
+  return new state.NewBuildReader({ reader: new state.ProgrammeGraphReader({ transport: context.transport, repository: context.repository }),
     binding: { ...context.binding, repository: context.repository }, now: nowText(deps) });
 }
 
-// The one live read of what a new G1 build waits on (BuildCapReader.read over every child document of
-// one store snapshot): { load, ready, skipped }. Assign and reopen refuse from it (refuseNewBuild), and
-// the merge train's `load` and `find` print it (buildLoadOf), so they can never disagree.
-function buildCapRead(context, parentDoc, deps, children = snapshotChildren(context, parentDoc)) {
-  return buildCapReader(context, deps).read({ parent: parentDoc, children });
+// The one live read of what a new G1 build waits on (NewBuildReader.read over every child document of
+// one store snapshot): the ready pull requests. Assign and reopen refuse from it (refuseNewBuild), and
+// the merge train's `ready` prints it (readyOf), so they can never disagree.
+function readyRead(context, parentDoc, deps, children = snapshotChildren(context, parentDoc)) {
+  return newBuildReader(context, deps).read({ parent: parentDoc, children });
 }
 
 // Every child of the parent as one store snapshot holds them.
 const snapshotChildren = (context, parentDoc, snapshot = context.store.readSnapshot()) => new Map(parentDoc.outcomes.map(outcome => [outcome.issue, context.store.snapshotDoc(snapshot, 'child', outcome.issue).doc]));
 
-// The open-PR cap's load for the repository at `root`, read only: landing-route.cjs loadReport of
-// buildCapRead, with the repository it is for. Throws GITHUB_GOVERNANCE_OFF where governance is off (no
-// cap there) and what the reads throw.
-function buildLoadOf(root, deps = {}) {
+// The ready pull requests of the repository at `root` and what each holds, read only: landing-route.cjs readyReport of
+// readyRead, with the repository it is for. Throws GITHUB_GOVERNANCE_OFF where governance is off (nothing is held
+// there) and what the reads throw.
+function readyOf(root, deps = {}) {
   const context = openContext({ command: 'show', 'repo-root': root }, deps);
-  const report = require('./landing-route.cjs').loadReport({ ...buildCapRead(context, readParent(context), deps), findStep: findCommand });
-  return { repository: context.repository, ...report };
+  return { repository: context.repository, ...require('./landing-route.cjs').readyReport({ ready: readyRead(context, readParent(context), deps), findStep: findCommand }) };
 }
 
 // A task's named slice starts only once no Toolkit copy here could refuse its document (programme-readers.cjs).
@@ -887,13 +883,13 @@ function cacheAttention(context, parentDoc, complete, deps = {}, docs = null) {
 const cacheTakeover = (context, parentDoc, deps) => (deps.rehearsal || (deps.originUrl && !deps.attentionDir) ? null : attentionCache.writeTakeover(context.repository, parentDoc, takeoverSteps.takeoverOf(parentDoc), nowText(deps), deps));
 
 // The lanes in use (live pull request cycles), the next tasks a free lane takes, the controller's chores, the held tasks and the builds, for the
-// turn-end check's free-lane, free build slot and working-chat halves (INT-TK421-1526): { lanes } or { lanes: null, lanesUnknown }. The board facts read the
+// turn-end check's free-lane and working-chat halves (INT-TK421-1526): { lanes } or { lanes: null, lanesUnknown }. The board facts read the
 // live gates' checkpoint journals from the store. Accepted gap: a native blocked-by is not read here (it needs a GitHub read per
 // task), so a pick blocked only that way is named; the controller's start reads the task first.
 function laneFacts(context, parentDoc, { map: docs, owed }, deps) {
   try {
     const board = new state.BoardFactsReader({ store: context.store, now: nowText(deps), owedMerged: owed }).facts(parentDoc, docs);
-    const { builds } = state.buildTasks(docs);
+    const builds = state.buildTasks(docs);
     const [blocked, working] = [state.blockedTasks(parentDoc, docs), [...docs].flatMap(([issue, doc]) => workingChats(doc, { parent: parentDoc, docs, board }).map(chat => ({ issue, ...chat, queue: queueNumbers.numberOf(parentDoc, issue) })))];
     return { lanes: { in_use: state.lanesInUse(parentDoc, docs, board), picks: takeoverWork.lanePicks(parentDoc, docs, board), chores: state.laneChores(parentDoc, docs, board, { limit: attentionCache.CHORES_LIMIT }),
       held: state.heldTasks(parentDoc, docs, board).slice(0, attentionCache.LANES_HELD_LIMIT), builds: builds.length > attentionCache.BUILDER_LIMIT ? null : builds, blocked: blocked.length > attentionCache.BUILDER_LIMIT ? null : blocked, working: working.length > attentionCache.BUILDER_LIMIT ? null : working } };
@@ -935,9 +931,9 @@ function cacheOwnerStep(context, parentDoc, issue, result, deps = {}) {
   attentionCache.patchOwnerSteps(context.repository, issue, steps, deps);
 }
 
-// Its build, pick and chats at work, so a gate given this turn takes its build slot and no list asks to close a chat bound again.
+// Its build, pick and chats at work, so a gate given this turn leaves the picks and no list asks to close a chat bound again.
 const workingChats = (...read) => state.workingChats(...read).map(({ session, frees }) => ({ session: attentionCache.gateSessionHash(session), frees }));
-const cacheLanes = (context, issue, doc, deps, part = {}) => attentionCache.patchLanes(context.repository, issue, { builds: state.buildTasks(new Map([[issue, doc]])).builds, started: state.jobsOf(doc).live().length > 0, working: workingChats(doc), ...part }, deps);
+const cacheLanes = (context, issue, doc, deps, part = {}) => attentionCache.patchLanes(context.repository, issue, { builds: state.buildTasks(new Map([[issue, doc]])), started: state.jobsOf(doc).live().length > 0, working: workingChats(doc), ...part }, deps);
 
 // Ends the failed turn records of this computer's chats that the task documents now prove settled. `docs` are those in hand
 // (issue -> document), another is read from the store; `returned` ({ issue, assignment, id, at_head }) is the return recorded just now.
@@ -1848,7 +1844,7 @@ const commands = {
     const parentDoc = readParent(context);
     const writer = requireParentHolder(context, parentDoc);
     // Reopening an accepted gate opens a new assignment of its role, or of the role --role names; sending a
-    // return back does not. The agent UAT hold and the open-PR cap read the role the new assignment will have.
+    // return back does not. The agent UAT hold and the ready pull request check read the role the new assignment will have.
     const again = { slice: args.slice ?? null, reason: args.reason, assignment: args.assignment || null, role: args.role || null, now: nowText(deps), forPr: args['for-pr'] ?? null };
     const child = context.store.read('child', args.issue).doc;
     const job = child ? state.reopenedJob(child, again) : MAIN;
@@ -2547,4 +2543,4 @@ if (require.main === module) {
   }
 }
 
-module.exports = Object.freeze({ queueOf, buildLoadOf, ownerDoneWhenBackfill, ownerParentHolder, ownerSettings, cloudLayoutFindings, parseArgs, traceArgs, passBudgetMs, sweepRequestCap, toolkitVersion, takeLock, lockState, defaultLockFile, againFile, LOCK_STALE_MS, LOCK_ABANDONED_MS, MAX_PASSES, openContext, commands, localCommands, formatReport, main, MergedSweepBindingReader });
+module.exports = Object.freeze({ queueOf, readyOf, ownerDoneWhenBackfill, ownerParentHolder, ownerSettings, cloudLayoutFindings, parseArgs, traceArgs, passBudgetMs, sweepRequestCap, toolkitVersion, takeLock, lockState, defaultLockFile, againFile, LOCK_STALE_MS, LOCK_ABANDONED_MS, MAX_PASSES, openContext, commands, localCommands, formatReport, main, MergedSweepBindingReader });

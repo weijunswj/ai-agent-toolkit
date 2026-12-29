@@ -10,6 +10,7 @@ const test = require('node:test');
 const state = require('../../skills/github-program-reconciler/scripts/programme-state.cjs');
 const cache = require('../../skills/github-program-reconciler/scripts/programme-attention-cache.cjs');
 const { freeSlots } = require('../scripts/toolkit-owed-landing-items.cjs');
+const { readyReport } = require('../../skills/github-program-reconciler/scripts/landing-route.cjs');
 const { governancePause } = require('../scripts/toolkit-owed-check-governance.cjs');
 const { LaneWorld, head } = require('./support/lane-world.cjs');
 
@@ -151,13 +152,13 @@ for (const [place, rows] of Object.entries(ROWS)) for (const [what, run, expecte
 
 // The turn-end check's own lines, from the lanes as its file keeps them.
 const lanesPart = (picks, working = [], inUse = 1) => cache.lanesOf({ in_use: inUse, picks: picks.map(entry => ({ pr: null, ...entry })), chores: { items: [], count: 0 }, held: [], builds: [], working, blocked: [] });
-const slots = (picks, live, ownerWait = []) => freeSlots({ cache: { lanes: lanesPart(picks), net: [] }, landing: { read: true, open: [], ownerWait }, governed: [], liveLanes: () => live, loadReport: () => ({ cap: 9, count: 1, held: [], line: 'Load' }) }).items[0]?.text ?? '';
+const slots = (picks, live, ownerWait = []) => freeSlots({ cache: { lanes: lanesPart(picks), net: [] }, landing: { read: true, open: [], ownerWait }, governed: [], liveLanes: () => live, report: () => readyReport({}) }).items[0]?.text ?? '';
 const LAND = { issue: 11, pr: 110, group: 0 }, BOTH = { ...LAND, landing: { prs: [{ issue: 11, pr: 110 }, { issue: 12, pr: 120 }], apart: [{ issue: 13, pr: 130, why: 'conflicts with main' }] } };
 for (const [what, text, says, unsaid] of [
   ['one lane free', () => slots([LAND, { issue: 6 }], 2), null, /#6/],
-  ['two lanes free, new work behind it', () => slots([LAND, { issue: 6 }, { issue: 7 }], 3), /#6 .*PR #110 of #11 lands first/, /#7/],
-  ['two of them that land together, two lanes free', () => slots([BOTH, { issue: 6 }, { issue: 7 }], 3), /#6 .*PR #110 of #11, PR #120 of #12 together in one merge train \(not with them: PR #130 of #13, conflicts with main\) land first/, /#7/],
-  ['two of them, one waiting for the owner since the last pass', () => slots([BOTH, { issue: 6 }, { issue: 7 }], 3, [110]), /#6 .*and PR #120 of #12 \(not with it: PR #130 of #13, conflicts with main\) lands first/, /#7|PR #110/],
+  ['two lanes free, new work behind it', () => slots([LAND, { issue: 6 }, { issue: 7 }], 3), /^1 lane free .*PR #110 of #11 lands first\): .*#6 /, /#7/],
+  ['two of them that land together, two lanes free', () => slots([BOTH, { issue: 6 }, { issue: 7 }], 3), /^1 lane free .*PR #110 of #11, PR #120 of #12 together in one merge train \(not with them: PR #130 of #13, conflicts with main\) land first\): .*#6 /, /#7/],
+  ['two of them, one waiting for the owner since the last pass', () => slots([BOTH, { issue: 6 }, { issue: 7 }], 3, [110]), /^1 lane free .*and PR #120 of #12 \(not with it: PR #130 of #13, conflicts with main\) lands first\): .*#6 /, /#7|PR #110/],
   ['one that turned out to wait for the owner since the last pass', () => slots([LAND, { issue: 6 }], 2, [110]), /#6/, /lands first/],
 ]) test(`a free lane is offered to new builds; not before a finished pull request: ${what}`, () => {
   if (says) assert.match(text(), says);

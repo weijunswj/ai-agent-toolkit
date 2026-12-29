@@ -84,7 +84,7 @@ function claimOf(words, { text, failed, at, orders = [] }) {
   return { session, epoch: said ? Number(said[2] ?? said[4]) : null, at, landed: said ? true : unsure ? null : false };
 }
 
-// What waits while the takeover has open steps: new plans and builds come last (free slots and lanes, freed tasks, assignments with no
+// What waits while the takeover has open steps: new plans and builds come last (free lanes, freed tasks, assignments with no
 // launch, gates to park, starts the app refused), and governance work and the findings that ask for a new start wait with them.
 // Reviews, fix rounds, landings, moved heads and agent UATs go on, so a ready line stays unless its next gate is a build,
 // and so does an entry its section marks `goesOn`: a review or a fix round.

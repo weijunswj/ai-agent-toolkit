@@ -13,8 +13,7 @@ const assert = require('node:assert/strict');
 const test = require('node:test');
 const state = require('../../skills/github-program-reconciler/scripts/programme-state.cjs');
 const { cycleText } = require('../../skills/github-program-reconciler/scripts/programme-lane-cycles.cjs');
-const { openPrLoad } = require('../../skills/github-program-reconciler/scripts/landing-route.cjs');
-const { OwnAccount } = require('../../skills/github-program-reconciler/scripts/own-account.cjs');
+const { ownPrs } = require('../../skills/github-program-reconciler/scripts/landing-route.cjs');
 const { LaneWorld, REPOSITORY, head } = require('./support/lane-world.cjs');
 
 const TASKS = [250, 260, 270, 300];
@@ -238,31 +237,22 @@ test('row 296: a blocked task that built the shared pull request keeps it, liste
   assert.deepEqual(lanes(), [['#250 PR #690'], []]);
 });
 
-test('red-first (row 296): the open-PR cap counts a build with no pull request beside the other task\'s that names both', () => {
+test('red-first (row 296): the other task\'s pull request that names both is never this build\'s own', () => {
   const w = world();
-  const account = new OwnAccount('someone', null);
-  const load = () => {
-    const { builds } = state.buildTasks(w.docs());
+  const own = () => {
     const open = [...w.github.prs.values()].map(pr => ({ number: pr.number, state: 'OPEN', head_repo: REPOSITORY, author: 'someone', branch: pr.branch, body: pr.body, created_at: pr.createdAt, train: [] }));
-    const read = list => state.buildLoad({ open, builds: list, blocked: [], repository: REPOSITORY, account });
-    // The turn-end check counts from its own file, which must carry the same.
-    assert.deepEqual(read(w.cached().builds), read(builds));
-    return [read(builds).prs, read(builds).builds];
+    const claims = state.referencedIssues(open, { repository: REPOSITORY });
+    return ownPrs(state.buildTasks(w.docs()).find(build => build.issue === 250), open.filter(pr => (claims.get(250) || []).includes(pr.number)));
   };
   w.gate(250, 'G1', 'g1-697');
   w.built(260, 690, { names: [250, 260] });
   w.pass(250, 690);
-  assert.deepEqual(load(), [[690], [250]]);
-  w.launched(250, 'g1-697');
-  assert.deepEqual(w.kept().lanes.builds.find(build => build.issue === 250).others, [690], 'a write on the task keeps what the whole read said');
+  assert.deepEqual(own(), []);
   // Its own pull request stands in for it.
   w.pr(697, [250]);
   w.back(250, 'g1-697', head(697));
   w.pass(250, 690, [697]);
-  assert.deepEqual(load(), [[690, 697], []]);
-  // Two builds and one pull request that names both tasks, which neither has returned on: it is one build's, not both's.
-  const pull = { number: 690, state: 'OPEN', head_repo: REPOSITORY, author: 'someone', branch: 'task/690', tasks: [250, 260] };
-  assert.equal(openPrLoad({ open: [pull], builds: [250, 260].map(issue => ({ issue, prs: [690] })), repository: REPOSITORY, isBot: () => false, account }).count, 2);
+  assert.deepEqual(own(), [697]);
 });
 
 test('red-first (row 296): a chat is said to free a lane exactly where its interrupt does', () => {

@@ -43,7 +43,7 @@ const tie = (job, number) => (job.open.has(number) ? TIES.findIndex(test => test
 // The failures it prevents: 16 lanes were counted while five chats worked, the rest finished or parked pull requests, so no start had
 // room; running builds on blocked tasks were counted nowhere, so a start went past the cap; and a pull request two tasks track went to
 // the lower task whoever built it.
-// `rules` are the programme's own readers of a task (programme-state.cjs): { isFinished, heldByTask, jobsOf, gateSessionOpen,
+// `rules` are the programme's own readers of a task (programme-state.cjs): { isFinished, reopened, heldByTask, jobsOf, gateSessionOpen,
 // reviewEnded, handOver, jobWork, assignmentRole }. `board` holds the board's facts (boardFacts).
 class LaneCycles {
   #rules;
@@ -80,14 +80,14 @@ class LaneCycles {
     return cycles.map(cycle => { const { aboard, ...rest } = cycle; return stands.get(cycle) ? { ...rest, moves: stands.get(cycle), train: aboard.pr } : rest; });
   }
 
-  // Every job of every unfinished task, lowest issue first, with what ties it to a pull request. `on` is the open pull
+  // Every job of every unfinished task, and of one given a gate again after it was completed, lowest issue first, with what ties it to a pull request. `on` is the open pull
   // request its gate at work is surely on: a builder's known one; for a review that of the build it reads, else the one its
   // task tracks, else the newest its gates worked on. A review of a build returned at a head nobody has read has none yet.
   #jobs(parent, docs, board) {
     const rules = this.#rules;
     return [...parent.outcomes].sort((a, b) => a.issue - b.issue).flatMap(outcome => {
       const doc = docs.get(outcome.issue);
-      if (!doc || rules.isFinished(outcome, doc)) return [];
+      if (!doc || (rules.isFinished(outcome, doc) && !rules.reopened(doc))) return [];
       const jobs = rules.jobsOf(doc);
       const { open } = jobs;
       const blocked = rules.heldByTask(outcome, doc, board).length > 0;

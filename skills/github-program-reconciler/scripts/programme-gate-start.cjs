@@ -10,7 +10,7 @@
 //      running cycle (a review, a fix round, a successor, a repeated order) adds no lane and passes. The later
 //      layers never get around it, and never free or add a lane.
 //   2. refuseOutOfOrder: the queue order, for a new plan or build.
-//   3. refuseNewBuild: the open-PR cap and ready pull requests, for G1 builds; fix rounds with --for-pr and
+//   3. refuseNewBuild: the task's own ready pull requests, for G1 builds; fix rounds with --for-pr and
 //      successors of a live G1 pass it.
 // Nothing is written here: the document and the live reads are passed in, and a refusal is thrown. The scripts
 // that start gates require this one, so it requires none of them back.
@@ -49,15 +49,14 @@ function refuseAssign(child, { assignment, role, supersede, forPr, slice = null,
   throw new ProgrammeError('READY_NOT_RECORDED', `#${issue}'s builder ${builder} has not returned READY (${gate.state}), so its review is not assigned yet.${spent ? ` Its return ${spent.return_id} was sent back (REOPEN) and no longer counts: the same head needs a second return, under a new ID.` : ''} Controller: record its READY return first (return --record ${spent ? '<new id>' : '<id>'} --issue ${issue} --assignment ${builder} --at-head ${spent?.at_head || '<sha>'}), then assign the G2; a reviewer parked with its builder is launched early but assigned at its go-ahead. To review without a return, interrupt the builder first (interrupt --issue ${issue}${sliceArg(slice)} --reason <why>).`);
 }
 
-// Layer 2 of the start check. A ready PR holds its own task's next build, and at the open-PR cap new builds
-// wait (INT-TK421-1643, INT-TK1467-1, landing-route.cjs buildRefusal): a new G1 build (assign, or reopening an
-// accepted gate into a G1) is refused while a ready pull request of that same task waits to land (LAND_FIRST)
-// or while the open task work is at the cap (OPEN_PR_CAP), naming the count and what to land; a ready PR of
-// another task holds nothing here. Nothing is written, and there is no
+// Layer 3 of the start check. A ready PR holds its own task's next build (INT-TK421-1643, INT-TK1467-1,
+// landing-route.cjs buildRefusal): a new G1 build (assign, or reopening an accepted gate into a G1) is refused while a
+// ready pull request of that same task waits to land (LAND_FIRST), naming what to land; a ready PR of another task holds
+// nothing here. How many builds run is the lane cap's alone (INT-TK1808-6). Nothing is written, and there is no
 // override. Never held by this layer (the lane cap still holds them): a G0 or G2, a fix round, main merge
-// or CI fix on the task's open pull request (`--for-pr <n>`, checked live by BuildCapReader fixRoundPr), and a successor that supersedes a G1 still being built
-// (SUCCESSOR_STATES: ASSIGNED or ACTIVE, a lost builder session) on the same open task, since it replaces a
-// build already counted. `again` is this start as a command without --for-pr, which a G0 or G2 is refused with. A G1 that returned (SUBMITTED) or waits on the owner (WAITING_OWNER) is no build
+// or CI fix on the task's open pull request (`--for-pr <n>`, checked live by NewBuildReader fixRoundPr), and a successor that supersedes a G1 still being built
+// (SUCCESSOR_STATES: ASSIGNED or ACTIVE, a lost builder session) on the same open task, since it replaces that
+// build. `again` is this start as a command without --for-pr, which a G0 or G2 is refused with. A G1 that returned (SUBMITTED) or waits on the owner (WAITING_OWNER) is no build
 // to replace: a new G1 over it is held like any other, or goes as a fix round with --for-pr. A read that
 // fails refuses the build (READ_FAILED); a G0 or G2 reads nothing. `fixRoundPr(number)` and `buildRefusal()`
 // make those live reads (programme.cjs refuseStart passes them in).
@@ -77,7 +76,7 @@ function refuseNewBuild({ role, forPr = null, successor = false, again }, { fixR
     refusal = buildRefusal();
   } catch (error) {
     if (!error.code || error.code === 'USAGE') throw error;
-    throw new ProgrammeError('READ_FAILED', `G1 build not assigned: the live read of the open PRs and task states did not finish (${error.code}), so the open-PR cap and the ready PRs could not be checked. Nothing was written; run it again.`);
+    throw new ProgrammeError('READ_FAILED', `G1 build not assigned: the live read of the open PRs and task states did not finish (${error.code}), so its ready PRs could not be checked. Nothing was written; run it again.`);
   }
   if (refusal) throw new ProgrammeError(refusal.code, refusal.message);
 }

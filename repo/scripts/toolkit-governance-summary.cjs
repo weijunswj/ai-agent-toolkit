@@ -791,7 +791,7 @@ function summaryRows(facts) {
   // The live lane cap, the most pull request cycles running at once (1 to 9), from this computer's controller settings
   // file (toolkit-controller-settings.cjs; Toolkit's default, 9, while there is none). The controller's start check
   // reads this same setting.
-  const lanesRow = (text, other) => tableRow('lanes', text, { other, does: require('../../skills/github-program-reconciler/scripts/landing-route.cjs').OPEN_PR_CAP });
+  const lanesRow = (text, other) => tableRow('lanes', text, { other });
   if (Number.isSafeInteger(facts.liveLanes) && facts.liveLanes > 0) add(lanesRow(status('ON', String(facts.liveLanes)), 'B. SET A NUMBER'), { change: { lanes: facts.maxLanes, say: lanesNumber(facts.maxLanes) } });
   else if (facts.liveLanes === 'unreadable') add(lanesRow(notRead('lanes', 'the controller settings file here cannot be used', 'this computer\'s controller settings file cannot be used'), '-'), { change: { say: 'the controller settings file on this computer cannot be used, and Toolkit never replaces it; tell your agent to look at it' } });
 

@@ -24,7 +24,7 @@ const ROUTE = `Route: host-verified ${stack.routes.BUILDER.model}/xhigh pin=owne
 const BUILDER = `Route: owner-claude BUILDER ${stack.routes.BUILDER.model}/high`;
 
 const REFUSED_GO = "Start sessions only on the user's own words to you here; this turn runs an automated event, another session's message, or the task another session gave you.";
-const SLOTS = 'Free build slots (read live from GitHub)';
+const SLOTS = 'Free lanes to fill (read live from GitHub)';
 const AGENT_UAT = 'Landed tasks whose agent UAT has not started';
 const MOVED = 'Pull requests whose head moved past their G2 PASS, with no review running (read live from GitHub)';
 const ONCE = /The app may refuse session starts in this turn \(it allows them in a turn the owner's own message opened and in a side-session event right after one\): call start_session once for each start named above; a refused one waits for the owner's next message \(the prompt hook lists it at the top of that turn, and this check stops asking for it\), so never call it again before then\./;
@@ -43,7 +43,7 @@ const refuse = (fx, title, lines, hoursAgo) => fx.call({ name: 'mcp__ccd_session
   input: { initiation: 'user_asked', title, prompt: [...lines, 'Do it.'].join('\n') } });
 const said = result => [result.output?.reason, result.output?.systemMessage].filter(Boolean).join('\n');
 
-// A controller chat whose latest turn opened `owner` (or not), with three free build slots in the pick order.
+// A controller chat whose latest turn opened `owner` (or not), with three free lanes in the pick order.
 function slotsCase(t, { owner = false, then = fx => fx } = {}) {
   const fx = opens(fixture(t).controller(), { owner: false, hoursAgo: 3 });
   then(fx);
@@ -56,23 +56,23 @@ function slotsCase(t, { owner = false, then = fx => fx } = {}) {
   return fx;
 }
 
-test('#2069 S2 G0 1 and 4: a free build slot whose start already waits is not asked for again', t => {
+test('#2069 S2 G0 1 and 4: a free lane whose start already waits is not asked for again', t => {
   // #6's G1 start was refused in an earlier turn the owner did not open, and still waits.
   const waits = fx => refuse(fx, 'G1 #6', ['Gate: G1', BUILDER, 'Assignment: g1-6-s1'], 2);
   const fx = slotsCase(t, { then: waits });
   const result = fx.run();
   assert.equal(result.outcome, 'BLOCK', JSON.stringify(result));
   const slots = sectionOf(result, SLOTS);
-  assert.match(slots, /3 build slots free: fill in the order lanes are taken: #9, then #11 \(a task that waits or is a controller chore is skipped\); #6 already waits to start at the owner's next message\n/);
-  assert.doesNotMatch(slots.split('\n')[1], /#14/, 'the waiting start keeps its slot');
-  // With every free slot's start waiting, nothing is owed: the owner's line names them, and the next task in queue order,
+  assert.match(slots, /3 lanes free \(6 in use, cap 9\): fill in the order lanes are taken: #9, then #11 \(a task that waits or is a controller chore is skipped\); #6 already waits to start at the owner's next message\n/);
+  assert.doesNotMatch(slots.split('\n')[1], /#14/, 'the waiting start keeps its lane');
+  // With every free lane's start waiting, nothing is owed: the owner's line names them, and the next task in queue order,
   // to be parked (#1808 row 245).
   const all = slotsCase(t, { then: fx2 => ['G1 #6', 'G1 #9', 'G1 #11'].reduce((acc, title) => refuse(acc, title, ['Gate: G1', BUILDER, `Assignment: g1-${title.slice(4)}-s1`], 2), fx2) });
   const quiet = all.run();
   assert.equal(sectionOf(quiet, SLOTS), '');
   assert.equal(quiet.outcome, 'REMINDED', JSON.stringify(quiet));
   assert.match(quiet.output.systemMessage, /^4 sessions start on your next message: G1 #6; G1 #9; G1 #11; the next gate by queue number, #14$/);
-  // Only a build's own start (G0 or G1) keeps a slot: a waiting agent UAT of #6 does not.
+  // Only a build's own start (G0 or G1) keeps a lane: a waiting agent UAT of #6 does not.
   const uat = slotsCase(t, { then: fx2 => refuse(fx2, 'Agent UAT #6', ['Agent UAT: #6', 'Assignment: uat-6'], 2) }).run();
   assert.match(sectionOf(uat, SLOTS), /fill in the order lanes are taken: #6, then #9, then #11 \(/);
 });
@@ -80,11 +80,11 @@ test('#2069 S2 G0 1 and 4: a free build slot whose start already waits is not as
 test('#2069 S2 G0 2 and 3: a start item in a turn the owner did not open asks for one call; in the owner\'s turn it is unchanged', t => {
   const automated = slotsCase(t).run();
   const slots = sectionOf(automated, SLOTS);
-  assert.match(slots, /Each free build slot is owed work: start one gate per free slot, the named tasks/);
+  assert.match(slots, /Each free lane is owed work: start one gate per free lane, the named tasks/);
   assert.doesNotMatch(slots, /this turn/);
   assert.match(automated.output.reason, ONCE);
   const owner = slotsCase(t, { owner: true }).run();
-  assert.match(sectionOf(owner, SLOTS), /Each free build slot is owed work: start one gate per free slot this turn, the named tasks/);
+  assert.match(sectionOf(owner, SLOTS), /Each free lane is owed work: start one gate per free lane this turn, the named tasks/);
   assert.doesNotMatch(owner.output.reason, ONCE);
 });
 
@@ -261,17 +261,18 @@ test('#2069 S2 G0 4: a free lane\'s pick whose start waits moves to the next pic
     opens(fx, { owner: false, hoursAgo: 0.5 }).writeTranscript().desktop();
     fx.lanes = { in_use: 2, picks: [{ issue: 6, pr: 60 }, { issue: 9, pr: null }, { issue: 11, pr: null }], chores: { items: [], count: 0 }, held: [] };
     fx.net([]);
-    fx.deps.liveLanes = () => 9;
+    fx.deps.liveLanes = () => 3;
     fx.github.mainContexts = GREEN_RUN;
     fx.github.addPr(60, { head: HEAD, contexts: GREEN_RUN, createdAt: iso(NOW - 2 * HOUR), files: ['repo/scripts/a.cjs'] });
     fx.github.addComment(60, { body: `Toolkit-G2: PASS ${HEAD} tier=RISKY\n${ROUTE}\nLows: 0\nMediums: 0`, association: 'OWNER' });
-    return sectionOf(fx.run(), 'Free lanes while a merge waits for the owner');
+    const result = fx.run();
+    return sectionOf(result, SLOTS) || sectionOf(result, 'Free lanes while a merge waits for the owner');
   };
-  assert.match(lane(fx => fx), /while PR #60 waits only for the owner's merge card: start #9, the lowest queue number that can start/);
-  assert.match(lane(fx => refuse(fx, 'G1 #9', ['Gate: G1', BUILDER, 'Assignment: g1-9-s1'], 2)), /start #11, the lowest queue number that can start/);
-  assert.match(lane(fx => refuse(fx, 'G1 #12', ['Gate: G1', BUILDER, 'Assignment: g1-12-s1'], 2)), /start #9, the lowest queue number that can start/);
+  assert.match(lane(fx => fx), /1 lane free \(2 in use, cap 3\): fill in the order lanes are taken: #9 \(/);
+  assert.match(lane(fx => refuse(fx, 'G1 #9', ['Gate: G1', BUILDER, 'Assignment: g1-9-s1'], 2)), /while PR #60 waits only for the owner's merge card: start #11, the lowest queue number that can start/);
+  assert.match(lane(fx => refuse(fx, 'G1 #12', ['Gate: G1', BUILDER, 'Assignment: g1-12-s1'], 2)), /are taken: #9 \(/);
   // PR 2106 G2d L5: a waiting start that names no task covers none.
-  assert.match(lane(fx => refuse(fx, 'Side job', ['Gate: none', 'Assignment: none'], 2)), /start #9, the lowest queue number that can start/);
+  assert.match(lane(fx => refuse(fx, 'Side job', ['Gate: none', 'Assignment: none'], 2)), /are taken: #9 \(/);
 });
 
 test('#2069 S2 G0 4: a task whose prerequisites cleared is not named while its start waits; a waiting start of another task does not hide it', t => {

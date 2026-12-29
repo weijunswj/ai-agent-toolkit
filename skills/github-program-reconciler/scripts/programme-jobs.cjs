@@ -428,7 +428,7 @@ class TaskJobs {
 
 // The open pull requests another builder made, for one job of one task: (issue, name) => [number], ascending, over every
 // task's jobs (Map: issue -> TaskJobs). The failure it prevents: a pull request that names two tasks stood in for the
-// build of the one that did not make it, so a build slot in use read as free.
+// build of the one that did not make it, so a takeover gave that build another's pull request.
 function builtByOthers(jobsByTask) {
   const made = [...jobsByTask].flatMap(([issue, jobs]) => jobs.names.map(name => ({ issue, name, built: [...jobs.worked(name).built].filter(number => jobs.open.has(number)) })));
   return (issue, name) => {
