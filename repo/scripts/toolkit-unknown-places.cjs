@@ -364,8 +364,11 @@ class UnknownPlaces {
       const ways = this.#ways(part.words);
       if (this.#commands.length + ways.length > MOST_COMMANDS) { this.#tooMany = true; break; }
       for (const names of ways) {
-        const words = from < 0 ? [] : plain.slice(from).map(word => ({ ...word, given: word.text, text: this.#filled(word, names) }));
-        const command = { part, bare, set, words, head: words[0]?.text ?? '', opened: part.words.filter(word => word.target).map(word => this.#filled(word, names)) };
+        // What equal words of this one way read: the names have one text each in it, and all values of the line are known by now.
+        const filled = new Map();
+        const fill = word => { if (!word.vars) return word.text; if (!filled.has(word.text)) filled.set(word.text, this.#filled(word, names)); return filled.get(word.text); };
+        const words = from < 0 ? [] : plain.slice(from).map(word => ({ ...word, given: word.text, text: fill(word) }));
+        const command = { part, bare, set, words, head: words[0]?.text ?? '', opened: part.words.filter(word => word.target).map(fill) };
         this.#commands.push(command, ...this.#byValue(command));
       }
     }
@@ -585,11 +588,16 @@ class UnknownPlaces {
       const read = name === ARGUMENT ? '[\\d@*]' : `${name}(?!\\w)`;
       return /^(?:for|select|set)$/.test(head) || TEXT_ONLY.test(head) || raw.includes('<<<') || new RegExp(`[^\\s'"]\\$\\{?${read}|\\$(?:${read}|\\{${read}\\})[^\\s'"]|\\$\\{${read}[^}]`).test(raw);
     };
+    if (!wild.size && !found.size) return '';
+    // The names that the text of each part reads, and those outside quotes. Named failure (#2366 row 83): read anew for each way that the
+    // loops fill one long command, they took 484 passes over it.
+    const texts = new Map();
     for (const { part, words, set, head } of this.#commands) {
       if (set || (TEXT_ONLY.test(head) && !part.sub)) continue;
-      const bare = readsOf(unquoted(part.raw));
+      if (!texts.has(part)) texts.set(part, [readsOf(part.raw), readsOf(unquoted(part.raw))]);
+      const [all, bare] = texts.get(part);
       // The shell around a script puts its own words into it (`bash -c "cat $1/x"`).
-      const name = [...readsOf(part.raw)].find(one => wild.has(one) && (bare.has(one) || wild.get(one) || (one === ARGUMENT && part.nests))) ?? [...bare].find(one => found.has(one) && leads(part.raw, one, words[0]?.text ?? ''));
+      const name = [...all].find(one => wild.has(one) && (bare.has(one) || wild.get(one) || (one === ARGUMENT && part.nests))) ?? [...bare].find(one => found.has(one) && leads(part.raw, one, words[0]?.text ?? ''));
       if (name) return this.#instead(name, wild.get(name) ?? '');
     }
     return '';
@@ -802,12 +810,12 @@ class UnknownPlaces {
     });
   }
 
-  // The words of a command that may name a file, with what its redirections open.
+  // The words of a command that may name a file, with what its redirections open, equal ones once.
   // What follows a $(...) stands in a part of its own there, and is no path from the root (`$(...)/../x`).
   #files({ part, words, head, opened }) {
     const tail = this.#text[part.at - 1] === ')' && /^[\\/]+\.\./.test(part.raw);
     const given = tail || MOVE.test(head) ? words.slice(1) : this.#unpicked(part, words, head);
-    return [...(TEXT_ONLY.test(head) ? [] : SpelledLine.places(given).map(({ text }) => text)), ...opened].flatMap(text => this.#spread(text)).flatMap(pathsOf);
+    return [...new Set([...(TEXT_ONLY.test(head) ? [] : SpelledLine.places(given).map(({ text }) => text)), ...opened])].flatMap(text => this.#spread(text)).flatMap(pathsOf);
   }
 
   // The words without a sed script or an awk program that only picks lines by a pattern with `..` in it.
@@ -947,7 +955,7 @@ class UnknownPlaces {
     for (const [at, { part, words: given, head }] of this.#commands.entries()) {
       // Bash makes words of braces before it runs any, so an option, a source or the program itself may stand in them. Braces
       // that are not read here may give any word.
-      const words = given.flatMap(word => { const [, ...made] = this.#spread(word.text); return made.length ? made.map(text => ({ ...word, text })) : [SPREADS.test(word.text) ? { ...word, text: ANY, lost: true } : word]; });
+      const words = given.flatMap(word => { if (!word.text.includes('{')) return word; const [, ...made] = this.#spread(word.text); return made.length ? made.map(text => ({ ...word, text })) : [SPREADS.test(word.text) ? { ...word, text: ANY, lost: true } : word]; });
       // It may stand behind another program (`env mv`, `git mv`, `xargs cp`).
       const first = TEXT_ONLY.test(head) ? -1 : words.findIndex(({ text }) => BRINGS.test(text));
       const program = first < 0 ? '' : namesOf(words[first].text).at(-1).replace(/\.exe$/i, '');

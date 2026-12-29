@@ -897,6 +897,22 @@ for (const [what, lines] of Object.entries(LONG)) {
   });
 }
 
+// Red before (#2366 row 83): what one command reads was read anew for each of the 484 ways that two loops fill it. These are counts of plain
+// passes over the line, some 14,000, 400 and 2,500 before, and 2,000, 100 and 430 since.
+test('a long command in two loops takes few passes over the line for each way', t => {
+  const c = computer(t);
+  const inLoops = (front, body, back = '') => `${front}for a in ${many(22, at => `a${at}`)}; do for b in ${many(22, at => `b${at}`)}; do ${body}; done; done${back}`;
+  for (const [what, line, maxPasses] of [
+    ['equal words that name files', inLoops('', `cat ${'$a/$b '.repeat(1365)}`), 5000],
+    ['the names that a command reads', inLoops("W='x*'; ", `cat $a/$b ${"''".repeat(4096)}`), 240],
+    ['the inputs of a block', inLoops('', `{ read S; } <<<$a$b ${many(400, at => `<<<$'${at} $c $c $c'`)}`, '; cat $S/x'), 1200],
+  ]) {
+    const read = hostile.pace(text => c.run(['', 'bash', 'work', text]), line, { maxPasses });
+    assert.ok(read.ok, `${what}: ${read.message}`);
+    t.diagnostic(`${what}: ${read.message}`);
+  }
+});
+
 // Red before (PR 2453): the value was followed once for each time that it is named, so every link of such a chain made the check twice as
 // long, and one of 24 links, some 400 characters, outlasted the hook.
 test('values that each name the one before twice are read in step with their number', t => {
