@@ -101,6 +101,15 @@ test('red-first (#2366 row 86): a folder check that never ends holds the line in
   assert.match(codex.text, /the check did not finish within 110 seconds/);
 });
 
+// Such a line is longer than Toolkit reads, so the folder check has no answer either. Codex's hook refuses every one for its
+// length, and both hooks refuse one with too many braces to read.
+test('red-first (#2366 row 86): a line too long to read is held where it may reach the folder, and runs elsewhere', async t => {
+  const at = place(t);
+  const long = `echo ${'x'.repeat(1 << 20)}`;
+  const [held, moved, went] = await Promise.all([`${long}; cat /proc/self/cwd/x`, `cd uplink; ${long}`, long].map(line => ask('claude', at, line)));
+  assert.deepEqual([held.decision, moved.decision, went.decision], ['deny', 'deny', 'allow']);
+});
+
 test('with the screen gone too, every shell call but a plain git read is held, and no other call', async t => {
   const at = place(t);
   const how = { how: 'unloaded' };

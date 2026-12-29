@@ -8,8 +8,9 @@
 //
 // The rule: such a line still runs only if it starts outside Toolkit's folder, each move in it is a plain `cd` to a full
 // path that is written out and is neither in Toolkit's folder nor above it, and it holds none of SIGNS.
-// It is never narrower than the check: a test asks both about each line the check's own tests refuse. It is wider, so it
-// is only asked after a failure, and by Codex's hook to choose the lines that are decided in a process of their own.
+// It is never narrower than the check, but for a line that the check refuses only for its size: the test computer
+// (tests/support/toolkit-folder-computer.cjs) asks both about each line the check's own tests refuse. It is wider, so it is
+// only asked after a failure, and by Codex's hook to choose the lines that are decided in a process of their own.
 // A line that names Toolkit's folder plainly may run, as with a check that works: setup, which repairs it, is one. What
 // names its saved files is held by the merge hold's and the hooks' own screens.
 // It loads nothing but Node's own modules, since any other file may be what failed, and each test reads the text once.
