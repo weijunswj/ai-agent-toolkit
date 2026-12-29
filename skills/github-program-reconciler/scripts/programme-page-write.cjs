@@ -555,7 +555,8 @@ class PageWriter {
   // edit on has held it, goes back on the page (`due`). Whatever else may be lost is not written, only said (`named`).
   unproved({ body, edits }, changes) {
     const run = new PageRun({ change: changes[0], outside: this.outside }), pages = []; // the pages the next write may be made from, oldest first
-    let latest = [], sure = [], top = false;
+    // What the edit that brought the change in replaced: `sure` where it is the first write of a run, `top` while it is the newest edit.
+    let latest = [], covered = [], sure = [], top = false;
     const holds = (text, change = changes[0]) => { try { return change(text) === text; } catch { return false; } };
     // Whether nothing was left to do on this page: an edit made there is a person's.
     const settled = (text, change) => holds(text, change) && run.lost(text).every(edit => edit.seen);
@@ -577,7 +578,7 @@ class PageWriter {
         const since = edits.slice(at + 1, write.base), undone = settled(under, write.change) || textsOf(since).some(between => solid(between) === solid(text));
         if (!undone || (run.mine.length && (!since.length || Date.parse(edits[at].at) - Date.parse(since.at(-1).at) <= SETTLE_MS))) {
           latest = run.took(this.between(edits, at, write.base).filter(edit => !run.mine.includes(edit.text)));
-          if (latest.length && !run.mine.length && write.change === changes[0] && brought(at)) [sure, top] = [latest, at === 0];
+          if (latest.length && brought(at)) [covered, sure, top] = [latest, run.mine.length || write.change !== changes[0] ? [] : latest, at === 0];
           run.mine.push(text);
         }
       }
@@ -586,9 +587,9 @@ class PageWriter {
       if (run.mine.at(-1) !== text) latest = [];
       pages.push({ at, writes: run.writer(page, changes, latest) });
     }
-    // One in doubt may be a person's as it reads on the page under it. That is told while the write over it is the newest edit, and where
-    // the edit that brought the change in replaced one that only took lines off. Else it reads as another command's older page.
-    const person = edit => edit.stale && (edit.over === edits[0].id || (sure.includes(edit) && !(edit.plain.came || []).length));
+    // One in doubt may be a person's as it reads on the page under it. That is told of what the edit that brought the change in replaced,
+    // while that is the newest edit or where the one in doubt only took lines off. Else it reads as another command's older page.
+    const person = edit => edit.stale && covered.includes(edit) && (top || !(edit.plain.came || []).length);
     const kept = (edit, text) => run.held(edit, text) && (!person(edit) || edit.plain.onto(text) === text);
     const off = run.replaced.filter(edit => !textsOf(edits.slice(0, edits.findIndex(({ id }) => id === edit.over) + 1)).some(text => kept(edit, text)));
     let due = off.filter(edit => sure.includes(edit) && !edit.doubt && !sure.slice(sure.indexOf(edit)).some(newer => newer.stale && !run.held(edit, newer.text)));
