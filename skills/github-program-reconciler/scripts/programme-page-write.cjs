@@ -586,12 +586,14 @@ class PageWriter {
       if (run.mine.at(-1) !== text) latest = [];
       pages.push({ at, writes: run.writer(page, changes, latest) });
     }
-    const off = run.replaced.filter(edit => !textsOf(edits.slice(0, edits.findIndex(({ id }) => id === edit.over) + 1)).some(text => run.held(edit, text)));
+    // One in doubt is held only where the page has it as it reads on the page under it, too: which of the two it was cannot be told.
+    const kept = (edit, text) => run.held(edit, text) && (!edit.stale || edit.plain.onto(text) === text);
+    const off = run.replaced.filter(edit => !textsOf(edits.slice(0, edits.findIndex(({ id }) => id === edit.over) + 1)).some(text => kept(edit, text)));
     let due = off.filter(edit => sure.includes(edit) && !edit.doubt && !sure.slice(sure.indexOf(edit)).some(newer => newer.stale && !run.held(edit, newer.text)));
     // While that very edit is the newest, the page under it is taken as a run takes the one under its own last write, but for one with a
     // block there twice: no row command draws a block.
     const twice = sure.some(edit => (edit.plain.came || []).some(line => MARK.test(line.slice(1))));
-    const below = () => (top && !twice && sure.every(edit => due.includes(edit) || run.held(edit, body)) ? sure : []);
+    const below = () => (top && !twice && sure.every(edit => due.includes(edit) || kept(edit, body)) ? sure : []);
     // One that finds no place on the page is only said.
     for (let left = [null]; left.length; due = due.filter(edit => !left.includes(edit))) { const back = Object.assign(Object.create(run), { replaced: due }); left = back.lost(run.through(back.mend({ body, edits }, below()))); }
     return { due, latest: below(), named: off.filter(edit => !due.includes(edit)).flatMap(edit => run.said(edit, edits)) };
