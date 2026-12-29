@@ -1079,6 +1079,99 @@ const UNKNOWN = [
   ['a step up behind `&&`', 'X=a; X=b; cd /tmp && cd r 2>$X && cd .. && cd .. && ls', ROOT, ROOT],
   ['a step up behind `&&`', 'X="cd .."; cd /tmp && cd r && $X && cd ..', ROOT, ROOT],
   ['a step up behind `&&`', 'cd /tmp && cd r && [[ -d x ]] && cd ..', ROOT, '+'],
+  ['a chain behind a move that is not seen', 'P="cd .."; cd /usr && $P && cd usr && cd .. && ls c/Users', '+', ROOT],
+  ['a chain behind a move that is not seen', 'P="cd .."; cd /usr && $P && ls c/Users', '+', ROOT],
+  ['a chain behind a move that is not seen', 'P="cd .."; cd /usr && $P && cat proc/self/cwd/x', '+', '-'],
+  ['a chain behind a move that is not seen', 'P="cd .."; cd /usr && ${P} && cat dev/fd/3', '+', '-'],
+  ['a chain behind a move that is not seen', 'P="pushd .."; cd /usr; command $P; cat proc/self/cwd/x', '+', '-'],
+  ['a chain behind a move that is not seen', 'Q=..; P="cd $Q"; cd /usr && $P && cat proc/self/cwd/x', '+', '-'],
+  ['a chain behind a move that is not seen', 'P="cd -P"; $P; ls .ai*', '+', '-'],
+  ['a chain behind a move that is not seen', 'for P in ls "cd .."; do cd /usr; $P; cat proc/self/cwd/x; done', '+', '-'],
+  ['a chain behind a move that is not seen', 'P="cd .."; cd /usr && "$P" && cd usr && cd .. && cat proc/self/cwd/x', '+', '-'],
+  ['a chain behind a move that is not seen', 'P="cd .."; cd /usr && eval "$P" && cd usr && cd .. && cat proc/self/cwd/x', '+', '-'],
+  ['a chain behind a move that is not seen', 'cd /usr && $1 && cd usr && cd .. && cat proc/self/cwd/x', '+', '-'],
+  ['a chain behind a move that is not seen', 'cd /usr && $(cat x) && cd usr && cd .. && cat proc/self/cwd/x', '+', '-'],
+  ['a chain behind a move that is not seen', 'cd /usr && . ./f && cd usr && cd .. && cat proc/self/cwd/x', '+', '-'],
+  ['a chain behind a move that is not seen', 'cd /usr && source f && cd usr && cd .. && cat proc/self/cwd/x', '+', '-'],
+  ['a chain behind a move that is not seen', 'cd /usr && popd && cd usr && cd .. && cat proc/self/cwd/x', '+', '-'],
+  ['a chain behind a move that is not seen', 'cd /usr && cd lib && mapfile -t -C "cd ..;:" -c 1 A < f && cd .. && cat proc/self/cwd/x', '+', '-'],
+  ['a chain behind a move that is not seen', 'cd /usr && cd lib && readarray -tC "cd ..;:" -c1 A < f && cd .. && cat proc/self/cwd/x', '+', '-'],
+  ['a chain behind a move that is not seen', 'O=-C; cd /usr && cd lib && mapfile $O "cd ..;:" A < f && cd .. && cat proc/self/cwd/x', '+', '-'],
+  ['a chain behind a move that is not seen', 'cd /usr && cd lib && mapfile $O "cd ..;:" A < f && cd .. && cat proc/self/cwd/x', '+', '-'],
+  ['a chain behind a move that is not seen', 'cd /usr && . ./f; cd /nope; cd usr && cd .. && cat proc/self/cwd/x', '+', '-'],
+  ['a chain behind a move that is not seen', 'cd /usr && . ./f; (cd /tmp) && cd usr && cd .. && cat proc/self/cwd/x', '+', '-'],
+  ['a chain behind a move that is not seen', 'cd /usr && . ./f; cd /tmp & cd usr && cd .. && cat proc/self/cwd/x', '+', '-'],
+  ['a chain behind a move that is not seen', 'cd /usr && . ./f && ! cd /nope && cd usr && cd .. && cat proc/self/cwd/x', '+', '-'],
+  ['a chain behind a move that is not seen', 'cd /usr && . ./f && cd /tmp && . ./f && cd usr && cd .. && cat proc/self/cwd/x', '+', '-'],
+  ['a chain behind a move that is not seen', 'cd /usr && . ./f && cd "$(cat x)" && cd usr && cd .. && cat proc/self/cwd/x', '-', '-'],
+  ['a chain behind a move that is not seen', 'P="cd ..;ls"; cd /usr && eval $P && cd usr && cd .. && cat proc/self/cwd/x', '+', '-'],
+  ['a chain that is sure again', '. ./env.sh && cd /tmp && cd r && cd ..', '+', '+'],
+  ['a chain that is sure again', '. ./env.sh; cd /tmp && cd r && cd ..', '+', '+'],
+  ['a chain that is sure again', 'P="npm ci"; cd /tmp && $P && cd /tmp/r && cd s && cd ..', '+', '+'],
+  ['a chain that is sure again', 'P=ls; $P && cd /tmp && cd r && cd ..', '+', '+'],
+  ['a chain that is sure again', 'cd /tmp && cd r && cd .. && . ./env.sh', '+', '+'],
+  ['a chain that is sure again', '. ./env.sh && cd sub && npm ci && cd .. && ls', '+', '+'],
+  ['a chain that is sure again', 'P="cd ../far"; $P && ls', '+', '+'],
+  ['a chain that is sure again', 'PY="python -X utf8"; cd /tmp && $PY a.py && ls', '+', '+'],
+  ['a chain that is sure again', 'P="echo ../x"; cd /tmp && $P', '+', '+'],
+  ['a chain that is sure again', 'P="cd .."; cd /usr && S=$P && ls', '+', '+'],
+  ['a chain that is sure again', 'cd /tmp && cd r && mapfile -t -c 1 A < f && cd ..', '+', '+'],
+  ['a chain that is sure again', 'cd /usr && mapfile -t -C "cd ..;:" A < f && cd /tmp && cd r && cd ..', '+', '+'],
+  ['a list beside other values', 'declare -A H=([a]=1 [b]=2 [c]=3); echo "$q $r $s $t $u $v $w $x"; git show ${H[a]}', '-', '+'],
+  ['a list beside other values', 'declare -A H=([a]=1 [b]=2 [c]=3 [d]=4 [e]=5 [f]=6); echo "$q $r $s $t $u"; git show ${H[a]}', '-', '+'],
+  ['a list beside other values', 'declare -A H=([a]=sub [b]=inlink); read x y < t; cat "$x/$y/z"; git show ${H[a]}', '-', '-'],
+  ['a list beside other values', 'declare -A H=([a]=sub [b]=inlink); for x in "${H[@]}"; do cat $x/$(basename y)/z; done', '-', '-'],
+  ['a list whose items a word reads many times', 'declare -A H=([a]=1 [b]=2 [c]=3 [d]=4 [e]=5 [f]=6); read q r s t u < f.txt; echo "$q $r $s $t $u"; git show ${H[a]}', '-', '+'],
+  ['a list whose items a word reads many times', 'declare -A H=([a]=1 [b]=2 [c]=3 [d]=4 [e]=5 [f]=6); git log "${H[a]} ${H[b]} ${H[c]} ${H[d]} ${H[e]} ${H[f]}"', '-', '+'],
+  ['a list whose items a word reads many times', 'declare -A H=([a]=1 [b]=2 [c]=3 [d]=4 [e]=5 [f]=6); git log "${H[a]}/${H[b]}/${H[c]}/${H[d]}/${H[e]}"', '-', '-'],
+  ['a list whose items a word reads many times', 'declare -A H=([a]=sub/to [b]=link/x [c]=3 [d]=4 [e]=5 [f]=6); cat "${H[a]}${H[c]} ${H[b]}${H[c]} ${H[c]} ${H[c]}"', '-', '-'],
+  ['a copy with its options or sources joined', 'cp -at. sub/inlink; cat inlink/x', '+', '+'],
+  ['a copy with its options or sources joined', 'cp -at. sub/inlink; cd inlink; ls', '+', '-'],
+  ['a copy with its options or sources joined', 'cp -at. sub/inlink; cat inlink/../x', '+', '-'],
+  ['a copy with its options or sources joined', 'cp -a {sub/inlink,clean} .; cat inlink/../x', '+', '-'],
+  ['a copy with its options or sources joined', 'cp -a {sub/inlink,clean} .; cd inlink; ls', '+', '-'],
+  ['a copy with its options or sources joined', 'cp -a {sub/inlink,.}; cat inlink/../x', '+', '-'],
+  ['a copy with its options or sources joined', 'cp {-a,sub/inlink} .; cat inlink/../x', '+', '-'],
+  ['a copy with its options or sources joined', 'cp -a sub/{inlink,x} .; cat inlink/../x', '+', '-'],
+  ['a copy with its options or sources joined', 'cp -a sub/inlin{k..k} .; cat inlink/../x', '+', '-'],
+  ['a copy with its options or sources joined', 'cp -a {{sub/inlink,b},clean} .; cat inlink/../x', '+', '-'],
+  ['a copy with its options or sources joined', 'cp -a {clean,"sub/inlink"} .; cat inlink/../x', '+', '-'],
+  ['a copy with its options or sources joined', 'mv {sub/inlink,x} .; cat inlink/../x', '+', '-'],
+  ['a copy with its options or sources joined', 'cp --arch sub/inlink .; cat inlink/../x', '+', '-'],
+  ['a copy with its options or sources joined', 'cp -at. clean; cat clean/x', '+', '+'],
+  ['a copy with its options or sources joined', 'cp -a {clean,README.md} .; cat clean/x', '+', '+'],
+  [`a wildcard given by a loop's input, printf or set`, `while read S; do cat $S/x; done <<< 'inl*'`, '+', '-'],
+  [`a wildcard given by a loop's input, printf or set`, `while read -r S T; do cat $T/x; done <<< 'x inl*'`, '+', '-'],
+  [`a wildcard given by a loop's input, printf or set`, `{ read S; cat $S/x; } <<< 'inl*'`, '+', '-'],
+  [`a wildcard given by a loop's input, printf or set`, `(read S; cat $S/x) <<< 'inl*'`, '+', '-'],
+  [`a wildcard given by a loop's input, printf or set`, `if read S; then cat $S/x; fi <<< 'inl*'`, '+', '-'],
+  [`a wildcard given by a loop's input, printf or set`, `while read S; do cat "$S/x"; done <<< 'inl*'`, '+', '+'],
+  [`a wildcard given by a loop's input, printf or set`, `while read S; do cat $S/x; done <<< 'a b'`, '+', '+'],
+  [`a wildcard given by a loop's input, printf or set`, `printf -v S 'inl*'; cat $S/x`, '+', '-'],
+  [`a wildcard given by a loop's input, printf or set`, `printf -vS 'inl*'; cat $S/x`, '+', '-'],
+  [`a wildcard given by a loop's input, printf or set`, `printf -v S %s 'inl*'; cat $S/x`, '+', '-'],
+  [`a wildcard given by a loop's input, printf or set`, `printf -v S 'inl%s' '*'; cat $S/x`, '+', '-'],
+  [`a wildcard given by a loop's input, printf or set`, `printf -v S '%*s' 5 ''; cat $S/x`, '+', '+'],
+  [`a wildcard given by a loop's input, printf or set`, `printf -v S 'a%s' b; cat $S/x`, '+', '+'],
+  [`a wildcard given by a loop's input, printf or set`, `set -- 'inl*'; cat $1/x`, '+', '-'],
+  [`a wildcard given by a loop's input, printf or set`, `set -- 'inl*'; cat $@`, '+', '-'],
+  [`a wildcard given by a loop's input, printf or set`, `set -- 'inl*'; cat $*`, '+', '-'],
+  [`a wildcard given by a loop's input, printf or set`, 'set \'inl*\'; cat ${1}/x', '+', '-'],
+  [`a wildcard given by a loop's input, printf or set`, `set -- a 'inl*'; shift; cat $1/x`, '+', '-'],
+  [`a wildcard given by a loop's input, printf or set`, `set -- 'inl*'; S=$1; cat $S/x`, '+', '-'],
+  [`a wildcard given by a loop's input, printf or set`, `set -- 'inl*'; S=$@; cat $S/x`, '+', '-'],
+  [`a wildcard given by a loop's input, printf or set`, `set -- 'inl*'; cat "$1/x"`, '+', '+'],
+  [`a wildcard given by a loop's input, printf or set`, 'set -- a b; cat $1/x', '+', '+'],
+  ['a script that a shell reads from its input', `D=sub; sh <<< 'cd $D'`, '+', '-'],
+  ['a script that a shell reads from its input', `D=sub; bash <<< 'cd $D; ls'`, '+', '-'],
+  ['a script that a shell reads from its input', `D=sub; sh <<< 'cd "$D"; ls'`, '+', '-'],
+  ['a script that a shell reads from its input', `D=sub; bash -s <<< 'cd $D'`, '+', '-'],
+  ['a script that a shell reads from its input', 'D=sub; sh <<< "cd $D"', '+', '+'],
+  ['a script that a shell reads from its input', `export D=sub; sh <<< 'cd $D'`, '+', '-'],
+  ['a script that a shell reads from its input', `sh <<< 'D=sub; cd $D; ls'`, '+', '+'],
+  ['a script that a shell reads from its input', `sh <<< 'ls clean'`, '+', '+'],
+  ['a script that a shell reads from its input', `D=sub; cat <<< 'cd $D'`, '+', '+'],
+  ['a script that a shell reads from its input', `. ./env.sh <<< 'ls clean'`, '+', '+'],
   // ---- A value that may not be set by then
   ['a value that may not be set by then', '(D=sub); cd $D; ls', '+', '-'],
   ['a value that may not be set by then', 'false && D=sub; cd $D; ls', '+', '-'],
@@ -1204,6 +1297,9 @@ test('a step up out of a folder in the root is refused off Windows only where th
   const links = /^[\\/](?:bin|var[\\/]run)$/;
   t.mock.method(fs, 'lstatSync', (place, ...rest) => (/^[\\/](?:bin|usr|var)(?:[\\/][a-z]+)?$/.test(String(place)) ? { isSymbolicLink: () => links.test(String(place)), isDirectory: () => !links.test(String(place)) } : lstat(place, ...rest)));
   assert.equal(ask(['cat /var/run/../proc/self/cwd/x', 'cd /var/run; cat ../x', 'cd /var; cat run/../x', 'cd /var; cd run; cat ../x', 'ls /b*/../home', 'ls /{bin,usr}/../home', 'ls /{usr,var/run}/../x', 'ls /$X/../home', 'ls /$(echo bin)/../home', 'ls "/$(echo bin)/../home"']), '----------');
+  // A wildcard further up may stand for a folder that holds one. Red before: only the last name counted.
+  assert.equal(ask(['ls /v*/run/..', 'cat /v?r/run/../x', 'cat /[v]ar/run/../x', 'cd /v* && cat run/../x', 'cat /{v,b}*/run/../x', 'cat /$X/run/../x', 'cat </v*/run/../x', 'cat --file=/v*/run/../x', 'cat /v*/log/../run/../x', 'ls; cat /*/run/../x']), '----------');
+  assert.equal(ask(['ls /v*/run', 'cat /v*/run/x', 'cat /v*/log/a/../x']), '+++');
   assert.equal(ask(['cat /var/log/../x', 'cd /var/log; cat ../x', 'cat /usr/bin/../lib/x', 'ls /b*/x', 'ls /{usr,var/log}/x', 'cat /var/run/x', "sed -n '/..\\/x/p' a.mjs"]), '+++++++');
 });
 
@@ -1260,10 +1356,28 @@ test('a link or folder that cannot be looked up is not known, so the line is ref
   t.mock.method(fs.realpathSync, 'native', failsAt(fs.realpathSync.native, 'again'));
   assert.deepEqual(lines.slice(1, 2).map(ask), ['-']);
   t.mock.restoreAll();
-  const item = ['H=([a]=again); cat clean/${H[a]}'];
-  assert.deepEqual(item.map(ask), ['+']);
+  const item = ['H=([a]=again); cat clean/${H[a]}', `H=([a]=1 [b]=2 [c]=3 [d]=4 [e]=5 [f]=6); cat "clean/${['a', 'b', 'c', 'd', 'e', 'f'].map(key => `\${H[${key}]}`).join(' ')}"`];
+  assert.deepEqual(item.map(ask), ['+', '+']);
   t.mock.method(fs.realpathSync, 'native', failsAt(fs.realpathSync.native, 'again'));
-  assert.deepEqual(item.map(ask), ['-']);
+  assert.deepEqual(item.slice(0, 1).map(ask), ['-']);
+  t.mock.restoreAll();
+  t.mock.method(fs, 'lstatSync', failsAt(fs.lstatSync, 'again'));
+  assert.deepEqual(item.slice(0, 1).map(ask), ['-']);
+  t.mock.restoreAll();
+  t.mock.method(fs, 'readdirSync', failsAt(fs.readdirSync, 'clean'));
+  assert.deepEqual(item.slice(1).map(ask), ['-']);
+});
+
+// Red before: a line near the limit asked for the way through its links of each place that is not there, for 0.7 to 1.5 s.
+test('a list whose items make nearly too many paths is answered with few looks at the disk', t => {
+  const c = computer(t);
+  const list = length => `H=(${Array.from({ length }, (_, at) => `[k${at}]=v${at}`).join(' ')})`;
+  const real = t.mock.method(fs.realpathSync, 'native');
+  for (const line of [`${list(17)}; cat a\${H[k1]}b\${H[k2]}c\${H[k3]}`, `${list(3)}; cat sub/${'\${H[k1]}/'.repeat(6)}x`]) {
+    real.mock.resetCalls();
+    assert.equal(c.run(['', 'bash', 'work', line]), '', line.slice(0, 40));
+    assert.ok(real.mock.callCount() < 100, `${real.mock.callCount()} looks`);
+  }
 });
 
 test('Codex runs the same Bash lines, and PowerShell keeps its own rules', (t) => {
@@ -1281,9 +1395,12 @@ test('a line with more loops, commands or moved names than Toolkit follows is re
   for (const line of [`for a in ${list(600, at => `a${at}`).join(' ')}; do cat $a; done`, `for a in ${list(400, at => `a${at}`).join(' ')}; do ${'cat $a; '.repeat(20)}done`, list(300, at => `mv a${at} b${at}`).join('; ')]) assert.notEqual(c.run(['', 'bash', 'work', line]), '', line.slice(0, 40));
   assert.equal(c.run(['', 'bash', 'work', `for a in ${list(400, at => `a${at}`).join(' ')}; do cat $a; done`]), '');
   // The items of a list are put in the place of each value in a word: 30 for each of two is few, 30 for each of three is not, nor many such words.
+  // Parted by spaces, they are few.
   const items = `H=(${list(30, at => `[k${at}]=v${at}`).join(' ')})`;
   assert.equal(c.run(['', 'bash', 'work', `${items}; ${'echo "$a $b"; '.repeat(40)}cat \${H[k1]}`]), '');
-  for (const many of ['echo "$a $b $c"', list(40, at => `echo "x${at} $a $b"`).join('; ')]) assert.notEqual(c.run(['', 'bash', 'work', `${items}; ${many}; cat \${H[k1]}`]), '', many.slice(0, 40));
+  const [read, reads] = ['${H[k1]}${H[k2]}${H[k3]}', list(40, at => `echo "x${at}\${H[k1]}\${H[k2]}"`).join('; ')];
+  for (const many of [`echo "${read}"`, reads]) assert.match(c.run(['', 'bash', 'work', `${items}; ${many}; cat \${H[k1]}`]), /make more paths in this line than Toolkit looks up/, many.slice(0, 40));
+  for (const few of [read, reads].map(many => many.replaceAll('}$', '} $'))) assert.equal(c.run(['', 'bash', 'work', `${items}; echo ${few}; cat \${H[k1]}`]), '', few.slice(0, 40));
   // A key of many values in one another is read once, from its front.
   assert.notEqual(c.run(['', 'bash', 'work', `H=([a]=1); ls "\${H[${'$00'.repeat(4000)}"; ls ~/\${H[a]}`]), '');
   // Each name and link is looked up once, so a line that copies the same folders many times stays quick.
