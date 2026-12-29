@@ -399,7 +399,7 @@ class ReplacedEdit {
 // it found it (`first`). A run that writes, one that puts a drawn page's edits back, and one that was cut off are read by the same rules.
 class PageRun {
   constructor({ change = text => text, first = '', outside }) {
-    Object.assign(this, { first, outside, replaced: [], mine: [], keys: new Map() });
+    Object.assign(this, { first, outside, replaced: [], mine: [], keys: new Map(), rows: new Map() });
     const made = new Map();
     // What others changed is read with this change made, but not the numbers it gives rows: another row before it would move them.
     this.through = text => {
@@ -438,9 +438,11 @@ class PageRun {
   said(edit, edits, beside) {
     const over = edits.findIndex(({ id }) => id === edit.over), made = edits.findIndex(({ text }, at) => at > over && text === edit.text), { pieces, from } = edit.plain;
     const count = (text, key) => {
-      if (!this.keys.has(text)) this.keys.set(text, linesOf(this.through(text)).map(line => line.key));
-      return this.keys.get(text).filter(one => one === key).length;
+      if (!this.keys.has(text)) this.keys.set(text, tally(linesOf(this.through(text)).map(line => line.key)));
+      return this.keys.get(text).get(key) || 0;
     };
+    // Each line of the page outside its blocks, with its words: read once, however many lines are named.
+    const rows = body => { if (!this.rows.has(body)) this.rows.set(body, editable(body, this.outside).map(line => [line, wordsOf(line)])); return this.rows.get(body); };
     const number = line => NUMBER.exec(line.text)?.[2];
     const olds = piece => from.slice(piece.start, piece.end).filter(line => !blank(line)), news = piece => piece.lines.filter(line => !blank(line)), [gone, came] = [olds, news].map(some => pieces.flatMap(some));
     // A line with another in its place (`old`) is not told of beside that one.
@@ -456,7 +458,7 @@ class PageRun {
       // The same line in another state, ticked or not, or as it was before the edit changed it: added again, it would be there twice.
       const words = [line, from.find(one => number(one) && number(one) === number(line)) ?? old].filter(Boolean).map(wordsOf);
       return [body => {
-        const times = off(then.text, body), other = times > 0 && linesOf(body, this.outside).find(one => !one.drawn && one.key !== key && words.includes(wordsOf(one)) && count(body, one.key) > count(then.text, one.key));
+        const times = off(then.text, body), [other] = (times > 0 && rows(body).find(([one, its]) => one.key !== key && words.includes(its) && count(body, one.key) > count(then.text, one.key))) || [];
         return times > 0 ? [`Last ${was} the page in the edit of ${then.at} and ${went} with the edit of ${now.at}`, other ? `The page now has "${other.text}" in its place: compare the two and keep the one that is right, not both` : back, `"${text}"${times > 1 ? ` (${times} times)` : ''}`] : null;
       }];
     });
