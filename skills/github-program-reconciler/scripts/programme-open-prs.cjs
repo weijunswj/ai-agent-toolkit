@@ -15,10 +15,9 @@
 // An older Toolkit copy takes the whole private part as it is, so nothing waits for a newer reader.
 
 const { isDeepStrictEqual } = require('node:util');
-const { knownPr, taskPrHeads } = require('./programme-jobs.cjs');
+const { isOpen, knownPr, taskPrHeads } = require('./programme-jobs.cjs');
 
 const listOf = value => (Array.isArray(value) ? value : []);
-const isOpen = pr => ['OPEN', 'DRAFT'].includes(pr?.state);
 const entryOf = (child, number) => listOf(child?.private?.open_prs).find(entry => entry?.pr === number);
 // A task's pull request as its document knows it, or null for one it does not list.
 const prOf = (child, number) => (child?.pr?.number === number ? child.pr : taskPrHeads(child).prs.has(number) ? knownPr(child, number) : null);

@@ -21,6 +21,7 @@ const { ProgrammeError } = require('./resolve-executable.cjs');
 
 // The task's own job, as --slice and the messages name it; no named job may take the name.
 const MAIN = 'main';
+const isOpen = pr => ['OPEN', 'DRAFT'].includes(pr?.state);
 const JOB_NAME = /^[a-z0-9][a-z0-9-]{0,39}$/;
 // The named jobs one task keeps, ended ones included; past it the oldest that is wholly over goes.
 const JOBS_LIMIT = 12;
@@ -497,4 +498,4 @@ function uatOwer(child) {
   return AGENT_UAT_HANDED.includes(agentUatAt(child, child.uat.at_head)) ? 'owner' : 'agent';
 }
 
-module.exports = Object.freeze({ AGENT_UAT_HANDED, MAIN, JOBS_LIMIT, OWED_UAT_STATES, TaskJobs, agentUatAt, builtByOthers, isSha, jobsProblems, knownPr, owedUat, sliceText, standing, taskPrHeads, uatOwer, uatPr, withEnded, withHeads });
+module.exports = Object.freeze({ AGENT_UAT_HANDED, MAIN, JOBS_LIMIT, OWED_UAT_STATES, TaskJobs, agentUatAt, builtByOthers, isOpen, isSha, jobsProblems, knownPr, owedUat, sliceText, standing, taskPrHeads, uatOwer, uatPr, withEnded, withHeads });

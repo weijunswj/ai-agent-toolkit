@@ -3,7 +3,7 @@
 // Where a started task stands while no gate is at work on it: whether it is between two chats of one cycle, and else which of
 // the statuses that hold no lane it reads. The statuses themselves are the board's (programme-state.cjs taskBand).
 
-const { taskPrHeads } = require('./programme-jobs.cjs');
+const { isOpen, taskPrHeads } = require('./programme-jobs.cjs');
 const { laneParked } = require('./programme-lane-cycles.cjs');
 
 const WAITING_MERGE = 'WAITING MERGE';
@@ -15,7 +15,6 @@ const ON_HOLD = 'ON HOLD';
 const HAND_OVER_MS = 6 * 60 * 60 * 1000;
 
 const time = value => Date.parse(value ?? '');
-const isOpen = pr => ['OPEN', 'DRAFT'].includes(pr?.state);
 // Whether `head` is the newest one known of its pull request, or null where no pass noted it.
 const newestHead = ({ headPr }, head) => (headPr.has(head) ? [...headPr].filter(([, pr]) => pr === headPr.get(head)).at(-1)[0] === head : null);
 const newest = (...times) => { const known = times.filter(Number.isFinite); return known.length ? Math.max(...known) : null; };

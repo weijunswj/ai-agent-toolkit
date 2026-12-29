@@ -3,10 +3,9 @@
 // A task's own pull requests and the next step on them, for the board's status rule (programme-state.cjs
 // taskBand). Each reads only the task document and the board facts it is given, and writes nothing.
 
-const { knownPr, taskPrHeads } = require('./programme-jobs.cjs');
+const { isOpen, knownPr, taskPrHeads } = require('./programme-jobs.cjs');
 const { openPrFact } = require('./programme-open-prs.cjs');
 
-const isOpen = pr => ['OPEN', 'DRAFT'].includes(pr?.state);
 const sameNumber = (pr, number) => pr?.number === number;
 
 // The task's document with the pull request its own lane is on as the tracked one, while the open one it does track is
