@@ -1,5 +1,20 @@
 # Toolkit Changelog
 
+## 3.357.24
+
+### Fixed
+
+- **Turning governance on reopens no older task.** The sweep reads when governance was turned on from the programme file's own history. A task closed as completed before then with unticked rows is listed once for the controller and stays closed; the controller ticks its rows or settles it for good with a reason. A task closed after still reopens. When the history cannot be read, nothing reopens in that pass and the pass says so.
+- **Archive comments are left to the governance App from the start.** Where the App is set up, a run on a computer posts no archive comment, before the App's first comment too. When the App's state cannot be read, nothing is posted and the pass says so. When rows wait for an App whose sweep has not finished for a day, `SWEEP_STUCK` tells the controller. A repository without the App archives as before, from any run whose sign-in may list the repository's Actions variables and secrets.
+
+## 3.357.23
+
+### Fixed
+
+- **Folder check, long loops:** a long command inside two loops is read once for its names, not once for each way through the loops. The answers stay the same.
+- **Folder check, open brackets:** a line that names a list item again and again with no closing bracket no longer takes seconds. The answers stay the same.
+- **Folder check, long names and paths:** a path of thousands of names, and a list item or a cut value with no closing sign, are read in step with their length. The answers stay the same.
+
 ## 3.357.22
 
 ### Fixed

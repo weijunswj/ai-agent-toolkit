@@ -997,6 +997,8 @@ function answerFacts(context, deps) {
     prefix: context.binding.record_prefix, history: require('./decision-history.cjs'), readComments: n => reader.comments(n) });
 }
 
+const governanceStart = (context, parent, deps) => require('./programme-governance-start.cjs').GovernanceStart.of({ transport: context.transport, binding: context.binding, parent, now: () => nowText(deps), rules: state });
+
 // ack and dispose: only the session holding the parent document answers a finding. A dispose reason
 // goes to the private part only.
 function answer(args, context, deps, answerState) {
@@ -1008,7 +1010,7 @@ function answer(args, context, deps, answerState) {
   const facts = answerFacts(context, deps), { recheck } = require('./programme-blockers.cjs'), { compareVersions } = require('../../../repo/scripts/toolkit-version.cjs');
   const result = context.store.mutate('parent', context.binding.parent_issue, { writer,
     change: doc => state.answerFinding(doc, { id: args.finding, state: answerState, reason: args.reason || null, next: args.next || null, due: args.due || null, owner: Boolean(args.owner), now: nowText(deps),
-      readChild: issue => context.store.read('child', issue).doc, ownerSince: (...named) => facts.ownerSince(...named),
+      readChild: issue => context.store.read('child', issue).doc, ownerSince: (...named) => facts.ownerSince(...named), closedBeforeGovernance: issue => governanceStart(context, doc, deps).settlesTask(issue, new state.ProgrammeGraphReader({ transport: context.transport, repository: context.repository })),
       checkBlockers: child => recheck(child.blockers, facts, compareVersions, { issue: child.issue, parent: context.binding.parent_issue }).entries, facts: state.factsReady(context.binding) }) });
   if (!deps.rehearsal) cacheAttention(context, result.doc, true, deps);
   const entry = (result.doc?.attention || []).find(item => item.id === args.finding);
@@ -1374,7 +1376,7 @@ function makeReconciler(context) {
     binding: context.binding, writer: context.writer, toolkitVersion: context.version,
     refreshFacts: context.writer?.by_hash === true, now: context.now,
     pass: context.pass, readCache: context.readCache || null, pageWriter: context.pageWriter || 'refresh',
-    // Only the cloud sweep writes a bot-archived programme page's archive comments (archiveReadOnly).
+    // Only the cloud sweep writes a bot-archived programme page's archive comments (archiveTurn).
     cloud: context.cloud === true,
     chatSigns: context.chatSigns || null,
     rowMoves: rowWrite.sweepMoves({ transport: context.transport, repository: context.repository, binding: context.binding, pause: context.pause, writers: context.writers }),
@@ -1482,14 +1484,15 @@ const commands = {
     const entries = withoutOwed(parentDoc.attention || [], docs.owed);
     const listed = [...state.workQueue(entries), ...state.openFindings(entries).filter(entry => !state.WORK_QUEUE_CODES.has(entry.code))];
     const closeDue = parentDoc.private?.close_due || {};
+    const turnOn = governanceStart(context, parentDoc, deps);
     const open = listed.map(entry => ({ id: entry.id, state: entry.state, source: entry.source, code: entry.code, issue: entry.issue, head: entry.head,
       ...(entry.kind ? { kind: entry.kind } : {}),
       // A close-due finding names its gate's host session, from the parent's private part only.
       ...(entry.code === 'CLOSE_DUE' ? { host: closeDue[entry.id]?.host ?? null, session: closeDue[entry.id]?.session ?? null } : {}),
       first_seen: entry.first_seen, changed_at: entry.changed_at,
       // A FREEZE_HELD with stored reasons names them; without, its fixed next action stands. A landing
-      // finding names an open MAIN_RED first.
-      next_action: entry.code === 'FREEZE_HELD' && entry.diagnostics ? require('./programme-freeze.cjs').heldText(entry.diagnostics) : state.findingNextAction(entry, parentDoc.attention) ?? state.findingText(entry),
+      // finding names an open MAIN_RED first, and a task closed before governance its own step.
+      next_action: entry.code === 'FREEZE_HELD' && entry.diagnostics ? require('./programme-freeze.cjs').heldText(entry.diagnostics) : state.findingNextAction(entry, parentDoc.attention, turnOn.known(docs.map?.get(entry.issue)?.completed_at)) ?? state.findingText(entry),
       ...(entry.code === 'READY_TO_CLOSE' ? { fix_items: require('./programme-fix-items.cjs').pageFixItems((...call) => context.transport.request(...call), context.repository, entry.issue, require('./programme-page-layout.cjs')) } : {}),
       ...(entry.due ? { due: entry.due, overdue: state.ackOverdue(entry, Date.parse(nowText(deps))) } : {}),
       ...(entry.due && parentDoc.private?.attention_notes?.[entry.id] ? { promised: parentDoc.private.attention_notes[entry.id] } : {}),
