@@ -16,7 +16,7 @@ const read = rel => fs.readFileSync(path.join(ROOT, ...rel.split('/')), 'utf8').
 // The text of one job with `from` changed to `to`, the first time it is in that job.
 const inJob = (text, job, from, to) => {
   const at = text.indexOf(`\n  ${job}:\n`), found = text.indexOf(from, at);
-  assert.ok(at > 0 && found > at, `${job}: ${from}`);
+  assert.ok(at > 0 && found > at && !/\n {2}[a-z-]+:\n/.test(text.slice(at + 1, found)), `${job}: ${from}`);
   return text.slice(0, found) + to + text.slice(found + from.length);
 };
 const [WHOLE, ONE] = [0, 1].map(depth => `          fetch-depth: ${depth}\n`);
