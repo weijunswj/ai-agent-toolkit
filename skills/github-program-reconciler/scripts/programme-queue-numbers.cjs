@@ -37,11 +37,11 @@ function byNumber(a, b) {
   return (numbered(a) ? a.order - b.order : 0) || a.issue - b.issue;
 }
 
-// Two rows of the pick order ({ outcome, owed }, programme-state.cjs pickOrder): queue 0 first, then the tasks a start skipped
+// Two rows of the pick order ({ outcome, owed, group }, programme-state.cjs pickOrder): by `group`, and inside each queue 0 first, then the tasks a start skipped
 // with no chat to open (programme-queue-answers.cjs owedFirst), then the rest, each by number.
 function byPick(a, b) {
   const rank = ({ outcome, owed }) => (urgent(outcome) ? 0 : owed ? 1 : 2);
-  return rank(a) - rank(b) || byNumber(a.outcome, b.outcome);
+  return a.group - b.group || rank(a) - rank(b) || byNumber(a.outcome, b.outcome);
 }
 
 // What is wrong with the numbers of the open tasks (catalogue entries, or { issue, order: NO_NUMBER } for one
@@ -94,7 +94,7 @@ function problemsValid(value) {
 }
 
 // The tasks to start now, at most `limit`, from `picks` ({ issue, ... }, lowest queue number first). Each takes
-// one of the `lanesFree` (Infinity where the lanes are not known): a lane is one live pull request cycle.
+// one of the `lanesFree` (Infinity where the lanes are not known): a lane is one pull request cycle that moves.
 function startPicks(picks, { lanesFree = Infinity, limit = Infinity } = {}) {
   return picks.slice(0, Math.max(0, Math.min(limit, lanesFree)));
 }

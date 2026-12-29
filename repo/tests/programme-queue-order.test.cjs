@@ -89,7 +89,7 @@ test('red-first: the page shows the queue numbers in order, a blocked task its n
   const patch = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'queue-patch-')), 'patch.json'); temps.push(path.dirname(patch));
   fs.writeFileSync(patch, JSON.stringify({ blockers: [] }));
   assert.equal(f.command(['update', '--issue', '5', '--patch', patch]).code, 0);
-  assert.deepEqual(f.queue(), ['#2 NEXT UP 1', '#4 NEXT UP 2', '#5 NEXT UP 3', '#3 NEXT UP 4', '#6 QUEUED 5']);
+  assert.deepEqual(f.queue(), ['#2 NEXT UP 1', '#4 NEXT UP 2', '#5 UNBLOCKED 3', '#3 NEXT UP 4', '#6 QUEUED 5']);
 });
 
 // INT-TK421-1783 (#1808 row 147): the page listed the open tasks by status first, so a blocked 3 sat below a
@@ -113,7 +113,7 @@ test('red-first (INT-TK421-1783): a blocked 3 sits between a running 2 and a run
   const patch = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'queue-patch-')), 'patch.json'); temps.push(path.dirname(patch));
   fs.writeFileSync(patch, JSON.stringify({ blockers: [] }));
   assert.equal(f.command(['update', '--issue', '13', '--patch', patch]).code, 0);
-  assert.deepEqual(f.queue(), page.map(line => line.replace('#13 BLOCKED', '#13 NEXT UP')));
+  assert.deepEqual(f.queue(), page.map(line => line.replace('#13 BLOCKED', '#13 UNBLOCKED')));
 });
 
 // PR 2193 G2 L2 (#1808 row 136): between two Toolkit releases the page holds a status word this copy does not
@@ -520,9 +520,9 @@ test('show --queue lists the pull request cycles running against this computer\'
     assert.equal(cli.main(['show', '--queue', ...(json ? ['--json'] : [])], deps), 0);
     return json ? JSON.parse(out) : out;
   };
-  const cycles = [{ issue: 2, slice: null, role: 'G1', assignment: 'g1-2-x', pr: null, head: null, quiet: false }, { issue: 3, slice: null, role: null, assignment: null, pr: 33, head: null, quiet: false }];
-  assert.deepEqual(show(2, true).lanes, { cycles, blocked: [], live: 2, cloud: false, unseen: '', passed: [] });
-  assert.equal(show(2, true).queue.next, null, 'the open pull request of #3 holds its lane until it merges or closes');
+  const cycles = [{ issue: 2, slice: null, role: 'G1', assignment: 'g1-2-x', pr: null, head: null, quiet: false, moves: 'gate', train: null }, { issue: 3, slice: null, role: null, assignment: null, pr: 33, head: null, quiet: false, moves: 'handover', train: null }];
+  assert.deepEqual(show(2, true).lanes, { cycles, waiting: [], live: 2, cloud: false, unseen: '', passed: [] });
+  assert.equal(show(2, true).queue.next, null, 'the build of #3 just returned, so its lane is kept for its review');
   // #2 is at work, so the next free lane goes to another conflict-free slice of it first, then #4 (#1808 row 181).
   assert.deepEqual((({ next, more, then }) => [next, more, then])(show(3, true).queue), [2, true, 4]);
   assert.match(show(3), / Next: another conflict-free slice of #2 beside its running one, if it has one, then #4\.$/m);
@@ -540,8 +540,8 @@ test('show --queue lists the pull request cycles running against this computer\'
 const attentionCache = require(path.join(ROOT, 'skills/github-program-reconciler/scripts/programme-attention-cache.cjs'));
 const landingRoute = require(path.join(ROOT, 'skills/github-program-reconciler/scripts/landing-route.cjs'));
 const { freeSlots } = require(path.join(ROOT, 'repo/scripts/toolkit-owed-landing-items.cjs'));
-// The tasks a free build slot line names, in its order: "fill from the lowest queue number that can start: #a, then #b (...".
-const slotsNamed = text => [.../can start: (.*?) \(a task that waits/.exec(text)[1].matchAll(/#(\d+)/g)].map(match => Number(match[1]));
+// The tasks a free build slot line names, in its order: "fill in the order lanes are taken: #a, then #b (...".
+const slotsNamed = text => [.../are taken: (.*?) \(a task that waits/.exec(text)[1].matchAll(/#(\d+)/g)].map(match => Number(match[1]));
 for (const [queued, held] of [[16, 2], [17, 2], [18, 1], [25, 2], [9, 18], [30, 30]]) test(`with ${queued} queued tasks and ${held} started ones behind them, the turn-end cache keeps the picks and the build slot line names them`, () => {
   const f = fixture(Array.from({ length: queued + held }, (_, i) => ({ issue: i + 2, ...(i < queued ? {} : { lifecycle: 'ACTIVE' }) })));
   const { error, dir } = f.command(['attention'], { writer: null });
@@ -623,7 +623,7 @@ test('red-first (#1808 row 181): a task at work stays in its place for another s
   assert.deepEqual([cache.lanes.picks.map(entry => entry.issue), cache.lanes.working.map(entry => entry.issue), cache.lanes.in_use], [[2, 3, 4], [2], 1], cache.lanes_unknown);
   const text = freeSlots({ repository: f.binding.repository, cache, landing: { read: true, open: [] }, cover: null, liveLanes: () => 3,
     loadReport: builds => landingRoute.loadReport({ load: { count: builds.length, prs: [], builds: builds.map(entry => entry.issue) } }) }).items[0]?.text;
-  assert.match(text, /free: fill from the lowest queue number that can start: #2 \(another conflict-free slice beside its running one, as many as it has\), then #3 \(a task that waits/);
+  assert.match(text, /free: fill in the order lanes are taken: #2 \(another conflict-free slice beside its running one, as many as it has\), then #3 \(a task that waits/);
   assert.doesNotMatch(text, /one start each/);
   assert.deepEqual(slotsNamed(text), [2, 3]);
   const { parent, children, facts } = boardOf(f);
@@ -696,7 +696,7 @@ test('show --queue lists every open task by its number with whether it can start
   assert.deepEqual(result.queue.problems, { missing: [11], shared: [] });
   out = '';
   assert.equal(cli.main(['show', '--queue'], deps), 0);
-  assert.match(out, /^Queue of #1 \(state revision \d+\): every open task by its own queue number, lowest first, after any task a start skipped as no chat could open for it: that one is owed the next free lane\. A free lane takes the first that can start; a task that cannot is passed over and keeps its number, and a task already at work takes another conflict-free slice beside its running one, as many as it has\. Next: #6\.$/m);
+  assert.match(out, /^Queue of #1 \(state revision \d+\): every open task in the order a free lane takes them: WAITING MERGE first, then UNBLOCKED, then new work, each by its own queue number, lowest first; a task a start skipped as no chat could open for it goes ahead of its group\. A free lane takes the first that can start; a task that cannot is passed over and keeps its number, and a task already at work takes another conflict-free slice beside its running one, as many as it has\. Next: #6\.$/m);
   assert.match(out, /^3\. #6 · QUEUED · can start$/m);
   assert.match(out, /^-\. #11 · QUEUED · no queue number yet, never picked$/m);
   assert.match(out, /^Queue numbers due: no queue number: #11\. Controller: /m);

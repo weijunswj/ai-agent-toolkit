@@ -14,7 +14,7 @@ const utc = value => (Number.isFinite(Date.parse(value ?? '')) ? { at: new Date(
 
 // Blocked tasks are rechecked on every pass (INT-TK421-1425). For each started task that lists blockers
 // (programme-blockers.cjs clauses), a session at work on it or not (blockerRecheckDue): UNBLOCKED (work queue) when every entry is readable and
-// met, so the controller resumes it at its own queue number; BLOCKED_RECHECK (net, acked for at most a
+// met, so the controller resumes it once a free lane comes to it; BLOCKED_RECHECK (net, acked for at most a
 // day) when an entry no check can read is listed, for a hand recheck each day. A fact this pass could
 // not read decides nothing: the task's open finding is carried as it stands. A task never started
 // (QUEUED) raises neither; one that waits on a row raises BLOCKER_DEAD alone, as a renamed or removed row is no
@@ -53,13 +53,13 @@ function blockerFindings({ parent, docs, scope, facts, readers, helpers }) {
 // refresh pass that is not single-task, each NOW row is compared with the facts this pass already read
 // (nothing is read for it), whether or not the pass read the task itself, and one finding per task names
 // every contradiction: it reads BLOCKED on a `task #n` the pass read closed or a `pr #n` it read
-// merged, or WORKING · IN PROGRESS or NEXT UP with nobody at work on a `pr #n` naming its own pull request (ownPrWait) it read merged (unless this
+// merged, or neither BLOCKED nor ON HOLD with nobody at work on a `pr #n` naming its own pull request (ownPrWait) it read merged (unless this
 // pass raised UNBLOCKED for it); or, for a task no later read is queued for, its issue
 // reads closed or its tracked PR merged or closed while its state still says otherwise (a status older
 // than its newest event). It is a code older Toolkit copies refuse, so it waits for the binding's
 // min_toolkit (programme-readers.cjs).
 function boardRowFindings({ parent, docs, observed, findings, board: facts, facts: known, unread, helpers }) {
-  const { graphClass, taskBand, uatOwer, agentUatAt, shortSha, sgtMinute, cutText, AGENT_UAT_HOURS, NOW_BLOCKED, NOW_IN_PROGRESS, NOW_NEXT_UP } = helpers;
+  const { graphClass, taskBand, uatOwer, agentUatAt, shortSha, sgtMinute, cutText, AGENT_UAT_HOURS, NOW_BLOCKED, NOW_ON_HOLD } = helpers;
   const added = [];
   const unblocked = new Set(findings.filter(entry => entry.code === 'UNBLOCKED').map(entry => entry.issue));
   // Every PR this pass read, by number: the tracked ones and each task's discovered PR history.
@@ -83,7 +83,7 @@ function boardRowFindings({ parent, docs, observed, findings, board: facts, fact
       }
     }
     // An idle row waiting on its own PR: a note keeps UNBLOCKED from being raised once it merges (PR 1823 G2 L5).
-    if (!atWork && !signOff && [NOW_IN_PROGRESS, NOW_NEXT_UP].includes(status) && !unblocked.has(outcome.issue)) {
+    if (!atWork && !signOff && ![NOW_BLOCKED, NOW_ON_HOLD].includes(status) && !unblocked.has(outcome.issue)) {
       const own = ownPrWait(doc, facts);
       for (const text of doc.blockers || []) {
         const wait = blockerWait(text);

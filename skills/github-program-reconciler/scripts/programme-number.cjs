@@ -11,6 +11,7 @@
 const state = require('./programme-state.cjs');
 const queueNumbers = require('./programme-queue-numbers.cjs');
 const { queueAnswers } = require('./programme-queue-answers.cjs');
+const { cycleText } = require('./programme-lane-cycles.cjs');
 const { ProgrammeError } = state;
 
 // The numbers against the LIVE task list: the repository's open issues under the parent, read now in one
@@ -94,26 +95,28 @@ class NumberCommand {
   }
 }
 
-// The queue with what can start in the lanes left (programme-state.cjs explainQueue), and those lanes: the live pull
-// request cycles (programme-state.cjs liveCycles), the lane cap `live` (1 to 9, or null for a settings file that cannot be
+// The queue with what can start in the lanes left (programme-state.cjs explainQueue), and those lanes: the pull
+// request cycles that move (programme-state.cjs liveCycles), those that wait (`waiting`), the lane cap `live` (1 to 9, or null for a settings file that cannot be
 // used; `cloud` where no settings are kept, so Toolkit's default), `unseen`, what the count cannot see
 // (programme-takeover-work.cjs unseenNote), and `passed`, why each open start went past the tasks ahead of it
 // (programme-queue-answers.cjs queueAnswers).
 function queueLanes(parentDoc, children, facts, { live, cloud = false, unseen }) {
-  const lanes = { cycles: state.liveCycles(parentDoc, children, facts), blocked: state.blockedCycles(parentDoc, children, facts), live, cloud, unseen, passed: queueAnswers(children) };
+  const lanes = { cycles: state.liveCycles(parentDoc, children, facts), waiting: state.waitingCycles(parentDoc, children, facts), live, cloud, unseen, passed: queueAnswers(children) };
   const lanesFree = Number.isSafeInteger(live) ? Math.max(0, live - lanes.cycles.length) : Infinity;
   return { queue: state.explainQueue(parentDoc, children, facts, { lanesFree }), lanes };
 }
 
-// The queue's next pick as its header says it (state.explainQueue): a task at work names its next slice, then the next task.
-function nextText({ next, more, then }) {
+// The queue's next pick as its header says it (state.explainQueue): a landing names its pull requests, a task at
+// work its next slice, then the next task.
+function nextText({ next, more, then, land }) {
   if (!next) return 'none';
+  if (land.length) return `land PR ${land.map(pr => `#${pr}`).join(', ')} of #${next}`;
   return more ? `another conflict-free slice of #${next} beside its running one, if it has one${then ? `, then #${then}` : ''}` : `#${next}`;
 }
 
 function formatQueue(result) {
   const { rows, cycles, problems } = result.queue;
-  const lines = [`Queue of #${result.parent_issue} (state revision ${result.revision}): every open task by its own queue number, lowest first, after any task a start skipped as no chat could open for it: that one is owed the next free lane. A free lane takes the first that can start; a task that cannot is passed over and keeps its number, and a task already at work takes another conflict-free slice beside its running one, as many as it has. Next: ${nextText(result.queue)}.`,
+  const lines = [`Queue of #${result.parent_issue} (state revision ${result.revision}): every open task in the order a free lane takes them: WAITING MERGE first, then UNBLOCKED, then new work, each by its own queue number, lowest first; a task a start skipped as no chat could open for it goes ahead of its group. A free lane takes the first that can start; a task that cannot is passed over and keeps its number, and a task already at work takes another conflict-free slice beside its running one, as many as it has. Next: ${nextText(result.queue)}.`,
     ...(rows.length ? rows.map(row => `${row.number ?? '-'}. #${row.issue} · ${row.band} · ${row.why}`) : ['No open tasks.']),
     ...(problems ? [`Queue numbers due: ${state.queueDueText(problems)}.`] : []),
     ...cycles.map(loop => `Loop (after set aside, DEPENDENCY_CYCLE): ${loop.map(number => `#${number}`).join(', ')}`),
@@ -129,8 +132,8 @@ function laneLines(lanes) {
   const used = lanes.cycles.length;
   const cap = lanes.live === null ? 'cap not known (the controller settings file on this computer cannot be used)' : `cap ${lanes.live}${lanes.cloud ? " (Toolkit's default: no controller settings are kept where this runs)" : ''}`;
   const over = Number.isSafeInteger(lanes.live) && used > lanes.live ? ` Over the cap: every running cycle goes on, and no new one starts until fewer than ${lanes.live} run.` : '';
-  return [`${used} ${used === 1 ? 'lane' : 'lanes'} in use, ${cap}: ${lanes.cycles.map(state.cycleText).join(', ') || 'none'}.${over}`,
-    ...(lanes.blocked.length ? [`Not counted, because another open task blocks each: ${lanes.blocked.map(state.cycleText).join(', ')}.`] : []), ...(lanes.unseen ? [lanes.unseen] : []),
+  return [`${used} ${used === 1 ? 'lane' : 'lanes'} in use, ${cap}: ${lanes.cycles.map(cycleText).join(', ') || 'none'}.${over}`,
+    ...(lanes.waiting.length ? [`Waiting, so they hold no lane: ${lanes.waiting.map(cycleText).join(', ')}.`] : []), ...(lanes.unseen ? [lanes.unseen] : []),
     ...lanes.passed.map(({ issue, assignment, answer }) => `#${issue} ${assignment}: ${answer}`)];
 }
 

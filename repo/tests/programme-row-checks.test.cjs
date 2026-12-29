@@ -340,6 +340,8 @@ test('red-first: a programme where nothing happens settles, with rows listed and
   for (const act of [() => {}, fx => fx.openPr(60, `Refs #${TASK}\n\nRows #${TASK}: 1`), fx => { fx.confirm('1-3', 'build'); fx.confirm('1-3', 'person', 'the owner knows', 31); }]) {
     const fx = world();
     fx.look(); act(fx); fx.look(); fx.look();
+    // The first hour can change a row once: checks that never started stop reading as running.
+    fx.later(HOUR); fx.look();
     fx.later(HOUR);
     const text = fx.prints('reconcile', '--json'), preview = JSON.parse(text.slice(text.indexOf('{')));
     assert.deepEqual([preview.summary, (preview.effects || []).map(effect => effect.kind)], ['No changes', []]);

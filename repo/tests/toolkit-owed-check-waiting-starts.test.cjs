@@ -63,7 +63,7 @@ test('#2069 S2 G0 1 and 4: a free build slot whose start already waits is not as
   const result = fx.run();
   assert.equal(result.outcome, 'BLOCK', JSON.stringify(result));
   const slots = sectionOf(result, SLOTS);
-  assert.match(slots, /3 build slots free: fill from the lowest queue number that can start: #9, then #11 \(a task that waits or is a controller chore is skipped\); #6 already waits to start at the owner's next message\n/);
+  assert.match(slots, /3 build slots free: fill in the order lanes are taken: #9, then #11 \(a task that waits or is a controller chore is skipped\); #6 already waits to start at the owner's next message\n/);
   assert.doesNotMatch(slots.split('\n')[1], /#14/, 'the waiting start keeps its slot');
   // With every free slot's start waiting, nothing is owed: the owner's line names them, and the next task in queue order,
   // to be parked (#1808 row 245).
@@ -74,7 +74,7 @@ test('#2069 S2 G0 1 and 4: a free build slot whose start already waits is not as
   assert.match(quiet.output.systemMessage, /^4 sessions start on your next message: G1 #6; G1 #9; G1 #11; the next gate by queue number, #14$/);
   // Only a build's own start (G0 or G1) keeps a slot: a waiting agent UAT of #6 does not.
   const uat = slotsCase(t, { then: fx2 => refuse(fx2, 'Agent UAT #6', ['Agent UAT: #6', 'Assignment: uat-6'], 2) }).run();
-  assert.match(sectionOf(uat, SLOTS), /fill from the lowest queue number that can start: #6, then #9, then #11 \(/);
+  assert.match(sectionOf(uat, SLOTS), /fill in the order lanes are taken: #6, then #9, then #11 \(/);
 });
 
 test('#2069 S2 G0 2 and 3: a start item in a turn the owner did not open asks for one call; in the owner\'s turn it is unchanged', t => {

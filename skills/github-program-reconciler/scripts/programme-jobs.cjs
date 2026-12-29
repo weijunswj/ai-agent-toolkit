@@ -497,4 +497,4 @@ function uatOwer(child) {
   return AGENT_UAT_HANDED.includes(agentUatAt(child, child.uat.at_head)) ? 'owner' : 'agent';
 }
 
-module.exports = Object.freeze({ AGENT_UAT_HANDED, MAIN, JOBS_LIMIT, OWED_UAT_STATES, TaskJobs, agentUatAt, builtByOthers, jobsProblems, knownPr, owedUat, sliceText, standing, taskPrHeads, uatOwer, uatPr, withEnded, withHeads });
+module.exports = Object.freeze({ AGENT_UAT_HANDED, MAIN, JOBS_LIMIT, OWED_UAT_STATES, TaskJobs, agentUatAt, builtByOthers, isSha, jobsProblems, knownPr, owedUat, sliceText, standing, taskPrHeads, uatOwer, uatPr, withEnded, withHeads });

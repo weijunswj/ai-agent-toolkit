@@ -87,7 +87,7 @@ function claimOf(words, { text, failed, at, orders = [] }) {
 // What waits while the takeover has open steps: new plans and builds come last (free slots and lanes, freed tasks, assignments with no
 // launch, gates to park, starts the app refused), and governance work and the findings that ask for a new start wait with them.
 // Reviews, fix rounds, landings, moved heads and agent UATs go on, so a ready line stays unless its next gate is a build,
-// and so does an entry its section marks `goesOn`: a review, a fix round, or a task that continues in its own lane.
+// and so does an entry its section marks `goesOn`: a review or a fix round.
 const NEW_WORK = new Set(['slots', 'freelane', 'unblocked', 'unlaunched', 'park', 'waitmiss', 'controllerfix', 'govpause']);
 const NEW_WORK_CODES = new Set(['TASK_IDLE', 'MERGE_WAIT_IDLE']);
 const holds = item => !item.goesOn && (NEW_WORK.has(item.section) || (item.section === 'ready' && item.next === 'G1') || (item.section === 'findings' && NEW_WORK_CODES.has(item.code)));

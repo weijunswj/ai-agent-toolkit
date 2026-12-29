@@ -354,7 +354,7 @@ test('cloud sweep: acts for the repository owner when it is a user account; an o
 // request's own author wrote; the landing findings stay held, and another account's verdict still counts for nothing.
 const reviewed = (issue, number) => ({ issue, change: doc => ({ ...doc, lifecycle: 'ACTIVE', pr: { ...doc.pr, number, state: 'OPEN', head: sha(number) },
   review: { ...doc.review, state: 'PASSED', verdicts: [{ reviewer: 'reviewer-1', head: sha(number), verdict: 'PASSED' }] } }) });
-test('red-first (row 259): an organisation\'s cloud sweep says "merge due" and "G1 fix due" as the controller\'s own pass does, and no board line shows an internal code', () => {
+test('red-first (row 259): an organisation\'s cloud sweep says "waits for the owner\'s OK" and "G1 fix due" as the controller\'s own pass does, and no board line shows an internal code', () => {
   const world = () => {
     const fx = sweep({}, [reviewed(11, 8), reviewed(12, 9), reviewed(13, 10)]);
     fx.github.repos.get('acme/app').owner.type = 'Organization';
@@ -371,13 +371,13 @@ test('red-first (row 259): an organisation\'s cloud sweep says "merge due" and "
   own.run();
   const cloud = world();
   cloud.cloud('acme');
-  assert.deepEqual(steps(cloud), ['PR #8 - merge due', 'PR #9 - G1 fix due', 'PR #10 - merge due']);
+  assert.deepEqual(steps(cloud), ["PR #8 - waits for the owner's OK", 'PR #9 - G1 fix due', "PR #10 - waits for the owner's OK"]);
   assert.deepEqual(steps(cloud), steps(own), 'the same words on both');
   assert.deepEqual([own.open('LAND_DUE'), cloud.open('LAND_DUE')], [[8], []], 'the landing findings stay the controller\'s');
   // Its verdict read fails, or a bot opened the pull request: words, never a code.
   const refused = world();
   const request = refused.github.request;
-  refused.github.request = (method, endpoint, body) => (endpoint === 'graphql' && /headRefName baseRefName body files\(/.test(body?.query || '') ? { status: 502, json: null } : request(method, endpoint, body));
+  refused.github.request = (method, endpoint, body) => (endpoint === 'graphql' && /headRefName baseRefName mergeable mergeStateStatus body files\(/.test(body?.query || '') ? { status: 502, json: null } : request(method, endpoint, body));
   refused.cloud('acme');
   const bot = world();
   bot.github.prs.get(8).author = 'renovate[bot]';

@@ -56,10 +56,11 @@ function launchComputer(context, host, deps = {}) {
   return { id, ...(name ? { name } : {}) };
 }
 
-// Where the free lanes go, in pick order (state.freeLanePick, INT-TK1808-9, -10): [{ issue, pr, more, owed }], pr
-// the task's own open pull request or null, `more` true for a task with live work, whose lane is for another
+// Where the free lanes go, in pick order (state.freeLanePick, INT-TK1808-9, -10): [{ issue, pr, more, group, owed }], pr
+// the task's own open pull request or null, `group` 0 where it is the finished one to land and 1 for an UNBLOCKED task
+// (left out for new work), `more` true for a task with live work, whose lane is for another
 // conflict-free slice beside its running one. `owed` marks a task a start skipped with no chat to open, which goes
-// first; the queue number orders the rest, and no lane goes back to a home. One
+// first in its group; the queue number orders the rest, and no lane goes back to a home. One
 // per build slot (landing-route.cjs OPEN_PR_CAP), within the size the turn-end check's cache keeps
 // (programme-attention-cache.cjs LANE_PICKS; programme.cjs laneFacts). `unreadable` tasks are never picked: nothing
 // says whether one is at work.
@@ -71,7 +72,8 @@ function lanePicks(parent, docs, board, unreadable = []) {
     const next = row.outcome.issue;
     skip.add(next);
     const pr = docs.get(next)?.pr;
-    picks.push({ issue: next, pr: pr?.state === 'OPEN' && Number.isSafeInteger(pr.number) ? pr.number : null, more: row.more, ...(row.owed ? { owed: true } : {}) });
+    const [land] = row.land;
+    picks.push({ issue: next, pr: land ?? (pr?.state === 'OPEN' && Number.isSafeInteger(pr.number) ? pr.number : null), more: row.more && !land, ...(row.group < 2 ? { group: row.group } : {}), ...(row.owed ? { owed: true } : {}) });
   }
   return picks;
 }
@@ -564,7 +566,7 @@ class TakeoverWork {
     const ready = new Set(open.filter(pr => !pr.draft).map(pr => pr.number));
     const claims = state.referencedIssues(open, { repository: this.repository, account, recorded: recordedOn(issue => docs.get(issue)) });
     // A task with live work keeps its place for another conflict-free slice; its own pull request is its running cycle, never one to land first.
-    const picks = lanePicks(parent, docs, board, unreadable).map(({ issue, pr, more }) => ({ issue, more, pr: more ? null : [pr, ...(claims.get(issue) || [])].find(number => ready.has(number)) || null }));
+    const picks = lanePicks(parent, docs, board, unreadable).map(({ issue, pr, more, group }) => ({ issue, more, pr: group === 0 ? pr : more ? null : [pr, ...(claims.get(issue) || [])].find(number => ready.has(number)) || null }));
     const chosen = startPicks(picks.filter(pick => !pick.pr), { lanesFree: lanesFree ?? Infinity, limit: free });
     return { cap, in_use: inUse, waits: load.waits, unreadable, account_unread: !account.known, free, lanes_free: lanesFree, start: chosen.map(pick => pick.issue), more: chosen.filter(pick => pick.more).map(pick => pick.issue),
       land: picks.filter(pick => pick.pr).slice(0, cap).map(({ issue, pr }) => ({ issue, pr })) };

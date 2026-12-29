@@ -248,7 +248,7 @@ test('a numeric lane setting limits the starts, a full cap names none, and a rea
   const read = lanes => new TakeoverWork({ store: fx.other(), transport: fx.github, repository: REPO, binding: fx.binding, now: fx.now() }).read(fx.parentDoc(), { lanes }).slots;
   const slotsLine = slots => lineOf({ slots, unread: {} });
   const two = read(2);
-  // #510's open pull request is a cycle (#1808 row 180), so one of the two lanes is free.
+  // No pass has read the checks of #510's open pull request, so it counts and one of the two lanes is free.
   assert.deepEqual([two.lanes_free, two.start.length, two.start.includes(510)], [1, 1, false]);
   assert.match(slotsLine(two), /^build slots: 1 of 9 in use, 8 free \(1 live lane free\): #51\d can start once every step of the takeover is settled$/);
   assert.deepEqual(two.land, [{ issue: 510, pr: 900 }]);

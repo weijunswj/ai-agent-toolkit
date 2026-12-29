@@ -4,8 +4,8 @@
 // - refuseAssign: what the task's own gate refuses (programme-state.cjs assignGate).
 // - The start check (programme.cjs refuseStart, INT-TK421-1673), three layers in order:
 //   1. The lane cap (programme.cjs laneCapRefusal) holds every new plan or build and always comes first: the
-//      start must not take the pull request cycles running now (programme-state.cjs lanesInUse: one lane each,
-//      whichever task it is on, INT-TK1808-9) past this computer's lane cap (toolkit-controller-settings.cjs
+//      start must not take the pull request cycles that move now (programme-state.cjs lanesInUse: one lane each,
+//      whichever task it is on, INT-TK1808-9, -31) past this computer's lane cap (toolkit-controller-settings.cjs
 //      liveLanes, 9 by default and where no settings are kept). Nothing running is ever stopped. A start inside a
 //      running cycle (a review, a fix round, a successor, a repeated order) adds no lane and passes. The later
 //      layers never get around it, and never free or add a lane.
@@ -82,27 +82,28 @@ function refuseNewBuild({ role, forPr = null, successor = false, again }, { fixR
   if (refusal) throw new ProgrammeError(refusal.code, refusal.message);
 }
 
-// The queue order check (owner, INT-TK1808-9, -10, -21; #1808 rows 198, 244 and 298): lanes fill the lowest queue number
-// first, as many as it can take, then the next. So a new plan or build (`newWork`: a G0, or a G1 with no --for-pr that goes on
+// The queue order check (owner, INT-TK1808-9, -31; #1808 rows 198, 244, 298 and 395): a lane that opens goes to a finished pull
+// request that can land first, then to an UNBLOCKED task, then to new work, each by the lowest queue number, as many as it can take. So a new plan or build (`newWork`: a G0, or a G1 with no --for-pr that goes on
 // with no open pull request of its job and succeeds or replaces no gate of its own role still ASSIGNED or ACTIVE) is refused
 // (QUEUE_ORDER) while a task ahead of it can take a lane, unless `queueFull` (--queue-full) says of each such task what holds
 // all its open rows, in the fixed choices of programme-queue-answers.cjs: only the controller knows which builds a task still
 // has, so it is asked, and nothing lists them. A build or pull request it names must be at work or open now (choiceOver). That a
 // task has no chat open yet is something to do and no choice; where none can open before the lane would stand empty,
 // `queueNoChat` (--queue-no-chat) names those tasks, and each is then owed the next free lane, ahead of every number but 0.
-// `aheadOf()` reads { ahead: [{ issue, number, working, owed }], own, work, today } (programme.cjs, from state.tasksAhead), only
+// `aheadOf()` reads { ahead: [{ issue, number, working, land, owed }], own, work, today } (programme.cjs, from state.tasksAhead), only
 // for new work. One refusal names every task still to answer for, with the command to run again. A review, a fix round, a
-// successor, a repeated order and urgent work (queue 0) are never asked, and `queueSkip` (an owner's decision record ID that
+// successor and a repeated order are never asked, urgent work (queue 0) only for a landing and an UNBLOCKED task, and `queueSkip` (an owner's decision record ID that
 // ordered this start ahead) passes. Returns the answer the start keeps in its gate session entry, or null for none: a plan or
 // build that is no new work says so there, since only new work pays what a skipped task is owed. A task with no queue number is
 // also told how to get one (number --set), as every numbered task comes before it. The failures it prevents: on 21 Dec 2026 the
 // controller started work out of queue order by hand, on 22 Dec it gave queue 2 one lane and moved on, though that task had two
 // more builds, and later it passed two tasks as they had no builder chat open yet, in words the check took as a reason.
-const said = task => `#${task.issue} (queue ${task.number}${task.owed ? ', skipped before with no chat to open' : ''}${task.working ? ', at work' : ''})`;
+const prList = numbers => `PR ${numbers.map(number => `#${number}`).join(', ')}`;
+const said = task => `#${task.issue} (queue ${task.number}${task.owed ? ', skipped before with no chat to open' : ''}${task.land ? `, finished ${prList(task.land)} to land` : task.working ? ', at work' : ''})`;
 function refuseOutOfOrder({ issue, role, newWork, queueSkip, queueFull = null, queueNoChat = null, again, fixRound = '' }, aheadOf) {
   if (!newWork) return role === 'G2' ? null : GOES_ON;
   const { ahead, own, work, today } = aheadOf();
-  if (!ahead.length || own === 0) return null;
+  if (!ahead.length) return null;
   if (queueSkip) return `${SKIPPED}${queueSkip}`;
   const answers = queueFull === null ? new Map() : readQueueFull(queueFull);
   const named = queueNoChat === null ? [] : readNoChat(queueNoChat);
@@ -117,7 +118,7 @@ function refuseOutOfOrder({ issue, role, newWork, queueSkip, queueFull = null, q
   const one = ahead.length === 1;
   const wrong = open.filter(task => over.get(task).length).map(task => `#${task.issue}: ${over.get(task).join('; ')}. `).join('');
   const example = choiceExample(open.map(task => task.issue), work);
-  throw new ProgrammeError('QUEUE_ORDER', `${role} not assigned on #${issue} (${own === null ? 'no queue number' : `queue ${own}`}): ${ahead.map(said).join(', ')} ${one ? 'comes' : 'come'} first with open rows, not blocked, on hold or waiting on the owner. ${wrong}Lanes fill the lowest queue number first, as many as it can take, then the next${ahead.some(task => task.owed) ? '; a task skipped before goes ahead of them' : ''}. Start the next plan or build of the first one that can take a lane instead${own === null ? `, or give #${issue} its place in the queue first (${setArgs({ missing: [issue], shared: [] })})` : ''}. Where ${one ? 'it' : 'each'} can take no more lanes now, run ${command}, each <choice> being what holds that task's open rows, one or more that together cover every one, with commas between: ${CHOICE_LIST}. For example, "${example.issue}=${example.text}". ${NO_CHAT_STEP}${fixRound} Where the owner ordered this start ahead, run ${again} --queue-skip <the owner's decision record ID, INT-...>. Nothing was written.`);
+  throw new ProgrammeError('QUEUE_ORDER', `${role} not assigned on #${issue} (${own === null ? 'no queue number' : `queue ${own}`}): ${ahead.map(said).join(', ')} ${one ? 'comes' : 'come'} first, with a finished pull request to land or open rows, not blocked, on hold or waiting on the owner. ${wrong}A lane goes to a landing first, then to an unblocked task, then to new work, each by the lowest queue number, as many as it can take${ahead.some(task => task.owed) ? '; a task skipped before goes ahead of its group' : ''}. Land the finished one, or start the next plan or build of the first one that can take a lane, instead${own === null ? `, or give #${issue} its place in the queue first (${setArgs({ missing: [issue], shared: [] })})` : ''}. Where ${one ? 'it' : 'each'} can take no more lanes now, run ${command}, each <choice> being what holds that task's open rows, one or more that together cover every one, with commas between: ${CHOICE_LIST}. For example, "${example.issue}=${example.text}". ${NO_CHAT_STEP}${fixRound} Where the owner ordered this start ahead, run ${again} --queue-skip <the owner's decision record ID, INT-...>. Nothing was written.`);
 }
 
 // Task `doc` as the start `next` would write it, or null where that write would refuse it, which then names the real reason.
@@ -131,18 +132,22 @@ function fixRoundText({ role, forPr, assignment, again, jobs }) {
   return prs.length ? ` If this build goes on with ${prs.length === 1 ? 'the task\'s open pull request' : 'one of the task\'s open pull requests'} (a fix round, main merge or CI fix), it is no new work: run ${prs.map(number => `${again} --for-pr ${number}`).join(', or ')}.` : '';
 }
 
-// The lane count of a start that would run past the cap `live`, or null when it may start: { docs, board, cycles, unread }.
+// The lane count of a start that would run past the cap `live`, or null when it may start: { docs, board, cycles, then, unread }.
+// The next step of a landing (`step`, the assignment of a review or a fix round) may start on a pull request `landing(doc, board)`
+// names, full or not: it goes on with the landing. The failure it prevents: main merged into a passed pull request, its checks done,
+// its lane taken by another start, and the review its merge needs refused.
 // `next` turns task `issue`'s document into the one the start would write, `count(docs)` gives { board, cycles } and
 // `liveDocs(docs, cycles)` the documents with each cycle's pull request read live. That read comes before any refusal,
 // so one merged or closed since the last pass holds no lane (#1808 row 238); where it fails, the last pass's count
 // stands and `unread` says so.
-function pastLaneCap({ docs, issue, next, live, count, liveDocs }) {
+function pastLaneCap({ docs, issue, step = null, next, live, count, landing, liveDocs }) {
   const over = map => {
     const after = startedDoc(next, map.get(issue));
     if (!after) return null;
     const now = count(map);
     const then = count(new Map(map).set(issue, after)).cycles;
-    return then.length <= now.cycles.length || then.length <= live ? null : { docs: map, ...now, then, unread: '' };
+    const lands = step !== null && landing(map.get(issue), now.board).some(({ pr }) => then.some(cycle => cycle.issue === issue && cycle.assignment === step && cycle.pr === pr));
+    return lands || then.length <= now.cycles.length || then.length <= live ? null : { docs: map, ...now, then, unread: '' };
   };
   const full = over(docs);
   if (!full) return null;
@@ -153,19 +158,19 @@ function pastLaneCap({ docs, issue, next, live, count, liveDocs }) {
 }
 
 // What a LANE_CAP refusal says of the starts that take no lane, where `then` are the cycles this start would leave and `idle` those
-// that hold none now, as nobody is at work in them and their task waits on another (state.blockedCycles). The failure it prevents: a
-// review of such a pull request was refused with the words that a review takes no lane.
+// that hold none now (state.waitingCycles). The failure it prevents: a review of a pull request that had waited was refused with
+// the words that a review takes no lane.
 function noLaneText({ role, then, idle }) {
   const own = role === 'G0' ? null : idle.find(cycle => then.some(({ issue, slice, pr, head, role: at }) => at !== null && (cycle.pr === null ? issue === cycle.issue && slice === cycle.slice && pr === null && head === cycle.head : pr === cycle.pr)));
-  if (!own) return '; a review, fix round or successor inside a cycle takes none.';
-  return `. #${own.issue} waits on another open task, and nobody was at work on ${own.pr === null ? 'its returned build' : `its PR #${own.pr}`}, so that held no lane and this ${role} needs a free one.`;
+  if (!own) return '. A review, fix round or successor of work that holds its lane takes no other.';
+  return `. Nobody was at work on ${own.pr === null ? 'the returned build' : `PR #${own.pr}`} of #${own.issue}, so it held no lane and this ${role} needs a free one.`;
 }
 
-// Where the next free lane goes, as the LANE_CAP refusal says it: `row` is state.lanePickRow, the lowest queue
-// number that can start, after any task a start skipped with no chat to open (state.pickOrder; INT-TK1808-10), or null.
+// Where the next free lane goes, as the LANE_CAP refusal says it: `row` is state.lanePickRow, the first
+// in the pick order (state.pickOrder; INT-TK1808-31), or null.
 function nextLaneText(row) {
   if (!row) return '';
-  return ` When a lane frees, it goes to ${row.more ? `another conflict-free slice of #${row.outcome.issue} beside its running one, if it has one` : `#${row.outcome.issue}`} (queue ${row.number}${row.owed ? ', skipped before with no chat to open' : ''}).`;
+  return ` When a lane frees, it goes to ${row.land.length ? `the landing of ${prList(row.land)} of #${row.outcome.issue}` : row.more ? `another conflict-free slice of #${row.outcome.issue} beside its running one, if it has one` : `#${row.outcome.issue}`} (queue ${row.number}${row.owed ? ', skipped before with no chat to open' : ''}).`;
 }
 
 // Agent UAT starts as each PR lands, in parallel with the gate lane: a new G0 or G1 assignment (assign, or reopening an

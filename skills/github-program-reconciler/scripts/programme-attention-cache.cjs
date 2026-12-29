@@ -29,10 +29,10 @@
 //   controller disposed with its reason, as the PR number and the head it was disposed at, so the
 //   turn-end live landing read lists it no more at that head. Optional: an older cache holds none.
 // - the lanes the programme's tasks use (`lanes`: { in_use, picks }), for the free-lane half of the
-//   turn-end check (INT-TK421-1526): how many pull request cycles run now, one lane each (programme-state.cjs
+//   turn-end check (INT-TK421-1526): how many pull request cycles move now, one lane each (programme-state.cjs
 //   lanesInUse), and the next tasks to
-//   start, lowest queue number first (freeLanePick), each as its task
-//   number and its open pull request's number or null, and the open tasks whose next step is a controller
+//   start, in the pick order (freeLanePick), each as its task
+//   number, its open pull request's number or null and its place in that order (`group`), and the open tasks whose next step is a controller
 //   chore (`chores`: the first few by issue, each with its chore kind, and how many in all), and the open tasks their lanes
 //   hold (`held`: issue numbers, lowest first, programme-state.cjs heldTasks: started, with rows
 //   left and no prerequisite, for the kept-through-compaction block), and the tasks the open-PR cap counts as builds (`builds`: each task number
@@ -189,9 +189,8 @@ function buildersOf(value) {
   return out;
 }
 
-// The tasks that wait only on tasks closing or pull requests merging, { issue, on: [{ kind, number, own? }] }
+// The tasks that wait only on tasks closing or pull requests merging, { issue, on: [{ kind, number }] }
 // with `kind` 'task' or 'pr', one per task, when the list and every entry are well formed, else null.
-// `own: true` marks a wait on the task's own pull request (#1467): that task never left its lane.
 const WAIT_KINDS = Object.freeze(['task', 'pr']);
 function waitsOf(value) {
   if (!Array.isArray(value) || value.length > WAIT_LIMIT) return null;
@@ -202,8 +201,7 @@ function waitsOf(value) {
     const on = [];
     for (const wait of entry.on) {
       if (!wait || !WAIT_KINDS.includes(wait.kind) || !positive(wait.number) || on.some(other => other.kind === wait.kind && other.number === wait.number)) return null;
-      if (wait.own !== undefined && (wait.own !== true || wait.kind !== 'pr')) return null;
-      on.push({ kind: wait.kind, number: wait.number, ...(wait.own ? { own: true } : {}) });
+      on.push({ kind: wait.kind, number: wait.number });
     }
     out.push({ issue: entry.issue, on });
   }
@@ -223,7 +221,7 @@ function decidedOf(value) {
 }
 
 // The lanes in use, the next tasks for a free lane, the controller's chores, the held tasks and the builds: { in_use,
-// picks: [{ issue, pr, owed }] (`owed` only where true), chores: { items: [{ issue, kind }], count }, held: [issue] or null, builds: [{ issue, pr, since, fix, others }] or null (`others`, the pull requests other builders made, left out for none),
+// picks: [{ issue, pr, group, owed }] (`owed` only where true, `group` only for a landing, 0, or an UNBLOCKED task, 1), chores: { items: [{ issue, kind }], count }, held: [issue] or null, builds: [{ issue, pr, since, fix, others }] or null (`others`, the pull requests other builders made, left out for none),
 // blocked: [{ issue, pr, on: [issue] }] or null, working: [{ issue, session, queue, frees }] or null }, when well formed, else null. A cache an older Toolkit wrote has no `held`, `builds`, `blocked` or
 // `working`, or no `since` and `fix` in a build, or no `queue` or `frees` on a working chat; that and null read as null (unknown, never none).
 function lanesOf(value) {
@@ -232,7 +230,7 @@ function lanesOf(value) {
   const picks = [];
   for (const entry of value.picks) {
     if (!entry || typeof entry !== 'object' || Array.isArray(entry) || !positive(entry.issue) || !(entry.pr === null || positive(entry.pr)) || picks.some(other => other.issue === entry.issue)) return null;
-    picks.push({ issue: entry.issue, pr: entry.pr, ...(entry.owed === true ? { owed: true } : {}) });
+    picks.push({ issue: entry.issue, pr: entry.pr, ...([0, 1].includes(entry.group) ? { group: entry.group } : {}), ...(entry.owed === true ? { owed: true } : {}) });
   }
   const chores = value.chores;
   if (!chores || typeof chores !== 'object' || Array.isArray(chores) || !Array.isArray(chores.items) || chores.items.length > CHORES_LIMIT

@@ -51,8 +51,8 @@ const SCHEMA = 'toolkit.controller-settings.v1';
 const REGISTRY_REL = 'repo/contracts/controller-kernel/stack-registry-v3.json';
 const PLACES = Object.freeze(['remote_control', 'cloud', 'any']);
 const GATES = Object.freeze(['G0', 'G1', 'G2']);
-// The live lane cap: the most live lanes at once, a live lane being one pull request's cycle (a G0 plan until
-// it returns, or a build until its pull request merges or closes), whichever task it is on; every reader counts
+// The live lane cap: the most live lanes at once, a live lane being work that moves: a plan, build, fix
+// round or review at work, checks that run, or a landing under way, whichever task it is on; every reader counts
 // them with programme-state.cjs lanesInUse. It is 1 to MAX_LANES,
 // MAX_LANES by default, and a settings file has no no-cap value: a stored number below 1 reads as 1 and one
 // above MAX_LANES as MAX_LANES (clampLanes), and the controller takeover, or any change of another setting

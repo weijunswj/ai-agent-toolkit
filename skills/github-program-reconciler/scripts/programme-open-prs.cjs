@@ -1,0 +1,100 @@
+'use strict';
+
+// What the last pass read of each open pull request of a task, kept in its document's private part (`open_prs`), so the
+// lane count (programme-lane-cycles.cjs) and the board's next step (programme-own-prs.cjs) read one fact:
+//   { pr, head, checks, since?, draft, conflict, behind?, owner?, train? }
+// `checks` is GREEN, RED, RUNNING, NOT_STARTED (a required check has no run at the head, `since` when the head was
+// written), NONE (nothing is required) or UNREAD. `draft` and `conflict` (with its base) are true, false or null for not
+// known. Two are kept only once a review passed the pull request, as every push to its base would change them for all:
+// `behind`, whether its base must be merged in first, and `owner`, whether its merge waits only for the owner's OK (null where
+// that could not be told).
+// `train` is the open merge train that holds it, { pr, checks, since?, owner? }, else left out.
+// Every entry is true of its own head only, so a pull request that moved on since reads as not read.
+// The failures it prevents: checks were kept for the tracked pull request alone, so a finished one beside it read as not
+// known; and a draft, a clash with main and a wait for the owner's tap all read as a merge due.
+// An older Toolkit copy takes the whole private part as it is, so nothing waits for a newer reader.
+
+const { isDeepStrictEqual } = require('node:util');
+const { knownPr, taskPrHeads } = require('./programme-jobs.cjs');
+
+const listOf = value => (Array.isArray(value) ? value : []);
+const isOpen = pr => ['OPEN', 'DRAFT'].includes(pr?.state);
+const entryOf = (child, number) => listOf(child?.private?.open_prs).find(entry => entry?.pr === number);
+// A task's pull request as its document knows it, or null for one it does not list.
+const prOf = (child, number) => (child?.pr?.number === number ? child.pr : taskPrHeads(child).prs.has(number) ? knownPr(child, number) : null);
+// Checks that have no run yet are on their way for a few minutes after the push, then nothing says they will start.
+const stands = ({ checks, since }, now) => (checks === 'NOT_STARTED' && require('./issue-closure.cjs').mainCheckMayStart(since, now) ? 'RUNNING' : checks);
+
+// What is known at `now` of open pull request `number` of a task: an entry as above with `checks` as they stand now, and
+// `known` false where no pass kept one at its head. Then its checks are those kept with the tracked pull request, else UNREAD.
+function openPrFact(child, number, now) {
+  const pr = prOf(child, number), kept = entryOf(child, number);
+  if (kept && kept.head === pr?.head) return { ...kept, checks: stands(kept, now), train: kept.train ? { ...kept.train, checks: stands(kept.train, now) } : null, known: true };
+  const said = pr?.checks?.at_head && pr.checks.at_head === pr.head ? { GREEN: 'GREEN', RED: 'RED', PENDING: 'RUNNING' }[pr.checks.state] : null;
+  return { pr: number, head: pr?.head ?? null, checks: said ?? 'UNREAD', draft: pr?.state === 'DRAFT' ? true : null, conflict: null, train: null, known: false };
+}
+
+// One pass's reads of the open pull requests, and the entries they give each task.
+class OpenPrReads {
+  #evaluate; #passed; #failed; #asks; #pulls = new Map(); #trains = new Map(); #owner; #listed;
+
+  // `evaluate(raw)` judges a pull request's required checks at its head (required-checks.cjs evaluate) and `passed(child, number)`
+  // says whether a review ever passed it. `boarding` is the pass's boarding read (programme-state.cjs readBoarding): the open list,
+  // each pull request there that is no draft, and those whose merge waits only for the owner (null where that was not read). A pass
+  // that made none keeps what the last one said of the train and the owner at the same head. `failed`: that read failed. `asks`: task
+  // auto-merge is off here, so every landing waits for the owner, also for a sweep that acts for no account and reads no landings.
+  constructor({ evaluate, passed, boarding = null, failed = false, trainsOff = false, asks = false }) {
+    this.#evaluate = evaluate;
+    this.#passed = passed;
+    this.#failed = failed;
+    this.#asks = asks;
+    this.#listed = boarding && new Map((boarding.open || []).map(pr => [pr.number, pr]));
+    this.#owner = boarding?.owner_wait ? new Set(boarding.owner_wait.map(entry => entry.number)) : null;
+    if (!trainsOff) for (const train of boarding?.open || []) for (const member of train.train || []) this.#trains.set(member.pr, train.number);
+    this.addAll(boarding?.pulls);
+  }
+
+  // Pull requests as a reader gave them, by number: { head, rollupOid, contexts, complete, workflows, committed_at, mergeable,
+  // merge_state } and the draft state, as `draft` or `state`. The first read of a number stands, and one no longer open is none.
+  addAll(read) {
+    for (const [number, raw] of read || []) if (raw && !this.#pulls.has(number) && !['MERGED', 'CLOSED'].includes(raw.state)) this.#pulls.set(number, raw);
+    return this;
+  }
+
+  // The document with an entry for each of its open pull requests, or the same document when none of them changed.
+  note(child) {
+    const { prs } = taskPrHeads(child);
+    const open = [...prs.values()].filter(isOpen).map(pr => pr.number).sort((a, b) => a - b);
+    const kept = listOf(child?.private?.open_prs);
+    const list = open.map(number => this.#entry(child, number, kept.find(entry => entry?.pr === number))).filter(Boolean);
+    if (isDeepStrictEqual(list, [...kept])) return child;
+    const { open_prs: _before, ...rest } = child.private || {};
+    return { ...child, private: { ...rest, ...(list.length ? { open_prs: list } : {}) } };
+  }
+
+  #entry(child, number, before) {
+    const raw = this.#pulls.get(number), passed = this.#passed(child, number), known = prOf(child, number);
+    // A read that failed leaves what is known of the checks at that head, and nothing of whether it can merge now. The open list
+    // still says whether it is a draft.
+    const draft = this.#listed?.get(number)?.draft;
+    if (!raw) return before && before.head === known.head ? { ...before, ...(typeof draft === 'boolean' ? { draft } : {}), ...(this.#failed && passed ? { conflict: null, owner: null } : {}) } : this.#failed ? { pr: number, head: known.head, checks: 'UNREAD', draft: null, conflict: null } : null;
+    const same = before?.head === raw.head ? before : null;
+    const clash = { CONFLICTING: true, MERGEABLE: false, true: false, false: true }[raw.mergeable] ?? null;
+    const train = this.#trains.get(number), last = this.#listed || this.#failed ? null : same;
+    const owner = this.#failed ? null : this.#asks || (this.#owner?.has(number) ?? last?.owner);
+    return { pr: number, head: raw.head, ...this.#checks(raw), draft: raw.draft ?? raw.state === 'DRAFT',
+      // GitHub works a clash out again after each push to the base; until it has, one not passed yet keeps its last answer.
+      conflict: clash ?? (passed ? null : same?.conflict ?? null),
+      ...(passed ? { behind: String(raw.merge_state).toUpperCase() === 'BEHIND', ...(owner === undefined ? {} : { owner }) } : {}),
+      ...(train === undefined ? last?.train && { train: last.train } : { train: { pr: train, ...(this.#pulls.has(train) ? this.#checks(this.#pulls.get(train)) : { checks: 'UNREAD' }), owner: this.#owner?.has(train) ?? null } }) };
+  }
+
+  #checks(raw) {
+    const { state, pending, reason } = this.#evaluate(raw);
+    if (['GREEN', 'RED'].includes(state)) return { checks: state };
+    if (state === 'PENDING') return pending.length ? { checks: 'RUNNING' } : { checks: 'NOT_STARTED', since: raw.committed_at ?? null };
+    return { checks: reason === 'NO_REQUIRED_CHECKS' ? 'NONE' : 'UNREAD' };
+  }
+}
+
+module.exports = Object.freeze({ OpenPrReads, openPrFact });

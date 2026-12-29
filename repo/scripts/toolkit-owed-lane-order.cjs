@@ -15,13 +15,14 @@
 const FIRST = 0, QUEUE = 1, LAST = 2;
 
 class LaneOrder {
-  #picks; #owed; #stuck; #stacked; #first; #queues;
+  #picks; #owed; #group; #stuck; #stacked; #first; #queues;
 
   // `lanes`: the cached lanes (programme-attention-cache.cjs lanesOf) or null. `first`: the tasks governance waits on.
   // `waiting` and `stacked`: toolkit-owed-landing-items.cjs aside.
   constructor({ lanes = null, first = [], waiting = [], stacked = [] } = {}) {
     this.#picks = (lanes?.picks || []).map(entry => entry.issue);
     this.#owed = new Set((lanes?.picks || []).filter(entry => entry.owed === true).map(entry => entry.issue));
+    this.#group = new Map((lanes?.picks || []).map(entry => [entry.issue, entry.group ?? 2]));
     this.#stuck = new Set([...(lanes?.blocked || []).map(entry => entry.issue), ...waiting]);
     this.#stacked = new Set(stacked);
     this.#first = first;
@@ -39,10 +40,12 @@ class LaneOrder {
 
   // The order of two tasks of one rank: below 0 where `a` comes first, or null where it is not known. The next tasks are
   // listed in the order they are taken; a task at work holds its own number, and one a start skipped with no chat to open
-  // (`owed`, programme-state.cjs pickOrder) comes before every number but 0.
+  // (`owed`, programme-state.cjs pickOrder) comes before every number but 0. A landing and an unblocked task (`group`) come before both.
   #compare(a, b, rank) {
     if (rank === FIRST) return this.#first.indexOf(a) - this.#first.indexOf(b);
     if (this.#picks.includes(a) && this.#picks.includes(b)) return this.#picks.indexOf(a) - this.#picks.indexOf(b);
+    const [first, second] = [a, b].map(issue => this.#group.get(issue) ?? 2);
+    if (first !== second) return first - second;
     const [one, two] = [a, b].map(issue => (this.#owed.has(issue) ? 0.5 : this.#queues.get(issue) ?? null));
     return one === null || two === null || one === two ? null : one - two;
   }

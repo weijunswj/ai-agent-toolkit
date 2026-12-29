@@ -2257,7 +2257,7 @@ test('S6-1 red-first: a task whose prerequisites cleared since the last sweep st
   const first = fx.run();
   assert.equal(first.outcome, 'BLOCK', JSON.stringify(first));
   assert.match(first.output.reason, /Tasks whose prerequisites cleared since the last sweep \(read live from GitHub\) \(1\):\n- #12: #30 closed, PR #31 merged\n/);
-  assert.match(first.output.reason, /Each can start again at its own queue number, never ahead of a lower one that can start/);
+  assert.match(first.output.reason, /Each can start again when a free lane comes to it, after a finished pull request to land and before new work, by its own queue number/);
   assert.doesNotMatch(first.output.reason, /#13|#14|#15:/, 'an open task, an open pull request and a task no read found stay waiting');
   assert.equal(reads, 1, 'one request for every prerequisite');
   assert.equal(fx.run().outcome, 'SHOWN', 'listed again, but it stops the turn once');
@@ -2618,36 +2618,16 @@ test('red-first (#1467 R2, row 39): a turn end right after a stop shows the owne
   assert.deepEqual(begun.run({ stop_hook_active: true }), { outcome: 'ALREADY_BLOCKED', output: null });
 });
 
-// Row 49 (PR 1823 G2 round 2 L6): a task whose wait was its own pull request never left its lane, so the
-// step says it continues in its own lane; "the next free lane" is only for a task freed by another task.
-// Red on main: every freed task was named for the next free lane.
-test('red-first (#1467 R2, row 49): a task freed by its own pull request merging continues in its own lane', t => {
-  const freed = waits => {
-    const fx = fixture(t).controller().writeTranscript().desktop();
-    fx.waits = waits;
-    fx.github.addIssue(30, { state: 'closed' });
-    fx.github.addPr(31, { head: 'b'.repeat(40), state: 'MERGED', merged: true });
-    fx.github.addPr(32, { head: 'c'.repeat(40), state: 'MERGED', merged: true });
-    fx.net([]);
-    return fx.run().output.reason;
-  };
-  const own = freed([{ issue: 12, on: [{ kind: 'pr', number: 31, own: true }] }]);
-  assert.match(own, /\(read live from GitHub\) \(1\):\n- #12: PR #31 merged \(its own pull request: it continues in its own lane\)\n/);
-  assert.match(own, /Each waited only on its own pull request, so it never left its lane: it continues in its own lane\. Remove its met blockers \(node "[^"]*programme\.cjs" update --issue <n> --patch <file>\), then resume its gate there\./);
-  assert.doesNotMatch(own, /queue number/);
-  const both = freed([{ issue: 12, on: [{ kind: 'pr', number: 31, own: true }] }, { issue: 13, on: [{ kind: 'task', number: 30 }] }]);
-  assert.match(both, /\(2\):\n- #12: PR #31 merged \(its own pull request: it continues in its own lane\)\n- #13: #30 closed\n/);
-  assert.match(both, /Each other one can start again at its own queue number, never ahead of a lower one that can start/);
-  assert.match(both, /The one marked as its own pull request waited only on that, so it never left its lane: it continues in its own lane once its met blockers are removed\./);
-  // G2 PR 1877 L2: two such tasks beside another are counted, never "One".
-  const two = freed([{ issue: 12, on: [{ kind: 'pr', number: 31, own: true }] }, { issue: 14, on: [{ kind: 'pr', number: 32, own: true }] }, { issue: 13, on: [{ kind: 'task', number: 30 }] }]);
-  assert.match(two, /The 2 marked as their own pull request waited only on that, so they never left their lanes: each continues in its own lane once its met blockers are removed\./);
-  assert.doesNotMatch(two, /The one marked/);
-  // Another task's pull request, or a mix of its own and another wait: its own queue number.
-  const mixed = freed([{ issue: 12, on: [{ kind: 'pr', number: 31, own: true }, { kind: 'task', number: 30 }] }]);
-  assert.match(mixed, /- #12: PR #31 merged, #30 closed\n/);
-  assert.match(mixed, /Each can start again at its own queue number, never ahead of a lower one that can start/);
-  assert.doesNotMatch(mixed, /own lane/);
+// #1808 row 395: a task freed by its own pull request merging holds no lane, so it takes a free one like any other freed task.
+test('red-first (#1808 row 395): a task freed by its own pull request merging waits for a free lane like any other freed task', t => {
+  const fx = fixture(t).controller().writeTranscript().desktop();
+  fx.waits = [{ issue: 12, on: [{ kind: 'pr', number: 31 }] }, { issue: 13, on: [{ kind: 'pr', number: 31 }, { kind: 'task', number: 30 }] }];
+  fx.github.addIssue(30, { state: 'closed' });
+  fx.github.addPr(31, { head: 'b'.repeat(40), state: 'MERGED', merged: true });
+  fx.net([]);
+  const { reason } = fx.run().output;
+  assert.match(reason, /\(2\):\n- #12: PR #31 merged\n- #13: PR #31 merged, #30 closed\nEach can start again when a free lane comes to it, after a finished pull request to land and before new work, by its own queue number \(node "[^"]*programme\.cjs" show --queue\): remove its met blockers \(node "[^"]*programme\.cjs" update --issue <n> --patch <file>\), then start or resume its gate\./);
+  assert.doesNotMatch(reason, /own lane/);
 });
 
 // #1808 row 8: the ready line. A G1 or G0 this chat started whose newest working turn requests its next

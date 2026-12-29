@@ -143,6 +143,7 @@ const takeoverRun = require('./programme-takeover.cjs');
 const takeoverWork = require('./programme-takeover-work.cjs');
 const takeoverSteps = require('./programme-takeover-steps.cjs');
 const programmeNumber = require('./programme-number.cjs');
+const { cycleText } = require('./programme-lane-cycles.cjs');
 const { OwedTests, withoutOwed } = require('./programme-owed-tests.cjs');
 const queueNumbers = require('./programme-queue-numbers.cjs');
 const { takeLock, lockState, lockMinutes, LOCK_STALE_MS, LOCK_ABANDONED_MS } = require('./programme-lock.cjs');
@@ -591,7 +592,7 @@ function refuseStart(context, parentDoc, { issue, role, assignment, forPr = null
   // One picture of every task for the whole check, read once: the lane cap, the queue and the build cap judge the same board.
   let picture = null;
   const board = () => (picture ||= { docs: snapshotChildren(context, parentDoc), facts: new state.BoardFactsReader({ store: context.store, now: nowText(deps) }) });
-  laneCapRefusal(context, parentDoc, { issue, role, next, fixRoundOf, picture: board }, deps);
+  laneCapRefusal(context, parentDoc, { issue, role, step: role === 'G2' || forPr !== null ? assignment : null, next, fixRoundOf, picture: board }, deps);
   const skipped = gateStart.refuseOutOfOrder({ issue, role, newWork: newWork && !replaces, queueSkip, queueFull, queueNoChat, again, fixRound: fixRoundOf(jobs) }, () => queueAheadRead(parentDoc, issue, board(), deps));
   gateStart.refuseNewBuild({ role, forPr, successor, again }, {
     fixRoundPr: number => buildCapReader(context, deps).fixRoundPr({ issue, doc: context.store.read('child', issue).doc, number }),
@@ -604,22 +605,22 @@ function refuseStart(context, parentDoc, { issue, role, assignment, forPr = null
 }
 
 // The lane cap's layer of the start check (owner, 21 Dec 2026, INT-TK1808-9, -10; #1808 row 180): a start that would
-// add a live pull request cycle (state.liveCycles) past this computer's lane cap is refused, naming the cycles. A
-// review, fix round or successor inside a cycle adds none, so it passes at a full cap, but for one on a blocked task nobody
-// was at work on, whose cycle held no lane (gateStart.noLaneText); so does a repeated order.
+// add a cycle that moves (state.liveCycles) past this computer's lane cap is refused, naming the cycles. A review, fix
+// round or successor of a cycle that holds its lane adds none, so it passes at a full cap, as does the next step of a landing; any
+// other on a pull request that stopped and waits needs a free lane (gateStart.noLaneText). A repeated order adds none.
 // Nothing running is stopped: over a lowered cap, every running cycle goes on and only new ones wait.
-function laneCapRefusal(context, parentDoc, { issue, role, next, fixRoundOf, picture }, deps) {
+function laneCapRefusal(context, parentDoc, { issue, role, step, next, fixRoundOf, picture }, deps) {
   const { live, cloud } = laneCapOf(context);
   if (live === null) throw new ProgrammeError('LANE_CAP', `${role} not assigned: this computer's controller settings file cannot be used, so how many pull request cycles may run at once is not known. See what is wrong with toolkit-controller-settings.cjs show --here, and fix or remove the file on the owner's word. Nothing was written.`);
   const count = docs => {
     const board = picture().facts.facts(parentDoc, docs);
     return { board, cycles: state.liveCycles(parentDoc, docs, board) };
   };
-  const full = gateStart.pastLaneCap({ docs: picture().docs, issue, next, live, count, liveDocs: (docs, cycles) => jobHeads(context).cyclesNow(docs, cycles, issue) });
+  const full = gateStart.pastLaneCap({ docs: picture().docs, issue, step, next, live, count, landing: state.landing, liveDocs: (docs, cycles) => jobHeads(context).cyclesNow(docs, cycles, issue) });
   if (!full) return;
   const { docs, board, cycles, unread } = full;
   const where = cloud ? ` (no controller settings are kept where this runs, as in the cloud sweep, so it uses Toolkit's default of ${live})` : '';
-  throw new ProgrammeError('LANE_CAP', `${role} not assigned: the lane cap${where} comes first, and every lane is in use (${cycles.length} of ${live}${cycles.length ? `: ${cycles.map(state.cycleText).join(', ')}` : ''}). A lane is one pull request's cycle, whichever task it is on: a G0 plan until it returns, or a G1 build through CI, its reviews and fix rounds and the owner's merge until its pull request merges or closes${gateStart.noLaneText({ role, then: full.then, idle: state.blockedCycles(parentDoc, docs, board) })}${takeoverWork.unseenNote(context, docs, { deps, now: nowText(deps) })} The open-PR cap never frees a lane. Nothing running is stopped: wait for a cycle to end, or the owner raises the cap (toolkit governance, Live lanes).${gateStart.nextLaneText(state.lanePickRow(parentDoc, docs, board))}${fixRoundOf(state.jobsOf(gateStart.startedDoc(next, docs.get(issue))))}${unread} Nothing was written.`);
+  throw new ProgrammeError('LANE_CAP', `${role} not assigned: the lane cap${where} comes first, and every lane is in use (${cycles.length} of ${live}${cycles.length ? `: ${cycles.map(cycleText).join(', ')}` : ''}). A lane is held only by work that moves, whichever task it is on: a plan, build, fix round or review at work, checks that run, or a landing under way; a pull request that waits holds none${gateStart.noLaneText({ role, then: full.then, idle: state.waitingCycles(parentDoc, docs, board) })}${takeoverWork.unseenNote(context, docs, { deps, now: nowText(deps) })} The open-PR cap never frees a lane. Nothing running is stopped: wait for one of them to end or stop, or the owner raises the cap (toolkit governance, Live lanes).${gateStart.nextLaneText(state.lanePickRow(parentDoc, docs, board))}${fixRoundOf(state.jobsOf(gateStart.startedDoc(next, docs.get(issue))))}${unread} Nothing was written.`);
 }
 
 // For gateStart.refuseOutOfOrder: the tasks ahead of `issue` (state.tasksAhead), its queue number, what is at work on each task and the day.

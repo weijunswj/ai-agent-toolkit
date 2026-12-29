@@ -15,6 +15,7 @@ const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
 const state = require('../../skills/github-program-reconciler/scripts/programme-state.cjs');
+const { cycleText } = require('../../skills/github-program-reconciler/scripts/programme-lane-cycles.cjs');
 const cli = require('../../skills/github-program-reconciler/scripts/programme.cjs');
 const number = require('../../skills/github-program-reconciler/scripts/programme-number.cjs');
 const { OPEN_PR_CAP } = require('../../skills/github-program-reconciler/scripts/landing-route.cjs');
@@ -254,7 +255,7 @@ test('after the blocker finishes, a write on the task it blocked leaves the turn
   assert.equal(fx.run(['attention'], { as: [] }).error, null);
   update({ next_action: 'Controller: carry on' });
   assert.deepEqual([blocked(), fx.load().count], [[], 9]);
-  fx.refuses(fx.assign('G1', 'g1-x'), 'OPEN_PR_CAP', 'nine of nine');
+  fx.refuses(fx.assign('G1', 'g1-x', skipQueue), 'OPEN_PR_CAP', 'nine of nine');
 });
 
 // A running build counts until its own pull request opens, whatever else its task has open. Red on the parent:
@@ -660,8 +661,8 @@ test('lane cap, layer 1: past this computer\'s live lanes every role is refused;
   for (const role of ['G0', 'G1', 'G2']) {
     const run = fx.assign(role, `${role.toLowerCase()}-third`, { issue: BUILDS[0] });
     fx.refuses(run, 'LANE_CAP', `${role} on a third task with 2 lanes`);
-    assert.match(run.error.message, new RegExp(`^${role} not assigned: the lane cap comes first, and every lane is in use \\(2 of 2: #${TASK} G0, #${OTHER} G0\\)\\. A lane is one pull request's cycle, whichever task it is on: a G0 plan until it returns, or a G1 build through CI, its reviews and fix rounds and the owner's merge until its pull request merges or closes; a review, fix round or successor inside a cycle takes none\\.`));
-    assert.match(run.error.message, /Nothing running is stopped: wait for a cycle to end, or the owner raises the cap \(toolkit governance, Live lanes\)\. When a lane frees, it goes to another conflict-free slice of #424 beside its running one, if it has one \(queue 2\)\. Nothing was written\.$/);
+    assert.match(run.error.message, new RegExp(`^${role} not assigned: the lane cap comes first, and every lane is in use \\(2 of 2: #${TASK} G0, #${OTHER} G0\\)\\. A lane is held only by work that moves, whichever task it is on: a plan, build, fix round or review at work, checks that run, or a landing under way; a pull request that waits holds none\\. A review, fix round or successor of work that holds its lane takes no other\\.`));
+    assert.match(run.error.message, /Nothing running is stopped: wait for one of them to end or stop, or the owner raises the cap \(toolkit governance, Live lanes\)\. When a lane frees, it goes to another conflict-free slice of #424 beside its running one, if it has one \(queue 2\)\. Nothing was written\.$/);
   }
   assert.equal(JSON.stringify(fx.child(BUILDS[0])), before, 'nothing written');
   // A repeated order adds no lane and is not refused.
@@ -730,18 +731,18 @@ test('red-first (row 180): a lane is a pull request\'s cycle; its review takes n
   for (const role of ['G0', 'G1']) {
     const run = fx.assign(role, `${role.toLowerCase()}-new`, { issue: BUILDS[0] });
     fx.refuses(run, 'LANE_CAP', role);
-    assert.match(run.error.message, new RegExp(`^${role} not assigned: the lane cap comes first, and every lane is in use \\(2 of 2: #${TASK} G0, #${OTHER} PR #140\\)\\. A lane is one pull request's cycle, whichever task it is on: `));
+    assert.match(run.error.message, new RegExp(`^${role} not assigned: the lane cap comes first, and every lane is in use \\(2 of 2: #${TASK} G0, #${OTHER} PR #140\\)\\. A lane is held only by work that moves, whichever task it is on: `));
   }
   assert.equal(JSON.stringify(fx.child(BUILDS[0])), before, 'nothing written, and nothing running is stopped');
   // The review is inside #425's cycle: it starts at a full cap, and the count stays 2.
   const review = fx.assign('G2', 'g2-review', { issue: OTHER, extra: ['--supersede', '--reason', 'the build returned'] });
   assert.equal(review.error, null, review.error?.message);
-  // Accepted, the PR waits only for the owner's merge tap and still holds its lane.
-  fx.setGate(OTHER, { role: 'G2', state: 'RETIRED', assignment: { id: 'g2-review', role: 'G2' } });
+  // Accepted and its checks done, the PR waits only for the owner's merge tap: its lane is free.
+  fx.setGate(OTHER, { role: 'G2', state: 'RETIRED', assignment: { id: 'g2-review', role: 'G2' } }, { pr: { ...fx.child(OTHER).pr, checks: checks(HEAD) }, review: { state: 'PASSED', verdicts: [{ reviewer: 'g2-review', head: HEAD, verdict: 'PASSED' }] } });
   const docs = new Map(fx.parent().outcomes.map(outcome => [outcome.issue, fx.child(outcome.issue)]));
   const board = new state.BoardFactsReader({ store: fx.store, now: new Date(fx.github.clock).toISOString() }).facts(fx.parent(), docs);
-  assert.deepEqual(state.liveCycles(fx.parent(), docs, board).map(state.cycleText), [`#${TASK} G0`, `#${OTHER} PR #140`]);
-  fx.refuses(fx.assign('G0', 'g0-late', { issue: BUILDS[0] }), 'LANE_CAP', 'the merge waiting for the owner still holds its lane');
+  assert.deepEqual(state.liveCycles(fx.parent(), docs, board).map(cycleText), [`#${TASK} G0`]);
+  assert.equal(fx.assign('G0', 'g0-late', { issue: BUILDS[0], ...skipQueue }).error, null, 'the lane goes to other work');
 });
 
 // #1808 row 180, PR 2269 G2 M1: a build holds its lane from its return until a pass records its pull request, and while
@@ -774,7 +775,7 @@ test('red-first (row 180): a returned build whose open pull request no pass reco
 // with "every lane is in use (1 of 2: #424 G0)".
 const cyclesOf = fx => {
   const docs = new Map(fx.parent().outcomes.map(outcome => [outcome.issue, fx.child(outcome.issue)]));
-  return state.liveCycles(fx.parent(), docs, new state.BoardFactsReader({ store: fx.store, now: new Date(fx.github.clock).toISOString() }).facts(fx.parent(), docs)).map(state.cycleText);
+  return state.liveCycles(fx.parent(), docs, new state.BoardFactsReader({ store: fx.store, now: new Date(fx.github.clock).toISOString() }).facts(fx.parent(), docs)).map(cycleText);
 };
 test('red-first (row 225): a plan that returned at a head holds no lane', () => {
   const fx = fixture();
@@ -855,18 +856,19 @@ test('red-first (row 180): a pull request two tasks track is one lane; a plan be
   const docs = new Map(fx.parent().outcomes.map(outcome => [outcome.issue, fx.child(outcome.issue)]));
   const board = new state.BoardFactsReader({ store: fx.store, now: new Date(fx.github.clock).toISOString() }).facts(fx.parent(), docs);
   assert.equal(state.lanesInUse(fx.parent(), docs, board), 3);
-  assert.deepEqual(state.liveCycles(fx.parent(), docs, board).map(state.cycleText), [`#${OTHER} PR #140`, `#${BUILDS[1]} G0 (quiet for over 3 hours, so counted until you confirm or close it)`, `#${BUILDS[1]} PR #141`]);
+  assert.deepEqual(state.liveCycles(fx.parent(), docs, board).map(cycleText), [`#${OTHER} PR #140 (its checks were not read, so counted)`, `#${BUILDS[1]} G0 (quiet for over 3 hours, so counted until you confirm or close it)`, `#${BUILDS[1]} PR #141 (its checks were not read, so counted)`]);
 });
 
-// #1808 row 257 (22 Dec 2026): #1047's pull request held a lane for days while another task blocked it, so a start the cap
-// had room for was refused. The start check, `show --queue`, the turn-end cache and the page read one count.
-test('red-first (row 257): work on a task another open task blocks holds no lane on any reader, and holds it again once unblocked', () => {
+// #1808 rows 257 and 395: a pull request that only waited held a lane for days, so a start the cap had room for was refused. Its
+// lane is held while its checks run, whatever its task waits on. The start check, `show --queue`, the turn-end cache and the page read one count.
+const checks = (head, state = 'GREEN') => ({ state, at_head: head, required_total: 1, required_passed: state === 'GREEN' ? 1 : 0 });
+test('red-first (rows 257, 395): a pull request holds a lane on every reader while its checks run, blocked or not, and none once it waits', () => {
   const cache = require('../../skills/github-program-reconciler/scripts/programme-attention-cache.cjs');
   const fx = fixture();
   fx.lanes(2);
-  const onPr = (issue, number, extra = {}) => fx.setGate(issue, { role: 'G1', state: 'RETIRED', assignment: { id: `g1-${issue}`, role: 'G1' } }, { pr: { ...fx.child(issue).pr, number, state: 'OPEN', head: sha(number) }, ...extra });
-  onPr(430, 140);
-  onPr(431, 141);
+  const onPr = (issue, number, state, extra = {}) => fx.setGate(issue, { role: 'G1', state: 'RETIRED', assignment: { id: `g1-${issue}`, role: 'G1' } }, { pr: { ...fx.child(issue).pr, number, state: 'OPEN', head: sha(number), checks: checks(sha(number), state) }, ...extra });
+  onPr(430, 140, 'PENDING');
+  onPr(431, 141, 'PENDING');
   const page = issue => {
     const docs = new Map(fx.parent().outcomes.map(outcome => [outcome.issue, fx.child(outcome.issue)]));
     const board = new state.BoardFactsReader({ store: fx.store, now: new Date(fx.github.clock).toISOString() }).facts(fx.parent(), docs);
@@ -876,30 +878,35 @@ test('red-first (row 257): work on a task another open task blocks holds no lane
   const told = () => { assert.equal(fx.run(['attention'], { as: [] }).error, null); return cache.readCache(REPOSITORY, { attentionDir: fx.attentionDir }).lanes.in_use; };
   const plan = (id, extra) => fx.assign('G0', id, { issue: 432, ...extra });
   fx.refuses(plan('g0-a', skipQueue), 'LANE_CAP', 'both pull requests count');
+  onPr(430, 140, 'PENDING', WAITS_FOR_OTHER);
+  fx.refuses(plan('g0-a', skipQueue), 'LANE_CAP', 'a blocker on the task stops no check that runs');
   assert.deepEqual([page(430), told()], [{ row: 1, sum: 2, in_use: 2 }, 2]);
 
-  fx.setGate(430, {}, WAITS_FOR_OTHER);
+  onPr(430, 140, 'GREEN', WAITS_FOR_OTHER);
   assert.deepEqual([page(430), page(431).row, told()], [{ row: 0, sum: 1, in_use: 1 }, 1, 1]);
-  assert.deepEqual([queue().cycles.map(state.cycleText), queue().blocked.map(state.cycleText)], [['#431 PR #141'], ['#430 PR #140']]);
+  assert.deepEqual([queue().cycles.map(cycleText), queue().waiting.map(cycleText)], [['#431 PR #141 (checks running)'], ['#430 PR #140']]);
+  onPr(430, 140, 'GREEN', { blockers: [] });
+  assert.deepEqual([page(430).in_use, told()], [1, 1], 'its blocker gone, it still waits');
   assert.equal(plan('g0-b', skipQueue).error, null, 'its lane goes to the next task');
 
-  fx.setGate(430, {}, { blockers: [] });
-  assert.deepEqual([page(430).in_use, told(), queue().blocked], [3, 3, []], 'counted again, over the cap');
+  onPr(430, 140, 'PENDING');
+  assert.deepEqual([page(430).in_use, told(), queue().waiting], [3, 3, []], 'counted again, over the cap');
   assert.equal(fx.child(432).gate.state, 'ASSIGNED', 'and nothing running is stopped');
   fx.refuses(fx.assign('G0', 'g0-c', { issue: OTHER, ...skipQueue }), 'LANE_CAP', 'three of two');
 });
 
-test('(row 257): a wait for CI, a review, a landing or the owner still holds its lane, and so does a pull request a task at work shares', () => {
-  const inUse = (blockers, shared = false) => {
+test('(rows 257, 395): whatever a task waits on, its pull request holds a lane while its checks run and none after, one for two tasks that share it', () => {
+  const inUse = (blockers, state, shared = false) => {
     const fx = fixture();
-    for (const [issue, waits] of [[430, blockers], ...(shared ? [[431, []]] : [])]) fx.setGate(issue, {}, { pr: { ...fx.child(issue).pr, number: 140, state: 'OPEN', head: HEAD }, blockers: waits });
+    for (const [issue, waits] of [[430, blockers], ...(shared ? [[431, []]] : [])]) fx.setGate(issue, {}, { pr: { ...fx.child(issue).pr, number: 140, state: 'OPEN', head: HEAD, checks: checks(HEAD, state) }, blockers: waits });
     const lanes = fx.run(['show', '--queue'], { as: [] }).result.lanes;
-    return [lanes.cycles.length, lanes.blocked.length];
+    return [lanes.cycles.length, lanes.waiting.length];
   };
   const other = WAITS_FOR_OTHER.blockers;
-  assert.deepEqual(inUse(other), [0, 1]);
-  for (const wait of ['waits for CI on its pull request', 'waits for its review', 'pr #101: that pull request lands first', 'owner #430 after 2026-12-10: the owner decides']) assert.deepEqual(inUse([wait]), [1, 0], wait);
-  assert.deepEqual(inUse(other, true), [1, 0], 'one lane, never named as not counted too');
+  for (const waits of [[], other, ['waits for CI on its pull request'], ['waits for its review'], ['pr #101: that pull request lands first'], ['owner #430 after 2026-12-10: the owner decides']]) {
+    assert.deepEqual([inUse(waits, 'PENDING'), inUse(waits, 'GREEN')], [[1, 0], [0, 1]], waits.join());
+  }
+  assert.deepEqual([inUse(other, 'PENDING', true), inUse(other, 'GREEN', true)], [[1, 0], [0, 1]], 'one lane, never named as waiting too');
 });
 
 // #1808 row 30 (PR 1964 G2 L1): where no controller settings are kept (the cloud sweep running a holder order) the start
@@ -1126,7 +1133,7 @@ test('red-first (row 198): a new G0 or G1 that jumps a task able to start is ref
   for (const role of ['G1', 'G0']) {
     const run = fx.assign(role, `${role.toLowerCase()}-jump`, { issue: BUILDS[1] });
     fx.refuses(run, 'QUEUE_ORDER', role);
-    assert.match(run.error.message, new RegExp(`^${role} not assigned on #${BUILDS[1]} \\(queue 5\\): #${TASK} \\(queue 2\\), #${OTHER} \\(queue 3\\), #${BUILDS[0]} \\(queue 4\\) come first with open rows, not blocked, on hold or waiting on the owner\\. `));
+    assert.match(run.error.message, new RegExp(`^${role} not assigned on #${BUILDS[1]} \\(queue 5\\): #${TASK} \\(queue 2\\), #${OTHER} \\(queue 3\\), #${BUILDS[0]} \\(queue 4\\) come first, with a finished pull request to land or open rows, not blocked, on hold or waiting on the owner\\. `));
     assert.match(run.error.message, new RegExp(`run assign --issue ${BUILDS[1]} --role ${role} --assignment ${role.toLowerCase()}-jump --queue-skip <the owner's decision record ID, INT-\\.\\.\\.>\\. Nothing was written\\.$`));
   }
   // Reopening an accepted gate into a new build is a new start too.
@@ -1209,7 +1216,7 @@ test('row 198: QUEUE_ORDER on a task with no queue number names number --set', (
   fx.store.mutate('parent', 421, { writer: controller, change: doc => ({ ...doc, outcomes: doc.outcomes.map(outcome => (outcome.issue === BUILDS[2] ? { ...outcome, order: 0 } : outcome)) }) });
   const run = fx.assign('G0', 'g0-new', { issue: BUILDS[2] });
   fx.refuses(run, 'QUEUE_ORDER', 'no number');
-  assert.match(run.error.message, new RegExp(`^G0 not assigned on #${BUILDS[2]} \\(no queue number\\): .* Start the next plan or build of the first one that can take a lane instead, or give #${BUILDS[2]} its place in the queue first \\(number --set ${BUILDS[2]}=<number> --reason <why>\\)\\. `));
+  assert.match(run.error.message, new RegExp(`^G0 not assigned on #${BUILDS[2]} \\(no queue number\\): .* Land the finished one, or start the next plan or build of the first one that can take a lane, instead, or give #${BUILDS[2]} its place in the queue first \\(number --set ${BUILDS[2]}=<number> --reason <why>\\)\\. `));
 });
 
 // #1808 row 244 (owner, 22 Dec 2026, INT-TK1808-21): a start asks whether a lower queue number can take one more lane.

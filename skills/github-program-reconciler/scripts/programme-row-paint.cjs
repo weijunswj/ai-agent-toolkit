@@ -373,7 +373,8 @@ class RowPainter {
     // that counts no lane, or names the pull request only in the words of a wait, cannot hold it.
     const counted = rowsHere.filter(entry => entry.issue !== issue && !FINISHED.includes(entry.status)).map(entry => { const [, , , status, words] = entry.text.split('|'); return { words, prs: require('./programme-lane-cycles.cjs').lanesDrawn(status, words) }; });
     const names = number => counted.some(({ prs, words }) => (prs ? prs.includes(number) : new RegExp(`PR #${number}\\b`).test(words)));
-    if (read.lanesOn(issue).some(({ pr }) => pr !== null && names(pr))) return { decision: 'skip', detail: 'another task\'s row names the same pull request, and only a pass reads which holds its lane', mark: true };
+    // So is a merge train's one lane, which any of its members may hold.
+    if (read.lanesOn(issue).some(({ pr, train }) => train !== null || (pr !== null && names(pr)))) return { decision: 'skip', detail: 'another task\'s row names the same pull request, and only a pass reads which holds its lane', mark: true };
     const draw = variant => state.graphRow(outcome, child, taskIssue, variant, at);
     const row = draw(facts);
     if (others.some(variant => draw(variant).text !== row.text)) return { decision: 'skip', detail: 'the row rests on other tasks\' PRs, which only a pass reads', mark: true };

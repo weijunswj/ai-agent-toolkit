@@ -32,6 +32,9 @@ const ok = (status, json) => ({ status, json });
 // A comment's author as GitHub's GraphQL names it: an app without its [bot], a deleted account as null.
 const authorOf = ({ user }) => ({ author: user.login === 'ghost' ? null : { login: user.login.replace(/\[bot\]$/, ''), __typename: user.type === 'Bot' ? 'Bot' : 'User' } });
 
+// Whether a pull request merges cleanly, each field only where the query asks for it.
+const mergeOf = (pr, query) => ({ ...(/\bmergeable\b/.test(query) ? { mergeable: pr.mergeable } : {}), ...(/\bmergeStateStatus\b/.test(query) ? { mergeStateStatus: pr.mergeState } : {}) });
+
 class FakeGitHub {
   constructor({ repository = 'acme/app', store = 'acme/state-store', storePrivate = true, storeWritable = true, branch = 'main' } = {}) {
     this.repository = repository;
@@ -127,8 +130,8 @@ class FakeGitHub {
     this.issues.get(parent).updated_at = this.tick();
   }
 
-  addPr(number, { head, files = [], state = 'OPEN', isDraft = false, merged = false, mergedAt = merged ? this.tick() : null, contexts = [], rollupOid = head, hasNextPage = false, branch = null, body = '', base = 'main', title = undefined, author = undefined, headRepository = undefined, createdAt = new Date(this.clock).toISOString(), autoMerge = undefined, message = undefined, committedAt = createdAt } = {}) {
-    this.prs.set(number, { number, head, files, state, isDraft, merged, mergedAt, createdAt, committedAt, message, contexts, rollupOid, hasNextPage, branch, body, base, ...(title === undefined ? {} : { title }),
+  addPr(number, { head, files = [], state = 'OPEN', isDraft = false, merged = false, mergedAt = merged ? this.tick() : null, contexts = [], rollupOid = head, hasNextPage = false, branch = null, body = '', base = 'main', title = undefined, author = undefined, headRepository = undefined, createdAt = new Date(this.clock).toISOString(), autoMerge = undefined, message = undefined, committedAt = createdAt, mergeable = 'MERGEABLE', mergeState = 'CLEAN' } = {}) {
+    this.prs.set(number, { number, head, files, state, isDraft, merged, mergedAt, createdAt, committedAt, message, contexts, rollupOid, hasNextPage, branch, body, base, mergeable, mergeState, ...(title === undefined ? {} : { title }),
       ...(author === undefined ? {} : { author }), ...(headRepository === undefined ? {} : { headRepository }), ...(autoMerge === undefined ? {} : { autoMerge }) });
   }
 
@@ -767,7 +770,7 @@ class FakeGitHub {
         sizeLimit: typeof this.sizeLimitText === 'string' ? { text: this.sizeLimitText } : null, ...folder };
       for (const match of body.query.matchAll(/p(\d+): pullRequest/g)) {
         const pr = this.prs.get(Number(match[1]));
-        repository[`p${match[1]}`] = pr ? { number: pr.number, isDraft: pr.isDraft, headRefOid: pr.head, headRefName: pr.branch || '', baseRefName: pr.base || 'main', body: pr.body || '',
+        repository[`p${match[1]}`] = pr ? { number: pr.number, isDraft: pr.isDraft, headRefOid: pr.head, headRefName: pr.branch || '', baseRefName: pr.base || 'main', body: pr.body || '', ...mergeOf(pr, body.query),
           files: { pageInfo: { hasNextPage: (pr.files || []).length > 100 }, nodes: (pr.files || []).slice(0, 100).map(file => ({ path: file })) },
           comments: { nodes: this.commentsOf(pr.number).slice(-100).map(comment => ({ body: comment.body, ...authorOf(comment), authorAssociation: comment.author_association, createdAt: comment.created_at, updatedAt: comment.updated_at })) },
           commits: { nodes: [{ commit: { oid: pr.rollupOid, committedDate: pr.committedAt, ...(/\bmessage\b/.test(body.query) ? { message: pr.message ?? 'Work' } : {}), statusCheckRollup: { contexts: { pageInfo: { hasNextPage: pr.hasNextPage }, nodes: checkFacts.rolled(pr.contexts) } } } }] } } : null;
@@ -776,7 +779,7 @@ class FakeGitHub {
     }
     if (/p\d+: pullRequest/.test(body.query)) {
       const repository = { defaultBranchRef: { name: 'main' }, ...folder };
-      for (const match of body.query.matchAll(/p(\d+): pullRequest/g)) repository[`p${match[1]}`] = this.graphqlRoute({ query: `pullRequest { title }`, variables: { number: Number(match[1]) } }).json.data.repository.pullRequest;
+      for (const match of body.query.matchAll(/p(\d+): pullRequest/g)) repository[`p${match[1]}`] = this.graphqlRoute({ query: `pullRequest { title mergeable mergeStateStatus committedDate }`, variables: { number: Number(match[1]) } }).json.data.repository.pullRequest;
       return ok(200, { data: { repository } });
     }
     if (/issues\(states: OPEN/.test(body.query)) return this.inventoryRoute(body);
@@ -816,9 +819,9 @@ class FakeGitHub {
     if (!pr) return ok(200, { data: { repository: { pullRequest: null } } });
     return ok(200, { data: { repository: { defaultBranchRef: { name: 'main' }, ...folder, pullRequest: {
       // Like GitHub, a field is returned only when the query asks for it.
-      number: pr.number, ...(/\btitle\b/.test(body.query) ? { title: pr.title || '' } : {}), body: pr.body || '', state: pr.merged ? 'MERGED' : pr.state, isDraft: pr.isDraft, merged: pr.merged, headRefOid: pr.head, baseRefName: pr.base || 'main', mergeable: 'MERGEABLE',
+      number: pr.number, ...(/\btitle\b/.test(body.query) ? { title: pr.title || '' } : {}), body: pr.body || '', state: pr.merged ? 'MERGED' : pr.state, isDraft: pr.isDraft, merged: pr.merged, headRefOid: pr.head, baseRefName: pr.base || 'main', ...mergeOf(pr, body.query),
       mergedAt: pr.mergedAt, mergeCommit: pr.merged ? {oid:pr.head} : null,
-      commits: { nodes: [{ commit: { oid: pr.rollupOid, statusCheckRollup: { state: 'SUCCESS', contexts: { pageInfo: { hasNextPage: pr.hasNextPage }, nodes: checkFacts.rolled(pr.contexts) } } } }] },
+      commits: { nodes: [{ commit: { oid: pr.rollupOid, ...(/\bcommittedDate\b/.test(body.query) ? { committedDate: pr.committedAt } : {}), statusCheckRollup: { state: 'SUCCESS', contexts: { pageInfo: { hasNextPage: pr.hasNextPage }, nodes: checkFacts.rolled(pr.contexts) } } } }] },
     } } } });
   }
 }
