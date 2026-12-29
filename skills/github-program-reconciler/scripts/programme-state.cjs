@@ -3266,7 +3266,7 @@ function controllerChore(outcome, child, facts) {
 // blocked, on hold or waiting on the owner, whatever its next step is. A quiet gate (`live`: assigned or active with no sign of work for a day,
 // with a controller chore to confirm it) is never picked. A lane that opens takes one row, by `group` (programme-queue-numbers.cjs PICK_ORDER): a task
 // whose finished pull request the controller can land now (`land`, its numbers) first; all that can land together are one `landing` (joinLandings). `after` loops (`cycles`) are set aside. Returns { rows: [{ outcome, number,
-// band, group, land, waits, takes, owed, chore, working, live, more }], cycles }; a task with no number has `number` null, sorts last and is never
+// band, group, land, landing, aboard, waits, takes, owed, chore, working, live, more }], cycles }; a task with no number has `number` null, sorts last and is never
 // picked (lanePick).
 function pickOrder(parent, children, facts) {
   const active = parent.outcomes.filter(outcome => !isFinished(outcome, children.get(outcome.issue))).sort(queueNumbers.byNumber);
