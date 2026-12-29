@@ -13295,8 +13295,8 @@
       "status": "pass"
     },
     {
-      "id": "GOV.owed-check-own-pr-continues-own-lane",
-      "source": "#1467 R2 (row 49, PR 1823 G2 round 2 L6): a task freed by its own pull request merging never left its lane, so it continues in its own lane",
+      "id": "GOV.owed-check-own-pr-takes-a-free-lane",
+      "source": "#1808 row 395: a task freed by its own pull request merging holds no lane, so it starts when a free lane comes to it, like any other freed task",
       "hosts": [
         "claude"
       ],
@@ -13337,8 +13337,7 @@
               {
                 "kind": "pr",
                 "number": 31,
-                "cleared": true,
-                "own": true
+                "cleared": true
               }
             ]
           }
@@ -13347,11 +13346,11 @@
       "expect": {
         "decision": "deny",
         "context_contains": [
-          "- #12: PR #31 merged (its own pull request: it continues in its own lane)",
-          "it continues in its own lane. Remove its met blockers"
+          "- #12: PR #31 merged",
+          "Each can start again when a free lane comes to it, after a finished pull request to land and before new work, by its own queue number"
         ],
         "context_excludes": [
-          "next free lane"
+          "in its own lane"
         ]
       },
       "status": "pass"
@@ -14268,14 +14267,14 @@
         "decision": "deny",
         "context_contains": [
           "Governance work waits for a lane",
-          "no chat at work holds a plan or a build with no pull request yet, so no pause or interrupt of one frees a lane. #41's gate starts once a pull request that holds a lane merges or closes, or the owner raises the cap"
+          "no pause or interrupt of a gate frees a lane now, as checks still run on each pull request. #41's gate starts once one of them is done, or the owner raises the cap"
         ],
         "context_excludes": [
           "pause #5's chat",
           "interrupt #5's gate"
         ]
       },
-      "note": "Both lanes are pull requests' cycles, one with a chat at work: no chat is named, and the stop says what does free a lane for #41.",
+      "note": "Checks run on both pull requests, one with a chat at work: no chat is named, and the stop says what does free a lane for #41.",
       "status": "pass"
     },
     {
