@@ -793,6 +793,13 @@ const BREAKS = {
     ['for S in a /proc/self/cwd; do for T in b c; do cat $S/x $S/x $T; done; done', '-'],
     [`S=/proc; cat "$(cat x)" '$S/self/cwd/x' $S/self/cwd/x $S/self/cwd/x`, '-'],
   ],
+  // The second one is looked up from where the first led, so a move keeps both.
+  'equal words of a move': [
+    ['mv sub inlink; cd inlink 2> inlink', '-'],
+    ['ls; mv sub inlink; for D in inlink; do cd $D $D; done; ls', '-'],
+    ['cp -a sub inlink; cd inlink < inlink; ls', '-'],
+    ['mv sub inlink; cd inlink 2> inlink > "$(cat x)"', '-'],
+  ],
   'the names that a part reads, for all its ways': [
     ["S='inl*'; for a in b c; do cat $a $S/x; done", '-'],
     [`S='inl*'; for a in b c; do echo $a; cat "$S" $S/$a; done; ls`, '-'],
@@ -818,6 +825,7 @@ const BREAKS = {
     ['S=sub; echo S[; S[1]=$(cat x); cd $S', '-'],
     ['S=sub; echo S[a]; ((S[0]++)); cd $S', '-'],
     ['S=sub; echo S[S[ ; S[0]+=/..; cd $S', '-'],
+    ...[' = 1', '--', '-=1', '*=1', '/=1', '%=1', '^=1', '<<=1', '>>=1', '[0]+=1'].map(sign => [`S=sub; ((S${sign})); cd $S`, '-']),
   ],
   'a read that is cut': [
     ['S="${b%x*}inl*"; cat $S/x', '-'],
@@ -825,6 +833,9 @@ const BREAKS = {
     ["S='${b[${c%x}inl*'; cat $S/x", '-'],
     ['S="$(cat x)${b#*/}*"; cat $S/x', '-'],
     ['S="${b:1}${c:-inl*}"; cat $S/x', '-'],
+    ['S=,${b[*}; cat $S/x', '-'],
+    ["S='${a%${b[}${x%y}inl*]%z}'; cat $S/x", '-'],
+    ...['=', '?', '+'].map(sign => [`S="\${b:${sign}inl*}"; cat $S/x`, '-']),
   ],
   'a list item that is set': [
     ["declare S[0]='inl*'; cat $S/x", '-'],
@@ -838,6 +849,8 @@ const BREAKS = {
     ['cat /dev/a/../stdin/x', '-'],
     ['cat /proc/$(cat x)/a/../cwd/y', ROOT, ROOT],
     ['cat /proc/self/a/../../../PROC/self/Cwd/x', '-'],
+    ['cat /PROC/self/Cwd/x', '-'],
+    ...['/proc/root', '/proc/fd', '/proc/1/map_files', '/proc/1/c*', '/proc/1/[c]wd', '/proc/1/{c}', '/proc/1/$X', '/dev/stdout', '/dev/stderr', '/dev/f*', '/dev/[f]d', '/dev/{f}', '/dev/$X'].map(place => [`cat ${place}/x`, '-']),
   ],
   'a read that names nothing': [
     ["{ read; } <<< 'inl*'; cat $REPLY/x", '-'],
@@ -865,6 +878,11 @@ const TWINS = [
   `{ read S; cat $S/x; } <<< a; echo 'inl*'`,
   // An input in front of what reads, and one that a shell does not read, since it has its own (#2366 row 82).
   "{ ls; } <<< 'inl*'; read S; cat $S/x", "{ ls; } <<< 'cat /proc/self/cwd/x'; sh", "for f in a; do bash <<< 'ls'; done <<< 'cat /proc/self/cwd/x'",
+  // A move with one word, and equal words of a command that is no move.
+  'mv sub inlink; cd inlink', 'mv sub inlink; ls inlink inlink',
+  // Reads that give no wildcard, and signs that set another name, or none.
+  'S=$?; cat $S/x', `X='inl*'; S="$$X/$!X/$*"; cat $S/x`, 'S="h$-t$#t$@p://a*"; cat $S', 'S="${!b%*}"; cat $S/x', 'S="${#b%*}"; cat $S/x', 'S="${b:1:a*2}"; cat $S/x', 'S="${b#*/}${b^[a]}${b,[a]}${b/[a]/x}"; cat $S/x', `S='\${b%*}\${c%'; cat $S/x`, '{ read S; cat $S; } <<< "$(ls *.md)"',
+  'S=sub; XS=..; cd $S', 'S=sub; echo $S=a a-S=b a.S=b a:S=b a/S=b; cd $S', 'S=sub; echo {S=b; cd $S', 'S=sub; =a S[; cd $S', 'cd $', 'cat /dev/stdx/y', "T=S='inl*'; cat $S/x",
   // The words behind a script are its own, and none is a script of its own.
   "sh -c 'ls' a sh -c 'cd x'; ls", "sh -c '. ./f' a sh -c 'cd x'; ls", `sh -c "sh -c 'ls' a sh -c 'cd x'"; ls`,
   // A function that nothing before the value may call.

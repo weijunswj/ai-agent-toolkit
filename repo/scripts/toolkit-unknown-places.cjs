@@ -168,7 +168,7 @@ function isProcessLink(text, move) {
     if (spelled === '..') { names.pop(); return false; }
     const name = spelled.toLowerCase();
     const at = names.push(name) - 1;
-    if (names[0] === 'dev') return at === 1 ? name === 'fd' || /[*?[{$]/.test(name) : at > 1 && /^std(?:in|out|err)$/.test(names[1]);
+    if (names[0] === 'dev') return at === 1 ? name === 'fd' || /[*?[{$]/.test(name) : /^std(?:in|out|err)$/.test(names[1]);
     return names[0] === 'proc' && (at === 1 ? /^(?:sys|cwd|root|fd)$/ : /^(?:cwd|root|fd|map_files)$|[*?[{$]/).test(name);
   }) || (move && (names[0] === 'proc' || (names[0] === 'dev' && names.length > 1 && !/^(?:shm|null)$/.test(names[1]))));
 }
@@ -180,34 +180,40 @@ const readsOf = text => new Set([...text.matchAll(READS)].map(([, name]) => name
 const namesIn = text => { const names = [...text.matchAll(READ)].map(([, braced, plain]) => braced ?? plain); return text.replace(READ, '').includes('$') ? [...names, ''] : names; };
 const namesOf = text => text.split(/[\\/]+/).filter(name => name && name !== '.');
 
-// Where a sign next stands in a text from each place on, or -1. Named failure (#2366 rows 68 and 69): looked for anew from each start in
-// front of it, one sign or none made the check read the rest of the line at every `S[`.
+// What `make` gives for each key, made once: a line's loops ask the same of one command for each way they fill it.
+function once(make) {
+  const made = new Map();
+  return key => { if (!made.has(key)) made.set(key, make(key)); return made.get(key); };
+}
+
+// Where a sign next stands in a text from each place on, or -1, for places asked from the front to the back. Named failure (#2366 rows
+// 68 and 69): looked for anew from each start in front of it, one sign or none made the check read the rest of the line at every `S[`.
 function nextOf(sign, text) {
   const last = text.lastIndexOf(sign);
-  let [from, to] = [0, -1];
+  let to = -1;
   return at => {
     if (at > last) return -1;
-    if (at < from || at > to) [from, to] = [at, text.indexOf(sign, at)];
+    if (at > to) to = text.indexOf(sign, at);
     return to;
   };
 }
 
 // Where a text sets a name, or an item of its list (`S=`, `S[key]+=`): the matches of `sign` right behind one that `name` spells.
 function settingsIn(text, name, sign) {
-  const names = new RegExp(`(?<![\\w$.:/{-])${name}`, 'g');
   const signs = new RegExp(sign, 'y');
   const close = nextOf(']', text);
   const none = new Set();
   const found = [];
-  for (let one = names.exec(text); one; one = names.exec(text)) {
-    const end = names.lastIndex;
-    // The name may be an empty one (`$` alone).
-    names.lastIndex = Math.max(end, one.index + 1);
+  let from = 0;
+  for (const { 0: one, index } of text.matchAll(new RegExp(`(?<![\\w$.:/{-])${name}`, 'g'))) {
+    // One inside what was found is part of its value.
+    if (index < from) continue;
+    const end = index + one.length;
     const at = text[end] === '[' ? close(end + 1) + 1 || -1 : end;
     if (at < 0 || none.has(at)) continue;
     signs.lastIndex = at;
     const match = signs.exec(text);
-    if (match) { found.push({ name: one[0], value: match[1] }); names.lastIndex = signs.lastIndex; } else none.add(at);
+    if (match) { found.push({ name: one, value: match[1] }); from = signs.lastIndex; } else none.add(at);
   }
   return found;
 }
@@ -219,6 +225,7 @@ function withoutCuts(text) {
   const edits = [];
   let from = 0;
   for (const { 0: { length }, 1: braced, index } of text.matchAll(/\$(?:[?*@#$!-]|(\{[!#]?\w+))/g)) {
+    // One inside a cut is gone with it.
     if (index < from) continue;
     let to = index + length;
     if (braced) {
@@ -421,8 +428,8 @@ class UnknownPlaces {
       if (this.#commands.length + ways.length > MOST_COMMANDS) { this.#tooMany = true; break; }
       for (const names of ways) {
         // What equal words of this one way read: the names have one text each in it, and all values of the line are known by now.
-        const filled = new Map();
-        const fill = word => { if (!word.vars) return word.text; if (!filled.has(word.text)) filled.set(word.text, this.#filled(word, names)); return filled.get(word.text); };
+        const filled = once(text => this.#filled({ text, vars: true }, names));
+        const fill = word => (word.vars ? filled(word.text) : word.text);
         const words = from < 0 ? [] : plain.slice(from).map(word => ({ ...word, given: word.text, text: fill(word) }));
         const command = { part, bare, set, words, head: words[0]?.text ?? '', opened: part.words.filter(word => word.target).map(fill) };
         this.#commands.push(command, ...this.#byValue(command));
@@ -558,7 +565,7 @@ class UnknownPlaces {
   }
 
   #counted(name) {
-    const assigned = text => settingsIn(text, name, ASSIGNS).length;
+    const assigned = once(text => settingsIn(text, name, ASSIGNS).length);
     const hidden = new RegExp(`\\$\\{${name}:?=|(?<!\\$)\\{${name}\\}[<>]`);
     let count = hidden.test(this.#text) || new RegExp(`(?:\\+\\+|--)${name}(?!\\w)`).test(this.#sums) ? Infinity : 0;
     for (const { part, words, head, bare } of this.#commands) {
@@ -620,11 +627,12 @@ class UnknownPlaces {
     // The last of the inputs in `#feeds` with a wildcard, with files that were found, that reads each name, and that reads one of the
     // names above. Named failure: asked for each `read` and each name anew, 6,000 names and 6,000 inputs ended the hook.
     const last = { wild: -1, finds: -1, reads: new Map(), known: -1 };
+    const judged = once(list => once(value => this.#judge([value, list], targets)));
     if (this.#commands.some(({ head }) => FILLS.test(head))) {
       // All ways of one part stand together, so any of them says where it stands.
       for (const [part, at] of new Map(this.#feeds.map(({ part }, at) => [part, at]))) {
         for (const value of new Set(this.#inputsOf(part, /<<</g))) {
-          const input = this.#judge([value, ''], targets);
+          const input = judged('')(value);
           if (input.wild) last.wild = at;
           if (input.finds) last.finds = at;
           for (const name of input.reads) last.reads.set(name, at);
@@ -634,7 +642,7 @@ class UnknownPlaces {
     const learn = name => { last.known = Math.max(last.known, last.reads.get(name) ?? -1); };
     for (const command of this.#commands) {
       for (const { names, values = [], list = '', from = Infinity } of this.#given(command, targets)) {
-        const read = [...new Set(values)].map(value => this.#judge([value, list], targets));
+        const read = [...new Set(values)].map(judged(list));
         if (last.finds >= from || read.some(({ finds }) => finds)) for (const name of names) { found.add(name); learn(name); }
         if (Math.max(last.wild, last.known) >= from || read.some(({ wild: holds, reads }) => holds || [...reads].some(name => wild.has(name) || found.has(name)))) for (const name of names) { wild.set(name, list); learn(name); }
       }
@@ -646,11 +654,10 @@ class UnknownPlaces {
     };
     // The names that the text of each part reads, and those outside quotes. Named failure (#2366 row 83): read anew for each way that the
     // loops fill one long command, they took 484 passes over it.
-    const texts = new Map();
+    const texts = once(part => [readsOf(part.raw), readsOf(unquoted(part.raw))]);
     for (const { part, words, set, head } of this.#commands) {
       if (set || (TEXT_ONLY.test(head) && !part.sub)) continue;
-      if (!texts.has(part)) texts.set(part, [readsOf(part.raw), readsOf(unquoted(part.raw))]);
-      const [all, bare] = texts.get(part);
+      const [all, bare] = texts(part);
       // The shell around a script puts its own words into it (`bash -c "cat $1/x"`).
       const name = [...all].find(one => wild.has(one) && (bare.has(one) || wild.get(one) || (one === ARGUMENT && part.nests))) ?? [...bare].find(one => found.has(one) && leads(part.raw, one, words[0]?.text ?? ''));
       if (name) return this.#instead(name, wild.get(name) ?? '');
@@ -865,12 +872,14 @@ class UnknownPlaces {
     });
   }
 
-  // The words of a command that may name a file, with what its redirections open, equal ones once.
+  // The words of a command that may name a file, with what its redirections open, equal ones once. A move keeps each: `#links` looks the
+  // second up from where the first led (`mv sub inlink; cd inlink 2> inlink`).
   // What follows a $(...) stands in a part of its own there, and is no path from the root (`$(...)/../x`).
   #files({ part, words, head, opened }) {
     const tail = this.#text[part.at - 1] === ')' && /^[\\/]+\.\./.test(part.raw);
     const given = tail || MOVE.test(head) ? words.slice(1) : this.#unpicked(part, words, head);
-    return [...new Set([...(TEXT_ONLY.test(head) ? [] : SpelledLine.places(given).map(({ text }) => text)), ...opened])].flatMap(text => this.#spread(text)).flatMap(pathsOf);
+    const named = [...(TEXT_ONLY.test(head) ? [] : SpelledLine.places(given).map(({ text }) => text)), ...opened];
+    return (MOVE.test(head) ? named : [...new Set(named)]).flatMap(text => this.#spread(text)).flatMap(pathsOf);
   }
 
   // The words without a sed script or an awk program that only picks lines by a pattern with `..` in it.

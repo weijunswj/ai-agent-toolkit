@@ -89,7 +89,8 @@ test('a long line is read in step with its length', t => timesOfLong(t, []));
 test('a long line is read in step with its length where Node takes no shortcut in its expressions', t => timesOfLong(t, ['--no-regexp-optimization']));
 
 // Red before (#2366 row 83): what one command reads was read anew for each of the 484 ways that two loops fill it. These are counts of plain
-// passes over the line, some 14,000, 1,700, 310 and 2,500 before, and 2,000, 220, 45 and 430 since.
+// passes over the line, some 14,000, 1,700, 310 and 10,000 before, and 2,100, 260, 85 and 500 since. A value took 2,500 where each way judged
+// it anew, and takes 250; the name that is counted took 530, and takes 95.
 test('a long command in two loops takes few passes over the line for each way', t => {
   const c = computer(t);
   const inLoops = (front, body, back = '') => `${front}for a in ${many(22, at => `a${at}`)}; do for b in ${many(22, at => `b${at}`)}; do ${body}; done; done${back}`;
@@ -97,7 +98,9 @@ test('a long command in two loops takes few passes over the line for each way', 
     ['equal words that name files', inLoops('', `cat ${'$a/$b '.repeat(1365)}`), 5000],
     ['equal words that are printed', inLoops('', `echo ${`${'$a$b'.repeat(40)} `.repeat(50)}`), 700],
     ['the names that a command reads', inLoops("W='x*'; ", `cat $a/$b ${"''".repeat(1 << 15)}`), 140],
-    ['the inputs of a block', inLoops('', `{ read S; } <<<$a$b ${many(400, at => `<<<$'${at} $c $c $c'`)}`, '; cat $S/x'), 1200],
+    ['a value with many signs that hold no wildcard', inLoops('', `export S="$a$b ${'$?'.repeat(1 << 13)}"`, '; cat $S'), 1100],
+    ['a name that is counted', inLoops('S=sub; ', `echo $a$b ${'S['.repeat(1 << 13)}]`, '; cd $S'), 240],
+    ['the inputs of a block', inLoops('', `{ read S; } <<<$a$b ${'<<<a '.repeat(1500)}`, '; cat $S/x'), 850],
   ]) {
     const read = hostile.pace(text => c.run(['', 'bash', 'work', text]), line, { maxPasses });
     assert.ok(read.ok, `${what}: ${read.message}`);
