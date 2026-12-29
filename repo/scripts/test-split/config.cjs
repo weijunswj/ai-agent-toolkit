@@ -10,6 +10,8 @@
 //   unclaimed_ignores  the unclaimed-tests check's answers, { glob, tool?, reason } (unclaimed.cjs)
 //   setup              true when each test leg runs the repository's own setup composite action,
 //                      .github/actions/toolkit-test-setup, after checkout and Node; false for none
+//   history            how much of the history each test leg fetches: "whole" (also when the key is not
+//                      there) or "one-commit", for a repository whose tests make the old commits they read
 //   services           service containers for the Linux legs, by name: { image, ports?, env?, options? }
 //   secrets            names of repository secrets the legs' test step gets as environment values
 //   systems            the legs per system (linux, windows): named shards and one rest shard

@@ -73,8 +73,12 @@ class RenderError extends Error {}
 const FETCH_LIMIT = Object.freeze(['        env:', '          GIT_HTTP_LOW_SPEED_LIMIT: 1000', '          GIT_HTTP_LOW_SPEED_TIME: 60']);
 // The jobs of the template that fetch only the commit they run: their commands read no history (the light or
 // full choice and the legs come from GitHub, and tests-gate only lists the files of the commit). The jobs that
-// run a repository's tests get the whole history, depth 0, since a test may read it.
+// run a repository's tests get the whole history, depth 0, since a test may read it, unless its config says that none
+// does (`history`, test-split/config.cjs).
 const ONE_COMMIT_JOBS = Object.freeze(['route', 'tests-gate', 'tests']);
+// In another repository those jobs download two commits, its own and the Toolkit's. At the slowest speed seen, 70 KB a
+// second, 20 minutes hold a repository of 50 MB beside the Toolkit's 12.
+const TWO_DOWNLOADS = '    timeout-minutes: 20\n';
 const checkoutStep = (checkout, depth) => ['      - name: Checkout', `        uses: ${checkout}`, '        with:', `          fetch-depth: ${depth}`, '          persist-credentials: false', ...FETCH_LIMIT];
 
 // One pinned action line of a job step: the action, a full commit SHA and its version comment.
@@ -146,10 +150,12 @@ function renderBody(template, config, toolkit = null) {
     const lines = text.slice(start).split('\n').slice(1).filter((line) => !/^\s*(?:#|$)/.test(line));
     const named = (line) => /^ {2}[A-Za-z0-9_-]+:$/.test(line);
     const allNamed = named(lines[0]) && lines.every((line) => named(line) || line.startsWith('   '));
-    const steps = jobs.map((job) => `${checkoutStep(checkout, ONE_COMMIT_JOBS.includes(/[^ :]+/.exec(job)[0]) ? 1 : testDepth).join('\n')}\n`);
-    if (!checkout || !start || !allNamed || jobs.some((job, index) => job.split(steps[index]).length !== 2 || job.split('actions/checkout').length !== 2)) throw new RenderError('the template\'s checkout steps changed shape; the render needs an update.');
+    const oneCommit = jobs.map((job) => ONE_COMMIT_JOBS.includes(/[^ :]+/.exec(job)[0]));
+    const steps = jobs.map((job, index) => `${checkoutStep(checkout, oneCommit[index] ? 1 : testDepth).join('\n')}\n`);
+    const limit = /^ {4}timeout-minutes: \d+\n/gm;
+    if (!checkout || !start || !allNamed || jobs.some((job, index) => job.split(steps[index]).length !== 2 || job.split('actions/checkout').length !== 2 || job.match(limit)?.length !== 1)) throw new RenderError('the template\'s checkout steps changed shape; the render needs an update.');
     const toolkitCheckout = `      - name: Check out the Toolkit\n        uses: ${checkout}\n        with:\n          repository: ${TOOLKIT_REPOSITORY}\n          ref: ${toolkit}\n          path: ${TOOLKIT_PATH}\n          persist-credentials: false\n${FETCH_LIMIT.join('\n')}\n`;
-    text = text.slice(0, start) + head + jobs.map((job, index) => job.replace(steps[index], () => `${steps[index]}\n${toolkitCheckout}`)).join('');
+    text = text.slice(0, start) + head + jobs.map((job, index) => (oneCommit[index] ? job.replace(limit, TWO_DOWNLOADS) : job).replace(steps[index], () => `${steps[index]}\n${toolkitCheckout}`)).join('');
     text = text.replace(/node repo\/scripts\//g, `node ${TOOLKIT_PATH}/repo/scripts/`);
   }
   if (/#toolkit-tests:/.test(text)) throw new RenderError('the template has a placeholder the render does not know.');

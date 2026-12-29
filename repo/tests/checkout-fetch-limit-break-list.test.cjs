@@ -20,14 +20,16 @@ const inJob = (text, job, from, to) => {
   return text.slice(0, found) + to + text.slice(found + from.length);
 };
 const [WHOLE, ONE] = [0, 1].map(depth => `          fetch-depth: ${depth}\n`);
+// The template's line for the jobs that run a repository's tests: the test config says how much they fetch.
+const CHOICE = '#toolkit-tests:history\n';
 const COMMAND = /( {8}run: node [^\n]+\n)/;
 const SECOND = '      - uses: actions/checkout@v7\n';
 
 const TEMPLATE = read(testsWorkflow.TEMPLATE_REL), CONFIG = JSON.parse(read('.github/toolkit-tests.json'));
 for (const [input, change] of [
-  ['one commit for a job that runs tests', text => inJob(text, 'tests-linux', WHOLE, ONE)],
+  ['one commit for a job that runs tests', text => inJob(text, 'tests-linux', CHOICE, ONE)],
   ['a second checkout without the limit behind the right one', text => inJob(text, 'route', '      - name: Set up Node\n', `      - uses: ${/uses: (actions\/checkout@.+)$/m.exec(text)[1]}\n\n      - name: Set up Node\n`)],
-  ['one commit for the second job that runs tests, the first right', text => inJob(text, 'tests-windows', WHOLE, ONE)],
+  ['one commit for the second job that runs tests, the first right', text => inJob(text, 'tests-windows', CHOICE, ONE)],
   ['the whole history for the job that judges the legs, the others right', text => inJob(text, 'tests-gate', ONE, WHOLE)],
   ['two commits for that job, which is neither', text => inJob(text, 'tests-gate', ONE, ONE.replace('1', '2'))],
   ['no depth for that job', text => inJob(text, 'tests-gate', ONE, '')],
@@ -65,7 +67,9 @@ test('the render for another repository reads every job | comments and empty lin
 const VALIDATE = read('.github/workflows/validate.yml');
 for (const [input, change] of [
   ['one commit for the job that compares commits', text => inJob(text, 'gate', WHOLE, ONE)],
-  ['one commit for the job that runs tests with the clock ahead', text => inJob(text, 'tests-clock-ahead', WHOLE, ONE)],
+  ['the whole history for the job that runs tests with the clock ahead', text => inJob(text, 'tests-clock-ahead', ONE, WHOLE)],
+  ['the gate without the command that asks the whole history', text => text.replace('          node repo/scripts/ci-whole-history.cjs\n', '')],
+  ['the time of the job that compares commits as short as before', text => inJob(text, 'gate', 'timeout-minutes: 130', 'timeout-minutes: 15')],
   ['the whole history for the second hook pack, the first right', text => inJob(text, 'hook-pack-windows', ONE, WHOLE)],
   ['a hook pack run against an older commit, which one commit does not hold', text => inJob(text, 'hook-pack', '--budget-seconds 360', '--budget-seconds 360 --against HEAD~1')],
   ['a command that reads history behind the hook pack', text => inJob(text, 'hook-pack', '--budget-seconds 360\n', '--budget-seconds 360\n\n      - name: Past\n        run: git log -2\n')],

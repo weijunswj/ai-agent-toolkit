@@ -92,7 +92,9 @@ test('a governed copy checks out the Toolkit at its pinned commit after every ch
     const text = jobText(pinned, job);
     assert.ok(text.includes(`${LIMIT}\n      - name: Check out the Toolkit\n        uses: actions/checkout@`), job);
     assert.ok(text.includes(`          repository: weijunswj/ai-agent-toolkit\n          ref: ${COMMIT}\n          path: .toolkit\n          persist-credentials: false\n${LIMIT}`), job);
-    assert.equal(count(text, `          fetch-depth: ${['route', 'tests-gate', 'tests'].includes(job) ? 1 : 0}\n`), 1, job);
+    const reads = !['route', 'tests-gate', 'tests'].includes(job);
+    assert.equal(count(text, `          fetch-depth: ${reads ? 0 : 1}\n`), 1, `${job}: the test legs keep the whole history unless the config says otherwise`);
+    assert.equal(count(text, `    timeout-minutes: ${reads ? 30 : 20}\n`), 1, job);
   }
   assert.equal(count(pinned, 'Check out the Toolkit'), jobs.length);
   assert.doesNotMatch(pinned, /node repo\/scripts\//, 'every engine command runs the pinned Toolkit');
@@ -101,10 +103,23 @@ test('a governed copy checks out the Toolkit at its pinned commit after every ch
   assert.throws(() => render.render(TEMPLATE, testConfig(), { commit: 'main', pinned: true }), /full 40-character SHA/);
   assert.throws(() => render.renderBody(TEMPLATE, testConfig(), 'abc'), /full 40-character SHA/);
   // A template whose checkout steps changed shape stops a pinned render instead of missing a job.
-  const odd = TEMPLATE.replace('          fetch-depth: 0\n          persist-credentials: false\n', '          fetch-depth: 2\n          persist-credentials: false\n');
+  const odd = TEMPLATE.replace('#toolkit-tests:history\n          persist-credentials: false\n', '#toolkit-tests:history\n          fetch-tags: true\n          persist-credentials: false\n');
   assert.notEqual(odd, TEMPLATE);
   assert.throws(() => render.render(TEMPLATE.replace(LIMIT, ''), testConfig(), { commit: COMMIT, pinned: true }), /checkout steps changed shape/, 'a checkout without the limit');
   assert.throws(() => render.render(odd, testConfig(), { commit: COMMIT, pinned: true }), /checkout steps changed shape/);
+});
+
+test('the test legs fetch what the history key of the config says, in both kinds of copy, and no other job changes', () => {
+  const whole = render.render(TEMPLATE, testConfig(), { commit: COMMIT });
+  assert.equal(render.render(TEMPLATE, testConfig({ history: 'whole' }), { commit: COMMIT }), whole);
+  for (const pinned of [false, true]) {
+    const [before, after] = [{}, { history: 'one-commit' }].map((more) => render.render(TEMPLATE, testConfig(more), { commit: COMMIT, pinned }));
+    for (const job of ['route', 'tests-linux', 'tests-windows', 'tests-gate', 'tests']) {
+      const legs = ['tests-linux', 'tests-windows'].includes(job);
+      assert.equal(count(jobText(before, job), 'fetch-depth: 0'), legs ? 1 : 0, job);
+      assert.equal(jobText(after, job), jobText(before, job).replace('fetch-depth: 0', 'fetch-depth: 1'), job);
+    }
+  }
 });
 
 test('a template or config the render does not expect stops it, naming why', () => {

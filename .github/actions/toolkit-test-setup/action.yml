@@ -11,12 +11,3 @@ runs:
       uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
       with:
         python-version: '3.12'
-
-    - name: Log every Git command (experiment, removed before review)
-      shell: bash
-      run: |
-        dir="$RUNNER_TEMP/git-log"
-        if [ "$RUNNER_OS" = "Windows" ]; then dir="$(cygpath -m "$dir")"; fi
-        mkdir -p "$dir"
-        if [ "$RUNNER_OS" = "Windows" ]; then git config --system trace2.eventTarget "$dir"; else sudo git config --system trace2.eventTarget "$dir"; fi
-        echo "GIT_TRACE2_EVENT=$dir" >> "$GITHUB_ENV"

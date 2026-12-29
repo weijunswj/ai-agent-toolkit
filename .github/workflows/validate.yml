@@ -250,7 +250,8 @@ jobs:
     needs: [route, tests-clock-ahead, hook-pack, hook-pack-windows]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    # The job downloads the whole history, which can come slowly (ci-whole-history.cjs); the checks get 15 minutes.
+    timeout-minutes: 130
     permissions:
       actions: read
       contents: read
@@ -287,6 +288,7 @@ jobs:
       # A pull request run checks GitHub's merge of the head into main, so its base is that merge's first
       # parent: the base the event names can be older than the main commit the merge was built on.
       - name: Run validation
+        timeout-minutes: 15
         env:
           DIFF_BASE: ${{ github.event_name == 'pull_request' && 'HEAD^1' || github.event.before }}
           TEST_LEGS: ${{ steps.legs.outputs.legs }}
@@ -306,6 +308,7 @@ jobs:
           node repo/scripts/check-hook-scope.cjs
           node repo/scripts/check-harness-fence.cjs
           node repo/scripts/toolkit-census.cjs check
+          node repo/scripts/ci-whole-history.cjs
           node repo/scripts/run-tests.cjs --verify-jobs gate
 
   validate:

@@ -18,6 +18,7 @@ const refresh = require(path.join(ROOT, 'repo/scripts/toolkit-cloud-workflows-re
 const plainText = require(path.join(ROOT, 'skills/secure-ci-cd/scripts/install-plain-text-check.cjs'));
 const { pinnedCopy } = require('./support/pinned-cloud-copy.cjs');
 const { SWEEPS, putCopied } = require('./support/default-cloud-workflows.cjs');
+const { BorrowedToolkit } = require('./support/borrowed-toolkit.cjs');
 const COMMIT = workflows.toolkitHead(ROOT);
 const BRANCH = 'toolkit/refresh-cloud-workflows';
 const REPOSITORY = 'acme/app';
@@ -168,19 +169,21 @@ class FakeGitHub {
   writes() { return this.calls.filter(call => !call.startsWith('GET ')); }
 }
 
+// A Toolkit checkout of the test's own, removed after it (support/borrowed-toolkit.cjs).
+function ownToolkit(t) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cloud-refresh-toolkit-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  return new BorrowedToolkit(root, { from: ROOT });
+}
+
 // A Toolkit checkout on main whose history does not hold the copies' commit (COMMIT): A, then B on
 // top, sharing this checkout's objects. `shallow` marks B as its oldest commit, as a clone made 50
 // commits deep does. { root, commit } for runRefresh.
 function unrelatedToolkit(t, { shallow = false } = {}) {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cloud-refresh-toolkit-'));
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
-  git(root, ['init', '--quiet', '-b', 'main']);
-  fs.writeFileSync(path.join(root, '.git', 'objects', 'info', 'alternates'), `${path.resolve(ROOT, git(ROOT, ['rev-parse', '--git-path', 'objects']))}\n`);
-  const tree = git(ROOT, ['rev-parse', 'HEAD^{tree}']);
-  const B = git(root, ['commit-tree', tree, '-p', git(root, ['commit-tree', tree, '-m', 'a']), '-m', 'b']);
-  git(root, ['update-ref', 'refs/heads/main', B]);
-  if (shallow) fs.writeFileSync(path.join(root, '.git', 'shallow'), `${B}\n`);
-  return { root, commit: B };
+  const toolkit = ownToolkit(t), B = toolkit.commit('b', { parents: [toolkit.commit('a')] });
+  toolkit.at(B, null);
+  if (shallow) fs.writeFileSync(path.join(toolkit.root, '.git', 'shallow'), `${B}\n`);
+  return { root: toolkit.root, commit: B };
 }
 
 const runRefresh = (dir, github, extra = {}) => refresh.refreshPr({ repo: dir, root: ROOT, commit: COMMIT, governance: ENABLED, github: github.api(), ...extra });
@@ -302,15 +305,9 @@ test('refresh PR: a rerun from a newer Toolkit commit with the same layout and c
 // A Toolkit checkout on its origin/main one commit after COMMIT, with the same files: its renders differ
 // from COMMIT's only in the header's toolkit=. { root, commit } for runRefresh.
 function laterToolkit(t) {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cloud-refresh-later-'));
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
-  git(root, ['init', '--quiet', '-b', 'main']);
-  fs.writeFileSync(path.join(root, '.git', 'objects', 'info', 'alternates'), `${path.resolve(ROOT, git(ROOT, ['rev-parse', '--git-path', 'objects']))}\n`);
-  const head = git(root, ['commit-tree', git(ROOT, ['rev-parse', 'HEAD^{tree}']), '-p', COMMIT, '-m', 'later']);
-  git(root, ['update-ref', 'refs/heads/main', head]);
-  git(root, ['update-ref', 'refs/remotes/origin/main', head]);
-  git(root, ['remote', 'add', 'origin', 'https://github.com/weijunswj/ai-agent-toolkit.git']);
-  return { root, commit: head };
+  const toolkit = ownToolkit(t), commit = toolkit.commit('later', { parents: [COMMIT] });
+  toolkit.at(commit).git(['remote', 'add', 'origin', 'https://github.com/weijunswj/ai-agent-toolkit.git']);
+  return { root: toolkit.root, commit };
 }
 
 // Red on the parent: a branch that moved kept the workflow copies an earlier run made, so its files were
@@ -551,18 +548,19 @@ test('refresh PR: a governed repository missing default workflows gets them in o
 // repository kept the older template, whose push to every branch runs the required check twice on one
 // commit. Now an exact earlier Toolkit template (pins aside) is brought to the template at the commit;
 // a copy that differs from today's only in its pins, and one changed by hand, stay as they are.
-// Red before: the older template gave no row.
+// Red before: the older template gave no row. The older template is the first one the Toolkit shipped, word for
+// word (b5837eb41c, 25 Oct 2026), in the history of a Toolkit checkout the test makes.
 test('refresh: an older Toolkit plain-text workflow is brought to the template; pin-only and hand-edited copies stay', t => {
   const dir = governedCheckout(t, { pinned: false });
   const template = 'skills/secure-ci-cd/templates/github-actions/plain-text.yml';
-  const earlier = spawnSync('git', ['log', '--format=%H', COMMIT, '--', template], { cwd: ROOT, encoding: 'utf8' }).stdout.split('\n').filter(Boolean);
-  assert.ok(earlier.length > 1, 'the Toolkit checkout has an earlier template (a full clone)');
-  const older = spawnSync('git', ['show', `${earlier[earlier.length - 1]}:${template}`], { cwd: ROOT, encoding: 'utf8' }).stdout;
+  const older = fs.readFileSync(path.join(__dirname, 'fixtures', 'plain-text-first-template.yml'), 'utf8').replace(/\r\n/g, '\n');
+  const toolkit = ownToolkit(t), first = toolkit.commit('the first template', { files: { [template]: older } });
+  const commit = toolkit.commit('the template now', { parents: [first] });
   assert.match(older, /branches: \['\*\*'\]/, 'the first template ran on a push to every branch');
   const file = path.join(dir, '.github', 'workflows', 'plain-text.yml');
   const rowOf = text => {
     fs.writeFileSync(file, text);
-    return refresh.pending({ target: dir, root: ROOT, commit: COMMIT }).rows.find(row => row.file === '.github/workflows/plain-text.yml') || null;
+    return refresh.pending({ target: dir, root: toolkit.root, commit }).rows.find(row => row.file === '.github/workflows/plain-text.yml') || null;
   };
   const bumped = text => text.replace(/actions\/checkout@[0-9a-f]{40}/, `actions/checkout@${'1'.repeat(40)}`);
   for (const text of [older, bumped(older), older.replace(/\n/g, '\r\n')]) {
@@ -710,14 +708,7 @@ test('refresh PR: the retired identity setting goes in the same pull request as 
 // the raw option to the file step went unseen), and none that a refused refresh goes to stderr with exit 2.
 test('refresh PR: the command finds its own Toolkit commit, and a refusal goes to stderr with exit 2', t => {
   // A Toolkit checkout whose HEAD is on its origin/main and holds COMMIT, so the copies' own commit is reachable.
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cloud-refresh-onmain-'));
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
-  git(root, ['init', '--quiet', '-b', 'main']);
-  fs.writeFileSync(path.join(root, '.git', 'objects', 'info', 'alternates'), `${path.resolve(ROOT, git(ROOT, ['rev-parse', '--git-path', 'objects']))}\n`);
-  const head = git(root, ['commit-tree', git(ROOT, ['rev-parse', 'HEAD^{tree}']), '-p', COMMIT, '-m', 'on main']);
-  git(root, ['update-ref', 'refs/heads/main', head]);
-  git(root, ['update-ref', 'refs/remotes/origin/main', head]);
-  git(root, ['remote', 'add', 'origin', 'https://github.com/weijunswj/ai-agent-toolkit.git']);
+  const { root, commit: head } = laterToolkit(t);
   const out = [], err = [];
   const io = { out: { write: text => out.push(text) }, err: { write: text => err.push(text) } };
   const dir = governedCheckout(t);
