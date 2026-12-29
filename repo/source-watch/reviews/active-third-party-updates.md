@@ -58,7 +58,7 @@ Tracked files:
 - Source ref: `main`
 - Adopted commit: `9b553f6f9ae69c4fa6d9cbeccc97f96d4c229d87`
 - Reviewed-through commit: `e052565b23a83402a4653a86af27c4f9632dd8b1`
-- Latest observed commit: `336a501bafa5d34c3d91f39b45d35636d410252b`
+- Latest observed commit: `c5bf3c9af7498dd38ffc0cf74b3c244208d42ea6`
 - Why a new review is required: The latest observed upstream commit differs from the human-reviewed-through commit.
 - Prior disposition: `NO_ACTION`
 - Tracker at last review (history; find the current owner at triage): `#1321`
