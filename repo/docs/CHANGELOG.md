@@ -1,5 +1,27 @@
 # Toolkit Changelog
 
+## 3.357.21
+
+### Fixed
+
+- **A slow or hanging download from GitHub turns fewer good pull requests red:** in the test workflow, the personal data workflows and the plain-text check, Git now ends a download that brings nothing for 60 seconds, and the checkout tries again within the job's time. The test workflow's first and last jobs download only the commit they check, because they read no history, so a slow download fits in their time too. A repository's own copies get this with its next rules refresh.
+
+## 3.357.20
+
+### Fixed
+
+- **Toolkit's folder check no longer loses its place behind a move it does not see:** behind `$P`, `. ./f`, `popd` or `mapfile -C`, a chain of `cd`s counts as certain again only after a `cd` from the root, and a value whose first word is a move (`P="cd .."; cd /usr && $P`) is read as that move.
+- **Everyday lines with a keyed list run again:** a list such as `H=([a]=1 [b]=2)` no longer stops a line because one text with spaces reads many of its items, or many other values (`echo "$q $r $s $t $u"`). A line near the limit is answered in about half the time.
+- **Toolkit's folder check reads more spellings:** a copy with its folder joined to the option or its words in braces (`cp -at. x`, `cp -a {x,y} .`), a wildcard given by a loop's input, `printf -v` or `set`, a step up behind a wildcard near the root (`/v*/run/..`), and a script that a shell reads from `<<<`. Each is refused only where it may reach Toolkit's folder or a place nobody can know.
+
+## 3.357.19
+
+### Changed
+
+- **A merge on the Needs you list shows only what you read:** what it does (with one plain sentence on anything it changes outside the repository), its known gaps and your testing. Each failed check that is not a required one is named under the gaps, read from GitHub. A merge with a required check that is not green, or with another head on GitHub, is told to the controller and stays off your list, and so is one whose checks have not started. Whether a required check is green is judged as it is when the merge lands. How you approve a merge is as before, and an older, longer item is still read.
+- **The turn-end check asks a controller for less that is already done:** a build's message that only tells plain news, such as a new head, counts as acted on once it was passed to the reviewer, a gate chat whose record a background command is still writing is not called unrecorded, and a chat given another task is matched by its recorded assignment, not its first message. A message with anything else in it, one nobody acted on and a launch nobody records are still listed.
+- **A plain `A` answers the one question you have open:** a governance table shown earlier that asked nothing, or a setup step already done, no longer counts as a second question, and a line such as "Reply `Q12 A` to confirm" is no longer read as a choice. With two questions really open, a letter alone is still applied to none.
+
 ## 3.357.18
 
 ### Fixed

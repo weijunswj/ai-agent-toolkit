@@ -16,7 +16,6 @@ const { ASK_LIST_READERS_SINCE } = require('../../skills/github-program-reconcil
 const { validateBinding } = require('../../skills/github-program-reconciler/scripts/programme-state.cjs');
 const { AskListProposal, main, withList } = require('../scripts/toolkit-governance-ask-list.cjs');
 const { GitHubProposalTransport, switchNote } = require('../scripts/toolkit-governance-proposal.cjs');
-const { holdsList } = require('../scripts/toolkit-needs-you-merge.cjs');
 const hostile = require('./support/hostile-inputs.cjs');
 const { makeGoverned, recordMerged } = require('./toolkit-governed-fixture-support.cjs');
 
@@ -43,9 +42,6 @@ test('a programme file reads as no list, a list, or one that cannot be read, and
     'the key spelt with an escape': `{"task_prs":{"ask\\u005fowner":[]}}`, 'another name for it': JSON.stringify({ task_prs: { always_ask_owner: LIST } }),
   };
   for (const [name, text] of Object.entries(unread)) assert.equal(AskList.read(text).rule, 'unread', name);
-  // The Needs you list says of the same file whether it holds a list, one nobody can read included.
-  for (const [texts, holds] of [[Object.values(none).filter(text => text !== null), false], [[file(LIST), ...Object.values(unread).filter(Boolean)], true]]) for (const text of texts) assert.equal(holdsList({ text }), holds, text);
-  assert.equal(holdsList(null), false, 'no file');
   for (const pattern of ['', ' a', 'a ', '!a', 'a\\b', '{a,b}', '/a', 'a/', 'a//b', './a', '../a', 'a/../b', 'a\nb', '**/**/**', '*a*b*c*d*', 'x'.repeat(201), 7, null]) {
     assert.equal(AskList.read(file(entry({ paths: [pattern] }))).rule, 'unread', JSON.stringify(pattern));
   }

@@ -41,7 +41,7 @@ const { isDeepStrictEqual } = require('node:util');
 const { NumberedFiles } = require('./toolkit-numbered-files.cjs');
 const { needsYouLists, partsOf, unreadHeadings } = require('./toolkit-needs-you-list.cjs');
 const merges = require('./toolkit-needs-you-merge.cjs');
-const { isBlank, isOwnWords } = require('./toolkit-own-words.cjs');
+const { isBlank, isOwnWords, tellsOnly } = require('./toolkit-own-words.cjs');
 const { ownerFormat } = require('./toolkit-owner-format.cjs');
 const { heldAs, saysMore } = require('./toolkit-owner-held-steps.cjs');
 const { questionsIn } = require('./toolkit-owner-questions.cjs');
@@ -50,7 +50,7 @@ const quotedPath = at => { try { return require('./toolkit-printed-path.cjs').qu
 const SCHEMA = 'toolkit.owner-step.v1';
 const DAY_MS = 24 * 60 * 60 * 1000;
 // A step is kept and shown whole, never cut. The room is that of a merge waiting for the owner with its whole summary
-// (toolkit-needs-you-merge.cjs): two members, the full SHA and its gaps. The failure this prevents: such a step was over
+// (toolkit-needs-you-merge.cjs), its gaps among it. The failure this prevents: such a step was over
 // 1,000 characters, so the turn went back and the summary was cut to fit (#1808 row 324).
 const TEXT_MAX = 3000;
 // What a stop shows of the open steps in full; past it a step is named by its label and title, and `step list` shows it.
@@ -109,18 +109,25 @@ const closingWords = (entry, step) => (isOld(entry) && entry.step.startsWith(`${
 const isOnlyOwnWords = words => !codeOf(words) && isOwnWords(words);
 // Which of `entries` an item is, or null: the one with all its words, or with all but its place, else the one whose label, title and code it
 // carries, or an old one by its label alone, else an old one that holds only the controller's own words behind it, but
-// for one the reply has named already (`named`) or names in full (`said`).
+// for one the reply has named already (`named`) or names in full (`said`), or the merge of the same pull request under the
+// same title, which may come without its label where Toolkit printed its item anew.
 function keptAs(entries, item, named, said) {
   const free = entries.filter(entry => !named.has(entry.number));
   return entries.find(entry => isSame(entry.step, item.step)) ?? free.find(entry => item.bare && isSame(entry.step, item.bare))
     ?? free.find(entry => item.label === entry.number && (isOld(entry) || (entry.title === item.title && codeOf(entry.step) === codeOf(item.step))))
-    ?? free.find(entry => { const more = closingWords(entry, item.step); return more !== null && !said.includes(entry.step) && isOnlyOwnWords(more); }) ?? null;
+    ?? free.find(entry => { const more = closingWords(entry, item.step); return more !== null && !said.includes(entry.step) && isOnlyOwnWords(more); })
+    ?? free.find(entry => !item.label && !said.includes(entry.step) && isSame(entry.title, item.title) && merges.mergeIn(item) !== null && merges.mergeIn(entry) === merges.mergeIn(item)) ?? null;
 }
 // Whether an item says a step again in fewer words, whichever they are, or a merge's set layout without one of its
-// sections; what is no word of a merge's own is not counted (toolkit-needs-you-merge.cjs written). As many or more
-// words for the same step are the controller's to choose.
+// sections, or with less said of its gaps and of the owner's testing; what is no word of a merge's own is not counted
+// (toolkit-needs-you-merge.cjs written). As many or more words for the same step are the controller's to choose.
 const inWords = text => text.normalize('NFC').toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
-const isThinner = (entry, item) => merges.isShorter(entry, item) || inWords(merges.written(item.step)).length < inWords(merges.written(entry.step)).length;
+const fewer = (now, before) => inWords(now).length < inWords(before).length;
+const isThinner = (entry, item) => merges.isShorter(entry, item) || fewer(merges.written(item.step), merges.written(entry.step))
+  || merges.owedIn(entry.step).some((part, at) => fewer(merges.owedIn(item.step)[at], part)) || dropsAsk(entry.step, item.step);
+// Whether an older section of a merge's step held a sentence that is no plain statement, and the newer words do not say it.
+// Those sections went from the layout for what they tell of the merge, never for something the owner has to do.
+const dropsAsk = (step, now) => merges.olderIn(step).flatMap(says => says.split(/(?<=[.!?])\s+/)).some(sentence => !tellsOnly(sentence) && !` ${inWords(now).join(' ')} `.includes(` ${inWords(sentence).join(' ')} `));
 // Whether `step` says all of `words` again, in their order.
 function saysAgain(step, words) {
   const now = inWords(step);

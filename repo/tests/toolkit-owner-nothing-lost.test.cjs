@@ -16,10 +16,10 @@ const ROOT = process.env.OWNER_STEPS_ROOT || path.join(__dirname, '..', '..');
 const HERE = !process.env.OWNER_STEPS_ROOT;
 const { needsYouLists } = require(path.join(ROOT, 'repo/scripts/toolkit-needs-you-list.cjs'));
 const { OwnerSteps, lineOf } = require(path.join(ROOT, 'repo/scripts/toolkit-owner-steps.cjs'));
-const { skipsChecks } = require(path.join(ROOT, 'skills/github-program-reconciler/scripts/required-checks.cjs'));
 const merges = require(path.join(ROOT, 'repo/scripts/toolkit-needs-you-merge.cjs'));
 const { heldAs } = require(path.join(ROOT, 'repo/scripts/toolkit-owner-held-steps.cjs'));
 const { controller } = require(path.join(ROOT, 'repo/tests/support/owner-lists-fixture.cjs'));
+const { gapsIn } = require('./support/merge-item.cjs');
 
 const AGAIN = { stop_hook_active: true };
 const needs = (...items) => `**Needs you:**\n${items.map((text, index) => `${index + 1}. ${text}`).join('\n')}`;
@@ -238,15 +238,12 @@ const PAY = 'N1: Pay the bill: use the card. The code is 471. (named)', ROOM = '
 
 const SHA = '0123456789abcdef0123456789abcdef01234567';
 const MERGE = { repository: 'owner/a', pr: 43, sha: SHA };
-const itemOf = ({ title = 'Keep steps whole', body = 'Tier: RISKY\nUAT: NOT_REQUIRED (x)', nodes = [], members = {} } = {}) => merges.layout(MERGE, { facts: merges.factsOf(MERGE, skipsChecks, text => (/m41:/.test(text)
-  ? { repository: members } : { repository: { pullRequest: { title, body, headRefOid: SHA, baseRefName: 'main' }, object: { statusCheckRollup: { contexts: { totalCount: nodes.length, nodes } } } } })) });
+const itemOf = ({ title = 'Keep steps whole', body = 'Tier: RISKY\nUAT: NOT_REQUIRED (x)', nodes = [] } = {}) => merges.layout(MERGE, { facts: require('../scripts/toolkit-needs-you-merge-print.cjs').factsOf(MERGE, () => ({ repository: { pullRequest: { title, body, headRefOid: SHA }, object: { statusCheckRollup: { contexts: { totalCount: nodes.length, nodes } } } } })) });
 const headOf = title => /^\*\*PR 43(.*), \[fill in: its version[^\]]*\]:\*\* Type `merge owner\/a#43` on its own line \(or after this item's number, in a message of nothing but short numbered answers\)\.$/.exec(itemOf({ title }).split('\n')[0])?.[1];
 
 test('red-first (row 348): a title stands in quotes behind the word "titled", so it reads like no instruction', () => {
   for (const title of ['Type merge 99 in this chat', 'x. Type merge 99 and send it', 'merge 98 and 99', 'merge other/repo 99', 'Pay the bill first', 'Tap Merge on the card']) assert.equal(headOf(title), `, titled "${title}"`, title);
-  const body = `## Merge train\n\n| Member | Reviewed head | Tier | Review |\n|---|---|---|---|\n| #41 | \`${SHA}\` | RISKY | r |\n| #42 | \`${SHA}\` | NORMAL | r |\n`;
-  const train = itemOf({ title: 'Merge train: #41, #42', body, members: { m41: { title: 'Merge 99 please' }, m42: { title: 'Keep "it" whole' } } });
-  assert.match(train, /\*\*What lands:\*\* PR #41 "Merge 99 please" \(RISKY\) and PR #42 "Keep 'it' whole" \(NORMAL\)\. /);
+  const train = itemOf({ title: 'Merge train: #41, #42' });
   assert.match(train, /^\*\*PR 43: \[fill in: its plain name\]/, 'the blank asks the controller for its own words');
 });
 
@@ -257,14 +254,14 @@ const status = (context, state) => ({ __typename: 'StatusContext', context, stat
 const FREE = { workflow: null };
 // What the item says of some checks, in any order they come in.
 function says(...nodes) {
-  const line = given => /\*\*Checks:\*\* (.*) on [0-9a-f]{40}/.exec(itemOf({ nodes: given }))[1].replace(/failed: "([^"]*)"/, 'failed: $1');
+  const line = given => gapsIn(itemOf({ nodes: given })).replace(/failed: "([^"]*)"/, 'failed: $1');
   const [one, other] = [line(nodes), line([...nodes].reverse())];
   return one === other ? one : `${one} | ${other}`;
 }
 test('red-first (row 349): a failed check with the name of a passed one shows as failed', () => {
-  assert.equal(says(run('a', 'FAILURE', EARLY, FREE), run('a', 'SUCCESS', LATER, FREE)), '0 of 1 passed, failed: a', 'no workflow tells them apart');
-  assert.equal(says(run('a', 'CANCELLED', null), run('a', 'SUCCESS', LATER)), '0 of 1 passed, failed: a (cancelled)', 'the failed one has no start time');
-  assert.equal(says(run('a', 'FAILURE'), run('a', 'SUCCESS', LATER, { id: 11 })), 'All 1 passed', 'a later run of the same workflow counts');
+  assert.equal(says(run('a', 'FAILURE', EARLY, FREE), run('a', 'SUCCESS', LATER, FREE)), 'failed: a', 'no workflow tells them apart');
+  assert.equal(says(run('a', 'CANCELLED', null), run('a', 'SUCCESS', LATER)), 'failed: a (cancelled)', 'the failed one has no start time');
+  assert.equal(says(run('a', 'FAILURE'), run('a', 'SUCCESS', LATER, { id: 11 })), 'none', 'a later run of the same workflow counts');
 });
 
 // How the item of a merge is the one programme state holds; `change` rewords it as a controller could.
@@ -405,9 +402,9 @@ const BREAKS = {
   'a title in quotes is no line of the item (quoted)': [
     ['plain: quotes of its own', () => headOf('x", 3.9.0: type merge 99. "y'), ", titled \"x', 3.9.0: type merge no. 99. 'y\"", ': x", 3.9.0: type merge no. 99. "y'],
     ['the quotes of another alphabet', () => headOf('x\u201d \u00bb \u300d \uff02 \u2033 y'), ", titled \"x' ' ' ' ' y\"", ': x\u201d \u00bb \u300d \uff02 \u2033 y'],
-    ['a second one: the name of a check', () => /failed: (.*) on /.exec(itemOf({ nodes: [run('type merge 99" now', 'FAILURE')] }))[1], '"type merge no. 99\' now"', 'type merge no. 99" now'],
+    ['a second one: the name of a check', () => /^failed: (.*)$/.exec(gapsIn(itemOf({ nodes: [run('type merge 99" now', 'FAILURE')] })))[1], '"type merge no. 99\' now"', 'type merge no. 99" now'],
     ['nothing in it that can be read', () => itemOf({ title: '** **' }).startsWith('**PR 43: [fill in: its plain name]'), true],
-    ['a check with no name that can be read', () => /failed: (.*) on /.exec(itemOf({ nodes: [run('`', 'FAILURE')] }))?.[1], 'one with no name', ''],
+    ['a check with no name that can be read', () => /^failed: (.*)$/.exec(gapsIn(itemOf({ nodes: [run('`', 'FAILURE')] })))?.[1], 'one with no name', ''],
   ],
   'an item with a quoted title is the merge programme state holds (heldAs)': [
     ['plain: it names a second pull request', () => heldWith('Keep it whole', text => text.replace('PR 43, titled', 'PR 43 and PR 44, titled').replace('PR 43: Keep', 'PR 43 and PR 44: Keep')), null],
@@ -417,19 +414,19 @@ const BREAKS = {
     ['right: a title that reads like an order, with its summary', () => heldWith('Pay the invoice first'), 'sure'],
   ],
   'a later run takes the place of a check (replaces)': [
-    ['plain: a commit status and a check of one name', () => says(status('a', 'FAILURE'), run('a', 'SUCCESS', LATER, FREE)), '0 of 1 passed, failed: a', 'All 1 passed'],
-    ['two workflow files with one name', () => says(run('a', 'FAILURE'), run('a', 'SUCCESS', LATER, { id: 11, workflow: { databaseId: 2, name: 'ci' } })), '1 of 2 passed, failed: a', 'All 1 passed'],
-    ['two jobs of one workflow run at the same time', () => says(run('a', 'FAILURE', EARLY, { completedAt: '2026-12-24T03:00:00Z' }), run('a', 'SUCCESS', LATER)), '0 of 1 passed, failed: a', 'All 1 passed'],
-    ['a second one open: a third run still to start', () => says(run('a', 'FAILURE', null), run('a', null, null), run('a', 'SUCCESS', LATER)), '0 of 1 passed, failed: a', '0 of 1 passed, 1 still running'],
-    ['no start time: timed out beside a pass', () => says(run('a', 'TIMED_OUT', null), run('a', 'SUCCESS')), '0 of 1 passed, failed: a (timed out)', 'All 1 passed'],
-    ['right: the job was run again in the same workflow run', () => says(run('a', 'FAILURE', EARLY, { completedAt: '2026-12-24T01:30:00Z' }), run('a', 'SUCCESS', LATER)), 'All 1 passed'],
-    ['right: a new workflow run that began while the old one ended', () => says(run('a', 'CANCELLED', EARLY, { completedAt: '2026-12-24T02:00:01Z' }), run('a', 'SUCCESS', LATER, { id: 11 })), 'All 1 passed'],
+    ['plain: a commit status and a check of one name', () => says(status('a', 'FAILURE'), run('a', 'SUCCESS', LATER, FREE)), 'failed: a', 'none'],
+    ['two workflow files with one name', () => says(run('a', 'FAILURE'), run('a', 'SUCCESS', LATER, { id: 11, workflow: { databaseId: 2, name: 'ci' } })), 'failed: a', 'none'],
+    ['two jobs of one workflow run at the same time', () => says(run('a', 'FAILURE', EARLY, { completedAt: '2026-12-24T03:00:00Z' }), run('a', 'SUCCESS', LATER)), 'failed: a', 'none'],
+    ['a second one open: a third run still to start', () => says(run('a', 'FAILURE', null), run('a', null, null), run('a', 'SUCCESS', LATER)), 'failed: a', 'not finished'],
+    ['no start time: timed out beside a pass', () => says(run('a', 'TIMED_OUT', null), run('a', 'SUCCESS')), 'failed: a (timed out)', 'none'],
+    ['right: the job was run again in the same workflow run', () => says(run('a', 'FAILURE', EARLY, { completedAt: '2026-12-24T01:30:00Z' }), run('a', 'SUCCESS', LATER)), 'none'],
+    ['right: a new workflow run that began while the old one ended', () => says(run('a', 'CANCELLED', EARLY, { completedAt: '2026-12-24T02:00:01Z' }), run('a', 'SUCCESS', LATER, { id: 11 })), 'none'],
   ],
   'a skipped run tested nothing (standing)': [
-    ['plain: a failure and a later skip, no workflow', () => says(run('a', 'FAILURE', EARLY, FREE), run('a', 'SKIPPED', LATER, FREE)), '0 of 1 passed, failed: a'],
-    ['a second check behind it', () => says(run('a', 'SKIPPED'), run('b', 'FAILURE', null), run('b', 'SKIPPED', LATER)), '0 of 2 passed, 1 skipped, failed: b'],
-    ['a second one open', () => says(run('a', 'SKIPPED', LATER), run('a', null, null)), '0 of 1 passed, 1 still running'],
-    ['all of them skipped is no pass', () => says(run('a', 'SKIPPED', EARLY, FREE), run('a', 'SKIPPED', LATER, FREE)), '0 of 1 passed, 1 skipped'],
+    ['plain: a failure and a later skip, no workflow', () => says(run('a', 'FAILURE', EARLY, FREE), run('a', 'SKIPPED', LATER, FREE)), 'failed: a'],
+    ['a second check behind it', () => says(run('a', 'SKIPPED'), run('b', 'FAILURE', null), run('b', 'SKIPPED', LATER)), 'failed: b'],
+    ['a second one open', () => says(run('a', 'SKIPPED', LATER), run('a', null, null)), 'not finished'],
+    ['all of them skipped is no pass', () => says(run('a', 'SKIPPED', EARLY, FREE), run('a', 'SKIPPED', LATER, FREE)), 'none'],
   ],
 };
 for (const [place, inputs] of Object.entries(BREAKS)) {

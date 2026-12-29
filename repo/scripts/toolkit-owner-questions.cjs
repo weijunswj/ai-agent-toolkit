@@ -57,10 +57,19 @@ const wordsOf = text => oneLine(text).normalize('NFKC').toLowerCase().replace(/[
 // other marks can be the whole difference ("C" and "C++").
 const textKey = text => oneLine(text).normalize('NFC').toLowerCase().replace(/`/g, '').replace(/[\s.!?:;,]+$/, '');
 const sameWords = (a, b) => textKey(a) === textKey(b);
+// A sentence that only says how to reply ("Reply `Q131 A` to confirm.", "(reply A, B or C)"): it names letters and no
+// choice. "Reply A for the old one" names one, and so does "Reply A to confirm, or B to cancel". Without "to confirm" or the
+// like it ends its line, since "Reply A. Near" is a choice. The failure this prevents: "to confirm" was read as choice A, and
+// the owner was to be asked a third time (#1808 row 369).
+const LETTER_ONLY = String.raw`["'\x60]?(?:Q\d{1,7}[ :.)=-]{0,3})?[A-H]["'\x60]?`;
+const HOW_TO_REPLY = String.raw`(?<=^|[\s(*_])\(?(?:[Pp]lease[ \t]+)?(?:[Rr]eply|[Aa]nswer|[Ss]ay|[Tt]ype|[Ss]end|[Pp]ick|[Cc]hoose)[ \t]+(?:with[ \t]+)?${LETTER_ONLY}(?:(?:,[ \t]*(?:or[ \t]+)?|[ \t]+or[ \t]+)${LETTER_ONLY})*(?:[ \t]+to[ \t]+(?:confirm|answer|choose|decide)(?:[ \t]+(?:it|this|that))?\)?(?:[.!]|(?=[ \t]*$))|\)?[.!]?(?=[ \t]*$))`;
+const afterAsk = new RegExp(String.raw`(?<=\?)[ \t*_]*${HOW_TO_REPLY}[ \t*_]*$`);
+// Whether two questions ask the same in words, whatever either says after its question mark about how to reply.
+const sameAsk = (a, b) => sameWords(oneLine(a).replace(afterAsk, ''), oneLine(b).replace(afterAsk, ''));
 const sameQuestion = (a, b) => sameWords(a.question, b.question) && a.options.length === b.options.length
   && a.options.every((option, index) => textKey(unmarked(option.label)) === textKey(unmarked(b.options[index].label)));
 // A question asked under a listed one's own label and in its own words: that one, whatever its choices say.
-const ownLabel = (entry, ask) => ask.number === entry.number && sameWords(entry.question, ask.question);
+const ownLabel = (entry, ask) => ask.number === entry.number && sameAsk(entry.question, ask.question);
 const nameOf = number => `Q${number}`;
 const command = args => `node ${quotedPath(path.join(__dirname, 'toolkit-owed-check-hook.cjs'))} question ${args}`;
 // All that a question holds, as `question add` and `question reword` take it: the one wording for every text that gives such
@@ -200,7 +209,17 @@ function labelsOf(choices) {
 // The labels of the choices a text shows by letter, in order from A; with each letter in brackets after its words
 // ("the old one (A) or a new one (B)"), those words.
 const AFTER_WORDS = /\([A-H]\)(?=[*_]*(?:[\s,;]*$|[.,;:!?]|\s+(?:or|and)\b))/g;
-function labelsIn(text) {
+// A text without its lines that only say how to reply, where the choices themselves follow: with no A left, or another
+// letter before it ("Reply B to cancel"), those lines may be all it says of the choices, so it stays whole.
+const FIRST_A = new RegExp(`${atStart('A')}|${inLine('A')}`, 'm');
+const OTHER_LETTER = new RegExp(inLine('B-H'), 'm');
+function choicesPart(text) {
+  const rest = text.replace(new RegExp(HOW_TO_REPLY, 'gm'), ' ');
+  const at = rest === text ? -1 : rest.search(FIRST_A);
+  return at < 0 || OTHER_LETTER.test(rest.slice(0, at)) ? text : rest;
+}
+function labelsIn(whole) {
+  const text = choicesPart(whole);
   const after = text.split(AFTER_WORDS);
   if (after.length > 2 && text.match(AFTER_WORDS).every((mark, index) => mark[1] === LETTERS[index])) return after.slice(0, -1).map(words => words.split(/[.;:!?](?=[\s*_])|\n/).at(-1).replace(/^[\s,*_]*(?:or|and)?\b/, ''));
   const found = [];
@@ -859,7 +878,7 @@ function notKept(asks, { open, closed }) {
   };
   const shown = ({ tail, below = '' }) => `${tail}\n${below}`;
   const same = (entry, ask) => ownLabel(entry, ask) || (!ask.whole && cites(entry, ask)) || (ask.whole ? isKept(entry, ask)
-    : textKey(entry.question) === textKey(ask.question) ? !A_IN_LINE.test(shown(ask)) || showsChoices(shown(ask), entry)
+    : sameAsk(entry.question, ask.question) ? !A_IN_LINE.test(shown(ask)) || showsChoices(shown(ask), entry)
       : ask.lettered && !ask.choose && !ask.owner && !ask.recap && !ask.tail.includes('?') && !twoPairs(ask.tail) && entry.options.length > 1 && showsChoices(ask.tail, entry));
   for (const ask of asks.filter(entry => entry.whole || entry.lettered || 'box' in entry)) {
     const listed = open.find(entry => same(entry, ask));
