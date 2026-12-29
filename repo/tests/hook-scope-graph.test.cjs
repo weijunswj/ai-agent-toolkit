@@ -1522,7 +1522,7 @@ test('break list of the net: what looks like a load is flagged within reach of a
   const words = [...['require', 'createRequire', '_load', 'fork', 'Worker', 'execPath', 'argv0', 'execArgv', 'NODE_OPTIONS'], ...['spawn', 'spawnSync', 'exec', 'execSync', 'execFile', 'execFileSync', 'import'].flatMap(word => [`${word}(`, `${word} (`, `${word}?.(`, `${word}/* a */(`, word]),
     "import 'x'", "from 'x'", 'import{a}from', "'node'", '/bin/node`', '/node.exe\'', 'start', 'cp'];
   const quiet = ['import what is needed', 'taken from there', 'execute', '-exec {} +', 'spawn a child', 'requirement', 'prerequire', '$require', 'a node here', 'started', 'export this'];
-  for (const word of words) assert.equal(flagged(`${CHILD}x = a / 2 + "/ ${word.replace(/"/g, '\\"')}"`).length, 1, `flagged: ${word}`);
+  for (const word of words) assert.equal(flagged(`${CHILD}x = a / 2 + ${JSON.stringify(`/ ${word}`)}`).length, 1, `flagged: ${word}`);
   for (const word of quiet) assert.deepEqual(flagged(`${CHILD}x = a / 2 + "/ ${word} "`), [], `quiet: ${word}`);
   const OPEN = 'x = a / `/\n${b}`';
   for (const [where, source, flags] of [
