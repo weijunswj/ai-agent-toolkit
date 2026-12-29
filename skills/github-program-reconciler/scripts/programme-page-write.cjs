@@ -581,8 +581,10 @@ class PageWriter {
     const off = run.replaced.filter(edit => !textsOf(after(edit)).some(text => run.held(edit, text)));
     let due = off.filter(edit => sure.includes(edit) && !edit.doubt && after(edit).every(({ text }) => typeof text === 'string')
       && !sure.slice(sure.indexOf(edit)).some(newer => newer.stale && !run.held(edit, newer.text)));
-    // While that very edit is the newest, the page under it is taken as a run takes the one under its own last write.
-    const below = () => (brought === 0 && sure.every(edit => due.includes(edit) || run.held(edit, body)) ? sure : []);
+    // While that very edit is the newest, the page under it is taken as a run takes the one under its own last write, but for one with a
+    // block there twice: no row command draws a block.
+    const twice = sure.some(edit => (edit.plain.came || []).some(line => MARK.test(line.slice(1))));
+    const below = () => (brought === 0 && !twice && sure.every(edit => due.includes(edit) || run.held(edit, body)) ? sure : []);
     // One that finds no place on the page is only said.
     for (let left = [null]; left.length; due = due.filter(edit => !left.includes(edit))) { const back = Object.assign(Object.create(run), { replaced: due }); left = back.lost(run.through(back.mend({ body, edits }, below()))); }
     return { due, latest: below(), named: off.filter(edit => !due.includes(edit)).flatMap(edit => run.said(edit, edits)) };

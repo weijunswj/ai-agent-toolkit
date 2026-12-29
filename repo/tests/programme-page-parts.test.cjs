@@ -165,6 +165,8 @@ const MAY_STOP = new Set(['a row right before the block, the last one taken out'
 // A first drawing moves the words at the top below the blocks, and what another writer had put above them can go either way.
 const TWICE = ['a block that is there twice, and a row above the first one', 'a block that is there twice, and a line at the end'];
 const MAY_STOP_IN = {
+  // The second copy of the block goes on no page again, so it is named.
+  'cut off after its edit, then again': new Set(TWICE),
   'the first drawing in between': new Set(['a line at the very top', 'a line in every part', 'a section at the top of the page, then one right before the block']),
   'a line at the end in between': new Set(['a row from the end of the page moved under DONE WHEN', 'the words below the block moved above it', 'a section below the rows\' block', 'a heading right below the block',
     'the words beside a block taken out', ...TWICE]),
