@@ -6,8 +6,9 @@
 // behind it, one with a second of its kind, and one where a value or file cannot be read. TWINS are harmless and run.
 
 const assert = require('node:assert/strict');
-const { spawnSync } = require('node:child_process');
+const { execFile, spawnSync } = require('node:child_process');
 const test = require('node:test');
+const { promisify } = require('node:util');
 
 const { computer } = require('./support/toolkit-folder-computer.cjs');
 const hostile = require('./support/hostile-inputs.cjs');
@@ -963,14 +964,14 @@ for (const [what, lines] of Object.entries(LONG)) {
 }
 
 // Red before (#2366 row 83): what one command reads was read anew for each of the 484 ways that two loops fill it. These are counts of plain
-// passes over the line, some 14,000, 1,700, 400 and 2,500 before, and 2,000, 220, 100 and 430 since.
+// passes over the line, some 14,000, 1,700, 310 and 2,500 before, and 2,000, 220, 45 and 430 since.
 test('a long command in two loops takes few passes over the line for each way', t => {
   const c = computer(t);
   const inLoops = (front, body, back = '') => `${front}for a in ${many(22, at => `a${at}`)}; do for b in ${many(22, at => `b${at}`)}; do ${body}; done; done${back}`;
   for (const [what, line, maxPasses] of [
     ['equal words that name files', inLoops('', `cat ${'$a/$b '.repeat(1365)}`), 5000],
     ['equal words that are printed', inLoops('', `echo ${`${'$a$b'.repeat(40)} `.repeat(50)}`), 700],
-    ['the names that a command reads', inLoops("W='x*'; ", `cat $a/$b ${"''".repeat(4096)}`), 240],
+    ['the names that a command reads', inLoops("W='x*'; ", `cat $a/$b ${"''".repeat(1 << 15)}`), 140],
     ['the inputs of a block', inLoops('', `{ read S; } <<<$a$b ${many(400, at => `<<<$'${at} $c $c $c'`)}`, '; cat $S/x'), 1200],
   ]) {
     const read = hostile.pace(text => c.run(['', 'bash', 'work', text]), line, { maxPasses });
@@ -1016,18 +1017,22 @@ test('a value in braces that never ends costs few passes over the text where Nod
 });
 
 // Red before on any Node (#2366 row 67), 13 times for four times the text: Node 24 looks for the ] of an expression first and hides
-// that the text in front of it is read again at every character. Without that shortcut each Node shows it.
-test('a long line is read in step with its length where Node takes no shortcut in its expressions', t => {
-  const asks = `const hostile = require(${JSON.stringify(require.resolve('./support/hostile-inputs.cjs'))}), { computer } = require(${JSON.stringify(require.resolve('./support/toolkit-folder-computer.cjs'))});
+// that the text in front of it is read again at every character. Without that shortcut each Node shows it. Three processes share the
+// lines, since one took half of this file's time.
+test('a long line is read in step with its length where Node takes no shortcut in its expressions', async t => {
+  const lines = Object.values(LONG).flat();
+  const asks = share => `const hostile = require(${JSON.stringify(require.resolve('./support/hostile-inputs.cjs'))}), { computer } = require(${JSON.stringify(require.resolve('./support/toolkit-folder-computer.cjs'))});
     const after = [], c = computer({ after: one => after.push(one) }), longLine = ${longLine};
-    const reads = ${JSON.stringify(Object.values(LONG).flat())}.map(([front, piece, back, startSize = 8192, second = '', middle]) => ({ line: front + piece + second, ...hostile.timing(text => c.run(['', 'bash', 'work', text]), size => longLine([front, piece, back, startSize, second, middle], size), { startSize, maxSize: 1 << 17 }) }));
+    const reads = ${JSON.stringify(share)}.map(([front, piece, back, startSize = 8192, second = '', middle]) => ({ line: front + piece + second, ...hostile.timing(text => c.run(['', 'bash', 'work', text]), size => longLine([front, piece, back, startSize, second, middle], size), { startSize, maxSize: 1 << 17 }) }));
     for (const one of after.reverse()) one();
     console.log(JSON.stringify(reads.map(({ ok, line, message }) => ({ ok, message: JSON.stringify(line) + ': ' + message }))));`;
-  const ran = spawnSync(process.execPath, ['--no-regexp-optimization', '-e', asks], { encoding: 'utf8', windowsHide: true, timeout: 240000 });
-  const reads = JSON.parse(ran.stdout || JSON.stringify([{ ok: false, message: ran.error?.message || ran.stderr }]));
+  const reads = (await Promise.all([0, 1, 2].map(async third => {
+    const ran = await promisify(execFile)(process.execPath, ['--no-regexp-optimization', '-e', asks(lines.filter((line, at) => at % 3 === third))], { encoding: 'utf8', windowsHide: true, timeout: 240000 }).catch(error => ({ stderr: error.message }));
+    return JSON.parse(ran.stdout || JSON.stringify([{ ok: false, message: ran.stderr }]));
+  }))).flat();
   for (const { message } of reads) t.diagnostic(message);
   assert.deepEqual(reads.filter(({ ok }) => !ok).map(({ message }) => message), []);
-  assert.equal(reads.length, Object.values(LONG).flat().length);
+  assert.equal(reads.length, lines.length);
 });
 
 // Red before (PR 2447): the `^` of `[^a]` could be read in two ways, so each made the read twice as long: 40 of them, not 200
