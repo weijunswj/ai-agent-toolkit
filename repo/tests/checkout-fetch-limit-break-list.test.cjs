@@ -1,0 +1,104 @@
+'use strict';
+
+// Each place where a checkout of the test workflows is taken as right, or a required job says passed with one commit
+// fetched, with inputs that must still be refused or end red. The plain cases are in checkout-fetch-limit.test.cjs.
+
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const test = require('node:test');
+const shards = require('../scripts/ci-test-shards.cjs');
+const testsWorkflow = require('../scripts/toolkit-tests-workflow.cjs');
+const { runProbes } = require('./support/probe-runner.cjs');
+
+const ROOT = path.resolve(__dirname, '..', '..');
+const read = rel => fs.readFileSync(path.join(ROOT, ...rel.split('/')), 'utf8').replace(/\r\n/g, '\n');
+// The text of one job with `from` changed to `to`, the first time it is in that job.
+const inJob = (text, job, from, to) => {
+  const at = text.indexOf(`\n  ${job}:\n`), found = text.indexOf(from, at);
+  assert.ok(at > 0 && found > at, `${job}: ${from}`);
+  return text.slice(0, found) + to + text.slice(found + from.length);
+};
+const [WHOLE, ONE] = [0, 1].map(depth => `          fetch-depth: ${depth}\n`);
+const COMMAND = /( {8}run: node [^\n]+\n)/;
+const SECOND = '      - uses: actions/checkout@v7\n';
+
+const TEMPLATE = read(testsWorkflow.TEMPLATE_REL), CONFIG = JSON.parse(read('.github/toolkit-tests.json'));
+for (const [input, change] of [
+  ['one commit for a job that runs tests', text => inJob(text, 'tests-linux', WHOLE, ONE)],
+  ['a second checkout without the limit behind the right one', text => inJob(text, 'route', '      - name: Set up Node\n', `${SECOND}\n      - name: Set up Node\n`)],
+  ['one commit for the job that compares the test files, the others right', text => inJob(text, 'tests-gate', WHOLE, ONE)],
+  ['no job that can be read', text => text.replace('\njobs:\n', '\nwork:\n')],
+]) {
+  test(`the render for another repository takes a checkout as right | ${input}: refused`, () => {
+    const text = change(TEMPLATE);
+    assert.notEqual(text, TEMPLATE);
+    assert.throws(() => testsWorkflow.renderBody(text, CONFIG, 'a'.repeat(40)), /checkout steps changed shape/);
+  });
+}
+
+const VALIDATE = read('.github/workflows/validate.yml');
+for (const [input, change] of [
+  ['one commit for a job that runs the hook pack', text => inJob(text, 'hook-pack', WHOLE, ONE)],
+  ['a command that reads history behind the one that does not', text => { const at = text.indexOf('\n  route:\n'); return text.slice(0, at) + text.slice(at).replace(COMMAND, '$1\n      - name: Past\n        run: git log -2\n'); }],
+  ['a second checkout without the limit in the required job', text => `${text}\n${SECOND}`],
+  ['a limit that a fetch which stands still never meets', text => inJob(text, 'validate', '_SPEED_LIMIT: 1000\n', '_SPEED_LIMIT: 0\n')],
+]) {
+  test(`the check of the validate workflow takes a checkout as right | ${input}: refused`, () => {
+    const text = change(VALIDATE);
+    assert.notEqual(text, VALIDATE);
+    assert.deepEqual(shards.workflowErrors(VALIDATE), []);
+    assert.notDeepEqual(shards.workflowErrors(text), []);
+  });
+}
+
+test('a required job with one commit says every job passed | not where one failed, was cancelled, is missing or cannot be read', () => {
+  const legs = changed => JSON.stringify({ route: { result: 'success' }, gate: { result: 'success' }, 'issue-closure': { result: 'success' }, 'tests-gate': { result: 'success' }, ...changed });
+  const ROWS = [
+    ['validate', 'the gate failed', legs({ gate: { result: 'failure' } })],
+    ['validate', 'one passed, a second one was cancelled', legs({ 'issue-closure': { result: 'cancelled' } })],
+    ['tests', 'the job it needs is not among them', legs({ 'tests-gate': undefined })],
+    ['tests', 'the results cannot be read', '{"tests-gate"'],
+  ];
+  const probes = [...ROWS, ...['validate', 'tests'].map(set => [set, 'every job passed', legs({})])];
+  const ran = runProbes(probes.map(([set, , given]) => ({ file: process.execPath, args: ['repo/scripts/run-tests.cjs', '--verify-jobs', set], cwd: ROOT, env: { ...process.env, TEST_LEGS: given } })), { timeoutMs: 120000, maxPrograms: 5 });
+  for (const [index, [set, input]] of ROWS.entries()) {
+    assert.notEqual(ran[index].status, 0, `${set}: ${input}`);
+    assert.doesNotMatch(ran[index].stdout, /passed/, `${set}: ${input}`);
+  }
+  for (const { status, stdout, stderr } of ran.slice(ROWS.length)) { assert.equal(status, 0, stderr); assert.match(stdout, /passed/); }
+});
+
+// Git against servers on this computer, one for each way to answer. Prints how git ended for each.
+const SERVERS = `
+const http = require('node:http'), { spawn } = require('node:child_process');
+const LINE = '001e# service=git-upload-pack\\n0000', REFS = '003d' + 'a'.repeat(40) + ' refs/heads/main\\n0000';
+const HEAD = { 'Content-Type': 'application/x-git-upload-pack-advertisement' };
+const WAYS = {
+  half: response => { response.writeHead(200, { ...HEAD, 'Content-Length': 100000 }); response.write(LINE); },
+  drips: response => { response.writeHead(200, HEAD); setInterval(() => response.write('0'), 100); },
+  cut: response => { response.writeHead(200, { ...HEAD, 'Content-Length': 100000 }); response.write(LINE, () => response.destroy()); },
+  busy: response => { response.writeHead(503); response.end(); },
+  slow: response => { response.writeHead(200, HEAD); response.write(LINE); setTimeout(() => response.end(REFS), 3000); },
+};
+const ask = way => new Promise(done => {
+  const server = http.createServer((request, response) => WAYS[way](response)).listen(0, '127.0.0.1', () => {
+    // The slow one keeps the workflow's own 60 seconds; a computer that is busy must not end it.
+    const env = { ...process.env, ...(way === 'slow' ? {} : { GIT_HTTP_LOW_SPEED_TIME: '2' }) };
+    const child = spawn('git', ['ls-remote', 'http://127.0.0.1:' + server.address().port + '/x.git'], { env, windowsHide: true });
+    let out = '';
+    child.stdout.on('data', part => { out += part; });
+    child.on('close', status => done([way, status, out.trim()]));
+  });
+});
+Promise.all(Object.keys(WAYS).map(ask)).then(ends => { process.stdout.write(JSON.stringify(ends)); process.exit(0); });
+`;
+
+test('the limit ends a fetch | each that brings too little ends with an error, and one that is only slow is not ended', () => {
+  const env = { ...process.env, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: path.join(ROOT, 'no-such-config'), GIT_TERMINAL_PROMPT: '0', NO_PROXY: '127.0.0.1', no_proxy: '127.0.0.1' };
+  for (const [, name, value] of TEMPLATE.matchAll(/^ {10}(GIT_HTTP_\w+): (\d+)$/gm)) env[name] = value;
+  const [ran] = runProbes([{ file: process.execPath, args: ['-e', SERVERS], cwd: ROOT, env }], { timeoutMs: 120000, maxPrograms: 30 });
+  assert.equal(ran.stopped, null, 'a fetch never ended by itself');
+  const ends = Object.fromEntries(JSON.parse(ran.stdout).map(([way, status, out]) => [way, [status === 0, out]]));
+  assert.deepEqual(ends, { half: [false, ''], drips: [false, ''], cut: [false, ''], busy: [false, ''], slow: [true, `${'a'.repeat(40)}\trefs/heads/main`] });
+});

@@ -66,9 +66,9 @@ class RenderError extends Error {}
 // its two waits (20 seconds at most) take 220 seconds, which fit in a job of 5 minutes. They sit on the
 // step, not on the job, so no test and no push gets them.
 const FETCH_LIMIT = Object.freeze(['        env:', '          GIT_HTTP_LOW_SPEED_LIMIT: 1000', '          GIT_HTTP_LOW_SPEED_TIME: 60']);
-// A test workflow's checkout of the commit it tests: depth 0 is the whole history, and 1 that commit
-// alone, for a job whose commands start no Git (the light or full choice asks GitHub, not the checkout).
-const DEPTHS = Object.freeze([0, 1]);
+// The jobs of the template that fetch only the commit they run: their commands start no Git (the light
+// or full choice asks GitHub, not the checkout). Every other job gets the whole history, depth 0.
+const ONE_COMMIT_JOBS = Object.freeze(['route', 'tests']);
 const checkoutStep = (checkout, depth) => ['      - name: Checkout', `        uses: ${checkout}`, '        with:', `          fetch-depth: ${depth}`, '          persist-credentials: false', ...FETCH_LIMIT];
 
 // One pinned action line of a job step: the action, a full commit SHA and its version comment.
@@ -132,12 +132,12 @@ function renderBody(template, config, toolkit = null) {
   text = replacePlaceholder(text, 'secrets', secretsText(config.secrets));
   if (toolkit !== null) {
     const checkout = checkoutPin(text);
-    const steps = checkout ? DEPTHS.map((depth) => `${checkoutStep(checkout, depth).join('\n')}\n`) : [];
-    const checkouts = steps.reduce((found, step) => found + text.split(step).length - 1, 0);
-    const jobs = (text.slice(text.indexOf('\njobs:\n')).match(/^ {2}[a-z-]+:\n/gm) || []).length;
-    if (!checkouts || checkouts !== jobs) throw new RenderError('the template\'s checkout steps changed shape; the render needs an update.');
+    const start = text.indexOf('\njobs:\n') + 1;
+    const [head, ...jobs] = text.slice(start).split(/^(?= {2}[A-Za-z0-9_-]+:\n)/m);
+    const steps = jobs.map((job) => `${checkoutStep(checkout, ONE_COMMIT_JOBS.includes(/[^ :]+/.exec(job)[0]) ? 1 : 0).join('\n')}\n`);
+    if (!checkout || !start || !jobs.length || jobs.some((job, index) => job.split(steps[index]).length !== 2 || job.split('actions/checkout').length !== 2)) throw new RenderError('the template\'s checkout steps changed shape; the render needs an update.');
     const toolkitCheckout = `      - name: Check out the Toolkit\n        uses: ${checkout}\n        with:\n          repository: ${TOOLKIT_REPOSITORY}\n          ref: ${toolkit}\n          path: ${TOOLKIT_PATH}\n          persist-credentials: false\n${FETCH_LIMIT.join('\n')}\n`;
-    for (const step of steps) text = text.split(step).join(`${step}\n${toolkitCheckout}`);
+    text = text.slice(0, start) + head + jobs.map((job, index) => job.replace(steps[index], () => `${steps[index]}\n${toolkitCheckout}`)).join('');
     text = text.replace(/node repo\/scripts\//g, `node ${TOOLKIT_PATH}/repo/scripts/`);
   }
   if (/#toolkit-tests:/.test(text)) throw new RenderError('the template has a placeholder the render does not know.');

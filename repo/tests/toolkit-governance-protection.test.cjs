@@ -1209,7 +1209,7 @@ test('P-25: P4 accepts the pinned .toolkit aggregate only beside a Toolkit check
   const verdict = job => protection.producerVerdict(['tests'], [{ file: 'toolkit-tests.yml', workflow: protection.readWorkflow(`${before}${job}`) }], 'main').P4;
   assert.equal(verdict(testsJob).status, 'ok', verdict(testsJob).details.join('\n'));
   assert.equal(verdict(testsJob.replace(/\n/g, '\r\n')).status, 'ok', 'CRLF copy');
-  const checkout = `      - name: Check out the Toolkit\n        uses: ${pin}\n        with:\n          repository: weijunswj/ai-agent-toolkit\n          ref: ${commit}\n          path: .toolkit\n          persist-credentials: false\n`;
+  const checkout = `      - name: Check out the Toolkit\n        uses: ${pin}\n        with:\n          repository: weijunswj/ai-agent-toolkit\n          ref: ${commit}\n          path: .toolkit\n          persist-credentials: false\n${renderer.FETCH_LIMIT.join('\n')}\n`;
   assert.ok(testsJob.includes(checkout), 'the render has the checkout these cases change');
   const aggregate = '      - name: Check every job passed\n';
   const without = testsJob.replace(`${checkout}\n`, '');

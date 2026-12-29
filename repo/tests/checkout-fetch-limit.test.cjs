@@ -10,16 +10,16 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
-const { FETCH_LIMIT } = require('../scripts/toolkit-tests-workflow.cjs');
+const { spawnSync } = require('node:child_process');
 const { runProbes } = require('./support/probe-runner.cjs');
 
 const ROOT = path.resolve(__dirname, '..', '..');
 const read = rel => fs.readFileSync(path.join(ROOT, ...rel.split('/')), 'utf8').replace(/\r\n/g, '\n');
-const yamlIn = dir => fs.readdirSync(path.join(ROOT, ...dir.split('/'))).filter(name => name.endsWith('.yml')).map(name => `${dir}/${name}`);
-// The programme sweep's copies come from a render of their own. No check waits for them, they fetch one
-// commit, and the next sweep does what a stopped one did not.
-const WITHOUT = new Set(['.github/workflows/toolkit-programme-sweep.yml', '.github/workflows/toolkit-programme-sweep-gate.yml']);
-const WORKFLOWS = ['.github/workflows', 'repo/contracts/ci', 'skills/secure-ci-cd/templates/github-actions'].flatMap(yamlIn).filter(file => !WITHOUT.has(file));
+// Not covered. The programme sweep's copies come from a render of their own: no check waits for them, they fetch one
+// commit, and the next sweep does what a stopped one did not. The other two are examples that nothing here runs.
+const WITHOUT = ['.github/workflows/toolkit-programme-sweep-gate.yml', '.github/workflows/toolkit-programme-sweep.yml',
+  'skills/github-program-reconciler/templates/toolkit-programme-sweep-gate.yml', 'skills/github-program-reconciler/templates/toolkit-programme-sweep.yml',
+  'skills/skill-product-review/templates/ci/generated-surface-check.template.yml', 'skills/skill-product-review/templates/ci/read-only-publication-validation.template.yml'];
 
 // What actions/checkout does with a fetch that ends with an error (its src/retry-helper.ts at the pinned
 // commit): three tries, with a wait of 10 to 20 seconds before each new one. It hands Git its own environment.
@@ -34,24 +34,43 @@ function checkouts(text) {
   return jobs.flatMap(job => job.split(/\n(?= {6}- )/).filter(step => /^ {6,8}(?:- )?uses: *["']?actions\/checkout\b/m.test(step))
     .map(step => ({ step: step.trimEnd(), minutes: Number(/^ {4}timeout-minutes: (\d+)$/m.exec(job)?.[1] ?? 360) })));
 }
-const LIMIT = FETCH_LIMIT.join('\n');
+const LIMIT = /\n {8}env:\n {10}GIT_HTTP_LOW_SPEED_LIMIT: 1000\n {10}GIT_HTTP_LOW_SPEED_TIME: 60$/;
 const limitOf = step => Object.fromEntries([...step.matchAll(/^ {10}(GIT_HTTP_LOW_SPEED_[A-Z]+): (\d+)$/gm)].map(([, name, value]) => [name, value]));
 
+// What is wrong with the checkouts of a workflow: one that is not read as a step, that has no limit, or whose tries do
+// not fit in its job.
+function wrongIn(text) {
+  const steps = checkouts(text);
+  const unread = (text.match(/^[^#\n]*\bactions\/checkout\b/gm) || []).length - steps.length;
+  return [...(unread ? [`${unread} not read`] : []), ...steps.flatMap(({ step, minutes }) => {
+    if (!LIMIT.test(step)) return ['no limit'];
+    const seconds = TRIES * Number(limitOf(step).GIT_HTTP_LOW_SPEED_TIME) + (TRIES - 1) * LONGEST_WAIT + REST_OF_JOB;
+    return seconds > minutes * 60 ? [`${seconds} s in a job of ${minutes} minutes`] : [];
+  })];
+}
+
 test('red-first: every checkout step ends a fetch that stands still, with time left to try again', () => {
-  let found = 0;
-  for (const file of WORKFLOWS) {
-    const text = read(file);
-    const steps = checkouts(text);
-    assert.equal(steps.length, (text.match(/^[^#\n]*\bactions\/checkout\b/gm) || []).length, `${file}: every checkout is read`);
-    for (const { step, minutes } of steps) {
-      found += 1;
-      assert.ok(step.includes(`\n${LIMIT}`), `${file}: a checkout step without the limit:\n${step}`);
-      const seconds = TRIES * Number(limitOf(step).GIT_HTTP_LOW_SPEED_TIME) + (TRIES - 1) * LONGEST_WAIT;
-      assert.ok(seconds + REST_OF_JOB <= minutes * 60, `${file}: ${TRIES} tries take ${seconds} s of a job of ${minutes} minutes`);
-    }
-  }
-  assert.ok(found >= 20, `${found} checkout steps read`);
+  const listed = spawnSync('git', ['ls-files', '-z', '--', '*.yml', '*.yaml'], { cwd: ROOT, encoding: 'utf8' });
+  assert.equal(listed.status, 0, listed.stderr);
+  const files = listed.stdout.split('\0').filter(file => file && /\bactions\/checkout\b/.test(read(file)));
+  assert.deepEqual(WITHOUT.filter(file => !files.includes(file)), [], 'each file left out is there');
+  const covered = files.filter(file => !WITHOUT.includes(file));
+  assert.ok(covered.includes('.github/workflows/validate.yml') && covered.includes('.github/workflows/toolkit-tests.yml'));
+  assert.deepEqual(covered.flatMap(file => wrongIn(read(file)).map(what => `${file}: ${what}`)), []);
 });
+
+const VALIDATE = read('.github/workflows/validate.yml');
+for (const [input, text, right] of [
+  ['a second checkout behind the right one', `${VALIDATE}\n      - uses: actions/checkout@v7\n`, ['no limit']],
+  ['the limit on the step after the checkout', VALIDATE.replace(/(\n {8}env:\n {10}GIT_HTTP_LOW_SPEED_LIMIT: 1000\n {10}GIT_HTTP_LOW_SPEED_TIME: 60)(\n\n[\s\S]*? {10}node-version: 22)/, '$2$1'), ['no limit']],
+  ['a job too short for three tries', VALIDATE.replace('    timeout-minutes: 5\n', '    timeout-minutes: 4\n'), ['280 s in a job of 4 minutes']],
+  ['a composite action, whose steps are written elsewhere', 'runs:\n  using: composite\n  steps:\n    - uses: actions/checkout@v7\n', ['1 not read']],
+]) {
+  test(`a checkout step is taken as limited | ${input}: named`, () => {
+    assert.notEqual(text, VALIDATE);
+    assert.deepEqual(wrongIn(text), right);
+  });
+}
 
 // Git against a server on this computer. It accepts the first connection and says nothing, as GitHub did;
 // from the second try on it serves the repository. The program prints how each try ended.
