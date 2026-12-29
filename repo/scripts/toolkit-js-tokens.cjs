@@ -26,12 +26,33 @@ for (let code = 0; code < 128; code += 1) {
   IDENT_PART[code] = /[\w$]/.test(c) ? 1 : 0;
 }
 const isIdentPart = code => code < 128 && IDENT_PART[code] === 1;
+// The same outside ASCII: a letter of any script, and in the rest of a name its marks, digits and the two joiners.
+const LETTER_START = /\p{ID_Start}/u;
+const LETTER_PART = /[\p{ID_Continue}\u200c\u200d]/u;
+const letterAt = (src, at, letter) => {
+  if (!(src.charCodeAt(at) >= 128)) return 0;
+  const c = String.fromCodePoint(src.codePointAt(at));
+  return letter.test(c) ? c.length : 0;
+};
+// Where the name ends whose rest starts at `from`.
+function nameEnd(src, from) {
+  let at = from;
+  for (;;) {
+    while (at < src.length && isIdentPart(src.charCodeAt(at))) at += 1;
+    const length = letterAt(src, at, LETTER_PART);
+    if (length === 0) return at;
+    at += length;
+  }
+}
+const isDigit = code => code >= 48 && code <= 57;
 // White space as /\s/ reads it: the ASCII ones by code, the rest through the expression.
 const isSpace = (code, c) => (code < 128 ? code === 32 || (code >= 9 && code <= 13) : /\s/.test(c));
 // Where a line ends for Node: a line feed, a carriage return (alone too) and the two Unicode line ends.
 const isLineEnd = code => code === 10 || code === 13 || code === 0x2028 || code === 0x2029;
 // An escape in a name: `\u0065` or `\u{65}`.
 const NAME_ESCAPE = /\\u(?:([\da-f]{4})|\{0*([\da-f]{1,6})\})/iy;
+// A number as Node reads one, so that the dot behind `1.`, `1e5`, `0x1f` or `017` asks for a member.
+const NUMBER = /0[xob][\da-f_]+n?|0[0-7]+(?!\d)|(?:\d[\d_]*\.?[\d_]*|\.\d[\d_]*)(?:e[+-]?\d[\d_]*)?n?/iy;
 // The first line end of `src` from `from` up to `to`, or `to`.
 function lineEndAt(src, from, to = src.length) {
   let at = from;
@@ -305,10 +326,10 @@ function tokenize(src) {
     let at = i;
     for (;;) {
       const from = at;
-      while (at < src.length && isIdentPart(src.charCodeAt(at))) at += 1;
+      at = nameEnd(src, from);
       value += src.slice(from, at);
       NAME_ESCAPE.lastIndex = at;
-      const escape = NAME_ESCAPE.exec(src);
+      const escape = src.match(NAME_ESCAPE);
       const code = escape ? parseInt(escape[1] ?? escape[2], 16) : Infinity;
       if (code > 0x10ffff) break;
       value += String.fromCodePoint(code);
@@ -337,25 +358,23 @@ function tokenize(src) {
     if (c === '`') { template(); return true; }
     if (c === '/' && regexAllowed() && regex()) return true;
     if (((c === '<' && src[i + 1] === '!') || (c === '-' && src[i + 1] === '-')) && htmlComment()) return false;
-    if (code < 128 && IDENT_START[code] === 1) {
-      let j = i + 1;
-      while (j < src.length && isIdentPart(src.charCodeAt(j))) j += 1;
+    if (code < 128 ? IDENT_START[code] === 1 : letterAt(src, i, LETTER_START) > 0) {
+      const j = nameEnd(src, i);
       return src[j] === '\\' ? escapedName() : word(src.slice(i, j), j, false);
     }
     if (c === '\\' && escapedName()) return true;
-    if (code >= 48 && code <= 57) {
-      let j = i + 1;
-      // [\w.]: an identifier character or a dot.
-      while (j < src.length && (isIdentPart(src.charCodeAt(j)) ? src[j] !== '$' : src[j] === '.')) j += 1;
-      tokens.push({ type: 'number', value: src.slice(i, j), at: i, role: null });
-      i = j;
+    if (isDigit(code) || (c === '.' && isDigit(src.charCodeAt(i + 1)))) {
+      NUMBER.lastIndex = i;
+      const [value] = src.match(NUMBER);
+      tokens.push({ type: 'number', value, at: i, role: null });
+      i += value.length;
       return true;
     }
     // Most punctuators are brackets, commas and the like, which start no longer one.
     const longer = PUNCTUATORS_BY_FIRST.get(c);
     const found = (longer && longer.find(p => src.startsWith(p, i))) || c;
     // `a?.5:b` asks, and `.5` is a number.
-    const punct = found === '?.' && /\d/.test(src[i + 2]) ? '?' : found;
+    const punct = found === '?.' && isDigit(src.charCodeAt(i + 2)) ? '?' : found;
     tokens.push({ type: 'punct', value: punct, at: i, role: null });
     if (PLACE_MARKS.has(punct)) places.mark(tokens.length - 1);
     i += punct.length;

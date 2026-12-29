@@ -1184,9 +1184,65 @@ test('break list of the slash: a load behind a division or a pattern is found, w
   for (const source of ["const a = '<!-- `'; const b = `\n--> '`; /<!--/.test(a);", '// <!-- it\'s\n/* \n--> */ f();', 'let n = 2; while (n --> 0) f(n); if (n < !--n) f();']) assert.equal(seen(source), 'missed', source);
 });
 
+// The break list of names and numbers: a name cut at a letter outside ASCII, or a number that takes the member behind it, leaves
+// a word of the language before the slash. [place, input, on main, source].
+test('break list of names and numbers: a name in any script is one word, and a member behind a number is a member', async t => {
+  const seen = walkOver(t, 'names');
+  const START = 'a letter outside ASCII starts a name (letterAt)';
+  const PART = 'a name goes on over a letter outside ASCII (nameEnd)';
+  const SECOND = 'the second dot of a number asks for a member (NUMBER)';
+  const WHOLE = 'a dot behind a number that takes none asks for a member (NUMBER)';
+  const POINT = 'a number can start with its dot (NUMBER)';
+  const divided = value => `${value} / 2; ${LOAD}; a / 1`;
+  for (const [place, input, main, source] of [
+    [START, 'plain', 'missed', divided('const édefault = 4; édefault')],
+    [START, 'a second division behind it', 'followed', divided('const éreturn = 4; éreturn / 2; éreturn')],
+    [START, 'in a template', 'missed', 'const éin = 4; `${éin / 2}`; ' + `${LOAD}; a / 1`],
+    [START, 'a letter of two code units', 'missed', divided('const 𠮷of = 4, 𠮷in = 4; 𠮷in')],
+    [START, 'a member', 'missed', divided('o.éin')],
+    [START, 'a private name', 'missed', `class A { static #éin = 4; static { ${divided('this.#éin')} } }`],
+    [START, 'raised', 'missed', divided('let éin = 4; éin++')],
+    [START, 'require under such a name', 'flagged', "const é = require; é('./t.cjs')"],
+    [PART, 'a word at the end', 'missed', divided('const aéin = 4; aéin')],
+    [PART, 'the same behind a second letter', 'missed', divided('const aéüin = 4; aéüin')],
+    [PART, 'a mark that joins the letter before it', 'missed', divided('const e\u0301in = 4; e\u0301in')],
+    [PART, 'a joiner', 'missed', divided('const a\u200din = 4; a\u200din')],
+    [PART, 'an escape in front', 'missed', divided('const \\u0061éin = 4; aéin')],
+    [PART, 'a word in front, before a brace', 'followed', `class A { static classé() {} static { ${LOAD}\n{} } }`],
+    [PART, 'require under such a name', 'flagged', "const réq = require; réq('./t.cjs')"],
+    [SECOND, 'plain', 'missed', divided('1.. default')],
+    [SECOND, 'behind a fraction', 'missed', divided('1.5. in')],
+    [SECOND, 'a second one behind it', 'followed', divided('1.. in / 1.. in')],
+    [SECOND, 'with a comment between', 'missed', divided('1../**/return')],
+    [SECOND, 'with no gap', 'followed', divided('1..in')],
+    [SECOND, 'with ?.', 'followed', divided('1.?.in')],
+    [WHOLE, 'behind an exponent', 'missed', divided('1e5. in')],
+    [WHOLE, 'behind an exponent with a sign', 'missed', divided('1.e-5. in')],
+    [WHOLE, 'behind a hexadecimal number', 'missed', divided('0x1f. in')],
+    [WHOLE, 'behind an old octal number', 'missed', divided('017. in')],
+    [WHOLE, 'behind a big integer', 'followed', divided('({})[5n. in]')],
+    [WHOLE, 'behind a binary number, with no gap', 'followed', divided('0b11.in')],
+    [POINT, 'plain', 'missed', divided('.5. in')],
+    [POINT, 'behind a question', 'followed', divided('a?.5. in:1')],
+    [POINT, 'a second one behind it', 'followed', divided('.5. in / .5. in')],
+    [POINT, 'behind the dots of a list', 'missed', divided('[....5.in ?? []]; .5. in')],
+  ]) {
+    await t.test(`${place} | ${input} (main: ${main})`, () => {
+      const given = 'var a = 1, o = { éin: 4 };';
+      assert.deepEqual([...new Set(loadedByNode(`${given}\n${source}`))], ['./t.cjs'], 'Node runs it');
+      assert.notEqual(seen(source), 'missed');
+    });
+  }
+  // A member named require is taken for a load behind a number too, as it is behind any value.
+  for (const owner of ['o', '1.', '0x1f']) assert.equal(seen(`${owner}.require('./t.cjs')`), 'followed', owner);
+  // The harmless twins: a name that only starts or ends with the word of a load loads nothing.
+  for (const source of ["érequire('./t.cjs')", "requireé('./t.cjs')", "const éimport = f; éimport('./t.cjs')"]) assert.equal(seen(source), 'missed', source);
+});
+
 test('a long line of slashes that open no pattern is read in linear time', () => {
   for (const [name, unit] of [['open lists', '=/[ '], ['slashes behind backslashes', '\\/'], ['divisions', '= / 2\n'], ['raised values', 'n++/2;'], ['blocks behind return', "return{require('x'){}};"],
-    ['names behind let', 'let a,b,c/2,d/2;'], ['one long let', 'a,'], ['escapes', '\\u0061'], ['HTML-like comments', '<!--\n'], ['closing ones', '\n-->'], ['brackets that close none', '(}'], ['classes with no body', 'class '], ['conditions', 'if(a)/2/;{}/2/;'], ['variables named of', 'of/2;'], ['questions', '?.5:']]) {
+    ['names behind let', 'let a,b,c/2,d/2;'], ['one long let', 'a,'], ['escapes', '\\u0061'], ['HTML-like comments', '<!--\n'], ['closing ones', '\n-->'], ['brackets that close none', '(}'], ['classes with no body', 'class '], ['conditions', 'if(a)/2/;{}/2/;'], ['variables named of', 'of/2;'], ['questions', '?.5:'],
+    ['letters outside ASCII', 'é'], ['the same with escapes between', 'é\\u0061'], ['letters of two code units', '𠮷'], ['zeros', '0'], ['digits', '1'], ['numbers', '1..in/2;'], ['numbers with a mark between', '1_'], ['dots', '.5']]) {
     const read = hostile.pace(text => edgesOf(new TreeReader(ROOT), 'repo/scripts/a.cjs', text), `=/${unit.repeat(20000)}`, { maxPasses: 400 });
     assert.ok(read.ok, `${name}: ${read.message}`);
   }
