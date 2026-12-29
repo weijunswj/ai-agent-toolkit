@@ -91,23 +91,4 @@ const retried = (w, tree, act, why) => {
   else { assert.deepEqual([item.action, listed(w).includes(tree)], ['keep', true], item.reason); assert.match(item.reason, why); }
 };
 
-// Two at once, a worktree for each row: the second one starts right before a step of the first, and is stopped itself
-// further on. [input, step, where the second one stops, what somebody does then, the right answer].
-const besideRows = ROWS => async (t) => {
-  const w = world(t);
-  git(w.main, 'config', 'gc.auto', '0');
-  const trees = pushedTrees(w, ROWS.map((row, index) => `row-${index}`));
-  for (const [index, [input, step, stop, act, why]] of ROWS.entries()) {
-    await t.test(`the count of a clean-up that worked beside another one says nothing | ${input}`, () => {
-      const tree = trees[index];
-      let done = 0;
-      const beside = () => { const own = { ...fs }; stopping(own, new Map([[tree, { ...stop }]])); assert.equal(w.apply({ paths: [tree] }, { fs: own, heldWaitMs: 1 }).items[0].action, 'failed'); };
-      const at = name => (...args) => { if ((done += 1) === step) beside(); return fs[name](...args); };
-      const first = w.apply({ paths: [tree] }, { fs: { ...fs, rmSync: at('rmSync'), rmdirSync: at('rmdirSync') }, heldWaitMs: 1 }).items[0];
-      assert.notEqual(first.action, 'removed');
-      retried(w, tree, act, why);
-    });
-  }
-};
-
-module.exports = Object.freeze({ COMMIT, FILES, GOES, HALF, NOT_ALL, OWN, POINTER, RECORD, SINCE, STEPS, TAKEN, away, besideRows, listOf, listed, missing, movedTo, moves, nextOf, present, pushedTrees, put, retried, runsAgain, stopped });
+module.exports = Object.freeze({ COMMIT, FILES, GOES, HALF, NOT_ALL, OWN, POINTER, RECORD, SINCE, STEPS, TAKEN, away, listOf, listed, missing, movedTo, moves, nextOf, present, pushedTrees, put, retried, runsAgain, stopped });

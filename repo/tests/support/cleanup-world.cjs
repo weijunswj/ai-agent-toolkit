@@ -10,9 +10,8 @@ const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const cleanup = require('../../scripts/toolkit-cleanup.cjs');
 
-// Git's own upkeep is off here: each commit of a set-up would start one more program for it. What Toolkit runs keeps it.
 const git = (cwd, ...args) => {
-  const result = spawnSync('git', ['-C', cwd, '-c', 'user.name=T', '-c', 'user.email=t@example.invalid', '-c', 'commit.gpgsign=false', '-c', 'maintenance.auto=false', ...args], { encoding: 'utf8' });
+  const result = spawnSync('git', ['-C', cwd, '-c', 'user.name=T', '-c', 'user.email=t@example.invalid', '-c', 'commit.gpgsign=false', ...args], { encoding: 'utf8' });
   assert.equal(result.status, 0, `git ${args.join(' ')}: ${result.stderr}`);
   return result.stdout.trim();
 };
@@ -29,7 +28,8 @@ function world(t, { store = true } = {}) {
   fs.mkdirSync(path.join(main, 'src'));
   fs.writeFileSync(path.join(main, 'src', 'keep.txt'), 'real work\n');
   git(main, 'add', '.'); git(main, 'commit', '--quiet', '-m', 'first');
-  git(main, 'remote', 'add', 'origin', remote);
+  git(main, 'remote', 'add', 'origin', remote); git(main, 'push', '--quiet', '-u', 'origin', 'main');
+  git(main, 'remote', 'set-head', 'origin', 'main');
   fs.mkdirSync(path.join(main, '.tmp', 'worktrees'), { recursive: true });
   const made = { base, remote, main, home, tmp, storeDir: null };
   if (store) {
@@ -43,10 +43,8 @@ function world(t, { store = true } = {}) {
     // The binding names the store by its GitHub name; the fake run answers the origin question.
     fs.mkdirSync(path.join(main, '.github'));
     fs.writeFileSync(path.join(main, '.github', 'toolkit-programme.json'), JSON.stringify({ governance: 'enabled', store: { kind: 'github', repository: 'Owner/Store', branch: 'main' } }));
-    git(main, 'add', '.'); git(main, 'commit', '--quiet', '-m', 'binding');
+    git(main, 'add', '.'); git(main, 'commit', '--quiet', '-m', 'binding'); git(main, 'push', '--quiet');
   }
-  // One push for all of it: on Windows a push takes longer than any other step here.
-  git(main, 'push', '--quiet', '-u', 'origin', 'main'); git(main, 'remote', 'set-head', 'origin', 'main');
   const run = (cmd, args, options) => (made.storeDir && args[1] === made.storeDir && args.slice(2).join(' ') === 'remote get-url origin'
     ? { status: 0, stdout: `${made.originAnswer || 'https://github.com/owner/store.git'}\n`, stderr: '' }
     // Fenced, so a repository above the run's temp folder is never mistaken for part of the world.

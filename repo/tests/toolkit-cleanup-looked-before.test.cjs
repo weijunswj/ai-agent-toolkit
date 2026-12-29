@@ -1,8 +1,7 @@
 'use strict';
 
 // Two clean-ups of one worktree at once, where one has looked at the folder before the other one takes files of it: a plain
-// retry ends it, and what somebody did there still stays. The other orders:
-// toolkit-cleanup-two-at-once.test.cjs and toolkit-cleanup-two-at-once-work.test.cjs.
+// retry ends it, and what somebody did there still stays. toolkit-cleanup-two-at-once.test.cjs has the other orders.
 
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
