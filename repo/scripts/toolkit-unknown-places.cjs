@@ -424,8 +424,7 @@ class UnknownPlaces {
       const before = this.#loops.get(loop);
       if (texts && before) for (const text of texts) before.push(text); else this.#loops.set(loop, before === null ? null : texts);
     }
-    // Named failure: with none put in, a chain of settings would still be read once for each command.
-    for (const part of this.#tooLong ? [] : parts) {
+    for (const part of parts) {
       const plain = part.words.filter(word => !word.fd && !word.target);
       const set = plain.length === 1 && SETS.exec(plain[0].text)?.[1];
       const from = set ? 0 : plain.findIndex(word => !BEFORE.test(word.text));

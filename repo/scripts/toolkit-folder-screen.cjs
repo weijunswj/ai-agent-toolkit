@@ -6,61 +6,67 @@
 // have refused ran in silence (#2366 row 86). Holding every line instead would stop all work on a computer whose check
 // is broken, the look at what is wrong and Toolkit's own setup included.
 //
-// The rule: such a line still runs only if it starts outside Toolkit's folder, each move in it is a plain `cd` to a full
-// path that is written out and is neither in Toolkit's folder nor above it, and it holds none of SIGNS.
-// It is never narrower than the check, but for a line that the check refuses only for its size: the test computer
-// (tests/support/toolkit-folder-computer.cjs) asks both about each line the check's own tests refuse. It is wider, so it is
-// only asked after a failure, and by Codex's hook to choose the lines that are decided in a process of their own.
-// A line that names Toolkit's folder plainly may run, as with a check that works: setup, which repairs it, is one. What
-// names its saved files is held by the merge hold's and the hooks' own screens.
-// It loads nothing but Node's own modules, since any other file may be what failed, and each test reads the text once.
+// The rule: such a line still runs only if it starts outside Toolkit's folder, what each word in it stands for is written
+// out, and each command is one of PROGRAMS or a plain `cd` to a full path that is neither in Toolkit's folder nor above it.
+// Whatever cannot be read that way is held, so a spelling that nobody thought of is held too. A line that names Toolkit's
+// folder that plainly still runs: so do the look at what is wrong there and setup, which repairs it.
+// It holds far more than the check, so it is only asked after a failure, and by Codex's hook to choose the lines that are
+// decided in a process of their own. What names Toolkit's saved files is held by the merge hold's and the hooks' own screens.
+// It loads nothing but Node's own modules, since any other file may be what failed, and reads the text once.
 
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 
-// A plain move as it is written, and any word that may be a move. A path in double quotes holds no value and no command,
-// and ends in no backslash, which keeps the quote open.
-const PLAIN_MOVE = /(?<=^|[;&|\n({]|\b(?:then|do|else)\s)[ \t]*(?:cd|set-location)[ \t]+(?:"([^"$`\n]*[^"$`\n\\])"|'([^'\n]+)'|([\w./:@+,=-]+))[ \t]*(?=$|[;&|\n)])/gi;
+// The programs that a line may start: each takes its words as data. None moves the shell, gives a value, brings a link or
+// runs its words as a command, so one that may do so (`find`, `xargs`, `cp`, `env`, any shell) stays out of this list.
+const PROGRAMS = new Set(('cat claude cmp codex curl cut date diff du echo file gh git grep head jq ls mkdir node npm npx pwd python python3 rg rm sed sha256sum sleep sort tail touch tr true uniq wc which '
+  + 'get-childitem get-content get-date measure-object out-null out-string select-object select-string sort-object start-sleep test-path write-output').split(' '));
+const MOVE = /^(?:cd|set-location)$/i;
+// The text of a line piece by piece: blanks, what ends a command, what sends output or input elsewhere, and a part of a word.
+// A part is plain characters, or whole in quotes, where bash and PowerShell read the same: no value (but the home folder by
+// its name), no command, no quote mark behind a backslash, no line break but LF, and none of the marks PowerShell also takes for quotes.
+const PIECE = /([ \t]+)|(&&|\|\|?|;|\r?\n)|(\d?>&\d|\d?>>?|<(?!<))|("(?:\$(?:HOME|\{HOME\})(?=[\\/]))?(?:[^"$`\\\0\r\u0085\u2028\u2029\u2018-\u201e]|\\[^"$`\0\r\n\u0085\u2028\u2029\u2018-\u201e])*"|'[^'\0\r\u0085\u2028\u2029\u2018-\u201e]*'|\$(?:HOME|\{HOME\})(?=[\\/])|[\w./:@%+,=~*?-]+)/y;
+// How many moves of a line are looked up, since each asks the computer about its folder; a line with more is held.
+const MOST_MOVES = 64;
 const FULL_PATH = /^(?:[A-Za-z]:[\\/]|\/(?!\/))/;
-const STEP_UP = /(?<!\.)\.\.(?![\w.])/;
-const SYSTEM_PLACE = /[\\/](?:proc|dev)(?![\w.-])(?![\\/]+(?:null|std(?:in|out|err)|tty)(?![\w\\/.-]))/i;
-const READS_VALUE = /\$[\w{@*]/;
-// A wildcard as it stands, or as `printf` and `$'...'` may be given it by its number.
-const WILDCARD = /[*?[]|\\(?:[xuU]|0|[1-7][0-7])/;
-// What gives a value in the line itself: a word that sets one, or a setting, but not a field of `gh api` (`-f name=x`).
-const GIVES_VALUE = /(?<![\w.$-])(?:export|declare|typeset|local|readonly|read|mapfile|readarray|printf|getopts|set|let)(?![\w.=-])|(?:^|[\s;&|({`"'])(?=[A-Za-z_])(?<![ \t](?:-[fF]|--(?:raw-)?field)[ \t]+["']?)[A-Za-z_]\w*(?:\+?=|\[[^\][\n]*(?:\]\+?=|\[))/i;
-// Whether a word in it may come to name a system place or a step up by the values it is put together from (`/p${x}c`, `$x.`,
-// `$x$y`, or `/$x` beside a plain `proc`).
-const READ = /\$\{\w+\}|\$\w+/g;
-const PIECES = /^(?:[procdev]*|\.*)$/i;
-function joinsPlace(text) {
-  if (!READS_VALUE.test(text) || !(GIVES_VALUE.test(text) || /(?<![\w.$-])(?:for|select)(?![\w.=-])/i.test(text))) return false;
-  return /(?<![\w.$-])(?:proc|dev)(?![\w.-])/i.test(text) || (text.match(/[\w.${}-]+/g) ?? []).some(word => {
-    const reads = word.match(READ)?.length ?? 0;
-    const rest = reads && word.replace(READ, '');
-    return reads > 0 && PIECES.test(rest) && (reads > 1 || rest !== '');
-  });
+// What a written-out word may not say: a step up, which may lead out of a folder in the root or of a link; a system path that
+// points somewhere else (`/proc/self/cwd`, `-f/dev/fd/3`), unless the whole word is a plain device, while a folder of that name
+// deeper in a path is one like any other (`/x/dev/app`), and the check reads braces in quotes as if they spread (`"/{d,p}ev"`, `"/usr/{a,.}{b,.}"`); another
+// user's or an earlier folder (`~x`, `~-`); a word that moves, or that runs or renames others, and a
+// setting that moves read: the check counts each behind any word (hiddenMoves, steersMoves and `opaque` in toolkit-merge-hold.cjs).
+const STEP_UP = /(?<!\.)\.\.(?![\w.])|[\\/](?=[^\\/]*\{)[^\\/]*\.[^\\/]*\./;
+const SYSTEM_PLACE = /(?:^(?:-[\w-]*)?|[^\w.~:*?\\/-]|(?<!^[A-Za-z]):)(?:[\\/][\\/.?]*)?[\\/](?:(?:proc|dev)(?![\w.-])|\w*\{)/i;
+const MOVE_WORD = /(?:^|[\\/])(?:cd|chdir|pushd|popd|set-location|sl|push-location|pop-location|alias|set-alias|new-alias|sal|nal|r?bash|zsh|d?ash|k?sh|fish|pwsh|powershell|cmd|eval|invoke-expression|iex|trap)(?:\.exe)?$|autocd|cdable_?vars/i;
+const MOVE_SETTING = /(?:^|[^\w$:])(?:CDPATH|cdpath|OLDPWD|PWD|HOME)(?=$|:?=)/;
+const DEVICE = /^\/dev\/(?:null|std(?:in|out|err)|tty)$/;
+const OTHER_HOME = /(?:^|[=:,])~[^\\/]/;
+// A wildcard before the last part of a path may go through a link, and one behind a dot may name `..`.
+const WIDE = /^(?:[^*?]*[\\/=:,])?\.[*?]|^[^*?]*[*?][^\\/]*[\\/]/;
+const PLACES = [STEP_UP, SYSTEM_PLACE, OTHER_HOME, MOVE_WORD, MOVE_SETTING];
+
+// The commands of a line, each as its words: what a word stands for, whether it holds a wildcard outside quotes, and whether it
+// is the file of a `>` or `<`, which is no word of the command wherever it stands (`cd 2>x` goes home, `> cat find .` runs find).
+// Null for a line with anything in it that PIECE does not read.
+function commandsOf(text) {
+  const commands = [[]];
+  let word = null;
+  let file = false;
+  for (let at = 0; at < text.length; at = PIECE.lastIndex) {
+    PIECE.lastIndex = at;
+    const [, , ends, sends, part] = PIECE.exec(text) ?? [];
+    if (!PIECE.lastIndex) return null;
+    if ((ends || sends) && file) return null;
+    if (ends) commands.push([]);
+    if (sends) file = !sends.includes('&');
+    if (part === undefined) { word = null; continue; }
+    if (!word) { commands.at(-1).push(word = { value: '', wild: false, file }); file = false; }
+    const quoted = /^["']/.test(part);
+    word.value += quoted ? part.slice(1, -1) : part;
+    word.wild ||= !quoted && /[*?]/.test(part);
+  }
+  return file ? null : commands.filter(words => words.length);
 }
-const BRINGS = /(?<![\w.$-])(?:ln|mv|cp|rsync|mklink|junction|symboliclink)(?:\.exe)?(?![\w.=-])/i;
-// Toolkit's folder by its name, and what may send a command there unseen once it is named: a shell that reads its script
-// from a file, words read as a command, and a setting or another name that a move goes by.
-const NAMED = /\.ai-agent-toolkit(?![\w.-])/i;
-const SENDS = /(?<![\w.$-])(?:(?:ba|da|z|k)?sh|pwsh|powershell|cmd|eval|iex|invoke-expression|trap|alias|set-alias|new-alias|sal|nal)(?:\.exe)?(?![\w.=-])|(?<![\w$:])(?:CDPATH|OLDPWD|PWD|HOME)(?![\w.-])|auto_?cd|cd_?able_?vars/i;
-const SIGNS = Object.freeze([
-  // A move that is not such a plain one.
-  text => /(?<![\w.$-])(?:cd|chdir|pushd|popd|set-location|sl|push-location|pop-location)(?![\w.=-])/i.test(text),
-  // A step up, which may lead out of a folder in the root or of a link.
-  text => STEP_UP.test(text),
-  // A system path that points somewhere else (`/proc/self/cwd`, `/dev/fd/3`), but for the plain devices.
-  text => SYSTEM_PLACE.test(text) || joinsPlace(text),
-  // A value given in the line beside a wildcard, which it may hold.
-  text => READS_VALUE.test(text) && WILDCARD.test(text) && GIVES_VALUE.test(text),
-  // What brings a link, beside another command that may go through it.
-  text => BRINGS.test(text) && /[;&|\n(`]/.test(text.trim()),
-  // Toolkit's folder named beside what may send a command there.
-  text => NAMED.test(text) && SENDS.test(text),
-]);
 
 const within = (folder, base) => { const relative = path.relative(base, folder); return relative === '' || !(relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)); };
 
@@ -113,20 +119,23 @@ function startsInside(input) {
 
 // Whether a plain move goes to a folder that is neither in Toolkit's folder nor above it.
 function leadsAway(target) {
-  if (!FULL_PATH.test(target) || STEP_UP.test(target) || SYSTEM_PLACE.test(target)) return false;
+  if (!FULL_PATH.test(target) || PLACES.some(place => place.test(target))) return false;
   try {
     const toolkit = homes();
     return bothWays(shellFolder(process.cwd(), target)).every(folder => toolkit.every(home => !within(folder, home) && !within(home, folder)));
   } catch { return false; }
 }
 
-// Whether a line may reach Toolkit's folder unseen. `spelled` gives a text as the shell may read its words (`c"d"` as
-// `cd`); cmd.exe drops a caret in a word. The plain moves go first: they are read as written.
-function mayReach(text, { spelled }) {
-  const left = String(text).replace(PLAIN_MOVE, (whole, double, single, bare) => (leadsAway(double ?? single ?? bare) ? ' ' : whole));
-  const readings = [left, ...spelled(left)];
-  if (left.includes('^')) readings.push(left.replaceAll('^', ''));
-  return [...new Set(readings)].some(reading => SIGNS.some(sign => sign(reading)));
+// Whether a line may reach Toolkit's folder unseen.
+function mayReach(text) {
+  const commands = commandsOf(String(text));
+  let moves = 0;
+  return !commands || !commands.every(all => {
+    const [program, ...own] = all.filter(({ file }) => !file);
+    if (!program) return false;
+    if (MOVE.test(program.value)) return (moves += 1) <= MOST_MOVES && all.length === 2 && own.length === 1 && !/[*?$`{}]/.test(own[0].value) && leadsAway(own[0].value);
+    return PROGRAMS.has(program.value.toLowerCase().replace(/\.exe$/, '')) && all.every(({ value, wild }) => DEVICE.test(value) || !(wild && WIDE.test(value)) && !PLACES.some(place => place.test(value)));
+  });
 }
 
 const strings = value => (typeof value === 'string' ? [value] : value && typeof value === 'object' ? Object.values(value).flatMap(strings) : []);
@@ -137,16 +146,16 @@ function lineOf(input) {
   return (command.length ? command : strings(args)).join(' ');
 }
 
-const BROKE_OFF = 'Toolkit: the check of which folder this command reaches broke off before it had an answer, so the command was not run. Nothing is known to be wrong with the command: run the same command again. If it is held again, do the same work in smaller commands that write out the full path of each folder and file. If those are held too, say `setup toolkit` to repair the installed Toolkit.';
+const BROKE_OFF = 'Toolkit: the check of which folder this command reaches broke off before it had an answer, so the command was not run. Nothing is known to be wrong with the command: run the same command again. If it is held again, do the same work in smaller, plain commands (such as `ls`, `cat`, `git` or `node`) that write out each folder and file in full, with no values, loops or brackets. If those are held too, say `setup toolkit` to repair the installed Toolkit.';
 
 // Whether a call may go to Toolkit's folder unseen, by where it starts or by its line.
-const callMayReach = (input, spelled) => startsInside(input) || mayReach(lineOf(input), { spelled });
+const callMayReach = input => startsInside(input) || mayReach(lineOf(input));
 
 // The answer of a hook whose folder check gave none: { deny }, or null for a call that is no shell call or cannot reach
 // Toolkit's folder unseen. `shellTools` holds the names of the app's shell tools. A call that cannot be read here is held.
-function brokeOff(input, { shellTools, spelled }) {
+function brokeOff(input, { shellTools }) {
   if (!shellTools.has(input?.tool_name)) return null;
-  try { return callMayReach(input, spelled) ? { deny: BROKE_OFF } : null; } catch { return { deny: BROKE_OFF }; }
+  try { return callMayReach(input) ? { deny: BROKE_OFF } : null; } catch { return { deny: BROKE_OFF }; }
 }
 
 module.exports = Object.freeze({ BROKE_OFF, brokeOff, callMayReach, mayReach, shellFolder, startsInside });

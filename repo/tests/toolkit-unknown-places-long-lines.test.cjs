@@ -125,6 +125,8 @@ const LONGER = {
   'a sign that adds': `a=aaaaaaaa; ${'a+=$a$a$a$a; '.repeat(12)}ls`,
   braces: `a=aaaaaaaa; ${'a=${a}${a}${a}${a}; '.repeat(12)}ls`,
   'an item of a list': doubled(18, 'H=([k]="$A18$A18$A18$A18$A18"); cat ${H[k]}'),
+  // Without the count: 1.3 seconds and 600 MB, and some reads more end the process.
+  'many reads of an item of a list': doubled(18, `H=([k]="$A18"); cat ${'x${H[k]}'.repeat(9)}`),
   'printf -v': doubled(29, 'printf -v S %s "$A29"; cat $S'),
   'a loop around it': doubled(29, 'for i in 1 2; do cd sub; ls $A29; done'),
   'the list of a loop': doubled(29, 'for i in $A29; do ls $i; done'),
@@ -138,6 +140,10 @@ test('red-first (#2366 row 79): a value that grows past the longest line is refu
     assert.ok(Math.min(...times) < 1000, `${what}, ${tool}: ${times.map(Math.round)} ms`);
     t.diagnostic(`${what}, ${tool}: ${Math.round(Math.min(...times))} ms`);
   }
+  // The reader of spelled moves counts on its own: without that, this took it 15 seconds and 1 GB.
+  const loop = `S={work}; cd "$S/sub"; for i in ${'x'.repeat(4500)}; do cat ${'$i'.repeat(2400)}; done`;
+  const times = [1, 2, 3].map(() => { const began = performance.now(); assert.notEqual(c.run(['', 'bash', 'work', loop]), ''); return performance.now() - began; });
+  assert.ok(Math.min(...times) < 1000, `a loop word read often: ${times.map(Math.round)} ms`);
   // Below the limit a line is answered as before: this value has 524,288 characters.
   assert.equal(c.run(['', 'bash', 'work', doubled(19, 'ls')]), '');
   assert.match(c.run(['', 'bash', 'work', doubled(19, 'cat /proc/self/cwd/x')]), /goes through a system path/);

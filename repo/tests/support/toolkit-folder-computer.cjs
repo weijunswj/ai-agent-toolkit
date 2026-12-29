@@ -11,7 +11,6 @@ const path = require('node:path');
 
 const hold = require('../../scripts/toolkit-merge-hold.cjs');
 const screen = require('../../scripts/toolkit-folder-screen.cjs');
-const { spellingReadings } = require('../../scripts/toolkit-shell-call.cjs');
 
 const slashed = folder => folder.replaceAll('\\', '/');
 
@@ -51,7 +50,7 @@ function computer(t) {
     const says = hold.decide(input, { ...options, host })?.deny || '';
     const line = input.tool_input.command ?? input.tool_input.cmd;
     // A line refused only for its size reaches nothing, and a long one is asked for its time.
-    if (says && line.length < 5000 && !says.includes('more loops, commands or moved names than')) assert.ok(hold.mayMerge(input) || screen.callMayReach(input, spellingReadings), `refused here, but it would run if the check broke off: ${line}`);
+    if (says && line.length < 5000 && !says.includes('more loops, commands or moved names than')) assert.ok(hold.mayMerge(input) || screen.callMayReach(input), `refused here, but it would run if the check broke off: ${line}`);
     return says;
   };
   const names = { '{checkout}': slashed(checkout), '{toolkit}': slashed(toolkit), '{work}': slashed(work), '{home}': slashed(home) };

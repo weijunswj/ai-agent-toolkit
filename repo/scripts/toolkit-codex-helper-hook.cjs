@@ -135,7 +135,7 @@ function mergeDecision(input, options = {}) {
 // The merge hold's folder check failed with it, so a shell call that may reach Toolkit's own folder is refused
 // (toolkit-folder-screen.cjs); when that file cannot load either, each shell call but a plain git read is.
 function folderBrokeOff(input) {
-  try { return require('./toolkit-folder-screen.cjs').brokeOff(input, { shellTools: SHELL_TOOL_NAMES, spelled: spellingReadings }); } catch { return SHELL_TOOL_NAMES.has(input?.tool_name) && !plainRead(input) ? { deny: FOLDER_CHECK_DAMAGED } : null; }
+  try { return require('./toolkit-folder-screen.cjs').brokeOff(input, { shellTools: SHELL_TOOL_NAMES }); } catch { return SHELL_TOOL_NAMES.has(input?.tool_name) && !plainRead(input) ? { deny: FOLDER_CHECK_DAMAGED } : null; }
 }
 const FOLDER_CHECK_DAMAGED = 'Toolkit: files of the check of which folder a command reaches are missing or damaged, so the command was not run. Nothing is known to be wrong with the command: run it again once. If it is held again, repair Toolkit: update or reinstall its plugin in this app.';
 
@@ -657,7 +657,7 @@ const CLOSURE_TOOL = /(?:create|update|edit)_pull_request$|close_issue$|issue_wr
 // process of its own too: a folder check that ends this one, out of memory, would let the call run. When the file cannot
 // load, each shell call is.
 function mayReachToolkit(input) {
-  try { return require('./toolkit-folder-screen.cjs').callMayReach(input, spellingReadings); } catch { return true; }
+  try { return require('./toolkit-folder-screen.cjs').callMayReach(input); } catch { return true; }
 }
 // The string values of a tool input, joined by spaces: the words as the shell gets them, so a tab or a
 // line break between two words reads as the space it is (the input's JSON text writes it as `\t` or

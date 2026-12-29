@@ -15,10 +15,12 @@ const test = require('node:test');
 
 const pack = require('../scripts/toolkit-hook-pack.cjs');
 const screen = require('../scripts/toolkit-folder-screen.cjs');
-const { SHELL_TOOL_NAMES, spellingReadings } = require('../scripts/toolkit-shell-call.cjs');
+const { SHELL_TOOL_NAMES } = require('../scripts/toolkit-shell-call.cjs');
 const { HookStarter } = require('../scripts/toolkit-hook-pack-starter.cjs');
 const { GitBash } = require('../scripts/toolkit-git-bash.cjs');
 const hostile = require('./support/hostile-inputs.cjs');
+const { makerOf } = require('./support/plain-line-maker.cjs');
+const { computer } = require('./support/toolkit-folder-computer.cjs');
 
 const ROOT = path.resolve(__dirname, '..', '..');
 const SHELL = process.platform === 'win32' ? new GitBash().find().bash : '/bin/sh';
@@ -52,7 +54,7 @@ async function ask(app, at, command, { how = '', late = false, node = '', stopAf
 
 // Lines the working check refuses, each for another reason, and calls that cannot reach Toolkit's folder unseen.
 const REACHES = ['cat /proc/self/cwd/x', "S='.ai*'; cat ~/$S/x", 'cd uplink; ls -a', 'ln -s ~ up; ls up/x'];
-const runs = at => ['ls -la', 'npm test 2>&1 | tail -5', `cd "${at.slashed}/sub" && node --test x.test.cjs`, 'for f in a b; do echo "$f"; done',
+const runs = at => ['ls -la', 'npm test 2>&1 | tail -5', `cd "${at.slashed}/sub" && node --test x.test.cjs`, 'git log --oneline main..HEAD > out.txt',
   'node ~/.ai-agent-toolkit/source/ai-agent-toolkit/repo/scripts/setup-toolkit.cjs --execute'];
 // The words of a refusal: that the check failed and the line was not run, that a plain retry is right, and what to do when it
 // is held again. Never a path, a text of the line, a stack, or that somebody is to blame.
@@ -136,26 +138,36 @@ test('a second try after the check broke off gets the check\'s own answer', asyn
 // ---- the screen ----
 
 // By place: lines that meet its condition and must still be held: a plain one, one with a command behind it, one with a second
-// of its kind, and one where something cannot be read. When main's check threw, 59 of these 61 ran. {work}, {home} and {up} are the folders of place().
+// of its kind, and one where something cannot be read. {work} and {home} are the folders of place(), and {drive} is
+// the home as Git Bash names it (`/c/...`).
 const BREAK = {
-  'a plain move to a folder elsewhere': ['cd {work}/uplink; ls', 'cd {work} && cd sub; ls', 'cd {work}; cd {home}; ls', `cd "{work}/a\0b"; ls`, 'cd {work}/..; ls', 'cd "{work}"/../home; ls', 'cd "{work}\\"; ls', 'cd "{work}\\"; ls "; cd sub; ls', 'cd {work} x; ls', 'cd "$PWD"; ls', "cd '{home}/.ai-agent-toolkit/env' && ls", 'cd /proc; cat self/cwd/x', 'cd() { :; }; cd {work}', 'cd; ls', 'cd {work}; popd', '(cd sub; ls)', '$(cd sub)ls', 'if cd sub; then ls; fi', 'c"d" sub; ls', 'c^d sub & type x', 'pushd {work}; ls', 'Set-Location sub; ls'],
-  'a plain device': ['cat /dev/stdin/x', 'cat </dev/null; cat /dev/fd/3', 'cat /dev/null /dev/fd/0', 'cat /dev/nullx', 'cat /dev/null/../fd/3', 'cat "/pro"c/self/cwd/x', 'cat \\\\?\\proc\\x'],
-  'a value that nothing in the line gives': ['S="*"; cat $S', 'ls; export S=a*; cat $S; ls', 'S=a T=b*; cat $S $T', "read S <<< '*'; cat $S", "printf -v S '\\x2a'; cat $S", "S[0]='*'; cat $S", "S+=*; cat $S", `bash -c -x 'S=inl*; cat $S'`, `gh api x -f a=b; S='*'; cat $S`, "gh api x -f a=b -H S='*'; cat $S", "set -- '*'; cat $1", 'S[${x[0]}]=*; cat $S'],
-  'a name of values that is no place': ['A=ro; cat /p${A}c/self/cwd/x', 'A=/p; B=roc; cat $A$B/self/cwd/x; ls', 'X=.; Y=$X$X; cat /usr/$Y/x', 'X=proc; cat /$X/self/cwd/x', 'for A in ro; do cat /p${A}c/self/cwd/x; done', 'X=/usr/.; cat ${X}./x', 'export Y=/de Z=v/fd; cat "$Y$Z"/3'],
-  'one command that brings a link': ['ln -s ~ up; cat up/x', 'ln -s ~ up\ncat up/x', 'mv a b; mv c d', 'cat $(ln -s ~ up)up/x', '/bin/ln.exe -s ~ up && cat up/x', '"ln" -s ~ up & cat up/x', 'cat `cp -a a b`/x'],
-  'Toolkit\'s folder by its name': ['sh ~/.ai-agent-toolkit/x', 'ls; bash < ~/.ai-agent-toolkit/x', 'CDPATH=~/.ai-agent-toolkit ls', "eval 'ls ~/.ai-agent-toolkit'", '. ./x; pwsh.exe -File ~/.ai-agent-toolkit/x.ps1', 'HOME=~/.ai-agent-toolkit; ls ~'],
+  'a plain move to a folder elsewhere': ['cd {work}/uplink; ls', 'cd {work} && cd sub; ls', 'cd {work}; cd {home}; ls', 'cd "{work}/a\0b"; ls', 'cd {work}/..; ls', 'cd "{work}"/../home; ls', 'cd /usr/..{drive}; ls', 'cd {work} x; ls', 'cd "$PWD"; ls', "cd '{home}/.ai-agent-toolkit/env' && ls", 'cd /proc; cat self/cwd/x', 'cd /dev/stdin; ls', 'cd /; ls', 'cd {work}/sub-HOME=y; ls', 'cd {work}/upl*; ls', "cd '{work}/$S'; ls", "cd '{work}/{a,b}'; ls", 'cd; ls', 'cd 2>{work}/sub; ls', 'cd < {work}; ls', '> {work} cd; ls', 'cd -; ls', '"cd" sub; ls', 'Set-Location sub; ls', 'cd ~/.ai-agent-toolkit; ls', `${'cd {work}; '.repeat(65)}ls`],
+  'a listed program': ['find . -name x', 'ls; bash x.sh', 'cat x; cp -r a b; mv c d', 'S=x cat a', 'cat/x a', 'ls.exe.exe', './cat x', 'pushd {work}; ls', 'cat x; popd', 'if ls; then ls; fi', 'X=1; ls', 'ln -s ~ up; cat up/x', 'cat x | xargs ls', 'read S <<< x; ls', 'time ls', 'cd() { :; }; cd {work}', 'eval ls', '. ./x', 'cat x # y', '> cat find .', 'ls; 2>cat ln -s ~ up', '< ls', 'cat x >', 'cat x > > y', 'cat x >; ls'],
+  'a word that is written out': ['cat "$S"', 'ls; cat $S/x', 'cat a$(ls)b `ls`', 'cat {a,b}', 'cat "{work}\\"; ls', 'cat "{work}\\"; ls "; cd sub; ls', 'cat a\\ b', "cat $'a'", 'cat a^b', 'cat [a]', 'cat <<< x', 'cat <<x\na\nx', 'cat <(ls)', '(ls)', 'ls & ls', 'cat \u201cx', 'cat a\rcd sub', 'cat "a\u2028b"', "cat 'a\u2028b'", "cat 'a\u2018; cd sub; \u2018b'", 'cat "a\u201d; cd sub; \u201cb"', 'cat "a\\\u201d; cd sub; \\\u201cb"', "cat 'x"],
+  'the home folder by its name': ['ls ~x', 'ls; ls ~-/x', 'ls ~/x --file=~+/x', 'ls $HOMEx/a', 'ls $HOME', 'ls "a$HOME/x"', "HOME=/x; ls ~/x", 'ls ~/../x', 'ls "${HOME:-x}/a"'],
+  'an argument that moves nothing and runs nothing': ['grep a cd sub', 'ls ~/.ai-agent-toolkit; grep a bash', 'cat x /bin/sh cmd.exe', "cat x; echo 'cd' sub", 'echo a CD Set-Location', 'grep a "x;" alias a=b', 'echo CDPATH=/x', 'grep a HOME', 'echo autocd', 'cat x; PWD x'],
+  'a wildcard': ['cat */x', 'ls; cat up*/x', 'cat a* .* b*', 'cat .ai*/env/x', 'cat .?/x', 'cat "a"*/x', 'cat --file=.*', 'cat ~/*/x', 'cat {work}/*/x'],
+  'a plain device': ['cat /dev/stdin/x', 'cat </dev/null; cat /dev/fd/3', 'cat /dev/null /dev/fd/0', 'cat /dev/nullx', 'cat /dev/null/../fd/3', 'cat /dev/stdin@x', 'cat --file=/dev/fd/3'],
+  'a path with no step up and no system place': ['cat ../x', 'ls; cat a/../../x', 'cat a/.. b/..', 'cat "/pro"c/self/cwd/x', 'cat \\\\?\\proc\\x', "cat '\\\\?\\proc\\x'", 'cat .""./x', 'cat --file=../x', 'cat x:../y', 'cat //proc/self/cwd/x', 'cat /./dev/fd/3', 'cat "/{d,p}ev/fd/3"', 'cat "/usr/{a,.}{b,.}/c"', 'grep -f/proc/self/cwd/x a', 'curl -d@/dev/fd/3 a', 'git show main:/proc/x', `node -e "f('/proc/self/cwd/x')"`],
 };
-const GOES = ['ls', 'npm test && git status', 'cd {work} && ls *.md', 'cd "{work}/sub"; npm ci; cd {work}', 'cat a >/dev/null 2>&1 </dev/null', 'S=a; echo "$S"', 'ls *.md | wc -l', 'mv a b', 'git log main..HEAD', 'git diff a...b -- x', "gh api graphql -f query='{ a[0] }' --jq \"$Q\"", 'for f in *.md; do wc -l "$f"; done', 'echo "$D/x.md"; D=1', 'cat ~/.ai-agent-toolkit/source/x', 'echo abcd; npm run cd-tools; cat x.cd'];
+const GOES = ['ls', 'npm test && git status', 'cd {work} && ls *.md', 'cd "{work}/sub"; npm ci; cd {work}', 'cat a >/dev/null 2>&1 </dev/null', '> out.txt cat a', 'ls *.md | wc -l', 'git log main..HEAD', 'git diff a...b -- x', "gh api x --jq '.[] | {a, b}'", 'echo "a (b) & c; d"', 'cat a.b* "x y"', 'grep -E "a*/b" x', 'cd /made/dev/app && npm test', 'ls /home /made/home', 'grep "cd x" a.cd', 'cat ~/dev/x C:/dev/y a/proc/z ./dev/x', 'echo abcd; npm run cd-tools; cat x.cd', 'Get-Content x.md | Select-Object -First 3'];
+// What looks at a broken check and repairs it: the way out, which must stay open. A home may lie in a folder called `home`.
+const CHECKOUT = '/home/pat/.ai-agent-toolkit/source/ai-agent-toolkit';
+const STEPS = [...[CHECKOUT, '{home}/.ai-agent-toolkit/source/ai-agent-toolkit', ...['~', '$HOME', '${HOME}'].map(home => `${home}/.ai-agent-toolkit/source/ai-agent-toolkit`)].map(at => `node ${at}/repo/scripts/setup-toolkit.cjs --execute --profile auto-main`),
+  'node "$HOME/.ai-agent-toolkit/source/ai-agent-toolkit/repo/scripts/setup-toolkit.cjs" --execute', `node "${CHECKOUT}/repo/scripts/toolkit-commands.cjs" "setup toolkit"`, `node ${CHECKOUT}/repo/scripts/toolkit-local-bridge.cjs --audit`,
+  `ls -la ${CHECKOUT}/repo`, `cat "${CHECKOUT}/package.json"`, `grep -rn "a b" ${CHECKOUT}/repo/scripts | head -5`, `git -C "${CHECKOUT}" status`, `node --check ${CHECKOUT}/repo/scripts/toolkit-merge-hold.cjs`];
+const HOME_SET = ['HOME=/x', 'export HOME=/x', 'read HOME', 'printf -v HOME /x', 'HOME+=/x', 'env HOME=/x'];
 
 test('break list (#2366 row 86): what meets the condition of a place where the screen lets a line go is still held', t => {
   const at = place(t);
   const before = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE };
   t.after(() => { for (const [key, value] of Object.entries(before)) if (value === undefined) delete process.env[key]; else process.env[key] = value; });
   Object.assign(process.env, { HOME: at.home, USERPROFILE: at.home });
-  const filled = line => line.replaceAll('{work}', at.slashed).replaceAll('{home}', at.home.replaceAll('\\', '/'));
-  const held = (line, call = {}) => Boolean(screen.brokeOff({ cwd: at.work, tool_name: 'Bash', tool_input: { command: filled(line) }, ...call }, { shellTools: new Set(SHELL_TOOL_NAMES), spelled: spellingReadings }));
+  const filled = line => line.replaceAll('{work}', at.slashed).replaceAll('{home}', at.home.replaceAll('\\', '/')).replaceAll('{drive}', at.home.replaceAll('\\', '/').replace(/^([A-Z]):/i, '/$1'));
+  const held = (line, call = {}) => Boolean(screen.brokeOff({ cwd: at.work, tool_name: 'Bash', tool_input: { command: filled(line) }, ...call }, { shellTools: new Set(SHELL_TOOL_NAMES) }));
   assert.deepEqual(Object.entries(BREAK).flatMap(([where, lines]) => lines.filter(line => !held(line)).map(line => `${where} | ${line}`)), []);
-  assert.deepEqual(GOES.filter(line => held(line)), []);
+  assert.deepEqual([...GOES, ...STEPS].filter(line => held(line)), []);
+  assert.deepEqual(HOME_SET.flatMap(set => [`${set}; ${STEPS[3]}`, `${set} ${STEPS[3]}`, `${set} && ls ~/.ai-agent-toolkit`]).filter(line => !held(line)), []);
   // A call by its tool and its fields: each shell tool, a line in pieces or under another name, and a folder of its own.
   // The names each hook gives the screen: together all shell tools, and Codex's by its own test.
   const names = ['toolkit-governance-hook', 'toolkit-codex-helper-hook'].flatMap(hook => [...require(`../scripts/${hook}.cjs`).SHELL_TOOL_NAMES]);
@@ -165,10 +177,32 @@ test('break list (#2366 row 86): what meets the condition of a place where the s
   for (const call of [{ tool_name: 'Write', tool_input: { command: 'cd sub' } }, { tool_name: undefined }, { tool_input: { command: 'ls', description: 'cd into sub' } }]) assert.ok(!held('', call), JSON.stringify(call));
 });
 
-// It is asked about each shell call on Codex, so no text may make it slow.
-test('the screen reads a long line in step with its length', () => {
-  for (const piece of [' ', 'a', '-a ', 'a[', '$a', '${', 'cd ', 'cd /x;', '; ', '..', '/proc', '--field ', "'", 'a=', '{a', '(', '\n']) {
-    const read = hostile.timing(text => screen.mayReach(text, { spelled: spellingReadings }), size => `S=1; $S * ${piece.repeat(Math.floor(size / piece.length))}`, { startSize: 1 << 14, maxSize: 1 << 18 });
+// The computer of the folder check asks the screen about every line that the check refuses, and fails where the screen lets it go.
+test('red-first (#2366 row 86): no made line that the working check refuses runs once the check breaks off', t => {
+  const c = computer(t);
+  const { line } = makerOf(2366);
+  let [went, refused] = [0, 0];
+  for (let made = 0; made < 3000; made += 1) {
+    const text = line();
+    // Its short names of folders stand for full paths, as a line that a person writes has them.
+    const plain = text.replace(/\{(?:work|home|toolkit|checkout)\}/g, name => `/made/${name.slice(1, -1)}`);
+    // Most lines that the screen holds teach nothing here, so one in ten of them is asked.
+    if (screen.mayReach(plain) && made % 10) continue;
+    went += 1;
+    refused += Number(c.run(['', made % 3 ? 'bash' : 'powershell', 'work', text]) !== '');
+  }
+  t.diagnostic(`${went} asked, ${refused} refused by the check that works`);
+  assert.ok(refused > 50 && went - refused > 50);
+});
+
+// Codex's hook asks it about each shell call before its own time limit starts, so no text may make it slow.
+test('the screen reads a long line in step with its length, and looks up few folders', () => {
+  for (const piece of [' ', 'a', '-a ', 'a/', 'ls;', '; ', '.', '..', '/proc', '--field ', "''", '""', 'a=', '\n', '* ', '"a" ', '$HOME/', '\\', "'", '"', '<', '"/.{', '"/{.a']) {
+    const read = hostile.timing(text => screen.mayReach(text), size => `ls ${piece.repeat(Math.floor(size / piece.length))}`, { startSize: 1 << 14, maxSize: 1 << 18 });
     assert.ok(read.ok, `${piece}: ${read.message}`);
   }
+  // Each of these moves was looked up, some 20 seconds for this line.
+  const began = performance.now();
+  assert.ok(screen.mayReach('cd /x;'.repeat(20000)));
+  assert.ok(performance.now() - began < 2000);
 });

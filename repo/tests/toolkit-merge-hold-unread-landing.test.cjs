@@ -17,6 +17,7 @@ const gate = require('../scripts/toolkit-governance-gate.cjs');
 const hold = require('../scripts/toolkit-merge-hold.cjs');
 const claude = require('../scripts/toolkit-governance-hook.cjs');
 const codex = require('../scripts/toolkit-codex-helper-hook.cjs');
+const { flagged } = require('./support/codex-quick-screen.cjs');
 const landing = require('../scripts/toolkit-landing-reader.cjs');
 const { HostLaunches } = require('../scripts/toolkit-host-launch.cjs');
 const { scriptCommands } = require('../scripts/toolkit-shell-call.cjs');
@@ -453,7 +454,7 @@ test('the screens for a stalled or failed merge check catch every landing the ho
   assert.deepEqual(fed.filter(command => !landing.mayHoldUnreadLanding(command)), [], 'the reader refuses each');
   const missed = [...MERGES, ...POWERSHELL_MERGES, ...ROUTES, ...Object.values(RULES).flat(), ...Object.values(LATER).flat(), ...fed].flatMap(command => {
     const call = { tool_name: 'Bash', tool_input: { command } };
-    return [...(codex.flagged(call) ? [] : [`flagged: ${command}`]), ...(hold.mayMerge(call) ? [] : [`mayMerge: ${command}`])];
+    return [...(flagged(call) ? [] : [`flagged: ${command}`]), ...(hold.mayMerge(call) ? [] : [`mayMerge: ${command}`])];
   });
   assert.deepEqual(missed, []);
 });
@@ -549,7 +550,7 @@ test('the screens are never narrower than the reader on generated spellings', ()
     if (!landing.mayHoldUnreadLanding(command, { commands: scriptCommands(command, { powershell: false, uncertainShell: false }) || [], alwaysRefused: landing.alwaysRefusedApi(() => 'main') })) continue;
     refusals += 1;
     if (!landing.landingWords(command)) missed.push(`landingWords: ${command}`);
-    if (!codex.flagged({ tool_name: 'Bash', tool_input: { command } })) missed.push(`flagged: ${command}`);
+    if (!flagged({ tool_name: 'Bash', tool_input: { command } })) missed.push(`flagged: ${command}`);
   }
   assert.deepEqual(missed, []);
   assert.ok(refusals > 3000, `only ${refusals} of the generated commands are landings`);
