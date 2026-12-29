@@ -10,7 +10,6 @@
 
 const { taskPrHeads, withEnded, withHeads } = require('./programme-jobs.cjs');
 const { githubReads } = require('./programme-reads.cjs');
-const { readAhead } = require('./programme-joined-reads.cjs');
 
 // Commits and pull requests one call reads at most. GitHub ends a call after 10 seconds: one of 50 took 4 to 5, and once 12 with the wait for it.
 const AT_ONCE = 30;
@@ -31,6 +30,8 @@ class PullReads {
   // (programme-joined-reads.cjs); the signed-in account, which judges whose they are, rides along. The failure it prevents:
   // a return asked for every head of its task in a call of its own, 74 on one task, before it saved anything.
   ahead({ heads = [], numbers = [] }) {
+    // Loaded here: hooks load this file and never read ahead.
+    const { readAhead } = require('./programme-joined-reads.cjs');
     const reads = [...heads.map(head => githubReads.commitPulls(this.#repository, head)), ...numbers.map(number => githubReads.pull(this.#repository, number))];
     for (let at = 0; at < reads.length; at += AT_ONCE) readAhead(this.#transport, [...(at ? [] : [githubReads.user()]), ...reads.slice(at, at + AT_ONCE)]);
   }
