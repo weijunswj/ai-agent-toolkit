@@ -60,6 +60,17 @@ const FORBIDDEN = Object.freeze([
 
 class RenderError extends Error {}
 
+// What every checkout step ends with. A fetch that GitHub leaves without an answer does not end by
+// itself, and actions/checkout tries again only after an error. With these Git ends a fetch that brings
+// under 1000 bytes a second for 60 seconds. The action's three tries of a fetch that stands still and
+// its two waits (20 seconds at most) take 220 seconds, which fit in a job of 5 minutes. They sit on the
+// step, not on the job, so no test and no push gets them.
+const FETCH_LIMIT = Object.freeze(['        env:', '          GIT_HTTP_LOW_SPEED_LIMIT: 1000', '          GIT_HTTP_LOW_SPEED_TIME: 60']);
+// A test workflow's checkout of the commit it tests: depth 0 is the whole history, and 1 that commit
+// alone, for a job whose commands start no Git (the light or full choice asks GitHub, not the checkout).
+const DEPTHS = Object.freeze([0, 1]);
+const checkoutStep = (checkout, depth) => ['      - name: Checkout', `        uses: ${checkout}`, '        with:', `          fetch-depth: ${depth}`, '          persist-credentials: false', ...FETCH_LIMIT];
+
 // One pinned action line of a job step: the action, a full commit SHA and its version comment.
 const PINNED_USES = /^( {8}uses: [A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+@)[0-9a-f]{40} # v\d+\.\d+\.\d+$/;
 
@@ -121,12 +132,12 @@ function renderBody(template, config, toolkit = null) {
   text = replacePlaceholder(text, 'secrets', secretsText(config.secrets));
   if (toolkit !== null) {
     const checkout = checkoutPin(text);
-    const checkoutStep = `      - name: Checkout\n        uses: ${checkout}\n        with:\n          fetch-depth: 0\n          persist-credentials: false\n`;
-    const checkouts = checkout ? text.split(checkoutStep).length - 1 : 0;
+    const steps = checkout ? DEPTHS.map((depth) => `${checkoutStep(checkout, depth).join('\n')}\n`) : [];
+    const checkouts = steps.reduce((found, step) => found + text.split(step).length - 1, 0);
     const jobs = (text.slice(text.indexOf('\njobs:\n')).match(/^ {2}[a-z-]+:\n/gm) || []).length;
     if (!checkouts || checkouts !== jobs) throw new RenderError('the template\'s checkout steps changed shape; the render needs an update.');
-    const toolkitCheckout = `      - name: Check out the Toolkit\n        uses: ${checkout}\n        with:\n          repository: ${TOOLKIT_REPOSITORY}\n          ref: ${toolkit}\n          path: ${TOOLKIT_PATH}\n          persist-credentials: false\n`;
-    text = text.split(checkoutStep).join(`${checkoutStep}\n${toolkitCheckout}`);
+    const toolkitCheckout = `      - name: Check out the Toolkit\n        uses: ${checkout}\n        with:\n          repository: ${TOOLKIT_REPOSITORY}\n          ref: ${toolkit}\n          path: ${TOOLKIT_PATH}\n          persist-credentials: false\n${FETCH_LIMIT.join('\n')}\n`;
+    for (const step of steps) text = text.split(step).join(`${step}\n${toolkitCheckout}`);
     text = text.replace(/node repo\/scripts\//g, `node ${TOOLKIT_PATH}/repo/scripts/`);
   }
   if (/#toolkit-tests:/.test(text)) throw new RenderError('the template has a placeholder the render does not know.');
@@ -227,4 +238,4 @@ function main(argv = process.argv.slice(2), { root = ROOT, out = process.stdout,
 
 if (require.main === module) process.exitCode = main();
 
-module.exports = Object.freeze({ FORBIDDEN, ID, LAYOUT, RenderError, SETUP_ACTION_REL, TEMPLATE_REL, WORKFLOW_REL, checkoutErrors, forbiddenErrors, main, render, renderBody, setupActionErrors, withPinUpdatesAccepted, workflowErrors });
+module.exports = Object.freeze({ FETCH_LIMIT, FORBIDDEN, ID, LAYOUT, RenderError, SETUP_ACTION_REL, TEMPLATE_REL, WORKFLOW_REL, checkoutErrors, checkoutStep, forbiddenErrors, main, render, renderBody, setupActionErrors, withPinUpdatesAccepted, workflowErrors });

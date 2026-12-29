@@ -683,7 +683,10 @@ function assertValidateGuard(WORKFLOW) {
     ['an unnamed step before Run validation', WORKFLOW.replace('      # The one gate list', '      - run: echo hi\n\n      # The one gate list')],
     ['the diff base removed', WORKFLOW.replace(/ {10}DIFF_BASE: .*\n/, '')],
     ['the diff base read from the event', WORKFLOW.replace(/( {10}DIFF_BASE: ).*\n/, '$1${{ github.event.pull_request.base.sha || github.event.before }}\n')],
-    ['a shallow checkout in validate', WORKFLOW.replace(/(\n  validate:\n[\s\S]*?)fetch-depth: 0/, '$1fetch-depth: 1')],
+    ['the whole history in validate, which reads none', WORKFLOW.replace(/(\n  validate:\n[\s\S]*?)fetch-depth: 1/, '$1fetch-depth: 0')],
+    ['a shallow checkout in the gate, which compares commits', WORKFLOW.replace(/(\n  gate:\n[\s\S]*?)fetch-depth: 0/, '$1fetch-depth: 1')],
+    ['a checkout that may stand still', WORKFLOW.replace('          GIT_HTTP_LOW_SPEED_TIME: 60\n', '')],
+    ['a checkout that may stand still longer than its job', WORKFLOW.replace('          GIT_HTTP_LOW_SPEED_TIME: 60\n', '          GIT_HTTP_LOW_SPEED_TIME: 300\n')],
     ['an extra env value on the gate step', WORKFLOW.replace('          TEST_LEGS: ${{ steps.legs.outputs.legs }}\n', '          TEST_LEGS: ${{ steps.legs.outputs.legs }}\n          NODE_OPTIONS: --require ./x.cjs\n')],
     // A column-0 comment does not end a job in YAML, so lines after it still belong to the step or job.
     ['a comment, then a condition that skips the last step', `${WORKFLOW}#\n        if: github.run_attempt == 0\n`],
