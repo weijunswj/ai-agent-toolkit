@@ -1010,7 +1010,7 @@ class UnknownPlaces {
     for (const [at, { part, words: given, head }] of this.#commands.entries()) {
       // Bash makes words of braces before it runs any, so an option, a source or the program itself may stand in them. Braces
       // that are not read here may give any word.
-      const words = given.flatMap(word => { if (!word.text.includes('{')) return word; const [, ...made] = this.#spread(word.text); return made.length ? made.map(text => ({ ...word, text })) : [SPREADS.test(word.text) ? { ...word, text: ANY, lost: true } : word]; });
+      const words = given.flatMap(word => { const [, ...made] = this.#spread(word.text); return made.length ? made.map(text => ({ ...word, text })) : [SPREADS.test(word.text) ? { ...word, text: ANY, lost: true } : word]; });
       // It may stand behind another program (`env mv`, `git mv`, `xargs cp`).
       const first = TEXT_ONLY.test(head) ? -1 : words.findIndex(({ text }) => BRINGS.test(text));
       const program = first < 0 ? '' : namesOf(words[first].text).at(-1).replace(/\.exe$/i, '');
