@@ -6,7 +6,7 @@
 // object member can stand (MemberSlots, so `name(x) { ... }` there reads as a method). Enough to find
 // requires and literals without running the code. It loads nothing and reads no files.
 
-const KEYWORDS_BEFORE_REGEX = new Set(['return', 'typeof', 'instanceof', 'in', 'of', 'new', 'delete', 'void', 'throw', 'case', 'do', 'else', 'yield', 'await']);
+const KEYWORDS_BEFORE_REGEX = new Set(['return', 'typeof', 'instanceof', 'in', 'of', 'new', 'delete', 'void', 'throw', 'case', 'default', 'do', 'else', 'yield', 'await']);
 
 const PUNCTUATORS = ['>>>=', '...', '===', '!==', '**=', '<<=', '>>=', '>>>', '&&=', '||=', '??=', '=>', '==', '!=', '<=', '>=', '&&', '||', '??', '?.', '++', '--', '+=', '-=', '*=', '/=', '%=', '&=', '|=', '^=', '**', '<<', '>>'];
 // The punctuators by first character, longest first as in the list, so a lookup tries only a few.
@@ -22,15 +22,37 @@ for (let code = 0; code < 128; code += 1) {
 const isIdentPart = code => code < 128 && IDENT_PART[code] === 1;
 // White space as /\s/ reads it: the ASCII ones by code, the rest through the expression.
 const isSpace = (code, c) => (code < 128 ? code === 32 || (code >= 9 && code <= 13) : /\s/.test(c));
+// Where a line ends for Node: a line feed, a carriage return (alone too) and the two Unicode line ends.
+const isLineEnd = code => code === 10 || code === 13 || code === 0x2028 || code === 0x2029;
+// The first line end of `src` from `from` up to `to`, or `to`.
+function lineEndAt(src, from, to = src.length) {
+  let at = from;
+  while (at < to && !isLineEnd(src.charCodeAt(at))) at += 1;
+  return at;
+}
+// Whether the word at token `at` is the name of a member, whatever it spells: `o.in`, `o?.in`, `this.#in`.
+const MEMBER_MARKS = new Set(['.', '?.', '#']);
+const isMemberName = (tokens, at) => tokens[at - 1]?.type === 'punct' && MEMBER_MARKS.has(tokens[at - 1].value);
 
 function tokenize(src) {
   const tokens = [];
   let i = 0;
+  // The states (place, and whether in a `[...]`) from which no pattern closes on its line, so each is tried once.
+  const unclosed = new Set();
+  // The first token of the innermost `${...}`: what stands before it says nothing of a slash in it. Behind the
+  // closed template its own token follows, so nobody sets it back.
+  let first = 0;
+  // Whether a slash here opens a pattern: not behind a value. `n++` is one when `n` is, and so is `o.in`. Behind a line end, a
+  // `)`, a `}` or a template, the last `++` can belong to what follows it, and then a pattern can stand here.
   const regexAllowed = () => {
-    const prev = tokens[tokens.length - 1];
-    if (!prev) return true;
+    const last = tokens.length - 1;
+    let at = last;
+    while (at >= first && tokens[at].type === 'punct' && ['++', '--'].includes(tokens[at].value)) at -= 1;
+    if (at < first) return true;
+    const prev = tokens[at];
+    if (at < last && (prev.type === 'template' || (prev.type === 'punct' && [')', '}'].includes(prev.value)) || lineEndAt(src, prev.at, tokens[last].at) < tokens[last].at)) return true;
     if (prev.type === 'punct') return ![')', ']', '}'].includes(prev.value);
-    if (prev.type === 'ident') return KEYWORDS_BEFORE_REGEX.has(prev.value);
+    if (prev.type === 'ident') return KEYWORDS_BEFORE_REGEX.has(prev.value) && !isMemberName(tokens, at);
     return false;
   };
   // Reads a template literal from the opening backtick; `${...}` parts are tokenized in place, and `holes`
@@ -47,6 +69,7 @@ function tokenize(src) {
         expressions = true;
         i += 2;
         const from = tokens.length;
+        first = from;
         let depth = 0;
         while (i < src.length) {
           const before = tokens.length;
@@ -72,9 +95,12 @@ function tokenize(src) {
     const start = i;
     let value = '';
     i += 1;
-    while (i < src.length && src[i] !== quote && src[i] !== '\n') {
+    // A Unicode line end may stand in a quoted text; the other two end the line there.
+    while (i < src.length && src[i] !== quote && src[i] !== '\n' && src[i] !== '\r') {
       if (src[i] === '\\') {
         const next = src[i + 1];
+        // A line end behind a backslash is no part of the value, and CR LF is one line end.
+        if (isLineEnd(src.charCodeAt(i + 1))) { i += next === '\r' && src[i + 2] === '\n' ? 3 : 2; continue; }
         value += next === 'n' ? '\n' : next === 't' ? '\t' : next;
         i += 2;
         continue;
@@ -85,35 +111,44 @@ function tokenize(src) {
     i += 1;
     tokens.push({ type: 'string', value, at: start });
   };
+  // Where the pattern opened at `start` closes, or -1 when its line ends first: then the slash divides.
+  const patternEnd = start => {
+    const passed = [];
+    let inClass = false;
+    for (let at = start + 1; at < src.length && !isLineEnd(src.charCodeAt(at)); at += 1) {
+      const state = at * 2 + (inClass ? 1 : 0);
+      if (unclosed.has(state)) break;
+      passed.push(state);
+      const c = src[at];
+      if (c === '\\') { if (isLineEnd(src.charCodeAt(at + 1))) break; at += 1; }
+      else if (c === '[') inClass = true;
+      else if (c === ']') inClass = false;
+      else if (c === '/' && !inClass) return at;
+    }
+    for (const state of passed) unclosed.add(state);
+    return -1;
+  };
+  // Reads a pattern between slashes and its flags; false when it is none.
   const regex = () => {
     const start = i;
-    let source = '';
-    let inClass = false;
-    i += 1;
-    while (i < src.length && src[i] !== '\n') {
-      const c = src[i];
-      if (c === '\\') { source += src.slice(i, i + 2); i += 2; continue; }
-      if (c === '[') inClass = true;
-      else if (c === ']') inClass = false;
-      else if (c === '/' && !inClass) break;
-      source += c;
-      i += 1;
-    }
-    i += 1;
+    const end = patternEnd(start);
+    if (end < 0) return false;
+    i = end + 1;
     while (i < src.length && /[a-z]/i.test(src[i])) i += 1;
-    tokens.push({ type: 'regex', value: source, at: start });
+    tokens.push({ type: 'regex', value: src.slice(start + 1, end), at: start });
+    return true;
   };
   // One step: skip space or a comment, or read one token. Returns true when a token was read.
   function step() {
     const c = src[i];
     const code = src.charCodeAt(i);
     if (isSpace(code, c)) { i += 1; return false; }
-    if (c === '/' && src[i + 1] === '/') { const end = src.indexOf('\n', i); i = end < 0 ? src.length : end; return false; }
+    if (c === '/' && src[i + 1] === '/') { i = lineEndAt(src, i); return false; }
     if (c === '/' && src[i + 1] === '*') { const end = src.indexOf('*/', i + 2); i = end < 0 ? src.length : end + 2; return false; }
-    if (c === '#' && src[i + 1] === '!' && i === 0) { const end = src.indexOf('\n', i); i = end < 0 ? src.length : end; return false; }
+    if (c === '#' && src[i + 1] === '!' && i === 0) { i = lineEndAt(src, i); return false; }
     if (c === '"' || c === "'") { quoted(c); return true; }
     if (c === '`') { template(); return true; }
-    if (c === '/' && regexAllowed()) { regex(); return true; }
+    if (c === '/' && regexAllowed() && regex()) return true;
     if (code < 128 && IDENT_START[code] === 1) {
       let j = i + 1;
       while (j < src.length && isIdentPart(src.charCodeAt(j))) j += 1;
@@ -167,7 +202,6 @@ const MEMBER_MODIFIERS = new Set(['static', 'async', 'get', 'set', '*']);
 const BEFORE_OBJECT = new Set(['=', '(', ',', '[', '?', '||', '&&', '??', '...', '!', '+=', '-=', '||=', '&&=', '??=']);
 const BEFORE_OBJECT_WORDS = new Set(['return', 'yield', 'await', 'typeof', 'void', 'in', 'of']);
 const ENDS_AT_LINE_END = new Set(['return', 'yield']);
-const LINE_END = new RegExp(`[\n\r${String.fromCharCode(0x2028, 0x2029)}]`);
 class MemberSlots {
   #tokens;
   #source;
@@ -226,12 +260,12 @@ class MemberSlots {
     const tokens = this.#tokens;
     for (let at = open - 1; at >= 0; at -= 1) {
       const token = tokens[at];
-      if (token.type === 'ident' && token.value === 'class' && !['.', '?.'].includes(tokens[at - 1]?.value)) return true;
+      if (token.type === 'ident' && token.value === 'class' && !isMemberName(tokens, at)) return true;
       if (token.type !== 'punct') continue;
       if (token.value === ')' || token.value === ']') {
         if (!this.#opens.has(at)) return false;
         at = this.#opens.get(at);
-      } else if (token.value !== '.' && token.value !== '?.') return false;
+      } else if (!MEMBER_MARKS.has(token.value)) return false;
     }
     return false;
   }
@@ -243,7 +277,8 @@ class MemberSlots {
     const before = tokens[open - 1];
     if (!before) return false;
     if (before.type === 'ident') {
-      if (ENDS_AT_LINE_END.has(before.value) && LINE_END.test(this.#source.slice(before.at, tokens[open].at))) return false;
+      if (isMemberName(tokens, open - 1)) return false;
+      if (ENDS_AT_LINE_END.has(before.value) && lineEndAt(this.#source, before.at, tokens[open].at) < tokens[open].at) return false;
       return BEFORE_OBJECT_WORDS.has(before.value);
     }
     if (before.type !== 'punct') return false;

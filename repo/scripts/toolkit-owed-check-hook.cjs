@@ -82,7 +82,7 @@
 //   nothing, is no result), naming the end of the newest working turn; a transcript that cannot be read
 //   is listed. A turn with no return block, verdict, plain-word hand-over or question is a pause, not a result, while a background job
 //   the session started is not back or it is already on a newer turn; a pause of 2 hours is listed as one. Also a message from such a session with nothing sent to it, archived or
-//   recorded for it here since, once per message. While sessions it started are at work, also a missing waiter:
+//   recorded for it here since, nor its plain news passed on to the other gate chat of its pull request, once per message. While sessions it started are at work, also a missing waiter:
 //   the background command whose end wakes this chat when one returns (toolkit-claude-session-waiter.cjs, #1808).
 // - session starts the app refused (toolkit-claude-waiting-launches.cjs) are never owed and never the
 //   owner's step (#1467 S1): every turn end that does not stop shows the owner one line naming the starts
@@ -186,8 +186,9 @@ const waitingLaunches = () => require('./toolkit-claude-waiting-launches.cjs');
 const gateStarts = () => require('../../skills/github-program-reconciler/scripts/programme-gate-starts.cjs');
 const takeoverChat = require('./toolkit-owed-check-takeover.cjs');
 const { LiveGate, closedRead, landingRead, notesRead, parentRecheck, unblockRead, unblockedStep } = require('./toolkit-owed-live-reads.cjs');
-const { givenWork, workNamed } = require('./toolkit-owed-builds.cjs');
-const { NEXT_GATE, NEW_HEAD, assignmentId, commitsIn, firstClosing, launchPrs, noWork, readyLine, reports, taskOf } = require('./toolkit-owed-ready-line.cjs');
+const { givenWork, recordedWork, workNamed } = require('./toolkit-owed-builds.cjs');
+const { backgroundAssign, beingAssigned, controllerRuns } = require('./toolkit-controller-runs.cjs');
+const { NEXT_GATE, NEW_HEAD, assignmentId, commitsIn, firstClosing, launchPrs, messagePrs, noWork, readyLine, reports, taskOf } = require('./toolkit-owed-ready-line.cjs');
 const { LaneOrder } = require('./toolkit-owed-lane-order.cjs');
 const { DEAD_REVIEW, GO_AHEAD, PARK, ParkedGates, archiveItems } = require('./toolkit-owed-parked-gates.cjs');
 const { ChatMemory, RESTATED, TurnEnd, hashOf, refOf, waitable } = require('./toolkit-owed-turn-end.cjs');
@@ -203,39 +204,6 @@ function boundRepository(root) {
 }
 
 // ---- transcript ----------------------------------------------------------------------------------
-
-// The arguments of each programme.cjs run with --controller in a shell call: `node <...>/programme.cjs ... --controller`
-// as a command it executes, with the script or the flags written out or held in a variable the same call
-// sets. A command that only mentions them (a search, a commit message, a file it writes, --help) does
-// not count. Accepted gaps, each toward silence: a script file that runs it, a variable set in a loop, by
-// `export`, as an array or as a PowerShell splat, a PowerShell variable whose path holds a space, and a
-// node flag that takes a value. A controller that launched a gate counts without this.
-function controllerRuns(name, command) {
-  if (!/programme\.cjs/.test(command) || !/--controller\b/.test(command)) return [];
-  const { scriptCommands, scriptContext } = require('./toolkit-shell-call.cjs');
-  let commands;
-  try { commands = scriptCommands(command, scriptContext({ tool_name: name, tool_input: { command } })).filter(one => !one.looksPast); } catch { return []; }
-  const found = [];
-  const variables = new Map();
-  const split = words => words.join(' ').split(/\s+/).map(word => word.replace(/^["']+|["']+$/g, '')).filter(Boolean);
-  for (const { words, sourceWords = [] } of commands) {
-    // NAME=value (bash), or $name = value and $name=value (PowerShell).
-    const assignment = /^\$?([A-Za-z_]\w*)(?:=(.*))?$/s.exec(sourceWords[0] || '');
-    if (assignment && (assignment[2] !== undefined || sourceWords[1] === '=')) {
-      variables.set(assignment[1], split(assignment[2] ? [assignment[2], ...sourceWords.slice(1)] : sourceWords.slice(sourceWords[1] === '=' ? 2 : 1)));
-    }
-    const run = words.flatMap(word => {
-      const variable = /^\$(?:\{(\w+)\}|(\w+))$/.exec(word);
-      return (variable && variables.get(variable[1] || variable[2])) || [word];
-    });
-    if (!/(?:^|[\\/])node(?:\.exe)?$/i.test(run[0] || '')) continue;
-    const script = run.findIndex((word, index) => index > 0 && !word.startsWith('-'));
-    if (script < 0 || !/(?:^|[\\/])programme\.cjs$/.test(run[script])) continue;
-    const flags = run.slice(script + 1);
-    if (flags.includes('--controller') && !flags.includes('--help')) found.push(flags);
-  }
-  return found;
-}
 
 // Whether the chat with this session id went on after `sinceMs`, read from its own transcript beside
 // this one. False when that transcript is gone or cannot be read.
@@ -294,7 +262,7 @@ function messageTarget(name, input) {
 // gate-session records alone. Accepted gaps: a refused archive older than the window
 // may be asked for again; a chat whose controller acts all predate it reads as no controller.
 function scanTranscript(file, sessionId, nowMs = Date.now(), { windowBytes = TRANSCRIPT_WINDOW_BYTES } = {}) {
-  const out = { file, controller: false, launches: [], claims: [], archived: [], messages: [], records: [], peers: [], refused: new Map(), starts: { calls: [], results: new Map(), errors: new Set() }, turns: [], stops: [], kills: [], acted: 0, window: null };
+  const out = { file, controller: false, launches: [], claims: [], archived: [], messages: [], records: [], assigns: [], peers: [], refused: new Map(), starts: { calls: [], results: new Map(), errors: new Set() }, turns: [], stops: [], kills: [], acted: 0, window: null };
   let opened = 0;
   let turnIndex = null;
   let passes = new Set();
@@ -325,7 +293,7 @@ function scanTranscript(file, sessionId, nowMs = Date.now(), { windowBytes = TRA
   const peers = [];
   for (const [index, line] of lines.entries()) {
     const began = beganMs === null && line.includes('"type":"assistant"') && line.includes(sessionId) && !line.includes('"requestSessionId"');
-    if (!began && !/start_session|Started session|archive_session|set_session_effort|SendMessage|send_message|--controller|"is_error":true|\\"success\\":\s*false|"kind":"peer"|"turnPosition"|"hook_blocking_error"|"hook_cancelled"|TOOLKIT RELAY PACK v1/.test(line) && !claimCalls.some(id => line.includes(id))) continue;
+    if (!began && !/start_session|Started session|archive_session|set_session_effort|SendMessage|send_message|--controller|--host-session|"is_error":true|\\"success\\":\s*false|"kind":"peer"|"turnPosition"|"hook_blocking_error"|"hook_cancelled"|TOOLKIT RELAY PACK v1|Command [^"\\]{0,60}\bID: /.test(line) && !claimCalls.some(id => line.includes(id))) continue;
     let row;
     try { row = JSON.parse(line); } catch { continue; }
     if (!row || row.isSidechain || row.forkedFrom !== undefined || (typeof row.sessionId === 'string' && row.sessionId !== sessionId)) continue;
@@ -340,7 +308,7 @@ function scanTranscript(file, sessionId, nowMs = Date.now(), { windowBytes = TRA
     if (stopRow(row, passes)) out.stops[turn] = passes.size;
     if (row.type === 'attachment' && row.attachment?.type === 'hook_cancelled' && row.attachment.hookEvent === 'Stop' && row.attachment.timedOut === true && Number.isFinite(at)) out.kills.push({ turn, at, ms: Number(row.attachment.durationMs) || 0 });
     if (row.type === 'user' && row.isMeta === true && row.origin?.kind === 'peer' && CLAUDE_SESSION.test(String(row.origin.from))) {
-      peers.push({ from: row.origin.from, at: Date.parse(row.timestamp), id: typeof row.uuid === 'string' && row.uuid ? row.uuid : sha(line).slice(0, 32) });
+      peers.push({ from: row.origin.from, at: Date.parse(row.timestamp), id: typeof row.uuid === 'string' && row.uuid ? row.uuid : sha(line).slice(0, 32), text: toolText(row.message?.content) });
     }
     const from = typeof row.requestSessionId === 'string' && row.requestSessionId !== sessionId ? row.requestSessionId : null;
     if (began && row.type === 'assistant') beganMs = Date.parse(row.timestamp);
@@ -393,6 +361,8 @@ function scanTranscript(file, sessionId, nowMs = Date.now(), { windowBytes = TRA
       if (/(?:^|__)archive_session$/.test(name) && CLAUDE_SESSION.test(session)) out.refused.set(session, (out.refused.get(session) || 0) + 1);
       continue;
     }
+    const assign = backgroundAssign(call, results.get(call.id));
+    if (assign) out.assigns.push(assign);
     if (start) {
       // A proposal nobody started is not a launch, nor is a cloud start, whose result names no session
       // of this app (accepted gap).
@@ -403,7 +373,7 @@ function scanTranscript(file, sessionId, nowMs = Date.now(), { windowBytes = TRA
     } else if (/(?:^|__)(?:SendMessage|send_message)$/.test(name)) {
       if (/^\s*\{"success":\s*false/.test(results.get(call.id) || '')) continue;
       const target = messageTarget(name, input);
-      if (target) out.messages.push({ target, at: call.at, commits: commitsIn(input.message) });
+      if (target) out.messages.push({ target, at: call.at, commits: commitsIn(input.message), job: messagePrs(input.message), prs: messagePrs(input.message, 'G2') });
       // The first message after the launch is the go-ahead, and the day to record in starts there.
       for (const launch of out.launches) if (launch.held && target && launch.names.includes(target)) Object.assign(launch, { held: false, age, goAheadAt: call.at, ...givenWork(launch, input.message) });
     } else if (/(?:^|__)archive_session$/.test(name)) {
@@ -668,6 +638,7 @@ function resultsOwed({ repository, transcript, side, nowMs, self, cover, recorde
   const items = [];
   const notes = [];
   const working = [];
+  transcript = recordedWork(transcript, recorded);
   const own = String(repository).toLowerCase();
   // When this chat last acted on a session: a message to it, or a programme record naming it or its assignment.
   const names = (command, id) => Boolean(id) && command.split(/[^\w.-]+/).includes(id);
@@ -749,7 +720,7 @@ function resultsOwed({ repository, transcript, side, nowMs, self, cover, recorde
     const entry = started.get(peer.from);
     if (!entry || entry.archived || transcript.archived.includes(entry.session) || !Number.isFinite(peer.at) || nowMs - peer.at > RESULT_WINDOW_MS) continue;
     const launch = transcript.launches.find(item => item.session === entry.session);
-    if (launch?.held || actedAt([...entry.names, ...(launch ? launch.names : [])], entry.session, launch?.assignment) > peer.at) continue;
+    if (launch?.held || actedAt([...entry.names, ...(launch ? launch.names : [])], entry.session, launch?.assignment) > peer.at || gates.passedOn(peer, launch, transcript.messages)) continue;
     items.push({ key: `peer:${peer.id}`, section: 'message', text: `${entry.title || '(no title)'}: session_id ${peer.from}, its message at ${Number.isFinite(peer.at) ? `${new Date(peer.at).toISOString().slice(0, 16)}Z` : 'an unknown time'}` });
   }
   return { items, notes, working, gates, live };
@@ -891,6 +862,7 @@ function owedList({ root, repository, transcript, cache, cacheModule, refreshing
     const adapter = require('./toolkit-claude-gate-starts.cjs');
     const placeOf = launch => (adapter.namesPlace(launch.call) ? adapter.programmeOf(launch.call, root, deps.governanceState) : { repository, root });
     const places = new Map(transcript.launches.map(launch => [launch, placeOf(launch)]));
+    const writing = beingAssigned(transcript.assigns, tasks, nowMs);
     const isHere = place => place?.repository.toLowerCase() === repository.toLowerCase();
     for (const launch of transcript.launches) {
       const place = places.get(launch);
@@ -898,7 +870,7 @@ function owedList({ root, repository, transcript, cache, cacheModule, refreshing
       const known = there ? cacheModule.readGateSessions(place.repository, deps) || [] : recorded;
       // A session still held at its first turn owes no record yet, and one already archived none any more. One whose own
       // assignment is given and names no session is owed at once and at any age, whatever else that session is recorded for (#2366).
-      if (archived.has(launch.session)) continue;
+      if (archived.has(launch.session) || writing.has(launch.session)) continue;
       if (!(place && gateStarts().unrecorded(known, assignmentId(launch.assignment))) && ((launch.held && !movedOn.has(launch.session)) || launch.age > LAUNCH_WINDOW_MS
         || known.some(record => record.sessions.includes(cacheModule.gateSessionHash(launch.session))))) continue;
       // A start whose own background write still runs is not owed yet; any other is, with the command that records it (#2366).
@@ -992,7 +964,7 @@ function owedList({ root, repository, transcript, cache, cacheModule, refreshing
   // A moved head with no review running (#1808, INT-TK421-1703), after the ready lines it defers to.
   if (controller && landing.moved?.length) {
     const covered = new Set(items.flatMap(item => item.covers || []));
-    const heads = movedHeads({ repository, landing, transcript, recorded, cache, covered, cover, assignmentId, nowMs });
+    const heads = movedHeads({ repository, landing, transcript: recordedWork(transcript, recorded), recorded, cache, covered, cover, assignmentId, nowMs });
     items.push(...heads.items);
     for (const head of heads.unfinished) unread.live(head.what, head);
   }
@@ -1004,7 +976,7 @@ function owedList({ root, repository, transcript, cache, cacheModule, refreshing
   const live = landing.read ? new Set(['LAND_DUE', 'TRAIN_BOARD_DUE']) : new Set();
   const since = (at, entry) => at > Date.parse(entry.changed_at);
   const reviewed = entry => (recorded || []).some(record => !record.closed && /^g2/i.test(record.assignment) && record.issue === entry.issue && since(Date.parse(record.at), entry))
-    || transcript.launches.some(launch => launch.gate === 'G2' && taskOf(launch.assignment) === entry.issue && since(launch.at, entry)) || cover.task(entry.issue);
+    || recordedWork(transcript, recorded).launches.some(launch => launch.gate === 'G2' && taskOf(launch.assignment) === entry.issue && since(launch.at, entry)) || cover.task(entry.issue);
   // Tasks freed since the last sweep, read live: only in a controller's session (INT-TK421-1529).
   const freed = controller ? unblockRead({ root, cache, env, deps, cover, gate }) : { items: [], notes: [], info: [] };
   items.push(...freed.items);

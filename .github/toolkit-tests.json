@@ -654,6 +654,7 @@
             "repo/tests/toolkit-claude-user-settings.test.cjs",
             "repo/tests/toolkit-claude-waiting-start-prompt.test.cjs",
             "repo/tests/toolkit-cleanup-half-way.test.cjs",
+            "repo/tests/toolkit-cleanup-list.test.cjs",
             "repo/tests/toolkit-cleanup-stops-break-list.test.cjs",
             "repo/tests/toolkit-cloud-jobs.test.cjs",
             "repo/tests/toolkit-cloud-workflows-layout.test.cjs",

@@ -181,18 +181,18 @@ class ChatReplies {
   }
 
   // Notes what an answer led to as newly shown, so the next reply answers that.
-  next(entry, reference, parts) {
+  next(entry, reference, parts, overWhen = null) {
     try {
-      return this.#tickets.shown(this.session, { epoch: entry.epoch, repositoryMark: entry.repository_mark ?? null, repositoryId: entry.repository_id, root: entry.root, bankReference: reference, parts: governanceBank.shownParts(parts), read: this.read });
+      return this.#tickets.shown(this.session, { epoch: entry.epoch, repositoryMark: entry.repository_mark ?? null, repositoryId: entry.repository_id, root: entry.root, bankReference: reference, parts: governanceBank.shownParts(parts), read: this.read, overWhen });
     } catch { return false; }
   }
 
-  // Notes what is shown for this chat and repository, so the owner's next own reply can answer it. False
-  // where it could not be noted.
-  note(state, reference, parts) {
+  // Notes what is shown for this chat and repository, so the owner's next own reply can answer it, with when it asks nothing
+  // any more (`overWhen`, toolkit-governance-bank.cjs overNow). False where it could not be noted.
+  note(state, reference, parts, overWhen = null) {
     try {
       return Boolean(this.session) && Boolean(this.#tickets.shown(this.session, {
-        epoch: this.epoch(), repositoryMark: this.#epochs.repository(state.repository_id), repositoryId: state.repository_id, root: state.root, bankReference: reference, parts, read: this.read,
+        epoch: this.epoch(), repositoryMark: this.#epochs.repository(state.repository_id), repositoryId: state.repository_id, root: state.root, bankReference: reference, parts, read: this.read, overWhen,
       }));
     } catch { return false; }
   }
