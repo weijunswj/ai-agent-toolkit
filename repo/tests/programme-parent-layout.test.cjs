@@ -351,11 +351,11 @@ test('a task PR opened after the merge ends the sign-off: in progress under a ga
 });
 
 test('a gate still at the task keeps it in progress while its session checkpoints, whatever the merged PR; quiet it stays in progress for the controller to confirm; interrupted or past its hand-off it does not', () => {
-  // One DONE WHEN row is still unticked, so a task nobody is on is NEXT UP with its gate's reason.
+  // One DONE WHEN row is still unticked, so a task nobody is on is NEXT UP with its gate's reason, or UNBLOCKED once a returned build waited too long.
   for (const [gateState, live, quiet] of [
     ['ASSIGNED', 'WORKING · IN PROGRESS · 1 lane | Progress: 1/2, new build - G1', 'WORKING · IN PROGRESS · 1 lane | Progress: 1/2, new build - G1, quiet since 6 Nov 08:00'],
     ['ACTIVE', 'WORKING · IN PROGRESS · 1 lane | Progress: 1/2, new build - G1', 'WORKING · IN PROGRESS · 1 lane | Progress: 1/2, new build - G1, quiet since 6 Nov 08:00'],
-    ['SUBMITTED', 'WORKING · IN PROGRESS · 1 lane | Progress: 1/2, new build - G1 returned', 'NEXT UP | Progress: 1/2, G1 returned, controller\'s step'],
+    ['SUBMITTED', 'WORKING · IN PROGRESS · 1 lane | Progress: 1/2, new build - G1 returned', 'UNBLOCKED | Progress: 1/2, G1 returned, controller\'s step'],
     ['INTERRUPTED', 'NEXT UP | Progress: 1/2, G1 interrupted', 'NEXT UP | Progress: 1/2, G1 interrupted'],
     ['WAITING_OWNER', 'BLOCKED | Progress: 1/2, Owner: decision', 'BLOCKED | Progress: 1/2, Owner: decision']]) {
     const t = mergedFixture();

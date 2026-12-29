@@ -165,10 +165,10 @@ function noLaneText({ role, then, idle }) {
   return `. Nobody was at work on ${own.pr === null ? 'the returned build' : `PR #${own.pr}`} of #${own.issue}, so it held no lane and this ${role} needs a free one.`;
 }
 
-// The step that ends a lane held only by checks nobody has read, as the LANE_CAP refusal says it: a pass reads them.
-function unreadText(cycles) {
+// The step that ends a lane held only by checks nobody has read, as the LANE_CAP refusal says it: a pass (`refresh`, its command) reads them.
+function unreadText(cycles, refresh) {
   if (!cycles.some(cycle => cycle.moves === 'unread')) return '';
-  return ` A lane whose checks nobody has read frees once a pass reads that they do not run: run \`${require('../../../repo/scripts/toolkit-user-state.cjs').programmeCommand('refresh')}\`, then try again.`;
+  return ` A lane whose checks nobody has read frees once a pass reads that they do not run: run \`${refresh()}\`, then try again.`;
 }
 
 // Where the next free lane goes, as the LANE_CAP refusal says it: `row` is state.lanePickRow, the first

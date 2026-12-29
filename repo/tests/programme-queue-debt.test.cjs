@@ -95,7 +95,7 @@ test('red-first (row 298): a skipped task is owed the next free lane, for every 
   const shown = queue(w);
   assert.match(number.formatQueue(shown), /Next: #390\.\n3\. #390 .* owed the next free lane, as a start skipped it with no chat to open\n1\. #210 /);
   assert.ok(number.formatQueue(shown).includes(`#${START} g0-start: ${entry().reason}`), 'the start says why it went out of order');
-  assert.deepEqual(w.cached().picks.slice(0, 2), [{ issue: SKIP, pr: null, owed: true }, { issue: LOW, pr: null }], 'the turn-end check reads the same order');
+  assert.deepEqual(w.cached().picks.slice(0, 2), [{ issue: SKIP, pr: null, owed: true }, { issue: LOW, pr: null, more: true }], 'the turn-end check reads the same order, #210 at work for another slice');
   w.lanes(2);
   assert.match(w.start(SHORT, 'G0', 'g0-short').error.message, /When a lane frees, it goes to #390 \(queue 3, skipped before with no chat to open\)\./);
   w.lanes(9);

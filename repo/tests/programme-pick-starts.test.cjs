@@ -46,6 +46,27 @@ for (const count of [TRAIN_CAP, TRAIN_CAP + 1, TRAIN_CAP + 3]) for (const [how, 
   assert.equal(error, null, error?.message);
 });
 
+test(`${TRAIN_CAP + 1} finished pull requests that all clash with main are landed one by one, and a start past them names each`, () => {
+  const tasks = Array.from({ length: TRAIN_CAP + 1 }, (_, i) => 110 + i), fresh = 200;
+  const w = new LaneWorld({ tasks: [...tasks, fresh] });
+  for (const issue of tasks) finished(w, issue, issue * 10, { conflict: true });
+  assert.deepEqual(queue(w).landing, { prs: [{ issue: tasks[0], pr: tasks[0] * 10 }], apart: [] });
+  assert.deepEqual(w.cached().picks.map(({ issue }) => issue), tasks.slice(0, 9));
+  assert.deepEqual(refusedFor(plan(w, fresh, 'g0-fresh')), tasks);
+});
+
+test('open pull requests of other people, on no task here, hold no lane and stop no start', () => {
+  const w = new LaneWorld({ tasks: [110, 120] });
+  w.lanes(1);
+  for (let number = 501; number <= 500 + TRAIN_CAP + 1; number += 1) Object.assign(w.github.addPr(number, { head: head(number), branch: `theirs/${number}`, body: 'A change of ours' }) ?? w.github.prs.get(number), { author: 'someone-else' });
+  w.ok('reconcile --apply');
+  w.ok('number --set 110=1,120=2 --reason order');
+  assert.deepEqual(w.told(), { board: 0, queue: 0, cached: 0 });
+  assert.equal(queue(w).next, 110);
+  const { error } = w.start(110, 'G1', 'g1-first', { queue: [] });
+  assert.equal(error, null, error?.message);
+});
+
 // What stands beside a finished pull request, and whether it holds the landing.
 const [A, B, C] = [110, 120, 130];
 const BESIDE = {
@@ -117,7 +138,8 @@ test('red-first: one that clashes, waits for the owner or lacks what the landing
   finished(w, 180, 1800, { draft: true });
   const { landing } = queue(w);
   assert.deepEqual(landing.prs.map(({ issue }) => issue), [A, 180], 'a draft with nothing else in its way joins');
-  assert.deepEqual(landing.apart, Object.entries(apart).map(([issue, [, why]]) => ({ issue: Number(issue), pr: issue * 10, why })));
+  // One that waits only for the owner comes last, as nobody else has a step on it.
+  assert.deepEqual(landing.apart, [120, 140, 150, 160, 170, 130].map(issue => ({ issue, pr: issue * 10, why: apart[issue][1] })));
 });
 
 for (const [what, asked, clash] of [['the open list and the landings', /toolkitMarker/, false], ['every read of a pull request', /pullRequest/, null]]) test(`a pass where ${what} failed forgets the last answers on a clash and on the owner, so merge due is not said on an old read`, () => {

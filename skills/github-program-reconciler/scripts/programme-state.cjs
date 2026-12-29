@@ -3254,11 +3254,11 @@ const CONTROLLER_CHORES = Object.freeze({
 
 // The one test of chore or lane work (INT-TK421-1529): { kind, step } when the task's next step is a
 // controller chore (CONTROLLER_CHORES), read off the status rule (taskBand), else null: lane work, or a
-// step that is the owner's or the agent's. A finished pull request to land is a chore whatever words or met wait stand beside it, and a
-// task on hold has none. The free-lane pick (pickOrder), the lanes in use and the controller's turn-end free-lane check all call this, never a copy.
+// step that is the owner's or the agent's. A finished pull request to land is a chore whatever words or met wait stand beside it, and
+// none on hold. The free-lane pick (pickOrder), the lanes in use and the controller's turn-end free-lane check all call this, never a copy.
 function controllerChore(outcome, child, facts) {
   const { status, chore } = taskBand(outcome, child, facts);
-  const kind = status === NOW_ON_HOLD ? null : status === WAITING_MERGE && (!chore || chore === 'note') && landing(child, facts).some(entry => entry.land) ? 'merge' : chore;
+  const kind = status === NOW_ON_HOLD && chore === 'merge' ? null : status === WAITING_MERGE && (!chore || chore === 'note') && landing(child, facts).some(entry => entry.land) ? 'merge' : chore;
   return kind ? { kind, step: CONTROLLER_CHORES[kind] } : null;
 }
 
@@ -3294,7 +3294,7 @@ function pickOrder(parent, children, facts) {
     const stands = Boolean(read.signOff) || [NOW_BLOCKED, NOW_ON_HOLD].includes(band === NOW_IN_PROGRESS ? read.held : band);
     const held = stands || (band === QUEUED ? queuedWaits() : ownWaits());
     const owner = Boolean(child) && (boardJobs(outcome, child, facts)[0].doc.gate?.state === 'WAITING_OWNER' || (child.lifecycle === 'WAITING_OWNER' && ownerAsk(child) !== null));
-    // A blocker in plain words holds new work until the controller reads it (its chore), and never a landing (holdsOn).
+    // A blocker in plain words holds new work until the controller reads it (its chore), and never a landing (holdsOn). A queued task waits on all it lists, as its row says, until a met one is taken out (queuedWaits).
     const noted = () => !facts.unblocked.has(outcome.issue) && holdingWaits(child, parent.parent_issue).some(entry => !entry.wait);
     // What a start past this task asks about (tasksAhead): open rows some lane could take now. A wait on the task's own
     // pull request is its lane's own work and never blocks the rest (INT-TK421-1603); a gate still running on a parked
@@ -3973,10 +3973,11 @@ function idleBand(outcome, child, facts) {
 // back to planned, and no prerequisite on another task or pull request still open (a readable `task #n` blocker, or a
 // `pr #n` blocker naming another task's pull request, with no open or disposed UNBLOCKED). CI, a review, a merge, a
 // fix, an owner wait (a decision, a UAT or an owner record), a `pr #n` blocker naming the task's own pull request
-// (ownPrWait) and a free-text note never make it otherwise. It takes no lane by itself: a lane is a live cycle
+// (ownPrWait) and a free-text note never make it otherwise. Not each wait that holds it (holdsOn) does: one on a day, a release or the
+// owner ends by itself, so the task keeps its place as lane work. It takes no lane by itself: a lane is a live cycle
 // (liveCycles), handed out again from the top of the queue at each cycle's end (INT-TK1808-10).
 function laneHeld(outcome, child, facts) {
-  return laneActive(outcome, child) && !prerequisiteHolds(child, facts);
+  return laneActive(outcome, child) && !holdsOn(child, facts).some(({ wait }) => ['task', 'pr'].includes(wait.kind));
 }
 
 // The board facts a task's row could read once every task's document is seen, for a reader that holds only
@@ -3997,13 +3998,6 @@ function rowVariants(outcome, child, facts) {
 function laneActive(outcome, child) {
   if (!child || graphClass(outcome, child) !== 'NOW' || isFinished(outcome, child) || rowsDone(child)) return false;
   return !require('./programme-lane-cycles.cjs').laneParked(child);
-}
-
-// True while a prerequisite on another task or pull request holds the task: a readable `task #n` blocker,
-// or a `pr #n` blocker naming another task's pull request, with no open or disposed UNBLOCKED. Not every wait that holds the task
-// (holdsOn): one on a day, a release or the owner is over by itself, so the task keeps its place as lane work, READY findings included.
-function prerequisiteHolds(child, facts) {
-  return holdsOn(child, facts).some(({ wait }) => ['task', 'pr'].includes(wait.kind));
 }
 
 // What the whole of a started task waits on, or null: its prerequisites met (an open or disposed UNBLOCKED), or the
@@ -4270,7 +4264,7 @@ function ownerAsk(child) {
 // deploy, a merge, a review, another task, a Toolkit version or any free text. Whatever the owner would owe
 // there waits on that blocker, not on them, until the controller removes it (#1467 row 30, owner: "then dont
 // tell me need me until its ready for me"). A gate's question to the owner is answered now, so it never waits. A
-// blocker that names the part it holds holds only that: the owner's test when it says so (ownerTestHeld).
+// blocker that names the part it holds holds only that: the owner's test when it says so (ownerTestHeld). Wider than holdsOn: met waits and plain words count too.
 function waitsOnBlocker(child, parent = null) {
   if (!child || asksOwner(child)) return false;
   return holdingWaits(child, parent).some(entry => !entry.wait?.holds && entry.wait?.kind !== 'owner');
@@ -8168,7 +8162,7 @@ function heldLandings(parent) {
 // `children` maps each task number to its document. The takeover and the attention cache's lanes part both read builds here.
 function buildTasks(children) {
   const others = builtByOthers(new Map([...children].map(([issue, doc]) => [issue, jobsOf(doc)])));
-  return [...children].filter(([, doc]) => !TERMINAL_LIFECYCLES.includes(doc.lifecycle))
+  return [...children].filter(([, doc]) => doc && !TERMINAL_LIFECYCLES.includes(doc.lifecycle))
     .flatMap(([issue, doc]) => jobsOf(doc).live().filter(({ doc: view }) => view.gate.role === 'G1').map(({ name, doc: view }) => require('./landing-route.cjs').buildOf(issue, view, others(issue, name), jobsOf(doc).worked(name).build)))
     .sort((a, b) => a.issue - b.issue);
 }

@@ -105,7 +105,7 @@ const MATRIX = [
   { name: 'G2 returned 3 h ago, session open (#1466 at 17:00Z)', task: () => shape(1466, { gate: { role: 'G2', id: 'g2-1466-r4', state: 'SUBMITTED', session: 'open' } }), journal: T0 - 3 * HOUR,
     status: 'WORKING · IN PROGRESS', waiting: 'G2 returned, controller\'s step' },
   { name: 'G2 returned 10 h ago, session open (#1466 at 23:55Z): past the hand-off', task: () => shape(1466, { gate: { role: 'G2', id: 'g2-1466-r4', state: 'SUBMITTED', at: T0 - 12 * HOUR, session: 'open' } }), journal: T0 - 10 * HOUR,
-    status: 'NEXT UP', waiting: 'G2 returned, controller\'s step' },
+    status: 'UNBLOCKED', waiting: 'G2 returned, controller\'s step' },
   { name: 'G1 returned 38 min ago with its session closed', task: () => shape(8, { gate: { role: 'G1', id: 'g1-8-build', state: 'SUBMITTED', session: 'closed', closedAt: T0 - 30 * MIN } }), journal: T0 - 38 * MIN,
     status: 'WORKING · IN PROGRESS', waiting: 'G1 returned, controller\'s step' },
   { name: 'gate interrupted, no blocker (#1467)', task: () => shape(1467, { gate: { role: 'G2', id: 'g2-1467-review', state: 'INTERRUPTED', session: 'closed' } }),
@@ -732,16 +732,16 @@ test('lane hold: a started task with open rows comes back first whatever it wait
   assert.equal(state.freeLanePick(cleared.parent, cleared.docs, cleared.facts), 72, 'a started task whose prerequisite is met comes before one that is only next up');
 });
 
-test('lane hold: a quiet gate still reads IN PROGRESS and counts until the controller confirms it; a returned one takes no lane, and a controller chore is never the pick', () => {
+test('lane hold: a quiet gate still reads IN PROGRESS and counts until the controller confirms it; a returned one takes no lane and is the next pick', () => {
   const quiet = shape(80, { gate: { role: 'G1', id: 'g1-80-build', state: 'ACTIVE', at: T0 - 30 * HOUR, session: 'open' } });
   const returned = shape(81, { gate: { role: 'G1', id: 'g1-81-build', state: 'SUBMITTED', at: T0 - 30 * HOUR, session: 'closed' } });
   const board = laneBoard([quiet, returned]);
   assert.equal(board.band(80), 'WORKING · IN PROGRESS');
   assert.match(state.taskBand(quiet.outcome, quiet.doc, board.facts).reason, /quiet since .*, controller to confirm$/);
-  assert.equal(board.band(81), 'NEXT UP');
+  assert.equal(board.band(81), 'UNBLOCKED');
   assert.deepEqual(state.heldTasks(board.parent, board.docs, board.facts), [80, 81]);
   assert.deepEqual(state.liveCycles(board.parent, board.docs, board.facts), [{ issue: 80, slice: null, role: 'G1', assignment: 'g1-80-build', pr: null, head: null, quiet: true, moves: 'gate', train: null }], 'the quiet build is named as quiet; the returned one returned at no head, so no cycle');
-  assert.equal(state.freeLanePick(board.parent, board.docs, board.facts), null, 'a controller chore is never the pick');
+  assert.deepEqual([state.lanePickRow(board.parent, board.docs, board.facts), state.lanePickRow(board.parent, board.docs, board.facts, { skip: new Set([81]) })].map(row => [row.outcome.issue, row.more]), [[81, false], [80, true]], 'the review of the returned one, then another slice beside the quiet one');
 });
 
 // INT-TK421-1738, #1808 row 180: a live lane is one pull request's cycle, whichever task it is on. Red on 8e3bcb7: a
@@ -767,7 +767,7 @@ test('the lane count is the pull request cycles: a plan, a build with no pull re
 
 // G2 M1 on PR 1823 (round 1): a `pr #n` blocker naming the task's own pull request is a wait on its CI,
 // review or merge, which never frees the lane (INT-TK421-1603), so it neither blocks nor frees: the task reads
-// IN PROGRESS (its own PR is open) with the wait, stays on the held list and is never the free-lane pick. A `pr #n` naming
+// IN PROGRESS (its own PR is open) with the wait, stays on the held list and is picked only for another slice, as a start past it is asked. A `pr #n` naming
 // another task's pull request stays a prerequisite. Shaped like #466 (`pr #1822`) and #1585 (`pr #1818`) on
 // 6 Dec. Red on 2145b07: the own-PR task read BLOCKED and left the held list.
 test('lane hold: a task waiting on its own pull request is never blocked by it; another task\'s PR still blocks', () => {
@@ -781,8 +781,8 @@ test('lane hold: a task waiting on its own pull request is never blocked by it; 
   assert.equal(state.taskBand(own.outcome, own.doc, board.facts).reason, 'Own PR: pr #610: G2 round 1 at aaaaaaa is running');
   assert.equal(state.lanesInUse(board.parent, board.docs, board.facts), 0, 'nobody is at work on any of them');
   const picks = state.pickOrder(board.parent, board.docs, board.facts).rows.map(row => [row.outcome.issue, row.band, row.waits]);
-  assert.deepEqual(picks, [[61, 'NEXT UP', true], [62, 'BLOCKED', true], [64, 'NEXT UP', true], [65, 'BLOCKED', true]], 'nothing to start while its own PR moves');
-  assert.equal(state.freeLanePick(board.parent, board.docs, board.facts), null);
+  assert.deepEqual(picks, [[61, 'NEXT UP', true], [62, 'BLOCKED', true], [64, 'NEXT UP', true], [65, 'BLOCKED', true]], 'nothing to start on it while its own PR moves');
+  assert.deepEqual([61, 64, null], [[], [61], [61, 64]].map(skip => state.lanePickRow(board.parent, board.docs, board.facts, { skip: new Set(skip) })).map(row => (row?.more ? row.outcome.issue : row)), 'only another slice of it');
 });
 
 // PR 1823 G2 round 2 L3: a started task its lane does not hold (on hold, or every row ticked) whose blocker
@@ -797,10 +797,11 @@ test('PR 1823 G2 L3: a task on hold or with every row ticked, waiting on its own
     assert.deepEqual(state.pickOrder(board.parent, board.docs, board.facts).rows.map(row => [row.outcome.issue, row.waits]), [[task.outcome.issue, true]]);
     assert.equal(state.freeLanePick(board.parent, board.docs, board.facts), null, `#${task.outcome.issue} waits on its own PR`);
   }
-  // Beside a held own-PR task, neither is picked; a task with every row ticked and no own-PR wait still is (an ON HOLD one never is, INT-TK421-1679).
+  // Beside an own-PR task with rows left, only another slice of that one is picked; a task with every row ticked and no own-PR wait still is (an ON HOLD one never is, INT-TK421-1679).
   const lane = shape(61, { pr: { number: 610, state: 'OPEN', head: SHA }, rows: { ticked: 2, total: 8 }, blockers: ['pr #610: G2 running'] });
   const two = laneBoard([lane, held]);
-  assert.equal(state.freeLanePick(two.parent, two.docs, two.facts), null);
+  assert.deepEqual([state.lanePickRow(two.parent, two.docs, two.facts)].map(row => [row.outcome.issue, row.more]), [[61, true]]);
+  assert.equal(state.freeLanePick(two.parent, two.docs, two.facts, { skip: new Set([61]) }), null);
   const free = shape(91, { pr: { number: 910, state: 'OPEN', head: SHA }, rows: { ticked: 3, total: 3 } });
   const control = laneBoard([free]);
   assert.equal(state.freeLanePick(control.parent, control.docs, control.facts), 91);
