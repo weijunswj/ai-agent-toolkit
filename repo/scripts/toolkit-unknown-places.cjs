@@ -56,6 +56,8 @@ const TEXT_ONLY = /^(?:echo|printf|:|true|exit|return|test|\[|\[\[|case)$/;
 const QUOTED = /\\[\s\S]|'[^']*'|"(?:\\[\s\S]|[^"\\])*"/g;
 // The options that do, whatever is glued to them (`-at.`), and long ones by the front that names them alone.
 const COPIES_LINKS = /^(?:-\w*[aRrdP]|--(?:ar|rec|no-d|li|pre))/;
+// What a plain setting gives a name, as far as quotes go.
+const GIVES = String.raw`\+?=((?:${QUOTED.source}|[^\s;&|'"\\])*)`;
 const FILTER = /(?<=^["']?|\s)--[a-z-]+=[\w.*?-]*(?=["']?$|\s)/g;
 const BRINGS = /^(?:.*[\\/])?(?:mv|cp|ln|rsync)(?:\.exe)?$/;
 // A folder named so that what it holds is copied, and not the folder.
@@ -160,12 +162,14 @@ function rootNames(text) {
 function isProcessLink(text, move) {
   const names = [];
   if (!move && /^dev\/fd\/[012]$/.test(rootNames(text)?.join('/'))) return false;
-  // Asked at each name on the way, since a `..` behind a link steps up from where the link leads.
-  return (rootNames(text) ?? []).some(name => {
-    if (name === '..') names.pop(); else names.push(name.toLowerCase());
-    const [first, second = '', ...rest] = names;
-    if (first === 'dev') return second === 'fd' || /[*?[{$]/.test(second) || (/^std(?:in|out|err)$/.test(second) && rest.length > 0);
-    return first === 'proc' && (/^(?:sys|cwd|root|fd)$/.test(second) || rest.some(part => /^(?:cwd|root|fd|map_files)$|[*?[{$]/.test(part)));
+  // Asked at each name on the way, since a `..` behind a link steps up from where the link leads. Only the name that came last is
+  // new: those in front of it were asked when they came (#2366 row 68).
+  return (rootNames(text) ?? []).some(spelled => {
+    if (spelled === '..') { names.pop(); return false; }
+    const name = spelled.toLowerCase();
+    const at = names.push(name) - 1;
+    if (names[0] === 'dev') return at === 1 ? name === 'fd' || /[*?[{$]/.test(name) : at > 1 && /^std(?:in|out|err)$/.test(names[1]);
+    return names[0] === 'proc' && (at === 1 ? /^(?:sys|cwd|root|fd)$/ : /^(?:cwd|root|fd|map_files)$|[*?[{$]/).test(name);
   }) || (move && (names[0] === 'proc' || (names[0] === 'dev' && names.length > 1 && !/^(?:shm|null)$/.test(names[1]))));
 }
 
@@ -206,6 +210,24 @@ function settingsIn(text, name, sign) {
     if (match) { found.push({ name: one[0], value: match[1] }); names.lastIndex = signs.lastIndex; } else none.add(at);
   }
   return found;
+}
+
+// A text without the reads that give no wildcard of their own: `$?` and the like, and a value that is cut (`${x%.*}`, `${x[1]:2}`).
+function withoutCuts(text) {
+  const close = nextOf(']', text);
+  const end = nextOf('}', text);
+  const edits = [];
+  let from = 0;
+  for (const { 0: { length }, 1: braced, index } of text.matchAll(/\$(?:[?*@#$!-]|(\{[!#]?\w+))/g)) {
+    if (index < from) continue;
+    let to = index + length;
+    if (braced) {
+      if (text[to] === '[') to = close(to + 1) + 1;
+      to = to && (/[%#/^,]/.test(text[to]) || (text[to] === ':' && !/[-=+?]/.test(text[to + 1]))) ? end(to + 1) + 1 : 0;
+    }
+    if (to) { edits.push({ from: index, to, as: '' }); from = to; }
+  }
+  return withEdits(text, edits);
 }
 
 // The name of what a folder holds, brought to one that the line may be in or below: any name may be in there.
@@ -584,7 +606,7 @@ class UnknownPlaces {
       finds = true;
       return '';
     });
-    const text = kept.replace(FILTER, '').replace(/\$[?*@#$!-]|\$\{[!#]?\w+(?:\[[^\]]*\])?(?:[%#/^,]|:(?![-=+?]))[^}]*\}/g, '');
+    const text = withoutCuts(kept.replace(FILTER, ''));
     const reads = readsOf(text);
     if (readsOf(kept).has(ARGUMENT)) reads.add(ARGUMENT);
     return { wild: /[*?[]/.test(text) && !/^["']?\w+:\/\//.test(text), finds, reads };
@@ -685,7 +707,7 @@ class UnknownPlaces {
       return [{ names: [ARGUMENT], values: [this.#keepsAll ? part.raw : (part.raw.match(IN_QUOTES) ?? []).join(' ')] }];
     }
     if (!set && !/^(?:(?:export|declare|typeset|local|readonly)$|\w+\[[^\]]*\]\+?=)/.test(words[0]?.text ?? part.words[0]?.text ?? '')) return [];
-    return [...part.raw.matchAll(new RegExp(`(?<![\\w$.:/{-])(${NAME})(?:\\[[^\\]]*\\])?\\+?=((?:${QUOTED.source}|[^\\s;&|'"\\\\])*)`, 'g'))].map(([, name, value]) => {
+    return settingsIn(part.raw, NAME, GIVES).map(({ name, value }) => {
       const end = part.at + part.raw.length;
       return { names: [name], values: [value], list: value === '' && own && this.#text[end] === '(' ? this.#listed(this.#text.slice(end + 1, this.#endOf(end) - 1), targets) : '' };
     });

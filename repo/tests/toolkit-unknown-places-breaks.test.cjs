@@ -854,6 +854,10 @@ const LONG = {
   'the words that a value gives to a command': [['P="', 'a ', '"; $P'], ['P="cd a"; ', '$P; ', ''], ['P="cd a"; ', '$P && ', 'ls'], ['P="a', ' ', '"; $P']],
   // Red before (#2366 row 69): the rest of the line was read for a `]` from each `S[`, whether one stood there or not.
   'a name with a key that never ends': [['S=sub; cd $S; echo ', 'S[', ''], ['S=sub; cd $S; echo ', 'S[', ']']],
+  // Red before (#2366 row 68): the same for a `]` or a `}` behind each list item or cut value, and at each name of a path all in front of it
+  // were copied.
+  'a list item or a cut value that never ends': [['export ', 'a[', ''], ['export ', 'a[', ']'], ['', 'a=${a%', ''], ['', 'a=${a[', ']x}'], ['', 'a=${a[', '}]%']],
+  'the names of a path on its way to a link': [['ls /v', '/a', ''], ['a="', '/$(', '"']],
   // Red before (#2366 row 67), the first on Node 22 only: the text was read back at every character for the front of an item. And
   // on any Node: all earlier values of a name were copied for each new one, which shows from 32,768 characters on, and the rest
   // of the line was read for each name that is counted up.
