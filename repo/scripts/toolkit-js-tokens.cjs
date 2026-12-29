@@ -5,6 +5,9 @@
 // regular expressions, with comments and white space dropped, plus bracket pairs and where a class or
 // object member can stand (MemberSlots, so `name(x) { ... }` there reads as a method). Enough to find
 // requires and literals without running the code. It loads nothing and reads no files.
+//
+// What a word or a brace is, and not only how it is spelled, is settled once, as it is read (Places): a word of the
+// language that is only a name there has `named`, and each `{` has `opens`: 'object', 'class' or 'block'.
 
 const KEYWORDS_BEFORE_REGEX = new Set(['return', 'typeof', 'instanceof', 'in', 'of', 'new', 'delete', 'void', 'throw', 'case', 'default', 'do', 'else', 'yield', 'await']);
 
@@ -30,12 +33,115 @@ function lineEndAt(src, from, to = src.length) {
   while (at < to && !isLineEnd(src.charCodeAt(at))) at += 1;
   return at;
 }
-// Whether the word at token `at` is the name of a member, whatever it spells: `o.in`, `o?.in`, `this.#in`.
-const MEMBER_MARKS = new Set(['.', '?.', '#']);
-const isMemberName = (tokens, at) => tokens[at - 1]?.type === 'punct' && MEMBER_MARKS.has(tokens[at - 1].value);
+// Whether token `at` is one of these punctuators: a text that spells the same is none.
+const isMark = (tokens, at, ...marks) => tokens[at]?.type === 'punct' && marks.includes(tokens[at].value);
+// Whether token `at` is this word of the language, and neither a text nor a name that spells the same.
+const isWord = (tokens, at, word) => tokens[at]?.type === 'ident' && tokens[at].value === word && !tokens[at].named;
+
+// Behind these words an expression goes on; behind `return` and `yield` only on the same line.
+const BEFORE_OPERAND = new Set(['typeof', 'instanceof', 'in', 'of', 'new', 'delete', 'void', 'throw', 'case', 'default', 'await', 'extends', 'return', 'yield']);
+const ENDS_AT_LINE_END = new Set(['return', 'yield']);
+// Words that stand between two values: behind a value they are no member's name.
+const INFIX_WORDS = new Set(['in', 'instanceof']);
+// The punctuators behind which a statement or a member can start.
+const BEFORE_START = new Set([';', '{', '}', ')', ']', '++', '--']);
+
+// The brackets open where the reader is, innermost last, and with them what a word or a `{` is. Of each: `mark` and `at` (the
+// bracket and its token), `kind` ('object', 'class' or 'block'; 'group' for `(`, `[` and the `${` of a template), `asks` (each
+// `?` still without its `:`), `inValue` (behind the `:` or `=` of a member, or a `:` that ends no label) and `header` (a
+// `class` whose body has not opened yet).
+class Places {
+  #tokens;
+  #source;
+  #open = [];
+  // The bracket closed last: the token that closed it and the one that opened it.
+  #closed = { by: -1, at: -1 };
+  constructor(tokens, source) {
+    this.#tokens = tokens;
+    this.#source = source;
+    this.#enter('', -1, 'block');
+  }
+  get #inner() { return this.#open[this.#open.length - 1]; }
+  #enter(mark, at, kind) { this.#open.push({ mark, at, kind, asks: 0, inValue: false, header: null }); }
+  // Opens a template's `${`, whose first token comes next, and returns what `leave` takes to close it.
+  enterHole() { this.#enter('${', this.#tokens.length, 'group'); return this.#open.length - 1; }
+  leave(depth) { this.#open.length = depth; }
+  // Whether token `k` goes on with an expression, rather than starting a statement or a member.
+  #operand(k) {
+    const inner = this.#inner;
+    if (inner.mark === '${' && k === inner.at) return true;
+    const prev = this.#tokens[k - 1];
+    if (prev?.type === 'punct') return prev.value === ':' ? inner.inValue : !BEFORE_START.has(prev.value);
+    if (prev?.type !== 'ident' || prev.named || !BEFORE_OPERAND.has(prev.value)) return false;
+    const { at } = this.#tokens[k];
+    return !ENDS_AT_LINE_END.has(prev.value) || lineEndAt(this.#source, prev.at, at) === at;
+  }
+  // Whether the word at token `k` stands where a member of the class or the object around it has its name.
+  #namesMember(k) {
+    const { kind, inValue } = this.#inner;
+    if (kind === 'object') return !inValue;
+    // A `*` before it there marks a generator.
+    return kind === 'class' && !INFIX_WORDS.has(this.#tokens[k].value) && (isMark(this.#tokens, k - 1, '*') || !this.#operand(k));
+  }
+  // Reads the word at token `k`.
+  word(k) {
+    const token = this.#tokens[k];
+    if (isMark(this.#tokens, k - 1, '.', '?.', '#') || this.#namesMember(k)) token.named = true;
+    else if (token.value === 'class') this.#inner.header = { outer: this.#inner.header };
+  }
+  // Reads the punctuator at token `k`.
+  mark(k) {
+    const inner = this.#inner;
+    switch (this.#tokens[k].value) {
+      case '(': this.#enter('(', k, 'group'); break;
+      case '[': this.#enter('[', k, 'group'); break;
+      case '{': this.#brace(k); break;
+      case ')': this.#close('(', k); break;
+      case ']': this.#close('[', k); break;
+      case '}': this.#close('{', k); break;
+      case '?': inner.asks += 1; break;
+      case ':':
+        inner.inValue = inner.asks > 0 || inner.kind !== 'block';
+        if (inner.asks > 0) inner.asks -= 1;
+        break;
+      case '=': case '...': inner.inValue = true; break;
+      case ',': inner.inValue = false; break;
+      case ';': inner.inValue = false; inner.asks = 0; break;
+      default:
+    }
+  }
+  // As matchedBrackets pairs them: a bracket that closes none ends all that are open, but never the `${` around it.
+  #close(mark, k) {
+    while (this.#open.length > 1 && this.#inner.mark !== '${') {
+      const closed = this.#open.pop();
+      if (closed.mark === mark) { this.#closed = { by: k, at: closed.at }; return; }
+    }
+  }
+  // What the `{` at token `k` opens: the body of an arrow or a function; an object, where an expression goes on; the body of
+  // the class whose header stands before it; or a block.
+  #brace(k) {
+    const inner = this.#inner;
+    let kind = 'block';
+    if (!isMark(this.#tokens, k - 1, '=>') && this.#functionBefore(k) < 0) {
+      if (this.#operand(k)) kind = 'object';
+      else if (inner.header) { kind = 'class'; inner.header = inner.header.outer; }
+    }
+    this.#tokens[k].opens = kind;
+    this.#enter('{', k, kind);
+  }
+  // The word `function` whose body the `{` at token `k` opens (`function (...) {`, `function * name(...) {`), or -1.
+  #functionBefore(k) {
+    if (this.#closed.by !== k - 1 || !isMark(this.#tokens, k - 1, ')')) return -1;
+    let at = this.#closed.at - 1;
+    if (this.#tokens[at]?.type === 'ident' && !isWord(this.#tokens, at, 'function')) at -= 1;
+    if (isMark(this.#tokens, at, '*')) at -= 1;
+    return isWord(this.#tokens, at, 'function') ? at : -1;
+  }
+}
 
 function tokenize(src) {
   const tokens = [];
+  const places = new Places(tokens, src);
   let i = 0;
   // The states (place, and whether in a `[...]`) from which no pattern closes on its line, so each is tried once.
   const unclosed = new Set();
@@ -52,7 +158,7 @@ function tokenize(src) {
     const prev = tokens[at];
     if (at < last && (prev.type === 'template' || (prev.type === 'punct' && [')', '}'].includes(prev.value)) || lineEndAt(src, prev.at, tokens[last].at) < tokens[last].at)) return true;
     if (prev.type === 'punct') return ![')', ']', '}'].includes(prev.value);
-    if (prev.type === 'ident') return KEYWORDS_BEFORE_REGEX.has(prev.value) && !isMemberName(tokens, at);
+    if (prev.type === 'ident') return KEYWORDS_BEFORE_REGEX.has(prev.value) && !prev.named;
     return false;
   };
   // Reads a template literal from the opening backtick; `${...}` parts are tokenized in place, and `holes`
@@ -70,6 +176,7 @@ function tokenize(src) {
         i += 2;
         const from = tokens.length;
         first = from;
+        const outside = places.enterHole();
         let depth = 0;
         while (i < src.length) {
           const before = tokens.length;
@@ -82,6 +189,7 @@ function tokenize(src) {
             }
           }
         }
+        places.leave(outside);
         holes.push({ place: value.length, from, to: tokens.length });
         continue;
       }
@@ -153,6 +261,7 @@ function tokenize(src) {
       let j = i + 1;
       while (j < src.length && isIdentPart(src.charCodeAt(j))) j += 1;
       tokens.push({ type: 'ident', value: src.slice(i, j), at: i });
+      places.word(tokens.length - 1);
       i = j;
       return true;
     }
@@ -168,6 +277,7 @@ function tokenize(src) {
     const longer = PUNCTUATORS_BY_FIRST.get(c);
     const punct = (longer && longer.find(p => src.startsWith(p, i))) || c;
     tokens.push({ type: 'punct', value: punct, at: i });
+    places.mark(tokens.length - 1);
     i += punct.length;
     return true;
   }
@@ -194,25 +304,18 @@ function matchedBrackets(tokens) {
 
 // Where a class or object member can stand, so `name(x) { ... }` there defines a method instead of
 // calling `name` (a load call before a block, a load call after `extends` and a call after `if (...)`
-// stay calls): directly inside a class body or an object literal, after `{`, `}`, `,` or `;` and any
-// of static, async, get, set or `*`. Only the class keyword opens a class body (a property named
-// class does not), and a brace after a bare `return` or `yield` that ends its line opens a block (the
-// line end ends the statement there).
+// stay calls): directly inside a class body or an object literal (Places says which braces open one),
+// after `{`, `}`, `,` or `;` and any of static, async, get, set or `*`.
 const MEMBER_MODIFIERS = new Set(['static', 'async', 'get', 'set', '*']);
-const BEFORE_OBJECT = new Set(['=', '(', ',', '[', '?', '||', '&&', '??', '...', '!', '+=', '-=', '||=', '&&=', '??=']);
-const BEFORE_OBJECT_WORDS = new Set(['return', 'yield', 'await', 'typeof', 'void', 'in', 'of']);
-const ENDS_AT_LINE_END = new Set(['return', 'yield']);
 class MemberSlots {
   #tokens;
-  #source;
   #pairsOf;
   #pairs = null;
   #opens = null;
   #inside = null;
   // `pairsOf()` gives the file's bracket pairs (built on first use by the caller).
-  constructor(tokens, source, pairsOf) {
+  constructor(tokens, pairsOf) {
     this.#tokens = tokens;
-    this.#source = source;
     this.#pairsOf = pairsOf;
   }
   // Built on first use (few files have a `name(...) {` load or launch): each closing bracket's
@@ -242,52 +345,23 @@ class MemberSlots {
     if (close === undefined || tokens[close + 1]?.value !== '{') return false;
     this.#index();
     const open = this.#inside[k];
-    return open >= 0 && tokens[open].value === '{' && (this.#classBody(open) || this.objectLiteral(open));
+    return open >= 0 && ['class', 'object'].includes(tokens[open].opens);
   }
   // Whether token k is part of a class field (`class A { static cp = ... }`), directly in a class body.
   classField(k) {
     this.#index();
     const open = this.#inside[k];
-    return open >= 0 && this.#tokens[open].value === '{' && this.#classBody(open);
+    return open >= 0 && this.#tokens[open].opens === 'class';
   }
   // The innermost open bracket token k sits in, or -1.
   enclosing(k) {
     this.#index();
     return this.#inside[k];
   }
-  // `class [Name] [extends ...] {`: back from the brace over names, dots and bracketed groups.
-  #classBody(open) {
-    const tokens = this.#tokens;
-    for (let at = open - 1; at >= 0; at -= 1) {
-      const token = tokens[at];
-      if (token.type === 'ident' && token.value === 'class' && !isMemberName(tokens, at)) return true;
-      if (token.type !== 'punct') continue;
-      if (token.value === ')' || token.value === ']') {
-        if (!this.#opens.has(at)) return false;
-        at = this.#opens.get(at);
-      } else if (!MEMBER_MARKS.has(token.value)) return false;
-    }
-    return false;
-  }
-  // A brace in expression position; after `:` only inside a group or another object (a ternary or a
-  // key's value), never a `case` or label block.
+  // Whether the `{` at token `open` opens an object, or a pattern in its place.
   objectLiteral(open) {
-    this.#index();
-    const tokens = this.#tokens;
-    const before = tokens[open - 1];
-    if (!before) return false;
-    if (before.type === 'ident') {
-      if (isMemberName(tokens, open - 1)) return false;
-      if (ENDS_AT_LINE_END.has(before.value) && lineEndAt(this.#source, before.at, tokens[open].at) < tokens[open].at) return false;
-      return BEFORE_OBJECT_WORDS.has(before.value);
-    }
-    if (before.type !== 'punct') return false;
-    if (before.value === ':') {
-      const outer = this.#inside[open];
-      return outer >= 0 && (tokens[outer].value !== '{' || this.objectLiteral(outer));
-    }
-    return BEFORE_OBJECT.has(before.value);
+    return this.#tokens[open].opens === 'object';
   }
 }
 
-module.exports = Object.freeze({ MemberSlots, matchedBrackets, tokenize });
+module.exports = Object.freeze({ MemberSlots, isMark, isWord, matchedBrackets, tokenize });

@@ -848,16 +848,17 @@ test('the hook graph walk over the real hooks stays within a few plain scans of 
 });
 const WALK_SCANS = 7;
 
-// Brackets or templates nested thousands deep end the readers' own calls. The walk stopped with no file
-// named, and the merge's refusal said only that it failed unexpectedly.
+// Templates nested thousands deep end the reader's own calls. The walk stopped with no file named, and the merge's refusal
+// said only that it failed unexpectedly. Braces nested as deep are read: what each opens is known when it opens.
 test('a file nested too deep to check is named, by the walk and by the check', t => {
-  for (const [label, text] of [['objects', `const deep = ${'{ a: '.repeat(50000)}{ execArgv: x }${' }'.repeat(50000)};\n`], ['templates', `const deep = ${'`${'.repeat(50000)}1${'}`'.repeat(50000)};\n`]]) {
-    const root = tempRoot(t, 'deep');
-    write(root, 'repo/scripts/c.cjs', ENTRY('./deep.cjs'));
-    write(root, 'repo/scripts/deep.cjs', text);
-    assert.throws(() => graph(new TreeReader(root), ['repo/scripts/c.cjs']), error => error instanceof GraphError && error.file === 'repo/scripts/deep.cjs' && error.message === 'repo/scripts/deep.cjs is nested too deep to check', label);
-    has(fixture(t, { claude: { Stop: ['repo/scripts/c.cjs'] }, files: { 'repo/scripts/c.cjs': ENTRY('./deep.cjs'), 'repo/scripts/deep.cjs': text } })(), /^repo\/scripts\/deep\.cjs is nested too deep to check$/);
-  }
+  const checked = text => fixture(t, { claude: { Stop: ['repo/scripts/c.cjs'] }, files: { 'repo/scripts/c.cjs': ENTRY('./deep.cjs'), 'repo/scripts/deep.cjs': text } })();
+  const text = `const deep = ${'`${'.repeat(50000)}1${'}`'.repeat(50000)};\n`;
+  const root = tempRoot(t, 'deep');
+  write(root, 'repo/scripts/c.cjs', ENTRY('./deep.cjs'));
+  write(root, 'repo/scripts/deep.cjs', text);
+  assert.throws(() => graph(new TreeReader(root), ['repo/scripts/c.cjs']), error => error instanceof GraphError && error.file === 'repo/scripts/deep.cjs' && error.message === 'repo/scripts/deep.cjs is nested too deep to check');
+  has(checked(text), /^repo\/scripts\/deep\.cjs is nested too deep to check$/);
+  has(checked(`const deep = ${'{ a: '.repeat(50000)}{ execArgv: x }${' }'.repeat(50000)};\n`), /deep\.cjs: execArgv set to \(x\) preloads what the check cannot follow/);
 });
 
 // Where a line ends in a script, by name. Node ends a `//` comment and the `#!` line at each of them.
@@ -869,13 +870,13 @@ const loadedByNode = source => {
   try { require('node:vm').runInNewContext(source, { require: name => loads.push(name) }); } catch (error) { return error.name; }
   return loads;
 };
-// What the walk says of `source` as a.cjs: 'followed' (an edge to t.cjs), 'flagged' (a load it cannot follow) or 'missed'.
+// What the walk says of `source` as a.cjs: 'followed' (an edge to t.cjs), 'flagged' (a load or a start it cannot follow) or 'missed'.
 const walkOver = (t, name) => {
   const root = tempRoot(t, name);
   for (const file of ['a', 't']) write(root, `repo/scripts/${file}.cjs`, "'use strict';\n");
   return source => {
-    const { loads, unresolved } = edgesOf(new TreeReader(root), 'repo/scripts/a.cjs', source);
-    return loads.includes('repo/scripts/t.cjs') ? 'followed' : unresolved.length ? 'flagged' : 'missed';
+    const { loads, spawned, unresolved, unresolvedSpawns } = edgesOf(new TreeReader(root), 'repo/scripts/a.cjs', source);
+    return [...loads, ...spawned].includes('repo/scripts/t.cjs') ? 'followed' : unresolved.length + unresolvedSpawns.length ? 'flagged' : 'missed';
   };
 };
 
@@ -1036,10 +1037,85 @@ test('a word of the language that is only a name is read as one, wherever a name
   });
 });
 
+// The break list of what a word or a brace is (Places in repo/scripts/toolkit-js-tokens.cjs, and isMark and isWord in the walk):
+// each place that takes one for a method, a member or a body, with what must still be found. [place, input, on main, source, whether
+// Node can say what the text loads: it runs an import as the same call of require, and a setting loads nothing by itself].
+const PRELOAD = "{ execArgv: ['-r', './t.cjs'] }";
+test('break list of words and braces: a text, a name or a block is never taken for what it only spells', async t => {
+  const seen = walkOver(t, 'words');
+  const WORD = 'a name behind the word function is no call (isWord)';
+  const DOT = 'an import behind a dot is a method (isMark)';
+  const FIELD = 'a word where a member has its name is a name (Places)';
+  const OBJECT = 'a call before a block in an object or a class is a method (Places)';
+  const HOLE = 'a brace first in a ${...} opens an object, whatever stands before it (Places)';
+  const field = (name, method, call) => `class A { ${name}\n${method} { ${LOAD}\n{} } static { ${call} } }`;
+  for (const [place, input, main, source, asked = true] of [
+    [WORD, 'plain: a text', 'missed', `const x = 1; const callable = typeof x === 'function'\n${LOAD}`],
+    [WORD, 'an import behind it', 'missed', "const x = 1; const callable = typeof x === 'function'\nimport('./t.cjs')"],
+    [WORD, 'a start behind it', 'missed', "const { fork } = require('node:child_process'); const kind = 'function'\nfork('./t.cjs')", false],
+    [WORD, 'a template', 'missed', `const kind = \`function\`\n${LOAD}`],
+    [WORD, 'a member', 'missed', `const o = { function: 1 }; const z = o.function\n${LOAD}`],
+    [WORD, 'a member behind ?.', 'missed', `const o = { function: 1 }; const z = o?.function\n${LOAD}`],
+    [WORD, 'a private field', 'missed', `class A { static #function = 1; static { this.#function\n${LOAD} } }`],
+    [WORD, 'a second text on the line between', 'missed', `const a = 'function' /* function */\n${LOAD}`],
+    [DOT, 'plain: a text', 'missed', "const z = '.'\nimport('./t.cjs')"],
+    [DOT, 'a text that is ?.', 'missed', "const z = '?.'\nimport('./t.cjs')"],
+    [DOT, 'a template', 'missed', "const z = `.`\nimport('./t.cjs')"],
+    [DOT, 'a second import behind it', 'followed', "const z = '.'\nimport('./t.cjs'), import('./t.cjs')"],
+    [FIELD, 'a field named class before a private method', 'missed', field('class', '#m()', 'new A().#m()')],
+    [FIELD, 'the same before a plain method', 'missed', field('class', 'm()', 'new A().m()')],
+    [FIELD, 'a static field of that name before a static block', 'missed', field('static class', 'static', '')],
+    [FIELD, 'a field of that name before a getter', 'missed', field('class', 'get m()', 'new A().m')],
+    [FIELD, 'two of them', 'followed', field('class; class', '*m()', '[...new A().m()]')],
+    [FIELD, 'a method named class', 'missed', field('', 'class()', 'new A().class()')],
+    [FIELD, 'a generator named class', 'missed', field('', '*class()', '[...new A().class()]')],
+    [FIELD, 'a generator named class, in a class that extends a class', 'missed', field('', '*class()', '[...new A().class()]').replace('A {', 'A extends class {} {')],
+    [FIELD, 'a method of an object named class', 'missed', `const o = { a: 1, class() { ${LOAD}\n{} } }; o.class()`],
+    [FIELD, 'a method named function', 'followed', field('', 'function()', 'new A().function()')],
+    [OBJECT, 'plain: a block', 'followed', `{ ${LOAD}\n{} }`],
+    [OBJECT, 'a block behind a label', 'followed', `x: { ${LOAD}\n{} }`],
+    [OBJECT, 'a block behind a case, and a condition in it', 'followed', `switch (1) { case 1 ? 1 : 2: { ${LOAD}\n{} } }`],
+    [OBJECT, 'the body of an arrow', 'followed', `(() => { ${LOAD}\n{} })()`],
+    [OBJECT, 'the body of a function that a class extends', 'followed', `class A extends (function () { ${LOAD}\n{} return Object; })() {}`],
+    [OBJECT, 'the same with no brackets around it', 'missed', `class A extends function () { ${LOAD}\n{} } {} new A();`],
+    [OBJECT, 'a block on the line behind a class with no body of its own name', 'followed', `const o = { class: 1 }; const z = o.class\n{ ${LOAD}\n{} }`],
+    [HOLE, 'plain: behind a member', 'missed', `const o = { in: String.raw }; o.in\`\${${PRELOAD}}\``, false],
+    [HOLE, 'behind another ${...}', 'missed', `const o = { in: 1 }; f(\`\${o.in}\${${PRELOAD}}\`)`, false],
+    [HOLE, 'behind a plain name', 'missed', `f(\`\${o.x}\${${PRELOAD}}\`)`, false],
+    [HOLE, 'a second one in it', 'flagged', `f(\`\${o.x}\${[\`\${${PRELOAD}}\`]}\`)`, false],
+    [HOLE, 'the options in the last branch of a condition', 'missed', `const p = o ? o : ${PRELOAD}; f(p)`, false],
+  ]) {
+    await t.test(`${place} | ${input} (main: ${main})`, () => {
+      if (asked) assert.deepEqual([...new Set(loadedByNode(source.replaceAll('import(', 'require(')))], ['./t.cjs'], 'Node runs it');
+      assert.notEqual(seen(source), 'missed');
+    });
+  }
+  // The other way round: what is a function, a method or a body stays one, and loads nothing.
+  for (const [what, source] of [
+    ['a function named require', 'function require(x) { return x; } require;'],
+    ['a member named import', "const o = { import: x => x }; o.import('./t.cjs')"],
+    ['a method behind a field named class', 'class A { class; require(x) { return x; } }'],
+    ['a method of a class that extends a member named class', 'const o = { class: Object }; class A extends o.class { require(x) { return x; } }'],
+    ['a method of a class that extends a class', 'class A extends class {} { require(x) { return x; } }'],
+    ['a method of a class that extends an object\'s member', 'class A extends { a: Object }.a { require(x) { return x; } }'],
+    ['a method of an object in the last branch of a condition', 'const p = 0 ? 1 : { require(x) { return x; } };'],
+  ]) {
+    await t.test(`${what} loads nothing`, () => {
+      assert.deepEqual(loadedByNode(source.replaceAll('import(', 'imports(').replaceAll('import:', 'imports:')), []);
+      if (!/named require/.test(what)) assert.equal(seen(source), 'missed');
+    });
+  }
+});
+
 test('a long line of slashes that open no pattern is read in linear time', () => {
   for (const [name, unit] of [['open lists', '=/[ '], ['slashes behind backslashes', '\\/'], ['divisions', '= / 2\n'], ['raised values', 'n++/2;'], ['blocks behind return', "return{require('x'){}};"]]) {
     const read = hostile.pace(text => edgesOf(new TreeReader(ROOT), 'repo/scripts/a.cjs', text), `=/${unit.repeat(20000)}`, { maxPasses: 400 });
     assert.ok(read.ok, `${name}: ${read.message}`);
+  }
+  // A long line of names before a brace that holds many calls: what the brace opens is asked of each call.
+  for (const [name, unit] of [['private names', '#a '], ['a chain of private names', '.#a'], ['a chain of plain names', '.aa'], ['words that open a class', 'class ']]) {
+    const read = hostile.pace(text => edgesOf(new TreeReader(ROOT), 'repo/scripts/a.cjs', text), `class A extends a${unit.repeat(200000 / unit.length)}{${'require(x){}'.repeat(8000)}}`, { maxPasses: 400 });
+    assert.ok(read.ok, `${name} before a brace: ${read.message}`);
   }
   // Templates in templates, as deep as the walk follows them, with a value raised behind each.
   const depth = 1500;

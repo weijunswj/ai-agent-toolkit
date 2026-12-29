@@ -68,7 +68,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
-const { MemberSlots, matchedBrackets, tokenize } = require('./toolkit-js-tokens.cjs');
+const { MemberSlots, isMark, isWord, matchedBrackets, tokenize } = require('./toolkit-js-tokens.cjs');
 const { GivenTexts, NODE_NAMED, PRELOAD_FLAGS, PROCESS_MODULES, PROCESS_RUNNERS, SITE_TOKENS, aliasesOf, calleeOf, clauseOf, endsCommand, featuresOf, listStartsNode, moduleNamesOf, namesNodeText, nodeNamesOf, plainOptions, preloadsIn, preloadsOf, processNamesOf, readList, shown, startsNode } = require('./toolkit-hook-graph-forms.cjs');
 const { Bindings, CONTROL_WORDS } = require('./toolkit-hook-graph-bindings.cjs');
 
@@ -134,7 +134,7 @@ function evaluate(tokens, k, context, depth = 0) {
     if (!tokens[at]) return null;
     return { value: name === 'join' ? path.join(...parts) : path.resolve(...parts), end: at + 1 };
   }
-  if (next === k + 1 && !['.', '?.'].includes(tokens[k - 1]?.value)) {
+  if (next === k + 1 && !isMark(tokens, k - 1, '.', '?.')) {
     const at = context.mayHoldText(name) ? context.valueAt(name, k) : null;
     const bound = at === null ? null : evaluate(tokens, at, context, depth + 1);
     return bound ? { value: bound.value, end: next } : null;
@@ -355,7 +355,7 @@ function edgesOf(reader, rel, source, tokens = tokenize(source)) {
   const unresolved = [];
   const unresolvedSpawns = [];
   // A method definition, not a call: name(x) { ... } where a class or object member can stand.
-  const members = new MemberSlots(tokens, source, () => context.pairs);
+  const members = new MemberSlots(tokens, () => context.pairs);
   const definition = k => members.definitionAt(k);
   const forks = features.forks ? aliasesOf(tokens, 'fork', k => literalBrace(members.enclosing(k))) : new Set(['fork']);
   const workers = features.workers ? aliasesOf(tokens, 'Worker', k => literalBrace(members.enclosing(k))) : new Set(['Worker']);
@@ -423,7 +423,7 @@ function edgesOf(reader, rel, source, tokens = tokenize(source)) {
       if (kind || token.type === 'string') continue;
     }
     if (token.type !== 'ident') continue;
-    const member = ['.', '?.'].includes(tokens[k - 1]?.value);
+    const member = isMark(tokens, k - 1, '.', '?.');
     // require used other than as a call: held in a name, passed on, destructured, or called through
     // call/apply/bind; module.require alike.
     if (token.value === 'require' && (!member || tokens[k - 2]?.value === 'module') && tokens[k + 1].value !== '(') {
@@ -472,7 +472,7 @@ function edgesOf(reader, rel, source, tokens = tokenize(source)) {
       const kind = forks.has(token.value) ? 'fork' : 'Worker';
       if (valueUse(k, kind)) { unresolvedSpawns.push(`${kind} used as a value (${windowOf(member ? k - 2 : k, k + 3)}) starts a script the check cannot follow`); continue; }
     }
-    if (tokens[k + 1].value !== '(' || tokens[k - 1]?.value === 'function') continue;
+    if (tokens[k + 1].value !== '(' || isWord(tokens, k - 1, 'function')) continue;
     if (token.value === 'require' || (token.value === 'import' && !member)) {
       if (definition(k)) continue;
       const argument = evaluate(tokens, k + 2, context);
@@ -648,7 +648,7 @@ function edgesOf(reader, rel, source, tokens = tokenize(source)) {
   // module's name, or null.
   function handedModule(k) {
     const held = wholes.get(tokens[k].value);
-    return held && !['.', '?.'].includes(tokens[k - 1]?.value) && handedOn(k, k + 1, true) ? held : null;
+    return held && !isMark(tokens, k - 1, '.', '?.') && handedOn(k, k + 1, true) ? held : null;
   }
   // Whether the value of the tokens from `from` up to `to` (a name holding child_process or
   // worker_threads, `named`, or its require) is handed on whole: exported, returned (by an arrow too),
@@ -802,7 +802,7 @@ function edgesOf(reader, rel, source, tokens = tokenize(source)) {
   function argumentsOf({ name, index }) {
     const values = [];
     for (let k = 0; k + 1 < tokens.length; k += 1) {
-      if (tokens[k].type !== 'ident' || tokens[k].value !== name || tokens[k + 1].value !== '(' || tokens[k - 1]?.value === 'function' || definition(k)) continue;
+      if (tokens[k].type !== 'ident' || tokens[k].value !== name || tokens[k + 1].value !== '(' || isWord(tokens, k - 1, 'function') || definition(k)) continue;
       let at = k + 2;
       for (let place = 0; place < index && at > 0; place += 1) at = skipItem(at);
       if (at < 0 || tokens[at]?.value === ')') continue;
@@ -1133,7 +1133,7 @@ function dataPathsOf(reader, rel, source, tokens = tokenize(source)) {
   const found = new Set();
   for (let k = 0; k + 1 < tokens.length; k += 1) {
     const token = tokens[k];
-    if (token.type !== 'ident' || ['.', '?.'].includes(tokens[k - 1]?.value)) continue;
+    if (token.type !== 'ident' || isMark(tokens, k - 1, '.', '?.')) continue;
     const open = token.value === 'path' ? (tokens[k + 1].value === '.' && ['join', 'resolve'].includes(tokens[k + 2]?.value) && tokens[k + 3]?.value === '(' ? k + 3 : 0)
       : ['join', 'resolve'].includes(token.value) && tokens[k + 1].value === '(' ? k + 1 : 0;
     if (!open) continue;
