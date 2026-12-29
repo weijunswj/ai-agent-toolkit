@@ -1,14 +1,15 @@
 'use strict';
 
 // How a return and a gate's start find the pull request of each head their task returned on
-// (programme-job-heads.cjs, programme-joined-reads.cjs): together, in a call or two, whatever the task's age. The failure this
-// prevents: a task keeps the pull requests of 20 heads, so on an older one every return asked GitHub for each other head in a
-// call of its own, 24 to 74 of them, and took over a minute before it saved anything (#2366 row 54).
+// (programme-job-heads.cjs, programme-joined-reads.cjs): together, one call for each 30, then the members of the
+// merge trains among them the same way. The failure this prevents: a task keeps the pull requests of 20 heads, so on an older one every return asked GitHub for each other
+// head in a call of its own, 24 to 74 of them, and took over a minute before it saved anything (#2366 row 54).
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { LaneWorld, head } = require('./support/lane-world.cjs');
 const { joinedCalls } = require('../../skills/github-program-reconciler/scripts/programme-joined-reads.cjs');
+const state = require('../../skills/github-program-reconciler/scripts/programme-state.cjs');
 
 const TASK = 424;
 const OTHER = 425;
@@ -36,13 +37,16 @@ function world({ turns = 3, before = () => {} } = {}) {
 const verdict = (on, word, number = PR, at = head(PR, 3)) => on.github.addComment(number, { body: `Toolkit-G2: ${word} ${at} tier=NORMAL\nRoute: host-verified ${ROUTE}/xhigh pin=owner-claude/REVIEWER`, association: 'OWNER' });
 const ROUTE = require('../scripts/toolkit-gate-route.cjs').loadRegistry().profiles['owner-claude'].routes.BUILDER.model;
 
-// Runs `command` as the real transport joins its reads, or each read alone (`alone`), and gives { result, error, calls }:
-// `calls` as [name, asked], a start of `gh` each, up to and with the write of the task. `change(json, query)` may change what
+// Runs `command` as the real transport joins its reads, or each read alone (`alone`), and gives { result, error, calls, before, asked }:
+// `calls` are the starts of `gh` by name, `before` those up to the write of the task, `asked` each list and page GitHub was asked for. `change(json, query)` may change what
 // GitHub answers a joined call, and return a status to refuse it with.
 function ran(on, command, { alone = false, change = () => null } = {}) {
-  const calls = [];
+  const calls = [], asked = [];
   const counted = Object.assign(Object.create(on.github), { request: (method, path, body) => {
     calls.push(`${method} ${path}${path === 'graphql' ? ` ${/query (\w+)/.exec(body.query)?.[1] || ''}` : ''}`);
+    asked.push(...[...(body?.query || '').matchAll(/pullRequest\(number:(\d+)\)/g)].map(found => Number(found[1])), ...Object.entries(body?.variables || {}).filter(([name]) => name.endsWith('_sha')).map(([, sha]) => sha));
+    const single = /\/pulls\/(\d+)$/.exec(path) || /\/commits\/([0-9a-f]{40})\/pulls/.exec(path);
+    if (single) asked.push(/^\d{40}$|[a-f]/.test(single[1]) ? single[1] : Number(single[1]));
     const answer = on.github.request(method, path, body);
     if (!/^query joinedReads/.test(body?.query || '')) return answer;
     const copy = structuredClone(answer.json);
@@ -54,7 +58,7 @@ function ran(on, command, { alone = false, change = () => null } = {}) {
   try {
     const { result, error } = on.run(command);
     const saved = calls.findIndex(name => name.startsWith('PUT ') && name.includes(`issue-${TASK}.json`));
-    return { result, error, calls, before: saved === -1 ? calls : calls.slice(0, saved) };
+    return { result, error, calls, before: saved === -1 ? calls : calls.slice(0, saved), asked };
   } finally { on.deps = plain; }
 }
 const lists = calls => calls.filter(name => /\/commits\/[0-9a-f]{40}\/pulls/.test(name)).length;
@@ -93,8 +97,7 @@ test('red-first: a head its train carried to main costs one call more, for its m
   landed(on, [[PR, NEWEST]]);
   const { error, calls, before } = ran(on, RECORD);
   assert.equal(error, null, error?.message);
-  assert.deepEqual([lists(calls), pages(calls)], [0, 0], calls.join('\n'));
-  assert.ok(before.length <= 3, before.join('\n'));
+  assert.deepEqual([lists(calls), before.length], [0, 3], calls.join('\n'));
   assert.deepEqual(on.child(TASK).private.pr_heads.find(entry => entry.head === NEWEST), { pr: PR, head: NEWEST });
 });
 
@@ -109,6 +112,46 @@ test('red-first: a start that needs a lane reads every cycle\'s pull request and
   assert.ok(calls.length <= 5, calls.join('\n'));
 });
 
+// Each command on a task whose own pull request is listed open, or that a train carried: the calls up to its save, and what it asks for.
+const NEW_BUILD = `assign --issue ${TASK} --slice more --role G1 --assignment g1-more --queue-skip INT-TEST-1`;
+const listed = (on, numbers, heads = []) => on.change(TASK, doc => ({ ...doc, prs: numbers.map(number => ({ number, state: 'OPEN', merge_sha: null })), private: { ...doc.private, pr_heads: heads } }));
+const kept = [{ pr: PR, head: head(PR, 3) }];
+const full = on => { on.built(OTHER, FIX); on.lanes(2); };
+for (const [what, { on: change, command, calls: most, ends = null, wants }] of Object.entries({
+  'red-first: a start with every lane in use, one of them its own task\'s': { on: on => { listed(on, [PR], kept); full(on); }, command: NEW_BUILD, calls: 5, ends: 'LANE_CAP', wants: [PR, FIX] },
+  'red-first: the same, with one more open pull request on the task': { on: on => { on.pr(FIX + 1, [TASK]); listed(on, [PR, FIX + 1], kept); full(on); }, command: NEW_BUILD, calls: 5, ends: 'LANE_CAP', wants: [PR, FIX] },
+  'red-first: a review taken in after a train carried its pull request to main': { on: on => { verdict(on, 'PASS'); on.ok(RECORD); listed(on, [PR]); landed(on, [[PR, head(PR, 3)]]); }, command: consume('ACCEPT'), calls: 3, wants: [PR] },
+  'red-first: a review sent back with no verdict on its open pull request, whose page comes with the lists': { on: on => { on.ok(RECORD); listed(on, [PR]); }, command: consume('REOPEN'), calls: 3, wants: [PR] },
+  'red-first: a build taken in, whose open pull request\'s page comes with the lists': { on: on => { on.ok(RECORD); on.ok(consume('REOPEN')); on.gate(TASK, 'G1', 'g1-again', { slice: 'docs', over: true, fix: PR }); on.pr(PR, [TASK], 4); on.ok(`return --issue ${TASK} --record r-built --assignment g1-again --at-head ${head(PR, 4)}`); listed(on, [PR]); },
+    command: `return --issue ${TASK} --consume r-built --verdict ACCEPT`, calls: 3, ends: 'EVIDENCE_STALE', wants: [PR] },
+  'red-first: two old heads a train carried ask for the pages of their own members, together': { on: on => { on.pr(FIX, [TASK]); on.pr(FIX + 1, [OTHER]); landed(on, [[FIX, head(PR, 1)], [PR, head(PR, 2)], [FIX + 1, head(FIX + 1)]], { heads: [head(PR, 1), head(PR, 2)] }); }, command: RECORD, calls: 3, wants: [PR, FIX] },
+  'red-first: an old head that a train lists and does not name asks for no page': { on: on => { on.pr(FIX + 1, [OTHER]); landed(on, [[PR, head(PR, 2)], [FIX + 1, head(FIX + 1)]], { heads: [head(PR, 1), head(PR, 2)] }); }, command: RECORD, calls: 3, wants: [PR] },
+  'red-first: a return at the head of a train itself asks for none of its members': { on: on => { landed(on, [[PR, head(PR, 2)]], { heads: [] }); }, command: RECORD.replace(head(PR, 3), TRAIN_HEAD), calls: 2, wants: [] },
+})) test(what, () => {
+  const on = world();
+  change(on);
+  const { error, before, asked } = ran(on, command);
+  assert.equal(error?.code ?? null, ends, error?.message);
+  assert.deepEqual(asked.filter((read, at) => asked.indexOf(read) !== at), [], 'nothing is asked for twice');
+  assert.deepEqual(asked.filter(Number.isInteger).sort(), wants);
+  assert.equal(before.length, most, before.join('\n'));
+});
+
+test('red-first: a journal folder kept for one picture of the board is read once, from the private store and with a public state branch', () => {
+  const on = world();
+  const docs = on.docs();
+  const planned = (board, issue, slice) => new Map(board).set(issue, state.assignGate(board.get(issue), { slice, role: 'G0', assignment: `g0-${issue}`, now: on.now() }));
+  const [one, two] = [planned(docs, TASK, 'more'), planned(planned(docs, TASK, 'more'), OTHER, null)];
+  const binding = { ...on.binding, state: { kind: 'branch', branch: state.STATE_BRANCH, path: state.STATE_PATH } };
+  for (const Store of [state.StateStore, state.BranchStateStore]) {
+    const reads = [];
+    const transport = Object.assign(Object.create(on.github), { request: (method, path, body) => { if (/journals?\b|^query journalTimes/.test(body?.query || path)) reads.push(path === 'graphql' ? Object.values(body.variables).filter(value => /issue-\d+$/.test(value)).map(value => Number(/\d+$/.exec(value)[0])) : path); return on.github.request(method, path, body); } });
+    const reader = new state.BoardFactsReader({ store: new Store({ transport, store: on.binding.store, binding, now: () => on.now() }), now: on.now(), folders: new Map() });
+    for (const board of [docs, one, two]) reader.facts(on.parent(), board);
+    assert.deepEqual([reads, [...reader.times.keys()]], [[[TASK], [OTHER]], [`${TASK}:g2-docs`, `${TASK}:g0-${TASK}`, `${OTHER}:g0-${OTHER}`]], Store.name);
+  }
+});
+
 // The break list. Each row is what GitHub holds or answers (`on` changes the board, `change` a joined answer), the command that
 // meets it, and the right answer, written before the code ran: the outcome, or the refusal's code. Every row runs with its reads
 // joined and with each read alone, and both leave the same document. `alone`: the joined
@@ -119,14 +162,14 @@ const part = (json, query, words, change) => {
 const commits = change => (json, query) => part(json, query, 'commit:', answer => { if (answer.commit) change(answer.commit); });
 const pulls = change => (json, query) => part(json, query, 'pull:', answer => { if (answer.pull) change(answer.pull); });
 const every = change => commits(commit => commit.associatedPullRequests.nodes.forEach(change));
-const landed = (on, members, { at = TRAIN_HEAD, merged = members } = {}) => {
+const landed = (on, members, { at = TRAIN_HEAD, merged = members, heads = merged.map(([, to]) => to) } = {}) => {
   const when = on.now();
   on.github.addPr(TRAIN, { head: at, merged: true, state: 'MERGED', mergedAt: when, contexts: [], branch: 'toolkit/train-950', body: trainBody(members) });
   on.github.commitPulls.set(at, [TRAIN]);
   for (const [number, to] of merged) {
     Object.assign(on.github.prs.get(number), { merged: true, state: 'MERGED', mergedAt: new Date(Date.parse(when) + 1000).toISOString() });
-    on.github.commitPulls.set(to, [TRAIN]);
   }
+  for (const to of heads) on.github.commitPulls.set(to, [TRAIN]);
 };
 const NEWEST = head(PR, 3);
 const ACCEPTED = 'RETIRED';
@@ -146,10 +189,16 @@ const PLACES = {
     ['its read failed: the call names an error beside its data', { change: json => { json.errors = [{ message: 'timeout' }]; }, right: ACCEPTED, alone: true }],
   ],
   'a pull request\'s page (pullAnswer)': [
-    ['plain: the answer is of another number', { on: world => landed(world, [[PR, NEWEST]]), change: pulls(node => { node.number += 1; }), right: ACCEPTED, alone: true }],
+    ['plain: the answer is of another number', { on: world => { listed(world, [PR]); landed(world, [[PR, NEWEST]]); }, change: pulls(node => { node.number += 1; }), right: ACCEPTED, alone: true }],
     ['a second one behind: a train with a member that did not land with it', { on: world => { other(world); landed(world, [[PR, NEWEST], [FIX, head(FIX)]], { merged: [[FIX, head(FIX)]] }); for (const turn of [1, 2, 3]) world.github.commitPulls.set(head(PR, turn), [TRAIN]); }, right: 'EVIDENCE_MISSING' }],
-    ['a second one open: merged says one thing and the state another', { on: world => landed(world, [[PR, NEWEST]]), change: pulls(node => { node.state = 'OPEN'; }), right: ACCEPTED, alone: true }],
+    ['a second one open: merged says one thing and the state another', { on: world => { listed(world, [PR]); landed(world, [[PR, NEWEST]]); }, change: pulls(node => { Object.assign(node, { state: 'CLOSED', mergedAt: null }); }), right: ACCEPTED, alone: true }],
     ['its read failed, joined and alone', { on: world => { landed(world, [[PR, NEWEST]]); world.github.intercept(call => (/\/pulls\/900$/.test(call.path) ? { status: 502, json: { message: 'bad gateway' } } : undefined)); }, right: 'GH_FAILED', alone: true }],
+  ],
+  'a read named once is not named again (PullReads ahead)': [
+    ['plain: the call that named the page brought no answer to it', { on: world => { listed(world, [PR]); landed(world, [[PR, NEWEST]]); }, change: pulls(node => { node.headRefOid = null; }), right: ACCEPTED, alone: true }],
+    ['a second one behind: the account was lost with its call, and another one opened the pull request', { on: world => { world.github.prs.get(PR).author = 'someone-else'; }, change: json => { json.data.r0.login = ''; }, right: 'EVIDENCE_MISSING' }],
+    ['a second one open: one page came with the lists, and the member of a train is named only after them', { on: world => { other(world); listed(world, [FIX]); landed(world, [[PR, NEWEST]]); }, right: ACCEPTED }],
+    ['its read failed: every joined call, and then the page alone', { change: () => 502, on: world => { listed(world, [PR]); landed(world, [[PR, NEWEST]]); world.github.intercept(call => (/\/pulls\/900$/.test(call.path) ? { status: 502, json: { message: 'bad gateway' } } : undefined)); }, right: 'GH_FAILED', alone: true }],
   ],
   'the rows of a train that need a page (JobHeads #rows)': [
     ['plain: the head was boarded', { on: world => landed(world, [[PR, NEWEST]]), right: ACCEPTED }],
@@ -178,9 +227,9 @@ for (const [place, rows] of Object.entries(PLACES)) {
         const on = world({ before: made => verdict(made, 'PASS') });
         on.ok(RECORD);
         on.change(TASK, doc => { const { pr_heads: _heads, ...rest } = doc.private; return { ...doc, prs: [], private: rest }; });
-        const stood = JSON.stringify(left(on));
         on.github.clock += 1000;
         change(on);
+        const stood = JSON.stringify(left(on));
         const { error, calls } = ran(on, consume('ACCEPT'), { alone: one, change: answer });
         const doc = left(on);
         if (error) assert.deepEqual(JSON.stringify({ ...doc, prs: [] }), JSON.stringify({ ...JSON.parse(stood), prs: [] }), 'a refusal writes nothing');

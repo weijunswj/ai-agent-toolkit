@@ -6306,7 +6306,7 @@ class BranchStateStore extends StateStore {
   listJournals(issue) { return this.private.listJournals(issue); }
   journalListings(issues) { return this.private.journalListings(issues); }
   readJournal(issue, name) { return this.private.readJournal(issue, name); }
-  journalTimes(wanted, saved) { return this.private.journalTimes(wanted, saved); }
+  journalTimes(...asked) { return this.private.journalTimes(...asked); }
   writeJournal(issue, name, next, options) { return this.private.writeJournal(issue, name, next, options); }
 
   sidecarDir(name) { return `${this.binding.store.path}private/${name}`; }

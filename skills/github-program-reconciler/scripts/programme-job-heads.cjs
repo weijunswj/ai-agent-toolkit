@@ -19,7 +19,7 @@ const isSha = value => typeof value === 'string' && /^[0-9a-f]{40}$/.test(value)
 // One pull request and its commits, read from GitHub's REST pages. `failure(response, what)` makes the error a failed
 // read throws.
 class PullReads {
-  #transport; #repository; #failure;
+  #transport; #repository; #failure; #named = new Set();
   constructor({ transport, repository, failure }) {
     this.#transport = transport;
     this.#repository = repository;
@@ -28,12 +28,14 @@ class PullReads {
 
   // The lists of `heads` and the pages of `numbers` a caller asks for next, in as few calls as they need
   // (programme-joined-reads.cjs); the signed-in account, which judges whose they are, rides along. The failure it prevents:
-  // a return asked for every head of its task in a call of its own, 74 on one task, before it saved anything.
+  // a return asked for every head of its task in a call of its own, 74 on one task, before it saved anything. Each read is
+  // named once: named again it would lose the answer that waits for it, and be made twice.
   ahead({ heads = [], numbers = [] }) {
     // Loaded here: hooks load this file and never read ahead.
     const { readAhead } = require('./programme-joined-reads.cjs');
-    const reads = [...heads.map(head => githubReads.commitPulls(this.#repository, head)), ...numbers.map(number => githubReads.pull(this.#repository, number))];
-    for (let at = 0; at < reads.length; at += AT_ONCE) readAhead(this.#transport, [...(at ? [] : [githubReads.user()]), ...reads.slice(at, at + AT_ONCE)]);
+    const once = reads => reads.filter(([, endpoint]) => !this.#named.has(endpoint) && this.#named.add(endpoint));
+    const reads = once([...heads.map(head => githubReads.commitPulls(this.#repository, head)), ...numbers.map(number => githubReads.pull(this.#repository, number))]);
+    for (let at = 0; at < reads.length; at += AT_ONCE) readAhead(this.#transport, [...once([githubReads.user()]), ...reads.slice(at, at + AT_ONCE)]);
   }
 
   // The page as GitHub gives it, null for no such pull request.
