@@ -1392,6 +1392,7 @@ test('break list of what stands before: a load behind a value, an operand or a s
     [UNSURE, 'the last of two names, the first with a value', 'missed', `let b = 1, z\n${QUOTED}; ${LOAD}`],
     [UNSURE, 'the same with var', 'missed', `var b = 1, z\n${QUOTED}; ${LOAD}`],
     [UNSURE, 'a variable named let, and a division on the line behind', 'followed', `if (a) let\nb\n/ 2; ${LOAD}; a / 1`],
+    [OPERAND, 'of behind a variable named using', 'followed', `for (using of /'/) { ${LOAD} }`],
     [OPERAND, 'of behind a variable named await', 'followed', `for (var await of /'/) { ${LOAD} }`],
     [OPERAND, 'of behind a variable named yield', 'followed', `for (var yield of /'/) { ${LOAD} }`],
     ...["import 'x'", "import b from 'x'", "import { b } from 'x'", "export { b } from 'x'", "export * as b from 'x'", "export * from 'x'"].map(before => [UNSURE, `${before} with no ;`, 'missed', `${before}\n${QUOTED}; ${LOAD}`]),
@@ -1404,7 +1405,7 @@ test('break list of what stands before: a load behind a value, an operand or a s
   }
   // The harmless twins: what cannot be read both ways, and a function named require.
   for (const source of ['class A { a = async function require(x) { return x; } }', 'class A { a = class extends class {} { require(x) { return x; } } }', "import x from 'x'; /'/.test('')", 'let b = 1, z; b\n/ 2 / 1', 'let b = 1\na, b / 2 / 1', 'f(); a, b\n/ 2 / 1', "a = 'x' / 2 / 1", "typeof 'x' / 2 / 1", 'x = typeof\n{ b: 1 }', 'let {\nb } = a', 'async function f() { await { b: 1 }; }', 'let b = 1\na, 2\n/ 3 / 1', 'let b = 1\na\n/ 2 / 1', `let z\n${QUOTED}`, 'for (const x of a) f(x)', 'function* g() { yield 1; }', 'async function f() { await a; }',
-    "1\n'x'\n/ 2 / 1", 'var aw\\u0061it = 4; aw\\u0061it / 2 / 1', 'let a = 1; b, c\n/ 2 / 1', 'let a = 1\n--a']) {
+    "1\n'x'\n/ 2 / 1", 'var aw\\u0061it = 4; aw\\u0061it / 2 / 1', 'let a = 1; b, c\n/ 2 / 1', 'let a = 1\n--a', 'a++\n{}', 'function* g() { yield ++{}.x }']) {
     assert.deepEqual(loadsAsWritten(source), [], source);
     assert.equal(seen(source), 'missed', source);
   }
