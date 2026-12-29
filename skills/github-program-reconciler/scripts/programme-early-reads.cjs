@@ -29,9 +29,9 @@ function atOpening(args, { transport, origin, binding, store, writes }) {
     ...(rows && Number.isInteger(args.issue) && args.confirm === undefined ? [PageWriter.pageRead(binding.repository, args.issue)] : [])]);
 }
 
-// Before a gate's start is judged: the task, the commit the whole board is read at, and for a new build the account.
+// Before a gate's start is judged: the task, the commit the whole board is read at, and for a build or fix round the account.
 function atStart({ transport, store }, { issue, role, forPr, successor }) {
-  const build = role === 'G1' && forPr === null && !successor;
+  const build = role === 'G1' && (forPr !== null || !successor);
   readAhead(transport, [...store.early.toRead('child', issue), ...store.early.toSnapshot(), ...(build ? [githubReads.user()] : [])]);
 }
 
