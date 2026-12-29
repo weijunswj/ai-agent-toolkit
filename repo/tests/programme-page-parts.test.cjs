@@ -466,7 +466,7 @@ for (const [what, by, line, act, since = page => page] of [
   ['words said anew', swap('Last words.', 'Final words.'), 'Final words.', COMPARED('Last words.')],
   ['a new row', row, '- [ ] New row', ADD_AGAIN],
   ['a new row with the words of a ticked one that was there all along', swap('- [ ] Bravo row\n', '- [ ] Bravo row\n- [ ] Alpha row\n'), '- [ ] Alpha row', ADD_AGAIN],
-  ['a new row, whose words a block that is new since holds ticked', row, '- [ ] New row', ADD_AGAIN, below(STATE, `\n${TRACE.replace(/\n/, '\n- [x] New row\n')}\n`)],
+  ['a new row, whose words a block that is new since holds ticked', row, '- [ ] New row', ADD_AGAIN, below(STATE, `\n${TRACE.replace(' -->\n', ' -->\n- [x] New row\n')}\n`)],
 ]) test(`a named line says what to do with it | ${what}`, () => {
   const { told } = play(CHARLIE, [{ does: TICKS, at: { 1: [swap('get lost.', 'get lost, says one.')], 2: [by] }, cut: 2 }, since, { does: TICKS }]);
   assert.ok(told.at(-1).split(/ (?=Last )/).some(part => part.includes(`"${line}"`) && part.includes(`". ${act}`)), told.at(-1));
