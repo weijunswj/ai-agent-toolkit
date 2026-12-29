@@ -399,9 +399,13 @@ class ReplacedEdit {
 // it found it (`first`). A run that writes, one that puts a drawn page's edits back, and one that was cut off are read by the same rules.
 class PageRun {
   constructor({ change = text => text, first = '', outside }) {
-    Object.assign(this, { first, outside, replaced: [], mine: [] });
+    Object.assign(this, { first, outside, replaced: [], mine: [], keys: new Map() });
+    const made = new Map();
     // What others changed is read with this change made, but not the numbers it gives rows: another row before it would move them.
-    this.through = text => { try { return (change.plain ?? change)(text); } catch { return text; } };
+    this.through = text => {
+      if (!made.has(text)) try { made.set(text, (change.plain ?? change)(text)); } catch { made.set(text, text); }
+      return made.get(text);
+    };
   }
 
   // Takes in the edits one write replaced, newest first as `between` gives them. Returns them as read, oldest first.
@@ -433,9 +437,9 @@ class PageRun {
   // went with somebody else's edit is not told of, and one that is on the page in another order is not lost.
   said(edit, edits) {
     const over = edits.findIndex(({ id }) => id === edit.over), made = edits.findIndex(({ text }, at) => at > over && text === edit.text), { pieces, from } = edit.plain;
-    const keys = new Map(), count = (text, key) => {
-      if (!keys.has(text)) keys.set(text, linesOf(this.through(text)).map(line => line.key));
-      return keys.get(text).filter(one => one === key).length;
+    const count = (text, key) => {
+      if (!this.keys.has(text)) this.keys.set(text, linesOf(this.through(text)).map(line => line.key));
+      return this.keys.get(text).filter(one => one === key).length;
     };
     const olds = piece => from.slice(piece.start, piece.end).filter(line => !blank(line)), news = piece => piece.lines.filter(line => !blank(line)), [gone, came] = [olds, news].map(some => pieces.flatMap(some));
     // A line with another in its place is not told of beside that one.
