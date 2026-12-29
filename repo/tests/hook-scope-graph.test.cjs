@@ -837,8 +837,8 @@ test('red-first: one check reads each file once, and the next check reads it aga
 });
 
 // The walk over the real hooks runs on every standing merge and in every hook pack merge row, so it
-// stays near the cost of a plain scan of the same files: 4 to 5 scans on a quiet computer, and up to 6.5 on a busy
-// one, where the walk loses more than the scan. A third of it is reading tokens, a third looking for loads in them.
+// stays near the cost of a plain scan of the same files: this test measures 5.4 to 6.1 scans on a quiet computer, and more
+// on a busy one (6.8 seen), where the walk loses more than the scan. A third of it is reading tokens, a third looking for loads in them.
 // Each measure weighs the two turn about, and the lowest of up to five counts: load only makes a walk look dearer.
 // A pass prints the scans it measured, so a change that eats the room shows before one turns this red.
 test('the hook graph walk over the real hooks stays within a few plain scans of the same files', t => {
