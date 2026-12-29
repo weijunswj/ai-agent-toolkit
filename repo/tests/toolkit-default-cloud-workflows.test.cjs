@@ -10,6 +10,7 @@ const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
 const { fetchedState } = require('./support/fetched-default-branch.cjs');
+const { BorrowedToolkit } = require('./support/borrowed-toolkit.cjs');
 const { spawnSync } = require('node:child_process');
 
 const ROOT = process.env.A2A_SOURCE_ROOT || path.resolve(__dirname, '../..');
@@ -74,18 +75,20 @@ test('the one list names every Toolkit cloud workflow, and turn-on, check and re
 // The copy proof re-renders a refresh at the Toolkit commit its pull request names. A commit from before
 // the push scan has no template for it: its render leaves that copy out instead of failing (a refresh
 // made there never wrote it), while any other source missing at a commit still fails.
-// Red before: the render at such a commit threw, so the merge hold's proof of that refresh failed.
+// Red before: the render at such a commit threw, so the merge hold's proof of that refresh failed. The two older
+// Toolkit commits are made here, without the templates that a058dc14a1 (6 Dec 2026) and 430047c5a3 (25 Oct 2026) added.
 test('a render at a Toolkit commit from before the push scan leaves that copy out; any other missing source still fails', t => {
-  const added = git(ROOT, ['log', '--diff-filter=A', '--format=%H', COMMIT, '--', 'skills/secure-ci-cd/templates/github-actions/personal-data-push.yml']).split('\n').pop();
-  assert.match(added, /^[0-9a-f]{40}$/, 'the Toolkit checkout holds the commit that added the push scan (a full clone)');
-  const before = git(ROOT, ['rev-parse', `${added}^`]);
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'default-cloud-toolkit-'));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const toolkit = new BorrowedToolkit(home, { from: ROOT }), template = name => `skills/secure-ci-cd/templates/github-actions/${name}.yml`;
+  const before = toolkit.commit('before the push scan', { files: { [template('personal-data-push')]: null } });
   const dir = repository(t);
-  const files = workflows.plan({ repo: dir, root: ROOT, commit: before }).rows.filter(row => row.id === 'personal-data-guard').map(row => row.file);
+  const files = workflows.plan({ repo: dir, root: toolkit.root, commit: before }).rows.filter(row => row.id === 'personal-data-guard').map(row => row.file);
   assert.deepEqual(files, [CHECK, SWEEP, SCRIPT, CONFIG]);
   assert.deepEqual(workflows.plan({ repo: dir, root: ROOT, commit: COMMIT }).rows.filter(row => row.id === 'personal-data-guard').map(row => row.file), GUARD_FILES);
   // Before the dependency auto-merge template existed, that copy has no such pass.
-  const older = git(ROOT, ['rev-parse', `${git(ROOT, ['log', '--diff-filter=A', '--format=%H', COMMIT, '--', 'skills/secure-ci-cd/templates/github-actions/dependency-auto-merge.yml']).split('\n').pop()}^`]);
-  assert.throws(() => workflows.plan({ repo: dir, root: ROOT, commit: older }), /is missing at Toolkit commit/);
+  const older = toolkit.commit('before dependency auto-merge', { files: { [template('personal-data-push')]: null, [template('dependency-auto-merge')]: null } });
+  assert.throws(() => workflows.plan({ repo: dir, root: toolkit.root, commit: older }), /dependency-auto-merge\.yml is missing at Toolkit commit/);
 });
 
 // Red on the parent: the check was silent for the guard and for dependency auto-merge.

@@ -4,7 +4,6 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { spawnSync } = require('node:child_process');
 const test = require('node:test');
 const ROOT = process.env.A2A_SOURCE_ROOT || path.resolve(__dirname, '../..');
 const state = require(path.join(ROOT, 'skills/github-program-reconciler/scripts/programme-state.cjs'));
@@ -346,12 +345,7 @@ test('PR discovery budget preserves existing history and reports incomplete with
 });
 
 test('reader compatibility: historical reader rejects additive v1 and safely holds v2; current reads v1',()=>{
-  const dir=temporary();
-  const archive=path.join(dir,'reader.tar');
-  const archived=spawnSync('git',['archive','69f4d3bda','-o',archive,'skills/github-program-reconciler'],{cwd:path.resolve(__dirname,'../..'),encoding:'utf8',windowsHide:true});
-  assert.equal(archived.status,0,archived.stderr);
-  const extracted=spawnSync('tar',['-xf',archive,'-C',dir],{encoding:'utf8',windowsHide:true}); assert.equal(extracted.status,0,extracted.stderr);
-  const old=require(path.join(dir,'skills/github-program-reconciler/scripts/programme-state.cjs'));
+  const old=require('./support/old-child-reader.cjs');
   const v1=old.newChild({repository:'example.test/app',outcome:{issue:2,class:'COMMITTED'}});
   assert.deepEqual(state.validateChild(v1),[]);
   const additive={...v1,prs:[],before_close:'ACTIVE',closed_by_sweep:true,added_by_sweep:true};

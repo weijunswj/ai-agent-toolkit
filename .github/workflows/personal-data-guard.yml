@@ -1,4 +1,4 @@
-# AI-AGENT-TOOLKIT:secure-ci-cd:WORKFLOW personal-data-guard sha256=91bb56ddc33c
+# AI-AGENT-TOOLKIT:secure-ci-cd:WORKFLOW personal-data-guard sha256=45267ea2c9ef
 name: Personal data guard
 
 # Fails when a pull request or a push to main adds an email address, a phone number or a WhatsApp number
@@ -33,7 +33,8 @@ concurrency:
 jobs:
   personal-data:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    # The job downloads the whole history, which can come slowly; the check itself gets 15 minutes.
+    timeout-minutes: 130
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -50,4 +51,5 @@ jobs:
           node-version: 22
 
       - name: Check for personal data
+        timeout-minutes: 15
         run: node .github/scripts/personal-data-guard.cjs ci

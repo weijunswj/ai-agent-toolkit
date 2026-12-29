@@ -44,6 +44,8 @@ test('the checkout copy leaves out the .tmp scratch folder and everything under 
   }
 });
 
+// Where the baseline may only shrink, the audit compares with the base commit. A clone of one commit has none, so there this
+// reads the skills alone; CI's gate runs the audit with the base (validate.yml), and the tests below hold the comparison.
 test('skill portability audit passes the published skill folders', () => {
   const result = runAudit(repoRoot);
   assert.equal(result.status, 0, result.stderr);

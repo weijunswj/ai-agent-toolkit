@@ -10,6 +10,8 @@
 //   unclaimed_ignores  the unclaimed-tests check's answers, { glob, tool?, reason } (unclaimed.cjs)
 //   setup              true when each test leg runs the repository's own setup composite action,
 //                      .github/actions/toolkit-test-setup, after checkout and Node; false for none
+//   history            how much of the history each test leg fetches: "whole" (also when the key is not
+//                      there) or "one-commit", for a repository whose tests make the old commits they read
 //   services           service containers for the Linux legs, by name: { image, ports?, env?, options? }
 //   secrets            names of repository secrets the legs' test step gets as environment values
 //   systems            the legs per system (linux, windows): named shards and one rest shard
@@ -32,8 +34,9 @@ const CONFIG_REL = '.github/toolkit-tests.json';
 const CONFIG_SCHEMA = 'toolkit-tests/v1';
 // The composite action a leg runs when `setup` is true; the repository owns it.
 const SETUP_ACTION = '.github/actions/toolkit-test-setup';
-const KEYS = Object.freeze(['budgets', 'description', 'durations_seconds', 'pieces', 'schema', 'secrets', 'services', 'setup', 'systems', 'unclaimed_ignores']);
-const OPTIONAL = new Set(['description', 'durations_seconds']);
+const KEYS = Object.freeze(['budgets', 'description', 'durations_seconds', 'history', 'pieces', 'schema', 'secrets', 'services', 'setup', 'systems', 'unclaimed_ignores']);
+const OPTIONAL = new Set(['description', 'durations_seconds', 'history']);
+const HISTORY = Object.freeze(['whole', 'one-commit']);
 const RUNNERS = Object.freeze(['generic', 'node-test', 'unittest']);
 const SERVICE_NAME = /^[a-z][a-z0-9-]{0,39}$/;
 const SERVICE_KEYS = new Set(['env', 'image', 'options', 'ports']);
@@ -105,6 +108,7 @@ function configErrors(config) {
   if (!Array.isArray(config.pieces) || !config.pieces.length) errors.push('pieces must be a non-empty list of runner pieces');
   else config.pieces.forEach((entry, index) => errors.push(...pieceErrors(entry, `piece ${index + 1}`)));
   if (Object.hasOwn(config, 'unclaimed_ignores')) errors.push(...ignoreErrors(config.unclaimed_ignores));
+  if (Object.hasOwn(config, 'history') && !HISTORY.includes(config.history)) errors.push(`history must be one of ${HISTORY.join(', ')}`);
   if (Object.hasOwn(config, 'setup') && typeof config.setup !== 'boolean') errors.push('setup must be true or false');
   if (Object.hasOwn(config, 'services')) errors.push(...serviceErrors(config.services));
   if (Object.hasOwn(config, 'secrets')) errors.push(...secretErrors(config.secrets));
