@@ -214,7 +214,7 @@ test('two writes to one page at once are both kept, whatever order their request
 
 test('three writers at once all keep their rows, and one that cannot tell which page an edit was made from says so', () => {
   const works = [writer => writer.write(30, change('add')(['Row from A'])), writer => writer.write(30, change('tick')(['second row'])), writer => writer.write(30, change('tick')(['third row']))];
-  let unsure = 0;
+  let unsure = 0, again = 0;
   for (let seed = 0; seed < 250; seed += 1) {
     const github = pages(), roll = dice(seed * 104729 + 1), all = works.map(work => stepped(github, work));
     for (let at = 0; at < 400 && all.some(writer => !writer.done); at += 1) { const open = all.filter(writer => !writer.done); open[seed ? Math.floor(roll() * open.length) % open.length : at % open.length].step(); }
@@ -225,11 +225,12 @@ test('three writers at once all keep their rows, and one that cannot tell which 
     // The same command again writes nothing more.
     const { PageWriter } = require(path.join(SCRIPTS, 'programme-row-write.cjs')), sent = writes(github).length;
     for (const work of failed) {
-      try { assert.equal(work(new PageWriter({ transport: github, repository, pause: () => {} })).outcome, 'NOOP', `order ${seed}`); } catch (error) { assert.match(error.message, /older page/, `order ${seed}`); }
+      try { assert.equal(work(new PageWriter({ transport: github, repository, pause: () => {} })).outcome, 'NOOP', `order ${seed}`); } catch (error) { assert.match(error.message, /it is not certain .* back with the edit of .*: "- \[ \] Row from A"\. Take it off again/, `order ${seed}`); again += 1; }
     }
     assert.equal(writes(github).length, sent, `order ${seed}`);
   }
   assert.ok(unsure < 100, `${unsure} of 750 writes were not proved`);
+  assert.ok(again < 3, `${again} of ${unsure} commands were still not certain when they ran again`);
 });
 
 test('running a finished command again later never brings an old page back', () => {
