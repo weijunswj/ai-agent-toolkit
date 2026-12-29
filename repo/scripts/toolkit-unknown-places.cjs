@@ -644,7 +644,6 @@ class UnknownPlaces {
       const read = name === ARGUMENT ? '[\\d@*]' : `${name}(?!\\w)`;
       return /^(?:for|select|set)$/.test(head) || TEXT_ONLY.test(head) || raw.includes('<<<') || new RegExp(`[^\\s'"]\\$\\{?${read}|\\$(?:${read}|\\{${read}\\})[^\\s'"]|\\$\\{${read}[^}]`).test(raw);
     };
-    if (!wild.size && !found.size) return '';
     // The names that the text of each part reads, and those outside quotes. Named failure (#2366 row 83): read anew for each way that the
     // loops fill one long command, they took 484 passes over it.
     const texts = new Map();

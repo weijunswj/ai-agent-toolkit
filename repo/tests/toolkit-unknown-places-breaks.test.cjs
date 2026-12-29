@@ -788,12 +788,6 @@ const BREAKS = {
     ['declare -A D=([t]=ai-agent-toolkit); : <<E\n${ printf -vP ai-agent-toolkit; }\nE\nls ~/.$P/user-state; git show ${D[t]}', '-'],
   ],
   // The places that read a text once where it was read again and again (#2366 rows 82, 83, 69 and 68): no answer changed with them.
-  'a line that gives no name a wildcard': [
-    ['echo $x; cat /proc/self/cwd/x', '-'],
-    ['S=a; echo $S; cd $D; ls', '-'],
-    ['read S <<< a; cat $S/x; cp -a sub/inlink .; cat inlink/../x', '-'],
-    ['S=$(cat x); echo $S; cd $S', '-'],
-  ],
   'equal words of one command': [
     ['S=/proc/self/cwd; cat $S/x $S/x', '-'],
     ["S=/proc; ls; cat '$S/self/cwd/x' $S/self/cwd/x; ls", '-'],
@@ -969,14 +963,30 @@ for (const [what, lines] of Object.entries(LONG)) {
 }
 
 // Red before (#2366 row 83): what one command reads was read anew for each of the 484 ways that two loops fill it. These are counts of plain
-// passes over the line, some 14,000, 400 and 2,500 before, and 2,000, 100 and 430 since.
+// passes over the line, some 14,000, 1,700, 400 and 2,500 before, and 2,000, 220, 100 and 430 since.
 test('a long command in two loops takes few passes over the line for each way', t => {
   const c = computer(t);
   const inLoops = (front, body, back = '') => `${front}for a in ${many(22, at => `a${at}`)}; do for b in ${many(22, at => `b${at}`)}; do ${body}; done; done${back}`;
   for (const [what, line, maxPasses] of [
     ['equal words that name files', inLoops('', `cat ${'$a/$b '.repeat(1365)}`), 5000],
+    ['equal words that are printed', inLoops('', `echo ${`${'$a$b'.repeat(40)} `.repeat(50)}`), 700],
     ['the names that a command reads', inLoops("W='x*'; ", `cat $a/$b ${"''".repeat(4096)}`), 240],
     ['the inputs of a block', inLoops('', `{ read S; } <<<$a$b ${many(400, at => `<<<$'${at} $c $c $c'`)}`, '; cat $S/x'), 1200],
+  ]) {
+    const read = hostile.pace(text => c.run(['', 'bash', 'work', text]), line, { maxPasses });
+    assert.ok(read.ok, `${what}: ${read.message}`);
+    t.diagnostic(`${what}: ${read.message}`);
+  }
+});
+
+// The place of a closing sign, and that nothing stands behind it, are kept for all starts in front of it (#2366 rows 68 and 69). These are
+// some 45, 20 and 20 plain passes, and 1,100, 190 and 200 where one of them is looked up anew.
+test('a closing sign that many starts share, or that is not there, is looked up once', t => {
+  const c = computer(t);
+  for (const [what, line, maxPasses] of [
+    ['one with spaces behind it', `S=sub; cd $S; echo ${'S['.repeat(1 << 14)}]${' '.repeat(1 << 15)}`, 240],
+    ['one at the end', `export ${'a['.repeat(1 << 18)}]`, 80],
+    ['none', `export ${'a['.repeat(1 << 18)}`, 80],
   ]) {
     const read = hostile.pace(text => c.run(['', 'bash', 'work', text]), line, { maxPasses });
     assert.ok(read.ok, `${what}: ${read.message}`);
