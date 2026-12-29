@@ -388,9 +388,9 @@ function parseValidationWorkflowSteps(source, jobName = 'validate') {
 // Every job of a validation workflow (Validate: the route job, clock-ahead and hook-pack jobs, the
 // issue-closure check, the gate and the validate job; Toolkit Tests: the route job, the legs, the
 // tests-gate and the tests job) checks out the event's full history before its validation floor, or only
-// the commit it runs in a short job, which reads no history (checkout-fetch-limit.test.cjs proves that).
+// the commit it runs where it reads no history (checkout-fetch-limit.test.cjs proves that).
 // requiredJob: the workflow's required check, which must be there.
-const ONE_COMMIT_JOBS = new Set(['route', 'issue-closure', 'tests', 'validate']);
+const ONE_COMMIT_JOBS = new Set(['route', 'hook-pack', 'hook-pack-windows', 'issue-closure', 'tests-gate', 'tests', 'validate']);
 function validationWorkflowCheckoutErrors(source, requiredJob = 'validate') {
   const names = workflowJobNames(source);
   if (!names.length) return ['missing jobs section'];
@@ -759,11 +759,11 @@ test('every validation job fetches the history it reads before its own validatio
 });
 
 test('validation workflow checkout regressions reject missing, shallow, misplaced, overridden, or bypassed acquisition', () => {
-  // Each mutation covers, in Validate, the route job, the first test job, the closure backstop, the
+  // Each mutation covers, in Validate, the route job, the first test job, the hook packs, the closure backstop, the
   // gate and the aggregate validator, and in Toolkit Tests, its route job, a leg, the tests-gate and the
   // required tests job.
   const targets = [];
-  const jobsToMutate = { validate: ['tests-clock-ahead', 'issue-closure', 'gate', 'validate'], tests: ['tests-linux', 'tests-gate', 'tests'] };
+  const jobsToMutate = { validate: ['tests-clock-ahead', 'hook-pack', 'hook-pack-windows', 'issue-closure', 'gate', 'validate'], tests: ['tests-linux', 'tests-gate', 'tests'] };
   for (const { relPath, required } of VALIDATION_WORKFLOWS) {
     const full = readText(relPath);
     targets.push([`${relPath} first job`, '', full, required]);
