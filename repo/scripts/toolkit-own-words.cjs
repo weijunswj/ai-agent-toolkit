@@ -246,5 +246,7 @@ function isBlank(words) {
 const orders = text => ORDERS.test(text);
 const opens = text => OPENS.test(text);
 const minds = text => DUTY.test(text);
+// Whether a sentence is a plain statement, with nothing in it for the owner to do, answer or know by heart.
+const tellsOnly = sentence => !sentence.includes('?') && isStatement(sentence.replace(/[.!]\W*$/, ''));
 
-module.exports = Object.freeze({ headingKind, instructs, isAfterList, isBlank, isOwnWords, mayAsk, minds, opens, orders, unmarked });
+module.exports = Object.freeze({ headingKind, instructs, isAfterList, isBlank, isOwnWords, mayAsk, minds, opens, orders, tellsOnly, unmarked });

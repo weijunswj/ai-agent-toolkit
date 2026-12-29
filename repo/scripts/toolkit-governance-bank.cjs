@@ -310,6 +310,17 @@ function changedParts(before, now) {
   return [...Object.keys(now).filter(name => before[name] !== now[name]), ...Object.keys(before).filter(name => !Object.hasOwn(now, name))];
 }
 
+// When what a note shows asks nothing any more: 'shown', a table that asked no question, or 'enabled', a step of turning
+// governance on, once it is on. A note without the mark, as an older Toolkit wrote it, asks.
+const OVER_WHEN = Object.freeze(['shown', 'enabled']);
+// Whether a note (`entry`) asks nothing now. `stateOf()` reads the governance state here; one that cannot be read, or that
+// is another repository's, settles nothing. The failure it prevents: a table shown in the night asked nothing, yet it counted
+// as an open question, so the owner's "A" to the one question they had was held back (#1808 row 369).
+function overNow(entry, stateOf) {
+  if (entry?.over_when !== 'enabled') return entry?.over_when === 'shown';
+  try { const state = stateOf(); return state.state === 'ENABLED' && state.repository_id === entry.repository_id; } catch { return false; }
+}
+
 class BankTickets {
   #file; #now; #words;
 
@@ -360,12 +371,13 @@ class BankTickets {
   // replaces an older one and drops any live ticket of the session, so a ticket always answers what
   // was shown last. `used` notes that an answer to it was already used. `parts` ({ part name: short
   // hash }, see shownParts) lets a reply to something that changed since name what changed. `read` ({ mark, at }) is from
-  // when it was read, so a reply is told what other answers wrote since (toolkit-governance-written.cjs).
-  shown(sessionId, { epoch, repositoryMark = null, repositoryId, root, bankReference: reference, used = false, parts = null, read = null }) {
+  // when it was read, so a reply is told what other answers wrote since (toolkit-governance-written.cjs). `overWhen` says
+  // when it asks nothing any more (overNow).
+  shown(sessionId, { epoch, repositoryMark = null, repositoryId, root, bankReference: reference, used = false, parts = null, read = null, overWhen = null }) {
     if (typeof sessionId !== 'string' || sessionId === '' || !EPOCH.test(String(epoch))) return false;
     const data = this.#read();
     data.shown[sessionId] = {
-      epoch, repository_mark: repositoryMark, repository_id: repositoryId, root, bank_reference: reference, ...(validParts(parts) ? { shown_parts: parts } : {}), ...(used ? { used: true } : {}),
+      epoch, repository_mark: repositoryMark, repository_id: repositoryId, root, bank_reference: reference, ...(validParts(parts) ? { shown_parts: parts } : {}), ...(used ? { used: true } : {}), ...(OVER_WHEN.includes(overWhen) ? { over_when: overWhen } : {}),
       read: read || { mark: this.#words.mark(repositoryId), at: this.#now().toISOString() }, at: this.#now().toISOString(),
     };
     delete data.tickets[sessionId];
@@ -464,7 +476,7 @@ class BankTickets {
     if (!this.#fresh(entry, late ? LATE_MS : MAX_AGE_MS) || entry.epoch !== epoch) return null;
     const ticket = crypto.randomBytes(16).toString('hex');
     delete data.shown[sessionId];
-    data.tickets[sessionId] = { hash: hash(ticket), epoch, repository_mark: entry.repository_mark ?? null, repository_id: entry.repository_id, root: entry.root, bank_reference: entry.bank_reference, ...(validParts(entry.shown_parts) ? { shown_parts: entry.shown_parts } : {}), ...(entry.used === true ? { used: true } : {}), ...(sender ? { sender } : {}), read: entry.read, words: this.#words.mark(entry.repository_id), shown_at: entry.at, at: this.#now().toISOString() };
+    data.tickets[sessionId] = { hash: hash(ticket), epoch, repository_mark: entry.repository_mark ?? null, repository_id: entry.repository_id, root: entry.root, bank_reference: entry.bank_reference, ...(validParts(entry.shown_parts) ? { shown_parts: entry.shown_parts } : {}), ...(entry.used === true ? { used: true } : {}), ...(entry.over_when ? { over_when: entry.over_when } : {}), ...(sender ? { sender } : {}), read: entry.read, words: this.#words.mark(entry.repository_id), shown_at: entry.at, at: this.#now().toISOString() };
     this.#save(data);
     return ticket;
   }
@@ -491,10 +503,11 @@ class BankTickets {
   // After the owner's reply was sent with its ticket (`entry`, from take), notes the same questions
   // again for the same run, repository mark and repository, so the owner's next own reply answers them
   // the same way, with a new one-use ticket, and they are not shown again. `bankReference` names what
-  // that reply now answers. `used` is true once an answer was used, and stays true for the replies after it.
-  rearm(sessionId, entry, { bankReference: reference, used = false, parts = null, read = entry?.read }) {
+  // that reply now answers. `used` is true once an answer was used, and stays true for the replies after it. `overWhen`
+  // stays only while the reference does: another one may ask something new.
+  rearm(sessionId, entry, { bankReference: reference, used = false, parts = null, read = entry?.read, overWhen = null }) {
     if (!entry || typeof entry !== 'object') return false;
-    return this.shown(sessionId, { epoch: entry.epoch, repositoryMark: entry.repository_mark ?? null, repositoryId: entry.repository_id, root: entry.root, bankReference: reference, used: used || entry.used === true, parts, read });
+    return this.shown(sessionId, { epoch: entry.epoch, repositoryMark: entry.repository_mark ?? null, repositoryId: entry.repository_id, root: entry.root, bankReference: reference, used: used || entry.used === true, parts, read, overWhen: overWhen || (reference === entry.bank_reference ? entry.over_when : null) });
   }
 
   // Notes that the owner asked for the questions or the table in this run (they typed toolkit governance), so the
@@ -635,6 +648,6 @@ function removeTicketCommand(text, sessionId, tickets) {
 }
 
 module.exports = Object.freeze({
-  APP_NAMES, BANK_HOST, BEHIND_NOTE, REMOVE_QUESTION, REMOVE_TURN_OFF, SENDER_REFUSED, STILL_PREFIX, TICKETS_BASENAME, UNHEARD_REPLY, BankTickets, governanceBankSpecs, bankReference, shownParts, changedParts,
+  overNow, APP_NAMES, BANK_HOST, BEHIND_NOTE, REMOVE_QUESTION, REMOVE_TURN_OFF, SENDER_REFUSED, STILL_PREFIX, TICKETS_BASENAME, UNHEARD_REPLY, BankTickets, governanceBankSpecs, bankReference, shownParts, changedParts,
   agentsAfterAnswer, agentsAfterTurnOff, agentsAfterTurnOn, agentsHeld, agentsJourney, agentsMerge, MERGE_TICKET, agentsStill, agentsSummary, agentsWait, bankTicketContext, bankTicketCommand, removeReference, removeTicketCommand,
 });

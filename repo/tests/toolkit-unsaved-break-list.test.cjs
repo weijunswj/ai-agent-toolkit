@@ -14,7 +14,8 @@ const test = require('node:test');
 const { skipsChecks } = require('../../skills/github-program-reconciler/scripts/required-checks.cjs');
 const { finishOf } = require('../scripts/toolkit-owed-checks-done.cjs');
 const { movedHeads, sayOnlySaved } = require('../scripts/toolkit-owed-landing-items.cjs');
-const { factsOf, layout } = require('../scripts/toolkit-needs-you-merge.cjs');
+const { notReady } = require('../scripts/toolkit-needs-you-merge.cjs');
+const { factsOf } = require('../scripts/toolkit-needs-you-merge-print.cjs');
 const checkpoint = require('../../skills/github-program-reconciler/scripts/programme-checkpoint.cjs');
 const hook = require('../scripts/toolkit-programme-checkpoint-hook.cjs');
 const { UnsavedBuilds, UnsavedWork, memoryOf } = require('../scripts/toolkit-unsaved-work.cjs');
@@ -183,15 +184,15 @@ check('handed over and ready for review', [
 ]);
 
 const run = (name, conclusion) => ({ __typename: 'CheckRun', name, status: conclusion ? 'COMPLETED' : 'IN_PROGRESS', conclusion, startedAt: '2026-12-26T00:00:00Z' });
-function checksLine(message, nodes) {
+function reasonsFor(message, nodes) {
   const merge = { repository: 'example/app', pr: 5, sha: HEAD };
-  const facts = factsOf(merge, skipsChecks, () => ({ repository: { pullRequest: { title: 'Work', body: '', headRefOid: HEAD, baseRefName: 'main' }, object: { message, statusCheckRollup: nodes && { contexts: { totalCount: nodes.length, nodes } } } } }));
-  return /\*\*Checks:\*\* (.*)/.exec(layout(merge, { facts }))[1];
+  const facts = factsOf(merge, () => ({ repository: { pullRequest: { title: 'Work', body: '', headRefOid: HEAD, baseRefName: 'main' }, object: { message, statusCheckRollup: nodes && { contexts: { totalCount: nodes.length, nodes } } } } }));
+  return notReady(facts).join('; ');
 }
-const NOT_ASKED = 'None were asked for at this commit, which is only a save, so it is not ready to land';
-check('the merge item\'s checks', [
-  ['another app\'s all passed', () => checksLine('Save [skip ci]', [run('scan', 'SUCCESS')]), `${NOT_ASKED} on ${HEAD}.`],
-  ['one of another app\'s failed', () => checksLine('Save [skip ci]', [run('scan', 'SUCCESS'), run('lint', 'FAILURE')]), `${NOT_ASKED}; failed all the same: "lint" on ${HEAD}.`],
-  ['one still runs', () => checksLine('Save [skip ci]', [run('scan', null)]), `${NOT_ASKED} on ${HEAD}.`],
-  ['none were read', () => checksLine('Save [skip ci]', null), `${NOT_ASKED} on ${HEAD}.`],
+const NOT_ASKED = 'no checks were asked for at this commit, which is only a save';
+check('a save is no merge for the owner', [
+  ['another app\'s all passed', () => reasonsFor('Save [skip ci]', [run('scan', 'SUCCESS')]), NOT_ASKED],
+  ['one of another app\'s failed', () => reasonsFor('Save [skip ci]', [run('scan', 'SUCCESS'), run('lint', 'FAILURE')]), NOT_ASKED],
+  ['one still runs', () => reasonsFor('Save [skip ci]', [run('scan', null)]), NOT_ASKED],
+  ['none were read', () => reasonsFor('Save [skip ci]', null), NOT_ASKED],
 ]);
