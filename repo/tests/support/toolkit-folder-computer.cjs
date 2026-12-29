@@ -33,6 +33,9 @@ function computer(t) {
   fs.symlinkSync(home, path.join(work, 'uplink'), 'junction');
   fs.symlinkSync(path.join(toolkit, 'env'), path.join(work, 'sub', 'inlink'), 'junction');
   fs.symlinkSync(path.join(toolkit, 'env'), path.join(work, 'sub', 'to link'), 'junction');
+  // With a space that is not the plain one, in a folder of its own: next to other files, it makes a plain `ls *.md` there one that is refused.
+  fs.mkdirSync(path.join(work, 'spaced'));
+  fs.symlinkSync(path.join(toolkit, 'env'), path.join(work, 'spaced', 'to\u00a0link'), 'junction');
   fs.symlinkSync(path.join(root, 'far', 'deep'), path.join(work, 'sub', 'away'), 'junction');
   fs.symlinkSync(home, path.join(work, 'clean', 'again', 'again', 'again'), 'junction');
   fs.symlinkSync(home, path.join(root, 'far', 'deep', 'UpLink'), 'junction');
