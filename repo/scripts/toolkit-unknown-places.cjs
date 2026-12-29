@@ -562,10 +562,8 @@ class UnknownPlaces {
     // names above. Named failure: asked for each `read` and each name anew, 6,000 names and 6,000 inputs ended the hook.
     const last = { wild: -1, finds: -1, reads: new Map(), known: -1 };
     if (this.#commands.some(({ head }) => FILLS.test(head))) {
-      const judged = new Set();
-      for (const [at, { part }] of this.#feeds.entries()) {
-        if (judged.has(part)) continue;
-        judged.add(part);
+      // All ways of one part stand together, so any of them says where it stands.
+      for (const [part, at] of new Map(this.#feeds.map(({ part }, at) => [part, at]))) {
         for (const value of new Set(this.#inputsOf(part, /<<</g))) {
           const input = this.#judge([value, ''], targets);
           if (input.wild) last.wild = at;
@@ -627,8 +625,8 @@ class UnknownPlaces {
   #given({ part, words, set, head }, targets) {
     const own = this.#text.startsWith(part.raw, part.at);
     if (FILLS.test(head)) {
-      const put = new Set(words.slice(1).flatMap(word => /^-\w*a(\w+)$|^([A-Za-z_]\w*)$/.exec(word.text)?.slice(1).filter(Boolean) ?? []));
-      const names = put.size ? [...put] : ['REPLY', 'MAPFILE'];
+      const put = words.slice(1).flatMap(word => /^-\w*a(\w+)$|^([A-Za-z_]\w*)$/.exec(word.text)?.slice(1).filter(Boolean) ?? []);
+      const names = put.length ? put : ['REPLY', 'MAPFILE'];
       const values = this.#inputsOf(part, /<<<|<\s*<\s*$/g);
       return [values ? { names, values } : { names, from: this.#fedFrom(part) }];
     }

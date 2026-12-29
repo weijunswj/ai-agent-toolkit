@@ -16,6 +16,7 @@ const hostile = require('./support/hostile-inputs.cjs');
 const ROOT = process.platform === 'win32' ? '-' : '+';
 const many = (length, item) => Array.from({ length }, (_, at) => item(at)).join(' ');
 const deep = names => 'a/'.repeat(names);
+const NO_BREAK_SPACE = String.fromCodePoint(0xa0);
 // By place: [line, the answer before the change that brought it, today's where it is not a refusal]. `-` is refused, `+` runs.
 const BREAKS = {
   'an `&` that belongs to a redirection': [
@@ -238,6 +239,8 @@ const BREAKS = {
     ['P=$(cat x); cd /usr && $P && cd usr && cd .. && cat proc/self/cwd/x', '+'],
   ],
   'a value read as a command with its words': [
+    // The value may be empty, so its first word is no move that is sure (#2366 row 82).
+    ['false && P="cd /tmp/a/b"; cd /usr && $P && cd ..', '-'],
     ['P="cd /proc/self"; $P && cat cwd/x', '+'],
     ['P="cd .."; ls; cd /usr; $P 2>/dev/null; cat proc/self/cwd/x', '+'],
     ['P="env cd .."; Q="cd .."; cd /usr; $P; $Q; cat proc/self/cwd/x', '+'],
@@ -293,6 +296,8 @@ const BREAKS = {
     ['H=([a]=sub [b]=inlink); read P < t; S=1; S+=$P; cat $S/$(basename x)/z; git show ${H[a]}', '-'],
   ],
   'the parts of a word between its spaces': [
+    // A name with a space that is not the plain one (#2366 row 82).
+    [`H=([a]=to [b]=link); cat "sub/\${H[a]}${NO_BREAK_SPACE}\${H[b]}/x"`, '-'],
     ['H=([a]=sub/to [b]=link [c]=3 [d]=4 [e]=5 [f]=6); cat "${H[a]} ${H[b]}"', '-'],
     ['H=([a]=sub/to [b]=link/x [c]=3 [d]=4 [e]=5 [f]=6); cat "${H[a]} ${H[b]}${H[c]}${H[c]}${H[c]}${H[c]}"', '-'],
     ['H=([a]=sub/to [b]=link/x [c]=3 [d]=4 [e]=5 [f]=6); cat "${H[a]}${H[c]}${H[c]} ${H[b]}${H[c]}${H[c]}"', '-'],
@@ -800,6 +805,8 @@ const TWINS = [
   `{ read S; cat "$S/x"; } <<< a <<< 'inl*'`,
   `{ sh; } <<< 'ls' <<< 'ls clean'`,
   `{ read S; cat $S/x; } <<< a; echo 'inl*'`,
+  // An input in front of what reads, and one that a shell does not read, since it has its own (#2366 row 82).
+  "{ ls; } <<< 'inl*'; read S; cat $S/x", "{ ls; } <<< 'cat /proc/self/cwd/x'; sh", "for f in a; do bash <<< 'ls'; done <<< 'cat /proc/self/cwd/x'",
   // The words behind a script are its own, and none is a script of its own.
   "sh -c 'ls' a sh -c 'cd x'; ls", "sh -c '. ./f' a sh -c 'cd x'; ls", `sh -c "sh -c 'ls' a sh -c 'cd x'"; ls`,
   // A function that nothing before the value may call.
