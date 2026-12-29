@@ -277,6 +277,9 @@ const twoNotes = all(swap('Rows get lost.\n', 'Rows get lost.\n\nA new note.\n')
 const drawFirst = page => `${NAV}\n\n# TASK\n\n${page.replace('Task words.\n\n', '')}\n${STATE}\n\nTask words.\n`;
 const show = body => plain(body).replace(/^<!-- \S+:BEGIN (\w+)[^]*?:END \1 -->$/gm, '[$1]').split('\n').filter(line => line.trim()).join(' / ');
 const RIGHT = '## WHY / Rows get lost. / ## DONE WHEN / - [x] Alpha row / - [ ] Bravo row / - [ ] New row / [STATE] / Last words.', NO_ROW = RIGHT.replace(' / - [ ] New row', '');
+// A row put on between a tick and its taking off: a page without that row reads as made by hand, or as a page from before it.
+const TWO_WAYS = [swap('- [ ] Bravo', '- [x] Bravo'), swap('Bravo row\n', `Bravo row\n${NEW}`), swap('- [x] Bravo', '- [ ] Bravo')];
+const more = swap('Rows get lost.\n', 'Rows get lost.\n\nMore words.\n');
 const BREAKS = {
   'a heading above a block the other page has not: the row stays in its section': [UNDRAWN, [{ does: TICKS, at: { 1: [row], 2: [drawFirst] } }], ['DONE'], '# TASK / ## WHY / Rows get lost. / ## DONE WHEN / - [x] Alpha row / - [ ] Bravo row / - [ ] New row / Task words.'],
   'a block that changed places tells no side: the row goes by the rest': [`${SPLIT}\n${TRACE}\n`, [{ does: TICKS, at: { 1: [all(swap(`\n${TRACE}\n`, ''), swap(STATE, `${TRACE}\n\n${STATE}`)), row] } }], ['DONE'], RIGHT.replace('[STATE]', '[TRACE] / [STATE]')],
@@ -308,7 +311,10 @@ const BREAKS = {
   'a note taken off by hand after a whole run, in an edit whose text was removed since: nothing to name': [SPLIT, [{ does: TICKS, at: { 1: [row] } }, end, oneNote, swap('Last words.', 'Last words!'), { textless: 1 }, { does: TICKS }], ['DONE', 'NOOP'], RIGHT.replace('words.', 'words!')],
   'a note taken off by hand before the command came, in an edit whose text was removed since: nothing to name': [SPLIT, [end, oneNote, swap('Last words.', 'Last words!'), { textless: 1 }, { does: TICKS }, { does: TICKS }], ['DONE', 'NOOP'], NO_ROW.replace('words.', 'words!')],
   'of two lost lines, one put on again and taken off by hand: only the other is named': [SPLIT, [{ does: TICKS, at: { 1: [swap('Rows get lost.\n', 'Rows get lost.\n\nMore words.\n')], 2: [all(row, end)] }, cut: 2 }, end, swap('Last words.', 'Last words!'), oneNote, { does: TICKS }], ['cut off', 'BODY_MOVED'], NO_ROW.replace('lost. /', 'lost. / More words. /').replace('Last words.', 'Last words!'), ['"- [ ] New row"']],
-  'a row taken off by hand, which may as well be a page from before that row: it is back with the command\'s write, and named': [SPLIT, [swap('- [ ] Bravo', '- [x] Bravo'), swap('Bravo row\n', `Bravo row\n${NEW}`), swap('- [x] Bravo', '- [ ] Bravo'), { does: TICKS, at: { 1: [noRow] }, cut: 1 }, { does: TICKS }], ['cut off', 'BODY_MOVED'], RIGHT, ['"- [ ] New row"']],
+  'a row taken off by hand, which may as well be a page from before that row: it is back with the command\'s write, and named': [SPLIT, [...TWO_WAYS, { does: TICKS, at: { 1: [noRow] }, cut: 1 }, { does: TICKS }], ['cut off', 'BODY_MOVED'], RIGHT, ['"- [ ] New row"']],
+  'the same, and somebody edits the page before the command runs again: still named': [SPLIT, [...TWO_WAYS, { does: TICKS, at: { 1: [noRow] }, cut: 1 }, swap('Last words.', 'Last words!'), { does: TICKS }], ['cut off', 'BODY_MOVED'], RIGHT.replace('words.', 'words!'), ['"- [ ] New row"']],
+  'an edit that takes a tick off and puts an older note back, right under the newest edit: named': [SPLIT, [more, all(swap('\nMore words.\n', ''), end), all(oneNote, swap('- [ ] Bravo', '- [x] Bravo')), more, { does: TICKS, at: { 1: [all(swap('- [x] Bravo', '- [ ] Bravo'), end)] }, cut: 1 }, { does: TICKS }], ['cut off', 'BODY_MOVED'], NO_ROW.replace('lost. /', 'lost. / More words. /').replace('[ ] Bravo', '[x] Bravo'), ['"- [ ] Bravo row"', '"A new note."']],
+  'a row, then another command\'s older page without it, both put back by a whole run: nothing to name once somebody has edited the page since': [SPLIT, [{ does: TICKS, at: { 1: [row, all(noRow, end)] } }, swap('Last words.', 'Last words!'), { does: TICKS }], ['BODY_MOVED', 'NOOP'], `${RIGHT.replace('words.', 'words!')} / A new note.`],
   'one note lost in two places: named once, with how often': [SPLIT, [{ does: TICKS, at: { 1: [row], 2: [twoNotes] }, cut: 2 }, { does: TICKS }], ['cut off', 'BODY_MOVED'], RIGHT, ['"A new note." (2 times)']],
   'blank lines that the second write took off: no words are lost, so nothing is named': [SPLIT, [{ does: TICKS, at: { 1: [below(STATE, `\n${STATE}\n`)], 2: [swap('get lost.\n', 'get lost.\n\n')] }, cut: 2 }, swap('Last words', 'Final words'), { does: TICKS }], ['cut off', 'NOOP'], NO_ROW.replace('[STATE] / Last', '[STATE] / [STATE] / Final')],
   'an edit long before the write that replaced it, as on a computer at full load: put back': [SPLIT, [{ does: TICKS, at: { 1: [row] }, slow: 20000, cut: 1 }, { does: TICKS }], ['cut off', 'DONE'], RIGHT],
@@ -383,6 +389,12 @@ for (const [place, [page, moves, says, right, named = [], both = false]] of Obje
   const wanted = how.behind ? [...rows.slice(0, last + 1), echo, ...rows.slice(last + 1)].join(' / ') : how.second ? right.replace('Rows get lost.', 'Rows get lost, says a person.') : right;
   const played = play(page, moves, how), told = how.second && both;
   assert.deepEqual({ said: played.said, page: played.page, named: played.named }, { said: [...says, ...(how.behind ? ['DONE'] : [])], page: told ? right : wanted, named: told ? [...named, '"Rows get lost, says a person."'] : named });
+});
+// Seen in three commands at once: what a later write of a run replaced is often another command's older page, which nobody has to look at.
+test('a row taken off while a run waits, which its later write put back: nothing to name once somebody has edited the page since', () => {
+  const other = swap('Alpha row\n', 'Alpha row\n- [ ] Other row\n'), noOther = swap('- [ ] Other row\n', '');
+  const { said, page, named } = play(SPLIT, [all(row, swap('- [ ] Bravo', '- [x] Bravo')), all(noRow, swap('- [x] Bravo', '- [ ] Bravo')), { does: TICKS, at: { 1: [end], 2: [row, noOther] }, waits: [other] }, swap('Last words.', 'Last words!'), { does: TICKS }], { failed: true });
+  assert.deepEqual({ said, page, named }, { said: ['BODY_MOVED', 'NOOP'], page: `${RIGHT.replace('words.', 'words!').replace('Alpha row /', 'Alpha row / - [ ] Other row /')} / A new note.`, named: [] });
 });
 
 // ---- A page nobody may write on ----
