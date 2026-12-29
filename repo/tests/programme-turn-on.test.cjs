@@ -5,34 +5,8 @@
 // governance App wherever the App is set up, before its first comment too (programme-sweep-app.cjs).
 
 const assert = require('node:assert/strict');
-const path = require('node:path');
 const test = require('node:test');
-const ROOT = process.env.A2A_SOURCE_ROOT || path.resolve(__dirname, '../..');
-const state = require(path.join(ROOT, 'skills/github-program-reconciler/scripts/programme-state.cjs'));
-const { CHILD_REOPEN_READERS_SINCE } = require(path.join(ROOT, 'skills/github-program-reconciler/scripts/programme-readers.cjs'));
-const { fixture } = require('./support/programme-net-fixture.cjs');
-const { pageFixture } = require('./support/programme-page-fixture.cjs');
-
-const HOUR = 3600 * 1000;
-const at = (time, hours) => new Date(Date.parse(time) + hours * HOUR).toISOString();
-const unticked = '## DONE WHEN\n- [ ] the first row\n- [ ] the second row\n';
-const done = doc => Object.assign(doc, { lifecycle: 'DONE', closed_by_sweep: true });
-const ON = '2026-10-20T08:00:30.000Z';
-
-// A programme whose tasks closed as completed at the given times ({ issue: closed_at }) with every row unticked, in a
-// repository whose programme file has the given versions (oldest first; see FakeGitHub addProgrammeVersion).
-function closedTasks(closes, versions = [{ pr: 300, at: ON }]) {
-  const numbers = Object.keys(closes).map(Number);
-  const fx = fixture(numbers.map(issue => ({ issue, state: 'closed', body: unticked, doc: done })), { minToolkit: CHILD_REOPEN_READERS_SINCE });
-  for (const issue of numbers) Object.assign(fx.github.issues.get(issue), { state_reason: 'completed', closed_at: closes[issue] });
-  fx.github.programmeVersions = [];
-  for (const version of versions) fx.github.addProgrammeVersion(version);
-  fx.stateOf = issue => fx.github.issues.get(issue).state;
-  fx.notices = issue => fx.github.commentsOf(issue).filter(comment => comment.body.startsWith('<!-- toolkit-child-reopen:')).length;
-  fx.historyReads = () => fx.github.calls.filter(call => call.path === 'graphql' && call.body.query.includes('programmeFileHistory')).length;
-  fx.listed = issue => fx.open('CLOSED_ROWS_UNTICKED', issue);
-  return fx;
-}
+const { BOT, NOW, ON, at, closedTasks, newPage, state } = require('./support/programme-turn-on-fixture.cjs');
 
 test('row 91: a task closed before governance was turned on is listed and stays closed; one closed after reopens', () => {
   const fx = closedTasks({ 316: at(ON, -24 * 30), 375: at(ON, -1), 380: at(ON, 1) });
@@ -46,21 +20,6 @@ test('row 91: a task closed before governance was turned on is listed and stays 
   assert.equal(fx.notices(380), 1);
 });
 
-// The programme page of a repository whose sweep App is set up and has posted nothing, with finished rows to archive.
-const NOW = '2026-11-09T00:00:00.000Z';
-const BOT = 'toolkit-bot[bot]';
-function newPage({ app = { at: at(NOW, -1), last: null }, ...options } = {}) {
-  const f = pageFixture(state, { count: 6, groups: ['RETIRED', 'QUEUED'], hand: '# Programme\n\nKept.\n', ...options });
-  if (app) f.github.setUpSweepApp(app);
-  f.local = (extra = {}) => { f.github.login = 'owner'; return f.make(extra).run({ apply: true }); };
-  f.cloud = () => { f.github.login = BOT; return f.make({ cloud: true }).run({ apply: true }); };
-  f.archives = () => [...f.github.comments.values()].filter(comment => comment.issue === 12 && comment.body.startsWith('<!-- programme-page-archive key='));
-  f.finished = () => f.parent().outcomes.filter(outcome => outcome.class === 'RETIRED').map(outcome => outcome.issue);
-  f.shows = issue => f.page().includes(`|#${issue}|`);
-  f.stuck = () => (f.parent().attention || []).find(entry => entry.code === 'SWEEP_STUCK' && ['new', 'acknowledged'].includes(entry.state)) || null;
-  return f;
-}
-
 test('row 92: a local run before the App has posted leaves the archive comments to it, and the page gets one set', () => {
   const f = newPage();
   const report = f.local();
@@ -72,4 +31,59 @@ test('row 92: a local run before the App has posted leaves the archive comments 
   for (const issue of f.finished()) assert.ok(!f.shows(issue), `#${issue}'s row is archived`);
   assert.deepEqual(f.local().holds, []);
   assert.equal(f.archives().length, 1, 'and no later run posts a copy');
+});
+
+test('row 91: the turn-on time is read once and kept, and a settled old close stays off the list', () => {
+  const fx = closedTasks({ 316: at(ON, -24 * 30) });
+  fx.pass();
+  assert.equal(fx.historyReads(), 1);
+  assert.equal(fx.kept().at, ON, 'kept as the time the pull request merged');
+  fx.pass(); fx.pass();
+  assert.equal(fx.historyReads(), 1, 'later passes read nothing more for an older close');
+  assert.equal(fx.run(['dispose', '--finding', fx.listed(316).id, '--reason', 'closed before governance']).error, null);
+  fx.pass();
+  assert.equal(fx.listed(316), null, 'listed once');
+  // Turned off and on again: a close after the kept time is checked against the history, and the later turn-on is kept.
+  const now = new Date(fx.github.clock).toISOString();
+  fx.github.addProgrammeVersion({ pr: 301, at: at(now, 1), on: false });
+  fx.github.addProgrammeVersion({ pr: 302, at: at(now, 3) });
+  Object.assign(fx.github.issues.get(316), { closed_at: at(now, 2) });
+  fx.pass();
+  assert.equal(fx.stateOf(316), 'closed');
+  assert.ok(fx.listed(316), 'a new close is a new finding');
+  assert.equal(fx.kept().at, at(now, 3));
+});
+
+test('row 91: a history that cannot be read reopens nothing, says so once, and the next pass goes on', () => {
+  const fx = closedTasks({ 380: at(ON, 1), 381: at(ON, 2) });
+  let failing = true;
+  fx.github.intercept(call => (failing && call.path === 'graphql' && call.body.query.includes('programmeFileHistory') ? { status: 502, json: {} } : undefined));
+  const { holds } = fx.pass();
+  assert.deepEqual(holds.map(hold => hold.code), ['GOVERNANCE_START_UNREAD']);
+  assert.match(holds[0].detail, /so no closed task was reopened; the next pass tries again$/);
+  assert.deepEqual([fx.stateOf(380), fx.stateOf(381), fx.kept()], ['closed', 'closed', null]);
+  failing = false;
+  assert.deepEqual(fx.pass().holds, []);
+  assert.deepEqual([fx.stateOf(380), fx.stateOf(381)], ['open', 'open']);
+});
+
+test('row 92: the App is asked about only when there is something to archive, and its own sweep never asks', () => {
+  const asked = f => f.github.calls.filter(call => /\/actions\/|\/contents\/\.github\/workflows\//.test(call.path)).length;
+  const f = newPage({ groups: ['QUEUED'] });
+  f.local();
+  assert.equal(asked(f), 0, 'nothing to archive');
+  const g = newPage();
+  g.cloud();
+  assert.equal(asked(g), 0, 'the App\'s own sweep');
+  g.local();
+  assert.equal(asked(g), 0, 'all archived');
+});
+
+test('row 92: rows that wait for an App whose sweep stopped raise SWEEP_STUCK once, with why', () => {
+  const f = newPage({ app: { at: at(NOW, -200), last: at(NOW, -25) } });
+  const { findings, holds } = f.local();
+  const stuck = findings.filter(finding => finding.code === 'SWEEP_STUCK');
+  assert.deepEqual(holds, []);
+  assert.deepEqual(stuck.map(finding => finding.detail), [`rows wait on the programme page to be archived, and the App's sweep last ended a run well at ${at(NOW, -25)}`]);
+  assert.match(state.FINDING_CODES.SWEEP_STUCK.next_action, /its sweep has ended no run well for a day or the App is no longer set up; check its last runs/);
 });

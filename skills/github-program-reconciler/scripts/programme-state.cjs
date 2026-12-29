@@ -10741,7 +10741,7 @@ class Reconciler {
       const archives = number === parent.parent_issue && !only;
       try { projected = archives ? this.archiveTurn().draw({ parent, comments, draw }) : draw(false); }
       catch (error) {
-        if (!error.code) throw error;
+        if (!error.code || STOPS_PASS.has(error.code)) throw error;
         holds.push({ code: error.code, target: `#${number}`, detail: error.message, scope: 'body', ...(error.diagnostics ? { diagnostics: error.diagnostics } : {}) }); continue;
       }
       if (archives) this.archiveTurn().tell(number, holds, findings);

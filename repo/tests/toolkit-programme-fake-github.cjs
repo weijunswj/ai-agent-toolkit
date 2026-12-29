@@ -99,12 +99,12 @@ class FakeGitHub {
   }
 
   // The answers about the App's sweep, or null for any other path.
-  sweepAppAnswer(rest) {
+  sweepAppAnswer(rest, params) {
     const list = (kind, rows) => ok(200, { total_count: rows.length, [kind]: rows });
     if (rest === 'contents/.github/workflows/toolkit-programme-sweep.yml') return this.sweepApp.file ? ok(200, { sha: 'a'.repeat(40), encoding: 'base64', content: '' }) : ok(404, { message: 'Not Found' });
     const named = /^actions\/(organization-)?(variables|secrets)$/.exec(rest);
     if (named) return named[1] && this.repos.get(this.repository.toLowerCase()).owner.type !== 'Organization' ? ok(422, { message: 'Validation Failed' }) : list(named[2], (named[1] ? this.sweepApp.organization : this.sweepApp)[named[2]]);
-    if (rest === 'actions/workflows/toolkit-programme-sweep.yml/runs') return this.sweepApp.file ? list('workflow_runs', this.sweepApp.runs) : ok(404, { message: 'Not Found' });
+    if (rest === 'actions/workflows/toolkit-programme-sweep.yml/runs') return this.sweepApp.file ? list('workflow_runs', this.sweepApp.runs.filter(run => !params.get('branch') || (run.head_branch || this.branch) === params.get('branch'))) : ok(404, { message: 'Not Found' });
     return null;
   }
 
@@ -261,7 +261,7 @@ class FakeGitHub {
       return ok(200, { sha: this.toolkitMain.blob, encoding: 'base64', content: Buffer.from(JSON.stringify({ version: this.toolkitMain.version })).toString('base64') });
     }
     if ((match = /^repos\/([^/]+\/[^/]+)\/(.+)$/.exec(path)) && method === 'GET' && match[1].toLowerCase() === this.repository.toLowerCase()) {
-      const answer = this.sweepAppAnswer(match[2]);
+      const answer = this.sweepAppAnswer(match[2], params);
       if (answer) return answer;
     }
     if ((match = /^repos\/([^/]+\/[^/]+)\/contents\/(.+)$/.exec(path))) return this.contents(method, decodeURIComponent(match[2]), body, params);
