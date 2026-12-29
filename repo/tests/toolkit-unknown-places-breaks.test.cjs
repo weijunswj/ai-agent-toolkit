@@ -852,6 +852,8 @@ const LONG = {
   'output beside a value': [['H=([a]=b); cat "', ')', ' $x" ${H[a]}']],
   'a value that is changed': [['H=([a]=b); cat "', '${a[', '" ${H[a]}']],
   'the words that a value gives to a command': [['P="', 'a ', '"; $P'], ['P="cd a"; ', '$P; ', ''], ['P="cd a"; ', '$P && ', 'ls'], ['P="a', ' ', '"; $P']],
+  // Red before (#2366 row 69): the rest of the line was read for a `]` from each `S[`, whether one stood there or not.
+  'a name with a key that never ends': [['S=sub; cd $S; echo ', 'S[', ''], ['S=sub; cd $S; echo ', 'S[', ']']],
   // Red before (#2366 row 67), the first on Node 22 only: the text was read back at every character for the front of an item. And
   // on any Node: all earlier values of a name were copied for each new one, which shows from 32,768 characters on, and the rest
   // of the line was read for each name that is counted up.

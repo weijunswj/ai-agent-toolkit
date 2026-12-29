@@ -35,6 +35,8 @@ const { SpelledLine } = require('./toolkit-spelled-moves.cjs');
 
 const NAME = '[A-Za-z_]\\w*';
 const READ = new RegExp(`\\$(?:\\{(${NAME})\\}|(${NAME}))`, 'g');
+// What gives a name a value in a text, or counts it up or down.
+const ASSIGNS = String.raw`\s*(?:\+\+|--|(?:[-+*/%&|^]|<<|>>)?=(?![=~]))`;
 const SETS = new RegExp(`^(${NAME})(\\+?)=`);
 const PLAIN_SET = new RegExp(`^${NAME}=`);
 // The names bash gives a value that is a folder or may be one, besides those it has from the environment.
@@ -173,6 +175,38 @@ const readsOf = text => new Set([...text.matchAll(READS)].map(([, name]) => name
 // The names a text reads, with '' for a `$` that is not a plain read of one.
 const namesIn = text => { const names = [...text.matchAll(READ)].map(([, braced, plain]) => braced ?? plain); return text.replace(READ, '').includes('$') ? [...names, ''] : names; };
 const namesOf = text => text.split(/[\\/]+/).filter(name => name && name !== '.');
+
+// Where a sign next stands in a text from each place on, or -1. Named failure (#2366 rows 68 and 69): looked for anew from each start in
+// front of it, one sign or none made the check read the rest of the line at every `S[`.
+function nextOf(sign, text) {
+  const last = text.lastIndexOf(sign);
+  let [from, to] = [0, -1];
+  return at => {
+    if (at > last) return -1;
+    if (at < from || at > to) [from, to] = [at, text.indexOf(sign, at)];
+    return to;
+  };
+}
+
+// Where a text sets a name, or an item of its list (`S=`, `S[key]+=`): the matches of `sign` right behind one that `name` spells.
+function settingsIn(text, name, sign) {
+  const names = new RegExp(`(?<![\\w$.:/{-])${name}`, 'g');
+  const signs = new RegExp(sign, 'y');
+  const close = nextOf(']', text);
+  const none = new Set();
+  const found = [];
+  for (let one = names.exec(text); one; one = names.exec(text)) {
+    const end = names.lastIndex;
+    // The name may be an empty one (`$` alone).
+    names.lastIndex = Math.max(end, one.index + 1);
+    const at = text[end] === '[' ? close(end + 1) + 1 || -1 : end;
+    if (at < 0 || none.has(at)) continue;
+    signs.lastIndex = at;
+    const match = signs.exec(text);
+    if (match) { found.push({ name: one[0], value: match[1] }); names.lastIndex = signs.lastIndex; } else none.add(at);
+  }
+  return found;
+}
 
 // The name of what a folder holds, brought to one that the line may be in or below: any name may be in there.
 const ANY = '*';
@@ -502,11 +536,11 @@ class UnknownPlaces {
   }
 
   #counted(name) {
-    const assigns = new RegExp(`(?<![\\w$.:/{-])${name}(?:\\[[^\\]]*\\])?\\s*(?:\\+\\+|--|(?:[-+*/%&|^]|<<|>>)?=(?![=~]))`, 'g');
+    const assigned = text => settingsIn(text, name, ASSIGNS).length;
     const hidden = new RegExp(`\\$\\{${name}:?=|(?<!\\$)\\{${name}\\}[<>]`);
     let count = hidden.test(this.#text) || new RegExp(`(?:\\+\\+|--)${name}(?!\\w)`).test(this.#sums) ? Infinity : 0;
     for (const { part, words, head, bare } of this.#commands) {
-      if (bare.includes(name)) count += [...bare.matchAll(assigns)].length;
+      if (bare.includes(name)) count += assigned(bare);
       if (RUNS_HERE.test(head) && (head !== 'eval' || words.some(word => word.lost || word.vars))) return Infinity;
       const at = words.findIndex(({ text }) => SETTERS.test(text));
       const unread = words[0]?.vars && words[0].text.includes('$');
@@ -516,7 +550,7 @@ class UnknownPlaces {
       // A name alone keeps its value there, but in a function, where `declare` makes a new one.
       if ((/^(?:export|readonly)$/.test(setter) || (/^(?:declare|typeset)$/.test(setter) && !this.#again)) && given.every(({ text, lost }) => !lost && /^(?:-[rx]+$|\w+(?:\+?=|$))/.test(text))) {
         const sets = given.filter(({ text }) => text.startsWith(`${name}=`) || text.startsWith(`${name}+=`)).length;
-        if (sets !== [...bare.matchAll(assigns)].length) return Infinity;
+        if (sets !== assigned(bare)) return Infinity;
         continue;
       }
       if (setter === 'for' && this.#loops.get(words[at + 1]?.given)) { count += Number(words[at + 1].given === name); continue; }
