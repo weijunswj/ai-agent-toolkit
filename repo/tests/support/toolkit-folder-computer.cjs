@@ -12,6 +12,8 @@ const path = require('node:path');
 const hold = require('../../scripts/toolkit-merge-hold.cjs');
 const screen = require('../../scripts/toolkit-folder-screen.cjs');
 
+// How the merge hold starts its refusal of a line for Toolkit's saved files, and for its folder.
+const OWN_FILES = /^Toolkit: (?:Toolkit's user-state files|this command runs in Toolkit's own folder)/;
 const slashed = folder => folder.replaceAll('\\', '/');
 
 // A temporary computer: a managed checkout with a link out of it, a key and a file named like an option, and
@@ -51,7 +53,7 @@ function computer(t) {
     const line = input.tool_input.command ?? input.tool_input.cmd;
     // A line refused only for its size reaches nothing, and a long one is asked for its time. One refused for Toolkit's folder or its
     // saved files is asked of the folder screen alone: the merge hold's own words go with its file when that is what failed.
-    if (says && line.length < 5000 && !says.includes('more loops, commands or moved names than')) assert.ok((!says.includes('user-state') && hold.mayMerge(input)) || screen.callMayReach(input),`refused here, but it would run if the check broke off: ${line}`);
+    if (says && line.length < 5000 && !says.includes('more loops, commands or moved names than')) assert.ok((!OWN_FILES.test(says) && hold.mayMerge(input)) || screen.callMayReach(input),`refused here, but it would run if the check broke off: ${line}`);
     return says;
   };
   const names = { '{checkout}': slashed(checkout), '{toolkit}': slashed(toolkit), '{work}': slashed(work), '{home}': slashed(home) };
