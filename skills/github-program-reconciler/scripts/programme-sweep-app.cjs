@@ -113,8 +113,16 @@ function botPage(parent, comments) {
     || (comments || []).some(comment => bot(comment.user?.login) && isArchiveComment(comment.body));
 }
 
+// One archive writer: where the governance App is set up, only its sweep posts or edits archive comments, before its
+// first one too, so a run by another account never posts a copy of a part. Such a run draws the page read-only from the
+// parts already registered and verified (as a single-issue pass does): rows and marked notes that would move stay on
+// the page until the next sweep run. A repository without the App archives from any run.
 class ArchiveTurn {
-  // `cloud` is true for the App's own sweep, which always archives. `due(projected)` lists the parts a drawing would
+  static of({ cloud, due, transport, binding, now, stops }) {
+    return new ArchiveTurn({ cloud, due, app: new SweepApp({ transport, binding, now, stops }) });
+  }
+
+  // `cloud` is true for the App's own sweep, which always archives. `due(parent, projected)` lists the parts a drawing would
   // post or edit.
   constructor({ cloud, app, due }) {
     Object.assign(this, { cloud, app, due });

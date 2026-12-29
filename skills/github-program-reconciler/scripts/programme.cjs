@@ -997,13 +997,7 @@ function answerFacts(context, deps) {
     prefix: context.binding.record_prefix, history: require('./decision-history.cjs'), readComments: n => reader.comments(n) });
 }
 
-// Whether a task is closed and was closed before governance was turned on here, as GitHub says now. Throws what could
-// not be read, so the finding stays as it is.
-function closedBeforeGovernance(context, parent, number, deps) {
-  const issue = new state.ProgrammeGraphReader({ transport: context.transport, repository: context.repository }).issue(number);
-  if (!issue) throw new ProgrammeError('ISSUE_MISSING', `#${number} could not be read, so nothing changed; run the command again.`);
-  return issue.state === 'closed' && state.governanceStartOf({ transport: context.transport, binding: context.binding, parent, now: () => nowText(deps) }).settles(issue.closed_at);
-}
+const governanceStart = (context, parent, deps) => require('./programme-governance-start.cjs').GovernanceStart.of({ transport: context.transport, binding: context.binding, parent, now: () => nowText(deps), rules: state });
 
 // ack and dispose: only the session holding the parent document answers a finding. A dispose reason
 // goes to the private part only.
@@ -1016,7 +1010,7 @@ function answer(args, context, deps, answerState) {
   const facts = answerFacts(context, deps), { recheck } = require('./programme-blockers.cjs'), { compareVersions } = require('../../../repo/scripts/toolkit-version.cjs');
   const result = context.store.mutate('parent', context.binding.parent_issue, { writer,
     change: doc => state.answerFinding(doc, { id: args.finding, state: answerState, reason: args.reason || null, next: args.next || null, due: args.due || null, owner: Boolean(args.owner), now: nowText(deps),
-      readChild: issue => context.store.read('child', issue).doc, ownerSince: (...named) => facts.ownerSince(...named), closedBeforeGovernance: issue => closedBeforeGovernance(context, doc, issue, deps),
+      readChild: issue => context.store.read('child', issue).doc, ownerSince: (...named) => facts.ownerSince(...named), closedBeforeGovernance: issue => governanceStart(context, doc, deps).settlesTask(issue, new state.ProgrammeGraphReader({ transport: context.transport, repository: context.repository })),
       checkBlockers: child => recheck(child.blockers, facts, compareVersions, { issue: child.issue, parent: context.binding.parent_issue }).entries, facts: state.factsReady(context.binding) }) });
   if (!deps.rehearsal) cacheAttention(context, result.doc, true, deps);
   const entry = (result.doc?.attention || []).find(item => item.id === args.finding);
@@ -1490,7 +1484,7 @@ const commands = {
     const entries = withoutOwed(parentDoc.attention || [], docs.owed);
     const listed = [...state.workQueue(entries), ...state.openFindings(entries).filter(entry => !state.WORK_QUEUE_CODES.has(entry.code))];
     const closeDue = parentDoc.private?.close_due || {};
-    const turnOn = state.governanceStartOf({ transport: context.transport, binding: context.binding, parent: parentDoc, now: () => nowText(deps) });
+    const turnOn = governanceStart(context, parentDoc, deps);
     const open = listed.map(entry => ({ id: entry.id, state: entry.state, source: entry.source, code: entry.code, issue: entry.issue, head: entry.head,
       ...(entry.kind ? { kind: entry.kind } : {}),
       // A close-due finding names its gate's host session, from the parent's private part only.

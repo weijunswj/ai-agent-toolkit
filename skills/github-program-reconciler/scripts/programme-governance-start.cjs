@@ -29,6 +29,9 @@ const QUERY = `query programmeFileHistory($owner:String!,$name:String!,$path:Str
 const isTime = value => typeof value === 'string' && Number.isFinite(Date.parse(value));
 const minuteOf = value => Math.floor(Date.parse(value) / MINUTE);
 const unread = why => new ProgrammeError('GOVERNANCE_START_UNREAD', why);
+const CLOSED_BEFORE = 'closed before governance was turned on here, so it is not reopened: tick its rows, or settle it with dispose and a reason';
+// The next step on the finding of a task closed before governance, with the command that settles it.
+const settleStep = id => `Controller: this task ${CLOSED_BEFORE.replace('dispose and a reason', `dispose --finding ${id} --reason <text>`)}`;
 
 class GovernanceStart {
   // `enabled(binding)` is the one rule for a programme file that turns governance on (programme-state.cjs
@@ -38,6 +41,12 @@ class GovernanceStart {
     this.kept = kept && isTime(kept.at) && /^[0-9a-f]{40}$/.test(kept.commit || '') ? { at: kept.at, commit: kept.commit } : null;
     this.answer = null;
     this.failure = null;
+  }
+
+  // For a binding's repository, with what its parent document keeps. `rules` is programme-state.cjs's own
+  // { BINDING_FILE, bindingEnabled }, passed in so that this file never requires it back.
+  static of({ transport, binding, parent, now, rules }) {
+    return new GovernanceStart({ transport, repository: binding.repository, file: rules.BINDING_FILE.replace(/\\/g, '/'), enabled: rules.bindingEnabled, now, kept: parent?.private?.governance_on });
   }
 
   // Whether the kept answer alone says a task closed then is older than governance. No read.
@@ -58,6 +67,26 @@ class GovernanceStart {
     throw unread('a push with no pull request turned governance on, so GitHub names no time to compare this close with; tick its rows instead');
   }
 
+  // The words that say why a task closed then stays closed, or null when it may reopen. A history that cannot be read
+  // keeps it closed and adds one hold a pass; a stopped pass (`stops`) goes on up.
+  stays(closedAt, { holds, target, stops }) {
+    try { return this.covers(closedAt) ? CLOSED_BEFORE : null; }
+    catch (error) {
+      if (!error.code || stops.has(error.code)) throw error;
+      if (!holds.some(entry => entry.code === 'GOVERNANCE_START_UNREAD')) holds.push({ code: 'GOVERNANCE_START_UNREAD', target, scope: 'reopen',
+        detail: `when governance was turned on here could not be read (${error.message}), so no closed task was reopened; the next pass tries again` });
+      return 'not reopened: when governance was turned on here could not be read';
+    }
+  }
+
+  // Whether a task is closed, as `reader` reads it from GitHub now, and its finding may be settled for good (settles).
+  // Throws what could not be read, so the finding stays as it is.
+  settlesTask(number, reader) {
+    const issue = reader.issue(number);
+    if (!issue) throw new ProgrammeError('ISSUE_MISSING', `#${number} could not be read, so nothing changed; run the command again.`);
+    return issue.state === 'closed' && this.settles(issue.closed_at);
+  }
+
   // { at, made (the commit's date), commit, proven }, read once. `proven` is false for a direct push first read just now.
   current() {
     if (this.failure) throw this.failure;
@@ -69,6 +98,12 @@ class GovernanceStart {
   toKeep() {
     const { at, commit } = this.answer || {};
     return at && !(this.kept && Date.parse(this.kept.at) >= Date.parse(at)) ? { at, commit } : null;
+  }
+
+  // Plans to keep the time this pass read, so later passes know the older closes with no read.
+  record(issue, effects) {
+    const fact = this.toKeep();
+    if (fact) effects.push({ kind: 'record_governance_on', target: { issue }, fact, now: this.now() });
   }
 
   // Every version of the file, the last to land first. GitHub lists them by commit, and an old branch can land late.
@@ -118,4 +153,4 @@ class GovernanceStart {
   }
 }
 
-module.exports = { GovernanceStart };
+module.exports = { GovernanceStart, settleStep };
