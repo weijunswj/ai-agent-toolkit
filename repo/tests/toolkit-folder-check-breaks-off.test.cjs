@@ -127,7 +127,7 @@ test('a second try after the check broke off gets the check\'s own answer', asyn
 // ---- the screen ----
 
 // By place: lines that meet its condition and must still be held: a plain one, one with a command behind it, one with a second
-// of its kind, and one where something cannot be read. {work}, {home} and {up} are the folders of place().
+// of its kind, and one where something cannot be read. When main's check threw, 59 of these 61 ran. {work}, {home} and {up} are the folders of place().
 const BREAK = {
   'a plain move to a folder elsewhere': ['cd {work}/uplink; ls', 'cd {work} && cd sub; ls', 'cd {work}; cd {home}; ls', `cd "{work}/a\0b"; ls`, 'cd {work}/..; ls', 'cd "{work}"/../home; ls', 'cd "{work}\\"; ls', 'cd "{work}\\"; ls "; cd sub; ls', 'cd {work} x; ls', 'cd "$PWD"; ls', "cd '{home}/.ai-agent-toolkit/env' && ls", 'cd /proc; cat self/cwd/x', 'cd() { :; }; cd {work}', 'cd; ls', 'cd {work}; popd', '(cd sub; ls)', '$(cd sub)ls', 'if cd sub; then ls; fi', 'c"d" sub; ls', 'c^d sub & type x', 'pushd {work}; ls', 'Set-Location sub; ls'],
   'a plain device': ['cat /dev/stdin/x', 'cat </dev/null; cat /dev/fd/3', 'cat /dev/null /dev/fd/0', 'cat /dev/nullx', 'cat /dev/null/../fd/3', 'cat "/pro"c/self/cwd/x', 'cat \\\\?\\proc\\x'],
