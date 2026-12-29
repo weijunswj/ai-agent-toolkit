@@ -35,7 +35,8 @@
 // repeat: `unresolved` (a load through a name or an expression, require or module.require used as a
 // value, destructured or called through call/apply/bind, `module['require']`, a createRequire,
 // Module._load called or used as a value (held, destructured or read through a literal key), an
-// import statement with no module, and a missing file) and `unresolvedSpawns`: a node launch with no
+// import statement with no module, a place that can be read two ways or that a misread slash could hide,
+// and a missing file) and `unresolvedSpawns`: a node launch with no
 // literal list or no script the evaluation reaches, a main script or preload the evaluation cannot
 // reach or that is relative to the working folder, a preload setting it cannot evaluate, node's path
 // held as a value (a variable, a launch spec, a template) rather than passed to a call, node's path
@@ -338,6 +339,22 @@ class FileContext {
   }
 }
 
+// What loads or starts a script, or hands one on, as it stands in a text: one of these names, node in quotes, one of these words
+// before a bracket, a quote, a slash, a `?.` or the end, or a `from` before a quote, a slash or the end.
+const HIDDEN_NAMES = ['require', 'createRequire', '_load', 'fork', 'Worker', 'execPath', 'argv0', 'execArgv', 'node_options'];
+const HIDDEN_WORDS = ['import', 'spawn', 'spawnSync', 'exec', 'execSync', 'execFile', 'execFileSync'];
+// The first place where a stretch that a slash can hide (`spans`) shows one, or one of this file's own names for them; or null.
+function hiddenLoad(spans, source, names) {
+  if (!spans?.length) return null;
+  const named = [...HIDDEN_NAMES, ...names].map(name => name.replace(/\W/g, '\\$&')).join('|');
+  const loads = new RegExp(`(?<![\\w$])(?:(?:${named})(?![\\w$])|(?:${HIDDEN_WORDS.join('|')})\\s*(?:[('"/?]|$)|from\\s*(?:['"/]|$))|['"\`/\\\\]node(?:\\.exe)?['"\`]`, 'i');
+  for (const [from, to] of spans) {
+    const found = loads.exec(source.slice(from + 1, to));
+    if (found) return `line ${source.slice(0, from).split('\n').length}: ${found[0]}`;
+  }
+  return null;
+}
+
 // What one script loads: the repository scripts it requires or imports (`loads`), the other files it
 // requires (`data`), the scripts it starts as node child processes (`spawned`), what cannot be
 // followed (`unresolved` for loads, `unresolvedSpawns` for child processes), and the repository
@@ -365,6 +382,8 @@ function edgesOf(reader, rel, source, tokens = tokenize(source)) {
   // The module (child_process or worker_threads) each name holds whole by any of its bindings.
   const wholes = new Map();
   for (const [name, entries] of modules) for (const entry of entries) { const shape = entry.direct ? HANDED_MODULE.exec(entry.name) : null; if (shape && !wholes.has(name)) wholes.set(name, shape[1]); }
+  const hidden = hiddenLoad(tokens.shadowed, source, [...forks, ...workers, ...wholes.keys(), ...context.nodeNames.names].filter(name => /^[\p{L}\p{Nl}$_]/u.test(name)));
+  if (hidden) unresolved.push(`a slash that can divide or open a pattern can hide a load (${hidden})`);
   // Export clauses already flagged, by clause and kind.
   const flaggedClauses = new Set();
   // Each string's answer is kept, and each list's words and joined lines, so a long const command line or
