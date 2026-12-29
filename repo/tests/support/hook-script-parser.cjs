@@ -23,6 +23,7 @@ const FIX = Object.freeze({
   setting: 'set it with = on a line of its own that ends with a semicolon, and end the line before it with one too',
   folder: 'name the file itself (./index.js)',
   resolve: 'name the file with path.join(__dirname, ...) in its place',
+  ending: 'end the last line with a semicolon',
   letters: 'end the line before it with a semicolon, or give it a name of its own',
 });
 const QUOTED = new Set(['string', 'template', 'regex']);
@@ -140,14 +141,24 @@ function differencesOf(reader, rel, text) {
       return !SCRIPT_EXTENSIONS.includes(path.extname(target)) && reader.isFile(target) && !known.includes(target);
     }).map(node => finding(node.start, unseen(node), FIX.line));
   }
-  // The graph's answer never hangs on a text that is spelt like a mark: with a space behind it, it gives the same.
+  // The graph's answer does not hang on how the script ends, or on a text that is spelt like a mark: with a semicolon behind the
+  // last word, and with a space behind such a text, it gives the same.
   function letters() {
     const respelt = token => ((token.type === 'string' || token.type === 'template') && MARK.test(token.value) ? { ...token, value: token.value === '.' ? './' : `${token.value} ` } : token);
     const said = ({ loads: found, data, spawned, unresolved, unresolvedSpawns }) => JSON.stringify([found, data, spawned, unresolved.length, unresolvedSpawns.length]);
-    const same = words => said(walk(text, words)) === said(edges);
-    if (same(read.map(token => respelt(token)))) return [];
-    return read.filter((token, k) => respelt(token) !== token && !same(read.with(k, respelt(token))))
-      .map(token => finding(token.at, `the hook graph takes the letters of ${text.slice(token.at, token.at + 20).split(/[\r\n]/)[0]} for a mark`, FIX.letters));
+    const answer = words => said(walk(text, words));
+    let last = said(edges);
+    if (answer([...read, { type: 'punct', value: ';', at: text.length }]) !== last) return [finding(read.at(-1).at, `the hook graph does not see the last word of the script (${shown({ start: read.at(-1).at, end: text.length })})`, FIX.ending)];
+    if (answer(read.map(respelt)) === last) return [];
+    // Respelt one after the other, so a text that counts only together with another is named too.
+    const words = [...read];
+    return read.filter((token, k) => {
+      words[k] = respelt(token);
+      if (words[k] === token) return false;
+      const before = last;
+      last = answer(words);
+      return last !== before;
+    }).map(token => finding(token.at, `the hook graph takes the letters of ${text.slice(token.at, token.at + 20).split(/[\r\n]/)[0]} for a mark`, FIX.letters));
   }
   for (const check of [quoted, escapes, loads, workedOut, dataFiles, letters]) {
     const found = check();

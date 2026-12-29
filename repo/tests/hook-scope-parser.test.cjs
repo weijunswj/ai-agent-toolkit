@@ -81,6 +81,8 @@ const FORMS = [
   ['147', 'an escape in a key that gives the path of node', ESCAPE, "run(process['exec\\x50ath'], list)", "run(process['execPath'], list)", "run(process['\\u00e9'], list) || require(name)"],
   ['147', 'an escape in a data file', ESCAPE, "read(path.join(__dirname, '\\x74.json'))", "read(path.join(__dirname, 't.json'))", "read(path.join(__dirname, 't.json'))"],
   ['147', 'a script named by require.resolve, which the graph does not follow', /with path\.join\(__dirname/, "run(process.execPath, [require.resolve('./t.cjs')])", START, "require.resolve('node:path')"],
+  ['new', 'require held by the last word of the script', /end the last line with a semicolon/, "const go = () => load('./t.cjs'); const load = require", "const go = () => load('./t.cjs'); const load = require;", "const go = () => load('./t.cjs'); const load = 1"],
+  ['new', 'fork held by the last word of the script', /end the last line with a semicolon/, `${FORK} x = fork`, `${FORK} x = fork;`, `${FORK} x = 1`],
   ['new', 'the folder of the script itself', /name the file itself/, "require('.')", LOAD, "require('./')"],
   ['149', 'a variable named async, a function and a pattern', SLASH, `const x = async\nfunction g() {} ${QUOTED}; ${LOAD}`, `const PATTERN = /'/;\nconst x = async\nfunction g() {} PATTERN.test(''); ${LOAD}`, `const x = async function g() {}\n${LOAD}`],
   ['149', 'a class that extends a pattern', SLASH, `class A extends /'/.constructor { static m = ${LOAD} }`, `const PATTERN = /'/;\nclass A extends PATTERN.constructor { static m = ${LOAD} }`, `class A extends B { static m = ${LOAD} }`],
