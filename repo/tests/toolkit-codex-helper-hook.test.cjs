@@ -1014,7 +1014,6 @@ test('6A: every call the merge hold or the issue closure check refuses on Codex 
   fs.mkdirSync(stateDirectory, { recursive: true });
   fs.mkdirSync(work, { recursive: true });
   const hold = require('../scripts/toolkit-merge-hold.cjs');
-  const hook = require('../scripts/toolkit-codex-helper-hook.cjs');
   const { shapes } = require('./support/hostile-inputs.cjs');
   const commands = [
     'cd $X && ls', 'cd - && ls', 'cd ../* && ls', 'cd ~ && cd .ai-agent-toolkit && ls', 'pushd .. && pushd .. && ls', 'cd ~/.ai* && ls', 'cd .. && cd .. && cat x',
@@ -1081,8 +1080,7 @@ test('6A: every call the merge hold or the issue closure check refuses on Codex 
       try { denial = hold.decide(call, { host: 'codex', consume: false }); } catch { denial = { deny: 'threw' }; }
       if (denial) {
         refused += 1;
-        // As Codex runs it, with the folder rule: the merge hold asks that rule too for a line it cannot read.
-        assert.equal(hook.flagged(call), true, `the merge hold refuses ${JSON.stringify(command)} in ${cwd === work ? 'a work folder' : 'Toolkit\'s folder'}, so the quick screen must flag it`);
+        assert.equal(flagged(call), true, `the merge hold refuses ${JSON.stringify(command)} in ${cwd === work ? 'a work folder' : 'Toolkit\'s folder'}, so the quick screen must flag it`);
       }
       let closure;
       try { closure = closureWriteCandidate(call) || Boolean(issueClosureDecision(call, { bashMayBePowershell: true, guard: refusing, deadline: Infinity })); } catch { closure = true; }

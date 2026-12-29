@@ -513,6 +513,8 @@ test('with the merge hold unable to load, a write to a branch\'s ref is refused 
   t.after(() => { require.cache[held].exports = whole; });
   require.cache[held].exports = broken;
   const hosts = { claude: call => claude.respond('PreToolUse', call, { environment: {}, ...ctx.options, mergeHold: broken }), codex: call => codex.decide(call, {}) };
+  const screened = JSON.parse(fs.readFileSync(path.join(__dirname, 'hook-pack', 'corpus', 'fault.json'), 'utf8')).rows.filter(row => /^FAULT\.hold-throws-(?:ordinary-gh|gh-read-on-a-later-line|folder-beside-api-read|ordinary-api|fed-ordinary-api)$/.test(row.id)).map(row => row.payload.tool_input.command);
+  assert.equal(screened.length, 5);
   for (const [host, answer] of Object.entries(hosts)) {
     const stopped = async commands => {
       const found = [];
@@ -521,6 +523,8 @@ test('with the merge hold unable to load, a write to a branch\'s ref is refused 
     };
     for (const writes of [REF_WRITES, filled, ODD_FED]) { const found = new Set(await stopped(writes)); assert.deepEqual(writes.filter(command => !found.has(command)), [], `${host} lets through`); }
     assert.deepEqual(await stopped([
+      // The lines of the hook pack rows that the folder screen now holds (#2366 row 86): this screen lets each go.
+      ...screened,
       'gh api repos/owner/a/pulls/5 --jq .state', 'gh api "repos/$O/$R/git/ref/heads/$B"', 'gh api "repos/$O/$R/git/refs/tags/$T"', 'gh api "repos/$O/$R/git/trees/$SHA?recursive=1"', 'gh api "repos/$O/$R/commits/$SHA"',
       'gh api repos/owner/a/git/refs -f ref="refs/heads/$B" -f sha=abc', 'cat "$ROOT/.git/$F"', 'cat .git/refs/$B', 'curl https://raw.githubusercontent.com/o/api/refs/heads/main/a.md', 'npm run api -- --ref "$B"',
       // A line's end is a command's end: the next line's words are its own.

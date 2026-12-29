@@ -2468,7 +2468,7 @@ function decide(input, options = {}) {
 // files: the words as written or as the shell may spell them (mentions), in both of those readings.
 function unreadableMayGuard(call, registryOptions, shell) {
   const { text, tight } = continuedReadings(call.text, shell);
-  return mentions(/merge|push|\.ai-agent-toolkit\b/i, text) || [text, tight].some(reading => landingWords(reading) || stateWords(reading) || stateWords(unescaped(reading)) || MOVES_TARGET.test(reading)) || new ToolkitFolders(registryOptions).holds(call.folder) || folderScreen.mayReach(call.text);
+  return mentions(/merge|push|\.ai-agent-toolkit\b/i, text) || [text, tight].some(reading => landingWords(reading) || stateWords(reading) || stateWords(unescaped(reading)) || MOVES_TARGET.test(reading)) || new ToolkitFolders(registryOptions).holds(call.folder);
 }
 function decideCall(input, { registryOptions = {}, now, environment = process.env, host = null, continuation = null, startedBySession = null, consume = true, checked = false, readEvidenceGitHub, refreshEvidenceBinding, evidenceResponses, scopeProofs = new Map(), closureGuard, transport, loneLanding = null, reviews = null, closingReads = null, deadline, timeoutMs = 30000, deadlineMs = 120000, maxRequests = 500 } = {}) {
   deadline ??= globalThis.performance.now() + (host ? HOOK_CALL_MS : deadlineMs);
@@ -2485,7 +2485,7 @@ function decideCall(input, { registryOptions = {}, now, environment = process.en
     const { text, tight, readings } = continuedReadings(call.text, shellOf(input, host));
     cwd = call.folder;
     if (Math.max(text.length, ...call.beside.map(one => one.length)) > MAX_COMMAND_CHARS) {
-      return unreadableMayGuard(call, registryOptions, shellOf(input, host)) ? refuse('this command is too long to check for a merge, a push or Toolkit\'s user-state files, so it is refused. Split it.') : null;
+      return unreadableMayGuard(call, registryOptions, shellOf(input, host)) || folderScreen.mayReach(call.text) ? refuse('this command is too long to check for a merge, a push or Toolkit\'s user-state files, so it is refused. Split it.') : null;
     }
     // The host's shell wrapper is already unwrapped; only a runner inside its script is nested.
     const nested = nestedRefusal(call.text);

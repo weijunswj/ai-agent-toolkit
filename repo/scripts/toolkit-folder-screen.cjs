@@ -20,7 +20,7 @@ const path = require('node:path');
 
 // The programs that a line may start: each takes its words as data. None moves the shell, gives a value, brings a link or
 // runs its words as a command, so one that may do so (`find`, `xargs`, `cp`, `env`, any shell) stays out of this list.
-const PROGRAMS = new Set(('cat claude cmp codex curl cut date diff du echo file gh git grep head jq ls mkdir node npm npx pwd python python3 rg rm sed sha256sum sleep sort tail touch tr true uniq wc which '
+const PROGRAMS = new Set(('cat cmp curl cut date diff du echo file gh git grep head jq ls mkdir node npm npx pwd python python3 rg rm sed sha256sum sleep sort tail touch tr true uniq wc which '
   + 'get-childitem get-content get-date measure-object out-null out-string select-object select-string sort-object start-sleep test-path write-output').split(' '));
 const MOVE = /^(?:cd|set-location)$/i;
 // The text of a line piece by piece: blanks, what ends a command, what sends output or input elsewhere, and a part of a word.

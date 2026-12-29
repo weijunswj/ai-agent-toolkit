@@ -104,7 +104,7 @@ test('red-first (#2366 row 86): a folder check that never ends holds the line in
 });
 
 // Such a line is longer than Toolkit reads, so the folder check has no answer either. Codex's hook refuses every one for its
-// length, and both hooks refuse one with too many braces to read.
+// length. One with too many braces to read is another matter: people write such scripts, so it runs as it did.
 test('red-first (#2366 row 86): a line too long to read is held where it may reach the folder, and runs elsewhere', async t => {
   const at = place(t);
   const long = `echo ${'x'.repeat(1 << 20)}`;
