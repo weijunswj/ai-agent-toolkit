@@ -50,14 +50,15 @@ class GovernanceStart {
     return this.known(closedAt) || minuteOf(closedAt) <= minuteOf(this.current().at);
   }
 
-  // The same question for an answer that settles a finding for good. A turn-on whose time is only the moment of this
-  // read proves nothing about a close before it, so it refuses until a pass has kept that time.
+  // The same question for an answer that settles a finding for good. When a direct push turned governance on and no pass
+  // has kept a time for it, only a close before its commit is surely older.
   settles(closedAt) {
-    if (!this.known(closedAt) && !this.current().proven) throw unread('GitHub names no time for the direct push that turned governance on; run refresh, then try again');
-    return this.covers(closedAt);
+    if (this.known(closedAt) || this.current().proven) return this.covers(closedAt);
+    if (isTime(closedAt) && minuteOf(closedAt) <= minuteOf(this.current().made)) return true;
+    throw unread('a push with no pull request turned governance on, so GitHub names no time to compare this close with; tick its rows instead');
   }
 
-  // { at, commit, proven }, read once. `proven` is false for a direct push first read just now.
+  // { at, made (the commit's date), commit, proven }, read once. `proven` is false for a direct push first read just now.
   current() {
     if (this.failure) throw this.failure;
     try { return this.answer ||= this.latest(this.versions()); }
@@ -112,9 +113,9 @@ class GovernanceStart {
     if (!readable[0]?.on) throw unread('the programme file on the default branch does not have governance on');
     const off = readable.findIndex(version => !version.on);
     const first = readable[(off < 0 ? readable.length : off) - 1];
-    if (this.kept?.commit === first.commit) return { ...this.kept, proven: true };
-    return { at: first.at || this.now(), commit: first.commit, proven: Boolean(first.at) };
+    if (this.kept?.commit === first.commit) return { ...this.kept, made: first.made, proven: true };
+    return { at: first.at || this.now(), made: first.made, commit: first.commit, proven: Boolean(first.at) };
   }
 }
 
-module.exports = { GovernanceStart, isTime };
+module.exports = { GovernanceStart };

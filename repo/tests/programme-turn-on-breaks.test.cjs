@@ -18,6 +18,7 @@ const once = (close, versions) => { const fx = closedTasks({ 380: close }, versi
 const history = answer => fx => fx.github.intercept(call => (call.path === 'graphql' && call.body.query.includes('programmeFileHistory') && fx.failing !== false ? answer : undefined));
 const refused = history({ status: 502, json: { message: 'Bad gateway' } });
 const OFF_ON = [{ pr: 300, at: at(ON, -48) }, { pr: 301, at: at(ON, -24), on: false }, { pr: 302, at: ON }];
+const PUSHED = [{ root: true, on: false, at: at(ON, -999) }, { at: ON }];
 const close = (fx, issue, closed) => Object.assign(fx.github.issues.get(issue), { state: 'closed', state_reason: 'completed', closed_at: closed, updated_at: fx.github.tick() });
 const answer = (fx, issue = 316, reason = 'closed long before; its rows were never ticked') => {
   const { error } = fx.run(['dispose', '--finding', fx.listed(issue).id, '--reason', reason]);
@@ -45,7 +46,7 @@ const TABLE = {
     ['governance on from the first commit', () => once(at(ON, 1), [{ root: true, at: ON }]), 'reopened, 1 notice'],
     ['a second, older one listed in the same pass', () => { const fx = closedTasks({ 316: at(ON, -99), 380: at(ON, 1) }); return fate(fx, fx.pass()); }, 'reopened, 1 notice'],
     ['closed after a pass kept the time', () => { const fx = old({ 380: at(ON, -1) }); close(fx, 380, at(ON, 3)); return fate(fx, fx.pass()); }, 'reopened, 1 notice'],
-    ['closed after a pass kept the time of a direct push', () => { const fx = old({ 380: at(ON, -1) }, [{ root: true, on: false, at: at(ON, -999) }, { at: ON }]); close(fx, 380, new Date(fx.github.clock + HOUR).toISOString()); return fate(fx, fx.pass()); }, 'reopened, 1 notice'],
+    ['closed after a pass kept the time of a direct push', () => { const fx = old({ 380: at(ON, -1) }, PUSHED); close(fx, 380, new Date(fx.github.clock + HOUR).toISOString()); return fate(fx, fx.pass()); }, 'reopened, 1 notice'],
     ['a kept time nobody can read', () => { const fx = closedTasks({ 380: at(ON, 1) }); fx.keep({ at: 'soon', commit: 'x' }); return fate(fx, fx.pass()); }, 'reopened, 1 notice'],
   ],
   'a task is called newer than governance': [
@@ -59,7 +60,7 @@ const TABLE = {
     ['turned off by an old branch that merged late', () => once(at(ON, -5), [{ pr: 301, at: at(ON, -24), on: false, committed: at(ON, -99) }, { pr: 300, at: at(ON, -48) }, { pr: 302, at: ON }]), 'closed, listed'],
     ['the file deleted and put back', () => once(at(ON, -5), [{ pr: 300, at: at(ON, -48) }, { pr: 301, at: at(ON, -24), text: null }, { pr: 302, at: ON }]), 'closed, listed'],
     ['the turn-off on a later page of the history', () => { const fx = closedTasks({ 380: at(ON, -5) }, OFF_ON); fx.github.programmePage = 1; return fate(fx, fx.pass()); }, 'closed, listed'],
-    ['turned on by a push with no pull request', () => once(at(ON, 1), [{ root: true, on: false, at: at(ON, -999) }, { at: ON }]), 'closed, listed'],
+    ['turned on by a push with no pull request', () => once(at(ON, 1), PUSHED), 'closed, listed'],
     ['turned on by a pull request into another branch', () => once(at(ON, 1), [{ root: true, on: false, at: at(ON, -999) }, { pr: 300, at: ON, base: 'next' }]), 'closed, listed'],
   ],
   'a pass that could not read the history reopens nothing': [
@@ -78,7 +79,8 @@ const TABLE = {
     ['the task not read', () => { const fx = old(); fx.github.intercept(call => (/issues\/316$/.test(call.path) ? { status: 404, json: {} } : undefined)); return answer(fx); }, 'ISSUE_MISSING'],
     ['the task reopened by hand since', () => { const fx = old(); fx.github.issues.get(316).state = 'open'; return answer(fx); }, 'FINDING_NO_DISPOSE'],
     ['with no reason', () => answer(old(), 316, ' '), 'USAGE'],
-    ['a direct push whose time no pass has kept', () => { const fx = old({}, [{ root: true, on: false, at: at(ON, -999) }, { at: ON }]); fx.keep(null); return answer(fx); }, 'GOVERNANCE_START_UNREAD'],
+    ['closed after a direct push whose time no pass has kept', () => { const fx = old({ 380: at(ON, 1) }, PUSHED); fx.keep(null); return answer(fx, 380); }, 'GOVERNANCE_START_UNREAD'],
+    ['closed before the commit of such a push', () => { const fx = old({}, PUSHED); fx.keep(null); return answer(fx); }, 'settled'],
     ['settled, then closed again after the turn-on', () => { const fx = old(); answer(fx); close(fx, 316, at(ON, 4)); return fate(fx, fx.pass(), 316); }, 'reopened, 1 notice'],
     ['settled, and the next pass', () => { const fx = old(); answer(fx); fx.pass(); return fx.listed(316) ? 'listed again' : fx.stateOf(316); }, 'closed'],
   ],
