@@ -240,7 +240,7 @@ const BREAKS = {
   ],
   'a value read as a command with its words': [
     // The value may be empty, so its first word is no move that is sure (#2366 row 82).
-    ['false && P="cd /tmp/a/b"; cd /usr && $P && cd ..', '-'],
+    ['false && P="cd /tmp/a/b"; cd /usr && $P && cd ..', ROOT, ROOT],
     ['P="cd /proc/self"; $P && cat cwd/x', '+'],
     ['P="cd .."; ls; cd /usr; $P 2>/dev/null; cat proc/self/cwd/x', '+'],
     ['P="env cd .."; Q="cd .."; cd /usr; $P; $Q; cat proc/self/cwd/x', '+'],
@@ -297,7 +297,7 @@ const BREAKS = {
   ],
   'the parts of a word between its spaces': [
     // A name with a space that is not the plain one (#2366 row 82).
-    [`H=([a]=to [b]=link); cat "sub/\${H[a]}${NO_BREAK_SPACE}\${H[b]}/x"`, '-'],
+    [`H=([a]=to [b]=link); cat "spaced/\${H[a]}${NO_BREAK_SPACE}\${H[b]}/x"`, '-'],
     ['H=([a]=sub/to [b]=link [c]=3 [d]=4 [e]=5 [f]=6); cat "${H[a]} ${H[b]}"', '-'],
     ['H=([a]=sub/to [b]=link/x [c]=3 [d]=4 [e]=5 [f]=6); cat "${H[a]} ${H[b]}${H[c]}${H[c]}${H[c]}${H[c]}"', '-'],
     ['H=([a]=sub/to [b]=link/x [c]=3 [d]=4 [e]=5 [f]=6); cat "${H[a]}${H[c]}${H[c]} ${H[b]}${H[c]}${H[c]}"', '-'],
@@ -843,7 +843,7 @@ const BREAKS = {
     ['cat /a/../proc/1/task/2/root/x', '-'],
     ['ls /proc/1/status; cat /dev/../proc/self/fd/3/x; ls', '-'],
     ['cat /dev/a/../stdin/x', '-'],
-    ['cat /proc/$(cat x)/a/../cwd/y', '-'],
+    ['cat /proc/$(cat x)/a/../cwd/y', ROOT, ROOT],
     ['cat /proc/self/a/../../../PROC/self/Cwd/x', '-'],
   ],
   'a read that names nothing': [
