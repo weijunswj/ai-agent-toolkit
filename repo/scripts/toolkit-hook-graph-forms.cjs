@@ -22,9 +22,10 @@
 // what one call is given, not what the program prints or keeps, so they also miss code that runs a quiet
 // line's output: given to another call, or as its `input`, or read back by a later call (`git commit -m "node
 // t"`, then `git log | sh`), or printed by a shell inside the line (`bash -c 'echo node t' | sh`).
-// The tokenizer takes a slash wrongly, and can lose the load behind it on that line, behind a variable named `yield` or
-// `await`, and where a pattern starts the line behind `let a = 1, z` or `import x from 'y'` with no semicolon. It does not
-// read an escape in a quoted path (`'\x2e/t.cjs'`).
+// The tokenizer takes a slash wrongly, and can lose the load behind it on that line, behind a function whose `async` ends
+// the line before it. It does not read an escape in a quoted path (`'\x2e/t.cjs'`). Where it can be read two ways, the file
+// is flagged: behind `yield` or `await`, and on the line behind `let a = 1, z` or, with no semicolon, behind `import 'x'`,
+// `import a from 'x'`, `export { a } from 'x'` or `export * as a from 'x'`.
 
 // A word that names node: node or a path to it, also as an option's or a setting's value (`node@20` as
 // npx names a version, `--exec=node`, `RUN=/usr/bin/node`) or after a git alias's `!`, cmd's `@` or `^`.

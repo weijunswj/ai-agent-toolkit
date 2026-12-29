@@ -1,0 +1,113 @@
+'use strict';
+
+// Random programs for the reader of the hook graph (repo/scripts/toolkit-js-tokens.cjs), from a fixed seed, so a run can be
+// repeated. Their grammar prefers the places where a word, a slash or a brace changes its meaning: any word of the language as
+// a name, a member or a label, class fields with and without a value, every part of a `for`, every form of import and export,
+// and a comment or a line end between any two words. Most of what it makes is no JavaScript: `judged` keeps what a real parser
+// and Node both take, and says which files it loads and where its patterns stand. No program is run.
+const acorn = require('acorn');
+const vm = require('node:vm');
+
+const WORDS = ['break', 'case', 'catch', 'class', 'const', 'continue', 'debugger', 'default', 'delete', 'do', 'else', 'enum', 'export', 'extends', 'false', 'finally', 'for', 'function', 'if', 'import', 'in', 'instanceof', 'new', 'null', 'return', 'super', 'switch',
+  'this', 'throw', 'true', 'try', 'typeof', 'var', 'void', 'while', 'with', 'yield', 'await', 'let', 'static', 'async', 'get', 'set', 'of', 'as', 'from', 'a'];
+// Each rule lists its forms, and each form its parts with a blank between: a part that names a rule is made from it, `LINE` is a
+// line end, `async_` stands on the line of what follows it, `Load` a load with a target of its own, `New` a name of its own, `Word` any of WORDS,
+// and all else is itself. The first form of a rule is the one that ends it.
+const RULES = {
+  Statement: ['Value ;', 'Value LINE', 'Quote ;', 'Quote ;', 'Block', 'Block', 'if ( Value ) Statement', 'if ( Value ) Statement else Statement', 'Loop', 'Loop', 'Loop', 'do Statement while ( Value ) ;', 'with ( a ) Statement', 'switch ( Value ) { case Value : Statement default : Statement }',
+    'try Block catch Block finally Block', 'Label : Statement', 'for ( ; ; ) { Leave }', 'Function', 'class Class', 'class Class', 'class await { Member }', 'throw Value ;', 'debugger LINE', 'Declared ;', 'Declared LINE', 'let New = Value , New LINE'],
+  Block: ['{ }', '{ Statement }', '{ Statement Statement }', '{ Load LINE { } }'],
+  Leave: ['break LINE Statement', 'continue LINE Statement', 'break ;'],
+  Label: ['a', 'of', 'async', 'get', 'yield', 'await'],
+  Loop: ['for ( Value ; Value ; Value ) Statement', 'for ( ; Value ; ) Statement', 'for ( let New = Value ; ; Value ) Statement', 'for ( const New of List ) Statement', 'for ( const of of List ) Statement', 'for ( const { New } of List ) Statement', 'for ( let [ New ] of List ) Statement', 'for ( var { Word : New = Value } of List ) Statement',
+    'for ( a . Word of List ) Statement', 'for ( const New in Value ) Statement', 'while ( Value ) Statement', 'async_function New ( ) { for await ( const New of List ) Statement }'],
+  List: ['[ Value ]', "/'/", '/`/', 'Quote', 'Value'],
+  Declared: ['let New', 'var New = Value', 'const New = Value', 'const { Word : New , Word : { Word : New = Value } } = Value', 'const { Word : New = Value , New } = Value'],
+  Function: ['function New ( ) Body', 'function * New ( ) Body', 'async_function New ( ) Body'],
+  Body: ['{ }', '{ Statement }', '{ return Value ; }', '{ return LINE Statement }', '{ Load LINE { } }', '{ Quote ; Load }'],
+  Class: ['Called { Member }', 'Called { Member Member Member }', 'Called extends Value { Member Member }'],
+  Called: ['New', 'New', 'New', 'of', 'await', 'async', 'get'],
+  Key: ['Word', 'Word', 'Word', 'Word', '# New', "'function'", '5', '[ Value ]'],
+  Member: ['Key ;', 'Key LINE', 'Key = Value ;', 'Key = Value LINE', 'static Key = Value ;', 'static Key = Value LINE', 'Method', 'Method', 'static Method', 'static Block'],
+  Method: ['Key ( ) Body', 'get Key ( ) Body', 'set Key ( New ) Body', '* Key ( ) Body', 'async_Key ( ) Body'],
+  Entry: ['Word : Value', 'Method', '... Value', 'a', '[ Value ] : Value'],
+  Name: ['a', 'b', 'of', 'get', 'set', 'async', 'static', '\u00e9in', '\\u0061', 'from', 'as', 'await', 'yield', 'let'],
+  Quote: ["/'/ . test ( Value )", '/`/ . test ( Value )', "/[/']/ . Word", "/'/ / Value"],
+  Value: ['a', 'Load', 'Load', 'Name', 'Name', '1', '1.. Word', "'function'", 'Quote', 'Value / Value', 'Value / Value', 'Value . Word', 'a ?. a', '{ } / Value', '{ Entry , Entry }', '{ Entry }', '( Value )', '[ Value , Value ]', 'Value ? Value : Value', 'Value Join Value', 'Before Value', 'a ++', '( a ) --',
+    'function ( ) Body', 'function New ( ) Body', 'function * ( ) Body', 'async_function ( ) Body', 'class { Member }', 'class Class', 'class extends Value { Member Member }', '( ) => Body', '( ) => Value', 'a ( Value )', '`${ Value }`', "`'${ Value }${ Value }`", 'a = Value'],
+  Join: ['in', 'instanceof', ',', '+', '&&', '??', '<'],
+  Before: ['typeof', 'void', 'delete', 'new', '!', '-', '++'],
+  Module: ["import 'x' End", "import New from 'x' End", "import * as New from 'x' End", "import { Word as New } from 'x' End", "import New from 'x' with { type : 'json' } End", "export * from 'x' End", "export * as Word from 'x' End", "export { Word as Word } from 'x' End", 'export { a as Word } End',
+    'export default Value ;', 'export default function ( ) Body', 'export default class { Member }', 'export default class Class', 'export const New = Value ;', 'export Function', 'export class Class', 'await Value ;'],
+  End: [';', 'LINE'],
+};
+const GAPS = ['', '', '\n', '/*c*/', '/*\n*/', " // c'\n", '\u2028'];
+
+// A maker that starts from `seed`: `program({ module })` is the text of one.
+function maker(seed) {
+  let state = seed;
+  const below = n => { state ^= state << 13; state ^= state >>> 17; state ^= state << 5; return (state >>> 0) % n; };
+  const pick = list => list[below(list.length)];
+  let made = 0;
+  const parts = [];
+  const add = (part, depth) => {
+    if (part === 'Load') parts.push(pick(['require', 'require', 'import']), '(', `'./t${made++}.cjs'`, ')');
+    else if (part === 'New') parts.push(`n${made++}`);
+    else if (part === 'Word') parts.push(pick(WORDS));
+    else if (part.startsWith('async_')) { const at = parts.length; add(part.slice(6), depth); parts[at] = `async ${parts[at]}`; }
+    else if (part === 'LINE') parts.push('\n');
+    else if (RULES[part]) for (const next of (depth > 0 ? pick(RULES[part]) : RULES[part][0]).split(' ')) add(next, depth - 1);
+    else parts.push(part);
+  };
+  const WORD_END = /[\w$\u00e9]$/;
+  const WORD_START = /^[\w$\\\u00e9]/;
+  return {
+    program({ module }) {
+      made = 0;
+      parts.length = 0;
+      for (let n = 1 + below(3); n > 0; n -= 1) add(module && below(2) ? 'Module' : 'Statement', 5);
+      // What is left open swallows this one.
+      add('Load', 0);
+      return parts.reduce((text, part) => {
+        const gap = below(4) ? ' ' : pick(GAPS);
+        return text + (gap === '' && WORD_END.test(text) && WORD_START.test(part) ? ' ' : gap) + part;
+      }, '');
+    },
+  };
+}
+
+// The parser tells a pattern from a division by the token before it, and takes the wrong one behind the body of an `async function`
+// that is a value and behind a word such as `in` after `?.`; Node reads both as the language does. Here it is told what stands there.
+// It still takes the wrong one behind a variable named of that follows `export default class {}`.
+class Parser extends acorn.Parser {
+  #last = { type: null, value: null, before: null };
+  updateContext(previous) {
+    const { type, value, before } = this.#last;
+    let seen = previous;
+    if (this.type.keyword && previous === acorn.tokTypes.questionDot) seen = acorn.tokTypes.dot;
+    if (this.type === acorn.tokTypes._function && type === previous && value === 'async' && !acorn.lineBreak.test(this.input.slice(this.lastTokEnd, this.start))) seen = before;
+    super.updateContext(seen);
+    this.#last = { type: this.type, value: this.value, before: seen };
+  }
+}
+
+// What a program is, or null when it is none: `loads` (the files it loads) and `patterns` (where each stands).
+function judged(text, { module }) {
+  const patterns = [];
+  const loads = new Set();
+  let tree;
+  try {
+    tree = Parser.parse(text, { ecmaVersion: 'latest', sourceType: module ? 'module' : 'script', onToken: token => { if (token.type.label === 'regexp') patterns.push(token.start); } });
+    if (!module) new vm.Script(text);
+  } catch { return null; }
+  const visit = node => {
+    if (node === null || typeof node !== 'object') return;
+    const from = node.callee?.name === 'require' ? node.arguments[0] : node.type === 'ImportExpression' ? node.source : null;
+    if (typeof from?.value === 'string') loads.add(from.value);
+    Object.values(node).forEach(visit);
+  };
+  visit(tree);
+  return { loads: [...loads], patterns };
+}
+
+module.exports = { judged, maker };

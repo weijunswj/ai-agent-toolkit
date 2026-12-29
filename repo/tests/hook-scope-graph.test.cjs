@@ -9,7 +9,9 @@ const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const test = require('node:test');
 const hostile = require('./support/hostile-inputs.cjs');
+const randomPrograms = require('./support/random-programs.cjs');
 const { GraphError, TreeReader, dataPathsOf, edgesOf, graph } = require('../scripts/toolkit-hook-graph.cjs');
+const { tokenize } = require('../scripts/toolkit-js-tokens.cjs');
 const { ENTRY, ROOT, fixture, has, row, sharedLib, tempRoot, write } = require('./support/hook-scope-fixture.cjs');
 
 test('node child-process edges: node with a script path through any call, fork and workers, not other programs', t => {
@@ -1058,6 +1060,8 @@ test('break list of words and braces: a text, a name or a block is never taken f
     [WORD, 'a member behind ?.', 'missed', `const o = { function: 1 }; const z = o?.function\n${LOAD}`],
     [WORD, 'a private field', 'missed', `class A { static #function = 1; static { this.#function\n${LOAD} } }`],
     [WORD, 'a second text on the line between', 'missed', `const a = 'function' /* function */\n${LOAD}`],
+    ...[['a {', '/{/'], ['an arrow', '/=>/']].map(([what, pattern]) => [WORD, `a pattern that spells ${what}, behind an object that hands a start on`, 'flagged', `const { fork } = require('node:child_process'); if ({ fork }) ${pattern}.test('')`, false]),
+    ...[['a {', "f({ fork })\n'{'"], ['an arrow', "f({ fork })\n'=>'"], ['a =', "o = { fork }\n'='"]].map(([what, source]) => [WORD, `a text that spells ${what}, on the line behind such an object`, 'missed', `const { fork } = require('node:child_process'); ${source}.length`, false]),
     [DOT, 'plain: a text', 'missed', "const z = '.'\nimport('./t.cjs')"],
     [DOT, 'a text that is ?.', 'missed', "const z = '?.'\nimport('./t.cjs')"],
     [DOT, 'a template', 'missed', "const z = `.`\nimport('./t.cjs')"],
@@ -1222,6 +1226,7 @@ test('break list of names and numbers: a name in any script is one word, and a m
     [WHOLE, 'behind an old octal number', 'missed', divided('017. in')],
     [WHOLE, 'behind a big integer', 'followed', divided('({})[5n. in]')],
     [WHOLE, 'behind a binary number, with no gap', 'followed', divided('0b11.in')],
+    [WHOLE, 'behind digits with a mark between', 'followed', divided('1_0.')],
     [POINT, 'plain', 'missed', divided('.5. in')],
     [POINT, 'behind a question', 'followed', divided('a?.5. in:1')],
     [POINT, 'a second one behind it', 'followed', divided('.5. in / .5. in')],
@@ -1239,6 +1244,178 @@ test('break list of names and numbers: a name in any script is one word, and a m
   for (const source of ["érequire('./t.cjs')", "requireé('./t.cjs')", "const éimport = f; éimport('./t.cjs')"]) assert.equal(seen(source), 'missed', source);
 });
 
+// The break list of what stands before: a slash, a brace, a class, a function and a field's name are all read by whether a value has
+// ended there, an expression goes on or a statement can start (Places). [place, input, on main, source]; Node compiles each, and a
+// real parser finds the load in it.
+const DIVIDED = value => `${value} / 2; ${LOAD}; a / 1`;
+const QUOTED = "/'/.test('')";
+const loadsAsWritten = source => randomPrograms.judged(source, { module: /^(?:import|export) /m.test(source) })?.loads;
+test('break list of what stands before: a load behind a value, an operand or a statement is found', async t => {
+  const seen = walkOver(t, 'before');
+  const LOOP = 'no statement starts behind a ; in the brackets of a for (before)';
+  const FIELD = 'what stands in the value of a class field is no member (namesMember)';
+  const ENDS = 'the value of a class field ends at a ; or a line end (namesMember)';
+  const NAME = 'a word that is only a name opens nothing (isName)';
+  const OPERAND = 'behind this word an expression goes on (BEFORE_OPERAND)';
+  const START = 'behind this no expression goes on (before)';
+  const VALUE = 'a function or a class that is a value is no declaration (valueAt)';
+  const TEXT = 'nothing before a template is looked at from its ${...} (first)';
+  const UNSURE = 'what can be read both ways is flagged (doubt)';
+  const BODY = `{ ${LOAD}\n{} }`;
+  for (const [place, input, main, source] of [
+    [LOOP, 'an object in the last part', 'followed', `for (;;{} / 2) { ${LOAD}; break }`],
+    [LOOP, 'an object in the middle part', 'followed', `for (; {} / 2 ;) ${LOAD}; a / 1`],
+    [LOOP, 'a class', 'followed', `for (; class {} / 2 ;) ; ${LOAD}; a / 1`],
+    [LOOP, 'a function', 'followed', `for (; function () {} / 2 ;) ; ${LOAD}; a / 1`],
+    [LOOP, 'a for in the head of a for', 'followed', `for (; (() => { for (;; {} / 2) { ${LOAD}; break } })() ;) ;`],
+    [FIELD, 'an async function', 'followed', `class A { static a = async function () {} / 2; static b = ${LOAD}; static c = 1 / 1 }`],
+    [FIELD, 'a class that extends a class', 'followed', `class A { static a = class extends class {} { static x = /'/; } / 2; static b = ${LOAD}; static c = 1 / 1 }`],
+    [FIELD, 'a class that extends a function', 'followed', `class A { static a = class extends function () { return /'/; ${LOAD} } {} }`],
+    [FIELD, 'a class that extends a class, with a field named class', 'missed', `class A { static a = class extends class {} { class\nstatic m() ${BODY} }.m() }`],
+    [FIELD, 'a class whose name and extends stand on lines of their own', 'followed', `class A { static a = class\nB\nextends Object {} / 2; static b = ${LOAD}; static c = 1 / 1 }`],
+    [FIELD, 'a function whose name stands on a line of its own', 'followed', `class A { static a = function\nf() {} in {} / 2; static b = ${LOAD}; static c = 1 / 1 }`],
+    [FIELD, 'in on the next line', 'followed', `class A { static a = 1\nin {} / 2; static b = ${LOAD}; static c = 1 / 1 }`],
+    [FIELD, 'instanceof on the next line', 'followed', `class A { static a = 1\ninstanceof class {} / 2; static b = ${LOAD}; static c = 1 / 1 }`],
+    [FIELD, 'a word behind a sign on the line before', 'followed', `class A { static a = 1 +\ntypeof {} / 2; static b = ${LOAD}; static c = 1 / 1 }`],
+    [ENDS, 'a line end before a method named class', 'missed', `class A { a = 1\nclass() ${BODY} }`],
+    [ENDS, 'a line end before a static method named class', 'missed', `class A { a = 1\nstatic class() ${BODY} }`],
+    ...['#b', "'b'", '5'].map(name => [ENDS, `a line end before ${name}, then a generator named class`, 'missed', `class A { a = 1\n${name}\n*class() ${BODY} }`]),
+    [ENDS, 'a ; before a field named class', 'missed', `class A { a = 1; class\nm() ${BODY} }`],
+    [ENDS, 'the body of a method before one named class', 'missed', `class A { static a() {} class() ${BODY} }`],
+    [ENDS, 'an object as the value, before a field named class', 'missed', `class A { a = { b: 1 }\nclass\nm() ${BODY} }`],
+    [NAME, 'a class named await, before a block', 'followed', `class await {}\nif (a) ${BODY}`],
+    [NAME, 'the same with a pattern in the block', 'followed', `class await {}\n{ throw /'/; ${LOAD} }`],
+    [NAME, 'a class that extends await', 'followed', `var await = Object; class A extends await ${BODY.replace("{ ", "{ static { ")} }`],
+    [NAME, 'export * as class, before a block', 'followed', `export * as class from 'x'; ${BODY}`],
+    [NAME, 'the same with a pattern in the block', 'followed', `export * as class from 'x'; if (a) { throw /'/; ${LOAD} }`],
+    [NAME, 'the same with no ;', 'missed', `export * as class from 'x'\ntry ${BODY} catch {}`],
+    [NAME, 'the same before a switch', 'followed', `export * as class from 'x'; switch (a) { case /'/: ${LOAD} }`],
+    [NAME, 'export default as, before a class', 'missed', `export default as\nclass B { class() ${BODY} }`],
+    [NAME, 'a product with as, before a class', 'missed', `a * as\nclass B { class() ${BODY} }`],
+    [NAME, 'of as a variable on the next line', 'missed', `a\nof\n${BODY}`],
+    [NAME, 'class in a pattern of names, and a pattern in it', 'followed', `const { class: c, b: { d = /'/ } } = a; ${BODY}`],
+    [NAME, 'the same with a method in a value', 'missed', `const { class: c, b: { d = { class() ${BODY} } } } = a;`],
+    [NAME, 'an object behind a condition in a pattern', 'missed', `const { b: c = a ? 1 : { class() ${BODY} } } = a;`],
+    [NAME, 'a word with an escape in it', 'followed', DIVIDED('y\\u0069eld')],
+    [NAME, 'a class named of, in brackets', 'followed', `(class of { static ${BODY} })`],
+    [NAME, 'let as a variable', 'followed', DIVIDED('var let = 4; let')],
+    ...[['in', 'a in {}'], ['instanceof', 'a instanceof class {}'], ['new', 'new class {}'], ['delete', 'delete {}'], ['void', 'void {}'], ['typeof', 'typeof {}'], ['typeof at a line end', 'typeof\n{}'], ['default', 'export default {}'], ['a function behind void', 'void function () {}']]
+      .map(([what, before]) => [OPERAND, what, 'followed', DIVIDED(before)]),
+    ...[['throw', 'throw {}'], ['return', 'return {}'], ['yield', 'yield {}'], ['await', 'await {}']].map(([what, before]) => [OPERAND, what, 'followed', `async function* g() { ${DIVIDED(before)} }`]),
+    [OPERAND, 'case', 'followed', `switch (a) { case {} / 2: ${LOAD}; a / 1 }`],
+    [OPERAND, 'of', 'followed', `for (const x of {} / 2) ${LOAD}; a / 1`],
+    [OPERAND, 'of, whose name is of too', 'followed', `for (const of of /'/) { ${LOAD} }`],
+    [OPERAND, 'of in a loop with var, whose name is of too', 'followed', `for (var of of /'/) { ${LOAD} }`],
+    ...['const', 'let', 'var'].map(word => [OPERAND, `of behind what ${word} takes apart`, 'followed', `for (${word} { a } of /'/) { ${LOAD} }`]),
+    [OPERAND, 'of behind an object in an object that is taken apart', 'followed', `for (const { a: { b = {} } } of /'/) { ${LOAD} }`],
+    [OPERAND, 'of in a loop with let, whose name is of too', 'followed', `for (let of of /'/) { ${LOAD} }`],
+    [OPERAND, 'extends', 'missed', `class A extends /'/.constructor { static m = ${LOAD} }`],
+    [OPERAND, 'of in a for await', 'followed', `async function f() { for await (const x of /'/) { ${LOAD} } }`],
+    [OPERAND, 'of behind a variable named let', 'followed', `for (var let of {} / 2) ${LOAD}; a / 1`],
+    [START, 'a {', 'followed', `{ ${BODY} }`],
+    [START, 'a list', 'followed', `a = [1]\n${BODY}`],
+    [START, 'a value raised', 'followed', `a++\n${BODY}`],
+    [START, 'a value lowered', 'followed', `a--\n${BODY}`],
+    [START, 'a pattern raised on the next line', 'followed', `a\n++/'/.lastIndex; ${LOAD}`],
+    [START, 'else', 'followed', `if (a) ; else ${QUOTED}; ${LOAD}`],
+    [START, 'do', 'followed', `do ${QUOTED}; while (0); ${LOAD}`],
+    [START, 'a break with a label', 'missed', `y: for (;;) { if (a) break y\n${QUOTED}; ${LOAD} }`],
+    [START, 'a call, and a block on the next line', 'missed', `x = -f(a)\n{} ${QUOTED}; ${LOAD}`],
+    [START, 'the body of a method named by a text, behind a field with a value', 'missed', `class A { a = 1\n'm'() {} class() ${BODY} }`],
+    [VALUE, 'a text that spells typeof', 'followed', DIVIDED("'typeof'")],
+    [VALUE, 'a text that spells if, called', 'followed', DIVIDED("'if'(a)")],
+    [VALUE, 'what is waited for in brackets', 'followed', `async function f() { ${DIVIDED('await (a)')} }`],
+    [START, 'continue', 'missed', `for (const x of [1]) { continue\n${QUOTED}; ${LOAD} }`],
+    [START, 'return at a line end', 'followed', `function f() { return\n${BODY} }`],
+    [START, 'a label in a block', 'followed', `{ x: ${BODY} }`],
+    [START, 'a ? that has its : before a label', 'missed', `a ? 1 : 2; x: {} ${QUOTED}; ${LOAD}`],
+    [VALUE, 'a function with a name', 'followed', DIVIDED('x = function f() {}')],
+    [VALUE, 'a generator', 'followed', DIVIDED('x = function* () {}')],
+    [VALUE, 'an async generator with a name', 'followed', DIVIDED('x = async function* g() {}')],
+    [VALUE, 'export default class', 'missed', `export default class {}\n${QUOTED}; ${LOAD}`],
+    [VALUE, 'export default function', 'missed', `export default function () {}\n${QUOTED}; ${LOAD}`],
+    [VALUE, 'a class behind ... in an object', 'missed', `x = { ...class { class() ${BODY} } }`],
+    [VALUE, 'a class behind = in an object that is taken apart', 'missed', `({ b = class { class() ${BODY} } } = a)`],
+    [TEXT, 'an object in a template that an arrow gives', 'followed', '() => `${{} / 2}`; ' + `${LOAD}; a / 1`],
+    [TEXT, 'a class in a template that a module exports', 'followed', 'export default `${class {} / 2}`; ' + `${LOAD}; a / 1`],
+    [TEXT, 'a division in a template behind break', 'followed', 'for (;;) { break\n`${a / 2}`; ' + `${LOAD}; a / 1 }`],
+    [TEXT, 'a function with a template in its brackets', 'followed', DIVIDED('x = function (a = `${1}`) {}')],
+    [TEXT, 'a bracket left open in it', 'missed', 'for (const x of `${/[`]/u}`) ' + `${QUOTED}; ${LOAD}`],
+    [UNSURE, 'a variable named yield', 'missed', DIVIDED('var yield = 4; yield')],
+    [UNSURE, 'a variable named await', 'missed', DIVIDED('var await = 4; await')],
+    [UNSURE, 'a pattern behind yield', 'followed', `function* g() { yield /'/; ${LOAD} }`],
+    [UNSURE, 'a block behind a variable named let', 'missed', `throw let\n{ if (a) ${QUOTED}; ${LOAD} }`],
+    [UNSURE, 'a block behind a variable named await', 'missed', `var o, await\n${BODY}`],
+    [UNSURE, 'the last of two names, the first with a value', 'missed', `let b = 1, z\n${QUOTED}; ${LOAD}`],
+    [UNSURE, 'the same with var', 'missed', `var b = 1, z\n${QUOTED}; ${LOAD}`],
+    [UNSURE, 'a variable named let, and a division on the line behind', 'followed', `if (a) let\nb\n/ 2; ${LOAD}; a / 1`],
+    [UNSURE, 'of behind a variable named await', 'followed', `for (var await of /'/) { ${LOAD} }`],
+    [UNSURE, 'of behind a variable named yield', 'followed', `for (var yield of /'/) { ${LOAD} }`],
+    ...["import 'x'", "import b from 'x'", "import { b } from 'x'", "export { b } from 'x'", "export * as b from 'x'", "export * from 'x'"].map(before => [UNSURE, `${before} with no ;`, 'missed', `${before}\n${QUOTED}; ${LOAD}`]),
+  ]) {
+    await t.test(`${place} | ${input} (main: ${main})`, () => {
+      assert.deepEqual(loadsAsWritten(source), ['./t.cjs'], 'Node takes it, and the load is one');
+      assert.notEqual(seen(source), 'missed');
+    });
+  }
+  // The harmless twins: what cannot be read both ways, and a function named require.
+  for (const source of ['class A { a = async function require(x) { return x; } }', 'class A { a = class extends class {} { require(x) { return x; } } }', "import x from 'x'; /'/.test('')", 'let b = 1, z; b\n/ 2 / 1', 'let b = 1\na, b / 2 / 1', 'f(); a, b\n/ 2 / 1', "a = 'x' / 2 / 1", "typeof 'x' / 2 / 1", 'x = typeof\n{ b: 1 }', 'let {\nb } = a', 'async function f() { await { b: 1 }; }', 'let b = 1\na, 2\n/ 3 / 1', 'let b = 1\na\n/ 2 / 1', `let z\n${QUOTED}`, 'for (const x of a) f(x)', 'function* g() { yield 1; }', 'async function f() { await a; }']) {
+    assert.deepEqual(loadsAsWritten(source), [], source);
+    assert.equal(seen(source), 'missed', source);
+  }
+});
+
+// Every word that the reader knows, and every word that is one only in places, as a name in each place where it can stand.
+test('each word of the language is only a name as a member, a field, a label, an exported name or a class', t => {
+  const seen = walkOver(t, 'each-word');
+  const words = ['typeof', 'instanceof', 'in', 'of', 'new', 'delete', 'void', 'throw', 'case', 'default', 'await', 'extends', 'return', 'yield', 'do', 'else', 'break', 'continue', 'debugger', 'class', 'function', 'if', 'while', 'for', 'with', 'let', 'var', 'const', 'get', 'set', 'static', 'async', 'as', 'from', 'import', 'export'];
+  const BODY = `{ ${LOAD}\n{} }`;
+  const places = [
+    w => `for (; a.${w} / 2 ;) ${LOAD}; a / 1`, w => `for (;; { ${w}: 1 }.${w} / 2) { ${LOAD}; break }`, w => `for (; { ${w}() {} } / 2 ;) { ${LOAD}; a / 1 }`,
+    w => `class A { ${w}\nm() ${BODY} }`, w => `class A { ${w} = 1\n${w}2 = 1; m() ${BODY} }`, w => `class A { a = 1\n${w}() ${BODY} }`, w => `class A { static ${w} = /'/; b = ${LOAD} }`, w => `class A { a = this.${w}\n${w}\nm() ${BODY} }`, w => `class A { a = class { ${w}\nm() ${BODY} } }`,
+    w => `class A { #${w}\nm() ${BODY} }`, w => `class A { a = async function ${w}() {} / 2; b = ${LOAD}; c = 1 / 1 }`, w => `class A { a = class ${w} extends class {} { m() ${BODY} } }`,
+    w => `export * as ${w} from 'x'; ${BODY}`, w => `export { a as ${w} } from 'x'; if (a) { throw /'/; ${LOAD} }`, w => `import { ${w} as b } from 'x'; ${BODY}`, w => `import b from 'x' with { ${w}: 'json' }; ${BODY}`, w => `const { ${w}: c, b: { d = /'/ } } = a; ${BODY}`,
+    w => `class ${w} {}\n{ throw /'/; ${LOAD} }`, w => `class ${w} {}\nif (a) ${BODY}`, w => `class A extends ${w} { m() ${BODY} }`, w => `${w}: ${BODY}`, w => `var ${w} = 4; ${DIVIDED(w)}`, w => `x = { ${w}: 1, a() ${BODY} }`, w => `x = { a: 1, ${w}() ${BODY} }`,
+  ];
+  let tried = 0;
+  const lost = [];
+  for (const source of places.flatMap(place => words.map(place))) {
+    if (loadsAsWritten(source)?.length !== 1) continue;
+    tried += 1;
+    if (seen(source) === 'missed') lost.push(source);
+  }
+  t.diagnostic(`each word in each place: ${tried} tried, ${lost.length} lost`);
+  assert.deepEqual(lost, []);
+  assert.ok(tried > 600, `only ${tried} are JavaScript`);
+});
+
+// Random programs from fixed seeds: each load is found, and each pattern is read as one, unless the reader says it cannot be sure.
+test('no load in a random program is lost without a word, and a slash is read as a real parser reads it', t => {
+  const root = tempRoot(t, 'random');
+  for (let n = 0; n < 200; n += 1) write(root, `repo/scripts/t${n}.cjs`, '');
+  const reader = new TreeReader(root);
+  const wrong = [];
+  const count = { programs: 0, loads: 0, flagged: 0 };
+  for (const [seed, module] of [[1, false], [2, true]]) {
+    const made = randomPrograms.maker(seed);
+    for (let n = 0; n < 4000; n += 1) {
+      const text = made.program({ module });
+      const real = text.length < 1500 ? randomPrograms.judged(text, { module }) : null;
+      if (real === null) continue;
+      count.programs += 1;
+      count.loads += real.loads.length;
+      const { loads, unresolved } = edgesOf(reader, 'repo/scripts/a.cjs', text);
+      if (unresolved.some(why => why.includes('hides what the check cannot read'))) { count.flagged += 1; continue; }
+      const lost = real.loads.filter(name => !loads.includes(path.posix.join('repo/scripts', name)));
+      const patterns = tokenize(text).filter(token => token.type === 'regex').map(token => token.at);
+      if (lost.length > 0 || String(patterns) !== String(real.patterns)) wrong.push({ text, lost, patterns, real: real.patterns });
+    }
+  }
+  t.diagnostic(`random programs: ${count.programs}, with ${count.loads} loads; ${count.flagged} flagged; ${wrong.length} wrong`);
+  assert.deepEqual(wrong.sort((a, b) => a.text.length - b.text.length).slice(0, 5), []);
+  assert.ok(count.programs > 3000 && count.flagged * 20 < count.programs, JSON.stringify(count));
+});
+
 test('a long line of slashes that open no pattern is read in linear time', () => {
   for (const [name, unit] of [['open lists', '=/[ '], ['slashes behind backslashes', '\\/'], ['divisions', '= / 2\n'], ['raised values', 'n++/2;'], ['blocks behind return', "return{require('x'){}};"],
     ['names behind let', 'let a,b,c/2,d/2;'], ['one long let', 'a,'], ['escapes', '\\u0061'], ['HTML-like comments', '<!--\n'], ['closing ones', '\n-->'], ['brackets that close none', '(}'], ['classes with no body', 'class '], ['conditions', 'if(a)/2/;{}/2/;'], ['variables named of', 'of/2;'], ['questions', '?.5:'],
@@ -1250,6 +1427,11 @@ test('a long line of slashes that open no pattern is read in linear time', () =>
   for (const [name, unit] of [['private names', '#a '], ['a chain of private names', '.#a'], ['a chain of plain names', '.aa'], ['words that open a class', 'class ']]) {
     const read = hostile.pace(text => edgesOf(new TreeReader(ROOT), 'repo/scripts/a.cjs', text), `class A extends a${unit.repeat(200000 / unit.length)}{${'require(x){}'.repeat(8000)}}`, { maxPasses: 400 });
     assert.ok(read.ok, `${name} before a brace: ${read.message}`);
+  }
+  // Lines that start with `-->` behind one long line: whether each is first on its line is asked of the last token.
+  for (const [name, long] of [['a comment', `/*${'x'.repeat(100000)}*/`], ['a text', `'${'x'.repeat(100000)}'`], ['blanks', `a${' '.repeat(100000)}`]]) {
+    const read = hostile.pace(text => edgesOf(new TreeReader(ROOT), 'repo/scripts/a.cjs', text), `a${long}${'\n-->'.repeat(8000)}`, { maxPasses: 400 });
+    assert.ok(read.ok, `lines behind ${name}: ${read.message}`);
   }
   // Templates in templates, as deep as the walk follows them, with a value raised behind each.
   const depth = 1500;

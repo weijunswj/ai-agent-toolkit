@@ -7,16 +7,16 @@
 // requires and literals without running the code. It loads nothing and reads no files.
 //
 // What a word or a bracket is, and not only how it is spelled, is settled once, as it is read (Places), and stands in the
-// token's `role`: 'name' for a word that is only a name there, whatever it spells; 'object', 'class' or 'block' for what a
-// `{` opens; 'statement' for a `)` or a `}` that ends no value; else null. A slash behind a value divides; anywhere else
-// it opens a pattern. A text with an HTML-like comment in it ends in a token of the type 'comment': Node skips the rest of
-// that line in a script and runs it in a module, so nobody can say what the line does.
-
-const KEYWORDS_BEFORE_REGEX = new Set(['return', 'typeof', 'instanceof', 'in', 'of', 'new', 'delete', 'void', 'throw', 'case', 'default', 'do', 'else', 'yield', 'await', 'debugger', 'break', 'continue']);
+// token's `role`: 'name' for a word that is only a name there, whatever it spells; 'object', 'pattern' (what a declaration
+// takes apart), 'class' or 'block' for what a `{` opens; 'statement' for a `)` or a `}` that ends no value; else null. Its
+// `line` says whether a line ends before it.
+//
+// Where nobody can say how Node reads a place, the last token is of the type 'unsure' and names the first such place: a line
+// with an HTML-like comment, which a script skips and a module runs, or a slash or a brace that can be read both ways.
 
 const PUNCTUATORS = ['>>>=', '...', '===', '!==', '**=', '<<=', '>>=', '>>>', '&&=', '||=', '??=', '=>', '==', '!=', '<=', '>=', '&&', '||', '??', '?.', '++', '--', '+=', '-=', '*=', '/=', '%=', '&=', '|=', '^=', '**', '<<', '>>'];
-// The punctuators by first character, longest first as in the list, so a lookup tries only a few.
-const PUNCTUATORS_BY_FIRST = PUNCTUATORS.reduce((map, p) => map.set(p[0], [...(map.get(p[0]) || []), p]), new Map());
+// The punctuators by the code of their first character, longest first as in the list, so a lookup tries only a few.
+const PUNCTUATORS_BY_FIRST = Array.from({ length: 128 }, (_, code) => PUNCTUATORS.filter(p => p.charCodeAt(0) === code));
 // Character classes by code: an identifier's first character ([A-Za-z_$]) and its others ([\w$]).
 const IDENT_START = new Uint8Array(128);
 const IDENT_PART = new Uint8Array(128);
@@ -70,83 +70,146 @@ const isWord = (tokens, at, word) => tokens[at]?.type === 'ident' && tokens[at].
 // Behind these words an expression goes on; behind `return` and `yield` only on the same line.
 const BEFORE_OPERAND = new Set(['typeof', 'instanceof', 'in', 'of', 'new', 'delete', 'void', 'throw', 'case', 'default', 'await', 'extends', 'return', 'yield']);
 const ENDS_AT_LINE_END = new Set(['return', 'yield']);
+// Behind these no value has ended and no expression goes on. Any other word is a value, or stands where no slash can.
+const BEFORE_START = new Set(['do', 'else', 'break', 'continue', 'debugger', 'function']);
 // Words that stand between two values: behind a value they are no member's name.
 const INFIX_WORDS = new Set(['in', 'instanceof']);
-// The punctuators behind which a statement or a member can start.
-const BEFORE_START = new Set([';', '{', '}', ')', ']', '++', '--']);
-// The punctuators that change what stands behind them (Places.mark).
-const PLACE_MARKS = new Set(['(', ')', '[', ']', '{', '}', '?', ':', '=', '...', ',', ';']);
 // Behind the brackets of these a statement starts.
 const STATEMENT_HEADS = new Set(['if', 'while', 'for', 'with']);
 
 // The brackets open where the reader is, innermost last, and with them what a word or a `{` is. Of each: `mark` and `at` (the
-// bracket and its token), `kind` ('object', 'class' or 'block'; 'group' for `(`, `[` and the `${` of a template), `asks` (each
-// `?` still without its `:`), `inValue` (behind the `:` or `=` of a member, or a `:` that ends no label), `header` (a
-// `class` whose body has not opened yet) and `value` (whether a value ends where it closes).
+// bracket and its token), `kind` ('object', 'class' or 'block'; 'group' for `(`, `[` and the `${` of a template),
+// `asks` (each `?` still without its `:`), `inValue` (behind the `:` or `=` of a member, or a `:` that ends no label),
+// `header` (a `class` whose body has not opened yet), `declares` (a `let` or a `var` stands before it, with no `;` since) and
+// `value` (whether a value ends where it closes).
+//
+// All that a slash, a brace, a `class`, a `function`, an `of` or a field's name can be rests on one question: `before`.
 class Places {
   #tokens;
-  #source;
   #open = [];
+  // The first token that can be looked back at: what stands before a template is nothing to the tokens in its `${`.
+  #first = 0;
   // The bracket closed last: the token that closed it and the one that opened it.
   #closed = { by: -1, at: -1 };
-  constructor(tokens, source) {
+  // The token that names the first place nobody can be sure of, or null.
+  unsure = null;
+  constructor(tokens) {
     this.#tokens = tokens;
-    this.#source = source;
     this.#enter('', -1, 'block', false);
   }
   get #inner() { return this.#open[this.#open.length - 1]; }
-  #enter(mark, at, kind, value) { this.#open.push({ mark, at, kind, value, asks: 0, inValue: false, header: null }); }
+  #enter(mark, at, kind, value) { this.#open.push({ mark, at, kind, value, asks: 0, inValue: false, header: null, declares: false }); }
   // Opens a template's `${`, whose first token comes next, and returns what `leave` takes to close it.
-  enterHole() { this.#enter('${', this.#tokens.length, 'group', true); return this.#open.length - 1; }
-  leave(depth) { this.#open.length = depth; }
-  // Whether token `k` goes on with an expression, rather than starting a statement or a member.
-  #operand(k) {
-    const inner = this.#inner;
-    if (inner.mark === '${' && k === inner.at) return true;
-    const prev = this.#tokens[k - 1];
-    if (prev?.type === 'punct') return prev.value === ':' ? inner.inValue : !BEFORE_START.has(prev.value);
-    if (prev?.type !== 'ident' || prev.role === 'name' || !BEFORE_OPERAND.has(prev.value)) return false;
-    const { at } = this.#tokens[k];
-    return !ENDS_AT_LINE_END.has(prev.value) || lineEndAt(this.#source, prev.at, at) === at;
+  enterHole() {
+    const outside = { depth: this.#open.length, first: this.#first };
+    this.#first = this.#tokens.length;
+    this.#enter('${', this.#first, 'group', true);
+    return outside;
+  }
+  leave({ depth, first }) { this.#open.length = depth; this.#first = first; }
+  #isMark(at, first, second, third) { return at >= this.#first && isMark(this.#tokens, at, first, second, third); }
+  #isWord(at, word) { return at >= this.#first && isWord(this.#tokens, at, word); }
+  doubt(value, at) { this.unsure ??= { type: 'unsure', value, at, role: null, line: false }; }
+  // What stands before token `k`, with a line end between or not: 'value' where a value has ended, so that a slash divides;
+  // 'operand' where an expression goes on, so that a slash opens a pattern and a brace an object; 'start' where a statement or
+  // a member can start.
+  #before(k, line = this.#tokens[k].line) {
+    let at = k - 1;
+    let split = false;
+    while (this.#isMark(at, '++', '--')) { split ||= this.#tokens[at].line; at -= 1; }
+    if (k === this.#first) return this.#inner.mark === '${' ? 'operand' : 'start';
+    if (at === k - 1) return this.#behind(at, line);
+    // A `++` belongs to the value before it, on the same line, or to what follows it.
+    return at >= this.#first && !split && this.#behind(at, false) === 'value' ? 'value' : 'operand';
+  }
+  #behind(at, line) {
+    const prev = this.#tokens[at];
+    if (prev.type === 'punct') {
+      const { kind, inValue } = this.#inner;
+      switch (prev.value) {
+        case ')': case ']': case '}': return prev.role === 'statement' ? 'start' : 'value';
+        case '{': return 'start';
+        // In brackets a `;` parts the head of a `for`, where no statement starts.
+        case ';': return kind === 'group' ? 'operand' : 'start';
+        case ':': return inValue ? 'operand' : 'start';
+        default: return 'operand';
+      }
+    }
+    if (prev.type !== 'ident' || prev.role === 'name') return 'value';
+    if (BEFORE_START.has(prev.value)) return 'start';
+    if (!BEFORE_OPERAND.has(prev.value)) return 'value';
+    // A variable named await can end its statement there.
+    if (line && prev.value === 'await') this.doubt('what follows await on the next line', prev.at);
+    return line && ENDS_AT_LINE_END.has(prev.value) ? 'start' : 'operand';
+  }
+  // Whether a slash behind the last token divides, opens a pattern, or can do both ('unsure').
+  slash(line) {
+    const last = this.#tokens.length - 1;
+    if (this.#isWord(last, 'yield') || this.#isWord(last, 'await')) return 'unsure';
+    return this.#before(last + 1, line) === 'value' ? this.#behindValue(last, line) : 'opens';
+  }
+  // The same behind a value, which can end its statement with no `;`.
+  #behindValue(k, line) {
+    const tokens = this.#tokens;
+    // A text right behind a word that takes no value is where a module is loaded from (`... from 'x'`): only behind a variable
+    // of that name can a slash divide.
+    if (tokens[k].type === 'string') return tokens[k - 1]?.type === 'ident' && this.#before(k) === 'value' ? 'unsure' : 'divides';
+    if (tokens[k].type !== 'ident') return 'divides';
+    // `let z` with no value; with a line end between, `let` can be a variable.
+    if (this.#isWord(k - 1, 'let')) return tokens[k].line ? 'unsure' : 'opens';
+    if (this.#isWord(k - 1, 'var')) return 'opens';
+    // The label of a `break` or a `continue` on its line.
+    if (!tokens[k].line && (this.#isWord(k - 1, 'break') || this.#isWord(k - 1, 'continue'))) return 'opens';
+    // The last name of `let a = 1, z`, or of a list of values behind such a line.
+    return line && this.#inner.declares && this.#isMark(k - 1, ',') ? 'unsure' : 'divides';
   }
   // Whether the `function` or the `class` at token `k` is a value, and not a declaration.
-  #valueAt(k) { return this.#operand(k) && !isWord(this.#tokens, k - 1, 'default'); }
-  // Whether the `of` at token `k` is the word between a loop's name and its list, and not a variable: in the brackets of a
-  // `for`, behind what the loop gives a value to.
+  #valueAt(k) { return this.#before(k) === 'operand' && !this.#isWord(k - 1, 'default'); }
+  // Whether token `k` is the word that declares what follows it.
+  #declares(k) { return this.#isWord(k, 'const') || this.#isWord(k, 'let') || this.#isWord(k, 'var'); }
+  // Whether the `of` at token `k` is the word between a loop's name and its list, and not a variable: in brackets, behind a value.
   #joinsLoop(k) {
-    const { mark, at } = this.#inner;
-    if (mark !== '(' || !(isWord(this.#tokens, at - 1, 'for') || (isWord(this.#tokens, at - 1, 'await') && isWord(this.#tokens, at - 2, 'for')))) return false;
-    const prev = this.#tokens[k - 1];
-    if (prev.type === 'ident') return prev.role === 'name' || !(BEFORE_OPERAND.has(prev.value) || ['const', 'let', 'var'].includes(prev.value));
-    return isMark(this.#tokens, k - 1, ')', ']', '}');
+    if (this.#isWord(k - 1, 'await') || this.#isWord(k - 1, 'yield')) this.doubt('of behind await or yield', this.#tokens[k].at);
+    return this.#inner.mark === '(' && this.#before(k) === 'value' && !this.#declares(k - 1);
   }
-  // Whether the word at token `k` stands where a member of the class or the object around it has its name.
-  #namesMember(k) {
-    const { kind, inValue } = this.#open[this.#open.length - 1];
-    if (kind === 'block' || kind === 'group') return false;
-    if (!inValue) return true;
-    // A field's value ends at a line end too, where a name follows a value.
-    return kind === 'class' && !INFIX_WORDS.has(this.#tokens[k].value) && !this.#operand(k);
+  // Whether token `k` (a word, a text, a number or the `#` of a private name) stands where a member of the class or the object
+  // around it has its name.
+  namesMember(k) {
+    const inner = this.#inner;
+    if (inner.kind === 'block' || inner.kind === 'group') return false;
+    if (!inner.inValue) return true;
+    // The value of a class field ends at a line end too, where a name that joins nothing follows a value.
+    if (inner.header || !this.#tokens[k].line || INFIX_WORDS.has(this.#tokens[k].value) || this.#before(k) !== 'value') return false;
+    inner.inValue = false;
+    return true;
+  }
+  // Whether the word at token `k` is only a name, whatever it spells.
+  #isName(k) {
+    const tokens = this.#tokens;
+    if (this.#isMark(k - 1, '.', '?.', '#') || this.namesMember(k)) return true;
+    switch (tokens[k].value) {
+      case 'of': return !this.#joinsLoop(k);
+      // A class can be named await, or extend what is.
+      case 'await': return this.#inner.header !== null;
+      case 'let': return this.#isWord(k - 1, 'var');
+      // `export * as class from 'x'`.
+      case 'class': return this.#isMark(k - 2, '*') && this.#isWord(k - 3, 'export');
+      default: return false;
+    }
   }
   // Reads the word at token `k`; one written with an escape is never a word of the language.
   word(k, escaped) {
     const token = this.#tokens[k];
-    if (escaped || isMark(this.#tokens, k - 1, '.', '?.', '#') || this.#namesMember(k) || (token.value === 'of' && !this.#joinsLoop(k))) token.role = 'name';
-    else if (token.value === 'class') this.#inner.header = { outer: this.#inner.header, value: this.#valueAt(k) };
-  }
-  // Whether the name at token `k` ends its statement when a slash follows it, as nothing can divide there: `let a, z` with no
-  // value for either, and the label of a `break` or a `continue` on its line.
-  endsStatement(k) {
-    let at = k;
-    while (isMark(this.#tokens, at - 1, ',') && this.#tokens[at - 2]?.type === 'ident') at -= 2;
-    if (isWord(this.#tokens, at - 1, 'let') || isWord(this.#tokens, at - 1, 'var')) return true;
-    if (!isWord(this.#tokens, k - 1, 'break') && !isWord(this.#tokens, k - 1, 'continue')) return false;
-    return lineEndAt(this.#source, this.#tokens[k - 1].at, this.#tokens[k].at) === this.#tokens[k].at;
+    const inner = this.#inner;
+    if (this.#isName(k) || escaped) token.role = 'name';
+    else if (token.value === 'class') inner.header = { outer: inner.header, value: this.#valueAt(k) };
+    else if (token.value === 'let' || token.value === 'var') inner.declares = true;
   }
   // Reads the punctuator at token `k`.
   mark(k) {
     const inner = this.#open[this.#open.length - 1];
     switch (this.#tokens[k].value) {
+      case '#': this.namesMember(k); break;
       case '(': this.#enter('(', k, 'group', !this.#headBefore(k)); break;
       case '[': this.#enter('[', k, 'group', true); break;
       case '{': this.#brace(k); break;
@@ -160,7 +223,7 @@ class Places {
         break;
       case '=': case '...': inner.inValue = true; break;
       case ',': inner.inValue = false; break;
-      case ';': inner.inValue = false; inner.asks = 0; break;
+      case ';': inner.inValue = false; inner.declares = false; inner.asks = 0; break;
       default:
     }
   }
@@ -172,63 +235,52 @@ class Places {
       this.#closed = { by: k, at: closed.at };
       if (closed.value) return;
       this.#tokens[k].role = 'statement';
-      // Behind the body of a method the next member has its name.
-      if (this.#inner.kind === 'class') this.#inner.inValue = false;
       return;
     }
   }
-  // Whether the `(` at token `k` holds the condition of a statement.
+  // Whether the `(` at token `k` holds the condition of a statement (`if (`, `for await (`).
   #headBefore(k) {
     const prev = this.#tokens[k - 1];
     if (prev === undefined || prev.type !== 'ident' || prev.role === 'name') return false;
-    return STATEMENT_HEADS.has(prev.value) || (prev.value === 'await' && isWord(this.#tokens, k - 2, 'for'));
+    return STATEMENT_HEADS.has(prev.value) || this.#isWord(k - 2, 'for');
   }
-  // What the `{` at token `k` opens: the body of an arrow or a function; an object, where an expression goes on; the body of
-  // the class whose header stands before it; or a block.
+  // What the `{` at token `k` opens: the body of an arrow or a function; an object, where an expression goes on, or what a
+  // declaration takes apart, whose parts have their names in the same places; the body of the class whose header stands before it; or a block.
   #brace(k) {
     const inner = this.#inner;
     let [kind, value] = ['block', false];
+    const declared = this.#declares(k - 1);
     const start = this.#functionBefore(k);
     if (start >= 0) value = this.#valueAt(start);
-    else if (!isMark(this.#tokens, k - 1, '=>')) {
-      if (this.#operand(k)) [kind, value] = ['object', true];
+    else if (!this.#isMark(k - 1, '=>')) {
+      if (declared || this.#before(k) === 'operand') [kind, value] = ['object', true];
       else if (inner.header) { [kind, value] = ['class', inner.header.value]; inner.header = inner.header.outer; }
     }
-    this.#tokens[k].role = kind;
+    this.#tokens[k].role = declared ? 'pattern' : kind;
+    if (this.#tokens[k].line && this.#isWord(k - 1, 'let')) this.doubt('a brace behind let on the next line', this.#tokens[k].at);
     this.#enter('{', k, kind, value);
   }
   // Where the function starts whose body the `{` at token `k` opens (`function (...) {`, `async function * name(...) {`), or -1.
   #functionBefore(k) {
-    if (this.#closed.by !== k - 1 || !isMark(this.#tokens, k - 1, ')')) return -1;
+    if (this.#closed.by !== k - 1 || !this.#isMark(k - 1, ')')) return -1;
     let at = this.#closed.at - 1;
-    if (this.#tokens[at]?.type === 'ident' && !isWord(this.#tokens, at, 'function')) at -= 1;
-    if (isMark(this.#tokens, at, '*')) at -= 1;
-    if (!isWord(this.#tokens, at, 'function')) return -1;
-    return isWord(this.#tokens, at - 1, 'async') ? at - 1 : at;
+    if (this.#tokens[at]?.type === 'ident' && !this.#isWord(at, 'function')) at -= 1;
+    if (this.#isMark(at, '*')) at -= 1;
+    if (!this.#isWord(at, 'function')) return -1;
+    return this.#isWord(at - 1, 'async') ? at - 1 : at;
   }
 }
 
 function tokenize(src) {
   const tokens = [];
-  const places = new Places(tokens, src);
+  const places = new Places(tokens);
   let i = 0;
+  // Whether a line has ended since the last token.
+  let line = false;
+  // Adds a token that goes on up to `end`.
+  const add = (type, value, end) => { tokens.push({ type, value, at: i, role: null, line }); line = false; i = end; };
   // The states (place, and whether in a `[...]`) from which no pattern closes on its line, so each is tried once.
   const unclosed = new Set();
-  // The first token of the innermost `${...}`: what stands before it says nothing of a slash in it. Behind the
-  // closed template its own token follows, so nobody sets it back.
-  let first = 0;
-  // Whether a slash here opens a pattern: not behind a value. `n++` is one when `n` is, and so is `(n)++`. Behind a line end, a
-  // `}` or a template, the last `++` belongs to what follows it, and then a pattern can stand here.
-  const regexAllowed = () => {
-    const last = tokens.length - 1;
-    let at = last;
-    while (at >= first && tokens[at].type === 'punct' && ['++', '--'].includes(tokens[at].value)) at -= 1;
-    if (at < first) return true;
-    const prev = tokens[at];
-    if (at < last && (prev.type === 'template' || isMark(tokens, at, '}') || lineEndAt(src, prev.at, tokens[last].at) < tokens[last].at)) return true;
-    if (prev.type === 'punct') return prev.role === 'statement' || ![')', ']', '}'].includes(prev.value);
-    return prev.type === 'ident' && ((KEYWORDS_BEFORE_REGEX.has(prev.value) && prev.role !== 'name') || places.endsStatement(at));
-  };
   // Reads a template literal from the opening backtick; `${...}` parts are tokenized in place, and `holes`
   // says where each stood: its place in the text and its tokens, from the first up to the one after the last.
   const template = () => {
@@ -243,7 +295,6 @@ function tokenize(src) {
         expressions = true;
         i += 2;
         const from = tokens.length;
-        first = from;
         const outside = places.enterHole();
         let depth = 0;
         while (i < src.length) {
@@ -264,28 +315,32 @@ function tokenize(src) {
       value += src[i];
       i += 1;
     }
-    i += 1;
-    tokens.push({ type: 'template', value, expressions, holes, at: start });
+    const end = i + 1;
+    i = start;
+    add('template', value, end);
+    Object.assign(tokens[tokens.length - 1], { expressions, holes });
   };
   const quoted = quote => {
-    const start = i;
     let value = '';
-    i += 1;
+    let at = i + 1;
+    // Where the part of the text starts that is not in `value` yet.
+    let from = at;
     // A Unicode line end may stand in a quoted text; the other two end the line there.
-    while (i < src.length && src[i] !== quote && src[i] !== '\n' && src[i] !== '\r') {
-      if (src[i] === '\\') {
-        const next = src[i + 1];
+    while (at < src.length && src[at] !== quote && src[at] !== '\n' && src[at] !== '\r') {
+      if (src[at] === '\\') {
+        value += src.slice(from, at);
+        const next = src[at + 1];
         // A line end behind a backslash is no part of the value, and CR LF is one line end.
-        if (isLineEnd(src.charCodeAt(i + 1))) { i += next === '\r' && src[i + 2] === '\n' ? 3 : 2; continue; }
-        value += next === 'n' ? '\n' : next === 't' ? '\t' : next;
-        i += 2;
-        continue;
-      }
-      value += src[i];
-      i += 1;
+        if (isLineEnd(src.charCodeAt(at + 1))) at += next === '\r' && src[at + 2] === '\n' ? 3 : 2;
+        else {
+          value += next === 'n' ? '\n' : next === 't' ? '\t' : next;
+          at += 2;
+        }
+        from = at;
+      } else at += 1;
     }
-    i += 1;
-    tokens.push({ type: 'string', value, at: start, role: null });
+    add('string', value + src.slice(from, at), at + 1);
+    places.namesMember(tokens.length - 1);
   };
   // Where the pattern opened at `start` closes, or -1 when its line ends first: then the slash divides.
   const patternEnd = start => {
@@ -306,18 +361,19 @@ function tokenize(src) {
   };
   // Reads a pattern between slashes and its flags; false when it is none.
   const regex = () => {
-    const start = i;
-    const end = patternEnd(start);
-    if (end < 0) return false;
-    i = end + 1;
-    while (i < src.length && /[a-z]/i.test(src[i])) i += 1;
-    tokens.push({ type: 'regex', value: src.slice(start + 1, end), at: start, role: null });
+    const how = places.slash(line);
+    if (how === 'divides') return false;
+    const close = patternEnd(i);
+    if (close < 0) return false;
+    if (how === 'unsure') places.doubt('a slash that can divide or open a pattern', i);
+    let end = close + 1;
+    while (end < src.length && /[a-z]/i.test(src[end])) end += 1;
+    add('regex', src.slice(i + 1, close), end);
     return true;
   };
   const word = (value, end, escaped) => {
-    tokens.push({ type: 'ident', value, at: i, role: null });
+    add('ident', value, end);
     places.word(tokens.length - 1, escaped);
-    i = end;
     return true;
   };
   // Reads a name with an escape in it, each as the letter it stands for; false when none starts here.
@@ -337,51 +393,60 @@ function tokenize(src) {
     }
     return at > i && word(value, at, true);
   };
-  // The place of the first HTML-like comment (`<!--` anywhere, `-->` first on its line), or -1.
-  let htmlAt = -1;
+  // Skips the rest of a line behind an HTML-like comment: `<!--` anywhere, `-->` first on its line.
   const htmlComment = () => {
-    const last = tokens[tokens.length - 1];
-    if (!src.startsWith('<!--', i) && !(src.startsWith('-->', i) && (!last || lineEndAt(src, last.at, i) < i))) return false;
-    if (htmlAt < 0) htmlAt = i;
+    const opens = src.startsWith('<!--', i);
+    if (!opens && !(src.startsWith('-->', i) && (line || tokens.length === 0))) return false;
+    places.doubt(`an HTML-like comment (${opens ? '<!--' : '-->'})`, i);
     i = lineEndAt(src, i);
     return true;
   };
   // One step: skip space or a comment, or read one token. Returns true when a token was read.
   function step() {
-    const c = src[i];
     const code = src.charCodeAt(i);
-    if (isSpace(code, c)) { i += 1; return false; }
-    if (c === '/' && src[i + 1] === '/') { i = lineEndAt(src, i); return false; }
-    if (c === '/' && src[i + 1] === '*') { const end = src.indexOf('*/', i + 2); i = end < 0 ? src.length : end + 2; return false; }
-    if (c === '#' && src[i + 1] === '!' && i === 0) { i = lineEndAt(src, i); return false; }
-    if (c === '"' || c === "'") { quoted(c); return true; }
-    if (c === '`') { template(); return true; }
-    if (c === '/' && regexAllowed() && regex()) return true;
-    if (((c === '<' && src[i + 1] === '!') || (c === '-' && src[i + 1] === '-')) && htmlComment()) return false;
     if (code < 128 ? IDENT_START[code] === 1 : letterAt(src, i, LETTER_START) > 0) {
       const j = nameEnd(src, i);
       return src[j] === '\\' ? escapedName() : word(src.slice(i, j), j, false);
     }
+    const c = src[i];
+    if (isSpace(code, c)) {
+      line ||= isLineEnd(code);
+      i += 1;
+      while (src.charCodeAt(i) === 32) i += 1;
+      return false;
+    }
+    if (c === '/' && src[i + 1] === '/') { i = lineEndAt(src, i); return false; }
+    if (c === '/' && src[i + 1] === '*') {
+      const close = src.indexOf('*/', i + 2);
+      const end = close < 0 ? src.length : close + 2;
+      line ||= lineEndAt(src, i, end) < end;
+      i = end;
+      return false;
+    }
+    if (c === '#' && src[i + 1] === '!' && i === 0) { i = lineEndAt(src, i); return false; }
+    if (c === '"' || c === "'") { quoted(c); return true; }
+    if (c === '`') { template(); return true; }
+    if (c === '/' && regex()) return true;
+    if (((c === '<' && src[i + 1] === '!') || (c === '-' && src[i + 1] === '-')) && htmlComment()) return false;
     if (c === '\\' && escapedName()) return true;
     if (isDigit(code) || (c === '.' && isDigit(src.charCodeAt(i + 1)))) {
       NUMBER.lastIndex = i;
       const [value] = src.match(NUMBER);
-      tokens.push({ type: 'number', value, at: i, role: null });
-      i += value.length;
+      add('number', value, i + value.length);
+      places.namesMember(tokens.length - 1);
       return true;
     }
     // Most punctuators are brackets, commas and the like, which start no longer one.
-    const longer = PUNCTUATORS_BY_FIRST.get(c);
-    const found = (longer && longer.find(p => src.startsWith(p, i))) || c;
+    let found = c;
+    if (code < 128 && PUNCTUATORS_BY_FIRST[code].length > 0) found = PUNCTUATORS_BY_FIRST[code].find(p => src.startsWith(p, i)) ?? c;
     // `a?.5:b` asks, and `.5` is a number.
     const punct = found === '?.' && isDigit(src.charCodeAt(i + 2)) ? '?' : found;
-    tokens.push({ type: 'punct', value: punct, at: i, role: null });
-    if (PLACE_MARKS.has(punct)) places.mark(tokens.length - 1);
-    i += punct.length;
+    add('punct', punct, i + punct.length);
+    places.mark(tokens.length - 1);
     return true;
   }
   while (i < src.length) step();
-  if (htmlAt >= 0) tokens.push({ type: 'comment', value: src.startsWith('<', htmlAt) ? '<!--' : '-->', at: htmlAt, role: null });
+  if (places.unsure) tokens.push(places.unsure);
   return tokens;
 }
 

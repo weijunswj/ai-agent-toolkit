@@ -355,7 +355,7 @@ function edgesOf(reader, rel, source, tokens = tokenize(source)) {
   const unresolved = [];
   const unresolvedSpawns = [];
   const last = tokens[tokens.length - 1];
-  if (last?.type === 'comment') unresolved.push(`an HTML-like comment (${last.value}) hides what the check cannot read`);
+  if (last?.type === 'unsure') unresolved.push(`${last.value} hides what the check cannot read`);
   // A method definition, not a call: name(x) { ... } where a class or object member can stand.
   const members = new MemberSlots(tokens, () => context.pairs);
   const definition = k => members.definitionAt(k);
@@ -633,9 +633,10 @@ function edgesOf(reader, rel, source, tokens = tokenize(source)) {
   // Whether tokens[open] opens an object literal, not a destructuring pattern (`{ a } = x`) or a
   // function's parameter pattern (`({ a }) => ...`, `function f({ a }) {`).
   function literalBrace(open) {
-    if (open < 0 || tokens[open].value !== '{' || tokens[(context.pairs.get(open) ?? tokens.length) + 1]?.value === '=') return false;
+    const behind = at => (context.pairs.get(at) ?? tokens.length) + 1;
+    if (open < 0 || tokens[open].value !== '{' || isMark(tokens, behind(open), '=')) return false;
     const group = members.enclosing(open);
-    if (group >= 0 && tokens[group].value === '(' && ['=>', '{'].includes(tokens[(context.pairs.get(group) ?? tokens.length) + 1]?.value)) return false;
+    if (group >= 0 && tokens[group].value === '(' && isMark(tokens, behind(group), '=>', '{')) return false;
     return members.objectLiteral(open) || (tokens[open - 1]?.value === 'default' && tokens[open - 2]?.value === 'export');
   }
   // Whether tokens[at] is child_process or worker_threads (`module`): a name bound to it
