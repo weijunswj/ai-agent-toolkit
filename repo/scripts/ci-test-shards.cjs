@@ -175,7 +175,7 @@ const CLOCK_AHEAD_JOB = [
   '    runs-on: ubuntu-latest',
   '    timeout-minutes: 30',
   '    steps:',
-  ...CHECKOUT_STEP,
+  ...ONE_COMMIT_STEP,
   '',
   '      - name: Install dependencies',
   '        run: npm ci --ignore-scripts',

@@ -42,7 +42,7 @@ const SETUP_ACTION_REL = `${SETUP_ACTION}/action.yml`;
 const SHA = /^[0-9a-f]{40}$/;
 const NOTE_SELF = `# Rendered from the Toolkit's template (${TEMPLATE_REL}) and this repository's ${CONFIG_REL}. Do not edit it here: change the template or the config, then run node repo/scripts/toolkit-tests-workflow.cjs --write.`;
 const NOTE_PINNED = '# A copy of the Toolkit\'s test workflow, rendered at the Toolkit commit above for this repository\'s .github/toolkit-tests.json. It runs the Toolkit\'s test engine at that commit. Do not edit it here: refresh the repository rules to update it.';
-const PLACEHOLDERS = Object.freeze({ services: 1, setup: 2, secrets: 2 });
+const PLACEHOLDERS = Object.freeze({ services: 1, history: 2, setup: 2, secrets: 2 });
 const USAGE = 'Usage: node repo/scripts/toolkit-tests-workflow.cjs --check | --write';
 
 // Ways to make a test step pass without running the tests; none may appear in a test workflow.
@@ -133,7 +133,9 @@ function renderBody(template, config, toolkit = null) {
   if (errors.length) throw new RenderError(`${CONFIG_REL} is not usable:\n- ${errors.join('\n- ')}`);
   if (toolkit !== null && !SHA.test(toolkit)) throw new RenderError('a pinned Toolkit commit must be a full 40-character SHA.');
   let text = normalise(template);
+  const testDepth = config.history === 'one-commit' ? 1 : 0;
   text = replacePlaceholder(text, 'services', servicesText(config.services));
+  text = replacePlaceholder(text, 'history', `          fetch-depth: ${testDepth}\n`);
   text = replacePlaceholder(text, 'setup', config.setup ? `      - name: Set up the repository\n        uses: ./${SETUP_ACTION}\n\n` : '');
   text = replacePlaceholder(text, 'secrets', secretsText(config.secrets));
   if (toolkit !== null) {
@@ -144,7 +146,7 @@ function renderBody(template, config, toolkit = null) {
     const lines = text.slice(start).split('\n').slice(1).filter((line) => !/^\s*(?:#|$)/.test(line));
     const named = (line) => /^ {2}[A-Za-z0-9_-]+:$/.test(line);
     const allNamed = named(lines[0]) && lines.every((line) => named(line) || line.startsWith('   '));
-    const steps = jobs.map((job) => `${checkoutStep(checkout, ONE_COMMIT_JOBS.includes(/[^ :]+/.exec(job)[0]) ? 1 : 0).join('\n')}\n`);
+    const steps = jobs.map((job) => `${checkoutStep(checkout, ONE_COMMIT_JOBS.includes(/[^ :]+/.exec(job)[0]) ? 1 : testDepth).join('\n')}\n`);
     if (!checkout || !start || !allNamed || jobs.some((job, index) => job.split(steps[index]).length !== 2 || job.split('actions/checkout').length !== 2)) throw new RenderError('the template\'s checkout steps changed shape; the render needs an update.');
     const toolkitCheckout = `      - name: Check out the Toolkit\n        uses: ${checkout}\n        with:\n          repository: ${TOOLKIT_REPOSITORY}\n          ref: ${toolkit}\n          path: ${TOOLKIT_PATH}\n          persist-credentials: false\n${FETCH_LIMIT.join('\n')}\n`;
     text = text.slice(0, start) + head + jobs.map((job, index) => job.replace(steps[index], () => `${steps[index]}\n${toolkitCheckout}`)).join('');
