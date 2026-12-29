@@ -1216,7 +1216,7 @@ test('row 198: QUEUE_ORDER on a task with no queue number names number --set', (
   fx.store.mutate('parent', 421, { writer: controller, change: doc => ({ ...doc, outcomes: doc.outcomes.map(outcome => (outcome.issue === BUILDS[2] ? { ...outcome, order: 0 } : outcome)) }) });
   const run = fx.assign('G0', 'g0-new', { issue: BUILDS[2] });
   fx.refuses(run, 'QUEUE_ORDER', 'no number');
-  assert.match(run.error.message, new RegExp(`^G0 not assigned on #${BUILDS[2]} \\(no queue number\\): .* Land the finished one, or start the next plan or build of the first one that can take a lane, instead, or give #${BUILDS[2]} its place in the queue first \\(number --set ${BUILDS[2]}=<number> --reason <why>\\)\\. `));
+  assert.match(run.error.message, new RegExp(`^G0 not assigned on #${BUILDS[2]} \\(no queue number\\): .* Land the finished ones together, or start the next plan or build of the first one that can take a lane, instead, or give #${BUILDS[2]} its place in the queue first \\(number --set ${BUILDS[2]}=<number> --reason <why>\\)\\. `));
 });
 
 // #1808 row 244 (owner, 22 Dec 2026, INT-TK1808-21): a start asks whether a lower queue number can take one more lane.
