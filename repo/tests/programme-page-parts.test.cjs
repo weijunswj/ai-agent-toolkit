@@ -231,6 +231,10 @@ test('a writer of whole pages puts a block back as lines like any other, and a r
   assert.equal(new PageEdit(FROM, drawn(FROM)).onto(now), drawn(now));
   // A note beside a block that is new since is for no writer to place, and never goes inside that block.
   assert.equal(new PageEdit('Last words.\n', 'Last words.\nA new note.\n').onto(`Last words.\n${NAV}\n`), null);
+  // A line whose neighbours are gone stands between the nearest lines above and below that are left: a block higher up has no say, and
+  // with one between those two it cannot be told on which side.
+  assert.equal(new PageEdit(`## One\n${TRACE}\nFirst.\nLast.\n`, `## One\n${TRACE}\nFirst.\nA new note.\nLast.\n`).onto(`${STATE}\n## One\n${TRACE}\nLast.\n`), `${STATE}\n## One\n${TRACE}\nA new note.\nLast.\n`);
+  assert.equal(new PageEdit('## One\nFirst.\nLast.\n', '## One\nA new note.\nFirst.\nLast.\n').onto(`## One\n${STATE}\nLast.\n`), null);
   assert.equal(new PageEdit(FROM, drawn(FROM), outsideBlocks).onto(now), now);
   // A block that is there twice reads as text: which of the two this page draws cannot be told.
   assert.equal(new PageEdit(FROM, twice(FROM), outsideBlocks).onto(now), null);
@@ -273,6 +277,7 @@ for (const [what, steps, again] of [
 const SPLIT = `## WHY\n\nRows get lost.\n\n${ROWS}\n${STATE}\n\nLast words.\n`, UNDRAWN = `Task words.\n\n## WHY\n\nRows get lost.\n\n${ROWS}`;
 const [TICKS, ADDS] = [['tick', ['Alpha row']], ['add', ['Echo row']]], echo = '- [ ] Echo row';
 const row = swap('- [ ] Bravo row\n', `- [ ] Bravo row\n${NEW}`), noRow = page => page.replace(/^- \[ \] (\*\*\d+\.\*\* )?New row\n/m, ''), end = page => `${page}\nA new note.\n`, tick = swap('- [ ] Alpha', '- [x] Alpha');
+const mark = (word, from, to) => page => page.replace(new RegExp(`^- \\[${from}\\] (?=(\\*\\*\\d+\\.\\*\\* )?${word})`, 'm'), `- [${to}] `);
 const twoNotes = all(swap('Rows get lost.\n', 'Rows get lost.\n\nA new note.\n'), end), oneNote = page => page.replace('\nA new note.\n', '');
 const drawFirst = page => `${NAV}\n\n# TASK\n\n${page.replace('Task words.\n\n', '')}\n${STATE}\n\nTask words.\n`;
 const show = body => plain(body).replace(/^<!-- \S+:BEGIN (\w+)[^]*?:END \1 -->$/gm, '[$1]').split('\n').filter(line => line.trim()).join(' / ');
@@ -326,7 +331,7 @@ const BREAKS = {
   'words in two sections, taken out of one: named': [SPLIT, [{ does: TICKS, at: { 1: [twoNotes, oneNote] }, cut: 1 }, { does: TICKS }], ['cut off', 'BODY_MOVED'], NO_ROW, ['"A new note."']],
 };
 // What the commands name as perhaps lost, or as perhaps back that somebody had taken off, each with its times.
-const namedIn = told => told.filter(text => text.startsWith('#30 holds this change, but it is not certain')).flatMap(text => text.split(/\. (?=Last |Changed )/).slice(1)).flatMap(part => part.slice(part.indexOf(': ') + 2, part.search(/\. (?:Add it again if nobody took it off|Take it off again if nobody put it back|Make that change again if nobody undid it) on purpose/)).split(/(?<="(?: \(\d+ times\))?), (?=")/));
+const namedIn = told => told.filter(text => text.startsWith('#30 holds this change, but it is not certain')).flatMap(text => text.split(/\. (?=Last |Changed )/).slice(1)).flatMap(part => part.slice(part.indexOf(': ') + 2, part.search(/\. (?:(?:Add it again if nobody took it off|Take it off again if nobody put it back|Make that change again if nobody undid it) on purpose|The page now has ")/)).split(/(?<="(?: \(\d+ times\))?), (?=")/));
 function play(page, moves, { behind = false, second = false, failed = false } = {}) {
   const github = new FakeGitHub({ repository, store: 'acme/state-store' }), said = [], told = [], pages = [page];
   let listed = []; // the edit list right before the last move, newest first
@@ -398,6 +403,82 @@ test('a row taken off while a run waits, which its later write put back: nothing
   assert.deepEqual({ said, page, named }, { said: ['BODY_MOVED', 'NOOP'], page: `${RIGHT.replace('words.', 'words!').replace('Alpha row /', 'Alpha row / - [ ] Other row /')} / A new note.`, named: [] });
 });
 
+// ---- A line that an older page took along ----
+
+// Every way in which somebody's edit leaves the page before a command's last run, as its edit list: `from` is the page all of them read,
+// `by` the edit. Then the commands that run again. What main puts back there has to be on the page, or named in full.
+const [BRAVOS, OTHERS] = [['tick', ['Bravo row']], ['add', ['Other row']]], plainly = does => rowChange[does[0]](...does.slice(1)).plain;
+const [ticksAlpha, ticksBravo, addsOther] = [TICKS, BRAVOS, OTHERS].map(plainly), saved = swap('Rows get lost.', 'Rows get lost, says a person.');
+const WAYS = {
+  'two commands cut off together, both run again': [(from, by) => [from, by(from), ticksBravo(from), ticksAlpha(from)], [BRAVOS, TICKS]],
+  'two commands cut off together, run again in the other order': [(from, by) => [from, by(from), ticksBravo(from), ticksAlpha(from)], [TICKS, BRAVOS]],
+  'two commands cut off together, only the second run again': [(from, by) => [from, by(from), ticksBravo(from), ticksAlpha(from)], [TICKS]],
+  'three commands cut off together, all run again': [(from, by) => [from, by(from), addsOther(from), ticksBravo(from), ticksAlpha(from)], [OTHERS, BRAVOS, TICKS]],
+  'three commands cut off together, the edit between them': [(from, by) => [from, addsOther(from), by(addsOther(from)), ticksBravo(from), ticksAlpha(from)], [BRAVOS, TICKS]],
+  'a drawing in place of the first command': [(from, by) => [from, by(from), below(STATE, `\n${TRACE}\n`)(from), ticksAlpha(from)], [TICKS]],
+  'an older page saved by hand in place of the first command': [(from, by) => [from, by(from), saved(from), ticksAlpha(from)], [TICKS]],
+  'taken off by hand while the command ran': [(from, by) => [from, by(from), saved(by(from)), saved(from), ticksAlpha(from)], [TICKS]],
+};
+const EDITS_BY_HAND = { 'a note': end, 'two notes with the same words': twoNotes, 'a row': page => page.replace(/^- \[ \] (\*\*\d+\.\*\* )?Bravo row\n/m, line => line + NEW), 'a tick': mark('Charlie', ' ', 'x'), 'a wording': swap('Last words.', 'Final words.'), 'a row taken off': page => page.replace(/^- \[ \] (\*\*\d+\.\*\* )?Charlie row\n/m, '') };
+// The commands `runs` once more, on a page whose edit list has the pages `texts`, oldest first and a second apart.
+function again(texts, runs, numbers = false) {
+  const github = new FakeGitHub({ repository, store: 'acme/state-store' }), told = [];
+  github.addIssue(30, { body: texts.at(-1) });
+  const issue = github.issues.get(30);
+  issue.edits = texts.map((diff, nth) => ({ id: `edit-${nth}`, editedAt: new Date(Date.UTC(2026, 9, 23, 12) + nth * 1000).toISOString(), diff })).reverse();
+  github.clock = Date.UTC(2026, 9, 25, 12);
+  for (const does of runs) {
+    const change = rowChange[does[0]](...does.slice(1));
+    try { new PageWriter({ transport: github, repository, pause: () => {} }).write(30, change, () => {}, numbers ? numbering(change, { first: true }) : null); } catch (error) { told.push(error.message); }
+  }
+  return { body: issue.body, told, named: namedIn(told) };
+}
+const CHARLIE = SPLIT.replace('- [ ] Bravo row\n', '- [ ] Bravo row\n- [ ] Charlie row\n'), tally = text => { const counts = new Map(); for (const line of plain(text).split('\n')) if (line.trim()) counts.set(line, (counts.get(line) || 0) + 1); return counts; };
+for (const [way, [pages, runs]] of Object.entries(WAYS)) for (const numbers of [false, true]) test(`a line an older page took along is on the page or named | ${way} | ${numbers ? 'numbered rows' : 'no numbers'}`, () => {
+  const from = numbers ? numbering(text => text, { first: true })(CHARLIE) : CHARLIE, wrong = [];
+  for (const [what, by] of Object.entries(EDITS_BY_HAND)) {
+    const [had, has] = [from, by(from)].map(tally), list = pages(from, by), { body, told } = again(list, runs, numbers), is = tally(body), lines = [...new Set([...had.keys(), ...has.keys()])];
+    assert.notEqual(by(from), from, what);
+    const [came, went] = [1, -1].map(side => lines.filter(line => side * ((has.get(line) || 0) - (had.get(line) || 0)) > 0));
+    const lost = came.length ? came.filter(line => (is.get(line) || 0) < has.get(line)) : went.filter(line => (is.get(line) || 0) > (has.get(line) || 0));
+    for (const line of lost) if (!namedIn(told).some(one => plain(one.slice(1, one.lastIndexOf('"'))) === line)) wrong.push(`${what}: ${line}`);
+  }
+  assert.deepEqual(wrong, []);
+});
+test('a note that an older page took along, put on again and then taken off by hand: it is not named', () => {
+  const lost = ticksAlpha(CHARLIE), { body, named } = again([CHARLIE, end(CHARLIE), ticksBravo(CHARLIE), lost, end(lost), lost], [TICKS]);
+  assert.deepEqual({ page: show(body), named }, { page: show(lost), named: ['"- [x] Bravo row"'] });
+});
+// A whole run saw what its later write replaced, so an older page of others there is theirs to look at.
+test('a note taken off by hand, which an older page brought back while a whole run waited: a second run names nothing', () => {
+  const off = swap('Last words.', 'Final words.')(CHARLIE), on = end(off), older = below(STATE, `\n${TRACE}\n`)(on), { body, named } = again([CHARLIE, off, on, CHARLIE, on, off, ticksAlpha(off), older, ticksAlpha(on), ticksAlpha(older)], [TICKS]);
+  assert.deepEqual({ page: body, named }, { page: ticksAlpha(older), named: [] });
+});
+// What to do with a named line. One that is on the page in another state would be there twice if it was added again.
+const COMPARED = now => `The page now has "${now}" in its place: compare the two and keep the one that is right, not both.`, ADD_AGAIN = 'Add it again if nobody took it off on purpose.', TWO_ROWS = '- [ ] Bravo row\n- [ ] Charlie row\n';
+for (const [what, by, line, act, since = page => page] of [
+  ['a row ticked by hand', swap('[ ] Bravo', '[x] Bravo'), '- [x] Bravo row', COMPARED('- [ ] Bravo row')],
+  ['a row ticked in the edit that takes the one above it off', swap(TWO_ROWS, '- [x] Charlie row\n'), '- [x] Charlie row', COMPARED('- [ ] Charlie row')],
+  ['two new rows in the place of another', swap('- [ ] Bravo row\n', '- [ ] Delta row\n- [ ] Echo row\n'), '- [ ] Delta row', ADD_AGAIN],
+  ['a row taken off by hand', swap(TWO_ROWS, '- [ ] Bravo row\n'), '- [ ] Charlie row', 'Take it off again if nobody put it back on purpose.'],
+  ['a row reworded by hand', swap('Bravo row', 'Bravo row, said better'), '- [ ] Bravo row, said better', COMPARED('- [ ] Bravo row')],
+  ['a row reworded by hand, and ticked since', swap('Bravo row', 'Bravo row, said better'), '- [ ] Bravo row, said better', COMPARED('- [x] Bravo row'), swap('[ ] Bravo', '[x] Bravo')],
+  ['words said anew', swap('Last words.', 'Final words.'), 'Final words.', COMPARED('Last words.')],
+  ['a new row', row, '- [ ] New row', ADD_AGAIN],
+  ['a new row with the words of a ticked one that was there all along', swap('- [ ] Bravo row\n', '- [ ] Bravo row\n- [ ] Alpha row\n'), '- [ ] Alpha row', ADD_AGAIN],
+  ['a new row, whose words a block that is new since holds ticked', row, '- [ ] New row', ADD_AGAIN, below(STATE, `\n${TRACE.replace(/\n/, '\n- [x] New row\n')}\n`)],
+]) test(`a named line says what to do with it | ${what}`, () => {
+  const { told } = play(CHARLIE, [{ does: TICKS, at: { 1: [swap('get lost.', 'get lost, says one.')], 2: [by] }, cut: 2 }, since, { does: TICKS }]);
+  assert.ok(told.at(-1).split(/ (?=Last )/).some(part => part.includes(`"${line}"`) && part.includes(`". ${act}`)), told.at(-1));
+});
+test('a named line says what to do with it | a numbered row reworded in the edit that adds one, and a new row whose number another row has since', () => {
+  const from = numbering(text => text, { first: true })(CHARLIE), number = nth => `**${nth}.** `, taken = ticksAlpha(from).replace('last=3', 'last=4').replace(/^(- \[ \] \*\*3\.\*\* Charlie row\n)/m, `$1- [ ] ${number(4)}Later row\n`);
+  const by = page => page.replace(`${number(2)}Bravo row\n`, `${number(2)}Bravo row, said better\n- [ ] ${number(4)}New row\n`), { told } = again([from, by(from), ticksBravo(from), ticksAlpha(from), taken], [TICKS], true);
+  assert.equal(told.length, 1);
+  assert.ok(told[0].includes(`: "- [ ] ${number(2)}Bravo row, said better". ${COMPARED(`- [ ] ${number(2)}Bravo row`)}`), told[0]);
+  assert.ok(told[0].includes(`: "- [ ] ${number(4)}New row". ${ADD_AGAIN}`), told[0]);
+});
+
 // ---- A page nobody may write on ----
 
 // A command that finds its change on the page may put back only what the edit that brought that change in replaced, and only where no page
@@ -439,7 +520,6 @@ test('a page main leaves alone stays as it is | three commands at once, one row 
 // and at last one command more. It may bring no line back that a page has held since its change came in, and take none off that all of those
 // had. Where no run was cut off, the page stays as it is, and what the command names is a line that somebody took off.
 const chance = seed => { let state = seed; return below => { state = (Math.imul(state ^ (state >>> 15), 2246822519) + 0x9e3779b9) | 0; return ((state ^ (state >>> 13)) >>> 0) % below; }; };
-const mark = (word, from, to) => page => page.replace(new RegExp(`^- \\[${from}\\] (?=(\\*\\*\\d+\\.\\*\\* )?${word})`, 'm'), `- [${to}] `);
 const THINGS = [[end, oneNote], [row, noRow], [under('Rows get lost.', FIRST_NOTE), without(FIRST_NOTE)], [under('Rows get lost.', SECOND_NOTE), without(SECOND_NOTE)], [mark('Bravo', ' ', 'x'), mark('Bravo', 'x', ' ')], [swap('Last words', 'Final words'), swap('Final words', 'Last words')], [mark('Alpha', ' ', 'x'), mark('Alpha', 'x', ' ')]];
 const turn = nth => page => { const [on, off] = THINGS[nth]; return on(page) === page || off(page) !== page ? off(page) : on(page); };
 function story(seed) {

@@ -434,28 +434,36 @@ class PageRun {
 
   // What of `edit`, which no page since the write that replaced it has held, may be lost, for a person who can tell: `told(body)` is
   // [the edit it was last on and the one it went with, what to do, the line in full], or nothing when that page has it. A line that
-  // went with somebody else's edit is not told of, and one that is on the page in another order is not lost.
-  said(edit, edits) {
+  // went with somebody else's edit, other than one of `beside`, is not told of, and one that is on the page in another order is not lost.
+  said(edit, edits, beside) {
     const over = edits.findIndex(({ id }) => id === edit.over), made = edits.findIndex(({ text }, at) => at > over && text === edit.text), { pieces, from } = edit.plain;
     const count = (text, key) => {
       if (!this.keys.has(text)) this.keys.set(text, linesOf(this.through(text)).map(line => line.key));
       return this.keys.get(text).filter(one => one === key).length;
     };
+    const number = line => NUMBER.exec(line.text)?.[2];
     const olds = piece => from.slice(piece.start, piece.end).filter(line => !blank(line)), news = piece => piece.lines.filter(line => !blank(line)), [gone, came] = [olds, news].map(some => pieces.flatMap(some));
-    // A line with another in its place is not told of beside that one.
-    const lines = pieces.flatMap(piece => [...news(piece).map(line => [line, 1]), ...(olds(piece).length === news(piece).length ? [] : olds(piece).map(line => [line, -1]))]);
-    const found = lines.flatMap(([{ text, key }, side]) => {
+    // A line with another in its place (`old`) is not told of beside that one.
+    const lines = pieces.flatMap(piece => { const [was, now] = [olds(piece), news(piece)], pairs = was.length === now.length; return [...now.map((line, at) => [line, 1, pairs ? was[at] : null]), ...(pairs ? [] : was.map(line => [line, -1]))]; });
+    const writes = [...this.mine, ...textsOf(beside)];
+    const found = lines.flatMap(([line, side, old]) => {
+      const { text, key } = line;
       // How often `page` lacks the line, against the page `had`, and the newest edit that took it off so.
       const off = (had, page) => side * (count(had, key) - count(page, key));
       const step = edits.slice(0, made).findIndex((now, at) => off(edits[at + 1].text, now.text) > 0);
-      if (step < 0 || !(step === over || this.mine.includes(edits[step].text))) return [];
-      const [now, then] = edits.slice(step, step + 2), [was, went, back] = side > 0 ? ['on', 'gone', 'Add it again if nobody took it off'] : ['off', 'back', 'Take it off again if nobody put it back'];
-      return [body => { const times = off(then.text, body); return times > 0 ? [`Last ${was} the page in the edit of ${then.at} and ${went} with the edit of ${now.at}`, back, `"${text}"${times > 1 ? ` (${times} times)` : ''}`] : null; }];
+      if (step < 0 || !(step === over || writes.includes(edits[step].text))) return [];
+      const [now, then] = edits.slice(step, step + 2), [was, went, back] = side > 0 ? ['on', 'gone', 'Add it again if nobody took it off on purpose'] : ['off', 'back', 'Take it off again if nobody put it back on purpose'];
+      // The same line in another state, ticked or not, or as it was before the edit changed it: added again, it would be there twice.
+      const words = [line, from.find(one => number(one) && number(one) === number(line)) ?? old].filter(Boolean).map(wordsOf);
+      return [body => {
+        const times = off(then.text, body), other = times > 0 && linesOf(body, this.outside).find(one => !one.drawn && one.key !== key && words.includes(wordsOf(one)) && count(body, one.key) > count(then.text, one.key));
+        return times > 0 ? [`Last ${was} the page in the edit of ${then.at} and ${went} with the edit of ${now.at}`, other ? `The page now has "${other.text}" in its place: compare the two and keep the one that is right, not both` : back, `"${text}"${times > 1 ? ` (${times} times)` : ''}`] : null;
+      }];
     });
     const moved = came.filter(line => HEADING.test(line.text) || !gone.some(old => old.key === line.key && samePlace(old, line)));
     if (came.length ? !moved.length || !moved.every(line => gone.some(({ key }) => key === line.key)) : pieces.length) return found;
     const what = came.length ? `the place of ${moved.map(({ text }) => `"${text}"`).join(', ')}` : 'more than can be compared';
-    return [...found, () => [`Changed by the edit of ${edit.at} and changed back with the edit of ${edits[over].at}`, 'Make that change again if nobody undid it', what]];
+    return [...found, () => [`Changed by the edit of ${edit.at} and changed back with the edit of ${edits[over].at}`, 'Make that change again if nobody undid it on purpose', what]];
   }
 
   // The page to write from while this run's is the newest: the page under it (`latest`, what its last write replaced) when that holds
@@ -591,7 +599,8 @@ class PageWriter {
     // while that is the newest edit or where the one in doubt only took lines off. Else it reads as another command's older page.
     const person = edit => edit.stale && covered.includes(edit) && (top || !(edit.plain.came || []).length);
     const kept = (edit, text) => run.held(edit, text) && (!person(edit) || edit.plain.onto(text) === text);
-    const off = run.replaced.filter(edit => !textsOf(edits.slice(0, edits.findIndex(({ id }) => id === edit.over) + 1)).some(text => kept(edit, text)));
+    const unheld = has => run.replaced.filter(edit => !textsOf(edits.slice(0, edits.findIndex(({ id }) => id === edit.over) + 1)).some(text => has(edit, text)));
+    const off = unheld(kept);
     let due = off.filter(edit => sure.includes(edit) && !edit.doubt && !sure.slice(sure.indexOf(edit)).some(newer => newer.stale && !run.held(edit, newer.text)));
     // While that very edit is the newest, the page under it is taken as a run takes the one under its own last write, but for one with a
     // block there twice: no row command draws a block.
@@ -599,7 +608,10 @@ class PageWriter {
     const below = () => (top && !twice && sure.every(edit => !edit.doubt && (due.includes(edit) || run.held(edit, body))) ? sure : []);
     // One that finds no place on the page is only said.
     for (let left = [null]; left.length; due = due.filter(edit => !left.includes(edit))) { const back = Object.assign(Object.create(run), { replaced: due }); left = back.lost(run.through(back.mend({ body, edits }, below()))); }
-    return { due, latest: below(), named: off.filter(edit => !due.includes(edit)).flatMap(edit => run.said(edit, edits)) };
+    // One that a newer edit from an older page undid is not on that page: it is told of too, but never put back.
+    const undone = edit => run.replaced.slice(run.replaced.indexOf(edit) + 1).some(newer => newer.stale);
+    const told = unheld((edit, text) => kept(edit, text) && (edit.on(text) || !undone(edit)));
+    return { due, latest: below(), named: told.filter(edit => !due.includes(edit)).flatMap(edit => run.said(edit, edits, sure.includes(edit) ? sure : [])) };
   }
 
   // Makes one change on the page, keeping every other writer's. `change(body)` gives the page with the change on
@@ -615,8 +627,9 @@ class PageWriter {
     const run = new PageRun({ change, first, outside: this.outside }), { replaced, mine, through } = run;
     let untold = []; // what an earlier run may have lost, as `said` gives it
     const missed = () => {
-      const told = untold.map(one => one(page.body)).filter(Boolean), groups = new Set(told.map(([where]) => where));
-      return [...groups].map(group => { const some = told.filter(([where]) => where === group); return `${group}: ${[...new Set(some.map(([, , line]) => line))].join(', ')}. ${some[0][1]} on purpose.`; }).join(' ');
+      const groups = new Map();
+      for (const [where, act, line] of untold.map(one => one(page.body)).filter(Boolean)) groups.set(`${where}\n${act}`, (groups.get(`${where}\n${act}`) ?? new Set()).add(line));
+      return [...groups].map(([group, some]) => { const [where, act] = group.split('\n'); return `${where}: ${[...some].join(', ')}. ${act}.`; }).join(' ');
     };
     const lost = () => run.lost(page.body);
     const times = list => [...new Set(list.map(edit => edit.at))].join(', ');
