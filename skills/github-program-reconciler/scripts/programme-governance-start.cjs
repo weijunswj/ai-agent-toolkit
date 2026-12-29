@@ -18,6 +18,8 @@
 // after the kept time is checked against the history once a pass before anything reopens, since governance may have
 // been off in between. A history that cannot be read decides nothing: the caller reopens nothing and says so.
 
+const { ProgrammeError } = require('./resolve-executable.cjs');
+
 const PAGE = 50;
 // The most pages one read takes: 5,000 versions of one small file.
 const MAX_PAGES = 100;
@@ -26,7 +28,7 @@ const QUERY = `query programmeFileHistory($owner:String!,$name:String!,$path:Str
 
 const isTime = value => typeof value === 'string' && Number.isFinite(Date.parse(value));
 const minuteOf = value => Math.floor(Date.parse(value) / MINUTE);
-const unread = why => Object.assign(new Error(why), { code: 'GOVERNANCE_START_UNREAD' });
+const unread = why => new ProgrammeError('GOVERNANCE_START_UNREAD', why);
 
 class GovernanceStart {
   // `enabled(binding)` is the one rule for a programme file that turns governance on (programme-state.cjs
@@ -46,6 +48,13 @@ class GovernanceStart {
   covers(closedAt) {
     if (!isTime(closedAt)) throw unread('the time the task closed could not be read');
     return this.known(closedAt) || minuteOf(closedAt) <= minuteOf(this.current().at);
+  }
+
+  // The same question for an answer that settles a finding for good. A turn-on whose time is only the moment of this
+  // read proves nothing about a close before it, so it refuses until a pass has kept that time.
+  settles(closedAt) {
+    if (!this.known(closedAt) && !this.current().proven) throw unread('GitHub names no time for the direct push that turned governance on; run refresh, then try again');
+    return this.covers(closedAt);
   }
 
   // { at, commit, proven }, read once. `proven` is false for a direct push first read just now.

@@ -997,6 +997,14 @@ function answerFacts(context, deps) {
     prefix: context.binding.record_prefix, history: require('./decision-history.cjs'), readComments: n => reader.comments(n) });
 }
 
+// Whether a task is closed and was closed before governance was turned on here, as GitHub says now. Throws what could
+// not be read, so the finding stays as it is.
+function closedBeforeGovernance(context, parent, number, deps) {
+  const issue = new state.ProgrammeGraphReader({ transport: context.transport, repository: context.repository }).issue(number);
+  if (!issue) throw new ProgrammeError('ISSUE_MISSING', `#${number} could not be read, so nothing changed; run the command again.`);
+  return issue.state === 'closed' && state.governanceStartOf({ transport: context.transport, binding: context.binding, parent, now: () => nowText(deps) }).settles(issue.closed_at);
+}
+
 // ack and dispose: only the session holding the parent document answers a finding. A dispose reason
 // goes to the private part only.
 function answer(args, context, deps, answerState) {
@@ -1008,7 +1016,7 @@ function answer(args, context, deps, answerState) {
   const facts = answerFacts(context, deps), { recheck } = require('./programme-blockers.cjs'), { compareVersions } = require('../../../repo/scripts/toolkit-version.cjs');
   const result = context.store.mutate('parent', context.binding.parent_issue, { writer,
     change: doc => state.answerFinding(doc, { id: args.finding, state: answerState, reason: args.reason || null, next: args.next || null, due: args.due || null, owner: Boolean(args.owner), now: nowText(deps),
-      readChild: issue => context.store.read('child', issue).doc, ownerSince: (...named) => facts.ownerSince(...named),
+      readChild: issue => context.store.read('child', issue).doc, ownerSince: (...named) => facts.ownerSince(...named), closedBeforeGovernance: issue => closedBeforeGovernance(context, doc, issue, deps),
       checkBlockers: child => recheck(child.blockers, facts, compareVersions, { issue: child.issue, parent: context.binding.parent_issue }).entries, facts: state.factsReady(context.binding) }) });
   if (!deps.rehearsal) cacheAttention(context, result.doc, true, deps);
   const entry = (result.doc?.attention || []).find(item => item.id === args.finding);
@@ -1374,7 +1382,7 @@ function makeReconciler(context) {
     binding: context.binding, writer: context.writer, toolkitVersion: context.version,
     refreshFacts: context.writer?.by_hash === true, now: context.now,
     pass: context.pass, readCache: context.readCache || null, pageWriter: context.pageWriter || 'refresh',
-    // Only the cloud sweep writes a bot-archived programme page's archive comments (archiveReadOnly).
+    // Only the cloud sweep writes a bot-archived programme page's archive comments (archiveTurn).
     cloud: context.cloud === true,
     chatSigns: context.chatSigns || null,
     rowMoves: rowWrite.sweepMoves({ transport: context.transport, repository: context.repository, binding: context.binding, pause: context.pause, writers: context.writers }),
