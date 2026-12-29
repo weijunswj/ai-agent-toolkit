@@ -1,4 +1,4 @@
-# AI-AGENT-TOOLKIT:cloud-workflows:RENDERED tests toolkit=da5d915fd497f4e455d89f5c16bfa62732f283ee sha256=6d178fa8a5f0 layout=1
+# AI-AGENT-TOOLKIT:cloud-workflows:RENDERED tests toolkit=4a96a12d6820ba420b4364196736abb891e8596d sha256=f4c47c58968f layout=1
 # Rendered from the Toolkit's template (repo/contracts/ci/toolkit-tests.yml) and this repository's .github/toolkit-tests.json. Do not edit it here: change the template or the config, then run node repo/scripts/toolkit-tests-workflow.cjs --write.
 name: Toolkit Tests
 
@@ -84,7 +84,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0
+          fetch-depth: 1
           persist-credentials: false
         env:
           GIT_HTTP_LOW_SPEED_LIMIT: 1000
@@ -123,7 +123,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0
+          fetch-depth: 1
           persist-credentials: false
         env:
           GIT_HTTP_LOW_SPEED_LIMIT: 1000

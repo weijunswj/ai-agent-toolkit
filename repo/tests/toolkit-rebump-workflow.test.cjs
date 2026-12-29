@@ -27,7 +27,7 @@ test('it checks out the pushed main commit without saved credentials and pins ev
   const uses = [...code.matchAll(/^\s*uses: (\S+)/gm)].map(match => match[1]);
   assert.equal(uses.length, 2);
   for (const action of uses) assert.match(action, /^actions\/(?:checkout|setup-node)@[0-9a-f]{40}$/, action);
-  assert.match(code, /uses: actions\/checkout@[0-9a-f]{40}[^\n]*\n        with:\n          ref: \$\{\{ github\.sha \}\}\n          fetch-depth: 0\n          persist-credentials: false\n/);
+  assert.match(code, /uses: actions\/checkout@[0-9a-f]{40}[^\n]*\n        with:\n          ref: \$\{\{ github\.sha \}\}\n          fetch-depth: 1\n          persist-credentials: false\n/);
   // No expression reaches a shell line: values arrive through env only.
   for (const line of code.split('\n').filter(text => /^\s*run:/.test(text))) assert.doesNotMatch(line, /\$\{\{/, line);
 });

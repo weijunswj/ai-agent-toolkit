@@ -14,6 +14,7 @@ const { spawnSync } = require('node:child_process');
 const workflows = require('../../scripts/toolkit-cloud-workflows.cjs');
 const refresh = require('../../scripts/toolkit-cloud-workflows-refresh.cjs');
 const { RefreshProof } = require('../../scripts/toolkit-copies-proof.cjs');
+const { BorrowedToolkit } = require('./borrowed-toolkit.cjs');
 const governance = require('../../scripts/toolkit-governance-state.cjs');
 const bindingCache = require('../../scripts/toolkit-governance-binding.cjs');
 
@@ -33,14 +34,24 @@ const message = commit => `${refresh.TITLE}\n\nToolkit commit: ${commit}\n`;
 function toolkitCheckout(root) {
   const dir = path.join(root, 'toolkit');
   fs.mkdirSync(dir);
-  git(dir, ['init', '-q']);
-  fs.writeFileSync(path.join(dir, '.git', 'objects', 'info', 'alternates'), `${path.resolve(ROOT, git(ROOT, ['rev-parse', '--git-path', 'objects']))}\n`);
-  const tree = git(ROOT, ['rev-parse', 'HEAD^{tree}']);
-  const main = git(dir, ['commit-tree', tree, '-m', 'main']);
-  const off = git(dir, ['commit-tree', tree, '-p', main, '-m', 'off main']);
-  git(dir, ['update-ref', 'refs/remotes/origin/main', main]);
-  git(dir, ['update-ref', 'HEAD', main]);
+  const toolkit = new BorrowedToolkit(dir);
+  const main = toolkit.commit('main');
+  const off = toolkit.commit('off main', { parents: [main] });
+  toolkit.at(main);
   return { dir, main, off };
+}
+
+// Makes `ctx`'s Toolkit checkout this computer's own until the test `t` ends: the merge hold, the hook and the
+// land check, given no Toolkit folder, look it up themselves (sourceRoot), and a clone of one commit has no
+// origin/main of its own to find a commit on. Only that one answer is replaced; that it is the checkout
+// the code runs from is held in toolkit-cloud-workflows.test.cjs. Returns how often it was looked up.
+function useAsThisComputers(t, ctx) {
+  const loaded = require.cache[require.resolve('../../scripts/toolkit-cloud-workflows.cjs')];
+  const own = loaded.exports;
+  let asked = 0;
+  loaded.exports = Object.freeze({ ...own, sourceRoot: () => { asked += 1; return ctx.toolkit.dir; } });
+  t.after(() => { loaded.exports = own; });
+  return () => asked;
 }
 
 function bindingFor(extra = {}) {
@@ -90,4 +101,4 @@ function context(t) {
   return ctx;
 }
 
-module.exports = Object.freeze({ ROOT, SLUG, bindingFor, context, git, message, toolkitCheckout });
+module.exports = Object.freeze({ ROOT, SLUG, bindingFor, context, git, message, toolkitCheckout, useAsThisComputers });
