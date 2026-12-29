@@ -32,7 +32,7 @@ const quietRule = require('./programme-quiet.cjs');
 const { WriterStanding, lastCounted, leftOut, unlessUnread, userOf, writes } = require('./writer-standing.cjs');
 const { QUIET_HOURS } = quietRule;
 const SAFE_LIMIT = 55000;
-// The hold on a programme page that only the cloud sweep may archive (Reconciler.archiveReadOnly), when
+// The hold on a programme page that only the cloud sweep may archive (Reconciler.archiveTurn), when
 // the rows waiting for it would take the page to the size limit.
 const ARCHIVE_WAITS_DETAIL = 'the rows waiting to be archived would take the programme page to the size limit, so archive moves wait for the next sweep run, which draws this page; no step is needed while the sweep runs, but if no sweep has run for an hour, check the last run of the Toolkit Programme Sweep workflow';
 
@@ -495,7 +495,7 @@ const FINDING_CODES = Object.freeze({
   ARCHIVE_COMMENT_UNTRUSTED: { source: 'reconcile', catch_all: true, next_action: 'Controller: inspect the archive comments on the page this finding names; redraw can publish a fresh verified graph part; archived notes are in the saved page copies in the private store under page-copies/issue-<n>/ and are restored by putting them back on the page under `## Archive` for a fresh comment; the finding stays open until disposed' },
   ARCHIVE_SECTION_UNSAFE: { source: 'reconcile', catch_all: true, next_action: 'Controller: fix the text under the `## Archive` line as the reason says, or remove that line; nothing was moved' },
   PASS_STOPPED: { source: 'reconcile', catch_all: true, next_action: 'Run refresh again to finish the remaining work' },
-  SWEEP_STUCK: { source: 'reconcile', catch_all: true, next_action: 'Controller: the programme sweep has not finished a pass for 6 hours and read under 10 tasks; check its last runs (rate limit, sign-in, lock) and fix the cause, or tell the owner the exact step it needs today' },
+  SWEEP_STUCK: { source: 'reconcile', catch_all: true, next_action: 'Controller: the programme sweep has not finished a pass for 6 hours and read under 10 tasks, or rows wait on the programme page for the governance App to archive them and its sweep has ended no run well for a day or the App is no longer set up; check its last runs (rate limit, sign-in, lock) and fix the cause, or tell the owner the exact step it needs today' },
   // The repository's visibility on GitHub changed since the sweep last read it (one read a full pass,
   // recorded in the parent's private part). The sweep writes no repository setting; the controller does.
   VISIBILITY_CHANGED: { source: 'reconcile', net: true, callout_now: true, next_action: 'Controller: the repository\'s visibility changed on GitHub. This turn, without asking, run Toolkit\'s governance command `visibility` in a checkout of this repository (node <Toolkit>/repo/scripts/toolkit-governance.cjs visibility): it reads the visibility again and writes the security settings and Toolkit rulesets that visibility allows, each read back. Then acknowledge this finding with its result' },
@@ -546,7 +546,7 @@ const FINDING_CODES = Object.freeze({
   ROWS_UNTICKED: { source: 'reconcile', queue: true, on_blocker: 'dispose', next_action: 'Controller: check each named row is what its merged PR built (ids with no row number can move), then tick it, or mark it `(part)` in the PR body if unfinished; if ids moved or it has no rows line, add a parent-series record comment on the task naming the PR with `Rows #<task>: <row ids>` or `: none`' },
   // At once: a row is listed only after a day with no check, so a list that waited again would name a wait every second day.
   ROWS_UNCHECKED: { source: 'reconcile', net: true, callout_now: true, no_dispose: true, next_action: 'Controller: check each open row named here against what really happened (an email, a decision, a live step), then tick it, reword it, or confirm it with row-write --confirm <rows> --waits <build|person|reply|date|live> --reason <why>; one waiting to be built is confirmed once, one waiting on a date with --due <that day>, and any other comes back each day until it is settled' },
-  CLOSED_ROWS_UNTICKED: { source: 'reconcile', net: true, no_dispose: true, next_action: 'Controller: this task closed as completed with a DONE WHEN or ROWS checkbox row unticked: tick each row its merged PRs delivered, tick a row moved to another task with where it went (moved to #n), or reopen the task for the rest. It resolves once every row is ticked' },
+  CLOSED_ROWS_UNTICKED: { source: 'reconcile', net: true, no_dispose: true, dispose_before_governance: true, next_action: 'Controller: this task closed as completed with a DONE WHEN or ROWS checkbox row unticked: tick each row its merged PRs delivered, tick a row moved to another task with where it went (moved to #n), or reopen the task for the rest. It resolves once every row is ticked. One closed before governance was turned on here is never reopened by the sweep, and `attention` shows its own step' },
   LIMIT_NOT_HOLDING: { source: 'reconcile', net: true, next_action: 'Controller: an entry under ACCEPTED KNOWN LIMITS on this task page does not hold (the detail names its line and why), so it counts as an open row and the task cannot close: fix its `Approved:` record link or `Doc:` line, get the owner\'s record for it, or turn it back into a row. It resolves once every entry holds' },
   ROWS_CLAIM: { source: 'reconcile', net: true, next_action: 'Controller: a PR claims a row of this task that it does not have or that is dropped, or merged claiming a row its newest G2 verdict does not list. Have its builder fix the Rows line, or settle the row with a record line on the task. It resolves once the claims read clean' },
   FREEZE_HELD: { source: 'reconcile', net: true, next_action: 'Controller: a day after this task closed its page is not frozen, for the reason the finding names. Clear that reason (close the gate, record the UAT, add a Plan in short paragraph to the closing story), and the next pass freezes it' },
@@ -1050,7 +1050,7 @@ function validateUnknownKept(errors, id, record, at) {
 // Codes whose report carries the time of the fact it reports (`fact_at`): the close a finding about a
 // closed task sees, the merge READY_TO_CLOSE sees, the newest merge ROWS_UNTICKED names. A disposal made
 // before that time is reopened.
-const FACT_TIME_CODES = new Set(['CLOSED_WITHOUT_ACCEPTANCE', 'CHILD_STATE_CONFLICT', 'READY_TO_CLOSE', 'ROWS_UNTICKED']);
+const FACT_TIME_CODES = new Set(['CLOSED_WITHOUT_ACCEPTANCE', 'CHILD_STATE_CONFLICT', 'READY_TO_CLOSE', 'ROWS_UNTICKED', 'CLOSED_ROWS_UNTICKED']);
 
 // Codes the reconciler reports once, on the pass that first reads a journal; the next pass no longer
 // sees them although nobody acted. The reconcile pass keeps such a finding open (`hold`) until it is
@@ -1437,7 +1437,7 @@ function settleFinding(doc, { code, issue, diagnostics }, now, facts = false) {
 
 // The holder's answer to one finding: acknowledged (still listed, with its next step and due time)
 // or disposed, the next step or reason kept only in `private.attention_notes`.
-function answerFinding(doc, { id, state, reason = null, next = null, due = null, owner = false, now, readChild = () => null, ownerSince = () => undefined, checkBlockers = () => null, facts = false }) {
+function answerFinding(doc, { id, state, reason = null, next = null, due = null, owner = false, now, readChild = () => null, ownerSince = () => undefined, checkBlockers = () => null, closedBeforeGovernance = () => false, facts = false }) {
   if (!['acknowledged', 'disposed'].includes(state)) throw new ProgrammeError('USAGE', 'A finding is acknowledged or disposed.');
   const entry = (doc.attention || []).find(item => item.id === id);
   if (!entry && Object.hasOwn(keptRecords(doc), id)) throw new ProgrammeError('FINDING_UNKNOWN', `Finding ${id} is already answered (${keptRecords(doc)[id].answer}) and kept off the list; it shows again only if it reopens.`);
@@ -1459,7 +1459,7 @@ function answerFinding(doc, { id, state, reason = null, next = null, due = null,
     throw new ProgrammeError('FINDING_STATE', `#${entry.issue} still lists ${holdingWaits(child, doc.parent_issue).map(item => `"${cutText(item.text, 120)}"`).join('; ')}, so its close would not show as the owner's: clear what is met or no longer holds (update --patch), then hand it over.`);
   }
   const maxHours = Math.min(row.ack_max_hours ?? ACK_DUE_MAX_HOURS, ACK_DUE_MAX_HOURS);
-  if (state === 'disposed' && row.no_dispose === true) {
+  if (state === 'disposed' && row.no_dispose === true && !(row.dispose_before_governance && closedBeforeGovernance(entry.issue))) {
     throw new ProgrammeError('FINDING_NO_DISPOSE', WORK_QUEUE_CODES.has(entry.code) ? workOnly() : `Finding ${id} (${entry.code}) is never disposed: a reasoned dispose would leave its work hanging. It clears once the work is done (${row.next_action}); or ack --finding ${id} --next <step> with a due time at most ${maxHours} hours ahead.`);
   }
   if (state === 'disposed' && (!isText(reason) || reason.length > ATTENTION_NOTE_LIMIT)) {
@@ -1637,8 +1637,10 @@ function findingText(entry) {
 // A finding's next step as the attention list shows it (`attention`: the parent's findings): its code's
 // step, except that a landing finding (LAND_DUE, TRAIN_BOARD_DUE) has this one while MAIN_RED is open: main is red,
 // naming that finding, nothing lands on it until it is green, then land or board it as `find` says. It stands in
-// place of the code's step, as both together ran past the work queue's limit. Null for an unknown code.
-function findingNextAction(entry, attention) {
+// place of the code's step, as both together ran past the work queue's limit. `closedEarly`: its task closed before
+// governance was turned on here, so a reasoned dispose settles it (answerFinding). Null for an unknown code.
+function findingNextAction(entry, attention, closedEarly = false) {
+  if (closedEarly && FINDING_CODES[entry.code]?.dispose_before_governance) return require('./programme-governance-start.cjs').settleStep(entry.id);
   if (entry.code === 'QUEUE_NUMBER_DUE') return queueDueText(entry.diagnostics);
   const step = FINDING_CODES[entry.code]?.next_action ?? null;
   const red = LANDING_CODES.has(entry.code) ? (attention || []).find(row => row?.code === 'MAIN_RED' && ['new', 'acknowledged'].includes(row.state)) : null;
@@ -8369,7 +8371,8 @@ const EFFECT_TEXT = {
   update_state: effect => `Update the state document for #${effect.target.issue} (${effect.fields.join(', ')})${(effect.landed || []).map(entry => `; retire ${entry.assignment}, whose PR #${entry.pr} merged on a PASS`).join('')}`,
   copy_child_lifecycle: effect => `Copy the observed issue lifecycle for #${effect.target.issue}`,
   add_native_children: effect => `Add ${effect.outcomes.length} observed native task(s) to #${effect.target.issue}'s catalogue`,
-  record_visibility: effect => `Record the repository's visibility (${effect.value}) on #${effect.target.issue}`,
+  record_visibility: effect => `Record the repository's visibility (${effect.fact.value}) on #${effect.target.issue}`,
+  record_governance_on: effect => `Record when governance was turned on (${effect.fact.at}) on #${effect.target.issue}`,
   advance_pr_watermark: effect => `Record the complete PR scan on #${effect.target.issue}`,
   advance_closing_scan: effect => `Record closing scan progress on #${effect.target.issue}`,
   post_closing_backstop: effect => `Append the closing comment to ${effect.target.kind} #${effect.target.issue}`,
@@ -8404,6 +8407,14 @@ function describeEffect(effect) {
   const text = effect.follow ? `${recorded}; follow the PR head from ${shortSha(effect.follow.from)} to ${shortSha(effect.follow.to)}, with no gate return, review or UAT bound to it` : recorded;
   return effect.backfill ? `${text}; select merged PR #${effect.backfill.selected} from ${effect.backfill.candidates.map(pr => `#${pr.number} (${pr.merged_at})`).join(', ')}. ${effect.backfill.reason}` : text;
 }
+
+// The facts about the repository (an effect's `fact`) a full pass keeps in the parent's private part: where each is
+// kept, and whether the stored one already says what this pass read.
+const RECORDED_FACTS = Object.freeze({
+  record_visibility: { key: 'visibility', stands: (stored, fact) => stored?.value === fact.value },
+  record_governance_on: { key: 'governance_on', stands: (stored, fact) => Date.parse(stored?.at) >= Date.parse(fact.at) },
+});
+const RECORD_KINDS = Object.keys(RECORDED_FACTS);
 
 // What a hold on an issue stops for the rest of a pass: its body, its links, or everything.
 function holdScope(kind) {
@@ -8521,7 +8532,7 @@ class Reconciler {
     if (!['refresh', 'sweep', 'audit'].includes(pageWriter)) throw new ProgrammeError('USAGE', `A pass is the refresh, sweep or audit page writer, not ${pageWriter}.`);
     this.pageWriter = pageWriter;
     // Whether this pass is the cloud sweep, set by its caller from the run's environment and never
-    // guessed from the signed-in login (archiveReadOnly).
+    // guessed from the signed-in login (archiveTurn).
     this.cloud = cloud === true;
     // The release data updates this copy runs (runReleaseUpdates).
     this.releaseUpdates = releaseUpdates;
@@ -9740,46 +9751,56 @@ class Reconciler {
   //                    naming its rows left (childReopenNotice), at most CHILD_REOPEN_PER_PASS a pass.
   //                    A task without rows set reopens only for DONE WHEN rows no merged PR settled
   //                    whole, the rows the closing check counts (closedRowsLeft), so its last-row
-  //                    PR's `Closes` holds and polish rows under a ROWS heading reopen nothing;
+  //                    PR's `Closes` holds and polish rows under a ROWS heading reopen nothing. One closed before
+  //                    governance was turned on here is only listed (programme-governance-start.cjs stays);
   //   DONE_WHEN_ROWS_MISSING an open task with no checkbox row under DONE WHEN (rowTicks), so the graph
   //                    shows no Progress count: no DONE WHEN, plain or numbered rows, or none at all;
   //   LIMIT_NOT_HOLDING an open task whose comments the pass read, with an accepted known limit that does
   //                    not hold (openLimitsOf): it counts as an open row, so the finding names why the
   //                    task cannot close. Written once min_toolkit reads the code (newReadersReady).
   // A task the pass did not read is left as it stands (the attention fold holds its findings).
-  diffStaleNet(parent, docs, observed, only, findings, effects = []) {
+  diffStaleNet(parent, docs, observed, only, findings, effects = [], holds = []) {
     const rows = childRows();
     const now = Date.parse(this.now());
     const inScope = number => !(only && number !== only) && !(this.scope && !this.scope.has(number));
     const readers = require('./programme-readers.cjs');
     const reopenReady = tidyUpPermitted(this.binding) && readers.readersReady(this.binding, readers.CHILD_REOPEN_READERS_SINCE);
+    const start = this.governanceStart(parent);
     let reopens = 0;
+    // Plans the reopen of a closed task and returns null, or the words that say why it stays closed.
     const reopen = (issue, notice) => {
-      if (!reopenReady || reopens >= CHILD_REOPEN_PER_PASS || typeof issue.closed_at !== 'string' || !issue.closed_at) return;
+      if (!reopenReady || reopens >= CHILD_REOPEN_PER_PASS || typeof issue.closed_at !== 'string' || !issue.closed_at) return null;
+      const stays = start.stays(issue.closed_at, { holds, target: `#${parent.parent_issue}`, stops: STOPS_PASS });
+      if (stays) return stays;
       reopens += 1;
       const marker = `<!-- toolkit-child-reopen:${issue.number}:${issue.closed_at} -->`;
       effects.push({ kind: 'reopen_child', target: { issue: issue.number, closed_at: issue.closed_at, marker, body: childReopenNotice({ issue: issue.number, closedAt: issue.closed_at, ...notice }) } });
+      return null;
     };
+    const raise = (issue, detail, stays) => findings.push({ code: 'CLOSED_ROWS_UNTICKED', issue: issue.number, detail: `${detail}${stays ? `; ${stays}` : ''}`, ...(typeof issue.closed_at === 'string' ? { fact_at: issue.closed_at } : {}) });
     const read = parent.outcomes.map(outcome => ({ outcome, issue: observed.issues.get(outcome.issue), doc: docs.get(outcome.issue) }))
       .filter(row => row.issue && !row.issue.is_pull_request);
     for (const { outcome, issue, doc } of read) {
       if (!inScope(outcome.issue) || issue.state !== 'closed' || String(issue.state_reason || '').toLowerCase() !== 'completed' || frozenTask(issue, doc)) continue;
+      const closed = { ...issue, number: outcome.issue };
       // A task with rows set is read by its rows' saved states.
       if (doc?.private?.rows) {
         const left = rowsReader().rowsLeft(doc.private.rows);
         // A limit that does not hold is named in the finding; only rows left reopen the task.
         const limits = this.openLimitsOf(outcome.issue, issue.body, observed, { closed: true });
-        if (left.length || limits.length) findings.push({ code: 'CLOSED_ROWS_UNTICKED', issue: outcome.issue, detail: `closed as completed with ${left.length ? `row${left.length === 1 ? '' : 's'} ${left.map(item => item.id).join(', ')} not done, dropped or moved` : 'every row settled'}${rows.limitsNote(limits)}` });
-        if (left.length) reopen({ ...issue, number: outcome.issue }, { rows: left, rowsSet: true });
+        const stays = left.length ? reopen(closed, { rows: left, rowsSet: true }) : null;
+        if (left.length || limits.length) raise(closed, `closed as completed with ${left.length ? `row${left.length === 1 ? '' : 's'} ${left.map(item => item.id).join(', ')} not done, dropped or moved` : 'every row settled'}${rows.limitsNote(limits)}`, stays);
         continue;
       }
       const ticks = rows.rowTicks(issue.body);
       const limits = this.openLimitsOf(outcome.issue, issue.body, observed, { closed: true });
-      if (ticks.unticked || limits.length) findings.push({ code: 'CLOSED_ROWS_UNTICKED', issue: outcome.issue, detail: `closed as completed with ${ticks.unticked} of ${ticks.ticked + ticks.unticked} DONE WHEN or ROWS checkbox row(s) unticked${rows.limitsNote(limits)}` });
-      if (ticks.unticked) {
-        const left = reopenReady && reopens < CHILD_REOPEN_PER_PASS ? this.closedRowsLeft(parent, outcome, issue, observed) : null;
-        if (left?.length) reopen({ ...issue, number: outcome.issue }, { rows: left });
+      let stays = null;
+      if (ticks.unticked && reopenReady && reopens < CHILD_REOPEN_PER_PASS) {
+        // A close the kept turn-on time already covers costs no read of its rows.
+        const early = start.known(issue.closed_at), left = early ? [] : this.closedRowsLeft(parent, outcome, issue, observed);
+        if (early || left?.length) stays = reopen(closed, { rows: left });
       }
+      if (ticks.unticked || limits.length) raise(closed, `closed as completed with ${ticks.unticked} of ${ticks.ticked + ticks.unticked} DONE WHEN or ROWS checkbox row(s) unticked${rows.limitsNote(limits)}`, stays);
     }
     // A task this sweep tried and could not read keeps its finding, which says its comments were not read.
     for (const entry of (observed.sweep?.failed || []).map(number => this.openRowsUnticked(parent, number)).filter(Boolean)) findings.push(require('./programme-row-records.cjs').unreadComments(entry));
@@ -10382,7 +10403,7 @@ class Reconciler {
     if (scan.kind === 'area' && (page?.parent?.page_archive || []).some(entry => entry.kind === 'note' && entry.state === 'withdrawn' && entry.comment_id
       && scan.parts.some(part => part.key === entry.key) && !(comments || []).some(comment => comment.id === entry.comment_id && archiveTools().digest(comment.body) === entry.digest))) scan = { kind: 'unsafe', reason: 'comment_not_exact' };
     const noteKeys = scan.kind === 'area' ? scan.parts.map(part => part.key) : [];
-    // A run that leaves the bot's archive alone (archiveReadOnly) draws the page from the verified
+    // A run that leaves the archive to the App (archiveTurn) draws the page from the verified
     // parts and moves no notes. Only when the rows it leaves on the page would fill it, and a full
     // pass would fit, is the page held for the next sweep run (`archiveWaits`), not called too large.
     // Past the safe limit it is near the limit only when the sweep's full pass would be too, so it
@@ -10698,12 +10719,14 @@ class Reconciler {
       if (indexFault) findings.push(indexFault);
       let projected;
       const topicBudget = Math.max(0, MAX_TOPIC_COMMENTS_PER_PASS - effects.filter(effect => effect.kind === 'post_index_comment' && !effect.target.directory).reduce((count, effect) => count + effect.target.parts.length, 0));
-      const readOnlyArchive = number === parent.parent_issue && !only && this.archiveReadOnly(parent, comments);
-      try { projected = this.projectBody(number, issue.body, body, comments, version, navBody, currentBody, topic, number === parent.parent_issue ? MAX_TOPIC_COMMENTS_PER_PASS : topicBudget, { parent, only, readOnlyArchive, traceTopicBudget: topicBudget, relay: relay.relay }); }
+      const draw = readOnlyArchive => this.projectBody(number, issue.body, body, comments, version, navBody, currentBody, topic, number === parent.parent_issue ? MAX_TOPIC_COMMENTS_PER_PASS : topicBudget, { parent, only, readOnlyArchive, traceTopicBudget: topicBudget, relay: relay.relay });
+      const archives = number === parent.parent_issue && !only;
+      try { projected = archives ? this.archiveTurn().draw({ parent, comments, draw }) : draw(false); }
       catch (error) {
-        if (!error.code) throw error;
+        if (!error.code || STOPS_PASS.has(error.code)) throw error;
         holds.push({ code: error.code, target: `#${number}`, detail: error.message, scope: 'body', ...(error.diagnostics ? { diagnostics: error.diagnostics } : {}) }); continue;
       }
+      if (archives) this.archiveTurn().tell(number, holds, findings);
       if (projected.archiveWaits) { holds.push({ code: 'ARCHIVE_WAITS', target: `#${number}`, detail: ARCHIVE_WAITS_DETAIL, scope: 'body' }); continue; }
       // The parent's graph always shows fewer rows than the state holds (older completed and retired
       // rows sit in archive comments), so its block is current when it matches the projected block.
@@ -10725,7 +10748,7 @@ class Reconciler {
       if (projected.nearLimit) findings.push({ code: 'BODY_NEAR_LIMIT', issue: number, diagnostics: bodySizeDiagnostics(projected.body, Math.min(SAFE_LIMIT, this.threshold)), detail: 'The projected page fits the hard limit but has lost its safe headroom' });
       const overBudget = number === parent.parent_issue || issue.state === 'open' ? pageBudgetFinding(number, projected.body, number === parent.parent_issue ? PAGE_BUDGETS.parent : PAGE_BUDGETS.child, { seen: number !== parent.parent_issue }) : null;
       if (overBudget) findings.push(overBudget);
-      const archiveEffects = (projected.archive || []).filter(part => !parent.page_archive?.some(entry => entry.key === part.key && entry.digest === archiveTools().digest(part.body) && entry.comment_id));
+      const archiveEffects = archiveTools().partsDue(parent, projected);
       if (projected.noteUnsafe) findings.push({ code: 'ARCHIVE_SECTION_UNSAFE', issue: number, diagnostics: { reason: projected.noteUnsafe }, detail: 'The marked Archive section cannot be moved safely' });
       const activeArchives = number === parent.parent_issue ? (parent.page_archive || []).filter(entry => entry.comment_id && entry.state !== 'withdrawn') : [];
       const archiveNeedsRecovery = activeArchives.some(entry => {
@@ -10754,20 +10777,9 @@ class Reconciler {
     catch (error) { if (!error.code || STOPS_PASS.has(error.code)) throw error; return false; }
   }
 
-  // One archive writer: where the governance App's sweep archives the parent page, only that sweep
-  // posts or edits archive comments, so a run by another account never posts a fresh copy of a part.
-  // A run that is not the cloud sweep draws such a page read-only from the parts already registered
-  // and verified (as a single-issue pass does): rows and marked notes that would move stay on the page
-  // until the next sweep run. A page is the bot's when a registered part, or any archive comment on
-  // it, was written by an App (a `[bot]` login, which no person's account can have); an archive part
-  // detached for a damaged bot comment therefore still waits for the bot. A repository with no sweep
-  // App has no bot-written part and keeps archiving from any run.
-  archiveReadOnly(parent, comments) {
-    if (this.cloud) return false;
-    const { isArchiveComment } = require('./decision-tags.cjs');
-    const bot = login => typeof login === 'string' && login.endsWith('[bot]');
-    return (parent?.page_archive || []).some(entry => bot(entry.login))
-      || (comments || []).some(comment => bot(comment.user?.login) && isArchiveComment(comment.body));
+  // Who writes the page's archive comments (programme-sweep-app.cjs ArchiveTurn). One answer serves a plan and its apply.
+  archiveTurn() {
+    return this.archiveSay ||= require('./programme-sweep-app.cjs').ArchiveTurn.of({ cloud: this.cloud, due: archiveTools().partsDue, transport: this.reader.transport, binding: this.binding, now: this.now, stops: STOPS_PASS });
   }
 
   archiveTrust(entry) {
@@ -10892,8 +10904,14 @@ class Reconciler {
     // waits, so it is raised once the binding's readers are ready instead of being recorded unseen.
     if (!read || read === recorded || (recorded && !newReadersReady(this.binding))) return;
     const finding = recorded ? { code: 'VISIBILITY_CHANGED', issue: parent.parent_issue, detail: `The repository is now ${read} on GitHub (it was ${recorded}); the controller applies what ${read} allows` } : null;
-    effects.push({ kind: 'record_visibility', target: { issue: parent.parent_issue }, value: read, now: this.now(), ...(finding ? { finding } : {}) });
+    const now = this.now();
+    effects.push({ kind: 'record_visibility', target: { issue: parent.parent_issue }, fact: { value: read, at: now }, now, ...(finding ? { finding } : {}) });
     if (finding) findings.push(finding);
+  }
+
+  // When governance was turned on here (programme-governance-start.cjs), asked once a plan and only for a closed task.
+  governanceStart(parent) {
+    return this.turnOn ||= require('./programme-governance-start.cjs').GovernanceStart.of({ transport: this.reader.transport, binding: this.binding, parent, now: this.now, rules: { BINDING_FILE, bindingEnabled } });
   }
 
   // Record reconcile findings from a full pass (only size refusals from a single-issue pass),
@@ -10919,8 +10937,8 @@ class Reconciler {
     const adoptionHolds = (observed.additions || []).flatMap(outcome=>['CHILD_ADDED','SETUP_TASK_FILED'].map(code=>findingId('reconcile',code,outcome.issue)));
     const stoppedHolds = openFindings(parent.attention).filter(entry => entry.code === 'PASS_STOPPED').map(entry => entry.id);
     const sweep = observed.sweep;
-    // Only a sweep pass can tell that the sweep is no longer stuck.
-    const sweepStuckHolds = sweep ? [] : openFindings(parent.attention).filter(entry => entry.code === 'SWEEP_STUCK').map(entry => entry.id);
+    // Only a sweep pass can tell that the sweep is no longer stuck, and only when it could read how the App's sweep does.
+    const sweepStuckHolds = sweep && !this.archiveSay?.unread ? [] : openFindings(parent.attention).filter(entry => entry.code === 'SWEEP_STUCK').map(entry => entry.id);
     // Only a pass that ran the copy check (the cloud sweep, queued.layoutChecked) raises or resolves
     // CLOUD_LAYOUT_STALE; every other pass, a computer's sweep, a cloud pass whose check failed and the
     // controller's reconcile --apply, holds it as it is. Otherwise each such pass resolved it minutes
@@ -11004,6 +11022,7 @@ class Reconciler {
     this.scope = null; this.accounts = null; this.sweepOrder = null; this.sweepChange = null; this.board = null;
     // Reads kept for one plan only: a second plan on the same Reconciler reads again.
     this.prBodies = new Map(); this.fitPrPages = new Set();
+    this.turnOn = null; this.archiveSay = null;
     try { return this.planWithinBudget({ issue: only, parentOverride, inventory }); }
     catch (error) {
       if (error.code !== 'PASS_STOPPED') throw error;
@@ -11158,11 +11177,12 @@ class Reconciler {
     this.rowChecks = only ? null : rowChecks;
     this.diffAged(parent, desiredDocs, observed, only, findings, rowChecks);
     this.diffBoard(parent, desiredDocs, observed, only, findings);
-    this.diffStaleNet(parent, desiredDocs, observed, only, findings, effects);
+    this.diffStaleNet(parent, desiredDocs, observed, only, findings, effects, holds);
     findings.push(...(this.rowChecks?.findings || []));
     this.diffOpenPrs(parent, desiredDocs, observed, findings);
     this.diffMergeWait(parent, desiredDocs, observed, findings);
     if (!only && !parentOverride) this.diffVisibility(parent, effects, findings);
+    if (!only && !parentOverride) this.turnOn?.record(parent.parent_issue, effects);
     this.diffReviewDue(parent, desiredDocs, observed, findings);
     this.diffCloseDue(parent, desiredDocs, observed, only, findings);
     this.diffFreeze(parent, desiredDocs, observed, only, effects, findings);
@@ -11327,7 +11347,7 @@ class Reconciler {
     const outcomes = new Map(plan.parent.outcomes.map(outcome => [outcome.issue, outcome]));
     const record = (effect, outcome, detail = null) => {
       results.push({ kind: effect.kind, target: effect.target, text: effect.text, outcome, ...(detail ? { detail } : {}) });
-      if (batch) staged.push({ effect, result: results.at(-1), key: ['add_native_children', 'update_attention', 'release_update', 'record_visibility'].includes(effect.kind) ? `parent:${parentNumber}` : `child:${effect.target.issue}` });
+      if (batch) staged.push({ effect, result: results.at(-1), key: ['add_native_children', 'update_attention', 'release_update', ...RECORD_KINDS].includes(effect.kind) ? `parent:${parentNumber}` : `child:${effect.target.issue}` });
       if (this.pass.phase === 'state') this.pass.tick();
     };
     let stoppedRecorded = false;
@@ -11436,7 +11456,7 @@ class Reconciler {
     const withIntent = (effect, run) => { group.push({ effect, run }); };
     const flush = () => { const jobs = group; group = []; withIntents(jobs); };
     const phase = (name, total) => { flush(); if (this.pass.stop()) return false; this.pass.phaseAt(name, total); return true; };
-    this.pass.phaseAt('state', plan.effects.filter(entry => ['add_native_children', 'update_attention', 'release_update', 'record_visibility', 'create_state', 'update_state', 'copy_child_lifecycle'].includes(entry.kind)).length);
+    this.pass.phaseAt('state', plan.effects.filter(entry => ['add_native_children', 'update_attention', 'release_update', ...RECORD_KINDS, 'create_state', 'update_state', 'copy_child_lifecycle'].includes(entry.kind)).length);
 
     // These effects have no caller-supplied patch. Only the refresh observation owner may use them;
     // the lock and parent fence stay in force, and each source issue is checked again before CAS.
@@ -11508,16 +11528,17 @@ class Reconciler {
         hold(effect, error.code || 'STATE_WRITE_FAILED', error.message);
       }
     }
-    for (const effect of plan.effects.filter(entry => entry.kind === 'record_visibility')) {
+    for (const effect of plan.effects.filter(entry => RECORD_KINDS.includes(entry.kind))) {
+      const { key, stands } = RECORDED_FACTS[effect.kind];
       if (this.pass.stop(PAGE_RESERVE_MS)) break;
       try {
         const result = mutateDoc('parent', parentNumber, { change: doc => {
-          if (doc.private?.visibility?.value === effect.value) return null;
-          const next = { ...doc, private: { ...doc.private, visibility: { value: effect.value, at: effect.now } } };
+          if (stands(doc.private?.[key], effect.fact)) return null;
+          const next = { ...doc, private: { ...doc.private, [key]: effect.fact } };
           // The record and its finding commit together, as adoption does with its notice: a pass that
           // stops before the attention write still leaves the finding open, and a later pass, which reads
           // the record as current, would never raise it.
-          if (effect.finding) this.foldParent('visibility', next, this.folded([{ source: 'reconcile', complete: false, seen: [effect.finding] }], effect.now));
+          if (effect.finding) this.foldParent(key, next, this.folded([{ source: 'reconcile', complete: false, seen: [effect.finding] }], effect.now));
           return next;
         } });
         record(effect, result.outcome === 'NOOP' ? 'NOOP' : 'DONE');
@@ -11762,11 +11783,11 @@ class Reconciler {
     let parentAgain = null;
     const parentPage = (effect, body, version, currentBody, redraw, drawing = 1) => {
       let login = null;
-      // Whether this run leaves the bot's archive alone (archiveReadOnly), settled on the first read of
-      // the page so a part detached during this pass does not change it. Such a run posts and edits no
-      // archive comment and moves no notes; it may still detach a damaged part from the registry.
-      let readOnly = null;
-      const archiveWrites = () => !plan.issueScoped && !readOnly;
+      // Whether this run leaves the archive to the App (archiveTurn), as the plan settled it; a part detached
+      // during this pass does not change it. Such a run posts and edits no archive comment and moves no notes;
+      // it may still detach a damaged part from the registry.
+      const archiveTurn = this.archiveTurn();
+      const archiveWrites = () => !plan.issueScoped && !archiveTurn.leaves;
       const trust = entry => {
         if (!entry.comment_id || archiveUntrusted(entry, entry.comment_id)) return null;
         const result = this.archiveTrust(entry);
@@ -11790,8 +11811,9 @@ class Reconciler {
         const newest = newestBlockVersion(before.body);
         if (newest && versionNewer(newest, version)) throw new ProgrammeError('BLOCK_NEWER_TOOLKIT', 'Update Toolkit before redrawing this newer page.');
         const comments = this.discussion(parentNumber, before, this.readCache);
-        if (readOnly === null) readOnly = !plan.issueScoped && this.archiveReadOnly(parentDoc, comments);
-        const next = this.projectBody(parentNumber, before.body, body, comments, version, null, currentBody, null, postsLeft(parentNumber), { parent: parentDoc, only: plan.issueScoped, readOnlyArchive: readOnly, keepNotes: Boolean(this.pass.stopped) });
+        const draw = readOnlyArchive => this.projectBody(parentNumber, before.body, body, comments, version, null, currentBody, null, postsLeft(parentNumber), { parent: parentDoc, only: plan.issueScoped, readOnlyArchive, keepNotes: Boolean(this.pass.stopped) });
+        const next = plan.issueScoped ? draw(false) : archiveTurn.draw({ parent: parentDoc, comments, draw });
+        if (!plan.issueScoped) archiveTurn.tell(parentNumber, holds);
         if (next.archiveWaits) throw new ProgrammeError('ARCHIVE_WAITS', ARCHIVE_WAITS_DETAIL);
         if (next.refused || next.body.length >= this.threshold) {
           const error = new ProgrammeError('BODY_TOO_LARGE', 'The programme page cannot fit below the hard body limit; no archive comments were changed.');
@@ -11860,7 +11882,7 @@ class Reconciler {
         // by the shared notification budget; never hide an unverified row.
         for (let round = 0; round < 8; round++) {
           const { next, comments } = snapshot;
-          const changes = (next.archive || []).filter(part => !parentDoc.page_archive?.some(entry => entry.key === part.key && entry.comment_id && entry.digest === archiveTools().digest(part.body)));
+          const changes = archiveTools().partsDue(parentDoc, next);
           if (!changes.length) break;
           login ||= this.reader.viewer();
           for (const part of changes) {

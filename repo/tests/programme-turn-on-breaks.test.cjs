@@ -1,0 +1,148 @@
+'use strict';
+
+// The break list of #1808 rows 91 and 92: every place in the change that calls a closed task older than governance or
+// newer, lets its finding be settled for good or offers that, says the governance App is not set up, leaves rows to it, or clears
+// SWEEP_STUCK, each with inputs that meet its condition as coded and must still be reopened, refused, left alone or said.
+// `expected` was written before the run. Run against an older source with A2A_SOURCE_ROOT.
+
+const assert = require('node:assert/strict');
+const test = require('node:test');
+const { HOUR, NOW, ON, at, closedTasks, newPage, unticked } = require('./support/programme-turn-on-fixture.cjs');
+
+const MINUTE = 1 / 60;
+const said = (report, code) => (report?.holds || []).filter(hold => hold.code === code).length;
+// What became of a closed task: reopened, or closed with or without its finding, and how often the pass said it could not read.
+const fate = (fx, report, issue = 380) => [fx.stateOf(issue) === 'open' ? `reopened, ${fx.notices(issue)} notice` : `closed, ${fx.listed(issue) ? 'listed' : 'not listed'}`,
+  ...(said(report, 'GOVERNANCE_START_UNREAD') ? [`unread said ${said(report, 'GOVERNANCE_START_UNREAD')}`] : [])].join(', ');
+const once = (close, versions) => { const fx = closedTasks({ 380: close }, versions); return fate(fx, fx.pass()); };
+const history = answer => fx => fx.github.intercept(call => (call.path === 'graphql' && call.body.query.includes('programmeFileHistory') && fx.failing !== false ? answer : undefined));
+const refused = history({ status: 502, json: { message: 'Bad gateway' } });
+const OFF_ON = [{ pr: 300, at: at(ON, -48) }, { pr: 301, at: at(ON, -24), on: false }, { pr: 302, at: ON }];
+const PUSHED = [{ root: true, on: false, at: at(ON, -999) }, { at: ON }];
+const close = (fx, issue, closed) => Object.assign(fx.github.issues.get(issue), { state: 'closed', state_reason: 'completed', closed_at: closed, updated_at: fx.github.tick() });
+const answer = (fx, issue = 316, reason = 'closed long before; its rows were never ticked') => {
+  const { error } = fx.run(['dispose', '--finding', fx.listed(issue).id, '--reason', reason]);
+  return error ? error.code : fx.listed(issue) ? 'still listed' : 'settled';
+};
+// The next step the controller is shown for a closed task's finding, and what comes of the dispose it offers.
+const offered = (fx, issue) => {
+  const found = fx.run(['attention'], { writer: false }).result.findings.find(entry => entry.code === 'CLOSED_ROWS_UNTICKED' && entry.issue === issue);
+  if (!found) return 'not listed';
+  return found.next_action.includes(`dispose --finding ${found.id} `) ? `offered, ${answer(fx, issue)}` : /\bdispose/.test(found.next_action) ? 'offered with no command' : 'not offered';
+};
+const old = (extra = {}, versions) => { const fx = closedTasks({ 316: at(ON, -99), ...extra }, versions); fx.pass(); return fx; };
+
+// What a computer's run did with the archive: how many comments it posted, and what it says.
+const archive = (f, report) => [`${f.archives().length} posted`, ...(said(report, 'ARCHIVE_APP_UNREAD') ? [`unread said ${said(report, 'ARCHIVE_APP_UNREAD')}`] : []), ...(f.stuck() ? ['stuck said'] : []),
+  ...(f.archives().length ? [] : [f.finished().every(issue => f.shows(issue)) ? 'rows on the page' : 'rows lost'])].join(', ');
+const local = (app, change = () => {}) => { const f = newPage({ app }); change(f); return archive(f, f.local()); };
+const failing = (route, status = 403) => f => f.github.intercept(call => (call.method === 'GET' && call.path.includes(route) && f.failing !== false ? { status, json: { message: 'Refused' } } : undefined));
+const SET = { at: at(NOW, -1), last: at(NOW, -1) };
+const app = { variables: [{ name: 'TOOLKIT_GOVERNANCE_APP_CLIENT_ID', created_at: at(NOW, -1) }], secrets: [{ name: 'TOOLKIT_GOVERNANCE_APP_PRIVATE_KEY', created_at: at(NOW, -1) }] };
+const organisation = (own, shared) => f => { f.github.repos.get('example.test/app').owner.type = 'Organization'; Object.assign(f.github.sweepApp, { file: true, variables: [], secrets: [], ...own, organization: { variables: [], secrets: [], ...shared } }); };
+// A page the App has archived, one of whose open tasks finishes afterwards.
+const written = (set = {}) => { const f = newPage({ app: SET }); f.cloud(); f.retire(); f.github.setUpSweepApp({ ...SET, ...set }); return f; };
+const queued = { pass: 1, since: null, queue: [], canRead: () => true, record: null };
+
+const TABLE = {
+  'a task is called older than governance': [
+    ['closed a minute after the turn-on', () => once(at(ON, MINUTE)), 'reopened, 1 notice'],
+    ['closed after the turn-on and before the file was rewritten twice', () => once(at(ON, 1), [{ pr: 300, at: ON }, { pr: 301, at: at(ON, 5) }, { pr: 302, at: at(ON, 9) }]), 'reopened, 1 notice'],
+    ['closed before a version nobody can parse and its repair', () => once(at(ON, 1), [{ pr: 300, at: ON }, { pr: 301, at: at(ON, 5), text: '{ "governance":' }, { pr: 302, at: at(ON, 9) }]), 'reopened, 1 notice'],
+    ['governance on from the first commit', () => once(at(ON, 1), [{ root: true, at: ON }]), 'reopened, 1 notice'],
+    ['a second, older one listed in the same pass', () => { const fx = closedTasks({ 316: at(ON, -99), 380: at(ON, 1) }); return fate(fx, fx.pass()); }, 'reopened, 1 notice'],
+    ['closed after a pass kept the time', () => { const fx = old({ 380: at(ON, -1) }); close(fx, 380, at(ON, 3)); return fate(fx, fx.pass()); }, 'reopened, 1 notice'],
+    ['closed after a pass kept the time of a direct push', () => { const fx = old({ 380: at(ON, -1) }, PUSHED); close(fx, 380, new Date(fx.github.clock + HOUR).toISOString()); return fate(fx, fx.pass()); }, 'reopened, 1 notice'],
+    ['a kept time nobody can read', () => { const fx = closedTasks({ 380: at(ON, 1) }); fx.keep({ at: 'soon', commit: 'x' }); return fate(fx, fx.pass()); }, 'reopened, 1 notice'],
+  ],
+  'a task is called newer than governance': [
+    ['closed in the same minute', () => once(at(ON, MINUTE / 6)), 'closed, listed'],
+    ['closed after the commit was made and before it was merged', () => once(at(ON, -MINUTE * 10)), 'closed, listed'],
+    ['closed while governance was off in between', () => once(at(ON, -5), OFF_ON), 'closed, listed'],
+    ['the same, after an earlier pass kept the first turn-on', () => {
+      const fx = closedTasks({ 316: at(ON, -99) }, OFF_ON.slice(0, 1)); fx.pass(); for (const version of OFF_ON.slice(1)) fx.github.addProgrammeVersion(version);
+      close(fx, 316, at(ON, -5)); return fate(fx, fx.pass(), 316);
+    }, 'closed, listed'],
+    ['turned off by an old branch that merged late', () => once(at(ON, -5), [{ pr: 301, at: at(ON, -24), on: false, committed: at(ON, -99) }, { pr: 300, at: at(ON, -48) }, { pr: 302, at: ON }]), 'closed, listed'],
+    ['the file deleted and put back', () => once(at(ON, -5), [{ pr: 300, at: at(ON, -48) }, { pr: 301, at: at(ON, -24), text: null }, { pr: 302, at: ON }]), 'closed, listed'],
+    ['the turn-off on a later page of the history', () => { const fx = closedTasks({ 380: at(ON, -5) }, OFF_ON); fx.github.programmePage = 1; return fate(fx, fx.pass()); }, 'closed, listed'],
+    ['turned on by a push with no pull request', () => once(at(ON, 1), PUSHED), 'closed, listed'],
+    ['turned on by a pull request into another branch', () => once(at(ON, 1), [{ root: true, on: false, at: at(ON, -999) }, { pr: 300, at: ON, base: 'next' }]), 'closed, listed'],
+  ],
+  'a pass that could not read the history reopens nothing': [
+    ['refused', () => { const fx = closedTasks({ 380: at(ON, 1) }); refused(fx); return fate(fx, fx.pass()); }, 'closed, listed, unread said 1'],
+    ['refused, and a second newer task beside it', () => { const fx = closedTasks({ 380: at(ON, 1), 381: at(ON, 2) }); refused(fx); const report = fx.pass(); return [fate(fx, report), fate(fx, report, 381)].join('; '); }, 'closed, listed, unread said 1; closed, listed, unread said 1'],
+    ['refused, then read by the next pass', () => { const fx = closedTasks({ 380: at(ON, 1) }); refused(fx); fx.pass(); fx.failing = false; return fate(fx, fx.pass()); }, 'reopened, 1 notice'],
+    ['refused after the time was kept', () => { const fx = old({ 380: at(ON, -1) }); close(fx, 380, at(ON, 3)); refused(fx); return fate(fx, fx.pass()); }, 'closed, listed, unread said 1'],
+    ['an answer with no history', () => { const fx = closedTasks({ 380: at(ON, 1) }); history({ status: 200, json: { data: { repository: null } } })(fx); return fate(fx, fx.pass()); }, 'closed, listed, unread said 1'],
+    ['a default branch that says off', () => once(at(ON, 1), [{ pr: 300, at: ON }, { pr: 301, at: at(ON, 5), on: false }]), 'closed, listed, unread said 1'],
+    ['no version at all', () => once(at(ON, 1), []), 'closed, listed, unread said 1'],
+  ],
+  'a closed task is offered a dispose': [
+    ['closed after the turn-on, its history refused', () => { const fx = closedTasks({ 380: at(ON, 1) }); refused(fx); fx.pass(); return offered(fx, 380); }, 'not offered'],
+    ['closed after the turn-on, beside an older one', () => { const fx = old({ 380: at(ON, -1) }); close(fx, 380, at(ON, 3)); refused(fx); fx.pass(); return `${offered(fx, 380)}; ${offered(fx, 316)}`; }, 'not offered; offered, settled'],
+    ['no kept time to go by', () => { const fx = old(); fx.keep(null); return offered(fx, 316); }, 'not offered'],
+    ['the task reopened by hand', () => { const fx = old(); Object.assign(fx.github.issues.get(316), { state: 'open', state_reason: 'reopened', closed_at: null, updated_at: fx.github.tick() }); fx.pass(); return offered(fx, 316); }, 'not listed'],
+    ['the refusal for a newer close', () => { const fx = old({ 380: at(ON, -1) }); close(fx, 380, at(ON, 3)); refused(fx); fx.pass(); return /\bdispose and a reason/.test(fx.run(['dispose', '--finding', fx.listed(380).id, '--reason', 'old']).error.message) ? 'offered' : 'not offered'; }, 'not offered'],
+    ['closed before the turn-on', () => offered(old(), 316), 'offered, settled'],
+  ],
+  'a finding of an old close is settled for good': [
+    ['the old one itself', () => answer(old()), 'settled'],
+    ['one closed after the turn-on', () => { const fx = old({ 380: at(ON, 1) }); close(fx, 380, at(ON, 2)); fx.github.issues.get(380).body = unticked; fx.binding.min_toolkit = '3.200.0'; fx.pass(); return answer(fx, 380); }, 'FINDING_NO_DISPOSE'],
+    ['the history not read', () => { const fx = old(); fx.keep(null); refused(fx); return answer(fx); }, 'GOVERNANCE_START_UNREAD'],
+    ['the task not read', () => { const fx = old(); fx.github.intercept(call => (/issues\/316$/.test(call.path) ? { status: 404, json: {} } : undefined)); return answer(fx); }, 'ISSUE_MISSING'],
+    ['the task reopened by hand since', () => { const fx = old(); fx.github.issues.get(316).state = 'open'; return answer(fx); }, 'FINDING_NO_DISPOSE'],
+    ['with no reason', () => answer(old(), 316, ' '), 'USAGE'],
+    ['closed after a direct push whose time no pass has kept', () => { const fx = old({ 380: at(ON, 1) }, PUSHED); fx.keep(null); return answer(fx, 380); }, 'GOVERNANCE_START_UNREAD'],
+    ['closed before the commit of such a push', () => { const fx = old({}, PUSHED); fx.keep(null); return answer(fx); }, 'settled'],
+    ['settled, then closed again after the turn-on', () => { const fx = old(); answer(fx); close(fx, 316, at(ON, 4)); return fate(fx, fx.pass(), 316); }, 'reopened, 1 notice'],
+    ['settled, and the next pass', () => { const fx = old(); answer(fx); fx.pass(); return fx.listed(316) ? 'listed again' : fx.stateOf(316); }, 'closed'],
+  ],
+  'the App is said not to be set up, so a computer archives': [
+    ['its variable and secret shared by the organisation', () => local(null, organisation({}, app)), '0 posted, rows on the page'],
+    ['its variable here, its secret shared', () => local(null, organisation({ variables: app.variables }, { secrets: app.secrets })), '0 posted, rows on the page'],
+    ['its secrets not readable', () => local(SET, failing('actions/secrets')), '0 posted, unread said 1, rows on the page'],
+    ['its workflow file not readable', () => local(SET, failing('contents/.github/workflows/', 502)), '0 posted, unread said 1, rows on the page'],
+    ['more variables than one page shows', () => local({ ...SET, variable: false }, f => f.github.intercept(call => (call.path.includes('actions/variables') ? { status: 200, json: { total_count: 101, variables: [] } } : undefined))), '0 posted, unread said 1, rows on the page'],
+    ['the owner of the repository not readable', () => local(null, f => { f.github.setUpSweepApp({ ...SET, secret: false }); f.github.intercept(call => (call.path === 'repos/example.test/app' ? { status: 500, json: {} } : undefined)); }), '0 posted, unread said 1, rows on the page'],
+    ['set up after an earlier local run archived', () => { const f = newPage({ app: null }); f.local(); f.retire(); f.github.setUpSweepApp(SET); const report = f.local(); return `${archive(f, report)}, ${f.edits().length} edited`; }, '1 posted, 0 edited'],
+    ['not read once, then read by the next run', () => { const f = newPage({ app: SET }); failing('actions/variables')(f); f.local(); f.failing = false; return archive(f, f.local()); }, '0 posted, rows on the page'],
+    // Really not set up: a computer archives, as before.
+    ['the workflow file alone', () => local({ ...SET, variable: false, secret: false }), '1 posted'],
+    ['a variable with no secret', () => local({ ...SET, secret: false }), '1 posted'],
+    ['a variable and secret with no workflow file', () => local({ ...SET, file: false }), '1 posted'],
+    ['an evidence store of another owner', () => local(SET, f => { f.binding.store = { ...f.binding.store, repository: 'other.test/store' }; }), '1 posted'],
+  ],
+  'a failed read is said and the pass goes on, though the whole pass was stopped': [
+    ['while the turn-on time is read', () => { const fx = closedTasks({ 380: at(ON, 1) }); return stopped(fx, 'programmeFileHistory', () => fx.pass(), () => fx.stateOf(380)); }, 'PASS_LOCK_LOST, closed'],
+    ['on a second question about it', () => { const fx = old({ 380: at(ON, -1) }); close(fx, 380, at(ON, 3)); return stopped(fx, 'programmeFileHistory', () => fx.pass(), () => fx.stateOf(380)); }, 'PASS_LOCK_LOST, closed'],
+    ['while the App\'s variable is read', () => { const f = newPage({ app: SET }); return stopped(f, 'actions/variables', f.local, () => `${f.archives().length} posted`); }, 'PASS_LOCK_LOST, 0 posted'],
+    ['while its last runs are read', () => { const f = newPage({ app: SET }); return stopped(f, 'actions/workflows/', f.local, () => `${f.archives().length} posted`); }, 'PASS_LOCK_LOST, 0 posted'],
+  ],
+  'rows wait for the App with nothing said': [
+    ['its sweep last ended well over a day ago', () => local({ at: at(NOW, -200), last: at(NOW, -25) }), '0 posted, stuck said, rows on the page'],
+    ['it was set up over a day ago and no sweep ended well', () => local({ at: at(NOW, -25), last: null }), '0 posted, stuck said, rows on the page'],
+    ['its only good run was on another branch', () => local({ at: at(NOW, -25), last: at(NOW, -1) }, f => { f.github.sweepApp.runs[0].head_branch = 'try'; }), '0 posted, stuck said, rows on the page'],
+    ['its runs not readable', () => local(SET, failing('actions/workflows/')), '0 posted, unread said 1, rows on the page'],
+    ['a page it wrote, and it is gone since', () => { const f = written({ variable: false, secret: false }); return archive(f, f.local()); }, '1 posted, stuck said'],
+    ['a page it wrote, and its state not readable', () => { const f = written(); failing('actions/secrets')(f); return archive(f, f.local()); }, '1 posted, unread said 1'],
+    ['a page it wrote, its sweep quiet for two days', () => { const f = written({ at: at(NOW, -200), last: at(NOW, -48) }); return archive(f, f.local()); }, '1 posted, stuck said'],
+    // New or at work: nothing to say yet.
+    ['set up an hour ago, no run yet', () => local({ at: at(NOW, -1), last: null }), '0 posted, rows on the page'],
+  ],
+  'SWEEP_STUCK is cleared': [
+    ['a sweep that could not read the App\'s runs', () => { const f = quiet(); failing('actions/workflows/')(f); f.local({ queued }); return f.stuck() ? 'open' : 'cleared'; }, 'open'],
+    ['a sweep that could not read the App\'s secrets', () => { const f = quiet(); failing('actions/secrets')(f); f.local({ queued }); return f.stuck() ? 'open' : 'cleared'; }, 'open'],
+    ['a sweep while the App is still quiet', () => { const f = quiet(); f.local({ queued }); return f.stuck() ? 'open' : 'cleared'; }, 'open'],
+    ['a run that is no sweep, once the App is back', () => { const f = quiet(); f.github.setUpSweepApp(SET); f.local(); return f.stuck() ? 'open' : 'cleared'; }, 'open'],
+    ['a sweep once the App is back', () => { const f = quiet(); f.github.setUpSweepApp(SET); f.local({ queued }); return f.stuck() ? 'open' : 'cleared'; }, 'cleared'],
+  ],
+};
+function stopped(f, read, run, then) {
+  f.github.intercept(call => { if (`${call.path} ${call.body?.query || ''}`.includes(read)) throw Object.assign(new Error('Another pass took over'), { code: 'PASS_LOCK_LOST' }); });
+  try { run(); return `went on, ${then()}`; } catch (error) { return `${error.code}, ${then()}`; }
+}
+function quiet() { const f = newPage({ app: { at: at(NOW, -200), last: at(NOW, -25) } }); f.local(); return f; }
+
+for (const [place, inputs] of Object.entries(TABLE)) for (const [input, run, expected] of inputs) test(`${place}: ${input}`, () => { assert.equal(run(), expected); });
+test('every place has at least four inputs', () => { for (const inputs of Object.values(TABLE)) assert.ok(inputs.length >= 4); });

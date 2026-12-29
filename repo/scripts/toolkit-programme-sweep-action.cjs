@@ -65,6 +65,7 @@ const BINDING_LIMIT = 64 * 1024;
 // The scheduled pass's own kill; the workflow stops the job three minutes after it.
 const { RESET_WAIT_MS, NO_PARENT_STATE, FINISH_SETUP } = require('./toolkit-programme-sweep-gate.cjs');
 const programmeState = require('../../skills/github-program-reconciler/scripts/programme-state.cjs');
+const { sweepStore } = require('../../skills/github-program-reconciler/scripts/programme-sweep-app.cjs');
 const RUN_TIMEOUT_MS = programmeState.PASS_BUDGETS.scheduled.killMs;
 const KILL_SLACK_MS = programmeState.PASS_BUDGETS.scheduled.killMs - programmeState.PASS_BUDGETS.scheduled.budgetMs;
 // A run that meets another sweep's lease checks again every QUEUED_POLL_MS (sooner when that lease
@@ -171,10 +172,10 @@ function readCheckedOutBinding({ root, env, readFile = fs.readFileSync, validate
   try { binding = validateBinding(JSON.parse(buffer.toString('utf8'))); } catch { return { status: 'ungoverned', reason: 'invalid' }; }
   if (!bindingEnabled(binding)) return { status: 'ungoverned', reason: 'disabled' };
   if (String(binding.repository).toLowerCase() !== repository.toLowerCase()) return { status: 'ungoverned', reason: 'other_repository', named: String(binding.repository) };
-  if (binding.state) return { status: 'public_state' };
+  const status = sweepStore(binding, repository);
+  if (status === 'public_state') return { status };
   const store = String(binding.store?.repository || '');
-  if (!SAFE_REPOSITORY.test(store) || store.split('/')[0].toLowerCase() !== repository.split('/')[0].toLowerCase()) return { status: 'foreign_store', store: SAFE_REPOSITORY.test(store) ? store : null };
-  return { status: 'enabled', store };
+  return { status, store: SAFE_REPOSITORY.test(store) ? store : null };
 }
 
 // The last JSON report the CLI printed, or null.
