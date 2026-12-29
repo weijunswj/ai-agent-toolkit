@@ -354,6 +354,8 @@ function edgesOf(reader, rel, source, tokens = tokenize(source)) {
   const specScripts = new Set();
   const unresolved = [];
   const unresolvedSpawns = [];
+  const last = tokens[tokens.length - 1];
+  if (last?.type === 'comment') unresolved.push(`an HTML-like comment (${last.value}) hides what the check cannot read`);
   // A method definition, not a call: name(x) { ... } where a class or object member can stand.
   const members = new MemberSlots(tokens, () => context.pairs);
   const definition = k => members.definitionAt(k);

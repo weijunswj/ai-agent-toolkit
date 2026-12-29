@@ -835,7 +835,7 @@ test('red-first: one check reads each file once, and the next check reads it aga
 });
 
 // The walk over the real hooks runs on every standing merge and in every hook pack merge row, so it
-// stays near the cost of a plain scan of the same files (about 5 scans; it crept to 6.6 before file checks
+// stays near the cost of a plain scan of the same files (5 to 6 scans; it crept to 6.6 before file checks
 // and names were read once), measured as work against those scans, so load changes nothing. A pass prints
 // the scans it measured, so a change that eats the room shows before one turns this red.
 test('the hook graph walk over the real hooks stays within a few plain scans of the same files', t => {
@@ -926,7 +926,7 @@ test('break list of the line ends: what Node loads is never missed', async t => 
   const RETURN = 'a line end after return opens a block (objectLiteral)';
   const YIELD = 'so does one after yield, and Node runs that block';
   const RAISED = 'a slash behind a ++ that belongs to what follows it opens a pattern (regexAllowed)';
-  const NAME = 'a word behind a . or a # is a name (isMemberName)';
+  const NAME = 'a word behind a . or a # is a name (named)';
   const MODULE = 'a pattern can stand behind export default (KEYWORDS_BEFORE_REGEX)';
   const HOLE = 'the first slash in a ${...} opens a pattern (regexAllowed)';
   const ROWS = [
@@ -1071,6 +1071,8 @@ test('break list of words and braces: a text, a name or a block is never taken f
     [FIELD, 'a generator named class', 'missed', field('', '*class()', '[...new A().class()]')],
     [FIELD, 'a generator named class, in a class that extends a class', 'missed', field('', '*class()', '[...new A().class()]').replace('A {', 'A extends class {} {')],
     [FIELD, 'a method of an object named class', 'missed', `const o = { a: 1, class() { ${LOAD}\n{} } }; o.class()`],
+    [FIELD, 'a field named in before one named class', 'followed', `class A { in\nclass = { class: 1 }\nm() { ${LOAD}\n{} } static { new A().m() } }`],
+    [FIELD, 'a method behind a field with a value, then a generator named class', 'missed', field('a = 1; b() {}', '*class()', '[...new A().class()]')],
     [FIELD, 'a method named function', 'followed', field('', 'function()', 'new A().function()')],
     [OBJECT, 'plain: a block', 'followed', `{ ${LOAD}\n{} }`],
     [OBJECT, 'a block behind a label', 'followed', `x: { ${LOAD}\n{} }`],
@@ -1107,8 +1109,84 @@ test('break list of words and braces: a text, a name or a block is never taken f
   }
 });
 
+// The break list of the slash: each place that takes one for a division or for a pattern, or skips something, with what must still
+// be found. A quote in a pattern that is read as a division opens a text, and a load behind it on the line is gone; a division that
+// is read as a pattern takes the load up to the next slash with it. [place, input, on main, source].
+test('break list of the slash: a load behind a division or a pattern is found, whatever stands before the slash', async t => {
+  const seen = walkOver(t, 'slash');
+  const HEAD = 'behind the condition of a statement a pattern stands (ends)';
+  const VALUE = 'behind a value in brackets a slash divides (ends)';
+  const BLOCK = 'behind a block a pattern stands (ends)';
+  const OBJECT = 'behind a value in braces a slash divides (ends)';
+  const LOOP = 'of is a word only between a loop\'s name and its list (joinsLoop)';
+  const DONE = 'behind a statement that ends at its line end a pattern stands (endsStatement)';
+  const ESCAPE = 'an escape in a name is the letter it stands for (name)';
+  const HTML = 'an HTML-like comment is flagged (htmlComment)';
+  const ASK = 'a ? before .5 asks (?.)';
+  const QUOTED = "/'/.test('')";
+  const divided = value => `${value} / 2; ${LOAD}; a / 1`;
+  for (const [place, input, main, source] of [
+    ...[['if', 'if (a) '], ['while', 'let n = 1; while (n--) '], ['for', 'for (const x of [1]) '], ['with', 'with ({}) '], ['an if in an if', 'if (a) if (a) '], ['an if with a call in it', 'if (f(a)) '], ['an if and a line end', 'if (a)\n'], ['else if', 'if (!a) ; else if (a) ']]
+      .map(([what, before]) => [HEAD, `behind ${what}`, 'missed', `${before}${QUOTED}; ${LOAD}`]),
+    [HEAD, 'for await, in a module or not', 'missed', `(async () => { for await (const x of []) ${QUOTED}; })(); ${LOAD}`],
+    [VALUE, 'a value raised', 'missed', `let n = 1; (n)++ / 2; ${LOAD}`],
+    [VALUE, 'a value lowered, and a second division', 'missed', `let n = 1; ${divided('(n)--')}`],
+    [VALUE, 'a call', 'followed', divided('f(a)')],
+    [VALUE, 'a member named if', 'followed', divided('o.if(a)')],
+    [VALUE, 'a private method named while', 'followed', `class A { static #while() { return 4; } static { ${divided('this.#while(a)')} } }`],
+    [VALUE, 'a pattern raised behind if', 'followed', `if (a) ++/'/.lastIndex; ${LOAD}`],
+    ...[['a block', '{} '], ['a block with a line in it', '{ f(a); }\n'], ['if (a) {}', 'if (a) {} '], ['try and finally', 'try {} finally {} '], ['a function', 'function g() {} '], ['an async generator', 'async function* g() {} '],
+      ['a class', 'class A {} '], ['a class that extends a class', 'class A extends class {} {} '], ['a labelled block', 'x: {} '], ['a case with a condition in it', 'switch (1) { case a ? 1 : 2: {} '], ['a loop', 'for (const { x } of []) {} '], ['a block in a block', '{ {} } ']]
+      .map(([what, before]) => [BLOCK, `behind ${what}`, 'missed', `${before}${QUOTED}; ${LOAD}${before.startsWith('switch') ? ' }' : ''}`]),
+    [BLOCK, 'behind the body of an arrow, on the next line', 'missed', `const g = () => {}\n${QUOTED}; ${LOAD}`],
+    ...[['an object', 'const z = {}'], ['an object in brackets', '({}'], ['an object in a list', '[{}'], ['an object behind a condition', 'const z = a ? 1 : {}'], ['an object in an object', 'const z = { a: {}'], ['a function as a value', 'const z = function () {}'], ['an async function as a value', 'const z = async function () {}'],
+      ['a class as a value', 'const z = class {}'], ['a class as a value that extends one', 'const z = class extends class {} {}'], ['an object behind typeof', 'typeof {}'], ['an object that an arrow gives', '(() => ({}']]
+      .map(([what, before]) => { const end = { '({}': ')', '[{}': ']', 'const z = { a: {}': ' }', '(() => ({}': '))' }[before] ?? ''; return [OBJECT, `behind ${what}`, 'followed', `${before} / 2${end}; ${LOAD}; a / 1`]; }),
+    [LOOP, 'a variable named of', 'missed', divided('const of = 4; of')],
+    [LOOP, 'the same, raised', 'missed', divided('let of = 4; of++')],
+    [LOOP, 'in the brackets of a call in a loop', 'missed', `const of = 4; for (const x of [f(of / 2)]) ${LOAD}; a / 1`],
+    [LOOP, 'in the first part of a loop', 'missed', `for (let of = 4, i = of / 2; of > 3; of -= 1) ${LOAD}; a / 1`],
+    [LOOP, 'a loop whose variable is named of', 'missed', `for (const of of [4]) { of / 2; ${LOAD}; a / 1 }`],
+    [LOOP, 'a loop over a pattern', 'followed', `for (const x of /'/[Symbol.split]('a')) ${LOAD}`],
+    [LOOP, 'a loop over a pattern whose variable is a list', 'followed', `for (const [x] of /'/[Symbol.split]('a')) ${LOAD}`],
+    [LOOP, 'a loop over a pattern whose variable is a member', 'followed', `for (o.of of /'/[Symbol.split]('a')) ${LOAD}`],
+    [DONE, 'let z', 'missed', `let z\n${QUOTED}; ${LOAD}`],
+    [DONE, 'two names', 'missed', `let y, z\n${QUOTED}; ${LOAD}`],
+    [DONE, 'var z', 'missed', `var z\n${QUOTED}; ${LOAD}`],
+    [DONE, 'debugger', 'missed', `debugger\n${QUOTED}; ${LOAD}`],
+    [DONE, 'break', 'missed', `for (const x of [1]) { if (!x) break\n${QUOTED}; ${LOAD} }`],
+    [DONE, 'continue with a label', 'missed', `y: for (const x of [1]) { if (!x) continue y\n${QUOTED}; ${LOAD} }`],
+    [DONE, 'a break and a division on the next line', 'followed', `for (const x of [1]) { if (!x) break\n${divided('a')} }`],
+    [DONE, 'a name behind a value and a comma', 'followed', `let y, z; ${divided('y, a')}`],
+    [ESCAPE, 'plain', 'missed', "r\\u0065quire('./t.cjs')"],
+    [ESCAPE, 'in braces', 'missed', "r\\u{65}quire('./t.cjs')"],
+    [ESCAPE, 'the first letter, with zeros before it', 'missed', "\\u{0000072}equire('./t.cjs')"],
+    [ESCAPE, 'every letter', 'missed', `${[...'require'].map(c => `\\u00${c.charCodeAt(0).toString(16)}`).join('')}('./t.cjs')`],
+    [ESCAPE, 'a member that spells a word', 'followed', divided('o.\\u0069n')],
+    [HTML, 'a backtick in it', 'missed', `a <!-- \`\n${LOAD}`],
+    [HTML, 'a quote in it', 'followed', `a <!-- it's " here\n${LOAD}`],
+    [HTML, 'the closing one, first on its line', 'missed', `a\n--> \`\n${LOAD}`],
+    [HTML, 'the closing one behind a comment over two lines', 'missed', `a /* x\n*/ --> \`\n${LOAD}`],
+    [HTML, 'the closing one at the start', 'missed', `--> \`\n${LOAD}`],
+    [HTML, 'one with nothing in it', 'followed', `a <!--\n${LOAD}`],
+    [ASK, 'an object behind it', 'followed', `const z = a?.5:{} / 2; ${LOAD}; a / 1`],
+    [ASK, 'a block behind a label behind it', 'missed', `a?.5:1; x: {} ${QUOTED}; ${LOAD}`],
+  ]) {
+    await t.test(`${place} | ${input} (main: ${main})`, () => {
+      const given = 'var a = 1, f = x => x, o = { in: 4, if: x => x };';
+      assert.deepEqual([...new Set(loadedByNode(`${given}\n${source}`))], ['./t.cjs'], 'Node runs it');
+      assert.notEqual(seen(source), 'missed');
+    });
+  }
+  // A module runs what a script takes for an HTML-like comment, so a load there is flagged.
+  for (const source of ["a <!--b; import('./t.cjs')", "let n = 2; while (n\n--> 0) import('./t.cjs')"]) assert.equal(seen(source), 'flagged', source);
+  // The harmless twins: a text, a template, a pattern or a comment that holds one, and signs that only look like it.
+  for (const source of ["const a = '<!-- `'; const b = `\n--> '`; /<!--/.test(a);", '// <!-- it\'s\n/* \n--> */ f();', 'let n = 2; while (n --> 0) f(n); if (n < !--n) f();']) assert.equal(seen(source), 'missed', source);
+});
+
 test('a long line of slashes that open no pattern is read in linear time', () => {
-  for (const [name, unit] of [['open lists', '=/[ '], ['slashes behind backslashes', '\\/'], ['divisions', '= / 2\n'], ['raised values', 'n++/2;'], ['blocks behind return', "return{require('x'){}};"]]) {
+  for (const [name, unit] of [['open lists', '=/[ '], ['slashes behind backslashes', '\\/'], ['divisions', '= / 2\n'], ['raised values', 'n++/2;'], ['blocks behind return', "return{require('x'){}};"],
+    ['names behind let', 'let a,b,c/2,d/2;'], ['one long let', 'a,'], ['escapes', '\\u0061'], ['HTML-like comments', '<!--\n'], ['closing ones', '\n-->'], ['brackets that close none', '(}'], ['classes with no body', 'class '], ['conditions', 'if(a)/2/;{}/2/;'], ['variables named of', 'of/2;'], ['questions', '?.5:']]) {
     const read = hostile.pace(text => edgesOf(new TreeReader(ROOT), 'repo/scripts/a.cjs', text), `=/${unit.repeat(20000)}`, { maxPasses: 400 });
     assert.ok(read.ok, `${name}: ${read.message}`);
   }
