@@ -16,11 +16,11 @@
 # contain main, ends green and silent when there are none, and fails naming each when there are, so
 # the merging agent re-bumps them by hand.
 #
-# It checks out one commit of main, without saved credentials: each pull request is prepared in a
-# clone of its own. The pull request branch's own bump and validation scripts run with every token
-# variable removed from their environment. A pull request it cannot re-bump gets one comment saying why
-# and since when (written with the built-in token); that does not fail the run until the hold is over 7
-# days old, when the run fails naming it. A run that cannot produce a report fails.
+# It checks out main only, without saved credentials. The pull request branch's own bump and
+# validation scripts run with every token variable removed from their environment. A pull request
+# it cannot re-bump gets one comment saying why and since when (written with the built-in token);
+# that does not fail the run until the hold is over 7 days old, when the run fails naming it. A run
+# that cannot produce a report fails.
 name: Toolkit re-bump
 
 on:
@@ -49,7 +49,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
-          fetch-depth: 1
+          fetch-depth: 0
           persist-credentials: false
         env:
           GIT_HTTP_LOW_SPEED_LIMIT: 1000

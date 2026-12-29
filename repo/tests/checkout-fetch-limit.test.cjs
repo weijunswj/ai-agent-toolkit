@@ -114,16 +114,16 @@ test('red-first: a job of 10 minutes or less downloads no more than it reads', (
 
 // Every job, however long it may take, whose workflow downloads more than the commit it runs, and what it reads from
 // that. All others fetch one commit: 12 MB and not 54, so the time they have left does not shrink as the history grows. A
-// new job goes here only when a command of it reads an older commit. Only the workflow files are read here, not the
-// scripts they start, so look there by hand. What those bring today: main's newest commit (refresh-shard-timings.cjs),
-// the source review branch (update-source-watch-review-branch.sh) and, once a push key is set, a whole clone for each
-// pull request that is bumped again (toolkit-rebump-prs.cjs).
+// new job goes here only when a command of it reads an older commit. Only the workflow files are read here: a
+// download inside a script they start is not seen. `refresh` in toolkit-shard-timings.yml has one today: it checks out
+// one commit, and its script then fetches main, with all its history once main has moved.
 const WHOLE_HISTORY = Object.freeze({
   'personal-data-guard.yml personal-data: fetch-depth 0': 'every commit of a pull request or a push, with its files',
   'personal-data-push.yml personal-data-push: fetch-depth 0': 'every new commit of a branch, with its files',
   'personal-data-sweep.yml sweep: fetch-depth 0': 'every commit message; of the files, only those of the commit it runs',
   'source-watch-pr.yml notify: fetch-depth 0': 'main and the review branch it adds a commit to',
   'source-watch-pr.yml notify: a download in a command': 'main as it is at that moment',
+  'toolkit-rebump.yml rebump: fetch-depth 0': 'nothing today: each pull request is prepared in a clone of its own, which its script makes',
   'toolkit-tests.yml tests-linux: fetch-depth 0': 'what the tests of a repository ask for; here old commits, by name and by path',
   'toolkit-tests.yml tests-windows: fetch-depth 0': 'the same tests',
   'validate.yml tests-clock-ahead: fetch-depth 0': 'the same tests, those that pin a date',

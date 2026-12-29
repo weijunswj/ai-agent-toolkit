@@ -400,10 +400,7 @@ function openPr(root, runs, out, { pulls = timingPulls(root), replaced = [] } = 
     return true;
   };
   try {
-    // A clone without the whole history, as CI's checkout, gets one commit: a merge on main leads below the commit it
-    // holds, so Git would bring all of it. A full clone stays full, and one Git cannot tell of is taken as full.
-    const one = gitCommand(root, ['rev-parse', '--is-shallow-repository']).stdout.trim() === 'true' ? ['--depth=1'] : [];
-    command('git', ['fetch', '--quiet', '--no-tags', ...one, 'origin', `${BRANCH}:${fetchRef}`], { cwd: root });
+    command('git', ['fetch', '--quiet', '--no-tags', 'origin', `${BRANCH}:${fetchRef}`], { cwd: root });
     const fetchedCommit = command('git', ['rev-parse', `${fetchRef}^{commit}`], { cwd: root }).trim();
     onGitHub.push(fetchedCommit);
     parent = fs.mkdtempSync(path.join(os.tmpdir(), TEMPORARY));

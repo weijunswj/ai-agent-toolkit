@@ -3,8 +3,6 @@
 // The unattended (GitHub Action) run of the re-bump command: only listed authors' pull requests
 // are prepared, and the pull request branch's own scripts never see a sign-in.
 const assert = require('node:assert/strict');
-const path = require('node:path');
-const { pathToFileURL } = require('node:url');
 const { spawnSync } = require('node:child_process');
 const test = require('node:test');
 const { parseArgs, scrubbedEnv } = require('../scripts/toolkit-rebump-prs.cjs');
@@ -69,15 +67,4 @@ test('the branch\'s bump and validation scripts run with no token in their envir
   assert.ok(validation, 'the validation script was started');
   assert.match(validation.env.DIFF_BASE, /^[0-9a-f]{40}$/);
   for (const call of calls) for (const name of names) assert.equal(Object.hasOwn(call.env, name), false, `${name} reached ${call.script}`);
-});
-
-// The workflow checks out one commit: the history comes with the clone the command makes for each pull request.
-test('a checkout that holds one commit prepares and pushes the same as a full one', t => {
-  const f = fixture(t), workspace = path.join(f.temp, 'one');
-  f.git(f.temp, 'clone', '-q', '--depth=1', pathToFileURL(f.remote).href, workspace);
-  assert.equal(f.git(workspace, 'rev-list', '--count', '--all'), '1');
-  const result = Object.assign(f.operation(), { workspace }).process(f.pr());
-  assert.equal(result.status, 'verified', result.reason);
-  assert.equal(f.git(f.remote, 'rev-parse', 'lane~1^1', 'lane~1^2'), `${f.head}\n${f.main}`);
-  assert.equal(f.git(workspace, 'rev-list', '--count', '--all'), '1', 'the checkout itself was not filled up');
 });
