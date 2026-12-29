@@ -1,4 +1,4 @@
-# AI-AGENT-TOOLKIT:secure-ci-cd:WORKFLOW personal-data-sweep sha256=fe032624707e
+# AI-AGENT-TOOLKIT:secure-ci-cd:WORKFLOW personal-data-sweep sha256=57becf8ce4d0
 name: Personal data sweep
 
 # One report-only look at what is already here, started by hand (Run workflow): every tracked file,
@@ -19,7 +19,8 @@ permissions:
 jobs:
   sweep:
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    # The job downloads the whole history, which can come slowly; the check itself gets 60 minutes.
+    timeout-minutes: 180
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -36,6 +37,7 @@ jobs:
           node-version: 22
 
       - name: Sweep what is already here
+        timeout-minutes: 60
         env:
           GH_TOKEN: ${{ github.token }}
         run: node .github/scripts/personal-data-guard.cjs sweep

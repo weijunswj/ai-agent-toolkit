@@ -24,7 +24,7 @@ const eligible = require('../scripts/toolkit-auto-merge-eligible.cjs');
 const hold = require('../scripts/toolkit-merge-hold.cjs');
 const gate = require('../scripts/toolkit-governance-gate.cjs');
 
-const { ROOT, SLUG, bindingFor, context, git, message } = require('./support/refresh-proof-fixture.cjs');
+const { ROOT, SLUG, bindingFor, context, git, message, useAsThisComputers } = require('./support/refresh-proof-fixture.cjs');
 
 const UNKNOWN = 'f'.repeat(40);
 
@@ -266,11 +266,8 @@ test('the merge scope the hold reads: a proved refresh is in scope; an unproved 
 });
 
 test('the merge hold lets an owner-started session merge a proved refresh pinned to its head, and nothing looser', t => {
-  // The hold's own proof reads this checkout as the Toolkit and names the commit it shares with its
-  // origin/main, as a controller's managed checkout would.
-  const ctx = context(t);
-  const named = git(ROOT, ['merge-base', 'HEAD', 'refs/remotes/origin/main']);
-  ctx.toolkit = { dir: ROOT, main: named };
+  // The hold's own proof looks up this computer's Toolkit checkout, as a controller's managed checkout is found.
+  const ctx = context(t), named = ctx.toolkit.main, lookedUp = useAsThisComputers(t, ctx);
   const head = ctx.refreshHead({ commit: named });
   const session = 'owner-session';
   gate.startSession({ session_id: session, source: 'startup', cwd: ctx.repo }, { registryOptions: ctx.registryOptions, environment: {}, host: 'claude' });
@@ -283,6 +280,7 @@ test('the merge hold lets an owner-started session merge a proved refresh pinned
   const decide = (command, id = session) => hold.decide({ cwd: ctx.repo, session_id: id, tool_name: 'Bash', tool_input: { command } }, { registryOptions: ctx.registryOptions, environment: {}, host: 'claude', transport });
   // Row 1: the exact pinned merge passes with no typed approval.
   assert.equal(decide(`gh pr merge 7 --merge --match-head-commit ${head}`), null);
+  assert.ok(lookedUp() > 0, 'the hold looked up the Toolkit checkout itself');
   // Row 17: unpinned, short, --auto, squash: each still needs the typed approval.
   for (const command of [`gh pr merge 7 --merge`, `gh pr merge 7 --merge --match-head-commit ${head.slice(0, 12)}`, `gh pr merge 7 --merge --auto --match-head-commit ${head}`, `gh pr merge 7 --squash --match-head-commit ${head}`]) {
     assert.match(decide(command)?.deny || '', /typed|approval/i, command);
@@ -307,9 +305,8 @@ const refreshAllow = head => ({ hookSpecificOutput: { hookEventName: 'PreToolUse
 // shard list and 600 test files the pinned merge `--land-refresh` names was refused for lack of time.
 // Now the proof runs once per hook call, stops short of the deadline, and never lists test files.
 test('the hook lets a proved refresh merge through within its own deadline on a large repository, proving it once', t => {
-  const ctx = context(t);
-  const named = git(ROOT, ['merge-base', 'HEAD', 'refs/remotes/origin/main']);
-  ctx.toolkit = { dir: ROOT, main: named };
+  const ctx = context(t), named = ctx.toolkit.main;
+  useAsThisComputers(t, ctx);
   // The reviewer's large fixture: 600 test files on the default branch.
   git(ctx.repo, ['checkout', '-q', '-B', 'large', ctx.main]);
   for (let i = 0; i < 600; i += 1) {
@@ -352,20 +349,19 @@ test('the hook lets a proved refresh merge through within its own deadline on a 
   assert.equal(stored.proved_refresh.toolkit_commit, named);
 });
 
-// The governed fixture with a refresh pull request at a head that names the Toolkit commit this
-// checkout shares with its origin/main, and an owner-started session, as the hold sees a controller's.
+// The governed fixture with a refresh pull request at a head that names a commit on the main of this
+// computer's Toolkit, and an owner-started session, as the hold sees a controller's.
 function holdContext(t) {
   const ctx = context(t);
-  const named = git(ROOT, ['merge-base', 'HEAD', 'refs/remotes/origin/main']);
-  ctx.toolkit = { dir: ROOT, main: named };
-  ctx.head = ctx.refreshHead({ commit: named });
+  useAsThisComputers(t, ctx);
+  ctx.head = ctx.refreshHead();
   ctx.session = 'owner-session';
   gate.startSession({ session_id: ctx.session, source: 'startup', cwd: ctx.repo }, { registryOptions: ctx.registryOptions, environment: {}, host: 'claude' });
   ctx.input = command => ({ cwd: ctx.repo, session_id: ctx.session, hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command } });
   return ctx;
 }
 
-// What the land check reads with its own default proof (this checkout as the Toolkit, a receipt
+// What the land check reads with its own default proof (this computer's Toolkit, a receipt
 // stored on this computer's user-state folder).
 const landStored = (ctx, head) => new RefreshLanding({ root: ctx.repo, registryOptions: ctx.registryOptions, github: github(ctx, head), fetch: () => true }).decide();
 

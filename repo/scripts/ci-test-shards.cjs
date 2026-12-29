@@ -132,8 +132,8 @@ const checkoutSteps = (depth) => [
   '          node-version: 22',
 ];
 const CHECKOUT_STEP = checkoutSteps(0);
-// The route, hook-pack, issue-closure and validate jobs read no history, so they fetch only the commit they
-// run: the whole history does not always come in the time they have.
+// Every job but the gate reads no history, so it fetches only the commit it runs: the whole history does not always come
+// in the time they have. A test that needs an old commit makes it.
 const ONE_COMMIT_STEP = checkoutSteps(1);
 
 // Every test and hook-pack job waits for the route job and runs unless the run is cancelled or the
@@ -175,7 +175,7 @@ const CLOCK_AHEAD_JOB = [
   '    runs-on: ubuntu-latest',
   '    timeout-minutes: 30',
   '    steps:',
-  ...CHECKOUT_STEP,
+  ...ONE_COMMIT_STEP,
   '',
   '      - name: Install dependencies',
   '        run: npm ci --ignore-scripts',
@@ -274,7 +274,8 @@ const GATE_HEADER = [
   `    needs: [route, ${TEST_JOBS.join(', ')}]`,
   '    if: ${{ !cancelled() }}',
   '    runs-on: ubuntu-latest',
-  '    timeout-minutes: 15',
+  '    # The job downloads the whole history, which can come slowly (ci-whole-history.cjs); the checks get 15 minutes.',
+  '    timeout-minutes: 130',
   '    permissions:',
   '      actions: read',
   '      contents: read',
@@ -309,6 +310,7 @@ function gateJobText(commands) {
     "      # A pull request run checks GitHub's merge of the head into main, so its base is that merge's first",
     "      # parent: the base the event names can be older than the main commit the merge was built on.",
     `      - name: ${GATE_STEP}`,
+    '        timeout-minutes: 15',
     '        env:',
     "          DIFF_BASE: ${{ github.event_name == 'pull_request' && 'HEAD^1' || github.event.before }}",
     '          TEST_LEGS: ${{ steps.legs.outputs.legs }}',

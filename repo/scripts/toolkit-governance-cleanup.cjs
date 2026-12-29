@@ -65,8 +65,8 @@ function oldSweepCopies(root, toolkitRoot, reads) {
   return { tooOld, unchecked };
 }
 
-function sweepCopiesWithoutMinToolkit(root) {
-  const toolkitRoot = require('./toolkit-cloud-workflows.cjs').sourceRoot();
+// `toolkitRoot` is the Toolkit checkout whose history holds the commits (this computer's own).
+function sweepCopiesWithoutMinToolkit(root, toolkitRoot = require('./toolkit-cloud-workflows.cjs').sourceRoot()) {
   return oldSweepCopies(root, toolkitRoot, (commit, git) => {
     const shown = git(['show', `${commit}:${STATE_SCRIPT}`]);
     return shown.status === 0 && shown.stdout.includes("'min_toolkit'");

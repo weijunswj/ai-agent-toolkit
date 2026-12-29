@@ -22,7 +22,8 @@ permissions:
 jobs:
   personal-data-push:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    # The job downloads the whole history, which can come slowly; the check itself gets 15 minutes.
+    timeout-minutes: 130
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -39,4 +40,5 @@ jobs:
           node-version: 22
 
       - name: Check for personal data
+        timeout-minutes: 15
         run: node .github/scripts/personal-data-guard.cjs ci

@@ -20,6 +20,7 @@ const pack = require('../scripts/toolkit-hook-pack.cjs');
 const { render } = require('../scripts/toolkit-cloud-workflows-render.cjs');
 const { pinnedCopy } = require('./support/pinned-cloud-copy.cjs');
 const { putCopied } = require('./support/default-cloud-workflows.cjs');
+const { BorrowedToolkit } = require('./support/borrowed-toolkit.cjs');
 const plainText = require('../../skills/secure-ci-cd/scripts/install-plain-text-check.cjs');
 const { fetchedHead, fetchedState } = require('./support/fetched-default-branch.cjs');
 const ROOT = path.resolve(__dirname, '../..');
@@ -43,14 +44,8 @@ const run = (cwd, args) => execFileSync('git', args, { cwd, encoding: 'utf8', wi
 function toolkitCheckout(t, parent = null) {
   const root = parent ? path.join(parent, 'ai-agent-toolkit') : fs.mkdtempSync(path.join(os.tmpdir(), 'tk-stale-pins-toolkit-'));
   if (parent) fs.mkdirSync(root); else t.after(() => fs.rmSync(root, { recursive: true, force: true }));
-  run(root, ['init', '--quiet']);
-  fs.writeFileSync(path.join(root, '.git', 'objects', 'info', 'alternates'), `${path.resolve(ROOT, run(ROOT, ['rev-parse', '--git-path', 'objects']))}\n`);
-  const tree = run(ROOT, ['rev-parse', 'HEAD^{tree}']);
-  const A = run(root, ['commit-tree', tree, '-m', 'a']);
-  const B = run(root, ['commit-tree', tree, '-p', A, '-m', 'b']);
-  run(root, ['symbolic-ref', 'HEAD', 'refs/heads/main']);
-  const at = (head, main) => { run(root, ['update-ref', 'refs/heads/main', head]); run(root, ['update-ref', 'refs/remotes/origin/main', main]); };
-  return { root, A, B, at };
+  const toolkit = new BorrowedToolkit(root), A = toolkit.commit('a'), B = toolkit.commit('b', { parents: [A] });
+  return { root, A, B, at: (head, main) => toolkit.at(head, main) };
 }
 
 // A governed repository (not a Toolkit checkout) carrying the sweep and its gate rendered from this

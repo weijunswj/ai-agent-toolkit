@@ -12,6 +12,7 @@ const path = require('node:path');
 const cleanup = require('../scripts/toolkit-governance-cleanup.cjs');
 
 const { antigravityBootstrapCopy, managedAgentsCopy } = require('./support/retired-instruction-copies.cjs');
+const { BorrowedToolkit } = require('./support/borrowed-toolkit.cjs');
 const PLAYBOOKS = require('../scripts/toolkit-playbooks.cjs').repositoryPlaybooks();
 const BLOCK = /<!-- AI-AGENT-TOOLKIT:\S+:BEGIN TOOLKIT-GOVERNED-RULES[\s\S]*?END TOOLKIT-GOVERNED-RULES -->/.exec(managedAgentsCopy())[0];
 const CHECK = `#!/usr/bin/env node\n// AI-AGENT-TOOLKIT:secure-ci-cd:VENDORED plain-text-check check=3 sha256=0123456789ab\n'use strict';\n`;
@@ -173,17 +174,26 @@ test('setting min_toolkit also deletes a retired key\'s line (detach_finished_ch
 });
 
 test('a sweep copy pinned to a Toolkit that does not know min_toolkit holds the cleanup, so the programme board keeps updating', t => {
-  // A copy pinned to a commit from before min_toolkit (Toolkit 3.113.0): its validator would read the
-  // cleaned binding as invalid.
-  const sweep = `# AI-AGENT-TOOLKIT:cloud-workflows:RENDERED programme-sweep toolkit=d071a34a5ef47fce2da11608f745191f2ea318e0 sha256=000000000000\nname: Toolkit Programme Sweep\n`;
-  const pinned = repo(t, { 'AGENTS.md': `${BLOCK}\n\n# Own\n`, '.github/toolkit-programme.json': BINDING, '.github/workflows/toolkit-programme-sweep.yml': sweep });
-  const held = cleanup.run({ root: pinned.root, write: true, governance: pinned.governance });
+  // A copy pinned to a commit from before min_toolkit: its validator would read the cleaned binding as
+  // invalid. The commit is made here, with the keys that validator knew: its own line at d071a34a5e
+  // (14 Nov 2026), word for word.
+  const OLD_KEYS = "const BINDING_V2_KEYS = Object.freeze(['schema', 'repository', 'governance', 'parents', 'store', 'required_checks', 'paid_security', 'dependency_updates', 'task_prs', 'ci_shards', 'projection', 'schedule_folder', 'state', 'parent_lifecycle', 'detach_finished_children']);\n";
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'tk-cleanup-toolkit-'));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const toolkit = new BorrowedToolkit(home), sweepReaders = root => cleanup.sweepCopiesWithoutMinToolkit(root, toolkit.root);
+  const sweepAt = commit => `# AI-AGENT-TOOLKIT:cloud-workflows:RENDERED programme-sweep toolkit=${commit} sha256=000000000000\nname: Toolkit Programme Sweep\n`;
+  const pinnedTo = commit => repo(t, { 'AGENTS.md': `${BLOCK}\n\n# Own\n`, '.github/toolkit-programme.json': BINDING, '.github/workflows/toolkit-programme-sweep.yml': sweepAt(commit) });
+  const pinned = pinnedTo(toolkit.commit('before min_toolkit', { files: { 'skills/github-program-reconciler/scripts/programme-state.cjs': OLD_KEYS } }));
+  const held = cleanup.run({ root: pinned.root, write: true, governance: pinned.governance, sweepReaders });
   assert.equal(held.ok, false);
   assert.equal(held.files, 1, 'the copies it would remove are still counted for the bank');
   assert.match(held.held, /\.github\/workflows\/toolkit-programme-sweep\.yml run a Toolkit that does not know min_toolkit/);
   assert.match(held.lines.join('\n'), /Nothing was changed: .+ Refresh them first \(toolkit-cloud-workflows\.cjs --repo <repository>/);
   assert.equal(read(pinned.root, 'AGENTS.md'), `${BLOCK}\n\n# Own\n`);
   assert.equal(read(pinned.root, '.github/toolkit-programme.json'), BINDING);
+  // Pinned to a commit whose validator knows the key, the same copy does not hold it.
+  const newer = pinnedTo(toolkit.commit('the Toolkit now'));
+  assert.equal(cleanup.run({ root: newer.root, write: true, governance: newer.governance, sweepReaders }).ok, true);
   // Copies that read min_toolkit let it run; the check is skipped when min_toolkit is already current.
   const ready = repo(t, { 'AGENTS.md': `${BLOCK}\n\n# Own\n`, '.github/toolkit-programme.json': BINDING });
   assert.equal(cleanup.run({ root: ready.root, write: true, governance: ready.governance, sweepReaders: NONE_OLD }).ok, true);

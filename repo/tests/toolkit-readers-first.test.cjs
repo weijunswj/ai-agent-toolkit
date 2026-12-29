@@ -857,8 +857,12 @@ test('acorn is pinned to its vetted release and held from auto-merge', () => {
 });
 
 // Read from where this branch left main, as CI's validate does: against its own head a readers gate the branch adds is no
-// longer its own, so the check would ask for a gate-only edit each time main ships a release first.
+// longer its own, so the check would ask for a gate-only edit each time main ships a release first. A clone of one commit
+// has no such place: there the check only reads what is here, and the gate's validate compares it with the base (the test
+// of validate above). A full clone that cannot tell where the branch left main is a fault, never a smaller check.
 test('this repository passes its own readers-first check', () => {
-  const left = spawnSync('git', ['merge-base', 'HEAD', 'origin/main'], { cwd: repoRoot, encoding: 'utf8', windowsHide: true });
+  const git = (...args) => spawnSync('git', args, { cwd: repoRoot, encoding: 'utf8', windowsHide: true });
+  const left = git('merge-base', 'HEAD', 'origin/main');
+  if (left.status !== 0) assert.equal(git('rev-parse', '--is-shallow-repository').stdout.trim(), 'true', left.stderr);
   assert.deepEqual(readers.readersFirstProblems({ workspace: repoRoot, base: left.status === 0 ? left.stdout.trim() : 'HEAD' }), []);
 });
