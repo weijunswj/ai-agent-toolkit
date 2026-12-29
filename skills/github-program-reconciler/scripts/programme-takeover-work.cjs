@@ -58,8 +58,8 @@ function launchComputer(context, host, deps = {}) {
 
 // Where the free lanes go, in pick order (state.freeLanePick, INT-TK1808-9, -10): [{ issue, pr, more, group, landing, owed }], pr
 // the task's own open pull request or null, `group` its place in the pick order (programme-queue-numbers.cjs PICK_ORDER, left
-// out for new work), `landing` for a finished one to land with all that can land beside it, `more` true for a task with live work, whose lane is for another
-// conflict-free slice beside its running one. `owed` marks a task a start skipped with no chat to open, which goes
+// out for new work), `landing` for a finished one to land with all that can land beside it, `more` true for a task with open work, whose lane is for another
+// conflict-free slice beside its open work. `owed` marks a task a start skipped with no chat to open, which goes
 // first in its group; the queue number orders the rest, and no lane goes back to a home. One
 // per lane of the highest lane cap, the size the turn-end check's cache keeps (programme-attention-cache.cjs LANE_PICKS;
 // programme.cjs laneFacts). `unreadable` tasks are never picked: nothing
@@ -71,7 +71,7 @@ function lanePicks(parent, docs, board, unreadable = []) {
     const next = row.outcome.issue;
     skip.add(next);
     const pr = docs.get(next)?.pr;
-    picks.push({ issue: next, pr: row.landing?.prs[0].pr ?? (pr?.state === 'OPEN' && Number.isSafeInteger(pr.number) ? pr.number : null), more: row.more && !row.landing, ...(row.group < NEW_WORK ? { group: row.group } : {}), ...(row.landing ? { landing: row.landing } : {}), ...(row.owed ? { owed: true } : {}) });
+    picks.push({ issue: next, pr: row.landing?.prs[0].pr ?? (pr?.state === 'OPEN' && Number.isSafeInteger(pr.number) ? pr.number : null), more: row.more, ...(row.group < NEW_WORK ? { group: row.group } : {}), ...(row.landing ? { landing: row.landing } : {}), ...(row.owed ? { owed: true } : {}) });
   }
   return picks;
 }
@@ -576,7 +576,7 @@ function slotsLine({ slots, unread }, { lanes = true } = {}) {
 }
 
 // The starts in queue order, each run of tasks with live work marked once as lanes for another conflict-free slice
-// beside their running ones (INT-TK1808-9): "#a, #b (each at work: another conflict-free slice beside its running one,
+// beside their open work (INT-TK1808-9): "#a, #b (each has open work: another conflict-free slice beside its open work,
 // as many as it has), then #c, #d". With no task at work it is the plain list "#c, #d".
 function fillText({ start, more = [] }) {
   const runs = [];
@@ -585,7 +585,7 @@ function fillText({ start, more = [] }) {
     if (runs.at(-1)?.atWork === atWork) runs.at(-1).issues.push(issue);
     else runs.push({ atWork, issues: [issue] });
   }
-  return runs.map(({ atWork, issues }) => `${refs(issues)}${atWork ? ` (${issues.length === 1 ? 'at work' : 'each at work'}: another conflict-free slice beside its running one, as many as it has)` : ''}`).join(', then ');
+  return runs.map(({ atWork, issues }) => `${refs(issues)}${atWork ? ` (${issues.length === 1 ? 'has open work' : 'each has open work'}: another conflict-free slice beside its open work, as many as it has)` : ''}`).join(', then ');
 }
 
 // The open gate chats in one line for the done line: "none" only when every document was read.

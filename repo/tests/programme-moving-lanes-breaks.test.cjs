@@ -50,8 +50,9 @@ function check(w, { lanes, reads, says, unsaid, next, lands, start, refused, nam
   if (reads) assert.equal(status(w, A), reads);
   if (says) assert.match(words(w, A), says);
   if (unsaid) assert.doesNotMatch(words(w, A), unsaid);
-  if (next !== undefined) assert.equal(w.ok('show --queue').queue.next, next);
-  if (lands) assert.deepEqual(w.cached().picks.map(({ issue, landing }) => landing?.prs.map(({ pr }) => pr) ?? issue), lands, 'each landing with its pull requests, then new work, a lane for each');
+  // A task asked only for another slice stays named before the next start, and takes no lane if it has none.
+  if (next !== undefined) { const { queue } = w.ok('show --queue'); assert.equal(queue.more ? queue.then : queue.next, next); }
+  if (lands) assert.deepEqual(w.cached().picks.filter(pick => !pick.more).map(({ issue, landing }) => landing?.prs.map(({ pr }) => pr) ?? issue), lands, 'each landing with its pull requests, then new work, a lane for each');
   if (start) { const { error } = start(w); assert.equal(error?.code ?? null, refused); if (names) assert.match(error.message, names); }
 }
 const full = live => w => w.lanes(live);
@@ -85,7 +86,7 @@ const ROWS = {
   ],
   'merge due is said of a pull request that can merge now': [
     ['one that failed its review again at a newer head', steps(passed(A, 140), failedAgain), { reads: 'IN PROGRESS', says: /G1 fix due/, unsaid: /merge due/ }],
-    ['a draft that also clashes with main', steps(passed(A, 140), read({ draft: true, conflict: true })), { lanes: 0, says: /draft/, unsaid: /merge due/ }],
+    ['a draft that also clashes with main', steps(passed(A, 140), read({ draft: true, conflict: true })), { lanes: 0, says: /conflicts with main, still a draft/, unsaid: /merge due/ }],
     ['a clash on the second of two finished pull requests', steps(passed(A, 140), second, w => w.passed(A, 141), read({ conflict: true }, { number: 141, others: { 140: {} } })), { lanes: 0, says: /PR #141 - conflicts with main/ }],
     ['whether it waits for the owner was not read', steps(passed(A, 140), read({ owner: null })), { lanes: 0, unsaid: /merge due|waits for the owner/ }],
   ],

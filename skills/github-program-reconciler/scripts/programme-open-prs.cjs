@@ -2,12 +2,12 @@
 
 // What the last pass read of each open pull request of a task, kept in its document's private part (`open_prs`), so the
 // lane count (programme-lane-cycles.cjs) and the board's next step (programme-own-prs.cjs) read one fact:
-//   { pr, head, checks, since?, draft, conflict, behind?, owner?, train? }
+//   { pr, head, checks, since?, draft, conflict, behind?, owner?, missing?, train? }
 // `checks` is GREEN, RED, RUNNING, NOT_STARTED (a required check has no run at the head, `since` when the head was
 // written), NONE (nothing is required) or UNREAD. `draft` and `conflict` (with its base) are true, false or null for not
-// known. Two are kept only once a review passed the pull request, as every push to its base would change them for all:
-// `behind`, whether its base must be merged in first, and `owner`, whether its merge waits only for the owner's OK (null where
-// that could not be told).
+// known. Three are kept only once a review passed the pull request, as every push to its base would change them for all:
+// `behind`, whether its base must be merged in first, `owner`, whether its merge waits only for the owner's OK (null where
+// that could not be told), and `missing`, what the landing read says it lacks to land with others now (programme-own-prs.cjs MISSING), left out for nothing.
 // `train` is the open merge train that holds it, { pr, checks, since?, owner? }, else left out.
 // Every entry is true of its own head only, so a pull request that moved on since reads as not read.
 // The failures it prevents: checks were kept for the tracked pull request alone, so a finished one beside it read as not
@@ -35,7 +35,7 @@ function openPrFact(child, number, now) {
 
 // One pass's reads of the open pull requests, and the entries they give each task.
 class OpenPrReads {
-  #evaluate; #passed; #failed; #asks; #pulls = new Map(); #trains = new Map(); #owner; #listed;
+  #evaluate; #passed; #failed; #asks; #pulls = new Map(); #trains = new Map(); #owner; #missing; #listed;
 
   // `evaluate(raw)` judges a pull request's required checks at its head (required-checks.cjs evaluate) and `passed(child, number)`
   // says whether a review ever passed it. `boarding` is the pass's boarding read (programme-state.cjs readBoarding): the open list,
@@ -48,6 +48,7 @@ class OpenPrReads {
     this.#failed = failed;
     this.#asks = asks;
     this.#listed = boarding && new Map((boarding.open || []).map(pr => [pr.number, pr]));
+    this.#missing = boarding && new Map((boarding.missing || []).map(entry => [entry.number, entry.what]));
     this.#owner = boarding?.owner_wait ? new Set(boarding.owner_wait.map(entry => entry.number)) : null;
     if (!trainsOff) for (const train of boarding?.open || []) for (const member of train.train || []) this.#trains.set(member.pr, train.number);
     this.addAll(boarding?.pulls);
@@ -76,15 +77,17 @@ class OpenPrReads {
     // A read that failed leaves what is known of the checks at that head, and nothing of whether it can merge now. The open list
     // still says whether it is a draft.
     const draft = this.#listed?.get(number)?.draft;
-    if (!raw) return before && before.head === known.head ? { ...before, ...(typeof draft === 'boolean' ? { draft } : {}), ...(this.#failed && passed ? { conflict: null, owner: null } : {}) } : this.#failed ? { pr: number, head: known.head, checks: 'UNREAD', draft: null, conflict: null } : null;
+    const { missing: _old, ...rest } = before ?? {};
+    if (!raw) return before && before.head === known.head ? { ...(this.#failed && passed ? { ...rest, conflict: null, owner: null } : before), ...(typeof draft === 'boolean' ? { draft } : {}) } : this.#failed ? { pr: number, head: known.head, checks: 'UNREAD', draft: null, conflict: null } : null;
     const same = before?.head === raw.head ? before : null;
     const clash = { CONFLICTING: true, MERGEABLE: false, true: false, false: true }[raw.mergeable] ?? null;
     const train = this.#trains.get(number), last = this.#listed || this.#failed ? null : same;
+    const missing = this.#missing ? this.#missing.get(number) : last?.missing;
     const owner = this.#failed ? null : this.#asks || (this.#owner?.has(number) ?? last?.owner);
     return { pr: number, head: raw.head, ...this.#checks(raw), draft: raw.draft ?? raw.state === 'DRAFT',
       // GitHub works a clash out again after each push to the base; until it has, one not passed yet keeps its last answer.
       conflict: clash ?? (passed ? null : same?.conflict ?? null),
-      ...(passed ? { behind: String(raw.merge_state).toUpperCase() === 'BEHIND', ...(owner === undefined ? {} : { owner }) } : {}),
+      ...(passed ? { behind: String(raw.merge_state).toUpperCase() === 'BEHIND', ...(owner === undefined ? {} : { owner }), ...(missing ? { missing } : {}) } : {}),
       ...(train === undefined ? last?.train && { train: last.train } : { train: { pr: train, ...(this.#pulls.has(train) ? this.#checks(this.#pulls.get(train)) : { checks: 'UNREAD' }), owner: this.#owner?.has(train) ?? null } }) };
   }
 

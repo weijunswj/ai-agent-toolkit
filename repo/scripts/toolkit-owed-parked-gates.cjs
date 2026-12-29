@@ -397,7 +397,7 @@ class ParkedGates {
     else if (pick) {
       const { issue } = pick;
       const chats = this.#launches.filter(item => this.#building(item) && taskOf(item.assignment) === issue).length;
-      const more = chats > 0 || (lanes?.working || []).some(entry => entry.issue === issue);
+      const more = pick.more || chats > 0 || (lanes?.working || []).some(entry => entry.issue === issue);
       add(`next:${issue}${chats ? `:${chats}` : ''}`, `the next gate ${pick.owed ? 'to start, as an earlier start skipped it with no chat to open' : 'by queue number'}, #${issue}`, this.#freeId(`g1-${issue}`),
         `${more ? 'another conflict-free slice beside its own work, if it has one' : 'nobody is parked for it'} (a G0 takes a g0 id)`);
       out.at(-1).queued = true;

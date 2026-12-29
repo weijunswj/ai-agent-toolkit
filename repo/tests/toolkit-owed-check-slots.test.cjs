@@ -83,7 +83,7 @@ test('red-first: S-12 ten open pull requests hold no free lane back, and more la
 
 // #1808 row 181 (owner, 21 Dec 2026, INT-TK1808-9): lanes fill the lowest queue number first, as many slices of it as
 // it has. Queue 1 has a G1 at work and queue 2 can start, with 2 lanes free: the line says to fill from #1 (another
-// conflict-free slice beside its running one) then #2, never "one start each". Red on main: "one start each: the
+// conflict-free slice beside its open work) then #2, never "one start each". Red on main: "one start each: the
 // lowest queue numbers that can start are #1, #2", with nothing saying #1 is already at work.
 test('red-first (#1808 rows 181, 198): S-11 a task at work keeps its place for another conflict-free slice, then the next task', t => {
   const fx = slotsCase(t, { prs: [], builds: [{ issue: 1, pr: null }], picks: [{ issue: 1, pr: null }, { issue: 2, pr: null }] });
@@ -93,7 +93,7 @@ test('red-first (#1808 rows 181, 198): S-11 a task at work keeps its place for a
   fx.net([]);
   const result = fx.run();
   assert.equal(result.outcome, 'BLOCK', JSON.stringify(result));
-  assert.match(slotsOf(result), /2 lanes free \(1 in use, cap 3\): fill in the order lanes are taken: #1 \(another conflict-free slice beside its running one, as many as it has\), then #2 \(a task that waits or is a controller chore is skipped\)/);
+  assert.match(slotsOf(result), /2 lanes free \(1 in use, cap 3\): fill in the order lanes are taken: #1 \(another conflict-free slice beside its open work, as many as it has\), then #2 \(a task that waits or is a controller chore is skipped\)/);
   assert.doesNotMatch(result.output.reason, /one start each/);
 });
 

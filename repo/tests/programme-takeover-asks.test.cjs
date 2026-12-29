@@ -222,7 +222,7 @@ test('the done line names each gate and the free lanes with the tasks to start, 
   const line = done.result.done_line;
   assert.ok(line.includes('; open gate chats: #501 g1-501 (never started), #502 g1-502 (message it), #503 g2-503 (not reachable here), #511 g1-511 (never started); '), line);
   // The four tasks at work keep their places first, lowest queue number first, for another conflict-free slice (#1808 row 181).
-  assert.ok(line.includes('; free lanes: some: #501, #502, #503, #511 (each at work: another conflict-free slice beside its running one, as many as it has), then #512 can start once every step of the takeover is settled; '), line);
+  assert.ok(line.includes('; free lanes: some: #501, #502, #503, #511 (each has open work: another conflict-free slice beside its open work, as many as it has), then #512, #513, #514, #515 can start once every step of the takeover is settled; '), line);
   assert.doesNotMatch(line, /desk-two|bbbbbbbbbbbb|local_/);
   // A new build the old controller assigned and never started comes last, with the free lanes: no step of the takeover is it.
   const first = done.result.owed.at(-1);
@@ -235,7 +235,7 @@ test('the done line names each gate and the free lanes with the tasks to start, 
   const answered = fx.run([...printed(known)[0], '--json'], { ...placed, toolkitVersion: readers.GATE_COMPUTER_READERS_SINCE });
   assert.equal(answered.error, null, answered.error?.message);
   assert.ok(done.result.owed.includes('#510: its PR #900 is open: land it or give it its next gate before a new build.'), 'a PR that claims its task counts before any pass records it');
-  assert.ok(first.endsWith('; start #501, #502, #503, #511 (each at work: another conflict-free slice beside its running one, as many as it has), then #512: 5 lanes free.'), first);
+  assert.ok(first.endsWith('; start #501, #502, #503, #511 (each has open work: another conflict-free slice beside its open work, as many as it has), then #512, #513, #514, #515: 5 lanes free.'), first);
 });
 
 test('a numeric lane setting limits the starts, a full cap names none, and a ready pull request is landed, not rebuilt', () => {

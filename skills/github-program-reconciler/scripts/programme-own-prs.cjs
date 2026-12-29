@@ -83,18 +83,18 @@ function reviewPassed(child) {
 const fixOwed = (pr, facts) => Boolean(facts?.fixOwed?.has(`${pr.number}:${pr.head}`));
 
 // The task's own open pull requests that are finished and reviewed, so only their landing is left (reviewPassed, no fix owed),
-// ascending: [{ pr, text, brief, land, alone, aboard }], `text` and `brief` the step (prStep), `alone` true for one that cannot join a merge train as it stands, `aboard` for one in a train, and `land` true for one the controller can land now, never one that is in a train, waits for the owner's
+// ascending: [{ pr, text, brief, land, alone, aboard, tap }], `text` and `brief` the step (prStep), `alone` true for one that cannot join a merge train as it stands, `aboard` for one in a train, `tap` for one that waits only for the owner's OK, and `land` true for one the controller can land now, never one that is in a train, waits for the owner's
 // OK or for rows, or has its checks running, and one whose own gate asks the owner something is not listed. `jobs` are the task's: each pull request is read by the job that holds it.
 function landing(child, facts, jobs) {
   const listed = [child?.pr, ...(child?.prs || [])].filter(isOpen).map(pr => pr.number), own = ownPrs(child, facts);
   return [...new Set(listed)].filter(number => own.has(number)).sort((a, b) => a - b).map(number => onPr(jobs.forPr(number), number))
-    .filter(view => view.pr && reviewPassed(view) && !fixOwed(view.pr, facts) && !(view.gate?.state === 'WAITING_OWNER' && view.gate.role !== 'G0')).map(view => { const { text, brief, land = false, alone = false, aboard = false } = prStep(view, facts); return { pr: view.pr.number, text, brief, land, alone, aboard }; });
+    .filter(view => view.pr && reviewPassed(view) && !fixOwed(view.pr, facts) && !(view.gate?.state === 'WAITING_OWNER' && view.gate.role !== 'G0')).map(view => { const { text, brief, land = false, alone = false, aboard = false, tap = false } = prStep(view, facts); return { pr: view.pr.number, text, brief, land, alone, aboard, tap }; });
 }
 
 // The next step on the task's open tracked pull request once a review passed it (reviewPassed), or null: a fix due (lane work); the
-// train it is in; rows due or a review held (the findings chore); its failed or running checks (checkStep); what its landing does
-// first, as it is a draft, conflicts with main or is behind it; the owner's OK; or the merge, said as due only where all of that
-// was read and nothing holds it. `brief` is what the page's row says of it (programme-lane-cycles.cjs laneWords): the step, and in
+// train it is in; rows due or a review held (the findings chore); its failed or running checks (checkStep); a clash with main, or the
+// owner's OK where nothing is left to do before it, both also of a draft, as neither joins a train; what its landing does first, as it is a
+// draft, is behind main or lacks what the finder asks of it (`missing`); or the merge, said as due only where all of that was read and nothing holds it. `brief` is what the page's row says of it (programme-lane-cycles.cjs laneWords): the step, and in
 // a few words what it is stuck on. `land` marks a step the controller can take now to land it.
 function prStep(child, facts) {
   const pr = child.pr || {}, passed = reviewPassed(child);
@@ -109,11 +109,13 @@ function prStep(child, facts) {
   if (held) return { text: `Review held: PR #${pr.number} (${held.state === 'unread' ? 'a task page for its G2 findings was not read' : 'its G2 verdict cannot land: the reviewer posts it again'})`, brief: stuck(held.state === 'unread' ? 'review not read' : 'review to post again'), chore: 'findings' };
   if (checks) return checks;
   if (facts.verdictsUnread || facts.unjudged?.has(`${pr.number}:${pr.head}`)) return { text: `Merge or fix due: PR #${pr.number} (its G2 verdict could not be read this time)`, brief: 'merge or fix due, review not read', chore: 'merge' };
-  const land = (words, brief = words) => ({ text: `${words[0].toUpperCase()}${words.slice(1)}: PR #${pr.number}`, brief, chore: 'merge', land: true });
+  const land = (words, brief = words) => ({ text: `${words[0].toUpperCase()}${words.slice(1)}: PR #${pr.number}`, brief, chore: 'merge', land: true, alone: Boolean(fact.conflict || fact.owner || fact.missing) });
+  const draft = fact.draft ? ', still a draft' : '';
+  if (fact.conflict) return land(`conflicts with main${draft}`);
+  if (fact.owner && !fact.behind && !fact.missing && !['NOT_STARTED', 'UNREAD'].includes(fact.checks)) return { text: `Waits for the owner's OK: PR #${pr.number}${draft}`, brief: `${OWNER_OK}${draft}`, chore: null, tap: true };
   if (fact.draft) return land('review passed, still a draft', 'draft');
-  if (fact.conflict) return { ...land('conflicts with main'), alone: true };
   if (fact.behind) return land('behind main');
-  if (fact.owner) return { text: `Waits for the owner's OK: PR #${pr.number}`, brief: OWNER_OK, chore: null };
+  if (fact.missing) return land(MISSING[fact.missing] ?? MISSING.other);
   if (fact.checks === 'NOT_STARTED') return land('review passed, checks not started');
   if (!fact.known || fact.owner === undefined) return land('review passed, landing not checked yet');
   if (fact.checks === 'UNREAD') return land('review passed, checks not known');
@@ -137,6 +139,8 @@ function openStep(task, facts, number) {
   const words = !fact.known ? UNKNOWN_STEP : fact.draft ? 'draft' : fact.conflict ? 'conflicts with main' : { NOT_STARTED: 'checks not started', UNREAD: 'checks not known' }[fact.checks] ?? REVIEW_DUE;
   return (pr.number && checkStep(pr, fact)) || { text: `PR #${number} open: ${words}`, brief: words, none: true, held: ![UNKNOWN_STEP, REVIEW_DUE].includes(words) };
 }
+// What the landing read says a finished pull request lacks to go with the others now (programme-state.cjs boardingOf `missing`).
+const MISSING = Object.freeze({ uat: 'its body has no valid `UAT:` line', agent: 'its body has no `Agent UAT: PASSED` line for its owner test', version: 'brings its own version number, so it lands alone', ejected: 'thrown out of its train, so it needs a new commit or that train to end', other: 'cannot land with others now' });
 const OWNER_OK = "waits for the owner's OK";
 const FIX_DUE = 'G1 fix due';
 const UNKNOWN_STEP = 'checks or review', REVIEW_DUE = 'waits for its review';

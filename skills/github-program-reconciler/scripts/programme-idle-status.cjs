@@ -17,24 +17,29 @@ const newest = (...times) => { const known = times.filter(Number.isFinite); retu
 
 class IdleStatus {
   #rules;
-  // The programme's readers of a task (programme-state.cjs): `holdingWaits(child, parent)`, `ownerDecides(child)`, whether it
-  // waits for the owner's decision, `signAt(view, facts)`, the newest sign of its gate's chat, and `landing(child, facts)`, its
-  // finished and reviewed pull requests (programme-own-prs.cjs).
+  // The programme's readers of a task (programme-state.cjs): `holdsOn(child, facts)`, the blockers that hold it, `jobsOf(child)`,
+  // `ownerDecides(child)`, whether it waits for the owner's decision, `signAt(view, facts)`, the newest sign of its gate's chat,
+  // and `landing(child, facts)`, its finished and reviewed pull requests (programme-own-prs.cjs).
   constructor(rules) { this.#rules = rules; Object.freeze(this); }
 
-  // Whether a gate that ended its chat's work leaves its cycle's next step to come, by one job's document: its return is not
-  // taken in yet (`returned`), or its review asks for a fix round nobody started (`fix`). It ends when the next gate starts,
-  // the task is blocked or put on hold, its pull request closes, or HAND_OVER_MS pass. A plan's return leaves none: its cycle
-  // is over. Null for neither. The failure it prevents: a cycle lost its lane between two chats, another start took it, and
+  // Whether a gate that ended its chat's work leaves its cycle's next step to come, by one job's document (`view`) of `task`: its
+  // return is not taken in yet (`returned`), or its review asks for a fix round nobody started (`fix`). It ends when the next gate
+  // starts, the task is blocked or put on hold, its pull request closes, or HAND_OVER_MS pass. A plan's return leaves none: its
+  // cycle is over. Null for neither. The failure it prevents: a cycle lost its lane between two chats, another start took it, and
   // the cycle's own next step was refused.
-  handOver(outcome, view, facts) {
-    const { role, state, returns = [] } = view?.gate || {};
-    const ended = state === 'SUBMITTED' && ['G1', 'G2'].includes(role) ? { step: 'returned', at: this.#returnedAt(view, returns.findLast(entry => !entry.consumed), facts) }
-      : role === 'G2' ? this.#fixAsked(view, returns, facts) : null;
-    const { prs, headPr } = taskPrHeads(view), number = headPr.get(returns.at(-1)?.at_head);
-    const over = [view?.pr, prs.get(number)].some(pr => pr?.state && pr.number === number && !isOpen(pr));
-    if (!ended || ended.at === null || over || facts.now - ended.at >= HAND_OVER_MS || laneParked(view) || this.held(view, facts, { met: facts.unblocked?.has(outcome.issue) })) return null;
+  handOver(view, task, facts) {
+    const ended = this.#nextStep(view, facts);
+    if (!ended || ended.at === null || facts.now - ended.at >= HAND_OVER_MS || laneParked(view) || this.#rules.ownerDecides(view) || this.#rules.holdsOn(task, facts).length) return null;
     return ended.step;
+  }
+
+  // That step and when it came, however long ago, or null for none.
+  #nextStep(view, facts) {
+    const { role, state, returns = [] } = view?.gate || {};
+    const { prs, headPr } = taskPrHeads(view), number = headPr.get(returns.at(-1)?.at_head);
+    if ([view?.pr, prs.get(number)].some(pr => pr?.state && pr.number === number && !isOpen(pr))) return null;
+    if (state === 'SUBMITTED' && ['G1', 'G2'].includes(role)) return { step: 'returned', at: this.#returnedAt(view, returns.findLast(entry => !entry.consumed), facts) };
+    return role === 'G2' ? this.#fixAsked(view, returns, facts) : null;
   }
 
   // Whether a review is over though its chat was not closed: its own return was taken in with a verdict on the head it read, and
@@ -60,31 +65,23 @@ class IdleStatus {
     return { step: 'fix', at: newest(time((view.private?.gate_history || []).findLast(entry => entry.return_id === last.return_id && entry.at)?.at)) };
   }
 
-  // Whether something else holds the whole of a task, by its document alone: a readable blocker, but for one on its own pull
-  // request or on a task that is finished, or the owner's decision. `met`: an UNBLOCKED says its blockers are met.
-  held(child, facts, { met = false } = {}) {
-    return this.#rules.ownerDecides(child) || (!met && this.#waits(child, facts));
-  }
-
-  #waits(child, facts) {
-    const own = taskPrHeads(child).prs;
-    return this.#rules.holdingWaits(child, facts?.parent ?? null).some(({ wait }) => wait && !(wait.kind === 'pr' && own.has(Number(wait.target))) && !(wait.kind === 'task' && facts?.finished?.has(wait.target)));
-  }
+  // Whether something else holds the whole of a task: a blocker (`holdsOn`) or the owner's decision. `facts` null: by its document alone.
+  held(child, facts) { return this.#rules.ownerDecides(child) || this.#rules.holdsOn(child, facts).length > 0; }
 
   // Whether all that holds a task is a question one of its gates asked the owner, on none of its finished pull requests, so those
   // still land. The failure it prevents: a merge that was due waited for the answer to another slice's plan.
-  landsBeside(outcome, child, facts) {
+  landsBeside(child, facts) {
     const asks = [child, ...(child.private?.jobs || [])].some(({ gate }) => gate?.state === 'WAITING_OWNER');
-    return asks && child.lifecycle !== 'WAITING_OWNER' && !laneParked(child) && (facts.unblocked.has(outcome.issue) || !this.#waits(child, facts)) && this.#rules.landing(child, facts).length > 0;
+    return asks && child.lifecycle !== 'WAITING_OWNER' && !laneParked(child) && !this.#rules.holdsOn(child, facts).length && this.#rules.landing(child, facts).length > 0;
   }
 
   // The status of a started task that nothing holds and nobody works on: ON HOLD while parked on purpose, WAITING MERGE with a
   // pull request that is finished and reviewed so only its landing is left, UNBLOCKED when what held it is gone and no gate
-  // started since, else NEXT UP. None of them holds a lane.
+  // started since, or the next step of a cycle that went on for HAND_OVER_MS without it is still to start, else NEXT UP. None of them holds a lane.
   of(outcome, child, facts) {
     if (laneParked(child)) return ON_HOLD;
     if (this.#rules.landing(child, facts).length) return WAITING_MERGE;
-    return facts.unblocked.has(outcome.issue) || IdleStatus.freed(child) ? UNBLOCKED : NEXT_UP;
+    return facts.unblocked.has(outcome.issue) || IdleStatus.freed(child) || this.#rules.jobsOf(child).views().some(({ doc }) => this.#nextStep(doc, facts)) ? UNBLOCKED : NEXT_UP;
   }
 
   // Whether what held the task is gone (private.unblocked_at) and no plan, build or review of it started since.

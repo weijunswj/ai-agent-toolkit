@@ -130,10 +130,12 @@ function problemsValid(value) {
     && value.missing.length + value.shared.length > 0;
 }
 
-// The tasks to start now, at most `limit`, from `picks` ({ issue, ... }, lowest queue number first). Each takes
-// one of the `lanesFree` (Infinity where the lanes are not known): a lane is one pull request cycle that moves.
+// The tasks to start now, at most `limit`, from `picks` ({ issue, more, ... }, lowest queue number first). Each takes
+// one of the `lanesFree` (Infinity where the lanes are not known): a lane is one pull request cycle that moves. One named for
+// another slice (`more`) may have none, so the tasks behind it are named too.
 function startPicks(picks, { lanesFree = Infinity, limit = Infinity } = {}) {
-  return picks.slice(0, Math.max(0, Math.min(limit, lanesFree)));
+  let left = lanesFree;
+  return picks.slice(0, Math.max(0, limit)).filter(pick => { const starts = left > 0; if (!pick.more) left -= 1; return starts; });
 }
 
 // The command's `--set` value as [[issue, number], ...], or the reason it does not read. Each task once,

@@ -96,7 +96,7 @@ function reviewCapItems(landing) {
 // does, is how many plans and builds may start now. Each free lane gets one pick, in the order the lanes take them
 // (programme-state.cjs pickOrder), as the cache holds them (leaving out a task the sweep names to start stacked or whose own
 // pull request waits for the owner's merge card), with no lane going back to a home (INT-TK1808-9, -10). A task with a chat at
-// work (the cache's `working`) stays in its place, named for another conflict-free slice beside its running one, as many as it
+// work (the cache's `working`) stays in its place, named for another conflict-free slice beside its open work, as many as it
 // has. A ready pull request holds only its own task's next build (INT-TK1467-1, landing-route.cjs readyReport `held`), so a
 // task it holds is left out of the picks and the rest are named beside it. No other number limits builds (INT-TK1808-6). With
 // no free lane nothing is listed. The failure it prevents: on 11 Dec 2026 the check named one task while 3 lanes sat free.
@@ -131,8 +131,8 @@ function freeSlots({ cache, landing, report, liveLanes, cover, governed = [] }) 
   // A free lane goes to a landing first, one for all that can land together: each the picks hold and nobody else does takes one before any build.
   const lands = picksWithout(cache.lanes.picks, landing.ownerWait || []).filter(entry => entry.group === LANDING && !governed.includes(entry.issue));
   const free = Math.max(0, live - cache.lanes.in_use - lands.length);
-  const chosen = startPicks([...ahead.map(issue => ({ issue })), ...startable], { lanesFree: free }).map(entry => entry.issue);
-  const running = new Set((cache.lanes.working || []).map(entry => entry.issue));
+  const running = new Set([...(cache.lanes.working || []), ...startable.filter(entry => entry.more)].map(entry => entry.issue));
+  const chosen = startPicks([...ahead, ...startable.map(entry => entry.issue)].map(issue => ({ issue, more: running.has(issue) })), { lanesFree: free }).map(entry => entry.issue);
   const waiting = chosen.filter(issue => cover?.build(issue));
   const picks = chosen.filter(issue => !waiting.includes(issue));
   if (!picks.length) return out;
@@ -143,7 +143,7 @@ function freeSlots({ cache, landing, report, liveLanes, cover, governed = [] }) 
   const first = picks.filter(issue => ahead.includes(issue));
   const queued = picks.filter(issue => !ahead.includes(issue));
   const governs = first.length ? `${first.map(issue => `#${issue}`).join(', ')} first, as governance waits on ${first.length === 1 ? 'it' : 'them'} (it goes before any queue pick)${queued.length ? ', then ' : ''}` : '';
-  const list = issues => issues.map(issue => `#${issue}${running.has(issue) ? ' (another conflict-free slice beside its running one, as many as it has)' : ''}`).join(', then ');
+  const list = issues => issues.map(issue => `#${issue}${running.has(issue) ? ' (another conflict-free slice beside its open work, as many as it has)' : ''}`).join(', then ');
   const owed = queued.filter(issue => startable.some(entry => entry.issue === issue && entry.owed));
   const rest = queued.filter(issue => !owed.includes(issue));
   const lowest = [owed.length ? `${list(owed)} first, as an earlier start skipped ${owed.length === 1 ? 'it' : 'them'} with no chat to open` : '', rest.length ? `fill in the order lanes are taken: ${list(rest)}` : ''].filter(Boolean).join(', then ');

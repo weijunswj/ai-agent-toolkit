@@ -108,7 +108,7 @@ class LaneWorld {
   pr(number, names, turn = 1) {
     const entry = this.github.prs.get(number);
     if (entry) entry.head = head(number, turn);
-    else this.github.addPr(number, { head: head(number, turn), contexts: GREEN, branch: `task/${number}`, body: names.map(issue => `Refs #${issue}`).join('\n') });
+    else this.github.addPr(number, { head: head(number, turn), contexts: GREEN, branch: `task/${number}`, body: [...names.map(issue => `Refs #${issue}`), 'UAT: NOT_REQUIRED (tests cover it)'].join('\n') });
     this.github.commitPulls.set(head(number, turn), [number]);
   }
   merged(number) { Object.assign(this.github.prs.get(number), { merged: true, state: 'MERGED', mergedAt: this.now() }); }

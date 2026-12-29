@@ -84,17 +84,18 @@ class LaneCycles {
   // request its gate at work is surely on: a builder's known one; for a review that of the build it reads, else the one its
   // task tracks, else the newest its gates worked on. A review of a build returned at a head nobody has read has none yet.
   #jobs(parent, docs, board) {
-    const rules = this.#rules;
+    // What holds a task is asked without the lanes, which are only now being counted.
+    const rules = this.#rules, facts = { ...board, cyclesOn: undefined };
     return [...parent.outcomes].sort((a, b) => a.issue - b.issue).flatMap(outcome => {
       const doc = docs.get(outcome.issue);
       if (!doc || (rules.isFinished(outcome, doc) && !rules.reopened(doc))) return [];
       const jobs = rules.jobsOf(doc);
       const { open } = jobs;
-      const blocked = rules.heldByTask(outcome, doc, board).length > 0;
+      const blocked = rules.heldByTask(outcome, doc, facts).length > 0;
       return jobs.views().map(({ name, doc: view }) => {
         const gate = view.gate || {};
         const role = ['ASSIGNED', 'ACTIVE'].includes(gate.state) && gate.assignment?.id && rules.gateSessionOpen(view) && !rules.reviewEnded(view) ? gate.role : null;
-        const handed = role === null && rules.handOver(outcome, view, board) !== null;
+        const handed = role === null && rules.handOver(view, doc, facts) !== null;
         const last = role ?? (handed ? gate.role : null);
         const worked = jobs.worked(name);
         const { build, built, reviewed, unsure } = worked;

@@ -366,7 +366,7 @@ test('red-first: the lowest number that can start wins over a started task; one 
 // sweep's word that a merged PR's rows wait to be ticked, #1808 S2 matrix M1).
 const ROWS_DUE = { id: 'd'.repeat(12), code: 'ROWS_UNTICKED', issue: 4, state: 'new', changed_at: new Date(epoch).toISOString() };
 const rowsBoard = (f, attention = []) => { const parent = { ...f.parent(), attention }; const children = new Map(parent.outcomes.map(outcome => [outcome.issue, f.child(outcome.issue)])); return { parent, children, facts: state.boardFacts(parent, children, { now: epoch }) }; };
-test('red-first: a started task whose next step is a controller chore keeps its number, is marked the controller\'s to-do, and the pick skips it', () => {
+test('red-first: a started task whose next step is a controller chore keeps its number, is marked the controller\'s to-do, and is picked only for another slice, as a start past it is asked', () => {
   const f = fixture([{ issue: 2 }, { issue: 3 }, { issue: 4 }, { issue: 5, lifecycle: 'ACTIVE' }, { issue: 6 }]);
   f.mutate(2, doc => ({ lifecycle: 'ACTIVE', pr: { ...doc.pr, number: 20, state: 'OPEN', head: SHA }, review: { state: 'PASSED', verdicts: [{ reviewer: 'g2', head: SHA, verdict: 'PASSED' }] } }));
   f.mutate(3, () => ({ lifecycle: 'ACTIVE', blockers: ['after the design review'] }));
@@ -375,8 +375,9 @@ test('red-first: a started task whose next step is a controller chore keeps its 
   const queue = state.explainQueue(parent, children, facts);
   assert.deepEqual(queue.rows.map(row => [row.issue, row.band, row.chore]),
     [[2, 'WORKING · IN PROGRESS', 'merge'], [3, 'NEXT UP', 'note'], [4, 'NEXT UP', 'rows'], [5, 'NEXT UP', null], [6, 'QUEUED', null]]);
-  assert.equal(queue.next, 5, 'the first lane work, past the three chores');
-  assert.match(queue.rows[0].why, /^controller's to-do now \(merge due\)$/);
+  assert.deepEqual([queue.next, queue.more, queue.then], [2, true, 5], 'the tasks with a chore are asked for a slice first, then the first lane work');
+  assert.deepEqual(state.tasksAhead(parent, children, facts, 5).map(({ issue }) => issue), [2, 4], 'as a start of it is');
+  assert.match(queue.rows[0].why, /another conflict-free slice can start beside its open work, if it has one, controller's to-do now \(merge due\)$/);
   assert.deepEqual(queue.chores, [{ issue: 2, kind: 'merge', step: state.CONTROLLER_CHORES.merge }, { issue: 3, kind: 'note', step: state.CONTROLLER_CHORES.note }, { issue: 4, kind: 'rows', step: state.CONTROLLER_CHORES.rows }]);
   assert.deepEqual(state.pickOrder(parent, children, facts).rows.map(row => row.chore?.kind ?? null), ['merge', 'note', 'rows', null, null], 'pickOrder carries the same test');
 });
@@ -525,7 +526,7 @@ test('show --queue lists the pull request cycles running against this computer\'
   assert.equal(show(2, true).queue.next, null, 'the build of #3 just returned, so its lane is kept for its review');
   // #2 is at work, so the next free lane goes to another conflict-free slice of it first, then #4 (#1808 row 181).
   assert.deepEqual((({ next, more, then }) => [next, more, then])(show(3, true).queue), [2, true, 4]);
-  assert.match(show(3), / Next: another conflict-free slice of #2 beside its running one, if it has one, then #4\.$/m);
+  assert.match(show(3), / Next: another conflict-free slice of #2 beside its open work, if it has one, then #4\.$/m);
   assert.match(show(2), /^2 lanes in use, cap 2: #2 G1, #3 PR #33\.$/m);
   assert.match(show(9), /^2 lanes in use, cap 9: #2 G1, #3 PR #33\.$/m);
   assert.match(show(1), /^2 lanes in use, cap 1: #2 G1, #3 PR #33\. Over the cap: every running cycle goes on, and no new one starts until fewer than 1 run\.$/m);
@@ -611,7 +612,7 @@ test('a pass drops a borrowed-lane record an older Toolkit left, and nothing els
 });
 
 // #1808 row 181 (owner, 21 Dec 2026, INT-TK1808-9): a task at work keeps its place in the queue as a pick for another
-// conflict-free slice beside its running one, so lanes fill the lowest number first, as many slices of it as it has,
+// conflict-free slice beside its open work, so lanes fill the lowest number first, as many slices of it as it has,
 // then the next task. Red on main: the working task left the picks, and the line read "one start each" from #3.
 test('red-first (#1808 row 181): a task at work stays in its place for another slice, then the next task, on every reader', () => {
   const f = fixture([{ issue: 2, lifecycle: 'ACTIVE' }, { issue: 3 }, { issue: 4 }]);
@@ -623,13 +624,13 @@ test('red-first (#1808 row 181): a task at work stays in its place for another s
   assert.deepEqual([cache.lanes.picks.map(entry => entry.issue), cache.lanes.working.map(entry => entry.issue), cache.lanes.in_use], [[2, 3, 4], [2], 1], cache.lanes_unknown);
   const text = freeSlots({ repository: f.binding.repository, cache, landing: { read: true, open: [] }, cover: null, liveLanes: () => 3,
     report: () => landingRoute.readyReport({}) }).items[0]?.text;
-  assert.match(text, /2 lanes free \(1 in use, cap 3\): fill in the order lanes are taken: #2 \(another conflict-free slice beside its running one, as many as it has\), then #3 \(a task that waits/);
+  assert.match(text, /2 lanes free \(1 in use, cap 3\): fill in the order lanes are taken: #2 \(another conflict-free slice beside its open work, as many as it has\), then #3, then #4 \(a task that waits/);
   assert.doesNotMatch(text, /one start each/);
-  assert.deepEqual(slotsNamed(text), [2, 3]);
+  assert.deepEqual(slotsNamed(text), [2, 3, 4], 'both lanes still have a task where #2 has no other slice');
   const { parent, children, facts } = boardOf(f);
   const queue = state.explainQueue(parent, children, facts);
   assert.deepEqual([queue.next, queue.more, queue.then], [2, true, 3]);
-  assert.deepEqual(queue.rows.map(row => [row.issue, row.more, row.why]), [[2, true, 'at work now, another conflict-free slice can start beside its running one, if it has one'], [3, false, 'can start'], [4, false, 'can start']]);
+  assert.deepEqual(queue.rows.map(row => [row.issue, row.more, row.why]), [[2, true, 'at work now, another conflict-free slice can start beside its open work, if it has one'], [3, false, 'can start'], [4, false, 'can start']]);
   assert.equal(state.freeLanePick(parent, children, facts), 2);
   assert.deepEqual(state.tasksAhead(parent, children, facts, 4), [{ issue: 2, number: 1, working: true }, { issue: 3, number: 2, working: false }], 'a start is asked about the task at work too, in queue order');
   const shown = f.command(['show', '--queue'], { writer: null });
@@ -696,7 +697,7 @@ test('show --queue lists every open task by its number with whether it can start
   assert.deepEqual(result.queue.problems, { missing: [11], shared: [] });
   out = '';
   assert.equal(cli.main(['show', '--queue'], deps), 0);
-  assert.match(out, /^Queue of #1 \(state revision \d+\): every open task in the order a free lane takes them: WAITING MERGE first, then UNBLOCKED, then new work, each by its own queue number, lowest first; a task a start skipped as no chat could open for it goes ahead of its group\. A free lane takes the first that can start; a task that cannot is passed over and keeps its number, and a task already at work takes another conflict-free slice beside its running one, as many as it has\. Next: #6\.$/m);
+  assert.match(out, /^Queue of #1 \(state revision \d+\): every open task in the order a free lane takes them: WAITING MERGE first, then UNBLOCKED, then new work, each by its own queue number, lowest first; a task a start skipped as no chat could open for it goes ahead of its group\. A free lane takes the first that can start; a task that cannot is passed over and keeps its number, and a task already at work takes another conflict-free slice beside its open work, as many as it has\. Next: #6\.$/m);
   assert.match(out, /^3\. #6 · QUEUED · can start$/m);
   assert.match(out, /^-\. #11 · QUEUED · no queue number yet, never picked$/m);
   assert.match(out, /^Queue numbers due: no queue number: #11\. Controller: /m);

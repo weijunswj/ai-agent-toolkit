@@ -165,11 +165,17 @@ function noLaneText({ role, then, idle }) {
   return `. Nobody was at work on ${own.pr === null ? 'the returned build' : `PR #${own.pr}`} of #${own.issue}, so it held no lane and this ${role} needs a free one.`;
 }
 
+// The step that ends a lane held only by checks nobody has read, as the LANE_CAP refusal says it: a pass reads them.
+function unreadText(cycles) {
+  if (!cycles.some(cycle => cycle.moves === 'unread')) return '';
+  return ` A lane whose checks nobody has read frees once a pass reads that they do not run: run \`${require('../../../repo/scripts/toolkit-user-state.cjs').programmeCommand('refresh')}\`, then try again.`;
+}
+
 // Where the next free lane goes, as the LANE_CAP refusal says it: `row` is state.lanePickRow, the first
 // in the pick order (state.pickOrder; INT-TK1808-31), or null.
 function nextLaneText(row) {
   if (!row) return '';
-  return ` When a lane frees, it goes to ${row.landing ? `the landing of ${landingText(row.landing)}` : row.more ? `another conflict-free slice of #${row.outcome.issue} beside its running one, if it has one` : `#${row.outcome.issue}`} (queue ${row.number}${row.owed ? ', skipped before with no chat to open' : ''}).`;
+  return ` When a lane frees, it goes to ${row.landing ? `the landing of ${landingText(row.landing)}` : row.more ? `another conflict-free slice of #${row.outcome.issue} beside its open work, if it has one` : `#${row.outcome.issue}`} (queue ${row.number}${row.owed ? ', skipped before with no chat to open' : ''}).`;
 }
 
 // Agent UAT starts as each PR lands, in parallel with the gate lane: a new G0 or G1 assignment (assign, or reopening an
@@ -182,4 +188,4 @@ function unstartedUatRefusal(role, waiting) {
   return new ProgrammeError('AGENT_UAT_UNSTARTED', `${role} not assigned: the agent UAT of ${named} has not started. Controller: start it now in its own lane, in parallel with the gate lane, and record its start (update --issue <n> --patch with private.agent_uat state STARTED, at_head <the full head> and where it runs), then assign again; or dispose --finding ${waiting.map(entry => entry.id).join(' / ')} --reason <why>. A started agent UAT never blocks.`);
 }
 
-module.exports = Object.freeze({ SUCCESSOR_STATES, unstartedUatRefusal, assignCommand, reopenCommand, refuseAssign, refuseNewBuild, refuseOutOfOrder, pastLaneCap, noLaneText, nextLaneText, startedDoc, fixRoundText });
+module.exports = Object.freeze({ SUCCESSOR_STATES, unstartedUatRefusal, assignCommand, reopenCommand, refuseAssign, refuseNewBuild, refuseOutOfOrder, pastLaneCap, noLaneText, unreadText, nextLaneText, startedDoc, fixRoundText });

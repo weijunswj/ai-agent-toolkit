@@ -203,7 +203,7 @@ function fixtureErrors(fixture) {
   if (fixture.waits !== undefined && (!Array.isArray(fixture.attention_net) || fixture.landing !== undefined || !Array.isArray(fixture.waits) || !fixture.waits.length
     || fixture.waits.some(entry => !entry || !Number.isInteger(entry.issue) || entry.issue < 1 || Object.keys(entry).some(key => !['issue', 'on'].includes(key)) || !Array.isArray(entry.on) || !entry.on.length
       || entry.on.some(wait => !wait || !['task', 'pr'].includes(wait.kind) || !Number.isInteger(wait.number) || wait.number < 1 || typeof wait.cleared !== 'boolean'
-        || Object.keys(wait).some(key => !['kind', 'number', 'cleared', 'own'].includes(key))))))
+        || Object.keys(wait).some(key => !['kind', 'number', 'cleared'].includes(key))))))
     errors.push('fixture.waits needs attention_net and no landing, and entries { issue, on: [{ kind: task|pr, number, cleared }] }: tasks waiting only on a close or a merge, and what the live read finds');
   errors.push(...buildChecks().packErrors(fixture), ...unsavedWork().packErrors(fixture), ...require(path.join(ROOT, 'repo', 'tests', 'support', 'controller-notes-answers.cjs')).packErrors(fixture));
   if (fixture.agent_uats_read_hours_ago !== undefined && (!Array.isArray(fixture.agent_uats) || typeof fixture.agent_uats_read_hours_ago !== 'number'
