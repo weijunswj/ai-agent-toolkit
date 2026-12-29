@@ -9,13 +9,14 @@
 // names a script the graph does not start (ordinary code compares and prints such paths).
 
 const path = require('node:path');
+const PINNED = require('../../../package.json').devDependencies.acorn;
 const { PARSE_OPTIONS, codeParser } = require('../../scripts/toolkit-readers-first.cjs');
 const { SCRIPT_EXTENSIONS, dataPathsOf, edgesOf, ownerReach, tokenize } = require('../../scripts/toolkit-hook-graph.cjs');
 const { nodesIn } = require('./module-reach.cjs');
 
 const FIX = Object.freeze({
   unread: 'correct that line, or write it plainer: a semicolon at its end, and a name of its own for what stands before a slash',
-  pattern: 'put the pattern in a name of its own on the line before (const PATTERN = /.../;) and use that name here',
+  pattern: 'put the pattern in a name of its own on the line before (const PATTERN = /.../;) and use that name here; if the slash divides, do so with what stands before it',
   division: 'put what stands before the slash in a name of its own on the line before (const whole = ...;) and divide that name',
   comment: 'write the comment with //',
   escape: 'write it without the escape',
@@ -45,10 +46,13 @@ const calledName = ({ callee }) => {
 };
 
 // The script as acorn reads it: { nodes, tokens, comments }, or { error }. Node reads a .js file as CommonJS first and as a
-// module where that fails.
+// module where that fails. Versions of the parser read some forms differently, and a checkout without node_modules of its own finds
+// whatever copy lies in a folder above it, so only the pinned one may answer.
 function parsed(rel, text) {
   const { Parser, problem } = codeParser();
   if (problem) throw new Error(problem);
+  const { version } = require('acorn');
+  if (version !== PINNED) throw new Error(`the JavaScript parser found here is acorn ${version}, not the pinned ${PINNED}, so its answer does not count; run npm ci in this checkout`);
   let error;
   for (const sourceType of { '.cjs': ['commonjs'], '.mjs': ['module'] }[path.extname(rel)] ?? ['commonjs', 'module']) {
     const [tokens, comments] = [[], []];
@@ -85,7 +89,7 @@ function differencesOf(reader, rel, text) {
     const at = Math.min(mine[k]?.at ?? Infinity, real[k]?.at ?? Infinity);
     const said = token => (token?.at !== at ? 'no text or pattern' : { regex: 'a pattern', string: 'a quoted text', template: 'a template' }[token.type]);
     const fix = comments.some(({ start, end }) => start <= at && at < end) ? FIX.comment : said(real[k]) === 'a pattern' ? FIX.pattern : FIX.division;
-    return [finding(at, `Node reads ${said(real[k])} here (${text.slice(at, at + 30).split(/[\r\n]/)[0]}), the hook graph reads ${said(mine[k])}`, fix)];
+    return [finding(at, `the parser reads ${said(real[k])} here (${text.slice(at, at + 30).split(/[\r\n]/)[0]}), the hook graph reads ${said(mine[k])}`, fix)];
   }
   // A word, or a plain character of a text, written with an escape: the graph reads its letters as they stand.
   function escapes() {

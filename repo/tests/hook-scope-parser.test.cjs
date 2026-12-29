@@ -6,6 +6,7 @@
 const assert = require('node:assert/strict');
 const path = require('node:path');
 const test = require('node:test');
+const acorn = require('acorn');
 const { SCOPE, TreeReader, edgesOf, ownerReach } = require('../scripts/toolkit-hook-graph.cjs');
 const { compareReached, differencesOf, worded } = require('./support/hook-script-parser.cjs');
 const { CLAUDE_HOOKS, ROOT } = require('./support/hook-scope-fixture.cjs');
@@ -94,7 +95,9 @@ const FORMS = [
   ['152', 'a data file behind the text .', UNSEEN, "x = '.'\npath.join(__dirname, 't.json')", "x = '.';\npath.join(__dirname, 't.json');", "x = '.' + path.join(__dirname, 't.json')"],
   ...["'='", "':'"].map(text => ['152', `fork held, then the text ${text}`, LETTERS, `${FORK} x = fork\n${text}`, `${FORK} x = fork;\n${text}`, `${FORK} x = 1\n${text}; ${LOAD}`]),
   ['M2', 'an object in the head of a loop, divided', null, `for (;;{} / 2) { ${LOAD}; a / 1; break }`],
-  ['M2', 'an async function as a field, divided', UNREAD, `class A { static a = async function () {} / 2; static b = ${LOAD}; static c = 1 / 1 }`, `const whole = async function () {};\nclass A { static a = whole / 2; static b = ${LOAD}; static c = 1 / 1 }`, `class A { static a = async function () {}; static b = ${LOAD} }`],
+  ['M2', 'an async function as a field, divided', null, `class A { static a = async function () {} / 2; static b = ${LOAD}; static c = 1 / 1 }`],
+  ['new', 'a function behind ? and :, divided, which the parser refuses and Node takes', UNREAD, `x = a ? b : function () {} / 2; ${LOAD}; a / 1`, `const whole = function () {};\nx = a ? b : whole / 2; ${LOAD}; a / 1`, `x = a ? b : function () {}; ${LOAD}`],
+  ['new', 'the same on a line of its own with a later slash, which the parser takes for a pattern', /if the slash divides, do so with what stands before it/, `x = a ? b : function () {}\n/ 2; require(name); a /i.b`, `const whole = function () {};\nx = a ? b : whole / 2; require(name); a /i.b`, `x = a ? b : c / 2; require(name); a /i.b`],
   ['M2', 'a class with a pattern in it as a field, divided', null, `class A { static a = class extends class {} { static x = /'/; } / 2; static b = ${LOAD}; static c = 1 / 1 }`],
   ['M3', 'a field named class behind an arrow', null, `class Row {\n  static done = () => {}\n  static class = 'row'\n  static read(s) { return /'/.test(s) ? null : ${LOAD}; }\n}`],
   ['M3', 'a class named of, then await', null, `async function f() { (class of {}, await /'/.x, ${LOAD}); }`],
@@ -132,7 +135,7 @@ test('a module is read as one, and what hides nothing is not named', () => {
 
 test('the message names the script, the line, what each side reads and how to write it', () => {
   const named = source => differencesOf(chain(source), FORM, source).map(worded);
-  assert.deepEqual(named(`\nif (a) ${QUOTED}; ${LOAD}`), [`${FORM}:2: Node reads a pattern here (/'/.test(''); require('./t.cjs), the hook graph reads no text or pattern; put the pattern in a name of its own on the line before (const PATTERN = /.../;) and use that name here`]);
+  assert.deepEqual(named(`\nif (a) ${QUOTED}; ${LOAD}`), [`${FORM}:2: the parser reads a pattern here (/'/.test(''); require('./t.cjs), the hook graph reads no text or pattern; put the pattern in a name of its own on the line before (const PATTERN = /.../;) and use that name here; if the slash divides, do so with what stands before it`]);
   assert.deepEqual(named(`x = 'function'\r\n${LOAD}`), [`${FORM}:2: the hook graph does not see ${LOAD}, which Node runs; write it on a line of its own that ends with a semicolon, and end the line before it with one too`]);
 });
 
@@ -147,6 +150,13 @@ test('a file hidden behind a chain of scripts leaves the script that hides it na
     assert.deepEqual([...new Set(before.findings.map(({ rel }) => rel))], [FORM], `${row} ${form}`);
     assert.deepEqual(compareReached(chain(righted)), { files: ['repo/scripts/hook.cjs', 'repo/scripts/between.cjs', FORM, HIDDEN], findings: [] }, `${row} ${form}: put right`);
   }
+});
+
+test('an answer of a parser that is not the pinned version is refused with the step that puts it right', t => {
+  const { version } = acorn;
+  t.after(() => { acorn.version = version; });
+  acorn.version = '8.19.0';
+  assert.throws(() => compareReached(chain('')), /^Error: the JavaScript parser found here is acorn 8\.19\.0, not the pinned \d+\.\d+\.\d+, so its answer does not count; run npm ci in this checkout$/);
 });
 
 test('a script the parser cannot read, one that cannot be read at all and no scripts are never a pass', () => {
