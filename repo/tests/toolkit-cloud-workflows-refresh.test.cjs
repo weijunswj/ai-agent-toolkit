@@ -549,7 +549,8 @@ test('refresh PR: a governed repository missing default workflows gets them in o
 // commit. Now an exact earlier Toolkit template (pins aside) is brought to the template at the commit;
 // a copy that differs from today's only in its pins, and one changed by hand, stay as they are.
 // Red before: the older template gave no row. The older template is the first one the Toolkit shipped, word for
-// word (b5837eb41c, 25 Oct 2026), in the history of a Toolkit checkout the test makes.
+// word but for its action pins, which are set aside when texts are compared (b5837eb41c, 25 Oct 2026), in the
+// history of a Toolkit checkout the test makes.
 test('refresh: an older Toolkit plain-text workflow is brought to the template; pin-only and hand-edited copies stay', t => {
   const dir = governedCheckout(t, { pinned: false });
   const template = 'skills/secure-ci-cd/templates/github-actions/plain-text.yml';
