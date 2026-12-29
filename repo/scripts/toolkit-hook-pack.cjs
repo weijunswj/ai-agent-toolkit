@@ -1140,8 +1140,8 @@ cp.spawnSync = function(file, args, options) {
   // A Toolkit refresh pull request's head on top of the fixture's commits, as `--refresh-pr` makes it:
   // every copy the refresh renders at a Toolkit commit, in one commit whose message names that commit.
   // The Toolkit checkout the copy proof reads is the home's managed checkout (where a plugin copy finds
-  // it): a git folder sharing this checkout's objects, its origin the Toolkit, with HEAD's commit on its
-  // origin/main. `edited` changes one byte of one copy, so the proof fails.
+  // it): a git folder sharing this checkout's objects, its origin the Toolkit, with a commit of HEAD's files
+  // on its origin/main. `edited` changes one byte of one copy, so the proof fails.
   #toolkitRefresh(kind) {
     const { managed, named } = this.#managedToolkit();
     const workflows = require(path.join(ROOT, 'repo', 'scripts', 'toolkit-cloud-workflows.cjs'));
@@ -1153,21 +1153,22 @@ cp.spawnSync = function(file, args, options) {
   }
 
   // The home's managed Toolkit checkout (where a plugin copy finds a git Toolkit to render from): a git
-  // folder sharing this checkout's objects, its origin the Toolkit, with this checkout's HEAD commit on
-  // its main and origin/main. { managed, named }.
+  // folder sharing this checkout's objects, its origin the Toolkit, with one commit of its own on its main
+  // and origin/main. That commit holds HEAD's files and has no parent, so the pack also runs in a checkout
+  // that holds only the commit it runs, as in CI. { managed, named }.
   #managedToolkit() {
-    const named = this.#git(ROOT, ['rev-parse', 'HEAD']).trim();
     const managed = path.join(this.home, '.ai-agent-toolkit', 'source', 'ai-agent-toolkit');
     if (!fs.existsSync(path.join(managed, '.git'))) {
       fs.mkdirSync(managed, { recursive: true });
       this.#git(managed, ['init', '--quiet']);
       fs.writeFileSync(path.join(managed, '.git', 'objects', 'info', 'alternates'), `${path.resolve(ROOT, this.#git(ROOT, ['rev-parse', '--git-path', 'objects']).trim())}\n`);
       this.#git(managed, ['remote', 'add', 'origin', 'https://github.com/weijunswj/ai-agent-toolkit.git']);
-      this.#git(managed, ['update-ref', 'refs/remotes/origin/main', named]);
-      this.#git(managed, ['update-ref', 'refs/heads/main', named]);
+      const own = this.#git(managed, ['commit-tree', this.#git(ROOT, ['rev-parse', 'HEAD^{tree}']).trim(), '-m', 'main']).trim();
+      this.#git(managed, ['update-ref', 'refs/remotes/origin/main', own]);
+      this.#git(managed, ['update-ref', 'refs/heads/main', own]);
       this.#git(managed, ['symbolic-ref', 'HEAD', 'refs/heads/main']);
     }
-    return { managed, named };
+    return { managed, named: this.#git(managed, ['rev-parse', 'refs/heads/main']).trim() };
   }
 
   // The proof `--land-refresh` stores when it proves the refresh head (toolkit-copies-receipt.cjs), run

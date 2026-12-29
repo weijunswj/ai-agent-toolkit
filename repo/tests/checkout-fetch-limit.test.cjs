@@ -80,11 +80,11 @@ function moreThanOne(step) {
   return ['fetch-tags', 'submodules', 'lfs'].find(name => (inputs[name] ?? 'false') !== 'false') || null;
 }
 const DOWNLOAD = /\bgit\b[^\n]*\s(?:fetch|clone|pull|submodule|lfs|remote\s+update)\b|\bgh\s+repo\s+clone\b/i;
-// The short jobs of a workflow that download more than the commit they run: ['<job>: why']. A time that is not read
-// counts as short.
-function moreThanRead(text) {
+// The jobs of a workflow that may take `upTo` minutes and download more than the commit they run: ['<job>: why']. A
+// time that is not read counts as short.
+function moreThanRead(text, upTo = SHORT) {
   return [...unread(text), ...jobsOf(text).flatMap(job => {
-    const short = minutes => !(minutes > SHORT);
+    const short = minutes => !(minutes > upTo);
     const why = job.steps.filter(step => short(stepMinutes(job, step))).map(moreThanOne).filter(Boolean);
     if (short(job.minutes) && /^ {4}["']?steps["']?\s*:\s*\*|^ {6}- \*/m.test(job.text)) why.push('steps written elsewhere');
     if (short(job.minutes) && DOWNLOAD.test(job.text.replace(/\\\n\s*/g, ' ').replace(/^ {6}(?:- | {2})name:.*$/gm, ''))) why.push('a download in a command');
@@ -110,6 +110,27 @@ test('red-first: a job of 10 minutes or less downloads no more than it reads', (
   const found = trackedWorkflows().flatMap(file => moreThanRead(read(file)).map(what => `${file} ${what}`));
   assert.deepEqual(found.filter(what => !READS_HISTORY[what.split(': ')[0]]), []);
   assert.deepEqual(Object.keys(READS_HISTORY).filter(job => !found.some(what => what.startsWith(`${job}: `))), [], 'each job named there is one');
+});
+
+// Every job, however long it may take, that downloads more than the commit it runs, and what it reads from that. All
+// others fetch one commit: 12 MB and not 54, so the time they have left does not shrink as the history grows. A new job
+// goes here only when a command of it reads an older commit.
+const WHOLE_HISTORY = Object.freeze({
+  'personal-data-guard.yml personal-data: fetch-depth 0': 'every commit of a pull request or a push, with its files',
+  'personal-data-push.yml personal-data-push: fetch-depth 0': 'every new commit of a branch, with its files',
+  'personal-data-sweep.yml sweep: fetch-depth 0': 'every commit, with its files',
+  'source-watch-pr.yml notify: fetch-depth 0': 'main and the review branch it adds a commit to',
+  'source-watch-pr.yml notify: a download in a command': 'main as it is at that moment',
+  'toolkit-rebump.yml rebump: fetch-depth 0': 'main and each branch it merges main into',
+  'toolkit-tests.yml tests-linux: fetch-depth 0': 'what the tests of a repository ask for; here old commits, by name and by path',
+  'toolkit-tests.yml tests-windows: fetch-depth 0': 'the same tests',
+  'validate.yml tests-clock-ahead: fetch-depth 0': 'the same tests, those that pin a date',
+  'validate.yml gate: fetch-depth 0': 'the base of the change, and the commits since',
+});
+
+test('red-first: a job of any length that downloads more than the commit it runs is one that is known to read it', () => {
+  const found = trackedWorkflows().filter(file => !WITHOUT.includes(file)).flatMap(file => moreThanRead(read(file), Infinity).map(what => `${path.posix.basename(file)} ${what}`));
+  assert.deepEqual([...new Set(found)].sort(), Object.keys(WHOLE_HISTORY).sort());
 });
 
 const VALIDATE = read('.github/workflows/validate.yml');
@@ -191,6 +212,21 @@ for (const [input, text, right] of [
   ['a job whose name has quotes and a comment, behind a long one', `${SHORT_JOB.replace(MINUTES, '    timeout-minutes: 30\n')}${whole(SHORT_JOB).slice(SHORT_JOB.indexOf('  quick:')).replace('quick:', '"late one": # the last')}`, ['late one: fetch-depth 0']],
 ]) {
   test(`a short job downloads no more than it reads | ${input}: ${right.length ? 'named' : 'let through'}`, () => assert.deepEqual(moreThanRead(text), right));
+}
+
+// Jobs with an hour, or with GitHub's own 360 minutes: what the rule for jobs of any length says.
+const LONG_JOB = SHORT_JOB.replace(MINUTES, '    timeout-minutes: 60\n');
+for (const [input, text, right] of [
+  ['one commit', LONG_JOB, []],
+  ['the whole history', whole(LONG_JOB), ['quick: fetch-depth 0']],
+  ['the whole history and no time limit', whole(SHORT_JOB).replace(MINUTES, ''), ['quick: fetch-depth 0']],
+  ['the whole history and a download in a command', whole(LONG_JOB).replace('node check.cjs', 'git fetch origin main'), ['quick: fetch-depth 0', 'quick: a download in a command']],
+  ['one commit, and the rest in a command', LONG_JOB.replace('node check.cjs', 'git fetch --unshallow origin'), ['quick: a download in a command']],
+  ['a second job behind the right one', `${LONG_JOB}${whole(LONG_JOB).slice(LONG_JOB.indexOf('  quick:')).replace('quick:', 'late:')}`, ['late: fetch-depth 0']],
+  ['the steps of another job', `${LONG_JOB.replace('steps:', 'steps: &steps')}  late:\n    timeout-minutes: 60\n    steps: *steps\n`, ['late: steps written elsewhere']],
+  ['inputs that are not read', LONG_JOB.replace(WITH, '        with: *inputs\n'), ['quick: its inputs are not read']],
+]) {
+  test(`a job of any length downloads more than the commit it runs | ${input}: ${right.length ? 'named' : 'let through'}`, () => assert.deepEqual(moreThanRead(text, Infinity), right));
 }
 
 // Git against a server on this computer. It accepts the first connection and says nothing, as GitHub did;
@@ -277,8 +313,12 @@ test('the short jobs of the test workflows start no program, so their answer nee
   ];
   const oneCommit = ['repo/contracts/ci/toolkit-tests.yml', '.github/workflows/toolkit-tests.yml', '.github/workflows/validate.yml'].flatMap(file => jobsOf(read(file))
     .filter(job => job.steps.length && job.steps.every(step => !moreThanOne(step))).map(job => [file, job.name, commandsOf(job).map(({ command }) => command)]));
-  assert.deepEqual(oneCommit.map(([file, job]) => `${path.posix.basename(file)} ${job}`), ['toolkit-tests.yml route', 'toolkit-tests.yml tests', 'toolkit-tests.yml route', 'toolkit-tests.yml tests', 'validate.yml route', 'validate.yml issue-closure', 'validate.yml validate']);
-  const commands = new Set(oneCommit.filter(([, job]) => job !== 'issue-closure').flatMap(([, , [command, ...more]]) => { assert.deepEqual(more, [], 'one command'); return command; }));
+  // Every job with one commit has its proof. issue-closure and tests-gate have a test of their own below; the hook pack is
+  // its own proof, as CI runs all of it with one commit, and a row that misses an older one fails.
+  const OTHERS = ['issue-closure', 'tests-gate', 'hook-pack', 'hook-pack-windows'];
+  const inTests = ['toolkit-tests.yml route', 'toolkit-tests.yml tests-gate', 'toolkit-tests.yml tests'];
+  assert.deepEqual(oneCommit.map(([file, job]) => `${path.posix.basename(file)} ${job}`), [...inTests, ...inTests, 'validate.yml route', 'validate.yml hook-pack', 'validate.yml hook-pack-windows', 'validate.yml issue-closure', 'validate.yml validate']);
+  const commands = new Set(oneCommit.filter(([, job]) => !OTHERS.includes(job)).flatMap(([, , [command, ...more]]) => { assert.deepEqual(more, [], 'one command'); return command; }));
   assert.equal(commands.size, 4);
   const passed = { TEST_LEGS: JSON.stringify(Object.fromEntries(['gate', 'issue-closure', 'tests-gate'].map(job => [job, { result: 'success' }]))) };
   const asked = [...commands].flatMap(command => (command.includes('ci-validate-route.cjs route ')
@@ -288,6 +328,65 @@ test('the short jobs of the test workflows start no program, so their answer nee
   for (const [index, { label, says }] of asked.entries()) {
     assert.equal(ran[index].status, 0, `${label}: ${ran[index].stderr}`);
     assert.match(ran[index].stdout, says, label);
+  }
+});
+
+// The tests-gate job takes more than one command. This preload lets a command list the files of the commit it runs and
+// nothing else: any other program, or any other question to Git, ends it.
+const ONLY_LIST = `
+const programs = require('node:child_process'), { spawnSync } = programs;
+for (const name of ['exec', 'execFile', 'execFileSync', 'execSync', 'fork', 'spawn', 'spawnSync']) programs[name] = (file, args, options) => {
+  if (name === 'spawnSync' && file === 'git' && args[0] === 'ls-files') return spawnSync(file, args, options);
+  process.stderr.write('STARTED ' + file + ' ' + args); process.exit(97);
+};
+`;
+
+test('the tests-gate job judges the test legs with one commit: it only lists its files, and still refuses a leg that is wrong', (t) => {
+  const shards = require('../scripts/ci-test-shards.cjs');
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'tests-gate-'));
+  t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+  const preload = path.join(base, 'only-list.cjs');
+  fs.writeFileSync(preload, ONLY_LIST);
+  const [LEGS, UNCLAIMED, ...JUDGE] = ['node repo/scripts/ci-validate-route.cjs legs tests', 'node repo/scripts/run-tests.cjs --unclaimed', 'node repo/scripts/check-test-durations.cjs --ci', 'node repo/scripts/run-tests.cjs --verify-ci "$RUNNER_TEMP/test-summaries"'];
+  for (const file of ['repo/contracts/ci/toolkit-tests.yml', '.github/workflows/toolkit-tests.yml']) {
+    const job = jobsOf(read(file)).find(({ name }) => name === 'tests-gate');
+    assert.deepEqual(job.steps.map(moreThanOne), [null], file);
+    assert.deepEqual(job.text.match(/\bnode repo\/scripts\/.+/g), [LEGS, UNCLAIMED, ...JUDGE], `${file}: a new command here must read no history`);
+  }
+  // Every leg's summary, as a run where every test passed leaves it, with one part changed.
+  const manifest = shards.loadManifest(ROOT), discovered = shards.discoverTestFiles(ROOT), { skips } = shards.loadSkipList(ROOT);
+  const tested = 'c'.repeat(40);
+  const legs = (change = () => {}) => {
+    const summaries = shards.SYSTEMS.flatMap(system => shards.systemShards(manifest, system, discovered).map(({ id, files }) => ({ schema: shards.SUMMARY_SCHEMA, system, shard: id, run_attempt: 1, run_id: '7', commit: tested, exit_code: 0,
+      files: files.map(file => { const skipped_tests = skips.filter(skip => skip.file === file && skip.systems.includes(system)).map(({ test: name, kind }) => ({ name, kind: kind || 'skip' }));
+        return { file, seconds: 1, tests: 1 + skipped_tests.length, passed: 1, failed: 0, skipped: skipped_tests.length, todo: 0, cancelled: 0, skipped_tests }; }) })));
+    change(summaries);
+    return summaries;
+  };
+  const ROWS = [
+    ['every leg passed', legs(), [0, 0]],
+    ['a test failed in one leg', legs(([leg]) => { leg.files[0].failed = 1; }), [0, 1]],
+    ['one leg left no summary', legs(all => { all.pop(); }), [0, 1]],
+    ['one leg tested another commit', legs(all => { all.at(-1).commit = 'd'.repeat(40); }), [0, 1]],
+    ['one test file took too long', legs(([leg]) => { leg.files[0].seconds = 100000; }), [1, 0]],
+    ['one summary cannot be read', legs(all => { all[1] = null; }), [1, 1]],
+    ['no summary came', [], [2, 1]],
+  ];
+  const ask = (command, folder) => ({ file: process.execPath, args: ['--require', preload, ...command.replace(/^node /, '').replace('"$RUNNER_TEMP', folder).replace(/"$/, '').split(' ')], cwd: ROOT,
+    env: { ...process.env, GITHUB_ACTIONS: 'true', GITHUB_REPOSITORY: 'someone/app', GITHUB_SHA: tested, GITHUB_RUN_ID: '7', GITHUB_RUN_ATTEMPT: '1', GITHUB_OUTPUT: '', RUNNER_TEMP: folder, ROUTE_MODE: 'full',
+      NEEDS: '{"tests-linux":{"result":"success"}}', TEST_LEGS: JSON.stringify(Object.fromEntries(shards.LEG_SETS.legs.map(job => [job, { result: 'success' }]))), TESTED_COMMIT: tested } });
+  const probes = ROWS.flatMap(([, summaries], index) => {
+    const folder = path.join(base, String(index));
+    fs.mkdirSync(path.join(folder, 'test-summaries'), { recursive: true });
+    for (const [at, summary] of summaries.entries()) fs.writeFileSync(path.join(folder, 'test-summaries', `test-summary-${at}-attempt-1.json`), summary ? JSON.stringify(summary) : '{"schema"');
+    return JUDGE.map(command => ask(command, folder));
+  });
+  const [named, unclaimed, ...ran] = runProbes([ask(LEGS, base), ask(UNCLAIMED, base), ...probes], { timeoutMs: 120000, maxPrograms: 10 });
+  for (const { status, stderr } of [named, unclaimed]) assert.equal(status, 0, stderr);
+  for (const [index, [label, , ends]] of ROWS.entries()) {
+    const got = ran.slice(index * JUDGE.length, (index + 1) * JUDGE.length);
+    assert.doesNotMatch(got.map(({ stderr }) => stderr).join(''), /STARTED/, label);
+    assert.deepEqual(got.map(({ status }) => status), ends, `${label}: ${got.map(({ stderr }) => stderr).join('').slice(0, 2000)}`);
   }
 });
 

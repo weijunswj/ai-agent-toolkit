@@ -65,13 +65,16 @@ class RenderError extends Error {}
 // itself, and actions/checkout tries again only after an error, so Git ends one that brings under 1000
 // bytes a second for 60 seconds. Three such tries and the two waits (20 seconds at most) take 220 seconds,
 // or about 240 when each stops half way, which fit in a job of 5 minutes. The lines sit on the step, not
-// on the job, so no test and no push gets them. A fetch that is slow but brings something is never ended: it fits in a short job
-// because that job fetches one commit (ONE_COMMIT_JOBS), a fifth of the whole history. A higher speed
-// here would end fetches that finish, and the next try can be as slow.
+// on the job, so no test and no push gets them. A fetch that is slow but brings something is never ended: it fits in its job
+// because a job that reads no history fetches one commit (ONE_COMMIT_JOBS), a fifth of the whole history. A
+// higher speed here would end fetches that finish, and the next try can be as slow. All commits without their
+// old files (filter: blob:none) are no way out: the files then come after the fetch, in a step the action
+// never tries again, and an old one when a command reads it, by then without the sign-in.
 const FETCH_LIMIT = Object.freeze(['        env:', '          GIT_HTTP_LOW_SPEED_LIMIT: 1000', '          GIT_HTTP_LOW_SPEED_TIME: 60']);
-// The short jobs of the template, which fetch only the commit they run: their commands start no Git (the
-// light or full choice asks GitHub, not the checkout). Every other job gets the whole history, depth 0.
-const ONE_COMMIT_JOBS = Object.freeze(['route', 'tests']);
+// The jobs of the template that fetch only the commit they run: their commands read no history (the light or
+// full choice and the legs come from GitHub, and tests-gate only lists the files of the commit). The jobs that
+// run a repository's tests get the whole history, depth 0, since a test may read it.
+const ONE_COMMIT_JOBS = Object.freeze(['route', 'tests-gate', 'tests']);
 const checkoutStep = (checkout, depth) => ['      - name: Checkout', `        uses: ${checkout}`, '        with:', `          fetch-depth: ${depth}`, '          persist-credentials: false', ...FETCH_LIMIT];
 
 // One pinned action line of a job step: the action, a full commit SHA and its version comment.

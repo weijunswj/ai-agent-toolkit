@@ -684,6 +684,7 @@ function assertValidateGuard(WORKFLOW) {
     ['the diff base removed', WORKFLOW.replace(/ {10}DIFF_BASE: .*\n/, '')],
     ['the diff base read from the event', WORKFLOW.replace(/( {10}DIFF_BASE: ).*\n/, '$1${{ github.event.pull_request.base.sha || github.event.before }}\n')],
     ['the whole history in validate, which reads none', WORKFLOW.replace(/(\n  validate:\n[\s\S]*?)fetch-depth: 1/, '$1fetch-depth: 0')],
+    ['the whole history in the hook pack, which reads none', WORKFLOW.replace(/(\n  hook-pack-windows:\n[\s\S]*?)fetch-depth: 1/, '$1fetch-depth: 0')],
     ['a shallow checkout in the gate, which compares commits', WORKFLOW.replace(/(\n  gate:\n[\s\S]*?)fetch-depth: 0/, '$1fetch-depth: 1')],
     ['a checkout that may stand still', WORKFLOW.replace('          GIT_HTTP_LOW_SPEED_TIME: 60\n', '')],
     ['a checkout that may stand still longer than its job', WORKFLOW.replace('          GIT_HTTP_LOW_SPEED_TIME: 60\n', '          GIT_HTTP_LOW_SPEED_TIME: 300\n')],

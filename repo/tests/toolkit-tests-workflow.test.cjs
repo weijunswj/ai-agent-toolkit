@@ -92,7 +92,7 @@ test('a governed copy checks out the Toolkit at its pinned commit after every ch
     const text = jobText(pinned, job);
     assert.ok(text.includes(`${LIMIT}\n      - name: Check out the Toolkit\n        uses: actions/checkout@`), job);
     assert.ok(text.includes(`          repository: weijunswj/ai-agent-toolkit\n          ref: ${COMMIT}\n          path: .toolkit\n          persist-credentials: false\n${LIMIT}`), job);
-    assert.equal(count(text, `          fetch-depth: ${['route', 'tests'].includes(job) ? 1 : 0}\n`), 1, job);
+    assert.equal(count(text, `          fetch-depth: ${['route', 'tests-gate', 'tests'].includes(job) ? 1 : 0}\n`), 1, job);
   }
   assert.equal(count(pinned, 'Check out the Toolkit'), jobs.length);
   assert.doesNotMatch(pinned, /node repo\/scripts\//, 'every engine command runs the pinned Toolkit');
