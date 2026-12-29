@@ -556,8 +556,8 @@ class PageWriter {
     // Whether nothing was left to do on this page: an edit made there is a person's.
     const settled = (text, change) => holds(text, change) && run.lost(text).every(edit => edit.seen);
     const find = text => { for (const page of pages.toReversed()) { const write = page.writes(text); if (write) return { ...write, base: page.at }; } return null; };
-    // The newest edit that brought the change in.
-    const brought = () => edits.findIndex(({ text }, at) => typeof text === 'string' && holds(text) && edits[at + 1] && !holds(edits[at + 1].text));
+    // Whether this is the newest edit that brought the change in.
+    const brought = at => !holds(edits[at + 1].text) && edits.slice(0, at).every(({ text }) => typeof text === 'string' && holds(text));
     for (let at = edits.length - 1; at >= 0; at -= 1) {
       const { text } = edits[at], under = edits[at + 1]?.text;
       if (typeof text !== 'string') {
@@ -573,7 +573,7 @@ class PageWriter {
         const since = edits.slice(at + 1, write.base), undone = settled(under, write.change) || textsOf(since).some(between => solid(between) === solid(text));
         if (!undone || (run.mine.length && (!since.length || Date.parse(edits[at].at) - Date.parse(since.at(-1).at) <= SETTLE_MS))) {
           latest = run.took(this.between(edits, at, write.base).filter(edit => !run.mine.includes(edit.text)));
-          if (!run.mine.length && write.change === changes[0] && at === brought()) [sure, top] = [latest, at === 0];
+          if (latest.length && !run.mine.length && write.change === changes[0] && brought(at)) [sure, top] = [latest, at === 0];
           run.mine.push(text);
         }
       }
