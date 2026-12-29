@@ -3810,7 +3810,8 @@ function bandAndRows(outcome, task, facts) {
   const named = require('./programme-lane-cycles.cjs').laneWords(cycles, { jobs: jobsOf(child), workOf: view => jobWork(outcome, view, facts), stepOf: openStep });
   const loose = [{ ...ofJob(lead), live: isLive(lead), reason: band.reason }, ...beside].filter(job => job.live && !named.held.has(job.name)).map(job => job.reason);
   const cell = cycles.length ? [named.text, whole.more, whole.task, note, ...loose] : [whole.reason, whole.task, ...beside.map(job => job.reason)];
-  return { ...quiet, page: withQuiet(outcome, child, facts, { ...whole, reason: [...new Set(cell.filter(Boolean))].join('; ') }, sgtShort(facts.now)).reason };
+  const page = withQuiet(outcome, child, facts, { ...whole, reason: [...new Set(cell.filter(Boolean))].join('; ') }, sgtShort(facts.now)).reason;
+  return page === quiet.reason ? quiet : { ...quiet, page };
 }
 
 // The band with `quiet since <time>` at its reason's end where nobody worked on an IN PROGRESS row, or one with a pull request open, for the quiet limit
