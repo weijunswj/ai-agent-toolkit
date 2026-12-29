@@ -112,20 +112,22 @@ test('red-first: a job of 10 minutes or less downloads no more than it reads', (
   assert.deepEqual(Object.keys(READS_HISTORY).filter(job => !found.some(what => what.startsWith(`${job}: `))), [], 'each job named there is one');
 });
 
-// Every job, however long it may take, that downloads more than the commit it runs, and what it reads from that. All
-// others fetch one commit: 12 MB and not 54, so the time they have left does not shrink as the history grows. A new job
-// goes here only when a command of it reads an older commit.
+// Every job, however long it may take, whose workflow downloads more than the commit it runs, and what it reads from
+// that. All others fetch one commit: 12 MB and not 54, so the time they have left does not shrink as the history grows. A
+// new job goes here only when a command of it reads an older commit. Only the workflow files are read here, not the
+// scripts they start, so look there by hand. What those bring today: main's newest commit (refresh-shard-timings.cjs),
+// the source review branch (update-source-watch-review-branch.sh) and, once a push key is set, a whole clone for each
+// pull request that is bumped again (toolkit-rebump-prs.cjs).
 const WHOLE_HISTORY = Object.freeze({
   'personal-data-guard.yml personal-data: fetch-depth 0': 'every commit of a pull request or a push, with its files',
   'personal-data-push.yml personal-data-push: fetch-depth 0': 'every new commit of a branch, with its files',
-  'personal-data-sweep.yml sweep: fetch-depth 0': 'every commit, with its files',
+  'personal-data-sweep.yml sweep: fetch-depth 0': 'every commit message; of the files, only those of the commit it runs',
   'source-watch-pr.yml notify: fetch-depth 0': 'main and the review branch it adds a commit to',
   'source-watch-pr.yml notify: a download in a command': 'main as it is at that moment',
-  'toolkit-rebump.yml rebump: fetch-depth 0': 'main and each branch it merges main into',
   'toolkit-tests.yml tests-linux: fetch-depth 0': 'what the tests of a repository ask for; here old commits, by name and by path',
   'toolkit-tests.yml tests-windows: fetch-depth 0': 'the same tests',
   'validate.yml tests-clock-ahead: fetch-depth 0': 'the same tests, those that pin a date',
-  'validate.yml gate: fetch-depth 0': 'the base of the change, and the commits since',
+  'validate.yml gate: fetch-depth 0': 'the base of the change, the commits since, and main before the base, for the commit that brought the growth limit',
 });
 
 test('red-first: a job of any length that downloads more than the commit it runs is one that is known to read it', () => {
