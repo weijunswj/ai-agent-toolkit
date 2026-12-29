@@ -13,6 +13,7 @@ const test = require('node:test');
 const { pathToFileURL } = require('node:url');
 const { spawnSync } = require('node:child_process');
 const historyTime = require('../scripts/ci-whole-history.cjs');
+const { PARSE_OPTIONS, codeParser } = require('../scripts/toolkit-readers-first.cjs');
 const testsWorkflow = require('../scripts/toolkit-tests-workflow.cjs');
 const { runProbes } = require('./support/probe-runner.cjs');
 const { testConfig } = require('./support/test-config-fixture.cjs');
@@ -199,11 +200,11 @@ test('the whole history is asked of a real repository: a full clone is measured 
 });
 
 // Each download inside a script of this repository: '<file> <word>': [how many, what it reads and who starts it]. A
-// script a workflow starts fetches one commit where the clone holds one, and never cuts a full clone; what needs more
+// script a workflow starts fetches one commit where the clone is shallow, and never cuts a full clone; what needs more
 // says so. The words are looked for as Git gets them: in a list of arguments, or on a line of a shell script.
 const PERSON = 'on a computer, never in a workflow: ';
 const IN_SCRIPTS = Object.freeze({
-  'repo/scripts/refresh-shard-timings.cjs fetch': [1, 'toolkit-shard-timings.yml refresh: main\'s newest commit, one commit where the clone holds one'],
+  'repo/scripts/refresh-shard-timings.cjs fetch': [1, 'toolkit-shard-timings.yml refresh: main\'s newest commit, one commit where the clone is shallow'],
   'repo/scripts/toolkit-rebump-prs.cjs clone': [1, 'toolkit-rebump.yml rebump, with a push key only: the whole repository, as it merges main into a branch and so needs the commit where the two parted'],
   'repo/scripts/update-source-watch-review-branch.sh fetch': [1, 'source-watch-pr.yml notify, in a full clone: the commits of the review branch that main lacks'],
   'repo/scripts/setup-toolkit-core.cjs clone': [1, `${PERSON}the managed Toolkit checkout`],
@@ -222,8 +223,18 @@ const WORDS = 'fetch|clone|pull|submodule|lfs';
 const IN_A_LIST = new RegExp(`(?<=[[,(]\\s*)(['"\`])(${WORDS})\\1(?=\\s*[,\\])])`, 'g');
 const IN_A_TEXT = new RegExp(`\\bexec(?:Sync)?\\(\\s*['"\`][^'"\`\\n]*\\bgit\\b[^'"\`\\n]*?\\s(${WORDS})\\b`, 'g');
 const ON_A_LINE = new RegExp(`\\bgit\\b[^\\n]*?\\s(${WORDS}|remote update)\\b|\\bgh\\s+(repo clone|pr checkout)\\b`, 'g');
+// The text without its comments. In JavaScript the parser of Toolkit's checks says what is one, as code can open a line
+// with # or * too; a script it cannot read is an error here. In the other languages a line that opens with # is one,
+// but not where it ends a comment of PowerShell (#>) or runs a command in a text of more lines ($(...)).
+function codeOf(file, text) {
+  if (!/\.[cm]?js$/.test(file)) return text.replace(/^[ \t]*#(?!>|.*\$\().*$/gm, '');
+  const parts = [];
+  let at = 0;
+  codeParser().Parser.parse(text, { ...PARSE_OPTIONS, onComment: (_block, _said, start, end) => { parts.push(text.slice(at, start)); at = end; } });
+  return [...parts, text.slice(at)].join(' ');
+}
 function downloadsIn(file, text) {
-  const code = text.replace(/\r\n/g, '\n').replace(/^\s*(?:\/\/|#|\*).*$/gm, '').replace(/\\\n\s*/g, ' ');
+  const code = codeOf(file, text.replace(/\r\n/g, '\n')).replace(/\\\n\s*/g, ' ');
   return (/\.(?:sh|ps1)$/.test(file) ? [ON_A_LINE] : [IN_A_LIST, IN_A_TEXT]).flatMap(pattern => [...code.matchAll(pattern)].map(found => (pattern === IN_A_LIST ? found[2] : found[1] || found[2])));
 }
 test('red-first: each download inside a script is named with what it reads', () => {
@@ -246,7 +257,27 @@ for (const [input, file, text, right] of [
   ['a line of a shell script over two lines', 'a.sh', 'git \\\n  clone "$url"', ['clone']],
   ['a comment', 'a.cjs', "// run('git', ['fetch', 'origin']);", []],
   ['advice in a message', 'a.cjs', "throw new Error('run git fetch origin');", []],
+  // What opens a line like a comment and is code, in each language read here.
+  ['a private method on one line', 'a.cjs', "class A {\n  #update(root) { return this.git(['fetch', 'origin'], root); }\n}", ['fetch']],
+  ['a private field', 'a.cjs', "class A {\n  #words = ['clone', 'x'];\n}", ['clone']],
+  ['a generator method', 'a.cjs', "class A {\n  *all() { yield git(['fetch', 'origin']); }\n}", ['fetch']],
+  ['a number times a call', 'a.cjs', "const n = 2\n  * git(['fetch', 'origin']).status;", ['fetch']],
+  ['code behind the end of a comment', 'a.cjs', "/* first\n */ git(['fetch', 'origin']);", ['fetch']],
+  ['a call in a text whose line starts with two slashes', 'a.cjs', "const a = `\n// ${git(['fetch', 'origin'])}`;", ['fetch']],
+  ['a comment before the word', 'a.cjs', "git([/* now */ 'fetch', 'origin']);", ['fetch']],
+  ['the last branch of a case', 'a.sh', 'case "$1" in\n  *) git fetch origin ;;\nesac', ['fetch']],
+  ['a command in a text whose line starts with a hash', 'a.sh', 'echo "\n# $(git fetch origin)"', ['fetch']],
+  ['code behind the end of a comment in PowerShell', 'a.ps1', '<# first\n#> git fetch origin', ['fetch']],
+  ['a list handed on in Python', 'a.py', "run(\n  *['fetch', 'origin'],\n)", ['fetch']],
+  // What is a comment stays one.
+  ['a comment over some lines', 'a.cjs', "/*\n * run('git', ['fetch', 'origin']);\n   run('git', ['clone', 'x']);\n */", []],
+  ['a comment behind code', 'a.cjs', "go(); // run('git', ['fetch', 'origin']);", []],
+  ['a comment in a class', 'a.cjs', "class A {\n  // git(['fetch', 'origin'])\n  #a = 1;\n}", []],
+  ['a comment in a shell script', 'a.sh', '#!/bin/sh\n  # git fetch origin', []],
+  ['a comment in PowerShell', 'a.ps1', '# git fetch origin', []],
+  ['a comment in Python', 'a.py', "# run(['fetch', 'origin'])", []],
 ]) test(`a download inside a script | ${input}: ${right.length ? 'named' : 'let through'}`, () => assert.deepEqual(downloadsIn(file, text), right));
+test('a download inside a script | a script that cannot be read: an error, not a script without one', () => assert.throws(() => downloadsIn('a.cjs', "git(['fetch', 'origin'"), SyntaxError));
 
 test('red-first: in another repository of 50 MB, each job that fetches one commit has the time for it and the Toolkit\'s', () => {
   const OWN = 50000000, TOOLKITS = 12000000;
