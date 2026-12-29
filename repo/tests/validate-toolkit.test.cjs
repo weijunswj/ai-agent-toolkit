@@ -388,9 +388,9 @@ function parseValidationWorkflowSteps(source, jobName = 'validate') {
 // Every job of a validation workflow (Validate: the route job, clock-ahead and hook-pack jobs, the
 // issue-closure check, the gate and the validate job; Toolkit Tests: the route job, the legs, the
 // tests-gate and the tests job) checks out the event's full history before its validation floor, or only
-// the commit it runs in a job whose commands start no Git (checkout-fetch-limit.test.cjs proves that).
+// the commit it runs in a short job, which reads no history (checkout-fetch-limit.test.cjs proves that).
 // requiredJob: the workflow's required check, which must be there.
-const ONE_COMMIT_JOBS = new Set(['route', 'tests', 'validate']);
+const ONE_COMMIT_JOBS = new Set(['route', 'issue-closure', 'tests', 'validate']);
 function validationWorkflowCheckoutErrors(source, requiredJob = 'validate') {
   const names = workflowJobNames(source);
   if (!names.length) return ['missing jobs section'];

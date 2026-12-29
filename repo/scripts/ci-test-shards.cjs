@@ -132,7 +132,8 @@ const checkoutSteps = (depth) => [
   '          node-version: 22',
 ];
 const CHECKOUT_STEP = checkoutSteps(0);
-// The route and validate jobs start no Git, so they fetch only the commit they run.
+// The short jobs (route, issue-closure and validate) read no history, so they fetch only the commit they run:
+// in 5 minutes the whole history does not always come.
 const ONE_COMMIT_STEP = checkoutSteps(1);
 
 // Every test and hook-pack job waits for the route job and runs unless the run is cancelled or the
@@ -254,7 +255,7 @@ const ISSUE_CLOSURE_JOB = [
   '      issues: read',
   '      pull-requests: read',
   '    steps:',
-  ...CHECKOUT_STEP,
+  ...ONE_COMMIT_STEP,
   '',
   '      - name: Check current pull request closure references',
   "        if: ${{ github.event_name == 'pull_request' }}",

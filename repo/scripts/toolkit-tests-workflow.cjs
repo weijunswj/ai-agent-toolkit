@@ -60,14 +60,17 @@ const FORBIDDEN = Object.freeze([
 
 class RenderError extends Error {}
 
-// What every checkout step ends with. A fetch that GitHub leaves without an answer does not end by
-// itself, and actions/checkout tries again only after an error. With these Git ends a fetch that brings
-// under 1000 bytes a second for 60 seconds. The action's three tries of a fetch that stands still and
-// its two waits (20 seconds at most) take 220 seconds, which fit in a job of 5 minutes. They sit on the
-// step, not on the job, so no test and no push gets them.
+// Two things keep a short job alive when GitHub sends slowly, and neither does the other's part.
+// This limit, at the end of every checkout step, is for a fetch that brings nothing: it does not end by
+// itself, and actions/checkout tries again only after an error, so Git ends one that brings under 1000
+// bytes a second for 60 seconds. Three such tries and the two waits (20 seconds at most) take 220 seconds,
+// or about 240 when each stops half way, which fit in a job of 5 minutes. The lines sit on the step, not
+// on the job, so no test and no push gets them. A fetch that is slow but brings something is never ended: it fits in a short job
+// because that job fetches one commit (ONE_COMMIT_JOBS), a fifth of the whole history. A higher speed
+// here would end fetches that finish, and the next try can be as slow.
 const FETCH_LIMIT = Object.freeze(['        env:', '          GIT_HTTP_LOW_SPEED_LIMIT: 1000', '          GIT_HTTP_LOW_SPEED_TIME: 60']);
-// The jobs of the template that fetch only the commit they run: their commands start no Git (the light
-// or full choice asks GitHub, not the checkout). Every other job gets the whole history, depth 0.
+// The short jobs of the template, which fetch only the commit they run: their commands start no Git (the
+// light or full choice asks GitHub, not the checkout). Every other job gets the whole history, depth 0.
 const ONE_COMMIT_JOBS = Object.freeze(['route', 'tests']);
 const checkoutStep = (checkout, depth) => ['      - name: Checkout', `        uses: ${checkout}`, '        with:', `          fetch-depth: ${depth}`, '          persist-credentials: false', ...FETCH_LIMIT];
 
@@ -134,8 +137,12 @@ function renderBody(template, config, toolkit = null) {
     const checkout = checkoutPin(text);
     const start = text.indexOf('\njobs:\n') + 1;
     const [head, ...jobs] = text.slice(start).split(/^(?= {2}[A-Za-z0-9_-]+:\n)/m);
+    // A job whose name is written in any other way would be read as a part of the job before it.
+    const lines = text.slice(start).split('\n').slice(1).filter((line) => !/^\s*(?:#|$)/.test(line));
+    const named = (line) => /^ {2}[A-Za-z0-9_-]+:$/.test(line);
+    const allNamed = named(lines[0]) && lines.every((line) => named(line) || line.startsWith('   '));
     const steps = jobs.map((job) => `${checkoutStep(checkout, ONE_COMMIT_JOBS.includes(/[^ :]+/.exec(job)[0]) ? 1 : 0).join('\n')}\n`);
-    if (!checkout || !start || !jobs.length || jobs.some((job, index) => job.split(steps[index]).length !== 2 || job.split('actions/checkout').length !== 2)) throw new RenderError('the template\'s checkout steps changed shape; the render needs an update.');
+    if (!checkout || !start || !allNamed || jobs.some((job, index) => job.split(steps[index]).length !== 2 || job.split('actions/checkout').length !== 2)) throw new RenderError('the template\'s checkout steps changed shape; the render needs an update.');
     const toolkitCheckout = `      - name: Check out the Toolkit\n        uses: ${checkout}\n        with:\n          repository: ${TOOLKIT_REPOSITORY}\n          ref: ${toolkit}\n          path: ${TOOLKIT_PATH}\n          persist-credentials: false\n${FETCH_LIMIT.join('\n')}\n`;
     text = text.slice(0, start) + head + jobs.map((job, index) => job.replace(steps[index], () => `${steps[index]}\n${toolkitCheckout}`)).join('');
     text = text.replace(/node repo\/scripts\//g, `node ${TOOLKIT_PATH}/repo/scripts/`);

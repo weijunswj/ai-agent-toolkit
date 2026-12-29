@@ -26,7 +26,7 @@ const SECOND = '      - uses: actions/checkout@v7\n';
 const TEMPLATE = read(testsWorkflow.TEMPLATE_REL), CONFIG = JSON.parse(read('.github/toolkit-tests.json'));
 for (const [input, change] of [
   ['one commit for a job that runs tests', text => inJob(text, 'tests-linux', WHOLE, ONE)],
-  ['a second checkout without the limit behind the right one', text => inJob(text, 'route', '      - name: Set up Node\n', `${SECOND}\n      - name: Set up Node\n`)],
+  ['a second checkout without the limit behind the right one', text => inJob(text, 'route', '      - name: Set up Node\n', `      - uses: ${/uses: (actions\/checkout@.+)$/m.exec(text)[1]}\n\n      - name: Set up Node\n`)],
   ['one commit for the job that compares the test files, the others right', text => inJob(text, 'tests-gate', WHOLE, ONE)],
   ['no job that can be read', text => text.replace('\njobs:\n', '\nwork:\n')],
 ]) {
@@ -36,6 +36,28 @@ for (const [input, change] of [
     assert.throws(() => testsWorkflow.renderBody(text, CONFIG, 'a'.repeat(40)), /checkout steps changed shape/);
   });
 }
+
+// Every way to write a job's name that is not the plain one, on the first, a middle and the last job.
+const written = [['with a comment', name => `${name}: # new`], ['in quotes', name => `"${name}":`], ['in single quotes', name => `'${name}':`], ['with a space before the colon', name => `${name} :`],
+  ['with a space behind the colon', name => `${name}: `], ['with a dot', name => `${name}.one:`], ['with a mark for later use', name => `${name}: &job`], ['as a question', name => `? ${name}\n  :`]];
+for (const job of ['route', 'tests-windows', 'tests']) for (const [how, write] of written) {
+  test(`the render for another repository reads every job | ${job} ${how}: refused`, () => {
+    for (const change of [text => text, text => inJob(text, job, '      - name: Checkout\n', '      - name: Nothing\n').replace(/( {6}- name: Nothing\n) {8}uses: .*\n(?: {8}.*\n| {10}.*\n)*/, '$1        run: node repo/scripts/run-tests.cjs --plan\n')]) {
+      const text = change(TEMPLATE).replace(`\n  ${job}:\n`, () => `\n  ${write(job)}\n`);
+      assert.notEqual(text, change(TEMPLATE));
+      assert.throws(() => testsWorkflow.renderBody(text, CONFIG, 'a'.repeat(40)), /checkout steps changed shape/);
+    }
+  });
+}
+test('the render for another repository reads every job | a new first job with a comment behind its name and no checkout: refused', () => {
+  const text = TEMPLATE.replace('\njobs:\n', '\njobs:\n  early: # new\n    runs-on: ubuntu-latest\n    steps:\n      - run: node repo/scripts/run-tests.cjs --plan\n\n');
+  assert.throws(() => testsWorkflow.renderBody(text, CONFIG, 'a'.repeat(40)), /checkout steps changed shape/);
+});
+test('the render for another repository reads every job | comments and empty lines between the jobs: rendered', () => {
+  const plain = testsWorkflow.renderBody(TEMPLATE, CONFIG, 'a'.repeat(40));
+  const text = TEMPLATE.replace('\njobs:\n', '\njobs:\n  # The first one.\n\n').replace('\n  tests:\n', '\n# The last one.\n  # It is required.\n  tests:\n');
+  assert.equal(testsWorkflow.renderBody(text, CONFIG, 'a'.repeat(40)).replace(/^ *# The (?:first|last) one\.\n\n?|^ {2}# It is required\.\n/gm, ''), plain);
+});
 
 const VALIDATE = read('.github/workflows/validate.yml');
 for (const [input, change] of [
