@@ -1,7 +1,7 @@
 'use strict';
 
 // The break list of #1808 rows 91 and 92: every place in the change that calls a closed task older than governance or
-// newer, lets its finding be settled for good, says the governance App is not set up, leaves rows to it, or clears
+// newer, lets its finding be settled for good or offers that, says the governance App is not set up, leaves rows to it, or clears
 // SWEEP_STUCK, each with inputs that meet its condition as coded and must still be reopened, refused, left alone or said.
 // `expected` was written before the run. Run against an older source with A2A_SOURCE_ROOT.
 
@@ -23,6 +23,12 @@ const close = (fx, issue, closed) => Object.assign(fx.github.issues.get(issue), 
 const answer = (fx, issue = 316, reason = 'closed long before; its rows were never ticked') => {
   const { error } = fx.run(['dispose', '--finding', fx.listed(issue).id, '--reason', reason]);
   return error ? error.code : fx.listed(issue) ? 'still listed' : 'settled';
+};
+// The next step the controller is shown for a closed task's finding, and what comes of the dispose it offers.
+const offered = (fx, issue) => {
+  const found = fx.run(['attention'], { writer: false }).result.findings.find(entry => entry.code === 'CLOSED_ROWS_UNTICKED' && entry.issue === issue);
+  if (!found) return 'not listed';
+  return found.next_action.includes(`dispose --finding ${found.id} `) ? `offered, ${answer(fx, issue)}` : /\bdispose/.test(found.next_action) ? 'offered with no command' : 'not offered';
 };
 const old = (extra = {}, versions) => { const fx = closedTasks({ 316: at(ON, -99), ...extra }, versions); fx.pass(); return fx; };
 
@@ -71,6 +77,14 @@ const TABLE = {
     ['an answer with no history', () => { const fx = closedTasks({ 380: at(ON, 1) }); history({ status: 200, json: { data: { repository: null } } })(fx); return fate(fx, fx.pass()); }, 'closed, listed, unread said 1'],
     ['a default branch that says off', () => once(at(ON, 1), [{ pr: 300, at: ON }, { pr: 301, at: at(ON, 5), on: false }]), 'closed, listed, unread said 1'],
     ['no version at all', () => once(at(ON, 1), []), 'closed, listed, unread said 1'],
+  ],
+  'a closed task is offered a dispose': [
+    ['closed after the turn-on, its history refused', () => { const fx = closedTasks({ 380: at(ON, 1) }); refused(fx); fx.pass(); return offered(fx, 380); }, 'not offered'],
+    ['closed after the turn-on, beside an older one', () => { const fx = old({ 380: at(ON, -1) }); close(fx, 380, at(ON, 3)); refused(fx); fx.pass(); return `${offered(fx, 380)}; ${offered(fx, 316)}`; }, 'not offered; offered, settled'],
+    ['no kept time to go by', () => { const fx = old(); fx.keep(null); return offered(fx, 316); }, 'not offered'],
+    ['the task reopened by hand', () => { const fx = old(); Object.assign(fx.github.issues.get(316), { state: 'open', state_reason: 'reopened', closed_at: null, updated_at: fx.github.tick() }); fx.pass(); return offered(fx, 316); }, 'not listed'],
+    ['the refusal for a newer close', () => { const fx = old({ 380: at(ON, -1) }); close(fx, 380, at(ON, 3)); refused(fx); fx.pass(); return /\bdispose and a reason/.test(fx.run(['dispose', '--finding', fx.listed(380).id, '--reason', 'old']).error.message) ? 'offered' : 'not offered'; }, 'not offered'],
+    ['closed before the turn-on', () => offered(old(), 316), 'offered, settled'],
   ],
   'a finding of an old close is settled for good': [
     ['the old one itself', () => answer(old()), 'settled'],

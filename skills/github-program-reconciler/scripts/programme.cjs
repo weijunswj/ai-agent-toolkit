@@ -1490,14 +1490,15 @@ const commands = {
     const entries = withoutOwed(parentDoc.attention || [], docs.owed);
     const listed = [...state.workQueue(entries), ...state.openFindings(entries).filter(entry => !state.WORK_QUEUE_CODES.has(entry.code))];
     const closeDue = parentDoc.private?.close_due || {};
+    const turnOn = state.governanceStartOf({ transport: context.transport, binding: context.binding, parent: parentDoc, now: () => nowText(deps) });
     const open = listed.map(entry => ({ id: entry.id, state: entry.state, source: entry.source, code: entry.code, issue: entry.issue, head: entry.head,
       ...(entry.kind ? { kind: entry.kind } : {}),
       // A close-due finding names its gate's host session, from the parent's private part only.
       ...(entry.code === 'CLOSE_DUE' ? { host: closeDue[entry.id]?.host ?? null, session: closeDue[entry.id]?.session ?? null } : {}),
       first_seen: entry.first_seen, changed_at: entry.changed_at,
       // A FREEZE_HELD with stored reasons names them; without, its fixed next action stands. A landing
-      // finding names an open MAIN_RED first.
-      next_action: entry.code === 'FREEZE_HELD' && entry.diagnostics ? require('./programme-freeze.cjs').heldText(entry.diagnostics) : state.findingNextAction(entry, parentDoc.attention) ?? state.findingText(entry),
+      // finding names an open MAIN_RED first, and a task closed before governance its own step.
+      next_action: entry.code === 'FREEZE_HELD' && entry.diagnostics ? require('./programme-freeze.cjs').heldText(entry.diagnostics) : state.findingNextAction(entry, parentDoc.attention, turnOn.known(docs.map?.get(entry.issue)?.completed_at)) ?? state.findingText(entry),
       ...(entry.code === 'READY_TO_CLOSE' ? { fix_items: require('./programme-fix-items.cjs').pageFixItems((...call) => context.transport.request(...call), context.repository, entry.issue, require('./programme-page-layout.cjs')) } : {}),
       ...(entry.due ? { due: entry.due, overdue: state.ackOverdue(entry, Date.parse(nowText(deps))) } : {}),
       ...(entry.due && parentDoc.private?.attention_notes?.[entry.id] ? { promised: parentDoc.private.attention_notes[entry.id] } : {}),
