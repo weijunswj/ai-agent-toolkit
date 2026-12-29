@@ -1,21 +1,21 @@
 'use strict';
 
-// The break list of the reader of places that nobody can know (toolkit-unknown-places.cjs, toolkit-line-order.cjs), and how
-// long it takes to read a long line. BREAKS has, for every place in the two that lets a line through, skips something or takes
-// two things as one, lines that meet its condition as coded and must still be refused: a plain one, one with a second command
-// behind it, one with a second of its kind, and one where a value or file cannot be read. TWINS are harmless and run.
+// The break list of the reader of places that nobody can know (toolkit-unknown-places.cjs, toolkit-line-order.cjs). BREAKS
+// has, for every place in the two that lets a line through, skips something or takes two things as one, lines that meet its
+// condition as coded and must still be refused: a plain one, one with a second command behind it, one with a second of its kind,
+// and one where a value or file cannot be read. TWINS are harmless and run. How long a long line takes is in
+// toolkit-unknown-places-long-lines.test.cjs.
 
 const assert = require('node:assert/strict');
-const { spawnSync } = require('node:child_process');
 const test = require('node:test');
 
 const { computer } = require('./support/toolkit-folder-computer.cjs');
-const hostile = require('./support/hostile-inputs.cjs');
 
 // Only on Windows does a step up out of any folder in the root have two readings.
 const ROOT = process.platform === 'win32' ? '-' : '+';
 const many = (length, item) => Array.from({ length }, (_, at) => item(at)).join(' ');
 const deep = names => 'a/'.repeat(names);
+const NO_BREAK_SPACE = String.fromCodePoint(0xa0);
 // By place: [line, the answer before the change that brought it, today's where it is not a refusal]. `-` is refused, `+` runs.
 const BREAKS = {
   'an `&` that belongs to a redirection': [
@@ -238,6 +238,8 @@ const BREAKS = {
     ['P=$(cat x); cd /usr && $P && cd usr && cd .. && cat proc/self/cwd/x', '+'],
   ],
   'a value read as a command with its words': [
+    // The value may be empty, so its first word is no move that is sure (#2366 row 82).
+    ['false && P="cd /tmp/a/b"; cd /usr && $P && cd ..', ROOT, ROOT],
     ['P="cd /proc/self"; $P && cat cwd/x', '+'],
     ['P="cd .."; ls; cd /usr; $P 2>/dev/null; cat proc/self/cwd/x', '+'],
     ['P="env cd .."; Q="cd .."; cd /usr; $P; $Q; cat proc/self/cwd/x', '+'],
@@ -293,6 +295,8 @@ const BREAKS = {
     ['H=([a]=sub [b]=inlink); read P < t; S=1; S+=$P; cat $S/$(basename x)/z; git show ${H[a]}', '-'],
   ],
   'the parts of a word between its spaces': [
+    // A name with a space that is not the plain one (#2366 row 82).
+    [`H=([a]=to [b]=link); cat "spaced/\${H[a]}${NO_BREAK_SPACE}\${H[b]}/x"`, '-'],
     ['H=([a]=sub/to [b]=link [c]=3 [d]=4 [e]=5 [f]=6); cat "${H[a]} ${H[b]}"', '-'],
     ['H=([a]=sub/to [b]=link/x [c]=3 [d]=4 [e]=5 [f]=6); cat "${H[a]} ${H[b]}${H[c]}${H[c]}${H[c]}${H[c]}"', '-'],
     ['H=([a]=sub/to [b]=link/x [c]=3 [d]=4 [e]=5 [f]=6); cat "${H[a]}${H[c]}${H[c]} ${H[b]}${H[c]}${H[c]}"', '-'],
@@ -782,6 +786,78 @@ const BREAKS = {
     ['declare -A D=([t]=ai-agent-toolkit); n=P""Q; : <<E\n${!n[@]=ai-agent-toolkit}\nE\nls ~/.$PQ/user-state; git show ${D[t]}', '-'],
     ['declare -A D=([t]=ai-agent-toolkit); : <<E\n${ printf -vP ai-agent-toolkit; }\nE\nls ~/.$P/user-state; git show ${D[t]}', '-'],
   ],
+  // The places that read a text once where it was read again and again (#2366 rows 82, 83, 69 and 68): no answer changed with them.
+  'equal words of one command': [
+    ['S=/proc/self/cwd; cat $S/x $S/x', '-'],
+    ["S=/proc; ls; cat '$S/self/cwd/x' $S/self/cwd/x; ls", '-'],
+    ['for S in a /proc/self/cwd; do for T in b c; do cat $S/x $S/x $T; done; done', '-'],
+    [`S=/proc; cat "$(cat x)" '$S/self/cwd/x' $S/self/cwd/x $S/self/cwd/x`, '-'],
+  ],
+  // The second one is looked up from where the first led, so a move keeps both.
+  'equal words of a move': [
+    ['mv sub inlink; cd inlink 2> inlink', '-'],
+    ['ls; mv sub inlink; for D in inlink; do cd $D $D; done; ls', '-'],
+    ['cp -a sub inlink; cd inlink < inlink; ls', '-'],
+    ['mv sub inlink; cd inlink 2> inlink > "$(cat x)"', '-'],
+  ],
+  'the names that a part reads, for all its ways': [
+    ["S='inl*'; for a in b c; do cat $a $S/x; done", '-'],
+    [`S='inl*'; for a in b c; do echo $a; cat "$S" $S/$a; done; ls`, '-'],
+    [`S='inl*'; for a in b c; do for d in e f; do cat "$a$d"; cat $a$d $S/x; done; done`, '-'],
+    ["S='inl*'; for a in $(cat x); do cat $a $S/x; done", '-'],
+  ],
+  'the inputs of one part, for all its ways': [
+    ["for a in b c; do { read S; } <<< $a <<< 'inl*'; done; cat $S/x", '-'],
+    ['for a in b c; do { read S; } <<< "$a"; { read S; } <<< "$a inl*"; done; cat $S/x; ls', '-'],
+    ["for a in b c; do { read S; { read T; } <<< 'inl*$a'; } <<< $a; done; cat $T/x", '-'],
+    ['for a in b c; do { read S; } <<< "$(cat $a) inl*"; done; cat $S/x', '-'],
+  ],
+  'a word of a copy with no braces': [
+    ['for a in b c; do cp -a sub/inlink .; done; cat inlink/../x', '-'],
+    ['ls {a,b}; cp -a sub/inlink .; cat inlink/../x; ls', '-'],
+    ['cp -a sub/inlink {a,b} .; cat inlink/../x', '-'],
+    ['cp -a sub/inlink "$(cat x)" .; cat inlink/../x', '-'],
+  ],
+  'a name with a key and no value behind it': [
+    ['S=sub; echo S[; S[0]=..; cd $S', '-'],
+    ['S=sub; echo S[S[0] S[1]; S[1]+=/..; cd $S; ls', '-'],
+    ['S=sub; echo S[ S[; read S; cd $S', '-'],
+    ['S=sub; echo S[; S[1]=$(cat x); cd $S', '-'],
+    ['S=sub; echo S[a]; ((S[0]++)); cd $S', '-'],
+    ['S=sub; echo S[S[ ; S[0]+=/..; cd $S', '-'],
+    ...[' = 1', '--', '-=1', '*=1', '/=1', '%=1', '^=1', '<<=1', '>>=1', '[0]+=1'].map(sign => [`S=sub; ((S${sign})); cd $S`, '-']),
+  ],
+  'a read that is cut': [
+    ['S="${b%x*}inl*"; cat $S/x', '-'],
+    ['S="${b[1]%x}${c%y*}inl*"; ls; cat $S/x; ls', '-'],
+    ["S='${b[${c%x}inl*'; cat $S/x", '-'],
+    ['S="$(cat x)${b#*/}*"; cat $S/x', '-'],
+    ['S="${b:1}${c:-inl*}"; cat $S/x', '-'],
+    ['S=,${b[*}; cat $S/x', '-'],
+    ["S='${a%${b[}${x%y}inl*]%z}'; cat $S/x", '-'],
+    ...['=', '?', '+'].map(sign => [`S="\${b:${sign}inl*}"; cat $S/x`, '-']),
+  ],
+  'a list item that is set': [
+    ["declare S[0]='inl*'; cat $S/x", '-'],
+    ["declare T[1]=a S[0]='inl*'; ls; cat $S/x", '-'],
+    ["export T[a S='inl*'; cat $S/x", '-'],
+    ["declare T[1]=$(cat x) S[0]='inl*'; cat $S/x", '-'],
+  ],
+  'a path whose names in front were asked': [
+    ['cat /a/../proc/1/task/2/root/x', '-'],
+    ['ls /proc/1/status; cat /dev/../proc/self/fd/3/x; ls', '-'],
+    ['cat /dev/a/../stdin/x', '-'],
+    ['cat /proc/$(cat x)/a/../cwd/y', ROOT, ROOT],
+    ['cat /proc/self/a/../../../PROC/self/Cwd/x', '-'],
+    ['cat /PROC/self/Cwd/x', '-'],
+    ...['/proc/root', '/proc/fd', '/proc/1/map_files', '/proc/1/c*', '/proc/1/[c]wd', '/proc/1/{c}', '/proc/1/$X', '/dev/stdout', '/dev/stderr', '/dev/f*', '/dev/[f]d', '/dev/{f}', '/dev/$X'].map(place => [`cat ${place}/x`, '-']),
+  ],
+  'a read that names nothing': [
+    ["{ read; } <<< 'inl*'; cat $REPLY/x", '-'],
+    ["{ mapfile; } <<< 'inl*'; ls; cat $MAPFILE/x", '-'],
+    ["{ read -r; read; } <<< 'inl*'; cat $REPLY/x", '-'],
+    ['{ read -t 1; } <<< "$(cat x)*"; cat $REPLY/x', '-'],
+  ],
   'more than is followed': [
     [`H=([a]=${deep(300)}b); cat \${H[a]}`, '-'],
     [`H=([a]=b); cat ${deep(300)}\${H[a]}; ls`, '-'],
@@ -800,6 +876,13 @@ const TWINS = [
   `{ read S; cat "$S/x"; } <<< a <<< 'inl*'`,
   `{ sh; } <<< 'ls' <<< 'ls clean'`,
   `{ read S; cat $S/x; } <<< a; echo 'inl*'`,
+  // An input in front of what reads, and one that a shell does not read, since it has its own (#2366 row 82).
+  "{ ls; } <<< 'inl*'; read S; cat $S/x", "{ ls; } <<< 'cat /proc/self/cwd/x'; sh", "for f in a; do bash <<< 'ls'; done <<< 'cat /proc/self/cwd/x'",
+  // A move with one word, and equal words of a command that is no move.
+  'mv sub inlink; cd inlink', 'mv sub inlink; ls inlink inlink',
+  // Reads that give no wildcard, and signs that set another name, or none.
+  'S=$?; cat $S/x', `X='inl*'; S="$$X/$!X/$*"; cat $S/x`, 'S="h$-t$#t$@p://a*"; cat $S', 'S="${!b%*}"; cat $S/x', 'S="${#b%*}"; cat $S/x', 'S="${b:1:a*2}"; cat $S/x', 'S="${b#*/}${b^[a]}${b,[a]}${b/[a]/x}"; cat $S/x', `S='\${b%*}\${c%'; cat $S/x`, '{ read S; cat $S; } <<< "$(ls *.md)"',
+  'S=sub; XS=..; cd $S', 'S=sub; echo $S=a a-S=b a.S=b a:S=b a/S=b; cd $S', 'S=sub; echo {S=b; cd $S', 'S=sub; =a S[; cd $S', 'cd $', 'cat /dev/stdx/y', "T=S='inl*'; cat $S/x",
   // The words behind a script are its own, and none is a script of its own.
   "sh -c 'ls' a sh -c 'cd x'; ls", "sh -c '. ./f' a sh -c 'cd x'; ls", `sh -c "sh -c 'ls' a sh -c 'cd x'"; ls`,
   // A function that nothing before the value may call.
@@ -831,119 +914,4 @@ test('a sed or awk program that also writes, reads or runs something is never ta
   const programs = [...sed.map(program => ['sed -n', program]), ...awk.map(program => ['awk', program])];
   const lines = ['/proc/self/cwd/x', '/dev/fd/3', '/proc/self/root/x'].flatMap(place => ['/../', '/..\\/x/'].flatMap(front => programs.map(([tool, program]) => `${tool} '${front}${program.replace('P', place)}' y`)));
   assert.deepEqual(lines.filter(line => (c.run(['', 'bash', 'work', line]) ? '-' : '+') !== ROOT), []);
-});
-
-// Red before (PR 2447): each took 16 times as long for four times the text, or more, so 154,000 characters outlasted the hook.
-// By what read the line again and again: [front, what is repeated, back, the size to start at, where a smaller one hides it].
-const LONG = {
-  'the folder a copying command stands in': [['echo ', '$(pwd) ', ''], ['echo ', '`', '']],
-  'the blocks around a command': [['', '$(', ''], ['', '( a; ', '']],
-  'the script a command stands in': [["echo a ; sh -c '", '$9', "'"], ['', 'bash -c a;', '']],
-  'where a list ends': [['', 'a=(', ''], ['', 'read a <<< (', '']],
-  'whether the line has functions': [['H=([a]=b); cat ', 'abcdefghijklmnopqrstuvwxyz; ', ' ${H[a]}', 1 << 14]],
-  'the front of a list': [['H=([a]=b); cat ', 'a[', ' ${H[a]}']],
-  'output beside a value': [['H=([a]=b); cat "', ')', ' $x" ${H[a]}']],
-  'a value that is changed': [['H=([a]=b); cat "', '${a[', '" ${H[a]}']],
-  'the words that a value gives to a command': [['P="', 'a ', '"; $P'], ['P="cd a"; ', '$P; ', ''], ['P="cd a"; ', '$P && ', 'ls'], ['P="a', ' ', '"; $P']],
-  // Red before (#2366 row 67), the first on Node 22 only: the text was read back at every character for the front of an item. And
-  // on any Node: all earlier values of a name were copied for each new one, which shows from 32,768 characters on, and the rest
-  // of the line was read for each name that is counted up.
-  'a value in braces that never ends': [['H=([a]=b); cat "', '${', '" ${H[a]}'], ['echo "', '${a ', '"']],
-  'a name that is set again': [['', 'a=b; ', '', 1 << 15], ['', 'a=(', '', 1 << 15], ['', 'for a in b; ', '', 1 << 15]],
-  'a name that is counted up': [['a=../..; cd $a; echo ', '++a ', '', 1 << 15]],
-  'values beside a keyed list': [['H=([a]=b); echo ', '"$n/$m" ', '; cat ${H[a]}'], ['H=([a]=b); echo ', '$x"', '; cat ${H[a]}'], ['H=([a]=b); echo ', '$x\\', '; cat ${H[a]}'], ['H=([a]=b); ', 'x=1; ', 'cat "$x/$y" ${H[a]}']],
-  'the parts of a word between its spaces': [['H=([a]=b); echo "', 'a ', '${H[a]}"'], ['H=([a]=b); echo "', ' ', '${H[a]} ${H[a]}"'], ['H=([a]=b); echo "', 'a ${H[a]} ', '"']],
-  'an input that a loop or a shell reads': [['', 'read S; ', "x <<< 'a'"], ['read S', " <<< 'a'", ''], ['read S <', ' ', '<'], ['', '. ./x; ', "x <<< 'a'"], ['', "sh <<< 'ls'; ", '']],
-  // Red before (PR 2453), 13 times for four times the text, and at 60,000 characters the hook ran out of memory: each input was listed
-  // anew for each `read` and each name. Two things grow here: the first is repeated, then what stands last, half of the line each.
-  'many reads together with many inputs': [['{ read ', 'S ', '; ls', 8192, ' <<<a', '; }'], ['', 'read S; ', 'ls', 8192, "} <<< 'a'; "], ['', "exec <<< 'a'; read S; ", ''], ['{ ', 'read S; ', '; ls', 8192, ' <<<a', '}']],
-  'many names, shells or values together with many commands': [['{ read ', 'S ', "} <<< 'x*'", 8192, 'ls; ', '; '], ['{ ', 'sh; ', '', 8192, " <<< 'ls'", '}'], ['H=([a]=b); P=ls; P=cat; ', '$P x; ', 'cat ${H[a]}'], ['H=([a]=b); n=S; ', 'read $n; ', 'echo "$x/$y"; cat ${H[a]}']],
-  // Red before (PR 2453), 11 times for four times the text: each name was looked for in every word of every command that sets one.
-  // A `#` stands for the number of the piece, so each name is another one.
-  'many different names beside one long command': [['H=([a]=b); printf %s ', '$a# ', '; cat ${H[a]}'], ['H=([a]=b); echo ', '$a# ', '; cat ${H[a]}', 8192, '$b ', '; printf %s '], ['H=([a]=b); echo ', '$a# ', '; cat ${H[a]}', 8192, '$b ', '; printf -v S %s '], ['H=([a]=b); echo ', '$a# ', '; cat ${H[a]}', 8192, 'compgen ', '; echo '], ['H=([a]=b); echo ', '$a# ', '; cat ${H[a]}', 8192, 'export Z=1; ', '; ']],
-  'what printf and set give': [["printf -v S '", '%', "'; cat $S"], ["printf -v S '%", '1', "'; cat $S"], ["printf -v S '", '\\u0', "'; cat $S"], ["printf -v S '\\", '0', "'; cat $S"], ['set -- ', "'", '; cat $1'], ['set -- ', "$'", '; cat $1'], ['', 'set -- a; ', 'cat $1']],
-  'the braces and options of a copy': [['cp -a ', '{a', ', .'], ['cp -a {', 'a.', '} .'], ['cp -', 'b', ' x .']],
-  'the braces of a path': [['cat {', ',', '']],
-  'the folders of a path': [['H=([a]=b); cat ', '/a', ' ${H[a]}'], ['H=([a]=', 'a/', 'b); cat ${H[a]}'], ['cp -r sub/. .; cat ', 'a/', 'x']],
-};
-// A value of a thousand words that a thousand commands read is more than is followed, not a check that never ends.
-test('a long value that gives many commands their words is refused in time', t => {
-  const c = computer(t);
-  const began = performance.now();
-  // Fewer commands than are followed, so only the limit on a value's words stops it.
-  assert.ok(c.run(['', 'bash', 'work', `P="${'a/b '.repeat(2000)}"; ${'$P; '.repeat(1900)}`]).includes('more loops, commands or moved names than Toolkit follows'));
-  assert.ok(performance.now() - began < 20000);
-  // One that only goes on to other names gives no command its words.
-  assert.equal(c.run(['', 'bash', 'work', `P="${'a/b '.repeat(2000)}"; A=$P; B=$P; C=$P; ls`]), '');
-});
-
-const longLine = ([front, piece, back, , second = '', middle = ''], size) => { const half = size / (second ? 2 : 1); return front + Array.from({ length: Math.floor(half / piece.length) }, (_, at) => piece.replace('#', at)).join('') + middle + (second && second.repeat(Math.floor(half / second.length))) + back; };
-for (const [what, lines] of Object.entries(LONG)) {
-  test(`a long line is read in step with its length: ${what}`, t => {
-    const c = computer(t);
-    for (const line of lines) {
-      const [front, piece, , startSize = 8192, second = ''] = line;
-      const read = hostile.timing(text => c.run(['', 'bash', 'work', text]), size => longLine(line, size), { startSize, maxSize: 1 << 17 });
-      assert.ok(read.ok, `${JSON.stringify(front + piece + second)}: ${read.message}`);
-      t.diagnostic(`${JSON.stringify(front + piece + second)}: ${read.message}`);
-    }
-  });
-}
-
-// Red before (PR 2453): the value was followed once for each time that it is named, so every link of such a chain made the check twice as
-// long, and one of 24 links, some 400 characters, outlasted the hook.
-test('values that each name the one before twice are read in step with their number', t => {
-  const c = computer(t);
-  for (const [list, uses] of [['H=([a]=b); ', 'read S$A; echo "$x/$y"; cat ${H[a]}'], ['H=([a]=b); ', '$A x; echo "$x/$y"; cat ${H[a]}'], ['', 'read S$A; cat $S/x']]) {
-    const read = hostile.timing(text => c.run(['', 'bash', 'work', text]), links => `${list}A0=; ${Array.from({ length: links }, (_, at) => `A${at + 1}=$A${at}$A${at}; `).join('')}${uses.replace('$A', () => `$A${links}`)}`, { startSize: 6, maxSize: 24, minMs: 200 });
-    assert.ok(read.ok, `${list}${uses}: ${read.message}`);
-  }
-});
-
-// Red before on any Node (#2366 row 67): some 80 to 90 plain passes over the text, and 10 to 13 since, as 200 characters are no longer
-// read again for each `${` with no end. That took time in step with the length. Node may run an expression compiled or interpreted,
-// so the slower of the two is asked for here.
-test('a value in braces that never ends costs few passes over the text where Node interprets its expressions', () => {
-  const asks = `const hostile = require(${JSON.stringify(require.resolve('./support/hostile-inputs.cjs'))}), { mayHoldUnreadLanding } = require(${JSON.stringify(require.resolve('../scripts/toolkit-landing-reader.cjs'))});
-    console.log(JSON.stringify(hostile.pace(text => mayHoldUnreadLanding(text), 'cat "' + '\${'.repeat(1 << 16) + '" \${H[a]}', { maxPasses: 30 })));`;
-  const ran = spawnSync(process.execPath, ['--regexp-interpret-all', '-e', asks], { encoding: 'utf8', windowsHide: true, timeout: 60000 });
-  const read = JSON.parse(ran.stdout || JSON.stringify({ ok: false, message: ran.error?.message || ran.stderr }));
-  assert.ok(read.ok, read.message);
-});
-
-// Red before on any Node (#2366 row 67), 13 times for four times the text: Node 24 looks for the ] of an expression first and hides
-// that the text in front of it is read again at every character. Without that shortcut each Node shows it.
-test('a long line is read in step with its length where Node takes no shortcut in its expressions', t => {
-  const asks = `const hostile = require(${JSON.stringify(require.resolve('./support/hostile-inputs.cjs'))}), { computer } = require(${JSON.stringify(require.resolve('./support/toolkit-folder-computer.cjs'))});
-    const after = [], c = computer({ after: one => after.push(one) }), longLine = ${longLine};
-    const reads = ${JSON.stringify(Object.values(LONG).flat())}.map(([front, piece, back, startSize = 8192, second = '', middle]) => ({ line: front + piece + second, ...hostile.timing(text => c.run(['', 'bash', 'work', text]), size => longLine([front, piece, back, startSize, second, middle], size), { startSize, maxSize: 1 << 17 }) }));
-    for (const one of after.reverse()) one();
-    console.log(JSON.stringify(reads.map(({ ok, line, message }) => ({ ok, message: JSON.stringify(line) + ': ' + message }))));`;
-  const ran = spawnSync(process.execPath, ['--no-regexp-optimization', '-e', asks], { encoding: 'utf8', windowsHide: true, timeout: 240000 });
-  const reads = JSON.parse(ran.stdout || JSON.stringify([{ ok: false, message: ran.error?.message || ran.stderr }]));
-  for (const { message } of reads) t.diagnostic(message);
-  assert.deepEqual(reads.filter(({ ok }) => !ok).map(({ message }) => message), []);
-  assert.equal(reads.length, Object.values(LONG).flat().length);
-});
-
-// Red before (PR 2447): the `^` of `[^a]` could be read in two ways, so each made the read twice as long: 40 of them, not 200
-// characters, outlasted the hook, and Codex then ran the line.
-test('a pattern of sed or awk is read in step with its length, whatever stands in its brackets', t => {
-  const c = computer(t);
-  for (const [front, back] of [["sed -n '/..", "/w x' f"], ["sed -n '/a/,/..", "/{p;w x' f"], ["awk '/..", "/ {print > x}' f"], ["awk '/a/ && !/..", "/ || x' f"]]) {
-    for (const piece of ['[^a]', '[^^]', '[[:a:]]', '\\/']) {
-      const read = sizes => { const { ok, message } = hostile.timing(text => c.run(['', 'bash', 'work', text]), pieces => front + piece.repeat(pieces) + back, sizes); assert.ok(ok, `${front + piece}: ${message}`); };
-      read({ startSize: 6, maxSize: 24, minMs: 200 });
-      // A long one too, once a few are known to be quick.
-      if (piece === '[^a]') read({ startSize: 2048, maxSize: 1 << 13 });
-    }
-  }
-});
-
-// Red before (PR 2447): `$abcd` could end after each of its letters, so every such name in the quotes of one item made the read
-// four times as long: 20 of them, some hundred characters, took hours.
-test('a list item that reads many names is read in step with their number', t => {
-  const c = computer(t);
-  const read = hostile.timing(text => c.run(['', 'bash', 'work', text]), names => `H=([k]="${'$abcd'.repeat(names)}"*); cat \${H[k]}`, { startSize: 3, maxSize: 12, minMs: 200 });
-  assert.ok(read.ok, read.message);
 });
