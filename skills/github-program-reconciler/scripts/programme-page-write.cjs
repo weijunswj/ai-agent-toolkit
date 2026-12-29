@@ -439,8 +439,8 @@ class PageRun {
     const found = lines.flatMap(([{ text, key }, side]) => {
       // How often `page` lacks the line, against the page `had`, and the newest edit that took it off so.
       const off = (had, page) => side * (count(had, key) - count(page, key));
-      const step = edits.slice(0, made).findIndex((now, at) => off(edits[at + 1].text, now.text) > 0 && (at === over || this.mine.includes(now.text)));
-      if (step < 0) return [];
+      const step = edits.slice(0, made).findIndex((now, at) => off(edits[at + 1].text, now.text) > 0);
+      if (step < 0 || !(step === over || this.mine.includes(edits[step].text))) return [];
       const [now, then] = edits.slice(step, step + 2), [was, went, back] = side > 0 ? ['on', 'gone', 'Add it again if nobody took it off'] : ['off', 'back', 'Take it off again if nobody put it back'];
       return [body => { const times = off(then.text, body); return times > 0 ? [`Last ${was} the page in the edit of ${then.at} and ${went} with the edit of ${now.at}`, back, `"${text}"${times > 1 ? ` (${times} times)` : ''}`] : null; }];
     });
