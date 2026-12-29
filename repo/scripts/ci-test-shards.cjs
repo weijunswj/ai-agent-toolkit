@@ -132,8 +132,8 @@ const checkoutSteps = (depth) => [
   '          node-version: 22',
 ];
 const CHECKOUT_STEP = checkoutSteps(0);
-// The short jobs (route, issue-closure and validate) read no history, so they fetch only the commit they run:
-// in 5 minutes the whole history does not always come.
+// The route, hook-pack, issue-closure and validate jobs read no history, so they fetch only the commit they
+// run: the whole history does not always come in the time they have.
 const ONE_COMMIT_STEP = checkoutSteps(1);
 
 // Every test and hook-pack job waits for the route job and runs unless the run is cancelled or the
@@ -220,7 +220,7 @@ function hookPackJob(name, runsOn, groups, budgetSeconds) {
     '        pack:',
     ...groups.flatMap((group) => [`          - name: ${hookPackGroupName(group)}`, `            families: ${group}`]),
     '    steps:',
-    ...CHECKOUT_STEP,
+    ...ONE_COMMIT_STEP,
     '',
     '      - name: Install dependencies',
     '        run: npm ci --ignore-scripts',

@@ -1,5 +1,11 @@
 # Toolkit Changelog
 
+## 3.357.22
+
+### Fixed
+
+- **A slow download from GitHub no longer turns the hook packs or the test summary check red:** these CI jobs downloaded the whole history and read none of it. They now fetch only the commit they run, about a fifth of the size. The personal-data checks still read the whole history.
+
 ## 3.357.21
 
 ### Fixed
