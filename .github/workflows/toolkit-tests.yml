@@ -101,6 +101,18 @@ jobs:
       - name: Run test leg
         run: node repo/scripts/run-tests.cjs --shard ${{ matrix.shard }} --os linux --temp-root "${{ runner.temp }}/tests" --summary "${{ runner.temp }}/summary/test-summary-${{ matrix.shard }}-attempt-${{ github.run_attempt }}.json"
 
+      - name: Sum up the Git log
+        if: ${{ !cancelled() }}
+        run: node .github/trace-git.cjs "${{ runner.temp }}/git-log" "${{ github.workspace }}" "${{ runner.temp }}/git-sum/git-${{ matrix.shard }}.txt"
+
+      - name: Upload the Git log
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: git-log-${{ matrix.shard }}
+          path: ${{ runner.temp }}/git-sum/git-${{ matrix.shard }}.txt
+          retention-days: 7
+
       - name: Upload test summary
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -139,6 +151,18 @@ jobs:
 
       - name: Run test leg
         run: node repo/scripts/run-tests.cjs --shard ${{ matrix.shard }} --os windows --temp-root "${{ runner.temp }}/tests" --summary "${{ runner.temp }}/summary/test-summary-${{ matrix.shard }}-attempt-${{ github.run_attempt }}.json"
+
+      - name: Sum up the Git log
+        if: ${{ !cancelled() }}
+        run: node .github/trace-git.cjs "${{ runner.temp }}/git-log" "${{ github.workspace }}" "${{ runner.temp }}/git-sum/git-${{ matrix.shard }}.txt"
+
+      - name: Upload the Git log
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: git-log-${{ matrix.shard }}
+          path: ${{ runner.temp }}/git-sum/git-${{ matrix.shard }}.txt
+          retention-days: 7
 
       - name: Upload test summary
         if: ${{ !cancelled() }}
