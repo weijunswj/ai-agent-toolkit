@@ -3489,7 +3489,8 @@ test('native plugin manifests and hooks are valid and policy-light', () => {
   // The env edit guard, Claude Code only, last (toolkit-claude-env-edit-hook.test.cjs checks what it refuses).
   assert.match(claudeHooks.hooks.PreToolUse[5].hooks[0].command, /toolkit-claude-env-edit-hook\.cjs/);
   // The governance hook in two entries: state-changing tools (held if the hook cannot start) and the rest.
-  for (const index of [2, 3]) assert.match(claudeHooks.hooks.PreToolUse[index].hooks[0].command, /toolkit-governance-hook\.cjs" --event PreToolUse$/);
+  assert.match(claudeHooks.hooks.PreToolUse[2].hooks[0].command, /toolkit-governance-hook\.cjs" --event PreToolUse # If this failed or timed out, run the same call again\.$/);
+  assert.match(claudeHooks.hooks.PreToolUse[3].hooks[0].command, /toolkit-governance-hook\.cjs" --event PreToolUse$/);
   assert.deepEqual([claudeHooks.hooks.PreToolUse[2].hooks[0].onFailure, claudeHooks.hooks.PreToolUse[3].hooks[0].onFailure], ['block', undefined]);
   // A merge reads GitHub one call after another inside the hook's own deadline, so the host stops the
   // hook only well after it, leaving room for its start and answer.

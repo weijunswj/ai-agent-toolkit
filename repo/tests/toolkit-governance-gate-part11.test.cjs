@@ -14,7 +14,10 @@ test('hook wiring: both Claude copies send prompts and tools to the hook, with o
     assert.equal(prompt.timeout, 60, file);
     const [tool, rest, ...others] = hooks.PreToolUse.filter(entry => entry.hooks[0].command.includes('toolkit-governance-hook.cjs'));
     assert.deepEqual(others, [], file);
-    for (const entry of [tool, rest]) assert.equal(entry.hooks[0].command, 'node "${CLAUDE_PLUGIN_ROOT}/repo/scripts/toolkit-governance-hook.cjs" --event PreToolUse', file);
+    const plain = 'node "${CLAUDE_PLUGIN_ROOT}/repo/scripts/toolkit-governance-hook.cjs" --event PreToolUse';
+    // Claude Code shows the command where it refuses for a hook that died, so that entry says what to do then.
+    assert.equal(tool.hooks[0].command, `${plain} # If this failed or timed out, run the same call again.`, file);
+    assert.equal(rest.hooks[0].command, plain, file);
     // Every tool goes to the hook, read-only ones included: the card and the scheduling tools are among them.
     // A hook that cannot start holds only the state-changing tools (onFailure block); the rest pass.
     assert.equal(tool.hooks[0].onFailure, 'block');
