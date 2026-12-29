@@ -18,8 +18,9 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 
-// A plain move as it is written, and any word that may be a move. A path in double quotes holds no value and no command.
-const PLAIN_MOVE = /(?<=^|[;&|\n({]|\b(?:then|do|else)\s)[ \t]*(?:cd|set-location)[ \t]+(?:"([^"$`\n]+)"|'([^'\n]+)'|([\w./:@+,=-]+))[ \t]*(?=$|[;&|\n)])/gi;
+// A plain move as it is written, and any word that may be a move. A path in double quotes holds no value and no command,
+// and ends in no backslash, which keeps the quote open.
+const PLAIN_MOVE = /(?<=^|[;&|\n({]|\b(?:then|do|else)\s)[ \t]*(?:cd|set-location)[ \t]+(?:"([^"$`\n]*[^"$`\n\\])"|'([^'\n]+)'|([\w./:@+,=-]+))[ \t]*(?=$|[;&|\n)])/gi;
 const FULL_PATH = /^(?:[A-Za-z]:[\\/]|\/(?!\/))/;
 const STEP_UP = /(?<!\.)\.\.(?![\w.])/;
 const SYSTEM_PLACE = /[\\/](?:proc|dev)(?![\w.-])(?![\\/]+(?:null|std(?:in|out|err)|tty)(?![\w\\/.-]))/i;

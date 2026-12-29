@@ -108,6 +108,9 @@ test('with the screen gone too, every shell call but a plain git read is held, a
     const [line, other] = await Promise.all([ask(app, at, 'ls', how), ask(app, at, '', { ...how, call: { tool_name: 'Write', tool_input: { file_path: 'x.md', content: 'cd ..' } } })]);
     assert.deepEqual([line.decision, other.decision], ['deny', 'allow'], app);
     assert.match(line.text, /missing or damaged, so the command was not run\. Nothing is known to be wrong with the command: run it again once\./);
+    // Break list of the plain git read: the read itself goes, and none of what looks like one with more in it.
+    const reads = ['git status', 'git status; cat /proc/self/cwd/x', 'git log > x', 'git -C "$S" log', 'git diff --output=x', 'git status && cd ..', 'git log $(cat x)', 'git status\ncd sub', 'git -c core.pager=x log'];
+    assert.deepEqual((await Promise.all(reads.map(read => ask(app, at, read, how)))).map(({ decision }) => decision), reads.map((read, at) => (at ? 'deny' : 'allow')), app);
   }
 });
 
@@ -126,7 +129,7 @@ test('a second try after the check broke off gets the check\'s own answer', asyn
 // By place: lines that meet its condition and must still be held: a plain one, one with a command behind it, one with a second
 // of its kind, and one where something cannot be read. {work}, {home} and {up} are the folders of place().
 const BREAK = {
-  'a plain move to a folder elsewhere': ['cd {work}/uplink; ls', 'cd {work} && cd sub; ls', 'cd {work}; cd {home}; ls', `cd "{work}/a\0b"; ls`, 'cd {work}/..; ls', 'cd "{work}"/../home; ls', 'cd {work} x; ls', 'cd "$PWD"; ls', "cd '{home}/.ai-agent-toolkit/env' && ls", 'cd /proc; cat self/cwd/x', 'cd() { :; }; cd {work}', 'cd; ls', 'cd {work}; popd', '(cd sub; ls)', '$(cd sub)ls', 'if cd sub; then ls; fi', 'c"d" sub; ls', 'c^d sub & type x', 'pushd {work}; ls', 'Set-Location sub; ls'],
+  'a plain move to a folder elsewhere': ['cd {work}/uplink; ls', 'cd {work} && cd sub; ls', 'cd {work}; cd {home}; ls', `cd "{work}/a\0b"; ls`, 'cd {work}/..; ls', 'cd "{work}"/../home; ls', 'cd "{work}\\"; ls', 'cd "{work}\\"; ls "; cd sub; ls', 'cd {work} x; ls', 'cd "$PWD"; ls', "cd '{home}/.ai-agent-toolkit/env' && ls", 'cd /proc; cat self/cwd/x', 'cd() { :; }; cd {work}', 'cd; ls', 'cd {work}; popd', '(cd sub; ls)', '$(cd sub)ls', 'if cd sub; then ls; fi', 'c"d" sub; ls', 'c^d sub & type x', 'pushd {work}; ls', 'Set-Location sub; ls'],
   'a plain device': ['cat /dev/stdin/x', 'cat </dev/null; cat /dev/fd/3', 'cat /dev/null /dev/fd/0', 'cat /dev/nullx', 'cat /dev/null/../fd/3', 'cat "/pro"c/self/cwd/x', 'cat \\\\?\\proc\\x'],
   'a value that nothing in the line gives': ['S="*"; cat $S', 'ls; export S=a*; cat $S; ls', 'S=a T=b*; cat $S $T', "read S <<< '*'; cat $S", "printf -v S '\\x2a'; cat $S", "S[0]='*'; cat $S", "S+=*; cat $S", `bash -c -x 'S=inl*; cat $S'`, `gh api x -f a=b; S='*'; cat $S`, "gh api x -f a=b -H S='*'; cat $S", "set -- '*'; cat $1", 'S[${x[0]}]=*; cat $S'],
   'a name of values that is no place': ['A=ro; cat /p${A}c/self/cwd/x', 'A=/p; B=roc; cat $A$B/self/cwd/x; ls', 'X=.; Y=$X$X; cat /usr/$Y/x', 'X=proc; cat /$X/self/cwd/x', 'for A in ro; do cat /p${A}c/self/cwd/x; done', 'X=/usr/.; cat ${X}./x', 'export Y=/de Z=v/fd; cat "$Y$Z"/3'],
