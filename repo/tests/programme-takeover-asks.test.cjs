@@ -500,7 +500,7 @@ test('the live-lane setting this computer already holds limits the starts a take
   const done = fx.takeover([], { deps: { settingsHome } });
   assert.equal(done.error, null, done.error?.message);
   // The done line may be posted, so it says that lanes limit the starts and never how many the owner allows.
-  assert.match(done.result.done_line, /9 free \(fewer live lanes are free\): #510, #511 can start once every step of the takeover is settled/);
+  assert.match(done.result.done_line, /; free lanes: some: #510, #511 can start once every step of the takeover is settled/);
   assert.doesNotMatch(done.result.done_line, /2 live|two lanes/);
 });
 
