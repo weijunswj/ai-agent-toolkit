@@ -26,9 +26,8 @@ const SYSTEM_PLACE = /[\\/](?:proc|dev)(?![\w.-])(?![\\/]+(?:null|std(?:in|out|e
 const READS_VALUE = /\$[\w{@*]/;
 // A wildcard as it stands, or as `printf` and `$'...'` may be given it by its number.
 const WILDCARD = /[*?[]|\\(?:[xuU]|0|[1-7][0-7])/;
-// What gives a value in the line itself: a word that sets one, or a setting, but not behind an option (`-f name=x`),
-// other than a shell's `-c`.
-const GIVES_VALUE = /(?<![\w.$-])(?:export|declare|typeset|local|readonly|read|mapfile|readarray|printf|getopts|set|let)(?![\w.=-])|(?:^|[\s;&|({`"'])(?=[A-Za-z_])(?<!(?![ \t]--?[\w-]*c[ \t])[ \t]--?[\w-]+[ \t]+["']?)[A-Za-z_]\w*(?:\+?=|\[[^\][\n]*(?:\]\+?=|\[))/i;
+// What gives a value in the line itself: a word that sets one, or a setting, but not a field of `gh api` (`-f name=x`).
+const GIVES_VALUE = /(?<![\w.$-])(?:export|declare|typeset|local|readonly|read|mapfile|readarray|printf|getopts|set|let)(?![\w.=-])|(?:^|[\s;&|({`"'])(?=[A-Za-z_])(?<![ \t](?:-[fF]|--(?:raw-)?field)[ \t]+["']?)[A-Za-z_]\w*(?:\+?=|\[[^\][\n]*(?:\]\+?=|\[))/i;
 // Whether a word in it may come to name a system place or a step up by the values it is put together from (`/p${x}c`, `$x.`,
 // `$x$y`, or `/$x` beside a plain `proc`).
 const READ = /\$\{\w+\}|\$\w+/g;
@@ -41,7 +40,7 @@ function joinsPlace(text) {
     return reads > 0 && PIECES.test(rest) && (reads > 1 || rest !== '');
   });
 }
-const BRINGS = /(?<![\w.$-])(?:ln|mv|cp|rsync|mklink|junction|symboliclink)(?![\w.=-])/i;
+const BRINGS = /(?<![\w.$-])(?:ln|mv|cp|rsync|mklink|junction|symboliclink)(?:\.exe)?(?![\w.=-])/i;
 // Toolkit's folder by its name, and what may send a command there unseen once it is named: a shell that reads its script
 // from a file, words read as a command, and a setting or another name that a move goes by.
 const NAMED = /\.ai-agent-toolkit(?![\w.-])/i;
@@ -56,7 +55,7 @@ const SIGNS = Object.freeze([
   // A value given in the line beside a wildcard, which it may hold.
   text => READS_VALUE.test(text) && WILDCARD.test(text) && GIVES_VALUE.test(text),
   // What brings a link, beside another command that may go through it.
-  text => BRINGS.test(text) && /[;&|\n]/.test(text.trim()),
+  text => BRINGS.test(text) && /[;&|\n(`]/.test(text.trim()),
   // Toolkit's folder named beside what may send a command there.
   text => NAMED.test(text) && SENDS.test(text),
 ]);
@@ -128,9 +127,6 @@ function mayReach(text, { spelled }) {
   return [...new Set(readings)].some(reading => SIGNS.some(sign => sign(reading)));
 }
 
-// The shell tools' names (SHELL_TOOL_NAMES in toolkit-shell-call.cjs, written out since that file may be what failed).
-const SHELL_TOOLS = Object.freeze(['Bash', 'PowerShell', 'Monitor', 'mcp__terminal__run_in_terminal', 'exec_command', 'shell', 'local_shell']);
-
 const strings = value => (typeof value === 'string' ? [value] : value && typeof value === 'object' ? Object.values(value).flatMap(strings) : []);
 // The line of a shell call: its command, else every text of the call.
 function lineOf(input) {
@@ -145,10 +141,10 @@ const BROKE_OFF = 'Toolkit: the check of which folder this command reaches broke
 const callMayReach = (input, spelled) => startsInside(input) || mayReach(lineOf(input), { spelled });
 
 // The answer of a hook whose folder check gave none: { deny }, or null for a call that is no shell call or cannot reach
-// Toolkit's folder unseen. A call that cannot be read here is held.
-function brokeOff(input, spelled) {
-  if (!SHELL_TOOLS.includes(input?.tool_name)) return null;
+// Toolkit's folder unseen. `shellTools` holds the names of the app's shell tools. A call that cannot be read here is held.
+function brokeOff(input, { shellTools, spelled }) {
+  if (!shellTools.has(input?.tool_name)) return null;
   try { return callMayReach(input, spelled) ? { deny: BROKE_OFF } : null; } catch { return { deny: BROKE_OFF }; }
 }
 
-module.exports = Object.freeze({ BROKE_OFF, SHELL_TOOLS, brokeOff, callMayReach, mayReach, shellFolder, startsInside });
+module.exports = Object.freeze({ BROKE_OFF, brokeOff, callMayReach, mayReach, shellFolder, startsInside });

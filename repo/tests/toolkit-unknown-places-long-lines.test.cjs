@@ -99,6 +99,8 @@ test('a long command in two loops takes few passes over the line for each way', 
     ['equal words that are printed', inLoops('', `echo ${`${'$a$b'.repeat(40)} `.repeat(50)}`), 700],
     ['the names that a command reads', inLoops("W='x*'; ", `cat $a/$b ${"''".repeat(1 << 15)}`), 140],
     ['a value with many signs that hold no wildcard', inLoops('', `export S="$a$b ${'$?'.repeat(1 << 13)}"`, '; cat $S'), 1100],
+    // Some 200 to 300. PR 2464 took it from some 500 to 700 to 850 (row 89).
+    ['a value of many words', inLoops('', `export S="$a$b ${'w '.repeat(1 << 14)}"`, '; cat $S'), 500],
     ['a name that is counted', inLoops('S=sub; ', `echo $a$b ${'S['.repeat(1 << 13)}]`, '; cd $S'), 240],
     ['the inputs of a block', inLoops('', `{ read S; } <<<$a$b ${'<<<a '.repeat(1500)}`, '; cat $S/x'), 850],
   ]) {
@@ -106,6 +108,39 @@ test('a long command in two loops takes few passes over the line for each way', 
     assert.ok(read.ok, `${what}: ${read.message}`);
     t.diagnostic(`${what}: ${read.message}`);
   }
+});
+
+// Red before (#2366 row 79): the values were joined whatever their length, so some hundred characters filled the memory, and the hook
+// ended with no answer. Now the length is counted before anything is joined. By each way that a line makes a value longer:
+// one name again and again, a chain of names, `export`, a sign that adds, braces, a keyed list, `printf -v`, a loop and one word.
+const doubled = (links, behind) => `A0=a; ${many(links, at => `A${at + 1}=$A${at}$A${at};`)} ${behind}`;
+const LONGER = {
+  'one name of four reads': `a=aaaaaaaa; ${'a=$a$a$a$a; '.repeat(12)}cat /proc/self/cwd/x`,
+  'one name, and nothing else behind it': `a=aaaaaaaa; ${'a=$a$a$a$a; '.repeat(12)}ls`,
+  'one name of five reads': `a=aaaaaaaa; ${'a=$a$a$a$a$a; '.repeat(10)}cat /proc/self/cwd/x`,
+  'a chain of names': doubled(29, 'read S$A29; ls'),
+  'a chain of 200 names': doubled(200, 'ls'),
+  'the first link past the limit': doubled(21, 'ls'),
+  export: `export A=aaaaaaaa; ${'export A=$A$A$A$A; '.repeat(12)}ls`,
+  'a sign that adds': `a=aaaaaaaa; ${'a+=$a$a$a$a; '.repeat(12)}ls`,
+  braces: `a=aaaaaaaa; ${'a=${a}${a}${a}${a}; '.repeat(12)}ls`,
+  'an item of a list': doubled(18, 'H=([k]="$A18$A18$A18$A18$A18"); cat ${H[k]}'),
+  'printf -v': doubled(29, 'printf -v S %s "$A29"; cat $S'),
+  'a loop around it': doubled(29, 'for i in 1 2; do cd sub; ls $A29; done'),
+  'the list of a loop': doubled(29, 'for i in $A29; do ls $i; done'),
+  'many reads in one value': `a=${'x'.repeat(30000)}; b=${'$a'.repeat(30000)}; ls`,
+};
+test('red-first (#2366 row 79): a value that grows past the longest line is refused before it is joined, in under a second', t => {
+  const c = computer(t);
+  for (const tool of ['bash', 'codex']) for (const [what, line] of Object.entries(LONGER)) {
+    // The best of three, so that a computer busy with something else for a moment does not count.
+    const times = [1, 2, 3].map(() => { const began = performance.now(); assert.match(c.run(['', tool, 'work', line]), /This line is too long for Toolkit to follow once its values are put in/, `${what}, ${tool}`); return performance.now() - began; });
+    assert.ok(Math.min(...times) < 1000, `${what}, ${tool}: ${times.map(Math.round)} ms`);
+    t.diagnostic(`${what}, ${tool}: ${Math.round(Math.min(...times))} ms`);
+  }
+  // Below the limit a line is answered as before: this value has 524,288 characters.
+  assert.equal(c.run(['', 'bash', 'work', doubled(19, 'ls')]), '');
+  assert.match(c.run(['', 'bash', 'work', doubled(19, 'cat /proc/self/cwd/x')]), /goes through a system path/);
 });
 
 // The place of a closing sign, and that nothing stands behind it, are kept for all starts in front of it (#2366 rows 68 and 69). These are

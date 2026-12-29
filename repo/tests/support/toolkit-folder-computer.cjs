@@ -1,13 +1,17 @@
 'use strict';
 
 // The temporary computer that the tests of the merge hold's folder check ask about a command, one per host
-// and shell. Every command is made up; nothing is run.
+// and shell. Every command is made up; nothing is run. Each line that the check refuses is also asked of what holds a line
+// when the check breaks off (toolkit-folder-screen.cjs, and the merge hold's own screen), which may never let it go.
 
+const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 
 const hold = require('../../scripts/toolkit-merge-hold.cjs');
+const screen = require('../../scripts/toolkit-folder-screen.cjs');
+const { spellingReadings } = require('../../scripts/toolkit-shell-call.cjs');
 
 const slashed = folder => folder.replaceAll('\\', '/');
 
@@ -43,7 +47,13 @@ function computer(t) {
   if (process.platform !== 'win32') fs.symlinkSync(home, path.join(work, 'sub', 'up >&1 x'));
   const options = { closureGuard: { checkPullRequest: () => ({ status: 'allowed' }) }, environment: {},
     registryOptions: { registryPath: path.join(toolkit, 'user-state', 'repository-governance.v1.json'), testOnly: true, home } };
-  const ask = (input, host) => hold.decide(input, { ...options, host })?.deny || '';
+  const ask = (input, host) => {
+    const says = hold.decide(input, { ...options, host })?.deny || '';
+    const line = input.tool_input.command ?? input.tool_input.cmd;
+    // A line refused only for its size reaches nothing, and a long one is asked for its time.
+    if (says && line.length < 5000 && !says.includes('more loops, commands or moved names than')) assert.ok(hold.mayMerge(input) || screen.callMayReach(input, spellingReadings), `refused here, but it would run if the check broke off: ${line}`);
+    return says;
+  };
   const names = { '{checkout}': slashed(checkout), '{toolkit}': slashed(toolkit), '{work}': slashed(work), '{home}': slashed(home) };
   const filled = text => text.replace(/\{\w+\}/g, name => names[name] ?? name);
   const tools = {

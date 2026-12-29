@@ -647,8 +647,10 @@ function mergeDecision(input, options = {}) {
 // The merge hold's folder check failed with it, so a shell call that may reach Toolkit's own folder is refused
 // (toolkit-folder-screen.cjs); when that file cannot load either, each shell call but a plain git read is.
 function folderBrokeOff(input) {
-  try { return require('./toolkit-folder-screen.cjs').brokeOff(input, spellingReadings); } catch { return typeof input?.tool_input?.command === 'string' && !plainRead(input) ? { deny: FOLDER_CHECK_DAMAGED } : null; }
+  try { return require('./toolkit-folder-screen.cjs').brokeOff(input, { shellTools: SHELL_TOOL_NAMES, spelled: spellingReadings }); } catch { return SHELL_TOOL_NAMES.has(input?.tool_name) && !plainRead(input) ? { deny: FOLDER_CHECK_DAMAGED } : null; }
 }
+// Claude Code's shell tools (SHELL_TOOL_NAMES in toolkit-shell-call.cjs), written out since that file may be what failed.
+const SHELL_TOOL_NAMES = new Set(['Bash', 'PowerShell', 'Monitor', 'mcp__terminal__run_in_terminal']);
 const FOLDER_CHECK_DAMAGED = 'Toolkit: files of the check of which folder a command reaches are missing or damaged, so the command was not run. Nothing is known to be wrong with the command: run it again once. If it is held again, repair Toolkit: update or reinstall its plugin in this app.';
 const MERGE_CHECK_FAILED = 'Toolkit: the merge check failed, so this merge or push is refused. Retry it; if this repeats, run `setup toolkit` to repair the Toolkit plugin.';
 // The screen when the merge hold cannot load: the call's text names merge or push, as written or as
@@ -881,4 +883,4 @@ function main(argv = process.argv.slice(2), stdin = () => fs.readFileSync(0, 'ut
 
 if (require.main === module) process.exitCode = main(undefined, undefined, { processStart: true });
 
-module.exports = Object.freeze({ CHECK_MS, EVENTS, PRE_TOOL_DEADLINE_MS, OTHER_EVENT_DEADLINE_MS, eventDeadlineMs, ASKING_LINE, CLOUD_LINE, NEVER_OWNER, STATE_CHANGING_TOOLS, TREE_MOVING, exportHostSession, hostAllow, respond, main });
+module.exports = Object.freeze({ CHECK_MS, EVENTS, PRE_TOOL_DEADLINE_MS, OTHER_EVENT_DEADLINE_MS, eventDeadlineMs, ASKING_LINE, CLOUD_LINE, NEVER_OWNER, SHELL_TOOL_NAMES, STATE_CHANGING_TOOLS, TREE_MOVING, exportHostSession, hostAllow, respond, main });

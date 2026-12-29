@@ -57,7 +57,7 @@ const EVENTS = Object.freeze(['PreToolUse', 'PostToolUse', 'PostToolUseFailure',
 // host-session variable the app sets.
 const DESKTOP_SELF = 'local_00000000-0000-4000-8000-000000000001';
 const STATUSES = Object.freeze(['pass', 'known-bad']);
-const FAULTS = Object.freeze(['deleted-plugin-root', 'remove-file', 'throw-module', 'empty-module', 'zero-file', 'stall-module', 'bad-json', 'empty-input', 'next-release']);
+const FAULTS = Object.freeze(['deleted-plugin-root', 'remove-file', 'throw-module', 'empty-module', 'zero-file', 'stall-module', 'end-module', 'bad-json', 'empty-input', 'next-release']);
 // The line a next-release copy adds to its governed rules, so a row can see which copy's rules it got.
 const NEXT_RELEASE_LINE = 'Hook pack next release: this line exists only in the moved copy.';
 const GOVERNANCE = Object.freeze(['enabled', 'disabled', 'undecided', 'none']);
@@ -78,6 +78,7 @@ const ID = /^[A-Z][A-Za-z0-9._-]*$/;
 // The plugin content the hooks can reach: both host manifests, the scripts and contracts, the skill scripts
 // the hook modules load, and the CHANGELOG every installed copy ships (the turn-end check's neededRelease).
 const PLUGIN_PATHS = Object.freeze(['.claude-plugin', '.codex-plugin', 'repo/scripts', 'repo/contracts', 'repo/docs/CHANGELOG.md', 'skills', 'package.json']);
+const SLOW_COMPUTER = path.join(ROOT, 'repo', 'tests', 'support', 'slow-computer.cjs').replace(/\\/g, '/');
 const HOOKS_JSON = Object.freeze({ claude: '.claude-plugin/hooks/hooks.json', codex: '.codex-plugin/hooks/hooks.json' });
 const ROOT_VARIABLE = Object.freeze({ claude: '${CLAUDE_PLUGIN_ROOT}', codex: '${PLUGIN_ROOT}' });
 // Each hook keeps its own timeout, as the hosts do, on a stall-module row too: a hook that runs a
@@ -155,7 +156,8 @@ function rowErrors(row) {
     if (!FAULTS.includes(row.fault?.type)) errors.push(`fault.type must be one of ${FAULTS.join(', ')}`);
     else if (['remove-file', 'empty-module', 'zero-file'].includes(row.fault.type)) {
       if (typeof row.fault.file !== 'string' || !/^repo\/(?:scripts|contracts\/[a-z-]+)\/[A-Za-z0-9._-]+$/.test(row.fault.file)) errors.push('this fault names a file under repo/scripts or in a folder of repo/contracts');
-    } else if (['throw-module', 'stall-module'].includes(row.fault.type) && (typeof row.fault.file !== 'string' || !/^repo\/scripts\/[A-Za-z0-9._-]+$/.test(row.fault.file))) errors.push('this fault names a file under repo/scripts');
+    } else if (['throw-module', 'stall-module', 'end-module'].includes(row.fault.type) && (typeof row.fault.file !== 'string' || !/^repo\/scripts\/[A-Za-z0-9._-]+$/.test(row.fault.file))) errors.push('this fault names a file under repo/scripts');
+    if (row.fault?.late !== undefined && (row.fault.type !== 'stall-module' || typeof row.fault.late?.script !== 'string' || !Number.isInteger(row.fault.late.ms) || row.fault.late.ms < 1 || row.fault.late.ms > 115000)) errors.push('fault.late goes with stall-module: { script, ms }, with ms from 1 to 115000');
   }
   errors.push(...fixtureErrors(row.fixture));
   if (row.steps !== undefined) {
@@ -504,7 +506,7 @@ class PluginRoots {
     if (!fault) return this.#base;
     if (fault.type === 'deleted-plugin-root') return path.join(this.#dir, 'deleted-version');
     if (fault.type === 'next-release') return this.#nextRelease();
-    if (!['remove-file', 'throw-module', 'empty-module', 'zero-file', 'stall-module'].includes(fault.type)) return this.#base;
+    if (!['remove-file', 'throw-module', 'empty-module', 'zero-file', 'stall-module', 'end-module'].includes(fault.type)) return this.#base;
     const key = `${fault.type}:${fault.file}`;
     if (this.#faulted.has(key)) return this.#faulted.get(key);
     const copy = path.join(this.#dir, `fault-${this.#faulted.size + 1}`);
@@ -512,6 +514,8 @@ class PluginRoots {
     const file = path.join(copy, ...fault.file.split('/'));
     if (fault.type === 'remove-file') fs.rmSync(file, { force: true });
     else if (fault.type === 'throw-module') fs.writeFileSync(file, "'use strict';\nthrow new Error('hook pack fault: this module throws when loaded');\n");
+    // The process ends at once with no answer, as Node ends one that runs out of memory.
+    else if (fault.type === 'end-module') fs.writeFileSync(file, "'use strict';\nprocess.abort(); // hook pack fault: this module ends the process\n");
     // A 0-byte file, as a module can look while an update rewrites it: it loads with no exports.
     else if (fault.type === 'empty-module') fs.writeFileSync(file, '');
     // Its length kept and every byte zero, as a power cut can leave a file whose text never reached the disk.
@@ -1393,6 +1397,8 @@ async function runOnHost(row, host, fixture, roots, start) {
   const env = { ...fixture.env, ...(host === 'claude' ? { CLAUDE_PLUGIN_ROOT: pluginRoot, CLAUDE_PROJECT_DIR: fixture.work, CLAUDE_CODE_CHILD_SESSION: '1' } : { PLUGIN_ROOT: pluginRoot }) };
   // Event-local fixture values only: no real session variable is read or carried between steps.
   if (row.host_session !== undefined) env.TOOLKIT_HOST_SESSION = row.host_session === 'matching' ? payload.session_id : row.host_session === 'empty' ? '' : 'different-fixture-session';
+  // One hook's process is this much older than it is, so its own time limit comes without the wait.
+  if (row.fault?.late) Object.assign(env, { SLOW_ONLY: row.fault.late.script, SLOW_LATE_MS: String(row.fault.late.ms), NODE_OPTIONS: [env.NODE_OPTIONS, `--require "${SLOW_COMPUTER}"`].filter(Boolean).join(' ') });
   const decisionFile = path.join(fixture.home, '.ai-agent-toolkit', 'user-state', 'repository-governance.v1.json');
   const oldDecision = fs.existsSync(decisionFile) ? fs.readFileSync(decisionFile, 'utf8') : null;
   const before = fixture.snapshot();

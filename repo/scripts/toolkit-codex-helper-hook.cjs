@@ -135,7 +135,7 @@ function mergeDecision(input, options = {}) {
 // The merge hold's folder check failed with it, so a shell call that may reach Toolkit's own folder is refused
 // (toolkit-folder-screen.cjs); when that file cannot load either, each shell call but a plain git read is.
 function folderBrokeOff(input) {
-  try { return require('./toolkit-folder-screen.cjs').brokeOff(input, spellingReadings); } catch { return SHELL_TOOL_NAMES.has(input?.tool_name) && !plainRead(input) ? { deny: FOLDER_CHECK_DAMAGED } : null; }
+  try { return require('./toolkit-folder-screen.cjs').brokeOff(input, { shellTools: SHELL_TOOL_NAMES, spelled: spellingReadings }); } catch { return SHELL_TOOL_NAMES.has(input?.tool_name) && !plainRead(input) ? { deny: FOLDER_CHECK_DAMAGED } : null; }
 }
 const FOLDER_CHECK_DAMAGED = 'Toolkit: files of the check of which folder a command reaches are missing or damaged, so the command was not run. Nothing is known to be wrong with the command: run it again once. If it is held again, repair Toolkit: update or reinstall its plugin in this app.';
 
@@ -300,7 +300,8 @@ function deny(reason) {
 // flagged call.
 const CHILD_FLAG = '--decide-child';
 const LOAD_MS = 20000;
-// Under the 120-second hook timeout, with room for the 90-second GitHub deadline (CODEX_DEADLINE_MS).
+// Under the 120-second hook timeout, which counts from the start of this process, as this does; with room for the 90-second
+// GitHub deadline (CODEX_DEADLINE_MS).
 const ANSWER_MS = 110000;
 // The shell reader's shell tool names (toolkit-shell-call.cjs SHELL_TOOL_NAMES) that reach this hook
 // (hooks.json), written out because that module may be what stalls: `mcp__terminal__run_in_terminal`
@@ -690,10 +691,10 @@ function flagged(input) {
   if (text.includes('^')) readings.push(text.replace(/\^/g, ''));
   return filledLanding(readings) || readings.some((reading) => FLAGGED.some((screen) => screen(reading)) || HOLD_ROUTES.some((route) => route(reading))) || mayReachToolkit(input);
 }
-const stalledReason = (cause) => `Toolkit could not check this call (${cause}), so it refused it: its checks guard commits, pushes, pull requests, merges, issue closes, Toolkit's own folder and new coding-agent sessions. Retry it; if this repeats, open Codex in a folder outside any git repository and say \`setup toolkit\` to repair the installed hooks. ${NEVER_OWNER}`;
+const stalledReason = (cause) => `Toolkit could not check this call (${cause}), so it refused it: its checks guard commits, pushes, pull requests, merges, issue closes, Toolkit's own folder and new coding-agent sessions. Retry it; if this repeats, do the same work in smaller commands, or open Codex in a folder outside any git repository and say \`setup toolkit\` to repair the installed hooks. ${NEVER_OWNER}`;
 
 // Runs decide in this script's own node process: { output } from its answer, or { stalled: cause }
-// when it did not load its checks within `loadMs`, did not answer within `answerMs`, or gave no answer
+// when it did not load its checks within `loadMs`, did not answer by `answerMs` from this process's start, or gave no answer
 // that can be read. The process writes `loaded` once its checks have loaded, then its answer as JSON.
 function decideInOwnProcess(raw, { loadMs = LOAD_MS, answerMs = ANSWER_MS } = {}) {
   return new Promise((resolve) => {
@@ -704,7 +705,7 @@ function decideInOwnProcess(raw, { loadMs = LOAD_MS, answerMs = ANSWER_MS } = {}
     let settled = false;
     const finish = (result) => { if (settled) return; settled = true; clearTimeout(load); clearTimeout(answer); try { child.kill('SIGKILL'); } catch { /* already gone */ } resolve(result); };
     const load = setTimeout(() => finish({ stalled: `the check did not load within ${loadMs / 1000} seconds` }), loadMs);
-    const answer = setTimeout(() => finish({ stalled: `the check did not finish within ${Math.round(answerMs / 1000)} seconds` }), answerMs);
+    const answer = setTimeout(() => finish({ stalled: `the check did not finish within ${Math.round(answerMs / 1000)} seconds` }), Math.max(0, answerMs - performance.now()));
     child.stdout.setEncoding('utf8');
     child.stdout.on('data', (chunk) => { out += chunk; if (/^loaded\n/.test(out)) clearTimeout(load); });
     child.on('error', (error) => finish({ stalled: `the check could not start (${error?.code || 'error'})` }));
