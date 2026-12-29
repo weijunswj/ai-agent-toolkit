@@ -19,6 +19,7 @@ const read = (rel) => fs.readFileSync(path.join(ROOT, ...rel.split('/')), 'utf8'
 // LF, as the render reads it: a Windows checkout gives CRLF, which the fixture edits below would miss.
 const TEMPLATE = read(render.TEMPLATE_REL).replace(/\r\n/g, '\n');
 const COMMIT = '0123456789abcdef0123456789abcdef01234567';
+const LIMIT = `${render.FETCH_LIMIT.join('\n')}\n`;
 const SETUP_USES = '        uses: ./.github/actions/toolkit-test-setup\n';
 
 function sink() {
@@ -89,8 +90,9 @@ test('a governed copy checks out the Toolkit at its pinned commit after every ch
   const jobs = ['route', 'tests-linux', 'tests-windows', 'tests-gate', 'tests'];
   for (const job of jobs) {
     const text = jobText(pinned, job);
-    assert.ok(text.includes(`          persist-credentials: false\n\n      - name: Check out the Toolkit\n        uses: actions/checkout@`), job);
-    assert.ok(text.includes(`          repository: weijunswj/ai-agent-toolkit\n          ref: ${COMMIT}\n          path: .toolkit\n          persist-credentials: false\n`), job);
+    assert.ok(text.includes(`${LIMIT}\n      - name: Check out the Toolkit\n        uses: actions/checkout@`), job);
+    assert.ok(text.includes(`          repository: weijunswj/ai-agent-toolkit\n          ref: ${COMMIT}\n          path: .toolkit\n          persist-credentials: false\n${LIMIT}`), job);
+    assert.equal(count(text, `          fetch-depth: ${['route', 'tests-gate', 'tests'].includes(job) ? 1 : 0}\n`), 1, job);
   }
   assert.equal(count(pinned, 'Check out the Toolkit'), jobs.length);
   assert.doesNotMatch(pinned, /node repo\/scripts\//, 'every engine command runs the pinned Toolkit');
@@ -99,8 +101,9 @@ test('a governed copy checks out the Toolkit at its pinned commit after every ch
   assert.throws(() => render.render(TEMPLATE, testConfig(), { commit: 'main', pinned: true }), /full 40-character SHA/);
   assert.throws(() => render.renderBody(TEMPLATE, testConfig(), 'abc'), /full 40-character SHA/);
   // A template whose checkout steps changed shape stops a pinned render instead of missing a job.
-  const odd = TEMPLATE.replace('          fetch-depth: 0\n          persist-credentials: false\n', '          fetch-depth: 1\n          persist-credentials: false\n');
+  const odd = TEMPLATE.replace('          fetch-depth: 0\n          persist-credentials: false\n', '          fetch-depth: 2\n          persist-credentials: false\n');
   assert.notEqual(odd, TEMPLATE);
+  assert.throws(() => render.render(TEMPLATE.replace(LIMIT, ''), testConfig(), { commit: COMMIT, pinned: true }), /checkout steps changed shape/, 'a checkout without the limit');
   assert.throws(() => render.render(odd, testConfig(), { commit: COMMIT, pinned: true }), /checkout steps changed shape/);
 });
 

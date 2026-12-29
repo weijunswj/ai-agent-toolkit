@@ -60,6 +60,23 @@ const FORBIDDEN = Object.freeze([
 
 class RenderError extends Error {}
 
+// Two things keep a short job alive when GitHub sends slowly, and neither does the other's part.
+// This limit, at the end of every checkout step, is for a fetch that brings nothing: it does not end by
+// itself, and actions/checkout tries again only after an error, so Git ends one that brings under 1000
+// bytes a second for 60 seconds. Three such tries and the two waits (20 seconds at most) take 220 seconds,
+// or about 240 when each stops half way, which fit in a job of 5 minutes. The lines sit on the step, not
+// on the job, so no test and no push gets them. A fetch that is slow but brings something is never ended: it fits in its job
+// because a job that reads no history fetches one commit (ONE_COMMIT_JOBS), a fifth of the whole history. A
+// higher speed here would end fetches that finish, and the next try can be as slow. All commits without their
+// old files (filter: blob:none) are no way out: the files then come after the fetch, in a step the action
+// never tries again, and an old one when a command reads it, by then without the sign-in.
+const FETCH_LIMIT = Object.freeze(['        env:', '          GIT_HTTP_LOW_SPEED_LIMIT: 1000', '          GIT_HTTP_LOW_SPEED_TIME: 60']);
+// The jobs of the template that fetch only the commit they run: their commands read no history (the light or
+// full choice and the legs come from GitHub, and tests-gate only lists the files of the commit). The jobs that
+// run a repository's tests get the whole history, depth 0, since a test may read it.
+const ONE_COMMIT_JOBS = Object.freeze(['route', 'tests-gate', 'tests']);
+const checkoutStep = (checkout, depth) => ['      - name: Checkout', `        uses: ${checkout}`, '        with:', `          fetch-depth: ${depth}`, '          persist-credentials: false', ...FETCH_LIMIT];
+
 // One pinned action line of a job step: the action, a full commit SHA and its version comment.
 const PINNED_USES = /^( {8}uses: [A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+@)[0-9a-f]{40} # v\d+\.\d+\.\d+$/;
 
@@ -121,12 +138,16 @@ function renderBody(template, config, toolkit = null) {
   text = replacePlaceholder(text, 'secrets', secretsText(config.secrets));
   if (toolkit !== null) {
     const checkout = checkoutPin(text);
-    const checkoutStep = `      - name: Checkout\n        uses: ${checkout}\n        with:\n          fetch-depth: 0\n          persist-credentials: false\n`;
-    const checkouts = checkout ? text.split(checkoutStep).length - 1 : 0;
-    const jobs = (text.slice(text.indexOf('\njobs:\n')).match(/^ {2}[a-z-]+:\n/gm) || []).length;
-    if (!checkouts || checkouts !== jobs) throw new RenderError('the template\'s checkout steps changed shape; the render needs an update.');
-    const toolkitCheckout = `      - name: Check out the Toolkit\n        uses: ${checkout}\n        with:\n          repository: ${TOOLKIT_REPOSITORY}\n          ref: ${toolkit}\n          path: ${TOOLKIT_PATH}\n          persist-credentials: false\n`;
-    text = text.split(checkoutStep).join(`${checkoutStep}\n${toolkitCheckout}`);
+    const start = text.indexOf('\njobs:\n') + 1;
+    const [head, ...jobs] = text.slice(start).split(/^(?= {2}[A-Za-z0-9_-]+:\n)/m);
+    // A job whose name is written in any other way would be read as a part of the job before it.
+    const lines = text.slice(start).split('\n').slice(1).filter((line) => !/^\s*(?:#|$)/.test(line));
+    const named = (line) => /^ {2}[A-Za-z0-9_-]+:$/.test(line);
+    const allNamed = named(lines[0]) && lines.every((line) => named(line) || line.startsWith('   '));
+    const steps = jobs.map((job) => `${checkoutStep(checkout, ONE_COMMIT_JOBS.includes(/[^ :]+/.exec(job)[0]) ? 1 : 0).join('\n')}\n`);
+    if (!checkout || !start || !allNamed || jobs.some((job, index) => job.split(steps[index]).length !== 2 || job.split('actions/checkout').length !== 2)) throw new RenderError('the template\'s checkout steps changed shape; the render needs an update.');
+    const toolkitCheckout = `      - name: Check out the Toolkit\n        uses: ${checkout}\n        with:\n          repository: ${TOOLKIT_REPOSITORY}\n          ref: ${toolkit}\n          path: ${TOOLKIT_PATH}\n          persist-credentials: false\n${FETCH_LIMIT.join('\n')}\n`;
+    text = text.slice(0, start) + head + jobs.map((job, index) => job.replace(steps[index], () => `${steps[index]}\n${toolkitCheckout}`)).join('');
     text = text.replace(/node repo\/scripts\//g, `node ${TOOLKIT_PATH}/repo/scripts/`);
   }
   if (/#toolkit-tests:/.test(text)) throw new RenderError('the template has a placeholder the render does not know.');
@@ -227,4 +248,4 @@ function main(argv = process.argv.slice(2), { root = ROOT, out = process.stdout,
 
 if (require.main === module) process.exitCode = main();
 
-module.exports = Object.freeze({ FORBIDDEN, ID, LAYOUT, RenderError, SETUP_ACTION_REL, TEMPLATE_REL, WORKFLOW_REL, checkoutErrors, forbiddenErrors, main, render, renderBody, setupActionErrors, withPinUpdatesAccepted, workflowErrors });
+module.exports = Object.freeze({ FETCH_LIMIT, FORBIDDEN, ID, LAYOUT, RenderError, SETUP_ACTION_REL, TEMPLATE_REL, WORKFLOW_REL, checkoutErrors, checkoutStep, forbiddenErrors, main, render, renderBody, setupActionErrors, withPinUpdatesAccepted, workflowErrors });
