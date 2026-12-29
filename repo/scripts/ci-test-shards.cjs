@@ -123,18 +123,18 @@ const LEGS_COMMAND = 'node repo/scripts/ci-validate-route.cjs legs validate';
 const PLAIN_GATE_COMMAND = /^node repo\/scripts\/[A-Za-z0-9._-]+\.cjs( [A-Za-z0-9._=\/-]+)*$/;
 const { FORBIDDEN, withPinUpdatesAccepted } = testsWorkflow;
 
-const CHECKOUT_STEP = [
-  '      - name: Checkout',
-  '        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1',
-  '        with:',
-  '          fetch-depth: 0',
-  '          persist-credentials: false',
+const checkoutSteps = (depth) => [
+  ...testsWorkflow.checkoutStep('actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1', depth),
   '',
   '      - name: Set up Node',
   '        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0',
   '        with:',
   '          node-version: 22',
 ];
+const CHECKOUT_STEP = checkoutSteps(0);
+// The short jobs (route, issue-closure and validate) read no history, so they fetch only the commit they run:
+// in 5 minutes the whole history does not always come.
+const ONE_COMMIT_STEP = checkoutSteps(1);
 
 // Every test and hook-pack job waits for the route job and runs unless the run is cancelled or the
 // route job chose a light run. A route job that failed gives no mode, so the jobs run in full.
@@ -156,7 +156,7 @@ const ROUTE_JOB = [
   '      mode: ${{ steps.route.outputs.mode }}',
   '      run_id: ${{ steps.route.outputs.run_id }}',
   '    steps:',
-  ...CHECKOUT_STEP,
+  ...ONE_COMMIT_STEP,
   '',
   '      - name: Choose a full or a light run',
   '        id: route',
@@ -255,7 +255,7 @@ const ISSUE_CLOSURE_JOB = [
   '      issues: read',
   '      pull-requests: read',
   '    steps:',
-  ...CHECKOUT_STEP,
+  ...ONE_COMMIT_STEP,
   '',
   '      - name: Check current pull request closure references',
   "        if: ${{ github.event_name == 'pull_request' }}",
@@ -337,7 +337,7 @@ const VALIDATE_STEP_NAMES = Object.freeze(['Checkout', 'Set up Node', 'Check eve
 // The exact text of the required validate job: no condition on any step, the jobs it needs checked.
 const VALIDATE_JOB = [
   ...AGGREGATE_HEADER,
-  ...CHECKOUT_STEP,
+  ...ONE_COMMIT_STEP,
   '',
   '      - name: Check every job passed',
   '        env:',
