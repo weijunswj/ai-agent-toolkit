@@ -9,9 +9,11 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { pathToFileURL } = require('node:url');
 const { spawnSync } = require('node:child_process');
 const { fetchFixture, foreignFetch, loadWithCommands } = require('./support/toolkit-fetch-race-fixture.cjs');
-const { git } = require('./support/toolkit-local-bridge-fixture.cjs');
+const { configureGitUser, git } = require('./support/toolkit-local-bridge-fixture.cjs');
+const timings = require('./support/shard-timing-github.cjs');
 const shards = require('../scripts/ci-test-shards.cjs');
 const { testConfig, writeTestConfig } = require('./support/test-config-fixture.cjs');
 const refresh = require('../scripts/refresh-shard-timings.cjs');
@@ -459,3 +461,35 @@ test('--open-pr: a remote group in the computer\'s git settings stops the refres
   assert.throws(() => open('b'.repeat(40)), /remote group \(remotes\.origin\)/);
   assert.equal(pushes, 1, 'no push is started');
 });
+
+// CI's checkout holds one commit. Main then moves by a merge of older work, as it does here every day: the parent of
+// that work is below the commit the clone holds, so a plain fetch of main brings all of main's history.
+test.after(timings.removeRepository);
+for (const [what, depth, headSha] of [
+  ['red-first: a clone of one commit, as in CI, brings one more commit', ['--depth=1'], 'c'.repeat(40)],
+  ['a full clone on a computer keeps its history and gets the rest', [], 'd'.repeat(40)],
+]) {
+  test(`--open-pr when main has moved: ${what}`, () => {
+    const { root, origin, upstream } = timings.repository();
+    const repo = path.join(root, `clone-${headSha[0]}`), one = depth.length === 1;
+    git(root, ['clone', '--quiet', '--single-branch', ...depth, pathToFileURL(origin).href, repo]);
+    configureGitUser(repo);
+    const before = git(repo, ['rev-list', 'HEAD']).split('\n');
+    const older = git(upstream, ['commit-tree', 'HEAD~1^{tree}', '-p', 'HEAD~1', '-m', 'older work']);
+    git(upstream, ['merge', '--quiet', '--no-ff', '-m', 'merge older work', older]);
+    git(upstream, ['push', '--quiet', 'origin', 'HEAD:main']);
+    const main = git(upstream, ['rev-parse', 'HEAD']), branch = `${timings.PREFIX}${headSha.slice(0, 7)}`;
+    const github = new timings.FakeGitHub({ headSha });
+    const { code, said, errors } = timings.run(github, { fixture: { root, repo } });
+    assert.equal(code, 0, said + errors);
+    assert.deepEqual(github.log.map(([did]) => did), ['push', 'open']);
+    assert.equal(git(origin, ['rev-parse', `${branch}^`]), main, 'the new branch is one commit on main');
+    assert.equal(git(origin, ['diff', '--name-only', main, branch]), timings.FILE);
+    assert.equal(git(repo, ['worktree', 'list']).split('\n').length, 1, 'the temporary worktree is gone');
+    const commits = git(repo, ['cat-file', '--batch-all-objects', '--batch-check=%(objecttype) %(objectname)']).split('\n').filter(line => line.startsWith('commit ')).map(line => line.slice('commit '.length));
+    const [made, whole] = [git(origin, ['rev-parse', branch]), git(origin, ['rev-list', branch]).split('\n')];
+    assert.deepEqual(commits.sort(), (one ? [...before, main, made] : whole).sort());
+    assert.equal(git(repo, ['rev-parse', '--is-shallow-repository']), String(one));
+    assert.deepEqual(git(repo, ['rev-list', 'HEAD']).split('\n'), before, 'what the clone held stays');
+  });
+}
