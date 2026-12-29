@@ -116,7 +116,9 @@ class Places {
     if (k === this.#first) return this.#inner.mark === '${' ? 'operand' : 'start';
     if (!this.#isMark(k - 1, '++', '--')) return this.#behind(k - 1, line);
     // A `++` belongs to the value right before it, on the same line, or to what follows it.
-    return k - 2 >= this.#first && !this.#tokens[k - 1].line && this.#behind(k - 2, false) === 'value' ? 'value' : 'operand';
+    if (k - 2 < this.#first || this.#tokens[k - 1].line) return 'operand';
+    if (line && (this.#isWord(k - 2, 'yield') || this.#isWord(k - 2, 'await'))) this.doubt('what follows a raised yield or await on the next line', this.#tokens[k - 1].at);
+    return this.#behind(k - 2, false) === 'value' ? 'value' : 'operand';
   }
   #behind(at, line) {
     const prev = this.#tokens[at];
@@ -170,6 +172,8 @@ class Places {
   #valueAt(k) { return this.#before(k) === 'operand' && !this.#isWord(k - 1, 'default'); }
   // Whether token `k` is the word that declares what follows it.
   #declares(k) { return this.#isWord(k, 'const') || this.#isWord(k, 'let') || this.#isWord(k, 'var'); }
+  // Whether token `k` is a word that stands between two values.
+  #joinsValues(k) { return this.#isWord(k, 'in') || this.#isWord(k, 'instanceof'); }
   // Whether the `of` at token `k` is the word between a loop's name and its list, and not a variable: in brackets, behind a value.
   #joinsLoop(k) {
     if (this.#isWord(k - 1, 'await') || this.#isWord(k - 1, 'yield')) this.doubt('of behind await or yield', this.#tokens[k].at);
@@ -184,7 +188,7 @@ class Places {
     // The value of a class field ends at a line end too, where a name that joins nothing follows a value, or any name the body of
     // an arrow, which no word can join to the next value.
     if (inner.header || !this.#tokens[k].line) return false;
-    if (this.#before(k) === 'value' ? this.#isWord(k, 'in') || this.#isWord(k, 'instanceof') : !this.#isMark(k - 1, '}')) return false;
+    if (this.#before(k) === 'value' ? this.#joinsValues(k) : !this.#isMark(k - 1, '}')) return false;
     inner.inValue = false;
     return true;
   }
@@ -197,7 +201,8 @@ class Places {
       case 'class': return this.#tokens[k].value !== 'extends';
       case 'let': return this.#tokens[k].value === 'of';
       case 'const': case 'var': return true;
-      case 'using': return this.#isWord(k - 2, 'await');
+      // Behind a variable named using a line can end, or `in` or `instanceof` follow.
+      case 'using': return this.#isWord(k - 2, 'await') && !this.#tokens[k].line && !this.#joinsValues(k);
       default: return false;
     }
   }
@@ -230,9 +235,7 @@ class Places {
       case '(': this.#enter('(', k, 'group', !this.#headBefore(k)); break;
       case '[': this.#enter('[', k, 'group', true); break;
       case '{': this.#brace(k); break;
-      case ')': this.#close('(', k); break;
-      case ']': this.#close('[', k); break;
-      case '}': this.#close('{', k); break;
+      case ')': case ']': case '}': this.#close(k); break;
       case '?': inner.asks += 1; break;
       case ':':
         inner.inValue = inner.asks > 0 || inner.kind !== 'block';
@@ -244,16 +247,12 @@ class Places {
       default:
     }
   }
-  // As matchedBrackets pairs them: a bracket that closes none ends all that are open, but never the `${` around it.
-  #close(mark, k) {
-    while (this.#open.length > 1 && this.#inner.mark !== '${') {
-      const closed = this.#open.pop();
-      if (closed.mark !== mark) continue;
-      this.#closed = { by: k, at: closed.at };
-      if (closed.value) return;
-      this.#tokens[k].role = 'statement';
-      return;
-    }
+  // Closes the bracket opened last, but never the `${` around it.
+  #close(k) {
+    if (this.#open.length === 1 || this.#inner.mark === '${') return;
+    const closed = this.#open.pop();
+    this.#closed = { by: k, at: closed.at };
+    if (!closed.value) this.#tokens[k].role = 'statement';
   }
   // Whether the `(` at token `k` holds the condition of a statement (`if (`, `for await (`).
   #headBefore(k) {

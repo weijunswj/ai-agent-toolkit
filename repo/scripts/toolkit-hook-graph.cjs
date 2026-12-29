@@ -340,14 +340,14 @@ class FileContext {
 }
 
 // What loads or starts a script, or hands one on, as it stands in a text: one of these names, node in quotes, one of these words
-// before a bracket, a quote, a slash, a `?.` or the end, or a `from` before a quote, a slash or the end.
+// before a bracket, a quote, a slash, a `?.` or the end, or a `from` before a quoted path, a slash or the end.
 const HIDDEN_NAMES = ['require', 'createRequire', '_load', 'fork', 'Worker', 'execPath', 'argv0', 'execArgv', 'node_options'];
 const HIDDEN_WORDS = ['import', 'spawn', 'spawnSync', 'exec', 'execSync', 'execFile', 'execFileSync'];
 // The first place where a stretch that a slash can hide (`spans`) shows one, or one of this file's own names for them; or null.
 function hiddenLoad(spans, source, names) {
   if (!spans?.length) return null;
   const named = [...HIDDEN_NAMES, ...names].map(name => name.replace(/\W/g, '\\$&')).join('|');
-  const loads = new RegExp(`(?<![\\w$])(?:(?:${named})(?![\\w$])|(?:${HIDDEN_WORDS.join('|')})\\s*(?:[('"/?]|$)|from\\s*(?:['"/]|$))|['"\`/\\\\]node(?:\\.exe)?['"\`]`, 'i');
+  const loads = new RegExp(`(?<![\\w$])(?:(?:${named})(?![\\w$])|(?:${HIDDEN_WORDS.join('|')})\\s*(?:[('"/?]|$)|from\\s*(?:['"](?!\\$)|/|$))|['"\`/\\\\]node(?:\\.exe)?['"\`]`, 'i');
   for (const [from, to] of spans) {
     const found = loads.exec(source.slice(from + 1, to));
     if (found) return `line ${source.slice(0, from).split('\n').length}: ${found[0]}`;
