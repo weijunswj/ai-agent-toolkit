@@ -1401,6 +1401,16 @@ test('a line with more loops, commands or moved names than Toolkit follows is re
   const [read, reads] = ['${H[k1]}${H[k2]}${H[k3]}', list(40, at => `echo "x${at}\${H[k1]}\${H[k2]}"`).join('; ')];
   for (const many of [`echo "${read}"`, reads]) assert.match(c.run(['', 'bash', 'work', `${items}; ${many}; cat \${H[k1]}`]), /make more paths in this line than Toolkit looks up/, many.slice(0, 40));
   for (const few of [read, reads].map(many => many.replaceAll('}$', '} $'))) assert.equal(c.run(['', 'bash', 'work', `${items}; echo ${few}; cat \${H[k1]}`]), '', few.slice(0, 40));
+  // Red before (#2366 row 82), each without its own limit: on what the parts of one word make together, and on the names that are read in
+  // the folders of the last one.
+  const parts = `echo "\${H[k1]} ${'\${H[k1]}\${H[k2]} '.repeat(7)}"`;
+  assert.match(c.run(['', 'bash', 'work', `${items}; cat \${H[k1]}; ${parts}`]), /make more paths in this line than Toolkit looks up/);
+  const held = `${items}; cat \${H[k1]}; echo "clean/\${H[k1]}\${H[k3]}- \${H[k2]}"`;
+  assert.equal(c.run(['', 'bash', 'work', held]), '');
+  const names = fs.readdirSync;
+  t.mock.method(fs, 'readdirSync', (place, ...rest) => (path.basename(String(place)) === 'clean' ? list(4000, at => `a ${at}`) : names(place, ...rest)));
+  assert.match(c.run(['', 'bash', 'work', held]), /make more paths in this line than Toolkit looks up/);
+  t.mock.restoreAll();
   // A key of many values in one another is read once, from its front.
   assert.notEqual(c.run(['', 'bash', 'work', `H=([a]=1); ls "\${H[${'$00'.repeat(4000)}"; ls ~/\${H[a]}`]), '');
   // Each name and link is looked up once, so a line that copies the same folders many times stays quick.

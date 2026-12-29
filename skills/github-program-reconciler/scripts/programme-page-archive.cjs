@@ -447,4 +447,9 @@ function archivedRowForms(line) {
   return cells.length === 6 ? [line, `|${cells.slice(0, -1).join('|')}|`] : [line];
 }
 
-module.exports = { archivedRowForms, graphRowCells, graphRowIssue, COMMENT_LIMIT, GROUPS, LEGACY_GROUPS, OPEN_GROUP, statusGroup, groupHeading, GRAPH_KEY, digest, marker, graphComments, NOTE_MARKER_LINE, NOTE_KEY, NOTE_REASONS, noteArea, noteText, markArchive };
+// The archive parts of a drawn programme page that no registered comment holds as drawn: to post or to edit.
+function partsDue(parent, projected) {
+  return (projected.archive || []).filter(part => !parent.page_archive?.some(entry => entry.key === part.key && entry.comment_id && entry.digest === digest(part.body)));
+}
+
+module.exports = { archivedRowForms, partsDue, graphRowCells, graphRowIssue, COMMENT_LIMIT, GROUPS, LEGACY_GROUPS, OPEN_GROUP, statusGroup, groupHeading, GRAPH_KEY, digest, marker, graphComments, NOTE_MARKER_LINE, NOTE_KEY, NOTE_REASONS, noteArea, noteText, markArchive };

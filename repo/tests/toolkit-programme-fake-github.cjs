@@ -65,6 +65,12 @@ class FakeGitHub {
     this.toolkitMain = { sha: '1'.repeat(40), blob: '2'.repeat(40), version: '3.9.0' };
     this.comments = new Map();
     this.commentSequence = 0;
+    // The programme file's versions on the default branch, oldest first (addProgrammeVersion): on since long ago.
+    this.programmeVersions = [];
+    this.addProgrammeVersion({ at: '2026-01-01T00:00:00.000Z', root: true });
+    // The governance App's sweep as GitHub shows it: whether the workflow file is there, the names of the repository's
+    // and the organisation's Actions variables and secrets with their creation time, and the green runs. None by default.
+    this.sweepApp = { file: false, variables: [], secrets: [], organization: { variables: [], secrets: [] }, runs: [] };
     this.login = 'owner';
     // What GitHub answers for an account's permission here, by login: admin, write, read or none ('read' for one not
     // listed), null for a login GitHub does not know, a number, the status of a refused read, or a whole answer { status, json }.
@@ -75,6 +81,32 @@ class FakeGitHub {
   }
 
   tick() { this.clock += 1000; return new Date(this.clock).toISOString(); }
+
+  // One version of the programme file on the default branch: governance `on` or off, or the file's own `text` (null for
+  // a deleted file). `at` is when it landed; `pr` the pull request that merged it, whose commit is an hour older; without
+  // one it was pushed directly, on top of another commit unless `root`.
+  addProgrammeVersion({ at = this.tick(), on = true, pr = null, root = false, committed = null, base = this.branch, text } = {}) {
+    const oid = crypto.createHash('sha1').update(`programme-version-${this.programmeVersions.length}`).digest('hex');
+    const words = text === undefined ? JSON.stringify({ schema: 'toolkit.programme-binding.v2', repository: this.repository, governance: on ? 'enabled' : 'disabled' }) : text;
+    this.programmeVersions.push({ oid, at, pr, root, base, text: words, committed: committed || (pr ? new Date(Date.parse(at) - 3600 * 1000).toISOString() : at) });
+    return oid;
+  }
+
+  // Sets the governance App up as Toolkit's setup leaves it; `last` is when its sweep last ended green.
+  setUpSweepApp({ at = new Date(this.clock).toISOString(), last = at, file = true, variable = true, secret = true } = {}) {
+    const named = (name, there) => (there ? [{ name, created_at: at }] : []);
+    this.sweepApp = { ...this.sweepApp, file, variables: named('TOOLKIT_GOVERNANCE_APP_CLIENT_ID', variable), secrets: named('TOOLKIT_GOVERNANCE_APP_PRIVATE_KEY', secret), runs: last ? [{ id: 1, conclusion: 'success', updated_at: last }] : [] };
+  }
+
+  // The answers about the App's sweep, or null for any other path.
+  sweepAppAnswer(rest, params) {
+    const list = (kind, rows) => ok(200, { total_count: rows.length, [kind]: rows });
+    if (rest === 'contents/.github/workflows/toolkit-programme-sweep.yml') return this.sweepApp.file ? ok(200, { sha: 'a'.repeat(40), encoding: 'base64', content: '' }) : ok(404, { message: 'Not Found' });
+    const named = /^actions\/(organization-)?(variables|secrets)$/.exec(rest);
+    if (named) return named[1] && this.repos.get(this.repository.toLowerCase()).owner.type !== 'Organization' ? ok(422, { message: 'Validation Failed' }) : list(named[2], (named[1] ? this.sweepApp.organization : this.sweepApp)[named[2]]);
+    if (rest === 'actions/workflows/toolkit-programme-sweep.yml/runs') return this.sweepApp.file ? list('workflow_runs', this.sweepApp.runs.filter(run => !params.get('branch') || (run.head_branch || this.branch) === params.get('branch'))) : ok(404, { message: 'Not Found' });
+    return null;
+  }
 
   // An issue opened 30 days before the clock unless createdAt says otherwise.
   addIssue(number, { title = `Issue ${number}`, body = '', state = 'open', parent = null, blockedBy = [], labels = [], createdAt = null } = {}) {
@@ -227,6 +259,10 @@ class FakeGitHub {
     }
     if (path === 'repos/weijunswj/ai-agent-toolkit/contents/repo/contracts/toolkit-local-bridge/version.json' && method === 'GET') {
       return ok(200, { sha: this.toolkitMain.blob, encoding: 'base64', content: Buffer.from(JSON.stringify({ version: this.toolkitMain.version })).toString('base64') });
+    }
+    if ((match = /^repos\/([^/]+\/[^/]+)\/(.+)$/.exec(path)) && method === 'GET' && match[1].toLowerCase() === this.repository.toLowerCase()) {
+      const answer = this.sweepAppAnswer(match[2], params);
+      if (answer) return answer;
     }
     if ((match = /^repos\/([^/]+\/[^/]+)\/contents\/(.+)$/.exec(path))) return this.contents(method, decodeURIComponent(match[2]), body, params);
     if ((match = /^repos\/([^/]+\/[^/]+)\/commits$/.exec(path)) && method === 'GET' && this.repos.has(match[1].toLowerCase())) return this.commitList(params);
@@ -506,6 +542,15 @@ class FakeGitHub {
     if (body.query.includes('pageHistory')) {
       const issue = this.issues.get(body.variables.number) || this.prs.get(body.variables.number);
       return ok(200, { data: { repository: { issue: issue ? { state: issue.state.toUpperCase(), body: issue.body, userContentEdits: { nodes: this.pageEdits(issue).slice(0, body.variables.edits).map(edit => ({ ...edit })) } } : null } } });
+    }
+    // The programme file's history on the default branch, newest first, `programmePage` versions a page.
+    if (body.query.includes('programmeFileHistory')) {
+      const size = this.programmePage || 50, from = Number(body.variables.after || 0);
+      const rows = [...this.programmeVersions].reverse();
+      const file = text => (text === null ? null : { object: { text } });
+      const nodes = rows.slice(from, from + size).map(row => ({ oid: row.oid, committedDate: row.committed, parents: { totalCount: row.root ? 0 : 1 }, file: file(row.text),
+        associatedPullRequests: { totalCount: row.pr ? 1 : 0, nodes: row.pr ? [{ number: row.pr, mergedAt: row.at, baseRefName: row.base, mergeCommit: { oid: row.oid, file: file(row.text) } }] : [] } }));
+      return ok(200, { data: { repository: { createdAt: '2025-12-31T00:00:00.000Z', defaultBranchRef: { name: this.branch, target: { history: { pageInfo: { hasNextPage: from + size < rows.length, endCursor: String(from + size) }, nodes } } } } } });
     }
     // A takeover's branch read: `branches` ([{ name, head, at, prs }], as a test sets them) and each open pull request's,
     // the commits GitHub has (`heldCommits`, and every head it shows), `branchTotal` when it holds more than it lists.
