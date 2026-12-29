@@ -35,8 +35,7 @@
 // repeat: `unresolved` (a load through a name or an expression, require or module.require used as a
 // value, destructured or called through call/apply/bind, `module['require']`, a createRequire,
 // Module._load called or used as a value (held, destructured or read through a literal key), an
-// import statement with no module, a place that can be read two ways or that a misread slash could hide,
-// and a missing file) and `unresolvedSpawns`: a node launch with no
+// import statement with no module, and a missing file) and `unresolvedSpawns`: a node launch with no
 // literal list or no script the evaluation reaches, a main script or preload the evaluation cannot
 // reach or that is relative to the working folder, a preload setting it cannot evaluate, node's path
 // held as a value (a variable, a launch spec, a template) rather than passed to a call, node's path
@@ -69,8 +68,8 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
-const { MemberSlots, isMark, isWord, matchedBrackets, tokenize } = require('./toolkit-js-tokens.cjs');
-const { GivenTexts, NODE_NAMED, PRELOAD_FLAGS, PROCESS_MODULES, PROCESS_RUNNERS, SITE_TOKENS, aliasesOf, calleeOf, clauseOf, endsCommand, featuresOf, hiddenLoad, listStartsNode, moduleNamesOf, namesNodeText, nodeNamesOf, plainOptions, preloadsIn, preloadsOf, processNamesOf, readList, shown, startsNode } = require('./toolkit-hook-graph-forms.cjs');
+const { MemberSlots, matchedBrackets, tokenize } = require('./toolkit-js-tokens.cjs');
+const { GivenTexts, NODE_NAMED, PRELOAD_FLAGS, PROCESS_MODULES, PROCESS_RUNNERS, SITE_TOKENS, aliasesOf, calleeOf, clauseOf, endsCommand, featuresOf, listStartsNode, moduleNamesOf, namesNodeText, nodeNamesOf, plainOptions, preloadsIn, preloadsOf, processNamesOf, readList, shown, startsNode } = require('./toolkit-hook-graph-forms.cjs');
 const { Bindings, CONTROL_WORDS } = require('./toolkit-hook-graph-bindings.cjs');
 
 const SCOPE = 'repo/contracts/hooks/hook-scope.json';
@@ -135,7 +134,7 @@ function evaluate(tokens, k, context, depth = 0) {
     if (!tokens[at]) return null;
     return { value: name === 'join' ? path.join(...parts) : path.resolve(...parts), end: at + 1 };
   }
-  if (next === k + 1 && !isMark(tokens, k - 1, '.', '?.')) {
+  if (next === k + 1 && !['.', '?.'].includes(tokens[k - 1]?.value)) {
     const at = context.mayHoldText(name) ? context.valueAt(name, k) : null;
     const bound = at === null ? null : evaluate(tokens, at, context, depth + 1);
     return bound ? { value: bound.value, end: next } : null;
@@ -355,10 +354,8 @@ function edgesOf(reader, rel, source, tokens = tokenize(source)) {
   const specScripts = new Set();
   const unresolved = [];
   const unresolvedSpawns = [];
-  const last = tokens[tokens.length - 1];
-  if (last?.type === 'unsure') unresolved.push(`${last.value} hides what the check cannot read`);
   // A method definition, not a call: name(x) { ... } where a class or object member can stand.
-  const members = new MemberSlots(tokens, () => context.pairs);
+  const members = new MemberSlots(tokens, source, () => context.pairs);
   const definition = k => members.definitionAt(k);
   const forks = features.forks ? aliasesOf(tokens, 'fork', k => literalBrace(members.enclosing(k))) : new Set(['fork']);
   const workers = features.workers ? aliasesOf(tokens, 'Worker', k => literalBrace(members.enclosing(k))) : new Set(['Worker']);
@@ -366,8 +363,6 @@ function edgesOf(reader, rel, source, tokens = tokenize(source)) {
   // The module (child_process or worker_threads) each name holds whole by any of its bindings.
   const wholes = new Map();
   for (const [name, entries] of modules) for (const entry of entries) { const shape = entry.direct ? HANDED_MODULE.exec(entry.name) : null; if (shape && !wholes.has(name)) wholes.set(name, shape[1]); }
-  const hidden = hiddenLoad(tokens.shadowed, source, [...forks, ...workers, ...wholes.keys(), ...context.nodeNames.names].filter(name => /^[\p{L}\p{Nl}$_]/u.test(name)));
-  if (hidden) unresolved.push(hidden);
   // Export clauses already flagged, by clause and kind.
   const flaggedClauses = new Set();
   // Each string's answer is kept, and each list's words and joined lines, so a long const command line or
@@ -428,7 +423,7 @@ function edgesOf(reader, rel, source, tokens = tokenize(source)) {
       if (kind || token.type === 'string') continue;
     }
     if (token.type !== 'ident') continue;
-    const member = isMark(tokens, k - 1, '.', '?.');
+    const member = ['.', '?.'].includes(tokens[k - 1]?.value);
     // require used other than as a call: held in a name, passed on, destructured, or called through
     // call/apply/bind; module.require alike.
     if (token.value === 'require' && (!member || tokens[k - 2]?.value === 'module') && tokens[k + 1].value !== '(') {
@@ -477,7 +472,7 @@ function edgesOf(reader, rel, source, tokens = tokenize(source)) {
       const kind = forks.has(token.value) ? 'fork' : 'Worker';
       if (valueUse(k, kind)) { unresolvedSpawns.push(`${kind} used as a value (${windowOf(member ? k - 2 : k, k + 3)}) starts a script the check cannot follow`); continue; }
     }
-    if (tokens[k + 1].value !== '(' || isWord(tokens, k - 1, 'function')) continue;
+    if (tokens[k + 1].value !== '(' || tokens[k - 1]?.value === 'function') continue;
     if (token.value === 'require' || (token.value === 'import' && !member)) {
       if (definition(k)) continue;
       const argument = evaluate(tokens, k + 2, context);
@@ -636,10 +631,9 @@ function edgesOf(reader, rel, source, tokens = tokenize(source)) {
   // Whether tokens[open] opens an object literal, not a destructuring pattern (`{ a } = x`) or a
   // function's parameter pattern (`({ a }) => ...`, `function f({ a }) {`).
   function literalBrace(open) {
-    const behind = at => (context.pairs.get(at) ?? tokens.length) + 1;
-    if (open < 0 || tokens[open].value !== '{' || isMark(tokens, behind(open), '=')) return false;
+    if (open < 0 || tokens[open].value !== '{' || tokens[(context.pairs.get(open) ?? tokens.length) + 1]?.value === '=') return false;
     const group = members.enclosing(open);
-    if (group >= 0 && tokens[group].value === '(' && isMark(tokens, behind(group), '=>', '{')) return false;
+    if (group >= 0 && tokens[group].value === '(' && ['=>', '{'].includes(tokens[(context.pairs.get(group) ?? tokens.length) + 1]?.value)) return false;
     return members.objectLiteral(open) || (tokens[open - 1]?.value === 'default' && tokens[open - 2]?.value === 'export');
   }
   // Whether tokens[at] is child_process or worker_threads (`module`): a name bound to it
@@ -654,7 +648,7 @@ function edgesOf(reader, rel, source, tokens = tokenize(source)) {
   // module's name, or null.
   function handedModule(k) {
     const held = wholes.get(tokens[k].value);
-    return held && !isMark(tokens, k - 1, '.', '?.') && handedOn(k, k + 1, true) ? held : null;
+    return held && !['.', '?.'].includes(tokens[k - 1]?.value) && handedOn(k, k + 1, true) ? held : null;
   }
   // Whether the value of the tokens from `from` up to `to` (a name holding child_process or
   // worker_threads, `named`, or its require) is handed on whole: exported, returned (by an arrow too),
@@ -808,7 +802,7 @@ function edgesOf(reader, rel, source, tokens = tokenize(source)) {
   function argumentsOf({ name, index }) {
     const values = [];
     for (let k = 0; k + 1 < tokens.length; k += 1) {
-      if (tokens[k].type !== 'ident' || tokens[k].value !== name || tokens[k + 1].value !== '(' || isWord(tokens, k - 1, 'function') || definition(k)) continue;
+      if (tokens[k].type !== 'ident' || tokens[k].value !== name || tokens[k + 1].value !== '(' || tokens[k - 1]?.value === 'function' || definition(k)) continue;
       let at = k + 2;
       for (let place = 0; place < index && at > 0; place += 1) at = skipItem(at);
       if (at < 0 || tokens[at]?.value === ')') continue;
@@ -1139,7 +1133,7 @@ function dataPathsOf(reader, rel, source, tokens = tokenize(source)) {
   const found = new Set();
   for (let k = 0; k + 1 < tokens.length; k += 1) {
     const token = tokens[k];
-    if (token.type !== 'ident' || isMark(tokens, k - 1, '.', '?.')) continue;
+    if (token.type !== 'ident' || ['.', '?.'].includes(tokens[k - 1]?.value)) continue;
     const open = token.value === 'path' ? (tokens[k + 1].value === '.' && ['join', 'resolve'].includes(tokens[k + 2]?.value) && tokens[k + 3]?.value === '(' ? k + 3 : 0)
       : ['join', 'resolve'].includes(token.value) && tokens[k + 1].value === '(' ? k + 1 : 0;
     if (!open) continue;

@@ -1,6 +1,3 @@
 ### Fixed
 
-- **The hook scope check sees more loads:** a load on the line behind a text or a member that spells `function`, an `import(...)` behind a text that is a dot, a load in a method behind a class field named `class`, and launch options that stand first in a template's `${...}`.
-- **The hook scope check tells a division from a pattern by what stands before the slash:** a load behind a pattern after `if (...)` or a block, behind a variable named `of` or `(n)++` that is divided, or behind `let z` or `debugger` at a line end is found, and so is one whose name has an escape in it (`r\u0065quire`). What can be read two ways is flagged: an HTML-like comment (`<!--`), a slash behind `yield` or `await`, and a pattern on the line behind `import 'x'` with no semicolon.
-- **The hook scope check reads names in any script and numbers as Node does:** a load behind a division of a name such as `édefault`, or of a member behind a number (`1.. default / 2`), is found.
-- **The hook scope check flags what a misread slash could hide:** where a text, a pattern or a comment holds what looks like a load, and a slash before it could be a division or a pattern, the file is flagged, so a mistake in reading a slash never hides a load in silence.
+- **A hook script that hides a load can no longer land unseen:** a required test reads every script that a hook reaches with a real JavaScript parser too. Where the hook scope check would miss a load, a start or a data file, the test fails and names the script, the line and a plainer way to write it.
