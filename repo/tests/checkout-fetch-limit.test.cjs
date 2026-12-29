@@ -215,10 +215,11 @@ const IN_SCRIPTS = Object.freeze({
   'repo/scripts/toolkit-cloud-workflows-land.cjs fetch': [1, `${PERSON}the branches a refresh lands`],
   'repo/scripts/toolkit-cloud-workflows-refresh.cjs fetch': [1, `${PERSON}the default branch's head, where the checkout lacks it`],
   'repo/scripts/toolkit-attribution-guard.cjs fetch': [1, 'nothing: a list of Git words'],
+  'repo/scripts/generate-n8n-stack-launcher-flow.cjs pull': [1, 'nothing of Git: Docker images, on a computer'],
   'skills/secure-ci-cd/scripts/ci-checkup.cjs fetch': [1, 'nothing: a list of words of package managers'],
 });
 const WORDS = 'fetch|clone|pull|submodule|lfs';
-const IN_A_LIST = new RegExp(`(?<=[[,(]\\s*)(['"\`])(${WORDS})\\1(?=\\s*[,\\]])`, 'g');
+const IN_A_LIST = new RegExp(`(?<=[[,(]\\s*)(['"\`])(${WORDS})\\1(?=\\s*[,\\])])`, 'g');
 const IN_A_TEXT = new RegExp(`\\bexec(?:Sync)?\\(\\s*['"\`][^'"\`\\n]*\\bgit\\b[^'"\`\\n]*?\\s(${WORDS})\\b`, 'g');
 const ON_A_LINE = new RegExp(`\\bgit\\b[^\\n]*?\\s(${WORDS}|remote update)\\b|\\bgh\\s+(repo clone|pr checkout)\\b`, 'g');
 function downloadsIn(file, text) {
@@ -238,6 +239,7 @@ for (const [input, file, text, right] of [
   ['a list of arguments', 'a.cjs', "run('git', ['fetch', 'origin']);", ['fetch']],
   ['a setting before it', 'a.cjs', "run('git', ['-c', 'x=y', 'clone', url]);", ['clone']],
   ['a list over some lines', 'a.cjs', "run('git', [\n  '-C', folder,\n  \"pull\",\n]);", ['pull']],
+  ['the one word of a call', 'a.cjs', "git('fetch');", ['fetch']],
   ['a second one behind the first', 'a.cjs', "git(['fetch', 'a']); git(['submodule', 'update']);", ['fetch', 'submodule']],
   ['one text for a shell', 'a.cjs', "execSync('git -C x fetch origin');", ['fetch']],
   ['a line of a shell script', 'a.sh', 'if ! git -C "$x" fetch origin; then', ['fetch']],
