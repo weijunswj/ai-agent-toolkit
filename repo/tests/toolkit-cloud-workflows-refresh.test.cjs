@@ -553,7 +553,7 @@ test('refresh PR: a governed repository missing default workflows gets them in o
 test('refresh: an older Toolkit plain-text workflow is brought to the template; pin-only and hand-edited copies stay', t => {
   const dir = governedCheckout(t, { pinned: false });
   const template = 'skills/secure-ci-cd/templates/github-actions/plain-text.yml';
-  const older = fs.readFileSync(path.join(__dirname, 'fixtures', 'plain-text-first-template.yml'), 'utf8').replace(/\r\n/g, '\n');
+  const older = fs.readFileSync(path.join(__dirname, 'fixtures', 'plain-text-first-template.txt'), 'utf8').replace(/\r\n/g, '\n');
   const toolkit = ownToolkit(t), first = toolkit.commit('the first template', { files: { [template]: older } });
   const commit = toolkit.commit('the template now', { parents: [first] });
   assert.match(older, /branches: \['\*\*'\]/, 'the first template ran on a push to every branch');

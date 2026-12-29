@@ -20,12 +20,10 @@ const { testConfig } = require('./support/test-config-fixture.cjs');
 const ROOT = path.resolve(__dirname, '..', '..');
 const read = rel => fs.readFileSync(path.join(ROOT, ...rel.split('/')), 'utf8').replace(/\r\n/g, '\n');
 // Not covered. The programme sweep's copies come from a render of their own: no check waits for them, they fetch one
-// commit, and the next sweep does what a stopped one did not. The next two are examples that nothing here runs, and
-// the last is an old template kept word for word as test data.
+// commit, and the next sweep does what a stopped one did not. The other two are examples that nothing here runs.
 const WITHOUT = ['.github/workflows/toolkit-programme-sweep-gate.yml', '.github/workflows/toolkit-programme-sweep.yml',
   'skills/github-program-reconciler/templates/toolkit-programme-sweep-gate.yml', 'skills/github-program-reconciler/templates/toolkit-programme-sweep.yml',
-  'skills/skill-product-review/templates/ci/generated-surface-check.template.yml', 'skills/skill-product-review/templates/ci/read-only-publication-validation.template.yml',
-  'repo/tests/fixtures/plain-text-first-template.yml'];
+  'skills/skill-product-review/templates/ci/generated-surface-check.template.yml', 'skills/skill-product-review/templates/ci/read-only-publication-validation.template.yml'];
 
 // What actions/checkout does with a fetch that ends with an error (its src/retry-helper.ts at the pinned
 // commit): three tries, with a wait of 10 to 20 seconds before each new one. It hands Git its own environment.
@@ -184,8 +182,12 @@ test('the whole history is asked of a real repository: a full clone is measured 
   assert.match(ask(work)[1], /^The whole history has 0\.0 MB: 30\d seconds at the slowest speed seen, and every job that downloads it has the time\. The commit the repository map names is in it\.\n$/);
   assert.equal(ask(work)[0], 0);
   assert.deepEqual(ask(one), [1, 'What the whole history shows:\n- this checkout does not hold the whole history, so its size is not known: fetch full history\n']);
-  // The map's commit: one that is not there, a file's name and not a commit's, and none at all.
-  for (const [named, says] of [['0'.repeat(12), /was last reviewed against 0{12}, which is not one commit of this history/], [blob.slice(0, 12), /which is not one commit of this history/], ['', /does not name the commit/]]) {
+  // The map's commit: one that is not there, a file's name and not a commit's, one of a branch that was never merged,
+  // a second one that is not there behind a right one, and none at all.
+  const aside = git('-C', work, 'commit-tree', 'HEAD^{tree}', '-p', first, '-m', 'aside').trim();
+  git('-C', work, 'branch', 'aside', aside);
+  for (const [named, says] of [['0'.repeat(12), /was last reviewed against 0{12}, which is not one commit of this history/], [blob.slice(0, 12), /which is not one commit of this history/], [aside.slice(0, 12), /which is not one commit of this history/],
+    [`${first.slice(0, 12)}\`. Last reviewed against \`main\` \`${'0'.repeat(12)}`, /was last reviewed against 0{12}, which/], ['', /does not name the commit/]]) {
     mapOf(named);
     assert.equal(ask(work)[0], 1);
     assert.match(ask(work)[1], says);

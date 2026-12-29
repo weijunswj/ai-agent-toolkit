@@ -467,6 +467,7 @@ test('--open-pr: a remote group in the computer\'s git settings stops the refres
 test.after(timings.removeRepository);
 for (const [what, depth, headSha] of [
   ['red-first: a clone of one commit, as in CI, brings one more commit', ['--depth=1'], 'c'.repeat(40)],
+  ['a clone of two commits keeps both and gets one more', ['--depth=2'], 'e'.repeat(40)],
   ['a full clone on a computer keeps its history and gets the rest', [], 'd'.repeat(40)],
 ]) {
   test(`--open-pr when main has moved: ${what}`, () => {

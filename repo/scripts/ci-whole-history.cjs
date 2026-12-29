@@ -36,11 +36,17 @@ const secondsFor = bytes => Math.ceil(bytes / SLOWEST) + REST_SECONDS;
 // The size at which a job of so many minutes has no time left.
 const mostBytes = minutes => (minutes * 60 - REST_SECONDS) * SLOWEST;
 
-// Each job of a workflow that fetches the whole history: { job, minutes }, minutes NaN where its limit is no plain number.
+// Each job of a workflow that fetches the whole history: { job, minutes }, its own limit or the shorter one of the step
+// that fetches; minutes is NaN where a limit is no plain number.
+const WHOLE = /^ {10}(["']?)fetch-depth\1\s*:\s*(["']?)0\2\s*(?:#.*)?$/m;
+const minutesIn = (text, at) => {
+  const limit = new RegExp(`^${at}timeout-minutes: *(.*)$`, 'm').exec(text)?.[1];
+  return limit === undefined ? NO_LIMIT_MINUTES : /^\d+$/.test(limit) ? Number(limit) : NaN;
+};
 function wholeHistoryJobs(text) {
-  return [...workflowJobs(text)].filter(([, job]) => /^ {10}fetch-depth: 0$/m.test(job)).map(([job, lines]) => {
-    const limit = /^ {4}timeout-minutes: *(.*)$/m.exec(lines)?.[1];
-    return { job, minutes: limit === undefined ? NO_LIMIT_MINUTES : /^\d+$/.test(limit) ? Number(limit) : NaN };
+  return [...workflowJobs(text)].flatMap(([job, lines]) => {
+    const steps = lines.split(/^(?= {6}- )/m).filter(step => WHOLE.test(step));
+    return steps.length ? [{ job, minutes: Math.min(minutesIn(lines, ' {4}'), ...steps.map(step => minutesIn(step, ' {6}(?:- | {2})'))) }] : [];
   });
 }
 
@@ -70,11 +76,12 @@ function historyBytes(root = ROOT) {
   return Number(said.stdout);
 }
 
-// What is wrong with the commit the repository map names, as a list: it must be there under the short name written.
+// What is wrong with the commit the repository map names, as a list: under the short name written it must be one commit
+// that HEAD has in its history. One of a branch that was never merged is in the clone too, and is not enough.
 function mapErrors(root = ROOT) {
-  const named = /Last reviewed against `main` `([0-9a-f]{7,40})`/.exec(fs.readFileSync(path.join(root, ...MAP_REL.split('/')), 'utf8'))?.[1];
-  if (!named) return [`${MAP_REL} does not name the commit it was last reviewed against`];
-  return git(root, ['rev-parse', '--verify', '--quiet', `${named}^{commit}`]).status === 0 ? [] : [`${MAP_REL} was last reviewed against ${named}, which is not one commit of this history`];
+  const named = [...fs.readFileSync(path.join(root, ...MAP_REL.split('/')), 'utf8').matchAll(/Last reviewed against `main` `([0-9a-f]{7,40})`/g)].map(found => found[1]);
+  if (!named.length) return [`${MAP_REL} does not name the commit it was last reviewed against`];
+  return named.filter(commit => git(root, ['merge-base', '--is-ancestor', `${commit}^{commit}`, 'HEAD']).status !== 0).map(commit => `${MAP_REL} was last reviewed against ${commit}, which is not one commit of this history`);
 }
 
 function main({ root = ROOT, out = process.stdout, err = process.stderr } = {}) {

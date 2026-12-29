@@ -35,6 +35,7 @@ test('npm run validate:all runs exactly the CI gate list from validate.yml, then
     'node repo/scripts/check-hook-scope.cjs',
     'node repo/scripts/check-harness-fence.cjs',
     'node repo/scripts/toolkit-census.cjs check',
+    'node repo/scripts/ci-whole-history.cjs',
   ];
   for (const required of checks) assert.ok(commands.includes(required), required);
   // The gate ends by checking the jobs that ran before it; a local run has no such jobs.

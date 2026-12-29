@@ -12,16 +12,22 @@ const ROOT = path.resolve(__dirname, '../../..');
 const WHO = { GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@example.invalid', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@example.invalid' };
 
 class BorrowedToolkit {
+  #made = new Set();
+
   // `dir` is an empty folder the caller removes; `from` the checkout whose objects are borrowed.
   constructor(dir, { from = ROOT } = {}) {
     this.root = dir;
     this.from = from;
     this.git(['init', '--quiet', '-b', 'main']);
     fs.writeFileSync(path.join(dir, '.git', 'objects', 'info', 'alternates'), `${this.#pathOf('objects')}\n`);
-    // A clone of one commit says in this file that its oldest commit's parents are not there. Who borrows
-    // its objects must say so too, or Git stops at the missing parent.
+  }
+
+  // A clone of one commit says in this file that its oldest commit's parents are not there. A history that
+  // goes on into the borrowed one must say so too, or Git stops at the missing parent. One made here from
+  // its first commit on is whole, and stays without it.
+  #goOnFrom() {
     const shallow = this.#pathOf('shallow');
-    if (fs.existsSync(shallow)) fs.copyFileSync(shallow, path.join(dir, '.git', 'shallow'));
+    if (fs.existsSync(shallow)) fs.copyFileSync(shallow, path.join(this.root, '.git', 'shallow'));
   }
 
   #pathOf(name) { return path.resolve(this.from, this.git(['rev-parse', '--git-path', name], { cwd: this.from })); }
@@ -46,7 +52,10 @@ class BorrowedToolkit {
       }
       tree = this.git(['write-tree'], { env });
     }
-    return this.git(['commit-tree', tree, ...parents.flatMap(parent => ['-p', parent]), '-m', message]);
+    if (parents.some(parent => !this.#made.has(parent))) this.#goOnFrom();
+    const made = this.git(['commit-tree', tree, ...parents.flatMap(parent => ['-p', parent]), '-m', message]);
+    this.#made.add(made);
+    return made;
   }
 
   // Checks out `head`, with its origin/main at `main` (null: it has none).

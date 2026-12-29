@@ -7,6 +7,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
+const history = require('../scripts/ci-whole-history.cjs');
 const shards = require('../scripts/ci-test-shards.cjs');
 const testsWorkflow = require('../scripts/toolkit-tests-workflow.cjs');
 const { runProbes } = require('./support/probe-runner.cjs');
@@ -38,7 +39,7 @@ for (const [input, change] of [
   test(`the render for another repository takes a checkout as right | ${input}: refused`, () => {
     const text = change(TEMPLATE);
     assert.notEqual(text, TEMPLATE);
-    assert.throws(() => testsWorkflow.renderBody(text, CONFIG, 'a'.repeat(40)), /checkout steps changed shape/);
+    assert.throws(() => testsWorkflow.renderBody(text, CONFIG, 'a'.repeat(40)), /checkout steps changed shape|the template has 1 history placeholder line/);
   });
 }
 
@@ -68,7 +69,6 @@ const VALIDATE = read('.github/workflows/validate.yml');
 for (const [input, change] of [
   ['one commit for the job that compares commits', text => inJob(text, 'gate', WHOLE, ONE)],
   ['the whole history for the job that runs tests with the clock ahead', text => inJob(text, 'tests-clock-ahead', ONE, WHOLE)],
-  ['the gate without the command that asks the whole history', text => text.replace('          node repo/scripts/ci-whole-history.cjs\n', '')],
   ['the time of the job that compares commits as short as before', text => inJob(text, 'gate', 'timeout-minutes: 130', 'timeout-minutes: 15')],
   ['the whole history for the second hook pack, the first right', text => inJob(text, 'hook-pack-windows', ONE, WHOLE)],
   ['a hook pack run against an older commit, which one commit does not hold', text => inJob(text, 'hook-pack', '--budget-seconds 360', '--budget-seconds 360 --against HEAD~1')],
@@ -84,6 +84,25 @@ for (const [input, change] of [
     assert.notDeepEqual(shards.workflowErrors(text), []);
   });
 }
+
+// The gate says that every job which downloads the whole history has the time for it. Each job here has too little, or a
+// time nobody can read, beside one that is right.
+const RIGHT = "  right:\n    timeout-minutes: 130\n    steps:\n      - uses: actions/checkout@v7\n        with:\n          fetch-depth: 0\n";
+const reads = (limit, depth = 'fetch-depth: 0', onStep = '') => `  reads:\n${limit}    steps:\n      - uses: actions/checkout@v7\n${onStep}        with:\n          ${depth}\n`;
+for (const [input, job] of [
+  ['too few minutes', reads('    timeout-minutes: 20\n')],
+  ['the depth in quotes', reads('    timeout-minutes: 20\n', 'fetch-depth: "0"')],
+  ['a comment behind the depth', reads('    timeout-minutes: 20\n', 'fetch-depth: 0 # all of it')],
+  ['a short limit on the step that fetches', reads('    timeout-minutes: 130\n', undefined, '        timeout-minutes: 12\n')],
+  ['a limit with a comment behind it, which is not read', reads('    timeout-minutes: 130 # or more\n')],
+  ['a limit that an input gives', reads('    timeout-minutes: ${{ inputs.minutes }}\n')],
+]) test(`the gate says every job has the time for the whole history | ${input}: named, first and second`, () => {
+  for (const jobs of [job + RIGHT, RIGHT + job]) {
+    const errors = history.timeErrors(history.wholeHistoryJobs(`on: push\njobs:\n${jobs}`).map(found => ({ file: 'x.yml', ...found })), 55000000);
+    assert.equal(errors.length, 1);
+    assert.match(errors[0], /^x\.yml reads: /);
+  }
+});
 
 test('a required job with one commit says every job passed | not where one failed, was cancelled, is missing or cannot be read', () => {
   const legs = changed => JSON.stringify({ route: { result: 'success' }, gate: { result: 'success' }, 'issue-closure': { result: 'success' }, 'tests-gate': { result: 'success' }, ...changed });
