@@ -12,6 +12,8 @@
 // is on hold or waits for something else, and nothing cached says which: so it may be either, and is placed only where
 // both give the same answer. So is one the sweep names to start stacked, which has its own line.
 
+const { NEW_WORK } = require('../../skills/github-program-reconciler/scripts/programme-queue-numbers.cjs');
+
 const FIRST = 0, QUEUE = 1, LAST = 2;
 
 class LaneOrder {
@@ -22,7 +24,7 @@ class LaneOrder {
   constructor({ lanes = null, first = [], waiting = [], stacked = [] } = {}) {
     this.#picks = (lanes?.picks || []).map(entry => entry.issue);
     this.#owed = new Set((lanes?.picks || []).filter(entry => entry.owed === true).map(entry => entry.issue));
-    this.#group = new Map((lanes?.picks || []).map(entry => [entry.issue, entry.group ?? 2]));
+    this.#group = new Map((lanes?.picks || []).map(entry => [entry.issue, entry.group ?? NEW_WORK]));
     this.#stuck = new Set([...(lanes?.blocked || []).map(entry => entry.issue), ...waiting]);
     this.#stacked = new Set(stacked);
     this.#first = first;
@@ -44,7 +46,7 @@ class LaneOrder {
   #compare(a, b, rank) {
     if (rank === FIRST) return this.#first.indexOf(a) - this.#first.indexOf(b);
     if (this.#picks.includes(a) && this.#picks.includes(b)) return this.#picks.indexOf(a) - this.#picks.indexOf(b);
-    const [first, second] = [a, b].map(issue => this.#group.get(issue) ?? 2);
+    const [first, second] = [a, b].map(issue => this.#group.get(issue) ?? NEW_WORK);
     if (first !== second) return first - second;
     const [one, two] = [a, b].map(issue => (this.#owed.has(issue) ? 0.5 : this.#queues.get(issue) ?? null));
     return one === null || two === null || one === two ? null : one - two;

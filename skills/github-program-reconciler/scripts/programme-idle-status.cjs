@@ -5,11 +5,7 @@
 
 const { isOpen, taskPrHeads } = require('./programme-jobs.cjs');
 const { laneParked } = require('./programme-lane-cycles.cjs');
-
-const WAITING_MERGE = 'WAITING MERGE';
-const UNBLOCKED = 'UNBLOCKED';
-const NEXT_UP = 'NEXT UP';
-const ON_HOLD = 'ON HOLD';
+const { STATUS: { WAITING_MERGE, UNBLOCKED, NEXT_UP, ON_HOLD } } = require('./programme-queue-numbers.cjs');
 
 // A step between two chats of one cycle takes at most this long; past it the work stopped and waits.
 const HAND_OVER_MS = 6 * 60 * 60 * 1000;
@@ -110,4 +106,4 @@ class IdleStatus {
   }
 }
 
-module.exports = Object.freeze({ HAND_OVER_MS, IdleStatus, WAITING_MERGE, UNBLOCKED, NEXT_UP, ON_HOLD });
+module.exports = Object.freeze({ HAND_OVER_MS, IdleStatus });

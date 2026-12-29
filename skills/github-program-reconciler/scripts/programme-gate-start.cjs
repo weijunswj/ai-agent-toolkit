@@ -16,7 +16,7 @@
 // that start gates require this one, so it requires none of them back.
 
 const { ProgrammeError } = require('./resolve-executable.cjs');
-const { setArgs } = require('./programme-queue-numbers.cjs');
+const { landingText, setArgs } = require('./programme-queue-numbers.cjs');
 const { CHOICE_LIST, GOES_ON, NO_CHAT_STEP, SKIPPED, answerText, choiceExample, choiceOver, choicesText, readNoChat, readQueueFull } = require('./programme-queue-answers.cjs');
 
 // The two commands that start a gate, as the refusals print them.
@@ -118,7 +118,7 @@ function refuseOutOfOrder({ issue, role, newWork, queueSkip, queueFull = null, q
   const one = ahead.length === 1;
   const wrong = open.filter(task => over.get(task).length).map(task => `#${task.issue}: ${over.get(task).join('; ')}. `).join('');
   const example = choiceExample(open.map(task => task.issue), work);
-  throw new ProgrammeError('QUEUE_ORDER', `${role} not assigned on #${issue} (${own === null ? 'no queue number' : `queue ${own}`}): ${ahead.map(said).join(', ')} ${one ? 'comes' : 'come'} first, with a finished pull request to land or open rows, not blocked, on hold or waiting on the owner. ${wrong}A lane goes to a landing first, then to an unblocked task, then to new work, each by the lowest queue number, as many as it can take${ahead.some(task => task.owed) ? '; a task skipped before goes ahead of its group' : ''}. Land the finished one, or start the next plan or build of the first one that can take a lane, instead${own === null ? `, or give #${issue} its place in the queue first (${setArgs({ missing: [issue], shared: [] })})` : ''}. Where ${one ? 'it' : 'each'} can take no more lanes now, run ${command}, each <choice> being what holds that task's open rows, one or more that together cover every one, with commas between: ${CHOICE_LIST}. For example, "${example.issue}=${example.text}". ${NO_CHAT_STEP}${fixRound} Where the owner ordered this start ahead, run ${again} --queue-skip <the owner's decision record ID, INT-...>. Nothing was written.`);
+  throw new ProgrammeError('QUEUE_ORDER', `${role} not assigned on #${issue} (${own === null ? 'no queue number' : `queue ${own}`}): ${ahead.map(said).join(', ')} ${one ? 'comes' : 'come'} first, with a finished pull request to land or open rows, not blocked, on hold or waiting on the owner. ${wrong}A lane goes to a landing first, then to an unblocked task, then to new work, each by the lowest queue number, as many as it can take${ahead.some(task => task.owed) ? '; a task skipped before goes ahead of its group' : ''}. Land the finished ones, all that can land together in one merge train on one lane, or start the next plan or build of the first one that can take a lane, instead${own === null ? `, or give #${issue} its place in the queue first (${setArgs({ missing: [issue], shared: [] })})` : ''}. Where ${one ? 'it' : 'each'} can take no more lanes now, run ${command}, each <choice> being what holds that task's open rows, one or more that together cover every one, with commas between: ${CHOICE_LIST}. For example, "${example.issue}=${example.text}". ${NO_CHAT_STEP}${fixRound} Where the owner ordered this start ahead, run ${again} --queue-skip <the owner's decision record ID, INT-...>. Nothing was written.`);
 }
 
 // Task `doc` as the start `next` would write it, or null where that write would refuse it, which then names the real reason.
@@ -170,7 +170,7 @@ function noLaneText({ role, then, idle }) {
 // in the pick order (state.pickOrder; INT-TK1808-31), or null.
 function nextLaneText(row) {
   if (!row) return '';
-  return ` When a lane frees, it goes to ${row.land.length ? `the landing of ${prList(row.land)} of #${row.outcome.issue}` : row.more ? `another conflict-free slice of #${row.outcome.issue} beside its running one, if it has one` : `#${row.outcome.issue}`} (queue ${row.number}${row.owed ? ', skipped before with no chat to open' : ''}).`;
+  return ` When a lane frees, it goes to ${row.landing ? `the landing of ${landingText(row.landing)}` : row.more ? `another conflict-free slice of #${row.outcome.issue} beside its running one, if it has one` : `#${row.outcome.issue}`} (queue ${row.number}${row.owed ? ', skipped before with no chat to open' : ''}).`;
 }
 
 // Agent UAT starts as each PR lands, in parallel with the gate lane: a new G0 or G1 assignment (assign, or reopening an

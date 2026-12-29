@@ -43,13 +43,14 @@ const status = (w, issue) => { const docs = w.docs(); return state.statusCell(w.
 const words = (w, issue) => w.row(issue)[1].replace(/^Progress: \d+\/\d+, /, '');
 // What a row expects: the lanes in use, the same in every place that counts them; #250's status; what its row says; the next
 // pick; a start and its refusal; or that a pass was read first.
-function check(w, { lanes, reads, says, unsaid, next, start, refused, names, pass }) {
+function check(w, { lanes, reads, says, unsaid, next, lands, start, refused, names, pass }) {
   if (pass) w.ok('reconcile --apply');
   if (lanes !== undefined) { const { board, queue, cached } = w.told(); assert.deepEqual([board, queue, cached], [lanes, lanes, lanes], 'lanes on the page, in the queue and at the turn end'); }
   if (reads) assert.equal(status(w, A), reads);
   if (says) assert.match(words(w, A), says);
   if (unsaid) assert.doesNotMatch(words(w, A), unsaid);
   if (next !== undefined) assert.equal(w.ok('show --queue').queue.next, next);
+  if (lands) assert.deepEqual(w.cached().picks.map(({ issue, landing }) => landing?.prs.map(({ pr }) => pr) ?? issue), lands, 'each landing with its pull requests, then new work, a lane for each');
   if (start) { const { error } = start(w); assert.equal(error?.code ?? null, refused); if (names) assert.match(error.message, names); }
 }
 const full = live => w => w.lanes(live);
@@ -123,6 +124,12 @@ const ROWS = {
     ['one that waits for the owner, a second one that clashes with main', steps(passed(B, 150), read({ owner: true }, { issue: B, number: 150 }), passed(C, 170), read({ conflict: true }, { issue: C, number: 170 })), { next: C }],
     ['one whose checks were not read', steps(passed(A, 140), read({ checks: 'UNREAD' })), { next: B }],
   ],
+  'finished pull requests land together on one lane': [
+    ['one that clashes with main, before the others by number', steps(passed(A, 140), read({ conflict: true }), passed(B, 150), passed(C, 170)), { lands: [[150, 170], [140], D] }],
+    ['one whose checks failed after its review', steps(passed(A, 140), passed(B, 150), read({ checks: 'RED' })), { lands: [[150], [140], C, D] }],
+    ['two in a train that runs already, a third finished since', steps(passed(A, 140), read(train(900, 'GREEN')), passed(B, 150), read(train(900, 'GREEN'), { issue: B, number: 150 }), passed(C, 170)), { lands: [[170], D] }],
+    ['one whose clash was not read, beside one whose checks were not', steps(passed(A, 140), read({ conflict: null }), passed(B, 150), read({ checks: 'UNREAD' }, { issue: B, number: 150 })), { lands: [[140], C, D] }],
+  ],
   'work that moves hides that its task is held': [
     ['a build at work on a task put on hold', steps(gate(A, 'G1', 'g1'), change(A, doc => { doc.lifecycle = 'HOLD'; })), { lanes: 1, says: /[Oo]n hold/ }],
     ['a review at work, then a release the task waits for', steps(built(A, 140), gate(A, 'G2', 'g2', { over: true }), waits(A, 'toolkit 99.0.0: the fix ships there')), { lanes: 1, says: /toolkit 99\.0\.0/ }],
@@ -145,11 +152,12 @@ for (const [place, rows] of Object.entries(ROWS)) for (const [what, run, expecte
 // The turn-end check's own lines, from the lanes as its file keeps them.
 const lanesPart = (picks, working = [], inUse = 1) => cache.lanesOf({ in_use: inUse, picks: picks.map(entry => ({ pr: null, ...entry })), chores: { items: [], count: 0 }, held: [], builds: [], working, blocked: [] });
 const slots = (picks, live, ownerWait = []) => freeSlots({ cache: { lanes: lanesPart(picks), net: [] }, landing: { read: true, open: [], ownerWait }, governed: [], liveLanes: () => live, loadReport: () => ({ cap: 9, count: 1, held: [], line: 'Load' }) }).items[0]?.text ?? '';
-const LAND = { issue: 11, pr: 110, group: 0 };
+const LAND = { issue: 11, pr: 110, group: 0 }, BOTH = { ...LAND, landing: { prs: [{ issue: 11, pr: 110 }, { issue: 12, pr: 120 }], apart: [{ issue: 13, pr: 130, why: 'conflicts with main' }] } };
 for (const [what, text, says, unsaid] of [
   ['one lane free', () => slots([LAND, { issue: 6 }], 2), null, /#6/],
   ['two lanes free, new work behind it', () => slots([LAND, { issue: 6 }, { issue: 7 }], 3), /#6 .*PR #110 of #11 lands first/, /#7/],
-  ['two of them to land, three lanes free', () => slots([LAND, { issue: 12, pr: 120, group: 0 }, { issue: 6 }, { issue: 7 }], 4), /#6 .*PR #110 of #11, PR #120 of #12 land first/, /#7/],
+  ['two of them that land together, two lanes free', () => slots([BOTH, { issue: 6 }, { issue: 7 }], 3), /#6 .*PR #110 of #11, PR #120 of #12 together in one merge train \(not with them: PR #130 of #13, conflicts with main\) land first/, /#7/],
+  ['two of them, one waiting for the owner since the last pass', () => slots([BOTH, { issue: 6 }, { issue: 7 }], 3, [110]), /#6 .*and PR #120 of #12 \(not with it: PR #130 of #13, conflicts with main\) lands first/, /#7|PR #110/],
   ['one that turned out to wait for the owner since the last pass', () => slots([LAND, { issue: 6 }], 2, [110]), /#6/, /lands first/],
 ]) test(`a free lane is offered to new builds; not before a finished pull request: ${what}`, () => {
   if (says) assert.match(text(), says);

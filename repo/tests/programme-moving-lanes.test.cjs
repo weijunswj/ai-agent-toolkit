@@ -91,6 +91,23 @@ test('red-first: a lane that opens goes to a finished pull request with a high n
   assert.equal(w.start(urgent, 'G0', 'g0-urgent', { queue: ['--queue-full', `${freed}=building #1300`] }).error, null);
 });
 
+test('red-first: every finished pull request that can land together is one landing on one lane, and one that cannot join is named with its reason', () => {
+  const [clash, one, two, three, owner, fresh] = [110, 120, 130, 140, 150, 160];
+  const w = new LaneWorld({ tasks: [clash, one, two, three, owner, fresh] });
+  for (const issue of [clash, one, two, three, owner]) { w.built(issue, issue * 10); w.passed(issue, issue * 10); }
+  w.pass(clash, 1100, [], new Map([[1100, { conflict: true }]]));
+  w.pass(two, 1300, [], new Map([[1300, { draft: true }]]));
+  w.pass(owner, 1500, [], new Map([[1500, { owner: true }]]));
+  assert.equal(lanes(w), 0);
+  const prs = [one, two, three].map(issue => ({ issue, pr: issue * 10 }));
+  const apart = [{ issue: clash, pr: 1100, why: 'conflicts with main' }, { issue: owner, pr: 1500, why: "waits for the owner's OK" }];
+  assert.deepEqual(w.ok('show --queue').queue.landing, { prs, apart });
+  assert.deepEqual(w.cached().picks.map(({ issue, landing }) => [issue, landing?.prs.map(({ pr }) => pr) ?? null]), [[one, [1200, 1300, 1400]], [clash, [1100]], [fresh, null]], 'three together on the first lane, the clash alone on the next, then new work');
+  assert.deepEqual([clash, one, two, three, owner].map(issue => status(w, issue)), Array(5).fill('WAITING MERGE'));
+  w.lanes(1); w.gate(fresh, 'G0', 'g0-fresh');
+  assert.match(w.start(fresh, 'G0', 'g0-more', { queue: ['--queue-skip', 'INT-TEST-1'], slice: 'more' }).error?.message ?? '', /it goes to the landing of PR #1200 of #120, PR #1300 of #130, PR #1400 of #140 together in one merge train \(not with them: PR #1100 of #110, conflicts with main; PR #1500 of #150, waits for the owner's OK\)/);
+});
+
 const A = 250, B = 260, C = 270;
 const passed = w => { w.built(A, 140); w.passed(A, 140); };
 const failed = w => { w.built(A, 140); w.reviewed(A, 140, 'FAIL'); };

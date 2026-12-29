@@ -7,7 +7,7 @@
 
 const { heldWhy } = require('./toolkit-owed-unread.cjs');
 
-const { startPicks } = require('../../skills/github-program-reconciler/scripts/programme-queue-numbers.cjs');
+const { LANDING, landingText, picksWithout, startPicks } = require('../../skills/github-program-reconciler/scripts/programme-queue-numbers.cjs');
 
 const oneLine = (text, max = 80) => String(text ?? '').replace(/\s+/g, ' ').trim().slice(0, max);
 
@@ -134,8 +134,8 @@ function freeSlots({ repository, cache, landing, loadReport, liveLanes, cover, g
   const held = new Set(report.held);
   let live = null;
   try { live = liveLanes(); } catch { live = null; }
-  // A free lane goes to a finished pull request first: each one the picks hold and nobody else does takes one before any build.
-  const lands = (cache.lanes.picks || []).filter(entry => entry.group === 0 && !governed.includes(entry.issue) && !(landing.ownerWait || []).includes(entry.pr));
+  // A free lane goes to a landing first, one for all that can land together: each the picks hold and nobody else does takes one before any build.
+  const lands = picksWithout(cache.lanes.picks || [], landing.ownerWait || []).filter(entry => entry.group === LANDING && !governed.includes(entry.issue));
   const lanesFree = Number.isInteger(live) ? Math.max(0, live - cache.lanes.in_use - lands.length) : Infinity;
   const startable = nextBuilds({ cache, landing, held: report.held }).filter(entry => !governed.includes(entry.issue));
   const ahead = governed.filter(issue => !held.has(issue)).slice(0, Math.min(free, lanesFree));
@@ -147,7 +147,7 @@ function freeSlots({ repository, cache, landing, loadReport, liveLanes, cover, g
   const refused = waiting.filter(issue => cover.refused('G0', issue) || cover.refused('G1', issue));
   const queuedUp = waiting.filter(issue => !refused.includes(issue));
   const already = `${queuedUp.length ? `; ${queuedUp.map(issue => `#${issue}`).join(', ')} already wait${queuedUp.length === 1 ? 's' : ''} to start at the owner's next message` : ''}${refused.length ? `; the start of ${refused.map(issue => `#${issue}`).join(', ')} was refused and is held` : ''}`;
-  const short = chosen.length < free ? `; ${lanesFree < free ? `only ${plural(lanesFree, 'lane')} free (${plural(cache.lanes.in_use, 'lane')} in use, cap ${live}${lands.length ? `, and ${lands.map(entry => `PR #${entry.pr} of #${entry.issue}`).join(', ')} ${lands.length === 1 ? 'lands' : 'land'} first` : ''})` : 'no more tasks can start'}` : '';
+  const short = chosen.length < free ? `; ${lanesFree < free ? `only ${plural(lanesFree, 'lane')} free (${plural(cache.lanes.in_use, 'lane')} in use, cap ${live}${lands.length ? `, and ${lands.map(entry => landingText(entry.landing)).join(', then ')} ${lands.length === 1 && lands[0].landing.prs.length === 1 ? 'lands' : 'land'} first` : ''})` : 'no more tasks can start'}` : '';
   const first = picks.filter(issue => ahead.includes(issue));
   const queued = picks.filter(issue => !ahead.includes(issue));
   const governs = first.length ? `${first.map(issue => `#${issue}`).join(', ')} first, as governance waits on ${first.length === 1 ? 'it' : 'them'} (it goes before any queue pick)${queued.length ? ', then ' : ''}` : '';
@@ -162,12 +162,12 @@ function freeSlots({ repository, cache, landing, loadReport, liveLanes, cover, g
 }
 
 // The cache's picks a build or plan may be named for, in the order they are taken: never a task whose earlier work is not
-// finished (its own pull request waits to land, `group` 0 or `held`, or its own waits for the owner's merge card), nor one the
+// finished (its own pull request waits to land, a landing or `held`, or its own waits for the owner's merge card), nor one the
 // sweep names to start stacked. None while the open pull requests were not read, since that cannot be told then.
 function nextBuilds({ cache, landing, held = [] }) {
   if (!landing.read) return [];
   const { waiting, stacked } = aside({ cache, landing, held });
-  return (cache?.lanes?.picks || []).filter(entry => entry.group !== 0 && !stacked.includes(entry.issue) && !waiting.includes(entry.issue));
+  return (cache?.lanes?.picks || []).filter(entry => entry.group !== LANDING && !stacked.includes(entry.issue) && !waiting.includes(entry.issue));
 }
 // The tasks left out of those: `waiting`, whose own pull request waits to land or for the owner's merge card, and
 // `stacked`, which the sweep names to start stacked.

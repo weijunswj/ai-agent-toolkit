@@ -7,6 +7,7 @@
 
 - **A lane is held only by work that moves:** a plan, build, fix round or review at work, checks that run, or a landing under way. Finished, parked, blocked and just unblocked work holds none, and a merge train holds one lane for all its members. Only `IN PROGRESS` rows show a lane count.
 - **A lane that opens takes one task:** `WAITING MERGE` first, then `UNBLOCKED`, then new work, each by queue number. A new plan or build that passes a finished pull request is refused and told to land it first.
+- **One landing for all finished work:** a lane that opens takes every finished pull request that can land together, up to 9, in one merge train. One that cannot join is named with its reason and keeps waiting.
 - **A freed task waits for a free lane, whatever it waited on:** the turn-end check no longer says that a task freed by its own pull request goes on in its own lane.
 
 ### Older copies must update

@@ -100,7 +100,7 @@ test('programme-state.cjs keeps exactly these top-level requires, each light eno
     [29, "const { githubReads, StoreReads, PrivateReads } = require('./programme-reads.cjs');"],
     [30, "const { AGENT_UAT_HANDED, MAIN, OWED_UAT_STATES, TaskJobs, agentUatAt, builtByOthers, isSha, jobsProblems, owedUat, sliceText, taskPrHeads, uatOwer, uatPr, withHeads } = require('./programme-jobs.cjs');"],
     [31, "const quietRule = require('./programme-quiet.cjs');"],
-    [32, "const { IdleStatus, WAITING_MERGE, UNBLOCKED, NEXT_UP: NOW_NEXT_UP, ON_HOLD: NOW_ON_HOLD } = require('./programme-idle-status.cjs');"],
+    [32, "const { IdleStatus } = require('./programme-idle-status.cjs');"],
     [33, "const { WriterStanding, lastCounted, leftOut, unlessUnread, userOf, writes } = require('./writer-standing.cjs');"],
   ]);
   // The queue numbers load with it because the record shapes name their retired fields; they load nothing in turn.
@@ -117,7 +117,7 @@ test('programme-state.cjs keeps exactly these top-level requires, each light eno
   // request waits for it loads only these files.
   const own = name => [...fs.readFileSync(path.join(path.dirname(STATE_FILE), name), 'utf8').matchAll(/^const [^=]+ = require\('\.\/([^']+)'\)/gm)].map(match => match[1]);
   assert.deepEqual(['programme-idle-status.cjs', 'programme-lane-cycles.cjs', 'programme-open-prs.cjs'].map(own),
-    [['programme-jobs.cjs', 'programme-lane-cycles.cjs'], ['programme-jobs.cjs', 'programme-quiet.cjs', 'programme-open-prs.cjs'], ['programme-jobs.cjs']]);
+    [['programme-jobs.cjs', 'programme-lane-cycles.cjs', 'programme-queue-numbers.cjs'], ['programme-jobs.cjs', 'programme-quiet.cjs', 'programme-open-prs.cjs'], ['programme-jobs.cjs']]);
   // Who can write here loads with it because every reader of a task's comments asks it; its one require is above.
   const writers = fs.readFileSync(path.join(path.dirname(STATE_FILE), 'writer-standing.cjs'), 'utf8').split(/\r?\n/).filter(line => /\brequire\(/.test(line));
   assert.deepEqual(writers, ["const { ProgrammeError } = require('./resolve-executable.cjs');"]);

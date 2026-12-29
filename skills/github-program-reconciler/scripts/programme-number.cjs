@@ -108,15 +108,15 @@ function queueLanes(parentDoc, children, facts, { live, cloud = false, unseen })
 
 // The queue's next pick as its header says it (state.explainQueue): a landing names its pull requests, a task at
 // work its next slice, then the next task.
-function nextText({ next, more, then, land }) {
+function nextText({ next, more, then, landing }) {
   if (!next) return 'none';
-  if (land.length) return `land PR ${land.map(pr => `#${pr}`).join(', ')} of #${next}`;
+  if (landing) return `land ${queueNumbers.landingText(landing)}`;
   return more ? `another conflict-free slice of #${next} beside its running one, if it has one${then ? `, then #${then}` : ''}` : `#${next}`;
 }
 
 function formatQueue(result) {
   const { rows, cycles, problems } = result.queue;
-  const lines = [`Queue of #${result.parent_issue} (state revision ${result.revision}): every open task in the order a free lane takes them: WAITING MERGE first, then UNBLOCKED, then new work, each by its own queue number, lowest first; a task a start skipped as no chat could open for it goes ahead of its group. A free lane takes the first that can start; a task that cannot is passed over and keeps its number, and a task already at work takes another conflict-free slice beside its running one, as many as it has. Next: ${nextText(result.queue)}.`,
+  const lines = [`Queue of #${result.parent_issue} (state revision ${result.revision}): every open task in the order a free lane takes them: ${queueNumbers.orderText()}, each by its own queue number, lowest first; a task a start skipped as no chat could open for it goes ahead of its group. A free lane takes the first that can start; a task that cannot is passed over and keeps its number, and a task already at work takes another conflict-free slice beside its running one, as many as it has. Next: ${nextText(result.queue)}.`,
     ...(rows.length ? rows.map(row => `${row.number ?? '-'}. #${row.issue} · ${row.band} · ${row.why}`) : ['No open tasks.']),
     ...(problems ? [`Queue numbers due: ${state.queueDueText(problems)}.`] : []),
     ...cycles.map(loop => `Loop (after set aside, DEPENDENCY_CYCLE): ${loop.map(number => `#${number}`).join(', ')}`),

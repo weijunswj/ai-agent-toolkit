@@ -25,7 +25,7 @@ const attentionCache = require('./programme-attention-cache.cjs');
 const { GATE_COMPUTER_READERS_SINCE, readersReady } = require('./programme-readers.cjs');
 const { MAIN, builtByOthers } = require('./programme-jobs.cjs');
 const { QueueNumberReader } = require('./programme-number.cjs');
-const { dueText, problemText, startPicks } = require('./programme-queue-numbers.cjs');
+const { NEW_WORK, dueText, problemText, startPicks } = require('./programme-queue-numbers.cjs');
 
 const HOSTS = Object.freeze(JSON.parse(fs.readFileSync(path.join(__dirname, '..', '..', '..', 'repo', 'contracts', 'controller-kernel', 'gate-hosts.json'), 'utf8')).hosts);
 const hostOf = host => (host && Object.hasOwn(HOSTS, host) ? HOSTS[host] : null);
@@ -56,9 +56,9 @@ function launchComputer(context, host, deps = {}) {
   return { id, ...(name ? { name } : {}) };
 }
 
-// Where the free lanes go, in pick order (state.freeLanePick, INT-TK1808-9, -10): [{ issue, pr, more, group, owed }], pr
-// the task's own open pull request or null, `group` 0 where it is the finished one to land and 1 for an UNBLOCKED task
-// (left out for new work), `more` true for a task with live work, whose lane is for another
+// Where the free lanes go, in pick order (state.freeLanePick, INT-TK1808-9, -10): [{ issue, pr, more, group, landing, owed }], pr
+// the task's own open pull request or null, `group` its place in the pick order (programme-queue-numbers.cjs PICK_ORDER, left
+// out for new work), `landing` for a finished one to land with all that can land beside it, `more` true for a task with live work, whose lane is for another
 // conflict-free slice beside its running one. `owed` marks a task a start skipped with no chat to open, which goes
 // first in its group; the queue number orders the rest, and no lane goes back to a home. One
 // per build slot (landing-route.cjs OPEN_PR_CAP), within the size the turn-end check's cache keeps
@@ -72,8 +72,7 @@ function lanePicks(parent, docs, board, unreadable = []) {
     const next = row.outcome.issue;
     skip.add(next);
     const pr = docs.get(next)?.pr;
-    const [land] = row.land;
-    picks.push({ issue: next, pr: land ?? (pr?.state === 'OPEN' && Number.isSafeInteger(pr.number) ? pr.number : null), more: row.more && !land, ...(row.group < 2 ? { group: row.group } : {}), ...(row.owed ? { owed: true } : {}) });
+    picks.push({ issue: next, pr: row.landing?.prs[0].pr ?? (pr?.state === 'OPEN' && Number.isSafeInteger(pr.number) ? pr.number : null), more: row.more && !row.landing, ...(row.group < NEW_WORK ? { group: row.group } : {}), ...(row.landing ? { landing: row.landing } : {}), ...(row.owed ? { owed: true } : {}) });
   }
   return picks;
 }
@@ -566,10 +565,10 @@ class TakeoverWork {
     const ready = new Set(open.filter(pr => !pr.draft).map(pr => pr.number));
     const claims = state.referencedIssues(open, { repository: this.repository, account, recorded: recordedOn(issue => docs.get(issue)) });
     // A task with live work keeps its place for another conflict-free slice; its own pull request is its running cycle, never one to land first.
-    const picks = lanePicks(parent, docs, board, unreadable).map(({ issue, pr, more, group }) => ({ issue, more, pr: group === 0 ? pr : more ? null : [pr, ...(claims.get(issue) || [])].find(number => ready.has(number)) || null }));
+    const picks = lanePicks(parent, docs, board, unreadable).map(({ issue, pr, more, landing }) => ({ issue, more, landing, pr: landing ? pr : more ? null : [pr, ...(claims.get(issue) || [])].find(number => ready.has(number)) || null }));
     const chosen = startPicks(picks.filter(pick => !pick.pr), { lanesFree: lanesFree ?? Infinity, limit: free });
     return { cap, in_use: inUse, waits: load.waits, unreadable, account_unread: !account.known, free, lanes_free: lanesFree, start: chosen.map(pick => pick.issue), more: chosen.filter(pick => pick.more).map(pick => pick.issue),
-      land: picks.filter(pick => pick.pr).slice(0, cap).map(({ issue, pr }) => ({ issue, pr })) };
+      land: picks.filter(pick => pick.pr).flatMap(({ issue, pr, landing }) => landing?.prs ?? [{ issue, pr }]).slice(0, cap) };
   }
 }
 
