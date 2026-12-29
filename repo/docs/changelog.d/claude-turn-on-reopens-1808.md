@@ -1,0 +1,4 @@
+### Fixed
+
+- **Turning governance on reopens no older task.** The sweep reads when governance was turned on from the programme file's own history. A task closed as completed before then with unticked rows is listed once for the controller and stays closed; the controller ticks its rows or settles it for good with a reason. A task closed after still reopens. When the history cannot be read, nothing reopens in that pass and the pass says so.
+- **Archive comments are left to the governance App from the start.** Where the App is set up, a run on a computer posts no archive comment, before the App's first comment too. When the App's state cannot be read, nothing is posted and the pass says so. When rows wait for an App whose sweep has not finished for a day, `SWEEP_STUCK` tells the controller. A repository without the App archives from any run, as before.
