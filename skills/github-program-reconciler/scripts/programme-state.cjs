@@ -3496,9 +3496,9 @@ function boardFacts(parent, docs, { now, journals = new Map(), verdicts = null, 
   return facts;
 }
 
-// The tasks whose blockers are met: an UNBLOCKED finding, open or disposed, says so (boardFacts), or every one that held it (holdsOn) is a finished task.
+// The tasks whose blockers are met: an UNBLOCKED finding, open or disposed, says so (boardFacts), or every one that held it (holdsOn) is a finished task and no plain words are left to read.
 function unblockedTasks(parent, docs, finished = finishedTasks(parent, docs)) {
-  const facts = { parent: parent?.parent_issue ?? null, tracked: trackedPrs(parent, docs) }, freed = child => holdsOn(child, facts).length > 0 && !holdsOn(child, { ...facts, finished }).length;
+  const facts = { parent: parent?.parent_issue ?? null, tracked: trackedPrs(parent, docs) }, freed = child => holdsOn(child, facts).length > 0 && !holdsOn(child, { ...facts, finished }).length && holdingWaits(child, facts.parent).every(({ wait }) => wait);
   return new Set([...(parent?.attention || []).filter(entry => entry.code === 'UNBLOCKED' && [...OPEN_FINDING_STATES, 'disposed'].includes(entry.state)
     && !(Date.parse(docs?.get(entry.issue)?.private?.blockers_at || '') > Date.parse(entry.changed_at))).map(entry => entry.issue), ...[...(docs || [])].filter(([, child]) => freed(child)).map(([issue]) => issue)]);
 }

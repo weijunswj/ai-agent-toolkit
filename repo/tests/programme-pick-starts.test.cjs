@@ -94,6 +94,23 @@ for (const [what, [step, lands]] of Object.entries(BESIDE)) test(`${lands ? 'red
   if (lands) assert.deepEqual(refusedFor(error), [A]);
 });
 
+// Plain words hold new work until the controller reads them, also once the task they stand beside is finished.
+for (const [what, blockers, next] of [
+  ['a finished task and plain words', [`task #${C}: its contract lands first`, 'the supplier answers'], B],
+  ['plain words alone', ['the supplier answers'], B],
+  ['a finished task alone', [`task #${C}: its contract lands first`], A],
+]) test(`a started task that lists ${what} is ${next === A ? 'the next pick' : 'a note for the controller and never the next pick'}`, () => {
+  const w = new LaneWorld({ tasks: [A, B, C] });
+  change(w, C, doc => { doc.lifecycle = 'DONE'; });
+  change(w, A, doc => { doc.lifecycle = 'ACTIVE'; });
+  waits(w, A, ...blockers);
+  const shown = queue(w);
+  assert.equal(status(w, A), next === A ? 'UNBLOCKED' : 'NEXT UP');
+  assert.deepEqual([shown.next, w.cached().picks[0].issue], [next, next]);
+  assert.deepEqual(shown.chores.filter(({ issue }) => issue === A).map(({ kind }) => kind), next === A ? [] : ['note']);
+  assert.equal(plan(w, B, 'g0-b')?.code ?? null, next === A ? 'QUEUE_ORDER' : null);
+});
+
 // A build that came back keeps its lane for six hours, as the controller's to-do; after them its review is the next start.
 for (const full of [false, true]) test(`red-first: a returned build is the controller's to-do and not at work, and after six hours the first pick${full ? ', on a full board too' : ''}`, () => {
   const w = new LaneWorld({ tasks: [A, B, C] });

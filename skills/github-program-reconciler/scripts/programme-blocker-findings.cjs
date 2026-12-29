@@ -53,7 +53,7 @@ function blockerFindings({ parent, docs, scope, facts, readers, helpers }) {
 // refresh pass that is not single-task, each NOW row is compared with the facts this pass already read
 // (nothing is read for it), whether or not the pass read the task itself, and one finding per task names
 // every contradiction: it reads BLOCKED on a `task #n` the pass read closed or a `pr #n` it read
-// merged, or neither BLOCKED nor ON HOLD with nobody at work on a `pr #n` naming its own pull request (ownPrWait) it read merged (unless this
+// merged, or still lists one whatever it reads, or neither BLOCKED nor ON HOLD with nobody at work on a `pr #n` naming its own pull request (ownPrWait) it read merged (unless this
 // pass raised UNBLOCKED for it); or, for a task no later read is queued for, its issue
 // reads closed or its tracked PR merged or closed while its state still says otherwise (a status older
 // than its newest event). It is a code older Toolkit copies refuse, so it waits for the binding's
@@ -74,18 +74,20 @@ function boardRowFindings({ parent, docs, observed, findings, board: facts, fact
     const said = [];
     const shown = [];
     const say = (text, why, fact = {}) => { said.push(text); shown.push({ why, ...fact }); };
-    if (held === NOW_BLOCKED && !unblocked.has(outcome.issue)) {
+    const own = ownPrWait(doc, facts);
+    // Not only a BLOCKED row: a finished task holds nothing (holdsOn), so beside plain words the row moves on and no UNBLOCKED says to take it out.
+    if (!unblocked.has(outcome.issue)) {
+      const over = (what, end, why, number) => (held === NOW_BLOCKED ? say(`it is shown blocked on ${what}, which ${end}`, why, { number }) : say(`it still lists ${what}, which ${end}: remove that blocker`, 'blocker_met', { number }));
       for (const text of doc.blockers || []) {
         const wait = blockerWait(text);
-        if (wait?.row || wait?.holds) continue;
-        if (wait?.kind === 'task' && known.known('issue', wait.target)?.state === 'closed') say(`it is shown blocked on task #${wait.target}, which closed`, 'blocked_task_closed', { number: wait.target });
+        if (wait?.row || wait?.holds || (held !== NOW_BLOCKED && own({ wait }))) continue;
+        if (wait?.kind === 'task' && known.known('issue', wait.target)?.state === 'closed') over(`task #${wait.target}`, 'closed', 'blocked_task_closed', wait.target);
         const pr = wait?.kind === 'pr' ? known.known('pr', wait.target) ?? prsRead.get(wait.target) : null;
-        if (pr && (pr.merged === true || pr.state === 'MERGED')) say(`it is shown blocked on PR #${wait.target}, which merged`, 'blocked_pr_merged', { number: wait.target });
+        if (pr && (pr.merged === true || pr.state === 'MERGED')) over(`PR #${wait.target}`, 'merged', 'blocked_pr_merged', wait.target);
       }
     }
     // An idle row waiting on its own PR: a note keeps UNBLOCKED from being raised once it merges (PR 1823 G2 L5).
     if (!atWork && !signOff && ![NOW_BLOCKED, NOW_ON_HOLD].includes(held) && !unblocked.has(outcome.issue)) {
-      const own = ownPrWait(doc, facts);
       for (const text of doc.blockers || []) {
         const wait = blockerWait(text);
         if (wait?.holds || !own({ wait })) continue;

@@ -13,6 +13,7 @@
 - **A task whose pull request a train threw out is offered again once it is held on purpose:** the turn-end check now agrees with the start check.
 - **What the board offers can be started:** the page, the next pick, the start check, the to-do list and the turn-end check now ask one rule what holds a task. A finished pull request beside a note in plain words is landed, and a task that a start is refused for is always named by the pick.
 - **Full lanes that a refresh would free say so:** where checks nobody has read hold a lane, the refusal gives the command to run.
+- **A blocker that is over is always named:** a task that still lists a closed task or a merged pull request beside a note or another blocker gets `BOARD_ROW_STALE` whatever its row shows, also with a build at work or on hold. It never reads `UNBLOCKED` while a note in plain words is left to read.
 - **A build on a task completed before holds its lane:** the lane count left it out.
 - **A freed task waits for a free lane, whatever it waited on:** the turn-end check no longer says that a task freed by its own pull request goes on in its own lane.
 
