@@ -10,16 +10,18 @@
 // out, and each command is one of PROGRAMS or a plain `cd` to a full path that is neither in Toolkit's folder nor above it.
 // Whatever cannot be read that way is held, so a spelling that nobody thought of is held too. A line that names Toolkit's
 // folder that plainly still runs: so do the look at what is wrong there and setup, which repairs it.
-// It holds far more than the check, so it is only asked after a failure, and by Codex's hook to choose the lines that are
-// decided in a process of their own. What names Toolkit's saved files is held by the merge hold's and the hooks' own screens.
+// It holds far more than the check, so it is only asked after a failure, for a line too long to check, and by Codex's hook to
+// choose the lines that are decided in a process of their own. A line that names Toolkit's saved files is held here too, however
+// plain: the merge hold's own words for them are gone when its file is the one that failed.
 // It loads nothing but Node's own modules, since any other file may be what failed, and reads the text once.
 
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 
-// The programs that a line may start: each takes its words as data. None moves the shell, gives a value, brings a link or
-// runs its words as a command, so one that may do so (`find`, `xargs`, `cp`, `env`, any shell) stays out of this list.
+// The programs that a line may start. None moves the shell, gives a value or brings a link; one that does, or whose work is to
+// run other commands (`find`, `xargs`, `cp`, `env`, any shell), stays out. Some here can run a command by an option (`node -e`,
+// `npx -c`, `git rebase -x`): the working check lets those run too, so they are no way past it.
 const PROGRAMS = new Set(('cat cmp curl cut date diff du echo file gh git grep head jq ls mkdir node npm npx pwd python python3 rg rm sed sha256sum sleep sort tail touch tr true uniq wc which '
   + 'get-childitem get-content get-date measure-object out-null out-string select-object select-string sort-object start-sleep test-path write-output').split(' '));
 const MOVE = /^(?:cd|set-location)$/i;
@@ -34,16 +36,19 @@ const FULL_PATH = /^(?:[A-Za-z]:[\\/]|\/(?!\/))/;
 // points somewhere else (`/proc/self/cwd`, `-f/dev/fd/3`), unless the whole word is a plain device, while a folder of that name
 // deeper in a path is one like any other (`/x/dev/app`), and the check reads braces in quotes as if they spread (`"/{d,p}ev"`, `"/usr/{a,.}{b,.}"`); another
 // user's or an earlier folder (`~x`, `~-`); a word that moves, or that runs or renames others, and a
-// setting that moves read: the check counts each behind any word (hiddenMoves, steersMoves and `opaque` in toolkit-merge-hold.cjs).
+// setting that moves read: the check counts each behind any word (hiddenMoves, steersMoves and `opaque` in toolkit-merge-hold.cjs);
+// PowerShell's `--%`, behind which it reads quotes another way; and Toolkit's saved files, whose names Codex's hook takes from here.
 const STEP_UP = /(?<!\.)\.\.(?![\w.])|[\\/](?=[^\\/]*\{)[^\\/]*\.[^\\/]*\./;
 const SYSTEM_PLACE = /(?:^(?:-[\w-]*)?|[^\w.~:*?\\/-]|(?<!^[A-Za-z]):)(?:[\\/][\\/.?]*)?[\\/](?:(?:proc|dev)(?![\w.-])|\w*\{)/i;
-const MOVE_WORD = /(?:^|[\\/])(?:cd|chdir|pushd|popd|set-location|sl|push-location|pop-location|alias|set-alias|new-alias|sal|nal|r?bash|zsh|d?ash|k?sh|fish|pwsh|powershell|cmd|eval|invoke-expression|iex|trap)(?:\.exe)?$|autocd|cdable_?vars/i;
+const MOVE_WORD = /(?:^|[\\/])(?:cd|chdir|pushd|popd|set-location|sl|push-location|pop-location|alias|set-alias|new-alias|sal|nal|r?bash|zsh|d?ash|k?sh|fish|pwsh|powershell|cmd|eval|invoke-expression|iex|trap)(?:\.exe)?$|auto_?cd|cd_?able_?vars/i;
 const MOVE_SETTING = /(?:^|[^\w$:])(?:CDPATH|cdpath|OLDPWD|PWD|HOME)(?=$|:?=)/;
 const DEVICE = /^\/dev\/(?:null|std(?:in|out|err)|tty)$/;
 const OTHER_HOME = /(?:^|[=:,])~[^\\/]/;
 // A wildcard before the last part of a path may go through a link, and one behind a dot may name `..`.
 const WIDE = /^(?:[^*?]*[\\/=:,])?\.[*?]|^[^*?]*[*?][^\\/]*[\\/]/;
-const PLACES = [STEP_UP, SYSTEM_PLACE, OTHER_HOME, MOVE_WORD, MOVE_SETTING];
+const AS_WRITTEN = /^--%$/;
+const SAVED_FILES = /user-state|merge-approvals|TOOLKIT_HOST_SESSION/i;
+const PLACES = [STEP_UP, SYSTEM_PLACE, OTHER_HOME, MOVE_WORD, MOVE_SETTING, AS_WRITTEN, SAVED_FILES];
 
 // The commands of a line, each as its words: what a word stands for, whether it holds a wildcard outside quotes, and whether it
 // is the file of a `>` or `<`, which is no word of the command wherever it stands (`cd 2>x` goes home, `> cat find .` runs find).
@@ -133,7 +138,7 @@ function mayReach(text) {
   return !commands || !commands.every(all => {
     const [program, ...own] = all.filter(({ file }) => !file);
     if (!program) return false;
-    if (MOVE.test(program.value)) return (moves += 1) <= MOST_MOVES && all.length === 2 && own.length === 1 && !/[*?$`{}]/.test(own[0].value) && leadsAway(own[0].value);
+    if (MOVE.test(program.value)) return (moves += 1) <= MOST_MOVES && all.length === 2 && own.length === 1 && !/[*?$`{}%]/.test(own[0].value) && leadsAway(own[0].value);
     return PROGRAMS.has(program.value.toLowerCase().replace(/\.exe$/, '')) && all.every(({ value, wild }) => DEVICE.test(value) || !(wild && WIDE.test(value)) && !PLACES.some(place => place.test(value)));
   });
 }
@@ -158,4 +163,4 @@ function brokeOff(input, { shellTools }) {
   try { return callMayReach(input) ? { deny: BROKE_OFF } : null; } catch { return { deny: BROKE_OFF }; }
 }
 
-module.exports = Object.freeze({ BROKE_OFF, brokeOff, callMayReach, mayReach, shellFolder, startsInside });
+module.exports = Object.freeze({ BROKE_OFF, SAVED_FILES, brokeOff, callMayReach, mayReach, shellFolder, startsInside });

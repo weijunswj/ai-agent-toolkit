@@ -49,8 +49,9 @@ function computer(t) {
   const ask = (input, host) => {
     const says = hold.decide(input, { ...options, host })?.deny || '';
     const line = input.tool_input.command ?? input.tool_input.cmd;
-    // A line refused only for its size reaches nothing, and a long one is asked for its time.
-    if (says && line.length < 5000 && !says.includes('more loops, commands or moved names than')) assert.ok(hold.mayMerge(input) || screen.callMayReach(input), `refused here, but it would run if the check broke off: ${line}`);
+    // A line refused only for its size reaches nothing, and a long one is asked for its time. One refused for Toolkit's folder or its
+    // saved files is asked of the folder screen alone: the merge hold's own words go with its file when that is what failed.
+    if (says && line.length < 5000 && !says.includes('more loops, commands or moved names than')) assert.ok((!says.includes('user-state') && hold.mayMerge(input)) || screen.callMayReach(input),`refused here, but it would run if the check broke off: ${line}`);
     return says;
   };
   const names = { '{checkout}': slashed(checkout), '{toolkit}': slashed(toolkit), '{work}': slashed(work), '{home}': slashed(home) };

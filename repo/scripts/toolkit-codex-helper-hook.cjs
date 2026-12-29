@@ -332,7 +332,7 @@ const PROMPT_TOOLS = new Set([
 // narrower than the merge hold: tests compare the screen with it on a list of calls it refuses.
 const HOLD_ROUTES = [
   // Toolkit's own folder, its user-state files and the session variable (STATE_WORDS, ToolkitFolders).
-  (text) => /\.ai-agent-toolkit|user-state|merge-approvals|TOOLKIT_HOST_SESSION/i.test(text),
+  (text) => /\.ai-agent-toolkit/i.test(text) || namesSavedFiles(text),
   // A folder move or GH_REPO: the merge hold follows each move to see where the command runs.
   (text) => /(?:^|[\s;&|(){}<>!])(?:cd|pushd|chdir|set-location|sl|push-location)(?=$|[\s;&|(){}<>])|\bGH_REPO\s*=/i.test(text),
   // A command that names Toolkit's hook scripts, which could feed them an event (HOOK_FEED).
@@ -658,6 +658,10 @@ const CLOSURE_TOOL = /(?:create|update|edit)_pull_request$|close_issue$|issue_wr
 // load, each shell call is.
 function mayReachToolkit(input) {
   try { return require('./toolkit-folder-screen.cjs').callMayReach(input); } catch { return true; }
+}
+// Whether a text names Toolkit's saved files, by the words that file keeps for both hooks; true when it cannot load.
+function namesSavedFiles(text) {
+  try { return require('./toolkit-folder-screen.cjs').SAVED_FILES.test(text); } catch { return true; }
 }
 // The string values of a tool input, joined by spaces: the words as the shell gets them, so a tab or a
 // line break between two words reads as the space it is (the input's JSON text writes it as `\t` or
