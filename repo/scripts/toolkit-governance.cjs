@@ -744,7 +744,7 @@ class ToolkitGovernanceCli {
     } finally {
       const next = more ? null : this.#nextView;
       this.#nextView = null;
-      if (next && code === 0) this.#replies.next(entry, next.reference, next.parts);
+      if (next && code === 0) this.#replies.next(entry, next.reference, next.parts, next.overWhen);
       else if (code === 0 && view.kind === 'summary') {
         // What this answer changed is not a change since: the summary is read again and, where it
         // moved, shown again, and the owner's next reply answers it (SQAG takeover review A2: applying
@@ -759,7 +759,7 @@ class ToolkitGovernanceCli {
             now = after;
           }
         } catch { /* the owner can type toolkit governance */ }
-        this.#replies.rearm(entry, { bankReference: now.reference, used: true, parts: now.parts });
+        this.#replies.rearm(entry, { bankReference: now.reference, used: true, parts: now.parts, overWhen: now.view?.overWhen });
       } else if (!more) this.#replies.rearm(entry, { bankReference: reference, used: code === 0, parts });
     }
   }
@@ -946,7 +946,7 @@ class ToolkitGovernanceCli {
     const agents = [named ? governanceBank.agentsMerge(named.number, governanceBank.MERGE_TICKET.summary) : governanceBank.agentsSummary(), this.#unreadRows(state, facts)].filter(Boolean).join(' ');
     // The steps still left once an answer is applied, from the facts as that answer leaves them.
     const left = (adjust = value => value) => summary.stepsLeftLines(adjust(facts));
-    return { kind: 'summary', kinds, due, waits: agreed.waits, asked: plain || !kinds.length ? null : () => this.#summaryView({ state, merged, read, copies, finished, facts: before, asked: kinds }), show: shown, unchanged, parts: [...summary.summaryParts(facts), [CHOSEN_PART, merged || null]], agents, update: facts.update, fix, fixParts: facts.settings?.fixParts, table, left, standing: () => summary.standing(facts), parse: reply => summary.parseChange(reply, { table: summary.summaryRows(facts).rows, copies: cleanable && !facts.copies?.agreed, rows: summary.rowConversionOffered(facts), update: Boolean(asked.update), fix: Boolean(asked.fix), agreed: kinds }) };
+    return { kind: 'summary', overWhen: Object.values(asked).some(Boolean) ? null : 'shown', kinds, due, waits: agreed.waits, asked: plain || !kinds.length ? null : () => this.#summaryView({ state, merged, read, copies, finished, facts: before, asked: kinds }), show: shown, unchanged, parts: [...summary.summaryParts(facts), [CHOSEN_PART, merged || null]], agents, update: facts.update, fix, fixParts: facts.settings?.fixParts, table, left, standing: () => summary.standing(facts), parse: reply => summary.parseChange(reply, { table: summary.summaryRows(facts).rows, copies: cleanable && !facts.copies?.agreed, rows: summary.rowConversionOffered(facts), update: Boolean(asked.update), fix: Boolean(asked.fix), agreed: kinds }) };
   }
 
   // The setup step that is not done yet (toolkit-governance-journey.cjs), from the answers this
@@ -967,7 +967,7 @@ class ToolkitGovernanceCli {
     const step = journey.currentStep(answers, { agreed: state.state === 'UNDECIDED' && this.#agreed(state), storeAsked: Boolean(adoption) });
     const lines = journey.cardLines(step, facts);
     const text = lines.join('\n');
-    return { kind: 'journey', step, answers, facts, lines, show: () => text, parts: [[step.title, lines]],
+    return { kind: 'journey', overWhen: 'enabled', step, answers, facts, lines, show: () => text, parts: [[step.title, lines]],
       reference: journey.stepReference(state.repository_id, step, lines), agents: governanceBank.agentsJourney(),
       parse: reply => journey.parseStep(step, reply, { disabled }) };
   }
@@ -1512,7 +1512,7 @@ class ToolkitGovernanceCli {
       this.#stdout.write(`${view.unchanged(seen.at)}\n\n${view.agents}\n`);
       return BANK_SHOWN;
     }
-    const noted = this.#replies.note(state, reference, parts);
+    const noted = this.#replies.note(state, reference, parts, view.overWhen);
     this.#stdout.write(`${seen ? view.unchanged() : view.show()}\n\n${view.agents}\n`);
     if (!noted) this.#stdout.write(`\n${NOT_NOTED}\n`);
     else if (view.kind === 'summary') this.#replies.tableShown(state, reference, parts);
@@ -1539,7 +1539,7 @@ class ToolkitGovernanceCli {
     if (takeoverCheck.inOrder(standing)) return print(takeoverCheck.fine());
     // A table another chat was already shown unchanged is its one line here too (#showBank).
     const cloud = this.#replies.cloud, table = view.show({ file }), seen = cloud ? null : this.#replies.seen(state, reference, parts), another = seen?.chat === 'another';
-    const noted = !cloud && !another && this.#replies.note(state, reference, parts);
+    const noted = !cloud && !another && this.#replies.note(state, reference, parts, view.overWhen);
     if (another) this.#replies.lineShown(state.repository_id);
     if (noted) this.#replies.tableShown(state, reference, parts);
     return print(takeoverCheck.behind(standing, { text: another ? view.unchanged(seen.at) : table, agents: view.agents, answer: cloud ? CLOUD_BANK : noted || another ? null : NOT_NOTED }));

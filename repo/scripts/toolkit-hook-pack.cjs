@@ -266,7 +266,7 @@ function fixtureErrors(fixture) {
         : fixture.repo.governance !== 'undecided' || fixture.repo.name !== 'evidence' || fixture.repo.owner !== undefined)) errors.push('fixture.evidence_merge needs a parent or evidence store repository, a supported binding and metadata result');
   }
   if (fixture.owner_session !== undefined && fixture.owner_session !== true) errors.push('fixture.owner_session is true or left out');
-  if (fixture.bank_open !== undefined && (![true, 'used', 'late'].includes(fixture.bank_open) || fixture.owner_session !== true || fixture.repo?.governance !== 'enabled')) errors.push('fixture.bank_open needs owner_session and an enabled repository, and is true, used, late (shown 45 minutes ago) or left out');
+  if (fixture.bank_open !== undefined && (![true, 'used', 'late', 'table'].includes(fixture.bank_open) || fixture.owner_session !== true || fixture.repo?.governance !== 'enabled')) errors.push('fixture.bank_open needs owner_session and an enabled repository, and is true, used, late (shown 45 minutes ago), table (late, and it asked nothing) or left out');
   if (fixture.gate_role !== undefined && !GATE_ROLES.includes(fixture.gate_role)) errors.push(`fixture.gate_role is one of ${GATE_ROLES.join(', ')}`);
   const repo = fixture.repo;
   if (repo !== undefined) {
@@ -1263,8 +1263,8 @@ cp.spawnSync = function(file, args, options) {
     const state = require(path.join(scripts, 'toolkit-governance-state.cjs')).governanceState(this.work, registryOptions);
     const epochs = new (require(path.join(scripts, 'toolkit-governance-gate.cjs')).SessionEpochs)({ registryOptions });
     const { BankTickets } = require(path.join(scripts, 'toolkit-governance-bank.cjs'));
-    const noted = new BankTickets({ registryOptions, now: () => this.#now(mode === 'late' ? 45 * 60000 : 0) }).shown('hook-pack', { epoch: epochs.get('hook-pack'), repositoryMark: epochs.repository(state.repository_id),
-      repositoryId: state.repository_id, root: state.root, bankReference: 'ABCD-EFGH-JKMN-PQRS', used: mode === 'used' });
+    const noted = new BankTickets({ registryOptions, now: () => this.#now(mode === 'late' || mode === 'table' ? 45 * 60000 : 0) }).shown('hook-pack', { epoch: epochs.get('hook-pack'), repositoryMark: epochs.repository(state.repository_id),
+      repositoryId: state.repository_id, root: state.root, bankReference: 'ABCD-EFGH-JKMN-PQRS', used: mode === 'used', overWhen: mode === 'table' ? 'shown' : null });
     if (!noted) throw new Error('the fixture bank could not be noted');
   }
 
