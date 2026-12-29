@@ -265,13 +265,14 @@ const APPROVALS_BASENAME = 'merge-approvals.v1.json';
 const APPROVALS_SCHEMA = 'toolkit.merge-approvals.v1';
 const MAX_AGE_MS = 24 * 60 * 60 * 1000;
 const MAX_APPROVALS = 100;
-const MAX_COMMAND_CHARS = 1024 * 1024;
+const { LONGEST_LINE: MAX_COMMAND_CHARS } = require('./toolkit-shell-layout.cjs');
 
-const { DOCUMENT_READ, STORE_PUSH_MESSAGE, WordsInOrder, bashWaits, braceBudget, SHELLS, SHELL_TOOLS, ShellCall, MOVES_TARGET, connectorTarget, argvText, assignVariable, assignmentOf, absoluteShellPath, continuedReadings, folderWord, inOrder, plainGitLine, readGaveUp, readingContext, runAt, scriptCommands, scriptContext, settledReadings, wordText, stdinText, fileIsGenerated, ghCommand, commandWord, mentions, runsProgram, shellCommands, shellOf, shellPath, shellReadings } = require('./toolkit-shell-call.cjs');
+const { DOCUMENT_READ, STORE_PUSH_MESSAGE, WordsInOrder, bashWaits, braceBudget, SHELLS, SHELL_TOOLS, ShellCall, MOVES_TARGET, connectorTarget, argvText, assignVariable, assignmentOf, absoluteShellPath, continuedReadings, folderWord, inOrder, plainGitLine, readGaveUp, readingContext, runAt, scriptCommands, scriptContext, settledReadings, wordText, stdinText, fileIsGenerated, ghCommand, commandWord, mentions, runsProgram, shellCommands, shellOf, shellPath, shellReadings, spellingReadings } = require('./toolkit-shell-call.cjs');
 const { readPushes } = require('./toolkit-push-reader.cjs');
 const { PlainReads } = require('./toolkit-plain-reads.cjs');
 const { SpelledLine } = require('./toolkit-spelled-moves.cjs');
 const { UnknownPlaces } = require('./toolkit-unknown-places.cjs');
+const folderScreen = require('./toolkit-folder-screen.cjs');
 const { CLIMBS, CheckoutExit, climbs, mayLead, pathsIn, realFolder, within } = require('./toolkit-checkout-exit.cjs');
 const { PushDestinations, gitDirs } = require('./toolkit-push-destinations.cjs');
 // A connector's merge or auto-merge tool, whatever its server is called (a claude.ai connector's
@@ -2468,7 +2469,7 @@ function decide(input, options = {}) {
 // files: the words as written or as the shell may spell them (mentions), in both of those readings.
 function unreadableMayGuard(call, registryOptions, shell) {
   const { text, tight } = continuedReadings(call.text, shell);
-  return mentions(/merge|push|\.ai-agent-toolkit\b/i, text) || [text, tight].some(reading => landingWords(reading) || stateWords(reading) || stateWords(unescaped(reading)) || MOVES_TARGET.test(reading)) || new ToolkitFolders(registryOptions).holds(call.folder);
+  return mentions(/merge|push|\.ai-agent-toolkit\b/i, text) || [text, tight].some(reading => landingWords(reading) || stateWords(reading) || stateWords(unescaped(reading)) || MOVES_TARGET.test(reading)) || new ToolkitFolders(registryOptions).holds(call.folder) || folderScreen.mayReach(call.text, { spelled: spellingReadings });
 }
 function decideCall(input, { registryOptions = {}, now, environment = process.env, host = null, continuation = null, startedBySession = null, consume = true, checked = false, readEvidenceGitHub, refreshEvidenceBinding, evidenceResponses, scopeProofs = new Map(), closureGuard, transport, loneLanding = null, reviews = null, closingReads = null, deadline, timeoutMs = 30000, deadlineMs = 120000, maxRequests = 500 } = {}) {
   deadline ??= globalThis.performance.now() + (host ? HOOK_CALL_MS : deadlineMs);
