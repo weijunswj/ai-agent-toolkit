@@ -292,10 +292,11 @@ class Places {
 // reach of a slash that had to be judged: up to the end of its line, or of the file where a template or a comment can go on past it.
 class Shadow {
   #src;
-  // Where the line of the last such slash ends, and where its reach does. A backslash at a line end takes a quoted text on, so
+  // Where the line of the last such slash ends, where its reach does, and the slash. A backslash at a line end takes a quoted text on, so
   // that line is still the same.
   #line = -1;
   #end = -1;
+  #slash = -1;
   spans = [];
   constructor(src) { this.#src = src; }
   // Whether the slash at `at`, behind the token `last`, is another one to judge: `judged` by what that token is, or because that token
@@ -308,12 +309,13 @@ class Shadow {
   // comment.
   cast(at, inHole) {
     const rest = this.#src.slice(at);
+    this.#slash = at;
     this.#line = at + rest.search(/(?<!\\\r?)[\r\n]|$/);
     const goesOn = inHole || /`|\/\*/.test(rest.slice(0, this.#line - at));
     this.#end = goesOn ? Infinity : Math.max(this.#line, this.#end);
   }
   // A pattern or a part of a template was read here.
-  take(from, to) { if (from < this.#end) this.spans.push([from, Math.min(to, this.#end)]); }
+  take(from, to) { if (from < this.#end) this.spans.push([from, Math.min(to, this.#end), this.#slash]); }
   // A text or a comment. On a later line than the slash, what Node runs stands in it only behind the end of a template or
   // a comment, or behind a `${`.
   takeProse(from, to) {

@@ -1258,7 +1258,21 @@ test('break list of names and numbers: a name in any script is one word, and a m
 // real parser finds the load in it.
 const DIVIDED = value => `${value} / 2; ${LOAD}; a / 1`;
 const QUOTED = "/'/.test('')";
-const loadsAsWritten = source => randomPrograms.judged(source, { module: /^(?:import|export) /m.test(source) })?.loads;
+// What the parser and Node say of a program, and how many the parser judged alone (random-programs.cjs says when).
+const judge = {
+  alone: 0,
+  of(text, module) { const real = randomPrograms.judged(text, { module }); if (real?.parserAlone) this.alone += 1; return real; },
+  told(t) { t.diagnostic(`judged by the parser alone, as this Node does not know using: ${this.alone}`); this.alone = 0; },
+};
+const loadsAsWritten = source => judge.of(source, /^(?:import|export) /m.test(source))?.loads;
+test('a program that declares with using is judged on a Node that does not know the word, and no other one that Node refuses', () => {
+  const older = text => !/\busing [a\[]/.test(text) && !text.includes('refused');
+  const said = text => randomPrograms.judged(text, { module: false, node: older });
+  assert.deepEqual(said(`{ using a = null; ${LOAD} }`), { loads: ['./t.cjs'], patterns: [], parserAlone: true });
+  assert.equal(said(`refused; ${LOAD}`), null);
+  assert.equal(said(`var using = 4; ${LOAD}`).parserAlone, false);
+  assert.equal(randomPrograms.judged(`{ using a = null; refused; ${LOAD} }`, { module: false, node: text => !text.includes('refused') }), null, 'Node knows the word, and refuses the rest');
+});
 test('break list of what stands before: a load behind a value, an operand or a statement is found', async t => {
   const seen = walkOver(t, 'before');
   const LOOP = 'no statement starts behind a ; in the brackets of a for (before)';
@@ -1431,6 +1445,7 @@ test('each word of the language is only a name as a member, a field, a label, an
     tried += 1;
     if (seen(source) !== 'followed') lost.push(source);
   }
+  judge.told(t);
   t.diagnostic(`each word in each place: ${tried} tried, ${lost.length} only flagged`);
   // These two can be read both ways, and are flagged.
   assert.deepEqual(lost, ['await', 'yield'].map(w => `var ${w} = 4; ${DIVIDED(w)}`));
@@ -1445,7 +1460,7 @@ function* programsOf([make, seed, module, made]) {
   const from = make(seed);
   for (let n = 0; n < made; n += 1) {
     const text = from.program({ module });
-    const real = text.length < 1500 ? randomPrograms.judged(text, { module }) : null;
+    const real = text.length < 1500 ? judge.of(text, module) : null;
     if (real?.loads.length > 0) yield { text, real };
   }
 }
@@ -1483,6 +1498,7 @@ test('no load in a random program is lost without a word, and a slash is read as
     assert.deepEqual(shortest(wrong), []);
     assert.ok(count.programs > 150 && count.flagged * 8 < count.programs, JSON.stringify(count));
   }
+  judge.told(t);
 });
 
 // The net under the reader (Shadow in repo/scripts/toolkit-js-tokens.cjs, hiddenLoad in the walk) must hold whatever misleads the
@@ -1517,18 +1533,25 @@ const misreading = () => {
 // The break list of the net: what it takes for a load, where it looks, and what it must leave quiet, as ordinary code holds it.
 test('break list of the net: what looks like a load is flagged within reach of a slash, and prose is not', t => {
   const reader = anyTarget(t);
-  const flagged = source => edgesOf(reader, 'repo/scripts/a.cjs', source).unresolved.filter(why => why.startsWith('a slash that can divide or open a pattern can hide a load'));
+  const flagged = source => edgesOf(reader, 'repo/scripts/a.cjs', source).unresolved.filter(why => why.startsWith('a slash that can divide or open a pattern (line '));
   const CHILD = "const cp = require('node:child_process'); const { fork: start } = cp;\n";
-  const words = [...['require', 'createRequire', '_load', 'fork', 'Worker', 'execPath', 'argv0', 'execArgv', 'NODE_OPTIONS'], ...['spawn', 'spawnSync', 'exec', 'execSync', 'execFile', 'execFileSync', 'import'].flatMap(word => [`${word}(`, `${word} (`, `${word}?.(`, `${word}/* a */(`, word]),
-    "import 'x'", "from 'x'", 'import{a}from', "'node'", '/bin/node`', '/node.exe\'', 'start', 'cp'];
-  const quiet = ['import what is needed', 'taken from there', 'execute', '-exec {} +', 'spawn a child', 'requirement', 'prerequire', '$require', 'a node here', 'started', 'export this'];
-  for (const word of words) assert.equal(flagged(`${CHILD}x = a / 2 + ${JSON.stringify(`/ ${word}`)}`).length, 1, `flagged: ${word}`);
-  for (const word of quiet) assert.deepEqual(flagged(`${CHILD}x = a / 2 + "/ ${word} "`), [], `quiet: ${word}`);
+  const words = [
+    ...['require', '_load', 'fork', 'Worker', 'execPath', 'argv0', 'execArgv', 'NODE_OPTIONS', 'node_options', 'start', 'cp'].flatMap(word => [word, `${word}.call(`, `a in ${word}(`, `b\n${word}(`, `[${word}, b]`, `const b = ${word}\nb(`, `{ '${word}': b }`, `a['${word}'](`]),
+    ...['import', 'createRequire', 'spawn', 'spawnSync', 'exec', 'execSync', 'execFile', 'execFileSync'].flatMap(word => [`${word}(`, `${word} (`, `${word}\n(`, `${word}?.(`, `${word}/* a */(`, `${word} // a\n// b\n(`, `await ${word}(`, `b\n${word}(`, `${word} . apply(`]),
+    'execPath.trim()', 'execPath . trim()', 'execPath in b', 'fork as b', 'Worker instanceof b', "'node'", '/bin/node`', '/node.exe\'',
+    "import 'x'", "from 'x'", "import b from './x'", "b as c } from './x'", "from // a\n// b\n './x'", "from/* a */'#x'", "import/**/'@a/b'", 'from "%2e/x"', "from '%2e/x'", 'from // import\n// c\n(d)',
+  ];
+  const quiet = ['import what is needed', 'taken from there', 'execute', '-exec {} +', 'spawn a child', 'requirement', 'prerequire', '$require', 'a node here', 'started', 'export this', 'import', 'import{a}from', 'import.meta',
+    // Prose, as the comments and texts of ordinary code hold it.
+    '(`from` null, or a folder', 'a folder brought from', 'From")', 'ran from \'\' to', "from 'one place to another'", 'a fork in the road', 'it can require, then', 'needs require.', 'what the fork, once', 'a Worker thread', 'execPath. The', 'require.resolve(a)', 'the exec (a call)', 'spawn, then', 'exec: a', 'createRequire, once', 'import them'];
+  // In a template, whose lines are lines, or in a text where the word holds a backtick.
+  for (const word of words) assert.equal(flagged(`${CHILD}x = a / 2 + ` + (word.includes('`') ? JSON.stringify(`/ ${word}`) : `\`/ ${word}\``)).length, 1, `flagged: ${word}`);
+  for (const word of quiet) assert.deepEqual(flagged(`${CHILD}x = a / 2 // / ${word}\nb = 1`), [], `quiet: ${word}`);
   const OPEN = 'x = a / `/\n${b}`';
   for (const [where, source, flags] of [
     ['a comment on its line', 'a / 2 // require', 1], ['a block comment on its line', 'a / 2 /* / require */', 1], ['a pattern on its line', 'a / 2 + /require/.x', 1], ['a template on its line', 'a / 2 + `/ require`', 1], ['behind a )', '(a) / 2 + "/ require"', 1], ['behind a }', '({}) ? {} / 2 + "/ require" : 1', 1],
     ['behind a ++', 'a++ / 2 + "/ require"', 1], ['behind a text', "'a' / 2 + \"/ require\"", 1], ['in a ${...}', '`${a / 2}/ require`', 1],
-    ['a later line, behind a line that can end in a template: a template', `${OPEN}\ny = \`require\``, 1], ['the same: a text with a backtick', `${OPEN}\ny = "\` require"`, 1], ['the same: a text with ${', `${OPEN}\ny = "\${ require"`, 1],
+    ['a later line, behind a line that can end in a template: a template', `${OPEN}\ny = \` require\``, 1], ['the same: right behind a quote, where no code goes on', `${OPEN}\ny = \`require\``, 0], ['the same: a text with a backtick', `${OPEN}\ny = "\` require"`, 1], ['the same: a text with ${', `${OPEN}\ny = "\${ require"`, 1],
     ['a later line, behind one that can end in a comment: the end of one', 'x = a / 2 + "/ /* "\n// b */ require', 1],
     ['a later line, where the line of the slash stands behind a template and not in it', '`${b}`\nx = a / 2 + "/"\ny = "` require"', 0],
     ['the next line, behind a text over a Unicode line end', "x = a / 2 + '/\u2028'\n+ `require`", 0],
@@ -1536,7 +1559,12 @@ test('break list of the net: what looks like a load is flagged within reach of a
     ['behind a ]', 'x = [1] / 2 + "/ require"', 0], ['behind a template', 'x = `)` / 2 + "/ require"', 0], ['what runs in a ${...}, which is read as such', 'x = a / 2 + `/ ${require}`', 0], ['a name in quotes behind from', 'x = a / 2 + `/ from "${b}"`', 0], ['behind a number', 'x = 4 / 2 + "/ require"', 0], ['a slash that no other one follows', 'x = a / 2 + "require"', 0], ['a pattern behind a sign', 'x = /require/', 0],
   ]) assert.equal(flagged(source).length, flags, where);
   // A reason names the line and the word, so its reader finds the place.
-  assert.deepEqual(flagged('a\nb / 2 // require'), ['a slash that can divide or open a pattern can hide a load (line 2: require)']);
+  const why = word => [`a slash that can divide or open a pattern (line 2) can hide a load (line 3: ${word}): reword that place, or give the slash a line with no text, comment or backtick behind it`];
+  const prose = 'a\nx = b / 2 + `/${a}`;\n// `(fork, once)\n';
+  assert.deepEqual(flagged(`${CHILD.trim()} ${prose}`), why('fork'));
+  // Both ways out that it names.
+  assert.deepEqual(flagged(CHILD + prose.replace('(fork, once)', 'a fork, once')), []);
+  assert.deepEqual(flagged(CHILD + prose.replace(' + ', '\n + ')), []);
 });
 test('a load behind a slash that is misread is still found or flagged, whatever misled the reader', t => {
   const reader = anyTarget(t);
@@ -1569,9 +1597,10 @@ test('a load behind a slash that is misread is still found or flagged, whatever 
       if (lostIn(reader, text, real, tokens).length > 0) count.hidden += 1;
     }
   };
-  for (const text of FORMS) { const real = randomPrograms.judged(text, { module: false }); assert.deepEqual(real?.loads, ['./t0.cjs'], text); ask(text, real); }
+  for (const text of FORMS) { const real = judge.of(text, false); assert.deepEqual(real?.loads, ['./t0.cjs'], text); ask(text, real); }
   assert.ok(count.hidden >= FORMS.length / 2, `only ${count.hidden} of the forms need the net`);
   for (const [make, seed, module, made] of RANDOM) for (const { text, real } of programsOf([make, seed + 10, module, made / 5])) ask(text, real);
+  judge.told(t);
   t.diagnostic(`misread on purpose: ${count.programs} programs, ${count.readings} readings; ${count.hidden} hide a load from a reader with no net; ${lost.length} lost`);
   assert.deepEqual(shortest(lost), []);
 });
@@ -1581,6 +1610,11 @@ test('a long line of slashes that open no pattern is read in linear time', () =>
     ['names behind let', 'let a,b,c/2,d/2;'], ['one long let', 'a,'], ['escapes', '\\u0061'], ['HTML-like comments', '<!--\n'], ['closing ones', '\n-->'], ['brackets that close none', '(}'], ['classes with no body', 'class '], ['conditions', 'if(a)/2/;{}/2/;'], ['variables named of', 'of/2;'], ['questions', '?.5:'],
     ['letters outside ASCII', 'é'], ['the same with escapes between', 'é\\u0061'], ['letters of two code units', '𠮷'], ['zeros', '0'], ['digits', '1'], ['numbers', '1..in/2;'], ['numbers with a mark between', '1_'], ['dots', '.5']]) {
     const read = hostile.pace(text => edgesOf(new TreeReader(ROOT), 'repo/scripts/a.cjs', text), `=/${unit.repeat(20000)}`, { maxPasses: 400 });
+    assert.ok(read.ok, `${name}: ${read.message}`);
+  }
+  // The net asks what stands behind each word within reach of a slash, over comments too: each stretch and each comment is read once.
+  for (const [name, unit, last] of [['words in one line comment', ' from //', ''], ['words in lines of comments', '` from\n// ', ''], ['words in block comments', 'from /*', ''], ['texts before a word', '\na / 2 + "/ ";', `${' '.repeat(400000)}// from`]]) {
+    const read = hostile.pace(text => edgesOf(new TreeReader(ROOT), 'repo/scripts/a.cjs', text), `x = a / 2 + \`/\`;\n// \`${unit.repeat(20000)}\n${last}`, { maxPasses: 100 });
     assert.ok(read.ok, `${name}: ${read.message}`);
   }
   // A long line of names before a brace that holds many calls: what the brace opens is asked of each call.

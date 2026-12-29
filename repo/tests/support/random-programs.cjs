@@ -6,6 +6,7 @@
 // and a comment or a line end between any two words. A second maker has no grammar to share a mistake with the reader: it puts a few
 // tokens picked blindly before a load that a wrong reading hides. Most of what they make is no JavaScript: `judged` keeps what a real parser
 // and Node both take, and says which files it loads and where its patterns stand. No program is run.
+// Node 22 does not know `using`: where the Node that runs the test does not, the parser alone judges a program that declares with it.
 const acorn = require('acorn');
 const vm = require('node:vm');
 
@@ -122,23 +123,29 @@ class Parser extends acorn.Parser {
   }
 }
 
-// What a program is, or null when it is none: `loads` (the files it loads) and `patterns` (where each stands).
-function judged(text, { module }) {
+const compiles = text => { try { return Boolean(new vm.Script(text)); } catch { return false; } };
+
+// What a program is, or null when it is none: `loads` (the files it loads), `patterns` (where each stands), and `parserAlone` (this Node
+// cannot say, as it does not know `using`). `node` says whether Node takes a text.
+function judged(text, { module, node = compiles }) {
   const patterns = [];
   const loads = new Set();
   let tree;
+  let using = false;
   try {
     tree = Parser.parse(text, { ecmaVersion: 'latest', sourceType: module ? 'module' : 'script', onToken: token => { if (token.type.label === 'regexp') patterns.push(token.start); } });
-    if (!module) new vm.Script(text);
   } catch { return null; }
   const visit = node => {
     if (node === null || typeof node !== 'object') return;
     const from = node.callee?.name === 'require' ? node.arguments[0] : node.type === 'ImportExpression' ? node.source : null;
     if (typeof from?.value === 'string') loads.add(from.value);
+    if (node.type === 'VariableDeclaration' && node.kind.endsWith('using')) using = true;
     Object.values(node).forEach(visit);
   };
   visit(tree);
-  return { loads: [...loads], patterns };
+  const parserAlone = !module && !node(text);
+  if (parserAlone && (!using || node('{ using a = null; }'))) return null;
+  return { loads: [...loads], patterns, parserAlone };
 }
 
 module.exports = { blindMaker, judged, maker };
