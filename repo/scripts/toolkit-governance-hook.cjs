@@ -664,11 +664,11 @@ function mergeDecision(input, options = {}) {
 // The merge hold gave no answer, so its stand-in is asked (toolkit-merge-stand-in.cjs); when that file cannot load or read the
 // call either, each shell call but a plain git read is refused.
 function standIn(input) {
-  try { return require('./toolkit-merge-stand-in.cjs').standIn(input, SHELL_TOOL_NAMES, 'claude'); } catch { return SHELL_TOOL_NAMES.has(input?.tool_name) && !plainRead(input) ? { deny: FOLDER_CHECK_DAMAGED } : null; }
+  try { return require('./toolkit-merge-stand-in.cjs').standIn(input, SHELL_TOOL_NAMES, 'claude'); } catch { return SHELL_TOOL_NAMES.has(input?.tool_name) && !plainRead(input) ? { deny: CHECK_FILES_DAMAGED } : null; }
 }
 // Claude Code's shell tools (SHELL_TOOL_NAMES in toolkit-shell-call.cjs), written out since that file may be what failed.
 const SHELL_TOOL_NAMES = new Set(['Bash', 'PowerShell', 'Monitor', 'mcp__terminal__run_in_terminal']);
-const FOLDER_CHECK_DAMAGED = 'Toolkit: files of the check on Toolkit\'s own folder are missing or damaged, so the command was not run. Nothing is known to be wrong with the command: run it again once. If it is held again, repair Toolkit: update or reinstall its plugin in this app.';
+const CHECK_FILES_DAMAGED = 'Toolkit: files that check for merges, pushes and Toolkit\'s own folder are missing or damaged, so the command was not run. Nothing is known to be wrong with the command: run it again once. If it is held again, repair Toolkit: update or reinstall its plugin in this app.';
 const MERGE_CHECK_FAILED = 'Toolkit: the merge check failed, so this merge or push is refused. Retry it; if this repeats, run `setup toolkit` to repair the Toolkit plugin.';
 // The screen when the merge hold cannot load: the call's text names merge or push, as written or as
 // the shell may spell its words (spellingReadings in toolkit-shell-call.cjs, written out here because

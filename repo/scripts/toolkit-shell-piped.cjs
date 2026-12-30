@@ -83,7 +83,7 @@ function withoutRedirects(command, words, raw) {
 }
 // The texts here-strings give a command's input (`cat <<< '...'`), of which bash takes the last. PowerShell has none.
 function givenTexts({ words, offsets }, raw, powershell) {
-  return powershell ? [] : words.flatMap((word, at) => (/^\d*<<</.test(word) && /[\d<]/.test(raw[offsets[at]]) ? [word.replace(/^\d*<<</, '') || words[at + 1] || ''] : []));
+  return powershell ? [] : words.flatMap((word, at) => (/^0?<<</.test(word) && /[0<]/.test(raw[offsets[at]]) ? [word.replace(/^0?<<</, '') || words[at + 1] || ''] : []));
 }
 // PowerShell's own command for running a text, which bash has none of (`inBash`, below), and its options: a value is glued on behind a
 // colon, or is the next word of one that takes any. Every other option is a switch, or none it has, and then it runs nothing.
