@@ -234,7 +234,8 @@ const RECORD_COMMENTS = 50;
 function recordedRead({ root, cache, env, deps, gate = new LiveGate(), nowMs }) {
   const nothing = { items: [], notes: [], info: [] };
   if (!cache || !Array.isArray(cache.net)) return nothing;
-  if (!cache.row_waits) return { ...nothing, notes: [{ kind: 'cache:row_waits', text: `rows waiting on somebody were not checked for a new record: the attention cache does not hold them (${heldWhy('NOT_RECORDED')})` }] };
+  // The next refresh writes them and reads the records itself, so this stops no turn on its own.
+  if (!cache.row_waits) return { ...nothing, info: [`rows waiting on somebody were not checked for a new record: the attention cache does not hold them (${heldWhy('NOT_RECORDED')})`] };
   const waiting = Object.keys(cache.row_waits).map(Number).sort((a, b) => a - b), tasks = waiting.slice(0, RECORD_TASKS);
   if (!tasks.length || (!deps.landingTransport && env.TOOLKIT_GOVERNANCE_OFFLINE === '1')) return nothing;
   const what = 'whether a record was posted for the rows that wait on somebody';

@@ -64,9 +64,13 @@ test('a read that fails, a page that cannot be read and an older cache are said,
   assert.match(said(many.run()), NOTE, 'more comments since the check than one read brings');
   const older = world(t), { cacheFile } = require('../../skills/github-program-reconciler/scripts/programme-attention-cache.cjs');
   const file = cacheFile(older.repository, { home: older.home }), fs = require('node:fs');
-  const { row_waits: _gone, ...value } = JSON.parse(fs.readFileSync(file, 'utf8'));
-  fs.writeFileSync(file, JSON.stringify(value));
-  assert.match(said(older.run()), /rows waiting on somebody were not checked for a new record/);
+  const drop = () => { const { row_waits: _gone, ...value } = JSON.parse(fs.readFileSync(file, 'utf8')); fs.writeFileSync(file, JSON.stringify(value)); };
+  drop();
+  const quiet = older.run();
+  assert.notEqual(quiet.outcome, 'BLOCK', 'the next refresh reads it, so it stops no turn alone');
+  older.net([{ code: 'TASK_IDLE', state: 'new', changed_at: iso(NOW - 5 * HOUR) }]);
+  drop();
+  assert.match(said(older.run()), /rows waiting on somebody were not checked for a new record/, 'said in a stop something else makes');
 });
 
 test('a chat that is not the controller\'s, and a controller with no such row, read nothing', t => {
