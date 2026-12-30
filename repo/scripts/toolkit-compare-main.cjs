@@ -7,7 +7,7 @@
 // lost one is shortened. The texts are read, never run:
 //   node repo/scripts/toolkit-compare-main.cjs [--base <commit>] [--seed <n>] [--texts <n>] [--workers <n>] [--minutes <n>]
 // Without --base, main is DIFF_BASE, else where HEAD left origin/main. The tables are repo/tests/decisions/*.cjs, main's own read
-// too. The cases are always read; --texts bounds what is joined beside them. The same seed and number print the same lines. A line
+// too: each lists its `readers`, one for each check and kind of command, with the check's own `file`. The cases are always read; --texts bounds what is joined beside them. The same seed and number print the same lines. A line
 // is settled by a fix, or by a `meant` entry { texts, where, why } of the table that names the shortened texts and each check and
 // setting of main that stopped them. Exit 0: nothing is left open. 1: a line is. 2: not compared, with the reason. 3: nothing is
 // left open, but a check is asked something else than main's table asks it. The last line names what was not compared or asked.
@@ -110,7 +110,7 @@ class Comparison {
   #isNew({ name, file, was }, main) {
     const has = one => fs.existsSync(path.join(main, one)); if (has(file) || (was && has(was))) return false; if (was) throw new Error(`the ${name} was in ${was}, which main does not have`);
     const { status, stdout, stderr } = this.#git(['diff', '--no-renames', '--diff-filter=D', '--name-only', this.base, '--', ...this.#paths]); if (status !== 0) throw new Error(`the files gone since main could not be read: ${stderr}`);
-    if (was === undefined && stdout) throw new Error(`main has no ${file} for the ${name}, but it has ${stdout.trim().split('\n').join(', ')}, gone here: name the file the check was in as its \`was\`, or '' if it is new`);
+    const gone = stdout.split('\n').filter(one => /\.[cm]?js$/.test(one)); if (was === undefined && gone.length) throw new Error(`main has no ${file} for the ${name}, but it has ${gone.join(', ')}, gone here: name the file the check was in as its \`was\`, or '' if it is new`);
     return true;
   }
   async #compare({ rel, name, asks, readers, lists, meant }, there, main, scratch) {

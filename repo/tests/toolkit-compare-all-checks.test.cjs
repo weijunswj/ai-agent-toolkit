@@ -40,6 +40,7 @@ const ROWS = [
   ['one that names its former file and asks main there', { [FORMER]: reader() }, { [FORMER]: null, [SECOND]: reader(LOUD), [OTHER]: other({ was: FORMER, open: "let reader; try { reader = require('../../scripts/second.cjs'); } catch { reader = require('../../scripts/former.cjs'); } return text => reader(text.replaceAll('X', 'S'));" }) }, 1, /LOST \d+ with loud \(second check: shell\)/],
   ['one that names a former file main does not have', {}, { [SECOND]: reader(), [OTHER]: other({ was: FORMER }) }, 2, /the second check was in repo\/scripts\/former\.cjs, which main does not have/],
   ['a new one beside an unrelated script that is gone', { [FORMER]: '' }, { [FORMER]: null, [SECOND]: reader(), [OTHER]: other({ was: '' }) }, 0, /Checks not compared, as main has none: 1 \(second check\)\. Not asked at all: 0\.\n$/],
+  ['a new one beside a page that is gone', { 'skills/a/page.md': 'a' }, { 'skills/a/page.md': null, [SECOND]: reader(), [OTHER]: other() }, 0, /Checks not compared, as main has none: 1 \(second check\)/],
   ['one whose own file is not here', {}, { [OTHER]: other() }, 2, /the second check names no file of its own that is here: repo\/scripts\/second\.cjs/],
   // The shape of a table.
   ['two checks by one name in one table', {}, { [SECOND]: reader(LOUD), [TABLE]: table({ more: [{ file: SECOND }] }) }, 2, /made-up\.cjs: the name check is taken already, in repo\/tests\/decisions\/made-up\.cjs/],
