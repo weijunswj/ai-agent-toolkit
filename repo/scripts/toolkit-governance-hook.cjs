@@ -647,7 +647,7 @@ function mergeDecision(input, options = {}) {
 // The merge hold gave no answer, so the owner of the folder rule is asked for its own (toolkit-folder-screen.cjs); when that
 // file cannot load either, each shell call but a plain git read is refused.
 function folderStandIn(input) {
-  try { return require('./toolkit-folder-screen.cjs').standIn(input, SHELL_TOOL_NAMES); } catch { return SHELL_TOOL_NAMES.has(input?.tool_name) && !plainRead(input) ? { deny: FOLDER_CHECK_DAMAGED } : null; }
+  try { return require('./toolkit-folder-screen.cjs').standIn(input, SHELL_TOOL_NAMES, input?.tool_name === 'PowerShell'); } catch { return SHELL_TOOL_NAMES.has(input?.tool_name) && !plainRead(input) ? { deny: FOLDER_CHECK_DAMAGED } : null; }
 }
 // Claude Code's shell tools (SHELL_TOOL_NAMES in toolkit-shell-call.cjs), written out since that file may be what failed.
 const SHELL_TOOL_NAMES = new Set(['Bash', 'PowerShell', 'Monitor', 'mcp__terminal__run_in_terminal']);

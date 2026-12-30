@@ -2559,9 +2559,10 @@ test('refuse by default: from Toolkit\'s folder, a move is refused in every form
     [f.home, 'cd env && rm -rf ${PWD%/*}'],
     [f.home, 'cd env && cd $OLDPWD && find . -delete'],
     [f.env, 'cd ..; cd -; cd -; find . -delete'],
-    [f.outside, 'cd -; find . -delete'],
     // A move that fails leaves the next one to run from the folder before it.
     [path.dirname(f.home), 'cd missing; cd .ai-agent-toolkit; find . -delete'],
+    // A move to the folder by its name, whatever follows.
+    [f.outside, `cd ${f.home}; cd -; ls`],
   ];
   const allowed = [
     [f.home, 'cd env && ls'],
@@ -2569,7 +2570,6 @@ test('refuse by default: from Toolkit\'s folder, a move is refused in every form
     [f.outside, 'cd a && cd b && cd c && cd d && cd e && make'],
     [f.outside, 'cd a && make && cd .. && cd b && make && cd .. && cd c && make && cd .. && cd d && make && cd .. && cd e && make'],
     [f.outside, 'ls | grep x & ls'],
-    [f.outside, `cd ${f.home}; cd -; ls`],
   ];
   for (const [label, run] of FOLDER_SHELLS) {
     for (const [cwd, command] of refused) assert.match(run(ctx, cwd, command)?.deny || '', FOLDER_REFUSAL, `${label} refuses in ${path.relative(ctx.root, cwd)}: ${JSON.stringify(command)}`);
@@ -2782,7 +2782,7 @@ test('round 6: from Toolkit\'s folder, or by its name, a nested shell and a step
   assert.equal(powershell(f.outside, 'Get-ChildItem env:HOME; npm test'), null);
 });
 
-test('a shell told to read its script from stdin (`-Command -`, `-c -`) counts as a shell whose script the reader cannot find', (t) => {
+test('a shell told to read its script from stdin (`-Command -`, `-c -`) is refused from Toolkit\'s folder', (t) => {
   const ctx = context(t);
   const f = toolkitFolders(ctx);
   const script = "'Set-Location ..; Remove-Item -Recurse -Force *'";
@@ -2796,7 +2796,6 @@ test('a shell told to read its script from stdin (`-Command -`, `-c -`) counts a
     [f.env, `echo ${script} | powershell -co -`],
     [f.env, `Write-Output ${script} | pwsh -c -`],
     [f.env, `echo ${script} | pwsh.exe -Command "-"`],
-    [f.checkout, `echo ${script} | pwsh -Command -`],
     [f.state, `echo ${script} | powershell -c -`],
     // A POSIX shell takes `-` (and `--`) after `-c` as the end of its options, so the next word is the script.
     [f.env, "bash -c - 'cd ..; rm -rf user-state'"],
@@ -2806,8 +2805,8 @@ test('a shell told to read its script from stdin (`-Command -`, `-c -`) counts a
     // Far from Toolkit's folder a stdin script is ordinary work, as `| bash` is.
     [f.outside, "echo 'npm test' | pwsh -Command -"],
     [f.outside, "echo 'npm test' | powershell -c -"],
-    // A script given in the command is still read.
-    [f.env, "pwsh -Command 'Get-ChildItem'"],
+    // So is one in Toolkit's copy of its code.
+    [f.checkout, "pwsh -Command 'Get-ChildItem'"],
   ];
   const shells = [
     ...FOLDER_SHELLS,

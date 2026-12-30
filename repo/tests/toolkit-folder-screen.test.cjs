@@ -1,7 +1,8 @@
 'use strict';
 
 // The check on Toolkit's own folder (toolkit-folder-screen.cjs): what is refused and what runs, by where a command starts and what
-// it names. Every line is asked of the merge hold as each app asks it, with a stand-in home; none is run, and no real file is read.
+// it names. Every line is asked of the merge hold as each app asks it, and of the stand-in that a hook asks when the hold gives no
+// answer, with a stand-in home; none is run, and no real file is read.
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -9,6 +10,9 @@ const path = require('node:path');
 const test = require('node:test');
 
 const hold = require('../scripts/toolkit-merge-hold.cjs');
+const { ToolkitFolder, standIn } = require('../scripts/toolkit-folder-screen.cjs');
+const { LONGEST_LINE } = require('../scripts/toolkit-shell-call.cjs');
+const hostile = require('./support/hostile-inputs.cjs');
 
 const NAMED = '~/.ai-agent-toolkit';
 const CODE = `${NAMED}/source/ai-agent-toolkit`;
@@ -74,6 +78,10 @@ function computer(t) {
   const work = path.join(root, 'work');
   for (const folder of ['user-state/tmp', 'env', `${COPY}/repo/tests`]) fs.mkdirSync(path.join(toolkit, folder), { recursive: true });
   fs.mkdirSync(work);
+  // The stand-in looks the home folder up by itself.
+  const homes = ['HOME', 'USERPROFILE'].map(name => [name, process.env[name]]);
+  t.after(() => homes.forEach(([name, value]) => { if (value === undefined) delete process.env[name]; else process.env[name] = value; }));
+  for (const [name] of homes) process.env[name] = path.join(root, 'home');
   const options = { closureGuard: { checkPullRequest: () => ({ status: 'allowed' }) }, environment: {}, registryOptions: { registryPath: path.join(toolkit, 'user-state', 'repository-governance.v1.json'), testOnly: true, home: path.join(root, 'home') } };
   const ask = (input, host) => hold.decide(input, { ...options, host })?.deny ?? '';
   const asks = {
@@ -81,8 +89,10 @@ function computer(t) {
     'Claude terminal': (cwd, command) => ask({ cwd, tool_name: 'mcp__terminal__run_in_terminal', tool_input: { command } }, 'claude'),
     'Codex workdir': (cwd, command) => ask({ cwd: work, tool_name: 'exec_command', tool_input: { cmd: command, workdir: cwd } }, 'codex'),
     'Codex list': (cwd, command) => ask({ cwd, tool_name: 'shell', tool_input: { command: ['bash', '-lc', command] } }, 'codex'),
+    'stand-in': (cwd, command) => standIn({ cwd, tool_name: 'Bash', tool_input: { command } }, new Set(['Bash']))?.deny ?? '',
   };
-  return { asks, work, toolkit, powershell: (cwd, command) => ask({ cwd, tool_name: 'PowerShell', tool_input: { command } }, 'claude') };
+  const powershell = { PowerShell: (cwd, command) => ask({ cwd, tool_name: 'PowerShell', tool_input: { command } }, 'claude'), 'stand-in': (cwd, command) => standIn({ cwd, tool_name: 'PowerShell', tool_input: { command } }, new Set(['PowerShell']), true)?.deny ?? '' };
+  return { asks, work, toolkit, powershell };
 }
 const answered = (says, fact) => (fact ? SAYS[fact].test(says) : says === '');
 // The lines whose answer is not the one they are listed under.
@@ -94,7 +104,7 @@ const wrong = (table, at, asks) => Object.entries(table).flatMap(([fact, rows]) 
 test('red-first (#2366): a command that names Toolkit\'s folder runs only when it just lists names, whatever app asks', t => {
   const { asks, work, powershell } = computer(t);
   assert.deepEqual(wrong(OUTSIDE, () => work, asks), []);
-  assert.deepEqual(wrong(POWERSHELL, () => work, { PowerShell: powershell }), []);
+  assert.deepEqual(wrong(POWERSHELL, () => work, powershell), []);
 });
 
 test('red-first (#2366): in Toolkit\'s copy of its code ordinary work runs, and a step up to the folder itself does not', t => {
@@ -105,4 +115,29 @@ test('red-first (#2366): in Toolkit\'s copy of its code ordinary work runs, and 
 test('red-first (#2366): elsewhere in Toolkit\'s folder only the short written list runs, and nothing in the saved files\' folder', t => {
   const { asks, toolkit } = computer(t);
   assert.deepEqual(wrong(INSIDE, folder => path.join(toolkit, folder), asks), []);
+});
+
+// Long lines, each a run of one thing that the rule looks for, by its length.
+const LONG = {
+  commands: n => 'echo ok; '.repeat(n / 9), slashes: n => '/'.repeat(n), backslashes: n => '\\'.repeat(n), carets: n => '^'.repeat(n), steps: n => '../'.repeat(n / 3), 'steps apart': n => '.. '.repeat(n / 3), 'open braces': n => `.${'{'.repeat(n)}`, 'dots and braces': n => '.{'.repeat(n / 2),
+  names: n => `echo ${`${CODE}/a `.repeat(n / 46)}`, 'names in one word': n => '/.ai-agent-toolkit/a'.repeat(n / 20), 'long part name': n => `cat ${NAMED}/${'a'.repeat(n)}*`, 'cut names': n => '.ai-agent'.repeat(n / 9), listings: n => `$(ls); ${`ls ${NAMED}; `.repeat(n / 24)}`, pipes: n => `ls ${NAMED}${' | head'.repeat(n / 7)}`,
+  blanks: n => ' '.repeat(n), 'blank lines': n => '\n'.repeat(n), sent: n => '>'.repeat(n), 'sent, blanks': n => `ls >${' '.repeat(n)}x`, digits: n => '1'.repeat(n), quotes: n => '"'.repeat(n), 'open quotes': n => '"a\'b'.repeat(n / 4), 'escaped quotes': n => `"${'\\"'.repeat(n / 2)}`, comments: n => '#'.repeat(n), 'comments apart': n => ' #'.repeat(n / 2),
+  'git parts': n => `git -C ${'a/'.repeat(n / 2)}`, uniq: n => `ls ${NAMED} | uniq ${'- '.repeat(n / 2)}`, sort: n => `ls ${NAMED} | sort ${'-a '.repeat(n / 3)}`, options: n => `cd ..; ${'-C'.repeat(n / 2)}`, 'long option': n => `-${'dir'.repeat(n / 3)}`, 'function signs': n => '('.repeat(n), 'signs before': n => ';'.repeat(n), 'saved name': n => `.ai-agent-toolkit ${'user-stat '.repeat(n / 10)}`,
+};
+test('the rule reads a line in step with its length, up to the longest one a check reads', t => {
+  const { toolkit } = computer(t);
+  const folder = new ToolkitFolder(), cwd = path.join(toolkit, COPY);
+  // From the code copy the rule asks all it can ask of a line.
+  const read = text => folder.refusal({ cwd, tool_name: 'Bash', tool_input: { command: text } });
+  const slow = [];
+  for (const [kind, build] of Object.entries(LONG)) {
+    const grown = hostile.timing(read, build, { startSize: 1 << 13, maxSize: LONGEST_LINE >> 3 });
+    if (!grown.ok) slow.push(`${kind}: ${grown.message}`);
+  }
+  // The two dearest of them at the full length.
+  for (const kind of ['commands', 'names']) {
+    const whole = hostile.paceWithin(read, LONG[kind](LONGEST_LINE), 6000);
+    if (!whole.ok) slow.push(`${kind}: ${whole.message}`);
+  }
+  assert.deepEqual(slow, []);
 });

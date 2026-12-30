@@ -1278,8 +1278,8 @@ function shellRefusal(text, cwd, registryOptions, shell, destinations, launched)
 
 // Toolkit's own folder, from the same place the user-state module reads (so a test home works), and its refusal of a call, or null.
 const ownFolder = registryOptions => new ToolkitFolder(path.dirname(governance.userStateDirectory(registryOptions)));
-function folderRefusal(input, registryOptions) {
-  const refusal = ownFolder(registryOptions).refusal(input);
+function folderRefusal(input, registryOptions, host) {
+  const refusal = ownFolder(registryOptions).refusal(input, shellOf(input, host) === 'powershell');
   return refusal ? refuse(refusal) : null;
 }
 
@@ -1901,7 +1901,7 @@ function decide(input, options = {}) {
   try { return decideCall(input, options); } catch (error) {
     if (!readGaveUp(error)) throw error;
     const call = ShellCall.from(input);
-    return error.code === 'SHELL_READ_STUCK' || unreadableMayLand(call, shellOf(input, options.host || null)) ? { deny: error.message } : folderRefusal(input, options.registryOptions || {});
+    return error.code === 'SHELL_READ_STUCK' || unreadableMayLand(call, shellOf(input, options.host || null)) ? { deny: error.message } : folderRefusal(input, options.registryOptions || {}, options.host);
   }
 }
 // Whether a shell command too long or too costly to read may merge or push: the words as written or as
@@ -1925,7 +1925,7 @@ function decideCall(input, { registryOptions = {}, now, environment = process.en
     const { text, tight, readings } = continuedReadings(call.text, shellOf(input, host));
     cwd = call.folder;
     if (Math.max(text.length, ...call.beside.map(one => one.length)) > MAX_COMMAND_CHARS) {
-      return unreadableMayLand(call, shellOf(input, host)) ? refuse('this command is too long to check for a merge or a push, so it is refused. Split it.') : folderRefusal(input, registryOptions);
+      return unreadableMayLand(call, shellOf(input, host)) ? refuse('this command is too long to check for a merge or a push, so it is refused. Split it.') : folderRefusal(input, registryOptions, host);
     }
     // The host's shell wrapper is already unwrapped; only a runner inside its script is nested.
     const nested = nestedRefusal(call.text);
@@ -1939,7 +1939,7 @@ function decideCall(input, { registryOptions = {}, now, environment = process.en
     const destinations = () => scopeProofs.get(PushDestinations) || scopeProofs.set(PushDestinations, new PushDestinations(governance, registryOptions)).get(PushDestinations);
     // An unknown shell is judged under each reading (shellReadings); the first refusal stands.
     const launched = launchReads(!joined && !shellOf(input, host) && bashWaits(call.text), call.beside);
-    const refusal = shellReadings(shellOf(input, host)).flatMap(shell => readings.map(reading => shellRefusal(joined ? `${reading}\n${joined}` : reading, cwd, registryOptions, shell, destinations, launched))).find(Boolean) || folderRefusal(input, registryOptions);
+    const refusal = shellReadings(shellOf(input, host)).flatMap(shell => readings.map(reading => shellRefusal(joined ? `${reading}\n${joined}` : reading, cwd, registryOptions, shell, destinations, launched))).find(Boolean) || folderRefusal(input, registryOptions, host);
     if (refusal) return refusal;
     if (isCheckCommand(text, cwd)) return { deny: checkText(input, cwd, { environment, registryOptions, now, host, continuation, startedBySession }) };
     // The merges are read from every reading the refusal check reads: joined tight at a line

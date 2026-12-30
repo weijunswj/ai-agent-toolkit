@@ -6,6 +6,7 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
+const { spawnSync } = require('node:child_process');
 const { UNSAID, brokenAnswer, crashed, ranOut, refusedByHost } = require('./toolkit-hook-pack-ends.cjs');
 const { knownBadHosts } = require('./toolkit-hook-pack-known-bad.cjs');
 
@@ -152,6 +153,13 @@ function explainedRows(body) {
   return explained;
 }
 
+// The lists of owner decisions that are here and not at a commit, so a list explains only the change that adds it.
+const DECIDED_REL = 'repo/tests/hook-pack/decided';
+function addedDecisions(commit, root) {
+  const folder = path.join(root, DECIDED_REL);
+  const names = fs.existsSync(folder) ? fs.readdirSync(folder).filter(name => name.endsWith('.json')) : [];
+  return names.filter(name => spawnSync('git', ['-C', root, 'cat-file', '-e', `${commit}:${DECIDED_REL}/${name}`], { windowsHide: true }).status !== 0).map(name => ({ name, text: fs.readFileSync(path.join(folder, name), 'utf8') }));
+}
 // The rows that an owner decision takes out (`removed`) or lets run from now on (`runs`), from the files that a pull request
 // adds under repo/tests/hook-pack/decided: { explained, problems }. A row counts only when it changed as its list says: gone,
 // or allowed on each app with the call itself unchanged. A listed row that changed otherwise is a problem.
@@ -175,6 +183,14 @@ function decidedRows(files, baseRows, headRows, changes) {
   return { explained, problems };
 }
 
+// The changed rows in words, and how many of them nothing explains: { text, missing }.
+function changesReport(changes, explained, enforce) {
+  const lines = changes.map(({ id, change }) => `${explained.has(id) ? 'explained' : 'UNEXPLAINED'} ${id}: ${change}`);
+  const missing = changes.filter(({ id }) => !explained.has(id)).length;
+  if (missing) lines.push(enforce ? 'Add a line for each row above under a "## Pack changes" heading in the pull request body: `<row id>: <why it changed>`.' : 'Outside a pull request these are only listed; a pull request must explain each under a "Pack changes" heading.');
+  return { text: `${lines.join('\n')}\n`, missing };
+}
+
 // What is wrong with the owner message in a hook's answer (readAnswer) on `host`, or nothing: each line must name an owner step of
 // that host's hook route (toolkit-<host>-hook-route.cjs ownerFault), whichever file printed it (INT-TK421-1733). A
 // host with no route of its own is not checked.
@@ -185,4 +201,4 @@ function ownerMessageProblems(host, name, output) {
   return line === null ? [] : [`${name} showed the owner a message that names no owner step: ${String(line).slice(0, 160)}`];
 }
 
-module.exports = Object.freeze({ ownerMessageProblems, contextProblems, failedHookProblem, howOf, refusedForTime, unheardHooks, expectErrors, expectationChanges, decidedRows, explainedRows, fillPins, pinValue });
+module.exports = Object.freeze({ ownerMessageProblems, contextProblems, failedHookProblem, howOf, refusedForTime, unheardHooks, expectErrors, expectationChanges, addedDecisions, decidedRows, changesReport, explainedRows, fillPins, pinValue });

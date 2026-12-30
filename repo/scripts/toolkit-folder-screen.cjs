@@ -81,12 +81,12 @@ const escaped = text => single(text.replace(/`/g, '\n').replace(/\\(.)/gs, '$1')
 const powershell = text => single(text.replace(/`/g, '').replace(/\\/g, '/'));
 // The ways a line may be read. In bash a backslash parts folders in quotes and escapes a sign outside them, so both are read; an
 // app's Bash tool may run PowerShell, whose escape sign is a backtick; and cmd.exe drops a caret. One refused reading is enough.
-function readings(raw, tool) {
+function readings(raw, onlyPowerShell) {
   const spelled = raw.includes('^') ? [raw, raw.replace(/\^(?:\r?\n)?/g, '')] : [raw];
   return spelled.flatMap(text => {
     const bash = text.replace(/\\\n/g, '');
     const other = text.replace(/`\r?\n/g, '').replace(/\r\n?/g, '\n').replace(/[\u201c-\u201e]/g, '"').replace(/[\u2018-\u201b]/g, "'");
-    return [...(tool === 'PowerShell' ? [] : [reading(bash, BASH, slashed), reading(bash, BASH, escaped)]), reading(other, POWERSHELL, powershell)];
+    return [...(onlyPowerShell ? [] : [reading(bash, BASH, slashed), reading(bash, BASH, escaped)]), reading(other, POWERSHELL, powershell)];
   });
 }
 
@@ -130,7 +130,7 @@ function climbs(text, fromValue = false) {
 function named({ text, flat, unread }, raw) {
   let gone = Infinity, kept = Infinity, whole;
   for (const command of commandsOf(text.replace(TO_NOWHERE, ''))) {
-    let read = 0, look;
+    let read = 0, look, goes, keeps;
     for (const hit of command.matchAll(NAMES)) {
       const from = hit.index + hit[0].length;
       const part = hit[0].toLowerCase() === FOLDER_NAME && command[from] === '/' ? /^[\w.@+-]*/.exec(command.slice(from + 1, from + 257))[0] : '';
@@ -148,8 +148,10 @@ function named({ text, flat, unread }, raw) {
           depth += up ? -up : Number(step !== '' && step !== '.');
           if (up && (depth <= 0 || /[{,:;=@]/.test(way))) return 'climbs';
         }
-        if (wordsOf(command).some(word => GOES.test(word) || WORKS_IN.test(word))) gone = Math.min(gone, depth);
-        if (KEEPS.test(command)) kept = Math.min(kept, depth);
+        goes ??= wordsOf(command).some(word => GOES.test(word) || WORKS_IN.test(word));
+        keeps ??= KEEPS.test(command);
+        if (goes) gone = Math.min(gone, depth);
+        if (keeps) kept = Math.min(kept, depth);
       }
     }
   }
@@ -157,8 +159,8 @@ function named({ text, flat, unread }, raw) {
 }
 
 // Whether a line that starts in the folder, but not in the code copy, is on the short written list.
-function insideOnly(raw, tool) {
-  const text = (tool === 'PowerShell' ? raw.replace(/\\/g, '/') : raw).replace(/\r\n/g, '\n').replace(TO_NOWHERE, '');
+function insideOnly(raw, onlyPowerShell) {
+  const text = (onlyPowerShell ? raw.replace(/\\/g, '/') : raw).replace(/\r\n/g, '\n').replace(TO_NOWHERE, '');
   return PLAIN_LINE.test(text) && !SAVED_WORDS.test(text) && !wordsOf(text).some(stepsOf) && commandsOf(text).every(command => command.split('|').every((piece, at) => {
     const one = piece.trim();
     return looks(one, at > 0) || (!DOES_MORE.test(one) && LISTED.some(listed => listed.test(one)));
@@ -235,23 +237,21 @@ class ToolkitFolder {
   // `home` is Toolkit's folder itself.
   constructor(home = path.join(os.homedir(), FOLDER_NAME)) { this.#home = realFolder(home); }
 
-  // Whether a folder is Toolkit's own or inside it.
-  holds(folder) { return within(realFolder(folder), this.#home); }
-
-  // Why a shell call may not run, in words for the agent, or '' when it may.
-  refusal(input) { return REFUSALS[this.#broken(input)] ?? ''; }
+  // Why a shell call may not run, in words for the agent, or '' when it may. `onlyPowerShell` says that the call's tool runs
+  // nothing but PowerShell.
+  refusal(input, onlyPowerShell = false) { return REFUSALS[this.#broken(input, onlyPowerShell)] ?? ''; }
 
   // Which of the refusals above a call meets, or ''.
-  #broken(input) {
-    const raw = lineOf(input), tool = input?.tool_name ?? input?.toolName;
-    const read = readings(raw, tool);
+  #broken(input, onlyPowerShell) {
+    const raw = lineOf(input);
+    const read = readings(raw, onlyPowerShell);
     if ([raw, ...read.map(({ flat }) => flat)].some(namesSavedFiles)) return 'saved';
     const name = read.map(one => named(one, raw)).find(Boolean);
     if (name) return name;
     const start = realFolder(startOf(input));
     if (!within(start, this.#home)) return '';
     if (within(start, path.join(this.#home, SAVED_FOLDER))) return 'savedInside';
-    if (!within(start, path.join(this.#home, CODE_COPY))) return insideOnly(raw, tool) ? '' : 'inside';
+    if (!within(start, path.join(this.#home, CODE_COPY))) return insideOnly(raw, onlyPowerShell) ? '' : 'inside';
     const depth = path.relative(this.#home, start).split(path.sep).length;
     return read.some(({ text }) => climbs(text) >= depth) ? 'climbs' : '';
   }
@@ -260,14 +260,14 @@ class ToolkitFolder {
 // Whether a line starts one of Toolkit's hook scripts with a session's start event, which the merge hold refuses while it works.
 function feedsStart(line) {
   const text = line.replace(/['"\\^`]/g, '');
-  return /(?<![\w-])node(?:\.exe)?\s/i.test(text) && (/toolkit-codex-session-start\.cjs/i.test(text) || (/toolkit-(?:governance-hook|codex-helper-hook|merge-hold)\.cjs/i.test(text) && text.includes('SessionStart')));
+  return /(?<![\w-])node(?:\.exe)?\s/i.test(text) && (/toolkit-(?:\w{1,20}-)?session-start\.cjs/i.test(text) || (/toolkit-(?:[\w-]{1,40}-hook|merge-hold)\.cjs/i.test(text) && text.includes('SessionStart')));
 }
 
 // The answer of a hook whose merge hold gave none: { deny }, or null for a call that may run. `shellTools` holds the names of the
 // app's shell tools.
-function standIn(input, shellTools) {
+function standIn(input, shellTools, onlyPowerShell = false) {
   if (!shellTools.has(input?.tool_name)) return null;
-  const refusal = new ToolkitFolder().refusal(input) || (feedsStart(lineOf(input)) ? REFUSALS.feed : '');
+  const refusal = new ToolkitFolder().refusal(input, onlyPowerShell) || (feedsStart(lineOf(input)) ? REFUSALS.feed : '');
   return refusal ? { deny: `Toolkit: ${refusal}` } : null;
 }
 

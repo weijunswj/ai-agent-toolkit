@@ -30,8 +30,7 @@
 // reason a busy computer could not have made (`unheard` below).
 // `check-expectations` compares the corpus with the base (DIFF_BASE in CI): a row removed, an
 // `expect` changed or a row lowered from `pass` to `known-bad` needs a line naming the row under the
-// pull request body's "Pack changes" heading (PR_BODY in CI), or a list of an owner decision that the change adds
-// (decidedRows).
+// pull request body's "Pack changes" heading (PR_BODY in CI), or a list that an owner decision adds.
 
 const fs = require('node:fs');
 const os = require('node:os');
@@ -42,7 +41,7 @@ const { GitBash } = require('./toolkit-git-bash.cjs');
 const { removeHeld } = require('./toolkit-held-remove.cjs');
 const { KNOWN_BAD_DAYS, agedKnownBad, closedIssueRows, githubIssue } = require('./toolkit-hook-pack-known-bad.cjs');
 const { LATE, STOPPED, failureOf, readAnswer, readingOf, whyUnsure } = require('./toolkit-hook-pack-ends.cjs');
-const { contextProblems, expectErrors, failedHookProblem, refusedForTime, unheardHooks, ownerMessageProblems, expectationChanges, decidedRows, explainedRows, fillPins, pinValue } = require('./toolkit-hook-pack-expectations.cjs');
+const { contextProblems, expectErrors, failedHookProblem, refusedForTime, unheardHooks, ownerMessageProblems, expectationChanges, addedDecisions, decidedRows, changesReport, explainedRows, fillPins, pinValue } = require('./toolkit-hook-pack-expectations.cjs');
 const { FAULTS, breakFile, breaksFile, faultErrors, lateEnvironment } = require('./toolkit-hook-pack-faults.cjs');
 const { GIT_SHAPES } = require('./toolkit-hook-pack-git-shapes.cjs');
 const { failureKind, revertReport, scoreboard } = require('./toolkit-hook-pack-report.cjs');
@@ -51,7 +50,6 @@ const { HookStarter, startShellsFirst } = require('./toolkit-hook-pack-starter.c
 
 const ROOT = path.resolve(__dirname, '..', '..');
 const CORPUS_REL = 'repo/tests/hook-pack/corpus';
-const DECIDED_REL = 'repo/tests/hook-pack/decided';
 const SCHEMA = 'toolkit-hook-pack/v1';
 const HOSTS = Object.freeze(['claude', 'codex']);
 const KINDS = Object.freeze(['benign', 'hostile', 'fault', 'update', 'state', 'parity']);
@@ -349,12 +347,6 @@ function corpusAt(commit, root = ROOT) {
   }
   const names = list.stdout.split('\n').filter(name => name.endsWith('.json'));
   return loadCorpus({ readFiles: () => names.map(name => ({ name, text: git(root, ['show', `${commit}:${CORPUS_REL}/${name}`]) })) });
-}
-// The lists of owner decisions that are here and not at a commit, so a list explains only the change that adds it.
-function addedDecisions(commit, root = ROOT) {
-  const folder = path.join(root, DECIDED_REL);
-  const names = fs.existsSync(folder) ? fs.readdirSync(folder).filter(name => name.endsWith('.json')) : [];
-  return names.filter(name => spawnSync('git', ['-C', root, 'cat-file', '-e', `${commit}:${DECIDED_REL}/${name}`], { windowsHide: true }).status !== 0).map(name => ({ name, text: fs.readFileSync(path.join(folder, name), 'utf8') }));
 }
 // The stack registry at a commit, for reading its rows' pin placeholders, or null where it has none.
 function registryAt(commit, root = ROOT) {
@@ -1531,18 +1523,15 @@ function checkExpectations(options, out = process.stdout) {
   if (/^0+$/.test(base)) { out.write('No base commit to compare the hook pack with (a new branch); nothing to check.\n'); return 0; }
   const before = corpusAt(base).rows;
   const changes = expectationChanges(before, head.rows, registryAt(base));
-  const decided = decidedRows(addedDecisions(base), before, head.rows, changes);
+  const decided = decidedRows(addedDecisions(base, ROOT), before, head.rows, changes);
   if (decided.problems.length) { out.write(`Hook pack rows of an owner decision:\n${decided.problems.map(problem => `  ${problem}`).join('\n')}\n`); return 1; }
   if (!changes.length) { out.write(`Hook pack: no row was removed, lowered or changed since ${base.slice(0, 7)}.\n`); return 0; }
   const enforce = options.bodyFile !== undefined || process.env.GITHUB_EVENT_NAME === 'pull_request';
   const body = options.bodyFile !== undefined ? fs.readFileSync(options.bodyFile, 'utf8') : process.env.PR_BODY || '';
   const explained = new Map([...explainedRows(body), ...decided.explained]);
-  const missing = changes.filter(change => !explained.has(change.id));
-  for (const change of changes) out.write(`${explained.has(change.id) ? 'explained' : 'UNEXPLAINED'} ${change.id}: ${change.change}\n`);
-  if (!missing.length) return 0;
-  if (!enforce) { out.write('Outside a pull request these are only listed; a pull request must explain each under a "Pack changes" heading.\n'); return 0; }
-  out.write('Add a line for each row above under a "## Pack changes" heading in the pull request body: `<row id>: <why it changed>`.\n');
-  return 1;
+  const { text, missing } = changesReport(changes, explained, enforce);
+  out.write(text);
+  return missing && enforce ? 1 : 0;
 }
 
 // ---- Command line ----
