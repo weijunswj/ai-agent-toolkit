@@ -206,6 +206,19 @@ test('the turn-end check of this computer gets the rows that wait on somebody, w
   assert.equal(rowWaitsValid(held), true);
 });
 
+test('(row 408) the turn-end check is told of the record a pass has heard, so it names those rows for a newer one only', () => {
+  const { rowWaits, rowsHeard } = require(path.join(SCRIPTS, 'programme-row-checks.cjs')), fx = world();
+  const turnEnd = () => rowsHeard({ issue: TASK, stored: rowWaits(fx.parent())[TASK], page: { body: fx.github.issues.get(TASK).body, created_at: '2026-11-20T00:00:00Z' },
+    comments: fx.github.commentsOf(TASK), whole: true, binding: fx.binding, now: fx.now(), pageRows: require(path.join(SCRIPTS, 'programme-rows.cjs')) });
+  fx.look(); fx.confirm('1', 'person'); fx.later(MINUTE);
+  NEWS['an owner record'](fx);
+  assert.deepEqual(turnEnd()?.rows, [1], 'before the pass');
+  fx.look();
+  assert.equal(turnEnd(), null, 'the pass has named them');
+  fx.later(MINUTE); NEWS['an owner record'](fx);
+  assert.deepEqual(turnEnd()?.rows, [1], 'a newer one');
+});
+
 test('red-first (row 392): what no record is, stands on another task or was there before brings nothing back', () => {
   const quiet = {
     'an ordinary comment': fx => fx.github.addComment(TASK, { body: 'The owner decision is still open.', createdAt: fx.now() }),
