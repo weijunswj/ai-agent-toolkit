@@ -2183,6 +2183,7 @@ function stampAgentUat(previous, next, now, readers = false) {
 function stampBlockers(previous, next, now) {
   const at = Date.parse(String(now ?? '')), time = new Date(Number.isFinite(at) ? at : Date.now()).toISOString();
   if (next && previous && JSON.stringify(previous.blockers || []) !== JSON.stringify(next.blockers || [])) next.private = { ...next.private, blockers_at: time };
+  require('./programme-freed-tasks.cjs').stampFreed(previous, next, time);
   return idleStatus().stamp(previous, next, time);
 }
 
@@ -2828,8 +2829,8 @@ function applyPatch(kind, doc, patch, { writer = null, parentDoc = null } = {}) 
   if (kind === 'child' && JSON.stringify(next.private?.jobs) !== JSON.stringify(doc.private?.jobs)) throw new ProgrammeError('PATCH_REFUSED', 'private.jobs cannot be patched: assign, reopen, interrupt and return write a slice.');
   if (kind === 'child' && JSON.stringify(next.private?.fix_round) !== JSON.stringify(doc.private?.fix_round)) throw new ProgrammeError('PATCH_REFUSED', 'private.fix_round cannot be patched: assign and reopen record the pull request --for-pr names.');
   // Last Updated and the blockers' change time are the write's own stamps (stampChild).
-  for (const key of ['worked_at', 'blockers_at', 'unblocked_at']) {
-    if (kind === 'child' && next.private?.[key] !== doc.private?.[key]) throw new ProgrammeError('PATCH_REFUSED', `private.${key} cannot be patched: each write stamps it.`);
+  for (const key of ['worked_at', 'blockers_at', 'unblocked_at', 'freed']) {
+    if (kind === 'child' && JSON.stringify(next.private?.[key]) !== JSON.stringify(doc.private?.[key])) throw new ProgrammeError('PATCH_REFUSED', `private.${key} cannot be patched: each write stamps it.`);
   }
   // So is the agent UAT's time (stampAgentUat): a record patched without it, or removed, is taken.
   if (kind === 'child' && isObject(next.private?.agent_uat) && next.private.agent_uat.at !== doc.private?.agent_uat?.at) {
@@ -8340,7 +8341,7 @@ const EFFECT_TEXT = {
   set_parent_state: effect => `${effect.target.state === 'open' ? 'Reopen' : 'Complete'} the programme parent #${effect.target.issue} from every native descendant's state`,
   post_parent_repair: effect => `Report the repaired parent closure on #${effect.target.issue}`,
   create_state: effect => `Create the state document for #${effect.target.issue}`,
-  update_state: effect => `Update the state document for #${effect.target.issue} (${effect.fields.join(', ')})${(effect.landed || []).map(entry => `; retire ${entry.assignment}, whose PR #${entry.pr} merged on a PASS`).join('')}`,
+  update_state: effect => `Update the state document for #${effect.target.issue} (${effect.fields.join(', ')})${(effect.landed || []).map(entry => `; retire ${entry.assignment}, whose PR #${entry.pr} merged on a PASS`).join('')}${effect.met ? `; take out what is met: ${effect.met.map(text => `"${cutText(publicText(text), 120)}"`).join('; ')}` : ''}`,
   copy_child_lifecycle: effect => `Copy the observed issue lifecycle for #${effect.target.issue}`,
   add_native_children: effect => `Add ${effect.outcomes.length} observed native task(s) to #${effect.target.issue}'s catalogue`,
   record_visibility: effect => `Record the repository's visibility (${effect.fact.value}) on #${effect.target.issue}`,
@@ -11131,6 +11132,7 @@ class Reconciler {
       this.diffChild(outcome, existing, desired, checks, observed, findings, effects, journals, landed);
       desiredDocs.set(outcome.issue, desired);
     }
+    if (!only && !parentOverride) require('./programme-freed-tasks.cjs').freeTasks({ parent, docs: desiredDocs, facts: this.passBlockerFacts ||= this.blockerFacts(observed), effects, helpers: module.exports });
     // A pass that reopens or completes the parent, or could not read its native tree, detaches nothing:
     // a detach moves the native tree the lifecycle write was planned against, so the write refused as
     // moved and stayed UNKNOWN, and once every task was detached an empty tree never completed. The next
@@ -11628,6 +11630,7 @@ class Reconciler {
                 }
                 continue;
               }
+              if (key === 'blockers') { doc = require('./programme-freed-tasks.cjs').takeOut(doc, effect.met); continue; }
               if (desired[key] === undefined) delete doc[key];
               else doc[key] = clone(desired[key]);
             }
