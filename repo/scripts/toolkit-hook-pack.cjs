@@ -47,6 +47,7 @@ const { GIT_SHAPES } = require('./toolkit-hook-pack-git-shapes.cjs');
 const { failureKind, revertReport, scoreboard } = require('./toolkit-hook-pack-report.cjs');
 const { SampleRepositories } = require('./toolkit-hook-pack-samples.cjs');
 const { HookStarter, startShellsFirst } = require('./toolkit-hook-pack-starter.cjs');
+const { checkoutAt } = require('./toolkit-plugin-checkout.cjs');
 
 const ROOT = path.resolve(__dirname, '..', '..');
 const CORPUS_REL = 'repo/tests/hook-pack/corpus';
@@ -493,7 +494,7 @@ class PluginRoots {
   constructor(dir, { against } = {}) {
     this.#dir = dir;
     this.#base = path.join(dir, 'plugin');
-    if (against) checkoutAt(against, this.#base); else copyCurrent(this.#base);
+    if (against) checkoutAt({ root: ROOT, commit: against, dest: this.#base, paths: PLUGIN_PATHS, Unread: UsageError }); else copyCurrent(this.#base);
     // Setup records the Node it found for the Windows PowerShell launchers; the installed copy has it.
     fs.writeFileSync(path.join(this.#base, '.codex-plugin', 'session-start-runtime.json'), `${JSON.stringify({ schema: 1, node_path: process.execPath }, null, 2)}\n`);
   }
@@ -533,19 +534,6 @@ function copyCurrent(dest) {
     const from = path.join(ROOT, ...rel.split('/'));
     if (fs.existsSync(from)) fs.cpSync(from, path.join(dest, ...rel.split('/')), { recursive: true, filter: source => path.basename(source) !== 'node_modules' });
   }
-}
-
-// The plugin files as they were at a commit, through a temporary index so the checkout's own index
-// and working tree are never touched.
-function checkoutAt(commit, dest) {
-  const index = path.join(path.dirname(dest), 'against.index');
-  const env = { ...process.env, GIT_INDEX_FILE: index };
-  const read = spawnSync('git', ['-C', ROOT, 'read-tree', commit], { env, encoding: 'utf8', windowsHide: true });
-  if (read.status !== 0) throw new UsageError(`Could not read ${commit}: ${read.stderr.trim()}`);
-  const files = spawnSync('git', ['-C', ROOT, 'ls-files', '-z', '--', ...PLUGIN_PATHS], { env, encoding: 'utf8', windowsHide: true, maxBuffer: 64 * 1024 * 1024 }).stdout;
-  const prefix = dest.replace(/\\/g, '/') + '/';
-  const out = spawnSync('git', ['-C', ROOT, 'checkout-index', `--prefix=${prefix}`, '-z', '--stdin'], { env, input: files, encoding: 'utf8', windowsHide: true });
-  if (out.status !== 0) throw new Error(`Could not write the plugin files of ${commit}: ${out.stderr.trim()}`);
 }
 
 // ---- Fixtures ----

@@ -1,0 +1,3 @@
+### Added
+
+- **One command shows what a changed shell check lets through and `main` still stops.** `node repo/scripts/toolkit-compare-main.cjs` joins the cases of the checks' own tests into new commands, asks `main`'s closing check and merge hold and the ones of your checkout about each, and prints every lost answer as a short command, grouped by the word that explains the most of them. The commands are only read, never run. The same seed prints the same lines. A run that could not compare everything says so and never passes. No CI job runs it yet: whoever changes a shell reader runs it by hand.

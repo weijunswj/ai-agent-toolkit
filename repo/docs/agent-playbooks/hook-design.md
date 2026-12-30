@@ -58,6 +58,8 @@ Every hook carries both kinds of rows:
 
 CI runs the pack in one job per group of families on Linux and on Windows, each with its own pack budget ([hook pack README](../../tests/hook-pack/README.md#running-it)); the required `validate` check waits for all of them. Sharding changes execution layout only: corpus rows, hosts and expectations stay intact.
 
+A change to a shell reader also runs `node repo/scripts/toolkit-compare-main.cjs` by hand before its first review. It joins the cases of the tests named in `repo/tests/decisions/` into new commands and prints each one `main` stops and the checkout lets through. Give a new form its own case there first. An answer that is meant to be lost goes into the table's `meant` list, with the printed texts and the reason. It samples and proves nothing about a form no case comes near.
+
 ## Owner Approval
 
 A new hook, or a new rule inside a hook, needs the owner's yes on one line: what it stops, and what it might wrongly stop. Put that line in the pull request body.
