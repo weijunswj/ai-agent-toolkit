@@ -10,11 +10,12 @@ const { BOT, NOW, ON, at, closedTasks, newPage, state } = require('./support/pro
 
 test('row 91: a task closed before governance was turned on is listed and stays closed; one closed after reopens', () => {
   const fx = closedTasks({ 316: at(ON, -24 * 30), 375: at(ON, -1), 380: at(ON, 1) });
-  fx.pass();
+  const { findings } = fx.pass();
   for (const issue of [316, 375]) {
     assert.equal(fx.stateOf(issue), 'closed', `#${issue} closed before the turn-on stays closed`);
     assert.equal(fx.notices(issue), 0, `#${issue} gets no reopen notice`);
     assert.ok(fx.listed(issue), `#${issue} is listed for the controller`);
+    assert.match(findings.find(entry => entry.code === 'CLOSED_ROWS_UNTICKED' && entry.issue === issue).detail, /checkbox row\(s\) unticked; closed before .*, so it is not reopened: tick its rows, or settle it with dispose and a reason$/, 'and its finding says why it stays closed');
   }
   assert.equal(fx.stateOf(380), 'open', 'a task closed after the turn-on still reopens');
   assert.equal(fx.notices(380), 1);
@@ -77,6 +78,21 @@ test('row 92: the App is asked about only when there is something to archive, an
   assert.equal(asked(g), 0, 'the App\'s own sweep');
   g.local();
   assert.equal(asked(g), 0, 'all archived');
+});
+
+test('row 389: a sign-in that may not list the App\'s secrets is told so, and the rest of its pass goes on', () => {
+  const pass = status => {
+    const f = newPage({ app: { at: at(NOW, -1), last: at(NOW, -1) } });
+    f.github.intercept(call => (call.path.includes('actions/secrets') ? { status, json: { message: 'Resource not accessible by personal access token' } } : undefined));
+    const report = f.local({ queued: { pass: 1, since: null, queue: [], canRead: () => true, record: null } });
+    return { report, posted: f.archives().length, mark: report.results.find(entry => entry.kind === 'advance_pr_watermark').outcome };
+  };
+  const { report, posted, mark } = pass(403);
+  assert.deepEqual([posted, report.holds, mark], [0, [], 'DONE'], 'nothing is archived, nothing held, and the pull request mark moves');
+  assert.match(report.summary, /could not be read \(HTTP 403\): GitHub does not let this sign-in read it, so this run posted no archive comment; the rows stay on the page/);
+  assert.doesNotMatch(report.next_action, /ARCHIVE_APP_UNREAD/);
+  const failed = pass(502);
+  assert.deepEqual([failed.posted, failed.report.holds.map(hold => hold.code), failed.report.archive_unread], [0, ['ARCHIVE_APP_UNREAD'], undefined], 'a read that only failed is held and tried again');
 });
 
 test('row 92: rows that wait for an App whose sweep stopped raise SWEEP_STUCK once, with why', () => {

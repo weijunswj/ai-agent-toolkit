@@ -8,7 +8,8 @@
 // the binding is one the cloud sweep runs on (sweepStore), the sweep's workflow file is on the default branch, and the
 // App's variable and secret are both listed for the repository, its own or its organisation's. The file alone proves
 // nothing: setup copies it before the App is made, and its runs then end green with a warning and archive nothing.
-// A read that fails says neither yes nor no.
+// One of the two names missing from lists that were read is a no, whatever the other list says. A read that fails says
+// neither yes nor no; `refused` marks one GitHub refuses this sign-in, which no later run by it would change.
 //
 // ArchiveTurn decides one run with it, and tells the controller when parts wait and nobody comes for them: the App's
 // sweep has ended no run well for SWEEP_QUIET_MS, or the App is no longer set up for a page it writes (SWEEP_STUCK).
@@ -23,6 +24,7 @@ const HOUR_MS = 60 * 60 * 1000;
 const SWEEP_QUIET_MS = 24 * HOUR_MS;
 const APP_UNREAD = 'ARCHIVE_APP_UNREAD';
 const said = response => (response.status ? `HTTP ${response.status}` : response.why);
+const refusal = response => response.status === 403 && governanceApp().refusesReader(String(response.json?.message || ''));
 const isTime = value => typeof value === 'string' && Number.isFinite(Date.parse(value));
 
 // Whether the cloud sweep runs on a binding: `enabled`, else why not. It sweeps no state kept on a public branch
@@ -39,9 +41,12 @@ class SweepApp {
     Object.assign(this, { transport, binding, now, stops });
     this.repository = binding.repository;
     this.since = null;
+    // What the lists read so far say of each name (found, missing or unverified), and the reads that failed.
+    this.listed = { variable: 'missing', secret: 'missing' };
+    this.failed = [];
   }
 
-  // { state: 'set' | 'none' | 'unread', reason }, read once a pass.
+  // { state: 'set' | 'none' | 'unread', reason, refused }, read once a pass.
   status() { return this.found ||= this.read(); }
 
   read() {
@@ -50,40 +55,45 @@ class SweepApp {
     if (workflow.status === 404) return { state: 'none', reason: 'the sweep workflow is not on the default branch' };
     if (workflow.status !== 200) return this.unread('the sweep workflow', workflow);
     const own = this.presence('');
-    if (own.state !== 'none') return own;
+    if (own.state === 'set') return own;
     const repository = this.get('');
     const type = repository.status === 200 ? repository.json?.owner?.type : null;
     if (!type) return this.unread('the repository\'s owner', repository);
     return type === 'Organization' ? this.presence('organization-') : own;
   }
 
-  // What the App's variable and secret say: both listed, one missing, or not read. An organisation's lists hold only
-  // what it does not share by the repository's own name, so a name missing from the own list may be in the other.
+  // What the App's variable and secret say with the lists under `prefix` read too: both listed, one missing from every
+  // list, or not read. An organisation's lists hold only what it does not share by the repository's own name, so a name
+  // missing from the own list may be in the other.
   presence(prefix) {
-    const listed = this.listed ||= { variable: false, secret: false };
+    const { listed } = this;
     let stopped = null;
     const reader = ([route]) => {
       try {
         const response = this.get(route.slice(`repos/${this.repository}/`.length).replace('actions/', `actions/${prefix}`));
         for (const item of response.json?.variables || response.json?.secrets || []) if (isTime(item?.created_at) && Object.values(governanceApp().APP).includes(item.name)) this.since = [this.since || '', item.created_at].sort().at(-1);
-        return response.status === 200 ? { ok: true, value: response.json } : { ok: false, reason: said(response) };
+        if (response.status === 200) return { ok: true, value: response.json };
+        this.failed.push(response);
+        return { ok: false, reason: said(response) };
       } catch (error) { stopped = error; throw error; }
     };
     const found = governanceApp().presence(this.repository, { reader });
     if (stopped) throw stopped;
-    for (const key of ['variable', 'secret']) listed[key] ||= found[key] === 'found';
-    if (listed.variable && listed.secret) return { state: 'set', reason: null };
-    if (found.reason) return { state: 'unread', reason: `the App's Actions variable and secret could not be read (${found.reason})` };
-    return { state: 'none', reason: `the App's ${listed.variable ? 'secret' : 'variable'} is not set for this repository` };
+    for (const key of ['variable', 'secret']) if (listed[key] !== 'found' && found[key] !== 'missing') listed[key] = found[key];
+    if (listed.variable === 'found' && listed.secret === 'found') return { state: 'set', reason: null };
+    const missing = ['variable', 'secret'].find(key => listed[key] === 'missing');
+    if (missing) return { state: 'none', reason: `the App's ${missing} is not set for this repository` };
+    this.why ||= found.reason;
+    return { state: 'unread', reason: `the App's Actions variable and secret could not be read (${this.why})`, refused: this.failed.length > 0 && this.failed.every(refusal) };
   }
 
   // How the App's sweep is doing: { quiet: null } when a run ended well lately or the App is that new, { quiet: words }
-  // when none did for SWEEP_QUIET_MS, { unread: words } when its runs could not be read.
+  // when none did for SWEEP_QUIET_MS, { unread: words, refused } when its runs could not be read.
   health() {
     const { SWEEP_WORKFLOW, BRANCH } = sweepGate();
     const response = this.get(`actions/workflows/${SWEEP_WORKFLOW}/runs?branch=${encodeURIComponent(BRANCH)}&status=success&per_page=1`);
     const runs = response.status === 200 ? response.json?.workflow_runs : null;
-    if (!Array.isArray(runs) || (runs.length && !isTime(runs[0]?.updated_at))) return { unread: this.unread('the sweep\'s last runs', response).reason };
+    if (!Array.isArray(runs) || (runs.length && !isTime(runs[0]?.updated_at))) { const { reason, refused } = this.unread('the sweep\'s last runs', response); return { unread: reason, refused }; }
     const ended = runs[0]?.updated_at || null;
     // An App set up again after its last run gets the same time as a new one.
     const last = [ended, this.since].filter(Boolean).sort((a, b) => Date.parse(b) - Date.parse(a))[0];
@@ -92,7 +102,7 @@ class SweepApp {
     return { quiet: last === ended ? `the App's sweep last ended a run well at ${last}` : `the App was set up at ${last} and its sweep has ended no run well since` };
   }
 
-  unread(what, response) { return { state: 'unread', reason: `${what} could not be read (${said(response)})` }; }
+  unread(what, response) { return { state: 'unread', reason: `${what} could not be read (${said(response)})`, refused: refusal(response) }; }
 
   // One read. A failed one is an answer with no status, except a stop of the whole pass.
   get(route) {
@@ -129,8 +139,10 @@ class ArchiveTurn {
     // True once this run leaves the archive to the App; it never turns back within the run.
     this.leaves = false;
     this.judged = false;
-    // What this run could not read, and why the parts that wait are waiting for nobody.
+    // What this run could not read, whether GitHub refuses it to this sign-in, and why the parts that wait are waiting
+    // for nobody.
     this.unread = null;
+    this.refused = false;
     this.stuck = null;
   }
 
@@ -150,16 +162,21 @@ class ArchiveTurn {
 
   judge() {
     this.judged = true;
-    const { state, reason } = this.app.status();
+    const { state, reason, refused: denied } = this.app.status();
     if (state === 'none') { this.stuck = `the App that archives this page is no longer set up: ${reason}`; return; }
-    const { quiet = null, unread = null } = state === 'set' ? this.app.health() : { unread: reason };
-    this.stuck = quiet;
-    this.unread = unread;
+    const { quiet = null, unread = null, refused = false } = state === 'set' ? this.app.health() : { unread: reason, refused: denied };
+    Object.assign(this, { stuck: quiet, unread, refused });
+  }
+
+  // What the report says of a read GitHub refuses this sign-in, or null. It holds nothing: the next run by the same
+  // sign-in reads no more, so a hold would never end.
+  told() {
+    return this.unread && this.refused ? `${this.unread}: GitHub does not let this sign-in read it, so this run posted no archive comment; the rows stay on the page until the App's sweep or a sign-in that may read it runs` : null;
   }
 
   // Adds what the run has to say, each once, however often the page is drawn. The hold stops no other part of the page.
   tell(target, holds, findings = null) {
-    if (this.unread && !holds.some(hold => hold.code === APP_UNREAD)) {
+    if (this.unread && !this.refused && !holds.some(hold => hold.code === APP_UNREAD)) {
       holds.push({ code: APP_UNREAD, target: `#${target}`, scope: 'archive', detail: `${this.unread}, so this run posted no archive comment; the rows stay on the page and the next run tries again` });
     }
     if (this.stuck && findings && !findings.some(finding => finding.code === 'SWEEP_STUCK')) findings.push({ code: 'SWEEP_STUCK', issue: target, detail: `rows wait on the programme page to be archived, and ${this.stuck}` });

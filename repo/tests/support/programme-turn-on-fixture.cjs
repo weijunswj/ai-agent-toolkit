@@ -7,6 +7,7 @@ const path = require('node:path');
 const ROOT = process.env.A2A_SOURCE_ROOT || path.resolve(__dirname, '../../..');
 const state = require(path.join(ROOT, 'skills/github-program-reconciler/scripts/programme-state.cjs'));
 const { CHILD_REOPEN_READERS_SINCE } = require(path.join(ROOT, 'skills/github-program-reconciler/scripts/programme-readers.cjs'));
+const { replacePage } = require(path.join(ROOT, 'skills/github-program-reconciler/scripts/programme-page-write.cjs'));
 const { controller, fixture } = require('./programme-net-fixture.cjs');
 const { pageFixture } = require('./programme-page-fixture.cjs');
 
@@ -24,6 +25,8 @@ function closedTasks(closes, versions = [{ pr: 300, at: ON }]) {
   for (const issue of numbers) Object.assign(fx.github.issues.get(issue), { state_reason: 'completed', closed_at: closes[issue] });
   fx.github.programmeVersions = [];
   for (const version of versions) fx.github.addProgrammeVersion(version);
+  // GraphQL answers are read as the product reads them (graphqlData), an empty or a refused one too.
+  fx.github.graphql = (query, variables) => state.graphqlData(fx.github.request('POST', 'graphql', { query, variables }));
   fx.stateOf = issue => fx.github.issues.get(issue).state;
   fx.notices = issue => fx.github.commentsOf(issue).filter(comment => comment.body.startsWith('<!-- toolkit-child-reopen:')).length;
   fx.historyReads = () => fx.github.calls.filter(call => call.path === 'graphql' && call.body.query.includes('programmeFileHistory')).length;
@@ -55,4 +58,4 @@ function newPage({ app = { at: at(NOW, -1), last: null }, ...options } = {}) {
   return f;
 }
 
-module.exports = { BOT, HOUR, NOW, ON, at, closedTasks, newPage, state, unticked };
+module.exports = { BOT, HOUR, NOW, ON, at, closedTasks, newPage, replacePage, state, unticked };
