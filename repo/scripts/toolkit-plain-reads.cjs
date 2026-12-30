@@ -95,7 +95,7 @@ const NAME_FILTER = /^--(?:include|exclude|exclude-dir|glob)=[\w.@+*?-]*\.\w+$/;
 const SAVERS = /^(?:cat|tee|echo|printf|mkdir|rm|pwd|true|cd)$/;
 // Bash's own commands and programs that run no file, write none and stay where they are.
 const STILL = /^(?:echo|printf|pwd|true|false|:|test|\[|exit|set|export|sleep|wait|date)$/;
-// Programs of which no option starts another program.
+// Programs of which no option starts a program that the words name.
 const STARTS_NONE = /^(?:cp|mv|touch|grep|egrep|fgrep|head|tail|wc|ls|cut|tr|diff|cmp|comm|paste|basename|dirname|realpath|stat|nproc|cygpath|tasklist)$/;
 const PROGRAM = /^(?:python3?|node)$/;
 // The options of python and node that may stand before the file they run: each takes its value in the same word, and none runs code.

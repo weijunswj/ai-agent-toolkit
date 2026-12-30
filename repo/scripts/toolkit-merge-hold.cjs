@@ -721,9 +721,9 @@ function shellWords(text, kind) {
   const nameChar = posix ? /[A-Za-z0-9_]/ : /[A-Za-z0-9_:]/;
   const singleQuote = c => c === "'" || (!posix && /[\u2018-\u201b]/.test(c));
   const doubleQuote = c => c === '"' || (!posix && /[\u201c-\u201e]/.test(c));
-  // A `$` at `at`: a plain variable name ($name, ${name}) is kept as written; anything else is open.
-  // Returns where reading goes on.
-  const dollar = at => {
+  // A `$` at `at`: a plain variable name ($name, ${name}) is kept as written; anything else is open, and so is a name that bash
+  // ends at a quote or an escape with more of a name behind it, which the text would join. Returns where reading goes on.
+  const dollar = (at, quoted = false) => {
     const current = take();
     if (source[at + 1] === '{') {
       let close = at + 2;
@@ -735,8 +735,8 @@ function shellWords(text, kind) {
     if (/[A-Za-z_]/.test(source[at + 1] || '')) {
       let end = at + 1;
       while (end < n && nameChar.test(source[end])) end += 1;
-      current.text += source.slice(at, end);
-      current.vars = true;
+      current.text += source.slice(at, end); current.vars = true;
+      if (posix && runAt(quoted ? /(?:\\\n)*"(?:["']|\\\n?)*\w/y : /(?:["']|\\\n?)+\w/y, source, end)) current.open = current.lost = true;
       return end;
     }
     current.open = current.lost = true;
@@ -794,7 +794,7 @@ function shellWords(text, kind) {
         if (run) { current.text += run; end += run.length; continue; }
         if (posix && d === '\\' && '$`"\\\n'.includes(source[end + 1] ?? '')) { if (source[end + 1] !== '\n') current.text += source[end + 1]; end += 2; continue; }
         if (!posix && d === '`') { current.text += source[end + 1] ?? ''; end += 2; continue; }
-        if (d === '$') { end = dollar(end); continue; }
+        if (d === '$') { end = dollar(end, true); continue; }
         if (posix && d === '`') current.open = current.lost = true;
         else current.text += d;
         end += 1;
