@@ -263,7 +263,7 @@ test('#2069 S2 G0 4: a free lane\'s pick whose start waits moves to the next pic
     fx.net([]);
     fx.deps.liveLanes = () => 3;
     fx.github.mainContexts = GREEN_RUN;
-    fx.github.addPr(60, { head: HEAD, contexts: GREEN_RUN, createdAt: iso(NOW - 2 * HOUR), files: ['repo/scripts/a.cjs'] });
+    fx.github.addPr(60, { head: HEAD, contexts: GREEN_RUN, createdAt: iso(NOW - 2 * HOUR), files: ['repo/scripts/a.cjs'], body: `${ROUTE.replace('/xhigh pin=owner-claude/opus', '/high pin=owner-claude/BUILDER')}\nUAT: NOT_REQUIRED (internal)` });
     fx.github.addComment(60, { body: `Toolkit-G2: PASS ${HEAD} tier=RISKY\n${ROUTE}\nLows: 0\nMediums: 0`, association: 'OWNER' });
     const result = fx.run();
     return sectionOf(result, SLOTS) || sectionOf(result, 'Free lanes while a merge waits for the owner');

@@ -2045,9 +2045,10 @@ test('O-48 a free lane while a merge waits for the owner names the next task onc
     lanes: { in_use: inUse, picks, chores: { items: [{ issue: 3, kind: 'returned' }, { issue: 4, kind: 'quiet' }], count: 11 } },
     net: net.map((entry, index) => ({ id: `00000000000${index}`.slice(-12), kind: null, due: null, ...entry })) }, { home: fx.home, now: () => iso(NOW) });
   // A RISKY ready pull request: it waits only for the owner's merge card.
+  const { model } = require('../scripts/toolkit-gate-route.cjs').loadRegistry().profiles['owner-claude'].routes.BUILDER;
   fx.github.mainContexts = GREEN_RUN;
-  fx.github.addPr(60, { head: 'c'.repeat(40), contexts: GREEN_RUN, createdAt: iso(NOW - 2 * HOUR), files: ['repo/scripts/a.cjs'] });
-  fx.github.addComment(60, { body: `Toolkit-G2: PASS ${'c'.repeat(40)} tier=RISKY\nRoute: host-verified opus-5.5/xhigh pin=owner-claude/opus\nLows: 0\nMediums: 0`, association: 'OWNER' });
+  fx.github.addPr(60, { head: 'c'.repeat(40), contexts: GREEN_RUN, createdAt: iso(NOW - 2 * HOUR), files: ['repo/scripts/a.cjs'], body: `Route: host-verified ${model}/high pin=owner-claude/BUILDER\nUAT: NOT_REQUIRED (internal)` });
+  fx.github.addComment(60, { body: `Toolkit-G2: PASS ${'c'.repeat(40)} tier=RISKY\nRoute: host-verified ${model}/xhigh pin=owner-claude/opus\nLows: 0\nMediums: 0`, association: 'OWNER' });
   lanesCache(2);
   // A settings file that cannot be read: said so, never a guess at the lanes.
   const broken = settings.localFile('repo-id-owed', registryOptions);
