@@ -140,7 +140,7 @@ function freeSlots({ cache, landing, report, liveLanes, cover, governed = [] }) 
   if (!picks.length) {
     const named = lands.slice(0, Math.max(0, open)).filter(entry => repairs.includes(entry));
     if (!named.length) return out;
-    out.items.push({ key: `slots:land:${named.map(entry => entry.landing.prs.map(({ pr }) => pr)).join(',')}:${cache.lanes.in_use}`, section: 'slots', daily: true, live: true, lands: true, name: `the landing of ${named.map(entry => landingText(entry.landing)).join(', then of ')}`,
+    out.items.push({ key: `slots:land:${named.map(entry => entry.landing.prs.map(({ pr }) => pr)).join(',')}:${cache.lanes.in_use}`, section: 'slots', daily: true, live: true, lands: named.length, name: `the landing of ${named.map(entry => landingText(entry.landing)).join(', then of ')}`,
       text: `${plural(open, 'lane')} free (${cache.lanes.in_use} in use, cap ${live}): ${named.map(entry => `land ${landingText(entry.landing)}`).join(', then ')} before any new gate` });
     out.picked = true;
     return out;

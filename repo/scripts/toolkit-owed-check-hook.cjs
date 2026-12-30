@@ -563,7 +563,7 @@ function freeLanes({ root, repository, cache, landing, deps, cover, governed = [
   const more = chores.count > chores.items.length ? `, and ${chores.count - chores.items.length} more` : '';
   const due = chores.items.filter(entry => !(lands && next.landing.prs.some(({ issue }) => issue === entry.issue)));
   const todo = due.length ? `; the controller's to-do now, never a lane's: ${due.map(entry => `#${entry.issue} ${CONTROLLER_CHORES[entry.kind]}`).join(', ')}${more}` : '';
-  out.items.push({ key: `freelane:${pick}:${waits.join(',')}`, section: 'freelane', daily: true, live: true, name: `the next gate of #${pick}`,
+  out.items.push({ key: `freelane:${pick}:${waits.join(',')}`, landing: lands, section: 'freelane', daily: true, live: true, name: `the next gate of #${pick}`,
     text: `${inUse}, so ${free} free, while PR ${prs} wait${waits.length === 1 ? 's' : ''} only for the owner's merge card: ${lands ? `land ${landingText(next.landing)}` : `start ${running ? `another conflict-free slice of #${pick} beside its open work, if it has one, else the next task in queue order` : `#${pick}`}`}, ${first ? 'first, as governance waits on it (it goes before any queue pick)' : next.owed ? 'first, as an earlier start skipped it with no chat to open' : PICK_ORDER[next.group ?? NEW_WORK].why}, in a free lane${todo}` });
   return out;
 }
@@ -947,12 +947,13 @@ function owedList({ root, repository, transcript, cache, cacheModule, refreshing
   const governed = governanceOwed.governanceStarts(cache, openTasks);
   items.push(...require('./toolkit-owed-check-paused.cjs').pausedItems(paused, openTasks));
   const slots = controller ? slotsHere({ root, repository, cache, landing, ready: [...waiting.map(item => ({ number: item.pr, head: item.head })), ...(landing.ejected || []).filter(({ number, head }) => notHeld({ pr: number, head }))], deps, cover, governed }) : { items: [], notes: [], picked: false, held: [] };
-  items.push(...slots.items);
   unread.addAll(slots.notes);
   const lanes = controller ? freeLanes({ root, repository, cache, landing, deps, cover, governed }) : { items: [], notes: [], full: null };
   if (controller) items.push(...governanceOwed.governancePause({ cache, governed, paused, liveLanes: lanesLive }));
-  // Picks the slot item named are the free lane's too, so its single pick is left out only then.
-  if (!slots.picked) items.push(...lanes.items);
+  // Picks the slot item named are the free lane's too, so its single pick is left out only then; one landing alone stays the free
+  // lane's, whose line also names the controller's to-do.
+  const alone = slots.items.some(item => item.lands === 1) && lanes.items.some(item => item.landing);
+  items.push(...(alone ? [] : slots.items), ...(alone || !slots.picked ? lanes.items : []));
   unread.addAll(lanes.notes);
   if (desktop) {
     const fixes = fixesOwed({ repository, transcript, side, cache, cacheModule, landing, env, deps });

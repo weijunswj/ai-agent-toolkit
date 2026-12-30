@@ -207,7 +207,8 @@ test('S-10 the cached list of blocked tasks stays true through each controller w
 });
 
 // G2 round 1 M1 (g2-1467-pr2011): a merge waiting only for the owner's card left lanes idle once the lists disagreed. Where
-// the free lanes are listed the task is named there, once, and so is a landing that takes the one free lane.
+// the free lanes are listed the task is named there, once; where the one free lane is a landing's, which no build may
+// take, the free-lane line says so.
 test('S-8 a merge waiting only for the owner leaves no lane idle: the next task is named once, or the landing that goes first', t => {
   const LANES = 'Free lanes while a merge waits for the owner';
   const picks = [{ issue: 6, pr: 60 }, ...PICKS.slice(1)];
@@ -222,8 +223,8 @@ test('S-8 a merge waiting only for the owner leaves no lane idle: the next task 
   passed(p2, 60, { risky: true });
   const land = p2.run();
   assert.equal(land.outcome, 'BLOCK', JSON.stringify(land));
-  assert.match(slotsOf(land), /- 1 lane free \(8 in use, cap 9\): land PR #80 of #8 before any new gate\nLand each pull request named/);
-  assert.equal(sectionOf(land, LANES), '', 'named once');
+  assert.equal(slotsOf(land), '');
+  assert.match(sectionOf(land, LANES), /8 lanes in use, cap 9, so 1 free, while PR #60 waits only for the owner's merge card: land PR #80 of #8/);
 });
 
 // PR 2011 G2 L3: a RISKY pull request waiting only for the owner's card, held on purpose at its head.
