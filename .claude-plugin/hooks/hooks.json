@@ -62,10 +62,10 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node \"${CLAUDE_PLUGIN_ROOT}/repo/scripts/toolkit-governance-hook.cjs\" --event PreToolUse",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/repo/scripts/toolkit-governance-hook.cjs\" --event PreToolUse # If this failed or timed out, run the same call again.",
             "timeout": 120,
             "onFailure": "block",
-            "statusMessage": "Toolkit: checking this step. If this times out, the computer is too busy: run the step again"
+            "statusMessage": "Toolkit: checking this step. If this times out, the computer is too busy, and if it fails, the check broke off: run the step again"
           }
         ]
       },

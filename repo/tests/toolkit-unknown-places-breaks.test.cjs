@@ -799,6 +799,9 @@ const BREAKS = {
     ['ls; mv sub inlink; for D in inlink; do cd $D $D; done; ls', '-'],
     ['cp -a sub inlink; cd inlink < inlink; ls', '-'],
     ['mv sub inlink; cd inlink 2> inlink > "$(cat x)"', '-'],
+    // Red where only `cd` keeps them (#2366 row 89).
+    ['mv sub inlink; chdir inlink < inlink', '-'],
+    ['mv sub inlink; pushd inlink < inlink', '-'],
   ],
   'the names that a part reads, for all its ways': [
     ["S='inl*'; for a in b c; do cat $a $S/x; done", '-'],
@@ -825,6 +828,10 @@ const BREAKS = {
     ['S=sub; echo S[; S[1]=$(cat x); cd $S', '-'],
     ['S=sub; echo S[a]; ((S[0]++)); cd $S', '-'],
     ['S=sub; echo S[S[ ; S[0]+=/..; cd $S', '-'],
+    // Red where a closing sign that stands right at the place asked is taken for none (#2366 row 89), as is the twin with `${a[]%b}`.
+    ['S=sub; export S[]=x; cd $S', '-'],
+    ['S=sub; echo S[]=; cd $S', '-'],
+    ['export S[]="*"; cat $S', '-'],
     ...[' = 1', '--', '-=1', '*=1', '/=1', '%=1', '^=1', '<<=1', '>>=1', '[0]+=1'].map(sign => [`S=sub; ((S${sign})); cd $S`, '-']),
   ],
   'a read that is cut': [
@@ -881,7 +888,7 @@ const TWINS = [
   // A move with one word, and equal words of a command that is no move.
   'mv sub inlink; cd inlink', 'mv sub inlink; ls inlink inlink',
   // Reads that give no wildcard, and signs that set another name, or none.
-  'S=$?; cat $S/x', `X='inl*'; S="$$X/$!X/$*"; cat $S/x`, 'S="h$-t$#t$@p://a*"; cat $S', 'S="${!b%*}"; cat $S/x', 'S="${#b%*}"; cat $S/x', 'S="${b:1:a*2}"; cat $S/x', 'S="${b#*/}${b^[a]}${b,[a]}${b/[a]/x}"; cat $S/x', `S='\${b%*}\${c%'; cat $S/x`, '{ read S; cat $S; } <<< "$(ls *.md)"',
+  'S=$?; cat $S/x', `X='inl*'; S="$$X/$!X/$*"; cat $S/x`, 'S="h$-t$#t$@p://a*"; cat $S', 'S="${!b%*}"; cat $S/x', 'S="${#b%*}"; cat $S/x', 'S="${b:1:a*2}"; cat $S/x', 'S="${b#*/}${b^[a]}${b,[a]}${b/[a]/x}"; cat $S/x', `S='\${b%*}\${c%'; cat $S/x`, 'S="${a[]%b}"; cat $S', '{ read S; cat $S; } <<< "$(ls *.md)"',
   'S=sub; XS=..; cd $S', 'S=sub; echo $S=a a-S=b a.S=b a:S=b a/S=b; cd $S', 'S=sub; echo {S=b; cd $S', 'S=sub; =a S[; cd $S', 'cd $', 'cat /dev/stdx/y', "T=S='inl*'; cat $S/x",
   // The words behind a script are its own, and none is a script of its own.
   "sh -c 'ls' a sh -c 'cd x'; ls", "sh -c '. ./f' a sh -c 'cd x'; ls", `sh -c "sh -c 'ls' a sh -c 'cd x'"; ls`,

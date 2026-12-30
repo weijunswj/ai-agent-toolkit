@@ -19,13 +19,12 @@
 //   - every word has to be known, but for a value that is only printed or tested.
 // Not covered, as in the rest of the folder guard: code inside other programs and in files.
 
-const { commentsIn, documentsIn, withEdits } = require('./toolkit-shell-layout.cjs');
+const { LONGEST_LINE, READ, commentsIn, documentsIn, withEdits, withValues } = require('./toolkit-shell-layout.cjs');
 const { PlainReads } = require('./toolkit-plain-reads.cjs');
 const { readCommands, settable } = require('./toolkit-push-reader.cjs');
 
 // A value put in for its name: no blank, quote, backslash, wildcard or `~`, which the shell may read once more.
 const PLAIN_VALUE = /^[\w./:@+,=%-]+$/;
-const READ = /\$(?:\{([A-Za-z_]\w*)\}|([A-Za-z_]\w*))/g;
 // The words bash takes in front of a command with no separator between, and those a line break may follow as well.
 const LEADS = /^\s*(?:(?:(?:if|elif|while|until|do|then|else|done|fi|[{}!])(?=\s|$)|time(?=\s+[^\s-]|\s*$))\s*)*/;
 const BEFORE_COMMAND = /^\s*(?:(?:do|then|else|elif|if|while|until|\{)(?=\s)\s*)+/;
@@ -137,8 +136,9 @@ class SpelledLine {
   // The words of one command, as the folder guard's reader gives them, that may name a place (toolkit-unknown-places.cjs).
   static places(words) { return places(words.map(word => wordOf(word.text, word.open))); }
 
-  // The text with each value in quotes for its name, since bash reads no operator or NAME= out of one (`$S>x`, `$S=x`).
-  #filled(text) { return text.replace(READ, (whole, braced, plain) => (this.#settled.has(braced ?? plain) ? `"${this.#settled.get(braced ?? plain)}"` : whole)); }
+  // The text with each value in quotes for its name, since bash reads no operator or NAME= out of one (`$S>x`, `$S=x`), or null
+  // where that is too long (withValues).
+  #filled(text) { return withValues(text, (read, name) => (this.#settled.has(name) ? `"${this.#settled.get(name)}"` : read)); }
 
   #all(parts, targetOf, top) {
     if (this.text.includes(TOP)) {
@@ -178,7 +178,8 @@ class SpelledLine {
       // Its list is read as the words of a command that does nothing.
       own = own.replace(FOR, ':');
     }
-    const commands = readCommands(this.#filled(own), { folder: this.#cwd, shell: 'posix' })?.[0];
+    const filled = this.#filled(own);
+    const commands = filled === null ? null : readCommands(filled, { folder: this.#cwd, shell: 'posix' })?.[0];
     if (!commands || commands.some(command => command.unsettles) || !commands.every(command => this.#takes(command))) return false;
     const alone = commands.length === 1;
     return this.#words(part, words, alone, targetOf) && (this.#still &&= commands.every(PlainReads.onlyLooks), true);
@@ -249,14 +250,18 @@ class SpelledLine {
   // Whether a `$` that is only text (`'$D'`, `\$D`) may stand beside one that is a value: both read the same here.
   #mixes(part) { return part.words.some(word => word.vars) && /['\\]/.test(part.raw); }
 
-  // Every text a word may be, or null where it holds a value that is not known.
+  // Every text a word may be, or null where it holds a value that is not known, or one of them is longer than LONGEST_LINE.
   #readings(word) {
     if (!word.vars) return [word.text];
     let made = [''];
     let from = 0;
+    // How long the longest of them is, counted before it is joined.
+    let longest = word.text.length;
     for (const match of word.text.matchAll(READ)) {
       const values = this.#valuesOf(match[1] ?? match[2]);
       if (!values || made.length * values.length > MOST_READINGS) return null;
+      longest += Math.max(...values.map(value => value.length));
+      if (longest > LONGEST_LINE) return null;
       made = made.flatMap(text => values.map(value => text + word.text.slice(from, match.index) + value));
       from = match.index + match[0].length;
     }

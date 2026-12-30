@@ -28,12 +28,16 @@ function namesIn(pattern) {
   }
 }
 
-// Every node with the nodes around it, nearest first: { node, key, around }.
-function* nodesIn(node, key = '', around = []) {
-  yield { node, key, around };
-  for (const [name, value] of Object.entries(node)) {
-    for (const child of Array.isArray(value) ? value : [value]) if (typeof child?.type === 'string') yield* nodesIn(child, name, [node, ...around]);
+// Every node with the two around it, nearest first: { node, key, around }.
+function nodesIn(node, key = '', around = [], found = []) {
+  found.push({ node, key, around });
+  const inside = [node, around[0]];
+  for (const name of Object.keys(node)) {
+    const value = node[name];
+    if (typeof value !== 'object') continue;
+    for (const child of Array.isArray(value) ? value : [value]) if (typeof child?.type === 'string') nodesIn(child, name, inside, found);
   }
+  return found;
 }
 const isName = ({ node, key, around: [parent] }) => node.type === 'Identifier' && !(!parent.computed && ((parent.type === 'MemberExpression' && key === 'property') || (/^(?:Property|MethodDefinition|PropertyDefinition)$/.test(parent.type) && key === 'key' && !parent.shorthand)));
 const memberName = ({ computed, property }) => (computed ? property.value : property.name);
@@ -44,7 +48,7 @@ function beyond(source, { loads = [], reads = [] } = {}) {
   const { Parser, problem } = codeParser();
   if (problem) throw new Error(problem);
   const program = Parser.parse(source, PARSE_OPTIONS);
-  const nodes = [...nodesIn(program)];
+  const nodes = nodesIn(program);
   const found = program.body[0]?.directive === 'use strict' ? [] : ['is not in strict mode, where a plain function is given globalThis as this'];
   const loaded = [], files = new Set();
   const declared = new Set(nodes.flatMap(({ node }) => [
@@ -84,4 +88,4 @@ function beyond(source, { loads = [], reads = [] } = {}) {
   return [...new Set(found)];
 }
 
-module.exports = { beyond };
+module.exports = { beyond, nodesIn };
