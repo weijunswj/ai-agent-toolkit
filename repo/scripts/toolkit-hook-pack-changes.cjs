@@ -17,6 +17,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const { diffBase } = require('./toolkit-diff-base.cjs');
+const { removeHeld } = require('./toolkit-held-remove.cjs');
 const { expectationChanges, explainedRows, packLines } = require('./toolkit-hook-pack-expectations.cjs');
 const { knownBadHosts } = require('./toolkit-hook-pack-known-bad.cjs');
 
@@ -261,7 +262,7 @@ class PackChanges {
     } catch (error) {
       out.write(`The hooks setup writes for Windows at ${base.slice(0, 7)} could not be read (${error.message}), so each changed Windows script counts as one.\n`);
       return scripts;
-    } finally { fs.rmSync(scratch, { recursive: true, force: true, maxRetries: 5 }); }
+    } finally { removeHeld(scratch, { what: 'the copy of the base plugin' }); }
   }
 
   // The exit code of the row reasons and the fix proofs together, so one run names all that is owed.
