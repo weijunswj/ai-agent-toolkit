@@ -17,11 +17,13 @@
 // time is then the first landing from which governance is surely on, the side that reopens nothing:
 //   a turn-off with no time   counts as landed by the first landing whose commit holds it (GitHub's compare);
 //   a turn-on with no time    counts from the next landing with governance on;
-//   no such landing           the moment a pass first reads it, kept with the default branch's newest commit.
+//   no such landing           the moment a pass first reads it, kept with the default branch's newest commit;
+//   two landings in a second  the turn-on counts only when its commit holds the turn-off.
 // The answer is kept in the parent document (private.governance_on: from `at`, with `commit` on the default branch,
-// governance is on), so an older close needs no read again. A close after the kept time is checked against the history
-// once a pass before anything reopens, since governance may have been off in between. A history that cannot be read
-// decides nothing: the caller reopens nothing and says so.
+// governance is on), so an older close needs no read again. It is no landing: it counts only while the history still
+// shows governance on at that commit (stands). A close after the kept time is checked against the history once a pass
+// before anything reopens, since governance may have been off in between. A history that cannot be read decides nothing:
+// the caller reopens nothing and says so.
 
 const { ProgrammeError } = require('./resolve-executable.cjs');
 
@@ -153,19 +155,29 @@ class GovernanceStart {
     return binding && typeof binding === 'object' && !Array.isArray(binding) ? this.enabled(binding) === true : null;
   }
 
-  // The first landing from which governance is surely on. A kept answer is one more landing with governance on.
+  // The first landing from which governance is surely on, or the kept answer when that is earlier and still stands.
   latest({ versions, tip, on }) {
     if (on !== true) throw unread(on === null ? 'nobody can parse the programme file on the default branch' : 'the programme file on the default branch does not have governance on');
     const readable = versions.filter(version => version.on !== null), untimed = readable.filter(version => !version.at);
-    const landed = [...readable.filter(version => version.at), ...(this.kept ? [{ ...this.kept, on: true, kept: true }] : [])].sort((a, b) => byTime(a.at, b.at));
+    const offs = untimed.filter(version => !version.on), ons = untimed.filter(version => version.on);
+    const landed = readable.filter(version => version.at).sort((a, b) => byTime(a.at, b.at) || a.on - b.on);
     const off = landed.findLastIndex(version => !version.on), run = landed.slice(off + 1);
-    const first = this.firstHolding(run, untimed.filter(version => !version.on)) || { at: this.now(), commit: tip };
-    const earliest = [run[0]?.at || first.at, first.at, ...untimed.filter(version => version.on).map(version => version.made)].sort(byTime)[0];
-    return { at: first.at, commit: first.commit, earliest, proven: Boolean(first.kept) || byTime(earliest, first.at) >= 0 };
+    const landing = this.firstHolding(run, [...offs, ...landed.filter(version => !version.on && version.at === run[0]?.at)]);
+    const kept = this.kept && !(landing && byTime(landing.at, this.kept.at) <= 0) && this.stands([...run, ...ons], off < 0 ? offs : [...offs, landed[off]]);
+    const first = kept ? this.kept : landing || { at: this.now(), commit: tip };
+    const earliest = [run[0]?.at || first.at, first.at, ...ons.map(version => version.made)].sort(byTime)[0];
+    return { at: first.at, commit: first.commit, earliest, proven: kept || byTime(earliest, first.at) >= 0 };
   }
 
-  // The first landing of `run` (oldest first) whose commit holds every one of `offs`, the turn-offs with no landing
-  // time, or null. A later landing holds what an earlier one does, so a long run takes few reads.
+  // Whether the listed versions still show governance on at the kept commit: it holds every one of `offs`, the turn-offs
+  // that count, and one of `ons` that none of them holds, so that came after them.
+  stands(ons, offs) {
+    const kept = { ...this.kept, kept: true };
+    return offs.every(off => this.holds(kept, off.commit)) && ons.some(on => this.holds(kept, on.commit) && !offs.some(off => this.holds(off, on.commit)));
+  }
+
+  // The first landing of `run` (oldest first) whose commit holds every one of `offs`, turn-offs whose place is not
+  // known, or null. A later landing holds what an earlier one does, so a long run takes few reads.
   firstHolding(run, offs) {
     const holds = version => offs.every(entry => this.holds(version, entry.commit));
     if (!run.length || holds(run[0])) return run[0] || null;

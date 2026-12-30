@@ -31,6 +31,23 @@ const compared = answer => fx => fx.github.intercept(call => (call.path.includes
 // Closes the task an hour after the time the last pass kept, and reads it two hours after that time.
 const closedAfterKept = (fx, issue) => { const kept = Date.parse(fx.kept().at); close(fx, issue, new Date(kept + HOUR).toISOString()); fx.github.clock = Math.max(fx.github.clock, kept + 2 * HOUR); return fate(fx, fx.pass(), issue); };
 const PUSHED = [{ root: true, on: false, at: at(ON, -999) }, { at: ON }];
+// A pass keeps the turn-on of `first`; the history then changes, #380 closes at `closed` and the next pass meets it.
+const keptThen = (first, change, closed, keep = null) => {
+  const fx = old({ 380: at(ON, -1) }, first), { github } = fx; if (keep) fx.keep({ at: keep, commit: github.programmeLine().at(-1).tip });
+  change(github); close(fx, 380, closed); github.clock = Math.max(github.clock, Date.parse(closed) + HOUR); return fate(fx, fx.pass());
+};
+const add = (github, versions) => versions.forEach(version => github.addProgrammeVersion(version));
+// The default branch goes on from its first `left` versions; the others stay known as commits, on another branch.
+const goesOnFrom = (left, versions) => github => {
+  for (const { oid, merge, tip } of github.programmeVersions) for (const commit of [oid, merge, tip]) github.sweepCommits.set(commit, { parents: github.programmeParents(commit) });
+  github.programmeVersions = github.programmeVersions.slice(0, left); add(github, versions);
+};
+// A later merge took another branch's file, so GitHub lists neither the versions after the first `left` nor that merge.
+const tookOld = (left, versions) => github => { github.programmeVersions.slice(left).forEach(version => { version.listed = false; }); add(github, versions); };
+const FIRST_ON = [FIRST_OFF, { pr: 300, at: ON }], ON_AGAIN = { pr: 302, at: at(ON, 20) };
+// GitHub no longer has the commit the last pass kept.
+const gone = (github, commit) => github.intercept(call => (call.path.includes(`...${commit}`) ? { status: 404, json: { message: 'Not Found' } } : undefined));
+const hoursIn = (fx, hours) => new Date(Date.parse(fx.kept().at) + hours * HOUR).toISOString();
 const close = (fx, issue, closed) => Object.assign(fx.github.issues.get(issue), { state: 'closed', state_reason: 'completed', closed_at: closed, updated_at: fx.github.tick() });
 const answer = (fx, issue = 316, reason = 'closed long before; its rows were never ticked') => {
   const { error } = fx.run(['dispose', '--finding', fx.listed(issue).id, '--reason', reason]);
@@ -78,6 +95,16 @@ const TABLE = {
     ['a turn-off pushed long before the pull request that turned it on', () => once(at(ON, 1), [FIRST_OFF, { at: at(ON, -500), on: false }, { pr: 300, at: ON }]), 'reopened, 1 notice'],
     ['rewritten ten times, a turn-off through another branch among them, closed after the next one', () => once(at(ON, -4.5), REWRITTEN), 'reopened, 1 notice'],
     ['a kept time nobody can read', () => { const fx = closedTasks({ 380: at(ON, 1) }); fx.keep({ at: 'soon', commit: 'x' }); return fate(fx, fx.pass()); }, 'reopened, 1 notice'],
+    ['off and on landed in one second', () => once(at(ON, 2), [FIRST_OFF, { pr: 300, at: at(ON, -9) }, { pr: 301, at: ON, on: false }, { pr: 302, at: ON }]), 'reopened, 1 notice'],
+    ['the same, the turn-on with the older commit', () => once(at(ON, 2), [FIRST_OFF, { pr: 300, at: at(ON, -9) }, { pr: 302, at: ON, committed: at(ON, -5), landed: at(ON, MINUTE / 150) }, { pr: 301, at: ON, on: false }]), 'reopened, 1 notice'],
+    ['an old branch that had it off merged with the file left on, closed after a pass kept the time', () => closedAfterKept(old({ 380: at(ON, -1) }, [FIRST_OFF, { pr: 300, at: at(ON, -9) }, { pr: 301, at: at(ON, -5), on: false, merged: true, committed: at(ON, -12), ...LANE }]), 380), 'reopened, 1 notice'],
+    ['closed after a kept time the history still gives, with nothing to compare', () => { const fx = old({ 380: at(ON, -1) }, FIRST_ON); close(fx, 380, at(ON, 3)); return `${fate(fx, fx.pass())}, ${fx.github.calls.filter(call => call.path.includes('/compare/')).length} compared`; }, 'reopened, 1 notice, 0 compared'],
+    ['a turn-off with no time before the kept turn-on, which was a push', () => closedAfterKept(old({ 380: at(ON, -1) }, [FIRST_OFF, { at: at(ON, -9) }, { at: at(ON, -5), on: false }, { at: ON }]), 380), 'reopened, 1 notice'],
+    ['two turn-offs before the kept turn-on, one with a time and one without', () => closedAfterKept(old({ 380: at(ON, -1) }, [FIRST_OFF, { pr: 300, at: at(ON, -9) }, { pr: 301, at: at(ON, -7), on: false }, { at: at(ON, -6) }, { at: at(ON, -5), on: false }, { at: ON }]), 380), 'reopened, 1 notice'],
+    ['a version nobody can parse after a pass kept the time of a push, and its repair', () => { const fx = old({ 380: at(ON, -1) }, PUSHED); add(fx.github, [{ pr: 301, at: hoursIn(fx, 0.2), text: '{ "governance":' }, { pr: 302, at: hoursIn(fx, 0.4) }]); return closedAfterKept(fx, 380); }, 'reopened, 1 notice'],
+    ['the kept commit is the newest one, and a rewrite landed since', () => { const fx = old({ 380: at(ON, -1) }, PUSHED); add(fx.github, [{ pr: 301, at: hoursIn(fx, 9) }]); return closedAfterKept(fx, 380); }, 'reopened, 1 notice'],
+    ['the kept time is older than every version listed, closed after the first of those', () => keptThen(FIRST_ON, tookOld(1, [{ pr: 302, at: at(ON, 5) }]), at(ON, 6)), 'reopened, 1 notice'],
+    ['the kept commit is gone, closed after the turn-on that landed later', () => keptThen(PUSHED, github => { gone(github, github.programmeLine().at(-1).tip); add(github, [{ at: at(ON, 5), on: false }, { pr: 302, at: at(ON, 8) }]); }, at(ON, 9), at(ON, 1)), 'reopened, 1 notice'],
   ],
   'a task is called newer than governance': [
     ['closed in the same minute', () => once(at(ON, MINUTE / 6)), 'closed, listed'],
@@ -111,6 +138,30 @@ const TABLE = {
     ['on from a first commit older than the repository', () => { const fx = closedTasks({ 380: at(ON, 1) }, [{ root: true, at: ON }]); fx.github.programmeCreatedAt = at(ON, 5); return fate(fx, fx.pass()); }, 'closed, listed'],
     ['turned on by a push with no pull request', () => once(at(ON, 1), PUSHED), 'closed, listed'],
     ['turned on by a pull request into another branch', () => once(at(ON, 1), [{ root: true, on: false, at: at(ON, -999) }, { pr: 300, at: ON, base: 'next' }]), 'closed, listed'],
+    // A pass kept a turn-on the history shows no more, and governance was off when the task closed.
+    ['the default branch switched to one that never had governance, turned on there', () => keptThen(FIRST_ON, goesOnFrom(0, [FIRST_OFF, ON_AGAIN]), at(ON, 10)), 'closed, listed'],
+    ['a merge took the old version from a side branch, then on again', () => keptThen(FIRST_ON, tookOld(1, [{ pr: 301, at: at(ON, 5), on: false, listed: false }, ON_AGAIN]), at(ON, 10)), 'closed, listed'],
+    ['a branch cut before the turn-on won its conflict, then on again', () => keptThen(FIRST_ON, tookOld(1, [{ at: at(ON, 5), on: false, committed: at(ON, -3), listed: false }, ON_AGAIN]), at(ON, 10)), 'closed, listed'],
+    ['the default branch put back to before the turn-on, then on again', () => keptThen(FIRST_ON, goesOnFrom(1, [ON_AGAIN]), at(ON, 10)), 'closed, listed'],
+    ['turned on by a push, its time kept by a clock that runs a day ahead, then off and on again', () => {
+      const fx = closedTasks({ 316: at(ON, -99), 380: at(ON, -1) }, PUSHED); fx.github.clock = Date.parse(at(ON, 26)); fx.pass();
+      add(fx.github, [{ pr: 301, at: at(ON, 2), on: false }, { pr: 302, at: at(ON, 40) }]); close(fx, 380, at(ON, 30)); fx.github.clock = Date.parse(at(ON, 41)); return fate(fx, fx.pass());
+    }, 'closed, listed'],
+    ['the same, then off and on again by pushes', () => {
+      const fx = closedTasks({ 316: at(ON, -99), 380: at(ON, -1) }, PUSHED); fx.github.clock = Date.parse(at(ON, 26)); fx.pass();
+      add(fx.github, [{ at: at(ON, 2), on: false }, { at: at(ON, 40) }]); close(fx, 380, at(ON, 30)); fx.github.clock = Date.parse(at(ON, 41)); return fate(fx, fx.pass());
+    }, 'closed, listed'],
+    ['the default branch switched to one that was on and off before, and that the kept commit holds', () => keptThen([FIRST_OFF, { pr: 298, at: at(ON, -9) }, { pr: 299, at: at(ON, -5), on: false }, { pr: 300, at: ON }], tookOld(3, [ON_AGAIN]), at(ON, 10)), 'closed, listed'],
+    ['the same, on and off there by pushes', () => keptThen([FIRST_OFF, { at: at(ON, -9) }, { at: at(ON, -5), on: false }, { pr: 300, at: ON }], tookOld(3, [ON_AGAIN]), at(ON, 10)), 'closed, listed'],
+    ['the default branch put back, then on again by a push', () => keptThen(FIRST_ON, goesOnFrom(1, [{ at: at(ON, 20) }]), at(ON, 10)), 'closed, listed'],
+    ['a kept time whose commit GitHub no longer has, off and on again since', () => keptThen(PUSHED, github => { gone(github, github.programmeLine().at(-1).tip); add(github, [{ at: at(ON, 5), on: false }, ON_AGAIN]); }, at(ON, 10), at(ON, 1)), 'closed, listed'],
+    ['off and on twice after a pass kept the first turn-on, by a pull request and by a push', () => keptThen(FIRST_ON, github => add(github, [{ pr: 301, at: at(ON, 2), on: false }, { pr: 302, at: at(ON, 4) }, { at: at(ON, 8), on: false, committed: at(ON, -8) }, { pr: 303, at: at(ON, 20) }]), at(ON, 10)), 'closed, listed'],
+    ['off after a pass kept the time, then a version nobody can parse, then on', () => keptThen(FIRST_ON, github => add(github, [{ pr: 301, at: at(ON, 5), on: false }, { pr: 303, at: at(ON, 8), text: '{ "governance":' }, ON_AGAIN]), at(ON, 10)), 'closed, listed'],
+    // Landings in one second, and turn-offs the first landing does not hold.
+    ['on and off landed in one second, on again later', () => once(at(ON, -5), [FIRST_OFF, { pr: 300, at: at(ON, -9) }, { pr: 301, at: at(ON, -9), on: false }, { pr: 302, at: ON }]), 'closed, listed'],
+    ['the same, after a pass kept that turn-on', () => keptThen(FIRST_ON, github => add(github, [{ pr: 301, at: ON, on: false }, ON_AGAIN]), at(ON, 10)), 'closed, listed'],
+    ['a rewrite and a turn-off landed in one second, the rewrite with the newer commit', () => once(at(ON, 10), [FIRST_OFF, { pr: 298, at: at(ON, -20) }, { pr: 301, at: ON, on: false, committed: at(ON, -5), landed: at(ON, MINUTE / 150) }, { pr: 300, at: ON, committed: at(ON, -2) }, ON_AGAIN]), 'closed, listed'],
+    ['two turn-offs with no time, one before the first landing and one after it', () => once(at(ON, -2), [FIRST_OFF, { at: at(ON, -20), on: false }, ...LANE_OFF]), 'closed, listed'],
   ],
   'a pass that could not read the history reopens nothing': [
     ['refused', () => { const fx = closedTasks({ 380: at(ON, 1) }); refused(fx); return fate(fx, fx.pass()); }, 'closed, listed, unread said 1'],
@@ -140,6 +191,7 @@ const TABLE = {
   'a finding of an old close is settled for good': [
     ['the old one itself', () => answer(old()), 'settled'],
     ['one closed after the turn-on', () => { const fx = old({ 380: at(ON, 1) }); close(fx, 380, at(ON, 2)); fx.github.issues.get(380).body = unticked; fx.binding.min_toolkit = '3.200.0'; fx.pass(); return answer(fx, 380); }, 'FINDING_NO_DISPOSE'],
+    ['one closed after the kept time of a direct push', () => { const fx = old({ 380: at(ON, 1) }, PUSHED); close(fx, 380, hoursIn(fx, 1)); fx.github.clock = Date.parse(hoursIn(fx, 2)); fx.binding.min_toolkit = '3.200.0'; fx.pass(); return answer(fx, 380); }, 'FINDING_NO_DISPOSE'],
     ['the history not read', () => { const fx = old(); fx.keep(null); refused(fx); return answer(fx); }, 'GH_GRAPHQL_FAILED'],
     ['the task not read', () => { const fx = old(); fx.github.intercept(call => (/issues\/316$/.test(call.path) ? { status: 404, json: {} } : undefined)); return answer(fx); }, 'ISSUE_MISSING'],
     ['the task reopened by hand since', () => { const fx = old(); fx.github.issues.get(316).state = 'open'; return answer(fx); }, 'FINDING_NO_DISPOSE'],

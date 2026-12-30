@@ -69,7 +69,7 @@ class FakeGitHub {
     this.comments = new Map();
     this.commentSequence = 0;
     // The programme file's versions on the default branch, oldest first (addProgrammeVersion): on since long ago.
-    this.programmeVersions = [];
+    this.programmeVersions = []; this.programmeSequence = 0;
     this.addProgrammeVersion({ at: '2026-01-01T00:00:00.000Z', root: true });
     // The governance App's sweep as GitHub shows it: whether the workflow file is there, the names of the repository's
     // and the organisation's Actions variables and secrets with their creation time, and the green runs. None by default.
@@ -88,22 +88,29 @@ class FakeGitHub {
   // One version of the programme file on the default branch: governance `on` or off, or the file's own `text` (null for
   // a deleted file). `at` is when its pull request `pr` merged it into `base`, its commit an hour older; without one it
   // was pushed directly, on top of another commit unless `root`. `landed` is when it reached the default branch, and
-  // `merged` whether the merge has governance on, where these differ.
-  addProgrammeVersion({ at = this.tick(), on = true, pr = null, root = false, committed = null, base = this.branch, landed = at, merged = null, text } = {}) {
-    const oid = crypto.createHash('sha1').update(`programme-version-${this.programmeVersions.length}`).digest('hex');
+  // `merged` whether the merge has governance on, where these differ. One that is not `listed` is left out of the
+  // history, as GitHub leaves out what a later merge took from another branch.
+  addProgrammeVersion({ at = this.tick(), on = true, pr = null, root = false, committed = null, base = this.branch, landed = at, merged = null, listed = true, text } = {}) {
+    const [oid, merge, tip] = ['version', 'merge', 'tip'].map(kind => crypto.createHash('sha1').update(`programme-${kind}-${this.programmeSequence}`).digest('hex'));
+    this.programmeSequence += 1;
     const binding = enabled => JSON.stringify({ schema: 'toolkit.programme-binding.v2', repository: this.repository, governance: enabled ? 'enabled' : 'disabled' });
     const words = text === undefined ? binding(on) : text;
-    this.programmeVersions.push({ oid, at, pr, root, base, landed, text: words, merged: merged === null ? words : binding(merged), committed: committed || (pr ? new Date(Date.parse(at) - 3600 * 1000).toISOString() : at) });
+    this.programmeVersions.push({ oid, merge: pr ? merge : oid, tip, at, pr, root, base, landed, listed, text: words, merged: merged === null ? words : binding(merged), committed: committed || (pr ? new Date(Date.parse(at) - 3600 * 1000).toISOString() : at) });
     return oid;
   }
 
-  // The programme file's version the default branch has now: the last to land.
-  programmeHead() { return [...this.programmeVersions].sort((a, b) => Date.parse(b.landed) - Date.parse(a.landed))[0] || null; }
+  // The programme file's versions as they reached the default branch, the later one of two in one second last.
+  programmeLine() { return [...this.programmeVersions].sort((a, b) => Date.parse(a.landed) - Date.parse(b.landed)); }
 
-  // The commit a version's commit is on: the version that reached the default branch before it.
+  // What a commit of the programme file's history is on. Each version has its own commit, a pull request's cut from the
+  // default branch as that was when it was made; its merge (`merge`); and the default branch's newest commit after it (`tip`).
   programmeParents(oid) {
-    const order = [...this.programmeVersions].sort((a, b) => Date.parse(a.landed) - Date.parse(b.landed)).map(version => version.oid);
-    return order.slice(Math.max(0, order.indexOf(oid) - 1), Math.max(0, order.indexOf(oid)));
+    const line = this.programmeLine(), index = line.findIndex(version => [version.oid, version.merge, version.tip].includes(oid)), version = line[index];
+    if (!version) return [];
+    const before = line.slice(0, index), last = list => list.slice(-1).map(entry => entry.tip);
+    if (oid === version.tip) return [version.merge, ...last(before)];
+    if (oid === version.merge && version.pr) return [version.oid, ...(version.base === this.branch ? last(before) : [])];
+    return version.root ? [] : last(version.pr ? before.filter(entry => Date.parse(entry.landed) <= Date.parse(version.committed)) : before);
   }
 
   // Sets the governance App up as Toolkit's setup leaves it; `last` is when its sweep last ended green.
@@ -560,11 +567,11 @@ class FakeGitHub {
     // The programme file's history on the default branch, newest first, `programmePage` versions a page.
     if (body.query.includes('programmeFileHistory')) {
       const size = this.programmePage || 50, from = Number(body.variables.after || 0);
-      const rows = [...this.programmeVersions].reverse();
-      const file = text => (text === null ? null : { object: { text } }), head = this.programmeHead();
+      const rows = this.programmeVersions.filter(version => version.listed).reverse();
+      const file = text => (text === null ? null : { object: { text } }), head = this.programmeLine().at(-1);
       const nodes = rows.slice(from, from + size).map(row => ({ oid: row.oid, committedDate: row.committed, parents: { totalCount: row.root ? 0 : 1 }, file: file(row.text),
-        associatedPullRequests: { totalCount: row.pr ? 1 : 0, nodes: row.pr ? [{ number: row.pr, mergedAt: row.at, baseRefName: row.base, mergeCommit: { oid: row.oid, file: file(row.merged) } }] : [] } }));
-      return ok(200, { data: { repository: { createdAt: this.programmeCreatedAt || '2025-12-31T00:00:00.000Z', defaultBranchRef: { name: this.branch, target: { oid: head?.oid || 'f'.repeat(40), file: file(head ? head.merged : null), history: { pageInfo: { hasNextPage: from + size < rows.length, endCursor: String(from + size) }, nodes } } } } } });
+        associatedPullRequests: { totalCount: row.pr ? 1 : 0, nodes: row.pr ? [{ number: row.pr, mergedAt: row.at, baseRefName: row.base, mergeCommit: { oid: row.merge, file: file(row.merged) } }] : [] } }));
+      return ok(200, { data: { repository: { createdAt: this.programmeCreatedAt || '2025-12-31T00:00:00.000Z', defaultBranchRef: { name: this.branch, target: { oid: head?.tip || 'f'.repeat(40), file: file(head ? head.merged : null), history: { pageInfo: { hasNextPage: from + size < rows.length, endCursor: String(from + size) }, nodes } } } } } });
     }
     // A takeover's branch read: `branches` ([{ name, head, at, prs }], as a test sets them) and each open pull request's,
     // the commits GitHub has (`heldCommits`, and every head it shows), `branchTotal` when it holds more than it lists.
