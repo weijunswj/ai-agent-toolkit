@@ -10,19 +10,30 @@ const { landingTurn } = require('./landing-route.cjs');
 const requiredChecks = require('./required-checks.cjs');
 const { unlessUnread } = require('./writer-standing.cjs');
 
+// The tier each list of changed files has under the repository's risk-tier list as the landing read holds it, or null where
+// Toolkit's script is not beside this skill: { list, of(files), higher(...tiers) }, `list` null for one that cannot be read, when
+// every file is RISKY, so the owner's card is never skipped.
+const ORDER = ['LIGHT', 'NORMAL', 'RISKY'];
+function fileTiers(read, riskTier) {
+  if (!riskTier) return null;
+  let list = riskTier.DEFAULT_CONFIG;
+  try { if (read.risk_tiers) list = riskTier.parseConfig(read.risk_tiers, '.github/toolkit-risk-tiers.json'); } catch { list = null; }
+  return { list, of: files => (list ? riskTier.classify(files.map(path => ({ path })), list).tier : 'RISKY'), higher: (...tiers) => tiers.sort((a, b) => ORDER.indexOf(b) - ORDER.indexOf(a))[0] };
+}
+
 class OwnerWaits {
   #read; #required; #account; #green; #list; #waits;
 
   // `read` is the boarding read (boardingFacts), `required` the merged binding's checks,
   // `green(pr)` whether a pull request of it passed them at its head, and `scripts` Toolkit's { eligible, riskTier, trainOwner },
-  // each null where it is not beside this skill.
-  constructor(read, required, green, scripts, { autoMerge = null, askOwner = undefined, account = null } = {}) {
+  // each null where it is not beside this skill, and `tiers` fileTiers.
+  constructor(read, required, green, scripts, tiers, { autoMerge = null, askOwner = undefined, account = null } = {}) {
     this.#read = read;
     this.#required = required;
     this.#green = green;
     this.#account = account;
     this.#list = autoMerge === 'after-gates' ? AskList.of(askOwner) : AskList.none();
-    this.#waits = this.#judge(autoMerge, scripts);
+    this.#waits = this.#judge(autoMerge, scripts, tiers);
   }
 
   // The landings ready now that wait only for the owner's merge card (owner-ask.cjs OwnerAsk):
@@ -67,23 +78,17 @@ class OwnerWaits {
 
   // One entry's wait, { number, head, branch, members, reasons }, or null when it asks nothing; `tier` is a ready pull
   // request's G2 verdict's, `train` a train's rows.
-  #judge(autoMerge, { eligible, riskTier, trainOwner }) {
+  #judge(autoMerge, { eligible, trainOwner }, tiers) {
     const read = this.#read;
     const list = this.#list;
     const account = this.#account;
-    if (!eligible || !riskTier || !trainOwner) return null;
-    let tiers = riskTier.DEFAULT_CONFIG;
-    try { if (read.risk_tiers) tiers = riskTier.parseConfig(read.risk_tiers, '.github/toolkit-risk-tiers.json'); } catch { tiers = null; }
-    const ORDER = ['LIGHT', 'NORMAL', 'RISKY'];
-    // An unreadable risk-tier list reads every file as RISKY, so the owner's card is never skipped.
-    const fileTier = files => (tiers ? riskTier.classify(files.map(path => ({ path })), tiers).tier : 'RISKY');
-    const higher = (...tiers) => tiers.sort((a, b) => ORDER.indexOf(b) - ORDER.indexOf(a))[0];
-    const aloneRisky = entry => (higher(entry.tier, fileTier(read.pulls.get(entry.number)?.files || [])) === 'RISKY' ? [entry.number] : []);
+    if (!eligible || !tiers || !trainOwner) return null;
+    const aloneRisky = entry => (tiers.higher(entry.tier, tiers.of(read.pulls.get(entry.number)?.files || [])) === 'RISKY' ? [entry.number] : []);
     const trainRisky = train => {
       const stated = trainOwner.riskyRows(train.body);
       return train.train.filter(({ pr, head }) => {
         const member = read.pulls.get(pr);
-        const tier = tiers && member ? unlessUnread(() => trainOwner.memberTier({ files: member.files, comments: member.comments, head, lists: [tiers], stated: stated.has(pr) ? 'RISKY' : null })) : null;
+        const tier = tiers.list && member ? unlessUnread(() => trainOwner.memberTier({ files: member.files, comments: member.comments, head, lists: [tiers.list], stated: stated.has(pr) ? 'RISKY' : null })) : null;
         return tier === null || tier === 'RISKY';
       }).map(row => row.pr);
     };
@@ -92,7 +97,7 @@ class OwnerWaits {
     // new name alone and no commits, so a file renamed out of an entry, and work of another pull
     // request that one holds (merged in by hand, or built on), are seen only by the merge check, which asks. A train's own
     // words and a failed review of it count beside its members'.
-    const listed = ({ pr, head }, aboard) => OwnerAsk.fromListing({ list, member: aboard ? pr : null, head, pull: read.pulls.get(pr), light: files => fileTier(files) === 'LIGHT', account, carries: () => aboard || 'unknown' });
+    const listed = ({ pr, head }, aboard) => OwnerAsk.fromListing({ list, member: aboard ? pr : null, head, pull: read.pulls.get(pr), light: files => tiers.of(files) === 'LIGHT', account, carries: () => aboard || 'unknown' });
     const waits = (number, head, risky, members = []) => {
       const pr = read.pulls.get(number);
       const files = pr?.files || [];
@@ -107,4 +112,4 @@ class OwnerWaits {
   }
 }
 
-module.exports = { OwnerWaits };
+module.exports = { OwnerWaits, fileTiers };

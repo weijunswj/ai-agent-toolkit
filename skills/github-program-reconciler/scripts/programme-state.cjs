@@ -2033,7 +2033,7 @@ function recordGateSession(doc, { assignment, host = null, session = null, close
 // Adds the heads a pass saw (`seen`, from PR discovery, then the tracked PR's head) to the task's
 // private.pr_heads. A head already listed keeps its place; only the task's own PRs stay listed. Past the
 // limit the first to stay is the head an owed UAT names, then each open PR's head, its heads that carry a
-// review verdict, each finished PR's head, and the other heads since pushed over, newest first. That order never turns on which heads the list already held, so a
+// review verdict or that a gate returned at, each finished PR's head, and the other heads since pushed over, newest first. That order never turns on which heads the list already held, so a
 // pass that sees nothing new picks the same ones and writes nothing.
 function notePrHeads(child, seen = []) {
   const own = [child.pr, ...(child.prs || [])].filter(pr => isInt(pr?.number, 1));
@@ -2046,7 +2046,7 @@ function notePrHeads(child, seen = []) {
   if (heads.length > PR_HEADS_LIMIT) {
     const open = new Set(own.filter(pr => ['OPEN', 'DRAFT'].includes(pr.state)).map(pr => pr.number));
     const newest = new Map([...heads, ...now.filter(entry => isSha(entry.head))].map(entry => [entry.pr, entry.head]));
-    const reviewed = reviewedHeads(child);
+    const reviewed = new Set([...reviewedHeads(child), ...jobsOf(child).views().flatMap(({ doc }) => (doc.gate?.returns || []).map(entry => entry.at_head))]);
     const rank = entry => (entry.head === child.uat?.at_head ? 0 : newest.get(entry.pr) === entry.head ? (open.has(entry.pr) ? 1 : 3)
       : open.has(entry.pr) ? (reviewed.has(entry.head) ? 2 : 4) : 5);
     const stay = new Set(heads.map((entry, at) => ({ entry, at, rank: rank(entry) })).sort((a, b) => a.rank - b.rank || b.entry.pr - a.entry.pr || b.at - a.at).slice(0, PR_HEADS_LIMIT).map(({ entry }) => entry));
@@ -3278,6 +3278,9 @@ function pickOrder(parent, children, facts) {
   const active = parent.outcomes.filter(outcome => !isFinished(outcome, children.get(outcome.issue))).sort(queueNumbers.byNumber);
   const cycles = dependencyCycles(queuedOutcomes(parent, children));
   const owed = require('./programme-queue-answers.cjs').owedFirst(children, GATE_SESSIONS_LIMIT);
+  // The finished pull requests of each task, and the trains a lane is already at work on, through any member.
+  const finished = new Map(active.map(({ issue }) => [issue, children.get(issue) ? landing(children.get(issue), facts) : []]));
+  const moved = new Set(active.flatMap(({ issue }) => facts.workOn(issue)).filter(cycle => cycle.moves).map(cycle => cycle.pr)), busy = new Set([...finished.values()].flat().filter(({ pr, aboard }) => moved.has(pr) || moved.has(aboard)).map(({ aboard }) => aboard));
   const rows = active.map(outcome => {
     const child = children.get(outcome.issue);
     const read = taskBand(outcome, child, facts);
@@ -3298,12 +3301,12 @@ function pickOrder(parent, children, facts) {
     const rowsLeft = !child || (!rowsDone(child) && !(child.private?.rows && !rowsReader().rowsLeft(child.private.rows, { except: ['You'] }).length));
     const chore = controllerChore(outcome, child, facts);
     const moving = new Set(lanes.map(cycle => cycle.pr));
-    const listed = !child || stands || parked || (owner && band !== WAITING_MERGE) ? [] : landing(child, facts), land = listed.filter(entry => !entry.aboard && !moving.has(entry.pr)), can = land.filter(entry => entry.land).map(entry => entry.pr), join = land.filter(entry => entry.land && !entry.alone).map(({ pr }) => ({ pr }));
+    const listed = !child || stands || parked || (owner && band !== WAITING_MERGE) ? [] : finished.get(outcome.issue), land = listed.filter(entry => (entry.aboard ? entry.land && !busy.has(entry.aboard) : !moving.has(entry.pr))), can = land.filter(entry => entry.land).map(entry => entry.aboard ?? entry.pr), join = land.filter(entry => entry.land && !entry.alone).map(({ pr }) => ({ pr }));
     // One that waits only for the owner's OK holds its task's next build (landing-route.cjs buildRefusal), so nothing is asked of the task meanwhile.
     const takes = queueNumbers.numbered(outcome) && !stands && !parked && !owner && rowsLeft && !listed.some(entry => entry.tap) && !(child && noted());
     const waits = !working && (held || (band === WAITING_MERGE && !can.length));
     const ready = !working && !waits && (chore ? chore.kind === 'returned' && !lanes.length : !workLive(outcome, child, facts));
-    return { outcome, group: can.length ? queueNumbers.LANDING : band === WAITING_MERGE ? queueNumbers.NEW_WORK : queueNumbers.pickGroup(band), land: can, join, alone: can.length > 0 && !join.length, apart: land.filter(entry => !entry.land || entry.alone).map(({ pr, brief: why }) => ({ pr, why })), number: queueNumbers.numbered(outcome) ? outcome.order : null, band, waits, takes, owed: takes && owed.has(outcome.issue), more: takes && !ready && !can.length, chore, working, ready };
+    return { outcome, group: can.length ? queueNumbers.LANDING : band === WAITING_MERGE ? queueNumbers.NEW_WORK : queueNumbers.pickGroup(band), land: can, join, alone: can.length > 0 && !join.length, apart: land.filter(entry => !entry.land || entry.alone).map(({ pr, aboard, brief }) => ({ pr: aboard ?? pr, why: aboard ? 'a merge train that stopped' : brief })), number: queueNumbers.numbered(outcome) ? outcome.order : null, band, waits, takes, owed: takes && owed.has(outcome.issue), more: takes && !ready && !can.length, chore, working, ready };
   });
   return { rows: queueNumbers.joinLandings(rows.sort(queueNumbers.byPick), require('./landing-route.cjs').TRAIN_CAP), cycles };
 }
@@ -6800,11 +6803,11 @@ class ProgrammeGraphReader {
   // issues_unread }, fifty tasks to a request. A task GitHub does not have reads as an empty page (no rows).
   boardingTasks(pulls) {
     const reviewCap = require('./review-cap.cjs');
-    const { verdictFor } = require('./g2-verdict.cjs');
+    const { newestVerdict, verdictFor } = require('./g2-verdict.cjs');
     // A pull request with a verdict whose author could not be read names no task to read: its own judge says so.
     const named = pr => unlessUnread(() => {
       const comments = this.account?.known ? this.account.ownComments(pr.comments) : pr.comments;
-      return reviewCap.tasksToRead({ comments, verdict: verdictFor(comments, pr.head), body: pr.body, repository: this.repository });
+      return reviewCap.tasksToRead({ comments, verdict: verdictFor(comments, pr.head) ?? verdictFor(comments, newestVerdict(comments)?.head), body: pr.body, repository: this.repository });
     }, []);
     const wanted = [...new Set([...pulls.values()].flatMap(named))].sort((a, b) => a - b);
     const issues = new Map();
@@ -7789,7 +7792,8 @@ function readBoarding(reader, binding, open, now) {
   if (!account.known) throw new ProgrammeError('ACCOUNT_UNREAD', `Your GitHub login could not be read (${account.reason}), so no pull request's landing or review was judged.`);
   const read = reader.boardingFacts(open.filter(pr => !pr.draft).map(pr => pr.number), { required: binding.required_checks || [] });
   return { pulls: read.pulls, open, ...boardingOf(read, open, binding.required_checks || [], now,
-    { repository: binding.repository, trainsOff: binding.task_prs?.merge_train === 'off', autoMerge: binding.task_prs?.auto_merge ?? null, askOwner: binding.task_prs?.ask_owner, account }) };
+    { repository: binding.repository, trainsOff: binding.task_prs?.merge_train === 'off', autoMerge: binding.task_prs?.auto_merge ?? null, askOwner: binding.task_prs?.ask_owner, account,
+      carries: require('./programme-owner-steps.cjs').carryReader({ transport: reader.transport, repository: binding.repository }) }) };
 }
 
 // The open pull requests' G2 verdicts the board reads (a PASS listing fixes is the builder's fix due, not
@@ -7848,9 +7852,6 @@ function readOpenPrFacts({ reader, binding, parent, docs, open, now }) {
   return facts;
 }
 
-// A pull request that changes this file carries its own release bump and lands alone.
-const VERSION_FILE = 'repo/contracts/toolkit-local-bridge/version.json';
-
 // What the boarding read shows, under the owner's landing rule (landing-route.cjs, the rule `find`
 // follows too): { inflight, main, route, ready: [{ number, head, code, detail }] }. `inflight` names the
 // landing in flight ('train #N' for the newest open train, "main's required checks", which run after a
@@ -7861,7 +7862,7 @@ const VERSION_FILE = 'repo/contracts/toolkit-local-bridge/version.json';
 // default branch, not a train, on no open train, its newest `Toolkit-G2:` verdict for its head (from an
 // account that can write here) a PASS the round cap calls ready (review-cap.cjs landingReview, as `find`
 // judges it: a fix owed in round 1 is FIX_DUE, rows owed the controller's step), its Agent UAT
-// line there when its UAT line says OWNER_TEST_NEEDED (agentUatReader), and every required check green at
+// line there when its UAT line says OWNER_TEST_NEEDED, and every required check green at
 // that head. A moved head has no verdict here, so a PASS carried over main merges is `find`'s to land. A lone landing: such
 // a pull request (any review, any account's: main is shared) whose first hundred changed files hold
 // version.json, with a required check still running at its head; another account's open train is one too.
@@ -7874,7 +7875,9 @@ function boardingOf(read, open, required, now, options = {}) {
   const { repository = null, trainsOff = false, account } = options;
   const { OwnAccount } = require('./own-account.cjs');
   if (!(account instanceof OwnAccount)) throw new TypeError('boardingOf needs the controller\'s own account (own-account.cjs)');
-  const { movedPast, postedVerdicts, verdictFor, verdictHeads } = require('./g2-verdict.cjs');
+  const { postedVerdicts, verdictHeads } = require('./g2-verdict.cjs');
+  const { VERSION_FILE, FinishedPrs } = require('./programme-finished-prs.cjs');
+  const { OwnerWaits, fileTiers } = require('./programme-owner-waits.cjs');
   const { mainCheckMayStart } = require('./issue-closure.cjs');
   const { TRAIN_CAP, ejectedAt, failedBoardings, landingPlans, theirLandings } = require('./landing-route.cjs');
   const branch = read.main.branch;
@@ -7914,60 +7917,53 @@ function boardingOf(read, open, required, now, options = {}) {
   // Each open pull request's newest verdict at its current head (REVIEW_DUE, and FIX_DUE's verdict side).
   const reviewCap = require('./review-cap.cjs');
   const verdicts = openPrVerdicts().at(pulls, read, repository);
-  const reviewOf = number => verdicts.find(entry => entry.number === number);
-  const agentUatMissing = agentUatReader(), noUatLine = body => !require('../../../repo/scripts/toolkit-auto-merge-eligible.cjs').uatVerdict(body).mergeable;
   // Every head a writer's verdict names on each open pull request, its current head or an older one
   // (REVIEW_DUE: a review was written for that head).
   const reviewed = [...pulls].flatMap(([number, pr]) => verdictHeads(pr.comments).map(head => ({ number, head }))).sort((a, b) => a.number - b.number);
   // Every verdict on each open pull request, as written, whatever head it names: a fix pushed after a FAIL moves the
   // head, and the turn-end owed check still has to know that the review failed (toolkit-owed-parked-gates.cjs).
   const posted = [...pulls].sort((a, b) => a[0] - b[0]).flatMap(([number, pr]) => postedVerdicts(pr.comments).map(entry => ({ number, ...entry })));
-  // With `options.carries` (the turn-end owed check's carry reader, programme-owner-steps.cjs carryReader):
-  // each open pull request, not a draft or a train, whose head moved past its last passing review and needs
-  // a delta review (g2-verdict.cjs movedPast, the merge train finder's judge: the PASS does not carry over
-  // the commits since): { number, head, from, at, carried, save? }, carried false or 'unknown', `save` when a head that is
-  // only a builder's save was written. Null without it. The
-  // reader is also given how many review rounds the pull request has had and the default branch's name.
-  const moved = typeof options.carries === 'function'
-    ? [...pulls].filter(([number, pr]) => !pr.draft && !isTrain(number) && !held.has(number))
-      .map(([number, pr]) => ({ number, head: pr.head, ...(pr.save === undefined ? {} : { save: pr.save }), ...movedPast(pr.comments, pr.head, (from, to) => options.carries(from, to, { rounds: reviewCap.roundOf(pr.comments, '') - 1, branch })) }))
-      .filter(entry => entry.from && entry.carried !== true).sort((a, b) => a.number - b.number)
-    : null;
+  // What each lacks to land, with `options.carries` (programme-owner-steps.cjs carryReader) also whether a review of an older head
+  // still stands; the reader is given how many review rounds the pull request has had and the default branch's name.
+  const thrownOut = (number, head) => ejectedAt([...failed.values()].flat(), number, head), scripts = ownerScripts(), tiers = fileTiers(read, scripts.riskTier);
+  const finished = new FinishedPrs(read, pulls, { branch, tiers, scripts, thrownOut, carries: options.carries ?? null, aside: number => isTrain(number) || held.has(number), rounds: pr => reviewCap.roundOf(pr.comments, '') - 1,
+    readyAt: (number, pr, head) => openPrVerdicts().at([[number, { ...pr, head }]], read, repository)[0]?.state === 'ready' });
+  // `stands`: those whose review of an older head still counts, so no review of their head is owed.
+  const { moved, carried } = finished, stands = carried?.filter(entry => finished.standing(entry.number)) ?? null;
   // The open pull requests whose head is only a builder's save, as `<pr>:<head>`: no checks were asked for there.
   const saves = [...pulls].filter(([, pr]) => pr.save !== undefined).map(([number, pr]) => `${number}:${pr.head}`);
-  // What each of our open pull requests lacks to go with the others in a landing now, as the finder would say it: the board's step names it.
-  const thrownOut = (number, head) => ejectedAt([...failed.values()].flat(), number, head);
-  const missing = [...pulls].filter(([number, pr]) => pr.base === branch && !isTrain(number)).map(([number, pr]) => ({ number,
-    what: (pr.files || []).includes(VERSION_FILE) ? 'version' : noUatLine(pr.body || '') ? 'uat' : agentUatMissing(pr.body || '') ? 'agent' : thrownOut(number, pr.head) ? 'ejected' : null })).filter(entry => entry.what);
-  const ready = [], ejected = [];
+  // What each open pull request lacks to go with the others in a landing now, as the finder would say it: the board's step names it.
+  const missing = [...[...pulls].filter(([number, pr]) => pr.base === branch && !isTrain(number)).map(([number]) => ({ number, what: finished.missing(number) })).filter(entry => entry.what), ...accounts.others.map(number => ({ number, what: 'account' }))];
+  // `landable`: those finished, also one `find` lands by itself (it brings its version, or its review is on an older head).
+  const green = pr => evaluateChecks({ head: pr.head, rollupOid: pr.rollupOid, contexts: pr.contexts, complete: pr.complete, workflows: pr.workflows, configured: required }).state === 'GREEN';
+  const ready = [], ejected = [], landable = [];
   const lone = [...theirs];
   for (const [number, landing] of read.pulls) {
     if (theirs.includes(number) || landing.draft || landing.base !== branch || held.has(number) || isTrain(number)) continue;
-    if ((landing.files || []).includes(VERSION_FILE)) {
-      if (checksRunning(landing)) lone.push(number);
-      continue;
-    }
+    const alone = (landing.files || []).includes(VERSION_FILE);
+    if (alone && checksRunning(landing)) lone.push(number);
     const pr = pulls.get(number);
     if (!pr) continue;
-    const verdict = verdictFor(pr.comments, pr.head);
-    if (verdict?.verdict !== 'PASS') continue;
     // The round cap: only a PASS it calls ready lands (a fix owed is FIX_DUE, rows owed the controller's).
-    if (reviewOf(number)?.state !== 'ready') continue;
+    const verdict = finished.standing(number);
+    if (!verdict) continue;
     // An owner-test pull request lands only with its own Agent UAT: PASSED line, as `find` reads it.
-    if (agentUatMissing(pr.body || '')) continue;
-    if (evaluateChecks({ head: pr.head, rollupOid: pr.rollupOid, contexts: pr.contexts, complete: pr.complete, workflows: pr.workflows, configured: required }).state !== 'GREEN') continue;
-    const left = thrownOut(number, pr.head);
-    (left ? ejected : ready).push({ number, head: pr.head, ...(left ? { ejected: { train: left.train, reason: left.reason } } : { tier: verdict.tier }) });
+    if (finished.missing(number) === 'agent') continue;
+    if (!green(pr)) continue;
+    const left = thrownOut(number, pr.head), entry = { number, head: pr.head, ...(left ? { ejected: { train: left.train, reason: left.reason } } : { tier: verdict.tier }) };
+    if (!left) landable.push(entry);
+    if (!alone && verdict.head === pr.head) (left ? ejected : ready).push(entry);
   }
   ready.sort((a, b) => a.number - b.number);
-  const owner = new (require('./programme-owner-waits.cjs').OwnerWaits)(read, required, pr => evaluateChecks({ head: pr.head, rollupOid: pr.rollupOid, contexts: pr.contexts, complete: pr.complete, workflows: pr.workflows, configured: required }).state === 'GREEN', ownerScripts(), options);
+  const owner = new OwnerWaits(read, required, green, scripts, tiers, options);
+  const waits = trains => owner.waits(trains, landable)?.map(entry => (pulls.has(entry.number) && !entry.members.length && finished.stuck(entry.number) ? { ...entry, stuck: true } : entry)) ?? null;
   const basis = '(a G2 PASS for its head, required checks green)';
   if (trainsOff) {
     // Merge trains off here: every ready pull request merges alone, after any lone landing in flight.
     const waiting = lone.length ? Math.min(...lone) : null;
     return { inflight: waiting ? `#${waiting} landing alone` : null, main: waiting ? 'lone' : running ? 'running' : 'free', route: waiting ? 'WAIT_FOR' : ready.length ? 'LAND_ALONE' : 'NONE',
       ready: waiting ? [] : ready.map(({ tier, ...entry }) => ({ ...entry, code: 'LAND_DUE', detail: `ready at ${shortSha(entry.head)} ${basis} with merge trains off here: it merges alone` })),
-      owner_wait: owner.waits([], ready), missing, verdicts, reviewed, posted, moved, saves, main_red: requiredChecks().mainRedOf(read.main, required), ...accounts };
+      owner_wait: waits([]), missing, verdicts, reviewed, posted, moved, carried: stands, saves, main_red: requiredChecks().mainRedOf(read.main, required), ...accounts };
   }
   const trains = trainPrs.map(pr => ({ pr: pr.number, branch: read.pulls.get(pr.number)?.branch || pr.branch || null, base: read.pulls.get(pr.number)?.base || branch,
     head: pr.head, aboard: pr.train.length, closed: failed.get(pr.number).length > 0 }));
@@ -7989,16 +7985,8 @@ function boardingOf(read, open, required, now, options = {}) {
   const apart = asking && new Set(ready.map(entry => asking.has(entry.number))).size > 1;
   const due = !asking ? dueOf(plan, ready, inflight) : plans.flatMap(each => dueOf(each, ready.filter(entry => asking.has(entry.number) === each.asks), each.tip ? `train #${each.tip.pr}` : 'main\'s required checks')
     .map(entry => (apart ? { ...entry, apart, detail: `${entry.detail}; it asks ${each.asks ? 'the owner' : 'nobody'}, and the two kinds land apart` } : entry)));
-  return { inflight, main: plan.main, route: plan.route, ready: due.map(({ tier, ...entry }) => entry), ejected, owner_wait: owner.waits(trainPrs, ready), missing, verdicts, reviewed, posted,
-    moved, saves, main_red: requiredChecks().mainRedOf(read.main, required), ...accounts };
-}
-
-// Whether a pull request body owes its Agent UAT line before it lands: `UAT: OWNER_TEST_NEEDED` with no
-// visible `Agent UAT: PASSED (<evidence>)` line, read by the pull request body check's own readers
-// (toolkit-auto-merge-eligible.cjs uatVerdict and agentUatVerdict), as the merge train finder reads it.
-function agentUatReader() {
-  const eligible = require('../../../repo/scripts/toolkit-auto-merge-eligible.cjs');
-  return body => eligible.uatVerdict(body).state === 'OWNER_TEST_NEEDED' && !eligible.agentUatVerdict(body).passed;
+  return { inflight, main: plan.main, route: plan.route, ready: due.map(({ tier, ...entry }) => entry), ejected, owner_wait: waits(trainPrs), missing, verdicts, reviewed, posted,
+    moved, carried: stands, saves, main_red: requiredChecks().mainRedOf(read.main, required), ...accounts };
 }
 
 // Whether a builder's READY head is still open work, so a review can be owed for it: it is the
@@ -8119,6 +8107,8 @@ function ownerScripts() {
     eligible: beside('toolkit-auto-merge-eligible.cjs', () => require('../../../repo/scripts/toolkit-auto-merge-eligible.cjs')),
     riskTier: beside('toolkit-risk-tier.cjs', () => require('../../../repo/scripts/toolkit-risk-tier.cjs')),
     trainOwner: beside('toolkit-train-owner.cjs', () => require('../../../repo/scripts/toolkit-train-owner.cjs')),
+    gateRoute: beside('toolkit-gate-route.cjs', () => require('../../../repo/scripts/toolkit-gate-route.cjs')),
+    carry: beside('toolkit-review-carry.cjs', () => require('../../../repo/scripts/toolkit-review-carry.cjs')),
   };
 }
 
@@ -8127,23 +8117,24 @@ function ownerScripts() {
 // which shows a ready pull request left waiting at the same turn end. Nothing is read past the open list
 // when no pull request is open outside drafts. Where merge trains are off, each ready pull request
 // merges alone. `open`, when given, is the open list already read (graphPullRequests), so a caller that
-// needs it too reads it once. With `carries` (a carry reader), also `moved`: the open pull requests whose
-// head moved past their last passing review and need a delta review (boardingOf). Throws what the reads throw.
+// needs it too reads it once. With `carries` (a carry reader), also `moved` and `carried`: the open pull requests whose
+// head moved past their last passing review and need a delta review, or do not (boardingOf). Throws what the reads throw.
 function landingDue({ reader, binding, now, open = null, carries = null }) {
   const listed = (open || reader.graphPullRequests('open', () => {})).filter(pr => pr.state === 'OPEN');
   const live = listed.filter(pr => !pr.draft).map(pr => pr.number);
-  if (!live.length) return { inflight: null, main: 'free', route: 'NONE', ready: [], ...(carries ? { moved: [] } : {}) };
+  if (!live.length) return { inflight: null, main: 'free', route: 'NONE', ready: [], ...(carries ? { moved: [], carried: [] } : {}) };
   const required = binding.required_checks || [], read = reader.boardingFacts(live, { required, whole: false });
   const judge = how => boardingOf(read, listed, required, now, { repository: binding.repository, trainsOff: binding.task_prs?.merge_train === 'off', autoMerge: binding.task_prs?.auto_merge ?? null, askOwner: binding.task_prs?.ask_owner, account: reader.ownAccount(), ...how });
-  const due = judge({ carries });
+  const told = new Map(), once = carries && ((from, to, how) => { const key = `${from}:${to}`; if (!told.has(key)) told.set(key, carries(from, to, how)); return told.get(key); });
+  const due = judge({ carries: once });
   const green = new Set([...due.ready, ...(due.ejected || []), ...(due.owner_wait || [])].map(entry => entry.number));
   if (!green.size) return due;
   // Only now is every check read, in what is left of the caller's time: at the heads called green, at a lone landing's and at
   // main's. Where that fails the step says so, as the train finder it names reads them all before anything lands.
   let late = false;
-  try { reader.wholeChecks(read, required, number => green.has(number) || read.pulls.get(number).files.includes(VERSION_FILE)); } catch (error) { if (!error.code) throw error; late = true; }
-  const whole = judge();
-  return { ...whole, moved: due.moved, late, ready: whole.ready.map(entry => (late ? { ...entry, detail: `${entry.detail}; checks started by hand could not be read, so the train finder decides` } : entry)) };
+  try { reader.wholeChecks(read, required, number => green.has(number) || read.pulls.get(number).files.includes(require('./programme-finished-prs.cjs').VERSION_FILE)); } catch (error) { if (!error.code) throw error; late = true; }
+  const whole = judge({ carries: once });
+  return { ...whole, late, ready: whole.ready.map(entry => (late ? { ...entry, detail: `${entry.detail}; checks started by hand could not be read, so the train finder decides` } : entry)) };
 }
 
 // The ready pull requests held on purpose: each LAND_DUE or TRAIN_BOARD_DUE the controller disposed with

@@ -7,11 +7,12 @@
 //   node repo/scripts/toolkit-merge-train.cjs find --out <manifest> [--pr <n,n,...>] [--next-train] [--live <file>] [--json]
 //
 // --pr names the pull requests to consider (the owner-approved members): only those are judged,
-// with every check below, and the ready ones are written, oldest first up to the cap; a named one
+// with every check below, and the ready ones are written up to the cap; a named one
 // that is not ready, or not open here, is listed with its reason and left out. One that would land alone
 // is checked against the rest: with another ready, it gets a train of its own, so a pull request the owner
 // holds back never keeps another from landing. Without --pr, every open pull request is judged and the
-// oldest ready ones board.
+// ready ones board. With more ready than fit, those of the lowest queue number go first, then the lowest pull request
+// number (programme-queue-numbers.cjs byLanding, the board's order too).
 //
 // Ready means, at the pull request's current head:
 //   - it is open, not a draft, not a dependency update (its own workflow or the owner's merge card
@@ -109,6 +110,7 @@
 //     "merge_bases": { "main...<sha>": "<sha>" }, "contents": { "<sha>:<path>": "<text>" },
 //     "main_checks": [ <check run> ], "main_workflow_runs": [ <workflow run> ], "main_statuses": [ <status> ],
 //     "branches": ["<branch on GitHub>"], "merge_states": { "12": "<GitHub's mergeable_state for that pull request>" }, "main_head": "<sha>",
+//     "queue": { "<task>": <its queue number> }, none: unread,
 //     "main_committed_at": "<ISO>", "issues": { "<n>": <issue, as issues/<n> answers it: a pull request carries pull_request> },
 //     "api": { "repos/<owner>/<repo>/compare/<a>...<b>": { ... } } }
 // ("api" holds GitHub's own REST answers by path, for the carry reader; a path not listed reads as
@@ -129,12 +131,13 @@ const riskTier = require('./toolkit-risk-tier.cjs');
 const gateRoute = require('./toolkit-gate-route.cjs');
 const carry = require('./toolkit-review-carry.cjs');
 const { mergeTrainMembers, mainCheckMayStart } = require('../../skills/github-program-reconciler/scripts/issue-closure.cjs');
-const { dependencyUpdate } = require('../../skills/github-program-reconciler/scripts/programme-state.cjs');
+const { dependencyUpdate, openStore } = require('../../skills/github-program-reconciler/scripts/programme-state.cjs');
 const requiredChecks = require('../../skills/github-program-reconciler/scripts/required-checks.cjs');
 const protection = require('./toolkit-governance-protection.cjs');
 const { ejectedAt, ejectedWhy, failedBoardings, landingPlans, landingRoute, stackTip, theirLandings, trainsOfKind } = require('../../skills/github-program-reconciler/scripts/landing-route.cjs');
 const g2 = require('../../skills/github-program-reconciler/scripts/g2-verdict.cjs');
-const { prClaims } = require('../../skills/github-program-reconciler/scripts/programme-rows.cjs');
+const { namedTasks, prClaims } = require('../../skills/github-program-reconciler/scripts/programme-rows.cjs');
+const { byLanding, numberOf } = require('../../skills/github-program-reconciler/scripts/programme-queue-numbers.cjs');
 const { nextBranch, rebuildLine, rebuildOf } = require('./toolkit-merge-train-steps.cjs');
 const quotedWord = at => { try { return require('./toolkit-printed-path.cjs').quotedWord(at); } catch { return `"${at}"`; } };
 const reviewCap = require('../../skills/github-program-reconciler/scripts/review-cap.cjs');
@@ -297,6 +300,14 @@ class GitHubFacts {
       try { return reviewCap.taskPageText(JSON.parse(result.stdout)); } catch { return null; }
     });
   }
+  // The queue number of a task, or null for none, as the programme's parent document holds them: issue => number. Null where it
+  // could not be read.
+  queueNumbers(binding) {
+    try {
+      const { doc } = openStore({ transport: resolutionCheck.ghTransport(this.#spawn), binding }).read('parent', binding.parent_issue);
+      return doc ? issue => numberOf(doc, issue) : null;
+    } catch { return null; }
+  }
   // The tasks each open pull request's newest verdict needs read (review-cap.cjs tasksToRead).
   #tasksNamed() {
     return this.pulls().flatMap(pull => {
@@ -361,6 +372,7 @@ class LiveFacts {
   text(ref, file) { const value = (this.facts.contents || {})[`${ref}:${file}`]; return typeof value === 'string' ? value : null; }
   mainText(file) { return this.text(this.defaultBranch(), file); }
   issueBody(number) { return reviewCap.taskPageText((this.facts.issues || {})[String(number)]); }
+  queueNumbers() { const { queue } = this.facts; return queue ? issue => queue[issue] ?? null : null; }
   carries(from, to) { return this.#reader()(from, to); }
   resolution(from, to) { return this.#reader().resolution(from, to); }
   #reader() {
@@ -467,23 +479,6 @@ function packChanges(body) {
   return out;
 }
 
-// Why the route stamps keep the pull request off a train, or null. The G2 stamp is the verdict's
-// second line; the G1 stamp is the body's one `Route:` stamp line.
-// A scripted carry (shard-timings, generated-sync) had no G2, so only an off-pin G1 stamp counts
-// against it; a wording-only pull request's G2 may stamp the wording effort.
-function routeProblem(verdict, body, tier, registry, { scripted = false, wording = false } = {}) {
-  const lines = gateRoute.stampLines(body);
-  if (lines.length > 1) return `its body has ${lines.length} route stamp lines; the G1 builder's one stays`;
-  const g1 = gateRoute.stampStatus(lines[0] ?? null, 'BUILDER', registry);
-  if (scripted) return g1.status === 'off-pin' ? `its G1 route stamp is off the stack-registry pin: ${g1.stamp}` : null;
-  const stamps = [['G2', gateRoute.stampStatus(verdict.route, 'reviewer', registry, wording ? { effort: carry.WORDING_EFFORT } : {})], ['G1', g1]];
-  for (const [gate, stamp] of stamps) {
-    if (stamp.status === 'off-pin') return `its ${gate} route stamp is off the stack-registry pin: ${stamp.stamp}`;
-    if (tier === 'RISKY' && stamp.status !== 'on-pin') return `a RISKY pull request needs a verified or launcher-attested ${gate} route stamp (${stamp.status})`;
-  }
-  return null;
-}
-
 // Why the pull request cannot board (`skip`; `alone` when it never will, because it lands by itself whatever
 // else is ready; `unread` when this computer could not read what decides it), or a manifest member.
 function judge(pull, facts, { required, producers, branch, held, tiers, registry, account }) {
@@ -529,7 +524,7 @@ function judge(pull, facts, { required, producers, branch, held, tiers, registry
   const review = reviewFor(pull, facts, verdict, files, uatState.state, byFiles, tiers, comments);
   // A LIGHT change needs no review, so with no verdict it boards no train and lands alone.
   if (review.skip) return { skip: review.skip, alone: byFiles === 'LIGHT' && !verdict };
-  const route = routeProblem(review.verdict, body, review.tier, registry, review.route);
+  const route = gateRoute.routeProblem(review.verdict, body, review.tier, registry, review.route);
   if (route) return { skip: route };
   const links = body.split(/\r?\n/).map(line => line.trim()).filter(line => LINK.test(line));
   const pack = packChanges(body);
@@ -935,7 +930,7 @@ class LandingSurvey {
   // `deadline` ends a hook call's reads (performance.now()).
   constructor(cwd, { facts, maxMembers, registryOptions = {}, deadline }) {
     const { repository } = facts;
-    const binding = governance.mergedBinding(cwd, registryOptions);
+    const binding = this.binding = governance.mergedBinding(cwd, registryOptions);
     this.required = binding ? [...binding.required_checks] : [];
     // Each required check passes only from its own workflow file on the default branch (required-checks.cjs).
     this.producers = this.required.length ? protection.mergedProducers(cwd, this.required, registryOptions) : null;
@@ -1079,6 +1074,14 @@ class LandingSurvey {
     return landingPlans({ ...this.#state, lone, ready, nextTrain, asking, turn: this.kinds.turn(this.trains) });
   }
 
+  // The pull request numbers `ready` in the order they board where more are ready than fit (byLanding), each by the lowest queue
+  // number of the tasks its body names; or null where the queue numbers could not be read.
+  inQueueOrder(ready) {
+    const numbers = this.facts.queueNumbers(this.binding);
+    const first = pr => namedTasks(this.pulls.find(pull => pull.number === pr).body, { repository: this.facts.repository }).map(numbers).filter(number => number !== null).sort((a, b) => a - b)[0] ?? null;
+    return numbers && ready.map(pr => ({ pr, number: first(pr) })).sort(byLanding).map(({ pr }) => pr);
+  }
+
   // The step for each open train of ours that holds members of both kinds (boarded before the list, or before a member
   // changed): the ones that ask nobody wait for the owner there until the train is rebuilt without the ones that ask.
   mixedTrains() {
@@ -1145,8 +1148,15 @@ function planned(cwd, options, { repository, survey, ready }) {
     if (ask) ready[at] = { ...member, asks: ask.asks, ...(ask.asks ? { asks_for: ask.reasons } : {}) };
   }
   const all = ready.map(member => `#${member.pr}`);
-  const plans = survey.plans(ready.map(member => member.pr), { nextTrain: Boolean(options.nextTrain), tips: true });
-  const step = (plan, out) => landingStep(plan, { ...options, out }, { survey, repository, ready, skipped });
+  const plan = numbers => survey.plans(numbers, { nextTrain: Boolean(options.nextTrain), tips: true });
+  let plans = plan(ready.map(member => member.pr));
+  // More are ready than fit, so which go first counts.
+  const more = plans.find(({ board, later }) => board.length && later.length), order = more && survey.inQueueOrder(ready.map(member => member.pr));
+  if (order) plans = plan(order);
+  const step = (plan, out) => {
+    const answer = landingStep(plan, { ...options, out }, { survey, repository, ready, skipped });
+    return more && !order && plan.later.length ? { ...answer, next: [...answer.next, `the queue numbers could not be read, so the ${plan.board.length} lowest pull request numbers go first`] } : answer;
+  };
   if (plans.length === 1) return step(plans[0], options.out);
   // Both kinds are ready: a plan and a manifest each, the work that asks nobody first.
   if (!options.out) throw new Error('--out is required');

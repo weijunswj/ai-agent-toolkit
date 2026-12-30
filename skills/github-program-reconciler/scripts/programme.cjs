@@ -64,9 +64,8 @@
 //   reopen --issue <n> --reason <text> [--slice <name>] [--assignment <new id> [--role G0|G1|G2] [--for-pr <n>] [--queue-full <choices>] [--queue-no-chat <tasks>] | [--queue-skip <record ID>]]
 //                                                      every start needs a free lane under this computer's lane
 //                                                      cap first, then the queue order (QUEUE_ORDER); a new G1 build then waits while a ready PR
-//                                                      of its own task waits to land or open task work is
-//                                                      at the cap of 9
-//                                                      (landing-route.cjs);
+//                                                      of its own task waits to land (landing-route.cjs), and for
+//                                                      no number of other open PRs;
 //                                                      --for-pr names the open PR a G1 fix round works on
 //   interrupt --issue <n> --reason <text> [--slice <name>]
 //   update --issue <n> --patch <file>

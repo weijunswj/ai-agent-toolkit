@@ -1019,7 +1019,7 @@ class Fixture {
   }
 
   // With lanes or controller notes and no landing fixture, the landing read finds no open pull request (signed in as the
-  // fixture's owner), so the open task work is the cached builds alone.
+  // fixture's owner), so none holds its task's next build and the cached lanes alone say what is free.
   #lanesFixture(spec) {
     if (!(spec.lanes || spec.controller_notes) || spec.landing) return {};
     return { user: { login: 'fixture-owner' }, [`repos/toolkit-test-fixture/hook-pack-${spec.repo.name || 'fixture'}/pulls?state=open&per_page=100&sort=updated&direction=desc&page=1`]: [] };

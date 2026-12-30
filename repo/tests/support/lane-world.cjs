@@ -71,7 +71,7 @@ class LaneWorld {
     this.github.clock += 60000;
     let output = '';
     const deps = this.deps(text => { output += text; });
-    const as = /^(show|attention)\b/.test(command) ? [] : ['--session', controller.session, '--controller'];
+    const as = /^(show|attention|refresh)\b/.test(command) ? [] : ['--session', controller.session, '--controller'];
     try {
       cli.main([...command.split(' '), ...extra, ...as, '--json'], deps);
       return { result: JSON.parse(output.split(/\n(?=\{)/).at(-1)), error: null };
@@ -140,7 +140,7 @@ class LaneWorld {
   // Its review, posted and taken in: a FAIL sends the build back.
   reviewed(issue, number, word) {
     this.gate(issue, 'G2', `g2-${number}`, { over: true });
-    this.github.addComment(number, { body: `Toolkit-G2: ${word} ${head(number)} tier=NORMAL\nRoute: host-verified ${ROUTE_MODEL}/xhigh pin=owner-claude/REVIEWER${word === 'PASS' ? '\nLows: 0\nMediums: 0' : ''}`, association: 'OWNER' });
+    this.github.addComment(number, { body: `Toolkit-G2: ${word} ${head(number)} tier=NORMAL\nRoute: host-verified ${ROUTE_MODEL}/xhigh pin=owner-claude/opus${word === 'PASS' ? '\nLows: 0\nMediums: 0' : ''}`, association: 'OWNER' });
     this.ok(`return --issue ${issue} --consume ${this.back(issue, `g2-${number}`, head(number))} --verdict ${word === 'PASS' ? 'ACCEPT' : 'REOPEN'}`);
   }
   passed(issue, number) { this.reviewed(issue, number, 'PASS'); }

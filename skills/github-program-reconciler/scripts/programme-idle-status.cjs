@@ -5,10 +5,8 @@
 
 const { isOpen, taskPrHeads } = require('./programme-jobs.cjs');
 const { laneParked } = require('./programme-lane-cycles.cjs');
+const { HAND_OVER_MS } = require('./programme-quiet.cjs');
 const { STATUS: { WAITING_MERGE, UNBLOCKED, NEXT_UP, ON_HOLD } } = require('./programme-queue-numbers.cjs');
-
-// A step between two chats of one cycle takes at most this long; past it the work stopped and waits.
-const HAND_OVER_MS = 6 * 60 * 60 * 1000;
 
 const time = value => Date.parse(value ?? '');
 // Whether `head` is the newest one known of its pull request, or null where no pass noted it.
@@ -75,13 +73,13 @@ class IdleStatus {
     return asks && child.lifecycle !== 'WAITING_OWNER' && !laneParked(child) && !this.#rules.holdsOn(child, facts).length && this.#rules.landing(child, facts).length > 0;
   }
 
-  // The task's finished pull requests whose landing is under way (owner, INT-TK1808-33), by number: an open train holds it, or its
-  // own landing pushed to it less than HAND_OVER_MS ago. It ends when it merges, only the owner's OK is left, or, outside a train,
-  // something holds the task. The failure it prevents: a landing whose checks were done read WAITING MERGE and lost its lane before
+  // The task's finished pull requests whose landing is under way (owner, INT-TK1808-33), by number: its own landing, or the open
+  // train that holds it, pushed to it less than HAND_OVER_MS ago, or that train's checks run. It ends when it merges, only the
+  // owner's OK is left, or, outside a train, something holds the task. The failure it prevents: a landing whose checks were done read WAITING MERGE and lost its lane before
   // its merge.
   underWay(child, facts) {
     const held = laneParked(child) || this.held(child, facts);
-    return new Set(this.#rules.landing(child, facts).filter(({ since, aboard, tap }) => !tap && (aboard || (!held && facts.now - time(since) < HAND_OVER_MS))).map(({ pr }) => pr));
+    return new Set(this.#rules.landing(child, facts).filter(({ since, aboard, land, tap }) => !tap && (aboard ? !land : !held && facts.now - time(since) < HAND_OVER_MS)).map(({ pr }) => pr));
   }
 
   // The status of a started task that nothing holds and nobody works on: ON HOLD while parked on purpose, WAITING MERGE with a

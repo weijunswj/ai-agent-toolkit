@@ -913,8 +913,10 @@ function owedList({ root, repository, transcript, cache, cacheModule, refreshing
     const kept = items.filter(item => !line.items.includes(item));
     items.splice(0, items.length, ...kept, ...line.again(landing).items);
   }
-  // A builder whose every pull request has a verdict at the head it returned waits for no review, whoever gave it.
-  for (const item of items.filter(entry => entry.covers?.length && (!entry.parked || entry.unmatched) && entry.covers.every(key => (landing.posted || []).some(one => `${one.number}:${one.head}` === key && Date.parse(one.at) > entry.since)))) {
+  // A builder whose every pull request has a verdict at the head it returned, or a PASS that still stands there, waits for no
+  // review, whoever gave it.
+  const stands = new Set((landing.carried || []).map(one => `${one.number}:${one.head}`));
+  for (const item of items.filter(entry => entry.covers?.length && (!entry.parked || entry.unmatched) && entry.covers.every(key => stands.has(key) || (landing.posted || []).some(one => `${one.number}:${one.head}` === key && Date.parse(one.at) > entry.since)))) {
     items.splice(items.indexOf(item), 1);
     results.gates.unsettle(item.builder);
   }
@@ -1098,7 +1100,7 @@ const SECTIONS = Object.freeze({
   landing: { title: 'Ready pull requests left waiting (read live from GitHub)', step: (command, rows, landing) => landing.landingRule(rows.find(row => row.red)?.red, rows.some(row => row.apart)) },
   reviewcap: { title: 'G2 findings with no row, or verdicts that cannot land (round cap, read live from GitHub)', step: () => 'For each finding with no row, add the DONE WHEN row on the named task page this turn, its text starting `**PR <n> G2 <id> (` (one row may name several ids, `L1 and L2`; a delta review writes `G2d`), so the pull request lands; for a `then=text` Low, fix the pull request body or wording first and tick its row. Never send these findings back to the builder for a fix round. For a verdict that cannot land, ask its reviewer to post it again with `Lows:`, `Mediums:` and one `Finding:` line per finding, each Low marked `then=row|fix|text`.' },
   agentuat: { title: 'Landed tasks whose agent UAT has not started', step: command => `Start each now in its own lane, in parallel with the gate lane, with the line Agent UAT: #<n> at <its head> in its brief, then record its start: ${command('update --issue <n> --patch <file>')} with private.agent_uat { "state": "STARTED", "at_head": "<its head>", "evidence": "<where it runs>" }. A landing is not done until each start is recorded.` },
-  slots: { title: 'Free lanes to fill (read live from GitHub)', step: (command, rows, landing, turn) => `Each free lane is owed work: start one gate per free lane${turn.automated ? '' : ' this turn'}, the named tasks (${command('show --queue')} shows every queue number and what can start). If you hold a lane on purpose, such as for the usage pace, record the wait.` },
+  slots: { title: 'Free lanes to fill (read live from GitHub)', step: (command, rows, landing, turn) => rows.every(row => row.lands) ? 'Land each pull request named in a free lane: where it says what is in the way, have its builder repair that first.' : `Each free lane is owed work: start one gate per free lane${turn.automated ? '' : ' this turn'}, the named tasks (${command('show --queue')} shows every queue number and what can start). If you hold a lane on purpose, such as for the usage pace, record the wait.` },
   freelane: { title: 'Free lanes while a merge waits for the owner', step: (command, rows, landing, turn) => `A lane is free while a merge waits for the owner: start the named task's gate${turn.automated ? '' : ' this turn'} (${command('show --queue')} shows every queue number and what can start). If you hold the lane on purpose, such as for the usage pace, record the wait.` },
   govpause: { title: 'Governance work waits for a lane', step: (command, rows, landing, turn) => `Governance setup goes first. For a gate named: stop its chat's turn (it keeps its context; never archive or close it, also when its interrupted gate is listed to close: acknowledge that until it is resumed), then interrupt the gate, which is what frees its lane (${command('interrupt --issue <n> --slice <name> --reason "governance goes first"')}), start the governance task's gate in that lane${turn.automated ? '' : ' this turn'} and record the pause so each turn end names it until it is resumed (${require('./toolkit-owed-check-paused.cjs').pauseCommand()}). Where none is named, ${command('show --queue')} lists every lane: the same interrupt frees one shown as G0 or G1 with no pull request; with none of those, land what is ready first and start the governance task in the lane that frees. If you hold it on purpose, record the wait.` },
   paused: { title: 'Lanes paused for governance work', step: () => require('./toolkit-owed-check-paused.cjs').pausedStep() },
@@ -1135,7 +1137,7 @@ const SECTIONS = Object.freeze({
 
 // The sections whose step starts a session; `ready` only for a row with no parked session (a go-ahead is a message).
 const STARTS = Object.freeze(['agentuat', 'slots', 'freelane', 'govpause', 'unblocked', 'moved', 'unlaunched']);
-const startsOwed = items => items.some(item => STARTS.includes(item.section) || (item.section === 'ready' && !item.parked));
+const startsOwed = items => items.some(item => (STARTS.includes(item.section) && !item.lands) || (item.section === 'ready' && !item.parked));
 // In a turn the owner's own message did not open, the Claude desktop app may refuse session starts (#2069 S2, gap D
 // of its G0 plan): each due start is called once, and the refusal is its record (a waiting launch, which the
 // prompt hook lists at the owner's next message and which then covers the item: coverOf). The failure it

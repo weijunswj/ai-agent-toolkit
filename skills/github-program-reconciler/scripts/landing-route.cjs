@@ -42,7 +42,7 @@
 //                  with `aboard` the pull requests its member table lists, carried ones included, `closed` a failed boarding (failedBoardings)
 //                  and, optional (a reader that does not look leaves them out) and only for a train based on the default
 //                  branch, `green` whether it can merge at its head and `new_head` why it needs a new one first
-//     ready        the ready pull request numbers, oldest first
+//     ready        the ready pull request numbers, in the order they board
 //     maxMembers   a train's cap
 //     nextTrain    start the next train behind the last one instead of joining it
 //   returns { main, route, tip, others, board, later, wait_for }
