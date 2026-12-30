@@ -672,6 +672,22 @@ test('a line of more moves or files than Toolkit reads is refused', (t) => {
   assert.notEqual(c.run(['', 'bash', 'checkout', `cat ${Array.from({ length: 5000 }, (_, at) => `a${at}*.md`).join(' ')}`]), '');
 });
 
+// A line read to its end names many files in the same few folders. Counted, not timed, so a busy computer changes nothing.
+test('paths in the same folder share their disk lookups, and lead to the same places as without', (t) => {
+  const { realFolder } = require('../scripts/toolkit-checkout-exit.cjs');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'lookups-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  fs.mkdirSync(path.join(root, 'a', 'b'), { recursive: true });
+  fs.symlinkSync(path.join(root, 'a'), path.join(root, 'link'), 'junction');
+  const files = [...Array.from({ length: 50 }, (_, at) => path.join(root, 'a', 'b', `missing${at}`)), path.join(root, 'link', 'b', 'x'), path.join(root, 'a', 'b')];
+  const alone = files.map(file => realFolder(file));
+  const looked = t.mock.method(fs.realpathSync, 'native');
+  const seen = new Map();
+  assert.deepEqual(files.map(file => realFolder(file, seen)), alone);
+  assert.equal(looked.mock.callCount(), new Set(looked.mock.calls.map(call => call.arguments[0])).size, 'no part is looked up twice');
+  assert.ok(looked.mock.callCount() < files.length + 20, `${looked.mock.callCount()} lookups`);
+});
+
 test('the plain-reads module starts, asks for and writes nothing', () => {
   const source = fs.readFileSync(path.join(__dirname, '..', 'scripts', 'toolkit-plain-reads.cjs'), 'utf8');
   assert.deepEqual([...source.matchAll(/\brequire\s*\(([^)]*)\)/g)].map(match => match[1].trim()), ["'node:fs'", "'node:path'", "'./toolkit-checkout-exit.cjs'", "'./toolkit-plain-git-read.cjs'", "'./toolkit-push-reader.cjs'", "'./toolkit-shell-call.cjs'"]);

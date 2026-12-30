@@ -342,8 +342,8 @@ class ToolkitFolders {
   #state;
   #exit;
   #plain;
-  // Real paths already read for this command, by path.
-  #real = new Map();
+  // Real paths already read for this command, by path, and those of the parts of each (realFolder).
+  #real = { whole: new Map(), parts: new Map() };
 
   constructor(registryOptions = {}) {
     const state = governance.userStateDirectory(registryOptions);
@@ -360,8 +360,8 @@ class ToolkitFolders {
   instead(cwd) { return this.#exit.instead(cwd); }
 
   #realOf(folder) {
-    if (!this.#real.has(folder)) this.#real.set(folder, realFolder(folder));
-    return this.#real.get(folder);
+    if (!this.#real.whole.has(folder)) this.#real.whole.set(folder, realFolder(folder, this.#real.parts));
+    return this.#real.whole.get(folder);
   }
 
   // Whether a command started in `cwd` could reach the user-state files, read as `shell` splits it

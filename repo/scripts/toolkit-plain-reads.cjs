@@ -361,9 +361,12 @@ class PlainReads {
   // text is no path itself, and holds comments (`// x`) and divisions, so in it a piece names a place by a slash and a name.
   leadsNowhere(words, folders) {
     const pieces = [...new Set(words.filter(word => word.body).flatMap(({ text }) => PIECES.flatMap(split => text.split(split))))].filter(piece => /[\\/][^\\/]/.test(piece) && !/^[\\/]{2}/.test(piece));
-    let budget = MOST_WORDS;
     if (words.some(({ text, body }) => !body && PIECES.some(split => text.split(split).some(leadsUnseen)))) return false;
-    return [...words.filter(word => !word.body), ...pieces.map(text => ({ text, known: true }))].every(word => folders.every(folder => { budget -= 1; return budget >= 0 && this.#away(word, folder); }));
+    const all = [...words.filter(word => !word.body), ...pieces.map(text => ({ text, known: true }))];
+    if (all.length * folders.length > MOST_WORDS) return false;
+    // The same word leads to the same place, so each is looked up once.
+    const once = new Map(all.map(word => [JSON.stringify([word.text, word.known, word.open, word.sure, word.source]), word]));
+    return [...once.values()].every(word => folders.every(folder => this.#away(word, folder)));
   }
 
   // Whether no move goes through a link from any of `folders`, or none climbs: after such a move, `cd ..` goes up from
@@ -440,7 +443,7 @@ class PlainReads {
       if (word.open || !/^[*?[]/.test(text.slice(word.sure)) || !LAST_NAME.test(tail)) return false;
       text = text.slice(0, word.sure);
     }
-    return [text, ...PIECES.flatMap(pieces => text.split(pieces)), ...(/^-\w./.test(text) ? [text.slice(2), text.slice(text.search(/[A-Za-z]:[\\/]|[.~\\/]|$/))] : [])].every(piece => {
+    return [...new Set([text, ...PIECES.flatMap(pieces => text.split(pieces)), ...(/^-\w./.test(text) ? [text.slice(2), text.slice(text.search(/[A-Za-z]:[\\/]|[.~\\/]|$/))] : [])])].every(piece => {
       // Another user's home, or a network path, which can name this computer's own disk.
       if (/^(?:~[^\\/]|[\\/]{2})/.test(piece)) return false;
       const spelled = word.known ? piece : piece.replace(/[^\\/]*$/, '');
