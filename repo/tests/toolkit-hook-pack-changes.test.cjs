@@ -226,13 +226,20 @@ test('what could not be read is said, never passed', async () => {
   const broken = await ask('check-expectations', { ...fixed, [HOOK]: `${BASE[HOOK]}require('./gone.cjs');\n` }, changes('none small-words.cjs, small-hook.cjs: x'));
   assert.equal(broken.code, 1, broken.text);
   assert.match(broken.text, /gone\.cjs/);
-  // A base this graph cannot follow is said, and the head's files are still asked for.
+  // A base this graph cannot follow owes a line for the file it stopped at, whether or not that file changed.
   git('checkout', '-q', '-f', '-B', 'work', base);
   const loose = commit({ [READER]: `${BASE[READER]}require(process.env.SMALL_EXTRA || './small-words.cjs');\n` });
   const stricter = await ask('check-expectations', { ...fixed, [READER]: BASE[READER] }, changes('none small-words.cjs: x'), loose);
   assert.equal(stricter.code, 1);
   assert.match(stricter.text, /The hooks at [0-9a-f]{7} cannot be followed \([^\n]*small-reader\.cjs/);
   assert.match(stricter.text, /NO PROOF repo\/scripts\/small-reader\.cjs/);
+  git('checkout', '-q', '-f', '-B', 'work', base);
+  const more = commit({ 'repo/scripts/small-more.cjs': "require(process.env.SMALL_EXTRA || './small-words.cjs');\n", [HOOK]: `${BASE[HOOK]}require('./small-more.cjs');\n` });
+  const dropped = { ...fixed, [HOOK]: BASE[HOOK] };
+  const quiet = await ask('check-expectations', dropped, changes('none small-words.cjs, small-hook.cjs: x'), more);
+  assert.equal(quiet.code, 1, quiet.text);
+  assert.match(quiet.text, /NO PROOF repo\/scripts\/small-more\.cjs/);
+  assert.equal((await run('check-expectations', changes('none small-words.cjs, small-hook.cjs, small-more.cjs: x'), more)).code, 0);
   for (const command of ['check-expectations', 'check-new-rows']) {
     const { code, text } = await run(command, '', 'f'.repeat(40));
     assert.notEqual(code, 0);

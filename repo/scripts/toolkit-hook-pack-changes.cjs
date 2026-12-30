@@ -24,7 +24,7 @@ const GUARD = /\bguard:[ \t]*(\S.*)$/i;
 const sectionsOf = text => String(text || '').replace(/\r\n/g, '\n').split(/^(?=## )/m);
 const wordsOf = text => text.split(/[\s,;()`]+/).map(word => word.replace(/[.:]$/, '')).filter(Boolean);
 // A reason has a word beside the `<blank>` this check prints.
-const isReason = text => /\p{L}/u.test(text.replace(/<[^<>]*>/g, ''));
+const isReason = text => text.split(/<[^<>]*>/).some(part => /\p{L}/u.test(part));
 const baseName = rel => rel.slice(rel.lastIndexOf('/') + 1);
 
 // The files and guard rows a body's "Pack changes" lines answer for: { covered, guards }. `files` are the ones that owe a
@@ -98,19 +98,21 @@ class PackChanges {
 
   // The changed files a hook reaches at either end, each with its chain from the hook that loads it. One where only a
   // release's version stamps moved is left out. Throws when the head cannot be followed or either end not be read. A
-  // base whose own code this graph cannot follow is only said: refusing would hold every pull request that makes the
-  // graph stricter, and a file a hook no longer loads was dropped by a changed file the head's graph does reach.
+  // base this graph cannot follow owes a line for the file it stopped at, since a file only the base's hooks reach may
+  // go unlisted: a pull request that makes the graph stricter can answer that, and nothing passes unsaid.
   #hookFiles(base, changed, out) {
     const { CommitReader, GitBlobs, GraphError, SCOPE, ownerReach } = require('./toolkit-hook-graph.cjs');
     const { withoutStamps } = require('./toolkit-auto-merge-eligible.cjs');
     const head = this.#git('rev-parse', 'HEAD').trim();
     const blobs = new GitBlobs({ cwd: this.#root });
     const chains = new Map();
+    const stopped = new Map();
     for (const commit of [head, base]) {
       let end;
       try { end = ownerReach(new CommitReader({ blobs, commit })); } catch (error) {
         if (commit === head || !(error instanceof GraphError) || !error.file) throw error;
-        out.write(`The hooks at ${base.slice(0, 7)} cannot be followed (${error.message}), so a file only they reach is not listed.\n`);
+        out.write(`The hooks at ${base.slice(0, 7)} cannot be followed (${error.message}), so a file only they reach may not be listed: check for one, and name ${baseName(error.file)} in a line too.\n`);
+        stopped.set(error.file, chains.get(error.file) || [error.file]);
         continue;
       }
       if (!end) throw new Error(`${SCOPE} is missing at ${commit.slice(0, 7)}, so which files a hook reaches is unknown`);
@@ -119,7 +121,7 @@ class PackChanges {
     const files = changed.filter(rel => chains.has(rel));
     const [after, before] = [head, base].map(commit => blobs.textsAt(commit, files));
     const stampsOnly = rel => [before, after].every(texts => typeof texts.get(rel) === 'string') && withoutStamps(before.get(rel)) === withoutStamps(after.get(rel));
-    return new Map(files.filter(rel => !stampsOnly(rel)).map(rel => [rel, chains.get(rel)]));
+    return new Map([...files.filter(rel => !stampsOnly(rel)).map(rel => [rel, chains.get(rel)]), ...stopped]);
   }
 
   // The exit code of the row reasons and the fix proofs together, so one run names all that is owed.
