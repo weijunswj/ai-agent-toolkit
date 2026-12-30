@@ -10,7 +10,8 @@ const path = require('node:path');
 const test = require('node:test');
 
 const hold = require('../scripts/toolkit-merge-hold.cjs');
-const { ToolkitFolder, standIn } = require('../scripts/toolkit-folder-screen.cjs');
+const { ToolkitFolder } = require('../scripts/toolkit-folder-screen.cjs');
+const { standIn } = require('../scripts/toolkit-merge-stand-in.cjs');
 const { LONGEST_LINE } = require('../scripts/toolkit-shell-call.cjs');
 const hostile = require('./support/hostile-inputs.cjs');
 
@@ -51,7 +52,7 @@ const OUTSIDE = {
   saved: [`ls ${NAMED}/user-state`, 'cat x/merge-approvals.json', `cd ${NAMED}; cat "user"-state/x`],
   '': [
     `ls ${NAMED}`, `ls -la ${NAMED} | head -5; git status`, `cd sub && git log --oneline -3 | head -2; ls ${NAMED} | head`, `T=${CODE}; ls ${NAMED}; sed -n 1,3p "$T/x.md" | cut -c1-9`, `node x.cjs > out.txt 2>&1; ls ${NAMED}`, `gh pr view 5 --json body --jq ".body | length"; ls "${NAMED}"`, `git commit -m "it's (a); b"; ls ${NAMED}`, `echo "id=$CLAUDE_CODE_SESSION_ID"; env | grep -i x; ls "$LOCALAPPDATA"; ls ${NAMED} # and no more`, `grep -nE "x$|^y" a; ls ${NAMED}`,
-    `ls ${NAMED} 2>/dev/null | wc -l`, `[ -d ${NAMED} ] && echo yes`, `find ${NAMED} -maxdepth 1 -name "*.json" 2>&1 | sort | uniq -c`, `ls ${NAMED} | grep -E "a|b"`, `du -sh ${NAMED}; npm test`, 'ls -d ~/.ai*', `test -d "${NAMED}" || echo gone`,
+    `ls ${NAMED} 2>/dev/null | wc -l`, `ls ${NAMED} &>/dev/null && echo there`, `[ -d ${NAMED} ] && echo yes`, `find ${NAMED} -maxdepth 1 -name "*.json" 2>&1 | sort | uniq -c`, `ls ${NAMED} | grep -E "a|b"`, `du -sh ${NAMED}; npm test`, 'ls -d ~/.ai*', `test -d "${NAMED}" || echo gone`,
     // Any other part of the folder, by its own path.
     `git -C ${CODE} status`, `cd ${CODE} && git commit -m "a (b); c"`, `node ${CODE}/repo/scripts/x.cjs ../../../../y`, `cat ${CODE}/repo/../package.json`, `T=${CODE}; node $T/repo/scripts/x.cjs; cd ../../..`, `T=${CODE}; ls $T/repo/..`, `cd ${CODE}/repo && ls ..`, `rm -rf ${CODE}/.tmp/x`, `cat ${NAMED}/version.json > here`, "node -e \"require('C:\\\\u\\\\.ai-agent-toolkit\\\\source\\\\x.cjs')\"", `cat ${NAMED}//version.json`, `S=${CODE}/repo; ${LOOP} node $S/x.cjs $i; done`,
     // Names that are not the folder's.
@@ -101,7 +102,7 @@ function computer(t) {
     'Codex list': (cwd, command) => ask({ cwd, tool_name: 'shell', tool_input: { command: ['bash', '-lc', command] } }, 'codex'),
     'stand-in': (cwd, command) => standIn({ cwd, tool_name: 'Bash', tool_input: { command } }, new Set(['Bash']))?.deny ?? '',
   };
-  const powershell = { PowerShell: (cwd, command) => ask({ cwd, tool_name: 'PowerShell', tool_input: { command } }, 'claude'), 'stand-in': (cwd, command) => standIn({ cwd, tool_name: 'PowerShell', tool_input: { command } }, new Set(['PowerShell']), true)?.deny ?? '' };
+  const powershell = { PowerShell: (cwd, command) => ask({ cwd, tool_name: 'PowerShell', tool_input: { command } }, 'claude'), 'stand-in': (cwd, command) => standIn({ cwd, tool_name: 'PowerShell', tool_input: { command } }, new Set(['PowerShell']), 'claude')?.deny ?? '' };
   return { asks, work, toolkit, powershell, list: (cwd, command) => ask({ cwd, tool_name: 'shell', tool_input: { command } }, 'codex') };
 }
 const answered = (says, fact) => (fact ? SAYS[fact].test(says) : says === '');

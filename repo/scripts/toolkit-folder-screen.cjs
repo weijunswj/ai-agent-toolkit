@@ -2,7 +2,7 @@
 
 // The one owner of the check on Toolkit's own folder (~/.ai-agent-toolkit). It reads two facts of a shell command: does it start
 // in that folder, and does its text name it. The merge hold asks it about every shell call, both hooks ask it when the merge
-// hold cannot answer, and Codex's hook asks it which calls to decide in a process of their own, so all give the same answer.
+// hold cannot answer (toolkit-merge-stand-in.cjs), and Codex's hook asks it which calls to decide in a process of their own, so all give the same answer.
 //
 // The rule:
 //   1. A command that names Toolkit's saved files is refused.
@@ -52,7 +52,7 @@ const TO_NOWHERE = /[\d&]?>{1,2} *(?:\/dev\/null|\$null|&\d)(?![\w.\/-])/g;
 // what was shown or give a name another meaning), a value that a line sets for itself, and the values it may use beside those.
 const BESIDE = /^(?:cd|git|gh|node|npm|npx|python3?|cat|sed|awk|cut|diff|jq|rg|env|where|date|df|sleep|timeout|basename|dirname|realpath|readlink|base64|sha\d*sum|mkdir|touch|cp|mv|rm|tar|get-content|get-item|write-output|remove-item|copy-item)$/i;
 const SETS = /^([a-z]{1,2})=\S*$/i;
-const VALUES = /^(?:home|pwd|user|userprofile|temp|tmp|path|appdata|localappdata|null|claude_\w+|codex_\w+)$/i;
+const VALUES = /^(?:home|pwd|user|userprofile|temp|tmp|path|appdata|localappdata|null|[a-z]\w*_(?:id|home|dir|root))$/i;
 // A command that goes to a folder or makes a link to one, an option that names the folder a program works in, a command that
 // keeps a path for later, and a line that can do a step again.
 const GOES = /(?:^|[/.:])(?:cd|chdir|pushd|set-location|sl|push-location|setcurrentdirectory|ln|mklink|new-item|ni)$/i;
@@ -278,7 +278,7 @@ function lineOf(input) {
 
 // What a refusal says: the fact it rests on, and what to do instead.
 const WRITE_OUT = 'To work in one part of it, write that part out, such as `~/.ai-agent-toolkit/source/ai-agent-toolkit`.';
-const ELSEWHERE = 'Start the command in your repository instead (its `workdir`, where the call has one) and name each file by its full path.';
+const ELSEWHERE = 'Start the command in your repository instead and name each file by its full path: with a `workdir`, where the call has one, else from the folder itself with `cd source/ai-agent-toolkit` as a call of its own, and `cd "<absolute path>" && ...` in the next one.';
 const REFUSALS = Object.freeze({
   saved: 'Toolkit\'s user-state files (merge approvals, GitHub observations and pending proposals) and its session variable must be read and changed only by Toolkit itself. Never act as the user.',
   folder: `this command names Toolkit's own folder (\`.ai-agent-toolkit\`, or a name cut off like \`.ai*\`), and only a plain listing of it may run, with nothing in the line that uses the result (a loop, \`$(...)\`, a file, another program). To search for the name, use the app's own search. For a message or a script that holds it, put the text in a file first and pass the file. ${WRITE_OUT}`,

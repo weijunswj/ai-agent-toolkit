@@ -664,7 +664,7 @@ function mergeDecision(input, options = {}) {
 // The merge hold gave no answer, so its stand-in is asked (toolkit-merge-stand-in.cjs); when that file cannot load or read the
 // call either, each shell call but a plain git read is refused.
 function standIn(input) {
-  try { return require('./toolkit-merge-stand-in.cjs').standIn(input, SHELL_TOOL_NAMES, input?.tool_name === 'PowerShell'); } catch { return SHELL_TOOL_NAMES.has(input?.tool_name) && !plainRead(input) ? { deny: FOLDER_CHECK_DAMAGED } : null; }
+  try { return require('./toolkit-merge-stand-in.cjs').standIn(input, SHELL_TOOL_NAMES, 'claude'); } catch { return SHELL_TOOL_NAMES.has(input?.tool_name) && !plainRead(input) ? { deny: FOLDER_CHECK_DAMAGED } : null; }
 }
 // Claude Code's shell tools (SHELL_TOOL_NAMES in toolkit-shell-call.cjs), written out since that file may be what failed.
 const SHELL_TOOL_NAMES = new Set(['Bash', 'PowerShell', 'Monitor', 'mcp__terminal__run_in_terminal']);

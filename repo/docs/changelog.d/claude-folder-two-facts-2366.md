@@ -9,7 +9,7 @@
 ### Fixed
 
 - **The same answer when the merge check breaks off:** the hooks then ask the same rule, so a harmless command is no longer stopped only because the check failed.
-- **A merge or a push stays held while the merge check is broken,** also when a part of the command cannot be read. Other GitHub reads and ordinary work go on.
-- **The merge check stands on its own feet:** it refuses a push to a default branch after a move to a folder it cannot tell, and a shell whose script comes from a place it cannot read when the command also names a push, or a session and a merge. The folder check is not needed for either.
+- **A merge or a push stays held while the merge check is broken,** also when a part of the command cannot be read. Plain GitHub reads and ordinary work go on.
+- **The merge check stands on its own feet:** it refuses a push after a move to a folder it cannot tell, and a program that may take its script from a place nobody can read. The folder check is not needed for either.
 - **A command that hands Toolkit a made-up session start** is refused also while the merge check cannot load.
 - **Refusals about Toolkit's folder say which it was,** the folder's name, a step up or the folder the command starts in, and what to write instead.

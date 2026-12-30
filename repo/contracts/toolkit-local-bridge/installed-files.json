@@ -366,6 +366,7 @@
     "repo/scripts/toolkit-memory-tidy-words.cjs",
     "repo/scripts/toolkit-merge-hold.cjs",
     "repo/scripts/toolkit-merge-resolution.cjs",
+    "repo/scripts/toolkit-merge-stand-in.cjs",
     "repo/scripts/toolkit-merge-train-finder.cjs",
     "repo/scripts/toolkit-merge-train-steps.cjs",
     "repo/scripts/toolkit-message-sender.cjs",

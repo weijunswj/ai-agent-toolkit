@@ -992,8 +992,9 @@ test('6A: the Codex quick screen flags a command whose brace expansions may spen
 test('6A: the quick screens stay linear on long commands', () => {
   const claude = require('../scripts/toolkit-claude-attribution-hook.cjs');
   for (const unit of ['git ', 'gh ', 'claude ', '{,', '{', 'cd', '.ai-agent', 'issue close ', 'merge ', 'pwsh -x ', '$1', 'g ', 'a/', '{a,b}', "'", '"\\', 'iex ', '"$(', '$(', '`', '"`', '$({,}', '# ', '#\n', '$(#\n', '`#', '<<A\n', 'cat <<A\nA\n', '<<-A\n\tA\n', "@'\n", "@' ", "@'\n'@\n", '`\\', '$(a)', '`a`', '$($(', 'a}#', '<<A "\n', '{,}" "']) {
-    const command = unit.repeat(Math.ceil(200000 / unit.length));
-    for (const [name, screen] of [['codex', flagged], ['claude', claude.flagged]]) {
+    // The Codex screen reads no line in full that is longer than 16,384 characters, so it is timed just below that too.
+    for (const [name, screen, length] of [['codex', flagged, 200000], ['codex', flagged, 16000], ['claude', claude.flagged, 200000]]) {
+      const command = unit.repeat(Math.floor(length / unit.length));
       const read = hostile.paceWithin(text => screen({ tool_name: 'Bash', tool_input: { command: text } }), command, 3000);
       assert.ok(read.ok, `${name}: ${JSON.stringify(unit)}: ${read.message}`);
     }

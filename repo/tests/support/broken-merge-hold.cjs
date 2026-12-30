@@ -5,7 +5,7 @@
 //   memory   its decision takes memory until Node ends the process; start that process with a small --max-old-space-size
 //   never    its decision never ends
 //   gone     its file cannot load
-//   unloaded neither it nor the owner of the folder rule (toolkit-folder-screen.cjs) can load
+//   unloaded neither it nor the answer given in its place (toolkit-merge-stand-in.cjs) can load
 // BREAK_ONCE    a file: only the first process that finds it missing breaks, and makes it
 // Nothing here answers for the hook: what is printed is the hook's own.
 
@@ -19,7 +19,7 @@ const WAYS = {
   memory: () => { const held = []; for (;;) held.push(Array.from({ length: 1 << 16 }, (_, at) => ({ at }))); },
   never: () => { for (;;) { /* never ends */ } },
 };
-const MISSING = { gone: /toolkit-merge-hold\.cjs$/, unloaded: /toolkit-(?:merge-hold|folder-screen)\.cjs$/ };
+const MISSING = { gone: /toolkit-merge-hold\.cjs$/, unloaded: /toolkit-merge-(?:hold|stand-in)\.cjs$/ };
 const load = Module._load;
 if (BREAK_HOLD) Module._load = function broken(name, ...rest) {
   const file = String(name);

@@ -7,23 +7,23 @@
 // or gives up, this throws and the hook refuses the call. Codex's hook also asks it which calls to decide in a process of their own.
 
 const { REFUSALS, ToolkitFolder, lineOf } = require('./toolkit-folder-screen.cjs');
+const { HostLaunches, hostProgram } = require('./toolkit-host-launch.cjs');
 const { alwaysRefusedApi, mayHoldUnreadLanding } = require('./toolkit-landing-reader.cjs');
-const { commandWord, scriptCommands, scriptContext, spellingReadings } = require('./toolkit-shell-call.cjs');
-const { SHELLS, lastPart, unreadPlace } = require('./toolkit-shell-piped.cjs');
+const { commandWord, readingContext, scriptCommands, scriptContext, shellOf, spellingReadings } = require('./toolkit-shell-call.cjs');
+const { SHELLS, lastPart } = require('./toolkit-shell-piped.cjs');
 
 const MERGE_CHECK_FAILED = 'the merge check failed, so this merge or push is refused, as is a command with a part that may hide one. Retry it; if this repeats, run `setup toolkit` to repair the Toolkit plugin.';
 const MOST_SHELLS = 4; // named in one line: the hold itself stops reading at some count of nested ones
 // A part that the shell fills in, one in a word that is only passed on, a script given to PowerShell in code, one joined to cmd's
 // own option, a shell's own list of other names and a program started by a value, and the programs that give another one a new name.
-const FILLED = /[$`*?{}]|%\w+%/;
+const FILLED = /[$`*?]|\{[^{}]*\}|%\w+%/;
 const PASSED_ON = /[$`]|%\w+%|\{\}/;
 const IN_CODE = /\b(?:pwsh|powershell)(?:\.exe)?["'`)]*\s(?:(?![-/](?:c|command|f|file)\s)[^\n;|&]){0,400}?(?<=[\s"'`])[\p{Pd}/]e(?:c|n[a-z]*)?(?=[\s"'`:]|$)|\bcmd(?:\.exe)?\s[^\n]{0,200}\/[ck]\w|\bBASH_ALIASES\b|\|\s*(?:node|python\d?|perl|ruby)(?:\.exe)?(?:\s+-)?\s*(?=$|[;|&\n)])|\b(?:iex|invoke-expression)\s*\(|\s-\w*c\s+["']?\{\}|(?:^|[;|{(\n])[ \t]{0,64}&[ \t]{0,64}\(|\b(?:start-process|saps)\s[^\n;|&]{0,400}[$(@]/iu;
 const RENAMES = /^(?:alias|set-alias|new-alias|sal|nal|doskey|hash|enable)$/;
-// A session, or a hook script of Toolkit's, started with settings of the line's own.
-const OWN_SETTINGS = /\benv\s[^;|&\n]{0,200}(?:claude|codex|toolkit-)|(?:^|[\s;&|])\w{1,64}=[^\n]{0,400}toolkit-(?:merge-hold|governance-hook|codex-helper-hook|codex-session-start)\b/i;
+// A hook script of Toolkit's started with settings of the line's own (for a session, see mayLand).
+const OWN_SETTINGS = /\benv\s[^;|&\n]{0,200}toolkit-|(?:^|[\s;&|])\w{1,64}=[^\n]{0,400}toolkit-(?:merge-hold|[\w-]{1,30}-(?:hook|session-start))\b/i;
 // The options of git and gh that take the next word, those of `gh api` whose value is no address and no method, and those of a write.
 const OPTION_VALUE = /^(?:-[cCR]|--(?:git-dir|work-tree|namespace|repo|hostname))$/;
-
 const API_BESIDE = /^(?:-[qtHfF]|--(?:jq|template|header|cache|field|raw-field|input))$/;
 const API_WRITE = /^(?:-[XfF]|--(?:method|field|raw-field|input)\b)/;
 
@@ -38,7 +38,7 @@ function mayLand({ words: written, sourceWords = written }, shows) {
   const given = fed < 0 ? '' : sourceWords[fed].slice(2) || sourceWords[fed + 1] || '';
   const filled = word => FILLED.test(word) || (given && word.includes(given));
   if (filled(program)) return rest.length > 0 || !shows(program);
-  if (RENAMES.test(name)) return rest.length > 0;
+  if (RENAMES.test(name) || (sourceWords.includes('env') && hostProgram(program))) return rest.length > 0;
   if (words.some(word => /\bapi\.github\.com\b/i.test(word) && PASSED_ON.test(word))) return true;
   if (name === 'parallel') return rest.some(word => /^(?:git|gh|hub)$/.test(lastPart(word)) || SHELLS.test(word));
   const own = rest.findIndex((word, at) => !/^[-+]/.test(word) && !(/^(?:git|gh)$/.test(name) && OPTION_VALUE.test(rest[at - 1])));
@@ -61,22 +61,25 @@ function feedsStart(line) {
 const CALLS = /(?:^|[\s;|{(])[&.]\s*["'(]?[$@]|\b(?:pwsh|powershell|iex|invoke\w*|start\w*|create)\b/i;
 const shownBy = (line, shell) => { const calls = CALLS.test(line); return value => !calls && (shell === 'powershell' ? /^\$\w+(?:\.\w+|\[.*)?$/.test(value) : /^\$_\.\w+$/.test(value) && line.includes(`${value}(`)); };
 
+const places = new HostLaunches({ commandsOf: (text, shell, unread, how) => scriptCommands(text, readingContext(shell, how)), segmentOf: command => command.words, spelledOut: text => [text] });
+
 function lineMayLand(input, line, shell) {
   if (/[\^\r]/.test(line) && /merge|push/i.test(line.replace(/["'^\r]/g, ''))) return true;
   if (spellingReadings(line).some(reading => OWN_SETTINGS.test(reading) || IN_CODE.test(reading)) || IN_CODE.test(line)) return true;
   const commands = scriptCommands(line, scriptContext(input)); const shows = shownBy(line, shell);
-  if (commands.some(command => mayLand(command, shows)) || commands.some(({ words }) => words.some(word => unreadPlace(word)))) return true;
+  if (commands.some(command => mayLand(command, shows))) return true;
   if ((line.match(/(?<![\w.-])(?:(?:ba|z|da|k)?sh|pwsh|powershell|cmd)(?=\s)/gi) ?? []).length > MOST_SHELLS) return true;
+  if (shell !== 'powershell' && places.unreadScript(line, shell)) return true;
   const alwaysRefused = alwaysRefusedApi(() => 'main');
   return (/\bapi\b/i.test(line) && alwaysRefused(line)) || mayHoldUnreadLanding(line, { commands, shell, alwaysRefused });
 }
 
 // The answer of a hook whose merge hold gave none: { deny }, or null for a call that may run. `shellTools` holds the names of the
-// app's shell tools.
-function standIn(input, shellTools, onlyPowerShell = false) {
+// app's shell tools, and `host` is the app's name, as the hold gets it.
+function standIn(input, shellTools, host = null) {
   if (!shellTools.has(input?.tool_name)) return null;
-  const line = lineOf(input);
-  const refusal = new ToolkitFolder().refusal(input, onlyPowerShell) || (feedsStart(line) && REFUSALS.feed) || (lineMayLand(input, line, onlyPowerShell ? 'powershell' : null) && MERGE_CHECK_FAILED);
+  const line = lineOf(input); const shell = shellOf(input, host);
+  const refusal = new ToolkitFolder().refusal(input, shell === 'powershell') || (feedsStart(line) && REFUSALS.feed) || (lineMayLand(input, line, shell) && MERGE_CHECK_FAILED);
   return refusal ? { deny: `Toolkit: ${refusal}` } : null;
 }
 

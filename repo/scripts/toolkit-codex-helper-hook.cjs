@@ -654,9 +654,10 @@ function braceReadingCost(text, spans, comments) {
 const CLOSURE_TOOL = /(?:create|update|edit)_pull_request$|close_issue$|issue_write$|update_issue$|(?:^|__)(?:graphql|graphql_query|execute_graphql)$/i;
 // Whether the merge hold's stand-in refuses a shell call (toolkit-merge-stand-in.cjs). Such a call is decided in a
 // process of its own too: a merge hold that ends this one, out of memory, would let the call run. When the file cannot
-// load, each shell call is.
-function heldByStandIn(input) {
-  try { return Boolean(require('./toolkit-merge-stand-in.cjs').standIn(input, SHELL_TOOL_NAMES)); } catch { return true; }
+// load, each shell call is, and so is a long one, which this process does not read in full.
+const LONG_LINE = 1 << 14;
+function heldByStandIn(input, text) {
+  try { return text.length > LONG_LINE || Boolean(require('./toolkit-merge-stand-in.cjs').standIn(input, SHELL_TOOL_NAMES)); } catch { return true; }
 }
 // The string values of a tool input, joined by spaces: the words as the shell gets them, so a tab or a
 // line break between two words reads as the space it is (the input's JSON text writes it as `\t` or
@@ -688,7 +689,7 @@ function flagged(input) {
   // As written, as the shell may spell its words, and with cmd.exe's carets dropped (`.ai^-agent-toolkit`).
   const readings = [text, ...spellingReadings(text)];
   if (text.includes('^')) readings.push(text.replace(/\^/g, ''));
-  return filledLanding(readings) || readings.some((reading) => FLAGGED.some((screen) => screen(reading)) || HOLD_ROUTES.some((route) => route(reading))) || heldByStandIn(input);
+  return filledLanding(readings) || readings.some((reading) => FLAGGED.some((screen) => screen(reading)) || HOLD_ROUTES.some((route) => route(reading))) || heldByStandIn(input, text);
 }
 const stalledReason = (cause) => `Toolkit could not check this call (${cause}), so it refused it: its checks guard commits, pushes, pull requests, merges, issue closes, Toolkit's own folder and new coding-agent sessions. Retry it; if this repeats, do the same work in smaller commands, or open Codex in a folder outside any git repository and say \`setup toolkit\` to repair the installed hooks. ${NEVER_OWNER}`;
 
