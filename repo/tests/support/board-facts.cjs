@@ -11,4 +11,17 @@ function boardFactsOf(state, parent, docs, { now = '2026-11-09T00:00:00.000Z', c
   return state.boardFacts(parent, docs, { now, journals, owedMerged: new Map() });
 }
 
-module.exports = { boardFactsOf };
+// Plain facts with the count of each task's pull request cycles, as boardFacts gives it: the shared count over `docs`.
+function withCycles(state, facts, parent, docs) {
+  facts.cyclesOn = issue => [...state.liveCycles(parent, docs, facts), ...state.waitingCycles(parent, docs, facts)].filter(cycle => cycle.issue === issue);
+  facts.lanesOn = issue => facts.cyclesOn(issue).filter(cycle => cycle.moves);
+  facts.workOn = issue => facts.cyclesOn(issue).filter(cycle => cycle.moves || cycle.landing);
+  facts.loops = new Map();
+  return facts;
+}
+
+// What a pass keeps of an open pull request (programme-open-prs.cjs): green, no clash, up to date and nobody's OK awaited
+// unless `facts` says otherwise.
+const openPr = (pr, head, facts = {}) => ({ pr, head, checks: 'GREEN', draft: false, conflict: false, behind: false, owner: false, ...facts });
+
+module.exports = { boardFactsOf, openPr, withCycles };

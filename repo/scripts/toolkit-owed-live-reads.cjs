@@ -121,7 +121,7 @@ class LiveRead {
 
 function landingRead({ root, repository, env, deps, gate = new LiveGate() }) {
   const nothing = { read: false, items: [], verdicts: null, ownerWait: null, moved: null, open: null, notes: [] };
-  const unread = failure => ({ ...nothing, failed: { what: 'the open pull requests (ready ones left waiting, moved heads, findings with no row, free build slots)', ...failure } });
+  const unread = failure => ({ ...nothing, failed: { what: 'the open pull requests (ready ones left waiting, moved heads, findings with no row, free lanes)', ...failure } });
   if (!deps.landingTransport && env.TOOLKIT_GOVERNANCE_OFFLINE === '1') return nothing;
   if (gate.shut) return gate.shut.after ? nothing : unread(gate.shut);
   const state = require(path.join(SCRIPTS, 'programme-state.cjs'));
@@ -148,7 +148,7 @@ function landingRead({ root, repository, env, deps, gate = new LiveGate() }) {
       else if (verdict === 'UNKNOWN' && rounds >= ROUND_CAP && merges.late) unchecked.set(to, { cause: 'slow', why: `git here ran out of its ${MERGES_DEADLINE_MS / 1000} seconds and GitHub cut its comparison short` });
       return answer;
     };
-    // The open list once, for the landing rule and the free build slot count (slotsHere) alike.
+    // The open list once, for the landing rule and the free lanes to fill (slotsHere) alike.
     const reader = new state.ProgrammeGraphReader({ transport, repository });
     const open = reader.graphPullRequests('open', () => {}).filter(pr => pr.state === 'OPEN');
     // First, so its boarding read also names our login: ownAccount then needs no call of its own.
@@ -187,8 +187,7 @@ function deadlineTransport(state, budgetMs) {
 // Unblocks seen at the next turn (INT-TK421-1529, #1467 S6): the cache's tasks that wait only on a close or
 // a merge (programme-state.cjs prerequisiteWaits), every prerequisite read live in one GraphQL request
 // within the deadline it shares with the parent re-check (recheckTransport). A task whose every prerequisite cleared (its issue closed, its pull request
-// merged) is listed, to start at its own queue number, or, when it waited only on its own pull request,
-// to continue in its own lane. Returns { items, notes, info, failed? } (`failed` as landingRead's); where
+// merged) is listed, to start when a free lane comes to it. Returns { items, notes, info, failed? } (`failed` as landingRead's); where
 // governance reads are off (a test run) it reads nothing unless a transport is given, nor while `gate` is shut.
 function unblockRead({ root, cache, env, deps, cover, gate = new LiveGate() }) {
   const nothing = { items: [], notes: [], info: [] };
@@ -214,13 +213,10 @@ function unblockRead({ root, cache, env, deps, cover, gate = new LiveGate() }) {
   if (!found) return unread(failure);
   // Met: the issue is closed (completed or not planned), the pull request merged. Anything unread is unmet.
   const met = wait => (wait.kind === 'task' ? found[`t${wait.number}`]?.state === 'CLOSED' : found[`p${wait.number}`]?.merged === true);
-  // A task whose every wait was its own pull request never left its lane (#1467 row 49): it continues in
-  // its own lane; only a task another task or pull request held is named to start at its own queue number.
   const items = cache.waits.filter(entry => entry.on.every(met) && !cover?.task(entry.issue)).map(entry => {
     const what = entry.on.map(wait => (wait.kind === 'task' ? `#${wait.number} closed` : `PR #${wait.number} merged`)).join(', ');
-    const own = entry.on.every(wait => wait.own === true);
-    return { key: `unblocked:${entry.issue}:${entry.on.map(wait => `${wait.kind}${wait.number}`).join(',')}`, section: 'unblocked', own, goesOn: own, live: true, fact: `UNBLOCKED:${entry.issue}`,
-      text: `#${entry.issue}: ${what}${own ? ' (its own pull request: it continues in its own lane)' : ''}` };
+    return { key: `unblocked:${entry.issue}:${entry.on.map(wait => `${wait.kind}${wait.number}`).join(',')}`, section: 'unblocked', live: true, fact: `UNBLOCKED:${entry.issue}`,
+      text: `#${entry.issue}: ${what}` };
   });
   return { ...nothing, items, info };
 }
@@ -373,18 +369,7 @@ function readOnlyTransport(transport) {
   });
 }
 
-// The unblocked step (#1467 row 49): a task freed by another task or pull request starts at its own queue
-// number; one whose wait was only its own pull request never left its lane and continues there.
-function unblockedStep(command, rows) {
-  const update = command('update --issue <n> --patch <file>');
-  const own = rows.filter(item => item.own).length;
-  const free = `Each${own ? ' other one' : ''} can start again at its own queue number, never ahead of a lower one that can start: remove its met blockers (${update}), then start or resume its gate when its number comes up (${command('show --queue')}). A task that only waited on its \`after\` list starts as it stands.`;
-  if (!own) return free;
-  if (own === rows.length) return `Each waited only on its own pull request, so it never left its lane: it continues in its own lane. Remove its met blockers (${update}), then resume its gate there.`;
-  // The count decides the words (G2 PR 1877 L2): one such task, or several.
-  return own === 1
-    ? `${free} The one marked as its own pull request waited only on that, so it never left its lane: it continues in its own lane once its met blockers are removed.`
-    : `${free} The ${own} marked as their own pull request waited only on that, so they never left their lanes: each continues in its own lane once its met blockers are removed.`;
-}
+// The step of the tasks whose prerequisites cleared: each holds no lane, so it waits for a free one (INT-TK1808-31).
+const unblockedStep = command => `Each can start again when a free lane comes to it, after a finished pull request to land and before new work, by its own queue number (${command('show --queue')}): remove its met blockers (${command('update --issue <n> --patch <file>')}), then start or resume its gate. A task that only waited on its \`after\` list is new work and starts as it stands.`;
 
 module.exports = Object.freeze({ LATEST_START_MS, LIVE_READ_DEADLINES_MS, LiveGate, askRepository, closedRead, landingRead, notesRead, parentRecheck, recheckTransport, unblockRead, unblockedStep });

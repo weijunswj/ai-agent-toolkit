@@ -397,7 +397,7 @@ class ParkedGates {
     else if (pick) {
       const { issue } = pick;
       const chats = this.#launches.filter(item => this.#building(item) && taskOf(item.assignment) === issue).length;
-      const more = chats > 0 || (lanes?.working || []).some(entry => entry.issue === issue);
+      const more = pick.more || chats > 0 || (lanes?.working || []).some(entry => entry.issue === issue);
       add(`next:${issue}${chats ? `:${chats}` : ''}`, `the next gate ${pick.owed ? 'to start, as an earlier start skipped it with no chat to open' : 'by queue number'}, #${issue}`, this.#freeId(`g1-${issue}`),
         `${more ? 'another conflict-free slice beside its own work, if it has one' : 'nobody is parked for it'} (a G0 takes a g0 id)`);
       out.at(-1).queued = true;
@@ -459,10 +459,10 @@ class ParkedGates {
   #parkedTasks(lanes) { return [...new Set(this.#parked().map(item => taskOf(item.assignment)).filter(task => task !== null && !ParkedGates.#atWork(lanes, task)))]; }
   static #atWork(lanes, task) { return ['picks', 'working', 'builds', 'blocked'].some(part => (lanes?.[part] || []).some(entry => entry.issue === task)) || (lanes?.held || []).includes(task); }
   // Whether the cached lanes say that `task` has no work left: only where every part was read, and the next tasks do not
-  // fill their list, which stops at one per build slot (PR 2307 G2 L2).
+  // fill their list, which stops at one per lane (PR 2307 G2 L2).
   static #noWork(lanes, task) {
-    const { OPEN_PR_CAP } = require('../../skills/github-program-reconciler/scripts/landing-route.cjs');
-    return ['picks', 'working', 'builds', 'blocked', 'held'].every(part => Array.isArray(lanes?.[part])) && lanes.picks.length < OPEN_PR_CAP && !ParkedGates.#atWork(lanes, task);
+    const { LANE_PICKS } = require('../../skills/github-program-reconciler/scripts/programme-attention-cache.cjs');
+    return ['picks', 'working', 'builds', 'blocked', 'held'].every(part => Array.isArray(lanes?.[part])) && lanes.picks.length < LANE_PICKS && !ParkedGates.#atWork(lanes, task);
   }
 
   // The parked gates whose own work is over, as finished side sessions to archive: { session, title, why }. Only its own

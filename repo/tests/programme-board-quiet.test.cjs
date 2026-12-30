@@ -8,6 +8,7 @@ const test = require('node:test');
 const ROOT = process.env.A2A_SOURCE_ROOT || path.resolve(__dirname, '../..');
 const state = require(path.join(ROOT, 'skills/github-program-reconciler/scripts/programme-state.cjs'));
 const { boardShapes } = require('./support/board-shapes.cjs');
+const { withCycles } = require('./support/board-facts.cjs');
 
 const MIN = 60 * 1000;
 const HOUR = 60 * MIN;
@@ -22,20 +23,20 @@ const PASSED = { state: 'PASSED', verdicts: [{ reviewer: 'g2', head: SHA, verdic
 const workedAt = (task, hours) => { task.doc.private = { ...task.doc.private, worked_at: iso(T0 - hours * HOUR) }; assert.deepEqual(state.validateChild(task.doc), []); return task; };
 const checks = running => ({ state: running ? 'PENDING' : 'GREEN', at_head: SHA, required_total: 1, required_passed: running ? 0 : 1 });
 const QUIET = '; quiet since 2026-12-02 20:00 SGT';
-// #1808 row 259 (22 Dec 2026): a merge due for two days read the same as one due for a minute. An IN PROGRESS row with no work
+// #1808 row 259 (22 Dec 2026): a merge due for two days read the same as one due for a minute. A row that is not held, with no work
 // for 3 hours says since when, whatever its next step.
-test('red-first (#1808 row 259): an IN PROGRESS row with no work for 3 hours ends with "quiet since <time>", whatever its next step', () => {
+test('red-first (#1808 row 259): a row with no work for 3 hours ends with "quiet since <time>", whatever its next step', () => {
   const open = (issue, extra = {}) => shape(issue, { pr: { number: issue * 10, state: 'OPEN', head: SHA }, ...extra });
   const cases = [
-    ['a merge due', open(140, { review: PASSED }), {}, 'Merge due: PR #1400'],
-    ['a fix due', open(141, { review: PASSED }), { fixOwed: new Set([`1410:${SHA}`]) }, 'Fix due: PR #1410 (its G2 PASS lists fixes)'],
-    ['a review due', open(142), {}, 'PR #1420 open: checks or review'],
-    ['a closed session', open(143, { gate: { role: 'G1', id: 'g1-143-a', state: 'ACTIVE', at: T0 - 9 * HOUR, session: 'closed', closedAt: T0 - 5 * HOUR } }), { journal: T0 - 6 * HOUR }, 'G1 active, session closed'],
-    ['a sign-off due from the controller', shape(144, { pr: { number: 1440, state: 'MERGED', head: SHA }, rows: { ticked: 2, total: 2 } }), {}, 'Sign-off due: Controller: close it'],
+    ['a merge due', open(140, { review: PASSED }), {}, 'WAITING MERGE | Merge due: PR #1400'],
+    ['a fix due', open(141, { review: PASSED }), { fixOwed: new Set([`1410:${SHA}`]) }, 'NEXT UP | Fix due: PR #1410 (its G2 PASS lists fixes)'],
+    ['a review due', open(142), {}, 'NEXT UP | PR #1420 open: waits for its review'],
+    ['a closed session', open(143, { gate: { role: 'G1', id: 'g1-143-a', state: 'ACTIVE', at: T0 - 9 * HOUR, session: 'closed', closedAt: T0 - 5 * HOUR } }), { journal: T0 - 6 * HOUR }, 'NEXT UP | G1 active, session closed'],
+    ['a sign-off due from the controller', shape(144, { pr: { number: 1440, state: 'MERGED', head: SHA }, rows: { ticked: 2, total: 2 } }), {}, 'WORKING · IN PROGRESS | Sign-off due: Controller: close it'],
   ];
   for (const [what, task, options, reason] of cases) {
-    assert.equal(bandOf(workedAt(task, 5), options), `WORKING · IN PROGRESS | ${reason}${QUIET}`, what);
-    assert.equal(bandOf(workedAt(task, 2), options), `WORKING · IN PROGRESS | ${reason}`, `${what}, worked on 2 hours ago`);
+    assert.equal(bandOf(workedAt(task, 5), options), `${reason}${QUIET}`, what);
+    assert.equal(bandOf(workedAt(task, 2), options), `${reason}`, `${what}, worked on 2 hours ago`);
   }
 });
 
@@ -45,7 +46,7 @@ test('(#1808 row 259): a wait on the owner, a running check, a chat at work and 
     ['an owner UAT', shape(150, { pr: { number: 1500, state: 'MERGED', head: SHA }, rows: { ticked: 2, total: 2 }, uat: { state: 'PENDING', at_head: SHA }, agent: { state: 'PASSED', at_head: SHA, evidence: 'evidence/uat-150/RUN.md' } }), {}],
     ['a running check', shape(151, { pr: open(151, { checks: checks(true) }) }), {}],
     ['a chat at work', shape(152, { gate: { role: 'G1', id: 'g1-152-a', state: 'ACTIVE', at: T0 - 9 * HOUR, session: 'open' }, pr: open(152) }), { journal: T0 - HOUR }],
-    ['NEXT UP', shape(153, { pr: { number: 1530, state: 'MERGED', head: SHA }, rows: { ticked: 1, total: 3 } }), {}],
+    ['NEXT UP with no pull request open', shape(153, { pr: { number: 1530, state: 'MERGED', head: SHA }, rows: { ticked: 1, total: 3 } }), {}],
     ['ON HOLD', shape(154, { lifecycle: 'HOLD' }), {}],
     ['BLOCKED', shape(155, { pr: open(155), blockers: ['task #999: its schema lands first'] }), {}],
   ];
@@ -90,7 +91,7 @@ test('(#1808 row 258): the stop on a gate session is checked strictly, and "seen
 });
 
 // #1808 rows 193 and 194 (INT-TK1808-14, -15): an IN PROGRESS row counts the lanes on its task as the lane cap does, and the
-// page shows no cap; a task waiting on its landing or its sign-off reads IN PROGRESS with what is due.
+// page shows no cap; a task waiting on its landing reads WAITING MERGE and one on its sign-off IN PROGRESS, with what is due and no lane.
 test('red-first (#1808 rows 193, 194): each IN PROGRESS row counts its lanes as the cap does, with what is due and no cap on the page', () => {
   const gate = (issue, role = 'G1') => ({ role, id: `${role.toLowerCase()}-${issue}-a`, state: 'ACTIVE', at: T0 - HOUR, session: 'open' });
   const open = issue => ({ number: issue * 10, state: 'OPEN', head: SHA });
@@ -109,12 +110,12 @@ test('red-first (#1808 rows 193, 194): each IN PROGRESS row counts its lanes as 
   const body = state.renderParentBlockBody(parent, docs, new Map(), facts);
   const rows = body.split('\n').filter(line => /^\|[^|]*\|#\d+\|/.test(line)).map(line => line.split('|').slice(2, 5).map(cell => cell.trim()).join(' | '));
   assert.deepEqual(rows, [
-    '#170 | WORKING · IN PROGRESS · 2 lanes | new plan - G0 / PR #1700 - checks or review',
+    '#170 | WORKING · IN PROGRESS · 1 lane | new plan - G0 / PR #1700 - waits for its review (no lane)',
     '#171 | WORKING · IN PROGRESS · 1 lane | new build - G1',
-    '#172 | WORKING · IN PROGRESS · 1 lane | PR #1720 - merge due',
+    '#172 | WAITING MERGE | PR #1720 - merge due',
     '#173 | WORKING · IN PROGRESS · 0 lanes | Progress: 2/2, Sign-off due: Controller: close it',
     '#174 | WORKING · IN PROGRESS · 0 lanes | Progress: 2/2, Sign-off due: Owner: UAT on PR #1740',
-    '#175 | BLOCKED | Blocked: task #171: its schema lands first',
+    '#175 | BLOCKED | Blocked: task #171: its schema lands first; PR #1750 open: waits for its review',
   ]);
   const shown = rows.reduce((sum, row) => sum + Number(/· (\d+) lanes?/.exec(row)?.[1] || 0), 0);
   assert.equal(shown, state.lanesInUse(parent, docs, facts), 'the page adds up to the count the cap is held to');
@@ -122,7 +123,7 @@ test('red-first (#1808 rows 193, 194): each IN PROGRESS row counts its lanes as 
 });
 
 // #1808 row 266 (22 Dec 2026): the owner counted 8 gates on a page whose rows counted 9 lanes, since a slice whose pull request
-// waited to land was counted and not named.
+// waited to land was counted and not named. One that waits is named and says it holds none.
 const board = tasks => {
   const parent = { ...state.newParent({ repository: REPO, parentIssue: 1, outcomes: tasks.map(task => task.outcome) }), revision: 1 };
   const docs = new Map(tasks.map(task => [task.outcome.issue, task.doc]));
@@ -142,7 +143,7 @@ const slices = (task, list) => {
   return task;
 };
 
-test('red-first (#1808 row 266): a row names every lane it counts, the slice whose pull request waits with its step', () => {
+test('red-first (#1808 row 266): a row names every lane it counts, and beside them the pull request that waits, with its step', () => {
   const open = (issue, extra = {}) => ({ number: issue * 10, state: 'OPEN', head: SHA, ...extra });
   const live = [['answers', 'G1', 'ACTIVE'], ['stories', 'G1', 'ACTIVE']];
   const NOT = { state: 'NOT_PASSED', verdicts: [{ reviewer: 'g2', head: SHA, verdict: 'NOT_PASSED' }] };
@@ -151,7 +152,7 @@ test('red-first (#1808 row 266): a row names every lane it counts, the slice who
     [{ pr: open(180), review: NOT }, 'G1 fix due'],
     [{ pr: open(180, { checks: { ...checks(false), state: 'RED', required_passed: 0 } }) }, 'G1 fix due, checks failed'],
     [{ pr: open(180, { checks: checks(true) }) }, 'checks running'],
-    [{ pr: open(180) }, 'checks or review'],
+    [{ pr: open(180) }, 'waits for its review'],
   ];
   for (const [options, step] of waits) {
     // The task's own job built that pull request: its review returned at the head and was read.
@@ -159,9 +160,10 @@ test('red-first (#1808 row 266): a row names every lane it counts, the slice who
     task.doc.gate.returns = [{ return_id: 'g2-180-a-r1', assignment: 'g2-180-a', verdict: 'ACCEPT', at_head: SHA, consumed: true, epoch: 1 }];
     const { row, inUse } = board([slices(task, live)]);
     const [status, reason] = row(180);
-    assert.equal(reason, `new build - G1 / new build - G1 / PR #1800 - ${step}`);
-    assert.equal(status, 'WORKING · IN PROGRESS · 3 lanes');
-    assert.deepEqual([reason.split(' / ').length, inUse], [3, 3], 'the lanes it names, the lanes it counts and the lanes in use are one number');
+    const held = step === 'checks running' ? 3 : 2;
+    assert.equal(reason, `new build - G1 / new build - G1 / PR #1800 - ${step}${held === 3 ? '' : ' (no lane)'}`);
+    assert.equal(status, `WORKING · IN PROGRESS · ${held} lanes`);
+    assert.deepEqual([reason.split(' / ').filter(part => !part.endsWith('(no lane)')).length, inUse], [held, held], 'the lanes it names, the lanes it counts and the lanes in use are one number');
   }
   const returned = board([slices(shape(182), [['answers', 'G1', 'ACTIVE'], ['plan', 'G0', 'SUBMITTED']])]);
   assert.deepEqual(returned.row(182), ['WORKING · IN PROGRESS · 1 lane', "new build - G1; G0 returned, controller's step"], 'a returned plan holds none and says so');
@@ -182,9 +184,9 @@ function sliced(issue, shapeOf, slices) {
   }
   workedAt(task, 30);
   const facts = { ...factsFor(task), journals: new Map([[issue, times]]) };
-  facts.lanesOn = () => state.liveCycles({ outcomes: [task.outcome] }, new Map([[issue, task.doc]]), facts);
+  withCycles(state, facts, { outcomes: [task.outcome] }, new Map([[issue, task.doc]]));
   const band = state.taskBand(task.outcome, task.doc, facts);
-  return { row: `${band.status} | ${band.reason}`, quiet: state.quietGate(task.outcome, task.doc, facts)?.role ?? null, lanes: facts.lanesOn().length };
+  return { row: `${band.status} | ${band.reason}`, quiet: state.quietGate(task.outcome, task.doc, facts)?.role ?? null, lanes: facts.lanesOn(issue).length };
 }
 const OPEN = { pr: { number: 2300, state: 'OPEN', head: SHA }, review: PASSED };
 const MERGED = { pr: { number: 2300, state: 'MERGED', head: SHA } };
@@ -195,7 +197,7 @@ const silent = hour => `G1 quiet since 2026-12-02 ${hour}:00 SGT, controller to 
 test('red-first (#1808 row 259): a slice gone quiet says so and is raised, whatever the task itself waits on', () => {
   const answers = { name: 'answers', ago: 5 };
   const cases = [
-    ['a merge due', OPEN, '; slice main: Merge due: PR #2300', 2],
+    ['a merge due', OPEN, '; slice main: Merge due: PR #2300', 1],
     ['the owner\'s test', OWNER_TEST, '; Owner: UAT on PR #2300 owed', 1],
     ['the agent\'s test', { ...MERGED, uat: { state: 'PENDING', at_head: SHA } }, '; Agent: UAT on PR #2300 owed', 1],
     ['nothing: every row is done', { ...MERGED, rows: { ticked: 2, total: 2 } }, '', 1],
@@ -208,7 +210,7 @@ test('red-first (#1808 row 259): a slice gone quiet says so and is raised, whate
 });
 
 test('red-first (#1808 row 266): a slice never takes the merge or the test of another build as its own step', () => {
-  assert.equal(sliced(231, OPEN, [{ name: 'answers', ago: 5, closed: true }]).row, `WORKING · IN PROGRESS | slice answers: G1 active, session closed (no lane); slice main: Merge due: PR #2300${QUIET}`);
+  assert.equal(sliced(231, OPEN, [{ name: 'answers', ago: 5, closed: true }]).row, `WAITING MERGE | slice answers: G1 active, session closed (no lane); slice main: Merge due: PR #2300${QUIET}`);
   assert.equal(sliced(231, OWNER_TEST, [{ name: 'answers', ago: 5, closed: true }]).row, 'WORKING · IN PROGRESS | Sign-off due: Owner: UAT on PR #2300');
   const testing = { ...MERGED, uat: { state: 'PENDING', at_head: SHA }, agent: { state: 'STARTED', at_head: SHA, at: iso(T0 - HOUR), evidence: 'evidence/uat/RUN.md' } };
   assert.equal(sliced(231, testing, [{ name: 'answers', ago: 5, closed: true }]).row, 'WORKING · IN PROGRESS | slice answers: G1 active, session closed; Agent: UAT on PR #2300');
@@ -232,7 +234,7 @@ test('red-first (#1808 row 259): a gate that waits for the owner\'s decision nev
   assert.equal(quiet, 'slice stories G1');
 });
 
-test('red-first (#1808 row 266): a blocked or held row that still holds a lane counts and names it, so the page adds up to the lanes in use', () => {
+test('red-first (#1808 row 266): a blocked or held row whose pull request waits names it and holds no lane, so the page adds up to the lanes in use', () => {
   const open = issue => ({ number: issue * 10, state: 'OPEN', head: SHA });
   const { row, inUse } = board([
     shape(183, { pr: open(183), blockers: ['toolkit 9.9.9: the next release lands'] }),
@@ -240,11 +242,11 @@ test('red-first (#1808 row 266): a blocked or held row that still holds a lane c
     shape(185, { pr: open(185), lifecycle: 'HOLD' }),
     shape(186, { pr: open(186), blockers: ['task #183: its schema lands first'] }),
   ]);
-  assert.deepEqual(row(183), ['BLOCKED · 1 lane', 'Blocked: toolkit 9.9.9: the next release lands; PR #1830 open: checks or review']);
-  assert.deepEqual(row(184), ['BLOCKED · 1 lane', 'Blocked: toolkit 9.9.9: the next release lands; Merge due: PR #1840']);
-  assert.deepEqual(row(185), ['ON HOLD · 1 lane', 'On hold; PR #1850 open: checks or review']);
-  assert.deepEqual(row(186), ['BLOCKED', 'Blocked: task #183: its schema lands first'], 'a task another open task blocks holds none');
-  assert.equal(inUse, 3);
+  assert.deepEqual(row(183), ['BLOCKED', 'Blocked: toolkit 9.9.9: the next release lands; PR #1830 open: waits for its review']);
+  assert.deepEqual(row(184), ['BLOCKED', 'Blocked: toolkit 9.9.9: the next release lands; Merge due: PR #1840']);
+  assert.deepEqual(row(185), ['ON HOLD', 'On hold; PR #1850 open: waits for its review']);
+  assert.deepEqual(row(186), ['BLOCKED', 'Blocked: task #183: its schema lands first; PR #1860 open: waits for its review']);
+  assert.equal(inUse, 0);
 });
 
 test('red-first (#1808 row 266): a task never started says what it waits on, and only a BLOCKED row says "Blocked"', () => {
@@ -257,9 +259,9 @@ test('red-first (#1808 row 266): a task never started says what it waits on, and
     shape(193, { gate, blockers: ['pr #16: its schema lands first'] }),
     shape(194, { blockers: ['task #193: the refactor lands first'] }),
   ]);
-  assert.deepEqual(row(190), ['QUEUED', 'Not started, waits on task #193: the refactor lands first']);
-  assert.deepEqual(row(191), ['QUEUED', 'Not started, waits on #193']);
-  assert.deepEqual(row(192), ['QUEUED', 'Not started, waits for the vendor; Laptop offline']);
+  assert.deepEqual(row(190), ['BLOCKED', 'Not started, waits on task #193: the refactor lands first']);
+  assert.deepEqual(row(191), ['BLOCKED', 'Not started, waits on #193']);
+  assert.deepEqual(row(192), ['BLOCKED', 'Not started, waits for the vendor; Laptop offline']);
   assert.deepEqual(row(193), ['WORKING · IN PROGRESS · 1 lane', 'new build - G1; then waits on pr #16: its schema lands first']);
   assert.deepEqual(row(194), ['BLOCKED', 'Blocked: task #193: the refactor lands first']);
 });

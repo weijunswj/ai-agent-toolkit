@@ -264,7 +264,7 @@ test('red-first (a) and (c): a builder that started days ago still gets its revi
 // INT-TK1808-26 (owner, 23 Dec 2026): one build or plan is parked for the project, the next in lane order, however many
 // lanes there are. Red on 99c8c9c, which parked as many as the live lanes.
 test('red-first (#1808 rows 245 and 297): one build or plan is parked for the project, the next in lane order, never one whose earlier work is not finished', t => {
-  const LANES = { in_use: 1, picks: [30, 40, 50].map(issue => ({ issue, pr: null })), chores: { items: [], count: 0 }, held: [], builds: null };
+  const LANES = { in_use: 9, picks: [30, 40, 50].map(issue => ({ issue, pr: null })), chores: { items: [], count: 0 }, held: [], builds: null };
   const asked = (live, { then = () => [], lanes = LANES, by = 'owner', set = () => {} } = {}) => {
     const fx = parkCase(t, { by, lanes, then: fx2 => { gate(fx2, 51, 'G2', 'g2-11-1', { held: true }); return [builder(51, { prs: [] }), ...then(fx2)]; } });
     fx.deps.liveLanes = () => live;
@@ -962,8 +962,8 @@ test('red-first (#1808 row 246): a build parked for days is listed only once its
   // PR 2307 G2 L2: lanes, or a part of them, that could not be read are no "no work left", nor is a full list of next tasks.
   assert.equal(run(null), '', 'no lanes read');
   for (const part of ['held', 'builds', 'blocked', 'working']) assert.equal(run(lanes([], { [part]: null })), '', `${part} not read`);
-  const { OPEN_PR_CAP } = require('../../skills/github-program-reconciler/scripts/landing-route.cjs');
-  assert.equal(run(lanes(Array.from({ length: OPEN_PR_CAP }, (_, index) => ({ issue: 70 + index, pr: null })))), '', 'the list stops at the build slots');
+  const { LANE_PICKS } = require('../../skills/github-program-reconciler/scripts/programme-attention-cache.cjs');
+  assert.equal(run(lanes(Array.from({ length: LANE_PICKS }, (_, index) => ({ issue: 70 + index, pr: null })))), '', 'the list stops at one per lane');
 });
 
 // PR 2307 G2 M1: a review that says nothing of its build was taken for the build that returned, before that build's own.

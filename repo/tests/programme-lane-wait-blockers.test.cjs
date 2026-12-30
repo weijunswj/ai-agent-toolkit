@@ -210,7 +210,7 @@ test('red-first (row 63): update refuses a slot-wait blocker and says to use nex
   const patch = blockers => state.applyPatch('child', doc, { blockers }, { writer: holder, parentDoc });
   for (const text of [...SLOT_WAITS, ...SLOT_WAITS_ON_PR]) {
     assert.throws(() => patch([text]), error => error.code === 'PATCH_REFUSED' && /lane's own wait, not a prerequisite, so it is never written/.test(error.message)
-      && /a build slot, a free lane or the pick order/.test(error.message) && /in next_action instead/.test(error.message), text);
+      && /waiting for a free lane or the pick order/.test(error.message) && /in next_action instead/.test(error.message), text);
     assert.throws(() => state.applyPatch('child', doc, { blockers: [text] }, { writer: holder, parentDoc: null }), /PATCH_REFUSED|never written/, 'refused without the parent too');
   }
   for (const text of SLOT_MENTIONS) {
@@ -234,7 +234,7 @@ test('red-first (row 47): the turn-end prerequisite read leaves lane waits out, 
 });
 
 test('red-first (row 47): status --turn-end reads every BLOCKED task first, and a lane wait reads `lane`', () => {
-  // #2 lists only its own lane's wait (NEXT UP, graph order first); #3 waits on the open #1592 (BLOCKED).
+  // #2 lists only its own lane's wait (UNBLOCKED, graph order first); #3 waits on the open #1592 (BLOCKED).
   const f = fixture([SLOT_ON_ITSELF], [REAL]);
   f.run();
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lane-wait-turn-end-')); temps.push(dir);
@@ -245,11 +245,11 @@ test('red-first (row 47): status --turn-end reads every BLOCKED task first, and 
   assert.equal(cli.main(['status', '--turn-end', '--json'], deps), 0);
   const read = JSON.parse(out);
   assert.deepEqual(read.blocked.map(task => [task.issue, task.status, task.unblocked, task.entries.map(entry => entry.result)]),
-    [[3, 'BLOCKED', false, ['unmet']], [2, 'NEXT UP', true, ['lane']]]);
+    [[3, 'BLOCKED', false, ['unmet']], [2, 'UNBLOCKED', true, ['lane']]]);
   out = ''; cli.main(['status', '--turn-end'], deps);
   assert.match(out, /^#3 BLOCKED: still blocked\n- unmet: task #1592: automation reruns/m);
-  assert.match(out, /^#2 NEXT UP: UNBLOCKED: remove its blockers \(a blocker naming the task itself or the parent, or waiting for a build slot, a free lane or the pick order, is its lane's own wait: put that wait in next_action\) and resume it in its own lane when it waited only on its own pull request or its own lane, else at its own queue number\n- lane: task #2: PR 1960 landed/m);
-  assert.ok(out.indexOf('#3 BLOCKED') < out.indexOf('#2 NEXT UP'), 'blocked first');
+  assert.match(out, /^#2 UNBLOCKED: UNBLOCKED: remove its blockers \(a blocker naming the task itself or the parent, or waiting for a free lane or the pick order, is no prerequisite: put that wait in next_action\) and resume it when a free lane comes to it: after a finished pull request to land and before new work, by its own queue number\n- lane: task #2: PR 1960 landed/m);
+  assert.ok(out.indexOf('#3 BLOCKED') < out.indexOf('#2 UNBLOCKED'), 'blocked first');
 });
 
 test('red-first (row 47): a blocker no check can read is named at the first turn end, not four hours later', () => {

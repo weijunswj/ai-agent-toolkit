@@ -83,7 +83,7 @@ test('O-38 live reads that run out of time are one step for the controller, at m
   const turn = (minutes, input) => { fx.deps.nowMs = NOW + minutes * 60000; fx.net([], [], { asOf: fx.deps.nowMs }); return fx.run(input); };
   const first = turn(0);
   assert.equal(first.output.systemMessage, undefined, 'nothing to the owner');
-  const what = /^Reads that did not finish \(1\):\n- Not checked live: the open pull requests \(ready ones left waiting, moved heads, findings with no row, free build slots\)\. This computer ran out of time \(timed out: its gh calls share 8 seconds\); that is not a GitHub fault\. The list here uses the last good answer, [^.]+ old\. Check by hand: `gh pr list`, then node "[^"]+programme\.cjs" attention\n/;
+  const what = /^Reads that did not finish \(1\):\n- Not checked live: the open pull requests \(ready ones left waiting, moved heads, findings with no row, free lanes\)\. This computer ran out of time \(timed out: its gh calls share 8 seconds\); that is not a GitHub fault\. The list here uses the last good answer, [^.]+ old\. Check by hand: `gh pr list`, then node "[^"]+programme\.cjs" attention\n/;
   assert.match(reads(first), what);
   const spent = calls;
   assert.ok(spent > 0);

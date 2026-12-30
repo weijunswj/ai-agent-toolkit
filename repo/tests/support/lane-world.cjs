@@ -11,9 +11,11 @@ const path = require('node:path');
 const test = require('node:test');
 const state = require('../../../skills/github-program-reconciler/scripts/programme-state.cjs');
 const cli = require('../../../skills/github-program-reconciler/scripts/programme.cjs');
+const { cycleText } = require('../../../skills/github-program-reconciler/scripts/programme-lane-cycles.cjs');
 const cache = require('../../../skills/github-program-reconciler/scripts/programme-attention-cache.cjs');
 const { PARALLEL_JOBS_READERS_SINCE } = require('../../../skills/github-program-reconciler/scripts/programme-readers.cjs');
 const { FakeGitHub } = require('../toolkit-programme-fake-github.cjs');
+const { openPr } = require('./board-facts.cjs');
 const { laneSettingsHome } = require('./lane-settings.cjs');
 
 const REPOSITORY = 'acme/app';
@@ -45,6 +47,8 @@ class LaneWorld {
     this.lanesDir = tmp();
     this.attentionDir = tmp();
     this.returns = 0;
+    this.pushes = new Map(); // When each pull request was last pushed to.
+    this.checking = new Set(); // The pull requests whose checks run, so each holds a lane with no gate at work on it.
     this.lanes(9);
   }
 
@@ -104,20 +108,22 @@ class LaneWorld {
   // The pull request on GitHub after its `turn`-th change, naming the tasks `names`.
   pr(number, names, turn = 1) {
     const entry = this.github.prs.get(number);
-    if (entry) entry.head = head(number, turn);
-    else this.github.addPr(number, { head: head(number, turn), contexts: GREEN, branch: `task/${number}`, body: names.map(issue => `Refs #${issue}`).join('\n') });
+    if (entry) Object.assign(entry, { head: head(number, turn), rollupOid: head(number, turn), committedAt: this.now() });
+    else this.github.addPr(number, { head: head(number, turn), contexts: GREEN, branch: `task/${number}`, body: [...names.map(issue => `Refs #${issue}`), 'UAT: NOT_REQUIRED (tests cover it)'].join('\n') });
     this.github.commitPulls.set(head(number, turn), [number]);
+    this.pushes.set(number, this.now());
   }
   merged(number) { Object.assign(this.github.prs.get(number), { merged: true, state: 'MERGED', mergedAt: this.now() }); }
-  // What a pass writes on a task: the pull request it tracks with its checks green, the ones its page lists and the heads it saw.
-  pass(issue, number, others = []) {
+  // What a pass writes on a task: the pull request it tracks with its checks green, the ones its page lists, the heads it saw
+  // and what it read of each open one, with `reads` (Map: number -> facts) in place of green (running for one in `checking`) and free to merge.
+  pass(issue, number, others = [], reads = new Map()) {
     const listed = [number, ...others].map(n => ({ n, on: this.github.prs.get(n) }));
     const [first] = listed;
     this.change(issue, doc => {
       doc.pr = { ...doc.pr, number, state: first.on.merged ? 'MERGED' : 'OPEN', head: first.on.head, checks: { state: 'GREEN', at_head: first.on.head, required_total: 1, required_passed: 1 } };
       doc.prs = listed.map(({ n, on }) => ({ number: n, state: on.merged ? 'MERGED' : 'OPEN', merge_sha: null }));
       const kept = (doc.private.pr_heads || []).filter(entry => !listed.some(({ on }) => on.head === entry.head));
-      doc.private = { ...doc.private, pr_heads: [...kept, ...listed.map(({ n, on }) => ({ pr: n, head: on.head }))] };
+      doc.private = { ...doc.private, open_prs: listed.filter(({ on }) => !on.merged).map(({ n, on }) => openPr(n, on.head, { pushed: this.pushes.get(n), ...(this.checking.has(n) ? { checks: 'RUNNING' } : {}), ...reads.get(n) })), pr_heads: [...kept, ...listed.map(({ n, on }) => ({ pr: n, head: on.head }))] };
       return doc;
     });
   }
@@ -139,8 +145,8 @@ class LaneWorld {
   }
   passed(issue, number) { this.reviewed(issue, number, 'PASS'); }
 
-  // The lanes in use, as the refusal at the cap names them.
-  cycles() { const docs = this.docs(); return state.liveCycles(this.parent(), docs, this.board(docs)).map(state.cycleText); }
+  // The lanes in use, as the refusal at the cap names them, with no word that a lane's checks run.
+  cycles() { const docs = this.docs(); return state.liveCycles(this.parent(), docs, this.board(docs)).map(cycle => cycleText(cycle).replace(' (checks running)', '')); }
   // The task's row on the programme page: [its lanes, what it waits on].
   row(issue) {
     const docs = this.docs();

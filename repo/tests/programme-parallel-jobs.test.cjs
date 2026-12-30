@@ -19,8 +19,6 @@ const cli = require('../../skills/github-program-reconciler/scripts/programme.cj
 const cache = require('../../skills/github-program-reconciler/scripts/programme-attention-cache.cjs');
 const holderOrder = require('../../skills/github-program-reconciler/scripts/programme-holder-order.cjs');
 const readers = require('../../skills/github-program-reconciler/scripts/programme-readers.cjs');
-const { OPEN_PR_CAP, openPrLoad } = require('../../skills/github-program-reconciler/scripts/landing-route.cjs');
-const { OwnAccount } = require('../../skills/github-program-reconciler/scripts/own-account.cjs');
 const { JOBS_LIMIT } = require('../../skills/github-program-reconciler/scripts/programme-jobs.cjs');
 const { renderHandover, stateDigest } = require('../../skills/github-program-reconciler/scripts/programme-handover.cjs');
 const { FakeGitHub } = require('./toolkit-programme-fake-github.cjs');
@@ -350,7 +348,7 @@ test('each job is bound by its own assignment, and a checkpoint of one is never 
   assert.equal(refused.error?.code, 'STALE_ASSIGNMENT', 'an ended assignment binds nobody');
 });
 
-test('each job takes one lane, and each build one build slot', () => {
+test('each job takes one lane, and each build at work is listed', () => {
   const fx = fixture();
   fx.lanes(2);
   fx.ok(assign('g1-a1'));
@@ -365,26 +363,9 @@ test('each job takes one lane, and each build one build slot', () => {
   const builds = () => cache.readCache(REPOSITORY, { attentionDir: fx.attentionDir }).lanes.builds.map(entry => entry.issue);
   assert.deepEqual(builds(), [TASK, TASK]);
   fx.ok(`interrupt --issue ${TASK} --slice beta --reason lost`);
-  assert.deepEqual(builds(), [TASK], 'the other build keeps its slot');
+  assert.deepEqual(builds(), [TASK], 'the other build stays');
   fx.ok(`gate-session --issue ${TASK} --assignment g1-b1 --closed`);
   fx.ok(`assign --issue ${OTHER} --role G0 --assignment g0-c1 --queue-skip INT-TEST-1`);
-});
-
-test('the open build cap counts every slice at build', () => {
-  const fx = fixture();
-  for (let n = 1; n <= OPEN_PR_CAP - 2; n += 1) fx.pr(100 + n, sha(`1${n}`), { body: `Refs #${900 + n}` });
-  fx.ok(assign('g1-a1'));
-  fx.ok(assign('g1-b1', 'G1', 'beta'));
-  assert.match(fx.refuses('OPEN_PR_CAP', assign('g1-c1', 'G1', 'gamma')), /builds with no PR yet on #424, #424/);
-});
-
-test('one pull request stands in for one build of its task, never for two', () => {
-  const open = [10, 11].map(number => ({ number, state: 'OPEN', branch: `task/${number}`, author: 'me', head_repo: REPOSITORY, train: [], tasks: [7] }));
-  const alone = (prs, ...list) => openPrLoad({ open: open.slice(0, prs), builds: list.map(own => ({ issue: 7, prs: own })), repository: REPOSITORY, isBot: () => false, account: new OwnAccount('me', null) }).builds;
-  assert.deepEqual(alone(1, [10], [10]), [7], 'one of the two has no pull request of its own');
-  assert.deepEqual(alone(2, [10, 11], [10]), [], 'the one that could take either leaves #10 to the other');
-  assert.deepEqual(alone(1, [10]), []);
-  assert.deepEqual(alone(0, [], []), [7, 7]);
 });
 
 test('the board row names every live job, and a task is not over while one is', () => {
@@ -396,7 +377,7 @@ test('the board row names every live job, and a task is not over while one is', 
   fx.ok(launched('g2-b1', 'chat-b'));
   assert.equal(boardOf(fx).cell, 'WORKING · IN PROGRESS');
   fx.ok(`return --issue ${TASK} --record r1 --assignment g2-b1`);
-  assert.deepEqual([boardOf(fx).reason, boardOf(fx).chore], ['slice main: G1; slice beta: G2 returned, controller\'s step (no lane)', 'returned']);
+  assert.deepEqual([boardOf(fx).reason, boardOf(fx).chore], ['slice main: G1; slice beta: G2 returned, controller\'s step', 'returned']);
   fx.ok(`interrupt --issue ${TASK} --slice main --reason lost`);
   assert.equal(boardOf(fx).reason, 'slice beta: G2 returned, controller\'s step', 'the slice still live leads the row');
 });
@@ -760,7 +741,7 @@ test('red-first (row 238): the same while the pull requests are still open, and 
   fx.ok(consume('g2-b1-r1'));
   assert.deepEqual(gates(fx).map(([, is]) => is), ['RETIRED', 'RETIRED']);
   fx.lanes(1);
-  assert.match(run(fx, `assign --issue ${OTHER} --role G0 --assignment g0-o1`, '--queue-skip', 'INT-TEST-1').error?.message || '', /every lane is in use \(1 of 1: #424 slice main PR #1852\)/, 'the open one still holds its lane, the merged one none');
+  assert.match(run(fx, `assign --issue ${OTHER} --role G0 --assignment g0-o1`, '--queue-skip', 'INT-TEST-1').error?.message || '', /every lane is in use \(1 of 1: #424 slice main PR #1852 \(its checks were not read, so counted\)\)/, 'the open one counts while its checks are not read, the merged one never');
 });
 
 test('row 238: a member reviewed at a head it was brought up to date from is found by its own commits', () => {
@@ -912,13 +893,14 @@ test('red-first (row 238): the same for a lost fix round, and for a new plan bes
     fx.lanes(1);
     return fx;
   };
-  const refused = (fx, cycles) => assert.match(run(fx, `assign --issue ${OTHER} --role G0 --assignment g0-o1`, '--queue-skip', 'INT-TEST-1').error?.message || 'started', new RegExp(`every lane is in use \\(${cycles}\\)`));
+  const PR = `#${TASK} PR #${SECOND_PR} (its checks were not read, so counted)`;
+  const refused = (fx, cycles) => assert.ok((run(fx, `assign --issue ${OTHER} --role G0 --assignment g0-o1`, '--queue-skip', 'INT-TEST-1').error?.message || 'started').includes(`every lane is in use (${cycles})`), cycles);
   const fix = built();
   fix.ok(assign('g1-a2'), '--supersede', '--reason', 'fix round');
   fix.ok(launched('g1-a2', 'chat-fix'));
   fix.ok(`gate-session --issue ${TASK} --assignment g1-a2 --closed`);
-  refused(fix, `1 of 1: #${TASK} PR #${SECOND_PR}`);
-  // A correction on a pull request the task knows open: its interrupt frees no lane, and its chat is not named as freeing one. Without
+  refused(fix, `1 of 1: ${PR}`);
+  // A correction on a pull request the task knows open: its interrupt frees no lane while its checks are not read, and its chat is not named as freeing one. Without
   // --for-pr the next G1 after an accepted review is a new build, with a lane of its own (#1808 row 296).
   const known = built();
   known.ok(assign('g2-a1', 'G2'), '--supersede', '--reason', 'review');
@@ -929,7 +911,7 @@ test('red-first (row 238): the same for a lost fix round, and for a new plan bes
   known.ok(launched('g1-a3', 'chat-again'));
   assert.deepEqual(state.workingChats(known.child()).map(({ frees }) => frees), [false]);
   known.ok(`interrupt --issue ${TASK}`, '--reason', 'governance goes first');
-  refused(known, `1 of 1: #${TASK} PR #${SECOND_PR}`);
+  refused(known, `1 of 1: ${PR}`);
   // An accepted build and the plan after it are two cycles; the pull request's ends when it merges.
   const plan = built();
   plan.ok(assign('g2-a1', 'G2'), '--supersede', '--reason', 'review');
@@ -937,7 +919,7 @@ test('red-first (row 238): the same for a lost fix round, and for a new plan bes
   plan.ok(consume('r2'));
   plan.lanes(2);
   plan.ok(assign('g0-a2', 'G0'));
-  refused(plan, `2 of 2: #${TASK} G0, #${TASK} PR #${SECOND_PR}`);
+  refused(plan, `2 of 2: #${TASK} G0, ${PR}`);
   Object.assign(plan.github.prs.get(SECOND_PR), { merged: true, state: 'MERGED', mergedAt: new Date(plan.github.clock).toISOString() });
   assert.equal(run(plan, `assign --issue ${OTHER} --role G0 --assignment g0-o1`, '--queue-skip', 'INT-TEST-1').error, null);
 });

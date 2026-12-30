@@ -545,7 +545,7 @@ test('O-27 the stop text asks for the owed work only, and a message to the owner
   // 13 Dec 2026 (owner, #1808): the controller printed the Needs-you heading over a "." on nearly every
   // automated turn, so the text says the "." stands alone, with no heading; only a task auto-merge landing
   // notice may follow it (PR 2079 G2 L1).
-  assert.match(reason, /^Toolkit owed check: this turn leaves work owed\. Do each owed item now, or record the reason it waits\. Then reply with only a \*\*Needs you:\*\* numbered list of the owner's own steps, each item "\*\*Title:\*\* what they do", when a step is theirs \(steps below that go to the owner included\), or a single "\." when none is\. With no owner step the reply is that bare "\.": no \*\*Needs you:\*\* heading, and nothing else but the landing notice below\. List a step only once the owner can do it now: one that still waits on a deploy, a merge, a review or anything else stays off the list, with the wait recorded as a blocker on its task \(a readable one where it fits: `pr #<n>: \.\.\.`, `task #<n>: \.\.\.` or `toolkit <x\.y\.z>: \.\.\.`\), until that is done; a wait for a build slot, a free lane or the pick order goes in its next_action, never a blocker\. An owner step's needed text stays in its item as given: the merge summary before Toolkit's merge card, and any exact line a step below gives\. A pull request landed this turn under task auto-merge adds its one-line notice \(what landed, its effect, how to undo it\) after the list or the "\."\. No other status, summary or list of what you did, and never repeat your last message: only a question the owner has not answered and a step of theirs that is not done stay on the list, each whole and in the words they saw before\.\n/);
+  assert.match(reason, /^Toolkit owed check: this turn leaves work owed\. Do each owed item now, or record the reason it waits\. Then reply with only a \*\*Needs you:\*\* numbered list of the owner's own steps, each item "\*\*Title:\*\* what they do", when a step is theirs \(steps below that go to the owner included\), or a single "\." when none is\. With no owner step the reply is that bare "\.": no \*\*Needs you:\*\* heading, and nothing else but the landing notice below\. List a step only once the owner can do it now: one that still waits on a deploy, a merge, a review or anything else stays off the list, with the wait recorded as a blocker on its task \(a readable one where it fits: `pr #<n>: \.\.\.`, `task #<n>: \.\.\.` or `toolkit <x\.y\.z>: \.\.\.`\), until that is done; a wait for a free lane or the pick order goes in its next_action, never a blocker\. An owner step's needed text stays in its item as given: the merge summary before Toolkit's merge card, and any exact line a step below gives\. A pull request landed this turn under task auto-merge adds its one-line notice \(what landed, its effect, how to undo it\) after the list or the "\."\. No other status, summary or list of what you did, and never repeat your last message: only a question the owner has not answered and a step of theirs that is not done stay on the list, each whole and in the words they saw before\.\n/);
   assert.doesNotMatch(reason, /no message to them|end the turn with no message/);
   // No step sends the agent to write the owner a reason.
   assert.doesNotMatch(reason, /in your reply|say so|say in/i);
@@ -1633,7 +1633,7 @@ test('red-first (#1467 row 30): a waiting owner test stays off until its wait cl
   const listed = fx.run();
   assert.equal(listed.outcome, 'BLOCK');
   assert.match(listed.output.reason, /Steps waiting on the owner that can run now \(1\):\n- your test of #1456 on PR #1590 \(needs Toolkit 3\.213\.3; 3\.213\.4 is installed\)/);
-  assert.match(listed.output.reason, /List a step only once the owner can do it now: one that still waits on a deploy, a merge, a review or anything else stays off the list, with the wait recorded as a blocker on its task \(a readable one where it fits: `pr #<n>: \.\.\.`, `task #<n>: \.\.\.` or `toolkit <x\.y\.z>: \.\.\.`\), until that is done; a wait for a build slot, a free lane or the pick order goes in its next_action, never a blocker\./);
+  assert.match(listed.output.reason, /List a step only once the owner can do it now: one that still waits on a deploy, a merge, a review or anything else stays off the list, with the wait recorded as a blocker on its task \(a readable one where it fits: `pr #<n>: \.\.\.`, `task #<n>: \.\.\.` or `toolkit <x\.y\.z>: \.\.\.`\), until that is done; a wait for a free lane or the pick order goes in its next_action, never a blocker\./);
   assert.deepEqual(fx.run(), { outcome: 'REMINDED', output: { systemMessage: LINE } });
 });
 
@@ -2041,8 +2041,8 @@ test('O-48 a free lane while a merge waits for the owner names the next task onc
   const fx = fixture(t).controller().writeTranscript().desktop();
   fx.deps.repositoryId = 'repo-id-owed';
   const registryOptions = { userHome: fx.home, testOnly: true };
-  const lanesCache = (inUse, net = []) => cache.writeCache(fx.repository, { complete: true, ownerSteps: [], agentUats: [], builders: [],
-    lanes: { in_use: inUse, picks: [{ issue: 6, pr: 60 }, { issue: 9, pr: null }, { issue: 11, pr: null }], chores: { items: [{ issue: 3, kind: 'returned' }, { issue: 4, kind: 'quiet' }], count: 11 } },
+  const lanesCache = (inUse, net = [], picks = [{ issue: 6, pr: 60 }, { issue: 9, pr: null }, { issue: 11, pr: null }]) => cache.writeCache(fx.repository, { complete: true, ownerSteps: [], agentUats: [], builders: [],
+    lanes: { in_use: inUse, picks, chores: { items: [{ issue: 3, kind: 'returned' }, { issue: 4, kind: 'quiet' }], count: 11 } },
     net: net.map((entry, index) => ({ id: `00000000000${index}`.slice(-12), kind: null, due: null, ...entry })) }, { home: fx.home, now: () => iso(NOW) });
   // A RISKY ready pull request: it waits only for the owner's merge card.
   fx.github.mainContexts = GREEN_RUN;
@@ -2055,18 +2055,23 @@ test('O-48 a free lane while a merge waits for the owner names the next task onc
   fs.writeFileSync(broken, '{ damaged');
   const none = fx.run();
   assert.doesNotMatch(none.output?.reason || '', /Free lanes/);
-  assert.match(reads(none), /this computer's controller settings file for this repository cannot be used, so free lanes while a merge waits for the owner were not checked \(toolkit-controller-settings\.cjs show --here says what is wrong with it\)\. Count the lanes in use by hand with node "[^"]*programme\.cjs" show --queue/);
+  assert.match(reads(none), /this computer's controller settings file for this repository cannot be used, so free lanes were not checked \(toolkit-controller-settings\.cjs show --here says what is wrong with it\)\. Count the lanes in use by hand with node "[^"]*programme\.cjs" show --queue/);
   fs.rmSync(broken);
   const made = settings.localSettings({ repositoryId: 'repo-id-owed', repository: fx.repository, registryOptions });
   assert.equal(settings.main(['set', '--file', made.file, '--live-lanes', '3', '--owner-said', 'three lanes'], { stdout: quiet, stderr: quiet, environment: {} }), 0);
   const first = fx.run();
   assert.equal(first.outcome, 'BLOCK', JSON.stringify(first));
-  assert.match(first.output.reason, /Free lanes while a merge waits for the owner \(1\):\n- 2 lanes in use, cap 3, so 1 free, while PR #60 waits only for the owner's merge card: start #9, the lowest queue number that can start \(a task that waits or is a controller chore is skipped\), in a free lane; the controller's to-do now, never a lane's: #3 returned gate to act on, #4 quiet gate to confirm, and 9 more\n/);
-  assert.match(first.output.reason, /A lane is free while a merge waits for the owner: start the named task's gate this turn \(.*show --queue.*\)/);
+  assert.match(first.output.reason, /Free lanes to fill \(read live from GitHub\) \(1\):\n- 1 lane free \(2 in use, cap 3\): fill in the order lanes are taken: #9 \(/);
+  assert.doesNotMatch(first.output.reason, /Free lanes while/, 'one line for one lane');
   assert.deepEqual(fx.run(), { outcome: 'SHOWN', output: null }, 'the same lane and pick stop once');
   // A task the sweep names to start stacked is left to its finding: the next pick is named instead.
   lanesCache(2, [{ code: 'MERGE_WAIT_IDLE', issue: 9, state: 'new', changed_at: iso(NOW - HOUR) }]);
-  assert.match(fx.run().output.reason, /start #11, the lowest queue number that can start/);
+  assert.match(fx.run().output.reason, /1 lane free \(2 in use, cap 3\): fill in the order lanes are taken: #11 \(/);
+  // The one free lane is a landing's, so no build is listed for it: the line says what goes in it, with the chores.
+  lanesCache(2, [], [{ issue: 8, pr: 80, group: 0 }, { issue: 9, pr: null }]);
+  const land = fx.run().output.reason;
+  assert.match(land, /Free lanes while a merge waits for the owner \(1\):\n- 2 lanes in use, cap 3, so 1 free, while PR #60 waits only for the owner's merge card: land PR #80 of #8.*; the controller's to-do now, never a lane's: #3 returned gate to act on, #4 quiet gate to confirm, and 9 more\n/);
+  assert.match(land, /A lane is free while a merge waits for the owner: start the named task's gate this turn \(.*show --queue.*\)/);
   // Every lane in use: no free-lane row, and the stacked finding reads start it when a lane frees.
   lanesCache(3, [{ id: 'aaaaaaaaaaaa', code: 'MERGE_WAIT_IDLE', issue: 10, state: 'new', changed_at: iso(NOW - 5 * HOUR) }]);
   const full = fx.run();
@@ -2082,10 +2087,10 @@ test('O-48 a free lane while a merge waits for the owner names the next task onc
   // A list the writer could not read says why.
   cache.writeCache(fx.repository, { complete: true, net: [], lanes: null, lanesUnknown: 'CHILDREN_UNREADABLE' }, { home: fx.home, now: () => iso(NOW) });
   assert.match(JSON.stringify(fx.run({ last_assistant_message: 'Done.\n\n.' }).output), /does not hold the lanes in use \(the last pass could not read it\)/);
-  // No merge waits for the owner: nothing is read or said about lanes.
+  // No merge waits for the owner: the free lanes are listed all the same.
   fx.github.prs.delete(60);
   lanesCache(0);
-  assert.doesNotMatch(JSON.stringify(fx.run().output), /lanes? free|Free lanes|lanes in use/);
+  assert.match(fx.run().output.reason, /3 lanes free \(0 in use, cap 3\): fill in the order lanes are taken: #6, then #9, then #11 \(/);
 });
 
 test('O-48b the cache lanes part holds numbers only and is refused whole when malformed', t => {
@@ -2257,7 +2262,7 @@ test('S6-1 red-first: a task whose prerequisites cleared since the last sweep st
   const first = fx.run();
   assert.equal(first.outcome, 'BLOCK', JSON.stringify(first));
   assert.match(first.output.reason, /Tasks whose prerequisites cleared since the last sweep \(read live from GitHub\) \(1\):\n- #12: #30 closed, PR #31 merged\n/);
-  assert.match(first.output.reason, /Each can start again at its own queue number, never ahead of a lower one that can start/);
+  assert.match(first.output.reason, /Each can start again when a free lane comes to it, after a finished pull request to land and before new work, by its own queue number/);
   assert.doesNotMatch(first.output.reason, /#13|#14|#15:/, 'an open task, an open pull request and a task no read found stay waiting');
   assert.equal(reads, 1, 'one request for every prerequisite');
   assert.equal(fx.run().outcome, 'SHOWN', 'listed again, but it stops the turn once');
@@ -2367,8 +2372,7 @@ test('S4-5 a landing or agent-UAT item restating a finding unanswered for 24 hou
     const fx = fixture(t).controller().writeTranscript().desktop();
     if (kind === 'agentuat') fx.agentUats = [{ issue: 34, at_head: 'c'.repeat(40), pr: 22 }];
     // This computer's settings and the lanes in use are readable (every lane busy), so the free-lane check
-    // for a merge waiting on the owner adds nothing unread here, nor does the free build slot check (the
-    // builds are written, none with no PR yet).
+    // for a merge waiting on the owner adds nothing unread here, nor does the list of free lanes.
     fx.deps.liveLanes = () => 5;
     fx.lanes = { in_use: 5, picks: [], chores: { items: [], count: 0 }, builds: [] };
     fx.net(cached.map(entry => { const { source, head: at, first_seen, ...kept } = finding(entry); return kept; })).parent(live);
@@ -2618,36 +2622,16 @@ test('red-first (#1467 R2, row 39): a turn end right after a stop shows the owne
   assert.deepEqual(begun.run({ stop_hook_active: true }), { outcome: 'ALREADY_BLOCKED', output: null });
 });
 
-// Row 49 (PR 1823 G2 round 2 L6): a task whose wait was its own pull request never left its lane, so the
-// step says it continues in its own lane; "the next free lane" is only for a task freed by another task.
-// Red on main: every freed task was named for the next free lane.
-test('red-first (#1467 R2, row 49): a task freed by its own pull request merging continues in its own lane', t => {
-  const freed = waits => {
-    const fx = fixture(t).controller().writeTranscript().desktop();
-    fx.waits = waits;
-    fx.github.addIssue(30, { state: 'closed' });
-    fx.github.addPr(31, { head: 'b'.repeat(40), state: 'MERGED', merged: true });
-    fx.github.addPr(32, { head: 'c'.repeat(40), state: 'MERGED', merged: true });
-    fx.net([]);
-    return fx.run().output.reason;
-  };
-  const own = freed([{ issue: 12, on: [{ kind: 'pr', number: 31, own: true }] }]);
-  assert.match(own, /\(read live from GitHub\) \(1\):\n- #12: PR #31 merged \(its own pull request: it continues in its own lane\)\n/);
-  assert.match(own, /Each waited only on its own pull request, so it never left its lane: it continues in its own lane\. Remove its met blockers \(node "[^"]*programme\.cjs" update --issue <n> --patch <file>\), then resume its gate there\./);
-  assert.doesNotMatch(own, /queue number/);
-  const both = freed([{ issue: 12, on: [{ kind: 'pr', number: 31, own: true }] }, { issue: 13, on: [{ kind: 'task', number: 30 }] }]);
-  assert.match(both, /\(2\):\n- #12: PR #31 merged \(its own pull request: it continues in its own lane\)\n- #13: #30 closed\n/);
-  assert.match(both, /Each other one can start again at its own queue number, never ahead of a lower one that can start/);
-  assert.match(both, /The one marked as its own pull request waited only on that, so it never left its lane: it continues in its own lane once its met blockers are removed\./);
-  // G2 PR 1877 L2: two such tasks beside another are counted, never "One".
-  const two = freed([{ issue: 12, on: [{ kind: 'pr', number: 31, own: true }] }, { issue: 14, on: [{ kind: 'pr', number: 32, own: true }] }, { issue: 13, on: [{ kind: 'task', number: 30 }] }]);
-  assert.match(two, /The 2 marked as their own pull request waited only on that, so they never left their lanes: each continues in its own lane once its met blockers are removed\./);
-  assert.doesNotMatch(two, /The one marked/);
-  // Another task's pull request, or a mix of its own and another wait: its own queue number.
-  const mixed = freed([{ issue: 12, on: [{ kind: 'pr', number: 31, own: true }, { kind: 'task', number: 30 }] }]);
-  assert.match(mixed, /- #12: PR #31 merged, #30 closed\n/);
-  assert.match(mixed, /Each can start again at its own queue number, never ahead of a lower one that can start/);
-  assert.doesNotMatch(mixed, /own lane/);
+// #1808 row 395: a task freed by its own pull request merging holds no lane, so it takes a free one like any other freed task.
+test('red-first (#1808 row 395): a task freed by its own pull request merging waits for a free lane like any other freed task', t => {
+  const fx = fixture(t).controller().writeTranscript().desktop();
+  fx.waits = [{ issue: 12, on: [{ kind: 'pr', number: 31 }] }, { issue: 13, on: [{ kind: 'pr', number: 31 }, { kind: 'task', number: 30 }] }];
+  fx.github.addIssue(30, { state: 'closed' });
+  fx.github.addPr(31, { head: 'b'.repeat(40), state: 'MERGED', merged: true });
+  fx.net([]);
+  const { reason } = fx.run().output;
+  assert.match(reason, /\(2\):\n- #12: PR #31 merged\n- #13: PR #31 merged, #30 closed\nEach can start again when a free lane comes to it, after a finished pull request to land and before new work, by its own queue number \(node "[^"]*programme\.cjs" show --queue\): remove its met blockers \(node "[^"]*programme\.cjs" update --issue <n> --patch <file>\), then start or resume its gate\./);
+  assert.doesNotMatch(reason, /own lane/);
 });
 
 // #1808 row 8: the ready line. A G1 or G0 this chat started whose newest working turn requests its next
