@@ -7,7 +7,7 @@
 const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
 const test = require('node:test');
-const { NOW, HOUR, iso, fixture, GREEN_RUN, sectionOf } = require('./support/owed-check-fixture.cjs');
+const { NOW, HOUR, iso, finding, fixture, GREEN_RUN, sectionOf } = require('./support/owed-check-fixture.cjs');
 
 const DECIDED = 'Order of work\n---\nINT-FX77 (OWNER-DECISION)\n\nThe price stays.';
 const row = (n, text, box = ' ') => `- [${box}] **${n}.** ${text}`;
@@ -42,6 +42,45 @@ test('red-first: a record posted this turn names the rows that wait on somebody,
   assert.match(said(first), /row-write --issue <n> --confirm <rows> --waits <person\|reply\|live>/);
   assert.equal(fx.run().outcome, 'SHOWN', 'the same record again stops nothing');
   assert.match(said(world(t, { post: 'OWNER-UAT-RESULT: PR #60 PASSED\n---\nIt works.' }).run()), LISTED, 'the result of the owner\'s test');
+});
+
+test('red-first (row 406): a record with a blank line between its topic and the --- names the rows too', t => {
+  assert.match(said(world(t, { post: DECIDED.replace('\n---', '\n\n---') }).run()), LISTED);
+});
+
+// Beside this one, since a check that is stuck cannot be stopped from within; the two minutes are for a computer at full load.
+test('red-first: a refresh and a turn end get past a stranger\'s comment that repeats itself', () => {
+  const RUN = `
+    const done = [], path = require('node:path'), support = name => require(path.join(process.argv[1], name));
+    const BODIES = [' SUPERSEDES=a_', '_'].map((unit, i) => 'INT-TK421-77 OWNER-DECISION' + (i ? ' SUPERSEDES=' : '') + unit.repeat(65000 / unit.length) + '!').concat('INT-TK421-77 OWNER-DECISION: a?' + '\u201c'.repeat(65000));
+    const { MINUTE, TASK, world } = support('row-checks-fixture.cjs'), { NOW, HOUR, iso, fixture } = support('owed-check-fixture.cjs');
+    const fx = world(), passer = { association: 'NONE', login: 'passer' }; fx.look(); fx.confirm('1-3', 'person'); fx.look();
+    for (const body of BODIES) { fx.later(MINUTE); fx.github.addComment(TASK, { body, createdAt: fx.now(), ...passer }); }
+    console.log('refresh: ' + (fx.look() ?? 'left alone'));
+    try {
+      const turn = fixture({ after: run => done.push(run) }).controller().writeTranscript().desktop();
+      turn.github.addIssue(30, { body: '# TASK\\n\\n## DONE WHEN\\n\\n- [ ] **1.** One.\\n' });
+      for (const body of BODIES) turn.github.addComment(30, { body: body.replace('INT-TK421-', 'INT-FX'), createdAt: iso(NOW - HOUR), ...passer });
+      turn.rowWaits = { 30: [{ at: iso(NOW - 5 * HOUR), waits: 'person', rows: [[1, '${digest('One.')}']] }] };
+      const said = turn.net([]).run(), text = said.output?.reason || said.output?.systemMessage || '';
+      console.log('turn end: ' + (/a record was posted/.test(text) ? 'listed' : 'left alone'));
+    } finally { for (const run of done.reverse()) run(); }`;
+  const { NODE_TEST_CONTEXT, ...env } = process.env;
+  const { stdout, stderr } = require('node:child_process').spawnSync(process.execPath, ['-e', RUN, path.join(__dirname, 'support')], { encoding: 'utf8', timeout: 120000, env });
+  assert.match(stdout, /^refresh: left alone\nturn end: left alone\n/, stderr);
+});
+
+test('(row 408) a finding shown before and answered since is not listed again beside a record that comes later', t => {
+  const idle = { code: 'TASK_IDLE', issue: 7, state: 'new', changed_at: iso(NOW - 5 * HOUR) }, fx = world(t, { post: null });
+  const { source, head, first_seen, ...cached } = finding(idle);
+  fx.net([cached]).parent([idle]);
+  assert.match(said(fx.run()), /TASK_IDLE on #7/, 'shown once');
+  fx.parent([{ ...idle, state: 'disposed' }]);
+  fx.github.addComment(30, { body: DECIDED, createdAt: iso(NOW - HOUR) });
+  const result = fx.run();
+  assert.equal(result.outcome, 'BLOCK', JSON.stringify(result));
+  assert.match(said(result), LISTED);
+  assert.doesNotMatch(said(result), /TASK_IDLE/);
 });
 
 test('red-first (M4): a record behind one that was acknowledged names the rows again', t => {
