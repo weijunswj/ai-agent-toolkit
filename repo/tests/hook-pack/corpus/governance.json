@@ -13412,6 +13412,65 @@
       "status": "pass"
     },
     {
+      "id": "GOV.owed-check-says-which-waits-end-by-themselves",
+      "source": "#1808 row 392: a release was out and 21 tasks still read blocked by it an hour later, each met wait a save of its own",
+      "hosts": [
+        "claude"
+      ],
+      "event": "Stop",
+      "payload": {
+        "stop_hook_active": false
+      },
+      "kind": "hostile",
+      "fixture": {
+        "repo": {
+          "governance": "enabled",
+          "name": "owed"
+        },
+        "transcript": [
+          {
+            "type": "assistant",
+            "timestamp": "{now}",
+            "message": {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "tool_use",
+                  "id": "toolu_owed_1",
+                  "name": "Bash",
+                  "input": {
+                    "command": "node programme.cjs ack --finding abcdefabcdef --next \"x\" --session fixture --controller"
+                  }
+                }
+              ]
+            }
+          }
+        ],
+        "attention_net": [],
+        "waits": [
+          {
+            "issue": 12,
+            "on": [
+              {
+                "kind": "pr",
+                "number": 31,
+                "cleared": true
+              }
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "decision": "deny",
+        "context_contains": [
+          "which ends by itself: `pr #<n>: note: ...`",
+          "- #12: PR #31 merged",
+          "the next pass takes out a met blocker that is a wait alone or has only a `note:`; remove any other"
+        ]
+      },
+      "status": "pass"
+    },
+    {
       "id": "GOV.start-refused-keep-chained-short",
       "source": "#1467 row 40 (PR 1877 G2 M1): a start the app refused tells the controller at the refusal to keep chained background work short, in a turn that owes nothing else",
       "hosts": [
