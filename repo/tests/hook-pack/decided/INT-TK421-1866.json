@@ -9,6 +9,11 @@
     "MERGE.plain-read-checkout-bash-twin"
   ],
   "removed": [
+    "FAULT.folder-check-throws-braces",
+    "FAULT.folder-check-throws-cmd-caret",
+    "FAULT.folder-check-throws-joined-values",
+    "FAULT.folder-check-throws-system-link",
+    "FAULT.folder-check-throws-value-in-place",
     "MERGE.checkout-left-back-by-variable",
     "MERGE.checkout-left-second-move-fails",
     "MERGE.checkout-left-second-move-fails-twice",
