@@ -51,7 +51,7 @@ test(`${TRAIN_CAP + 1} finished pull requests that all clash with main are lande
   const tasks = Array.from({ length: TRAIN_CAP + 1 }, (_, i) => 110 + i), fresh = 200;
   const w = new LaneWorld({ tasks: [...tasks, fresh] });
   for (const issue of tasks) finished(w, issue, issue * 10, { conflict: true });
-  assert.deepEqual(queue(w).landing, { prs: [{ issue: tasks[0], pr: tasks[0] * 10 }], apart: [] });
+  assert.deepEqual(queue(w).landing, { prs: [{ issue: tasks[0], pr: tasks[0] * 10, why: 'conflicts with main' }], apart: [] });
   assert.deepEqual(w.cached().picks.map(({ issue }) => issue), tasks.slice(0, 9));
   assert.deepEqual(refusedFor(plan(w, fresh, 'g0-fresh')), tasks);
 });
@@ -77,14 +77,14 @@ test('red-first: tasks whose merge train only waits for the owner hold up no oth
 });
 
 // With no train to join they land one by one by queue number, under the same rule: [what stops it, the switch, what the pass meets].
-for (const [what, step] of [
-  ['merge trains are off', w => { w.binding.task_prs = { auto_merge: 'after-gates', merge_train: 'off' }; w.ok('reconcile --apply'); w.ok('number --set 110=1,120=2,130=3,140=4 --reason order'); }],
-  ['no pass read whether they can join one', w => [120, 130, 140].forEach(issue => change(w, issue, doc => { delete doc.private.open_prs; doc.pr.checks = { state: 'GREEN', at_head: doc.pr.head, required_total: 1, required_passed: 1 }; }))],
+for (const [what, why, step] of [
+  ['merge trains are off', {}, w => { w.binding.task_prs = { auto_merge: 'after-gates', merge_train: 'off' }; w.ok('reconcile --apply'); w.ok('number --set 110=1,120=2,130=3,140=4 --reason order'); }],
+  ['no pass read whether they can join one', { why: 'review passed, landing not checked yet' }, w => [120, 130, 140].forEach(issue => change(w, issue, doc => { delete doc.private.open_prs; doc.pr.checks = { state: 'GREEN', at_head: doc.pr.head, required_total: 1, required_passed: 1 }; }))],
 ]) test(`red-first: where ${what}, each finished pull request is a landing of its own by queue number, before other work`, () => {
   const w = new LaneWorld({ tasks: [110, 120, 130, 140] });
   for (const issue of [140, 120, 130]) finished(w, issue, issue * 10);
   step(w);
-  const alone = issue => ({ prs: [{ issue, pr: issue * 10 }], apart: [] });
+  const alone = issue => ({ prs: [{ issue, pr: issue * 10, ...why }], apart: [] });
   assert.deepEqual(queue(w).landing, alone(120));
   assert.deepEqual(w.cached().picks.map(({ issue, landing }) => [issue, landing ?? null]), [[120, alone(120)], [130, alone(130)], [140, alone(140)], [110, null]]);
   const error = plan(w, 110, 'g0-fresh');

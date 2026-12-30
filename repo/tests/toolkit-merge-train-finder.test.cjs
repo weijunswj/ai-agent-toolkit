@@ -37,7 +37,7 @@ function ready(number, extra = {}) {
 function facts(f, entries, more = {}) {
   const file = path.join(f.root, 'facts.json');
   fs.writeFileSync(file, JSON.stringify({
-    default_branch: 'main', viewer: ME, permissions: { [ME]: 'read' },
+    default_branch: 'main', viewer: ME, permissions: { [ME]: 'read' }, queue: {},
     pulls: [...entries.map(entry => entry.pull), ...(more.pulls || [])],
     comments: Object.fromEntries(entries.map(entry => [entry.pull.number, entry.comments])),
     ...checkFacts.liveAll(entries.map(entry => [entry.pull.head.sha, entry.checks])),

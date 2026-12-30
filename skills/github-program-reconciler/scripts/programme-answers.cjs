@@ -93,22 +93,35 @@ function ownPrs({ head }, child) {
 const wholeWaits = (child, parentIssue, facts) => [...new Set(blockerWaits(child, parentIssue).filter(({ wait, lane }) => !lane && wait?.kind === 'task' && !wait.row).map(({ wait }) => wait.target))]
   .filter(number => facts.issue(number)?.state !== 'closed');
 
+// The records an answer about task `issue` names, of the programme's own series or the task's, in its order; a bare number right
+// behind one is of the same series (INT-TK30-2/3, or "INT-TK30-2 and -3"). It rests on the first, which has to stand; one named
+// beside it brings the answer back only when it is replaced later.
+function recordsIn(reason, issue, prefix) {
+  let last = null;
+  return [...reason.matchAll(/(?<!SUPERSEDES=)[\w.-]+/g)].flatMap(([word]) => {
+    const series = seriesOf(issue, prefix).find(each => recordId(word, each)), short = /^-?(\d+)\.*$/.exec(word);
+    if (series) return recordId(word, last = series);
+    if (last && short) return `${last}${short[1]}`;
+    if (!/^(?:and|or)$/i.test(word)) last = null;
+    return [];
+  });
+}
+
 // Why `reason` names no owner decision that the tasks `child` waits on close whole first, as { unread?, why }, or null when
 // it does. The record stands on the programme's parent or the task, and names each awaited task.
 function wholeProblem({ issue, reason, child, parentIssue, facts }) {
   const named = child ? wholeWaits(child, parentIssue, facts) : [];
-  // The programme's own series or the task's: the ID the reason names first.
-  const record = seriesOf(issue, facts.prefix).map(series => recordId(reason, series)).filter(Boolean).sort((a, b) => reason.indexOf(a) - reason.indexOf(b))[0];
+  const [record] = recordsIn(reason, issue, facts.prefix);
   const tasks = named.map(number => `#${number}`).join(' and ') || 'the awaited task';
   const form = `give --reason "<its record ID, as ${facts.prefix || ''}123>: <why>", an OWNER-DECISION record on #${parentIssue} or #${issue} that names ${tasks}`;
   if (!record) return { why: form };
   const found = facts.decided(record, [parentIssue, issue], named);
   if (found === undefined) return { unread: true, why: `${record} could not be read, so nothing was written: run the command again` };
-  return found ? null : { why: `no owner record ${record} that names ${tasks} stands on #${parentIssue} or #${issue}; ${form}` };
+  return found ? null : { why: `no owner record ${record} that names ${tasks} stands on #${parentIssue} or #${issue}; ${form}${facts.replacedNote(record, issue, [issue, parentIssue])}` };
 }
 
 const nothing = () => undefined; // the facts of a caller that can read none
-const UNREAD = Object.freeze({ prefix: '', issue: nothing, row: nothing, pr: nothing, version: nothing, ownerSince: nothing, decided: nothing, stillDecided: nothing });
+const UNREAD = Object.freeze({ prefix: '', issue: nothing, row: nothing, pr: nothing, version: nothing, ownerSince: nothing, decided: nothing, stillDecided: nothing, replacedSince: nothing, replacedNote: () => '' });
 const HINT = '; to wait for something, open the reason with it, as "pr #12: <why>", "task #12 row 3: <why>" or "until 2027-01-15: <why>"';
 
 // Why this answer is not taken, or null: what the finding's code asks for, and an event that is ahead. `child` is the
@@ -116,8 +129,8 @@ const HINT = '; to wait for something, open the reason with it, as "pr #12: <why
 function answerProblem({ entry, reason, child, parentIssue, facts = UNREAD, now, orElse }) {
   const rule = ruleOf(entry.code);
   if (entry.code === 'READY_TO_CLOSE') {
-    const problem = keptOpenProblem(entry, reason, parentIssue, (...named) => facts.ownerSince(...named));
-    return problem && `is disposed only once the owner has decided that #${entry.issue} stays open: ${problem}. Else ${orElse}`;
+    const [record] = recordsIn(reason, entry.issue, facts.prefix), problem = keptOpenProblem(entry, reason, parentIssue, (...named) => facts.ownerSince(...named), record);
+    return problem && `is disposed only once the owner has decided that #${entry.issue} stays open: ${problem}${facts.replacedNote(record, entry.issue, [entry.issue, parentIssue])}. Else ${orElse}`;
   }
   if (entry.code === 'BLOCKER_WHOLE_TASK') {
     const problem = wholeProblem({ issue: entry.issue, reason, child: child(), parentIssue, facts });
@@ -209,16 +222,17 @@ class AnswerReturns {
 
   // What this pass knows of one answer, each part read only when an end asks for it.
   about(entry, finding) {
-    const reason = this.reason(entry.id), child = this.docs.get(entry.issue) || null, { parentIssue } = this;
+    const reason = this.reason(entry.id), child = this.docs.get(entry.issue) || null, { parentIssue } = this, both = [entry.issue, parentIssue];
+    const records = () => recordsIn(reason, entry.issue, this.facts().prefix), replaced = () => this.facts().replacedSince(records(), both, entry.changed_at) === true;
     return { entry, reason, child, parentIssue, age: this.now - Date.parse(entry.changed_at),
       read: event => readEvent(reason, event, this.facts(), this.now, this.running).is,
       named: () => this.waits.has(entry.issue),
       unheld: () => child !== null && !this.held(finding, child),
-      uncovered: () => { const problem = wholeProblem({ issue: entry.issue, reason, child, parentIssue, facts: this.facts() }); return Boolean(problem) && !problem.unread; },
+      uncovered: () => { const problem = wholeProblem({ issue: entry.issue, reason, child, parentIssue, facts: this.facts() }); return problem ? !problem.unread : replaced(); },
       // One in plain words, from before the command asked for the decision, names none.
       decisionGone: () => {
         const wait = blockerWait(reason);
-        return wait?.kind !== 'owner' || this.facts().stillDecided(wait.target, wait.after, wait.target === entry.issue ? null : entry.issue, entry.changed_at, [entry.issue, parentIssue]) === false;
+        return wait?.kind !== 'owner' || this.facts().stillDecided(wait.target, wait.after, wait.target === entry.issue ? null : entry.issue, entry.changed_at, both, records()[0]) === false || replaced();
       } };
   }
 

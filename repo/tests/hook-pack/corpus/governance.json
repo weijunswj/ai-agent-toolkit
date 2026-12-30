@@ -14702,6 +14702,228 @@
     },
     {"id":"GATE-LAUNCH.no-assignment-quoting-zeroed","source":"#2249 row 134 (PR 2445 G2 L4): with the file that quotes a printed path damaged, a gate start with no assignment line went ahead with a note","kind":"fault","hosts":["claude"],"payload":{"tool_name":"mcp__ccd_session__start_session","effort":{"level":"high"},"tool_input":{"initiation":"user_asked","title":"G1 #1265 S4: gate launch check","model":"{pin-host-model:owner-claude/BUILDER}","effort":"high","prompt":"Gate: G1\nRoute: owner-claude BUILDER {pin-model:owner-claude/BUILDER}/high\n\nBuild it.","background":"Background for the gate: the plan is in the evidence store; branch from origin/main and keep the diff narrow."}},"fixture":{"repo":{"governance":"enabled","branch":"feature"}},"expect":{"decision":"deny","reason":"toolkit-claude-gate-launch-hook"},"fault":{"type":"zero-file","file":"repo/scripts/toolkit-printed-path.cjs"},"status":"pass"},
     {"id":"GOV.owed-check-no-controller-notes-quoting-emptied","source":"#2249 row 134 (PR 2445 G2 L4): with the file that quotes a printed path damaged, a turn end said nothing of what is owed","kind":"fault","hosts":["claude"],"event":"Stop","payload":{"stop_hook_active":false},"fixture":{"repo":{"governance":"enabled","name":"owed"},"attention_net":[],"transcript":[{"type":"assistant","timestamp":"{now}","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_owed_1","name":"Bash","input":{"command":"node programme.cjs ack --finding abcdefabcdef --next \"x\" --session fixture --controller"}}]}}],"controller_notes":{"saved_hours_ago":null}},"expect":{"decision":"deny","reason":"toolkit-owed-check-hook","context_contains":["Controller's notes to save (1):","The notes a new chat takes over from: none are saved"]},"fault":{"type":"empty-module","file":"repo/scripts/toolkit-printed-path.cjs"},"status":"pass"},
-    {"id":"GOV.card-tap-quoting-gone","source":"#2249 row 134 (PR 2445 G2 L4): with the file that quotes a printed path damaged, an answer tapped on a card was dropped with no word","kind":"fault","hosts":["claude"],"event":"PostToolUse","payload":{"tool_name":"AskUserQuestion","tool_use_id":"toolu_guided","tool_input":{"questions":[{"question":"Turn on task auto-merge with merge train?","header":"Auto-merge","multiSelect":false,"options":[{"label":"A. Yes","description":"Reviewed, green task pull requests land on their own."},{"label":"B. No","description":"Every task pull request waits for your merge approval."}]}]},"tool_response":{"questions":[{"question":"Turn on task auto-merge with merge train?","header":"Auto-merge","multiSelect":false,"options":[{"label":"A. Yes","description":"Reviewed, green task pull requests land on their own."},{"label":"B. No","description":"Every task pull request waits for your merge approval."}]}],"answers":{"Turn on task auto-merge with merge train?":"B. No"}}},"fixture":{"repo":{"governance":"enabled","branch":"feature"},"owner_session":true,"bank_open":true},"expect":{"decision":"allow","context_contains":["the user answered a question card: \"Turn on task auto-merge with merge train?\": B. No.","setup --answers \"ABCD-EFGH-JKMN-PQRS: ANSWER\" --ticket "]},"fault":{"type":"remove-file","file":"repo/scripts/toolkit-printed-path.cjs"},"status":"pass"}
+    {"id":"GOV.card-tap-quoting-gone","source":"#2249 row 134 (PR 2445 G2 L4): with the file that quotes a printed path damaged, an answer tapped on a card was dropped with no word","kind":"fault","hosts":["claude"],"event":"PostToolUse","payload":{"tool_name":"AskUserQuestion","tool_use_id":"toolu_guided","tool_input":{"questions":[{"question":"Turn on task auto-merge with merge train?","header":"Auto-merge","multiSelect":false,"options":[{"label":"A. Yes","description":"Reviewed, green task pull requests land on their own."},{"label":"B. No","description":"Every task pull request waits for your merge approval."}]}]},"tool_response":{"questions":[{"question":"Turn on task auto-merge with merge train?","header":"Auto-merge","multiSelect":false,"options":[{"label":"A. Yes","description":"Reviewed, green task pull requests land on their own."},{"label":"B. No","description":"Every task pull request waits for your merge approval."}]}],"answers":{"Turn on task auto-merge with merge train?":"B. No"}}},"fixture":{"repo":{"governance":"enabled","branch":"feature"},"owner_session":true,"bank_open":true},"expect":{"decision":"allow","context_contains":["the user answered a question card: \"Turn on task auto-merge with merge train?\": B. No.","setup --answers \"ABCD-EFGH-JKMN-PQRS: ANSWER\" --ticket "]},"fault":{"type":"remove-file","file":"repo/scripts/toolkit-printed-path.cjs"},"status":"pass"},
+    {
+      "id": "GOV.owed-check-landing-to-repair-takes-the-last-lane",
+      "source": "#1808 row 401: a finished pull request that needed a repair took the last free lane, and the turn end said nothing of it for about a day",
+      "hosts": [
+        "claude"
+      ],
+      "event": "Stop",
+      "payload": {
+        "stop_hook_active": false
+      },
+      "kind": "hostile",
+      "fixture": {
+        "repo": {
+          "governance": "enabled",
+          "name": "owed"
+        },
+        "transcript": [
+          {
+            "type": "assistant",
+            "timestamp": "{now}",
+            "message": {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "tool_use",
+                  "id": "toolu_owed_1",
+                  "name": "Bash",
+                  "input": {
+                    "command": "node programme.cjs ack --finding abcdefabcdef --next \"x\" --session fixture --controller"
+                  }
+                }
+              ]
+            }
+          }
+        ],
+        "attention_net": [],
+        "lanes": {
+          "in_use": 8,
+          "picks": [
+            {
+              "issue": 6,
+              "landing": {
+                "prs": [
+                  {
+                    "issue": 6,
+                    "pr": 60,
+                    "why": "conflicts with main"
+                  }
+                ],
+                "apart": []
+              }
+            },
+            9
+          ],
+          "builds": []
+        }
+      },
+      "expect": {
+        "decision": "deny",
+        "context_contains": [
+          "Free lanes to fill (read live from GitHub) (1):\n- 1 lane free (8 in use, cap 9): land PR #60 of #6 (conflicts with main) before any new gate",
+          "Land each pull request named in a free lane"
+        ],
+        "context_excludes": [
+          "#9"
+        ]
+      },
+      "note": "One lane is free and the landing of #6 goes first, so it is named with what is in its way and no other pick is.",
+      "status": "pass"
+    },
+    {
+      "id": "GOV.owed-check-review-that-stands-is-not-asked-again",
+      "source": "#1808 row 398 (PR 2472, 30 Dec 2026): main was merged in while the review ran; its PASS stood at the new head, yet the turn end called the pull request ready for review",
+      "hosts": [
+        "claude"
+      ],
+      "event": "Stop",
+      "payload": {
+        "stop_hook_active": false
+      },
+      "kind": "state",
+      "fixture": {
+        "repo": {
+          "governance": "enabled",
+          "name": "owed"
+        },
+        "attention_net": [],
+        "transcript": [
+          {
+            "type": "assistant",
+            "timestamp": "{minutes_ago:90}",
+            "message": {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "tool_use",
+                  "id": "toolu_ready_g1",
+                  "name": "mcp__ccd_session__start_session",
+                  "input": {
+                    "initiation": "user_asked",
+                    "title": "G1 fixture",
+                    "prompt": "Gate: G1\nRoute: owner-claude BUILDER fixture-model/high\nAssignment: g1-7-a1\nBuild it."
+                  }
+                }
+              ]
+            }
+          },
+          {
+            "type": "user",
+            "timestamp": "{minutes_ago:90}",
+            "message": {
+              "role": "user",
+              "content": [
+                {
+                  "type": "tool_result",
+                  "tool_use_id": "toolu_ready_g1",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Started session \"G1 fixture\" (session_id: local_00000000-0000-4000-8000-000000000002, name: g1-fixture). It runs on its own."
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        ],
+        "desktop_sessions": [
+          {
+            "isArchived": false,
+            "prs": [
+              {
+                "prNumber": 2,
+                "state": "OPEN",
+                "repo": "toolkit-test-fixture/hook-pack-owed",
+                "own": true
+              }
+            ],
+            "completedTurns": 2,
+            "cliSessionId": "22222222-2222-4222-8222-000000000011",
+            "lastTurnEdgeAt": "{minutes_ago:30}",
+            "latestUserFrameAt": "{minutes_ago:60}"
+          }
+        ],
+        "side_transcripts": {
+          "22222222-2222-4222-8222-000000000011": [
+            {
+              "type": "user",
+              "isMeta": true,
+              "origin": {
+                "kind": "peer",
+                "from": "local_00000000-0000-4000-8000-000000000001",
+                "name": "Controller"
+              },
+              "message": {
+                "role": "user",
+                "content": "Fix the Lows."
+              },
+              "timestamp": "{minutes_ago:50}"
+            },
+            {
+              "type": "assistant",
+              "message": {
+                "role": "assistant",
+                "content": [
+                  {
+                    "type": "tool_use",
+                    "id": "toolu_side_1",
+                    "name": "Bash",
+                    "input": {
+                      "command": "git push origin toolkit/x"
+                    }
+                  }
+                ]
+              },
+              "timestamp": "{minutes_ago:45}"
+            },
+            {
+              "type": "user",
+              "message": {
+                "role": "user",
+                "content": [
+                  {
+                    "type": "tool_result",
+                    "tool_use_id": "toolu_side_1",
+                    "content": "ok"
+                  }
+                ]
+              },
+              "timestamp": "{minutes_ago:45}"
+            },
+            {
+              "type": "assistant",
+              "message": {
+                "role": "assistant",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Ready for review.\n\n```toolkit-return\nreturn_id: g1-r1\nverdict_requested: READY_FOR_G2\nat_head: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\nnext_action: review it\nblockers: none\n```"
+                  }
+                ]
+              },
+              "timestamp": "{minutes_ago:31}"
+            }
+          ]
+        },
+        "landing": "moved_bumped"
+      },
+      "expect": {
+        "decision": "deny",
+        "reason": "toolkit-owed-check-hook",
+        "context_contains": [
+          "Gate launches with no gate-session record (1):"
+        ],
+        "context_excludes": [
+          "is ready for review",
+          "Ready for the next gate"
+        ]
+      },
+      "status": "pass",
+      "note": "The one commit since the reviewed head only changes the version, so the PASS still counts there and no review is owed; only the unrecorded launch, which this fixture leaves, is listed."
+    }
   ]
 }

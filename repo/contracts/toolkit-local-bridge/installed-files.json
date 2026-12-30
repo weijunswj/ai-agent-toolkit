@@ -593,6 +593,7 @@
     "skills/github-program-reconciler/scripts/programme-early-reads.cjs",
     "skills/github-program-reconciler/scripts/programme-failed-records.cjs",
     "skills/github-program-reconciler/scripts/programme-finding-facts.cjs",
+    "skills/github-program-reconciler/scripts/programme-finished-prs.cjs",
     "skills/github-program-reconciler/scripts/programme-fix-items.cjs",
     "skills/github-program-reconciler/scripts/programme-freeze.cjs",
     "skills/github-program-reconciler/scripts/programme-gate-returns.cjs",

@@ -71,7 +71,7 @@ class LaneWorld {
     this.github.clock += 60000;
     let output = '';
     const deps = this.deps(text => { output += text; });
-    const as = /^(show|attention)\b/.test(command) ? [] : ['--session', controller.session, '--controller'];
+    const as = /^(show|attention|refresh)\b/.test(command) ? [] : ['--session', controller.session, '--controller'];
     try {
       cli.main([...command.split(' '), ...extra, ...as, '--json'], deps);
       return { result: JSON.parse(output.split(/\n(?=\{)/).at(-1)), error: null };
@@ -140,7 +140,7 @@ class LaneWorld {
   // Its review, posted and taken in: a FAIL sends the build back.
   reviewed(issue, number, word) {
     this.gate(issue, 'G2', `g2-${number}`, { over: true });
-    this.github.addComment(number, { body: `Toolkit-G2: ${word} ${head(number)} tier=NORMAL\nRoute: host-verified ${ROUTE_MODEL}/xhigh pin=owner-claude/REVIEWER${word === 'PASS' ? '\nLows: 0\nMediums: 0' : ''}`, association: 'OWNER' });
+    this.github.addComment(number, { body: `Toolkit-G2: ${word} ${head(number)} tier=NORMAL\nRoute: host-verified ${ROUTE_MODEL}/xhigh pin=owner-claude/opus${word === 'PASS' ? '\nLows: 0\nMediums: 0' : ''}`, association: 'OWNER' });
     this.ok(`return --issue ${issue} --consume ${this.back(issue, `g2-${number}`, head(number))} --verdict ${word === 'PASS' ? 'ACCEPT' : 'REOPEN'}`);
   }
   passed(issue, number) { this.reviewed(issue, number, 'PASS'); }
@@ -161,4 +161,15 @@ class LaneWorld {
   told() { return { board: this.tasks.reduce((sum, issue) => sum + this.row(issue)[0], 0), queue: this.ok('show --queue').lanes.cycles.length, cached: this.cached().in_use }; }
 }
 
-module.exports = { LaneWorld, REPOSITORY, head };
+const VERSION = 'repo/contracts/toolkit-local-bridge/version.json';
+// GitHub's answers on the commits since a reviewed head: one commit that changes `files`, the version alone by default, so the
+// PASS carries. `files` null: GitHub does not answer.
+const BUMP = [{ filename: VERSION, status: 'modified', patch: '@@ -1,3 +1,3 @@\n {\n-  "version": "3.282.0",\n+  "version": "3.282.1",\n   "schema": 1' }];
+const CODE = [{ filename: 'src/a.cjs', status: 'modified', patch: '@@ -1,1 +1,1 @@\n-const a = 1;\n+const a = 2;' }];
+const since = (github, from, to, files = BUMP) => github.intercept(call => {
+  if (call.method !== 'GET' || !(call.path.endsWith(`/compare/${from}...${to}`) || call.path.endsWith(`/commits/${to}`))) return undefined;
+  if (files === null) return { status: 502, json: { message: 'Bad gateway' } };
+  return { status: 200, json: call.path.includes('/compare/') ? { status: 'ahead', total_commits: 1, commits: [{ sha: to, parents: [{ sha: from }] }] } : { sha: to, files } };
+});
+
+module.exports = { LaneWorld, REPOSITORY, head, since, VERSION, BUMP, CODE };

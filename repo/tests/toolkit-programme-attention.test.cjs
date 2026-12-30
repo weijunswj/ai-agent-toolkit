@@ -83,6 +83,14 @@ test('completed PR attention is stable, can be acknowledged, survives incomplete
   assert.deepEqual(entry('COMPLETED_PR_MISSING'), first);
   assert.equal(fx.ctrl(['ack', '--finding', first.id, '--next', 'Fix the catalogue entry today.']).error, null);
   assert.equal(entry('COMPLETED_PR_MISSING').state, 'acknowledged');
+  // Reopened and closed anew between two passes (#1808 row 408).
+  assert.match(fx.ctrl(['dispose', '--finding', first.id, '--reason', 'Done by hand.']).result.comes_back, /^only with a new close or merge/);
+  assert.equal(reconcile().error, null);
+  assert.equal(entry('COMPLETED_PR_MISSING').state, 'disposed');
+  fx.github.issues.get(423).closed_at = new Date(fx.github.clock).toISOString();
+  assert.equal(reconcile().error, null);
+  assert.equal(entry('COMPLETED_PR_MISSING').state, 'new', 'a new close');
+  assert.equal(fx.ctrl(['ack', '--finding', first.id, '--next', 'Fix the catalogue entry today.']).error, null);
   fx.github.issuePrLinks.set(423, { timelineTruncated: true });
   assert.equal(reconcile().error, null);
   assert.equal(entry('COMPLETED_PR_MISSING').state, 'acknowledged', 'an incomplete read must not resolve an earlier missing PR');
