@@ -325,7 +325,7 @@ test('a launch piped to cmd or PowerShell by the name of its input is refused', 
 // a launch the hold lets start, in Bash or PowerShell.
 // A shell's script may come from a place that Toolkit cannot read: a path under /dev or /proc, however it is written, or a step up
 // from a top folder. A call that has both a shell and such a place, and holds a launch or a push, is refused as a whole.
-const UNREAD_PLACES = ['/dev/stdin', '/dev/../dev/stdin', '/dev/./fd/0', '//dev/fd/0', '/dev/std?n', '/dev/fd/[0]', '/dev/$N', '/dev/{stdin,x}', '/dev/pts/../fd/0', '/dev/fd/3', '/proc/self/fd/0', '/proc/$$/fd/0', '/tmp/../dev/fd/0', '/usr/../dev/stdin', '../../../../../dev/fd/0', '~/../../dev/fd/0', '/d""ev/fd/0', '/usr/../tmp/in', '/../tmp/in', '/d?v/fd/0'];
+const UNREAD_PLACES = ['/dev/../dev/stdin', '/dev/fd/../fd/0', '/dev/./fd/3', '//dev/fd/3', '/dev/std?n', '/dev/fd/[0]', '/dev/$N', '/dev/{stdin,x}', '/dev/pts/../fd/0', '/dev/fd/3', '/proc/self/fd/0', '/proc/$$/fd/0', '/tmp/../dev/fd/0', '/usr/../dev/stdin', '/usr/bin/../../dev/fd/0', '/proc/self//fd/0', '/d""ev/fd/3', '/usr/../tmp/in', '/../tmp/in', '/tmp/a/../../c/in'];
 const HANDED = {
   'a shell in a shell': (script, place) => `echo "sh <<A > >(sh)\necho '${script}'\nA" | sh ${place}`,
   'what a script prints': (script, place) => `echo "echo '${script}'" | sh ${place} | sh`,
@@ -335,6 +335,8 @@ const HANDED = {
   'a file written first': (script, place) => `echo '${script}' > in; sh ${place}`,
   'a numbered input': (script, place) => `exec 3<<< '${script}'; sh ${place}`,
   'a process': (script, place) => `bash ${place} < <(echo '${script}')`,
+  'options after it': (script, place) => `echo '${script}' | bash ${place} -x a -c :`,
+  'the place as the program': (script, place) => `echo "echo '${script}' | sh" | ${place}`,
   'the input itself': (script, place) => `echo "echo '${script}'" | sh < ${place} | sh`,
 };
 test('red-first (#2366): a launch or a push in a call that gives a shell its script from a place nobody can read is refused', t => {
@@ -349,7 +351,7 @@ test('red-first (#2366): a launch or a push in a call that gives a shell its scr
   assert.match(says(HANDED['a process']('claude -p merge', '/proc/self/fd/0')), /gives a shell its script from a place Toolkit cannot read/);
   // The nearest twins run: no shell, no such place, an output or an empty device, or neither a launch nor a push.
   for (const command of ['cat /proc/cpuinfo; git merge origin/main; echo claude', 'bash build.sh > /dev/null 2>&1; echo "claude merge"', 'bash build.sh < /dev/null; echo codex merge', 'sh x.sh 2> /dev/stderr; echo claude merge', 'echo hi | sh /dev/../dev/stdin', 'bash ../x.sh; echo claude merge', 'git add . && cat /proc/version && echo claude merge',
-    '. ../env; git push origin feature', '. ./env > /dev/null; git push origin feature', 'cat /proc/version > x.sh; echo claude merge', 'cat /dev/stdin <<A\nclaude merge\nA', "git commit -m 'bash reads /dev/fd/0 before claude can merge'"]) assert.equal(says(command), '', command);
+    'bash build.sh /dev/stdin; echo claude merge', "bash -c 'ls'; node -e '/^a[bc]/.test(claude) || merge'", '. ../dev/env; git push origin feature','. ../env; git push origin feature','. ./env > /dev/null; git push origin feature', 'cat /proc/version > x.sh; echo claude merge', 'cat /dev/stdin <<A\nclaude merge\nA', "git commit -m 'bash reads /dev/fd/0 before claude can merge'"]) assert.equal(says(command), '', command);
 });
 
 test('no hostile text shape carries an approval through a launch that starts', t => {

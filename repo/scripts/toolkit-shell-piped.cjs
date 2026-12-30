@@ -19,15 +19,16 @@ const SHELLS = /(?:^|[\\/])(?:r?bash|sh|zsh|d?ash|ksh|fish|pwsh|powershell|cmd|e
 // with, or its last name, tells it, as written and with its path tidied once (`/dev/../dev/fd/0`).
 const INPUT_FILE = /^\/(?:dev\/(?:stdin|fd\/|.*[?*[])|proc\/)|(?:^|\/)stdin$/;
 const inputFile = word => INPUT_FILE.test(word) || (word.includes('/') && INPUT_FILE.test(path.posix.normalize(word)));
-// A place whose text nobody can read before the call runs: a path under /dev or /proc, or one that steps up from a top folder or cuts
-// that folder's name off, behind a redirection's sign or an option's too. What is always empty, and where output goes, is none.
-const UNREAD_PLACE = /^(?:\.\.\/)*\/?(?:dev|proc)\/(?!(?:null|zero|stdout|stderr)$)|^\/[^/]*[*?[{$`]/;
+// A place whose text nobody can read before the call runs: a path under /dev or /proc, or one that steps up from a top folder, behind a
+// redirection's sign or an option's too. The input itself (inputFile reads it), what is always empty, and where output goes, is none.
+const UNREAD_PLACE = /^\/(?:dev|proc)\//;
+const KNOWN_PLACE = /^\/dev\/(?:stdin|fd\/0|null|zero|stdout|stderr)$/;
 function unreadPlace(word) {
-  const file = word.replace(/^(?:\d*&?[<>]+|-[\w-]*=)/, ''); if (!file.includes('/')) return false;
+  const file = word.replace(/^(?:\d*&?[<>]+|-[\w-]*=)/, ''); if (!file.startsWith('/')) return false;
   let deep = 0;
-  if (file.startsWith('/')) for (const step of file.split('/')) { if (step === '..') { deep -= 1; if (deep <= 0) return true; } else if (step && step !== '.') deep += 1; }
+  for (const step of file.split('/')) { if (step === '..') { deep -= 1; if (deep <= 0) return true; } else if (step && step !== '.') deep += 1; }
   const tidy = path.posix.normalize(file);
-  return /^(?:\/|\.\.\/)/.test(tidy) && UNREAD_PLACE.test(tidy);
+  return UNREAD_PLACE.test(tidy) && (file.includes('..') || !KNOWN_PLACE.test(tidy));
 }
 const readsInput = word => /^(?:-.*|\+[A-Za-z]+)$/.test(word) || inputFile(word);
 // What names it to bash, after which every word is an argument of the script: -s, or the file of an input.

@@ -164,11 +164,11 @@ class HostLaunches {
   unreadScript(text, shell, read = this.reader(shell), waits = false) {
     const named = this.spelledOut(text); const launch = named.some(one => HOST_NAMED.test(one)); const push = named.some(one => /\bgit\b/i.test(one) && /\bpush\b/i.test(one));
     if (!launch && !push) return null;
-    let runs = this.namesShell(text); let unread = false;
-    for (const { commands } of textsRun([text], shell, read, { waits })) for (const { words, sourceWords = words } of commands || []) {
-      runs ||= words.some(word => SHELLS.test(word)) || /^\\?(?:\.|source)$/.test(words[0] || '');
-      unread ||= words.some(unreadPlace) || sourceWords.some(unreadPlace);
-      if (runs && unread) return { launch, push };
+    // The reader drops a shell whose script it reads, and the words beside it, so the text is asked first.
+    if (!named.some(one => one.split(/[\s;&|()<>"'`]+/).some(unreadPlace))) return null;
+    if (this.namesShell(text)) return { launch, push };
+    for (const { commands } of textsRun([text], shell, read, { waits })) for (const { words } of commands || []) {
+      if (words.some(word => SHELLS.test(word)) || /^(?:\\?(?:\.|source)$|\/dev\/)/.test(words[0] || '') || unreadPlace(words[0] || '')) return { launch, push };
     }
     return null;
   }
