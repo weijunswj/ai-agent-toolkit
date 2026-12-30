@@ -948,12 +948,12 @@ function ghJson(tools, args) {
 }
 
 // The repository's GitHub name from its origin remote, and its default branch, read through gh.
-// Null without gh, a login or a github.com origin; `tools.offGithub` says that git answered and named no such origin.
+// Null without gh, a login or a github.com origin; `tools.offGithub` says that git answered and no such address was read (an SSH alias may still lead there).
 function githubRepo(root, tools) {
   if (tools.githubRepo !== undefined) return tools.githubRepo;
   tools.githubRepo = null;
   const remotes = git(tools, root, ['remote', '-v']);
-  const match = remotes.out.match(/^origin\t.*github\.com[:/]([\w.-]+\/[\w.-]+?)(?:\.git)?\/? \(fetch\)/m);
+  const match = remotes.out.match(/^origin\t.*[Gg]it[Hh]ub\.com(?::\d+)?[:/]([\w.-]+\/[\w.-]+?)(?:\.git)?\/? \(fetch\)/m);
   tools.offGithub = remotes.ok && !match;
   if (!match || !tools.gh || !run(tools.gh, ['auth', 'status'], tools.cwd).ok) return null;
   const view = ghJson(tools, ['repo', 'view', match[1], '--json', 'nameWithOwner,defaultBranchRef']);
@@ -1167,7 +1167,7 @@ function checkSpeed(root, fileList, workflows, analysis, settings, options) {
   if (measured && measured.unrun) unread.push(...measured.unrun.flatMap((rel) => MEASURED_CHECKS.filter((check) => check !== 'speed.jobs').map((check) => ({ check, path: rel, unrun: true }))));
   if (!measured) {
     items.push(options.tools.offGithub
-      ? item('CHECK', 'speed.jobs', '', 'job times not checked (no github.com origin remote)', 'end this with an ignore entry and a reason, since there are no GitHub runs to read')
+      ? item('CHECK', 'speed.jobs', '', 'job times not checked (origin has no github.com address this check-up can read)', 'if this repository has no runs on github.com, end this with an ignore entry and a reason; else give origin its github.com address')
       : item('CHECK', 'speed.jobs', '', 'job times not checked (no GitHub access)', 'run again with a working gh login to compare job times with budgets'));
     return { items, unread };
   }
@@ -1460,7 +1460,7 @@ function formatReport(report) {
     for (const entry of hits) lines.push(`${entry.level.padEnd(5)} ${entry.check}  ${entry.path ? `${entry.path}: ` : ''}${entry.message}.${entry.fix ? ` Fix: ${entry.fix}.` : ''}`);
   }
   const gaps = report.items.filter((entry) => entry.level === 'GAP').length;
-  lines.push(`${gaps} GAP, ${report.items.length - gaps} CHECK, ${report.ignored} ignored with a reason. GAP is clear and fixable; CHECK needs judgement. To end one that rightly stays after its fix, add an ignore entry with a reason to ${SETTINGS_REL} (path "/" for a finding with no file). This report changes nothing.`);
+  lines.push(`${gaps} GAP, ${report.items.length - gaps} CHECK, ${report.ignored} ignored with a reason. GAP is clear and fixable; CHECK needs judgement. To end one that rightly stays after its fix, add an ignore entry to ${SETTINGS_REL} with a reason and its path without the line number ("/" for a finding with no file). This report changes nothing.`);
   return lines.join('\n');
 }
 
