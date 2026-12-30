@@ -25,6 +25,8 @@ const LANE = { base: 'batch/lanes' };
 const LANE_OFF = [{ pr: 300, at: at(ON, -9) }, { pr: 301, at: at(ON, -5), on: false, committed: at(ON, -12), landed: at(ON, -4), ...LANE }, { pr: 302, at: ON }];
 // A turn-off made late and a turn-on made early, both through other branches: by their dates governance is off now.
 const LANES_CROSSED = [{ pr: 300, at: at(ON, -9) }, { pr: 301, at: at(ON, -5), on: false, committed: at(ON, -5), ...LANE }, { pr: 302, at: ON, committed: at(ON, -7), ...LANE }];
+// The merge that joins two branches with a text of its own. Git lists it whenever it lists both sides.
+const JOINED = { at: at(ON, 0.1) };
 // Ten versions an hour apart, the first eleven hours before ON, and a turn-off that landed between the sixth and the seventh.
 const REWRITTEN = [...Array.from({ length: 10 }, (_, i) => ({ pr: 310 + i, at: at(ON, i - 11) })), { pr: 330, at: at(ON, -20), on: false, landed: at(ON, -5.5), ...LANE }];
 const compared = answer => fx => fx.github.intercept(call => (call.path.includes('/compare/') ? answer : undefined));
@@ -46,8 +48,32 @@ const goesOnFrom = (left, versions) => github => {
 const tookOld = (left, versions) => github => { github.programmeVersions.slice(left).forEach(version => { version.listed = false; }); add(github, versions); };
 const FIRST_ON = [FIRST_OFF, { pr: 300, at: ON }], ON_AGAIN = { pr: 302, at: at(ON, 20) };
 // GitHub no longer has the commit the last pass kept.
-const gone = (github, commit) => github.intercept(call => (call.path.includes(`...${commit}`) ? { status: 404, json: { message: 'Not Found' } } : undefined));
+const gone = (github, commit) => github.intercept(call => (call.path.includes('/compare/') && call.path.includes(commit) ? { status: 404, json: { message: 'Not Found' } } : undefined));
 const hoursIn = (fx, hours) => new Date(Date.parse(fx.kept().at) + hours * HOUR).toISOString();
+// A pass nine hours after ON keeps the time of the history `first` makes; `later` goes on from it. #380 closes at hour 20,
+// while governance is off, and the next pass runs at hour 32.
+const side = (first, later) => {
+  const fx = closedTasks({ 316: at(ON, -99), 380: at(ON, -1) }, [FIRST_OFF]), { github } = fx, root = github.programmeVersions[0].tip;
+  const version = (hour, options = {}) => { github.addProgrammeVersion({ at: at(ON, hour), ...options }); return github.programmeVersions.at(-1); };
+  const kept = first(version, root); github.clock = Date.parse(at(ON, 9)); fx.pass();
+  later(version, kept, github); close(fx, 380, at(ON, 20)); github.clock = Date.parse(at(ON, 32)); return fate(fx, fx.pass());
+};
+// Main and develop: the turn-on reaches main, develop gets an edit of its own with governance off and is released to
+// main, where governance stays on. Then develop is the default branch, and the same turn-on is merged into it.
+const develop = edited => side((version, root) => {
+  const enable = version(0, { pr: 300, ...LANE }), edit = version(2, { on: false, from: root, landed: at(ON, 4.9), ...edited, base: 'develop' }); version(5); return { enable, edit };
+}, (version, { enable, edit }, github) => {
+  goesOnFrom(1, [])(github); edit.base = github.branch; Object.assign(edit, { landed: at(ON, 15) }); Object.assign(enable, { landed: at(ON, 29) });
+  github.programmeVersions.push(enable, edit); version(30, { pr: 302, from: enable.oid });
+});
+// A default branch that never had governance replaces the one with the kept time; the same turn-on reaches it at hour 30,
+// again through another branch. With `joined` the first one had a turn-on of its own too, and a merge joined the two.
+const replaced = joined => side((version, root) => {
+  if (joined) version(-1); const on = version(0, { pr: 300, from: root, ...LANE }); if (joined) version(0.1); return on;
+}, (version, on, github) => { goesOnFrom(1, [])(github); github.programmeVersions.push(Object.assign(on, { landed: at(ON, 30), tip: 'c'.repeat(40) })); });
+// One default branch: on, off by a branch cut before that, on again (kept), an older file merged, on again with both texts joined.
+const joined = by => side((version, root) => { const one = version(0, by(300)); version(4, { on: false, from: root }); return { one, again: version(8, by(301)) }; },
+  (version, { one, again }) => { again.listed = false; version(15, { on: false, listed: false }); version(30, { pr: 302, from: one.oid }); });
 const close = (fx, issue, closed) => Object.assign(fx.github.issues.get(issue), { state: 'closed', state_reason: 'completed', closed_at: closed, updated_at: fx.github.tick() });
 const answer = (fx, issue = 316, reason = 'closed long before; its rows were never ticked') => {
   const { error } = fx.run(['dispose', '--finding', fx.listed(issue).id, '--reason', reason]);
@@ -91,13 +117,13 @@ const TABLE = {
     ['turned on through another branch, rewritten by a pull request, closed after that', () => once(at(ON, 6), [FIRST_OFF, { pr: 300, at: ON, landed: at(ON, 1), ...LANE }, { pr: 301, at: at(ON, 5) }]), 'reopened, 1 notice'],
     ['turned on before the default branch was renamed, rewritten since, closed after that', () => once(at(ON, 6), [FIRST_OFF, { pr: 300, at: ON, base: 'master' }, { pr: 301, at: at(ON, 5) }]), 'reopened, 1 notice'],
     ['turned on through another branch, closed after a pass kept the time', () => closedAfterKept(old({ 380: at(ON, -1) }, [FIRST_OFF, { pr: 300, at: ON, ...LANE }]), 380), 'reopened, 1 notice'],
-    ['off and on through two branches in crossed order, closed after a pass kept the time', () => closedAfterKept(old({ 380: at(ON, -1) }, LANES_CROSSED), 380), 'reopened, 1 notice'],
+    ['off and on through two branches in crossed order, closed after a pass kept the time', () => closedAfterKept(old({ 380: at(ON, -1) }, [...LANES_CROSSED, JOINED]), 380), 'reopened, 1 notice'],
     ['a turn-off pushed long before the pull request that turned it on', () => once(at(ON, 1), [FIRST_OFF, { at: at(ON, -500), on: false }, { pr: 300, at: ON }]), 'reopened, 1 notice'],
     ['rewritten ten times, a turn-off through another branch among them, closed after the next one', () => once(at(ON, -4.5), REWRITTEN), 'reopened, 1 notice'],
     ['a kept time nobody can read', () => { const fx = closedTasks({ 380: at(ON, 1) }); fx.keep({ at: 'soon', commit: 'x' }); return fate(fx, fx.pass()); }, 'reopened, 1 notice'],
     ['off and on landed in one second', () => once(at(ON, 2), [FIRST_OFF, { pr: 300, at: at(ON, -9) }, { pr: 301, at: ON, on: false }, { pr: 302, at: ON }]), 'reopened, 1 notice'],
     ['the same, the turn-on with the older commit', () => once(at(ON, 2), [FIRST_OFF, { pr: 300, at: at(ON, -9) }, { pr: 302, at: ON, committed: at(ON, -5), landed: at(ON, MINUTE / 150) }, { pr: 301, at: ON, on: false }]), 'reopened, 1 notice'],
-    ['an old branch that had it off merged with the file left on, closed after a pass kept the time', () => closedAfterKept(old({ 380: at(ON, -1) }, [FIRST_OFF, { pr: 300, at: at(ON, -9) }, { pr: 301, at: at(ON, -5), on: false, merged: true, committed: at(ON, -12), ...LANE }]), 380), 'reopened, 1 notice'],
+    ['an old branch that had it off merged with the file left on, closed after a pass kept the time', () => closedAfterKept(old({ 380: at(ON, -1) }, [FIRST_OFF, { pr: 300, at: at(ON, -9) }, { pr: 301, at: at(ON, -5), on: false, merged: true, committed: at(ON, -12), ...LANE }, JOINED]), 380), 'reopened, 1 notice'],
     ['closed after a kept time the history still gives, with nothing to compare', () => { const fx = old({ 380: at(ON, -1) }, FIRST_ON); close(fx, 380, at(ON, 3)); return `${fate(fx, fx.pass())}, ${fx.github.calls.filter(call => call.path.includes('/compare/')).length} compared`; }, 'reopened, 1 notice, 0 compared'],
     ['a turn-off with no time before the kept turn-on, which was a push', () => closedAfterKept(old({ 380: at(ON, -1) }, [FIRST_OFF, { at: at(ON, -9) }, { at: at(ON, -5), on: false }, { at: ON }]), 380), 'reopened, 1 notice'],
     ['two turn-offs before the kept turn-on, one with a time and one without', () => closedAfterKept(old({ 380: at(ON, -1) }, [FIRST_OFF, { pr: 300, at: at(ON, -9) }, { pr: 301, at: at(ON, -7), on: false }, { at: at(ON, -6) }, { at: at(ON, -5), on: false }, { at: ON }]), 380), 'reopened, 1 notice'],
@@ -154,6 +180,19 @@ const TABLE = {
     ['the default branch switched to one that was on and off before, and that the kept commit holds', () => keptThen([FIRST_OFF, { pr: 298, at: at(ON, -9) }, { pr: 299, at: at(ON, -5), on: false }, { pr: 300, at: ON }], tookOld(3, [ON_AGAIN]), at(ON, 10)), 'closed, listed'],
     ['the same, on and off there by pushes', () => keptThen([FIRST_OFF, { at: at(ON, -9) }, { at: at(ON, -5), on: false }, { pr: 300, at: ON }], tookOld(3, [ON_AGAIN]), at(ON, 10)), 'closed, listed'],
     ['the default branch put back, then on again by a push', () => keptThen(FIRST_ON, goesOnFrom(1, [{ at: at(ON, 20) }]), at(ON, 10)), 'closed, listed'],
+    // The turn-on the kept time rests on was made beside the turn-off, not after it.
+    ['develop, edited by a pull request with governance off, released, then made the default branch', () => develop({ pr: 301 }), 'closed, listed'],
+    ['the same, edited by a push', () => develop({}), 'closed, listed'],
+    ['off by a branch cut before the turn-on, on again, an older file merged, on again with both texts', () => joined(() => ({})), 'closed, listed'],
+    ['the same, every turn-on by a pull request', () => joined(pr => ({ pr })), 'closed, listed'],
+    // GitHub answers the same here when no older file was merged at hour 15, so this must stay closed there too.
+    ['on again by hand from the branch that had it off, an older file merged, that turn-on merged again', () => side(version => version(0, { from: version(-3, { pr: 301, on: false }).oid }),
+      (version, on) => { version(15, { on: false, listed: false }); version(30, { pr: 302, from: on.oid }); }), 'closed, listed'],
+    ['a default branch that never had governance takes over, and the same turn-on reaches it later', () => replaced(false), 'closed, listed'],
+    ['the same, the first default branch had a turn-on of its own too', () => replaced(true), 'closed, listed'],
+    ['an older turn-off merged again by hand after the pass, its pull request long before', () => side(version => { version(-9, { pr: 301, on: false }); return version(0); },
+      (version, one) => { version(-12, { pr: 299, on: false, landed: at(ON, 15) }); version(30, { pr: 302, from: one.oid }); }), 'closed, listed'],
+    ['on by a pull request, rewritten by a second one, off and on by pushes', () => once(at(ON, -2), [FIRST_OFF, { pr: 300, at: at(ON, -18) }, { pr: 301, at: at(ON, -8) }, { at: at(ON, -4), on: false }, { at: ON }]), 'closed, listed'],
     ['a kept time whose commit GitHub no longer has, off and on again since', () => keptThen(PUSHED, github => { gone(github, github.programmeLine().at(-1).tip); add(github, [{ at: at(ON, 5), on: false }, ON_AGAIN]); }, at(ON, 10), at(ON, 1)), 'closed, listed'],
     ['off and on twice after a pass kept the first turn-on, by a pull request and by a push', () => keptThen(FIRST_ON, github => add(github, [{ pr: 301, at: at(ON, 2), on: false }, { pr: 302, at: at(ON, 4) }, { at: at(ON, 8), on: false, committed: at(ON, -8) }, { pr: 303, at: at(ON, 20) }]), at(ON, 10)), 'closed, listed'],
     ['off after a pass kept the time, then a version nobody can parse, then on', () => keptThen(FIRST_ON, github => add(github, [{ pr: 301, at: at(ON, 5), on: false }, { pr: 303, at: at(ON, 8), text: '{ "governance":' }, ON_AGAIN]), at(ON, 10)), 'closed, listed'],

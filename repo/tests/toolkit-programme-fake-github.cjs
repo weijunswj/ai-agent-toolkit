@@ -89,13 +89,13 @@ class FakeGitHub {
   // a deleted file). `at` is when its pull request `pr` merged it into `base`, its commit an hour older; without one it
   // was pushed directly, on top of another commit unless `root`. `landed` is when it reached the default branch, and
   // `merged` whether the merge has governance on, where these differ. One that is not `listed` is left out of the
-  // history, as GitHub leaves out what a later merge took from another branch.
-  addProgrammeVersion({ at = this.tick(), on = true, pr = null, root = false, committed = null, base = this.branch, landed = at, merged = null, listed = true, text } = {}) {
+  // history, as GitHub leaves out what a later merge took from another branch. `from` names the commit its own is cut from.
+  addProgrammeVersion({ at = this.tick(), on = true, pr = null, root = false, committed = null, base = this.branch, landed = at, merged = null, listed = true, from = null, text } = {}) {
     const [oid, merge, tip] = ['version', 'merge', 'tip'].map(kind => crypto.createHash('sha1').update(`programme-${kind}-${this.programmeSequence}`).digest('hex'));
     this.programmeSequence += 1;
     const binding = enabled => JSON.stringify({ schema: 'toolkit.programme-binding.v2', repository: this.repository, governance: enabled ? 'enabled' : 'disabled' });
     const words = text === undefined ? binding(on) : text;
-    this.programmeVersions.push({ oid, merge: pr ? merge : oid, tip, at, pr, root, base, landed, listed, text: words, merged: merged === null ? words : binding(merged), committed: committed || (pr ? new Date(Date.parse(at) - 3600 * 1000).toISOString() : at) });
+    this.programmeVersions.push({ oid, merge: pr ? merge : oid, tip, at, pr, root, base, landed, listed, from, text: words, merged: merged === null ? words : binding(merged), committed: committed || (pr ? new Date(Date.parse(at) - 3600 * 1000).toISOString() : at) });
     return oid;
   }
 
@@ -110,6 +110,7 @@ class FakeGitHub {
     const before = line.slice(0, index), last = list => list.slice(-1).map(entry => entry.tip);
     if (oid === version.tip) return [version.merge, ...last(before)];
     if (oid === version.merge && version.pr) return [version.oid, ...(version.base === this.branch ? last(before) : [])];
+    if (version.from) return [version.from];
     return version.root ? [] : last(version.pr ? before.filter(entry => Date.parse(entry.landed) <= Date.parse(version.committed)) : before);
   }
 
