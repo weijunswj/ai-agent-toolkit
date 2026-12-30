@@ -866,7 +866,7 @@ function cacheAttention(context, parentDoc, complete, deps = {}, docs = null) {
       ...(entry.state === 'acknowledged' && state.ownerNext(parentDoc.private?.attention_notes?.[entry.id]) ? { owner_next: state.ownerNext(parentDoc.private.attention_notes[entry.id]) } : {}) }));
   const owner = !docs || context.lease?.host === 'cloud' ? {}
     : docs.map ? { ownerSteps: ownerStepsReader.ownerSteps({ parent: parentDoc, docs: docs.map, owed: docs.owed, ...stepReaders(context, deps) }), agentUats: state.agentUatsOwed(parentDoc, docs.map), builders: hashedBuilders(parentDoc, docs.map),
-      waits: state.prerequisiteWaits(parentDoc, docs.map, { now: nowText(deps), limit: attentionCache.WAIT_ON_LIMIT }), freed: require('./programme-freed-tasks.cjs').freedTasks(parentDoc, docs.map, { now: nowText(deps), ...state }), ...laneFacts(context, parentDoc, docs, deps) }
+      waits: state.prerequisiteWaits(parentDoc, docs.map, { now: nowText(deps), limit: attentionCache.WAIT_ON_LIMIT }), ...laneFacts(context, parentDoc, docs, deps) }
       : { ownerSteps: null, ownerStepsUnknown: docs.unknown || 'CHILDREN_UNREADABLE', agentUats: null, agentUatsUnknown: docs.unknown || 'CHILDREN_UNREADABLE', builders: null, buildersUnknown: docs.unknown || 'CHILDREN_UNREADABLE',
         waits: null, waitsUnknown: docs.unknown || 'CHILDREN_UNREADABLE', lanes: null, lanesUnknown: docs.unknown || 'CHILDREN_UNREADABLE' };
   // Who holds the parent, as a kind only: setup's reserved holder means no controller has taken over.
@@ -882,7 +882,7 @@ function cacheAttention(context, parentDoc, complete, deps = {}, docs = null) {
 const cacheTakeover = (context, parentDoc, deps) => (deps.rehearsal || (deps.originUrl && !deps.attentionDir) ? null : attentionCache.writeTakeover(context.repository, parentDoc, takeoverSteps.takeoverOf(parentDoc), nowText(deps), deps));
 
 // The lanes in use (live pull request cycles), the next tasks a free lane takes, the controller's chores, the held tasks and the builds, for the
-// turn-end check's free-lane and working-chat halves (INT-TK421-1526): { lanes } or { lanes: null, lanesUnknown }. The board facts read the
+// turn-end check's free-lane and working-chat halves (INT-TK421-1526), and the tasks a pass freed: { freed, lanes } or { lanes: null, lanesUnknown }, which leaves the freed list as it was. The board facts read the
 // live gates' checkpoint journals from the store. Accepted gap: a native blocked-by is not read here (it needs a GitHub read per
 // task), so a pick blocked only that way is named; the controller's start reads the task first.
 function laneFacts(context, parentDoc, { map: docs, owed }, deps) {
@@ -890,7 +890,7 @@ function laneFacts(context, parentDoc, { map: docs, owed }, deps) {
     const board = new state.BoardFactsReader({ store: context.store, now: nowText(deps), owedMerged: owed }).facts(parentDoc, docs);
     const builds = state.buildTasks(docs);
     const [blocked, working] = [state.blockedTasks(parentDoc, docs), [...docs].flatMap(([issue, doc]) => workingChats(doc, { parent: parentDoc, docs, board }).map(chat => ({ issue, ...chat, queue: queueNumbers.numberOf(parentDoc, issue) })))];
-    return { lanes: { in_use: state.lanesInUse(parentDoc, docs, board), picks: takeoverWork.lanePicks(parentDoc, docs, board), chores: state.laneChores(parentDoc, docs, board, { limit: attentionCache.CHORES_LIMIT }),
+    return { freed: require('./programme-freed-tasks.cjs').freedTasks(parentDoc, docs, { board, taskBand: state.taskBand }), lanes: { in_use: state.lanesInUse(parentDoc, docs, board), picks: takeoverWork.lanePicks(parentDoc, docs, board), chores: state.laneChores(parentDoc, docs, board, { limit: attentionCache.CHORES_LIMIT }),
       held: state.heldTasks(parentDoc, docs, board).slice(0, attentionCache.LANES_HELD_LIMIT), builds: builds.length > attentionCache.BUILDER_LIMIT ? null : builds, blocked: blocked.length > attentionCache.BUILDER_LIMIT ? null : blocked, working: working.length > attentionCache.BUILDER_LIMIT ? null : working } };
   } catch (error) {
     if (!error.code) throw error;

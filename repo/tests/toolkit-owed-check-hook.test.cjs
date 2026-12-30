@@ -2314,7 +2314,7 @@ test('row 392 red-first: the tasks a pass freed are told once per chat, as one l
   write(fx, numbers.map(issue => ({ issue, at, took })));
   const first = fx.run();
   assert.equal(first.outcome, 'BLOCK', JSON.stringify(first));
-  assert.ok(first.output.reason.includes(`Tasks whose last wait ended: a pass took the met blockers out (21):\n- ${numbers.map(n => `#${n} ("task #2 row 5")`).join(', ')}\nNothing to take out or save for these. None holds a lane: each is picked by the pick order when a lane opens.`), first.output.reason);
+  assert.ok(first.output.reason.includes(`Tasks whose last wait ended: a pass took the met blockers out (21):\n- ${numbers.map(n => `#${n} ("task #2 row 5")`).join(', ')}\nNothing to take out or save for these. Work in progress on one goes on; any other holds no lane, and is picked by the pick order when a lane opens.`), first.output.reason);
   assert.doesNotMatch(first.output.reason, /and \d+ more|A wait is recorded with this command/, 'the whole list, and nothing to wait for');
   assert.doesNotMatch(JSON.stringify(fx.run()), /last wait ended/, 'told once');
   // A new one is told alone, and the same task freed again later is news again.

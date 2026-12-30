@@ -60,9 +60,10 @@ function fixture(waiting) {
   f.run = (more = {}) => reconciler().run({ apply: true, ...more });
   f.hour = () => { now += HOUR; return f.run(); };
   // The real command, which also writes this computer's attention cache for the turn-end check.
-  f.refresh = (more = {}) => { now += HOUR; f.output = ''; return cli.main(['refresh', '--json'], { transport: github, binding, originUrl: 'https://github.com/example.test/app.git', repoRoot: dir, toolkitVersion: READERS,
+  f.refresh = ({ argv = ['refresh', '--json'], ...more } = {}) => { now += HOUR; f.output = ''; return cli.main(argv, { transport: github, binding, originUrl: 'https://github.com/example.test/app.git', repoRoot: dir, toolkitVersion: READERS,
     lockFile: path.join(dir, 'pass.lock'), attentionDir: path.join(dir, 'attention'), stateCheckpointDir: path.join(dir, 'checkpoints'), environment: {}, now: clock, stdout: { write: text => { f.output += text; } }, stderr: { write: () => {} }, ...more }); };
-  f.told = () => cacheModule.readCache(binding.repository, { attentionDir: path.join(dir, 'attention') })?.freed;
+  f.cache = () => cacheModule.readCache(binding.repository, { attentionDir: path.join(dir, 'attention') });
+  f.told = () => f.cache()?.freed;
   f.parent = () => store.read('parent', 1).doc;
   f.docs = () => new Map(outcomes.map(({ issue }) => [issue, store.read('child', issue).doc]));
   f.facts = () => state.boardFacts(f.parent(), f.docs(), { now: clock() });
@@ -291,7 +292,7 @@ test('the list names a task by the mark of the pass that freed it, until somethi
     assert.deepEqual(freed, { at, took: ['task #30: note: the design'] });
     let hours = 0;
     change(f, more => { hours = more; });
-    const list = require(path.join(ROOT, 'skills/github-program-reconciler/scripts/programme-freed-tasks.cjs')).freedTasks(f.parent(), f.docs(), { now: new Date(Date.parse(at) + hours * HOUR).toISOString(), ...state });
+    const list = require(path.join(ROOT, 'skills/github-program-reconciler/scripts/programme-freed-tasks.cjs')).freedTasks(f.parent(), f.docs(), { board: state.boardFacts(f.parent(), f.docs(), { now: Date.parse(at) + hours * HOUR }), taskBand: state.taskBand });
     assert.deepEqual(list, told ? [{ issue: 100, at, took: ['task #30: note: the design'] }] : [], what);
   }
 });
@@ -371,6 +372,82 @@ test('the list of freed tasks: nothing where the cache holds none, or one that d
   cacheModule.writeCache('example.test/app', { complete: true, net: [] }, deps);
   assert.deepEqual(cacheModule.readCache('example.test/app', deps).freed, [{ issue: 5, at, took: ['task #6'] }]);
   for (const bad of ['5', [{ issue: 0, at, took: [] }], [{ issue: 5, took: [] }], [{ issue: 5, at }], [{ issue: 5, at, took: [5] }], [null], { issue: 5, at }]) { write(bad); assert.deepEqual(cacheModule.readCache('example.test/app', deps).freed, [], JSON.stringify(bad)); }
+});
+
+// PR 2493 G2 H2: the list of freed tasks asked the board for a task's status without the times its running chat saved, so a pass
+// that freed a task somebody was at work on ended in an error, hour after hour, and nobody was told of any. Every state a chat can be in: [what, the task as the
+// chat left it, whether its freed task is told]. One that waits for the owner, or is on hold, is no news yet.
+const hash = '1'.repeat(16), at = hours => new Date(epoch + hours * HOUR).toISOString();
+const assigned = doc => state.assignGate(doc, { assignment: `g1-${doc.issue}-b`, role: 'G1', now: at(2) });
+const gated = (gate, doc) => { const next = assigned(doc); return { ...next, gate: { ...next.gate, state: gate } }; };
+const session = (doc, more = {}) => ({ ...doc, private: { ...doc.private, gate_sessions: [{ assignment: `g1-${doc.issue}-b`, role: 'G1', at: at(2), host: 'claude-code', session: 'local_00000000-0000-4000-8000-000000000001', closed_at: null, ...more }] } });
+const journalFile = n => `g1-${n}-b--${hash}.json`;
+const saves = (f, n) => f.store.writeJournal(n, journalFile(n), scripts('programme-checkpoint.cjs').newJournal({ repository: 'example.test/app', issue: n, assignment: `g1-${n}-b`, hash }), {});
+const broken = text => (f, n) => { f.mutate(n, doc => gated('ACTIVE', doc)); saves(f, n); [...f.github.files].find(([file]) => file.endsWith(journalFile(n)))[1].text = text; };
+// GitHub refuses the read of the journal files, or of the whole folder (`part`), until `f.refused` is over.
+const refuses = part => (f, n) => { f.mutate(n, doc => gated('ACTIVE', doc)); saves(f, n); f.refused = true;
+  f.github.intercept(call => (f.refused && (call.path === 'graphql' ? /journal/i.test(call.body?.query || '') : call.path.split('?')[0].endsWith(part(n))) ? { status: 502, json: {} } : undefined)); };
+const CHATS = [
+  ['none', () => {}, true],
+  ['assigned', (f, n) => f.mutate(n, assigned), true],
+  ['assigned, its chat noted', (f, n) => f.mutate(n, doc => session(assigned(doc))), true],
+  ['active, its journal saved', (f, n) => { f.mutate(n, doc => gated('ACTIVE', doc)); saves(f, n); }, true],
+  ['active, its journal missing', (f, n) => f.mutate(n, doc => gated('ACTIVE', doc)), true],
+  ['active, its journal cut short', broken('{"schema":'), true], ['active, its journal of another shape', broken('{"schema":"x"}'), true],
+  ['active, its journal file refused', refuses(journalFile), true],
+  ['submitted', (f, n) => f.mutate(n, doc => gated('SUBMITTED', doc)), true],
+  ['waiting for the owner', (f, n) => f.mutate(n, doc => gated('WAITING_OWNER', doc)), false],
+  ['at work, the task on hold', (f, n) => f.mutate(n, doc => ({ ...gated('ACTIVE', doc), lifecycle: 'HOLD' })), false],
+  ['stopped', (f, n) => { f.mutate(n, assigned); f.mutate(n, doc => state.interruptGate(doc, { reason: 'stopped' })); }, true],
+  ['closed', (f, n) => f.mutate(n, doc => session(gated('ACTIVE', doc), { closed_at: at(3) })), true],
+];
+// What task 100 waits for, #30 in each: alone, noted, for a row and for the owner test.
+const FORMS = ['task #30', 'task #30: note: the design', 'task #30 holds row 1', 'task #30 holds the owner test: note: the design'];
+// Three tasks wait for #30, a chat is on the first, and #30 closes. `elsewhere`: a pass that keeps no list here frees them first.
+function threeFreed(chat, form, elsewhere) {
+  const f = fixture({ 100: { started: true, list: [form] }, 101: { started: true, list: ['task #30'] }, 102: { started: false, list: ['task #30'] } });
+  f.settle();
+  chat(f, 100);
+  const steps = [];
+  const step = (argv, attention) => { let result; try { result = f.refresh({ requestCap: 3000, ...(argv ? { argv } : {}) }); } catch (error) { result = error.message; } steps.push(result); return attention; };
+  step();
+  const before = f.cache().as_of;
+  f.close(30);
+  if (elsewhere) f.hour();
+  step(); step(['attention', '--json']);
+  return { f, steps, before, left: [100, 101, 102].map(n => f.left(n).length), told: (f.told() || []).map(({ issue, took }) => [issue, took]), moved: f.cache().as_of > before };
+}
+
+test('red-first (PR 2493 G2 H2): three tasks freed while a chat works on one of them: refresh and attention end well, and all three are told once, as one list', () => {
+  const { f, steps, left, told, moved } = threeFreed(CHATS.find(([what]) => what === 'active, its journal saved')[1], FORMS[2]);
+  assert.deepEqual([steps, left, moved], [[0, 0, 0], [0, 0, 0], true], 'each command ends well, all three are freed, and the cache is this hour\'s');
+  assert.deepEqual(told, [[100, [FORMS[2]]], [101, ['task #30']], [102, ['task #30']]]);
+  // The same marks at the next pass, and once the chat has ended: nobody is told again.
+  const first = f.told();
+  f.refresh();
+  f.mutate(100, doc => state.interruptGate(doc, { reason: 'stopped' }));
+  f.refresh();
+  assert.deepEqual(f.told(), first);
+});
+
+test('break list: whatever the chats on freed tasks are at, and whatever became of their journals, no command stops, a bad journal is named and every task that can go on is told', () => {
+  const issues = CHATS.map((_, i) => 100 + i), here = (list, want) => issues.filter((_, i) => want(list[i]));
+  const f = fixture(Object.fromEntries(issues.map((n, i) => [n, { started: true, list: [FORMS[i % FORMS.length]] }])));
+  f.settle();
+  CHATS.forEach(([, chat], i) => chat(f, issues[i]));
+  f.close(30);
+  assert.deepEqual([f.refresh({ requestCap: 3000 }), f.refresh({ argv: ['attention', '--json'] })], [0, 0], f.output);
+  assert.deepEqual([issues.filter(n => f.left(n).length), f.told().map(({ issue }) => issue)], [[], here(CHATS, ([, , own]) => own)]);
+  assert.deepEqual(f.open('JOURNAL_INVALID'), here(CHATS, ([what]) => /cut short|another shape|file refused/.test(what)));
+});
+
+test('a chat\'s journal folder that GitHub refuses: no pass goes by half a read, `attention` keeps the list it had, and a plain retry frees and tells all', () => {
+  const { f, steps, left, told } = threeFreed(refuses(n => `/journal/issue-${n}`), FORMS[1]);
+  assert.match(steps[1], /journal\/issue-100 failed \(502\)/);
+  assert.deepEqual([steps[2], left, told, f.cache().lanes_unknown], [0, [1, 1, 1], [], 'GH_FAILED']);
+  f.refused = false;
+  f.settle();
+  assert.deepEqual([f.left(100), f.told().map(({ issue }) => issue)], [[], [100, 101, 102]]);
 });
 
 // The break list: every place in the change that lets a blocker go or keeps it, each with inputs that come close. `want` was

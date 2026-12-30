@@ -8,7 +8,7 @@
 // `helpers` are programme-state.cjs's exports (passed in, not required back).
 
 const { checkBlocker, endsItself } = require('./programme-blockers.cjs');
-const { STATUS: { UNBLOCKED, NEXT_UP } } = require('./programme-queue-numbers.cjs');
+const { STATUS: { IN_PROGRESS, UNBLOCKED, NEXT_UP } } = require('./programme-queue-numbers.cjs');
 const { compareVersions } = require('../../../repo/scripts/toolkit-version.cjs');
 
 // How long after it was freed a task nobody started is still told to a chat that has not heard it.
@@ -65,12 +65,14 @@ function markOf(doc) {
   return Number.isFinite(Date.parse(at)) && at === doc.private.blockers_at && Array.isArray(took) && took.length && took.every(endsItself) ? { at, took } : null;
 }
 
-// The tasks a pass freed in the last TELL_MS that a lane can take now, with the texts that went: [{ issue, at, took }], lowest
-// first. One that still waits, is worked on, on hold or finished is no news.
-function freedTasks(parent, docs, { now, boardFacts, taskBand }) {
-  const facts = boardFacts(parent, docs, { now });
+// The tasks a pass freed in the last TELL_MS that can go on now, with the texts that went: [{ issue, at, took }], lowest first: one
+// a lane can take, or one with work in progress. One that still waits, is on hold or finished is no news. `board` holds the board's
+// facts with the running chats' journal times (programme-state.cjs BoardFactsReader): without them the status of a task at work
+// cannot be read (PR 2493 G2 H2).
+function freedTasks(parent, docs, { board, taskBand }) {
+  const news = ({ status, held }) => [UNBLOCKED, NEXT_UP].includes(status) || (status === IN_PROGRESS && !held);
   return parent.outcomes.map(outcome => ({ outcome, doc: docs.get(outcome.issue), mark: markOf(docs.get(outcome.issue)) }))
-    .filter(({ outcome, doc, mark }) => mark && Date.parse(now) - Date.parse(mark.at) < TELL_MS && [UNBLOCKED, NEXT_UP].includes(taskBand(outcome, doc, facts).status))
+    .filter(({ outcome, doc, mark }) => mark && board.now - Date.parse(mark.at) < TELL_MS && news(taskBand(outcome, doc, board)))
     .map(({ outcome, mark }) => ({ issue: outcome.issue, ...mark })).sort((a, b) => a.issue - b.issue);
 }
 
