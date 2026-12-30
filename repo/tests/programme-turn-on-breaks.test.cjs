@@ -16,6 +16,7 @@ const fate = (fx, report, issue = 380) => [fx.stateOf(issue) === 'open' ? `reope
   ...(said(report, 'GOVERNANCE_START_UNREAD') ? [`unread said ${said(report, 'GOVERNANCE_START_UNREAD')}`] : [])].join(', ');
 const once = (close, versions) => { const fx = closedTasks({ 380: close }, versions); return fate(fx, fx.pass()); };
 const history = answer => fx => fx.github.intercept(call => (call.path === 'graphql' && call.body.query.includes('programmeFileHistory') && fx.failing !== false ? answer : undefined));
+const secondPage = (fx, answer) => fx.github.intercept(call => (call.path === 'graphql' && call.body.query.includes('programmeFileHistory') && call.body.variables.after ? answer : undefined));
 const refused = history({ status: 502, json: { message: 'Bad gateway' } });
 const OFF_ON = [{ pr: 300, at: at(ON, -48) }, { pr: 301, at: at(ON, -24), on: false }, { pr: 302, at: ON }];
 const PUSHED = [{ root: true, on: false, at: at(ON, -999) }, { at: ON }];
@@ -52,7 +53,8 @@ const TABLE = {
     ['governance on from the first commit', () => once(at(ON, 1), [{ root: true, at: ON }]), 'reopened, 1 notice'],
     ['a second, older one listed in the same pass', () => { const fx = closedTasks({ 316: at(ON, -99), 380: at(ON, 1) }); return fate(fx, fx.pass()); }, 'reopened, 1 notice'],
     ['closed after a pass kept the time', () => { const fx = old({ 380: at(ON, -1) }); close(fx, 380, at(ON, 3)); return fate(fx, fx.pass()); }, 'reopened, 1 notice'],
-    ['closed after a pass kept the time of a direct push', () => { const fx = old({ 380: at(ON, -1) }, PUSHED); close(fx, 380, new Date(fx.github.clock + HOUR).toISOString()); return fate(fx, fx.pass()); }, 'reopened, 1 notice'],
+    ['closed an hour after a pass kept the time of a direct push, read two hours after it', () => { const fx = old({ 380: at(ON, -1) }, PUSHED), kept = Date.parse(fx.kept().at); close(fx, 380, new Date(kept + HOUR).toISOString()); fx.github.clock = kept + 2 * HOUR; return fate(fx, fx.pass()); }, 'reopened, 1 notice'],
+    ['closed between the turn-on and two rewrites, one version a page', () => { const fx = closedTasks({ 380: at(ON, 1) }, [{ pr: 300, at: ON }, { pr: 301, at: at(ON, 5) }, { pr: 302, at: at(ON, 9) }]); fx.github.programmePage = 1; return fate(fx, fx.pass()); }, 'reopened, 1 notice'],
     ['a kept time nobody can read', () => { const fx = closedTasks({ 380: at(ON, 1) }); fx.keep({ at: 'soon', commit: 'x' }); return fate(fx, fx.pass()); }, 'reopened, 1 notice'],
   ],
   'a task is called newer than governance': [
@@ -65,7 +67,8 @@ const TABLE = {
     }, 'closed, listed'],
     ['turned off by an old branch that merged late', () => once(at(ON, -5), [{ pr: 301, at: at(ON, -24), on: false, committed: at(ON, -99) }, { pr: 300, at: at(ON, -48) }, { pr: 302, at: ON }]), 'closed, listed'],
     ['the file deleted and put back', () => once(at(ON, -5), [{ pr: 300, at: at(ON, -48) }, { pr: 301, at: at(ON, -24), text: null }, { pr: 302, at: ON }]), 'closed, listed'],
-    ['the turn-off on a later page of the history', () => { const fx = closedTasks({ 380: at(ON, -5) }, OFF_ON); fx.github.programmePage = 1; return fate(fx, fx.pass()); }, 'closed, listed'],
+    ['turned off by a merge whose own branch had it on', () => once(at(ON, -5), [{ pr: 300, at: at(ON, -48) }, { pr: 301, at: at(ON, -24), merged: false }, { pr: 302, at: ON }]), 'closed, listed'],
+    ['on from a first commit older than the repository', () => { const fx = closedTasks({ 380: at(ON, 1) }, [{ root: true, at: ON }]); fx.github.programmeCreatedAt = at(ON, 5); return fate(fx, fx.pass()); }, 'closed, listed'],
     ['turned on by a push with no pull request', () => once(at(ON, 1), PUSHED), 'closed, listed'],
     ['turned on by a pull request into another branch', () => once(at(ON, 1), [{ root: true, on: false, at: at(ON, -999) }, { pr: 300, at: ON, base: 'next' }]), 'closed, listed'],
   ],
@@ -75,6 +78,7 @@ const TABLE = {
     ['refused, then read by the next pass', () => { const fx = closedTasks({ 380: at(ON, 1) }); refused(fx); fx.pass(); fx.failing = false; return fate(fx, fx.pass()); }, 'reopened, 1 notice'],
     ['refused after the time was kept', () => { const fx = old({ 380: at(ON, -1) }); close(fx, 380, at(ON, 3)); refused(fx); return fate(fx, fx.pass()); }, 'closed, listed, unread said 1'],
     ['an answer with no history', () => { const fx = closedTasks({ 380: at(ON, 1) }); history({ status: 200, json: { data: { repository: null } } })(fx); return fate(fx, fx.pass()); }, 'closed, listed, unread said 1'],
+    ['a second page with no history', () => { const fx = closedTasks({ 380: at(ON, 1) }, [{ pr: 300, at: ON }, { pr: 301, at: at(ON, 5) }]); fx.github.programmePage = 1; secondPage(fx, { status: 200, json: { data: { repository: null } } }); return fate(fx, fx.pass()); }, 'closed, listed, unread said 1'],
     ['a default branch that says off', () => once(at(ON, 1), [{ pr: 300, at: ON }, { pr: 301, at: at(ON, 5), on: false }]), 'closed, listed, unread said 1'],
     ['no version at all', () => once(at(ON, 1), []), 'closed, listed, unread said 1'],
   ],
@@ -123,6 +127,7 @@ const TABLE = {
     ['its sweep last ended well over a day ago', () => local({ at: at(NOW, -200), last: at(NOW, -25) }), '0 posted, stuck said, rows on the page'],
     ['it was set up over a day ago and no sweep ended well', () => local({ at: at(NOW, -25), last: null }), '0 posted, stuck said, rows on the page'],
     ['its only good run was on another branch', () => local({ at: at(NOW, -25), last: at(NOW, -1) }, f => { f.github.sweepApp.runs[0].head_branch = 'try'; }), '0 posted, stuck said, rows on the page'],
+    ['its last good run over a day ago, and a red one since', () => local({ at: at(NOW, -200), last: at(NOW, -25) }, f => { f.github.sweepApp.runs.unshift({ id: 2, conclusion: 'failure', updated_at: at(NOW, -1) }); }), '0 posted, stuck said, rows on the page'],
     ['its runs not readable', () => local(SET, failing('actions/workflows/')), '0 posted, unread said 1, rows on the page'],
     ['a page it wrote, and it is gone since', () => { const f = written({ variable: false, secret: false }); return archive(f, f.local()); }, '1 posted, stuck said'],
     ['a page it wrote, and its state not readable', () => { const f = written(); failing('actions/secrets')(f); return archive(f, f.local()); }, '1 posted, unread said 1'],

@@ -10,11 +10,12 @@ const { BOT, NOW, ON, at, closedTasks, newPage, state } = require('./support/pro
 
 test('row 91: a task closed before governance was turned on is listed and stays closed; one closed after reopens', () => {
   const fx = closedTasks({ 316: at(ON, -24 * 30), 375: at(ON, -1), 380: at(ON, 1) });
-  fx.pass();
+  const { findings } = fx.pass();
   for (const issue of [316, 375]) {
     assert.equal(fx.stateOf(issue), 'closed', `#${issue} closed before the turn-on stays closed`);
     assert.equal(fx.notices(issue), 0, `#${issue} gets no reopen notice`);
     assert.ok(fx.listed(issue), `#${issue} is listed for the controller`);
+    assert.match(findings.find(entry => entry.code === 'CLOSED_ROWS_UNTICKED' && entry.issue === issue).detail, /checkbox row\(s\) unticked; closed before .*, so it is not reopened: tick its rows, or settle it with dispose and a reason$/, 'and its finding says why it stays closed');
   }
   assert.equal(fx.stateOf(380), 'open', 'a task closed after the turn-on still reopens');
   assert.equal(fx.notices(380), 1);

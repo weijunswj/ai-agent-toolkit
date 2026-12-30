@@ -86,12 +86,14 @@ class FakeGitHub {
   tick() { this.clock += 1000; return new Date(this.clock).toISOString(); }
 
   // One version of the programme file on the default branch: governance `on` or off, or the file's own `text` (null for
-  // a deleted file). `at` is when it landed; `pr` the pull request that merged it, whose commit is an hour older; without
-  // one it was pushed directly, on top of another commit unless `root`.
-  addProgrammeVersion({ at = this.tick(), on = true, pr = null, root = false, committed = null, base = this.branch, text } = {}) {
+  // a deleted file). `at` is when its pull request `pr` merged it into `base`, its commit an hour older; without one it
+  // was pushed directly, on top of another commit unless `root`. `landed` is when it reached the default branch, and
+  // `merged` whether the merge has governance on, where these differ.
+  addProgrammeVersion({ at = this.tick(), on = true, pr = null, root = false, committed = null, base = this.branch, landed = at, merged = null, text } = {}) {
     const oid = crypto.createHash('sha1').update(`programme-version-${this.programmeVersions.length}`).digest('hex');
-    const words = text === undefined ? JSON.stringify({ schema: 'toolkit.programme-binding.v2', repository: this.repository, governance: on ? 'enabled' : 'disabled' }) : text;
-    this.programmeVersions.push({ oid, at, pr, root, base, text: words, committed: committed || (pr ? new Date(Date.parse(at) - 3600 * 1000).toISOString() : at) });
+    const binding = enabled => JSON.stringify({ schema: 'toolkit.programme-binding.v2', repository: this.repository, governance: enabled ? 'enabled' : 'disabled' });
+    const words = text === undefined ? binding(on) : text;
+    this.programmeVersions.push({ oid, at, pr, root, base, landed, text: words, merged: merged === null ? words : binding(merged), committed: committed || (pr ? new Date(Date.parse(at) - 3600 * 1000).toISOString() : at) });
     return oid;
   }
 
@@ -107,7 +109,7 @@ class FakeGitHub {
     if (rest === 'contents/.github/workflows/toolkit-programme-sweep.yml') return this.sweepApp.file ? ok(200, { sha: 'a'.repeat(40), encoding: 'base64', content: '' }) : ok(404, { message: 'Not Found' });
     const named = /^actions\/(organization-)?(variables|secrets)$/.exec(rest);
     if (named) return named[1] && this.repos.get(this.repository.toLowerCase()).owner.type !== 'Organization' ? ok(422, { message: 'Validation Failed' }) : list(named[2], (named[1] ? this.sweepApp.organization : this.sweepApp)[named[2]]);
-    if (rest === 'actions/workflows/toolkit-programme-sweep.yml/runs') return this.sweepApp.file ? list('workflow_runs', this.sweepApp.runs.filter(run => !params.get('branch') || (run.head_branch || this.branch) === params.get('branch'))) : ok(404, { message: 'Not Found' });
+    if (rest === 'actions/workflows/toolkit-programme-sweep.yml/runs') return this.sweepApp.file ? list('workflow_runs', this.sweepApp.runs.filter(run => (!params.get('branch') || (run.head_branch || this.branch) === params.get('branch')) && (!params.get('status') || run.conclusion === params.get('status')))) : ok(404, { message: 'Not Found' });
     return null;
   }
 
@@ -552,8 +554,8 @@ class FakeGitHub {
       const rows = [...this.programmeVersions].reverse();
       const file = text => (text === null ? null : { object: { text } });
       const nodes = rows.slice(from, from + size).map(row => ({ oid: row.oid, committedDate: row.committed, parents: { totalCount: row.root ? 0 : 1 }, file: file(row.text),
-        associatedPullRequests: { totalCount: row.pr ? 1 : 0, nodes: row.pr ? [{ number: row.pr, mergedAt: row.at, baseRefName: row.base, mergeCommit: { oid: row.oid, file: file(row.text) } }] : [] } }));
-      return ok(200, { data: { repository: { createdAt: '2025-12-31T00:00:00.000Z', defaultBranchRef: { name: this.branch, target: { history: { pageInfo: { hasNextPage: from + size < rows.length, endCursor: String(from + size) }, nodes } } } } } });
+        associatedPullRequests: { totalCount: row.pr ? 1 : 0, nodes: row.pr ? [{ number: row.pr, mergedAt: row.at, baseRefName: row.base, mergeCommit: { oid: row.oid, file: file(row.merged) } }] : [] } }));
+      return ok(200, { data: { repository: { createdAt: this.programmeCreatedAt || '2025-12-31T00:00:00.000Z', defaultBranchRef: { name: this.branch, target: { history: { pageInfo: { hasNextPage: from + size < rows.length, endCursor: String(from + size) }, nodes } } } } } });
     }
     // A takeover's branch read: `branches` ([{ name, head, at, prs }], as a test sets them) and each open pull request's,
     // the commits GitHub has (`heldCommits`, and every head it shows), `branchTotal` when it holds more than it lists.
