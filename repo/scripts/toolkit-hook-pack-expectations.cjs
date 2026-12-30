@@ -144,16 +144,20 @@ function expectationChanges(baseRows, headRows, registry = null) {
 // file is no change either.
 const BOOKKEEPING = new Set(['status', 'known_bad_on', 'lane', 'added', 'issue']);
 
-// The rows a pull request body explains: each line under a "Pack changes" heading that names a row
-// id followed by a reason.
+// The lines under a pull request body's "Pack changes" heading, up to the next heading.
+function packLines(body) {
+  const lines = String(body || '').replace(/\r\n/g, '\n').split('\n').map(line => line.trim());
+  const start = lines.findIndex(line => /^#{1,6}\s*Pack changes$/i.test(line));
+  const rest = start === -1 ? [] : lines.slice(start + 1);
+  const end = rest.findIndex(line => /^#{1,6}\s/.test(line));
+  return end === -1 ? rest : rest.slice(0, end);
+}
+
+// The rows a pull request body explains: each of those lines that names a row id followed by a reason.
 function explainedRows(body) {
-  const lines = String(body || '').replace(/\r\n/g, '\n').split('\n');
-  const start = lines.findIndex(line => /^#{1,6}\s*Pack changes\s*$/i.test(line.trim()));
-  if (start === -1) return new Map();
   const explained = new Map();
-  for (const line of lines.slice(start + 1)) {
-    if (/^#{1,6}\s/.test(line.trim())) break;
-    const match = /^\s*[-*]?\s*`?([A-Z][A-Za-z0-9._-]*)`?\s*[:\u2013-]\s*(\S.*)$/.exec(line);
+  for (const line of packLines(body)) {
+    const match = /^\s*[-*]?\s*`?([A-Z][A-Za-z0-9._-]*)`?\s*[:\u2013-]\s*(\S[^]*)/.exec(line);
     if (match) explained.set(match[1], match[2]);
   }
   return explained;
@@ -192,14 +196,6 @@ function decidedRows(files, baseRows, headRows, changes) {
   return { explained, problems };
 }
 
-// The changed rows in words, and how many of them nothing explains: { text, missing }.
-function changesReport(changes, explained, enforce) {
-  const lines = changes.map(({ id, change }) => `${explained.has(id) ? 'explained' : 'UNEXPLAINED'} ${id}: ${change}`);
-  const missing = changes.filter(({ id }) => !explained.has(id)).length;
-  if (missing) lines.push(enforce ? 'Add a line for each row above under a "## Pack changes" heading in the pull request body: `<row id>: <why it changed>`.' : 'Outside a pull request these are only listed; a pull request must explain each under a "Pack changes" heading.');
-  return { text: `${lines.join('\n')}\n`, missing };
-}
-
 // What is wrong with the owner message in a hook's answer (readAnswer) on `host`, or nothing: each line must name an owner step of
 // that host's hook route (toolkit-<host>-hook-route.cjs ownerFault), whichever file printed it (INT-TK421-1733). A
 // host with no route of its own is not checked.
@@ -210,4 +206,4 @@ function ownerMessageProblems(host, name, output) {
   return line === null ? [] : [`${name} showed the owner a message that names no owner step: ${String(line).slice(0, 160)}`];
 }
 
-module.exports = Object.freeze({ buildStamp, ownerMessageProblems, contextProblems, failedHookProblem, howOf, refusedForTime, unheardHooks, expectErrors, expectationChanges, addedDecisions, decidedRows, changesReport, explainedRows, fillPins, pinValue });
+module.exports = Object.freeze({ buildStamp, ownerMessageProblems, contextProblems, failedHookProblem, howOf, refusedForTime, unheardHooks, expectErrors, expectationChanges, addedDecisions, decidedRows, explainedRows, fillPins, packLines, pinValue });
