@@ -69,7 +69,7 @@ test('a train asks for what was said on an open one its member was built on, in 
   const said = name => { asks(s, /#3: its description or a review marks it "Always ask: Who can sign in"/, name); const answer = land(s); assert.deepEqual([answer.silent, /#3: its description or a review marks it/.test(answer.text)], [false, true], `${name}, land: ${answer.text}`); };
   set(moved);
   said('it moved on');
-  set(commit(s.f, s.base, { 'low.js': 'low\n' }));
+  set(commit(s.f, s.base, { 'low.js': 'low\n', 'more.js': 'x\n' }));
   said('it was rebased');
   set(GONE);
   asks(s, /#3: .*whether its work lands here could not be read/, 'not in this folder');

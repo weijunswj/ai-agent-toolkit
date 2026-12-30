@@ -483,6 +483,12 @@ function packChanges(body) {
   return out;
 }
 
+// A review by another account that failed `pull` and that nothing answered (owner-ask.cjs failedByOther), as { why }, or { unread }
+// where nobody could read whether its author can write here: an outsider's never holds the landing, so find only names it.
+function failedReview(pull, facts, account) {
+  return unreadAsSkip(() => ({ why: failedByOther(facts.comments(pull.number), pull.head.sha, account, (one, later) => facts.older(one, later)) }), unread => ({ unread }));
+}
+
 // Why the pull request cannot board (`skip`; `alone` when it never will, because it lands by itself whatever
 // else is ready; `unread` when this computer could not read what decides it), or a manifest member.
 function judge(pull, facts, { required, producers, branch, held, tiers, registry, account, kinds }) {
@@ -503,7 +509,7 @@ function judge(pull, facts, { required, producers, branch, held, tiers, registry
   if (verdict && verdict.verdict !== 'PASS' && !verdict.carry) return { skip: `its newest verdict for ${head.slice(0, 12)} is FAIL` };
   // Under an always-ask list the list's own rule says so, and the owner may still say yes. The list is read only for one that
   // was failed: the merge hold judges every open pull request, and no other needs that read to answer.
-  const other = failedByOther(facts.comments(pull.number), head, account, (one, later) => facts.older(one, later));
+  const { why: other } = failedReview(pull, facts, account);
   if (other && !kinds.listed) return { skip: other };
   // The round cap (review-cap.cjs): the verdict's counts and findings block decide a fix owed, rows owed
   // or a landing, the same rule the sweep's boarding read applies.
@@ -1132,7 +1138,9 @@ function find(cwd, options, maxMembers) {
   const empty = survey.kinds.emptyEntries();
   const notes = empty === null ? ['whether each always-ask entry still covers a file could not be read here: run git fetch origin, then find again'] : empty.map(words => `"${words}" on the always-ask list covers no file on the default branch any more, so only its words still ask: propose the list again with its paths corrected`);
   const mixed = survey.mixedTrains();
-  if (mixed.length) answer.next = [...answer.next, ...mixed];
+  const untold = survey.kinds.listed ? [] : ready.map(({ pr }) => [pr, failedReview(survey.pulls.find(pull => pull.number === pr), survey.facts, survey.account).unread])
+    .filter(([, unread]) => unread).map(([pr, unread]) => `another account failed #${pr}, which reads ready all the same: ${unread}`);
+  if (mixed.length || untold.length) answer.next = [...answer.next, ...mixed, ...untold];
   return { ...answer, ...(asks.length ? { asks } : {}), ...(notes.length ? { list_notes: notes } : {}) };
 }
 function planned(cwd, options, { repository, survey, ready }) {

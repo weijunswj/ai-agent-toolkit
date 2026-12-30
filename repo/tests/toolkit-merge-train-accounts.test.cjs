@@ -90,7 +90,7 @@ test('find: a teammate\'s ready pull request is left alone, with or without Tool
 
 // The failure this prevents: a failed review of the very head that would land, said by no command. Red before: with no
 // always-ask list every one of the held ones was ready. Each place that takes a failed review as answered, or as nobody's, has
-// inputs that must still hold: a plain one, a second behind an answered one, one of an older commit, and its read failing.
+// inputs that must still hold: a plain one, a second behind an answered one, one of an older commit, and one behind an author nobody could read. That author's own is named, and holds nothing.
 // With a list it is named as one that asks: toolkit-landing-kinds.test.cjs.
 test('find: ours that a teammate failed is not ready until a later review answers it', t => {
   const f = fixture(t);
@@ -105,6 +105,7 @@ test('find: ours that a teammate failed is not ready until a later review answer
     6: [failed(10), ours(20, { head: OLD })],
     7: [failed(10), ours(20, { head: OLD })],
     8: [failed(10)],
+    9: [ours(10), failed(20, 'nobody-knows', { association: 'NONE' }), failed(21)],
     // Answered, or said by one who cannot write here.
     11: [failed(10), ours(20)],
     12: [failed(10, MATE, { head: OLD }), ours(20)],
@@ -114,9 +115,9 @@ test('find: ours that a teammate failed is not ready until a later review answer
   const ready = Object.entries(said).map(([number, comments]) => ({ pull: pull(Number(number)), comments: comments.map(make => make(Number(number))) }));
   const facts = { permissions: { 'may-write': 'write', 'may-read': 'read' }, api: { [`repos/example/repo/compare/${OLD}...${sha(6)}`]: { status: 'ahead' } } };
   const { result } = find(f, live(f, { ready, files: { 8: ['notes.md'] }, more: facts }));
-  for (const [number, by] of [[2, MATE], [3, 'teammate-3'], [4, 'may-write'], [6, MATE], [7, MATE], [8, MATE]]) assert.equal(reason(result, number), `#${number}: ${by} failed it at ${sha(number).slice(0, 7)}, and no later review answers that`);
-  assert.match(reason(result, 5), /Whether the author of .* can write to this repository could not be read/);
-  assert.deepEqual(result.ready, ['#1', '#11', '#12', '#13', '#14']);
+  for (const [number, by] of [[2, MATE], [3, 'teammate-3'], [4, 'may-write'], [6, MATE], [7, MATE], [8, MATE], [9, MATE]]) assert.equal(reason(result, number), `#${number}: ${by} failed it at ${sha(number).slice(0, 7)}, and no later review answers that`);
+  assert.deepEqual(result.ready, ['#1', '#5', '#11', '#12', '#13', '#14']);
+  assert.deepEqual(result.next.filter(line => /could not be read/.test(line)).map(line => /^another account failed (#\d+), which reads ready all the same: Whether the author of /.exec(line)?.[1]), ['#5']);
 });
 
 test('find: our pull request whose only PASS a teammate wrote is not ready; an Ejected line from a teammate never closes our train', t => {

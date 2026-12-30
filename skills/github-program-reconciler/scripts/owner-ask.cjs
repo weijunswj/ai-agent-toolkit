@@ -24,7 +24,7 @@
 const { VERDICT, carryFloor, movedPast, newestVerdict, verdictFor } = require('./g2-verdict.cjs');
 const { asDrawn, withoutComments } = require('./github-page.cjs');
 const { commentAuthor } = require('./own-account.cjs');
-const { counted, writes } = require('./writer-standing.cjs');
+const { standing, counted, writes } = require('./writer-standing.cjs');
 
 const LIST_FILE = '.github/toolkit-programme.json';
 const LIST_KEY = 'task_prs.ask_owner';
@@ -305,7 +305,9 @@ function failedByOther(comments, head, account, older) {
   const later = (passed, failed) => passed === failed || (older(passed, failed) === false && (older(failed, passed) === true || older(passed, head) === true));
   const answered = fail => verdicts.some(({ comment, by, match }) => match[1] === 'PASS' && (account.wrote(comment) || by === fail.by)
     && Date.parse(comment.created_at) > Date.parse(fail.comment.updated_at || fail.comment.created_at) && (match[2] === head || (fail.match[2] !== head && later(match[2], fail.match[2]))));
-  const open = verdicts.find(entry => entry.match[1] === 'FAIL' && !account.wrote(entry.comment) && !answered(entry) && writes(entry.comment));
+  const left = verdicts.filter(entry => entry.match[1] === 'FAIL' && !account.wrote(entry.comment) && !answered(entry));
+  // One who can write here for certain comes before one nobody could read, which stops the reader.
+  const open = left.find(({ comment }) => standing(comment) === 'writer') || left.find(({ comment }) => writes(comment));
   return open ? `${commentAuthor(open.comment)} failed it at ${open.match[2].slice(0, 7)}, and no later review answers that` : null;
 }
 const askLine = words => `Always ask: ${words}`;
