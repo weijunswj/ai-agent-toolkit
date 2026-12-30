@@ -15,9 +15,8 @@ const { dayOf, DATE_DAYS } = require('./programme-row-checks.cjs');
 const { compareVersions } = require('../../../repo/scripts/toolkit-version.cjs');
 
 const DAY_MS = 24 * 60 * 60 * 1000;
-// Work that waits: the next day. A page or a record that is only untidy: a month, so that keeping it is no daily chore.
-const DAY = 1;
-const MONTH = 30;
+// Days: work that waits comes back the next day, a page or a record that is only untidy after a month.
+const DAY = 1, MONTH = 30;
 // A report of something that happened: a new one is raised as new, and the old one is never seen again.
 const REPORT = 'report';
 // About work that is over, so the answer settles it; a later close or merge raises it afresh (FACT_TIME_CODES).
@@ -82,8 +81,7 @@ function wholeProblem({ issue, reason, child, parentIssue, facts }) {
   return found ? null : { why: `no owner record ${record} that names ${tasks} stands on #${parentIssue} or #${issue}; ${form}` };
 }
 
-// The facts of a caller that can read none.
-const nothing = () => undefined;
+const nothing = () => undefined; // the facts of a caller that can read none
 const UNREAD = Object.freeze({ prefix: '', issue: nothing, row: nothing, pr: nothing, version: nothing, ownerSince: nothing, decided: nothing });
 
 // Why this answer is not taken, or null: what the finding's code asks for, and an event that is ahead. `child` is the
@@ -115,8 +113,7 @@ function comesBack(code, reason) {
   return event ? `once ${event.said} is there, if it still stands` : `${own}${[OVER, DAY, MONTH].includes(rule) ? '; to wait for something, open the reason with it, as "pr #12: <why>" or "until 2027-01-15: <why>"' : ''}`;
 }
 
-// The answers one pass brings back. `parent` is the document it read, `docs` its tasks, `facts()` the pass's BlockerFacts
-// and `left(child)` what a task has left (programme-state.cjs taskLeft). Each answer is judged once a pass.
+// The answers one pass brings back, each judged once: `facts()` its BlockerFacts, `left(child)` what a task has left (taskLeft).
 class AnswerReturns {
   constructor({ parent, docs, facts, left, now, running = null }) {
     const priv = parent.private || {};

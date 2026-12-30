@@ -226,11 +226,9 @@ function unblockRead({ root, cache, env, deps, cover, gate = new LiveGate() }) {
 }
 
 // Rows that wait on a person, a reply or a live step, with an owner record or the result of the owner's test posted on their
-// task since they were last checked (#1808 row 392): such a row used to come back a day after its last check, though the
-// word it waited for was there. The attention cache holds the checks (`row_waits`); each task's page and newest comments
-// are read in one request within the deadline the reads above share. Returns as unblockRead does.
-const RECORD_TASKS = 20;
-const RECORD_COMMENTS = 50;
+// task since they were last checked (#1808 row 392), as the attention cache holds the checks (`row_waits`): each task's page
+// and newest comments, read in one request within the deadline the reads above share. Returns as unblockRead does.
+const RECORD_TASKS = 20, RECORD_COMMENTS = 50;
 function recordedRead({ root, cache, env, deps, gate = new LiveGate(), nowMs }) {
   const nothing = { items: [], notes: [], info: [] };
   if (!cache || !Array.isArray(cache.net)) return nothing;
