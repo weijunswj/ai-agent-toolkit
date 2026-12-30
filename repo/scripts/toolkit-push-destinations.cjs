@@ -10,7 +10,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const bindingCache = require('./toolkit-governance-binding.cjs');
 const { validateRemoteIdentity, repositoryIdForCanonicalRemote } = require('./toolkit-repository-identity.cjs');
-const { assignmentOf, githubSlug } = require('./toolkit-shell-call.cjs');
+const { absoluteShellPath, assignmentOf, folderWord, githubSlug, shellPath } = require('./toolkit-shell-call.cjs');
 const { unreadPlace } = require('./toolkit-shell-piped.cjs');
 
 // { gitDir, common } for a repository's git folder `dotGit` (a folder, or a file pointing at one),
@@ -307,51 +307,50 @@ function remoteGroupRefusal(names) {
   };
 }
 
-// Whether a call may be in another folder than the one its moves read as (`lost`): it moved by a value, a pattern or a place nobody can
-// read, or ran something that may move it unseen. Its pushes are then judged in every folder it has been in, and by the branch they name.
+// Where the moves of a call lead, for the folder its pushes run in. A place nobody can tell from the call alone is null, and a push from
+// there is refused: a value the call does not set once to a plain text, a pattern, another user's folder, one under /dev or /proc, a link
+// the call makes, and home where it sets HOME. `parts` are the words of each command of the call.
 const CHANGES = /^(?:let|read|mapfile|readarray|getopts|unset|export|declare|typeset|local|printf|exec|for|select)$/;
-const MOVES_UNSEEN = /^(?:\.|source|eval)$/;
+const UNTOLD = /[$`*?[\]{}]|^~[^\\/]/;
+const BUILT = /^([A-Za-z_]\w*)=(\$\{?[A-Za-z_]\w*\}?[\\/][^$`]*)$/;
+// What the push check writes for a folder that the call makes itself, whose inside nobody can tell.
+const NEW_PLACE = './.';
+const NAMES_MOVE = /=\W*(?:cd|pushd|popd|builtin|command)\b/;
 class PushBearings {
-  #at; #changers; #steady = new Map(); #ever = false; lost = false;
-  // `parts` are the words of each command of one reading of the call, `cwd` the folder it starts in.
-  constructor(parts, cwd, shell) {
-    this.shell = shell; this.#at = PushBearings.#written(cwd);
-    this.#changers = parts.filter(words => CHANGES.test(words[0]) || (/^[A-Za-z_]\w*\+?=/.test(words[0]) && !assignmentOf(words)));
+  #shell; #changers; #built; #lists; #links; #functions; #ownHome;
+  constructor(parts, shell) {
+    this.#shell = shell;
+    this.#changers = parts.filter(words => CHANGES.test(words[0]) || (/^[A-Za-z_]\w*\+?=/.test(words[0]) && (/=\(/.test(words[0]) || !(assignmentOf(words) || BUILT.test(words[0])))));
+    this.#built = new Map(parts.map(words => (words.length === 1 && BUILT.exec(words[0])) || []).map(([, name, value]) => [name, value]));
+    this.#lists = new Map(parts.filter(words => words[0] === 'for' && words[2] === 'in' && !words.slice(3).some(word => UNTOLD.test(word))).map(words => [words[1], words.slice(3)]));
+    this.#links = new Set(parts.filter(words => /^(?:ln|mklink)$/i.test(words[0])).flatMap(words => words.slice(1).map(word => word.split(/[\\/]/).pop())));
+    this.#functions = parts.some(words => words[0] === 'function' || words.some(word => /^\w+\(\)/.test(word)));
+    this.#ownHome = parts.some(words => words.some(word => /^HOME=/.test(word))) || !this.#holds('HOME');
   }
 
-  static #written(folder) { return String(folder).replace(/\\/g, '/').replace(/^([A-Za-z]):/, '/$1'); }
+  // Whether a command gives a move another name, so that no later folder can be told.
+  static renames(words) { return words[0] === 'alias' && words.some(word => NAMES_MOVE.test(word)); }
   // Whether the call gives `name` no other value than one plain assignment, or none.
-  #holds(name) {
-    if (!this.#steady.has(name)) this.#steady.set(name, !this.#changers.some(words => words.some(word => word.includes(name))));
-    return this.#steady.get(name);
+  #holds(name) { return !this.#changers.some(words => words.some(word => word.includes(name))); }
+  // What `word` may stand for, its value read (`$W/x`), through the values that one holds.
+  #places(word, variables, deep = 0) {
+    const [value, name] = /^\$\{?([A-Za-z_]\w*)\}?(?=[\\/]|$)/.exec(word) ?? [];
+    if (!value) return [/^\$[1-9]$/.test(word) && this.#functions ? '.' : folderWord(word, variables, this.#shell)];
+    const rest = word.slice(value.length);
+    if (this.#lists.has(name)) return this.#lists.get(name).map(one => one + rest);
+    if (!this.#holds(name) || ['sh', 'ps'].some(kind => variables.get(`${kind}:${name}`)?.reassigned)) return [word];
+    const read = this.#built.get(name) ?? folderWord(value, variables, this.#shell);
+    return read === value || (read === NEW_PLACE && rest) || deep > 4 ? [word] : this.#places(read + rest, variables, deep + 1);
   }
-  #set(lost) { this.lost = lost; this.#ever ||= lost; }
-
-  // A move to `word` (`~` for a move home), which reads as `folder` with the values `variables`.
-  moves(word, folder, variables) {
-    const name = /^\$\{?(\w+)\}?$/.exec(word)?.[1];
-    const known = (!name || (this.#holds(name) && !['sh', 'ps'].some(kind => variables.get(`${kind}:${name}`)?.reassigned))) && !/[$`*?[{]/.test(folder)
-      && (!folder.startsWith('~') || (/^~(?:[\\/]|$)/.test(folder) && this.#holds('HOME') && !variables.has('sh:HOME')));
-    const written = PushBearings.#written(folder); const full = /^[/~]/.test(written);
-    const at = full ? written : this.#at === null ? null : `${this.#at}/${written}`;
-    const unread = this.shell !== 'powershell' && (unreadPlace(at ?? written) || /^\/+dev\//.test(at ?? written));
-    this.#at = known && !unread && at !== null ? path.posix.normalize(at) : null;
-    this.#set(!known || unread || (!full && this.lost));
+  // The folders that a move to `word` leads to from each of `roots`, with the values `variables`.
+  leads(word, roots, variables) {
+    return this.#places(word, variables).flatMap(place => roots.map(root => {
+      const full = absoluteShellPath(place);
+      if (UNTOLD.test(place) || (this.#ownHome && place.startsWith('~')) || (root === null && !full) || place.split(/[\\/]/).some(part => this.#links.has(part))) return null;
+      const written = [...(full ? [] : [root]), place].join('/').replace(/\\/g, '/').replace(/^([A-Za-z]):/, '/$1');
+      return this.#shell !== 'powershell' && (unreadPlace(written) || /^\/+(?:dev|proc)(?:$|\/(?!cygdrive\/))/.test(written)) ? null : shellPath(root || process.cwd(), place);
+    }));
   }
-  // A move back to a folder the call has been in.
-  returns() { this.#at = null; this.#set(this.#ever); }
-  // Any other command.
-  runs(words) {
-    const [first = '', next = ''] = words;
-    if (MOVES_UNSEEN.test(first) || (this.shell !== 'powershell' && /^["']?[$`]/.test(first) && !/^[+*/%?-]?=/.test(next))) { this.#at = null; this.#set(true); }
-  }
-  // The folders a push may run in, of those it reads as being in and all it has been in.
-  folders(roots, visited) { return this.lost ? [...new Set([...roots, ...visited.filter(root => root !== null)])] : roots; }
-}
-// Whether the words after `git push` name a branch that is a default one by custom, or every branch.
-function namesCommonDefault(args) {
-  const { refspecs, everything } = readPush(args);
-  return everything || refspecs.some(spec => COMMON_DEFAULTS.includes(spec.slice(spec.lastIndexOf(':') + 1).replace(/^\+/, '').replace(/^(?:refs\/)?heads\//, '')));
 }
 
-module.exports = Object.freeze({ PushBearings, PushDestinations, namesCommonDefault, SETTING_NAMES, gitDirs, remoteGroupRefusal });
+module.exports = Object.freeze({ NEW_PLACE, PushBearings, PushDestinations, SETTING_NAMES, gitDirs, remoteGroupRefusal });

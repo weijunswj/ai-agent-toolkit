@@ -19,16 +19,21 @@ const SHELLS = /(?:^|[\\/])(?:r?bash|sh|zsh|d?ash|ksh|fish|pwsh|powershell|cmd|e
 // with, or its last name, tells it, as written and with its path tidied once (`/dev/../dev/fd/0`).
 const INPUT_FILE = /^\/(?:dev\/(?:stdin|fd\/|.*[?*[])|proc\/)|(?:^|\/)stdin$/;
 const inputFile = word => INPUT_FILE.test(word) || (word.includes('/') && INPUT_FILE.test(path.posix.normalize(word)));
-// A place whose text nobody can read before the call runs: a path under /dev or /proc, or one that steps up from a top folder, behind a
-// redirection's sign or an option's too. The input itself (inputFile reads it), what is always empty, and where output goes, is none.
-const UNREAD_PLACE = /^\/(?:dev|proc)\//;
-const KNOWN_PLACE = /^\/dev\/(?:stdin|fd\/0|null|zero|stdout|stderr)$/;
-function unreadPlace(word) {
-  const file = word.replace(/^(?:\d*&?[<>]+|-[\w-]*=)/, ''); if (!file.startsWith('/')) return false;
+// A place whose text nobody can read before the call runs, behind a redirection's sign or an option's too: a numbered input, a link or a
+// wildcard under /dev or /proc, or a path that steps up from a top folder. A relative one is read from `base`, the folder a move wrote out. The
+// input itself (inputFile reads it), and every other device or fact of the computer, is none.
+const UNREAD_PLACE = /^\/(?:dev\/(?:fd(?:\/|$)|[^/]*[*?[{$`])|proc\/(?:.*\/)?(?:fd|cwd|root|exe)(?:\/|$))/i;
+const KNOWN_PLACE = /^\/dev\/fd\/{1,2}[01]$/;
+function unreadPlace(word, base = '') {
+  const given = word.replace(/[\\"']/g, '').replace(/^(?:\d*&?[<>]+|-[\w-]*=|\w+=|-[A-Za-z](?=\/))/, '');
+  if (!given || /\s/.test(given)) return false;
+  // Steps up from a folder nobody wrote out may end at the top.
+  if (!base && /^(?:\.\.\/)+(?:dev\/(?:std|fd)|proc\/)/i.test(given) && /^(?:\.\.\/){3}|\/(?:fd|std\w*)\b/.test(given)) return true;
+  const file = given.startsWith('/') || !base ? given : `${base}/${given}`;
+  if (!file.startsWith('/')) return false;
   let deep = 0;
   for (const step of file.split('/')) { if (step === '..') { deep -= 1; if (deep <= 0) return true; } else if (step && step !== '.') deep += 1; }
-  const tidy = path.posix.normalize(file);
-  return UNREAD_PLACE.test(tidy) && (file.includes('..') || !KNOWN_PLACE.test(tidy));
+  return UNREAD_PLACE.test(path.posix.normalize(file)) && !KNOWN_PLACE.test(file);
 }
 const readsInput = word => /^(?:-.*|\+[A-Za-z]+)$/.test(word) || inputFile(word);
 // What names it to bash, after which every word is an argument of the script: -s, or the file of an input.
@@ -78,7 +83,7 @@ function withoutRedirects(command, words, raw) {
 }
 // The texts here-strings give a command's input (`cat <<< '...'`), of which bash takes the last. PowerShell has none.
 function givenTexts({ words, offsets }, raw, powershell) {
-  return powershell ? [] : words.flatMap((word, at) => (/^0?<<</.test(word) && /[0<]/.test(raw[offsets[at]]) ? [word.replace(/^0?<<</, '') || words[at + 1] || ''] : []));
+  return powershell ? [] : words.flatMap((word, at) => (/^\d*<<</.test(word) && /[\d<]/.test(raw[offsets[at]]) ? [word.replace(/^\d*<<</, '') || words[at + 1] || ''] : []));
 }
 // PowerShell's own command for running a text, which bash has none of (`inBash`, below), and its options: a value is glued on behind a
 // colon, or is the next word of one that takes any. Every other option is a switch, or none it has, and then it runs nothing.
@@ -161,6 +166,13 @@ function pipedScripts(commands, inBash = false) {
   return scripts;
 }
 
+// The texts that here-strings give an input with a number of its own (`exec 3<<< '...'`), where a command of the text reads such an input.
+function numberedScripts(commands) {
+  const all = commands.map(({ words, allWords = words }) => allWords);
+  const texts = all.flatMap(words => words.flatMap((word, at) => (/^\d+<<</.test(word) ? [word.replace(/^\d+<<</, '') || words[at + 1] || ''] : [])));
+  return texts.length && all.some(words => words.some(word => /\/fd\/|^\d*<&\d/.test(word))) ? texts : [];
+}
+
 // The commands of a text read before, in groups of their own (`fed`): the same text run a second time is given an input of its own. Named failure:
 // `sh -c 'cat | (ls; sh)'; echo '...' | sh -c 'cat | (ls; sh)'` passed, since the second group was taken for the first. Those that stand in no
 // other group of the text stand in `around`, the group the text itself runs in.
@@ -198,7 +210,7 @@ function* textsRun(texts, shell, read, { waits = false, inBash = false } = {}) {
       let around = null;
       for (const [at, own] of inOrder(commands || []).entries()) {
         const moved = moves || own.some(command => command.movesTarget);
-        for (const script of [...(at ? [] : scripts), ...pipedScripts(own, inBash && depth === 0), ...watched(own)]) {
+        for (const script of [...(at ? [] : scripts), ...pipedScripts(own, inBash && depth === 0), ...numberedScripts(own), ...watched(own)]) {
           const key = `${moved} ${script}`; if (seen.has(key)) continue;
           around ??= [...outer, ...(commands || [])];
           seen.add(key); queue.push({ text: script, depth: depth + 1, outer: around, moves: moved });

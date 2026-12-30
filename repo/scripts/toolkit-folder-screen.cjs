@@ -47,7 +47,7 @@ const NAMES = /\.ai-agent-toolkit(?![\w-]|\.\w)|(?<!\w)\.ai(?:-(?:a(?:g(?:e(?:n(
 const LOOK = /^(?:ls|dir|find|stat|du|tree|test|\[|pwd|echo|printf|true|which|get-childitem|gci|test-path)(?=\s|$)/i;
 const FILTER = /^(?:head|tail|wc|cut|uniq|tr|grep|sort|select-object|select-string)(?=\s|$)/i;
 const DOES_MORE = /\s-(?:delete|exec|execdir|ok|okdir|fprint\w*|fls|o|-o(?:u(?:t(?:p(?:ut?)?)?)?)?|-com[a-z-]*|ov|outv\w*|pv|pi\w*)(?![\w-])|^printf\s+-v|^sort\s(?:.*\s)?-[a-z]*o|^tree\s(?:.*\s)?-[a-z]*[or]|^(?:find|tree|sort|uniq|printf)\s[^$]*\$|\s@\w|^uniq\s(?:.*\s)?(?!-|\d+(?:\s|$))\S/is;
-const TO_NOWHERE = /\d?>{1,2} *(?:\/dev\/null|\$null|&\d)(?![\w.\/-])/g;
+const TO_NOWHERE = /[\d&]?>{1,2} *(?:\/dev\/null|\$null|&\d)(?![\w.\/-])/g;
 // The other programs that may stand in a line with such a look (a command of the shell itself could move the shell's output, keep
 // what was shown or give a name another meaning), a value that a line sets for itself, and the values it may use beside those.
 const BESIDE = /^(?:cd|git|gh|node|npm|npx|python3?|cat|sed|awk|cut|diff|jq|rg|env|where|date|df|sleep|timeout|basename|dirname|realpath|readlink|base64|sha\d*sum|mkdir|touch|cp|mv|rm|tar|get-content|get-item|write-output|remove-item|copy-item)$/i;

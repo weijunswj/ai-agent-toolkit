@@ -127,17 +127,20 @@ test('a repository that fetched from an address only is not new, and a group tha
 
 // Failure it guards: the hold took a folder it could not place for one with no repository in it, so a push to a default branch
 // after such a move was judged nowhere (#2366). OTHER is a folder with no repository.
-const ASTRAY = ['cd OTHER; cd "$OLDPWD"', 'cd OTHER; cd "$X"', 'cd OTHER; cd $(cat x)', 'cd OTHER; cd *', 'cd /usr; cd ../c/x', 'cd /tmp/a; cd ../../c', 'cd OTHER; . ./f', 'cd OTHER; source f', 'cd OTHER; eval "$X"', 'cd OTHER; $P sub', 'cd OTHER; "${A[@]}"', 'cd /proc/self/cwd', 'cd /dev/fd/3', 'cd /dev/fd/0', 'cd /dev; cd fd/0', 'cd /usr/../c/x',
-  'S=OTHER; let S=5; cd $S', 'S=OTHER; read -aS < x; cd $S', 'S=OTHER; exec {S}>x; cd $S', 'S=OTHER; S=$(cat x); cd "$S"', 'S=a; S=OTHER; cd $S', 'export HOME=OTHER; cd ~', 'export HOME=OTHER; cd', 'X=1; cd OTHER; for S in a b; do cd $S; done'];
-test('red-first (#2366): a push to a default branch after a move Toolkit cannot follow is refused', () => {
+const ASTRAY = ['cd OTHER; cd "$OLDPWD"', 'cd OTHER; cd "$X"', 'cd "$X" &&', 'cd OTHER; cd $(cat x)', 'cd OTHER; cd *', 'cd ../on*;', 'cd ../o[t]her;', 'cd $PWD/../other;', 'cd "\${X:-OTHER}";', 'cd ~-;', 'cd /usr; cd ../c/x', 'cd /tmp/a; cd ../../c', 'cd /proc/self/cwd', 'cd /proc/self/cwd/../a', 'cd /dev/fd/3', 'cd /dev/fd/0', 'cd /dev; cd fd/0', 'cd /usr/../c/x',
+  'S=OTHER; let S=5; cd $S', 'S=OTHER; read -aS < x; cd $S', 'S=OTHER; exec {S}>x; cd $S', 'S=OTHER; S=$(cat x); cd "$S"', 'S=a; S=OTHER; cd $S', 'S=(OTHER); cd "\${S}"', 'printf -v S OTHER; cd $S', 'set -- OTHER; cd $1', 'export HOME=OTHER; cd ~', 'export HOME=OTHER; cd', 'HOME=OTHER; cd', 'HOME=OTHER cd', 'X=1; cd OTHER; for S in a/*; do cd $S; done',
+  'ln -s OTHER l; cd l', 'ln -s OTHER l && cd l/x &&', 'alias g=cd; g OTHER', '\\cd "$X"', 'X=1 cd "$Y"', 'if cd "$X"; then ls; fi', 'pushd "$X"', 'W=$(mktemp -d); cd "$W/x"', 'cd "$(git -C a rev-parse --show-toplevel)" &&'];
+// What main let run before the folder rule read two facts, and must run still: the two everyday forms, a value that the call sets once to a
+// plain text, a plain list, and what may move the folder in a file or a program that nobody reads.
+const FOLLOWED = ['cd "$(git rev-parse --show-toplevel)" &&', 'R=$(git rev-parse --show-toplevel); cd "$R" &&', 'cd $(git rev-parse --show-toplevel)/a;', 'W=$(mktemp -d); cd "$W" &&', 'W=$(mktemp -d -t x.XXX) && cd "$W" &&', 'W=$(pwd); cd a; cd "$W";', 'W=OTHER; cd "$W/a" &&', 'W=OTHER; V=$W/a; cd $V;', 'W=OTHER\ncd "$W"', 'for d in a b; do cd $d; ls; done;', 'ln -s a b; cd OTHER;', 'alias g=ls; g;', 'g() { cd "$1"; }; g a;', 'cd "$HOME/a";', '. ./f;', 'cd OTHER; source f;', 'cd OTHER; $P sub;', 'cd a; cd -;', 'pushd a; popd;', 'cd /tmp;', 'mkdir n && cd n &&'];
+test('red-first (#2366): a push after a move Toolkit cannot follow is refused, whatever it names', () => {
   const repo = checkout(remote('origin', 'real'), { fetched: ['origin'] }); const other = path.join(root, 'other-folder'); fs.mkdirSync(other, { recursive: true });
   const after = (cwd, move, push) => hold.decide({ cwd, tool_name: 'Bash', tool_input: { command: `${move.replaceAll('OTHER', other.replaceAll('\\', '/'))}\n${push}` } },
     { closureGuard: { checkPullRequest: () => ({ status: 'allowed' }) }, host: 'claude', registryOptions: { home: root, userHome: root, stateDirectory: path.join(root, '.ai-agent-toolkit', 'user-state'), testOnly: true }, environment: {} })?.deny || '';
-  const ran = []; for (const move of ASTRAY) for (const push of ['git push origin main', 'git push origin HEAD:main', 'git push --all origin']) for (const cwd of [repo, other]) if (!after(cwd, move, push)) ran.push(`${cwd === repo ? 'repository' : 'no repository'} | ${move} | ${push}`);
-  for (const move of ASTRAY) if (!after(repo, move, 'git push')) ran.push(`repository | ${move} | git push`);
+  const ran = []; for (const move of ASTRAY) for (const push of ['git push origin main', 'git push', 'git push origin feature', 'git push -u origin HEAD']) for (const cwd of [repo, other]) if (!after(cwd, move, push)) ran.push(`${cwd === repo ? 'repository' : 'no repository'} | ${move} | ${push}`);
   assert.deepEqual(ran, []);
-  // A push to another branch, and one whose folder is known, run as before.
-  const held = []; for (const move of ASTRAY) if (!move.includes('eval') && after(repo, move, 'git push origin feature')) held.push(move);
+  // A push whose folder is known, and one that names its own, run as before.
+  const held = []; for (const move of FOLLOWED) for (const push of ['git push origin feature', 'git push -u origin feature']) if (after(repo, move, push)) held.push(`${move} | ${push}`);
   for (const move of ['cd OTHER', 'cd OTHER; cd ../a', 'cd ../other-folder', 'S=OTHER; cd $S', 'S=OTHER; cd "$S"; ls', 'cd "$X"; cd OTHER', 'export A=1; cd ~', 'cd OTHER; read y < f; ls', 'for i in 1 2; do ls; done; cd OTHER']) if (after(repo, move, 'git push origin main')) held.push(move);
   if (after(repo, 'cd "$X"', 'git -C OTHER push origin main'.replace('OTHER', other.replaceAll('\\', '/')))) held.push('git -C');
   assert.deepEqual(held, []);

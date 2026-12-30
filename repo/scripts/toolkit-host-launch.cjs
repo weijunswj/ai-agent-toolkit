@@ -4,7 +4,7 @@
 // refuses one whose text holds the letters merge. The hold hands in how it reads a command (HostLaunches); the text
 // is only ever read, never run. What it does not read is in the hold's Not covered list.
 
-const { CMD_RUNS, RUNNERS, SHELLS, commandWord, lastPart, runsProgram, spellingReadings, textsRun, valueFollows } = require('./toolkit-shell-call.cjs');
+const { CMD_RUNS, RUNNERS, commandWord, lastPart, runsProgram, spellingReadings, textsRun, valueFollows } = require('./toolkit-shell-call.cjs');
 const { unreadPlace } = require('./toolkit-shell-piped.cjs');
 
 // A coding-agent host program: a word whose last path part is exactly claude, claude-code or codex,
@@ -18,6 +18,10 @@ function hostProgram(word) {
   return [given, ...(given.includes('\\') && !given.includes('$') ? spellingReadings(given) : [])]
     .some(one => HOST_PROGRAM.test(one.split(/[\\/]/).pop().replace(/@[^@]*$/, '').replace(/\.(?:exe|cmd|ps1)$/i, '')));
 }
+// The programs that only show or name what stands in a place, and a word the reader gives for a document or a substitution.
+const ONLY_READS = /^(?:cat|head|tail|ls|stat|file|wc|grep|cut|sort|tr|od|test|\[|readlink|realpath|echo|printf|cd|pushd|popd|pwd|true|:|__subst__)$/;
+const READ_FILE = /(?:(?:\b(?:done|fi|esac)|[)}])[ \t]*<[ \t]*|\bxargs\b[^|;&\n]{0,200}?\s(?:-a[ \t]*|--arg-file[= ]))([^\s<>;|&()]+)/g;
+const SPREAD_SCRIPT = /(?:^|[\s;&|(])(?:\.|source|(?:ba|z|da|k)?sh)[ \t][^\n;|&]{0,200}\/(?:dev|proc)\/[^\s"'$]*\{/i;
 // Claude or Codex named as a word anywhere: what a text the readers cannot read in full is held for.
 const HOST_NAMED = /\b(?:claude|codex)\b/i;
 const ASSIGNS = /^[A-Za-z_][A-Za-z0-9_]*=/;
@@ -123,10 +127,9 @@ function startsHost(words, { titles, hosts, folders }, scripts) {
 //   - commandsOf(text, shell, unread, how): those commands, or null; unread.cut is set when part of the text is left unread, and `how`
 //     says which reading of the text it is (textsRun);
 //   - segmentOf(command): its leading assignments and program words, wrappers dropped;
-//   - spelledOut(text): the text as written and with the shell's quote and escape marks dropped;
-//   - namesShell(text): whether the text names a shell, eval or iex outside quoted prose.
+//   - spelledOut(text): the text as written and with the shell's quote and escape marks dropped.
 class HostLaunches {
-  constructor({ commandsOf, segmentOf, spelledOut, namesShell }) { Object.assign(this, { commandsOf, segmentOf, spelledOut, namesShell }); }
+  constructor({ commandsOf, segmentOf, spelledOut }) { Object.assign(this, { commandsOf, segmentOf, spelledOut }); }
 
   // The reader of one call: each reading of a text is made once, when first asked for. `cut` holds the texts it left part of unread.
   reader(shell) {
@@ -158,19 +161,26 @@ class HostLaunches {
     return false;
   }
 
-  // Whether the call has both a shell (or a dot, source or eval) and a place whose text nobody can read (unreadPlace), so what the shell
-  // runs may be any text of the call: { launch, push }, whether that names a host and a git push, or null. The two may stand in
-  // different commands, since a file, a numbered input or a substitution can bring them together.
+  // Whether a program that may run it could take a script from a place nobody can read (unreadPlace): the call names such a place, and not
+  // every program in it only reads. The two may stand in different commands, since a file, a numbered input or a substitution can bring
+  // them together, and what the script says does not count.
   unreadScript(text, shell, read = this.reader(shell), waits = false) {
-    const named = this.spelledOut(text); const launch = named.some(one => HOST_NAMED.test(one)); const push = named.some(one => /\bgit\b/i.test(one) && /\bpush\b/i.test(one));
-    if (!launch && !push) return null;
-    // The reader drops a shell whose script it reads, and the words beside it, so the text is asked first.
-    if (!named.some(one => one.split(/[\s;&|()<>"'`]+/).some(unreadPlace))) return null;
-    if (this.namesShell(text)) return { launch, push };
-    for (const { commands } of textsRun([text], shell, read, { waits })) for (const { words } of commands || []) {
-      if (words.some(word => SHELLS.test(word)) || /^(?:\\?(?:\.|source)$|\/dev\/)/.test(words[0] || '') || unreadPlace(words[0] || '')) return { launch, push };
+    if (!/[\\/]/.test(text)) return false;
+    let place = false; let runs = false; let base = '';
+    for (const { text: one, commands } of textsRun([text], shell, read, { waits })) {
+      // The reader spreads a brace list, and leaves out what stands behind the end of a loop or a group, and the file xargs reads.
+      const spread = /\/(?:dev|proc)\/[^\s"'$]*\{/i.test(one);
+      if (spread && SPREAD_SCRIPT.test(one)) return true;
+      place ||= [...one.matchAll(READ_FILE)].some(([, file]) => unreadPlace(file));
+      for (const { words, allWords = words } of commands || []) {
+        place ||= allWords.some((word, at) => (unreadPlace(word, base) && !(allWords[at - 1] === '-e' && words[0] === 'grep')) || (spread && /^\/+(?:dev|proc)\//i.test(word)));
+        if (/^(?:cd|pushd)$/.test(words[0]) && words[1]) { base = words[1].startsWith('/') ? words[1] : ''; place ||= /^\/+(?:proc|dev\/)|^(?:\.\.\/){3,}(?:proc|dev)(?:\/|$)/i.test(words[1]); }
+        const program = lastPart(words[0] ?? (allWords[0] === 'xargs' ? 'xargs' : ':'));
+        runs ||= !ONLY_READS.test(program);
+      }
+      if (place && runs) return true;
     }
-    return null;
+    return false;
   }
 
   // Whether a script the text prints into a shell (`echo '...' | rbash`) holds a git push, or could not be read. The hold refuses it as one
