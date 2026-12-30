@@ -29,12 +29,11 @@ const path = require('node:path');
 
 const { CLIMBS, globs, within } = require('./toolkit-checkout-exit.cjs');
 const { LineOrder } = require('./toolkit-line-order.cjs');
-const { commentsIn, documentsIn, withEdits } = require('./toolkit-shell-layout.cjs');
+const { LONGEST_LINE, READ, commentsIn, documentsIn, withEdits, withValues } = require('./toolkit-shell-layout.cjs');
 const { shellCommands, shellPath } = require('./toolkit-shell-call.cjs');
 const { SpelledLine } = require('./toolkit-spelled-moves.cjs');
 
 const NAME = '[A-Za-z_]\\w*';
-const READ = new RegExp(`\\$(?:\\{(${NAME})\\}|(${NAME}))`, 'g');
 // What gives a name a value in a text, or counts it up or down.
 const ASSIGNS = String.raw`\s*(?:\+\+|--|(?:[-+*/%&|^]|<<|>>)?=(?![=~]))`;
 const SETS = new RegExp(`^(${NAME})(\\+?)=`);
@@ -313,6 +312,7 @@ const isMissing = error => error.code === 'ENOENT' || error.code === 'ENOTDIR';
 // What to write instead, by what stopped the line. For a move, the guard has its own words (CheckoutExit.instead).
 const INSTEAD = {
   long: 'This line has more loops, commands or moved names than Toolkit follows. Run this instead: the same work in smaller calls.',
+  grown: `This line is too long for Toolkit to follow once its values are put in: one of them grows past ${LONGEST_LINE.toLocaleString('en')} characters. Run this instead: the same work in smaller calls, with shorter values.`,
   many: name => `What stopped it: the items of the list \`${name}\` make more paths in this line than Toolkit looks up. Run this instead: the same command with the item written in it where the list is read, in smaller calls where there are many.`,
   keyed: name => `What stopped it: this line may use an item of the list \`${name}\`, which has keys, as something else than a plain word that Toolkit can place, such as a command or a step up. Run this instead: the same command with the item written in it.`,
   wildcard: (name, list) => (list ? `What stopped it: the list \`${name}\` is made with a wildcard. Run this instead: the same command with the wildcard, or each file, written in it.`
@@ -343,6 +343,8 @@ class UnknownPlaces {
   // Each real path that was looked up, so one line reads it once.
   #reals = new Map();
   #tooMany = false;
+  // Whether a value makes a text longer than LONGEST_LINE. None is put in from there on, and the line is refused.
+  #tooLong = false;
   // How many words values gave to the commands they name.
   #byValues = 0;
   // Whether the line does the same with the items of its lists as with plain words; null until it is asked. And whether
@@ -355,6 +357,10 @@ class UnknownPlaces {
   #lengths = 0;
   // The names with a space in them that each folder which was looked into holds.
   #held = new Map();
+  // The length of the longest text in `#items`.
+  #longestItem = 0;
+  // What the text of a part gives names, found once for all ways that the loops fill it (#2366 row 89).
+  #gives = once(raw => settingsIn(raw, NAME, GIVES));
   // What #through answered no to.
   #asked = new Set();
   // Whether a command may run again after one that stands behind it, and whether the line gives commands of its own a
@@ -478,8 +484,16 @@ class UnknownPlaces {
     return [...line.#scripts].reduce((found, script) => found || UnknownPlaces.in(script, how), read);
   }
 
-  // A word's text with the value of each name in it that the line sets to plain text (its last one), or that `names` gives.
-  #filled({ text, vars }, names = null) { return vars ? text.replace(READ, (whole, braced, plain) => (whole === '$HOME' || whole === '${HOME}' ? '~' : names?.get(braced ?? plain) ?? this.#values.get(braced ?? plain)?.at(-1) ?? whole)) : text; }
+  // A word's text with the value of each name in it that the line sets to plain text (its last one), or that `names` gives; as it
+  // stands where that is too long.
+  #filled({ text, vars }, names = null) { return vars ? this.#put(text, (read, name) => (name === 'HOME' ? '~' : names?.get(name) ?? this.#values.get(name)?.at(-1) ?? read)) : text; }
+
+  // A text with its values put in, or as it stands once one is too long.
+  #put(text, valueOf) {
+    const made = this.#tooLong ? null : withValues(text, valueOf);
+    this.#tooLong ||= made === null;
+    return made ?? text;
+  }
 
   // Each way the loops' lists, and the values the line sets, fill the names that some words read.
   #ways(words) {
@@ -496,7 +510,9 @@ class UnknownPlaces {
     const moves = this.#commands.filter(({ head }) => MOVE.test(head)).map(command => ({ command, to: command.words.slice(1).find(word => !MOVE_OPTION.test(word.text)) }));
     const targets = moves.flatMap(({ to }) => to?.text ?? []);
     const long = () => this.#tooMany && INSTEAD.long;
-    return long() || moves.some(move => this.#lost(move)) || this.#wildcards(targets) || this.#climbsOut() || this.#links(targets) || long() || '';
+    const found = this.#tooLong || long() || moves.some(move => this.#lost(move)) || this.#wildcards(targets) || this.#climbsOut() || this.#links(targets) || long() || '';
+    // An item of a list may be put in only while that is looked for.
+    return this.#tooLong ? INSTEAD.grown : found;
   }
 
   // Whether one move names no folder, a value that is not certain, or a system path that points somewhere else.
@@ -713,7 +729,7 @@ class UnknownPlaces {
       return [{ names: [ARGUMENT], values: [this.#keepsAll ? part.raw : (part.raw.match(IN_QUOTES) ?? []).join(' ')] }];
     }
     if (!set && !/^(?:(?:export|declare|typeset|local|readonly)$|\w+\[[^\]]*\]\+?=)/.test(words[0]?.text ?? part.words[0]?.text ?? '')) return [];
-    return settingsIn(part.raw, NAME, GIVES).map(({ name, value }) => {
+    return this.#gives(part.raw).map(({ name, value }) => {
       const end = part.at + part.raw.length;
       return { names: [name], values: [value], list: value === '' && own && this.#text[end] === '(' ? this.#listed(this.#text.slice(end + 1, this.#endOf(end) - 1), targets) : '' };
     });
@@ -740,15 +756,16 @@ class UnknownPlaces {
     const items = [...this.#text.matchAll(LIST)].flatMap(({ index }) => wordsOf(this.#text.slice(index + 2, this.#endOf(index + 1) - 1))).map(word => ITEM.exec(word));
     if (items.includes(null)) return null;
     let known = true;
-    const spelled = text => text.replace(QUOTED, quoted => (quoted.startsWith("'") ? quoted.slice(1, -1) : quoted.slice(1, -1).replace(READ, (all, braced, plain) => {
-      const values = this.#values.get(braced ?? plain) ?? [];
-      known &&= values.length === 1 && this.#setters(braced ?? plain) === 1;
+    const spelled = text => text.replace(QUOTED, quoted => (quoted.startsWith("'") ? quoted.slice(1, -1) : this.#put(quoted.slice(1, -1), (read, name) => {
+      const values = this.#values.get(name) ?? [];
+      known &&= values.length === 1 && this.#setters(name) === 1;
       return values[0] ?? '';
     })));
     const texts = items.flatMap(([, key, text]) => (READS_KEYS.test(this.#text) ? [key ?? '', text] : [text])).map(spelled);
     // An item may fall apart at its spaces, and at other places where the line says so, and a name be given one piece.
     if (SPLITS.test(this.#text)) return null;
     if (this.#commands.some(({ head, words, bare }) => FILLS.test(head) || (words.some(({ text }) => /^(?:for|select|set)$/.test(text)) && bare.includes('$')))) texts.push(...texts.flatMap(text => text.split(/\s+/)));
+    this.#longestItem = texts.reduce((longest, text) => Math.max(longest, text.length), 0);
     return known && !texts.some(text => WILD.test(text) || text.split(/\s+/).some(word => COMMANDS.some(one => one.test(word)))) ? [...new Set(['', ...texts])] : null;
   }
 
@@ -790,6 +807,7 @@ class UnknownPlaces {
     if (word.split(/\s+/).map(piece => piece.match(UNREAD) ?? []).some(reads => reads.length > 1 && reads.some(read => read.startsWith('$')))) return true;
     const around = word.split(UNREAD);
     if (/[{}$`]/.test(around.join(''))) return true;
+    if (word.length + this.#longestItem * (around.length - 1) > LONGEST_LINE) return this.#tooLong = true;
     const ways = texts => items.length ** (texts.length - 1);
     const fits = count => this.#made + count * folders.length <= MOST_MADE && this.#lengths + word.length * count <= MOST_TEXT;
     const fill = ([first, ...rest]) => {

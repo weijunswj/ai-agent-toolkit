@@ -14,6 +14,9 @@ const githubReads = Object.freeze({
   issue: (slug, number) => ['GET', `repos/${slug}/issues/${number}`],
   // By update time, so a newly closed old pull request cannot fall behind a watermark.
   pulls: (slug, status, page = 1) => ['GET', `repos/${slug}/pulls?state=${status}&per_page=100&sort=updated&direction=desc&page=${page}`],
+  // One pull request, and those GitHub lists for a commit.
+  pull: (slug, number) => ['GET', `repos/${slug}/pulls/${number}`],
+  commitPulls: (slug, sha) => ['GET', `repos/${slug}/commits/${sha}/pulls?per_page=100`],
   // The issue, comments and blockers of several tasks, as t<number> each (ProgrammeGraphReader.taskFacts).
   taskFacts: (slug, numbers) => {
     const [owner, name] = slug.split('/');
