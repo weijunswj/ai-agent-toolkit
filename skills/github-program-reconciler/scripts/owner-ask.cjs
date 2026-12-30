@@ -193,7 +193,7 @@ class AskList {
   // heading, "Always ask for these"), up to the next heading of its level. The entry's words may run on from one line of a
   // paragraph into the next, or stand on the line above one that says "always ask" and nothing else (over a blank line where
   // they are a heading). Unsure, it asks. The adjective in a sentence ("the always-ask list") is no ask, so a review may name
-  // the entries, but where that sentence says that the change touches one.
+  // the entries, but where that sentence says that the change touches one, and not the list or the code that reads it.
   said(text) {
     const near = new Set();
     for (const plain of this.#entries.length ? readings(text) : []) {
@@ -201,18 +201,28 @@ class AskList {
       for (const line of linesOf(plain)) {
         if (!line.trim()) { if (!above.level) above = NO_LINE; continue; }
         const words = plainWords(line);
-        const found = [...line.matchAll(NEAR)], touched = found.some(match => match[1] && touchesOne(line, match.index));
+        const found = [...line.matchAll(NEAR)], touched = found.some(match => match[1] && this.#touchesOne(line, match));
         const asks = found.some(match => !match[1] || startsThere(line, match.index));
         const level = /^\s*(#{1,6})\s/.exec(line)?.[1].length ?? 0;
         if (level && level <= below) below = 0;
         const here = asks || touched || below > 0, bare = asks && BARE.test(words), both = here || above.asks ? plainWords(`${above.line} ${line}`) : ' ';
         const named = this.#entries.filter(({ plain: entry }) => (here && words.includes(entry)) || (above.words.includes(entry) ? bare : both.includes(entry)));
         for (const entry of named) near.add(entry.words);
-        if ((asks || (touched && line.trimEnd().endsWith(':'))) && !named.length) below = Math.min(below || 6, level || 6);
+        // A bare one may ask for the line above and for a list below it.
+        if (bare || ((asks || (touched && line.trimEnd().endsWith(':'))) && !named.length)) below = Math.min(below || 6, level || 6);
         above = { line, words, level, asks: asks || touched };
       }
     }
     return [...askedWords(text), ...near];
+  }
+
+  // Whether the adjective of `match` (NEAR) describes an entry that `line` says the change touches (TOUCHES).
+  #touchesOne(line, match) {
+    const from = Math.max(0, match.index - MAX_TOUCHES), said = TOUCHES.exec(line.slice(from, match.index));
+    if (!said || !startsThere(line, from + said.index) || !(said[1].toLowerCase() === 'touche' ? TOUCHED : CHANGED).test(match[1])) return false;
+    const next = match.index + match[0].length, after = line.slice(next, next + 2 * MAX_WORDS);
+    // An entry may be called "Tests".
+    return !READS_IT.test(after) || this.#entries.some(({ plain }) => plainWords(after).startsWith(plain));
   }
 
   // The entries under which none of `files` is.
@@ -241,12 +251,13 @@ const NEAR = /(?<!\p{L})always[\s*_`-]*(?:(?:,\s*)?please[\s*_`,-]*)?asks?(?!\p{
 const ASKS = /always[\s*_-]*asks?(?:[\s*_()-]+(?:me|us|the|owner|user|for|about|first))*[\s*_`()]*:/giu;
 // What stands right before that adjective where a sentence starts by saying that the change touches such an entry, and how
 // much of the line before it is looked at. "Nothing here touches one" and "It never touches one" start otherwise.
-const TOUCHES = /(?<!\p{L})(?:(?:this|it|the)\s+(?:(?:change|commit|branch|work|pr|pull request)\s+)?(?:also\s+)?)?(?:touche|change)[sd][\s*_`]+(?:an?|the|one|two|three|\d{1,2})[\s*_`]+$/iu;
+const TOUCHES = /(?<!\p{L})(?:(?:this|it|the)\s+(?:(?:change|commit|branch|work|pr|pull request)\s+)?(?:also\s+)?)?(touche|change)[sd][\s*_`]+(?:an?|the|one|two|three|\d{1,2})[\s*_`]+$/iu;
 const MAX_TOUCHES = 60;
-function touchesOne(line, at) {
-  const from = Math.max(0, at - MAX_TOUCHES), said = TOUCHES.exec(line.slice(from, at));
-  return said !== null && startsThere(line, from + said.index);
-}
+// The things that say so when they are touched, or changed: who changes the always-ask list, its files or its rules works on
+// Toolkit's own code. And what makes even an entry or a path that code ("an always-ask path check").
+const TOUCHED = /(?:entr(?:y|ies)|paths?|rules?|lines?|words?|files?|changes?|work)$/iu;
+const CHANGED = /(?:entr(?:y|ies)|paths?)$/iu;
+const READS_IT = /^[\s*_`]+(?:lists?|read(?:ers?|ing)|check(?:s|ers?|ing)?|tests?|match(?:ers?|ing)|code)(?!\p{L})/iu;
 const NO_LINE = Object.freeze({ line: '', words: ' ', level: 0, asks: false });
 // A line, as plainWords gives it, that says "always ask" and nothing else.
 const BARE = /^ (?:please )?always (?:please )?asks? (?:(?:please|first|me|us|the|owner|user) )*$/;
@@ -303,8 +314,12 @@ const failedLast = (comments, verdict) => (verdict ? verdict.verdict !== 'PASS' 
 function failedByOther(comments, head, account, older) {
   const verdicts = (Array.isArray(comments) ? comments : []).map(comment => ({ comment, by: commentAuthor(comment)?.toLowerCase(), match: verdictOf(comment) })).filter(({ match }) => match);
   const later = (passed, failed) => passed === failed || (older(passed, failed) === false && (older(failed, passed) === true || older(passed, head) === true));
-  const answered = fail => verdicts.some(({ comment, by, match }) => match[1] === 'PASS' && (account.wrote(comment) || by === fail.by)
-    && Date.parse(comment.created_at) > Date.parse(fail.comment.updated_at || fail.comment.created_at) && (match[2] === head || (fail.match[2] !== head && later(match[2], fail.match[2]))));
+  const answered = fail => {
+    const since = verdicts.filter(({ comment, by, match }) => match[1] === 'PASS' && (account.wrote(comment) || by === fail.by)
+      && Date.parse(comment.created_at) > Date.parse(fail.comment.updated_at || fail.comment.created_at)).map(({ match }) => match[2]);
+    // One of `head` settles it whatever else was reviewed, so it comes before any question of which commit is older.
+    return since.includes(head) || (fail.match[2] !== head && since.some(passed => later(passed, fail.match[2])));
+  };
   const left = verdicts.filter(entry => entry.match[1] === 'FAIL' && !account.wrote(entry.comment) && !answered(entry));
   // One who can write here for certain comes before one nobody could read, which stops the reader.
   const open = left.find(({ comment }) => standing(comment) === 'writer') || left.find(({ comment }) => writes(comment));

@@ -107,9 +107,10 @@ class LoneLanding {
     return `#${number} is aboard open train #${train.pr}, so it lands with that train, not alone. Land the train, or take #${number} off it first: run ${eject}, alone, and follow its next step.`;
   }
 
-  // Whether `pull` is ready (LandingSurvey.judged). Throws when that could not be read.
-  #judged(pull) {
-    const judged = this.#landing().judged(pull);
+  // Whether `pull` is ready (LandingSurvey.judged), or, with `butFailed`, would be had nobody else failed it. Throws when
+  // that could not be read.
+  #judged(pull, { butFailed = false } = {}) {
+    const judged = butFailed ? this.#landing().judgedButFailed(pull) : this.#landing().judged(pull);
     const unread = this.#landing().unread(judged);
     if (unread) throw new Error(unread);
     return judged;
@@ -142,7 +143,8 @@ class LoneLanding {
   }
 
   // The merge step: the refusal for merging pull request `number` of `repository` by itself, or null. One
-  // that is not ready to board keeps the merge hold's own approval flow.
+  // that is not ready to board keeps the merge hold's own approval flow. One that only a teammate's failed review keeps off a
+  // train waits as a ready one does: that flow may have nothing to ask, and a failed review never makes a merge easier.
   merge(repository, number) {
     const here = this.#governed();
     if (!here || String(repository).toLowerCase() !== here.toLowerCase()) return null;
@@ -153,9 +155,10 @@ class LoneLanding {
       if (!pull || mergeTrainMembers(pull.body)) return null;
       const aboard = this.#aboard(number);
       if (aboard) return `${aboard} An approval does not change this, and none is used up.`;
-      if (!this.#judged(pull).member) return null;
+      const judged = this.#judged(pull), failed = Boolean(judged.failed && this.#judged(pull, { butFailed: true }).member);
+      if (!judged.member && !failed) return null;
       const trains = this.#trains(number);
-      return trains && `${trains} An approval does not change this, and none is used up. If the owner wants #${number} alone anyway, they merge it with GitHub's own Merge button.`;
+      return trains && `${trains}${failed ? ` No train takes it yet: ${judged.skip}, so get that answered first.` : ''} An approval does not change this, and none is used up. If the owner wants #${number} alone anyway, they merge it with GitHub's own Merge button.`;
     } catch (error) {
       return this.#unread(number, error, ', so this merge is refused.');
     }

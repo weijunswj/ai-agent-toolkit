@@ -24,8 +24,8 @@ let files = 0;
 
 // `heads` gives a pull request a real commit as its head, `waiting` names ready ones with no verdict yet,
 // `changed` the files a pull request changes where the default one will not do, and `below` the text under
-// a ready one's verdict header and `says` a bullet of its description, and `contract` the census contract on main.
-function facts(f, { repository = 'example/repo', ready = [], lone = [], trains = [], main = green, heads = {}, waiting = [], changed = {}, below = {}, says = {}, contract = null }) {
+// a ready one's verdict header and `says` a bullet of its description, `failed` those a teammate failed since, and `contract` the census contract on main.
+function facts(f, { repository = 'example/repo', ready = [], lone = [], trains = [], main = green, heads = {}, waiting = [], changed = {}, below = {}, says = {}, failed = [], contract = null }) {
   const headOf = number => heads[number] || sha(number);
   const pull = (number, body, base = 'main', branch = `pr-${number}`) => ({ number, draft: false, user: { login: 'example-builder' }, base: { ref: base },
     head: { ref: branch, sha: headOf(number), repo: { full_name: repository } }, body });
@@ -37,7 +37,8 @@ function facts(f, { repository = 'example/repo', ready = [], lone = [], trains =
   const file = path.join(f.root, `facts-${files += 1}.json`);
   fs.writeFileSync(file, JSON.stringify({
     default_branch: 'main', viewer: 'example-builder', pulls, contents: { [`main:${LIMIT_FILE}`]: contract }, ...checkFacts.live(null, main),
-    comments: Object.fromEntries(ready.map(number => [number, [{ body: `Toolkit-G2: PASS ${headOf(number)} tier=NORMAL\n${G2_STAMP}\nLows: 0\nMediums: 0${below[number] ? `\n\n${below[number]}` : ''}`, user: { login: 'example-builder' }, author_association: 'OWNER', created_at: '2026-11-30T00:01:00Z' }]])),
+    comments: Object.fromEntries(ready.map(number => [number, [{ body: `Toolkit-G2: PASS ${headOf(number)} tier=NORMAL\n${G2_STAMP}\nLows: 0\nMediums: 0${below[number] ? `\n\n${below[number]}` : ''}`, user: { login: 'example-builder' }, author_association: 'OWNER', created_at: '2026-11-30T00:01:00Z' },
+      ...(failed.includes(number) ? [{ body: `Toolkit-G2: FAIL ${headOf(number)} tier=NORMAL\nLows: 0\nMediums: 1`, user: { login: 'teammate' }, author_association: 'COLLABORATOR', created_at: '2026-11-30T00:02:00Z' }] : [])]])),
     ...checkFacts.liveAll([...[...ready, ...waiting].map(number => [headOf(number), green]), ...lone.map(([number, checks]) => [headOf(number), checks])]),
     files: { ...Object.fromEntries([...[...ready, ...waiting].map(number => [number, [`f${number}.txt`]]), ...lone.map(([number]) => [number, [VERSION_FILE, `f${number}.txt`]])]), ...changed },
   }));
@@ -141,8 +142,8 @@ function pagedGh(live, repository = 'example/repo') {
   };
 }
 
-// gh's result for a file main does not have, or null for a call that asks for none.
-const noFile = args => (args.some(arg => /\/contents\/.+\?ref=main$/.test(arg)) ? { status: 1, stdout: '', stderr: 'gh: Not Found (HTTP 404)' } : null);
+// gh's result for a file main does not have, by its name or by its commit, or null for a call that asks for none.
+const noFile = args => (args.some(arg => /\/contents\/.+\?ref=(?:main|[0-9a-f]{40})$/.test(arg)) ? { status: 1, stdout: '', stderr: 'gh: Not Found (HTTP 404)' } : null);
 
 // Stops this process's own clock (performance.now, which the hooks' deadlines read), so only slowRead moves it: the
 // time the test computer itself takes is never added, and a row's reads fit or not alike on a full computer.
@@ -190,14 +191,15 @@ cp.spawnSync = (file, args, options) => {
 // What is wrong with a pack row's landing keys: `landing` (one of `landings`, what the live landing read
 // finds), `ready_pulls` (the open, ready pull requests packGh answers with), `misplaced_class` (those of them
 // whose PASS has its merge-resolution class line below the header), `over_size` (those whose description gives a reason
-// for more code than one may add, which their PASS does not confirm; the row's repository sets the limit in its census contract), `landing_read_ms`, `main_org_workflow` and `closing_reads` (packGh).
+// for more code than one may add, which their PASS does not confirm; the row's repository sets the limit in its census contract), `teammate_failed`
+// (those another account that can write here failed after their PASS), `landing_read_ms`, `main_org_workflow` and `closing_reads` (packGh).
 function packErrors(fixture, landings) {
   const enabled = fixture.repo?.governance === 'enabled';
   const errors = [];
   if (fixture.landing !== undefined && (!landings.includes(fixture.landing) || !enabled || fixture.evidence_merge !== undefined)) errors.push(`fixture.landing is one of ${landings.join(', ')}, in an enabled repository: what the live landing read finds on GitHub`);
   const ready = fixture.ready_pulls;
   if (ready !== undefined && (!enabled || !Array.isArray(ready) || !ready.length || !ready.every(number => Number.isInteger(number) && number > 0))) errors.push('fixture.ready_pulls is a list of open pull request numbers, in an enabled repository');
-  for (const key of ['misplaced_class', 'over_size']) {
+  for (const key of ['misplaced_class', 'over_size', 'teammate_failed']) {
     const some = fixture[key];
     if (some !== undefined && (!Array.isArray(ready) || !Array.isArray(some) || !some.length || !some.every(number => ready.includes(number)))) errors.push(`fixture.${key} is a list of pull request numbers from fixture.ready_pulls`);
   }
@@ -217,7 +219,7 @@ function packErrors(fixture, landings) {
 // path has passed there; with `closing_reads` the first ready pull request closes task 1, whose one sub-issue is as
 // `child` says, and each read the merge check makes itself takes `ms`; without `ready_pulls` no pull request is open
 // and only that list is answered.
-function packGh(root, { repo, ready_pulls: ready, misplaced_class: misplaced = [], over_size: over = [], landing_read_ms: slowMs = 0, main_org_workflow: orgWorkflow = false, closing_reads: closing = null, controller_notes: given }, { work, home, head, now }) {
+function packGh(root, { repo, ready_pulls: ready, misplaced_class: misplaced = [], over_size: over = [], teammate_failed: failed = [], landing_read_ms: slowMs = 0, main_org_workflow: orgWorkflow = false, closing_reads: closing = null, controller_notes: given }, { work, home, head, now }) {
   const repository = `toolkit-test-fixture/hook-pack-${repo?.name || 'fixture'}`;
   if (ready) {
     const first = require('node:child_process').execFileSync('git', ['-C', work, 'rev-list', '--max-parents=0', 'HEAD'], { encoding: 'utf8', windowsHide: true }).trim();
@@ -225,7 +227,7 @@ function packGh(root, { repo, ready_pulls: ready, misplaced_class: misplaced = [
   }
   const contract = ready ? require('node:child_process').spawnSync('git', ['-C', work, 'show', `HEAD:${LIMIT_FILE}`], { encoding: 'utf8', windowsHide: true }) : null;
   const live = facts({ root }, { repository, ready, contract: contract?.status === 0 ? contract.stdout : null, main: orgWorkflow ? [...running, { id: 10, rules: 'example/rules' }] : green, heads: ready ? { [ready[0]]: head } : {},
-    says: Object.fromEntries(over.map(number => [number, '**Over the size limit:** the finder and its index only work together'])),
+    failed, says: Object.fromEntries(over.map(number => [number, '**Over the size limit:** the finder and its index only work together'])),
     below: Object.fromEntries(misplaced.map(number => [number, `Review class: merge-resolution from=${sha(1)}`])) });
   return { support: __filename, notes: notesAnswers.packNotes(given, now.getTime()), live, repository, ready: Boolean(ready), slowMs, closing: closing && { ms: closing.ms, facts: { pull: { number: ready[0], body: 'UAT: NOT_REQUIRED (internal)\n\nCloses #1', head }, commits: ['task change'],
     issues: { [`${repository}#1`]: { state: 'open', children: [`${repository}#2`] }, [`${repository}#2`]: { state: closing.child } } } } };

@@ -43,7 +43,7 @@ function merged() {
 
 test('a review of an older commit never answers a failed one, and one of that commit or a later one does', () => {
   const { first, second, third, anew, after, review, says } = merged();
-  const failed = new RegExp(`no review stands at its head: teammate failed it at ${second.slice(0, 7)}, and no later review answers that`);
+  const failedAt = commit => new RegExp(`no review stands at its head: teammate failed it at ${commit.slice(0, 7)}, and no later review answers that`), failed = failedAt(second);
   const asks = {
     'the failed commit itself lands': [failed, second, review('FAIL', 20, second, 'teammate'), review('PASS', 21, first)],
     'one more clean merge lands': [failed, third, review('FAIL', 20, second, 'teammate'), review('PASS', 21, first)],
@@ -51,9 +51,14 @@ test('a review of an older commit never answers a failed one, and one of that co
     'an answered one before it': [failed, third, review('FAIL', 18, first, 'second-mate'), review('FAIL', 20, second, 'teammate'), review('PASS', 21, first)],
     'an answered one after it': [failed, third, review('FAIL', 20, second, 'teammate'), review('FAIL', 20, first, 'second-mate'), review('PASS', 21, first)],
     'the later review is of a commit a force push left behind': [failed, third, review('FAIL', 20, second, 'teammate'), review('PASS', 21, first), review('PASS', 22, anew, 'teammate')],
-    'which is the older cannot be read': [/could not tell all of what it asks for \(commit fffffff is not in this folder, so which of two reviews is of the newer commit is not known\)/, third, review('FAIL', 20, 'f'.repeat(40), 'teammate'), review('PASS', 21, first)],
+    // Each has a PASS of the very commit that lands, which settles only what it was written after, by us or by the one who failed it.
+    'it passed before it failed': [failedAt(third), third, review('PASS', 20, third), review('FAIL', 21, third, 'teammate')],
+    'another teammate passed it': [failedAt(third), third, review('PASS', 19, third), review('FAIL', 20, third, 'teammate'), review('PASS', 21, third, 'second-mate')],
+    'it failed again behind an answered one': [failedAt(third), third, review('FAIL', 19, 'f'.repeat(40), 'second-mate'), review('PASS', 20, third), review('FAIL', 21, third, 'teammate')],
+    'the failed review was edited after the PASS': [failedAt(third), third, { ...review('FAIL', 19, third, 'teammate'), updatedAt: '2026-12-22T00:00:00Z' }, review('PASS', 20, third)],
+    'which is the older cannot be read': [/could not tell all of what it asks for \(commit fffffff is not in this folder, so which of two reviews is of the newer commit is not known: a later PASS of THIRD itself by this account settles it\)/, third, review('FAIL', 20, 'f'.repeat(40), 'teammate'), review('PASS', 21, first)],
   };
-  for (const [name, [expected, ...said]] of Object.entries(asks)) assert.match(says(...said) || 'the merge went through', expected, name);
+  for (const [name, [expected, ...said]] of Object.entries(asks)) assert.match(says(...said) || 'the merge went through', new RegExp(expected.source.replace('THIRD', third.slice(0, 7))), name);
   const lands = {
     'nobody failed it: our review is carried': [third, review('PASS', 21, first)],
     'the failed commit passed since': [third, review('FAIL', 20, second, 'teammate'), review('PASS', 21, second)],
@@ -61,6 +66,9 @@ test('a review of an older commit never answers a failed one, and one of that co
     'a later commit passed since': [third, review('FAIL', 20, first, 'teammate'), review('PASS', 21, second)],
     'a later commit passed since, on a line written anew': [after, review('FAIL', 20, second, 'teammate'), review('PASS', 21, anew)],
     'the commit that lands passed, the failed one gone from this folder': [third, review('FAIL', 20, 'f'.repeat(40), 'teammate'), review('PASS', 21, third)],
+    // What the ask above names as its way out, taken after the review that led to it. Red before: it asked all the same.
+    'the same after an older one passed': [third, review('FAIL', 20, 'f'.repeat(40), 'teammate'), review('PASS', 21, first), review('PASS', 22, third)],
+    'the same with two that failed': [third, review('FAIL', 19, 'e'.repeat(40), 'second-mate'), review('FAIL', 20, 'f'.repeat(40), 'teammate'), review('PASS', 21, first), review('PASS', 22, third)],
   };
   for (const [name, said] of Object.entries(lands)) assert.equal(says(...said), null, name);
 });

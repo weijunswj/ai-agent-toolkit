@@ -490,8 +490,9 @@ function failedReview(pull, facts, account) {
 }
 
 // Why the pull request cannot board (`skip`; `alone` when it never will, because it lands by itself whatever
-// else is ready; `unread` when this computer could not read what decides it), or a manifest member.
-function judge(pull, facts, { required, producers, branch, held, tiers, registry, account, kinds }) {
+// else is ready; `unread` when this computer could not read what decides it; `failed` where another account's failed review
+// decides it, which `others` false leaves out), or a manifest member.
+function judge(pull, facts, { required, producers, branch, held, tiers, registry, account, kinds }, others = true) {
   const head = pull.head && pull.head.sha;
   if (pull.draft) return { skip: 'a draft' };
   // A dependency update lands only by its own workflow (Dependabot patch and minor, where the programme
@@ -509,8 +510,8 @@ function judge(pull, facts, { required, producers, branch, held, tiers, registry
   if (verdict && verdict.verdict !== 'PASS' && !verdict.carry) return { skip: `its newest verdict for ${head.slice(0, 12)} is FAIL` };
   // Under an always-ask list the list's own rule says so, and the owner may still say yes. The list is read only for one that
   // was failed: the merge hold judges every open pull request, and no other needs that read to answer.
-  const { why: other } = failedReview(pull, facts, account);
-  if (other && !kinds.listed) return { skip: other };
+  const { why: other } = others ? failedReview(pull, facts, account) : {};
+  if (other && !kinds.listed) return { skip: other, failed: true };
   // The round cap (review-cap.cjs): the verdict's counts and findings block decide a fix owed, rows owed
   // or a landing, the same rule the sweep's boarding read applies.
   const cap = verdict && capProblem(pull, facts, comments, verdict, head);
@@ -978,15 +979,22 @@ class LandingSurvey {
       main: () => (this.#main ??= facts.mainChecks(this.branch)), failed: head => this.#listedFailed(head) });
   }
 
-  // { member } for a pull request ready to land, else { skip, alone } (judge).
+  // { member } for a pull request ready to land, else { skip, alone, failed } (judge).
   judged(pull) {
     if (!this.#judged.has(pull.number)) {
-      const before = this.facts.failedRead;
-      const judged = unreadAsSkip(() => judge(pull, this.facts, this), why => ({ unread: true, skip: why }));
+      const before = this.facts.failedRead, judged = this.#judge(pull);
       if (!before && this.facts.failedRead) this.#failedAt = pull.number;
-      this.#judged.set(pull.number, judged.member ? withAgentUat(judged.member, String(pull.body || '')) : judged);
+      this.#judged.set(pull.number, judged);
     }
     return this.#judged.get(pull.number);
+  }
+
+  // The same for one that another account failed, as if it had not.
+  judgedButFailed(pull) { return this.#judge(pull, false); }
+
+  #judge(pull, others) {
+    const judged = unreadAsSkip(() => judge(pull, this.facts, this, others), why => ({ unread: true, skip: why }));
+    return judged.member ? withAgentUat(judged.member, String(pull.body || '')) : judged;
   }
 
   // Why no review stands at the head of `pull`, or null (standingProblem).

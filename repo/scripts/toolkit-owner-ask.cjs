@@ -68,10 +68,10 @@ class GitFacts {
   // Whether this folder has the commit; git gives no line for one it lacks.
   isHere(commit) { return this.git(['rev-list', '--ignore-missing', '--max-count=1', commit]).trim() === commit; }
 
-  // Whether `one` is an older commit of `other`'s line.
-  isOlder(one, other) {
+  // Whether `one` is an older commit of `other`'s line; `wayOut` is what settles it where this folder lacks one of them.
+  isOlder(one, other, wayOut) {
     const gone = [one, other].find(commit => !this.isHere(commit));
-    if (gone) throw new Unread(`commit ${gone.slice(0, 7)} is not in this folder, so which of two reviews is of the newer commit is not known`);
+    if (gone) throw new Unread(`commit ${gone.slice(0, 7)} is not in this folder, so which of two reviews is of the newer commit is not known: ${wayOut}`);
     return this.mergeBases(one, other).includes(one);
   }
 
@@ -184,7 +184,9 @@ class PullAsk {
     return { words: [...this.#list.said(pull.body), ...verdictWords(this.#list, comments)], review: review && { why: review, first: 'get the review it needs, then run this merge again' } };
   }
 
-  #failedByOther(comments, head, account) { return failedByOther(comments, head, account, (one, other) => this.#git.isOlder(one, other)); }
+  #failedByOther(comments, head, account) {
+    return failedByOther(comments, head, account, (one, other) => this.#git.isOlder(one, other, `a later PASS of ${head.slice(0, 7)} itself by this account settles it`));
+  }
 
   // Only the signed-in account's reviews stand, so with no account read nobody can say that none does.
   #signedIn() {

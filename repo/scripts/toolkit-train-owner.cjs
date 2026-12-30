@@ -450,18 +450,21 @@ class TrainOwner {
 
   // What the open pull requests `head` was built on ask for, as the rule takes it (PullAsk.under): their work lands with it,
   // though no commit merges them in. `boarded` are the heads of a train's members. All that git and GitHub are asked is one
-  // read each, and two patches for one that may hold the landing back and only changes a file this one changes too.
+  // read each, and the changes of both for one that may hold the landing back and only changes a file this one changes too.
   #below(base, head, others, boarded = []) {
     const under = this.#under(base, head, others, boarded);
     const said = under.length ? this.#facts.comments(under.map(({ number }) => number)) : null;
-    return under.map(({ number, head: at, how }) => ({ at, how, asks: this.#ask.under({ member: number, pull: this.#pull(number, said.get(number)), head: at, comments: said.get(number), here: how !== 'unread' }) }))
-      .filter(({ at, how, asks }) => asks && (how !== 'maybe' || this.#alike(base, head, at))).map(({ asks }) => asks);
+    let landing;
+    const alike = (at, without) => { landing ??= this.#parts(base, head); return [...this.#parts(base, at, without)].some(part => landing.has(part)); };
+    return under.map(({ number, head: at, how, without }) => ({ at, how, without, asks: this.#ask.under({ member: number, pull: this.#pull(number, said.get(number)), head: at, comments: said.get(number), here: how !== 'unread' }) }))
+      .filter(({ at, how, without, asks }) => asks && (how !== 'maybe' || alike(at, without))).map(({ asks }) => asks);
   }
 
   // Those of the open pull requests `others` whose work `head` holds or may hold, as { number, head, how }:
-  //   held     in full, or as it was before they moved on: they share a commit the default branch lacks, and are not
-  //            built on `head` or on one of `boarded` themselves;
-  //   maybe    they share none, and change a file that lands: rebased or squashed since, where the change is the same (#alike);
+  //   held     in full, or as it was before they moved on: they share a commit the default branch lacks and no member of
+  //            `boarded` they were built on holds, and are not built on `head` themselves;
+  //   maybe    they share none, and change a file that lands: rebased or squashed since, where the change is the same (#parts),
+  //            the members they were built on (`without`) left out;
   //   unread   this folder lacks their newest commit, so nobody can say.
   #under(base, head, others, boarded) {
     if (!others.length) return [];
@@ -478,13 +481,14 @@ class TrainOwner {
     const files = ids => new Set([...ids].flatMap(id => commits.get(id).files));
     const held = line(head), landing = files(held);
     return others.flatMap(({ number, head: at }) => {
-      const found = how => [{ number, head: at, how }];
+      const without = [], found = how => [{ number, head: at, how, without }];
       if (!commits.has(at)) return here.has(at) ? [] : found('unread');
-      const own = line(at), shared = [...own].filter(id => held.has(id));
-      if (own.has(head)) return [];
-      const aboard = line(...boarded.filter(id => own.has(id)));
-      if (shared.some(id => !aboard.has(id))) return found('held');
-      return !shared.length && [...files(own)].some(file => landing.has(file)) ? found('maybe') : [];
+      const whole = line(at);
+      if (whole.has(head)) return [];
+      without.push(...boarded.filter(id => whole.has(id)));
+      const aboard = line(...without), own = [...whole].filter(id => !aboard.has(id));
+      if (own.some(id => held.has(id))) return found('held');
+      return [...files(own)].some(file => landing.has(file)) ? found('maybe') : [];
     });
   }
 
@@ -500,12 +504,14 @@ class TrainOwner {
     return commits;
   }
 
-  // Whether the two change one file in the very same way: the same lines taken out and put in, wherever they stand. A file
-  // git shows no lines of (one that is not text) counts where both change it.
-  #alike(base, ...heads) {
-    const [one, other] = heads.map(head => new Map(this.#git.git(['diff-tree', '-r', '-p', '-U0', '--no-renames', '--no-color', '--no-ext-diff', '--no-textconv', this.#git.changes(base, head).from, head])
-      .split(/^diff --git /m).slice(1).map(file => [file.split('\n', 1)[0], file.split(/^@@.*$/m).slice(1).join('')])));
-    return [...one].some(([file, lines]) => other.get(file) === lines);
+  // What `head` does to each file, as a whole and in each of its commits: the file and the lines taken out and put in, wherever
+  // they stand, so two that share one of these change a file in the very same way. A file git shows no lines of (one that is not
+  // text) counts where both change it. What the commits `without` hold is left out, and then only commits are read.
+  #parts(base, head, without = []) {
+    const shown = ['-p', '-U0', '--no-renames', '--no-relative', '--no-color', '--no-ext-diff', '--no-textconv'];
+    const each = this.#git.git(['log', '--no-show-signature', '--format=', ...shown, ...[base, ...without].map(id => `^${id}`), head]);
+    const whole = without.length ? '' : this.#git.git(['diff-tree', '-r', ...shown, this.#git.changes(base, head).from, head]);
+    return new Set([each, whole].flatMap(text => text.split(/^diff --git /m).slice(1)).map(file => `${file.split('\n', 1)[0]}\n${file.split(/^@@.*$/m).slice(1).join('').trimEnd()}`));
   }
 
   #member({ number, head, base, comments, lists, stated }) {
