@@ -591,11 +591,11 @@ function refuseStart(context, parentDoc, { issue, role, assignment, forPr = null
   const fixRoundOf = task => gateStart.fixRoundText({ role, forPr, assignment, again, jobs: task });
   // One picture of every task for the whole check, read once: the lane cap, the queue and the ready pull requests judge the same board.
   let picture = null;
-  const board = () => (picture ||= { docs: snapshotChildren(context, parentDoc), facts: new state.BoardFactsReader({ store: context.store, now: nowText(deps) }) });
+  const board = () => (picture ||= { docs: snapshotChildren(context, parentDoc), facts: new state.BoardFactsReader({ store: context.store, now: nowText(deps), folders: new Map() }) });
   laneCapRefusal(context, parentDoc, { issue, role, step: role === 'G2' || forPr !== null ? assignment : null, next, fixRoundOf, picture: board }, deps);
   const skipped = gateStart.refuseOutOfOrder({ issue, role, newWork: newWork && !replaces, queueSkip, queueFull, queueNoChat, again, fixRound: fixRoundOf(jobs) }, () => queueAheadRead(parentDoc, issue, board(), deps));
   gateStart.refuseNewBuild({ role, forPr, successor, again }, {
-    fixRoundPr: number => newBuildReader(context, deps).fixRoundPr({ issue, doc: context.store.read('child', issue).doc, number }),
+    fixRoundPr: number => newBuildReader(context, deps).fixRoundPr({ issue, doc: board().docs.get(issue), number }),
     buildRefusal: () => require('./landing-route.cjs').buildRefusal({ ready: readyRead(context, parentDoc, deps, board().docs), issue, findStep: findCommand }),
   });
   return skipped;
@@ -1195,7 +1195,7 @@ function markJournalsSeen(doc, files) {
 const FULL_SHA = /^[0-9a-f]{40}$/;
 
 // The PR a return was made on: { number, live, checked }. A task with one PR (its tracked `pr`, else the
-// PR of its candidate branch) gets that PR, as before. A task that also lists other PRs in `prs` gets the
+// PR of its candidate branch) gets that PR, as before; `heads` (JobHeads) reads the pull requests. A task that also lists other PRs in `prs` gets the
 // open one whose live head is the return's `at_head`, else the open one holding a `Toolkit-G2:` verdict
 // for that head (a PR that moved on after its review). When no open PR matches a named head, the task's
 // merged PRs are matched the same way (a reviewed PR a train merged on its verdict before the consume);
@@ -1204,14 +1204,14 @@ const FULL_SHA = /^[0-9a-f]{40}$/;
 // (no `at_head` with two open PRs, or two PRs match) it refuses with PR_AMBIGUOUS before anything is
 // written. The failure it prevents: a return judged by the tracked PR's verdicts when the reviewer
 // reviewed the task's other PR.
-function reviewedPr(context, reader, child, atHead, what) {
+function reviewedPr(context, { reader, heads }, child, atHead, what) {
   const tracked = child.pr.number || (child.candidate.branch ? reader.pullRequestForBranch(child.candidate.branch) : null);
   const named = FULL_SHA.test(String(atHead || '')) ? atHead : null;
   const listed = kind => [...new Set((child.prs || []).filter(pr => pr?.state === kind && pr.number !== tracked).map(pr => pr.number))];
   const others = listed('OPEN');
   const merged = named ? listed('MERGED') : [];
   if (!others.length && !merged.length) return { number: tracked || null, live: null, checked: tracked ? [tracked] : [] };
-  const read = [...(tracked ? [tracked] : []), ...others].map(number => ({ number, live: reader.pullRequest(number) }));
+  const read = [...(tracked ? [tracked] : []), ...others].map(number => ({ number, live: heads.pull(number) }));
   const open = read.filter(entry => entry.number === tracked || ['OPEN', 'DRAFT'].includes(entry.live?.state));
   const mergedSince = read.filter(entry => entry.number !== tracked && entry.live?.state === 'MERGED');
   const checked = open.map(entry => entry.number);
@@ -1233,7 +1233,7 @@ function reviewedPr(context, reader, child, atHead, what) {
   };
   let found = match(open);
   if (!found) {
-    const late = [...mergedSince, ...merged.map(number => ({ number, live: reader.pullRequest(number) })).filter(entry => entry.live?.state === 'MERGED')];
+    const late = [...mergedSince, ...merged.map(number => ({ number, live: heads.pull(number) })).filter(entry => entry.live?.state === 'MERGED')];
     checked.push(...late.map(entry => entry.number));
     found = match(late);
   }
@@ -1264,12 +1264,12 @@ const forPrHeads = (heads, doc, { slice, forPr }) => (forPr !== null && (state.j
 
 // The live head of the PR a G1 return was made on, for a G1 acceptance check ({ number, head }); head is
 // null when no PR is found.
-function liveHead(context, child, returnId, slice) {
+function liveHead(context, child, returnId, { slice, heads }) {
   const reader = new state.ProgrammeGraphReader({ transport: context.transport, repository: context.repository });
   const named = child.gate.returns.find(entry => entry.return_id === returnId)?.at_head;
   refuseHeadless(child, named, slice);
-  const pr = reviewedPr(context, reader, child, named, 'a G1 return');
-  return { number: pr.number, head: pr.number ? (pr.live || reader.pullRequest(pr.number))?.head || null : null };
+  const pr = reviewedPr(context, { reader, heads }, child, named, 'a G1 return');
+  return { number: pr.number, head: pr.number ? (pr.live || heads.pull(pr.number))?.head || null : null };
 }
 
 // The verdict a G2 return is judged by: the newest `Toolkit-G2:` verdict comment on the PR the return was
@@ -1284,13 +1284,13 @@ function g2Review(context, child, returnId, { task, slice, heads }) {
   const reader = new state.ProgrammeGraphReader({ transport: context.transport, repository: context.repository });
   const named = child.gate.returns.find(entry => entry.return_id === returnId)?.at_head;
   refuseHeadless(child, named, slice);
-  const pr = reviewedPr(context, reader, child, named, 'a G2 return');
+  const pr = reviewedPr(context, { reader, heads }, child, named, 'a G2 return');
   const full = FULL_SHA.test(String(named || '')) ? named : null;
-  const head = full || (pr.number ? (pr.live || reader.pullRequest(pr.number))?.head || null : null);
+  const head = full || (pr.number ? (pr.live || heads.pull(pr.number))?.head || null : null);
   const found = pr.number && head ? finder.verdictFor(prComments(context, pr.number), head) : null;
   if (found) return { verdict: found.verdict, head, link: found.link, pr: pr.number };
   // A task PR at the named head is the reviewed PR, verdict or not: no train is read for it.
-  if (!full || (pr.number && (pr.live || reader.pullRequest(pr.number))?.head === full)) return { checked: pr.checked };
+  if (!full || (pr.number && (pr.live || heads.pull(pr.number))?.head === full)) return { checked: pr.checked };
   return trainReview(context, { reader, child: task, head: full, checked: pr.checked, finder, heads });
 }
 
@@ -2037,7 +2037,7 @@ const commands = {
       // sends the gate back; it only records no verdict.
       const known = holder !== null;
       const sliced = known && state.jobsOf(task).named ? holder : null;
-      const built = known && args.verdict === 'ACCEPT' && child.gate.role === 'G1' ? liveHead(context, child, args.consume, sliced) : null;
+      const built = known && args.verdict === 'ACCEPT' && child.gate.role === 'G1' ? liveHead(context, child, args.consume, { slice: sliced, heads }) : null;
       const head = built ? built.head : undefined;
       const g2 = () => {
         try { return g2Review(context, child, args.consume, { task, slice: sliced, heads }); } catch (error) { if (error.code === 'PR_AMBIGUOUS' && args.verdict === 'REOPEN') return null; throw error; }

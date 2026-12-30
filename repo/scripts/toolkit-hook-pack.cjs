@@ -42,6 +42,7 @@ const { removeHeld } = require('./toolkit-held-remove.cjs');
 const { KNOWN_BAD_DAYS, agedKnownBad, closedIssueRows, githubIssue } = require('./toolkit-hook-pack-known-bad.cjs');
 const { LATE, STOPPED, failureOf, readAnswer, readingOf, whyUnsure } = require('./toolkit-hook-pack-ends.cjs');
 const { contextProblems, expectErrors, failedHookProblem, refusedForTime, unheardHooks, ownerMessageProblems, expectationChanges, explainedRows, fillPins, pinValue } = require('./toolkit-hook-pack-expectations.cjs');
+const { FAULTS, breakFile, breaksFile, faultErrors, lateEnvironment } = require('./toolkit-hook-pack-faults.cjs');
 const { GIT_SHAPES } = require('./toolkit-hook-pack-git-shapes.cjs');
 const { failureKind, revertReport, scoreboard } = require('./toolkit-hook-pack-report.cjs');
 const { SampleRepositories } = require('./toolkit-hook-pack-samples.cjs');
@@ -57,7 +58,6 @@ const EVENTS = Object.freeze(['PreToolUse', 'PostToolUse', 'PostToolUseFailure',
 // host-session variable the app sets.
 const DESKTOP_SELF = 'local_00000000-0000-4000-8000-000000000001';
 const STATUSES = Object.freeze(['pass', 'known-bad']);
-const FAULTS = Object.freeze(['deleted-plugin-root', 'remove-file', 'throw-module', 'empty-module', 'zero-file', 'stall-module', 'bad-json', 'empty-input', 'next-release']);
 // The line a next-release copy adds to its governed rules, so a row can see which copy's rules it got.
 const NEXT_RELEASE_LINE = 'Hook pack next release: this line exists only in the moved copy.';
 const GOVERNANCE = Object.freeze(['enabled', 'disabled', 'undecided', 'none']);
@@ -151,12 +151,7 @@ function rowErrors(row) {
     if (row.known_bad_on !== undefined && (!Array.isArray(row.known_bad_on) || !row.known_bad_on.length || row.known_bad_on.some(host => !row.hosts?.includes(host)))) errors.push('known_bad_on lists some of the row\'s hosts');
     if (row.issue !== undefined && (!Number.isInteger(row.issue) || row.issue < 1)) errors.push('issue is the number of the issue that tracks a known-bad row');
   } else if (row.known_bad_on !== undefined || row.lane !== undefined || row.added !== undefined || row.issue !== undefined) errors.push('only a known-bad row has known_bad_on, lane, added or issue');
-  if (row.fault !== undefined) {
-    if (!FAULTS.includes(row.fault?.type)) errors.push(`fault.type must be one of ${FAULTS.join(', ')}`);
-    else if (['remove-file', 'empty-module', 'zero-file'].includes(row.fault.type)) {
-      if (typeof row.fault.file !== 'string' || !/^repo\/(?:scripts|contracts\/[a-z-]+)\/[A-Za-z0-9._-]+$/.test(row.fault.file)) errors.push('this fault names a file under repo/scripts or in a folder of repo/contracts');
-    } else if (['throw-module', 'stall-module'].includes(row.fault.type) && (typeof row.fault.file !== 'string' || !/^repo\/scripts\/[A-Za-z0-9._-]+$/.test(row.fault.file))) errors.push('this fault names a file under repo/scripts');
-  }
+  if (row.fault !== undefined) errors.push(...faultErrors(row.fault));
   errors.push(...fixtureErrors(row.fixture));
   if (row.steps !== undefined) {
     if (!Array.isArray(row.steps) || row.steps.length < 1 || row.steps.length > 24) errors.push('steps must list 1 to 24 preceding hook events');
@@ -504,19 +499,12 @@ class PluginRoots {
     if (!fault) return this.#base;
     if (fault.type === 'deleted-plugin-root') return path.join(this.#dir, 'deleted-version');
     if (fault.type === 'next-release') return this.#nextRelease();
-    if (!['remove-file', 'throw-module', 'empty-module', 'zero-file', 'stall-module'].includes(fault.type)) return this.#base;
+    if (!breaksFile(fault)) return this.#base;
     const key = `${fault.type}:${fault.file}`;
     if (this.#faulted.has(key)) return this.#faulted.get(key);
     const copy = path.join(this.#dir, `fault-${this.#faulted.size + 1}`);
     fs.cpSync(this.#base, copy, { recursive: true });
-    const file = path.join(copy, ...fault.file.split('/'));
-    if (fault.type === 'remove-file') fs.rmSync(file, { force: true });
-    else if (fault.type === 'throw-module') fs.writeFileSync(file, "'use strict';\nthrow new Error('hook pack fault: this module throws when loaded');\n");
-    // A 0-byte file, as a module can look while an update rewrites it: it loads with no exports.
-    else if (fault.type === 'empty-module') fs.writeFileSync(file, '');
-    // Its length kept and every byte zero, as a power cut can leave a file whose text never reached the disk.
-    else if (fault.type === 'zero-file') fs.writeFileSync(file, Buffer.alloc(fs.statSync(file).size));
-    else fs.writeFileSync(file, "'use strict';\nfor (;;) { /* hook pack fault: this module never finishes loading */ }\n");
+    breakFile(fault, path.join(copy, ...fault.file.split('/')));
     this.#faulted.set(key, copy);
     return copy;
   }
@@ -1393,6 +1381,7 @@ async function runOnHost(row, host, fixture, roots, start) {
   const env = { ...fixture.env, ...(host === 'claude' ? { CLAUDE_PLUGIN_ROOT: pluginRoot, CLAUDE_PROJECT_DIR: fixture.work, CLAUDE_CODE_CHILD_SESSION: '1' } : { PLUGIN_ROOT: pluginRoot }) };
   // Event-local fixture values only: no real session variable is read or carried between steps.
   if (row.host_session !== undefined) env.TOOLKIT_HOST_SESSION = row.host_session === 'matching' ? payload.session_id : row.host_session === 'empty' ? '' : 'different-fixture-session';
+  if (row.fault?.late) Object.assign(env, lateEnvironment(row.fault.late, env.NODE_OPTIONS));
   const decisionFile = path.join(fixture.home, '.ai-agent-toolkit', 'user-state', 'repository-governance.v1.json');
   const oldDecision = fs.existsSync(decisionFile) ? fs.readFileSync(decisionFile, 'utf8') : null;
   const before = fixture.snapshot();

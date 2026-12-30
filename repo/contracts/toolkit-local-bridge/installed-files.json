@@ -276,6 +276,7 @@
     "repo/scripts/toolkit-env-store.cjs",
     "repo/scripts/toolkit-env.cjs",
     "repo/scripts/toolkit-escape-ledger.cjs",
+    "repo/scripts/toolkit-folder-screen.cjs",
     "repo/scripts/toolkit-gate-brief.cjs",
     "repo/scripts/toolkit-gate-chats.cjs",
     "repo/scripts/toolkit-gate-contract-compiler.cjs",
