@@ -442,8 +442,8 @@ function writeCache(repository, { complete, net, ownerSteps, ownerStepsUnknown =
     const agent = agentUatsKeys(agentUats, agentUatsUnknown, agentUats === undefined ? before : null, asOf);
     const built = buildersKeys(builders, buildersUnknown, builders === undefined ? before : null);
     const waiting = waitsKeys(waits, waitsUnknown, waits === undefined ? before : null);
-    const laneKeys = lanesKeys(lanes, lanesUnknown, lanes === undefined ? before : null, asOf);
-    writeAtomically(file, { schema: CACHE_SCHEMA, repository: String(repository).toLowerCase(), as_of: asOf, complete: complete !== false, net: kept, held_landings: held, ...(rowWaits ? { row_waits: rowWaits } : {}), freed: freedOf(freed ?? before?.freed), ...owner, ...agent, ...built, ...waiting, ...laneKeys, ...(HOLDERS.includes(holder) ? { parent_holder: holder } : {}) });
+    const laneKeys = lanesKeys(lanes, lanesUnknown, lanes === undefined ? before : null, asOf), told = freed ?? before?.freed;
+    writeAtomically(file, { schema: CACHE_SCHEMA, repository: String(repository).toLowerCase(), as_of: asOf, complete: complete !== false, net: kept, held_landings: held, ...(rowWaits ? { row_waits: rowWaits } : {}), ...(told ? { freed: freedOf(told) } : {}), ...owner, ...agent, ...built, ...waiting, ...laneKeys, ...(HOLDERS.includes(holder) ? { parent_holder: holder } : {}) });
     return true;
   } catch { return false; }
 }
