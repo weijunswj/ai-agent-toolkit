@@ -68,15 +68,16 @@ class LaneCycles {
   #cycles(parent, docs, board, { signs = true } = {}) {
     const jobs = this.#jobs(parent, docs, board);
     const owners = new Map([...new Set(jobs.flatMap(job => [...job.open]))].map(number => [number, LaneCycles.#owner(jobs, number)]));
-    return LaneCycles.#withTrains(jobs.flatMap(job => this.#held(job, [...owners].filter(([, owner]) => owner === job).map(([number]) => number).sort((a, b) => a - b), { board, signs })));
+    const outcomes = new Map(parent.outcomes.map(outcome => [outcome.issue, outcome]));
+    return LaneCycles.#withTrains((a, b) => this.#rules.byNumber(outcomes.get(a.issue), outcomes.get(b.issue)) || a.pr - b.pr, jobs.flatMap(job => this.#held(job, [...owners].filter(([, owner]) => owner === job).map(([number]) => number).sort((a, b) => a - b), { board, signs })));
   }
 
-  // The cycles with each merge train's lane on the first of its members that has none, while the train is under way and no
-  // other cycle holds a lane for it. `aboard` is what a member's pull request knows of its train.
-  static #withTrains(cycles) {
+  // The cycles with each merge train's lane on the first of its members by queue number (`order`), the row it is offered on, while
+  // the train is under way and no other cycle holds a lane for it. `aboard` is what a member's pull request knows of its train.
+  static #withTrains(order, cycles) {
     const trains = grouped(cycles.filter(cycle => cycle.aboard), cycle => cycle.aboard.pr);
     const stands = new Map([...trains].filter(([pr, members]) => ![...members, ...cycles.filter(cycle => cycle.pr === pr)].some(cycle => cycle.moves))
-      .map(([, [first]]) => [first, first.aboard.moves ?? (first.landing ? 'landing' : null)]));
+      .map(([, members]) => [...members].sort(order)[0]).map(first => [first, first.aboard.moves ?? (first.landing ? 'landing' : null)]));
     return cycles.map(cycle => { const { aboard, ...rest } = cycle; return stands.get(cycle) ? { ...rest, moves: stands.get(cycle), train: aboard.pr } : rest; });
   }
 

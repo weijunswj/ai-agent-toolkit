@@ -40,24 +40,27 @@ const pickGroup = status => { const at = PICK_ORDER.findIndex(({ statuses }) => 
 const LANDING = pickGroup(STATUS.WAITING_MERGE);
 const orderText = () => [...PICK_ORDER.slice(0, NEW_WORK).map(({ statuses }) => statuses.join(' and ')), 'new work'].map((words, at) => (at === 0 ? `${words} first` : `then ${words}`)).join(', ');
 
-// Two finished pull requests ({ number, pr }, `number` the queue number of its task or null) in the order they land: by queue
-// number, then by pull request number. The board and the merge train finder (toolkit-merge-train-finder.cjs) both take a train's
-// members in it, so with more than fit they name the same ones.
-const byLanding = (a, b) => (a.number ?? Infinity) - (b.number ?? Infinity) || a.pr - b.pr;
+// Finished pull requests (their numbers) in the order they land: by the lowest queue number of the tasks each names (`tasksOf(pr)`, and
+// `numberAt(issue)`, null for none), then by pull request number. The board and the merge train finder (toolkit-merge-train-finder.cjs)
+// both take a train's members in it, so with more than fit they name the same ones.
+function landingOrder(prs, tasksOf, numberAt) {
+  const first = new Map(prs.map(pr => [pr, Math.min(Infinity, ...tasksOf(pr).map(numberAt).filter(number => number !== null))]));
+  return [...prs].sort((a, b) => first.get(a) - first.get(b) || a - b);
+}
 
 // What is said of a finished pull request with nothing in the way of its merge.
 const MERGE_DUE = 'merge due';
 
 // One landing takes every finished pull request that can land together, at most `cap`, as one merge train on one lane (owner, 30
 // December 2026). Marks the rows of the pick order (`join`: a row's own that can): the first gets `landing`, { prs, apart }, each
-// [{ issue, pr }] (byLanding), `apart` those kept out with `why`; every other is `aboard` and takes no lane of its own. One that can only
+// [{ issue, pr }] (landingOrder, by the tasks whose pages list it, a row's `names`), `apart` those kept out with `why`; every other is `aboard` and takes no lane of its own. One that can only
 // land alone, as it clashes with main or its checks failed, gets a landing of its own after them, its `prs` with `why` for what is in the way; a train that
 // stopped gets one, for its first member. The failure it prevents: each
 // finished pull request took a lane and a test run of its own.
 function joinLandings(rows, cap) {
   const all = key => rows.filter(row => numbered(row.outcome)).flatMap(row => row[key].map(entry => ({ issue: row.outcome.issue, ...entry })));
-  const queue = new Map(rows.map(({ outcome }) => [outcome.issue, outcome.order])), first = entry => ({ number: queue.get(entry.issue), pr: entry.pr });
-  const able = all('join').sort((a, b) => byLanding(first(a), first(b))), prs = able.slice(0, cap), out = all('apart'), taken = new Set();
+  const queue = new Map(rows.map(({ outcome }) => [outcome.issue, numbered(outcome) ? outcome.order : null])), joining = all('join');
+  const able = landingOrder([...new Set(joining.map(({ pr }) => pr))], pr => rows.filter(({ names }) => names.includes(pr)).map(({ outcome }) => outcome.issue), issue => queue.get(issue)).map(pr => joining.find(entry => entry.pr === pr)), prs = able.slice(0, cap), out = all('apart'), taken = new Set();
   const apart = [...able.slice(cap).map(entry => ({ ...entry, why: 'waits for the next train' })), ...out.filter((entry, at) => out.findIndex(({ pr }) => pr === entry.pr) === at)];
   for (const row of rows.filter(({ outcome }) => numbered(outcome))) {
     const alone = row.land.find(pr => !taken.has(pr));
@@ -258,4 +261,4 @@ function keepNumbers(previous, outcomes) {
   return { outcomes: outcomes.map(outcome => (outcome && typeof outcome === 'object' ? keep(outcome) : outcome)) };
 }
 
-module.exports = Object.freeze({ STATUS, PICK_ORDER, NEW_WORK, LANDING, pickGroup, orderText, MERGE_DUE, byLanding, joinLandings, picksWithout, landingText, SHIFT_AGREED, NO_NUMBER, QUEUE_ZERO, RETIRED_FIELDS, WHY_LIMIT, byNumber, byPick, numberOf, clearAutomatic, dueText, giveNumbers, keepNumbers, needsClearing, numberProblems, numbered, openProblems, problemText, problemsValid, readPairs, recordProblems, setArgs, startPicks });
+module.exports = Object.freeze({ STATUS, PICK_ORDER, NEW_WORK, LANDING, pickGroup, orderText, MERGE_DUE, landingOrder, joinLandings, picksWithout, landingText, SHIFT_AGREED, NO_NUMBER, QUEUE_ZERO, RETIRED_FIELDS, WHY_LIMIT, byNumber, byPick, numberOf, clearAutomatic, dueText, giveNumbers, keepNumbers, needsClearing, numberProblems, numbered, openProblems, problemText, problemsValid, readPairs, recordProblems, setArgs, startPicks });

@@ -71,6 +71,19 @@ const TRAIN_CAP = 9;
 // shard timings refresh (shard-timing-pulls.cjs REFRESH_BRANCH, also a bot's) open from these.
 const AUTOMATION_BRANCHES = Object.freeze([/^toolkit\/programme-update-[0-9a-f]{32}$/, /^toolkit\/shard-timings-[0-9a-f]{7}(?:-[1-9][0-9]*)?$/]);
 
+// What keeps a merge train from landing whatever the owner answers: the one rule `land` (toolkit-merge-train.cjs) and find refuse it
+// by, with the way out, and the board says it by. mergeHold: GitHub's merge state, as REST or GraphQL spells it. memberHolds: a
+// member boarded at `head`, as it is now ({ state, head }; the board also knows what it `lacks`, a word of HOLD_WORDS).
+const mergeHold = state => ({ behind: 'behind', dirty: 'conflict', unknown: 'unread' })[String(state ?? 'unknown').toLowerCase()] ?? null;
+const memberHolds = ({ head }, now) => [now.state !== 'OPEN' && 'closed', now.head !== head && 'moved', now.lacks].filter(Boolean);
+const HOLD_WORDS = Object.freeze({ behind: 'behind main', conflict: 'conflicts with main', unread: 'not known whether it can merge', closed: 'is no longer open', moved: 'moved after boarding', failed: 'failed its review since',
+  uat: 'has no valid `UAT:` line', agent: 'has no `Agent UAT: PASSED` line' });
+// The first of them in the board's words, or null: { why, sure }, `sure` false where GitHub's answer was not known.
+function trainHold(rows, live, state) {
+  const [member] = rows.flatMap(row => memberHolds(row, live(row)).map(what => `PR #${row.pr} ${HOLD_WORDS[what]}`)), merge = mergeHold(state);
+  return member || merge ? { why: member ?? HOLD_WORDS[merge], sure: Boolean(member) || merge !== 'unread' } : null;
+}
+
 // The train new members stack onto: the newest open train no other open train is stacked on, and the
 // other chain ends, if any. { tip: null, others: [] } when no train is open.
 function stackTip(trains) {
@@ -287,4 +300,4 @@ function readyReport({ ready = [], findStep = null }) {
   return { ready: ready.map(entry => ({ number: entry.number, head: entry.head || null, tasks: [...entry.tasks] })), held, line, steps };
 }
 
-module.exports = { ROUTES, TRAIN_CAP, AUTOMATION_BRANCHES, buildOf, buildRefusal, ejectedAt, ejectedWhy, failedBoardings, fixRound, fixRoundValid, landingPlans, landingRoute, landingTurn, landingTurns, ownPrs, readyReport, stackTip, theirLandings, trainsOfKind, TURN_MINUTES, turnComment };
+module.exports = { ROUTES, TRAIN_CAP, AUTOMATION_BRANCHES, buildOf, buildRefusal, ejectedAt, ejectedWhy, failedBoardings, fixRound, fixRoundValid, landingPlans, landingRoute, landingTurn, landingTurns, memberHolds, mergeHold, ownPrs, readyReport, stackTip, theirLandings, trainHold, trainsOfKind, TURN_MINUTES, turnComment };

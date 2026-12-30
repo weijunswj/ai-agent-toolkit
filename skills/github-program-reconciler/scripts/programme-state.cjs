@@ -3306,7 +3306,7 @@ function pickOrder(parent, children, facts) {
     const takes = queueNumbers.numbered(outcome) && !stands && !parked && !owner && rowsLeft && !listed.some(entry => entry.tap) && !(child && noted());
     const waits = !working && (held || (band === WAITING_MERGE && !can.length));
     const ready = !working && !waits && (chore ? chore.kind === 'returned' && !lanes.length : !workLive(outcome, child, facts));
-    return { outcome, group: can.length ? queueNumbers.LANDING : band === WAITING_MERGE ? queueNumbers.NEW_WORK : queueNumbers.pickGroup(band), land: can, join, alone: can.length > 0 && !join.length, apart: land.filter(entry => !entry.land || entry.alone).map(({ pr, aboard, brief }) => ({ pr: aboard ?? pr, why: aboard ? 'a merge train that stopped' : brief })), number: queueNumbers.numbered(outcome) ? outcome.order : null, band, waits, takes, owed: takes && owed.has(outcome.issue), more: takes && !ready && !can.length, chore, working, ready };
+    return { outcome, names: child ? [...taskPrHeads(child).prs.keys()] : [], group: can.length ? queueNumbers.LANDING : band === WAITING_MERGE ? queueNumbers.NEW_WORK : queueNumbers.pickGroup(band), land: can, join, alone: can.length > 0 && !join.length, apart: land.filter(entry => !entry.land || entry.alone).map(({ pr, aboard, why, brief }) => ({ pr: aboard ?? pr, why: aboard ? (why ? `a merge train: ${why}` : 'a merge train that stopped') : brief })), number: queueNumbers.numbered(outcome) ? outcome.order : null, band, waits, takes, owed: takes && owed.has(outcome.issue), more: takes && !ready && !can.length, chore, working, ready };
   });
   return { rows: queueNumbers.joinLandings(rows.sort(queueNumbers.byPick), require('./landing-route.cjs').TRAIN_CAP), cycles };
 }
@@ -3320,7 +3320,7 @@ const lanePick = row => row.number !== null && !row.aboard && (Boolean(row.landi
 // The pull request cycles that hold a lane now, the open ones that hold none, and the lanes on each task: one count, which the
 // lane cap, `show --queue`, the turn end and the board all read (programme-lane-cycles.cjs).
 function laneCycles() {
-  return new (require('./programme-lane-cycles.cjs').LaneCycles)({ isFinished, reopened, heldByTask, jobsOf, gateSessionOpen, jobWork, assignmentRole, reviewEnded: IdleStatus.reviewEnded, handOver: (...args) => idleStatus().handOver(...args), underWay: (...args) => idleStatus().underWay(...args) });
+  return new (require('./programme-lane-cycles.cjs').LaneCycles)({ byNumber: queueNumbers.byNumber, isFinished, reopened, heldByTask, jobsOf, gateSessionOpen, jobWork, assignmentRole, reviewEnded: IdleStatus.reviewEnded, handOver: (...args) => idleStatus().handOver(...args), underWay: (...args) => idleStatus().underWay(...args) });
 }
 const liveCycles = (parent, docs, board) => laneCycles().live(parent, docs, board);
 const waitingCycles = (parent, docs, board) => laneCycles().waiting(parent, docs, board);
@@ -7957,7 +7957,8 @@ function boardingOf(read, open, required, now, options = {}) {
   }
   ready.sort((a, b) => a.number - b.number);
   const owner = new OwnerWaits(read, required, green, scripts, tiers, options);
-  const waits = trains => owner.waits(trains, landable)?.map(entry => (pulls.has(entry.number) && !entry.members.length && finished.stuck(entry.number) ? { ...entry, stuck: true } : entry)) ?? null;
+  const holds = trainPrs.map(train => finished.trainHold(train, open)).filter(Boolean), stuck = ({ number, members }) => (members.length ? holds.some(hold => hold.number === number && hold.sure) : pulls.has(number) && finished.stuck(number));
+  const waits = trains => owner.waits(trains, landable)?.map(entry => (stuck(entry) ? { ...entry, stuck: true } : entry)) ?? null;
   const basis = '(a G2 PASS for its head, required checks green)';
   if (trainsOff) {
     // Merge trains off here: every ready pull request merges alone, after any lone landing in flight.
@@ -7986,7 +7987,7 @@ function boardingOf(read, open, required, now, options = {}) {
   const apart = asking && new Set(ready.map(entry => asking.has(entry.number))).size > 1;
   const due = !asking ? dueOf(plan, ready, inflight) : plans.flatMap(each => dueOf(each, ready.filter(entry => asking.has(entry.number) === each.asks), each.tip ? `train #${each.tip.pr}` : 'main\'s required checks')
     .map(entry => (apart ? { ...entry, apart, detail: `${entry.detail}; it asks ${each.asks ? 'the owner' : 'nobody'}, and the two kinds land apart` } : entry)));
-  return { inflight, main: plan.main, route: plan.route, ready: due.map(({ tier, ...entry }) => entry), ejected, owner_wait: waits(trainPrs), missing, verdicts, reviewed, posted,
+  return { inflight, main: plan.main, route: plan.route, ready: due.map(({ tier, ...entry }) => entry), ejected, owner_wait: waits(trainPrs), holds, missing, verdicts, reviewed, posted,
     moved, carried: stands, saves, main_red: requiredChecks().mainRedOf(read.main, required), ...accounts };
 }
 

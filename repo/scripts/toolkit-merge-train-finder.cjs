@@ -12,7 +12,7 @@
 // is checked against the rest: with another ready, it gets a train of its own, so a pull request the owner
 // holds back never keeps another from landing. Without --pr, every open pull request is judged and the
 // ready ones board. With more ready than fit, those of the lowest queue number go first, then the lowest pull request
-// number (programme-queue-numbers.cjs byLanding, the board's order too).
+// number (programme-queue-numbers.cjs landingOrder, the board's order too).
 //
 // Ready means, at the pull request's current head:
 //   - it is open, not a draft, not a dependency update (its own workflow or the owner's merge card
@@ -134,10 +134,10 @@ const { mergeTrainMembers, mainCheckMayStart } = require('../../skills/github-pr
 const { dependencyUpdate, openStore } = require('../../skills/github-program-reconciler/scripts/programme-state.cjs');
 const requiredChecks = require('../../skills/github-program-reconciler/scripts/required-checks.cjs');
 const protection = require('./toolkit-governance-protection.cjs');
-const { ejectedAt, ejectedWhy, failedBoardings, landingPlans, landingRoute, stackTip, theirLandings, trainsOfKind } = require('../../skills/github-program-reconciler/scripts/landing-route.cjs');
+const { ejectedAt, ejectedWhy, failedBoardings, landingPlans, landingRoute, mergeHold, stackTip, theirLandings, trainsOfKind } = require('../../skills/github-program-reconciler/scripts/landing-route.cjs');
 const g2 = require('../../skills/github-program-reconciler/scripts/g2-verdict.cjs');
 const { namedTasks, prClaims } = require('../../skills/github-program-reconciler/scripts/programme-rows.cjs');
-const { byLanding, numberOf } = require('../../skills/github-program-reconciler/scripts/programme-queue-numbers.cjs');
+const { landingOrder, numberOf } = require('../../skills/github-program-reconciler/scripts/programme-queue-numbers.cjs');
 const { nextBranch, rebuildLine, rebuildOf } = require('./toolkit-merge-train-steps.cjs');
 const quotedWord = at => { try { return require('./toolkit-printed-path.cjs').quotedWord(at); } catch { return `"${at}"`; } };
 const reviewCap = require('../../skills/github-program-reconciler/scripts/review-cap.cjs');
@@ -1021,7 +1021,7 @@ class LandingSurvey {
   tipLanding(tip = this.tip) {
     const { facts, branch } = this;
     const state = facts.mergeState(tip.pr);
-    if (['behind', 'dirty'].includes(state) || this.#behind(tip.head)) return { green: false, new_head: `it still owes its catch-up with ${branch}, which reruns its checks anyway` };
+    if (['behind', 'conflict'].includes(mergeHold(state)) || this.#behind(tip.head)) return { green: false, new_head: `it still owes its catch-up with ${branch}, which reruns its checks anyway` };
     const passed = (this.mainRunning || state === 'blocked') && this.#listedPassed(tip.head);
     return { green: passed && MERGES.includes(state), new_head: passed && state === 'blocked' ? `GitHub blocks it at its head ${tip.head.slice(0, 12)} though its listed checks passed, and a join brings a new head` : null };
   }
@@ -1074,12 +1074,11 @@ class LandingSurvey {
     return landingPlans({ ...this.#state, lone, ready, nextTrain, asking, turn: this.kinds.turn(this.trains) });
   }
 
-  // The pull request numbers `ready` in the order they board where more are ready than fit (byLanding), each by the lowest queue
-  // number of the tasks its body names; or null where the queue numbers could not be read.
+  // The pull request numbers `ready` in the order they board where more are ready than fit (landingOrder, by the tasks its
+  // body names); or null where the queue numbers could not be read.
   inQueueOrder(ready) {
     const numbers = this.facts.queueNumbers(this.binding);
-    const first = pr => namedTasks(this.pulls.find(pull => pull.number === pr).body, { repository: this.facts.repository }).map(numbers).filter(number => number !== null).sort((a, b) => a - b)[0] ?? null;
-    return numbers && ready.map(pr => ({ pr, number: first(pr) })).sort(byLanding).map(({ pr }) => pr);
+    return numbers && landingOrder(ready, pr => namedTasks(this.pulls.find(pull => pull.number === pr).body, { repository: this.facts.repository }), numbers);
   }
 
   // The step for each open train of ours that holds members of both kinds (boarded before the list, or before a member

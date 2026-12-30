@@ -8,6 +8,7 @@ const assert = require('node:assert/strict');
 const test = require('node:test');
 const owed = require('../scripts/toolkit-owed-landing-items.cjs');
 const { LaneWorld, head, since, BUMP, CODE } = require('./support/lane-world.cjs');
+const carry = require('../scripts/toolkit-review-carry.cjs');
 const { NOW, HOUR, iso } = require('./support/owed-check-fixture.cjs');
 const { A, B, C, PR, BUILT, on, stamped, later, queue, status, says, lanes, pass, byController, unread, finished, landing, RED, TRAIN, train, delta, readyOf, handedOver, report, twelve, verdictOf } = require('./support/landing-world.cjs');
 
@@ -25,7 +26,50 @@ const reviewedBy = edit => w => { for (const comment of w.github.comments.values
 // Its third head, pushed an hour after the second review: `files` changed since the second.
 const third = files => w => { later(w, 1); w.pr(PR, [A], 3); stamped(w, PR); since(w.github, head(PR, 2), head(PR, 3), files); };
 const twice = steps(byController, done(), lands({ files: CODE }), whole, wait(5), delta);
+// The train #900 of PR and #1200, both asking the owner, as a pass read it once.
+const waiting = w => train(w, {}, 'RISKY');
+// PR reviewed with one small finding that owes a row on its task's page, which has it (`rowed`) or not.
+const small = rowed => w => {
+  w.built(A, PR);
+  stamped(w, PR);
+  w.gate(A, 'G2', 'g2-1100', { over: true });
+  const { body, association } = verdictOf('PASS', head(PR));
+  w.github.addComment(PR, { body: `${body.replace('Lows: 0', 'Lows: 1')}\nFinding: L1 kind=real family=small-thing then=row`, association });
+  if (rowed) w.github.issues.get(A).body += '\n\n## DONE WHEN\n\n- [ ] **PR 1100 G2 L1 (real):** a small thing.\n';
+  w.ok(`return --issue ${A} --consume ${w.back(A, 'g2-1100', head(PR))} --verdict ACCEPT`);
+};
+const listing = w => { w.binding.task_prs.ask_owner = [{ words: 'deployment', paths: ['deploy/**'] }]; };
+const another = (number, members, facts = {}) => w => w.github.addPr(number, { head: head(number), contexts: w.github.prs.get(900).contexts, branch: `train/${number}`, body: TRAIN(members, 'RISKY'), committedAt: w.now(), createdAt: w.now(), ...facts });
+const BEHIND = { mergeState: 'BEHIND' }, UNKNOWN = { mergeable: 'UNKNOWN', mergeState: 'UNKNOWN' };
 const BREAKS = {
+  // Every state in which a train cannot go on by the owner's word alone, and those that look like one.
+  'a train waits only for the owner': [
+    ['a member closed since', steps(waiting, facts(1200, { state: 'CLOSED' }), wait(1), whole), { lanes: 0, says: /: PR #1200 is no longer open/, next: [[900]] }],
+    ['a member merged by itself since', steps(waiting, w => w.merged(1200), wait(1), whole), { lanes: 0, says: /: PR #1200 is no longer open/, next: [[900]] }],
+    ['a member whose review failed since, at the head it boarded with', steps(waiting, w => w.github.addComment(1200, verdictOf('FAIL', head(1200), 'RISKY')), wait(1), whole), { lanes: 0, says: /: PR #1200 failed its review since/, next: [[900]] }],
+    ['a member whose UAT line went', steps(waiting, bodied(1200, body => body.replace(/UAT:.*/, '')), wait(1), whole), { lanes: 0, says: /: PR #1200 has no valid `UAT:` line/, next: [[900]] }],
+    ['a member that owes an owner test, with no agent test named', steps(waiting, bodied(1200, body => body.replace(/UAT:.*/, 'UAT: OWNER_TEST_NEEDED (the page)')), wait(1), whole), { lanes: 0, says: /: PR #1200 has no `Agent UAT: PASSED` line/, next: [[900]] }],
+    ['a check that failed since', steps(waiting, facts(900, pr => ({ contexts: RED(pr.contexts) })), wait(1), whole), { lanes: 1, says: /: its checks failed/, unsaid: /owner's OK/ }],
+    ['a check that failed since, ten hours after', steps(waiting, facts(900, pr => ({ contexts: RED(pr.contexts) })), wait(10), whole), { lanes: 0, says: /: its checks failed/, next: [[900], C] }],
+    ['behind main, and a member pushed again', steps(waiting, facts(900, BEHIND), w => { w.pr(1200, [B], 2); stamped(w, 1200); }, wait(1), whole), { lanes: 0, says: /: PR #1200 moved after boarding/, next: [[900], C] }],
+    ['one that takes its members over, the older one still open', steps(waiting, wait(1), another(901, [PR, 1200]), facts(900, BEHIND), whole), { lanes: 0, says: /in train PR #901, which waits for the owner's OK/, next: [C] }],
+    ['one that takes its members over and is behind main', steps(waiting, wait(1), another(901, [PR, 1200], BEHIND), whole), { lanes: 0, says: /in train PR #901: behind main/, next: [[901], C] }],
+    ['two trains, both behind main', steps(waiting, done(C, 1300, 'RISKY'), another(901, [1300], BEHIND), facts(900, BEHIND), whole), { lanes: 0, says: /: behind main/, next: [[900], [901], D] }],
+    ['behind main, beside one that can land now', steps(waiting, done(C, 1300), facts(900, BEHIND), whole), { lanes: 0, next: [[1300], [900], D], apart: [900] }],
+    ['behind main when last read', steps(waiting, facts(900, BEHIND), whole, wait(1), blind(), whole), { lanes: 0, says: /: behind main, as last read/, next: [[900], C] }],
+    ['caught up with main, its checks running', steps(waiting, facts(900, BEHIND), whole, wait(9), facts(900, pr => ({ mergeState: 'BLOCKED', ...RUNNING(pr) })), w => on(w, 900, { committedAt: w.now() }), whole), { lanes: 1, reads: 'IN PROGRESS', unsaid: /owner's OK|behind/ }],
+    ['on another train, so main is not what it is measured against', steps(waiting, done(C, 1300, 'RISKY'), another(901, [1300], { base: 'train/900', ...BEHIND }), whole), { lanes: 0, says: /owner's OK/, next: [D] }],
+    ['a member turned back into a draft, which land does not refuse', steps(waiting, facts(1200, { isDraft: true }), wait(1), whole), { lanes: 0, says: /owner's OK/, next: [C] }],
+    ['behind main, a builder at work on a member', steps(waiting, facts(900, BEHIND), w => assert.equal(w.reopen(B, 'G1', 'g1-fix', { fix: 1200 }).error, null), whole), { lanes: 1, next: [C] }],
+    ['no longer: caught up, its checks passed', steps(waiting, facts(900, BEHIND), whole, facts(900, { mergeState: 'CLEAN' }), whole), { lanes: 0, says: /owner's OK/, next: [C] }],
+  ],
+  'a pull request alone waits only for the owner': [
+    ['behind main', steps(done(A, PR, 'RISKY'), whole, facts(PR, BEHIND), wait(1), whole), { lanes: 0, says: /behind main/, unsaid: /owner's OK/, next: [[PR], B] }],
+    ['a clash with main', steps(done(A, PR, 'RISKY'), whole, facts(PR, { mergeable: 'CONFLICTING', mergeState: 'DIRTY' }), wait(1), whole), { lanes: 0, says: /conflicts with main/, unsaid: /owner's OK/, next: [[PR], B] }],
+    ['GitHub does not know whether it can merge', steps(done(A, PR, 'RISKY'), whole, facts(PR, UNKNOWN), wait(1), whole), { says: /not known whether it can merge/, unsaid: /owner's OK/ }],
+    ['GitHub says it has no clash, and works out the rest', steps(done(A, PR, 'RISKY'), whole, facts(PR, { mergeState: 'UNKNOWN' }), wait(1), whole), { says: /not known whether it can merge/, unsaid: /owner's OK/ }],
+    ['a review that failed since, at its head', steps(done(A, PR, 'RISKY'), whole, w => w.github.addComment(PR, verdictOf('FAIL', head(PR), 'RISKY')), wait(1), whole), { unsaid: /owner's OK/ }],
+  ],
   'one that waits only for the owner holds no lane': [
     ['one whose body also lost its UAT line', steps(done(A, PR, 'RISKY'), lands(), bodied(PR, body => body.replace(/UAT:.*/, '')), whole), { lanes: 1, says: /no valid `UAT:` line/, unsaid: /owner's OK/ }],
     ['one that a second review reads since', steps(done(A, PR, 'RISKY'), lands(), whole, w => w.reopened(A, 'G2', 'g2-late'), whole), { lanes: 1, reads: 'IN PROGRESS', says: /G2/ }],
@@ -37,6 +81,8 @@ const BREAKS = {
     ['a version, then the code in one more push', steps(byController, done(), lands(), w => { w.pr(PR, [A], 3); stamped(w, PR); since(w.github, head(PR), head(PR, 3), [...BUMP, ...CODE]); }, whole), { says: /needs a second review/, unsaid: /merge due/ }],
     ['a second one whose code changed, beside one whose version did', steps(byController, done(), lands(), done(B, 1200), lands({ issue: B, number: 1200, files: CODE }), whole), { lanes: 2, says: /merge due/, other: /PR #1200 - needs a second review/ }],
     ['one whose commits since could not be read', steps(byController, done(), lands({ files: null }), whole), { lanes: 1, says: /reviewed before its last push/, unsaid: /merge due/ }],
+    ['the same, where every landing is the owner\'s', steps(done(A, PR, 'RISKY'), lands({ files: null }), whole), { lanes: 1, unsaid: /owner's OK/ }],
+    ['a review whose finding still owes its row', steps(byController, small(false), whole, lands(), whole), { lanes: 1, unsaid: /merge due/ }],
   ],
   'a train that nobody pushed to for six hours holds no lane': [
     ['one whose checks still run', steps(train, facts(900, RUNNING), wait(30), whole), { lanes: 1, reads: 'IN PROGRESS' }],
@@ -56,6 +102,13 @@ const BREAKS = {
     ['one off its pin whose review an older head carries', steps(done(A, PR, 'RISKY'), lands(), reviewedBy(body => body.replace('/xhigh', '/low')), whole), { says: /route stamp/, unsaid: /merge due|owner's OK/ }],
     ['one whose review could not be read', steps(byController, done(), blind(/comments/), whole), { unsaid: /merge due$/ }],
   ],
+  'the rules of the finder let it land': [
+    ['a review whose finding has its row', steps(byController, small(true), whole, lands(), whole), { lanes: 1, says: /merge due/ }],
+    ['an always-ask list that does not name it, reviewed before its landing\'s push', steps(byController, listing, done(), lands(), whole), { lanes: 1, says: /merge due/, unsaid: /owner's OK/ }],
+    ['a wording-only change reviewed at the wording effort', steps(byController, done(), facts(PR, { files: ['docs/x.md'] }), reviewedBy(body => body.replace('/xhigh', `/${carry.WORDING_EFFORT}`)), whole), { says: /merge due/ }],
+    ['the scripted refresh, whose review is off the pin', steps(byController, done(), facts(PR, { files: ['repo/x.json'], branch: `${carry.SHARD_BRANCH}1` }), reviewedBy(body => body.replace('/xhigh', '/low')), whole), { says: /merge due/ }],
+    ['not: a RISKY file its NORMAL review did not name, with no stamp of its build', steps(byController, done(), facts(PR, { files: ['.github/workflows/x.yml'] }), bodied(PR, body => body.replace(BUILT, '')), whole), { says: /route stamp/, unsaid: /merge due|owner's OK/ }],
+  ],
   'a pull request of another account is not ours to land': [
     ['one that also needs a second review', steps(byController, done(), lands({ files: CODE }), facts(PR, { author: 'someone-else' }), whole), { lanes: 0, says: /another account's/ }],
     ['one that also waits for the owner', steps(done(A, PR, 'RISKY'), facts(PR, { author: 'someone-else' }), whole), { lanes: 0, says: /another account's/, unsaid: /owner's OK/ }],
@@ -72,6 +125,7 @@ const BREAKS = {
     ['one that clashed with main when last read', steps(byController, done(), facts(PR, { mergeable: 'CONFLICTING' }), whole, blind(), whole), { lanes: 0, unsaid: /merge due$|owner's OK/ }],
     ['one that waited for the owner, pushed to since', steps(done(A, PR, 'RISKY'), whole, lands({ files: CODE }), blind(), whole), { lanes: 1, unsaid: /owner's OK/ }],
     ['a second one that finished since', steps(done(A, PR, 'RISKY'), whole, done(B, 1200, 'RISKY'), blind(), whole), { says: /owner's OK, as last read/, other: /^(?!.*owner's OK)/ }],
+    ['one whose checks ran when last read, seven hours on', steps(byController, done(), lands(), facts(PR, RUNNING), whole, blind(), wait(7), whole), { lanes: 0 }],
     ['one that a later pass reads again', steps(done(A, PR, 'RISKY'), whole, blind(), whole, w => w.github.hooks.splice(0), whole), { says: /owner's OK/ }],
   ],
 };
@@ -83,7 +137,17 @@ for (const [place, rows] of Object.entries(BREAKS)) for (const [what, run, want]
   if (want.says) assert.match(says(w, A), want.says);
   if (want.unsaid) assert.doesNotMatch(says(w, A), want.unsaid);
   if (want.other) assert.match(says(w, B), want.other);
+  if (want.apart) assert.deepEqual(w.cached().picks[0].landing.apart.map(({ pr }) => pr), want.apart, 'named once, however many members it has');
   if (want.next) assert.deepEqual(w.cached().picks.filter(pick => !pick.more).slice(0, want.next.length).map(({ issue, landing: one }) => one?.prs.map(({ pr }) => pr) ?? issue), want.next);
+});
+
+test("a train's lane is on the row it is offered on, the first of its members by queue number", () => {
+  const w = new LaneWorld({ tasks: [B, A, C] });
+  train(w, { contexts: RED });
+  assert.deepEqual([w.row(B)[0], w.row(A)[0]], [1, 0]);
+  later(w, 10);
+  pass(w);
+  assert.equal(w.cached().picks[0].issue, B);
 });
 
 // The same at the turn end: a ready line dropped as its review stands, and a landing named in place of a start.

@@ -50,15 +50,16 @@ function landing(w, { files = BUMP, brings = ['src/a.cjs'], issue = A, number = 
   since(w.github, head(number), head(number, 2), files);
 }
 
-const TRAIN = members => ['## Merge train', '', '| Member | Reviewed head | Tier |', '|---|---|---|', ...members.map(number => `| #${number} | \`${head(number)}\` | NORMAL |`)].join('\n');
+const TRAIN = (members, tier = 'NORMAL') => ['## Merge train', '', '| Member | Reviewed head | Tier |', '|---|---|---|', ...members.map(number => `| #${number} | \`${head(number)}\` | ${tier} |`)].join('\n');
 const RED = contexts => contexts.map(check => ({ ...check, conclusion: 'FAILURE' }));
-// Two finished pull requests of two tasks in one open train, on one lane.
-function train(w, facts = {}) {
+// Two finished pull requests of two tasks in one open train, on one lane; RISKY ones ask the owner though the controller merges.
+function train(w, facts = {}, tier = 'NORMAL') {
   w.lanes(1);
   byController(w);
-  for (const [issue, number] of [[A, PR], [B, 1200]]) finished(w, issue, number, 'NORMAL');
+  for (const [issue, number] of [[A, PR], [B, 1200]]) finished(w, issue, number, tier);
   const { contexts } = w.github.prs.get(PR);
-  w.github.addPr(900, { head: head(900), contexts, branch: 'train/900', body: TRAIN([PR, 1200]), committedAt: w.now(), createdAt: w.now() });
+  w.github.addPr(900, { head: head(900), contexts, branch: 'train/900', body: TRAIN([PR, 1200], tier), committedAt: w.now(), createdAt: w.now() });
+  on(w, 900, { updated_at: w.now() });
   on(w, 900, facts.contexts ? { ...facts, contexts: facts.contexts(contexts) } : facts);
   pass(w);
 }

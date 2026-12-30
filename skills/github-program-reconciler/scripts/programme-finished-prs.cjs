@@ -6,6 +6,10 @@
 // (programme-open-prs.cjs OpenPrReads keeps it, programme-own-prs.cjs prStep words it).
 
 const { movedPast, verdictFor } = require('./g2-verdict.cjs');
+const { mergeHold, trainHold } = require('./landing-route.cjs');
+
+// GitHub's merge state of a pull request as the landing read holds it, a clash or an answer not known before the rest.
+const mergeState = ({ mergeable, merge_state }) => ({ CONFLICTING: 'dirty', UNKNOWN: 'unknown' })[mergeable] ?? merge_state;
 
 // A pull request that changes this file carries its own release bump and lands alone.
 const VERSION_FILE = 'repo/contracts/toolkit-local-bridge/version.json';
@@ -49,7 +53,7 @@ class FinishedPrs {
   missing(number) {
     if (!this.#why.has(number)) {
       const pr = this.#pulls.get(number), body = pr.body || '', { eligible } = this.#rules.scripts, uat = eligible?.uatVerdict(body);
-      this.#why.set(number, uat && !uat.mergeable ? 'uat' : uat?.state === 'OWNER_TEST_NEEDED' && !eligible.agentUatVerdict(body).passed ? 'agent' : this.#offRoute(number, pr, body) ? 'route'
+      this.#why.set(number, verdictFor(pr.comments, pr.head)?.verdict === 'FAIL' ? 'failed' : uat && !uat.mergeable ? 'uat' : uat?.state === 'OWNER_TEST_NEEDED' && !eligible.agentUatVerdict(body).passed ? 'agent' : this.#offRoute(number, pr, body) ? 'route'
         : this.#rules.thrownOut(number, pr.head) ? 'ejected' : (pr.files || []).includes(VERSION_FILE) ? 'version' : null);
     }
     return this.#why.get(number);
@@ -58,8 +62,16 @@ class FinishedPrs {
   // Whether something but the owner's OK holds the merge itself: a clash with the default branch, a base that must be merged in
   // first, or what the finder refuses.
   stuck(number) {
-    const pr = this.#pulls.get(number);
-    return pr.mergeable === 'CONFLICTING' || String(pr.merge_state).toUpperCase() === 'BEHIND' || ![null, 'version'].includes(this.missing(number));
+    return ['conflict', 'behind'].includes(mergeHold(mergeState(this.#pulls.get(number)))) || ![null, 'version'].includes(this.missing(number));
+  }
+
+  // The same of an open train (`open`: the open list, drafts too): { number, why, sure } (landing-route.cjs trainHold), or null. One based
+  // on another train waits for that one, so its own merge state says nothing yet.
+  trainHold({ number, train }, open) {
+    const pr = this.#pulls.get(number), listed = new Map(open.map(entry => [entry.number, entry]));
+    const live = row => { const known = this.#pulls.get(row.pr), missing = known ? this.missing(row.pr) : null; return { state: listed.has(row.pr) ? 'OPEN' : 'CLOSED', head: listed.get(row.pr)?.head ?? row.head, lacks: ['failed', 'uat', 'agent'].includes(missing) ? missing : null }; };
+    const hold = pr && trainHold(train, live, pr.base === this.#rules.branch ? mergeState(pr) : 'clean');
+    return hold ? { number, ...hold } : null;
   }
 
   #offRoute(number, pr, body) {

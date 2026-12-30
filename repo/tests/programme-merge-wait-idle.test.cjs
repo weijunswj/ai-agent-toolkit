@@ -134,6 +134,14 @@ test('S2b.4 a task after the task whose PR waits for the owner is named, to star
   assert.match(fx.detail(report, 10), /^waits on #6, whose PR #60 is ready and waits only for the owner's merge card \(RISKY members wait for the owner's merge card: #60\), and has no live gate: start its gate now, stacked on branch toolkit\/6-work \(its PR targets that branch and is retargeted to main once #60 lands\)$/);
 });
 
+// #1808 row 398: what must be done first is the controller's, so nothing is said to wait only for the owner.
+for (const [what, facts] of [['is behind main', { mergeState: 'BEHIND' }], ['clashes with main', { mergeable: 'CONFLICTING', mergeState: 'DIRTY' }]]) test(`S2b.4b no task is named to start stacked on a PR that ${what}`, () => {
+  const fx = fixture({ live: 5 });
+  Object.assign(fx.github.prs.get(60), facts);
+  fx.pass();
+  assert.deepEqual(fx.open('MERGE_WAIT_IDLE'), []);
+});
+
 test('S2b.5 that dependent task with a live gate is not named', () => {
   const fx = fixture({ live: 5, dependentGate: true });
   fx.pass();

@@ -10,7 +10,7 @@ const assert = require('node:assert/strict');
 const path = require('node:path');
 const test = require('node:test');
 
-const { NOW, HOUR, iso, fixture, GREEN_RUN, sectionOf } = require('./support/owed-check-fixture.cjs');
+const { NOW, HOUR, SESSION, iso, fixture, GREEN_RUN, sectionOf } = require('./support/owed-check-fixture.cjs');
 
 const ROOT = path.resolve(__dirname, '..', '..');
 const cache = require(path.join(ROOT, 'skills', 'github-program-reconciler', 'scripts', 'programme-attention-cache.cjs'));
@@ -225,6 +225,24 @@ test('S-8 a merge waiting only for the owner leaves no lane idle: the next task 
   assert.equal(land.outcome, 'BLOCK', JSON.stringify(land));
   assert.equal(slotsOf(land), '');
   assert.match(sectionOf(land, LANES), /8 lanes in use, cap 9, so 1 free, while PR #60 waits only for the owner's merge card: land PR #80 of #8/);
+});
+
+// #1808 row 398: a train that asks the owner and is behind main or clashes with it waits for a repair, not for the owner's card.
+for (const [what, facts] of [['behind main', { mergeState: 'BEHIND' }], ['conflicts with main', { mergeable: 'CONFLICTING', mergeState: 'DIRTY' }], ['only the owner is left', {}]]) test(`red-first: S-8b a train that asks the owner, ${what}: the free lane`, t => {
+  const why = `a merge train: ${what}`, fx = slotsCase(t, { prs: [21], builds: [], inUse: 8, picks: [{ issue: 6, pr: 90, group: 0, landing: { prs: [{ issue: 6, pr: 90, why }], apart: [] } }, ...PICKS.slice(1)] });
+  const heads = [60, 61].map(number => [number, passed(fx, number, { risky: true })]);
+  const body = ['## Merge train', '', '| Member | Reviewed head | Tier |', '|---|---|---|', ...heads.map(([number, at]) => `| #${number} | \`${at}\` | RISKY |`)].join('\n');
+  fx.github.addPr(90, { head: '9'.repeat(40), contexts: GREEN_RUN, createdAt: iso(NOW - HOUR), branch: 'train/90', files: ['repo/scripts/a.cjs'], body, ...facts });
+  // In a turn the owner did not open, where only a start of a session needs the notice.
+  fx.rows.push({ type: 'user', sessionId: SESSION, timestamp: iso(NOW - HOUR / 2), turnPosition: { promptIndex: fx.rows.length, turnIndex: fx.rows.length }, isMeta: true, turnOrigin: 'system', message: { role: 'user', content: '<side-sessions-event>done</side-sessions-event>' } });
+  fx.writeTranscript();
+  const said = fx.run();
+  assert.equal(said.outcome, 'BLOCK', JSON.stringify(said));
+  if (what.startsWith('only')) assert.match(slotsOf(said) || sectionOf(said, 'Free lanes while a merge waits for the owner'), /#9\b/, 'the next task has the lane');
+  else {
+    assert.match(slotsOf(said), new RegExp(`1 lane free \\(8 in use, cap 9\\): land PR #90 of #6 \\(${why}\\) before any new gate`));
+    assert.doesNotMatch(said.output.reason, /may refuse session starts/, 'a landing opens no chat');
+  }
 });
 
 // PR 2011 G2 L3: a RISKY pull request waiting only for the owner's card, held on purpose at its head.

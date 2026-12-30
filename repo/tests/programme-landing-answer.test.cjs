@@ -11,7 +11,7 @@ const assert = require('node:assert/strict');
 const test = require('node:test');
 const owed = require('../scripts/toolkit-owed-landing-items.cjs');
 const { LaneWorld, head, since, VERSION, BUMP, CODE } = require('./support/lane-world.cjs');
-const { A, B, C, PR, verdictOf, on, later, queue, status, says, lanes, pass, byController, unread, finished, landing, RED, train, delta, readyOf, handedOver, report, twelve } = require('./support/landing-world.cjs');
+const { A, B, C, PR, stamped, verdictOf, on, later, queue, status, says, lanes, pass, byController, unread, finished, landing, RED, train, delta, readyOf, handedOver, report, twelve } = require('./support/landing-world.cjs');
 
 const next = w => w.start(B, 'G0', 'g0-next', { queue: [] }).error;
 
@@ -35,7 +35,7 @@ for (const [who, setup] of [['the owner merges here', () => {}], ['the controlle
   }
 }
 
-for (const [what, facts] of [['a failed check', { contexts: RED }], ['its checks done and no answer to its merge', {}], ['a draft, so its checks were never read', { isDraft: true }]]) {
+for (const [what, facts, why] of [['a failed check', { contexts: RED }, 'a merge train: its checks failed'], ['its checks done and no answer to its merge', {}, 'a merge train that stopped'], ['a draft, so its checks were never read', { isDraft: true }, 'a merge train that stopped']]) {
   test(`red-first (#1808 row 398): a train with ${what} keeps its lane while its landing goes on, then is offered to a lane once`, () => {
     const w = new LaneWorld({ tasks: [A, B, C] });
     train(w, facts);
@@ -43,9 +43,68 @@ for (const [what, facts] of [['a failed check', { contexts: RED }], ['its checks
     later(w, 30);
     pass(w);
     assert.deepEqual([lanes(w), status(w, A), status(w, B)], [0, 'WAITING MERGE', 'WAITING MERGE']);
-    assert.deepEqual(w.cached().picks.map(({ issue, landing: lands }) => [issue, lands?.prs ?? null]), [[A, [{ issue: A, pr: 900, why: 'a merge train that stopped' }]], [C, null]], 'one lane for the train, not one for each member');
+    assert.deepEqual(w.cached().picks.map(({ issue, landing: lands }) => [issue, lands?.prs ?? null]), [[A, [{ issue: A, pr: 900, why }]], [C, null]], 'one lane for the train, not one for each member');
   });
 }
+
+// A train whose members ask the owner, in each state in which `land` refuses it whatever the owner answers. [what, the change, what the page says]
+const offered = w => w.cached().picks.map(({ issue, landing: one }) => one?.prs.map(({ pr }) => pr) ?? issue);
+for (const [what, change, why] of [
+  ['is behind main', w => on(w, 900, { mergeState: 'BEHIND' }), 'behind main'],
+  ['clashes with main', w => on(w, 900, { mergeable: 'CONFLICTING', mergeState: 'DIRTY' }), 'conflicts with main'],
+  ['has a member that was pushed again after boarding', w => { w.pr(PR, [A], 2); stamped(w, PR); }, 'PR #1100 moved after boarding'],
+]) test(`red-first (#1808 row 398): a train that ${what} waits for no owner, and goes to a free lane at once`, () => {
+  const w = new LaneWorld({ tasks: [A, B, C] });
+  train(w, {}, 'RISKY');
+  assert.deepEqual([lanes(w), says(w, A), offered(w)], [0, "PR #1100 - in train PR #900, which waits for the owner's OK", [C]]);
+  change(w);
+  for (const hours of [1, 9]) {
+    later(w, hours);
+    pass(w);
+    for (const [issue, number] of [[A, PR], [B, 1200]]) {
+      assert.ok(says(w, issue).startsWith(`PR #${number} - in train PR #900: ${why}`), says(w, issue));
+      assert.equal(status(w, issue), 'WAITING MERGE');
+    }
+    assert.equal(lanes(w), 0);
+    assert.deepEqual(offered(w), [[900], C], 'one lane for the train, before any new work');
+    assert.equal(w.cached().picks[0].landing.prs[0].why, `a merge train: ${why}`);
+  }
+});
+
+test('#1808 row 398: a train that only waits for the owner still holds no lane and is not offered, hours later too', () => {
+  const w = new LaneWorld({ tasks: [A, B, C] });
+  train(w, {}, 'RISKY');
+  for (const hours of [1, 9]) {
+    later(w, hours);
+    pass(w);
+    for (const issue of [A, B]) assert.match(says(w, issue), /in train PR #900, which waits for the owner's OK/);
+    assert.deepEqual([lanes(w), offered(w)], [0, [C]]);
+  }
+});
+
+test('red-first (#1808 row 398): a train GitHub cannot say of whether it can merge is not called the owner\'s, and is offered once nobody pushed for six hours', () => {
+  const w = new LaneWorld({ tasks: [A, B, C] });
+  train(w, {}, 'RISKY');
+  on(w, 900, { mergeable: 'UNKNOWN', mergeState: 'UNKNOWN' });
+  later(w, 1);
+  pass(w);
+  assert.deepEqual([lanes(w), says(w, A)], [1, 'PR #1100 - in train PR #900: not known whether it can merge']);
+  later(w, 9);
+  pass(w);
+  assert.deepEqual([lanes(w), offered(w)], [0, [[900], C]]);
+});
+
+test('red-first (#1808 row 398): a draft train opened long ago keeps its lane while it is pushed to', () => {
+  const w = new LaneWorld({ tasks: [A, B, C] });
+  train(w, { isDraft: true });
+  later(w, 7);
+  on(w, 900, { committedAt: w.now(), updated_at: w.now() });
+  pass(w);
+  assert.deepEqual([lanes(w), status(w, A)], [1, 'IN PROGRESS']);
+  later(w, 7);
+  pass(w);
+  assert.equal(lanes(w), 0, 'and no longer');
+});
 
 for (const [what, asks] of [['only waits for the owner', true], ['is landing', false]]) {
   test(`red-first (#1808 row 398): a train that ${what} is still that where a pass cannot read it, and holds no lane for ever`, () => {
@@ -111,6 +170,49 @@ test('red-first (#1808 row 398, PR 2472): main merged in while the review ran ke
   assert.deepEqual([lanes(w), says(w, A)], [1, `PR #${PR} - merge due`]);
 });
 
+// The same day's real order: main pushed 45 seconds after the PASS was written, before its return was taken in.
+test('red-first (#1808 row 398, PR 2472): main pushed after the PASS and before its return is taken in keeps the landing\'s lane', () => {
+  const w = new LaneWorld({ tasks: [A, B, C] });
+  w.lanes(1);
+  byController(w);
+  w.built(A, PR);
+  stamped(w, PR);
+  w.gate(A, 'G2', 'g2-1100', { over: true });
+  pass(w);
+  w.github.addComment(PR, verdictOf('PASS', head(PR)));
+  w.github.clock += 45000;
+  w.pr(PR, [A], 2);
+  stamped(w, PR);
+  since(w.github, head(PR), head(PR, 2));
+  w.ok(`return --issue ${A} --consume ${w.back(A, 'g2-1100', head(PR))} --verdict ACCEPT`);
+  pass(w);
+  assert.deepEqual([lanes(w), says(w, A)], [1, `PR #${PR} - merge due`]);
+});
+
+test('red-first (#1808 row 400): a landing its builder repaired keeps its lane at the second PASS, until the merge', () => {
+  const w = new LaneWorld({ tasks: [A, B, C] });
+  w.lanes(1);
+  byController(w);
+  finished(w, A, PR, 'NORMAL');
+  on(w, PR, { mergeable: 'CONFLICTING' });
+  pass(w);
+  assert.equal(w.reopen(A, 'G1', 'g1-fix', { fix: PR }).error, null);
+  later(w, 1);
+  w.pr(PR, [A], 2);
+  on(w, PR, { mergeable: 'MERGEABLE' });
+  stamped(w, PR);
+  since(w.github, head(PR), head(PR, 2), CODE);
+  w.back(A, 'g1-fix', head(PR, 2));
+  pass(w);
+  later(w, 7);
+  w.gate(A, 'G2', 'g2-delta', { over: true });
+  w.github.addComment(PR, verdictOf('PASS', head(PR, 2)));
+  w.ok(`return --issue ${A} --consume ${w.back(A, 'g2-delta', head(PR, 2))} --verdict ACCEPT`);
+  pass(w);
+  assert.deepEqual([lanes(w), status(w, A), says(w, A)], [1, 'IN PROGRESS', `PR #${PR} - merge due`]);
+  assert.equal(next(w)?.code, 'LANE_CAP');
+});
+
 // The turn end on the same pull request: the builder's report names the head it merged main into, reviewed one commit before.
 test('red-first (#1808 row 398, PR 2472): the turn end calls no pull request ready for review whose review still stands at its head', t => {
   assert.equal(readyOf(handedOver(t, BUMP)), '');
@@ -169,22 +271,22 @@ test('red-first (#1808 row 382): a review keeps the number of its pull request t
 });
 
 // Row 397: the board's landing and the merge train finder's manifest, of twelve finished pull requests numbered against the queue.
-test('red-first (#1808 row 397): of twelve finished pull requests the board and the train finder name the same nine, by queue number', t => {
-  const { tasks, pulls, members } = twelve(t);
+for (const [what, also, first] of [['each of one task', [], [200, 199, 198, 197, 196, 195, 194, 193, 192]], ['one of them naming the first task too', [[189, 10]], [200, 199, 198, 197, 196, 195, 194, 193, 189]]]) test(`red-first (#1808 row 397): of twelve finished pull requests, ${what}, the board and the train finder name the same nine, by queue number`, t => {
+  const { tasks, pulls, members } = twelve(t, {}, live => { for (const [number, issue] of also) live.pulls.find(pull => pull.number === number).body += `\nRefs #${issue}`; });
   const w = new LaneWorld({ tasks });
   w.lanes(1);
   for (const { issue, number } of pulls) w.change(issue, doc => {
     const at = head(number);
-    w.pr(number, [issue]);
+    w.pr(number, [issue, ...also.filter(([other]) => other === number).map(([, task]) => task)]);
     doc.pr = { ...doc.pr, number, state: 'OPEN', head: at, checks: { state: 'GREEN', at_head: at, required_total: 1, required_passed: 1 } };
-    doc.prs = [{ number, state: 'OPEN', merge_sha: null }];
+    doc.prs = [number, ...also.filter(([, task]) => task === issue).map(([other]) => other)].map(open => ({ number: open, state: 'OPEN', merge_sha: null }));
     doc.review = { ...doc.review, state: 'PASSED', verdicts: [{ reviewer: 'G2', head: at, verdict: 'PASSED' }] };
     doc.private = { ...doc.private, open_prs: [{ pr: number, head: at, checks: 'GREEN', draft: false, conflict: false, behind: false, owner: false }], pr_heads: [{ pr: number, head: at }] };
     return doc;
   });
   const board = queue(w).landing.prs.map(({ pr }) => pr);
-  assert.deepEqual(board, [200, 199, 198, 197, 196, 195, 194, 193, 192]);
-  assert.deepEqual([...members].sort((a, b) => b - a), board);
+  assert.deepEqual([...board].sort((a, b) => b - a), first);
+  assert.deepEqual([...members].sort((a, b) => b - a), first);
 });
 test('red-first (#1808 row 397): a finder that cannot read the queue numbers says that it took them by pull request number', t => {
   const { found, members } = twelve(t, { queue: undefined });

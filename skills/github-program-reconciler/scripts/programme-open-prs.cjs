@@ -10,7 +10,9 @@
 // that could not be told), `missing`, what the landing read says it lacks to land with others now (programme-own-prs.cjs MISSING), left out for nothing,
 // `alone`, true where merge trains are off, `carried`, whether the review of an older head still stands at this one (null where that
 // could not be told, left out where none is older), and `stale`, true where this pass could not read whether it can merge: what is left is the last answer.
-// `train` is the open merge train that holds it, { pr, checks, since?, owner?, pushed }, else left out, `pushed` when the train last moved.
+// `train` is the open merge train that holds it, the newest where two do, { pr, checks, since?, owner?, pushed, why?, sure? }, else left out: `pushed`
+// when the train last moved (a draft's is read by nobody, so when GitHub last saw it change), `why` what keeps it from landing whatever
+// the owner answers (landing-route.cjs trainHold), `sure` false where that was not known.
 // Every entry is true of its own head only, so a pull request that moved on since reads as not read.
 // The failures it prevents: checks were kept for the tracked pull request alone, so a finished one beside it read as not
 // known; and a draft, a clash with main and a wait for the owner's tap all read as a merge due.
@@ -43,12 +45,13 @@ function checksMove({ checks, pushed, stale = false }, now) {
   const sure = checks === 'RUNNING' && !stale;
   return sure || !(now - Date.parse(pushed ?? '') >= HAND_OVER_MS) ? MOVING[checks] ?? null : null;
 }
-// Whether an entry says that nothing but the owner's OK holds the merge itself. A read that fails leaves it so.
-const onlyOwner = entry => Boolean(entry) && entry.owner === true && !entry.behind && !entry.conflict && [undefined, 'version'].includes(entry.missing);
+// Whether an entry says that nothing but the owner's OK holds the merge itself. A read that fails leaves it so; one GitHub answered
+// without knowing whether it can merge does not say it.
+const onlyOwner = entry => Boolean(entry) && entry.owner === true && !entry.behind && (entry.conflict === false || entry.stale === true) && [undefined, 'version'].includes(entry.missing);
 
 // One pass's reads of the open pull requests, and the entries they give each task.
 class OpenPrReads {
-  #evaluate; #passed; #failed; #asks; #pulls = new Map(); #trains = new Map(); #owner; #missing; #carried; #listed; #alone;
+  #evaluate; #passed; #failed; #asks; #pulls = new Map(); #trains = new Map(); #owner; #holds; #missing; #carried; #listed; #alone;
 
   // `evaluate(raw)` judges a pull request's required checks at its head (required-checks.cjs evaluate) and `passed(child, number)`
   // says whether a review ever passed it. `boarding` is the pass's boarding read (programme-state.cjs readBoarding): the open list,
@@ -65,7 +68,8 @@ class OpenPrReads {
     this.#missing = boarding && new Map((boarding.missing || []).map(entry => [entry.number, entry.what]));
     this.#carried = boarding?.moved ? new Map([...boarding.moved.map(entry => [entry.number, entry.carried === false ? false : null]), ...boarding.carried.map(entry => [entry.number, true])]) : null;
     this.#owner = boarding?.owner_wait ? new Set(boarding.owner_wait.map(entry => entry.number)) : null;
-    if (!trainsOff) for (const train of boarding?.open || []) for (const member of train.train || []) this.#trains.set(member.pr, train.number);
+    this.#holds = new Map((boarding?.holds || []).map(({ number, ...hold }) => [number, hold]));
+    if (!trainsOff) for (const train of [...(boarding?.open || [])].sort((a, b) => a.number - b.number)) for (const member of train.train || []) this.#trains.set(member.pr, train.number);
     this.addAll(boarding?.pulls);
   }
 
@@ -95,7 +99,7 @@ class OpenPrReads {
     const { missing: _old, ...rest } = before ?? {};
     if (!raw) return before && before.head === known.head ? { ...(this.#failed && passed ? { ...rest, conflict: null, owner: onlyOwner(before) || null, stale: true } : before), ...(typeof draft === 'boolean' ? { draft } : {}) } : this.#failed ? { pr: number, head: known.head, checks: 'UNREAD', draft: null, conflict: null } : null;
     const same = before?.head === raw.head ? before : null;
-    const clash = { CONFLICTING: true, MERGEABLE: false, true: false, false: true }[raw.mergeable] ?? null;
+    const clash = raw.merge_state === 'UNKNOWN' ? null : { CONFLICTING: true, MERGEABLE: false, true: false, false: true }[raw.mergeable] ?? null;
     const train = this.#trains.get(number), last = this.#listed || this.#failed ? null : same, still = this.#listed ? null : same?.train;
     const missing = this.#missing ? this.#missing.get(number) : last?.missing;
     const owner = this.#failed ? onlyOwner(same) || null : this.#asks || (this.#owner?.has(number) ?? last?.owner);
@@ -110,8 +114,8 @@ class OpenPrReads {
 
   // The open train `number`. A draft is in no landing read, so its checks read as not known.
   #train(number) {
-    const raw = this.#pulls.get(number);
-    return { pr: number, ...(raw ? this.#checks(raw) : { checks: 'UNREAD' }), owner: this.#owner?.has(number) ?? null, pushed: raw?.committed_at ?? this.#listed.get(number)?.created_at ?? null };
+    const raw = this.#pulls.get(number), listed = this.#listed.get(number);
+    return { pr: number, ...(raw ? this.#checks(raw) : { checks: 'UNREAD' }), owner: this.#owner?.has(number) ?? null, pushed: raw?.committed_at ?? listed?.updated_at ?? listed?.created_at ?? null, ...this.#holds.get(number) };
   }
 
   #checks(raw) {
