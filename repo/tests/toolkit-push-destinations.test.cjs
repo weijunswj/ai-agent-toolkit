@@ -50,7 +50,7 @@ function checkout(config, { fetched = [], branch = 'main' } = {}) {
 }
 const remote = (name, at) => `[remote "${name}"]\n\turl = ${url(at)}\n`;
 const decide = (repo, words) => hold.decide({ cwd: repo, tool_name: 'Bash', tool_input: { command: ['git', 'push', ...words].join(' ') } },
-  { closureGuard: { checkPullRequest: () => ({ status: 'allowed' }) }, registryOptions: { home: root, userHome: root, stateDirectory: path.join(root, 'state'), testOnly: true }, environment: {} })?.deny || '';
+  { closureGuard: { checkPullRequest: () => ({ status: 'allowed' }) }, registryOptions: { home: root, userHome: root, stateDirectory: path.join(root, '.ai-agent-toolkit', 'user-state'), testOnly: true }, environment: {} })?.deny || '';
 // The folders git says this push goes to. A git that cannot push to a group names none.
 const goesTo = (repo, words) => [...git(repo, 'push', '--dry-run', '--porcelain', ...words).stdout.matchAll(/^To (.+)$/gm)].map(match => path.basename(match[1].trim(), '.git'));
 
