@@ -175,9 +175,11 @@ function addedDecisions(commit, root) {
 }
 // The rows that an owner decision takes out (`removed`) or lets run from now on (`runs`), from the files that a pull request
 // adds under repo/tests/hook-pack/decided: { explained, problems }. A row counts only when it changed as its list says: gone,
-// or allowed on each app with the call itself unchanged. A listed row that changed otherwise is a problem.
+// or allowed on each app with the call itself unchanged. A listed row that changed otherwise is a problem. `moved` maps a file
+// that is gone to the one that took its place: each row that is word for word the old one with the new name is explained.
+// `holds` says whether a file is here.
 const TURNED = new Set(['expect', 'expect_by_host', 'kind', 'note', 'source']);
-function decidedRows(files, baseRows, headRows, changes) {
+function decidedRows(files, baseRows, headRows, changes, holds) {
   const [base, head] = [baseRows, headRows].map(rows => new Map(rows.map(row => [row.id, row])));
   const change = new Map(changes.map(one => [one.id, one.change]));
   const runs = id => {
@@ -187,10 +189,14 @@ function decidedRows(files, baseRows, headRows, changes) {
   };
   const explained = new Map(), problems = [];
   for (const { name, text } of files) {
-    const { decision, removed = [], runs: turned = [] } = JSON.parse(text);
+    const { decision, removed = [], runs: turned = [], moved = {} } = JSON.parse(text);
     if (`${decision}.json` !== name) problems.push(`${name} is not named after its decision`);
     for (const [ids, meets, says] of [[removed, id => change.get(id) === 'removed', 'removed'], [turned, id => change.has(id) && runs(id), 'let run']]) for (const id of ids) {
       if (meets(id)) explained.set(id, decision); else problems.push(`${name} lists ${id} as ${says}, and it is not`);
+    }
+    for (const [from, to] of Object.entries(moved)) {
+      const renamed = [...change.keys()].filter(id => head.has(id) && JSON.stringify(base.get(id)).replaceAll(path.posix.basename(from), path.posix.basename(to)) === JSON.stringify(head.get(id)));
+      if (holds(from) || !holds(to) || !renamed.length) problems.push(`${name} says ${from} moved to ${to}, and no row shows it`); else for (const id of renamed) explained.set(id, decision);
     }
   }
   return { explained, problems };

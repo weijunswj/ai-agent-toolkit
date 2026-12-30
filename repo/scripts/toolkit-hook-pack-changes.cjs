@@ -15,6 +15,7 @@
 // leaves out does. A merge train is asked for neither: each member answered in its own pull request.
 
 const fs = require('node:fs');
+const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const { diffBase } = require('./toolkit-diff-base.cjs');
 const { addedDecisions, decidedRows, expectationChanges, explainedRows, packLines } = require('./toolkit-hook-pack-expectations.cjs');
@@ -162,7 +163,7 @@ class PackChanges {
   #reasons(base, rows, body, out) {
     const before = this.#pack.corpusAt(base, this.#root).rows;
     const changes = expectationChanges(before, rows, this.#pack.registryAt(base, this.#root));
-    const decided = decidedRows(addedDecisions(base, this.#root), before, rows, changes);
+    const decided = decidedRows(addedDecisions(base, this.#root), before, rows, changes, rel => fs.existsSync(path.join(this.#root, rel)));
     if (decided.problems.length) { out.write(`Hook pack rows of an owner decision:\n${decided.problems.map(problem => `  ${problem}`).join('\n')}\n`); return 1; }
     if (!changes.length) { out.write(`Hook pack: no row was removed, lowered or changed since ${base.slice(0, 7)}.\n`); return 0; }
     const explained = new Map([...explainedRows(body), ...decided.explained]);

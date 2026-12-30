@@ -638,7 +638,7 @@ test('a list of an owner decision explains its own rows, each only when it chang
   const allowed = (id, more = {}) => refused(id, { kind: 'benign', expect: { decision: 'allow' }, ...more });
   const base = ['A1', 'A2', 'A3', 'A4'].map(id => refused(id));
   const list = (value, name = 'X-1.json') => [{ name, text: JSON.stringify({ decision: 'X-1', ...value }) }];
-  const said = (files, head) => { const { explained, problems } = decidedRows(files, base, head, pack.expectationChanges(base, head)); return [[...explained.keys()], problems.length]; };
+  const said = (files, head) => { const { explained, problems } = decidedRows(files, base, head, pack.expectationChanges(base, head), file => file !== 'repo/scripts/old.cjs'); return [[...explained.keys()], problems.length]; };
   const head = [allowed('A2'), refused('A4')];
   // A1 and A3 went and A2 runs now. The list leaves A3 out, so A3 still needs its reason.
   assert.deepEqual(said(list({ removed: ['A1'], runs: ['A2'] }), head), [['A1', 'A2'], 0]);
@@ -648,6 +648,13 @@ test('a list of an owner decision explains its own rows, each only when it chang
     ...[{ payload: { tool_name: 'Bash', tool_input: { command: 'ls' } } }, { hosts: ['claude'] }, { expect_by_host: { codex: { decision: 'deny' } } }, { status: 'known-bad', lane: 'x', added: '2026-10-30' }].map(more => [{ runs: ['A2'] }, [allowed('A2', more)]]),
   ]) assert.deepEqual(said(list(value, name), now), [[], 1], JSON.stringify([value, now]));
   assert.equal(said(list({ removed: ['A1'] }, 'X-2.json'), head)[1], 1, 'a list goes by its decision');
+  // A file that is gone, in rows that name the one in its place and are the same in every other word.
+  const broken = (id, file, more = {}) => refused(id, { fault: { type: 'throw-module', file: `repo/scripts/${file}` }, source: `with ${file} gone`, ...more });
+  const moved = (from, to, now) => { const { explained, problems } = decidedRows(list({ moved: { [`repo/scripts/${from}`]: `repo/scripts/${to}` } }), [broken('A1', 'old.cjs'), broken('A2', 'here.cjs')], now, pack.expectationChanges([broken('A1', 'old.cjs'), broken('A2', 'here.cjs')], now), file => /\/(?:here|new)\.cjs$/.test(file)); return [[...explained.keys()], problems.length]; };
+  assert.deepEqual(moved('old.cjs', 'new.cjs', [broken('A1', 'new.cjs'), broken('A2', 'here.cjs')]), [['A1'], 0]);
+  assert.deepEqual(moved('old.cjs', 'new.cjs', [broken('A1', 'new.cjs', { expect: { decision: 'allow' } }), broken('A2', 'here.cjs')]), [[], 1], 'another answer too');
+  assert.deepEqual(moved('old.cjs', 'lost.cjs', [broken('A1', 'lost.cjs'), broken('A2', 'here.cjs')]), [[], 1], 'the new file is not here');
+  assert.deepEqual(moved('here.cjs', 'new.cjs', [broken('A1', 'old.cjs'), broken('A2', 'new.cjs')]), [[], 1], 'the old file is still here');
 });
 
 // A list explains only the change that adds it: once merged, it explains nothing more.

@@ -1,6 +1,7 @@
 {
   "decision": "INT-TK421-1866",
   "why": "Rows of the old way of reading are gone, by the owner's decision.",
+  "moved": { "repo/scripts/toolkit-unknown-places.cjs": "repo/scripts/toolkit-plain-reads.cjs" },
   "runs": [
     "MERGE.checkout-left-and-back",
     "MERGE.checkout-stayed-wildcard",
