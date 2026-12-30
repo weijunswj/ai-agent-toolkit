@@ -24,6 +24,7 @@ const FIX = Object.freeze({
   whole: 'write the whole name of the file, with its ending',
   script: 'give that file the ending .cjs, .js or .mjs',
   worker: 'give the module a name of its own on the line before (const threads = ...;) and start it with new threads.Worker(...)',
+  value: 'call it by its name where it starts the file (cp.fork(file); or new threads.Worker(file);), behind an if where a condition picks it',
   maker: 'call createRequire by that name where it is used (createRequire(__filename))',
   letters: 'end the line before it with a semicolon, or give it a name of its own',
 });
@@ -40,13 +41,14 @@ const PRELOAD = /^(?:execArgv|[Nn][Oo][Dd][Ee]_[Oo][Pp][Tt][Ii][Oo][Nn][Ss])$/;
 const MAKER = 'createRequire';
 // The endings of a loaded file that Node does not run as a script.
 const NO_SCRIPT = ['.json', '.node'];
-// The name of a key or a member, where it is written out. A private one (#fork) is none: only its own class reads it.
+// The name of a key or a member, where it is written out. A private one (#execArgv) is none: only its own class reads it.
 const keyName = ({ computed, key, property = key }) => (computed ? textOf(property) : property.type === 'PrivateIdentifier' ? null : property.name ?? property.value);
 // The word a call is written with: `import`, a name, or the last member (`module.require`); `x.import(...)` is none, and a computed
-// name (`module['require']`) the graph flags as a value, but not behind `new`.
+// name (`module['require']`) the graph flags as a value, but not behind `new`. A private name counts: it can hold the real one.
 const calledName = ({ type, callee }) => {
   if (!callee) return 'import';
-  const name = callee.type === 'Identifier' ? callee.name : callee.type === 'MemberExpression' && (!callee.computed || type === 'NewExpression') ? keyName(callee) : null;
+  const name = callee.type === 'Identifier' ? callee.name : callee.property?.type === 'PrivateIdentifier' ? callee.property.name
+    : callee.type === 'MemberExpression' && (!callee.computed || type === 'NewExpression') ? keyName(callee) : null;
   return name === 'import' ? null : name;
 };
 
@@ -129,6 +131,33 @@ function differencesOf(reader, rel, text) {
     if (made.length > edges.unresolved.filter(problem => problem.startsWith(`${MAKER}(`)).length) missed.push(...made.map(node => ({ node })));
     return missed.map(({ node }) => finding(node.start, unseen(node), /^(?:Property|Assign)/.test(node.type) ? FIX.setting : node.type === 'NewExpression' ? FIX.worker : FIX.line));
   }
+  // fork or Worker as a value: the graph takes a name between commas, or before a colon or a brace, for one that a key or a pattern
+  // gives. With || 0 behind each branch of a condition and each later argument or item of a list, it finds no more of them.
+  function values() {
+    const places = new Map();
+    for (const { node, key, around: [parent] } of nodes) {
+      const place = /^(?:consequent|alternate)$/.test(key) ? parent.type === 'ConditionalExpression' : (key === 'arguments' || (key === 'elements' && parent.type === 'ArrayExpression')) && parent[key][0] !== node;
+      if (place) places.set(node.end, parent);
+    }
+    const usedIn = ({ unresolvedSpawns }) => unresolvedSpawns.filter(problem => /^(?:fork|Worker) used as a value/.test(problem)).length;
+    const known = usedIn(edges);
+    const spelt = ends => [0, ...ends].map((at, n) => text.slice(at, ends[n])).join(' || 0');
+    // Halved until the one place is left.
+    const more = ends => {
+      if (!ends.length || usedIn(walk(spelt(ends))) <= known) return [];
+      const half = ends.length >> 1;
+      const found = half ? [...more(ends.slice(0, half)), ...more(ends.slice(half))] : [];
+      return found.length ? found : [ends[0]];
+    };
+    return more([...places.keys()].sort((a, b) => a - b)).map(at => finding(places.get(at).start, `the hook graph does not see that ${shown(places.get(at))} hands on fork or Worker`, FIX.value));
+  }
+  // A private name behind `new`, which the graph reads only without what stands before it: it finds no more starts then. Any
+  // other call or name gives the same answer both ways, so none is asked: each takes a walk.
+  function privates() {
+    const startsIn = ({ spawned, unresolvedSpawns }) => spawned.length + unresolvedSpawns.length;
+    return nodes.filter(({ node: { type, callee, arguments: given } }) => type === 'NewExpression' && callee.property?.type === 'PrivateIdentifier' && given.length)
+      .filter(({ node: { callee } }) => startsIn(walk(text.slice(0, callee.start) + callee.property.name + text.slice(callee.end))) > startsIn(edges)).map(({ node }) => finding(node.start, unseen(node), FIX.worker));
+  }
   // createRequire is called by that name, or bound to it: held under another name or handed on, what it makes loads files that the
   // graph does not see. Every other place that writes the name counts, also a quoted key.
   function makers() {
@@ -188,7 +217,7 @@ function differencesOf(reader, rel, text) {
       return last !== before;
     }).map(token => finding(token.at, `the hook graph takes the letters of ${text.slice(token.at, token.at + 20).split(/[\r\n]/)[0]} for a mark`, FIX.letters));
   }
-  for (const check of [quoted, escapes, loads, endings, makers, workedOut, dataFiles, letters]) {
+  for (const check of [quoted, escapes, loads, endings, makers, workedOut, values, privates, dataFiles, letters]) {
     const found = check();
     if (found.length) return found;
   }
