@@ -15,6 +15,8 @@
 // A blocker holds the whole task, or only the part of it named before the colon (#1808 row 118):
 //   <clause> holds row 5: ...          these DONE WHEN rows of the task itself, by number (`holds rows 5, 6`)
 //   <clause> holds the owner test: ... the owner's test of it
+// Two forms end by themselves once met (endsItself): one of the first four clauses with nothing behind it (`task #5`, a row
+// by its number), or with `: note: ` and words its writer marks as only for the reader, so nothing in them is waited for.
 // Anything else is unreadable, holds the whole task and comes back for a hand recheck each day. The reader is
 // default-deny over exactly this subset: lower-case clause words, single spaces, ASCII digits, a real date and text
 // after the colon; nothing else is inferred from free text but the lane's own slot waits (slotWait). Pure
@@ -31,6 +33,8 @@ const CLAUSES = Object.freeze([
   clause('toolkit', 'toolkit (?<version>(?:0|[1-9][0-9]{0,3})\\.(?:0|[1-9][0-9]{0,4})\\.(?:0|[1-9][0-9]{0,5}))'),
   clause('owner', 'owner #(?<n>[1-9][0-9]{0,8}) after (?<day>[0-9]{4}-[0-9]{2}-[0-9]{2})'),
 ]);
+// A clause with nothing behind it. A row's label is no part of it: nothing would say where the label ends.
+const BARE = new RegExp(`^(?:task #[1-9][0-9]{0,8}(?: row [1-9][0-9]{0,3})?|pr #[1-9][0-9]{0,8}|toolkit [0-9.]{5,17})${HOLDS}$`);
 // Records are posted from the owner's login whoever decided, so which writer posted one proves nothing; a comment
 // from an account that cannot write here is no record at all.
 
@@ -55,8 +59,9 @@ const UNSAFE = /[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2060-\u20
 // absent when the blocker holds the whole task.
 function blockerWait(text) {
   if (typeof text !== 'string' || text.length > 500 || UNSAFE.test(text)) return null;
+  const whole = BARE.test(text) ? `${text}: .` : text;
   for (const { kind, pattern } of CLAUSES) {
-    const found = pattern.exec(text)?.groups;
+    const found = pattern.exec(whole)?.groups;
     if (!found) continue;
     const rows = found.rows ? found.rows.split(', ').map(Number) : null;
     // A row held twice, or a `holds` the reader could only take as part of a label, is no clause.
@@ -65,6 +70,13 @@ function blockerWait(text) {
       ...(rows ? { holds: { rows } } : found.owner ? { holds: { owner_test: true } } : {}) };
   }
   return null;
+}
+
+// Whether a blocker may go without anybody reading its words: a readable wait that is not on the owner, alone or with a note.
+// Any other words may name something else that is waited for, so they are the controller's to judge (#1808 row 392).
+function endsItself(text) {
+  const wait = blockerWait(text), at = String(text).indexOf(': ');
+  return Boolean(wait) && wait.kind !== 'owner' && (at < 0 || text.startsWith('note: ', at + 2));
 }
 
 // What a readable blocker waits on, as a short phrase: `task #n`, `task #n row 5`, `pr #n`, `toolkit x.y.z` or
@@ -149,7 +161,7 @@ function laneWait(text, { issue = null, parent = null } = {}) {
 // 'lane' (the lane's own wait, laneWait, given the task's `issue` and `parent` in `own`: nothing is read for it and it
 // holds nothing), 'unknown' (a fact could not be read) or 'unreadable' (no clause, no version file to read a
 // release from, or the page cannot say which row it names). `facts` answers:
-//   issue(n)          { state } | null (no such issue) | undefined (not read)
+//   issue(n)          { state, reason } | null (no such issue) | undefined (not read)
 //   row(n, id)        { state: 'ticked' | 'open' | 'gone' | 'unsure', why? } | null (no such issue) | undefined (not read)
 //   pr(n)             { merged, closed } | null (no such pull request) | undefined (not read)
 //   version()         'x.y.z' | null (no version to read here) | undefined (not read)
@@ -273,10 +285,10 @@ class BlockerFacts {
   issue(n) {
     return this.once(`issue ${n}`, () => {
       const seen = this.seenIssues.get(n);
-      if (seen) return { state: seen.state };
+      if (seen) return { state: seen.state, reason: seen.state_reason };
       const read = this.get(`issues/${n}`);
       if (read === undefined) return undefined;
-      return read && !read.pull_request ? { state: read.state } : null;
+      return read && !read.pull_request ? { state: read.state, reason: read.state_reason } : null;
     });
   }
 
@@ -487,4 +499,4 @@ function waitsOn(entries, shown) {
   }).join('; ');
 }
 
-module.exports = Object.freeze({ CLAUSES, blockerWait, waitPhrase, heldPhrase, laneWait, blockerWaits, splitWaits, utcDay, checkBlocker, recheck, putOffProblem, partsNote, waitsOn, keptOpenProblem, BlockerFacts });
+module.exports = Object.freeze({ CLAUSES, blockerWait, endsItself, waitPhrase, heldPhrase, laneWait, blockerWaits, splitWaits, utcDay, checkBlocker, recheck, putOffProblem, partsNote, waitsOn, keptOpenProblem, BlockerFacts });

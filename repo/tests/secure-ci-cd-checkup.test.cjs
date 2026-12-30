@@ -229,6 +229,55 @@ test('speed: without GitHub access job times say "not checked"; no budget is a C
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
+test('a finding that rightly stays: the closing line says how it ends, and that entry ends it', (t) => {
+  const dir = fixture({ 'tools/once.sh': '', '.github/workflows/ci.yml': WORKFLOW('npm test || true'), 'docs/ci-cd/CURRENT_CICD_STATUS.md': STATUS('ci.yml') });
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const settings = (ignore) => fs.writeFileSync(path.join(dir, '.github', 'ci-checkup.json'), JSON.stringify({ schema: 'ci-checkup/v1', budgets: { job_seconds: 600 }, ignore }));
+  const run = () => checkup.checkup(dir, { github: false });
+  const closing = (found) => checkup.formatReport(found).split('\n').at(-1);
+  const END = / To end one that rightly stays after its fix, add an ignore entry to \.github\/ci-checkup\.json with a reason and its path without the line number \("\/" for a finding with no file\)\. This report changes nothing\.$/;
+  settings([]);
+  assert.match(closing(run()), END);
+  // Each finding as a reader sees it: its check, and the path in front of its message.
+  const printed = checkup.formatReport(run()).split('\n').map((line) => /^(?:GAP|CHECK) +(\S+) {2}(?:([^ :]+(?::\d+)?): )?/.exec(line)).filter(Boolean).map(([, check, at = '']) => ({ check, at }));
+  assert.deepEqual(printed.filter((e) => /masked|jobs/.test(e.check)).map((e) => e.at), ['', '.github/workflows/ci.yml:13'], 'one has no file, one a line number');
+  const entries = (pathOf) => settings(printed.map(({ check, at }) => ({ check, path: pathOf(at), reason: 'judged, and it rightly stays' })));
+  entries((at) => at || '/');
+  assert.deepEqual(run().items.map((e) => e.check), ['hygiene.masked'], 'with the line number a path ends nothing, so the line has to say it');
+  entries((at) => at.replace(':13', '') || '/');
+  assert.deepEqual(run().items, [], 'the entries the line names end every finding');
+});
+
+test('speed: with no github.com address to read from origin, the report names both ways on and asks for no login', (t) => {
+  offlineGh(t);
+  const dir = fixture({ '.github/workflows/ci.yml': WORKFLOW('echo ok') });
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const git = (...args) => assert.equal(spawnSync('git', args, { cwd: dir }).status, 0, args.join(' '));
+  const jobs = (options = { github: false }) => hits(checkup.checkup(dir, options).items, 'speed.jobs').map((e) => [e.message, e.fix]);
+  const NONE = [['job times not checked (origin has no github.com address this check-up can read)', 'if this repository has no runs on github.com, end this with an ignore entry and a reason; else give origin its github.com address']];
+  const LOGIN = [['job times not checked (no GitHub access)', 'run again with a working gh login to compare job times with budgets']];
+  git('init', '--quiet');
+  assert.deepEqual(jobs({}), NONE, 'no remote at all');
+  assert.deepEqual(jobs(), NONE, 'also with --no-github, as every read below: origin is read the same way');
+  assert.deepEqual(jobs({ github: false, git: 'git-not-installed-for-ci-checkup-test' }), LOGIN, 'git gave no answer, so nothing is said of the remote');
+  git('remote', 'add', 'origin', 'https://git.example.com/acme/app.git');
+  assert.deepEqual(jobs(), NONE, 'a remote on another host');
+  git('remote', 'set-url', '--push', 'origin', 'https://github.com/acme/app.git');
+  assert.deepEqual(jobs(), NONE, 'the runs are read where origin fetches from, not where it pushes to');
+  git('remote', 'set-url', 'origin', 'git@github-work:acme/app.git');
+  assert.deepEqual(jobs(), NONE, 'an SSH alias cannot be read');
+  // The last three: an owner named by a number, a port, and the host in capitals.
+  for (const url of ['https://github.com/acme/app.git', 'git@github.com:acme/app.git', 'git@github.com:443/app.git', 'ssh://git@ssh.github.com:443/acme/app.git', 'https://GitHub.com/acme/app']) {
+    git('remote', 'set-url', 'origin', url);
+    assert.deepEqual(jobs(), LOGIN, url);
+  }
+  assert.deepEqual(jobs({}), LOGIN, 'gh is there, a login is not');
+  for (const name of ['upstream', 'Origin']) {
+    git('remote', 'rename', name === 'upstream' ? 'origin' : 'upstream', name);
+    assert.deepEqual(jobs(), NONE, `only the remote ${name} is on GitHub: its runs are never read`);
+  }
+});
+
 test('--base keeps only items that touch changed paths', () => {
   const dir = fixture({ 'tools/old.sh': '', '.github/workflows/ci.yml': WORKFLOW('echo ok'), 'docs/ci-cd/CURRENT_CICD_STATUS.md': STATUS('ci.yml') });
   const git = (...args) => {
@@ -579,7 +628,7 @@ test('speed.shards-lopsided: legs of one matrix job far apart are a GAP; close l
   const found = lopsided([['CI / Tests (linux-1)', 900], ['CI / Tests (linux-2)', 300]]);
   assert.deepEqual(found.map((e) => [e.level, e.path, e.message]), [['GAP', '.github/workflows/ci.yml', 'CI / Tests (linux-1) took 15 min and CI / Tests (linux-2) 5 min (median of recent green runs), so the shards are lopsided']]);
   assert.deepEqual(found[0].facts, { slow: 'CI / Tests (linux-1)', slow_seconds: 900, fast: 'CI / Tests (linux-2)', fast_seconds: 300 });
-  assert.equal(found[0].fix, 'rebalance the split from fresh per-file times (fast-tests-and-sharding playbook, section Arrange Shards In This Repository\'s CI)');
+  assert.equal(found[0].fix, 'look again with --runs 15 before the split is changed, since slow computers alone can make even legs look lopsided; if it stays, rebalance the split from fresh per-file times (fast-tests-and-sharding playbook, section Arrange Shards In This Repository\'s CI)');
   assert.deepEqual(lopsided([['CI / Tests (linux-1)', 400], ['CI / Tests (linux-2)', 300]]), [], 'under 1.5 times');
   assert.deepEqual(lopsided([['CI / Tests (linux-1)', 300], ['CI / Tests (linux-2)', 200]]), [], '1.5 times but under 2 minutes apart');
   assert.deepEqual(lopsided([['CI / Tests (ubuntu-latest)', 900], ['CI / Tests (windows-latest)', 300]]), [], 'legs for different systems are not shards of one split');
