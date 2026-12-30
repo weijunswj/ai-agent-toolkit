@@ -45,10 +45,13 @@ const orderText = () => [...PICK_ORDER.slice(0, NEW_WORK).map(({ statuses }) => 
 // members in it, so with more than fit they name the same ones.
 const byLanding = (a, b) => (a.number ?? Infinity) - (b.number ?? Infinity) || a.pr - b.pr;
 
+// What is said of a finished pull request with nothing in the way of its merge.
+const MERGE_DUE = 'merge due';
+
 // One landing takes every finished pull request that can land together, at most `cap`, as one merge train on one lane (owner, 30
 // December 2026). Marks the rows of the pick order (`join`: a row's own that can): the first gets `landing`, { prs, apart }, each
 // [{ issue, pr }] (byLanding), `apart` those kept out with `why`; every other is `aboard` and takes no lane of its own. One that can only
-// land alone, as it clashes with main or its checks failed, gets a landing of its own after them, its `prs` with `why`; a train that
+// land alone, as it clashes with main or its checks failed, gets a landing of its own after them, its `prs` with `why` for what is in the way; a train that
 // stopped gets one, for its first member. The failure it prevents: each
 // finished pull request took a lane and a test run of its own.
 function joinLandings(rows, cap) {
@@ -60,7 +63,11 @@ function joinLandings(rows, cap) {
     const alone = row.land.find(pr => !taken.has(pr));
     if (row.outcome.issue === prs[0]?.issue) row.landing = { prs, apart };
     else if (row.join.length || (row.land.length && alone === undefined)) row.aboard = true;
-    else if (row.land.length) { taken.add(alone); row.landing = { prs: [{ issue: row.outcome.issue, pr: alone, why: row.apart.find(({ pr }) => pr === alone)?.why }], apart: [] }; }
+    else if (row.land.length) {
+      const why = row.apart.find(({ pr }) => pr === alone)?.why;
+      taken.add(alone);
+      row.landing = { prs: [{ issue: row.outcome.issue, pr: alone, ...(why && why !== MERGE_DUE ? { why } : {}) }], apart: [] };
+    }
   }
   return rows;
 }
@@ -251,4 +258,4 @@ function keepNumbers(previous, outcomes) {
   return { outcomes: outcomes.map(outcome => (outcome && typeof outcome === 'object' ? keep(outcome) : outcome)) };
 }
 
-module.exports = Object.freeze({ STATUS, PICK_ORDER, NEW_WORK, LANDING, pickGroup, orderText, byLanding, joinLandings, picksWithout, landingText, SHIFT_AGREED, NO_NUMBER, QUEUE_ZERO, RETIRED_FIELDS, WHY_LIMIT, byNumber, byPick, numberOf, clearAutomatic, dueText, giveNumbers, keepNumbers, needsClearing, numberProblems, numbered, openProblems, problemText, problemsValid, readPairs, recordProblems, setArgs, startPicks });
+module.exports = Object.freeze({ STATUS, PICK_ORDER, NEW_WORK, LANDING, pickGroup, orderText, MERGE_DUE, byLanding, joinLandings, picksWithout, landingText, SHIFT_AGREED, NO_NUMBER, QUEUE_ZERO, RETIRED_FIELDS, WHY_LIMIT, byNumber, byPick, numberOf, clearAutomatic, dueText, giveNumbers, keepNumbers, needsClearing, numberProblems, numbered, openProblems, problemText, problemsValid, readPairs, recordProblems, setArgs, startPicks });

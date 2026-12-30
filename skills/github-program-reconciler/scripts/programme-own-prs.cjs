@@ -6,6 +6,7 @@
 const { isOpen, knownPr, taskPrHeads } = require('./programme-jobs.cjs');
 const { checksMove, onlyOwner, openPrFact } = require('./programme-open-prs.cjs');
 const { HAND_OVER_MS } = require('./programme-quiet.cjs');
+const { MERGE_DUE } = require('./programme-queue-numbers.cjs');
 
 const sameNumber = (pr, number) => pr?.number === number;
 
@@ -148,7 +149,7 @@ function prStep(child, facts) {
   if (!fact.known || fact.owner === undefined) return land('review passed, landing not checked yet');
   if (fact.checks === 'UNREAD') return land('review passed, checks not known');
   if (fact.conflict === null || fact.owner === null) return land('review passed, not known whether it can merge');
-  return passed === 'earlier' && !fact.carried ? land('reviewed before its last push') : land('merge due');
+  return passed === 'earlier' && !fact.carried ? land('reviewed before its last push') : land(MERGE_DUE);
 }
 
 // The document read for its open pull request `number`.
