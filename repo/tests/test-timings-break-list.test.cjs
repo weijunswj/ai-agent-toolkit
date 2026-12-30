@@ -13,6 +13,7 @@ const childProcess = require('node:child_process');
 const test = require('node:test');
 const { checkup } = require('../../skills/secure-ci-cd/scripts/ci-checkup.cjs');
 const shards = require('../scripts/ci-test-shards.cjs');
+const { planRefresh } = require('../scripts/refresh-shard-timings.cjs');
 const { testConfig, writeTestConfig } = require('./support/test-config-fixture.cjs');
 const { loadWithCommands } = require('./support/toolkit-fetch-race-fixture.cjs');
 
@@ -122,6 +123,40 @@ const refreshed = (runs, { argv = [], change = {}, at = -1, gone = -1 } = {}) =>
 };
 const named = (...ids) => ids.flatMap((id) => ['--run', String(id)]);
 
+// A repository of `total` test files, those from python[0] up to python[1] Python ones, and of which the first
+// `linux` and `windows` have no time there: what the check-up says, and what the refresh does when its runs measured
+// nothing new. `config` changes the test config.
+const PYTHON = 'tools/kit/tests';
+const untimedFiles = (total, { linux = 0, windows = 0, python = [0, 0], config = {} }) => () => {
+  const files = Array.from({ length: total }, (_, index) => (index >= python[0] && index < python[1] ? `${PYTHON}/test_${index}.py` : `repo/tests/t${index}.test.cjs`));
+  const times = (untimed) => Object.fromEntries(files.slice(untimed).map((file) => [file, 10]));
+  const root = folder(Object.fromEntries(files.map((file) => [file, ''])));
+  try {
+    writeTestConfig(root, { pieces: [{ runner: 'node-test' }, ...(python[1] ? [{ runner: 'unittest', dirs: [PYTHON] }] : [])], durations_seconds: { linux: times(linux), windows: times(windows) }, ...config });
+    const told = checkup(root, { github: false, jobTimes: new Map() }).items.filter((entry) => entry.check === 'speed.durations').map((entry) => /^\d+ of \d+ test files have no measured \w+/.exec(entry.message)[0]);
+    const none = { linux: {}, windows: {} };
+    const due = planRefresh(shards.loadManifest(root), shards.discoverTestFiles(root), { middle: none, slowest: none }).findings;
+    return `check-up: ${told.join(', ') || 'silent'}; refresh: ${due.join(', ') || 'nothing due'}`;
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+};
+// The same count when the pieces cannot be read: the check-up counts the Node files, and refuses nothing.
+const untimedPieces = () => ['none', [null], [{ runner: 'unittest' }]].map((pieces) => {
+  const files = Array.from({ length: 30 }, (_, index) => `repo/tests/t${index}.test.cjs`);
+  const config = JSON.stringify(testConfig({ pieces, durations_seconds: { linux: Object.fromEntries(files.slice(4).map((file) => [file, 10])), windows: Object.fromEntries(files.map((file) => [file, 10])) } }));
+  const said = says('speed.durations', { [SPLIT]: config, ...Object.fromEntries(files.map((file) => [file, ''])) })();
+  return `${/\d+ of \d+ /.exec(said)?.[0] || `${said} `}`;
+}).join('');
+const SILENT = /^check-up: silent; refresh: nothing due$/;
+const bothSay = (...counts) => new RegExp(`^check-up: ${counts.map(([system, count]) => `${count} test files have no measured ${system}`).join(', ')}; refresh: ${counts.map(([system, count]) => `${system}: ${count} test files have no recorded time`).join(', ')}$`);
+// What the refresh finds when one test file of 30 is new, has no time yet and took this long in the runs it reads.
+const newFile = (seconds) => () => {
+  const files = Array.from({ length: 30 }, (_, index) => `repo/tests/t${index}.test.cjs`);
+  const even = Object.fromEntries(files.slice(1).map((file) => [file, 10]));
+  const legs = Object.fromEntries(shards.SYSTEMS.map((system) => [system, { shards: [{ id: `${system}-1`, files: files.slice(15) }, { id: `${system}-2`, rest: true }] }]));
+  const ran = Object.fromEntries(shards.SYSTEMS.map((system) => [system, { ...even, [files[0]]: seconds }]));
+  return planRefresh(testConfig({ systems: legs, durations_seconds: { linux: even, windows: even }, budgets: { seconds_per_file: { linux: 120, windows: 120 } } }), files, { middle: ran, slowest: ran }).findings.join('\n') || 'nothing due';
+};
+
 // Asks git twice with `change` between, in a process that keeps answers, and holds the second against what git says then.
 const asked = (body) => () => {
   const dir = folder({});
@@ -198,6 +233,19 @@ const ROWS = [
   ['runs of main only', 'the second named run is of another workflow', refreshed([quiet, quiet], { argv: named(100, 99), change: { workflowName: 'Other' }, at: 1 }), /^2 [\s\S]*run 99 is not a finished Toolkit Tests run/],
   ['runs of main only', 'the second named run still goes', refreshed([quiet, quiet], { argv: named(100, 99), change: { conclusion: '' }, at: 1 }), /^2 [\s\S]*run 99 is not a finished/],
   ['runs of main only', 'one run named three times does not outvote the others', refreshed([[1, { [A]: 90, [B]: 90 }], quiet, quiet], { argv: named(100, 100, 100, 99, 98) }), /^0 [\s\S]*No refresh trigger crossed/],
+
+  ['few test files without a time', 'one new file of 30, which no refresh is due for', untimedFiles(30, { linux: 1, windows: 1 }), SILENT],
+  ['few test files without a time', 'exactly a tenth of them, on both systems', untimedFiles(30, { linux: 3, windows: 3 }), SILENT],
+  ['few test files without a time', 'one more than a tenth, on one system', untimedFiles(30, { linux: 3, windows: 4 }), bothSay(['windows', '4 of 30'])],
+  ['few test files without a time', 'one file, where there are only four', untimedFiles(4, { linux: 1 }), bothSay(['linux', '1 of 4'])],
+  ['few test files without a time', 'every file', untimedFiles(30, { linux: 30, windows: 30 }), bothSay(['linux', '30 of 30'], ['windows', '30 of 30'])],
+  ['few test files without a time', 'every file, as the config holds no times at all', untimedFiles(30, { config: { durations_seconds: undefined } }), bothSay(['linux', '30 of 30'], ['windows', '30 of 30'])],
+  ['few test files without a time', 'every file of a system the times leave out', untimedFiles(30, { config: { durations_seconds: { linux: {} } } }), bothSay(['linux', '30 of 30'], ['windows', '30 of 30'])],
+  ['few test files without a time', 'the Python ones', untimedFiles(30, { linux: 4, python: [0, 4] }), bothSay(['linux', '4 of 30'])],
+  ['few test files without a time', 'under a tenth only with the Python ones counted', untimedFiles(34, { linux: 3, python: [29, 34] }), SILENT],
+  ['few test files without a time', 'a config whose pieces are no list of runners', untimedPieces, /^(?:4 of 30 ){3}$/],
+  ['few test files without a time', 'a new one slow enough to tip its leg', newFile(100), /^linux: slowest shard is 2\.00x the fastest[^\n]*\nwindows: slowest shard is 2\.00x the fastest/],
+  ['few test files without a time', 'a new one over the budget for a file', newFile(121), /linux: repo\/tests\/t0\.test\.cjs took 121 s, over its 120 s budget/],
 
   ['a git answer that lasts', 'the files of a branch, with a commit where a path stands', asked("console.log(twice(['ls-tree', 'main', '--', 'a.txt', one], commit));"), /^as git says$/],
   ['a git answer that lasts', 'an ancestor that a branch is not yet', asked("git('branch', 'old', one); console.log(twice(['merge-base', '--is-ancestor', two, 'old'], () => git('branch', '-f', 'old', two)));"), /^as git says$/],
