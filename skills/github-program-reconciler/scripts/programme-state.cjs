@@ -3702,7 +3702,9 @@ function rowsDone(child) {
   return child.pr?.state === 'MERGED' && child.lifecycle !== 'PLANNED';
 }
 
-const freedTasks = () => require('./programme-freed-tasks.cjs');
+function freedTasks() {
+  return require('./programme-freed-tasks.cjs');
+}
 // The task's blockers, and the ones that hold it (programme-blockers.cjs), loaded when first read (hook load time).
 function blockerWaits(child, parent = null) {
   return require('./programme-blockers.cjs').blockerWaits(child, parent);
