@@ -94,6 +94,8 @@ test('find: a teammate\'s ready pull request is left alone, with or without Tool
 // With a list it is named as one that asks: toolkit-landing-kinds.test.cjs.
 test('find: ours that a teammate failed is not ready until a later review answers it', t => {
   const f = fixture(t);
+  // Each has a commit of its own beside the others: what a failed one brings along is read from the commits.
+  const heads = Array.from({ length: 15 }, (_, number) => f.branch(`pr-${number}`, { [`f${number}.txt`]: 'x\n' })), sha = number => heads[number];
   const OLD = '0'.repeat(40), at = (minute, state, by, { head, association } = {}) => number => ({ ...verdict(head || sha(number), by, association), body: verdict(head || sha(number)).body.replace('PASS', state), created_at: `2026-12-11T00:${minute}:00Z` });
   const ours = (minute, more) => at(minute, 'PASS', ME, more), failed = (minute, by = MATE, more = {}) => at(minute, 'FAIL', by, more);
   const said = {
@@ -112,8 +114,8 @@ test('find: ours that a teammate failed is not ready until a later review answer
     13: [ours(10), failed(20), at(30, 'PASS', MATE)],
     14: [ours(10), failed(20, 'may-read', { association: 'NONE' })],
   };
-  const ready = Object.entries(said).map(([number, comments]) => ({ pull: pull(Number(number)), comments: comments.map(make => make(Number(number))) }));
-  const facts = { permissions: { 'may-write': 'write', 'may-read': 'read' }, api: { [`repos/example/repo/compare/${OLD}...${sha(6)}`]: { status: 'ahead' } } };
+  const ready = Object.entries(said).map(([number, comments]) => ({ pull: pull(Number(number), { extra: { head: { sha: sha(number), ref: `task/${number}`, repo: { full_name: 'example/repo' } } } }), comments: comments.map(make => make(Number(number))) }));
+  const facts = { main_head: f.main, permissions: { 'may-write': 'write', 'may-read': 'read' }, api: { [`repos/example/repo/compare/${OLD}...${sha(6)}`]: { status: 'ahead' } } };
   const { result } = find(f, live(f, { ready, files: { 8: ['notes.md'] }, more: facts }));
   for (const [number, by] of [[2, MATE], [3, 'teammate-3'], [4, 'may-write'], [6, MATE], [7, MATE], [8, MATE], [9, MATE]]) assert.equal(reason(result, number), `#${number}: ${by} failed it at ${sha(number).slice(0, 7)}, and no later review answers that`);
   assert.deepEqual(result.ready, ['#1', '#5', '#11', '#12', '#13', '#14']);

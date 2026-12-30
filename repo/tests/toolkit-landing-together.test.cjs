@@ -138,6 +138,8 @@ if (process.env.TOGETHER === 'all') {
       ['a second review failed behind an answered one', works(60), 50, 'built on it', 'nothing', 'no list', ({ other }) => ({ 60: { head: other, comments: [...PASS(other), review('FAIL', 11, other, 'second-mate'), review('PASS', 12, other, 'second-mate'), review('FAIL', 13, other, 'teammate')] } })],
       ['a second one below it failed, the first did not', works(61), 50, 'built on it', 'nothing', 'no list', ({ other }) => ({ 61: { head: other, comments: FAIL(other) } })],
       ['its reviews could not be read', /could not read the comments of #60/, 50, 'built on it', 'not readable', 'no list'],
+      ['the failed one is a draft', works(60), 50, 'built on it', FAILED, 'no list', {}, facts => { facts.pulls[1].draft = true; }],
+      ['the failed one is another account\'s', works(60), 50, 'built on it', FAILED, 'no list', {}, facts => { facts.pulls[1].user.login = 'second-mate'; }],
     ],
     'one beside a failed one lands': [
       ['a third one is ready', /#61 is ready too, so #50 lands with a merge train/, 50, 'beside it', FAILED, 'no list', ({ f, main }) => { const head = beside(f, main); return { 61: { head, comments: PASS(head) } }; }],
