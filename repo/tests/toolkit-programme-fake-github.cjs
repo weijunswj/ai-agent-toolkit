@@ -601,6 +601,17 @@ class FakeGitHub {
       }
       return ok(200, { data: { repository } });
     }
+    // The turn-end read of the tasks whose rows wait on somebody: each page and its newest comments.
+    if (/\browRecords\b/.test(body.query)) {
+      if (this.rowRecordsRefused) return ok(502, { message: 'Bad gateway' });
+      const last = Number(/comments\(last:\s?(\d+)\)/.exec(body.query)[1]);
+      const pages = [...body.query.matchAll(/(t\d+): issue\(number:(\d+)\)/g)].map(([, alias, number]) => {
+        const issue = this.issues.get(Number(number));
+        const nodes = this.commentsOf(Number(number)).slice(-last).map(comment => ({ databaseId: comment.id, url: comment.html_url, body: comment.body, createdAt: comment.created_at, updatedAt: comment.updated_at, authorAssociation: comment.author_association, author: { __typename: comment.user.type, login: comment.user.login } }));
+        return [alias, issue ? { state: issue.state === 'closed' ? 'CLOSED' : 'OPEN', body: issue.body, createdAt: issue.created_at, comments: { nodes } } : null];
+      });
+      return ok(200, { data: { repository: Object.fromEntries(pages) } });
+    }
     // The turn-end read of the checks at each open build's head (toolkit-owed-checks-done.cjs): the state GitHub gives the
     // whole is FAILURE from the first red one on, though another still runs.
     if (/\bbuildChecks\b/.test(body.query)) {

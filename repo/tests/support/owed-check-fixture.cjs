@@ -103,7 +103,7 @@ function fixture(t, { governed = true } = {}) {
     // The open pull requests' builders the cache holds (none unless a test sets them).
     builders: [],
     // The tasks waiting only on a close or a merge the cache holds (none unless a test sets them).
-    waits: [],
+    waits: [], rowWaits: {},
     // The parent document in the fake state store, as the live re-check before a stop reads it (S5):
     // each entry an open finding by code, issue, state and time, under its own finding id.
     parent(entries) {
@@ -113,7 +113,7 @@ function fixture(t, { governed = true } = {}) {
     // The cache as today's programme.cjs writes it: open net findings, the owner steps (none unless given),
     // the owed agent UATs and the builders.
     net(entries, ownerSteps = [], { asOf = NOW, heldLandings = [] } = {}) {
-      cache.writeCache(fx.repository, { complete: true, ownerSteps, agentUats: fx.agentUats, builders: fx.builders, waits: fx.waits, lanes: fx.lanes, heldLandings,
+      cache.writeCache(fx.repository, { complete: true, ownerSteps, agentUats: fx.agentUats, builders: fx.builders, waits: fx.waits, rowWaits: fx.rowWaits, lanes: fx.lanes, heldLandings,
         net: entries.map((entry, index) => ({ id: entry.id || `00000000000${index}`.slice(-12), issue: 7, kind: null, due: null, ...entry })) }, { home, now: () => iso(asOf) });
       return fx;
     },

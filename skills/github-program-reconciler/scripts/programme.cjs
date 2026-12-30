@@ -879,7 +879,7 @@ function cacheAttention(context, parentDoc, complete, deps = {}, docs = null) {
   // A ready pull request held on purpose: its LAND_DUE or TRAIN_BOARD_DUE disposed with a reason, at the
   // head it was disposed at (the turn-end live read lists it no more there).
   const heldLandings = state.heldLandings(parentDoc).slice(-attentionCache.HELD_LIMIT);
-  attentionCache.writeCache(context.repository, { complete, net, ...owner, holder, heldLandings }, deps);
+  attentionCache.writeCache(context.repository, { complete, net, ...owner, holder, heldLandings, rowWaits: rowChecks.rowWaits(parentDoc) }, deps);
 }
 
 // The live takeover's open steps for this computer's turn-end check and compaction note: false when not kept, null where this run keeps none.
@@ -1010,14 +1010,14 @@ function answer(args, context, deps, answerState) {
   const facts = answerFacts(context, deps), { recheck } = require('./programme-blockers.cjs'), { compareVersions } = require('../../../repo/scripts/toolkit-version.cjs');
   const result = context.store.mutate('parent', context.binding.parent_issue, { writer,
     change: doc => state.answerFinding(doc, { id: args.finding, state: answerState, reason: args.reason || null, next: args.next || null, due: args.due || null, owner: Boolean(args.owner), now: nowText(deps),
-      readChild: issue => context.store.read('child', issue).doc, ownerSince: (...named) => facts.ownerSince(...named), closedBeforeGovernance: issue => governanceStart(context, doc, deps).settlesTask(issue, new state.ProgrammeGraphReader({ transport: context.transport, repository: context.repository })),
+      readChild: issue => context.store.read('child', issue).doc, asked: facts, closedBeforeGovernance: issue => governanceStart(context, doc, deps).settlesTask(issue, new state.ProgrammeGraphReader({ transport: context.transport, repository: context.repository })),
       checkBlockers: child => recheck(child.blockers, facts, compareVersions, { issue: child.issue, parent: context.binding.parent_issue }).entries, facts: state.factsReady(context.binding) }) });
   if (!deps.rehearsal) cacheAttention(context, result.doc, true, deps);
   const entry = (result.doc?.attention || []).find(item => item.id === args.finding);
   const drawn = result.doc ? paint(context, deps, painter => painter.paintAttention({ parentDoc: result.doc, finding: entry })) : null;
   const kept = result.outcome === 'NOOP' && answerState === 'acknowledged' && entry?.due
     ? { note: `Already acknowledged until ${entry.due} with this next step; nothing changed.` } : {};
-  return { ...writeResult('parent', context.binding.parent_issue, result, writer), finding: args.finding, state: answerState, ...(entry?.due && answerState === 'acknowledged' ? { due: entry.due } : {}), ...kept,
+  return { ...writeResult('parent', context.binding.parent_issue, result, writer), finding: args.finding, state: answerState, ...(entry?.due && answerState === 'acknowledged' ? { due: entry.due } : {}), ...(entry && answerState === 'disposed' ? { comes_back: require('./programme-answers.cjs').comesBack(entry.code, args.reason) } : {}), ...kept,
     attention: state.attentionLine(result.doc.attention, nowText(deps)), ...painted(drawn) };
 }
 
@@ -1678,7 +1678,8 @@ const commands = {
   'row-write'(args, context, deps = {}) {
     const parentDoc = readParent(context);
     const writer = args['dry-run'] ? null : requireParentHolder(context, parentDoc);
-    if (args.confirm !== undefined) return rowChecks.confirmRows({ args, parentDoc, context, writer, now: nowText(deps), rehearsal: Boolean(deps.rehearsal), screen: rowWrite.screenText, state, pageRows: require('./programme-rows.cjs'), written: result => writeResult('parent', parentDoc.parent_issue, result, writer) });
+    if (args.confirm !== undefined) return rowChecks.confirmRows({ args, parentDoc, context, writer, now: nowText(deps), rehearsal: Boolean(deps.rehearsal), screen: rowWrite.screenText, state, pageRows: require('./programme-rows.cjs'),
+      written: result => { cacheAttention(context, result.doc, true, deps); return writeResult('parent', parentDoc.parent_issue, result, writer); } });
     return rowWrite.runRowWrite({ args, tasks: (parentDoc.outcomes || []).map(outcome => outcome.issue), writer: rowWrite.pageWriter(context, deps), rehearsal: Boolean(deps.rehearsal), binding: context.binding });
   },
 

@@ -21,6 +21,7 @@
 // functions only: the facts are read by the caller (the sweep, or the status read) and passed in.
 
 const { firstCounted } = require('./writer-standing.cjs');
+const { underTopic } = require('./decision-tags.cjs');
 
 // What a blocker holds, after its clause: rows of its own task by number, or the owner's test.
 const HOLDS = '(?: holds (?:rows? (?<rows>[1-9][0-9]{0,3}(?:, [1-9][0-9]{0,3}){0,29})|(?<owner>the owner test)))?';
@@ -79,9 +80,11 @@ function heldPhrase(holds) {
   return holds.owner_test ? 'the owner test' : `row${holds.rows.length === 1 ? '' : 's'} ${holds.rows.join(', ')}`;
 }
 
-// True for a decision-history trace entry (entriesFromComments) that is an owner record.
+// True for a decision-history trace entry (entriesFromComments) that is an owner record. A topic that is no valid tag (one
+// with a colon) is still part of the entry's text, so the record's own first line is then the one under it.
 function isOwnerRecord(entry) {
-  return Boolean(entry?.record) && OWNER_KINDS.test(String(entry.text || '').split('\n').find(line => line.trim()) || '');
+  const kind = text => OWNER_KINDS.test(String(text || '').split('\n').find(line => line.trim()) || '');
+  return Boolean(entry?.record) && (kind(entry.text) || (!entry.tag && kind(underTopic(entry.text)?.text)));
 }
 
 // The first reason a blocker gives (its text after the clause, or all of it without one, up to the first ";"
@@ -202,6 +205,9 @@ function rowOn(page, issue, id, pageRows) {
   return page.state === 'closed' ? { state: 'gone', ...number, why: `#${issue} closed with row ${id} unticked` } : { state: 'open', ...number };
 }
 
+// Whether a record names a task (`#<n>`), in its topic or its words.
+const namesTask = (entry, number) => new RegExp(`(?<![\\w/#-])#${number}(?![0-9])`).test(`${entry.tag || ''}\n${entry.text}`);
+
 // A task's blockers checked together: { entries, unblocked, unreadable, unknown, dead }. Unblocked only
 // when every entry is readable and met, or the lane's own wait, on a complete read (`own` gives the task's
 // `issue` and the programme's `parent`, checkBlocker); an unreadable or dead entry never unblocks. A task
@@ -296,19 +302,26 @@ class BlockerFacts {
     });
   }
 
-  // Whether issue n has an owner record made that day or later; with `naming`, one that names that task (`#<n>`). null when
-  // there is no such issue: its comments fail to read each time, so only the issue itself tells that from a read to try again.
-  ownerSince(n, day, naming = null) {
-    const names = new RegExp(`(?<![\\w/#-])#${naming}(?![0-9])`);
-    return this.once(`owner ${n} ${day} ${naming}`, () => {
-      let read = this.seenComments.get(n);
-      try { read ||= this.readComments(n); } catch (error) { if (this.stops.has(error.code) || this.get(`issues/${n}`) !== null) throw error; return null; }
-      const said = this.history.records(n, read, { repo: this.repository, prefix: this.prefix })
-        .filter(({ entry }) => isOwnerRecord(entry) && utcDay(entry.created_at) >= day && (naming === null || names.test(`${entry.tag || ''}\n${entry.text}`)));
-      return firstCounted(said.map(({ comment }) => comment)) !== null;
-    });
+  // Whether issue n has an owner record that `wanted` takes, by an account that can write here; null when there is no such
+  // issue: its comments fail to read each time, so only the issue itself tells that from a read to try again.
+  hasRecord(n, wanted) {
+    let read = this.seenComments.get(n);
+    try { read ||= this.readComments(n); } catch (error) { if (this.stops.has(error.code) || this.get(`issues/${n}`) !== null) throw error; return null; }
+    const said = this.history.records(n, read, { repo: this.repository, prefix: this.prefix }).filter(({ entry }) => isOwnerRecord(entry) && wanted(entry));
+    return firstCounted(said.map(({ comment }) => comment)) !== null;
   }
-}
+
+  // Whether issue n has an owner record made that day or later; with `naming`, one that names that task (`#<n>`).
+  ownerSince(n, day, naming = null) {
+    return this.once(`owner ${n} ${day} ${naming}`, () => this.hasRecord(n, entry => utcDay(entry.created_at) >= day && (naming === null || namesTask(entry, naming))));
+  }
+
+  // Whether the owner record `record` stands on one of `issues` and names every task in `named`: false too once another
+  // owner record there replaced it (SUPERSEDES=).
+  decided(record, issues, named) {
+    return this.once(`decided ${record} ${issues} ${named}`, () => issues.some(n => this.hasRecord(n, entry => entry.record === record && named.every(number => namesTask(entry, number))))
+      && !issues.some(n => this.hasRecord(n, entry => entry.supersedes.includes(record))));
+  }}
 
 // Why `reason` does not show that the owner keeps the task of this ready close open, or null when it does (#1808 row
 // 148): any words used to end the finding until the next merge, with nothing to check them by. It names an owner record

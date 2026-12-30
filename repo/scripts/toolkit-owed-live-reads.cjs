@@ -225,6 +225,46 @@ function unblockRead({ root, cache, env, deps, cover, gate = new LiveGate() }) {
   return { ...nothing, items, info };
 }
 
+// Rows that wait on a person, a reply or a live step, with an owner record or the result of the owner's test posted on their
+// task since they were last checked (#1808 row 392): such a row used to come back a day after its last check, though the
+// word it waited for was there. The attention cache holds the checks (`row_waits`); each task's page and newest comments
+// are read in one request within the deadline the reads above share. Returns as unblockRead does.
+const RECORD_TASKS = 20;
+const RECORD_COMMENTS = 20;
+function recordedRead({ root, cache, env, deps, gate = new LiveGate(), nowMs }) {
+  const nothing = { items: [], notes: [], info: [] };
+  if (!cache || !Array.isArray(cache.net)) return nothing;
+  if (!cache.row_waits) return { ...nothing, notes: [{ kind: 'cache:row_waits', text: `rows waiting on somebody were not checked for a new record: the attention cache does not hold them (${heldWhy('NOT_RECORDED')})` }] };
+  const waiting = Object.keys(cache.row_waits).map(Number).sort((a, b) => a - b), tasks = waiting.slice(0, RECORD_TASKS);
+  if (!tasks.length || (!deps.landingTransport && env.TOOLKIT_GOVERNANCE_OFFLINE === '1')) return nothing;
+  const what = 'whether a record was posted for the rows that wait on somebody';
+  const unread = failure => ({ ...nothing, failed: { what, ...failure } });
+  if (gate.shut) return gate.shut.after ? nothing : unread(gate.shut);
+  const state = require(path.join(SCRIPTS, 'programme-state.cjs')), { rowsHeard } = require(path.join(SCRIPTS, 'programme-row-checks.cjs')), { userOf } = require(path.join(SCRIPTS, 'writer-standing.cjs'));
+  let binding;
+  try { binding = validBinding(root, state); } catch { return unread({ cause: 'other', why: 'the programme file could not be read' }); }
+  const { found, failure } = askRepository({ state, deps, gate, repository: binding.repository, operation: 'rowRecords',
+    fields: tasks.map(number => `t${number}: issue(number:${number}) { state body createdAt comments(last:${RECORD_COMMENTS}) { nodes { databaseId url body createdAt updatedAt authorAssociation author { __typename login } } } }`) });
+  if (!found) return unread(failure);
+  const items = [], info = waiting.length > tasks.length ? [`only ${RECORD_TASKS} of the ${waiting.length} tasks with rows waiting on somebody were read live for a new record, so the rest wait for the next sweep`] : [];
+  const missed = [];
+  for (const issue of tasks) {
+    const page = found[`t${issue}`], nodes = page?.comments?.nodes;
+    if (page?.state === 'CLOSED') continue;
+    if (typeof page?.body !== 'string' || !Array.isArray(nodes)) { missed.push(`#${issue}`); continue; }
+    const comments = nodes.filter(Boolean).map(node => ({ id: node.databaseId, html_url: node.url, body: node.body, created_at: node.createdAt, updated_at: node.updatedAt, author_association: node.authorAssociation, user: userOf(node.author) }));
+    let heard;
+    try { heard = rowsHeard({ issue, stored: cache.row_waits[issue], page: { body: page.body, created_at: page.createdAt }, comments, binding, now: new Date(nowMs).toISOString(), pageRows: require(path.join(SCRIPTS, 'programme-rows.cjs')) }); }
+    catch (error) { if (error.code !== 'WRITER_UNREAD') throw error; heard = { unread: true }; }
+    if (heard?.unread) { missed.push(`#${issue}`); continue; }
+    if (!heard) continue;
+    const rows = heard.rows.filter(Boolean), loose = heard.rows.length - rows.length;
+    const named = [...(rows.length ? [`row${rows.length === 1 ? '' : 's'} ${rows.join(', ')}`] : []), ...(loose ? [`${loose} open row${loose === 1 ? '' : 's'} with no number`] : [])].join(' and ');
+    items.push({ key: `recorded:${issue}:${heard.at}`, section: 'recorded', live: true, text: `#${issue}: ${named} (a record was posted at ${heard.at.slice(0, 16)}Z)` });
+  }
+  return { items, notes: [], info, ...(missed.length ? { failed: { what: `${what} (${missed.join(', ')})`, cause: 'other', why: 'its page, its comments or who wrote them could not be read' } } : {}) };
+}
+
 // The states of issues (`t<n>`) and pull requests (`p<n>`) by number, in one GraphQL request within the deadline
 // the parent re-check shares (recheckTransport): { found } or { failure }.
 function askStates({ state, deps, gate, binding, operation, tasks, prs = [] }) {
@@ -387,4 +427,4 @@ function unblockedStep(command, rows) {
     : `${free} The ${own} marked as their own pull request waited only on that, so they never left their lanes: each continues in its own lane once its met blockers are removed.`;
 }
 
-module.exports = Object.freeze({ LATEST_START_MS, LIVE_READ_DEADLINES_MS, LiveGate, askRepository, closedRead, landingRead, notesRead, parentRecheck, recheckTransport, unblockRead, unblockedStep });
+module.exports = Object.freeze({ LATEST_START_MS, LIVE_READ_DEADLINES_MS, LiveGate, askRepository, closedRead, landingRead, notesRead, parentRecheck, recheckTransport, recordedRead, unblockRead, unblockedStep });
