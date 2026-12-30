@@ -605,9 +605,7 @@ const PLAN_SCHEMA = 'toolkit.projects-task-plan.v1';
 const TASK_ID = /^trig_[A-Za-z0-9]{1,64}$/;
 const MAX_TASKS = 50;
 const MAX_PROMPT = 64 * 1024;
-// What a read-back holds: its schema, the shape of an id, and the key a task's text is under with its
-// check. A host that lists its tasks otherwise passes its own.
-const PROJECT_READ_BACK = Object.freeze({ schema: READ_BACK_SCHEMA, id: TASK_ID, text: 'prompt', reads: value => typeof value === 'string' && value.length <= MAX_PROMPT });
+const READ_BACK_KEYS = Object.freeze(['id', 'name', 'enabled', 'cron', 'prompt']);
 // A task the plan leaves as it is must read back with the same prompt (line ends aside).
 const promptDigest = prompt => createHash('sha256').update(lfText(prompt)).digest('hex');
 // Control, line-break and hidden (format) characters, and the spaces that look like a plain one: a reader
@@ -617,14 +615,14 @@ const plainText = (value, max) => typeof value === 'string' && value.length >= 1
 
 // The read-back, default-deny: one object with the schema and a list of tasks, each exactly the five
 // keys with their own types, ids unique. Anything else refuses the whole file.
-function readBack(raw, shape = PROJECT_READ_BACK) {
-  const refuse = () => { throw new TaskInputError('TASK_READ_BACK', `the read-back must be one JSON object with the schema and a tasks list, each task exactly id, name, enabled, cron and ${shape.text}, a name and cron with no control, line-break or hidden character`); };
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw) || Object.keys(raw).sort().join() !== 'schema,tasks' || raw.schema !== shape.schema || !Array.isArray(raw.tasks) || raw.tasks.length > MAX_TASKS) refuse();
+function readBack(raw) {
+  const refuse = () => { throw new TaskInputError('TASK_READ_BACK', 'the read-back must be one JSON object with the schema and a tasks list, each task exactly id, name, enabled, cron and prompt, a name and cron with no control, line-break or hidden character'); };
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw) || Object.keys(raw).sort().join() !== 'schema,tasks' || raw.schema !== READ_BACK_SCHEMA || !Array.isArray(raw.tasks) || raw.tasks.length > MAX_TASKS) refuse();
   const seen = new Set();
   for (const task of raw.tasks) {
-    if (!task || typeof task !== 'object' || Array.isArray(task) || Object.keys(task).sort().join() !== ['id', 'name', 'enabled', 'cron', shape.text].sort().join()) refuse();
-    if (!shape.id.test(task.id) || seen.has(task.id) || !plainText(task.name, 200) || typeof task.enabled !== 'boolean' || !plainText(task.cron, 100)
-      || !shape.reads(task[shape.text])) refuse();
+    if (!task || typeof task !== 'object' || Array.isArray(task) || Object.keys(task).sort().join() !== [...READ_BACK_KEYS].sort().join()) refuse();
+    if (!TASK_ID.test(task.id) || seen.has(task.id) || !plainText(task.name, 200) || typeof task.enabled !== 'boolean' || !plainText(task.cron, 100)
+      || typeof task.prompt !== 'string' || task.prompt.length > MAX_PROMPT) refuse();
     seen.add(task.id);
   }
   return raw.tasks;
@@ -691,17 +689,15 @@ class TaskUpgradePlanner {
   // Checks the second read-back, taken after the swaps and the owner's unpauses, against the plan:
   // every planned replacement is the stored prompt, every other prompt is as it was, nothing else moved, and a task is
   // enabled only where it was, or where the owner said to unpause it (`unpaused`, ids).
-  // `read` turns the read-back into the tasks; one whose text it could not read has prompt null and why (unread).
-  verify(plan, raw, { unpaused = [], read = readBack } = {}) {
+  verify(plan, raw, { unpaused = [] } = {}) {
     if (!plan || plan.schema !== PLAN_SCHEMA || !Array.isArray(plan.tasks)) throw new TaskInputError('TASK_PLAN', 'the plan file is not one --upgrade-plan wrote');
-    const after = new Map(read(raw).map(task => [task.id, task]));
+    const after = new Map(readBack(raw).map(task => [task.id, task]));
     const named = new Set(unpaused);
     for (const id of named) if (!plan.unpause || !plan.unpause.ids.includes(id)) throw new TaskInputError('TASK_ARGUMENTS', '--unpaused names only tasks the plan listed as paused');
     const rows = plan.tasks.map(row => {
       const task = after.get(row.id);
       const wrong = [];
       if (!task) wrong.push('it is not in the read-back');
-      else if (task.prompt === null) wrong.push(task.unread);
       else {
         if (task.name !== row.name) wrong.push('its name changed');
         if (task.cron !== row.cron) wrong.push('its schedule changed');
@@ -710,7 +706,7 @@ class TaskUpgradePlanner {
         const byHand = ['hand-made', 'damaged'].includes(row.state) && this.#tasks.check(row.kind, task.prompt).state === 'current';
         if (row.replacement === undefined && promptDigest(task.prompt) !== row.prompt_sha256 && !byHand) wrong.push(['hand-made', 'damaged'].includes(row.state) ? 'its prompt changed, and it does not check current' : 'its prompt changed, and the plan changes none here');
         const enabled = !row.paused || named.has(row.id);
-        if (task.enabled !== enabled) wrong.push(!enabled ? 'it is no longer paused' : row.paused ? 'it is still paused' : 'it is paused now');
+        if (task.enabled !== enabled) wrong.push(enabled ? 'it is still paused' : 'it is no longer paused');
       }
       return { id: row.id, name: row.name, verified: !wrong.length, ...(wrong.length ? { why: wrong.join('; ') } : {}) };
     });
@@ -878,4 +874,4 @@ function main(args = process.argv.slice(2)) {
 }
 
 if (require.main === module) process.exitCode = main();
-module.exports = Object.freeze({ ProjectsTasks, TaskUpgradePlanner, TaskInputError, readBack, readJson, lfText, plainText, promptDigest, MAX_PROMPT, READ_BACK_SCHEMA, PLAN_SCHEMA, KINDS, LEGACY_RAISE, PROJECT_HEADING, KEPT_LABEL, validateParams, taskName, checkTask, checkMemory, BindingCheck, parseArgs, fill });
+module.exports = Object.freeze({ ProjectsTasks, TaskUpgradePlanner, READ_BACK_SCHEMA, PLAN_SCHEMA, KINDS, LEGACY_RAISE, PROJECT_HEADING, KEPT_LABEL, validateParams, taskName, checkTask, checkMemory, BindingCheck, parseArgs, fill });

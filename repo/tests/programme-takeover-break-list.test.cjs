@@ -22,7 +22,7 @@ const temporary = () => { const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tak
 test.after(() => { for (const dir of temps) fs.rmSync(dir, { recursive: true, force: true }); });
 
 const HEAD = 'c'.repeat(40);
-const HAND = 'gates,orientation,findings,sweep,shards,memory,table,land';
+const HAND = 'gates,orientation,findings,sweep,shards,memory,table,scheduled,land';
 const LOCAL = n => `local_00000000-0000-4000-8000-00000000000${n}`;
 const launched = n => ({ host: 'claude-code', session: LOCAL(n), computer: { id: 'a'.repeat(12) }, active: true });
 const REPLACE = ['--supersede', '--reason', 'the old chat is gone'];

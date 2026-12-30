@@ -44,17 +44,17 @@ const REPLACE = ['--supersede', '--reason', 'the old chat is gone'];
 test('red-first: a claim keeps an open list, says it is not done, and names each step with its command and the one that marks them', () => {
   const fx = taken();
   assert.deepEqual(live(fx).steps, {});
-  assert.deepEqual(steps.IDS, ['numbers', 'gates', 'orientation', 'findings', 'sweep', 'shards', 'memory', 'table', 'land']);
-  assert.match(fx.claim.done_line, /^Takeover claimed, not done yet: .*; open steps: numbers, gates, orientation, findings, sweep, shards, memory, table, land; /);
+  assert.deepEqual(steps.IDS, ['numbers', 'gates', 'orientation', 'findings', 'sweep', 'shards', 'memory', 'table', 'scheduled', 'land']);
+  assert.match(fx.claim.done_line, /^Takeover claimed, not done yet: .*; open steps: numbers, gates, orientation, findings, sweep, shards, memory, table, scheduled, land; /);
   assert.deepEqual(fx.claim.steps.open, steps.IDS);
-  assert.equal(fx.claim.steps.lines.length, 9);
-  for (const line of fx.claim.steps.lines) assert.match(line, /^\d\. .* \([a-z]+\): .*\. See `node "[^"]+"/, line);
-  assert.match(fx.claim.next_action, /takeover-steps --done gates,orientation,findings,sweep,shards,memory,table,land .*takeover-steps --skip <ids> --reason "<why>"/);
+  assert.equal(fx.claim.steps.lines.length, 10);
+  for (const line of fx.claim.steps.lines) assert.match(line, /^\d+\. .* \([a-z]+\): .*\. See (?:`node "[^"]+"|the takeover playbook's step 9g)/, line);
+  assert.match(fx.claim.next_action, /takeover-steps --done gates,orientation,findings,sweep,shards,memory,table,scheduled,land .*takeover-steps --skip <ids> --reason "<why>"/);
   // Only what this run read as empty is offered ready made: no gate chats here, no ready merges; never the numbers.
   assert.match(fx.claim.steps.ready_made, /takeover-steps --done gates,land --reason "the takeover read it as empty"/);
 });
 
-// Each start on #501 while all nine steps are open.
+// Each start on #501 while all ten steps are open.
 const lane = 'INT-TK501-';
 const returned = (fx, id = 'g1-old') => { const back = fx.run(['return', '--issue', '501', '--record', `${id}-r1`, '--assignment', id, '--at-head', HEAD, ...AS(controller.session)]); assert.equal(back.error, null, back.error?.message); };
 const REFUSED = [
@@ -101,7 +101,7 @@ for (const row of REFUSED) {
     const before = JSON.stringify(fx.child(501));
     const run = row[2](fx);
     assert.equal(run.error?.code, 'TAKEOVER_OPEN', run.error?.message ?? 'it started');
-    assert.match(run.error.message, /^G[01] not assigned on #501: new plans and builds start last in a takeover, and 9 of its 9 steps are open: numbers, gates, orientation, findings, sweep, shards, memory, table, land\. /);
+    assert.match(run.error.message, /^G[01] not assigned on #501: new plans and builds start last in a takeover, and 10 of its 10 steps are open: numbers, gates, orientation, findings, sweep, shards, memory, table, scheduled, land\. /);
     assert.match(run.error.message, /`node "[^"]+programme\.cjs" takeover-steps --done gates,/);
     assert.match(run.error.message, /a review \(G2\), a fix round \(--for-pr <n>\).*Nothing was written\.$/);
     wroteNothing(fx, run, row[0]);
@@ -137,17 +137,17 @@ test('steps are marked in any order; the last mark reports each one, and the num
   const listed = fx.marks([], null);
   assert.equal(listed.error, null, listed.error?.message);
   wroteNothing(fx, listed, 'the list');
-  assert.match(listed.result, /^Takeover of #421 at epoch 2: claimed, not done yet, 9 of 9 steps open\.\n1\. Queue numbers \(numbers\): open\. .*Now: every open task has its own; `node .* settles it\n2\. /s);
+  assert.match(listed.result, /^Takeover of #421 at epoch 2: claimed, not done yet, 10 of 10 steps open\.\n1\. Queue numbers \(numbers\): open\. .*Now: every open task has its own; `node .* settles it\n2\. /s);
   const first = fx.marks(['--done', 'land,gates', '--reason', 'read as empty']);
-  assert.match(first.result, /claimed, not done yet, 6 of 9 steps open\./);
-  assert.deepEqual(steps.openSteps(fx.parentDoc()), ['orientation', 'findings', 'sweep', 'shards', 'memory', 'table']);
+  assert.match(first.result, /claimed, not done yet, 7 of 10 steps open\./);
+  assert.deepEqual(steps.openSteps(fx.parentDoc()), ['orientation', 'findings', 'sweep', 'shards', 'memory', 'table', 'scheduled']);
   assert.deepEqual(live(fx).steps.land, { state: 'done', note: 'read as empty', at: live(fx).steps.land.at });
   assert.equal(fx.marks(['--skip', 'memory', '--reason', 'the owner tidied it today']).error, null);
   // A step marked done may be marked skipped, and the other way, while the list is open.
   assert.equal(fx.marks(['--skip', 'land', '--reason', 'nothing is ready']).error, null);
-  const last = fx.marks(['--done', 'orientation,findings,sweep,shards,table']);
-  assert.match(last.result, /^Takeover done: the steps of #421 at epoch 2 are settled \(7 done, 2 skipped\)\. New plans and builds may start \(in a Projects chat, once its extras are done too\)\.\n1\. Queue numbers: done \(every open task has its own \(\d+\)\)\n/);
-  assert.match(last.result, /\n7\. Memory tidy: skipped \(the owner tidied it today\)\n.*\n9\. Ready merges: skipped \(nothing is ready\)\n$/s);
+  const last = fx.marks(['--done', 'orientation,findings,sweep,shards,table,scheduled']);
+  assert.match(last.result, /^Takeover done: the steps of #421 at epoch 2 are settled \(8 done, 2 skipped\)\. New plans and builds may start \(in a Projects chat, once its extras are done too\)\.\n1\. Queue numbers: done \(every open task has its own \(\d+\)\)\n/);
+  assert.match(last.result, /\n7\. Memory tidy: skipped \(the owner tidied it today\)\n.*\n10\. Ready merges: skipped \(nothing is ready\)\n$/s);
   // Over: a further mark says so and writes nothing.
   const over = fx.marks(['--skip', 'land', '--reason', 'again']);
   assert.equal(over.error, null);
@@ -163,7 +163,7 @@ test('the queue numbers stay open while the task list is not read or a task has 
   let failed;
   try { failed = fx.marks(['--done', HAND]); } finally { QueueNumberReader.prototype.read = read; }
   assert.equal(failed.error, null, failed.error?.message);
-  assert.match(failed.result, /claimed, not done yet, 1 of 9 steps open\.\n1\. Queue numbers \(numbers\): open\. .*The task list was not read \(GH_FAILED\), so it stays open/);
+  assert.match(failed.result, /claimed, not done yet, 1 of 10 steps open\.\n1\. Queue numbers \(numbers\): open\. .*The task list was not read \(GH_FAILED\), so it stays open/);
   assert.equal(fx.assign('G1', 'g1-new').error?.code, 'TAKEOVER_OPEN');
   fx.github.addIssue(599, { parent: 421 });
   assert.match(fx.marks().result, /no queue number: #599/);
@@ -214,6 +214,29 @@ test('a record with no list is an older claim and holds nothing; a damaged one r
   }
 });
 
+// #2068 row 60, the first review's M4: with every other step marked, a takeover said it was done and the computer's
+// scheduled tasks had not been looked at.
+test('red-first: a takeover that left out the scheduled tasks ends with that step open; one claimed before the step existed is not asked for it', () => {
+  const others = HAND.split(',').filter(id => id !== 'scheduled').join(',');
+  const fx = taken();
+  assert.match(fx.marks(['--done', others]).result, /claimed, not done yet, 1 of 10 steps open\.\n[^]*\n9\. Scheduled tasks \(scheduled\): open\. .*the takeover playbook's step 9g/);
+  assert.equal(fx.assign('G1', 'g1-new').error?.code, 'TAKEOVER_OPEN');
+  assert.match(fx.marks(['--skip', 'scheduled', '--reason', 'this app runs no such tasks']).result, /^Takeover done: /);
+  assert.equal(fx.assign('G1', 'g1-new').error, null);
+  // An older claim: finished it stays finished, unfinished it ends on its own nine.
+  for (const early of [others, 'gates']) {
+    const older = taken();
+    older.parentIs(doc => { delete doc.private.takeovers.at(-1).step_list; return doc; });
+    assert.match(older.marks([], null).result, /9 of 9 steps open\.\n[^]*\n9\. Ready merges/);
+    older.marks(['--done', early]);
+    if (early !== others) { assert.equal(steps.openSteps(older.parentDoc()).includes('scheduled'), false); older.marks(['--done', others]); }
+    assert.match(older.marks([], null).result, /^Takeover done: [^]*\n9\. Ready merges: done/);
+    assert.equal(older.assign('G1', 'g1-new').error, null);
+    older.wait(60);
+    assert.equal(older.takeover([], { session: 'desk-controller-3' }).result.steps.left ?? null, null, 'and the next claim says nothing was left');
+  }
+});
+
 test('the list counts for its own claim alone: a moved epoch ends it, and the next claim says what was left and starts afresh', () => {
   const fx = taken();
   fx.marks(['--done', 'gates,land']);
@@ -221,7 +244,7 @@ test('the list counts for its own claim alone: a moved epoch ends it, and the ne
   fx.wait(60);
   const next = fx.takeover([], { session: 'desk-controller-3' });
   assert.equal(next.error, null, next.error?.message);
-  assert.equal(next.result.steps.left, 'The last takeover (epoch 2) left open: orientation, findings, sweep, shards, table; skipped: memory (tidied today)');
+  assert.equal(next.result.steps.left, 'The last takeover (epoch 2) left open: orientation, findings, sweep, shards, table, scheduled; skipped: memory (tidied today)');
   const { takeovers } = fx.parentDoc().private;
   assert.deepEqual(takeovers.map(entry => Object.hasOwn(entry, 'steps')), [false, true]);
   assert.deepEqual(takeovers.at(-1).steps, {});

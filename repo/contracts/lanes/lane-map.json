@@ -41,6 +41,7 @@
       "repo/tests/support/claude-plugin-run.cjs",
       "repo/tests/toolkit-claude-agent-route.test.cjs",
       "repo/tests/toolkit-claude-attribution-hook.test.cjs",
+      "repo/tests/toolkit-claude-computer-tasks.test.cjs",
       "repo/tests/toolkit-claude-desktop-chat.test.cjs",
       "repo/tests/toolkit-claude-env-edit-hook.test.cjs",
       "repo/tests/toolkit-claude-gate-launch-hook.test.cjs",

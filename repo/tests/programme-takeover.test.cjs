@@ -25,7 +25,7 @@ test('1 an unheld parent does not move without a record; a takeover appoints wit
   assert.equal(error, null, error?.message);
   assert.deepEqual([fx.fence().epoch, fx.fence().holder_session], [1, NEW]);
   assert.match(fx.records()[0].body, /; epoch 0 to 1, appointment; no previous writer holds the parent; next: /);
-  assert.deepEqual({ ...fx.parentDoc().private, queue_numbers: undefined }, { queue_numbers: undefined, takeovers: [{ comment_id: result.record.comment_id, from_epoch: 0, at: fx.parentDoc().private.takeovers[0].at, steps: {} }] }, 'nobody is retired by an appointment');
+  assert.deepEqual({ ...fx.parentDoc().private, queue_numbers: undefined }, { queue_numbers: undefined, takeovers: [{ comment_id: result.record.comment_id, from_epoch: 0, at: fx.parentDoc().private.takeovers[0].at, step_list: 2, steps: {} }] }, 'nobody is retired by an appointment');
 });
 
 test('P6 a takeover of a parent that setup held is an appointment: no stop proof, and toolkit-setup is never retired', () => {
@@ -36,7 +36,7 @@ test('P6 a takeover of a parent that setup held is an appointment: no stop proof
   assert.deepEqual([fx.fence().epoch, fx.fence().holder_session, fx.fence().holder_prefix], [2, NEW, PREFIX]);
   assert.equal(result.stop, null, 'an appointment reads no stop proof');
   assert.match(fx.records()[0].body, /; epoch 1 to 2, appointment; setup held the parent; no controller had; next: /);
-  assert.deepEqual({ ...fx.parentDoc().private, queue_numbers: undefined }, { queue_numbers: undefined, takeovers: [{ comment_id: result.record.comment_id, from_epoch: 1, at: fx.parentDoc().private.takeovers[0].at, steps: {} }] }, 'toolkit-setup is never in retired_holders');
+  assert.deepEqual({ ...fx.parentDoc().private, queue_numbers: undefined }, { queue_numbers: undefined, takeovers: [{ comment_id: result.record.comment_id, from_epoch: 1, at: fx.parentDoc().private.takeovers[0].at, step_list: 2, steps: {} }] }, 'toolkit-setup is never in retired_holders');
 });
 
 test('P7 a parent a controller holds keeps its stop proof: a write just now refuses the takeover, and setup is no excuse', () => {
@@ -56,7 +56,7 @@ test('P8 after the appointment the new controller writes its first child and run
     assert.equal(took.error, null, took.error?.message);
     const early = fx.run(['assign', '--issue', '423', '--role', 'G1', '--assignment', 'g1-a1', '--controller', '--session', NEW]);
     assert.equal(early.error?.code, 'TAKEOVER_OPEN', 'the first build waits for the steps of the first appointment too');
-    const settled = fx.run(['takeover-steps', '--done', 'gates,orientation,findings,sweep,shards,memory,table,land', '--reason', 'a new programme', '--controller', '--session', NEW]);
+    const settled = fx.run(['takeover-steps', '--done', 'gates,orientation,findings,sweep,shards,memory,table,scheduled,land', '--reason', 'a new programme', '--controller', '--session', NEW]);
     assert.equal(settled.error, null, settled.error?.message);
     const assigned = fx.run(['assign', '--issue', '423', '--role', 'G1', '--assignment', 'g1-a1', '--controller', '--session', NEW]);
     assert.equal(assigned.error, null, assigned.error?.message);
@@ -103,7 +103,7 @@ test('3 a quiet held parent: one record, then one claim, both read back', () => 
   assert.ok(calls.some((call, at) => at > claimed && call.method === 'GET' && call.path.includes('/parent-421.json?ref=')), 'the claim is read back');
   assert.deepEqual([fx.fence().epoch, fx.fence().holder_session, fx.fence().holder_prefix], [2, NEW, PREFIX]);
   const { queue_numbers: numbers, ...stored } = fx.parentDoc().private;
-  assert.deepEqual(stored, { retired_holders: [controller.session], takeovers: [{ comment_id: result.record.comment_id, from_epoch: 1, at: fx.parentDoc().private.takeovers[0].at, steps: {} }] });
+  assert.deepEqual(stored, { retired_holders: [controller.session], takeovers: [{ comment_id: result.record.comment_id, from_epoch: 1, at: fx.parentDoc().private.takeovers[0].at, step_list: 2, steps: {} }] });
   assert.deepEqual(Object.keys(numbers), ['423'], 'a takeover keeps the record of who was placed');
   const [record] = fx.records();
   assert.equal(record.body, `${PREFIX}091 TAKEOVER: controller ${NEW} on test harness (host evidence read); Toolkit main ${'1'.repeat(40)}; CONTROLLER.md blob ${'2'.repeat(40)}; epoch 1 to 2;`
