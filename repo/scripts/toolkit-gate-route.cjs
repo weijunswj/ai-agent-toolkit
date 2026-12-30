@@ -886,6 +886,23 @@ function stampStatus(line, want, registry, options = {}) {
   return { status: onPin ? 'on-pin' : 'off-pin', stamp: match[0] };
 }
 
+// Why the route stamps keep the pull request off a train, or null. The G2 stamp is the verdict's
+// second line; the G1 stamp is the body's one `Route:` stamp line.
+// A scripted carry (shard-timings, generated-sync) had no G2, so only an off-pin G1 stamp counts
+// against it; a wording-only pull request's G2 may stamp the wording effort.
+function routeProblem(verdict, body, tier, registry, { scripted = false, wording = false } = {}) {
+  const lines = stampLines(body);
+  if (lines.length > 1) return `its body has ${lines.length} route stamp lines; the G1 builder's one stays`;
+  const g1 = stampStatus(lines[0] ?? null, 'BUILDER', registry);
+  if (scripted) return g1.status === 'off-pin' ? `its G1 route stamp is off the stack-registry pin: ${g1.stamp}` : null;
+  const stamps = [['G2', stampStatus(verdict.route, 'reviewer', registry, wording ? { effort: WORDING_EFFORT } : {})], ['G1', g1]];
+  for (const [gate, stamp] of stamps) {
+    if (stamp.status === 'off-pin') return `its ${gate} route stamp is off the stack-registry pin: ${stamp.stamp}`;
+    if (tier === 'RISKY' && stamp.status !== 'on-pin') return `a RISKY pull request needs a verified or launcher-attested ${gate} route stamp (${stamp.status})`;
+  }
+  return null;
+}
+
 // ---- Command line ----
 
 function transcriptFor(environment) {
@@ -912,5 +929,5 @@ function main(argv = process.argv.slice(2), environment = process.env, write = t
   return 0;
 }
 
-module.exports = Object.freeze({ EFFORTS, ROLE_MEMBER, WORDING_EFFORT, chatEffects, checkBriefRoute, declaredGate, evaluate, hostContexts, hostModelId, loadRegistry, main, membersOf, parseBrief, pinFor, preToolUse, readTranscript, registryModel, stampLines, stampStatus, transcriptFor });
+module.exports = Object.freeze({ EFFORTS, ROLE_MEMBER, WORDING_EFFORT, chatEffects, checkBriefRoute, declaredGate, evaluate, hostContexts, hostModelId, loadRegistry, main, membersOf, parseBrief, pinFor, preToolUse, readTranscript, registryModel, routeProblem, stampLines, stampStatus, transcriptFor });
 if (require.main === module) process.exitCode = main();

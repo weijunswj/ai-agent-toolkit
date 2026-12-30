@@ -105,7 +105,8 @@ function reviewCapItems(landing) {
 // `liveLanes()` the lane cap. Returns { items, notes, picked }; `picked` only when it named picks, so the free-lane item,
 // which names a single pick, is left out only then. `governed` are the tasks a governance row waits on that can start
 // (governanceStarts): they come before any queue pick (#1546 row 161). `held` are the tasks whose own ready pull request
-// waits to land, for the builds to park (nextBuilds).
+// waits to land, for the builds to park (nextBuilds). Where landings take every free lane, or nothing else can start, the item
+// names those the ready items do not (`lands`): one that needs a repair stood there for a day with no word.
 function freeSlots({ cache, landing, report, liveLanes, cover, governed = [] }) {
   const out = { items: [], notes: [], picked: false, held: [] };
   if (!landing.read || !Array.isArray(landing.open)) return out;
@@ -121,7 +122,9 @@ function freeSlots({ cache, landing, report, liveLanes, cover, governed = [] }) 
   const held = new Set(out.held);
   const ahead = governed.filter(issue => !held.has(issue));
   const startable = nextBuilds({ cache, landing, held: out.held }).filter(entry => !governed.includes(entry.issue));
-  if (!ahead.length && !startable.length) return out;
+  const lands = picksWithout(cache.lanes.picks, landing.ownerWait || []).filter(entry => entry.group === LANDING && !governed.includes(entry.issue));
+  const said = new Set((landing.items || []).map(item => item.pr)), repairs = lands.filter(entry => !entry.landing.prs.every(({ pr }) => said.has(pr)));
+  if (!ahead.length && !startable.length && !repairs.length) return out;
   let live = null;
   try { live = liveLanes(); } catch { live = null; }
   if (!Number.isInteger(live)) {
@@ -129,13 +132,19 @@ function freeSlots({ cache, landing, report, liveLanes, cover, governed = [] }) 
     return out;
   }
   // A free lane goes to a landing first, one for all that can land together: each the picks hold and nobody else does takes one before any build.
-  const lands = picksWithout(cache.lanes.picks, landing.ownerWait || []).filter(entry => entry.group === LANDING && !governed.includes(entry.issue));
-  const free = Math.max(0, live - cache.lanes.in_use - lands.length);
+  const open = live - cache.lanes.in_use, free = Math.max(0, open - lands.length);
   const running = new Set([...(cache.lanes.working || []), ...startable.filter(entry => entry.more)].map(entry => entry.issue));
   const chosen = startPicks([...ahead, ...startable.map(entry => entry.issue)].map(issue => ({ issue, more: running.has(issue) })), { lanesFree: free }).map(entry => entry.issue);
   const waiting = chosen.filter(issue => cover?.build(issue));
   const picks = chosen.filter(issue => !waiting.includes(issue));
-  if (!picks.length) return out;
+  if (!picks.length) {
+    const named = lands.slice(0, Math.max(0, open)).filter(entry => repairs.includes(entry));
+    if (!named.length) return out;
+    out.items.push({ key: `slots:land:${named.map(entry => entry.landing.prs.map(({ pr }) => pr)).join(',')}:${cache.lanes.in_use}`, section: 'slots', daily: true, live: true, lands: named.length, name: `the landing of ${named.map(entry => landingText(entry.landing)).join(', then of ')}`,
+      text: `${plural(open, 'lane')} free (${cache.lanes.in_use} in use, cap ${live}): ${named.map(entry => `land ${landingText(entry.landing)}`).join(', then ')} before any new gate` });
+    out.picked = true;
+    return out;
+  }
   const refused = waiting.filter(issue => cover.refused('G0', issue) || cover.refused('G1', issue));
   const queuedUp = waiting.filter(issue => !refused.includes(issue));
   const already = `${queuedUp.length ? `; ${queuedUp.map(issue => `#${issue}`).join(', ')} already wait${queuedUp.length === 1 ? 's' : ''} to start at the owner's next message` : ''}${refused.length ? `; the start of ${refused.map(issue => `#${issue}`).join(', ')} was refused and is held` : ''}`;

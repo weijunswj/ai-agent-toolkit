@@ -18,6 +18,9 @@ const checkpoint = require('../../skills/github-program-reconciler/scripts/progr
 const { FakeGitHub } = require('./toolkit-programme-fake-github.cjs');
 const { placed } = require('./support/queue-numbers.cjs');
 
+const { model: MODEL } = require('../scripts/toolkit-gate-route.cjs').loadRegistry().profiles['owner-claude'].routes.BUILDER;
+// What the train finder asks of a finished pull request's body.
+const BUILT = `\n\nRoute: host-verified ${MODEL}/high pin=owner-claude/BUILDER\nUAT: NOT_REQUIRED (internal)`;
 const START = Date.parse('2026-11-30T09:00:00Z');
 const iso = ms => new Date(ms).toISOString();
 const sha = character => character.repeat(40);
@@ -67,8 +70,8 @@ function fixture({ live = 3, tier = 'RISKY', files = ['skills/example/scripts/a.
     if (doc.gate.state === 'ACTIVE') store.writeJournal(outcome.issue, `${doc.gate.assignment.id}--${'1'.repeat(16)}.json`, checkpoint.newJournal({ repository, issue: outcome.issue, assignment: doc.gate.assignment.id, hash: '1'.repeat(16) }), {});
   }
   storeNow = START;
-  github.addPr(60, { head: sha('6'), contexts: GREEN, branch: 'toolkit/6-work', body, files, createdAt: iso(START - 3600000) });
-  github.addComment(60, { body: `Toolkit-G2: PASS ${sha('6')} tier=${tier}\nRoute: host-verified opus-5.5/xhigh pin=owner-claude/opus\nLows: 0\nMediums: 0`, association: 'OWNER' });
+  github.addPr(60, { head: sha('6'), contexts: GREEN, branch: 'toolkit/6-work', body: body + BUILT, files, createdAt: iso(START - 3600000) });
+  github.addComment(60, { body: `Toolkit-G2: PASS ${sha('6')} tier=${tier}\nRoute: host-verified ${MODEL}/xhigh pin=owner-claude/opus\nLows: 0\nMediums: 0`, association: 'OWNER' });
   github.mainContexts = GREEN;
   const fx = { github, store, binding };
   fx.parent = () => store.read('parent', 421).doc;
@@ -129,6 +132,14 @@ test('S2b.4 a task after the task whose PR waits for the owner is named, to star
   const fx = fixture({ live: 5 });
   const report = fx.pass();
   assert.match(fx.detail(report, 10), /^waits on #6, whose PR #60 is ready and waits only for the owner's merge card \(RISKY members wait for the owner's merge card: #60\), and has no live gate: start its gate now, stacked on branch toolkit\/6-work \(its PR targets that branch and is retargeted to main once #60 lands\)$/);
+});
+
+// #1808 row 398: what must be done first is the controller's, so nothing is said to wait only for the owner.
+for (const [what, facts] of [['is behind main', { mergeState: 'BEHIND' }], ['clashes with main', { mergeable: 'CONFLICTING', mergeState: 'DIRTY' }]]) test(`S2b.4b no task is named to start stacked on a PR that ${what}`, () => {
+  const fx = fixture({ live: 5 });
+  Object.assign(fx.github.prs.get(60), facts);
+  fx.pass();
+  assert.deepEqual(fx.open('MERGE_WAIT_IDLE'), []);
 });
 
 test('S2b.5 that dependent task with a live gate is not named', () => {
@@ -280,7 +291,7 @@ test('red-first: a gate just returned keeps its lane and a merge due holds none 
   fx.store.mutate('child', 3, { writer: controller, parentDoc: fx.parent(), change: () => ({ ...doc, gate: { ...doc.gate, state: 'SUBMITTED' } }) });
   fx.store.mutate('child', 9, { writer: controller, parentDoc: fx.parent(), change: current => ({ ...current, lifecycle: 'ACTIVE', pr: { ...current.pr, number: 90, state: 'OPEN', head: sha('9') },
     review: { state: 'PASSED', verdicts: [{ reviewer: 'g2', head: sha('9'), verdict: 'PASSED' }] } }) });
-  fx.github.addPr(90, { head: sha('9'), contexts: GREEN, branch: 'toolkit/9-work', body: 'Change.\n\nRefs #9', files: ['src/b.js'], createdAt: iso(START - 3600000) });
+  fx.github.addPr(90, { head: sha('9'), contexts: GREEN, branch: 'toolkit/9-work', body: `Change.\n\nRefs #9${BUILT}`, files: ['src/b.js'], createdAt: iso(START - 3600000) });
   fx.pass();
   assert.deepEqual(fx.open('MERGE_WAIT_IDLE'), [10], 'the sweep names only the stacked task');
   assert.deepEqual(fx.lanes(), { inUse: 5, next: 9, fresh: 9 }, 'four builders and the returned gate; neither #6\'s nor #9\'s pull request, and #9 is landed first');
@@ -292,8 +303,8 @@ test('red-first (G2 L1 on PR 1733): the sweep shows a PASS listing Lows as Fix d
   const fx = fixture({ live: 5 });
   fx.store.mutate('child', 9, { writer: controller, parentDoc: fx.parent(), change: current => ({ ...current, lifecycle: 'ACTIVE', pr: { ...current.pr, number: 90, state: 'OPEN', head: sha('9') },
     review: { state: 'PASSED', verdicts: [{ reviewer: 'g2', head: sha('9'), verdict: 'PASSED' }] } }) });
-  fx.github.addPr(90, { head: sha('9'), contexts: GREEN, branch: 'toolkit/9-work', body: 'Change.\n\nRefs #9', files: ['src/b.js'], createdAt: iso(START - 3600000) });
-  fx.github.addComment(90, { body: `Toolkit-G2: PASS ${sha('9')} tier=NORMAL\nRoute: host-verified opus-5.5/xhigh pin=owner-claude/opus\nLows: 2\nMediums: 0`, association: 'OWNER' });
+  fx.github.addPr(90, { head: sha('9'), contexts: GREEN, branch: 'toolkit/9-work', body: `Change.\n\nRefs #9${BUILT}`, files: ['src/b.js'], createdAt: iso(START - 3600000) });
+  fx.github.addComment(90, { body: `Toolkit-G2: PASS ${sha('9')} tier=NORMAL\nRoute: host-verified ${MODEL}/xhigh pin=owner-claude/opus\nLows: 2\nMediums: 0`, association: 'OWNER' });
   fx.pass();
   const page = fx.github.issues.get(421).body;
   assert.match(page, /PR #90 - G1 fix due/);
@@ -308,8 +319,8 @@ test('red-first (G2 L1 on PR 1733, round 3): a single-task or holder pass keeps 
   const fx = fixture({ live: 5 });
   fx.store.mutate('child', 9, { writer: controller, parentDoc: fx.parent(), change: current => ({ ...current, lifecycle: 'ACTIVE', pr: { ...current.pr, number: 90, state: 'OPEN', head: sha('9') },
     review: { state: 'PASSED', verdicts: [{ reviewer: 'g2', head: sha('9'), verdict: 'PASSED' }] } }) });
-  fx.github.addPr(90, { head: sha('9'), contexts: GREEN, branch: 'toolkit/9-work', body: 'Change.\n\nRefs #9', files: ['src/b.js'], createdAt: iso(START - 3600000) });
-  fx.github.addComment(90, { body: `Toolkit-G2: PASS ${sha('9')} tier=NORMAL\nRoute: host-verified opus-5.5/xhigh pin=owner-claude/opus\nLows: 2\nMediums: 0`, association: 'OWNER' });
+  fx.github.addPr(90, { head: sha('9'), contexts: GREEN, branch: 'toolkit/9-work', body: `Change.\n\nRefs #9${BUILT}`, files: ['src/b.js'], createdAt: iso(START - 3600000) });
+  fx.github.addComment(90, { body: `Toolkit-G2: PASS ${sha('9')} tier=NORMAL\nRoute: host-verified ${MODEL}/xhigh pin=owner-claude/opus\nLows: 2\nMediums: 0`, association: 'OWNER' });
   const page = () => fx.github.issues.get(421).body;
   fx.pass();
   assert.match(page(), /PR #90 - G1 fix due/, 'the refresh draws Fix due');
@@ -335,8 +346,8 @@ test('red-first (G2 L1 on PR 1733, round 2): show --queue reads a PASS listing L
   const fx = fixture({ live: 5 });
   fx.store.mutate('child', 9, { writer: controller, parentDoc: fx.parent(), change: current => ({ ...current, lifecycle: 'ACTIVE', pr: { ...current.pr, number: 90, state: 'OPEN', head: sha('9') },
     review: { state: 'PASSED', verdicts: [{ reviewer: 'g2', head: sha('9'), verdict: 'PASSED' }] } }) });
-  fx.github.addPr(90, { head: sha('9'), contexts: GREEN, branch: 'toolkit/9-work', body: 'Change.\n\nRefs #9', files: ['src/b.js'], createdAt: iso(START - 3600000) });
-  fx.github.addComment(90, { body: `Toolkit-G2: PASS ${sha('9')} tier=NORMAL\nRoute: host-verified opus-5.5/xhigh pin=owner-claude/opus\nLows: 2\nMediums: 0`, association: 'OWNER' });
+  fx.github.addPr(90, { head: sha('9'), contexts: GREEN, branch: 'toolkit/9-work', body: `Change.\n\nRefs #9${BUILT}`, files: ['src/b.js'], createdAt: iso(START - 3600000) });
+  fx.github.addComment(90, { body: `Toolkit-G2: PASS ${sha('9')} tier=NORMAL\nRoute: host-verified ${MODEL}/xhigh pin=owner-claude/opus\nLows: 2\nMediums: 0`, association: 'OWNER' });
   const context = { repository: 'acme/app', store: fx.store, transport: fx.github, binding: fx.binding };
   const queue = queueOf(context, { now: () => iso(START) });
   assert.equal(queue.verdicts_unread, undefined);
@@ -346,8 +357,8 @@ test('red-first (G2 L1 on PR 1733, round 2): show --queue reads a PASS listing L
   const clean = fixture({ live: 5 });
   clean.store.mutate('child', 9, { writer: controller, parentDoc: clean.parent(), change: current => ({ ...current, lifecycle: 'ACTIVE', pr: { ...current.pr, number: 90, state: 'OPEN', head: sha('9') },
     review: { state: 'PASSED', verdicts: [{ reviewer: 'g2', head: sha('9'), verdict: 'PASSED' }] } }) });
-  clean.github.addPr(90, { head: sha('9'), contexts: GREEN, branch: 'toolkit/9-work', body: 'Change.\n\nRefs #9', files: ['src/b.js'], createdAt: iso(START - 3600000) });
-  clean.github.addComment(90, { body: `Toolkit-G2: PASS ${sha('9')} tier=NORMAL\nRoute: host-verified opus-5.5/xhigh pin=owner-claude/opus\nLows: 0\nMediums: 0`, association: 'OWNER' });
+  clean.github.addPr(90, { head: sha('9'), contexts: GREEN, branch: 'toolkit/9-work', body: `Change.\n\nRefs #9${BUILT}`, files: ['src/b.js'], createdAt: iso(START - 3600000) });
+  clean.github.addComment(90, { body: `Toolkit-G2: PASS ${sha('9')} tier=NORMAL\nRoute: host-verified ${MODEL}/xhigh pin=owner-claude/opus\nLows: 0\nMediums: 0`, association: 'OWNER' });
   const merge = queueOf({ ...context, store: clean.store, transport: clean.github, binding: clean.binding }, { now: () => iso(START) });
   assert.deepEqual(merge.queue.chores.filter(chore => chore.issue === 9).map(chore => chore.kind), ['merge']);
   // A verdict read that fails keeps the merge chore and says the verdicts were not read.
@@ -364,8 +375,8 @@ test('red-first (#1467): the status read draws the same Fix due as the board for
   const fx = fixture({ live: 5 });
   fx.store.mutate('child', 9, { writer: controller, parentDoc: fx.parent(), change: current => ({ ...current, lifecycle: 'ACTIVE', pr: { ...current.pr, number: 90, state: 'OPEN', head: sha('9') },
     review: { state: 'PASSED', verdicts: [{ reviewer: 'g2', head: sha('9'), verdict: 'PASSED' }] } }) });
-  fx.github.addPr(90, { head: sha('9'), contexts: GREEN, branch: 'toolkit/9-work', body: 'Change.\n\nRefs #9', files: ['src/b.js'], createdAt: iso(START - 3600000) });
-  fx.github.addComment(90, { body: `Toolkit-G2: PASS ${sha('9')} tier=NORMAL\nRoute: host-verified opus-5.5/xhigh pin=owner-claude/opus\nLows: 2\nMediums: 0`, association: 'OWNER' });
+  fx.github.addPr(90, { head: sha('9'), contexts: GREEN, branch: 'toolkit/9-work', body: `Change.\n\nRefs #9${BUILT}`, files: ['src/b.js'], createdAt: iso(START - 3600000) });
+  fx.github.addComment(90, { body: `Toolkit-G2: PASS ${sha('9')} tier=NORMAL\nRoute: host-verified ${MODEL}/xhigh pin=owner-claude/opus\nLows: 2\nMediums: 0`, association: 'OWNER' });
   fx.pass();
   const board = fx.github.issues.get(421).body.split('\n').find(line => line.startsWith('|Issue 9|') && line.includes('PR #90')) || '';
   assert.match(board, /PR #90 - G1 fix due/, 'the board draws Fix due');
@@ -388,7 +399,7 @@ test('red-first (#1467): a failed G2 verdict read never draws Merge due silently
     const fx = fixture({ live: 5 });
     fx.store.mutate('child', 9, { writer: controller, parentDoc: fx.parent(), change: current => ({ ...current, lifecycle: 'ACTIVE', pr: { ...current.pr, number: 90, state: 'OPEN', head: sha('9') },
       review: { state: 'PASSED', verdicts: [{ reviewer: 'g2', head: sha('9'), verdict: 'PASSED' }] } }) });
-    fx.github.addPr(90, { head: sha('9'), contexts: GREEN, branch: 'toolkit/9-work', body: 'Change.\n\nRefs #9', files: ['src/b.js'], createdAt: iso(START - 3600000) });
+    fx.github.addPr(90, { head: sha('9'), contexts: GREEN, branch: 'toolkit/9-work', body: `Change.\n\nRefs #9${BUILT}`, files: ['src/b.js'], createdAt: iso(START - 3600000) });
     fx.store.mutate('child', 1, { writer: controller, parentDoc: fx.parent(), change: current => ({ ...current, lifecycle: 'HOLD' }) });
     run(fx);
     const page = fx.github.issues.get(421).body;

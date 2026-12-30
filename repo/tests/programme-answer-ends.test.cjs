@@ -185,6 +185,60 @@ test('red-first (M3): a ready close the owner kept open comes back once that dec
   }
 });
 
+// The answer names one record; what happens to that one decides, whatever else was decided and wherever it was replaced (row 409).
+const KEPT = { 'the ready close': ['READY_TO_CLOSE', id => `owner #421 after 2026-12-20: ${id} keeps it open`], 'the wait on a whole task': [WHOLE, id => `${id}: the owner closes that task whole first`] };
+function kept(code, reason, { id = 'INT-TK421-77', on = 421, before = () => {}, named = id } = {}) {
+  const fx = world();
+  fx.github.issues.get(OTHER).body = page(row(1), row(2, '**PR 60 G2 L1 (wording, row):** three texts are out of date.'));
+  fx.patch(doc => { doc.blockers = [`task #${OTHER}: first that one`]; });
+  seenToo.splice(0, seenToo.length, seeing('READY_TO_CLOSE'));
+  say(fx, `Order of work\n---\n${id} (OWNER-DECISION)\n\n#${OTHER} closes whole first, and #${TASK} stays open.`, on);
+  before(fx); fx.look();
+  fx.answer = () => dispose(fx, code, reason(named));
+  return fx;
+}
+const instead = (id, old) => `Order of work\n---\n${id} (OWNER-DECISION) SUPERSEDES=${old}\n\n#${OTHER} and #${TASK} go as they come.`;
+for (const [what, [code, reason]] of Object.entries(KEPT)) test(`red-first (row 409): ${what} comes back once the very record its answer names is replaced, wherever that stands`, () => {
+  const back = (fx, change) => { fx.answer(); fx.look(3 * DAY); assert.equal(fx.open(code), null, 'the decision stands'); change(fx); fx.look(); return Boolean(fx.open(code)); };
+  const later = fx => say(fx, `Order of work\n---\nINT-TK421-79 (OWNER-DECISION)\n\n#${OTHER} and #${TASK} are painted blue.`, 421);
+  assert.equal(back(kept(code, reason, { before: later }), fx => say(fx, instead('INT-TK421-80', 'INT-TK421-77'), 421)), true, 'beside a newer record that nobody replaced');
+  assert.equal(back(kept(code, reason, { before: later }), fx => say(fx, instead('INT-TK421-80', 'INT-TK421-79'), 421)), false, 'only the newer one, which it does not name');
+  assert.equal(back(kept(code, reason), fx => say(fx, instead(`INT-TK${OTHER}-2`, 'INT-TK421-77'), OTHER)), true, 'on another task');
+  const both = 'INT-TK421-77 and INT-TK421-79';
+  assert.equal(back(kept(code, reason, { before: later, named: both }), fx => say(fx, instead('INT-TK421-80', 'INT-TK421-79'), 421)), true, 'the second of two it names');
+  assert.equal(back(kept(code, reason, { before: fx => { later(fx); say(fx, instead('INT-TK421-80', 'INT-TK421-79'), 421); }, named: both }), () => {}), false, 'the second one, replaced before the answer');
+  const unread = kept(code, reason, { before: fx => say(fx, instead(`INT-TK${OTHER}-2`, 'INT-TK421-77'), OTHER) });
+  unread.answer(); unread.look();
+  assert.ok(unread.open(code), 'replaced before the answer on a task that only a pass reads');
+  if (code !== WHOLE) return;
+  assert.equal(back(kept(code, reason, { id: `INT-TK${TASK}-4`, on: TASK }), fx => say(fx, instead('INT-TK421-80', `INT-TK${TASK}-4`), 421)), true, 'the task\'s own record, on the programme');
+});
+test('red-first (row 409): a ready close is not kept open by a record that was replaced before', () => {
+  const fx = kept(...KEPT['the ready close'], { before: made => { say(made, instead('INT-TK421-80', 'INT-TK421-77'), 421); } });
+  assert.throws(fx.answer, error => error.code === 'FINDING_REASON_UNCHECKED' && /no owner record INT-TK421-77 .* is not replaced/.test(error.message));
+});
+
+test('(row 409) a ready close answered without naming a record comes back with a replacement made after the answer, not before', () => {
+  const again = fx => say(fx, `Order of work\n---\nINT-TK421-78 (OWNER-DECISION) SUPERSEDES=INT-TK421-77\n\n#${TASK} stays open for longer.`, 421);
+  const fx = kept(...KEPT['the ready close'], { before: again, named: 'the owner' });
+  fx.answer();
+  for (const day of [1, 2, 3]) { fx.look(DAY); assert.equal(fx.open('READY_TO_CLOSE'), null, `day ${day}`); }
+  say(fx, instead('INT-TK421-80', 'INT-TK421-78'), 421); fx.look();
+  assert.ok(fx.open('READY_TO_CLOSE'), 'replaced since');
+});
+test('red-first (row 409): a ready close is not kept open by a decision that no longer stands, named or not', () => {
+  const over = fx => say(fx, 'Order of work\n---\nINT-TK421-80 (OWNER-DECISION) SUPERSEDES=INT-TK421-77\n\nAll go as they come.', 421);
+  assert.throws(kept(...KEPT['the ready close'], { before: over, named: 'the owner' }).answer, error => error.code === 'FINDING_REASON_UNCHECKED' && /and is not replaced/.test(error.message));
+});
+
+test('red-first (row 409): the command that refuses an answer on a replaced record says which comment it means and what to write', () => {
+  const words = /INT-TK421-77 is named as replaced in https:\/\/\S+#issuecomment-\d+: name the record that stands, or if none does, post the owner's decision as a new record and name that one/;
+  const asked = fx => say(fx, 'Order of work\n---\nINT-TK421-80 OWNER-DECISION WANTED: SUPERSEDES=INT-TK421-77', 421);
+  for (const [code, reason] of Object.values(KEPT)) assert.throws(kept(code, reason, { before: asked }).answer, error => error.code === 'FINDING_REASON_UNCHECKED' && words.test(error.message), code);
+  assert.throws(kept(...KEPT['the ready close'], { before: asked, named: 'the owner' }).answer, error => words.test(error.message), 'none named');
+  assert.throws(kept(...KEPT['the ready close'], { named: 'INT-TK421-70' }).answer, error => !/is named as replaced/.test(error.message), 'one that nobody made');
+});
+
 test('an idle task that WAIT_AGED names the next day is not named twice', () => {
   const fx = world().leave();
   assert.equal(fx.entry('TASK_IDLE').state, 'disposed');
@@ -211,6 +265,20 @@ test('red-first (M3): what is said of a closed task comes back with a new close,
   assert.deepEqual(codes.filter(code => fx.open(code)), []);
   fx.reopen(); fx.shut();
   assert.deepEqual(codes.filter(code => fx.open(code)), codes);
+});
+
+test('(row 408) an answer about a pull request without a task comes back once it is merged or closed, and not before', () => {
+  for (const how of ['merged', 'closed']) {
+    const fx = world(), code = 'PR_WITHOUT_TASK';
+    fx.openPr(900, 'No task.'); fx.look();
+    assert.match(dispose(fx, code, 'the owner knows', 900), /^only with a new close or merge/);
+    fx.look(DAY);
+    assert.equal(fx.open(code, 900), null, 'still open');
+    const at = { closedAt: fx.now(), closed_at: fx.now(), updated_at: fx.now() };
+    if (how === 'merged') fx.merge(900, at); else Object.assign(fx.github.prs.get(900), { state: 'CLOSED', ...at });
+    fx.look();
+    assert.equal(fx.open(code, 900)?.state, 'new', how);
+  }
 });
 
 test('(M3) an answered stop of a pass stays answered when it is reported again, and the next stop is named at once', t => {
@@ -242,12 +310,19 @@ const NO_RECORD = {
   'a withdrawal': `Not an OWNER-DECISION after all: ${ID} is withdrawn, so #${OTHER} does not close first.`,
   'a sentence that starts with the ID': `${ID} OWNER-DECISION still has to be made for #${OTHER}.`,
   'a verdict under the same ID': `${ID} (G2-VERDICT). The OWNER-DECISION on #${OTHER} stands.`,
+  // Row 407: whatever stands between the kind and its colon, no list of words needed.
+  'a request in a word no list held': `${ID} OWNER-DECISION AWAITED: does #${OTHER} close whole first.`,
+  'a request behind the brackets': `${ID} (OWNER-DECISION) TBC: #${OTHER} closes whole first.`,
+  'a question with more behind it': `${ID} OWNER-DECISION: does #${OTHER} close whole first? The vendor asks.`,
+  'nothing but a quoted question': `${ID} OWNER-DECISION: "does #${OTHER} close whole first?"`,
 };
 const RECORDS = {
   'the kind in brackets': `${ID} (OWNER-DECISION)\n\n#${OTHER} closes whole first.`,
   'the kind and a scope in brackets, text behind': `${ID} (OWNER-DECISION, SCOPE). #${OTHER} closes whole first.`,
   'the kind and a colon': `${ID} OWNER-DECISION: #${OTHER} closes whole first.`,
-  'in bold': `**${ID} (OWNER-DECISION)** #${OTHER} closes whole first.`,
+  'in bold': `**${ID} (OWNER-DECISION).** #${OTHER} closes whole first.`,
+  'the question it answers, in quotes': `${ID} OWNER-DECISION: "Does #${OTHER} close whole first?" Yes, it does.`,
+  'a replaced record named behind the kind': `${ID} (OWNER-DECISION) SUPERSEDES=INT-TK421-70\n\n#${OTHER} closes whole first.`,
   'a replaced record named beside the ID': `${ID} SUPERSEDES=INT-TK421-70 OWNER-DECISION: #${OTHER} closes whole first.`,
   'the scope confirmed': `${ID} SCOPE-CONFIRMED: #${OTHER} closes whole first.`,
 };
@@ -270,6 +345,11 @@ function ends(body) {
 for (const [under, topic] of Object.entries(TOPICS)) {
   for (const [what, text] of Object.entries(NO_RECORD)) test(`red-first (M2): ${what} under ${under} is no owner record`, () => assert.equal(ends(`${topic}\n---\n${text}`), ''));
   for (const [what, text] of Object.entries(RECORDS)) test(`an owner record under ${under} counts: ${what}`, () => assert.equal(ends(`${topic}\n---\n${text}`), 'wait rows whole'));
+}
+for (const [what, gap] of Object.entries({ 'a blank line': '\n\n---\n\n', 'more of them, some with spaces': '\n\n \n\n---\n', 'Windows line ends': '\r\n\r\n---\r\n\r\n' })) {
+  test(`red-first (row 406): an owner record is read with ${what} between its topic and the ---`, () => {
+    for (const topic of Object.values(TOPICS)) assert.equal(ends(`${topic}${gap}${RECORDS['the kind and a colon']}`), 'wait rows whole', topic);
+  });
 }
 test('red-first (M2): a record with no topic counts by its own first line, and one that only names another there does not', () => {
   assert.equal(ends(`${ID} OWNER-DECISION: #${OTHER} closes whole first.\n---\n- owner`), 'wait rows whole');
