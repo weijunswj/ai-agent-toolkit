@@ -221,6 +221,45 @@ function unblockRead({ root, cache, env, deps, cover, gate = new LiveGate() }) {
   return { ...nothing, items, info };
 }
 
+// Rows that wait on a person, a reply or a live step, with an owner record or the result of the owner's test posted on their
+// task since they were last checked (#1808 row 392), as the attention cache holds the checks (`row_waits`): each task's page
+// and its comments since that check, read in one request within the deadline the reads above share. Returns as unblockRead does.
+const RECORD_TASKS = 20, RECORD_COMMENTS = 50;
+function recordedRead({ root, cache, env, deps, gate = new LiveGate(), nowMs }) {
+  const nothing = { items: [], notes: [], info: [] };
+  if (!cache || !Array.isArray(cache.net)) return nothing;
+  // The next refresh writes them and reads the records itself, so this stops no turn on its own.
+  if (!cache.row_waits) return { ...nothing, info: [`rows waiting on somebody were not checked for a new record: the attention cache does not hold them (${heldWhy('NOT_RECORDED')})`] };
+  const waiting = Object.keys(cache.row_waits).map(Number).sort((a, b) => a - b), tasks = waiting.slice(0, RECORD_TASKS);
+  if (!tasks.length || (!deps.landingTransport && env.TOOLKIT_GOVERNANCE_OFFLINE === '1')) return nothing;
+  const what = 'whether a record was posted for the rows that wait on somebody';
+  const unread = failure => ({ ...nothing, failed: { what, ...failure } });
+  if (gate.shut) return gate.shut.after ? nothing : unread(gate.shut);
+  const state = require(path.join(SCRIPTS, 'programme-state.cjs')), { rowsHeard, rowsKnownTo } = require(path.join(SCRIPTS, 'programme-row-checks.cjs')), { userOf } = require(path.join(SCRIPTS, 'writer-standing.cjs'));
+  let binding;
+  try { binding = validBinding(root, state); } catch { return unread({ cause: 'other', why: 'the programme file could not be read' }); }
+  const { found, failure } = askRepository({ state, deps, gate, repository: binding.repository, operation: 'rowRecords',
+    fields: tasks.map(number => `t${number}: issue(number:${number}) { state body createdAt timelineItems(last:${RECORD_COMMENTS}, itemTypes:[ISSUE_COMMENT], since:${JSON.stringify(rowsKnownTo(cache.row_waits[number]))}) { nodes { ... on IssueComment { databaseId url body createdAt updatedAt authorAssociation author { __typename login } } } } }`) });
+  if (!found) return unread(failure);
+  const items = [], info = waiting.length > tasks.length ? [`only ${RECORD_TASKS} of the ${waiting.length} tasks with rows waiting on somebody were read live for a new record, so the rest wait for the next sweep`] : [];
+  const missed = [];
+  for (const issue of tasks) {
+    const page = found[`t${issue}`], nodes = page?.timelineItems?.nodes;
+    if (page?.state === 'CLOSED') continue;
+    if (typeof page?.body !== 'string' || !Array.isArray(nodes)) { missed.push(`#${issue}`); continue; }
+    const comments = nodes.filter(Boolean).map(node => ({ id: node.databaseId, html_url: node.url, body: node.body, created_at: node.createdAt, updated_at: node.updatedAt, author_association: node.authorAssociation, user: userOf(node.author) }));
+    let heard;
+    try { heard = rowsHeard({ issue, stored: cache.row_waits[issue], page: { body: page.body, created_at: page.createdAt }, comments, whole: nodes.length < RECORD_COMMENTS, binding, now: new Date(nowMs).toISOString(), pageRows: require(path.join(SCRIPTS, 'programme-rows.cjs')) }); }
+    catch (error) { if (error.code !== 'WRITER_UNREAD') throw error; heard = { unread: true }; }
+    if (heard?.unread) { missed.push(`#${issue}`); continue; }
+    if (!heard) continue;
+    const rows = heard.rows.filter(Boolean), loose = heard.rows.length - rows.length;
+    const named = [...(rows.length ? [`row${rows.length === 1 ? '' : 's'} ${rows.join(', ')}`] : []), ...(loose ? [`${loose} open row${loose === 1 ? '' : 's'} with no number`] : [])].join(' and ');
+    items.push({ key: `recorded:${issue}:${heard.at}`, section: 'recorded', live: true, text: `#${issue}: ${named} (a record was posted at ${heard.at.slice(0, 16)}Z)` });
+  }
+  return { items, notes: [], info, ...(missed.length ? { failed: { what: `${what} (${missed.join(', ')})`, cause: 'other', why: 'its page, all comments since the last check or who wrote them could not be read' } } : {}) };
+}
+
 // The states of issues (`t<n>`) and pull requests (`p<n>`) by number, in one GraphQL request within the deadline
 // the parent re-check shares (recheckTransport): { found } or { failure }.
 function askStates({ state, deps, gate, binding, operation, tasks, prs = [] }) {
@@ -372,4 +411,4 @@ function readOnlyTransport(transport) {
 // The step of the tasks whose prerequisites cleared: each holds no lane, so it waits for a free one (INT-TK1808-31).
 const unblockedStep = command => `Each can start again when a free lane comes to it, after a finished pull request to land and before new work, by its own queue number (${command('show --queue')}): remove its met blockers (${command('update --issue <n> --patch <file>')}), then start or resume its gate. A task that only waited on its \`after\` list is new work and starts as it stands.`;
 
-module.exports = Object.freeze({ LATEST_START_MS, LIVE_READ_DEADLINES_MS, LiveGate, askRepository, closedRead, landingRead, notesRead, parentRecheck, recheckTransport, unblockRead, unblockedStep });
+module.exports = Object.freeze({ LATEST_START_MS, LIVE_READ_DEADLINES_MS, LiveGate, askRepository, closedRead, landingRead, notesRead, parentRecheck, recheckTransport, recordedRead, unblockRead, unblockedStep });

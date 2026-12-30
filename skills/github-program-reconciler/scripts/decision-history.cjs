@@ -21,7 +21,7 @@
 
 const { spawnSync } = require('node:child_process');
 const { resolveExecutable } = require('./resolve-executable.cjs');
-const { OTHER_COMMENTS, splitTag, groupByTag, isArchiveComment } = require('./decision-tags.cjs');
+const { OTHER_COMMENTS, splitTag, groupByTag, isArchiveComment, underTopic } = require('./decision-tags.cjs');
 const { INDEX_COMMENT_MARKER, recordId } = require('./decision-trace-audit.cjs');
 
 const CONFIRMATION_TAG = 'SCOPE-CONFIRMED';
@@ -88,6 +88,25 @@ function entriesFromComments(issue, comments, { repo = '', prefix = null } = {})
 const entriesOf = (issue, comments, options) => comments.map(comment => ({ comment, entry: entriesFromComments(issue, [comment], options).entries[0] })).filter(({ entry }) => entry);
 const records = (issue, comments, options) => entriesOf(issue, comments, options).filter(({ entry }) => entry.record);
 const decisions = (issue, comments, options) => entriesOf(issue, comments, options).filter(({ entry }) => entry.tag && entry.tag !== CONFIRMATION_TAG);
+
+// The owner records among `comments`, as [{ comment, entry }] with the ID the record's own line starts with as `entry.record`:
+//   <ID> OWNER-DECISION: <text>    or    <ID> (OWNER-DECISION, SCOPE). <text>    (SCOPE-CONFIRMED alike)
+// with SUPERSEDES=<ID> beside the ID at most. That line is the comment's first, or the first under its topic. The ID is of the
+// programme's series or, where that carries the parent's number, of the task's own (INT-TK30-2 on #30). These readers end
+// waits for the owner, so doubt is no record: a question, a quote, a sentence that only names one or runs on after the kind,
+// and one that is still to be made or was taken back.
+const OWNER_KINDS = '(?:OWNER-DECISION|SCOPE-CONFIRMED)(?! (?:NEEDED|REQUESTED|REQUIRED|WANTED|PENDING|OWED|DUE|OPEN|MISSING|WITHDRAWN|REVOKED|CANCELLED)\\b)';
+const seriesOf = (issue, prefix) => [...new Set([prefix, String(prefix || '').replace(/\d+(?=\D*$)/, () => String(issue))])].filter(Boolean);
+function ownerRecords(issue, comments, { prefix = null, ...options } = {}) {
+  const series = seriesOf(issue, prefix);
+  if (!series.length) return [];
+  const own = new RegExp(`^[*_#\`\\s]*(?:SUPERSEDES=\\S+ )*((?:${series.map(escapeRegExp).join('|')})\\d+)[*_\`]*(?: SUPERSEDES=\\S+)* (?:\\(${OWNER_KINDS}(?:, [^()]*)?\\)|${OWNER_KINDS})[*_\`]*(?=$|[:.]| [^a-z\\s(])`);
+  const first = text => String(text || '').split('\n').map(line => line.trim()).find(Boolean) || '';
+  return entriesOf(issue, comments, { prefix, ...options }).flatMap(({ comment, entry }) => {
+    const line = [first(entry.text), entry.tag ? '' : first(underTopic(entry.text)?.text)].find(text => own.test(text) && !/\?[*_`]*$/.test(text));
+    return line ? [{ comment, entry: { ...entry, record: own.exec(line)[1], supersedes: series.flatMap(each => supersededIds(entry.text, each)) } }] : [];
+  });
+}
 
 // One issue's trace analysed on its own. `explicit` is every record some read entry names in
 // SUPERSEDES= (records are global, so a child record can replace a parent record and back).
@@ -357,5 +376,5 @@ if (require.main === module) {
 }
 
 module.exports = Object.freeze({
-  CONFIRMATION_TAG, decisions, records, entriesFromComments, analyseTrace, childHistory, renderSummary, renderProgramme, summaryOf, parseArgs, main, bindingParent
+  CONFIRMATION_TAG, decisions, records, ownerRecords, seriesOf, entriesFromComments, analyseTrace, childHistory, renderSummary, renderProgramme, summaryOf, parseArgs, main, bindingParent
 });

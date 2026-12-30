@@ -86,6 +86,13 @@ class UnreadReads {
     if (!entry.why.includes(why)) entry.why.push(why);
     this.#live.set(cause, entry);
   }
+  // What one read (`{ items, notes, info, failed }`) could not say, taken in; its items back.
+  took({ items = [], notes, info = [], failed }) {
+    this.addAll(notes);
+    for (const text of info) this.info(text);
+    if (failed) this.live(failed.what, failed);
+    return items;
+  }
   // Whether any live read failed, so what an earlier one listed is not known to be gone.
   get liveFailed() { return this.#live.size > 0; }
 

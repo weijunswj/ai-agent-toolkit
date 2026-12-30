@@ -64,6 +64,10 @@ function permissionText() {
   return Object.entries(APP.permissions).map(([name, level]) => permissionLabel(name, level)).join(', ');
 }
 
+// Whether GitHub's words on a 403 say that this sign-in may not read what was asked. A rate limit or a sign-in rule of
+// the organisation says nothing about that.
+const refusesReader = text => !/SAML|OAuth App access restrictions|rate limit/i.test(text);
+
 // One read-only `gh api` call; `spawn` is for tests.
 function ghReader(args, { spawn = childProcess.spawnSync } = {}) {
   let result;
@@ -74,8 +78,7 @@ function ghReader(args, { spawn = childProcess.spawnSync } = {}) {
   if (result.status !== 0) {
     const text = String(result.stderr || '');
     if (/HTTP 404/.test(text)) return { ok: false, reason: 'repository-not-visible' };
-    // A 403 for a rate limit or a sign-in rule of the organisation says nothing about who may read it.
-    return { ok: false, reason: /HTTP 403/.test(text) && !/SAML|OAuth App access restrictions|rate limit/i.test(text) ? 'forbidden' : 'gh-request-failed' };
+    return { ok: false, reason: /HTTP 403/.test(text) && refusesReader(text) ? 'forbidden' : 'gh-request-failed' };
   }
   try { return { ok: true, value: JSON.parse(result.stdout) }; } catch { return { ok: false, reason: 'gh-output-invalid' }; }
 }
@@ -324,4 +327,4 @@ function appFinding(stateName, slug, store, state, others) {
   return null;
 }
 
-module.exports = Object.freeze({ APP, NAME_LIMIT, appName, permissionLabel, permissionText, ownerType, manualSteps, saveCommands, setupCommand, SETUP_STEPS, ghReader, presence, access, accessProblem, accessUnread, accountPages, appState, refusedSteps, sentence, setupLines, removalLines, appFinding });
+module.exports = Object.freeze({ APP, NAME_LIMIT, appName, permissionLabel, permissionText, ownerType, manualSteps, saveCommands, setupCommand, SETUP_STEPS, refusesReader, ghReader, presence, access, accessProblem, accessUnread, accountPages, appState, refusedSteps, sentence, setupLines, removalLines, appFinding });

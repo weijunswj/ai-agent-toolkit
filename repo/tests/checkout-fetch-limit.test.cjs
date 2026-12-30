@@ -13,7 +13,7 @@ const test = require('node:test');
 const { pathToFileURL } = require('node:url');
 const { spawnSync } = require('node:child_process');
 const historyTime = require('../scripts/ci-whole-history.cjs');
-const { PARSE_OPTIONS, codeParser } = require('../scripts/toolkit-readers-first.cjs');
+const { parseScript } = require('./support/pinned-parser.cjs');
 const testsWorkflow = require('../scripts/toolkit-tests-workflow.cjs');
 const { runProbes } = require('./support/probe-runner.cjs');
 const { testConfig } = require('./support/test-config-fixture.cjs');
@@ -230,7 +230,7 @@ function codeOf(file, text) {
   if (!/\.[cm]?js$/.test(file)) return text.replace(/^[ \t]*#(?!>|.*\$\().*$/gm, '');
   const parts = [];
   let at = 0;
-  codeParser().Parser.parse(text, { ...PARSE_OPTIONS, onComment: (_block, _said, start, end) => { parts.push(text.slice(at, start)); at = end; } });
+  for (const { start, end } of parseScript(file, text).comments) { parts.push(text.slice(at, start)); at = end; }
   return [...parts, text.slice(at)].join(' ');
 }
 function downloadsIn(file, text) {
@@ -269,6 +269,9 @@ for (const [input, file, text, right] of [
   ['a command in a text whose line starts with a hash', 'a.sh', 'echo "\n# $(git fetch origin)"', ['fetch']],
   ['code behind the end of a comment in PowerShell', 'a.ps1', '<# first\n#> git fetch origin', ['fetch']],
   ['a list handed on in Python', 'a.py', "run(\n  *['fetch', 'origin'],\n)", ['fetch']],
+  ['code between two comments', 'a.cjs', "/* a */git(['fetch', 'origin'])/* b */", ['fetch']],
+  ['a second one behind a comment', 'a.cjs', "git(['fetch']); // git(['clone'])\ngit(['pull']);", ['fetch', 'pull']],
+  ['a module', 'a.mjs', "import { git } from './git.mjs'; // git(['clone'])\ngit(['fetch', 'origin']);", ['fetch']],
   // What is a comment stays one.
   ['a comment over some lines', 'a.cjs', "/*\n * run('git', ['fetch', 'origin']);\n   run('git', ['clone', 'x']);\n */", []],
   ['a comment behind code', 'a.cjs', "go(); // run('git', ['fetch', 'origin']);", []],
@@ -277,7 +280,7 @@ for (const [input, file, text, right] of [
   ['a comment in PowerShell', 'a.ps1', '# git fetch origin', []],
   ['a comment in Python', 'a.py', "# run(['fetch', 'origin'])", []],
 ]) test(`a download inside a script | ${input}: ${right.length ? 'named' : 'let through'}`, () => assert.deepEqual(downloadsIn(file, text), right));
-test('a download inside a script | a script that cannot be read: an error, not a script without one', () => assert.throws(() => downloadsIn('a.cjs', "git(['fetch', 'origin'"), SyntaxError));
+test('a download inside a script | a script that cannot be read: an error that names it, not a script without one', () => assert.throws(() => downloadsIn('a.cjs', "git(['fetch', 'origin'"), /^SyntaxError: a\.cjs:1: the parser cannot read this script/));
 
 test('red-first: in another repository of 50 MB, each job that fetches one commit has the time for it and the Toolkit\'s', () => {
   const OWN = 50000000, TOOLKITS = 12000000;

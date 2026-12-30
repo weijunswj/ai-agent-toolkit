@@ -8,7 +8,7 @@
 //
 // Not seen: what a function handed in from outside does, and a member name put together while the script runs.
 
-const { PARSE_OPTIONS, codeParser } = require('../../scripts/toolkit-readers-first.cjs');
+const { parseScript } = require('./pinned-parser.cjs');
 
 const PURE = new Set(['Array', 'Atomics', 'Boolean', 'Buffer', 'Date', 'Error', 'Infinity', 'Int32Array', 'JSON', 'Map', 'Math', 'Number', 'Object', 'RegExp', 'Set', 'SharedArrayBuffer', 'String', '__dirname', 'parseInt', 'performance', 'undefined']);
 const PURE_MODULES = new Set(['node:crypto', 'node:path', 'node:util']);
@@ -43,11 +43,9 @@ const isName = ({ node, key, around: [parent] }) => node.type === 'Identifier' &
 const memberName = ({ computed, property }) => (computed ? property.value : property.name);
 
 // What `source` reaches beyond `loads` (the modules it may load, in its order) and `reads` (the fs methods it may call), as
-// a list of plain sentences; empty where it keeps to them.
-function beyond(source, { loads = [], reads = [] } = {}) {
-  const { Parser, problem } = codeParser();
-  if (problem) throw new Error(problem);
-  const program = Parser.parse(source, PARSE_OPTIONS);
+// a list of plain sentences; empty where it keeps to them. `file` is its name for an error.
+function beyond(source, { loads = [], reads = [], file } = {}) {
+  const { tree: program } = parseScript(file, source);
   const nodes = nodesIn(program);
   const found = program.body[0]?.directive === 'use strict' ? [] : ['is not in strict mode, where a plain function is given globalThis as this'];
   const loaded = [], files = new Set();

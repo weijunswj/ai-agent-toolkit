@@ -69,7 +69,7 @@ class FakeGitHub {
     this.comments = new Map();
     this.commentSequence = 0;
     // The programme file's versions on the default branch, oldest first (addProgrammeVersion): on since long ago.
-    this.programmeVersions = [];
+    this.programmeVersions = []; this.programmeSequence = 0;
     this.addProgrammeVersion({ at: '2026-01-01T00:00:00.000Z', root: true });
     // The governance App's sweep as GitHub shows it: whether the workflow file is there, the names of the repository's
     // and the organisation's Actions variables and secrets with their creation time, and the green runs. None by default.
@@ -86,13 +86,32 @@ class FakeGitHub {
   tick() { this.clock += 1000; return new Date(this.clock).toISOString(); }
 
   // One version of the programme file on the default branch: governance `on` or off, or the file's own `text` (null for
-  // a deleted file). `at` is when it landed; `pr` the pull request that merged it, whose commit is an hour older; without
-  // one it was pushed directly, on top of another commit unless `root`.
-  addProgrammeVersion({ at = this.tick(), on = true, pr = null, root = false, committed = null, base = this.branch, text } = {}) {
-    const oid = crypto.createHash('sha1').update(`programme-version-${this.programmeVersions.length}`).digest('hex');
-    const words = text === undefined ? JSON.stringify({ schema: 'toolkit.programme-binding.v2', repository: this.repository, governance: on ? 'enabled' : 'disabled' }) : text;
-    this.programmeVersions.push({ oid, at, pr, root, base, text: words, committed: committed || (pr ? new Date(Date.parse(at) - 3600 * 1000).toISOString() : at) });
+  // a deleted file). `at` is when its pull request `pr` merged it into `base`, its commit an hour older; without one it
+  // was pushed directly, on top of another commit unless `root`. `landed` is when it reached the default branch, and
+  // `merged` whether the merge has governance on, where these differ. One that is not `listed` is left out of the
+  // history, as GitHub leaves out what a later merge took from another branch. `from` names the commit its own is cut from.
+  addProgrammeVersion({ at = this.tick(), on = true, pr = null, root = false, committed = null, base = this.branch, landed = at, merged = null, listed = true, from = null, text } = {}) {
+    const [oid, merge, tip] = ['version', 'merge', 'tip'].map(kind => crypto.createHash('sha1').update(`programme-${kind}-${this.programmeSequence}`).digest('hex'));
+    this.programmeSequence += 1;
+    const binding = enabled => JSON.stringify({ schema: 'toolkit.programme-binding.v2', repository: this.repository, governance: enabled ? 'enabled' : 'disabled' });
+    const words = text === undefined ? binding(on) : text;
+    this.programmeVersions.push({ oid, merge: pr ? merge : oid, tip, at, pr, root, base, landed, listed, from, text: words, merged: merged === null ? words : binding(merged), committed: committed || (pr ? new Date(Date.parse(at) - 3600 * 1000).toISOString() : at) });
     return oid;
+  }
+
+  // The programme file's versions as they reached the default branch, the later one of two in one second last.
+  programmeLine() { return [...this.programmeVersions].sort((a, b) => Date.parse(a.landed) - Date.parse(b.landed)); }
+
+  // What a commit of the programme file's history is on. Each version has its own commit, a pull request's cut from the
+  // default branch as that was when it was made; its merge (`merge`); and the default branch's newest commit after it (`tip`).
+  programmeParents(oid) {
+    const line = this.programmeLine(), index = line.findIndex(version => [version.oid, version.merge, version.tip].includes(oid)), version = line[index];
+    if (!version) return [];
+    const before = line.slice(0, index), last = list => list.slice(-1).map(entry => entry.tip);
+    if (oid === version.tip) return [version.merge, ...last(before)];
+    if (oid === version.merge && version.pr) return [version.oid, ...(version.base === this.branch ? last(before) : [])];
+    if (version.from) return [version.from];
+    return version.root ? [] : last(version.pr ? before.filter(entry => Date.parse(entry.landed) <= Date.parse(version.committed)) : before);
   }
 
   // Sets the governance App up as Toolkit's setup leaves it; `last` is when its sweep last ended green.
@@ -107,7 +126,7 @@ class FakeGitHub {
     if (rest === 'contents/.github/workflows/toolkit-programme-sweep.yml') return this.sweepApp.file ? ok(200, { sha: 'a'.repeat(40), encoding: 'base64', content: '' }) : ok(404, { message: 'Not Found' });
     const named = /^actions\/(organization-)?(variables|secrets)$/.exec(rest);
     if (named) return named[1] && this.repos.get(this.repository.toLowerCase()).owner.type !== 'Organization' ? ok(422, { message: 'Validation Failed' }) : list(named[2], (named[1] ? this.sweepApp.organization : this.sweepApp)[named[2]]);
-    if (rest === 'actions/workflows/toolkit-programme-sweep.yml/runs') return this.sweepApp.file ? list('workflow_runs', this.sweepApp.runs.filter(run => !params.get('branch') || (run.head_branch || this.branch) === params.get('branch'))) : ok(404, { message: 'Not Found' });
+    if (rest === 'actions/workflows/toolkit-programme-sweep.yml/runs') return this.sweepApp.file ? list('workflow_runs', this.sweepApp.runs.filter(run => (!params.get('branch') || (run.head_branch || this.branch) === params.get('branch')) && (!params.get('status') || run.conclusion === params.get('status')))) : ok(404, { message: 'Not Found' });
     return null;
   }
 
@@ -252,7 +271,7 @@ class FakeGitHub {
       return ok(404, { message: 'Not Found' });
     }
     if ((match = /^repos\/[^/]+\/[^/]+\/compare\/([0-9a-f]{40})\.\.\.([0-9a-f]{40})$/.exec(path)) && method === 'GET') {
-      const ancestors = sha => { const seen = new Set(); const walk = at => { if (!at || seen.has(at)) return; seen.add(at); for (const parent of this.sweepCommits.get(at)?.parents || []) walk(parent); }; walk(sha); return seen; };
+      const ancestors = sha => { const seen = new Set(); const walk = at => { if (!at || seen.has(at)) return; seen.add(at); for (const parent of this.sweepCommits.get(at)?.parents || this.programmeParents(at)) walk(parent); }; walk(sha); return seen; };
       const [base, head] = [match[1], match[2]];
       return ok(200, { status: base === head ? 'identical' : ancestors(head).has(base) ? 'ahead' : ancestors(base).has(head) ? 'behind' : 'diverged' });
     }
@@ -549,11 +568,11 @@ class FakeGitHub {
     // The programme file's history on the default branch, newest first, `programmePage` versions a page.
     if (body.query.includes('programmeFileHistory')) {
       const size = this.programmePage || 50, from = Number(body.variables.after || 0);
-      const rows = [...this.programmeVersions].reverse();
-      const file = text => (text === null ? null : { object: { text } });
+      const rows = this.programmeVersions.filter(version => version.listed).reverse();
+      const file = text => (text === null ? null : { object: { text } }), head = this.programmeLine().at(-1);
       const nodes = rows.slice(from, from + size).map(row => ({ oid: row.oid, committedDate: row.committed, parents: { totalCount: row.root ? 0 : 1 }, file: file(row.text),
-        associatedPullRequests: { totalCount: row.pr ? 1 : 0, nodes: row.pr ? [{ number: row.pr, mergedAt: row.at, baseRefName: row.base, mergeCommit: { oid: row.oid, file: file(row.text) } }] : [] } }));
-      return ok(200, { data: { repository: { createdAt: '2025-12-31T00:00:00.000Z', defaultBranchRef: { name: this.branch, target: { history: { pageInfo: { hasNextPage: from + size < rows.length, endCursor: String(from + size) }, nodes } } } } } });
+        associatedPullRequests: { totalCount: row.pr ? 1 : 0, nodes: row.pr ? [{ number: row.pr, mergedAt: row.at, baseRefName: row.base, mergeCommit: { oid: row.merge, file: file(row.merged) } }] : [] } }));
+      return ok(200, { data: { repository: { createdAt: this.programmeCreatedAt || '2025-12-31T00:00:00.000Z', defaultBranchRef: { name: this.branch, target: { oid: head?.tip || 'f'.repeat(40), file: file(head ? head.merged : null), history: { pageInfo: { hasNextPage: from + size < rows.length, endCursor: String(from + size) }, nodes } } } } } });
     }
     // A takeover's branch read: `branches` ([{ name, head, at, prs }], as a test sets them) and each open pull request's,
     // the commits GitHub has (`heldCommits`, and every head it shows), `branchTotal` when it holds more than it lists.
@@ -603,6 +622,17 @@ class FakeGitHub {
         repository[alias] = pr ? { merged: Boolean(pr.merged), closed: Boolean(pr.merged) || pr.state === 'CLOSED' } : null;
       }
       return ok(200, { data: { repository } });
+    }
+    // The turn-end read of the tasks whose rows wait on somebody: each page and its newest comments, since a time where one is asked.
+    if (/\browRecords\b/.test(body.query)) {
+      if (this.rowRecordsRefused) return ok(502, { message: 'Bad gateway' });
+      const last = Number(/\(last:\s?(\d+)/.exec(body.query)[1]);
+      const pages = [...body.query.matchAll(/(t\d+): issue\(number:(\d+)\)(?:[^}]*?since:"([^"]+)")?/g)].map(([, alias, number, since]) => {
+        const issue = this.issues.get(Number(number));
+        const nodes = this.commentsOf(Number(number)).filter(comment => !since || Date.parse(comment.created_at) >= Date.parse(since)).slice(-last).map(comment => ({ databaseId: comment.id, url: comment.html_url, body: comment.body, createdAt: comment.created_at, updatedAt: comment.updated_at, authorAssociation: comment.author_association, author: { __typename: comment.user.type, login: comment.user.login } }));
+        return [alias, issue ? { state: issue.state === 'closed' ? 'CLOSED' : 'OPEN', body: issue.body, createdAt: issue.created_at, [since ? 'timelineItems' : 'comments']: { nodes } } : null];
+      });
+      return ok(200, { data: { repository: Object.fromEntries(pages) } });
     }
     // The turn-end read of the checks at each open build's head (toolkit-owed-checks-done.cjs): the state GitHub gives the
     // whole is FAILURE from the first red one on, though another still runs.

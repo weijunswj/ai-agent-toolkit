@@ -286,7 +286,8 @@ test('A2-4: PR history includes closing refs, text refs and timeline PRs that cl
   assert.deepEqual(f.child(2).prs.map(p => p.number),[21,20,22]);
   assert.deepEqual(f.parent().attention.filter(e => e.code === 'PR_WITHOUT_TASK').map(e => e.issue).sort((a,b)=>a-b),[23,25]);
   const finding = f.parent().attention.find(e => e.issue===23);
-  f.store.mutate('parent',1,{writer:holder,change:doc => state.answerFinding(doc,{next: 'Fixture next step', id:finding.id,state:'disposed',reason:'Owner confirmed standalone maintenance',now:new Date(epoch).toISOString()})});
+  f.time(Date.parse('2026-11-08T02:00:00Z')); // The answer comes after the merge it is about.
+  f.store.mutate('parent',1,{writer:holder,change:doc => state.answerFinding(doc,{next: 'Fixture next step', id:finding.id,state:'disposed',reason:'Owner confirmed standalone maintenance',now:'2026-11-08T02:00:00.000Z'})});
   f.run(); assert.equal(f.parent().attention.find(e=>e.id===finding.id).state,'disposed');
 });
 

@@ -342,8 +342,8 @@ class ToolkitFolders {
   #state;
   #exit;
   #plain;
-  // Real paths already read for this command, by path.
-  #real = new Map();
+  // Real paths already read for this command, by path, and those of the parts of each (realFolder).
+  #real = { whole: new Map(), parts: new Map() };
 
   constructor(registryOptions = {}) {
     const state = governance.userStateDirectory(registryOptions);
@@ -360,8 +360,8 @@ class ToolkitFolders {
   instead(cwd) { return this.#exit.instead(cwd); }
 
   #realOf(folder) {
-    if (!this.#real.has(folder)) this.#real.set(folder, realFolder(folder));
-    return this.#real.get(folder);
+    if (!this.#real.whole.has(folder)) this.#real.whole.set(folder, realFolder(folder, this.#real.parts));
+    return this.#real.whole.get(folder);
   }
 
   // Whether a command started in `cwd` could reach the user-state files, read as `shell` splits it
@@ -384,14 +384,14 @@ class ToolkitFolders {
     return Boolean(targets?.length) && !this.#reached(text, cwd, shell, true, { targets, again: LOOPS.test(text) }) && this.#plain.keepsAway(text, cwd, shell, this.#folders(targets, start, false, false, true));
   }
 
-  // The same for a line with a loop, a group or a here-document in it, which SpelledLine reads whole.
+  // The same for a line with a loop, a group or a here-document in it, which SpelledLine reads whole; no folder it moves to may hold Toolkit's.
   #followed(text, cwd, shell) {
     const start = this.#realOf(cwd || process.cwd());
     if (shell !== 'posix' || within(start, this.#home) || this.#names(text, [])) return false;
     const line = SpelledLine.read(text, { cwd: start, partsOf: given => commandParts(given, shell), targetOf: part => moveTarget(part, shell, new Map()), top: () => governance.findGitRoot(start) });
-    if (!line || this.#reached(line.text, cwd, shell, true, line)) return false;
+    if (!line || this.#reached(line.text, cwd, shell, false, line)) return false;
     const folders = this.#folders(line.targets, start, line.again, false, true);
-    return this.#plain.climbsPlainly(['.', ...line.targets.flat()], [path.resolve(cwd || '.'), ...folders]) && this.#plain.leadsNowhere(line.words, folders);
+    return folders.every(folder => !within(folder, this.#home) && !within(this.#home, folder)) && this.#plain.climbsPlainly(['.', ...line.targets.flat()], [path.resolve(cwd || '.'), ...folders]) && this.#plain.leadsNowhere(line.words, folders);
   }
 
   // Whether the command only reads Toolkit's managed checkout (PlainReads): judged in every folder it may be in.
@@ -414,7 +414,7 @@ class ToolkitFolders {
     if (spelled) for (const reading of readings) { reading.unknown = reading.parts.some(part => part.nests !== undefined); reading.targets.push(...spelled.targets.map((target, at) => ({ at, target }))); }
     // A move both readings read the same way counts once.
     const targets = [...new Map(readings.flatMap(reading => reading.targets).sort((a, b) => a.at - b.at).map(item => [`${item.at}\0${item.target}`, item.target])).values()];
-    if (left && (oddBreaks || readings.some(reading => reading.unknown || reading.hidden) || this.#names(text, readings))) return true;
+    if ((left || spelled) && (oddBreaks || readings.some(reading => reading.unknown || reading.hidden) || this.#names(text, readings))) return true;
     const inside = left || within(start, this.#home);
     const folders = this.#folders(targets, start, spelled ? spelled.again : LOOPS.test(text), readings.some(reading => reading.unknown), inside);
     // A word that may steer or hide a move counts only near Toolkit's folder: where the command starts
@@ -721,9 +721,9 @@ function shellWords(text, kind) {
   const nameChar = posix ? /[A-Za-z0-9_]/ : /[A-Za-z0-9_:]/;
   const singleQuote = c => c === "'" || (!posix && /[\u2018-\u201b]/.test(c));
   const doubleQuote = c => c === '"' || (!posix && /[\u201c-\u201e]/.test(c));
-  // A `$` at `at`: a plain variable name ($name, ${name}) is kept as written; anything else is open.
-  // Returns where reading goes on.
-  const dollar = at => {
+  // A `$` at `at`: a plain variable name ($name, ${name}) is kept as written; anything else is open, and so is a name that bash
+  // ends at a quote or an escape with more of a name behind it, which the text would join. Returns where reading goes on.
+  const dollar = (at, quoted = false) => {
     const current = take();
     if (source[at + 1] === '{') {
       let close = at + 2;
@@ -735,8 +735,8 @@ function shellWords(text, kind) {
     if (/[A-Za-z_]/.test(source[at + 1] || '')) {
       let end = at + 1;
       while (end < n && nameChar.test(source[end])) end += 1;
-      current.text += source.slice(at, end);
-      current.vars = true;
+      current.text += source.slice(at, end); current.vars = true;
+      if (posix && runAt(quoted ? /(?:\\\n)*"(?:["']|\\\n?)*\w/y : /(?:["']|\\\n?)+\w/y, source, end)) current.open = current.lost = true;
       return end;
     }
     current.open = current.lost = true;
@@ -794,7 +794,7 @@ function shellWords(text, kind) {
         if (run) { current.text += run; end += run.length; continue; }
         if (posix && d === '\\' && '$`"\\\n'.includes(source[end + 1] ?? '')) { if (source[end + 1] !== '\n') current.text += source[end + 1]; end += 2; continue; }
         if (!posix && d === '`') { current.text += source[end + 1] ?? ''; end += 2; continue; }
-        if (d === '$') { end = dollar(end); continue; }
+        if (d === '$') { end = dollar(end, true); continue; }
         if (posix && d === '`') current.open = current.lost = true;
         else current.text += d;
         end += 1;
