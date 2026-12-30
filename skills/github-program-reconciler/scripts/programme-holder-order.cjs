@@ -192,12 +192,9 @@ function opArgs(op, holderSession, prefix) {
   return args;
 }
 
-// Runs one write: WARNED, with what it says, for one that is done and only names what an earlier run may have lost.
+// Runs one write: WARNED, with what it says, for one that did all its work and then names what an earlier run may have lost.
 function warned(run) {
-  try { return run(); } catch (error) {
-    if (!error.details?.named) throw error;
-    return { outcome: 'WARNED', detail: error.message };
-  }
+  try { return run(); } catch (error) { if (error.details?.done) return { outcome: 'WARNED', detail: error.message }; throw error; }
 }
 
 module.exports = { SCHEMA, OPS, MAX_OPS, MAX_HOURS, LOG_LIMIT, orderDigest, validateOrder, isExpired, expiredError, checkFence, logEntry, withLog, opArgs, warned };

@@ -328,7 +328,7 @@ function runRowWrite({ args, tasks, writer, rehearsal, binding }) {
       return old && shown(old) === shown(row) && !args.number ? [] : [{ row: row.id, from: old ? shown(old) : null, to: shown(row) }];
     }) };
   }
-  // What a write only warns of is said once the rest is done too: the other page of a move, the finished rows of a full page.
+  // What `warn` takes is said once the rest is done too: the other page of a move, the finished rows of a full page.
   const warned = [], warn = error => warned.push(error.message);
   const done = to ? moveRow(writer, { issue: args.issue, to, words: args.move, check, binding, warn }) : writer.write(args.issue, change, check(args.issue), thenNumbers(change, binding), warn);
   const ticks = done.page ? rows.rowTicks(done.page.body).done_when : null;
@@ -337,7 +337,7 @@ function runRowWrite({ args, tasks, writer, rehearsal, binding }) {
   // The numbers the new rows have, for the Rows line that will name them.
   const added = args.add && read.numbered ? read.rows.filter(row => given().map(plain).includes(plain(row.text))).map(row => row.id) : null;
   const off = movedOff(writer, binding, to ? [args.issue, to] : done.page.body.length < MOVE_AT ? [] : [args.issue]);
-  if (warned.length) throw new ProgrammeError('BODY_MOVED', warned.join('. '), { named: true });
+  if (warned.length) throw new ProgrammeError('BODY_MOVED', [...warned, ...(off.finished_rows_not_moved ?? []).map(({ issue, why }) => `The finished rows of #${issue} are still on it: ${why}`)].join('. '), { done: true });
   return { outcome: done.outcome, issue: args.issue, ...(to ? { to, row: done.row } : {}), ...(ticks ? { done_when: ticks } : {}), ...(added ? { numbers: added } : {}), other_edits_kept: done.kept, ...off };
 }
 

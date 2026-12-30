@@ -1,7 +1,7 @@
 'use strict';
 
 // Row commands (programme.cjs row-write) that are cut off at the same moment, and what the next run of one of them says: every line they
-// wrote over is back or named (#2366 rows 98 and 99), and no warning stops what the command still has to do. The rules under it are
+// wrote over is back or named (#2366 rows 98 and 99), and a warning that only row 98 gives stops nothing the command still has to do. The rules under it are
 // tried in programme-page-parts.test.cjs.
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -11,6 +11,7 @@ const ROOT = process.env.A2A_SOURCE_ROOT || path.resolve(__dirname, '../..');
 const SCRIPTS = path.join(ROOT, 'skills/github-program-reconciler/scripts');
 const { doneWhenChecks } = require(path.join(SCRIPTS, 'programme-child-rows.cjs'));
 const { ROW_NUMBERS_READERS_SINCE: SINCE, MOVED_ROWS_READERS_SINCE: MOVES_SINCE } = require(path.join(SCRIPTS, 'programme-readers.cjs'));
+const { ProgrammeError } = require(path.join(SCRIPTS, 'programme-state.cjs'));
 const { fixture, tmp } = require('./support/programme-net-fixture.cjs');
 
 const PAGE = '# TASK\n\n## WHY\n\nRows get lost.\n\n## DONE WHEN\n\n- [x] The first row holds\n- [ ] The second row holds\n- [ ] **PR 7 G2 L1 (real):** the third row\n\n## Notes\n\n- [ ] a note, not a row\n';
@@ -31,15 +32,16 @@ function programme({ min = null } = {}) {
 }
 
 // The command lines RUNS run at the same moment, all from one page: the first one's edit lands last, and each is cut off right after its own.
-// Right before those edits land the edits by hand BY. Cut-off runs are stopped by an error of the test, which no command catches.
+// Right before those edits land the edits by hand BY, and right before the first one's the edits SINCE. Cut-off runs are stopped by an
+// error of the test, which no command catches.
 const CUT_OFF = 'cut off by the test';
-function cutTogether(fx, [[argv, text = null], ...others], by, number = 30) {
+function cutTogether(fx, [[argv, text = null], ...others], by, number = 30, since = []) {
   let sent = false, busy = false;
   fx.github.intercept(call => {
     if (busy || sent === 'over') return null;
     if (sent) throw new Error(CUT_OFF);
     if (call.method !== 'PATCH') return null;
-    busy = true; if (others.length) cutTogether(fx, others, by, number); else for (const edit of [by].flat()) edited(fx.github, edit, number); busy = false;
+    busy = true; if (others.length) cutTogether(fx, others, by, number); else for (const edit of [by].flat()) edited(fx.github, edit, number); for (const edit of since) edited(fx.github, edit, number); busy = false;
     sent = true;
     return null;
   });
@@ -126,8 +128,28 @@ test('#2366 row 98: a warning on a full page is given once its finished rows are
   const fx = programme({ min: MOVES_SINCE });
   edited(fx.github, full); lostUntick(fx, 30, ticksRow);
   const { error } = fx.row(TICK);
-  assert.match(error?.message ?? 'nothing was said', LOST);
+  assert.equal(error?.code, 'BODY_MOVED');
+  assert.match(error.message, LOST);
   assert.ok(!/^- \[x\] .*Finished row/m.test(bodyOf(fx.github)), 'the finished rows moved off');
+});
+// Whatever main says of the rest of the work is said too: that the finished rows are still there, and why, and that somebody's edit came in.
+test('#2366 row 98: a warning on a full page says too that its finished rows could not move', () => {
+  const fx = programme({ min: MOVES_SINCE });
+  edited(fx.github, full); lostUntick(fx, 30, ticksRow);
+  fx.github.intercept(call => (call.method === 'POST' && /\/comments$/.test(call.path) ? { status: 403, json: {} } : null));
+  const { error } = fx.row(TICK);
+  assert.match(error?.message ?? 'nothing was said', LOST);
+  assert.match(error.message, /The finished rows of #30 are still on it: .*answered 403.*No row left the page/);
+});
+test('#2366 row 98: a warning never stands in the place of what is said of an edit that came in while the command ran', () => {
+  const fx = programme({ min: SINCE });
+  lostUntick(fx, 30, ticksRow);
+  // The rows get their first numbers in a write of their own. Right before it somebody takes the tick off.
+  let over = false;
+  fx.github.intercept(call => { if (!over && call.method === 'PATCH') { over = true; edited(fx.github, tickOf('The second row', ' ')); } return null; });
+  const { error } = fx.row(TICK);
+  assert.ok(over);
+  assert.match(error?.message ?? 'nothing was said', /changed the same row as this command, which wrote over it/);
 });
 test('#2366 row 98: a write of a holder order that only warns does not stop the order, and its words are in the answer', () => {
   const fx = programme();
@@ -135,8 +157,27 @@ test('#2366 row 98: a write of a holder order that only warns does not stop the 
   const { outcome, results, next_action: next } = runOrder(fx);
   assert.deepEqual([outcome, results.map(write => write.outcome)], ['DONE', ['WARNED', 'DONE']]);
   assert.match(results[0].detail, LOST);
+  assert.equal(fx.parent().private.holder_orders[0].results[0].detail, results[0].detail.slice(0, 300));
   assert.match(next, /^Read what each write that WARNED says\. /);
   assert.match(bodyOf(fx.github, 31), /- \[x\] The second line/);
+});
+// What main names stops the command at once: said at the end, it would be lost where the command fails before that, for the next run of a
+// move finds its row moved and looks no further. The move was cut off twice, and the second one wrote over a row somebody had put on.
+test('a row by hand that two cut-off moves wrote over is named at every run, also where the old page could not be read back', () => {
+  const fx = programme();
+  cutTogether(fx, [[MOVE], [MOVE]], [], 31, [HAND_ROW]);
+  assert.ok(!bodyOf(fx.github, 31).includes('A row by hand'), 'the row is off');
+  let left = false, over = false;
+  fx.github.intercept(call => {
+    if (call.method === 'PATCH' && call.path.endsWith('/30')) left = true;
+    else if (left && !over && call.path === 'graphql') throw new ProgrammeError('GH_FAILED', 'GitHub did not answer.');
+    return null;
+  });
+  for (const run of [1, 2, 3]) {
+    const { error, result } = runAgain(fx, MOVE); over = true;
+    assert.equal(error?.code, 'BODY_MOVED', `run ${run}: ${error?.message ?? result?.outcome}`);
+    assert.match(error.message, /"- \[ \] A row by hand"/);
+  }
 });
 // A row by hand waits for its number, and a cut-off command had written over a note: the command does its work to the end, as it always did.
 for (const [what, number, page, run, right] of [

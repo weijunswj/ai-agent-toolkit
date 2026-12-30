@@ -345,6 +345,27 @@ test('a queued order that expires mid-run stops at the deadline, files its recei
   assert.equal(f.store.read('child', 500).doc.next_action, plan);
 });
 
+// A row write that finds a line an earlier run wrote over stops the order there, so its words are in the filed result, whatever would have
+// failed after it.
+test('an order whose row write names a line that may be lost is filed with that line, also where GitHub fails once in the next write', t => {
+  const f = fixture(t), [open, ticked] = [' ', 'x'].map(box => `## DONE WHEN\n\n- [${box}] Alpha row\n`), long = `A note ${'with many words '.repeat(40)}and an end.`;
+  const page = f.github.issues.get(500), other = f.github.issues.get(501);
+  [page.body, other.body] = [ticked, open];
+  page.edits = [open, ticked, `${ticked}\n${long}\n`, ticked].map((diff, at) => ({ id: `edit-${at}`, editedAt: new Date(NOW - 3600000 + at * 1000).toISOString(), diff })).reverse();
+  f.enqueue('ack-500-1.json', f.order({ ops: [500, 501].map(issue => ({ command: 'row-write', issue, tick: ['Alpha row'] })) }));
+  let failed = false;
+  f.github.intercept(call => {
+    if (failed || call.path !== 'graphql' || call.body?.variables?.number !== 501) return null;
+    failed = true;
+    throw new state.ProgrammeError('GH_FAILED', 'GitHub did not answer.');
+  });
+  for (const run of [1, 2]) assert.equal(f.run().error, null, `run ${run}`);
+  const filed = f.file('refused/ack-500-1.json');
+  assert.ok(filed, `filed as ${JSON.stringify(f.file('done/ack-500-1.json')?.results)}`);
+  assert.deepEqual([filed.outcome, filed.results.map(entry => entry.code)], ['STOPPED', ['BODY_MOVED']]);
+  assert.ok(filed.results[0].detail.includes(`"${long}"`), filed.results[0].detail);
+});
+
 // SQAG: a result was filed and read back, but taking the order off the queue failed. A later run
 // finishes that removal from the filed result; it never runs the order again or files a second result.
 function failFirstRemoval(f) {

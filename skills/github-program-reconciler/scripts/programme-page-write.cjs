@@ -614,7 +614,8 @@ class PageWriter {
     for (let left = [null]; left.length; due = due.filter(edit => !left.includes(edit))) { const back = Object.assign(Object.create(run), { replaced: due }); left = back.lost(run.through(back.mend({ body, edits }, below()))); }
     // One that a newer edit from an older page undid is not on that page: it is told of too, but never put back.
     const told = unheld((edit, text) => kept(edit, text) && (edit.on(text) || !run.replaced.slice(run.replaced.indexOf(edit) + 1).some(newer => newer.stale)));
-    return { due, latest: below(), named: told.filter(edit => !due.includes(edit)).flatMap(edit => run.said(edit, edits, beside.includes(edit) ? beside : [])) };
+    const named = known => told.filter(edit => !due.includes(edit)).flatMap(edit => run.said(edit, edits, known.includes(edit) ? known : []));
+    return { due, latest: below(), certain: named(sure), named: named(beside) };
   }
 
   // Makes one change on the page, keeping every other writer's. `change(body)` gives the page with the change on
@@ -622,17 +623,18 @@ class PageWriter {
   // DONE or NOOP, and how many other edits it put back. One it cannot show it kept is named in an error.
   // `last`, when given, is the same change with what only follows from the page (first row numbers) added: an edit of its own,
   // sent once the change is proved, so a writer that puts an older page of this run back can undo `last` but never the change.
-  // `warn` takes the error for a page that holds the change and may lack an earlier edit; a caller with more to do gives it at its end.
+  // `warn` takes the error for a page that holds the change where only `beside` tells of an edit it may lack (#2366 row 98); a caller with
+  // more to do gives it at its end. Any other stops the command at once: said later, it would be lost with a command that fails before that.
   write(issue, change, check = () => {}, last = null, warn = error => { throw error; }) {
     let page = this.read(issue);
     check(page);
     const first = page.body;
     let from = page.body, sent = 0, waits = 0, looks = 0, settled = false, failed = null, like = null;
     const run = new PageRun({ change, first, outside: this.outside }), { replaced, mine, through } = run;
-    let untold = []; // what an earlier run may have lost, as `said` gives it
-    const missed = () => {
+    let untold = [], certain = []; // what an earlier run may have lost, as `said` gives it, and the part of it that stops the command
+    const missed = (list = untold) => {
       const groups = new Map();
-      for (const [where, act, line] of untold.map(one => one(page.body)).filter(Boolean)) groups.set(`${where}\n${act}`, (groups.get(`${where}\n${act}`) ?? new Set()).add(line));
+      for (const [where, act, line] of list.map(one => one(page.body)).filter(Boolean)) groups.set(`${where}\n${act}`, (groups.get(`${where}\n${act}`) ?? new Set()).add(line));
       return [...groups].map(([group, some]) => { const [where, act] = group.split('\n'); return `${where}: ${[...some].join(', ')}. ${act}.`; }).join(' ');
     };
     const lost = () => run.lost(page.body);
@@ -646,7 +648,7 @@ class PageWriter {
     };
     const look = next => { page = next; run.look(page.edits); }, wait = () => { this.pause(SETTLE_MS); look(this.read(issue)); from = page.body; };
     try {
-      if (change(page.body) === page.body) { const earlier = this.unproved(page, last ? [change, last] : [change]); replaced.push(...earlier.due); untold = earlier.named; from = run.mend(page, earlier.latest); }
+      if (change(page.body) === page.body) { const earlier = this.unproved(page, last ? [change, last] : [change]); replaced.push(...earlier.due); ({ named: untold, certain } = earlier); from = run.mend(page, earlier.latest); }
       for (let tries = 0; tries < TRIES; tries += 1) {
         const pages = [[first, ...mine, ...replaced.map(edit => edit.text)], page.body, textsOf(page.edits)];
         const newer = mine.length && page.body !== mine.at(-1) ? change.changedIn?.(...pages) : null;
@@ -671,7 +673,7 @@ class PageWriter {
             [change, last] = [last, null];
             if (change(page.body) !== page.body) { from = page.body; settled = false; continue; }
           }
-          if ((settled || !sent) && missed()) { warn(new ProgrammeError('BODY_MOVED', `#${issue} holds this change, but it is not certain that no earlier run wrote over somebody's edit. ${missed()} If the page is right as it is, nothing is left to do, and the same command may say this again`, { named: true })); return { outcome: sent ? 'DONE' : 'NOOP', kept: replaced.length, page }; }
+          if ((settled || !sent) && missed()) (missed(certain) ? error => { throw error; } : warn)(new ProgrammeError('BODY_MOVED', `#${issue} holds this change, but it is not certain that no earlier run wrote over somebody's edit. ${missed()} If the page is right as it is, nothing is left to do, and the same command may say this again`, { named: true }));
           if (!sent && !replaced.length) return { outcome: 'NOOP', kept: 0, page };
           if (settled || !sent) {
             const doubts = replaced.filter(edit => edit.doubt);
