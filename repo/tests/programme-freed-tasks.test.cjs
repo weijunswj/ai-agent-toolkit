@@ -196,6 +196,15 @@ test('a row opened again after its task was freed: the task stays free, and a ne
   assert.deepEqual([f.left(100).length, f.status(100)], [1, 'BLOCKED']);
 });
 
+// The row writer never gives a number twice (programme-child-rows.cjs), so only a page rewritten by hand does this. A blocker holds
+// no words of the row it waits for but its label, so the number alone is what it goes by.
+test('a row number that names another row, on a page rewritten by hand: a number follows the number and a label its words', () => {
+  const f = fixture(Object.fromEntries([[100, 'task #30 row 5: x'], [101, 'task #30 row Release live: x'], [102, 'task #31 row 5: x'], [103, 'task #31 row Release live: x']].map(([n, text]) => [n, { started: true, list: [text] }])));
+  f.rows(30, { 5: [false, '**Notes:** written.'], 7: [true, '**Release live:** the release is out.'] });
+  f.rows(31, { 5: [true, '**Notes:** written.'], 7: [false, '**Release live:** the release is out.'] });
+  f.run();
+  assert.deepEqual([100, 101, 102, 103].map(n => f.left(n).length), [1, 0, 0, 1]);
+});
 test('red-first: only what the pass read as met leaves the document as it stands at the write: one the controller added a moment ago stays', () => {
   const f = fixture({ 100: { started: true, list: ['task #30: the design', 'pr #77: the schema'] }, 101: { started: true, list: ['task #30: the design'] } });
   f.github.addPr(77, { head: 'a'.repeat(40), body: 'Change' });
