@@ -525,7 +525,8 @@ class PushReader {
 
   // One word: { text, known, quoted, string, tilde, variable, setting, sure, source, drive, open }. `open` marks
   // one that holds a value the reader does not know, which is not in `text`. `known` says
-  // the shell passes exactly `text`, else `source` is the word as written; `sure` is how much of the start of `text` is certain when it does not. `tilde` marks an
+  // the shell passes exactly `text`, else `source` is the word as written; `sure` is how much of the start of `text` is certain when it does not, a quoted piece
+  // that holds a value left out, and `start` that start with what stands in the piece before the value. `tilde` marks an
   // unquoted `~` the shell may expand, `variable` a word that is only a variable, and `setting` the name
   // of an unquoted NAME=value. `quoted` says part of it is quoted, `string` that it starts with a quote.
   // `drive` is an unquoted `C:\a\b` as written, where the shell is not known.
@@ -538,7 +539,7 @@ class PushReader {
     const unsure = () => { if (word.known) word.sure = word.text.length; word.known = false; };
     const quote = (text) => { word.text += text; word.quoted = true; };
     const expanded = (part) => {
-      if (!part.known) { unsure(); word.open = true; }
+      if (!part.known) { if (word.known) word.start = word.text + (part.start ?? ''); unsure(); word.open = true; }
       word.text += part.text;
     };
     for (;;) {
@@ -614,6 +615,7 @@ class PushReader {
   doubleQuoted(command) {
     let text = '';
     let known = true;
+    let start = '';
     this.at += 1;
     for (;;) {
       this.join();
@@ -627,7 +629,7 @@ class PushReader {
       if (char === '"') {
         this.at += 1;
         if (this.powershell && this.peek() === '"') refuse('a quote mark inside a quoted PowerShell word');
-        return { text, known };
+        return { text, known, start };
       }
       if (char === '\\' && !this.powershell && '"$`\\'.includes(this.peek(1) ?? ' ')) {
         text += this.peek(1);
@@ -638,6 +640,7 @@ class PushReader {
         this.quotedDepth += 1;
         const part = this.dollar(command, true);
         this.quotedDepth -= 1;
+        if (known && !part.known) start = text;
         text += part.text;
         known &&= part.known;
         continue;
