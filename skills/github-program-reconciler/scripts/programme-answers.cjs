@@ -93,9 +93,19 @@ function ownPrs({ head }, child) {
 const wholeWaits = (child, parentIssue, facts) => [...new Set(blockerWaits(child, parentIssue).filter(({ wait, lane }) => !lane && wait?.kind === 'task' && !wait.row).map(({ wait }) => wait.target))]
   .filter(number => facts.issue(number)?.state !== 'closed');
 
-// The records an answer about task `issue` names, of the programme's own series or the task's, in its order. It rests on the
-// first, which has to stand; one named beside it brings the answer back only when it is replaced later.
-const recordsIn = (reason, issue, prefix) => [...reason.matchAll(/(?<!SUPERSEDES=)[\w.-]*\w/g)].flatMap(([word]) => seriesOf(issue, prefix).map(series => recordId(word, series))).filter(Boolean);
+// The records an answer about task `issue` names, of the programme's own series or the task's, in its order; a bare number right
+// behind one is of the same series (INT-TK30-2/3, or "INT-TK30-2 and -3"). It rests on the first, which has to stand; one named
+// beside it brings the answer back only when it is replaced later.
+function recordsIn(reason, issue, prefix) {
+  let last = null;
+  return [...reason.matchAll(/(?<!SUPERSEDES=)[\w.-]+/g)].flatMap(([word]) => {
+    const series = seriesOf(issue, prefix).find(each => recordId(word, each)), short = /^-?(\d+)\.*$/.exec(word);
+    if (series) return recordId(word, last = series);
+    if (last && short) return `${last}${short[1]}`;
+    if (!/^(?:and|or)$/i.test(word)) last = null;
+    return [];
+  });
+}
 
 // Why `reason` names no owner decision that the tasks `child` waits on close whole first, as { unread?, why }, or null when
 // it does. The record stands on the programme's parent or the task, and names each awaited task.
@@ -107,11 +117,11 @@ function wholeProblem({ issue, reason, child, parentIssue, facts }) {
   if (!record) return { why: form };
   const found = facts.decided(record, [parentIssue, issue], named);
   if (found === undefined) return { unread: true, why: `${record} could not be read, so nothing was written: run the command again` };
-  return found ? null : { why: `no owner record ${record} that names ${tasks} stands on #${parentIssue} or #${issue}; ${form}` };
+  return found ? null : { why: `no owner record ${record} that names ${tasks} stands on #${parentIssue} or #${issue}; ${form}${facts.replacedNote(record, issue, [issue, parentIssue])}` };
 }
 
 const nothing = () => undefined; // the facts of a caller that can read none
-const UNREAD = Object.freeze({ prefix: '', issue: nothing, row: nothing, pr: nothing, version: nothing, ownerSince: nothing, decided: nothing, stillDecided: nothing, replacedSince: nothing });
+const UNREAD = Object.freeze({ prefix: '', issue: nothing, row: nothing, pr: nothing, version: nothing, ownerSince: nothing, decided: nothing, stillDecided: nothing, replacedSince: nothing, replacedNote: () => '' });
 const HINT = '; to wait for something, open the reason with it, as "pr #12: <why>", "task #12 row 3: <why>" or "until 2027-01-15: <why>"';
 
 // Why this answer is not taken, or null: what the finding's code asks for, and an event that is ahead. `child` is the
@@ -119,8 +129,8 @@ const HINT = '; to wait for something, open the reason with it, as "pr #12: <why
 function answerProblem({ entry, reason, child, parentIssue, facts = UNREAD, now, orElse }) {
   const rule = ruleOf(entry.code);
   if (entry.code === 'READY_TO_CLOSE') {
-    const problem = keptOpenProblem(entry, reason, parentIssue, (...named) => facts.ownerSince(...named), recordsIn(reason, entry.issue, facts.prefix)[0]);
-    return problem && `is disposed only once the owner has decided that #${entry.issue} stays open: ${problem}. Else ${orElse}`;
+    const [record] = recordsIn(reason, entry.issue, facts.prefix), problem = keptOpenProblem(entry, reason, parentIssue, (...named) => facts.ownerSince(...named), record);
+    return problem && `is disposed only once the owner has decided that #${entry.issue} stays open: ${problem}${facts.replacedNote(record, entry.issue, [entry.issue, parentIssue])}. Else ${orElse}`;
   }
   if (entry.code === 'BLOCKER_WHOLE_TASK') {
     const problem = wholeProblem({ issue: entry.issue, reason, child: child(), parentIssue, facts });

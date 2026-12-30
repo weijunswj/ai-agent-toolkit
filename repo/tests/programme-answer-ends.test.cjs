@@ -231,6 +231,14 @@ test('red-first (row 409): a ready close is not kept open by a decision that no 
   assert.throws(kept(...KEPT['the ready close'], { before: over, named: 'the owner' }).answer, error => error.code === 'FINDING_REASON_UNCHECKED' && /and is not replaced/.test(error.message));
 });
 
+test('red-first (row 409): the command that refuses an answer on a replaced record says which comment it means and what to write', () => {
+  const words = /INT-TK421-77 is named as replaced in https:\/\/\S+#issuecomment-\d+: name the record that stands, or if none does, post the owner's decision as a new record and name that one/;
+  const asked = fx => say(fx, 'Order of work\n---\nINT-TK421-80 OWNER-DECISION WANTED: SUPERSEDES=INT-TK421-77', 421);
+  for (const [code, reason] of Object.values(KEPT)) assert.throws(kept(code, reason, { before: asked }).answer, error => error.code === 'FINDING_REASON_UNCHECKED' && words.test(error.message), code);
+  assert.throws(kept(...KEPT['the ready close'], { before: asked, named: 'the owner' }).answer, error => words.test(error.message), 'none named');
+  assert.throws(kept(...KEPT['the ready close'], { named: 'INT-TK421-70' }).answer, error => !/is named as replaced/.test(error.message), 'one that nobody made');
+});
+
 test('an idle task that WAIT_AGED names the next day is not named twice', () => {
   const fx = world().leave();
   assert.equal(fx.entry('TASK_IDLE').state, 'disposed');

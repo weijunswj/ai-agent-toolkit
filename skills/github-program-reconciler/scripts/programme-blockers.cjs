@@ -295,18 +295,19 @@ class BlockerFacts {
     });
   }
 
-  // The owner records on issue n that `wanted` takes, newest first; undefined when there is no such issue: its comments fail to
-  // read each time, so only the issue itself tells that from a read to try again.
-  said(n, wanted) {
+  // The owner records on issue n that `wanted` takes, newest first, or with `reader` the ownerReplacements; undefined when there
+  // is no such issue: its comments fail to read each time, so only the issue itself tells that from a read to try again.
+  said(n, wanted, reader = 'ownerRecords') {
     let read = this.seenComments.get(n);
     try { read ||= this.readComments(n); } catch (error) { if (this.stops.has(error.code) || this.get(`issues/${n}`) !== null) throw error; return undefined; }
-    if (this.parsed.get(n)?.read !== read) this.parsed.set(n, { read, records: this.history.ownerRecords(n, read, { repo: this.repository, prefix: this.prefix }) });
-    return this.parsed.get(n).records.filter(({ entry }) => wanted(entry)).sort((a, b) => Date.parse(b.entry.created_at) - Date.parse(a.entry.created_at));
+    const key = `${reader} ${n}`;
+    if (this.parsed.get(key)?.read !== read) this.parsed.set(key, { read, records: this.history[reader](n, read, { repo: this.repository, prefix: this.prefix }) });
+    return this.parsed.get(key).records.filter(({ entry }) => wanted(entry)).sort((a, b) => Date.parse(b.entry.created_at) - Date.parse(a.entry.created_at));
   }
 
   // The newest of them by an account that can write here, or null; undefined as above.
-  newest(n, wanted) {
-    const said = this.said(n, wanted);
+  newest(n, wanted, reader) {
+    const said = this.said(n, wanted, reader);
     if (!said) return undefined;
     const counted = firstCounted(said.map(({ comment }) => comment));
     return said.find(({ comment }) => comment === counted)?.entry ?? null;
@@ -329,10 +330,22 @@ class BlockerFacts {
       && !this.replaced(record, issues));
   }
 
-  // Whether an owner record made after `after` replaced `record`: on `issues`, or on any task whose comments this pass has read.
+  // The comment made after `after` that replaced `record` (ownerReplacements), or null: on `issues`, or on any task whose comments
+  // this pass has read.
   replaced(record, issues, after = -Infinity) {
-    const naming = [...this.seenComments].filter(([, list]) => list?.some(comment => String(comment.body).includes(`SUPERSEDES=${record}`))).map(([n]) => n);
-    return [...new Set([...issues, ...naming])].some(n => this.hasRecord(n, entry => entry.supersedes.includes(record) && Date.parse(entry.created_at) > after));
+    const naming = [...this.seenComments].filter(([, list]) => list?.some(({ body }) => String(body).includes('SUPERSEDES=') && body.includes(record))).map(([n]) => n);
+    let by = null;
+    [...new Set([...issues, ...naming])].some(n => Boolean(by = this.newest(n, entry => entry.supersedes.includes(record) && Date.parse(entry.created_at) > after, 'ownerReplacements')));
+    return by;
+  }
+
+  // What to write where the record an answer about task `issue` rests on is replaced: `record`, else the newest on `issues` that
+  // names the task. '' where none is, or where that could not be read.
+  replacedNote(record, issue, issues) {
+    return this.once(`note ${record} ${issue} ${issues}`, () => {
+      const [old] = issues.flatMap(n => (this.said(n, entry => (record ? entry.record === record : n === issue || namesTask(entry, issue))) || []).slice(0, 1)), by = old && this.replaced(old.entry.record, issues);
+      return by ? `. ${old.entry.record} is named as replaced in ${by.url}: name the record that stands, or if none does, post the owner's decision as a new record and name that one` : '';
+    }) ?? '';
   }
 
   // Whether the owner decision an answer given at `at` rests on still stands: a record that ownerSince could find then is there

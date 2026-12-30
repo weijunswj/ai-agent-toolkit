@@ -19,6 +19,26 @@ const comment = (id, body, { login = 'owner', type = 'User', at } = {}) => ({
 const tagged = (tag, text) => `${tag}\n---\n${text}`;
 const read = (issue, comments) => entriesFromComments(issue, comments, { repo: 'acme/app', prefix: PREFIX });
 
+// Any account may write a comment, and it is read before anybody asks who did (#1808 row 406). A reader that is stuck cannot be
+// stopped from within, so it runs beside this one. It takes a second or two; the minute is for a computer at full load.
+test('red-first: a comment of the greatest length GitHub takes is read in time, whatever it repeats', () => {
+  const RUN = `
+    const { ownerRecords, ownerReplacements = () => {} } = require(process.argv[1]), ID = 'INT-TK421-77', KIND = ID + ' OWNER-DECISION';
+    const heads = ['', KIND, KIND + ': ', KIND + ': a?', KIND + ': "', KIND + ' SUPERSEDES=', KIND + ' SUPERSEDES=' + ID, ID + ' (OWNER-DECISION, ', ID, 'Order', 'Order\\n', 'Order:', 'Order\\n\\n---\\n\\n' + KIND + ': '];
+    const units = ['_', '*_', ' ', ' _', '\\t', '\\n', '\\r\\n', ' \\n', '"', '"?', '"?" ', '\u201c', '\u201c?', '?', ':', ': ', '.', '-', '<', '1', ID, ID + ', ', ID + ' and ', ' SUPERSEDES=a_', ' SUPERSEDES=a.-', ' SUPERSEDES=' + ID, ' SUPERSEDES=' + ID + ', ', 'OWNER-DECISION '];
+    for (const head of heads) for (const unit of units) {
+      const body = head + unit.repeat(Math.floor((65535 - head.length) / unit.length)) + '!', options = { prefix: 'INT-TK421-', repo: 'a/b' };
+      require('node:fs').writeSync(1, JSON.stringify([head, unit]) + '\\n');
+      const before = process.cpuUsage();
+      for (const read of [ownerRecords, ownerReplacements]) read(30, [{ id: 1, body, user: { login: 'passer', type: 'User' }, created_at: '2026-12-30T00:00:00Z' }], options);
+      const { user, system } = process.cpuUsage(before); // its own work: a busy computer adds little to it
+      if (user + system > 2e6) throw new Error('slow');
+    }
+    require('node:fs').writeSync(1, 'all read');`;
+  const { stdout, stderr } = require('node:child_process').spawnSync(process.execPath, ['-e', RUN, path.join(SCRIPTS, 'decision-history.cjs')], { encoding: 'utf8', timeout: 60000 });
+  assert.equal(stdout.split('\n').at(-1), 'all read', `stuck at ${stdout.trim().split('\n').at(-1)} ${stderr}`);
+});
+
 test('a tag is the first line followed by a --- line, in upper case', () => {
   assert.equal(commentTag('DATA-LEAK-FIX-122\n---\nBody'), 'DATA-LEAK-FIX-122');
   assert.equal(commentTag('table-creation\r\n---\r\nBody'), 'TABLE-CREATION');

@@ -96,11 +96,14 @@ const decisions = (issue, comments, options) => entriesOf(issue, comments, optio
 // task's own (INT-TK30-2 on #30). These readers end waits for the owner, so doubt is no record: anything else behind the kind (a
 // request, as OWNER-DECISION NEEDED), a question, a topic that asks or leads in ("Proposed record:"), and what stands in a quote,
 // a table, a code block or a hidden comment.
-const OWNER_KINDS = '(?:OWNER-DECISION|SCOPE-CONFIRMED)';
-const NO_TOPIC = /^(?:[<>|]|```|~~~)|<!--|[:?][*_`]*$/;
+// Any account may write what these expressions read, before anybody asks who did, so none may take the same text in two ways: next
+// to each repeat stands a character that it cannot take itself.
+const OWNER_KIND = '(?:OWNER-DECISION|SCOPE-CONFIRMED)';
+const REPLACES = /\s?SUPERSEDES=\w+(?:[.-]+\w+)*/g;
+const NO_TOPIC = /^(?:[>|]|```|~~~)|[<?\uff1f\u061f]|:[^\p{L}\p{N}:]*$/u;
 // Whether a record's line asks (`said`: what stands behind its stop): any question mark does, but for a question in closed double
 // quotes with a word before the first of them or behind the last, since a record may quote the question it answers.
-const QUOTE = /"[^"]*"|\u201c[^\u201d]*\u201d/g;
+const QUOTE = /"[^"]*"|\u201c[^\u201c\u201d]*\u201d/g;
 function asks(line, said) {
   if (!line.includes('?')) return false;
   const rest = said.replace(QUOTE, quote => (quote.includes('?') ? '\0' : quote));
@@ -110,14 +113,27 @@ const seriesOf = (issue, prefix) => [...new Set([prefix, String(prefix || '').re
 function ownerRecords(issue, comments, { prefix = null, ...options } = {}) {
   const series = seriesOf(issue, prefix);
   if (!series.length) return [];
-  const own = new RegExp(`^[*_#\`\\s]*(?:SUPERSEDES=\\S+ )*((?:${series.map(escapeRegExp).join('|')})\\d+)[*_\`]*(?: SUPERSEDES=\\S+)* (?:\\(${OWNER_KINDS}(?:, [^()]*)?\\)|${OWNER_KINDS})[*_\`]*(?: SUPERSEDES=[\\w.-]*\\w[*_\`]*)*(?:$|[:.][*_\`]*(?:\\s(.*))?$)`);
-  // Every record of the programme named as replaced, a task's own among them: it may be replaced on the parent.
-  const replaced = new RegExp(`SUPERSEDES=(${escapeRegExp(prefix).replace(/\d+(?=\D*$)/, '\\d+')}\\d+)`, 'g');
-  const first = text => (String(text || '').split('\n').find(line => line.trim()) || '').replace(/^(?: {4}| *\t).*/, '').trim();
+  const own = new RegExp(`^[\\s#*_\`]*((?:${series.map(escapeRegExp).join('|')})\\d+)[*_\`]*\\s[\\s*_\`]*(?:\\(${OWNER_KIND}(?:, [^()]*)?\\)|${OWNER_KIND})[*_\`]*(?:$|[:.][*_\`]*(?:\\s(.*))?$)`);
+  // A text's first line without the records it replaces, or '' for one in an indented code block.
+  const first = text => (String(text || '').split('\n').find(line => line.trim()) || '').replace(/^(?: {4}| *\t).*/, '').replace(REPLACES, '').replace(/[\uff1f\u061f]/g, '?').trim();
   return entriesOf(issue, comments, { prefix, ...options }).flatMap(({ comment, entry }) => {
     const under = entry.tag ? null : underTopic(entry.text, { spaced: true });
     const line = [first(entry.text), under && !NO_TOPIC.test(under.topic) ? first(under.text) : ''].map(text => own.exec(text)).find(found => found && !asks(found[0], found[2] ?? ''));
-    return line ? [{ comment, entry: { ...entry, record: line[1], supersedes: [...entry.text.matchAll(replaced)].map(match => match[1]) } }] : [];
+    return line ? [{ comment, entry: { ...entry, record: line[1] } }] : [];
+  });
+}
+
+// The comments that may replace a record for the owner, in the same form, with the replaced ones as `entry.supersedes`: any that
+// says SUPERSEDES=<ID>, or a list of IDs, on or under a line with an owner kind. A replaced record ends no wait and brings an
+// answer back, so here doubt is enough. The IDs are of any task's series: a task's own record may be replaced on the parent.
+function ownerReplacements(issue, comments, { prefix = null, ...options } = {}) {
+  if (!prefix) return [];
+  const id = `${escapeRegExp(prefix).replace(/\d+(?=\D*$)/, '\\d+')}\\d+`;
+  const lists = new RegExp(`SUPERSEDES=(${id}(?:(?: ?[,/&+] ?| and )${id})*)`, 'g'), each = new RegExp(id, 'g');
+  return entriesOf(issue, comments.filter(comment => String(comment.body).includes('SUPERSEDES=')), { prefix, ...options }).flatMap(({ comment, entry }) => {
+    const body = String(comment.body), at = isArchiveComment(body) ? -1 : body.search(OWNER_KIND);
+    const supersedes = at < 0 ? [] : [...body.slice(body.lastIndexOf('\n', at) + 1).matchAll(lists)].flatMap(([, list]) => list.match(each));
+    return supersedes.length ? [{ comment, entry: { ...entry, supersedes } }] : [];
   });
 }
 
@@ -389,5 +405,5 @@ if (require.main === module) {
 }
 
 module.exports = Object.freeze({
-  CONFIRMATION_TAG, decisions, records, ownerRecords, seriesOf, entriesFromComments, analyseTrace, childHistory, renderSummary, renderProgramme, summaryOf, parseArgs, main, bindingParent
+  CONFIRMATION_TAG, decisions, records, ownerRecords, ownerReplacements, seriesOf, entriesFromComments, analyseTrace, childHistory, renderSummary, renderProgramme, summaryOf, parseArgs, main, bindingParent
 });

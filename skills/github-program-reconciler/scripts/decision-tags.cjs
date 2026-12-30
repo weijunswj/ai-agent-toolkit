@@ -29,8 +29,8 @@ const TAG = /^[A-Za-z0-9][A-Za-z0-9 ._,'&/()-]{0,79}$/;
 // follows. The first line may be no valid tag: a topic with a colon or `#` still stands above its comment.
 const TOPIC = /^\s*(\S[^\r\n]*)(?:\r\n?|\n)[^\S\r\n]*---[^\S\r\n]*(?:\r\n?|\n|$)/;
 // The same with blank lines before the `---`. For a reader that knows what it looks for below (ownerRecords): as a tag, any
-// first line above a rule would count, a record's own line too.
-const SPACED_TOPIC = /^\s*(\S[^\r\n]*)[\r\n]\s*---[^\S\r\n]*(?:\r\n?|\n|$)/;
+// first line above a rule would count, a record's own line too. A `---` further in than three spaces is code.
+const SPACED_TOPIC = /^\s*(\S[^\r\n]*)[\r\n]\s*(?<=[\r\n] {0,3})---[^\S\r\n]*(?:\r\n?|\n|$)/;
 function underTopic(body, { spaced = false } = {}) {
   const text = String(body || '');
   const match = (spaced ? SPACED_TOPIC : TOPIC).exec(text);
