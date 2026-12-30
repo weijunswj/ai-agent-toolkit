@@ -384,14 +384,14 @@ class ToolkitFolders {
     return Boolean(targets?.length) && !this.#reached(text, cwd, shell, true, { targets, again: LOOPS.test(text) }) && this.#plain.keepsAway(text, cwd, shell, this.#folders(targets, start, false, false, true));
   }
 
-  // The same for a line with a loop, a group or a here-document in it, which SpelledLine reads whole.
+  // The same for a line with a loop, a group or a here-document in it, which SpelledLine reads whole; no folder it moves to may hold Toolkit's.
   #followed(text, cwd, shell) {
     const start = this.#realOf(cwd || process.cwd());
     if (shell !== 'posix' || within(start, this.#home) || this.#names(text, [])) return false;
     const line = SpelledLine.read(text, { cwd: start, partsOf: given => commandParts(given, shell), targetOf: part => moveTarget(part, shell, new Map()), top: () => governance.findGitRoot(start) });
-    if (!line || this.#reached(line.text, cwd, shell, true, line)) return false;
+    if (!line || this.#reached(line.text, cwd, shell, false, line)) return false;
     const folders = this.#folders(line.targets, start, line.again, false, true);
-    return this.#plain.climbsPlainly(['.', ...line.targets.flat()], [path.resolve(cwd || '.'), ...folders]) && this.#plain.leadsNowhere(line.words, folders);
+    return folders.every(folder => !within(folder, this.#home) && !within(this.#home, folder)) && this.#plain.climbsPlainly(['.', ...line.targets.flat()], [path.resolve(cwd || '.'), ...folders]) && this.#plain.leadsNowhere(line.words, folders);
   }
 
   // Whether the command only reads Toolkit's managed checkout (PlainReads): judged in every folder it may be in.
@@ -414,7 +414,7 @@ class ToolkitFolders {
     if (spelled) for (const reading of readings) { reading.unknown = reading.parts.some(part => part.nests !== undefined); reading.targets.push(...spelled.targets.map((target, at) => ({ at, target }))); }
     // A move both readings read the same way counts once.
     const targets = [...new Map(readings.flatMap(reading => reading.targets).sort((a, b) => a.at - b.at).map(item => [`${item.at}\0${item.target}`, item.target])).values()];
-    if (left && (oddBreaks || readings.some(reading => reading.unknown || reading.hidden) || this.#names(text, readings))) return true;
+    if ((left || spelled) && (oddBreaks || readings.some(reading => reading.unknown || reading.hidden) || this.#names(text, readings))) return true;
     const inside = left || within(start, this.#home);
     const folders = this.#folders(targets, start, spelled ? spelled.again : LOOPS.test(text), readings.some(reading => reading.unknown), inside);
     // A word that may steer or hide a move counts only near Toolkit's folder: where the command starts

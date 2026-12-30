@@ -16,7 +16,9 @@
 //   - `$(git rev-parse --show-toplevel)` is the repository the line starts in, while the line has only read and printed;
 //   - a here-document is text where python or node is given it, or `cat` saves it. What may then run is by the names of
 //     the files the line writes (LAST): behind a script nothing, behind a note git and gh, behind code python and node too;
-//   - every word has to be known, but for a value that is only printed or tested.
+//   - a move is to a folder that is known;
+//   - in a line that moves by such a value, a word that is not known in any other command counts as it does on a line with its folders typed out: what is
+//     certain of it leads away from Toolkit's folder, and nothing in the line shows that it may lead back (mayLeadBack).
 // Not covered, as in the rest of the folder guard: code inside other programs and in files.
 
 const { LONGEST_LINE, READ, commentsIn, documentsIn, withEdits, withValues } = require('./toolkit-shell-layout.cjs');
@@ -32,6 +34,8 @@ const FOR = /^for[ \t]+([A-Za-z_]\w*)[ \t]+in(?=\s)/;
 const TOP_FOLDER = /(?<=["=\s])\$\(git rev-parse --show-toplevel(?: 2> ?\/dev\/null)?\)/g;
 // The name the top folder's value has while the line is read.
 const TOP = 'TOOLKIT_TOP_FOLDER';
+// A name with a quoted or escaped piece right behind it.
+const GLUED = /\$(\w+)["'\\]+(\w+)/g;
 // A blank that bash does not take as one, so it is part of a word there (a form feed, a carriage return, a wide space).
 const ODD_BLANK = /[^\S \t\n]/;
 // One output joined to another (`2>&1`), which the folder guard's reader parts at the `&`. It stands by itself: what is
@@ -54,6 +58,15 @@ function wordOf(text, open) {
   const sure = open && text !== '[' ? text.search(/[*?[]/) : -1;
   return sure < 0 ? { text, known: true, open: false } : { text, known: false, open: false, sure, source: text };
 }
+
+// Whether a word shows that it may lead back though nobody knows all of it: a `~` that is not this home, or beside a value
+// that is not known a wildcard outside quotes, a folder the shell keeps (`$HOME`), or text that may stand in for it (`${X:-a}`).
+const QUOTED = /"(?:[^"\\]|\\.)*"|'[^']*'|\\.|\$(?:[?#!$@*\d-]|\{[^{}]*\})/gs;
+const STANDS_IN = /\$\{(?!\w+(?:[}#%]|:\d)|#\w+\})/;
+const mayLeadBack = ({ open, tilde, text, source }) => (tilde && (open || /(?:^|[=:])~[^\\/]/.test(text)))
+  || (open && (STANDS_IN.test(source) || /[*?[{]/.test(source.replace(QUOTED, '')) || [...source.matchAll(/\$\{?([A-Za-z_]\w*)/g)].some(([, name]) => !settable(name))));
+// The same for the text of a value, which is read once more where its name stands: what is in quotes counts too.
+const valueLeadsBack = ({ text, source = text }) => /[*?[{~]/.test(source.replace(/\$(?:[?#!$@*\d-]|\{\w+\})/g, ''));
 
 // The words of a command that may name a place: not a listed reader's search text, and gh's `--jq` filter and a plain
 // swap as text (`body`), whose slashes are its own.
@@ -81,6 +94,11 @@ class SpelledLine {
   // Whether a block's output goes on to another command or a file, and whether a group's may.
   #blockOut = false;
   #onward = false;
+  // Whether a move reads a value that the line sets, whether a command that is no move holds a word that is not known, and
+  // whether a word or a value of the line may lead back.
+  #valued = false;
+  #unsure = false;
+  #doubted = false;
 
   constructor(text, documents, cwd) {
     this.#cwd = cwd;
@@ -122,7 +140,7 @@ class SpelledLine {
     const line = new SpelledLine(text, opened.map(({ from, body }) => given.slice(from, body)), cwd);
     // What python or node is given may write files of its own.
     if (takers.some(({ words }) => words[0].text !== 'cat')) line.#saved.add('code');
-    if (!line.#all(partsOf(text), targetOf, top) || !line.#keepsSaved()) return null;
+    if (!line.#all(partsOf(text), targetOf, top) || (opened.length && !line.#keepsSaved()) || (line.#unsure && (line.#doubted || !line.#valued))) return null;
     line.text = line.#filled(text);
     return line;
   }
@@ -170,6 +188,8 @@ class SpelledLine {
     this.#opened ||= leads.length > 0;
     let own = raw.slice(front.length);
     if (!own || /^(?:break|continue)\s*$/.test(own)) return true;
+    // The folder guard's reader takes `"$X"y` for the name Xy.
+    if ([...own.matchAll(GLUED)].some(([, name, rest]) => this.#settled.has(name + rest) || this.#lists.has(name + rest))) return false;
     if (own.includes(TOP) && (this.#opened || !this.#still)) return false;
     const words = part.words.slice(leads.length);
     const [, name] = FOR.exec(own) ?? [];
@@ -178,11 +198,25 @@ class SpelledLine {
       // Its list is read as the words of a command that does nothing.
       own = own.replace(FOR, ':');
     }
+    const commands = this.#commands(own);
+    if (!commands?.every(command => this.#takes(command))) return false;
+    this.#doubted ||= this.#leadsBack(own, commands, Boolean(name));
+    return this.#words(part, words, { own, commands }, targetOf) && (this.#still &&= commands.every(PlainReads.onlyLooks), true);
+  }
+
+  // The closed reader's commands of this text, each value put in for its name, or null where it refuses the text or one of
+  // them may change values unseen.
+  #commands(own) {
     const filled = this.#filled(own);
     const commands = filled === null ? null : readCommands(filled, { folder: this.#cwd, shell: 'posix' })?.[0];
-    if (!commands || commands.some(command => command.unsettles) || !commands.every(command => this.#takes(command))) return false;
-    const alone = commands.length === 1;
-    return this.#words(part, words, alone, targetOf) && (this.#still &&= commands.every(PlainReads.onlyLooks), true);
+    return commands?.some(command => command.unsettles) ? null : commands ?? null;
+  }
+
+  // Whether a word of these commands may lead back, a value they set (`list`: the words of a loop's list are values), or what
+  // a $(...) outside quotes gives: the parting cut that off at its `$`, and the closed reader reads it as an unknown word.
+  #leadsBack(own, commands, list) {
+    const words = commands.flatMap(command => [...command.words, ...command.opened]);
+    return words.some(word => mayLeadBack(word) || ((list || /^\w+\+?=/.test(word.text)) && valueLeadsBack(word))) || (own.endsWith('$') && !this.#commands(`${own}X`));
   }
 
   // Notes what one command sets, writes and may run: false where it sets a name again that the line reads as a value.
@@ -211,9 +245,10 @@ class SpelledLine {
     return true;
   }
 
-  // Reads the words of one command, `alone` where it holds no $(...).
-  #words(part, own, alone, targetOf) {
+  // Reads the words of one command. `commands` holds it, as written (`text`), and each one that a $(...) inside quotes in it runs.
+  #words(part, own, { own: text, commands }, targetOf) {
     const [head] = own;
+    const alone = commands.length === 1;
     const set = own.length === 1 && /^([A-Za-z_]\w*)=/.exec(head.text);
     if (set) {
       // What a $(...) outside quotes runs is a part of its own; inside them it is not read.
@@ -226,14 +261,20 @@ class SpelledLine {
     const prints = (head.text === 'echo' || (head.text === 'printf' && !own.some(word => word.lost))) && !(part.sub && this.#onward) && !part.redirect && !this.#blockOut;
     const passes = alone && (prints || /^(?:exit|test|\[)$/.test(head.text));
     const readings = part.words.map(word => (word.lost ? null : this.#readings(word)));
-    if (!passes && readings.some(texts => !texts)) return false;
+    if (!passes && readings.some(texts => !texts)) {
+      // It may lead a move anywhere. In any other command it is what it is on a line with its folders typed out.
+      if (targetOf(part) !== null || commands.some(({ words, settings }) => words[settings]?.text === 'cd')) return false;
+      this.#unsure = true;
+      // The closed reader also knows `"$X"link`, the words of a $(...), and the folder that a word starts with.
+      for (const { words, settings, opened } of commands) this.words.push(...[...places(words.slice(settings)), ...opened].flatMap(word => (word.open ? SpelledLine.#before(word) : [word])));
+    }
     // Each way the line may fill in this command's words.
     let ways = [[]];
     for (const [at, word] of part.words.entries()) {
-      ways = ways.flatMap(before => (readings[at] ?? ['']).map(text => [...before, { ...word, ...wordOf(text, word.open), vars: false }]));
+      ways = ways.flatMap(before => (readings[at] ?? [null]).map(text => [...before, { ...word, ...(text === null ? { known: false, source: word.text, unsure: true } : wordOf(text, word.open)), vars: false }]));
       if (ways.length > MOST_READINGS) return false;
     }
-    for (const words of ways) this.words.push(...(prints ? [] : places(words.slice(-own.length).filter(word => !word.fd && !word.target))), ...words.filter(word => word.target));
+    for (const words of ways) this.words.push(...[...(prints ? [] : places(words.slice(-own.length).filter(word => !word.fd && !word.target))), ...words.filter(word => word.target)].filter(word => !word.unsure));
     return this.#move(part, ways, targetOf);
   }
 
@@ -242,6 +283,7 @@ class SpelledLine {
     if (targets.every(target => target === null)) return true;
     if (targets.some(target => typeof target !== 'string' || /^[-+]/.test(target)) || part.words.some(word => word.open) || this.#mixes(part)) return false;
     this.targets.push([...new Set(targets)]);
+    this.#valued ||= part.words.some(word => word.vars);
     // The first command of a `( ... )` starts from the folder outside it each time.
     this.again ||= this.#loops.length > 0 && this.text[part.at - 1] !== '(';
     return true;
@@ -266,6 +308,13 @@ class SpelledLine {
       from = match.index + match[0].length;
     }
     return made.map(text => text + word.text.slice(from));
+  }
+
+  // The folder that a word with a value that is not known starts with, where it names one. The closed reader gives no certain
+  // start (`sure`) for a word that opens with a quote, so it is also read as written, up to the value.
+  static #before({ text, sure, source }) {
+    const starts = [text.slice(0, sure), source.split(/[$`]/)[0].replace(/["']/g, '')];
+    return starts.flatMap(start => /^.*[\\/]/s.exec(start) ?? []).map(folder => ({ text: folder, known: true }));
   }
 
   #valuesOf(name) {
