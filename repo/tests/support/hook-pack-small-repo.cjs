@@ -64,13 +64,20 @@ function commit(files, message = 'change') {
   const written = Object.keys(files).filter(rel => files[rel] !== null);
   if (written.length) git('add', '-f', ...written);
   git('commit', '-q', '--allow-empty', '-m', message);
-  return git('rev-parse', 'HEAD');
+  return tip();
+}
+// The commit checked out, read from git's own files: a git command less for each case.
+function tip() {
+  const read = rel => fs.readFileSync(at(`.git/${rel}`), 'utf8').trim();
+  const head = read('HEAD');
+  return head.startsWith('ref: ') ? read(head.slice('ref: '.length)) : head;
 }
 for (const folder of ['repo/scripts', 'repo/tests/support', 'skills/github-program-reconciler/scripts', 'repo/contracts/controller-kernel']) fs.cpSync(path.join(ROOT, folder), at(folder), { recursive: true });
 for (const file of ['host-timeouts.json', 'long-transcript.cjs', 'rows-table.cjs']) { fs.mkdirSync(at('repo/tests/hook-pack'), { recursive: true }); fs.copyFileSync(path.join(ROOT, 'repo/tests/hook-pack', file), at(`repo/tests/hook-pack/${file}`)); }
 git('init', '-q', '-b', 'main');
 git('config', 'user.email', 'test@example.invalid');
 git('config', 'user.name', 'Test');
+git('config', 'maintenance.auto', 'false');
 fs.writeFileSync(at('.git/info/exclude'), '*\n');
 const base = commit(BASE, 'base');
 const pack = require(at('repo/scripts/toolkit-hook-pack.cjs'));
@@ -101,5 +108,5 @@ const changes = (...lines) => `## WHY\n\nx\n\n## Pack changes\n\n${lines.join('\
 
 module.exports = {
   BASE, BETA, CHANGELOG, CORPUS, FIX, HOOK, HOOKS, NOTES, OLD, READER, ROOT, SCOPE, TOOL, VERSION, WORDS, answersOf, ask,
-  at, base, changes, commit, corpus, explainedRows, fixed, git, json, pack, root, row, run, withRow, words,
+  at, base, changes, commit, corpus, explainedRows, fixed, git, json, pack, root, row, run, tip, withRow, words,
 };

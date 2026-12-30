@@ -340,13 +340,13 @@ const REPOSITORY = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 
 // The corpus as it was at a commit (no rows when the commit has no pack yet).
 function corpusAt(commit, root = ROOT) {
-  const list = spawnSync('git', ['-C', root, 'ls-tree', '--name-only', `${commit}:${CORPUS_REL}`], { encoding: 'utf8', windowsHide: true });
+  const list = spawnSync('git', ['-C', root, 'ls-tree', '-z', '--name-only', `${commit}:${CORPUS_REL}`], { encoding: 'utf8', windowsHide: true });
   if (list.status !== 0) {
     const exists = spawnSync('git', ['-C', root, 'cat-file', '-e', `${commit}^{commit}`], { windowsHide: true });
     if (exists.status !== 0) throw new UsageError(`${commit} is not a commit in this repository.`);
     return { errors: [], rows: [] };
   }
-  const names = list.stdout.split('\n').filter(name => name.endsWith('.json'));
+  const names = list.stdout.split('\0').filter(name => name.endsWith('.json'));
   return loadCorpus({ readFiles: () => names.map(name => ({ name, text: git(root, ['show', `${commit}:${CORPUS_REL}/${name}`]) })) });
 }
 // The stack registry at a commit, for reading its rows' pin placeholders, or null where it has none.

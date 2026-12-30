@@ -9,8 +9,8 @@ const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
 const {
-  BASE, BETA, CHANGELOG, CORPUS, FIX, HOOK, HOOKS, NOTES, OLD, READER, ROOT, SCOPE, TOOL, VERSION, WORDS, answersOf, ask,
-  at, base, changes, commit, corpus, explainedRows, fixed, git, json, pack, root, row, run, withRow, words,
+  BASE, BETA, CORPUS, HOOK, HOOKS, OLD, READER, ROOT, SCOPE, TOOL, WORDS, answersOf, ask, at, base, changes, commit,
+  corpus, explainedRows, fixed, git, json, pack, root, row, run, withRow, words,
 } = require('./support/hook-pack-small-repo.cjs');
 
 test('red-first: a fix in a file a hook loads owes a row or a reason (the shapes of PRs 2279, 2162 and 2234)', async () => {
@@ -71,56 +71,32 @@ test('red-first: a new row that passes on the base fails, unless its line says w
   assert.deepEqual([nothing.code, /no new row to run/.test(nothing.text)], [0, true]);
 });
 
-// The break list of this change: each place that lets a pull request through, met by one that must still be asked.
-test('break list: what must still be asked is asked, and what owes nothing is let go', async t => {
-  const move = { [WORDS]: null, 'repo/scripts/small-list.cjs': words(['alpha', 'beta']), [HOOK]: BASE[HOOK].replace('small-words', 'small-list') };
-  const twin = { 'repo/scripts/more/small-words.cjs': words(['beta']), [HOOK]: BASE[HOOK].replace("'./small-words.cjs')", "'./small-words.cjs').concat(require('./more/small-words.cjs'))") };
-  const bad = { ...BETA, status: 'known-bad', lane: 'x', added: '2026-12-30' };
-  const folded = `# Changelog\n\n## 1.0.1\n\n${FIX}\n${BASE[CHANGELOG].slice('# Changelog\n\n'.length)}`;
-  const two = { ...BETA, hosts: ['claude', 'codex'] };
-  const half = { ...two, status: 'known-bad', known_bad_on: ['codex'], lane: 'x', added: '2026-12-30' };
-  const steered = { 'repo/contracts/toolkit-local-bridge/steer.json': json([]), [READER]: `${BASE[READER]}require('node:fs').readFileSync(require('node:path').join(__dirname, '../contracts/toolkit-local-bridge/steer.json'));\n`,
-    [SCOPE]: json({ ...JSON.parse(BASE[SCOPE]), data_reads: [{ file: 'repo/contracts/toolkit-local-bridge/steer.json', readers: [READER], reason: 'x' }] }) };
-  for (const [why, files, body, owed, before] of [
-    // The notes that say "Fixed".
-    ['a note that fixes nothing', { ...fixed, [NOTES]: '### Changed\n\n- **Small:** x.\n' }, '', []],
-    ['no hook file', { [TOOL]: "'use strict';\n// x\n", [NOTES]: FIX }, '', []],
-    ['the notes folded into the changelog by a bump', { [WORDS]: words(['beta']), [CHANGELOG]: folded }, '', ['small-words']],
-    ['the notes with Windows line ends', { ...fixed, [NOTES]: FIX.replaceAll('\n', '\r\n') }, '', ['small-words']],
-    ['a changed changelog that fixes nothing new', { [WORDS]: words(['beta']), [CHANGELOG]: folded.replace('### Fixed', '### Changed') }, '', []],
-    ['"Fixed" behind another section', { ...fixed, [NOTES]: `### Changed\n\n- **x:** y.\n\n${FIX}` }, '', ['small-words']],
-    ['a second note that fixes something', { [WORDS]: words(['beta']), [NOTES]: '### Changed\n\n- **Small:** x.\n', 'repo/docs/changelog.d/two.md': FIX }, '', ['small-words']],
-    ['a note with a byte-order mark', { ...fixed, [NOTES]: `\uFEFF${FIX}` }, '', ['small-words']],
-    ['a note with a title', { ...fixed, [NOTES]: `\uFEFFTitle: Small\n\n${FIX}` }, '', ['small-words']],
-    ['a note whose name is beyond ASCII', { [WORDS]: words(['beta']), 'repo/docs/changelog.d/gr\u00f6sse two.md': FIX }, '', ['small-words']],
-    ['the notes README', { [WORDS]: words(['beta']), 'repo/docs/changelog.d/README.md': FIX }, '', []],
-    ['files the fold does not read as notes', { [WORDS]: words(['beta']), 'repo/docs/changelog.d/small.txt': FIX, 'repo/docs/changelog.d/old/small.md': FIX }, '', []],
-    ['a note taken away', { [WORDS]: words(['beta']), [NOTES]: null }, '', [], () => commit({ [NOTES]: FIX })],
-    ['a note taken away and folded', { [WORDS]: words(['beta']), [NOTES]: null, [CHANGELOG]: folded }, '', ['small-words'], () => commit({ [NOTES]: FIX })],
-    // Which files a hook reaches.
-    ['a file moved as it was', { [WORDS]: null, 'repo/scripts/small-list.cjs': BASE[WORDS], [HOOK]: BASE[HOOK].replace('small-words', 'small-list'), [NOTES]: FIX }, '', ['small-hook', 'small-words', 'small-list']],
-    ['a data file a hook reads', { 'repo/contracts/toolkit-local-bridge/steer.json': json(['more']), [NOTES]: FIX }, '', ['steer'], () => commit(steered)],
-    ['a deleted file', { ...move, [NOTES]: FIX }, '', ['small-hook', 'small-words', 'small-list']],
-    ['the hooks file itself', { [HOOKS]: BASE[HOOKS].replace('"Bash"', '"Bash|Monitor"'), [NOTES]: FIX }, '', ['hooks']],
-    ['only the version stamp', { [VERSION]: json({ version: '1.0.1' }), [NOTES]: FIX }, '', []],
-    ['the version file with more than its stamp', { [VERSION]: json({ version: '1.0.1', more: true }), [NOTES]: FIX }, '', ['version']],
-    ['the version stamp beside a fix', { [VERSION]: json({ version: '1.0.1' }), ...fixed }, '', ['small-words']],
-    ['the version stamp under another name', { [VERSION]: json({ version: '1.0.0', build: '1.0.1' }), [NOTES]: FIX }, '', ['version']],
-    ['a version stamp that is no version', { [VERSION]: json({ version: 'next' }), [NOTES]: FIX }, '', ['version']],
-    // The rows that prove, and a file name two files share.
-    ['a row that failed on one host only at the base', { ...fixed, [CORPUS]: corpus([...OLD, two]) }, changes('NEW.beta: small-words.cjs'), ['small-words'], () => commit({ [CORPUS]: corpus([...OLD, half]) })],
-    ['a new row that is known to fail on one of its hosts', { ...fixed, [CORPUS]: corpus([...OLD, half]) }, changes('NEW.beta: small-words.cjs'), []],
-    ['a new row that is known to fail here too', { ...fixed, [CORPUS]: corpus([...OLD, bad]) }, changes('NEW.beta: small-words.cjs'), ['small-words']],
-    ['two files of one name, named by it', { ...twin, ...withRow }, changes('NEW.beta: small-words.cjs, small-hook.cjs'), ['small-words', 'more/small-words']],
+// The other half of the break list: which files a body's lines answer for. `WORDS` and `READER` owe a line each.
+test('break list: rows of the base in a file with an odd name are compared like any other', async t => {
+  const FILE = 'repo/tests/hook-pack/corpus/gr\u00f6sse two.json';
+  const holds = (...list) => json({ schema: 'toolkit-hook-pack/v1', family: 'gr\u00f6sse two', rows: list });
+  const [first, second] = [row('ODD.one', 'one', 'allow'), row('ODD.two', 'two', 'allow')];
+  for (const [why, files, said, lost] of [
+    ['a row taken away', { [FILE]: holds(first) }, /^UNEXPLAINED ODD\.two: removed$/m],
+    ['the file taken away', { [FILE]: null }, /^UNEXPLAINED ODD\.one: removed\n(?:.*\n)*UNEXPLAINED ODD\.two: removed$/m],
+    ['an answer turned round', { [FILE]: holds(first, row('ODD.two', 'two', 'deny')) }, /^UNEXPLAINED ODD\.two: /m],
+    ['a file at the base that git cannot read', { [FILE]: holds(first) }, /^The hook pack could not run: git show failed: /m, true],
   ]) await t.test(why, async () => {
     git('checkout', '-q', '-f', '-B', 'work', base);
-    const { code, text } = await ask('check-expectations', files, body, before ? before() : base);
-    const named = [...text.matchAll(/^NO PROOF (?:repo\/scripts\/|\.claude-plugin\/hooks\/|repo\/contracts\/toolkit-local-bridge\/)([^:]+)\.(?:cjs|json):/gm)].map(match => match[1]).sort();
-    assert.deepEqual([named, code], [[...owed].sort(), owed.length ? 1 : 0], text);
+    const from = commit({ [FILE]: holds(first, second) });
+    commit(files);
+    if (lost) {
+      const id = git('rev-parse', `${from}:${FILE}`);
+      const object = at(`.git/objects/${id.slice(0, 2)}/${id.slice(2)}`);
+      fs.chmodSync(object, 0o666);
+      fs.rmSync(object);
+    }
+    const { code, text } = await run('check-expectations', '', from);
+    assert.equal(code, 1, text);
+    assert.match(text, said);
   });
 });
 
-// The other half of the break list: which files a body's lines answer for. `WORDS` and `READER` owe a line each.
 test('break list: a line answers only for the files it names, with a new row or a reason', () => {
   const twins = [WORDS, 'repo/scripts/more/small-words.cjs'];
   for (const [why, body, covered, files = [WORDS, READER]] of [

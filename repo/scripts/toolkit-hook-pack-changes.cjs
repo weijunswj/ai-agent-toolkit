@@ -109,13 +109,22 @@ function answersOf(body, files, rows) {
 }
 const shortName = (rel, files) => (files.filter(other => baseName(other) === baseName(rel)).length > 1 ? rel : baseName(rel));
 
-// The files of a patch as GitHub gives a commit's: { filename, status, patch }. With renames off a file has one name, so the
-// header holds it twice at the same length.
-const patchFiles = text => text.split(/^diff --git /m).slice(1).map(part => {
-  const [names, second] = part.split('\n', 2);
-  const status = [['new file mode ', 'added'], ['deleted file mode ', 'removed'], ['old mode ', 'changed']].find(([words]) => second.startsWith(words));
-  return { filename: names.slice(2, (names.length - 1) / 2), status: status ? status[1] : 'modified', patch: part };
-});
+// A commit's files as GitHub gives them, { filename, status, patch }, from `git diff-tree -r -p --raw -z`: first each file's
+// modes, letter and name as it is (a patch writes an odd name in quotes), then the patches in the same order. A file
+// that becomes a link, or the other way round, has two.
+function patchFiles(shown) {
+  if (!shown) return [];
+  const end = shown.indexOf('\0\0');
+  const [list, patches] = [shown.slice(0, end).split('\0'), shown.slice(end + 2).split('\ndiff --git ')];
+  const files = [];
+  for (let index = 0; index < list.length; index += 2) {
+    const [was, now, , , letter] = list[index].slice(1).split(' ');
+    const status = { A: 'added', D: 'removed', M: was === now && 'modified' }[letter] || 'changed';
+    files.push({ filename: list[index + 1], status, patch: patches.splice(0, letter === 'T' ? 2 : 1).join('\n') });
+  }
+  if (end < 0 || patches.length || files.some(({ patch }) => !patch)) throw new Error('its files and their patches do not match');
+  return files;
+}
 
 class PackChanges {
   #root; #pack;
@@ -180,12 +189,12 @@ class PackChanges {
     try {
       const commits = this.#git('rev-list', '--parents', 'HEAD', `^${base}`, ...boards.map(({ head }) => `^${head}`)).split('\n').filter(Boolean).map(line => line.split(' '));
       const merges = commits.filter(({ length }) => length === 3).map(([id]) => id);
-      const edited = merges.length ? this.#git('show', '--remerge-diff', '--format=', '--name-only', '-z', ...plain, ...merges).split('\0').map(file => file.trim()).filter(Boolean) : [];
+      const edited = merges.length ? this.#git('show', '--remerge-diff', '--format=', '--name-only', '-z', ...plain, ...merges).split('\0').filter(Boolean) : [];
       if (!edited.every(rebuildable)) return `a merge in it changes ${edited.find(file => !rebuildable(file))} by itself`;
       for (const [id, parent, ...more] of commits) {
         if (more.length === 1) continue;
         at = `commit ${id.slice(0, 7)}`;
-        const files = parent && !more.length ? patchFiles(this.#git('diff-tree', '-r', '-p', ...plain, parent, id)) : null;
+        const files = parent && !more.length ? patchFiles(this.#git('diff-tree', '-r', '-p', '--raw', '-z', ...plain, parent, id)) : null;
         if (!files || (files.length && !trainBumpFiles(files) && !undoes(id, parent))) return `${at} is no member's and none that the train tool makes`;
       }
       at = 'its boardings';
