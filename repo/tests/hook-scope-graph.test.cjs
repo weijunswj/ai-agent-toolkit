@@ -1041,6 +1041,11 @@ test('a long line of slashes that open no pattern is read in linear time', () =>
     const read = hostile.pace(text => edgesOf(new TreeReader(ROOT), 'repo/scripts/a.cjs', text), `=/${unit.repeat(20000)}`, { maxPasses: 400 });
     assert.ok(read.ok, `${name}: ${read.message}`);
   }
+  // A class header as long as the file, asked about by each method in its body. Red before: 6 to 35 seconds for 200,000 characters.
+  for (const [name, unit] of [['private names', '.#a'], ['plain names', '.aa'], ['calls', '(b)']]) {
+    const read = hostile.pace(text => edgesOf(new TreeReader(ROOT), 'repo/scripts/a.cjs', text), `class A extends a${unit.repeat(33333)}{${'require(x){}'.repeat(8333)}}`, { maxPasses: 400 });
+    assert.ok(read.ok, `a class behind a chain of ${name}: ${read.message}`);
+  }
   // Templates in templates, as deep as the walk follows them, with a value raised behind each.
   const depth = 1500;
   const wide = ' '.repeat(130);
