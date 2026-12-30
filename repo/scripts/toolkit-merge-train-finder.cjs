@@ -501,9 +501,10 @@ function judge(pull, facts, { required, producers, branch, held, tiers, registry
   const comments = account.ownComments(facts.comments(pull.number));
   const verdict = verdictFor(comments, head);
   if (verdict && verdict.verdict !== 'PASS' && !verdict.carry) return { skip: `its newest verdict for ${head.slice(0, 12)} is FAIL` };
-  // Under an always-ask list the list's own rule says so, and the owner may still say yes.
-  const other = !kinds.listed && failedByOther(facts.comments(pull.number), head, account, (one, later) => facts.older(one, later));
-  if (other) return { skip: other };
+  // Under an always-ask list the list's own rule says so, and the owner may still say yes. The list is read only for one that
+  // was failed: the merge hold judges every open pull request, and no other needs that read to answer.
+  const other = failedByOther(facts.comments(pull.number), head, account, (one, later) => facts.older(one, later));
+  if (other && !kinds.listed) return { skip: other };
   // The round cap (review-cap.cjs): the verdict's counts and findings block decide a fix owed, rows owed
   // or a landing, the same rule the sweep's boarding read applies.
   const cap = verdict && capProblem(pull, facts, comments, verdict, head);
