@@ -9,6 +9,7 @@ const hold = require('../scripts/toolkit-merge-hold.cjs');
 const closure = require('../scripts/toolkit-issue-closure.cjs');
 
 const LAUNCH = 'claude -p merge'; const CLOSE = 'gh issue close 1 -R o/r'; const PUSH = 'git push origin HEAD:main';
+const MERGE = 'gh pr merge 1 -R owner/a'; const CLOSING_WORDS = 'gh pr edit 1 -R o/r -b Closes:#1'; const CLOSE_API = 'gh api repos/o/r/issues/1 -X PATCH -f state=closed';
 // Claude's Bash tool, its terminal tab, Codex's shell tool (neither says which shell runs the text) and Claude's PowerShell tool.
 const READERS = [['claude', 'Bash'], ['claude', 'mcp__terminal__run_in_terminal'], ['codex', 'Bash'], ['claude', 'PowerShell']];
 function context(t) {
@@ -25,4 +26,4 @@ const GUARDS = [no, yes].map(answer => ({ assertClosable: answer, checkTexts: an
 const held = (ctx, command, readers = READERS) => readers.map(([host, tool_name]) => (hold.decide({ cwd: ctx.repo, tool_name, tool_input: { command } }, { ...ctx.options, host })?.deny ? 'r' : 'p')).join('');
 const closes = (command, guard = GUARDS[0]) => READERS.map(([host, tool_name]) => (closure.issueClosureDecision({ tool_name, tool_input: { command } }, { guard, bashMayBePowershell: host === 'codex' })?.deny ? 'r' : 'p')).join('');
 
-module.exports = { CLOSE, GUARDS, LAUNCH, PUSH, READERS, closes, context, held };
+module.exports = { CLOSE, CLOSE_API, CLOSING_WORDS, GUARDS, LAUNCH, MERGE, PUSH, READERS, closes, context, held };
