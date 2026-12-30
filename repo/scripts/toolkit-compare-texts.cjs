@@ -10,8 +10,9 @@ const LONGEST = Object.freeze({ text: 300, command: 90 }); // of a joined text, 
 const DRAWS_PER_TEXT = 60; // before too few different texts is said
 const CLOSED_BY = new Map([['if', 'fi'], ['while', 'done'], ['until', 'done'], ['for', 'done'], ['case', 'esac'], ['(', ')'], ['{', '}']]);
 const CLOSES = new Set(CLOSED_BY.values());
-// The cases of the named top-level tables of a test file: every plain string with an X. One that is missing, computed or empty is
-// an error that names it, or cases would be left out unseen; with `mayLack`, for main's older file, a missing table gives none.
+const hasX = text => MARK.test(text);
+// Every plain string of the named top-level lists of a test file, as { list, texts }. One that is missing, computed or without an X
+// is an error that names it, or cases would be left out unseen; with `mayLack` a missing list is left out.
 function readCases(source, file, tables, { mayLack = false } = {}) {
   let body; try { body = acorn.parse(source, { ecmaVersion: 'latest', sourceType: 'script', allowHashBang: true, locations: true }).body; } catch (error) { throw new Error(`${file} could not be read as code: ${error.message}`); }
   const declared = new Map(body.flatMap(node => node.declarations || []).map(one => [one.id.name, one.init]));
@@ -24,9 +25,8 @@ function readCases(source, file, tables, { mayLack = false } = {}) {
       else if (node?.type === 'TemplateLiteral' && !node.expressions.length) cases.push(node.quasis[0].value.cooked);
       else throw new Error(`${file}, table ${table}, line ${(node || declared.get(table)).loc.start.line}: this entry is computed, so its case cannot be read; write it out as a plain string`);
     };
-    walk(declared.get(table)); const marked = cases.filter(text => MARK.test(text) && text !== 'X');
-    if (!marked.length) throw new Error(`${file}, table ${table} holds no case with an X`);
-    return marked;
+    walk(declared.get(table)); if (!cases.some(hasX)) throw new Error(`${file}, table ${table} holds no case with an X`);
+    return [{ list: table, texts: cases }];
   });
 }
 
@@ -86,7 +86,7 @@ class CaseJoiner {
   }
   #cut(cases) {
     const once = list => [...new Set(list)]; const cuts = cases.flatMap(text => joints(text).map(at => [text.slice(0, at), text.slice(at)])); const places = cases.map(text => [text, commandsOf(text)]).filter(([, commands]) => commands.length);
-    return { beginnings: once(cuts.map(([begin]) => begin).filter(Boolean)), endings: once(cuts.map(([, end]) => end).filter(Boolean)), scripts: cases.flatMap(scriptsOf), places, commands: once(places.flatMap(([text, commands]) => commands.map(([from, to]) => text.slice(from, to)))).filter(text => text.length < LONGEST.command) };
+    return { beginnings: once(cuts.map(([begin]) => begin)), endings: once(cuts.map(([, end]) => end).filter(Boolean)), scripts: cases.flatMap(scriptsOf), places, commands: once(places.flatMap(([text, commands]) => commands.map(([from, to]) => text.slice(from, to)))).filter(text => text.length < LONGEST.command) };
   }
   #one(list) { return list[this.#pick(list.length)]; }
   #swap([text, commands], pool) { const [from, to] = this.#one(commands); return text.slice(0, from) + this.#one(pool.commands) + text.slice(to); }
@@ -97,12 +97,14 @@ class CaseJoiner {
     const swapped = this.#swap(this.#one(left.places), right); if (way < 3) return swapped;
     const commands = commandsOf(swapped); return commands.length ? this.#swap([swapped, commands], this.#all) : swapped;
   }
-  // `count` different texts with an X: `first` as they stand, then joined ones that are whole. Too few is an error, never a shorter run.
+  // Each beginning in its plainest form, with a bare X behind it.
+  plain() { return this.#all.beginnings.map(begin => `${begin}X`).filter(isWhole); }
+  // All of `first`, as they stand, then joined texts that are whole and have an X, up to `count`. Too few is an error, never a shorter run.
   draw(count, first = []) {
-    const texts = new Set(first.slice(0, count));
+    const texts = new Set(first);
     for (let tries = 0; texts.size < count; tries += 1) {
       if (tries === count * DRAWS_PER_TEXT) throw new Error(`these cases gave only ${texts.size} different texts of the ${count} to read; ask for fewer with --texts, or add cases`);
-      const text = this.#text(); if (text.length < LONGEST.text && MARK.test(text) && isWhole(text)) texts.add(text);
+      const text = this.#text(); if (text.length < LONGEST.text && hasX(text) && isWhole(text)) texts.add(text);
     }
     return [...texts];
   }
@@ -110,7 +112,7 @@ class CaseJoiner {
 
 // `text` without the runs of words, single words and pairs of brackets or quotes that `isLost` does not need.
 function shrink(text, isLost) {
-  let words = text.match(/\s+|[^\s;|&(){}<>'"]+|[<>]+|./gs); const holds = list => { const shorter = list.join(''); return MARK.test(shorter) && isWhole(shorter) && isLost(shorter); };
+  let words = text.match(/\s+|[^\s;|&(){}<>'"]+|[<>]+|./gs); const holds = list => { const shorter = list.join(''); return hasX(shorter) && isWhole(shorter) && isLost(shorter); };
   const pass = size => { const before = words.length; for (let at = 0; at + size <= words.length;) { const shorter = [...words.slice(0, at), ...words.slice(at + size)]; if (holds(shorter)) words = shorter; else at += 1; } return words.length < before; };
   const unpair = () => {
     for (const [from, opens] of words.entries()) if (/^[({'"]$/.test(opens)) for (let to = from + 1; to < words.length; to += 1) {
@@ -118,9 +120,9 @@ function shrink(text, isLost) {
     }
     return false;
   };
-  for (let size = words.length >> 1; size > 1; size >>= 1) pass(size);
-  while (pass(1) || unpair());
+  // Until nothing more goes, so that a shortened text asked again stays as it is.
+  for (let before = 0; before !== words.length;) { before = words.length; for (let size = before >> 1; size > 1; size >>= 1) pass(size); while (pass(1) || unpair()); }
   return words.join('').trim();
 }
 
-module.exports = Object.freeze({ CaseJoiner, isWhole, readCases, shrink });
+module.exports = Object.freeze({ CaseJoiner, hasX, isWhole, readCases, shrink });

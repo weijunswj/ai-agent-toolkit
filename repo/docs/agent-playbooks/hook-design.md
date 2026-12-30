@@ -58,7 +58,11 @@ Every hook carries both kinds of rows:
 
 CI runs the pack in one job per group of families on Linux and on Windows, each with its own pack budget ([hook pack README](../../tests/hook-pack/README.md#running-it)); the required `validate` check waits for all of them. Sharding changes execution layout only: corpus rows, hosts and expectations stay intact.
 
-A change to a shell reader also runs `node repo/scripts/toolkit-compare-main.cjs` by hand before its first review. It joins the cases of the tests named in `repo/tests/decisions/` into new commands and prints each one `main` stops and the checkout lets through. Give a new form its own case there first. An answer that is meant to be lost goes into the table's `meant` list, with the printed texts and the reason. It samples and proves nothing about a form no case comes near.
+A change to a shell reader also runs `node repo/scripts/toolkit-compare-main.cjs` by hand before its first review; it takes a few minutes. It reads the cases of the tests named in `repo/tests/decisions/`, `main`'s and the checkout's, and new commands joined from them, and asks both sides about each: the closing check for an issue closed, closing words in a pull request and an API call that closes, the merge hold for a session started, a push and a merge. Give a new form its own case there first.
+
+- **Exit 1, lines are open:** a line that begins with `LOST` shows texts `main` stops and the checkout lets through, shortened, with each check and shell that lost them. Fix each. A loss that is meant goes into the table's `meant` list with the printed texts, the checks and shells as printed, and the reason; a line that begins with `MEANT, but not lost` is an entry to take out.
+- **Exit 2, not compared:** the reason stands behind it. A check or shell that only `main` has ends so too, since nothing here answers for it.
+- **Exit 0:** nothing was lost among the texts read. It samples, so a form that no case comes near stays unseen, and a check marked `NOT COMPARED` is new here.
 
 ## Owner Approval
 

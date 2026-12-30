@@ -28,22 +28,22 @@ test('the same seed prints the same lines, whatever the number of workers, and a
   const files = { now: { [READER]: reader(KINDS[0][1]), [CASES]: forms([...FORMS, 'more X']) } };
   const [one, three, other] = [await compare(files, '--workers', '1'), await compare(files, '--workers', '3'), await compare(files, '--seed', '2')];
   assert.equal(one.said, three.said); assert.notEqual(one.said, other.said);
-  assert.match(one.said, /^made-up: main <base>, seed 1, 7 cases on main, 8 here \(1 new\)\n {2}check: 150 texts read, main stops 150, \d+ of them pass here\n/);
+  assert.match(one.said, /^made-up: main <base>, seed 1, 7 cases on main, 8 here \(1 new\), and 1 texts without an X, read as they stand\n {2}check \(shell\): 150 texts read, main stops 149, \d+ of them pass here\n/);
 });
 
 test('a reader that lost nothing passes, and one that became stricter too', async () => {
-  for (const passes of ['false', '/never/.test(text)']) { const { code, said } = await compare({ now: { [READER]: reader(passes) } }); assert.equal(code, 0, said); assert.match(said, /is let through here, but for what is meant/); }
+  for (const passes of ['0', '/never/.test(text)']) { const { code, said } = await compare({ now: { [READER]: reader(passes) } }); assert.equal(code, 0, said); assert.match(said, /is let through here, but for what is meant/); }
   assert.equal((await compare({ before: { [READER]: reader(KINDS[0][1]) }, now: { [READER]: reader() } })).code, 0);
 });
 
-test('a meant entry settles the texts it names and no other under the same word', async () => {
-  const lost = '/loud S/.test(text) || /loud ls; S/.test(text)'; const why = 'loud only prints.';
+test('a meant entry settles the texts it names where it names them, and no other under the same word', async () => {
+  const lost = '/loud S/.test(text) || /loud ls; S/.test(text)'; const why = 'loud only prints.'; const where = ['check: shell'];
   const run = meant => compare({ now: { [READER]: reader(lost), [CASES]: forms([...FORMS, 'loud ls; X']), [TABLE]: table({ meant }) } });
   const before = await run([]); assert.equal(before.code, 1);
   const texts = JSON.parse(/LOST \d+ with loud \([^)]*\): (\[.*?\]), the first/.exec(before.said)[1]); assert.ok(texts.length > 1, before.said);
-  const some = await run([{ texts: [texts[0]], why }]); assert.equal(some.code, 1); assert.match(some.said, /meant, [1-9]\d* settled \(check shell\): .*loud only prints\./); assert.ok(some.said.includes(JSON.stringify(texts[1])) && !/LOST[^\n]*"loud X"/.test(some.said), some.said);
-  const all = await run([{ texts, why }, { texts: ['loud'], why }]); assert.equal(all.code, 0, all.said); assert.match(all.said, /meant, 0 settled \(take this entry out\): \["loud"\]/);
-  for (const entry of [{ texts }, { texts, why: ' - ' }, { texts: [], why }, { why }]) { const { code, said } = await run([entry]); assert.equal(code, 2); assert.match(said, /a meant entry of .*made-up\.cjs needs its texts and a reason/); }
+  const some = await run([{ texts: [texts[0]], where, why }]); assert.equal(some.code, 1); assert.match(some.said, /meant, [1-9]\d* settled \(check: shell\): "loud X": loud only prints\./); assert.ok(some.said.includes(JSON.stringify(texts[1])) && !/LOST[^\n]*"loud X"/.test(some.said), some.said);
+  const all = await run([{ texts, where, why }]); assert.equal(all.code, 0, all.said);
+  for (const entry of [{ texts, where }, { texts, where, why: ' - ' }, { texts: [], where, why }, { where, why }, { texts, why }, { texts, where: [], why }, { texts, where: 'check: shell', why }]) { const { code, said } = await run([entry]); assert.equal(code, 2); assert.match(said, /a meant entry of .*made-up\.cjs needs its texts, where they are lost and a reason/); }
 });
 
 test('a text that only its full length loses is printed as it was read', async () => {
@@ -72,13 +72,13 @@ const BROKEN = [
   ['a table that takes the checker itself to main', { now: { [TABLE]: table({ asks: ['repo/tests/../scripts/reader.cjs'] }) } }, /may take only files of repo\/tests to main, never repo\/tests\/\.\.\/scripts\/reader\.cjs/],
   ['a file among the tables that is none', { now: { 'repo/tests/decisions/notes.md': 'plain words' } }, /repo\/tests\/decisions\/notes\.md is no table: /],
   ['an answer that changes when asked again', { now: { [READER]: "const seen = new Set(); module.exports = text => (seen.has(text) ? 'r' : seen.add(text) && 'p');" } }, /were not the same when asked again/],
-  ['too few cases for the texts', { now: { [CASES]: forms(['a X']) } }, /these cases gave only \d+ different texts of the 150/],
+  ['too few cases for the texts', { before: { [CASES]: forms(['a X']) }, now: { [CASES]: forms(['a X']) } }, /these cases gave only \d+ different texts of the 150/],
   ['no time left', {}, /time ran out after 0\.00001 minutes with \d+ of 150 texts done by the check/, '--minutes', '0.00001'],
   ['a base that is no commit', {}, /DIFF_BASE nowhere is not a commit/, '--base', 'nowhere'],
   ['no texts asked for', {}, /--texts 0 is no option/, '--texts', '0'],
   ['an unknown option', {}, /--quick yes is no option/, '--quick', 'yes'],
 ];
-for (const [name, files, words, ...options] of BROKEN) test(`it is no pass: ${name}`, async () => { const { code, said } = await compare(files, ...options); assert.equal(code, 2, said); assert.match(said, /^(?:made-up: [^\n]*\n)?(?: {2}check: [^\n]*\n)?Not compared: /); assert.match(said, words); });
+for (const [name, files, words, ...options] of BROKEN) test(`it is no pass: ${name}`, async () => { const { code, said } = await compare(files, ...options); assert.equal(code, 2, said); assert.match(said, /^(?:Only [^\n]*\n)*(?:made-up: [^\n]*\n)?(?: {2}check \([^\n]*\n)?Not compared: /); assert.match(said, words); });
 
 test('still refused: an option without a value, below nothing or not whole, and a name every object has', async () => {
   for (const argv of [['--texts'], ['--texts', '-5'], ['--workers', '1.5'], ['--seed', '1e3'], ['--base'], ['constructor', '1'], ['--minutes', 'Infinity'], ['--texts', '5', '--workers']]) {
@@ -88,14 +88,14 @@ test('still refused: an option without a value, below nothing or not whole, and 
 
 test('still read, or refused by name: cases in every form a table can hold', () => {
   const read = list => readCases(`const T = ${list};`, 'f', ['T']);
-  assert.deepEqual(read("{ a: ['X 1', { why: 'no mark', text: `X\n2` }], 'b': 'X 3' }"), ['X 1', 'X\n2', 'X 3']);
+  assert.deepEqual(read("{ a: ['X 1', { why: 'no mark', text: `X\n2` }], 'b': 'X 3' }"), [{ list: 'T', texts: ['X 1', 'no mark', 'X\n2', 'X 3'] }]);
   for (const list of ["['a X', ...more]", "['a X', 'b ' + 'X']", "['a X', , 'b X']", "['a X', 7]", "{ a: 'a X', ...more }", "['a X'].concat(more)", "Object.freeze(['a X'])", "['a X', () => 'b X']"]) assert.throws(() => read(list), /table T, line 1: this entry is computed/, list);
   assert.throws(() => readCases("function f() { const T = ['a X']; }", 'f', ['T']), /f has no table T/);
 });
 
 test('still read: a case that is not whole, longer than a joined text may be, or beyond the number asked for', () => {
   const joiner = () => new CaseJoiner({ cases: FORMS, added: [], seed: 1 }); const odd = ["say 'X", `${'a '.repeat(400)}X`, '(X'];
-  assert.deepEqual(joiner().draw(20, odd).slice(0, 3), odd); assert.deepEqual(joiner().draw(2, odd), odd.slice(0, 2));
+  assert.deepEqual(joiner().draw(20, odd).slice(0, 3), odd); assert.deepEqual(joiner().draw(2, odd), odd);
   assert.throws(() => new CaseJoiner({ cases: ["say 'X"], added: [], seed: 1 }), /no case is a whole command/);
   assert.throws(() => new CaseJoiner({ cases: ['X;'], added: [], seed: 1 }).draw(50, ['X']), /gave only \d+ different texts of the 50/);
 });
@@ -106,7 +106,7 @@ test('still lost once shortened: two faults that need each other, a text that is
 
 test("still an error: a commit that is none, one without the files, a folder that cannot be written, and the caller's own kind", () => {
   const root = repository({}); const dest = path.join(home, 'copy', 'main'); const at = (given = {}) => checkoutAt({ root, commit: 'HEAD', dest, paths: ['repo/scripts'], ...given }); fs.mkdirSync(path.dirname(dest));
-  class Own extends Error {} assert.throws(() => at({ commit: 'nowhere', Unread: Own }), Own); assert.throws(() => at({ paths: ['gone'] }), /it has none of them/); assert.throws(() => at({ root: home }), /Could not read HEAD/);
+  class Own extends Error {} assert.throws(() => at({ commit: 'nowhere', Unread: Own }), Own); assert.throws(() => at({ paths: ['gone'] }), /it has none of gone/); assert.throws(() => at({ root: home }), /Could not read HEAD/);
   fs.writeFileSync(dest, ''); assert.throws(() => at(), /Could not write the files/);
   fs.rmSync(dest); fs.writeFileSync(path.join(root, READER), 'changed'); at(); assert.equal(fs.readFileSync(path.join(dest, READER), 'utf8').replaceAll('\r', ''), reader(), "the commit's file, not the checkout's");
 });
@@ -118,6 +118,16 @@ test('the command line gives its exit code and leaves the checkout as it was', (
   assert.equal(run.status, 1, run.stdout + run.stderr); assert.match(run.stdout, /"loud X"/); assert.equal(status(), before); assert.deepEqual(fs.readdirSync(scratch), []);
 });
 
+test('what a change adds gets half of the pieces, however few its cases are', () => {
+  const old = Array.from({ length: 60 }, (one, at) => `old${at} a; X`); const drawn = new CaseJoiner({ cases: [...old, 'fresh b; X'], added: ['fresh b; X'], seed: 1 }).draw(400);
+  const share = drawn.filter(text => /fresh/.test(text)).length; assert.ok(share > 100, `${share} of 400`);
+});
+
+test('a line stands under the word that explains the most lost texts', async () => {
+  const { said } = await compare({ now: { [READER]: reader('/a[1-4] zed S/.test(text)'), [CASES]: forms([...FORMS, 'a1 zed X', 'a2 zed X', 'a3 zed X', 'a4 zed X']) } });
+  assert.match(said, /LOST \d+ with zed /); assert.match(said, /\n1 line\(s\) open/);
+});
+
 test('joined and shortened texts stay whole', () => {
   for (const text of ["say 'a (b'", '(a; { b; })', 'if a; then b; fi', 'case x in esac', 'a \\( b', "a \"it's\""]) assert.ok(isWhole(text), text);
   for (const text of ["say 'a", '(a', 'a)', '(a; }', 'if a; then b', 'fi', '(if a) fi', 'a \\\\"']) assert.ok(!isWhole(text), text);
@@ -127,7 +137,7 @@ test('joined and shortened texts stay whole', () => {
 
 test('the shell table is read whole here, and both of its checks answer in each setting', () => {
   const shell = require('./decisions/shell.cjs');
-  for (const [file, tables] of Object.entries(shell.cases)) for (const one of tables) assert.ok(readCases(fs.readFileSync(path.join(ROOT, file), 'utf8'), file, [one]).length > 5, `${file} ${one}`);
+  for (const [file, tables] of Object.entries(shell.cases)) for (const one of tables) assert.ok(readCases(fs.readFileSync(path.join(ROOT, file), 'utf8'), file, [one])[0].texts.length > 5, `${file} ${one}`);
   for (const { name, settings, open } of shell.readers) { const ask = open(); assert.equal(ask('X'), 'r'.repeat(settings.length), name); assert.equal(ask('git status'), 'p'.repeat(settings.length), name); }
   for (const one of shell.asks) assert.ok(fs.existsSync(path.join(ROOT, one)), one);
 });
