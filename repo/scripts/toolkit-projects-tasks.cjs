@@ -4,7 +4,7 @@
 // Renders and checks the scheduled task prompts a Claude Projects coordinator runs (the daily
 // check-in, the hourly nudge and the shell around a project's own tasks), and checks the two
 // memory lines Toolkit defines. Read-only: it prints to stdout and never writes a prompt, a task
-// or memory; the --computer plan alone writes one file, its own copy to undo from.
+// or memory.
 // The two Toolkit tasks store a ping: one Toolkit block (TASK-PING) and the params block, nothing
 // else. Each run stamps itself and posts one line, and the coordinator works the task's checklist
 // from the guidebook copy; project additions live in <report_dir>/project-additions.md. A pointer
@@ -40,18 +40,12 @@
 //                                       the upgrade plan for every task read back (JSON): a takeover's,
 //                                       or with --daily the daily check-in's, which asks no unpause
 //                                       question and lists the paused tasks it keeps paused
-//   --upgrade-plan <read-back-file> --computer
-//                                       the same for the scheduled tasks an app runs on this computer: each
-//                                       task's text read from its own file, only the listed outdated
-//                                       guidance changed, and the plan kept in a new file, whose path goes
-//                                       to stderr, with each changed task's text as it was
 //   --upgrade-verify <plan-file> <read-back-file> [--unpaused <id>[,<id>...]]
 //                                       checks the read-back after the swaps against that plan
 //
 // Exit 0 current or printed (a plan with nothing to do, a verified check), 1 needs a change, 2 malformed
 // input or bad arguments.
 const fs = require('node:fs');
-const os = require('node:os');
 const path = require('node:path');
 const { createHash } = require('node:crypto');
 const { FORMAT, bodyDigest, renderBlock, findBlocks, normalizeBody } = require('./toolkit-managed-block.cjs');
@@ -609,14 +603,11 @@ class BindingCheck {
 const READ_BACK_SCHEMA = 'toolkit.projects-task-read-back.v1';
 const PLAN_SCHEMA = 'toolkit.projects-task-plan.v1';
 const TASK_ID = /^trig_[A-Za-z0-9]{1,64}$/;
-const COMPUTER_READ_BACK_SCHEMA = 'toolkit.computer-task-read-back.v1';
-const COMPUTER_TASK_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,199}$/;
 const MAX_TASKS = 50;
 const MAX_PROMPT = 64 * 1024;
-// Where a task's text comes from: copied into a project's read-back (prompt), or, on a computer, read by
-// this script from the task's own file (file, null where the app says it could not be read).
+// What a read-back holds: its schema, the shape of an id, and the key a task's text is under with its
+// check. A host that lists its tasks otherwise passes its own.
 const PROJECT_READ_BACK = Object.freeze({ schema: READ_BACK_SCHEMA, id: TASK_ID, text: 'prompt', reads: value => typeof value === 'string' && value.length <= MAX_PROMPT });
-const COMPUTER_READ_BACK = Object.freeze({ schema: COMPUTER_READ_BACK_SCHEMA, id: COMPUTER_TASK_ID, text: 'file', reads: value => value === null || (plainText(value, 1000) && path.isAbsolute(value)) });
 // A task the plan leaves as it is must read back with the same prompt (line ends aside).
 const promptDigest = prompt => createHash('sha256').update(lfText(prompt)).digest('hex');
 // Control, line-break and hidden (format) characters, and the spaces that look like a plain one: a reader
@@ -700,9 +691,10 @@ class TaskUpgradePlanner {
   // Checks the second read-back, taken after the swaps and the owner's unpauses, against the plan:
   // every planned replacement is the stored prompt, every other prompt is as it was, nothing else moved, and a task is
   // enabled only where it was, or where the owner said to unpause it (`unpaused`, ids).
-  verify(plan, raw, { unpaused = [] } = {}) {
+  // `read` turns the read-back into the tasks; one whose text it could not read has prompt null and why (unread).
+  verify(plan, raw, { unpaused = [], read = readBack } = {}) {
     if (!plan || plan.schema !== PLAN_SCHEMA || !Array.isArray(plan.tasks)) throw new TaskInputError('TASK_PLAN', 'the plan file is not one --upgrade-plan wrote');
-    const after = new Map((plan.mode === 'computer' ? computerTasks(raw) : readBack(raw)).map(task => [task.id, task]));
+    const after = new Map(read(raw).map(task => [task.id, task]));
     const named = new Set(unpaused);
     for (const id of named) if (!plan.unpause || !plan.unpause.ids.includes(id)) throw new TaskInputError('TASK_ARGUMENTS', '--unpaused names only tasks the plan listed as paused');
     const rows = plan.tasks.map(row => {
@@ -727,95 +719,6 @@ class TaskUpgradePlanner {
     for (const [id, task] of after) if (!planned.has(id)) rows.push({ id, name: task.name, verified: false, why: 'it is not in the plan' });
     return { verified: rows.every(row => row.verified), tasks: rows };
   }
-}
-
-// ---- The scheduled tasks an app runs on this computer, at a takeover ----
-//
-// Their texts are the owner's own, so nothing here compares them with a template: a takeover changes only
-// guidance on this closed list, each entry with its reason, and never a task's job, schedule or state. The
-// agent lists the tasks with the app's own tool and gives each one's file; the text is read here, so no
-// long text is copied by hand. The app's own tool writes the replacement (skills/agent-cost-control,
-// references/host-models.md says how), and --upgrade-verify reads every file again.
-
-// The name of the app's message tool has one home, the app's own module.
-const messageTool = () => require('./toolkit-claude-desktop-chat.cjs').CHAT_MESSAGE_TOOL;
-
-// Each entry: what it is, why it is outdated, and read(text): null when the text has none of it,
-// { text } with the corrected text, or { unsure } with why that cannot be told. It changes a text only
-// where that is certain; a text it cannot be certain of is named, with why, and left as it is.
-const OUTDATED_GUIDANCE = Object.freeze([
-  {
-    id: 'message-tool',
-    why: 'the app refuses SendMessage to another chat from a chat a scheduled task started',
-    read(text) {
-      const unsure = why => ({ unsure: `it names SendMessage, but ${why}` });
-      const named = /(?<![\w-])SendMessage(?![\w-])/g;
-      const exact = (text.match(named) || []).length;
-      // Another spelling beside a chat's ID may mean this tool; alone it is some other service's own name.
-      if ((text.match(/SendMessage/gi) || []).length !== exact && (exact || CHAT_ID.test(text))) return unsure('not only by that exact name');
-      if (!text.includes('SendMessage')) return null;
-      if (/send_message/i.test(text)) return unsure('it names send_message too');
-      if (!CHAT_ID.test(text)) return unsure('no chat by its local_ ID');
-      if (/\b(?:sub-?agents?|helpers?|teammates?|agentId|ListAgents)\b|\bagents?\b[^.;\n]*SendMessage|SendMessage[^.;\n]*\bagents?\b/i.test(text)) return unsure('it speaks of agents too, which SendMessage does reach');
-      if (/(?:\b(?:not|never|no longer|cannot|avoid|instead of|rather than|without|except|stop using)\b|n't\b)[^.:;\n]{0,80}SendMessage|SendMessage[^.:;\n]{0,80}(?:\b(?:not|never|cannot|refus\w*|fails?|failed|blocked|unavailable|unless)\b|n't\b)/i.test(text)) return unsure('it also says where that tool is not to be used');
-      if (/\bto\b["'`]?\s*[:=]\s*["'`]?(?!local_|["'`\s])/i.test(text)) return unsure('a "to" names something other than a local_ ID');
-      return { text: text.replace(named, () => messageTool()).replace(/(["'`]?)\bto\1(\s*[:=]\s*["'`]?local_)/g, '$1session_id$1$2') };
-    },
-  },
-]);
-const CHAT_ID = /\blocal_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/;
-
-// A task's text as its file holds it, without the header the app writes above it: { prompt }, or
-// { prompt: null, unread: why }. The file sits in a folder named for its task, so a path given for the
-// wrong task is never read as this one's.
-function taskText(id, file) {
-  const unread = why => ({ prompt: null, unread: `its text could not be read: ${why}` });
-  if (file === null) return unread('the app gave no file for it');
-  if (path.basename(path.dirname(file)) !== id) return unread('the file given is not in a folder named for this task');
-  let text;
-  try { text = lfText(fs.readFileSync(file, 'utf8')); } catch (error) { return unread(`the file gave ${error.code || 'an error'}`); }
-  const header = /^---\n(?:[^\n]*\n)*?---(?:\n|$)/.exec(text);
-  if (text.startsWith('---\n') && !header) return unread('its header has no end');
-  const prompt = (header ? text.slice(header[0].length) : text).trim();
-  if (!prompt) return unread('it holds no text');
-  if (prompt.includes('\ufffd')) return unread('it is not plain UTF-8 text');
-  return prompt.length > MAX_PROMPT ? unread('it is too long') : { prompt };
-}
-
-const computerTasks = raw => readBack(raw, COMPUTER_READ_BACK).map(({ file, ...task }) => ({ ...task, ...taskText(task.id, file) }));
-
-// The plan for this computer's tasks. States: current (none of the listed guidance), outdated (before and
-// replacement), unsure and unread (named, left as they are) and stopped (paused in the app: left alone).
-function computerPlan(raw, version) {
-  const rows = computerTasks(raw).map(({ prompt, unread, ...task }) => {
-    const row = { id: task.id, name: task.name, cron: task.cron, prompt_sha256: prompt === null ? null : promptDigest(prompt), paused: !task.enabled };
-    if (row.paused) return { ...row, state: 'stopped', why: 'it is paused in the app: left as it is' };
-    if (prompt === null) return { ...row, state: 'unread', why: unread };
-    let text = prompt;
-    const changes = [];
-    const doubts = [];
-    for (const entry of OUTDATED_GUIDANCE) {
-      const found = entry.read(text);
-      if (found && found.unsure) doubts.push(found.unsure);
-      else if (found) { text = found.text; changes.push(entry.why); }
-    }
-    if (doubts.length) return { ...row, state: 'unsure', why: `${doubts.join('; ')}: left as it is, name it in the report` };
-    return changes.length ? { ...row, state: 'outdated', why: changes.join('; '), before: prompt, replacement: text } : { ...row, state: 'current' };
-  });
-  return { schema: PLAN_SCHEMA, mode: 'computer', toolkit: version, tasks: rows, unpause: null };
-}
-
-// Keeps the plan, with each changed task's text as it was, in a file of its own that no later run writes
-// over: a second plan, made once the tasks are corrected, holds no earlier text. Read back before it counts.
-function keepPlan(text, { home = os.homedir(), now = new Date() } = {}) {
-  const folder = path.join(home, '.ai-agent-toolkit', 'backups', 'scheduled-tasks');
-  const file = path.join(folder, `${now.toISOString().replace(/[:.]/g, '-')}.json`);
-  try {
-    fs.mkdirSync(folder, { recursive: true });
-    fs.writeFileSync(file, text, { flag: 'wx', mode: 0o600 });
-    if (fs.readFileSync(file, 'utf8') !== text) throw new Error('read back otherwise');
-  } catch { throw new TaskInputError('TASK_COPY', 'the copy to undo from could not be written, so change no task'); }
-  return file;
 }
 
 function parseArgs(args) {
@@ -850,12 +753,8 @@ function parseArgs(args) {
     return { mode: mode.slice(2), kind, file: positional[1], params: options['--params'], projectText: options['--project-text'], session: options['--session'], additions: options['--additions-saved'] };
   }
   if (mode === '--upgrade-plan') {
-    const positional = take(['--memory', '--additions-saved'], ['--daily', '--computer']);
+    const positional = take(['--memory', '--additions-saved'], ['--daily']);
     if (positional.length !== 1) throw new TaskInputError('TASK_ARGUMENTS', 'an upgrade plan takes one read-back file');
-    if (options['--computer']) {
-      if (Object.keys(options).length !== 1) throw new TaskInputError('TASK_ARGUMENTS', '--computer takes no other option: a project memory, its additions and the daily plan belong to a project');
-      return { mode: 'computer-plan', file: positional[0] };
-    }
     if (!options['--memory']) throw new TaskInputError('TASK_ARGUMENTS', 'an upgrade plan needs --memory with the project memory, so a task the owner stopped is never planned as a swap');
     return { mode: 'upgrade-plan', file: positional[0], memory: options['--memory'], additions: options['--additions-saved'], daily: options['--daily'] === true };
   }
@@ -950,11 +849,6 @@ function main(args = process.argv.slice(2)) {
       output = `${JSON.stringify(plan, null, 2)}
 `;
       exitCode = plan.unpause || plan.tasks.some(row => !['current', 'stopped', 'not-toolkit'].includes(row.state)) ? 1 : 0;
-    } else if (options.mode === 'computer-plan') {
-      const plan = computerPlan(readJson(options.file), tasks.version());
-      output = `${JSON.stringify(plan, null, 2)}\n`;
-      process.stderr.write(`Plan and copy to undo from: ${keepPlan(output)}\n`);
-      exitCode = plan.tasks.some(row => !['current', 'stopped'].includes(row.state)) ? 1 : 0;
     } else if (options.mode === 'upgrade-verify') {
       const result = new TaskUpgradePlanner({ tasks }).verify(readJson(options.plan, 'TASK_PLAN'), readJson(options.file), { unpaused: options.unpaused });
       output = `${JSON.stringify(result, null, 2)}
@@ -984,4 +878,4 @@ function main(args = process.argv.slice(2)) {
 }
 
 if (require.main === module) process.exitCode = main();
-module.exports = Object.freeze({ ProjectsTasks, TaskUpgradePlanner, computerPlan, OUTDATED_GUIDANCE, READ_BACK_SCHEMA, COMPUTER_READ_BACK_SCHEMA, PLAN_SCHEMA, KINDS, LEGACY_RAISE, PROJECT_HEADING, KEPT_LABEL, validateParams, taskName, checkTask, checkMemory, BindingCheck, parseArgs, fill });
+module.exports = Object.freeze({ ProjectsTasks, TaskUpgradePlanner, TaskInputError, readBack, readJson, lfText, plainText, promptDigest, MAX_PROMPT, READ_BACK_SCHEMA, PLAN_SCHEMA, KINDS, LEGACY_RAISE, PROJECT_HEADING, KEPT_LABEL, validateParams, taskName, checkTask, checkMemory, BindingCheck, parseArgs, fill });

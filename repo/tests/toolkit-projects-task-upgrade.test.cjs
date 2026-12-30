@@ -285,7 +285,8 @@ test('from the command line the daily plan asks nothing: a paused task alone exi
 
 // ---- The scheduled tasks an app runs on this computer (#2068 row 60) ----
 
-const { computerPlan, COMPUTER_READ_BACK_SCHEMA, OUTDATED_GUIDANCE } = require('../scripts/toolkit-projects-tasks.cjs');
+const { computerPlan, verifyComputer, READ_BACK_SCHEMA: COMPUTER_READ_BACK_SCHEMA, OUTDATED_GUIDANCE } = require('../scripts/toolkit-claude-computer-tasks.cjs');
+const COMPUTER_SCRIPT = path.join(ROOT, 'repo/scripts/toolkit-claude-computer-tasks.cjs');
 const SEND = 'mcp__ccd_session_mgmt__send_message';
 const HOME_CHAT = 'local_11111111-1111-4111-8111-111111111111';
 const OLD_TEXT = `Weekly sweep of the example folder.\n1. List the folder. Never delete anything.\n2. As the very last action, also after an error or a refusal: send exactly one message with the SendMessage tool (load it with ToolSearch "select:SendMessage" if it is deferred). to: "${HOME_CHAT}" (the home chat). message: "sweep finished".`;
@@ -318,10 +319,10 @@ test('a takeover finds the one outdated task on a computer, corrects only its gu
   app.put('watch', NEW_TEXT);
   app.put('water-plants', 'Remind me to water the plants.');
   app.put('old-sweep', OLD_TEXT, { enabled: false });
-  const run = (...args) => spawnSync(process.execPath, [SCRIPT, ...args], { encoding: 'utf8', env: { ...process.env, HOME: app.dir, USERPROFILE: app.dir } });
+  const run = (...args) => spawnSync(process.execPath, [COMPUTER_SCRIPT, ...args], { encoding: 'utf8', env: { ...process.env, HOME: app.dir, USERPROFILE: app.dir } });
   const file = path.join(app.dir, 'read-back.json');
   const save = () => { fs.writeFileSync(file, JSON.stringify(app.back())); return file; };
-  const planned = run('--upgrade-plan', save(), '--computer');
+  const planned = run('plan', save());
   assert.equal(planned.status, 1, planned.stderr);
   const plan = JSON.parse(planned.stdout);
   assert.deepEqual(plan.tasks.map(row => [row.id, row.state]), [['sweep', 'outdated'], ['watch', 'current'], ['water-plants', 'current'], ['old-sweep', 'stopped']]);
@@ -334,26 +335,26 @@ test('a takeover finds the one outdated task on a computer, corrects only its gu
   assert.equal(path.dirname(kept), path.join(app.dir, '.ai-agent-toolkit', 'backups', 'scheduled-tasks'));
   assert.equal(fs.readFileSync(kept, 'utf8'), planned.stdout);
   // Not done yet, then done as the plan says, then done with something else moved.
-  assert.equal(JSON.parse(run('--upgrade-verify', kept, save()).stdout).tasks[0].why, 'its prompt is not the planned replacement');
+  assert.equal(JSON.parse(run('verify', kept, save()).stdout).tasks[0].why, 'its prompt is not the planned replacement');
   app.update('sweep', plan.tasks[0].replacement);
-  const done = run('--upgrade-verify', kept, save());
+  const done = run('verify', kept, save());
   assert.equal(done.status, 0, done.stdout);
-  const again = run('--upgrade-plan', save(), '--computer');
+  const again = run('plan', save());
   assert.equal(again.status, 0, 'nothing is left to correct');
   assert.equal(JSON.parse(fs.readFileSync(kept, 'utf8')).tasks[0].before, OLD_TEXT, 'the second plan left the first copy alone');
   for (const [fields, why] of [[{ cron: '0 8 * * 1' }, 'its schedule changed'], [{ enabled: false }, 'it is paused now'], [{ name: 'Other' }, 'its name changed']]) {
     const was = app.back().tasks[0];
     app.set('sweep', fields);
-    const moved = run('--upgrade-verify', kept, save());
+    const moved = run('verify', kept, save());
     assert.deepEqual([moved.status, JSON.parse(moved.stdout).tasks[0].why], [1, why]);
     app.set('sweep', was);
   }
   app.set('old-sweep', { enabled: true });
-  assert.equal(JSON.parse(run('--upgrade-verify', kept, save()).stdout).tasks[3].why, 'it is no longer paused');
+  assert.equal(JSON.parse(run('verify', kept, save()).stdout).tasks[3].why, 'it is no longer paused');
   app.set('old-sweep', { enabled: false });
   // Undone from the kept copy: the text is what it was.
   app.update('sweep', JSON.parse(fs.readFileSync(kept, 'utf8')).tasks[0].before);
-  assert.equal(JSON.parse(run('--upgrade-plan', save(), '--computer').stdout).tasks[0].before, OLD_TEXT);
+  assert.equal(JSON.parse(run('plan', save()).stdout).tasks[0].before, OLD_TEXT);
 });
 
 test('a task whose text cannot be read is named with its reason, never passed over or taken for another\'s', t => {
@@ -370,7 +371,7 @@ test('a task whose text cannot be read is named with its reason, never passed ov
   const plan = computerPlan(app.back(), '1.2.3');
   const reason = { 'no-file': 'the app gave no file for it', gone: 'the file gave ENOENT', swapped: 'the file given is not in a folder named for this task', half: 'its header has no end', empty: 'it holds no text', long: 'it is too long', bytes: 'it is not plain UTF-8 text' };
   assert.deepEqual(plan.tasks.map(row => [row.id, row.state, row.why]), Object.entries(reason).map(([id, why]) => [id, 'unread', `its text could not be read: ${why}`]));
-  const checked = planner.verify(plan, app.back());
+  const checked = verifyComputer(plan, app.back());
   assert.equal(checked.verified, false);
   assert.ok(checked.tasks.every(row => !row.verified && row.why.startsWith('its text could not be read: ')), 'an unread task never checks as fine');
 });
@@ -386,11 +387,14 @@ test('a computer read-back or option Toolkit cannot read refuses the whole plan,
   ]) assert.throws(() => computerPlan(raw, '1.2.3'), error => error.message === 'TASK_READ_BACK', label);
   const file = path.join(app.dir, 'read-back.json');
   fs.writeFileSync(file, JSON.stringify(app.back()));
-  const run = (home, ...args) => spawnSync(process.execPath, [SCRIPT, ...args], { encoding: 'utf8', env: { ...process.env, HOME: home, USERPROFILE: home } });
-  for (const extra of [['--daily'], ['--memory', file], ['--additions-saved', file]]) assert.equal(run(app.dir, '--upgrade-plan', file, '--computer', ...extra).status, 2, extra[0]);
-  const blocked = run(file, '--upgrade-plan', file, '--computer');
+  const run = (home, ...args) => spawnSync(process.execPath, [COMPUTER_SCRIPT, ...args], { encoding: 'utf8', env: { ...process.env, HOME: home, USERPROFILE: home } });
+  for (const args of [[], ['plan'], ['plan', file, file], ['plan', '--daily'], ['verify', file], ['check', file]]) assert.equal(run(app.dir, ...args).status, 2, args.join(' '));
+  // Neither script takes the other's plan for its own.
+  assert.throws(() => verifyComputer(planner.plan(readBack([]), { memory: MEMORY }), app.back()), /TASK_PLAN/);
+  assert.throws(() => planner.verify(computerPlan(app.back(), '1.2.3'), app.back()), /TASK_READ_BACK/);
+  const blocked = run(file, 'plan', file);
   assert.deepEqual([blocked.status, blocked.stdout], [2, '']);
-  assert.match(blocked.stderr, /Upgrade plan refused \(TASK_COPY\): the copy to undo from could not be written, so change no task\./);
+  assert.match(blocked.stderr, /Scheduled tasks not checked \(TASK_COPY\): the copy to undo from could not be written, so change no task\./);
 });
 
 // Break table: for each place that lets a text through (current) or changes it (outdated), texts that meet
@@ -450,5 +454,5 @@ test('the takeover step and the host\'s own page name the check the script runs'
   assert.match(skill, /\*\*A scheduled run that messages another chat\*\* uses the tool its host lets such a run use/);
   assert.ok(!/SendMessage|send_message|mcp__/.test(skill));
   const host = read('skills/agent-cost-control/references/host-models.md').split('## Scheduled tasks on a computer\n')[1].split('\n## ')[0];
-  for (const words of [SEND, COMPUTER_READ_BACK_SCHEMA, '--upgrade-plan <file> --computer', '--upgrade-verify <kept plan> <second file>', 'with `taskId` and `prompt` alone']) assert.ok(host.includes(words), words);
+  for (const words of [SEND, COMPUTER_READ_BACK_SCHEMA, 'toolkit-claude-computer-tasks.cjs plan <file>', '`verify <kept plan> <second file>`', 'with `taskId` and `prompt` alone']) assert.ok(host.includes(words), words);
 });

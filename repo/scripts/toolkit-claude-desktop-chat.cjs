@@ -2,7 +2,7 @@
 
 // The Claude desktop app's own record of a chat, read for Claude Code's hooks only (no Codex entry
 // loads this file) and, for the name of the app's message tool alone, by a takeover's check of this
-// computer's scheduled tasks (toolkit-projects-tasks.cjs). Five readers, and the turn-end entry that asks
+// computer's scheduled tasks (toolkit-claude-computer-tasks.cjs). Five readers, and the turn-end entry that asks
 // for the waiter (waiterOwed):
 //
 //   - startedBySession says whether another session (a side session) or a scheduled task started this
@@ -239,7 +239,7 @@ function recordStartedBy(record, chat) {
 // In a chat nobody opened, the app refuses SendMessage to another chat and names its own send_message
 // tool ("SendMessage cannot reach another session from a session nobody opened in this app; use the
 // send_message tool for that. Messages to this session's own agents still work.", 30 December 2026).
-// Remove the line, and the entry in toolkit-projects-tasks.cjs that uses the tool's name, once the app
+// Remove the line, and the entry in toolkit-claude-computer-tasks.cjs that uses the tool's name, once the app
 // lets SendMessage through there.
 const CHAT_MESSAGE_TOOL = 'mcp__ccd_session_mgmt__send_message';
 const SCHEDULED_CHAT_LINE = `A scheduled task started this chat. To message another chat, where the task asks it, use ${CHAT_MESSAGE_TOOL} (session_id: that chat's local_ ID; load it with ToolSearch first if it is deferred). In a chat nobody opened the app refuses SendMessage to another chat; it still reaches your own agents.`;
