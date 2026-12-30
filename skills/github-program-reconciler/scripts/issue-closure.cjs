@@ -734,4 +734,4 @@ class IssueClosureGuard {
     } catch (error) { return error?.ownTime ? unknown(`${error.message} Retry the same command.`, { complete: true }) : unknown(`PR metadata or commits could not be read completely. ${error.message} Retry with a current explicit PR and head.`); }
   }
 }
-module.exports = { BOARDED, revertsOf, PROGRAMME_GRAPH_HEADER, PR_GRAPH_HEADER, closingReferences, unprovedClosing, owedUat, ownerTestResult, ownerTestSettled, SETTLED_UAT, uatSettles, mergeTrainRows, mergeTrainMembers, mainCheckMayStart, patchChanges, trainCarried, TRAIN_MERGE_WINDOW_MS, IssueClosureGuard };
+module.exports = { BOARDED, revertsOf, PROGRAMME_GRAPH_HEADER, PR_GRAPH_HEADER, closingReferences, unprovedClosing, owedUat, ownerTestRecord, ownerTestResult, ownerTestSettled, SETTLED_UAT, uatSettles, mergeTrainRows, mergeTrainMembers, mainCheckMayStart, patchChanges, trainCarried, TRAIN_MERGE_WINDOW_MS, IssueClosureGuard };

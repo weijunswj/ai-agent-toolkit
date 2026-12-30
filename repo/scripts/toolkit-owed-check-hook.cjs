@@ -102,6 +102,10 @@
 //   a task whose every prerequisite cleared is named to start when a free lane comes to it, before the next sweep
 //   raises UNBLOCKED. The failure it prevents: a task freed between sweeps sat for up to a
 //   sweep while lanes idled.
+// - rows that wait on a person, a reply or a live step (#1808 row 392), in a controller's session: an owner record or the
+//   result of the owner's test posted on their task since they were last checked, read live in one GraphQL request
+//   (recordedRead), the last within the same deadline as the prerequisites. No other check reads it before the next sweep, and such a
+//   row came back only a day after its last check.
 // - free lanes (#1467), in a controller's session, from the same live landing read and the attention
 //   cache's builds and next picks, in the order they are taken: one per free lane, leaving out a task whose own
 //   ready pull request waits to land (toolkit-owed-landing-items.cjs freeSlots). A task a governance row waits
@@ -184,7 +188,7 @@ const { LANES_UNREAD, aside, freeSlots, lanesNotHeld, movedHeads, nextBuilds, on
 const waitingLaunches = () => require('./toolkit-claude-waiting-launches.cjs');
 const gateStarts = () => require('../../skills/github-program-reconciler/scripts/programme-gate-starts.cjs');
 const takeoverChat = require('./toolkit-owed-check-takeover.cjs');
-const { LiveGate, closedRead, landingRead, notesRead, parentRecheck, unblockRead, unblockedStep } = require('./toolkit-owed-live-reads.cjs');
+const { LiveGate, closedRead, landingRead, notesRead, parentRecheck, recordedRead, unblockRead, unblockedStep } = require('./toolkit-owed-live-reads.cjs');
 const { givenWork, recordedWork, workNamed } = require('./toolkit-owed-builds.cjs');
 const { backgroundAssign, beingAssigned, controllerRuns } = require('./toolkit-controller-runs.cjs');
 const { NEXT_GATE, NEW_HEAD, assignmentId, commitsIn, firstClosing, launchPrs, messagePrs, noWork, readyLine, reports, taskOf } = require('./toolkit-owed-ready-line.cjs');
@@ -980,10 +984,7 @@ function owedList({ root, repository, transcript, cache, cacheModule, refreshing
     || recordedWork(transcript, recorded).launches.some(launch => launch.gate === 'G2' && taskOf(launch.assignment) === entry.issue && since(launch.at, entry)) || cover.task(entry.issue);
   // Tasks freed since the last sweep, read live: only in a controller's session (INT-TK421-1529).
   const freed = controller ? unblockRead({ root, cache, env, deps, cover, gate }) : { items: [], notes: [], info: [] };
-  items.push(...freed.items);
-  unread.addAll(freed.notes);
-  for (const text of freed.info) unread.info(text);
-  if (freed.failed) unread.live(freed.failed.what, freed.failed);
+  items.push(...unread.took(freed));
   if (desktop) require('./toolkit-owed-checks-done.cjs').addTo({ items, unread }, { repository, transcript, side, env, deps, gate }, pending => (results.working.length ? [] : waiterOwed(pending, tasks, 'whose checks have not finished')));
   const fallback = entry => (entry.code === 'PR_HEAD_MOVED' && landing.failed && !reviewed(entry)) || (entry.code === 'UNBLOCKED' && freed.failed && !cover.task(entry.issue));
   const findings = { cache, cacheModule, live, nowMs, full: lanes.full, working, fallback };
@@ -1022,7 +1023,9 @@ function owedList({ root, repository, transcript, cache, cacheModule, refreshing
   if (controller) items.push(...unsavedBuilds({ root, repository, recorded, cache, deps, gate, unread }));
   const kept = controller ? notesOwed({ root, env, deps, gate, unread, kept: notes, nowMs, repository }) : { items: [], notes };
   items.push(...kept.items);
-  return { items, unread, notes: kept.notes, findings, command, landing: new (require('./toolkit-landing-commands.cjs').LandingCommands)(deps.home ? { userHome: deps.home } : {}), waiting: waitingRead.entries, ended: waitingRead.ended,
+  // The rows a record posted on their task since the last look may settle (#1808 row 392), only there too: the caller asks last.
+  const records = () => (controller ? recordedRead({ root, cache, env, deps, gate, nowMs }) : {});
+  return { items, unread, records, notes: kept.notes, findings, command, landing: new (require('./toolkit-landing-commands.cjs').LandingCommands)(deps.home ? { userHome: deps.home } : {}), waiting: waitingRead.entries, ended: waitingRead.ended,
     automated: (transcript?.turns || []).at(-1)?.starts === false, turned: Boolean(transcript?.turns?.length) };
 }
 
@@ -1091,6 +1094,7 @@ const SECTIONS = Object.freeze({
   waitmiss: { title: 'Owner turn ended without the waiting session starts', step: () => `Start each first at the owner's next message, before any other tool call, with its same title and brief (${waitingLaunches().listCommand()} prints them); the prompt hook lists them at the top of that turn. Never retry it in this turn: a start after this stop may be refused because of the stop. While starts wait keep chained background work short: an owner message sent into a running turn opens no turn. Drop one no longer wanted (the same list says how). It is not the owner's step: keep it off the Needs you list: the owner owes no go-ahead for it.` },
   declined: { title: 'Work that waits on a start the owner said no to', step: () => waitingLaunches().HELD_STEPS.declined },
   unblocked: { title: 'Tasks whose prerequisites cleared since the last sweep (read live from GitHub)', step: unblockedStep },
+  recorded: { title: 'Rows whose answer may be there: a record was posted on their task (read live from GitHub)', step: command => `Each named row waited on a person, a reply or a live step. Read the record on its task, then settle the row this turn: tick it (${command('row-write --issue <n> --tick <words>')}), reword it, or, where it still waits, confirm it (${command('row-write --issue <n> --confirm <rows> --waits <person|reply|live> --reason <why>')}).` },
   landing: { title: 'Ready pull requests left waiting (read live from GitHub)', step: (command, rows, landing) => landing.landingRule(rows.find(row => row.red)?.red, rows.some(row => row.apart)) },
   reviewcap: { title: 'G2 findings with no row, or verdicts that cannot land (round cap, read live from GitHub)', step: () => 'For each finding with no row, add the DONE WHEN row on the named task page this turn, its text starting `**PR <n> G2 <id> (` (one row may name several ids, `L1 and L2`; a delta review writes `G2d`), so the pull request lands; for a `then=text` Low, fix the pull request body or wording first and tick its row. Never send these findings back to the builder for a fix round. For a verdict that cannot land, ask its reviewer to post it again with `Lows:`, `Mediums:` and one `Finding:` line per finding, each Low marked `then=row|fix|text`.' },
   agentuat: { title: 'Landed tasks whose agent UAT has not started', step: command => `Start each now in its own lane, in parallel with the gate lane, with the line Agent UAT: #<n> at <its head> in its brief, then record its start: ${command('update --issue <n> --patch <file>')} with private.agent_uat { "state": "STARTED", "at_head": "<its head>", "evidence": "<where it runs>" }. A landing is not done until each start is recorded.` },
@@ -1436,8 +1440,10 @@ function owedCheck(input, deps = {}) {
   // A stop that would show findings or closes from the cache reads them live once first (S5): entries answered since
   // the cache was written drop, and the stop is decided again on what is left. A read that fails keeps the cached
   // entries.
-  let rechecked = false;
-  if (judged.decision.list && judged.items.some(item => ['findings', 'close', takeoverChat.ID].includes(item.section) || item.every && item.restates)) {
+  let rechecked = false, reread = false;
+  const recheck = () => {
+    if (reread || !(judged.decision.list && judged.items.some(item => ['findings', 'close', takeoverChat.ID].includes(item.section) || item.every && item.restates))) return;
+    reread = true;
     const fresh = parentRecheck({ root, env, deps, gate });
     if (fresh?.failed) unread.live(fresh.failed.what, fresh.failed);
     else if (fresh) {
@@ -1451,6 +1457,13 @@ function owedCheck(input, deps = {}) {
       }
     }
     judged = judge();
+  };
+  recheck();
+  // The heaviest live read comes last, so that no other loses its time to it (PR 2472 G2 L2).
+  if (owed.records) {
+    owed.items.push(...unread.took(owed.records()));
+    judged = judge();
+    recheck();
   }
   // Past NET_LIMIT open net findings the cache keeps the most actionable and newest (programme-state.cjs
   // cacheNet: work-queue and new findings first); a live read lists them all.

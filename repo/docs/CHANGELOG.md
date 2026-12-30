@@ -1,5 +1,30 @@
 # Toolkit Changelog
 
+## 3.358.3
+
+### Fixed
+
+- **Fewer harmless commands stopped near a moved folder:** the check that keeps agents out of Toolkit's own folder now lets a line run that moves to a value it sets once with a path behind it (`S=/work; cd "$S/sub"; cat "$J"`), or to each folder of a plain loop, also where another word of it holds a value that nobody knows. Such a word still stops the line where it, or a value of the line, starts in a folder that leads to Toolkit's, or shows that it may lead back.
+- **Text saved to a file:** a line that saves shell text to a file is no longer stopped for a `cp`, a `cut` or a `node check.cjs` beside it. It still is where the text comes from a here-document and something in the line may run it.
+- **Steps up before a loop:** `cd ../..` in front of a loop that does not move counts once, by the folder it leads to.
+- **A move read as a longer name:** `cd "$X"link` was read as a move to the value of `Xlink` where the line sets that name too, so a move into Toolkit's folder could run. It is refused now.
+
+## 3.358.2
+
+### Fixed
+
+- **An answered finding comes back while the work still waits.** `programme.cjs dispose` used to end a finding for good, so an answer that said "once the pull request is in" outlived the pull request. It now comes back once: when the pull request, row, release, owner word or day its reason opens with (`pr #<n>: <why>`, `until 2027-01-15: <why>`) is there or can never come, and after 30 days at the latest; otherwise after a day where work waits and after 30 days for an untidy page. Eleven codes, such as `RETURN_CAPTURED` and `PASS_STOPPED`, come back only with a new report and have no such limit. Answers about finished work stay until a new close or merge, and one by an owner decision until that decision is replaced. The command says when (`comes_back`), and refuses an event that is there already or never comes, a whole task, and the finding's own task or pull request. Answers given before this release that no longer hold are listed once.
+- **A wait on a whole task is ended by a decision, not by words.** `BLOCKER_WHOLE_TASK` is disposed only with an owner decision that names each task waited on; its message now says to add a row where the awaited step has none, with both commands. A page that could not be read no longer hides another task that keeps gaining rows.
+- **A record brings the rows that wait for it back at once.** A row confirmed as waiting on a person, a reply or a live step came back a day after its last check, though the owner's decision or test result was there. It is now named at the turn end in which that record was posted and in the next refresh, also behind an acknowledgement and for rows set with the `rows` command.
+- **Only a real owner record ends a wait for the owner.** It counts by its own line, `<record ID> OWNER-DECISION: <text>` or `<record ID> (OWNER-DECISION)`, first in the comment or first under its topic, with the programme's ID or the task's own. A topic with a colon no longer hides it, and a question, a quote, a review or a withdrawal that only names one no longer counts.
+- **`ATTENTION_FULL` takes no dispose.** Once disposed it never came back, so a full list could go unseen.
+
+## 3.358.1
+
+### Fixed
+
+- **Hook scope check, long lines:** a script with a class behind a chain of 200,000 characters is read in under a second. It took 3 to 35 seconds, as each method in the class read the whole chain again. What the check finds in a script is unchanged.
+
 ## 3.358.0
 
 ### Added

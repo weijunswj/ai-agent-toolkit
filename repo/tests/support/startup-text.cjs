@@ -20,6 +20,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const childProcess = require('node:child_process');
+const { parseScript } = require('./pinned-parser.cjs');
 
 const ROOT = path.resolve(__dirname, '..', '..', '..');
 const SCRIPTS = path.join(ROOT, 'repo', 'scripts');
@@ -177,11 +178,10 @@ const SCANNED = Object.freeze([
 // string that starts with a value (a template that opens with ${}) is not found.
 const PRINTS = Object.freeze(['console.log', 'say.log', 'say.json']);
 function sentLines() {
-  const acorn = require('acorn');
   const found = [];
   for (const { file, names = [], prints = false } of SCANNED) {
     const source = fs.readFileSync(path.join(SCRIPTS, file), 'utf8').replace(/\r\n/g, '\n');
-    const tree = acorn.parse(source, { ecmaVersion: 'latest', sourceType: 'script', allowHashBang: true, allowReturnOutsideFunction: true });
+    const { tree } = parseScript(`repo/scripts/${file}`, source);
     const code = node => source.slice(node.start, node.end);
     const owner = parents => {
       const fn = [...parents].reverse().find(node => node.type === 'FunctionDeclaration' || node.type === 'MethodDefinition');

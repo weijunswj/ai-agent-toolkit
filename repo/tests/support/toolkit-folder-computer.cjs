@@ -63,7 +63,7 @@ function computer(t) {
     powershell: (cwd, command) => ask({ cwd, tool_name: 'PowerShell', tool_input: { command } }, 'claude'),
     codex: (cwd, command) => ask({ cwd: os.tmpdir(), tool_name: 'exec_command', tool_input: { cmd: command, workdir: cwd } }, 'codex'),
   };
-  const starts = { checkout, work, home };
+  const starts = { checkout, work, home, deep: path.join(work, 'clean', 'again') };
   return { run: ([, tool, from, command]) => tools[tool](starts[from], filled(command)) };
 }
 

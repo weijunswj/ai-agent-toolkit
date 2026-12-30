@@ -54,9 +54,11 @@ const READERS = {
   'projects-cloud': { loads: [sibling('transcript-head')] },
 };
 const readerSource = name => readFileSync(join(__dirname, '..', 'scripts', `toolkit-${name}.cjs`), 'utf8');
+// What a reader reaches, its code as it is or changed.
+const reached = (name, code = readerSource(name)) => beyond(code, { ...READERS[name], file: `repo/scripts/toolkit-${name}.cjs` });
 
 test('the readers of a typed approval write nothing, start nothing and ask no network', () => {
-  for (const [name, allowed] of Object.entries(READERS)) assert.deepEqual(beyond(readerSource(name), allowed), [], name);
+  for (const name of Object.keys(READERS)) assert.deepEqual(reached(name), [], name);
 });
 
 // #1807 row 185. The first two passed the check that listed the bad names.
@@ -99,11 +101,11 @@ const PLANTS = {
   'a real name hidden by its own': 'function planted(process) { return process; }',
 };
 test('red-first (#1807 row 185): a write, a program start or a network call planted in any of those readers is found, by any name', () => {
-  const missed = Object.entries(READERS).flatMap(([name, allowed]) => Object.entries(PLANTS)
-    .filter(([, code]) => !beyond(`${readerSource(name)}\n${code}\n`, allowed).length).map(([form]) => `${name}: ${form}`));
+  const missed = Object.keys(READERS).flatMap(name => Object.entries(PLANTS)
+    .filter(([, code]) => !reached(name, `${readerSource(name)}\n${code}\n`).length).map(([form]) => `${name}: ${form}`));
   assert.deepEqual(missed, []);
   // Outside strict mode `this` in a plain function is globalThis.
-  const loose = Object.entries(READERS).filter(([name, allowed]) => !beyond(`${readerSource(name).replace("'use strict';", '')}\nfunction planted() { return this; }\n`, allowed).length);
+  const loose = Object.keys(READERS).filter(name => !reached(name, `${readerSource(name).replace("'use strict';", '')}\nfunction planted() { return this; }\n`).length);
   assert.deepEqual(loose, []);
 });
 
