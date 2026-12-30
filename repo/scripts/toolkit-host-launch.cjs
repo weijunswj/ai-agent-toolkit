@@ -21,7 +21,7 @@ function hostProgram(word) {
 // The programs that only show or name what stands in a place, and a word the reader gives for a document or a substitution.
 const ONLY_READS = /^(?:cat|head|tail|ls|stat|file|wc|grep|cut|sort|tr|od|test|\[|readlink|realpath|echo|printf|cd|pushd|popd|pwd|true|:|__subst__)$/;
 const PATTERN_FIRST = /^(?:grep|sed|g?awk)$/; // reads its first word, or the one behind -e, as a pattern
-const READ_FILE = /(?:(?:\b(?:done|fi|esac)|[)}])(?:[ \t]*\d*<[ \t]*|[ \t]+)|\bxargs\b[^|;&\n]{0,200}?\s(?:-a[ \t]*|--arg-file[= ]))([^\s<>;|&()]+)/g;
+const READ_FILE = /(?:(?:\b(?:done|fi|esac)|[)}])[ \t]*\d*<[ \t]*|\b(?:done|fi|esac)[ \t]+|\bxargs\b[^|;&\n]{0,200}?\s(?:-a[ \t]*|--arg-file[= ]))([^\s<>;|&()]+)/g;
 // A place is written plainly only as an argument the reader shows. Held by a value or a loop's list that a shell uses, or standing as the program
 // itself, a place that gives input is refused under its plain names too.
 const VALUE = /^(\w+)=(.*)$/s; const LOOP_LIST = /\b(?:for|select)[ \t]+(\w+)[ \t]+in[ \t]+([^;\n]*)/g;
