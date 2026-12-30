@@ -17,8 +17,8 @@
 //   - a here-document is text where python or node is given it, or `cat` saves it. What may then run is by the names of
 //     the files the line writes (LAST): behind a script what starts no program its words name, behind a note git and gh
 //     too, behind code any python and node;
-//   - a move is to a folder that is known;
-//   - in a line that moves by such a value or saves a text, a word that is not known in any other command counts as it does on a line with its folders typed out: what is
+//   - a move is to a folder that is known, and one of steps up alone is judged by where it leads, not once more from there;
+//   - a word that is not known, in any other command, counts as it does on a line with its folders typed out: what is
 //     certain of it leads away from Toolkit's folder, and nothing in the line shows that it may lead back (mayLeadBack).
 // Not covered, as in the rest of the folder guard: code inside other programs and in files.
 
@@ -37,6 +37,8 @@ const TOP_FOLDER = /(?<=["=\s])\$\(git rev-parse --show-toplevel(?: 2> ?\/dev\/n
 const TOP = 'TOOLKIT_TOP_FOLDER';
 // A name with a quoted or escaped piece right behind it.
 const GLUED = /\$(\w+)["'\\]+(\w+)/g;
+// A move of steps up alone. It is judged by the folder it leads to, not once more from there.
+const STEPS_UP = /^cd[ \t]+(?:\.\.\/)*\.\.\/?[ \t]*$/;
 // A blank that bash does not take as one, so it is part of a word there (a form feed, a carriage return, a wide space).
 const ODD_BLANK = /[^\S \t\n]/;
 // One output joined to another (`2>&1`), which the folder guard's reader parts at the `&`. It stands by itself: what is
@@ -97,9 +99,7 @@ class SpelledLine {
   // Whether a block's output goes on to another command or a file, and whether a group's may.
   #blockOut = false;
   #onward = false;
-  // Whether a move reads a value that the line sets, whether a command that is no move holds a word that is not known, and
-  // whether a word or a value of the line may lead back.
-  #valued = false;
+  // Whether a command that is no move holds a word that is not known, and whether a word or a value of the line may lead back.
   #unsure = false;
   #doubted = false;
 
@@ -143,7 +143,7 @@ class SpelledLine {
     const line = new SpelledLine(text, opened.map(({ from, body }) => given.slice(from, body)), cwd);
     // What python or node is given may write files of its own.
     if (takers.some(({ words }) => words[0].text !== 'cat')) line.#saved.add('code');
-    if (!line.#all(partsOf(text), targetOf, top) || (opened.length && !line.#keepsSaved()) || (line.#unsure && (line.#doubted || !(line.#valued || opened.length)))) return null;
+    if (!line.#all(partsOf(text), targetOf, top) || (opened.length && !line.#keepsSaved()) || (line.#unsure && line.#doubted)) return null;
     line.text = line.#filled(text);
     return line;
   }
@@ -280,7 +280,7 @@ class SpelledLine {
       ways = ways.flatMap(before => (readings[at] ?? [null]).map(text => [...before, { ...word, ...(text === null ? { known: false, source: word.text, unsure: true } : wordOf(text, word.open)), vars: false }]));
       if (ways.length > MOST_READINGS) return false;
     }
-    for (const words of ways) this.words.push(...[...(prints ? [] : places(words.slice(-own.length).filter(word => !word.fd && !word.target))), ...words.filter(word => word.target)].filter(word => !word.unsure));
+    for (const words of ways) this.words.push(...[...(prints || STEPS_UP.test(text) ? [] : places(words.slice(-own.length).filter(word => !word.fd && !word.target))), ...words.filter(word => word.target)].filter(word => !word.unsure));
     return this.#move(part, ways, targetOf);
   }
 
@@ -289,7 +289,6 @@ class SpelledLine {
     if (targets.every(target => target === null)) return true;
     if (targets.some(target => typeof target !== 'string' || /^[-+]/.test(target)) || part.words.some(word => word.open) || this.#mixes(part)) return false;
     this.targets.push([...new Set(targets)]);
-    this.#valued ||= part.words.some(word => word.vars);
     // The first command of a `( ... )` starts from the folder outside it each time.
     this.again ||= this.#loops.length > 0 && this.text[part.at - 1] !== '(';
     return true;
