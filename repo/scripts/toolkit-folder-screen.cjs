@@ -6,8 +6,8 @@
 //
 // The rule:
 //   1. A command that names Toolkit's saved files is refused.
-//   2. One that names the folder itself, or cuts its name off (`.ai*`), runs only if that command just lists names (LOOK, FILTER)
-//      and nothing in the line can take over what it shows (TAKES_OVER).
+//   2. One that names the folder itself, or cuts its name off (`.ai*`), runs only if the whole line has a shape that is known to be
+//      harmless (onlyShows): plain commands, of which that one just lists names (LOOK, FILTER) on the screen.
 //   3. One that names another part of the folder runs, unless the path or a later step climbs back up to the folder itself.
 //   4. One that starts in Toolkit's copy of its code runs, unless a step climbs up to the folder itself.
 //   5. One that starts anywhere else in the folder runs only if all of it stands on the short written list (insideOnly), and in
@@ -46,18 +46,20 @@ const NAMES = /\.ai-agent-toolkit(?![\w-]|\.\w)|(?<!\w)\.ai(?:-(?:a(?:g(?:e(?:n(
 // cut short (`--outp`), joined to other letters (`-ao`), or in a value or a set of options that this file does not read.
 const LOOK = /^(?:ls|dir|find|stat|du|tree|test|\[|pwd|echo|printf|true|which|get-childitem|gci|test-path)(?=\s|$)/i;
 const FILTER = /^(?:head|tail|wc|cut|uniq|tr|grep|sort|select-object|select-string)(?=\s|$)/i;
-const DOES_MORE = /\s-(?:delete|exec|execdir|ok|okdir|fprint\w*|fls|o|-o(?:u(?:t(?:p(?:ut?)?)?)?)?|-com[a-z-]*|ov|outv\w*|pv|pi\w*)(?![\w-])|^printf\s+-v|^(?:sort|tree)\s(?:.*\s)?-[a-z]*o|^(?:find|tree|sort|uniq|printf)\s[^$]*\$|\s@\w|^uniq\s(?:.*\s)?(?!-|\d+(?:\s|$))\S/is;
+const DOES_MORE = /\s-(?:delete|exec|execdir|ok|okdir|fprint\w*|fls|o|-o(?:u(?:t(?:p(?:ut?)?)?)?)?|-com[a-z-]*|ov|outv\w*|pv|pi\w*)(?![\w-])|^printf\s+-v|^sort\s(?:.*\s)?-[a-z]*o|^tree\s(?:.*\s)?-[a-z]*[or]|^(?:find|tree|sort|uniq|printf)\s[^$]*\$|\s@\w|^uniq\s(?:.*\s)?(?!-|\d+(?:\s|$))\S/is;
 const TO_NOWHERE = /\d?>{1,2} *(?:\/dev\/null|\$null|&\d)(?![\w.\/-])/g;
-// What can take over what a look shows, or give its name another meaning. With one of these the whole line must be looks.
-const TAKES_OVER = /`|\$\(|[<>]\(|(?:^|[\n;&|(]) *[({]|\(\s*\)|\b(?:do|then|else|function|foreach(?:-object)?)\b|\$\{?_|!\$|\balias:|(?:^|[\n;&|]) *(?:(?:builtin|command) +)*(?:exec +[^\s<>]*[<>]|(?:alias|set-alias|new-alias|import-alias|sal|nal|ipal|hash|trap|filter)\b)/i;
-// Text whose quotes this file does not read (a here-document, `$'...'`, a PowerShell here-string): the whole line must be looks too.
-const UNREAD_QUOTES = /<<|<#|\$'|@["']/;
+// The other programs that may stand in a line with such a look (a command of the shell itself could move the shell's output, keep
+// what was shown or give a name another meaning), a value that a line sets for itself, and the values it may use beside those.
+const BESIDE = /^(?:cd|git|gh|node|npm|npx|python3?|cat|sed|awk|cut|diff|jq|rg|env|where|date|df|sleep|timeout|basename|dirname|realpath|readlink|base64|sha\d*sum|mkdir|touch|cp|mv|rm|tar|get-content|get-item|write-output|remove-item|copy-item)$/i;
+const SETS = /^([a-z]{1,2})=\S*$/i;
+const VALUES = /^(?:home|pwd|user|userprofile|temp|tmp|path|appdata|localappdata|null|claude_\w+|codex_\w+)$/i;
 // A command that goes to a folder or makes a link to one, an option that names the folder a program works in, a command that
 // keeps a path for later, and a line that can do a step again.
 const GOES = /(?:^|[/.:])(?:cd|chdir|pushd|set-location|sl|push-location|setcurrentdirectory|ln|mklink|new-item|ni)$/i;
 const WORKS_IN = /^-(?:\w*C(?=$|[~/.$]|[A-Za-z]:)|-?[\w-]*(?:[Cc]wd|[Dd]ir|[Dd]irectory|prefix|tree|root|folder)(?=$|=))/;
 const KEEPS = /=|^(?:for|foreach|read|set)\b/i;
 const LAST_WORD = /\$\{?_(?!\w)/;
+const VALUE = /[$%]|\{\}/;
 const REPEATS = /\b(?:for|while|until|select(?!-)|foreach|function|do)\b/i;
 const REPEATED = /\bdone\b|\{/;
 const CALLS = /\(\s*\)|[%=]\s*\{/;
@@ -68,14 +70,32 @@ const LISTED = [/^cd [\w-][\w.-]*(?:\/[\w.-]+)*$/, /^git -C [\w-][\w.-]*(?:\/[\w
   /^node (?:current|source\/ai-agent-toolkit)\/(?:repo\/scripts|skills\/[\w-]+\/scripts)\/[\w-]+\.cjs(?=\s|$)/];
 
 // How a shell writes quoted text, an escaped sign, a comment and a quote sign left over, and the signs that part commands outside those.
-const BASH = { parts: /"[^"\\]*(?:\\[\s\S][^"\\]*)*"|'[^']*'|\\[\s\S]|(?<=^|[\s;&|()])#[^\n]*|["']/g, signs: /[\n\r;&|`]/g };
-const POWERSHELL = { parts: /"[^"`]*(?:`[\s\S][^"`]*)*"|'[^']*'|`[\s\S]|(?<=^|[\s;&|()])#[^\n]*|["']/g, signs: /[\n\r;&|]/g };
-// One reading of a line: `text`, where a sign in quotes parts no commands (it becomes a blank, U+00A0, that parts words only),
-// `flat`, where it does, and whether its quotes could not be read.
-function reading(raw, { parts, signs }, plain) {
-  let unread = UNREAD_QUOTES.test(raw);
-  const held = raw.replace(parts, part => { if (part === '"' || part === "'") unread = true; return part.replace(signs, '\u00a0'); });
-  return { text: plain(held), flat: plain(raw), unread };
+const BASH = { escape: /\\[\s\S]/g, parts: /"[^"\\]*(?:\\[\s\S][^"\\]*)*"|'[^']*'|\\[\s\S]|(?<=^|[\s;&|()])#[^\n]*|["']/g, signs: /[\n\r;&|`]/g };
+const POWERSHELL = { escape: /`[\s\S]/g, parts: /"[^"`]*(?:`[\s\S][^"`]*)*"|'[^']*'|`[\s\S]|(?<=^|[\s;&|()])#[^\n]*|["']/g, signs: /[\n\r;&|]/g };
+// One reading of a line: `text`, where a sign in quotes parts no commands (it becomes a blank, U+00A0, that parts words only, and a
+// blank one that joins the parts of a path, U+2002), `flat`, where it does, `apart`, where a quote parts words too (`r'..'`), and
+// `shape` (shapeOf).
+function reading(raw, shell, plain) {
+  const held = raw.replace(shell.parts, part => part.replace(shell.signs, '\u00a0').replace(/(?!^)[ \t]/g, '\u2002'));
+  return { text: plain(held), flat: plain(raw), apart: plain(held.replace(/["']/g, ' ')), shape: () => shapeOf(raw, shell) };
+}
+// The line with what stands in quotes, behind an escape or in a comment as plain letters and blanks, or null where a sign is left that
+// this file does not know: an open quote, a group, a substitution, or a value that VALUES does not hold and the line does not set.
+function shapeOf(raw, { parts, escape }) {
+  let known = true;
+  const letters = part => part.replace(/[^\w.\/\\:~=*?[\]$-]/g, ' ');
+  const text = raw.replace(parts, part => {
+    if (part[0] === '#') return '';
+    if (part.length === 1) { known = false; return ''; }
+    if (part[0] === "'") return letters(part.replace(/\$/g, ' ')).trim() || 'x';
+    if (part[0] !== '"') return letters(part[1]);
+    const inside = part.slice(1, -1).replace(escape, sign => letters(sign[1]).replace('$', ' ')).replace(/\$\{(\w+)\}/g, '$$$1');
+    if (/`|\$[({]/.test(inside)) known = false;
+    return letters(inside.replace(/\$(?![\w?$^!#@*-])/g, ' ')).trim() || 'x';
+  }).replace(TO_NOWHERE, ' ');
+  const own = new Set([...text.matchAll(/(?:^|[\n;&])[ \t]*([a-z]{1,2})=/gi)].map(([, name]) => name));
+  const values = text.replace(/\$(?:env:)?(\w+)|\$\?/g, (value, name) => (name === undefined || VALUES.test(name) || own.has(name) ? 'v' : '$'));
+  return known && !/[^\w\s.\/\\:@+,=~%#*?^![\]>;|&-]|!(?![\s=])/.test(values) ? text : null;
 }
 const single = text => text.replace(/["']/g, '').replace(/\/{2,}/g, '/').replace(/\b(cd|chdir)(?=\.\.)/gi, '$1 ');
 const escaped = text => single(text.replace(/`/g, '\n').replace(/\\(.)/gs, '$1').replace(/\\/g, '/'));
@@ -97,67 +117,97 @@ const wordsOf = command => command.split(/[\s()]+/);
 
 // Whether one piece of a pipe only shows names. A piece behind the first may also be a filter that does not name the folder.
 const looks = (piece, behind) => !/[<>`(){}]/.test(piece) && !DOES_MORE.test(piece) && (LOOK.test(piece) || (behind && FILTER.test(piece) && piece.search(NAMES) < 0));
-const onlyLooks = text => commandsOf(text.replace(TO_NOWHERE, '')).every(command => command.split('|').every((piece, at) => looks(piece.trim(), at > 0)));
+// The part of the folder that a name in a command goes on to, or '' where it is the folder itself.
+function partOf(command, hit) {
+  const from = hit.index + hit[0].length;
+  const part = hit[0].toLowerCase() === FOLDER_NAME && /[\\/]/.test(command[from] ?? '') ? /^[\w.@+-]*/.exec(command.slice(from + 1, from + 257))[0] : '';
+  return /^\.*$/.test(part) || /[*?[{$]/.test(command[from + 1 + part.length] ?? '') ? '' : part;
+}
+const names = text => (text.match(NAMES) || []).length;
+// Whether a line has the one shape in which it may name the folder itself. As many names as in `text` must be left in its shape, so
+// none stands where the shape shows only letters.
+function onlyShows(shape, text) {
+  if (shape === null || names(shape) !== names(text)) return false;
+  return shape.split(/\n|;|&&|\|\|/).map(command => command.trim()).filter(Boolean).every(command => {
+    const pieces = command.split('|').map(piece => piece.trim());
+    if (![...command.matchAll(NAMES)].every(hit => partOf(command, hit))) return pieces.every((piece, at) => !piece.includes('&') && looks(piece, at > 0));
+    return pieces.every(piece => {
+      const own = piece.replace(/\d?>{1,2} *[^\s<>&]+/g, ' ').trim(); const [program] = own.split(/\s/, 1);
+      return !/[<>&]/.test(own) && (SETS.test(own) || BESIDE.test(program) || LOOK.test(own) || FILTER.test(own));
+    });
+  });
+}
 
-// How many steps up a word writes: each part of its path that is `..`, or that a wildcard or a brace could make one (`.?`, `.*`, `{.,}.`).
-const STEP = /^[{,]*\.[.*?[\]{},]+$/;
-const stepsOf = word => word.split(/[/=:<>@]/).reduce((sum, part) => {
-  const own = part.replace(/^-+[A-Za-z]+(?=[.{])/, '');
-  return sum + Number(STEP.test(own) || (/[{,]/.test(own) && own.split(/[,{}]/).some(piece => STEP.test(piece))));
-}, 0);
+// How many steps up a word writes: each `..` that is a whole part of a path, whatever sign stands around it (`['..'`, `+../`), or that a
+// wildcard or a brace could make one (`.?`, `.*`, `{.,}.`, `[.].`). A range (`main..HEAD`), three dots and dots in a name are none.
+const STEP = /^[{,[]*\.[.*?[\]{},]+$/;
+const isStep = part => STEP.test(part) && !/^\.{3,}$/.test(part) && /\.[^.]*\.|[*?{]/.test(part);
+const stepsOf = word => word.replace(/^-+[A-Za-z]+(?=[.{])/, '').split(/[^\w.*?[\]{},$]/)
+  .filter(part => isStep(part) || (/[{,]/.test(part) && part.split(/[,{}]/).some(isStep))).length;
 
 // The most steps up that a line can make: those of all its moves, of each option that names a folder and of each word that is no
 // plain path, together, and of the one plain path with the most. A move in a loop may go all the way. `fromValue` counts only
-// those that may start at a folder the line keeps in a value: of a word with a value in it, and of the moves once one goes to a value.
+// those that may start at a folder the line keeps in a value: all once a move goes to a value, else those of a command that works in
+// one and of a word that holds one.
+const goesToValue = text => text.split(/[\n;&|]+/).some(command => VALUE.test(command) && wordsOf(command).some(word => GOES.test(word)));
 function climbs(text, fromValue = false) {
-  let moved = 0, other = 0, most = 0, toValue = false;
+  let moved = 0, other = 0, most = 0;
+  const all = !fromValue || goesToValue(text);
   for (const command of text.split(/[\n;&|]+/)) {
     const words = wordsOf(command);
     const move = words.some(word => GOES.test(word));
-    toValue ||= move && command.includes('$');
+    const near = all || (VALUE.test(command) && words.some(word => WORKS_IN.test(word)));
     words.forEach((word, at) => {
       const steps = stepsOf(word);
-      if (steps && move) moved += steps;
-      else if (steps && fromValue && !word.includes('$')) return;
-      else if (steps && PLAIN_PATH.test(word) && !WORKS_IN.test(words[at - 1] ?? '')) most = Math.max(most, steps);
+      if (!steps || !(near || VALUE.test(word))) return;
+      if (move) moved += steps;
+      else if (PLAIN_PATH.test(word) && !WORKS_IN.test(words[at - 1] ?? '')) most = Math.max(most, steps);
       else other += steps;
     });
   }
-  if (fromValue && !toValue) moved = 0;
   return moved && (CALLS.test(text) || (REPEATS.test(text) && REPEATED.test(text))) ? Infinity : moved + other + most;
 }
 
-// What a reading names: 'folder' for the folder itself where the command may do more than look, 'climbs' for a part of it from
+// How deep in the folder a path behind its name ends, and whether a step in it may leave the folder.
+function wayOf(way) {
+  let depth = 0, leaves = false;
+  for (const step of way.split('/')) {
+    const up = step.includes('\u2002') ? 0 : stepsOf(step);
+    depth += up ? -up : Number(step !== '' && step !== '.');
+    leaves ||= up > 0 && depth <= 0;
+  }
+  return { depth, leaves };
+}
+// What a reading names: 'folder' for the folder itself where the line may do more than look, 'climbs' for a part of it from
 // which the path or a later step leads back up, '' for neither.
-function named({ text, flat, unread }, raw) {
-  let gone = Infinity, kept = Infinity, whole;
+function named({ text, apart, shape }) {
+  let gone = Infinity, kept = Infinity, shows, toValue;
   for (const command of commandsOf(text.replace(TO_NOWHERE, ''))) {
-    let read = 0, look, goes, keeps;
-    for (const hit of command.matchAll(NAMES)) {
+    let read = 0, goes, keeps;
+    const hits = [...command.matchAll(NAMES)];
+    for (const [at, hit] of hits.entries()) {
       const from = hit.index + hit[0].length;
-      const part = hit[0].toLowerCase() === FOLDER_NAME && command[from] === '/' ? /^[\w.@+-]*/.exec(command.slice(from + 1, from + 257))[0] : '';
-      if (/^\.*$/.test(part) || /[*?[{$]/.test(command[from + 1 + part.length] ?? '')) {
-        look ??= onlyLooks(command);
-        whole ??= (unread || TAKES_OVER.test(raw)) && !onlyLooks(flat);
-        if (!look || whole) return 'folder';
-      } else if (hit.index >= read) {
-        // The path of one word is read once, from the first name in it.
-        const way = /^\S*/.exec(command.slice(from))[0];
-        read = from + way.length;
-        let depth = 0;
-        for (const step of way.split('/')) {
-          const up = stepsOf(step);
-          depth += up ? -up : Number(step !== '' && step !== '.');
-          if (up && (depth <= 0 || /[{,:;=@]/.test(way))) return 'climbs';
-        }
-        goes ??= wordsOf(command).some(word => GOES.test(word) || WORKS_IN.test(word));
-        keeps ??= KEEPS.test(command) || LAST_WORD.test(text);
-        if (goes) gone = Math.min(gone, depth);
-        if (keeps) kept = Math.min(kept, depth);
+      if (!partOf(command, hit)) {
+        shows ??= onlyShows(shape(), text);
+        if (!shows) return 'folder';
+        continue;
       }
+      // A path in quotes may hold blanks, and goes on to the next name at most.
+      if (wayOf(/^\S*(?:\u2002+\S*)*/.exec(command.slice(from, hits[at + 1]?.index))[0]).leaves) return 'climbs';
+      if (hit.index < read) continue;
+      // The path of one word is read once, from the first name in it.
+      const way = /^\S*/.exec(command.slice(from))[0];
+      read = from + way.length;
+      const { depth, leaves } = wayOf(way);
+      if (leaves || (/[{,:;=@]/.test(way) && way.split('/').some(stepsOf))) return 'climbs';
+      goes ??= wordsOf(command).some(word => GOES.test(word) || WORKS_IN.test(word));
+      toValue ??= LAST_WORD.test(text) || goesToValue(text);
+      keeps ??= KEEPS.test(command) || toValue;
+      if (goes) gone = Math.min(gone, depth);
+      if (keeps) kept = Math.min(kept, depth);
     }
   }
-  return (gone < Infinity && climbs(text) >= gone) || (kept < Infinity && climbs(text, true) >= kept) ? 'climbs' : '';
+  return [text, apart].some(one => (gone < Infinity && climbs(one) >= gone) || (kept < Infinity && climbs(one, true) >= kept)) ? 'climbs' : '';
 }
 
 // Whether a line that starts in the folder, but not in the code copy, is on the short written list.
@@ -253,14 +303,14 @@ class ToolkitFolder {
     const raw = lineOf(input);
     const read = readings(raw, onlyPowerShell);
     if ([raw, ...read.map(({ flat }) => flat)].some(namesSavedFiles)) return 'saved';
-    const name = read.map(one => named(one, raw)).find(Boolean);
+    const name = read.map(named).find(Boolean);
     if (name) return name;
     const start = realFolder(startOf(input));
     if (!within(start, this.#home)) return '';
     if (within(start, path.join(this.#home, SAVED_FOLDER))) return 'savedInside';
     if (!within(start, path.join(this.#home, CODE_COPY))) return insideOnly(raw, onlyPowerShell) ? '' : 'inside';
     const depth = path.relative(this.#home, start).split(path.sep).length;
-    return read.some(({ text }) => climbs(text) >= depth) ? 'climbs' : '';
+    return read.some(({ text, apart }) => climbs(text) >= depth || climbs(apart) >= depth) ? 'climbs' : '';
   }
 }
 
