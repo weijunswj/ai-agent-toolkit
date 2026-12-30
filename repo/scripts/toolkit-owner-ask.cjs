@@ -68,6 +68,13 @@ class GitFacts {
   // Whether this folder has the commit; git gives no line for one it lacks.
   isHere(commit) { return this.git(['rev-list', '--ignore-missing', '--max-count=1', commit]).trim() === commit; }
 
+  // Whether `one` is an older commit of `other`'s line.
+  isOlder(one, other) {
+    const gone = [one, other].find(commit => !this.isHere(commit));
+    if (gone) throw new Unread(`commit ${gone.slice(0, 7)} is not in this folder, so which of two reviews is of the newer commit is not known`);
+    return this.mergeBases(one, other).includes(one);
+  }
+
   mergeBases(one, other) { return this.git(['merge-base', '--all', one, other]).split('\n').filter(Boolean); }
 
   // The paths a pull request changes since it left the default branch, a rename as both of its names, and the commit
@@ -161,16 +168,23 @@ class PullAsk {
   }
 
   // The same for an open pull request that `pull` was built on, whose work lands with it: the review of the whole covers
-  // its files, so only its words and a failed review of it are left to say.
-  under({ member, pull, head, comments }) {
+  // its files, so only its words and a failed review of it are left to say: null for neither. With `here` false
+  // nobody could tell whether its work is in it, which is then said.
+  under({ member, pull, head, comments, here = true }) {
     const account = this.#signedIn();
     const own = account.ownComments(comments);
-    return { member, ...this.#said(pull, comments, failedByOther(comments, head, account) || (failedLast(own, verdictFor(own, head)) ? FAILED : null)) };
+    const said = this.#said(pull, comments, this.#failedByOther(comments, head, account) || (failedLast(own, verdictFor(own, head)) ? FAILED : null));
+    if (!said.words.length && !said.review) return null;
+    if (here) return { member, ...said };
+    return { member, unread: `${said.review ? `no review stands at its head: ${said.review.why}` : 'its description or a review has an "Always ask:" line'}, and whether its work lands here could not be read: its newest commit ${head.slice(0, 7)} is not in this folder`,
+      first: `run git fetch origin pull/${member}/head, then run this merge again` };
   }
 
   #said(pull, comments, review) {
     return { words: [...this.#list.said(pull.body), ...verdictWords(this.#list, comments)], review: review && { why: review, first: 'get the review it needs, then run this merge again' } };
   }
+
+  #failedByOther(comments, head, account) { return failedByOther(comments, head, account, (one, other) => this.#git.isOlder(one, other)); }
 
   // Only the signed-in account's reviews stand, so with no account read nobody can say that none does.
   #signedIn() {
@@ -189,7 +203,7 @@ class PullAsk {
     const account = this.#signedIn();
     const own = account.ownComments(comments);
     const verdict = verdictFor(own, head);
-    const other = failedByOther(comments, head, account);
+    const other = this.#failedByOther(comments, head, account);
     if (other || raised) return other || (failedLast(own, verdict) ? FAILED : null);
     const light = riskTier.classify(files.map(path => ({ path })), lists).tier === 'LIGHT';
     if (light && (train ? !failedLast(own, verdict) : !verdict && ['LIGHT', null].includes(this.#memberTier({ files, comments, head, lists, stated })))) return null;

@@ -190,20 +190,26 @@ class AskList {
 
   // The words a text asks for: what its `Always ask:` lines give, and each entry a near miss of one names. That is a line
   // that holds both "always ask" and the entry's words, or one below a line that says "always ask" and names no entry (a
-  // heading, "Always ask for these"), up to the next heading of its level. Unsure, it asks. The adjective in a sentence
-  // ("the always-ask list") is no ask, so a review may name the entries.
+  // heading, "Always ask for these"), up to the next heading of its level. The entry's words may run on from one line of a
+  // paragraph into the next, or stand on the line above one that says "always ask" and nothing else (over a blank line where
+  // they are a heading). Unsure, it asks. The adjective in a sentence ("the always-ask list") is no ask, so a review may name
+  // the entries, but where that sentence says that the change touches one.
   said(text) {
     const near = new Set();
     for (const plain of this.#entries.length ? readings(text) : []) {
-      let below = 0;
+      let below = 0, above = NO_LINE;
       for (const line of linesOf(plain)) {
+        if (!line.trim()) { if (!above.level) above = NO_LINE; continue; }
         const words = plainWords(line);
-        const asks = [...line.matchAll(NEAR)].some(match => !match[1] || startsThere(line, match.index));
+        const found = [...line.matchAll(NEAR)], touched = found.some(match => match[1] && touchesOne(line, match.index));
+        const asks = found.some(match => !match[1] || startsThere(line, match.index));
         const level = /^\s*(#{1,6})\s/.exec(line)?.[1].length ?? 0;
         if (level && level <= below) below = 0;
-        const named = asks || below ? this.#entries.filter(entry => words.includes(entry.plain)) : [];
+        const here = asks || touched || below > 0, bare = asks && BARE.test(words), both = here || above.asks ? plainWords(`${above.line} ${line}`) : ' ';
+        const named = this.#entries.filter(({ plain: entry }) => (here && words.includes(entry)) || (above.words.includes(entry) ? bare : both.includes(entry)));
         for (const entry of named) near.add(entry.words);
-        if (asks && !named.length) below = Math.min(below || 6, level || 6);
+        if ((asks || (touched && line.trimEnd().endsWith(':'))) && !named.length) below = Math.min(below || 6, level || 6);
+        above = { line, words, level, asks: asks || touched };
       }
     }
     return [...askedWords(text), ...near];
@@ -231,8 +237,19 @@ const BREAK = /<[/]?(?:br|hr|p|div|details|summary|blockquote|pre|[uod]l|li|d[td
 const COMMENT_END = /(?<!<!-?)--!?>/g;
 const LETTER = /[\p{L}\p{N}]/u;
 // "Always ask" however it goes on; group 1 where it is the adjective, by its hyphen and the thing it describes.
-const NEAR = /(?<!\p{L})always[\s*_`-]*asks?(?!\p{L})((?<=-asks?)[\s*_`]+(?:lists?|entr(?:y|ies)|paths?|rules?|lines?|words?|files?|changes?|work|pull|merge|train|kind|check|reader|question)(?!\p{L}))?/giu;
+const NEAR = /(?<!\p{L})always[\s*_`-]*(?:(?:,\s*)?please[\s*_`,-]*)?asks?(?!\p{L})((?<=-asks?)[\s*_`]+(?:lists?|entr(?:y|ies)|paths?|rules?|lines?|words?|files?|changes?|work|pull|merge|train|kind|check|reader|question)(?!\p{L}))?/giu;
 const ASKS = /always[\s*_-]*asks?(?:[\s*_()-]+(?:me|us|the|owner|user|for|about|first))*[\s*_`()]*:/giu;
+// What stands right before that adjective where a sentence starts by saying that the change touches such an entry, and how
+// much of the line before it is looked at. "Nothing here touches one" and "It never touches one" start otherwise.
+const TOUCHES = /(?<!\p{L})(?:(?:this|it|the)\s+(?:(?:change|commit|branch|work|pr|pull request)\s+)?(?:also\s+)?)?(?:touche|change)[sd][\s*_`]+(?:an?|the|one|two|three|\d{1,2})[\s*_`]+$/iu;
+const MAX_TOUCHES = 60;
+function touchesOne(line, at) {
+  const from = Math.max(0, at - MAX_TOUCHES), said = TOUCHES.exec(line.slice(from, at));
+  return said !== null && startsThere(line, from + said.index);
+}
+const NO_LINE = Object.freeze({ line: '', words: ' ', level: 0, asks: false });
+// A line, as plainWords gives it, that says "always ask" and nothing else.
+const BARE = /^ (?:please )?always (?:please )?asks? (?:(?:please|first|me|us|the|owner|user) )*$/;
 // Whether what stands before `at` in a line is no word of the same sentence.
 function startsThere(line, at) {
   for (let index = at - 1; index >= 0; index -= 1) {
@@ -277,14 +294,17 @@ function verdictWords(list, comments) {
 // Whether the newest verdict of `comments` is a FAIL that still counts, `verdict` being the one at the head (verdictFor), or null.
 const failedLast = (comments, verdict) => (verdict ? verdict.verdict !== 'PASS' && !verdict.carry : newestVerdict(comments)?.verdict === 'FAIL');
 // Why a review by another account that can write here holds the landing of `head`, or null: it failed the pull request,
-// and nothing answered it since. Only a PASS written after it does, by that writer or by `account` (own-account.cjs), and a
-// FAIL of the very head that lands only one of that head. Two of one moment, or with no time to read, are not told apart.
+// and nothing answered it since. Only a PASS written after it does, by that writer or by `account` (own-account.cjs): one of
+// `head` itself, or, where the FAIL is of another commit, one of that commit, of a later one, or of one of `head`'s line where
+// that line was written anew without the failed one. `older(one, other)` says whether the first commit is an older one of the
+// second's line, and one it cannot tell leaves the FAIL standing. Two of one moment, or with no time to read, are not told apart.
 // Another account's PASS still never stands as a review (toolkit-owner-ask.cjs PullAsk). The failure it prevents: a change a
 // teammate failed after our own review passed it landing with nobody told.
-function failedByOther(comments, head, account) {
+function failedByOther(comments, head, account, older) {
   const verdicts = (Array.isArray(comments) ? comments : []).map(comment => ({ comment, by: commentAuthor(comment)?.toLowerCase(), match: verdictOf(comment) })).filter(({ match }) => match);
+  const later = (passed, failed) => passed === failed || (older(passed, failed) === false && (older(failed, passed) === true || older(passed, head) === true));
   const answered = fail => verdicts.some(({ comment, by, match }) => match[1] === 'PASS' && (account.wrote(comment) || by === fail.by)
-    && Date.parse(comment.created_at) > Date.parse(fail.comment.updated_at || fail.comment.created_at) && (fail.match[2] !== head || match[2] === head));
+    && Date.parse(comment.created_at) > Date.parse(fail.comment.updated_at || fail.comment.created_at) && (match[2] === head || (fail.match[2] !== head && later(match[2], fail.match[2]))));
   const open = verdicts.find(entry => entry.match[1] === 'FAIL' && !account.wrote(entry.comment) && !answered(entry) && writes(entry.comment));
   return open ? `${commentAuthor(open.comment)} failed it at ${open.match[2].slice(0, 7)}, and no later review answers that` : null;
 }
@@ -332,7 +352,7 @@ class OwnerAsk {
   //   risky            the members the rule without a list waits for;
   //   pulls            each pull request in it, [{ member, hits, always, words, review }]: `member` its number, null
   //                    for the landing itself; `review` why no review stands at its head, { why, first }, or null;
-  //                    `unread` what of it could not be read, where that is all there is to say;
+  //                    `unread` what of it could not be read, where that is all there is to say, and `first` the step for it;
   //   unread           what could not be read, [{ why, first, member }].
   static judge({ list, autoMerge = 'after-gates', autoMergeReason = null, always = [], risky = [], pulls = [], unread = [] }) {
     const found = [];
@@ -348,8 +368,8 @@ class OwnerAsk {
       found.push(...(members.length ? members : [null]).map(member => reason({ ...said, member })));
       return new OwnerAsk('unread', found);
     }
-    for (const { member = null, hits = [], always: paths = [], words = [], review = null, unread: missing = null } of pulls) {
-      if (missing) found.push(reason({ kind: 'unread', member, why: missing }));
+    for (const { member = null, hits = [], always: paths = [], words = [], review = null, unread: missing = null, first = null } of pulls) {
+      if (missing) found.push(reason({ kind: 'unread', member, why: missing, first }));
       found.push(...paths.map(hit => reason({ kind: 'always', path: hit.path, member, why: `it changes ${hit.path}: ${hit.why}` })));
       found.push(...pathReasons(hits, member), ...wordReasons(list, words, member));
       if (review) found.push(reason({ kind: 'review', member, why: `no review stands at its head: ${review.why}`, first: review.first || null }));
@@ -361,6 +381,7 @@ class OwnerAsk {
   // One entry of `pulls` for a pull request read from a listing: `pull` is { files, files_whole, comments, body }, `light` whether
   // files are all LIGHT ones, `account` the signed-in account, whose reviews alone stand (own-account.cjs; none given
   // counts every writer's), and `carries(from, head)` whether a PASS at an earlier commit stands (g2-verdict.cjs movedPast).
+  // This read has no commits, so it cannot tell which of two reviewed ones is the older.
   // `train` is given for a train's own pull request: its members' reviews cover its files, so only its words and a failed
   // review of it are left to say.
   static fromListing({ list, member = null, head, pull, light, account = null, carries, train = false }) {
@@ -371,7 +392,7 @@ class OwnerAsk {
       const own = account ? account.ownComments(pull.comments) : pull.comments;
       const verdict = verdictFor(own, head, { carryFloor });
       const words = [...list.said(pull.body), ...verdictWords(list, pull.comments)];
-      const other = account && failedByOther(pull.comments, head, account);
+      const other = account && failedByOther(pull.comments, head, account, () => 'unknown');
       if (train) return { ...entry, words, review: failedLast(own, verdict) ? { why: 'its newest review failed' } : other && { why: other } };
       const moved = verdict ? null : movedPast(own, head, carries);
       const stands = verdict ? verdict.verdict === 'PASS' || verdict.carry !== null : moved ? moved.carried === true : light(pull.files);

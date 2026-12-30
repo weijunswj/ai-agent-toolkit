@@ -77,10 +77,28 @@ test('a line that holds "always ask" and an entry\'s own words asks for that ent
   asks(Object.assign(asSaid(s => [verdict(s, 'PASS', 20)]), { body: `${PLAIN}Always ask - ${X}\n` }), /marks it "Always ask: Who can sign in"/, 'the description');
 });
 
+// Each place that finds such words, with a plain text, one behind a line that asks nothing, and one with a second entry or in
+// markup; and what must stay unnamed. Red before: every text under `named` named nothing, or not the entry.
+test('an entry split over two lines, "always please ask", a sentence that says the change touches one, and an entry above the ask are each named', () => {
+  const X = 'Who can sign in', list = AskList.of([{ words: X, paths: ['auth/**'] }, { words: 'Prices', paths: ['prices/**'] }]);
+  const named = {
+    'split over two lines': ['Please always ask me first, since this changes who can\nsign in to the shop.', 'This changes who can\nsign in, so always ask first.', 'Always ask: who\ncan sign in', '- Always ask about who can\n  sign in\n', '> Always ask before who can\n> sign in changes', 'Always ask, please.\nIt changes who can\nsign in here.', 'This touches an always-ask entry: who can\nsign in'],
+    '"always please ask"': [`Always please ask: ${X}`, `Always, please, ask: ${X}`, `**Always please ask** ${X}`, `## Always please ask\n- ${X}`, `Nothing here.\nAlways please ask - ${X}`, `We always please ask nobody. Always please ask: ${X}`],
+    'the change touches an entry': [`This touches an always-ask entry: ${X}`, `It changes the always-ask path: ${X}`, `Touches 2 always-ask entries: Prices and ${X}`, `This touches an always-ask entry:\n\n- ${X}`, `It touches no lift. It touches an always-ask rule: ${X}`, `This changed **an always-ask entry**: ${X}`, `The pull request also touches an always-ask entry: ${X}`],
+    'an entry above the ask': [`${X}\nalways ask`, `${X}\n**Always ask**`, `### ${X}\n\nAlways ask me first.`, `- ${X}\n- always ask please`, `Prices\n${X}\nAlways ask the owner`, `${X}\nPlease always ask`],
+  };
+  for (const [place, texts] of Object.entries(named)) for (const text of texts) assert.ok(list.said(text).includes(X), `${place}: ${JSON.stringify(text)}`);
+  for (const text of ['We always ask: is it safe?\n\nIt says who can.\n\nSign in works.', 'Nobody asks who can\nsign in here.', 'Always ask early. Who can help?\nSign the form in ink.', `Please ask: ${X}`, `Always please the customer. Ask: ${X}`,
+    `This does not touch an always-ask entry: ${X}`, `Nothing here touches an always-ask entry: ${X}`, `No file touches the always-ask list, ${X} included.`, `It never touches the always-ask list, and ${X} stays`, `Two always-ask entries stay as they are.\n- ${X}`, `A repository can hold an always-ask list: ${X}`,
+    `${X}\nWe always ask early.`, `${X} stays as it is.\n\nAlways ask questions early.`, `${X}\n\nalways ask`, `${X}\nPrices\nalways ask`]) assert.ok(!list.said(text).includes(X), JSON.stringify(text));
+});
+
 // Anybody who can comment can write such a line, so the time to read it may not grow faster than its length.
 test('text of any length GitHub takes is read in time', () => {
   const list = AskList.of(ENTRY), most = 65000;
-  for (const [name, text] of Object.entries({ spaces: `always${' '.repeat(most)}ask`, 'the word again': 'always '.repeat(most / 7), 'asks in one line': 'always ask '.repeat(most / 11), 'hyphened in one line': 'always-ask '.repeat(most / 11), 'signs before each': '- always-ask'.repeat(most / 12), headings: 'Always ask\n'.repeat(most / 11) })) {
+  for (const [name, text] of Object.entries({ spaces: `always${' '.repeat(most)}ask`, 'spaces before "please"': `always${' '.repeat(most)}please ask`, 'spaces after a comma': `always,${' '.repeat(most)}please ask`, '"always please" again': 'always please '.repeat(most / 14),
+    'an entry touched again': 'touches an always-ask entry '.repeat(most / 28), 'spaces after "touches"': `touches${' '.repeat(most)}an always-ask entry`, 'words after a bare ask': `always ask ${'please first '.repeat(most / 13)}x`,
+    'a long heading over blank lines': `# ${'a '.repeat(most / 4)}${'\n'.repeat(most / 2)}always ask`, 'long lines, one below the other': `always ask ${'c '.repeat(most / 4)}\n${'d '.repeat(most / 4)}`, 'lines that ask, one below the other': 'touches an always-ask entry:\n'.repeat(most / 29), 'the word again': 'always '.repeat(most / 7), 'asks in one line': 'always ask '.repeat(most / 11), 'hyphened in one line': 'always-ask '.repeat(most / 11), 'signs before each': '- always-ask'.repeat(most / 12), headings: 'Always ask\n'.repeat(most / 11) })) {
     const from = performance.now();
     list.said(text);
     const took = performance.now() - from;

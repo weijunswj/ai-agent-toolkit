@@ -58,6 +58,8 @@ const ORDER = Object.freeze(['LIGHT', 'NORMAL', 'RISKY']);
 const BOARDING = /^Merge train: board #/;
 const RISKY_ROW = /^\| #([1-9]\d{0,8}) \| `[0-9a-f]{40}` \| RISKY \|/gm;
 const SHA = /^[0-9a-f]{40}$/;
+// One commit of a log in the form %x01%H %P%x01: its id and its parents.
+const ENTRY = /^\x01([0-9a-f]{40})((?: [0-9a-f]{40})*) ?\x01$/;
 // Open pull requests are read a hundred at a time; a repository with more than this is not read in full.
 const MAX_OPEN_PAGES = 5;
 // Files named for one commit, and commits named in one refusal.
@@ -247,27 +249,25 @@ class GitHubTrainFacts {
 // again. `line` and `held` are TrainOwner's own, the newest commit first, and `light` says whether a file is LIGHT, which
 // the train's own bump may take off a member (its changelog note).
 class OwnWork {
-  #git; #base; #line; #held; #light; #changed = new Map(); #parted = new Map(); #gave = new Map();
+  #git; #base; #line; #held; #light; #changed = new Map(); #parted = new Map(); #gave = new Map(); #brings = new Map();
   constructor({ git, base, line, held, light }) { this.#git = git; this.#base = base; this.#line = line; this.#held = held; this.#light = light; }
 
   putBack(at, file) {
     for (let later = at; later >= 0; later -= 1) {
-      const from = this.#giver(later, at + 1, file);
-      if (from >= 0 && this.#membersOff(this.#line[later].id, this.#line.slice(later + 1, from), file) && this.#membersOn(later, from, file)) return true;
+      for (const from of this.#givers(later, at + 1, file)) if (this.#membersOff(this.#line[later].id, this.#line.slice(later, from), file) && this.#membersWhole(later, from, file)) return true;
     }
     return false;
   }
 
-  // The place in the line, from `after` on, of the newest commit that has `file` as commit `at` has it, with a text no
-  // commit of the train's own made: past the line's end where that is the default branch's text now, and -1 for none.
-  #giver(at, after, file) {
+  // The places in the line, from `after` on and the newest first, of the commits that have `file` as commit `at` has it, with
+  // a text no commit of the train's own made: only the one past the line's end where that is the default branch's text now.
+  * #givers(at, after, file) {
     const { id } = this.#line[at], now = this.#state(id, file), end = this.#line.length;
-    if (now === null) return end + 1;
+    if (now === null) { yield end + 1; return; }
     for (let from = after; from <= end; from += 1) {
       const commit = this.#line[from]?.id ?? this.#line.at(-1).parents[0];
-      if (this.#state(commit, file) === now && this.#sameMain(commit, id, file) && this.#given(from, file)) return from;
+      if (this.#state(commit, file) === now && this.#sameMain(commit, id, file) && this.#given(from, file)) yield from;
     }
-    return -1;
   }
 
   // Whether the text `file` has at place `from` came with a member or the default branch: the last commit of the train's
@@ -276,7 +276,7 @@ class OwnWork {
     const own = this.#line.findIndex(({ files }, at) => at >= from && files.includes(file));
     if (own < 0) return true;
     const key = `${own} ${file}`;
-    if (!this.#gave.has(key)) this.#gave.set(key, this.#giver(own, own + 1, file) >= 0);
+    if (!this.#gave.has(key)) this.#gave.set(key, !this.#givers(own, own + 1, file).next().done);
     return this.#gave.get(key);
   }
 
@@ -305,24 +305,38 @@ class OwnWork {
     return Boolean(first && second) && first.state === second.state;
   }
 
-  // Whether at `commit` nothing is left of each member that changed `file` among `between`.
+  // Whether at `commit` nothing is left of each member that changed `file` among `between`, that commit itself included: a
+  // boarding edited by hand may leave out one of its member's files.
   #membersOff(commit, between, file) { return between.every(merged => this.#brought(merged, file).every(name => this.#off(commit, merged, name))); }
 
-  // Whether at place `later` no commit of the train's own has taken off part of a member that gave `file` its text, from
-  // place `from` on, LIGHT files apart.
-  #membersOn(later, from, file) {
-    const { id } = this.#line[later];
-    return this.#line.slice(from).every((merged, past) => this.#brought(merged, file).every(name => this.#light(name) || this.#state(id, name) === this.#state(merged.id, name) || !this.#off(id, merged, name)
-      || !this.#line.slice(later, from + past).some(({ files }) => files.includes(name))));
+  // Whether at place `later` each member that changed `file`, from place `from` on, is there whole or taken off whole, LIGHT
+  // files apart. Whole is a merge that was not edited in one of its files, where each has the text that merge gave it.
+  // Either also counts as it was at place `from`, by the last commit of the train's own that changed the file up to there,
+  // where the file has been put back to that: a later member may have built on it.
+  #membersWhole(later, from, file) {
+    const now = this.#line[later], last = (start, end, name) => this.#line.slice(start, end).find(({ files }) => files.includes(name));
+    const same = (one, other, name) => this.#state(one.id, name) === this.#state(other.id, name);
+    return this.#line.slice(from).every((merged, past) => {
+      const names = this.#brought(merged, file).filter(name => !this.#light(name));
+      const kept = name => same(now, this.#line[from], name) || !last(later, from, name), own = name => last(from, from + past, name);
+      return names.every(name => !merged.files.includes(name) && (same(now, merged, name) || (kept(name) && (!own(name) || same(own(name), merged, name)))))
+        || names.every(name => this.#off(now.id, merged, name) || (kept(name) && own(name) && this.#off(own(name).id, merged, name)));
+    });
   }
 
   #off(commit, { parents: [before] }, name) { return [null, this.#state(before, name)].includes(this.#state(commit, name)); }
 
-  // Every file the merge of a member changed, where `file` is one of them; none for any other commit.
-  #brought({ id, parents }, file) {
+  // Every file a member changed, or its merge did or was edited in, where `file` is one of them; none for any other commit.
+  // The member's own changes count too: the merge shows none in a file the train already had the same way.
+  #brought({ id, parents, files }, file) {
     const [before, member] = parents;
-    if (parents.length !== 2 || !this.#held.has(member) || this.#state(id, file) === this.#state(before, file)) return [];
-    return [...new Set([...this.#changes(id).keys(), ...this.#changes(before).keys()])].filter(name => this.#state(id, name) !== this.#state(before, name));
+    if (parents.length !== 2 || !this.#held.has(member)) return [];
+    if (!this.#brings.has(id)) {
+      const changed = (one, other) => [...this.#changes(one).keys(), ...this.#changes(other).keys()].filter(name => this.#state(one, name) !== this.#state(other, name));
+      this.#brings.set(id, new Set([...files, ...changed(before, id), ...this.#git.mergeBases(before, member).flatMap(base => changed(base, member))]));
+    }
+    const names = this.#brings.get(id);
+    return names.has(file) ? [...names] : [];
   }
 }
 
@@ -376,10 +390,7 @@ class TrainOwner {
         const changes = this.#git.changes(base, head), lists = [base, head].map(commit => this.#git.tierList(commit));
         const { open, comments } = this.#facts.read([pull.number]);
         found.pulls.push(this.#ask.of({ pull, head, base, changes, comments: comments.get(pull.number), lists, raised }));
-        // The open pull requests it was built on land with it, though no commit merges them in.
-        const under = this.#under(base, head, open.filter(({ number }) => number !== pull.number));
-        const said = under.length ? this.#facts.comments(under.map(({ number }) => number)) : null;
-        for (const { number, head: at } of under) found.pulls.push(this.#ask.under({ member: number, pull: this.#pull(number, said.get(number)), head: at, comments: said.get(number) }));
+        found.pulls.push(...this.#below(base, head, open.filter(({ number }) => number !== pull.number)));
       });
       return found;
     };
@@ -417,7 +428,9 @@ class TrainOwner {
     }
     if (untiered.length) found.unread ??= `no review verdict names the tier of ${untiered.join(', ')}`;
     const own = attempt(() => this.#outside(train, head, lists, Boolean(facts), found.outside));
-    if (!this.#ask || !facts || !own) return found;
+    if (!this.#ask || !facts) return found;
+    attempt(() => found.pulls.push(...this.#below(base, head, facts.open.filter(({ number }) => number !== pull.number && !members.has(number)), [...members.values()])));
+    if (!own) return found;
     attempt(() => {
       const whole = found.what === BUNDLE;
       found.pulls.unshift(this.#ask.of({ pull, head, base, changes: whole ? this.#git.changes(base, head) : { from: base, files: own }, comments: comments.get(pull.number), lists, train: !whole }));
@@ -435,17 +448,64 @@ class TrainOwner {
   // Every commit `heads` hold that `base` does not; one this folder does not have gives none.
   #held(base, ...heads) { return new Set(this.#git.git(['rev-list', '--ignore-missing', ...heads, `^${base}`]).split('\n').filter(Boolean)); }
 
-  // Those of the open pull requests `others` whose work `head` holds, in full or as it was before they moved on: they share
-  // a commit the default branch lacks, and are not built on `head` themselves. One read of git where none is.
-  #under(base, head, others) {
-    const held = this.#held(base, head);
-    const shares = commits => [...commits].some(commit => held.has(commit));
-    if (!others.length || !shares(this.#held(base, ...others.map(other => other.head)))) return [];
-    return others.filter(({ head: at }) => {
-      if (held.has(at)) return true;
-      const own = this.#held(base, at);
-      return !own.has(head) && shares(own);
+  // What the open pull requests `head` was built on ask for, as the rule takes it (PullAsk.under): their work lands with it,
+  // though no commit merges them in. `boarded` are the heads of a train's members. All that git and GitHub are asked is one
+  // read each, and two patches for one that may hold the landing back and only changes a file this one changes too.
+  #below(base, head, others, boarded = []) {
+    const under = this.#under(base, head, others, boarded);
+    const said = under.length ? this.#facts.comments(under.map(({ number }) => number)) : null;
+    return under.map(({ number, head: at, how }) => ({ at, how, asks: this.#ask.under({ member: number, pull: this.#pull(number, said.get(number)), head: at, comments: said.get(number), here: how !== 'unread' }) }))
+      .filter(({ at, how, asks }) => asks && (how !== 'maybe' || this.#alike(base, head, at))).map(({ asks }) => asks);
+  }
+
+  // Those of the open pull requests `others` whose work `head` holds or may hold, as { number, head, how }:
+  //   held     in full, or as it was before they moved on: they share a commit the default branch lacks, and are not
+  //            built on `head` or on one of `boarded` themselves;
+  //   maybe    they share none, and change a file that lands: rebased or squashed since, where the change is the same (#alike);
+  //   unread   this folder lacks their newest commit, so nobody can say.
+  #under(base, head, others, boarded) {
+    if (!others.length) return [];
+    const heads = others.map(other => other.head), commits = this.#commits(base, [head, ...heads]);
+    const here = new Set(heads.every(at => commits.has(at)) ? [] : this.#git.git(['rev-list', '--ignore-missing', '--no-walk', ...heads]).split('\n'));
+    const line = (...from) => {
+      const seen = new Set();
+      while (from.length) {
+        const id = from.pop();
+        if (commits.has(id) && !seen.has(id)) { seen.add(id); from.push(...commits.get(id).parents); }
+      }
+      return seen;
+    };
+    const files = ids => new Set([...ids].flatMap(id => commits.get(id).files));
+    const held = line(head), landing = files(held);
+    return others.flatMap(({ number, head: at }) => {
+      const found = how => [{ number, head: at, how }];
+      if (!commits.has(at)) return here.has(at) ? [] : found('unread');
+      const own = line(at), shared = [...own].filter(id => held.has(id));
+      if (own.has(head)) return [];
+      const aboard = line(...boarded.filter(id => own.has(id)));
+      if (shared.some(id => !aboard.has(id))) return found('held');
+      return !shared.length && [...files(own)].some(file => landing.has(file)) ? found('maybe') : [];
     });
+  }
+
+  // Every commit `heads` hold that `base` does not: Map<id, { parents, files }>, a merge with no files.
+  #commits(base, heads) {
+    const commits = new Map();
+    let last = null;
+    for (const part of this.#git.git(['log', '--ignore-missing', '--no-renames', '--no-relative', '--no-show-signature', '--name-only', '-z', '--format=%x01%H %P%x01', ...heads, `^${base}`]).split('\0')) {
+      const entry = ENTRY.exec(part);
+      if (entry) commits.set(entry[1], last = { parents: entry[2].split(' ').filter(Boolean), files: [] });
+      else if (part) last.files.push(part.replace(/^\n/, ''));
+    }
+    return commits;
+  }
+
+  // Whether the two change one file in the very same way: the same lines taken out and put in, wherever they stand. A file
+  // git shows no lines of (one that is not text) counts where both change it.
+  #alike(base, ...heads) {
+    const [one, other] = heads.map(head => new Map(this.#git.git(['diff-tree', '-r', '-p', '-U0', '--no-renames', '--no-color', '--no-ext-diff', '--no-textconv', this.#git.changes(base, head).from, head])
+      .split(/^diff --git /m).slice(1).map(file => [file.split('\n', 1)[0], file.split(/^@@.*$/m).slice(1).join('')])));
+    return [...one].some(([file, lines]) => other.get(file) === lines);
   }
 
   #member({ number, head, base, comments, lists, stated }) {
@@ -546,7 +606,7 @@ class TrainOwner {
     const line = [];
     let next = head;
     for (const part of this.#git.git(['log', '--first-parent', '--remerge-diff', '--no-renames', '--no-relative', '--ignore-submodules=none', '--no-show-signature', '--name-only', '-z', '--format=%x01%H %P%x01', `${base}..${head}`]).split('\0')) {
-      const entry = /^\x01([0-9a-f]{40})((?: [0-9a-f]{40})*) ?\x01$/.exec(part);
+      const entry = ENTRY.exec(part);
       if (entry) {
         if (entry[1] !== next) throw new Unread('its commits could not be read in order');
         line.push({ id: entry[1], parents: entry[2].split(' ').filter(Boolean), files: [] });

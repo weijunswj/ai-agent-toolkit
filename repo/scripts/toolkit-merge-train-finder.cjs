@@ -144,6 +144,7 @@ const reviewCap = require('../../skills/github-program-reconciler/scripts/review
 const { carryReader } = require('../../skills/github-program-reconciler/scripts/programme-owner-steps.cjs');
 const resolutionCheck = require('./toolkit-merge-resolution.cjs');
 const { KeptQuestions, KeptReads, OpenPullsRead } = require('./toolkit-landing-reads.cjs');
+const { failedByOther } = require('../../skills/github-program-reconciler/scripts/owner-ask.cjs');
 const { OwnAccount, aboardProblems, readSignedIn } = require('../../skills/github-program-reconciler/scripts/own-account.cjs');
 
 const { WriterStanding } = require('../../skills/github-program-reconciler/scripts/writer-standing.cjs');
@@ -269,9 +270,11 @@ class GitHubFacts {
     return result.stdout.trim();
   }
   // Whether a PASS at `from` still holds at `to` (programme-owner-steps.cjs carryReader): true,
-  // false or 'unknown'. A read that fails is 'unknown'. `resolution` gives the same answer as a class.
+  // false or 'unknown'. A read that fails is 'unknown'. `resolution` gives the same answer as a class, and `older` says
+  // whether `one` is an older commit of `other`'s line.
   carries(from, to) { return this.#reader()(from, to); }
   resolution(from, to) { return this.#reader().resolution(from, to); }
+  older(one, other) { return this.#reader().older(one, other); }
   #reader() { return (this.#carries ??= carryReader({ repository: this.repository, transport: this.#transport() })); }
   // The carry reader's GitHub, with the default branch's name answered from the batched read and what a commit
   // holds against that branch asked of its head there, the exact commit read just now, so a retry keeps that too.
@@ -375,6 +378,7 @@ class LiveFacts {
   queueNumbers() { const { queue } = this.facts; return queue ? issue => queue[issue] ?? null : null; }
   carries(from, to) { return this.#reader()(from, to); }
   resolution(from, to) { return this.#reader().resolution(from, to); }
+  older(one, other) { return this.#reader().older(one, other); }
   #reader() {
     const api = this.facts.api || {};
     return (this.reader ??= carryReader({ repository: this.repository, transport: {
@@ -481,7 +485,7 @@ function packChanges(body) {
 
 // Why the pull request cannot board (`skip`; `alone` when it never will, because it lands by itself whatever
 // else is ready; `unread` when this computer could not read what decides it), or a manifest member.
-function judge(pull, facts, { required, producers, branch, held, tiers, registry, account }) {
+function judge(pull, facts, { required, producers, branch, held, tiers, registry, account, kinds }) {
   const head = pull.head && pull.head.sha;
   if (pull.draft) return { skip: 'a draft' };
   // A dependency update lands only by its own workflow (Dependabot patch and minor, where the programme
@@ -497,6 +501,9 @@ function judge(pull, facts, { required, producers, branch, held, tiers, registry
   const comments = account.ownComments(facts.comments(pull.number));
   const verdict = verdictFor(comments, head);
   if (verdict && verdict.verdict !== 'PASS' && !verdict.carry) return { skip: `its newest verdict for ${head.slice(0, 12)} is FAIL` };
+  // Under an always-ask list the list's own rule says so, and the owner may still say yes.
+  const other = !kinds.listed && failedByOther(facts.comments(pull.number), head, account, (one, later) => facts.older(one, later));
+  if (other) return { skip: other };
   // The round cap (review-cap.cjs): the verdict's counts and findings block decide a fix owed, rows owed
   // or a landing, the same rule the sweep's boarding read applies.
   const cap = verdict && capProblem(pull, facts, comments, verdict, head);
@@ -1086,9 +1093,10 @@ class LandingSurvey {
   mixedTrains() {
     if (!this.kinds.listed) return [];
     return this.trains.flatMap(train => {
-      const { members, whole, asks } = this.kinds.of(train);
-      const rest = mergeTrainMembers(this.pulls.find(pull => pull.number === train.pr).body).filter(pr => !members.includes(pr));
-      if (!asks || whole || !members.length || !rest.length) return [];
+      const { members, whole, asks } = this.kinds.of(train), aboard = mergeTrainMembers(this.pulls.find(pull => pull.number === train.pr).body);
+      const rest = aboard.filter(pr => !members.includes(pr));
+      // One that asks and is no member (a member was built on it) cannot be taken off.
+      if (!asks || whole || !members.length || !rest.length || !members.every(pr => aboard.includes(pr))) return [];
       const off = named(members);
       return [`train #${train.pr} holds ${off}, which ask${members.length === 1 ? 's' : ''} the owner, beside ${named(rest)}, which ask${rest.length === 1 ? 's' : ''} nobody. So that ${named(rest)} need not wait, take ${off} out of the members in <train #${train.pr}'s manifest>, rebuild it (${rebuildLine(`<train #${train.pr}'s manifest>`, rebuildOf(train))}) and follow its steps, then run find again for ${off}`];
     });
