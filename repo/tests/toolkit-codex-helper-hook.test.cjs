@@ -1,7 +1,7 @@
 'use strict';
 const test = require('node:test');
 const hostile = require('./support/hostile-inputs.cjs');
-const { flagged } = require('./support/codex-quick-screen.cjs');
+const { flagged } = require('../scripts/toolkit-codex-helper-hook.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');

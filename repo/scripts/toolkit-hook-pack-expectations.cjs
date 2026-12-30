@@ -152,6 +152,29 @@ function explainedRows(body) {
   return explained;
 }
 
+// The rows that an owner decision takes out (`removed`) or lets run from now on (`runs`), from the files that a pull request
+// adds under repo/tests/hook-pack/decided: { explained, problems }. A row counts only when it changed as its list says: gone,
+// or allowed on each app with the call itself unchanged. A listed row that changed otherwise is a problem.
+const TURNED = new Set(['expect', 'expect_by_host', 'kind', 'note', 'source']);
+function decidedRows(files, baseRows, headRows, changes) {
+  const [base, head] = [baseRows, headRows].map(rows => new Map(rows.map(row => [row.id, row])));
+  const change = new Map(changes.map(one => [one.id, one.change]));
+  const runs = id => {
+    const [before, after] = [base.get(id), head.get(id)];
+    return Boolean(before && after) && after.status === 'pass' && [after.expect, ...Object.values(after.expect_by_host || {})].every(expect => expect.decision === 'allow')
+      && [...new Set([...Object.keys(before), ...Object.keys(after)])].every(key => TURNED.has(key) || JSON.stringify(before[key]) === JSON.stringify(after[key]));
+  };
+  const explained = new Map(), problems = [];
+  for (const { name, text } of files) {
+    const { decision, removed = [], runs: turned = [] } = JSON.parse(text);
+    if (`${decision}.json` !== name) problems.push(`${name} is not named after its decision`);
+    for (const [ids, meets, says] of [[removed, id => change.get(id) === 'removed', 'removed'], [turned, id => change.has(id) && runs(id), 'let run']]) for (const id of ids) {
+      if (meets(id)) explained.set(id, decision); else problems.push(`${name} lists ${id} as ${says}, and it is not`);
+    }
+  }
+  return { explained, problems };
+}
+
 // What is wrong with the owner message in a hook's answer (readAnswer) on `host`, or nothing: each line must name an owner step of
 // that host's hook route (toolkit-<host>-hook-route.cjs ownerFault), whichever file printed it (INT-TK421-1733). A
 // host with no route of its own is not checked.
@@ -162,4 +185,4 @@ function ownerMessageProblems(host, name, output) {
   return line === null ? [] : [`${name} showed the owner a message that names no owner step: ${String(line).slice(0, 160)}`];
 }
 
-module.exports = Object.freeze({ ownerMessageProblems, contextProblems, failedHookProblem, howOf, refusedForTime, unheardHooks, expectErrors, expectationChanges, explainedRows, fillPins, pinValue });
+module.exports = Object.freeze({ ownerMessageProblems, contextProblems, failedHookProblem, howOf, refusedForTime, unheardHooks, expectErrors, expectationChanges, decidedRows, explainedRows, fillPins, pinValue });

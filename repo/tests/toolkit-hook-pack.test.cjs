@@ -631,6 +631,24 @@ test('an expectation that changes, a removed row or a row lowered to known-bad n
   assert.equal(pack.explainedRows('no heading\n- A1: x').size, 0);
 });
 
+test('a list of an owner decision explains its own rows, each only when it changed as the list says', () => {
+  const { decidedRows } = require('../scripts/toolkit-hook-pack-expectations.cjs');
+  const refused = (id, more = {}) => row({ id, kind: 'hostile', hosts: ['claude', 'codex'], expect: { decision: 'deny' }, ...more });
+  const allowed = (id, more = {}) => refused(id, { kind: 'benign', expect: { decision: 'allow' }, ...more });
+  const base = ['A1', 'A2', 'A3', 'A4'].map(id => refused(id));
+  const list = (value, name = 'X-1.json') => [{ name, text: JSON.stringify({ decision: 'X-1', ...value }) }];
+  const said = (files, head) => { const { explained, problems } = decidedRows(files, base, head, pack.expectationChanges(base, head)); return [[...explained.keys()], problems.length]; };
+  const head = [allowed('A2'), refused('A4')];
+  // A1 and A3 went and A2 runs now. The list leaves A3 out, so A3 still needs its reason.
+  assert.deepEqual(said(list({ removed: ['A1'], runs: ['A2'] }), head), [['A1', 'A2'], 0]);
+  for (const [value, now, name] of [
+    [{ removed: ['A4'] }, head], [{ removed: ['A2'] }, head], [{ runs: ['A1'] }, head], [{ runs: ['A4'] }, head], [{ removed: ['A9'] }, head], [{ runs: ['A9'] }, [...head, allowed('A9')]],
+    // Let run, and at the same time asked about another call, of fewer apps, refused on one, or not passing.
+    ...[{ payload: { tool_name: 'Bash', tool_input: { command: 'ls' } } }, { hosts: ['claude'] }, { expect_by_host: { codex: { decision: 'deny' } } }, { status: 'known-bad', lane: 'x', added: '2026-10-30' }].map(more => [{ runs: ['A2'] }, [allowed('A2', more)]]),
+  ]) assert.deepEqual(said(list(value, name), now), [[], 1], JSON.stringify([value, now]));
+  assert.equal(said(list({ removed: ['A1'] }, 'X-2.json'), head)[1], 1, 'a list goes by its decision');
+});
+
 test('--family takes a list joined by commas or + and selects exactly those families', () => {
   const corpus = pack.loadCorpus();
   const picked = pack.selectRows(corpus.rows, pack.parseArgs(['run', '--family', 'push,fault']));

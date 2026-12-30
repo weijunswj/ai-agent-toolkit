@@ -1896,19 +1896,19 @@ function checkedMerge(input, merges, routes) {
 // `host` is the hook's own host ('claude' or 'codex'), set by the entry point, never read from the payload.
 // A shell command whose brace expansions spend the shell reader's budget cannot be read (BRACE_LIMIT
 // in toolkit-shell-call.cjs, thrown from any reading below): it is refused with that reason where it
-// may merge, push or touch Toolkit's user-state files, like a command too long to check, and whatever it holds where the reader stopped moving on.
+// may merge or push, like a command too long to check, and whatever it holds where the reader stopped moving on.
 function decide(input, options = {}) {
   try { return decideCall(input, options); } catch (error) {
     if (!readGaveUp(error)) throw error;
     const call = ShellCall.from(input);
-    return error.code === 'SHELL_READ_STUCK' || unreadableMayGuard(call, options.registryOptions || {}, shellOf(input, options.host || null)) ? { deny: error.message } : folderRefusal(input, options.registryOptions || {});
+    return error.code === 'SHELL_READ_STUCK' || unreadableMayLand(call, shellOf(input, options.host || null)) ? { deny: error.message } : folderRefusal(input, options.registryOptions || {});
   }
 }
-// Whether a shell command too long or too costly to read may merge, push or touch Toolkit's user-state
-// files: the words as written or as the shell may spell them (mentions), in both of those readings.
-function unreadableMayGuard(call, registryOptions, shell) {
+// Whether a shell command too long or too costly to read may merge or push: the words as written or as
+// the shell may spell them (mentions), in both of those readings.
+function unreadableMayLand(call, shell) {
   const { text, tight } = continuedReadings(call.text, shell);
-  return mentions(/merge|push|\.ai-agent-toolkit\b/i, text) || [text, tight].some(reading => landingWords(reading) || namesSavedFiles(reading) || MOVES_TARGET.test(reading)) || ownFolder(registryOptions).holds(call.folder);
+  return mentions(/merge|push/i, text) || [text, tight].some(reading => landingWords(reading) || MOVES_TARGET.test(reading));
 }
 function decideCall(input, { registryOptions = {}, now, environment = process.env, host = null, continuation = null, startedBySession = null, consume = true, checked = false, readEvidenceGitHub, refreshEvidenceBinding, evidenceResponses, scopeProofs = new Map(), closureGuard, transport, loneLanding = null, reviews = null, closingReads = null, deadline, timeoutMs = 30000, deadlineMs = 120000, maxRequests = 500 } = {}) {
   deadline ??= globalThis.performance.now() + (host ? HOOK_CALL_MS : deadlineMs);
@@ -1925,7 +1925,7 @@ function decideCall(input, { registryOptions = {}, now, environment = process.en
     const { text, tight, readings } = continuedReadings(call.text, shellOf(input, host));
     cwd = call.folder;
     if (Math.max(text.length, ...call.beside.map(one => one.length)) > MAX_COMMAND_CHARS) {
-      return unreadableMayGuard(call, registryOptions, shellOf(input, host)) ? refuse('this command is too long to check for a merge, a push or Toolkit\'s user-state files, so it is refused. Split it.') : folderRefusal(input, registryOptions);
+      return unreadableMayLand(call, shellOf(input, host)) ? refuse('this command is too long to check for a merge or a push, so it is refused. Split it.') : folderRefusal(input, registryOptions);
     }
     // The host's shell wrapper is already unwrapped; only a runner inside its script is nested.
     const nested = nestedRefusal(call.text);
@@ -2155,7 +2155,7 @@ function mayMerge(input) {
   let json, raw;
   try { json = JSON.stringify(args); raw = stringValues(args); } catch { json = raw = String(args); }
   for (const text of [json, raw]) {
-    if (landingWords(text) || mentions(new WordsInOrder('git', 'push'), text) || namesSavedFiles(text) || mentions(HOOK_FEED, text) || mentions(HOST_NAMED, text)) return true;
+    if (landingWords(text) || mentions(new WordsInOrder('git', 'push'), text) || mentions(HOOK_FEED, text) || mentions(HOST_NAMED, text)) return true;
   }
   return false;
 }
