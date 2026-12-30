@@ -422,8 +422,8 @@ test('red-first: every Windows hook pack group stays under 90% of its budget wit
   const seconds = (group, added) => group.split('+').reduce((sum, family) => sum + slowest(family, added), 0) / 2 * 1.02;
   const over = (groups, added) => groups.filter(group => seconds(group, added) >= 0.9 * budget);
   assert.deepEqual(over(shards.HOOK_PACK_WINDOWS_GROUPS), []);
-  const tooLong = ['closure-powershell+merge-auto', 'closure-shell+fault-stall-screen', 'governance-session+merge-launch', 'fault-stall-closure+fault-stall-screen', 'fault-stall+fault-stall-screen'];
-  assert.deepEqual(over(tooLong), tooLong, 'the grouping that turned main red, the two that one train of new rows filled, and two that the older times let through');
+  const tooLong = ['closure-powershell+merge-auto', 'closure-shell+fault-stall-screen', 'governance-session+merge-launch', 'fault-stall-closure+fault-stall-screen', 'fault-stall+fault-stall-screen', 'fault-stall-screen+merge-folder'];
+  assert.deepEqual(over(tooLong), tooLong, 'the grouping that turned main red, the two that one train of new rows filled, and three that older times let through');
   // Rows added since the times were recorded: each fills its group at once, not when somebody next measures.
   for (const [family, rows] of Object.entries({ 'merge-folder': 250, 'closure-matrix': 200, 'fault-stall': 8, push: 300 })) {
     assert.deepEqual(over(shards.HOOK_PACK_WINDOWS_GROUPS, { [family]: rows }), shards.HOOK_PACK_WINDOWS_GROUPS.filter(group => group.split('+').includes(family)), `${rows} more ${family} cases`);
@@ -647,7 +647,7 @@ function assertValidateGuard(WORKFLOW) {
     ['the hook pack dropped on Windows', WORKFLOW.replace('    runs-on: windows-latest\n    timeout-minutes: 15', '    runs-on: ubuntu-latest\n    timeout-minutes: 15')],
     ['the Windows pack job removed', WORKFLOW.replace(/\n  hook-pack-windows:\n[\s\S]*?(?=\n  issue-closure:\n)/, '')],
     ['the closure matrix family dropped', WORKFLOW.replace('families: closure-matrix+fault-stall-screen', 'families: fault-stall-screen')],
-    ['a Windows family dropped', WORKFLOW.replace('families: fault-stall+gate-chat\n', 'families: fault-stall\n')],
+    ['a Windows family dropped', WORKFLOW.replace('families: fault-stall+merge-train\n', 'families: fault-stall\n')],
     ['a Windows family duplicated', WORKFLOW.replace('families: push\n', 'families: push+merge\n')],
     ['a Windows group dropped', WORKFLOW.replace('          - name: push\n            families: push\n', '')],
     ['the Windows group left unquoted for PowerShell', WORKFLOW.replace('--family "${{ matrix.pack.families }}" --budget-seconds 420', '--family ${{ matrix.pack.families }} --budget-seconds 420')],
