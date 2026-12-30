@@ -20,10 +20,10 @@
 //   no such landing           the moment a pass first reads it, kept with the default branch's newest commit;
 //   two landings in a second  the turn-on counts only when its commit holds the turn-off.
 // The answer is kept in the parent document (private.governance_on: from `at`, with `commit` on the default branch,
-// governance is on), so an older close needs no read again. It is no landing: it counts only while the history still
-// shows governance on at that commit (stands). A close after the kept time is checked against the history once a pass
-// before anything reopens, since governance may have been off in between. A history that cannot be read decides nothing:
-// the caller reopens nothing and says so.
+// governance is on), so an older close needs no read again. It is no landing: it counts only while that commit
+// is on the default branch and holds a turn-on made on top of every listed turn-off (stands). A close after the kept
+// time is checked against the history once a pass before anything reopens, since governance may have been off in
+// between. A history that cannot be read decides nothing: the caller reopens nothing and says so.
 
 const { ProgrammeError } = require('./resolve-executable.cjs');
 
@@ -163,17 +163,17 @@ class GovernanceStart {
     const landed = readable.filter(version => version.at).sort((a, b) => byTime(a.at, b.at) || a.on - b.on);
     const off = landed.findLastIndex(version => !version.on), run = landed.slice(off + 1);
     const landing = this.firstHolding(run, [...offs, ...landed.filter(version => !version.on && version.at === run[0]?.at)]);
-    const kept = this.kept && !(landing && byTime(landing.at, this.kept.at) <= 0) && this.stands([...run, ...ons], off < 0 ? offs : [...offs, landed[off]]);
+    const kept = this.kept && !(landing && byTime(landing.at, this.kept.at) <= 0) && this.stands(tip, ons, readable.filter(version => !version.on));
     const first = kept ? this.kept : landing || { at: this.now(), commit: tip };
     const earliest = [run[0]?.at || first.at, first.at, ...ons.map(version => version.made)].sort(byTime)[0];
     return { at: first.at, commit: first.commit, earliest, proven: kept || byTime(earliest, first.at) >= 0 };
   }
 
-  // Whether the listed versions still show governance on at the kept commit: it holds every one of `offs`, the turn-offs
-  // that count, and one of `ons` that none of them holds, so that came after them.
-  stands(ons, offs) {
-    const kept = { ...this.kept, kept: true };
-    return offs.every(off => this.holds(kept, off.commit)) && ons.some(on => this.holds(kept, on.commit) && !offs.some(off => this.holds(off, on.commit)));
+  // Whether the list proves governance on at the kept commit, with no listed turn-off since: the default branch's newest
+  // commit holds it, and it holds one of `ons`, the turn-ons with no time, whose own commit holds every one of `offs`,
+  // all the listed turn-offs. Two commits that do not hold each other prove no order.
+  stands(tip, ons, offs) {
+    return this.holds({ commit: tip }, this.kept.commit) && ons.some(on => this.holds(this.kept, on.commit) && offs.every(off => this.holds(on, off.commit)));
   }
 
   // The first landing of `run` (oldest first) whose commit holds every one of `offs`, turn-offs whose place is not
@@ -187,11 +187,11 @@ class GovernanceStart {
     return run[last];
   }
 
-  // Whether a landing's commit holds another commit, as GitHub compares the two. A kept commit that is gone holds none.
+  // Whether a landing's commit holds another commit, as GitHub compares the two. No commit holds a kept one that is gone.
   holds(version, commit) {
     if (version.commit === commit) return true;
     const { status, json } = this.transport.request('GET', `repos/${this.repository}/compare/${commit}...${version.commit}?per_page=1&page=2`);
-    if (status === 404 && version.kept) return false;
+    if (status === 404 && commit === this.kept?.commit) return false;
     if (status !== 200 || typeof json?.status !== 'string') throw unread(`GitHub did not say which of two versions of the programme file came first (HTTP ${status})`);
     return ['ahead', 'identical'].includes(json.status);
   }
