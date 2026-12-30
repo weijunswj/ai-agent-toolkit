@@ -144,7 +144,8 @@ const reviewCap = require('../../skills/github-program-reconciler/scripts/review
 const { carryReader } = require('../../skills/github-program-reconciler/scripts/programme-owner-steps.cjs');
 const resolutionCheck = require('./toolkit-merge-resolution.cjs');
 const { KeptQuestions, KeptReads, OpenPullsRead } = require('./toolkit-landing-reads.cjs');
-const { failedByOther } = require('../../skills/github-program-reconciler/scripts/owner-ask.cjs');
+const { failedByOther, shown } = require('../../skills/github-program-reconciler/scripts/owner-ask.cjs');
+const { GitFacts, Unread } = require('./toolkit-owner-ask.cjs');
 const { OwnAccount, aboardProblems, readSignedIn } = require('../../skills/github-program-reconciler/scripts/own-account.cjs');
 
 const { WriterStanding } = require('../../skills/github-program-reconciler/scripts/writer-standing.cjs');
@@ -941,6 +942,8 @@ class LandingSurvey {
   #main = null;
   #running = null;
   #lone = null;
+  #failed = null;
+  #git;
 
   // `deadline` ends a hook call's reads (performance.now()).
   constructor(cwd, { facts, maxMembers, registryOptions = {}, deadline }) {
@@ -950,6 +953,7 @@ class LandingSurvey {
     // Each required check passes only from its own workflow file on the default branch (required-checks.cjs).
     this.producers = this.required.length ? protection.mergedProducers(cwd, this.required, registryOptions) : null;
     this.facts = facts;
+    this.#git = new GitFacts({ cwd, deadline });
     this.registryOptions = registryOptions;
     this.maxMembers = maxMembers;
     this.branch = defaultBranchOf(facts, repository);
@@ -979,7 +983,7 @@ class LandingSurvey {
       main: () => (this.#main ??= facts.mainChecks(this.branch)), failed: head => this.#listedFailed(head) });
   }
 
-  // { member } for a pull request ready to land, else { skip, alone, failed } (judge).
+  // { member } for a pull request ready to land, else { skip, alone, failed } (judge), or { skip, holds, unread } (#failedWork).
   judged(pull) {
     if (!this.#judged.has(pull.number)) {
       const before = this.facts.failedRead, judged = this.#judge(pull);
@@ -994,7 +998,26 @@ class LandingSurvey {
 
   #judge(pull, others) {
     const judged = unreadAsSkip(() => judge(pull, this.facts, this, others), why => ({ unread: true, skip: why }));
-    return judged.member ? withAgentUat(judged.member, String(pull.body || '')) : judged;
+    const holds = judged.member && !this.kinds.listed ? this.#failedWork(pull) : null;
+    return holds ? { ...holds, holds: true } : judged.member ? withAgentUat(judged.member, String(pull.body || '')) : judged;
+  }
+
+  // With no always-ask list (under one toolkit-train-owner.cjs asks): why `pull` lands neither alone nor on a train, as { skip }, or null: work of
+  // an open one another account failed lands with it, or may, or this folder cannot say (`unread`). One beside it holds nothing back.
+  #failedWork(pull) {
+    this.#failed ??= this.pulls.filter(({ body }) => !mergeTrainMembers(body)).map(other => ({ number: other.number, head: other.head.sha, why: readFor(other.number, () => failedReview(other, this.facts, this.account)).why })).filter(({ why }) => why);
+    const failed = this.#failed.filter(({ number }) => number !== pull.number);
+    if (!failed.length) return null;
+    const git = this.#git, main = (this.#main ??= this.facts.mainChecks(this.branch)).head, each = (all, say) => all.map(one => `${say(one)}, and on #${one.number} ${one.why}`).join('; ');
+    try {
+      const gone = [[main, this.branch], [pull.head.sha, `pull/${pull.number}/head`]].filter(([commit]) => !commit || !git.isHere(commit)).map(([, ref]) => ref);
+      const found = gone.length ? failed.map(one => ({ ...one, how: 'unread' })) : git.under(main, pull.head.sha, failed), known = found.filter(({ how }) => how !== 'unread');
+      if (known.length) return { skip: `${each(known, ({ number, how, file }) => (how === 'maybe' ? `work of #${number} may land with it (both change ${shown(file)})` : `work of #${number} would land with it (they share commits)`))}, so get that answered first` };
+      return found.length ? { unread: true, skip: `${each(found, ({ number }) => `whether work of #${number} would land with it is not known in this folder`)}. Run git fetch origin ${[...gone, ...found.map(({ number }) => `pull/${number}/head`)].join(' ')}, then retry` } : null;
+    } catch (error) {
+      if (!(error instanceof Unread)) throw error;
+      return { unread: true, skip: `${each(failed, ({ number }) => `whether work of #${number} would land with it could not be read (${error.message})`)}. Retry it` };
+    }
   }
 
   // Why no review stands at the head of `pull`, or null (standingProblem).
@@ -1007,7 +1030,7 @@ class LandingSurvey {
   // may well be ready. The failure it prevents: a lone landing let through because a ready pull request read
   // as "not ready" when GitHub was down or slow. Failures are kept for the whole survey, since an unanswered
   // read two pull requests share is asked only once.
-  unread(outcome) { return outcome.skip ? (outcome.unread ? outcome.skip : this.facts.failedRead || null) : null; }
+  unread(outcome) { return outcome.unread ? outcome.skip : outcome.skip && !outcome.holds ? this.facts.failedRead || null : null; }
 
   // The open train that carries pull request `number`, or null. With the login unknown every train counts.
   carrier(number) {
@@ -1127,7 +1150,7 @@ class LandingSurvey {
       const outcome = readFor(pull.number, () => this.judged(pull));
       if (outcome.member) { if (asks === null || this.kinds.asking([outcome.member]).has(pull.number) === asks) return pull.number; continue; }
       const why = this.unread(outcome);
-      if (why) unread ??= Object.assign(new Error(`whether #${pull.number} is ready too is not known: ${why}`), outcome.unread ? {} : { pull: this.#failedAt });
+      if (why) unread ??= Object.assign(new Error(`whether #${pull.number} is ready too is not known: ${why}`), outcome.unread ? { here: outcome.holds } : { pull: this.#failedAt });
     }
     if (unread) throw unread;
     return null;

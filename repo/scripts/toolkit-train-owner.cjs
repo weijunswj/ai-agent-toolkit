@@ -48,7 +48,7 @@
 const { spawnSync } = require('node:child_process');
 
 const riskTier = require('./toolkit-risk-tier.cjs');
-const { GitFacts, PullAsk, Unread, timeLeft } = require('./toolkit-owner-ask.cjs');
+const { ENTRY, GitFacts, PullAsk, Unread, timeLeft } = require('./toolkit-owner-ask.cjs');
 const { OwnerAsk, shown } = require('../../skills/github-program-reconciler/scripts/owner-ask.cjs');
 const { BOARDED, mergeTrainRows } = require('../../skills/github-program-reconciler/scripts/issue-closure.cjs');
 const { VERDICT } = require('../../skills/github-program-reconciler/scripts/g2-verdict.cjs');
@@ -59,7 +59,6 @@ const BOARDING = /^Merge train: board #/;
 const RISKY_ROW = /^\| #([1-9]\d{0,8}) \| `[0-9a-f]{40}` \| RISKY \|/gm;
 const SHA = /^[0-9a-f]{40}$/;
 // One commit of a log in the form %x01%H %P%x01: its id and its parents.
-const ENTRY = /^\x01([0-9a-f]{40})((?: [0-9a-f]{40})*) ?\x01$/;
 // Open pull requests are read a hundred at a time; a repository with more than this is not read in full.
 const MAX_OPEN_PAGES = 5;
 // Files named for one commit, and commits named in one refusal.
@@ -450,58 +449,14 @@ class TrainOwner {
 
   // What the open pull requests `head` was built on ask for, as the rule takes it (PullAsk.under): their work lands with it,
   // though no commit merges them in. `boarded` are the heads of a train's members. All that git and GitHub are asked is one
-  // read each, and the changes of both for one that may hold the landing back and only changes a file this one changes too.
+  // read each, and the changes of both for one that may hold the landing back and only changes a file this one changes too (#parts).
   #below(base, head, others, boarded = []) {
-    const under = this.#under(base, head, others, boarded);
+    const under = this.#git.under(base, head, others, boarded).filter(({ how }) => how !== 'above');
     const said = under.length ? this.#facts.comments(under.map(({ number }) => number)) : null;
     let landing;
     const alike = (at, without) => { landing ??= this.#parts(base, head); return [...this.#parts(base, at, without)].some(part => landing.has(part)); };
     return under.map(({ number, head: at, how, without }) => ({ at, how, without, asks: this.#ask.under({ member: number, pull: this.#pull(number, said.get(number)), head: at, comments: said.get(number), here: how !== 'unread' }) }))
       .filter(({ at, how, without, asks }) => asks && (how !== 'maybe' || alike(at, without))).map(({ asks }) => asks);
-  }
-
-  // Those of the open pull requests `others` whose work `head` holds or may hold, as { number, head, how }:
-  //   held     in full, or as it was before they moved on: they share a commit the default branch lacks and no member of
-  //            `boarded` they were built on holds, and are not built on `head` themselves;
-  //   maybe    they share none, and change a file that lands: rebased or squashed since, where the change is the same (#parts),
-  //            the members they were built on (`without`) left out;
-  //   unread   this folder lacks their newest commit, so nobody can say.
-  #under(base, head, others, boarded) {
-    if (!others.length) return [];
-    const heads = others.map(other => other.head), commits = this.#commits(base, [head, ...heads]);
-    const here = new Set(heads.every(at => commits.has(at)) ? [] : this.#git.git(['rev-list', '--ignore-missing', '--no-walk', ...heads]).split('\n'));
-    const line = (...from) => {
-      const seen = new Set();
-      while (from.length) {
-        const id = from.pop();
-        if (commits.has(id) && !seen.has(id)) { seen.add(id); from.push(...commits.get(id).parents); }
-      }
-      return seen;
-    };
-    const files = ids => new Set([...ids].flatMap(id => commits.get(id).files));
-    const held = line(head), landing = files(held);
-    return others.flatMap(({ number, head: at }) => {
-      const without = [], found = how => [{ number, head: at, how, without }];
-      if (!commits.has(at)) return here.has(at) ? [] : found('unread');
-      const whole = line(at);
-      if (whole.has(head)) return [];
-      without.push(...boarded.filter(id => whole.has(id)));
-      const aboard = line(...without), own = [...whole].filter(id => !aboard.has(id));
-      if (own.some(id => held.has(id))) return found('held');
-      return [...files(own)].some(file => landing.has(file)) ? found('maybe') : [];
-    });
-  }
-
-  // Every commit `heads` hold that `base` does not: Map<id, { parents, files }>, a merge with no files.
-  #commits(base, heads) {
-    const commits = new Map();
-    let last = null;
-    for (const part of this.#git.git(['log', '--ignore-missing', '--no-renames', '--no-relative', '--no-show-signature', '--name-only', '-z', '--format=%x01%H %P%x01', ...heads, `^${base}`]).split('\0')) {
-      const entry = ENTRY.exec(part);
-      if (entry) commits.set(entry[1], last = { parents: entry[2].split(' ').filter(Boolean), files: [] });
-      else if (part) last.files.push(part.replace(/^\n/, ''));
-    }
-    return commits;
   }
 
   // What `head` does to each file, as a whole and in each of its commits: the file and the lines taken out and put in, wherever

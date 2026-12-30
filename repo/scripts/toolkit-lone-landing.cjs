@@ -95,7 +95,7 @@ class LoneLanding {
     const retry = this.#facts?.goesOn
       ? `Retry it; within ${QUESTIONS_MINUTES} minutes the next try asks GitHub for all of this in one read. The reads were too slow for this check's time, as on a busy computer.`
       : `Retry it; the first read did not finish in this check's time, as on a busy computer. If that repeats, stop other work on this computer first${number ? `, or the owner can merge #${number} with GitHub's own Merge button` : ''}.`;
-    return `whether ${subject} may land alone could not be read (${late ? OUT_OF_TIME : error.message})${end} ${late ? retry : `Retry it; if this repeats, run gh auth status.${other}`}`;
+    return `whether ${subject} may land alone could not be read (${late ? OUT_OF_TIME : error.message})${end} ${late ? retry : error.here ? 'Retry it after that.' : `Retry it; if this repeats, run gh auth status.${other}`}`;
   }
 
   // Why pull request `number` does not land alone while an open train carries it, with the way out, or null.
@@ -112,7 +112,7 @@ class LoneLanding {
   #judged(pull, { butFailed = false } = {}) {
     const judged = butFailed ? this.#landing().judgedButFailed(pull) : this.#landing().judged(pull);
     const unread = this.#landing().unread(judged);
-    if (unread) throw new Error(unread);
+    if (unread && !judged.holds) throw new Error(unread);
     return judged;
   }
 
@@ -155,10 +155,12 @@ class LoneLanding {
       if (!pull || mergeTrainMembers(pull.body)) return null;
       const aboard = this.#aboard(number);
       if (aboard) return `${aboard} An approval does not change this, and none is used up.`;
-      const judged = this.#judged(pull), failed = Boolean(judged.failed && this.#judged(pull, { butFailed: true }).member);
-      if (!judged.member && !failed) return null;
+      const { failed, skip } = this.#judged(pull), judged = this.#judged(pull, { butFailed: failed });
+      // No train takes one that holds failed work of another either, so what else is open does not count.
+      if (judged.holds) return `#${number} does not land now: ${judged.skip}. An approval does not change this, and none is used up. If the owner wants #${number} in now, they merge it with GitHub's own Merge button.`;
+      if (!judged.member) return null;
       const trains = this.#trains(number);
-      return trains && `${trains}${failed ? ` No train takes it yet: ${judged.skip}, so get that answered first.` : ''} An approval does not change this, and none is used up. If the owner wants #${number} alone anyway, they merge it with GitHub's own Merge button.`;
+      return trains && `${trains}${failed ? ` No train takes it yet: ${skip}, so get that answered first.` : ''} An approval does not change this, and none is used up. If the owner wants #${number} alone anyway, they merge it with GitHub's own Merge button.`;
     } catch (error) {
       return this.#unread(number, error, ', so this merge is refused.');
     }

@@ -1,0 +1,190 @@
+'use strict';
+
+// Which other open pull requests' work comes along with a landing, and what was said on them: one table on real commits, through
+// the merge hold with the lone landing check and through `find`. #50 lands; #60 is the other one. The columns: how #60 stands to
+// #50 (STANDS), what was said on it (SAID), and what else is so (SETTINGS). The failure it prevents: work another account failed,
+// or that somebody marked, landing inside a pull request with nobody told.
+// Here run the cells where #60's work lands and something was said on it, each way it can stand once, with the twin beside it that
+// must land; with TOGETHER=all every cell is printed as one line of JSON instead, those in the
+// file DONE names left out (some 200 cells, an hour or more on a full computer).
+
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const test = require('node:test');
+
+const finder = require('../scripts/toolkit-merge-train-finder.cjs');
+const { LoneLanding } = require('../scripts/toolkit-lone-landing.cjs');
+const checkFacts = require('./support/check-facts.cjs');
+const { green, running } = require('./support/landing-facts.cjs');
+const { LOGIN } = require('./support/own-account-github.cjs');
+const { at, clean, commit, ENTRY, judged, listed, merge, programme, PLAIN, scene } = require('./support/train-owner-scene.cjs');
+
+test.after(clean);
+
+const MARKED = `${PLAIN}Always ask: Who can sign in\n`;
+const GONE = 'f'.repeat(40);
+const day = n => `2026-12-${n}T00:00:00Z`;
+const review = (state, on, head, by = LOGIN, edited = on) => ({ body: `Toolkit-G2: ${state} ${head} tier=NORMAL\nLows: 0\nMediums: 0`, user: { login: by, type: 'User' }, author_association: by === LOGIN ? 'OWNER' : 'COLLABORATOR', created_at: day(on), updated_at: day(edited) });
+const node = ({ body, user, author_association: authorAssociation, created_at: createdAt, updated_at: updatedAt }) => ({ body, author: { login: user.login, __typename: 'User' }, authorAssociation, createdAt, updatedAt });
+
+// { top, other }: the heads of #50 and #60, from the default branch at `main`.
+const STANDS = {
+  'at the same commit': (f, main) => { const top = commit(f, main, { 'own.js': 'own\n' }); return { top, other: top }; },
+  'built on it': (f, main) => { const other = commit(f, main, { 'low.js': 'low\n' }); return { top: commit(f, other, { 'own.js': 'own\n' }), other }; },
+  'merged in by hand': (f, main) => { const other = commit(f, main, { 'low.js': 'low\n' }); return { top: merge(f, commit(f, main, { 'own.js': 'own\n' }), other), other }; },
+  'built on it before it moved on': (f, main) => { const lower = commit(f, main, { 'low.js': 'low\n' }); return { top: commit(f, lower, { 'own.js': 'own\n' }), other: commit(f, lower, { 'more.js': 'more\n' }) }; },
+  'squashed since': (f, main) => { const lower = commit(f, commit(f, main, { 'low.js': 'low\n' }), { 'more.js': 'more\n' }); return { top: commit(f, lower, { 'own.js': 'own\n' }), other: commit(f, main, { 'low.js': 'low\n', 'more.js': 'more\n' }) }; },
+  'squashed since, all in one file': (f, main) => { const lower = commit(f, commit(f, main, { 'low.js': 'low\n' }), { 'low.js': 'low\nmore\n' }); return { top: commit(f, lower, { 'low.js': 'low\nmore\nown\n' }), other: commit(f, main, { 'low.js': 'low\nmore\n' }) }; },
+  'built further on the landing': (f, main) => { const top = commit(f, main, { 'own.js': 'own\n' }); return { top, other: commit(f, top, { 'more.js': 'more\n' }) }; },
+  'beside it': (f, main) => ({ top: commit(f, main, { 'own.js': 'own\n' }), other: commit(f, main, { 'low.js': 'low\n' }) }),
+  'beside it, in one file': (f, main) => ({ top: commit(f, main, { 'own.js': 'own\n' }), other: commit(f, main, { 'own.js': 'another\n' }) }),
+  'commit not in this folder': (f, main) => ({ top: commit(f, main, { 'own.js': 'own\n' }), other: GONE }),
+};
+// The comments on #60 at `head`, and its description where that says something.
+const SAID = {
+  nothing: head => ({ comments: [review('PASS', 10, head)] }),
+  marked: head => ({ comments: [review('PASS', 10, head)], body: MARKED }),
+  'failed by a teammate': head => ({ comments: [review('PASS', 10, head), review('FAIL', 11, head, 'teammate')] }),
+  'answered, then the failed review edited': head => ({ comments: [review('PASS', 10, head), review('FAIL', 11, head, 'teammate', 13), review('PASS', 12, head)] }),
+  'not readable': head => ({ comments: [review('PASS', 10, head), review('FAIL', 11, head, 'teammate')], cut: true }),
+};
+const SETTINGS = { 'no list': {}, 'a list': { list: ENTRY }, 'no list, a train open': { train: true }, 'no list, main\'s checks running': { mainRuns: true } };
+
+const REPO = { full_name: 'example/repo' };
+const made = new Map(), mains = new Map();
+let files = 0;
+// #50 and #60 (and what `more` opens beside them, as { number: { head, comments, body } }) as GitHub would give them. Gives the
+// merge hold's answer for #50, the merge step's own for any number, and what `find` says.
+function together(stands, said, { list, train = false, mainRuns = false } = {}, more = {}, change = () => {}) {
+  const s = Object.assign(scene('normal'), { reviewer: LOGIN }), { f } = s;
+  if (!mains.has(list)) mains.set(list, listed(s, programme(list)).main);
+  const main = s.main = mains.get(list), key = `${stands} ${main}`;
+  if (!made.has(key)) made.set(key, STANDS[stands](f, main));
+  const { top, other } = made.get(key), given = SAID[said](other);
+  const pulls = { 50: { head: top, comments: [review('PASS', 20, top)], body: PLAIN }, 60: { head: other, body: PLAIN, ...given }, ...(typeof more === 'function' ? more({ f, main, top, other }) : more) };
+  at(s, top, []);
+  s.open.push(...Object.entries(pulls).filter(([number]) => number !== '50').map(([number, { head }]) => ({ number: Number(number), headRefOid: head })));
+  s.comments = Object.fromEntries(Object.entries(pulls).map(([number, { comments }]) => [number, comments.map(node)]));
+  s.bodies = Object.fromEntries(Object.entries(pulls).map(([number, { body }]) => [number, body || PLAIN]));
+  s.cut = given.cut ? 60 : 0;
+  const pull = (number, head, body, ref = `work-${number}`) => ({ number, title: `Change ${number}`, draft: false, body, user: { login: LOGIN, type: 'User' }, base: { ref: 'main' }, head: { sha: head, ref, repo: REPO } });
+  const TRAIN = `## Merge train\n\n| Member | Reviewed head | Tier | Review |\n|---|---|---|---|\n| #61 | \`${main}\` | NORMAL | x |\n\nUAT: NOT_REQUIRED (internal)\n`;
+  const facts = { default_branch: 'main', main_head: main, viewer: LOGIN, permissions: {},
+    pulls: [...Object.entries(pulls).map(([number, { head, body }]) => pull(Number(number), head, body || PLAIN)), ...(train ? [pull(70, main, TRAIN, 'toolkit-train/one')] : [])],
+    contents: { [`${main}:.github/toolkit-programme.json`]: programme(list) },
+    comments: Object.fromEntries(Object.entries(pulls).map(([number, { comments }]) => [number, comments])),
+    files: Object.fromEntries([...Object.keys(pulls), 70].map(number => [number, ['own.js']])),
+    ...checkFacts.live(null, mainRuns ? running : green), ...checkFacts.liveAll([...Object.values(pulls).map(({ head }) => [head, green]), [main, green]]) };
+  change(facts);
+  const live = path.join(f.root, `together-${files += 1}.json`);
+  fs.writeFileSync(live, JSON.stringify(facts));
+  const reads = repository => {
+    const read = new finder.LiveFacts(live, repository), comments = read.comments.bind(read);
+    read.comments = number => { if (given.cut && number === 60) throw new Error('could not read the comments of #60'); return comments(number); };
+    return read;
+  };
+  const step = (repository, number) => new LoneLanding({ cwd: f.repo, registryOptions: f.opts.registryOptions, facts: reads }).merge(repository, number);
+  return { f, top, other, step: number => step('example/repo', number),
+    hold: () => judged(s, { options: { loneLanding: asked => step(asked.repository, asked.pr) } }),
+    find: prs => finder.find(f.repo, { live, registryOptions: f.opts.registryOptions, out: path.join(f.root, 'manifest.json'), ...(prs ? { prs } : {}) }, 9) };
+}
+
+if (process.env.TOGETHER === 'all') {
+  const done = new Set((process.env.DONE ? fs.readFileSync(process.env.DONE, 'utf8') : '').split('\n').filter(line => line.startsWith('CELL ')).map(line => JSON.parse(line.slice(5))).map(({ stands, said, setting }) => [stands, said, setting].join()));
+  const cells = Object.keys(STANDS).flatMap(stands => Object.keys(SAID).flatMap(said => Object.keys(SETTINGS).map(setting => [stands, said, setting])));
+  for (const [stands, said, setting] of cells.filter(cell => !done.has(cell.join()))) {
+    test(`${stands}, ${said}, ${setting}`, () => {
+      const cell = together(stands, said, SETTINGS[setting]), text = cell.hold();
+      let find;
+      try { const { skipped, next } = cell.find(); find = { skipped, next }; } catch (error) { find = { threw: error.message }; }
+      console.log(`CELL ${JSON.stringify({ stands, said, setting, goes: text === null, text, find })}`);
+    });
+  }
+} else {
+  const SHARES = /^merge blocked: #50 does not land now: work of #60 would land with it \(they share commits\), and on #60 teammate failed it at [0-9a-f]{7}, and no later review answers that, so get that answered first\. An approval does not change this/;
+  const MAY = /#50 does not land now: work of #60 may land with it \(both change \S+\), and on #60 teammate failed it at [0-9a-f]{7}, and no later review answers that, so get that answered first\./;
+  const FAILED = 'failed by a teammate';
+
+  test('with no list, a pull request that holds work a teammate failed is refused with that reason, and one beside it lands', () => {
+    const expected = { 'at the same commit': SHARES, 'built on it': SHARES, 'merged in by hand': SHARES, 'built on it before it moved on': SHARES, 'squashed since': MAY, 'squashed since, all in one file': MAY, 'built further on the landing': SHARES, 'beside it': null,
+      'commit not in this folder': /#50 does not land now: whether work of #60 would land with it is not known in this folder, and on #60 teammate failed it at fffffff, and no later review answers that\. Run git fetch origin pull\/60\/head, then retry\./ };
+    for (const [stands, reason] of Object.entries(expected)) {
+      const cell = together(stands, FAILED), text = cell.hold(), { ready, skipped, next } = cell.find();
+      if (!reason) {
+        assert.equal(text, null, stands);
+        assert.match(next.join('\n'), /merge #50/, `${stands}: find`);
+        continue;
+      }
+      assert.match(text || 'the merge went through', new RegExp(reason.source.replace('^merge blocked: ', '')), stands);
+      assert.doesNotMatch(text, /ready too|merge train|gh auth status/, stands);
+      // `find` says the same, and offers neither the merge nor a train.
+      const listed = skipped.find(line => line.startsWith('#50: '));
+      assert.ok(listed && text.includes(listed.slice(5)), `${stands}: find says ${listed}`);
+      assert.deepEqual([ready, next], [[], []], `${stands}: find`);
+    }
+  });
+
+  // Each place that lets a landing through, passes something over or says what to do next, with inputs that meet its condition as
+  // written and must still be stopped or named: a plain one, a second reason behind the first, a second one open, a failed read.
+  const PASS = head => [review('PASS', 10, head)], FAIL = head => [...PASS(head), review('FAIL', 11, head, 'teammate')];
+  const works = (number, how = 'would land with it \\(they share commits\\)') => new RegExp(`does not land now: work of #${number} ${how}, and on #${number} teammate failed it at [0-9a-f]{7}, and no later review answers that, so get that answered first\\.`);
+  const fetch = (...refs) => new RegExp(`is not known in this folder, .*\\. Run git fetch origin ${refs.join(' ')}, then retry\\.`);
+  const beside = (f, main, file = 'side.js') => commit(f, main, { [file]: 'side\n' });
+  const rows = {
+    'it passes over an open one nobody failed': [
+      ['main\'s checks run, and no train is named', works(60), 50, 'built on it', FAILED, 'no list, main\'s checks running'],
+      ['a train is open, and none is named', works(60), 50, 'built on it', FAILED, 'no list, a train open'],
+      ['a second review failed behind an answered one', works(60), 50, 'built on it', 'nothing', 'no list', ({ other }) => ({ 60: { head: other, comments: [...PASS(other), review('FAIL', 11, other, 'second-mate'), review('PASS', 12, other, 'second-mate'), review('FAIL', 13, other, 'teammate')] } })],
+      ['a second one below it failed, the first did not', works(61), 50, 'built on it', 'nothing', 'no list', ({ other }) => ({ 61: { head: other, comments: FAIL(other) } })],
+      ['its reviews could not be read', /could not read the comments of #60/, 50, 'built on it', 'not readable', 'no list'],
+    ],
+    'one beside a failed one lands': [
+      ['a third one is ready', /#61 is ready too, so #50 lands with a merge train/, 50, 'beside it', FAILED, 'no list', ({ f, main }) => { const head = beside(f, main); return { 61: { head, comments: PASS(head) } }; }],
+      ['it was built on a second failed one', works(61), 50, 'beside it', FAILED, 'no list', ({ top }) => ({ 61: { head: top, comments: FAIL(top) } })],
+      ['a train is open', /train #70 is open, so #50 lands with a merge train/, 50, 'beside it', FAILED, 'no list, a train open'],
+      ['both change one file, so nobody can say', works(60, 'may land with it \\(both change "?own\\.js"?\\)'), 50, 'beside it, in one file', FAILED, 'no list'],
+      ['the default branch\'s newest commit is not here', fetch('main', 'pull/60/head'), 50, 'beside it', FAILED, 'no list', {}, facts => { facts.main_head = GONE; }],
+    ],
+    'one that holds failed work holds nothing back itself': [
+      ['a third one was built on it', works(60), 71, 'built on it', FAILED, 'no list', ({ f, top }) => { const head = commit(f, top, { 'third.js': 'x\n' }); return { 71: { head, comments: PASS(head) } }; }],
+      ['a fourth one is ready', /#72 is ready too, so #71 lands with a merge train/, 71, 'built on it', FAILED, 'no list', ({ f, main }) => { const [head, fourth] = [beside(f, main), beside(f, main, 'fourth.js')]; return { 71: { head, comments: PASS(head) }, 72: { head: fourth, comments: PASS(fourth) } }; }],
+      ['whether it does is not known here', /whether #50 is ready too is not known: whether work of #60 .*Run git fetch origin pull\/50\/head pull\/60\/head, then retry\), so this merge is refused\. Retry it after that\.$/, 71, 'built on it', FAILED, 'no list', ({ f, main }) => { const head = beside(f, main); return { 50: { head: 'e'.repeat(40), comments: [review('PASS', 20, 'e'.repeat(40))] }, 71: { head, comments: PASS(head) } }; }, facts => { facts.checks['e'.repeat(40)] = facts.checks[facts.pulls[0].head.sha]; }],
+      ['a train is open', /train #70 is open, so #71 lands with a merge train/, 71, 'built on it', FAILED, 'no list, a train open', ({ f, main }) => { const head = beside(f, main); return { 71: { head, comments: PASS(head) } }; }],
+    ],
+    'one that is not ready keeps the approval flow': [
+      ['a teammate failed it as well as the one it holds', works(60), 50, 'built on it', FAILED, 'no list', ({ top }) => ({ 50: { head: top, comments: FAIL(top) } })],
+      ['a teammate failed it, and another is ready', /#61 is ready too, so #50 .*No train takes it yet: teammate failed it at/, 50, 'beside it', FAILED, 'no list', ({ f, main, top }) => { const head = beside(f, main); return { 50: { head: top, comments: FAIL(top) }, 61: { head, comments: PASS(head) } }; }],
+      ['a teammate failed it, and main\'s checks run', /main's required checks are still running after a merge, so #50 .*No train takes it yet: teammate failed it at/, 50, 'beside it', FAILED, 'no list, main\'s checks running', ({ top }) => ({ 50: { head: top, comments: FAIL(top) } })],
+      ['a teammate failed it, and the other one\'s commit is not here', fetch('pull/60/head'), 50, 'commit not in this folder', FAILED, 'no list', ({ top }) => ({ 50: { head: top, comments: FAIL(top) } })],
+    ],
+    'it says to get the review answered, or what to fetch': [
+      ['answered since, it waits as for any ready one', /#60 is ready too, so #50 lands with a merge train/, 50, 'built on it', FAILED, 'no list', ({ other }) => ({ 60: { head: other, comments: [...FAIL(other), review('PASS', 12, other)] } })],
+      ['one of two answered', works(61), 50, 'built on it', FAILED, 'no list', ({ other }) => ({ 60: { head: other, comments: [...FAIL(other), review('PASS', 12, other)] }, 61: { head: other, comments: FAIL(other) } })],
+      ['the answer is older than an edit of the failed review', works(60), 50, 'built on it', 'answered, then the failed review edited', 'no list'],
+      ['two not here, both fetched by one command', fetch('pull/60/head', 'pull/61/head'), 50, 'commit not in this folder', FAILED, 'no list', { 61: { head: 'e'.repeat(40), comments: FAIL('e'.repeat(40)) } }],
+      ['one is held and one is not here: the held one first', works(60), 50, 'built on it', FAILED, 'no list', { 61: { head: GONE, comments: FAIL(GONE) } }],
+    ],
+  };
+  for (const [place, inputs] of Object.entries(rows)) {
+    test(`with no list, ${place}, and these are still stopped`, () => {
+      for (const [name, expected, number, stands, said, setting, more, change] of inputs) assert.match(together(stands, said, SETTINGS[setting], more, change).step(number) || 'the merge went through', expected, name);
+    });
+  }
+  test('with no list, a third one beside a pull request that holds failed work lands', () => {
+    const third = ({ f, main }) => { const head = beside(f, main); return { 71: { head, comments: PASS(head) } }; };
+    assert.equal(together('built on it', FAILED, {}, third).step(71), null);
+  });
+
+  // The other one at the commit that lands is no pull request built further on the landing: what was said on it was said of what lands.
+  test('with a list, an open one at the very commit that lands asks for what was said on it, and one built further does not', () => {
+    const asks = (name, expected, ...given) => assert.match(together(...given).hold() || 'the merge went through', expected, name);
+    const list = SETTINGS['a list'], marks = /#6\d: its description or a review marks it "Always ask: Who can sign in"/;
+    asks('marked', marks, 'at the same commit', 'marked', list);
+    asks('failed by a teammate', /#60: no review stands at its head: teammate failed it/, 'at the same commit', FAILED, list);
+    asks('its reviews could not be read', /could not be read .*comments of #60/, 'at the same commit', 'not readable', list);
+    asks('a second one, the first built further', /#61: its description or a review marks it/, 'built further on the landing', 'nothing', list, ({ top }) => ({ 61: { head: top, comments: PASS(top), body: MARKED } }));
+    // Marked work of the other kind, so the lone landing check has no word on it either.
+    assert.equal(together('built further on the landing', 'marked', list).hold(), null, 'built further on it, and marked');
+  });
+}

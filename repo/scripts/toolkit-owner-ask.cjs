@@ -26,6 +26,8 @@ const TIERS_FILE = '.github/toolkit-risk-tiers.json';
 // A read with less than this left of the hook call does not start (the merge hold's own floor).
 const READ_FLOOR_MS = 1000;
 const FAILED = 'its newest review failed';
+// One commit of a `git log --name-only -z` that prints it as \x01<commit> <parents>\x01.
+const ENTRY = /^\x01([0-9a-f]{40})((?: [0-9a-f]{40})*) ?\x01$/;
 const OUT_OF_TIME = 'Toolkit ran out of its own time before reading all of it';
 
 // What could not be read; the message is said to the agent as it is.
@@ -76,6 +78,51 @@ class GitFacts {
   }
 
   mergeBases(one, other) { return this.git(['merge-base', '--all', one, other]).split('\n').filter(Boolean); }
+
+  // Those of the open pull requests `others` whose work `head` holds or may hold, or that hold all of its own, each with `how`:
+  //   held     in full, or as it was before they moved on: they share a commit the default branch lacks and no member of
+  //            `boarded` they were built on (`without`) holds; one at `head` itself too;
+  //   above    they are built further on `head`, so only their commits up to there land;
+  //   maybe    they share none, and change a file that lands too (`file`): it may have been rebased or squashed since;
+  //   unread   this folder lacks their newest commit, so nobody can say.
+  under(base, head, others, boarded = []) {
+    if (!others.length) return [];
+    const heads = others.map(other => other.head), commits = this.#commits(base, [head, ...heads]);
+    const here = new Set(heads.every(at => commits.has(at)) ? [] : this.git(['rev-list', '--ignore-missing', '--no-walk', ...heads]).split('\n'));
+    const line = (...from) => {
+      const seen = new Set();
+      while (from.length) {
+        const id = from.pop();
+        if (commits.has(id) && !seen.has(id)) { seen.add(id); from.push(...commits.get(id).parents); }
+      }
+      return seen;
+    };
+    const files = ids => new Set([...ids].flatMap(id => commits.get(id).files));
+    const held = line(head), landing = files(held);
+    return others.flatMap(other => {
+      const at = other.head, without = [], found = (how, file) => [{ ...other, how, file, without }];
+      if (!commits.has(at)) return here.has(at) ? [] : found('unread');
+      const whole = line(at);
+      if (at !== head && whole.has(head)) return found('above');
+      without.push(...boarded.filter(id => whole.has(id)));
+      const aboard = line(...without), own = [...whole].filter(id => !aboard.has(id));
+      if (own.some(id => held.has(id))) return found('held');
+      const shared = [...files(own)].find(file => landing.has(file));
+      return shared === undefined ? [] : found('maybe', shared);
+    });
+  }
+
+  // Every commit `heads` hold that `base` does not: Map<id, { parents, files }>, a merge with no files.
+  #commits(base, heads) {
+    const commits = new Map();
+    let last = null;
+    for (const part of this.git(['log', '--ignore-missing', '--no-renames', '--no-relative', '--no-show-signature', '--name-only', '-z', '--format=%x01%H %P%x01', ...heads, `^${base}`]).split('\0')) {
+      const entry = ENTRY.exec(part);
+      if (entry) commits.set(entry[1], last = { parents: entry[2].split(' ').filter(Boolean), files: [] });
+      else if (part) last.files.push(part.replace(/^\n/, ''));
+    }
+    return commits;
+  }
 
   // The paths a pull request changes since it left the default branch, a rename as both of its names, and the commit
   // (or tree) they are counted from: { from, files }. Where the two parted at two commits (each merged the other's
@@ -253,4 +300,4 @@ class PullAsk {
   }
 }
 
-module.exports = Object.freeze({ GitFacts, OUT_OF_TIME, PullAsk, READ_FLOOR_MS, Unread, timeLeft });
+module.exports = Object.freeze({ ENTRY, GitFacts, OUT_OF_TIME, PullAsk, READ_FLOOR_MS, Unread, timeLeft });
