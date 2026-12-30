@@ -225,8 +225,8 @@ function decidedOf(value) {
 // A pick's landing as { landing }, or null for none and for one that does not read: the pick then names its own pull request alone.
 function landingOf({ landing }) {
   const listed = (list, whole) => Array.isArray(list) && list.every(entry => positive(entry?.issue) && positive(entry.pr) && whole(entry));
-  if (!listed(landing?.prs, () => true) || !landing.prs.length || !listed(landing.apart, ({ why }) => typeof why === 'string')) return null;
-  return { landing: { prs: landing.prs.map(({ issue, pr }) => ({ issue, pr })), apart: landing.apart.map(({ issue, pr, why }) => ({ issue, pr, why })) } };
+  if (!listed(landing?.prs, ({ why }) => why === undefined || typeof why === 'string') || !landing.prs.length || !listed(landing.apart, ({ why }) => typeof why === 'string')) return null;
+  return { landing: { prs: landing.prs.map(({ issue, pr, why }) => ({ issue, pr, ...(why ? { why } : {}) })), apart: landing.apart.map(({ issue, pr, why }) => ({ issue, pr, why })) } };
 }
 
 // The lanes in use, the next tasks for a free lane, the controller's chores, the held tasks and the builds: { in_use,

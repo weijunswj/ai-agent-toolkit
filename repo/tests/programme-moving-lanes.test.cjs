@@ -203,7 +203,7 @@ const STATES = [
   ['a landing that merged with rows left', steps(landed({}), w => { w.merged(140); w.pass(A, 140); w.change(A, doc => { doc.private.done_when = { ticked: 1, total: 2 }; return doc; }); }), 0, 'NEXT UP', /./],
   ['a merge train whose checks run: one lane for two members', aboard('RUNNING'), 1, 'IN PROGRESS', 'PR #140 - in train PR #900'],
   ['a merge train that is green', aboard('GREEN'), 1, 'IN PROGRESS', 'PR #140 - in train PR #900'],
-  ['a merge train whose checks failed', aboard('RED'), 1, 'IN PROGRESS', 'PR #140 - in train PR #900'],
+  ['a merge train whose checks failed', aboard('RED'), 1, 'IN PROGRESS', 'PR #140 - in train PR #900: its checks failed'],
   ['a merge train that only waits for the owner', aboard('GREEN', { owner: true }), 0, 'WAITING MERGE', 'PR #140 - in train PR #900, which waits for the owner\'s OK'],
   ['a merge train nobody finished in seven hours', steps(aboard('GREEN'), later(7)), 1, 'IN PROGRESS', /^PR #140 - in train PR #900/],
   ['a merge train nobody could read', aboard('UNREAD'), 1, 'IN PROGRESS', 'PR #140 - in train PR #900'],
@@ -256,7 +256,7 @@ for (const [what, change, hours, reads, offered] of [
   w.ok('reconcile --apply');
   w.ok(`number --set ${A}=1,${B}=2,${C}=3 --reason order`);
   assert.deepEqual([status(w, A), lanes(w)], [reads, offered ? 0 : 1]);
-  assert.deepEqual(w.ok('show --queue').queue.landing?.prs ?? null, offered ? [{ issue: A, pr: 140 }] : null);
+  assert.deepEqual(w.ok('show --queue').queue.landing?.prs ?? null, offered ? [{ issue: A, pr: 140, why: 'needs a second review' }] : null);
 });
 
 // What a real pass reads of GitHub, in the requests it made before (row 396).
