@@ -15,8 +15,12 @@
 //     that loop, where the list is plain text;
 //   - `$(git rev-parse --show-toplevel)` is the repository the line starts in, while the line has only read and printed;
 //   - a here-document is text where python or node is given it, or `cat` saves it. What may then run is by the names of
-//     the files the line writes (LAST): behind a script nothing, behind a note git and gh, behind code python and node too;
-//   - every word has to be known, but for a value that is only printed or tested.
+//     the files the line writes (LAST): behind a script what starts no program its words name, behind a note git and gh
+//     too, behind code any python and node;
+//   - a move is to a folder that is known, and one of steps up alone is judged by where it leads, not once more from there;
+//   - a word that is not known, in any other command, counts as it does on a line with its folders typed out: the folder
+//     that it starts with, and the one each value starts with, leads away from Toolkit's (#judge), and nothing in the line
+//     shows that it may lead back (mayLeadBack).
 // Not covered, as in the rest of the folder guard: code inside other programs and in files.
 
 const { LONGEST_LINE, READ, commentsIn, documentsIn, withEdits, withValues } = require('./toolkit-shell-layout.cjs');
@@ -32,6 +36,8 @@ const FOR = /^for[ \t]+([A-Za-z_]\w*)[ \t]+in(?=\s)/;
 const TOP_FOLDER = /(?<=["=\s])\$\(git rev-parse --show-toplevel(?: 2> ?\/dev\/null)?\)/g;
 // The name the top folder's value has while the line is read.
 const TOP = 'TOOLKIT_TOP_FOLDER';
+// A move of steps up alone. It is judged by the folder it leads to, not once more from there.
+const STEPS_UP = /^cd[ \t]+(?:\.\.\/)*\.\.\/?[ \t]*$/;
 // A blank that bash does not take as one, so it is part of a word there (a form feed, a carriage return, a wide space).
 const ODD_BLANK = /[^\S \t\n]/;
 // One output joined to another (`2>&1`), which the folder guard's reader parts at the `&`. It stands by itself: what is
@@ -39,7 +45,7 @@ const ODD_BLANK = /[^\S \t\n]/;
 const JOINED_OUTPUT = /(?<=^|(?:^|[^\\])[ \t\n])\d?>&[012](?=[ \t\n;|&)]|$)/g;
 const PROGRAM = /^(?:python3?|node)(?:\.exe)?$/;
 // The most a command may do (PlainReads.reach) in a line that writes a file of each kind.
-const LAST = { script: 0, note: 1, code: 2 };
+const LAST = { script: 1, note: 2, code: 3 };
 const MOST_READINGS = 64;
 // The longest line, its here-documents aside, read here.
 const MOST_CHARS = 10_000;
@@ -54,6 +60,14 @@ function wordOf(text, open) {
   const sure = open && text !== '[' ? text.search(/[*?[]/) : -1;
   return sure < 0 ? { text, known: true, open: false } : { text, known: false, open: false, sure, source: text };
 }
+
+// Whether a word shows that it may lead back though nobody knows all of it: a `~` that is not this home, or beside a value
+// that is not known a wildcard outside quotes or a folder the shell keeps (`$HOME`).
+const QUOTED = /"(?:[^"\\]|\\.)*"|'[^']*'|\\.|\$(?:[?#!$@*\d-]|\{[^{}]*\})/gs;
+const mayLeadBack = ({ open, tilde, text, source }) => (tilde && (open || /(?:^|[=:])~[^\\/]/.test(text)))
+  || (open && (/[*?[{]/.test(source.replace(QUOTED, '')) || [...source.matchAll(/\$\{?([A-Za-z_]\w*)/g)].some(([, name]) => !settable(name))));
+// The same for the text of a value, which is read once more where its name stands: what is in quotes counts too.
+const valueLeadsBack = ({ text, source = text }) => /[*?[{~]/.test(source.replace(/\$(?:[?#!$@*\d-]|\{\w+\})/g, ''));
 
 // The words of a command that may name a place: not a listed reader's search text, and gh's `--jq` filter and a plain
 // swap as text (`body`), whose slashes are its own.
@@ -73,14 +87,19 @@ class SpelledLine {
   // Whether a loop, a condition or a group has begun, and whether the line has only read and printed so far.
   #opened = false;
   #still = true;
-  // The most any command may do, whether one is git or gh, the kinds of file the line writes, and whether it sets a name that may be a setting.
+  // The most any command may do, whether one is git or gh, and one a program with a file of its own, the kinds of file the
+  // line writes, and whether it sets a name that may be a setting.
   #reach = 0;
   #gits = false;
+  #ownFiles = false;
   #saved = new Set();
   #setting = false;
   // Whether a block's output goes on to another command or a file, and whether a group's may.
   #blockOut = false;
   #onward = false;
+  // Whether a command that is no move holds a word that is not known, and whether a word or a value of the line may lead back.
+  #unsure = false;
+  #doubted = false;
 
   constructor(text, documents, cwd) {
     this.#cwd = cwd;
@@ -122,7 +141,7 @@ class SpelledLine {
     const line = new SpelledLine(text, opened.map(({ from, body }) => given.slice(from, body)), cwd);
     // What python or node is given may write files of its own.
     if (takers.some(({ words }) => words[0].text !== 'cat')) line.#saved.add('code');
-    if (!line.#all(partsOf(text), targetOf, top) || !line.#keepsSaved()) return null;
+    if (!line.#all(partsOf(text), targetOf, top) || (opened.length && !line.#keepsSaved()) || (line.#unsure && line.#doubted)) return null;
     line.text = line.#filled(text);
     return line;
   }
@@ -138,7 +157,7 @@ class SpelledLine {
 
   // The text with each value in quotes for its name, since bash reads no operator or NAME= out of one (`$S>x`, `$S=x`), or null
   // where that is too long (withValues).
-  #filled(text) { return withValues(text, (read, name) => (this.#settled.has(name) ? `"${this.#settled.get(name)}"` : read)); }
+  #filled(text, values = this.#settled) { return withValues(text, (read, name) => (values.has(name) ? `"${values.get(name)}"` : read)); }
 
   #all(parts, targetOf, top) {
     if (this.text.includes(TOP)) {
@@ -155,7 +174,7 @@ class SpelledLine {
   // where git looks for something to run, which code it saves may name too, nor a name set that a program may read as a setting.
   #keepsSaved() {
     if (!this.#saved.size || !this.#reach) return true;
-    return [...this.#saved].every(kind => this.#reach <= LAST[kind]) && !this.#setting && !PlainReads.gitRunsFrom([this.text, ...this.words.filter(word => !word.body || (this.#gits && this.#saved.has('code'))).map(word => word.text)], this.#cwd);
+    return [...this.#saved].every(kind => this.#reach <= LAST[kind]) && !(this.#ownFiles && this.#gits && this.#saved.has('note')) && !this.#setting && !PlainReads.gitRunsFrom([this.text, ...this.words.filter(word => !word.body || (this.#gits && this.#saved.has('code'))).map(word => word.text)], this.#cwd);
   }
 
   #part(part, targetOf) {
@@ -178,11 +197,28 @@ class SpelledLine {
       // Its list is read as the words of a command that does nothing.
       own = own.replace(FOR, ':');
     }
+    // An unquoted $(...) is a part of its own, and what it gives a value nobody knows. Where the closed reader takes no such value
+    // (`test -d $1`), it may lead back.
+    const cut = own.endsWith('$') && this.text[at + raw.length] === '(' && this.#commands(`${own}1`);
+    this.#doubted ||= cut === null;
+    if (cut) own += '1';
+    const commands = cut || this.#commands(own);
+    if (!commands?.every(command => this.#takes(command))) return false;
+    this.#doubted ||= this.#leadsBack(commands, Boolean(name));
+    return this.#words(part, words, { own, commands }, targetOf) && (this.#still &&= commands.every(PlainReads.onlyLooks), true);
+  }
+
+  // The closed reader's commands of this text, each value put in for its name, or null where it refuses the text or one of
+  // them may change values unseen.
+  #commands(own) {
     const filled = this.#filled(own);
     const commands = filled === null ? null : readCommands(filled, { folder: this.#cwd, shell: 'posix' })?.[0];
-    if (!commands || commands.some(command => command.unsettles) || !commands.every(command => this.#takes(command))) return false;
-    const alone = commands.length === 1;
-    return this.#words(part, words, alone, targetOf) && (this.#still &&= commands.every(PlainReads.onlyLooks), true);
+    return commands?.some(command => command.unsettles) ? null : commands ?? null;
+  }
+
+  // Whether a word of these commands may lead back, or a value they set (`list`: the words of a loop's list are values).
+  #leadsBack(commands, list) {
+    return commands.flatMap(command => [...command.words, ...command.opened]).some(word => mayLeadBack(word) || ((list || /^\w+\+?=/.test(word.text)) && valueLeadsBack(word)));
   }
 
   // Notes what one command sets, writes and may run: false where it sets a name again that the line reads as a value.
@@ -193,8 +229,11 @@ class SpelledLine {
     }
     const reach = PlainReads.reach(command);
     this.#reach = Math.max(this.#reach, reach);
-    this.#gits ||= reach === 1;
-    if (!reach) for (const kind of PlainReads.kindsSaved(command)) this.#saved.add(kind);
+    this.#gits ||= reach === 2;
+    this.#ownFiles ||= PlainReads.runsOwnFile(command);
+    // A copy may stand under any name.
+    if (PlainReads.copies(command)) this.#saved.add('script');
+    if (reach < 2) for (const kind of PlainReads.kindsSaved(command)) this.#saved.add(kind);
     return true;
   }
 
@@ -211,10 +250,17 @@ class SpelledLine {
     return true;
   }
 
-  // Reads the words of one command, `alone` where it holds no $(...).
-  #words(part, own, alone, targetOf) {
+  // Reads the words of one command. `commands` holds it, as written (`text`), and each one that a $(...) inside quotes in it runs.
+  #words(part, own, { own: text, commands }, targetOf) {
     const [head] = own;
+    const alone = commands.length === 1;
     const set = own.length === 1 && /^([A-Za-z_]\w*)=/.exec(head.text);
+    const readings = part.words.map(word => (word.lost ? null : this.#readings(word)));
+    // What an unquoted $(...) gives printf may be its `-v`, with a name to set.
+    const prints = (head.text === 'echo' || (head.text === 'printf' && !own.some(word => word.lost))) && !(part.sub && this.#onward) && !part.redirect && !this.#blockOut;
+    const passes = alone && (prints || /^(?:exit|test|\[)$/.test(head.text));
+    const unknown = readings.some(texts => !texts);
+    if (unknown) this.#judge(text, commands, passes);
     if (set) {
       // What a $(...) outside quotes runs is a part of its own; inside them it is not read.
       if (head.lost) return alone;
@@ -222,18 +268,18 @@ class SpelledLine {
       if (value === undefined) return true;
       if (!this.#opened && !part.sub && this.#stands(part.at) && !this.#mixes(part) && settable(set[1]) && PLAIN_VALUE.test(value)) this.#settled.set(set[1], value);
     }
-    // What an unquoted $(...) gives printf may be its `-v`, with a name to set.
-    const prints = (head.text === 'echo' || (head.text === 'printf' && !own.some(word => word.lost))) && !(part.sub && this.#onward) && !part.redirect && !this.#blockOut;
-    const passes = alone && (prints || /^(?:exit|test|\[)$/.test(head.text));
-    const readings = part.words.map(word => (word.lost ? null : this.#readings(word)));
-    if (!passes && readings.some(texts => !texts)) return false;
+    if (unknown && (!passes || part.words.some((word, at) => word.target && !readings[at]))) {
+      // It may lead a move anywhere. In any other command it is what it is on a line with its folders typed out.
+      if (targetOf(part) !== null || commands.some(({ words, settings }) => words[settings]?.text === 'cd')) return false;
+      this.#unsure = true;
+    }
     // Each way the line may fill in this command's words.
     let ways = [[]];
     for (const [at, word] of part.words.entries()) {
-      ways = ways.flatMap(before => (readings[at] ?? ['']).map(text => [...before, { ...word, ...wordOf(text, word.open), vars: false }]));
+      ways = ways.flatMap(before => (readings[at] ?? [null]).map(text => [...before, { ...word, ...(text === null ? { known: false, source: word.text, unsure: true } : wordOf(text, word.open)), vars: false }]));
       if (ways.length > MOST_READINGS) return false;
     }
-    for (const words of ways) this.words.push(...(prints ? [] : places(words.slice(-own.length).filter(word => !word.fd && !word.target))), ...words.filter(word => word.target));
+    for (const words of ways) this.words.push(...[...(prints || STEPS_UP.test(text) ? [] : places(words.slice(-own.length).filter(word => !word.fd && !word.target))), ...words.filter(word => word.target)].filter(word => !word.unsure));
     return this.#move(part, ways, targetOf);
   }
 
@@ -266,6 +312,20 @@ class SpelledLine {
       from = match.index + match[0].length;
     }
     return made.map(text => text + word.text.slice(from));
+  }
+
+  // Notes what the words of a command with one that is not known start with, as the closed reader gives them, on each turn of
+  // the line's loops: the folder in front of the value, where it names one. What a command only prints or tests (`passes`)
+  // is no place, but the files it opens are.
+  #judge(own, commands, passes) {
+    let turns = [own];
+    for (const [name, values] of this.#lists) if (values && own.includes(name)) turns = turns.length * values.length > MOST_READINGS ? [null] : turns.flatMap(text => values.map(value => text && this.#filled(text, new Map([[name, value]]))));
+    for (const text of turns) {
+      const read = text === own ? commands : text && this.#commands(text);
+      // More turns than are read here, or one that the closed reader refuses.
+      this.#doubted ||= !read;
+      for (const { words, settings, opened } of read || []) this.words.push(...[...words.slice(0, settings), ...(passes ? [] : places(words.slice(settings))), ...opened].flatMap(word => (word.open ? /^(?:\w+\+?=)?(.*[\\/])/s.exec(word.start)?.slice(1).map(start => ({ text: start, known: true })) ?? [] : [word])));
+    }
   }
 
   #valuesOf(name) {
