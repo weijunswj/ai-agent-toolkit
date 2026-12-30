@@ -1048,9 +1048,9 @@ function validateUnknownKept(errors, id, record, at) {
 }
 
 // Codes whose report carries the time of the fact it reports (`fact_at`): the close a finding about a
-// closed task sees, the merge READY_TO_CLOSE sees, the newest merge ROWS_UNTICKED names. A disposal made
+// closed task or pull request sees, the merge READY_TO_CLOSE sees, the newest merge ROWS_UNTICKED names. A disposal made
 // before that time is reopened.
-const FACT_TIME_CODES = new Set(['CLOSED_WITHOUT_ACCEPTANCE', 'CHILD_STATE_CONFLICT', 'READY_TO_CLOSE', 'ROWS_UNTICKED', 'CLOSED_ROWS_UNTICKED', 'ROWS_UNCHECKED']);
+const FACT_TIME_CODES = new Set(['CLOSED_WITHOUT_ACCEPTANCE', 'CHILD_STATE_CONFLICT', 'READY_TO_CLOSE', 'ROWS_UNTICKED', 'CLOSED_ROWS_UNTICKED', 'ROWS_UNCHECKED', 'CLOSING_COMMENT_MISSING', 'COMPLETED_PR_MISSING', 'FREEZE_HELD', 'PR_WITHOUT_TASK']);
 
 // Codes the reconciler reports once, on the pass that first reads a journal; the next pass no longer
 // sees them although nobody acted. The reconcile pass keeps such a finding open (`hold`) until it is
@@ -9571,7 +9571,7 @@ class Reconciler {
     // FREEZE_HELD stores its reasons (fixed kinds, never text) only once every copy may read them.
     const readers = require('./programme-readers.cjs');
     const reasonsReady = readers.readersReady(this.binding, readers.FREEZE_REASONS_READERS_SINCE);
-    const held = (issue, detail, reasons, prs = []) => findings.push({ code: 'FREEZE_HELD', issue, detail,
+    const held = (issue, detail, reasons, prs = []) => findings.push({ code: 'FREEZE_HELD', issue, fact_at: observed.issues.get(issue)?.closed_at || null, detail,
       ...(reasonsReady ? { diagnostics: { reasons, ...(reasons.includes('open_prs') ? { prs: prs.slice(0, f.HELD_PRS_LIMIT) } : {}) } } : {}) });
     const { STORY } = require('./closing-comments.cjs');
     const history = require('./decision-history.cjs');
@@ -10148,7 +10148,7 @@ class Reconciler {
     const discovery = observed.discovery.get(issueNumber);
     const backfill = discovery?.backfill;
     if (discovery && !discovery.complete) findings.push({ code: 'PR_DISCOVERY_INCOMPLETE', issue: issueNumber, detail: discovery.detail });
-    else if (discovery && !backfill && backfillEligible(outcome,existing) && !existing?.closed_by_sweep && !discovery.candidates?.length) findings.push({ code: 'COMPLETED_PR_MISSING', issue: issueNumber, detail: 'Complete discovery found no matching merged PR. Controller: check the completed task references.' });
+    else if (discovery && !backfill && backfillEligible(outcome,existing) && !existing?.closed_by_sweep && !discovery.candidates?.length) findings.push({ code: 'COMPLETED_PR_MISSING', issue: issueNumber, fact_at: issue?.closed_at || null, detail: 'Complete discovery found no matching merged PR. Controller: check the completed task references.' });
     if (!issue || issue.is_pull_request) {
       findings.push({ code: 'ISSUE_MISSING', issue: issueNumber, detail: issue ? 'the number is a pull request' : 'the issue could not be read' });
       return;
@@ -10917,7 +10917,7 @@ class Reconciler {
   // When they change, the parent's CURRENT block is planned again with the new list, so the page
   // shows them after this pass.
   planAttention(parent, projected, observed, only, override, inventory, effects, findings, holds, resolutions = [], blockHolds = new Set(), closedPrs = new Set()) {
-    const folds = []; this.answerReturns = override ? null : new (require('./programme-answers.cjs').AnswerReturns)({ parent, docs: projected, now: this.now(), running: this.toolkitVersion, left: taskLeft, facts: () => this.passBlockerFacts ||= this.blockerFacts(observed) });
+    const folds = []; this.answerReturns = override ? null : new (require('./programme-answers.cjs').AnswerReturns)({ parent, docs: projected, now: this.now(), running: this.toolkitVersion, left: taskLeft, waitCodes: WAIT_FINDING_CODES, facts: () => this.passBlockerFacts ||= this.blockerFacts(observed) });
     // Hold by issue, even when another pass adds the finding after this snapshot was read.
     const incompletePrHolds = [...observed.discovery].filter(([, discovery]) => discovery.complete === false)
       .map(([issue]) => findingId(FINDING_CODES.COMPLETED_PR_MISSING.source, 'COMPLETED_PR_MISSING', issue));
@@ -11027,6 +11027,7 @@ class Reconciler {
       if (!this.pass.stopped) this.pass.stopped = this.pass.snapshot('time_limit');
       const parentRead = parentOverride ? this.loadParent(parentOverride) : this.snapshot ? this.store.snapshotDoc(this.snapshot, 'parent', this.binding.parent_issue) : { doc: null, sha: null };
       const finding = { code: 'PASS_STOPPED', issue: this.binding.parent_issue, diagnostics: this.pass.stopped };
+      if (parentRead.doc && !parentOverride) this.answerReturns = new (require('./programme-answers.cjs').AnswerReturns)({ parent: parentRead.doc, now: this.now() });
       // A queued pass cut in planning keeps its queue: every task it put in order stays to be read.
       if (this.queued && this.sweepOrder && parentRead.doc) this.sweepChange = this.queueChange(parentRead.doc, this.sweepOrder, []);
       return { parent: parentRead.doc, override: Boolean(parentOverride), children: new Map(), findings: [finding], effects: [], resolutions: [], snapshot: this.snapshot,
@@ -11108,7 +11109,7 @@ class Reconciler {
         }
       }
     }
-    findings.push(...(observed.prGraph?.withoutTask || []).map(pr=>({code:'PR_WITHOUT_TASK',issue:pr.number})));
+    findings.push(...(observed.prGraph?.withoutTask || []).map(pr=>({code:'PR_WITHOUT_TASK',issue:pr.number,fact_at:pr.closed_at || null})));
     const held = observed.prGraph?.scanHeld; if (held && newReadersReady(this.binding)) findings.push({ code: 'PR_SCAN_HELD', issue: parent.parent_issue, detail: `The closed-PR watermark stays at ${held.watermark}: the GitHub login was not read (${held.reason}), so whose pull requests ${held.prs.map(n => `#${n}`).join(', ')} are was not judged, and each pass reads every close since. ${FINDING_CODES.PR_SCAN_HELD.next_action}` });
     this.planContext = { parent, children };
     this.passBlockerFacts = this.answerReturns = null;

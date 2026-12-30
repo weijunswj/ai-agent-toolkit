@@ -1017,7 +1017,7 @@ function answer(args, context, deps, answerState) {
   const drawn = result.doc ? paint(context, deps, painter => painter.paintAttention({ parentDoc: result.doc, finding: entry })) : null;
   const kept = result.outcome === 'NOOP' && answerState === 'acknowledged' && entry?.due
     ? { note: `Already acknowledged until ${entry.due} with this next step; nothing changed.` } : {};
-  return { ...writeResult('parent', context.binding.parent_issue, result, writer), finding: args.finding, state: answerState, ...(entry?.due && answerState === 'acknowledged' ? { due: entry.due } : {}), ...(entry && answerState === 'disposed' ? { comes_back: require('./programme-answers.cjs').comesBack(entry.code, args.reason) } : {}), ...kept,
+  return { ...writeResult('parent', context.binding.parent_issue, result, writer), finding: args.finding, state: answerState, ...(entry?.due && answerState === 'acknowledged' ? { due: entry.due } : {}), ...(entry && answerState === 'disposed' ? { comes_back: require('./programme-answers.cjs').comesBack(entry, args.reason) } : {}), ...kept,
     attention: state.attentionLine(result.doc.attention, nowText(deps)), ...painted(drawn) };
 }
 

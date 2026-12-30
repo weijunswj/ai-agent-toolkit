@@ -8,7 +8,8 @@ const assert = require('node:assert/strict');
 const path = require('node:path');
 const test = require('node:test');
 
-const { DAY, HOUR, MINUTE, TASK, page, row, world } = require('./support/row-checks-fixture.cjs');
+const { SCRIPTS, state } = require('./support/stale-findings-fixture.cjs');
+const { DAY, HOUR, MINUTE, TASK, controller, page, row, world } = require('./support/row-checks-fixture.cjs');
 
 const OTHER = 31, WHOLE = 'BLOCKER_WHOLE_TASK';
 const said = run => { try { return run(); } catch (error) { return { FINDING_REASON_UNCHECKED: 'refused', FINDING_NEEDS_ACTION: 'refused' }[error.code] || error.code || `${error.name}: ${error.message}`; } };
@@ -55,7 +56,59 @@ const holding = change => { const fx = held(); change(fx); fx.look(3 * DAY); ret
 // Rows 1 to 3 checked as waiting on `waits`; then what happens, and one pass.
 const heard = (act, { waits = 'person', ms = MINUTE } = {}) => { const fx = world(); fx.look(); fx.confirm('1-3', waits); fx.look(); act(fx); return fx.look(ms) ?? 'left alone'; };
 
+// The same, but with no pass that sees the finding: `then` runs on the days that follow.
+const mine = (reason, then = () => {}) => { const fx = review(); fx.openPr(61, `Refs #${OTHER}`); take(fx, 'REVIEW_DUE', reason); then(fx); return now(fx, 'REVIEW_DUE'); };
+// A comment that may end the wait of #30 for the owner's word.
+const freed = (body, extra = {}) => { const fx = world(); fx.look(); fx.confirm('1-3', 'build'); fx.patch(doc => { doc.blockers = [`owner #${TASK} after 2026-12-20: the price`]; }); fx.look(); say(fx, body, TASK, extra); fx.look(); return fx.open('UNBLOCKED') ? 'freed' : 'waits'; };
+const line = text => freed(`Order of work\n---\n${text}`);
+// Whether the words a page's table draws for `text` are the ones the task's document holds.
+const drawn = (text, item = {}) => {
+  const { rowsTableBody } = require(path.join(SCRIPTS, 'programme-rows.cjs')), { renderBlock } = state, { openRows } = require(path.join(SCRIPTS, 'programme-row-checks.cjs'));
+  const rows = { record: '1', set_at: '2026-12-01T00:00:00Z', taken: null, items: [{ id: 1, slice: 'S1.2+ -', text, waits: [], prs: [], ...item }, { id: 2, slice: 'api', text: 'Next', waits: ['S1.2+ -', '#31'], prs: [61] }] };
+  const read = openRows({ body: `# TASK\n\n${renderBlock(rowsTableBody(rows, { repository: 'a/b', task: TASK }), '9.9.9', 'ROWS')}\n`, doc: null, pageRows: require(path.join(SCRIPTS, 'programme-rows.cjs')) });
+  return read.unread ? 'not read' : JSON.stringify(read.rows.map(row => row.text)) === JSON.stringify([text, 'Next']) ? 'the same' : JSON.stringify(read.rows);
+};
+
 const BREAKS = {
+  'an answer never waits for its own work, and never without an end': [
+    ['the pull request of another job of the task, named by a review at another head', () => { const fx = review(); fx.openPr(62); fx.look(); return take(fx, 'REVIEW_DUE', 'pr #62: both are read together'); }, 'taken'],
+    ['a finding about the task, and its open pull request', () => { const fx = world(); fx.github.issues.get(TASK).body = page(row(1, 'x '.repeat(4500))); fx.openPr(62); fx.look(); return take(fx, 'BODY_OVER_BUDGET', 'pr #62: it is on its way'); }, 'refused'],
+    ['an answer beside another open finding on the same wait', () => { const fx = world().leave(), code = 'BLOCKED_RECHECK'; fx.patch(doc => { doc.blockers = ['Waits on the vendor']; }); fx.look(); take(fx, code, 'the vendor writes on Friday'); fx.look(8 * DAY); return `${now(fx, code)} ${fx.open('TASK_IDLE') || fx.open('TASK_MERGED_OPEN') || fx.open('WAIT_AGED') ? 'named' : 'silent'}`; }, 'answered named'],
+    ['the daily wait, which no answer holds', () => { const fx = world().leave({ uat: true }); fx.openPr(61, `Refs #${OTHER}`); const words = fx.ok(`dispose --finding ${fx.open('WAIT_AGED').id}`, '--reason', 'pr #61: that first').comes_back; return `${/^as a new finding each day/.test(words)} ${fx.names(DAY).split(' ')[0]}`; }, 'true WAIT_AGED'],
+    ['the owner\'s word on the finding\'s own task', () => mine(`owner #${TASK} after 2026-12-20: they pick the day`, fx => fx.look(3 * DAY)), 'answered'],
+    ['a row of the task the finding waits beside', () => mine(`task #${OTHER} row 1: that first`, fx => fx.look(3 * DAY)), 'answered'],
+    ['a row of the programme itself', () => mine('task #421 row 1: that first'), 'refused'],
+    ['the same answer given again after a month', () => mine('until 2028-01-01: later', fx => { fx.look(31 * DAY); take(fx, 'REVIEW_DUE', 'until 2028-01-01: later'); fx.look(29 * DAY); if (now(fx, 'REVIEW_DUE') === 'answered') fx.look(2 * DAY); }), 'back'],
+    ['a wait held by a blocker that never ends', () => { const fx = held(); fx.look(31 * DAY); return now(fx, 'ROWS_UNTICKED'); }, 'back'],
+    ['an answer kept beside a full list', () => mine('until 2028-01-01: later', fx => { fx.store.mutate('parent', 421, { writer: controller, change: doc => {
+      doc.attention.push(...Array.from({ length: 230 }, (_, i) => ({ id: state.findingId('reconcile', 'ISSUE_MISSING', 5000 + i, null, null), source: 'reconcile', code: 'ISSUE_MISSING', issue: 5000 + i, head: null, state: 'resolved', first_seen: fx.now(), changed_at: fx.now() })));
+      return doc;
+    } }); fx.look(); assert.equal(fx.entry('REVIEW_DUE'), null, 'it left the list'); fx.look(31 * DAY); }), 'back'],
+  ],
+  'a comment ends a wait for the owner': [
+    ['a decision still needed', () => line('INT-TK421-77 OWNER-DECISION NEEDED: the price'), 'waits'],
+    ['a decision still pending, in brackets', () => line('INT-TK421-77 (OWNER-DECISION PENDING)\n\nThe price.'), 'waits'],
+    ['a question mark in bold', () => line('**INT-TK421-77 OWNER-DECISION: does the price stay?**'), 'waits'],
+    ['a list item that names one', () => line('- INT-TK421-77 (OWNER-DECISION)'), 'waits'],
+    ['a table that names one', () => line('| INT-TK421-77 (OWNER-DECISION) | the price |'), 'waits'],
+    ['a record in a code block', () => line('```\nINT-TK421-77 (OWNER-DECISION)\n```'), 'waits'],
+    ['a struck-out record', () => line('~~INT-TK421-77 (OWNER-DECISION)~~'), 'waits'],
+    ['another programme\'s ID', () => line('INT-SQAG-77 (OWNER-DECISION)'), 'waits'],
+    ['another task\'s own ID', () => line(`INT-TK${OTHER}-7 OWNER-DECISION: the price stays.`), 'waits'],
+    ['the task\'s own ID', () => line(`INT-TK${TASK}-7 OWNER-DECISION: the price stays.`), 'freed'],
+    ['a record whose second line asks something', () => line('INT-TK421-77 (OWNER-DECISION)\n\nThe price stays. Which day is next?'), 'freed'],
+    ['a record that quotes the question it answers', () => line('INT-TK421-77 OWNER-DECISION: "yes" to "does the price stay?", so it stays.'), 'freed'],
+    ['a record with blank lines before it', () => line('\n\nINT-TK421-77 (OWNER-DECISION)\n\nThe price stays.'), 'freed'],
+    ['a record with Windows line ends', () => freed('Order of work\r\n---\r\nINT-TK421-77 (OWNER-DECISION)\r\n\r\nThe price stays.'), 'freed'],
+    ['a record in capitals after the kind', () => line('INT-TK421-77 OWNER-DECISION PRICE-STAYS'), 'freed'],
+  ],
+  'a table\'s row reads as the words its check was about': [
+    ['bold, a pipe and a backslash', () => drawn('**One** a|b C:\\new \\| end\\'), 'the same'],
+    ['words like a wait in the middle', () => drawn('It \u00b7 waits for the owner, then goes on'), 'the same'],
+    ['words like a table\'s own mark', () => drawn('~~One~~ and \u2705 1 of 2'), 'the same'],
+    ['words like a wait at the end', () => drawn('It is slow \u00b7 waits for the owner'), 'the same'],
+    ['a wait of its own', () => drawn('One', { waits: ['#31', 'api'] }), 'the same'],
+  ],
   'words are taken as the owner\'s decision on a wait': [
     ['the record stands on the task itself', () => asked(record(FIRST), { on: TASK }), 'taken'],
     ['it waits on two tasks and the record names one', () => asked(record(FIRST), { more: ['task #32: the page is live'] }), 'refused'],
@@ -95,7 +148,7 @@ const BREAKS = {
     ['the owner\'s word, given by an account that cannot write here', () => waitsFor(`owner #${OTHER} after 2026-12-20: their word`, fx => say(fx, record('Yes.'), OTHER, { association: 'NONE', author: 'passer' })), 'answered'],
     ['the owner\'s word, on that task', () => waitsFor(`owner #${OTHER} after 2026-12-20: their word`, fx => say(fx, record('Yes.'), OTHER)), 'back'],
     ['the pull request is closed unmerged', () => waitsFor('pr #61: first', fx => Object.assign(fx.github.prs.get(61), { state: 'CLOSED', closedAt: fx.now(), updated_at: fx.now() })), 'back'],
-    ['a day over a year away', () => take(review(), 'REVIEW_DUE', 'until 2028-01-01: later'), 'refused'],
+    ['a day over a year away, a month on', () => waitsFor('until 2028-01-01: later', () => {}, 31 * DAY), 'back'],
   ],
   'a row held by a blocker stays answered': [
     ['the blocker stands', () => holding(() => {}), 'answered'],
@@ -107,6 +160,8 @@ const BREAKS = {
   'a row that waits on somebody is left alone until its next check': [
     ['a record is posted', () => heard(fx => say(fx, record('Yes.'))), '1-3|'],
     ['a second record behind one that was answered', () => heard(fx => { say(fx, record('Yes.')); fx.look(); fx.confirm('1-3', 'person'); say(fx, record('And no.', 78)); }), '1-3|'],
+    ['a third record behind an acknowledged second one', () => heard(fx => { for (const id of [77, 78]) { say(fx, record('Not yet.', id)); fx.look(); fx.ok(`ack --finding ${fx.open('ROWS_UNCHECKED').id}`, '--next', 'ask again'); } say(fx, record('Yes.', 79)); fx.look(); assert.equal(fx.open('ROWS_UNCHECKED').state, 'new'); }), '1-3|'],
+    ['an acknowledged one with no newer record', () => heard(fx => { say(fx, record('Not yet.')); fx.look(); fx.ok(`ack --finding ${fx.open('ROWS_UNCHECKED').id}`, '--next', 'ask again'); fx.look(HOUR); assert.equal(fx.open('ROWS_UNCHECKED').state, 'acknowledged'); }), '1-3|'],
     ['one row is answered, two are not', () => heard(fx => { say(fx, record('Yes.')); fx.look(); fx.confirm('2', 'person'); }), '1,3|'],
     ['the comments could not be read that pass', () => heard(fx => { say(fx, record('Yes.')); fx.fails = noComments(TASK); stopped(fx); fx.fails = () => false; }), '1-3|'],
     ['the rows wait on a day', () => { const fx = world(); fx.look(); fx.confirm('1-3', 'date', 'the shop opens', TASK, '2026-12-28'); say(fx, record('Yes.')); return fx.look() ?? 'left alone'; }, 'left alone'],
@@ -124,7 +179,7 @@ const BREAKS = {
         fs.writeFileSync(file, JSON.stringify({ blockers: [`${blocker}3: the new version is live`] })); fx.ok(`update --issue ${TASK} --patch ${file}`);
       } finally { fs.rmSync(file, { force: true }); }
       fx.look(); return fx.open(WHOLE) ? 'still raised' : 'cleared'; }, 'cleared'],
-    ['the words that say when it comes back', () => { const fx = review(); return fx.ok(`dispose --finding ${fx.open('REVIEW_DUE').id}`, '--reason', 'it can wait').comes_back; }, 'the next day, if it still stands; to wait for something, open the reason with it, as "pr #12: <why>" or "until 2027-01-15: <why>"'],
+    ['the words that say when it comes back', () => { const fx = review(); return fx.ok(`dispose --finding ${fx.open('REVIEW_DUE').id}`, '--reason', 'it can wait').comes_back; }, 'the next day, if it still stands; to wait for something, open the reason with it, as "pr #12: <why>", "task #12 row 3: <why>" or "until 2027-01-15: <why>"'],
   ],
 };
 for (const [place, inputs] of Object.entries(BREAKS)) for (const [what, run, expected] of inputs) test(`BREAKS ${place}: ${what}`, () => assert.equal(said(run), expected));

@@ -227,7 +227,7 @@ function unblockRead({ root, cache, env, deps, cover, gate = new LiveGate() }) {
 
 // Rows that wait on a person, a reply or a live step, with an owner record or the result of the owner's test posted on their
 // task since they were last checked (#1808 row 392), as the attention cache holds the checks (`row_waits`): each task's page
-// and newest comments, read in one request within the deadline the reads above share. Returns as unblockRead does.
+// and its comments since that check, read in one request within the deadline the reads above share. Returns as unblockRead does.
 const RECORD_TASKS = 20, RECORD_COMMENTS = 50;
 function recordedRead({ root, cache, env, deps, gate = new LiveGate(), nowMs }) {
   const nothing = { items: [], notes: [], info: [] };
@@ -239,16 +239,16 @@ function recordedRead({ root, cache, env, deps, gate = new LiveGate(), nowMs }) 
   const what = 'whether a record was posted for the rows that wait on somebody';
   const unread = failure => ({ ...nothing, failed: { what, ...failure } });
   if (gate.shut) return gate.shut.after ? nothing : unread(gate.shut);
-  const state = require(path.join(SCRIPTS, 'programme-state.cjs')), { rowsHeard } = require(path.join(SCRIPTS, 'programme-row-checks.cjs')), { userOf } = require(path.join(SCRIPTS, 'writer-standing.cjs'));
+  const state = require(path.join(SCRIPTS, 'programme-state.cjs')), { rowsHeard, rowsKnownTo } = require(path.join(SCRIPTS, 'programme-row-checks.cjs')), { userOf } = require(path.join(SCRIPTS, 'writer-standing.cjs'));
   let binding;
   try { binding = validBinding(root, state); } catch { return unread({ cause: 'other', why: 'the programme file could not be read' }); }
   const { found, failure } = askRepository({ state, deps, gate, repository: binding.repository, operation: 'rowRecords',
-    fields: tasks.map(number => `t${number}: issue(number:${number}) { state body createdAt comments(last:${RECORD_COMMENTS}) { nodes { databaseId url body createdAt updatedAt authorAssociation author { __typename login } } } }`) });
+    fields: tasks.map(number => `t${number}: issue(number:${number}) { state body createdAt timelineItems(last:${RECORD_COMMENTS}, itemTypes:[ISSUE_COMMENT], since:${JSON.stringify(rowsKnownTo(cache.row_waits[number]))}) { nodes { ... on IssueComment { databaseId url body createdAt updatedAt authorAssociation author { __typename login } } } } }`) });
   if (!found) return unread(failure);
   const items = [], info = waiting.length > tasks.length ? [`only ${RECORD_TASKS} of the ${waiting.length} tasks with rows waiting on somebody were read live for a new record, so the rest wait for the next sweep`] : [];
   const missed = [];
   for (const issue of tasks) {
-    const page = found[`t${issue}`], nodes = page?.comments?.nodes;
+    const page = found[`t${issue}`], nodes = page?.timelineItems?.nodes;
     if (page?.state === 'CLOSED') continue;
     if (typeof page?.body !== 'string' || !Array.isArray(nodes)) { missed.push(`#${issue}`); continue; }
     const comments = nodes.filter(Boolean).map(node => ({ id: node.databaseId, html_url: node.url, body: node.body, created_at: node.createdAt, updated_at: node.updatedAt, author_association: node.authorAssociation, user: userOf(node.author) }));

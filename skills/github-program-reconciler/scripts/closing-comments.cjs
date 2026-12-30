@@ -204,7 +204,7 @@ class ClosingComments {
         const landed=!result.story && this.refresh(item);
         if (landed) { due.push({...item,landed}); landing.push({kind:item.kind,number:item.number,closed_at:item.closed_at,facts:result.facts}); }
         if (!result.story && (!landed || failed)) {
-          seen.push({code:'CLOSING_COMMENT_MISSING',issue:item.number,kind:item.kind,detail:'The closing agent posts the missing story with closing-comment; facts alone leave it waiting.'});
+          seen.push({code:'CLOSING_COMMENT_MISSING',issue:item.number,kind:item.kind,fact_at:item.closed_at,detail:'The closing agent posts the missing story with closing-comment; facts alone leave it waiting.'});
           const prior=(parent.attention || []).find(e=>e.code==='CLOSING_COMMENT_MISSING' && e.kind===item.kind && e.issue===item.number);
           if (!landed && !result.facts && prior && ['new','acknowledged'].includes(prior.state) && Date.parse(now())-Date.parse(prior.first_seen)>=24*3600000) due.push(item);
         }

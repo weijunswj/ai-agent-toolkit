@@ -357,6 +357,14 @@ function rowsTableBody(rows, { states = storedStates(rows), repository = '', tas
   return [...lines, '', `${done} of ${counted}${plan} · ${link}`].join('\n');
 }
 
+// The row's own words, as they were set, out of the cell rowsTableBody draws for an open row. `slices` are those of the table.
+const sliceOf = what => /^\*\*([^*]+)\*\* /.exec(what)?.[1];
+function tableWords(what, slices) {
+  const waits = / \u00b7 waits for ((?:(?! \u00b7 ).)+)$/.exec(what);
+  const drawn = waits?.[1].split(', ').every(wait => /^#\d+$/.test(wait) || slices.has(wait)) ? what.slice(0, waits.index) : what;
+  return drawn.replace(/^\*\*[^*]+\*\* /, '').replace(/\\([\\|])/g, '$1');
+}
+
 // The rows a task page still holds open, read alike by the closing check (issue-closure.cjs rowsLeft) and
 // the sweep's reopen of a closed task (programme-state.cjs diffStaleNet) (INT-TK421-1673: a `Closes` merge
 // closed a task with a DONE WHEN row unticked). { ids, rows: [{ id, text }] } in page order, or
@@ -388,7 +396,7 @@ function openPageRows(body) {
 // Every row of a task page, read as openPageRows reads the open ones: { numbered, rows } or { unreadable }. `numbered`
 // is false for DONE WHEN rows whose ids are only their places. A row is { id, text, label, settled, moved, dropped }:
 // `label` the bold text it starts with or null, `settled` true when it is ticked, done, moved or dropped, `moved` the
-// task it moved to (a ticked row whose text says `moved to #n`) or null, `dropped` true for a struck-out table row and
+// task it moved to (a ticked row whose text says `moved to #n`) or null, `words` a table row's own words (tableWords), `dropped` true for a struck-out table row and
 // for a ticked DONE WHEN row that says so (DROPPED_ROW). A finished row that moved off a full page (programme-moved-rows.cjs)
 // is one too, settled, with `copy` the link to the comment that holds its words, its label among them; a row that moved to
 // another task or was dropped never leaves the page that way.
@@ -409,7 +417,8 @@ function pageRows(body) {
       const dropped = STRUCK_WHOLE.test(cells[1]);
       rows.push(rowRead(Number(row[2]), dropped ? cells[1].slice(2, -2) : cells[1], SETTLED_MARKS.has(row[1]) || dropped, { text: cells[1], dropped }));
     }
-    return { numbered: true, rows };
+    const slices = new Set(rows.map(entry => sliceOf(entry.text)));
+    return { numbered: true, rows: rows.map(entry => ({ ...entry, words: tableWords(entry.text, slices) })) };
   }
   if (!/WHEN/i.test(text)) return { numbered: false, rows: [] };
   const childRows = require('./programme-child-rows.cjs');

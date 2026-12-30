@@ -52,6 +52,8 @@ const digestOf = text => crypto.createHash('sha256').update(String(text).replace
 // The time a day given as 2027-01-15 starts (UTC), or null where it is no day of the calendar.
 const dayOf = text => { const at = /^\d{4}-\d\d-\d\d$/.test(text ?? '') ? Date.parse(text) : NaN; return Number.isFinite(at) && new Date(at).toISOString().startsWith(text) ? at : null; };
 const untilOf = note => dayOf(/^until (\S{10}): /.exec(note ?? '')?.[1]);
+// The newest record a check, or a stored group of them, knows of.
+const knownTo = ({ at, news }) => Date.parse(news ?? at);
 const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
 const openEntry = (parent, issue) => (parent.attention || []).find(entry => entry.code === CODE && entry.issue === issue && ['new', 'acknowledged'].includes(entry.state)) || null;
 
@@ -66,19 +68,20 @@ const readsWaiting = text => WAITING.test(String(text).replace(/\*\*/g, '').repl
 
 // The open rows of a task as they stand: { rows: [{ id, text, placed? }] }, `id` null where no number names it and `placed` when
 // it is only the row's place, or { unread } with why they are not known. A task with rows set keeps them in its document
-// (`doc`); a box added by hand under them has no number, and `partly` says when the page could not be read for one.
+// (`doc`), and its page alone gives the same words; a box added by hand under them has no number, and `partly` says when the page could not be read for one.
+const added = text => childRows.openBoxes(text).map(box => ({ id: null, text: box.text }));
 function openRows({ body, doc, pageRows }) {
   const text = typeof body === 'string' ? body.replace(/\r\n/g, '\n') : null;
   const doubt = text === null ? null : childRows.unreadable(text);
   if (doc?.private?.rows) {
     const partly = text === null || Boolean(doubt);
-    return { rows: [...pageRows.rowsLeft(doc.private.rows).map(item => ({ id: item.id, text: item.text })), ...(partly ? [] : childRows.openBoxes(text).map(box => ({ id: null, text: box.text })))], partly };
+    return { rows: [...pageRows.rowsLeft(doc.private.rows).map(item => ({ id: item.id, text: item.text })), ...(partly ? [] : added(text))], partly };
   }
   if (text === null) return { unread: 'its page was not read' };
   if (doubt) return { unread: `its page cannot be read for certain (${doubt})` };
   if (!/^<!-- AI-AGENT-TOOLKIT:programme-state:BEGIN ROWS /m.test(text)) return { rows: childRows.openBoxes(text) };
   const page = pageRows.pageRows(text);
-  return page.unreadable ? { unread: page.unreadable } : { rows: page.rows.filter(row => !row.settled).map(({ id, text: words }) => ({ id, text: words })) };
+  return page.unreadable ? { unread: page.unreadable } : { table: true, rows: [...page.rows.filter(row => !row.settled).map(({ id, words }) => ({ id, text: words })), ...added(text)] };
 }
 
 // One task's stored groups, or null when nothing is kept for it or any of it does not read as written.
@@ -106,7 +109,8 @@ class TaskChecks {
     match((old, row) => old.digest === row.digest && (old.id === 0 || row.id === 0 || row.placed));
     // A reworded row. Rewording answers a listed one, so its days start again; one left out as waiting to be built is back
     // on the list, as old as that answer.
-    match((old, row) => row.id > 0 && old.id === row.id, old => ({ at: old.waits === 'build' ? old.at : new Date(this.now).toISOString(), waits: SEEN }));
+    this.reworded = [];
+    match((old, row) => row.id > 0 && old.id === row.id && Boolean(this.reworded.push(row.id)), old => ({ at: old.waits === 'build' ? old.at : new Date(this.now).toISOString(), waits: SEEN }));
     for (const row of this.rows) row.check ??= fresh;
   }
 
@@ -131,10 +135,11 @@ class TaskChecks {
   // A refresh looked at these rows.
   looked() { for (const row of this.rows) if (row.check.waits === UNSEEN) row.check = { ...row.check, waits: SEEN }; return this; }
 
-  // The rows somebody's word can end, and those of them a record posted `at` brings back: the ones last checked before it.
-  waiting() { return this.rows.filter(({ check }) => WORD.includes(check.waits) && !check.news); }
+  // The rows somebody's word can end, and those of them a record posted `at` brings back: the ones that knew of none so new,
+  // since their check or the record that brought them back before (an acknowledgement answers that one alone).
+  waiting() { return this.rows.filter(({ check }) => WORD.includes(check.waits)); }
   hear(at) {
-    const back = this.waiting().filter(({ check }) => Date.parse(at) > Date.parse(check.at));
+    const back = this.waiting().filter(({ check }) => Date.parse(at) > knownTo(check));
     for (const row of back) row.check = { ...row.check, news: new Date(at).toISOString() };
     return back;
   }
@@ -169,13 +174,13 @@ function gateRows(next, issue, pageRows) {
   return lines.length ? lines.flatMap(line => line.items.filter(item => item.kind !== 'undo').map(item => item.id)) : null;
 }
 
-// When the newest owner record (isOwnerRecord) or result of the owner's test was posted on task `issue` after `since`, by an
+// When the newest owner record (decision-history ownerRecords) or result of the owner's test was posted on task `issue` after `since`, by an
 // account that can write here, or null. `comments` as GitHub's REST list gives them; an author that could not be read throws
 // WriterUnread.
 function newestRecord(issue, comments, { repository, record_prefix: prefix }, since) {
-  const { ownerTestRecord } = require('./issue-closure.cjs'), { isOwnerRecord } = require('./programme-blockers.cjs');
+  const { ownerTestRecord } = require('./issue-closure.cjs');
   const later = comments.filter(comment => Date.parse(comment.created_at) > since).sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at));
-  const owner = new Set(require('./decision-history.cjs').records(issue, later, { repo: repository, prefix }).filter(({ entry }) => isOwnerRecord(entry)).map(({ comment }) => comment));
+  const owner = new Set(require('./decision-history.cjs').ownerRecords(issue, later, { repo: repository, prefix }).map(({ comment }) => comment));
   return require('./writer-standing.cjs').firstCounted(later.filter(comment => owner.has(comment) || ownerTestRecord(comment)))?.created_at ?? null;
 }
 
@@ -183,27 +188,32 @@ function newestRecord(issue, comments, { repository, record_prefix: prefix }, si
 function hearRecords(checks, issue, comments, binding) {
   const waiting = checks.waiting();
   if (!waiting.length) return [];
-  const at = newestRecord(issue, comments, binding, Math.min(...waiting.map(({ check }) => Date.parse(check.at))));
+  const at = newestRecord(issue, comments, binding, Math.min(...waiting.map(({ check }) => knownTo(check))));
   return at === null ? [] : checks.hear(at);
 }
 
 // The stored checks of each task with rows somebody's word can end, by task, for this computer's turn-end check: no reason.
 function rowWaits(parent) {
   const kept = isObject(parent.private?.row_checks) ? parent.private.row_checks : {};
-  const open = stored => (readGroups(stored) || []).filter(group => WORD.includes(group.waits) && !group.news);
-  return Object.fromEntries(Object.entries(kept).map(([issue, stored]) => [issue, open(stored).map(({ at, waits, rows }) => ({ at, waits, rows }))]).filter(([, groups]) => groups.length));
+  const open = stored => (readGroups(stored) || []).filter(group => WORD.includes(group.waits));
+  return Object.fromEntries(Object.entries(kept).map(([issue, stored]) => [issue, open(stored).map(({ at, waits, news, rows }) => ({ at, waits, ...(news === undefined ? {} : { news }), rows }))]).filter(([, groups]) => groups.length));
 }
 const rowWaitsValid = value => isObject(value) && Object.entries(value).every(([issue, stored]) => /^[1-9]\d{0,8}$/.test(issue) && readGroups(stored) !== null);
 
+// The time from which the comments of a task with these stored checks are to be read for rowsHeard.
+const rowsKnownTo = stored => new Date(Math.min(...stored.map(knownTo))).toISOString();
+
 // Which rows of task `issue` a record posted since their last check (`stored`) brings back, read from its page and newest
 // comments as they stand: { at, rows: [number, 0 for none] }, { unread } where its rows are not known or older comments since
-// that check were not read (`whole`: these are all there are), or null.
+// that check were not read (`whole`: these are all since rowsKnownTo), or null.
 function rowsHeard({ issue, stored, page, comments, whole, binding, now, pageRows }) {
   const read = openRows({ body: page.body, doc: null, pageRows });
   if (read.unread) return { unread: read.unread };
   const checks = new TaskChecks({ rows: read.rows, stored, created: page.created_at, now });
+  // Rows that were set are drawn from the document alone, so other words there are not the ones its check was about.
+  if (read.table && checks.reworded.length) return { unread: 'its rows read otherwise than at their last check' };
   const heard = hearRecords(checks, issue, comments, binding), oldest = Math.min(...comments.map(comment => Date.parse(comment.created_at)));
-  if (!whole && checks.waiting().some(({ check }) => Date.parse(check.at) < oldest)) return { unread: 'comments' };
+  if (!whole && checks.waiting().some(({ check }) => knownTo(check) < oldest)) return { unread: 'comments' };
   return heard.length ? { at: heard[0].check.news, rows: heard.map(row => row.id) } : null;
 }
 
@@ -402,4 +412,4 @@ function takeoverLines(parent, binding, command) {
     ...(broken.length ? [`The checks on record of ${broken.join(', ')} do not read, so the next refresh lists those rows again`] : [])];
 }
 
-module.exports = Object.freeze({ CHECK_DAYS, CODE, DATE_DAYS, dayOf, RowCheckPass, TaskChecks, WAITS, argsProblem, confirmRows, confirmedBefore, gateRows, openRows, readsWaiting, rowWaits, rowWaitsValid, rowsHeard, takeoverLines });
+module.exports = Object.freeze({ CHECK_DAYS, CODE, dayOf, RowCheckPass, TaskChecks, WAITS, argsProblem, confirmRows, confirmedBefore, gateRows, openRows, readsWaiting, rowWaits, rowWaitsValid, rowsHeard, rowsKnownTo, takeoverLines });

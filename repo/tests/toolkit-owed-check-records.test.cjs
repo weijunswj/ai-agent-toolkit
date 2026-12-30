@@ -24,6 +24,14 @@ function world(t, { body = page(...TEXTS.map((text, i) => row(i + 1, text))), ch
   fx.rowWaits = { 30: [group('person', 1), group('build', 2), group('live', 3)] };
   return fx.net([]);
 }
+// The same task with its rows set by the `rows` command: its page draws them as a table, one box added under it by hand.
+const path = require('node:path');
+const RECONCILER = path.resolve(__dirname, '../../skills/github-program-reconciler/scripts');
+function set(texts, waits = []) {
+  const { rowsTableBody } = require(path.join(RECONCILER, 'programme-rows.cjs')), { renderBlock } = require(path.join(RECONCILER, 'programme-state.cjs'));
+  const items = texts.map((text, i) => ({ id: i + 1, slice: i % 2 ? 'S1 api' : 'You', text, waits: waits[i] || [] }));
+  return { rows: { record: '1', set_at: iso(NOW - 90 * HOUR), taken: null, items }, body: rows => `# TASK\n\n${renderBlock(rowsTableBody(rows, { repository: 'a/b', task: 30 }), '9.9.9', 'ROWS')}\n\n## DONE WHEN\n\n- [ ] A box added by hand.\n` };
+}
 const said = result => result.output?.reason || result.output?.systemMessage || '';
 const LISTED = /Rows whose answer may be there: a record was posted on their task \(read live from GitHub\) \(1\):\n- #30: rows 1, 3 \(a record was posted at /;
 
@@ -36,10 +44,53 @@ test('red-first: a record posted this turn names the rows that wait on somebody,
   assert.match(said(world(t, { post: 'OWNER-UAT-RESULT: PR #60 PASSED\n---\nIt works.' }).run()), LISTED, 'the result of the owner\'s test');
 });
 
+test('red-first (M4): a record behind one that was acknowledged names the rows again', t => {
+  const fx = world(t, { at: NOW - HOUR });
+  const heard = news => { for (const group of fx.rowWaits[30]) if (group.waits !== 'build') group.news = iso(news); return fx.net([]).run(); };
+  assert.doesNotMatch(JSON.stringify(heard(NOW - HOUR)), /answer may be there/, 'the record that brought them back is known');
+  assert.match(said(heard(NOW - 2 * HOUR)), LISTED, 'a newer one is not');
+});
+
+test('red-first (M5): rows drawn as a table are read as the refresh keeps them, with the box under them', t => {
+  const { openRows, TaskChecks } = require(path.join(RECONCILER, 'programme-row-checks.cjs')), pageRows = require(path.join(RECONCILER, 'programme-rows.cjs'));
+  const { rows, body } = set(['The owner confirms the price', 'The page a|b shows C:\\new, waits for nobody', 'The site is live'], [['#31', 'S1 api'], [], ['#31']]);
+  const page = body(rows), fx = world(t, { body: page });
+  const kept = openRows({ body: page, doc: { private: { rows } }, pageRows });
+  assert.deepEqual(openRows({ body: page, doc: null, pageRows }).rows, kept.rows, 'the page alone gives the words the document holds');
+  const checks = new TaskChecks({ rows: kept.rows, stored: [], created: iso(NOW - 90 * HOUR), now: iso(NOW - 5 * HOUR) });
+  checks.confirm(checks.rows, { waits: 'person', note: 'the owner knows' });
+  fx.rowWaits = { 30: checks.stored().map(({ at, waits, rows: list }) => ({ at, waits, rows: list })) };
+  const result = fx.net([]).run();
+  assert.match(said(result), /- #30: rows 1, 2, 3 and 1 open row with no number \(a record was posted at /, JSON.stringify(result));
+  const other = world(t, { body: page.replace('confirms the price', 'confirms the date') });
+  other.rowWaits = fx.rowWaits;
+  assert.match(JSON.stringify(other.net([]).run()), /Not checked live: whether a record was posted for the rows that wait on somebody \(#30\)/, 'other words than the check was about are said, not guessed');
+});
+
+test('red-first (L2): the record read comes after the check whether a listed finding was answered since, and asks only for what is new', t => {
+  const fx = world(t), asked = [], real = fx.github;
+  for (let i = 0; i < 70; i += 1) real.addComment(30, { body: `Old note ${i}`, createdAt: iso(NOW - 9 * HOUR + i * 1000) });
+  fx.net([{ code: 'TASK_IDLE', state: 'new', changed_at: iso(NOW - 5 * HOUR) }]);
+  fx.deps.landingTransport = { request: (method, route, body, ...rest) => {
+    asked.push(/rowRecords/.test(body?.query || '') ? 'records' : /parent-/.test(`${route}${body?.query || ''}`) ? 'parent' : 'other');
+    const answer = real.request(method, route, body, ...rest);
+    if (asked.at(-1) === 'records') fx.brought = Object.values(answer.json.data.repository)[0].timelineItems.nodes.length;
+    return answer;
+  } };
+  assert.match(said(fx.run()), LISTED);
+  assert.ok(asked.includes('parent'), asked.join());
+  assert.equal(asked.at(-1), 'records', asked.join());
+  assert.equal(fx.brought, 1, 'only the comment since the check');
+});
+
 test('what no such record is, or what it no longer concerns, names nothing', t => {
   for (const [what, options] of Object.entries({
     'no comment': { post: null },
     'an ordinary comment': { post: 'The owner decision is still open.' },
+    'the controller\'s request for a decision': { post: 'Question: the price\n---\nStill waiting for the OWNER-DECISION on this (INT-FX77 left it open).' },
+    'a quoted decision': { post: 'Note: so far\n---\n> INT-FX77 (OWNER-DECISION)\n>\n> The price is decided later.' },
+    'a review that names one': { post: 'Review: PR 61\n---\nPASS, read against OWNER-DECISION INT-FX77.' },
+    'a decision taken back': { post: 'Correction: the price\n---\nNot an OWNER-DECISION after all: INT-FX77 is withdrawn.' },
     'an account that cannot write here': { extra: { association: 'NONE', login: 'ghost' } },
     'a record from before the check': { at: NOW - 6 * HOUR },
     'both rows ticked since': { body: page(row(1, TEXTS[0], 'x'), row(2, TEXTS[1]), row(3, TEXTS[2], 'x')) },

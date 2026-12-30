@@ -601,14 +601,14 @@ class FakeGitHub {
       }
       return ok(200, { data: { repository } });
     }
-    // The turn-end read of the tasks whose rows wait on somebody: each page and its newest comments.
+    // The turn-end read of the tasks whose rows wait on somebody: each page and its newest comments, since a time where one is asked.
     if (/\browRecords\b/.test(body.query)) {
       if (this.rowRecordsRefused) return ok(502, { message: 'Bad gateway' });
-      const last = Number(/comments\(last:\s?(\d+)\)/.exec(body.query)[1]);
-      const pages = [...body.query.matchAll(/(t\d+): issue\(number:(\d+)\)/g)].map(([, alias, number]) => {
+      const last = Number(/\(last:\s?(\d+)/.exec(body.query)[1]);
+      const pages = [...body.query.matchAll(/(t\d+): issue\(number:(\d+)\)(?:[^}]*?since:"([^"]+)")?/g)].map(([, alias, number, since]) => {
         const issue = this.issues.get(Number(number));
-        const nodes = this.commentsOf(Number(number)).slice(-last).map(comment => ({ databaseId: comment.id, url: comment.html_url, body: comment.body, createdAt: comment.created_at, updatedAt: comment.updated_at, authorAssociation: comment.author_association, author: { __typename: comment.user.type, login: comment.user.login } }));
-        return [alias, issue ? { state: issue.state === 'closed' ? 'CLOSED' : 'OPEN', body: issue.body, createdAt: issue.created_at, comments: { nodes } } : null];
+        const nodes = this.commentsOf(Number(number)).filter(comment => !since || Date.parse(comment.created_at) >= Date.parse(since)).slice(-last).map(comment => ({ databaseId: comment.id, url: comment.html_url, body: comment.body, createdAt: comment.created_at, updatedAt: comment.updated_at, authorAssociation: comment.author_association, author: { __typename: comment.user.type, login: comment.user.login } }));
+        return [alias, issue ? { state: issue.state === 'closed' ? 'CLOSED' : 'OPEN', body: issue.body, createdAt: issue.created_at, [since ? 'timelineItems' : 'comments']: { nodes } } : null];
       });
       return ok(200, { data: { repository: Object.fromEntries(pages) } });
     }

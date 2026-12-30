@@ -116,6 +116,7 @@ test('F3: a day after the close, a block with no finding of its own raises FREEZ
   fx.later(25);
   const held = fx.pass().findings.find(entry => entry.code === 'FREEZE_HELD' && entry.issue === 30);
   assert.ok(held);
+  assert.equal(held.fact_at, fx.github.issues.get(30).closed_at, 'a new close brings back an answer to it');
   assert.match(held.detail, /no `Plan in short:` paragraph/);
   assert.equal(freeze().markOf(fx.page()), null);
 });

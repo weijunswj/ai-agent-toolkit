@@ -9,7 +9,7 @@
 //   toolkit <x.y.z>: ...               met when the Toolkit version read is at or above x.y.z (the sweep
 //                                      reads this repository's main; the controller's turn-end read the
 //                                      copy the app loads for a new chat)
-//   owner #<n> after <YYYY-MM-DD>: ... met when #n has an owner record (isOwnerRecord) from an account
+//   owner #<n> after <YYYY-MM-DD>: ... met when #n has an owner record (decision-history ownerRecords) from an account
 //                                      that can write here, made that day or later (a UTC day, as the
 //                                      record's GitHub time reads: 07:30 in Singapore on the 29th is the 28th)
 // A blocker holds the whole task, or only the part of it named before the colon (#1808 row 118):
@@ -21,7 +21,6 @@
 // functions only: the facts are read by the caller (the sweep, or the status read) and passed in.
 
 const { firstCounted } = require('./writer-standing.cjs');
-const { underTopic } = require('./decision-tags.cjs');
 
 // What a blocker holds, after its clause: rows of its own task by number, or the owner's test.
 const HOLDS = '(?: holds (?:rows? (?<rows>[1-9][0-9]{0,3}(?:, [1-9][0-9]{0,3}){0,29})|(?<owner>the owner test)))?';
@@ -32,10 +31,8 @@ const CLAUSES = Object.freeze([
   clause('toolkit', 'toolkit (?<version>(?:0|[1-9][0-9]{0,3})\\.(?:0|[1-9][0-9]{0,4})\\.(?:0|[1-9][0-9]{0,5}))'),
   clause('owner', 'owner #(?<n>[1-9][0-9]{0,8}) after (?<day>[0-9]{4}-[0-9]{2}-[0-9]{2})'),
 ]);
-// A record whose first line names one of these kinds is an owner record. Records are posted from the
-// owner's login whoever decided, so which writer posted one proves nothing; a comment from an account
-// that cannot write here is no record at all (decision-history records).
-const OWNER_KINDS = /\b(?:OWNER-DECISION|SCOPE-CONFIRMED)\b/;
+// Records are posted from the owner's login whoever decided, so which writer posted one proves nothing; a comment
+// from an account that cannot write here is no record at all.
 
 function realDate(text) {
   const [year, month, day] = text.split('-').map(Number);
@@ -78,13 +75,6 @@ function waitPhrase(wait) {
 }
 function heldPhrase(holds) {
   return holds.owner_test ? 'the owner test' : `row${holds.rows.length === 1 ? '' : 's'} ${holds.rows.join(', ')}`;
-}
-
-// True for a decision-history trace entry (entriesFromComments) that is an owner record. A topic that is no valid tag (one
-// with a colon) is still part of the entry's text, so the record's own first line is then the one under it.
-function isOwnerRecord(entry) {
-  const kind = text => OWNER_KINDS.test(String(text || '').split('\n').find(line => line.trim()) || '');
-  return Boolean(entry?.record) && (kind(entry.text) || (!entry.tag && kind(underTopic(entry.text)?.text)));
 }
 
 // The first reason a blocker gives (its text after the clause, or all of it without one, up to the first ";"
@@ -302,14 +292,18 @@ class BlockerFacts {
     });
   }
 
-  // Whether issue n has an owner record that `wanted` takes, by an account that can write here; null when there is no such
-  // issue: its comments fail to read each time, so only the issue itself tells that from a read to try again.
-  hasRecord(n, wanted) {
+  // The newest owner record on issue n that `wanted` takes, by an account that can write here, or null; undefined when there is
+  // no such issue: its comments fail to read each time, so only the issue itself tells that from a read to try again.
+  newest(n, wanted) {
     let read = this.seenComments.get(n);
-    try { read ||= this.readComments(n); } catch (error) { if (this.stops.has(error.code) || this.get(`issues/${n}`) !== null) throw error; return null; }
-    const said = this.history.records(n, read, { repo: this.repository, prefix: this.prefix }).filter(({ entry }) => isOwnerRecord(entry) && wanted(entry));
-    return firstCounted(said.map(({ comment }) => comment)) !== null;
+    try { read ||= this.readComments(n); } catch (error) { if (this.stops.has(error.code) || this.get(`issues/${n}`) !== null) throw error; return undefined; }
+    const said = this.history.ownerRecords(n, read, { repo: this.repository, prefix: this.prefix }).filter(({ entry }) => wanted(entry)).sort((a, b) => Date.parse(b.entry.created_at) - Date.parse(a.entry.created_at));
+    const counted = firstCounted(said.map(({ comment }) => comment));
+    return said.find(({ comment }) => comment === counted)?.entry ?? null;
   }
+
+  // Whether there is one; null when there is no such issue.
+  hasRecord(n, wanted) { const found = this.newest(n, wanted); return found === undefined ? null : found !== null; }
 
   // Whether issue n has an owner record made that day or later; with `naming`, one that names that task (`#<n>`).
   ownerSince(n, day, naming = null) {
@@ -320,8 +314,20 @@ class BlockerFacts {
   // owner record there replaced it (SUPERSEDES=).
   decided(record, issues, named) {
     return this.once(`decided ${record} ${issues} ${named}`, () => issues.some(n => this.hasRecord(n, entry => entry.record === record && named.every(number => namesTask(entry, number))))
-      && !issues.some(n => this.hasRecord(n, entry => entry.supersedes.includes(record))));
-  }}
+      && !this.replaced(record, issues));
+  }
+
+  replaced(record, issues) { return issues.some(n => this.hasRecord(n, entry => entry.supersedes.includes(record))); }
+
+  // Whether the owner decision an answer given at `at` rests on still stands: the newest record that ownerSince could find
+  // then is there, and no owner record on `issues` has replaced it.
+  stillDecided(n, day, naming, at, issues) {
+    return this.once(`still ${n} ${day} ${naming} ${at} ${issues}`, () => {
+      const found = this.newest(n, entry => utcDay(entry.created_at) >= day && Date.parse(entry.created_at) <= Date.parse(at) && (naming === null || namesTask(entry, naming)));
+      return Boolean(found) && !this.replaced(found.record, issues);
+    });
+  }
+}
 
 // Why `reason` does not show that the owner keeps the task of this ready close open, or null when it does (#1808 row
 // 148): any words used to end the finding until the next merge, with nothing to check them by. It names an owner record
@@ -340,7 +346,7 @@ function keptOpenProblem(entry, reason, parentIssue, ownerSince) {
   const found = ownerSince(wait.target, wait.after, naming);
   if (found === undefined) return `the records on #${wait.target} could not be read, so nothing was written: run the command again`;
   if (found === null) return `there is no #${wait.target} here`;
-  return found ? null : `#${wait.target} has no owner record (OWNER-DECISION or SCOPE-CONFIRMED, with a record ID of the programme's own series) since ${wait.after}${naming === null ? '' : ` that names #${naming}`}`;
+  return found ? null : `#${wait.target} has no owner record (a comment whose first line, or first under its topic, reads <record ID> OWNER-DECISION: <text>) since ${wait.after}${naming === null ? '' : ` that names #${naming}`}`;
 }
 
 // Why no blocker of its task holds the work `finding` ({ code, issue, diagnostics }) waits for (#1808 rows 285 and 301),
@@ -450,4 +456,4 @@ function waitsOn(entries, shown) {
   }).join('; ');
 }
 
-module.exports = Object.freeze({ CLAUSES, blockerWait, waitPhrase, heldPhrase, laneWait, blockerWaits, splitWaits, isOwnerRecord, utcDay, checkBlocker, recheck, putOffProblem, partsNote, waitsOn, keptOpenProblem, BlockerFacts });
+module.exports = Object.freeze({ CLAUSES, blockerWait, waitPhrase, heldPhrase, laneWait, blockerWaits, splitWaits, utcDay, checkBlocker, recheck, putOffProblem, partsNote, waitsOn, keptOpenProblem, BlockerFacts });

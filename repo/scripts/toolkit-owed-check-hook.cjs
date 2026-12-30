@@ -105,7 +105,7 @@
 //   sweep while lanes idled.
 // - rows that wait on a person, a reply or a live step (#1808 row 392), in a controller's session: an owner record or the
 //   result of the owner's test posted on their task since they were last checked, read live in one GraphQL request
-//   (recordedRead) within the same deadline as the prerequisites. No other check reads it before the next sweep, and such a
+//   (recordedRead), the last within the same deadline as the prerequisites. No other check reads it before the next sweep, and such a
 //   row came back only a day after its last check.
 // - free build slots (#1467), in a controller's session, from the same live landing read and the attention
 //   cache's builds and next picks, in the order they are taken: one per free slot under the open-PR cap, leaving out a task whose own
@@ -983,13 +983,7 @@ function owedList({ root, repository, transcript, cache, cacheModule, refreshing
     || recordedWork(transcript, recorded).launches.some(launch => launch.gate === 'G2' && taskOf(launch.assignment) === entry.issue && since(launch.at, entry)) || cover.task(entry.issue);
   // Tasks freed since the last sweep, read live: only in a controller's session (INT-TK421-1529).
   const freed = controller ? unblockRead({ root, cache, env, deps, cover, gate }) : { items: [], notes: [], info: [] };
-  // And the rows a record posted on their task since the last look may settle (#1808 row 392), only there too.
-  for (const read of [freed, ...(controller ? [recordedRead({ root, cache, env, deps, gate, nowMs })] : [])]) {
-    items.push(...read.items);
-    unread.addAll(read.notes);
-    for (const text of read.info) unread.info(text);
-    if (read.failed) unread.live(read.failed.what, read.failed);
-  }
+  items.push(...unread.took(freed));
   if (desktop) require('./toolkit-owed-checks-done.cjs').addTo({ items, unread }, { repository, transcript, side, env, deps, gate }, pending => (results.working.length ? [] : waiterOwed(pending, tasks, 'whose checks have not finished')));
   const fallback = entry => (entry.code === 'PR_HEAD_MOVED' && landing.failed && !reviewed(entry)) || (entry.code === 'UNBLOCKED' && freed.failed && !cover.task(entry.issue));
   const findings = { cache, cacheModule, live, nowMs, full: lanes.full, working, fallback };
@@ -1028,7 +1022,9 @@ function owedList({ root, repository, transcript, cache, cacheModule, refreshing
   if (controller) items.push(...unsavedBuilds({ root, repository, recorded, cache, deps, gate, unread }));
   const kept = controller ? notesOwed({ root, env, deps, gate, unread, kept: notes, nowMs, repository }) : { items: [], notes };
   items.push(...kept.items);
-  return { items, unread, notes: kept.notes, findings, command, landing: new (require('./toolkit-landing-commands.cjs').LandingCommands)(deps.home ? { userHome: deps.home } : {}), waiting: waitingRead.entries, ended: waitingRead.ended,
+  // The rows a record posted on their task since the last look may settle (#1808 row 392), only there too: the caller asks last.
+  const records = () => (controller ? recordedRead({ root, cache, env, deps, gate, nowMs }) : {});
+  return { items, unread, records, notes: kept.notes, findings, command, landing: new (require('./toolkit-landing-commands.cjs').LandingCommands)(deps.home ? { userHome: deps.home } : {}), waiting: waitingRead.entries, ended: waitingRead.ended,
     automated: (transcript?.turns || []).at(-1)?.starts === false, turned: Boolean(transcript?.turns?.length) };
 }
 
@@ -1443,8 +1439,10 @@ function owedCheck(input, deps = {}) {
   // A stop that would show findings or closes from the cache reads them live once first (S5): entries answered since
   // the cache was written drop, and the stop is decided again on what is left. A read that fails keeps the cached
   // entries.
-  let rechecked = false;
-  if (judged.decision.list && judged.items.some(item => ['findings', 'close', takeoverChat.ID].includes(item.section) || item.every && item.restates)) {
+  let rechecked = false, reread = false;
+  const recheck = () => {
+    if (reread || !(judged.decision.list && judged.items.some(item => ['findings', 'close', takeoverChat.ID].includes(item.section) || item.every && item.restates))) return;
+    reread = true;
     const fresh = parentRecheck({ root, env, deps, gate });
     if (fresh?.failed) unread.live(fresh.failed.what, fresh.failed);
     else if (fresh) {
@@ -1458,6 +1456,13 @@ function owedCheck(input, deps = {}) {
       }
     }
     judged = judge();
+  };
+  recheck();
+  // The heaviest live read comes last, so that no other loses its time to it (PR 2472 G2 L2).
+  if (owed.records) {
+    owed.items.push(...unread.took(owed.records()));
+    judged = judge();
+    recheck();
   }
   // Past NET_LIMIT open net findings the cache keeps the most actionable and newest (programme-state.cjs
   // cacheNet: work-queue and new findings first); a live read lists them all.

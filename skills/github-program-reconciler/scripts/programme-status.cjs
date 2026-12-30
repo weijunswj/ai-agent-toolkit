@@ -7,7 +7,7 @@
 // the parent's comments once per run, and writes nothing: no state, no GitHub, no journal.
 // TaskStatusReader owns those reads; the line formats are pure functions below it.
 
-const { isOwnerRecord, recheck, BlockerFacts } = require('./programme-blockers.cjs');
+const { recheck, BlockerFacts } = require('./programme-blockers.cjs');
 
 const { MOVED } = require('./programme-child-rows.cjs');
 const { lastCounted, userOf } = require('./writer-standing.cjs');
@@ -39,9 +39,9 @@ function progressLine(progress) {
   return `Rows: ${progress.ticked}/${progress.total} ticked${progress.moved ? ` (${progress.moved} moved)` : ''}`;
 }
 
-// The newest owner record by an account that can write here among `said` (decision-history records), or null.
+// The newest owner record by an account that can write here among `said` (decision-history ownerRecords), or null.
 function latestOwnerRecord(said) {
-  const owner = said.filter(({ entry }) => isOwnerRecord(entry)).sort((a, b) => String(a.entry.created_at).localeCompare(String(b.entry.created_at)));
+  const owner = [...said].sort((a, b) => String(a.entry.created_at).localeCompare(String(b.entry.created_at)));
   return lastCounted(owner)?.entry ?? null;
 }
 
@@ -164,7 +164,7 @@ class TaskStatusReader {
   // The parent's records, read once per run and only when a task has no owner record of its own.
   parentTrace() {
     const { binding } = this;
-    if (!this.parentEntries) this.parentEntries = this.history.records(binding.parent_issue, this.reader.comments(binding.parent_issue), { repo: binding.repository, prefix: binding.record_prefix });
+    if (!this.parentEntries) this.parentEntries = this.history.ownerRecords(binding.parent_issue, this.reader.comments(binding.parent_issue), { repo: binding.repository, prefix: binding.record_prefix });
     return this.parentEntries;
   }
 
@@ -174,7 +174,7 @@ class TaskStatusReader {
     const comments = page?.comments || [];
     let record = null, unread = null;
     try {
-      const own = this.history.records(issue, comments, { repo: binding.repository, prefix: binding.record_prefix });
+      const own = this.history.ownerRecords(issue, comments, { repo: binding.repository, prefix: binding.record_prefix });
       record = latestOwnerRecord(own) || (issue === binding.parent_issue ? null : latestOwnerRecord(this.parentTrace().filter(({ entry }) => entry.mentions.includes(issue))));
     } catch (error) { if (error.code !== 'WRITER_UNREAD') throw error; unread = error.message; }
     const latest = latestComment(comments, this.isBot);
