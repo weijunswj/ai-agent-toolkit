@@ -95,6 +95,12 @@ const NAME_FILTER = /^--(?:include|exclude|exclude-dir|glob)=[\w.@+*?-]*\.\w+$/;
 const SAVERS = /^(?:cat|tee|echo|printf|mkdir|rm|pwd|true|cd)$/;
 // Bash's own commands and programs that run no file, write none and stay where they are.
 const STILL = /^(?:echo|printf|pwd|true|false|:|test|\[|exit|set|export|sleep|wait|date)$/;
+// Programs of which no option starts another program.
+const STARTS_NONE = /^(?:cp|mv|touch|grep|egrep|fgrep|head|tail|wc|ls|cut|tr|diff|cmp|comm|paste|basename|dirname|realpath|stat|nproc|cygpath|tasklist)$/;
+const PROGRAM = /^(?:python3?|node)$/;
+// The options of python and node that may stand before the file they run: each takes its value in the same word, and none runs code.
+const BEFORE_FILE = /^(?:-[Bu]+|--(?:test|test-(?:name-pattern|concurrency|timeout)=.*|cpu-prof|cpu-prof-dir=.*|expose-gc|max-old-space-size=\d+))$/s;
+const PROGRAM_FILE = /^[^-].*\.(?:[cm]?[jt]s|py)$/i;
 const POWERSHELL_SAVERS = /^(?:set-content|add-content|out-file|write-output|write-host|set-location|cd)$/i;
 // The options of git's own steps that name no program to run (`git push --receive-pack` is not here).
 const GIT_STEPS = new Map([
@@ -293,19 +299,36 @@ class PlainReads {
   // The words of one command that may name a file, for a listed reader, or null for any other command.
   static files(words) { return filesRead({ words, settings: 0 }); }
 
-  // How much a command, as readCommands gives it, may do with a file its line saved: 0 for one that runs nothing, 1 for a
-  // listed step or read of git or gh, which runs no file but by a setting or a hook's place, 2 for python and node, and
-  // Infinity for any other, or for a word that is not known where an option could stand.
+  // How much a command, as readCommands gives it, may do with a file its line saved: 0 for one that runs nothing, 1 for one
+  // that starts no program its words name, or for python and node with a file of their own to run, 2 for a listed step or
+  // read of git or gh, which runs no file but by a setting or a hook's place, 3 for any other python or node (code in its
+  // words, or given to it), and Infinity for any other, or for a word that is not known where an option could stand.
   static reach(command) {
-    const [head, ...rest] = wordsOf(command);
-    if (head?.text === 'timeout' && /^\d+[smh]?$/.test(rest[0]?.text) && rest[1]) return PlainReads.reach({ words: rest.slice(1), settings: 0 });
+    const [head, ...rest] = PlainReads.#startedBy(command);
     if (!head || STILL.test(head.text) || SAVERS.test(head.text)) return 0;
     const reads = PlainReads.files([head, ...rest]) !== null;
     if (reads && head.text !== 'git') return 0;
+    if (STARTS_NONE.test(head.text) || PlainReads.runsOwnFile(command)) return 1;
     if (!rest.every(word => word.known || word.sure)) return Infinity;
-    if (reads || (head.text === 'gh' && GH_STEPS.test(rest.slice(0, 2).map(word => word.text).join(' '))) || (head.text === 'git' && gitStep('git', rest))) return 1;
-    return /^(?:python3?|node)$/.test(head.text) ? 2 : Infinity;
+    if (reads || (head.text === 'gh' && GH_STEPS.test(rest.slice(0, 2).map(word => word.text).join(' '))) || (head.text === 'git' && gitStep('git', rest))) return 2;
+    return PROGRAM.test(head.text) ? 3 : Infinity;
   }
+
+  // The words of a command, or of the one that a plain `timeout 5` starts.
+  static #startedBy(command) {
+    const words = wordsOf(command);
+    return words[0]?.text === 'timeout' && /^\d+[smh]?$/.test(words[1]?.text) && words[2] ? PlainReads.#startedBy({ words: words.slice(2), settings: 0 }) : words;
+  }
+
+  // Whether a command is python or node with a program file of its own to run.
+  static runsOwnFile(command) {
+    const [head, ...rest] = PlainReads.#startedBy(command);
+    const file = rest.find(word => !word.known || !BEFORE_FILE.test(word.text));
+    return PROGRAM.test(head?.text) && Boolean(file?.known) && PROGRAM_FILE.test(file.text);
+  }
+
+  // Whether a command writes a file under another name.
+  static copies(command) { return /^(?:cp|mv)$/.test(PlainReads.#startedBy(command)[0]?.text); }
 
   // Whether a command only reads, prints, tests or sets a value, so the folder and the repository stay as they were.
   static onlyLooks(command) {

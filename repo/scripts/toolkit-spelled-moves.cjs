@@ -15,9 +15,10 @@
 //     that loop, where the list is plain text;
 //   - `$(git rev-parse --show-toplevel)` is the repository the line starts in, while the line has only read and printed;
 //   - a here-document is text where python or node is given it, or `cat` saves it. What may then run is by the names of
-//     the files the line writes (LAST): behind a script nothing, behind a note git and gh, behind code python and node too;
+//     the files the line writes (LAST): behind a script what starts no program its words name, behind a note git and gh
+//     too, behind code any python and node;
 //   - a move is to a folder that is known;
-//   - in a line that moves by such a value, a word that is not known in any other command counts as it does on a line with its folders typed out: what is
+//   - in a line that moves by such a value or saves a text, a word that is not known in any other command counts as it does on a line with its folders typed out: what is
 //     certain of it leads away from Toolkit's folder, and nothing in the line shows that it may lead back (mayLeadBack).
 // Not covered, as in the rest of the folder guard: code inside other programs and in files.
 
@@ -43,7 +44,7 @@ const ODD_BLANK = /[^\S \t\n]/;
 const JOINED_OUTPUT = /(?<=^|(?:^|[^\\])[ \t\n])\d?>&[012](?=[ \t\n;|&)]|$)/g;
 const PROGRAM = /^(?:python3?|node)(?:\.exe)?$/;
 // The most a command may do (PlainReads.reach) in a line that writes a file of each kind.
-const LAST = { script: 0, note: 1, code: 2 };
+const LAST = { script: 1, note: 2, code: 3 };
 const MOST_READINGS = 64;
 // The longest line, its here-documents aside, read here.
 const MOST_CHARS = 10_000;
@@ -86,9 +87,11 @@ class SpelledLine {
   // Whether a loop, a condition or a group has begun, and whether the line has only read and printed so far.
   #opened = false;
   #still = true;
-  // The most any command may do, whether one is git or gh, the kinds of file the line writes, and whether it sets a name that may be a setting.
+  // The most any command may do, whether one is git or gh, and one a program with a file of its own, the kinds of file the
+  // line writes, and whether it sets a name that may be a setting.
   #reach = 0;
   #gits = false;
+  #ownFiles = false;
   #saved = new Set();
   #setting = false;
   // Whether a block's output goes on to another command or a file, and whether a group's may.
@@ -140,7 +143,7 @@ class SpelledLine {
     const line = new SpelledLine(text, opened.map(({ from, body }) => given.slice(from, body)), cwd);
     // What python or node is given may write files of its own.
     if (takers.some(({ words }) => words[0].text !== 'cat')) line.#saved.add('code');
-    if (!line.#all(partsOf(text), targetOf, top) || (opened.length && !line.#keepsSaved()) || (line.#unsure && (line.#doubted || !line.#valued))) return null;
+    if (!line.#all(partsOf(text), targetOf, top) || (opened.length && !line.#keepsSaved()) || (line.#unsure && (line.#doubted || !(line.#valued || opened.length)))) return null;
     line.text = line.#filled(text);
     return line;
   }
@@ -173,7 +176,7 @@ class SpelledLine {
   // where git looks for something to run, which code it saves may name too, nor a name set that a program may read as a setting.
   #keepsSaved() {
     if (!this.#saved.size || !this.#reach) return true;
-    return [...this.#saved].every(kind => this.#reach <= LAST[kind]) && !this.#setting && !PlainReads.gitRunsFrom([this.text, ...this.words.filter(word => !word.body || (this.#gits && this.#saved.has('code'))).map(word => word.text)], this.#cwd);
+    return [...this.#saved].every(kind => this.#reach <= LAST[kind]) && !(this.#ownFiles && this.#gits && this.#saved.has('note')) && !this.#setting && !PlainReads.gitRunsFrom([this.text, ...this.words.filter(word => !word.body || (this.#gits && this.#saved.has('code'))).map(word => word.text)], this.#cwd);
   }
 
   #part(part, targetOf) {
@@ -227,8 +230,11 @@ class SpelledLine {
     }
     const reach = PlainReads.reach(command);
     this.#reach = Math.max(this.#reach, reach);
-    this.#gits ||= reach === 1;
-    if (!reach) for (const kind of PlainReads.kindsSaved(command)) this.#saved.add(kind);
+    this.#gits ||= reach === 2;
+    this.#ownFiles ||= PlainReads.runsOwnFile(command);
+    // A copy may stand under any name.
+    if (PlainReads.copies(command)) this.#saved.add('script');
+    if (reach < 2) for (const kind of PlainReads.kindsSaved(command)) this.#saved.add(kind);
     return true;
   }
 
