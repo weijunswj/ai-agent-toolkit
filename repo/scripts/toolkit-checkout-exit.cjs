@@ -16,12 +16,17 @@ const JOINING = /\\[\s\S]|&&|[<>]&|&>/g;
 const CLIMBS = /(?:^|[\\/=])\.\.(?:[\\/]|$)/;
 
 // `folder` through its links (symlinks, junctions, 8.3 short names) as far as it exists, with the
-// rest appended; the plain resolved path when no part of it can be read.
-function realFolder(folder) {
+// rest appended; the plain resolved path when no part of it can be read. `seen` keeps what each part led to, so paths
+// in the same folders share their lookups.
+function realFolder(folder, seen = new Map()) {
   const full = path.resolve(folder);
   const { root } = path.parse(full);
   const names = full.slice(root.length).split(path.sep).filter(Boolean);
-  const real = count => { try { return fs.realpathSync.native(path.join(root, ...names.slice(0, count))); } catch { return null; } };
+  const real = count => {
+    const part = path.join(root, ...names.slice(0, count));
+    if (!seen.has(part)) try { seen.set(part, fs.realpathSync.native(part)); } catch { seen.set(part, null); }
+    return seen.get(part);
+  };
   // The deepest part that exists, found by halving (a folder exists only when its parent does), so a
   // long path costs a few lookups, not one per name.
   let base = real(0);
