@@ -769,7 +769,7 @@ test('a merged task kept open on purpose is skipped only while something worked 
   assert.match(found.detail, /every PR merged or closed and nothing working it since \S+Z \(over 6 hours\); kept open on purpose \(since \d{4}-\d\d-\d\d \d\d:\d\dZ\)$/);
 });
 
-test('a kept-open stall is raised, resolves when the task changes, comes back after six more quiet hours and holds a dispose while still', () => {
+test('a kept-open stall is raised, resolves when the task changes, comes back after six more quiet hours and holds a dispose for a day', () => {
   const f = idleRun({ ...KEPT_MERGED, hours: 30 });
   const entry = () => f.store.read('parent', 421).doc.attention.find(item => item.code === 'TASK_MERGED_OPEN' && item.issue === 806);
   f.reconciler().run({ apply: true });
@@ -782,9 +782,12 @@ test('a kept-open stall is raised, resolves when the task changes, comes back af
   f.reconciler().run({ apply: true });
   assert.equal(entry().state, 'new', 'six more quiet hours bring it back');
   f.store.mutate('parent', 421, { writer, change: doc => state.answerFinding(doc, { id: entry().id, state: 'disposed', reason: 'Waits for the release batch', now: new Date(f.time.now).toISOString() }) });
-  f.time.now += 24 * HOUR;
+  f.time.now += 23 * HOUR;
   f.reconciler().run({ apply: true });
-  assert.equal(entry().state, 'disposed', 'a dispose holds while the task stays still');
+  assert.equal(entry().state, 'disposed', 'a dispose holds for a day while the task stays still');
+  f.time.now += 2 * HOUR;
+  f.reconciler().run({ apply: true });
+  assert.equal(entry().state, 'new', 'then it is back, where no WAIT_AGED names the task (its programme file sets no min_toolkit)');
 });
 
 test('a merged task the controller keeps open on purpose leaves the work queue for a while, and its page says why', () => {

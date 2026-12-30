@@ -181,7 +181,7 @@ function fixtureErrors(fixture) {
   if (fixture === undefined) return [];
   if (!fixture || typeof fixture !== 'object' || Array.isArray(fixture)) return ['fixture must be an object'];
   const errors = [];
-  for (const key of Object.keys(fixture)) if (!['repo', 'unsaved_work', 'transcript', 'files', 'controller_notes', 'owner_session', 'gate_role', 'evidence_merge', 'slow_proposal', 'issue_closure', 'closure_cloud', 'closure_delay_ms', 'start_delay_ms', 'crashed_update', 'closure_transport', 'bank_open', 'attention_net', 'attention_holder', 'attention_owner_steps', 'desktop_sessions', 'gate_records', 'entrypoint', 'governance_parts', 'slow_ci', 'desktop_self', 'owed_check_aged_hours', 'owed_check_memory', 'landing', 'agent_uats', 'agent_uats_read_hours_ago', 'builders', 'side_transcripts', 'parent_live', 'waits', 'lanes', 'gate_chats', 'train_bump_files', 'transcript_older_mb', 'toolkit_link', 'ready_pulls', 'misplaced_class', 'over_size', 'landing_read_ms', 'main_org_workflow', 'closing_reads', 'desktop_folder', 'build_checks', 'kept_steps'].includes(key)) errors.push(`fixture has unknown key ${key}`);
+  for (const key of Object.keys(fixture)) if (!['repo', 'unsaved_work', 'transcript', 'row_records', 'files', 'controller_notes', 'owner_session', 'gate_role', 'evidence_merge', 'slow_proposal', 'issue_closure', 'closure_cloud', 'closure_delay_ms', 'start_delay_ms', 'crashed_update', 'closure_transport', 'bank_open', 'attention_net', 'attention_holder', 'attention_owner_steps', 'desktop_sessions', 'gate_records', 'entrypoint', 'governance_parts', 'slow_ci', 'desktop_self', 'owed_check_aged_hours', 'owed_check_memory', 'landing', 'agent_uats', 'agent_uats_read_hours_ago', 'builders', 'side_transcripts', 'parent_live', 'waits', 'lanes', 'gate_chats', 'train_bump_files', 'transcript_older_mb', 'toolkit_link', 'ready_pulls', 'misplaced_class', 'over_size', 'landing_read_ms', 'main_org_workflow', 'closing_reads', 'desktop_folder', 'build_checks', 'kept_steps'].includes(key)) errors.push(`fixture has unknown key ${key}`);
   if (fixture.gate_chats !== undefined && fixture.gate_chats !== 'unreadable' && (!Array.isArray(fixture.gate_chats) || !fixture.repo
     || fixture.gate_chats.some(entry => !entry || typeof entry !== 'object' || typeof entry.chat !== 'string' || !['G0', 'G1', 'G2'].includes(entry.gate)
       || (entry.state !== undefined && !require(path.join(ROOT, 'repo', 'scripts', 'toolkit-gate-chats.cjs')).STATES.includes(entry.state)) || [entry.head, entry.branch, entry.plan].filter(value => value !== undefined).length > 1
@@ -195,6 +195,10 @@ function fixtureErrors(fixture) {
   if (fixture.builders !== undefined && (!Array.isArray(fixture.attention_net) || !Array.isArray(fixture.builders) || !Array.isArray(fixture.desktop_sessions)
     || fixture.builders.some(entry => !entry || !Number.isInteger(entry.issue) || entry.issue < 1 || !Number.isInteger(entry.pr) || entry.pr < 1
       || !Number.isInteger(entry.desktop_session) || entry.desktop_session < 0 || entry.desktop_session >= fixture.desktop_sessions.length || Object.keys(entry).some(key => !['issue', 'pr', 'desktop_session'].includes(key))))) errors.push('fixture.builders needs attention_net and desktop_sessions, and entries { issue, pr, desktop_session (an index into desktop_sessions) }');
+  if (fixture.row_records !== undefined && (!Array.isArray(fixture.attention_net) || fixture.landing !== undefined || !Array.isArray(fixture.row_records)
+    || fixture.row_records.some(entry => !Number.isInteger(entry?.issue) || entry.issue < 1 || typeof entry.row !== 'string' || typeof entry.comment !== 'string' || Object.keys(entry).length !== 3))) {
+    errors.push('fixture.row_records needs attention_net and no landing, and entries { issue, row, comment }: a task whose row waits on a person, and what was posted on it since');
+  }
   if (fixture.waits !== undefined && (!Array.isArray(fixture.attention_net) || fixture.landing !== undefined || !Array.isArray(fixture.waits) || !fixture.waits.length
     || fixture.waits.some(entry => !entry || !Number.isInteger(entry.issue) || entry.issue < 1 || Object.keys(entry).some(key => !['issue', 'on'].includes(key)) || !Array.isArray(entry.on) || !entry.on.length
       || entry.on.some(wait => !wait || !['task', 'pr'].includes(wait.kind) || !Number.isInteger(wait.number) || wait.number < 1 || typeof wait.cleared !== 'boolean'
@@ -585,7 +589,7 @@ class Fixture {
     // GitHub only where governance reads are on.
     // A fresh attention cache (below) and a slow-CI check done just now keep the turn end from starting a
     // background refresh or check meanwhile (each would hold the fixture folder open).
-    if (spec.landing || spec.parent_live || spec.waits || spec.build_checks || spec.lanes || spec.controller_notes) {
+    if (spec.landing || spec.parent_live || spec.waits || spec.row_records || spec.build_checks || spec.lanes || spec.controller_notes) {
       delete this.env.TOOLKIT_GOVERNANCE_OFFLINE;
       const { SlowCiRecord } = require(path.join(ROOT, 'repo', 'scripts', 'toolkit-slow-ci.cjs'));
       if (!spec.slow_ci && !new SlowCiRecord({ registryOptions: { userHome: this.home, testOnly: true }, now: () => this.#now() }).record(this.work, { items: [] })) {
@@ -595,7 +599,7 @@ class Fixture {
     // Open net findings, the owner steps and who holds the parent in this computer's attention cache, as
     // `programme.cjs attention` and refresh write it: every part is there, empty where the fixture names none, so
     // a turn end has no unread part to list.
-    const attended = [spec.attention_net, spec.attention_owner_steps, spec.attention_holder, spec.landing, spec.parent_live, spec.waits, spec.lanes].some(Boolean);
+    const attended = [spec.attention_net, spec.attention_owner_steps, spec.attention_holder, spec.landing, spec.parent_live, spec.waits, spec.row_records, spec.lanes].some(Boolean);
     if (attended) {
       const repository = `toolkit-test-fixture/hook-pack-${spec.repo.name || 'fixture'}`;
       const cache = require(path.join(ROOT, 'skills', 'github-program-reconciler', 'scripts', 'programme-attention-cache.cjs'));
@@ -614,11 +618,13 @@ class Fixture {
       const ownerSteps = (spec.attention_owner_steps || []).map(entry => ({ issue: entry.issue, kind: entry.kind, ...(entry.merge ? { merge: true } : {}), pr: entry.pr ?? null, at_head: null, needs: entry.kind === 'uat' ? entry.needs ?? null : null }));
       // The tasks waiting only on a close or a merge (none unless given); an older Toolkit's cache has none.
       const waits = (spec.waits || []).map(entry => ({ issue: entry.issue, on: entry.on.map(wait => ({ kind: wait.kind, number: wait.number })) }));
+      // The rows that wait on a person, each task's row 1 checked three hours ago (none unless given).
+      const rowWaits = Object.fromEntries((spec.row_records || []).map(entry => [entry.issue, [{ at: this.#now(3 * 3600000).toISOString(), waits: 'person', rows: [[1, crypto.createHash('sha256').update(entry.row).digest('hex').slice(0, 12)]] }]]));
       // The lanes part (none unless given): the picks in order and the builds, each tracking no pull request.
       const named = spec.lanes || { in_use: 0, picks: [], builds: [] };
       const lanes = { in_use: named.in_use, picks: named.picks.map(entry => ({ issue: entry.issue ?? entry, pr: null, ...(entry.owed ? { owed: true } : {}) })), chores: { items: [], count: 0 }, held: [],
         builds: named.builds.map(issue => ({ issue, pr: null })), blocked: (named.blocked || []).map(issue => ({ issue, pr: null, on: [issue + 1000] })), ...(named.working ? { working: named.working.map(entry => ({ issue: entry.issue, session: cache.gateSessionHash(entry.session), queue: entry.queue ?? null, ...(entry.frees === undefined ? {} : { frees: entry.frees }) })) } : {}) };
-      cache.writeCache(repository, { complete: true, net, ownerSteps, ...(agentUats ? { agentUats, waits } : {}), builders, lanes, holder: spec.attention_holder || null, heldLandings: this.#heldLandings(spec) }, { home: this.home });
+      cache.writeCache(repository, { complete: true, net, ownerSteps, ...(agentUats ? { agentUats, waits } : {}), builders, lanes, rowWaits, holder: spec.attention_holder || null, heldLandings: this.#heldLandings(spec) }, { home: this.home });
       // Owner steps as Toolkit 3.348 kept them, with no word on whose words they hold.
       if (spec.kept_steps) {
         const folder = require(path.join(ROOT, 'repo', 'scripts', 'toolkit-numbered-files.cjs')).NumberedFiles.folderOf(repository, 'steps', this.home);
@@ -1023,11 +1029,17 @@ class Fixture {
   // request merged or not, as `cleared` says, and each `governance_parts.closed` task closed.
   #waitsFixture(spec) {
     const closed = spec.governance_parts?.closed || [];
-    if (!spec.waits && !closed.length) return {};
+    if (!spec.waits && !closed.length && !spec.row_records) return {};
     const repository = Object.fromEntries(closed.map(issue => [`t${issue}`, { state: 'CLOSED' }]));
     for (const wait of (spec.waits || []).flatMap(entry => entry.on)) {
       if (wait.kind === 'task') repository[`t${wait.number}`] = { state: wait.cleared ? 'CLOSED' : 'OPEN' };
       else repository[`p${wait.number}`] = { merged: wait.cleared };
+    }
+    // A task whose row waits on a person, with `comment` posted by the owner an hour ago.
+    for (const { issue, row, comment } of spec.row_records || []) {
+      const at = this.#now(3600000).toISOString();
+      repository[`t${issue}`] = { state: 'OPEN', body: `# TASK\n\n## DONE WHEN\n\n- [ ] **1.** ${row}\n`, createdAt: this.#now(48 * 3600000).toISOString(),
+        timelineItems: { nodes: [{ databaseId: 9, url: 'https://github.com/toolkit-test-fixture/hook-pack-owed/issues/30#issuecomment-9', body: comment, createdAt: at, updatedAt: at, authorAssociation: 'OWNER', author: { __typename: 'User', login: 'toolkit-test-fixture' } }] } };
     }
     return { graphql: { data: { repository } } };
   }

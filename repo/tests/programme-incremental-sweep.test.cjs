@@ -67,7 +67,7 @@ function fixture(t, { count = 6, prs = 0, discussion = 0, cached = true, closed 
   };
   const parent = () => store.read('parent', 421).doc;
   const page = number => github.issues.get(number).body;
-  return { github, store, binding, run, parent, page, outcomes, lockFile, tick: () => github.tick() };
+  return { github, store, binding, run, parent, page, outcomes, lockFile, now, tick: () => github.tick() };
 }
 
 test('request cap / I4: reading stops at the reserve, saving stops at the cap', () => {
@@ -916,7 +916,7 @@ test('red-first: a HANDOVER_STALE disposal kept off the list stays disposed when
   f.run();
   const entry = f.parent().attention.find(item => item.code === 'HANDOVER_STALE' && item.issue === 501);
   assert.equal(entry?.state, 'new');
-  const now = new Date(f.github.clock).toISOString();
+  const now = f.now();
   f.store.mutate('parent', 421, { writer: controller, change: doc => {
     const answered = state.answerFinding(doc, { id: entry.id, state: 'disposed', reason: 'the store is read-only this week', now });
     // As the bound leaves it: off the list, its answer kept under its id.

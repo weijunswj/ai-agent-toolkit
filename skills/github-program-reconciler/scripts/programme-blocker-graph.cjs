@@ -105,9 +105,10 @@ function blockerGraph({ tasks, state, gaining, moves, ticked = () => false }) {
   const wholeUndecided = [];
   for (const [issue, task] of tasks) {
     const named = task.blockers.filter(entry => !entry.row && open(entry.target));
-    if (named.some(entry => gaining(entry.target) === undefined)) { wholeUndecided.push(issue); continue; }
+    // One page that could not be read hides no other task that is seen gaining rows.
     const gainers = named.filter(entry => gaining(entry.target) === true);
     if (gainers.length) whole.push({ issue, blockers: gainers });
+    else if (named.some(entry => gaining(entry.target) === undefined)) wholeUndecided.push(issue);
   }
   // A chain's end: a task waited on that waits on no open task itself, is in no loop and names no closed
   // task (UNBLOCKED or the closed finding clears that one).
@@ -134,9 +135,9 @@ function blockerGraphFindings({ parent, docs, observed, findings, board, facts, 
   const { openFindings, isFinished, splitWaits, holdingWaits, taskStarted, pickOrder, workLive, laneHeld, controllerChore, canStart, ownerAsk, uatOwer, taskBand, cutText, publicText, closureRows } = helpers;
   const added = [];
   // A finding this pass cannot decide is carried as it stands, open or disposed: one dropped here would settle as resolved
-  // and come back new on the next readable pass, losing the controller's disposal (PR 2107 G2 L4).
+  // and come back new on the next readable pass, losing the controller's disposal (PR 2107 G2 L4). `carried`: it says nothing of whether the answer still stands.
   const open = [...openFindings(parent.attention || []), ...(parent.attention || []).filter(entry => entry.state === 'disposed')];
-  const carry = (codes, issue = null) => added.push(...open.filter(entry => codes.includes(entry.code) && (issue === null || entry.issue === issue)).map(entry => ({ code: entry.code, issue: entry.issue, detail: entry.detail })));
+  const carry = (codes, issue = null) => added.push(...open.filter(entry => codes.includes(entry.code) && (issue === null || entry.issue === issue)).map(entry => ({ code: entry.code, issue: entry.issue, detail: entry.detail, carried: true })));
   const byIssue = new Map(parent.outcomes.map(outcome => [outcome.issue, outcome]));
   const unblockedNow = new Set(findings.filter(entry => entry.code === 'UNBLOCKED').map(entry => entry.issue));
   const tasks = new Map();
@@ -190,7 +191,7 @@ function blockerGraphFindings({ parent, docs, observed, findings, board, facts, 
     added.push({ code: 'BLOCKER_CLOSED', issue: entry.issue, detail: `it names ${entry.blockers.map(blocker => `${blocker.row ? `row ${blocker.row} of #${blocker.target}, ticked` : `closed #${blocker.target}`}: ${quote(blocker.text)}`).join('; ')}, which holds nothing now: remove it with update --patch` });
   }
   for (const entry of result.whole) {
-    added.push({ code: 'BLOCKER_WHOLE_TASK', issue: entry.issue, detail: `it waits on the whole of ${entry.blockers.map(blocker => `#${blocker.target}`).join(', ')}, which keeps gaining rows (its page lists open review rows), so the wait may never clear: ${entry.blockers.map(blocker => quote(blocker.text)).join('; ')}. Controller: narrow it to what it needs` });
+    added.push({ code: 'BLOCKER_WHOLE_TASK', issue: entry.issue, detail: `it waits on the whole of ${entry.blockers.map(blocker => `#${blocker.target}`).join(', ')}, which keeps gaining rows (its page lists open review rows), so the wait may never clear: ${entry.blockers.map(blocker => quote(blocker.text)).join('; ')}. Controller: narrow it to the row it needs. Where the step it waits for has no row there, add one (row-write --issue ${entry.blockers[0].target} --add --file <the row>), then name it (update --issue ${entry.issue} --patch <file>, the blocker reading "task #${entry.blockers[0].target} row <id>: <why>")` });
   }
   for (const issue of result.undecided.whole) carry(['BLOCKER_WHOLE_TASK'], issue);
   for (const entry of result.stuck) {
