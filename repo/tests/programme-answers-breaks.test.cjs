@@ -1,6 +1,6 @@
 'use strict';
 
-// The break list of the answers that come back (#1808 rows 392 and 393): every place that takes an answer, keeps a finding
+// The break list of the answers that come back (#1808 rows 392, 393 and 406 to 409): every place that takes an answer, keeps a finding
 // answered, takes two things as one or leaves a waiting row alone, each with inputs that meet its condition as coded and must
 // still be refused, come back or be listed. `expected` was written before the run. A2A_SOURCE_ROOT runs an older source.
 
@@ -61,6 +61,20 @@ const mine = (reason, then = () => {}) => { const fx = review(); fx.openPr(61, `
 // A comment that may end the wait of #30 for the owner's word.
 const freed = (body, extra = {}) => { const fx = world(); fx.look(); fx.confirm('1-3', 'build'); fx.patch(doc => { doc.blockers = [`owner #${TASK} after 2026-12-20: the price`]; }); fx.look(); say(fx, body, TASK, extra); fx.look(); return fx.open('UNBLOCKED') ? 'freed' : 'waits'; };
 const line = text => freed(`Order of work\n---\n${text}`);
+const STAYS = 'INT-TK421-77 OWNER-DECISION: the price stays.';
+const instead = old => `Order of work\n---\nINT-TK421-79 (OWNER-DECISION) SUPERSEDES=${old}\n\n#${TASK} goes as it comes.`;
+// A merged task that reads ready to close and that the owner kept open twice, on the programme: the answer names `id`, or none.
+function open(id, change = () => {}, unread = false) {
+  const fx = world({ rows: [row(1, 'Thing 1', 'x')] });
+  const contexts = [{ __typename: 'CheckRun', name: 'validate', status: 'COMPLETED', conclusion: 'SUCCESS', databaseId: 1, isRequired: false, checkSuite: { app: { databaseId: 15368 }, workflowRun: { event: 'pull_request', file: { path: '.github/workflows/validate.yml' } } } }];
+  fx.openPr(60, `Refs #${TASK}\n\nRows #${TASK}: 1`, { contexts }); fx.look(); fx.gate('g1-a', 'G1'); fx.returned('g1-a', 60); fx.merge(60); fx.look();
+  for (const each of [77, 78]) say(fx, record(`#${TASK} stays open.`, each), 421);
+  take(fx, 'READY_TO_CLOSE', `owner #421 after 2026-12-20: ${id ? `${id} keeps` : 'they keep'} it open`);
+  fx.look(DAY); assert.equal(now(fx, 'READY_TO_CLOSE'), 'answered');
+  change(fx);
+  if (unread) { fx.later(3 * DAY); stopped(fx); } else fx.look(3 * DAY);
+  return now(fx, 'READY_TO_CLOSE');
+}
 // Whether the words a page's table draws for `text` are the ones the task's document holds.
 const drawn = (text, item = {}) => {
   const { rowsTableBody } = require(path.join(SCRIPTS, 'programme-rows.cjs')), { renderBlock } = state, { openRows } = require(path.join(SCRIPTS, 'programme-row-checks.cjs'));
@@ -100,7 +114,56 @@ const BREAKS = {
     ['a record that quotes the question it answers', () => line('INT-TK421-77 OWNER-DECISION: "yes" to "does the price stay?", so it stays.'), 'freed'],
     ['a record with blank lines before it', () => line('\n\nINT-TK421-77 (OWNER-DECISION)\n\nThe price stays.'), 'freed'],
     ['a record with Windows line ends', () => freed('Order of work\r\n---\r\nINT-TK421-77 (OWNER-DECISION)\r\n\r\nThe price stays.'), 'freed'],
-    ['a record in capitals after the kind', () => line('INT-TK421-77 OWNER-DECISION PRICE-STAYS'), 'freed'],
+    ['words with no colon after the kind', () => line('INT-TK421-77 OWNER-DECISION PRICE-STAYS'), 'waits'],
+  ],
+  // Rows 406 and 407.
+  'a rule below blank lines makes the first line a topic': [
+    ['a blank line, then the record', () => freed(`Order of work\n\n---\n\n${STAYS}`), 'freed'],
+    ['text between the two', () => freed(`Order of work\n\nThe owner has to pick.\n\n---\n\n${STAYS}`), 'waits'],
+    ['a second topic below', () => freed(`Order of work\n\n---\n\nWhat I would post\n\n---\n\n${STAYS}`), 'waits'],
+    ['a quoted record below', () => freed(`Order of work\n\n---\n\n> ${STAYS}`), 'waits'],
+    ['a rule inside a quote', () => freed(`> Order of work\n\n---\n\n${STAYS}`), 'waits'],
+    ['a rule inside a code block', () => freed(`\`\`\`\n\n---\n${STAYS}\n\`\`\``), 'waits'],
+    ['a rule inside a hidden comment', () => freed(`<!-- a template\n\n---\n${STAYS} -->`), 'waits'],
+    ['a table\'s own rule', () => freed(`| What |\n\n---\n${STAYS}`), 'waits'],
+    ['a table with no outer bars', () => freed(`What | When\n--- | ---\n${STAYS}`), 'waits'],
+    ['a line that leads in what is proposed', () => freed(`Proposed record, for the owner to confirm:\n\n---\n\n${STAYS}`), 'waits'],
+    ['a line that asks, in bold', () => freed(`**Shall I post this?**\n\n---\n\n${STAYS}`), 'waits'],
+    ['a rule of another sign', () => freed(`Order of work\n\n***\n\n${STAYS}`), 'waits'],
+    ['Windows line ends and text between', () => freed(`Order of work\r\n\r\nNot yet.\r\n---\r\n${STAYS}`), 'waits'],
+    ['nothing below it', () => freed('Order of work\n\n---\n'), 'waits'],
+  ],
+  'what stands behind the kind makes it a record': [
+    ['a request behind a replaced record', () => line('INT-TK421-77 OWNER-DECISION SUPERSEDES=INT-TK421-70 WANTED: the price'), 'waits'],
+    ['a stop with no space behind it', () => line('INT-TK421-77 OWNER-DECISION.WANTED the price'), 'waits'],
+    ['a dash', () => line('INT-TK421-77 OWNER-DECISION - who picks the price'), 'waits'],
+    ['a second bracket', () => line('INT-TK421-77 (OWNER-DECISION) (draft)'), 'waits'],
+    ['another kind behind it', () => line('INT-TK421-77 OWNER-DECISION/REQUEST: the price'), 'waits'],
+    ['a stop inside bold', () => line('**INT-TK421-77 (OWNER-DECISION).** The price stays.'), 'freed'],
+    ['a replaced record behind the brackets', () => line('INT-TK421-77 (OWNER-DECISION) SUPERSEDES=INT-TK421-70\n\nThe price stays.'), 'freed'],
+  ],
+  'a question mark in quotes is the question the record answers': [
+    ['two quoted questions and no answer', () => line('INT-TK421-77 OWNER-DECISION: "Does it stay?" and "For how long?"'), 'waits'],
+    ['a quote that is never closed', () => line('INT-TK421-77 OWNER-DECISION: "does the price stay? The vendor asks.'), 'waits'],
+    ['single quotes', () => line("INT-TK421-77 OWNER-DECISION: 'does the price stay?' is what they ask"), 'waits'],
+    ['a quoted answer and an open question', () => line('INT-TK421-77 OWNER-DECISION: "it stays", but for how long?'), 'waits'],
+    ['curly quotes around the question alone', () => line('INT-TK421-77 OWNER-DECISION: \u201cDoes the price stay?\u201d'), 'waits'],
+    ['the option picked, in quotes too', () => line('INT-TK421-77 OWNER-DECISION: "It stays" to "Does the price stay?"'), 'freed'],
+    ['curly quotes and an answer', () => line('INT-TK421-77 OWNER-DECISION: \u201cDoes the price stay?\u201d Yes.'), 'freed'],
+  ],
+  // Row 409.
+  'an answer rests on the record it names': [
+    ['a longer number is replaced', () => settled(fx => say(fx, instead('INT-TK421-770'), 421)), 'answered'],
+    ['replaced by an account that cannot write here', () => settled(fx => say(fx, instead('INT-TK421-77'), 421, { association: 'NONE', author: 'passer' })), 'answered'],
+    ['a request to replace it', () => settled(fx => say(fx, 'Order of work\n---\nINT-TK421-79 OWNER-DECISION WANTED: SUPERSEDES=INT-TK421-77', 421)), 'answered'],
+    ['a review of another kind replaces it', () => settled(fx => say(fx, 'Order of work\n---\nINT-TK421-79 (G2-VERDICT) SUPERSEDES=INT-TK421-77\n\nPASS.', 421)), 'answered'],
+    ['replaced on the task itself', () => settled(fx => say(fx, instead('INT-TK421-77'))), 'back'],
+    ['replaced with a blank line under the topic', () => settled(fx => say(fx, instead('INT-TK421-77').replace('\n---', '\n\n---'), 421)), 'back'],
+    ['a ready close kept open by the newer record it names', () => open('INT-TK421-78', fx => say(fx, instead('INT-TK421-77'), 421)), 'answered'],
+    ['a ready close kept open by the older record it names', () => open('INT-TK421-77', fx => say(fx, instead('INT-TK421-77'), 421)), 'back'],
+    ['a ready close that names none, and one of the two is replaced', () => open(null, fx => say(fx, instead('INT-TK421-77'), 421)), 'back'],
+    ['a ready close that names one nobody made', () => open('INT-TK421-70'), 'refused'],
+    ['a ready close whose record cannot be read for days', () => open('INT-TK421-77', fx => { say(fx, instead('INT-TK421-77'), 421); fx.fails = noComments(421); }, true), 'answered'],
   ],
   'a table\'s row reads as the words its check was about': [
     ['bold, a pipe and a backslash', () => drawn('**One** a|b C:\\new \\| end\\'), 'the same'],
@@ -163,6 +226,8 @@ const BREAKS = {
     ['a third record behind an acknowledged second one', () => heard(fx => { for (const id of [77, 78]) { say(fx, record('Not yet.', id)); fx.look(); fx.ok(`ack --finding ${fx.open('ROWS_UNCHECKED').id}`, '--next', 'ask again'); } say(fx, record('Yes.', 79)); fx.look(); assert.equal(fx.open('ROWS_UNCHECKED').state, 'new'); }), '1-3|'],
     ['an acknowledged one with no newer record', () => heard(fx => { say(fx, record('Not yet.')); fx.look(); fx.ok(`ack --finding ${fx.open('ROWS_UNCHECKED').id}`, '--next', 'ask again'); fx.look(HOUR); assert.equal(fx.open('ROWS_UNCHECKED').state, 'acknowledged'); }), '1-3|'],
     ['one row is answered, two are not', () => heard(fx => { say(fx, record('Yes.')); fx.look(); fx.confirm('2', 'person'); }), '1,3|'],
+    ['a record with a blank line under its topic', () => heard(fx => say(fx, record('Yes.').replace('\n---', '\n\n---'))), '1-3|'],
+    ['a request with a blank line under its topic', () => heard(fx => say(fx, 'Order of work\n\n---\n\nINT-TK421-77 OWNER-DECISION AWAITED')), 'left alone'],
     ['the comments could not be read that pass', () => heard(fx => { say(fx, record('Yes.')); fx.fails = noComments(TASK); stopped(fx); fx.fails = () => false; }), '1-3|'],
     ['the rows wait on a day', () => { const fx = world(); fx.look(); fx.confirm('1-3', 'date', 'the shop opens', TASK, '2026-12-28'); say(fx, record('Yes.')); return fx.look() ?? 'left alone'; }, 'left alone'],
     ['a record of another kind', () => heard(fx => say(fx, 'Review\n---\nINT-TK421-78 (G2-VERDICT)\n\nPASS.')), 'left alone'],

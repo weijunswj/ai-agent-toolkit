@@ -7,7 +7,7 @@
 const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
 const test = require('node:test');
-const { NOW, HOUR, iso, fixture, GREEN_RUN, sectionOf } = require('./support/owed-check-fixture.cjs');
+const { NOW, HOUR, iso, finding, fixture, GREEN_RUN, sectionOf } = require('./support/owed-check-fixture.cjs');
 
 const DECIDED = 'Order of work\n---\nINT-FX77 (OWNER-DECISION)\n\nThe price stays.';
 const row = (n, text, box = ' ') => `- [${box}] **${n}.** ${text}`;
@@ -42,6 +42,23 @@ test('red-first: a record posted this turn names the rows that wait on somebody,
   assert.match(said(first), /row-write --issue <n> --confirm <rows> --waits <person\|reply\|live>/);
   assert.equal(fx.run().outcome, 'SHOWN', 'the same record again stops nothing');
   assert.match(said(world(t, { post: 'OWNER-UAT-RESULT: PR #60 PASSED\n---\nIt works.' }).run()), LISTED, 'the result of the owner\'s test');
+});
+
+test('red-first (row 406): a record with a blank line between its topic and the --- names the rows too', t => {
+  assert.match(said(world(t, { post: DECIDED.replace('\n---', '\n\n---') }).run()), LISTED);
+});
+
+test('(row 408) a finding shown before and answered since is not listed again beside a record that comes later', t => {
+  const idle = { code: 'TASK_IDLE', issue: 7, state: 'new', changed_at: iso(NOW - 5 * HOUR) }, fx = world(t, { post: null });
+  const { source, head, first_seen, ...cached } = finding(idle);
+  fx.net([cached]).parent([idle]);
+  assert.match(said(fx.run()), /TASK_IDLE on #7/, 'shown once');
+  fx.parent([{ ...idle, state: 'disposed' }]);
+  fx.github.addComment(30, { body: DECIDED, createdAt: iso(NOW - HOUR) });
+  const result = fx.run();
+  assert.equal(result.outcome, 'BLOCK', JSON.stringify(result));
+  assert.match(said(result), LISTED);
+  assert.doesNotMatch(said(result), /TASK_IDLE/);
 });
 
 test('red-first (M4): a record behind one that was acknowledged names the rows again', t => {

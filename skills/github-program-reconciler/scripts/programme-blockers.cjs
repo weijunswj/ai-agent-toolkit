@@ -197,6 +197,8 @@ function rowOn(page, issue, id, pageRows) {
 
 // Whether a record names a task (`#<n>`), in its topic or its words.
 const namesTask = (entry, number) => new RegExp(`(?<![\\w/#-])#${number}(?![0-9])`).test(`${entry.tag || ''}\n${entry.text}`);
+// Whether a record is of that day or later, names task `naming` and is `record`, each where given.
+const since = (day, naming, record) => entry => utcDay(entry.created_at) >= day && (naming === null || namesTask(entry, naming)) && (record === null || entry.record === record);
 
 // A task's blockers checked together: { entries, unblocked, unreadable, unknown, dead }. Unblocked only
 // when every entry is readable and met, or the lane's own wait, on a complete read (`own` gives the task's
@@ -292,12 +294,18 @@ class BlockerFacts {
     });
   }
 
-  // The newest owner record on issue n that `wanted` takes, by an account that can write here, or null; undefined when there is
-  // no such issue: its comments fail to read each time, so only the issue itself tells that from a read to try again.
-  newest(n, wanted) {
+  // The owner records on issue n that `wanted` takes, newest first; undefined when there is no such issue: its comments fail to
+  // read each time, so only the issue itself tells that from a read to try again.
+  said(n, wanted) {
     let read = this.seenComments.get(n);
     try { read ||= this.readComments(n); } catch (error) { if (this.stops.has(error.code) || this.get(`issues/${n}`) !== null) throw error; return undefined; }
-    const said = this.history.ownerRecords(n, read, { repo: this.repository, prefix: this.prefix }).filter(({ entry }) => wanted(entry)).sort((a, b) => Date.parse(b.entry.created_at) - Date.parse(a.entry.created_at));
+    return this.history.ownerRecords(n, read, { repo: this.repository, prefix: this.prefix }).filter(({ entry }) => wanted(entry)).sort((a, b) => Date.parse(b.entry.created_at) - Date.parse(a.entry.created_at));
+  }
+
+  // The newest of them by an account that can write here, or null; undefined as above.
+  newest(n, wanted) {
+    const said = this.said(n, wanted);
+    if (!said) return undefined;
     const counted = firstCounted(said.map(({ comment }) => comment));
     return said.find(({ comment }) => comment === counted)?.entry ?? null;
   }
@@ -305,9 +313,10 @@ class BlockerFacts {
   // Whether there is one; null when there is no such issue.
   hasRecord(n, wanted) { const found = this.newest(n, wanted); return found === undefined ? null : found !== null; }
 
-  // Whether issue n has an owner record made that day or later; with `naming`, one that names that task (`#<n>`).
-  ownerSince(n, day, naming = null) {
-    return this.once(`owner ${n} ${day} ${naming}`, () => this.hasRecord(n, entry => utcDay(entry.created_at) >= day && (naming === null || namesTask(entry, naming))));
+  // Whether issue n has an owner record made that day or later; with `naming`, one that names that task (`#<n>`); with
+  // `record`, that very one, not replaced (`issues`).
+  ownerSince(n, day, naming = null, record = null, issues = []) {
+    return this.once(`owner ${n} ${day} ${naming} ${record} ${issues}`, () => { const found = this.hasRecord(n, since(day, naming, record)); return found && record ? !this.replaced(record, issues) : found; });
   }
 
   // Whether the owner record `record` stands on one of `issues` and names every task in `named`: false too once another
@@ -317,14 +326,20 @@ class BlockerFacts {
       && !this.replaced(record, issues));
   }
 
-  replaced(record, issues) { return issues.some(n => this.hasRecord(n, entry => entry.supersedes.includes(record))); }
+  // Whether an owner record made after `after` replaced `record`: on `issues`, or on any task whose comments this pass has read.
+  replaced(record, issues, after = -Infinity) {
+    const naming = [...this.seenComments].filter(([, list]) => list?.some(comment => String(comment.body).includes(`SUPERSEDES=${record}`))).map(([n]) => n);
+    return [...new Set([...issues, ...naming])].some(n => this.hasRecord(n, entry => entry.supersedes.includes(record) && Date.parse(entry.created_at) > after));
+  }
 
-  // Whether the owner decision an answer given at `at` rests on still stands: the newest record that ownerSince could find
-  // then is there, and no owner record on `issues` has replaced it.
-  stillDecided(n, day, naming, at, issues) {
-    return this.once(`still ${n} ${day} ${naming} ${at} ${issues}`, () => {
-      const found = this.newest(n, entry => utcDay(entry.created_at) >= day && Date.parse(entry.created_at) <= Date.parse(at) && (naming === null || namesTask(entry, naming)));
-      return Boolean(found) && !this.replaced(found.record, issues);
+  // Whether the owner decision an answer given at `at` rests on still stands: a record that ownerSince could find then is there,
+  // and `record` is not replaced (`issues`). An answer that names none may rest on any of those records, so it
+  // stands until one of them is replaced after it was given.
+  stillDecided(n, day, naming, at, issues, record = null) {
+    return this.once(`still ${n} ${day} ${naming} ${at} ${issues} ${record}`, () => {
+      const then = Date.parse(at), wanted = entry => since(day, naming, record)(entry) && Date.parse(entry.created_at) <= then;
+      if (!this.hasRecord(n, wanted)) return false;
+      return record ? !this.replaced(record, issues) : !this.said(n, wanted).some(({ entry }) => this.replaced(entry.record, issues, then));
     });
   }
 }
@@ -332,9 +347,9 @@ class BlockerFacts {
 // Why `reason` does not show that the owner keeps the task of this ready close open, or null when it does (#1808 row
 // 148): any words used to end the finding until the next merge, with nothing to check them by. It names an owner record
 // on the task, or one on the programme's parent that names the task (the parent gets owner records most days, about
-// anything: PR 2211 G2 L1), no older than this finding, in a blocker's own words; `ownerSince(n, day, naming)` is
-// BlockerFacts.ownerSince: undefined when it could not be read, null when there is no such issue.
-function keptOpenProblem(entry, reason, parentIssue, ownerSince) {
+// anything: PR 2211 G2 L1), no older than this finding, in a blocker's own words; `ownerSince(n, day, naming, record, issues)`
+// is BlockerFacts.ownerSince: undefined when it could not be read, null when there is no such issue. `record`: the ID it names.
+function keptOpenProblem(entry, reason, parentIssue, ownerSince, record = null) {
   const wait = blockerWait(reason);
   // A finding a later merge raised again is new since then, and an acknowledged one since it was first seen.
   const day = utcDay(entry.state === 'new' && !entry.due ? entry.changed_at : entry.first_seen);
@@ -343,10 +358,10 @@ function keptOpenProblem(entry, reason, parentIssue, ownerSince) {
   if (![entry.issue, parentIssue].includes(wait.target)) return `the record is read on #${entry.issue} or #${parentIssue}, not #${wait.target}`;
   if (wait.after < day) return `a record from before this finding (${day}) does not answer it: give ${form}`;
   const naming = wait.target === entry.issue ? null : entry.issue;
-  const found = ownerSince(wait.target, wait.after, naming);
+  const found = ownerSince(wait.target, wait.after, naming, record, [entry.issue, parentIssue]);
   if (found === undefined) return `the records on #${wait.target} could not be read, so nothing was written: run the command again`;
   if (found === null) return `there is no #${wait.target} here`;
-  return found ? null : `#${wait.target} has no owner record (a comment whose first line, or first under its topic, reads <record ID> OWNER-DECISION: <text>) since ${wait.after}${naming === null ? '' : ` that names #${naming}`}`;
+  return found ? null : `#${wait.target} has no ${record ? `standing owner record ${record}` : 'owner record'} (a comment whose first line, or first under its topic, reads <record ID> OWNER-DECISION: <text>) since ${wait.after}${naming === null ? '' : ` that names #${naming}`}`;
 }
 
 // Why no blocker of its task holds the work `finding` ({ code, issue, diagnostics }) waits for (#1808 rows 285 and 301),

@@ -28,9 +28,12 @@ const TAG = /^[A-Za-z0-9][A-Za-z0-9 ._,'&/()-]{0,79}$/;
 // The first line (spaces collapsed) and the text under the `---` that follows it, or null when no such line
 // follows. The first line may be no valid tag: a topic with a colon or `#` still stands above its comment.
 const TOPIC = /^\s*(\S[^\r\n]*)(?:\r\n?|\n)[^\S\r\n]*---[^\S\r\n]*(?:\r\n?|\n|$)/;
-function underTopic(body) {
+// The same with blank lines before the `---`. For a reader that knows what it looks for below (ownerRecords): as a tag, any
+// first line above a rule would count, a record's own line too.
+const SPACED_TOPIC = /^\s*(\S[^\r\n]*)[\r\n]\s*---[^\S\r\n]*(?:\r\n?|\n|$)/;
+function underTopic(body, { spaced = false } = {}) {
   const text = String(body || '');
-  const match = TOPIC.exec(text);
+  const match = (spaced ? SPACED_TOPIC : TOPIC).exec(text);
   return match && { topic: match[1].trim().replace(/\s+/g, ' '), text: text.slice(match[0].length).replace(/\r\n?/g, '\n') };
 }
 

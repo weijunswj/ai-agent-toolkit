@@ -26,7 +26,7 @@ test('a tag is the first line followed by a --- line, in upper case', () => {
   assert.equal(commentTag('DATA-LEAK-FIX\n---'), 'DATA-LEAK-FIX');
   assert.equal(commentTag('Codex host  support\n---\nBody'), 'CODEX HOST SUPPORT', 'a task name is a topic, with runs of spaces as one');
   assert.equal(commentTagLabel('Codex host  support\n---\nBody'), 'Codex host support', 'the label keeps the case as written');
-  for (const body of ['', null, 'DATA-LEAK-FIX', 'DATA-LEAK-FIX\nBody\n---', 'Two words!\n---\nBody', '-LEADING\n---\n', '## HEADING\n---\nBody', 'TAG\n----\nBody', `${'A'.repeat(81)}\n---\n`]) {
+  for (const body of ['', null, 'DATA-LEAK-FIX', 'DATA-LEAK-FIX\nBody\n---', 'Two words!\n---\nBody', '-LEADING\n---\n', '## HEADING\n---\nBody', 'TAG\n----\nBody', 'TAG\n\n---\nBody', 'INT-TK421-77\n\n---\nBody', `${'A'.repeat(81)}\n---\n`]) {
     assert.equal(commentTag(body), null, JSON.stringify(body));
   }
   assert.deepEqual(splitTag('TAG\r\n---\r\nline one\r\nline two'), { tag: 'TAG', text: 'line one\nline two' });

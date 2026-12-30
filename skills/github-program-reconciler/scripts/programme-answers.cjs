@@ -93,12 +93,14 @@ function ownPrs({ head }, child) {
 const wholeWaits = (child, parentIssue, facts) => [...new Set(blockerWaits(child, parentIssue).filter(({ wait, lane }) => !lane && wait?.kind === 'task' && !wait.row).map(({ wait }) => wait.target))]
   .filter(number => facts.issue(number)?.state !== 'closed');
 
+// The owner record an answer about task `issue` names first, of the programme's own series or the task's, or null.
+const recordIn = (reason, issue, prefix) => seriesOf(issue, prefix).map(series => recordId(reason, series)).filter(Boolean).sort((a, b) => reason.indexOf(a) - reason.indexOf(b))[0] ?? null;
+
 // Why `reason` names no owner decision that the tasks `child` waits on close whole first, as { unread?, why }, or null when
 // it does. The record stands on the programme's parent or the task, and names each awaited task.
 function wholeProblem({ issue, reason, child, parentIssue, facts }) {
   const named = child ? wholeWaits(child, parentIssue, facts) : [];
-  // The programme's own series or the task's: the ID the reason names first.
-  const record = seriesOf(issue, facts.prefix).map(series => recordId(reason, series)).filter(Boolean).sort((a, b) => reason.indexOf(a) - reason.indexOf(b))[0];
+  const record = recordIn(reason, issue, facts.prefix);
   const tasks = named.map(number => `#${number}`).join(' and ') || 'the awaited task';
   const form = `give --reason "<its record ID, as ${facts.prefix || ''}123>: <why>", an OWNER-DECISION record on #${parentIssue} or #${issue} that names ${tasks}`;
   if (!record) return { why: form };
@@ -116,7 +118,7 @@ const HINT = '; to wait for something, open the reason with it, as "pr #12: <why
 function answerProblem({ entry, reason, child, parentIssue, facts = UNREAD, now, orElse }) {
   const rule = ruleOf(entry.code);
   if (entry.code === 'READY_TO_CLOSE') {
-    const problem = keptOpenProblem(entry, reason, parentIssue, (...named) => facts.ownerSince(...named));
+    const problem = keptOpenProblem(entry, reason, parentIssue, (...named) => facts.ownerSince(...named), recordIn(reason, entry.issue, facts.prefix));
     return problem && `is disposed only once the owner has decided that #${entry.issue} stays open: ${problem}. Else ${orElse}`;
   }
   if (entry.code === 'BLOCKER_WHOLE_TASK') {
@@ -217,8 +219,8 @@ class AnswerReturns {
       uncovered: () => { const problem = wholeProblem({ issue: entry.issue, reason, child, parentIssue, facts: this.facts() }); return Boolean(problem) && !problem.unread; },
       // One in plain words, from before the command asked for the decision, names none.
       decisionGone: () => {
-        const wait = blockerWait(reason);
-        return wait?.kind !== 'owner' || this.facts().stillDecided(wait.target, wait.after, wait.target === entry.issue ? null : entry.issue, entry.changed_at, [entry.issue, parentIssue]) === false;
+        const wait = blockerWait(reason), facts = this.facts();
+        return wait?.kind !== 'owner' || facts.stillDecided(wait.target, wait.after, wait.target === entry.issue ? null : entry.issue, entry.changed_at, [entry.issue, parentIssue], recordIn(reason, entry.issue, facts.prefix)) === false;
       } };
   }
 

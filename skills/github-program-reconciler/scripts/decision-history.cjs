@@ -91,20 +91,29 @@ const decisions = (issue, comments, options) => entriesOf(issue, comments, optio
 
 // The owner records among `comments`, as [{ comment, entry }] with the ID the record's own line starts with as `entry.record`:
 //   <ID> OWNER-DECISION: <text>    or    <ID> (OWNER-DECISION, SCOPE). <text>    (SCOPE-CONFIRMED alike)
-// with SUPERSEDES=<ID> beside the ID at most. That line is the comment's first, or the first under its topic. The ID is of the
-// programme's series or, where that carries the parent's number, of the task's own (INT-TK30-2 on #30). These readers end
-// waits for the owner, so doubt is no record: a question, a quote, a sentence that only names one or runs on after the kind,
-// and one that is still to be made or was taken back.
-const OWNER_KINDS = '(?:OWNER-DECISION|SCOPE-CONFIRMED)(?! (?:NEEDED|REQUESTED|REQUIRED|WANTED|PENDING|OWED|DUE|OPEN|MISSING|WITHDRAWN|REVOKED|CANCELLED)\\b)';
+// with SUPERSEDES=<ID> beside the ID or the kind at most. That line is the comment's first, or the first under its topic, with or
+// without blank lines around the `---`. The ID is of the programme's series or, where that carries the parent's number, of the
+// task's own (INT-TK30-2 on #30). These readers end waits for the owner, so doubt is no record: anything else behind the kind (a
+// request, as OWNER-DECISION NEEDED), a question, a topic that asks or leads in ("Proposed record:"), and what stands in a quote,
+// a table, a code block or a hidden comment.
+const OWNER_KINDS = '(?:OWNER-DECISION|SCOPE-CONFIRMED)';
+const NO_TOPIC = /^(?:[>|]|```|~~~|<!--)|[:?][*_`]*$/;
+// Whether a record's line asks: a question mark outside double quotes, since a record may quote the question it answers, or
+// quoted questions with no word before the first or behind the last (`said`: what stands behind the kind).
+const QUOTED_QUESTION = '(?:"[^"]*\\?[^"]*"|\u201c[^\u201d]*\\?[^\u201d]*\u201d)', QUESTIONS = new RegExp(`${QUOTED_QUESTION}(?:.*${QUOTED_QUESTION})?`);
+const asks = (line, said) => line.includes('?') && (line.replace(/"[^"]*"|\u201c[^\u201d]*\u201d/g, '').includes('?') || !/[\p{L}\p{N}]/u.test(said.replace(QUESTIONS, '')));
 const seriesOf = (issue, prefix) => [...new Set([prefix, String(prefix || '').replace(/\d+(?=\D*$)/, () => String(issue))])].filter(Boolean);
 function ownerRecords(issue, comments, { prefix = null, ...options } = {}) {
   const series = seriesOf(issue, prefix);
   if (!series.length) return [];
-  const own = new RegExp(`^[*_#\`\\s]*(?:SUPERSEDES=\\S+ )*((?:${series.map(escapeRegExp).join('|')})\\d+)[*_\`]*(?: SUPERSEDES=\\S+)* (?:\\(${OWNER_KINDS}(?:, [^()]*)?\\)|${OWNER_KINDS})[*_\`]*(?=$|[:.]| [^a-z\\s(])`);
+  const own = new RegExp(`^[*_#\`\\s]*(?:SUPERSEDES=\\S+ )*((?:${series.map(escapeRegExp).join('|')})\\d+)[*_\`]*(?: SUPERSEDES=\\S+)* (?:\\(${OWNER_KINDS}(?:, [^()]*)?\\)|${OWNER_KINDS})[*_\`]*(?: SUPERSEDES=[\\w.-]*\\w[*_\`]*)*(?:$|[:.][*_\`]*(?:\\s(.*))?$)`);
+  // Every record of the programme named as replaced, a task's own among them: it may be replaced on the parent.
+  const replaced = new RegExp(`SUPERSEDES=(${escapeRegExp(prefix).replace(/\d+(?=\D*$)/, '\\d+')}\\d+)`, 'g');
   const first = text => String(text || '').split('\n').map(line => line.trim()).find(Boolean) || '';
   return entriesOf(issue, comments, { prefix, ...options }).flatMap(({ comment, entry }) => {
-    const line = [first(entry.text), entry.tag ? '' : first(underTopic(entry.text)?.text)].find(text => own.test(text) && !/\?[*_`]*$/.test(text));
-    return line ? [{ comment, entry: { ...entry, record: own.exec(line)[1], supersedes: series.flatMap(each => supersededIds(entry.text, each)) } }] : [];
+    const under = entry.tag ? null : underTopic(entry.text, { spaced: true });
+    const line = [first(entry.text), under && !NO_TOPIC.test(under.topic) ? first(under.text) : ''].map(text => own.exec(text)).find(found => found && !asks(found[0], found[2] ?? ''));
+    return line ? [{ comment, entry: { ...entry, record: line[1], supersedes: [...entry.text.matchAll(replaced)].map(match => match[1]) } }] : [];
   });
 }
 
