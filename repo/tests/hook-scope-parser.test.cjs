@@ -5,10 +5,9 @@
 // below that it misreads turns this test red with the line and the way to write it plainer. A hook script can still hide a load in a
 // form that neither names: the known ones are listed in the hook design playbook ("Not covered").
 const assert = require('node:assert/strict');
-const Module = require('node:module');
+const { execFile } = require('node:child_process');
 const path = require('node:path');
 const test = require('node:test');
-const acorn = require('acorn');
 const { SCOPE, TreeReader, edgesOf, ownerReach } = require('../scripts/toolkit-hook-graph.cjs');
 const { compareReached, differencesOf, worded } = require('./support/hook-script-parser.cjs');
 const { parseScript } = require('./support/pinned-parser.cjs');
@@ -40,7 +39,9 @@ const graphSays = source => {
 
 const LOAD = "require('./t.cjs')";
 const QUOTED = "/'/.test('')";
-const START = "run(process.execPath, [path.join(__dirname, 't.cjs')])";
+const HERE = "path.join(__dirname, 't.cjs')";
+const START = `run(process.execPath, [${HERE}])`;
+const THREADS = "require('node:worker_threads')";
 const FORK = "const { fork } = require('node:child_process');";
 // A member behind a field whose value ends in a block, and a word as the name of the member (M4).
 const job = (member, load = LOAD) => `class Job {\n  static done = () => {}\n  ${member} { return /\`/.test(s) ? 0 : 1; }\n}\nconst all = [\`it's here\`, 'b', ${load}, 'c'];`;
@@ -51,6 +52,7 @@ const COMMENT = /write the comment with/;
 const ESCAPE = /spells a plain character with an escape/;
 const UNSEEN = /the hook graph does not see/;
 const LETTERS = /the hook graph takes the letters of/;
+const WORKER = /which Node runs; give the module a name of its own on the line before \(const threads = \.\.\.;\) and start it with new threads\.Worker/;
 const SETTING = /which Node runs; set it with = on the object it belongs to/;
 const MAKER = /the hook graph does not follow what .* gives, which makes loads; call createRequire by that name/;
 const MODULE = "const M = require('node:module');";
@@ -127,6 +129,10 @@ const FORMS = [
     ['L14', `child_process handed on, then the text ${text}`, LETTERS, `${CP} module.exports = cp\n${text}`, `${CP} module.exports = cp;\n${text}`, `${CP} module.exports = 1\n${text}; ${LOAD}`],
     ['L14', `the same as its require gives it, then ${text}`, LETTERS, `module.exports = require('node:child_process')\n${text}`, `module.exports = require('node:child_process');\n${text}`, `module.exports = require('node:fs')\n${text}; ${LOAD}`],
   ]),
+  // A Worker behind a module in brackets.
+  ...[`new (${THREADS}).Worker(${HERE});`, `new (${THREADS})['Worker'](${HERE});`, `new (0, ${THREADS}).Worker(${HERE});`, `new (${THREADS}).Worker('./t.cjs');`]
+    .map(source => ['L5', `a Worker started by ${source}`, WORKER, source, `const threads = ${THREADS};\nnew threads.Worker(${HERE});`, 'class Worker {} new Worker(5);']),
+  ['L5', 'the same of a module that is awaited', WORKER, `(async () => new (await import('node:worker_threads')).Worker(${HERE}))();`, `(async () => { const threads = await import('node:worker_threads');\nnew threads.Worker(${HERE}); })();`, 'class A { #Worker; go(name) { new this.#Worker(name); } }'],
   // createRequire under another name, or held (L17).
   ['L17', 'createRequire taken under another name', MAKER, "const { createRequire: make } = require('node:module'); make(__filename)('./t.cjs');", CALLED, "const { createRequire } = require('node:module');"],
   ['L17', 'the same by a quoted key', MAKER, "const { 'createRequire': make } = require('node:module'); make(__filename)('./t.cjs');", CALLED, "const { 'createRequire': createRequire } = require('node:module');"],
@@ -142,6 +148,9 @@ const FORMS = [
   ['L18', 'a private name with an escape', ESCAPE, `class A { #\\u0066ork() {} }; ${LOAD}`, `class A { #fork() {} }; ${LOAD}`, `class A { #\u00e9() {} }; ${LOAD}`],
   ['L18', 'preload options in small letters', SETTING, 'env.node_options ??= line', 'env.node_options = line;', 'env.node_option ??= line'],
   ['L18', 'a mark of more than one character', LETTERS, `${CP} module.exports = cp\n'=>'`, `${CP} module.exports = cp;\n'=>'`, `${CP} module.exports = 1\n'=>'; ${LOAD}`],
+  ['L18', 'the text . before a fork that is called through call', LETTERS, `${FORK} x = '.'\nfork.call(null, ${HERE})`, `${FORK} x = '.';\nfork.call(null, ${HERE})`, `${FORK} x = 1\nfork.call(null, ${HERE})`],
+  ['L18', 'the text ... in a start, where the graph reads no further', LETTERS, `run(process.execPath, ['--title', '...', ${HERE}])`, `run(process.execPath, ['--title', 'x', ${HERE}])`, "f('...', name)"],
+  ['L18', 'a flagged load beside another one', UNSEEN, "require(name); require.resolve('./t.cjs');", `require(name); ${START};`, "require(name); require.resolve('node:path');"],
   ['L18', 'path.resolve of a data file', UNSEEN, "x = '.'\npath.resolve(__dirname, 't.json')", "x = '.';\npath.resolve(__dirname, 't.json');", "o.resolve(__dirname, 't.json')"],
   ['L18', 'preload options in brackets', SETTING, "env['NODE_OPTIONS'] ??= line", "env['NODE_OPTIONS'] = line;", "env['NODE_OPTION'] ??= line"],
   ['L18', 'preload options by a key in ticks', SETTING, 'env[`NODE_OPTIONS`] = line', 'env.NODE_OPTIONS = line;', 'env[NODE_OPTIONS] = line'],
@@ -173,7 +182,11 @@ test('a module is read as one, and what hides nothing is not named', () => {
   }
   // createRequire taken or handed on by a clause of a module (L17).
   for (const line of ["import { createRequire as make } from 'node:module';", "import { 'createRequire' as make } from 'node:module';", "import { createRequire } from 'node:module'; export { createRequire as make };", "export { createRequire } from 'node:module';"]) assert.match(named(line, 'mjs'), MAKER, line);
-  assert.equal(named("import { createRequire } from 'node:module';", 'mjs'), '');
+  for (const line of ["import { createRequire } from 'node:module';", 'const make = 1; export { make as createRequire };']) assert.equal(named(line, 'mjs'), '', line);
+  // A private name is read by its own class alone, so it is no setting and no start; nor is a Worker without new.
+  for (const source of ['class A { #execArgv = list; }', 'class A { static #NODE_OPTIONS = line; }', 'class A { #execArgv; go() { this.#execArgv = list; } }', 'class A { #Worker = B; go() { new this.#Worker(name); } }', 'Worker(name);']) assert.equal(named(source), '', source);
+  // Places that only give the name createRequire to something.
+  for (const source of [`${MODULE} const { createRequire = null } = M;`, 'const [...createRequire] = o;', 'try { go(); } catch (createRequire) { stop(); }', 'createRequire: for (;;) { if (a) continue createRequire; break createRequire; }']) assert.equal(named(source), '', source);
   for (const source of ["require('./gone.cjs')", "require(path.join(__dirname, '.', 't.cjs'))", "module['require']('./t.cjs')", 'o[fork](name)', 'f({ execArgv })', 'f({ execArgv() {} })', "run('git', [path.join(__dirname, 't.cjs')])", 'new.target; if (a) return;']) assert.equal(named(source), '', source);
 });
 
@@ -222,9 +235,10 @@ test('a file that Node finds or runs otherwise than the hook graph is named', as
       assert.deepEqual([right.files.includes(HIDDEN), right.findings], [true, []], 'put right');
     });
   }
+  assert.match(compareReached(memory({ 'repo/scripts/hook.cjs': "go();\ngo();\nrequire('./tool');", 'repo/scripts/tool': '' })).findings.map(worded).join(), /^repo\/scripts\/hook\.cjs:3: /);
   // What Node reads as data, and a file that is only named, are no scripts.
-  for (const source of ["require('./t.json')", "require('./x.node')", "read(path.join(__dirname, 'tool'))", "run('tool', [path.join(__dirname, 'u')])", "require('./u.js'); require('./u.cjs')"]) {
-    assert.deepEqual(differencesOf(memory({ [FORM]: source, 'repo/scripts/t.json': '{}', 'repo/scripts/x.node': '', 'repo/scripts/tool': '', 'repo/scripts/u.js': '', 'repo/scripts/u.cjs': '' }), FORM, source), [], source);
+  for (const source of ["require('./t.json')", "require('./x.node')", "read(path.join(__dirname, 'tool'))", "run('tool', [path.join(__dirname, 'u')])", "require('./u.js'); require('./u.cjs')", "require('./v'); require('./v.json')"]) {
+    assert.deepEqual(differencesOf(memory({ [FORM]: source, 'repo/scripts/t.json': '{}', 'repo/scripts/x.node': '', 'repo/scripts/tool': '', 'repo/scripts/u.js': '', 'repo/scripts/u.cjs': '', 'repo/scripts/v.json': '{}' }), FORM, source), [], source);
   }
 });
 
@@ -259,6 +273,14 @@ const LET_THROUGH = [
   ['no setting: a method, a pattern, a field without a value', 'const { execArgv } = a ? {} : { execArgv };', SETTING],
   ['no setting: a method, a pattern, a field without a value', 'class Options { execArgv; execArgv = list; }', SETTING],
   ['no setting: a method, a pattern, a field without a value', 'const o = a ? {} : { execArgv: b ? {} : { execArgv } };', SETTING],
+  ['a private name', 'class A { #execArgv = list; execArgv = list; }', SETTING],
+  ['a private name', 'class A { #a; go() { this.#a.execArgv ??= list; } }', SETTING],
+  ['a private name', 'class A { #execArgv = b ? {} : { execArgv }; }', SETTING],
+  ['a private name', 'class A { #execArgv = ; }', UNREAD],
+  ['a Worker that the graph follows', `const { Worker } = ${THREADS}; new Worker(${HERE}); new (${THREADS}).Worker(name);`, WORKER],
+  ['a Worker that the graph follows', `const { Worker } = ${THREADS}; new Worker(${HERE}, new (${THREADS}).Worker(${HERE}));`, WORKER],
+  ['a Worker that the graph follows', `const threads = ${THREADS}; new threads.Worker(new (threads).Worker(name));`, WORKER],
+  ['a Worker that the graph follows', `new (${THREADS}).Worker(`, UNREAD],
   ['data that Node does not run', "require('./t.json'); require('./tool');", /does not read repo\/scripts\/tool,/],
   ['data that Node does not run', "require('./tool.Json');", /does not read repo\/scripts\/tool\.Json,/],
   ['data that Node does not run', "require('./tool.node.txt');", /does not read repo\/scripts\/tool\.node\.txt,/],
@@ -295,29 +317,36 @@ test('break list: beside each thing the comparison lets through, what is not tha
 // Each way the parser fails says which script was not read and the next step, whichever test asks it (#2249 row 160).
 test('a parser that fails names the script and the next step', async t => {
   await t.test('another version', () => {
+    parseScript('a.cjs', '');
+    const acorn = require('acorn');
     const { version } = acorn;
     try {
       acorn.version = '8.19.0';
       assert.throws(() => compareReached(chain('')), /^Error: repo\/scripts\/hook\.cjs was not read: the JavaScript parser found here is acorn 8\.19\.0, not the pinned \d+\.\d+\.\d+, so its answer does not count; run npm ci in this checkout$/);
     } finally { acorn.version = version; }
   });
-  await t.test('no parser', () => {
-    const scripts = ['../scripts/toolkit-readers-first.cjs', './support/pinned-parser.cjs'].map(name => require.resolve(name));
-    const kept = scripts.map(file => require.cache[file]);
-    const find = Module._resolveFilename;
-    try {
-      for (const file of scripts) delete require.cache[file];
-      Module._resolveFilename = function (name, ...rest) {
-        if (name === 'acorn') throw Object.assign(new Error("Cannot find module 'acorn'"), { code: 'MODULE_NOT_FOUND' });
-        return find.call(this, name, ...rest);
-      };
-      assert.throws(() => require('./support/pinned-parser.cjs').parseScript('a.cjs', ''), /^Error: a\.cjs was not read: .*JavaScript parser, the acorn dev dependency, which cannot be loaded here \(MODULE_NOT_FOUND\); run npm ci in this checkout$/);
-    } finally {
-      Module._resolveFilename = find;
-      scripts.forEach((file, n) => { require.cache[file] = kept[n]; });
-    }
-  });
+  // A checkout without node_modules: each test file that uses the parser is started where it is not found.
+  const env = { ...process.env };
+  delete env.NODE_TEST_CONTEXT;
+  const hidden = `data:text/javascript,${encodeURIComponent("import Module from 'node:module'; const find = Module._resolveFilename; Module._resolveFilename = function (name, ...rest) { if (name === 'acorn') throw Object.assign(new Error(\"Cannot find module 'acorn'\"), { code: 'MODULE_NOT_FOUND' }); return find.call(this, name, ...rest); };")}`;
+  await Promise.all([
+    ['hook-scope-parser', 'the message names the script', FORM], ['startup-text-limits', 'every line the senders can send', 'repo/scripts/toolkit-governance-gate.cjs'],
+    ['toolkit-setup-no-auto-merge', 'the readers of a typed approval', 'repo/scripts/toolkit-typed-approval.cjs'], ['checkout-fetch-limit', 'a script that cannot be read', 'a.cjs'],
+  ].map(([file, name, script]) => t.test(`no parser, ${file}`, async () => {
+    const { code, stdout } = await new Promise(done => execFile(process.execPath, ['--import', hidden, '--test-reporter=tap', '--test-name-pattern', name, path.join(__dirname, `${file}.test.cjs`)], { env, cwd: ROOT, maxBuffer: 1 << 26 }, (error, out) => done({ code: error?.code, stdout: out })));
+    assert.equal(code, 1, stdout);
+    assert.ok(stdout.includes(`${script} was not read: the readers-first check needs its JavaScript parser, the acorn dev dependency, which cannot be loaded here (MODULE_NOT_FOUND); run npm ci in this checkout`), stdout);
+  })));
   await t.test('a script it cannot read', () => assert.throws(() => parseScript('a.cjs', 'go();\nconst = 1;'), { name: 'SyntaxError', message: /^a\.cjs:2: the parser cannot read this script \(.+\); correct that line, or write it plainer/ }));
+  // Of the two readings of a .js file, the one that fits the script tells its line.
+  await t.test('the line of the real error', () => {
+    const said = (file, text) => { try { return parseScript(file, text).tree.type; } catch ({ message }) { return message; } };
+    for (const [line, file, text] of [
+      [3, 'a.js', "import a from './b.js';\n\ngo(;"], [2, 'a.js', "export const a = 1;\nwith (a) {}"], [1, 'a.js', "with (a) {}\nimport b from './b.js';"], [1, 'a.js', 'var a = 010;\nconst url = import.meta.url;'],
+      [2, 'a.js', 'await go();\nlet = ;'], [2, 'a.js', 'with (a) {}\ngo(;'], [3, 'a.js', 'with (a) {}\nlet module;\nlet module;'], [2, 'a.cjs', "go();\nimport a from './b.js';"], [2, 'a.mjs', "import a from './b.js';\nlet a;"],
+    ]) assert.equal(said(file, text).split(' (')[0], `${file}:${line}: the parser cannot read this script`, `${text}\n${said(file, text)}`);
+    assert.match(worded(differencesOf(chain(''), FORM, 'go();\ngo(;')[0]), /form\.cjs:2: /);
+  });
   await t.test('a module is read as one', () => {
     for (const file of ['a.mjs', 'a.js']) assert.equal(parseScript(file, "import fs from 'node:fs';").tree.sourceType, 'module', file);
     assert.throws(() => parseScript('a.cjs', "import fs from 'node:fs';"), /^SyntaxError: a\.cjs:1: the parser cannot read this script/);

@@ -26,7 +26,8 @@ class UnreadScript extends SyntaxError {
   }
 }
 
-// Node reads a .cjs file as CommonJS, a .mjs file as a module and a .js file as CommonJS first, as a module where that fails.
+// Node reads a .cjs file as CommonJS, a .mjs file as a module and a .js file as CommonJS first, as a module where that fails. Where
+// both fail, the module's error is told if the other one only says that the script is a module, else the one further down.
 function parseScript(file, text) {
   const { Parser, problem } = codeParser();
   if (problem) throw new Error(`${file} was not read: ${problem} in this checkout`);
@@ -36,7 +37,7 @@ function parseScript(file, text) {
   for (const sourceType of { '.cjs': ['commonjs'], '.mjs': ['module'] }[path.extname(file)] ?? ['commonjs', 'module']) {
     const [tokens, comments] = [[], []];
     try { return { tree: Parser.parse(text, { ...PARSE_OPTIONS, sourceType, onToken: tokens, onComment: comments }), tokens, comments }; }
-    catch (caught) { error ??= caught; }
+    catch (caught) { if (!error || /sourceType: module|outside a module/.test(error.message) || caught.pos > error.pos) error = caught; }
   }
   throw new UnreadScript(file, text, error);
 }

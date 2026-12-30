@@ -2,9 +2,9 @@
 
 // Whether the hook load graph (toolkit-hook-graph.cjs) reads a script as a real parser does. The graph finds loads with a small
 // reader of its own that knows only part of the language, so a form it misreads could hide a load. Here acorn reads the same
-// script, and each place where the two disagree is a finding: { rel, line, problem, fix }. A hidden file can only be hidden by a
-// script the graph does reach, so every reached script is compared. That finds the forms below, not every form: what is known to
-// stay unseen is listed in the hook design playbook (repo/docs/agent-playbooks/hook-design.md, "Not covered").
+// script, and each place where the two disagree is a finding: { rel, line, problem, fix }. Every script the graph reaches is
+// compared. That finds the forms below, not every form: what is known to stay unseen is listed in the hook design playbook
+// (repo/docs/agent-playbooks/hook-design.md, "Not covered").
 
 const path = require('node:path');
 const { SCRIPT_EXTENSIONS, dataPathsOf, edgesOf, ownerReach, tokenize } = require('../../scripts/toolkit-hook-graph.cjs');
@@ -23,6 +23,7 @@ const FIX = Object.freeze({
   ending: 'end the last line with a semicolon',
   whole: 'write the whole name of the file, with its ending',
   script: 'give that file the ending .cjs, .js or .mjs',
+  worker: 'give the module a name of its own on the line before (const threads = ...;) and start it with new threads.Worker(...)',
   maker: 'call createRequire by that name where it is used (createRequire(__filename))',
   letters: 'end the line before it with a semicolon, or give it a name of its own',
 });
@@ -39,13 +40,13 @@ const PRELOAD = /^(?:execArgv|[Nn][Oo][Dd][Ee]_[Oo][Pp][Tt][Ii][Oo][Nn][Ss])$/;
 const MAKER = 'createRequire';
 // The endings of a loaded file that Node does not run as a script.
 const NO_SCRIPT = ['.json', '.node'];
-// The name of a key or a member, where it is written out.
-const keyName = ({ computed, key, property = key }) => (computed ? textOf(property) : property.name ?? property.value);
+// The name of a key or a member, where it is written out. A private one (#fork) is none: only its own class reads it.
+const keyName = ({ computed, key, property = key }) => (computed ? textOf(property) : property.type === 'PrivateIdentifier' ? null : property.name ?? property.value);
 // The word a call is written with: `import`, a name, or the last member (`module.require`); `x.import(...)` is none, and a computed
-// name (`module['require']`) the graph flags as a value.
-const calledName = ({ callee }) => {
+// name (`module['require']`) the graph flags as a value, but not behind `new`.
+const calledName = ({ type, callee }) => {
   if (!callee) return 'import';
-  const name = callee.type === 'Identifier' ? callee.name : callee.type === 'MemberExpression' && !callee.computed ? callee.property.name : null;
+  const name = callee.type === 'Identifier' ? callee.name : callee.type === 'MemberExpression' && (!callee.computed || type === 'NewExpression') ? keyName(callee) : null;
   return name === 'import' ? null : name;
 };
 
@@ -103,14 +104,15 @@ function differencesOf(reader, rel, text) {
       return !known.some(file => file === target || SCRIPT_EXTENSIONS.some(ext => file === target + ext)) && !edges.unresolved.some(problem => problem.includes(`('${spec}') `));
     }).map(node => finding(node.start, unseen(node), calledName(node) === 'resolve' ? FIX.resolve : /^\.\.?$/.test(textOf(firstOf(node))) ? FIX.folder : FIX.line));
   }
-  // Each load, fork and preload setting whose path is not a plain text is seen: with a path of its own put in that place, the
+  // Each load, fork, Worker and preload setting whose path is not a plain text is seen: with a path of its own put in that place, the
   // graph follows it.
   function workedOut() {
     const settings = nodes.map(({ node, around: [parent] }) => ({ node, name: (node.type === 'Property' && parent.type === 'ObjectExpression' && !node.method) || (node.type === 'PropertyDefinition' && node.value) ? keyName(node)
       : node.type === 'AssignmentExpression' && node.left.type === 'MemberExpression' ? keyName(node.left) : null })).filter(({ name }) => PRELOAD.test(name))
       .map(({ node, name }) => ({ node, place: node.value ?? node.right, given: file => `${node.shorthand ? `${name}: ` : ''}${JSON.stringify(name === 'execArgv' ? ['--require', file] : `--require "${file}"`)}` }));
+    const workers = nodes.map(({ node }) => node).filter(node => node.type === 'NewExpression' && calledName(node) === 'Worker');
     const missed = [];
-    for (let left = [...settings, ...calls('require', 'import', 'fork').map(node => ({ node, place: firstOf(node), given: JSON.stringify })).filter(({ node, place }) => place && (textOf(place) === null || calledName(node) === 'fork'))]; left.length;) {
+    for (let left = [...settings, ...[...calls('require', 'import', 'fork'), ...workers].map(node => ({ node, place: firstOf(node), given: JSON.stringify })).filter(({ node, place }) => place && (textOf(place) === null || ['fork', 'Worker'].includes(calledName(node))))]; left.length;) {
       const [asked, inner] = [[], []];
       let [source, at] = ['', 0];
       for (const each of left.sort((a, b) => a.place.start - b.place.start)) {
@@ -125,7 +127,7 @@ function differencesOf(reader, rel, text) {
     }
     const made = calls(MAKER);
     if (made.length > edges.unresolved.filter(problem => problem.startsWith(`${MAKER}(`)).length) missed.push(...made.map(node => ({ node })));
-    return missed.map(({ node }) => finding(node.start, unseen(node), /^(?:Property|Assign)/.test(node.type) ? FIX.setting : FIX.line));
+    return missed.map(({ node }) => finding(node.start, unseen(node), /^(?:Property|Assign)/.test(node.type) ? FIX.setting : node.type === 'NewExpression' ? FIX.worker : FIX.line));
   }
   // createRequire is called by that name, or bound to it: held under another name or handed on, what it makes loads files that the
   // graph does not see. Every other place that writes the name counts, also a quoted key.
