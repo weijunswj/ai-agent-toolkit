@@ -13,7 +13,7 @@ const { holdOnRemove } = require('./support/remove-temp-folder.cjs');
 
 const LOUD = "/loud S/.test(text)"; const ODD = '/odd one S/.test(text)'; const why = 'loud only prints.';
 const OTHER = 'repo/tests/decisions/other.cjs'; const MOVED = 'repo/tests/moved.test.cjs'; const SECOND = 'repo/scripts/second.cjs';
-const second = (extra = {}) => table({ name: 'second', check: 'second check', open: "const reader = require('../../scripts/second.cjs'); return text => reader(text.replaceAll('X', 'S'));", ...extra });
+const second = (extra = {}) => table({ name: 'second', check: 'second check', file: SECOND, open: "const reader = require('../../scripts/second.cjs'); return text => reader(text.replaceAll('X', 'S'));", ...extra });
 const TWO = { settings: ['shell', 'tab'], ask: "text => reader(text.replaceAll('X', 'S')) + reader(text.replaceAll('X', 'S') + ' #tab')" };
 const had = { [CASES]: forms([...FORMS, 'odd one X']) }; // main has a case whose answer is lost here, and the case is gone here too
 const lists = { [CASES]: ['FORMS'] };
@@ -22,7 +22,7 @@ const lists = { [CASES]: ['FORMS'] };
 const SIDES = [
   // What one side alone has is named, and main's cases are asked all the same.
   ["main's table under another file name here", had, { [READER]: reader(ODD), [CASES]: forms(), [TABLE]: null, [OTHER]: table() }, 1, /Only on main: repo\/tests\/decisions\/made-up\.cjs\nOnly here: repo\/tests\/decisions\/other\.cjs\n[^]*LOST \d+ with odd/],
-  ["main's check in a second table here", had, { [READER]: reader(ODD), [CASES]: forms(), [TABLE]: second({ open: "return text => (/X/.test(text) ? 'r' : 'p');", check: 'new check' }), [OTHER]: table({ name: 'other' }) }, 1, /Only here: [^]*new check: shell[^]*LOST \d+ with odd/],
+  ["main's check in a second table here", had, { [READER]: reader(ODD), [CASES]: forms(), [TABLE]: second({ open: "return text => (/X/.test(text) ? 'r' : 'p');", check: 'new check', file: READER }), [OTHER]: table({ name: 'other' }) }, 1, /Only here: [^]*new check: shell[^]*LOST \d+ with odd/],
   ["main's list under another name here", had, { [READER]: reader(ODD), [CASES]: forms().replace('FORMS', 'SHAPES'), [TABLE]: table({ cases: { [CASES]: ['SHAPES'] } }) }, 1, /Only on main: \S+ FORMS\nOnly here: \S+ SHAPES\n[^]*8 cases on main, 7 here[^]*LOST \d+ with odd/],
   ["main's test file moved here", had, { [READER]: reader(ODD), [CASES]: null, [MOVED]: forms(), [TABLE]: table({ cases: { [MOVED]: ['FORMS'] } }) }, 1, /Only on main: repo\/tests\/made-up\.test\.cjs FORMS\n[^]*LOST \d+ with odd/],
   ["main's list no more named here", { ...had, [MOVED]: forms(['b X']), [TABLE]: table({ cases: { ...lists, [MOVED]: ['FORMS'] } }), [CASES]: forms() }, { [READER]: reader('/^b S$/.test(text)'), [TABLE]: table() }, 1, /Only on main: repo\/tests\/moved\.test\.cjs FORMS\n[^]*LOST \d+ with b/],
@@ -41,7 +41,7 @@ const SIDES = [
   ['a new table for a check main has', {}, { [READER]: reader(LOUD), [OTHER]: table({ name: 'other', check: 'new check' }) }, 1, /Only here: repo\S+other\.cjs, new check: shell\n[^]*new check \(shell\): 150[^]*LOST \d+ with loud \(new check: shell\)/],
   ['a new check main has no file for', {}, { [SECOND]: reader(), [OTHER]: second() }, 0, /second check: NOT COMPARED, as main has no such check/],
   ['a new check main has no file for, beside a lost answer', {}, { [READER]: reader(LOUD), [SECOND]: reader(), [OTHER]: second() }, 1, /LOST \d+ with loud \(check: shell\)[^]*second check: NOT COMPARED/],
-  ['a new check that this checkout cannot load either', {}, { [OTHER]: second() }, 2, /second check of this checkout could not be loaded/],
+  ['a new check that this checkout cannot load either', {}, { [SECOND]: 'throw new Error("broken");', [OTHER]: second() }, 2, /second check of this checkout could not be loaded/],
   ["a new check whose file is broken on main", { [SECOND]: 'throw new Error("broken");' }, { [SECOND]: reader(), [OTHER]: second() }, 2, /second check of main could not be loaded: broken/],
   // Meant: the text, the check and the setting.
   ['meant in one setting, lost in two', { [TABLE]: table(TWO) }, { [READER]: reader(LOUD), [TABLE]: table({ ...TWO, meant: [{ texts: ['loud X'], where: ['check: shell'], why }] }) }, 1, /meant, \d+ settled \(check: shell\)[^]*LOST \d+ with loud \(check: tab\)/],

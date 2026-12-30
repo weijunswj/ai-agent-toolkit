@@ -12,7 +12,9 @@ const { main } = require('../scripts/toolkit-compare-main.cjs');
 
 const TABLE = 'repo/tests/decisions/made-up.cjs'; const CASES = 'repo/tests/made-up.test.cjs'; const READER = 'repo/scripts/reader.cjs';
 const reader = (passes = 'false') => `module.exports = text => (/\\bS\\b/.test(text) && !(${passes}) ? 'r' : 'p');\n`;
-const table = ({ name = 'made-up', check = 'check', cases = { [CASES]: ['FORMS'] }, texts = 150, meant = [], asks = [], settings = ['shell'], ask = "text => reader(text.replaceAll('X', 'S'))", open = `const reader = require('../../scripts/reader.cjs'); return ${ask};` } = {}) => `module.exports = { name: '${name}', cases: ${JSON.stringify(cases)}, asks: ${JSON.stringify(asks)}, readers: [{ name: '${check}', texts: ${texts}, settings: ${JSON.stringify(settings)}, open() { ${open} } }], meant: ${JSON.stringify(meant)} };\n`;
+// One check of a table, as code; `table` takes the first by itself and any others as `more`.
+const entry = ({ check = 'check', kind = check, file = READER, texts = 150, settings = ['shell'], ask = "text => reader(text.replaceAll('X', 'S'))", open = `const reader = require('../../scripts/${file.split('/').at(-1)}'); return ${ask};`, ...data } = {}) => `{ ...${JSON.stringify({ name: check, kind, file, texts, settings, ...data })}, open() { ${open} } }`;
+const table = ({ name = 'made-up', cases = { [CASES]: ['FORMS'] }, meant = [], asks = [], unasked = [], more = [], ...first } = {}) => `module.exports = { name: '${name}', cases: ${JSON.stringify(cases)}, asks: ${JSON.stringify(asks)}, unasked: ${JSON.stringify(unasked)}, readers: [${[first, ...more].map(entry).join(', ')}], meant: ${JSON.stringify(meant)} };\n`;
 const FORMS = ['loud say X', 'ls; X', "wrap 'X'", '(ls; X)', 'if ls; then X; fi', 'X && ls -l', "say 'a b' | X"];
 const forms = (list = FORMS) => `const FORMS = ${JSON.stringify(list.map(form => ['r', form]))};\n`;
 

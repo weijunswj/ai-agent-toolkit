@@ -12,15 +12,18 @@ const CLOSED_BY = new Map([['if', 'fi'], ['while', 'done'], ['until', 'done'], [
 const CLOSES = new Set(CLOSED_BY.values());
 const hasX = text => MARK.test(text);
 // Every plain string of the named top-level lists of a test file, as { list, texts }. One that is missing, computed or without an X
-// is an error that names it, or cases would be left out unseen; with `mayLack` a missing list is left out.
+// is an error that names it, or cases would be left out unseen; with `mayLack` a missing list is left out. So is a list that other
+// lines of the file change, and a case written as the name of an entry.
 function readCases(source, file, tables, { mayLack = false } = {}) {
   let body; try { body = acorn.parse(source, { ecmaVersion: 'latest', sourceType: 'script', allowHashBang: true, locations: true }).body; } catch (error) { throw new Error(`${file} could not be read as code: ${error.message}`); }
   const declared = new Map(body.flatMap(node => node.declarations || []).map(one => [one.id.name, one.init]));
   return tables.flatMap(table => {
     if (!declared.has(table)) { if (mayLack) return []; throw new Error(`${file} has no table ${table}`); }
+    const unread = (node, why) => { throw new Error(`${file}, table ${table}, line ${node.loc.start.line}: ${why}`); };
+    for (const node of changesOf(body, table)) unread(node, 'the list is changed or renamed here, so its cases cannot all be read; write them where the list is declared');
     const cases = []; const walk = node => {
       if (node?.type === 'ArrayExpression') node.elements.forEach(walk);
-      else if (node?.type === 'ObjectExpression') node.properties.forEach(property => walk(property.value || property));
+      else if (node?.type === 'ObjectExpression') node.properties.forEach(({ key, computed, value, ...rest }) => { if (computed || hasX(String(key?.value ?? ''))) unread(key, 'the name of this entry is computed or holds an X, and only what an entry holds is read'); walk(value || rest); });
       else if (node?.type === 'Literal' && typeof node.value === 'string') cases.push(node.value);
       else if (node?.type === 'TemplateLiteral' && !node.expressions.length) cases.push(node.quasis[0].value.cooked);
       else throw new Error(`${file}, table ${table}, line ${(node || declared.get(table)).loc.start.line}: this entry is computed, so its case cannot be read; write it out as a plain string`);
@@ -28,6 +31,19 @@ function readCases(source, file, tables, { mayLack = false } = {}) {
     walk(declared.get(table)); if (!cases.some(hasX)) throw new Error(`${file}, table ${table} holds no case with an X`);
     return [{ list: table, texts: cases }];
   });
+}
+
+// The places of a file that change a list after its declaration, or give it a second name to be changed by. A change through a
+// loop variable or inside another function that is handed the list is not seen.
+const CHANGERS = new Set(['push', 'unshift', 'splice', 'pop', 'shift', 'fill', 'copyWithin', 'assign', 'defineProperty', 'defineProperties']);
+function changesOf(node, list) {
+  if (!node || typeof node !== 'object') return []; if (Array.isArray(node)) return node.flatMap(one => changesOf(one, list));
+  const isList = one => { while (one?.type === 'MemberExpression' || one?.type === 'ChainExpression') one = one.object || one.expression; return one?.type === 'Identifier' && one.name === list; };
+  const isNamed = one => isList(one) && one.property?.name !== 'length';
+  const { type, left, argument, id, init, callee } = node; const name = callee?.property?.name ?? callee?.property?.value;
+  const isChange = (type === 'AssignmentExpression' && (isList(left) || isNamed(node.right))) || (type === 'UpdateExpression' && isList(argument)) || (type === 'UnaryExpression' && node.operator === 'delete' && isList(argument))
+    || (type === 'VariableDeclarator' && id.name !== list && isNamed(init)) || (type === 'CallExpression' && CHANGERS.has(name) && (isList(callee.object) || isList(node.arguments[0])));
+  return [...(isChange ? [node] : []), ...Object.values(node).flatMap(one => changesOf(one, list))];
 }
 
 // Each character of a text that stands for itself, with the quote it stands in; an escaped one is passed over with its backslash.
