@@ -224,7 +224,7 @@ const REFUSALS = Object.freeze({
   saved: 'Toolkit\'s user-state files (merge approvals, GitHub observations and pending proposals) and its session variable must be read and changed only by Toolkit itself. Never act as the user.',
   folder: `this command names Toolkit's own folder (\`.ai-agent-toolkit\`, or a name cut off like \`.ai*\`), and only a plain listing of it may run, with nothing in the line that uses the result (a loop, \`$(...)\`, a file, another program). To search for the name, use the app's own search. For a message or a script that holds it, put the text in a file first and pass the file. ${WRITE_OUT}`,
   climbs: `a step up (\`..\`) in this command can reach Toolkit's own folder. Write the full path of the file or folder instead. ${WRITE_OUT}`,
-  inside: `this command starts in Toolkit's own folder, where only a plain listing, \`cd\` to a named part, \`git -C <part> status\` and Toolkit's own scripts run, written without quotes, values, wildcards or \`..\`. ${ELSEWHERE}`,
+  inside: `this command starts in Toolkit's own folder, where only a plain listing, \`cd\` to a named part, \`git -C <part> status\` and Toolkit's own scripts run, written without quotes, backslashes, values, wildcards or \`..\`. ${ELSEWHERE}`,
   feed: 'merge authority must come from the user, so commands that feed Toolkit\'s hook scripts a session-start event are refused.',
   savedInside: `this command starts in the folder of Toolkit's user-state files, where nothing runs. ${ELSEWHERE}`,
 });
