@@ -70,7 +70,8 @@ function lineMayLand(input, line, shell) {
   if (commands.some(command => mayLand(command, shows))) return true;
   if ((line.match(/(?<![\w.-])(?:(?:ba|z|da|k)?sh|pwsh|powershell|cmd)(?=\s)/gi) ?? []).length > MOST_SHELLS) return true;
   if (shell !== 'powershell' && places.unreadScript(line, shell)) return true;
-  return mayHoldUnreadLanding(line, { commands, shell, alwaysRefused: alwaysRefusedApi(() => 'main') });
+  const alwaysRefused = alwaysRefusedApi(() => 'main');
+  return (/\bapi\b/i.test(line) && alwaysRefused(line)) || mayHoldUnreadLanding(line, { commands, shell, alwaysRefused });
 }
 
 // The answer of a hook whose merge hold gave none: { deny }, or null for a call that may run. `shellTools` holds the names of the
