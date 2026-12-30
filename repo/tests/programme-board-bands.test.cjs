@@ -197,9 +197,9 @@ const MATRIX = [
   { name: 'an older assignment with no session entry, bound an hour ago', task: () => shape(17, { gate: { role: 'G1', id: 'g1-17-build', state: 'ACTIVE', session: 'none' } }), journal: T0 - HOUR,
     status: 'WORKING · IN PROGRESS', waiting: 'G1' },
   { name: 'never started, after an open task', task: () => shape(18, { lifecycle: 'PLANNED', after: [1678] }),
-    status: 'QUEUED', waiting: 'Not started, waits on #1678' },
+    status: 'BLOCKED', waiting: 'Not started, waits on #1678' },
   { name: 'never started, after a finished task', task: () => shape(19, { lifecycle: 'PLANNED', after: [1592] }), finished: [1592],
-    status: 'QUEUED', waiting: '-' },
+    status: 'NEXT UP', waiting: '-' },
 ];
 
 for (const row of MATRIX) test(`closure matrix: ${row.name} reads ${row.status} / ${row.waiting}`, () => {
@@ -455,7 +455,7 @@ test('the sweep reads the journals: a bound G0 is IN PROGRESS, one parked a day 
     '#2 WORKING · IN PROGRESS new plan - G0, quiet since 1 Dec 21:00',
     '#3 WORKING · IN PROGRESS new plan - G0',
     '#4 BLOCKED Blocked: task #5: the schema lands first',
-    '#5 QUEUED -',
+    '#5 NEXT UP -',
     '#6 WORKING · IN PROGRESS Sign-off due: Controller: close it',
     '#7 COMPLETED -',
   ]);
@@ -490,8 +490,8 @@ test('row 56: the open rows follow the queue numbers, not the status or the last
     '#3 NEXT UP 2',
     '#4 WORKING · IN PROGRESS · 1 lane 3',
     '#2 NEXT UP 4',
-    '#7 QUEUED 5',
-    '#6 QUEUED 6',
+    '#7 NEXT UP 5',
+    '#6 NEXT UP 6',
   ]);
   const current = f.body().split('**In progress**')[1].split('\n\n')[0].trim().split('\n');
   assert.deepEqual(current.map(line => line.split(' ')[1]), ['#5', '#4'], 'CURRENT lists the rows at work in the same order');
@@ -740,7 +740,7 @@ test('lane hold: a quiet gate still reads IN PROGRESS and counts until the contr
   assert.match(state.taskBand(quiet.outcome, quiet.doc, board.facts).reason, /quiet since .*, controller to confirm$/);
   assert.equal(board.band(81), 'UNBLOCKED');
   assert.deepEqual(state.heldTasks(board.parent, board.docs, board.facts), [80, 81]);
-  assert.deepEqual(state.liveCycles(board.parent, board.docs, board.facts), [{ issue: 80, slice: null, role: 'G1', assignment: 'g1-80-build', pr: null, head: null, quiet: true, moves: 'gate', train: null }], 'the quiet build is named as quiet; the returned one returned at no head, so no cycle');
+  assert.deepEqual(state.liveCycles(board.parent, board.docs, board.facts), [{ issue: 80, slice: null, role: 'G1', assignment: 'g1-80-build', pr: null, head: null, quiet: true, moves: 'gate', train: null, landing: false }], 'the quiet build is named as quiet; the returned one returned at no head, so no cycle');
   assert.deepEqual([state.lanePickRow(board.parent, board.docs, board.facts), state.lanePickRow(board.parent, board.docs, board.facts, { skip: new Set([81]) })].map(row => [row.outcome.issue, row.more]), [[81, false], [80, true]], 'the review of the returned one, then another slice beside the quiet one');
 });
 
@@ -1327,7 +1327,7 @@ test('red-first (INT-TK421-1760, -1783): LANE HELD is gone; every status is list
   const body = state.renderParentBlockBody(parent, docs, new Map(), state.boardFacts(parent, docs, { now: T0 }));
   const rows = body.split('\n').filter(line => /^\|[^-]/.test(line) && !line.startsWith('| Task')).map(line => `#${line.split('|')[2].slice(1)} ${line.split('|')[3]}`);
   assert.deepEqual(rows, ['#101 ON HOLD', '#102 NEXT UP', '#103 WORKING · IN PROGRESS · 0 lanes', '#104 BLOCKED', '#105 ON HOLD',
-    '#106 NEXT UP', '#107 NEXT UP', '#108 QUEUED']);
+    '#106 NEXT UP', '#107 NEXT UP', '#108 NEXT UP']);
   assert.match(body, /Order: every open task by Queue #/);
   assert.doesNotMatch(body, /LANE HELD|PAUSED/);
 });

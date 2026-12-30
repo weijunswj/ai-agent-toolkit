@@ -29,11 +29,11 @@ const QUEUE_ZERO = 0;
 // The statuses an open task can read, and the order in which a lane that opens takes work from them (INT-TK1808-31): one row
 // each, the first row first, the last row new work. A status in no row takes no lane. `why` is what a message says of a pick.
 // Every reader takes a status, its place and the order's words from here, so one that goes or moves changes here alone.
-const STATUS = Object.freeze({ IN_PROGRESS: 'WORKING · IN PROGRESS', BLOCKED: 'BLOCKED', ON_HOLD: 'ON HOLD', WAITING_MERGE: 'WAITING MERGE', UNBLOCKED: 'UNBLOCKED', NEXT_UP: 'NEXT UP', QUEUED: 'QUEUED' });
+const STATUS = Object.freeze({ IN_PROGRESS: 'WORKING · IN PROGRESS', BLOCKED: 'BLOCKED', ON_HOLD: 'ON HOLD', WAITING_MERGE: 'WAITING MERGE', UNBLOCKED: 'UNBLOCKED', NEXT_UP: 'NEXT UP' });
 const PICK_ORDER = Object.freeze([
   { statuses: [STATUS.WAITING_MERGE], why: 'finished and reviewed, so it goes before new work' },
   { statuses: [STATUS.UNBLOCKED], why: 'unblocked, so it goes before new work' },
-  { statuses: [STATUS.NEXT_UP, STATUS.QUEUED], why: 'the lowest queue number that can start (a task that waits or is a controller chore is skipped)' },
+  { statuses: [STATUS.NEXT_UP], why: 'the lowest queue number that can start (a task that waits or is a controller chore is skipped)' },
 ]);
 const NEW_WORK = PICK_ORDER.length - 1;
 const pickGroup = status => { const at = PICK_ORDER.findIndex(({ statuses }) => statuses.includes(status)); return at < 0 ? NEW_WORK : at; };

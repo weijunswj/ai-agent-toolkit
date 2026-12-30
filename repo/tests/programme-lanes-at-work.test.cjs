@@ -46,7 +46,7 @@ function passedWait(w, issue, number, ...blockers) { w.built(issue, number); w.p
 const moved = (w, issue, number, turn = 2, others = []) => { w.pr(number, [issue], turn); w.pass(issue, number, others); };
 const judged = (w, issue, number, turn, verdict) => w.change(issue, doc => { doc.review = { state: verdict, verdicts: [...doc.review.verdicts, { reviewer: `g2-${turn}`, head: head(number, turn), verdict }] }; return doc; });
 
-test('red-first (PR 2443 review M1): main merged into a passed pull request holds a lane while its checks run and none after, and its delta review starts at a full cap', () => {
+test('red-first (PR 2443 review M1): main merged into a passed pull request holds its lane until it merges, and its delta review starts at a full cap', () => {
   const w = world();
   w.lanes(1);
   passedWait(w, A, 140, TEST);
@@ -58,8 +58,8 @@ test('red-first (PR 2443 review M1): main merged into a passed pull request hold
   assert.equal(w.start(B, 'G0', 'g0-b').error?.code, 'LANE_CAP');
   w.checking.clear();
   w.pass(A, 140);
-  assert.deepEqual(w.row(A), [0, `PR #140 - reviewed before its last push; the owner test waits on task #${E}`]);
-  assert.equal(w.start(B, 'G0', 'g0-b').error, null, 'its lane is free');
+  assert.deepEqual(w.row(A), [1, `PR #140 - reviewed before its last push; the owner test waits on task #${E}`]);
+  assert.equal(w.start(B, 'G0', 'g0-b').error?.code, 'LANE_CAP');
   assert.equal(w.reopen(A, 'G2', 'g2-delta').error, null);
 });
 
@@ -123,18 +123,18 @@ const BREAKS = [
   // programme-own-prs.cjs idlePrs: a pull request whose review once passed is never idle, however its new head came.
   ['a passed one waits to land', 'the version bump at the merge, its checks running', () => at(A, w => { passedWait(w, A, 140, TEST); w.checking.add(140); moved(w, A, 140); }), 'PROGRESS 1 of 1'],
   ['a passed one waits to land', 'a push of somebody else that no pass has read', () => at(A, w => { passedWait(w, A, 140, TEST); w.pr(140, [A], 2); }), 'MERGE 0 of 0'],
-  ['a passed one waits to land', 'a real pass reads the new head', () => at(A, w => { passedWait(w, A, 140, TEST); w.pr(140, [A], 2); w.ok('reconcile --apply'); }), 'PROGRESS 1 of 1'],
-  ['a passed one waits to land', 'three new heads, one after the other', () => at(A, w => { passedWait(w, A, 140, TEST); for (const turn of [2, 3, 4]) moved(w, A, 140, turn); }), 'MERGE 0 of 0'],
+  ['a passed one waits to land', 'a real pass reads the new head, and only the owner\'s OK is left', () => at(A, w => { passedWait(w, A, 140, TEST); w.pr(140, [A], 2); w.ok('reconcile --apply'); }), 'MERGE 0 of 0'],
+  ['a passed one waits to land', 'three new heads, one after the other', () => at(A, w => { passedWait(w, A, 140, TEST); for (const turn of [2, 3, 4]) moved(w, A, 140, turn); }), 'PROGRESS 1 of 1'],
   ['a passed one waits to land', 'its delta review is running', () => at(A, w => { passedWait(w, A, 140, TEST); moved(w, A, 140); w.reopened(A, 'G2', 'g2-delta'); }), 'PROGRESS 1 of 1'],
   ['a passed one waits to land', 'its delta review was stopped', () => at(A, w => { passedWait(w, A, 140, TEST); moved(w, A, 140); w.reopened(A, 'G2', 'g2-delta'); w.ok(`interrupt --issue ${A} --reason lost`); }), 'UP 0 of 0'],
   ['a passed one waits to land', 'its delta review failed', () => at(A, w => { passedWait(w, A, 140, TEST); moved(w, A, 140); judged(w, A, 140, 2, 'NOT_PASSED'); }), 'UP 0 of 0'],
   ['a passed one waits to land', 'its delta review failed, then another head', () => at(A, w => { passedWait(w, A, 140, TEST); moved(w, A, 140); judged(w, A, 140, 2, 'NOT_PASSED'); moved(w, A, 140, 3); }), 'UP 0 of 0'],
-  ['a passed one waits to land', 'a merge train carries it', () => at(A, w => { passedWait(w, A, 140, TEST); w.pr(900, []); w.pr(140, [A], 2); w.pass(A, 140, [], new Map([[140, { train: { pr: 900, checks: 'GREEN', owner: false } }]])); }), 'MERGE 0 of 0'],
-  ['a passed one waits to land', 'turned back to a draft', () => at(A, w => { passedWait(w, A, 140, TEST); moved(w, A, 140); w.change(A, doc => { doc.pr.state = 'DRAFT'; return doc; }); }), 'MERGE 0 of 0'],
-  ['a passed one waits to land', 'its passed head was never noted by a pass', () => at(A, w => { passedWait(w, A, 140, TEST); moved(w, A, 140); w.change(A, doc => { doc.private.pr_heads = [{ pr: 140, head: head(140, 2) }]; return doc; }); }), 'MERGE 0 of 0'],
+  ['a passed one waits to land', 'a merge train carries it', () => at(A, w => { passedWait(w, A, 140, TEST); w.pr(900, []); w.pr(140, [A], 2); w.pass(A, 140, [], new Map([[140, { train: { pr: 900, checks: 'GREEN', owner: false } }]])); }), 'PROGRESS 1 of 1'],
+  ['a passed one waits to land', 'turned back to a draft', () => at(A, w => { passedWait(w, A, 140, TEST); moved(w, A, 140); w.change(A, doc => { doc.pr.state = 'DRAFT'; doc.private.open_prs[0].draft = true; return doc; }); }), 'MERGE 0 of 0'],
+  ['a passed one waits to land', 'its passed head was never noted by a pass', () => at(A, w => { passedWait(w, A, 140, TEST); moved(w, A, 140); w.change(A, doc => { doc.private.pr_heads = [{ pr: 140, head: head(140, 2) }]; return doc; }); }), 'PROGRESS 1 of 1'],
   ['a passed one waits to land', 'the pull request of a slice, passed by the slice\'s own review', () => at(A, w => { w.gate(A, 'G1', 'g1-b', { slice: 'b' }); w.pr(141, [A]); w.back(A, 'g1-b', head(141)); w.pass(A, 141); w.change(A, doc => { const job = doc.private.jobs[0]; job.gate.state = 'RETIRED'; job.review = { state: 'PASSED', verdicts: [{ reviewer: 'g2-b', head: head(141), verdict: 'PASSED' }] }; return doc; }); waits(w, A, TEST); moved(w, A, 141); }), 'UP 0 of 0'],
   ['a passed one waits to land', 'its review ran on the other task it serves', () => at(A, w => { idle(w, A, 140, TEST); w.pr(140, [A, B]); w.pass(B, 140); judged(w, B, 140, 1, 'PASSED'); w.pr(140, [A, B], 2); w.pass(A, 140); }), 'UP 0 of 0'],
-  ['a passed one waits to land', 'nothing waits: a free task', () => at(A, w => { passedWait(w, A, 140); moved(w, A, 140); }), 'MERGE 0 of 0'],
+  ['a passed one waits to land', 'nothing waits: a free task', () => at(A, w => { passedWait(w, A, 140); moved(w, A, 140); }), 'PROGRESS 1 of 1'],
   ['a passed one waits to land', 'the whole task waits for another, as before the new head', () => at(A, w => { passedWait(w, A, 140, WHOLE); moved(w, A, 140); }), 'BLOCKED 0 of 0'],
   ['a passed one waits to land', 'the whole task waits, its delta review running', () => at(A, w => { passedWait(w, A, 140, WHOLE); moved(w, A, 140); w.reopened(A, 'G2', 'g2-delta'); }), 'PROGRESS 1 of 1'],
   ['a passed one waits to land', 'an earlier one passed and merged, this draft is idle', () => at(A, w => { w.built(A, 139); w.passed(A, 139); w.merged(139); w.pass(A, 139); w.reopened(A, 'G1', 'g1-140'); w.built(A, 140, { fresh: false, others: [139] }); w.change(A, doc => { doc.gate.state = 'RETIRED'; doc.pr.state = 'DRAFT'; return doc; }); waits(w, A, TEST); }), 'BLOCKED 0 of 0'],

@@ -921,7 +921,7 @@ test('a task blocked by another open task that is moving is not idle; behind a s
   assert.deepEqual(queue(), [806, 807], 'a stalled blocker surfaces, and so does the task behind it');
 });
 
-test('a task whose state lists a blocker (QUEUED) is off the work queue: its blocker says why', () => {
+test('a task whose state lists a blocker is off the work queue: its blocker says why', () => {
   const blockers = ['waits for #807'];
   assert.deepEqual(idle({ hours: 14, blockers }), [], 'queued behind its blocker, not idle');
   assert.deepEqual(idle({ hours: 14 }).map(finding => finding.code), ['TASK_IDLE'], 'the same task with no blocker is idle');

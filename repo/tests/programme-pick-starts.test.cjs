@@ -3,7 +3,8 @@
 // What the board offers can be started, and what a start refuses is what the board names first (#1808 rows 19, 395 and 396):
 // the status, the pick, the start check, the to-do list and the turn-end file ask one function what holds a task
 // (programme-state.cjs holdsOn). The failures this prevents: a finished pull request beside a wait in plain words read
-// WAITING MERGE and was never picked, and a start was refused for a task the pick never named.
+// WAITING MERGE and was never picked, and a start was refused for a task the pick never named. Landings go first, together or
+// one by one (programme-queue-numbers.cjs joinLandings).
 //
 // Every board is made with the real commands on a fake GitHub and a scratch store (support/lane-world.cjs).
 
@@ -53,6 +54,57 @@ test(`${TRAIN_CAP + 1} finished pull requests that all clash with main are lande
   assert.deepEqual(queue(w).landing, { prs: [{ issue: tasks[0], pr: tasks[0] * 10 }], apart: [] });
   assert.deepEqual(w.cached().picks.map(({ issue }) => issue), tasks.slice(0, 9));
   assert.deepEqual(refusedFor(plan(w, fresh, 'g0-fresh')), tasks);
+});
+
+// Landings come first, all of them (INT-TK1808-33): each free lane takes the next one before unblocked or new work.
+test('a second and a third free lane land what cannot join the first landing before they take unblocked or new work', () => {
+  const [one, two, clash, bump, freed, fresh, other] = [110, 120, 130, 140, 150, 160, 170];
+  const w = new LaneWorld({ tasks: [fresh, freed, clash, bump, one, two, other] });
+  for (const issue of [one, two]) finished(w, issue, issue * 10);
+  finished(w, clash, 1300, { conflict: true });
+  finished(w, bump, 1400, { missing: 'version' });
+  waits(w, freed, `task #${other}: its contract lands first`); waits(w, freed);
+  assert.deepEqual(w.cached().picks.map(({ issue, landing }) => [issue, landing?.prs.map(({ pr }) => pr) ?? null]),
+    [[one, [1100, 1200]], [clash, [1300]], [bump, [1400]], [freed, null], [fresh, null], [other, null]]);
+  assert.deepEqual(refusedFor(plan(w, freed, 'g0-freed')).slice(0, 4), [one, two, clash, bump]);
+});
+
+test('red-first: tasks whose merge train only waits for the owner hold up no other start', () => {
+  const w = new LaneWorld({ tasks: [110, 120, 130] });
+  for (const issue of [110, 120]) finished(w, issue, issue * 10, { train: { pr: 900, checks: 'GREEN', owner: true } });
+  assert.deepEqual([status(w, 110), status(w, 120), queue(w).next], ['WAITING MERGE', 'WAITING MERGE', 130]);
+  assert.equal(plan(w, 130, 'g0-next'), null);
+});
+
+// With no train to join they land one by one by queue number, under the same rule: [what stops it, the switch, what the pass meets].
+for (const [what, step] of [
+  ['merge trains are off', w => { w.binding.task_prs = { auto_merge: 'after-gates', merge_train: 'off' }; w.ok('reconcile --apply'); w.ok('number --set 110=1,120=2,130=3,140=4 --reason order'); }],
+  ['no pass read whether they can join one', w => [120, 130, 140].forEach(issue => change(w, issue, doc => { delete doc.private.open_prs; doc.pr.checks = { state: 'GREEN', at_head: doc.pr.head, required_total: 1, required_passed: 1 }; }))],
+]) test(`red-first: where ${what}, each finished pull request is a landing of its own by queue number, before other work`, () => {
+  const w = new LaneWorld({ tasks: [110, 120, 130, 140] });
+  for (const issue of [140, 120, 130]) finished(w, issue, issue * 10);
+  step(w);
+  const alone = issue => ({ prs: [{ issue, pr: issue * 10 }], apart: [] });
+  assert.deepEqual(queue(w).landing, alone(120));
+  assert.deepEqual(w.cached().picks.map(({ issue, landing }) => [issue, landing ?? null]), [[120, alone(120)], [130, alone(130)], [140, alone(140)], [110, null]]);
+  const error = plan(w, 110, 'g0-fresh');
+  assert.deepEqual(refusedFor(error), [120, 130, 140]);
+  assert.doesNotMatch(error.message, /merge train/);
+});
+
+// A task nobody started reads NEXT UP, or BLOCKED where something holds it (INT-TK1808-33): [how it stands, its step, its status].
+for (const [what, step, reads] of [
+  ['nothing before it', () => {}, 'NEXT UP'],
+  ['a blocker on an open task', w => waits(w, 120, 'task #130: its contract lands first'), 'BLOCKED'],
+  ['a wait in plain words', w => waits(w, 120, 'the supplier answers'), 'BLOCKED'],
+  ['a blocker on a finished task', w => { change(w, 130, doc => { doc.lifecycle = 'DONE'; }); waits(w, 120, 'task #130: its contract lands first'); }, 'NEXT UP'],
+]) test(`red-first: a task never started, with ${what}, reads ${reads}, and is picked only when it reads NEXT UP`, () => {
+  const w = new LaneWorld({ tasks: [120, 130] });
+  change(w, 120, doc => { doc.lifecycle = 'PLANNED'; });
+  step(w);
+  assert.equal(status(w, 120), reads);
+  assert.equal(queue(w).next, reads === 'NEXT UP' ? 120 : 130);
+  assert.equal(plan(w, 130, 'g0-next')?.code ?? null, reads === 'NEXT UP' ? 'QUEUE_ORDER' : null);
 });
 
 test('open pull requests of other people, on no task here, hold no lane and stop no start', () => {

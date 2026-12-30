@@ -7,6 +7,9 @@
 
 - **A lane is held only by work that moves:** a plan, build, fix round or review at work, checks that run, or a landing under way. Finished, parked, blocked and just unblocked work holds none, and a merge train holds one lane for all its members. Only `IN PROGRESS` rows show a lane count.
 - **A lane that opens takes one task:** `WAITING MERGE` first, then `UNBLOCKED`, then new work, each by queue number. A new plan or build that passes a finished pull request is refused and told to land it first.
+- **`QUEUED` is gone from the page:** a task never started reads `NEXT UP`, or `BLOCKED` while something holds it.
+- **A task reads `IN PROGRESS` while it lands:** from the first push of its landing until it merges, also each member of a merge train. With only the owner's OK left, or after 6 hours with no push outside a train, it reads `WAITING MERGE` again and gives its lane back.
+- **Landings come first with or without a merge train:** with trains off or not read, each finished pull request is landed by itself, by queue number, before other work.
 - **One landing for all finished work:** a lane that opens takes every finished pull request that can land together, up to 9, in one merge train. One that cannot join is named with its reason and keeps waiting: also a draft that clashes with main or waits for the owner.
 - **The limit of 9 open pull requests is gone:** this computer's live lane cap alone decides how many builds run, so finished pull requests that wait for the owner no longer stop a new build. A ready pull request still holds the next build of its own task, and a merge train still takes at most 9.
 - **`toolkit-merge-train.cjs ready` replaces `load`:** it lists the pull requests ready to land and the task each holds. `find` no longer prints a load line.

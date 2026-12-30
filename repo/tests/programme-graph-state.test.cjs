@@ -1200,7 +1200,7 @@ const unrecorded = (numbers = [2]) => {
   for(const n of numbers) f.store.mutate('child',n,{writer:holder,parentDoc:f.parent(),change:doc=>({...doc,lifecycle:'PLANNED'})});
   return f;
 };
-const graphRow = (f, n) => (new RegExp(`\\|#${n}\\|([A-Z]+)[^|]*\\|`).exec(f.github.issues.get(1).body) || [])[1];
+const graphRow = (f, n) => (new RegExp(`\\|#${n}\\|([A-Z]+(?: UP)?)[^|]*\\|`).exec(f.github.issues.get(1).body) || [])[1];
 const untracked = (report, n = 2) => report.findings.filter(e=>e.code==='PR_UNTRACKED' && e.issue===n);
 const pathOnly = (number, chain) => state.renderBlock(state.renderPrNavBlockBody([chain],number),'3.55.1',state.NAV_BLOCK_NAME);
 const recorded = (f, n = 2) => { const doc=f.child(n); return [doc.pr.number,doc.pr.state,doc.candidate.branch,doc.lifecycle]; };
@@ -1216,7 +1216,7 @@ test('self-record S1: the one open PR that claims an unrecorded task is recorded
   assert.deepEqual(recorded(f),[20,'OPEN','feature-x','ACTIVE']);
   assert.equal(f.child(2).candidate.head,NEW);
   assert.deepEqual(f.child(2).private.pr_heads,[{pr:20,head:NEW}]);
-  assert.equal(graphRow(f,2),'NEXT');
+  assert.equal(graphRow(f,2),'NEXT UP');
   assert.deepEqual(untracked(report),[]);
   assert.ok(!openCodes(f).includes('PR_UNTRACKED'));
   const doc=f.child(2);
@@ -1230,14 +1230,14 @@ test('self-record S2: a PR whose only reference is its PATH block claims the tas
   f.run();
   assert.deepEqual(recorded(f,2),[20,'OPEN','path-only','ACTIVE']);
   assert.deepEqual(recorded(f,3),UNRECORDED);
-  assert.equal(graphRow(f,2),'NEXT');
+  assert.equal(graphRow(f,2),'NEXT UP');
 });
 
 test('self-record S3: a draft PR is recorded as DRAFT and shows NEXT UP',()=>{
   const f=unrecorded(); pr(f,20,{body:'Refs #2',branch:'draft-x',isDraft:true});
   f.run();
   assert.deepEqual(recorded(f),[20,'DRAFT','draft-x','ACTIVE']);
-  assert.equal(graphRow(f,2),'NEXT');
+  assert.equal(graphRow(f,2),'NEXT UP');
 });
 
 test('self-record S4: a PR from a fork, a bot or a generated branch is never recorded; a finding names it',()=>{
@@ -1284,7 +1284,7 @@ test('self-record S5: two open claimants stay report-only, with a finding naming
   const f=unrecorded(); pr(f,20,{body:'Refs #2',branch:'a'}); pr(f,21,{body:'Closes #2',branch:'b'});
   const report=f.run();
   assert.deepEqual(recorded(f),UNRECORDED);
-  assert.equal(graphRow(f,2),'QUEUED');
+  assert.equal(graphRow(f,2),'NEXT UP');
   assert.match(untracked(report)[0].detail,/open PRs #20, #21 claim this task/);
 });
 

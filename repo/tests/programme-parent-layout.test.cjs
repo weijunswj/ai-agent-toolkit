@@ -41,7 +41,7 @@ test('graph columns: the task name, its child number, one status, what it waits 
     const issue = Number(/^#(\d+)$/.exec(cells[1])[1]);
     const child = f.children.get(issue);
     const status = child.lifecycle === 'DONE' ? 'COMPLETED' : child.lifecycle === 'RETIRED' ? 'RETIRED'
-      : child.lifecycle === 'ACTIVE' ? 'NEXT UP' : 'QUEUED';
+      : child.lifecycle === 'ACTIVE' ? 'NEXT UP' : 'NEXT UP';
     assert.equal(cells[2], status, row);
     assert.match(cells[0], /^Programme task \d+/, 'the Task cell is the name alone; the number has its own column');
     for (const pr of [child.pr, ...child.prs]) assert.ok(!row.includes(`#${pr.number}`), `${row} names no PR`);
@@ -163,10 +163,10 @@ test('CURRENT lists only work a session is at work on: a live gate over a blocke
   assert.match(current, / · Holds: 1 · /);
 });
 
-test('a gate at work outranks a listed blocker on the board, and once it returns the task is BLOCKED, never QUEUED again, with no blocker write', () => {
+test('a gate at work outranks a listed blocker on the board, and once it returns the task is BLOCKED again, with no blocker write', () => {
   const f = ownerFixture({ 621: child => { child.lifecycle = 'PLANNED'; child.blockers = [READABLE]; } });
   const status = checkpoint => f.cell(621, checkpoint)[2];
-  assert.equal(status(), 'QUEUED', 'planned with no PR');
+  assert.equal(status(), 'BLOCKED', 'planned with no PR');
   assert.equal(f.cell(621)[3], `Not started, waits on ${READABLE}`);
   f.children.set(621, state.assignGate(f.children.get(621), { assignment: 'a-621-g1', role: 'G1' }));
   assert.equal(status(), 'WORKING · IN PROGRESS · 1 lane', 'a gate that checkpointed is work in progress, blocker or not');
@@ -179,7 +179,7 @@ test('a gate at work outranks a listed blocker on the board, and once it returns
   assert.equal(f.cell(621, null)[3], `Blocked: ${READABLE}`);
   assert.deepEqual(f.children.get(621).blockers, [READABLE], 'no blocker was cleared');
   f.children.get(621).lifecycle = 'PLANNED';
-  assert.equal(status(null), 'BLOCKED', 'set back to planned after a gate ran: started, so never QUEUED');
+  assert.equal(status(null), 'BLOCKED', 'set back to planned after a gate ran: started');
 });
 
 // A blocker is a real block: a gate going live (assign, reopen, a consume REOPEN) keeps every
@@ -320,7 +320,7 @@ test('CURRENT agrees with the graph: a merged task with its sign-off due is in p
   assert.match(t.current(), / · Holds: 7 · /, 'the seven other started tasks');
 });
 
-test('a readable blocker makes a merged task BLOCKED, so a multi-slice task waiting on its next slice never reads QUEUED', () => {
+test('a readable blocker makes a merged task BLOCKED, so a multi-slice task waiting on its next slice never reads NEXT UP', () => {
   const t = mergedFixture();
   const wait = 'task #501: its next slice lands first';
   t.merge(502, { blockers: [wait] });
@@ -328,7 +328,7 @@ test('a readable blocker makes a merged task BLOCKED, so a multi-slice task wait
   assert.equal(t.current().split('\n').find(text => text.startsWith('- #502 ')), undefined, 'a BLOCKED task leaves CURRENT');
 });
 
-test('a closed issue is COMPLETED, and a merged task set back to planned reads ON HOLD, never QUEUED or a sign-off', () => {
+test('a closed issue is COMPLETED, and a merged task set back to planned reads ON HOLD, never NEXT UP or a sign-off', () => {
   const t = mergedFixture();
   t.merge(500, { lifecycle: 'DONE', completed_at: '2026-11-07T00:00:00Z' });
   t.merge(501, { lifecycle: 'PLANNED' });
@@ -380,7 +380,7 @@ test('a task whose tracked PR closed unmerged or that has no PR, with its gate r
 test('rows with no merged task PR draw no sign-off', () => {
   const t = mergedFixture();
   assert.equal(t.board(500), 'NEXT UP | Nobody on it');
-  assert.equal(t.board(510), 'QUEUED | -');
+  assert.equal(t.board(510), 'NEXT UP | -');
   assert.equal(t.board(520), 'COMPLETED | -');
   assert.ok(!rowsOf(t.graph()).some(line => cellsOf(line)[3].includes('Sign-off due')), 'the fixture draws no sign-off row until a PR merges');
 });

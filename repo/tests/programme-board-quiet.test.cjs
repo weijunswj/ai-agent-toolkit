@@ -259,9 +259,9 @@ test('red-first (#1808 row 266): a task never started says what it waits on, and
     shape(193, { gate, blockers: ['pr #16: its schema lands first'] }),
     shape(194, { blockers: ['task #193: the refactor lands first'] }),
   ]);
-  assert.deepEqual(row(190), ['QUEUED', 'Not started, waits on task #193: the refactor lands first']);
-  assert.deepEqual(row(191), ['QUEUED', 'Not started, waits on #193']);
-  assert.deepEqual(row(192), ['QUEUED', 'Not started, waits for the vendor; Laptop offline']);
+  assert.deepEqual(row(190), ['BLOCKED', 'Not started, waits on task #193: the refactor lands first']);
+  assert.deepEqual(row(191), ['BLOCKED', 'Not started, waits on #193']);
+  assert.deepEqual(row(192), ['BLOCKED', 'Not started, waits for the vendor; Laptop offline']);
   assert.deepEqual(row(193), ['WORKING · IN PROGRESS · 1 lane', 'new build - G1; then waits on pr #16: its schema lands first']);
   assert.deepEqual(row(194), ['BLOCKED', 'Blocked: task #193: the refactor lands first']);
 });

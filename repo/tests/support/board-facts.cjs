@@ -15,6 +15,8 @@ function boardFactsOf(state, parent, docs, { now = '2026-11-09T00:00:00.000Z', c
 function withCycles(state, facts, parent, docs) {
   facts.cyclesOn = issue => [...state.liveCycles(parent, docs, facts), ...state.waitingCycles(parent, docs, facts)].filter(cycle => cycle.issue === issue);
   facts.lanesOn = issue => facts.cyclesOn(issue).filter(cycle => cycle.moves);
+  facts.workOn = issue => facts.cyclesOn(issue).filter(cycle => cycle.moves || cycle.landing);
+  facts.loops = new Map();
   return facts;
 }
 

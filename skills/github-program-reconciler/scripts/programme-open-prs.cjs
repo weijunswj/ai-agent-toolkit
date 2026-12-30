@@ -2,12 +2,13 @@
 
 // What the last pass read of each open pull request of a task, kept in its document's private part (`open_prs`), so the
 // lane count (programme-lane-cycles.cjs) and the board's next step (programme-own-prs.cjs) read one fact:
-//   { pr, head, checks, since?, draft, conflict, behind?, owner?, missing?, train? }
+//   { pr, head, checks, since?, draft, conflict, behind?, owner?, missing?, alone?, pushed?, train? }
 // `checks` is GREEN, RED, RUNNING, NOT_STARTED (a required check has no run at the head, `since` when the head was
 // written), NONE (nothing is required) or UNREAD. `draft` and `conflict` (with its base) are true, false or null for not
-// known. Three are kept only once a review passed the pull request, as every push to its base would change them for all:
+// known. Five are kept only once a review passed the pull request, as every push to its base would change them for all:
 // `behind`, whether its base must be merged in first, `owner`, whether its merge waits only for the owner's OK (null where
-// that could not be told), and `missing`, what the landing read says it lacks to land with others now (programme-own-prs.cjs MISSING), left out for nothing.
+// that could not be told), and `missing`, what the landing read says it lacks to land with others now (programme-own-prs.cjs MISSING), left out for nothing,
+// `alone`, true where merge trains are off, and `pushed`, when its head was written.
 // `train` is the open merge train that holds it, { pr, checks, since?, owner? }, else left out.
 // Every entry is true of its own head only, so a pull request that moved on since reads as not read.
 // The failures it prevents: checks were kept for the tracked pull request alone, so a finished one beside it read as not
@@ -35,7 +36,7 @@ function openPrFact(child, number, now) {
 
 // One pass's reads of the open pull requests, and the entries they give each task.
 class OpenPrReads {
-  #evaluate; #passed; #failed; #asks; #pulls = new Map(); #trains = new Map(); #owner; #missing; #listed;
+  #evaluate; #passed; #failed; #asks; #pulls = new Map(); #trains = new Map(); #owner; #missing; #listed; #alone;
 
   // `evaluate(raw)` judges a pull request's required checks at its head (required-checks.cjs evaluate) and `passed(child, number)`
   // says whether a review ever passed it. `boarding` is the pass's boarding read (programme-state.cjs readBoarding): the open list,
@@ -47,6 +48,7 @@ class OpenPrReads {
     this.#passed = passed;
     this.#failed = failed;
     this.#asks = asks;
+    this.#alone = trainsOff;
     this.#listed = boarding && new Map((boarding.open || []).map(pr => [pr.number, pr]));
     this.#missing = boarding && new Map((boarding.missing || []).map(entry => [entry.number, entry.what]));
     this.#owner = boarding?.owner_wait ? new Set(boarding.owner_wait.map(entry => entry.number)) : null;
@@ -87,7 +89,7 @@ class OpenPrReads {
     return { pr: number, head: raw.head, ...this.#checks(raw), draft: raw.draft ?? raw.state === 'DRAFT',
       // GitHub works a clash out again after each push to the base; until it has, one not passed yet keeps its last answer.
       conflict: clash ?? (passed ? null : same?.conflict ?? null),
-      ...(passed ? { behind: String(raw.merge_state).toUpperCase() === 'BEHIND', ...(owner === undefined ? {} : { owner }), ...(missing ? { missing } : {}) } : {}),
+      ...(passed ? { behind: String(raw.merge_state).toUpperCase() === 'BEHIND', ...(owner === undefined ? {} : { owner }), ...(missing ? { missing } : {}), ...(this.#alone ? { alone: true } : {}), pushed: raw.committed_at ?? null } : {}),
       ...(train === undefined ? last?.train && { train: last.train } : { train: { pr: train, ...(this.#pulls.has(train) ? this.#checks(this.#pulls.get(train)) : { checks: 'UNREAD' }), owner: this.#owner?.has(train) ?? null } }) };
   }
 

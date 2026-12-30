@@ -17,7 +17,7 @@ const utc = value => (Number.isFinite(Date.parse(value ?? '')) ? { at: new Date(
 // met, so the controller resumes it once a free lane comes to it; BLOCKED_RECHECK (net, acked for at most a
 // day) when an entry no check can read is listed, for a hand recheck each day. A fact this pass could
 // not read decides nothing: the task's open finding is carried as it stands. A task never started
-// (QUEUED) raises neither; one that waits on a row raises BLOCKER_DEAD alone, as a renamed or removed row is no
+// raises neither; one that waits on a row raises BLOCKER_DEAD alone, as a renamed or removed row is no
 // state change another check sees. Facts come from what the pass read, else one read each, kept for the pass.
 function blockerFindings({ parent, docs, scope, facts, readers, helpers }) {
   const { openFindings, blockerRecheckDue, isFinished, cutText } = helpers;

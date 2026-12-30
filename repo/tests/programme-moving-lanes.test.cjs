@@ -152,7 +152,8 @@ const later = hours => w => { w.github.clock += hours * HOUR; };
 const pushed = w => w.pr(140, [A], 2);
 const train = (checks, facts = {}) => ({ train: { pr: 900, checks, owner: false, ...facts } });
 const secondTask = w => { w.built(B, 150); w.passed(B, 150); };
-const aboard = checks => steps(passed, secondTask, read(train(checks)), w => w.pass(B, 150, [], new Map([[150, train(checks)]])));
+const aboard = (checks, facts) => steps(passed, secondTask, read(train(checks, facts)), w => w.pass(B, 150, [], new Map([[150, train(checks, facts)]])));
+const landed = facts => steps(passed, pushed, read(facts));
 
 // [the state, its steps, the lanes in use, the task's status, what its row says]
 const STATES = [
@@ -193,9 +194,18 @@ const STATES = [
   ['a finished one whose merge could not be judged', steps(passed, read({ conflict: null })), 0, 'WAITING MERGE', 'PR #140 - review passed, not known whether it can merge'],
   ['a finished one on a blocked task', steps(passed, blocked), 0, 'BLOCKED', /^Blocked: task #270.*; Merge due: PR #140$/],
   ['a landing: main merged in, checks running', steps(passed, pushed, read({ checks: 'RUNNING' })), 1, 'IN PROGRESS', 'PR #140 - checks running'],
-  ['a landing: its checks done', steps(passed, pushed, read({})), 0, 'WAITING MERGE', 'PR #140 - reviewed before its last push'],
+  ['a landing: its checks done', landed({}), 1, 'IN PROGRESS', 'PR #140 - reviewed before its last push'],
+  ['a landing: its checks failed', landed({ checks: 'RED' }), 1, 'IN PROGRESS', 'PR #140 - G1 fix due, checks failed'],
+  ['a landing: main moved on and clashes', landed({ conflict: true }), 1, 'IN PROGRESS', 'PR #140 - conflicts with main'],
+  ['a landing: only the owner\'s OK left', landed({ owner: true }), 0, 'WAITING MERGE', 'PR #140 - waits for the owner\'s OK'],
+  ['a landing nobody finished in seven hours', steps(landed({}), later(7)), 0, 'WAITING MERGE', /^PR #140 - reviewed before its last push/],
+  ['a landing whose task was blocked since', steps(landed({}), blocked), 0, 'BLOCKED', /^Blocked: task #270/],
+  ['a landing that merged with rows left', steps(landed({}), w => { w.merged(140); w.pass(A, 140); w.change(A, doc => { doc.private.done_when = { ticked: 1, total: 2 }; return doc; }); }), 0, 'NEXT UP', /./],
   ['a merge train whose checks run: one lane for two members', aboard('RUNNING'), 1, 'IN PROGRESS', 'PR #140 - in train PR #900'],
-  ['a merge train that is green', aboard('GREEN'), 0, 'WAITING MERGE', 'PR #140 - in train PR #900'],
+  ['a merge train that is green', aboard('GREEN'), 1, 'IN PROGRESS', 'PR #140 - in train PR #900'],
+  ['a merge train whose checks failed', aboard('RED'), 1, 'IN PROGRESS', 'PR #140 - in train PR #900'],
+  ['a merge train that only waits for the owner', aboard('GREEN', { owner: true }), 0, 'WAITING MERGE', 'PR #140 - in train PR #900, which waits for the owner\'s OK'],
+  ['a merge train nobody finished in seven hours', steps(aboard('GREEN'), later(7)), 1, 'IN PROGRESS', /^PR #140 - in train PR #900/],
   ['a merge train nobody could read', aboard('UNREAD'), 1, 'IN PROGRESS', 'PR #140 - in train PR #900'],
   ['a review at work on a member of a running train', steps(aboard('RUNNING'), w => w.reopened(A, 'G2', 'g2-again')), 1, 'IN PROGRESS', 'PR #140 - G2'],
   ['a wait on another task, nobody at work', steps(w => parked(w, A, 140), blocked), 0, 'BLOCKED', /^Blocked: task #270/],
@@ -219,10 +229,38 @@ for (const [what, run, count, reads, says] of STATES) test(`state: ${what}: ${co
   if (says instanceof RegExp) assert.match(row, says); else assert.equal(row, says);
 });
 
-// What a real pass reads of GitHub, in the requests it made before (row 396).
-const TRAIN = members => ['## Merge train', '', '| Member | Reviewed head | Tier |', '|---|---|---|', ...members.map(number => `| #${number} | \`${head(number)}\` | NORMAL |`)].join('\n');
+for (const checks of ['RUNNING', 'GREEN', 'RED']) test(`red-first: every task of a train that is landing, its checks ${checks}, is in progress on one lane, and none is picked for it`, () => {
+  const w = new LaneWorld({ tasks: [A, B, C] });
+  aboard(checks)(w);
+  assert.deepEqual([lanes(w), status(w, A), status(w, B)], [1, 'IN PROGRESS', 'IN PROGRESS']);
+  const { landing, rows } = w.ok('show --queue').queue;
+  assert.equal(landing, null);
+  assert.deepEqual(rows.filter(({ why }) => /at work now/.test(why)).map(({ issue }) => issue), [A, B]);
+});
+
 const contexts = change => w => on(w, 140, { contexts: w.github.prs.get(140).contexts.map(check => ({ ...check, ...change })) });
 const byController = w => { w.binding.task_prs = { auto_merge: 'after-gates' }; };
+// A landing outside a train, as real passes read it: [the state on GitHub, hours after its push, the task's status, whether a lane is offered it].
+for (const [what, change, hours, reads, offered] of [
+  ['its checks run', contexts({ status: 'IN_PROGRESS', conclusion: null }), 0, 'IN PROGRESS', false],
+  ['its checks are done', () => {}, 0, 'IN PROGRESS', false],
+  ['its checks failed', contexts({ conclusion: 'FAILURE' }), 0, 'IN PROGRESS', false],
+  ['nobody went on with it', () => {}, 7, 'WAITING MERGE', true],
+]) test(`red-first: a landing that pushed main, ${what}: ${reads}${offered ? ', offered to a free lane again' : ''}`, () => {
+  const w = new LaneWorld({ tasks: [A, B, C] });
+  byController(w);
+  passed(w);
+  pushed(w);
+  change(w);
+  later(hours)(w);
+  w.ok('reconcile --apply');
+  w.ok(`number --set ${A}=1,${B}=2,${C}=3 --reason order`);
+  assert.deepEqual([status(w, A), lanes(w)], [reads, offered ? 0 : 1]);
+  assert.deepEqual(w.ok('show --queue').queue.landing?.prs ?? null, offered ? [{ issue: A, pr: 140 }] : null);
+});
+
+// What a real pass reads of GitHub, in the requests it made before (row 396).
+const TRAIN = members => ['## Merge train', '', '| Member | Reviewed head | Tier |', '|---|---|---|', ...members.map(number => `| #${number} | \`${head(number)}\` | NORMAL |`)].join('\n');
 const unread = pattern => w => w.github.intercept(call => (pattern.test(JSON.stringify(call.body ?? '')) ? { status: 502, json: { message: 'Bad gateway' } } : undefined));
 const SECOND = steps(w => w.reopened(A, 'G1', 'g1-141'), w => w.built(A, 141, { fresh: false, tracks: 141, others: [140] }));
 // [the state on GitHub, its steps, what the row says of #140]

@@ -611,22 +611,22 @@ test('the Programme Graph has six columns, works out each open status, sorts eve
   assert.equal(lines[1], '# PROGRAMME GRAPH');
   assert.ok(lines.includes('| Task | Child # | Status | Waiting on | Last Updated (SGT) | Queue # |'));
   assert.equal(/CORE|HARDENING/.test(body), false, 'the old classes never show');
-  // Cells: Task (the issue's title), Child # (`#n`), Status (a started status, QUEUED, COMPLETED or RETIRED), Waiting on, Last Updated, Queue #.
+  // Cells: Task (the issue's title), Child # (`#n`), Status (an open status, COMPLETED or RETIRED), Waiting on, Last Updated, Queue #.
   const rows = lines.filter(line => /^\|[^|]*\|#\d+\|/.test(line)).map(line => line.slice(1, -1).split('|'));
   const issueOf = row => /^#(\d+)$/.exec(row[1])[1];
   assert.deepEqual(rows.map(row => Number(issueOf(row))), [10, 11, 21, 14, 15, 13, 18, 8, 17, 19, 12, 16, 9], 'every open task by queue number, whatever its status, optional ones included, with the unnumbered task last; finished oldest first');
   assert.equal(/\bNEXT\b(?! UP)/.test(body), false, 'there is no Next group');
-  assert.equal(/OPTIONAL|LATER|WORKING · QUEUED/.test(body), false, 'one QUEUED status: optional and blocked tasks show as QUEUED');
+  assert.equal(/OPTIONAL|LATER|WORKING · QUEUED/.test(body), false, 'an optional task shows the status of any other');
   const statusOf = Object.fromEntries(rows.map(row => [`#${issueOf(row)}`, row[2]]));
   for (const [issue, expected, why] of [
-    ['#11', 'BLOCKED', 'an open PR, held by a readable blocker: started, so never QUEUED'],
+    ['#11', 'BLOCKED', 'an open PR, held by a readable blocker: started'],
     ['#8', 'WORKING · IN PROGRESS · 1 lane', 'a gate at work wins over a release'],
-    ['#10', 'QUEUED', 'a planned release does not change the group'],
+    ['#10', 'NEXT UP', 'a planned release does not change the group'],
     ['#17', 'BLOCKED', 'waiting on the owner\'s decision, nobody at work'],
-    ['#19', 'QUEUED', 'an optional task with a release shows as QUEUED'],
-    ['#21', 'QUEUED', 'committed, no release'],
-    ['#14', 'QUEUED', 'a closed PR is not current work'],
-    ['#13', 'QUEUED', 'optional, no release'],
+    ['#19', 'NEXT UP', 'an optional task with a release shows as NEXT UP'],
+    ['#21', 'NEXT UP', 'committed, no release'],
+    ['#14', 'NEXT UP', 'a closed PR is not current work'],
+    ['#13', 'NEXT UP', 'optional, no release'],
     ['#12', 'COMPLETED', 'a finished row says so'],
     ['#9', 'RETIRED', 'a retired row says so'],
   ]) assert.equal(statusOf[issue], expected, `${issue}: ${why}`);
@@ -671,12 +671,12 @@ test('the Programme Graph sorts every open task by queue number, whatever its st
   assert.deepEqual(table, [
     '#2 NEXT UP',
     '#5 BLOCKED',
-    '#8 QUEUED',
+    '#8 NEXT UP',
     '#4 WORKING · IN PROGRESS · 1 lane',
-    '#6 QUEUED',
-    '#10 QUEUED',
+    '#6 NEXT UP',
+    '#10 NEXT UP',
     '#3 WORKING · IN PROGRESS · 1 lane',
-    '#9 QUEUED',
+    '#9 NEXT UP',
     '#11 COMPLETED',
     '#12 RETIRED',
   ], 'queue numbers 1 to 7, then the open task nobody placed, then the finished rows');
@@ -718,7 +718,7 @@ test('older class names are read as COMMITTED and anything else is refused', () 
     const parent = state.newParent({ repository: 'acme/app', parentIssue: 7, outcomes: [{ issue: 8, class: cls, parent: 7, order: 1 }] });
     assert.deepEqual(state.validateParent(parent), [], `${cls} still reads`);
     const body = graphOf(parent);
-    assert.match(body, /^\|#8\|#8\|QUEUED\|-\|-\|1\|$/m, `${cls} shows as QUEUED with no release`);
+    assert.match(body, /^\|#8\|#8\|NEXT UP\|-\|-\|1\|$/m, `${cls} shows as NEXT UP with no release`);
   }
   const bad = state.newParent({ repository: 'acme/app', parentIssue: 7, outcomes: [{ issue: 8, class: 'NOW', parent: 7, order: 0 }] });
   assert.match(state.validateParent(bad).join('\n'), /class must be one of COMMITTED, OPTIONAL, COMPLETED, RETIRED/, 'the bucket is never stored');

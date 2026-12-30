@@ -153,11 +153,11 @@ test('one met entry beside a free-text one: no UNBLOCKED, and BLOCKED_RECHECK na
   assert.equal(state.FINDING_CODES.BLOCKED_RECHECK.ack_max_hours, 24);
 });
 
-test('a task never started (QUEUED) raises neither, whatever its blockers say', () => {
+test('a task never started raises neither, whatever its blockers say', () => {
   const f = fixture([], { queuedBlockers: ['task #1592: setup lands', 'free text'] });
   f.close(1592);
   f.run();
-  assert.equal(f.status(3), 'QUEUED');
+  assert.equal(f.status(3), 'BLOCKED');
   assert.deepEqual([f.open('UNBLOCKED'), f.open('BLOCKED_RECHECK')], [[], []]);
 });
 

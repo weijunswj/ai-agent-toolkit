@@ -47,6 +47,7 @@ class LaneWorld {
     this.lanesDir = tmp();
     this.attentionDir = tmp();
     this.returns = 0;
+    this.pushes = new Map(); // When each pull request was last pushed to.
     this.checking = new Set(); // The pull requests whose checks run, so each holds a lane with no gate at work on it.
     this.lanes(9);
   }
@@ -107,9 +108,10 @@ class LaneWorld {
   // The pull request on GitHub after its `turn`-th change, naming the tasks `names`.
   pr(number, names, turn = 1) {
     const entry = this.github.prs.get(number);
-    if (entry) entry.head = head(number, turn);
+    if (entry) Object.assign(entry, { head: head(number, turn), rollupOid: head(number, turn), committedAt: this.now() });
     else this.github.addPr(number, { head: head(number, turn), contexts: GREEN, branch: `task/${number}`, body: [...names.map(issue => `Refs #${issue}`), 'UAT: NOT_REQUIRED (tests cover it)'].join('\n') });
     this.github.commitPulls.set(head(number, turn), [number]);
+    this.pushes.set(number, this.now());
   }
   merged(number) { Object.assign(this.github.prs.get(number), { merged: true, state: 'MERGED', mergedAt: this.now() }); }
   // What a pass writes on a task: the pull request it tracks with its checks green, the ones its page lists, the heads it saw
@@ -121,7 +123,7 @@ class LaneWorld {
       doc.pr = { ...doc.pr, number, state: first.on.merged ? 'MERGED' : 'OPEN', head: first.on.head, checks: { state: 'GREEN', at_head: first.on.head, required_total: 1, required_passed: 1 } };
       doc.prs = listed.map(({ n, on }) => ({ number: n, state: on.merged ? 'MERGED' : 'OPEN', merge_sha: null }));
       const kept = (doc.private.pr_heads || []).filter(entry => !listed.some(({ on }) => on.head === entry.head));
-      doc.private = { ...doc.private, open_prs: listed.filter(({ on }) => !on.merged).map(({ n, on }) => openPr(n, on.head, { ...(this.checking.has(n) ? { checks: 'RUNNING' } : {}), ...reads.get(n) })), pr_heads: [...kept, ...listed.map(({ n, on }) => ({ pr: n, head: on.head }))] };
+      doc.private = { ...doc.private, open_prs: listed.filter(({ on }) => !on.merged).map(({ n, on }) => openPr(n, on.head, { pushed: this.pushes.get(n), ...(this.checking.has(n) ? { checks: 'RUNNING' } : {}), ...reads.get(n) })), pr_heads: [...kept, ...listed.map(({ n, on }) => ({ pr: n, head: on.head }))] };
       return doc;
     });
   }

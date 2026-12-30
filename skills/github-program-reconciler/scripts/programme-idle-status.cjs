@@ -75,6 +75,15 @@ class IdleStatus {
     return asks && child.lifecycle !== 'WAITING_OWNER' && !laneParked(child) && !this.#rules.holdsOn(child, facts).length && this.#rules.landing(child, facts).length > 0;
   }
 
+  // The task's finished pull requests whose landing is under way (owner, INT-TK1808-33), by number: an open train holds it, or its
+  // own landing pushed to it less than HAND_OVER_MS ago. It ends when it merges, only the owner's OK is left, or, outside a train,
+  // something holds the task. The failure it prevents: a landing whose checks were done read WAITING MERGE and lost its lane before
+  // its merge.
+  underWay(child, facts) {
+    const held = laneParked(child) || this.held(child, facts);
+    return new Set(this.#rules.landing(child, facts).filter(({ since, aboard, tap }) => !tap && (aboard || (!held && facts.now - time(since) < HAND_OVER_MS))).map(({ pr }) => pr));
+  }
+
   // The status of a started task that nothing holds and nobody works on: ON HOLD while parked on purpose, WAITING MERGE with a
   // pull request that is finished and reviewed so only its landing is left, UNBLOCKED when what held it is gone and no gate
   // started since, or the next step of a cycle that went on for HAND_OVER_MS without it is still to start, else NEXT UP. None of them holds a lane.

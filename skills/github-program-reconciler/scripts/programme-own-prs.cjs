@@ -83,12 +83,19 @@ function reviewPassed(child) {
 const fixOwed = (pr, facts) => Boolean(facts?.fixOwed?.has(`${pr.number}:${pr.head}`));
 
 // The task's own open pull requests that are finished and reviewed, so only their landing is left (reviewPassed, no fix owed),
-// ascending: [{ pr, text, brief, land, alone, aboard, tap }], `text` and `brief` the step (prStep), `alone` true for one that cannot join a merge train as it stands, `aboard` for one in a train, `tap` for one that waits only for the owner's OK, and `land` true for one the controller can land now, never one that is in a train, waits for the owner's
+// ascending: [{ pr, text, brief, land, alone, aboard, tap, since }], `text` and `brief` the step (prStep), `alone` true for one that cannot join a merge train as it stands, `aboard` for one in a train, `tap` for one that waits only for the owner's OK, itself or its train, `since` when a landing of its own that began last pushed to it, else null, and `land` true for one the controller can land now, never one that is in a train, waits for the owner's
 // OK or for rows, or has its checks running, and one whose own gate asks the owner something is not listed. `jobs` are the task's: each pull request is read by the job that holds it.
 function landing(child, facts, jobs) {
   const listed = [child?.pr, ...(child?.prs || [])].filter(isOpen).map(pr => pr.number), own = ownPrs(child, facts);
   return [...new Set(listed)].filter(number => own.has(number)).sort((a, b) => a - b).map(number => onPr(jobs.forPr(number), number))
-    .filter(view => view.pr && reviewPassed(view) && !fixOwed(view.pr, facts) && !(view.gate?.state === 'WAITING_OWNER' && view.gate.role !== 'G0')).map(view => { const { text, brief, land = false, alone = false, aboard = false, tap = false } = prStep(view, facts); return { pr: view.pr.number, text, brief, land, alone, aboard, tap }; });
+    .filter(view => view.pr && reviewPassed(view) && !fixOwed(view.pr, facts) && !(view.gate?.state === 'WAITING_OWNER' && view.gate.role !== 'G0')).map(view => { const { text, brief, land = false, alone = false, aboard = false, tap = false } = prStep(view, facts); return { pr: view.pr.number, text, brief, land, alone, aboard, tap, since: landingSince(view, facts) }; });
+}
+
+// When a landing that began on a finished pull request last pushed to it, after its review passed, or null: also for one turned
+// back to a draft, which was set aside.
+function landingSince(view, facts) {
+  const { pushed, draft } = openPrFact(view, view.pr.number, facts.now);
+  return (!draft && reviewPassed(view) === 'earlier' && pushed) || null;
 }
 
 // The next step on the task's open tracked pull request once a review passed it (reviewPassed), or null: a fix due (lane work); the
@@ -101,7 +108,7 @@ function prStep(child, facts) {
   if (!passed) return null;
   if (fixOwed(pr, facts)) return { text: `Fix due: PR #${pr.number} (its G2 PASS lists fixes)`, brief: FIX_DUE, chore: null };
   const fact = openPrFact(child, pr.number, facts.now), { train } = fact;
-  if (train) return { text: `In train PR #${train.pr}: PR #${pr.number}${train.owner ? ` (the train ${OWNER_OK})` : ''}`, brief: `in train PR #${train.pr}${train.owner ? `, which ${OWNER_OK}` : ''}`, chore: null, aboard: true };
+  if (train) return { text: `In train PR #${train.pr}: PR #${pr.number}${train.owner ? ` (the train ${OWNER_OK})` : ''}`, brief: `in train PR #${train.pr}${train.owner ? `, which ${OWNER_OK}` : ''}`, chore: null, aboard: true, tap: train.owner === true };
   const held = facts.reviewHeld?.get(`${pr.number}:${pr.head}`);
   const checks = checkStep(pr, fact);
   const stuck = why => (checks ? `${checks.brief}, ${why}` : `stuck: ${why}`);
@@ -109,7 +116,7 @@ function prStep(child, facts) {
   if (held) return { text: `Review held: PR #${pr.number} (${held.state === 'unread' ? 'a task page for its G2 findings was not read' : 'its G2 verdict cannot land: the reviewer posts it again'})`, brief: stuck(held.state === 'unread' ? 'review not read' : 'review to post again'), chore: 'findings' };
   if (checks) return checks;
   if (facts.verdictsUnread || facts.unjudged?.has(`${pr.number}:${pr.head}`)) return { text: `Merge or fix due: PR #${pr.number} (its G2 verdict could not be read this time)`, brief: 'merge or fix due, review not read', chore: 'merge' };
-  const land = (words, brief = words) => ({ text: `${words[0].toUpperCase()}${words.slice(1)}: PR #${pr.number}`, brief, chore: 'merge', land: true, alone: Boolean(fact.conflict || fact.owner || fact.missing) });
+  const land = (words, brief = words) => ({ text: `${words[0].toUpperCase()}${words.slice(1)}: PR #${pr.number}`, brief, chore: 'merge', land: true, alone: Boolean(fact.conflict || fact.owner || fact.missing || fact.alone || !fact.known || fact.owner == null) });
   const draft = fact.draft ? ', still a draft' : '';
   if (fact.conflict) return land(`conflicts with main${draft}`);
   if (fact.owner && !fact.behind && !fact.missing && !['NOT_STARTED', 'UNREAD'].includes(fact.checks)) return { text: `Waits for the owner's OK: PR #${pr.number}${draft}`, brief: `${OWNER_OK}${draft}`, chore: null, tap: true };

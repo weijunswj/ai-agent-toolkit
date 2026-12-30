@@ -369,6 +369,8 @@ class RowPainter {
     // A row the other tasks' documents could change (which task tracks a PR the page lists)
     // is a pass's to draw: it reads every document. Any other row draws the same whatever they hold.
     const [facts, ...others] = state.rowVariants(outcome, child, read);
+    // So is one of a task never started in an `after` loop: whether the others in it started, so that it waits for them, is in their documents.
+    if (read.loops.has(issue)) return { decision: 'skip', detail: 'the task waits in a loop, and only a pass reads which of the others started', mark: true };
     // So is one for a lane on a pull request another open row counts one for: only a pass can say which of the two holds it. A row
     // that counts no lane, or names the pull request only in the words of a wait, cannot hold it.
     const counted = rowsHere.filter(entry => entry.issue !== issue && !FINISHED.includes(entry.status)).map(entry => { const [, , , status, words] = entry.text.split('|'); return { words, prs: require('./programme-lane-cycles.cjs').lanesDrawn(status, words) }; });
