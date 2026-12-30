@@ -23,14 +23,14 @@
 //   node repo/scripts/toolkit-hook-pack.cjs run [--suite <kind>] [--family <name>[,<name>...]] (or <name>+<name>) [--rows <id,...>]
 //        [--host claude|codex] [--against <commit>] [--budget-seconds <n>] [--concurrency <n>]
 //   node repo/scripts/toolkit-hook-pack.cjs check-expectations [--base <ref>] [--body-file <file>]
+//   node repo/scripts/toolkit-hook-pack.cjs check-new-rows [--base <ref>] [--body-file <file>]
 //   node repo/scripts/toolkit-hook-pack.cjs check-issues [--repo <owner/name>] (else GITHUB_REPOSITORY)
 //   node repo/scripts/toolkit-hook-pack.cjs validate
 // `--against <commit>` is the revert proof: it runs rows against the plugin as it was at that commit
 // (by default the rows that commit's corpus does not have) and passes only when every one fails there for a
 // reason a busy computer could not have made (`unheard` below).
-// `check-expectations` compares the corpus with the base (DIFF_BASE in CI): a row removed, an
-// `expect` changed or a row lowered from `pass` to `known-bad` needs a line naming the row under the
-// pull request body's "Pack changes" heading (PR_BODY in CI).
+// `check-expectations` and `check-new-rows` compare a change with its base (DIFF_BASE in CI) and read the "Pack
+// changes" lines of its pull request body (PR_BODY in CI): toolkit-hook-pack-changes.cjs.
 
 const fs = require('node:fs');
 const os = require('node:os');
@@ -42,6 +42,7 @@ const { removeHeld } = require('./toolkit-held-remove.cjs');
 const { KNOWN_BAD_DAYS, agedKnownBad, closedIssueRows, githubIssue } = require('./toolkit-hook-pack-known-bad.cjs');
 const { LATE, STOPPED, failureOf, readAnswer, readingOf, whyUnsure } = require('./toolkit-hook-pack-ends.cjs');
 const { contextProblems, expectErrors, failedHookProblem, refusedForTime, unheardHooks, ownerMessageProblems, expectationChanges, explainedRows, fillPins, pinValue } = require('./toolkit-hook-pack-expectations.cjs');
+const { PackChanges } = require('./toolkit-hook-pack-changes.cjs');
 const { FAULTS, breakFile, breaksFile, faultErrors, lateEnvironment } = require('./toolkit-hook-pack-faults.cjs');
 const { GIT_SHAPES } = require('./toolkit-hook-pack-git-shapes.cjs');
 const { failureKind, revertReport, scoreboard } = require('./toolkit-hook-pack-report.cjs');
@@ -1514,31 +1515,11 @@ async function run(options, out = process.stdout) {
   }
 }
 
-// ---- Expectation changes ----
-
-function checkExpectations(options, out = process.stdout) {
-  const head = loadCorpus();
-  if (head.errors.length) { out.write(`Hook pack corpus problems:\n${head.errors.map(error => `  ${error}`).join('\n')}\n`); return 1; }
-  const base = options.base || process.env.DIFF_BASE || git(ROOT, ['merge-base', 'HEAD', 'origin/main']).trim();
-  if (/^0+$/.test(base)) { out.write('No base commit to compare the hook pack with (a new branch); nothing to check.\n'); return 0; }
-  const changes = expectationChanges(corpusAt(base).rows, head.rows, registryAt(base));
-  if (!changes.length) { out.write(`Hook pack: no row was removed, lowered or changed since ${base.slice(0, 7)}.\n`); return 0; }
-  const enforce = options.bodyFile !== undefined || process.env.GITHUB_EVENT_NAME === 'pull_request';
-  const body = options.bodyFile !== undefined ? fs.readFileSync(options.bodyFile, 'utf8') : process.env.PR_BODY || '';
-  const explained = explainedRows(body);
-  const missing = changes.filter(change => !explained.has(change.id));
-  for (const change of changes) out.write(`${explained.has(change.id) ? 'explained' : 'UNEXPLAINED'} ${change.id}: ${change.change}\n`);
-  if (!missing.length) return 0;
-  if (!enforce) { out.write('Outside a pull request these are only listed; a pull request must explain each under a "Pack changes" heading.\n'); return 0; }
-  out.write('Add a line for each row above under a "## Pack changes" heading in the pull request body: `<row id>: <why it changed>`.\n');
-  return 1;
-}
-
 // ---- Command line ----
 
 function parseArgs(argv) {
   const [command, ...rest] = argv;
-  if (!['run', 'check-expectations', 'check-issues', 'validate'].includes(command)) throw new UsageError('Usage: toolkit-hook-pack.cjs run|check-expectations|check-issues|validate [options]');
+  if (!['run', 'check-expectations', 'check-new-rows', 'check-issues', 'validate'].includes(command)) throw new UsageError('Usage: toolkit-hook-pack.cjs run|check-expectations|check-new-rows|check-issues|validate [options]');
   const options = { command };
   const verboseAt = rest.indexOf('--verbose');
   if (verboseAt !== -1) { options.verbose = true; rest.splice(verboseAt, 1); }
@@ -1574,7 +1555,9 @@ async function main(argv = process.argv.slice(2), out = process.stdout, { now, r
       out.write(corpus.errors.length ? `${corpus.errors.join('\n')}\n` : `Hook pack corpus: ${corpus.rows.length} row(s), no problems.\n`);
       return corpus.errors.length ? 1 : 0;
     }
-    if (options.command === 'check-expectations') return checkExpectations(options, out);
+    const changes = new PackChanges(ROOT, { corpusAt, loadCorpus, registryAt });
+    if (options.command === 'check-expectations') return changes.check(options, out);
+    if (options.command === 'check-new-rows') return await changes.prove(options, out, run);
     if (options.command === 'check-issues') return checkIssues(options, out, readIssue);
     return await run(options, out);
   } catch (error) {

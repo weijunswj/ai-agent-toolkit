@@ -137,15 +137,19 @@ function expectationChanges(baseRows, headRows, registry = null) {
 // file is no change either.
 const BOOKKEEPING = new Set(['status', 'known_bad_on', 'lane', 'added', 'issue']);
 
-// The rows a pull request body explains: each line under a "Pack changes" heading that names a row
-// id followed by a reason.
+// The lines under a pull request body's "Pack changes" heading, up to the next heading.
+function packLines(body) {
+  const lines = String(body || '').replace(/\r\n/g, '\n').split('\n').map(line => line.trim());
+  const start = lines.findIndex(line => /^#{1,6}\s*Pack changes$/i.test(line));
+  const rest = start === -1 ? [] : lines.slice(start + 1);
+  const end = rest.findIndex(line => /^#{1,6}\s/.test(line));
+  return end === -1 ? rest : rest.slice(0, end);
+}
+
+// The rows a pull request body explains: each of those lines that names a row id followed by a reason.
 function explainedRows(body) {
-  const lines = String(body || '').replace(/\r\n/g, '\n').split('\n');
-  const start = lines.findIndex(line => /^#{1,6}\s*Pack changes\s*$/i.test(line.trim()));
-  if (start === -1) return new Map();
   const explained = new Map();
-  for (const line of lines.slice(start + 1)) {
-    if (/^#{1,6}\s/.test(line.trim())) break;
+  for (const line of packLines(body)) {
     const match = /^\s*[-*]?\s*`?([A-Z][A-Za-z0-9._-]*)`?\s*[:\u2013-]\s*(\S.*)$/.exec(line);
     if (match) explained.set(match[1], match[2]);
   }
@@ -162,4 +166,4 @@ function ownerMessageProblems(host, name, output) {
   return line === null ? [] : [`${name} showed the owner a message that names no owner step: ${String(line).slice(0, 160)}`];
 }
 
-module.exports = Object.freeze({ ownerMessageProblems, contextProblems, failedHookProblem, howOf, refusedForTime, unheardHooks, expectErrors, expectationChanges, explainedRows, fillPins, pinValue });
+module.exports = Object.freeze({ ownerMessageProblems, contextProblems, failedHookProblem, howOf, refusedForTime, unheardHooks, expectErrors, expectationChanges, explainedRows, fillPins, packLines, pinValue });

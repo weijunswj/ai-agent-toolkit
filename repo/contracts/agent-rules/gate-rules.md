@@ -57,7 +57,7 @@ G2 starts after the working result (owner UAT follows the merge), in fresh indep
 
 ## Hook changes
 
-Read a hook's decision from its `node --test` file or `toolkit-hook-pack.cjs run --rows <id>`, never by feeding it. A hook change follows `repo/docs/agent-playbooks/hook-design.md`. It covers `hooks.json`, `*-hook.cjs`/`*-hook.ps1` scripts, modules they decide with and setup writing host hook config. It merges only when the hook test pack (`repo/tests/hook-pack/README.md`) passes on Linux and Windows on the exact head; each bug it fixes has a pack row `run --against <parent>` proves (a hang or time-out: a test starting the real hook); each row it removes, lowers or changes (bar a flip toward passing) has a reason under the body's "Pack changes"; G2 reads CI's pack runs; and its release batch passes the real-host smoke after merge.
+Read a hook's decision from its `node --test` file or `toolkit-hook-pack.cjs run --rows <id>`, never by feeding it. A hook change follows `repo/docs/agent-playbooks/hook-design.md`. It covers `hooks.json`, `*-hook.cjs`/`*-hook.ps1` scripts, modules they decide with and setup writing host hook config. It merges only when the hook test pack (`repo/tests/hook-pack/README.md`) passes on Linux and Windows on the exact head; each bug it fixes has a new pack row CI proves, or a `none` line (a hang or time-out: a test starting the real hook); each row it removes, lowers or changes (bar a flip toward passing) has a reason under the body's "Pack changes"; G2 reads CI's pack runs; and its release batch passes the real-host smoke after merge.
 
 ## Routes
 

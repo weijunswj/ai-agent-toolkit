@@ -309,6 +309,7 @@ jobs:
           node repo/scripts/check-harness-fence.cjs
           node repo/scripts/toolkit-census.cjs check
           node repo/scripts/ci-whole-history.cjs
+          node repo/scripts/toolkit-hook-pack.cjs check-new-rows
           node repo/scripts/run-tests.cjs --verify-jobs gate
 
   validate:
