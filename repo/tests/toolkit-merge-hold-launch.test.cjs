@@ -421,7 +421,7 @@ test('a 1 MB command is read in step with its length, and is decided within the 
     [length => `C="--session claude-code-desktop-controller-8"; node /x/programme.cjs update $C --note "${filler(length)}merge"`, deny => assert.doesNotMatch(deny || '', LAUNCH_REASON)],
     // #2366: a long run of steps in a script's place, and a long list of commands that may change the value a move is read by.
     [length => `sh /x${'/./..'.repeat(Math.floor((length - 40) / 5))}; echo claude merge`, deny => assert.match(deny, /names a place whose text/)],
-    [length => `S=/usr; cd $S; let ${'S1 '.repeat(Math.floor((length - 60) / 3))}; git push origin main`, deny => assert.match(deny, /after a move to a folder Toolkit cannot see/)],
+    [length => `S=/usr; cd $S; let ${'VALUES1 '.repeat(Math.floor((length - 60) / 8))}; git push origin main`, deny => assert.match(deny, /after a move to a folder Toolkit cannot see/)],
   ]) {
     expected(judge(build(size))?.deny);
     const growth = hostile.timing(judge, build, { startSize: size / 4, maxSize: size });

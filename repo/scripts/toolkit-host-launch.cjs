@@ -177,9 +177,8 @@ class HostLaunches {
       const spread = /\/(?:dev|proc)\/[^\s"'$]{0,200}\{/i.test(one);
       if (spread && SPREAD_SCRIPT.test(one)) return true;
       place ||= [...one.matchAll(READ_FILE)].some(([, file]) => unreadPlace(file));
-      const shown = (commands || []).flatMap(({ words, allWords = words }) => allWords);
       if ((commands || []).some(({ words: [program = ''] }) => RUNS_WORD.test(program) || SHELLS.test(program))) {
-        const held = new Set([...shown.map(word => VALUE.exec(word)).filter(Boolean), ...one.matchAll(LOOP_LIST)].filter(([, , value]) => value.replace(/["']/g, '').split(/\s+/).some(givesInput)).map(([, name]) => name));
+        const held = new Set([...commands.flatMap(({ words, allWords = words }) => allWords.map(word => VALUE.exec(word)).filter(Boolean)), ...one.matchAll(LOOP_LIST)].filter(([, , value]) => value.replace(/["']/g, '').split(/\s+/).some(givesInput)).map(([, name]) => name));
         place ||= held.size > 0 && [...one.matchAll(/\$\{?(\w+)/g)].some(([, name]) => held.has(name));
       }
       for (const { words, allWords = words } of commands || []) {

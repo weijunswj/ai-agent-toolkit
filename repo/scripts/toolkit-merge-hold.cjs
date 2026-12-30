@@ -1307,7 +1307,7 @@ function pushReasons(parts, cwd, { destinations, shell, text, written = [], read
   // outnumber the moves. A reading whose shell is not known takes both.
   let previous = null;
   const visited = [...roots];
-  const bearings = new PushBearings([...parts, ...written], shell, text);
+  let made; const bearings = () => (made ??= new PushBearings([...parts, ...written], shell, text)); // only for a call that moves
   let moves = 0;
   let backs = 0;
   const saved = [];
@@ -1352,7 +1352,7 @@ function pushReasons(parts, cwd, { destinations, shell, text, written = [], read
         // stack this command may not show, so unknown). PowerShell 7's Set-Location also goes home,
         // Windows PowerShell's and cmd's stay put, and Push-Location saves the folder and stays; a
         // reading whose shell is not bash takes both.
-        const home = bearings.leads('~', roots, variables);
+        const home = bearings().leads('~', roots, variables);
         if (/^pushd$/i.test(words[0])) move([null]);
         else if (/^(?:cd|chdir|set-location|sl)$/i.test(words[0])) move(shell === 'posix' ? home : [...roots, ...home]);
         continue;
@@ -1365,7 +1365,7 @@ function pushReasons(parts, cwd, { destinations, shell, text, written = [], read
         const back = shell === 'posix' ? bash : shell === 'powershell' ? history : [...bash, ...history];
         moves -= 1;
         move(back);
-      } else move(bearings.leads(target.word, roots, variables));
+      } else move(bearings().leads(target.word, roots, variables));
       continue;
     }
     if (PushBearings.renames(words)) move([null]);

@@ -25,6 +25,7 @@ const inputFile = word => INPUT_FILE.test(word) || (word.includes('/') && INPUT_
 const UNREAD_PLACE = /^\/(?:dev\/(?:fd(?:\/|$)|[^/]*[*?[{$`])|proc\/(?:.*\/)?(?:fd|cwd|root|exe)(?:\/|$))/i;
 const KNOWN_PLACE = /^\/dev\/fd\/{1,2}[01]$/;
 function unreadPlace(word, base = '') {
+  if (!base && !word.includes('/')) return false; // most words, told at once
   const given = word.replace(/[\\"']/g, '').replace(/^(?:\d*&?[<>]+|-[\w-]*=|\w+=|-[A-Za-z](?=\/))/, '');
   if (!given || /\s/.test(given)) return false;
   // Steps up from a folder nobody wrote out may end at the top.
@@ -33,10 +34,10 @@ function unreadPlace(word, base = '') {
   if (!file.startsWith('/')) return false;
   let deep = 0;
   for (const step of file.split('/')) { if (step === '..') { deep -= 1; if (deep <= 0) return true; } else if (step && step !== '.') deep += 1; }
-  return UNREAD_PLACE.test(path.posix.normalize(file)) && !KNOWN_PLACE.test(file);
+  return /dev|proc/i.test(file) && UNREAD_PLACE.test(path.posix.normalize(file)) && !KNOWN_PLACE.test(file);
 }
 // Whether a place gives input under any name, the plain ones too: for where a place stands that is no plain argument.
-const givesInput = word => unreadPlace(word) || /^\/dev\/(?:std(?:in)?|fd(?:\/0)?\/?)$/i.test(path.posix.normalize(word));
+const givesInput = word => word.includes('/') && (unreadPlace(word) || /^\/dev\/(?:std(?:in)?|fd(?:\/0)?\/?)$/i.test(path.posix.normalize(word)));
 const readsInput = word => /^(?:-.*|\+[A-Za-z]+)$/.test(word) || inputFile(word);
 // What names it to bash, after which every word is an argument of the script: -s, or the file of an input.
 const saysInput = word => /^-[A-Za-z]*s[A-Za-z]*$/.test(word) || inputFile(word);
