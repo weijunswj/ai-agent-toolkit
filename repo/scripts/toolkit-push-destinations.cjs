@@ -334,7 +334,7 @@ class PushBearings {
       && (!folder.startsWith('~') || (/^~(?:[\\/]|$)/.test(folder) && this.#holds('HOME') && !variables.has('sh:HOME')));
     const written = PushBearings.#written(folder); const full = /^[/~]/.test(written);
     const at = full ? written : this.#at === null ? null : `${this.#at}/${written}`;
-    const unread = this.shell !== 'powershell' && unreadPlace(at ?? written);
+    const unread = this.shell !== 'powershell' && (unreadPlace(at ?? written) || /^\/+dev\//.test(at ?? written));
     this.#at = known && !unread && at !== null ? path.posix.normalize(at) : null;
     this.#set(!known || unread || (!full && this.lost));
   }

@@ -127,7 +127,7 @@ test('a repository that fetched from an address only is not new, and a group tha
 
 // Failure it guards: the hold took a folder it could not place for one with no repository in it, so a push to a default branch
 // after such a move was judged nowhere (#2366). OTHER is a folder with no repository.
-const ASTRAY = ['cd OTHER; cd "$OLDPWD"', 'cd OTHER; cd "$X"', 'cd OTHER; cd $(cat x)', 'cd OTHER; cd *', 'cd /usr; cd ../c/x', 'cd /tmp/a; cd ../../c', 'cd OTHER; . ./f', 'cd OTHER; source f', 'cd OTHER; eval "$X"', 'cd OTHER; $P sub', 'cd OTHER; "${A[@]}"', 'cd /proc/self/cwd', 'cd /dev/fd/3', 'cd /usr/../c/x',
+const ASTRAY = ['cd OTHER; cd "$OLDPWD"', 'cd OTHER; cd "$X"', 'cd OTHER; cd $(cat x)', 'cd OTHER; cd *', 'cd /usr; cd ../c/x', 'cd /tmp/a; cd ../../c', 'cd OTHER; . ./f', 'cd OTHER; source f', 'cd OTHER; eval "$X"', 'cd OTHER; $P sub', 'cd OTHER; "${A[@]}"', 'cd /proc/self/cwd', 'cd /dev/fd/3', 'cd /dev/fd/0', 'cd /dev; cd fd/0', 'cd /usr/../c/x',
   'S=OTHER; let S=5; cd $S', 'S=OTHER; read -aS < x; cd $S', 'S=OTHER; exec {S}>x; cd $S', 'S=OTHER; S=$(cat x); cd "$S"', 'S=a; S=OTHER; cd $S', 'export HOME=OTHER; cd ~', 'export HOME=OTHER; cd', 'X=1; cd OTHER; for S in a b; do cd $S; done'];
 test('red-first (#2366): a push to a default branch after a move Toolkit cannot follow is refused', () => {
   const repo = checkout(remote('origin', 'real'), { fetched: ['origin'] }); const other = path.join(root, 'other-folder'); fs.mkdirSync(other, { recursive: true });
