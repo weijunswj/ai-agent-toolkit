@@ -89,7 +89,7 @@ function shapeOf(raw, { parts, escape }) {
     if (part.length === 1) { known = false; return ''; }
     if (part[0] === "'") return letters(part.replace(/\$/g, ' ')).trim() || 'x';
     if (part[0] !== '"') return letters(part[1]);
-    const inside = part.slice(1, -1).replace(escape, sign => letters(sign[1]).replace('$', ' ')).replace(/\$\{(\w+)\}/g, '$$$1');
+    const inside = part.slice(1, -1).replace(escape, sign => letters(sign[1]).replace(/\$/g, ' ')).replace(/\$\{(\w+)\}/g, '$$$1');
     if (/`|\$[({]/.test(inside)) known = false;
     return letters(inside.replace(/\$(?![\w?$^!#@*-])/g, ' ')).trim() || 'x';
   }).replace(TO_NOWHERE, ' ');
