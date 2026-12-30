@@ -55,7 +55,8 @@ const ruleOf = code => (Object.hasOwn(RETURNS, code) ? RETURNS[code] : null);
 
 // The event an answer opens with: { said, wait } or { said, day } (null for no day of the calendar), or null for plain words.
 function eventOf(reason) {
-  const wait = blockerWait(reason);
+  // A blocker may be a wait alone; an answer that only names one gives no reason, and is plain words.
+  const wait = String(reason).includes(': ') ? blockerWait(reason) : null;
   if (wait) return wait.holds ? null : { said: waitPhrase(wait), wait };
   const until = /^until (\S{10}): \S/.exec(reason ?? '')?.[1];
   return until && /^\d/.test(until) ? { said: `until ${until}`, day: dayOf(until) } : null;
