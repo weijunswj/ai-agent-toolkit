@@ -948,14 +948,14 @@ function ghJson(tools, args) {
 }
 
 // The repository's GitHub name from its origin remote, and its default branch, read through gh.
-// Null without gh, a login or a github.com origin.
+// Null without gh, a login or a github.com origin; `tools.offGithub` says that git answered and named no such origin.
 function githubRepo(root, tools) {
   if (tools.githubRepo !== undefined) return tools.githubRepo;
   tools.githubRepo = null;
-  if (!tools.gh || !run(tools.gh, ['auth', 'status'], tools.cwd).ok) return null;
-  const origin = git(tools, root, ['remote', 'get-url', 'origin']).out.trim();
-  const match = origin.match(/github\.com[:/]([\w.-]+\/[\w.-]+?)(?:\.git)?\/?$/);
-  if (!match) return null;
+  const remotes = git(tools, root, ['remote', '-v']);
+  const match = remotes.out.match(/^origin\t.*github\.com[:/]([\w.-]+\/[\w.-]+?)(?:\.git)?\/? \(fetch\)/m);
+  tools.offGithub = remotes.ok && !match;
+  if (!match || !tools.gh || !run(tools.gh, ['auth', 'status'], tools.cwd).ok) return null;
   const view = ghJson(tools, ['repo', 'view', match[1], '--json', 'nameWithOwner,defaultBranchRef']);
   if (!view || !view.defaultBranchRef) return null;
   tools.githubRepo = { slug: view.nameWithOwner, branch: view.defaultBranchRef.name };
@@ -1156,7 +1156,8 @@ function checkSpeed(root, fileList, workflows, analysis, settings, options) {
   items.push(...checkDelivery(workflows));
   let measured = null;
   if (options.jobTimes) measured = { times: options.jobTimes, medians: options.jobTimes, runJobs: options.runJobs || new Map() };
-  else if (options.github) {
+  else {
+    // With --no-github there is no gh to ask, so this reads the origin remote only.
     const repo = githubRepo(root, options.tools);
     if (repo) measured = recentRuns(repo, options.runs, workflows, (args) => ghJson(options.tools, args));
   }
@@ -1165,7 +1166,9 @@ function checkSpeed(root, fileList, workflows, analysis, settings, options) {
   unread.push(...unmeasured.flatMap((rel) => MEASURED_CHECKS.map((check) => ({ check, path: check === 'speed.jobs' ? '' : rel }))));
   if (measured && measured.unrun) unread.push(...measured.unrun.flatMap((rel) => MEASURED_CHECKS.filter((check) => check !== 'speed.jobs').map((check) => ({ check, path: rel, unrun: true }))));
   if (!measured) {
-    items.push(item('CHECK', 'speed.jobs', '', 'job times not checked (no GitHub access)', 'run again with a working gh login to compare job times with budgets'));
+    items.push(options.tools.offGithub
+      ? item('CHECK', 'speed.jobs', '', 'job times not checked (no github.com origin remote)', 'end this with an ignore entry and a reason, since there are no GitHub runs to read')
+      : item('CHECK', 'speed.jobs', '', 'job times not checked (no GitHub access)', 'run again with a working gh login to compare job times with budgets'));
     return { items, unread };
   }
   if (measured.unread && measured.unread.length) items.push(item('CHECK', 'speed.jobs', '', `job times not read for ${measured.unread.join(', ')} (gh could not list their runs; a workflow GitHub does not know yet looks the same), so their speed rows are missing`, 'run again with a working gh login; a new workflow is measured once it has run on the default branch'));
@@ -1229,7 +1232,7 @@ function checkSpeed(root, fileList, workflows, analysis, settings, options) {
     const slow = legs.reduce((a, b) => (b.seconds > a.seconds ? b : a));
     const fast = legs.reduce((a, b) => (b.seconds < a.seconds ? b : a));
     if (slow.seconds < fast.seconds * LOPSIDED_RATIO || slow.seconds - fast.seconds < LOPSIDED_SECONDS) continue;
-    items.push(item('GAP', 'speed.shards-lopsided', slow.workflow.rel, `${slow.name} took ${minutes(slow.seconds)} and ${fast.name} ${minutes(fast.seconds)} (median of recent green runs), so the shards are lopsided`, `rebalance the split from fresh per-file times (${SHARD_PLAYBOOK})`, { slow: slow.name, slow_seconds: Math.round(slow.seconds), fast: fast.name, fast_seconds: Math.round(fast.seconds) }));
+    items.push(item('GAP', 'speed.shards-lopsided', slow.workflow.rel, `${slow.name} took ${minutes(slow.seconds)} and ${fast.name} ${minutes(fast.seconds)} (median of recent green runs), so the shards are lopsided`, `look again with --runs 15 before the split is changed, since slow computers alone can make even legs look lopsided; if it stays, rebalance the split from fresh per-file times (${SHARD_PLAYBOOK})`, { slow: slow.name, slow_seconds: Math.round(slow.seconds), fast: fast.name, fast_seconds: Math.round(fast.seconds) }));
   }
   return { items, unread };
 }
@@ -1457,7 +1460,7 @@ function formatReport(report) {
     for (const entry of hits) lines.push(`${entry.level.padEnd(5)} ${entry.check}  ${entry.path ? `${entry.path}: ` : ''}${entry.message}.${entry.fix ? ` Fix: ${entry.fix}.` : ''}`);
   }
   const gaps = report.items.filter((entry) => entry.level === 'GAP').length;
-  lines.push(`${gaps} GAP, ${report.items.length - gaps} CHECK, ${report.ignored} ignored with a reason. GAP is clear and fixable; CHECK needs judgement. This report changes nothing.`);
+  lines.push(`${gaps} GAP, ${report.items.length - gaps} CHECK, ${report.ignored} ignored with a reason. GAP is clear and fixable; CHECK needs judgement. To end one that rightly stays after its fix, add an ignore entry with a reason to ${SETTINGS_REL} (path "/" for a finding with no file). This report changes nothing.`);
   return lines.join('\n');
 }
 

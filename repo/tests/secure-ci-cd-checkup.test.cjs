@@ -229,6 +229,44 @@ test('speed: without GitHub access job times say "not checked"; no budget is a C
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
+test('a finding that rightly stays: the closing line says how it ends, and that entry ends it', (t) => {
+  const files = { 'tools/once.sh': '', '.github/workflows/ci.yml': WORKFLOW('echo ok'), 'docs/ci-cd/CURRENT_CICD_STATUS.md': STATUS('ci.yml') };
+  const dir = fixture(files);
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const settings = (ignore) => fs.writeFileSync(path.join(dir, '.github', 'ci-checkup.json'), JSON.stringify({ schema: 'ci-checkup/v1', budgets: { job_seconds: 600 }, ignore }));
+  const run = () => checkup.checkup(dir, { github: false });
+  const closing = (found) => checkup.formatReport(found).split('\n').at(-1);
+  const END = / To end one that rightly stays after its fix, add an ignore entry with a reason to \.github\/ci-checkup\.json \(path "\/" for a finding with no file\)\. This report changes nothing\.$/;
+  settings([]);
+  const open = run().items;
+  assert.match(closing(run()), END);
+  assert.deepEqual(hits(open, 'speed.jobs').map((e) => e.path), [''], 'one of them has no file');
+  settings(open.map((e) => ({ check: e.check, path: e.path.replace(/:\d+$/, '') || '/', reason: 'judged, and it rightly stays' })));
+  assert.deepEqual(run().items, [], 'the entries the line names end every finding');
+});
+
+test('speed: a repository with no github.com origin is told so, and is never asked for a login', (t) => {
+  offlineGh(t);
+  const dir = fixture({ '.github/workflows/ci.yml': WORKFLOW('echo ok') });
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const git = (...args) => assert.equal(spawnSync('git', args, { cwd: dir }).status, 0, args.join(' '));
+  const jobs = (options) => hits(checkup.checkup(dir, options).items, 'speed.jobs').map((e) => [e.message, e.fix]);
+  const NONE = [['job times not checked (no github.com origin remote)', 'end this with an ignore entry and a reason, since there are no GitHub runs to read']];
+  const LOGIN = [['job times not checked (no GitHub access)', 'run again with a working gh login to compare job times with budgets']];
+  git('init', '--quiet');
+  assert.deepEqual(jobs(), NONE, 'no remote at all');
+  assert.deepEqual(jobs({ github: false }), NONE, 'also with --no-github');
+  assert.deepEqual(jobs({ git: 'git-not-installed-for-ci-checkup-test' }), LOGIN, 'git gave no answer, so nothing is said of the remote');
+  git('remote', 'add', 'origin', 'https://git.example.com/acme/app.git');
+  assert.deepEqual(jobs(), NONE, 'a remote on another host');
+  for (const url of ['https://github.com/acme/app.git', 'git@github.com:acme/app.git']) {
+    git('remote', 'set-url', 'origin', url);
+    assert.deepEqual(jobs(), LOGIN, url);
+  }
+  git('remote', 'rename', 'origin', 'upstream');
+  assert.deepEqual(jobs(), NONE, 'only another remote is on GitHub: its runs are never read');
+});
+
 test('--base keeps only items that touch changed paths', () => {
   const dir = fixture({ 'tools/old.sh': '', '.github/workflows/ci.yml': WORKFLOW('echo ok'), 'docs/ci-cd/CURRENT_CICD_STATUS.md': STATUS('ci.yml') });
   const git = (...args) => {
@@ -579,7 +617,7 @@ test('speed.shards-lopsided: legs of one matrix job far apart are a GAP; close l
   const found = lopsided([['CI / Tests (linux-1)', 900], ['CI / Tests (linux-2)', 300]]);
   assert.deepEqual(found.map((e) => [e.level, e.path, e.message]), [['GAP', '.github/workflows/ci.yml', 'CI / Tests (linux-1) took 15 min and CI / Tests (linux-2) 5 min (median of recent green runs), so the shards are lopsided']]);
   assert.deepEqual(found[0].facts, { slow: 'CI / Tests (linux-1)', slow_seconds: 900, fast: 'CI / Tests (linux-2)', fast_seconds: 300 });
-  assert.equal(found[0].fix, 'rebalance the split from fresh per-file times (fast-tests-and-sharding playbook, section Arrange Shards In This Repository\'s CI)');
+  assert.equal(found[0].fix, 'look again with --runs 15 before the split is changed, since slow computers alone can make even legs look lopsided; if it stays, rebalance the split from fresh per-file times (fast-tests-and-sharding playbook, section Arrange Shards In This Repository\'s CI)');
   assert.deepEqual(lopsided([['CI / Tests (linux-1)', 400], ['CI / Tests (linux-2)', 300]]), [], 'under 1.5 times');
   assert.deepEqual(lopsided([['CI / Tests (linux-1)', 300], ['CI / Tests (linux-2)', 200]]), [], '1.5 times but under 2 minutes apart');
   assert.deepEqual(lopsided([['CI / Tests (ubuntu-latest)', 900], ['CI / Tests (windows-latest)', 300]]), [], 'legs for different systems are not shards of one split');
