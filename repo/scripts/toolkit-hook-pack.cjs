@@ -1541,7 +1541,7 @@ async function main(argv = process.argv.slice(2), out = process.stdout, { now, r
       out.write(corpus.errors.length ? `${corpus.errors.join('\n')}\n` : `Hook pack corpus: ${corpus.rows.length} row(s), no problems.\n`);
       return corpus.errors.length ? 1 : 0;
     }
-    const changes = new PackChanges(ROOT, { corpusAt, loadCorpus, registryAt, HOSTS, hostHooks, pluginAt: checkoutAt });
+    const changes = new PackChanges(ROOT, { corpusAt, loadCorpus, registryAt, HOSTS, hostHooks, pluginAt: (commit, dest) => checkoutAt({ root: ROOT, commit, dest, paths: PLUGIN_PATHS }) });
     if (options.command === 'check-expectations') return changes.check(options, out);
     if (options.command === 'check-new-rows') return await changes.prove(options, out, run);
     if (options.command === 'check-issues') return checkIssues(options, out, readIssue);
