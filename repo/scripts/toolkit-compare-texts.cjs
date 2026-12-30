@@ -35,13 +35,14 @@ function readCases(source, file, tables, { mayLack = false } = {}) {
 
 // The places of a file that change a list after its declaration, or give it a second name to be changed by. A change through a
 // loop variable or inside another function that is handed the list is not seen.
-const CHANGERS = new Set(['push', 'unshift', 'splice', 'pop', 'shift', 'fill', 'copyWithin', 'assign', 'defineProperty', 'defineProperties']);
+const CHANGERS = new Set(['push', 'unshift', 'splice', 'pop', 'shift', 'fill', 'copyWithin', 'assign', 'defineProperty', 'defineProperties', 'call', 'apply', 'set']);
 function changesOf(node, list) {
   if (!node || typeof node !== 'object') return []; if (Array.isArray(node)) return node.flatMap(one => changesOf(one, list));
   const isList = one => { while (one?.type === 'MemberExpression' || one?.type === 'ChainExpression') one = one.object || one.expression; return one?.type === 'Identifier' && one.name === list; };
   const isNamed = one => isList(one) && one.property?.name !== 'length';
+  const isSet = one => isList(one) || (/Pattern$|^RestElement$/.test(one?.type) && [...(one.elements || []), ...(one.properties || []).map(part => part.value || part), one.left, one.argument].some(isSet));
   const { type, left, argument, id, init, callee } = node; const name = callee?.property?.name ?? callee?.property?.value;
-  const isChange = (type === 'AssignmentExpression' && (isList(left) || isNamed(node.right))) || (type === 'UpdateExpression' && isList(argument)) || (type === 'UnaryExpression' && node.operator === 'delete' && isList(argument))
+  const isChange = (type === 'AssignmentExpression' && (isSet(left) || isNamed(node.right))) || (/^For(?:Of|In)Statement$/.test(type) && isSet(left)) || (type === 'UpdateExpression' && isList(argument)) || (type === 'UnaryExpression' && node.operator === 'delete' && isList(argument))
     || (type === 'VariableDeclarator' && id.name !== list && isNamed(init)) || (type === 'CallExpression' && CHANGERS.has(name) && (isList(callee.object) || isList(node.arguments[0])));
   return [...(isChange ? [node] : []), ...Object.values(node).flatMap(one => changesOf(one, list))];
 }
