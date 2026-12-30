@@ -11025,7 +11025,6 @@ class Reconciler {
       if (!this.pass.stopped) this.pass.stopped = this.pass.snapshot('time_limit');
       const parentRead = parentOverride ? this.loadParent(parentOverride) : this.snapshot ? this.store.snapshotDoc(this.snapshot, 'parent', this.binding.parent_issue) : { doc: null, sha: null };
       const finding = { code: 'PASS_STOPPED', issue: this.binding.parent_issue, diagnostics: this.pass.stopped };
-      if (parentRead.doc && !parentOverride) this.answerReturns = new (require('./programme-answers.cjs').AnswerReturns)({ parent: parentRead.doc, now: this.now() });
       // A queued pass cut in planning keeps its queue: every task it put in order stays to be read.
       if (this.queued && this.sweepOrder && parentRead.doc) this.sweepChange = this.queueChange(parentRead.doc, this.sweepOrder, []);
       return { parent: parentRead.doc, override: Boolean(parentOverride), children: new Map(), findings: [finding], effects: [], resolutions: [], snapshot: this.snapshot,

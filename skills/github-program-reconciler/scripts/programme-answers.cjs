@@ -34,14 +34,14 @@ const BLOCKER = 'blocker';
 const DECISION = 'decision';
 const RETURNS = Object.freeze({
   RETURN_CAPTURED: REPORT, JOURNAL_ERROR: REPORT, JOURNAL_INVALID: REPORT, STALE_ASSIGNMENT: REPORT, CHILD_REOPENED: REPORT, CHILD_ADDED: REPORT,
-  SETUP_TASK_FILED: REPORT, ARCHIVE_COMMENT_UNTRUSTED: REPORT, ROWS_EDITED: REPORT, VISIBILITY_CHANGED: REPORT,
+  SETUP_TASK_FILED: REPORT, ARCHIVE_COMMENT_UNTRUSTED: REPORT, ROWS_EDITED: REPORT, VISIBILITY_CHANGED: REPORT, PASS_STOPPED: REPORT,
   CLOSED_WITHOUT_ACCEPTANCE: OVER, CLOSED_ROWS_UNTICKED: OVER, CLOSING_COMMENT_MISSING: OVER, COMPLETED_PR_MISSING: OVER, FREEZE_HELD: OVER, PR_WITHOUT_TASK: OVER,
   BLOCKED_RECHECK: AGED, TASK_IDLE: AGED, TASK_MERGED_OPEN: AGED, UNBLOCKED: AGED,
   WAIT_AGED: DAILY,
   BOARD_ROW_STALE: BLOCKER, ROWS_UNTICKED: BLOCKER,
   BLOCKER_WHOLE_TASK: DECISION, READY_TO_CLOSE: DECISION,
   AGENT_UAT_UNSTARTED: DAY, BLOCKER_CHAIN_STUCK: DAY, BLOCKER_CLOSED: DAY, BLOCKER_DEAD: DAY, BLOCKER_LOOP: DAY, CHECKS_RED: DAY,
-  DEPENDENCY_CYCLE: DAY, GATE_LEFT_OPEN: DAY, GRAPHQL_REFUSED: DAY, HANDOVER_STALE: DAY, INVENTORY_INCOMPLETE: DAY, LAND_DUE: DAY, PASS_STOPPED: DAY,
+  DEPENDENCY_CYCLE: DAY, GATE_LEFT_OPEN: DAY, GRAPHQL_REFUSED: DAY, HANDOVER_STALE: DAY, INVENTORY_INCOMPLETE: DAY, LAND_DUE: DAY,
   PR_DISCOVERY_INCOMPLETE: DAY, RELEASE_UPDATE_FAILED: DAY, REVIEW_DUE: DAY, ROWS_LOST: DAY, STATE_BRANCH_BUSY: DAY, SWEEP_STUCK: DAY,
   SWEEP_TASK_UNREADABLE: DAY, TRAIN_BOARD_DUE: DAY,
   ARCHIVE_SECTION_UNSAFE: MONTH, BLOCKS_MISSING: MONTH, BLOCK_BEHIND: MONTH, BODY_NEAR_LIMIT: MONTH, BODY_OVER_BUDGET: MONTH, BODY_TOO_LARGE: MONTH,
@@ -170,10 +170,10 @@ function comesBack(entry, reason) {
   return `${endsOf(entry, event).map(end => end.says).join(', or ')}${!event && [OVER, AGED, DAY, MONTH].includes(rule) ? HINT : ''}`;
 }
 
-// The answers one pass brings back, each judged once: `facts()` its BlockerFacts (a pass cut short reads nothing more),
+// The answers one pass brings back, each judged once: `facts()` its BlockerFacts,
 // `left(child)` what a task has left (taskLeft), `waitCodes` the findings that say why a task waits (WAIT_FINDING_CODES).
 class AnswerReturns {
-  constructor({ parent, docs = new Map(), facts = () => UNREAD, left, now, running = null, waitCodes = [] }) {
+  constructor({ parent, docs, facts, left, now, running = null, waitCodes = [] }) {
     const priv = parent.private || {};
     Object.assign(this, { parentIssue: parent.parent_issue, docs, facts, left, running, waitCodes, now: Date.parse(now), judged: new Map(), waits: new Set() });
     this.reason = id => priv.attention_kept?.[id]?.note ?? priv.attention_notes?.[id] ?? '';

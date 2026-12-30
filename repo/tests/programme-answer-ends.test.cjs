@@ -105,7 +105,7 @@ const HAPPENS = [
   [/^each day the task still waits, as WAIT_AGED/, 23 * HOUR, (fx, finding) => { fx.later(2 * HOUR); return finding.code === 'WAIT_AGED' ? { ...finding, kind: '4d' } : finding; }],
   [/^after 30 days, if it still stands/, 29 * DAY, (fx, finding) => { fx.later(2 * DAY); return finding; }],
   [/^only with a new close or merge/, 90 * DAY, (fx, finding) => { fx.later(MINUTE); return { ...finding, fact_at: fx.now() }; }],
-  [/^only with a new report$/, 90 * DAY, (fx, finding) => { seenToo.length = 0; fx.look(DAY); return { ...finding, since: fx.now() }; }],
+  [/^only with a new report$/, 90 * DAY, (fx, finding) => { seenToo.length = 0; fx.look(DAY); return { ...finding, since: fx.now(), ...(finding.code === 'PASS_STOPPED' ? { diagnostics: { ...STOP, started_at: fx.now() } } : {}) }; }],
   [/^as a new finding each day the task still waits/, 23 * HOUR, (fx, finding) => { fx.later(2 * HOUR); return { ...finding, kind: '4d' }; }],
   [/^once no blocker of the task holds this work/, 29 * DAY, (fx, finding) => { fx.patch(doc => { doc.blockers = []; }); return finding; }],
   [/^once the owner decision it names (?:no longer covers it$|is replaced or gone, or with a new merge$)/, 90 * DAY, (fx, finding) => { say(fx, 'Order of work\n---\nINT-TK421-78 (OWNER-DECISION) SUPERSEDES=INT-TK421-77\n\nNot so.', 421); return finding; }],
@@ -213,20 +213,20 @@ test('red-first (M3): what is said of a closed task comes back with a new close,
   assert.deepEqual(codes.filter(code => fx.open(code)), codes);
 });
 
-test('red-first (M3): the same stop of a pass, answered, is named again the next day', t => {
+test('(M3) an answered stop of a pass stays answered when it is reported again, and the next stop is named at once', t => {
   const fx = world();
-  const cut = () => {
+  const cut = (stop = STOP) => {
     // The time runs out in planning, once the state is read.
-    const cutHere = t.mock.method(state.Reconciler.prototype, 'diffParentLifecycle', function stopped() { this.pass.stopped = STOP; throw Object.assign(new Error('cut'), { code: 'PASS_STOPPED' }); });
+    const cutHere = t.mock.method(state.Reconciler.prototype, 'diffParentLifecycle', function stopped() { this.pass.stopped = stop; throw Object.assign(new Error('cut'), { code: 'PASS_STOPPED' }); });
     try { fx.pass(); } finally { cutHere.mock.restore(); }
   };
   fx.look(); cut();
   const printed = dispose(fx, 'PASS_STOPPED', 'this computer was busy', 421);
-  fx.later(HOUR); cut();
+  fx.later(3 * DAY); cut();
   assert.equal(fx.open('PASS_STOPPED', 421), null);
-  fx.later(DAY); cut();
+  cut({ ...STOP, started_at: fx.now() });
   assert.equal(fx.open('PASS_STOPPED', 421)?.state, 'new');
-  assert.match(printed, /^the next day/);
+  assert.match(printed, /^only with a new report/);
 });
 
 // ---- the owner's record (M2) ----

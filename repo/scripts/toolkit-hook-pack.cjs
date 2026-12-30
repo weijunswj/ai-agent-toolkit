@@ -1039,7 +1039,7 @@ class Fixture {
     for (const { issue, row, comment } of spec.row_records || []) {
       const at = this.#now(3600000).toISOString();
       repository[`t${issue}`] = { state: 'OPEN', body: `# TASK\n\n## DONE WHEN\n\n- [ ] **1.** ${row}\n`, createdAt: this.#now(48 * 3600000).toISOString(),
-        comments: { nodes: [{ databaseId: 9, url: 'https://github.com/toolkit-test-fixture/hook-pack-owed/issues/30#issuecomment-9', body: comment, createdAt: at, updatedAt: at, authorAssociation: 'OWNER', author: { __typename: 'User', login: 'toolkit-test-fixture' } }] } };
+        timelineItems: { nodes: [{ databaseId: 9, url: 'https://github.com/toolkit-test-fixture/hook-pack-owed/issues/30#issuecomment-9', body: comment, createdAt: at, updatedAt: at, authorAssociation: 'OWNER', author: { __typename: 'User', login: 'toolkit-test-fixture' } }] } };
     }
     return { graphql: { data: { repository } } };
   }
