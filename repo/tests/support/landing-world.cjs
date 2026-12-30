@@ -49,7 +49,6 @@ function landing(w, { files = BUMP, brings = ['src/a.cjs'], issue = A, number = 
   stamped(w, number);
   since(w.github, head(number), head(number, 2), files);
 }
-const next = w => w.start(B, 'G0', 'g0-next', { queue: [] }).error;
 
 const TRAIN = members => ['## Merge train', '', '| Member | Reviewed head | Tier |', '|---|---|---|', ...members.map(number => `| #${number} | \`${head(number)}\` | NORMAL |`)].join('\n');
 const RED = contexts => contexts.map(check => ({ ...check, conclusion: 'FAILURE' }));

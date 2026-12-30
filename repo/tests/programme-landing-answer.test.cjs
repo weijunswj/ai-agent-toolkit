@@ -13,6 +13,8 @@ const owed = require('../scripts/toolkit-owed-landing-items.cjs');
 const { LaneWorld, head, since, VERSION, BUMP, CODE } = require('./support/lane-world.cjs');
 const { A, B, C, PR, verdictOf, on, later, queue, status, says, lanes, pass, byController, unread, finished, landing, RED, train, delta, readyOf, handedOver, report, twelve } = require('./support/landing-world.cjs');
 
+const next = w => w.start(B, 'G0', 'g0-next', { queue: [] }).error;
+
 // Row 398: whether only the owner's OK is left, asked of every finished pull request.
 for (const [who, setup] of [['the owner merges here', () => {}], ['the controller merges, and this one asks the owner', byController]]) {
   for (const [what, brings] of [['brings its own version number', [VERSION, 'src/a.cjs']], ['was reviewed before its landing\'s push, and the review still stands', ['src/a.cjs']]]) {
