@@ -816,7 +816,7 @@ test('6A: the Codex quick screen flags the merge hold\'s other refusals and the 
 // The same named failure, by folder: a call whose folder (Codex's chat folder, workdir or the tool's own
 // cwd) is Toolkit's own folder or inside it, through a link too, is flagged whatever it runs, since the
 // merge hold allows only a closed set of plain commands there and nothing in user-state.
-test('6A: the Codex quick screen flags any shell call that runs in Toolkit\'s own folder', t => {
+test('6A: the Codex quick screen flags each shell call from Toolkit\'s own folder that the rule refuses, however the folder is named', t => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-screen-home-'));
   t.after(() => fs.rmSync(home, { recursive: true, force: true }));
   const saved = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE };
@@ -829,15 +829,15 @@ test('6A: the Codex quick screen flags any shell call that runs in Toolkit\'s ow
   const link = path.join(home, 'plain-name');
   fs.symlinkSync(toolkit, link, process.platform === 'win32' ? 'junction' : 'dir');
   for (const call of [
-    { tool_name: 'Bash', cwd: toolkit, tool_input: { command: 'ls' } },
-    { tool_name: 'exec_command', cwd: work, tool_input: { cmd: 'ls', workdir: path.join(toolkit, 'deep') } },
-    { tool_name: 'exec_command', cwd: work, tool_input: { cmd: 'ls', workdir: '../.ai-agent-toolkit' } },
-    { tool_name: 'mcp__terminal__run_in_terminal', cwd: work, tool_input: { command: 'ls', cwd: link } },
-    { tool_name: 'Bash', cwd: link, tool_input: { command: 'ls' } },
-    { tool_name: 'Bash', cwd: path.join(link, 'not-made-yet'), tool_input: { command: 'ls' } },
+    { tool_name: 'Bash', cwd: toolkit, tool_input: { command: 'cat x' } },
+    { tool_name: 'exec_command', cwd: work, tool_input: { cmd: 'cat x', workdir: path.join(toolkit, 'deep') } },
+    { tool_name: 'exec_command', cwd: work, tool_input: { cmd: 'cat x', workdir: '../.ai-agent-toolkit' } },
+    { tool_name: 'mcp__terminal__run_in_terminal', cwd: work, tool_input: { command: 'cat x', cwd: link } },
+    { tool_name: 'Bash', cwd: link, tool_input: { command: 'cat x' } },
+    { tool_name: 'Bash', cwd: path.join(link, 'not-made-yet'), tool_input: { command: 'cat x' } },
   ]) assert.equal(flagged(call), true, JSON.stringify(call));
-  assert.equal(flagged({ tool_name: 'Bash', cwd: work, tool_input: { command: 'ls' } }), false);
-  assert.equal(flagged({ tool_name: 'exec_command', cwd: work, tool_input: { cmd: 'ls', workdir: home } }), false);
+  assert.equal(flagged({ tool_name: 'Bash', cwd: work, tool_input: { command: 'cat x' } }), false);
+  assert.equal(flagged({ tool_name: 'exec_command', cwd: work, tool_input: { cmd: 'cat x', workdir: home } }), false);
   // PR 2090 G2 L4 (#1005): a `~` or Git Bash drive workdir (or a terminal tool's cwd) was resolved as a
   // plain relative path, while the merge hold resolves it as the shell does (shellPath), so a call in a
   // link to Toolkit's folder named that way was refused by the hold and not flagged. Red before.

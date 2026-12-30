@@ -5,6 +5,7 @@
 // to end. The whole pack runs in CI's hook-pack job, not here.
 
 const assert = require('node:assert/strict');
+const { execFileSync } = require('node:child_process');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -647,6 +648,29 @@ test('a list of an owner decision explains its own rows, each only when it chang
     ...[{ payload: { tool_name: 'Bash', tool_input: { command: 'ls' } } }, { hosts: ['claude'] }, { expect_by_host: { codex: { decision: 'deny' } } }, { status: 'known-bad', lane: 'x', added: '2026-10-30' }].map(more => [{ runs: ['A2'] }, [allowed('A2', more)]]),
   ]) assert.deepEqual(said(list(value, name), now), [[], 1], JSON.stringify([value, now]));
   assert.equal(said(list({ removed: ['A1'] }, 'X-2.json'), head)[1], 1, 'a list goes by its decision');
+});
+
+// A list explains only the change that adds it: once merged, it explains nothing more.
+test('a list of an owner decision counts only while its base does not hold it', t => {
+  const { addedDecisions } = require('../scripts/toolkit-hook-pack-expectations.cjs');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'decided-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 5 }));
+  const git = (...args) => execFileSync('git', ['-C', root, '-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args], { encoding: 'utf8', windowsHide: true });
+  const folder = path.join(root, 'repo', 'tests', 'hook-pack', 'decided');
+  git('init', '-q');
+  git('commit', '-q', '--allow-empty', '-m', 'none');
+  assert.deepEqual(addedDecisions('HEAD', root), []);
+  fs.mkdirSync(folder, { recursive: true });
+  fs.writeFileSync(path.join(folder, 'X-1.json'), '{"decision":"X-1"}');
+  assert.deepEqual(addedDecisions('HEAD', root).map(({ name }) => name), ['X-1.json']);
+  git('add', '-A');
+  git('commit', '-q', '-m', 'one');
+  assert.deepEqual(addedDecisions('HEAD', root), []);
+  // Changed after the base, beside a second list, and of a commit that Git cannot read.
+  fs.writeFileSync(path.join(folder, 'X-1.json'), '{"decision":"X-1","removed":["A1"]}');
+  fs.writeFileSync(path.join(folder, 'X-2.json'), '{"decision":"X-2"}');
+  assert.deepEqual(addedDecisions('HEAD', root).map(({ name }) => name), ['X-2.json']);
+  assert.throws(() => addedDecisions('0123456789012345678901234567890123456789', root), /Git could not list the owner decisions/);
 });
 
 test('--family takes a list joined by commas or + and selects exactly those families', () => {

@@ -92,7 +92,7 @@ function computer(t) {
     'stand-in': (cwd, command) => standIn({ cwd, tool_name: 'Bash', tool_input: { command } }, new Set(['Bash']))?.deny ?? '',
   };
   const powershell = { PowerShell: (cwd, command) => ask({ cwd, tool_name: 'PowerShell', tool_input: { command } }, 'claude'), 'stand-in': (cwd, command) => standIn({ cwd, tool_name: 'PowerShell', tool_input: { command } }, new Set(['PowerShell']), true)?.deny ?? '' };
-  return { asks, work, toolkit, powershell };
+  return { asks, work, toolkit, powershell, list: (cwd, command) => ask({ cwd, tool_name: 'shell', tool_input: { command } }, 'codex') };
 }
 const answered = (says, fact) => (fact ? SAYS[fact].test(says) : says === '');
 // The lines whose answer is not the one they are listed under.
@@ -115,6 +115,48 @@ test('red-first (#2366): in Toolkit\'s copy of its code ordinary work runs, and 
 test('red-first (#2366): elsewhere in Toolkit\'s folder only the short written list runs, and nothing in the saved files\' folder', t => {
   const { asks, toolkit } = computer(t);
   assert.deepEqual(wrong(INSIDE, folder => path.join(toolkit, folder), asks), []);
+});
+
+// Break list of the rule: each place in it that lets a line go, skips a part of one or takes two things as the same, with lines
+// that meet the place's condition and must still be refused. A line starts in a folder elsewhere, or in the one named beside it.
+const SH = 'asks', PS = 'powershell';
+const BREAKS = [
+  ["a name that only starts like the folder's", SH, ['rm -rf ~/.ai-agent-toolkit.', 'rm -rf ~/.ai-agent-toolkit.json ~/.ai-agent-toolkit', 'tar xf ~/.ai-agent-toolkit-old.tar; mv ~/.ai-agent-toolkit gone', 'rm -rf ~/.ai-agent-toolkit:']],
+  ['a command that only lists', SH, ['./ls ~/.ai-agent-toolkit', 'test.sh ~/.ai-agent-toolkit', 'ls ~/.ai-agent-toolkit; find-all ~/.ai-agent-toolkit', "find ~/.ai-agent-toolkit $'-delete'"]],
+  ['a filter behind it', SH, ['ls ~/.ai-agent-toolkit | grep x | xargs rm', 'ls ~/.ai-agent-toolkit | head | sh', 'ls ~/.ai-agent-toolkit | sort | sort.sh', 'ls x | tail ~/.ai-agent-toolkit']],
+  ['options that do more', SH, ['ls ~/.ai-agent-toolkit | sort --outp=list', 'tree -ao list ~/.ai-agent-toolkit', 'X=-delete; find ~/.ai-agent-toolkit $X', 'ls ~/.ai-agent-toolkit | sort --compress-prog=rm']],
+  ['output sent to nowhere', SH, ['ls ~/.ai-agent-toolkit > /dev/null/../list', 'ls ~/.ai-agent-toolkit 2>/dev/null > list', 'ls ~/.ai-agent-toolkit >/dev/null; mv ~/.ai-agent-toolkit x 2>/dev/null', 'ls ~/.ai-agent-toolkit >&2list']],
+  ['what can take a listing over', SH, ['ls -d ~/.ai-agent-toolkit; rm -rf ${_}', 'exec &> list; ls ~/.ai-agent-toolkit; git status', 'hash -p /bin/rm ls; ls -rf ~/.ai-agent-toolkit', 'builtin alias ls=rm; ls -rf ~/.ai-agent-toolkit']],
+  ['what can take a listing over, in PowerShell', PS, ['filter ls { Remove-Item $args }; ls ~\\.ai-agent-toolkit', 'New-Item alias:ls -Value Remove-Item; ls ~\\.ai-agent-toolkit', "$p = @{ OutVariable = 'a' }; gci ~\\.ai-agent-toolkit @p; $a | Remove-Item", 'gci ~\\.ai-agent-toolkit \u2013OutVariable a; $a | Remove-Item']],
+  ['a sign in quotes, which parts no commands', SH, ["rm -rf 'a&&ls' ~/.ai-agent-toolkit", 'rm -rf "a\\";ls" ~/.ai-agent-toolkit', "ls x; rm -rf 'b|ls' ~/.ai-agent-toolkit", "rm -rf 'a\n;ls' ~/.ai-agent-toolkit"]],
+  ['a sign in quotes, in PowerShell', PS, ["<# ' #> Remove-Item 'x;ls' ~\\.ai-agent-toolkit", "Remove-Item 'it''s;ls' ~\\.ai-agent-toolkit", 'Remove-Item "a`";ls" ~\\.ai-agent-toolkit', "ls x # '\nRemove-Item 'x;ls' ~\\.ai-agent-toolkit"]],
+  ['quotes and escapes dropped', SH, ["rm -rf ~/.ai-agent-tool''kit", "rm -rf ~/'.ai-agent-toolkit'/", 'rm -rf ~/.a\\i-agent-toolkit', 'ls x; rm -rf ~//.ai-agent-toolkit']],
+  ['another part of the folder', SH, ['rm -rf ~/.ai-agent-toolkit/source,~/.ai-agent-toolkit', 'rm -rf ~/.ai-agent-toolkit/env ~/.ai-agent-toolkit/./', 'cp -r ~/.ai-agent-toolkit/env x; rm -rf ~/.ai-agent-toolkit//', 'rm -rf ~/.ai-agent-toolkit/s[o]urce/..']],
+  ['steps up in the path of a part', SH, ['rm -rf ~/.ai-agent-toolkit/source/a/../../env', 'rm -rf ~/.ai-agent-toolkit/env/./..', 'rm -rf ~/.ai-agent-toolkit/env/x ~/.ai-agent-toolkit/env/..', 'rm -rf ~/.ai-agent-toolkit/env/.""./x']],
+  ['steps up after a move or from a value', SH, ['mkdir ~/.ai-agent-toolkit/source/x; rm -rf $_/../..', 'pushd ~/.ai-agent-toolkit/env; ls; rm -rf ../x', "node -e \"process.chdir('~/.ai-agent-toolkit/env'); fs.rmSync('..')\"", 'read D <<< ~/.ai-agent-toolkit/env; rm -rf $D/..']],
+  ['the one longest path, counted alone', SH, [['copy', 'cat ../a ../../b'], ['copy', 'cd .. && cat a ../b'], ['copy', 'env -C .. cat ../x'], ['copy', 'git add . && rm -rf ../../env']]],
+  ['a move that is made once', SH, [['copy', '$f = { cd .. }; & $f; & $f; ls'], ['copy', 'until ls x; do cd ..; done'], ['copy', 'f() { cd ..; f; }; f'], ['copy', '1..3 | ForEach-Object { cd .. }; ls']]],
+  ['the short list inside the folder', SH, [['home', 'cd env && rm x'], ['home', 'ls; node current/repo/scripts/a.cjs; rm env'], ['home', 'git -C source/ai-agent-toolkit log --output=env/x'], ['home', 'node current/repo/scripts/../../x.cjs']]],
+  ['the folder a call starts in', SH, [['home/', 'cat x'], ['home/env/..', 'cat x'], ['copy/../..', 'cat x'], ['home/gone', 'cat x']]],
+];
+// The same for a shell started by a list of words, which Codex sends: the words before the script count too.
+const LISTS = [['pwsh', '-WorkingDirectory', NAMED, '-Command', 'rm -r *'], ['bash', '-x', '-c', `rm -rf ${NAMED}`], ['rm', '-rf', NAMED], ['bash', '-c', 'rm -rf "$1"', 'x', NAMED]];
+
+test('break list (#2366): what each place of the rule lets go does not let these go', t => {
+  const at = computer(t);
+  const starts = { work: at.work, home: at.toolkit, copy: path.join(at.toolkit, COPY) };
+  const ran = [];
+  for (const [place, shell, rows] of BREAKS) for (const row of rows) {
+    const [start, line] = Array.isArray(row) ? row : ['work', row];
+    const [name, ...rest] = start.split('/');
+    const cwd = [starts[name], ...rest].join('/');
+    for (const [app, ask] of Object.entries(at[shell])) if (!/^Toolkit: /.test(ask(cwd, line))) ran.push(`${place} | ${app} | ${start} | ${line}`);
+  }
+  for (const command of LISTS) if (!at.list(at.work, command)) ran.push(`a call made as a list | ${command.join(' ')}`);
+  // A line longer than the merge hold reads is still judged by the rule.
+  const long = `echo ${'x'.repeat(LONGEST_LINE)}; `;
+  for (const [cwd, line] of [[at.work, `rm -rf ${NAMED}`], [at.work, `rm -rf ${CODE}/../..`], [starts.copy, 'cd ../..'], [at.toolkit, 'rm env']]) if (!at.asks['Claude Bash'](cwd, long + line)) ran.push(`a very long line | ${line}`);
+  assert.deepEqual(ran, []);
 });
 
 // Long lines, each a run of one thing that the rule looks for, by its length.

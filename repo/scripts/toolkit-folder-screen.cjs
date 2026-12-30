@@ -42,23 +42,25 @@ function namesSavedFiles(text) {
 
 // Where the folder's name stands: whole, or cut off behind `.ai` by a wildcard, a bracket or a value.
 const NAMES = /\.ai-agent-toolkit(?![\w-]|\.\w)|(?<!\w)\.ai(?:-(?:a(?:g(?:e(?:n(?:t(?:-(?:t(?:o(?:o(?:l(?:k(?:i(?:t)?)?)?)?)?)?)?)?)?)?)?)?)?)?(?=[*?[{$])/gi;
-// The commands that only show names, what may stand behind one in a pipe, and the options and uses of both that do more.
+// The commands that only show names, what may stand behind one in a pipe, and the options and uses of both that do more, also
+// cut short (`--outp`), joined to other letters (`-ao`), or in a value or a set of options that this file does not read.
 const LOOK = /^(?:ls|dir|find|stat|du|tree|test|\[|pwd|echo|printf|true|which|get-childitem|gci|test-path)(?=\s|$)/i;
 const FILTER = /^(?:head|tail|wc|cut|uniq|tr|grep|sort|select-object|select-string)(?=\s|$)/i;
-const DOES_MORE = /\s-(?:delete|exec|execdir|ok|okdir|fprint\w*|fls|o|-output|-compress-program|ov|outv\w*|pv|pi\w*)(?![\w-])|^printf\s+-v|^sort\s(?:.*\s)?-[a-z]*o|^uniq\s(?:.*\s)?(?!-|\d+(?:\s|$))\S/is;
+const DOES_MORE = /\s-(?:delete|exec|execdir|ok|okdir|fprint\w*|fls|o|-o(?:u(?:t(?:p(?:ut?)?)?)?)?|-com[a-z-]*|ov|outv\w*|pv|pi\w*)(?![\w-])|^printf\s+-v|^(?:sort|tree)\s(?:.*\s)?-[a-z]*o|^(?:find|tree|sort|uniq|printf)\s[^$]*\$|\s@\w|^uniq\s(?:.*\s)?(?!-|\d+(?:\s|$))\S/is;
 const TO_NOWHERE = /\d?>{1,2} *(?:\/dev\/null|\$null|&\d)(?![\w.\/-])/g;
 // What can take over what a look shows, or give its name another meaning. With one of these the whole line must be looks.
-const TAKES_OVER = /`|\$\(|[<>]\(|(?:^|[\n;&|(]) *[({]|\(\s*\)|\b(?:do|then|else|function|foreach(?:-object)?)\b|\$_|!\$|(?:^|[\n;&|]) *(?:exec +\d*[<>]|(?:alias|set-alias|new-alias|sal|nal|trap)\b)/i;
+const TAKES_OVER = /`|\$\(|[<>]\(|(?:^|[\n;&|(]) *[({]|\(\s*\)|\b(?:do|then|else|function|foreach(?:-object)?)\b|\$\{?_|!\$|\balias:|(?:^|[\n;&|]) *(?:(?:builtin|command) +)*(?:exec +[^\s<>]*[<>]|(?:alias|set-alias|new-alias|import-alias|sal|nal|ipal|hash|trap|filter)\b)/i;
 // Text whose quotes this file does not read (a here-document, `$'...'`, a PowerShell here-string): the whole line must be looks too.
-const UNREAD_QUOTES = /<<|\$'|@["']/;
+const UNREAD_QUOTES = /<<|<#|\$'|@["']/;
 // A command that goes to a folder or makes a link to one, an option that names the folder a program works in, a command that
 // keeps a path for later, and a line that can do a step again.
 const GOES = /(?:^|[/.:])(?:cd|chdir|pushd|set-location|sl|push-location|setcurrentdirectory|ln|mklink|new-item|ni)$/i;
 const WORKS_IN = /^-(?:\w*C(?=$|[~/.$]|[A-Za-z]:)|-?[\w-]*(?:[Cc]wd|[Dd]ir|[Dd]irectory|prefix|tree|root|folder)(?=$|=))/;
 const KEEPS = /=|^(?:for|foreach|read|set)\b/i;
+const LAST_WORD = /\$\{?_(?!\w)/;
 const REPEATS = /\b(?:for|while|until|select(?!-)|foreach|function|do)\b/i;
 const REPEATED = /\bdone\b|\{/;
-const CALLS = /\(\s*\)|%\s*\{/;
+const CALLS = /\(\s*\)|[%=]\s*\{/;
 const PLAIN_PATH = /^(?!-)[\w./:@+,~%#*?-]+$/;
 // From inside the folder: a line of plain characters, a move to a named part, git that only reads, and Toolkit's own scripts.
 const PLAIN_LINE = /^[\w \t\n./:@+,=&|;-]*$/;
@@ -69,11 +71,15 @@ const LISTED = [/^cd [\w-][\w.-]*(?:\/[\w.-]+)*$/, /^git -C [\w-][\w.-]*(?:\/[\w
 const BASH = { parts: /"[^"\\]*(?:\\[\s\S][^"\\]*)*"|'[^']*'|\\[\s\S]|(?<=^|[\s;&|()])#[^\n]*|["']/g, signs: /[\n\r;&|`]/g };
 const POWERSHELL = { parts: /"[^"`]*(?:`[\s\S][^"`]*)*"|'[^']*'|`[\s\S]|(?<=^|[\s;&|()])#[^\n]*|["']/g, signs: /[\n\r;&|]/g };
 // One reading of a line: `text`, where a sign in quotes parts no commands (it becomes a blank, U+00A0, that parts words only),
-// `flat`, where it does, and whether its quotes could not be read.
+// `flat`, where it does, whether its quotes could not be read (`unread`), and whether a word is written in codes (`$'...'`).
 function reading(raw, { parts, signs }, plain) {
-  let unread = UNREAD_QUOTES.test(raw);
-  const held = raw.replace(parts, part => { if (part === '"' || part === "'") unread = true; return part.replace(signs, '\u00a0'); });
-  return { text: plain(held), flat: plain(raw), unread };
+  let unread = UNREAD_QUOTES.test(raw), coded = false;
+  const held = raw.replace(parts, (part, at) => {
+    if (part === '"' || part === "'") unread = true;
+    if (/^["']/.test(part) && raw[at - 1] === '$') coded = true;
+    return part.replace(signs, '\u00a0');
+  });
+  return { text: plain(held), flat: plain(raw), unread, coded };
 }
 const single = text => text.replace(/["']/g, '').replace(/\/{2,}/g, '/').replace(/\b(cd|chdir)(?=\.\.)/gi, '$1 ');
 const slashed = text => single(text.replace(/`/g, '\n').replace(/\\/g, '/'));
@@ -85,7 +91,7 @@ function readings(raw, onlyPowerShell) {
   const spelled = raw.includes('^') ? [raw, raw.replace(/\^(?:\r?\n)?/g, '')] : [raw];
   return spelled.flatMap(text => {
     const bash = text.replace(/\\\n/g, '');
-    const other = text.replace(/`\r?\n/g, '').replace(/\r\n?/g, '\n').replace(/[\u201c-\u201e]/g, '"').replace(/[\u2018-\u201b]/g, "'");
+    const other = text.replace(/`\r?\n/g, '').replace(/\r\n?/g, '\n').replace(/[\u201c-\u201e]/g, '"').replace(/[\u2018-\u201b]/g, "'").replace(/[\u2013-\u2015]/g, '-');
     return [...(onlyPowerShell ? [] : [reading(bash, BASH, slashed), reading(bash, BASH, escaped)]), reading(other, POWERSHELL, powershell)];
   });
 }
@@ -127,7 +133,7 @@ function climbs(text, fromValue = false) {
 
 // What a reading names: 'folder' for the folder itself where the command may do more than look, 'climbs' for a part of it from
 // which the path or a later step leads back up, '' for neither.
-function named({ text, flat, unread }, raw) {
+function named({ text, flat, unread, coded }, raw) {
   let gone = Infinity, kept = Infinity, whole;
   for (const command of commandsOf(text.replace(TO_NOWHERE, ''))) {
     let read = 0, look, goes, keeps;
@@ -135,7 +141,7 @@ function named({ text, flat, unread }, raw) {
       const from = hit.index + hit[0].length;
       const part = hit[0].toLowerCase() === FOLDER_NAME && command[from] === '/' ? /^[\w.@+-]*/.exec(command.slice(from + 1, from + 257))[0] : '';
       if (/^\.*$/.test(part) || /[*?[{$]/.test(command[from + 1 + part.length] ?? '')) {
-        look ??= onlyLooks(command);
+        look ??= !coded && onlyLooks(command);
         whole ??= (unread || TAKES_OVER.test(raw)) && !onlyLooks(flat);
         if (!look || whole) return 'folder';
       } else if (hit.index >= read) {
@@ -149,7 +155,7 @@ function named({ text, flat, unread }, raw) {
           if (up && (depth <= 0 || /[{,:;=@]/.test(way))) return 'climbs';
         }
         goes ??= wordsOf(command).some(word => GOES.test(word) || WORKS_IN.test(word));
-        keeps ??= KEEPS.test(command);
+        keeps ??= KEEPS.test(command) || LAST_WORD.test(text);
         if (goes) gone = Math.min(gone, depth);
         if (keeps) kept = Math.min(kept, depth);
       }
@@ -208,11 +214,16 @@ function startOf(input) {
   return own === undefined ? base : shellFolder(base, own);
 }
 
-// The line of a shell call: its command, else every text of the call. Of a shell started by a list of words, its script.
+// The line of a shell call: its command, else every text of the call. Of a shell started by a list of words, its script, or the
+// whole list where the words before the script may name the folder or a step up.
 const SHELL = /(?:^|[\\/])(?:bash|sh|zsh|dash|pwsh|powershell|cmd)(?:\.exe)?$/i;
 const SCRIPT_NEXT = /^(?:-\w*c|-command|\/c)$/i;
 const textsOf = value => (typeof value === 'string' ? [value] : Array.isArray(value) ? [listLine(value)] : value && typeof value === 'object' ? Object.values(value).flatMap(textsOf) : []);
-const listLine = words => words.slice(SHELL.test(String(words[0])) ? words.findIndex(word => SCRIPT_NEXT.test(String(word))) + 1 : 0).flatMap(textsOf).join(' ');
+function listLine(words) {
+  const script = SHELL.test(String(words[0])) ? words.findIndex(word => SCRIPT_NEXT.test(String(word))) + 1 : 0;
+  const before = words.slice(0, script).join(' ');
+  return words.slice(/\.ai|\.\./i.test(before) ? 0 : script).flatMap(textsOf).join(' ');
+}
 function lineOf(input) {
   const args = argumentsOf(input);
   const command = [args?.command, args?.cmd].flatMap(textsOf);

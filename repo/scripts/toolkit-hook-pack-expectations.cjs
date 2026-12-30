@@ -158,7 +158,10 @@ const DECIDED_REL = 'repo/tests/hook-pack/decided';
 function addedDecisions(commit, root) {
   const folder = path.join(root, DECIDED_REL);
   const names = fs.existsSync(folder) ? fs.readdirSync(folder).filter(name => name.endsWith('.json')) : [];
-  return names.filter(name => spawnSync('git', ['-C', root, 'cat-file', '-e', `${commit}:${DECIDED_REL}/${name}`], { windowsHide: true }).status !== 0).map(name => ({ name, text: fs.readFileSync(path.join(folder, name), 'utf8') }));
+  const listed = spawnSync('git', ['-C', root, 'ls-tree', '-r', '--name-only', commit, '--', DECIDED_REL], { encoding: 'utf8', windowsHide: true });
+  if (listed.status !== 0) throw new Error(`Git could not list the owner decisions at ${commit}: ${String(listed.stderr || listed.error?.message || '').trim()}`);
+  const before = new Set(listed.stdout.split('\n').map(line => path.posix.basename(line.trim())));
+  return names.filter(name => !before.has(name)).map(name => ({ name, text: fs.readFileSync(path.join(folder, name), 'utf8') }));
 }
 // The rows that an owner decision takes out (`removed`) or lets run from now on (`runs`), from the files that a pull request
 // adds under repo/tests/hook-pack/decided: { explained, problems }. A row counts only when it changed as its list says: gone,
