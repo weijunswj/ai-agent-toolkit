@@ -5,7 +5,7 @@
 // is only ever read, never run. What it does not read is in the hold's Not covered list.
 
 const { CMD_RUNS, RUNNERS, commandWord, lastPart, runsProgram, spellingReadings, textsRun, valueFollows } = require('./toolkit-shell-call.cjs');
-const { unreadPlace } = require('./toolkit-shell-piped.cjs');
+const { SHELLS, givesInput, unreadPlace } = require('./toolkit-shell-piped.cjs');
 
 // A coding-agent host program: a word whose last path part is exactly claude, claude-code or codex,
 // with an optional @<version> and .exe, .cmd or .ps1 (C:/tools/codex.cmd, @openai/codex,
@@ -21,7 +21,11 @@ function hostProgram(word) {
 // The programs that only show or name what stands in a place, and a word the reader gives for a document or a substitution.
 const ONLY_READS = /^(?:cat|head|tail|ls|stat|file|wc|grep|cut|sort|tr|od|test|\[|readlink|realpath|echo|printf|cd|pushd|popd|pwd|true|:|__subst__)$/;
 const PATTERN_FIRST = /^(?:grep|sed|g?awk)$/; // reads its first word, or the one behind -e, as a pattern
-const READ_FILE = /(?:(?:\b(?:done|fi|esac)|[)}])[ \t]*<[ \t]*|\bxargs\b[^|;&\n]{0,200}?\s(?:-a[ \t]*|--arg-file[= ]))([^\s<>;|&()]+)/g;
+const READ_FILE = /(?:(?:\b(?:done|fi|esac)|[)}])(?:[ \t]*\d*<[ \t]*|[ \t]+)|\bxargs\b[^|;&\n]{0,200}?\s(?:-a[ \t]*|--arg-file[= ]))([^\s<>;|&()]+)/g;
+// A place is written plainly only as an argument the reader shows. Held by a value or a loop's list that a shell uses, or standing as the program
+// itself, a place that gives input is refused under its plain names too.
+const VALUE = /^(\w+)=(.*)$/s; const LOOP_LIST = /\b(?:for|select)[ \t]+(\w+)[ \t]+in[ \t]+([^;\n]*)/g;
+const RUNS_WORD = /^(?:\.|source|\$.*)$/; // a program that is no shell by name, and yet runs what it is given
 const SPREAD_SCRIPT = /(?:^|[\s;&|(])(?:\.|source|(?:ba|z|da|k)?sh)[ \t][^\n;|&]{0,200}\/(?:dev|proc)\/[^\s"'$]{0,200}\{/i;
 // Claude or Codex named as a word anywhere: what a text the readers cannot read in full is held for.
 const HOST_NAMED = /\b(?:claude|codex)\b/i;
@@ -173,11 +177,17 @@ class HostLaunches {
       const spread = /\/(?:dev|proc)\/[^\s"'$]{0,200}\{/i.test(one);
       if (spread && SPREAD_SCRIPT.test(one)) return true;
       place ||= [...one.matchAll(READ_FILE)].some(([, file]) => unreadPlace(file));
+      const shown = (commands || []).flatMap(({ words, allWords = words }) => allWords);
+      if ((commands || []).some(({ words: [program = ''] }) => RUNS_WORD.test(program) || SHELLS.test(program))) {
+        const held = new Set([...shown.map(word => VALUE.exec(word)).filter(Boolean), ...one.matchAll(LOOP_LIST)].filter(([, , value]) => value.replace(/["']/g, '').split(/\s+/).some(givesInput)).map(([, name]) => name));
+        place ||= held.size > 0 && [...one.matchAll(/\$\{?(\w+)/g)].some(([, name]) => held.has(name));
+      }
       for (const { words, allWords = words } of commands || []) {
+        place ||= givesInput(words[0] ?? '');
         const pattern = PATTERN_FIRST.test(words[0]) ? words.slice(1).find((word, at, rest) => rest[at - 1] === '-e' || (!word.startsWith('-') && !rest.some(one => /^-[ef]/.test(one)))) : undefined;
         place ||= allWords.some(word => (word !== pattern && unreadPlace(word, base)) || (spread && /^\/+(?:dev|proc)\//i.test(word)));
         if (/^(?:cd|pushd)$/.test(words[0]) && words[1]) { base = words[1].startsWith('/') ? words[1] : ''; place ||= /^\/+(?:proc|dev\/)|^(?:\.\.\/){3,}(?:proc|dev)(?:\/|$)/i.test(words[1]); }
-        const program = lastPart(words[0] ?? (allWords[0] === 'xargs' ? 'xargs' : ':'));
+        const program = lastPart(words[0] ?? (allWords.includes('xargs') ? 'xargs' : ':'));
         runs ||= !ONLY_READS.test(program);
       }
       if (place && runs) return true;

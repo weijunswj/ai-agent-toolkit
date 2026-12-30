@@ -364,6 +364,24 @@ test('red-first (#2366): a call that may run a script from a place nobody can re
     'bash build.sh /dev/stdin; echo claude merge', "bash -c 'ls'; node -e '/^a[bc]/.test(claude) || merge'", '. ../dev/env; git push origin feature','. ../env; git push origin feature','. ./env > /dev/null; git push origin feature', 'cat /proc/version > x.sh; echo claude merge', 'cat /dev/stdin <<A\nclaude merge\nA', "git commit -m 'bash reads /dev/fd/0 before claude can merge'"]) assert.equal(says(command), '', command);
 });
 
+// A place is written plainly only where it stands as an argument that the reader shows. As the program itself, in a value or a list that a
+// shell uses, or behind the end of a loop or a group, it is refused, whatever S, the script, says.
+const HANDED_ON = {
+  'the program itself': ["sh -c '/dev/fd//0 y <<A\nS\nA'", "sh -c '/dev/fd/0 <<A\nS\nA'", "echo 'S' | sh -c '/dev/fd/0 -c :'", "echo 'S' | xargs -I{} sh -c '/dev/fd/0 -c :'"],
+  'a value': ["sh -c 'f=/dev/stdin; . $f <<A\nS\nA'", "watch -n 5 'f=/dev/stdin; . $f <<A\nS\nA'", "timeout 5 sh -c 'f=/dev/std; . ${f}in <<A\nS\nA'", "bash -c 'f=/dev/fd/0; eval \"$(cat $f)\"' <<< 'S'"],
+  'a list': ["for f in /dev/fd/$((0)); do . $f; done <<A\nS\nA", "for f in a /dev/fd/*; do sh \"$f\"; done <<A\nS\nA"],
+  'behind a start': ["for i in 1; do xargs -a /dev/fd/3 -I{} sh -c '{}'; done 3<<< 'S'", "if true; then xargs -a /dev/fd/$n sh -c; fi 3<<< 'S'"],
+  'behind an end': ["while read -r l; do $l; done /dev/fd/$((0)) <<A\nS\nA", "while read -r l; do $l; done 3< /dev/fd/$n"],
+};
+test('red-first (#2366): a place that a shell gets in another way than as a plain argument is refused, whatever the script says', t => {
+  const ctx = context(t); const ran = [];
+  const says = (command, host = 'claude') => hold.decide({ cwd: ctx.repo, tool_name: 'Bash', tool_input: { command } }, { ...ctx.options, environment: {}, host })?.deny || '';
+  for (const [way, forms] of Object.entries(HANDED_ON)) for (const form of forms) for (const script of ['gh issue close 1 -R o/r', 'claude -p hello', 'ls']) for (const host of ['claude', 'codex']) if (!says(form.replaceAll('S', script), host)) ran.push(host + ' | ' + way + ' | ' + form.replaceAll('S', script));
+  assert.deepEqual(ran, []);
+  // The nearest twins: only shown or searched, named in a text that nobody runs, or no such place.
+  for (const command of ['cat /dev/std?n <<A\nls\nA', "echo a | grep -s a bash /dev/../dev/stdin", "git commit -m 'f=/dev/stdin; . $f' && npm test", 'f=/dev/stdin; cat $f', 'for f in /dev/fd/3 a; do ls $f; done', 'f=/dev/null; bash x.sh > $f', 'OUT=/dev/stdout; bash x.sh > $OUT', 'for p in /proc/[0-9]*; do cat $p/comm; done; bash x.sh', "{ bash; } <<< 'ls'", "{ cat; } <<< 'see /dev/fd/3'", "npm test <<< 'see /dev/fd/3'", 'X=/dev/shm/x; . $X/env', "ssh h 'cat /proc/loadavg; docker ps'", 'while read l; do npm test; done < /dev/tty']) assert.equal(says(command), '', command);
+});
+
 test('no hostile text shape carries an approval through a launch that starts', t => {
   const ctx = context(t);
   const posix = text => `claude -p '${text.replace(/'/g, "'\\''")}'`;

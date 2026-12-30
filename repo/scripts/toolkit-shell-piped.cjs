@@ -35,6 +35,8 @@ function unreadPlace(word, base = '') {
   for (const step of file.split('/')) { if (step === '..') { deep -= 1; if (deep <= 0) return true; } else if (step && step !== '.') deep += 1; }
   return UNREAD_PLACE.test(path.posix.normalize(file)) && !KNOWN_PLACE.test(file);
 }
+// Whether a place gives input under any name, the plain ones too: for where a place stands that is no plain argument.
+const givesInput = word => unreadPlace(word) || /^\/dev\/(?:std(?:in)?|fd(?:\/0)?\/?)$/i.test(path.posix.normalize(word));
 const readsInput = word => /^(?:-.*|\+[A-Za-z]+)$/.test(word) || inputFile(word);
 // What names it to bash, after which every word is an argument of the script: -s, or the file of an input.
 const saysInput = word => /^-[A-Za-z]*s[A-Za-z]*$/.test(word) || inputFile(word);
@@ -220,4 +222,4 @@ function* textsRun(texts, shell, read, { waits = false, inBash = false } = {}) {
   }
 }
 
-module.exports = Object.freeze({ REDIRECTION, SHELLS, TAKES_FILE, expressionWords, givenTexts, inOrder, lastPart, ownGroups, pipedScripts, readsStdin, redirectsLast, textsRun, unreadPlace, withoutRedirects, writesInto, writtenFiles });
+module.exports = Object.freeze({ REDIRECTION, SHELLS, TAKES_FILE, expressionWords, givenTexts, givesInput, inOrder, lastPart, ownGroups, pipedScripts, readsStdin, redirectsLast, textsRun, unreadPlace, withoutRedirects, writesInto, writtenFiles });
