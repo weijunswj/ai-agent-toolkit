@@ -17,6 +17,7 @@ const FIX = Object.freeze({
   comment: 'write the comment with //',
   escape: 'write it without the escape',
   line: 'write it on a line of its own that ends with a semicolon, and end the line before it with one too',
+  bare: 'call it by its name alone, without ?. or brackets around it (cp.fork(file);), on a line of its own that ends with a semicolon, and end the line before it with one too',
   setting: 'set it with = on the object it belongs to (options.execArgv = ...;), on a line of its own that ends with a semicolon, and end the line before it with one too',
   folder: 'name the file itself (./index.js)',
   resolve: 'name the file with path.join(__dirname, ...) in its place',
@@ -72,6 +73,9 @@ function differencesOf(reader, rel, text) {
   const firstOf = node => node.source ?? node.arguments[0];
   const unseen = node => `the hook graph does not see ${shown(node)}, which Node runs`;
   const shown = node => text.slice(node.start, Math.min(node.end, node.start + 60));
+  // The graph knows a call by the bracket right behind its name, so one behind `?.`, or with its name in brackets, stays unseen
+  // on a line of its own too.
+  const plainer = ({ optional, callee }) => (callee && (optional || callee.optional || tokens.find(({ start }) => start >= callee.end).type.label === ')') ? FIX.bare : FIX.line);
 
   // Each quoted text, template and pattern starts at the same place, so what stands between them is read alike too.
   function quoted() {
@@ -104,7 +108,7 @@ function differencesOf(reader, rel, text) {
       if (spec === null || !(/^\.\.?(?:\/|$)/.test(spec) || path.isAbsolute(spec))) return false;
       const target = path.relative(reader.root, path.resolve(reader.root, path.dirname(rel), spec)).split(path.sep).join('/');
       return !known.some(file => file === target || SCRIPT_EXTENSIONS.some(ext => file === target + ext)) && !edges.unresolved.some(problem => problem.includes(`('${spec}') `));
-    }).map(node => finding(node.start, unseen(node), calledName(node) === 'resolve' ? FIX.resolve : /^\.\.?$/.test(textOf(firstOf(node))) ? FIX.folder : FIX.line));
+    }).map(node => finding(node.start, unseen(node), calledName(node) === 'resolve' ? FIX.resolve : /^\.\.?$/.test(textOf(firstOf(node))) ? FIX.folder : plainer(node)));
   }
   // Each load, fork, Worker and preload setting whose path is not a plain text is seen: with a path of its own put in that place, the
   // graph follows it.
@@ -129,7 +133,7 @@ function differencesOf(reader, rel, text) {
     }
     const made = calls(MAKER);
     if (made.length > edges.unresolved.filter(problem => problem.startsWith(`${MAKER}(`)).length) missed.push(...made.map(node => ({ node })));
-    return missed.map(({ node }) => finding(node.start, unseen(node), /^(?:Property|Assign)/.test(node.type) ? FIX.setting : node.type === 'NewExpression' ? FIX.worker : FIX.line));
+    return missed.map(({ node }) => finding(node.start, unseen(node), /^(?:Property|Assign)/.test(node.type) ? FIX.setting : node.type === 'NewExpression' ? FIX.worker : plainer(node)));
   }
   // fork or Worker as a value: the graph takes a name between commas, or before a colon or a brace, for one that a key or a pattern
   // gives. With || 0 behind each branch of a condition and each later argument or item of a list, it finds no more of them.
@@ -196,7 +200,7 @@ function differencesOf(reader, rel, text) {
       if (parts.includes(null)) return false;
       const target = path.relative(reader.root, path.resolve(reader.root, path.dirname(rel), ...parts)).split(path.sep).join('/');
       return !SCRIPT_EXTENSIONS.includes(path.extname(target)) && reader.isFile(target) && !known.includes(target);
-    }).map(node => finding(node.start, unseen(node), FIX.line));
+    }).map(node => finding(node.start, unseen(node), plainer(node)));
   }
   // The graph's answer does not hang on how the script ends, or on a text that is spelt like a mark: with a semicolon behind the
   // last word, and with a space behind such a text, it gives the same.

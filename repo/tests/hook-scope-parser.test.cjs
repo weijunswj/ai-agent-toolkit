@@ -51,6 +51,7 @@ const UNREAD = /the parser cannot read this script/;
 const COMMENT = /write the comment with/;
 const ESCAPE = /spells a plain character with an escape/;
 const UNSEEN = /the hook graph does not see/;
+const BARE = /which Node runs; call it by its name alone, without \?\. or brackets around it \(cp\.fork\(file\);\), on a line of its own/;
 const LETTERS = /the hook graph takes the letters of/;
 const WORKER = /which Node runs; give the module a name of its own on the line before \(const threads = \.\.\.;\) and start it with new threads\.Worker/;
 const SETTING = /which Node runs; set it with = on the object it belongs to/;
@@ -159,12 +160,19 @@ const FORMS = [
   // A private name that holds a start (165).
   ...['this.#Worker', 'A.#Worker', '(this.#Worker)', 'this.pool.#Worker'].map(name => ['165', `a Worker started by new ${name}(...)`, WORKER, `class A { static #Worker = Job; go() { new ${name}(${HERE}); } }`, `const threads = ${THREADS};\nnew threads.Worker(${HERE});`, `class A { #Worker; go() { return ${name}; } }`]),
   ['165', 'the same in a field of another name', WORKER, `const threads = ${THREADS}; class A { #Pool = threads.Worker; go() { new this.#Pool(${HERE}); } }`, `const threads = ${THREADS}; class A { go() { new threads.Worker(${HERE}); } }`, `const threads = ${THREADS}; class A { #Pool = threads.Pool; go() { new this.#Pool(${HERE}); } }`],
-  ['165', 'a private fork behind ?.', UNSEEN, `class A { #fork; go() { this.#fork?.(${HERE}); } }`, `class A { #fork; go() { this.#fork(${HERE}); } }`, 'class A { #fork; go() { this.#fork?.stop(name); } }'],
+  ['165', 'a private fork behind ?.', BARE, `class A { #fork; go() { this.#fork?.(${HERE}); } }`, `class A { #fork; go() { this.#fork(${HERE}); } }`, 'class A { #fork; go() { this.#fork?.stop(name); } }'],
   // fork or Worker as a value where the graph takes its name for one that a key or a pattern gives (166).
   ...['cp.fork', 'cp?.fork', 'b && cp.fork', 'b ?? cp.fork', '() => cp.fork', 'b ? null : cp.fork', 'b ? cp.fork : null', 'x = cp.fork', "require('node:child_process').fork", 'cp.fork // one\n'].map(value => ['166', `fork picked by a ? ${value} : null`, VALUE, `${CP} const go = a ? ${value} : null;`, `${CP} if (a) cp.fork(${HERE});`, `${CP} const go = a ? ${value.replaceAll('fork', 'exec')} : null;`]),
   ...['go(a ? fork : null);', 'const all = [a ? fork : null];', 'const o = { go: a ? fork : null };', 'const f = () => (a\n  ? fork\n  : null);', 'switch (b) { case 1: x = a ? fork : null; }', '(a ? fork : null)(name);', 'const o = { go: a ? null : fork };', 'go(a ? null : fork, name);', 'go(name, fork, b);', 'const all = [name, fork, b];'].map(source => ['166', `the same in ${source}`, VALUE, `${FORK} ${source}`, `${FORK} if (a) fork(${HERE});`, `${FORK} ${source.replace('fork', 'spawn')}`]),
   ['166', 'fork under another name', VALUE, "const { fork: run } = require('node:child_process'); const go = a ? run : null;", `${FORK} if (a) fork(${HERE});`, "const { exec: run } = require('node:child_process'); const go = a ? run : null;"],
   ['166', 'a Worker picked by a condition', VALUE, `const threads = ${THREADS}; const Go = a ? threads.Worker : null; new Go(name);`, `const threads = ${THREADS}; if (a) new threads.Worker(${HERE});`, `const threads = ${THREADS}; const id = a ? threads.threadId : null;`],
+  // A call that stays unseen on a line of its own, so the advice is to call it by its name alone (173). Each stands on such a line.
+  ...[['cp.fork?.', 'cp.fork'], ['cp?.fork?.', 'cp?.fork'], ['(cp.fork)?.', 'cp.fork'], ['(cp.fork)', 'cp.fork'], ['(cp\n  .fork )\n', 'cp.fork']].map(([start, bare]) => ['173', `a start by ${start}(...)`, BARE, `${CP}\n${start}(${HERE});`, `${CP}\n${bare}(${HERE});`, `${CP}\n${start.replace('fork', 'exec')}(name);`]),
+  ['173', 'a start by fork?.(...)', BARE, `${FORK}\nfork?.(${HERE});`, `${FORK}\nfork(${HERE});`, `${FORK}\nstop?.(name);`],
+  ['173', 'the same behind a text that hides it too', BARE, `${FORK} x = 'function'\nfork?.(${HERE})`, `${FORK} x = 'function';\nfork(${HERE});`, `${FORK} x = 'function'\nstop?.(name)`],
+  ['173', 'a load by require?.(...)', BARE, 'require?.(name);', 'require(name);', 'o.require?.name;'],
+  ['173', 'createRequire?.(...)', BARE, `${MODULE}\nM.createRequire?.(__filename)('./t.cjs');`, `${MODULE}\nM.createRequire(__filename)('./t.cjs');`, `${MODULE}\nM.isBuiltin?.('fs');`],
+  ['173', 'a data file by path?.join(...)', BARE, "path?.join(__dirname, 't.json');", "path.join(__dirname, 't.json');", "o?.join(__dirname, 't.json');"],
   // The parts that no test held (167).
   ['L5', 'a variable named yield, raised and divided', SLASH, `var yield = 4; yield++ / 2; ${LOAD}; a / 1`, `var yield = 4; const whole = yield++;\nwhole / 2; ${LOAD}; a / 1`, `var yields = 4; yields++ / 2; ${LOAD}; a / 1`],
 ];
@@ -359,6 +367,26 @@ test('break list: beside each thing the comparison lets through, what is not tha
     const { loads, unresolved, unresolvedSpawns } = edgesOf(reader, rel, source);
     assert.ok(loads.includes(HIDDEN) || unresolved.length + unresolvedSpawns.length, `${place}: ${source}`);
     assert.equal(named, '', `${place}: ${source}`);
+  }
+});
+
+// The break list of the advice for a call the graph does not see (173): [the script, what names each call in it, in
+// order]. Whichever advice a call gets, none goes unnamed.
+const LINE = /which Node runs; write it on a line of its own/;
+test('break list: each unseen call is still named, with the advice that ends it', () => {
+  for (const [source, ...by] of [
+    ["x = '.'\npath?.join(__dirname, 't.json')", BARE],
+    [`${FORK} fork?.(${HERE}); x = 'function'\nfork(${HERE});`, BARE, LINE],
+    ['require?.(require?.(name));', BARE, BARE],
+    [`${FORK} fork?.(`, UNREAD],
+    [`${FORK} x = 'function'\nfork /* ) */ (${HERE})`, LINE],
+    [`${FORK} (fork /* one */)(${HERE}); x = 'function'\nfork(${HERE})`, BARE, LINE],
+    [`${CP} go(((cp.fork))(${HERE}));`, BARE],
+    [`${CP} (cp.fork)(`, UNREAD],
+  ]) {
+    const named = differencesOf(chain(source), FORM, source).map(worded);
+    assert.equal(named.length, by.length, `${source}\n${named.join('\n')}`);
+    named.forEach((said, n) => assert.match(said, by[n], source));
   }
 });
 
