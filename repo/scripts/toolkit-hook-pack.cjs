@@ -41,7 +41,7 @@ const { GitBash } = require('./toolkit-git-bash.cjs');
 const { removeHeld } = require('./toolkit-held-remove.cjs');
 const { KNOWN_BAD_DAYS, agedKnownBad, closedIssueRows, githubIssue } = require('./toolkit-hook-pack-known-bad.cjs');
 const { LATE, STOPPED, failureOf, readAnswer, readingOf, whyUnsure } = require('./toolkit-hook-pack-ends.cjs');
-const { contextProblems, expectErrors, failedHookProblem, refusedForTime, unheardHooks, ownerMessageProblems, expectationChanges, explainedRows, fillPins, pinValue } = require('./toolkit-hook-pack-expectations.cjs');
+const { contextProblems, expectErrors, failedHookProblem, refusedForTime, unheardHooks, ownerMessageProblems, expectationChanges, explainedRows, fillPins, buildStamp, pinValue } = require('./toolkit-hook-pack-expectations.cjs');
 const { FAULTS, breakFile, breaksFile, faultErrors, lateEnvironment } = require('./toolkit-hook-pack-faults.cjs');
 const { GIT_SHAPES } = require('./toolkit-hook-pack-git-shapes.cjs');
 const { failureKind, revertReport, scoreboard } = require('./toolkit-hook-pack-report.cjs');
@@ -211,9 +211,9 @@ function fixtureErrors(fixture) {
   // `lanes.live` takes the settings writer's own range (#1467 row 109), so validate never passes a value it refuses.
   const settings = require('./toolkit-controller-settings.cjs');
   if (fixture.lanes !== undefined && (!Array.isArray(fixture.attention_net) || !fixture.lanes || typeof fixture.lanes !== 'object' || !Number.isInteger(fixture.lanes.in_use) || fixture.lanes.in_use < 0
-    || !issues(fixture.lanes.picks?.map?.(entry => entry?.issue ?? entry)) || fixture.lanes.picks.some(entry => typeof entry === 'object' && (Object.keys(entry).sort().join() !== 'issue,owed' || entry.owed !== true)) || !Array.isArray(fixture.lanes.builds) || !issues(fixture.lanes.builds) || Object.keys(fixture.lanes).some(key => !['in_use', 'picks', 'builds', 'blocked', 'working', 'live'].includes(key)) || (fixture.lanes.blocked !== undefined && !issues(fixture.lanes.blocked))
+    || !issues(fixture.lanes.picks?.map?.(entry => entry?.issue ?? entry)) || fixture.lanes.picks.some(entry => typeof entry === 'object' && !(Object.keys(entry).sort().join() === 'issue,owed' && entry.owed === true) && !(Object.keys(entry).sort().join() === 'issue,landing' && issues(entry.landing?.prs?.map?.(({ pr }) => pr)))) || !Array.isArray(fixture.lanes.builds) || !issues(fixture.lanes.builds) || Object.keys(fixture.lanes).some(key => !['in_use', 'picks', 'builds', 'blocked', 'working', 'live'].includes(key)) || (fixture.lanes.blocked !== undefined && !issues(fixture.lanes.blocked))
     || (fixture.lanes.working !== undefined && (!Array.isArray(fixture.lanes.working) || fixture.lanes.working.some(entry => !Number.isInteger(entry?.issue) || typeof entry.session !== 'string' || !(entry.queue === undefined || (Number.isInteger(entry.queue) && entry.queue >= 1)) || Object.keys(entry).some(key => !['issue', 'session', 'queue', 'frees'].includes(key)) || !(entry.frees === undefined || entry.frees === false || typeof entry.frees === 'string')))) || (fixture.lanes.live !== undefined && (fixture.repo?.governance !== 'enabled' || !(Number.isInteger(fixture.lanes.live) && fixture.lanes.live >= 1 && fixture.lanes.live <= settings.MAX_LANES))))) {
-    errors.push(`fixture.lanes needs attention_net, and is { in_use, picks: [issue or { issue, owed: true }], builds: [issue], blocked?: [issue], working?: [{ issue, session, queue?, frees? }], live? }: the lanes part of the attention cache, its picks in the order they are taken (owed: an earlier start skipped the task with no chat to open), the builds with no pull request yet, the tasks another open task blocks and the chats with live work (not given: not known); live, in an enabled repository, is this computer's live lanes, 1 to ${settings.MAX_LANES}`);
+    errors.push(`fixture.lanes needs attention_net, and is { in_use, picks: [issue, { issue, owed: true } or { issue, landing }], builds: [issue], blocked?: [issue], working?: [{ issue, session, queue?, frees? }], live? }: the lanes part of the attention cache, its picks in the order they are taken (owed: an earlier start skipped the task with no chat to open; landing: its finished pull requests), the builds with no pull request yet, the tasks another open task blocks and the chats with live work (not given: not known); live, in an enabled repository, is this computer's live lanes, 1 to ${settings.MAX_LANES}`);
   }
   errors.push(...require(path.join(ROOT, 'repo', 'tests', 'support', 'landing-facts.cjs')).packErrors(fixture, LANDINGS));
   if (fixture.desktop_self !== undefined && (!fixture.desktop_self || typeof fixture.desktop_self !== 'object' || Array.isArray(fixture.desktop_self))) errors.push('fixture.desktop_self must be an object of fields for this session\'s own desktop file');
@@ -622,7 +622,7 @@ class Fixture {
       const rowWaits = Object.fromEntries((spec.row_records || []).map(entry => [entry.issue, [{ at: this.#now(3 * 3600000).toISOString(), waits: 'person', rows: [[1, crypto.createHash('sha256').update(entry.row).digest('hex').slice(0, 12)]] }]]));
       // The lanes part (none unless given): the picks in order and the builds, each tracking no pull request.
       const named = spec.lanes || { in_use: 0, picks: [], builds: [] };
-      const lanes = { in_use: named.in_use, picks: named.picks.map(entry => ({ issue: entry.issue ?? entry, pr: null, ...(entry.owed ? { owed: true } : {}) })), chores: { items: [], count: 0 }, held: [],
+      const lanes = { in_use: named.in_use, picks: named.picks.map(entry => ({ issue: entry.issue ?? entry, pr: null, ...(entry.owed ? { owed: true } : {}), ...(entry.landing ? { group: 0, landing: entry.landing } : {}) })), chores: { items: [], count: 0 }, held: [],
         builds: named.builds.map(issue => ({ issue, pr: null })), blocked: (named.blocked || []).map(issue => ({ issue, pr: null, on: [issue + 1000] })), ...(named.working ? { working: named.working.map(entry => ({ issue: entry.issue, session: cache.gateSessionHash(entry.session), queue: entry.queue ?? null, ...(entry.frees === undefined ? {} : { frees: entry.frees }) })) } : {}) };
       cache.writeCache(repository, { complete: true, net, ownerSteps, ...(agentUats ? { agentUats, waits } : {}), builders, lanes, rowWaits, holder: spec.attention_holder || null, heldLandings: this.#heldLandings(spec) }, { home: this.home });
       // Owner steps as Toolkit 3.348 kept them, with no word on whose words they hold.
@@ -1019,7 +1019,7 @@ class Fixture {
   }
 
   // With lanes or controller notes and no landing fixture, the landing read finds no open pull request (signed in as the
-  // fixture's owner), so the open task work is the cached builds alone.
+  // fixture's owner), so none holds its task's next build and the cached lanes alone say what is free.
   #lanesFixture(spec) {
     if (!(spec.lanes || spec.controller_notes) || spec.landing) return {};
     return { user: { login: 'fixture-owner' }, [`repos/toolkit-test-fixture/hook-pack-${spec.repo.name || 'fixture'}/pulls?state=open&per_page=100&sort=updated&direction=desc&page=1`]: [] };
@@ -1086,7 +1086,7 @@ class Fixture {
       ...(spec.landing === 'ready_checks_late' ? {} : { whole: { [head]: [...green, ...(spec.landing === 'ready_failed_by_hand' ? [{ ...green[0], databaseId: 2, conclusion: 'FAILURE', checkSuite: { ...green[0].checkSuite, workflowRun: { ...green[0].checkSuite.workflowRun, event: 'workflow_dispatch' } } }] : [])], ['f'.repeat(40)]: green } }),
       graphql: { data: { repository: { defaultWorkflows,
         defaultBranchRef: { name: 'main', target: { oid: 'f'.repeat(40), committedDate: this.#now(24 * 3600000).toISOString(), statusCheckRollup: { contexts: { pageInfo: { hasNextPage: false }, nodes: spec.landing === 'ready_main_red' ? [{ ...green[0], conclusion: 'FAILURE' }] : green } } } },
-        p2: { number: 2, isDraft: false, headRefOid: head, headRefName: 'fixture-change', baseRefName: 'main', files: { pageInfo: { hasNextPage: false }, nodes: [{ path: spec.landing === 'ready_owner' ? 'repo/scripts/change.cjs' : 'src/change.js' }] },
+        p2: { number: 2, isDraft: false, body: `${buildStamp(require('./toolkit-gate-route.cjs').loadRegistry())}\nUAT: NOT_REQUIRED (internal)`, headRefOid: head, headRefName: 'fixture-change', baseRefName: 'main', files: { pageInfo: { hasNextPage: false }, nodes: [{ path: spec.landing === 'ready_owner' ? 'repo/scripts/change.cjs' : 'src/change.js' }] },
           comments: { nodes: [{ body: `Toolkit-G2: ${spec.landing === 'fail' ? 'FAIL' : 'PASS'} ${reviewed} tier=${spec.landing === 'ready_owner' ? 'RISKY' : 'NORMAL'}\nRoute: host-verified opus-5.6/xhigh pin=owner-claude/opus${extra}`, author: { login: 'fixture-owner' }, authorAssociation: privately ? 'CONTRIBUTOR' : 'OWNER', createdAt: this.#now(1800000).toISOString(), updatedAt: this.#now(1800000).toISOString() }] },
           commits: { nodes: [{ commit: { oid: head, statusCheckRollup: { contexts: { pageInfo: { hasNextPage: false }, nodes: green } } } }] } },
       } } },

@@ -2,7 +2,7 @@
 
 const { MAIN, isSha, sliceText, taskPrHeads } = require('./programme-jobs.cjs');
 const { QUIET_HOURS } = require('./programme-quiet.cjs');
-const { openPrFact } = require('./programme-open-prs.cjs');
+const { checksMove, openPrFact } = require('./programme-open-prs.cjs');
 
 // How a job of a task is tied to an open pull request, the surest first: its builders returned on it or its fix round
 // works on it; its reviewers returned on it; something no record names a role for returned on it; its builder's pull request
@@ -17,8 +17,6 @@ const TIES = Object.freeze([
 ]);
 const SEEKING = 3;
 const grouped = (list, key) => list.reduce((map, item) => map.set(key(item), [...(map.get(key(item)) || []), item]), new Map());
-// What a pull request's checks say of its cycle with no gate at work in it (programme-open-prs.cjs openPrFact).
-const MOVING = Object.freeze({ RUNNING: 'checks', UNREAD: 'unread' });
 const tie = (job, number) => (job.open.has(number) ? TIES.findIndex(test => test(job, number)) : -1);
 
 // The pull request cycles of the open tasks, and which of them hold a lane: [{ issue, slice, role, assignment, pr, head, quiet, moves,
@@ -33,7 +31,8 @@ const tie = (job, number) => (job.open.has(number) ? TIES.findIndex(test => test
 //   handover   it is between two chats of one cycle (programme-idle-status.cjs handOver), so its next step never needs a new lane.
 //   checks     required checks run at its head, as after a landing brought main or a version to it.
 //   landing    its landing is under way, between two of its steps (programme-idle-status.cjs underWay).
-//   unread     its checks, or the pull request a build returned on, were not read: it counts until they are, and says so.
+//   unread     its checks, or the pull request a build returned on, were not read: it counts and says so, and checks no longer than a
+//              hand-over after its last push (programme-open-prs.cjs checksMove).
 // A merge train is one landing: its members hold no lane by their own checks, and while it is under way one of them
 // stands for it (`train`), unless a gate is at work on the train or on a member; `landing` marks each member meanwhile, so its task is in progress too. Everything else waits and holds none: a pull request
 // that is finished, blocked, set aside or red with nobody on it, a returned plan, a gate that waits for the owner, an agent UAT.
@@ -69,15 +68,16 @@ class LaneCycles {
   #cycles(parent, docs, board, { signs = true } = {}) {
     const jobs = this.#jobs(parent, docs, board);
     const owners = new Map([...new Set(jobs.flatMap(job => [...job.open]))].map(number => [number, LaneCycles.#owner(jobs, number)]));
-    return LaneCycles.#withTrains(jobs.flatMap(job => this.#held(job, [...owners].filter(([, owner]) => owner === job).map(([number]) => number).sort((a, b) => a - b), { board, signs })));
+    const outcomes = new Map(parent.outcomes.map(outcome => [outcome.issue, outcome]));
+    return LaneCycles.#withTrains((a, b) => this.#rules.byNumber(outcomes.get(a.issue), outcomes.get(b.issue)) || a.pr - b.pr, jobs.flatMap(job => this.#held(job, [...owners].filter(([, owner]) => owner === job).map(([number]) => number).sort((a, b) => a - b), { board, signs })));
   }
 
-  // The cycles with each merge train's lane on the first of its members that has none, while the train is under way and no
-  // other cycle holds a lane for it. `aboard` is what a member's pull request knows of its train.
-  static #withTrains(cycles) {
+  // The cycles with each merge train's lane on the first of its members by queue number (`order`), the row it is offered on, while
+  // the train is under way and no other cycle holds a lane for it. `aboard` is what a member's pull request knows of its train.
+  static #withTrains(order, cycles) {
     const trains = grouped(cycles.filter(cycle => cycle.aboard), cycle => cycle.aboard.pr);
     const stands = new Map([...trains].filter(([pr, members]) => ![...members, ...cycles.filter(cycle => cycle.pr === pr)].some(cycle => cycle.moves))
-      .map(([, [first]]) => [first, MOVING[first.aboard.checks] ?? (first.landing ? 'landing' : null)]));
+      .map(([, members]) => [...members].sort(order)[0]).map(first => [first, first.aboard.moves ?? (first.landing ? 'landing' : null)]));
     return cycles.map(cycle => { const { aboard, ...rest } = cycle; return stands.get(cycle) ? { ...rest, moves: stands.get(cycle), train: aboard.pr } : rest; });
   }
 
@@ -128,10 +128,10 @@ class LaneCycles {
     const atWork = role === 'G0' ? null : role;
     const on = (atWork || handed) && (job.on ?? stands);
     const ofPr = number => {
-      const { checks, train: aboard } = openPrFact(job.doc, number, board.now);
+      const fact = openPrFact(job.doc, number, board.now), aboard = fact.train && { ...fact.train, moves: checksMove({ ...fact.train, stale: fact.stale }, board.now) };
       if (on === number) return cycle(atWork, number, { moves: atWork ? 'gate' : 'handover', aboard });
-      const landing = job.underWay.has(number) || Boolean(aboard && MOVING[aboard.checks]);
-      return cycle(null, number, aboard ? { aboard, landing } : { moves: MOVING[checks] ?? (landing ? 'landing' : null), landing });
+      const landing = job.underWay.has(number) || Boolean(aboard?.moves);
+      return cycle(null, number, aboard ? { aboard, landing } : { moves: checksMove(fact, board.now) ?? (landing ? 'landing' : null), landing });
     };
     const cycles = [...(role === 'G0' ? [cycle('G0', null)] : []), ...mine.map(ofPr)];
     if (atWork && on === null) cycles.push(cycle(atWork, null, { head: build?.head ?? null }));

@@ -247,7 +247,7 @@ const stack = new (require('./toolkit-merge-train-stack.cjs').TrainStack)({ git,
 const { TrainCatchup } = require('./toolkit-merge-train-catchup.cjs');
 const { PullRequestCalls, TrainReplacement } = require('./toolkit-merge-train-replace.cjs');
 const moveTrain = require('./toolkit-merge-train-move.cjs').trainMover(git);
-const MAX_MEMBERS = require('../../skills/github-program-reconciler/scripts/landing-route.cjs').TRAIN_CAP;
+const { TRAIN_CAP: MAX_MEMBERS, memberHolds, mergeHold } = require('../../skills/github-program-reconciler/scripts/landing-route.cjs');
 const quotedPath = at => { try { return require('./toolkit-printed-path.cjs').quotedPath(at); } catch { return `"${at}"`; } };
 const COMMANDS = Object.freeze(['find', 'build', 'join', 'catchup', 'verify', 'body', 'split', 'land', 'eject', 'close-replaced', 'ready']);
 // The commands that start, grow or land a train; the others only check or unwind one.
@@ -1466,7 +1466,7 @@ function land(cwd, manifest, options) {
   else {
     // The merged binding may not list every check GitHub requires, so GitHub's own answer counts too.
     const state = options.live ? new finder.LiveFacts(options.live).mergeState(options.pr) : finder.readMergeState(manifest.repository, options.pr);
-    if (!finder.MERGES.includes(state) && !(moved && ['behind', 'dirty'].includes(state))) problems.push(mergeStateLine(state, { pr: options.pr, head: options.head, branch: train.branch, repository: manifest.repository }, options));
+    if (!finder.MERGES.includes(state) && !(moved && ['behind', 'conflict'].includes(mergeHold(state)))) problems.push(mergeStateLine(state, { pr: options.pr, head: options.head, branch: train.branch, repository: manifest.repository }, options));
   }
   // A carried pull request is checked as a member is: GitHub marks it
   // merged with the train.
@@ -1474,8 +1474,9 @@ function land(cwd, manifest, options) {
   const owner = new LandingOwner({ cwd, members: landing(manifest), replaced: manifest.replaces?.pr, body: () => body(manifest), main: checked.main, options });
   for (const member of landing(manifest)) {
     const facts = livePr(manifest.repository, member.pr, options.live);
-    if (facts.state !== 'OPEN') problems.push(`#${member.pr} is ${facts.state}`);
-    if (facts.head !== member.head) {
+    const holds = memberHolds(member, facts);
+    if (holds.includes('closed')) problems.push(`#${member.pr} is ${facts.state}`);
+    if (holds.includes('moved')) {
       problems.push(member.by ? `#${member.pr} (carried by #${member.by}) moved to ${String(facts.head).slice(0, 12)} after boarding: rebuild the train once its review passes the new head`
         : `#${member.pr} moved to ${String(facts.head).slice(0, 12)} after boarding: eject it until its review passes the new head`);
     }
