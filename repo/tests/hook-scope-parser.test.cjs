@@ -54,6 +54,7 @@ const UNSEEN = /the hook graph does not see/;
 const LETTERS = /the hook graph takes the letters of/;
 const WORKER = /which Node runs; give the module a name of its own on the line before \(const threads = \.\.\.;\) and start it with new threads\.Worker/;
 const SETTING = /which Node runs; set it with = on the object it belongs to/;
+const VALUE = /the hook graph does not see that .* hands on fork or Worker; call it by its name where it starts the file/s;
 const MAKER = /the hook graph does not follow what .* gives, which makes loads; call createRequire by that name/;
 const MODULE = "const M = require('node:module');";
 const CP = "const cp = require('node:child_process');";
@@ -132,7 +133,7 @@ const FORMS = [
   // A Worker behind a module in brackets.
   ...[`new (${THREADS}).Worker(${HERE});`, `new (${THREADS})['Worker'](${HERE});`, `new (0, ${THREADS}).Worker(${HERE});`, `new (${THREADS}).Worker('./t.cjs');`]
     .map(source => ['L5', `a Worker started by ${source}`, WORKER, source, `const threads = ${THREADS};\nnew threads.Worker(${HERE});`, 'class Worker {} new Worker(5);']),
-  ['L5', 'the same of a module that is awaited', WORKER, `(async () => new (await import('node:worker_threads')).Worker(${HERE}))();`, `(async () => { const threads = await import('node:worker_threads');\nnew threads.Worker(${HERE}); })();`, 'class A { #Worker; go(name) { new this.#Worker(name); } }'],
+  ['L5', 'the same of a module that is awaited', WORKER, `(async () => new (await import('node:worker_threads')).Worker(${HERE}))();`, `(async () => { const threads = await import('node:worker_threads');\nnew threads.Worker(${HERE}); })();`, 'class A { #Job; go(name) { new this.#Job(name); } }'],
   // createRequire under another name, or held (L17).
   ['L17', 'createRequire taken under another name', MAKER, "const { createRequire: make } = require('node:module'); make(__filename)('./t.cjs');", CALLED, "const { createRequire } = require('node:module');"],
   ['L17', 'the same by a quoted key', MAKER, "const { 'createRequire': make } = require('node:module'); make(__filename)('./t.cjs');", CALLED, "const { 'createRequire': createRequire } = require('node:module');"],
@@ -155,6 +156,16 @@ const FORMS = [
   ['L18', 'preload options in brackets', SETTING, "env['NODE_OPTIONS'] ??= line", "env['NODE_OPTIONS'] = line;", "env['NODE_OPTION'] ??= line"],
   ['L18', 'preload options by a key in ticks', SETTING, 'env[`NODE_OPTIONS`] = line', 'env.NODE_OPTIONS = line;', 'env[NODE_OPTIONS] = line'],
   ['L18', 'a preload list by a quoted key', SETTING, "const o = b ? a : { 'execArgv': list }", 'const o = {};\no.execArgv = list;', "const { 'execArgv': list } = o;"],
+  // A private name that holds a start (165).
+  ...['this.#Worker', 'A.#Worker', '(this.#Worker)', 'this.pool.#Worker'].map(name => ['165', `a Worker started by new ${name}(...)`, WORKER, `class A { static #Worker = Job; go() { new ${name}(${HERE}); } }`, `const threads = ${THREADS};\nnew threads.Worker(${HERE});`, `class A { #Worker; go() { return ${name}; } }`]),
+  ['165', 'the same in a field of another name', WORKER, `const threads = ${THREADS}; class A { #Pool = threads.Worker; go() { new this.#Pool(${HERE}); } }`, `const threads = ${THREADS}; class A { go() { new threads.Worker(${HERE}); } }`, `const threads = ${THREADS}; class A { #Pool = threads.Pool; go() { new this.#Pool(${HERE}); } }`],
+  ['165', 'a private fork behind ?.', UNSEEN, `class A { #fork; go() { this.#fork?.(${HERE}); } }`, `class A { #fork; go() { this.#fork(${HERE}); } }`, 'class A { #fork; go() { this.#fork?.stop(name); } }'],
+  // fork or Worker as a value where the graph takes its name for one that a key or a pattern gives (166).
+  ...['cp.fork', 'cp?.fork', 'b && cp.fork', 'b ?? cp.fork', '() => cp.fork', 'b ? null : cp.fork', 'b ? cp.fork : null', 'x = cp.fork', "require('node:child_process').fork", 'cp.fork // one\n'].map(value => ['166', `fork picked by a ? ${value} : null`, VALUE, `${CP} const go = a ? ${value} : null;`, `${CP} if (a) cp.fork(${HERE});`, `${CP} const go = a ? ${value.replaceAll('fork', 'exec')} : null;`]),
+  ...['go(a ? fork : null);', 'const all = [a ? fork : null];', 'const o = { go: a ? fork : null };', 'const f = () => (a\n  ? fork\n  : null);', 'switch (b) { case 1: x = a ? fork : null; }', '(a ? fork : null)(name);', 'const o = { go: a ? null : fork };', 'go(a ? null : fork, name);', 'go(name, fork, b);', 'const all = [name, fork, b];'].map(source => ['166', `the same in ${source}`, VALUE, `${FORK} ${source}`, `${FORK} if (a) fork(${HERE});`, `${FORK} ${source.replace('fork', 'spawn')}`]),
+  ['166', 'fork under another name', VALUE, "const { fork: run } = require('node:child_process'); const go = a ? run : null;", `${FORK} if (a) fork(${HERE});`, "const { exec: run } = require('node:child_process'); const go = a ? run : null;"],
+  ['166', 'a Worker picked by a condition', VALUE, `const threads = ${THREADS}; const Go = a ? threads.Worker : null; new Go(name);`, `const threads = ${THREADS}; if (a) new threads.Worker(${HERE});`, `const threads = ${THREADS}; const id = a ? threads.threadId : null;`],
+  // The parts that no test held (167).
   ['L5', 'a variable named yield, raised and divided', SLASH, `var yield = 4; yield++ / 2; ${LOAD}; a / 1`, `var yield = 4; const whole = yield++;\nwhole / 2; ${LOAD}; a / 1`, `var yields = 4; yields++ / 2; ${LOAD}; a / 1`],
 ];
 
@@ -183,16 +194,23 @@ test('a module is read as one, and what hides nothing is not named', () => {
   // createRequire taken or handed on by a clause of a module (L17).
   for (const line of ["import { createRequire as make } from 'node:module';", "import { 'createRequire' as make } from 'node:module';", "import { createRequire } from 'node:module'; export { createRequire as make };", "export { createRequire } from 'node:module';"]) assert.match(named(line, 'mjs'), MAKER, line);
   for (const line of ["import { createRequire } from 'node:module';", 'const make = 1; export { make as createRequire };']) assert.equal(named(line, 'mjs'), '', line);
-  // A private name is read by its own class alone, so it is no setting and no start; nor is a Worker without new.
-  for (const source of ['class A { #execArgv = list; }', 'class A { static #NODE_OPTIONS = line; }', 'class A { #execArgv; go() { this.#execArgv = list; } }', 'class A { #Worker = B; go() { new this.#Worker(name); } }', 'Worker(name);']) assert.equal(named(source), '', source);
+  // A private name is read by its own class alone, so it is no setting, and a start only by what it holds; nor is a Worker without new a start.
+  for (const source of ['class A { #execArgv = list; }', 'class A { static #NODE_OPTIONS = line; }', 'class A { #execArgv; go() { this.#execArgv = list; } }', 'class A { #Job = B; go() { new this.#Job(name); } }', 'class A { #resolve(name) {} go() { this.#resolve("./t.cjs"); } }', 'Worker(name);']) assert.equal(named(source), '', source);
   // Places that only give the name createRequire to something.
   for (const source of [`${MODULE} const { createRequire = null } = M;`, 'const [...createRequire] = o;', 'try { go(); } catch (createRequire) { stop(); }', 'createRequire: for (;;) { if (a) continue createRequire; break createRequire; }']) assert.equal(named(source), '', source);
+  // Only require.resolve loads by that name, and a call without a first word starts nothing that could hide (167).
+  for (const source of ["path.resolve('./t.cjs');", "Promise.resolve('./t.cjs');", 'fork();', 'cp.fork();', 'new Worker();', 'new Worker;', 'require();']) assert.equal(named(source), '', source);
+  // A private Worker without a file starts nothing (165).
+  assert.equal(named('class A { #Worker; go() { new this.#Worker(); } }'), '');
+  // A name before a colon or between commas that hands on nothing, or no fork of child_process (166).
+  for (const source of [`${CP} switch (x) { case cp.fork: stop(); }`, `${CP} const o = { fork: 1 };`, `${CP} const go = a ? o.fork : null;`, `${CP} const go = a ? cp.fork(name) : null;`, `${CP} const go = a ? null : cp.fork;`, `${FORK} const f = (a, fork, b) => 1;`, `${FORK} { const [a, fork, b] = o; }`, `${FORK} const { a, fork: go, b } = o;`]) assert.equal(named(source), '', source);
   for (const source of ["require('./gone.cjs')", "require(path.join(__dirname, '.', 't.cjs'))", "module['require']('./t.cjs')", 'o[fork](name)', 'f({ execArgv })', 'f({ execArgv() {} })', "run('git', [path.join(__dirname, 't.cjs')])", 'new.target; if (a) return;']) assert.equal(named(source), '', source);
 });
 
 test('the message names the script, the line, what each side reads and how to write it', () => {
   const named = source => differencesOf(chain(source), FORM, source).map(worded);
   assert.deepEqual(named(`\nif (a) ${QUOTED}; ${LOAD}`), [`${FORM}:2: the parser reads a pattern here (/'/.test(''); require('./t.cjs), the hook graph reads no text or pattern; put the pattern in a name of its own on the line before (const PATTERN = /.../;) and use that name here; if the slash divides, give what stands before it a name of its own`]);
+  assert.deepEqual(named(`${FORK}\ngo(a, b);\ngo(a, fork, b);\ngo(a, b, c);\nx = a ? b : c;\ny = a ? fork : c;`), [[3, 'go(a, fork, b)'], [6, 'a ? fork : c']].map(([line, form]) => `${FORM}:${line}: the hook graph does not see that ${form} hands on fork or Worker; call it by its name where it starts the file (cp.fork(file); or new threads.Worker(file);), behind an if where a condition picks it`));
   for (const end of ['\n', '\r\n', '\r', '\u2028', '\u2029']) assert.deepEqual(named(`x = 'function'${end}${LOAD}`), [`${FORM}:2: the hook graph does not see ${LOAD}, which Node runs; write it on a line of its own that ends with a semicolon, and end the line before it with one too`]);
 });
 
@@ -247,6 +265,8 @@ test('a file that Node finds or runs otherwise than the hook graph is named', as
 const LET_THROUGH = [
   ['createRequire that is called', "const { createRequire } = require('node:module'); createRequire(__filename)('./t.cjs');", null],
   ['createRequire that is called', "const { createRequire } = require('node:module'); createRequire(a); const make = createRequire;", MAKER],
+  ['createRequire that is called', "const { createRequire } = require('node:module'); createRequire(a);\nconst k = 'function'\ncreateRequire(__filename)('./t.cjs');", UNSEEN],
+  ['createRequire that is called', "class A { #createRequire; go() { return this.#createRequire(1); } }\nconst k = 'function'\ncreateRequire(__filename)('./t.cjs');", UNSEEN],
   ['createRequire that is called', 'createRequire(createRequire);', MAKER],
   ['createRequire that is called', 'createRequire(', UNREAD],
   ['a member held by its own name', `${MODULE} const createRequire = M.createRequire, make = createRequire;`, MAKER],
@@ -301,6 +321,34 @@ const LET_THROUGH = [
   ['a script read as another kind', "import a from './t.cjs'; with (a) {}", UNREAD, 'js'],
   ['a script read as another kind', 'with (a) {}', UNREAD, 'mjs'],
   ['a script read as another kind', "import './t.cjs';", UNREAD],
+  ['a private name that is no load', "class A { #import; #require; go() { this.#import('./t.cjs'); this.#require?.(name); } }", UNSEEN],
+  ['a private name that is no load', 'class A { #resolve; #fork; go() { this.#resolve(name); this.#fork?.(name); } }', UNSEEN],
+  ['a private name that is no load', `class A { #execArgv = list; #fork; go() { (this.#fork)(${HERE}); } }`, UNSEEN],
+  ['a private name that is no load', 'class A { #fork; go() { this.#fork?.(', UNREAD],
+  ['a first argument or item', `${FORK} new Job(fork.name, fork, b);`, VALUE],
+  ['a first argument or item', `${FORK} go(go(a, fork, b), c);`, VALUE],
+  ['a first argument or item', `${FORK} go([[a, fork, b], c]);`, VALUE],
+  ['a first argument or item', `${FORK} go(fork, fork, `, UNREAD],
+  ['a branch of an if', `${FORK} if (a) go(b ? fork : c); else stop();`, VALUE],
+  ['a branch of an if', `${FORK} if (a) stop();\n/'/.test(a); go(a, fork, b); //'`, VALUE],
+  ['a branch of an if', `${FORK} if (a) { stop(); } else x = { go: b ? c : fork };`, VALUE],
+  ['a branch of an if', `${FORK} if (a) x = b ? fork`, UNREAD],
+  ['two values that end in one place', `${FORK} go(a, b ? c : fork, d);`, VALUE],
+  ['two values that end in one place', `${FORK} x = [a, b ? c : d ? e : fork, f];`, VALUE],
+  ['two values that end in one place', `${FORK} go(a, b ? c : d, e); go(a, b ? c : fork, d);`, VALUE],
+  ['two values that end in one place', `${FORK} go(a, b ? c : fork`, UNREAD],
+  ['as many values as the graph finds', `${CP} go(cp.fork); x = a ? cp.fork : null;`, VALUE],
+  ['as many values as the graph finds', `${FORK} module.exports = { fork }; go(a, fork, b);`, VALUE],
+  ['as many values as the graph finds', `const { Worker } = ${THREADS}; go(Worker); go(a, Worker, b);`, VALUE],
+  ['as many values as the graph finds', `${FORK} go(fork); x = a ? fork : ;`, UNREAD],
+  ['a private start without a file', `const threads = ${THREADS}; class A { #Pool = threads.Worker; go() { new this.#Pool; new this.#Pool(name); } }`, WORKER],
+  ['a private start without a file', 'class A { #Worker; go() { new this.#Worker(); new this.#Worker(name); } }', WORKER],
+  ['a private start without a file', `const threads = ${THREADS}; class A { #Pool = threads.Worker; go() { new this.#Pool(...list); } }`, WORKER],
+  ['a private start without a file', 'class A { #Worker; go() { new this.#Worker(', UNREAD],
+  ['a private name that starts nothing', 'class A { #Job = B; #Worker = C; go() { new this.#Job(a); new this.#Worker(b); } }', WORKER],
+  ['a private name that starts nothing', `const threads = ${THREADS}; new threads.Worker(__filename); class A { #Pool = threads.Worker; go() { new this.#Pool(${HERE}); } }`, WORKER],
+  ['a private name that starts nothing', `const threads = ${THREADS}; class A { #Job = B; static #Pool = threads.Worker; go() { new this.#Job(new A.#Pool(name)); } }`, WORKER],
+  ['a private name that starts nothing', `const threads = ${THREADS}; class A { #Pool = threads.Worker; go() { new this.#Pool(a; } }`, UNREAD],
 ];
 test('break list: beside each thing the comparison lets through, what is not that thing is named', () => {
   for (const [place, source, by, ending = 'cjs'] of LET_THROUGH) {
