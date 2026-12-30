@@ -50,6 +50,9 @@ const DEFAULTS = Object.freeze({ job_seconds: null, unsharded_test_job_seconds: 
 const MAX_SHARDS = 8;
 const LOPSIDED_RATIO = 1.5;
 const LOPSIDED_SECONDS = 120;
+// Test files with no measured time are raised over this share of all, where Toolkit's timing refresh
+// (repo/scripts/refresh-shard-timings.cjs, which asks untimedOverShare too) writes their times.
+const UNTIMED_SHARE = 0.1;
 // A matrix key that names a split of one suite (legs are only compared across such a key).
 const SPLIT_KEY = /^(shards?|groups?|chunks?|parts?|index|indices|splits?|slices?|buckets?|partitions?|ci[-_]?node[-_]?index)$/i;
 const SHARD_PLAYBOOK = 'fast-tests-and-sharding playbook, section Arrange Shards In This Repository\'s CI';
@@ -102,7 +105,7 @@ const CHECKS = Object.freeze({
   'tests.unreached': 'a test file or test folder no CI step reaches',
   'scripts.untested': 'a script no test names or imports',
   'speed.budget': 'no declared time budget, or a budget not checked in CI',
-  'speed.durations': 'test files with no measured time',
+  'speed.durations': 'more than a tenth of the test files with no measured time',
   'speed.jobs': 'a CI job over its budget',
   'speed.shards': 'a test job with no matrix whose measured time is at or over the unsharded limit, so shards would pay',
   'speed.shards-lopsided': 'matrix legs of one job whose measured times are far apart, so the split needs rebalancing',
@@ -1115,6 +1118,18 @@ function requiredChecksFor(root, tools) {
   return repo ? requiredCheckNames((args) => ghJson(tools, ['api', ...args]), repo.slug, repo.branch) : null;
 }
 
+// The files with no time in this table when they are more than UNTIMED_SHARE of all, else none.
+function untimedOverShare(files, times) {
+  const untimed = files.filter((file) => typeof (times || {})[file] !== 'number');
+  return untimed.length > files.length * UNTIMED_SHARE ? untimed : [];
+}
+
+// The test files the config's runner pieces find: the Node ones, and test*.py in the folders of a Python one.
+function configuredTests(manifest, fileList) {
+  const python = [].concat(manifest.pieces).filter((piece) => piece && piece.runner === 'unittest').flatMap((piece) => piece.dirs);
+  return fileList.filter((rel) => /^repo\/tests\/[^/]+\.test\.cjs$/.test(rel) || (python.includes(path.posix.dirname(rel)) && /^test.*\.py$/.test(path.posix.basename(rel))));
+}
+
 // The findings, and in `unread` the { check, path } of each one that could not show because its numbers were not read;
 // `unrun` marks one whose workflow has no finished run to measure.
 function checkSpeed(root, fileList, workflows, analysis, settings, options) {
@@ -1130,10 +1145,10 @@ function checkSpeed(root, fileList, workflows, analysis, settings, options) {
   if (known) {
     if (manifest.budgets === undefined) items.push(item('GAP', 'speed.budget', TOOLKIT_SHARDS_REL, 'the test config declares no per-file time budget, so the duration check only reports', 'measure, then add budgets.seconds_per_file per system to the test config'));
     if (!/check-test-durations/.test(workflows.map((w) => w.text).join('\n'))) items.push(item('GAP', 'speed.budget', TOOLKIT_SHARDS_REL, 'no CI step runs the per-file duration check, so a slow file never fails anything', 'add the duration check to the CI job that reads the leg summaries'));
-    const tests = fileList.filter((rel) => /^repo\/tests\/[^/]+\.test\.cjs$/.test(rel));
-    for (const [system, durations] of Object.entries(manifest.durations_seconds || {})) {
-      const missing = tests.filter((rel) => !(durations && Object.prototype.hasOwnProperty.call(durations, rel)));
-      if (missing.length) items.push(item('CHECK', 'speed.durations', TOOLKIT_SHARDS_REL, `${missing.length} of ${tests.length} test files have no measured ${system} time, so shard balance is a guess for them`, 'refresh durations from a full run (run-tests.cjs --report-durations) and rebalance shards'));
+    const tests = configuredTests(manifest, fileList);
+    for (const system of Object.keys(manifest.systems || {})) {
+      const missing = untimedOverShare(tests, (manifest.durations_seconds || {})[system]);
+      if (missing.length) items.push(item('CHECK', 'speed.durations', TOOLKIT_SHARDS_REL, `${missing.length} of ${tests.length} test files have no measured ${system} time, so shard balance is a guess for them`, 'run node repo/scripts/refresh-shard-timings.cjs --write; for test files only a branch has, name its Toolkit Tests run with --run <id>'));
     }
   } else if (!budgets.job_seconds) {
     items.push(item('CHECK', 'speed.budget', SETTINGS_REL, 'no CI job-time budget is declared', `measure the job times, then set budgets.job_seconds in ${SETTINGS_REL}`));
@@ -1479,4 +1494,4 @@ function main(argv) {
 
 if (require.main === module) process.exitCode = main(process.argv.slice(2));
 
-module.exports = Object.freeze({ CHECKS, SETTINGS_REL, checkHygiene, checkup, formatReport, jobStats, main, packageInvocations, parseWorkflow, recentRuns, requiredCheckNames, resolveExecutable });
+module.exports = Object.freeze({ CHECKS, SETTINGS_REL, checkHygiene, checkup, formatReport, jobStats, main, packageInvocations, parseWorkflow, recentRuns, requiredCheckNames, resolveExecutable, untimedOverShare });
