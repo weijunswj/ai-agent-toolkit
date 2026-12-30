@@ -230,7 +230,7 @@ function unblockRead({ root, cache, env, deps, cover, gate = new LiveGate() }) {
 // word it waited for was there. The attention cache holds the checks (`row_waits`); each task's page and newest comments
 // are read in one request within the deadline the reads above share. Returns as unblockRead does.
 const RECORD_TASKS = 20;
-const RECORD_COMMENTS = 20;
+const RECORD_COMMENTS = 50;
 function recordedRead({ root, cache, env, deps, gate = new LiveGate(), nowMs }) {
   const nothing = { items: [], notes: [], info: [] };
   if (!cache || !Array.isArray(cache.net)) return nothing;
@@ -254,7 +254,7 @@ function recordedRead({ root, cache, env, deps, gate = new LiveGate(), nowMs }) 
     if (typeof page?.body !== 'string' || !Array.isArray(nodes)) { missed.push(`#${issue}`); continue; }
     const comments = nodes.filter(Boolean).map(node => ({ id: node.databaseId, html_url: node.url, body: node.body, created_at: node.createdAt, updated_at: node.updatedAt, author_association: node.authorAssociation, user: userOf(node.author) }));
     let heard;
-    try { heard = rowsHeard({ issue, stored: cache.row_waits[issue], page: { body: page.body, created_at: page.createdAt }, comments, binding, now: new Date(nowMs).toISOString(), pageRows: require(path.join(SCRIPTS, 'programme-rows.cjs')) }); }
+    try { heard = rowsHeard({ issue, stored: cache.row_waits[issue], page: { body: page.body, created_at: page.createdAt }, comments, whole: nodes.length < RECORD_COMMENTS, binding, now: new Date(nowMs).toISOString(), pageRows: require(path.join(SCRIPTS, 'programme-rows.cjs')) }); }
     catch (error) { if (error.code !== 'WRITER_UNREAD') throw error; heard = { unread: true }; }
     if (heard?.unread) { missed.push(`#${issue}`); continue; }
     if (!heard) continue;
@@ -262,7 +262,7 @@ function recordedRead({ root, cache, env, deps, gate = new LiveGate(), nowMs }) 
     const named = [...(rows.length ? [`row${rows.length === 1 ? '' : 's'} ${rows.join(', ')}`] : []), ...(loose ? [`${loose} open row${loose === 1 ? '' : 's'} with no number`] : [])].join(' and ');
     items.push({ key: `recorded:${issue}:${heard.at}`, section: 'recorded', live: true, text: `#${issue}: ${named} (a record was posted at ${heard.at.slice(0, 16)}Z)` });
   }
-  return { items, notes: [], info, ...(missed.length ? { failed: { what: `${what} (${missed.join(', ')})`, cause: 'other', why: 'its page, its comments or who wrote them could not be read' } } : {}) };
+  return { items, notes: [], info, ...(missed.length ? { failed: { what: `${what} (${missed.join(', ')})`, cause: 'other', why: 'its page, all comments since the last check or who wrote them could not be read' } } : {}) };
 }
 
 // The states of issues (`t<n>`) and pull requests (`p<n>`) by number, in one GraphQL request within the deadline

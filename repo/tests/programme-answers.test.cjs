@@ -196,6 +196,16 @@ for (const [what, post] of Object.entries(NEWS)) test(`red-first (row 392): ${wh
   assert.equal(fx.look(DAY + HOUR), '1-2|');
 });
 
+test('the turn-end check of this computer gets the rows that wait on somebody, with no word of theirs', () => {
+  const fx = world();
+  fx.look();
+  fx.confirm('1', 'person', 'the owner is away'); fx.confirm('3', 'build');
+  const { rowWaits, rowWaitsValid } = require(path.join(SCRIPTS, 'programme-row-checks.cjs'));
+  const held = rowWaits(fx.parent());
+  assert.deepEqual(Object.values(held).map(groups => groups.map(group => [Object.keys(group), group.waits, group.rows.map(([id]) => id)])), [[[['at', 'waits', 'rows'], 'person', [1]]]]);
+  assert.equal(rowWaitsValid(held), true);
+});
+
 test('red-first (row 392): what no record is, stands on another task or was there before brings nothing back', () => {
   const quiet = {
     'an ordinary comment': fx => fx.github.addComment(TASK, { body: 'The owner decision is still open.', createdAt: fx.now() }),

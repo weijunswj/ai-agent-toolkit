@@ -200,7 +200,7 @@ for (const seed of [42, 1296, 20261202]) test(`I1 pruning invariance, seed ${see
       const open = state.openFindings(free.attention);
       if (!open.length) continue;
       const target = pick(open);
-      const answer = random() < 0.5 ? { state: 'acknowledged', next: `step ${step}`, due: at(clock + (1 + Math.floor(random() * 23)) * HOUR) } : { state: 'disposed', reason: reasonFor(target.code, target.issue, `reason ${step}`), ownerSince };
+      const answer = random() < 0.5 ? { state: 'acknowledged', next: `step ${step}`, due: at(clock + (1 + Math.floor(random() * 23)) * HOUR) } : { state: 'disposed', reason: reasonFor(target.code, target.issue, `reason ${step}`), asked: { ownerSince } };
       const run = doc => { try { return { doc: state.answerFinding(doc, { id: target.id, ...answer, now }) || doc }; } catch (error) { return { code: error.code }; } };
       const a = run(bounded);
       const b = run(free);
@@ -242,7 +242,7 @@ function prune(doc, now, count = 200, start = 5000) {
 function disposedAndPruned(finding, reason = 'answered', now = T0) {
   let doc = write(parentDoc(), [fold([finding])], at(now)).doc;
   const id = doc.attention.at(-1).id;
-  doc = state.answerFinding(doc, { id, state: 'disposed', reason: reasonFor(finding.code, finding.issue, reason), now: at(now + 1000), ownerSince });
+  doc = state.answerFinding(doc, { id, state: 'disposed', reason: reasonFor(finding.code, finding.issue, reason), now: at(now + 1000), asked: { ownerSince } });
   doc = prune(doc, now + HOUR);
   assert.ok(doc.private.attention_kept[id] && !doc.attention.some(item => item.id === id), 'set-up: the disposal is kept off the list');
   return { doc, id };
@@ -302,7 +302,7 @@ test('I5 heal: a disposal an older copy raised again (new, no note, first seen a
   assert.equal(find(healed, oneTime.id).state, 'new', 'a one-time code reported again is a fresh event, as in the list');
   assert.equal(Object.hasOwn(healed.private.attention_kept, oneTime.id), false, 'its record gave way to the entry');
   // An entry the controller answered since stands, and the record goes.
-  const answered = state.answerFinding(older, { id, state: 'disposed', reason: `${KEPT_OPEN(1474)}, again`, now: at(T0 + 3 * HOUR), ownerSince });
+  const answered = state.answerFinding(older, { id, state: 'disposed', reason: `${KEPT_OPEN(1474)}, again`, now: at(T0 + 3 * HOUR), asked: { ownerSince } });
   const kept = write(answered, [fold([])], at(T0 + 4 * HOUR)).doc;
   assert.equal(kept.attention.find(item => item.id === id).state, 'disposed');
   assert.equal(kept.private.attention_notes[id], `${KEPT_OPEN(1474)}, again`);
@@ -594,7 +594,7 @@ test('red-first (#1808 row 145): a newer fact ends a missed hand-over of a ready
 test('S2, red-first: a new merge on a task with a disposed READY_TO_CLOSE lists new; the merge it answered does not', () => {
   const merged = { code: 'READY_TO_CLOSE', issue: 1474, fact_at: at(T0 - HOUR) };
   let doc = parentDoc(listFold([], [merged], false, T0));
-  doc = state.answerFinding(doc, { id: doc.attention[0].id, state: 'disposed', reason: KEPT_OPEN(1474), now: at(T0 + 1000), ownerSince });
+  doc = state.answerFinding(doc, { id: doc.attention[0].id, state: 'disposed', reason: KEPT_OPEN(1474), now: at(T0 + 1000), asked: { ownerSince } });
   assert.equal(listFold(doc.attention, [merged], true, T0 + HOUR)[0].state, 'disposed');
   assert.equal(listFold(doc.attention, [{ ...merged, fact_at: at(T0 + 2 * HOUR) }], true, T0 + 3 * HOUR)[0].state, 'new');
   assert.equal(listFold(doc.attention, [{ code: 'TASK_IDLE', issue: 1474, fact_at: at(T0 + 2 * HOUR) }, merged], true, T0 + 3 * HOUR)
@@ -719,7 +719,7 @@ test('closure matrix, controller answers: ack and dispose on every state', () =>
     const { id, doc } = start(code, form);
     let got;
     try {
-      const next = state.answerFinding(doc, { id, ...ANSWERS[answer], ...(answer === 'dispose' ? { reason: reasonFor(code, 1474, 'reason'), ownerSince } : {}), now: at(T0 + HOUR) });
+      const next = state.answerFinding(doc, { id, ...ANSWERS[answer], ...(answer === 'dispose' ? { reason: reasonFor(code, 1474, 'reason'), asked: { ownerSince } } : {}), now: at(T0 + HOUR) });
       got = next === null ? 'no change' : readingAt(next, id, T0 + HOUR);
     } catch (error) { got = error.code; }
     if (got !== expected) wrong.push(`${code} ${form} / ${answer}: ${got}, expected ${expected}`);

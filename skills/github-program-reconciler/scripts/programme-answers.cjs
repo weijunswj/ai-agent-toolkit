@@ -22,7 +22,7 @@ const MONTH = 30;
 const REPORT = 'report';
 // About work that is over, so the answer settles it; a later close or merge raises it afresh (FACT_TIME_CODES).
 const OVER = 'over';
-// WAIT_AGED names the task again each day, whatever was done with this one.
+// WAIT_AGED names the task again each day it waits with nobody at work on it, whatever was done with this one.
 const AGED = 'aged';
 // Taken only while a blocker holds the work (putOffProblem), and back once none does.
 const BLOCKER = 'blocker';
@@ -32,10 +32,10 @@ const RETURNS = Object.freeze({
   RETURN_CAPTURED: REPORT, JOURNAL_ERROR: REPORT, JOURNAL_INVALID: REPORT, STALE_ASSIGNMENT: REPORT, CHILD_REOPENED: REPORT, CHILD_ADDED: REPORT,
   SETUP_TASK_FILED: REPORT, ARCHIVE_COMMENT_UNTRUSTED: REPORT, ROWS_EDITED: REPORT, VISIBILITY_CHANGED: REPORT, PASS_STOPPED: REPORT,
   CLOSED_WITHOUT_ACCEPTANCE: OVER, CLOSED_ROWS_UNTICKED: OVER, CLOSING_COMMENT_MISSING: OVER, COMPLETED_PR_MISSING: OVER, FREEZE_HELD: OVER, PR_WITHOUT_TASK: OVER,
-  TASK_IDLE: AGED, TASK_MERGED_OPEN: AGED, UNBLOCKED: AGED, WAIT_AGED: AGED,
+  BLOCKED_RECHECK: AGED, TASK_IDLE: AGED, TASK_MERGED_OPEN: AGED, UNBLOCKED: AGED, WAIT_AGED: AGED,
   BOARD_ROW_STALE: BLOCKER, ROWS_UNTICKED: BLOCKER,
   BLOCKER_WHOLE_TASK: DECISION, READY_TO_CLOSE: DECISION,
-  AGENT_UAT_UNSTARTED: DAY, BLOCKED_RECHECK: DAY, BLOCKER_CHAIN_STUCK: DAY, BLOCKER_CLOSED: DAY, BLOCKER_DEAD: DAY, BLOCKER_LOOP: DAY, CHECKS_RED: DAY,
+  AGENT_UAT_UNSTARTED: DAY, BLOCKER_CHAIN_STUCK: DAY, BLOCKER_CLOSED: DAY, BLOCKER_DEAD: DAY, BLOCKER_LOOP: DAY, CHECKS_RED: DAY,
   DEPENDENCY_CYCLE: DAY, GATE_LEFT_OPEN: DAY, GRAPHQL_REFUSED: DAY, HANDOVER_STALE: DAY, INVENTORY_INCOMPLETE: DAY, LAND_DUE: DAY,
   PR_DISCOVERY_INCOMPLETE: DAY, RELEASE_UPDATE_FAILED: DAY, REVIEW_DUE: DAY, ROWS_LOST: DAY, STATE_BRANCH_BUSY: DAY, SWEEP_STUCK: DAY,
   SWEEP_TASK_UNREADABLE: DAY, TRAIN_BOARD_DUE: DAY,
@@ -56,10 +56,12 @@ function eventOf(reason) {
   return until && /^\d/.test(until) ? { said: `until ${until}`, day: dayOf(until) } : null;
 }
 
-// Whether that event is there: { is: 'there' | 'never' | 'unread' | 'ahead' | 'nothing', why? }.
-function readEvent(reason, event, facts, now) {
+// Whether that event is there: { is: 'there' | 'never' | 'unread' | 'ahead' | 'nothing', why? }. A pass reads a release in the
+// repository; one that holds no Toolkit version waits for the Toolkit that runs the pass, as the command that took it did.
+function readEvent(reason, event, facts, now, running = null) {
   if (!event.wait) return event.day === null ? { is: 'nothing', why: 'is no day of the calendar' } : { is: event.day <= now ? 'there' : 'ahead' };
-  const { result, why } = checkBlocker(reason, facts, compareVersions);
+  const here = running && event.wait.kind === 'toolkit' && facts.version() === null ? { version: () => running } : facts;
+  const { result, why } = checkBlocker(reason, here, compareVersions);
   return { is: { met: 'there', dead: 'never', unknown: 'unread', unmet: 'ahead' }[result] || 'nothing', why: why || 'names nothing a check can read here' };
 }
 
@@ -116,9 +118,9 @@ function comesBack(code, reason) {
 // The answers one pass brings back. `parent` is the document it read, `docs` its tasks, `facts()` the pass's BlockerFacts
 // and `left(child)` what a task has left (programme-state.cjs taskLeft). Each answer is judged once a pass.
 class AnswerReturns {
-  constructor({ parent, docs, facts, left, now }) {
+  constructor({ parent, docs, facts, left, now, running = null }) {
     const priv = parent.private || {};
-    Object.assign(this, { parentIssue: parent.parent_issue, docs, facts, left, now: Date.parse(now), judged: new Map() });
+    Object.assign(this, { parentIssue: parent.parent_issue, docs, facts, left, running, now: Date.parse(now), judged: new Map() });
     this.reason = id => priv.attention_kept?.[id]?.note ?? priv.attention_notes?.[id] ?? '';
     this.at = new Map([...(parent.attention || []).filter(entry => entry.state === 'disposed').map(entry => [entry.id, entry.changed_at]),
       ...Object.entries(priv.attention_kept || {}).filter(([, record]) => record?.answer === 'disposed').map(([id, record]) => [id, record.at])]);
@@ -150,7 +152,7 @@ class AnswerReturns {
       return Boolean(problem) && !problem.unread;
     }
     const event = rule === null || rule === REPORT ? null : eventOf(reason);
-    const is = event && readEvent(reason, event, this.facts(), this.now).is;
+    const is = event && readEvent(reason, event, this.facts(), this.now, this.running).is;
     if (is === 'there' || is === 'never') return true;
     if (rule === BLOCKER) return child !== null && !this.held(finding, child);
     if (is === 'ahead' || is === 'unread') return false;

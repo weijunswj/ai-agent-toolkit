@@ -419,7 +419,7 @@ function waitsKeys(waits, waitsUnknown, before) {
 // Records what a run on this computer read: { complete, net, ownerSteps, ownerStepsUnknown, agentUats,
 // agentUatsUnknown, builders, buildersUnknown, waits, waitsUnknown, lanes, lanesUnknown, holder, heldLandings, rowWaits }. Never throws: a
 // cache that cannot be written (or a malformed net list) only means the turn-end check says it could not check the findings.
-function writeCache(repository, { complete, net, ownerSteps, ownerStepsUnknown = null, agentUats, agentUatsUnknown = null, builders, buildersUnknown = null, waits, waitsUnknown = null, lanes, lanesUnknown = null, holder = null, heldLandings = [], rowWaits = {} }, deps = {}) {
+function writeCache(repository, { complete, net, ownerSteps, ownerStepsUnknown = null, agentUats, agentUatsUnknown = null, builders, buildersUnknown = null, waits, waitsUnknown = null, lanes, lanesUnknown = null, holder = null, heldLandings = [], rowWaits }, deps = {}) {
   const file = cacheFile(repository, deps);
   const kept = netOf(net);
   const held = heldLandingsOf(heldLandings);
@@ -432,7 +432,7 @@ function writeCache(repository, { complete, net, ownerSteps, ownerStepsUnknown =
     const built = buildersKeys(builders, buildersUnknown, builders === undefined ? before : null);
     const waiting = waitsKeys(waits, waitsUnknown, waits === undefined ? before : null);
     const laneKeys = lanesKeys(lanes, lanesUnknown, lanes === undefined ? before : null, asOf);
-    writeAtomically(file, { schema: CACHE_SCHEMA, repository: String(repository).toLowerCase(), as_of: asOf, complete: complete !== false, net: kept, held_landings: held, row_waits: rowWaits, ...owner, ...agent, ...built, ...waiting, ...laneKeys, ...(HOLDERS.includes(holder) ? { parent_holder: holder } : {}) });
+    writeAtomically(file, { schema: CACHE_SCHEMA, repository: String(repository).toLowerCase(), as_of: asOf, complete: complete !== false, net: kept, held_landings: held, ...(rowWaits ? { row_waits: rowWaits } : {}), ...owner, ...agent, ...built, ...waiting, ...laneKeys, ...(HOLDERS.includes(holder) ? { parent_holder: holder } : {}) });
     return true;
   } catch { return false; }
 }

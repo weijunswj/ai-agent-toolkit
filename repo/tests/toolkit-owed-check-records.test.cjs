@@ -59,6 +59,9 @@ test('a read that fails, a page that cannot be read and an older cache are said,
   assert.match(said(gone.run()), NOTE);
   const unread = world(t, { extra: { association: 'NONE', login: 'someone' } });
   assert.match(said(unread.run()), NOTE, 'who wrote it could not be told');
+  const many = world(t);
+  for (let i = 0; i < 60; i += 1) many.github.addComment(30, { body: `Note ${i}`, createdAt: iso(NOW - HOUR / 2 + i * 1000) });
+  assert.match(said(many.run()), NOTE, 'more comments since the check than one read brings');
   const older = world(t), { cacheFile } = require('../../skills/github-program-reconciler/scripts/programme-attention-cache.cjs');
   const file = cacheFile(older.repository, { home: older.home }), fs = require('node:fs');
   const { row_waits: _gone, ...value } = JSON.parse(fs.readFileSync(file, 'utf8'));

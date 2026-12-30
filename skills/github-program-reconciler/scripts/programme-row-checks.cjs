@@ -187,19 +187,23 @@ function hearRecords(checks, issue, comments, binding) {
   return at === null ? [] : checks.hear(at);
 }
 
-// The stored checks of each task with rows somebody's word can end, by task, for this computer's turn-end check.
+// The stored checks of each task with rows somebody's word can end, by task, for this computer's turn-end check: no reason.
 function rowWaits(parent) {
   const kept = isObject(parent.private?.row_checks) ? parent.private.row_checks : {};
-  return Object.fromEntries(Object.entries(kept).filter(([, stored]) => readGroups(stored)?.some(group => WORD.includes(group.waits) && !group.news)));
+  const open = stored => (readGroups(stored) || []).filter(group => WORD.includes(group.waits) && !group.news);
+  return Object.fromEntries(Object.entries(kept).map(([issue, stored]) => [issue, open(stored).map(({ at, waits, rows }) => ({ at, waits, rows }))]).filter(([, groups]) => groups.length));
 }
 const rowWaitsValid = value => isObject(value) && Object.entries(value).every(([issue, stored]) => /^[1-9]\d{0,8}$/.test(issue) && readGroups(stored) !== null);
 
 // Which rows of task `issue` a record posted since their last check (`stored`) brings back, read from its page and newest
-// comments as they stand: { at, rows: [number, 0 for none] }, { unread } where its rows are not known, or null.
-function rowsHeard({ issue, stored, page, comments, binding, now, pageRows }) {
+// comments as they stand: { at, rows: [number, 0 for none] }, { unread } where its rows are not known or older comments since
+// that check were not read (`whole`: these are all there are), or null.
+function rowsHeard({ issue, stored, page, comments, whole, binding, now, pageRows }) {
   const read = openRows({ body: page.body, doc: null, pageRows });
   if (read.unread) return { unread: read.unread };
-  const heard = hearRecords(new TaskChecks({ rows: read.rows, stored, created: page.created_at, now }), issue, comments, binding);
+  const checks = new TaskChecks({ rows: read.rows, stored, created: page.created_at, now });
+  const heard = hearRecords(checks, issue, comments, binding), oldest = Math.min(...comments.map(comment => Date.parse(comment.created_at)));
+  if (!whole && checks.waiting().some(({ check }) => Date.parse(check.at) < oldest)) return { unread: 'comments' };
   return heard.length ? { at: heard[0].check.news, rows: heard.map(row => row.id) } : null;
 }
 

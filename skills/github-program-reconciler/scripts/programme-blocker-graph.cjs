@@ -105,9 +105,10 @@ function blockerGraph({ tasks, state, gaining, moves, ticked = () => false }) {
   const wholeUndecided = [];
   for (const [issue, task] of tasks) {
     const named = task.blockers.filter(entry => !entry.row && open(entry.target));
-    if (named.some(entry => gaining(entry.target) === undefined)) { wholeUndecided.push(issue); continue; }
+    // One page that could not be read hides no other task that is seen gaining rows.
     const gainers = named.filter(entry => gaining(entry.target) === true);
     if (gainers.length) whole.push({ issue, blockers: gainers });
+    else if (named.some(entry => gaining(entry.target) === undefined)) wholeUndecided.push(issue);
   }
   // A chain's end: a task waited on that waits on no open task itself, is in no loop and names no closed
   // task (UNBLOCKED or the closed finding clears that one).

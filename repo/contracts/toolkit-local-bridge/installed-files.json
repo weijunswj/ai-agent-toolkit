@@ -581,6 +581,7 @@
     "skills/github-program-reconciler/scripts/landing-route.cjs",
     "skills/github-program-reconciler/scripts/own-account.cjs",
     "skills/github-program-reconciler/scripts/owner-ask.cjs",
+    "skills/github-program-reconciler/scripts/programme-answers.cjs",
     "skills/github-program-reconciler/scripts/programme-attention-cache.cjs",
     "skills/github-program-reconciler/scripts/programme-attention-text.cjs",
     "skills/github-program-reconciler/scripts/programme-blocker-findings.cjs",

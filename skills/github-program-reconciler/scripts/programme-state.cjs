@@ -596,7 +596,7 @@ const FINDING_CODES = Object.freeze({
   NEEDS_PLACEMENT: { source: 'inventory', catch_all: true, next_action: 'Controller: place the issue under a registered parent, or mark it programme:outside' },
   CLOSED_PARENT_OPEN_CHILD: { source: 'inventory', net: true, next_action: 'Controller: reopen the parent, or move or close its open descendants' },
   INVENTORY_INCOMPLETE: { source: 'inventory', catch_all: true, next_action: 'Controller: run programme.cjs attention --refresh again; this run could not read every open issue' },
-  ATTENTION_FULL: { source: 'inventory', catch_all: true, no_dispose: true, next_action: 'Controller: answer or dispose open findings; no new finding is recorded until there are fewer than 500' },
+  ATTENTION_FULL: { source: 'inventory', catch_all: true, no_dispose: true, next_action: 'Controller: answer the other open findings; no new one is recorded until fewer than 500 are open' },
 });
 // Work-queue findings: a task on the programme graph that needs the controller's next step. They are
 // answered by acting (a lane, a state change, a close) or disposed with a reason, never acknowledged;
@@ -10919,7 +10919,7 @@ class Reconciler {
   // When they change, the parent's CURRENT block is planned again with the new list, so the page
   // shows them after this pass.
   planAttention(parent, projected, observed, only, override, inventory, effects, findings, holds, resolutions = [], blockHolds = new Set(), closedPrs = new Set()) {
-    const folds = []; this.answerReturns = override ? null : new (require('./programme-answers.cjs').AnswerReturns)({ parent, docs: projected, now: this.now(), left: taskLeft, facts: () => this.passBlockerFacts ||= this.blockerFacts(observed) });
+    const folds = []; this.answerReturns = override ? null : new (require('./programme-answers.cjs').AnswerReturns)({ parent, docs: projected, now: this.now(), running: this.toolkitVersion, left: taskLeft, facts: () => this.passBlockerFacts ||= this.blockerFacts(observed) });
     // Hold by issue, even when another pass adds the finding after this snapshot was read.
     const incompletePrHolds = [...observed.discovery].filter(([, discovery]) => discovery.complete === false)
       .map(([issue]) => findingId(FINDING_CODES.COMPLETED_PR_MISSING.source, 'COMPLETED_PR_MISSING', issue));
