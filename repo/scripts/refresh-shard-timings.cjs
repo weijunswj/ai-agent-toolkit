@@ -13,7 +13,7 @@
 // nothing. A run over 6 days old is left out beside a newer one, because GitHub keeps the summaries 7 days.
 // --run <id>, once for each run, reads those finished Toolkit Tests runs instead, for example a pull request's
 // run that measured a new or split test file. It reports the refresh triggers it checks:
-//   - more than 10% of test files have no measured time;
+//   - more than a tenth of the test files have no measured time (the check-up's untimedOverShare);
 //   - with the fresh times, the slowest shard is over 1.5x its fastest on Linux, 1.3x on Windows;
 //   - a file is over its per-file budget (budgets in the manifest) in the slowest of those runs.
 //     Refreshing cannot fix this: the report says to split or speed up that file.
@@ -38,11 +38,11 @@ const { COLUMNS, spreadFromSummaries } = require('./measure-test-spread.cjs');
 const { REFRESH_BRANCH_PREFIX, ShardTimingPulls, TITLE } = require('./shard-timing-pulls.cjs');
 const { SETTING_NAMES, remoteGroupRefusal } = require('./toolkit-push-destinations.cjs');
 const { plainGit } = require('./toolkit-git-words.cjs');
+const { untimedOverShare } = require('../../skills/secure-ci-cd/scripts/ci-checkup.cjs');
 const { WorktreeKept, WorktreeRemoval, begunIn } = require('./toolkit-worktree-remove.cjs');
 
 const WORKFLOW_FILE = 'toolkit-tests.yml';
 const ARTIFACT_PATTERN = 'test-summary-*';
-const UNTIMED_SHARE = 0.1;
 const IMBALANCE_RATIO = Object.freeze({ linux: 1.5, windows: 1.3 });
 const CONCURRENCY = 3; // run-tests.cjs default; node --test runs three files at a time per shard
 const STALE_PR_DAYS = 7;
@@ -127,8 +127,8 @@ function planRefresh(manifest, discovered, { middle, slowest }) {
     const recorded = (manifest.durations_seconds || {})[system] || {};
     const measured = middle[system] || {};
     const files = discovered;
-    const untimed = files.filter((file) => typeof recorded[file] !== 'number');
-    if (untimed.length > files.length * UNTIMED_SHARE) {
+    const untimed = untimedOverShare(files, recorded);
+    if (untimed.length) {
       refresh = true;
       findings.push(`${system}: ${untimed.length} of ${files.length} test files have no recorded time`);
     }
@@ -506,4 +506,4 @@ function main(argv = process.argv.slice(2), { root = shards.ROOT, out = process.
 
 if (require.main === module) process.exitCode = main();
 
-module.exports = Object.freeze({ STALE_PR_DAYS, IMBALANCE_RATIO, UNTIMED_SHARE, REFRESH_BRANCH_PREFIX, main, manifestText, parseArgs, planRefresh, publishEnv, rebalance, timingsFromSummaries });
+module.exports = Object.freeze({ STALE_PR_DAYS, IMBALANCE_RATIO, REFRESH_BRANCH_PREFIX, main, manifestText, parseArgs, planRefresh, publishEnv, rebalance, timingsFromSummaries });
