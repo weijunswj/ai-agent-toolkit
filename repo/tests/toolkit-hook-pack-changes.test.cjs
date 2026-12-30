@@ -121,6 +121,21 @@ test('red-first: a fix in a file a hook loads owes a row or a reason (the shapes
   assert.match(none.text, /2 changed file\(s\) a hook reaches, each with its row or its reason/);
 });
 
+// The list of an owner decision answers for the rows it names, and one that says what is not so stops the check.
+test('red-first: the list of an owner decision that a pull request adds explains the rows it names', async () => {
+  const list = value => ({ 'repo/tests/hook-pack/decided/X-1.json': json({ decision: 'X-1', ...value }) });
+  const gone = { [CORPUS]: corpus([row('OLD.beta', 'gamma', 'allow')]) };
+  const said = await ask('check-expectations', { ...gone, ...list({ removed: ['OLD.alpha'] }) }, '');
+  assert.equal(said.code, 0, said.text);
+  assert.match(said.text, /^explained OLD\.alpha: removed$/m);
+  const other = await ask('check-expectations', { ...gone, ...list({}) }, '');
+  assert.equal(other.code, 1);
+  assert.match(other.text, /^UNEXPLAINED OLD\.alpha: removed$/m);
+  const wrong = await ask('check-expectations', { ...gone, ...list({ removed: ['OLD.alpha', 'OLD.none'] }) }, '');
+  assert.equal(wrong.code, 1);
+  assert.match(wrong.text, /X-1\.json lists OLD\.none as removed, and it is not/);
+});
+
 test('red-first: a new row that passes on the base fails, unless its line says what it guards', async () => {
   const proved = await ask('check-new-rows', withRow, changes('NEW.beta: small-words.cjs'));
   assert.equal(proved.code, 0, proved.text);
