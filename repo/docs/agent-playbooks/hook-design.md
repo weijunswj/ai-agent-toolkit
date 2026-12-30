@@ -58,11 +58,12 @@ Every hook carries both kinds of rows:
 
 CI runs the pack in one job per group of families on Linux and on Windows, each with its own pack budget ([hook pack README](../../tests/hook-pack/README.md#running-it)); the required `validate` check waits for all of them. Sharding changes execution layout only: corpus rows, hosts and expectations stay intact.
 
-A change to a shell reader also runs `node repo/scripts/toolkit-compare-main.cjs` by hand before its first review; it takes a few minutes. It reads the cases of the tests named in `repo/tests/decisions/`, `main`'s and the checkout's, and new commands joined from them, and asks both sides about each: the closing check for an issue closed, closing words in a pull request and an API call that closes, the merge hold for a session started, a push and a merge. Give a new form its own case there first.
+A change to a shell reader also runs `node repo/scripts/toolkit-compare-main.cjs` by hand before its first review; it takes a few minutes. It reads the cases of the tests named in `repo/tests/decisions/`, `main`'s and the checkout's, and new commands joined from them. For each kind of command the table names (closes, closing words, session starts, pushes and merges, with their API and GraphQL forms) it asks the closing check and the merge hold on both sides: a text is lost if one of them stops it on `main` and neither does here. Give a new form its own case there first.
 
-- **Exit 1, lines are open:** a line that begins with `LOST` shows texts `main` stops and the checkout lets through, shortened, with each check and shell that lost them. Fix each. A loss that is meant goes into the table's `meant` list with the printed texts, the checks and shells as printed, and the reason; a line that begins with `MEANT, but not lost` is an entry to take out.
-- **Exit 2, not compared:** the reason stands behind it. A check or shell that only `main` has ends so too, since nothing here answers for it.
-- **Exit 0:** nothing was lost among the texts read. It samples, so a form that no case comes near stays unseen, and a check marked `NOT COMPARED` is new here.
+- **Exit 1, lines are open:** a line that begins with `LOST` shows texts `main` stops and the checkout lets through, shortened, with the check and shell that stopped them on `main` and the checks here that let them pass. Fix each. A loss that is meant goes into the table's `meant` list with the printed texts, the checks and shells as printed, and the reason; a line that begins with `MEANT, but not lost` is an entry to take out.
+- **Exit 2, not compared:** the reason stands behind it. A check or shell that only `main` has ends so too, since nothing here answers for it, and so does a check that `main` has but cannot load. If answers were lost before the end came, the message says how many.
+- **Exit 3, nothing lost, but a check is asked something else than on `main`:** the last line names it. Say in the pull request why the question changed.
+- **Exit 0:** nothing was lost among the texts read. It samples, so a form that no case comes near stays unseen. The last line names the checks that are new here and so were not compared, and what the table does not ask.
 
 ## Owner Approval
 
