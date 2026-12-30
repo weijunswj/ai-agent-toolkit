@@ -15,8 +15,8 @@ class FinishedPrs {
 
   // `pulls` are our own open pull requests of the read, by number. `rules`: `branch` the default branch, `aside(number)` whether
   // it is a train or in one, `readyAt(number, pr, head)` whether the round cap calls the PASS at `head` ready, `thrownOut(number,
-  // head)` whether a train threw it out there, `rounds(pr)` its review rounds, `tiers` (programme-owner-waits.cjs fileTiers) and
-  // `scripts` (ownerScripts), both null where Toolkit's scripts are not beside this skill, and `carries` a carry reader or null.
+  // head)` whether a train threw it out there, `rounds(pr)` its review rounds, `tiers` (programme-owner-waits.cjs fileTiers),
+  // `scripts` (ownerScripts, and the reader's judges), each null where it is not beside this skill, and `carries` a carry reader or null.
   constructor(read, pulls, rules) {
     this.#read = read;
     this.#pulls = pulls;

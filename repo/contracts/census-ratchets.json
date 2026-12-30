@@ -217,10 +217,6 @@
         "count": 1
       },
       {
-        "path": "repo/tests/programme-merge-wait-idle.test.cjs",
-        "count": 6
-      },
-      {
         "path": "repo/tests/programme-review-due.test.cjs",
         "count": 7
       },

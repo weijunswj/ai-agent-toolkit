@@ -182,6 +182,12 @@ const blocksMeet = (a, b) => a.some(x => b.some(y => x.start <= y.end && y.start
 const MAX_CARRY_COMMITS = 20;
 const MAX_COMPARE_FILES = 300;
 const MAX_SHORT_LINES = 200;
+// What a pass and the turn end judge a finished pull request with (programme-finished-prs.cjs): whether its review still stands,
+// and its route. Handed to the reader (programme-state.cjs ProgrammeGraphReader), as each of them requires that module.
+function landingJudges({ transport, repository }) {
+  return { carries: carryReader({ transport, repository }), gateRoute: require('../../../repo/scripts/toolkit-gate-route.cjs'), carry: require('../../../repo/scripts/toolkit-review-carry.cjs') };
+}
+
 function carryReader({ transport, repository }) {
   const memo = new Map();
   let defaultBranch = null;
@@ -457,4 +463,4 @@ function carryReader({ transport, repository }) {
   return Object.assign((from, to) => answer[resolution(from, to).verdict], { resolution });
 }
 
-module.exports = Object.freeze({ VERSION_PATH, carryReader, ownerSteps, versionReader });
+module.exports = Object.freeze({ VERSION_PATH, carryReader, landingJudges, ownerSteps, versionReader });

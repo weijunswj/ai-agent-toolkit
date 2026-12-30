@@ -709,7 +709,7 @@ function parentOf(issue) {
 function queueOf(context, deps = {}) {
   const parentDoc = readParent(context);
   const children = snapshotChildren(context, parentDoc);
-  const read = state.readBoardVerdicts({ reader: new state.ProgrammeGraphReader({ transport: context.transport, repository: context.repository }), binding: context.binding, now: nowText(deps) });
+  const read = state.readBoardVerdicts({ reader: new state.ProgrammeGraphReader({ transport: context.transport, repository: context.repository, judges: ownerStepsReader.landingJudges(context) }), binding: context.binding, now: nowText(deps) });
   const facts = new state.BoardFactsReader({ store: context.store, now: nowText(deps), verdicts: read.verdicts, verdictsUnread: read.unread, owedMerged: owedTestsOf(context, parentDoc, children) }).facts(parentDoc, children);
   const unseen = takeoverWork.unseenNote(context, children, { deps, now: nowText(deps) }).trim();
   return { repository: context.repository, parent_issue: parentDoc.parent_issue, revision: parentDoc.revision, ...programmeNumber.queueLanes(parentDoc, children, facts, { ...laneCapOf(context), unseen }),
@@ -745,7 +745,7 @@ function childDocsOf(context, parentDoc) {
 function openPrsOf(context, parentDoc, docs, deps) {
   if (!docs.map) return { open_prs: null, open_prs_unknown: docs.unknown };
   try {
-    const reader = new state.ProgrammeGraphReader({ transport: context.transport, repository: context.repository });
+    const reader = new state.ProgrammeGraphReader({ transport: context.transport, repository: context.repository, judges: ownerStepsReader.landingJudges(context) });
     const open = reader.graphPullRequests('open', () => {});
     const now = nowText(deps);
     const facts = state.readOpenPrFacts({ reader, binding: context.binding, parent: parentDoc, docs: docs.map, open, now });
@@ -1367,7 +1367,7 @@ function prComments(context, number) {
 function makeReconciler(context) {
   return new state.Reconciler({
     store: context.store,
-    reader: new state.ProgrammeGraphReader({ transport: context.transport, repository: context.repository, login: context.login || null, cloudOwner: context.cloudOwner ?? null, writers: context.writers }),
+    reader: new state.ProgrammeGraphReader({ transport: context.transport, repository: context.repository, login: context.login || null, cloudOwner: context.cloudOwner ?? null, writers: context.writers, judges: ownerStepsReader.landingJudges(context) }),
     mutator: new state.GitHubMutator({ transport: context.transport, repository: context.repository }),
     binding: context.binding, writer: context.writer, toolkitVersion: context.version,
     refreshFacts: context.writer?.by_hash === true, now: context.now,
@@ -1727,7 +1727,7 @@ const commands = {
   // Read-only: the stored state, each task's page and comments, and the parent's comments once.
   status(args, context, deps = {}) {
     const reader = new (require('./programme-status.cjs').TaskStatusReader)({ state, store: context.store,
-      reader: new state.ProgrammeGraphReader({ transport: context.transport, repository: context.repository }), history: require('./decision-history.cjs'),
+      reader: new state.ProgrammeGraphReader({ transport: context.transport, repository: context.repository, judges: ownerStepsReader.landingJudges(context) }), history: require('./decision-history.cjs'),
       rows: require('./programme-child-rows.cjs'), isBot: require('./decision-trace-audit.cjs').isBot, binding: { ...context.binding, repository: context.repository }, now: () => nowText(deps) });
     if (args['turn-end']) {
       return reader.turnEnd({ installedVersion: installedToolkit(context, deps) });

@@ -6927,14 +6927,16 @@ class ProgrammeGraphReader {
     return events;
   }
 
-  // `cloudOwner`: the repository owner the cloud sweep's workflow names (null outside the cloud sweep).
-  constructor({ transport, repository, login = null, cloudOwner = null, writers = null }) {
+  // `cloudOwner`: the repository owner the cloud sweep's workflow names (null outside the cloud sweep). `judges`
+  // (programme-owner-steps.cjs landingJudges): what tells whether a finished pull request can land; without them that is not known.
+  constructor({ transport, repository, login = null, cloudOwner = null, writers = null, judges = null }) {
     this.transport = transport;
     this.repository = repository;
     this.login = login;
     // The account ownAccount reads, once.
     this.account = null;
     this.cloudOwner = cloudOwner;
+    this.judges = judges;
     this.writers = writers || writersThrough(transport, repository);
   }
 
@@ -7792,8 +7794,7 @@ function readBoarding(reader, binding, open, now) {
   if (!account.known) throw new ProgrammeError('ACCOUNT_UNREAD', `Your GitHub login could not be read (${account.reason}), so no pull request's landing or review was judged.`);
   const read = reader.boardingFacts(open.filter(pr => !pr.draft).map(pr => pr.number), { required: binding.required_checks || [] });
   return { pulls: read.pulls, open, ...boardingOf(read, open, binding.required_checks || [], now,
-    { repository: binding.repository, trainsOff: binding.task_prs?.merge_train === 'off', autoMerge: binding.task_prs?.auto_merge ?? null, askOwner: binding.task_prs?.ask_owner, account,
-      carries: require('./programme-owner-steps.cjs').carryReader({ transport: reader.transport, repository: binding.repository }) }) };
+    { repository: binding.repository, trainsOff: binding.task_prs?.merge_train === 'off', autoMerge: binding.task_prs?.auto_merge ?? null, askOwner: binding.task_prs?.ask_owner, account, judges: reader.judges, carries: reader.judges?.carries }) };
 }
 
 // The open pull requests' G2 verdicts the board reads (a PASS listing fixes is the builder's fix due, not
@@ -7925,7 +7926,7 @@ function boardingOf(read, open, required, now, options = {}) {
   const posted = [...pulls].sort((a, b) => a[0] - b[0]).flatMap(([number, pr]) => postedVerdicts(pr.comments).map(entry => ({ number, ...entry })));
   // What each lacks to land, with `options.carries` (programme-owner-steps.cjs carryReader) also whether a review of an older head
   // still stands; the reader is given how many review rounds the pull request has had and the default branch's name.
-  const thrownOut = (number, head) => ejectedAt([...failed.values()].flat(), number, head), scripts = ownerScripts(), tiers = fileTiers(read, scripts.riskTier);
+  const thrownOut = (number, head) => ejectedAt([...failed.values()].flat(), number, head), scripts = { ...ownerScripts(), ...options.judges }, tiers = fileTiers(read, scripts.riskTier);
   const finished = new FinishedPrs(read, pulls, { branch, tiers, scripts, thrownOut, carries: options.carries ?? null, aside: number => isTrain(number) || held.has(number), rounds: pr => reviewCap.roundOf(pr.comments, '') - 1,
     readyAt: (number, pr, head) => openPrVerdicts().at([[number, { ...pr, head }]], read, repository)[0]?.state === 'ready' });
   // `stands`: those whose review of an older head still counts, so no review of their head is owed.
@@ -8107,8 +8108,6 @@ function ownerScripts() {
     eligible: beside('toolkit-auto-merge-eligible.cjs', () => require('../../../repo/scripts/toolkit-auto-merge-eligible.cjs')),
     riskTier: beside('toolkit-risk-tier.cjs', () => require('../../../repo/scripts/toolkit-risk-tier.cjs')),
     trainOwner: beside('toolkit-train-owner.cjs', () => require('../../../repo/scripts/toolkit-train-owner.cjs')),
-    gateRoute: beside('toolkit-gate-route.cjs', () => require('../../../repo/scripts/toolkit-gate-route.cjs')),
-    carry: beside('toolkit-review-carry.cjs', () => require('../../../repo/scripts/toolkit-review-carry.cjs')),
   };
 }
 
@@ -8124,7 +8123,7 @@ function landingDue({ reader, binding, now, open = null, carries = null }) {
   const live = listed.filter(pr => !pr.draft).map(pr => pr.number);
   if (!live.length) return { inflight: null, main: 'free', route: 'NONE', ready: [], ...(carries ? { moved: [], carried: [] } : {}) };
   const required = binding.required_checks || [], read = reader.boardingFacts(live, { required, whole: false });
-  const judge = how => boardingOf(read, listed, required, now, { repository: binding.repository, trainsOff: binding.task_prs?.merge_train === 'off', autoMerge: binding.task_prs?.auto_merge ?? null, askOwner: binding.task_prs?.ask_owner, account: reader.ownAccount(), ...how });
+  const judge = how => boardingOf(read, listed, required, now, { repository: binding.repository, trainsOff: binding.task_prs?.merge_train === 'off', autoMerge: binding.task_prs?.auto_merge ?? null, askOwner: binding.task_prs?.ask_owner, account: reader.ownAccount(), judges: reader.judges, ...how });
   const told = new Map(), once = carries && ((from, to, how) => { const key = `${from}:${to}`; if (!told.has(key)) told.set(key, carries(from, to, how)); return told.get(key); });
   const due = judge({ carries: once });
   const green = new Set([...due.ready, ...(due.ejected || []), ...(due.owner_wait || [])].map(entry => entry.number));

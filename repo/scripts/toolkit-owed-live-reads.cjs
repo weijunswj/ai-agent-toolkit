@@ -149,7 +149,7 @@ function landingRead({ root, repository, env, deps, gate = new LiveGate() }) {
       return answer;
     };
     // The open list once, for the landing rule and the free lanes to fill (slotsHere) alike.
-    const reader = new state.ProgrammeGraphReader({ transport, repository });
+    const reader = new state.ProgrammeGraphReader({ transport, repository, judges: require(path.join(SCRIPTS, 'programme-owner-steps.cjs')).landingJudges({ transport, repository }) });
     const open = reader.graphPullRequests('open', () => {}).filter(pr => pr.state === 'OPEN');
     // First, so its boarding read also names our login: ownAccount then needs no call of its own.
     const due = state.landingDue({ reader, binding, now: new Date(deps.nowMs ?? Date.now()).toISOString(), open, carries });
