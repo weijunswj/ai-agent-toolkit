@@ -1,5 +1,18 @@
 # Toolkit Changelog
 
+## 3.359.0
+
+### Added
+
+- **A hook fix now shows its proof:** when a pull request's changelog notes say `### Fixed`, CI names each changed file that a hook loads, starts or reads, the hook that does so, and the line to add under the body's `Pack changes` heading: `<new row id>: <files>` for a hook pack row that fails on the base, or `none <files>: <why>` where no new row that CI runs can show it: no hook answer changed, or it shows only on Windows. One line may name several files, and a line that does not count is named with the reason.
+- **CI runs the new hook pack rows on the base:** `toolkit-hook-pack.cjs check-new-rows` fails a new row that already passes there, unless a line says `guard: <what it guards>`. A guarded row proves no file. A merge train is asked for neither.
+
+### Fixed
+
+- **Scheduled chats message another chat right the first time (Claude desktop app):** a chat that a scheduled task started is told at its session start, and after a compaction, which of the app's tools reaches another chat. The app refuses `SendMessage` there and names its own `send_message` tool. No other chat gets the line. `agent-cost-control` holds the general rule, and its host reference the tool names.
+- **A takeover finds and corrects outdated guidance in this computer's scheduled tasks:** `toolkit-claude-computer-tasks.cjs` names each line of a task that holds `SendMessage`, keeps a copy before a change, and proves afterwards that only named lines differ. It changes no task: the controller reads the sentence and corrects it with the app's own tool. Paused tasks are left alone, and `remove toolkit` keeps the copies.
+- **The takeover's list of steps holds the scheduled tasks (`scheduled`, step 9g):** a takeover that left them out ends with that step open. A takeover claimed before this keeps its nine steps.
+
 ## 3.358.8
 
 ### Fixed

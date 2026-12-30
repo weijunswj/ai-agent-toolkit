@@ -15,7 +15,8 @@
 // (from_epoch + 1 is the parent's epoch) and ends when no step is open or the epoch moves, never by age. An entry
 // with no `steps` key is a claim an older Toolkit made: nothing is held, and every reader says so (remove that case
 // once no parent's newest claim was made before `steps`). Any other value that is no plain object, and any step
-// with no valid mark, reads as open.
+// with no valid mark, reads as open. `step_list` on the entry says the claim was made with the step `scheduled`: a claim
+// without it never knew that step, so it is not asked for it (remove that case with the one above, stepsOf).
 
 const state = require('./programme-state.cjs');
 const { QueueNumberReader } = require('./programme-number.cjs');
@@ -45,9 +46,12 @@ const STEPS = Object.freeze([
   { id: 'shards', title: 'CI check-up', means: 'it is run, and each thing it names has its task or its reason not to', how: commands => commands.script('skills/secure-ci-cd/scripts/ci-checkup.cjs', `--repo ${commands.folder}`) },
   { id: 'memory', title: 'Memory tidy', means: 'every note is judged and the list `verify` prints is in the takeover\'s report; nothing changes without the owner\'s yes', how: memoryRun },
   { id: 'table', title: 'Governance table', means: 'it is read, the controller\'s rows are placed, and the owner\'s text is ready for the end of the message', how: commands => `${commands.script('repo/scripts/toolkit-governance.cjs', 'takeover-check')} in ${commands.folder}` },
+  { id: 'scheduled', title: 'Scheduled tasks', means: 'the tasks this app runs on this computer are read, each outdated sentence in them is corrected or named, and `verify` was run after a correction', how: () => 'the takeover playbook\'s step 9g, which says where the check for this app is; an app with no such tasks or no such check skips the step with that reason' },
   { id: 'land', title: 'Ready merges', means: 'each has its landing step or its named wait', how: commands => `${commands.script('repo/scripts/toolkit-merge-train.cjs', 'find --out <file>')} in ${commands.folder} for the ready ones, and ${commands.read('show --parent --queue')} for every open one` },
 ].map(Object.freeze));
 const IDS = Object.freeze(STEPS.map(step => step.id));
+// The steps a claim's entry was made with.
+const stepsOf = entry => (isPlain(entry) && Object.hasOwn(entry, 'step_list') ? IDS : IDS.filter(id => id !== 'scheduled'));
 
 const validMark = mark => isPlain(mark) && typeof mark.at === 'string' && Number.isFinite(Date.parse(mark.at))
   && (mark.state === 'done' || (mark.state === 'skipped' && typeof mark.note === 'string' && mark.note.trim() !== ''));
@@ -66,29 +70,30 @@ function liveAt(parentDoc) {
   return isPlain(last) && Object.hasOwn(last, 'steps') && !Number.isSafeInteger(last.from_epoch) ? list.length - 1 : -1;
 }
 
-// The live takeover: { kept, epoch, holder, marks, open }. `holder` is the holder's name as a hash (sessionHash), `kept` is 'kept' where its list is, 'older' for an older Toolkit's
-// claim, 'none' where no claim made this epoch. `open` lists the open steps in order.
+// The live takeover: { kept, epoch, holder, marks, asked, open }. `holder` is the holder's name as a hash (sessionHash), `kept` is 'kept' where its list is, 'older' for an older Toolkit's
+// claim, 'none' where no claim made this epoch. `asked` lists its steps in order, `open` the open ones.
 function takeoverOf(parentDoc) {
   const epoch = parentDoc?.fence?.epoch ?? null;
   const entry = listOf(parentDoc)[liveAt(parentDoc)];
   const kept = !entry ? 'none' : Object.hasOwn(entry, 'steps') ? 'kept' : 'older';
   const marks = kept === 'kept' ? marksOf(entry.steps) : {};
+  const asked = stepsOf(entry);
   const name = parentDoc?.fence?.holder_session;
-  return { kept, epoch, holder: name ? sessionHash(name) : null, marks, open: kept === 'kept' ? IDS.filter(id => !Object.hasOwn(marks, id)) : [] };
+  return { kept, epoch, holder: name ? sessionHash(name) : null, marks, asked, open: kept === 'kept' ? asked.filter(id => !Object.hasOwn(marks, id)) : [] };
 }
 const openSteps = parentDoc => takeoverOf(parentDoc).open;
 
 // The takeover list of a parent being claimed: the new claim's entry with its empty list, and every older entry without
 // its own. leftText words what the last takeover left open or skipped, null where there is nothing to say.
 function claimList(list, entry) {
-  const without = older => { if (!isPlain(older)) return older; const { steps: _steps, ...rest } = older; return rest; };
-  return [...list.map(without), { ...entry, steps: {} }];
+  const without = older => { if (!isPlain(older)) return older; const { steps: _steps, step_list: _list, ...rest } = older; return rest; };
+  return [...list.map(without), { ...entry, step_list: 2, steps: {} }];
 }
 function leftText(parentDoc) {
   const entry = listOf(parentDoc)[liveAt(parentDoc)] ?? newest(parentDoc);
   if (!isPlain(entry) || !Object.hasOwn(entry, 'steps')) return null;
   const marks = marksOf(entry.steps);
-  const open = IDS.filter(id => !Object.hasOwn(marks, id));
+  const open = stepsOf(entry).filter(id => !Object.hasOwn(marks, id));
   const skipped = IDS.filter(id => marks[id]?.state === 'skipped');
   if (!open.length && !skipped.length) return null;
   return `The last takeover (epoch ${parentDoc.fence.epoch}) left ${[...(open.length ? [`open: ${open.join(', ')}`] : []), ...(skipped.length ? [`skipped: ${skipped.map(id => `${id} (${marks[id].note})`).join(', ')}`] : [])].join('; ')}`;
@@ -145,8 +150,8 @@ const writes = args => ['done', 'skip', 'reason', 'controller'].some(key => args
 
 // The open steps with what done means and the command that shows each, numbered by their place in the order.
 function openLines(parentDoc, commands) {
-  const open = openSteps(parentDoc);
-  return STEPS.map((step, index) => ({ ...step, place: index + 1 })).filter(step => open.includes(step.id))
+  const { asked, open } = takeoverOf(parentDoc);
+  return STEPS.filter(step => open.includes(step.id)).map(step => ({ ...step, place: asked.indexOf(step.id) + 1 }))
     .map(({ id, title, means, how, place }) => `${place}. ${title} (${id}): ${means}. See ${how(commands, parentDoc.parent_issue)}`);
 }
 
@@ -184,9 +189,9 @@ function underWay({ doc, gate, role, supersede, finished, journals }) {
 // so that one start is never refused twice in a row for two reasons known at once.
 function refuseNewWork(parentDoc, { issue, role, newWork, passes, commands, also = null }) {
   if (!newWork) return;
-  const { open } = takeoverOf(parentDoc);
+  const { asked, open } = takeoverOf(parentDoc);
   if (!open.length || passes()) return;
-  throw new ProgrammeError('TAKEOVER_OPEN', `${role} not assigned on #${issue}: new plans and builds start last in a takeover, and ${open.length} of its ${IDS.length} steps ${open.length === 1 ? 'is' : 'are'} open: ${open.join(', ')}. Controller: read them with ${commands.read('takeover-steps')}, settle each, then run ${markCommands(commands, open)}. `
+  throw new ProgrammeError('TAKEOVER_OPEN', `${role} not assigned on #${issue}: new plans and builds start last in a takeover, and ${open.length} of its ${asked.length} steps ${open.length === 1 ? 'is' : 'are'} open: ${open.join(', ')}. Controller: read them with ${commands.read('takeover-steps')}, settle each, then run ${markCommands(commands, open)}. `
     + 'These start now all the same: a review (G2), a fix round (--for-pr <n>), a plan or build that replaces one of the same kind whose chat was started and is still at work (--supersede --reason), a task with queue number 0, and a start the owner ordered (--queue-skip <record ID>). Nothing was written.'
     + (also ? ` This start is held for a second reason too: ${also}` : ''));
 }
@@ -243,18 +248,18 @@ class TakeoverStepsCommand {
     const list = doc.private.takeovers;
     const at = liveAt(doc);
     const entry = list[at];
-    const { marks } = takeoverOf(doc);
+    const { marks, asked } = takeoverOf(doc);
     const steps = { ...marks, ...Object.fromEntries(ids.map(id => [id, { state: given, note: note || proofs[id] || '', at: this.now }])) };
     if (!numbers.settled) delete steps.numbers;
     else if (!marks.numbers) steps.numbers = { state: 'done', note: `every open task has its own (${numbers.open})`, at: this.now };
-    const next = Object.fromEntries(IDS.filter(id => Object.hasOwn(steps, id)).map(id => [id, steps[id]]));
+    const next = Object.fromEntries(asked.filter(id => Object.hasOwn(steps, id)).map(id => [id, steps[id]]));
     if (isPlain(entry.steps) && JSON.stringify(next) === JSON.stringify(entry.steps)) return null;
     return { ...doc, private: { ...doc.private, takeovers: list.map((item, index) => (index === at ? { ...entry, steps: next } : item)) } };
   }
 
   report(parentDoc, { mode, numbers, outcome, unmarked = [], told = null }) {
-    const { kept: list, epoch, marks, open } = takeoverOf(parentDoc);
-    const steps = list === 'kept' ? STEPS.map(({ id, title, means, how }) => ({ id, title, state: marks[id]?.state ?? 'open', note: marks[id]?.note ?? null, at: marks[id]?.at ?? null, means, command: how(this.commands, parentDoc.parent_issue) })) : [];
+    const { kept: list, epoch, marks, asked, open } = takeoverOf(parentDoc);
+    const steps = list === 'kept' ? STEPS.filter(({ id }) => asked.includes(id)).map(({ id, title, means, how }) => ({ id, title, state: marks[id]?.state ?? 'open', note: marks[id]?.note ?? null, at: marks[id]?.at ?? null, means, command: how(this.commands, parentDoc.parent_issue) })) : [];
     const result = { mode, ...(outcome ? { outcome } : {}), parent_issue: parentDoc.parent_issue, epoch, kept: list, settled: list === 'kept' && !open.length, open, steps,
       numbers: numbers && (numbers.unread ? { read: false, reason: numbers.unread } : { read: true, problems: numbers.problems }) };
     return { ...result, text: this.text(result, { unmarked, told }) };

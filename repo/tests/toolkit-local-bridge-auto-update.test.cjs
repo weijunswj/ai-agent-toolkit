@@ -367,7 +367,7 @@ test('the governance hook reads no governance state while an update is moving th
     assert.equal(result.status, 0, result.stderr);
     return JSON.parse(result.stdout).hookSpecificOutput?.additionalContext || '';
   };
-  const { TREE_MOVING } = require(hookScript);
+  const { ASKING_LINE, TREE_MOVING } = require(hookScript);
   const file = marker.markerPath(marker.defaultControlRoot(env));
   // A live update holds the marker for longer than the hook waits.
   fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -378,7 +378,8 @@ test('the governance hook reads no governance state while an update is moving th
   const given = new SessionRules({ directory: path.join(home, '.ai-agent-toolkit', 'user-state') });
   given.record('s1', '3.200.0:0123456789ab');
   const started = Date.now();
-  assert.equal(sessionStart(env), TREE_MOVING);
+  // In the desktop app that start still says how to ask the owner: that line needs no file read while the tree moves.
+  assert.equal(sessionStart({ ...env, CLAUDE_CODE_ENTRYPOINT: 'claude-desktop' }), `${TREE_MOVING}\n\n${ASKING_LINE}`);
   assert.ok(Date.now() - started >= marker.WAIT_MS, 'waited for the update first');
   assert.equal(given.given('s1'), null, 'the rules record is forgotten');
   fs.rmSync(file);

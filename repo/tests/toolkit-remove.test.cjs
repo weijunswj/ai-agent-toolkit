@@ -425,8 +425,8 @@ test('MCP servers: named only when the removal deletes their key helper; the clo
 
 // G2 round 1 M1 (PR 1552): the backups other Toolkit features keep for the owner are the owner's data,
 // not Toolkit's rebuildable copies: the retired ~/.codex/.env (toolkit env says it never deletes it), the
-// feeder backups `toolkit env revoke --feeders` restores from (the kept env record points at them) and
-// memory tidy's backups (its restore reads them). A full removal keeps and names them.
+// feeder backups `toolkit env revoke --feeders` restores from (the kept env record points at them),
+// memory tidy's backups (its restore reads them) and the texts of the owner's scheduled tasks (#2068 row 60). A full removal keeps and names them.
 test('the Toolkit folder: a full removal keeps the backups Toolkit holds for the owner, names them, and revoke still finds its feeder backup', t => {
   const home = tempHome(t);
   const folder = path.join(home, '.ai-agent-toolkit');
@@ -435,6 +435,7 @@ test('the Toolkit folder: a full removal keeps the backups Toolkit holds for the
     'backups/env-retire-2026-11-01T00-00-00-000Z/codex.env': '# my own note about the staging key\nEXAMPLE_TOKEN=fake-value-for-test\n',
     'backups/env-feeders/2026-11-02T00-00-00-000Z-github/claude-code-github.json': JSON.stringify({ server: 'github', entry: { type: 'http', url: 'https://example.test/mcp' } }),
     'backups/memory-tidy/folder-1/preview-abc/MEMORY.md': '- [A note](a.md) - owner memory\n',
+    'backups/scheduled-tasks/2026-11-03T00-00-00-000Z-sweep.json': JSON.stringify({ id: 'sweep', name: 'Sweep', text: 'my own task text' }),
     'env/manifest.json': JSON.stringify({ bindings: [{ harness: 'claude-code', server: 'github', name: 'GITHUB_TOKEN', backup: feederBackup }] }),
   };
   for (const [file, text] of Object.entries({ ...owned, 'backups/global-rules/2026-01-01T00-00-00-000Z/AGENTS.md': 'old', 'source/repo/README.md': 'x' }))
@@ -446,6 +447,7 @@ test('the Toolkit folder: a full removal keeps the backups Toolkit holds for the
   assert.match(screen, /\*\*Kept\*\*\n(- [^\n]+\n)*- \*\*Your old Codex \.env:\*\* ~\/\.ai-agent-toolkit\/backups\/env-retire-2026-11-01T00-00-00-000Z: the file toolkit env moved there; it may be your only copy of its comment lines\n/);
   assert.match(screen, /- \*\*Key connection backups:\*\* ~\/\.ai-agent-toolkit\/backups\/env-feeders: the MCP settings toolkit env changed, which `toolkit env` can put back\n/);
   assert.match(screen, /- \*\*Memory tidy backups:\*\* ~\/\.ai-agent-toolkit\/backups\/memory-tidy: your memory notes from before a tidy, which memory tidy can put back\n/);
+  assert.match(screen, /- \*\*Scheduled task texts:\*\* ~\/\.ai-agent-toolkit\/backups\/scheduled-tasks: your own task texts from before a takeover corrected them, one file for each; it may be your only copy\n/);
   const result = make().apply(plan.code);
   assert.equal(result.ok, true, JSON.stringify(result));
   for (const [file, text] of Object.entries(owned)) assert.equal(fs.readFileSync(path.join(folder, file), 'utf8'), text, file);
