@@ -146,6 +146,29 @@ test('red-first (M3): a wait in plain words beside a readable blocker comes back
   assert.match(printed, /^the next day/);
 });
 
+// A freed task reads UNBLOCKED until a gate of it starts, whatever was answered, so its wait is named every day.
+test('(M3) an answered UNBLOCKED is named again the next day and each day after, while its task reads UNBLOCKED or is on hold', () => {
+  for (const [status, lifecycle] of [['UNBLOCKED', 'ACTIVE'], ['ON HOLD', 'HOLD']]) {
+    const fx = world();
+    fx.openPr(61, `Refs #${OTHER}`);
+    fx.patch(doc => { doc.lifecycle = lifecycle; doc.blockers = ['pr #61: with that one']; });
+    fx.look();
+    fx.merge(61); fx.look();
+    const shown = () => fx.github.issues.get(421).body.split('\n').find(line => /^\|.*#30\b/.test(line)) || '';
+    assert.match(shown(), new RegExp(`\\b${status}\\b`));
+    const printed = dispose(fx, 'UNBLOCKED', 'its lane comes free tomorrow');
+    fx.look(22 * HOUR);
+    assert.deepEqual([fx.open('UNBLOCKED'), fx.open('WAIT_AGED')], [null, null], `${status}: answered`);
+    fx.look(3 * HOUR);
+    for (let day = 1; day <= 4; day += 1, fx.look(DAY)) {
+      const named = state.openFindings(fx.parent().attention).filter(entry => entry.issue === TASK && ['UNBLOCKED', 'WAIT_AGED'].includes(entry.code));
+      assert.deepEqual(named.map(entry => entry.state), ['new'], `${status}, day ${day}: named once`);
+      assert.match(shown(), new RegExp(`\\b${status}\\b`));
+    }
+    assert.match(printed, /^the next day, if it still stands, itself or as another finding on that wait \(WAIT_AGED\)/);
+  }
+});
+
 test('red-first (M3): a ready close the owner kept open comes back once that decision is replaced or deleted, and stands while it is there', () => {
   const ends = { replaced: fx => say(fx, 'Order of work\n---\nINT-TK421-78 (OWNER-DECISION) SUPERSEDES=INT-TK421-77\n\nIt may close now.'), 'followed by another': fx => say(fx, 'Order of work\n---\nINT-TK421-78 (OWNER-DECISION)\n\nThe price stays.'),
     deleted: fx => { for (const [id, comment] of fx.github.comments) if (/INT-TK421-77/.test(comment.body)) fx.github.comments.delete(id); } };

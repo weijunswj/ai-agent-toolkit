@@ -99,16 +99,15 @@
 //   tasks that wait only on tasks closing or pull requests merging (its `waits`), each prerequisite read
 //   live and read-only in one GraphQL request (unblockRead, sharing one 8-second deadline with the parent
 //   re-check, so with the landing read's own 8 seconds the live reads take at most 16 of the hook's 60);
-//   a task whose every prerequisite cleared is named to start at its own queue number, before the next sweep
-//   raises UNBLOCKED; one that waited only on its own pull request never left its lane, so it is named to
-//   continue in its own lane (#1467). The failure it prevents: a task freed between sweeps sat for up to a
+//   a task whose every prerequisite cleared is named to start when a free lane comes to it, before the next sweep
+//   raises UNBLOCKED. The failure it prevents: a task freed between sweeps sat for up to a
 //   sweep while lanes idled.
 // - rows that wait on a person, a reply or a live step (#1808 row 392), in a controller's session: an owner record or the
 //   result of the owner's test posted on their task since they were last checked, read live in one GraphQL request
 //   (recordedRead), the last within the same deadline as the prerequisites. No other check reads it before the next sweep, and such a
 //   row came back only a day after its last check.
-// - free build slots (#1467), in a controller's session, from the same live landing read and the attention
-//   cache's builds and next picks, in the order they are taken: one per free slot under the open-PR cap, leaving out a task whose own
+// - free lanes (#1467), in a controller's session, from the same live landing read and the attention
+//   cache's builds and next picks, in the order they are taken: one per free lane, leaving out a task whose own
 //   ready pull request waits to land (toolkit-owed-landing-items.cjs freeSlots). A task a governance row waits
 //   on goes before any queue pick, and with every lane in use the plan, or build with no pull request yet, with
 //   the highest queue number gives its lane to it (toolkit-owed-check-governance.cjs governancePause, #1546 row 161).
@@ -185,7 +184,7 @@ const CACHE_OLD_MS = 3 * 60 * 60 * 1000;
 // The folders of the open builds are read last, and not once the check has run this long.
 const FOLDERS_BY_MS = 40 * 1000;
 
-const { aside, freeSlots, movedHeads, nextBuilds, oneLine, reviewCapItems, sayOnlySaved } = require('./toolkit-owed-landing-items.cjs');
+const { LANES_UNREAD, aside, freeSlots, lanesNotHeld, movedHeads, nextBuilds, oneLine, reviewCapItems, sayOnlySaved } = require('./toolkit-owed-landing-items.cjs');
 const waitingLaunches = () => require('./toolkit-claude-waiting-launches.cjs');
 const gateStarts = () => require('../../skills/github-program-reconciler/scripts/programme-gate-starts.cjs');
 const takeoverChat = require('./toolkit-owed-check-takeover.cjs');
@@ -509,26 +508,25 @@ function startRefresh({ root, repository, cache, cacheModule, env, deps }) {
   } catch { return false; }
 }
 
-// Free build slots (toolkit-owed-landing-items.cjs freeSlots), counted as assign counts them: this turn
-// end's live open list plus the cached builds, less the work of the cached blocked tasks (programme-state.cjs buildLoad); each ready pull request names
+// The free lanes to fill (toolkit-owed-landing-items.cjs freeSlots): each ready pull request names
 // its tasks (programme-state.cjs readyTasks, from the cached picks and builds and the open bodies' claims), so
 // only its own task's next build is held.
 function slotsHere({ root, repository, cache, landing, ready, deps, cover, governed }) {
   const state = require(path.join(SCRIPTS, 'programme-state.cjs'));
   const commands = new (require('./toolkit-landing-commands.cjs').LandingCommands)(deps.home ? { userHome: deps.home } : {});
-  const loadReport = builds => require(path.join(SCRIPTS, 'landing-route.cjs')).loadReport({ load: state.buildLoad({ open: landing.open, builds, blocked: cache?.lanes?.blocked || [], repository, account: landing.account }),
-    ready: state.readyTasks(ready, { open: landing.open, repository, tracked: [...(cache?.lanes?.picks || []), ...builds] }),
+  const report = () => require(path.join(SCRIPTS, 'landing-route.cjs')).readyReport({
+    ready: state.readyTasks(ready, { open: landing.open, repository, tracked: [...(cache?.lanes?.picks || []), ...(cache?.lanes?.builds || [])] }),
     findStep: args => commands.train('find', args) });
-  return freeSlots({ repository, cache, landing, loadReport, cover, governed, liveLanes: () => (deps.liveLanes || (() => liveLanesHere(root, repository, deps)))() });
+  return freeSlots({ cache, landing, report, cover, governed, liveLanes: () => (deps.liveLanes || (() => liveLanesHere(root, repository, deps)))() });
 }
 
-// The free-lane half of MERGE_WAIT_IDLE (INT-TK421-1445, -1526): a merge waiting for the owner's card is its
-// pull request's cycle and holds that lane (#1808 row 180), but the other lanes stay free for new work. The live lanes are kept only on this computer (toolkit-controller-settings.cjs, one file
+// The free-lane half of MERGE_WAIT_IDLE (INT-TK421-1445, -1526): a merge waiting for the owner's card holds no
+// lane (INT-TK1808-31), so the free lanes go to other work. The live lanes are kept only on this computer (toolkit-controller-settings.cjs, one file
 // per repository), so the sweep cannot count them; this check does, at the controller's turn end. While the
 // live landing read finds a merge that waits only for the owner and fewer pull request cycles run than live_lanes
-// allows (the attention cache's `lanes`, programme-state.cjs lanesInUse), the lowest queue number that can start
+// allows (the attention cache's `lanes`, programme-state.cjs lanesInUse), the first of the pick order
 // (freeLanePick; a task whose own pull request is the one waiting, or that the sweep already names to start
-// stacked, is left out) is named to start in a free lane, after any task a start skipped with no chat to open (a task with a chat at work for another slice), with the controller's chores as its own to-do. With every lane in use, the sweep's stacked-wait findings read "start it when a lane
+// stacked, is left out) is named to start in a free lane (a task with a chat at work for another slice), with the controller's chores as its own to-do. With every lane in use, the sweep's stacked-wait findings read "start it when a lane
 // frees" (`full`). Lanes or settings that cannot be read are a note while it matters, never a guess.
 function freeLanes({ root, repository, cache, landing, deps, cover, governed = [] }) {
   const out = { items: [], notes: [], full: null };
@@ -538,33 +536,35 @@ function freeLanes({ root, repository, cache, landing, deps, cover, governed = [
   let live = null;
   try { live = (deps.liveLanes || (() => liveLanesHere(root, repository, deps)))(); } catch { live = null; }
   if (!Number.isInteger(live)) {
-    out.notes.push({ kind: 'settings', text: 'this computer\'s controller settings file for this repository cannot be used, so free lanes while a merge waits for the owner were not checked (toolkit-controller-settings.cjs show --here says what is wrong with it)' });
+    out.notes.push({ kind: 'settings', text: LANES_UNREAD });
     return out;
   }
   if (!cache?.lanes) {
-    out.notes.push({ kind: 'cache:lanes', text: `free lanes while a merge waits for the owner were not checked: the attention cache does not hold the lanes in use (${heldWhy(cache?.lanes_unknown)})` });
+    out.notes.push({ kind: 'cache:lanes', text: lanesNotHeld(cache?.lanes_unknown) });
     return out;
   }
   const free = live - cache.lanes.in_use;
   const inUse = `${cache.lanes.in_use} ${cache.lanes.in_use === 1 ? 'lane' : 'lanes'} in use, cap ${live}`;
   out.full = free <= 0 ? `every lane is in use (${inUse})` : null;
   // A pick whose start already waits for the owner's next message is not asked for again (#2069 S2).
-  const { startPicks } = require(path.join(SCRIPTS, 'programme-queue-numbers.cjs'));
+  const { LANDING, PICK_ORDER, NEW_WORK, landingText, picksWithout, startPicks } = require(path.join(SCRIPTS, 'programme-queue-numbers.cjs'));
   // Work a governance row waits on goes before any queue pick (#1546 row 161).
   const first = governed.find(issue => !cover?.task(issue)) ?? null;
-  const next = startPicks(cache.lanes.picks.filter(entry => !stacked.has(entry.issue) && !waits.includes(entry.pr) && !cover?.task(entry.issue)), { lanesFree: free, limit: 1 })[0];
+  const next = startPicks(picksWithout(cache.lanes.picks, waits).filter(entry => !stacked.has(entry.issue) && !cover?.task(entry.issue)), { lanesFree: free, limit: 1 })[0];
   const pick = first ?? next?.issue;
   // A pick with a chat at work stays in its place: its lane is for another conflict-free slice (INT-TK1808-9).
-  const running = !first && (cache.lanes.working || []).some(entry => entry.issue === pick);
+  const running = !first && (next?.more || (cache.lanes.working || []).some(entry => entry.issue === pick));
   if (free <= 0 || !waits.length || !pick) return out;
+  const lands = !first && next.group === LANDING;
   const prs = waits.map(number => `#${number}`).join(', ');
   // The controller's chores (INT-TK421-1529): its own to-do now, never a lane's.
   const { CONTROLLER_CHORES } = require(path.join(SCRIPTS, 'programme-state.cjs'));
   const chores = cache.lanes.chores;
   const more = chores.count > chores.items.length ? `, and ${chores.count - chores.items.length} more` : '';
-  const todo = chores.items.length ? `; the controller's to-do now, never a lane's: ${chores.items.map(entry => `#${entry.issue} ${CONTROLLER_CHORES[entry.kind]}`).join(', ')}${more}` : '';
+  const due = chores.items.filter(entry => !(lands && next.landing.prs.some(({ issue }) => issue === entry.issue)));
+  const todo = due.length ? `; the controller's to-do now, never a lane's: ${due.map(entry => `#${entry.issue} ${CONTROLLER_CHORES[entry.kind]}`).join(', ')}${more}` : '';
   out.items.push({ key: `freelane:${pick}:${waits.join(',')}`, section: 'freelane', daily: true, live: true, name: `the next gate of #${pick}`,
-    text: `${inUse}, so ${free} free, while PR ${prs} wait${waits.length === 1 ? 's' : ''} only for the owner's merge card: start ${running ? `another conflict-free slice of #${pick} beside its running one, if it has one, else the next task in queue order` : `#${pick}`}, ${first ? 'first, as governance waits on it (it goes before any queue pick)' : next.owed ? 'first, as an earlier start skipped it with no chat to open' : 'the lowest queue number that can start (a task that waits or is a controller chore is skipped)'}, in a free lane${todo}` });
+    text: `${inUse}, so ${free} free, while PR ${prs} wait${waits.length === 1 ? 's' : ''} only for the owner's merge card: ${lands ? `land ${landingText(next.landing)}` : `start ${running ? `another conflict-free slice of #${pick} beside its open work, if it has one, else the next task in queue order` : `#${pick}`}`}, ${first ? 'first, as governance waits on it (it goes before any queue pick)' : next.owed ? 'first, as an earlier start skipped it with no chat to open' : PICK_ORDER[next.group ?? NEW_WORK].why}, in a free lane${todo}` });
   return out;
 }
 
@@ -919,7 +919,8 @@ function owedList({ root, repository, transcript, cache, cacheModule, refreshing
     results.gates.unsettle(item.builder);
   }
   const held = new Set((cache?.held_landings || []).map(entry => `${entry.pr}:${entry.head}`));
-  const waiting = landing.items.filter(item => !held.has(`${item.pr}:${item.head}`));
+  const notHeld = ({ pr, head }) => !held.has(`${pr}:${head}`);
+  const waiting = landing.items.filter(notHeld);
   items.push(...waiting.map(({ pr, head, ...item }) => item));
   const capHeld = reviewCapItems(landing);
   items.push(...capHeld.items);
@@ -943,7 +944,7 @@ function owedList({ root, repository, transcript, cache, cacheModule, refreshing
   const openTasks = waitsOn.filter(issue => !closedTasks.closed.includes(issue));
   const governed = governanceOwed.governanceStarts(cache, openTasks);
   items.push(...require('./toolkit-owed-check-paused.cjs').pausedItems(paused, openTasks));
-  const slots = controller ? slotsHere({ root, repository, cache, landing, ready: [...waiting.map(item => ({ number: item.pr, head: item.head })), ...(landing.ejected || [])], deps, cover, governed }) : { items: [], notes: [], picked: false, held: [] };
+  const slots = controller ? slotsHere({ root, repository, cache, landing, ready: [...waiting.map(item => ({ number: item.pr, head: item.head })), ...(landing.ejected || []).filter(({ number, head }) => notHeld({ pr: number, head }))], deps, cover, governed }) : { items: [], notes: [], picked: false, held: [] };
   items.push(...slots.items);
   unread.addAll(slots.notes);
   const lanes = controller ? freeLanes({ root, repository, cache, landing, deps, cover, governed }) : { items: [], notes: [], full: null };
@@ -1092,12 +1093,12 @@ const SECTIONS = Object.freeze({
   takesteps: { title: 'This chat\'s controller takeover is not done', step: takeoverChat.step },
   waitmiss: { title: 'Owner turn ended without the waiting session starts', step: () => `Start each first at the owner's next message, before any other tool call, with its same title and brief (${waitingLaunches().listCommand()} prints them); the prompt hook lists them at the top of that turn. Never retry it in this turn: a start after this stop may be refused because of the stop. While starts wait keep chained background work short: an owner message sent into a running turn opens no turn. Drop one no longer wanted (the same list says how). It is not the owner's step: keep it off the Needs you list: the owner owes no go-ahead for it.` },
   declined: { title: 'Work that waits on a start the owner said no to', step: () => waitingLaunches().HELD_STEPS.declined },
-  unblocked: { title: 'Tasks whose prerequisites cleared since the last sweep (read live from GitHub)', step: (command, rows) => unblockedStep(command, rows) },
+  unblocked: { title: 'Tasks whose prerequisites cleared since the last sweep (read live from GitHub)', step: unblockedStep },
   recorded: { title: 'Rows whose answer may be there: a record was posted on their task (read live from GitHub)', step: command => `Each named row waited on a person, a reply or a live step. Read the record on its task, then settle the row this turn: tick it (${command('row-write --issue <n> --tick <words>')}), reword it, or, where it still waits, confirm it (${command('row-write --issue <n> --confirm <rows> --waits <person|reply|live> --reason <why>')}).` },
   landing: { title: 'Ready pull requests left waiting (read live from GitHub)', step: (command, rows, landing) => landing.landingRule(rows.find(row => row.red)?.red, rows.some(row => row.apart)) },
   reviewcap: { title: 'G2 findings with no row, or verdicts that cannot land (round cap, read live from GitHub)', step: () => 'For each finding with no row, add the DONE WHEN row on the named task page this turn, its text starting `**PR <n> G2 <id> (` (one row may name several ids, `L1 and L2`; a delta review writes `G2d`), so the pull request lands; for a `then=text` Low, fix the pull request body or wording first and tick its row. Never send these findings back to the builder for a fix round. For a verdict that cannot land, ask its reviewer to post it again with `Lows:`, `Mediums:` and one `Finding:` line per finding, each Low marked `then=row|fix|text`.' },
   agentuat: { title: 'Landed tasks whose agent UAT has not started', step: command => `Start each now in its own lane, in parallel with the gate lane, with the line Agent UAT: #<n> at <its head> in its brief, then record its start: ${command('update --issue <n> --patch <file>')} with private.agent_uat { "state": "STARTED", "at_head": "<its head>", "evidence": "<where it runs>" }. A landing is not done until each start is recorded.` },
-  slots: { title: 'Free build slots (read live from GitHub)', step: (command, rows, landing, turn) => `Each free build slot is owed work: start one gate per free slot${turn.automated ? '' : ' this turn'}, the named tasks (${command('show --queue')} shows every queue number and what can start; a build takes its slot from its assign). If you hold a slot on purpose, such as for the usage pace, record the wait.` },
+  slots: { title: 'Free lanes to fill (read live from GitHub)', step: (command, rows, landing, turn) => `Each free lane is owed work: start one gate per free lane${turn.automated ? '' : ' this turn'}, the named tasks (${command('show --queue')} shows every queue number and what can start). If you hold a lane on purpose, such as for the usage pace, record the wait.` },
   freelane: { title: 'Free lanes while a merge waits for the owner', step: (command, rows, landing, turn) => `A lane is free while a merge waits for the owner: start the named task's gate${turn.automated ? '' : ' this turn'} (${command('show --queue')} shows every queue number and what can start). If you hold the lane on purpose, such as for the usage pace, record the wait.` },
   govpause: { title: 'Governance work waits for a lane', step: (command, rows, landing, turn) => `Governance setup goes first. For a gate named: stop its chat's turn (it keeps its context; never archive or close it, also when its interrupted gate is listed to close: acknowledge that until it is resumed), then interrupt the gate, which is what frees its lane (${command('interrupt --issue <n> --slice <name> --reason "governance goes first"')}), start the governance task's gate in that lane${turn.automated ? '' : ' this turn'} and record the pause so each turn end names it until it is resumed (${require('./toolkit-owed-check-paused.cjs').pauseCommand()}). Where none is named, ${command('show --queue')} lists every lane: the same interrupt frees one shown as G0 or G1 with no pull request; with none of those, land what is ready first and start the governance task in the lane that frees. If you hold it on purpose, record the wait.` },
   paused: { title: 'Lanes paused for governance work', step: () => require('./toolkit-owed-check-paused.cjs').pausedStep() },
@@ -1117,7 +1118,7 @@ const SECTIONS = Object.freeze({
   ownerack: { title: 'Acknowledged findings whose next step is the owner\'s', step: () => `Put each in this turn's Needs you list once, as the owner's step in plain words, only if the owner can do it now; if it still waits on something else, ack it again with your own next step instead (that replaces the owner's step and keeps the due time). ${UAT_EVIDENCE}` },
   findings: { title: 'Findings due', step: command => `Answer each as the parent's holder: fix it, or run ${command('ack --finding <id> --next "<step>"')} or ${command('dispose --finding <id> --reason "<why>"')} (${command('attention')} lists them).` },
   behind: { title: 'Programme file behind this Toolkit', step: () => `For what Toolkit sets, open the update pull request now, unasked: ${require('./toolkit-governance-state.cjs').governanceCommand('programme-update')} prepares it (an update already open is named instead, or brought up to date first when an older Toolkit made it with less); with task auto-merge on, one that only raises min_toolkit lands once its checks pass (programme-update brings one behind main up to date first and says so; it is not ready until its checks pass at the new head), only after the eligibility check it names, run alone for that exact head, exits 0, with one notice to the owner after, and any other goes to the owner's merge card. For an answer never given, ask the owner once, in plain words, and pass their answer to ${require('./toolkit-governance-state.cjs').governanceCommand('setup')}.` },
-  controllerfix: { title: 'Governance items for your controller', step: () => `These are yours, not the owner's: work the task each names (start its gate, or land its pull request: its gate takes the next lane and build slot before any queue pick), or file one under the programme parent where none is named; an item the table settles itself (a yes, or a step for your agent) you settle in your own turn. Never leave it as a line the table showed. Each leaves this list once ${require('./toolkit-governance-state.cjs').governanceCommand('setup')} reads its row current.` },
+  controllerfix: { title: 'Governance items for your controller', step: () => `These are yours, not the owner's: work the task each names (start its gate, or land its pull request: its gate takes the next lane before any queue pick), or file one under the programme parent where none is named; an item the table settles itself (a yes, or a step for your agent) you settle in your own turn. Never leave it as a line the table showed. Each leaves this list once ${require('./toolkit-governance-state.cjs').governanceCommand('setup')} reads its row current.` },
   unread: { title: 'Governance rows Toolkit could not read', step: () => `Their table rows show what Toolkit's own records hold, not a live read. Find out why and fix it yourself (the GitHub sign-in with gh auth status, the network, the app's settings file), then run ${require('./toolkit-governance-state.cjs').governanceCommand('setup')} to read them again; ask the owner only for a step that is truly theirs, as a plain ask.` },
   close: { title: 'Gate sessions due to close', step: command => `Run ${command('attention')} for each session, archive it with the app's archive_session tool (never this session), then run ${command(`gate-session ${CLOSED}`)}. ${ONE_CALL} ${LIVE_WORK} ${RETRY} give the owner that chat's name and its link (the app's get_session tool gives its \`link\`) with a plain ask to archive it themselves, run ${command('ack --finding <id> --next "owner archives it by hand: the app refused archive_session"')}, and once it is archived run the gate-session line above.` },
   side: { title: 'Finished side sessions, not archived', step: () => `Archive each with the app's archive_session tool once its report is stored; one whose work goes on stays open, with no message about it. ${ONE_CALL} ${LIVE_WORK} ${RETRY} this check lists it once for the owner.` },
@@ -1152,7 +1153,7 @@ function reasonText(items, command, { cacheAge = null, waiting = [], landing = n
   // the safety floor relies on, an exact line a step gives) stays in its item, and a task auto-merge landing
   // keeps its one-line notice (INT-TK421-1528). Only this stop's text says so; every other turn end is as the
   // host does it.
-  const lines = ['Toolkit owed check: this turn leaves work owed. Do each owed item now, or record the reason it waits. Then reply with only a **Needs you:** numbered list of the owner\'s own steps, each item "**Title:** what they do", when a step is theirs (steps below that go to the owner included), or a single "." when none is. With no owner step the reply is that bare ".": no **Needs you:** heading, and nothing else but the landing notice below. List a step only once the owner can do it now: one that still waits on a deploy, a merge, a review or anything else stays off the list, with the wait recorded as a blocker on its task (a readable one where it fits: `pr #<n>: ...`, `task #<n>: ...` or `toolkit <x.y.z>: ...`), until that is done; a wait for a build slot, a free lane or the pick order goes in its next_action, never a blocker. An owner step\'s needed text stays in its item as given: the merge summary before Toolkit\'s merge card, and any exact line a step below gives. A pull request landed this turn under task auto-merge adds its one-line notice (what landed, its effect, how to undo it) after the list or the ".". No other status, summary or list of what you did, and never repeat your last message: only a question the owner has not answered and a step of theirs that is not done stay on the list, each whole and in the words they saw before.'];
+  const lines = ['Toolkit owed check: this turn leaves work owed. Do each owed item now, or record the reason it waits. Then reply with only a **Needs you:** numbered list of the owner\'s own steps, each item "**Title:** what they do", when a step is theirs (steps below that go to the owner included), or a single "." when none is. With no owner step the reply is that bare ".": no **Needs you:** heading, and nothing else but the landing notice below. List a step only once the owner can do it now: one that still waits on a deploy, a merge, a review or anything else stays off the list, with the wait recorded as a blocker on its task (a readable one where it fits: `pr #<n>: ...`, `task #<n>: ...` or `toolkit <x.y.z>: ...`), until that is done; a wait for a free lane or the pick order goes in its next_action, never a blocker. An owner step\'s needed text stays in its item as given: the merge summary before Toolkit\'s merge card, and any exact line a step below gives. A pull request landed this turn under task auto-merge adds its one-line notice (what landed, its effect, how to undo it) after the list or the ".". No other status, summary or list of what you did, and never repeat your last message: only a question the owner has not answered and a step of theirs that is not done stay on the list, each whole and in the words they saw before.'];
   if (cutOff) lines.push('', 'The last check was cut off by the host\'s time limit, so this list covers both turns.');
   if (passed) lines.push('', `${passed} ${passed === 1 ? 'entry' : 'entries'} of the last stop ${passed === 1 ? 'was' : 'were'} passed over: still owed, with nothing done since and no wait recorded. Do each now, or record why it waits.${refs.length ? ` Not read again here, so still as that stop listed ${refs.length === 1 ? 'it' : 'them'}: ref ${refs.join(', ')}.` : ''}`);
   for (const [section, spec] of Object.entries(SECTIONS)) {

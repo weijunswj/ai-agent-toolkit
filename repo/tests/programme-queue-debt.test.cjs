@@ -83,7 +83,7 @@ for (const [kind, said] of Object.entries(HOLDS)) test(`red-first (row 298): wha
   for (const why of said) {
     const w = busy();
     const run = start(w, ...full([LOW, GOOD], [SHORT, 'building g0-short'], [SKIP, why]));
-    if (kind === 'passes') passes(w, run); else assert.match(refused(run), /#390: [^:]*: (?:no such|that day)[^;]*\. Lanes fill .*390=<choice>"/, why);
+    if (kind === 'passes') passes(w, run); else assert.match(refused(run), /#390: [^:]*: (?:no such|that day)[^;]*\. A lane takes .*390=<choice>"/, why);
   }
 });
 
@@ -95,7 +95,7 @@ test('red-first (row 298): a skipped task is owed the next free lane, for every 
   const shown = queue(w);
   assert.match(number.formatQueue(shown), /Next: #390\.\n3\. #390 .* owed the next free lane, as a start skipped it with no chat to open\n1\. #210 /);
   assert.ok(number.formatQueue(shown).includes(`#${START} g0-start: ${entry().reason}`), 'the start says why it went out of order');
-  assert.deepEqual(w.cached().picks.slice(0, 2), [{ issue: SKIP, pr: null, owed: true }, { issue: LOW, pr: null }], 'the turn-end check reads the same order');
+  assert.deepEqual(w.cached().picks.slice(0, 2), [{ issue: SKIP, pr: null, owed: true }, { issue: LOW, pr: null, more: true }], 'the turn-end check reads the same order, #210 at work for another slice');
   w.lanes(2);
   assert.match(w.start(SHORT, 'G0', 'g0-short').error.message, /When a lane frees, it goes to #390 \(queue 3, skipped before with no chat to open\)\./);
   w.lanes(9);
@@ -104,7 +104,7 @@ test('red-first (row 298): a skipped task is owed the next free lane, for every 
   w.ok(`gate-session --issue ${START} --assignment g0-start --closed`);
   assert.ok(owed(w), 'the chat of the start closed');
   // A lower number is asked about it, and its own start is asked about no lower number.
-  assert.match(refused(w.start(SHORT, 'G0', 'g0-short', { queue: full([LOW, GOOD]) })), /#390 \(queue 3, skipped before with no chat to open\), #210 \(queue 1, at work\) come first .* a task skipped before goes ahead of them/);
+  assert.match(refused(w.start(SHORT, 'G0', 'g0-short', { queue: full([LOW, GOOD]) })), /#390 \(queue 3, skipped before with no chat to open\), #210 \(queue 1, at work\) come first, .* a task skipped before goes ahead of its group/);
   passes(w, w.start(SKIP, 'G0', 'g0-skip', { queue: [] }));
   assert.ok(!owed(w), 'paid by its own plan');
   assert.deepEqual(w.cached().picks.map(pick => [pick.issue, pick.owed]).filter(([, is]) => is), []);

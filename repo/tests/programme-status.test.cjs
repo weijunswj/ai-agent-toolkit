@@ -112,7 +112,7 @@ test('a list and --open give one block per task, --open in queue number order wi
   assert.deepEqual(listed.tasks.map(task => task.owner_record?.record), ['TEST-20', 'TEST-20']);
   assert.equal(listed.tasks[0].owner_record.on, 1, 'a record on the parent that names the task');
   const open = f.json(['status', '--open']);
-  assert.deepEqual(open.tasks.map(task => [task.issue, task.status]), [[2, 'NEXT UP'], [3, 'WORKING · IN PROGRESS'], [5, 'QUEUED']]);
+  assert.deepEqual(open.tasks.map(task => [task.issue, task.status]), [[2, 'NEXT UP'], [3, 'WORKING · IN PROGRESS'], [5, 'NEXT UP']]);
   assert.match(f.run(['status', '--open']).out, /^Status of 3 tasks under #1 \(state revision \d+\)\. Answer the owner from these lines, not from row counts alone\.$/m);
 });
 

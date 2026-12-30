@@ -72,10 +72,9 @@ function workingGates(doc, facts) {
 
 // The chats with live work on a task, over its jobs' views ([{ name, doc }]), each session once: [{ session, frees }];
 // `gatesOf(view)` is workingGates with the programme's facts, `freesLane(name)` whether interrupting that job's gate leaves
-// fewer lanes in use (programme-lane-cycles.cjs frees). `frees` is the slice whose interrupt does, or false: a plan at work
-// does, and a build at work with no pull request of its own yet; a review, a fix round or a build whose pull request is
-// open does not, and neither does stopping a chat's turn. The failure it prevents: the governance advice named a chat to pause
-// whose lane stayed held, so the governance gate was refused at the cap (#1808 row 218).
+// fewer lanes in use (programme-lane-cycles.cjs frees). `frees` is the slice whose interrupt does, or false: other work of its
+// pull request, such as its checks, still holds the lane. Stopping a chat's turn frees none. The failure it prevents: the
+// governance advice named a chat to pause whose lane stayed held, so the governance gate was refused at the cap (#1808 row 218).
 function workingChats(views, { gatesOf, freesLane }) {
   const chats = new Map();
   for (const { name, doc } of views) {

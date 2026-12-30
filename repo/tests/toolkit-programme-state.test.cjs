@@ -496,8 +496,8 @@ test('both GraphQL check reads and the REST fallback carry each run\'s id, app, 
   assert.equal(state.evaluateChecks({ head: facts.head, rollupOid: facts.rollupOid, contexts: facts.contexts, configured: ['validate'], workflows: WORKFLOWS }).state, 'GREEN', 'so a passing run read over REST can read GREEN');
 });
 
-// The PR reads carry no commit time: nothing reads it since the lane-wait detector went.
-test('both GraphQL PR reads ask for no commit time, and the PR they return carries none', () => {
+// A push with no check started reads as checks running for its first minutes, so each PR read asks when its head was committed.
+test('both GraphQL PR reads ask when the head was committed, and the PR they return says so', () => {
   const at = '2026-11-19T04:00:00Z';
   const pr = oid => ({ number: 7, title: 't', body: '', state: 'OPEN', isDraft: false, merged: false, mergedAt: null, mergeCommit: null, headRefOid: SHA_A, baseRefName: 'main', mergeable: 'MERGEABLE',
     commits: { nodes: [{ commit: { oid, committedDate: at, statusCheckRollup: { contexts: { pageInfo: { hasNextPage: false }, nodes: [] } } } }] } });
@@ -505,14 +505,14 @@ test('both GraphQL PR reads ask for no commit time, and the PR they return carri
   const whole = oid => checkFacts.answering(() => [], (method, apiPath, body) => { queries.push(body.query); return { status: 200, json: { data: { repository: { defaultBranchRef: { name: 'main' }, p7: pr(oid) } } } }; }, 'example.test/app');
   const single = oid => new state.ProgrammeGraphReader({ repository: 'example.test/app', transport: { request: whole(oid), graphql: query => { queries.push(query); return { repository: { defaultBranchRef: { name: 'main' }, pullRequest: pr(oid) } }; } } });
   const batched = oid => new state.ProgrammeGraphReader({ repository: 'example.test/app', transport: { request: whole(oid) } });
-  assert.equal('head_committed_at' in single(SHA_A).pullRequest(7), false);
-  assert.equal('head_committed_at' in batched(SHA_A).pullRequests([7]).get(7), false);
-  for (const query of queries) assert.doesNotMatch(query, /committedDate/);
+  assert.equal(single(SHA_A).pullRequest(7).committed_at, at);
+  assert.equal(batched(SHA_A).pullRequests([7]).get(7).committed_at, at);
+  for (const query of queries) assert.match(query, /committedDate/);
   const rest = { 'pulls/7': { number: 7, title: 't', body: '', state: 'open', draft: false, merged: false, head: { sha: SHA_A }, base: { ref: 'main', repo: { default_branch: 'main' } }, mergeable: true },
     [`commits/${SHA_A}/check-runs?per_page=100`]: { total_count: 0, check_runs: [] }, [`actions/runs?head_sha=${SHA_A}&per_page=100`]: { total_count: 0, workflow_runs: [] },
     [`commits/${SHA_A}/status`]: { total_count: 0, statuses: [] } };
   const fallback = new state.ProgrammeGraphReader({ repository: 'example.test/app', transport: { request: (method, apiPath) => ({ status: 200, json: rest[apiPath.replace('repos/example.test/app/', '')] }) } });
-  assert.equal('head_committed_at' in fallback.restPullRequest(7), false, 'nor does the REST fallback');
+  assert.equal(fallback.restPullRequest(7).committed_at, undefined, 'the REST fallback has no commit time, so its head reads as not started');
 });
 
 test('a closed task page is frozen by the hidden task status line its block carries, and drawn again once reopened', () => {
@@ -593,7 +593,7 @@ test('the Programme Graph has six columns, works out each open status, sorts eve
     [8, doc(8, { lifecycle: 'ACTIVE', release: 'Lane B', gate: { role: 'G1', state: 'ACTIVE', session_id: null, route: null, returns: [], assignment: { id: 'g1-8', role: 'G1' } }, pr: pr(549, 'DRAFT') })],
     [9, doc(9, { completed_at: '2026-10-01T00:00:00Z', pr: pr(553, 'MERGED') })],
     [10, doc(10, { release: 'Lane B' })],
-    [11, doc(11, { pr: pr(550, 'OPEN'), blockers: ['task #8: the shared contract lands first'] })],
+    [11, doc(11, { pr: { ...pr(550, 'OPEN'), head: SHA_A, checks: { state: 'GREEN', required_total: 1, required_passed: 1, at_head: SHA_A } }, blockers: ['task #8: the shared contract lands first'] })],
     [12, doc(12)],
     [14, doc(14, { pr: pr(551, 'CLOSED') })],
     [16, doc(16, { lifecycle: 'DONE', completed_at: '2026-10-20T00:00:00Z', pr: pr(552, 'MERGED') })],
@@ -611,22 +611,22 @@ test('the Programme Graph has six columns, works out each open status, sorts eve
   assert.equal(lines[1], '# PROGRAMME GRAPH');
   assert.ok(lines.includes('| Task | Child # | Status | Waiting on | Last Updated (SGT) | Queue # |'));
   assert.equal(/CORE|HARDENING/.test(body), false, 'the old classes never show');
-  // Cells: Task (the issue's title), Child # (`#n`), Status (a started status, QUEUED, COMPLETED or RETIRED), Waiting on, Last Updated, Queue #.
+  // Cells: Task (the issue's title), Child # (`#n`), Status (an open status, COMPLETED or RETIRED), Waiting on, Last Updated, Queue #.
   const rows = lines.filter(line => /^\|[^|]*\|#\d+\|/.test(line)).map(line => line.slice(1, -1).split('|'));
   const issueOf = row => /^#(\d+)$/.exec(row[1])[1];
   assert.deepEqual(rows.map(row => Number(issueOf(row))), [10, 11, 21, 14, 15, 13, 18, 8, 17, 19, 12, 16, 9], 'every open task by queue number, whatever its status, optional ones included, with the unnumbered task last; finished oldest first');
   assert.equal(/\bNEXT\b(?! UP)/.test(body), false, 'there is no Next group');
-  assert.equal(/OPTIONAL|LATER|WORKING · QUEUED/.test(body), false, 'one QUEUED status: optional and blocked tasks show as QUEUED');
+  assert.equal(/OPTIONAL|LATER|WORKING · QUEUED/.test(body), false, 'an optional task shows the status of any other');
   const statusOf = Object.fromEntries(rows.map(row => [`#${issueOf(row)}`, row[2]]));
   for (const [issue, expected, why] of [
-    ['#11', 'BLOCKED', 'an open PR, held by a readable blocker: started, so never QUEUED'],
+    ['#11', 'BLOCKED', 'an open PR, held by a readable blocker: started'],
     ['#8', 'WORKING · IN PROGRESS · 1 lane', 'a gate at work wins over a release'],
-    ['#10', 'QUEUED', 'a planned release does not change the group'],
+    ['#10', 'NEXT UP', 'a planned release does not change the group'],
     ['#17', 'BLOCKED', 'waiting on the owner\'s decision, nobody at work'],
-    ['#19', 'QUEUED', 'an optional task with a release shows as QUEUED'],
-    ['#21', 'QUEUED', 'committed, no release'],
-    ['#14', 'QUEUED', 'a closed PR is not current work'],
-    ['#13', 'QUEUED', 'optional, no release'],
+    ['#19', 'NEXT UP', 'an optional task with a release shows as NEXT UP'],
+    ['#21', 'NEXT UP', 'committed, no release'],
+    ['#14', 'NEXT UP', 'a closed PR is not current work'],
+    ['#13', 'NEXT UP', 'optional, no release'],
     ['#12', 'COMPLETED', 'a finished row says so'],
     ['#9', 'RETIRED', 'a retired row says so'],
   ]) assert.equal(statusOf[issue], expected, `${issue}: ${why}`);
@@ -638,7 +638,7 @@ test('the Programme Graph has six columns, works out each open status, sorts eve
   assert.deepEqual(rows[12], ['#9', '#9', 'RETIRED', '-', '2026-10-01 08:00', '-'], 'retired is its own group below COMPLETED');
   assert.equal(children.get(9).pr.number, 553, 'rendering preserves historical state');
   assert.deepEqual(rows[11].slice(1), ['#16', 'COMPLETED', '-', '2026-10-20 08:00', '-'], 'a finished nested child goes down to COMPLETED');
-  assert.deepEqual(rows[1].slice(1), ['#11', 'BLOCKED', 'Blocked: task #8: the shared contract lands first', '-', '2'], 'a started task with a readable blocker and nobody at work is BLOCKED, in its own place');
+  assert.deepEqual(rows[1].slice(1), ['#11', 'BLOCKED', 'Blocked: task #8: the shared contract lands first; PR #550 open: checks or review', '-', '2'], 'a started task with a readable blocker and nobody at work is BLOCKED, in its own place');
   assert.deepEqual(rows[8].slice(1), ['#17', 'BLOCKED', 'Owner: decision', '-', '12']);
   assert.deepEqual(rows.slice(0, 10).map(row => row[5]), ['1', '2', '3', '4', '5', '6', '7', '9', '12', '-'], 'each open task shows its own number, and one nobody placed shows none');
   assert.equal(rows[10][0], 'X3 — External Operation Authority');
@@ -671,12 +671,12 @@ test('the Programme Graph sorts every open task by queue number, whatever its st
   assert.deepEqual(table, [
     '#2 NEXT UP',
     '#5 BLOCKED',
-    '#8 QUEUED',
+    '#8 NEXT UP',
     '#4 WORKING · IN PROGRESS · 1 lane',
-    '#6 QUEUED',
-    '#10 QUEUED',
+    '#6 NEXT UP',
+    '#10 NEXT UP',
     '#3 WORKING · IN PROGRESS · 1 lane',
-    '#9 QUEUED',
+    '#9 NEXT UP',
     '#11 COMPLETED',
     '#12 RETIRED',
   ], 'queue numbers 1 to 7, then the open task nobody placed, then the finished rows');
@@ -718,7 +718,7 @@ test('older class names are read as COMMITTED and anything else is refused', () 
     const parent = state.newParent({ repository: 'acme/app', parentIssue: 7, outcomes: [{ issue: 8, class: cls, parent: 7, order: 1 }] });
     assert.deepEqual(state.validateParent(parent), [], `${cls} still reads`);
     const body = graphOf(parent);
-    assert.match(body, /^\|#8\|#8\|QUEUED\|-\|-\|1\|$/m, `${cls} shows as QUEUED with no release`);
+    assert.match(body, /^\|#8\|#8\|NEXT UP\|-\|-\|1\|$/m, `${cls} shows as NEXT UP with no release`);
   }
   const bad = state.newParent({ repository: 'acme/app', parentIssue: 7, outcomes: [{ issue: 8, class: 'NOW', parent: 7, order: 0 }] });
   assert.match(state.validateParent(bad).join('\n'), /class must be one of COMMITTED, OPTIONAL, COMPLETED, RETIRED/, 'the bucket is never stored');
@@ -749,7 +749,7 @@ test('the generated CURRENT summary is slim: work a session is at on, with its P
     '**In progress**',
     '- #1 Task 1 · PR #541 - G1',
     '- #2 Task 2 · PR #543 - G1; then Agent: UAT on PR #543', // the G1 at work is the current step; the owed UAT comes after it, the agent's first
-    '- #4 Task 4 · new build - G2; then waits: needs the key', // a blocker is not an owner step; the gate at work keeps the task in flight
+    '- #4 Task 4 · new build - G2; then waits: needs the key; On hold', // a blocker is not an owner step; the gate at work keeps the task in flight
     '',
     '**Attention: clear** · Holds: 2 · Full list: `programme.cjs attention`',
   ].join('\n'), 'a decision owed by the owner (#3) and a task with only a note (#5) are holds; queued work and next actions show in the graph and on the task pages; a finished task is never a hold');

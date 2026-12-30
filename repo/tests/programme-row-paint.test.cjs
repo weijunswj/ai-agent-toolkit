@@ -908,6 +908,18 @@ for (const [what, other, passDrew = null] of [
   assert.equal(fx.child(TASK).pending_effects.length, 1, 'the next pass draws it');
 });
 
+// Tasks never started that wait for each other in a loop hold none of each other (INT-TK1808-33); one that started is a real wait.
+test('a row of a task in an after loop is left to a pass, which reads whether the others started', () => {
+  const fx = fixture();
+  fx.store.mutate('parent', PARENT, { writer: controller, change: doc => ({ ...doc, outcomes: doc.outcomes.map(entry => ({ ...entry, ...(entry.issue === TASK ? { after: [LIVE] } : entry.issue === LIVE ? { after: [TASK] } : {}) })) }) });
+  fx.store.mutate('child', TASK, { writer: controller, parentDoc: fx.parent(), change: doc => ({ ...doc, lifecycle: 'PLANNED' }) });
+  assert.equal(state.taskStarted(fx.child(TASK)), false);
+  const drawn = fx.run(['update', '--issue', String(TASK), '--patch', fx.patch({ next_action: 'Executor: go on' })]).paint.parent;
+  assert.equal(drawn.outcome, 'SKIPPED');
+  assert.match(drawn.detail, /waits in a loop/);
+  assert.equal(fx.child(TASK).pending_effects.length, 1, 'the next pass draws it');
+});
+
 // A row that counts no lane for the pull request cannot hold it, whatever its words name.
 const LANE_ROW = 'WORKING · IN PROGRESS · 1 lane';
 for (const [what, cells] of [

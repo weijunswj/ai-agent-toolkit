@@ -25,6 +25,43 @@
 const NO_NUMBER = 0;
 // Queue 0: the same stored `order` as no number, told apart by `urgent: true` (the validator allows it with order 0 only).
 const QUEUE_ZERO = 0;
+
+// The statuses an open task can read, and the order in which a lane that opens takes work from them (INT-TK1808-31): one row
+// each, the first row first, the last row new work. A status in no row takes no lane. `why` is what a message says of a pick.
+// Every reader takes a status, its place and the order's words from here, so one that goes or moves changes here alone.
+const STATUS = Object.freeze({ IN_PROGRESS: 'WORKING · IN PROGRESS', BLOCKED: 'BLOCKED', ON_HOLD: 'ON HOLD', WAITING_MERGE: 'WAITING MERGE', UNBLOCKED: 'UNBLOCKED', NEXT_UP: 'NEXT UP' });
+const PICK_ORDER = Object.freeze([
+  { statuses: [STATUS.WAITING_MERGE], why: 'finished and reviewed, so it goes before new work' },
+  { statuses: [STATUS.UNBLOCKED], why: 'unblocked, so it goes before new work' },
+  { statuses: [STATUS.NEXT_UP], why: 'the lowest queue number that can start (a task that waits or is a controller chore is skipped)' },
+]);
+const NEW_WORK = PICK_ORDER.length - 1;
+const pickGroup = status => { const at = PICK_ORDER.findIndex(({ statuses }) => statuses.includes(status)); return at < 0 ? NEW_WORK : at; };
+const LANDING = pickGroup(STATUS.WAITING_MERGE);
+const orderText = () => [...PICK_ORDER.slice(0, NEW_WORK).map(({ statuses }) => statuses.join(' and ')), 'new work'].map((words, at) => (at === 0 ? `${words} first` : `then ${words}`)).join(', ');
+
+// One landing takes every finished pull request that can land together, at most `cap`, as one merge train on one lane (owner, 30
+// December 2026). Marks the rows of the pick order (`join`: a row's own that can): the first gets `landing`, { prs, apart }, each
+// [{ issue, pr }], `apart` those kept out with `why`; every other is `aboard` and takes no lane of its own. One that can only
+// land alone, as it clashes with main or its checks failed, gets a landing of its own after them. The failure it prevents: each
+// finished pull request took a lane and a test run of its own.
+function joinLandings(rows, cap) {
+  const all = key => rows.filter(row => numbered(row.outcome)).flatMap(row => row[key].map(entry => ({ issue: row.outcome.issue, ...entry })));
+  const able = all('join'), prs = able.slice(0, cap), apart = [...able.slice(cap).map(entry => ({ ...entry, why: 'waits for the next train' })), ...all('apart')];
+  for (const row of rows.filter(({ outcome }) => numbered(outcome))) {
+    if (row.outcome.issue === prs[0]?.issue) row.landing = { prs, apart };
+    else if (row.join.length) row.aboard = true;
+    else if (row.land.length) row.landing = { prs: [{ issue: row.outcome.issue, pr: row.land[0] }], apart: [] };
+  }
+  return rows;
+}
+// The picks of a cached list with no pull request in `out` left to land: a landing keeps the others.
+const picksWithout = (picks, out) => picks.flatMap(pick => {
+  if (pick.group !== LANDING) return out.includes(pick.pr) ? [] : [pick];
+  const { prs, apart } = pick.landing ?? { prs: [{ issue: pick.issue, pr: pick.pr }], apart: [] }, left = prs.filter(({ pr }) => !out.includes(pr));
+  return left.length ? [{ ...pick, ...left[0], landing: { prs: left, apart } }] : [];
+});
+const landingText = ({ prs, apart }) => `${prs.map(({ issue, pr }) => `PR #${pr} of #${issue}`).join(', ')}${prs.length > 1 ? ' together in one merge train' : ''}${apart.length ? ` (not with ${prs.length > 1 ? 'them' : 'it'}: ${apart.map(({ issue, pr, why }) => `PR #${pr} of #${issue}, ${why}`).join('; ')})` : ''}`;
 const urgent = outcome => outcome?.urgent === true;
 const numbered = outcome => urgent(outcome) || (Number.isSafeInteger(outcome?.order) && outcome.order > NO_NUMBER);
 // A task's queue number in the parent document, or null where it has none (the attention cache's working chats, #1546 row 161).
@@ -37,11 +74,11 @@ function byNumber(a, b) {
   return (numbered(a) ? a.order - b.order : 0) || a.issue - b.issue;
 }
 
-// Two rows of the pick order ({ outcome, owed }, programme-state.cjs pickOrder): queue 0 first, then the tasks a start skipped
+// Two rows of the pick order ({ outcome, owed, group, alone }, programme-state.cjs pickOrder): by `group` (PICK_ORDER), a landing that others can join before one that lands `alone`, and inside each queue 0 first, then the tasks a start skipped
 // with no chat to open (programme-queue-answers.cjs owedFirst), then the rest, each by number.
 function byPick(a, b) {
   const rank = ({ outcome, owed }) => (urgent(outcome) ? 0 : owed ? 1 : 2);
-  return rank(a) - rank(b) || byNumber(a.outcome, b.outcome);
+  return a.group - b.group || Boolean(a.alone) - Boolean(b.alone) || rank(a) - rank(b) || byNumber(a.outcome, b.outcome);
 }
 
 // What is wrong with the numbers of the open tasks (catalogue entries, or { issue, order: NO_NUMBER } for one
@@ -93,10 +130,12 @@ function problemsValid(value) {
     && value.missing.length + value.shared.length > 0;
 }
 
-// The tasks to start now, at most `limit`, from `picks` ({ issue, ... }, lowest queue number first). Each takes
-// one of the `lanesFree` (Infinity where the lanes are not known): a lane is one live pull request cycle.
+// The tasks to start now, at most `limit`, from `picks` ({ issue, more, ... }, lowest queue number first). Each takes
+// one of the `lanesFree` (Infinity where the lanes are not known): a lane is one pull request cycle that moves. One named for
+// another slice (`more`) may have none, so the tasks behind it are named too.
 function startPicks(picks, { lanesFree = Infinity, limit = Infinity } = {}) {
-  return picks.slice(0, Math.max(0, Math.min(limit, lanesFree)));
+  let left = lanesFree;
+  return picks.slice(0, Math.max(0, limit)).filter(pick => { const starts = left > 0; if (!pick.more) left -= 1; return starts; });
 }
 
 // The command's `--set` value as [[issue, number], ...], or the reason it does not read. Each task once,
@@ -203,4 +242,4 @@ function keepNumbers(previous, outcomes) {
   return { outcomes: outcomes.map(outcome => (outcome && typeof outcome === 'object' ? keep(outcome) : outcome)) };
 }
 
-module.exports = Object.freeze({ SHIFT_AGREED, NO_NUMBER, QUEUE_ZERO, RETIRED_FIELDS, WHY_LIMIT, byNumber, byPick, numberOf, clearAutomatic, dueText, giveNumbers, keepNumbers, needsClearing, numberProblems, numbered, openProblems, problemText, problemsValid, readPairs, recordProblems, setArgs, startPicks });
+module.exports = Object.freeze({ STATUS, PICK_ORDER, NEW_WORK, LANDING, pickGroup, orderText, joinLandings, picksWithout, landingText, SHIFT_AGREED, NO_NUMBER, QUEUE_ZERO, RETIRED_FIELDS, WHY_LIMIT, byNumber, byPick, numberOf, clearAutomatic, dueText, giveNumbers, keepNumbers, needsClearing, numberProblems, numbered, openProblems, problemText, problemsValid, readPairs, recordProblems, setArgs, startPicks });

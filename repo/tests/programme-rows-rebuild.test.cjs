@@ -148,7 +148,7 @@ test('red-first F19: a frozen page reopened with an empty store keeps its table 
   const page = fx.page();
   assert.doesNotMatch(page, /toolkit-frozen|^# RECORD$/m, 'thawed');
   assert.equal(state.findStateBlock(page, 'ROWS').block.body, state.findStateBlock(drawn, 'ROWS').block.body, 'the same rows and ticks (I6)');
-  assert.equal(state.taskStarted(fx.child()), true, 'its ticked row keeps it started, never QUEUED');
+  assert.equal(state.taskStarted(fx.child()), true, 'its ticked row keeps it started');
 });
 
 test('S11-L1 red-first: a frozen table counts only under its own intact mark: edited by hand, or marked for another task, rebuilds nothing', () => {

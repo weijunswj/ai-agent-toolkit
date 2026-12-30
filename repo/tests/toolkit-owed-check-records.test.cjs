@@ -7,7 +7,7 @@
 const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
 const test = require('node:test');
-const { NOW, HOUR, iso, fixture } = require('./support/owed-check-fixture.cjs');
+const { NOW, HOUR, iso, fixture, GREEN_RUN, sectionOf } = require('./support/owed-check-fixture.cjs');
 
 const DECIDED = 'Order of work\n---\nINT-FX77 (OWNER-DECISION)\n\nThe price stays.';
 const row = (n, text, box = ' ') => `- [${box}] **${n}.** ${text}`;
@@ -81,6 +81,23 @@ test('red-first (L2): the record read comes after the check whether a listed fin
   assert.ok(asked.includes('parent'), asked.join());
   assert.equal(asked.at(-1), 'records', asked.join());
   assert.equal(fx.brought, 1, 'only the comment since the check');
+});
+
+test('free lanes are offered in the order lanes are taken beside such a record, also when the record read fails', t => {
+  for (const fails of [false, true]) {
+    const fx = world(t), asked = [], real = fx.github;
+    fx.lanes = { in_use: 1, chores: { items: [], count: 0 }, held: [], builds: [], picks: [{ issue: 9, pr: 90, group: 0 }, { issue: 11, pr: null, group: 1 }, { issue: 6, pr: null, group: 2 }] };
+    fx.deps.liveLanes = () => 3;
+    real.mainContexts = GREEN_RUN;
+    fx.net([]).deps.landingTransport = { request: (method, route, body, ...rest) => {
+      asked.push(/rowRecords/.test(body?.query || '') ? 'records' : 'other');
+      return fails && asked.at(-1) === 'records' ? { status: 502, json: null, headers: {} } : real.request(method, route, body, ...rest);
+    } };
+    const result = fx.run();
+    assert.match(sectionOf(result, 'Free lanes to fill (read live from GitHub)'), /1 lane free \(1 in use, cap 3, and PR #90 of #9 lands first\): fill in the order lanes are taken: #11 \(/, JSON.stringify(result));
+    assert.equal(asked.at(-1), 'records', asked.join());
+    assert.match(said(result), fails ? /Not checked live: whether a record was posted/ : LISTED);
+  }
 });
 
 test('what no such record is, or what it no longer concerns, names nothing', t => {

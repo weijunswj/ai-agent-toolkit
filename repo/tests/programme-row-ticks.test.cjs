@@ -187,14 +187,12 @@ test('I3: a pass that cannot read the verdicts keeps the states it has, and a la
   assert.equal(fx.states()[2], 'done');
 });
 
-test('a planned task with a done row reads started, never QUEUED', () => {
+test('a planned task with a done row reads started', () => {
   const fx = fixture({ lifecycle: 'PLANNED' });
   fx.pr(50, '1');
   fx.verdict(50, '1');
   fx.pass();
-  const outcome = fx.store.read('parent', 421).doc.outcomes[0];
-  assert.equal(state.taskStarted(outcome, fx.child()), true);
-  assert.notEqual(bandOf(fx.store.read('parent', 421).doc, outcome, fx.child()), 'QUEUED');
+  assert.equal(state.taskStarted(fx.child()), true);
 });
 
 test('R2-M2 red-first: a PR naming its task as this repository\'s owner/repo#n ticks its rows like #n', () => {
@@ -225,7 +223,7 @@ test('R2-M3 red-first: a planned task started by ticks keeps NOW once rows are s
   fx.pass(); fx.pass();
   assert.deepEqual(fx.child().private.done_when, { ticked: 0, total: 3 }, 'rows tick only from facts');
   assert.equal(fx.child().private.started_at, startedAt, 'the mark is kept');
-  assert.equal(bandOf(fx.store.read('parent', 421).doc, outcome(), fx.child()), 'ON HOLD', 'a started task never goes back to QUEUED (INT-TK421-1421)');
+  assert.equal(bandOf(fx.store.read('parent', 421).doc, outcome(), fx.child()), 'ON HOLD', 'a started task stays started (INT-TK421-1421)');
 });
 
 test('R2-M3: rows set before any pass on this build mark the task started from its stored count', () => {
@@ -241,7 +239,7 @@ test('the started mark is never patched away, and a never-started task gets none
   const fx = fixture({ lifecycle: 'PLANNED', withRows: false });
   fx.pass();
   assert.equal(fx.child().private?.started_at, undefined, 'nothing started: no mark');
-  assert.equal(bandOf(fx.store.read('parent', 421).doc, fx.store.read('parent', 421).doc.outcomes[0], fx.child()), 'QUEUED');
+  assert.equal(bandOf(fx.store.read('parent', 421).doc, fx.store.read('parent', 421).doc.outcomes[0], fx.child()), 'NEXT UP');
   const started = { ...fx.child(), private: { ...fx.child().private, started_at: '2026-12-01T00:00:00.000Z' } };
   assert.throws(() => state.applyPatch('child', started, { private: { started_at: null } }), error => error.code === 'PATCH_REFUSED');
   assert.throws(() => state.applyPatch('child', fx.child(), { private: { started_at: '2026-12-01T00:00:00.000Z' } }), error => error.code === 'PATCH_REFUSED');

@@ -3,16 +3,16 @@
 // A task's own pull requests and the next step on them, for the board's status rule (programme-state.cjs
 // taskBand). Each reads only the task document and the board facts it is given, and writes nothing.
 
-const { knownPr, taskPrHeads } = require('./programme-jobs.cjs');
+const { isOpen, knownPr, taskPrHeads } = require('./programme-jobs.cjs');
+const { openPrFact } = require('./programme-open-prs.cjs');
 
-const isOpen = pr => ['OPEN', 'DRAFT'].includes(pr?.state);
 const sameNumber = (pr, number) => pr?.number === number;
 
 // The task's document with the pull request its own lane is on as the tracked one, while the open one it does track is
-// another task's lane (`facts.lanesOn`, programme-lane-cycles.cjs): the one a gate is at work on, else the newest. The
+// another task's cycle (`facts.cyclesOn`, programme-lane-cycles.cjs): the one a gate is at work on, else the newest. The
 // failure it prevents: a row counted a lane for its own pull request and named the other task's.
 function onOwnLane(child, facts) {
-  const lanes = (facts?.lanesOn?.(child?.issue) || []).filter(cycle => cycle.pr !== null);
+  const lanes = (facts?.cyclesOn?.(child?.issue) || []).filter(cycle => cycle.pr !== null);
   if (!isOpen(child?.pr) || !lanes.length || lanes.some(cycle => cycle.pr === child.pr.number)) return child;
   return withPr(child, (lanes.find(cycle => cycle.role !== null) ?? lanes.at(-1)).pr);
 }
@@ -60,46 +60,97 @@ function rowsDue(held) {
 // The newest verdict of the task's reviews at the pull request's head, or null.
 const verdictAt = (child, pr) => (child.review?.verdicts || []).findLast(entry => entry.head === pr.head)?.verdict ?? null;
 
-// What the checks at the open pull request's head ask for before anything else: a fix once one failed, or a wait while they
-// run; null when they are green, or not known at that head.
-function checkStep(pr) {
-  if (pr.checks?.at_head !== pr.head) return null;
-  if (pr.checks.state === 'RED') return { text: `Fix due: PR #${pr.number} (its checks failed)`, brief: `${FIX_DUE}, checks failed`, chore: null };
-  return pr.checks.state === 'PENDING' ? { text: `Checks running: PR #${pr.number}`, brief: 'checks running', chore: null } : null;
+// What the checks at the open pull request's head ask for before anything else (`fact`, programme-open-prs.cjs openPrFact): a fix
+// once one failed, or a wait while they run; null for any other.
+function checkStep(pr, { checks }) {
+  if (checks === 'RED') return { text: `Fix due: PR #${pr.number} (its checks failed)`, brief: `${FIX_DUE}, checks failed`, chore: null, land: true, alone: true };
+  return checks === 'RUNNING' ? { text: `Checks running: PR #${pr.number}`, brief: 'checks running', chore: null } : null;
 }
 
-// The next step on the task's open tracked pull request once its G2 PASS is at its head, or null: a fix due
-// (lane work), rows due or a review held (the findings chore), its failed or running checks (checkStep), or a merge due (the
-// merge chore), said plainly only while its checks are green at that head. `brief` is what the
-// page's row says of it (programme-lane-cycles.cjs laneWords): the step, and in a few words what it is stuck on.
+// Whether a review passed the task's tracked pull request: `head` at its head, `earlier` at an older one while the gate that
+// accepted that review is still the newest, so only a landing pushed since (main merged in, a version), or null. A verdict on
+// another pull request of the task says nothing of this one.
+function reviewPassed(child) {
+  const { pr, gate, review } = child;
+  const verdicts = review?.verdicts || [], last = verdicts.at(-1);
+  if (!isOpen(pr)) return null;
+  const said = verdictAt(child, pr);
+  if (said === 'PASSED') return review.state === 'PASSED' || (last.head !== pr.head && review.state === last.verdict) ? 'head' : null;
+  const { headPr, prs } = taskPrHeads(child);
+  return said === null && review?.state === 'PASSED' && last?.verdict === 'PASSED' && gate?.role === 'G2' && gate.state === 'RETIRED'
+    && (headPr.get(last.head) ?? (prs.size === 1 ? pr.number : null)) === pr.number ? 'earlier' : null;
+}
+const fixOwed = (pr, facts) => Boolean(facts?.fixOwed?.has(`${pr.number}:${pr.head}`));
+
+// The task's own open pull requests that are finished and reviewed, so only their landing is left (reviewPassed, no fix owed),
+// ascending: [{ pr, text, brief, land, alone, aboard, tap, since }], `text` and `brief` the step (prStep), `alone` true for one that cannot join a merge train as it stands, `aboard` for one in a train, `tap` for one that waits only for the owner's OK, itself or its train, `since` when a landing of its own that began last pushed to it, else null, and `land` true for one the controller can land now, never one that is in a train, waits for the owner's
+// OK or for rows, or has its checks running, and one whose own gate asks the owner something is not listed. `jobs` are the task's: each pull request is read by the job that holds it.
+function landing(child, facts, jobs) {
+  const listed = [child?.pr, ...(child?.prs || [])].filter(isOpen).map(pr => pr.number), own = ownPrs(child, facts);
+  return [...new Set(listed)].filter(number => own.has(number)).sort((a, b) => a - b).map(number => onPr(jobs.forPr(number), number))
+    .filter(view => view.pr && reviewPassed(view) && !fixOwed(view.pr, facts) && !(view.gate?.state === 'WAITING_OWNER' && view.gate.role !== 'G0')).map(view => { const { text, brief, land = false, alone = false, aboard = false, tap = false } = prStep(view, facts); return { pr: view.pr.number, text, brief, land, alone, aboard, tap, since: landingSince(view, facts) }; });
+}
+
+// When a landing that began on a finished pull request last pushed to it, after its review passed, or null: also for one turned
+// back to a draft, which was set aside.
+function landingSince(view, facts) {
+  const { pushed, draft } = openPrFact(view, view.pr.number, facts.now);
+  return (!draft && reviewPassed(view) === 'earlier' && pushed) || null;
+}
+
+// The next step on the task's open tracked pull request once a review passed it (reviewPassed), or null: a fix due (lane work); the
+// train it is in; rows due or a review held (the findings chore); its failed or running checks (checkStep); a clash with main, or the
+// owner's OK where nothing is left to do before it, both also of a draft, as neither joins a train; what its landing does first, as it is a
+// draft, is behind main or lacks what the finder asks of it (`missing`); or the merge, said as due only where all of that was read and nothing holds it. `brief` is what the page's row says of it (programme-lane-cycles.cjs laneWords): the step, and in
+// a few words what it is stuck on. `land` marks a step the controller can take now to land it.
 function prStep(child, facts) {
-  const pr = child.pr || {};
-  if (!isOpen(pr) || child.review?.state !== 'PASSED' || verdictAt(child, pr) !== 'PASSED') return null;
-  if (facts.fixOwed?.has(`${pr.number}:${pr.head}`)) return { text: `Fix due: PR #${pr.number} (its G2 PASS lists fixes)`, brief: FIX_DUE, chore: null };
+  const pr = child.pr || {}, passed = reviewPassed(child);
+  if (!passed) return null;
+  if (fixOwed(pr, facts)) return { text: `Fix due: PR #${pr.number} (its G2 PASS lists fixes)`, brief: FIX_DUE, chore: null };
+  const fact = openPrFact(child, pr.number, facts.now), { train } = fact;
+  if (train) return { text: `In train PR #${train.pr}: PR #${pr.number}${train.owner ? ` (the train ${OWNER_OK})` : ''}`, brief: `in train PR #${train.pr}${train.owner ? `, which ${OWNER_OK}` : ''}`, chore: null, aboard: true, tap: train.owner === true };
   const held = facts.reviewHeld?.get(`${pr.number}:${pr.head}`);
-  const checks = checkStep(pr);
-  const stuck = why => (checks ? `${checks.brief}, ${why}` : `merge due, stuck: ${why}`);
+  const checks = checkStep(pr, fact);
+  const stuck = why => (checks ? `${checks.brief}, ${why}` : `stuck: ${why}`);
   if (held?.state === 'rows') return { text: `Rows due: PR #${pr.number} (its round-${held.round} G2 findings ${rowsDue(held)}; no fix round)`, brief: stuck(held.unrowed.some(id => !(held.unticked || []).includes(id)) ? 'missing row' : 'row to tick'), chore: 'findings' };
   if (held) return { text: `Review held: PR #${pr.number} (${held.state === 'unread' ? 'a task page for its G2 findings was not read' : 'its G2 verdict cannot land: the reviewer posts it again'})`, brief: stuck(held.state === 'unread' ? 'review not read' : 'review to post again'), chore: 'findings' };
   if (checks) return checks;
   if (facts.verdictsUnread || facts.unjudged?.has(`${pr.number}:${pr.head}`)) return { text: `Merge or fix due: PR #${pr.number} (its G2 verdict could not be read this time)`, brief: 'merge or fix due, review not read', chore: 'merge' };
-  if (pr.checks?.state === 'GREEN' && pr.checks.at_head === pr.head) return { text: `Merge due: PR #${pr.number}`, brief: 'merge due', chore: 'merge' };
-  // Checks are stored for the tracked pull request alone, so another's are not known: the merge stays the controller's to look at.
-  return { text: `Review passed: PR #${pr.number} (its checks are not known at this head)`, brief: 'review passed, checks not known', chore: 'merge' };
+  const land = (words, brief = words) => ({ text: `${words[0].toUpperCase()}${words.slice(1)}: PR #${pr.number}`, brief, chore: 'merge', land: true, alone: Boolean(fact.conflict || fact.owner || fact.missing || fact.alone || !fact.known || fact.owner == null) });
+  const draft = fact.draft ? ', still a draft' : '';
+  if (fact.conflict) return land(`conflicts with main${draft}`);
+  if (fact.owner && !fact.behind && !fact.missing && !['NOT_STARTED', 'UNREAD'].includes(fact.checks)) return { text: `Waits for the owner's OK: PR #${pr.number}${draft}`, brief: `${OWNER_OK}${draft}`, chore: null, tap: true };
+  if (fact.draft) return land('review passed, still a draft', 'draft');
+  if (fact.behind) return land('behind main');
+  if (fact.missing) return land(MISSING[fact.missing] ?? MISSING.other);
+  if (fact.checks === 'NOT_STARTED') return land('review passed, checks not started');
+  if (!fact.known || fact.owner === undefined) return land('review passed, landing not checked yet');
+  if (fact.checks === 'UNREAD') return land('review passed, checks not known');
+  if (fact.conflict === null || fact.owner === null) return land('review passed, not known whether it can merge');
+  return passed === 'earlier' ? land('reviewed before its last push') : land('merge due');
 }
 
+// The document read for its open pull request `number`.
+const onPr = (task, number) => (task.pr?.number === number ? task : withPr(task, number));
+
 // What the open pull request `number` of a task or of one of its jobs (`task`) waits for, with no session at work on it: its
-// step after a G2 PASS (prStep), a fix once its G2 failed at its head (`failed`), its failed or running checks (checkStep), else
-// its checks or its review (`none`: no step is known): { text, brief }.
+// step after a review passed it (prStep), a fix once its G2 failed at its head (`failed`), its failed or running checks (checkStep),
+// else what it stands at (`none`: no step of it is known; `held` when it must do that before a review): { text, brief }.
 function openStep(task, facts, number) {
-  const child = task.pr?.number === number ? task : withPr(task, number);
+  const child = onPr(task, number);
   const pr = child.pr?.number === number ? child.pr : {};
   const step = pr.number ? prStep(child, facts) : null;
   if (step) return step;
   if (pr.number && child.review?.state === 'NOT_PASSED' && verdictAt(child, pr) === 'NOT_PASSED') return { text: `Fix due: PR #${number} (its G2 did not pass)`, brief: FIX_DUE, failed: true };
-  return (pr.number && checkStep(pr)) || { text: `PR #${number} open: checks or review`, brief: 'checks or review', none: true };
+  const fact = pr.number ? openPrFact(child, number, facts?.now) : { known: false };
+  const words = !fact.known ? UNKNOWN_STEP : fact.draft ? 'draft' : fact.conflict ? 'conflicts with main' : { NOT_STARTED: 'checks not started', UNREAD: 'checks not known' }[fact.checks] ?? REVIEW_DUE;
+  return (pr.number && checkStep(pr, fact)) || { text: `PR #${number} open: ${words}`, brief: words, none: true, held: ![UNKNOWN_STEP, REVIEW_DUE].includes(words) };
 }
+// What the landing read says a finished pull request lacks to go with the others now (programme-state.cjs boardingOf `missing`).
+const MISSING = Object.freeze({ uat: 'its body has no valid `UAT:` line', agent: 'its body has no `Agent UAT: PASSED` line for its owner test', version: 'brings its own version number, so it lands alone', ejected: 'thrown out of its train, so it needs a new commit or that train to end', other: 'cannot land with others now' });
+const OWNER_OK = "waits for the owner's OK";
 const FIX_DUE = 'G1 fix due';
+const UNKNOWN_STEP = 'checks or review', REVIEW_DUE = 'waits for its review';
 
 // The pull requests a review recorded on a task ever passed, at any head, by any of its jobs (`jobs`, programme-jobs.cjs). A
 // passed head no pass noted is the task's only pull request's, else nobody's.
@@ -141,4 +192,4 @@ function onePerNumber(entries) {
   return [...byNumber.values()];
 }
 
-module.exports = Object.freeze({ onePerNumber, onOwnLane, ownPrs, ownPrWait, ownOpenPr, openStep, idlePrs, passedPrs, prStep, mergeNote });
+module.exports = Object.freeze({ onePerNumber, onOwnLane, ownPrs, ownPrWait, ownOpenPr, openStep, landing, idlePrs, passedPrs, prStep, mergeNote });

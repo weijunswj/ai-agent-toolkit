@@ -21,6 +21,7 @@ const { ProgrammeError } = require('./resolve-executable.cjs');
 
 // The task's own job, as --slice and the messages name it; no named job may take the name.
 const MAIN = 'main';
+const isOpen = pr => ['OPEN', 'DRAFT'].includes(pr?.state);
 const JOB_NAME = /^[a-z0-9][a-z0-9-]{0,39}$/;
 // The named jobs one task keeps, ended ones included; past it the oldest that is wholly over goes.
 const JOBS_LIMIT = 12;
@@ -427,7 +428,7 @@ class TaskJobs {
 
 // The open pull requests another builder made, for one job of one task: (issue, name) => [number], ascending, over every
 // task's jobs (Map: issue -> TaskJobs). The failure it prevents: a pull request that names two tasks stood in for the
-// build of the one that did not make it, so a build slot in use read as free.
+// build of the one that did not make it, so a takeover gave that build another's pull request.
 function builtByOthers(jobsByTask) {
   const made = [...jobsByTask].flatMap(([issue, jobs]) => jobs.names.map(name => ({ issue, name, built: [...jobs.worked(name).built].filter(number => jobs.open.has(number)) })));
   return (issue, name) => {
@@ -497,4 +498,4 @@ function uatOwer(child) {
   return AGENT_UAT_HANDED.includes(agentUatAt(child, child.uat.at_head)) ? 'owner' : 'agent';
 }
 
-module.exports = Object.freeze({ AGENT_UAT_HANDED, MAIN, JOBS_LIMIT, OWED_UAT_STATES, TaskJobs, agentUatAt, builtByOthers, jobsProblems, knownPr, owedUat, sliceText, standing, taskPrHeads, uatOwer, uatPr, withEnded, withHeads });
+module.exports = Object.freeze({ AGENT_UAT_HANDED, MAIN, JOBS_LIMIT, OWED_UAT_STATES, TaskJobs, agentUatAt, builtByOthers, isOpen, isSha, jobsProblems, knownPr, owedUat, sliceText, standing, taskPrHeads, uatOwer, uatPr, withEnded, withHeads });

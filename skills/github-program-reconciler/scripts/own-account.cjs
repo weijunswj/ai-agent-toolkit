@@ -2,10 +2,9 @@
 
 // Whose pull requests a controller acts on: one controller per GitHub account (INT-TK421-1674). A pull
 // request is ours when the account the controller runs as opened it, and a comment counts for us only
-// when that account wrote it. Another account's pull request is only named: never counted toward the
-// open-PR cap, boarded, joined, stacked onto or landed, and its own comments (G2 verdicts, `Ejected:`
-// lines) decide nothing for ours. The failure this prevents: a teammate's pull requests filling our
-// build slots, and a teammate's ready pull request, with a PASS from any account that can write, boarding
+// when that account wrote it. Another account's pull request is only named: never boarded, joined,
+// stacked onto or landed, it holds no build of ours, and its own comments (G2 verdicts, `Ejected:`
+// lines) decide nothing for ours. The failure this prevents: a teammate's ready pull request, with a PASS from any account that can write, boarding
 // our train and landing with no card.
 //
 // It reads no binding or store, only the account's login and GitHub's own author fields (a REST pull

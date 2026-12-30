@@ -140,7 +140,8 @@ test('red-first (#1808 row 287): the waiter\'s report of a new head sends it to 
 
 // ---- row 297: the builds and plans parked beyond the one ----
 
-const LANES = { in_use: 1, picks: [30, 40, 50].map(issue => ({ issue, pr: null })), chores: { items: [], count: 0 }, held: [], builds: null };
+// Every lane is in use, so no free lane starts these tasks and a build is parked for the next one.
+const LANES = { in_use: 9, picks: [30, 40, 50].map(issue => ({ issue, pr: null })), chores: { items: [], count: 0 }, held: [], builds: [] };
 const readyChat = (fx, n, { calls = [], text = 'READY' } = {}) => { const rows = turnRows({ from: 'brief', calls, cli: builderCli(n), endedAt: NOW - 3 * HOUR, tag: `r${n}` }); rows.at(-1).message.content[0].text = text; return side(fx, n, rows); };
 const PARKED = { prs: [], completedTurns: 1, lastTurnEdgeAt: NOW - 3 * HOUR, latestUserFrameAt: NOW - 3.2 * HOUR };
 // Chats parked for #30, #40 and #50, by number: { n: assignment }. `docs` and `chats` change one chat's app file or

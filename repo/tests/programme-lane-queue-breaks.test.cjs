@@ -7,7 +7,7 @@
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const state = require('../../skills/github-program-reconciler/scripts/programme-state.cjs');
-const { OwnAccount } = require('../../skills/github-program-reconciler/scripts/own-account.cjs');
+const { ownPrs, readyReport } = require('../../skills/github-program-reconciler/scripts/landing-route.cjs');
 const { LaneWorld, REPOSITORY, head } = require('./support/lane-world.cjs');
 
 const world = () => new LaneWorld({ tasks: [250, 260, 270, 300] });
@@ -17,18 +17,19 @@ function shared(w, others = [250]) {
   for (const issue of others) w.pass(issue, 690);
 }
 // The next build of a task whose #140 waits to land.
-const waiting = w => { w.built(250, 140); w.passed(250, 140); };
+// #250's own #140 passed and lands, its checks running.
+const waiting = w => { w.checking.add(140); w.built(250, 140); w.passed(250, 140); };
 const lanes = steps => { const w = world(); steps(w); return w.cycles().join(', ') || 'none'; };
 const row = (issue, steps) => { const w = world(); steps(w); return w.row(issue)[1]; };
 const NO_TRAIL = doc => { doc.gate.assignment = null; doc.private = { ...doc.private, gate_history: [], gate_sessions: [] }; return doc; };
 
-// The open task work the build slots count: its pull requests and its builds with none.
-function slots(steps, change = pr => pr) {
+// Each build at work with the open pull requests that are its own, of those that name its task.
+function owns(steps, change = pr => pr) {
   const w = world();
   steps(w);
   const open = [...w.github.prs.values()].map(pr => change({ number: pr.number, state: 'OPEN', head_repo: REPOSITORY, author: 'someone', branch: pr.branch, body: pr.body, created_at: pr.createdAt, train: [] }));
-  const { prs, builds } = state.buildLoad({ open, builds: state.buildTasks(w.docs()).builds, blocked: [], repository: REPOSITORY, account: new OwnAccount('someone', null) });
-  return `${prs.join(',')} + ${builds.join(',') || 'none'}`;
+  const claims = state.referencedIssues(open, { repository: REPOSITORY });
+  return state.buildTasks(w.docs()).map(build => `${build.issue}: ${ownPrs(build, open.filter(pr => (claims.get(build.issue) || []).includes(pr.number))).join('+') || 'none'}`).sort().join(', ');
 }
 // Which slice the turn-end check says to pause for a free lane, per chat of the task.
 const frees = steps => { const w = world(); steps(w); return w.cached().working.filter(entry => entry.issue === 250).map(entry => String(entry.frees)).sort().join(', '); };
@@ -67,7 +68,7 @@ function asks(answers, { skips = [], w = line(), issue = START, role = 'G0', opt
   const numbers = text => text.match(/#\d+/g).join(' ');
   if (error.code === 'USAGE') return `unread ${numbers(/says of (.*?) is not one/.exec(error.message)[1])}`;
   assert.equal(error.code, 'QUEUE_ORDER', error.message);
-  const held = error.message.split('waiting on the owner. ')[1].split('Lanes fill')[0];
+  const held = error.message.split('waiting on the owner. ')[1].split('A lane takes')[0];
   const over = held.split('. ').map(part => /^#\d+(?=: )/.exec(part)?.[0]).filter(Boolean);
   return over.length ? `over ${over.join(' ')}` : `first ${numbers(/: (#\d+ \(.*?\)) comes? first/.exec(error.message)[1])}`;
 }
@@ -80,10 +81,10 @@ const later = (w, steps) => { steps(w); return [...require('../../skills/github-
 // [the place, the input, what comes out, the right answer]
 const BREAKS = [
   // programme-lane-cycles.cjs #owner: a pull request several tasks track is one lane, of one of them.
-  ['one owner', 'a second shared pull request of the same builder, and the other task\'s own build', () => lanes(w => { shared(w); w.passed(260, 690); w.reopened(260, 'G1', 'g1-691'); w.built(260, 691, { names: [250, 260], fresh: false, tracks: 690, others: [691] }); w.pass(250, 691); w.gate(250, 'G1', 'g1-own'); }), '#250 G1, #260 PR #690, #260 PR #691'],
+  ['one owner', 'a second shared pull request of the same builder, and the other task\'s own build', () => lanes(w => { w.checking.add(690); w.checking.add(691); shared(w); w.passed(260, 690); w.reopened(260, 'G1', 'g1-691'); w.built(260, 691, { names: [250, 260], fresh: false, tracks: 690, others: [691] }); w.pass(250, 691); w.gate(250, 'G1', 'g1-own'); }), '#250 G1, #260 PR #690, #260 PR #691'],
   ['one owner', 'three tasks track it, and two have a build of their own behind it', () => lanes(w => { shared(w, [250, 270]); w.gate(250, 'G1', 'g1-250'); w.gate(270, 'G1', 'g1-270'); }), '#250 G1, #260 PR #690, #270 G1'],
   ['one owner', 'two shared ones open, each task tracking the other\'s', () => lanes(w => { shared(w); w.built(250, 697, { names: [250, 260], tracks: 690, others: [697] }); w.pass(260, 697, [690]); }), '#250 PR #697, #260 PR #690'],
-  ['one owner', 'the builder\'s trail cannot be read any more, and the other task has a build', () => lanes(w => { shared(w); w.passed(260, 690); w.change(260, NO_TRAIL); w.gate(250, 'G1', 'g1-own'); }), '#250 G1, #260 PR #690'],
+  ['one owner', 'the builder\'s trail cannot be read any more, and the other task has a build', () => lanes(w => { w.checking.add(690); shared(w); w.passed(260, 690); w.change(260, NO_TRAIL); w.gate(250, 'G1', 'g1-own'); }), '#250 G1, #260 PR #690'],
   // programme-lane-cycles.cjs #held: the tracked pull request stands for a build whose own is not known.
   ['stands for a build', 'the task\'s own one waits to land and a slice is at work', () => lanes(w => { waiting(w); w.gate(250, 'G1', 'g1-b', { slice: 'b' }); }), '#250 slice main PR #140, #250 slice b G1'],
   ['stands for a build', 'a second slice behind the first, neither with a pull request', () => lanes(w => { waiting(w); w.gate(250, 'G1', 'g1-b', { slice: 'b' }); w.gate(250, 'G1', 'g1-c', { slice: 'c' }); }), '#250 slice main PR #140, #250 slice b G1, #250 slice c G1'],
@@ -92,17 +93,17 @@ const BREAKS = [
   // programme-jobs.cjs open: a pull request an entry says is merged or closed holds no lane.
   ['closed ones left out', 'an older one merged, the newer still open', () => lanes(w => { waiting(w); w.merged(140); w.reopened(250, 'G1', 'g1-141'); w.built(250, 141, { fresh: false, others: [140] }); }), '#250 PR #141'],
   ['closed ones left out', 'the tracked one merged and the next build already at work', () => lanes(w => { waiting(w); w.merged(140); w.pass(250, 140); w.reopened(250, 'G1', 'g1-next'); }), '#250 G1'],
-  ['closed ones left out', 'two open beside a merged one', () => lanes(w => { waiting(w); w.merged(140); for (const n of [141, 142]) { w.reopened(250, 'G1', `g1-${n}`); w.built(250, n, { fresh: false, others: [140, ...(n === 142 ? [141] : [])] }); w.passed(250, n); } }), '#250 PR #141, #250 PR #142'],
+  ['closed ones left out', 'two open beside a merged one', () => lanes(w => { w.checking.add(141); w.checking.add(142); waiting(w); w.merged(140); for (const n of [141, 142]) { w.reopened(250, 'G1', `g1-${n}`); w.built(250, n, { fresh: false, others: [140, ...(n === 142 ? [141] : [])] }); w.passed(250, n); } }), '#250 PR #141, #250 PR #142'],
   ['closed ones left out', 'only the other task\'s page was read since it merged', () => lanes(w => { shared(w); w.merged(690); w.pass(250, 690); }), '#260 PR #690'],
   // landing-route.cjs ownPrs: a pull request another builder made does not stand in for a build.
-  ['build slots', 'two slices building beside another task\'s pull request that names theirs', () => slots(w => { shared(w); w.gate(250, 'G1', 'g1-a', { slice: 'a' }); w.gate(250, 'G1', 'g1-b', { slice: 'b' }); }), '690 + 250,250'],
-  ['build slots', 'two other tasks build beside it', () => slots(w => { shared(w, [250, 270]); w.gate(250, 'G1', 'g1-a'); w.gate(270, 'G1', 'g1-b'); }), '690 + 250,270'],
-  ['build slots', 'a fix round on it beside a new build of the same task', () => slots(w => { shared(w); w.gate(250, 'G1', 'g1-fix', { slice: 'fix', fix: 690 }); w.gate(250, 'G1', 'g1-new', { slice: 'new' }); }), '690 + 250'],
-  ['build slots', 'GitHub gave no time it was opened', () => slots(w => { shared(w); w.gate(250, 'G1', 'g1-a'); }, pr => ({ ...pr, created_at: null })), '690 + 250'],
+  ['its own pull request', 'two slices building beside another task\'s pull request that names theirs', () => owns(w => { shared(w); w.gate(250, 'G1', 'g1-a', { slice: 'a' }); w.gate(250, 'G1', 'g1-b', { slice: 'b' }); }), '250: none, 250: none, 260: 690'],
+  ['its own pull request', 'two other tasks build beside it', () => owns(w => { shared(w, [250, 270]); w.gate(250, 'G1', 'g1-a'); w.gate(270, 'G1', 'g1-b'); }), '250: none, 260: 690, 270: none'],
+  ['its own pull request', 'a fix round on it beside a new build of the same task', () => owns(w => { shared(w); w.gate(250, 'G1', 'g1-fix', { slice: 'fix', fix: 690 }); w.gate(250, 'G1', 'g1-new', { slice: 'new' }); }), '250: 690, 250: none, 260: 690'],
+  ['its own pull request', 'GitHub gave no time it was opened', () => owns(w => { shared(w); w.gate(250, 'G1', 'g1-a'); }, pr => ({ ...pr, created_at: null })), '250: none, 260: 690'],
   // programme-lane-cycles.cjs frees: a chat whose stop frees no lane is not named as one to pause.
   ['frees a lane', 'a build beside the task\'s own one that waits to land', () => frees(w => { waiting(w); w.reopened(250, 'G1', 'g1-141'); w.launched(250, 'g1-141'); }), 'main'],
   ['frees a lane', 'a second slice at work behind it', () => frees(w => { shared(w); launched(w, 250, 'g1-a', { slice: 'a' }); launched(w, 250, 'g1-b', { slice: 'b' }); }), 'a, b'],
-  ['frees a lane', 'one slice on its pull request and one with none', () => frees(w => { launched(w, 250, 'g1-a', { slice: 'a' }); w.pr(140, [250]); w.back(250, 'g1-a', head(140)); w.pass(250, 140); w.gate(250, 'G1', 'g1-fix', { slice: 'a', over: true, fix: 140 }); w.launched(250, 'g1-fix'); launched(w, 250, 'g1-b', { slice: 'b' }); }), 'b, false'],
+  ['frees a lane', 'one slice on its pull request and one with none', () => frees(w => { launched(w, 250, 'g1-a', { slice: 'a' }); w.pr(140, [250]); w.back(250, 'g1-a', head(140)); w.pass(250, 140); w.gate(250, 'G1', 'g1-fix', { slice: 'a', over: true, fix: 140 }); w.launched(250, 'g1-fix'); launched(w, 250, 'g1-b', { slice: 'b' }); }), 'a, b'],
   ['frees a lane', 'a plan beside a pull request whose builder no record names', () => frees(w => { shared(w); w.change(260, NO_TRAIL); w.gate(250, 'G0', 'g0-a'); w.launched(250, 'g0-a'); }), 'main'],
   // programme-state.cjs prBuilders: one builder is woken for a pull request several tasks hold.
   ['whose fix', 'a third task\'s newer build tracks it too', () => wakes(690, w => { launched(w, 260, 'g1-690'); shared2(w); launched(w, 250, 'g1-a'); w.pass(250, 690); launched(w, 270, 'g1-b'); w.pass(270, 690); }), 'chat-g1-690'],
@@ -122,9 +123,9 @@ const BREAKS = [
 
   // programme-jobs.cjs worked: a builder goes on with its job's pull request, so it takes no lane of its own, unless its work is new.
   ['goes on, no lane', 'its review passed', () => lanes(w => { waiting(w); w.gate(250, 'G1', 'g1-next'); }), '#250 PR #140, #250 G1'],
-  ['goes on, no lane', 'a new plan was assigned since, over the failed review', () => lanes(w => { w.built(250, 140); w.reviewed(250, 140, 'FAIL'); w.gate(250, 'G0', 'g0-new', { over: true }); w.gate(250, 'G1', 'g1-next', { over: true }); }), '#250 PR #140, #250 G1'],
+  ['goes on, no lane', 'a new plan was assigned since, over the failed review', () => lanes(w => { w.built(250, 140); w.reviewed(250, 140, 'FAIL'); w.gate(250, 'G0', 'g0-new', { over: true }); w.gate(250, 'G1', 'g1-next', { over: true }); }), '#250 G1'],
   ['goes on, no lane', 'another slice, its own review failed too', () => lanes(w => { w.built(250, 140); w.reviewed(250, 140, 'FAIL'); w.gate(250, 'G1', 'g1-b', { slice: 'b' }); }), '#250 slice main PR #140, #250 slice b G1'],
-  ['goes on, no lane', 'the fix round opened a second pull request, the first still open', () => lanes(w => { w.built(250, 140); w.reviewed(250, 140, 'FAIL'); w.gate(250, 'G1', 'g1-141', { over: true }); w.built(250, 141, { fresh: false, others: [140] }); }), '#250 PR #140, #250 PR #141'],
+  ['goes on, no lane', 'the fix round opened a second pull request, the first still open', () => lanes(w => { w.built(250, 140); w.reviewed(250, 140, 'FAIL'); w.gate(250, 'G1', 'g1-141', { over: true }); w.built(250, 141, { fresh: false, others: [140] }); }), '#250 PR #141'],
   // programme.cjs refuseStart: a builder that goes on with an open pull request is not asked about the queue.
   ['goes on, not asked', 'its review passed', () => goesOn(w => w.passed(START, 140)), 'first #210'],
   ['goes on, not asked', 'its pull request merged', () => goesOn(w => { w.reviewed(START, 140, 'FAIL'); w.merged(140); w.pass(START, 140); }, { over: true }), 'first #210'],
@@ -161,10 +162,10 @@ const BREAKS = [
   ['owed first', 'the later of two owed is asked about the first only', () => asks({}, { w: line(SHORT, SKIP), issue: SKIP }), 'first #306'],
   ['owed first', 'the start that skipped it is over and its record of the reason was replaced', () => next(line(SKIP), w => { w.launched(START, 'g0-start'); w.ok(`gate-session --issue ${START} --assignment g0-start --host codex-app --host-session chat-other-b --replace --reason ${'w'.repeat(480)}`); w.ok(`gate-session --issue ${START} --assignment g0-start --closed`); }), '#390'],
   // The turn-end texts (toolkit-owed-landing-items.cjs, toolkit-owed-lane-order.cjs): what is named first, and why.
-  ['named first', 'plain', () => named([{ issue: 11, owed: true }, { issue: 6 }]), '#11 first, as an earlier start skipped it with no chat to open, then fill from the lowest queue number that can start: #6'],
-  ['named first', 'one at work, with another behind it', () => named([{ issue: 11, owed: true }, { issue: 12, owed: true }, { issue: 6 }], { working: [11] }), '#11 (another conflict-free slice beside its running one, as many as it has), then #12 first, as an earlier start skipped them with no chat to open, then fill from the lowest queue number that can start: #6'],
+  ['named first', 'plain', () => named([{ issue: 11, owed: true }, { issue: 6 }]), '#11 first, as an earlier start skipped it with no chat to open, then fill in the order lanes are taken: #6'],
+  ['named first', 'one at work, with another behind it', () => named([{ issue: 11, owed: true }, { issue: 12, owed: true }, { issue: 6 }], { working: [11] }), '#11 (another conflict-free slice beside its open work, as many as it has), then #12 first, as an earlier start skipped them with no chat to open, then fill in the order lanes are taken: #6'],
   ['named first', 'governance waits on another', () => named([{ issue: 11, owed: true }], { governed: [41] }), '#41 first, as governance waits on it (it goes before any queue pick), then #11 first, as an earlier start skipped it with no chat to open'],
-  ['named first', 'a mark that does not read', () => named([{ issue: 11, owed: 'yes' }, { issue: 6 }]), 'fill from the lowest queue number that can start: #11, then #6'],
+  ['named first', 'a mark that does not read', () => named([{ issue: 11, owed: 'yes' }, { issue: 6 }]), 'fill in the order lanes are taken: #11, then #6'],
 ];
 // #690 returned by the build already at work on #260.
 function shared2(w) { w.pr(690, [250, 260]); w.back(260, 'g1-690', head(690)); w.pass(260, 690); }
@@ -173,8 +174,8 @@ function named(picks, { working = [], governed = [] } = {}) {
   const cache = require('../../skills/github-program-reconciler/scripts/programme-attention-cache.cjs');
   const { freeSlots } = require('../scripts/toolkit-owed-landing-items.cjs');
   const lanesPart = cache.lanesOf({ in_use: 1, picks: picks.map(entry => ({ pr: null, ...entry })), chores: { items: [], count: 0 }, held: [], builds: [], working: working.map(issue => ({ issue, session: 'a'.repeat(32), queue: 9 })), blocked: [] });
-  const { items } = freeSlots({ cache: { lanes: lanesPart, net: [] }, landing: { read: true, open: [], ownerWait: [] }, governed, liveLanes: () => 9, loadReport: () => ({ cap: 9, count: 1, held: [], line: 'Load' }) });
-  return /free: (.*) \(a task that waits/.exec(items[0].text)[1];
+  const { items } = freeSlots({ cache: { lanes: lanesPart, net: [] }, landing: { read: true, open: [], ownerWait: [] }, governed, liveLanes: () => 9, report: () => readyReport({}) });
+  return /free \(.*?\): (.*) \(a task that waits/.exec(items[0].text)[1];
 }
 
 for (const [place, input, run, expected] of BREAKS) test(`breaks (rows 296 and 298): ${place}: ${input}`, () => assert.equal(run(), expected));
