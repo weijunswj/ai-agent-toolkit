@@ -97,6 +97,15 @@ class FakeGitHub {
     return oid;
   }
 
+  // The programme file's version the default branch has now: the last to land.
+  programmeHead() { return [...this.programmeVersions].sort((a, b) => Date.parse(b.landed) - Date.parse(a.landed))[0] || null; }
+
+  // The commit a version's commit is on: the version that reached the default branch before it.
+  programmeParents(oid) {
+    const order = [...this.programmeVersions].sort((a, b) => Date.parse(a.landed) - Date.parse(b.landed)).map(version => version.oid);
+    return order.slice(Math.max(0, order.indexOf(oid) - 1), Math.max(0, order.indexOf(oid)));
+  }
+
   // Sets the governance App up as Toolkit's setup leaves it; `last` is when its sweep last ended green.
   setUpSweepApp({ at = new Date(this.clock).toISOString(), last = at, file = true, variable = true, secret = true } = {}) {
     const named = (name, there) => (there ? [{ name, created_at: at }] : []);
@@ -254,7 +263,7 @@ class FakeGitHub {
       return ok(404, { message: 'Not Found' });
     }
     if ((match = /^repos\/[^/]+\/[^/]+\/compare\/([0-9a-f]{40})\.\.\.([0-9a-f]{40})$/.exec(path)) && method === 'GET') {
-      const ancestors = sha => { const seen = new Set(); const walk = at => { if (!at || seen.has(at)) return; seen.add(at); for (const parent of this.sweepCommits.get(at)?.parents || []) walk(parent); }; walk(sha); return seen; };
+      const ancestors = sha => { const seen = new Set(); const walk = at => { if (!at || seen.has(at)) return; seen.add(at); for (const parent of this.sweepCommits.get(at)?.parents || this.programmeParents(at)) walk(parent); }; walk(sha); return seen; };
       const [base, head] = [match[1], match[2]];
       return ok(200, { status: base === head ? 'identical' : ancestors(head).has(base) ? 'ahead' : ancestors(base).has(head) ? 'behind' : 'diverged' });
     }
@@ -552,10 +561,10 @@ class FakeGitHub {
     if (body.query.includes('programmeFileHistory')) {
       const size = this.programmePage || 50, from = Number(body.variables.after || 0);
       const rows = [...this.programmeVersions].reverse();
-      const file = text => (text === null ? null : { object: { text } });
+      const file = text => (text === null ? null : { object: { text } }), head = this.programmeHead();
       const nodes = rows.slice(from, from + size).map(row => ({ oid: row.oid, committedDate: row.committed, parents: { totalCount: row.root ? 0 : 1 }, file: file(row.text),
         associatedPullRequests: { totalCount: row.pr ? 1 : 0, nodes: row.pr ? [{ number: row.pr, mergedAt: row.at, baseRefName: row.base, mergeCommit: { oid: row.oid, file: file(row.merged) } }] : [] } }));
-      return ok(200, { data: { repository: { createdAt: this.programmeCreatedAt || '2025-12-31T00:00:00.000Z', defaultBranchRef: { name: this.branch, target: { history: { pageInfo: { hasNextPage: from + size < rows.length, endCursor: String(from + size) }, nodes } } } } } });
+      return ok(200, { data: { repository: { createdAt: this.programmeCreatedAt || '2025-12-31T00:00:00.000Z', defaultBranchRef: { name: this.branch, target: { oid: head?.oid || 'f'.repeat(40), file: file(head ? head.merged : null), history: { pageInfo: { hasNextPage: from + size < rows.length, endCursor: String(from + size) }, nodes } } } } } });
     }
     // A takeover's branch read: `branches` ([{ name, head, at, prs }], as a test sets them) and each open pull request's,
     // the commits GitHub has (`heldCommits`, and every head it shows), `branchTotal` when it holds more than it lists.

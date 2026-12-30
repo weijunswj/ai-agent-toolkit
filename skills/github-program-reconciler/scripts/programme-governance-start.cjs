@@ -11,12 +11,17 @@
 //   file rewritten later      the first of those versions still counts, so a rewrite moves nothing;
 //   file moved from elsewhere the move counts, since no sweep read the file at its old path;
 //   on from the first commit  that commit, or the repository's creation if that is later;
-//   a version nobody can parse is passed over: it neither turns governance on nor off;
-//   pushed with no pull request, on top of other commits: GitHub names no landing time, so it counts from the
-//                             moment a pass first reads it, the side that reopens nothing.
-// The answer is kept in the parent document (private.governance_on), so an older close needs no read again. A close
-// after the kept time is checked against the history once a pass before anything reopens, since governance may have
-// been off in between. A history that cannot be read decides nothing: the caller reopens nothing and says so.
+//   a version nobody can parse is passed over: it neither turns governance on nor off.
+// GitHub names no landing time for a version that was pushed with no pull request, that came through another branch
+// (GitHub names only its pull request into that branch) or that was merged before the default branch was renamed. The
+// time is then the first landing from which governance is surely on, the side that reopens nothing:
+//   a turn-off with no time   counts as landed by the first landing whose commit holds it (GitHub's compare);
+//   a turn-on with no time    counts from the next landing with governance on;
+//   no such landing           the moment a pass first reads it, kept with the default branch's newest commit.
+// The answer is kept in the parent document (private.governance_on: from `at`, with `commit` on the default branch,
+// governance is on), so an older close needs no read again. A close after the kept time is checked against the history
+// once a pass before anything reopens, since governance may have been off in between. A history that cannot be read
+// decides nothing: the caller reopens nothing and says so.
 
 const { ProgrammeError } = require('./resolve-executable.cjs');
 
@@ -24,12 +29,15 @@ const PAGE = 50;
 // The most pages one read takes: 5,000 versions of one small file.
 const MAX_PAGES = 100;
 const MINUTE = 60 * 1000;
-const QUERY = `query programmeFileHistory($owner:String!,$name:String!,$path:String!,$after:String){repository(owner:$owner,name:$name){createdAt defaultBranchRef{name target{... on Commit{history(first:${PAGE},after:$after,path:$path){pageInfo{hasNextPage endCursor} nodes{oid committedDate parents{totalCount} file(path:$path){object{... on Blob{text}}} associatedPullRequests(first:10){totalCount nodes{number mergedAt baseRefName mergeCommit{oid file(path:$path){object{... on Blob{text}}}}}}}}}}}}}`;
+const QUERY = `query programmeFileHistory($owner:String!,$name:String!,$path:String!,$after:String){repository(owner:$owner,name:$name){createdAt defaultBranchRef{name target{... on Commit{oid file(path:$path){object{... on Blob{text}}} history(first:${PAGE},after:$after,path:$path){pageInfo{hasNextPage endCursor} nodes{oid committedDate parents{totalCount} file(path:$path){object{... on Blob{text}}} associatedPullRequests(first:10){totalCount nodes{number mergedAt baseRefName mergeCommit{oid file(path:$path){object{... on Blob{text}}}}}}}}}}}}}`;
 
 const isTime = value => typeof value === 'string' && Number.isFinite(Date.parse(value));
 const minuteOf = value => Math.floor(Date.parse(value) / MINUTE);
+const byTime = (a, b) => Date.parse(a) - Date.parse(b);
+const COMMIT = /^[0-9a-f]{40}$/;
+const INCOMPLETE = 'GitHub gave an incomplete history for the programme file';
 const unread = why => new ProgrammeError('GOVERNANCE_START_UNREAD', why);
-const CLOSED_BEFORE = 'closed before governance was turned on here, so it is not reopened: tick its rows, or settle it with dispose and a reason';
+const CLOSED_BEFORE = 'closed before the time from which governance is known to be on here, so it is not reopened: tick its rows, or settle it with dispose and a reason';
 // The next step on the finding of a task closed before governance, with the command that settles it.
 const settleStep = id => `Controller: this task ${CLOSED_BEFORE.replace('dispose and a reason', `dispose --finding ${id} --reason <text>`)}`;
 
@@ -38,7 +46,7 @@ class GovernanceStart {
   // bindingEnabled); `kept` the parent document's own record of an earlier answer.
   constructor({ transport, repository, file, enabled, now, kept = null }) {
     Object.assign(this, { transport, repository, file, enabled, now });
-    this.kept = kept && isTime(kept.at) && /^[0-9a-f]{40}$/.test(kept.commit || '') ? { at: kept.at, commit: kept.commit } : null;
+    this.kept = kept && isTime(kept.at) && COMMIT.test(kept.commit || '') ? { at: kept.at, commit: kept.commit } : null;
     this.answer = null;
     this.failure = null;
   }
@@ -59,12 +67,12 @@ class GovernanceStart {
     return this.known(closedAt) || minuteOf(closedAt) <= minuteOf(this.current().at);
   }
 
-  // The same question for an answer that settles a finding for good. When a direct push turned governance on and no pass
-  // has kept a time for it, only a close before its commit is surely older.
+  // The same question for an answer that settles a finding for good. When the turn-on may be earlier than the time read
+  // and no pass has kept that time, only a close before the earliest it can be is surely older.
   settles(closedAt) {
     if (this.known(closedAt) || this.current().proven) return this.covers(closedAt);
-    if (isTime(closedAt) && minuteOf(closedAt) <= minuteOf(this.current().made)) return true;
-    throw unread('a push with no pull request turned governance on, so GitHub names no time to compare this close with; tick its rows instead');
+    if (isTime(closedAt) && minuteOf(closedAt) <= minuteOf(this.current().earliest)) return true;
+    throw unread('GitHub names no time at which a version of the programme file reached the default branch, so this close may be newer than the turn-on; tick its rows instead');
   }
 
   // The words that say why a task closed then stays closed, or null when it may reopen. A history that cannot be read
@@ -87,10 +95,11 @@ class GovernanceStart {
     return issue.state === 'closed' && this.settles(issue.closed_at);
   }
 
-  // { at, made (the commit's date), commit, proven }, read once. `proven` is false for a direct push first read just now.
+  // { at, commit, earliest, proven }, read once. `proven` is false when the turn-on may be older than `at`, no older
+  // than `earliest`.
   current() {
     if (this.failure) throw this.failure;
-    try { return this.answer ||= this.latest(this.versions()); }
+    try { return this.answer ||= this.latest(this.history()); }
     catch (error) { this.failure = error; throw error; }
   }
 
@@ -106,8 +115,8 @@ class GovernanceStart {
     if (fact) effects.push({ kind: 'record_governance_on', target: { issue }, fact, now: this.now() });
   }
 
-  // Every version of the file, the last to land first. GitHub lists them by commit, and an old branch can land late.
-  versions() {
+  // { versions, tip, on }: every version of the file as it landed, the default branch's newest commit and the file there.
+  history() {
     const [owner, name] = this.repository.split('/');
     const found = [];
     for (let page = 0, after = null; page < MAX_PAGES; page++) {
@@ -115,22 +124,23 @@ class GovernanceStart {
       const branch = repository?.defaultBranchRef;
       const history = branch?.target?.history;
       if (!Array.isArray(history?.nodes) || !isTime(repository.createdAt)) throw unread('GitHub gave no history for the programme file');
+      if (branch.target.file === undefined || !COMMIT.test(branch.target.oid || '')) throw unread(INCOMPLETE);
       found.push(...history.nodes.map(node => this.landing(node, branch.name, repository.createdAt)));
-      if (!history.pageInfo?.hasNextPage) return found.sort((a, b) => Date.parse(b.at || b.made) - Date.parse(a.at || a.made));
+      if (!history.pageInfo?.hasNextPage) return { versions: found, tip: branch.target.oid, on: this.reads(branch.target.file) };
       after = history.pageInfo.endCursor;
       if (!after) break;
     }
     throw unread(`the programme file has more than ${PAGE * MAX_PAGES} versions to read`);
   }
 
-  // One version as it landed: { at (null when GitHub names no time), made (its commit's date), commit, on (null when
-  // nobody can parse it) }.
+  // One version as it landed: { at (null when GitHub names no time), made (its commit's date), commit (its merge, else
+  // its own), on (null when nobody can parse it) }.
   landing(node, branch, createdAt) {
     const pulls = node.associatedPullRequests;
-    if (!Array.isArray(pulls?.nodes) || !isTime(node.committedDate) || !node.parents || node.file === undefined) throw unread('GitHub gave an incomplete history for the programme file');
+    if (!Array.isArray(pulls?.nodes) || !isTime(node.committedDate) || !node.parents || node.file === undefined) throw unread(INCOMPLETE);
     const merge = pulls.nodes.filter(pr => isTime(pr?.mergedAt) && pr.baseRefName === branch).sort((a, b) => Date.parse(a.mergedAt) - Date.parse(b.mergedAt))[0];
     const at = merge ? merge.mergedAt : node.parents.totalCount === 0 ? [node.committedDate, createdAt].sort((a, b) => Date.parse(b) - Date.parse(a))[0] : null;
-    return { at, made: node.committedDate, commit: node.oid, on: this.reads(merge?.mergeCommit ? merge.mergeCommit.file : node.file) };
+    return { at, made: node.committedDate, commit: merge?.mergeCommit?.oid || node.oid, on: this.reads(merge?.mergeCommit ? merge.mergeCommit.file : node.file) };
   }
 
   // Whether the file at a version has governance on: false for a deleted file, null for one nobody can parse.
@@ -143,13 +153,35 @@ class GovernanceStart {
     return binding && typeof binding === 'object' && !Array.isArray(binding) ? this.enabled(binding) === true : null;
   }
 
-  latest(versions) {
-    const readable = versions.filter(version => version.on !== null);
-    if (!readable[0]?.on) throw unread('the programme file on the default branch does not have governance on');
-    const off = readable.findIndex(version => !version.on);
-    const first = readable[(off < 0 ? readable.length : off) - 1];
-    if (this.kept?.commit === first.commit) return { ...this.kept, made: first.made, proven: true };
-    return { at: first.at || this.now(), made: first.made, commit: first.commit, proven: Boolean(first.at) };
+  // The first landing from which governance is surely on. A kept answer is one more landing with governance on.
+  latest({ versions, tip, on }) {
+    if (on !== true) throw unread(on === null ? 'nobody can parse the programme file on the default branch' : 'the programme file on the default branch does not have governance on');
+    const readable = versions.filter(version => version.on !== null), untimed = readable.filter(version => !version.at);
+    const landed = [...readable.filter(version => version.at), ...(this.kept ? [{ ...this.kept, on: true, kept: true }] : [])].sort((a, b) => byTime(a.at, b.at));
+    const off = landed.findLastIndex(version => !version.on), run = landed.slice(off + 1);
+    const first = this.firstHolding(run, untimed.filter(version => !version.on)) || { at: this.now(), commit: tip };
+    const earliest = [run[0]?.at || first.at, first.at, ...untimed.filter(version => version.on).map(version => version.made)].sort(byTime)[0];
+    return { at: first.at, commit: first.commit, earliest, proven: Boolean(first.kept) || byTime(earliest, first.at) >= 0 };
+  }
+
+  // The first landing of `run` (oldest first) whose commit holds every one of `offs`, the turn-offs with no landing
+  // time, or null. A later landing holds what an earlier one does, so a long run takes few reads.
+  firstHolding(run, offs) {
+    const holds = version => offs.every(entry => this.holds(version, entry.commit));
+    if (!run.length || holds(run[0])) return run[0] || null;
+    let without = 0, last = run.length - 1;
+    if (!last || !holds(run[last])) return null;
+    while (last - without > 1) { const middle = (last + without) >> 1; if (holds(run[middle])) last = middle; else without = middle; }
+    return run[last];
+  }
+
+  // Whether a landing's commit holds another commit, as GitHub compares the two. A kept commit that is gone holds none.
+  holds(version, commit) {
+    if (version.commit === commit) return true;
+    const { status, json } = this.transport.request('GET', `repos/${this.repository}/compare/${commit}...${version.commit}?per_page=1&page=2`);
+    if (status === 404 && version.kept) return false;
+    if (status !== 200 || typeof json?.status !== 'string') throw unread(`GitHub did not say which of two versions of the programme file came first (HTTP ${status})`);
+    return ['ahead', 'identical'].includes(json.status);
   }
 }
 

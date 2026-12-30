@@ -24,6 +24,8 @@ function closedTasks(closes, versions = [{ pr: 300, at: ON }]) {
   for (const issue of numbers) Object.assign(fx.github.issues.get(issue), { state_reason: 'completed', closed_at: closes[issue] });
   fx.github.programmeVersions = [];
   for (const version of versions) fx.github.addProgrammeVersion(version);
+  // GraphQL answers are read as the product reads them (graphqlData), an empty or a refused one too.
+  fx.github.graphql = (query, variables) => state.graphqlData(fx.github.request('POST', 'graphql', { query, variables }));
   fx.stateOf = issue => fx.github.issues.get(issue).state;
   fx.notices = issue => fx.github.commentsOf(issue).filter(comment => comment.body.startsWith('<!-- toolkit-child-reopen:')).length;
   fx.historyReads = () => fx.github.calls.filter(call => call.path === 'graphql' && call.body.query.includes('programmeFileHistory')).length;

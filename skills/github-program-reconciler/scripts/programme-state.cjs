@@ -3007,7 +3007,7 @@ function stopIfRunsRefused(response) {
 function graphqlData(response, words = () => '') {
   stopIfRunsRefused(response);
   const errors = response.json?.errors || [];
-  if (response.status === 200 && !errors.length) return response.json.data;
+  if (response.status === 200 && !errors.length && response.json?.data) return response.json.data;
   throw new ProgrammeError('GH_GRAPHQL_FAILED', `GraphQL query failed (${response.status})${words() || '.'}`, { refused: errors.length > 0 && errors.every(error => error?.type === 'FORBIDDEN') });
 }
 function checkContexts(contexts, workflowRuns = null) {
@@ -12697,6 +12697,7 @@ class Reconciler {
     if (writersUnread) { report.writers_unread = writersUnread; report.summary += `; ${writersUnread}`; }
     const planned = plan.effects.find(effect => effect.kind === 'update_attention');
     report.attention = report.attention ?? (planned ? planned.line : plan.parent ? attentionLine(plan.parent.attention) : null);
+    if (this.archiveSay?.told()) { report.archive_unread = this.archiveSay.told(); report.summary += `; ${report.archive_unread}`; }
     const attention = report.findings.filter(finding => ATTENTION.has(finding.code));
     report.next_action = report.holds.length ? `Controller: resolve ${report.holds[0].code} on ${report.holds[0].target}: ${report.holds[0].detail}`
       : !apply && report.effects.length ? 'Controller: run reconcile --apply --controller for this plan; other sessions report it'
