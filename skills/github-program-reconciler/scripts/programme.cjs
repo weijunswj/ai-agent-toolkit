@@ -1594,7 +1594,8 @@ const commands = {
       else try { result = runCommand(holderOrder.opArgs(op, holder.session, prefix), context, deps); }
       catch (error) {
         const failed = { at: at + 1, command: op.command, outcome: 'REFUSED', code: error.code || 'FAIL', detail: String(error.message).slice(0, 300) };
-        results.push(failed);
+        // Whole for whoever ran the order: a row write names the lines somebody may have to add again.
+        results.push({ ...failed, detail: String(error.message) });
         log({ ...entry, results: [...entry.results, failed].slice(-holderOrder.MAX_OPS), stopped_at: nowText(deps) });
         return { mode: 'apply', ...summary, outcome: 'STOPPED', results, next_action: `Stopped at write ${at + 1} (${op.command}): ${failed.code}. Report this to the controller; a run of the same order continues from this write.` };
       }

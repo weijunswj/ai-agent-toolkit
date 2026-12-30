@@ -125,6 +125,19 @@ test('a refused write stops the order there, and a later run continues from it',
   assert.deepEqual(rerun.report.results.map(entry => entry.outcome), ['DONE_EARLIER', 'REFUSED']);
 });
 
+test('a refused row write names the line that may be lost in full, however long it is', t => {
+  const f = setup(t), order = f.order({ ops: [{ command: 'row-write', issue: 423, tick: ['Alpha row'] }] });
+  const [open, ticked] = [' ', 'x'].map(box => `## DONE WHEN\n\n- [${box}] Alpha row\n`), long = `A note ${'with many words '.repeat(40)}and an end.`;
+  // Somebody ticked the row too, right before a command that was cut off wrote over the note after it.
+  const pages = [open, ticked, `${ticked}\n${long}\n`, ticked], issue = f.github.issues.get(423);
+  issue.body = ticked;
+  issue.edits = pages.map((diff, at) => ({ id: `edit-${at}`, editedAt: new Date(NOW - 3600000 + at * 1000).toISOString(), diff })).reverse();
+  const [result] = f.run(order).report.results;
+  assert.equal(result.code, 'BODY_MOVED');
+  assert.ok(result.detail.includes(`"${long}"`), result.detail);
+  assert.equal(issue.body, ticked);
+});
+
 for (const [label, change, code] of [
   ['an expired order', { expires_at: new Date(NOW - 1000).toISOString() }, 'ORDER_EXPIRED'],
   ['an order valid for more than a day', { expires_at: new Date(NOW + 25 * 3600 * 1000).toISOString() }, 'ORDER_INVALID'],
