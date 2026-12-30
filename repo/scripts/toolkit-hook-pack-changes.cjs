@@ -21,8 +21,6 @@ const { expectationChanges, explainedRows, packLines } = require('./toolkit-hook
 const { knownBadHosts } = require('./toolkit-hook-pack-known-bad.cjs');
 
 const FIXED = /^###[ \t]+Fixed\b/im;
-// What writes Codex's hooks on Windows (hostHooks).
-const CODEX_SETUP = 'repo/scripts/setup-codex-toolkit-plugin.cjs';
 const GUARD = /\bguard:/i;
 const sectionsOf = text => String(text || '').replace(/\r\n/g, '\n').split(/^(?=## )/m);
 const wordsOf = text => text.split(/[\s,;()`]+/).map(word => word.replace(/[.:]$/, '')).filter(Boolean);
@@ -120,7 +118,7 @@ const patchFiles = text => text.split(/^diff --git /m).slice(1).map(part => {
 
 class PackChanges {
   #root; #pack;
-  // `pack` gives the runner's own readers: loadCorpus, corpusAt, registryAt and hostHooks.
+  // `pack` gives the runner's own readers: loadCorpus, corpusAt, registryAt, HOSTS, hostHooks and pluginAt.
   constructor(root, pack) { this.#root = root; this.#pack = pack; }
 
   #git(...args) {
@@ -237,28 +235,28 @@ class PackChanges {
       if (!end) throw new Error(`${SCOPE} is missing at ${commit.slice(0, 7)}, so which files a hook reaches is unknown`);
       for (const [rel, chain] of [...end.reached, ...end.reads, ...end.hookFiles.map(file => [file, [file]])]) if (!chains.has(rel)) chains.set(rel, chain);
     }
-    for (const rel of this.#windowsHooks(base, changed.filter(file => /\.(?:ps1|cmd|bat)$/i.test(file) && !chains.has(file)), out)) chains.set(rel, [CODEX_SETUP, rel]);
+    for (const rel of this.#windowsHooks(base, changed.filter(file => /\.(?:ps1|cmd|bat)$/i.test(file) && !chains.has(file)), out)) chains.set(rel, ['setup', rel]);
     const files = changed.filter(rel => chains.has(rel));
     const [after, before] = [head, base].map(commit => blobs.textsAt(commit, files));
     const stampsOnly = rel => [before, after].every(texts => typeof texts.get(rel) === 'string') && withoutStamps(before.get(rel)) === withoutStamps(after.get(rel));
     return new Map([...files.filter(rel => !stampsOnly(rel)).map(rel => [rel, chains.get(rel)]), ...stopped]);
   }
 
-  // Those of the changed `scripts` that Codex starts on Windows as a hook, at the head or at the base. No hooks file here names
+  // Those of the changed `scripts` that a host starts on Windows as a hook, at the head or at the base. No hooks file here names
   // them: setup writes them into the installed copy, so they are read from the hooks as setup itself writes them (hostHooks). At
   // a base whose setup cannot do that, each counts as one.
   #windowsHooks(base, scripts, out) {
-    const started = root => new Set(Object.values(this.#pack.hostHooks('codex', root, 'win32').hooks).flat().flatMap(({ hooks = [] }) => hooks)
-      .flatMap(({ commandWindows = '' }) => [...commandWindows.matchAll(/"\$\{PLUGIN_ROOT\}\/([^"]+)"/g)].map(([, rel]) => rel)));
+    const started = root => new Set(this.#pack.HOSTS.flatMap(host => Object.values(this.#pack.hostHooks(host, root, 'win32').hooks)).flat()
+      .flatMap(({ hooks = [] }) => hooks).flatMap(({ commandWindows = '' }) => [...commandWindows.matchAll(/"\$\{\w+\}\/([^"]+)"/g)].map(([, rel]) => rel)));
     if (!scripts.length) return [];
     const here = started(this.#root);
     const rest = scripts.filter(rel => !here.has(rel));
     if (!rest.length) return scripts;
-    const { checkoutAt, installedPaths } = require('./toolkit-plugin-checkout.cjs');
     const scratch = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'hook-pack-base-'));
     try {
-      checkoutAt({ root: this.#root, commit: base, dest: path.join(scratch, 'plugin'), paths: installedPaths(this.#root) });
-      const there = started(path.join(scratch, 'plugin'));
+      const plugin = path.join(scratch, 'plugin');
+      this.#pack.pluginAt(base, plugin);
+      const there = started(plugin);
       return scripts.filter(rel => here.has(rel) || there.has(rel));
     } catch (error) {
       out.write(`The hooks setup writes for Windows at ${base.slice(0, 7)} could not be read (${error.message}), so each changed Windows script counts as one.\n`);

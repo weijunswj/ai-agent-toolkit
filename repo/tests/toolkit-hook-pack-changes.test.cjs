@@ -216,11 +216,11 @@ test('red-first: a branch with work of its own is asked, whatever train its desc
   const open = boards[1];
   const more = `${BASE[READER]}// by hand\n`;
   let six2, tail;
-  const lost = make => {
+  const lost = (make, part = `:${READER}`) => {
     const id = make();
-    const blob = git('rev-parse', `${id}:${READER}`);
+    const object = git('rev-parse', `${id}${part}`);
     commit({ [READER]: more });
-    const file = at(`.git/objects/${blob.slice(0, 2)}/${blob.slice(2)}`);
+    const file = at(`.git/objects/${object.slice(0, 2)}/${object.slice(2)}`);
     fs.chmodSync(file, 0o666);
     fs.rmSync(file);
   };
@@ -253,7 +253,7 @@ test('red-first: a branch with work of its own is asked, whatever train its desc
     // A merge that changes a file by itself: a boarding, one beside a rebuilt file, a catch-up, and the second of two.
     ['a boarding with a fix in it', () => board(six, [READER, more]), /a merge in it changes repo\/scripts\/small-reader\.cjs by itself/, { start: boards[0] }],
     ['a boarding with a new file', () => board(six, ['repo/scripts/README.md', 'x\n']), /changes repo\/scripts\/README\.md by itself/, { start: boards[0] }],
-    ['a boarding whose files cannot be read', () => lost(() => board(six, [READER, `${BASE[READER]}// lost too\n`])), /its history could not be read/, { start: boards[0] }],
+    ['a boarding whose files cannot be read', () => lost(() => board(six, [READER, `${BASE[READER]}// lost too\n`]), '^{tree}'), /its history could not be read/, { start: boards[0] }],
     ['a catch-up with a fix in it', () => merge(later, 'Merge train: catch up with main', [READER, more]), /changes repo\/scripts\/small-reader\.cjs by itself/, { from: later }],
     ['a fix in the first of two merges', () => { board(six, [READER, more]); merge(later, 'Merge train: catch up with main'); }, /by itself/, { start: boards[0], from: later }],
     // A boarding the description does not list: one more, one in a member's place, and one beside a member that left.
@@ -469,12 +469,14 @@ test('red-first: each shape of a line counts, or is named with its true reason, 
     for (const line of [`${head}: ${tail}`, `- **${head}:** ${tail}`]) for (const body of [`${changes()}\n## Pack changes\n\n${line}\n`, `${changes()}\n${line}\n`, changes('### More', line), changes(line).replace('Pack changes', 'Pack changes:'), changes(line).replace('## Pack changes', '**Pack changes**')]) judge(ask, body, UNDER, line);
   }
   for (const [why, line, answer] of FILE_SHAPES) judge(KINDS[0][2], changes(line), answer, why);
-  for (const [line, answer] of [['NEW.beta: guard:', REASON], ['NEW.beta: guard: <what it guards>', REASON], ['NEW.beta: guard', /a guard reads `<row id>: guard: <what it guards>`/], ['NEW.beta: small-words.cjs, a guard', /a guard reads/], ['NEW.beta: safeguard: x', /a guard reads/], ['NEW.beta guards it', ROW], ['none NEW.beta: guard: x', /a `none` line is no guard/], ['NEW.gamma: small-words.cjs, as the guard NEW.beta', ALONE]]) judge(KINDS[1][2], changes(line), answer, line);
-  for (const [line, answer] of [['OLD.alpha:', REASON], ['OLD.alpha', COLON], ['(OLD.alpha): x', ALONE], ['none OLD.alpha: x', ALONE], ['NEW.beta: it takes the place of OLD.alpha', ALONE]]) judge(KINDS[2][2], changes(line), answer, line);
+  for (const [line, answer] of [['NEW.beta: guard:', REASON], ['NEW.beta: guard: <what it guards>', REASON], ['NEW.beta: guard', /a guard reads `<row id>: guard: <what it guards>`/], ['NEW.beta: small-words.cjs, a guard', /a guard reads/], ['NEW.beta: safeguard: x', /a guard reads/], ['NEW.beta guards it', COLON], ['none NEW.beta: guard: x', /a `none` line is no guard/], ['NEW.gamma: small-words.cjs, as the guard NEW.beta', ALONE]]) judge(KINDS[1][2], changes(line), answer, line);
+  for (const [line, answer] of [['OLD.alpha:', REASON], ['OLD.alpha', COLON], ['- **OLD.alpha:**', REASON], ['1. OLD.alpha', COLON], ['OLD.alpha: ', REASON], ['(OLD.alpha): x', ALONE], ['none OLD.alpha: x', ALONE], ['NEW.beta: it takes the place of OLD.alpha', ALONE]]) judge(KINDS[2][2], changes(line), answer, line);
   // A line that counts for one file and names another that is still owed says so of that one alone.
   const both = line => answersOf(changes(line), [WORDS, READER], ROWS).why.join('');
   assert.match(both('none small-reader.cjs, small-words: x'), /^NOT COUNTED for small-words\.cjs "none small-reader\.cjs, small-words: x": it does not hold the file as a word of its own[^\n]*\n$/);
   assert.match(both('none small-reader.cjs: small-words.cjs calls it'), /^NOT COUNTED for small-words\.cjs [^\n]*: a `none` line names its files before its colon\n$/);
+  // A line without a letter names nothing, so it counts for nothing and gets no message.
+  for (const line of ['12: 34', '- ...', '** **', '1. : 2']) { const said = answersOf(changes(line), [WORDS], ROWS); assert.deepEqual([said.covered.size, said.guards.size, said.why, said.whyNoGuard(['NEW.beta']), said.whyUnexplained(['OLD.alpha'])], [0, 0, [], [], []], line); }
   // Nothing is said where nobody asked: a line about another file, a proof line with no word of a guard, a row outside that was explained elsewhere.
   assert.equal(both('NEW.beta: small-words.cjs, small-reader.cjs'), '');
   for (const line of ['NEW.beta: small-words.cjs', 'NEW.beta: small-guard.cjs', 'NEW.beta: guard.cjs', 'NEW.gamma: guard: NEW.beta still runs']) assert.deepEqual(answersOf(changes(line), [], ROWS).whyNoGuard(['NEW.beta']), [], line);
@@ -504,7 +506,7 @@ test('red-first: both commands print those reasons, for a guard line and for a c
 test('the reasons for `none` stand in the pack\'s README, and the refusal, the note README and the gate rule point there', () => {
   const text = rel => fs.readFileSync(path.join(ROOT, rel), 'utf8');
   const [list, ...more] = text('repo/tests/hook-pack/README.md').split('\n').filter(line => line.startsWith('- **The reasons for `none`:**'));
-  assert.equal(more.length, 0);
+  assert.ok(list && !more.length, 'the README holds the reasons once');
   for (const reason of [/no hook answer changed/, /shows only where CI runs no new rows[^,]*and the named row shows it/, /no pack fixture can hold the changed answer and the named test shows it/, /a hang or a time-out and the named test starts the real hook/]) assert.match(list, reason);
   assert.match(text('repo/docs/changelog.d/README.md'), /`### Fixed` section[^\n]*tests\/hook-pack\/README\.md[^\n]*the reasons for `none`/);
   assert.match(text('repo/contracts/agent-rules/gate-rules.md'), /\(`repo\/tests\/hook-pack\/README\.md`\)[^\n]*a `none` line with a reason that README lists/);
@@ -526,7 +528,7 @@ test('red-first: a Windows script that setup starts as a hook owes a row or a re
     return there('rev-parse', 'HEAD');
   };
   git('worktree', 'add', '-q', '-f', '--detach', copy, base);
-  for (const folder of ['repo/scripts', 'skills/github-program-reconciler/scripts', 'repo/contracts/controller-kernel']) fs.cpSync(path.join(ROOT, folder), inCopy(folder), { recursive: true });
+  for (const folder of ['repo/scripts', 'repo/contracts', 'skills']) fs.cpSync(path.join(ROOT, folder), inCopy(folder), { recursive: true });
   fs.cpSync(at('repo/tests'), inCopy('repo/tests'), { recursive: true });
   const start = put({ ...BASE, [CODEX_HOOKS]: real(CODEX_HOOKS), 'repo/scripts/small-other.ps1': 'exit 0\n' });
   const launchers = fs.readdirSync(path.join(ROOT, 'repo/scripts')).filter(name => /^toolkit-.*\.ps1$/.test(name)).map(name => `repo/scripts/${name}`);
@@ -558,7 +560,7 @@ test('red-first: a Windows script that setup starts as a hook owes a row or a re
     const text = ran.stdout + ran.stderr;
     if (says) assert.match(text, says);
     if (owed === 'fails') { assert.notEqual(ran.status, 0, text); return; }
-    assert.deepEqual([...text.matchAll(/^NO PROOF (\S+\.ps1): a hook reaches it \(setup-codex-toolkit-plugin\.cjs -> \S+\)$/gim)].map(match => match[1]).sort(), [...owed].sort(), text);
+    assert.deepEqual([...text.matchAll(/^NO PROOF (\S+\.ps1): a hook reaches it \(setup -> \S+\)$/gim)].map(match => match[1]).sort(), [...owed].sort(), text);
     assert.equal(ran.status, owed.length ? 1 : 0, text);
   });
 });
