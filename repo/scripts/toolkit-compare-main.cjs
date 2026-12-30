@@ -67,7 +67,7 @@ class Comparison {
     this.#root = root; this.#options = options; this.#out = out; this.#until = Date.now() + options['--minutes'] * 60000;
     this.base = diffBase({ git: args => spawnSync('git', ['-C', root, ...args], { encoding: 'utf8', windowsHide: true }), environment: options['--base'] ? { DIFF_BASE: options['--base'] } : environment });
   }
-  // The number of lines left open. The scratch folder holds main's copy and all that the workers write, and goes however this ends.
+  // The number of lines left open. The scratch folder holds main's copy and all that the workers write, and goes also after a failure.
   async run() {
     const folder = path.join(this.#root, TABLES); const tables = fs.existsSync(folder) ? fs.readdirSync(folder).sort().map(name => this.#table(`${TABLES}/${name}`)) : [];
     if (!tables.length) throw new Error(`${TABLES} holds no table to compare`);
