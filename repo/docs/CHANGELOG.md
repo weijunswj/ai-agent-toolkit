@@ -1,5 +1,17 @@
 # Toolkit Changelog
 
+## 3.360.0
+
+### Fixed
+
+- **The CI check-up says how a finding ends:** when you judged one and it rightly stays, the closing line names the way out: an ignore entry with a reason in `.github/ci-checkup.json`, with the finding's path without the line number, or `/` for a finding that has no file.
+- **No login asked for where it cannot help:** when `origin` has no github.com address that the check-up can read, it says so and names both ways on: an ignore entry where the repository has no runs on github.com, else the right address. An address with a port, or written `GitHub.com`, is now read.
+- **Lopsided test legs get a second look first:** slow computers alone can make even legs look lopsided, so the check-up asks for a look with `--runs 15` before the split is changed.
+
+### Added
+
+- **One command shows what a changed shell check lets through and `main` still stops.** `node repo/scripts/toolkit-compare-main.cjs` reads the cases of the checks' own tests, from `main` and from your checkout, and new commands joined from them. It asks both sides' closing check (an issue closed, closing words in a pull request, an API call that closes) and merge hold (a session started, a push, a merge), and prints each lost answer as a short command with the check and shell that lost it. The commands are only read, never run. The same seed prints the same lines. A run that could not compare something `main` has says what, and does not pass. No CI job runs it yet: whoever changes a shell reader runs it by hand.
+
 ## 3.359.0
 
 ### Added
