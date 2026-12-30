@@ -1377,13 +1377,18 @@
     {
       "file": "repo/contracts/agent-rules/gate-rules.md",
       "rule": "A hook change follows",
-      "rule_sha": "acef98f90730",
-      "covers": "CI runs the hook pack on Linux and Windows on the exact head, and its expectation check needs a Pack changes reason for each removed, lowered or changed row; the merge hold refuses feeding a hook script and names its tests and the pack; `run --against` refuses as proof any result a busy computer could have made, a hang and a time-out included; running it, or writing the test that starts the real hook, is the builder's, and the real-host smoke the controller's.",
+      "rule_sha": "6dd6e18bb0e6",
+      "covers": "CI runs the hook pack on Linux and Windows on the exact head, and its expectation check needs a Pack changes reason for each removed, lowered or changed row and, where the changelog notes say Fixed, a new row that is no guard, or a `none` line with why no new row that CI runs can show the fix, for each changed file a hook reaches; CI runs each new row on the base and fails one that passes there without a guard line; the merge hold refuses feeding a hook script and names its tests and the pack; `run --against` refuses as proof any result a busy computer could have made, a hang and a time-out included; whether a `none` reason is true is the reviewer's; writing the test that starts the real hook is the builder's, and the real-host smoke the controller's.",
       "enforced_by": [
         {
           "kind": "script",
           "path": "repo/scripts/toolkit-hook-pack.cjs",
           "test": "repo/tests/toolkit-hook-pack.test.cjs"
+        },
+        {
+          "kind": "script",
+          "path": "repo/scripts/toolkit-hook-pack-changes.cjs",
+          "test": "repo/tests/toolkit-hook-pack-changes.test.cjs"
         }
       ]
     },

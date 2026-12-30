@@ -112,6 +112,7 @@ const SENT_LINES = Object.freeze([
   { file: 'toolkit-slow-ci.cjs', fn: 'sessionStartLine', opens: 'Toolkit CI check: ${}. If this repository\'s CI is part of yo', how: 'driven', name: 'slow-CI line' },
   // Claude Code's hook and the rules refresh it sends with a message.
   { file: 'toolkit-governance-hook.cjs', fn: 'ASKING_LINE', opens: 'Asking the owner (the Claude desktop app; this stands over y', how: 'driven', name: 'desktop asking line' },
+  { file: 'toolkit-claude-desktop-chat.cjs', fn: 'SCHEDULED_CHAT_LINE', opens: 'A scheduled task started this chat. To message another chat,', how: 'driven', name: 'scheduled chat line' },
   { file: 'toolkit-governance-hook.cjs', fn: 'CLOUD_LINE', opens: 'Toolkit governance (cloud session): the merge hold runs as o', how: 'driven', name: 'cloud line' },
   { file: 'toolkit-governance-hook.cjs', fn: 'respondSteady', opens: 'Toolkit could not record merge approvals from this message. ', how: 'named', group: 'claude', name: 'the line that merge approvals could not be recorded' },
   { file: 'toolkit-governance-hook.cjs', fn: 'firstRules', opens: 'Toolkit governance: ENABLED for this repository, but the Too', how: 'named', group: 'claude', name: 'the one-line pointer to the rules file, sent when the rules do not fit in the first message' },
@@ -164,6 +165,7 @@ const SCANNED = Object.freeze([
   { file: 'toolkit-repo-catchup.cjs', names: ['behindLine', 'movedLine'] },
   { file: 'toolkit-slow-ci.cjs', names: ['sessionStartLine'] },
   { file: 'toolkit-governance-hook.cjs', names: ['respondSteady', 'firstRules', 'failed', 'slowCiLine', 'TREE_MOVING', 'ASKING_LINE', 'CLOUD_LINE'] },
+  { file: 'toolkit-claude-desktop-chat.cjs', names: ['SCHEDULED_CHAT_LINE'] },
   { file: 'toolkit-session-rules.cjs', names: ['refreshText', 'NOTES_UNREAD', 'NOTES_NONE'] },
   { file: 'toolkit-codex-session-start.cjs', names: ['sessionLines', 'main', 'WARNING'] },
   { file: 'toolkit-local-bridge.cjs', prints: true },
@@ -469,8 +471,15 @@ function sessionTexts(gate) {
     const home = path.join(folder, 'home');
     const environment = extra => ({ HOME: home, USERPROFILE: home, ...extra });
     const desktop = environment({ CLAUDE_CODE_ENTRYPOINT: 'claude-desktop' });
+    // A chat a scheduled task started, by the app's own record of it in the scratch home.
+    const chat = 'local_00000000-0000-4000-8000-000000000000';
+    const localAppData = path.join(folder, 'local');
+    const records = path.join(localAppData, 'Claude-Data', 'claude_fixture', 'claude-code-sessions', 'a', 'b');
+    fs.mkdirSync(records, { recursive: true });
+    fs.writeFileSync(path.join(records, `${chat}.json`), JSON.stringify({ sessionId: chat, scheduledTaskId: 'fixture-task' }));
+    const scheduled = { ...desktop, CLAUDE_CODE_HOST_SESSION_ID: chat };
     const contextOf = output => output?.hookSpecificOutput?.additionalContext || '';
-    const start = (source, environment) => contextOf(hook.respond('SessionStart', { cwd: repo, session_id: 'startup-text', source }, { ...options, environment, sessionRules: { record() {}, forget() {} } }));
+    const start = (source, environment) => contextOf(hook.respond('SessionStart', { cwd: repo, session_id: 'startup-text', source }, { ...options, environment, localAppData, sessionRules: { record() {}, forget() {} } }));
     const message = given => contextOf(hook.respond('UserPromptSubmit', { cwd: repo, session_id: 'startup-text', prompt: 'Carry on.' }, {
       ...options, environment: environment(), deadline: require('node:perf_hooks').performance.now() + 60000, staleNotes: () => staleLines,
       sessionRules: { given: () => given, record() {}, forget() {} } }));
@@ -492,12 +501,13 @@ function sessionTexts(gate) {
     const lines = {
       'governed rules': copy.text, 'ENABLED line': gate.decidedLine(state, null, 'the Toolkit-governed rules below'), 'ENABLED line (age recorded)': gate.decidedLine(aged),
       'ENABLED line (rules with the message)': gate.decidedLine(state, null, 'the Toolkit-governed rules, which Toolkit adds to the first message after a chat starts or resumes'),
-      'stale-copy line': staleLines.join('\n'), 'catch-up line': catchUp, 'slow-CI line': slowLine, 'desktop asking line': hook.ASKING_LINE, 'cloud line': hook.CLOUD_LINE,
+      'stale-copy line': staleLines.join('\n'), 'catch-up line': catchUp, 'slow-CI line': slowLine, 'desktop asking line': hook.ASKING_LINE, 'scheduled chat line': script('toolkit-claude-desktop-chat.cjs').SCHEDULED_CHAT_LINE, 'cloud line': hook.CLOUD_LINE,
       'Codex bridge warning': codexStart.WARNING, 'permissions line': permissions,
       'held global rules line': rulesLine, 'update problem line': updateLines['claude-plugin'], 'update problem line (Codex)': updateLines['codex-plugin'],
     };
     const entries = [
       ['Claude Code', 'session start after a compaction, ENABLED repository on a computer (desktop app)', start('compact', desktop)],
+      ['Claude Code', 'session start after a compaction in a chat a scheduled task started, ENABLED repository on a computer (desktop app)', start('compact', scheduled)],
       ['Claude Code', 'session start of a new chat, ENABLED repository on a computer (desktop app)', start('startup', desktop)],
       ['Claude Code', 'first message of a chat, ENABLED repository on a computer (the governed rules)', message(null)],
       ['Claude Code', 'message after Toolkit moved during the chat (the governed rules again, with the stale-copy notes)', message(`0.0.1:${'0'.repeat(12)}`)],
