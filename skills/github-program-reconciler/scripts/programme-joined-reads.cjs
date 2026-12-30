@@ -23,6 +23,7 @@
 // the same call read another file at the same place in history.
 
 const { createHash } = require('node:crypto');
+const { userOf } = require('./writer-standing.cjs');
 
 const isText = value => typeof value === 'string' && value !== '';
 const isSha = value => typeof value === 'string' && /^[0-9a-f]{40}$/.test(value);
@@ -44,6 +45,8 @@ const RIDE_FIELD = /\b(\w+): ?(?:issueOrPullRequest|issue|object)\(/g;
 const FILE = '__typename ... on Blob{oid isBinary isTruncated text} ... on Tree{entries{name type oid}}';
 const KINDS = new Map([['blob', 'file'], ['tree', 'dir']]);
 const VISIBILITIES = new Set(['PUBLIC', 'PRIVATE', 'INTERNAL']);
+const PULL = 'number title body state isDraft merged mergedAt mergeCommit{oid} headRefOid headRefName baseRefName baseRepository{nameWithOwner} author{login __typename}';
+const PULL_STATES = new Map([['OPEN', 'open'], ['CLOSED', 'closed'], ['MERGED', 'closed']]);
 
 const ok = json => ({ status: 200, json });
 const blobId = bytes => createHash('sha1').update(`blob ${bytes.length}\0`).update(bytes).digest('hex');
@@ -70,11 +73,38 @@ function branchAnswer({ ref }) {
   return isSha(head) && isSha(tree) ? ok({ commit: { sha: head, commit: { tree: { sha: tree } } } }) : null;
 }
 
+// A pull request as GitHub's REST pages give it, with what the programme's readers take of it (programme-state.cjs graphPr,
+// programme-job-heads.cjs). GitHub's test merge of an open one is left out: no reader takes it.
+function pullOf(node) {
+  const { number, title, body, state, merged, mergedAt, author } = node || {};
+  const landed = state === 'MERGED';
+  if (!Number.isSafeInteger(number) || typeof title !== 'string' || typeof body !== 'string' || !PULL_STATES.has(state) || typeof node.isDraft !== 'boolean' || merged !== landed
+    || (landed ? !Number.isFinite(Date.parse(mergedAt)) || !isSha(node.mergeCommit?.oid) : mergedAt !== null) || !isText(author?.login) || !isText(author.__typename)
+    || ![node.headRefName, node.baseRefName, node.baseRepository?.nameWithOwner].every(isText) || !isSha(node.headRefOid)) return null;
+  return { number, title, body: body || null, state: PULL_STATES.get(state), draft: node.isDraft, merged_at: mergedAt, ...(landed ? { merge_commit_sha: node.mergeCommit.oid } : {}),
+    user: userOf(author), head: { ref: node.headRefName, sha: node.headRefOid }, base: { ref: node.baseRefName, repo: { full_name: node.baseRepository.nameWithOwner } } };
+}
+
+// The pull requests of commit `sha`: a list only where GitHub gave the whole of it, for that very commit.
+function commitPullsAnswer(commit, sha) {
+  const { totalCount, nodes } = commit?.associatedPullRequests || {};
+  if (commit?.oid !== sha || !Array.isArray(nodes) || totalCount !== nodes.length) return null;
+  const pulls = nodes.map(pullOf);
+  return pulls.includes(null) ? null : ok(pulls);
+}
+
+function pullAnswer(node, number) {
+  const pull = node?.number === number ? pullOf(node) : null;
+  return pull && ok(pull);
+}
+
 // The reads of one repository GraphQL can answer: `ask` its fields, with `inputs` as their variables, `tell` what its
 // piece of the answer says, and `at` the place in history a file is read at.
 const REPOSITORY = /^repos\/([^/?]+)\/([^/?]+)$/;
 const BRANCH = /^repos\/([^/?]+)\/([^/?]+)\/branches\/([^/?]+)$/;
 const CONTENTS = /^repos\/([^/?]+)\/([^/?]+)\/contents\/([^?]+)\?ref=([^&]+)$/;
+const COMMIT_PULLS = /^repos\/([^/?]+)\/([^/?]+)\/commits\/([0-9a-f]{40})\/pulls\?per_page=100$/;
+const PULL_PAGE = /^repos\/([^/?]+)\/([^/?]+)\/pulls\/([1-9][0-9]*)$/;
 function askOf([method, endpoint, body]) {
   if (method === 'POST' && endpoint === 'graphql') {
     const [, name, declared, ask] = RIDE.exec(String(body?.query || '')) || [];
@@ -91,6 +121,10 @@ function askOf([method, endpoint, body]) {
   if (match) return of(match, {}, 'nameWithOwner isPrivate visibility viewerPermission', repositoryAnswer);
   match = BRANCH.exec(endpoint);
   if (match) return of(match, { branch: `refs/heads/${decodeURIComponent(match[3])}` }, 'ref(qualifiedName:$branch){target{oid ... on Commit{tree{oid}}}}', branchAnswer);
+  match = COMMIT_PULLS.exec(endpoint);
+  if (match) return of(match, { sha: match[3] }, `commit:object(expression:$sha){... on Commit{oid associatedPullRequests(first:100){totalCount nodes{${PULL}}}}}`, ({ commit }) => commitPullsAnswer(commit, match[3]));
+  match = PULL_PAGE.exec(endpoint);
+  if (match) return of(match, {}, `pull:pullRequest(number:${match[3]}){${PULL}}`, ({ pull }) => pullAnswer(pull, Number(match[3])));
   match = CONTENTS.exec(endpoint);
   if (!match) return null;
   const ref = decodeURIComponent(match[4]);

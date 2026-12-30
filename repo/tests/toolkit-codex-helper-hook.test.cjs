@@ -1,6 +1,7 @@
 'use strict';
 const test = require('node:test');
 const hostile = require('./support/hostile-inputs.cjs');
+const { flagged } = require('./support/codex-quick-screen.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -675,21 +676,21 @@ test('6A: the quick screens flag commit, push and pull request shell calls from 
   const hook = require('../scripts/toolkit-codex-helper-hook.cjs');
   const shell = (command, tool_name = 'Bash') => ({ tool_name, tool_input: tool_name === 'exec_command' ? { cmd: command } : { command } });
   for (const command of ['git push origin feature', 'Git push', 'git -C sub commit -m x', 'gh pr create --title x', 'gh --% pr merge 5', 'g"it" push', 'gi\\t commit -m x', "$'\\x67h' pr edit 5", '{git,push} origin']) {
-    assert.equal(hook.flagged(shell(command)), true, command);
-    assert.equal(hook.flagged(shell(command, 'exec_command')), true, `exec_command ${command}`);
+    assert.equal(flagged(shell(command)), true, command);
+    assert.equal(flagged(shell(command, 'exec_command')), true, `exec_command ${command}`);
   }
-  for (const command of ['git status', 'gh pr view 5', 'npm test']) assert.equal(hook.flagged(shell(command)), false, command);
+  for (const command of ['git status', 'gh pr view 5', 'npm test']) assert.equal(flagged(shell(command)), false, command);
   // Named failure (#1005, PR 2055 G2 L1): the screen read the input's JSON text, where a tab or a line
   // break between words is written `\t` or `\n`, so these were not flagged and, with a check stalled,
   // ran at Codex's timeout. The words as the shell gets them are flagged.
   for (const command of ['git\tpush origin feature', 'git\tcommit -m x', 'gh\tpr create --title x', 'gh pr\tmerge 5', 'git -C .\tpush', 'echo hi\ngit push', 'echo hi\r\ngit commit -m x', 'gh pr\r\nedit 5']) {
-    assert.equal(hook.flagged(shell(command)), true, JSON.stringify(command));
-    assert.equal(hook.flagged(shell(command, 'exec_command')), true, `exec_command ${JSON.stringify(command)}`);
+    assert.equal(flagged(shell(command)), true, JSON.stringify(command));
+    assert.equal(flagged(shell(command, 'exec_command')), true, `exec_command ${JSON.stringify(command)}`);
   }
-  for (const command of ['git\tstatus', 'gh\tpr view 5', 'echo hi\nnpm test']) assert.equal(hook.flagged(shell(command)), false, JSON.stringify(command));
+  for (const command of ['git\tstatus', 'gh\tpr view 5', 'echo hi\nnpm test']) assert.equal(flagged(shell(command)), false, JSON.stringify(command));
   // Every string in the input counts, in order: Codex's local_shell sends the command as a word list.
-  assert.equal(hook.flagged({ tool_name: 'local_shell', tool_input: { command: ['git', 'push', 'origin', 'feature'] } }), true);
-  assert.equal(hook.flagged({ tool_name: 'local_shell', tool_input: { command: ['bash', '-lc', 'git\tcommit -m x'] } }), true);
+  assert.equal(flagged({ tool_name: 'local_shell', tool_input: { command: ['git', 'push', 'origin', 'feature'] } }), true);
+  assert.equal(flagged({ tool_name: 'local_shell', tool_input: { command: ['bash', '-lc', 'git\tcommit -m x'] } }), true);
   // The Claude Code hook writes out the same reader; both read an input alike.
   const claude = require('../scripts/toolkit-claude-attribution-hook.cjs');
   for (const toolInput of [{ command: 'git\tpush' }, { command: ['a', { b: ['c', 'd'] }, 'e'], n: 1, flag: true }, 'plain', null, { cmd: 'x\r\ny' }]) {
@@ -697,8 +698,8 @@ test('6A: the quick screens flag commit, push and pull request shell calls from 
   }
   assert.equal(hook.inputText({ command: ['a', { b: ['c', 'd'] }, 'e'], n: 1 }), 'a c d e');
   // Not a shell call, or a prompt: decided in this process as before.
-  assert.equal(hook.flagged({ tool_name: 'apply_patch', tool_input: { patch: 'git push origin feature' } }), false);
-  assert.equal(hook.flagged({ hook_event_name: 'UserPromptSubmit', prompt: 'git push' }), false);
+  assert.equal(flagged({ tool_name: 'apply_patch', tool_input: { patch: 'git push origin feature' } }), false);
+  assert.equal(flagged({ hook_event_name: 'UserPromptSubmit', prompt: 'git push' }), false);
   // The written-out shell names are exactly the shell reader's shell names that reach this hook through
   // hooks.json (#1005 PR 2055 G2 L2: mcp__terminal__run_in_terminal reached it through the mcp__
   // matcher and counts as a shell, but was left out, so its push was never flagged).
@@ -707,7 +708,7 @@ test('6A: the quick screens flag commit, push and pull request shell calls from 
   const helperEntries = manifest.hooks.PreToolUse.filter(row => row.hooks.some(entry => entry.command.includes('toolkit-codex-helper-hook')));
   const reaches = (name) => helperEntries.some(row => new RegExp(row.matcher).test(name));
   assert.deepEqual([...hook.SHELL_TOOL_NAMES].sort(), SHELL_TOOL_NAMES.filter(reaches).sort());
-  assert.equal(hook.flagged({ tool_name: 'mcp__terminal__run_in_terminal', tool_input: { command: 'git push origin feature', cwd: '.' } }), true);
+  assert.equal(flagged({ tool_name: 'mcp__terminal__run_in_terminal', tool_input: { command: 'git push origin feature', cwd: '.' } }), true);
   const shellEntry = helperEntries.find(row => new RegExp(row.matcher).test('exec_command'));
   // The time limits fit under the hook timeout, with room for the GitHub deadline.
   assert.ok(hook.LOAD_MS < hook.ANSWER_MS && hook.ANSWER_MS > hook.CODEX_DEADLINE_MS && hook.ANSWER_MS < shellEntry.hooks[0].timeout * 1000);
@@ -722,19 +723,19 @@ test('6A: the quick screens flag the merge hold\'s merge routes', () => {
   const hold = require('../scripts/toolkit-merge-hold.cjs');
   const shell = (command, tool_name = 'Bash') => ({ tool_name, tool_input: tool_name === 'exec_command' ? { cmd: command } : { command } });
   for (const command of ['gh api -X PUT repos/o/r/pulls/5/merge', 'gh api graphql -f query=x', 'GH.exe repo sync o/r', 'gh alias set m "pr merge"', 'g"h" a"pi" -X PUT repos/o/r/pulls/5/merge', 'gh\tapi repos/o/r/merges']) {
-    assert.equal(hook.flagged(shell(command)), true, command);
-    assert.equal(hook.flagged(shell(command, 'exec_command')), true, `exec_command ${command}`);
+    assert.equal(flagged(shell(command)), true, command);
+    assert.equal(flagged(shell(command, 'exec_command')), true, `exec_command ${command}`);
     // The merge hold's own failure screen reads each one as a merge too (the tab one since this change).
     assert.equal(hold.mayMerge(shell(command)), true, `mayMerge ${command}`);
   }
   for (const tool of ['mcp__github__merge_pull_request', 'mcp__0f3c__merge-pull-request', 'mcp__gh__enable_pr_auto_merge', 'mcp__x__enablePullRequestAutoMerge']) {
-    assert.equal(hook.flagged({ tool_name: tool, tool_input: { owner: 'o', repo: 'r', pull_number: 5 } }), true, tool);
+    assert.equal(flagged({ tool_name: tool, tool_input: { owner: 'o', repo: 'r', pull_number: 5 } }), true, tool);
     assert.equal(hold.mayMerge({ tool_name: tool, tool_input: {} }), true, `mayMerge ${tool}`);
   }
-  assert.equal(hook.flagged({ tool_name: 'mcp__scheduled-tasks__create_scheduled_task', tool_input: { prompt: 'merge 5' } }), true);
-  assert.equal(hook.flagged({ tool_name: 'mcp__scheduled-tasks__create_scheduled_task', tool_input: { prompt: 'run the tests' } }), false);
+  assert.equal(flagged({ tool_name: 'mcp__scheduled-tasks__create_scheduled_task', tool_input: { prompt: 'merge 5' } }), true);
+  assert.equal(flagged({ tool_name: 'mcp__scheduled-tasks__create_scheduled_task', tool_input: { prompt: 'run the tests' } }), false);
   for (const call of [{ tool_name: 'mcp__github__get_pull_request', tool_input: { pull_number: 5 } }, { tool_name: 'mcp__github__list_commits', tool_input: { sha: 'merge' } }, shell('gh pr view 5'), shell('git merge main'), shell('npm run merge-reports')]) {
-    assert.equal(hook.flagged(call), false, JSON.stringify(call));
+    assert.equal(flagged(call), false, JSON.stringify(call));
   }
   // Named failure (found beside PR 2055 G2 L2): the merge hold's own failure screen, mayMerge, read the
   // input's JSON text, where a tab or line break between words is written `\t` or `\n`, so these were
@@ -784,7 +785,6 @@ const REVIEW_SHAPES = [
 // closure check's routes (gh issue close, gh pr new, a connector's pull request, close-issue or GraphQL
 // tool) were decided in this process and ran at Codex's 120 s timeout. Each is flagged now.
 test('6A: the Codex quick screen flags the merge hold\'s other refusals and the issue closure check\'s routes', () => {
-  const hook = require('../scripts/toolkit-codex-helper-hook.cjs');
   const shell = (command, tool_name = 'Bash') => ({ tool_name, tool_input: tool_name === 'exec_command' ? { cmd: command } : { command } });
   const state = ['.ai-agent-toolkit', 'user-state'].join('/');
   const flaggedCommands = [
@@ -798,19 +798,19 @@ test('6A: the Codex quick screen flags the merge hold\'s other refusals and the 
     'gh issue close 1', 'GH issue close 1 --comment done', 'gh pr new --title x', 'gh.exe pr new',
   ];
   for (const command of [...flaggedCommands, ...REVIEW_SHAPES]) {
-    assert.equal(hook.flagged(shell(command)), true, command);
-    assert.equal(hook.flagged(shell(command, 'exec_command')), true, `exec_command ${command}`);
+    assert.equal(flagged(shell(command)), true, command);
+    assert.equal(flagged(shell(command, 'exec_command')), true, `exec_command ${command}`);
   }
   // A merge or push the merge hold cannot read for its length is flagged too.
-  assert.equal(hook.flagged(shell(`git merge main # ${'x'.repeat(1024 * 1024)}`)), true);
+  assert.equal(flagged(shell(`git merge main # ${'x'.repeat(1024 * 1024)}`)), true);
   for (const tool of ['mcp__github__create_pull_request', 'mcp__github__update_pull_request', 'mcp__gh__close_issue', 'mcp__github__issue_write', 'mcp__github__update_issue', 'mcp__github__graphql', 'mcp__gh__execute_graphql']) {
-    assert.equal(hook.flagged({ tool_name: tool, tool_input: { owner: 'o', repo: 'r', number: 5 } }), true, tool);
+    assert.equal(flagged({ tool_name: tool, tool_input: { owner: 'o', repo: 'r', number: 5 } }), true, tool);
   }
   // Ordinary calls near these patterns stay in this process.
   for (const command of ['git status', 'npm test', 'ls -la', 'git merge main', 'npm run merge-reports', 'gh pr view 5', 'gh pr list --repo o/r', 'gh pr checks 5 --watch', 'gh issue view 1', 'node --test repo/tests/x.test.cjs', 'echo "{a,b}"x', 'grep -rn TODO src', 'pwsh -NoProfile -File build.ps1', 'bash -lc "npm test"', 'awk "{print 1}" f']) {
-    assert.equal(hook.flagged(shell(command)), false, command);
+    assert.equal(flagged(shell(command)), false, command);
   }
-  for (const tool of ['mcp__github__get_pull_request', 'mcp__github__list_issues']) assert.equal(hook.flagged({ tool_name: tool, tool_input: { number: 5 } }), false, tool);
+  for (const tool of ['mcp__github__get_pull_request', 'mcp__github__list_issues']) assert.equal(flagged({ tool_name: tool, tool_input: { number: 5 } }), false, tool);
 });
 
 // The same named failure, by folder: a call whose folder (Codex's chat folder, workdir or the tool's own
@@ -828,7 +828,6 @@ test('6A: the Codex quick screen flags any shell call that runs in Toolkit\'s ow
   fs.mkdirSync(work, { recursive: true });
   const link = path.join(home, 'plain-name');
   fs.symlinkSync(toolkit, link, process.platform === 'win32' ? 'junction' : 'dir');
-  const hook = require('../scripts/toolkit-codex-helper-hook.cjs');
   for (const call of [
     { tool_name: 'Bash', cwd: toolkit, tool_input: { command: 'ls' } },
     { tool_name: 'exec_command', cwd: work, tool_input: { cmd: 'ls', workdir: path.join(toolkit, 'deep') } },
@@ -836,9 +835,9 @@ test('6A: the Codex quick screen flags any shell call that runs in Toolkit\'s ow
     { tool_name: 'mcp__terminal__run_in_terminal', cwd: work, tool_input: { command: 'ls', cwd: link } },
     { tool_name: 'Bash', cwd: link, tool_input: { command: 'ls' } },
     { tool_name: 'Bash', cwd: path.join(link, 'not-made-yet'), tool_input: { command: 'ls' } },
-  ]) assert.equal(hook.flagged(call), true, JSON.stringify(call));
-  assert.equal(hook.flagged({ tool_name: 'Bash', cwd: work, tool_input: { command: 'ls' } }), false);
-  assert.equal(hook.flagged({ tool_name: 'exec_command', cwd: work, tool_input: { cmd: 'ls', workdir: home } }), false);
+  ]) assert.equal(flagged(call), true, JSON.stringify(call));
+  assert.equal(flagged({ tool_name: 'Bash', cwd: work, tool_input: { command: 'ls' } }), false);
+  assert.equal(flagged({ tool_name: 'exec_command', cwd: work, tool_input: { cmd: 'ls', workdir: home } }), false);
   // PR 2090 G2 L4 (#1005): a `~` or Git Bash drive workdir (or a terminal tool's cwd) was resolved as a
   // plain relative path, while the merge hold resolves it as the shell does (shellPath), so a call in a
   // link to Toolkit's folder named that way was refused by the hold and not flagged. Red before.
@@ -847,23 +846,23 @@ test('6A: the Codex quick screen flags any shell call that runs in Toolkit\'s ow
   // Only Windows reads `~\` as the home folder, and only Git Bash there reads `/c/...` and `/cygdrive/c/...`.
   if (process.platform === 'win32') named.push('~\\plain-name\\deep', msys(link), `/cygdrive${msys(link)}`);
   for (const folder of named) {
-    assert.equal(hook.flagged({ tool_name: 'exec_command', cwd: work, tool_input: { cmd: 'npm test', workdir: folder } }), true, `workdir ${folder}`);
-    assert.equal(hook.flagged({ tool_name: 'mcp__terminal__run_in_terminal', cwd: work, tool_input: { command: 'npm test', cwd: folder } }), true, `cwd ${folder}`);
+    assert.equal(flagged({ tool_name: 'exec_command', cwd: work, tool_input: { cmd: 'npm test', workdir: folder } }), true, `workdir ${folder}`);
+    assert.equal(flagged({ tool_name: 'mcp__terminal__run_in_terminal', cwd: work, tool_input: { command: 'npm test', cwd: folder } }), true, `cwd ${folder}`);
   }
   for (const folder of ['~', '~/work', process.platform === 'win32' ? msys(work) : '/tmp']) {
-    assert.equal(hook.flagged({ tool_name: 'exec_command', cwd: work, tool_input: { cmd: 'npm test', workdir: folder } }), false, `workdir ${folder}`);
+    assert.equal(flagged({ tool_name: 'exec_command', cwd: work, tool_input: { cmd: 'npm test', workdir: folder } }), false, `workdir ${folder}`);
   }
 });
 
 // The screen's written-out folder rules are the merge hold's (toolkit-shell-call.cjs shellPath), on both
 // systems' rules.
 test('6A: the Codex quick screen resolves a named folder as the merge hold does', () => {
-  const hook = require('../scripts/toolkit-codex-helper-hook.cjs');
+  const { shellFolder } = require('../scripts/toolkit-folder-screen.cjs');
   const { shellPath } = require('../scripts/toolkit-shell-call.cjs');
   for (const [platform, base, home, temp] of [['win32', 'C:\\work\\repo', 'C:\\Users\\u', 'C:\\Users\\u\\AppData\\Local\\Temp'], ['linux', '/work/repo', '/home/u', '/tmp']]) {
     for (const value of ['~', '~/', '~/tk', '~\\tk\\deep', '~x', '/c/Users/u/tk', '/C', '/cygdrive/d/x', '/proc/cygdrive/d/x', '/tmp', '/tmp/x', '/tmpx', 'rel/sub', '..', '.', 'C:/x', 'D:\\y', '\\\\server\\share', '$HOME/x']) {
       const options = { platform, home, temp };
-      assert.equal(hook.shellFolder(base, value, options), shellPath(base, value, options), `${platform} ${value}`);
+      assert.equal(shellFolder(base, value, options), shellPath(base, value, options), `${platform} ${value}`);
     }
   }
 });
@@ -877,9 +876,9 @@ test('6A: the Codex quick screen reads a prompt tool\'s keys as well as its valu
   const planted = { tool_name: 'SendMessage', tool_input: { message: 'hello', 'merge 2090': 'yes' } };
   assert.ok(hold.decide({ ...planted, cwd: os.tmpdir() }, { host: 'codex', consume: false })?.deny, 'the merge hold refuses a planted approval in a key');
   for (const tool_input of [planted.tool_input, { to: 'x', message: { 'mer"ge" 5': 'ok' } }, { prompt: 'run', meta: [{ 'MERGE o/r#5': true }] }]) {
-    assert.equal(hook.flagged({ tool_name: 'SendMessage', tool_input }), true, JSON.stringify(tool_input));
+    assert.equal(flagged({ tool_name: 'SendMessage', tool_input }), true, JSON.stringify(tool_input));
   }
-  assert.equal(hook.flagged({ tool_name: 'SendMessage', tool_input: { to: 'x', message: 'hello' } }), false);
+  assert.equal(flagged({ tool_name: 'SendMessage', tool_input: { to: 'x', message: 'hello' } }), false);
   // A shell call's keys stay out: only its values are the words the shell gets.
   assert.equal(hook.inputText({ command: 'ls', workdir: 'x' }), 'ls x');
   assert.equal(hook.inputText({ message: 'hi', 'merge 5': 'yes' }, { keys: true }), 'message hi merge 5 yes');
@@ -893,10 +892,10 @@ test('6A: the Codex quick screen flags a command whose brace expansions may spen
   const hook = require('../scripts/toolkit-codex-helper-hook.cjs');
   const shell = (command) => ({ tool_name: 'Bash', tool_input: { command } });
   for (const command of [`echo ${'{,}'.repeat(13)}`, `echo pu{s,}h ${'{,}'.repeat(40)}`, `echo ${'x'.repeat(700)}{${','.repeat(64)}}`, `echo ${'y'.repeat(20000)}{a,b}{c,d}`, `echo {1..9}{a..z}{,}`]) {
-    assert.equal(hook.flagged(shell(command)), true, command.slice(0, 40));
+    assert.equal(flagged(shell(command)), true, command.slice(0, 40));
   }
   for (const command of ['ls src/{a,b}', 'cp file{,.bak}', 'mkdir -p dir/{a,b,c}/{x,y}', 'echo {1..5}', `echo '${'{,}'.repeat(40)}'`, `echo "${'{,}'.repeat(40)}"`, `echo ${'\\{,\\}'.repeat(40)}`, 'node -e "const { a, b } = require(\'x\')"', `jq '{a,b,c}' f.json`]) {
-    assert.equal(hook.flagged(shell(command)), false, command.slice(0, 40));
+    assert.equal(flagged(shell(command)), false, command.slice(0, 40));
   }
   // PR 2114 G2 L1 (#1005): a $(...) or backtick span inside double quotes is a command of its own, and
   // bash expands its braces, but the screen skipped all of a double-quoted string. The word around a
@@ -906,57 +905,57 @@ test('6A: the Codex quick screen flags a command whose brace expansions may spen
     `echo ${'{,}'.repeat(5)}$(true)${'{,}'.repeat(5)}$(true)${'{,}'.repeat(5)}`,
     // A group that opens before a span closes after it (PR 2164 G2 L2).
     `echo ${'{$(true),b}'.repeat(13)}`]) {
-    assert.equal(hook.flagged(shell(command)), true, command);
+    assert.equal(flagged(shell(command)), true, command);
   }
   // With the span read as text these braces stand outside the quotes, and the merge hold reads it so too.
-  assert.equal(hook.flagged(shell(`echo "$(echo "${groups}")"`)), true);
+  assert.equal(flagged(shell(`echo "$(echo "${groups}")"`)), true);
   for (const command of ['echo "$(ls src/{a,b})"', `echo "$(echo '${groups}')"`, `echo "$(date) ${groups}"`, `echo '$(echo ${groups})'`]) {
-    assert.equal(hook.flagged(shell(command)), false, command);
+    assert.equal(flagged(shell(command)), false, command);
   }
   // PR 2164 G2 L1 (#1005): a quote mark in a comment opened a string, and a `)` in one ended its $(...)
   // early, so the braces on the next line were not counted. Red before: none of these was flagged.
   for (const command of [`true # it's\necho ${groups}`, `echo "$(true # it's\necho ${groups})"`, `echo "$(true # a ) b\necho ${groups})"`, `true;# say "hi\necho ${groups}`, `# it's\r\necho ${groups}`,
     // Inside backticks a comment ends at the closing backtick, but not at an escaped one.
     `echo \`true # it's\` ${groups}`, `echo "\`true # \\\`it's\necho ${groups}\`"`]) {
-    assert.equal(hook.flagged(shell(command)), true, command);
+    assert.equal(flagged(shell(command)), true, command);
   }
   // A # inside a word or a string starts no comment, and cmd.exe has no comments, so what follows still counts.
   for (const command of [`true # it's\necho a#b ${groups}`, `true # it's\necho "#" ${groups}`, `true # it's\necho \\# ${groups}`, `echo # ${groups}`]) {
-    assert.equal(hook.flagged(shell(command)), true, command);
+    assert.equal(flagged(shell(command)), true, command);
   }
   for (const command of ["true # it's\nls src/{a,b}", `true # it\necho '${groups}'`]) {
-    assert.equal(hook.flagged(shell(command)), false, command);
+    assert.equal(flagged(shell(command)), false, command);
   }
   // PR 2185 G2 L1 (#1005): a line continuation (backslash, line break) is removed before the shell reads
   // words, so a `#` right after one at a word start opens a comment too. Red before (52c0f5f): the first
   // three, a continuation before the comment alone, in a $(...) span, and twice in one span.
   for (const command of [`true \\\n# it's\necho ${groups}`, `echo "$(true \\\n# it's\necho ${groups})"`, `echo "$(true \\\n\\\n# a ) b\necho ${groups})"`]) {
-    assert.equal(hook.flagged(shell(command)), true, JSON.stringify(command));
+    assert.equal(flagged(shell(command)), true, JSON.stringify(command));
   }
   // Controls, flagged before too: with CRLF the backslash escapes the `\r` and the `\n` ends the word, so
   // the `#` already stood at a word start; and outside a span a `)` in a comment ends nothing.
   for (const command of [`true \\\r\n# it's\r\necho ${groups}`, `true \\\n\\\n# a ) b\necho ${groups}`]) {
-    assert.equal(hook.flagged(shell(command)), true, JSON.stringify(command));
+    assert.equal(flagged(shell(command)), true, JSON.stringify(command));
   }
   // Inside a word a continuation joins its two halves, so the `#` is no comment there and the quote is open.
-  assert.equal(hook.flagged(shell(`echo a\\\n#' ${groups}`)), false);
+  assert.equal(flagged(shell(`echo a\\\n#' ${groups}`)), false);
   // PR 2185 G2 L2 (#1005): the shell reader takes a heredoc's body (and a PowerShell here-string's) out of
   // the command before it reads words, but the screen read the body, so a quote mark or a `)` in it hid
   // the braces after it. Red before: none of these was flagged.
   for (const command of [`cat <<EOF\nit's\nEOF\necho ${groups}`, `cat <<'EOF'\nit's\nEOF\necho ${groups}`, `cat << "EOF"\nsay "hi\nEOF\necho ${groups}`,
     `cat <<-EOF\n\tit's\n\tEOF\necho ${groups}`, `cat <<\\EOF\nit's\nEOF\necho ${groups}`, `cat <<EOF\r\nit's\r\nEOF\r\necho ${groups}`, `cat <<EOF | sort\nit's\nEOF\necho ${groups}`,
     `echo "$(cat <<EOF\na ) b\nEOF\necho ${groups})"`, `@'\nit's\n'@\necho ${groups}`, `$x = @"\nsay "hi\n"@\necho ${groups}`]) {
-    assert.equal(hook.flagged(shell(command)), true, JSON.stringify(command));
+    assert.equal(flagged(shell(command)), true, JSON.stringify(command));
   }
   // Control: a few groups after a body cost little. (The screen keeps its reading of the body as text, so
   // a quote mark there may still pair with a later one and flag what follows, as it did before.)
-  assert.equal(hook.flagged(shell(`cat <<EOF\nit's\nEOF\nls src/{a,b}`)), false);
+  assert.equal(flagged(shell(`cat <<EOF\nit's\nEOF\nls src/{a,b}`)), false);
   // PR 2198 G2 L1 (#1005): the shell reader never reads the rest of a line after the heredoc it opens, so a
   // quote mark there opens nothing for the lines below, but the screen read it as an open quote and so took
   // neither the next heredoc's body out nor the braces after it. Red before: none of these was flagged.
   for (const command of [`cat <<A "\nA\ncat <<EOF\n"'\nEOF\n" ${groups}`, `cat <<NOPE "\ncat <<EOF\n"'\nEOF\n" ${groups}`, `cat <<A <<B "\nA\ncat <<EOF\n"'\nEOF\n" ${groups}`,
     `cat <<NOPE '\n@"\n'"\n"@\n' ${groups}`, `echo \`"<<EOF\n"'\nEOF\n${groups}`]) {
-    assert.equal(hook.flagged(shell(command)), true, JSON.stringify(command));
+    assert.equal(flagged(shell(command)), true, JSON.stringify(command));
   }
   // PR 2198 G2 L2 (#1005): a `#` right after `}` opens a comment, a backtick that closes no span escapes the
   // quote mark after it, and a `$(` inside quotes in a span opens none. Red before: none was flagged.
@@ -964,21 +963,21 @@ test('6A: the Codex quick screen flags a command whose brace expansions may spen
     // Same reader, found by the comparison below: a word with one unquoted group has its quoted groups expanded
     // too, and a word is expanded until it has given 64 words, so a long one can still spend the budget.
     `echo {,}'${groups}'`, `echo ${'\\{,\\}'.repeat(400)}`]) {
-    assert.equal(hook.flagged(shell(command)), true, JSON.stringify(command));
+    assert.equal(flagged(shell(command)), true, JSON.stringify(command));
   }
   for (const command of ["cat <<A \"\nA\nls src/{a,b}", "x}# it's\nls src/{a,b}", "`' ls src/{a,b}", `echo {,} '${groups}'`, `echo {a,b}'${groups}'`]) {
-    assert.equal(hook.flagged(shell(command)), false, JSON.stringify(command));
+    assert.equal(flagged(shell(command)), false, JSON.stringify(command));
   }
   // PR 2223 G2 L1 (#1005): cmd.exe joins a line that ends in a caret with the next, and the closing check reads
   // the command so wherever the shell may be cmd.exe, so the quote mark on the next line stands inside the comment
   // and the braces after it count. The screen read the lines apart, saw an open quote and counted none. Red
   // before: each of these.
   for (const command of [`# a^\n'b\necho ${groups}`, `true # it^\n's\necho ${groups}`, `# a^\r\n'b\r\necho ${groups}`, `# a^\n"b\necho ${groups}`, `echo "$(# a^\n'b\necho ${groups})"`]) {
-    assert.equal(hook.flagged(shell(command)), true, JSON.stringify(command));
+    assert.equal(flagged(shell(command)), true, JSON.stringify(command));
   }
   // Controls: a few groups after a joined line cost little, and a caret inside a line joins nothing.
   for (const command of ["# a^\n'b\nls src/{a,b}", `# a^b\n'c'\necho '${groups}'`]) {
-    assert.equal(hook.flagged(shell(command)), false, JSON.stringify(command));
+    assert.equal(flagged(shell(command)), false, JSON.stringify(command));
   }
   // The bound: no group, no cost; each group multiplies it.
   assert.equal(hook.braceCost('echo hello world'), 0);
@@ -991,11 +990,10 @@ test('6A: the Codex quick screen flags a command whose brace expansions may spen
 // on a 200,000-character run of `git` words on Windows. Each screen now reads one fact at a time.
 // The Claude Code attribution hook's screen, which runs on every shell call there, had the same order.
 test('6A: the quick screens stay linear on long commands', () => {
-  const hook = require('../scripts/toolkit-codex-helper-hook.cjs');
   const claude = require('../scripts/toolkit-claude-attribution-hook.cjs');
   for (const unit of ['git ', 'gh ', 'claude ', '{,', '{', 'cd', '.ai-agent', 'issue close ', 'merge ', 'pwsh -x ', '$1', 'g ', 'a/', '{a,b}', "'", '"\\', 'iex ', '"$(', '$(', '`', '"`', '$({,}', '# ', '#\n', '$(#\n', '`#', '<<A\n', 'cat <<A\nA\n', '<<-A\n\tA\n', "@'\n", "@' ", "@'\n'@\n", '`\\', '$(a)', '`a`', '$($(', 'a}#', '<<A "\n', '{,}" "']) {
     const command = unit.repeat(Math.ceil(200000 / unit.length));
-    for (const [name, screen] of [['codex', hook.flagged], ['claude', claude.flagged]]) {
+    for (const [name, screen] of [['codex', flagged], ['claude', claude.flagged]]) {
       const read = hostile.paceWithin(text => screen({ tool_name: 'Bash', tool_input: { command: text } }), command, 3000);
       assert.ok(read.ok, `${name}: ${JSON.stringify(unit)}: ${read.message}`);
     }
@@ -1015,7 +1013,6 @@ test('6A: every call the merge hold or the issue closure check refuses on Codex 
   const work = path.join(home, 'work');
   fs.mkdirSync(stateDirectory, { recursive: true });
   fs.mkdirSync(work, { recursive: true });
-  const hook = require('../scripts/toolkit-codex-helper-hook.cjs');
   const hold = require('../scripts/toolkit-merge-hold.cjs');
   const { shapes } = require('./support/hostile-inputs.cjs');
   const commands = [
@@ -1083,13 +1080,13 @@ test('6A: every call the merge hold or the issue closure check refuses on Codex 
       try { denial = hold.decide(call, { host: 'codex', consume: false }); } catch { denial = { deny: 'threw' }; }
       if (denial) {
         refused += 1;
-        assert.equal(hook.flagged(call), true, `the merge hold refuses ${JSON.stringify(command)} in ${cwd === work ? 'a work folder' : 'Toolkit\'s folder'}, so the quick screen must flag it`);
+        assert.equal(flagged(call), true, `the merge hold refuses ${JSON.stringify(command)} in ${cwd === work ? 'a work folder' : 'Toolkit\'s folder'}, so the quick screen must flag it`);
       }
       let closure;
       try { closure = closureWriteCandidate(call) || Boolean(issueClosureDecision(call, { bashMayBePowershell: true, guard: refusing, deadline: Infinity })); } catch { closure = true; }
       if (closure) {
         closures += 1;
-        assert.equal(hook.flagged(call), true, `the issue closure check reads ${JSON.stringify(command)} as a GitHub write, so the quick screen must flag it`);
+        assert.equal(flagged(call), true, `the issue closure check reads ${JSON.stringify(command)} as a GitHub write, so the quick screen must flag it`);
       }
     }
   }
@@ -1101,10 +1098,9 @@ test('6A: every call the merge hold or the issue closure check refuses on Codex 
 // reader and the attribution guard read them as pull request commands. Both hooks read the gh word as
 // they read the git word.
 test('6A: the quick screens read the gh word with .exe, in any case, after a path and quoted', () => {
-  const hook = require('../scripts/toolkit-codex-helper-hook.cjs');
   const claude = require('../scripts/toolkit-claude-attribution-hook.cjs');
   for (const command of ['gh.exe pr create --title x', 'GH.EXE pr edit 5', 'Gh.Exe pr merge 5', '"gh.exe" pr create', "'gh.exe' pr create", 'C:\\tools\\gh.exe pr create', '"C:\\Program Files\\GitHub CLI\\gh.exe" pr create', '& gh.exe pr create', '& "C:\\Program Files\\GitHub CLI\\gh.exe" pr merge 5', '/usr/local/bin/gh pr create', 'gh.exe --% pr create']) {
-    assert.equal(hook.flagged({ tool_name: 'PowerShell', tool_input: { command } }), true, `codex ${command}`);
+    assert.equal(flagged({ tool_name: 'PowerShell', tool_input: { command } }), true, `codex ${command}`);
     assert.equal(claude.flagged({ tool_name: 'PowerShell', tool_input: { command } }), true, `claude ${command}`);
     assert.equal(claude.mayCarryAttribution(command), true, `claude fallback ${command}`);
   }
