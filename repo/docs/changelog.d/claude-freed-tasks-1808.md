@@ -1,5 +1,0 @@
-### Fixed
-
-- **A wait that is over ends by itself:** once a row is ticked, a task closes as completed, a pull request merges or a release is on main, the next programme pass takes the blocker that waited for it off every task. On 29 December a release was out and 21 tasks still read blocked by it an hour later, as each needed a save of its own.
-- **Only a wait nobody has to interpret:** the blocker must be one wait and nothing else (`task #<number> row 5`), or a wait with a note marked as one (`pr #<number>: note: the reader it needs`). Any other words may name something else that is waited for, so that blocker stays for the controller, as do plain words and a wait on the owner, and while a task lists one of these a pass takes nothing out of it. `update` says which blocker will not end by itself and how to write it so that it does.
-- **Told once:** the turn-end check names the freed tasks to the controller once, as one list with the text that went. None takes a lane by itself. A release can be on main before a computer has it.
