@@ -17,8 +17,7 @@
 // An older Toolkit copy takes the whole private part as it is, so nothing waits for a newer reader.
 
 const { isDeepStrictEqual } = require('node:util');
-const { isOpen, knownPr, taskPrHeads } = require('./programme-jobs.cjs');
-const { HAND_OVER_MS } = require('./programme-quiet.cjs');
+const { HAND_OVER_MS, isOpen, knownPr, taskPrHeads } = require('./programme-jobs.cjs');
 
 const listOf = value => (Array.isArray(value) ? value : []);
 const entryOf = (child, number) => listOf(child?.private?.open_prs).find(entry => entry?.pr === number);

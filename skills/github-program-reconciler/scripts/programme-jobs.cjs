@@ -27,6 +27,8 @@ const JOB_NAME = /^[a-z0-9][a-z0-9-]{0,39}$/;
 const JOBS_LIMIT = 12;
 const ENDED = Object.freeze(['RETIRED', 'INTERRUPTED']);
 const AT_WORK = Object.freeze(['ASSIGNED', 'ACTIVE']);
+// A step between two chats of one cycle, or between two of a landing, takes at most this long; past it the work stopped and waits.
+const HAND_OVER_MS = 6 * 60 * 60 * 1000;
 // How an assignment ends in the gate trail; its other entries say what became of a return.
 const ASSIGNMENT_ENDS = Object.freeze(['SUPERSEDED', 'INTERRUPTED', 'ACCEPTED', 'REOPENED']);
 
@@ -498,4 +500,4 @@ function uatOwer(child) {
   return AGENT_UAT_HANDED.includes(agentUatAt(child, child.uat.at_head)) ? 'owner' : 'agent';
 }
 
-module.exports = Object.freeze({ AGENT_UAT_HANDED, MAIN, JOBS_LIMIT, OWED_UAT_STATES, TaskJobs, agentUatAt, builtByOthers, isOpen, isSha, jobsProblems, knownPr, owedUat, sliceText, standing, taskPrHeads, uatOwer, uatPr, withEnded, withHeads });
+module.exports = Object.freeze({ AGENT_UAT_HANDED, HAND_OVER_MS, MAIN, JOBS_LIMIT, OWED_UAT_STATES, TaskJobs, agentUatAt, builtByOthers, isOpen, isSha, jobsProblems, knownPr, owedUat, sliceText, standing, taskPrHeads, uatOwer, uatPr, withEnded, withHeads });

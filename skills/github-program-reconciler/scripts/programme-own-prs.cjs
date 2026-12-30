@@ -3,9 +3,8 @@
 // A task's own pull requests and the next step on them, for the board's status rule (programme-state.cjs
 // taskBand). Each reads only the task document and the board facts it is given, and writes nothing.
 
-const { isOpen, knownPr, taskPrHeads } = require('./programme-jobs.cjs');
+const { HAND_OVER_MS, isOpen, knownPr, taskPrHeads } = require('./programme-jobs.cjs');
 const { checksMove, onlyOwner, openPrFact } = require('./programme-open-prs.cjs');
-const { HAND_OVER_MS } = require('./programme-quiet.cjs');
 const { MERGE_DUE } = require('./programme-queue-numbers.cjs');
 
 const sameNumber = (pr, number) => pr?.number === number;

@@ -3,9 +3,8 @@
 // Where a started task stands while no gate is at work on it: whether it is between two chats of one cycle, and else which of
 // the statuses that hold no lane it reads. The statuses themselves are the board's (programme-state.cjs taskBand).
 
-const { isOpen, taskPrHeads } = require('./programme-jobs.cjs');
+const { HAND_OVER_MS, isOpen, taskPrHeads } = require('./programme-jobs.cjs');
 const { laneParked } = require('./programme-lane-cycles.cjs');
-const { HAND_OVER_MS } = require('./programme-quiet.cjs');
 const { STATUS: { WAITING_MERGE, UNBLOCKED, NEXT_UP, ON_HOLD } } = require('./programme-queue-numbers.cjs');
 
 const time = value => Date.parse(value ?? '');
@@ -110,4 +109,4 @@ class IdleStatus {
   }
 }
 
-module.exports = Object.freeze({ HAND_OVER_MS, IdleStatus });
+module.exports = Object.freeze({ IdleStatus });

@@ -88,6 +88,12 @@ function failedHookProblem(expect, failed = []) {
 // ...}` the id Claude Code serves it as (a transcript's served model, a launch's model) and `{pin-effort:...}`
 // its effort. An unknown route throws rather than writing a wrong value, unless `keep` leaves it as written.
 const PIN = /\{pin-(model|host-model|effort):([a-z0-9-]+)\/([A-Za-z0-9_-]+)\}/g;
+// The route stamp of a made-up pull request's build: the registry's first profile, whichever it is.
+function buildStamp(registry) {
+  const [[profile, { routes: { BUILDER } }]] = Object.entries(registry.profiles);
+  return `Route: host-verified ${BUILDER.model}/${BUILDER.reasoning} pin=${profile}/BUILDER`;
+}
+
 function pinValue(registry, profile, member, key = 'model') {
   const pin = require('./toolkit-controller-settings.cjs').gatePin({ registry, profile, member });
   if (!pin) throw new Error(`the stack registry has no route ${profile}/${member}`);
@@ -162,4 +168,4 @@ function ownerMessageProblems(host, name, output) {
   return line === null ? [] : [`${name} showed the owner a message that names no owner step: ${String(line).slice(0, 160)}`];
 }
 
-module.exports = Object.freeze({ ownerMessageProblems, contextProblems, failedHookProblem, howOf, refusedForTime, unheardHooks, expectErrors, expectationChanges, explainedRows, fillPins, pinValue });
+module.exports = Object.freeze({ buildStamp, ownerMessageProblems, contextProblems, failedHookProblem, howOf, refusedForTime, unheardHooks, expectErrors, expectationChanges, explainedRows, fillPins, pinValue });

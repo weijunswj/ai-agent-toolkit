@@ -12,8 +12,6 @@ const isObject = value => value !== null && typeof value === 'object' && !Array.
 // programme-chat-signs.cjs), or, before the first one, its launch. Longer or shorter waits that are not a quiet chat
 // keep their own windows: a returned gate is the lane's hand-off for TASK_IDLE_HOURS while its session stays open.
 const QUIET_HOURS = 3;
-// A step between two chats of one cycle, or between two of a landing, takes at most this long; past it the work stopped and waits.
-const HAND_OVER_MS = 6 * HOUR_MS;
 
 // Why a gate's chat stopped, as this computer read it from the chat (programme-chat-signs.cjs): { why, at, until? }, `until` when a
 // usage limit resets.
@@ -58,4 +56,4 @@ function quietBand(band, { live, prs, signs, now, time }) {
   return { ...band, reason: band.reason === '-' ? said : `${band.reason}; ${said}` };
 }
 
-module.exports = Object.freeze({ HAND_OVER_MS, QUIET_HOURS, CHAT_STOPS, stopValid, chatStopped, quietBand });
+module.exports = Object.freeze({ QUIET_HOURS, CHAT_STOPS, stopValid, chatStopped, quietBand });
