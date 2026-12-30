@@ -285,6 +285,8 @@ const RIGHT = '## WHY / Rows get lost. / ## DONE WHEN / - [x] Alpha row / - [ ] 
 // A row put on between a tick and its taking off: a page without that row reads as made by hand, or as a page from before it.
 const TWO_WAYS = [swap('- [ ] Bravo', '- [x] Bravo'), swap('Bravo row\n', `Bravo row\n${NEW}`), swap('- [x] Bravo', '- [ ] Bravo')];
 const more = swap('Rows get lost.\n', 'Rows get lost.\n\nMore words.\n');
+// The command's own change by hand, and taken back, long before the command runs. Then a page from before the note, with Bravo ticked.
+const [BY_HAND, OLDER] = [[tick, swap('- [x] Alpha', '- [ ] Alpha')], () => stale(end, mark('Bravo', ' ', 'x'))], BRAVO = '"- [x] Bravo row"', PUT_BACK = '"A new note."';
 const BREAKS = {
   'a heading above a block the other page has not: the row stays in its section': [UNDRAWN, [{ does: TICKS, at: { 1: [row], 2: [drawFirst] } }], ['DONE'], '# TASK / ## WHY / Rows get lost. / ## DONE WHEN / - [x] Alpha row / - [ ] Bravo row / - [ ] New row / Task words.'],
   'a block that changed places tells no side: the row goes by the rest': [`${SPLIT}\n${TRACE}\n`, [{ does: TICKS, at: { 1: [all(swap(`\n${TRACE}\n`, ''), swap(STATE, `${TRACE}\n\n${STATE}`)), row] } }], ['DONE'], RIGHT.replace('[STATE]', '[TRACE] / [STATE]')],
@@ -328,6 +330,11 @@ const BREAKS = {
   'a row taken off before the first write, one put on before the second: only what is off is named': [SPLIT, [{ does: TICKS, at: { 1: [swap('- [ ] Bravo row\n', '')], 2: [swap('Alpha row\n', `Alpha row\n${NEW}`)] }, cut: 2 }, { does: TICKS }], ['cut off', 'BODY_MOVED'], NO_ROW.replace(' / - [ ] Bravo row', ''), ['"- [ ] New row"']],
   'a note put on and taken off again beside a lost one: that one alone comes back': [SPLIT, [{ does: TICKS, at: { 1: [row, end, page => page.replace('A new note.\n', '')] }, cut: 1 }, end, { does: TICKS }], ['cut off', 'DONE'], `${RIGHT} / A new note.`],
   'a row moved, then a page from before the move: what is off is named, and not this command\'s own row': [SPLIT, [{ does: TICKS, at: { 1: stale(all(swap('- [ ] Bravo row\n', ''), swap('- [ ] Alpha', '- [ ] Bravo row\n- [ ] Alpha')), end) }, cut: 1 }, { does: TICKS }], ['cut off', 'BODY_MOVED'], NO_ROW, ['"A new note."']],
+  'the change made and taken back by hand before, then a cut-off run that wrote over a note and an older page: both are named (#2366 row 98)': [SPLIT, [...BY_HAND, { does: TICKS, at: { 1: OLDER() }, cut: 1 }, { does: TICKS }], ['cut off', 'BODY_MOVED'], NO_ROW, [PUT_BACK, BRAVO], true],
+  'the same after a whole run of the command itself, whose tick a person took back': [SPLIT, [{ does: TICKS }, BY_HAND[1], { does: TICKS, at: { 1: OLDER() }, cut: 1 }, { does: TICKS }], ['DONE', 'cut off', 'BODY_MOVED'], NO_ROW, [PUT_BACK, BRAVO], true],
+  'the same, and the run was cut off after its second write, which put both back and wrote over a row': [SPLIT, [...BY_HAND, { does: TICKS, at: { 1: OLDER(), 2: [row] }, cut: 2 }, { does: TICKS }], ['cut off', 'BODY_MOVED'], `${NO_ROW.replace('[ ] Bravo', '[x] Bravo')} / A new note.`, ['"- [ ] New row"']],
+  'the same, where the command\'s own row was not on the page at first': [SPLIT, [swap('- [ ] Alpha row\n', ''), swap('- [ ] Bravo row\n', '- [ ] Alpha row\n- [ ] Bravo row\n'), ...BY_HAND, { does: TICKS, at: { 1: OLDER() }, cut: 1 }, { does: TICKS }], ['cut off', 'BODY_MOVED'], NO_ROW, [PUT_BACK, BRAVO], true],
+  'two older pages between the writes of a cut-off run, the newer one with a tick on it that is then taken off by hand: the tick is not named': [SPLIT, [mark('Bravo', ' ', 'x'), { does: TICKS, at: { 1: [() => end(SPLIT), () => more(mark('Bravo', ' ', 'x')(SPLIT)), mark('Bravo', 'x', ' ')] }, cut: 2 }, { does: TICKS }], ['cut off', 'NOOP'], `${NO_ROW.replace('lost. /', 'lost. / More words. /')} / A new note.`],
   'words in two sections, taken out of one: named': [SPLIT, [{ does: TICKS, at: { 1: [twoNotes, oneNote] }, cut: 1 }, { does: TICKS }], ['cut off', 'BODY_MOVED'], NO_ROW, ['"A new note."']],
 };
 // What the commands name as perhaps lost, or as perhaps back that somebody had taken off, each with its times.
@@ -454,9 +461,10 @@ test('a note taken off by hand, which an older page brought back while a whole r
   const off = swap('Last words.', 'Final words.')(CHARLIE), on = end(off), older = below(STATE, `\n${TRACE}\n`)(on), { body, named } = again([CHARLIE, off, on, CHARLIE, on, off, ticksAlpha(off), older, ticksAlpha(on), ticksAlpha(older)], [TICKS]);
   assert.deepEqual({ page: body, named }, { page: ticksAlpha(older), named: [] });
 });
-// What to do with a named line. One that is on the page in another state would be there twice if it was added again.
-const COMPARED = now => `The page now has "${now}" in its place: compare the two and keep the one that is right, not both.`, ADD_AGAIN = 'Add it again if nobody took it off on purpose.', TWO_ROWS = '- [ ] Bravo row\n- [ ] Charlie row\n';
-for (const [what, by, line, act, since = page => page] of [
+// What to do with a named line. One that is on the page in another state would be there twice if it was added again. Whether the line in its
+// place is that one or another, nothing on the page tells (#2366 row 99).
+const COMPARED = now => `The page now has "${now}" in its place: if the two are the same line, keep the one that is right; if both are wanted, keep both.`, ADD_AGAIN = 'Add it again if nobody took it off on purpose.', AS_IT_IS = 'If the page is right as it is, nothing is left to do, and the same command may say this again', TWO_ROWS = '- [ ] Bravo row\n- [ ] Charlie row\n';
+for (const [input, how] of Object.entries(INPUTS)) for (const [what, by, line, act, since = page => page] of [
   ['a row ticked by hand', swap('[ ] Bravo', '[x] Bravo'), '- [x] Bravo row', COMPARED('- [ ] Bravo row')],
   ['a row ticked in the edit that takes the one above it off', swap(TWO_ROWS, '- [x] Charlie row\n'), '- [x] Charlie row', COMPARED('- [ ] Charlie row')],
   ['two new rows in the place of another', swap('- [ ] Bravo row\n', '- [ ] Delta row\n- [ ] Echo row\n'), '- [ ] Delta row', ADD_AGAIN],
@@ -464,11 +472,14 @@ for (const [what, by, line, act, since = page => page] of [
   ['a row reworded by hand', swap('Bravo row', 'Bravo row, said better'), '- [ ] Bravo row, said better', COMPARED('- [ ] Bravo row')],
   ['a row reworded by hand, and ticked since', swap('Bravo row', 'Bravo row, said better'), '- [ ] Bravo row, said better', COMPARED('- [x] Bravo row'), swap('[ ] Bravo', '[x] Bravo')],
   ['words said anew', swap('Last words.', 'Final words.'), 'Final words.', COMPARED('Last words.')],
+  ['two rows right below each other, both reworded: each is told of beside its own old words', swap(TWO_ROWS, '- [ ] Bravo row, anew\n- [ ] Charlie row, anew\n'), '- [ ] Charlie row, anew', COMPARED('- [ ] Charlie row')],
+  ['a row taken off by hand that is back, and stands there ticked too', swap(TWO_ROWS, '- [ ] Bravo row\n'), '- [ ] Charlie row', COMPARED('- [x] Charlie row'), swap('- [ ] Charlie row\n', '- [ ] Charlie row\n- [x] Charlie row\n')],
   ['a new row', row, '- [ ] New row', ADD_AGAIN],
   ['a new row with the words of a ticked one that was there all along', swap('- [ ] Bravo row\n', '- [ ] Bravo row\n- [ ] Alpha row\n'), '- [ ] Alpha row', ADD_AGAIN],
   ['a new row, whose words a block that is new since holds ticked', row, '- [ ] New row', ADD_AGAIN, below(STATE, `\n${TRACE.replace(' -->\n', ' -->\n- [x] New row\n')}\n`)],
-]) test(`a named line says what to do with it | ${what}`, () => {
-  const { told } = play(CHARLIE, [{ does: TICKS, at: { 1: [swap('get lost.', 'get lost, says one.')], 2: [by] }, cut: 2 }, since, { does: TICKS }]);
+]) test(`a named line says what to do with it | ${what} | ${input}`, () => {
+  const { told } = play(CHARLIE, [{ does: TICKS, at: { 1: [swap('get lost.', 'get lost, says one.')], 2: [by] }, cut: 2 }, since, { does: TICKS }], how);
+  assert.ok(told.at(-1).includes(AS_IT_IS), told.at(-1));
   assert.ok(told.at(-1).split(/ (?=Last )/).some(part => part.includes(`"${line}"`) && part.includes(`". ${act}`)), told.at(-1));
 });
 test('a named line says what to do with it | a numbered row reworded in the edit that adds one, and a new row whose number another row has since', () => {

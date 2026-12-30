@@ -1588,7 +1588,7 @@ const commands = {
       context.writer = holder;
       let result;
       if (resolvedTarget(op, context)) result = { outcome: 'ALREADY_RESOLVED', detail: ALREADY_RESOLVED };
-      else try { result = runCommand(holderOrder.opArgs(op, holder.session, prefix), context, deps); }
+      else try { result = holderOrder.warned(() => runCommand(holderOrder.opArgs(op, holder.session, prefix), context, deps)); }
       catch (error) {
         const failed = { at: at + 1, command: op.command, outcome: 'REFUSED', code: error.code || 'FAIL', detail: String(error.message).slice(0, 300) };
         // Whole for whoever ran the order: a row write names the lines somebody may have to add again.
@@ -1596,13 +1596,13 @@ const commands = {
         log({ ...entry, results: [...entry.results, failed].slice(-holderOrder.MAX_OPS), stopped_at: nowText(deps) });
         return { mode: 'apply', ...summary, outcome: 'STOPPED', results, next_action: `Stopped at write ${at + 1} (${op.command}): ${failed.code}. Report this to the controller; a run of the same order continues from this write.` };
       }
-      const ran = { at: at + 1, command: op.command, outcome: result?.outcome || 'DONE', ...(result?.outcome === 'ALREADY_RESOLVED' ? { detail: ALREADY_RESOLVED } : {}), ...(result?.handover ? { handover: result.handover.outcome } : {}) };
+      const ran = { at: at + 1, command: op.command, outcome: result?.outcome || 'DONE', ...(['ALREADY_RESOLVED', 'WARNED'].includes(result?.outcome) ? { detail: result.detail } : {}), ...(result?.handover ? { handover: result.handover.outcome } : {}) };
       results.push(ran);
       done.add(at);
-      log({ ...entry, done: [...done].sort((a, b) => a - b), results: [...entry.results, ran].slice(-holderOrder.MAX_OPS), by });
+      log({ ...entry, done: [...done].sort((a, b) => a - b), results: [...entry.results, { ...ran, ...(ran.detail ? { detail: ran.detail.slice(0, 300) } : {}) }].slice(-holderOrder.MAX_OPS), by });
     }
     log({ ...entry, finished_at: nowText(deps) });
-    return { mode: 'apply', ...summary, outcome: 'DONE', results, next_action: `Run ${require('../../../repo/scripts/toolkit-user-state.cjs').programmeCommand('refresh')} so the pages show these writes, then report the digest and results to the controller.` };
+    return { mode: 'apply', ...summary, outcome: 'DONE', results, next_action: `${results.some(({ outcome }) => outcome === 'WARNED') ? 'Read what each write that WARNED says. ' : ''}Run ${require('../../../repo/scripts/toolkit-user-state.cjs').programmeCommand('refresh')} so the pages show these writes, then report the digest and results to the controller.` };
   },
 
   // The one write to a page's hand-written text (programme-page-archive markArchive): the parent's

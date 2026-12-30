@@ -1,5 +1,15 @@
 # Toolkit Changelog
 
+## 3.358.5
+
+### Fixed
+
+- **A silent case of a cut-off row command now speaks up:** when the same command runs again, a line that the cut-off run wrote over is now named in full also where the same change had been made and undone on that page before.
+- **This new warning does not stop the work:** where a command had nothing to say before and now names such a line, it finishes first and warns at its end: a move on both pages, finished rows off a full page. A holder order goes on and shows that write as `WARNED`; only a warning about the page that a moved row leaves still stops it, and a second run then finishes the move. Every warning that the command already gave still stops it at once.
+- **The message no longer guesses whether two lines are one:** where another line stands in the place of a lost one, it says to keep the right one if the two are the same line, and both if both are wanted. Each warning also says that nothing is left to do if the page is right.
+- **A rare warning too many:** the command may now also name a line that was not lost: on made-up pages that was 2 of 15,000. GitHub's edit list, as the command reads it, looks the same when a person takes a note off and when an older page wipes it out, so the command asks instead of staying silent. Such a line is only named, never written.
+- **Still not told apart:** a person who makes the command's change and takes another edit back, in one edit, can have that other edit put back by the next run of the command. A line is still lost without a word where two writers make the same change more than 3 seconds apart. Where a row that somebody added since only waits for its number, the command does not name a lost line until it runs once more, and after a move it never does. Where the change is undone and made again after the loss, the warning can leave the lost line out. And where a move, or a holder order that ends in its second write or runs in the cloud sweep, fails after it found a line that only the new warning names, that line can stay unnamed for good.
+
 ## 3.358.4
 
 ### Fixed
