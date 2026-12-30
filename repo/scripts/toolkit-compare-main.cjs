@@ -16,6 +16,7 @@ const { spawnSync } = require('node:child_process');
 const { Worker, isMainThread, parentPort, workerData } = require('node:worker_threads');
 const { CaseJoiner, readCases, shrink } = require('./toolkit-compare-texts.cjs');
 const { diffBase } = require('./toolkit-diff-base.cjs');
+const { removeHeld } = require('./toolkit-held-remove.cjs');
 const { checkoutAt } = require('./toolkit-plugin-checkout.cjs');
 
 const TABLES = 'repo/tests/decisions';
@@ -71,7 +72,7 @@ class Comparison {
   async run() {
     const folder = path.join(this.#root, TABLES); const tables = fs.existsSync(folder) ? fs.readdirSync(folder).sort().map(name => this.#table(`${TABLES}/${name}`)) : [];
     if (!tables.length) throw new Error(`${TABLES} holds no table to compare`);
-    const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'toolkit-compare-')); const clear = () => fs.rmSync(scratch, { recursive: true, force: true, maxRetries: 5 }); process.once('exit', clear);
+    const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'toolkit-compare-')); const clear = () => removeHeld(scratch, { what: 'the scratch copy of main' }); process.once('exit', clear);
     try {
       const main = path.join(scratch, 'main'); checkoutAt({ root: this.#root, commit: this.base, dest: main, paths: [...INSTALLED, ...tables.flatMap(({ table }) => Object.keys(table.cases))] });
       const known = tables.map(({ table }) => casesOf(main, table, { mayLack: true })); // read before the tables' own files go over them

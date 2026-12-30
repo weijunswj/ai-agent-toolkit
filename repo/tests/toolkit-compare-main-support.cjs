@@ -7,6 +7,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs'); const os = require('node:os'); const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const test = require('node:test');
+const { removeTempFolder } = require('./support/remove-temp-folder.cjs');
 const { main } = require('../scripts/toolkit-compare-main.cjs');
 
 const TABLE = 'repo/tests/decisions/made-up.cjs'; const CASES = 'repo/tests/made-up.test.cjs'; const READER = 'repo/scripts/reader.cjs';
@@ -17,7 +18,7 @@ const forms = (list = FORMS) => `const FORMS = ${JSON.stringify(list.map(form =>
 
 const home = fs.mkdtempSync(path.join(os.tmpdir(), 'compare-main-test-')); const scratch = path.join(home, 'tmp'); fs.mkdirSync(scratch);
 for (const name of ['TMPDIR', 'TEMP', 'TMP']) process.env[name] = scratch; // so that a scratch folder left behind is seen
-test.after(() => fs.rmSync(home, { recursive: true, force: true, maxRetries: 5 }));
+test.after(() => removeTempFolder(home));
 let made = 0; let committed = null;
 // A repository whose first commit holds `before`, with `now` written over it.
 function repository({ before = {}, now = {} }) {

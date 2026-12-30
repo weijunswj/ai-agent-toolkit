@@ -112,7 +112,7 @@ test("still an error: a commit that is none, one without the files, a folder tha
 });
 
 test('the command line gives its exit code and leaves the checkout as it was', () => {
-  const root = repository({ now: { [READER]: reader(KINDS[0][1]) } }); for (const name of ['compare-main', 'compare-texts', 'plugin-checkout', 'diff-base']) fs.copyFileSync(path.join(ROOT, 'repo', 'scripts', `toolkit-${name}.cjs`), path.join(root, 'repo', 'scripts', `toolkit-${name}.cjs`));
+  const root = repository({ now: { [READER]: reader(KINDS[0][1]) } }); for (const name of ['compare-main', 'compare-texts', 'plugin-checkout', 'held-remove', 'diff-base']) fs.copyFileSync(path.join(ROOT, 'repo', 'scripts', `toolkit-${name}.cjs`), path.join(root, 'repo', 'scripts', `toolkit-${name}.cjs`));
   const status = () => spawnSync('git', ['-C', root, 'status', '--porcelain'], { encoding: 'utf8' }).stdout; const before = status();
   const run = spawnSync(process.execPath, ['repo/scripts/toolkit-compare-main.cjs'], { cwd: root, encoding: 'utf8', env: { ...process.env, DIFF_BASE: 'HEAD', NODE_PATH: path.dirname(path.dirname(require.resolve('acorn/package.json'))) } });
   assert.equal(run.status, 1, run.stdout + run.stderr); assert.match(run.stdout, /"loud X"/); assert.equal(status(), before); assert.deepEqual(fs.readdirSync(scratch), []);
