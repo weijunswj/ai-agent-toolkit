@@ -209,6 +209,8 @@ class MemberSlots {
   #pairs = null;
   #opens = null;
   #inside = null;
+  // Whether each brace asked about opens a class body: every member asks, and the header can be as long as the file.
+  #classBodies = new Map();
   // `pairsOf()` gives the file's bracket pairs (built on first use by the caller).
   constructor(tokens, source, pairsOf) {
     this.#tokens = tokens;
@@ -257,6 +259,10 @@ class MemberSlots {
   }
   // `class [Name] [extends ...] {`: back from the brace over names, dots and bracketed groups.
   #classBody(open) {
+    if (!this.#classBodies.has(open)) this.#classBodies.set(open, this.#headedByClass(open));
+    return this.#classBodies.get(open);
+  }
+  #headedByClass(open) {
     const tokens = this.#tokens;
     for (let at = open - 1; at >= 0; at -= 1) {
       const token = tokens[at];
