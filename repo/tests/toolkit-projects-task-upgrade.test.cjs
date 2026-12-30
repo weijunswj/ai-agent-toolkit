@@ -359,17 +359,19 @@ test('a takeover finds the one outdated task on a computer, corrects only its gu
 
 test('a task whose text cannot be read is named with its reason, never passed over or taken for another\'s', t => {
   const app = computer(t);
-  for (const id of ['no-file', 'gone', 'swapped', 'half', 'empty', 'long', 'bytes']) app.put(id, OLD_TEXT);
+  for (const id of ['no-file', 'gone', 'swapped', 'half', 'ruled', 'empty', 'long', 'bytes']) app.put(id, OLD_TEXT);
   const other = app.back().tasks.find(task => task.id === 'half').file;
   app.set('no-file', { file: null });
   app.set('gone', { file: path.join(app.dir, 'nowhere', 'gone', 'SKILL.md') });
   app.set('swapped', { file: other });
   app.raw('half', `---\nname: half\n${OLD_TEXT}`);
+  // No header of the app's: what stands between two rules is the task's own text, never dropped from it.
+  app.raw('ruled', `---\nKeep the archive.\n---\n${OLD_TEXT}`);
   app.raw('empty', '---\nname: empty\n---\n\n');
   app.raw('long', 'x'.repeat(64 * 1024 + 1));
   app.raw('bytes', Buffer.concat([Buffer.from(OLD_TEXT), Buffer.from([0xff, 0xfe])]));
   const plan = computerPlan(app.back(), '1.2.3');
-  const reason = { 'no-file': 'the app gave no file for it', gone: 'the file gave ENOENT', swapped: 'the file given is not in a folder named for this task', half: 'its header has no end', empty: 'it holds no text', long: 'it is too long', bytes: 'it is not plain UTF-8 text' };
+  const reason = { 'no-file': 'the app gave no file for it', gone: 'the file gave ENOENT', swapped: 'the file given is not in a folder named for this task', half: 'its header has no end', ruled: 'its header is not the one the app writes', empty: 'it holds no text', long: 'it is too long', bytes: 'it is not plain UTF-8 text' };
   assert.deepEqual(plan.tasks.map(row => [row.id, row.state, row.why]), Object.entries(reason).map(([id, why]) => [id, 'unread', `its text could not be read: ${why}`]));
   const checked = verifyComputer(plan, app.back());
   assert.equal(checked.verified, false);
@@ -407,6 +409,7 @@ test('a text is corrected only where that is certain, and otherwise named', t =>
     [`Use \`SendMessage\` with {"to": "${HOME_CHAT}", "message": "done"}.`, 'outdated'],
     [`Do not finish early. Then use SendMessage ${to}.`, 'outdated'],
     [`Report twice: SendMessage ${to}; at the end SendMessage ${to} again.`, 'outdated'],
+    [`Tell ${HOME_CHAT} with SendMessage.`, 'outdated'],
     // Current: none of the guidance.
     ['Call the Telegram sendMessage method with the report.', 'current'],
     [`Use ${SEND} with session_id "${HOME_CHAT}".`, 'current'],
@@ -423,6 +426,11 @@ test('a text is corrected only where that is certain, and otherwise named', t =>
     [`Use SendMessage ${to}, and SendMessage to steer your helpers.`, 'unsure'],
     [`Use SendMessage for the agent you started, and tell ${HOME_CHAT}.`, 'unsure'],
     [`Use SendMessage with to: "worker". The chat ${HOME_CHAT} reads it.`, 'unsure'],
+    // A second message, to someone the text names another way.
+    [`SendMessage ${to}, and SendMessage to "Ops home".`, 'unsure'],
+    [`SendMessage ${to}. Then SendMessage to main.`, 'unsure'],
+    [`SendMessage ${to} and to "worker" with the list.`, 'unsure'],
+    [`SendMessage the summary. The log is in ${HOME_CHAT}; SendMessage ${to}.`, 'unsure'],
     // Place 3, a text that already tells the two apart.
     [`Never use SendMessage ${to}.`, 'unsure'],
     [`Use ${SEND} instead of SendMessage ${to}.`, 'unsure'],

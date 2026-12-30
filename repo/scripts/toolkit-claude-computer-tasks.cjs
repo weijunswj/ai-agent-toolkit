@@ -43,7 +43,12 @@ const OUTDATED_GUIDANCE = Object.freeze([
       if ((text.match(/SendMessage/gi) || []).length !== exact && (exact || CHAT_ID.test(text))) return unsure('not only by that exact name');
       if (!text.includes('SendMessage')) return null;
       if (/send_message/i.test(text)) return unsure('it names send_message too');
-      if (!CHAT_ID.test(text)) return unsure('no chat by its local_ ID');
+      // Each mention names its own chat: in its clause, as a "to" field before the next mention, or, for the first, just before it.
+      const [first, ...parts] = text.replace(/select:SendMessage/g, '').split(named);
+      const clauses = part => part.split(/[.;\n]/);
+      const names = (part, index) => CHAT_ID.test(clauses(part)[0]) || /\bto["'`]?\s*[:=]\s*["'`]?local_/.test(part) || (index === 0 && CHAT_ID.test(clauses(first).pop()));
+      if (!CHAT_ID.test(text) || !parts.length || !parts.every(names)) return unsure('not each time with a chat by its local_ ID');
+      if (/SendMessage[^.;\n]*\bto\s+["'`](?!local_)/.test(text)) return unsure('it sends to a name that is no local_ ID');
       if (/\b(?:sub-?agents?|helpers?|teammates?|agentId|ListAgents)\b|\bagents?\b[^.;\n]*SendMessage|SendMessage[^.;\n]*\bagents?\b/i.test(text)) return unsure('it speaks of agents too, which SendMessage does reach');
       if (/(?:\b(?:not|never|no longer|cannot|avoid|instead of|rather than|without|except|stop using)\b|n't\b)[^.:;\n]{0,80}SendMessage|SendMessage[^.:;\n]{0,80}(?:\b(?:not|never|cannot|refus\w*|fails?|failed|blocked|unavailable|unless)\b|n't\b)/i.test(text)) return unsure('it also says where that tool is not to be used');
       if (/\bto\b["'`]?\s*[:=]\s*["'`]?(?!local_|["'`\s])/i.test(text)) return unsure('a "to" names something other than a local_ ID');
@@ -63,6 +68,7 @@ function taskText(id, file) {
   try { text = lfText(fs.readFileSync(file, 'utf8')); } catch (error) { return unread(`the file gave ${error.code || 'an error'}`); }
   const header = /^---\n(?:[^\n]*\n)*?---(?:\n|$)/.exec(text);
   if (text.startsWith('---\n') && !header) return unread('its header has no end');
+  if (header && !/^name:/m.test(header[0])) return unread('its header is not the one the app writes');
   const prompt = (header ? text.slice(header[0].length) : text).trim();
   if (!prompt) return unread('it holds no text');
   if (prompt.includes('\ufffd')) return unread('it is not plain UTF-8 text');
