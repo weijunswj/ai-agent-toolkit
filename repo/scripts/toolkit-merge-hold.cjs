@@ -1274,7 +1274,7 @@ function shellRefusal(text, cwd, registryOptions, shell, destinations, launched)
   const alwaysRefused = alwaysRefusedApi(() => defaultBranchOf(cwd));
   if (api && alwaysRefused(text)) return refuse('this API call merges or moves a branch in a way an approval cannot cover (GraphQL merges, the merge queue, branch merges or a ref write to the default branch), so it is refused. Use `gh pr merge <number> --match-head-commit <sha>` after the user approves, or ask the user to do it.');
   const sent = text.replace(KEEPS_PLACE, (all, own) => (own ? NEW_PLACE : '.')); const placed = sent === text ? read : launched(sent, shell); const plain = segments(sent);
-  const reasons = [...new Set([...pushReasons(plain, cwd, { destinations, shell, read: readPushes(text, { folder: cwd, shell }).readings.flat().filter(({ sub, stored }) => sub === 'push' && !stored) }), ...[placed.shared, ...(mentions(/\bpush\b/i, text) ? placed.settled() : [])].flatMap(commands => inOrder(commands || []).flatMap(own => pushReasons(partsOf(own), cwd, { destinations, shell, written: plain })))])];
+  const reasons = [...new Set([...pushReasons(plain, cwd, { destinations, shell, text: sent, read: readPushes(text, { folder: cwd, shell }).readings.flat().filter(({ sub, stored }) => sub === 'push' && !stored) }), ...[placed.shared, ...(mentions(/\bpush\b/i, text) ? placed.settled() : [])].flatMap(commands => inOrder(commands || []).flatMap(own => pushReasons(partsOf(own), cwd, { destinations, shell, text: sent, written: plain })))])];
   if (reasons.length || (mentions(/\bpush\b/i, text) && read.printsPush())) return refuse(reasons.join(' Also: ') || NESTED_PUSH);
   // Any landing left once those judged as approvals (shellMerges) are out; only unjudgedMerge compares targets.
   if (mayHoldUnreadLanding(text, { judged: [{ pattern: GH_PR_MERGE, keep: 2 }, ...(api ? [{ pattern: PULL_MERGE_PATH }] : [])], commands: shared || [], shell, alwaysRefused, branchOf: () => defaultBranchOf(cwd) })) return refuse(UNREAD_LANDING);
@@ -1291,7 +1291,7 @@ function folderRefusal(input, registryOptions, host) {
 // The reasons each default-branch push in a reading of the command (its segments, each as words) is
 // refused, each once: a command that pushes both a default branch and a bound store gets the pull
 // request advice and the store-command message. `read` holds the closed push reader's pushes, judged beside them.
-function pushReasons(parts, cwd, { destinations, shell, written = [], read = [] }) {
+function pushReasons(parts, cwd, { destinations, shell, text, written = [], read = [] }) {
   const variables = new Map();
   const reasons = [];
   // The folders the command could be in at each point: usually one, more after a `cd -` whose
@@ -1307,7 +1307,7 @@ function pushReasons(parts, cwd, { destinations, shell, written = [], read = [] 
   // outnumber the moves. A reading whose shell is not known takes both.
   let previous = null;
   const visited = [...roots];
-  const bearings = new PushBearings([...parts, ...written], shell);
+  const bearings = new PushBearings([...parts, ...written], shell, text);
   let moves = 0;
   let backs = 0;
   const saved = [];

@@ -315,11 +315,21 @@ const UNTOLD = /[$`*?[\]{}]|^~[^\\/]/;
 const BUILT = /^([A-Za-z_]\w*)=(\$\{?[A-Za-z_]\w*\}?[\\/][^$`]*)$/;
 // What the push check writes for a folder that the call makes itself, whose inside nobody can tell.
 const NEW_PLACE = './.';
+// A word that stands in quotes as a whole, with a pattern's signs in it (`cd "app/[id]"`): bash takes it as written, unless something in
+// the call reads its words a second time.
+const QUOTED = /(?<=\s)(["'])([^"'$`\\*?{}\n[]*\[[^"'$`\\*?{}\n]*)\1(?=$|[\s;&|)])/g;
+const READS_AGAIN = /\b(?:eval|source|xargs|env|ssh|(?:ba|z|da|k)?sh)\b|\$[@*\d]|<[(<]|(?:^|[\s;&|])\.\s/;
+const MOST_QUOTED = 32;
+function quotedFolders(text) {
+  if (READS_AGAIN.test(text)) return new Set();
+  const rest = text.replace(QUOTED, '');
+  return new Set([...text.matchAll(QUOTED)].slice(0, MOST_QUOTED).map(([, , word]) => word).filter(word => !rest.includes(word)));
+}
 const NAMES_MOVE = /=\W*(?:cd|pushd|popd|builtin|command)\b/;
 class PushBearings {
-  #shell; #changers; #built; #lists; #links; #functions; #ownHome;
-  constructor(parts, shell) {
-    this.#shell = shell;
+  #shell; #changers; #built; #lists; #links; #functions; #ownHome; #quoted;
+  constructor(parts, shell, text = '') {
+    this.#shell = shell; this.#quoted = shell === 'posix' ? quotedFolders(text) : new Set();
     this.#changers = parts.filter(words => CHANGES.test(words[0]) || (/^[A-Za-z_]\w*\+?=/.test(words[0]) && (/=\(/.test(words[0]) || !(assignmentOf(words) || BUILT.test(words[0])))));
     this.#built = new Map(parts.map(words => (words.length === 1 && BUILT.exec(words[0])) || []).map(([, name, value]) => [name, value]));
     this.#lists = new Map(parts.filter(words => words[0] === 'for' && words[2] === 'in' && !words.slice(3).some(word => UNTOLD.test(word))).map(words => [words[1], words.slice(3)]));
@@ -346,7 +356,7 @@ class PushBearings {
   leads(word, roots, variables) {
     return this.#places(word, variables).flatMap(place => roots.map(root => {
       const full = absoluteShellPath(place);
-      if (UNTOLD.test(place) || (this.#ownHome && place.startsWith('~')) || (root === null && !full) || place.split(/[\\/]/).some(part => this.#links.has(part))) return null;
+      if ((UNTOLD.test(place) && !this.#quoted.has(word)) || (this.#ownHome && place.startsWith('~')) || (root === null && !full) || place.split(/[\\/]/).some(part => this.#links.has(part))) return null;
       const written = [...(full ? [] : [root]), place].join('/').replace(/\\/g, '/').replace(/^([A-Za-z]):/, '/$1');
       return this.#shell !== 'powershell' && (unreadPlace(written) || /^\/+(?:dev|proc)(?:$|\/(?!cygdrive\/))/.test(written)) ? null : shellPath(root || process.cwd(), place);
     }));
