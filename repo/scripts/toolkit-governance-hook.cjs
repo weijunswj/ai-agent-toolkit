@@ -641,17 +641,17 @@ function mergeDecision(input, options = {}) {
   try { return (options.mergeHold || mergeHold()).decide(input, { registryOptions: options.registryOptions, now: options.now, environment: options.environment || process.env, host: 'claude', continuation: continuationOf(options), startedBySession: startedBySessionOf(options), consume: options.consume !== false, checked: options.checked === true, readEvidenceGitHub: options.readEvidenceGitHub, evidenceResponses: options.evidenceResponses, scopeProofs: options.scopeProofs, closureGuard: options.closureGuard, transport: options.transport, loneLanding: options.loneLanding || ((...args) => require('./toolkit-lone-landing.cjs').hookCheck(...args)), reviews: () => require('./toolkit-merge-train-finder.cjs'), closingReads: (...args) => require('./toolkit-closing-read.cjs').closingRead(...args), deadline: options.deadline }); } catch {
     let mayMerge = true;
     try { mayMerge = (options.mergeHold || mergeHold()).mayMerge(input); } catch { mayMerge = STATE_CHANGING_TOOLS.test(String(input && input.tool_name || '')) && !plainRead(input) && mentionsMergeOrPush(input); }
-    return mayMerge ? { deny: MERGE_CHECK_FAILED } : folderBrokeOff(input);
+    return mayMerge ? { deny: MERGE_CHECK_FAILED } : folderStandIn(input);
   }
 }
-// The merge hold's folder check failed with it, so a shell call that may reach Toolkit's own folder is refused
-// (toolkit-folder-screen.cjs); when that file cannot load either, each shell call but a plain git read is.
-function folderBrokeOff(input) {
-  try { return require('./toolkit-folder-screen.cjs').brokeOff(input, { shellTools: SHELL_TOOL_NAMES }); } catch { return SHELL_TOOL_NAMES.has(input?.tool_name) && !plainRead(input) ? { deny: FOLDER_CHECK_DAMAGED } : null; }
+// The merge hold gave no answer, so the owner of the folder rule is asked for its own (toolkit-folder-screen.cjs); when that
+// file cannot load either, each shell call but a plain git read is refused.
+function folderStandIn(input) {
+  try { return require('./toolkit-folder-screen.cjs').standIn(input, SHELL_TOOL_NAMES); } catch { return SHELL_TOOL_NAMES.has(input?.tool_name) && !plainRead(input) ? { deny: FOLDER_CHECK_DAMAGED } : null; }
 }
 // Claude Code's shell tools (SHELL_TOOL_NAMES in toolkit-shell-call.cjs), written out since that file may be what failed.
 const SHELL_TOOL_NAMES = new Set(['Bash', 'PowerShell', 'Monitor', 'mcp__terminal__run_in_terminal']);
-const FOLDER_CHECK_DAMAGED = 'Toolkit: files of the check of which folder a command reaches are missing or damaged, so the command was not run. Nothing is known to be wrong with the command: run it again once. If it is held again, repair Toolkit: update or reinstall its plugin in this app.';
+const FOLDER_CHECK_DAMAGED = 'Toolkit: files of the check on Toolkit\'s own folder are missing or damaged, so the command was not run. Nothing is known to be wrong with the command: run it again once. If it is held again, repair Toolkit: update or reinstall its plugin in this app.';
 const MERGE_CHECK_FAILED = 'Toolkit: the merge check failed, so this merge or push is refused. Retry it; if this repeats, run `setup toolkit` to repair the Toolkit plugin.';
 // The screen when the merge hold cannot load: the call's text names merge or push, as written or as
 // the shell may spell its words (spellingReadings in toolkit-shell-call.cjs, written out here because
