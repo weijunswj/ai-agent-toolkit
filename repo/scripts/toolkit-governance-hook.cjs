@@ -43,7 +43,8 @@
 //                     compaction (source compact), in every chat, cloud ones included, it adds the facts
 //                     this computer's records keep for the chat, or one line saying they hold none, after
 //                     the governance text and within the same limit (toolkit-keep-this.cjs). In the
-//                     desktop app it ends with ASKING_LINE, in any folder.
+//                     desktop app it ends with ASKING_LINE, in any folder, and in a chat a scheduled
+//                     task started with the tool that messages another chat (closingLines).
 // The gate module loads inside the guarded path, so a missing or broken module still holds a
 // state-changing tool in a repository instead of crashing, except a plain git read (plainRead below);
 // hooks.json also sets onFailure: "block" for the state-changing tools (STATE_CHANGING_TOOLS below).
@@ -92,11 +93,21 @@ const asksHere = environment => DESKTOP_APP.test(String(environment.CLAUDE_CODE_
 // gate module may be what failed to load. Text over it is lost, so the governance text goes first.
 const HOST_TEXT_LIMIT = 10000;
 
+// The lines a session start ends with in the desktop app: how to ask the owner and, in a chat a scheduled
+// task started, the tool that messages another chat (toolkit-claude-desktop-chat.cjs scheduledChatLine).
 // Called for a computer's session start only, never for a cloud session's.
-function withAskingLine(output, environment) {
-  if (!asksHere(environment)) return output;
-  const text = [output.hookSpecificOutput?.additionalContext, ASKING_LINE].filter(Boolean).join('\n\n');
-  return Buffer.byteLength(text) > HOST_TEXT_LIMIT ? output : { ...output, hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: text } };
+function closingLines(input, environment, options) {
+  let scheduled = '';
+  try { scheduled = require('./toolkit-claude-desktop-chat.cjs').scheduledChatLine(input && input.session_id, environment, { localAppData: options.localAppData }); } catch { /* advice only */ }
+  return [asksHere(environment) && ASKING_LINE, scheduled].filter(Boolean);
+}
+
+// The output with each closing line that still fits after it.
+function withClosingLines(output, lines) {
+  return lines.reduce((sent, line) => {
+    const text = [sent.hookSpecificOutput?.additionalContext, line].filter(Boolean).join('\n\n');
+    return Buffer.byteLength(text) > HOST_TEXT_LIMIT ? sent : { ...sent, hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: text } };
+  }, output);
 }
 
 function cloudSession(environment) { return Boolean(environment) && environment.CLAUDE_CODE_REMOTE === 'true'; }
@@ -210,10 +221,16 @@ function answer(event, input, options) {
     // run was given is forgotten now, never after that message. A compaction's start gives them itself.
     const gives = givesRules(input);
     if (!gives && rules) { try { rules.forget(input && input.session_id); } catch { /* at worst given later */ } }
-    const read = whileReading(environment, () => respondSteady(event, input, { ...options, ...(rules ? { sessionRules: rules } : {}) }));
+    // Worked out inside the read, so no file loads from a tree that is still moving: a start that gives up
+    // waiting has the asking line alone.
+    let closing = asksHere(environment) ? [ASKING_LINE] : [];
+    const read = whileReading(environment, () => {
+      closing = closingLines(input, environment, options);
+      return respondSteady(event, input, { ...options, closing, ...(rules ? { sessionRules: rules } : {}) });
+    });
     // A compaction's start that could not read gave no rules: forgotten, so the next message gives them.
     if (!read.steady && gives && rules) { try { rules.forget(input && input.session_id); } catch { /* the record only decides a later refresh */ } }
-    return withAskingLine(read.steady ? read.value : { hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: TREE_MOVING } }, environment);
+    return withClosingLines(read.steady ? read.value : { hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: TREE_MOVING } }, closing);
   }
   return respondSteady(event, input, options);
 }
@@ -361,7 +378,7 @@ function respondSteady(event, input, options) {
     let fresh = null;
     gate.startSession(input, { ...options, host: 'claude-code', continuation: continuationOf(options), shellUnproven: shellUnprovenOf(options), startedBySession: startedBySessionOf(options), onRefresh: read => { fresh = read; } });
     let text;
-    // The bytes kept free after the text for the desktop app's asking line.
+    // The bytes kept free after the text for the desktop app's closing lines.
     let reserved = 0;
     if (cloud) {
       // The start folder's repository, or each repository cloned directly under it (a Projects
@@ -374,7 +391,7 @@ function respondSteady(event, input, options) {
       // The catch-up moves the checkout first, so the governance line reads the moved tree.
       // Its line leads the governance text, or joins the held block when the setup is not complete.
       const caughtUp = catchUpLine(fresh, options);
-      const beside = asksHere(options.environment || process.env) ? `\n\n${ASKING_LINE}` : '';
+      const beside = (options.closing || []).map(line => `\n\n${line}`).join('');
       reserved = Buffer.byteLength(beside, 'utf8');
       // The daily slow-CI line (toolkit-slow-ci.cjs) goes after the governance text, with room kept
       // for it; it counts as shown only once that text is built, so a failure there never loses it.

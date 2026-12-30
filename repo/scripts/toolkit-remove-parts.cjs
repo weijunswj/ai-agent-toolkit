@@ -64,12 +64,13 @@ const BACKUP_TREES = Object.freeze(['backups', 'agent-control/backups']);
 const REMOVAL_BACKUP = 'backups/remove-toolkit';
 // Backups Toolkit holds for the owner, which a removal keeps and names: the owner's own ~/.codex/.env
 // that `toolkit env retire-codex-env` moved (it never deletes it), the MCP entries `toolkit env
-// revoke --feeders` puts back (the kept env record points at them), and memory tidy's backups, which
-// its restore reads. Matched on the folder directly under backups/.
+// revoke --feeders` puts back (the kept env record points at them), memory tidy's backups, which its
+// restore reads, and the texts of the owner's scheduled tasks from before a takeover corrected them. Matched on the folder directly under backups/.
 const OWNER_BACKUPS = Object.freeze([
   { match: name => /^env-retire-[0-9A-Za-z-]+$/.test(name), label: 'Your old Codex .env', detail: 'the file toolkit env moved there; it may be your only copy of its comment lines' },
   { match: name => name === 'env-feeders', label: 'Key connection backups', detail: 'the MCP settings toolkit env changed, which `toolkit env` can put back' },
   { match: name => name === 'memory-tidy', label: 'Memory tidy backups', detail: 'your memory notes from before a tidy, which memory tidy can put back' },
+  { match: name => name === 'scheduled-tasks', label: 'Scheduled task texts', detail: 'your own task texts from before a takeover corrected them, one file for each; it may be your only copy' },
 ]);
 const ownerBackupOf = file => { const [top, name] = file.split('/'); return top === 'backups' && name ? OWNER_BACKUPS.find(entry => entry.match(name)) || null : null; };
 

@@ -34,7 +34,7 @@ const ALL = steps.IDS;
 function parentDoc({ holder = NAME, marked = [], epoch = 2, revision = 5, older = false, attention = [] } = {}) {
   const base = state.newParent({ repository: 'toolkit-test-fixture/owed', parentIssue: 1 });
   const marks = Object.fromEntries(marked.map(id => [id, { state: 'done', note: '', at: iso(NOW - HOUR) }]));
-  return { ...base, revision, attention, fence: { epoch, holder_prefix: 'INT-TK1-', holder_session: holder }, private: { ...base.private, takeovers: [{ comment_id: 7, from_epoch: epoch - 1, ...(older ? {} : { steps: marks }) }] } };
+  return { ...base, revision, attention, fence: { epoch, holder_prefix: 'INT-TK1-', holder_session: holder }, private: { ...base.private, takeovers: [{ comment_id: 7, from_epoch: epoch - 1, ...(older ? {} : { step_list: 2, steps: marks }) }] } };
 }
 // A chat, and what this computer keeps of the parent's takeover, written `hoursAgo`.
 function chat(t) {
@@ -53,13 +53,13 @@ const file = fx => cache.cacheFile(fx.repository, { home: fx.home }).replace(/\.
 test('red-first: the chat that took over is stopped with one entry for all open steps, and again after each mark until none is left', t => {
   const fx = chat(t).claims().keeps().net([]);
   const first = fx.told();
-  assert.match(first, /^This chat's controller takeover is not done \(1\):\n- takeover claimed at epoch 2, not done yet: open, in this order: numbers, gates, orientation, findings, sweep, shards, memory, table, land\./);
+  assert.match(first, /^This chat's controller takeover is not done \(1\):\n- takeover claimed at epoch 2, not done yet: open, in this order: numbers, gates, orientation, findings, sweep, shards, memory, table, scheduled, land\./);
   assert.deepEqual(fx.run(), { outcome: 'SHOWN', output: null }, 'the same list again is silent');
   fx.deps.nowMs = NOW + HOUR;
   assert.match(fx.told(), /open, in this order: numbers, gates,/, 'an hour on it is named again');
   fx.deps.nowMs = NOW;
   fx.keeps({ marked: ['gates', 'land'], revision: 6 });
-  assert.match(fx.told(), /open, in this order: numbers, orientation, findings, sweep, shards, memory, table\./);
+  assert.match(fx.told(), /open, in this order: numbers, orientation, findings, sweep, shards, memory, table, scheduled\./);
   fx.keeps({ marked: ALL, revision: 7 });
   assert.equal(fx.told(), '');
 });

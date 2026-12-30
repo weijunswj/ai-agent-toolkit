@@ -32,6 +32,7 @@ test('a part grown past its app limit fails, naming the app and the part', () =>
       },
       expect: [
         /^Claude Code: session start after a compaction, ENABLED repository on a computer \(desktop app\) is [\d,]+ bytes, over 9,500 \(95% of the app's 10,000\); made of governed rules [\d,]+, ENABLED line [\d,]+, stale-copy line [\d,]+, catch-up line [\d,]+, slow-CI line [\d,]+, desktop asking line [\d,]+, other text [\d,]+\. /,
+        /^Claude Code: session start after a compaction in a chat a scheduled task started, ENABLED repository on a computer \(desktop app\) is [\d,]+ bytes, over 9,500 .*desktop asking line [\d,]+, scheduled chat line [\d,]+, other text /,
         /^Claude Code: first message of a chat, ENABLED repository on a computer \(the governed rules\) is [\d,]+ bytes, over 9,500 .*; made of governed rules /,
         /^Claude Code: message after Toolkit moved during the chat .* is [\d,]+ bytes, over 9,500 .*; made of governed rules [\d,]+, stale-copy line /,
         /^Claude Code: session start, cloud session with one ENABLED repository is [\d,]+ bytes, over 9,500 .*; made of governed rules [\d,]+, ENABLED line \(age recorded\) [\d,]+, stale-copy line [\d,]+, cloud line /,
@@ -126,6 +127,7 @@ test('the session text is what the entry points send, with each driven line in i
   const names = key => (byPart[key] || assert.fail(`no session text for ${key}: ${Object.keys(byPart).join('; ')}`)).pieces.map(([name]) => name);
   const all = ['governed rules', 'ENABLED line', 'stale-copy line', 'catch-up line', 'slow-CI line'];
   assert.deepEqual(names('Claude Code: session start after a compaction, ENABLED repository on a computer (desktop app)'), [...all, 'desktop asking line']);
+  assert.deepEqual(names('Claude Code: session start after a compaction in a chat a scheduled task started, ENABLED repository on a computer (desktop app)'), [...all.filter(name => name !== 'slow-CI line'), 'desktop asking line', 'scheduled chat line'], 'the slow-CI line is for chats the owner started');
   assert.deepEqual(names('Claude Code: session start of a new chat, ENABLED repository on a computer (desktop app)'), ['ENABLED line (rules with the message)', 'stale-copy line', 'catch-up line', 'slow-CI line', 'desktop asking line']);
   assert.deepEqual(names('Claude Code: first message of a chat, ENABLED repository on a computer (the governed rules)'), ['governed rules', 'ENABLED line']);
   assert.deepEqual(names('Claude Code: message after Toolkit moved during the chat (the governed rules again, with the stale-copy notes)'), ['governed rules', 'stale-copy line']);
