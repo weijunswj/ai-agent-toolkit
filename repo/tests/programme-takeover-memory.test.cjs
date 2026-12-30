@@ -187,7 +187,7 @@ test('red-first (#1546 row 277): each step names every command its done rests on
   const parts = {
     numbers: ['number --check'], gates: ['status --open', 'show --issue <n> --include-private'], orientation: ['trace 421', 'show --parent', 'step 8'],
     findings: ['attention --refresh'], sweep: ['toolkit-governance.cjs" check', 'gh run list --workflow toolkit-programme-sweep.yml'], shards: ['ci-checkup.cjs" --repo '],
-    memory: ['toolkit-memory-tidy.cjs" check --out ', 'every note', 'toolkit-memory-tidy.cjs" verify --worksheet '], table: ['takeover-check'], land: ['toolkit-merge-train.cjs" find --out ', 'show --parent --queue'],
+    memory: ['toolkit-memory-tidy.cjs" check --out ', 'every note', 'toolkit-memory-tidy.cjs" verify --worksheet '], table: ['takeover-check'], scheduled: ['step 9g'], land: ['toolkit-merge-train.cjs" find --out ', 'show --parent --queue'],
   };
   assert.deepEqual(Object.keys(how), Object.keys(parts));
   for (const [id, named] of Object.entries(parts)) for (const part of named) assert.ok(how[id].includes(part), `${id} names ${part}: ${how[id]}`);

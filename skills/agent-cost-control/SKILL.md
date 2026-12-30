@@ -50,7 +50,7 @@ Model names change often: confirm the current names in the host before using the
 | --- | --- | --- | --- |
 | n8n nodes, CI steps and other workflow model calls | the vendor's small, mid and top models | the node or step setting | the node or step setting; the reason for a raise goes in its notes or a comment beside it |
 
-Host-specific model and effort settings and closing notes: [references/host-models.md](references/host-models.md).
+Host-specific model and effort settings, scheduled tasks on a computer and closing notes: [references/host-models.md](references/host-models.md).
 
 A task that fires into a thread or session it is bound to runs on that thread's model and effort, not on what a task panel shows as its default. Start that thread on the task's tier, and check the served model in the run's own record.
 
@@ -60,6 +60,7 @@ These apply to non-gate work. Planning, build and review sessions (including rev
 
 - **One job per thread or session.** A finished thread is never reused for new work, even on the same topic: start a new one and link the old one.
 - **Rotate long-lived workers automatically** (integrators, review runners, record keepers): after each milestone (a merge, a release, a finished review round). A compaction alone never rotates a thread: it carries on with its summary. The old thread writes a short handoff file (state, open items, ids, next step, under about 2 KB) where the next one can read it, the coordinating session starts a fresh thread on the same tier with a brief that points to that file, and the old one closes once its output is saved and relayed.
+- **A scheduled run that messages another chat** uses the tool its host lets such a run use, which can differ from the one an opened chat uses. Name that tool in the task's own text, since every run starts fresh and would learn it from a refusal: [host-models.md](references/host-models.md#scheduled-tasks-on-a-computer).
 - **Task home threads** are rebuilt with their task, never closed while the task fires into them: start the new home thread and task first, then delete the old task.
 - **Never rotate the coordinating session's own thread.** In plain chats the user starts a fresh chat now and then.
 - **Briefs point to files.** Link plans, handoffs and reports by path; never paste history or earlier thread text.

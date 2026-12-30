@@ -248,6 +248,40 @@ test('hostile ids in the record or the environment never prove a Rewind', t => {
   }
 });
 
+// #2068 row 60: the app refuses SendMessage to another chat from a chat a scheduled task started, so only
+// that chat is told the tool that works. Any other chat, and any record in doubt, gets nothing.
+test('the scheduled chat line is given only where the app\'s own record says a scheduled task started this very chat', t => {
+  const scheduled = { scheduledTaskId: 'fixture-task' };
+  const from = { sessionId: OTHER_CHAT, sideSession: true };
+  const LINE = desktop.SCHEDULED_CHAT_LINE;
+  // [name, environment, files ([content, options]), session, expected]
+  const rows = [
+    ['a scheduled run', ENV, [[record(scheduled)]], S, LINE],
+    ['a second firing or a resume into the same chat, under a new session id', ENV, [[record(scheduled)]], A, LINE],
+    ['a scheduled run the user carried on', ENV, [[record({ ...scheduled, scheduledRunContinued: true })]], S, LINE],
+    ['the host-session variable naming this session', { ...ENV, TOOLKIT_HOST_SESSION: S }, [[record(scheduled)]], S, LINE],
+    ['the owner\'s own chat', ENV, [[record()]], S, ''],
+    ['a side chat another chat started, where SendMessage works', ENV, [[record({ spawnedFrom: from })]], S, ''],
+    ['a side chat the user opened', ENV, [[record({ spawnedFrom: { ...from, userFork: true } })]], S, ''],
+    ['a run started from the scheduled chat\'s own shell', { ...ENV, TOOLKIT_HOST_SESSION: P }, [[record(scheduled)]], S, ''],
+    ['a session a Toolkit launcher started from a scheduled chat', { ...ENV, TOOLKIT_GATE_ROLE: 'G1' }, [[record(scheduled)]], S, ''],
+    ['a terminal chat', {}, [[record(scheduled)]], S, ''],
+    ['no record for the chat', ENV, [], S, ''],
+    ['only another chat is scheduled', ENV, [[record()], [record({ ...scheduled, sessionId: OTHER_CHAT }), { chat: OTHER_CHAT }]], S, ''],
+    ['a record whose sessionId is another chat\'s', ENV, [[record({ ...scheduled, sessionId: OTHER_CHAT })]], S, ''],
+    ['a record that is not JSON', ENV, [['{"scheduledTaskId":']], S, ''],
+    ['two records of the chat', ENV, [[record(scheduled)], [record(scheduled), { account: 'claude_second' }]], S, ''],
+    ...[null, '', 7, true, {}, ['fixture-task']].map(scheduledTaskId => [`scheduledTaskId ${JSON.stringify(scheduledTaskId)}`, ENV, [[record({ scheduledTaskId })]], S, '']),
+  ];
+  for (const [name, environment, files, session, expected] of rows) {
+    const w = world(t);
+    for (const [content, options] of files) w.write(content, options);
+    assert.equal(desktop.scheduledChatLine(session, environment, w.deps), expected, name);
+  }
+  assert.equal(desktop.scheduledChatLine(S, { get CLAUDE_CODE_HOST_SESSION_ID() { throw new Error('fixture failure'); } }, {}), '', 'a reader failure');
+  assert.match(LINE, /To message another chat, where the task asks it, use mcp__ccd_session_mgmt__send_message /);
+});
+
 // #1807 S4: whether another session (spawnedFrom) or a scheduled task (scheduledTaskId, PR 2096 G2
 // L2) started this chat, from the app's own record. A side chat the user opened (userFork) and the
 // owner's own chat are not; anything the reader cannot trust is 'unreadable', never an owner chat.
