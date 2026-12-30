@@ -7,7 +7,7 @@
 
 const assert = require('node:assert/strict');
 const test = require('node:test');
-const { HOUR, NOW, ON, at, closedTasks, newPage, unticked } = require('./support/programme-turn-on-fixture.cjs');
+const { HOUR, NOW, ON, at, closedTasks, newPage, replacePage, state, unticked } = require('./support/programme-turn-on-fixture.cjs');
 
 const MINUTE = 1 / 60;
 const said = (report, code) => (report?.holds || []).filter(hold => hold.code === code).length;
@@ -56,6 +56,9 @@ const app = { variables: [{ name: 'TOOLKIT_GOVERNANCE_APP_CLIENT_ID', created_at
 const organisation = (own, shared) => f => { f.github.repos.get('example.test/app').owner.type = 'Organization'; Object.assign(f.github.sweepApp, { file: true, variables: [], secrets: [], ...own, organization: { variables: [], secrets: [], ...shared } }); };
 // A page the App has archived, one of whose open tasks finishes afterwards.
 const written = (set = {}) => { const f = newPage({ app: SET }); f.cloud(); f.retire(); f.github.setUpSweepApp({ ...SET, ...set }); return f; };
+// What a reader makes of an answer from gh, as the product's own transport reads it: `body` after HTTP 200.
+const graphql = (body, read) => { try { return `read as ${JSON.stringify(read(new state.GitHubTransport({ ghPath: 'gh', run: () => ({ status: 0, stdout: `HTTP/2.0 200 OK\r\nDate: x\r\n\r\n${body}`, stderr: '' }) })))}`; } catch (error) { return error.code || error.name; } };
+const ask = transport => transport.graphql('query { x }', { owner: 'a', name: 'b' });
 const queued = { pass: 1, since: null, queue: [], canRead: () => true, record: null };
 
 const TABLE = {
@@ -176,6 +179,14 @@ const TABLE = {
     ['on a second question about it', () => { const fx = old({ 380: at(ON, -1) }); close(fx, 380, at(ON, 3)); return stopped(fx, 'programmeFileHistory', () => fx.pass(), () => fx.stateOf(380)); }, 'PASS_LOCK_LOST, closed'],
     ['while the App\'s variable is read', () => { const f = newPage({ app: SET }); return stopped(f, 'actions/variables', f.local, () => `${f.archives().length} posted`); }, 'PASS_LOCK_LOST, 0 posted'],
     ['while its last runs are read', () => { const f = newPage({ app: SET }); return stopped(f, 'actions/workflows/', f.local, () => `${f.archives().length} posted`); }, 'PASS_LOCK_LOST, 0 posted'],
+  ],
+  'an answer with no data is read as an answer': [
+    ['an empty answer', () => graphql('', ask), 'GH_GRAPHQL_FAILED'],
+    ['an answer cut off', () => graphql('{"data":{"repo', ask), 'GH_GRAPHQL_FAILED'],
+    ['an answer whose data is null, with no error', () => graphql('{"data":null}', ask), 'GH_GRAPHQL_FAILED'],
+    ['an empty answer to the read of one pull request', () => graphql('', transport => new state.ProgrammeGraphReader({ transport, repository: 'a/b' }).pullRequest(7)), 'GH_GRAPHQL_FAILED'],
+    ['an empty answer to the read of a page before it is drawn', () => graphql('', transport => replacePage({ transport, repository: 'a/b', issue: 7, before: 'a', next: 'b', stops: new Set() }).outcome), 'read as "NOT_DONE"'],
+    ['an answer with data', () => graphql('{"data":{"x":1}}', ask), 'read as {"x":1}'],
   ],
   'rows wait for the App with nothing said': [
     ['its sweep last ended well over a day ago', () => local({ at: at(NOW, -200), last: at(NOW, -25) }), '0 posted, stuck said, rows on the page'],

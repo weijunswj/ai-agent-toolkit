@@ -5204,7 +5204,7 @@ class GitHubTransport {
 
   graphql(query, variables) {
     const response = this.request('POST', 'graphql', { query, variables });
-    return graphqlData(response, () => `: ${response.json?.errors?.[0]?.message || response.json?.message || ''}`);
+    return graphqlData(response, () => `: ${response.json?.errors?.[0]?.message || response.json?.message || 'the answer held no data'}`);
   }
 }
 
