@@ -13,12 +13,11 @@ const path = require('node:path');
 const test = require('node:test');
 const state = require('../../skills/github-program-reconciler/scripts/programme-state.cjs');
 const owed = require('../scripts/toolkit-owed-landing-items.cjs');
-const { LaneWorld, head } = require('./support/lane-world.cjs');
+const { LaneWorld, head, since, VERSION, BUMP, CODE } = require('./support/lane-world.cjs');
 const { NOW, HOUR, iso, fixture, writeSide, GREEN_RUN, returnText, readyTurn, builderCli, builderDoc, sectionOf } = require('./support/owed-check-fixture.cjs');
 
 const [A, B, C] = [110, 120, 130];
 const PR = 1100;
-const VERSION = 'repo/contracts/toolkit-local-bridge/version.json';
 const { model: MODEL } = require('../scripts/toolkit-gate-route.cjs').loadRegistry().profiles['owner-claude'].routes.BUILDER;
 const ROUTE = `Route: host-verified ${MODEL}/xhigh pin=owner-claude/opus`;
 const BUILT = `Route: host-verified ${MODEL}/high pin=owner-claude/BUILDER`;
@@ -39,15 +38,6 @@ function lanes(w) {
 const pass = w => { w.ok('reconcile --apply'); w.ok(`number --set ${w.tasks.map((issue, at) => `${issue}=${at + 1}`).join(',')} --reason order`); };
 const byController = w => { w.binding.task_prs = { auto_merge: 'after-gates' }; };
 const unread = (w, pattern) => w.github.intercept(call => (pattern.test(JSON.stringify(call.body ?? '')) ? { status: 502, json: { message: 'Bad gateway' } } : undefined));
-// GitHub's answers on the commits since a reviewed head: one commit that changes `files`, the version alone by default, so the
-// PASS carries. `files` null: GitHub does not answer.
-const BUMP = [{ filename: VERSION, status: 'modified', patch: '@@ -1,3 +1,3 @@\n {\n-  "version": "3.282.0",\n+  "version": "3.282.1",\n   "schema": 1' }];
-const CODE = [{ filename: 'src/a.cjs', status: 'modified', patch: '@@ -1,1 +1,1 @@\n-const a = 1;\n+const a = 2;' }];
-const since = (github, from, to, files = BUMP) => github.intercept(call => {
-  if (call.method !== 'GET' || !(call.path.endsWith(`/compare/${from}...${to}`) || call.path.endsWith(`/commits/${to}`))) return undefined;
-  if (files === null) return { status: 502, json: { message: 'Bad gateway' } };
-  return { status: 200, json: call.path.includes('/compare/') ? { status: 'ahead', total_commits: 1, commits: [{ sha: to, parents: [{ sha: from }] }] } : { sha: to, files } };
-});
 // Task `issue`'s pull request finished and reviewed, RISKY, so its merge asks the owner also where the controller merges.
 function finished(w, issue = A, number = PR, tier = 'RISKY') {
   w.built(issue, number);

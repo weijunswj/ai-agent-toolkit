@@ -256,7 +256,7 @@ for (const [what, change, hours, reads, offered] of [
   w.ok('reconcile --apply');
   w.ok(`number --set ${A}=1,${B}=2,${C}=3 --reason order`);
   assert.deepEqual([status(w, A), lanes(w)], [reads, offered ? 0 : 1]);
-  assert.deepEqual(w.ok('show --queue').queue.landing?.prs ?? null, offered ? [{ issue: A, pr: 140 }] : null);
+  assert.deepEqual(w.ok('show --queue').queue.landing?.prs ?? null, offered ? [{ issue: A, pr: 140, why: 'needs a second review' }] : null);
 });
 
 // What a real pass reads of GitHub, in the requests it made before (row 396).

@@ -77,7 +77,7 @@ class OwnerWaits {
   }
 
   // One entry's wait, { number, head, branch, members, reasons }, or null when it asks nothing; `tier` is a ready pull
-  // request's G2 verdict's, `train` a train's rows.
+  // request's G2 verdict's, `earlier` true where that is of an older head and still stands, `train` a train's rows.
   #judge(autoMerge, { eligible, trainOwner }, tiers) {
     const read = this.#read;
     const list = this.#list;
@@ -97,18 +97,18 @@ class OwnerWaits {
     // new name alone and no commits, so a file renamed out of an entry, and work of another pull
     // request that one holds (merged in by hand, or built on), are seen only by the merge check, which asks. A train's own
     // words and a failed review of it count beside its members'.
-    const listed = ({ pr, head }, aboard) => OwnerAsk.fromListing({ list, member: aboard ? pr : null, head, pull: read.pulls.get(pr), light: files => tiers.of(files) === 'LIGHT', account, carries: () => aboard || 'unknown' });
-    const waits = (number, head, risky, members = []) => {
+    const listed = ({ pr, head }, aboard, earlier) => OwnerAsk.fromListing({ list, member: aboard ? pr : null, head, pull: read.pulls.get(pr), light: files => tiers.of(files) === 'LIGHT', account, carries: () => aboard || earlier || 'unknown' });
+    const waits = ({ number, head, earlier = false }, risky, members = []) => {
       const pr = read.pulls.get(number);
       const files = pr?.files || [];
       const landed = members.length ? members : [{ pr: number, head }];
-      const pulls = list.rule === 'none' ? [] : landed.map(row => listed(row, members.length > 0));
+      const pulls = list.rule === 'none' ? [] : landed.map(row => listed(row, members.length > 0, earlier));
       if (pulls.length && members.length) pulls.unshift(OwnerAsk.fromListing({ list, head, pull: pr, account, train: true }));
       const ask = OwnerAsk.judge({ list, autoMerge, always: eligible.eligibility({ files, toolkit: read.toolkit === true }).reasons, risky, pulls });
       return ask.asks ? { number, head, branch: pr?.branch || null, members: members.map(row => row.pr), reasons: ask.lines } : null;
     };
-    return entry => (entry.train?.length ? waits(entry.number, entry.head, list.rule === 'none' ? trainRisky(entry) : [], entry.train)
-      : waits(entry.number, entry.head, list.rule === 'none' ? aloneRisky(entry) : []));
+    return entry => (entry.train?.length ? waits(entry, list.rule === 'none' ? trainRisky(entry) : [], entry.train)
+      : waits(entry, list.rule === 'none' ? aloneRisky(entry) : []));
   }
 }
 

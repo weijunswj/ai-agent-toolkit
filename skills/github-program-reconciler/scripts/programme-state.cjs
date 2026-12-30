@@ -7950,9 +7950,9 @@ function boardingOf(read, open, required, now, options = {}) {
     // An owner-test pull request lands only with its own Agent UAT: PASSED line, as `find` reads it.
     if (finished.missing(number) === 'agent') continue;
     if (!green(pr)) continue;
-    const left = thrownOut(number, pr.head), entry = { number, head: pr.head, ...(left ? { ejected: { train: left.train, reason: left.reason } } : { tier: verdict.tier }) };
-    if (!left) landable.push(entry);
-    if (!alone && verdict.head === pr.head) (left ? ejected : ready).push(entry);
+    const earlier = carried?.some(entry => entry.number === number), left = thrownOut(number, pr.head), entry = { number, head: pr.head, ...(left ? { ejected: { train: left.train, reason: left.reason } } : { tier: verdict.tier }) };
+    if (!left) landable.push({ ...entry, earlier });
+    if (!alone && !earlier) (left ? ejected : ready).push(entry);
   }
   ready.sort((a, b) => a.number - b.number);
   const owner = new OwnerWaits(read, required, green, scripts, tiers, options);
@@ -9881,7 +9881,7 @@ class Reconciler {
     const held = () => (parent.attention || []).filter(entry => entry.code === 'MERGE_WAIT_IDLE').map(entry => entry.id);
     this.mergeWaitHolds = [];
     if (!facts?.boarding || observed.prGraph?.openComplete !== true || !Array.isArray(facts.boarding.owner_wait)) { this.mergeWaitHolds = held(); return; }
-    const waits = facts.boarding.owner_wait;
+    const waits = facts.boarding.owner_wait.filter(entry => !entry.stuck);
     if (!waits.length) return;
     // A train's members map to the train's wait, so a task waiting on a member's task is found too.
     const byPr = new Map(waits.flatMap(entry => [[entry.number, entry], ...entry.members.map(member => [member, entry])]));

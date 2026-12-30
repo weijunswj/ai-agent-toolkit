@@ -8,7 +8,7 @@
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const state = require('../../skills/github-program-reconciler/scripts/programme-state.cjs');
-const { LaneWorld, head } = require('./support/lane-world.cjs');
+const { LaneWorld, head, since } = require('./support/lane-world.cjs');
 
 const [A, B, C, D, E] = [250, 260, 270, 300, 310];
 const WHOLE = `task #${E}: its contract lands first`;
@@ -123,7 +123,7 @@ const BREAKS = [
   // programme-own-prs.cjs idlePrs: a pull request whose review once passed is never idle, however its new head came.
   ['a passed one waits to land', 'the version bump at the merge, its checks running', () => at(A, w => { passedWait(w, A, 140, TEST); w.checking.add(140); moved(w, A, 140); }), 'PROGRESS 1 of 1'],
   ['a passed one waits to land', 'a push of somebody else that no pass has read', () => at(A, w => { passedWait(w, A, 140, TEST); w.pr(140, [A], 2); }), 'MERGE 0 of 0'],
-  ['a passed one waits to land', 'a real pass reads the new head, and only the owner\'s OK is left', () => at(A, w => { passedWait(w, A, 140, TEST); w.pr(140, [A], 2); w.ok('reconcile --apply'); }), 'MERGE 0 of 0'],
+  ['a passed one waits to land', 'a real pass reads the new head, and only the owner\'s OK is left', () => at(A, w => { passedWait(w, A, 140, TEST); w.pr(140, [A], 2); since(w.github, head(140), head(140, 2)); w.ok('reconcile --apply'); }), 'MERGE 0 of 0'],
   ['a passed one waits to land', 'three new heads, one after the other', () => at(A, w => { passedWait(w, A, 140, TEST); for (const turn of [2, 3, 4]) moved(w, A, 140, turn); }), 'PROGRESS 1 of 1'],
   ['a passed one waits to land', 'its delta review is running', () => at(A, w => { passedWait(w, A, 140, TEST); moved(w, A, 140); w.reopened(A, 'G2', 'g2-delta'); }), 'PROGRESS 1 of 1'],
   ['a passed one waits to land', 'its delta review was stopped', () => at(A, w => { passedWait(w, A, 140, TEST); moved(w, A, 140); w.reopened(A, 'G2', 'g2-delta'); w.ok(`interrupt --issue ${A} --reason lost`); }), 'UP 0 of 0'],

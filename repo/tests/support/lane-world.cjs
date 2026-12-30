@@ -161,4 +161,15 @@ class LaneWorld {
   told() { return { board: this.tasks.reduce((sum, issue) => sum + this.row(issue)[0], 0), queue: this.ok('show --queue').lanes.cycles.length, cached: this.cached().in_use }; }
 }
 
-module.exports = { LaneWorld, REPOSITORY, head };
+const VERSION = 'repo/contracts/toolkit-local-bridge/version.json';
+// GitHub's answers on the commits since a reviewed head: one commit that changes `files`, the version alone by default, so the
+// PASS carries. `files` null: GitHub does not answer.
+const BUMP = [{ filename: VERSION, status: 'modified', patch: '@@ -1,3 +1,3 @@\n {\n-  "version": "3.282.0",\n+  "version": "3.282.1",\n   "schema": 1' }];
+const CODE = [{ filename: 'src/a.cjs', status: 'modified', patch: '@@ -1,1 +1,1 @@\n-const a = 1;\n+const a = 2;' }];
+const since = (github, from, to, files = BUMP) => github.intercept(call => {
+  if (call.method !== 'GET' || !(call.path.endsWith(`/compare/${from}...${to}`) || call.path.endsWith(`/commits/${to}`))) return undefined;
+  if (files === null) return { status: 502, json: { message: 'Bad gateway' } };
+  return { status: 200, json: call.path.includes('/compare/') ? { status: 'ahead', total_commits: 1, commits: [{ sha: to, parents: [{ sha: from }] }] } : { sha: to, files } };
+});
+
+module.exports = { LaneWorld, REPOSITORY, head, since, VERSION, BUMP, CODE };
