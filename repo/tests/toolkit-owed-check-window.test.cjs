@@ -18,7 +18,7 @@ const hook = require(path.join(ROOT, 'repo', 'scripts', 'toolkit-owed-check-hook
 // A small read window, so a test transcript crosses it without writing hundreds of megabytes.
 const WINDOW = 64 * 1024;
 const READS = 'Reads that did not finish';
-const SLOTS = 'Free build slots (read live from GitHub)';
+const SLOTS = 'Free lanes to fill (read live from GitHub)';
 
 // Older rows of filler (a long tool result, as a real chat has), `bytes` of them, then the chat's own rows.
 const filler = bytes => {

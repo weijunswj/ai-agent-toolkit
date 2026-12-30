@@ -25,7 +25,7 @@ function controllerItems(repository, deps) {
 }
 
 // The tasks those items name (`task #n`), lowest first: work a governance row waits on takes the next lane
-// and build slot before any queue pick (#1546 row 161: a task governance filed has no queue number, so the
+// before any queue pick (#1546 row 161: a task governance filed has no queue number, so the
 // pick order never reached it).
 function governanceTasks(repository, deps) {
   const found = require('./toolkit-governance-parts.cjs').owedOf(deps.home ? { userHome: deps.home, testOnly: true } : {}, repository);
@@ -34,7 +34,7 @@ function governanceTasks(repository, deps) {
 }
 
 // The tasks a governance row waits on (governanceTasks) that can start:
-// none of their chats at work and no build the open-PR cap counts. With the working chats or builds not
+// none of their chats at work and no build at work. With the working chats or builds not
 // known, none is named, since one may already be at work (#1546 row 161).
 function governanceStarts(cache, tasks) {
   const working = cache?.lanes?.working;
@@ -45,12 +45,11 @@ function governanceStarts(cache, tasks) {
 }
 
 // Governance setup goes first (#1546 row 161, INT-TK421-1768): with every lane in use, a gate gives its lane to the task
-// a governance row waits on. A lane is a pull request's cycle, so only interrupting a plan, or a build with no pull
-// request yet, frees one (the cache's `frees`): of those the one with the highest queue number is named, its chat keeping
+// a governance row waits on. A lane is held only while work moves, so interrupting a gate frees its lane unless other work of
+// its pull request goes on, such as its checks (the cache's `frees`): of those that do the one with the highest queue number is named, its chat keeping
 // its context for the assignment that goes on from there. With none, the entry says so and what does start the
 // governance gate (#1808 row 218). Lanes that cannot be read are the free-lane check's note. `liveLanes` reads the lane cap.
-// A task another open task blocks with nobody at work on it (the cache's `blocked`) is left out: it takes no lane, so an
-// interrupt frees none (#1808 row 257).
+// A task another open task blocks with nobody at work on it (the cache's `blocked`) is left out: it takes no lane.
 // A lane already paused for that task (`paused`, toolkit-owed-check-paused.cjs) is enough: no second one is named.
 function governancePause({ cache, governed, liveLanes, paused = [] }) {
   if (!governed.length || !cache?.lanes || paused.some(entry => entry.for === governed[0])) return [];
@@ -66,9 +65,9 @@ function governancePause({ cache, governed, liveLanes, paused = [] }) {
   const free = others.filter(entry => entry.frees);
   const then = `start #${task}'s gate in its lane, and assign the interrupted gate again once #${task}'s gate is done`;
   if (others.some(entry => entry.frees === null) || free.some(entry => entry.queue === null)) {
-    return item('unknown', `interrupt the plan, or build with no pull request yet, that has the highest queue number (not every working gate's lane or queue number is known here, so show --queue names it), ${then}`);
+    return item('unknown', `interrupt the gate that has the highest queue number (not every working gate's lane or queue number is known here, so show --queue names it), ${then}`);
   }
-  if (!free.length) return item('none', `no chat at work holds a plan or a build with no pull request yet, so no pause or interrupt of one frees a lane. #${task}'s gate starts once a pull request that holds a lane merges or closes, or the owner raises the cap (toolkit governance, Live lanes)`);
+  if (!free.length) return item('none', `no pause or interrupt of a gate frees a lane now, as checks still run on each pull request. #${task}'s gate starts once one of them is done, or the owner raises the cap (toolkit governance, Live lanes)`);
   const top = free.reduce((best, entry) => (entry.queue > best.queue ? entry : best));
   return item(top.issue, `interrupt #${top.issue}'s gate on slice ${top.frees}, the one with the highest queue number (${top.queue}) whose lane an interrupt frees, ${then}`);
 }

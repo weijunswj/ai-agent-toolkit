@@ -9,6 +9,7 @@ const test = require('node:test');
 const ROOT = process.env.A2A_SOURCE_ROOT || path.resolve(__dirname, '../..');
 const state = require(path.join(ROOT, 'skills/github-program-reconciler/scripts/programme-state.cjs'));
 const { boardShapes } = require('./support/board-shapes.cjs');
+const { withCycles } = require('./support/board-facts.cjs');
 
 const HOUR = 60 * 60 * 1000;
 // 21:00 in Singapore.
@@ -54,7 +55,7 @@ function page(task, { sign = 1, ...extra } = {}) {
   const docs = new Map([[N, task.doc], [701, other.doc]]);
   const live = [task.doc.gate, ...(task.doc.private.jobs || []).map(job => job.gate)].map(entry => entry.assignment?.id).filter(Boolean);
   const facts = { ...state.boardFacts(parent, docs, { now: T0, journals: new Map([[N, new Map(live.map(id => [id, iso(T0 - sign * HOUR)]))]]) }), owedMerged: new Map(), ...extra };
-  facts.lanesOn = issue => state.liveCycles(parent, docs, facts).filter(cycle => cycle.issue === issue);
+  withCycles(state, facts, parent, docs);
   const [status, cell] = state.renderParentBlockBody(parent, docs, new Map(), facts).split('\n').find(line => line.includes(`|#${N}|`)).split('|').slice(3, 5);
   assert.equal(state.waitingCell(task.outcome, task.doc, facts), cell.replace(/^Progress: \d+\/\d+, /, ''), 'status says what the graph says');
   const line = state.renderCurrentBlockBody(parent, docs, new Map(), iso(T0), null, facts).split('\n').find(text => text.startsWith(`- #${N} `));
@@ -62,7 +63,7 @@ function page(task, { sign = 1, ...extra } = {}) {
   else assert.equal(line, undefined, 'CURRENT lists only work in progress');
   assert.doesNotMatch(cell, /slice/);
   const lanes = facts.lanesOn(N).length;
-  if (status.startsWith('WORKING') && lanes) assert.equal(cell.split('; ')[0].split(' / ').length, lanes, 'one entry for each lane the row counts');
+  if (status.startsWith('WORKING') && lanes) assert.equal(cell.split('; ')[0].split(' / ').filter(entry => !entry.endsWith(' (no lane)')).length, lanes, 'one entry for each lane the row counts');
   return [status, cell];
 }
 const progress = lanes => `WORKING · IN PROGRESS · ${lanes} ${lanes === 1 ? 'lane' : 'lanes'}`;
@@ -78,35 +79,35 @@ const STATES = [
     doc.gate.returns = [{ return_id: 'r1', assignment: `g1-${N}-a`, verdict: null, at_head: OLD, consumed: false, epoch: 1 }]; }), {}, progress(1), 'new build - G1 returned'],
   ['a build returned on its pull request', () => shape(N, { gate: gate('G1', 'SUBMITTED'), pr: open() }), {}, progress(1), `PR #${PR} - G1 returned`],
   ['a review returned', () => shape(N, { gate: gate('G2', 'SUBMITTED'), pr: open() }), {}, progress(1), `PR #${PR} - G2 returned`],
-  ['a gate whose chat was closed', () => shape(N, { gate: gate('G1', 'ACTIVE', { session: 'closed' }), pr: open() }), {}, progress(1), `PR #${PR} - G1, chat closed`],
-  ['a review stopped', () => shape(N, { gate: gate('G2', 'INTERRUPTED', { session: 'closed' }), pr: open() }), {}, progress(1), `PR #${PR} - G2 interrupted`],
+  ['a gate whose chat was closed', () => shape(N, { gate: gate('G1', 'ACTIVE', { session: 'closed' }), pr: open() }), {}, 'NEXT UP', `PR #${PR} - G1, chat closed`],
+  ['a review stopped', () => shape(N, { gate: gate('G2', 'INTERRUPTED', { session: 'closed' }), pr: open() }), {}, 'NEXT UP', `PR #${PR} - G2 interrupted`],
   ['no sign of work for hours, today', () => shape(N, { gate: gate('G1') }), { sign: 6 }, progress(1), 'new build - G1, quiet since 15:00'],
   ['no sign of work since an earlier day', () => shape(N, { gate: gate('G1') }), { sign: 30 }, progress(1), 'new build - G1, quiet since 1 Dec 15:00'],
   ['a chat at its usage limit', () => stopped({ why: 'limit', until: iso(T0 + 2 * HOUR) }), { sign: 7 }, progress(1), 'new build - G1, stopped at a usage limit until 23:00'],
   ['a chat that waits for the owner', () => stopped({ why: 'owner' }), { sign: 7 }, progress(1), "new build - G1, waits for the owner's answer"],
   ['a chat that is parked', () => stopped({ why: 'parked' }), { sign: 7 }, progress(1), 'new build - G1, parked'],
   ['checks running', () => shape(N, { pr: open({ checks: checks('PENDING') }) }), {}, progress(1), `PR #${PR} - checks running`],
-  ['its checks failed', () => shape(N, { pr: open({ checks: checks('RED') }) }), {}, progress(1), `PR #${PR} - G1 fix due, checks failed`],
-  ['its review failed, nobody on it yet', () => shape(N, { pr: open(), review: review('NOT_PASSED') }), {}, progress(1), `PR #${PR} - G1 fix due`],
-  ['its review passed with fixes listed', () => shape(N, { pr: open(), review: review('PASSED') }), { fixOwed: new Set([`${PR}:${SHA}`]) }, progress(1), `PR #${PR} - G1 fix due`],
-  ['no step known', () => shape(N, { pr: open() }), {}, progress(1), `PR #${PR} - checks or review`],
-  ['a merge due', () => shape(N, { pr: open(), review: review('PASSED') }), {}, progress(1), `PR #${PR} - merge due`],
+  ['its checks failed', () => shape(N, { pr: open({ checks: checks('RED') }) }), {}, 'NEXT UP', `PR #${PR} - G1 fix due, checks failed`],
+  ['its review failed, nobody on it yet', () => shape(N, { pr: open(), review: review('NOT_PASSED') }), {}, 'NEXT UP', `PR #${PR} - G1 fix due`],
+  ['its review passed with fixes listed', () => shape(N, { pr: open(), review: review('PASSED') }), { fixOwed: new Set([`${PR}:${SHA}`]) }, 'NEXT UP', `PR #${PR} - G1 fix due`],
+  ['no step known', () => shape(N, { pr: open() }), {}, 'NEXT UP', `PR #${PR} - waits for its review`],
+  ['a merge due', () => shape(N, { pr: open(), review: review('PASSED') }), {}, 'WAITING MERGE', `PR #${PR} - merge due`],
   ['a review passed, its checks still running', () => passedWith('PENDING'), {}, progress(1), `PR #${PR} - checks running`],
-  ['a review passed, a check failed', () => passedWith('RED'), {}, progress(1), `PR #${PR} - G1 fix due, checks failed`],
+  ['a review passed, a check failed', () => passedWith('RED'), {}, 'WAITING MERGE', `PR #${PR} - G1 fix due, checks failed`],
   ['a review passed, its checks not known', () => passedWith('UNKNOWN'), {}, progress(1), `PR #${PR} - review passed, checks not known`],
-  ['a failed review taken in, its chat still open', () => failed(), {}, progress(1), `PR #${PR} - G1 fix due`],
-  ['a merge due for hours', () => worked(shape(N, { pr: open(), review: review('PASSED') }), 6), {}, progress(1), `PR #${PR} - merge due; quiet since 15:00`],
-  ['a merge due that waits for a row', () => shape(N, { pr: open(), review: review('PASSED') }), held({ state: 'rows', unrowed: ['L1'] }), progress(1), `PR #${PR} - merge due, stuck: missing row`],
-  ['a merge due that waits for a tick', () => shape(N, { pr: open(), review: review('PASSED') }), held({ state: 'rows', unrowed: ['L1'], unticked: ['L1'] }), progress(1), `PR #${PR} - merge due, stuck: row to tick`],
-  ['a verdict that cannot land', () => shape(N, { pr: open(), review: review('PASSED') }), held({ state: 'invalid' }), progress(1), `PR #${PR} - merge due, stuck: review to post again`],
-  ['a verdict that could not be read', () => shape(N, { pr: open(), review: review('PASSED') }), { verdictsUnread: true }, progress(1), `PR #${PR} - merge or fix due, review not read`],
-  ['two lanes, the one at work first', () => slice(reviewed({ review: review('PASSED') }), 'answers', 'G1'), {}, progress(2), `new build - G1 / PR #${PR} - merge due`],
+  ['a failed review taken in 9 hours ago, its chat still open', () => failed(), {}, 'UNBLOCKED', `PR #${PR} - G1 fix due`],
+  ['a merge due for hours', () => worked(shape(N, { pr: open(), review: review('PASSED') }), 6), {}, 'WAITING MERGE', `PR #${PR} - merge due; quiet since 15:00`],
+  ['a merge due that waits for a row', () => shape(N, { pr: open(), review: review('PASSED') }), held({ state: 'rows', unrowed: ['L1'] }), 'WAITING MERGE', `PR #${PR} - stuck: missing row`],
+  ['a merge due that waits for a tick', () => shape(N, { pr: open(), review: review('PASSED') }), held({ state: 'rows', unrowed: ['L1'], unticked: ['L1'] }), 'WAITING MERGE', `PR #${PR} - stuck: row to tick`],
+  ['a verdict that cannot land', () => shape(N, { pr: open(), review: review('PASSED') }), held({ state: 'invalid' }), 'WAITING MERGE', `PR #${PR} - stuck: review to post again`],
+  ['a verdict that could not be read', () => shape(N, { pr: open(), review: review('PASSED') }), { verdictsUnread: true }, 'WAITING MERGE', `PR #${PR} - merge or fix due, review not read`],
+  ['a lane and a finished pull request beside it', () => slice(reviewed({ review: review('PASSED') }), 'answers', 'G1'), {}, progress(1), `new build - G1 / PR #${PR} - merge due (no lane)`],
   ['a build at work on a blocked task', () => shape(N, { gate: gate('G1'), blockers: [WAIT] }), {}, progress(1), `new build - G1; then waits on ${WAIT}`],
-  ['a returned plan', () => shape(N, { gate: gate('G0', 'SUBMITTED') }), {}, progress(0), "G0 returned, controller's step"],
+  ['a returned plan', () => shape(N, { gate: gate('G0', 'SUBMITTED') }), {}, 'NEXT UP', "G0 returned, controller's step"],
   ['blocked, nobody at work', () => shape(N, { blockers: [WAIT] }), {}, 'BLOCKED', `Blocked: ${WAIT}`],
   ['a decision of the owner', () => shape(N, { lifecycle: 'WAITING_OWNER', next: 'Owner: pick the copy' }), {}, 'BLOCKED', 'Owner: pick the copy'],
-  ['not started', () => shape(N, { lifecycle: 'PLANNED' }), {}, 'QUEUED', '-'],
-  ['not started, blocked', () => shape(N, { lifecycle: 'PLANNED', blockers: [WAIT] }), {}, 'QUEUED', `Not started, waits on ${WAIT}`],
+  ['not started', () => shape(N, { lifecycle: 'PLANNED' }), {}, 'NEXT UP', '-'],
+  ['not started, blocked', () => shape(N, { lifecycle: 'PLANNED', blockers: [WAIT] }), {}, 'BLOCKED', `Not started, waits on ${WAIT}`],
   ['a sign-off due', () => shape(N, { pr: { number: PR, state: 'MERGED', head: SHA }, rows: { ticked: 2, total: 2 } }), {}, progress(0), 'Progress: 2/2, Sign-off due: Controller: close it'],
   ['rows left to build', () => shape(N, { pr: { number: PR, state: 'MERGED', head: SHA }, rows: { ticked: 1, total: 3 } }), {}, 'NEXT UP', 'Progress: 1/3, Merged; 2 of 3 rows left to build'],
   ['on hold', () => shape(N, { lifecycle: 'HOLD' }), {}, 'ON HOLD', 'On hold'],
@@ -127,23 +128,23 @@ const BREAKS = [
   ['a live job with no lane is still said', 'two returned plans', () => slice(shape(N, { gate: gate('G0', 'SUBMITTED') }), 'more', 'G0', 'SUBMITTED'), {}, "G0 returned, controller's step"],
   ['a live job with no lane is still said', 'a plan that asks the owner, beside a build', () => slice(shape(N, { gate: gate('G1') }), 'plan', 'G0', 'WAITING_OWNER'), {}, 'new build - G1; G0, then Owner: decision'],
   ['what the whole task waits on is still said', 'an owner test owed beside a merge due', () => shape(N, { pr: open(), review: review('PASSED'), uat: { state: 'PENDING', at_head: SHA }, agent: { state: 'PASSED', at_head: SHA, evidence: 'evidence/uat/RUN.md' } }), {}, `PR #${PR} - merge due; Owner: UAT on PR #${PR} owed`],
-  ['what the whole task waits on is still said', 'a met blocker still listed', () => shape(N, { pr: open(), blockers: [WAIT] }), { unblocked: new Set([N]) }, `PR #${PR} - checks or review; Ready: task #701 met`],
-  ['what the whole task waits on is still said', 'a free-text note beside a wait on its own pull request', () => shape(N, { pr: open(), blockers: [`pr #${PR}: its review runs`, 'the host is being rebuilt'] }), {}, `PR #${PR} - checks or review; Note: the host is being rebuilt`],
+  ['what the whole task waits on is still said', 'a met blocker still listed', () => shape(N, { pr: open(), blockers: [WAIT] }), { unblocked: new Set([N]) }, `PR #${PR} - waits for its review; Ready: task #701 met`],
+  ['what the whole task waits on is still said', 'a free-text note beside a wait on its own pull request', () => shape(N, { pr: open(), blockers: [`pr #${PR}: its review runs`, 'the host is being rebuilt'] }), {}, `PR #${PR} - waits for its review; Note: the host is being rebuilt`],
   ['what the whole task waits on is still said', 'a note alone beside a build whose chat closed', () => shape(N, { gate: gate('G1', 'ACTIVE', { session: 'closed' }), pr: open(), blockers: ['the host is being rebuilt'] }), {}, `PR #${PR} - G1, chat closed; Note: the host is being rebuilt (replace with a readable blocker)`],
-  ['a fix only where one was sent back', 'a new build beside a pull request whose review failed', () => two('G1', 'ACTIVE', { review: review('NOT_PASSED') }), {}, `new build - G1 / PR #${PR} - G1 fix due`],
-  ['a fix only where one was sent back', 'a build whose fix record is of an older assignment', () => change(shape(N, { gate: gate('G1'), pr: open() }), doc => { doc.private.fix_round = { assignment: 'g1-700-old', pr: PR }; }), {}, `new build - G1 / PR #${PR} - checks or review`],
-  ['a fix only where one was sent back', 'a second pull request, the first one\'s review failed', () => fixing(shape(N, { gate: gate('G1'), pr: open(), prs: [{ number: PR, state: 'OPEN', merge_sha: null }, { number: 7001, state: 'OPEN', merge_sha: null }], review: review('NOT_PASSED') }), 7001), {}, `PR #7001 - G1 fix / PR #${PR} - G1 fix due`],
+  ['a fix only where one was sent back', 'a new build beside a pull request whose review failed', () => two('G1', 'ACTIVE', { review: review('NOT_PASSED') }), {}, `new build - G1 / PR #${PR} - G1 fix due (no lane)`],
+  ['a fix only where one was sent back', 'a build whose fix record is of an older assignment', () => change(shape(N, { gate: gate('G1'), pr: open() }), doc => { doc.private.fix_round = { assignment: 'g1-700-old', pr: PR }; }), {}, `new build - G1 / PR #${PR} - waits for its review (no lane)`],
+  ['a fix only where one was sent back', 'a second pull request, the first one\'s review failed', () => fixing(shape(N, { gate: gate('G1'), pr: open(), prs: [{ number: PR, state: 'OPEN', merge_sha: null }, { number: 7001, state: 'OPEN', merge_sha: null }], review: review('NOT_PASSED') }), 7001), {}, `PR #7001 - G1 fix / PR #${PR} - G1 fix due (no lane)`],
   ['a fix only where one was sent back', 'a review of a fixed pull request', () => shape(N, { gate: gate('G2'), pr: open({ head: OLD }), review: review('NOT_PASSED') }), {}, `PR #${PR} - G2`],
-  ['a wait on its own pull request is the lane\'s step', 'a wait for a build slot beside it', () => shape(N, { pr: open(), blockers: [`pr #${PR}: its review runs`, 'build slots are full'] }), {}, `PR #${PR} - checks or review; Lane wait: build slots are full`],
+  ['a wait on its own pull request is the lane\'s step', 'a wait for a build slot beside it', () => shape(N, { pr: open(), blockers: [`pr #${PR}: its review runs`, 'build slots are full'] }), {}, `PR #${PR} - waits for its review; Lane wait: build slots are full`],
   ['a wait on its own pull request is the lane\'s step', 'a wait on another task\'s one beside it, a build at work', () => shape(N, { pr: open(), gate: gate('G1'), blockers: [`pr #${PR}: its review runs`, 'pr #7100: its reader lands first'] }), {}, `PR #${PR} - G1; then waits on pr #${PR}: its review runs; pr #7100: its reader lands first`],
-  ['a wait on its own pull request is the lane\'s step', 'waits on two of its own, the second only listed', () => shape(N, { pr: open(), prs: [{ number: PR, state: 'OPEN', merge_sha: null }, { number: 7001, state: 'OPEN', merge_sha: null }], blockers: [`pr #${PR}: its review runs`, 'pr #7001: its review runs'] }), {}, `PR #${PR} - checks or review; Own PR: pr #7001: its review runs`],
+  ['a wait on its own pull request is the lane\'s step', 'waits on two of its own, the second only listed', () => shape(N, { pr: open(), prs: [{ number: PR, state: 'OPEN', merge_sha: null }, { number: 7001, state: 'OPEN', merge_sha: null }], blockers: [`pr #${PR}: its review runs`, 'pr #7001: its review runs'] }), {}, `PR #${PR} - waits for its review; Own PR: pr #7001: its review runs`],
   ['a wait on its own pull request is the lane\'s step', 'its merge is due', () => shape(N, { pr: open(), review: review('PASSED'), blockers: [`pr #${PR}: its review runs`] }), {}, `PR #${PR} - merge due`],
   ['the clock alone only on the same day', 'just after midnight in Singapore', () => shape(N, { gate: gate('G1') }), { sign: 20 }, 'new build - G1, quiet since 01:00'],
   ['the clock alone only on the same day', 'just before midnight in Singapore, the same day in UTC', () => shape(N, { gate: gate('G1') }), { sign: 22 }, 'new build - G1, quiet since 1 Dec 23:00'],
   ['the clock alone only on the same day', 'the same clock time a day before', () => shape(N, { gate: gate('G1') }), { sign: 24 }, 'new build - G1, quiet since 1 Dec 21:00'],
   ['the clock alone only on the same day', 'a limit that resets tomorrow', () => stopped({ why: 'limit', until: iso(T0 + 16 * HOUR) }), { sign: 7 }, 'new build - G1, stopped at a usage limit until 3 Dec 13:00'],
   ['one wait is said once', 'a returned plan in a second slice beside a merge due, the owner\'s test waits', () => two('G0', 'SUBMITTED', { review: review('PASSED'), blockers: [TEST] }), {}, `PR #${PR} - merge due; the owner test waits on task #701; G0 returned, controller's step`],
-  ['one wait is said once', 'a plan that asks the owner beside it', () => two('G0', 'WAITING_OWNER', { review: review('PASSED'), blockers: [TEST] }), {}, `PR #${PR} - merge due; the owner test waits on task #701; G0, then Owner: decision`],
+  ['one wait is said once', 'a plan that asks the owner beside it', () => two('G0', 'WAITING_OWNER', { review: review('PASSED'), blockers: [TEST] }), {}, `PR #${PR} - merge due; the owner test waits on task #701; Owner: decision`],
   ['one wait is said once', 'a returned plan alone', () => shape(N, { gate: gate('G0', 'SUBMITTED'), blockers: [TEST] }), {}, "G0 returned, controller's step; the owner test waits on task #701"],
   ['one wait is said once', 'a build at work in a second slice, the first one\'s chat closed', () => slice(shape(N, { gate: gate('G0', 'ACTIVE', { session: 'closed' }), blockers: [TEST] }), 'answers', 'G1'), {}, 'new build - G1; the owner test waits on task #701; G0 active, session closed'],
   ['one wait is said once', 'a wait for a release beside the one for a task', () => two('G0', 'SUBMITTED', { review: review('PASSED'), blockers: [TEST, 'toolkit 99.0.0 holds the owner test: the fix ships there'] }), {}, `PR #${PR} - merge due; the owner test waits on task #701; the owner test waits on toolkit 99.0.0; G0 returned, controller's step`],
@@ -158,11 +159,11 @@ const BREAKS = [
   ['a fix is due until a builder is on it', 'the failed review\'s chat is quiet', () => failed(), { sign: 6 }, `PR #${PR} - G1 fix due; quiet since 15:00`],
   ['a fix is due until a builder is on it', 'the same chat reviews the next head', () => failed({ pr: open({ head: OLD }) }), {}, `PR #${PR} - G2`],
   ['a fix is due until a builder is on it', 'another review of the same head started after it', () => change(failed(), doc => { doc.gate.returns[0].assignment = 'g2-700-first'; }), {}, `PR #${PR} - G2`],
-  ['a fix is due until a builder is on it', 'a new build beside it', () => slice(failed(), 'answers', 'G1'), {}, `new build - G1 / PR #${PR} - G1 fix due`],
+  ['a fix is due until a builder is on it', 'a new build beside it', () => slice(failed(), 'answers', 'G1'), {}, `new build - G1 / PR #${PR} - G1 fix due (no lane)`],
   ['a fix is due until a builder is on it', 'the builder is on it', () => fixing(shape(N, { gate: gate('G1'), pr: open(), review: review('NOT_PASSED') })), {}, `PR #${PR} - G1 fix`],
   ['a returned gate only where no step is known', 'its checks failed after it returned', () => shape(N, { gate: gate('G1', 'SUBMITTED'), pr: open({ checks: checks('RED') }) }), {}, `PR #${PR} - G1 fix due, checks failed`],
   ['a returned gate only where no step is known', 'its checks still run after it returned', () => shape(N, { gate: gate('G1', 'SUBMITTED'), pr: open({ checks: checks('PENDING') }) }), {}, `PR #${PR} - checks running`],
   ['a returned gate only where no step is known', 'its review could not be read', () => shape(N, { gate: gate('G2', 'SUBMITTED'), pr: open(), review: review('PASSED') }), { verdictsUnread: true }, `PR #${PR} - merge or fix due, review not read`],
-  ['a returned gate only where no step is known', 'another slice returned, this one\'s pull request has no step', () => two('G1', 'ACTIVE'), {}, `new build - G1 / PR #${PR} - checks or review`],
+  ['a returned gate only where no step is known', 'another slice returned, this one\'s pull request has no step', () => two('G1', 'ACTIVE'), {}, `new build - G1 / PR #${PR} - waits for its review (no lane)`],
 ];
 for (const [place, input, task, facts, says] of BREAKS) test(`breaks (row 367): ${place}: ${input}`, () => assert.equal(page(task(), facts)[1], says));

@@ -213,7 +213,7 @@ class KeepThis {
       try { live = this.#settings.liveLanes({ repositoryId: state.repository_id, repository }); } catch { live = null; }
       const parts = [`${lanes.in_use} in use${positive(live) ? ` of ${live} live` : ''}`];
       if (Array.isArray(lanes.held) && lanes.held.length) parts.push(`started tasks with rows left ${listed(lanes.held.map(issue => `#${issue}`))}`);
-      if (lanes.picks.length) parts.push(`next picks ${listed(lanes.picks.map(pick => `#${pick.issue}${positive(pick.pr) ? ` (PR #${pick.pr})` : ''}`))}`);
+      if (lanes.picks.length) parts.push(`next picks ${listed(lanes.picks.map(pick => `#${pick.issue}${positive(pick.pr) ? ` (${pick.group === 0 ? 'land ' : ''}PR #${pick.pr})` : ''}`))}`);
       items.push({ rank: 4, order: 20, text: `- Lanes: ${parts.join('; ')}.` });
     }
     if (Array.isArray(cache.owner_steps) && cache.owner_steps.length) {

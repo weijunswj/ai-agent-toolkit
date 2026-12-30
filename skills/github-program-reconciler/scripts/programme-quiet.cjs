@@ -40,7 +40,7 @@ function chatStopped(open, { last, now, time, short }) {
   return { text: text(stopped, time), brief: brief(stopped, short), chore };
 }
 
-// The band with `quiet since <time>` at its reason's end when an IN PROGRESS row had no work for QUIET_HOURS (#1808 row 259),
+// The band with `quiet since <time>` at its reason's end when a row that is not held had no work for QUIET_HOURS (#1808 row 259),
 // whatever its next step: a merge or fix due, a returned gate, a closed session, the close. The time is the newest of `signs`, its last
 // work. `live` is what is at work on each of its jobs (jobWork), `prs` their pull requests. A task whose session is at work or stopped at a limit,
 // for the owner or for its go-ahead, one that waits on the owner, one whose pull request's checks still run at its head, and a

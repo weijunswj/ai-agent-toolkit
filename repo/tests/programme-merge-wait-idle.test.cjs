@@ -101,22 +101,22 @@ function fixture({ live = 3, tier = 'RISKY', files = ['skills/example/scripts/a.
   return fx;
 }
 
-// A live lane is one pull request's cycle (#1808 row 180, INT-TK1808-10): #6, whose PR waits only for the owner's
-// merge card, still holds its lane beside the three gates at work.
-test('S2b.1 a RISKY ready PR waits for the owner with 3 gates at work: the sweep names only the stacked task, its PR holds its lane, and the free-lane pick is the next unblocked queued task', () => {
+// A lane is held only by work that moves (INT-TK1808-31): #6, whose PR waits only for the owner's merge card, holds none
+// beside the three gates at work.
+test('S2b.1 a RISKY ready PR waits for the owner with 3 gates at work: the sweep names only the stacked task, its PR holds no lane, and the free-lane pick is the next unblocked queued task', () => {
   const fx = fixture();
   fx.pass();
   assert.deepEqual(fx.open('MERGE_WAIT_IDLE'), [10], 'the sweep counts no lanes');
-  assert.deepEqual(fx.lanes(), { inUse: 4, next: 1, fresh: 9 });
+  assert.deepEqual(fx.lanes(), { inUse: 3, next: 1, fresh: 9 });
   assert.ok(state.netCallout(fx.parent().attention, START).entries.some(row => row.code === 'MERGE_WAIT_IDLE'), 'called out at once');
   assert.equal(state.FINDING_CODES.MERGE_WAIT_IDLE.ack_max_hours, 24, 'a deliberate pause may be acknowledged');
 });
 
-test('S2b.2 five gates at work take five lanes, and the task whose PR waits for the owner holds a sixth', () => {
+test('S2b.2 five gates at work take five lanes, and the task whose PR waits for the owner holds none', () => {
   const fx = fixture({ live: 5 });
   fx.pass();
   assert.deepEqual(fx.open('MERGE_WAIT_IDLE'), [10], 'only the stacked dependent is named');
-  assert.equal(fx.lanes().inUse, 6);
+  assert.equal(fx.lanes().inUse, 5);
 });
 
 test('S2b.3 free lanes and queued work but no ready PR waiting for the owner: not this cause, nothing named', () => {
@@ -149,12 +149,12 @@ test('S2b.6 the sweep reads no controller settings: a store copy changes nothing
   assert.equal(seen.filter(path => String(path).includes('controller-settings')).length, 0);
 });
 
-test('S2b.8 the controller rules say a pending owner merge keeps its lane and dependants stack on its branch', () => {
+test('S2b.8 the controller rules say a pending owner merge holds no lane and dependants stack on its branch', () => {
   const fs = require('node:fs');
   const path = require('node:path');
   const read = rel => fs.readFileSync(path.join(__dirname, '..', '..', rel), 'utf8');
   assert.match(read('repo/controller/principles.md'), /^- \*\*Finish fast:\*\* lanes never idle; merge trains never wait\.$/m);
-  assert.match(read('repo/controller/roles-and-routes.md'), /A pending owner merge keeps its lane; dependants stack on its branch, then retarget\./);
+  assert.match(read('repo/controller/roles-and-routes.md'), /A pending owner merge holds no lane; dependants stack on its branch, then retarget\./);
   // Row 12 (INT-TK421-1452): a builder and its reviewer are one lane. Since one gate chat per job (owner,
   // 4 Dec 2026), the parked reviewer is a spare for one review round, not one reviewer per builder or lane.
   assert.match(read('repo/controller/roles-and-routes.md'), /G2 begins after builder readiness; owner UAT follows the merge \(gate rules\)\. A parked G2 is a spare for one review round \(host contract\); it and its builder are one lane\./);
@@ -173,11 +173,11 @@ test('S2b.7 a ready NORMAL PR the controller merges itself (task auto-merge on, 
 
 // #1430 row 12 (INT-TK421-1452, correcting M3): when the controller starts a G1 builder it also starts
 // that task's G2 reviewer, parked until READY, which takes no lane. Red on eb266ce: the two were two lanes,
-// so 4 tasks read as no lane free. Since #1808 row 180 #7's open pull request is its one cycle, and #6's waiting one another.
-test('row 12 a parked reviewer takes no lane beside its builder: 3 builders, #7\'s pull request and #6\'s, 5 lanes', () => {
+// so 4 tasks read as no lane free. #7's open pull request is its one cycle, and #6's waiting one holds no lane.
+test('row 12 a parked reviewer takes no lane beside its builder: 3 builders and #7\'s pull request, 4 lanes', () => {
   const fx = fixture({ reviewed: true });
   fx.pass();
-  assert.deepEqual(fx.lanes(), { inUse: 5, next: 1, fresh: 9 });
+  assert.deepEqual(fx.lanes(), { inUse: 4, next: 1, fresh: 9 });
 });
 
 // G2 round 1 L8: a PR's tier is the higher of its verdict's and its files' (the repository's risk-tier
@@ -236,13 +236,13 @@ test('a train waits for the owner by its members\' own tiers, not by its body\'s
 test('a finished task\'s leftover gate takes no lane, so a free lane is named; a task whose gate is quiet for two days counts until the controller confirms it', () => {
   const full = fixture({ live: 5 });
   full.pass();
-  assert.equal(full.lanes().inUse, 6, 'control: five gates at work and #6\'s waiting pull request');
+  assert.equal(full.lanes().inUse, 5, 'control: five gates at work');
   const finished = fixture({ live: 5, finished: [5] });
   finished.pass();
-  assert.deepEqual(finished.lanes(), { inUse: 5, next: 1, fresh: 9 });
+  assert.deepEqual(finished.lanes(), { inUse: 4, next: 1, fresh: 9 });
   const quiet = fixture({ live: 5, quiet: [4, 5] });
   quiet.pass();
-  assert.deepEqual(quiet.lanes(), { inUse: 6, next: 1, fresh: 9 }, 'the quiet gates still count');
+  assert.deepEqual(quiet.lanes(), { inUse: 5, next: 1, fresh: 9 }, 'the quiet gates still count');
   assert.deepEqual(quiet.chores(), { items: [{ issue: 4, kind: 'quiet' }, { issue: 5, kind: 'quiet' }], count: 2 }, 'confirming them is the controller\'s to-do');
 });
 
@@ -272,10 +272,9 @@ test('the free-lane pick takes a task at work first for another slice, and skips
 });
 
 // A G1 that returned with its session open is the controller's step (INT-TK421-1529, #1467 S6), and a task
-// whose PR passed review at its head is a merge due, never the free-lane pick. The returned gate's task has no
-// pull request, so it takes no lane; the merge due's pull request holds its lane until it merges (#1808 row 180).
-// Red on the S4 head: the pick named the merge due before the queued task.
-test('red-first: a returned gate\'s task with no pull request takes no lane and a merge due is never the free-lane pick; both are listed as the controller\'s to-do', () => {
+// whose PR passed review at its head is a merge due: the first the free lane goes to, though it holds none itself
+// (INT-TK1808-31). The gate returned minutes ago holds its lane until its next step is due.
+test('red-first: a gate just returned keeps its lane and a merge due holds none and is the free-lane pick; both are listed as the controller\'s to-do', () => {
   const fx = fixture({ live: 5 });
   const doc = fx.store.read('child', 3).doc;
   fx.store.mutate('child', 3, { writer: controller, parentDoc: fx.parent(), change: () => ({ ...doc, gate: { ...doc.gate, state: 'SUBMITTED' } }) });
@@ -284,7 +283,7 @@ test('red-first: a returned gate\'s task with no pull request takes no lane and 
   fx.github.addPr(90, { head: sha('9'), contexts: GREEN, branch: 'toolkit/9-work', body: 'Change.\n\nRefs #9', files: ['src/b.js'], createdAt: iso(START - 3600000) });
   fx.pass();
   assert.deepEqual(fx.open('MERGE_WAIT_IDLE'), [10], 'the sweep names only the stacked task');
-  assert.deepEqual(fx.lanes(), { inUse: 6, next: 1, fresh: null }, 'four builders, and #6\'s and #9\'s pull requests; the returned gate\'s task takes none, and #9 is never the pick');
+  assert.deepEqual(fx.lanes(), { inUse: 5, next: 9, fresh: 9 }, 'four builders and the returned gate; neither #6\'s nor #9\'s pull request, and #9 is landed first');
   assert.deepEqual(fx.chores(), { items: [{ issue: 3, kind: 'returned' }, { issue: 9, kind: 'merge' }], count: 2 });
 });
 
@@ -377,7 +376,7 @@ test('red-first (#1467): the status read draws the same Fix due as the board for
   const task = reader.read({ issues: [9] }).tasks[0];
   assert.equal(task.waiting, 'PR #90 - G1 fix due', 'status draws the same Fix due');
   // The board's last cell is the task's Queue # (the pick order), which the status read does not draw.
-  assert.equal(board.replace(/[^|]*\|$/, ''), `|Issue 9|#9|${task.status} · 1 lane|${task.waiting}|2026-11-30 17:00|`, 'the board line carries the same cells, and the lanes on the task');
+  assert.equal(board.replace(/[^|]*\|$/, ''), `|Issue 9|#9|${task.status}|${task.waiting}|2026-11-30 17:00|`, 'the board line carries the same cells');
 });
 
 // #1467 (seen 4 Dec 2026 by the PR 1733 G2): a pass whose G2 verdict read failed cannot tell a merge due

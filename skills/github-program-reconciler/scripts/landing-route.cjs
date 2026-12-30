@@ -4,10 +4,9 @@
 // (INT-TK421-1443 and -1444: if main can merge, merge; if it cannot, make or board a train; if a train
 // fails, split). It is the one home of that rule: the merge-train finder (`toolkit-merge-train.cjs find`)
 // builds its manifest from it, and attention builds its ready-pull-request findings from it. It is also
-// the home of the open-PR cap and land before launch (INT-TK421-1643, INT-TK1467-1: a ready PR holds its
-// own task's next build, and at 9 open task PRs new builds wait): openPrLoad counts the open task work and
-// buildRefusal says why a new G1 build waits, for `programme.cjs assign` and `reopen`; loadReport gives the same answer as
-// the load line `toolkit-merge-train.cjs load` and `find` print. Pure: it reads only what it is
+// the home of land before launch (INT-TK421-1643, INT-TK1467-1): a ready PR holds its own task's next build, and
+// nothing else limits builds but the live lane cap (INT-TK1808-6). buildRefusal says why a new G1 build waits, for
+// `programme.cjs assign` and `reopen`, and readyReport the same for every task at once. Pure: it reads only what it is
 // given, and it never reads GitHub.
 //
 // The rule, by main's state:
@@ -67,15 +66,8 @@ const { OwnAccount } = require('./own-account.cjs');
 const ROUTES = Object.freeze(['NONE', 'LAND_ALONE', 'TRAIN_NEW', 'JOIN', 'STACK_ONTO', 'WAIT_FOR']);
 // A train's cap: `toolkit-merge-train.cjs build` refuses a tenth member (INT-TK1467-1).
 const TRAIN_CAP = 9;
-// The open-PR cap: at this much open task work a new G1 build waits (openPrLoad, buildRefusal). It counts
-// G1 and G2 work (an open task PR keeps its slot from build through review and fix rounds until it lands,
-// plus each build with no PR yet); G0 is outside it. It is the second layer of the gate start check, after
-// the lane cap (programme.cjs refuseStart), and never frees or adds a lane. It holds
-// in every repository with Toolkit's GitHub governance on (`programme.cjs assign` and `reopen` run only
-// there), always at 9 (INT-TK1467-1), with no per-repository setting and no override: land pull requests to go on.
-const OPEN_PR_CAP = 9;
 // Branches of automation pull requests, which are never task work. Matched whole, so a task branch that
-// only looks like one still counts: the programme file update (toolkit-governance-proposal.cjs) and the
+// only looks like one is still task work: the programme file update (toolkit-governance-proposal.cjs) and the
 // shard timings refresh (shard-timing-pulls.cjs REFRESH_BRANCH, also a bot's) open from these.
 const AUTOMATION_BRANCHES = Object.freeze([/^toolkit\/programme-update-[0-9a-f]{32}$/, /^toolkit\/shard-timings-[0-9a-f]{7}(?:-[1-9][0-9]*)?$/]);
 
@@ -213,77 +205,7 @@ function landingTurn(comments, account, train, now) {
   return running.length ? { until: running.at(-1)[1].until, yes: running.at(-1)[0] } : null;
 }
 
-// The open task work the open-PR cap counts: every open task pull request (drafts, ones waiting on the
-// owner's merge and ones held on purpose included, stacked ones too), plus each G1 build that no
-// counted pull request claims yet. Never counted: a merge train (this repository's own pull request with
-// the member table; its members count once each), a bot's pull request (dependency updates included),
-// an automation branch (AUTOMATION_BRANCHES), or a fork's head (or one whose head repository is gone).
-// Nor does the work of a task another open task blocks with nobody at work on it (INT-TK421-1759, -1837): `blocked` names each of those tasks, and a
-// pull request whose every task is one of them, or a build on one, is listed in `waits` and counts again once the
-// task is unblocked. A pull request another task shares, or no task owns, counts. The failure it prevents: on 17 Dec
-// 2026 a pull request held a slot for three days while its task waited for another one.
-// Only the task pull requests `account` opened count (one controller per GitHub account, #1934): another
-// account's are listed in `others`, never counted, and a build whose only claiming pull request is
-// another account's still counts as a build with no PR yet. With `account` unknown every task pull
-// request counts and `unread` says why, so the cap never reads lower than it is.
-//   open        the open pull requests: { number, state, branch, author, head_repo, train, tasks }, `tasks` the
-//               tasks each belongs to (none given: no task is known)
-//   blocked     the blocked tasks: [{ issue, on }], `on` the open tasks each waits for (programme-state.cjs blockedTasks)
-//   builds      the live G1 gates: { issue, on, prs } with `on` the pull request it surely works on (buildOf `fix`) or null
-//               and `prs` the build's own open pull requests (ownPrs). Two
-//               slices at build on one task are two builds, and one pull request stands in for only one of them
-//   repository  this repository, owner/name
-//   isBot       whether a pull request author is a bot
-//   account     the controller's own account (own-account.cjs)
-// returns { count, prs, builds, others, waits, unread }: the counted pull request numbers, the task number of each build
-// and the other accounts' task pull request numbers, each ascending, the work left out as [{ pr, issue, on }] (`pr`
-// null for a build with no pull request), and why the account is unknown (or null).
-function openPrLoad({ open = [], builds = [], blocked = [], repository, isBot, account }) {
-  if (!repository || typeof isBot !== 'function') throw new TypeError('openPrLoad needs the repository and a bot test');
-  if (!(account instanceof OwnAccount)) throw new TypeError('openPrLoad needs the controller\'s own account (own-account.cjs)');
-  const here = String(repository).toLowerCase();
-  const taskPr = pr => pr.state === 'OPEN' && Boolean(pr.head_repo) && String(pr.head_repo).toLowerCase() === here && !(pr.train || []).length
-    && !isBot(String(pr.author || '')) && !AUTOMATION_BRANCHES.some(pattern => pattern.test(String(pr.branch || '')));
-  const tasks = open.filter(taskPr);
-  const ours = pr => !account.known || account.opened(pr);
-  const numbers = list => [...new Set(list.map(pr => pr.number))].sort((a, b) => a - b);
-  const waitsOn = new Map(blocked.map(entry => [entry.issue, entry.on]));
-  const held = pr => Boolean(pr.tasks?.length) && pr.tasks.every(issue => waitsOn.has(issue));
-  const prs = numbers(tasks.filter(pr => ours(pr) && !held(pr)));
-  const left = tasks.filter(pr => ours(pr) && held(pr)).sort((a, b) => a.number - b.number);
-  const claimed = new Set([...prs, ...left.map(pr => pr.number)]);
-  const alone = buildsAlone(builds, claimed);
-  const waiting = alone.filter(issue => !waitsOn.has(issue));
-  const waits = [...left.flatMap(pr => pr.tasks.map(issue => ({ pr: pr.number, issue, on: waitsOn.get(issue) }))),
-    ...alone.filter(issue => waitsOn.has(issue)).map(issue => ({ pr: null, issue, on: waitsOn.get(issue) }))];
-  return { count: prs.length + waiting.length, prs, builds: waiting, others: numbers(tasks.filter(pr => !ours(pr))), waits, unread: account.known ? null : account.reason };
-}
-
-// The task number of each build no counted pull request (`claimed`) stands in for, ascending: each pull request
-// stands in for one build at most, whichever tasks it names, matched so that as many builds as can be have one. Those a
-// build surely works on stand in for every such build and no other: a fix round and the builder it helps are on one.
-function buildsAlone(builds, claimed) {
-  const taken = new Map();
-  const sure = build => claimed.has(build.on);
-  const theirs = new Set(builds.filter(sure).map(build => build.on));
-  const place = (build, seen) => (build.prs || []).filter(number => claimed.has(number) && !theirs.has(number)).some(number => {
-    if (seen.has(number)) return false;
-    seen.add(number);
-    if (taken.has(number) && !place(taken.get(number), seen)) return false;
-    taken.set(number, build);
-    return true;
-  });
-  return builds.filter(build => !sure(build) && !place(build, new Set())).map(build => build.issue).sort((a, b) => a - b);
-}
-
-// The work openPrLoad left out (its `waits`), in words: '' for none.
-function waitsNote(load) {
-  const list = numbers => numbers.map(number => `#${number}`).join(', ');
-  const parts = (load.waits || []).map(entry => `${entry.pr === null ? 'the build' : `PR #${entry.pr}`} on #${entry.issue}, which waits for ${list(entry.on)}`);
-  return parts.length ? `; not counted while another task blocks it: ${parts.join('; ')}` : '';
-}
-
-// The build that live G1 assignment of task `issue`'s document is, for the count above: { issue, pr, since, fix, others }.
+// The build that live G1 assignment of task `issue`'s document is: { issue, pr, since, fix, others }.
 // `doc` is the document as that build's job sees it (programme-jobs.cjs view).
 // `pr` is the pull request the task tracks (or null), `since` when the build was handed out (null when the
 // document does not say) and `fix` the open pull request it surely works on, or null: its fix round's (fixRound), else the one it returned on (`made`). A
@@ -313,50 +235,26 @@ const fixRoundValid = value => Boolean(value) && Object.keys(value).sort().join(
 // The numbers of `build`'s (buildOf) own pull requests among `prs`, the open ones that claim or track its
 // task: the one it surely works on (`fix`), and each opened since the build was handed out. An older one is
 // another build's, as is one another builder made (`others`), so neither stands in for this one. The failure this prevents: on 17 Dec 2026 two builds
-// with no pull request yet were left out of the count because their tasks had other pull requests open, so a
-// slot that was taken read as free. Where either time is unknown the pull request stands in.
+// with no pull request yet were taken for the other pull requests open on their tasks. Where either time is unknown the pull request stands in.
 function ownPrs(build, prs) {
   const made = pr => (build.others || []).includes(pr.number);
   return prs.filter(pr => pr.number === build.fix || (!made(pr) && (!build.since || !pr.created_at || Date.parse(pr.created_at) >= Date.parse(build.since)))).map(pr => pr.number);
 }
 
-// The load line's read-only part about other accounts (openPrLoad's `others` and `unread`): the other
-// accounts' open task pull requests, named and left alone, or why every one counts. '' for neither.
-function accountsNote(load) {
-  const others = Array.isArray(load.others) ? load.others : [];
-  if (load.unread) return `; your GitHub login could not be read (${load.unread}), so every open task PR counts, whoever opened it`;
-  return others.length ? `; other accounts' open PRs ${others.map(number => `#${number}`).join(', ')} ${others.length === 1 ? 'is' : 'are'} left alone and not counted` : '';
-}
-
-// Why a new G1 build on task `issue` may not start now, or null when it may: a ready pull request of that
-// same task waits to land (LAND_FIRST), or the open task work is at the cap (OPEN_PR_CAP). A ready PR holds
-// only its own task's next build (INT-TK1467-1): a build on another task starts beside it, and the cap still
-// counts all task work. The failure this prevents: on 11 Dec 2026 two ready PRs held every new build on
-// unrelated tasks. `load` is openPrLoad's; `ready` the ready pull requests left waiting: { number, head,
-// tasks, ejected? } with `tasks` the tasks each belongs to (programme-state.cjs readyTasks) and `ejected` { train,
-// reason } on one an open train ejected at that head, whose step is ejectedWhy's, since find skips it; `skipped` the
-// tasks whose G1 gate is still live though the task is finished, which count as nothing; `interruptStep`
-// the runnable interrupt command the caller builds (programmeCommand), which clears a counted build that
-// is no longer running; `findStep` the caller's merge train find, args => command (findCommand). The message
-// names the count, what counts, what is left out and what to land, that step when a build is counted, and that
-// fix rounds, G2 and G0 need no room under it (the lane cap still holds them).
-function buildRefusal({ issue, load, ready = [], skipped = [], interruptStep = null, findStep = null, cap = OPEN_PR_CAP }) {
+// Why a new G1 build on task `issue` may not start now, or null when it may: a ready pull request of that same task
+// waits to land (LAND_FIRST). It holds only its own task's next build (INT-TK1467-1): a build on another task starts
+// beside it. The failure this prevents: on 11 Dec 2026 two ready PRs held every new build on unrelated tasks.
+// `ready` are the ready pull requests left waiting: { number, head, tasks, ejected? } with `tasks` the tasks each
+// belongs to (programme-state.cjs readyTasks) and `ejected` { train, reason } on one an open train ejected at that
+// head, whose step is ejectedWhy's, since find skips it; `findStep` the caller's merge train find, args => command
+// (findCommand).
+function buildRefusal({ issue, ready = [], findStep = null }) {
   if (!Number.isSafeInteger(issue) || issue < 1) throw new TypeError('buildRefusal needs the task the build is for');
   const own = holding(ready, issue);
-  const over = atCap(load, cap);
-  if (!own.length && !over) return null;
+  if (!own.length) return null;
   needsFind(findStep);
-  const list = numbers => numbers.map(number => `#${number}`).join(', ');
-  const counted = [load.prs.length ? `PRs ${list(load.prs)}` : 'no PRs', ...(load.builds.length ? [`builds with no PR yet on ${list(load.builds)}`] : [])].join('; ');
-  const left = `${skipped.length ? `; not counted: G1 gates left live on finished tasks ${list(skipped)}` : ''}${waitsNote(load)}`;
-  const work = `Open task work is ${load.count} of ${cap} (${counted}${left}${accountsNote(load)})`;
-  const clear = load.builds.length && interruptStep ? ` A counted build that is no longer running is cleared with \`${interruptStep}\`.` : '';
-  const rest = 'A fix round, main merge or CI fix on an open PR starts with --for-pr <n>; a G2 reviews work its PR already counts, and G0 is outside this cap, though every start still needs a free lane. Nothing was written.';
-  if (own.length) {
-    const land = own.map(entry => `#${entry.number}${entry.head ? ` at ${String(entry.head).slice(0, 7)}` : ''} (${entry.ejected ? ejectedWhy(entry.ejected.train, entry.head, entry.ejected.reason) : `\`${findStep(`--pr ${entry.number}`)}\``})`).join(', ');
-    return { code: 'LAND_FIRST', message: `G1 build not assigned: a ready PR holds its own task's next build, and #${issue}'s ${list(own.map(entry => entry.number))} ${own.length === 1 ? 'waits' : 'wait'} to land: ${land}. Builds on other tasks may start beside it. ${work}${over ? ', at the cap, so new builds also wait for that to drop' : ''}. ${rest}` };
-  }
-  return { code: 'OPEN_PR_CAP', message: `G1 build not assigned: ${work.charAt(0).toLowerCase()}${work.slice(1)}, at the cap, so new builds wait until it drops below ${cap}. Land or close open PRs first (\`${findStep('')}\` names the ready ones).${clear} ${rest}` };
+  const land = own.map(entry => `#${entry.number}${entry.head ? ` at ${String(entry.head).slice(0, 7)}` : ''} (${entry.ejected ? ejectedWhy(entry.ejected.train, entry.head, entry.ejected.reason) : `\`${findStep(`--pr ${entry.number}`)}\``})`).join(', ');
+  return { code: 'LAND_FIRST', message: `G1 build not assigned: a ready PR holds its own task's next build, and #${issue}'s ${own.map(entry => `#${entry.number}`).join(', ')} ${own.length === 1 ? 'waits' : 'wait'} to land: ${land}. Builds on other tasks may start beside it. A fix round, main merge or CI fix on an open PR starts with --for-pr <n>. Nothing was written.` };
 }
 
 // The ready pull requests that hold task `issue`'s next build: the ones that belong to it. Each entry must
@@ -369,37 +267,24 @@ function needsTasks(ready) {
 
 // A printed find step must be the installed copy's command (toolkit-landing-commands.cjs train), never a
 // checkout's repo/scripts path, which exists only in the Toolkit repository: the caller passes it in.
-function needsFind(findStep) { if (typeof findStep !== 'function') throw new TypeError('findStep (args => the installed merge train find) is required to name a ready PR or the cap'); }
+function needsFind(findStep) { if (typeof findStep !== 'function') throw new TypeError('findStep (args => the installed merge train find) is required to name a ready PR'); }
 
-// Whether the open task work is at the cap: buildRefusal and loadReport both ask here, so the refusal at
-// assign and the load line can never disagree.
-function atCap(load, cap = OPEN_PR_CAP) { return load.count >= cap; }
-
-// The load line and the ready steps the merge train's `load` and `find` print and the controller check's
-// `landing` row shows, from the same read assign makes (openPrLoad, the ready PRs, the skipped tasks):
-// { count, cap, prs, builds, others, waits, skipped, ready, held, wait, line, steps }. `wait` is true exactly when
-// buildRefusal would refuse a build on a task with no ready PR (the cap); `held` the tasks whose own ready PR
-// holds their next build, which buildRefusal refuses as well. The line names every ready PR with its tasks,
-// and each gets its `find --pr` step from `findStep` (as buildRefusal's), as the refusal names it; one an open
-// train ejected is named apart, with ejectedWhy for its step.
-function loadReport({ load, ready = [], skipped = [], findStep = null, cap = OPEN_PR_CAP }) {
+// The ready pull requests and their steps, as the merge train's `ready` prints them and the controller check's
+// `landing` row shows them, from the same read assign makes: { ready, held, line, steps }. `held` are the tasks
+// whose own ready PR holds their next build, which buildRefusal refuses. The line names every ready PR with its
+// tasks, so a reader that shows only the line (the controller check's compact output keeps three detail lines) still
+// names every one, and each gets its `find --pr` step from `findStep`, as the refusal names it; one an open train
+// ejected is named apart, with ejectedWhy for its step.
+function readyReport({ ready = [], findStep = null }) {
   if (ready.length) needsFind(findStep);
   const list = numbers => numbers.map(number => `#${number}`).join(', ');
-  const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
-  const over = atCap(load, cap);
   const held = [...new Set(needsTasks(ready).flatMap(entry => entry.tasks))].sort((a, b) => a - b);
-  // The ready PRs are named in the line itself, so a reader that shows only the line (the controller
-  // check's compact output keeps three detail lines) still names every one.
   const owners = entry => (entry.tasks.length ? `task${entry.tasks.length === 1 ? '' : 's'} ${list(entry.tasks)}` : 'no task');
-  const waiting = (entries, word, name, wait) => (entries.length ? `; ${plural(entries.length, word)} ${entries.map(name).join(', ')} ${entries.length === 1 ? 'waits' : 'wait'} ${wait}, holding only ${entries.length === 1 ? 'its' : 'their'} own task's next build` : '');
-  const landing = waiting(ready.filter(entry => !entry.ejected), 'ready PR', entry => `#${entry.number} (${owners(entry)})`, 'to land first')
-    + waiting(ready.filter(entry => entry.ejected), 'ejected PR', entry => `#${entry.number} (${owners(entry)}; ${ejectedWhy(entry.ejected.train, entry.head, entry.ejected.reason)})`, 'for that');
-  const counted = [`${plural(load.prs.length, 'PR')}${load.prs.length ? ` ${list(load.prs)}` : ''}`,
-    `${plural(load.builds.length, 'build')} with no PR yet${load.builds.length ? ` on ${list(load.builds)}` : ''}`].join(', ');
-  const left = `${skipped.length ? `; not counted: G1 gates left live on finished tasks ${list(skipped)}` : ''}${waitsNote(load)}`;
-  const line = `Open task work: ${load.count} of ${cap} (${counted}${left}); ${over ? `new builds wait (at the cap, until it drops below ${cap})` : 'new builds may start'}${landing}${accountsNote(load)}`;
+  const waiting = (entries, word, name, wait) => (entries.length ? [`${entries.length} ${word}${entries.length === 1 ? '' : 's'} ${entries.map(name).join(', ')} ${entries.length === 1 ? 'waits' : 'wait'} ${wait}, holding only ${entries.length === 1 ? 'its' : 'their'} own task's next build`] : []);
+  const line = [...waiting(ready.filter(entry => !entry.ejected), 'ready PR', entry => `#${entry.number} (${owners(entry)})`, 'to land first'),
+    ...waiting(ready.filter(entry => entry.ejected), 'ejected PR', entry => `#${entry.number} (${owners(entry)}; ${ejectedWhy(entry.ejected.train, entry.head, entry.ejected.reason)})`, 'for that')].join('; ') || 'no ready PR waits to land';
   const steps = ready.map(entry => `#${entry.number}${entry.head ? ` at ${String(entry.head).slice(0, 7)}` : ''} ${entry.ejected ? `waits: ${ejectedWhy(entry.ejected.train, entry.head, entry.ejected.reason)}` : `is ready to land: ${findStep(`--pr ${entry.number}`)}`}`);
-  return { count: load.count, cap, prs: [...load.prs], builds: [...load.builds], others: [...(load.others || [])], waits: [...(load.waits || [])], skipped: [...skipped], ready: ready.map(entry => ({ number: entry.number, head: entry.head || null, tasks: [...entry.tasks] })), held, wait: over, line, steps };
+  return { ready: ready.map(entry => ({ number: entry.number, head: entry.head || null, tasks: [...entry.tasks] })), held, line, steps };
 }
 
-module.exports = { ROUTES, TRAIN_CAP, OPEN_PR_CAP, AUTOMATION_BRANCHES, atCap, buildOf, buildRefusal, ejectedAt, ejectedWhy, failedBoardings, fixRound, fixRoundValid, landingPlans, landingRoute, landingTurn, landingTurns, loadReport, openPrLoad, ownPrs, stackTip, theirLandings, trainsOfKind, TURN_MINUTES, turnComment, waitsNote };
+module.exports = { ROUTES, TRAIN_CAP, AUTOMATION_BRANCHES, buildOf, buildRefusal, ejectedAt, ejectedWhy, failedBoardings, fixRound, fixRoundValid, landingPlans, landingRoute, landingTurn, landingTurns, ownPrs, readyReport, stackTip, theirLandings, trainsOfKind, TURN_MINUTES, turnComment };

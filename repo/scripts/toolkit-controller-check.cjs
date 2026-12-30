@@ -17,10 +17,10 @@
 //   queue-numbers                            where governance is enabled: the live open tasks against
 //                                            their queue numbers (programme.cjs number --check), so a
 //                                            missed sweep never hides a task nobody has placed
-//   landing                                  chat only, where governance is enabled: the open-PR cap's
-//                                            load and every ready PR (toolkit-merge-train.cjs load, the
-//                                            read assign refuses a new build from), so ready PRs land
-//                                            before any new slice starts
+//   landing                                  chat only, where governance is enabled: every ready PR
+//                                            (toolkit-merge-train.cjs ready, the read assign refuses
+//                                            a new build from), so ready PRs land before any new
+//                                            slice of their task starts
 //   owner-lines                              any controller given --owner-lines <file>: the owner's own
 //                                            lines in its instructions or memory, linted against the
 //                                            controller settings (--settings) and, on a Projects host,
@@ -233,16 +233,15 @@ function checkQueueNumbers(run, checkout) {
   return result.status === 0 ? { state: 'ok', lines } : { state: 'attention', lines, command: require('./toolkit-user-state.cjs').programmeCommand('number --check') };
 }
 
-// The open-PR cap's load and the ready PRs (toolkit-merge-train.cjs load, the read assign refuses from):
-// attention while a ready PR waits to land (it holds its own task's next build) or the work is at the cap,
-// with each ready PR's find step; ok otherwise; failed when the read did not finish.
+// The ready PRs (toolkit-merge-train.cjs ready, the read assign refuses from): attention while one waits to land
+// (it holds its own task's next build), with each one's find step; ok otherwise; failed when the read did not finish.
 function checkLanding(run, checkout) {
-  const result = run(SCRIPTS.landing, ['load', '--json'], { cwd: checkout });
+  const result = run(SCRIPTS.landing, ['ready', '--json'], { cwd: checkout });
   let report = null;
   try { report = JSON.parse(result.stdout); } catch { /* reported below */ }
   if (!report || typeof report !== 'object') return { state: 'failed', lines: [why(result)] };
   if (result.status !== 0 || report.ok !== true || typeof report.line !== 'string') return { state: 'failed', lines: [typeof report.error === 'string' ? report.error : why(result)] };
-  if (report.wait === true || (Array.isArray(report.ready) && report.ready.length)) return { state: 'attention', lines: [report.line, ...(Array.isArray(report.steps) ? report.steps : [])], command: 'toolkit-merge-train.cjs load' };
+  if (Array.isArray(report.ready) && report.ready.length) return { state: 'attention', lines: [report.line, ...(Array.isArray(report.steps) ? report.steps : [])], command: 'toolkit-merge-train.cjs ready' };
   return { state: 'ok', lines: [report.line] };
 }
 
