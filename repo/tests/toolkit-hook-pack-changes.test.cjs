@@ -17,6 +17,7 @@ const HOOKS = '.claude-plugin/hooks/hooks.json';
 const CORPUS = 'repo/tests/hook-pack/corpus/small.json';
 const NOTES = 'repo/docs/changelog.d/small.md';
 const CHANGELOG = 'repo/docs/CHANGELOG.md';
+const SCOPE = 'repo/contracts/hooks/hook-scope.json';
 const VERSION = 'repo/contracts/toolkit-local-bridge/version.json';
 const [HOOK, WORDS, READER, TOOL] = ['small-hook', 'small-words', 'small-reader', 'small-tool'].map(name => `repo/scripts/${name}.cjs`);
 
@@ -30,7 +31,7 @@ const BASE = {
   [HOOKS]: json({ hooks: { PreToolUse: [{ matcher: 'Bash', hooks: [{ type: 'command', command: 'node "${CLAUDE_PLUGIN_ROOT}/repo/scripts/small-hook.cjs"' }] }] } }),
   '.claude-plugin/plugin.json': json({ name: 'small', version: '1.0.0' }),
   '.codex-plugin/plugin.json': json({ name: 'small', version: '1.0.0' }),
-  'repo/contracts/hooks/hook-scope.json': json({ schema: 'toolkit-hook-scope/v1', hook_files: { claude: [HOOKS] }, dynamic_requires: [], dynamic_spawns: [], data_reads: [] }),
+  [SCOPE]: json({ schema: 'toolkit-hook-scope/v1', hook_files: { claude: [HOOKS] }, dynamic_requires: [], dynamic_spawns: [], data_reads: [] }),
   [HOOK]: `'use strict';
 const words = require('./small-words.cjs');
 const read = require('./small-reader.cjs');
@@ -75,6 +76,7 @@ fs.writeFileSync(at('.git/info/exclude'), '*\n');
 const base = commit(BASE, 'base');
 const pack = require(at('repo/scripts/toolkit-hook-pack.cjs'));
 const { answersOf } = require(at('repo/scripts/toolkit-hook-pack-changes.cjs'));
+const { explainedRows } = require(at('repo/scripts/toolkit-hook-pack-expectations.cjs'));
 
 // The command's exit code and text for a pull request of `files` on the base, with `body`. Asks that change the same
 // files share one commit.
@@ -104,7 +106,7 @@ test('red-first: a fix in a file a hook loads owes a row or a reason (the shapes
     const { code, text } = await ask('check-expectations', fixed, body);
     assert.equal(code, 1, body);
     assert.match(text, /NO PROOF repo\/scripts\/small-words\.cjs: a hook reaches it \(small-hook\.cjs -> small-words\.cjs\)/);
-    assert.match(text, /<new row id>: small-words\.cjs\n[^\n]*\n {2}none small-words\.cjs: <why no hook answer changed>/);
+    assert.match(text, /<new row id>: small-words\.cjs\n[^\n]*\n {2}none small-words\.cjs: <why: no hook answer changed, or the row or test that shows it where CI runs no new row, such as on Windows>/);
   }
   // PR 2162: several fixes and a proof for one of them.
   const three = { ...withRow, [READER]: `${BASE[READER]}// changed\n` };
@@ -128,10 +130,24 @@ test('red-first: a new row that passes on the base fails, unless its line says w
   const unsaid = await ask('check-new-rows', passes, changes('NEW.beta: small-words.cjs'));
   assert.equal(unsaid.code, 1);
   assert.match(unsaid.text, /NOT PROVED NEW\.gamma on claude: it already passes/);
-  assert.match(unsaid.text, /`<row id>: guard: <what it guards>`/);
+  assert.match(unsaid.text, /put `<row id>: guard: <what it guards>` in place of its line[^\n]*each file it stood for still owes/);
+  assert.match(unsaid.text, /on one host only, split the row: one for that host alone proves the file[^\n]*only on Windows, make the row a guard and name it/);
   const said = await run('check-new-rows', changes('NEW.beta: small-words.cjs', 'NEW.gamma: guard: gamma still runs'));
   assert.equal(said.code, 0, said.text);
   assert.match(said.text, /guard NEW\.gamma: gamma still runs/);
+  // A row named as the proof and as a guard is a guard: whichever line comes first, one of the two commands is red.
+  const alone = { ...fixed, [CORPUS]: corpus([...OLD, row('NEW.gamma', 'gamma', 'allow')]) };
+  const [proof, guard] = ['NEW.gamma: small-words.cjs', 'NEW.gamma: guard: gamma still runs'];
+  assert.equal((await ask('check-new-rows', alone, changes(proof))).code, 1, 'as the proof alone it is run');
+  for (const lines of [[proof, guard], [guard, proof]]) {
+    const both = await run('check-expectations', changes(...lines));
+    assert.equal(both.code, 1, both.text);
+    assert.match(both.text, /NO PROOF repo\/scripts\/small-words\.cjs/);
+    assert.match(both.text, /NOT COUNTED "NEW\.gamma: small-words\.cjs": another line calls its row a guard, which proves no file/);
+  }
+  // The way out the message names: the guard line in place of the first, and a `none` line for the file.
+  const settled = changes(guard, 'none small-words.cjs: it shows only on Windows, where NEW.gamma shows it');
+  for (const command of ['check-expectations', 'check-new-rows']) assert.equal((await run(command, settled)).code, 0, command);
   // A row that was known to fail and now passes is a proof as well.
   git('checkout', '-q', '-f', '-B', 'work', base);
   const known = commit({ [CORPUS]: corpus([...OLD, { ...BETA, status: 'known-bad', lane: 'x', added: '2026-12-30' }]) });
@@ -143,11 +159,12 @@ test('red-first: a new row that passes on the base fails, unless its line says w
 });
 
 test('a merge train is asked for neither, and a body that only shows a train\'s table is no train', async () => {
-  const table = head => `## Merge train\n\n| Member | Reviewed head | Tier | Review |\n|---|---|---|---|\n| #5 | \`${head}\` | RISKY | x |\n`;
+  const table = (head, more = 'x |') => `## Merge train\n\n| Member | Reviewed head | Tier | Review |\n|---|---|---|---|\n| #5 | \`${head}\` | RISKY | ${more}\n`;
+  const board = (head, pr = 5) => git('merge', '-q', '--no-ff', '-m', `Merge train: board #${pr} at ${head.slice(0, 12)}`, head);
   git('checkout', '-q', '-f', '-B', 'member', base);
   const member = commit(withRow, 'member');
   git('checkout', '-q', '-f', '-B', 'work', base);
-  git('merge', '-q', '--no-ff', '-m', 'Merge train', member);
+  board(member);
   for (const command of ['check-expectations', 'check-new-rows']) {
     const { code, text } = await run(command, table(member));
     assert.equal(code, 0, text);
@@ -156,6 +173,22 @@ test('a merge train is asked for neither, and a body that only shows a train\'s 
   for (const head of [base, 'a'.repeat(40)]) assert.equal((await run('check-expectations', table(head))).code, 1, head);
   assert.equal((await run('check-expectations', `${table(member)}| #6 | \`${base}\` | RISKY | x |\n`)).code, 1, 'one member it does not hold');
   assert.equal((await run('check-expectations', '## Merge train\n\nThis fix once was in a train.\n')).code, 1, 'the heading alone');
+  assert.equal((await run('check-expectations', table(member).replace('#5', '#6'))).code, 1, 'boarded under another number');
+  // A carried member has no board commit of its own: its head is inside its carrier's.
+  const carrier = (git('checkout', '-q', '-f', 'member'), commit({ [READER]: `${BASE[READER]}// more\n` }, 'carrier'));
+  const carried = (inside, by = 6) => `${table(inside, `x (carried by #${by}: its head holds #5's) |`)}| #6 | \`${carrier}\` | RISKY | x |\n`;
+  git('checkout', '-q', '-f', '-B', 'work', base);
+  board(carrier, 6);
+  assert.equal((await run('check-expectations', carried(member))).code, 0, 'carried');
+  assert.equal((await run('check-expectations', carried(base))).code, 1, 'a carried head its carrier does not hold');
+  assert.equal((await run('check-expectations', carried(member, 7))).code, 1, 'carried by one that is not aboard');
+  assert.equal((await run('check-expectations', table(member))).code, 1, 'no board commit and no carrier named');
+  // A pull request that lists its own commits, plain or merged by hand, is no train.
+  for (const message of [null, 'Merge train', `Merge train: board #5 at ${'b'.repeat(12)}`]) {
+    git('checkout', '-q', '-f', '-B', 'work', message ? base : member);
+    if (message) git('merge', '-q', '--no-ff', '-m', message, member);
+    for (const command of ['check-expectations', 'check-new-rows']) assert.doesNotMatch((await run(command, table(member))).text, /A merge train: each member/, String(message));
+  }
 });
 
 // The break list of this change: each place that lets a pull request through, met by one that must still be asked.
@@ -164,7 +197,11 @@ test('break list: what must still be asked is asked, and what owes nothing is le
   const twin = { 'repo/scripts/more/small-words.cjs': words(['beta']), [HOOK]: BASE[HOOK].replace("'./small-words.cjs')", "'./small-words.cjs').concat(require('./more/small-words.cjs'))") };
   const bad = { ...BETA, status: 'known-bad', lane: 'x', added: '2026-12-30' };
   const folded = `# Changelog\n\n## 1.0.1\n\n${FIX}\n${BASE[CHANGELOG].slice('# Changelog\n\n'.length)}`;
-  for (const [why, files, body, owed] of [
+  const two = { ...BETA, hosts: ['claude', 'codex'] };
+  const half = { ...two, status: 'known-bad', known_bad_on: ['codex'], lane: 'x', added: '2026-12-30' };
+  const steered = { 'repo/contracts/toolkit-local-bridge/steer.json': json([]), [READER]: `${BASE[READER]}require('node:fs').readFileSync(require('node:path').join(__dirname, '../contracts/toolkit-local-bridge/steer.json'));\n`,
+    [SCOPE]: json({ ...JSON.parse(BASE[SCOPE]), data_reads: [{ file: 'repo/contracts/toolkit-local-bridge/steer.json', readers: [READER], reason: 'x' }] }) };
+  for (const [why, files, body, owed, before] of [
     // The notes that say "Fixed".
     ['a note that fixes nothing', { ...fixed, [NOTES]: '### Changed\n\n- **Small:** x.\n' }, '', []],
     ['no hook file', { [TOOL]: "'use strict';\n// x\n", [NOTES]: FIX }, '', []],
@@ -173,7 +210,16 @@ test('break list: what must still be asked is asked, and what owes nothing is le
     ['a changed changelog that fixes nothing new', { [WORDS]: words(['beta']), [CHANGELOG]: folded.replace('### Fixed', '### Changed') }, '', []],
     ['"Fixed" behind another section', { ...fixed, [NOTES]: `### Changed\n\n- **x:** y.\n\n${FIX}` }, '', ['small-words']],
     ['a second note that fixes something', { [WORDS]: words(['beta']), [NOTES]: '### Changed\n\n- **Small:** x.\n', 'repo/docs/changelog.d/two.md': FIX }, '', ['small-words']],
+    ['a note with a byte-order mark', { ...fixed, [NOTES]: `\uFEFF${FIX}` }, '', ['small-words']],
+    ['a note with a title', { ...fixed, [NOTES]: `\uFEFFTitle: Small\n\n${FIX}` }, '', ['small-words']],
+    ['a note whose name is beyond ASCII', { [WORDS]: words(['beta']), 'repo/docs/changelog.d/gr\u00f6sse two.md': FIX }, '', ['small-words']],
+    ['the notes README', { [WORDS]: words(['beta']), 'repo/docs/changelog.d/README.md': FIX }, '', []],
+    ['files the fold does not read as notes', { [WORDS]: words(['beta']), 'repo/docs/changelog.d/small.txt': FIX, 'repo/docs/changelog.d/old/small.md': FIX }, '', []],
+    ['a note taken away', { [WORDS]: words(['beta']), [NOTES]: null }, '', [], () => commit({ [NOTES]: FIX })],
+    ['a note taken away and folded', { [WORDS]: words(['beta']), [NOTES]: null, [CHANGELOG]: folded }, '', ['small-words'], () => commit({ [NOTES]: FIX })],
     // Which files a hook reaches.
+    ['a file moved as it was', { [WORDS]: null, 'repo/scripts/small-list.cjs': BASE[WORDS], [HOOK]: BASE[HOOK].replace('small-words', 'small-list'), [NOTES]: FIX }, '', ['small-hook', 'small-words', 'small-list']],
+    ['a data file a hook reads', { 'repo/contracts/toolkit-local-bridge/steer.json': json(['more']), [NOTES]: FIX }, '', ['steer'], () => commit(steered)],
     ['a deleted file', { ...move, [NOTES]: FIX }, '', ['small-hook', 'small-words', 'small-list']],
     ['the hooks file itself', { [HOOKS]: BASE[HOOKS].replace('"Bash"', '"Bash|Monitor"'), [NOTES]: FIX }, '', ['hooks']],
     ['only the version stamp', { [VERSION]: json({ version: '1.0.1' }), [NOTES]: FIX }, '', []],
@@ -182,10 +228,13 @@ test('break list: what must still be asked is asked, and what owes nothing is le
     ['the version stamp under another name', { [VERSION]: json({ version: '1.0.0', build: '1.0.1' }), [NOTES]: FIX }, '', ['version']],
     ['a version stamp that is no version', { [VERSION]: json({ version: 'next' }), [NOTES]: FIX }, '', ['version']],
     // The rows that prove, and a file name two files share.
+    ['a row that failed on one host only at the base', { ...fixed, [CORPUS]: corpus([...OLD, two]) }, changes('NEW.beta: small-words.cjs'), ['small-words'], () => commit({ [CORPUS]: corpus([...OLD, half]) })],
+    ['a new row that is known to fail on one of its hosts', { ...fixed, [CORPUS]: corpus([...OLD, half]) }, changes('NEW.beta: small-words.cjs'), []],
     ['a new row that is known to fail here too', { ...fixed, [CORPUS]: corpus([...OLD, bad]) }, changes('NEW.beta: small-words.cjs'), ['small-words']],
     ['two files of one name, named by it', { ...twin, ...withRow }, changes('NEW.beta: small-words.cjs, small-hook.cjs'), ['small-words', 'more/small-words']],
   ]) await t.test(why, async () => {
-    const { code, text } = await ask('check-expectations', files, body);
+    git('checkout', '-q', '-f', '-B', 'work', base);
+    const { code, text } = await ask('check-expectations', files, body, before ? before() : base);
     const named = [...text.matchAll(/^NO PROOF (?:repo\/scripts\/|\.claude-plugin\/hooks\/|repo\/contracts\/toolkit-local-bridge\/)([^:]+)\.(?:cjs|json):/gm)].map(match => match[1]).sort();
     assert.deepEqual([named, code], [[...owed].sort(), owed.length ? 1 : 0], text);
   });
@@ -215,20 +264,81 @@ test('break list: a line answers only for the files it names, with a new row or 
     ['a line below a smaller heading', changes('### More', 'none small-words.cjs: x'), []],
     ['a second heading of that name', `${changes('none small-reader.cjs: x')}\n## Pack changes\n\nnone small-words.cjs: x\n`, [READER]],
     ['the paths of both', changes(`none ${twins.join(', ')}: x`), twins, twins],
-  ]) assert.deepEqual([...answersOf(body, files, new Set(['NEW.beta'])).covered], covered, why);
+    // One row on two lines: a guard proves no file, whatever its other lines say.
+    ['a guard line behind the proof', changes('NEW.beta: small-words.cjs', 'NEW.beta: guard: x'), []],
+    ['a guard line before the proof', changes('NEW.beta: guard: x', 'NEW.beta: small-words.cjs'), []],
+    ['a guard line between two proofs', changes('NEW.beta: small-words.cjs', 'NEW.beta: guard: x', 'NEW.beta: small-reader.cjs'), []],
+    ['a guard in another spelling', changes('NEW.beta: small-words.cjs', '- `NEW.beta` : GUARD: x'), []],
+    ['a guard for another new row', changes('NEW.beta: small-words.cjs', 'NEW.gamma: guard: x'), [WORDS]],
+    ['a guard for a row that is not in the pack', changes('NEW.beta: small-words.cjs', 'NEW.gone: guard: x'), [WORDS]],
+    ['a guard for an old row', changes('NEW.beta: small-words.cjs', 'OLD.alpha: guard: x'), [WORDS]],
+    ['a row id in small letters', changes('NEW.beta: small-words.cjs', 'new.beta: guard: x'), [WORDS]],
+    ['the same proof twice', changes('NEW.beta: small-words.cjs', 'NEW.beta: small-words.cjs'), [WORDS]],
+    ['two files on one line, one proved by another row', changes('NEW.beta: small-words.cjs, small-reader.cjs', 'NEW.beta: guard: x', 'NEW.gamma: small-reader.cjs'), [READER]],
+    ['a guarded row named in a `none` line', changes('NEW.beta: guard: x', 'none small-words.cjs: only Windows shows it, by NEW.beta'), [WORDS]],
+    ['a guarded row before the colon of a `none` line', changes('NEW.beta: guard: x', 'none NEW.beta, small-words.cjs: only Windows shows it'), [WORDS]],
+    ['a guard outside the heading', `${changes('NEW.beta: small-words.cjs')}\nNEW.beta: guard: x\n`, [WORDS]],
+    ['a proof with the word guard and nothing behind it', changes('NEW.beta: small-words.cjs guard:'), []],
+    // Ways to write a line.
+    ['a quoted line', changes('> none small-words.cjs: x'), []],
+    ['a hidden line', changes('<!-- none small-words.cjs: x -->'), []],
+    ['a numbered line', changes('1. none small-words.cjs: x'), []],
+    ['a line in bold', changes('**none small-words.cjs:** x'), []],
+    ['a file in bold', changes('none **small-words.cjs**: x'), []],
+    ['a table row', changes('| none small-words.cjs: x |'), []],
+    ['a plus sign as the list mark', changes('+ none small-words.cjs: x'), []],
+    ['a dash for the colon', changes('none small-words.cjs - x'), []],
+    ['two lines for one', changes('none', 'small-words.cjs: x'), []],
+    ['a reason of numbers', changes('none small-words.cjs: 123'), []],
+    ['a reason of two blanks', changes('none small-words.cjs: <why> <what>'), []],
+    ['a folder', changes('none repo/scripts/: x'), []],
+    ['a name with a capital', changes('none Small-words.cjs: x'), []],
+    ['a name without its ending', changes('none small-words: x'), []],
+    ['a path with Windows signs', changes('none repo\\scripts\\small-words.cjs: x'), []],
+    ['a path from here', changes('none ./repo/scripts/small-words.cjs: x'), []],
+    ['a star as the list mark', changes('* none small-words.cjs: x'), [WORDS]],
+    ['a line pushed in', changes('    - none small-words.cjs: x'), [WORDS]],
+    ['a reason in another script', changes('none small-words.cjs: \u4ec5\u753b\u9762'), [WORDS]],
+    ['a blank beside words', changes('none small-words.cjs: <page> only a page reads it'), [WORDS]],
+    ['a colon in the reason', changes('none small-words.cjs: a page: no hook'), [WORDS]],
+    ['brackets round the files', changes('none (small-words.cjs; small-reader.cjs): x'), [WORDS, READER]],
+    ['a file named twice', changes('none small-words.cjs, small-words.cjs: x'), [WORDS]],
+    ['a heading with a colon', changes('none small-words.cjs: x').replace('Pack changes', 'Pack changes:'), []],
+    ['a heading with closing signs', changes('none small-words.cjs: x').replace('Pack changes', 'Pack changes ##'), []],
+    ['a heading in bold', changes('none small-words.cjs: x').replace('## Pack changes', '**Pack changes**'), []],
+    ['a heading in small letters', changes('none small-words.cjs: x').replace('Pack changes', 'pack changes'), [WORDS]],
+    ['no body', undefined, []],
+  ]) assert.deepEqual([...answersOf(body, files, new Set(['NEW.beta', 'NEW.gamma'])).covered], covered, why);
   const guards = (...lines) => [...answersOf(changes(...lines), [], new Set(['NEW.beta'])).guards];
   assert.deepEqual(guards('NEW.beta: guard: `beta` still runs'), [['NEW.beta', '`beta` still runs']]);
   for (const line of ['NEW.beta: guard: <what it guards>', 'NEW.beta: guard: ...', 'NEW.beta: guard:', 'NEW.beta: guard', 'OLD.alpha: guard: x', 'NEW.beta, NEW.gamma: guard: x', 'NEW.beta: safeguard: x']) assert.deepEqual(guards(line), [], line);
+  // A refusal says why a line that is there does not count, and says nothing of a line that is not about an owed file.
+  const why = (body, files = [WORDS]) => answersOf(body, files, new Set(['NEW.beta'])).why.join('');
+  for (const [body, words] of [
+    [`${changes('none small-reader.cjs: x')}\n## Pack changes\n\nnone small-words.cjs: x\n`, /"none small-words\.cjs: x": only lines under the first "## Pack changes" heading count/],
+    [changes('none small-words.cjs: x').replace('Pack changes', 'Pack changes:'), /only lines under the first[^\n]*that heading holds no other sign/],
+    [changes('### More', 'NEW.beta: small-words.cjs'), /up to the next heading/],
+    [changes('OLD.alpha: small-words.cjs'), /no one new row stands before the colon[^\n]*a fix on one host needs a row for that host alone/],
+    [changes('none small-words.cjs: ...'), /it gives no reason/],
+    [changes('NEW.beta: guard: small-words.cjs'), /a guard proves no file/],
+    [changes('NEW.beta: guard: x', 'NEW.beta: small-words.cjs'), /another line calls its row a guard/],
+  ]) assert.match(why(body), words, body);
+  for (const body of [changes(), changes('none small-reader.cjs: ...', 'OLD.alpha: its words changed'), `${changes()}\n- **Built on:** small-words.cjs\n`, changes('OLD.alpha: small-words.cjs', 'none small-words.cjs: x')]) assert.equal(why(body), '', body);
   // Reading time grows with the body, never with its square.
-  const took = text => { const from = process.hrtime.bigint(); answersOf(text, [WORDS], new Set(['NEW.beta'])); return Number(process.hrtime.bigint() - from) / 1e6; };
-  for (const part of ['none a ', 'NEW.beta: guard:', 'guard: \t', '`(,;. ', '- none x: \n', '<', '!', ' \t']) for (const start of ['', 'none small-words.cjs: a', 'NEW.beta: guard: a']) {
-    const ms = took(changes(`${start}${part.repeat(400_000 / part.length)}b`));
-    assert.ok(ms < 5_000, `${JSON.stringify(part)} took ${Math.round(ms)} ms`);
+  // GitHub takes a body of 65,536 characters. A line that ends in a sign the dot does not match once made one read start
+  // again at each `guard:`, for about a second; a whole body now takes a few hundredths.
+  const took = text => { const from = process.hrtime.bigint(); answersOf(text, [WORDS], new Set(['NEW.beta'])); explainedRows(text); return Number(process.hrtime.bigint() - from) / 1e6; };
+  for (const part of ['none a ', 'NEW.beta: guard:', 'guard: \t', 'guard: ', '`(,;. ', '- none x: \n', '<', '<a', '!', '-', ' \t', '#', '\n']) for (const start of ['', 'none small-words.cjs: a', 'NEW.beta: guard: a', 'NEW.beta: ', 'A']) for (const end of ['b', '\rx', '\u2028x', '\u00a0', ':']) {
+    const body = `## Pack changes\n${start}`;
+    const whole = `${body}${part.repeat(Math.floor((65_536 - body.length - end.length) / part.length))}${end}`;
+    let ms = took(whole);
+    for (let again = 0; again < 4 && ms >= 400; again += 1) ms = took(whole);
+    assert.ok(ms < 400, `${JSON.stringify([start, part, end])} took ${Math.round(ms)} ms`);
   }
 });
 
 test('what could not be read is said, never passed', async () => {
-  const lost = await ask('check-expectations', { ...fixed, 'repo/contracts/hooks/hook-scope.json': null }, changes('none small-words.cjs: x'));
+  const lost = await ask('check-expectations', { ...fixed, [SCOPE]: null }, changes('none small-words.cjs: x'));
   assert.equal(lost.code, 1);
   assert.match(lost.text, /hook-scope\.json is missing at [0-9a-f]{7}, so which files a hook reaches is unknown/);
   const broken = await ask('check-expectations', { ...fixed, [HOOK]: `${BASE[HOOK]}require('./gone.cjs');\n` }, changes('none small-words.cjs, small-hook.cjs: x'));
@@ -248,6 +358,25 @@ test('what could not be read is said, never passed', async () => {
   assert.equal(quiet.code, 1, quiet.text);
   assert.match(quiet.text, /NO PROOF repo\/scripts\/small-more\.cjs/);
   assert.equal((await run('check-expectations', changes('none small-words.cjs, small-hook.cjs, small-more.cjs: x'), more)).code, 0);
+  // Each other way a base cannot be followed: the file it stops at is owed, and one line that names it settles that.
+  for (const [why, broken, stop] of [
+    ['a loaded file that is missing', { [READER]: `${BASE[READER]}require('./small-gone.cjs');\n` }, 'small-reader.cjs'],
+    ['a scope file that is no JSON', { [SCOPE]: '{' }, 'hook-scope.json'],
+    ['a scope file with no list of hooks files', { [SCOPE]: json({ schema: 'toolkit-hook-scope/v1' }) }, 'hook-scope.json'],
+    ['a hooks file that is missing', { [SCOPE]: BASE[SCOPE].replace(HOOKS, 'repo/small-hooks.json') }, 'small-hooks.json'],
+    ['a hooks file that is no JSON', { [HOOKS]: '{' }, 'hooks.json'],
+    ['a load by a made-up name', { [TOOL]: 'require(process.env.SMALL_EXTRA);\n', [HOOK]: `${BASE[HOOK]}require('./small-tool.cjs');\n` }, 'small-tool.cjs'],
+  ]) {
+    git('checkout', '-q', '-f', '-B', 'work', base);
+    const from = commit(broken);
+    const whole = Object.fromEntries(Object.keys(broken).map(rel => [rel, BASE[rel]]));
+    const asked = await ask('check-expectations', { ...whole, ...fixed }, '', from);
+    assert.equal(asked.code, 1, why);
+    assert.match(asked.text, new RegExp(`cannot be followed \\([^\\n]*name ${stop.replace('.', '\\.')} in a line too`), why);
+    const names = [...asked.text.matchAll(/^NO PROOF (\S+):/gm)].map(match => path.posix.basename(match[1]));
+    assert.ok(names.includes(stop) && names.includes('small-words.cjs'), `${why}: ${names}`);
+    assert.equal((await run('check-expectations', changes(`none ${names.join(', ')}: x`), from)).code, 0, why);
+  }
   for (const command of ['check-expectations', 'check-new-rows']) {
     const { code, text } = await run(command, '', 'f'.repeat(40));
     assert.notEqual(code, 0);

@@ -5,9 +5,9 @@
 //     When its changelog notes hold "### Fixed", each file it changes that a hook loads, starts or reads stands
 //     under the body's "Pack changes" heading, on one of two lines that may each name several files:
 //         <new row id>: <the files it proves>
-//         none <files>: <why no hook answer changed>
-//   - prove (`check-new-rows`): each new row fails on the base's plugin, unless its line says `guard: <what it guards>`.
-//     Such a row passes there, so it proves no file.
+//         none <files>: <why no new row that CI runs can show it>
+//   - prove (`check-new-rows`): each new row fails on the base's plugin, unless a line says `guard: <what it guards>`.
+//     Such a row passes there, so it proves no file, whatever its other lines say.
 // The failure this prevents: five of 51 builds that failed review in December 2026 changed what a hook answers with no
 // row that fails on the parent, one of them pointing at 52 old rows that pass there too.
 // Which files a hook reaches comes from the hook graph at both ends, so a deleted file counts and one the scope file
@@ -20,29 +20,42 @@ const { expectationChanges, explainedRows, packLines } = require('./toolkit-hook
 const { knownBadHosts } = require('./toolkit-hook-pack-known-bad.cjs');
 
 const FIXED = /^###[ \t]+Fixed\b/im;
-const GUARD = /\bguard:[ \t]*(\S.*)$/i;
+const GUARD = /\bguard:/i;
 const sectionsOf = text => String(text || '').replace(/\r\n/g, '\n').split(/^(?=## )/m);
 const wordsOf = text => text.split(/[\s,;()`]+/).map(word => word.replace(/[.:]$/, '')).filter(Boolean);
 // A reason has a word beside the `<blank>` this check prints.
 const isReason = text => text.split(/<[^<>]*>/).some(part => /\p{L}/u.test(part));
 const baseName = rel => rel.slice(rel.lastIndexOf('/') + 1);
 
-// The files and guard rows a body's "Pack changes" lines answer for: { covered, guards }. `files` are the ones that owe a
-// line, each named by its path or, where no other of them shares it, its file name; `rows` the ids of the new rows.
+// One line of a body: the `files` it names, the words of a `guard`, and why it proves nothing (`fault`). `names` gives
+// each file that owes a line its short name, which stands for it as its path does; `rows` are the new ids.
+function lineOf(line, names, rows) {
+  const text = line.replace(/^[-*][ \t]+/, '');
+  const colon = text.indexOf(':');
+  const [id = '', ...more] = wordsOf(text.slice(0, Math.max(0, colon)));
+  const rest = text.slice(colon + 1).trim();
+  const none = id.toLowerCase() === 'none';
+  const words = new Set(none ? more : wordsOf(rest));
+  const said = { id, files: [...names.keys()].filter(rel => words.has(rel) || words.has(names.get(rel))), ours: none || rows.has(id) };
+  if (none) return { ...said, fault: isReason(rest) ? '' : 'it gives no reason' };
+  if (more.length || !said.ours) return { ...said, fault: 'no one new row stands before the colon (a row that passes on some host at the base, or on none here, is not new: a fix on one host needs a row for that host alone)' };
+  const at = rest.search(GUARD);
+  const guard = at === -1 ? '' : rest.slice(at + 'guard:'.length).trim();
+  return { ...said, guard: isReason(guard) && guard, fault: at === -1 ? '' : 'a guard proves no file' };
+}
+
+// What a body's "Pack changes" lines answer for: the files `covered`, the `guards` (each row with its words) and, for each
+// line anywhere that names one of `files` and does not count, `why` not. A row any line calls a guard covers nothing.
 function answersOf(body, files, rows) {
-  const covered = new Set();
-  const guards = new Map();
-  const cover = words => { for (const rel of files) if (words.includes(rel) || words.includes(shortName(rel, files))) covered.add(rel); };
-  for (const line of packLines(body)) {
-    const text = line.replace(/^[-*][ \t]+/, '');
-    const colon = text.indexOf(':');
-    const [first = '', ...named] = wordsOf(text.slice(0, Math.max(0, colon)));
-    const rest = text.slice(colon + 1).trim();
-    const guard = GUARD.exec(rest);
-    if (first.toLowerCase() === 'none') { if (isReason(rest)) cover(named); }
-    else if (rows.has(first) && !named.length) { if (!guard) cover(wordsOf(rest)); else if (isReason(guard[1])) guards.set(first, guard[1]); }
-  }
-  return { covered, guards };
+  const read = new Set(packLines(body));
+  const names = new Map(files.map(rel => [rel, shortName(rel, files)]));
+  const lines = String(body || '').split('\n').map(line => line.trim()).map(line => ({ line, under: read.has(line), ...lineOf(line, names, rows) }));
+  const guards = new Map(lines.filter(({ under, guard }) => under && guard).map(({ id, guard }) => [id, guard]));
+  const fault = said => (said.under ? said.fault || (guards.has(said.id) ? 'another line calls its row a guard, which proves no file' : '')
+    : 'only lines under the first "## Pack changes" heading count, up to the next heading, and that heading holds no other sign');
+  const covered = new Set(lines.filter(said => !fault(said)).flatMap(said => said.files));
+  const why = lines.filter(said => fault(said) && said.files.some(rel => !covered.has(rel)) && (said.under || said.ours)).map(said => `NOT COUNTED ${JSON.stringify(said.line.slice(0, 80))}: ${fault(said)}\n`);
+  return { covered, guards, why };
 }
 const shortName = (rel, files) => (files.filter(other => baseName(other) === baseName(rel)).length > 1 ? rel : baseName(rel));
 
@@ -70,14 +83,25 @@ class PackChanges {
     return process.env.GITHUB_EVENT_NAME === 'pull_request' ? process.env.PR_BODY || '' : null;
   }
 
-  // A train's body lists its members, and every one of those heads is a commit this pull request brings: a body that
-  // only quotes a train's table is no train.
+  // A train's body lists its members, and the branch holds the commit that boarded each at that head, as the size check
+  // of toolkit-census.cjs asks, or its carrier's: a body that lists other commits is no train.
   #isTrain(body, base) {
-    const rows = require('../../skills/github-program-reconciler/scripts/issue-closure.cjs').mergeTrainRows(body);
+    const { BOARDED, mergeTrainRows } = require('../../skills/github-program-reconciler/scripts/issue-closure.cjs');
+    const rows = mergeTrainRows(body);
     if (!rows) return false;
-    const brought = new Set(this.#git('rev-list', `${base}..HEAD`).split('\n'));
-    return rows.every(({ head }) => brought.has(head));
+    const boards = new Set(this.#git('log', '--merges', '--format=%P %s', `${base}..HEAD`).split('\n').map(line => {
+      const [, head = '', ...subject] = line.split(' ');
+      const board = BOARDED.exec(subject.join(' '));
+      return board && head.startsWith(board[2]) ? `${board[1]} ${head}` : '';
+    }));
+    const boarded = row => Boolean(row) && boards.has(`${row.pr} ${row.head}`);
+    return rows.every(row => {
+      const carrier = rows.find(({ pr }) => pr === row.by);
+      return boarded(row) || (boarded(carrier) && this.#git('rev-list', `${base}..${carrier.head}`).split('\n').includes(row.head));
+    });
   }
+
+  #changed(base, ...more) { return this.#git('diff', '--no-renames', '--name-only', '-z', ...more, base, 'HEAD').split('\0').filter(Boolean); }
 
   // The rows that pass on some host here and on none at the base, which lacks them or has them as known-bad only: one
   // that fails on the base shows a fix.
@@ -87,11 +111,11 @@ class PackChanges {
     return passing(rows).filter(id => !old.has(id));
   }
 
-  // Whether the notes this change adds, in a fragment or folded into the changelog, say it fixes something.
+  // Whether the notes this change adds, in a fragment as the fold reads one or folded into the changelog, say it fixes
+  // something.
   #saysFixed(base, changed) {
-    const { CHANGELOG_REL_PATH, FRAGMENT_DIR_REL_PATH, changelogAt } = require('./toolkit-version-at-merge.cjs');
-    const there = new Set(this.#git('ls-tree', '-r', '--name-only', 'HEAD', '--', `${FRAGMENT_DIR_REL_PATH}/`).split('\n'));
-    if (changed.some(rel => there.has(rel) && baseName(rel) !== 'README.md' && FIXED.test(this.#git('show', `HEAD:${rel}`)))) return true;
+    const { CHANGELOG_REL_PATH, changelogAt, isFragment, parseFragment } = require('./toolkit-version-at-merge.cjs');
+    if (this.#changed(base, '--diff-filter=d').some(rel => isFragment(rel) && FIXED.test(parseFragment(this.#git('show', `HEAD:${rel}`)).body))) return true;
     const before = new Set(sectionsOf(changelogAt(this.#root, base)));
     return changed.includes(CHANGELOG_REL_PATH) && sectionsOf(changelogAt(this.#root, 'HEAD')).some(section => !before.has(section) && FIXED.test(section));
   }
@@ -101,7 +125,7 @@ class PackChanges {
   // base this graph cannot follow owes a line for the file it stopped at, since a file only the base's hooks reach may
   // go unlisted: a pull request that makes the graph stricter can answer that, and nothing passes unsaid.
   #hookFiles(base, changed, out) {
-    const { CommitReader, GitBlobs, GraphError, SCOPE, ownerReach } = require('./toolkit-hook-graph.cjs');
+    const { CommitReader, GitBlobs, SCOPE, ownerReach } = require('./toolkit-hook-graph.cjs');
     const { withoutStamps } = require('./toolkit-auto-merge-eligible.cjs');
     const head = this.#git('rev-parse', 'HEAD').trim();
     const blobs = new GitBlobs({ cwd: this.#root });
@@ -110,7 +134,7 @@ class PackChanges {
     for (const commit of [head, base]) {
       let end;
       try { end = ownerReach(new CommitReader({ blobs, commit })); } catch (error) {
-        if (commit === head || !(error instanceof GraphError) || !error.file) throw error;
+        if (commit === head || !error.file) throw error;
         out.write(`The hooks at ${base.slice(0, 7)} cannot be followed (${error.message}), so a file only they reach may not be listed: check for one, and name ${baseName(error.file)} in a line too.\n`);
         stopped.set(error.file, chains.get(error.file) || [error.file]);
         continue;
@@ -148,17 +172,18 @@ class PackChanges {
   #fixes(base, rows, body, out) {
     if (body === null) { out.write('Outside a pull request no fix is asked for its hook pack row.\n'); return 0; }
     if (this.#isTrain(body, base)) { out.write('A merge train: each member answered for its own fixes.\n'); return 0; }
-    const changed = this.#git('diff', '--no-renames', '--name-only', '-z', base, 'HEAD').split('\0').filter(Boolean);
+    const changed = this.#changed(base);
     if (!this.#saysFixed(base, changed)) { out.write('Hook pack: the changelog notes add no "### Fixed", so no fix owes a row.\n'); return 0; }
     const chains = this.#hookFiles(base, changed, out);
     const files = [...chains.keys()];
-    const { covered } = answersOf(body, files, new Set(this.#newRows(base, rows)));
+    const { covered, why } = answersOf(body, files, new Set(this.#newRows(base, rows)));
     const owed = files.filter(rel => !covered.has(rel));
     if (!owed.length) { out.write(`Hook pack: ${files.length} changed file(s) a hook reaches, each with its row or its reason.\n`); return 0; }
     for (const rel of owed) out.write(`NO PROOF ${rel}: a hook reaches it (${chains.get(rel).map(baseName).join(' -> ')})\n`);
+    out.write(why.join(''));
     const names = owed.map(rel => shortName(rel, files)).join(', ');
     out.write('The changelog notes say "### Fixed", so each file above needs a line under a "## Pack changes" heading in the pull request body. '
-      + `One line may name several files. A new hook pack row that fails on the base:\n  <new row id>: ${names}\nor, where no hook answers differently:\n  none ${names}: <why no hook answer changed>\n`);
+      + `One line may name several files. A new hook pack row that fails on the base:\n  <new row id>: ${names}\nor, where no new row that CI runs can show it:\n  none ${names}: <why: no hook answer changed, or the row or test that shows it where CI runs no new row, such as on Windows>\n`);
     return 1;
   }
 
@@ -174,7 +199,8 @@ class PackChanges {
     const rows = fresh.filter(id => !guards.has(id));
     if (!rows.length) { out.write(`Hook pack: no new row to run against ${base.slice(0, 7)}.\n`); return 0; }
     const code = await run({ ...options, against: base, rows }, out);
-    if (code) out.write('A new row that rightly passes on the base says so under the body\'s "Pack changes" heading: `<row id>: guard: <what it guards>`. It then proves no fix.\n');
+    if (code) out.write('Where a new row rightly passes on the base, put `<row id>: guard: <what it guards>` in place of its line under the body\'s "Pack changes" heading. It then proves no file: each file it stood for still owes another new row that fails on the base, or a `none` line.\n'
+      + 'Where the bug was on one host only, split the row: one for that host alone proves the file, and one for the other host is the guard. Where it shows only on Windows, make the row a guard and name it in the reason of the file\'s `none` line.\n');
     return code;
   }
 }

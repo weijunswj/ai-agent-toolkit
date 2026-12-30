@@ -156,7 +156,7 @@ function packLines(body) {
 function explainedRows(body) {
   const explained = new Map();
   for (const line of packLines(body)) {
-    const match = /^\s*[-*]?\s*`?([A-Z][A-Za-z0-9._-]*)`?\s*[:\u2013-]\s*(\S.*)$/.exec(line);
+    const match = /^\s*[-*]?\s*`?([A-Z][A-Za-z0-9._-]*)`?\s*[:\u2013-]\s*(\S[^]*)/.exec(line);
     if (match) explained.set(match[1], match[2]);
   }
   return explained;
