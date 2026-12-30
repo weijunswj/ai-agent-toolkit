@@ -182,6 +182,7 @@ test('a merge train is asked for neither, and a body that only shows a train\'s 
   assert.equal((await run('check-expectations', carried(member))).code, 0, 'carried');
   assert.equal((await run('check-expectations', carried(base))).code, 1, 'a carried head its carrier does not hold');
   assert.equal((await run('check-expectations', carried(member, 7))).code, 1, 'carried by one that is not aboard');
+  assert.match((await run('check-expectations', carried(member).replace(carrier, 'a'.repeat(40)))).text, /NO PROOF/, 'carried by a head no commit has is asked, not a failed read');
   assert.equal((await run('check-expectations', table(member))).code, 1, 'no board commit and no carrier named');
   // A pull request that lists its own commits, plain or merged by hand, is no train.
   for (const message of [null, 'Merge train', `Merge train: board #5 at ${'b'.repeat(12)}`]) {
