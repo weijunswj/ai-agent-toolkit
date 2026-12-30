@@ -674,7 +674,7 @@ class PageWriter {
             [change, last] = [last, null];
             if (change(page.body) !== page.body) { from = page.body; settled = false; continue; }
           }
-          if ((settled || !sent) && missed()) throw new ProgrammeError('BODY_MOVED', `#${issue} holds this change, but it is not certain that no earlier run wrote over somebody's edit. ${missed()}`, { named: true });
+          if ((settled || !sent) && missed()) throw new ProgrammeError('BODY_MOVED', `#${issue} holds this change, but it is not certain that no earlier run wrote over somebody's edit. ${missed()} If the page is right as it is, nothing is left to do, and the same command says this again`, { named: true });
           if (!sent && !replaced.length) return { outcome: 'NOOP', kept: 0, page };
           if (settled || !sent) {
             const doubts = replaced.filter(edit => edit.doubt);

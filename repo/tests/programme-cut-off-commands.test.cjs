@@ -31,7 +31,7 @@ function programme({ min = null } = {}) {
 }
 
 // The command lines RUNS run at the same moment, all from one page: the first one's edit lands last, and each is cut off right after its own.
-// Right before those edits lands the edit by hand BY. Cut-off runs are stopped by an error of the test, which no command catches.
+// Right before those edits land the edits by hand BY. Cut-off runs are stopped by an error of the test, which no command catches.
 const CUT_OFF = 'cut off by the test';
 function cutTogether(fx, [[argv, text = null], ...others], by) {
   let sent = false, busy = false;
@@ -39,7 +39,7 @@ function cutTogether(fx, [[argv, text = null], ...others], by) {
     if (busy || sent === 'over') return null;
     if (sent) throw new Error(CUT_OFF);
     if (call.method !== 'PATCH') return null;
-    busy = true; if (others.length) cutTogether(fx, others, by); else edited(fx.github, by); busy = false;
+    busy = true; if (others.length) cutTogether(fx, others, by); else for (const edit of [by].flat()) edited(fx.github, edit); busy = false;
     sent = true;
     return null;
   });
@@ -96,6 +96,28 @@ test('#2366 row 100: a finished command run again only gives a new row its numbe
   assert.deepEqual(numbers(bodyOf(fx.github)).at(-1), '4   A row by hand');
   assert.ok(!bodyOf(fx.github).includes(NOTE));
 });
+
+// A warning that is not true: GitHub's list is the same whether an older page lost the note, or its own writer took it off while ticking a
+// row. Either answer ends it: put on again, it is there once and the next run has nothing to say; left off, no run writes the page.
+const tookOff = body => tickOf('\\*\\*PR 7', 'x')(body.replace(`\n${NOTE}\n`, ''));
+for (const [row, min, before, since] of [[98, null, [tickOf('The second row', 'x'), tickOf('The second row', ' ')], []], [100, SINCE, [], [body => body.replace(/(- \[.\] .*the third row\n)/, '$1- [ ] A row by hand\n')]]])
+  for (const [answer, does] of [['puts the note on again', [noted]], ['leaves it off', []]]) test(`#2366 row ${row}: a note its own writer took off is named, and whoever ${answer} is done`, () => {
+    const fx = programme({ min });
+    if (min) assert.equal(fx.row(['--number']).error, null);
+    for (const edit of before) { fx.github.clock += LATER; edited(fx.github, edit); }
+    fx.github.clock += LATER;
+    cutTogether(fx, [[TICK]], [noted, tookOff]);
+    fx.github.clock += LATER; for (const edit of since) edited(fx.github, edit);
+    const { error } = runAgain(fx, TICK), left = 'If the page is right as it is, nothing is left to do, and the same command says this again';
+    assert.ok(error?.message.includes(`"${NOTE}"`) && error.message.includes(left), error?.message ?? 'nothing was said');
+    // The tick it also names was lost, so it goes on again in both answers.
+    fx.github.clock += LATER; for (const edit of [tickOf('\\*\\*PR 7', 'x'), ...does]) edited(fx.github, edit);
+    const page = bodyOf(fx.github), again = runAgain(fx, TICK);
+    assert.deepEqual([again.sent, bodyOf(fx.github)], [0, page]);
+    assert.equal(page.split(NOTE).length - 1, does.length);
+    if (does.length) assert.deepEqual([again.error, again.result?.outcome], [null, 'NOOP']);
+    else assert.ok(again.error?.message.includes(left) && !again.error.message.includes('the third row'), again.error?.message ?? 'nothing was said');
+  });
 
 // #2366 row 99. Red on main: two rows, each added by a command of its own, were called one line, and the message said to keep one of them.
 for (const min of [null, SINCE]) test(`#2366 row 99: a lost row beside another command's row that came back in its place are both named, never one as the other | ${min ? 'numbered rows' : 'no numbers'}`, () => {

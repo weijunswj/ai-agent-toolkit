@@ -333,10 +333,11 @@ const BREAKS = {
   'the change made and taken back by hand before, then a cut-off run that wrote over a note and an older page: both are named (#2366 row 98)': [SPLIT, [...BY_HAND, { does: TICKS, at: { 1: OLDER() }, cut: 1 }, { does: TICKS }], ['cut off', 'BODY_MOVED'], NO_ROW, [PUT_BACK, BRAVO], true],
   'the same after a whole run of the command itself, whose tick a person took back': [SPLIT, [{ does: TICKS }, BY_HAND[1], { does: TICKS, at: { 1: OLDER() }, cut: 1 }, { does: TICKS }], ['DONE', 'cut off', 'BODY_MOVED'], NO_ROW, [PUT_BACK, BRAVO], true],
   'the same, and the run was cut off after its second write, which put both back and wrote over a row': [SPLIT, [...BY_HAND, { does: TICKS, at: { 1: OLDER(), 2: [row] }, cut: 2 }, { does: TICKS }], ['cut off', 'BODY_MOVED'], `${NO_ROW.replace('[ ] Bravo', '[x] Bravo')} / A new note.`, ['"- [ ] New row"']],
+  'the same, where the command\'s own row was not on the page at first': [SPLIT, [swap('- [ ] Alpha row\n', ''), swap('- [ ] Bravo row\n', '- [ ] Alpha row\n- [ ] Bravo row\n'), ...BY_HAND, { does: TICKS, at: { 1: OLDER() }, cut: 1 }, { does: TICKS }], ['cut off', 'BODY_MOVED'], NO_ROW, [PUT_BACK, BRAVO], true],
   'a cut-off run wrote over a note, and a row put on since only waits for its number: the note is named (#2366 row 100)': [SPLIT, [{ does: ['add', ['Old row']], numbers: true }, { does: TICKS, numbers: true, at: { 1: [end] }, cut: 1 }, page => page.replace(/.*Bravo row\n/, line => line + NEW), { does: TICKS, numbers: true }], ['DONE', 'cut off', 'BODY_MOVED'], RIGHT.replace(' / [STATE]', ' / - [ ] Old row / [STATE]'), [PUT_BACK], true],
   'the same, and it wrote over an older page as well: both are named, and the row has its number': [SPLIT, [{ does: ['add', ['Old row']], numbers: true }, { does: TICKS, numbers: true, at: { 1: OLDER() }, cut: 1 }, page => page.replace(/.*Bravo row\n/, line => line + NEW), { does: TICKS, numbers: true }], ['DONE', 'cut off', 'BODY_MOVED'], RIGHT.replace(' / [STATE]', ' / - [ ] Old row / [STATE]'), [PUT_BACK, BRAVO.replace('Bravo', '**2.** Bravo')], true],
   'the same, where that row was taken off and a page from before that has it ticked: the row is there once': [SPLIT, [{ does: ['add', ['Old row']], numbers: true }, { does: TICKS, numbers: true, at: { 1: stale(page => page.replace(/.*Bravo row\n/, ''), mark('Bravo', ' ', 'x')) }, cut: 1 }, page => page.replace(/.*Bravo row\n/, line => line + NEW), { does: TICKS, numbers: true }], ['DONE', 'cut off', 'BODY_MOVED'], RIGHT.replace(' / [STATE]', ' / - [ ] Old row / [STATE]'), [BRAVO.replace('[x] Bravo', '[ ] **2.** Bravo'), BRAVO.replace('Bravo', '**2.** Bravo')], true],
-  'an older page that undid a note, then a tick taken off by hand on that very page: the tick is not named': [SPLIT, [mark('Bravo', ' ', 'x'), { does: TICKS, at: { 1: [...stale(end, more), mark('Bravo', 'x', ' ')] }, cut: 2 }, { does: TICKS }], ['cut off', 'NOOP'], `${NO_ROW.replace('lost. /', 'lost. / More words. /')} / A new note.`],
+  'two older pages between the writes of a cut-off run, the newer one with a tick on it that is then taken off by hand: the tick is not named': [SPLIT, [mark('Bravo', ' ', 'x'), { does: TICKS, at: { 1: [() => end(SPLIT), () => more(mark('Bravo', ' ', 'x')(SPLIT)), mark('Bravo', 'x', ' ')] }, cut: 2 }, { does: TICKS }], ['cut off', 'NOOP'], `${NO_ROW.replace('lost. /', 'lost. / More words. /')} / A new note.`],
   'words in two sections, taken out of one: named': [SPLIT, [{ does: TICKS, at: { 1: [twoNotes, oneNote] }, cut: 1 }, { does: TICKS }], ['cut off', 'BODY_MOVED'], NO_ROW, ['"A new note."']],
 };
 // What the commands name as perhaps lost, or as perhaps back that somebody had taken off, each with its times.
@@ -465,8 +466,8 @@ test('a note taken off by hand, which an older page brought back while a whole r
 });
 // What to do with a named line. One that is on the page in another state would be there twice if it was added again. Another line in its place
 // is only said to be there: nothing on the page tells whether the two are one (#2366 row 99).
-const COMPARED = now => `The page now has "${now}" in its place: compare the two and keep the one that is right, not both.`, BOTH = now => `The page now has "${now}" in its place, which may be another line: keep each of the two that is wanted.`, ADD_AGAIN = 'Add it again if nobody took it off on purpose.', TWO_ROWS = '- [ ] Bravo row\n- [ ] Charlie row\n';
-for (const [what, by, line, act, since = page => page] of [
+const COMPARED = now => `The page now has "${now}" in its place: compare the two and keep the one that is right, not both.`, BOTH = now => `The page now has "${now}" in its place, which may be another line: keep each of the two that is wanted.`, ADD_AGAIN = 'Add it again if nobody took it off on purpose.', AS_IT_IS = 'If the page is right as it is, nothing is left to do, and the same command says this again', TWO_ROWS = '- [ ] Bravo row\n- [ ] Charlie row\n';
+for (const [input, how] of Object.entries(INPUTS)) for (const [what, by, line, act, since = page => page] of [
   ['a row ticked by hand', swap('[ ] Bravo', '[x] Bravo'), '- [x] Bravo row', COMPARED('- [ ] Bravo row')],
   ['a row ticked in the edit that takes the one above it off', swap(TWO_ROWS, '- [x] Charlie row\n'), '- [x] Charlie row', COMPARED('- [ ] Charlie row')],
   ['two new rows in the place of another', swap('- [ ] Bravo row\n', '- [ ] Delta row\n- [ ] Echo row\n'), '- [ ] Delta row', ADD_AGAIN],
@@ -479,8 +480,9 @@ for (const [what, by, line, act, since = page => page] of [
   ['a new row', row, '- [ ] New row', ADD_AGAIN],
   ['a new row with the words of a ticked one that was there all along', swap('- [ ] Bravo row\n', '- [ ] Bravo row\n- [ ] Alpha row\n'), '- [ ] Alpha row', ADD_AGAIN],
   ['a new row, whose words a block that is new since holds ticked', row, '- [ ] New row', ADD_AGAIN, below(STATE, `\n${TRACE.replace(' -->\n', ' -->\n- [x] New row\n')}\n`)],
-]) test(`a named line says what to do with it | ${what}`, () => {
-  const { told } = play(CHARLIE, [{ does: TICKS, at: { 1: [swap('get lost.', 'get lost, says one.')], 2: [by] }, cut: 2 }, since, { does: TICKS }]);
+]) test(`a named line says what to do with it | ${what} | ${input}`, () => {
+  const { told } = play(CHARLIE, [{ does: TICKS, at: { 1: [swap('get lost.', 'get lost, says one.')], 2: [by] }, cut: 2 }, since, { does: TICKS }], how);
+  assert.ok(told.at(-1).includes(AS_IT_IS), told.at(-1));
   assert.ok(told.at(-1).split(/ (?=Last )/).some(part => part.includes(`"${line}"`) && part.includes(`". ${act}`)), told.at(-1));
 });
 test('a named line says what to do with it | a numbered row reworded in the edit that adds one, and a new row whose number another row has since', () => {
