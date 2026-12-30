@@ -1,8 +1,8 @@
 'use strict';
 
 // Waits that end by themselves (#1808 row 392, points 3 to 5). On 29 Dec 2026 a release went live and 21 tasks still read
-// "blocked by it" an hour later, as each met blocker needed a save by the controller. A full pass now takes out every blocker it
-// read as met, and nothing else; which tasks it freed is told once. Driven through the real `refresh` command and the real
+// "blocked by it" an hour later, as each met blocker needed a save by the controller. A full pass now takes out a met blocker that
+// is one readable wait, alone or with a marked note, and nothing else; which tasks it freed is told once. Driven through the real `refresh` command and the real
 // pass over the in-memory GitHub, on made-up tasks.
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -14,7 +14,6 @@ const scripts = name => require(path.join(ROOT, 'skills/github-program-reconcile
 const state = scripts('programme-state.cjs');
 const cli = scripts('programme.cjs');
 const cacheModule = scripts('programme-attention-cache.cjs');
-const blockers = scripts('programme-blockers.cjs');
 const { BLOCKER_PARTS_READERS_SINCE: READERS } = scripts('programme-readers.cjs');
 const { FakeGitHub } = require('./toolkit-programme-fake-github.cjs');
 
@@ -58,7 +57,7 @@ function fixture(waiting) {
   const reconciler = () => new state.Reconciler({ store, binding, writer: state.refreshWriter(store.read('parent', 1).doc), refreshFacts: true,
     reader: new state.ProgrammeGraphReader({ transport: github, repository: binding.repository }),
     mutator: new state.GitHubMutator({ transport: github, repository: binding.repository }), toolkitVersion: READERS, now: clock });
-  f.run = () => reconciler().run({ apply: true });
+  f.run = (more = {}) => reconciler().run({ apply: true, ...more });
   f.hour = () => { now += HOUR; return f.run(); };
   // The real command, which also writes this computer's attention cache for the turn-end check.
   f.refresh = (more = {}) => { now += HOUR; f.output = ''; return cli.main(['refresh', '--json'], { transport: github, binding, originUrl: 'https://github.com/example.test/app.git', repoRoot: dir, toolkitVersion: READERS,
@@ -69,6 +68,8 @@ function fixture(waiting) {
   f.facts = () => state.boardFacts(f.parent(), f.docs(), { now: clock() });
   f.status = n => state.taskBand(f.parent().outcomes.find(outcome => outcome.issue === n), f.docs().get(n), f.facts()).status;
   f.can = n => state.canStart(state.pickOrder(f.parent(), f.docs(), f.facts()).rows.find(row => row.outcome.issue === n));
+  // The stored document as another copy may leave it, past this copy's own stamps.
+  f.raw = (n, change) => { const doc = store.read('child', n).doc; change(doc); [...github.files].find(([file]) => file.endsWith(`issue-${n}.json`))[1].text = JSON.stringify(doc); };
   f.left = n => store.read('child', n).doc.blockers;
   f.open = code => state.openFindings(f.parent().attention || []).filter(entry => entry.code === code).map(entry => entry.issue).sort((a, b) => a - b);
   const touch = (n, change) => Object.assign(github.issues.get(n), change, { updated_at: clock() });
@@ -85,7 +86,7 @@ const ISSUES = Array.from({ length: 21 }, (_, i) => 100 + i);
 test('red-first (points 3 and 4): one row ticked, one refresh, and none of the 21 tasks that waited for the release reads blocked', () => {
   const started = n => n % 2 === 0;
   // A task waits by the row's number or its label, one of them for a part of itself.
-  const forms = ['task #2 row 5: starts on the live release', 'task #2 row Release live: starts on the live release', 'task #2 row 5 holds row 1: starts on the live release'];
+  const forms = ['task #2 row 5', 'task #2 row Release live: note: starts on the live release', 'task #2 row 5 holds row 1: note: starts on the live release'];
   const f = fixture(Object.fromEntries(ISSUES.map((n, i) => [n, { started: started(n), list: [forms[i % 3]] }])));
   f.settle();
   assert.deepEqual(ISSUES.filter(n => f.status(n) !== 'BLOCKED'), [], 'all 21 wait');
@@ -98,7 +99,8 @@ test('red-first (points 3 and 4): one row ticked, one refresh, and none of the 2
   assert.equal(Number(f.lanes()?.count ?? f.lanes()), 0, 'and none took a lane by itself');
   assert.doesNotMatch(f.github.issues.get(1).body, /Blocked: task #2|waits on task #2/);
   assert.deepEqual([f.open('UNBLOCKED'), f.open('BLOCKER_CLOSED'), f.open('BOARD_ROW_STALE')], [[], [], []], 'and nobody is asked to take one out');
-  assert.deepEqual([before, f.told().map(entry => entry.issue)], [[], ISSUES], 'one list of what was freed, for the turn-end check');
+  assert.deepEqual([before, f.told().map(({ issue, took }) => [issue, took])], [[], ISSUES.map((n, i) => [n, [forms[i % 3]]])], 'one list of what was freed, each with the text that went, for the turn-end check');
+  assert.doesNotMatch([...f.github.issues.values()].map(issue => issue.body).join(''), /starts on the live release/, 'which no page shows');
   // The list stays as it was: the same tasks at the same time, so a chat that was told is not told again.
   const first = f.told();
   f.refresh();
@@ -107,7 +109,7 @@ test('red-first (points 3 and 4): one row ticked, one refresh, and none of the 2
 });
 
 test('red-first (point 3): a pass with too few requests to read each task frees all 21 all the same, as it read the row once', () => {
-  const f = fixture(Object.fromEntries(ISSUES.map(n => [n, { started: true, list: ['task #2 row 5: starts on the live release'] }])));
+  const f = fixture(Object.fromEntries(ISSUES.map(n => [n, { started: true, list: ['task #2 row 5: note: starts on the live release'] }])));
   f.settle();
   f.rows(2, ticked(RELEASE, 5));
   f.refresh({ requestCap: 130 });
@@ -122,39 +124,39 @@ test('red-first (point 3): a pass with too few requests to read each task frees 
   assert.deepEqual(f.told().map(entry => entry.issue), ISSUES);
 });
 
-test('red-first (point 3): each readable form goes once it is met', () => {
-  const list = { 100: 'task #30: the design lands', 101: 'pr #77: the schema lands', 102: 'toolkit 3.359.0: the fix ships there', 103: 'task #31 row 5: the release there' };
-  const f = fixture(Object.fromEntries(Object.entries(list).map(([n, text]) => [n, { started: true, list: [text, 'Waits for the printer'] }])));
-  f.github.addPr(77, { head: 'a'.repeat(40), body: 'Change' });
-  f.setVersion('3.358.9');
-  f.run();
-  for (const n of [100, 101, 102, 103]) assert.equal(f.left(n).length, 2, `#${n} still waits`);
-  f.close(30);
-  Object.assign(f.github.prs.get(77), { merged: true, state: 'MERGED', mergedAt: '2026-12-29T04:30:00Z' });
-  f.setVersion('3.359.0');
-  f.rows(31, ticked(RELEASE, 5));
-  f.hour();
-  for (const n of [100, 101, 102, 103]) assert.deepEqual(f.left(n), ['Waits for the printer'], `#${n}: the met one went, plain words are the controller's`);
+// The words the 21 tasks held that day name what they wait for in no form a pass may judge: each stays and is quoted, as before.
+test('the same 21 with the texts stored today: none goes, and the controller is told of each with its text', () => {
+  const started = n => n % 2 === 0, text = 'task #2 row 5: starts on the live release';
+  const f = fixture(Object.fromEntries(ISSUES.map(n => [n, { started: started(n), list: [text] }])));
+  f.settle();
+  f.rows(2, ticked(RELEASE, 5));
+  f.refresh({ requestCap: 3000 });
+  assert.deepEqual(ISSUES.filter(n => JSON.stringify(f.left(n)) !== JSON.stringify([text])), []);
+  assert.deepEqual([f.open('UNBLOCKED'), f.open('BLOCKER_CLOSED')], [ISSUES.filter(started), ISSUES.filter(n => !started(n))]);
+  const quoted = JSON.parse(f.output).findings.filter(entry => ['UNBLOCKED', 'BLOCKER_CLOSED'].includes(entry.code) && JSON.stringify(entry).includes('task #2 row 5'));
+  assert.deepEqual(quoted.map(entry => entry.issue).sort((a, b) => a - b), ISSUES);
+  assert.deepEqual(f.told(), []);
 });
 
 // Point 5. Each case: the blocker, what happens, and who says why it stays.
 const STAYS = [
-  ['a row that is still open', 'task #30 row 5: the release', f => f.rows(30, ticked(RELEASE, 6)), null],
-  ['a row ticked and opened again before the pass', 'task #30 row 5: the release', f => { f.rows(30, ticked(RELEASE, 5)); f.rows(30, RELEASE); }, null],
-  ['a row that moved to another task', 'task #30 row 5: the release', f => f.rows(30, { ...RELEASE, 5: [true, '**Release live:** moved to #31, which owns it'] }), 'BLOCKER_DEAD'],
-  ['a row that was dropped', 'task #30 row 5: the release', f => f.rows(30, { ...RELEASE, 5: [true, '~~**Release live:** the release is out.~~ **Dropped (owner, 29 Dec 2026):** not built.'] }), 'BLOCKER_DEAD'],
-  ['a row number that is gone', 'task #30 row 5: the release', f => f.rows(30, { 1: [true, 'The code is merged.'], 7: [true, '**Release live:** the release is out.'] }), 'BLOCKER_DEAD'],
-  ['a label two rows have', 'task #30 row Release live: the release', f => f.rows(30, { ...ticked(RELEASE, 5), 7: [false, '**Release live:** the second one.'] }), 'BLOCKED_RECHECK'],
-  ['a task closed as not planned', 'task #30: the design', f => f.close(30, 'not_planned'), 'UNBLOCKED'],
-  ['a task closed as a duplicate', 'task #30: the design', f => f.close(30, 'duplicate'), 'UNBLOCKED'],
-  ['a task closed for a reason GitHub does not give', 'task #30: the design', f => f.close(30, null), 'UNBLOCKED'],
-  ['a task closed with that row open', 'task #30 row 5: the release', f => f.close(30), 'BLOCKER_DEAD'],
-  ['a pull request closed unmerged', 'pr #77: the schema', f => Object.assign(f.github.prs.get(77), { state: 'CLOSED' }), 'BLOCKER_DEAD'],
-  ['a release not live yet', 'toolkit 3.360.0: the fix', f => f.setVersion('3.359.0'), null],
-  ['a release where no version can be read', 'toolkit 3.359.0: the fix', () => {}, 'BLOCKED_RECHECK'],
-  ['a step of the owner with a record since that day', 'owner #30 after 2026-12-29: picks the colour', f => f.github.addComment(30, { body: 'TEST-30 OWNER-DECISION: the merge order is picked\n---\n- owner', createdAt: '2026-12-29T04:30:00Z' }), 'UNBLOCKED'],
-  ['the lane\'s own wait', 'task #1: no lane is free', () => {}, 'UNBLOCKED'],
+  ['a row that is still open', 'task #30 row 5: note: the release', f => f.rows(30, ticked(RELEASE, 6)), null],
+  ['a row ticked and opened again before the pass', 'task #30 row 5: note: the release', f => { f.rows(30, ticked(RELEASE, 5)); f.rows(30, RELEASE); }, null],
+  ['a row that moved to another task', 'task #30 row 5: note: the release', f => f.rows(30, { ...RELEASE, 5: [true, '**Release live:** moved to #31, which owns it'] }), 'BLOCKER_DEAD'],
+  ['a row that was dropped', 'task #30 row 5: note: the release', f => f.rows(30, { ...RELEASE, 5: [true, '~~**Release live:** the release is out.~~ **Dropped (owner, 29 Dec 2026):** not built.'] }), 'BLOCKER_DEAD'],
+  ['a row number that is gone', 'task #30 row 5: note: the release', f => f.rows(30, { 1: [true, 'The code is merged.'], 7: [true, '**Release live:** the release is out.'] }), 'BLOCKER_DEAD'],
+  ['a label two rows have', 'task #30 row Release live: note: the release', f => f.rows(30, { ...ticked(RELEASE, 5), 7: [false, '**Release live:** the second one.'] }), 'BLOCKED_RECHECK'],
+  ['a task closed as not planned', 'task #30: note: the design', f => f.close(30, 'not_planned'), 'UNBLOCKED'],
+  ['a task closed as a duplicate', 'task #30: note: the design', f => f.close(30, 'duplicate'), 'UNBLOCKED'],
+  ['a task closed for a reason GitHub does not give', 'task #30: note: the design', f => f.close(30, null), 'UNBLOCKED'],
+  ['a task closed with that row open', 'task #30 row 5: note: the release', f => f.close(30), 'BLOCKER_DEAD'],
+  ['a pull request closed unmerged', 'pr #77: note: the schema', f => Object.assign(f.github.prs.get(77), { state: 'CLOSED' }), 'BLOCKER_DEAD'],
+  ['a release not on main yet', 'toolkit 3.360.0: note: the fix', f => f.setVersion('3.359.0'), null],
+  ['a release where no version can be read', 'toolkit 3.359.0: note: the fix', () => {}, 'BLOCKED_RECHECK'],
+  ['a step of the owner with a record since that day', 'owner #30 after 2026-12-29: note: picks the colour', f => f.github.addComment(30, { body: 'TEST-30 OWNER-DECISION: the merge order is picked\n---\n- owner', createdAt: '2026-12-29T04:30:00Z' }), 'UNBLOCKED'],
+  ['the lane\'s own wait', 'task #1: note: no lane is free', () => {}, 'UNBLOCKED'],
   ['plain words', 'Waits for task #30', f => f.close(30), 'BLOCKED_RECHECK'],
+  ['a met wait with other words', 'task #30: the design', f => f.close(30), 'UNBLOCKED'],
 ];
 test('point 5: what is not met, or not read for certain, stays, and what the controller has to do about it is said', () => {
   const cases = Object.fromEntries(STAYS.map(([, text], i) => [100 + i, { started: true, list: [text] }]));
@@ -171,7 +173,7 @@ test('point 5: what is not met, or not read for certain, stays, and what the con
 });
 
 test('red-first (point 5): a fact that could not be read frees nothing, and the next pass that reads it does', () => {
-  const waits = { 100: 'task #30: the design', 101: 'task #31 row 5: the release', 102: 'pr #77: the schema', 103: 'toolkit 3.359.0: the fix' };
+  const waits = { 100: 'task #30: note: the design', 101: 'task #31 row 5: note: the release', 102: 'pr #77: note: the schema', 103: 'toolkit 3.359.0: note: the fix' };
   const f = fixture(Object.fromEntries(Object.entries(waits).map(([n, text]) => [n, { started: true, list: [text] }])));
   f.github.addPr(77, { head: 'a'.repeat(40), body: 'Change', merged: true, state: 'MERGED', mergedAt: '2026-12-29T03:00:00Z' });
   f.close(30); f.rows(31, ticked(RELEASE, 5)); f.setVersion('3.359.0');
@@ -185,13 +187,13 @@ test('red-first (point 5): a fact that could not be read frees nothing, and the 
 });
 
 test('a row opened again after its task was freed: the task stays free, and a new wait is written like any other', () => {
-  const f = fixture({ 100: { started: true, list: ['task #30 row 5: the release'] } });
+  const f = fixture({ 100: { started: true, list: ['task #30 row 5: note: the release'] } });
   f.rows(30, ticked(RELEASE, 5));
   f.run();
   f.rows(30, RELEASE);
   f.hour();
   assert.deepEqual([f.left(100), f.status(100)], [[], 'UNBLOCKED']);
-  f.mutate(100, () => ({ blockers: ['task #30 row 5: the release is taken back'] }));
+  f.mutate(100, () => ({ blockers: ['task #30 row 5: note: the release is taken back'] }));
   f.hour();
   assert.deepEqual([f.left(100).length, f.status(100)], [1, 'BLOCKED']);
 });
@@ -199,14 +201,14 @@ test('a row opened again after its task was freed: the task stays free, and a ne
 // The row writer never gives a number twice (programme-child-rows.cjs), so only a page rewritten by hand does this. A blocker holds
 // no words of the row it waits for but its label, so the number alone is what it goes by.
 test('a row number that names another row, on a page rewritten by hand: a number follows the number and a label its words', () => {
-  const f = fixture(Object.fromEntries([[100, 'task #30 row 5: x'], [101, 'task #30 row Release live: x'], [102, 'task #31 row 5: x'], [103, 'task #31 row Release live: x']].map(([n, text]) => [n, { started: true, list: [text] }])));
+  const f = fixture(Object.fromEntries([[100, 'task #30 row 5'], [101, 'task #30 row Release live: note: x'], [102, 'task #31 row 5'], [103, 'task #31 row Release live: note: x']].map(([n, text]) => [n, { started: true, list: [text] }])));
   f.rows(30, { 5: [false, '**Notes:** written.'], 7: [true, '**Release live:** the release is out.'] });
   f.rows(31, { 5: [true, '**Notes:** written.'], 7: [false, '**Release live:** the release is out.'] });
   f.run();
   assert.deepEqual([100, 101, 102, 103].map(n => f.left(n).length), [1, 0, 0, 1]);
 });
 test('red-first: only what the pass read as met leaves the document as it stands at the write: one the controller added a moment ago stays', () => {
-  const f = fixture({ 100: { started: true, list: ['task #30: the design', 'pr #77: the schema'] }, 101: { started: true, list: ['task #30: the design'] } });
+  const f = fixture({ 100: { started: true, list: ['task #30: note: the design', 'pr #77: note: the schema'] }, 101: { started: true, list: ['task #30: note: the design'] } });
   f.github.addPr(77, { head: 'a'.repeat(40), body: 'Change' });
   f.close(30);
   // The controller's save lands between the pass's plan and its commit, once.
@@ -214,19 +216,18 @@ test('red-first: only what the pass read as met leaves the document as it stands
   f.github.hooks.unshift(call => {
     if (raced || call.method === 'GET' || !/\/git\/(trees|commits|refs)/.test(call.path)) return undefined;
     raced = true;
-    f.mutate(100, doc => ({ blockers: [...doc.blockers, 'task #31: added a moment ago'] }));
+    f.mutate(100, doc => ({ blockers: [...doc.blockers, 'task #31: note: added a moment ago'] }));
     return undefined;
   });
   f.run();
   assert.equal(raced, true, 'the save landed inside the pass');
-  assert.ok(f.left(100).includes('task #31: added a moment ago') && f.left(100).includes('pr #77: the schema'), JSON.stringify(f.left(100)));
+  assert.ok(f.left(100).includes('task #31: note: added a moment ago') && f.left(100).includes('pr #77: note: the schema'), JSON.stringify(f.left(100)));
   assert.deepEqual(f.left(101), [], 'the task nobody touched is free with this pass');
   f.hour();
-  assert.deepEqual(f.left(100), ['pr #77: the schema', 'task #31: added a moment ago'], 'and the met one goes with the next');
+  assert.deepEqual(f.left(100), ['pr #77: note: the schema', 'task #31: note: added a moment ago'], 'and the met one goes with the next');
 });
-
 test('red-first: what was freed is told also when the pass wrote it and never got to the telling', () => {
-  const f = fixture({ 100: { started: true, list: ['task #30: the design'] }, 101: { started: true, list: ['task #31: the page'] } });
+  const f = fixture({ 100: { started: true, list: ['task #30: note: the design'] }, 101: { started: true, list: ['task #31: note: the page'] } });
   f.close(30);
   f.run();
   assert.deepEqual([f.left(100), f.told()], [[], undefined], 'freed, and no list written: the run ended there');
@@ -238,34 +239,88 @@ test('red-first: what was freed is told also when the pass wrote it and never go
   assert.deepEqual(f.told(), []);
 });
 
+test('a frozen page keeps its blockers, and goes on once it is no longer frozen', () => {
+  const f = fixture({ 100: { started: true, list: ['task #30'] }, 101: { started: true, list: ['task #30'] } });
+  f.close(30); f.close(100);
+  f.mutate(100, doc => ({ private: { ...doc.private, frozen: { at: '2026-12-29T03:00:00Z', sha: 'a'.repeat(12) } } }));
+  f.run();
+  assert.deepEqual([f.left(100), f.left(101)], [['task #30'], []]);
+  Object.assign(f.github.issues.get(100), { state: 'open', state_reason: 'reopened', updated_at: '2026-12-29T04:30:00Z' });
+  f.hour(); f.hour();
+  assert.deepEqual([f.docs().get(100).private.frozen, f.left(100)], [undefined, []]);
+});
+
+test('only a whole pass frees: one limited to some tasks, or under a new holder, leaves each blocker where it is', () => {
+  const f = fixture({ 100: { started: true, list: ['task #30'] } });
+  f.close(30);
+  for (const more of [{ issue: 100 }, { parentOverride: f.parent() }]) {
+    assert.deepEqual(f.run({ ...more, apply: false }).effects.filter(entry => /take out what/.test(entry.text)), [], Object.keys(more)[0]);
+  }
+  f.run({ issue: 100 });
+  assert.deepEqual(f.left(100), ['task #30']);
+  assert.equal(f.run({ apply: false }).effects.filter(entry => /take out what/.test(entry.text)).length, 1, 'a whole one plans it');
+  f.run();
+  assert.deepEqual(f.left(100), []);
+});
+
+// The mark a pass leaves on a task it frees (private.freed), which the list reads: [what, what happens after, told].
+const LATER = [
+  ['nothing', () => {}, true],
+  ['a second pass', f => f.hour(), true],
+  ['three days less an hour', (f, wait) => wait(71), true], ['three days', (f, wait) => wait(72), false],
+  ['a new wait', f => f.mutate(100, () => ({ blockers: ['pr #78'] })), false],
+  ['a new wait taken off by hand', f => { f.mutate(100, () => ({ blockers: ['pr #78'] })); f.mutate(100, () => ({ blockers: [] })); }, false],
+  ['a gate', f => f.mutate(100, doc => state.assignGate(doc, { assignment: 'g1-100-b', role: 'G1' })), false],
+  ['a gate that was stopped again', f => { f.mutate(100, doc => state.assignGate(doc, { assignment: 'g1-100-b', role: 'G1' })); f.mutate(100, doc => state.interruptGate(doc, { reason: 'stopped' })); }, false],
+  ['a hold', f => f.mutate(100, () => ({ lifecycle: 'HOLD' })), false],
+  // An older Toolkit keeps the mark through a change of the blockers, with the change's own time.
+  ['an older copy that changed the blockers', f => f.raw(100, doc => { doc.private.blockers_at = '2026-12-29T04:30:00.000Z'; }), false],
+  ...[null, 'x', 5, [], {}, { at: 'x', took: ['task #30'] }, { took: ['task #30'] }].map(mark => [`a mark of ${JSON.stringify(mark)}`, f => f.raw(100, doc => { doc.private.freed = mark; }), false]),
+  ...[undefined, 'task #30', [], [5], [null], ['task #30', 'the printer'], [`task #30: note: ${'x'.repeat(600)}`]].map(took => [`texts of ${JSON.stringify(took)?.slice(0, 40)}`, f => f.raw(100, doc => { doc.private.freed.took = took; }), false]),
+];
+test('the list names a task by the mark of the pass that freed it, until something changes; a mark that is not whole tells nothing', () => {
+  for (const [what, change, told] of LATER) {
+    const f = fixture({ 100: { started: true, list: ['task #30: note: the design'] }, 101: { started: true, list: ['pr #78'] }, 102: { started: true, list: [] }, 103: { started: true, list: ['task #30', 'pr #78'] } });
+    f.github.addPr(78, { head: 'b'.repeat(40), body: 'Change' });
+    f.close(30);
+    f.run();
+    // Taken off by hand, never blocked, and one of two waits gone: none of these is a task a pass freed.
+    f.mutate(101, () => ({ blockers: [] }));
+    assert.deepEqual(f.left(103), ['pr #78']);
+    const { freed, blockers_at: at } = f.docs().get(100).private;
+    assert.deepEqual(freed, { at, took: ['task #30: note: the design'] });
+    let hours = 0;
+    change(f, more => { hours = more; });
+    const list = require(path.join(ROOT, 'skills/github-program-reconciler/scripts/programme-freed-tasks.cjs')).freedTasks(f.parent(), f.docs(), { now: new Date(Date.parse(at) + hours * HOUR).toISOString(), ...state });
+    assert.deepEqual(list, told ? [{ issue: 100, at, took: ['task #30: note: the design'] }] : [], what);
+  }
+});
+test('a second pass changes nothing on a freed task, and one that frees the last of two waits quotes what it took', () => {
+  const f = fixture({ 100: { started: true, list: ['task #30', 'pr #78: note: the schema'] } });
+  f.github.addPr(78, { head: 'b'.repeat(40), body: 'Change' });
+  f.close(30);
+  f.refresh();
+  assert.deepEqual([f.left(100), f.told()], [['pr #78: note: the schema'], []]);
+  Object.assign(f.github.prs.get(78), { merged: true, state: 'MERGED', mergedAt: '2026-12-29T05:30:00Z' });
+  f.refresh();
+  const doc = f.docs().get(100), told = f.told();
+  assert.deepEqual(told.map(({ issue, took }) => [issue, took]), [[100, ['pr #78: note: the schema']]]);
+  f.refresh();
+  assert.deepEqual([f.docs().get(100).private.freed, f.told()], [doc.private.freed, told]);
+  const patch = { private: { freed: { at: doc.private.freed.at, took: ['task #31'] } } };
+  assert.throws(() => f.mutate(100, stored => state.applyPatch('child', stored, patch, { writer: holder, parentDoc: f.parent() })), /private\.freed cannot be patched/);
+});
+
 test('a task closed or finished is left alone, while the one beside it is freed', () => {
-  const f = fixture({ 100: { started: true, list: ['task #30: the design'] }, 101: { started: true, list: ['task #30: the design'] } });
+  const f = fixture({ 100: { started: true, list: ['task #30: note: the design'] }, 101: { started: true, list: ['task #30: note: the design'] } });
   f.close(30); f.close(100);
   f.mutate(100, () => ({ lifecycle: 'DONE', completed_at: '2026-12-29T03:00:00Z' }));
   f.run();
-  assert.deepEqual([f.left(100), f.left(101)], [['task #30: the design'], []]);
-});
-
-test('red-first: the board, the pick, the turn-end read and the pass give one answer for a finished task whose blocker names a second one', () => {
-  const text = 'task #100: starts after #100 and #101';
-  const f = fixture({ 100: { started: true, list: [] }, 101: { started: true, list: [] }, 102: { started: true, list: [text] }, 103: { started: false, list: [text] } });
-  f.run();
-  f.close(100);
-  f.mutate(100, () => ({ lifecycle: 'DONE', completed_at: '2026-12-29T04:10:00Z' }));
-  // Between passes, by the documents alone.
-  assert.deepEqual([102, 103].map(n => [f.status(n), f.can(n)]), [['BLOCKED', false], ['BLOCKED', false]]);
-  assert.deepEqual(state.prerequisiteWaits(f.parent(), f.docs(), { now: '2026-12-29T04:10:00Z' }), [], 'the turn-end read does not call it cleared');
-  f.hour();
-  assert.deepEqual([102, 103].map(n => [f.left(n), f.status(n), f.can(n)]), [[[text], 'BLOCKED', false], [[text], 'BLOCKED', false]]);
-  assert.deepEqual([f.open('BLOCKER_CLOSED'), f.open('BOARD_ROW_STALE'), f.open('UNBLOCKED')], [[], [], []], 'and nothing says to take it out');
-  f.close(101);
-  f.mutate(101, () => ({ lifecycle: 'DONE', completed_at: '2026-12-29T05:10:00Z' }));
-  f.hour();
-  assert.deepEqual([102, 103].map(n => [f.left(n), f.can(n)]), [[[], true], [[], true]]);
+  assert.deepEqual([f.left(100), f.left(101)], [['task #30: note: the design'], []]);
 });
 
 test('red-first (point 3): in a programme too big to read each task in a pass, every kind of wait still ends in the next one', () => {
-  const issues = Array.from({ length: 60 }, (_, i) => 100 + i), texts = ['toolkit 9.9.10: x', 'pr #77: x', 'task #30: x', 'task #2 row 5: x'];
+  const issues = Array.from({ length: 60 }, (_, i) => 100 + i), texts = ['toolkit 9.9.10', 'pr #77', 'task #30', 'task #2 row 5: note: x'];
   const f = fixture(Object.fromEntries(issues.map(n => [n, { started: false, list: [texts[n % 4]] }])));
   f.github.addPr(77, { head: 'a'.repeat(40), body: 'Change' });
   f.setVersion('9.9.9');
@@ -276,23 +331,25 @@ test('red-first (point 3): in a programme too big to read each task in a pass, e
   f.refresh();
   assert.deepEqual(issues.filter(n => f.left(n).length).map(n => `${n} ${f.left(n)}`), []);
 });
-test('red-first: a blocker the controller adds while the pass reads what the others wait for stays, and the met one still goes with that pass', () => {
-  const f = fixture({ 100: { started: true, list: ['task #30: the design', 'pr #77: the schema'] } });
-  f.github.addPr(77, { head: 'a'.repeat(40), body: 'Change' });
-  f.close(30);
-  let raced = false;
-  f.github.hooks.unshift(call => {
-    if (raced || !/pulls\/77$/.test(call.path)) return undefined;
-    raced = true;
-    f.mutate(100, doc => ({ blockers: [...doc.blockers, 'task #31: added a moment ago'] }));
-    return undefined;
-  });
-  f.run();
-  assert.deepEqual([raced, f.left(100)], [true, ['pr #77: the schema', 'task #31: added a moment ago']]);
+test('red-first: a wait the controller adds while the pass reads what the others wait for stays, and the met one still goes with that pass; words of its own keep both', () => {
+  for (const [added, left] of [['task #31', ['pr #77', 'task #31']], ['the printer is fixed', ['task #30', 'pr #77', 'the printer is fixed']]]) {
+    const f = fixture({ 100: { started: true, list: ['task #30', 'pr #77'] } });
+    f.github.addPr(77, { head: 'a'.repeat(40), body: 'Change' });
+    f.close(30);
+    let raced = false;
+    f.github.hooks.unshift(call => {
+      if (raced || !/pulls\/77$/.test(call.path)) return undefined;
+      raced = true;
+      f.mutate(100, doc => ({ blockers: [...doc.blockers, added] }));
+      return undefined;
+    });
+    f.run();
+    assert.deepEqual([raced, f.left(100)], [true, left]);
+  }
 });
 test('red-first: at full load 21 waiting tasks add no read of their own: one of the row they wait for, however many wait', () => {
   const reads = count => {
-    const f = fixture(Object.fromEntries(ISSUES.slice(0, count).map(n => [n, { started: true, list: ['task #30 row 5: the release'] }])));
+    const f = fixture(Object.fromEntries(ISSUES.slice(0, count).map(n => [n, { started: true, list: ['task #30 row 5: note: the release'] }])));
     f.run();
     f.rows(30, ticked(RELEASE, 5));
     f.github.calls.length = 0;
@@ -308,21 +365,89 @@ test('the list of freed tasks: nothing where the cache holds none, or one that d
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'freed-cache-')); temps.push(dir);
   const deps = { attentionDir: dir, now: () => '2026-12-29T04:00:00.000Z' }, at = '2026-12-29T03:00:00.000Z';
   const write = freed => cacheModule.writeCache('example.test/app', { complete: true, net: [], ownerSteps: [], agentUats: [], builders: [], waits: [], freed }, deps);
-  write([{ issue: 5, at, extra: 'dropped' }]);
-  assert.deepEqual(cacheModule.readCache('example.test/app', deps).freed, [{ issue: 5, at }]);
+  write([{ issue: 5, at, took: ['task #6'], extra: 'dropped' }]);
+  assert.deepEqual(cacheModule.readCache('example.test/app', deps).freed, [{ issue: 5, at, took: ['task #6'] }]);
   // An answer to a finding writes the cache with no task documents read: the list stays.
   cacheModule.writeCache('example.test/app', { complete: true, net: [] }, deps);
-  assert.deepEqual(cacheModule.readCache('example.test/app', deps).freed, [{ issue: 5, at }]);
-  for (const bad of ['5', [{ issue: 0, at }], [{ issue: 5 }], [null], { issue: 5, at }]) { write(bad); assert.deepEqual(cacheModule.readCache('example.test/app', deps).freed, [], JSON.stringify(bad)); }
+  assert.deepEqual(cacheModule.readCache('example.test/app', deps).freed, [{ issue: 5, at, took: ['task #6'] }]);
+  for (const bad of ['5', [{ issue: 0, at, took: [] }], [{ issue: 5, took: [] }], [{ issue: 5, at }], [{ issue: 5, at, took: [5] }], [null], { issue: 5, at }]) { write(bad); assert.deepEqual(cacheModule.readCache('example.test/app', deps).freed, [], JSON.stringify(bad)); }
 });
 
-test('reading a blocker takes time in step with its length: the longest text and the longest page are read at once', () => {
-  // Each expression over the words repeats a fixed number of times at most, so it never goes back over the same text twice.
-  const facts = { issue: () => ({ state: 'closed', reason: 'completed' }), row: () => ({ state: 'ticked' }), pr: () => null, version: () => '9.9.9', ownerSince: () => true, today: () => '2026-12-29' };
-  const long = 65536, texts = ['#1, ', '#1 and ', 'rows 1, ', 'a/', 'a.', 'toolkit ', 'toolkit 1.1.', '2026-12-', '1', 'task ', 'pull request ', 'a/a#', ' '].map(part => `task #5 row 5: ${part.repeat(long).slice(0, long)}`);
-  const timed = size => { const at = process.hrtime.bigint(); for (const text of texts) { blockers.namesMore(text.slice(0, size), { target: 5, row: '5' }, {}); } return Number(process.hrtime.bigint() - at) / 1e6; };
-  timed(long / 8);
-  const short = Math.max(timed(long / 8), 1), whole = timed(long);
-  assert.ok(whole < short * 40 && whole < 5000, `an eighth took ${short.toFixed(1)} ms, the whole ${whole.toFixed(1)} ms`);
-  for (const text of texts) assert.equal(typeof blockers.checkBlocker(text.slice(0, 500), facts, () => 0).result, 'string');
+// The break list: every place in the change that lets a blocker go or keeps it, each with inputs that come close. `want` was
+// written before the run. One task for each list of blockers, and what they wait for, as it stands when the pass runs:
+//   #30 closed as completed   #31 open   #32 closed as not planned   #33 open, rows 5 and 8 ticked, 6 open
+//   #34 cannot be read        PR 77 merged   PR 78 open   PR 79 closed unmerged   PR 76 cannot be read   main's version 3.359.0
+function world(lists, { version = '3.359.0', started = true } = {}) {
+  const f = fixture(Object.fromEntries(lists.map((list, i) => [100 + i, { started, list }])));
+  f.close(30); f.close(32, 'not_planned'); f.setVersion(version);
+  f.rows(33, { 5: [true, '**Release live:** out.'], 6: [false, '**Docs:** written.'], 8: [true, '**Notes:** sent.'] });
+  for (const [n, more] of [[76, {}], [77, { merged: true, state: 'MERGED', mergedAt: '2026-12-29T03:00:00Z' }], [78, {}], [79, { state: 'CLOSED' }]]) f.github.addPr(n, { head: String(n).repeat(20), body: 'Change', ...more });
+  f.github.intercept(call => (call.method === 'GET' && /\/(issues\/34|issues\/34\/comments.*|pulls\/76)$/.test(call.path) ? { status: 502, json: {} } : undefined));
+  return f;
+}
+
+// Place 1: programme-blockers.cjs `endsItself` and programme-freed-tasks.cjs `standing`, which let a blocker go. The right answer: it goes only
+// when its text is one readable wait that is met, alone or with a marked note. [what, blocker, want].
+const LINE = String.fromCharCode(10), ZERO_WIDTH = String.fromCodePoint(0x200b);
+const MET = [
+  // The wait alone, each form, and with a note: these go, whatever the note says.
+  ['task', 'task #30', 'goes'], ['row', 'task #33 row 5', 'goes'], ['pull request', 'pr #77', 'goes'], ['release', 'toolkit 3.359.0', 'goes'],
+  ['the owner test held', 'task #33 row 5 holds the owner test', 'goes'], ['a row held', 'task #30 holds row 1', 'goes'],
+  ['task, note', 'task #30: note: the design lands', 'goes'], ['row, note', 'task #33 row 5: note: the release', 'goes'], ['row by label, note', 'task #33 row Release live: note: the release', 'goes'],
+  ['pull request, note', 'pr #77: note: the reader it needs', 'goes'], ['release, note', 'toolkit 3.359.0: note: its proof needs the new build', 'goes'], ['held part, note', 'task #33 row 5 holds rows 1: note: x', 'goes'],
+  ['a note that names others', 'task #30: note: after #31 and PR 78, on 2 Jan, the owner says go, see https://example.com/x, their OK', 'goes'],
+  ['note twice', 'task #30: note: note: x', 'goes'], ['a note with a second sentence', 'pr #77: note: the reader. Its proof is on #31; then more', 'goes'], ['the longest note', `task #30: note: ${'x'.repeat(484)}`, 'goes'],
+  // Any other words: read by nobody but the controller. The first ten each went at the first review, or named their second thing in words.
+  ['today\'s words', 'task #30: the design lands', 'stays'], ['their OK', 'task #30: their OK', 'stays'], ['on the 2nd', 'pr #77: on the 2nd', 'stays'], ['both of them', 'task #30: both of them', 'stays'],
+  ['a second task', 'task #30: after #30 and #31', 'stays'], ['a second pull request', 'task #30: then PR 78', 'stays'], ['a day', 'task #30: not before 2 Jan', 'stays'], ['a link', 'task #30: see https://example.com/x', 'stays'],
+  ['the owner', 'pr #77: the owner says go', 'stays'], ['an open row', 'task #33 row 5: and row 6', 'stays'], ['a second one that is over too', 'task #30: after #30 and PR 77', 'stays'], ['a record in brackets', 'task #30: the clean-up (INT-TK421-1734)', 'stays'],
+  ['the owner test in words', 'task #33 row 5 holds the owner test: the owner tests the upload', 'stays'],
+  // Near the note's form.
+  ['Note', 'task #30: Note: x', 'stays'], ['NOTE', 'task #30: NOTE: x', 'stays'], ['no space before', 'task #30:note: x', 'stays'], ['no space behind', 'task #30: note:x', 'stays'], ['a space inside', 'task #30: note : x', 'stays'],
+  ['two spaces', 'task #30:  note: x', 'stays'], ['notes', 'task #30: notes: x', 'stays'], ['a footnote', 'task #30: footnote: x', 'stays'], ['no colon', 'task #30 note: x', 'stays'], ['no words', 'task #30: note:', 'stays'],
+  ['in the middle', 'task #30: the design, note: x', 'stays'], ['behind a second sentence', 'task #30: and #31. note: x', 'stays'], ['in front', 'note: task #30: x', 'stays'], ['several lines', `task #30: note: a${LINE}b`, 'stays'], ['a hidden sign', `task #30: ${ZERO_WIDTH}note: x`, 'stays'],
+  // Two waits in one text, with a note or alone.
+  ['two tasks', 'task #30, task #33: note: x', 'stays'], ['two rows', 'task #33 rows 5 and 8: note: x', 'stays'], ['two rows by comma', 'task #33 row 5, row 8: note: x', 'stays'], ['two bare ones', 'task #30 pr #77', 'stays'], ['a slash', 'task #30/31', 'stays'], ['two numbers', 'task #30 #31', 'stays'],
+  // Near a wait alone.
+  ['capital', 'Task #30', 'stays'], ['a full stop', 'task #30.', 'stays'], ['a space behind', 'task #30 ', 'stays'], ['a space in front', ' task #30', 'stays'], ['a colon and no words', 'task #30:', 'stays'], ['a leading zero', 'task #030', 'stays'], ['the number alone', '#30', 'stays'],
+  ['a label alone', 'task #33 row Release live', 'stays'], ['a release cut short', 'toolkit 3.359', 'stays'], ['a release and a sign', 'toolkit 3.359.0+', 'stays'], ['a row held twice', 'task #30 holds rows 1, 1', 'stays'], ['the wait and a line', `task #30${LINE}`, 'stays'],
+  // On the owner: theirs, met or not, with a note too.
+  ['owner alone', 'owner #33 after 2026-12-28', 'stays'], ['owner, note', 'owner #33 after 2026-12-28: note: picks the colour', 'stays'], ['owner, in words', 'owner #33 after 2026-12-28: picks the colour', 'stays'],
+  // Readable, marked, and not over.
+  ['still open', 'task #31', 'stays'], ['still open, note', 'task #31: note: x', 'stays'], ['not planned', 'task #32', 'stays'], ['not planned, note', 'task #32: note: x', 'stays'], ['open row', 'task #33 row 6', 'stays'], ['no such row', 'task #33 row 7: note: x', 'stays'],
+  ['not read', 'task #34: note: x', 'stays'], ['a pull request as a task', 'task #77: note: x', 'stays'], ['no such task', 'task #999', 'stays'], ['open pull request', 'pr #78: note: x', 'stays'], ['closed unmerged', 'pr #79: note: x', 'stays'], ['pull request not read', 'pr #76', 'stays'],
+  ['a later release', 'toolkit 3.360.0: note: x', 'stays'], ['the parent', 'task #1: note: x', 'stays'], ['plain words', 'the printer is fixed', 'stays'],
+];
+test('break list: a blocker goes only when its text is one readable wait that is met, alone or with a marked note', () => {
+  const f = world(MET.map(([, text]) => [text]));
+  f.github.addComment(33, { body: 'TEST-30 OWNER-DECISION: the merge order\n---\n- owner', createdAt: '2026-12-29T03:00:00Z' });
+  f.run();
+  const got = MET.map(([what, text], i) => [what, text, f.left(100 + i).length ? 'stays' : 'goes']);
+  assert.deepEqual(got.filter((row, i) => row[2] !== MET[i][2]), [], 'each of these is wrong');
+});
+
+test('break list: with no version file, or one behind, a release keeps the blocker', () => {
+  for (const version of [null, '3.358.9']) {
+    const f = world([['toolkit 3.359.0'], ['toolkit 3.359.0: note: ships']], { version });
+    f.run();
+    assert.deepEqual([f.left(100).length, f.left(101).length], [1, 1], String(version));
+  }
+});
+
+// Place 2: `freeTasks`, which takes nothing out of a task that lists one blocker no pass can end. [what stands beside a met one, what is left].
+const over = 'task #30: note: the design';
+const BESIDE = [
+  ['plain words', 'waits for the printer', 2], ['words behind a wait', 'pr #78: the schema', 2], ['words behind a met wait', 'pr #77: the schema', 2], ['an owner wait', 'owner #31 after 2026-12-28: note: x', 2], ['one that can never be met', 'pr #79: note: x', 2],
+  ['one not planned', 'task #32: note: x', 2], ['a row that is gone', 'task #33 row 7', 2], ['the parent', 'task #1: note: x', 2], ['the same wait with no mark', 'task #30: the design', 2], ['the same wait near the mark', 'task #30: Note: the design', 2],
+  ['one not met', 'pr #78: note: x', 1], ['one not read', 'task #34', 1], ['one met', 'pr #77', 0], ['the same text', over, 0], ['the same wait alone', 'task #30', 0],
+];
+test('break list: a task that lists one blocker no pass can end keeps them all, and is never made ready', () => {
+  for (const started of [true, false]) {
+    const f = world(BESIDE.map(([, beside]) => [over, beside]), { started });
+    f.run();
+    assert.deepEqual(BESIDE.map(([what], i) => [what, f.left(100 + i).length]), BESIDE.map(([what, , left]) => [what, left]), started ? 'started' : 'queued');
+    // A second pass changes nothing: what was left is not free by being read again.
+    f.run();
+    assert.deepEqual(BESIDE.map((_, i) => f.left(100 + i).length), BESIDE.map(([, , left]) => left));
+  }
 });

@@ -507,7 +507,7 @@ const FINDING_CODES = Object.freeze({
   TRACE_SUPERSEDED_UNMARKED: { source: 'reconcile', catch_all: true, next_action: 'Controller: mark the superseded decision record' },
   TASK_IDLE: { source: 'reconcile', queue: true, next_action: 'Controller: hand the task to a lane, record what it waits on as a blocker (update --patch; a slot, lane or pick-order wait goes in next_action instead), put its decision on record or retire it; for a quiet gate, check its session and record it still working (gate-session --seen) or stopped' },
   TASK_MERGED_OPEN: { source: 'reconcile', queue: true, next_action: 'Controller: judge its done-when, then close it as completed, plan and hand out its next slice, record what it waits on as a blocker (update --patch; a slot, lane or pick-order wait goes in next_action instead), or mark it kept open on purpose with a new keep_open reason' },
-  UNBLOCKED: { source: 'reconcile', queue: true, next_action: 'Controller: every blocker it lists is met. The pass left these to judge (the owner or a day, a task closed as not completed, the lane\'s own wait): remove them with update --patch and resume it when a free lane comes to it: after a finished pull request to land and before new work, by queue number' },
+  UNBLOCKED: { source: 'reconcile', queue: true, next_action: 'Controller: every blocker this task lists is met now (its row reads Ready): remove them with update --patch and resume the task when a free lane comes to it: after a finished pull request to land and before new work, by its own queue number' },
   HANDOVER_STALE: { source: 'reconcile', net: true, ack_max_hours: 24, next_action: 'Controller: rewrite the file with the handover command (handover --issue <n> --apply; any session may), or acknowledge with the next step and a due time while the store cannot be written' },
   BLOCKER_DEAD: { source: 'reconcile', queue: true, next_action: 'Controller: a blocker of this task can never be met (its pull request was closed unmerged, the task or pull request it names does not exist, or the row it names was renamed, removed, moved or left unticked on a closed task): rewrite it for what the task waits on now (update --patch), or remove it' },
   // Blocker graph checks (#1808, INT-TK421-1721; programme-blocker-graph.cjs): waits that can never clear.
@@ -2183,6 +2183,7 @@ function stampAgentUat(previous, next, now, readers = false) {
 function stampBlockers(previous, next, now) {
   const at = Date.parse(String(now ?? '')), time = new Date(Number.isFinite(at) ? at : Date.now()).toISOString();
   if (next && previous && JSON.stringify(previous.blockers || []) !== JSON.stringify(next.blockers || [])) next.private = { ...next.private, blockers_at: time };
+  require('./programme-freed-tasks.cjs').stampFreed(previous, next, time);
   return idleStatus().stamp(previous, next, time);
 }
 
@@ -2828,8 +2829,8 @@ function applyPatch(kind, doc, patch, { writer = null, parentDoc = null } = {}) 
   if (kind === 'child' && JSON.stringify(next.private?.jobs) !== JSON.stringify(doc.private?.jobs)) throw new ProgrammeError('PATCH_REFUSED', 'private.jobs cannot be patched: assign, reopen, interrupt and return write a slice.');
   if (kind === 'child' && JSON.stringify(next.private?.fix_round) !== JSON.stringify(doc.private?.fix_round)) throw new ProgrammeError('PATCH_REFUSED', 'private.fix_round cannot be patched: assign and reopen record the pull request --for-pr names.');
   // Last Updated and the blockers' change time are the write's own stamps (stampChild).
-  for (const key of ['worked_at', 'blockers_at', 'unblocked_at']) {
-    if (kind === 'child' && next.private?.[key] !== doc.private?.[key]) throw new ProgrammeError('PATCH_REFUSED', `private.${key} cannot be patched: each write stamps it.`);
+  for (const key of ['worked_at', 'blockers_at', 'unblocked_at', 'freed']) {
+    if (kind === 'child' && JSON.stringify(next.private?.[key]) !== JSON.stringify(doc.private?.[key])) throw new ProgrammeError('PATCH_REFUSED', `private.${key} cannot be patched: each write stamps it.`);
   }
   // So is the agent UAT's time (stampAgentUat): a record patched without it, or removed, is taken.
   if (kind === 'child' && isObject(next.private?.agent_uat) && next.private.agent_uat.at !== doc.private?.agent_uat?.at) {
@@ -3702,9 +3703,6 @@ function rowsDone(child) {
   return child.pr?.state === 'MERGED' && child.lifecycle !== 'PLANNED';
 }
 
-function freedTasks() {
-  return require('./programme-freed-tasks.cjs');
-}
 // The task's blockers, and the ones that hold it (programme-blockers.cjs), loaded when first read (hook load time).
 function blockerWaits(child, parent = null) {
   return require('./programme-blockers.cjs').blockerWaits(child, parent);
@@ -3717,14 +3715,13 @@ function waitsOnText(entries) {
 }
 const holdingWaits = (child, parent = null) => splitWaits(child, parent).holding;
 // What holds the whole of a task by its blockers, for every reader of a task (#1808 row 395): the readable ones, but for one on the
-// task's own pull request, whose landing is its own work, or on a task that finished and whose words name nothing else (namesMore); none once an UNBLOCKED says they are met. Plain
+// task's own pull request, whose landing is its own work, or on a task that finished; none once an UNBLOCKED says they are met. Plain
 // words hold nothing a check can say is over, so they hold only new work (pickOrder `noted`). `facts` are the board's, or null where
 // one document is read alone. The failure it prevents: a finished pull request beside a note read WAITING MERGE and was never picked.
 function holdsOn(child, facts) {
   if (!child?.blockers?.length || facts?.unblocked?.has(child.issue)) return [];
   const own = ownPrSteps().ownPrWait(child, facts);
-  const { namesMore } = require('./programme-blockers.cjs'), at = { issue: child.issue, parent: facts?.parent ?? null };
-  return holdingWaits(child, at.parent).filter(entry => entry.wait && !own(entry) && !(entry.wait.kind === 'task' && facts?.finished?.has(entry.wait.target) && !namesMore(entry.text, entry.wait, at)));
+  return holdingWaits(child, facts?.parent ?? null).filter(entry => entry.wait && !own(entry) && !(entry.wait.kind === 'task' && facts?.finished?.has(entry.wait.target)));
 }
 // The status that says a started task is held, by a blocker, the owner's decision, an owner's test its idle pull request waits for, or put on hold, else null.
 function heldAs(outcome, child, facts) {
@@ -4145,8 +4142,8 @@ function prerequisiteWaits(parent, docs, { now, limit = 20 } = {}) {
     if (workingRole(child) !== null) continue;
     // The lane's own waits are no prerequisite (INT-TK421-1675): nothing is read for them.
     // So does one on a row of a task: ticking the row is no change this read sees (the sweep reads the page).
-    const held = holdingWaits(child, parent.parent_issue), waits = held.map(entry => entry.wait), { namesMore } = require('./programme-blockers.cjs');
-    if (held.some(({ text, wait }) => wait && namesMore(text, wait, { issue: outcome.issue, parent: parent.parent_issue })) || waits.some(wait => !wait || wait.row || !['task', 'pr'].includes(wait.kind))) continue;
+    const waits = holdingWaits(child, parent.parent_issue).map(entry => entry.wait);
+    if (waits.some(wait => !wait || wait.row || !['task', 'pr'].includes(wait.kind))) continue;
     const after = taskStarted(child) ? [] : (outcome.after || []).filter(number => number !== outcome.issue && catalogued.has(number) && !facts.finished.has(number));
     const on = [...waits.map(wait => ({ kind: wait.kind, number: wait.target })), ...after.map(number => ({ kind: 'task', number }))]
       .filter((wait, index, list) => list.findIndex(other => other.kind === wait.kind && other.number === wait.number) === index);
@@ -9692,7 +9689,7 @@ class Reconciler {
   blockerFacts(observed) {
     const { BlockerFacts } = require('./programme-blockers.cjs');
     return new BlockerFacts({ request: (...args) => this.reader.transport.request(...args), repository: this.binding.repository, prefix: this.binding.record_prefix,
-      history: require('./decision-history.cjs'), readComments: n => this.reader.comments(n), issues: observed.issues, comments: observed.comments, stops: STOPS_PASS, pageRows: this.rowMoves?.pageRows ?? rowsReader().pageRows, now: () => this.now() });
+      history: require('./decision-history.cjs'), readComments: n => this.reader.comments(n), issues: observed.issues, comments: observed.comments, stops: STOPS_PASS, pageRows: this.rowMoves?.pageRows ?? rowsReader().pageRows });
   }
 
   // Work queue: AGENT_UAT_UNSTARTED, a landed task whose owed agent UAT has not started
@@ -11135,7 +11132,7 @@ class Reconciler {
       this.diffChild(outcome, existing, desired, checks, observed, findings, effects, journals, landed);
       desiredDocs.set(outcome.issue, desired);
     }
-    if (!only && !parentOverride) freedTasks().freeTasks({ parent, docs: desiredDocs, facts: this.passBlockerFacts ||= this.blockerFacts(observed), effects, helpers: module.exports });
+    if (!only && !parentOverride) require('./programme-freed-tasks.cjs').freeTasks({ parent, docs: desiredDocs, facts: this.passBlockerFacts ||= this.blockerFacts(observed), effects, helpers: module.exports });
     // A pass that reopens or completes the parent, or could not read its native tree, detaches nothing:
     // a detach moves the native tree the lifecycle write was planned against, so the write refused as
     // moved and stayed UNKNOWN, and once every task was detached an empty tree never completed. The next
@@ -11633,7 +11630,7 @@ class Reconciler {
                 }
                 continue;
               }
-              if (key === 'blockers') { doc.blockers = freedTasks().withoutMet(doc.blockers, effect.met); continue; }
+              if (key === 'blockers') { doc = require('./programme-freed-tasks.cjs').takeOut(doc, effect.met); continue; }
               if (desired[key] === undefined) delete doc[key];
               else doc[key] = clone(desired[key]);
             }

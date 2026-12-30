@@ -409,10 +409,10 @@ function readOnlyTransport(transport) {
 }
 
 // The tasks the passes freed lately (the cache's `freed`, #1808 row 392), each told once per chat, as one list whatever their number.
-const freedItems = cache => (cache?.freed || []).map(({ issue, at }) => ({ key: `freed:${issue}:${at}`, section: 'freed', fact: `UNBLOCKED:${issue}`, text: `#${issue}` }));
+const freedItems = cache => (cache?.freed || []).map(({ issue, at, took }) => ({ key: `freed:${issue}:${at}`, section: 'freed', fact: `UNBLOCKED:${issue}`, text: `#${issue} (${took.map(text => `"${text.length > 80 ? `${text.slice(0, 77)}...` : text}"`).join(', ')})` }));
 const FREED_STEP = 'Nothing to take out or save for these. None holds a lane: each is picked by the pick order when a lane opens.';
 
 // The step of the tasks whose prerequisites cleared: each holds no lane, so it waits for a free one (INT-TK1808-31).
-const unblockedStep = command => `Each can start again when a free lane comes to it, after a finished pull request to land and before new work, by its own queue number (${command('show --queue')}): the next pass takes its met blockers out; until then remove them (${command('update --issue <n> --patch <file>')}), then start or resume its gate. A task that only waited on its \`after\` list is new work and starts as it stands.`;
+const unblockedStep = command => `Each can start again when a free lane comes to it, after a finished pull request to land and before new work, by its own queue number (${command('show --queue')}): the next pass takes out a met blocker that is a wait alone or has only a \`note:\`; remove any other (${command('update --issue <n> --patch <file>')}), then start or resume its gate. A task that only waited on its \`after\` list is new work and starts as it stands.`;
 
 module.exports = Object.freeze({ FREED_STEP, freedItems, LATEST_START_MS, LIVE_READ_DEADLINES_MS, LiveGate, askRepository, closedRead, landingRead, notesRead, parentRecheck, recheckTransport, recordedRead, unblockRead, unblockedStep });

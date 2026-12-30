@@ -22,8 +22,8 @@
 //   prerequisite's kind and number, as programme-state.cjs prerequisiteWaits decides), so the turn-end check
 //   reads those prerequisites live in one bounded request and names a task whose prerequisites cleared
 //   before the next sweep does. Written and read like `builders`.
-// - the tasks a pass freed lately (`freed`: issue and time, programme-freed-tasks.cjs freedTasks), which the turn-end check
-//   tells once per chat. Optional: an older cache holds none.
+// - the tasks a pass freed lately (`freed`: issue, time and the texts that went, programme-freed-tasks.cjs freedTasks), which the turn-end
+//   check tells once per chat: it reads no task document itself. Optional: an older cache holds none.
 // - who holds the parent document as that read found it (`parent_holder`): 'setup' (setup's reserved
 //   holder, so no controller has taken over yet), 'controller' or 'unheld', never a session name. The
 //   session start says "No controller yet" only from a fresh cache that reads 'setup'.
@@ -327,9 +327,10 @@ function buildersPart(value) {
 // Toolkit wrote the cache or they do not read.
 const rowWaitsPart = value => ({ row_waits: require('./programme-row-checks.cjs').rowWaitsValid(value.row_waits) ? value.row_waits : null });
 
-// The tasks a pass freed lately (programme-freed-tasks.cjs freedTasks): [{ issue, at }], none when an older Toolkit wrote the
-// cache or the list does not read.
-const freedOf = value => (Array.isArray(value) && value.every(entry => positive(entry?.issue) && ISO(entry.at)) ? value.map(({ issue, at }) => ({ issue, at })) : []);
+// The tasks a pass freed lately (programme-freed-tasks.cjs freedTasks): [{ issue, at, took }], without an entry that does not
+// read; none when an older Toolkit wrote the cache.
+const freedOf = value => (Array.isArray(value) ? value : []).filter(entry => positive(entry?.issue) && ISO(entry.at) && Array.isArray(entry.took) && entry.took.every(text => typeof text === 'string'))
+  .map(({ issue, at, took }) => ({ issue, at, took }));
 
 // The waits part of a cache file as read: { waits, waits_unknown }, as buildersPart.
 function waitsPart(value) {

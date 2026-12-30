@@ -22,9 +22,6 @@
 // caller reads the facts and passes them in. blockerGraphFindings is the sweep's step (Reconciler, after the
 // per-task blocker recheck): it builds those facts from the pass and words the findings.
 
-const { checkBlocker } = require('./programme-blockers.cjs');
-const { compareVersions } = require('../../../repo/scripts/toolkit-version.cjs');
-
 // An open review row's label, as gate rules write them: `**PR <n> G2 <id>` (a delta review `G2d` too).
 const REVIEW_ROW = /^\*\*PR [1-9][0-9]{0,8} G2d? [A-Z][0-9]{1,3}\b/;
 
@@ -191,9 +188,6 @@ function blockerGraphFindings({ parent, docs, observed, findings, board, facts, 
     added.push({ code: 'BLOCKER_LOOP', issue: loop.tasks[0], detail: `${names(loop.tasks)} wait on each other in a loop, so none of them can start: ${loop.links.map(link => `${label(link.from)} ${quote(link.text)}`).join('; ')}${loop.behind.length ? `; waiting behind it: ${names(loop.behind)}` : ''}. Any one of these blockers removed or narrowed clears it` });
   }
   for (const entry of result.closed) {
-    // One whose words name something still open holds it yet.
-    entry.blockers = entry.blockers.filter(({ text }) => checkBlocker(text, facts, compareVersions, { issue: entry.issue, parent: parent.parent_issue }).result === 'met');
-    if (!entry.blockers.length) continue;
     added.push({ code: 'BLOCKER_CLOSED', issue: entry.issue, detail: `it names ${entry.blockers.map(blocker => `${blocker.row ? `row ${blocker.row} of #${blocker.target}, ticked` : `closed #${blocker.target}`}: ${quote(blocker.text)}`).join('; ')}, which holds nothing now: remove it with update --patch` });
   }
   for (const entry of result.whole) {

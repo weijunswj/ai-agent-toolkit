@@ -44,6 +44,7 @@ test('red-first (M1): an answer that waits for a whole task or for the finding\'
     fx.refuses('FINDING_REASON_UNCHECKED', /"task #<another task> row <id>: ".*comes back the next day/, `dispose --finding ${fx.open('REVIEW_DUE').id}`, '--reason', `${opening}: it boards once that is done`);
   }
   assert.match(dispose(fx, 'REVIEW_DUE', `task #${OTHER} row 1: that one first`), /^once task #31 row 1 is there, or after 30 days at the latest$/, 'a row of another task is taken');
+  assert.doesNotMatch(dispose(review(), 'REVIEW_DUE', `task #${OTHER} row 1`), /once task/, 'a wait alone is a blocker\'s form, and no reason');
 });
 
 test('red-first (M1): an answer stored in a form that is refused now comes back by its code\'s own days', () => {
@@ -150,11 +151,10 @@ test('red-first (M3): a wait in plain words beside a readable blocker comes back
 test('(M3) an answered UNBLOCKED is named again the next day and each day after, while its task reads UNBLOCKED or is on hold', () => {
   for (const [status, lifecycle] of [['UNBLOCKED', 'ACTIVE'], ['ON HOLD', 'HOLD']]) {
     const fx = world();
-    // A task closed as not planned: the pass leaves that one to the controller.
-    fx.github.addIssue(61);
-    fx.patch(doc => { doc.lifecycle = lifecycle; doc.blockers = ['task #61: with that one']; });
+    fx.openPr(61, `Refs #${OTHER}`);
+    fx.patch(doc => { doc.lifecycle = lifecycle; doc.blockers = ['pr #61: with that one']; });
     fx.look();
-    Object.assign(fx.github.issues.get(61), { state: 'closed', state_reason: 'not_planned' }); fx.look();
+    fx.merge(61); fx.look();
     const shown = () => fx.github.issues.get(421).body.split('\n').find(line => /^\|.*#30\b/.test(line)) || '';
     assert.match(shown(), new RegExp(`\\b${status}\\b`));
     const printed = dispose(fx, 'UNBLOCKED', 'its lane comes free tomorrow');

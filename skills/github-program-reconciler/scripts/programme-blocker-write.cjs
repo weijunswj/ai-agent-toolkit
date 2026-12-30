@@ -16,9 +16,12 @@
 // Only a blocker this write adds is checked; one already stored may stay or be removed. A page that could not be read
 // refuses the write, and a plain retry works.
 
-const { blockerWait, BlockerFacts, ROW_WORDS } = require('./programme-blockers.cjs');
+const { blockerWait, endsItself, BlockerFacts } = require('./programme-blockers.cjs');
 const { rowReader } = require('./programme-moved-rows.cjs');
 const { BLOCKER_PARTS_READERS_SINCE, readersReady } = require('./programme-readers.cjs');
+
+// The numbers a text gives after the word row or rows: `row 5`, `rows 5, 6 and 7`.
+const ROW_WORDS = /\brows? ((?:[1-9][0-9]{0,3})(?:(?:, | and |, and )[1-9][0-9]{0,3})*)\b/gi;
 
 // The rows of a page a text names: by number after the word row, or by their whole label when it is more than one plain
 // word (`PR 2207 G2 L1`, `Audit rows`), each as the id the row form takes: null for a row that has neither (no number
@@ -31,6 +34,9 @@ function rowsNamed(text, page) {
     return numbers.has(row.id) || (/ |[0-9]/.test(label) && words.includes(` ${label} `));
   }).map(row => (page.numbered ? row.id : null) ?? (row.label ? String(row.label).replace(/:$/, '') : null));
 }
+
+// A blocker's words behind its wait, none where the wait stands alone.
+const wordsOf = text => (text.includes(': ') ? text.slice(text.indexOf(': ') + 2) : '');
 
 // Whether a blocker's words are about the owner's test: `the owner's test`, `owner UAT`, `the owner tests it`, `a test by the owner`.
 const OWNER_TEST_WORDS = /\bowner(?:['\u2019]s)?(?: [a-z-]+)? (?:uat|tests?|testing|tested)\b|\b(?:uat|tests?|testing|tested) (?:by the owner|(?:that )?the owner (?:runs|does))\b/i;
@@ -68,6 +74,12 @@ class BlockerWrite {
     return own ? this.page(issue, own.text)?.body ?? null : null;
   }
 
+  // What the writer is told of each blocker it adds that a pass could end but for its other words, or null.
+  static note(previous = [], next = []) {
+    const worded = next.filter(text => !previous.includes(text) && blockerWait(text) && blockerWait(text).kind !== 'owner' && !endsItself(text));
+    return worded.length ? `${worded.map(text => `"${text.slice(0, text.indexOf(': '))}"`).join(', ')} will not end by itself once met, as nothing says its other words are no wait. If they only explain, write them behind \`note:\`, such as \`${worded[0].slice(0, worded[0].indexOf(': '))}: note: ...\`; a second wait is a blocker of its own.` : null;
+  }
+
   waitsOnRow(text, wait) {
     this.page(wait.target, text);
     const row = this.facts.row(wait.target, wait.row);
@@ -80,9 +92,9 @@ class BlockerWrite {
     const page = this.page(wait.target, text);
     if (!page) this.refuse(text, `#${wait.target} is no task here`);
     const read = ready ? this.facts.pageRows(page.body, wait.target) : {};
-    const named = read.rows ? rowsNamed(text.slice(text.indexOf(': ') + 2), read) : [];
+    const named = read.rows ? rowsNamed(wordsOf(text), read) : [];
     if (!named.length) {
-      if (ready && !wait.holds && OWNER_TEST_WORDS.test(text.slice(text.indexOf(': ') + 2))) this.refuse(text, `it holds the whole task until #${wait.target} closes, but its words are about the owner's test. Write \`task #${wait.target} holds the owner test: ...\`, which holds only that test and lets the build, review and merge go on; when the whole task must wait, say why without naming the owner's test`);
+      if (ready && !wait.holds && OWNER_TEST_WORDS.test(wordsOf(text))) this.refuse(text, `it holds the whole task until #${wait.target} closes, but its words are about the owner's test. Write \`task #${wait.target} holds the owner test: ...\`, which holds only that test and lets the build, review and merge go on; when the whole task must wait, say why without naming the owner's test`);
       return;
     }
     const whole = 'when the whole task must close first, say why without naming a row';

@@ -45,7 +45,7 @@ test('row 301, red-first: a part held with the rest of the task free does not pu
     ['the last open row', fx => tick(fx, 1, 2), [`task #31 holds row 3: ${DONE}`], 'taken'],
     ['every row but the agent owes its test', fx => settle(fx, doc => { doc.uat = { ...doc.uat, state: 'PENDING', at_head: 'a'.repeat(40) }; }), [`task #31 holds rows 1, 2, 3: ${DONE}`], 'its blocker "task #31" holds only rows 1, 2, 3, and this finding asks for more than that'],
     ['the owner test with rows open', () => {}, [`task #31 holds the owner test: ${DONE}`], 'its blocker "task #31" holds only the owner test, and this finding asks for more than that'],
-    ['two parts of which one is met, so the pass took it out', fx => fx.github.addPr(70, { head: 'c'.repeat(40), body: 'x', branch: 'other/70', createdAt: fx.now(), merged: true, state: 'MERGED', mergedAt: fx.now() }), [`pr #70 holds rows 1, 2: it lands first`, `task #31 holds row 3: ${DONE}`], 'its blocker "task #31" holds only row 3, and this finding asks for more than that'],
+    ['two parts of which one is met', fx => fx.github.addPr(70, { head: 'c'.repeat(40), body: 'x', branch: 'other/70', createdAt: fx.now(), merged: true, state: 'MERGED', mergedAt: fx.now() }), [`pr #70 holds rows 1, 2: ${DONE}`, `task #31 holds row 3: ${DONE}`], 'its blocker "pr #70" is met and its blocker "task #31" holds only row 3, and this finding asks for more than that'],
   ]) { const fx = step(); set(fx); blocked(fx, blockers); assert.equal(ack(fx), right, what); }
   const fresh = step(); blocked(fresh, [`task #31 holds rows 1, 2, 3: ${DONE}`], false);
   assert.match(ack(fresh), /which rows are open is not known here until the next refresh/, 'no pass has read the rows yet');

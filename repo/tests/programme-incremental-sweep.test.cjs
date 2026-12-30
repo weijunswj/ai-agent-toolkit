@@ -1032,7 +1032,7 @@ test('red-first: a blocked task the sweep has no other reason to read is unblock
   Object.assign(f.github.issues.get(1592), { state: 'closed', state_reason: 'completed', closed_at: new Date(f.github.clock).toISOString(), updated_at: f.tick() });
   const result = f.run();
   assert.ok(result.report.sweep.tasks.includes(503), 'the task waiting on what changed is read this pass');
-  assert.deepEqual([f.store.read('child', 503).doc.blockers, open()], [[], []], 'and the pass took the blocker out');
+  assert.deepEqual(open(), [503]);
 });
 
 // G2 M1 on PR 1737: every blocker kind is rechecked within one sweep. An `owner #n after` blocker is met by
@@ -1057,8 +1057,7 @@ for (const [kind, blocker, meet] of [
   meet(f);
   const result = f.run();
   assert.ok(result.report.sweep.tasks.includes(503), 'the blocked task is read this pass');
-  // The owner's record is the controller's to read; the release is not.
-  assert.deepEqual([f.store.read('child', 503).doc.blockers, open()], kind === 'owner' ? [[blocker], [503]] : [[], []]);
+  assert.deepEqual(open(), [503]);
 });
 
 // The board checks itself (INT-TK421-1533), a status older than its newest event: a task closed on GitHub

@@ -2,8 +2,7 @@
 
 // Blocked tasks are rechecked on every sweep pass and at the controller's turn end (INT-TK421-1425).
 // A blocker written in a readable clause (task #n:, pr #n:, toolkit x.y.z:, owner #n after date:)
-// goes with the pass that reads what it names as true; one whose task was closed as not planned, or that waits on the owner,
-// raises UNBLOCKED instead; an unreadable one comes back as BLOCKED_RECHECK every
+// raises UNBLOCKED once what it names is true; an unreadable one comes back as BLOCKED_RECHECK every
 // day for a hand recheck. The first fixture is shaped like #1546 on 29 Nov 2026: G2 interrupted,
 // merged, waiting on #1592. Driven through the real reconcile pass on the in-memory GitHub.
 const assert = require('node:assert/strict');
@@ -54,20 +53,19 @@ function fixture(list, { queuedBlockers = [], readers = true } = {}) {
   let version = null;
   github.intercept(call => (call.method === 'GET' && call.path.endsWith('/contents/repo/contracts/toolkit-local-bridge/version.json') && call.path.includes(github.repository)
     ? (version ? { status: 200, json: { content: Buffer.from(JSON.stringify({ version })).toString('base64') } } : { status: 404, json: {} }) : undefined));
-  const close = (n, reason = 'completed') => Object.assign(github.issues.get(n), { state: 'closed', state_reason: reason, closed_at: clock() });
-  const list_ = n => store.read('child', n).doc.blockers;
+  const close = n => Object.assign(github.issues.get(n), { state: 'closed', state_reason: 'completed', closed_at: clock() });
   // The status a read of the board shows now (no gate here is live, so no journal is read).
   const status = n => { const docs = new Map([2, 3].map(issue => [issue, store.read('child', issue).doc])); return state.statusCell(parent().outcomes.find(outcome => outcome.issue === n), docs.get(n), state.boardFacts(parent(), docs, { now: clock() })); };
   const waiting = n => { const docs = new Map([2, 3].map(issue => [issue, store.read('child', issue).doc])); return state.waitingCell(parent().outcomes.find(outcome => outcome.issue === n), docs.get(n), state.boardFacts(parent(), docs, { now: clock() })); };
-  return { github, binding, store, mutate, run: () => pass().run({ apply: true }), holderRun, parent, open, close, left: list_, time: ms => { now = ms; }, setVersion: value => { version = value; }, clock, status, waiting };
+  return { github, binding, store, mutate, run: () => pass().run({ apply: true }), holderRun, parent, open, close, time: ms => { now = ms; }, setVersion: value => { version = value; }, clock, status, waiting };
 }
 
-test('red-first: a #1546-shaped task blocked on `task #1592: ...` raises UNBLOCKED once #1592 closes as not planned, and not before', () => {
+test('red-first: a #1546-shaped task blocked on `task #1592: ...` raises UNBLOCKED once #1592 closes, and not before', () => {
   const f = fixture(['task #1592: automation reruns setup on its own PC once 1592 lands']);
   f.run();
   assert.deepEqual(f.open('UNBLOCKED'), [], '#1592 is still open');
   assert.equal(f.status(2), 'BLOCKED');
-  f.close(1592, 'not_planned');
+  f.close(1592);
   f.time(epoch + HOUR); const report = f.run();
   assert.deepEqual(f.open('UNBLOCKED'), [2]);
   assert.deepEqual([f.status(2), f.waiting(2)], ['UNBLOCKED', 'Ready: task #1592 met'], 'met: ready for the next free lane');
@@ -81,7 +79,7 @@ test('red-first: a #1546-shaped task blocked on `task #1592: ...` raises UNBLOCK
 
 // #1808 row 395: a freed task holds no lane, whatever freed it, so UNBLOCKED's step says when a free one comes to it.
 test('red-first (#1808 row 395): UNBLOCKED resumes a task when a free lane comes to it, whatever it waited on', () => {
-  assert.equal(state.FINDING_CODES.UNBLOCKED.next_action, 'Controller: every blocker it lists is met. The pass left these to judge (the owner or a day, a task closed as not completed, the lane\'s own wait): remove them with update --patch and resume it when a free lane comes to it: after a finished pull request to land and before new work, by queue number');
+  assert.equal(state.FINDING_CODES.UNBLOCKED.next_action, 'Controller: every blocker this task lists is met now (its row reads Ready): remove them with update --patch and resume the task when a free lane comes to it: after a finished pull request to land and before new work, by its own queue number');
 });
 
 test('`pr #n:` is met when the PR merges', () => {
@@ -89,10 +87,9 @@ test('`pr #n:` is met when the PR merges', () => {
   f.github.addPr(1600, { head: 'b'.repeat(40), body: 'Refs #9' });
   f.run();
   assert.deepEqual(f.open('UNBLOCKED'), []);
-  assert.equal(f.left(2).length, 1);
   Object.assign(f.github.prs.get(1600), { merged: true, state: 'MERGED', mergedAt: f.clock() });
   f.time(epoch + HOUR); f.run();
-  assert.deepEqual([f.left(2), f.open('UNBLOCKED')], [[], []], 'the pass took it out');
+  assert.deepEqual(f.open('UNBLOCKED'), [2]);
 });
 
 test('`toolkit x.y.z:` is met when main\'s version reaches it; a repository with no version file reads it as unreadable', () => {
@@ -100,9 +97,9 @@ test('`toolkit x.y.z:` is met when main\'s version reaches it; a repository with
   f.run();
   assert.deepEqual([f.open('UNBLOCKED'), f.open('BLOCKED_RECHECK')], [[], [2]], 'no version file here: a hand recheck');
   f.setVersion('3.213.3'); f.time(epoch + HOUR); f.run();
-  assert.deepEqual([f.left(2).length, f.open('UNBLOCKED'), f.open('BLOCKED_RECHECK')], [1, [], []]);
+  assert.deepEqual([f.open('UNBLOCKED'), f.open('BLOCKED_RECHECK')], [[], []]);
   f.setVersion('3.213.4'); f.time(epoch + 2 * HOUR); f.run();
-  assert.deepEqual([f.left(2), f.open('UNBLOCKED')], [[], []]);
+  assert.deepEqual(f.open('UNBLOCKED'), [2]);
 });
 
 test('`owner #n after date:` is met by an owner record on #n dated that day or later', () => {
@@ -149,7 +146,7 @@ test('the day an owner record counts from is its UTC day: 07:30 in Singapore on 
 
 test('one met entry beside a free-text one: no UNBLOCKED, and BLOCKED_RECHECK names the free text', () => {
   const f = fixture(['task #1592: setup lands', 'Waits on the automation PC usage reset']);
-  f.close(1592, 'not_planned');
+  f.close(1592);
   const report = f.run();
   assert.deepEqual([f.open('UNBLOCKED'), f.open('BLOCKED_RECHECK')], [[], [2]]);
   assert.match(report.findings.find(entry => entry.code === 'BLOCKED_RECHECK').detail, /no check can read "Waits on the automation PC usage reset"; the rest: task 1592 met/);
@@ -158,7 +155,7 @@ test('one met entry beside a free-text one: no UNBLOCKED, and BLOCKED_RECHECK na
 
 test('a task never started raises neither, whatever its blockers say', () => {
   const f = fixture([], { queuedBlockers: ['task #1592: setup lands', 'free text'] });
-  f.close(1592, 'not_planned');
+  f.close(1592);
   f.run();
   assert.equal(f.status(3), 'BLOCKED');
   assert.deepEqual([f.open('UNBLOCKED'), f.open('BLOCKED_RECHECK')], [[], []]);
@@ -168,7 +165,7 @@ test('a pass that could not read what a blocker names decides nothing: no UNBLOC
   const f = fixture(['task #1592: setup lands']);
   let failing = true;
   f.github.intercept(call => (failing && call.method === 'GET' && /issues\/1592$/.test(call.path) ? { status: 502, json: { message: 'Bad gateway' } } : undefined));
-  f.close(1592, 'not_planned');
+  f.close(1592);
   f.run();
   assert.deepEqual(f.open('UNBLOCKED'), [], 'an unread fact never unblocks');
   failing = false; f.time(epoch + HOUR); f.run();
@@ -205,7 +202,7 @@ test('the reader is default-deny: hostile shapes, look-alikes and near misses ar
 
 test('status --turn-end rechecks each blocked task live, `toolkit` against the installed copy, and writes nothing', () => {
   const f = fixture(['toolkit 3.213.4: the account copy ships the fix', 'task #1592: setup lands']);
-  f.close(1592, 'not_planned');
+  f.close(1592);
   f.run();
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'blocker-turn-end-')); temps.push(dir);
   let out = '';
@@ -220,7 +217,7 @@ test('status --turn-end rechecks each blocked task live, `toolkit` against the i
   assert.equal(below.installed, '3.213.3');
   out = ''; cli.main(['status', '--turn-end'], deps('3.213.4'));
   assert.match(out, /^Turn-end check of #1 \(state revision \d+\); installed Toolkit: 3\.213\.4\.$/m);
-  assert.match(out, /^#2 BLOCKED: UNBLOCKED: the next pass takes its blockers out; remove one it leaves by hand and resume it when a free lane comes to it: after a finished pull request to land and before new work, by its own queue number\n- met: toolkit 3\.213\.4: the account copy ships the fix\n- met: task #1592: setup lands$/m);
+  assert.match(out, /^#2 BLOCKED: UNBLOCKED: remove its blockers and resume it when a free lane comes to it: after a finished pull request to land and before new work, by its own queue number\n- met: toolkit 3\.213\.4: the account copy ships the fix\n- met: task #1592: setup lands$/m);
   assert.match(out, /^Open findings to answer: BOARD_ROW_STALE #2, BLOCKED_RECHECK #2$/m, 'the sweep, with no version file here, asked for a hand recheck');
   assert.equal(writes(), before, 'read-only');
   assert.deepEqual(fs.readdirSync(dir), []);
@@ -306,7 +303,7 @@ test('red-first: BLOCKER_DEAD and WAIT_AGED are raised only once the binding\'s 
 // M2: a disposed UNBLOCKED no longer says why the task waits, so the Ready wait ages like any other.
 test('red-first: a Ready task whose UNBLOCKED was disposed raises WAIT_AGED daily; while it is open it does not', () => {
   const f = fixture(['task #1592: automation reruns setup on its own PC once 1592 lands']);
-  f.close(1592, 'not_planned');
+  f.close(1592);
   f.time(epoch + HOUR); f.run();
   assert.deepEqual([f.status(2), f.waiting(2), f.open('UNBLOCKED')], ['UNBLOCKED', 'Ready: task #1592 met', [2]]);
   f.time(epoch + 26 * HOUR); f.run();
@@ -522,7 +519,7 @@ test('red-first (INT-TK421-1533): a row blocked on a task the pass read closed r
   f.github.addPr(77, { head: SHA, body: 'Change' });
   f.run();
   assert.deepEqual(f.open('BOARD_ROW_STALE'), [], 'nothing it waits on has moved');
-  f.close(1592, 'not_planned');
+  f.close(1592);
   f.time(epoch + HOUR); const report = f.run();
   assert.equal(f.status(2), 'BLOCKED', 'still blocked on PR #77');
   assert.deepEqual(f.open('BOARD_ROW_STALE'), [2]);
@@ -536,7 +533,7 @@ test('red-first (INT-TK421-1533): a row blocked on a task the pass read closed r
   // A code older copies refuse: raised only once the binding's min_toolkit reads it.
   const old = fixture(['task #1592: setup lands', 'pr #77: the schema lands'], { readers: false });
   old.github.addPr(77, { head: SHA, body: 'Change' });
-  old.close(1592, 'not_planned');
+  old.close(1592);
   old.run();
   assert.deepEqual(old.open('BOARD_ROW_STALE'), []);
 });
@@ -544,7 +541,7 @@ test('red-first (INT-TK421-1533): a row blocked on a task the pass read closed r
 // PR 1823 G2 round 2 L5 (stale half): a row held by its lane waiting on its own PR beside a free-text note
 // raises no UNBLOCKED when that PR merges (the note does not read), so the stale-row check reads held rows
 // too. Red on 3d869fd: it checked NOW · BLOCKED rows only and stayed quiet.
-test('PR 1823 G2 L5: a held row waiting on its own PR that merged goes with the pass, and its note stays', () => {
+test('PR 1823 G2 L5: a held row waiting on its own PR that merged raises BOARD_ROW_STALE while a note keeps it from UNBLOCKED', () => {
   const f = fixture(['pr #78: review running', 'the deploy host is being rebuilt']);
   f.github.addPr(78, { head: SHA, body: 'Refs #2' });
   // Task #2 tracks PR 78 and has rows left on its page.
@@ -554,8 +551,10 @@ test('PR 1823 G2 L5: a held row waiting on its own PR that merged goes with the 
   assert.equal(f.status(2), 'NEXT UP', 'its own PR is open');
   assert.deepEqual(f.open('BOARD_ROW_STALE'), [], 'its own PR is still open');
   Object.assign(f.github.prs.get(78), { merged: true, state: 'closed', mergedAt: new Date(epoch + 30 * 60000).toISOString() });
-  f.time(epoch + HOUR); f.run();
-  assert.deepEqual([f.left(2), f.open('UNBLOCKED'), f.open('BOARD_ROW_STALE')], [['the deploy host is being rebuilt'], [], []]);
+  f.time(epoch + HOUR); const report = f.run();
+  assert.deepEqual(f.open('UNBLOCKED'), [], 'the note does not read, so nothing raises UNBLOCKED');
+  assert.deepEqual(f.open('BOARD_ROW_STALE'), [2]);
+  assert.match(report.findings.find(entry => entry.code === 'BOARD_ROW_STALE').detail, /, but it is shown waiting on its own PR #78, which merged$/);
 });
 
 // Row 14's middle case, through the sweep (G2 H1 on PR 1737): the sign-off cell names the owner test its
