@@ -282,3 +282,173 @@ test('from the command line the daily plan asks nothing: a paused task alone exi
   fs.writeFileSync(planFile, swap.stdout);
   assert.equal(spawnSync(process.execPath, [SCRIPT, '--upgrade-verify', planFile, file, '--daily'], { encoding: 'utf8' }).status, 2);
 });
+
+// ---- The scheduled tasks an app runs on this computer (#2068 row 60) ----
+
+const { computerPlan, COMPUTER_READ_BACK_SCHEMA, OUTDATED_GUIDANCE } = require('../scripts/toolkit-projects-tasks.cjs');
+const SEND = 'mcp__ccd_session_mgmt__send_message';
+const HOME_CHAT = 'local_11111111-1111-4111-8111-111111111111';
+const OLD_TEXT = `Weekly sweep of the example folder.\n1. List the folder. Never delete anything.\n2. As the very last action, also after an error or a refusal: send exactly one message with the SendMessage tool (load it with ToolSearch "select:SendMessage" if it is deferred). to: "${HOME_CHAT}" (the home chat). message: "sweep finished".`;
+const NEW_TEXT = `Weekly sweep of the example folder.\n1. List the folder. Never delete anything.\n2. As the very last action, also after an error or a refusal: send exactly one message with the ${SEND} tool (load it with ToolSearch "select:${SEND}" if it is deferred). session_id: "${HOME_CHAT}" (the home chat). message: "sweep finished".`;
+
+// The app's side, in a scratch folder: each task a folder with its text under a header, and the list its tool gives.
+function computer(t) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'toolkit-computer-tasks-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const list = new Map();
+  const fileOf = id => path.join(dir, 'tasks', id, 'SKILL.md');
+  return {
+    dir,
+    put(id, text, fields = {}) {
+      fs.mkdirSync(path.dirname(fileOf(id)), { recursive: true });
+      fs.writeFileSync(fileOf(id), `---\nname: ${id}\ndescription: Fixture task\n---\n\n${text}\n`);
+      list.set(id, { id, name: `Task ${id}`, enabled: true, cron: '0 9 * * 1', file: fileOf(id), ...fields });
+    },
+    // What update_scheduled_task does with a prompt alone.
+    update(id, prompt) { this.put(id, prompt.replace(/\n/g, '\r\n'), list.get(id)); },
+    set(id, fields) { Object.assign(list.get(id), fields); },
+    raw(id, bytes) { fs.writeFileSync(fileOf(id), bytes); },
+    back: () => ({ schema: COMPUTER_READ_BACK_SCHEMA, tasks: [...list.values()].map(entry => ({ ...entry })) }),
+  };
+}
+
+test('a takeover finds the one outdated task on a computer, corrects only its guidance, checks it, and can undo it', t => {
+  const app = computer(t);
+  app.put('sweep', OLD_TEXT);
+  app.put('watch', NEW_TEXT);
+  app.put('water-plants', 'Remind me to water the plants.');
+  app.put('old-sweep', OLD_TEXT, { enabled: false });
+  const run = (...args) => spawnSync(process.execPath, [SCRIPT, ...args], { encoding: 'utf8', env: { ...process.env, HOME: app.dir, USERPROFILE: app.dir } });
+  const file = path.join(app.dir, 'read-back.json');
+  const save = () => { fs.writeFileSync(file, JSON.stringify(app.back())); return file; };
+  const planned = run('--upgrade-plan', save(), '--computer');
+  assert.equal(planned.status, 1, planned.stderr);
+  const plan = JSON.parse(planned.stdout);
+  assert.deepEqual(plan.tasks.map(row => [row.id, row.state]), [['sweep', 'outdated'], ['watch', 'current'], ['water-plants', 'current'], ['old-sweep', 'stopped']]);
+  assert.equal(plan.unpause, null, 'the owner is asked nothing');
+  assert.deepEqual([plan.tasks[0].before, plan.tasks[0].replacement], [OLD_TEXT, NEW_TEXT], 'only the tool and the name of its field change');
+  assert.equal(plan.tasks[0].why, OUTDATED_GUIDANCE[0].why);
+  for (const row of plan.tasks.slice(1)) assert.deepEqual([row.replacement, row.before], [undefined, undefined], row.id);
+  // The kept copy is the plan, in a file no later run writes over.
+  const kept = /^Plan and copy to undo from: (.+)\n$/.exec(planned.stderr)[1];
+  assert.equal(path.dirname(kept), path.join(app.dir, '.ai-agent-toolkit', 'backups', 'scheduled-tasks'));
+  assert.equal(fs.readFileSync(kept, 'utf8'), planned.stdout);
+  // Not done yet, then done as the plan says, then done with something else moved.
+  assert.equal(JSON.parse(run('--upgrade-verify', kept, save()).stdout).tasks[0].why, 'its prompt is not the planned replacement');
+  app.update('sweep', plan.tasks[0].replacement);
+  const done = run('--upgrade-verify', kept, save());
+  assert.equal(done.status, 0, done.stdout);
+  const again = run('--upgrade-plan', save(), '--computer');
+  assert.equal(again.status, 0, 'nothing is left to correct');
+  assert.equal(JSON.parse(fs.readFileSync(kept, 'utf8')).tasks[0].before, OLD_TEXT, 'the second plan left the first copy alone');
+  for (const [fields, why] of [[{ cron: '0 8 * * 1' }, 'its schedule changed'], [{ enabled: false }, 'it is paused now'], [{ name: 'Other' }, 'its name changed']]) {
+    const was = app.back().tasks[0];
+    app.set('sweep', fields);
+    const moved = run('--upgrade-verify', kept, save());
+    assert.deepEqual([moved.status, JSON.parse(moved.stdout).tasks[0].why], [1, why]);
+    app.set('sweep', was);
+  }
+  app.set('old-sweep', { enabled: true });
+  assert.equal(JSON.parse(run('--upgrade-verify', kept, save()).stdout).tasks[3].why, 'it is no longer paused');
+  app.set('old-sweep', { enabled: false });
+  // Undone from the kept copy: the text is what it was.
+  app.update('sweep', JSON.parse(fs.readFileSync(kept, 'utf8')).tasks[0].before);
+  assert.equal(JSON.parse(run('--upgrade-plan', save(), '--computer').stdout).tasks[0].before, OLD_TEXT);
+});
+
+test('a task whose text cannot be read is named with its reason, never passed over or taken for another\'s', t => {
+  const app = computer(t);
+  for (const id of ['no-file', 'gone', 'swapped', 'half', 'empty', 'long', 'bytes']) app.put(id, OLD_TEXT);
+  const other = app.back().tasks.find(task => task.id === 'half').file;
+  app.set('no-file', { file: null });
+  app.set('gone', { file: path.join(app.dir, 'nowhere', 'gone', 'SKILL.md') });
+  app.set('swapped', { file: other });
+  app.raw('half', `---\nname: half\n${OLD_TEXT}`);
+  app.raw('empty', '---\nname: empty\n---\n\n');
+  app.raw('long', 'x'.repeat(64 * 1024 + 1));
+  app.raw('bytes', Buffer.concat([Buffer.from(OLD_TEXT), Buffer.from([0xff, 0xfe])]));
+  const plan = computerPlan(app.back(), '1.2.3');
+  const reason = { 'no-file': 'the app gave no file for it', gone: 'the file gave ENOENT', swapped: 'the file given is not in a folder named for this task', half: 'its header has no end', empty: 'it holds no text', long: 'it is too long', bytes: 'it is not plain UTF-8 text' };
+  assert.deepEqual(plan.tasks.map(row => [row.id, row.state, row.why]), Object.entries(reason).map(([id, why]) => [id, 'unread', `its text could not be read: ${why}`]));
+  const checked = planner.verify(plan, app.back());
+  assert.equal(checked.verified, false);
+  assert.ok(checked.tasks.every(row => !row.verified && row.why.startsWith('its text could not be read: ')), 'an unread task never checks as fine');
+});
+
+test('a computer read-back or option Toolkit cannot read refuses the whole plan, and with no copy no plan is printed', t => {
+  const app = computer(t);
+  app.put('sweep', OLD_TEXT);
+  const good = app.back().tasks[0];
+  const back = (...list) => ({ schema: COMPUTER_READ_BACK_SCHEMA, tasks: list });
+  for (const [label, raw] of [
+    ['a project read-back', { ...back(good), schema: READ_BACK_SCHEMA }], ['a prompt beside the file', back({ ...good, prompt: 'x' })], ['no file key', back({ id: 'sweep', name: 'x', enabled: true, cron: 'none' })],
+    ['a relative path', back({ ...good, file: 'sweep/SKILL.md' })], ['enabled as text', back({ ...good, enabled: 'false' })], ['a repeated id', back(good, good)], ['an id with a slash', back({ ...good, id: 'a/sweep' })],
+  ]) assert.throws(() => computerPlan(raw, '1.2.3'), error => error.message === 'TASK_READ_BACK', label);
+  const file = path.join(app.dir, 'read-back.json');
+  fs.writeFileSync(file, JSON.stringify(app.back()));
+  const run = (home, ...args) => spawnSync(process.execPath, [SCRIPT, ...args], { encoding: 'utf8', env: { ...process.env, HOME: home, USERPROFILE: home } });
+  for (const extra of [['--daily'], ['--memory', file], ['--additions-saved', file]]) assert.equal(run(app.dir, '--upgrade-plan', file, '--computer', ...extra).status, 2, extra[0]);
+  const blocked = run(file, '--upgrade-plan', file, '--computer');
+  assert.deepEqual([blocked.status, blocked.stdout], [2, '']);
+  assert.match(blocked.stderr, /Upgrade plan refused \(TASK_COPY\): the copy to undo from could not be written, so change no task\./);
+});
+
+// Break table: for each place that lets a text through (current) or changes it (outdated), texts that meet
+// its condition and must still be named. [text, state]
+test('a text is corrected only where that is certain, and otherwise named', t => {
+  const to = `to ${HOME_CHAT}`;
+  const rows = [
+    // Corrected: the plain forms.
+    [`When done, SendMessage ${to}.`, 'outdated'],
+    [`Use \`SendMessage\` with {"to": "${HOME_CHAT}", "message": "done"}.`, 'outdated'],
+    [`Do not finish early. Then use SendMessage ${to}.`, 'outdated'],
+    [`Report twice: SendMessage ${to}; at the end SendMessage ${to} again.`, 'outdated'],
+    // Current: none of the guidance.
+    ['Call the Telegram sendMessage method with the report.', 'current'],
+    [`Use ${SEND} with session_id "${HOME_CHAT}".`, 'current'],
+    [`Read ${HOME_CHAT} and write the report.`, 'current'],
+    // Place 1, no exact SendMessage: another spelling beside a chat's ID.
+    [`Use sendMessage ${to}.`, 'unsure'],
+    [`Use SENDMESSAGE ${to}. Then stop.`, 'unsure'],
+    [`Use SendMessage ${to}, then sendMessage ${to}.`, 'unsure'],
+    [`Use mcp__other__SendMessage ${to}.`, 'unsure'],
+    // Place 2, a chat ID is named: the tool is for something else, or for something else too.
+    ['When done, SendMessage to the home chat.', 'unsure'],
+    ['When done, SendMessage to local_example.', 'unsure'],
+    [`Start a subagent and SendMessage it the list. The log of ${HOME_CHAT} is the input.`, 'unsure'],
+    [`Use SendMessage ${to}, and SendMessage to steer your helpers.`, 'unsure'],
+    [`Use SendMessage for the agent you started, and tell ${HOME_CHAT}.`, 'unsure'],
+    [`Use SendMessage with to: "worker". The chat ${HOME_CHAT} reads it.`, 'unsure'],
+    // Place 3, a text that already tells the two apart.
+    [`Never use SendMessage ${to}.`, 'unsure'],
+    [`Use ${SEND} instead of SendMessage ${to}.`, 'unsure'],
+    [`Use SendMessage ${to}; where it is refused use send_message.`, 'unsure'],
+    [`SendMessage fails here, so write a file. Chat: ${HOME_CHAT}.`, 'unsure'],
+    [`Don't call SendMessage; ${HOME_CHAT} is only read.`, 'unsure'],
+  ];
+  const app = computer(t);
+  rows.forEach(([text], index) => app.put(`t${index}`, text));
+  const plan = computerPlan(app.back(), '1.2.3');
+  plan.tasks.forEach((row, index) => {
+    assert.equal(row.state, rows[index][1], `${rows[index][0]} -> ${row.state}: ${row.why || ''}`);
+    if (row.state === 'outdated') {
+      assert.ok(!row.replacement.includes('SendMessage') && row.replacement.includes(SEND), row.replacement);
+      assert.equal(OUTDATED_GUIDANCE[0].read(row.replacement), null, 'a corrected text is current');
+    } else assert.equal(row.replacement, undefined);
+    if (row.state === 'unsure') assert.match(row.why, /^it names SendMessage, but .+: left as it is, name it in the report$/);
+  });
+  assert.equal(JSON.stringify(plan.tasks[1].replacement), JSON.stringify(`Use \`${SEND}\` with {"session_id": "${HOME_CHAT}", "message": "done"}.`));
+});
+
+test('the takeover step and the host\'s own page name the check the script runs', () => {
+  const read = rel => fs.readFileSync(path.join(ROOT, rel), 'utf8').replace(/\r\n/g, '\n');
+  const step = read('repo/docs/agent-playbooks/controller-takeover.md').split('\n').find(line => line.startsWith('- **9g Scheduled tasks on this computer:**'));
+  assert.match(step, /in any governance state, once it has claimed or recorded/);
+  assert.match(step, /never a task's job, schedule or state; a paused task is left alone\. It asks the owner nothing: report each task corrected, with the kept copy's path that undoes it, and by name each one left as `unsure` or `unread`/);
+  assert.ok(!/SendMessage|send_message|mcp__/.test(step), 'the tool names stand in the host\'s own page');
+  const skill = read('skills/agent-cost-control/SKILL.md');
+  assert.match(skill, /\*\*A scheduled run that messages another chat\*\* uses the tool its host lets such a run use/);
+  assert.ok(!/SendMessage|send_message|mcp__/.test(skill));
+  const host = read('skills/agent-cost-control/references/host-models.md').split('## Scheduled tasks on a computer\n')[1].split('\n## ')[0];
+  for (const words of [SEND, COMPUTER_READ_BACK_SCHEMA, '--upgrade-plan <file> --computer', '--upgrade-verify <kept plan> <second file>', 'with `taskId` and `prompt` alone']) assert.ok(host.includes(words), words);
+});

@@ -34,6 +34,37 @@ test('a merge whose checks are still running waits for them in the background, t
   assert.match(ASKING_LINE, /never a merge question of your own first\. If its checks are still running, wait for them in one background wait, then run the merge; ask only if a check fails or the merge is refused for a reason other than the card\.$/);
 });
 
+// #2068 row 60: at every kind of session start, since a compaction or a second firing drops what an
+// earlier start said.
+test('a chat a scheduled task started is told which tool messages another chat, at each start and even when the check fails', t => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const { SCHEDULED_CHAT_LINE } = require('../scripts/toolkit-claude-desktop-chat.cjs');
+  const localAppData = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'toolkit-scheduled-line-'));
+  t.after(() => fs.rmSync(localAppData, { recursive: true, force: true }));
+  const folder = path.join(localAppData, 'Claude-Data', 'claude_fixture', 'claude-code-sessions', 'a', 'b');
+  fs.mkdirSync(folder, { recursive: true });
+  const chat = digit => `local_${digit.repeat(8)}-${digit.repeat(4)}-4${digit.repeat(3)}-8${digit.repeat(3)}-${digit.repeat(12)}`;
+  for (const [digit, fields] of [['1', { scheduledTaskId: 'fixture-task' }], ['2', {}], ['3', { spawnedFrom: { sessionId: chat('2') } }]]) {
+    fs.writeFileSync(path.join(folder, `${chat(digit)}.json`), JSON.stringify({ sessionId: chat(digit), ...fields }));
+  }
+  const start = (digit, source, sessionLine = () => 'governance', extra = {}) => respond('SessionStart', { cwd: localAppData, session_id: 's1', source }, {
+    environment: { HOME: localAppData, USERPROFILE: localAppData, CLAUDE_CODE_ENTRYPOINT: 'claude-desktop', CLAUDE_CODE_HOST_SESSION_ID: chat(digit), ...extra }, localAppData, home: localAppData, userHome: localAppData, refreshBinding: () => {},
+    keepThis: { text: () => '' }, sessionRules: { record() {}, forget() {} },
+    gate: { SESSION_TEXT_LIMIT: 10000, startSession() {}, sessionIdOf: input => input.session_id, sessionLine },
+    repoCatchUp: { catchUp: () => null },
+  }).hookSpecificOutput?.additionalContext || '';
+  for (const source of ['startup', 'resume', 'clear', 'compact']) assert.equal(start('1', source), `governance\n\n${ASKING_LINE}\n\n${SCHEDULED_CHAT_LINE}`, source);
+  assert.ok(start('1', 'startup', () => { throw new Error('fixture failure'); }).endsWith(SCHEDULED_CHAT_LINE), 'a governance check that fails');
+  // Room for both lines is kept out of the governance text's own limit, and text that fills it drops only the last line.
+  let given = null;
+  start('1', 'startup', (cwd, options) => { given = options.limit; return ''; });
+  assert.equal(given, 10000 - Buffer.byteLength(`\n\n${ASKING_LINE}\n\n${SCHEDULED_CHAT_LINE}`));
+  const full = 'x'.repeat(10000 - Buffer.byteLength(`\n\n${ASKING_LINE}`));
+  assert.equal(start('1', 'startup', () => full), `${full}\n\n${ASKING_LINE}`);
+  for (const digit of ['2', '3', '4']) assert.equal(start(digit, 'startup'), `governance\n\n${ASKING_LINE}`, `chat ${digit}`);
+});
+
 test('the desktop session start carries the line, and other entry points get no asking line', () => {
   const start = environment => respond('SessionStart', { cwd: require('node:os').tmpdir(), session_id: 's1', source: 'startup' }, {
     environment, refreshBinding: () => {},

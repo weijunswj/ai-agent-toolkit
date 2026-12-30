@@ -1,10 +1,13 @@
 'use strict';
 
 // The Claude desktop app's own record of a chat, read for Claude Code's hooks only (no Codex entry
-// loads this file). Four readers, and the turn-end entry that asks for the waiter (waiterOwed):
+// loads this file) and, for the name of the app's message tool alone, by a takeover's check of this
+// computer's scheduled tasks (toolkit-projects-tasks.cjs). Five readers, and the turn-end entry that asks
+// for the waiter (waiterOwed):
 //
 //   - startedBySession says whether another session (a side session) or a scheduled task started this
 //     chat, so standing task auto-merge is refused there.
+//   - scheduledChatLine gives the session-start line of a chat a scheduled task started, else ''.
 //   - sessionFiles lists the app's session files, <data>/claude-code-sessions/<a>/<b>/local_<id>.json,
 //     in each of the app's data folders on this platform (dataFolders).
 //   - rewindAncestors says whether the app's own record proves that this Claude Code session is the
@@ -102,11 +105,15 @@ const plainObject = value => value !== null && typeof value === 'object' && !Arr
 function rewindAncestors(sessionId, environment = process.env, deps = {}) {
   const env = environment || {};
   if (typeof sessionId !== 'string' || !SESSION_ID.test(sessionId)) return null;
-  if (LAUNCHER_MARKERS.some(name => typeof env[name] === 'string' && env[name].trim() !== '')) return null;
-  if (Object.hasOwn(env, HOST_SESSION_VARIABLE) && env[HOST_SESSION_VARIABLE] !== sessionId) return null;
+  if (fromAnotherSession(env, sessionId)) return null;
   const read = chatRecord(env, deps);
   return read && read.refused ? read : read ? recordProof(read.record, read.chat, sessionId) : null;
 }
+
+// Whether a Toolkit launcher or another session's shell started this one, so the chat id it was handed
+// is not its own.
+const fromAnotherSession = (env, sessionId) => LAUNCHER_MARKERS.some(name => typeof env[name] === 'string' && env[name].trim() !== '')
+  || (Object.hasOwn(env, HOST_SESSION_VARIABLE) && env[HOST_SESSION_VARIABLE] !== sessionId);
 
 // The record of the chat the environment names: { chat, record } once parsed, { refused } when it is
 // there but cannot be trusted (two of them, not a plain file, over 4 MB, not JSON), null when the
@@ -227,6 +234,29 @@ function recordStartedBy(record, chat) {
   return record.spawnedFrom.userFork === true ? null : 'spawned';
 }
 
+// ---- the message tool of a chat a scheduled task started ----
+
+// In a chat nobody opened, the app refuses SendMessage to another chat and names its own send_message
+// tool ("SendMessage cannot reach another session from a session nobody opened in this app; use the
+// send_message tool for that. Messages to this session's own agents still work.", 30 December 2026).
+// Remove the line, and the entry in toolkit-projects-tasks.cjs that uses the tool's name, once the app
+// lets SendMessage through there.
+const CHAT_MESSAGE_TOOL = 'mcp__ccd_session_mgmt__send_message';
+const SCHEDULED_CHAT_LINE = `A scheduled task started this chat. To message another chat, where the task asks it, use ${CHAT_MESSAGE_TOOL} (session_id: that chat's local_ ID; load it with ToolSearch first if it is deferred). In a chat nobody opened the app refuses SendMessage to another chat; it still reaches your own agents.`;
+
+// The line for the session a hook call names, '' unless the app's own record says a scheduled task
+// started its chat. A record that cannot be read gives '': a chat a person started is never sent to the
+// other tool on a guess, and a scheduled one still has the app's own refusal, which names the tool.
+function scheduledChatLine(sessionId, environment = process.env, deps = {}) {
+  try {
+    const env = environment || {};
+    if (fromAnotherSession(env, sessionId)) return '';
+    const read = chatRecord(env, deps);
+    if (!read || read.refused || recordStartedBy(read.record, read.chat) !== 'spawned') return '';
+    return Object.hasOwn(read.record, 'scheduledTaskId') ? SCHEDULED_CHAT_LINE : '';
+  } catch { return ''; }
+}
+
 // ---- the waiter that wakes this chat ----
 
 const WAITER = path.join(__dirname, 'toolkit-claude-session-waiter.cjs');
@@ -241,4 +271,4 @@ function waiterOwed(working, tasks, doing = 'at work') {
   return [{ key: `watch:${working.map(entry => entry.session).sort().join(',')}`, section: 'watch', daily: true, text: `${working.length} ${doing}: ${titles(working)}` }];
 }
 
-module.exports = Object.freeze({ continuation, movedChat, recordMoved, recordProof, recordStartedBy, rewindAncestors, sessionFiles, startStep, startedBySession, titles, waiterOwed, MAX_EDGES, MAX_RECORD_BYTES, MAX_STEPS });
+module.exports = Object.freeze({ continuation, movedChat, recordMoved, recordProof, recordStartedBy, rewindAncestors, scheduledChatLine, sessionFiles, startStep, startedBySession, titles, waiterOwed, CHAT_MESSAGE_TOOL, MAX_EDGES, MAX_RECORD_BYTES, MAX_STEPS, SCHEDULED_CHAT_LINE });
