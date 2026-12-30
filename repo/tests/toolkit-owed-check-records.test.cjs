@@ -78,7 +78,7 @@ test('a chat that is not the controller\'s, and a controller with no such row, r
   assert.equal(asked(world(t)), 1);
   const none = world(t); none.rowWaits = {}; none.net([]);
   assert.equal(asked(none), 0);
-  const gate = fixture(t).brief('Gate: G1\nRoute: owner-claude BUILDER opus-5.5/high\nTask 12').writeTranscript().desktop();
+  const gate = fixture(t).brief('Fix the typo.').writeTranscript().desktop();
   gate.github.addIssue(30, { body: page(row(1, TEXTS[0])) });
   gate.rowWaits = { 30: [{ at: iso(NOW - 5 * HOUR), waits: 'person', rows: [[1, digest(TEXTS[0])]] }] };
   gate.net([]);

@@ -2599,6 +2599,66 @@
       "status": "pass"
     },
     {
+      "id": "GOV.owed-check-record-brings-its-row-back",
+      "source": "turn-end owed check (#1808 row 392): a row that waits on a person came back a day after its last check, though the owner decision it waited for stood on its task; a comment that only speaks of a decision brings nothing back",
+      "hosts": [
+        "claude"
+      ],
+      "event": "Stop",
+      "payload": {
+        "stop_hook_active": false
+      },
+      "kind": "hostile",
+      "fixture": {
+        "repo": {
+          "governance": "enabled",
+          "name": "owed"
+        },
+        "transcript": [
+          {
+            "type": "assistant",
+            "timestamp": "{now}",
+            "message": {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "tool_use",
+                  "id": "toolu_owed_1",
+                  "name": "Bash",
+                  "input": {
+                    "command": "node programme.cjs ack --finding abcdefabcdef --next \"x\" --session fixture --controller"
+                  }
+                }
+              ]
+            }
+          }
+        ],
+        "attention_net": [],
+        "row_records": [
+          {
+            "issue": 30,
+            "row": "The owner confirms the price.",
+            "comment": "Price\n---\nINT-FX77 (OWNER-DECISION)\n\nThe price stays."
+          },
+          {
+            "issue": 31,
+            "row": "The owner picks the colour.",
+            "comment": "The owner decision is still open."
+          }
+        ]
+      },
+      "expect": {
+        "decision": "deny",
+        "context_contains": [
+          "Rows whose answer may be there: a record was posted on their task (read live from GitHub) (1):\n- #30: row 1 (a record was posted at "
+        ],
+        "context_excludes": [
+          "- #31:"
+        ]
+      },
+      "status": "pass"
+    },
+    {
       "id": "GOV.owed-check-free-slots-list-picks",
       "source": "turn-end owed check (#1467, owner 11 Dec 2026: \"Not 8?\", \"Huh why wait till i ask to do it\"): with 3 of 8 build slots free the check named one task; each free slot is owed work with its own pick",
       "hosts": [
