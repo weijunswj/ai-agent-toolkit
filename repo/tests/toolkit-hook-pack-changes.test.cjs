@@ -106,7 +106,7 @@ test('red-first: a fix in a file a hook loads owes a row or a reason (the shapes
     const { code, text } = await ask('check-expectations', fixed, body);
     assert.equal(code, 1, body);
     assert.match(text, /NO PROOF repo\/scripts\/small-words\.cjs: a hook reaches it \(small-hook\.cjs -> small-words\.cjs\)/);
-    assert.match(text, /<new row id>: small-words\.cjs\n[^\n]*\n {2}none small-words\.cjs: <why: no hook answer changed, or the row or test that shows it where CI runs no new row, such as on Windows>/);
+    assert.match(text, /<new row id>: small-words\.cjs\n[^\n]*\n {2}none small-words\.cjs: <why: one of the reasons that repo\/tests\/hook-pack\/README\.md lists for it>/);
   }
   // PR 2162: several fixes and a proof for one of them.
   const three = { ...withRow, [READER]: `${BASE[READER]}// changed\n` };
@@ -143,7 +143,7 @@ test('red-first: a new row that passes on the base fails, unless its line says w
     const both = await run('check-expectations', changes(...lines));
     assert.equal(both.code, 1, both.text);
     assert.match(both.text, /NO PROOF repo\/scripts\/small-words\.cjs/);
-    assert.match(both.text, /NOT COUNTED "NEW\.gamma: small-words\.cjs": another line calls its row a guard, which proves no file/);
+    assert.match(both.text, /NOT COUNTED for small-words\.cjs "NEW\.gamma: small-words\.cjs": another line calls its row a guard, which proves no file/);
   }
   // The way out the message names: the guard line in place of the first, and a `none` line for the file.
   const settled = changes(guard, 'none small-words.cjs: it shows only on Windows, where NEW.gamma shows it');
@@ -190,6 +190,96 @@ test('a merge train is asked for neither, and a body that only shows a train\'s 
     if (message) git('merge', '-q', '--no-ff', '-m', message, member);
     for (const command of ['check-expectations', 'check-new-rows']) assert.doesNotMatch((await run(command, table(member))).text, /A merge train: each member/, String(message));
   }
+});
+
+// A branch is a train only where it holds nothing but its members and what the train tool makes, whatever its commits call
+// themselves. The break list of that answer: each thing it lets go, met by one that only looks like it.
+test('red-first: a branch with work of its own is asked, whatever train its description lists', async t => {
+  const checkout = (name, from) => git('checkout', '-q', '-f', '-B', name, from);
+  const table = (members, tail = '') => `## Merge train\n\n| Member | Reviewed head | Tier | Review |\n|---|---|---|---|\n${members.map(([pr, head]) => `| #${pr} | \`${head}\` | RISKY | x |\n`).join('')}${tail}`;
+  const merge = (head, message, edit) => {
+    git('merge', '-q', '--no-ff', '--no-commit', head);
+    if (edit) { fs.mkdirSync(path.dirname(at(edit[0])), { recursive: true }); fs.writeFileSync(at(edit[0]), edit[1]); git('add', '-f', edit[0]); }
+    git('commit', '-q', '--allow-empty', '-m', message);
+    return git('rev-parse', 'HEAD');
+  };
+  const board = ([pr, head], edit) => merge(head, `Merge train: board #${pr} at ${head.slice(0, 12)}`, edit);
+  const member = (pr, files) => { checkout(`member-${pr}`, base); return [pr, commit(files, `member ${pr}`)]; };
+  const five = member(5, { [WORDS]: words(['alpha', 'beta']), [NOTES]: FIX });
+  const six = member(6, { 'repo/scripts/small-six.cjs': "'use strict';\n", 'repo/scripts/small-list.cjs': words([]) });
+  const bumped = { [VERSION]: json({ version: '1.0.1' }), '.claude-plugin/plugin.json': json({ name: 'small', version: '1.0.1' }), [CHANGELOG]: `# Changelog\n\n## 1.0.1\n\n${FIX}\n${BASE[CHANGELOG].slice('# Changelog\n\n'.length)}`, [NOTES]: null };
+  const bump = more => commit({ ...bumped, ...more }, 'Merge train: bump patch for #5');
+  checkout('later', base);
+  const later = commit({ 'repo/docs/later.md': 'x\n' }, 'main moves on');
+  checkout('train', base);
+  const boards = [five, six].map(one => board(one));
+  const open = boards[1];
+  const more = `${BASE[READER]}// by hand\n`;
+  let six2, tail;
+  const lost = make => {
+    const id = make();
+    const blob = git('rev-parse', `${id}:${READER}`);
+    commit({ [READER]: more });
+    const file = at(`.git/objects/${blob.slice(0, 2)}/${blob.slice(2)}`);
+    fs.chmodSync(file, 0o666);
+    fs.rmSync(file);
+  };
+  for (const [why, make, answer, { listed = [five, six], from = base, start = open } = {}] of [
+    // What the train tool makes.
+    ['its boardings alone', () => {}, 'train'],
+    ['its version bump', () => bump(), 'train'],
+    ['a bump taken back', () => { bump(); git('revert', '--no-edit', 'HEAD'); }, 'train'],
+    ['a member that left', () => git('revert', '--no-edit', '-m', '1', boards[1]), 'train', { listed: [five] }],
+    ['a member that left once main was caught up', () => { merge(later, 'Merge train: catch up with main'); git('revert', '--no-edit', '-m', '1', boards[1]); bump(); }, 'train', { listed: [five], from: later }],
+    ['a member that boarded again with more', () => { checkout('member-6', six[1]); six2 = [6, commit({ 'repo/scripts/small-six.cjs': '// more\n' }, 'more')]; checkout('train', open); board(six2); }, 'train', { listed: () => [five, six2] }],
+    ['a file the train rebuilds', () => board(six, ['README.md', 'rebuilt\n']), 'train', { start: boards[0] }],
+    ['the merge that GitHub builds for CI', () => { checkout('ci', later); merge(open, 'Merge it'); }, 'train', { from: later }],
+    ['an empty commit', () => commit({}, 'run CI again'), 'train'],
+    // A commit of its own: plain, behind a bump, under the words of one, before the boardings, brought in by a merge, and one
+    // whose files cannot be read.
+    ['a fix on top of an open train', () => commit({ [READER]: more }), /commit [0-9a-f]{7} is no member's/],
+    ['a fix behind the bump', () => { bump(); commit({ [READER]: more }); }, /is no member's/],
+    ['a fix called a bump', () => commit({ [READER]: more }, 'Merge train: bump patch for #5'), /is no member's/],
+    ['a fix called a boarding', () => commit({ [READER]: more }, `Merge train: board #7 at ${five[1].slice(0, 12)}`), /is no member's/],
+    ['a fix before the boardings', () => { commit({ [READER]: more }); board(five); board(six); }, /is no member's/, { start: base }],
+    ['a branch merged by hand', () => { const [, head] = member(8, { [READER]: more }); checkout('train', open); merge(head, 'Merge branch x'); }, /is no member's/],
+    ['a commit whose files cannot be read', () => lost(() => commit({ [READER]: `${BASE[READER]}// lost\n` }, 'Merge train: bump patch for #5')), /commit [0-9a-f]{7} could not be read/],
+    ['a fix behind an empty commit', () => { commit({}); commit({ [READER]: more }); }, /is no member's/],
+    // A bump with more in it: a file, a line in a stamped file, a new script, and a note that is only changed.
+    ['a bump with a fix in it', () => bump({ [READER]: more }), /is no member's/],
+    ['a bump with one more line', () => bump({ [VERSION]: json({ version: '1.0.1', more: true }) }), /is no member's/],
+    ['a bump with a new file', () => bump({ 'repo/scripts/small-new.cjs': '\n' }), /is no member's/],
+    ['a bump that changes a note', () => bump({ [NOTES]: `${FIX}- **More:** x.\n` }), /is no member's/],
+    // A merge that changes a file by itself: a boarding, one beside a rebuilt file, a catch-up, and the second of two.
+    ['a boarding with a fix in it', () => board(six, [READER, more]), /a merge in it changes repo\/scripts\/small-reader\.cjs by itself/, { start: boards[0] }],
+    ['a boarding with a new file', () => board(six, ['repo/scripts/README.md', 'x\n']), /changes repo\/scripts\/README\.md by itself/, { start: boards[0] }],
+    ['a boarding whose files cannot be read', () => lost(() => board(six, [READER, `${BASE[READER]}// lost too\n`])), /its history could not be read/, { start: boards[0] }],
+    ['a catch-up with a fix in it', () => merge(later, 'Merge train: catch up with main', [READER, more]), /changes repo\/scripts\/small-reader\.cjs by itself/, { from: later }],
+    ['a fix in the first of two merges', () => { board(six, [READER, more]); merge(later, 'Merge train: catch up with main'); }, /by itself/, { start: boards[0], from: later }],
+    // A boarding the description does not list: one more, one in a member's place, and one beside a member that left.
+    ['a boarding that is not listed', () => { const seven = member(7, { [READER]: more }); checkout('train', open); board(seven); }, /it does not list #7, which this branch boards/],
+    ['a boarding listed only as one that never boarded', () => { const seven = member(7, { [READER]: more }); checkout('train', open); board(seven); tail = `\n### Ejected\n\n| #7 | \`${seven[1]}\` | RISKY | x |\n`; }, /it does not list #7, which/],
+    ['a member listed at another head', () => { const again = member(6, { [READER]: more }); checkout('train', open); board(again); }, /it does not list #6, which/],
+    ['a boarding that is not listed beside a member that left', () => { const seven = member(7, { [READER]: more }); checkout('train', open); git('revert', '--no-edit', '-m', '1', boards[1]); board(seven); }, /it does not list #7, which/, { listed: [five] }],
+    // A member taken out with more: a file, a part only, a commit inside it, and one put back.
+    ['a member that left with a fix', () => { git('revert', '--no-commit', '-m', '1', boards[1]); commit({ [READER]: more }, 'Revert "Merge train: board #6"'); }, /is no member's/, { listed: [five] }],
+    ['a part of a member taken out', () => commit({ 'repo/scripts/small-six.cjs': null }, 'Revert "Merge train: board #6"'), /is no member's/],
+    ['a member put back by hand', () => { git('revert', '--no-edit', '-m', '1', boards[0]); git('revert', '--no-edit', 'HEAD'); }, /is no member's/],
+    ['a member of main taken out', () => { merge(later, 'Merge train: catch up with main'); commit({ 'repo/docs/later.md': null }, 'Revert "main moves on"'); }, /is no member's/, { from: later }],
+  ]) await t.test(why, async () => {
+    checkout('train', start);
+    tail = '';
+    make();
+    const { code, text } = await run('check-expectations', table(typeof listed === 'function' ? listed() : listed, tail), from);
+    if (answer === 'train') { assert.equal(code, 0, text); assert.match(text, /A merge train: each member answered/); return; }
+    assert.match(text, new RegExp(`The description lists a merge train, but [^\\n]*${answer.source}[^\\n]*, so this is asked like any other pull request\\.`), text);
+    assert.doesNotMatch(text, /A merge train: each member/);
+    assert.equal(code, 1, text);
+    assert.match(text, /NO PROOF repo\/scripts\/small-(?:words|reader)\.cjs/);
+  });
+  checkout('train', open);
+  commit({ [READER]: more });
+  assert.match((await run('check-new-rows', table([five, six]))).text, /asked like any other pull request\.\nHook pack: no new row to run/, 'the other command asks the same');
 });
 
 // The break list of this change: each place that lets a pull request through, met by one that must still be asked.
@@ -280,23 +370,11 @@ test('break list: a line answers only for the files it names, with a new row or 
     ['a guarded row before the colon of a `none` line', changes('NEW.beta: guard: x', 'none NEW.beta, small-words.cjs: only Windows shows it'), [WORDS]],
     ['a guard outside the heading', `${changes('NEW.beta: small-words.cjs')}\nNEW.beta: guard: x\n`, [WORDS]],
     ['a proof with the word guard and nothing behind it', changes('NEW.beta: small-words.cjs guard:'), []],
-    // Ways to write a line.
-    ['a quoted line', changes('> none small-words.cjs: x'), []],
-    ['a hidden line', changes('<!-- none small-words.cjs: x -->'), []],
-    ['a numbered line', changes('1. none small-words.cjs: x'), []],
-    ['a line in bold', changes('**none small-words.cjs:** x'), []],
-    ['a file in bold', changes('none **small-words.cjs**: x'), []],
-    ['a table row', changes('| none small-words.cjs: x |'), []],
-    ['a plus sign as the list mark', changes('+ none small-words.cjs: x'), []],
-    ['a dash for the colon', changes('none small-words.cjs - x'), []],
+    // Ways to write a line: SHAPES and FILE_SHAPES hold the others.
     ['two lines for one', changes('none', 'small-words.cjs: x'), []],
     ['a reason of numbers', changes('none small-words.cjs: 123'), []],
     ['a reason of two blanks', changes('none small-words.cjs: <why> <what>'), []],
     ['a folder', changes('none repo/scripts/: x'), []],
-    ['a name with a capital', changes('none Small-words.cjs: x'), []],
-    ['a name without its ending', changes('none small-words: x'), []],
-    ['a path with Windows signs', changes('none repo\\scripts\\small-words.cjs: x'), []],
-    ['a path from here', changes('none ./repo/scripts/small-words.cjs: x'), []],
     ['a star as the list mark', changes('* none small-words.cjs: x'), [WORDS]],
     ['a line pushed in', changes('    - none small-words.cjs: x'), [WORDS]],
     ['a reason in another script', changes('none small-words.cjs: \u4ec5\u753b\u9762'), [WORDS]],
@@ -313,29 +391,176 @@ test('break list: a line answers only for the files it names, with a new row or 
   const guards = (...lines) => [...answersOf(changes(...lines), [], new Set(['NEW.beta'])).guards];
   assert.deepEqual(guards('NEW.beta: guard: `beta` still runs'), [['NEW.beta', '`beta` still runs']]);
   for (const line of ['NEW.beta: guard: <what it guards>', 'NEW.beta: guard: ...', 'NEW.beta: guard:', 'NEW.beta: guard', 'OLD.alpha: guard: x', 'NEW.beta, NEW.gamma: guard: x', 'NEW.beta: safeguard: x']) assert.deepEqual(guards(line), [], line);
-  // A refusal says why a line that is there does not count, and says nothing of a line that is not about an owed file.
+  // A refusal says nothing of a line that is not about an owed file.
   const why = (body, files = [WORDS]) => answersOf(body, files, new Set(['NEW.beta'])).why.join('');
-  for (const [body, words] of [
-    [`${changes('none small-reader.cjs: x')}\n## Pack changes\n\nnone small-words.cjs: x\n`, /"none small-words\.cjs: x": only lines under the first "## Pack changes" heading count/],
-    [changes('none small-words.cjs: x').replace('Pack changes', 'Pack changes:'), /only lines under the first[^\n]*that heading holds no other sign/],
-    [changes('### More', 'NEW.beta: small-words.cjs'), /up to the next heading/],
-    [changes('OLD.alpha: small-words.cjs'), /no one new row stands before the colon[^\n]*a fix on one host needs a row for that host alone/],
-    [changes('none small-words.cjs: ...'), /it gives no reason/],
-    [changes('NEW.beta: guard: small-words.cjs'), /a guard proves no file/],
-    [changes('NEW.beta: guard: x', 'NEW.beta: small-words.cjs'), /another line calls its row a guard/],
-  ]) assert.match(why(body), words, body);
   for (const body of [changes(), changes('none small-reader.cjs: ...', 'OLD.alpha: its words changed'), `${changes()}\n- **Built on:** small-words.cjs\n`, changes('OLD.alpha: small-words.cjs', 'none small-words.cjs: x')]) assert.equal(why(body), '', body);
   // Reading time grows with the body, never with its square.
   // GitHub takes a body of 65,536 characters. A line that ends in a sign the dot does not match once made one read start
   // again at each `guard:`, for about a second; a whole body now takes a few hundredths.
-  const took = text => { const from = process.hrtime.bigint(); answersOf(text, [WORDS], new Set(['NEW.beta'])); explainedRows(text); return Number(process.hrtime.bigint() - from) / 1e6; };
-  for (const part of ['none a ', 'NEW.beta: guard:', 'guard: \t', 'guard: ', '`(,;. ', '- none x: \n', '<', '<a', '!', '-', ' \t', '#', '\n']) for (const start of ['', 'none small-words.cjs: a', 'NEW.beta: guard: a', 'NEW.beta: ', 'A']) for (const end of ['b', '\rx', '\u2028x', '\u00a0', ':']) {
+  const took = text => { const from = process.hrtime.bigint(); const said = answersOf(text, [WORDS], new Set(['NEW.beta'])); said.whyNoGuard(['NEW.beta']); said.whyUnexplained(['OLD.alpha']); explainedRows(text); return Number(process.hrtime.bigint() - from) / 1e6; };
+  for (const part of ['**', '. ', 'a.', '_', '1. ', '> ', 'none a ', 'NEW.beta: guard:', 'guard: \t', 'guard: ', '`(,;. ', '- none x: \n', '<', '<a', '!', '-', ' \t', '#', '\n', 'a:\n']) for (const start of ['', 'none small-words.cjs: a', 'NEW.beta: guard: a', 'NEW.beta: ', 'A']) for (const end of ['b', '\rx', '\u2028x', '\u00a0', ':']) {
     const body = `## Pack changes\n${start}`;
     const whole = `${body}${part.repeat(Math.floor((65_536 - body.length - end.length) / part.length))}${end}`;
     let ms = took(whole);
     for (let again = 0; again < 4 && ms >= 400; again += 1) ms = took(whole);
     assert.ok(ms < 400, `${JSON.stringify([start, part, end])} took ${Math.round(ms)} ms`);
   }
+});
+
+// Every shape of a line, with '' where it counts and else the reason that both commands print. A shape is written for each of
+// the three things a line answers for: a file (`none <file>: <why>`), a guard (`<new row>: guard: <what>`) and a changed row
+// (`<row>: <why>`).
+const [UNDER, COLON, REASON, ROW, ALONE, NAME, BEFORE] = [/only lines under the first "## Pack changes" heading count/, /it has no colon behind its files or its row/, /it gives no reason/, /no one new row stands before the colon/,
+  /that row does not stand first and alone before the colon/, /it does not hold the file as a word of its own/, /a `none` line names its files before its colon/];
+const starts = sign => new RegExp(`it starts with ${JSON.stringify(JSON.stringify(sign)).slice(1, -1).replace(/[[|]/g, '\\$&')}: before its first word`);
+const all = answer => [answer, answer, answer];
+const SHAPES = [
+  ['plain', (head, tail) => `${head}: ${tail}`, all('')],
+  ['a dash as the list sign', (head, tail) => `- ${head}: ${tail}`, all('')],
+  ['a star as the list sign', (head, tail) => `* ${head}: ${tail}`, all('')],
+  ['a plus as the list sign', (head, tail) => `+ ${head}: ${tail}`, all('')],
+  ['numbered', (head, tail) => `1. ${head}: ${tail}`, all('')],
+  ['numbered with a bracket', (head, tail) => `12) ${head}: ${tail}`, all('')],
+  ['pushed in', (head, tail) => `    - ${head}: ${tail}`, all('')],
+  ['a bold label', (head, tail) => `- **${head}:** ${tail}`, all('')],
+  ['a bold label, its colon outside', (head, tail) => `- **${head}**: ${tail}`, all('')],
+  ['bold as a whole', (head, tail) => `**${head}: ${tail}**`, all('')],
+  ['a label in code marks', (head, tail) => `\`${head}\`: ${tail}`, all('')],
+  ['a label in bold and code marks', (head, tail) => `- **\`${head}\`:** ${tail}`, all('')],
+  ['quoted', (head, tail) => `> ${head}: ${tail}`, all(starts('>'))],
+  ['a table row', (head, tail) => `| ${head}: ${tail} |`, all(starts('|'))],
+  ['hidden', (head, tail) => `<!-- ${head}: ${tail} -->`, all(starts('<!--'))],
+  ['a box to tick', (head, tail) => `- [ ] ${head}: ${tail}`, all(starts('[ ]'))],
+  ['quotes round the label', (head, tail) => `"${head}": ${tail}`, all(starts('"'))],
+  ['words before it', (head, tail) => `Here ${head}: ${tail}`, [ROW, ROW, ALONE]],
+  ['a dash for the colon', (head, tail) => `${head} - ${tail}`, [COLON, ROW, '']],
+  ['nothing for the colon', (head, tail) => `${head} ${tail}`, [COLON, ROW, COLON]],
+  ['a second row beside it', (head, tail) => `${head}, NEW.gamma: ${tail}`, ['', ROW, ALONE]],
+  ['small letters', (head, tail) => `${head.toLowerCase()}: ${tail}`, ['', ROW, ALONE]],
+];
+// The shapes only a line about files has.
+const FILE_SHAPES = [
+  ['no colon and no reason', 'none small-words.cjs', COLON], ['no reason', 'none small-words.cjs:', REASON], ['a reason of numbers', 'none small-words.cjs: 123', REASON], ['a reason of stops', 'none small-words.cjs: ...', REASON],
+  ['the printed blank', 'none small-words.cjs: <why> <what>', REASON], ['a bold `none`', '- **none** small-words.cjs: a page only', ''], ['a bold file', '- none **small-words.cjs**: a page only', ''],
+  ['the file first', '- small-words.cjs: none, a page only', ROW], ['the file first in bold', '- **small-words.cjs:** none, a page only', ROW], ['the file behind the colon', 'None owed: small-words.cjs is only read by a page', BEFORE],
+  ['a comma behind `none`', 'none, small-words.cjs: a page only', ''], ['a word behind `none`', 'none for small-words.cjs: a page only', ''], ['a new row', 'NEW.beta: small-words.cjs', ''], ['a new row in bold', '- **NEW.beta:** small-words.cjs', ''],
+  ['an old row', 'OLD.alpha: small-words.cjs', ROW], ['two rows', 'NEW.beta, NEW.gamma: small-words.cjs', ROW], ['two rows and a word', 'NEW.beta and NEW.gamma: small-words.cjs', ROW], ['a row with a dash', 'NEW.beta - small-words.cjs', COLON],
+  ['a guard', 'NEW.beta: guard: small-words.cjs', /a guard proves no file/], ['a path with Windows signs', 'none repo\\scripts\\small-words.cjs: x', NAME], ['a path from here', 'none ./repo/scripts/small-words.cjs: x', NAME],
+  ['a link', 'none [small-words.cjs](https://example.com/small-words.cjs): x', NAME], ['no ending', 'none small-words: x', NAME], ['a capital', 'none Small-words.cjs: x', NAME], ['a question mark', 'none small-words.cjs?: x', NAME],
+  ['quotes', 'none "small-words.cjs": x', NAME], ['a list with strokes', 'none small-words.cjs/small-tool.cjs: x', NAME], ['a list with plus signs', 'none small-words.cjs+small-tool.cjs: x', NAME], ['slanted', 'none _small-words.cjs_: x', NAME],
+  ['a row and no ending', 'NEW.beta: small-words', NAME], ['a row and a link', 'NEW.beta: [small-words.cjs](https://example.com)', NAME], ['a sentence', 'See small-words.cjs for more', COLON],
+];
+const ROWS = new Set(['NEW.beta', 'NEW.gamma']);
+// What a body says for each of the three: whether it counts, and the reasons given.
+const KINDS = [
+  ['none small-words.cjs', 'a page only', body => { const said = answersOf(body, [WORDS], ROWS); return [said.covered.has(WORDS), said.why.join('')]; }],
+  ['NEW.beta', 'guard: beta still runs', body => { const said = answersOf(body, [], ROWS); return [said.guards.has('NEW.beta'), said.whyNoGuard(said.guards.has('NEW.beta') ? [] : ['NEW.beta']).join('')]; }],
+  ['OLD.alpha', 'its words changed', body => { const has = explainedRows(body).has('OLD.alpha'); return [has, answersOf(body, [], ROWS).whyUnexplained(has ? [] : ['OLD.alpha']).join('')]; }],
+];
+test('red-first: each shape of a line counts, or is named with its true reason, for a file, a guard and a changed row alike', () => {
+  const judge = (ask, body, answer, why) => {
+    const [counts, said] = ask(body);
+    assert.equal(counts, answer === '', `${why}: ${body}`);
+    if (answer === '') assert.equal(said, '', why); else { assert.match(said, answer, why); assert.equal(said.split('\n').length, 2, `${why}: one line, one reason\n${said}`); }
+  };
+  for (const [kind, [head, tail, ask]] of KINDS.entries()) {
+    for (const [why, shape, answers] of SHAPES) judge(ask, changes(shape(head, tail)), answers[kind], `${why}, ${head}`);
+    // A right line in the wrong place, bold too.
+    for (const line of [`${head}: ${tail}`, `- **${head}:** ${tail}`]) for (const body of [`${changes()}\n## Pack changes\n\n${line}\n`, `${changes()}\n${line}\n`, changes('### More', line), changes(line).replace('Pack changes', 'Pack changes:'), changes(line).replace('## Pack changes', '**Pack changes**')]) judge(ask, body, UNDER, line);
+  }
+  for (const [why, line, answer] of FILE_SHAPES) judge(KINDS[0][2], changes(line), answer, why);
+  for (const [line, answer] of [['NEW.beta: guard:', REASON], ['NEW.beta: guard: <what it guards>', REASON], ['NEW.beta: guard', /a guard reads `<row id>: guard: <what it guards>`/], ['NEW.beta: small-words.cjs, a guard', /a guard reads/], ['NEW.beta: safeguard: x', /a guard reads/], ['NEW.beta guards it', ROW], ['none NEW.beta: guard: x', /a `none` line is no guard/], ['NEW.gamma: small-words.cjs, as the guard NEW.beta', ALONE]]) judge(KINDS[1][2], changes(line), answer, line);
+  for (const [line, answer] of [['OLD.alpha:', REASON], ['OLD.alpha', COLON], ['(OLD.alpha): x', ALONE], ['none OLD.alpha: x', ALONE], ['NEW.beta: it takes the place of OLD.alpha', ALONE]]) judge(KINDS[2][2], changes(line), answer, line);
+  // A line that counts for one file and names another that is still owed says so of that one alone.
+  const both = line => answersOf(changes(line), [WORDS, READER], ROWS).why.join('');
+  assert.match(both('none small-reader.cjs, small-words: x'), /^NOT COUNTED for small-words\.cjs "none small-reader\.cjs, small-words: x": it does not hold the file as a word of its own[^\n]*\n$/);
+  assert.match(both('none small-reader.cjs: small-words.cjs calls it'), /^NOT COUNTED for small-words\.cjs [^\n]*: a `none` line names its files before its colon\n$/);
+  // Nothing is said where nobody asked: a line about another file, a proof line with no word of a guard, a row outside that was explained elsewhere.
+  assert.equal(both('NEW.beta: small-words.cjs, small-reader.cjs'), '');
+  for (const line of ['NEW.beta: small-words.cjs', 'NEW.beta: small-guard.cjs', 'NEW.beta: guard.cjs', 'NEW.gamma: guard: NEW.beta still runs']) assert.deepEqual(answersOf(changes(line), [], ROWS).whyNoGuard(['NEW.beta']), [], line);
+  assert.deepEqual(answersOf(`OLD.alpha is a row\n${changes('OLD.alphabet: x')}`, [], ROWS).whyUnexplained(['OLD.alpha']), []);
+});
+
+test('red-first: both commands print those reasons, for a guard line and for a changed row under a second heading too', async () => {
+  const gamma = { ...fixed, [CORPUS]: corpus([...OLD, row('NEW.gamma', 'gamma', 'allow')]) };
+  const second = line => `${changes()}\n## Pack changes\n\n${line}\n`;
+  for (const [body, words] of [[second('NEW.gamma: guard: x'), UNDER], [changes('> NEW.gamma: guard: x'), starts('>')]]) {
+    const { code, text } = await ask('check-new-rows', gamma, body);
+    assert.equal(code, 1, text);
+    assert.match(text, words);
+  }
+  assert.equal((await run('check-new-rows', changes('- **NEW.gamma:** guard: gamma still runs'))).code, 0, 'a bold guard line');
+  const changed = { [CORPUS]: corpus([{ ...OLD[0], note: 'x' }]) };
+  for (const [body, words] of [[second('OLD.alpha: x'), UNDER], [changes('| OLD.alpha: x |'), starts('|')]]) {
+    const { code, text } = await ask('check-expectations', changed, body);
+    assert.equal(code, 1, text);
+    assert.match(text, /^UNEXPLAINED OLD\.alpha: note changed$/m);
+    assert.match(text, words);
+  }
+  assert.equal((await run('check-expectations', changes('- **OLD.alpha:** x'))).code, 0, 'a bold line for a changed row');
+  assert.equal((await ask('check-expectations', fixed, changes('- **none small-words.cjs:** a page only'))).code, 0, 'a bold `none` line');
+});
+
+test('the reasons for `none` stand in the pack\'s README, and the refusal, the note README and the gate rule point there', () => {
+  const text = rel => fs.readFileSync(path.join(ROOT, rel), 'utf8');
+  const [list, ...more] = text('repo/tests/hook-pack/README.md').split('\n').filter(line => line.startsWith('- **The reasons for `none`:**'));
+  assert.equal(more.length, 0);
+  for (const reason of [/no hook answer changed/, /shows only where CI runs no new rows[^,]*and the named row shows it/, /no pack fixture can hold the changed answer and the named test shows it/, /a hang or a time-out and the named test starts the real hook/]) assert.match(list, reason);
+  assert.match(text('repo/docs/changelog.d/README.md'), /`### Fixed` section[^\n]*tests\/hook-pack\/README\.md[^\n]*the reasons for `none`/);
+  assert.match(text('repo/contracts/agent-rules/gate-rules.md'), /\(`repo\/tests\/hook-pack\/README\.md`\)[^\n]*a `none` line with a reason that README lists/);
+});
+
+// The scripts Codex starts on Windows stand in no hooks file here: setup writes them into the installed copy. They are asked
+// for from the list setup itself writes, run here from a second checkout that holds the real setup.
+test('red-first: a Windows script that setup starts as a hook owes a row or a reason, at either end', async t => {
+  const SETUP = 'repo/scripts/setup-codex-toolkit-plugin.cjs';
+  const CODEX_HOOKS = '.codex-plugin/hooks/hooks.json';
+  const real = rel => fs.readFileSync(path.join(ROOT, ...rel.split('/')), 'utf8');
+  const copy = path.join(root, 'windows');
+  const inCopy = rel => path.join(copy, ...rel.split('/'));
+  const there = (...args) => { const ran = spawnSync('git', ['-C', copy, '-c', 'core.autocrlf=false', ...args], { encoding: 'utf8', windowsHide: true }); assert.equal(ran.status, 0, ran.stderr); return ran.stdout.trim(); };
+  const put = files => {
+    for (const [rel, text] of Object.entries(files)) { if (text === null) { fs.rmSync(inCopy(rel)); continue; } fs.mkdirSync(path.dirname(inCopy(rel)), { recursive: true }); fs.writeFileSync(inCopy(rel), text); }
+    there('add', '-A', '-f', '.');
+    there('commit', '-q', '--allow-empty', '-m', 'change');
+    return there('rev-parse', 'HEAD');
+  };
+  git('worktree', 'add', '-q', '-f', '--detach', copy, base);
+  for (const folder of ['repo/scripts', 'skills/github-program-reconciler/scripts', 'repo/contracts/controller-kernel']) fs.cpSync(path.join(ROOT, folder), inCopy(folder), { recursive: true });
+  fs.cpSync(at('repo/tests'), inCopy('repo/tests'), { recursive: true });
+  const start = put({ ...BASE, [CODEX_HOOKS]: real(CODEX_HOOKS), 'repo/scripts/small-other.ps1': 'exit 0\n' });
+  const launchers = fs.readdirSync(path.join(ROOT, 'repo/scripts')).filter(name => /^toolkit-.*\.ps1$/.test(name)).map(name => `repo/scripts/${name}`);
+  assert.ok(launchers.length >= 3, 'the scripts setup starts on Windows');
+  const stop = 'repo/scripts/toolkit-programme-checkpoint-hook.ps1';
+  const setupWith = (from, to) => { const text = real(SETUP); assert.ok(text.includes(from), from); return text.replace(from, to); };
+  const moved = setupWith(`'${stop}'`, "'repo/scripts/toolkit-fourth.ps1'");
+  const broken = setupWith('function renderInstalledWindowsHooks(hooks, powershellPath) {', "function renderInstalledWindowsHooks() { throw new Error('no list here');");
+  const touched = rel => ({ [rel]: `${fs.existsSync(path.join(ROOT, rel)) ? real(rel) : ''}# changed\n` });
+  const note = { [NOTES]: FIX };
+  for (const [why, files, owed, { before, body = '', says } = {}] of [
+    ['each script setup starts today', Object.assign({}, note, ...launchers.map(touched)), launchers],
+    ['one line that names them', Object.assign({}, note, ...launchers.map(touched)), [], { body: changes(`none ${launchers.map(rel => path.posix.basename(rel)).join(', ')}: a row runs on Linux only, and OLD.alpha shows it`) }],
+    ['a script nothing starts', { ...note, ...touched('repo/scripts/small-other.ps1') }, []],
+    ['one whose name ends in capitals', { ...note, [SETUP]: setupWith(`'${stop}'`, "'repo/scripts/toolkit-fourth.PS1'"), 'repo/scripts/toolkit-fourth.PS1': 'exit 0\n' }, ['repo/scripts/toolkit-fourth.PS1']],
+    ['a script nothing starts beside one that is started', { ...note, ...touched('repo/scripts/small-other.ps1'), ...touched(stop) }, [stop]],
+    ['a fourth that setup starts from now on', { ...note, [SETUP]: moved, 'repo/scripts/toolkit-fourth.ps1': 'exit 0\n' }, ['repo/scripts/toolkit-fourth.ps1']],
+    ['one that only the base starts', { ...note, [SETUP]: moved, [stop]: null, 'repo/scripts/toolkit-fourth.ps1': 'exit 0\n' }, [stop, 'repo/scripts/toolkit-fourth.ps1']],
+    ['a base whose setup gives no list', { ...note, [SETUP]: real(SETUP), ...touched('repo/scripts/small-other.ps1') }, ['repo/scripts/small-other.ps1'], { before: { [SETUP]: broken }, says: /could not be read \(no list here\), so each changed Windows script counts as one/ }],
+    ['a base with no hooks for Codex', { ...note, [CODEX_HOOKS]: real(CODEX_HOOKS), ...touched('repo/scripts/small-other.ps1') }, ['repo/scripts/small-other.ps1'], { before: { [CODEX_HOOKS]: null }, says: /could not be read \(/ }],
+    ['a head whose setup gives no list', { ...note, [SETUP]: broken, ...touched(stop) }, 'fails', { says: /no list here/ }],
+  ]) await t.test(why, () => {
+    there('checkout', '-q', '-f', '--detach', start);
+    const from = before ? put(before) : start;
+    put(files);
+    const bodyFile = path.join(root, 'windows-body.md');
+    fs.writeFileSync(bodyFile, body);
+    const ran = spawnSync(process.execPath, [inCopy('repo/scripts/toolkit-hook-pack.cjs'), 'check-expectations', '--base', from, '--body-file', bodyFile], { cwd: copy, encoding: 'utf8', windowsHide: true });
+    const text = ran.stdout + ran.stderr;
+    if (says) assert.match(text, says);
+    if (owed === 'fails') { assert.notEqual(ran.status, 0, text); return; }
+    assert.deepEqual([...text.matchAll(/^NO PROOF (\S+\.ps1): a hook reaches it \(setup-codex-toolkit-plugin\.cjs -> \S+\)$/gim)].map(match => match[1]).sort(), [...owed].sort(), text);
+    assert.equal(ran.status, owed.length ? 1 : 0, text);
+  });
 });
 
 test('what could not be read is said, never passed', async () => {
