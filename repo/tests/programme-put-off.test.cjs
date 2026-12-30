@@ -10,7 +10,8 @@ const { BELOW, HOUR, MINUTE, READY, TASK, fixture, state } = require('./support/
 const blocked = (fx, ...blockers) => { fx.later(MINUTE); fx.patch(doc => { doc.blockers = blockers; }); };
 const refused = (fx, ...command) => { let error = null; try { fx.ok(...command); } catch (caught) { error = caught; } assert.ok(error, `${command[0]} went through`); return error; };
 // Task #31 finished: every row ticked, so nothing opens it again.
-const closed31 = fx => { const issue = fx.github.issues.get(31); Object.assign(issue, { body: issue.body.replaceAll('- [ ]', '- [x]'), state: 'closed', closed_at: fx.now(), state_reason: 'completed', updated_at: fx.now() }); };
+// Closed as not planned unless `reason` says otherwise: a pass takes out the wait on a task closed as completed.
+const closed31 = (fx, reason = 'not_planned') => { const issue = fx.github.issues.get(31); Object.assign(issue, { body: issue.body.replaceAll('- [ ]', '- [x]'), state: 'closed', closed_at: fx.now(), state_reason: reason, updated_at: fx.now() }); };
 // A next step that went stale on a review verdict, and one whose acknowledgement ran out unanswered.
 function stale(options) {
   const fx = fixture(options);
@@ -151,8 +152,9 @@ test('row 285, red-first: a dispose of a stale board row is refused while the ro
   fx.ok(`dispose --finding ${entry.id}`, '--reason', 'waits for the reader');
 });
 
-// A blocker that is over is told whatever the row reads, as long as something beside it keeps UNBLOCKED from saying so: the
-// failure it prevents is a row that moves on while the task still lists the closed task, and nobody is told to take it out.
+// A blocker that is over, and that the pass leaves to the controller, is told whatever the row reads, as long as something beside it
+// keeps UNBLOCKED from saying so: the failure it prevents is a row that moves on while the task still lists the closed task, and
+// nobody is told to take it out. One the pass takes out itself leaves nothing to tell.
 const WORDS = 'words nobody can check', CLOSED = 'task #31: its page comes first', MERGED = 'pr #70: the reader comes first';
 const merged70 = fx => { fx.github.addPr(70, { head: 'b'.repeat(40), body: 'x', branch: 'other/70', createdAt: fx.now() }); fx.merge(70); };
 const ROWS = {
@@ -167,7 +169,7 @@ const ROWS = {
 };
 const LISTS = [
   ['a closed task and plain words', [CLOSED, WORDS], 31],
-  ['a merged pull request and plain words', [MERGED, WORDS], 70],
+  ['a merged pull request and plain words', [MERGED, WORDS], null],
   ['a closed task and a release not out yet', [CLOSED, 'toolkit 99.0.0: the fix ships there'], 31],
   ['a closed task alone', [CLOSED], null],
   ['plain words alone', [WORDS], null],
@@ -180,8 +182,8 @@ for (const [row, set] of Object.entries(ROWS)) for (const [what, blockers, over]
   if (blockers.includes(CLOSED)) closed31(fx);
   if (blockers.includes(MERGED)) merged70(fx);
   const entry = fx.raised('BOARD_ROW_STALE');
-  if (!over) return assert.equal(entry, null);
-  assert.ok(entry?.diagnostics.list.some(({ why, number }) => number === over && ['blocked_task_closed', 'blocked_pr_merged', 'blocker_met'].includes(why)), JSON.stringify(entry?.diagnostics ?? 'nothing raised'));
+  if (!over) return assert.deepEqual([entry, fx.child().blockers.includes(MERGED)], [null, false]);
+  assert.ok(entry?.diagnostics.list.some(({ why, number }) => number === over && ['blocked_task_closed', 'blocker_met'].includes(why)), JSON.stringify(entry?.diagnostics ?? 'nothing raised'));
   if (blockers.includes(WORDS)) assert.equal(refused(fx, `dispose --finding ${entry.id}`, '--reason', 'later').code, 'FINDING_NEEDS_WORK');
 });
 

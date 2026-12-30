@@ -149,13 +149,58 @@ function laneWait(text, { issue = null, parent = null } = {}) {
 // 'lane' (the lane's own wait, laneWait, given the task's `issue` and `parent` in `own`: nothing is read for it and it
 // holds nothing), 'unknown' (a fact could not be read) or 'unreadable' (no clause, no version file to read a
 // release from, or the page cannot say which row it names). `facts` answers:
-//   issue(n)          { state } | null (no such issue) | undefined (not read)
+//   issue(n)          { state, reason? } | null (no such issue) | undefined (not read)
 //   row(n, id)        { state: 'ticked' | 'open' | 'gone' | 'unsure', why? } | null (no such issue) | undefined (not read)
 //   pr(n)             { merged, closed } | null (no such pull request) | undefined (not read)
 //   version()         'x.y.z' | null (no version to read here) | undefined (not read)
 //   ownerSince(n, d)  true | false | null (no such issue) | undefined (not read)
-// `compare` orders two versions (-1, 0, 1).
+// `compare` orders two versions (-1, 0, 1). One whose clause is met still waits while its words name something else that is
+// not there (alsoNamed), so the board, the pick, the turn end and the pass that takes met blockers out read one answer.
 function checkBlocker(text, facts, compare, own = {}) {
+  const read = checkClause(text, facts, compare, own);
+  return read.result === 'met' ? { ...read, ...alsoNamed(text, read, facts, compare, own) } : read;
+}
+
+// The rows, and the issues and pull requests, a blocker's words name after its clause: `row 5`, `rows 5, 6 and 7`, `#7`, `PRs 7/8`.
+const LIST = String.raw`([1-9][0-9]{0,8}(?:(?:, (?:and |or )?| (?:and|or|&|\+) |[/+])#?[1-9][0-9]{0,8}){0,29})\b`;
+const ROW_WORDS = new RegExp(String.raw`\brows? #?${LIST}`, 'gi');
+const NUMBER_WORDS = new RegExp(String.raw`(?:#|\b(?:PRs?|pull requests?|tasks?|issues?)[ -]?#?)${LIST}`, 'gi');
+// A decision record in brackets says where the wait was settled, so it is no thing to wait for: `(INT-TK1-23)`, `(see its list, INT-TK1-23)`.
+const wordsOf = text => text.slice(text.indexOf(': ') + 2).replace(/\([^()]{1,200}\)/g, cited => cited.replace(/([(,] ?)[A-Z]{2,12}-[A-Z]{1,6}[0-9]{1,9}-[0-9]{1,9}\b/g, '$1'));
+const numbersIn = (words, pattern) => [...new Set([...words.matchAll(pattern)].flatMap(match => match[1].match(/[0-9]+/g).map(Number)))];
+// The issues and pull requests they name besides the one waited on, the task itself and the parent.
+const othersNamed = (text, { target }, { issue = null, parent = null } = {}) => numbersIn(wordsOf(text), NUMBER_WORDS).filter(n => ![target, issue, parent].includes(n));
+
+// Whether they name any of what alsoNamed looks up, for a reader that holds no facts: it leaves such a wait to the pass.
+const LINK_WORDS = /https?:\/\/|[\w.-]\/[\w.-]{1,100}#[0-9]|(?<![-0-9])[1-9][0-9]{0,8}(?: ?[-\u2013] ?| to | through )#?[1-9][0-9]{0,8}(?![-0-9])/;
+const RELEASE_WORDS = /\bv?([0-9]{1,4}\.[0-9]{1,5}\.[0-9]{1,6})\b/gi;
+const DAY_WORDS = /\b[0-9]{4}-[0-9]{2}-[0-9]{2}\b/g;
+const namesMore = (text, wait, own) => [LINK_WORDS, RELEASE_WORDS, DAY_WORDS].some(pattern => wordsOf(text).search(pattern) >= 0)
+  || othersNamed(text, wait, own).length > 0 || Boolean(wait.row && numbersIn(wordsOf(text), ROW_WORDS).some(row => String(row) !== wait.row));
+
+// What of that, or of the releases, days and links they name, is not over, as { result, why }, else {}. The failure it
+// prevents: "task #5: after #5 and #7" ended with #5 alone, so the work behind it started too early (#1808 row 392).
+function alsoNamed(text, wait, facts, compare, own) {
+  const words = wordsOf(text), left = (what, result = 'unmet') => ({ result, why: `its words also name ${what}` });
+  if (LINK_WORDS.test(words)) return left('a link, another repository or a range of numbers, which no check reads here', 'unreadable');
+  for (const row of wait.row ? numbersIn(words, ROW_WORDS) : []) {
+    if (['open', 'unsure'].includes(facts.row(wait.target, String(row))?.state)) return left(`row ${row}, which #${wait.target} does not show as done`);
+  }
+  for (const n of othersNamed(text, wait, own)) {
+    const task = facts.issue(n), pr = task === null ? facts.pr(n) : null;
+    if (task === undefined || pr === undefined) return left(`#${n}, which could not be read`, 'unknown');
+    if (!task && !pr?.merged && (!pr || pr.closed)) return left(`#${n}, which ${pr ? 'was closed unmerged' : 'is not here'}`, 'unreadable');
+    if (task ? task.state !== 'closed' : !pr.merged) return left(`#${n}, which is still open`);
+  }
+  for (const [, version] of words.matchAll(RELEASE_WORDS)) {
+    const running = facts.version();
+    if (!running || compare(running, version) < 0) return left(`release ${version}, which ${running ? 'is not live' : 'could not be read'}`, running ? 'unmet' : running === null ? 'unreadable' : 'unknown');
+  }
+  const day = (words.match(DAY_WORDS) || []).find(named => named > facts.today?.());
+  return day ? left(`${day}, which is still to come`) : {};
+}
+
+function checkClause(text, facts, compare, own) {
   const wait = blockerWait(text);
   if (laneWait(text, own)) return { text, ...wait, result: 'lane' };
   if (!wait) return { text, result: 'unreadable' };
@@ -223,8 +268,8 @@ function recheck(blockers, facts, compare, own = {}) {
 // version file is read. `pageRows` reads the rows of a page (programme-rows.cjs; with the task named, programme-moved-rows.cjs rowReader). A read that fails is undefined (not read); a missing (404) or deleted (410)
 // issue, pull request or version file null. An error whose code is in `stops` (a pass stop) is never swallowed.
 class BlockerFacts {
-  constructor({ request, repository, prefix, history, readComments, issues = new Map(), comments = new Map(), version = null, stops = new Set(), pageRows }) {
-    Object.assign(this, { request, repository, prefix, history, readComments, seenIssues: issues, seenComments: comments, versionOf: version, stops, pageRows });
+  constructor({ request, repository, prefix, history, readComments, issues = new Map(), comments = new Map(), version = null, stops = new Set(), pageRows, now = () => new Date().toISOString() }) {
+    Object.assign(this, { request, repository, prefix, history, readComments, seenIssues: issues, seenComments: comments, versionOf: version, stops, pageRows, today: () => utcDay(now()) });
     this.cache = new Map();
     this.parsed = new Map();
   }
@@ -272,11 +317,9 @@ class BlockerFacts {
 
   issue(n) {
     return this.once(`issue ${n}`, () => {
-      const seen = this.seenIssues.get(n);
-      if (seen) return { state: seen.state };
-      const read = this.get(`issues/${n}`);
+      const read = this.seenIssues.get(n) || this.get(`issues/${n}`);
       if (read === undefined) return undefined;
-      return read && !read.pull_request ? { state: read.state } : null;
+      return read && !read.pull_request && !read.is_pull_request ? { state: read.state, reason: String(read.state_reason || '').toLowerCase() } : null;
     });
   }
 
@@ -487,4 +530,4 @@ function waitsOn(entries, shown) {
   }).join('; ');
 }
 
-module.exports = Object.freeze({ CLAUSES, blockerWait, waitPhrase, heldPhrase, laneWait, blockerWaits, splitWaits, utcDay, checkBlocker, recheck, putOffProblem, partsNote, waitsOn, keptOpenProblem, BlockerFacts });
+module.exports = Object.freeze({ CLAUSES, blockerWait, waitPhrase, heldPhrase, laneWait, blockerWaits, splitWaits, utcDay, ROW_WORDS, namesMore, checkBlocker, recheck, putOffProblem, partsNote, waitsOn, keptOpenProblem, BlockerFacts });

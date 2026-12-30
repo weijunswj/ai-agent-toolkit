@@ -866,7 +866,7 @@ function cacheAttention(context, parentDoc, complete, deps = {}, docs = null) {
       ...(entry.state === 'acknowledged' && state.ownerNext(parentDoc.private?.attention_notes?.[entry.id]) ? { owner_next: state.ownerNext(parentDoc.private.attention_notes[entry.id]) } : {}) }));
   const owner = !docs || context.lease?.host === 'cloud' ? {}
     : docs.map ? { ownerSteps: ownerStepsReader.ownerSteps({ parent: parentDoc, docs: docs.map, owed: docs.owed, ...stepReaders(context, deps) }), agentUats: state.agentUatsOwed(parentDoc, docs.map), builders: hashedBuilders(parentDoc, docs.map),
-      waits: state.prerequisiteWaits(parentDoc, docs.map, { now: nowText(deps), limit: attentionCache.WAIT_ON_LIMIT }), ...laneFacts(context, parentDoc, docs, deps) }
+      waits: state.prerequisiteWaits(parentDoc, docs.map, { now: nowText(deps), limit: attentionCache.WAIT_ON_LIMIT }), freed: require('./programme-freed-tasks.cjs').freedTasks(parentDoc, docs.map, { now: nowText(deps), ...state }), ...laneFacts(context, parentDoc, docs, deps) }
       : { ownerSteps: null, ownerStepsUnknown: docs.unknown || 'CHILDREN_UNREADABLE', agentUats: null, agentUatsUnknown: docs.unknown || 'CHILDREN_UNREADABLE', builders: null, buildersUnknown: docs.unknown || 'CHILDREN_UNREADABLE',
         waits: null, waitsUnknown: docs.unknown || 'CHILDREN_UNREADABLE', lanes: null, lanesUnknown: docs.unknown || 'CHILDREN_UNREADABLE' };
   // Who holds the parent, as a kind only: setup's reserved holder means no controller has taken over.

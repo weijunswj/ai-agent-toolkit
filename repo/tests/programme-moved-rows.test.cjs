@@ -419,7 +419,7 @@ test('#1467 row 180: a pass whose move GitHub refuses keeps every row and still 
   assert.match(bodyOf(fx.fake), /BEGIN STATE /);
 });
 
-test('#1467 row 180: a blocker on a row reads met once the row is ticked and moved off its full page, by number and by label, and a dropped row stays there to read dead', () => {
+test('#1467 row 180: a blocker on a row reads met, and goes with the next pass, once the row is ticked and moved off its full page, by number and by label, and a dropped row stays there to read dead', () => {
   const audit = `- [ ] **1.** **Audit rows:** ${FILL}`, docs = `- [ ] **2.** **Docs:** ${FILL}`, small = pageOf({ notes: 100, open: [1] });
   const fx = programme({ 30: pageOf({ open: [3], extra: { 1: audit, 2: docs } }), 31: small, 32: small, 33: small, 34: small });
   const holder = { session: 'controller-1', prefix: 'INT-TK421-' };
@@ -437,14 +437,17 @@ test('#1467 row 180: a blocker on a row reads met once the row is ticked and mov
   fx.command(['row-write', '--issue', '30', '--tick', '1']);
   assert.deepEqual([onPage(bodyOf(fx.fake)), offPage(bodyOf(fx.fake))], [[2, 3], [1, 4, 5, 6, 7, 8]]);
   assert.deepEqual(results(), { 31: 'met', 32: 'met', 33: 'dead', 34: 'dead' });
+  // A copy that is gone leaves its label unread: that is never met and never dead.
+  const copies = new Map(fx.fake.comments);
+  fx.fake.comments.clear();
+  assert.deepEqual(results(), { 31: 'met', 32: 'unreadable', 33: 'dead', 34: 'dead' });
+  for (const [id, comment] of copies) fx.fake.comments.set(id, comment);
   const ran = fx.command(['refresh']), found = code => state.openFindings(fx.parent().attention).filter(entry => entry.code === code).map(entry => entry.issue).sort();
-  assert.deepEqual([found('UNBLOCKED'), found('BLOCKER_DEAD'), found('BLOCKED_RECHECK')], [[31, 32], [33, 34], []], JSON.stringify(ran.findings));
+  assert.deepEqual([found('UNBLOCKED'), found('BLOCKER_DEAD'), found('BLOCKED_RECHECK')], [[], [33, 34], []], JSON.stringify(ran.findings));
+  assert.deepEqual([31, 32].map(issue => fx.store.read('child', issue).doc.blockers), [[], []], 'the pass took both out');
   // update knows a moved row too, by its label as well as its number.
   const settled = [['task #30 row 1: again', /row 1 of #30 is ticked already/], ['task #30 row Audit rows: again', /row Audit rows of #30 is ticked already/], ['task #30: its audit rows land first', /row 1 of #30 is settled already/], ['task #30 row 99: none', /#30 has no row 99/]];
   for (const [blocker, why] of settled) assert.throws(() => block(31, blocker), error => error.code === 'PATCH_REFUSED' && why.test(error.message), blocker);
-  // A copy that is gone leaves its label unread: that is never met and never dead.
-  fx.fake.comments.clear();
-  assert.deepEqual(results(), { 31: 'met', 32: 'unreadable', 33: 'dead', 34: 'dead' });
 });
 
 test('#1467 row 180: an older copy that may still read the page keeps the sweep from moving rows', () => {

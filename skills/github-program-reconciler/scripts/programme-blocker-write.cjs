@@ -16,12 +16,9 @@
 // Only a blocker this write adds is checked; one already stored may stay or be removed. A page that could not be read
 // refuses the write, and a plain retry works.
 
-const { blockerWait, BlockerFacts } = require('./programme-blockers.cjs');
+const { blockerWait, BlockerFacts, ROW_WORDS } = require('./programme-blockers.cjs');
 const { rowReader } = require('./programme-moved-rows.cjs');
 const { BLOCKER_PARTS_READERS_SINCE, readersReady } = require('./programme-readers.cjs');
-
-// The numbers a text gives after the word row or rows: `row 5`, `rows 5, 6 and 7`.
-const ROW_WORDS = /\brows? ((?:[1-9][0-9]{0,3})(?:(?:, | and |, and )[1-9][0-9]{0,3})*)\b/gi;
 
 // The rows of a page a text names: by number after the word row, or by their whole label when it is more than one plain
 // word (`PR 2207 G2 L1`, `Audit rows`), each as the id the row form takes: null for a row that has neither (no number

@@ -188,7 +188,7 @@ const { LANES_UNREAD, aside, freeSlots, lanesNotHeld, movedHeads, nextBuilds, on
 const waitingLaunches = () => require('./toolkit-claude-waiting-launches.cjs');
 const gateStarts = () => require('../../skills/github-program-reconciler/scripts/programme-gate-starts.cjs');
 const takeoverChat = require('./toolkit-owed-check-takeover.cjs');
-const { LiveGate, closedRead, landingRead, notesRead, parentRecheck, recordedRead, unblockRead, unblockedStep } = require('./toolkit-owed-live-reads.cjs');
+const { FREED_STEP, LiveGate, closedRead, freedItems, landingRead, notesRead, parentRecheck, recordedRead, unblockRead, unblockedStep } = require('./toolkit-owed-live-reads.cjs');
 const { givenWork, recordedWork, workNamed } = require('./toolkit-owed-builds.cjs');
 const { backgroundAssign, beingAssigned, controllerRuns } = require('./toolkit-controller-runs.cjs');
 const { NEXT_GATE, NEW_HEAD, assignmentId, commitsIn, firstClosing, launchPrs, messagePrs, noWork, readyLine, reports, taskOf } = require('./toolkit-owed-ready-line.cjs');
@@ -987,7 +987,7 @@ function owedList({ root, repository, transcript, cache, cacheModule, refreshing
     || recordedWork(transcript, recorded).launches.some(launch => launch.gate === 'G2' && taskOf(launch.assignment) === entry.issue && since(launch.at, entry)) || cover.task(entry.issue);
   // Tasks freed since the last sweep, read live: only in a controller's session (INT-TK421-1529).
   const freed = controller ? unblockRead({ root, cache, env, deps, cover, gate }) : { items: [], notes: [], info: [] };
-  items.push(...unread.took(freed));
+  items.push(...unread.took(freed), ...(controller ? freedItems(cache) : []));
   if (desktop) require('./toolkit-owed-checks-done.cjs').addTo({ items, unread }, { repository, transcript, side, env, deps, gate }, pending => (results.working.length ? [] : waiterOwed(pending, tasks, 'whose checks have not finished')));
   const fallback = entry => (entry.code === 'PR_HEAD_MOVED' && landing.failed && !reviewed(entry)) || (entry.code === 'UNBLOCKED' && freed.failed && !cover.task(entry.issue));
   const findings = { cache, cacheModule, live, nowMs, full: lanes.full, working, fallback };
@@ -1097,6 +1097,7 @@ const SECTIONS = Object.freeze({
   waitmiss: { title: 'Owner turn ended without the waiting session starts', step: () => `Start each first at the owner's next message, before any other tool call, with its same title and brief (${waitingLaunches().listCommand()} prints them); the prompt hook lists them at the top of that turn. Never retry it in this turn: a start after this stop may be refused because of the stop. While starts wait keep chained background work short: an owner message sent into a running turn opens no turn. Drop one no longer wanted (the same list says how). It is not the owner's step: keep it off the Needs you list: the owner owes no go-ahead for it.` },
   declined: { title: 'Work that waits on a start the owner said no to', step: () => waitingLaunches().HELD_STEPS.declined },
   unblocked: { title: 'Tasks whose prerequisites cleared since the last sweep (read live from GitHub)', step: unblockedStep },
+  freed: { title: 'Tasks whose last wait ended: a pass took the met blockers out', step: () => FREED_STEP },
   recorded: { title: 'Rows whose answer may be there: a record was posted on their task (read live from GitHub)', step: command => `Each named row waited on a person, a reply or a live step. Read the record on its task, then settle the row this turn: tick it (${command('row-write --issue <n> --tick <words>')}), reword it, or, where it still waits, confirm it (${command('row-write --issue <n> --confirm <rows> --waits <person|reply|live> --reason <why>')}).` },
   landing: { title: 'Ready pull requests left waiting (read live from GitHub)', step: (command, rows, landing) => landing.landingRule(rows.find(row => row.red)?.red, rows.some(row => row.apart)) },
   reviewcap: { title: 'G2 findings with no row, or verdicts that cannot land (round cap, read live from GitHub)', step: () => 'For each finding with no row, add the DONE WHEN row on the named task page this turn, its text starting `**PR <n> G2 <id> (` (one row may name several ids, `L1 and L2`; a delta review writes `G2d`), so the pull request lands; for a `then=text` Low, fix the pull request body or wording first and tick its row. Never send these findings back to the builder for a fix round. For a verdict that cannot land, ask its reviewer to post it again with `Lows:`, `Mediums:` and one `Finding:` line per finding, each Low marked `then=row|fix|text`.' },
@@ -1166,7 +1167,7 @@ function reasonText(items, command, { cacheAge = null, waiting = [], landing = n
     const asOf = cacheAge && (section === 'findings' || section === 'close') ? `, from the attention cache as of ${cacheAge} ago` : '';
     // Findings group by code (#1467 S4), one line per code with no cap, so every code is named however
     // long the backlog (G2 M1 on PR 1731: a 12-line cap left six codes unnamed); 75 codes at most.
-    const shown = section === 'findings' ? groupByCode(rows) : rows.map(item => (waitable(item) ? `${item.text} (ref ${refOf(item)})` : item.text));
+    const shown = section === 'findings' ? groupByCode(rows) : section === 'freed' ? [rows.map(item => item.text).join(', ')] : rows.map(item => (waitable(item) ? `${item.text} (ref ${refOf(item)})` : item.text));
     const limit = section === 'findings' || section === 'reads' ? Infinity : LIST_LIMIT;
     lines.push('', `${spec.title} (${rows.length}${asOf}):`, ...shown.slice(0, limit).map(text => `- ${text}`));
     if (shown.length > limit) lines.push(`- and ${shown.length - limit} more`);

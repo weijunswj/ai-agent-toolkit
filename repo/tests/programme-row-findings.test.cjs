@@ -352,7 +352,7 @@ test('red-first (row 145): a blocker holds a ready close only while it is not me
   blockers(['task #31: lands first']);
   assert.equal(fx.finding(), undefined, 'task #31 is open');
   assert.deepEqual(closes(), []);
-  Object.assign(fx.github.issues.get(31), { state: 'closed', state_reason: 'completed', closed_at: fx.merged() });
+  Object.assign(fx.github.issues.get(31), { state: 'closed', state_reason: 'not_planned', closed_at: fx.merged() });
   fx.pass();
   assert.ok(fx.finding(), 'met: the close shows in the same pass as UNBLOCKED');
   fx.hold(['dispose', '--finding', fx.open('UNBLOCKED')[0].id, '--reason', 'met; nothing waits on it']);

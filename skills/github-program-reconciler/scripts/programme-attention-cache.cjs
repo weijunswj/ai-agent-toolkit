@@ -22,6 +22,8 @@
 //   prerequisite's kind and number, as programme-state.cjs prerequisiteWaits decides), so the turn-end check
 //   reads those prerequisites live in one bounded request and names a task whose prerequisites cleared
 //   before the next sweep does. Written and read like `builders`.
+// - the tasks a pass freed lately (`freed`: issue and time, programme-freed-tasks.cjs freedTasks), which the turn-end check
+//   tells once per chat. Optional: an older cache holds none.
 // - who holds the parent document as that read found it (`parent_holder`): 'setup' (setup's reserved
 //   holder, so no controller has taken over yet), 'controller' or 'unheld', never a session name. The
 //   session start says "No controller yet" only from a fresh cache that reads 'setup'.
@@ -325,6 +327,10 @@ function buildersPart(value) {
 // Toolkit wrote the cache or they do not read.
 const rowWaitsPart = value => ({ row_waits: require('./programme-row-checks.cjs').rowWaitsValid(value.row_waits) ? value.row_waits : null });
 
+// The tasks a pass freed lately (programme-freed-tasks.cjs freedTasks): [{ issue, at }], none when an older Toolkit wrote the
+// cache or the list does not read.
+const freedOf = value => (Array.isArray(value) && value.every(entry => positive(entry?.issue) && ISO(entry.at)) ? value.map(({ issue, at }) => ({ issue, at })) : []);
+
 // The waits part of a cache file as read: { waits, waits_unknown }, as buildersPart.
 function waitsPart(value) {
   if (!Object.hasOwn(value, 'waits')) return { waits: null, waits_unknown: 'NOT_RECORDED' };
@@ -364,7 +370,7 @@ function readCache(repository, deps = {}) {
     const net = netOf(value.net);
     // A missing or malformed held list holds nothing: the live read then lists every ready pull request.
     const held = Object.hasOwn(value, 'held_landings') ? heldLandingsOf(value.held_landings) || [] : [];
-    return net ? { ...value, net, held_landings: held, ...ownerStepsPart(value), ...agentUatsPart(value), ...buildersPart(value), ...waitsPart(value), ...rowWaitsPart(value), ...lanesPart(value), parent_holder: HOLDERS.includes(value.parent_holder) ? value.parent_holder : null } : null;
+    return net ? { ...value, net, held_landings: held, ...ownerStepsPart(value), ...agentUatsPart(value), ...buildersPart(value), ...waitsPart(value), ...rowWaitsPart(value), freed: freedOf(value.freed), ...lanesPart(value), parent_holder: HOLDERS.includes(value.parent_holder) ? value.parent_holder : null } : null;
   } catch { return null; }
 }
 
@@ -422,9 +428,9 @@ function waitsKeys(waits, waitsUnknown, before) {
 }
 
 // Records what a run on this computer read: { complete, net, ownerSteps, ownerStepsUnknown, agentUats,
-// agentUatsUnknown, builders, buildersUnknown, waits, waitsUnknown, lanes, lanesUnknown, holder, heldLandings, rowWaits }. Never throws: a
+// agentUatsUnknown, builders, buildersUnknown, waits, waitsUnknown, lanes, lanesUnknown, holder, heldLandings, rowWaits, freed }. Never throws: a
 // cache that cannot be written (or a malformed net list) only means the turn-end check says it could not check the findings.
-function writeCache(repository, { complete, net, ownerSteps, ownerStepsUnknown = null, agentUats, agentUatsUnknown = null, builders, buildersUnknown = null, waits, waitsUnknown = null, lanes, lanesUnknown = null, holder = null, heldLandings = [], rowWaits }, deps = {}) {
+function writeCache(repository, { complete, net, ownerSteps, ownerStepsUnknown = null, agentUats, agentUatsUnknown = null, builders, buildersUnknown = null, waits, waitsUnknown = null, lanes, lanesUnknown = null, holder = null, heldLandings = [], rowWaits, freed }, deps = {}) {
   const file = cacheFile(repository, deps);
   const kept = netOf(net);
   const held = heldLandingsOf(heldLandings);
@@ -437,7 +443,7 @@ function writeCache(repository, { complete, net, ownerSteps, ownerStepsUnknown =
     const built = buildersKeys(builders, buildersUnknown, builders === undefined ? before : null);
     const waiting = waitsKeys(waits, waitsUnknown, waits === undefined ? before : null);
     const laneKeys = lanesKeys(lanes, lanesUnknown, lanes === undefined ? before : null, asOf);
-    writeAtomically(file, { schema: CACHE_SCHEMA, repository: String(repository).toLowerCase(), as_of: asOf, complete: complete !== false, net: kept, held_landings: held, ...(rowWaits ? { row_waits: rowWaits } : {}), ...owner, ...agent, ...built, ...waiting, ...laneKeys, ...(HOLDERS.includes(holder) ? { parent_holder: holder } : {}) });
+    writeAtomically(file, { schema: CACHE_SCHEMA, repository: String(repository).toLowerCase(), as_of: asOf, complete: complete !== false, net: kept, held_landings: held, ...(rowWaits ? { row_waits: rowWaits } : {}), freed: freedOf(freed ?? before?.freed), ...owner, ...agent, ...built, ...waiting, ...laneKeys, ...(HOLDERS.includes(holder) ? { parent_holder: holder } : {}) });
     return true;
   } catch { return false; }
 }

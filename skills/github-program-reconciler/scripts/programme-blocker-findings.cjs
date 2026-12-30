@@ -3,7 +3,7 @@
 // The sweep's findings on what each task's blockers read as now, and on a board row that contradicts what the pass
 // read. Each takes the parent, its task docs, the pass's blocker facts (programme-blockers.cjs BlockerFacts) and
 // `helpers`, programme-state.cjs's exports (passed in, not required back), and returns the findings to add.
-const { blockerWait, checkBlocker, heldPhrase, recheck, waitPhrase } = require('./programme-blockers.cjs');
+const { blockerWait, checkBlocker, heldPhrase, namesMore, recheck, waitPhrase } = require('./programme-blockers.cjs');
 const { bounded } = require('./programme-finding-facts.cjs');
 const { ownPrWait } = require('./programme-own-prs.cjs');
 const { compareVersions } = require('../../../repo/scripts/toolkit-version.cjs');
@@ -13,8 +13,8 @@ const isNumber = value => Number.isSafeInteger(value) && value >= 1;
 const utc = value => (Number.isFinite(Date.parse(value ?? '')) ? { at: new Date(value).toISOString() } : {});
 
 // Blocked tasks are rechecked on every pass (INT-TK421-1425). For each started task that lists blockers
-// (programme-blockers.cjs clauses), a session at work on it or not (blockerRecheckDue): UNBLOCKED (work queue) when every entry is readable and
-// met, so the controller resumes it once a free lane comes to it; BLOCKED_RECHECK (net, acked for at most a
+// (programme-blockers.cjs clauses), a session at work on it or not (blockerRecheckDue): UNBLOCKED (work queue) when every entry left is readable and
+// met (the pass took out what it may, programme-freed-tasks.cjs), so the controller judges it and resumes the task once a free lane comes to it; BLOCKED_RECHECK (net, acked for at most a
 // day) when an entry no check can read is listed, for a hand recheck each day. A fact this pass could
 // not read decides nothing: the task's open finding is carried as it stands. A task never started
 // raises neither; one that waits on a row raises BLOCKER_DEAD alone, as a renamed or removed row is no
@@ -67,6 +67,7 @@ function boardRowFindings({ parent, docs, observed, findings, board: facts, fact
   for (const pr of observed.prs?.values() || []) if (pr && isNumber(pr.number)) prsRead.set(pr.number, { state: pr.state, head: pr.head || null });
   for (const result of observed.prGraph?.discovery?.values() || []) for (const pr of result?.prs || []) if (isNumber(pr?.number) && !prsRead.has(pr.number)) prsRead.set(pr.number, { state: pr.state, head: pr.head || null });
   for (const outcome of parent.outcomes) {
+    const self = { issue: outcome.issue, parent: parent.parent_issue };
     const doc = docs.get(outcome.issue);
     if (!doc || graphClass(outcome, doc) !== 'NOW') continue;
     // `held`: what still holds a task whose row reads as moving, such as a blocked one with checks running.
@@ -81,6 +82,8 @@ function boardRowFindings({ parent, docs, observed, findings, board: facts, fact
       for (const text of doc.blockers || []) {
         const wait = blockerWait(text);
         if (wait?.row || wait?.holds || (held !== NOW_BLOCKED && own({ wait }))) continue;
+        // One whose words name something still open holds it yet.
+        if (wait && namesMore(text, wait, self) && checkBlocker(text, known, compareVersions, self).result !== 'met') continue;
         if (wait?.kind === 'task' && known.known('issue', wait.target)?.state === 'closed') over(`task #${wait.target}`, 'closed', 'blocked_task_closed', wait.target);
         const pr = wait?.kind === 'pr' ? known.known('pr', wait.target) ?? prsRead.get(wait.target) : null;
         if (pr && (pr.merged === true || pr.state === 'MERGED')) over(`PR #${wait.target}`, 'merged', 'blocked_pr_merged', wait.target);
@@ -99,7 +102,7 @@ function boardRowFindings({ parent, docs, observed, findings, board: facts, fact
     // UNBLOCKED says so (#1808 rows 49 and 118).
     for (const text of unblocked.has(outcome.issue) ? [] : doc.blockers || []) {
       const wait = blockerWait(text);
-      if (!(wait?.row || wait?.holds) || checkBlocker(text, known, compareVersions, { issue: outcome.issue, parent: parent.parent_issue }).result !== 'met') continue;
+      if (!(wait?.row || wait?.holds) || checkBlocker(text, known, compareVersions, self).result !== 'met') continue;
       say(`it still lists ${waitPhrase(wait)}${wait.holds ? ` holding ${heldPhrase(wait.holds)}` : ''}, which is met: remove that blocker`, 'blocker_met', isNumber(wait.target) ? { number: wait.target } : {});
     }
     if (!unread?.has(outcome.issue)) {

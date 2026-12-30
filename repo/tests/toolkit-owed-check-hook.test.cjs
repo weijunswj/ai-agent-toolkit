@@ -2306,6 +2306,36 @@ test('S6-2 the prerequisite read: a failed read and an older cache are reads to 
 // G2 L3 on PR 1733: the unblock read had its own 8-second gh deadline beside the parent re-check's, so a
 // turn end could spend 24 s of the hook's 30 s timeout on live reads. They now share one deadline per turn
 // end, and the total stays well inside the timeout. Red on 54af00c: no shared transport, no pinned total.
+// Tasks a pass freed by itself (#1808 row 392): on 29 Dec 2026 a release freed 21, and nobody was told in one place.
+test('row 392 red-first: the tasks a pass freed are told once per chat, as one list with nothing to do, and only to the controller', t => {
+  const numbers = Array.from({ length: 21 }, (_, i) => 100 + i), at = iso(NOW - HOUR);
+  const write = (fx, freed) => cache.writeCache(fx.repository, { complete: true, net: [], ownerSteps: [], agentUats: [], builders: [], waits: fx.waits || [], freed }, { home: fx.home, now: () => iso(NOW) });
+  const fx = fixture(t).controller().writeTranscript().desktop();
+  write(fx, numbers.map(issue => ({ issue, at })));
+  const first = fx.run();
+  assert.equal(first.outcome, 'BLOCK', JSON.stringify(first));
+  assert.ok(first.output.reason.includes(`Tasks whose last wait ended: a pass took the met blockers out (21):\n- ${numbers.map(n => `#${n}`).join(', ')}\nNothing to take out or save for these. None holds a lane: each is picked by the pick order when a lane opens.`), first.output.reason);
+  assert.doesNotMatch(first.output.reason, /and \d+ more|A wait is recorded with this command/, 'the whole list, and nothing to wait for');
+  assert.doesNotMatch(JSON.stringify(fx.run()), /last wait ended/, 'told once');
+  // A new one is told alone, and the same task freed again later is news again.
+  write(fx, [...numbers.map(issue => ({ issue, at })), { issue: 130, at }, { issue: 100, at: iso(NOW - HOUR / 2) }]);
+  fx.writeTranscript();
+  const next = JSON.stringify(fx.run());
+  assert.match(next, /took the met blockers out \(2\):\\n- #130, #100\\n/, next);
+  // The task the live read named is not a second stop once the pass took its blocker out.
+  const live = fixture(t).controller().writeTranscript().desktop();
+  live.waits = [{ issue: 12, on: [{ kind: 'task', number: 30 }] }];
+  live.github.addIssue(30, { state: 'closed' });
+  write(live, []);
+  assert.match(live.run().output.reason, /prerequisites cleared since the last sweep[^\n]*\n- #12: #30 closed[\s\S]*the next pass takes its met blockers out/);
+  live.waits = [];
+  write(live, [{ issue: 12, at }]);
+  assert.notEqual(live.run().outcome, 'BLOCK', 'the same news under a second name stops no turn');
+  const other = fixture(t).writeTranscript().desktop();
+  write(other, [{ issue: 12, at }]);
+  assert.doesNotMatch(JSON.stringify(other.run()), /last wait ended/);
+});
+
 test('S6-3 red-first: the unblock read and the parent re-check share one gh deadline, and the live reads stay under the hook timeout', () => {
   // The module's two gh seams, recorded: no gh is run.
   const made = [];
@@ -2631,7 +2661,7 @@ test('red-first (#1808 row 395): a task freed by its own pull request merging wa
   fx.github.addPr(31, { head: 'b'.repeat(40), state: 'MERGED', merged: true });
   fx.net([]);
   const { reason } = fx.run().output;
-  assert.match(reason, /\(2\):\n- #12: PR #31 merged\n- #13: PR #31 merged, #30 closed\nEach can start again when a free lane comes to it, after a finished pull request to land and before new work, by its own queue number \(node "[^"]*programme\.cjs" show --queue\): remove its met blockers \(node "[^"]*programme\.cjs" update --issue <n> --patch <file>\), then start or resume its gate\./);
+  assert.match(reason, /\(2\):\n- #12: PR #31 merged\n- #13: PR #31 merged, #30 closed\nEach can start again when a free lane comes to it, after a finished pull request to land and before new work, by its own queue number \(node "[^"]*programme\.cjs" show --queue\): the next pass takes its met blockers out; until then remove them \(node "[^"]*programme\.cjs" update --issue <n> --patch <file>\), then start or resume its gate\./);
   assert.doesNotMatch(reason, /own lane/);
 });
 

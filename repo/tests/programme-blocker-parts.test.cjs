@@ -71,12 +71,13 @@ function fixture({ readers = READERS, own = OWN } = {}) {
   f.open = code => state.openFindings(f.parent().attention || []).filter(entry => entry.code === code).map(entry => entry.issue);
   f.rows = (n, rows) => { github.issues.get(n).body = page(rows); };
   f.close = n => Object.assign(github.issues.get(n), { state: 'closed', state_reason: 'completed', closed_at: clock() });
+  f.left = n => f.docs().get(n).blockers;
   f.owedOwner = n => state.ownerWaits(f.parent(), f.docs()).filter(wait => wait.issue === n).map(wait => wait.ask);
   return f;
 }
 const ticked = (rows, ...ids) => Object.fromEntries(Object.entries(rows).map(([id, [done, text]]) => [id, [done || ids.includes(Number(id)), text]]));
 
-test('red-first (row 49): a blocker on one row is met when that row is ticked, while its task stays open', () => {
+test('red-first (rows 49 and 392): a blocker on one row goes when that row is ticked, while its task stays open', () => {
   for (const wait of ['task #12 row 5: the audit', 'task #12 row Audit rows: the audit']) {
     const f = fixture();
     f.block(2, wait);
@@ -86,13 +87,11 @@ test('red-first (row 49): a blocker on one row is met when that row is ticked, w
     assert.equal(f.can(2), false);
     f.rows(12, ticked(AUDIT, 6));
     f.hour();
-    assert.deepEqual(f.open('UNBLOCKED'), [], 'another row of #12');
+    assert.deepEqual([f.open('UNBLOCKED'), f.left(2)], [[], [wait]], 'another row of #12');
     f.rows(12, ticked(AUDIT, 5));
-    const report = f.hour();
+    f.hour();
     assert.equal(f.github.issues.get(12).state, 'open', '#12 has work left');
-    assert.deepEqual(f.open('UNBLOCKED'), [2]);
-    assert.match(report.findings.find(entry => entry.code === 'UNBLOCKED').detail, /every blocker it lists is met now: "task #12 row/);
-    assert.equal(f.can(2), true);
+    assert.deepEqual([f.left(2), f.open('UNBLOCKED'), f.can(2)], [[], [], true]);
   }
 });
 
@@ -139,19 +138,18 @@ test('red-first (PR 2211 M1): a dropped DONE WHEN row reads dead, never met; a d
     f.block(2, 'task #12 row 5: the audit');
     f.rows(12, { ...AUDIT, 5: [true, text] });
     f.run();
-    assert.deepEqual([f.open('UNBLOCKED'), f.open('BLOCKER_DEAD')], [[2], []], text);
+    assert.deepEqual([f.left(2), f.open('BLOCKER_DEAD')], [[], []], text);
   }
 });
 
-test('red-first (row 49): a queued task whose row is ticked is told to take the blocker off', () => {
+test('red-first (rows 49 and 392): a queued task whose row is ticked is free with that pass, and nobody is told to take the blocker off', () => {
   const f = fixture();
   f.block(4, 'task #12 row 5: the audit');
   f.run();
   assert.deepEqual([f.open('BLOCKER_CLOSED'), f.can(4)], [[], false]);
   f.rows(12, ticked(AUDIT, 5));
-  const report = f.hour();
-  assert.deepEqual(f.open('BLOCKER_CLOSED'), [4]);
-  assert.match(report.findings.find(entry => entry.code === 'BLOCKER_CLOSED').detail, /^it names row 5 of #12, ticked: /);
+  f.hour();
+  assert.deepEqual([f.left(4), f.open('BLOCKER_CLOSED'), f.band(4)[0], f.can(4)], [[], [], 'NEXT UP', true]);
 });
 
 test('red-first (row 49): update refuses a whole-task blocker whose words name a row, with the row form to write', () => {
@@ -228,7 +226,7 @@ test('red-first (row 118): a blocker that holds one row leaves the rest of the t
   assert.deepEqual(state.blockedTasks(f.parent(), f.docs()).map(entry => [entry.issue, entry.on]), [[2, [12]]]);
   f.rows(12, ticked(AUDIT, 5));
   f.hour();
-  assert.deepEqual([f.open('UNBLOCKED'), f.can(2)], [[2], true]);
+  assert.deepEqual([f.left(2), f.can(2)], [[], true]);
 });
 
 test('red-first (row 118): the write itself counts the rows left, so the row reads right before the next pass; held rows together block', () => {
@@ -254,15 +252,14 @@ test('red-first (row 118): a queued task that waits for one row only is offered,
   assert.deepEqual([f.band(3), f.can(3)], [['BLOCKED', 'Blocked: task #12: the schema change lands first; row 2 waits on task #12 row 6'], false]);
 });
 
-test('red-first (row 118): one met part blocker beside one that is not is called out, with no UNBLOCKED', () => {
+test('red-first (row 118): one met part blocker beside one that is not goes, and the other stays', () => {
   const f = fixture();
   f.block(2, 'task #12 row 5 holds row 2: the audit', 'task #12 row 6 holds row 3: the docs');
   f.run();
   assert.deepEqual(f.open('BOARD_ROW_STALE'), []);
   f.rows(12, ticked(AUDIT, 5));
-  const report = f.hour();
-  assert.deepEqual([f.open('UNBLOCKED'), f.open('BOARD_ROW_STALE')], [[], [2]]);
-  assert.match(report.findings.find(entry => entry.code === 'BOARD_ROW_STALE').detail, /it still lists task #12 row 5 holding row 2, which is met: remove that blocker/);
+  f.hour();
+  assert.deepEqual([f.left(2), f.open('UNBLOCKED'), f.open('BOARD_ROW_STALE')], [['task #12 row 6 holds row 3: the docs'], [], []]);
 });
 
 test('red-first (row 118): a held owner test stays off the owner\'s list until its blocker goes; other work on the task goes on', () => {

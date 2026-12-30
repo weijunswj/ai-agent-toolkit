@@ -150,10 +150,11 @@ test('red-first (M3): a wait in plain words beside a readable blocker comes back
 test('(M3) an answered UNBLOCKED is named again the next day and each day after, while its task reads UNBLOCKED or is on hold', () => {
   for (const [status, lifecycle] of [['UNBLOCKED', 'ACTIVE'], ['ON HOLD', 'HOLD']]) {
     const fx = world();
-    fx.openPr(61, `Refs #${OTHER}`);
-    fx.patch(doc => { doc.lifecycle = lifecycle; doc.blockers = ['pr #61: with that one']; });
+    // A task closed as not planned: the pass leaves that one to the controller.
+    fx.github.addIssue(61);
+    fx.patch(doc => { doc.lifecycle = lifecycle; doc.blockers = ['task #61: with that one']; });
     fx.look();
-    fx.merge(61); fx.look();
+    Object.assign(fx.github.issues.get(61), { state: 'closed', state_reason: 'not_planned' }); fx.look();
     const shown = () => fx.github.issues.get(421).body.split('\n').find(line => /^\|.*#30\b/.test(line)) || '';
     assert.match(shown(), new RegExp(`\\b${status}\\b`));
     const printed = dispose(fx, 'UNBLOCKED', 'its lane comes free tomorrow');
