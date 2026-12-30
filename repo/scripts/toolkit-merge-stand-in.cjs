@@ -16,7 +16,7 @@ const MERGE_CHECK_FAILED = 'the merge check failed, so this merge or push is ref
 const MOST_SHELLS = 4; // named in one line: the hold itself stops reading at some count of nested ones
 // A part that the shell fills in, one in a word that is only passed on, a script given to PowerShell in code, one joined to cmd's
 // own option, a shell's own list of other names and a program started by a value, and the programs that give another one a new name.
-const FILLED = /[$`*?]|\{[^{}]*\}|%\w+%/;
+const FILLED = /[$`*?]|\{[^{},]*\}|%\w+%/;
 const PASSED_ON = /[$`]|%\w+%|\{\}/;
 const IN_CODE = /\b(?:pwsh|powershell)(?:\.exe)?["'`)]*\s(?:(?![-/](?:c|command|f|file)\s)[^\n;|&]){0,400}?(?<=[\s"'`])[\p{Pd}/]e(?:c|n[a-z]*)?(?=[\s"'`:]|$)|\bcmd(?:\.exe)?\s[^\n]{0,200}\/[ck]\w|\bBASH_ALIASES\b|\|\s*(?:node|python\d?|perl|ruby)(?:\.exe)?(?:\s+-)?\s*(?=$|[;|&\n)])|\b(?:iex|invoke-expression)\s*\(|\s-\w*c\s+["']?\{\}|(?:^|[;|{(\n])[ \t]{0,64}&[ \t]{0,64}\(|\b(?:start-process|saps)\s[^\n;|&]{0,400}[$(@]/iu;
 const RENAMES = /^(?:alias|set-alias|new-alias|sal|nal|doskey|hash|enable)$/;
