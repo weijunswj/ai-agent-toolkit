@@ -100,7 +100,7 @@ test('a merge hold that never ends holds the line in time, on both apps', async 
 test('a line too long for the merge hold is held where it names the folder or starts in it, and runs elsewhere', async t => {
   const at = place(t);
   const long = `echo ${'x'.repeat(1 << 20)}`;
-  const [held, inside, went] = await Promise.all([[`${long}; ${LINE}`, at.work], [long, at.toolkit], [long, at.work]].map(([line, cwd]) => ask('claude', at, line, { cwd })));
+  const [held, inside, went] = await Promise.all([[`${long}; ${LINE}`, at.work], [`${long}; cat x`, at.toolkit], [`${long}; cat x`, at.work]].map(([line, cwd]) => ask('claude', at, line, { cwd })));
   assert.deepEqual([held.decision, inside.decision, went.decision], ['deny', 'deny', 'allow']);
 });
 

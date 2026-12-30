@@ -1,0 +1,13 @@
+### Changed
+
+- **The check on Toolkit's own folder is short and plain now.** It asks two things about a command: does it start in `~/.ai-agent-toolkit`, and does it name that folder. Before, it tried to work out where a command would go, and stopped ordinary work whenever it could not.
+  - **Stopped now:** deleting, moving, copying or handing on the folder by its name, also with the name cut off by a wildcard, and steps up (`..`) that lead back to it. Before, only commands that started in the folder or moved to it were stopped.
+  - **Runs now:** loops, values, saved texts and moves to a folder that only the command knows, as long as they do not name the folder; ordinary work in Toolkit's copy of its code; and a plain listing of the folder.
+  - **Still stopped:** any command that names Toolkit's saved files, and nearly everything that starts elsewhere in the folder.
+  - **What was given up:** the check no longer follows a command to where it goes; it reads those two things only. The owner chose this, since following commands stopped far more ordinary work than harm.
+
+### Fixed
+
+- **The same answer when the merge check breaks off:** the hooks then ask the same rule, so a harmless command is no longer stopped only because the check failed.
+- **A command that hands Toolkit a made-up session start** is refused also while the merge check cannot load.
+- **Refusals about Toolkit's folder say which it was,** the folder's name, a step up or the folder the command starts in, and what to write instead.

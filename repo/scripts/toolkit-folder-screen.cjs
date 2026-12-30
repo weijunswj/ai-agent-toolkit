@@ -71,28 +71,24 @@ const LISTED = [/^cd [\w-][\w.-]*(?:\/[\w.-]+)*$/, /^git -C [\w-][\w.-]*(?:\/[\w
 const BASH = { parts: /"[^"\\]*(?:\\[\s\S][^"\\]*)*"|'[^']*'|\\[\s\S]|(?<=^|[\s;&|()])#[^\n]*|["']/g, signs: /[\n\r;&|`]/g };
 const POWERSHELL = { parts: /"[^"`]*(?:`[\s\S][^"`]*)*"|'[^']*'|`[\s\S]|(?<=^|[\s;&|()])#[^\n]*|["']/g, signs: /[\n\r;&|]/g };
 // One reading of a line: `text`, where a sign in quotes parts no commands (it becomes a blank, U+00A0, that parts words only),
-// `flat`, where it does, whether its quotes could not be read (`unread`), and whether a word is written in codes (`$'...'`).
+// `flat`, where it does, and whether its quotes could not be read.
 function reading(raw, { parts, signs }, plain) {
-  let unread = UNREAD_QUOTES.test(raw), coded = false;
-  const held = raw.replace(parts, (part, at) => {
-    if (part === '"' || part === "'") unread = true;
-    if (/^["']/.test(part) && raw[at - 1] === '$') coded = true;
-    return part.replace(signs, '\u00a0');
-  });
-  return { text: plain(held), flat: plain(raw), unread, coded };
+  let unread = UNREAD_QUOTES.test(raw);
+  const held = raw.replace(parts, part => { if (part === '"' || part === "'") unread = true; return part.replace(signs, '\u00a0'); });
+  return { text: plain(held), flat: plain(raw), unread };
 }
 const single = text => text.replace(/["']/g, '').replace(/\/{2,}/g, '/').replace(/\b(cd|chdir)(?=\.\.)/gi, '$1 ');
-const slashed = text => single(text.replace(/`/g, '\n').replace(/\\/g, '/'));
-const escaped = text => single(text.replace(/`/g, '\n').replace(/\\(.)/gs, '$1'));
+const escaped = text => single(text.replace(/`/g, '\n').replace(/\\(.)/gs, '$1').replace(/\\/g, '/'));
 const powershell = text => single(text.replace(/`/g, '').replace(/\\/g, '/'));
-// The ways a line may be read. In bash a backslash parts folders in quotes and escapes a sign outside them, so both are read; an
-// app's Bash tool may run PowerShell, whose escape sign is a backtick; and cmd.exe drops a caret. One refused reading is enough.
+// The ways a line may be read. In bash a backslash escapes a sign, and a doubled one stands for one that parts folders; an app's
+// Bash tool may run PowerShell, where each backslash parts folders and the escape sign is a backtick; and cmd.exe drops a caret.
+// One refused reading is enough.
 function readings(raw, onlyPowerShell) {
   const spelled = raw.includes('^') ? [raw, raw.replace(/\^(?:\r?\n)?/g, '')] : [raw];
   return spelled.flatMap(text => {
     const bash = text.replace(/\\\n/g, '');
-    const other = text.replace(/`\r?\n/g, '').replace(/\r\n?/g, '\n').replace(/[\u201c-\u201e]/g, '"').replace(/[\u2018-\u201b]/g, "'").replace(/[\u2013-\u2015]/g, '-');
-    return [...(onlyPowerShell ? [] : [reading(bash, BASH, slashed), reading(bash, BASH, escaped)]), reading(other, POWERSHELL, powershell)];
+    const other = text.replace(/\r\n?/g, '\n').replace(/[\u201c-\u201e]/g, '"').replace(/[\u2018-\u201b]/g, "'").replace(/[\u2013-\u2015]/g, '-');
+    return [...(onlyPowerShell ? [] : [reading(bash, BASH, escaped)]), reading(other, POWERSHELL, powershell)];
   });
 }
 
@@ -133,7 +129,7 @@ function climbs(text, fromValue = false) {
 
 // What a reading names: 'folder' for the folder itself where the command may do more than look, 'climbs' for a part of it from
 // which the path or a later step leads back up, '' for neither.
-function named({ text, flat, unread, coded }, raw) {
+function named({ text, flat, unread }, raw) {
   let gone = Infinity, kept = Infinity, whole;
   for (const command of commandsOf(text.replace(TO_NOWHERE, ''))) {
     let read = 0, look, goes, keeps;
@@ -141,7 +137,7 @@ function named({ text, flat, unread, coded }, raw) {
       const from = hit.index + hit[0].length;
       const part = hit[0].toLowerCase() === FOLDER_NAME && command[from] === '/' ? /^[\w.@+-]*/.exec(command.slice(from + 1, from + 257))[0] : '';
       if (/^\.*$/.test(part) || /[*?[{$]/.test(command[from + 1 + part.length] ?? '')) {
-        look ??= !coded && onlyLooks(command);
+        look ??= onlyLooks(command);
         whole ??= (unread || TAKES_OVER.test(raw)) && !onlyLooks(flat);
         if (!look || whole) return 'folder';
       } else if (hit.index >= read) {

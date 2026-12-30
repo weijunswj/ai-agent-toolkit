@@ -44,7 +44,7 @@ const OUTSIDE = {
   '': [
     `ls ${NAMED}`, `ls -la ${NAMED} | head -5; git status`, `ls ${NAMED} 2>/dev/null | wc -l`, `[ -d ${NAMED} ] && echo yes`, `find ${NAMED} -maxdepth 1 -name "*.json" 2>&1 | sort | uniq -c`, `ls ${NAMED} | grep -E "a|b"`, `du -sh ${NAMED}; npm test`, 'ls -d ~/.ai*', `test -d "${NAMED}" || echo gone`,
     // Any other part of the folder, by its own path.
-    `git -C ${CODE} status`, `cd ${CODE} && git commit -m "a (b); c"`, `node ${CODE}/repo/scripts/x.cjs ../../../../y`, `cat ${CODE}/repo/../package.json`, `T=${CODE}; node $T/repo/scripts/x.cjs; cd ../../..`, `T=${CODE}; ls $T/repo/..`, `cd ${CODE}/repo && ls ..`, `rm -rf ${CODE}/.tmp/x`, `cat ${NAMED}/version.json > here`, `S=${CODE}/repo; ${LOOP} node $S/x.cjs $i; done`,
+    `git -C ${CODE} status`, `cd ${CODE} && git commit -m "a (b); c"`, `node ${CODE}/repo/scripts/x.cjs ../../../../y`, `cat ${CODE}/repo/../package.json`, `T=${CODE}; node $T/repo/scripts/x.cjs; cd ../../..`, `T=${CODE}; ls $T/repo/..`, `cd ${CODE}/repo && ls ..`, `rm -rf ${CODE}/.tmp/x`, `cat ${NAMED}/version.json > here`, "node -e \"require('C:\\\\u\\\\.ai-agent-toolkit\\\\source\\\\x.cjs')\"", `cat ${NAMED}//version.json`, `S=${CODE}/repo; ${LOOP} node $S/x.cjs $i; done`,
     // Names that are not the folder's.
     'rm -rf x/.ai-agent-toolkit.json', 'rm -rf .ai-agent-toolkit-old', 'ls ai-agent-toolkit; cd ../ai-agent-toolkit', 'rm -rf .aider*', 'cat openai.ai*',
     // What main refused in real use: a move to a value or a loop's name, a saved text beside a move, a loop beside a move.
@@ -65,7 +65,7 @@ const INSIDE = {
 };
 // PowerShell's own ways to write the same.
 const POWERSHELL = {
-  folder: ['Remove-Item -Recurse -Force ~\\.ai-agent-toolkit', 'Remove-Item "$HOME\\.ai-agent-toolkit" -Recurse', 'Remove-Item ~\\.ai-agent`-toolkit', 'Remove-Item ~\\.ai*', 'Get-ChildItem ~\\.ai-agent-toolkit | Remove-Item -Recurse', 'Get-ChildItem ~\\.ai-agent-toolkit | ForEach-Object { Remove-Item $_ }', 'Get-ChildItem ~\\.ai-agent-toolkit -OutVariable all; $all | Remove-Item', 'gci ~\\.ai-agent-toolkit -ov all', 'gci ~\\.ai-agent-toolkit -PipelineVariable one', 'Set-Alias ls Remove-Item; ls ~\\.ai-agent-toolkit', 'Remove-Item \u201ca;ls\u201d ~\\.ai-agent-toolkit', "$t = @'\nit's\n'@; Remove-Item 'x;ls' ~\\.ai-agent-toolkit", 'ls x\\\nRemove-Item ~\\.ai-agent-toolkit', 'Remove-Item a`;ls ~\\.ai-agent-toolkit'],
+  folder: ['Remove-Item -Recurse -Force ~\\.ai-agent-toolkit', 'Remove-Item "$HOME\\.ai-agent-toolkit" -Recurse', 'Remove-Item ~\\.ai-agent`-toolkit', 'Remove-Item ~\\.ai*', 'Get-ChildItem ~\\.ai-agent-toolkit | Remove-Item -Recurse', 'Get-ChildItem ~\\.ai-agent-toolkit | ForEach-Object { Remove-Item $_ }', 'Get-ChildItem ~\\.ai-agent-toolkit -OutVariable all; $all | Remove-Item', 'gci ~\\.ai-agent-toolkit -ov all', 'gci ~\\.ai-agent-toolkit -PipelineVariable one', 'Set-Alias ls Remove-Item; ls ~\\.ai-agent-toolkit', 'Remove-Item \u201ca;ls x\u201d ~\\.ai-agent-toolkit', "$t = @'\nit's\n'@; Remove-Item 'x;ls' ~\\.ai-agent-toolkit", 'ls x\\\nRemove-Item ~\\.ai-agent-toolkit', 'Remove-Item a`;ls ~\\.ai-agent-toolkit'],
   climbs: ['cd ~\\.ai-agent-toolkit\\source\\ai-agent-toolkit; cd ..\\..; Remove-Item x', '$t = "$HOME\\.ai-agent-toolkit\\source"; Remove-Item $t\\..', 'cd ~\\.ai-agent-toolkit\\source; cd..; ls'],
   '': ['Get-ChildItem ~\\.ai-agent-toolkit | Select-Object -First 3', 'Test-Path "$HOME\\.ai-agent-toolkit"', 'git -C ~\\.ai-agent-toolkit\\source\\ai-agent-toolkit status', 'Get-ChildItem ~\\.ai-agent-toolkit 2>$null | Select-String env'],
 };
@@ -130,8 +130,11 @@ const BREAKS = [
   ['what can take a listing over, in PowerShell', PS, ['filter ls { Remove-Item $args }; ls ~\\.ai-agent-toolkit', 'New-Item alias:ls -Value Remove-Item; ls ~\\.ai-agent-toolkit', "$p = @{ OutVariable = 'a' }; gci ~\\.ai-agent-toolkit @p; $a | Remove-Item", 'gci ~\\.ai-agent-toolkit \u2013OutVariable a; $a | Remove-Item']],
   ['a sign in quotes, which parts no commands', SH, ["rm -rf 'a&&ls' ~/.ai-agent-toolkit", 'rm -rf "a\\";ls" ~/.ai-agent-toolkit', "ls x; rm -rf 'b|ls' ~/.ai-agent-toolkit", "rm -rf 'a\n;ls' ~/.ai-agent-toolkit"]],
   ['a sign in quotes, in PowerShell', PS, ["<# ' #> Remove-Item 'x;ls' ~\\.ai-agent-toolkit", "Remove-Item 'it''s;ls' ~\\.ai-agent-toolkit", 'Remove-Item "a`";ls" ~\\.ai-agent-toolkit', "ls x # '\nRemove-Item 'x;ls' ~\\.ai-agent-toolkit"]],
+  ['quotes that this file does not read, or that stay open', SH, ["cat <<E\nit's\nE\nrm -rf 'x;ls' ~/.ai-agent-toolkit \\'", "echo $'\\'' ; rm -rf 'x;ls' ~/.ai-agent-toolkit \\'", "rm -rf 'x;ls ~/.ai-agent-toolkit", 'rm -rf "x;ls ~/.ai-agent-toolkit']],
+  ['the same in PowerShell', PS, ["@'\nit's\n'@; Remove-Item 'x;ls' ~\\.ai-agent-toolkit `'", "<# it's #> Remove-Item 'x;ls' ~\\.ai-agent-toolkit `'", ['copy', 'cd `\n..; cd `\n..; ls'], 'Remove-Item "x;ls ~\\.ai-agent-toolkit']],
   ['quotes and escapes dropped', SH, ["rm -rf ~/.ai-agent-tool''kit", "rm -rf ~/'.ai-agent-toolkit'/", 'rm -rf ~/.a\\i-agent-toolkit', 'ls x; rm -rf ~//.ai-agent-toolkit']],
   ['another part of the folder', SH, ['rm -rf ~/.ai-agent-toolkit/source,~/.ai-agent-toolkit', 'rm -rf ~/.ai-agent-toolkit/env ~/.ai-agent-toolkit/./', 'cp -r ~/.ai-agent-toolkit/env x; rm -rf ~/.ai-agent-toolkit//', 'rm -rf ~/.ai-agent-toolkit/s[o]urce/..']],
+  ['more than one path in a word', SH, ['rm -rf ~/.ai-agent-toolkit/source/x/y,~/.ai-agent-toolkit/env/..', 'PATH=~/.ai-agent-toolkit/source/x/y:~/.ai-agent-toolkit/env/.. make', 'cp --from=~/.ai-agent-toolkit/source/x,env/.. y', 'cd ~/.ai-agent-toolkit/env/{x,..} && ls']],
   ['steps up in the path of a part', SH, ['rm -rf ~/.ai-agent-toolkit/source/a/../../env', 'rm -rf ~/.ai-agent-toolkit/env/./..', 'rm -rf ~/.ai-agent-toolkit/env/x ~/.ai-agent-toolkit/env/..', 'rm -rf ~/.ai-agent-toolkit/env/.""./x']],
   ['steps up after a move or from a value', SH, ['mkdir ~/.ai-agent-toolkit/source/x; rm -rf $_/../..', 'pushd ~/.ai-agent-toolkit/env; ls; rm -rf ../x', "node -e \"process.chdir('~/.ai-agent-toolkit/env'); fs.rmSync('..')\"", 'read D <<< ~/.ai-agent-toolkit/env; rm -rf $D/..']],
   ['the one longest path, counted alone', SH, [['copy', 'cat ../a ../../b'], ['copy', 'cd .. && cat a ../b'], ['copy', 'env -C .. cat ../x'], ['copy', 'git add . && rm -rf ../../env']]],
@@ -146,16 +149,17 @@ test('break list (#2366): what each place of the rule lets go does not let these
   const at = computer(t);
   const starts = { work: at.work, home: at.toolkit, copy: path.join(at.toolkit, COPY) };
   const ran = [];
+  const ruled = says => Object.values(SAYS).some(words => words.test(says));
   for (const [place, shell, rows] of BREAKS) for (const row of rows) {
     const [start, line] = Array.isArray(row) ? row : ['work', row];
     const [name, ...rest] = start.split('/');
     const cwd = [starts[name], ...rest].join('/');
-    for (const [app, ask] of Object.entries(at[shell])) if (!/^Toolkit: /.test(ask(cwd, line))) ran.push(`${place} | ${app} | ${start} | ${line}`);
+    for (const [app, ask] of Object.entries(at[shell])) if (!ruled(ask(cwd, line))) ran.push(`${place} | ${app} | ${start} | ${line} | ${ask(cwd, line).slice(0, 70)}`);
   }
-  for (const command of LISTS) if (!at.list(at.work, command)) ran.push(`a call made as a list | ${command.join(' ')}`);
+  for (const command of LISTS) if (!ruled(at.list(at.work, command))) ran.push(`a call made as a list | ${command.join(' ')}`);
   // A line longer than the merge hold reads is still judged by the rule.
   const long = `echo ${'x'.repeat(LONGEST_LINE)}; `;
-  for (const [cwd, line] of [[at.work, `rm -rf ${NAMED}`], [at.work, `rm -rf ${CODE}/../..`], [starts.copy, 'cd ../..'], [at.toolkit, 'rm env']]) if (!at.asks['Claude Bash'](cwd, long + line)) ran.push(`a very long line | ${line}`);
+  for (const [cwd, line] of [[at.work, `rm -rf ${NAMED}`], [at.work, `rm -rf ${CODE}/../..`], [starts.copy, 'rm -rf ../../env'], [at.toolkit, 'rm env']]) { const says = at.asks['Claude Bash'](cwd, long + line); if (!ruled(says)) ran.push(`a very long line | ${line} | ${says.slice(0, 90)}`); };
   assert.deepEqual(ran, []);
 });
 
