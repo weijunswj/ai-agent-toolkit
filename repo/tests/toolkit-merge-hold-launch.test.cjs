@@ -323,6 +323,35 @@ test('a launch piped to cmd or PowerShell by the name of its input is refused', 
 
 // Default deny over the hostile text shapes: no shape gets a line the approval reader counts through
 // a launch the hold lets start, in Bash or PowerShell.
+// A shell's script may come from a place that Toolkit cannot read: a path under /dev or /proc, however it is written, or a step up
+// from a top folder. A call that has both a shell and such a place, and holds a launch or a push, is refused as a whole.
+const UNREAD_PLACES = ['/dev/stdin', '/dev/../dev/stdin', '/dev/./fd/0', '//dev/fd/0', '/dev/std?n', '/dev/fd/[0]', '/dev/$N', '/dev/{stdin,x}', '/dev/pts/../fd/0', '/dev/fd/3', '/proc/self/fd/0', '/proc/$$/fd/0', '/tmp/../dev/fd/0', '/usr/../dev/stdin', '../../../../../dev/fd/0', '~/../../dev/fd/0', '/d""ev/fd/0', '/usr/../tmp/in', '/../tmp/in', '/d?v/fd/0'];
+const HANDED = {
+  'a shell in a shell': (script, place) => `echo "sh <<A > >(sh)\necho '${script}'\nA" | sh ${place}`,
+  'what a script prints': (script, place) => `echo "echo '${script}'" | sh ${place} | sh`,
+  'a dot and a document': (script, place) => `. ${place} <<A | sh\n'echo' ${script}\nA`,
+  'a dot by itself': (script, place) => `. ${place} <<A\n${script}\nA`,
+  'eval of a file': (script, place) => `echo '${script}' | eval "$(cat ${place})"`,
+  'a file written first': (script, place) => `echo '${script}' > in; sh ${place}`,
+  'a numbered input': (script, place) => `exec 3<<< '${script}'; sh ${place}`,
+  'a process': (script, place) => `bash ${place} < <(echo '${script}')`,
+  'the input itself': (script, place) => `echo "echo '${script}'" | sh < ${place} | sh`,
+};
+test('red-first (#2366): a launch or a push in a call that gives a shell its script from a place nobody can read is refused', t => {
+  const ctx = context(t);
+  const says = (command, tool = 'Bash', host = 'claude') => hold.decide({ cwd: ctx.repo, tool_name: tool, tool_input: { command } }, { ...ctx.options, environment: {}, host })?.deny || '';
+  const ran = [];
+  for (const [way, line] of Object.entries(HANDED)) for (const place of UNREAD_PLACES) for (const script of ['claude -p merge', 'git push origin main']) for (const host of ['claude', 'codex']) {
+    const command = line(script, place);
+    if (!says(command, 'Bash', host)) ran.push(`${host} | ${way} | ${command}`);
+  }
+  assert.deepEqual(ran, []);
+  assert.match(says(HANDED['a process']('claude -p merge', '/proc/self/fd/0')), /gives a shell its script from a place Toolkit cannot read/);
+  // The nearest twins run: no shell, no such place, an output or an empty device, or neither a launch nor a push.
+  for (const command of ['cat /proc/cpuinfo; git merge origin/main; echo claude', 'bash build.sh > /dev/null 2>&1; echo "claude merge"', 'bash build.sh < /dev/null; echo codex merge', 'sh x.sh 2> /dev/stderr; echo claude merge', 'echo hi | sh /dev/../dev/stdin', 'bash ../x.sh; echo claude merge', 'git add . && cat /proc/version && echo claude merge',
+    '. ../env; git push origin feature', '. ./env > /dev/null; git push origin feature', 'cat /proc/version > x.sh; echo claude merge', 'cat /dev/stdin <<A\nclaude merge\nA', "git commit -m 'bash reads /dev/fd/0 before claude can merge'"]) assert.equal(says(command), '', command);
+});
+
 test('no hostile text shape carries an approval through a launch that starts', t => {
   const ctx = context(t);
   const posix = text => `claude -p '${text.replace(/'/g, "'\\''")}'`;
@@ -360,6 +389,9 @@ test('a 1 MB command is read in step with its length, and is decided within the 
     [length => `claude -p "${filler(length)}"`, deny => assert.equal(deny, undefined)],
     [length => `claude -p "${filler(length)} merge 618"`, deny => assert.match(deny, LAUNCH_REASON)],
     [length => `C="--session claude-code-desktop-controller-8"; node /x/programme.cjs update $C --note "${filler(length)}merge"`, deny => assert.doesNotMatch(deny || '', LAUNCH_REASON)],
+    // #2366: a long run of steps in a script's place, and a long list of commands that may change the value a move is read by.
+    [length => `sh /x${'/./..'.repeat(Math.floor((length - 40) / 5))}; echo claude merge`, deny => assert.match(deny, /gives a shell its script from a place/)],
+    [length => `S=/usr; cd $S; let ${'S1 '.repeat(Math.floor((length - 60) / 3))}; git push origin main`, deny => assert.match(deny, /default branch `main`/)],
   ]) {
     expected(judge(build(size))?.deny);
     const growth = hostile.timing(judge, build, { startSize: size / 4, maxSize: size });

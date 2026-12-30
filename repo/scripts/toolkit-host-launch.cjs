@@ -4,7 +4,8 @@
 // refuses one whose text holds the letters merge. The hold hands in how it reads a command (HostLaunches); the text
 // is only ever read, never run. What it does not read is in the hold's Not covered list.
 
-const { CMD_RUNS, RUNNERS, commandWord, lastPart, runsProgram, spellingReadings, textsRun, valueFollows } = require('./toolkit-shell-call.cjs');
+const { CMD_RUNS, RUNNERS, SHELLS, commandWord, lastPart, runsProgram, spellingReadings, textsRun, valueFollows } = require('./toolkit-shell-call.cjs');
+const { unreadPlace } = require('./toolkit-shell-piped.cjs');
 
 // A coding-agent host program: a word whose last path part is exactly claude, claude-code or codex,
 // with an optional @<version> and .exe, .cmd or .ps1 (C:/tools/codex.cmd, @openai/codex,
@@ -122,9 +123,10 @@ function startsHost(words, { titles, hosts, folders }, scripts) {
 //   - commandsOf(text, shell, unread, how): those commands, or null; unread.cut is set when part of the text is left unread, and `how`
 //     says which reading of the text it is (textsRun);
 //   - segmentOf(command): its leading assignments and program words, wrappers dropped;
-//   - spelledOut(text): the text as written and with the shell's quote and escape marks dropped.
+//   - spelledOut(text): the text as written and with the shell's quote and escape marks dropped;
+//   - namesShell(text): whether the text names a shell, eval or iex outside quoted prose.
 class HostLaunches {
-  constructor({ commandsOf, segmentOf, spelledOut }) { Object.assign(this, { commandsOf, segmentOf, spelledOut }); }
+  constructor({ commandsOf, segmentOf, spelledOut, namesShell }) { Object.assign(this, { commandsOf, segmentOf, spelledOut, namesShell }); }
 
   // The reader of one call: each reading of a text is made once, when first asked for. `cut` holds the texts it left part of unread.
   reader(shell) {
@@ -154,6 +156,21 @@ class HostLaunches {
       if ((commands === null || read.cut.has(one)) && this.spelledOut(one).some(reading => HOST_NAMED.test(reading))) return true;
     }
     return false;
+  }
+
+  // Whether the call has both a shell (or a dot, source or eval) and a place whose text nobody can read (unreadPlace), so what the shell
+  // runs may be any text of the call: { launch, push }, whether that names a host and a git push, or null. The two may stand in
+  // different commands, since a file, a numbered input or a substitution can bring them together.
+  unreadScript(text, shell, read = this.reader(shell), waits = false) {
+    const named = this.spelledOut(text); const launch = named.some(one => HOST_NAMED.test(one)); const push = named.some(one => /\bgit\b/i.test(one) && /\bpush\b/i.test(one));
+    if (!launch && !push) return null;
+    let runs = this.namesShell(text); let unread = false;
+    for (const { commands } of textsRun([text], shell, read, { waits })) for (const { words, sourceWords = words } of commands || []) {
+      runs ||= words.some(word => SHELLS.test(word)) || /^\\?(?:\.|source)$/.test(words[0] || '');
+      unread ||= words.some(unreadPlace) || sourceWords.some(unreadPlace);
+      if (runs && unread) return { launch, push };
+    }
+    return null;
   }
 
   // Whether a script the text prints into a shell (`echo '...' | rbash`) holds a git push, or could not be read. The hold refuses it as one

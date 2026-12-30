@@ -691,11 +691,12 @@ test('hostile shapes beside an unread landing never let it through', t => {
 // check (the test above), and each reader is timed alone, where a slow one is not hidden by the rest of the decision.
 test('the launch reader and the short check for a hold that cannot load read long odd text in step with its length', t => {
   const ctx = context(t);
-  const launches = new HostLaunches({ commandsOf: text => [{ words: text.split(' ') }], segmentOf: command => command.words, spelledOut: text => [text] });
+  const launches = new HostLaunches({ commandsOf: text => [{ words: text.split(' ') }], segmentOf: command => command.words, spelledOut: text => [text], namesShell: () => false });
   const broken = { decide() { throw new Error('boom'); }, mayMerge() { throw new Error('boom'); } };
   const short = command => claude.respond('PreToolUse', { cwd: os.tmpdir(), tool_name: 'Bash', tool_input: { command } }, { environment: {}, ...ctx.options, mergeHold: broken });
   const cases = [
     ...['coproc ', 'start ', 'start "a b" ', 'start /b ', 'start "', 'start /d ', 'start "" /node ', "start '' ", 'cmd //c "', 'watch -n ', 'find -exec ', "find -exec watch 'a b' ", 'setsid ', '/d "a b" ', '/d "', 'setsid sudo ', 'timeout 5 ', 'yarn --cwd x ', 'start "" /d"a b" ', 'cmd /q/c "', '/q'].map(piece => [text => launches.starts(text, 'posix'), '', piece]),
+    ...['/.', '/..', '/./', '//', '../', 'a/', 'a/../', '/[', '<', '1', '-a', '=', '/dev', 'sh /x ', '. '].map(piece => [text => launches.unreadScript(text, 'posix'), 'claude /', piece]),
     ...['=', '-R =', '-R gh ', '-a ', ' ', 'gh alias ', 'gh pr m', 'gh api -X PUT ', 'gh api repos/o/a/pulls/', 'xargs x\ngh api -X PUT a ', 'xargs x\ngh api -X PUT a={} ', 'xargs gh ', '-I X ', 'a-', '$@', '$(', '$(a)', 'gh api -X PUT $(cat w)?x=1 ', 'git ', 'git -C ', 'git --a ', 'xargs -n 1 ', 'sh -a ', '-sh ', 'env ', 'x=toolkit- ', 'pwsh -', '$x=', '{a', '& ', 'cmd /c', '^', 'gh api $a/'].map(piece => [short, 'ls | xargs -n1 ls\ngh -R ', piece]),
   ];
   for (const [read, lead, piece] of cases) {

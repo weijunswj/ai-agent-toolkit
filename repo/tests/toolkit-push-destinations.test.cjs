@@ -125,6 +125,24 @@ test('a repository that fetched from an address only is not new, and a group tha
   assert.match(decide(checkout(STORES.config, STORES), ['loop', 'main']), /default branch `main`/);
 });
 
+// Failure it guards: the hold took a folder it could not place for one with no repository in it, so a push to a default branch
+// after such a move was judged nowhere (#2366). OTHER is a folder with no repository.
+const ASTRAY = ['cd OTHER; cd "$OLDPWD"', 'cd OTHER; cd "$X"', 'cd OTHER; cd $(cat x)', 'cd OTHER; cd *', 'cd /usr; cd ../c/x', 'cd /tmp/a; cd ../../c', 'cd OTHER; . ./f', 'cd OTHER; source f', 'cd OTHER; eval "$X"', 'cd OTHER; $P sub', 'cd OTHER; "${A[@]}"', 'cd /proc/self/cwd', 'cd /dev/fd/3', 'cd /usr/../c/x',
+  'S=OTHER; let S=5; cd $S', 'S=OTHER; read -aS < x; cd $S', 'S=OTHER; exec {S}>x; cd $S', 'S=OTHER; S=$(cat x); cd "$S"', 'S=a; S=OTHER; cd $S', 'export HOME=OTHER; cd ~', 'export HOME=OTHER; cd', 'X=1; cd OTHER; for S in a b; do cd $S; done'];
+test('red-first (#2366): a push to a default branch after a move Toolkit cannot follow is refused', () => {
+  const repo = checkout(remote('origin', 'real'), { fetched: ['origin'] }); const other = path.join(root, 'other-folder'); fs.mkdirSync(other, { recursive: true });
+  const after = (cwd, move, push) => hold.decide({ cwd, tool_name: 'Bash', tool_input: { command: `${move.replaceAll('OTHER', other.replaceAll('\\', '/'))}\n${push}` } },
+    { closureGuard: { checkPullRequest: () => ({ status: 'allowed' }) }, host: 'claude', registryOptions: { home: root, userHome: root, stateDirectory: path.join(root, '.ai-agent-toolkit', 'user-state'), testOnly: true }, environment: {} })?.deny || '';
+  const ran = []; for (const move of ASTRAY) for (const push of ['git push origin main', 'git push origin HEAD:main', 'git push --all origin']) for (const cwd of [repo, other]) if (!after(cwd, move, push)) ran.push(`${cwd === repo ? 'repository' : 'no repository'} | ${move} | ${push}`);
+  for (const move of ASTRAY) if (!after(repo, move, 'git push')) ran.push(`repository | ${move} | git push`);
+  assert.deepEqual(ran, []);
+  // A push to another branch, and one whose folder is known, run as before.
+  const held = []; for (const move of ASTRAY) if (!move.includes('eval') && after(repo, move, 'git push origin feature')) held.push(move);
+  for (const move of ['cd OTHER', 'cd OTHER; cd ../a', 'cd ../other-folder', 'S=OTHER; cd $S', 'S=OTHER; cd "$S"; ls', 'cd "$X"; cd OTHER', 'export A=1; cd ~', 'cd OTHER; read y < f; ls', 'for i in 1 2; do ls; done; cd OTHER']) if (after(repo, move, 'git push origin main')) held.push(move);
+  if (after(repo, 'cd "$X"', 'git -C OTHER push origin main'.replace('OTHER', other.replaceAll('\\', '/')))) held.push('git -C');
+  assert.deepEqual(held, []);
+});
+
 // Failure it guards: git 2.55 and later push to the group, an older one to the remote, so a group of stores
 // hid the real repository an older git pushes to (review of pull request 2178, L3).
 test('a name that is both a remote group and a remote is judged for both', () => {

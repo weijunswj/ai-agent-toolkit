@@ -266,7 +266,7 @@ const { DOCUMENT_READ, LONGEST_LINE: MAX_COMMAND_CHARS, STORE_PUSH_MESSAGE, Word
 const { readPushes } = require('./toolkit-push-reader.cjs');
 const { PlainReads } = require('./toolkit-plain-reads.cjs');
 const { REFUSALS, ToolkitFolder, namesSavedFiles } = require('./toolkit-folder-screen.cjs');
-const { PushDestinations, gitDirs } = require('./toolkit-push-destinations.cjs');
+const { PushBearings, PushDestinations, gitDirs, namesCommonDefault } = require('./toolkit-push-destinations.cjs');
 // A connector's merge or auto-merge tool, whatever its server is called (a claude.ai connector's
 // server name is a UUID): the tool name ends in one of these after a _ or -.
 const AUTO_MERGE_NAME = 'enable[_-]?(?:pr[_-]?|pull[_-]?request[_-]?)?auto[_-]?merge';
@@ -634,7 +634,7 @@ function sharedSegment(command) {
   return [...lead.filter(word => /^[A-Za-z_][A-Za-z0-9_]*=/.test(word)), ...program];
 }
 
-const launches = new HostLaunches({ commandsOf: (text, shell, unread, how) => sharedCommands(text, shell, null, unread, how), segmentOf: sharedSegment, spelledOut: launchReadings });
+const launches = new HostLaunches({ commandsOf: (text, shell, unread, how) => sharedCommands(text, shell, null, unread, how), segmentOf: sharedSegment, spelledOut: launchReadings, namesShell: text => mentionsRunner(text.replace(/\.sh\b/g, '')) });
 
 // The refusal for a `gh pr merge` the shell runs that the merge reader (GH_PR_MERGE, which reads raw
 // text and judges each merge it finds) does not judge, or ''. Each segment is read the split way
@@ -713,7 +713,7 @@ const UNANSWERED_PUSH = ' (git did not answer in time, or could not be started, 
 // same command assigned (assignmentOf), and `gitDir` a GIT_DIR an earlier segment set (gitDirSetting).
 // A GIT_DIR= prefix, --git-dir <path> or --git-dir=<path> names the repository's git folder itself,
 // so the push is judged against that repository, not the one the folder is in.
-function pushRefusal(words, cwd, { destinations, variables = new Map(), shell = null, gitDir = null, gitDirsUnknown = false }) {
+function pushRefusal(words, cwd, { destinations, variables = new Map(), shell = null, gitDir = null, gitDirsUnknown = false, lost = false }) {
   let index = 0;
   let root = cwd;
   let named = gitDir;
@@ -733,6 +733,7 @@ function pushRefusal(words, cwd, { destinations, variables = new Map(), shell = 
     if (option === '-C' && index + 1 < words.length) {
       const folder = folderWord(words[index + 1], variables, shell);
       root = root === null && !absoluteShellPath(folder) ? null : shellPath(root || process.cwd(), folder);
+      lost &&= !absoluteShellPath(folder);
     } else if (option === '--git-dir' && index + 1 < words.length) named = words[index + 1];
     else if (option.startsWith('--git-dir=')) named = unquoted(option.slice(10));
     index += GIT_VALUE_OPTIONS.has(option) ? 2 : 1;
@@ -749,9 +750,10 @@ function pushRefusal(words, cwd, { destinations, variables = new Map(), shell = 
     const reason = defaultPushRefusal(words.slice(index + 1), root, folder ? shellPath(root || process.cwd(), folder) : null, destinations);
     if (reason) return reason;
   }
-  return '';
+  return lost && namesCommonDefault(words.slice(index + 1)) ? LOST_PUSH : '';
 }
 
+const LOST_PUSH = 'this command changes folder in a way Toolkit cannot follow (by a value, a pattern, a script or a place under /dev or /proc) and then pushes to `main`, `master` or every branch, so it is refused. Name the folder with `git -C <path>`, or push to another branch and open a pull request.';
 const UNREADABLE_GIT_DIR = /[*?[\]{}$`%()]|^~[^\\/]/;
 const UNKNOWN_GIT_DIR_PUSH = `this command pushes after more GIT_DIR settings than Toolkit follows (${MOST_FOLDERS}), so it is refused. Split the command.`;
 
@@ -1238,11 +1240,12 @@ function launchReads(waits, beside) {
   const found = new Map();
   return (text, shell) => {
     const key = `${shell === 'posix' || shell === 'powershell' ? shell : ''} ${text}`;
-    if (!found.has(key)) { const read = launches.reader(shell); let starts; found.set(key, { shared: read(text, { waits }), settled: () => settledReadings(text, shell).map(settled => read(text, { settled, waits })), printsPush: () => launches.printsPush(text, shell, read, waits), starts: () => (starts ??= [text, ...beside].reduce((started, one) => started || launches.starts(one, shell, read, waits), false)) }); }
+    if (!found.has(key)) { const read = launches.reader(shell); let starts; found.set(key, { shared: read(text, { waits }), settled: () => settledReadings(text, shell).map(settled => read(text, { settled, waits })), printsPush: () => launches.printsPush(text, shell, read, waits), unreadScript: () => launches.unreadScript(text, shell, read, waits), starts: () => (starts ??= [text, ...beside].reduce((started, one) => started || launches.starts(one, shell, read, waits), false)) }); }
     return found.get(key);
   };
 }
 const LAUNCH_REFUSAL = 'a session an agent starts must not approve a merge, so starting another coding-agent session with a command that holds the letters "merge" anywhere, branch upkeep such as git merge included, is refused. Put the prompt in a file and pass its path, start the session through the app, or ask the user.';
+const UNREAD_SCRIPT = 'this command gives a shell its script from a place Toolkit cannot read (a path under /dev or /proc, or a step up from a top folder), and it names a git push, or a coding-agent session and a merge, so it is refused. Run the push as its own plain git command, or write the script to a file and name that file by its own path.';
 
 // A refusal for a shell command that could make an approval without the user, or merges outside
 // what an approval can allow; '' when there is none.
@@ -1261,6 +1264,7 @@ function shellRefusal(text, cwd, registryOptions, shell, destinations, launched)
   const { shared } = read;
   if (shared === null && /\b(?:push|merge)\b/i.test(text)) return refuse('Toolkit\'s shell reader cannot read this command (shells nested too deeply), and it may push or merge, so it is refused. Split it into plain commands.');
   const started = mergeLetters(text) && read.starts(); if (started) return refuse(started === 'document' ? `${LAUNCH_REFUSAL} ${DOCUMENT_READ}` : LAUNCH_REFUSAL);
+  const unread = read.unreadScript(); if (unread && (unread.push || mergeLetters(text))) return refuse(UNREAD_SCRIPT);
   const partsOf = commands => commands.filter(command => !command.unreadableGh).map(sharedSegment).filter(words => words.length > 0);
   if (GH_REPO_SYNC.test(text)) return refuse('`gh repo sync` writes to a default branch without a pull request, so it is refused. Ask the user to run it themselves.');
   const unjudged = unjudgedMerge(text, shell);
@@ -1302,6 +1306,7 @@ function pushReasons(parts, cwd, { destinations, shell, read = [] }) {
   // outnumber the moves. A reading whose shell is not known takes both.
   let previous = null;
   const visited = [...roots];
+  const bearings = new PushBearings(parts, roots[0], shell);
   let moves = 0;
   let backs = 0;
   const saved = [];
@@ -1334,7 +1339,7 @@ function pushReasons(parts, cwd, { destinations, shell, read = [] }) {
       if (roots[0] !== null || roots.length > 1) move([null]);
       continue;
     }
-    if (/^(?:popd|pop-location)$/i.test(words[0])) { if (saved.length) move(saved.pop()); continue; }
+    if (/^(?:popd|pop-location)$/i.test(words[0])) { if (saved.length) { bearings.returns(); move(saved.pop()); } continue; }
     if (moving) {
       const target = locationTarget(words, shell);
       if (/^(?:pushd|push-location)$/i.test(words[0])) saved.push(roots);
@@ -1345,7 +1350,7 @@ function pushReasons(parts, cwd, { destinations, shell, read = [] }) {
         // reading whose shell is not bash takes both.
         const home = roots.map(root => shellPath(root || process.cwd(), '~'));
         if (/^pushd$/i.test(words[0])) move([null]);
-        else if (/^(?:cd|chdir|set-location|sl)$/i.test(words[0])) move(shell === 'posix' ? home : [...roots, ...home]);
+        else if (/^(?:cd|chdir|set-location|sl)$/i.test(words[0])) { bearings.moves('~', '~', variables); move(shell === 'posix' ? home : [...roots, ...home]); }
         continue;
       }
       if (target.unknown) move([null]);
@@ -1355,16 +1360,19 @@ function pushReasons(parts, cwd, { destinations, shell, read = [] }) {
         const history = backs <= moves ? visited : [...visited, null];
         const back = shell === 'posix' ? bash : shell === 'powershell' ? history : [...bash, ...history];
         moves -= 1;
+        bearings.returns();
         move(back);
       } else {
         const word = folderWord(target.word, variables, shell);
+        bearings.moves(target.word, word, variables);
         move(roots.map(root => (root === null && !absoluteShellPath(word) ? null : shellPath(root || process.cwd(), word))));
       }
       continue;
     }
-    for (const root of roots) {
+    bearings.runs(words);
+    for (const root of bearings.folders(roots, visited)) {
       for (const gitDir of gitDirValues) {
-        const reason = pushRefusal(words, root, { destinations, variables, shell, gitDir, gitDirsUnknown });
+        const reason = pushRefusal(words, root, { destinations, variables, shell, gitDir, gitDirsUnknown, lost: bearings.lost });
         if (reason && !reasons.includes(reason)) reasons.push(reason);
       }
     }

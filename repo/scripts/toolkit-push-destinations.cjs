@@ -10,7 +10,8 @@ const fs = require('node:fs');
 const path = require('node:path');
 const bindingCache = require('./toolkit-governance-binding.cjs');
 const { validateRemoteIdentity, repositoryIdForCanonicalRemote } = require('./toolkit-repository-identity.cjs');
-const { githubSlug } = require('./toolkit-shell-call.cjs');
+const { assignmentOf, githubSlug } = require('./toolkit-shell-call.cjs');
+const { unreadPlace } = require('./toolkit-shell-piped.cjs');
 
 // { gitDir, common } for a repository's git folder `dotGit` (a folder, or a file pointing at one),
 // common being a worktree's shared folder; null when it cannot be read.
@@ -306,4 +307,51 @@ function remoteGroupRefusal(names) {
   };
 }
 
-module.exports = Object.freeze({ PushDestinations, SETTING_NAMES, gitDirs, remoteGroupRefusal });
+// Whether a call may be in another folder than the one its moves read as (`lost`): it moved by a value, a pattern or a place nobody can
+// read, or ran something that may move it unseen. Its pushes are then judged in every folder it has been in, and by the branch they name.
+const CHANGES = /^(?:let|read|mapfile|readarray|getopts|unset|export|declare|typeset|local|printf|exec|for|select)$/;
+const MOVES_UNSEEN = /^(?:\.|source|eval)$/;
+class PushBearings {
+  #at; #changers; #steady = new Map(); #ever = false; lost = false;
+  // `parts` are the words of each command of one reading of the call, `cwd` the folder it starts in.
+  constructor(parts, cwd, shell) {
+    this.shell = shell; this.#at = PushBearings.#written(cwd);
+    this.#changers = parts.filter(words => CHANGES.test(words[0]) || (/^[A-Za-z_]\w*\+?=/.test(words[0]) && !assignmentOf(words)));
+  }
+
+  static #written(folder) { return String(folder).replace(/\\/g, '/').replace(/^([A-Za-z]):/, '/$1'); }
+  // Whether the call gives `name` no other value than one plain assignment, or none.
+  #holds(name) {
+    if (!this.#steady.has(name)) this.#steady.set(name, !this.#changers.some(words => words.some(word => word.includes(name))));
+    return this.#steady.get(name);
+  }
+  #set(lost) { this.lost = lost; this.#ever ||= lost; }
+
+  // A move to `word` (`~` for a move home), which reads as `folder` with the values `variables`.
+  moves(word, folder, variables) {
+    const name = /^\$\{?(\w+)\}?$/.exec(word)?.[1];
+    const known = (!name || (this.#holds(name) && !['sh', 'ps'].some(kind => variables.get(`${kind}:${name}`)?.reassigned))) && !/[$`*?[{]/.test(folder)
+      && (!folder.startsWith('~') || (/^~(?:[\\/]|$)/.test(folder) && this.#holds('HOME') && !variables.has('sh:HOME')));
+    const written = PushBearings.#written(folder); const full = /^[/~]/.test(written);
+    const at = full ? written : this.#at === null ? null : `${this.#at}/${written}`;
+    const unread = this.shell !== 'powershell' && unreadPlace(at ?? written);
+    this.#at = known && !unread && at !== null ? path.posix.normalize(at) : null;
+    this.#set(!known || unread || (!full && this.lost));
+  }
+  // A move back to a folder the call has been in.
+  returns() { this.#at = null; this.#set(this.#ever); }
+  // Any other command.
+  runs(words) {
+    const [first = '', next = ''] = words;
+    if (MOVES_UNSEEN.test(first) || (this.shell !== 'powershell' && /^["']?[$`]/.test(first) && !/^[+*/%?-]?=/.test(next))) { this.#at = null; this.#set(true); }
+  }
+  // The folders a push may run in, of those it reads as being in and all it has been in.
+  folders(roots, visited) { return this.lost ? [...new Set([...roots, ...visited.filter(root => root !== null)])] : roots; }
+}
+// Whether the words after `git push` name a branch that is a default one by custom, or every branch.
+function namesCommonDefault(args) {
+  const { refspecs, everything } = readPush(args);
+  return everything || refspecs.some(spec => COMMON_DEFAULTS.includes(spec.slice(spec.lastIndexOf(':') + 1).replace(/^\+/, '').replace(/^(?:refs\/)?heads\//, '')));
+}
+
+module.exports = Object.freeze({ PushBearings, PushDestinations, namesCommonDefault, SETTING_NAMES, gitDirs, remoteGroupRefusal });
