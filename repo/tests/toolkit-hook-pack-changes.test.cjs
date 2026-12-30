@@ -155,6 +155,7 @@ test('a merge train is asked for neither, and a body that only shows a train\'s 
   }
   for (const head of [base, 'a'.repeat(40)]) assert.equal((await run('check-expectations', table(head))).code, 1, head);
   assert.equal((await run('check-expectations', `${table(member)}| #6 | \`${base}\` | RISKY | x |\n`)).code, 1, 'one member it does not hold');
+  assert.equal((await run('check-expectations', '## Merge train\n\nThis fix once was in a train.\n')).code, 1, 'the heading alone');
 });
 
 // The break list of this change: each place that lets a pull request through, met by one that must still be asked.
@@ -171,11 +172,15 @@ test('break list: what must still be asked is asked, and what owes nothing is le
     ['the notes with Windows line ends', { ...fixed, [NOTES]: FIX.replaceAll('\n', '\r\n') }, '', ['small-words']],
     ['a changed changelog that fixes nothing new', { [WORDS]: words(['beta']), [CHANGELOG]: folded.replace('### Fixed', '### Changed') }, '', []],
     ['"Fixed" behind another section', { ...fixed, [NOTES]: `### Changed\n\n- **x:** y.\n\n${FIX}` }, '', ['small-words']],
+    ['a second note that fixes something', { [WORDS]: words(['beta']), [NOTES]: '### Changed\n\n- **Small:** x.\n', 'repo/docs/changelog.d/two.md': FIX }, '', ['small-words']],
     // Which files a hook reaches.
     ['a deleted file', { ...move, [NOTES]: FIX }, '', ['small-hook', 'small-words', 'small-list']],
     ['the hooks file itself', { [HOOKS]: BASE[HOOKS].replace('"Bash"', '"Bash|Monitor"'), [NOTES]: FIX }, '', ['hooks']],
     ['only the version stamp', { [VERSION]: json({ version: '1.0.1' }), [NOTES]: FIX }, '', []],
     ['the version file with more than its stamp', { [VERSION]: json({ version: '1.0.1', more: true }), [NOTES]: FIX }, '', ['version']],
+    ['the version stamp beside a fix', { [VERSION]: json({ version: '1.0.1' }), ...fixed }, '', ['small-words']],
+    ['the version stamp under another name', { [VERSION]: json({ version: '1.0.0', build: '1.0.1' }), [NOTES]: FIX }, '', ['version']],
+    ['a version stamp that is no version', { [VERSION]: json({ version: 'next' }), [NOTES]: FIX }, '', ['version']],
     // The rows that prove, and a file name two files share.
     ['a new row that is known to fail here too', { ...fixed, [CORPUS]: corpus([...OLD, bad]) }, changes('NEW.beta: small-words.cjs'), ['small-words']],
     ['two files of one name, named by it', { ...twin, ...withRow }, changes('NEW.beta: small-words.cjs, small-hook.cjs'), ['small-words', 'more/small-words']],
@@ -206,6 +211,9 @@ test('break list: a line answers only for the files it names, with a new row or 
     ['a row line', changes('- `NEW.beta`: small-words.cjs and repo/scripts/small-reader.cjs.'), [WORDS, READER]],
     ['a body with Windows line ends', changes('* None `small-words.cjs`: x').replaceAll('\n', '\r\n'), [WORDS]],
     ['a name two files share', changes('none small-words.cjs: x'), [], twins],
+    ['one path of two', changes(`none ${twins[1]}: x`), [twins[1]], twins],
+    ['a line below a smaller heading', changes('### More', 'none small-words.cjs: x'), []],
+    ['a second heading of that name', `${changes('none small-reader.cjs: x')}\n## Pack changes\n\nnone small-words.cjs: x\n`, [READER]],
     ['the paths of both', changes(`none ${twins.join(', ')}: x`), twins, twins],
   ]) assert.deepEqual([...answersOf(body, files, new Set(['NEW.beta'])).covered], covered, why);
   const guards = (...lines) => [...answersOf(changes(...lines), [], new Set(['NEW.beta'])).guards];
@@ -244,6 +252,35 @@ test('what could not be read is said, never passed', async () => {
     const { code, text } = await run(command, '', 'f'.repeat(40));
     assert.notEqual(code, 0);
     assert.match(text, /f{40} is not a commit in this checkout/);
+  }
+});
+
+// The two answers that ask nothing, no base commit and no pull request, are given for nothing that only looks like them.
+test('break list: a base or a body that is not there asks nothing only where there is none', async () => {
+  await ask('check-expectations', fixed, '');
+  const said = async (args, environment = {}) => {
+    const names = ['GITHUB_EVENT_NAME', 'PR_BODY', 'DIFF_BASE'];
+    const before = names.map(name => process.env[name]);
+    const put = values => names.forEach((name, at) => { if (values[at] === undefined) delete process.env[name]; else process.env[name] = values[at]; });
+    put(names.map(name => environment[name]));
+    let text = '';
+    try { return [await pack.main(['check-expectations', ...args], { write(chunk) { text += chunk; } }), text]; } catch (error) { return ['threw', error.message]; } finally { put(before); }
+  };
+  const pull = { GITHUB_EVENT_NAME: 'pull_request' };
+  for (const [why, args, environment] of [
+    ['no body at all', ['--base', base], pull],
+    ['a body with no line', ['--base', base], { ...pull, PR_BODY: '## WHY\n\nx' }],
+    ['the base from the environment', [], { ...pull, DIFF_BASE: base }],
+    ['a body file outside a pull request', ['--base', base, '--body-file', path.join(root, 'body.md')], {}],
+    ['a body file that is not there', ['--base', base, '--body-file', path.join(root, 'gone.md')], pull],
+    ['a base that is no commit', ['--base', 'nope'], pull],
+    ['a base of noughts and more', ['--base', `${'0'.repeat(39)}1`], pull],
+    ['no base named, and no main to find it by', [], pull],
+  ]) assert.notEqual((await said(args, environment))[0], 0, why);
+  for (const [args, environment, words] of [[['--base', '0'.repeat(40)], pull, /a new branch/], [['--base', base], { GITHUB_EVENT_NAME: 'push' }, /Outside a pull request no fix is asked/]]) {
+    const [code, text] = await said(args, environment);
+    assert.equal(code, 0, text);
+    assert.match(text, words);
   }
 });
 
