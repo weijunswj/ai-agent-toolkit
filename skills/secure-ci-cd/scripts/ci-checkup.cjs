@@ -1127,7 +1127,7 @@ function untimedOverShare(files, times) {
 // The test files the config's runner pieces find: the Node ones, and test*.py in the folders of a Python one.
 function configuredTests(manifest, fileList) {
   const python = [].concat(manifest.pieces).filter((piece) => piece && piece.runner === 'unittest').flatMap((piece) => piece.dirs);
-  return fileList.filter((rel) => /^repo\/tests\/[^/]+\.test\.cjs$/.test(rel) || (python.includes(path.posix.dirname(rel)) && /^test\w*\.py$/.test(path.posix.basename(rel))));
+  return fileList.filter((rel) => /^repo\/tests\/[^/]+\.test\.cjs$/.test(rel) || (python.includes(path.posix.dirname(rel)) && /^test.*\.py$/.test(path.posix.basename(rel))));
 }
 
 // The findings, and in `unread` the { check, path } of each one that could not show because its numbers were not read;

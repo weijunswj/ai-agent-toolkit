@@ -125,12 +125,12 @@ const named = (...ids) => ids.flatMap((id) => ['--run', String(id)]);
 
 // A repository of `total` test files, those from python[0] up to python[1] Python ones, and of which the first
 // `linux` and `windows` have no time there: what the check-up says, and what the refresh does when its runs measured
-// nothing new. `config` changes the test config.
+// nothing new. `beside` is more files, `config` changes the test config.
 const PYTHON = 'tools/kit/tests';
-const untimedFiles = (total, { linux = 0, windows = 0, python = [0, 0], config = {} }) => () => {
+const untimedFiles = (total, { linux = 0, windows = 0, python = [0, 0], beside = [], config = {} }) => () => {
   const files = Array.from({ length: total }, (_, index) => (index >= python[0] && index < python[1] ? `${PYTHON}/test_${index}.py` : `repo/tests/t${index}.test.cjs`));
   const times = (untimed) => Object.fromEntries(files.slice(untimed).map((file) => [file, 10]));
-  const root = folder(Object.fromEntries(files.map((file) => [file, ''])));
+  const root = folder(Object.fromEntries([...files, ...beside].map((file) => [file, ''])));
   try {
     writeTestConfig(root, { pieces: [{ runner: 'node-test' }, ...(python[1] ? [{ runner: 'unittest', dirs: [PYTHON] }] : [])], durations_seconds: { linux: times(linux), windows: times(windows) }, ...config });
     const told = checkup(root, { github: false, jobTimes: new Map() }).items.filter((entry) => entry.check === 'speed.durations').map((entry) => /^\d+ of \d+ test files have no measured \w+/.exec(entry.message)[0]);
@@ -239,13 +239,15 @@ const ROWS = [
   ['few test files without a time', 'one more than a tenth, on one system', untimedFiles(30, { linux: 3, windows: 4 }), bothSay(['windows', '4 of 30'])],
   ['few test files without a time', 'one file, where there are only four', untimedFiles(4, { linux: 1 }), bothSay(['linux', '1 of 4'])],
   ['few test files without a time', 'every file', untimedFiles(30, { linux: 30, windows: 30 }), bothSay(['linux', '30 of 30'], ['windows', '30 of 30'])],
-  ['few test files without a time', 'every file, as the config holds no times at all', untimedFiles(30, { config: { durations_seconds: undefined } }), bothSay(['linux', '30 of 30'], ['windows', '30 of 30'])],
-  ['few test files without a time', 'every file of a system the times leave out', untimedFiles(30, { config: { durations_seconds: { linux: {} } } }), bothSay(['linux', '30 of 30'], ['windows', '30 of 30'])],
-  ['few test files without a time', 'the Python ones', untimedFiles(30, { linux: 4, python: [0, 4] }), bothSay(['linux', '4 of 30'])],
-  ['few test files without a time', 'under a tenth only with the Python ones counted', untimedFiles(34, { linux: 3, python: [29, 34] }), SILENT],
-  ['few test files without a time', 'a config whose pieces are no list of runners', untimedPieces, /^(?:4 of 30 ){3}$/],
   ['few test files without a time', 'a new one slow enough to tip its leg', newFile(100), /^linux: slowest shard is 2\.00x the fastest[^\n]*\nwindows: slowest shard is 2\.00x the fastest/],
   ['few test files without a time', 'a new one over the budget for a file', newFile(121), /linux: repo\/tests\/t0\.test\.cjs took 121 s, over its 120 s budget/],
+  ['which test files count', 'every file, as the config holds no times at all', untimedFiles(30, { config: { durations_seconds: undefined } }), bothSay(['linux', '30 of 30'], ['windows', '30 of 30'])],
+  ['which test files count', 'every file of a system the times leave out', untimedFiles(30, { config: { durations_seconds: { linux: {} } } }), bothSay(['linux', '30 of 30'], ['windows', '30 of 30'])],
+  ['which test files count', 'the Python ones', untimedFiles(30, { linux: 4, python: [0, 4] }), bothSay(['linux', '4 of 30'])],
+  ['which test files count', 'under a tenth only with the Python ones counted', untimedFiles(34, { linux: 3, python: [29, 34] }), SILENT],
+  ['which test files count', 'a config whose pieces are no list of runners', untimedPieces, /^(?:4 of 30 ){3}$/],
+  ['which test files count', 'a time that is no number', () => says('speed.durations', { [SPLIT]: JSON.stringify(testConfig({ durations_seconds: { linux: Object.fromEntries(FILES.map((file) => [file, null])), windows: Object.fromEntries(FILES.map((file) => [file, 0])) } })), ...Object.fromEntries(FILES.map((file) => [file, ''])) })(), /^\.github\/toolkit-tests\.json 4 of 4 test files have no measured linux time[^\n]*\n(?![\s\S]*windows)/],
+  ['which test files count', 'files named like a test that no runner is given, and one of a second Python folder', untimedFiles(29, { linux: 2, python: [28, 29], beside: ['repo/tests/support/t.test.cjs', `${PYTHON}/helper.py`, `${PYTHON}/test-dash.py`, `${PYTHON}/more/test_a.py`, 'tools/other/test_a.py', 'tools/two/test_a.py'], config: { pieces: [{ runner: 'node-test' }, { runner: 'unittest', dirs: [PYTHON, 'tools/two'] }] } }), bothSay(['linux', '4 of 31'])],
 
   ['a git answer that lasts', 'the files of a branch, with a commit where a path stands', asked("console.log(twice(['ls-tree', 'main', '--', 'a.txt', one], commit));"), /^as git says$/],
   ['a git answer that lasts', 'an ancestor that a branch is not yet', asked("git('branch', 'old', one); console.log(twice(['merge-base', '--is-ancestor', two, 'old'], () => git('branch', '-f', 'old', two)));"), /^as git says$/],
