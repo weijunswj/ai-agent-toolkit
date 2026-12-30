@@ -11,6 +11,7 @@ const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const test = require('node:test');
 
+require('./support/broken-hold-agrees.cjs');
 const holdCore = require('../scripts/toolkit-merge-hold.cjs');
 // Authority tests isolate closure reads; closure refusal/approval ordering is tested below.
 const closureGuard = { checkPullRequest: () => ({ status: 'allowed' }) };

@@ -129,13 +129,13 @@ function mergeDecision(input, options = {}) {
   try { return require('./toolkit-merge-hold.cjs').decide(input || {}, { host: 'codex', loneLanding: (...args) => require('./toolkit-lone-landing.cjs').hookCheck(...args), reviews: () => require('./toolkit-merge-train-finder.cjs'), closingReads: (...args) => require('./toolkit-closing-read.cjs').closingRead(...args), ...options }); } catch {
     let mayMerge = true;
     try { mayMerge = require('./toolkit-merge-hold.cjs').mayMerge(input || {}); } catch { mayMerge = !plainRead(input) && mentionsMergeOrPush(input); }
-    return mayMerge || hidesLanding(input) ? { deny: 'Toolkit: the merge check failed, so this merge or push is refused. Retry it; if this repeats, run `setup toolkit` to repair the Toolkit plugin.' } : folderStandIn(input);
+    return mayMerge ? { deny: 'Toolkit: the merge check failed, so this merge or push is refused. Retry it; if this repeats, run `setup toolkit` to repair the Toolkit plugin.' } : standIn(input);
   }
 }
-// The merge hold gave no answer, so the owner of the folder rule is asked for its own (toolkit-folder-screen.cjs); when that
-// file cannot load either, each shell call but a plain git read is refused.
-function folderStandIn(input) {
-  try { return require('./toolkit-folder-screen.cjs').standIn(input, SHELL_TOOL_NAMES); } catch { return SHELL_TOOL_NAMES.has(input?.tool_name) && !plainRead(input) ? { deny: FOLDER_CHECK_DAMAGED } : null; }
+// The merge hold gave no answer, so its stand-in is asked (toolkit-merge-stand-in.cjs); when that file cannot load or read the
+// call either, each shell call but a plain git read is refused.
+function standIn(input) {
+  try { return require('./toolkit-merge-stand-in.cjs').standIn(input, SHELL_TOOL_NAMES); } catch { return SHELL_TOOL_NAMES.has(input?.tool_name) && !plainRead(input) ? { deny: FOLDER_CHECK_DAMAGED } : null; }
 }
 const FOLDER_CHECK_DAMAGED = 'Toolkit: files of the check on Toolkit\'s own folder are missing or damaged, so the command was not run. Nothing is known to be wrong with the command: run it again once. If it is held again, repair Toolkit: update or reinstall its plugin in this app.';
 
@@ -243,43 +243,6 @@ function mentionsMergeOrPush(input) {
   const paths = readings.flatMap((reading) => [reading, reading.replace(/%([2-7][0-9A-Fa-f])/g, (match, hex) => String.fromCharCode(parseInt(hex, 16)))]);
   return [...new Set(paths)].some((reading) => landsIn(reading.replace(/\/{2,}/g, '/')));
 }
-// What a call hides from the words above, while the merge hold is broken: a shell call that reaches GitHub, pushes or starts a
-// program or a shell with a part that cannot be read (\x01: a value, a substitution, what xargs gives) is held, since that part may
-// be the merge or the push. So is an encoded script, and a session or a hook of Toolkit's started with settings of the line's own.
-const PLAIN_GIT = /(?:\s{1,64}(?:-C\s{1,64}[^\s-]\S*|--?(?!c\b|config-env|exec-path)[a-z][^\s\x01]*)){0,8}\s{1,64}(?!(?:config|submodule|rebase|bisect|filter-branch)\b)[a-z][a-z-]*(?![\w\x01{%*?[])/y;
-const UNREAD_PROGRAM = /^\s*(?:(?:do|then|else|env|exec|command|sudo|nohup|time|[({!])\s+|\w+=\S*\s+)*[\w./~-]{0,64}\x01(?![\w:.{}[\]]*\s*[-+]?=)|\x01\(\s*\x01|\b(?:xargs|parallel)(?:\s+-\S+(?:\s+\d+)?){0,16}\s+\x01/;
-const UNREAD_SCRIPT = /(?<![\w.-])(?:(?:(?:ba|z|da|k)?sh|pwsh|powershell|cmd|eval|iex|invoke-expression)(?:\.exe)?(?:\s+[-/][^\s\x01]*){0,16}\s*(?:$|[<(]|[\w./~-]{0,64}\x01)|(?:node|python\d?|perl|ruby)(?:\.exe)?(?:\s+-)?\s*$)/i;
-const OWN_SETTINGS = /\benv\s[^;|&\n]{0,200}(?:claude|codex|toolkit-)|(?:^|[\s;&|])\w{1,64}=[^\n]{0,400}toolkit-(?:merge-hold|governance-hook|codex-helper-hook|codex-session-start)\b/i;
-const encoded = (text) => /\b(?:pwsh|powershell)\b/i.test(text) && /\s[\p{Pd}/]e(?:c|n[a-z]*)(?=[\s:]|$)/iu.test(text);
-const texts = (value) => (typeof value === 'string' ? value : value && typeof value === 'object' ? Object.values(value).map(texts).join(Array.isArray(value) ? ' ' : '\n') : '');
-function hidesLanding(input) {
-  if (!SHELL_TOOL_NAMES.has(input?.tool_name)) return false;
-  const text = texts(input.tool_input);
-  // cmd.exe drops a caret and takes a command that is joined to its /c, and Git Bash drops a return.
-  if (/[\^\r]|\bcmd(?:\.exe)?\s[^\n]{0,200}\/[ck]\w/i.test(text) && landsIn(text.replace(/["'^\r]/g, ''))) return true;
-  const marked = text.replace(/\$(?!HOME\b|\{HOME\})(?=[\w{(@*#?!])|`(?=[\w$./(~])|\{\}|\{(?=[^{}\s]{0,200},)|%(?=\w{1,64}%)|(?<=\s)@(?=\w)/g, '\x01');
-  return [...new Set(spellingReadings(marked).flatMap((one) => [one, named(one)]).map((one) => filled(one).replace(/\s-[IJ]\s*\x01/g, ' -I')))].some((reading) => {
-    if (encoded(reading) || OWN_SETTINGS.test(reading) || /(?:^|[;|{(\n])\s{0,64}&\s{0,64}\(/.test(reading) || (/\bapi\.github\.com\b/i.test(reading) && reading.includes('\x01'))) return true;
-    let before = '';
-    return reading.split(/([;|&\n])/).some((part, at) => {
-      if (at % 2) { before = part; return false; }
-      const unread = part.lastIndexOf('\x01'); const fed = part.search(/\b(?:xargs|parallel)\b/);
-      if (unread >= 0 && UNREAD_PROGRAM.test(part)) return true;
-      const script = UNREAD_SCRIPT.exec(part)?.[0];
-      if (script && (/[\x01<(]$/.test(script) || ((before === '|' || fed >= 0) && !/\s-\w*c(?:ommand)?\s*$/i.test(script)))) return true;
-      // An API write whose path has such a part.
-      if (unread >= 0 && /\bapi\b/i.test(part) && API_WRITE.test(part) && part.split(/\s+/).some((word) => { const [way] = word.split('=', 1); return way.includes('/') && way.includes('\x01'); })) return true;
-      for (const { 0: found, index } of part.matchAll(/(?<![\w.-])(?:git|gh|hub)(?:\.exe)?(?=\s|$)/gi)) {
-        const from = index + found.length; const plain = /^git/i.test(found) ? PLAIN_GIT : PLAIN_GH;
-        if (unread < from && (fed < 0 || fed > index)) continue;
-        plain.lastIndex = from; const next = part.slice(from, from + 400);
-        if (!plain.test(part) || (/^\s+api\b/.test(next) && !/^\s+api\s+\/?[a-z]|\s\/?repos(?:itories)?\/|\sgraphql\b/.test(next))) return true;
-      }
-      return false;
-    });
-  });
-}
-
 // How Codex's session log keeps what this chat showed, for the reader of its newest Needs you list (toolkit-numbered-approval.cjs).
 const shownIn = (file) => ({ file, textOf: ({ type, payload }) => {
   if (type !== 'response_item' || payload?.type !== 'message' || payload.role !== 'assistant') return null;
@@ -689,11 +652,11 @@ function braceReadingCost(text, spans, comments) {
 }
 // The issue closure check's connector routes: a pull request create or edit, an issue close and GraphQL.
 const CLOSURE_TOOL = /(?:create|update|edit)_pull_request$|close_issue$|issue_write$|update_issue$|(?:^|__)(?:graphql|graphql_query|execute_graphql)$/i;
-// Whether the rule on Toolkit's own folder refuses a shell call (toolkit-folder-screen.cjs). Such a call is decided in a
+// Whether the merge hold's stand-in refuses a shell call (toolkit-merge-stand-in.cjs). Such a call is decided in a
 // process of its own too: a merge hold that ends this one, out of memory, would let the call run. When the file cannot
 // load, each shell call is.
-function ownFolder(input) {
-  try { return Boolean(require('./toolkit-folder-screen.cjs').standIn(input, SHELL_TOOL_NAMES)); } catch { return true; }
+function heldByStandIn(input) {
+  try { return Boolean(require('./toolkit-merge-stand-in.cjs').standIn(input, SHELL_TOOL_NAMES)); } catch { return true; }
 }
 // The string values of a tool input, joined by spaces: the words as the shell gets them, so a tab or a
 // line break between two words reads as the space it is (the input's JSON text writes it as `\t` or
@@ -725,7 +688,7 @@ function flagged(input) {
   // As written, as the shell may spell its words, and with cmd.exe's carets dropped (`.ai^-agent-toolkit`).
   const readings = [text, ...spellingReadings(text)];
   if (text.includes('^')) readings.push(text.replace(/\^/g, ''));
-  return filledLanding(readings) || readings.some((reading) => FLAGGED.some((screen) => screen(reading)) || HOLD_ROUTES.some((route) => route(reading))) || hidesLanding(input) || ownFolder(input);
+  return filledLanding(readings) || readings.some((reading) => FLAGGED.some((screen) => screen(reading)) || HOLD_ROUTES.some((route) => route(reading))) || heldByStandIn(input);
 }
 const stalledReason = (cause) => `Toolkit could not check this call (${cause}), so it refused it: its checks guard commits, pushes, pull requests, merges, issue closes, Toolkit's own folder and new coding-agent sessions. Retry it; if this repeats, do the same work in smaller commands, or open Codex in a folder outside any git repository and say \`setup toolkit\` to repair the installed hooks. ${NEVER_OWNER}`;
 

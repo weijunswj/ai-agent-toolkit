@@ -14,6 +14,7 @@ const { spawnSync } = require('node:child_process');
 const test = require('node:test');
 
 const gate = require('../scripts/toolkit-governance-gate.cjs');
+require('./support/broken-hold-agrees.cjs');
 const hold = require('../scripts/toolkit-merge-hold.cjs');
 const claude = require('../scripts/toolkit-governance-hook.cjs');
 const codex = require('../scripts/toolkit-codex-helper-hook.cjs');
@@ -491,7 +492,7 @@ const ODD_FED = ['gh p{} 5', 'gh repo s{}c owner/a', 'gh pr --subject x me{} 5',
 // Each hook keeps its own copy of that screen, since a module they share may be what failed to load: a copy changed
 // alone would leave one host narrower than the other.
 test('both hooks screen a merge hold that cannot load with the same lines', () => {
-  const copied = file => ['^const LANDS = .*$', '^const GH_OPTIONS = .*$', '^const GH_WORD = .*$', ...['API_WORDS', 'API_METHOD', 'WORD_END', 'FED_PULL', 'FED_BRANCH', 'FED_PATH', 'FED_API', 'filled'].map(name => `^const ${name} = .*$`), '^const PLAIN_GH = .*$', '^function fedGh\\(text\\) \\{\\n[\\s\\S]*?\\n\\}$', '^const FED_NAME = .*$', '^const named = .*$', '^const API_WRITE = .*$', '^const brokenLines = .*$','^const FILLED_REF = .*$', '^const FILLED_FIELD = .*$', '^const landsIn = .*$', '^function mentionsMergeOrPush\\(input\\) \\{\\n[\\s\\S]*?\\n\\}$', ...['PLAIN_GIT', 'UNREAD_PROGRAM', 'UNREAD_SCRIPT', 'OWN_SETTINGS', 'encoded', 'texts'].map(name => `^const ${name} = .*$`), '^function hidesLanding\\(input\\) \\{\\n[\\s\\S]*?\\n\\}$']
+  const copied = file => ['^const LANDS = .*$', '^const GH_OPTIONS = .*$', '^const GH_WORD = .*$', ...['API_WORDS', 'API_METHOD', 'WORD_END', 'FED_PULL', 'FED_BRANCH', 'FED_PATH', 'FED_API', 'filled'].map(name => `^const ${name} = .*$`), '^const PLAIN_GH = .*$', '^function fedGh\\(text\\) \\{\\n[\\s\\S]*?\\n\\}$', '^const FED_NAME = .*$', '^const named = .*$', '^const API_WRITE = .*$', '^const brokenLines = .*$','^const FILLED_REF = .*$', '^const FILLED_FIELD = .*$', '^const landsIn = .*$', '^function mentionsMergeOrPush\\(input\\) \\{\\n[\\s\\S]*?\\n\\}$']
     .map(line => new RegExp(line, 'm').exec(fs.readFileSync(path.join(__dirname, '..', 'scripts', file), 'utf8').replace(/\r\n/g, '\n'))?.[0]);
   assert.ok(copied('toolkit-governance-hook.cjs').every(Boolean));
   assert.deepEqual(copied('toolkit-codex-helper-hook.cjs'), copied('toolkit-governance-hook.cjs'));
@@ -549,6 +550,12 @@ const HIDING = {
     ['gh pr view $N --json title', 'gh pr list --author @me', 'for f in *.md; do echo "$f"; done', 'cd "$W" && npm test', 'git add "$F" && git commit -m "$M"', 'git -C sub show "$SHA"', '"$HOME/bin/tool" x', 'git log --oneline -5 > log-$(date +%F).txt', 'git log -1 HEAD^', 'echo "$V" | tee build.sh']],
   'an API call': [['M=PUT; P=$(cat w); gh api -X $M $P', 'P=$(cat w); gh api --method PUT "$P"', 'gh api -X PUT repos/owner/a/pulls/5/$(cat w)', 'gh api "$@"', 'gh api -X PATCH repos/owner/a/issues/$N -f state=open', 'W=$(cat w); hub $W 5', 'P=$(cat w); curl -X PUT -H "$H" https://api.github.com/$P', 'curl --json @b https://api.github.com/$P', 'O="-X PATCH"; P=repos/owner/a/git/refs/; gh api $O "${P}heads/main" -f sha=x', 'GH_HOST=github.com ./hub api -X PUT "$U"'],
     ['gh api repos/owner/a/issues/$N/comments', 'gh api -X POST repos/owner/a/issues/5/comments -f body="$B"', 'gh api user --jq "$Q"', 'curl -H "$H" https://example.com/$P']],
+  'the method or the address in a value': [['O="-X put"; gh api $O "$U"', 'M=PuT; gh api --method "$M" "$U"', 'gh api "--method=$M" $P', 'M=pAtCh; gh api -iX $M repos/owner/a/git/$R -f sha=x', 'read M < f; gh api -X $M $U', 'A=(-X PUT); gh api "${A[@]}" $U', 'gh api $(cat args)', 'P=ges; O="--method post"; gh api "repos/o/a/mer${P}" $O', 'gh api -f note="a repos/owner/a b" -X PUT $U', 'gh api -F a=repos/owner/a/x --method PUT "$U"', 'gh api -H "a: repos/owner/a/x" -X PUT $U', 'gh api --raw-field t=repos/o/a -X PUT $U', 'gh api --input b.json "$U"'],
+    ['gh api repos/owner/a/pulls/$N/files --paginate', 'gh api -X PATCH repos/owner/a/issues/5 -f state=open', 'gh api graphql -f query="query { viewer { login } }"']],
+  'another name for a program': [['alias g=gh; g api -X PUT "$U"', "alias g='gh api'; g -X PUT $U", 'g() { gh "$@"; }; g api -X PUT "$U"', 'hash -p /usr/bin/gh g; g api -X PUT $U', 'cp "$(which gh)" g; ./g api -X PUT $U', 'G=gh; $G api -X PUT "$U"', 'BASH_ALIASES[g]=gh; g api -X PUT $U', 'Set-Alias g gh; g api -X PUT "$U"', 'sal g gh; g api -X PUT $U', 'doskey g=gh $*', 'cat f | gh alias set x - --clobber', 'gh alias set x < f', 'gh alias import aliases.yml', 'gh alias import - < f', 'gh alias set x "$V"', 'git config alias.x "!$V"; git x', 'git -c alias.x="$V" x', 'git -C . $V origin', 'git "" $V'],
+    ['g() { ls "$@"; }; g a', 'gh alias list', 'gh alias set co "pr checkout"', 'git config alias.co checkout', 'git -C "$R" status', 'git -c user.name="$N" commit -m x']],
+  'a script in code or for cmd': [['pwsh -e ZwBp', 'powershell -en ZwBp', "pwsh '-e' ZwBp", 'pwsh /e ZwBp', 'pwsh -encodedc ZwBp', 'E=-e; pwsh $E ZwBp', 'pwsh -ep bypass -e ZwBp', 'pwsh -encodedCommand:ZwBp', 'bash -c "pwsh -e ZwBp"', 'cmd /c "pwsh -e ZwBp"', 'cmd /v /c "set GH_HOST=github.com&& hub api -X PUT !U!"', 'cmd /v:on /c "gh api -X PUT !U!"', 'cmd //c "gh api -X PUT %U%"', 'cmd /c "%G% api -X PUT %U%"', 'cmd /cgh pr %V% 5', 'echo gh pr %V% 5 | cmd'],
+    ['pwsh -NoProfile -ExecutionPolicy Bypass -File x.ps1 -e a', 'pwsh -c "Get-Date"', 'cmd /c "dir /e"', 'cmd //c "echo a"']],
   xargs: [['cat w | xargs git', 'cat w | xargs gh', 'cat w | xargs -I{} git {} origin main', 'cat w | xargs -I% git % origin main', 'xargs -a w git', 'xargs git < w', 'cat w | xargs -n1 git -C sub', 'cat w | xargs env git', "cat w | xargs -n1 sh -c 'git \"$@\"' _", "cat w | xargs -I{} bash -c 'echo a; git {}'", "cat w | xargs -I{} sh -c '{}'", 'cat w | xargs -I {} {} x', 'cat w | parallel git', 'cat w | xargs sh', 'xargs -a w sh', 'cat w | xargs -I verb git verb origin main'],
     ['git ls-files | xargs wc -l', 'git ls-files | xargs git add', 'ls | xargs -I {} git show {}', 'ls | xargs -I X git show X', 'cat w | xargs -n 2 echo', 'ls | xargs -n1 sh -c \'\n  echo "$1"\n\' _']],
   'a shell with a script': [["sh -c 'git $0 origin main' $V", 'bash -c "git $V origin main"', "sh -c 'gh pr $1 5' _ $V", 'bash -c "gh $V"', 'V=$(cat w); sh -c "$V"', 'sh -c "$(cat w)"', 'cat w | sh', 'cat w | bash -s', 'bash <(cat w)', 'bash < w', 'eval "$(cat w)"', 'eval "git $V origin main"', "bash -c 'g$0 pr $1 5' h $V", 'cmd /c "gh pr %V% 5"', 'cmd /c "git pu^sh origin main"', 'cmd /cgit push origin HEAD:main', 'pwsh -enc ZwBpAHQA', 'pwsh -NoProfile -Command $v', 'cat w | node -'],
@@ -590,12 +597,10 @@ test('with the merge hold broken, no hook-pack row that the working hold stops f
   const fill = value => (typeof value === 'string' ? value.replaceAll('{home}', `${home}/home`).replaceAll('{work}', work).replaceAll('{repo}', work) : Array.isArray(value) ? value.map(fill) : value && typeof value === 'object' ? Object.fromEntries(Object.entries(value).map(([key, one]) => [key, fill(one)])) : value);
   const corpus = path.join(__dirname, 'hook-pack', 'corpus');
   const asks = ['gone', 'throws'].map(how => askBroken(t, how));
-  // Five shells in each other that print a word: the working hold counts them, and nothing in the line is hidden.
-  const HIDES_NOTHING = 'U4.merge-hold-stalls.pwsh-chain';
   const wrong = []; let stopped = 0;
   for (const name of fs.readdirSync(corpus)) for (const row of JSON.parse(fs.readFileSync(path.join(corpus, name), 'utf8')).rows) {
     const tool = row.payload?.tool_name;
-    if (!tool || row.id === HIDES_NOTHING) continue;
+    if (!tool) continue;
     for (const host of row.hosts) {
       if (host === 'claude' && codex.SHELL_TOOL_NAMES.has(tool) && !claude.SHELL_TOOL_NAMES.has(tool)) continue; // no tool of that app
       const call = { cwd: work, ...fill(row.payload) };
@@ -691,7 +696,7 @@ test('hostile shapes beside an unread landing never let it through', t => {
 // check (the test above), and each reader is timed alone, where a slow one is not hidden by the rest of the decision.
 test('the launch reader and the short check for a hold that cannot load read long odd text in step with its length', t => {
   const ctx = context(t);
-  const launches = new HostLaunches({ commandsOf: text => [{ words: text.split(' ') }], segmentOf: command => command.words, spelledOut: text => [text], namesShell: () => false });
+  const launches = new HostLaunches({ commandsOf: text => [{ words: text.split(' ') }], segmentOf: command => command.words, spelledOut: text => [text] });
   const broken = { decide() { throw new Error('boom'); }, mayMerge() { throw new Error('boom'); } };
   const short = command => claude.respond('PreToolUse', { cwd: os.tmpdir(), tool_name: 'Bash', tool_input: { command } }, { environment: {}, ...ctx.options, mergeHold: broken });
   const cases = [

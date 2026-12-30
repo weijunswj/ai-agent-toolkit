@@ -314,18 +314,4 @@ class ToolkitFolder {
   }
 }
 
-// Whether a line starts one of Toolkit's hook scripts with a session's start event, which the merge hold refuses while it works.
-function feedsStart(line) {
-  const text = line.replace(/['"\\^`]/g, '');
-  return /(?<![\w-])node(?:\.exe)?\s/i.test(text) && (/toolkit-(?:\w{1,20}-)?session-start\.cjs/i.test(text) || (/toolkit-(?:[\w-]{1,40}-hook|merge-hold)\.cjs/i.test(text) && text.includes('SessionStart')));
-}
-
-// The answer of a hook whose merge hold gave none: { deny }, or null for a call that may run. `shellTools` holds the names of the
-// app's shell tools.
-function standIn(input, shellTools, onlyPowerShell = false) {
-  if (!shellTools.has(input?.tool_name)) return null;
-  const refusal = new ToolkitFolder().refusal(input, onlyPowerShell) || (feedsStart(lineOf(input)) ? REFUSALS.feed : '');
-  return refusal ? { deny: `Toolkit: ${refusal}` } : null;
-}
-
-module.exports = Object.freeze({ REFUSALS, ToolkitFolder, namesSavedFiles, shellFolder, standIn });
+module.exports = Object.freeze({ REFUSALS, ToolkitFolder, lineOf, namesSavedFiles, shellFolder });

@@ -16,6 +16,7 @@ const { spawnSync } = require('node:child_process');
 const test = require('node:test');
 const { removeTempFolder } = require('./support/remove-temp-folder.cjs');
 
+require('./support/broken-hold-agrees.cjs');
 const hold = require('../scripts/toolkit-merge-hold.cjs');
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'toolkit-push-destinations-'));

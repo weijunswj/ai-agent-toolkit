@@ -20,8 +20,9 @@ function hostProgram(word) {
 }
 // The programs that only show or name what stands in a place, and a word the reader gives for a document or a substitution.
 const ONLY_READS = /^(?:cat|head|tail|ls|stat|file|wc|grep|cut|sort|tr|od|test|\[|readlink|realpath|echo|printf|cd|pushd|popd|pwd|true|:|__subst__)$/;
+const PATTERN_FIRST = /^(?:grep|sed|g?awk)$/; // reads its first word, or the one behind -e, as a pattern
 const READ_FILE = /(?:(?:\b(?:done|fi|esac)|[)}])[ \t]*<[ \t]*|\bxargs\b[^|;&\n]{0,200}?\s(?:-a[ \t]*|--arg-file[= ]))([^\s<>;|&()]+)/g;
-const SPREAD_SCRIPT = /(?:^|[\s;&|(])(?:\.|source|(?:ba|z|da|k)?sh)[ \t][^\n;|&]{0,200}\/(?:dev|proc)\/[^\s"'$]*\{/i;
+const SPREAD_SCRIPT = /(?:^|[\s;&|(])(?:\.|source|(?:ba|z|da|k)?sh)[ \t][^\n;|&]{0,200}\/(?:dev|proc)\/[^\s"'$]{0,200}\{/i;
 // Claude or Codex named as a word anywhere: what a text the readers cannot read in full is held for.
 const HOST_NAMED = /\b(?:claude|codex)\b/i;
 const ASSIGNS = /^[A-Za-z_][A-Za-z0-9_]*=/;
@@ -169,11 +170,12 @@ class HostLaunches {
     let place = false; let runs = false; let base = '';
     for (const { text: one, commands } of textsRun([text], shell, read, { waits })) {
       // The reader spreads a brace list, and leaves out what stands behind the end of a loop or a group, and the file xargs reads.
-      const spread = /\/(?:dev|proc)\/[^\s"'$]*\{/i.test(one);
+      const spread = /\/(?:dev|proc)\/[^\s"'$]{0,200}\{/i.test(one);
       if (spread && SPREAD_SCRIPT.test(one)) return true;
       place ||= [...one.matchAll(READ_FILE)].some(([, file]) => unreadPlace(file));
       for (const { words, allWords = words } of commands || []) {
-        place ||= allWords.some((word, at) => (unreadPlace(word, base) && !(allWords[at - 1] === '-e' && words[0] === 'grep')) || (spread && /^\/+(?:dev|proc)\//i.test(word)));
+        const pattern = PATTERN_FIRST.test(words[0]) ? words.slice(1).find((word, at, rest) => rest[at - 1] === '-e' || (!word.startsWith('-') && !rest.some(one => /^-[ef]/.test(one)))) : undefined;
+        place ||= allWords.some(word => (word !== pattern && unreadPlace(word, base)) || (spread && /^\/+(?:dev|proc)\//i.test(word)));
         if (/^(?:cd|pushd)$/.test(words[0]) && words[1]) { base = words[1].startsWith('/') ? words[1] : ''; place ||= /^\/+(?:proc|dev\/)|^(?:\.\.\/){3,}(?:proc|dev)(?:\/|$)/i.test(words[1]); }
         const program = lastPart(words[0] ?? (allWords[0] === 'xargs' ? 'xargs' : ':'));
         runs ||= !ONLY_READS.test(program);

@@ -12,6 +12,7 @@ const { spawnSync } = require('node:child_process');
 const test = require('node:test');
 
 const gate = require('../scripts/toolkit-governance-gate.cjs');
+require('./support/broken-hold-agrees.cjs');
 const hold = require('../scripts/toolkit-merge-hold.cjs');
 
 // A clone-shaped repository on branch `work`, origin on github.com, and a temporary home.
