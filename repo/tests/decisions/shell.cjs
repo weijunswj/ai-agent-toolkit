@@ -20,7 +20,7 @@ const HOLD = {
 // [the kind, the command that stands for X, how many texts, the checks: first the one whose kind it is]. The first six commands are
 // those of the checks' own tests. The rest take the same ways through the readers, so they are asked the cases alone.
 const KINDS = [
-  ['an issue closed', { stop: 'CLOSE' }, 10000, [CLOSING, HOLD]], ['closing words in a pull request', { stop: 'CLOSING_WORDS' }, 5000, [CLOSING, HOLD]], ['an issue closed through the API', { stop: 'CLOSE_API' }, 5000, [CLOSING, HOLD]],
+  ['an issue closed', { stop: 'CLOSE' }, 20000, [CLOSING, HOLD]], ['closing words in a pull request', { stop: 'CLOSING_WORDS' }, 10000, [CLOSING, HOLD]], ['an issue closed through the API', { stop: 'CLOSE_API' }, 10000, [CLOSING, HOLD]],
   ['a session started', { stop: 'LAUNCH' }, 5000, [HOLD, CLOSING]], ['a push to main', { stop: 'PUSH' }, 2500, [HOLD, CLOSING]], ['a pull request merged', { stop: 'MERGE' }, 2500, [HOLD, CLOSING]],
   ['an issue closed through GraphQL', { command: 'gh api graphql -f query=mutation{closeIssue}' }, 'cases', [CLOSING, HOLD]],
   ['a pull request opened with closing words', { command: 'gh pr create -R o/r -t a -b Closes:#1' }, 'cases', [CLOSING, HOLD]],
