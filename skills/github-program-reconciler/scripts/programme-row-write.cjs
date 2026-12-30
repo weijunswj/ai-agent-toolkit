@@ -245,7 +245,7 @@ function movedOff(writer, binding, issues) {
 
 // Moves one unticked row to another page: written there first, then ticked here as moved. A run that stops in between
 // leaves the row on both pages, never on none, and the same command again finishes it.
-function moveRow(writer, { issue, to, words, check, binding }) {
+function moveRow(writer, { issue, to, words, check, binding, warn }) {
   const source = writer.read(issue);
   check(issue)(source);
   const from = rowsOf(source.body), row = findRow(from.list, words, from.read.off);
@@ -257,7 +257,7 @@ function moveRow(writer, { issue, to, words, check, binding }) {
   // A ticked copy there would close this row with its work open.
   if (rowsOf(target.body).list.some(entry => entry.ticked && plain(entry.text) === plain(row.text))) throw refuse(`#${to} already has this row, ticked: "${row.text.slice(0, 80)}". Check which of the two is right`);
   const added = rowChange.add([row.text], copiesOf(writer, to));
-  const there = writer.write(to, added, check(to), thenNumbers(added, binding));
+  const there = writer.write(to, added, check(to), thenNumbers(added, binding), warn);
   try {
     const here = writer.write(issue, rowChange.movedAway(row.text, to), check(issue), thenNumbers(rowChange.movedAway(row.text, to), binding));
     return { outcome: 'DONE', kept: there.kept + here.kept, row: row.text };
@@ -328,14 +328,17 @@ function runRowWrite({ args, tasks, writer, rehearsal, binding }) {
       return old && shown(old) === shown(row) && !args.number ? [] : [{ row: row.id, from: old ? shown(old) : null, to: shown(row) }];
     }) };
   }
-  const done = to ? moveRow(writer, { issue: args.issue, to, words: args.move, check, binding }) : writer.write(args.issue, change, check(args.issue), thenNumbers(change, binding));
+  // What a write only warns of is said once the rest is done too: the other page of a move, the finished rows of a full page.
+  const warned = [], warn = error => warned.push(error.message);
+  const done = to ? moveRow(writer, { issue: args.issue, to, words: args.move, check, binding, warn }) : writer.write(args.issue, change, check(args.issue), thenNumbers(change, binding), warn);
   const ticks = done.page ? rows.rowTicks(done.page.body).done_when : null;
   const read = done.page ? rows.doneWhenNumbers(done.page.body) : null;
   if (args.number && !read.numbered) throw refuse(read.rows.length ? `The rows of #${args.issue} keep their places as their numbers: the page has no room for numbers, or holds a row GitHub draws no plain task box for` : `#${args.issue} has no DONE WHEN row to number`);
   // The numbers the new rows have, for the Rows line that will name them.
   const added = args.add && read.numbered ? read.rows.filter(row => given().map(plain).includes(plain(row.text))).map(row => row.id) : null;
-  return { outcome: done.outcome, issue: args.issue, ...(to ? { to, row: done.row } : {}), ...(ticks ? { done_when: ticks } : {}), ...(added ? { numbers: added } : {}), other_edits_kept: done.kept,
-    ...movedOff(writer, binding, to ? [args.issue, to] : done.page.body.length < MOVE_AT ? [] : [args.issue]) };
+  const off = movedOff(writer, binding, to ? [args.issue, to] : done.page.body.length < MOVE_AT ? [] : [args.issue]);
+  if (warned.length) throw new ProgrammeError('BODY_MOVED', warned.join('. '), { named: true });
+  return { outcome: done.outcome, issue: args.issue, ...(to ? { to, row: done.row } : {}), ...(ticks ? { done_when: ticks } : {}), ...(added ? { numbers: added } : {}), other_edits_kept: done.kept, ...off };
 }
 
 module.exports = Object.freeze({ PageWriter, checkArgs, findRow, firstNumbers, moveRow, newRows, numbering, pageWriter, rowChange, rowMover, rowsOf, runRowWrite, screenText, sweepMoves });

@@ -39,7 +39,6 @@ const AGAIN = 'Run the same command again: a change already on the page is not m
 
 // The texts of a page's edits: GitHub gives none for an edit whose text was removed.
 const textsOf = edits => edits.map(edit => edit.text).filter(text => typeof text === 'string');
-const stands = (text, change) => { try { return change(text) === text; } catch { return false; } }; // whether `text` has the change already
 const waitMs = ms => { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms); };
 
 // ---- What another writer's edit changed ----
@@ -455,15 +454,12 @@ class PageRun {
       const step = edits.slice(0, made).findIndex((now, at) => off(edits[at + 1].text, now.text) > 0);
       if (step < 0 || !(step === over || [...this.mine, ...textsOf(beside)].includes(edits[step].text))) return [];
       const [now, then] = edits.slice(step, step + 2), [was, went, back] = side > 0 ? ['on', 'gone', 'Add it again if nobody took it off on purpose'] : ['off', 'back', 'Take it off again if nobody put it back on purpose'];
-      // The same words, ticked or not, or the number the edit left on its row: one line in two states, and added again it would be there
-      // twice. One that only stood in its place, or whose number two writers gave at once, may be another line (#2366 row 99).
-      const twin = from.find(one => number(one) && number(one) === number(line)), known = twin && !edit.stale ? [line, twin] : [line];
+      // The same line in another state, ticked or not, or as it was before the edit changed it: added again, it would be there twice. It may
+      // also be another line, which nothing on the page tells (#2366 row 99).
+      const words = [line, from.find(one => number(one) && number(one) === number(line)) ?? old].filter(Boolean).map(wordsOf);
       return [body => {
-        const times = off(then.text, body), state = lines => rows(body).find(([one, its]) => one.key !== key && lines.some(like => like && wordsOf(like) === its) && count(body, one.key) > count(then.text, one.key))?.[0];
-        if (times < 1) return null;
-        const same = state(known), other = same || state([twin, old]);
-        const act = !other ? back : `The page now has "${other.text}" in its place${same ? ': compare the two and keep the one that is right, not both' : ', which may be another line: keep each of the two that is wanted'}`;
-        return [`Last ${was} the page in the edit of ${then.at} and ${went} with the edit of ${now.at}`, act, `"${text}"${times > 1 ? ` (${times} times)` : ''}`];
+        const times = off(then.text, body), [other] = (times > 0 && rows(body).find(([one, its]) => one.key !== key && words.includes(its) && count(body, one.key) > count(then.text, one.key))) || [];
+        return times > 0 ? [`Last ${was} the page in the edit of ${then.at} and ${went} with the edit of ${now.at}`, other ? `The page now has "${other.text}" in its place: if the two are the same line, keep the one that is right; if both are wanted, keep both` : back, `"${text}"${times > 1 ? ` (${times} times)` : ''}`] : null;
       }];
     });
     const moved = came.filter(line => HEADING.test(line.text) || !gone.some(old => old.key === line.key && samePlace(old, line)));
@@ -569,15 +565,15 @@ class PageWriter {
   // edit on has held it, goes back on the page (`due`). Whatever else may be lost is not written, only said (`named`).
   unproved({ body, edits }, changes) {
     const run = new PageRun({ change: changes[0], outside: this.outside }), pages = []; // the pages the next write may be made from, oldest first
-    // What the edit that brought the change in replaced: `sure` where it is the first write of a run and no page since waits for a row number,
-    // `beside` also where it was made from a page newer than every write before it (`wrote`), so those may be another's; `top` while it is the newest edit.
+    // What the edit that brought the change in replaced: `sure` where it is the first write of a run, `beside` also where it was made from a
+    // page newer than every write before it (`wrote`), so those may be another's; `top` while it is the newest edit.
     let latest = [], covered = [], sure = [], beside = [], top = false, wrote = edits.length;
-    const done = text => stands(text, changes[0]), holds = text => stands(text, changes[0].plain ?? changes[0]); // `holds` also where a row waits for its number
+    const holds = (text, change = changes[0]) => { try { return change(text) === text; } catch { return false; } };
     // Whether nothing was left to do on this page: an edit made there is a person's.
-    const settled = (text, change = changes[0]) => stands(text, change) && run.lost(text).every(edit => edit.seen);
+    const settled = (text, change) => holds(text, change) && run.lost(text).every(edit => edit.seen);
     const find = text => { for (const page of pages.toReversed()) { const write = page.writes(text); if (write) return { ...write, base: page.at }; } return null; };
-    // Whether this is the newest edit that brought the change in, on every page since by `has`.
-    const brought = (at, has) => !done(edits[at + 1].text) && edits.slice(0, at + 1).every(({ text }) => typeof text === 'string' && has(text));
+    // Whether this is the newest edit that brought the change in.
+    const brought = at => !holds(edits[at + 1].text) && edits.slice(0, at).every(({ text }) => typeof text === 'string' && holds(text));
     for (let at = edits.length - 1; at >= 0; at -= 1) {
       const { text } = edits[at], under = edits[at + 1]?.text;
       if (typeof text !== 'string') {
@@ -593,7 +589,7 @@ class PageWriter {
         const since = edits.slice(at + 1, write.base), undone = settled(under, write.change) || textsOf(since).some(between => solid(between) === solid(text));
         if (!undone || (run.mine.length && (!since.length || Date.parse(edits[at].at) - Date.parse(since.at(-1).at) <= SETTLE_MS))) {
           latest = run.took(this.between(edits, at, write.base).filter(edit => !run.mine.includes(edit.text)));
-          if (latest.length && brought(at, holds)) [covered, sure, beside, top] = [latest, !run.mine.length && write.change === changes[0] && brought(at, done) ? latest : [], write.base < wrote ? latest : [], at === 0];
+          if (latest.length && brought(at)) [covered, sure, beside, top] = [latest, run.mine.length || write.change !== changes[0] ? [] : latest, write.base < wrote ? latest : [], at === 0];
           run.mine.push(text);
           wrote = at;
         }
@@ -626,7 +622,8 @@ class PageWriter {
   // DONE or NOOP, and how many other edits it put back. One it cannot show it kept is named in an error.
   // `last`, when given, is the same change with what only follows from the page (first row numbers) added: an edit of its own,
   // sent once the change is proved, so a writer that puts an older page of this run back can undo `last` but never the change.
-  write(issue, change, check = () => {}, last = null) {
+  // `warn` takes the error for a page that holds the change and may lack an earlier edit; a caller with more to do gives it at its end.
+  write(issue, change, check = () => {}, last = null, warn = error => { throw error; }) {
     let page = this.read(issue);
     check(page);
     const first = page.body;
@@ -649,7 +646,7 @@ class PageWriter {
     };
     const look = next => { page = next; run.look(page.edits); }, wait = () => { this.pause(SETTLE_MS); look(this.read(issue)); from = page.body; };
     try {
-      if (change(page.body) === page.body || stands(page.body, change.plain ?? change)) { const earlier = this.unproved(page, last ? [change, last] : [change]); replaced.push(...earlier.due); untold = earlier.named; from = run.mend(page, earlier.latest); }
+      if (change(page.body) === page.body) { const earlier = this.unproved(page, last ? [change, last] : [change]); replaced.push(...earlier.due); untold = earlier.named; from = run.mend(page, earlier.latest); }
       for (let tries = 0; tries < TRIES; tries += 1) {
         const pages = [[first, ...mine, ...replaced.map(edit => edit.text)], page.body, textsOf(page.edits)];
         const newer = mine.length && page.body !== mine.at(-1) ? change.changedIn?.(...pages) : null;
@@ -674,7 +671,7 @@ class PageWriter {
             [change, last] = [last, null];
             if (change(page.body) !== page.body) { from = page.body; settled = false; continue; }
           }
-          if ((settled || !sent) && missed()) throw new ProgrammeError('BODY_MOVED', `#${issue} holds this change, but it is not certain that no earlier run wrote over somebody's edit. ${missed()} If the page is right as it is, nothing is left to do, and the same command says this again`, { named: true });
+          if ((settled || !sent) && missed()) { warn(new ProgrammeError('BODY_MOVED', `#${issue} holds this change, but it is not certain that no earlier run wrote over somebody's edit. ${missed()} If the page is right as it is, nothing is left to do, and the same command may say this again`, { named: true })); return { outcome: sent ? 'DONE' : 'NOOP', kept: replaced.length, page }; }
           if (!sent && !replaced.length) return { outcome: 'NOOP', kept: 0, page };
           if (settled || !sent) {
             const doubts = replaced.filter(edit => edit.doubt);

@@ -334,9 +334,6 @@ const BREAKS = {
   'the same after a whole run of the command itself, whose tick a person took back': [SPLIT, [{ does: TICKS }, BY_HAND[1], { does: TICKS, at: { 1: OLDER() }, cut: 1 }, { does: TICKS }], ['DONE', 'cut off', 'BODY_MOVED'], NO_ROW, [PUT_BACK, BRAVO], true],
   'the same, and the run was cut off after its second write, which put both back and wrote over a row': [SPLIT, [...BY_HAND, { does: TICKS, at: { 1: OLDER(), 2: [row] }, cut: 2 }, { does: TICKS }], ['cut off', 'BODY_MOVED'], `${NO_ROW.replace('[ ] Bravo', '[x] Bravo')} / A new note.`, ['"- [ ] New row"']],
   'the same, where the command\'s own row was not on the page at first': [SPLIT, [swap('- [ ] Alpha row\n', ''), swap('- [ ] Bravo row\n', '- [ ] Alpha row\n- [ ] Bravo row\n'), ...BY_HAND, { does: TICKS, at: { 1: OLDER() }, cut: 1 }, { does: TICKS }], ['cut off', 'BODY_MOVED'], NO_ROW, [PUT_BACK, BRAVO], true],
-  'a cut-off run wrote over a note, and a row put on since only waits for its number: the note is named (#2366 row 100)': [SPLIT, [{ does: ['add', ['Old row']], numbers: true }, { does: TICKS, numbers: true, at: { 1: [end] }, cut: 1 }, page => page.replace(/.*Bravo row\n/, line => line + NEW), { does: TICKS, numbers: true }], ['DONE', 'cut off', 'BODY_MOVED'], RIGHT.replace(' / [STATE]', ' / - [ ] Old row / [STATE]'), [PUT_BACK], true],
-  'the same, and it wrote over an older page as well: both are named, and the row has its number': [SPLIT, [{ does: ['add', ['Old row']], numbers: true }, { does: TICKS, numbers: true, at: { 1: OLDER() }, cut: 1 }, page => page.replace(/.*Bravo row\n/, line => line + NEW), { does: TICKS, numbers: true }], ['DONE', 'cut off', 'BODY_MOVED'], RIGHT.replace(' / [STATE]', ' / - [ ] Old row / [STATE]'), [PUT_BACK, BRAVO.replace('Bravo', '**2.** Bravo')], true],
-  'the same, where that row was taken off and a page from before that has it ticked: the row is there once': [SPLIT, [{ does: ['add', ['Old row']], numbers: true }, { does: TICKS, numbers: true, at: { 1: stale(page => page.replace(/.*Bravo row\n/, ''), mark('Bravo', ' ', 'x')) }, cut: 1 }, page => page.replace(/.*Bravo row\n/, line => line + NEW), { does: TICKS, numbers: true }], ['DONE', 'cut off', 'BODY_MOVED'], RIGHT.replace(' / [STATE]', ' / - [ ] Old row / [STATE]'), [BRAVO.replace('[x] Bravo', '[ ] **2.** Bravo'), BRAVO.replace('Bravo', '**2.** Bravo')], true],
   'two older pages between the writes of a cut-off run, the newer one with a tick on it that is then taken off by hand: the tick is not named': [SPLIT, [mark('Bravo', ' ', 'x'), { does: TICKS, at: { 1: [() => end(SPLIT), () => more(mark('Bravo', ' ', 'x')(SPLIT)), mark('Bravo', 'x', ' ')] }, cut: 2 }, { does: TICKS }], ['cut off', 'NOOP'], `${NO_ROW.replace('lost. /', 'lost. / More words. /')} / A new note.`],
   'words in two sections, taken out of one: named': [SPLIT, [{ does: TICKS, at: { 1: [twoNotes, oneNote] }, cut: 1 }, { does: TICKS }], ['cut off', 'BODY_MOVED'], NO_ROW, ['"A new note."']],
 };
@@ -464,18 +461,18 @@ test('a note taken off by hand, which an older page brought back while a whole r
   const off = swap('Last words.', 'Final words.')(CHARLIE), on = end(off), older = below(STATE, `\n${TRACE}\n`)(on), { body, named } = again([CHARLIE, off, on, CHARLIE, on, off, ticksAlpha(off), older, ticksAlpha(on), ticksAlpha(older)], [TICKS]);
   assert.deepEqual({ page: body, named }, { page: ticksAlpha(older), named: [] });
 });
-// What to do with a named line. One that is on the page in another state would be there twice if it was added again. Another line in its place
-// is only said to be there: nothing on the page tells whether the two are one (#2366 row 99).
-const COMPARED = now => `The page now has "${now}" in its place: compare the two and keep the one that is right, not both.`, BOTH = now => `The page now has "${now}" in its place, which may be another line: keep each of the two that is wanted.`, ADD_AGAIN = 'Add it again if nobody took it off on purpose.', AS_IT_IS = 'If the page is right as it is, nothing is left to do, and the same command says this again', TWO_ROWS = '- [ ] Bravo row\n- [ ] Charlie row\n';
+// What to do with a named line. One that is on the page in another state would be there twice if it was added again. Whether the line in its
+// place is that one or another, nothing on the page tells (#2366 row 99).
+const COMPARED = now => `The page now has "${now}" in its place: if the two are the same line, keep the one that is right; if both are wanted, keep both.`, ADD_AGAIN = 'Add it again if nobody took it off on purpose.', AS_IT_IS = 'If the page is right as it is, nothing is left to do, and the same command may say this again', TWO_ROWS = '- [ ] Bravo row\n- [ ] Charlie row\n';
 for (const [input, how] of Object.entries(INPUTS)) for (const [what, by, line, act, since = page => page] of [
   ['a row ticked by hand', swap('[ ] Bravo', '[x] Bravo'), '- [x] Bravo row', COMPARED('- [ ] Bravo row')],
   ['a row ticked in the edit that takes the one above it off', swap(TWO_ROWS, '- [x] Charlie row\n'), '- [x] Charlie row', COMPARED('- [ ] Charlie row')],
   ['two new rows in the place of another', swap('- [ ] Bravo row\n', '- [ ] Delta row\n- [ ] Echo row\n'), '- [ ] Delta row', ADD_AGAIN],
   ['a row taken off by hand', swap(TWO_ROWS, '- [ ] Bravo row\n'), '- [ ] Charlie row', 'Take it off again if nobody put it back on purpose.'],
-  ['a row reworded by hand', swap('Bravo row', 'Bravo row, said better'), '- [ ] Bravo row, said better', BOTH('- [ ] Bravo row')],
-  ['a row reworded by hand, and ticked since', swap('Bravo row', 'Bravo row, said better'), '- [ ] Bravo row, said better', BOTH('- [x] Bravo row'), swap('[ ] Bravo', '[x] Bravo')],
-  ['words said anew', swap('Last words.', 'Final words.'), 'Final words.', BOTH('Last words.')],
-  ['two rows right below each other, both reworded: each is told of beside its own old words', swap(TWO_ROWS, '- [ ] Bravo row, anew\n- [ ] Charlie row, anew\n'), '- [ ] Charlie row, anew', BOTH('- [ ] Charlie row')],
+  ['a row reworded by hand', swap('Bravo row', 'Bravo row, said better'), '- [ ] Bravo row, said better', COMPARED('- [ ] Bravo row')],
+  ['a row reworded by hand, and ticked since', swap('Bravo row', 'Bravo row, said better'), '- [ ] Bravo row, said better', COMPARED('- [x] Bravo row'), swap('[ ] Bravo', '[x] Bravo')],
+  ['words said anew', swap('Last words.', 'Final words.'), 'Final words.', COMPARED('Last words.')],
+  ['two rows right below each other, both reworded: each is told of beside its own old words', swap(TWO_ROWS, '- [ ] Bravo row, anew\n- [ ] Charlie row, anew\n'), '- [ ] Charlie row, anew', COMPARED('- [ ] Charlie row')],
   ['a row taken off by hand that is back, and stands there ticked too', swap(TWO_ROWS, '- [ ] Bravo row\n'), '- [ ] Charlie row', COMPARED('- [x] Charlie row'), swap('- [ ] Charlie row\n', '- [ ] Charlie row\n- [x] Charlie row\n')],
   ['a new row', row, '- [ ] New row', ADD_AGAIN],
   ['a new row with the words of a ticked one that was there all along', swap('- [ ] Bravo row\n', '- [ ] Bravo row\n- [ ] Alpha row\n'), '- [ ] Alpha row', ADD_AGAIN],

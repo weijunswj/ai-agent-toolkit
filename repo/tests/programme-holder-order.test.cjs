@@ -125,16 +125,19 @@ test('a refused write stops the order there, and a later run continues from it',
   assert.deepEqual(rerun.report.results.map(entry => entry.outcome), ['DONE_EARLIER', 'REFUSED']);
 });
 
-test('a refused row write names the line that may be lost in full, however long it is', t => {
-  const f = setup(t), order = f.order({ ops: [{ command: 'row-write', issue: 423, tick: ['Alpha row'] }] });
+// The row is ticked, so the write is done: the order goes on, and the line is named to whoever ran it. The log keeps the start of it.
+test('a row write that is done but may lack an earlier edit names that line in full, however long it is, and does not stop the order', t => {
+  const f = setup(t), order = f.order({ ops: [{ command: 'row-write', issue: 423, tick: ['Alpha row'] }, { command: 'ack', finding: ADDED, next: 'Confirm #423 today.' }] });
   const [open, ticked] = [' ', 'x'].map(box => `## DONE WHEN\n\n- [${box}] Alpha row\n`), long = `A note ${'with many words '.repeat(40)}and an end.`;
   // Somebody ticked the row too, right before a command that was cut off wrote over the note after it.
   const pages = [open, ticked, `${ticked}\n${long}\n`, ticked], issue = f.github.issues.get(423);
   issue.body = ticked;
   issue.edits = pages.map((diff, at) => ({ id: `edit-${at}`, editedAt: new Date(NOW - 3600000 + at * 1000).toISOString(), diff })).reverse();
-  const [result] = f.run(order).report.results;
-  assert.equal(result.code, 'BODY_MOVED');
+  const { outcome, results: [result, next] } = f.run(order).report;
+  assert.deepEqual([outcome, result.outcome, next.outcome], ['DONE', 'WARNED', 'WRITTEN']);
   assert.ok(result.detail.includes(`"${long}"`), result.detail);
+  const [{ done, results: [logged] }] = f.parentDoc().private.holder_orders;
+  assert.deepEqual([done, logged.outcome, logged.detail], [[0, 1], 'WARNED', result.detail.slice(0, 300)]);
   assert.equal(issue.body, ticked);
 });
 
