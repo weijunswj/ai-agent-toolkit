@@ -97,11 +97,15 @@ const decisions = (issue, comments, options) => entriesOf(issue, comments, optio
 // request, as OWNER-DECISION NEEDED), a question, a topic that asks or leads in ("Proposed record:"), and what stands in a quote,
 // a table, a code block or a hidden comment.
 const OWNER_KINDS = '(?:OWNER-DECISION|SCOPE-CONFIRMED)';
-const NO_TOPIC = /^(?:[>|]|```|~~~|<!--)|[:?][*_`]*$/;
-// Whether a record's line asks: a question mark outside double quotes, since a record may quote the question it answers, or
-// quoted questions with no word before the first or behind the last (`said`: what stands behind the kind).
-const QUOTED_QUESTION = '(?:"[^"]*\\?[^"]*"|\u201c[^\u201d]*\\?[^\u201d]*\u201d)', QUESTIONS = new RegExp(`${QUOTED_QUESTION}(?:.*${QUOTED_QUESTION})?`);
-const asks = (line, said) => line.includes('?') && (line.replace(/"[^"]*"|\u201c[^\u201d]*\u201d/g, '').includes('?') || !/[\p{L}\p{N}]/u.test(said.replace(QUESTIONS, '')));
+const NO_TOPIC = /^(?:[<>|]|```|~~~)|<!--|[:?][*_`]*$/;
+// Whether a record's line asks (`said`: what stands behind its stop): any question mark does, but for a question in closed double
+// quotes with a word before the first of them or behind the last, since a record may quote the question it answers.
+const QUOTE = /"[^"]*"|\u201c[^\u201d]*\u201d/g;
+function asks(line, said) {
+  if (!line.includes('?')) return false;
+  const rest = said.replace(QUOTE, quote => (quote.includes('?') ? '\0' : quote));
+  return line.slice(0, line.length - said.length).includes('?') || rest.includes('?') || !/[\p{L}\p{N}]/u.test(rest.replace(/\0(?:.*\0)?/, ''));
+}
 const seriesOf = (issue, prefix) => [...new Set([prefix, String(prefix || '').replace(/\d+(?=\D*$)/, () => String(issue))])].filter(Boolean);
 function ownerRecords(issue, comments, { prefix = null, ...options } = {}) {
   const series = seriesOf(issue, prefix);
@@ -109,7 +113,7 @@ function ownerRecords(issue, comments, { prefix = null, ...options } = {}) {
   const own = new RegExp(`^[*_#\`\\s]*(?:SUPERSEDES=\\S+ )*((?:${series.map(escapeRegExp).join('|')})\\d+)[*_\`]*(?: SUPERSEDES=\\S+)* (?:\\(${OWNER_KINDS}(?:, [^()]*)?\\)|${OWNER_KINDS})[*_\`]*(?: SUPERSEDES=[\\w.-]*\\w[*_\`]*)*(?:$|[:.][*_\`]*(?:\\s(.*))?$)`);
   // Every record of the programme named as replaced, a task's own among them: it may be replaced on the parent.
   const replaced = new RegExp(`SUPERSEDES=(${escapeRegExp(prefix).replace(/\d+(?=\D*$)/, '\\d+')}\\d+)`, 'g');
-  const first = text => String(text || '').split('\n').map(line => line.trim()).find(Boolean) || '';
+  const first = text => (String(text || '').split('\n').find(line => line.trim()) || '').replace(/^(?: {4}| *\t).*/, '').trim();
   return entriesOf(issue, comments, { prefix, ...options }).flatMap(({ comment, entry }) => {
     const under = entry.tag ? null : underTopic(entry.text, { spaced: true });
     const line = [first(entry.text), under && !NO_TOPIC.test(under.topic) ? first(under.text) : ''].map(text => own.exec(text)).find(found => found && !asks(found[0], found[2] ?? ''));

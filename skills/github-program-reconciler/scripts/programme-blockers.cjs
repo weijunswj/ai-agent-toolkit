@@ -226,6 +226,7 @@ class BlockerFacts {
   constructor({ request, repository, prefix, history, readComments, issues = new Map(), comments = new Map(), version = null, stops = new Set(), pageRows }) {
     Object.assign(this, { request, repository, prefix, history, readComments, seenIssues: issues, seenComments: comments, versionOf: version, stops, pageRows });
     this.cache = new Map();
+    this.parsed = new Map();
   }
 
   once(key, read) {
@@ -299,7 +300,8 @@ class BlockerFacts {
   said(n, wanted) {
     let read = this.seenComments.get(n);
     try { read ||= this.readComments(n); } catch (error) { if (this.stops.has(error.code) || this.get(`issues/${n}`) !== null) throw error; return undefined; }
-    return this.history.ownerRecords(n, read, { repo: this.repository, prefix: this.prefix }).filter(({ entry }) => wanted(entry)).sort((a, b) => Date.parse(b.entry.created_at) - Date.parse(a.entry.created_at));
+    if (this.parsed.get(n)?.read !== read) this.parsed.set(n, { read, records: this.history.ownerRecords(n, read, { repo: this.repository, prefix: this.prefix }) });
+    return this.parsed.get(n).records.filter(({ entry }) => wanted(entry)).sort((a, b) => Date.parse(b.entry.created_at) - Date.parse(a.entry.created_at));
   }
 
   // The newest of them by an account that can write here, or null; undefined as above.
@@ -314,9 +316,10 @@ class BlockerFacts {
   hasRecord(n, wanted) { const found = this.newest(n, wanted); return found === undefined ? null : found !== null; }
 
   // Whether issue n has an owner record made that day or later; with `naming`, one that names that task (`#<n>`); with
-  // `record`, that very one, not replaced (`issues`).
-  ownerSince(n, day, naming = null, record = null, issues = []) {
-    return this.once(`owner ${n} ${day} ${naming} ${record} ${issues}`, () => { const found = this.hasRecord(n, since(day, naming, record)); return found && record ? !this.replaced(record, issues) : found; });
+  // `record`, that very one; with `issues`, one that is not replaced (`replaced`).
+  ownerSince(n, day, naming = null, record = null, issues = null) {
+    const wanted = since(day, naming, record);
+    return this.once(`owner ${n} ${day} ${naming} ${record} ${issues}`, () => this.hasRecord(n, entry => wanted(entry) && !(issues && this.replaced(entry.record, issues))));
   }
 
   // Whether the owner record `record` stands on one of `issues` and names every task in `named`: false too once another
@@ -332,16 +335,16 @@ class BlockerFacts {
     return [...new Set([...issues, ...naming])].some(n => this.hasRecord(n, entry => entry.supersedes.includes(record) && Date.parse(entry.created_at) > after));
   }
 
-  // Whether the owner decision an answer given at `at` rests on still stands: a record that ownerSince could find then is there,
-  // and `record` is not replaced (`issues`). An answer that names none may rest on any of those records, so it
-  // stands until one of them is replaced after it was given.
+  // Whether the owner decision an answer given at `at` rests on still stands: a record that ownerSince could find then is there
+  // and not replaced. An answer that names none may rest on any of those, so it ends too once one of them is replaced after it.
   stillDecided(n, day, naming, at, issues, record = null) {
-    return this.once(`still ${n} ${day} ${naming} ${at} ${issues} ${record}`, () => {
-      const then = Date.parse(at), wanted = entry => since(day, naming, record)(entry) && Date.parse(entry.created_at) <= then;
-      if (!this.hasRecord(n, wanted)) return false;
-      return record ? !this.replaced(record, issues) : !this.said(n, wanted).some(({ entry }) => this.replaced(entry.record, issues, then));
-    });
+    const then = Date.parse(at), wanted = entry => since(day, naming, record)(entry) && Date.parse(entry.created_at) <= then;
+    return this.once(`still ${n} ${day} ${naming} ${at} ${issues} ${record}`, () => this.hasRecord(n, entry => wanted(entry) && !this.replaced(entry.record, issues)) === true
+      && !this.said(n, wanted).some(({ entry }) => this.replaced(entry.record, issues, then)));
   }
+
+  // Whether one of `records` was replaced after `at`.
+  replacedSince(records, issues, at) { return this.once(`since ${records} ${issues} ${at}`, () => records.some(record => this.replaced(record, issues, Date.parse(at)))); }
 }
 
 // Why `reason` does not show that the owner keeps the task of this ready close open, or null when it does (#1808 row
@@ -361,7 +364,7 @@ function keptOpenProblem(entry, reason, parentIssue, ownerSince, record = null) 
   const found = ownerSince(wait.target, wait.after, naming, record, [entry.issue, parentIssue]);
   if (found === undefined) return `the records on #${wait.target} could not be read, so nothing was written: run the command again`;
   if (found === null) return `there is no #${wait.target} here`;
-  return found ? null : `#${wait.target} has no ${record ? `standing owner record ${record}` : 'owner record'} (a comment whose first line, or first under its topic, reads <record ID> OWNER-DECISION: <text>) since ${wait.after}${naming === null ? '' : ` that names #${naming}`}`;
+  return found ? null : `#${wait.target} has no owner record${record ? ` ${record}` : ''} (a comment whose first line, or first under its topic, reads <record ID> OWNER-DECISION: <text>) since ${wait.after}${naming === null ? ' that is' : ` that names #${naming} and is`} not replaced`;
 }
 
 // Why no blocker of its task holds the work `finding` ({ code, issue, diagnostics }) waits for (#1808 rows 285 and 301),

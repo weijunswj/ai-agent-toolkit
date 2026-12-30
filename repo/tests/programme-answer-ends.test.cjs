@@ -187,14 +187,14 @@ test('red-first (M3): a ready close the owner kept open comes back once that dec
 
 // The answer names one record; what happens to that one decides, whatever else was decided and wherever it was replaced (row 409).
 const KEPT = { 'the ready close': ['READY_TO_CLOSE', id => `owner #421 after 2026-12-20: ${id} keeps it open`], 'the wait on a whole task': [WHOLE, id => `${id}: the owner closes that task whole first`] };
-function kept(code, reason, { id = 'INT-TK421-77', on = 421, before = () => {} } = {}) {
+function kept(code, reason, { id = 'INT-TK421-77', on = 421, before = () => {}, named = id } = {}) {
   const fx = world();
   fx.github.issues.get(OTHER).body = page(row(1), row(2, '**PR 60 G2 L1 (wording, row):** three texts are out of date.'));
   fx.patch(doc => { doc.blockers = [`task #${OTHER}: first that one`]; });
   seenToo.splice(0, seenToo.length, seeing('READY_TO_CLOSE'));
   say(fx, `Order of work\n---\n${id} (OWNER-DECISION)\n\n#${OTHER} closes whole first, and #${TASK} stays open.`, on);
   before(fx); fx.look();
-  fx.answer = () => dispose(fx, code, reason(id));
+  fx.answer = () => dispose(fx, code, reason(named));
   return fx;
 }
 const instead = (id, old) => `Order of work\n---\n${id} (OWNER-DECISION) SUPERSEDES=${old}\n\n#${OTHER} and #${TASK} go as they come.`;
@@ -204,12 +204,31 @@ for (const [what, [code, reason]] of Object.entries(KEPT)) test(`red-first (row 
   assert.equal(back(kept(code, reason, { before: later }), fx => say(fx, instead('INT-TK421-80', 'INT-TK421-77'), 421)), true, 'beside a newer record that nobody replaced');
   assert.equal(back(kept(code, reason, { before: later }), fx => say(fx, instead('INT-TK421-80', 'INT-TK421-79'), 421)), false, 'only the newer one, which it does not name');
   assert.equal(back(kept(code, reason), fx => say(fx, instead(`INT-TK${OTHER}-2`, 'INT-TK421-77'), OTHER)), true, 'on another task');
+  const both = 'INT-TK421-77 and INT-TK421-79';
+  assert.equal(back(kept(code, reason, { before: later, named: both }), fx => say(fx, instead('INT-TK421-80', 'INT-TK421-79'), 421)), true, 'the second of two it names');
+  assert.equal(back(kept(code, reason, { before: fx => { later(fx); say(fx, instead('INT-TK421-80', 'INT-TK421-79'), 421); }, named: both }), () => {}), false, 'the second one, replaced before the answer');
+  const unread = kept(code, reason, { before: fx => say(fx, instead(`INT-TK${OTHER}-2`, 'INT-TK421-77'), OTHER) });
+  unread.answer(); unread.look();
+  assert.ok(unread.open(code), 'replaced before the answer on a task that only a pass reads');
   if (code !== WHOLE) return;
   assert.equal(back(kept(code, reason, { id: `INT-TK${TASK}-4`, on: TASK }), fx => say(fx, instead('INT-TK421-80', `INT-TK${TASK}-4`), 421)), true, 'the task\'s own record, on the programme');
 });
 test('red-first (row 409): a ready close is not kept open by a record that was replaced before', () => {
   const fx = kept(...KEPT['the ready close'], { before: made => { say(made, instead('INT-TK421-80', 'INT-TK421-77'), 421); } });
-  assert.throws(fx.answer, error => error.code === 'FINDING_REASON_UNCHECKED' && /no standing owner record INT-TK421-77/.test(error.message));
+  assert.throws(fx.answer, error => error.code === 'FINDING_REASON_UNCHECKED' && /no owner record INT-TK421-77 .* is not replaced/.test(error.message));
+});
+
+test('(row 409) a ready close answered without naming a record comes back with a replacement made after the answer, not before', () => {
+  const again = fx => say(fx, `Order of work\n---\nINT-TK421-78 (OWNER-DECISION) SUPERSEDES=INT-TK421-77\n\n#${TASK} stays open for longer.`, 421);
+  const fx = kept(...KEPT['the ready close'], { before: again, named: 'the owner' });
+  fx.answer();
+  for (const day of [1, 2, 3]) { fx.look(DAY); assert.equal(fx.open('READY_TO_CLOSE'), null, `day ${day}`); }
+  say(fx, instead('INT-TK421-80', 'INT-TK421-78'), 421); fx.look();
+  assert.ok(fx.open('READY_TO_CLOSE'), 'replaced since');
+});
+test('red-first (row 409): a ready close is not kept open by a decision that no longer stands, named or not', () => {
+  const over = fx => say(fx, 'Order of work\n---\nINT-TK421-80 (OWNER-DECISION) SUPERSEDES=INT-TK421-77\n\nAll go as they come.', 421);
+  assert.throws(kept(...KEPT['the ready close'], { before: over, named: 'the owner' }).answer, error => error.code === 'FINDING_REASON_UNCHECKED' && /and is not replaced/.test(error.message));
 });
 
 test('an idle task that WAIT_AGED names the next day is not named twice', () => {

@@ -254,7 +254,7 @@ const TABLE = {
     ['what no ID says', () => words(`PR #60\n\nRows #${TASK}: 1`), 'it has no record ID of the series that counts here, `INT-TK421-<number>` (a tag on its first line, `---` under it, then the ID and the text)'],
     ['what another series says', () => words('INT-TK30-4: PR #60\n\nRows: 1'), 'it holds only a record ID of another series, and only `INT-TK421-<number>` counts here'],
     ['what an ID in the tag line says', () => words('INT-TK421-7 ROWS RECORD\n---\nPR #60\n\nRows: 1'), 'its record ID stands in the tag line above the `---`, where none is read: it belongs in the text under it'],
-    ['an owner record of another task\'s series, for a close kept open', () => keptOpen(31, 'INT-TK30-2 OWNER-DECISION: keep it open'), '#31 has no owner record (a comment whose first line, or first under its topic, reads <record ID> OWNER-DECISION: <text>) since 2026-12-20'],
+    ['an owner record of another task\'s series, for a close kept open', () => keptOpen(31, 'INT-TK30-2 OWNER-DECISION: keep it open'), '#31 has no owner record (a comment whose first line, or first under its topic, reads <record ID> OWNER-DECISION: <text>) since 2026-12-20 that is not replaced'],
     ['one of the task\'s own series', () => keptOpen(31, 'INT-TK31-2 OWNER-DECISION: keep it open'), 'taken'],
     ['one of the counted series', () => keptOpen(31, 'INT-TK421-2 OWNER-DECISION: keep it open'), 'taken'],
   ],
