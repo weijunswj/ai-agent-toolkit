@@ -121,7 +121,7 @@ class OpenPrReads {
   }
 
   // When GitHub last saw pull request `number` of the open list change, for one whose push nobody read.
-  #seenAt(number) { const listed = this.#listed.get(number); return listed?.updated_at ?? listed?.created_at ?? null; }
+  #seenAt(number) { const listed = this.#open.get(number); return listed?.updated_at ?? listed?.created_at ?? null; }
 
   #checks(raw) {
     const { state, pending, reason } = this.#evaluate(raw);

@@ -1,11 +1,9 @@
 'use strict';
 
 // The write of a start that takes a lane (#1808 row 458): one commit on the store's branch, made only from the very commit its lanes
-// were judged on, so of two starts at the same moment one is saved and the other is judged again with it in the picture. The failure
-// it prevents: each start wrote its own task's file, so two that had both judged the one free lane, a minute before, both took it.
-// It is the store's own whole-branch check (programme-state.cjs StateBatch, commitBatch): nothing is locked, and a start that stops
-// halfway leaves nothing. Any commit to the store makes the save fail, a journal's too, so it is tried TRIES times, and what it was
-// judged on is read again only where a task's or the parent's file changed.
+// were judged on (programme-state.cjs StateBatch, commitBatch), so nothing is locked. The failure it prevents: two starts had both
+// judged the one free lane, each wrote its own task's file, and both took it. Any commit to the store makes the save fail, a journal's
+// too, so it is tried TRIES times, and judged on a new read only where a task's or the parent's file changed.
 
 const { StateBatch, ProgrammeError, canonicalText } = require('./programme-state.cjs');
 
@@ -21,7 +19,10 @@ class StartWrite {
   // As StateStore.mutate, for the document of the task the start is for.
   save(issue, { writer, change, create = null }) {
     const store = this.#store, batch = new StateBatch(store, this.#since(this.#judged), this.#parent);
-    const again = (doc, how) => { this.#judge(batch.parent(), batch.snapshot); return change(doc, how); };
+    const again = (doc, how) => {
+      this.#judge(batch.parent(), batch.snapshot);
+      return change(doc, how);
+    };
     const staged = batch.mutate('child', issue, { writer, create, change: again });
     if (staged.outcome === 'NOOP') return staged;
     for (let left = TRIES - 1; ; left -= 1) {

@@ -60,9 +60,10 @@ test('red-first: a save starts gh a few times, not once per read', () => {
     update: [8, ['update', ...on, '--patch', fx.patch(PATCH)]],
     'a ticked row': [5, ['row-write', ...on, '--tick', 'First row']],
     'a new build': [15, ['assign', ...on, '--assignment', 'g1-424-a', '--role', 'G1']],
-    'a recorded return': [8, ['return', ...on, '--record', 'r1', '--assignment', 'g1-424-a', '--at-head', 'a'.repeat(40)]],
+    'a build that takes over its lane': [13, ['assign', ...on, '--assignment', 'g1-424-b', '--role', 'G1', '--supersede', '--reason', 'its chat was lost']],
+    'a recorded return': [8, ['return', ...on, '--record', 'r1', '--assignment', 'g1-424-b', '--at-head', 'a'.repeat(40)]],
     'an answered return': [10, ['return', ...on, '--consume', 'r1', '--verdict', 'REOPEN', '--reason', 'fix it']],
-    'a closed gate chat': [6, ['gate-session', ...on, '--assignment', 'g1-424-a', '--closed']],
+    'a closed gate chat': [6, ['gate-session', ...on, '--assignment', 'g1-424-b', '--closed']],
   };
   for (const [name, [starts, argv]] of Object.entries(most)) {
     const seen = timed(fx);

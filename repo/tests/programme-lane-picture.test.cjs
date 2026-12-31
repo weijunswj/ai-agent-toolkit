@@ -80,6 +80,8 @@ const ROWS = {
     'another task\'s closed, the open one\'s fix round came back': [() => world(1, fixedAgain(C, 160), fixedAgain(A, 140), gone(160)), anyPlan, 'LANE_CAP'],
     'whose head it is cannot be read': [() => world(1, fixedAgain(A, 140), gone(140), noneListed), plan(B, PR), 'LANE_CAP'],
     'finished, then a draft, and nothing else open': [() => world(1, finished(A, 140), now(140, { draft: true })), plan(B, PR), 'starts'],
+    'a build came back on a draft that no pass has listed, and nothing else is open': [() => world(1, w => w.built(A, 140, { seen: false }), now(140, { draft: true })), anyPlan, 'LANE_CAP'],
+    'the same seven hours later': [() => world(1, w => w.built(A, 140, { seen: false }), now(140, { draft: true }), w => { w.github.prs.get(140).updated_at = w.now(); }, later(7)), anyPlan, 'starts'],
     'both finished ones are drafts now': [() => world(1, finished(A, 140), finished(D, 180), ...[140, 180].map(number => now(number, { draft: true }))), plan(B, PR), 'starts'],
     'one a draft, one finished': [() => world(1, finished(A, 140), finished(D, 180), now(140, { draft: true })), plan(B, PR), 'LANE_CAP'],
     'a draft at the last pass, ready again': [() => world(1, finished(A, 140), read(A, 140, { draft: true }), now(140, {})), plan(B, PR), 'LANE_CAP'],

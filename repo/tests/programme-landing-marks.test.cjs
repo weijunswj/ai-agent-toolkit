@@ -12,25 +12,9 @@ const cli = require('../../skills/github-program-reconciler/scripts/programme.cj
 const state = require('../../skills/github-program-reconciler/scripts/programme-state.cjs');
 const train = require('../scripts/toolkit-merge-train.cjs');
 const { bumpLanding } = require('../scripts/bump-version.cjs');
-const { LaneWorld, head, since } = require('./support/lane-world.cjs');
+const { TASKS: [A, B, C, D, E], MINUTE, HOUR, head, world, finished, update, pushed, later, setAside, asks, step, started, plan, inTurn, folder, marks, rewrite, during, ofParent, cutOff } = require('./support/lane-steps.cjs');
 const { fixture } = require('./support/merge-train-fixture.cjs');
 
-const [A, B, C, D, E] = [250, 260, 270, 280, 290];
-const MINUTE = 60000, HOUR = 60 * MINUTE;
-const finished = (issue, number, facts = {}) => w => { w.built(issue, number); w.passed(issue, number); w.pass(issue, number, [], new Map([[number, facts]])); };
-const world = (live, ...all) => { const w = new LaneWorld({ tasks: [A, B, C, D, E] }); for (const step of all) step(w); w.lanes(live); return w; };
-const asks = (w, ...prs) => cli.landingLane('.', prs, w.deps());
-const step = (w, ...prs) => { const said = asks(w, ...prs); return said?.refuse ? 'waits' : said?.note ? `goes on and says: ${said.note}` : 'goes on'; };
-const started = ({ error, result }) => (error ? error.code : result.lane_note ? `starts and says: ${result.lane_note}` : 'starts');
-const plan = (w, issue = B, id = 'g0-new') => started(w.start(issue, 'G0', id));
-const pushed = (issue, number, turn = 2, checks = 'RUNNING') => w => { w.pr(number, issue === null ? [] : [issue], turn); since(w.github, head(number), head(number, turn)); w.onGitHub(number, { checks, since: w.now() }); };
-const later = (w, ms) => { w.github.clock += ms; };
-const folder = w => path.join(w.lanesDir, 'merge-train', 'landing-steps');
-const marks = w => { try { return fs.readdirSync(folder(w)).filter(name => name.endsWith('.json')).map(name => path.join(folder(w), name)); } catch { return []; } };
-// Runs `act` once, when a request `at` matches goes out.
-const during = (w, at, act) => { const seen = {}; let done = false; w.github.intercept(call => { if (!done && at(call)) { done = true; seen.said = act(); } return undefined; }); return seen; };
-// A mark's file as something else wrote it, dated by the test's clock.
-const rewrite = (w, file, text) => { fs.writeFileSync(file, text); const at = new Date(w.github.clock); fs.utimesSync(file, at, at); };
 const two = [finished(A, 140), finished(B, 150)];
 
 test('red-first: a landing step let through, then a start before its push: the start waits, in words that name the landing and its end', () => {
@@ -54,7 +38,7 @@ test('red-first: two landing steps, nothing pushed between them: the second wait
 
 test('red-first: two landing steps in the same moment: only the later one waits', () => {
   const w = world(1, ...two);
-  const other = during(w, call => /parent-421/.test(call.path), () => { later(w, 1000); return step(w, 150); });
+  const other = during(w, ofParent, () => { later(1000)(w); return step(w, 150); });
   assert.deepEqual([step(w, 140), other.said], ['goes on', 'waits']);
 });
 
@@ -71,21 +55,21 @@ test('red-first: a landing step while a start reads GitHub: the start sees it be
 // [how the board stands, what happened after the step of PR #140 was let through, the plan's answer]
 const ENDS = {
   'pushed to, its checks run: they hold the lane': [pushed(A, 140), 'LANE_CAP'],
-  'pushed to and its checks done, seven hours ago': [w => { pushed(A, 140, 2, 'GREEN')(w); w.onGitHub(140, { checks: 'GREEN', owner: true }); later(w, 7 * HOUR); }, 'starts'],
-  'pushed to and only the owner\'s OK left': [w => { pushed(A, 140, 2, 'GREEN')(w); w.onGitHub(140, { checks: 'GREEN', owner: true }); }, 'starts'],
+  'pushed to and its checks done, seven hours ago': [w => { pushed(A, 140, { checks: 'GREEN' })(w); w.onGitHub(140, { checks: 'GREEN', owner: true }); later(7 * HOUR)(w); }, 'starts'],
+  'pushed to and only the owner\'s OK left': [w => { pushed(A, 140, { checks: 'GREEN' })(w); w.onGitHub(140, { checks: 'GREEN', owner: true }); }, 'starts'],
   'merged': [w => w.merged(140), 'starts'],
   'closed': [w => { w.github.prs.get(140).state = 'CLOSED'; }, 'starts'],
-  'its command stopped, 29 minutes ago': [w => later(w, 27 * MINUTE), 'LANE_CAP'],
-  'its command stopped, over 30 minutes ago': [w => later(w, 31 * MINUTE), 'starts'],
-  'this computer\'s clock went back an hour': [w => later(w, -61 * MINUTE), 'starts'],
-  'this computer\'s clock went back five minutes': [w => later(w, -5 * MINUTE), 'LANE_CAP'],
+  'its command stopped, 29 minutes ago': [w => later(27 * MINUTE)(w), 'LANE_CAP'],
+  'its command stopped, over 30 minutes ago': [w => later(31 * MINUTE)(w), 'starts'],
+  'this computer\'s clock went back an hour': [w => later(-61 * MINUTE)(w), 'starts'],
+  'this computer\'s clock went back five minutes': [w => later(-5 * MINUTE)(w), 'LANE_CAP'],
   'GitHub cannot be read': [w => w.unread(), 'LANE_CAP'],
 };
 for (const [name, [after, answer]] of Object.entries(ENDS)) test(`a landing step was let through, then ${name}: a plan ${answer === 'starts' ? 'starts' : 'waits'}`, () => {
   const w = world(1, finished(A, 140, { owner: true }));
   assert.equal(step(w, 140), 'goes on');
   after(w);
-  assert.equal(plan(w), answer);
+  assert.equal(plan(w, B), answer);
 });
 
 test('one landing is one lane: steps of the same pull request, and a train beside one of its members', () => {
@@ -108,17 +92,18 @@ test('a mark that cannot be written or read never stops a landing nor makes a st
   const w = world(1, ...two);
   fs.mkdirSync(path.dirname(folder(w)), { recursive: true });
   fs.writeFileSync(folder(w), 'a file where the folder should be');
-  assert.match(step(w, 140), /^goes on and says: This step could not be noted on this computer/);
+  assert.match(step(w, 140), /^goes on and says: 1 note .* This step could not be noted on this computer/);
   assert.match(plan(w, C), /^starts and says: 1 note of landing steps on this computer could not be read/);
   const cut = world(1, ...two);
   assert.equal(step(cut, 140), 'goes on');
   rewrite(cut, marks(cut)[0], '{ "key"');
-  assert.match(plan(cut, C), /could not be read/);
+  assert.match(step(cut, 150), /^goes on and says: 1 note of landing steps on this computer could not be read/);
+  assert.match(plan(cut, C), /^LANE_CAP/, 'the step just let through counts all the same');
 });
 
 // A step cut off while it was judged: its request to GitHub never came back and the command was stopped there.
 for (const [minutes, answer] of [[1, 'LANE_CAP'], [5, 'LANE_CAP'], [7, 'starts'], [31, 'starts']]) test(`a landing step stopped while it was judged, then a plan ${minutes} minutes later: ${answer === 'starts' ? 'it starts' : 'it waits'}, and the step run again goes on`, () => {
-  const cut = w => { during(w, call => /parent-421/.test(call.path), () => { throw new TypeError('stopped'); }); assert.throws(() => asks(w, 140), /stopped/); later(w, minutes * MINUTE); };
+  const cut = w => { cutOff(140)(w); later(minutes * MINUTE)(w); };
   const w = world(1, ...two); cut(w);
   assert.equal(plan(w, C), answer);
   const again = world(1, ...two); cut(again);
@@ -166,15 +151,12 @@ test('a look leaves no mark, and another repository\'s mark counts nothing here'
 });
 
 // A pull request without a task (a dependency update) that is finished: it has no queue number, so its place is its mark's.
-const update = (number = 77, facts = {}) => w => { w.pr(number, []); w.onGitHub(number, facts); };
 const busy = w => w.gate(D, 'G0', 'g0-d');
-// New work in its turn, with no order of the owner's, which would pass a lane that is kept.
-const inTurn = (w, issue = A, queue = []) => w.start(issue, 'G0', `g0-${issue}`, { queue });
 const after140 = ['--queue-full', `${A}=pr #140`];
 const freed = w => w.ok(`interrupt --issue ${D} --reason ended`);
 
 test('red-first: a finished pull request without a task waits for a lane, one frees: new work leaves it to it', () => {
-  const w = world(1, update(), busy);
+  const w = world(1, update(77), busy);
   assert.match(asks(w, 77).refuse, /When a lane frees, it goes to this landing first, PR #77 \(no task, so after the numbered landings; it waits since \d\d:\d\d UTC, until it lands, closes, is a draft or is set aside, or a day after its step last ran\)\./);
   freed(w);
   const { error } = inTurn(w);
@@ -184,7 +166,7 @@ test('red-first: a finished pull request without a task waits for a lane, one fr
 });
 
 test('the line: the numbered landings, then the one without a task, then new work', () => {
-  const w = world(1, finished(A, 140, { behind: true }), update(), busy);
+  const w = world(1, finished(A, 140, { behind: true }), update(77), busy);
   for (const number of [77, 140]) assert.match(asks(w, number).refuse, /When a lane frees, it goes to (?:this landing first, |the landing of )PR #140 of #250/, `#${number}`);
   freed(w);
   assert.match(inTurn(w, B, after140).error.message, /PR #140 of #250.*, then PR #77 \(no task/);
@@ -194,24 +176,23 @@ test('the line: the numbered landings, then the one without a task, then new wor
   assert.equal(started(inTurn(w, B, after140)), 'starts', 'and the third is free');
 });
 
-const setAside = (w, number) => w.store.mutate('parent', 421, { writer: { session: 'controller-1', prefix: 'INT-TK421-' }, change: doc => ({ ...doc, attention: [...(doc.attention || []), { id: state.findingId('reconcile', 'LAND_DUE', number, head(number)), source: 'reconcile', code: 'LAND_DUE', issue: number, head: head(number), state: 'disposed', first_seen: w.now(), changed_at: w.now() }] }) });
 // [what became of #77 after its step was refused and the lane freed, the plan's answer]
 const PLACE = {
   'nothing': [() => {}, 'LANE_CAP'],
   'merged': [w => { w.github.prs.get(77).state = 'MERGED'; }, 'starts'],
   'closed': [w => { w.github.prs.get(77).state = 'CLOSED'; }, 'starts'],
   'a draft now, and nothing else open': [w => w.onGitHub(77, { draft: true }), 'starts'],
-  'nobody asked again for a day': [w => later(w, 25 * HOUR), 'starts'],
-  'asked again within the day': [w => { later(w, 20 * HOUR); w.lanes(9); w.gate(D, 'G0', 'g0-d2'); w.lanes(1); step(w, 77); freed(w); later(w, 20 * HOUR); }, 'LANE_CAP'],
-  'asked again and cut off': [w => { during(w, call => /parent-421/.test(call.path), () => { throw new TypeError('stopped'); }); assert.throws(() => asks(w, 77), /stopped/); later(w, 31 * MINUTE); }, 'LANE_CAP'],
-  'held on purpose at its head': [w => setAside(w, 77), 'starts'],
-  'held on purpose, then pushed to': [w => { setAside(w, 77); w.pr(77, [], 2); }, 'LANE_CAP'],
+  'nobody asked again for a day': [w => later(25 * HOUR)(w), 'starts'],
+  'asked again within the day': [w => { later(20 * HOUR)(w); w.lanes(9); w.gate(D, 'G0', 'g0-d2'); w.lanes(1); step(w, 77); freed(w); later(20 * HOUR)(w); }, 'LANE_CAP'],
+  'asked again and cut off': [w => { cutOff(77)(w); later(31 * MINUTE)(w); }, 'LANE_CAP'],
+  'held on purpose at its head': [w => setAside(77)(w), 'starts'],
+  'held on purpose, then pushed to': [w => { setAside(77)(w); w.pr(77, [], 2); }, 'LANE_CAP'],
   'a task took it over, whose build holds one of two lanes': [w => { w.lanes(9); w.built(E, 77); w.lanes(2); }, 'starts'],
   'another lane is free': [w => w.lanes(2), 'starts'],
   'GitHub cannot be read': [w => w.unread(), 'LANE_CAP'],
 };
 for (const [name, [after, answer]] of Object.entries(PLACE)) test(`a pull request without a task waits, then ${name}: a plan ${answer === 'starts' ? 'starts' : 'leaves it the lane'}`, () => {
-  const w = world(1, update(), busy);
+  const w = world(1, update(77), busy);
   assert.equal(step(w, 77), 'waits');
   freed(w);
   after(w);
