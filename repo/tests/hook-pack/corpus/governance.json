@@ -7165,7 +7165,8 @@
         "context_contains": [
           "Ready for the next gate (1):",
           "- PR #5 (#7) is ready for review at ccccccc; its review has not started",
-          "--controller --session <your writer name>`. 2) Assign its review:",
+          "--at-head <full head SHA> --controller --session <your writer name>`; where that is refused,",
+          "leave this step out. 2) Assign its review:",
           "--host claude-code --host-session <its session_id>"
         ],
         "context_excludes": [
