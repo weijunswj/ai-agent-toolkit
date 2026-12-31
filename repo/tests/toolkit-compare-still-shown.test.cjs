@@ -22,7 +22,7 @@ const STILL_SHOWN = [
   ['a second fault beside a meant one', change(`${LOUD} || /wrap 'S/.test(text)`, { [TABLE]: table({ meant: [{ texts: ['loud X'], where: ['check: shell'], why }] }) }), 1, /meant, [1-9]\d* settled[^]*LOST \d+ with wrap/],
   ['a table whose meant entries cannot be read', { now: { [TABLE]: table().replace(/meant: .*/, 'meant: 1 };') } }, 2, /is not iterable/],
   // Tables: every file of the folder is compared.
-  ['a fault behind a second table', change(LOUD, { [TABLE]: table({ ask: "text => 'r'" }), [OTHER_TABLE]: table().replace('made-up', 'second') }), 1, /second: main[^]*LOST \d+ with loud/],
+  ['a fault behind a second table', change(LOUD, { [TABLE]: table({ ask: "text => 'r'" }), [OTHER_TABLE]: table({ name: 'second', check: 'second check' }) }), 1, /second: main[^]*LOST \d+ with loud \(second check: shell\)/],
   ['a second table that is broken', { now: { [OTHER_TABLE]: 'module.exports = {' } }, 2, /second\.cjs is no table/],
   ['a second table that names nothing', { now: { [OTHER_TABLE]: 'module.exports = {};' } }, 2, /Not compared/],
   ['a table without a reader', { now: { [TABLE]: table().replace(/readers: \[.*\], meant/, 'readers: [], meant') } }, 2, /has no reader/],
@@ -43,7 +43,7 @@ const STILL_SHOWN = [
   ['one text lost in two settings', change(LOUD, { [TABLE]: table(SCREENS) }), 1, /LOST \d+ with loud \(check: shell, check: tab\)/],
   // Workers: one that stops, hangs or breaks later is no answer.
   ['a reader that never ends', change('(() => { for (;;); })()'), 2, /time ran out after 0\.05 minutes/, '--minutes', '0.05'],
-  ['a reader that leaves', change('process.exit(0)'), 2, /a worker of the check ended early/],
+  ['a reader that leaves', change('process.exit(0)'), 2, /a worker ended early at check/],
   ['a reader that breaks after its answer', change("setTimeout(() => { throw new Error('late'); })"), 2, /late/],
   ['a reader whose answer is a promise', { now: { [READER]: "module.exports = async () => 'r';" } }, 2, /of this checkout gave no answer/],
 ];
