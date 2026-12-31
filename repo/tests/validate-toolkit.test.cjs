@@ -385,7 +385,7 @@ function parseValidationWorkflowSteps(source, jobName = 'validate') {
   return { steps, errors: [] };
 }
 
-// The gate of Validate checks out the event's full history before its validation floor. Every other job of a
+// The gate of Validate checks out the event's full history before its validation floor, and so does compare-checks. Every other job of a
 // validation workflow (Validate: the route job, clock-ahead and hook-pack jobs, the issue-closure check and the
 // validate job; Toolkit Tests: the route job, the legs, the tests-gate and the tests job) checks out only the
 // commit it runs, as it reads no history (checkout-fetch-limit.test.cjs proves that).
@@ -740,7 +740,7 @@ test('the Toolkit runs the plain-text check and the personal data guard only fro
 });
 
 const VALIDATION_WORKFLOWS = [
-  { relPath: '.github/workflows/validate.yml', required: 'validate', jobs: ['route', 'tests-clock-ahead', 'hook-pack', 'hook-pack-windows', 'issue-closure', 'gate', 'validate'] },
+  { relPath: '.github/workflows/validate.yml', required: 'validate', jobs: ['route', 'tests-clock-ahead', 'hook-pack', 'hook-pack-windows', 'issue-closure', 'compare-checks', 'gate', 'validate'] },
   { relPath: '.github/workflows/toolkit-tests.yml', required: 'tests', jobs: ['route', 'tests-linux', 'tests-windows', 'tests-gate', 'tests'] },
 ];
 
@@ -763,7 +763,7 @@ test('validation workflow checkout regressions reject missing, shallow, misplace
   // gate and the aggregate validator, and in Toolkit Tests, its route job, a leg, the tests-gate and the
   // required tests job.
   const targets = [];
-  const jobsToMutate = { validate: ['tests-clock-ahead', 'hook-pack', 'hook-pack-windows', 'issue-closure', 'gate', 'validate'], tests: ['tests-linux', 'tests-gate', 'tests'] };
+  const jobsToMutate = { validate: ['tests-clock-ahead', 'hook-pack', 'hook-pack-windows', 'issue-closure', 'compare-checks', 'gate', 'validate'], tests: ['tests-linux', 'tests-gate', 'tests'] };
   for (const { relPath, required } of VALIDATION_WORKFLOWS) {
     const full = readText(relPath);
     targets.push([`${relPath} first job`, '', full, required]);

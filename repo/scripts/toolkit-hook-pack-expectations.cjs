@@ -144,11 +144,11 @@ function expectationChanges(baseRows, headRows, registry = null) {
 const BOOKKEEPING = new Set(['status', 'known_bad_on', 'lane', 'added', 'issue']);
 
 // Each line of a pull request body: { line, text, under }. "text" is the line without its list sign and its bold marks, which
-// is what every check reads, and "under" says whether it stands under the first "Pack changes" heading, up to the next one.
+// is what every check reads, and "under" says whether it stands under the first heading of that name, up to the next one.
 const LIST_SIGN = /^(?:[-*+]|\d{1,9}[.)])[ \t]+/;
-function packLines(body) {
+function packLines(body, heading = 'Pack changes') {
   const lines = String(body || '').replace(/\r\n/g, '\n').split('\n').map(line => line.trim());
-  const start = lines.findIndex(line => /^#{1,6}\s*Pack changes$/i.test(line));
+  const start = lines.findIndex(line => /^#{1,6}/.test(line) && line.replace(/^#{1,6}\s*/, '').toLowerCase() === heading.toLowerCase());
   const next = lines.findIndex((line, at) => start !== -1 && at > start && /^#{1,6}\s/.test(line));
   const end = next === -1 ? lines.length : next;
   return lines.map((line, at) => ({ line, text: line.replace(LIST_SIGN, '').replaceAll('**', ''), under: start !== -1 && at > start && at < end }));

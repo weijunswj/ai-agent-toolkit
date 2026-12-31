@@ -479,7 +479,7 @@ test('the short jobs of the test workflows start no program, so their answer nee
   assert.deepEqual(oneCommit.map(([file, job]) => `${path.posix.basename(file)} ${job}`), [...inTests, ...inTests, 'validate.yml route', 'validate.yml tests-clock-ahead', 'validate.yml hook-pack', 'validate.yml hook-pack-windows', 'validate.yml issue-closure', 'validate.yml validate']);
   const commands = new Set(oneCommit.filter(([, job]) => !OTHERS.includes(job)).flatMap(([, , [command, ...more]]) => { assert.deepEqual(more, [], 'one command'); return command; }));
   assert.equal(commands.size, 4);
-  const passed = { TEST_LEGS: JSON.stringify(Object.fromEntries(['gate', 'issue-closure', 'tests-gate'].map(job => [job, { result: 'success' }]))) };
+  const passed = { TEST_LEGS: JSON.stringify(Object.fromEntries(['gate', 'issue-closure', 'compare-checks', 'tests-gate'].map(job => [job, { result: 'success' }]))) };
   const asked = [...commands].flatMap(command => (command.includes('ci-validate-route.cjs route ')
     ? EVENTS.map(([label, env, says]) => ({ label: `${command}, ${label}`, says, probe: ask(command, env) }))
     : [{ label: command, says: /^Every job the (?:tests|validate) job needs passed/, probe: ask(command, passed) }]));

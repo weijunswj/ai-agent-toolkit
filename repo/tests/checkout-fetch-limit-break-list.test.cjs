@@ -105,7 +105,7 @@ for (const [input, job] of [
 });
 
 test('a required job with one commit says every job passed | not where one failed, was cancelled, is missing or cannot be read', () => {
-  const legs = changed => JSON.stringify({ route: { result: 'success' }, gate: { result: 'success' }, 'issue-closure': { result: 'success' }, 'tests-gate': { result: 'success' }, ...changed });
+  const legs = changed => JSON.stringify({ route: { result: 'success' }, gate: { result: 'success' }, 'issue-closure': { result: 'success' }, 'compare-checks': { result: 'success' }, 'tests-gate': { result: 'success' }, ...changed });
   const ROWS = [
     ['validate', 'the gate failed', legs({ gate: { result: 'failure' } })],
     ['validate', 'one passed, a second one was cancelled', legs({ 'issue-closure': { result: 'cancelled' } })],

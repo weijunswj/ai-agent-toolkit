@@ -211,7 +211,7 @@ test('each job that checks needs its own job set, and the tests-gate job every s
   assert.deepEqual(shards.LEG_SETS.legs, ['tests-linux', 'tests-windows']);
   assert.deepEqual(shards.LEG_SETS.tests, ['tests-gate']);
   assert.deepEqual(shards.LEG_SETS.gate, ['tests-clock-ahead', 'hook-pack', 'hook-pack-windows']);
-  assert.deepEqual(shards.LEG_SETS.validate, ['gate', 'issue-closure']);
+  assert.deepEqual(shards.LEG_SETS.validate, ['gate', 'issue-closure', 'compare-checks']);
   const jobs = (set, mutate = () => {}) => {
     const needs = legsFor(set);
     mutate(needs);
@@ -228,6 +228,10 @@ test('each job that checks needs its own job set, and the tests-gate job every s
     ['validate', 'the gate skipped', (n) => { n.gate.result = 'skipped'; }, /gate finished as skipped/],
     ['validate', 'the gate missing', (n) => { delete n.gate; }, /required job gate is missing/],
     ['validate', 'issue-closure failed (a bad body)', (n) => { n['issue-closure'].result = 'failure'; }, /issue-closure finished as failure/],
+    ['validate', 'compare-checks failed (a lost answer)', (n) => { n['compare-checks'].result = 'failure'; }, /compare-checks finished as failure/],
+    ['validate', 'compare-checks cancelled', (n) => { n['compare-checks'].result = 'cancelled'; }, /compare-checks finished as cancelled/],
+    ['validate', 'compare-checks missing', (n) => { delete n['compare-checks']; }, /required job compare-checks is missing/],
+    ['validate', 'compare-checks skipped', (n) => { n['compare-checks'].result = 'skipped'; }, /compare-checks finished as skipped/],
     ['validate', 'issue-closure missing', (n) => { delete n['issue-closure']; }, /required job issue-closure is missing/],
     ['tests', 'the tests-gate failed (a failed leg or summary check)', (n) => { n['tests-gate'].result = 'failure'; }, /test job tests-gate finished as failure/],
     ['tests', 'the tests-gate skipped', (n) => { n['tests-gate'].result = 'skipped'; }, /tests-gate finished as skipped/],

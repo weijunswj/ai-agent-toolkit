@@ -43,6 +43,17 @@ module.exports = {
   // What asks the checks, put beside main's scripts so that main is asked the same questions. A change of one of these files is a
   // changed question, so only what is needed stands here.
   asks: ['repo/tests/toolkit-shell-checks-support.cjs', 'repo/tests/toolkit-governed-fixture-support.cjs', 'repo/tests/support/retired-instruction-copies.cjs'],
+  // The files that read how a command is spelled. A change of one owes a new case in the lists above, or in the pull request's
+  // description the reason why none is needed. `beside`: what else they load, and why it is not one of them. A test holds both.
+  spelled: ['shell-call', 'shell-layout', 'shell-wrappers', 'shell-piped', 'issue-closure'].map(name => `repo/scripts/toolkit-${name}.cjs`),
+  beside: {
+    'repo/scripts/toolkit-auto-merge-eligible.cjs': 'reads the UAT line of a description, never a command',
+    'repo/scripts/toolkit-train-bump.cjs': 'reads which files a commit changed',
+    'skills/github-program-reconciler/scripts/issue-closure.cjs': 'reads the closing words of a description or a commit, once the command is read',
+    'skills/github-program-reconciler/scripts/programme-rows.cjs': 'reads the rows of a programme page',
+    'skills/github-program-reconciler/scripts/programme-state.cjs': 'asks GitHub and reads the state stored there',
+    'skills/github-program-reconciler/scripts/resolve-executable.cjs': 'finds gh on the computer',
+  },
   readers: KINDS.flatMap(([kind, asked, texts, checks]) => checks.map(({ check, ...how }) => ({ name: `${check}, ${kind}`, kind, texts, ...asked, ...how }))),
   unasked: [
     "a text that main's merge hold alone stops, in another shell tool than Claude's Bash",

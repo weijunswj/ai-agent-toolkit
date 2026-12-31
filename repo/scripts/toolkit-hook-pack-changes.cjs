@@ -153,7 +153,7 @@ class PackChanges {
   // A train's body lists its members, and the branch holds the commit that boarded each at that head, as the size check
   // of toolkit-census.cjs asks, or its carrier's: a body that lists other commits is no train. Nor is a branch with work of
   // its own beside them (#ownWork), such as one cut from an open train with that train's body.
-  #isTrain(body, base, out) {
+  isTrain(body, base, out) {
     const { BOARDED, mergeTrainRows } = require('../../skills/github-program-reconciler/scripts/issue-closure.cjs');
     const rows = mergeTrainRows(body);
     if (!rows) return false;
@@ -298,7 +298,7 @@ class PackChanges {
 
   #fixes(base, rows, body, out) {
     if (body === null) { out.write('Outside a pull request no fix is asked for its hook pack row.\n'); return 0; }
-    if (this.#isTrain(body, base, out)) { out.write('A merge train: each member answered for its own fixes.\n'); return 0; }
+    if (this.isTrain(body, base, out)) { out.write('A merge train: each member answered for its own fixes.\n'); return 0; }
     const changed = this.#changed(base);
     if (!this.#saysFixed(base, changed)) { out.write('Hook pack: the changelog notes add no "### Fixed", so no fix owes a row.\n'); return 0; }
     const chains = this.#hookFiles(base, changed, out);
@@ -319,7 +319,7 @@ class PackChanges {
     const base = this.#base(options);
     const body = this.#body(options);
     if (!base || body === null) { out.write(`${base ? 'Outside a pull request' : 'With no base commit'} no new row is run against the base.\n`); return 0; }
-    if (this.#isTrain(body, base, out)) { out.write('A merge train: each member ran its own new rows.\n'); return 0; }
+    if (this.isTrain(body, base, out)) { out.write('A merge train: each member ran its own new rows.\n'); return 0; }
     const fresh = this.#newRows(base, this.#pack.loadCorpus({ root: this.#root }).rows);
     const { guards, whyNoGuard } = answersOf(body, [], new Set(fresh));
     for (const [id, what] of guards) out.write(`guard ${id}: ${what}\n`);
