@@ -312,6 +312,8 @@ const BREAKS = {
   'the page a command left, put back by hand: what came after it stays off': [SPLIT, [{ does: TICKS }, row, 1, { does: TICKS }], ['DONE', 'NOOP'], NO_ROW],
   'the very same change by another writer, all in one moment: the row is named': [SPLIT, [{ does: TICKS, at: { 1: [tick, row] }, cut: 1 }, { does: TICKS }], ['cut off', 'BODY_MOVED'], NO_ROW, ['"- [ ] New row"'], true],
   'an edit that was back on the page and went again: it stays off': [SPLIT, [{ does: TICKS, at: { 1: [row] }, cut: 1 }, { does: TICKS }, noRow, { does: TICKS }], ['cut off', 'DONE', 'NOOP'], NO_ROW],
+  // #2366 row 151. The row somebody takes off and puts on again while the second run waits is no loss of the first one.
+  'the change taken off since a run that lost a note, and a row that goes and comes while this one is at work: only the note is named': [SPLIT, [{ does: TICKS, at: { 1: [end] }, cut: 1 }, swap('- [x] Alpha', '- [ ] Alpha'), { does: TICKS, at: { 1: [row] }, waits: [noRow, row], warns: true }], ['cut off', 'BODY_MOVED'], RIGHT, ['"A new note."'], true],
   'the change made by hand long before this command made it, with a note taken off: the page stays': [SPLIT, [end, all(tick, page => page.replace('\nA new note.\n', '')), swap('- [x] Alpha', '- [ ] Alpha'), { does: TICKS }, { does: TICKS }], ['DONE', 'BODY_MOVED'], NO_ROW, ['"A new note."']],
   'a row the earlier run\'s second edit put back, then taken off by hand: only what that edit replaced is named': [SPLIT, [{ does: TICKS, at: { 1: [row], 2: [end] }, cut: 2 }, noRow, { does: TICKS }], ['cut off', 'BODY_MOVED'], NO_ROW, ['"A new note."']],
   'of two lost edits, one put back by hand and taken off again: only the other comes back': [SPLIT, [{ does: TICKS, at: { 1: [end, row] }, cut: 1 }, row, noRow, { does: TICKS }], ['cut off', 'DONE'], `${NO_ROW} / A new note.`],
@@ -349,7 +351,7 @@ function play(page, moves, { behind = false, second = false, failed = false } = 
   github.addIssue(30, { body: page });
   const issue = github.issues.get(30), hand = next => { github.pageEdits(issue); issue.body = next; github.pageEdits(issue); };
   const answered = github.request.bind(github), first = moves.find(move => move.at) ?? moves.find(move => move.does);
-  const run = ({ does, whole, numbers = false, at = {}, cut = 0, slow = 0, waits = [] }, extra) => {
+  const run = ({ does, whole, numbers = false, at = {}, cut = 0, slow = 0, waits = [], warns = false }, extra) => {
     let sends = 0, reads = 0, stopped = false;
     const waiting = [...waits];
     github.request = (method, ...rest) => {
@@ -362,7 +364,7 @@ function play(page, moves, { behind = false, second = false, failed = false } = 
     };
     const writer = new (whole ? WholePageWriter : PageWriter)({ transport: github, repository, pause: () => { github.clock += 1000; if (sends) for (const edit of waiting.splice(0)) hand(edit(issue.body)); } });
     const change = does && rowChange[does[0]](...does.slice(1));
-    try { said.push(whole ? writer.replace(30, issue.body, whole(issue.body)).outcome : writer.write(30, change, () => {}, numbers ? numbering(change, { first: true }) : null).outcome); } catch (error) { said.push(error.code || error.message); told.push(error.message); }
+    try { said.push(whole ? writer.replace(30, issue.body, whole(issue.body)).outcome : writer.write(30, change, () => {}, numbers ? numbering(change, { first: true }) : null, warns ? error => { throw error; } : null).outcome); } catch (error) { said.push(error.code || error.message); told.push(error.message); }
     github.request = answered;
   };
   for (const move of [...moves, ...(behind ? [{ does: ADDS }] : [])]) {

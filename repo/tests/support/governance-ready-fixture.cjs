@@ -12,6 +12,7 @@ const path = require('node:path');
 const { recordMerged } = require('../toolkit-governed-fixture-support.cjs');
 const governance = require('../../scripts/toolkit-governance-state.cjs');
 const parts = require('../../scripts/toolkit-governance-parts.cjs');
+const { quietGit } = require('./quiet-git.cjs');
 // The first min_toolkit the hold reads (toolkit-governance-ready.cjs HOLD_FROM), written out so a run on
 // a copy without the hold still builds the fixture.
 const HOLD_FROM = '3.199.0';
@@ -36,6 +37,7 @@ function readyRepo(t, { minToolkit = HOLD_FROM, taskPrs = null, home = null } = 
   fs.mkdirSync(path.join(repo, '.github'), { recursive: true });
   const git = args => childProcess.execFileSync('git', ['-C', repo, ...args], { windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] }).toString().trim();
   childProcess.execFileSync('git', ['init', '--quiet', '-b', 'main', repo], { windowsHide: true });
+  quietGit(repo);
   git(['remote', 'add', 'origin', `https://github.com/${SLUG}.git`]);
   fs.writeFileSync(path.join(repo, '.github', 'toolkit-programme.json'), `${JSON.stringify({
     schema: 'toolkit.programme-binding.v2', repository: SLUG, governance: 'enabled', ...(minToolkit ? { min_toolkit: minToolkit } : {}),

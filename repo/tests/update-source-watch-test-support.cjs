@@ -9,6 +9,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { execFileSync, spawnSync } = require('node:child_process');
 const { GitBash } = require('../scripts/toolkit-git-bash.cjs');
+const { quietGit } = require('./support/quiet-git.cjs');
 
 const repoRoot = path.resolve(__dirname, '..', '..');
 const helperPath = path.join(repoRoot, 'repo', 'scripts', 'update-source-watch-review-branch.sh');
@@ -85,10 +86,11 @@ function makeFixture(t, reportText = 'review report\n') {
   fs.mkdirSync(work, { recursive: true });
   git(bare, ['init', '--bare']);
   git(bare, ['config', 'receive.autogc', 'false']);
-  git(bare, ['config', 'gc.auto', '0']);
+  quietGit(bare);
   // Mirrors the repository ruleset that blocks force-pushes on every branch.
   git(bare, ['config', 'receive.denyNonFastForwards', 'true']);
   git(work, ['init', '--initial-branch=main']);
+  quietGit(work);
   configureGit(work);
   writeFile(path.join(work, 'README.md'), 'trusted main\n');
   git(work, ['add', 'README.md']);
@@ -113,6 +115,7 @@ function remoteMain(fixture) {
 function cloneBranchSource(fixture, name) {
   const source = path.join(fixture.root, name);
   git(source, ['clone', '--branch', 'main', fixture.bare, source], { cwd: fixture.root });
+  quietGit(source);
   configureGit(source);
   return source;
 }
@@ -160,6 +163,7 @@ function createStandaloneBranch(fixture, name, setup) {
   const source = path.join(fixture.root, name);
   fs.mkdirSync(source, { recursive: true });
   git(source, ['init', '--initial-branch=main']);
+  quietGit(source);
   configureGit(source);
   git(source, ['remote', 'add', 'origin', fixture.bare]);
   setup(source);
@@ -220,6 +224,7 @@ function createSubmoduleBranch(fixture) {
   const submodule = path.join(fixture.root, 'submodule-repository');
   fs.mkdirSync(submodule, { recursive: true });
   git(submodule, ['init', '--initial-branch=main']);
+  quietGit(submodule);
   configureGit(submodule);
   writeFile(path.join(submodule, 'submodule.txt'), 'submodule\n');
   git(submodule, ['add', 'submodule.txt']);

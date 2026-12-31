@@ -7,6 +7,7 @@ const fs = require('node:fs'); const os = require('node:os'); const path = requi
 const { spawnSync } = require('node:child_process');
 const hold = require('../scripts/toolkit-merge-hold.cjs');
 const closure = require('../scripts/toolkit-issue-closure.cjs');
+const { quietGit } = require('./support/quiet-git.cjs');
 
 const LAUNCH = 'claude -p merge'; const CLOSE = 'gh issue close 1 -R o/r'; const PUSH = 'git push origin HEAD:main';
 const MERGE = 'gh pr merge 1 -R owner/a'; const CLOSING_WORDS = 'gh pr edit 1 -R o/r -b Closes:#1'; const CLOSE_API = 'gh api repos/o/r/issues/1 -X PATCH -f state=closed';
@@ -16,6 +17,7 @@ function context(t) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'toolkit-oddtext-')); t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const repo = path.join(root, 'a'); fs.mkdirSync(repo); const home = path.join(root, 'home');
   for (const args of [['init', '-q', '-b', 'feature'], ['remote', 'add', 'origin', 'https://github.com/owner/a.git']]) assert.equal(spawnSync('git', args, { cwd: repo }).status, 0);
+  quietGit(repo);
   const remotes = path.join(repo, '.git', 'refs', 'remotes', 'origin'); fs.mkdirSync(remotes, { recursive: true });
   fs.writeFileSync(path.join(remotes, 'main'), `${'6'.repeat(40)}\n`); fs.writeFileSync(path.join(remotes, 'HEAD'), 'ref: refs/remotes/origin/main\n');
   require('./toolkit-governed-fixture-support.cjs').recordAbsent(repo, { home });

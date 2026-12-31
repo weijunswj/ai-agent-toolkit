@@ -17,6 +17,7 @@ const { defaultRunGit } = require('../../scripts/toolkit-governance-binding.cjs'
 const { gitDirs } = require('../../scripts/toolkit-push-destinations.cjs');
 const hook = require('../../scripts/toolkit-programme-checkpoint-hook.cjs');
 const { UnsavedWork, memoryOf } = require('../../scripts/toolkit-unsaved-work.cjs');
+const { quietGit } = require('./quiet-git.cjs');
 
 const MINUTE = 60000;
 const BRANCH = 'feat/build-9';
@@ -65,6 +66,7 @@ const baseOf = name => templateOf(name, template => {
   fs.mkdirSync(home);
   support.makeGoverned(work, name, { home });
   spawnSync('git', ['init', '--quiet', '--bare', path.join(template, 'remote.git')], { windowsHide: true });
+  quietGit(path.join(template, 'remote.git'));
   git(work, ['config', 'remote.origin.pushurl', '../remote.git']);
   git(work, ['symbolic-ref', 'HEAD', 'refs/heads/main']);
   fs.writeFileSync(path.join(work, '.gitignore'), 'ignored/\n');

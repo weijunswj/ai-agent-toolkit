@@ -27,6 +27,7 @@ const RUNNING = require(path.join(scripts, 'toolkit-version.cjs')).readToolkitVe
 // The release an update raises min_toolkit to: the newest release this copy's CHANGELOG says older copies
 // must update to (toolkit-readers-first.cjs neededRelease), at or below RUNNING.
 const NEEDED = require(path.join(scripts, 'toolkit-readers-first.cjs')).neededRelease(RUNNING);
+const { quietGit } = require('./quiet-git.cjs');
 // `minToolkit` defaults to none for the full summary (an older programme file) and to the running
 // release where every part is in place; `commitFiles` makes the merged commit a real one holding them.
 function fixture(t, { quiet = false, taskPrs = null, dependencyUpdates = null, minToolkit = quiet ? RUNNING : null, requiredChecks = ['validate'], commitFiles = null } = {}) {
@@ -49,6 +50,7 @@ function fixture(t, { quiet = false, taskPrs = null, dependencyUpdates = null, m
   if (commitFiles) {
     const git = args => require('node:child_process').execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8', windowsHide: true }).trim();
     git(['init', '--quiet']);
+    quietGit(repo);
     for (const [file, body] of Object.entries(commitFiles)) {
       fs.mkdirSync(path.dirname(path.join(repo, file)), { recursive: true });
       fs.writeFileSync(path.join(repo, file), body);

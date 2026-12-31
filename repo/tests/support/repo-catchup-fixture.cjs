@@ -13,6 +13,7 @@ const test = require('node:test');
 
 const catchup = require('../../scripts/toolkit-repo-catchup.cjs');
 const bindingCache = require('../../scripts/toolkit-governance-binding.cjs');
+const { quietGit } = require('./quiet-git.cjs');
 
 // The fixtures' git (and the catch-up's, which inherits this environment) reads no global or system
 // config, so a Git LFS install or hook template on the test computer changes nothing.
@@ -49,9 +50,11 @@ function template() {
   const clone = path.join(root, 'clone');
   childProcess.execFileSync('git', ['init', '--quiet', '--bare', '--initial-branch=main', origin], { windowsHide: true });
   childProcess.execFileSync('git', ['init', '--quiet', '--initial-branch=main', seed], { windowsHide: true });
+  for (const folder of [origin, seed]) quietGit(folder);
   commitFile(seed, 'README.md', 'one\n', 'first');
   git(seed, ['push', '--quiet', origin, 'main']);
   childProcess.execFileSync('git', ['clone', '--quiet', '--no-hardlinks', origin, clone], { windowsHide: true });
+  quietGit(clone);
   git(clone, ['remote', 'set-url', 'origin', '../origin.git']);
   TEMPLATE = root;
   return root;

@@ -10,6 +10,7 @@ const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const { after } = require('node:test');
 const { BRIDGE_VERSION } = require('../../scripts/toolkit-local-bridge.cjs');
+const { quietGit } = require('./quiet-git.cjs');
 
 const repoRoot = path.resolve(__dirname, '..', '..', '..');
 const script = path.join(repoRoot, 'repo', 'scripts', 'toolkit-local-bridge.cjs');
@@ -75,6 +76,7 @@ function staleManagedCheckout(root) {
   git(root, ['init', '--bare', '-b', 'main', origin]);
   fs.mkdirSync(seed, { recursive: true });
   git(seed, ['init', '-b', 'main']);
+  for (const folder of [origin, seed]) quietGit(folder);
   git(seed, ['config', 'user.email', 'test@example.invalid']);
   git(seed, ['config', 'user.name', 'Test']);
   for (const dir of ['repo/scripts', 'repo/contracts', '.claude-plugin', 'skills/secure-ci-cd/scripts']) {
@@ -96,6 +98,7 @@ function staleManagedCheckout(root) {
   git(seed, ['push', 'origin', 'main']);
   fs.mkdirSync(path.dirname(managed), { recursive: true });
   git(root, ['clone', origin, managed]);
+  quietGit(managed);
   fs.writeFileSync(path.join(seed, 'NEWS.txt'), 'one new commit\n');
   git(seed, ['add', '.']);
   git(seed, ['commit', '-m', 'one new commit']);

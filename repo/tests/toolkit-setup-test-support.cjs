@@ -8,6 +8,7 @@ const path = require('node:path');
 const { spawnSync, spawn } = require('node:child_process');
 const { TOOLKIT_VERSION } = require('../scripts/toolkit-version.cjs');
 const { AGENT_HOST_MARKER_NAMES } = require('../scripts/agent-host-markers.cjs');
+const { quietGit } = require('./support/quiet-git.cjs');
 
 const repoRoot = path.resolve(__dirname, '..', '..');
 const script = path.join(repoRoot, 'repo', 'scripts', 'setup-toolkit.cjs');
@@ -226,14 +227,11 @@ function createGitBackedSetupRepo(root, options = {}) {
   const setupRepo = path.join(root, 'repo');
   fs.mkdirSync(setupRepo, { recursive: true });
   runTestGit(root, ['init', '--bare', origin]);
-  // No background repack: tests snapshot origin.git byte for byte, and a detached auto gc after a
-  // push can rewrite it mid-test (seen on Linux CI once setup's script closure grew).
+  // Tests snapshot origin.git byte for byte, and Git's own clean-up can rewrite it meanwhile.
   runTestGit(origin, ['config', 'receive.autogc', 'false']);
-  runTestGit(origin, ['config', 'gc.auto', '0']);
-  runTestGit(origin, ['config', 'maintenance.auto', 'false']);
+  quietGit(origin);
   runTestGit(setupRepo, ['init']);
-  runTestGit(setupRepo, ['config', 'gc.auto', '0']);
-  runTestGit(setupRepo, ['config', 'maintenance.auto', 'false']);
+  quietGit(setupRepo);
   runTestGit(setupRepo, ['checkout', '-b', 'main']);
   runTestGit(setupRepo, ['config', 'user.email', 'setup-test@example.invalid']);
   runTestGit(setupRepo, ['config', 'user.name', 'Setup Test']);
@@ -323,6 +321,7 @@ function createFakeManagedSetupScript(root, options = {}) {
   ].join('\n'));
   writeFile(path.join(managedPath, 'AGENTS.md'), '# fake managed toolkit repo\n');
   runTestGit(managedPath, ['init']);
+  quietGit(managedPath);
   runTestGit(managedPath, ['checkout', '-b', 'main']);
   runTestGit(managedPath, ['config', 'user.email', 'setup-test@example.invalid']);
   runTestGit(managedPath, ['config', 'user.name', 'Setup Test']);
