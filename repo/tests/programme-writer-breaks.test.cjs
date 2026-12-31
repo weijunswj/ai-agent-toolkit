@@ -249,14 +249,14 @@ function crowded(count, cap) {
 // ---- the merge train ----
 
 const ME = 'example-builder';
-// `find` over the `ready` ones and #2 with `comments`; `permission`: what the facts file says of our account. Where only one is ready,
+// `find` over the `ready` ones and #2 with `comments`; `permission`: what the facts file says of our account, `rights` of others. Where only one is ready,
 // landing it alone asks whether #2 is ready too, so a #2 nobody could judge holds it.
-function train(t, comments, permission, ready = [1]) {
+function train(t, comments, permission, ready = [1], rights = {}) {
   const f = trainFixture(t);
   const pull = n => ({ number: n, draft: false, user: { login: ME }, base: { ref: 'main' }, head: { sha: sha(n) }, body: `Change ${n}.\n\n${G1_STAMP}\nBump: patch\nUAT: NOT_REQUIRED (internal)\n\nRefs #${n + 100}` });
   const comment = (n, word, association, minute, who = ME) => ({ body: `Toolkit-G2: ${word} ${sha(n)} tier=NORMAL\n${G2_STAMP}\nLows: 0\nMediums: 0\n---\nReport`, user: { login: who }, author_association: association, created_at: at(minute), html_url: `https://example.test/${n}-${minute}` });
   const live = path.join(f.root, 'facts.json');
-  fs.writeFileSync(live, JSON.stringify({ default_branch: 'main', viewer: ME, ...(permission ? { permissions: { [ME]: permission } } : {}), pulls: [...ready, 2].map(pull),
+  fs.writeFileSync(live, JSON.stringify({ default_branch: 'main', viewer: ME, permissions: { ...rights, ...(permission ? { [ME]: permission } : {}) }, pulls: [...ready, 2].map(pull),
     comments: { ...Object.fromEntries(ready.map(n => [n, [comment(n, 'PASS', 'OWNER', 1)]])), 2: comments.map(([word, association, who], index) => comment(2, word, association, index + 1, who)) },
     ...checkFacts.liveAll([...ready, 2].map(n => [sha(n), [{ id: 1, name: 'validate', status: 'completed', conclusion: 'success' }]])), files: Object.fromEntries([...ready, 2].map(n => [n, [`${n}.txt`]])) }));
   let result;
@@ -460,7 +460,9 @@ const PLACES = {
     ['our verdict, and we can write', t => train(t, [['PASS', 'CONTRIBUTOR']], 'write'), '#1 #2'],
     ['our verdict, and we can only read', t => train(t, [['PASS', 'CONTRIBUTOR']], 'read'), '#1, #2 not reviewed'],
     ['a newer FAIL whose author could not be read', t => train(t, [['PASS', 'OWNER'], ['FAIL', 'NONE']]), 'held, #2 unread'],
-    ['a stranger\'s verdict nobody can read', t => train(t, [['PASS', 'OWNER'], ['FAIL', 'NONE', 'passer']]), '#1 #2'],
+    // #1 waits as well: #2's commit is not in this folder, so whether that work would land with #1 is not known either.
+    ['a newer FAIL by another account, and whether it can write is not read', t => train(t, [['PASS', 'OWNER'], ['FAIL', 'NONE', 'passer']]), ', #2 unread'],
+    ['the same, and it cannot write', t => train(t, [['PASS', 'OWNER'], ['FAIL', 'NONE', 'passer']], null, [1], { passer: 'read' }), '#1 #2'],
   ],
   'a train member\'s tier': [
     ['a private member says RISKY', () => tier([['PASS', 'RISKY', 'quiet']]), 'RISKY'],
