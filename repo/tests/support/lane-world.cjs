@@ -56,7 +56,7 @@ class LaneWorld {
 
   now() { return new Date(this.github.clock).toISOString(); }
   // This computer's lane cap.
-  lanes(live) { this.lanesHome = laneSettingsHome({ repository: REPOSITORY, directory: this.lanesDir, live, repositoryId: 'lane-world' }); }
+  lanes(live) { this.live = live; this.lanesHome = laneSettingsHome({ repository: REPOSITORY, directory: this.lanesDir, live, repositoryId: 'lane-world' }); }
   parent() { return this.store.read('parent', 421).doc; }
   child(issue) { return this.store.read('child', issue).doc; }
   docs() { return new Map(this.tasks.map(issue => [issue, this.child(issue)])); }

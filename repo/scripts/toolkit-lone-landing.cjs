@@ -181,11 +181,14 @@ class LoneLanding {
       if (aboard) return { refuse: aboard };
       const judged = this.#judged(pull);
       // A version has the checks run again, so a landing that holds no lane waits for a free one (#1808 row 443).
-      const lane = this.#lane([number]);
-      if (judged.alone) return lane?.refuse ? lane : { note: [`#${number} boards no merge train: ${judged.skip}.`, lane?.note].filter(Boolean).join(' ') };
+      const lane = () => this.#lane([number]);
+      if (judged.alone) {
+        const asked = lane(), note = [`#${number} boards no merge train: ${judged.skip}.`, asked?.note].filter(Boolean).join(' ');
+        return asked?.refuse ? asked : { note };
+      }
       if (judged.skip) return { refuse: `#${number} is not ready to land (${judged.skip}), and a version bump would keep it off every merge train. Bump it only once ${this.#find(number)} says to merge it alone.` };
       const trains = this.#trains(number);
-      return trains ? { refuse: `${trains} The train makes the one version bump.` } : lane;
+      return trains ? { refuse: `${trains} The train makes the one version bump.` } : lane();
     } catch (error) {
       return { refuse: this.#unread(number, error, '.') };
     }

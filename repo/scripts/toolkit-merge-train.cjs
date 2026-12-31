@@ -1681,9 +1681,9 @@ function readReady(cwd, options) {
   }
 }
 
-// `registryOptions`, `programmeDeps` and `pullCalls` are only for tests (an isolated Toolkit user-state folder, the
-// programme read's GitHub and store, and what stands in for close-replaced's calls to GitHub).
-function run(argv, cwd = process.cwd(), { registryOptions, programmeDeps, pullCalls } = {}) {
+// `registryOptions`, `programmeDeps`, `pullCalls` and `lane` are only for tests (an isolated Toolkit user-state folder, the
+// programme read's GitHub and store, what stands in for close-replaced's calls to GitHub, and for programme.cjs landingLane).
+function run(argv, cwd = process.cwd(), { registryOptions, programmeDeps, pullCalls, lane: laneOf = prs => require('../../skills/github-program-reconciler/scripts/programme.cjs').landingLane(cwd, prs) } = {}) {
   const options = { ...parseArgs(argv), ...(registryOptions ? { registryOptions } : {}), ...(programmeDeps ? { programmeDeps } : {}), ...(pullCalls ? { pullCalls } : {}) };
   if (options.command === 'ready') return { ok: true, command: 'ready', ...readReady(cwd, options) };
   if (SWITCHED.includes(options.command)) requireTrains(cwd, options);
@@ -1694,7 +1694,7 @@ function run(argv, cwd = process.cwd(), { registryOptions, programmeDeps, pullCa
   const step = { build, join, catchup }[options.command];
   if (step) {
     // Each has the train's checks run again, so a landing that holds no lane waits for a free one (#1808 row 443).
-    const lane = require('../../skills/github-program-reconciler/scripts/programme.cjs').landingLane(cwd, landing(manifest).map(member => member.pr), options.programmeDeps);
+    const lane = laneOf(landing(manifest).map(member => member.pr));
     if (lane?.refuse) throw new TrainError(lane.refuse, 1);
     return { ...step(cwd, manifest, options), ...(lane ? { lane_note: lane.note } : {}) };
   }
