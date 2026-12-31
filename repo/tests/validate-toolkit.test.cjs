@@ -421,6 +421,7 @@ function jobCheckoutErrors(source, jobName) {
     step.source.includes('node skills/secure-ci-cd/scripts/personal-data-guard.cjs ci') ||
     step.source.includes('node repo/scripts/toolkit-hook-pack.cjs run') ||
     step.source.includes('node repo/scripts/toolkit-issue-closure.cjs') ||
+    step.source.includes('node repo/scripts/toolkit-compare-job.cjs') ||
     step.source.includes('node repo/scripts/ci-validate-route.cjs')
   ));
   if (validationIndex === -1) errors.push('existing validation floor is missing');
