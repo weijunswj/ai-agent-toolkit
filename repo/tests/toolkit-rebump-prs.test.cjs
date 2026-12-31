@@ -156,3 +156,26 @@ test('report discovery verifies origin and account, pages PRs and executes no mu
   assert.equal(first.status, 'eligible'); assert.equal(second.status, 'eligible');
   assert.equal(first.target, second.target, 'proposed versions are not reserved between PRs');
 });
+
+// A landing that holds no lane waits for one before it gets a new version, whose push has the checks run again (#1808 row 443). Red
+// before: the re-bump pushed past the limit without asking.
+test('--apply pushes no new version while every lane is in use, and says so', t => {
+  const { LaneWorld } = require('./support/lane-world.cjs');
+  const cli = require('../../skills/github-program-reconciler/scripts/programme.cjs');
+  const w = new LaneWorld({ tasks: [250, 260] });
+  w.built(250, 7); w.passed(250, 7); w.pass(250, 7);
+  w.lanes(1);
+  const f = fixture(t, 'patch'), lane = prs => { assert.deepEqual(prs, [7]); return cli.landingLane('.', prs, w.deps()); };
+  const main = f.pr(), op = f.operation(true, { lane });
+  w.gate(260, 'G0', 'g0-b');
+  const waits = op.process(main);
+  assert.equal(waits.status, 'skipped', waits.reason);
+  assert.match(waits.reason, /^every lane is in use \(1 of 1: #260 G0\)/);
+  assert.equal(op.remoteSha(main.head.ref), main.head.sha, 'nothing pushed');
+  assert.deepEqual(f.clones(), []);
+  assert.equal(f.operation(false, { lane }).process(main).status, 'eligible', 'a report asks nothing');
+  w.unread();
+  const said = op.process(main);
+  assert.equal(said.status, 'verified', 'where the lanes cannot be read it goes on');
+  assert.match(said.lane_note, /could not be read/);
+});

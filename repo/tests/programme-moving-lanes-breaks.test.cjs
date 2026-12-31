@@ -94,7 +94,7 @@ const ROWS = {
     ['one whose task waits for a day the owner named', steps(passed(A, 140), waits(A, 'owner #421 after 2026-12-30: the owner picks the day')), { lanes: 0, reads: 'BLOCKED' }],
     ['one that a second review reads', steps(passed(A, 140), reopened(A, 'G2', 'g2-late'), later(1)), { lanes: 1, reads: 'IN PROGRESS' }],
     ['one beside a second build at work', steps(passed(A, 140), reopened(A, 'G1', 'g1-141')), { lanes: 1, reads: 'IN PROGRESS' }],
-    ['one no pass read after its review', steps(passed(A, 140), change(A, doc => { delete doc.private.open_prs; doc.pr.checks = { ...doc.pr.checks, state: 'UNKNOWN' }; })), { lanes: 1, reads: 'IN PROGRESS', unsaid: /merge due/ }],
+    ['one no pass read after its review', steps(passed(A, 140), change(A, doc => { delete doc.private.open_prs; doc.pr.checks = { ...doc.pr.checks, state: 'UNKNOWN' }; }), w => w.onGitHub(140, { checks: 'UNREAD' })), { lanes: 1, reads: 'IN PROGRESS', unsaid: /merge due/ }],
   ],
   'a wait whose task is finished counts as met': [
     ['a task put on hold, not finished', steps(parked(A, 140), waits(A, lone(C)), change(C, doc => { doc.lifecycle = 'HOLD'; })), { lanes: 0, reads: 'BLOCKED' }],
