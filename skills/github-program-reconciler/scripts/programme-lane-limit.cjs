@@ -24,6 +24,8 @@ const whyUnread = (code, late) => (late ? 'it ran out of time' : code);
 
 // How long one read of the open pull requests may take as a whole, some twenty requests: four times what it took on a full computer.
 const READ_MS = 4 * 60 * 1000;
+// How long a landing step can take to be judged on a full computer: that read, and the parent and the tasks before it.
+const JUDGED_MS = READ_MS + 2 * 60 * 1000;
 // The context whose GitHub requests share that time from now on, each with what is left of it.
 function inTime(context, { readClock = Date.now }) {
   const { transport } = context, ends = readClock() + READ_MS;
@@ -89,7 +91,7 @@ class LaneLimit {
     return new LaneBoard(context, parentDoc, { children: (...from) => this.#tools.snapshotChildren(context, ...from), now: () => this.#tools.nowText(deps), live: () => { const timed = inTime(context, deps); return { read: this.verdicts(timed, deps), heads: this.#tools.jobHeads(timed) }; } });
   }
   // The marks of landing steps here (LandingMarks), or null where no settings are kept, so none is left.
-  #marks(context, deps) { return context.settingsHome ? new LandingMarks(context.settingsHome.registryOptions, context.repository, () => Date.parse(this.#tools.nowText(deps))) : null; }
+  #marks(context, deps) { return context.settingsHome ? new LandingMarks(context.settingsHome.registryOptions, context.repository, () => Date.parse(this.#tools.nowText(deps)), JUDGED_MS) : null; }
   // The cycles of any such documents that hold a lane, and those that wait (`waits`), with the facts they are counted by. A landing step
   // let through holds one too, by its mark, until a cycle of its landing does; `counts(mark)` leaves marks out. They are read once a picture.
   #count(parentDoc, board, marks, counts = () => true) {
@@ -97,7 +99,7 @@ class LaneLimit {
     return docs => {
       const facts = board.at(docs);
       if (marks && of !== board.docs) [of, steps] = [board.docs, marks.read(board.open).steps.filter(counts)];
-      const landings = LandingMarks.landings(steps).filter(({ prs }) => !state.landingHolds(parentDoc, docs, facts, prs)).map(({ prs, at }) => ({ issue: null, slice: null, role: null, assignment: null, pr: prs[0], prs, head: null, quiet: false, moves: 'step', at }));
+      const landings = LandingMarks.landings(steps).filter(({ prs }) => !state.landingHolds(parentDoc, docs, facts, prs)).map(({ prs, at, until }) => ({ issue: null, slice: null, role: null, assignment: null, pr: prs[0], prs, head: null, quiet: false, moves: 'step', at, until }));
       return { board: facts, cycles: [...state.liveCycles(parentDoc, docs, facts), ...landings], waits: state.waitingCycles(parentDoc, docs, facts) };
     };
   }
@@ -165,24 +167,28 @@ class LaneLimit {
   // joined, caught up or ejected from), for the repository at `root`: null when it may, { note } when that could not be read, or { refuse } at a full
   // cap where the landing holds no lane. It keeps an order and guards nothing, so in doubt the landing goes on; a merge never asks.
   // It leaves its mark first and then reads the others', so of two at the same moment the later one sees the earlier and waits.
+  // `ended()`, with every answer that lets a marked step through, takes the mark back: the step ended with nothing to push.
   landing(root, prs, deps = {}) {
-    let marks = null, at = null, kept = true;
-    const goes = note => { kept = (marks?.put(prs, 'goes', at) ?? true) && kept; const said = [note, kept ? null : MARK_UNSAVED].filter(Boolean).join(' '); return said ? { note: said } : null; };
+    let marks = null, at = null, kept = true, before = [];
+    // Its landing's own earlier step, let through and still to be pushed, stands as it did.
+    const ended = () => { marks.drop(prs); for (const mark of before) marks.put(mark.prs, mark.state, mark.at); };
+    const goes = note => { kept = (marks?.put(prs, 'goes', at) ?? true) && kept; const said = [note, kept ? null : MARK_UNSAVED].filter(Boolean).join(' '); return said || marks ? { ...(said ? { note: said } : {}), ...(marks ? { ended } : {}) } : null; };
     try {
       const context = this.#tools.openContext({ command: 'show', 'repo-root': root }, deps), { live, kept: ruled } = this.capOf(context);
       if (live === null) return { note: LANES_NOT_READ };
       if (!ruled) return null;
       marks = this.#marks(context, deps);
       // Its own landing, let through before and not pushed to yet, has its lane.
-      const own = marks.read().steps.filter(mark => mark.state === 'goes' && shares(mark.prs, prs));
+      const { steps, waits } = marks.read(), waited = waits.some(mark => shares(mark.prs, prs));
+      before = steps.filter(mark => mark.state === 'goes' && shares(mark.prs, prs));
       at = Date.parse(this.#tools.nowText(deps));
-      kept = marks.put(prs, 'asks', at);
+      kept = marks.put(prs, 'asks', at, waited);
       const parentDoc = this.#tools.readParent(context), board = this.board(context, parentDoc, deps);
       const count = this.#count(parentDoc, board, marks, mark => !shares(mark.prs, prs) && (mark.state === 'goes' || mark.at < at || (mark.at === at && mark.prs[0] < Math.min(...prs)))), last = count(board.docs);
       if (last.cycles.length + last.waits.length < live) return goes(null);
       const { docs, unread } = board.now(), { board: facts, cycles } = count(docs);
       if (unread) return goes(pullsUnread(unread));
-      if (cycles.length < live || state.landingHolds(parentDoc, docs, facts, prs) || own.some(mark => marks.stands(mark, board.open))) return goes(null);
+      if (cycles.length < live || state.landingHolds(parentDoc, docs, facts, prs) || before.some(mark => marks.stands(mark, board.open))) return goes(null);
       marks.put(prs, 'waits', at);
       const named = `PR ${prs.map(number => `#${number}`).join(', ')}`;
       return { refuse: `every lane is in use (${cycles.length} of ${live}: ${cycles.map(cycleText).join(', ')}), and the landing of ${named} holds none, so this step, which has its checks run again, waits for one.${gateStart.nextLaneText(state.laneClaims(parentDoc, docs, facts), this.#landingOf(docs, facts, prs))} Nothing running is stopped, and a merge that is approved needs no lane. Run this again when one ends. Nothing was changed.` };

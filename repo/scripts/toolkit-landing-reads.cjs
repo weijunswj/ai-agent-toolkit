@@ -250,6 +250,8 @@ class KeptFiles {
     } catch { return false; }
   }
 
+  drop(key) { try { fs.rmSync(this.#file(key), { force: true }); } catch { /* it ends by its age */ } }
+
   #prune() {
     if (this.#pruned) return;
     this.#pruned = true;

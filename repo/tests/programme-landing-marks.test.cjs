@@ -9,7 +9,10 @@ const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
 const cli = require('../../skills/github-program-reconciler/scripts/programme.cjs');
+const train = require('../scripts/toolkit-merge-train.cjs');
+const { bumpLanding } = require('../scripts/bump-version.cjs');
 const { LaneWorld, head, since } = require('./support/lane-world.cjs');
+const { fixture } = require('./support/merge-train-fixture.cjs');
 
 const [A, B, C, D, E] = [250, 260, 270, 280, 290];
 const MINUTE = 60000, HOUR = 60 * MINUTE;
@@ -34,7 +37,10 @@ test('red-first: a landing step let through, then a start before its push: the s
   assert.equal(step(w, 140), 'goes on');
   const { error } = w.start(C, 'G0', 'g0-c');
   assert.equal(error?.code, 'LANE_CAP');
-  assert.match(error.message, /every lane is in use \(1 of 1: PR #140 \(a landing step was let through at \d\d:\d\d UTC, so counted until its push, 30 minutes at most\)\)/);
+  assert.match(error.message, /every lane is in use \(1 of 1: PR #140 \(a landing step from (\d\d:\d\d) UTC, counted until its push, or until (\d\d:\d\d) UTC if none comes\)\)/);
+  const [from, until] = [...error.message.matchAll(/(\d\d):(\d\d) UTC/g)].map(([, hours, minutes]) => hours * 60 + Number(minutes));
+  assert.equal((until - from + 1440) % 1440, 30, 'when its mark ends');
+  assert.match(error.message, /wait for one of them to end or stop/, 'and a way on');
 });
 
 test('red-first: two landing steps, nothing pushed between them: the second waits, and goes on once the first landed', () => {
@@ -107,6 +113,41 @@ test('a mark that cannot be written or read never stops a landing nor makes a st
   assert.equal(step(cut, 140), 'goes on');
   rewrite(cut, marks(cut)[0], '{ "key"');
   assert.match(plan(cut, C), /could not be read/);
+});
+
+// A step cut off while it was judged: its request to GitHub never came back and the command was stopped there.
+for (const [minutes, answer] of [[1, 'LANE_CAP'], [5, 'LANE_CAP'], [7, 'starts'], [31, 'starts']]) test(`a landing step stopped while it was judged, then a plan ${minutes} minutes later: ${answer === 'starts' ? 'it starts' : 'it waits'}, and the step run again goes on`, () => {
+  const cut = w => { during(w, call => /parent-421/.test(call.path), () => { throw new TypeError('stopped'); }); assert.throws(() => asks(w, 140), /stopped/); later(w, minutes * MINUTE); };
+  const w = world(1, ...two); cut(w);
+  assert.equal(plan(w, C), answer);
+  const again = world(1, ...two); cut(again);
+  assert.equal(step(again, 140), 'goes on', 'never behind its own mark');
+});
+
+// Each command that ends with nothing to push after its landing was let through: [run it with `lane`, how it ended].
+const members = f => ({ members: [140, 150].map(number => f.member(number, head(number))) });
+const ENDED = {
+  'a train that cannot be built': (t, lane) => { const f = fixture(t); return train.run(['build', '--manifest', f.manifestFile(members(f)), '--branch', 'toolkit-train/one', '--main', 'main', '--live', f.noTrains, '--out', path.join(f.root, 'train.json')], f.repo, { ...f.opts, lane }); },
+  'a member that cannot join': (t, lane) => { const f = fixture(t); return train.run(['join', '--add', f.manifestFile(members(f)), '--manifest', f.manifestFile(members(f)), '--main', 'main', '--live', f.noTrains], f.repo, { ...f.opts, lane }); },
+  'a version with nothing to bump': (t, lane) => { const f = fixture(t); return bumpLanding({ next: 'from-notes', base: 'main', workspace: f.repo }, () => lane([140, 150])); },
+};
+for (const [what, run] of Object.entries(ENDED)) test(`red-first: ${what}: its landing gives the lane back at once, and goes on when run again`, t => {
+  const w = world(1, ...two), let_through = [];
+  const lane = prs => { const said = cli.landingLane('.', prs, w.deps()); let_through.push(!said?.refuse && marks(w).length); return said; };
+  let ended; try { ended = run(t, lane); } catch (error) { ended = { ok: false, reason: error.message }; }
+  assert.deepEqual(let_through, [1], 'let through, with its mark');
+  assert.equal(ended.ok, false);
+  assert.deepEqual(marks(w), []);
+  assert.equal(step(w, 140), 'goes on');
+  assert.equal(plan(w, C), 'LANE_CAP');
+});
+
+test('a step that ends takes back its own mark, not that of the step before it, whose push is still to come', () => {
+  const w = world(1, ...two);
+  assert.equal(step(w, 140, 150), 'goes on');
+  for (const prs of [[140, 150], [150]]) asks(w, ...prs).ended();
+  assert.equal(plan(w, C), 'LANE_CAP');
+  assert.equal(step(w, 140, 150), 'goes on');
 });
 
 test('a look leaves no mark, and another repository\'s mark counts nothing here', () => {
