@@ -66,6 +66,7 @@ const ROWS = {
     'a draft pushed to seven hours ago': [() => world(1, finished(B, 150), built(A, 140), later(7), read(A, 140), pushed(A, 140), now(140, { draft: true }), later(7)), step(150), 'goes on'],
   },
   'what stopped since the last pass holds none': {
+    'its checks ran then, and new work starts': [() => world(1, finished(A, 140, { owner: true }), read(A, 140, { checks: 'RUNNING', owner: true }), now(140, { owner: true })), plan(B, PR), 'starts'],
     'its checks ran then, and a fix round takes main in': [() => world(2, finished(A, 140, { owner: true }), gate(B, 'G1', 'g1-b'), read(A, 140, { checks: 'RUNNING', owner: true }), now(140, { owner: true })),
       last(w => assert.equal(plan(C, { ...PR, [B]: 'files g1-b' })(w), 'starts'), now(140, { owner: true, behind: true }), w => code(w.reopen(A, 'G1', 'g1-main', { fix: 140 }))), 'LANE_CAP'],
     'the checks of a build ran then, and its review starts': [() => world(2, finished(D, 180, { owner: true }), built(A, 140), gate(B, 'G1', 'g1-b'), later(7), w => w.pr(140, [A]), read(A, 140, { checks: 'RUNNING' }), now(140, {})),

@@ -51,6 +51,7 @@ class LaneWorld {
     this.returns = 0;
     this.pushes = new Map(); // When each pull request was last pushed to.
     this.checking = new Set(); // The pull requests whose checks run, so each holds a lane with no gate at work on it.
+    this.reviewedWell = new Set(); // Those a review passed.
     this.lanes(9);
   }
 
@@ -85,9 +86,9 @@ class LaneWorld {
     return result;
   }
 
-  // A ready pull request holds its own task's next build, so a new build starts while the checks of its task's open ones run again.
+  // A ready pull request holds its own task's next build, so a new build starts while the checks of its task's passed ones run again.
   #start(issue, role, fix, run) {
-    const open = role === 'G1' && !fix ? [...this.github.prs.values()].filter(pr => !pr.merged && pr.body.includes(`Refs #${issue}`)) : [];
+    const open = role === 'G1' && !fix ? [...this.github.prs].filter(([number, pr]) => this.reviewedWell.has(number) && !pr.merged && pr.body.includes(`Refs #${issue}`)).map(([, pr]) => pr) : [];
     const were = open.map(pr => pr.contexts);
     for (const pr of open) pr.contexts = contextsOf('RUNNING');
     const done = run();
@@ -162,6 +163,7 @@ class LaneWorld {
   // Its review, posted and taken in: a FAIL sends the build back.
   reviewed(issue, number, word) {
     this.gate(issue, 'G2', `g2-${number}`, { over: true });
+    if (word === 'PASS') this.reviewedWell.add(number);
     this.github.addComment(number, { body: `Toolkit-G2: ${word} ${head(number)} tier=NORMAL\nRoute: host-verified ${ROUTE_MODEL}/xhigh pin=owner-claude/opus${word === 'PASS' ? '\nLows: 0\nMediums: 0' : ''}`, association: 'OWNER' });
     this.ok(`return --issue ${issue} --consume ${this.back(issue, `g2-${number}`, head(number))} --verdict ${word === 'PASS' ? 'ACCEPT' : 'REOPEN'}`);
   }

@@ -30,8 +30,8 @@ function inTime(context, { readClock = Date.now }) {
 }
 
 // The documents (Map: issue -> doc) with their pull requests as `read` (readBoardVerdicts) has them now, or as they are where it gave
-// no open list; nothing is saved. The failure it prevents: a start judged a finished pull request by a pass from before main moved, or before a landing step
-// pushed to it, and took its lane.
+// no open list; nothing is saved. The failure it prevents: a start judged a finished pull request by a pass from before main moved, or
+// before a landing step pushed to it, and took its lane.
 function docsNow(docs, read, binding) {
   if (!read.open) return docs;
   const open = new Map(read.open.map(pr => [pr.number, isSha(pr.head_sha) ? { head: pr.head_sha } : {}])), reads = state.openPrReads(binding, { boardVerdicts: read });
