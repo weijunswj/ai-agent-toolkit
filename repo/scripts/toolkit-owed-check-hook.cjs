@@ -547,11 +547,10 @@ function freeLanes({ root, repository, cache, landing, deps, cover, governed = [
   const inUse = `${cache.lanes.in_use} ${cache.lanes.in_use === 1 ? 'lane' : 'lanes'} in use, cap ${live}`;
   out.full = free <= 0 ? `every lane is in use (${inUse})` : null;
   // A pick whose start already waits for the owner's next message is not asked for again (#2069 S2).
-  const { LANDING, PICK_ORDER, NEW_WORK, landingText, nextLane, nextText, picksWithout, startPicks } = require(path.join(SCRIPTS, 'programme-queue-numbers.cjs'));
+  const { LANDING, PICK_ORDER, NEW_WORK, landingText, picksWithout, startPicks } = require(path.join(SCRIPTS, 'programme-queue-numbers.cjs'));
   // Work a governance row waits on goes before any queue pick (#1546 row 161).
   const first = governed.find(issue => !cover?.task(issue)) ?? null;
-  const picks = picksWithout(cache.lanes.picks, waits).filter(entry => !stacked.has(entry.issue) && !cover?.task(entry.issue));
-  const next = startPicks(picks, { lanesFree: free, limit: 1 })[0];
+  const next = startPicks(picksWithout(cache.lanes.picks, waits).filter(entry => !stacked.has(entry.issue) && !cover?.task(entry.issue)), { lanesFree: free, limit: 1 })[0];
   const pick = first ?? next?.issue;
   // A pick with a chat at work stays in its place: its lane is for another conflict-free slice (INT-TK1808-9).
   const running = !first && (next?.more || (cache.lanes.working || []).some(entry => entry.issue === pick));
@@ -565,7 +564,7 @@ function freeLanes({ root, repository, cache, landing, deps, cover, governed = [
   const due = chores.items.filter(entry => !(lands && next.landing.prs.some(({ issue }) => issue === entry.issue)));
   const todo = due.length ? `; the controller's to-do now, never a lane's: ${due.map(entry => `#${entry.issue} ${CONTROLLER_CHORES[entry.kind]}`).join(', ')}${more}` : '';
   out.items.push({ key: `freelane:${pick}:${waits.join(',')}`, landing: lands, section: 'freelane', daily: true, live: true, name: `the next gate of #${pick}`,
-    text: `${inUse}, so ${free} free, while PR ${prs} wait${waits.length === 1 ? 's' : ''} only for the owner's merge card: ${lands ? `land ${landingText(next.landing)}` : `start ${nextText({ ...nextLane(picks), next: pick, more: running })}`}, ${first ? 'first, as governance waits on it (it goes before any queue pick)' : next.owed ? 'first, as an earlier start skipped it with no chat to open' : PICK_ORDER[next.group ?? NEW_WORK].why}, in a free lane${todo}` });
+    text: `${inUse}, so ${free} free, while PR ${prs} wait${waits.length === 1 ? 's' : ''} only for the owner's merge card: ${lands ? `land ${landingText(next.landing)}` : `start ${running ? `another conflict-free slice of #${pick} beside its open work, if it has one, else the next task in queue order` : `#${pick}`}`}, ${first ? 'first, as governance waits on it (it goes before any queue pick)' : next.owed ? 'first, as an earlier start skipped it with no chat to open' : PICK_ORDER[next.group ?? NEW_WORK].why}, in a free lane${todo}` });
   return out;
 }
 

@@ -37,7 +37,7 @@ const plan = (issue, answers = {}, id = 'g0-new') => w => code(w.start(issue, 'G
 const ordered = (issue, role = 'G0') => w => code(w.start(issue, role, 'g-ordered'));
 const look = (issue, number) => w => code(w.reopen(issue, 'G2', 'g2-look'));
 const step = (...prs) => w => { const asked = cli.landingLane('.', prs, w.deps()); return asked?.refuse ? 'waits' : asked?.note ? 'goes on and says so' : 'goes on'; };
-const next = w => { const { queue } = w.ok('show --queue'); return queue.landing ? queue.landing.prs.map(({ pr }) => pr).join(' ') : [queue.next, ...queue.also, queue.then].filter(Boolean).join(' '); };
+const next = w => { const { queue } = w.ok('show --queue'); return queue.landing ? queue.landing.prs.map(({ pr }) => pr).join(' ') : [queue.next, ...(queue.also ?? []), queue.then].filter(Boolean).join(' '); };
 const picks = w => w.kept().lanes.picks.map(({ issue, landing, more }) => (landing ? landing.prs.map(({ pr }) => `PR ${pr}`).join('+') : more ? `${issue} again` : `${issue}`)).join(', ');
 const page = (...issues) => w => issues.map(issue => /· (.*)$/.exec(w.cells(issue)[3].replace(/^.*?PROGRESS/, ''))?.[1] ?? '-').join(', ');
 const last = (...all) => w => { let said; for (const one of all) said = one(w); return said; };

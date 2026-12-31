@@ -42,7 +42,7 @@ const BOARDS = [
 for (const [what, board, goes] of BOARDS) test(`the next free lane is the same in the queue, a refusal and the turn end: ${what}`, () => {
   const w = world(board);
   const { queue } = w.ok('show --queue');
-  const told = queue.landing ? queue.landing.prs.flatMap(({ issue, pr }) => [`PR #${pr}`, `#${issue}`]) : [queue.next, ...queue.also, ...(queue.then ? [queue.then] : [])].map(issue => `#${issue}`);
+  const told = queue.landing ? queue.landing.prs.flatMap(({ issue, pr }) => [`PR #${pr}`, `#${issue}`]) : [queue.next, ...(queue.also ?? []), ...(queue.then ? [queue.then] : [])].map(issue => `#${issue}`);
   assert.deepEqual(told, goes, 'show --queue');
   const inUse = w.cached().in_use;
   const said = turnEnd(w, inUse + 1).replace(/^.*?cap \d+\)?/, '');
