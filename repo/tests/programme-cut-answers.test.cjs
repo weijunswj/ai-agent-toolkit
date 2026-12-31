@@ -103,6 +103,25 @@ test('#2366 row 150: an order whose filed result came back incomplete does not r
   assert.deepEqual([queue().done, ran.count, reads.count], [1, 1, 3]);
 });
 
+test('#2366 row 150: a page copy that GitHub leaves out for its size is read by its blob id, and is never "no copy"', () => {
+  const fx = task(), page = 'A page as it stood.\n', { digest } = fx.store.savePageCopy(30, page);
+  answers(fx.github, `state/acme/app/page-copies/issue-30/${digest}`, [json => ({ status: 200, json: { ...json, size: 3 * 1024 * 1024, encoding: 'none', content: '' } })]);
+  assert.equal(fx.store.readPageCopy(30, digest), page);
+});
+// The whole state in one answer of GitHub, with neither the text nor the blob id of one file.
+test('#2366 row 150: a state file without text and blob id among all of them is a failed read, not a damaged file', () => {
+  const fx = task();
+  fx.github.intercept(call => {
+    if (call.path !== 'graphql' || !call.body.query.includes('stateSnapshot')) return null;
+    const answer = fx.github.route(call.method, call.path, call.body);
+    for (const entry of answer.json.data.repository.snapshot.entries) if (entry.name === 'issue-30.json') Object.assign(entry, { oid: null, object: null });
+    return answer;
+  });
+  const { error } = fx.store.readSnapshot().documents.get('child:30');
+  assert.equal(error?.code, 'GH_FAILED');
+  assert.doesNotMatch(error.message, /in full|not valid JSON|too large/);
+});
+
 // ---- Break list ----
 
 // Each place where a reader takes an answer for the file, for no file, or for a result: four answers that come close, with the right word on each.

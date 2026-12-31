@@ -574,9 +574,9 @@ class PageWriter {
   // its own replaced. The edit list tells its writes: each is what that run, with what it knew then, writes from an older page than the
   // one its edit stands on, and the edits in between are what it replaced.
   // A person's edits can leave the very same list. So only what the edit that brought the change in replaced, while no page from that very
-  // edit on has held it, goes back on the page (`due`). Whatever else may be lost is not written, only said (`named`), and all of it is
-  // where `due` is not to be written (`say`).
-  unproved({ body, edits }, changes, say = false) {
+  // edit on has held it, goes back on the page (`due`), and only where that page holds the change still, numbers of its rows and all.
+  // Whatever else may be lost is not written, only said (`named`).
+  unproved({ body, edits }, changes) {
     const run = new PageRun({ change: changes[0], outside: this.outside }), pages = []; // the pages the next write may be made from, oldest first
     // What the edit that brought the change in replaced: `sure` where it is the first write of a run, `beside` also where it was made from a
     // page newer than every write before it (`wrote`), so those may be another's; `top` while it is the newest edit.
@@ -636,7 +636,7 @@ class PageWriter {
     for (let left = [null]; left.length; due = due.filter(edit => !left.includes(edit))) { const back = Object.assign(Object.create(run), { replaced: due }); left = back.lost(run.through(back.mend({ body, edits }, below()))); }
     // One that a newer edit from an older page undid is not on that page: it is told of too, but never put back.
     const told = unheld((edit, text) => kept(edit, text) && (edit.on(text) || !run.replaced.slice(run.replaced.indexOf(edit) + 1).some(newer => newer.stale)));
-    const left = told.filter(edit => say || !due.includes(edit)), known = edit => beside.get(edit) ?? [];
+    const left = told.filter(edit => !due.includes(edit)), known = edit => beside.get(edit) ?? [];
     const maybe = unheld((edit, text) => crossed.held(edit, text), crossed);
     return { due, latest: below(), certain: left.flatMap(edit => run.said(edit, edits, sure.includes(edit) ? sure : [])),
       named: [...left.flatMap(edit => run.said(edit, edits, known(edit), true)), ...maybe.flatMap(edit => crossed.said(edit, edits, known(edit), true))] };
@@ -674,9 +674,10 @@ class PageWriter {
     const look = next => { page = next; run.look(page.edits); }, wait = () => { this.pause(SETTLE_MS); look(this.read(issue)); from = page.body; };
     try {
       if (change(page.body) === page.body) { const earlier = this.unproved(page, last ? [change, last] : [change]); replaced.push(...earlier.due); ({ named: untold, certain } = earlier); from = run.mend(page, earlier.latest); }
-      // Only rows that wait for their number are left to do: what an earlier run lost is said at the end, and the next run puts back what it may.
+      // Only rows that wait for their number are left to do: what an earlier run lost is said at the end (none of it is `due` on such a page),
+      // and the next run puts back what it may.
       // Where GitHub no longer holds the text of an edit there is nothing to read it from (#2366 row 100).
-      else if (through(page.body) === page.body) try { untold = this.unproved(page, last ? [change, last] : [change], true).named; } catch (error) { if (error.code !== 'BODY_READBACK_MISMATCH') throw error; }
+      else if (through(page.body) === page.body) try { untold = this.unproved(page, last ? [change, last] : [change]).named; } catch (error) { if (error.code !== 'BODY_READBACK_MISMATCH') throw error; }
       for (let tries = 0; tries < TRIES; tries += 1) {
         const pages = [[first, ...mine, ...replaced.map(edit => edit.text)], page.body, textsOf(page.edits)];
         const newer = mine.length && page.body !== mine.at(-1) ? change.changedIn?.(...pages) : null;
