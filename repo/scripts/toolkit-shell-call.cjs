@@ -645,11 +645,9 @@ function readingContext(shell, { settled = '', waits = false, moves = false } = 
 }
 const FOLDER_WORDS = 'cd|pushd|chdir|set-location|sl|push-location';
 const MOVES_TARGET = new RegExp(String.raw`(?:^|[\s;&|({])(?:${FOLDER_WORDS})\s|\bGH_REPO\s*=`, 'i');
-// Whether a word for a move, or the one that gives a new name to one, is anywhere in a text: asked before a merge or a closing that names no
-// repository. Where the word stands and what it does there are never asked, so it counts in a quoted text too.
+// Whether a word for a move, or the one that gives it a new name, is anywhere in a text, quoted too: asked before a merge or a closing that names no repository. Where it stands and what it does there are not asked.
 const MOVE_WORDS = new RegExp(String.raw`(?<![\w.-])(?:${FOLDER_WORDS}|alias)(?![\w.-])`, 'i');
 const namesMove = text => mentions(MOVE_WORDS, String(text).replace(/\^(?:\r?\n)?/g, ''));
-// What both refusals say.
 const MAY_MOVE = 'changes folder or GH_REPO first, or may: a word such as cd, pushd, sl or alias anywhere in it is enough, even in a quoted text, and so is a trap for anything but the end of the shell';
 const NUMBER_FIELDS = Object.freeze(['pr_number', 'pull_number', 'pullNumber', 'pull_request_number', 'number']);
 const GRAPHQL_OPERATION = /(?:^|__)(?:graphql|graphql_query|execute_graphql)$/i;
