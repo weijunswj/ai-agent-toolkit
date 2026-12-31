@@ -94,7 +94,7 @@ function mergeThroughGh(f, live, number, answer, options = {}) {
     const stdout = gh(args);
     return stdout === null ? { status: 1, stdout: '', stderr: 'gh: Not Found (HTTP 404)' } : { status: 0, stdout, stderr: '' };
   };
-  const step = new LoneLanding({ cwd: f.repo, registryOptions: f.opts.registryOptions, facts: repository => new GitHubFacts(repository, { spawn: run }) });
+  const step = new LoneLanding({ cwd: f.repo, registryOptions: f.opts.registryOptions, facts: repository => new GitHubFacts(repository, { spawn: run }), lane: () => null });
   return options.bump ? step.bump('main') : step.merge(SLUG, number);
 }
 const DOWN = { status: 1, stderr: 'gh: Server Error (HTTP 502)' };

@@ -980,8 +980,8 @@ class LandingSurvey {
       main: () => (this.#main ??= facts.mainChecks(this.branch)), failed: head => this.#listedFailed(head) });
   }
 
-  // { member } for a pull request ready to land, else { skip, alone } (judge). It says nothing of another account's review: the merge hold asks for
-  // that of the landing itself.
+  // { member } for a pull request ready to land, else { skip, alone } (judge). It says nothing of another account's review: of the landing
+  // itself the merge hold asks for that, where the repository has an always-ask list.
   judged(pull) {
     return this.#once(this.#judged, pull, () => {
       const judged = unreadAsSkip(() => judge(pull, this.facts, this), why => ({ unread: true, skip: why }));
