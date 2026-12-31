@@ -271,6 +271,9 @@ function postToolUse(input, { environment = process.env, registry, governanceSta
         if (record?.said === 'by-hand') steps.push(`its session does NOT record itself (${record.why}): with the assignment recorded, and if this is the session that has it, run \`${programmeCommand(record.args)}\`.`);
       }
     }
+    // The failure it prevents: a build never asked for the block closes in its own words, which are read as a hand-over only
+    // where they name its return and commit (#1808 row 384). Only where GitHub governance is on: nothing reads it elsewhere.
+    if (session && assignment && gate === 'G1' && !decision.held && governedHere(input.cwd, governanceState) && ![input.tool_input.background, input.tool_input.prompt].some(text => String(text ?? '').includes('toolkit-return'))) steps.push(`its brief asks for no return block, so its hand-over may be missed. ${require('./toolkit-owed-parked-gates.cjs').ASK_RETURN}`);
     // The failure it prevents: in a later turn the app may refuse the next gate's start, and its work then waits.
     // Only where GitHub governance is on: elsewhere nothing asks for a parked gate or tells of its work.
     if (session && assignment && !decision.held && ['G0', 'G1', 'G2'].includes(gate) && governedHere(input.cwd, governanceState)) {

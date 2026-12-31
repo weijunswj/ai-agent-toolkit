@@ -15,20 +15,31 @@ const path = require('node:path');
 
 const SCRIPTS = path.join(__dirname, '..', '..', 'skills', 'github-program-reconciler', 'scripts');
 const DONE_MS = 15 * 60 * 1000;
+// Whether a background job only watches for checks to finish: it asks GitHub for them, and every other command of its line
+// reads, waits or trims what is read (quoted text that runs nothing reads as the word Q). Once the checks finished nothing is left for
+// it to do, and 51 of 758 such watches in 30 days never told their end. One this does not know counts as work (CALL_MS).
+const WATCH = /\bgh[ \t]+(?:pr[ \t]+checks|run[ \t]+watch)\b/;
+const QUOTED = /'[^']*'|"(?:[^"`$\\]|\\[^]|\$(?!\())*"/g;
+const REDIRECT = />>?&?[ \t]*[^\s;&|()]+/g;
+const WATCH_PART = /^(?:(?:while|until|do|if|then|else|!|timeout[ \t]+\w+)[ \t]+)*(?:gh[ \t]+(?:pr[ \t]+(?:checks|view)|run[ \t]+(?:watch|view|list)|api)\b|git[ \t]+(?:rev-parse|log|fetch|ls-remote)\b|(?:cd|sleep|seq|date|echo|printf|cat|tail|head|grep|jq|awk|sort|uniq|cut|tr|wc|for|true|break|exit|done|fi|Start-Sleep|Select-Object|Select-String)\b|\[|\w+=\S*$|\$?$)/;
+const onlyWatches = command => WATCH.test(command) && command.replace(QUOTED, 'Q').replace(REDIRECT, '').split(/[;&|()`\n]+/).every(part => WATCH_PART.test(part.trim()));
 // A chat whose newest call has no result yet is at work for this long: of 598 builders' chats in the 14 days to 23 December
-// 2026, 111 foreground commands ran 15 to 36 minutes. A longer one may have been left open by an app that closed.
+// 2026, 111 foreground commands ran 15 to 36 minutes. A longer one may have been left open by an app that closed. So is one
+// whose background job was started no longer ago and is not back (#1808 row 271; of 672 in 30 days, 10 ran longer), but for a
+// watch of the checks themselves (onlyWatches).
 const CALL_MS = 60 * 60 * 1000;
 // The pull requests one read asks GitHub for, far more than the build limit allows.
 const BUILDS_MAX = 30;
 const STEP = 'Read each builder\'s chat now and send it on: its checks finished, so it fixes a red one or hands over. A builder that no longer answers is interrupted and its work goes to a new chat.';
 
-// The builds that may wait: [{ entry, pr, returns }], one per open pull request of `repository` the app shows as a live
-// G1 chat's own, unless that chat worked in the last DONE_MS (CALL_MS in a call) or its newest turn that did work handed over. `returns` are
-// the times of its hand-overs. A chat whose transcript cannot be read is left out: its result is listed as unread. The chat is
-// read up to now: the app stamps a turn's edge as the turn starts too, so a read up to that edge named a builder at work.
-function waitingBuilds({ repository, transcript, side, nowMs }) {
+// The builds that may wait: [{ entry, pr, returns, order }], one per open pull request of `repository` the app shows as a live
+// G1 chat's own, unless that chat worked in the last DONE_MS (CALL_MS in a call or a background job), handed over,
+// or waits for the owner's answer (whereStands). `returns` are the times of its hand-overs since the last job it read. One that
+// handed over, then read a new job and did nothing on it, is left alone for CALL_MS; `order` is when it read that job. A chat
+// whose transcript cannot be read is left out: its result is listed as unread. The chat is read up to now: the app stamps a turn's edge as the turn starts too, so a read up to that edge named a builder at work.
+function waitingBuilds({ repository, transcript, side, self = null, nowMs }) {
   const { SideTranscripts, sideTurns } = require('./toolkit-side-turns.cjs');
-  const { reports, standing } = require('./toolkit-owed-ready-line.cjs');
+  const { reports, whereStands } = require('./toolkit-owed-ready-line.cjs');
   const own = String(repository).toLowerCase();
   const transcripts = new SideTranscripts(transcript.file);
   return side.started.flatMap(entry => {
@@ -39,12 +50,15 @@ function waitingBuilds({ repository, transcript, side, nowMs }) {
     const read = found && sideTurns(found.file, found.id, -Infinity, nowMs);
     if (!read?.turns.length) return [];
     const newest = read.turns.at(-1);
-    const works = nowMs - newest.lastAt < (newest.open.size ? CALL_MS : DONE_MS);
+    const works = nowMs - newest.lastAt < (newest.open.size ? CALL_MS : DONE_MS) || read.jobs.some(job => nowMs - job.at < CALL_MS && !onlyWatches(job.command));
     const returns = read.turns.filter(turn => reports(turn, launch));
-    if (works || returns.includes(standing(read.turns, launch))) return [];
     const names = [...entry.names, ...launch.names];
-    const told = Math.max(-Infinity, ...transcript.messages.filter(message => names.includes(message.target)).map(message => message.at));
-    return prs.map(pr => ({ entry, pr: pr.number, returns: returns.map(turn => turn.lastAt), told }));
+    const orders = transcript.messages.filter(message => names.includes(message.target));
+    const stands = whereStands(read, launch, { self, orders, nowMs });
+    const overtaken = stands.handed && stands.taken > stands.turn.lastAt;
+    if (works || stands.asked || (stands.handed && !(overtaken && nowMs - stands.taken >= CALL_MS))) return [];
+    const told = Math.max(-Infinity, ...orders.map(message => message.at));
+    return prs.map(pr => ({ entry, pr: pr.number, returns: returns.map(turn => turn.lastAt).filter(at => at > stands.taken), order: overtaken ? stands.taken : null, told }));
   }).slice(0, BUILDS_MAX);
 }
 
@@ -76,7 +90,7 @@ function checksDone({ repository, transcript, side, env, deps, gate }) {
   const live = require('./toolkit-owed-live-reads.cjs');
   const nowMs = deps.nowMs ?? Date.now();
   if (!deps.landingTransport && env.TOOLKIT_GOVERNANCE_OFFLINE === '1') return NOTHING;
-  const builds = waitingBuilds({ repository, transcript, side, nowMs });
+  const builds = waitingBuilds({ repository, transcript, side, self: env.CLAUDE_CODE_HOST_SESSION_ID, nowMs });
   if (!builds.length) return NOTHING;
   const unread = failure => ({ ...NOTHING, failed: { what: 'whether the checks of the builds still open have finished', ...failure } });
   const open = gate || new live.LiveGate();
@@ -86,12 +100,12 @@ function checksDone({ repository, transcript, side, env, deps, gate }) {
   const { found, failure } = live.askRepository({ state, deps, gate: open, repository, operation: 'buildChecks', fields: prs.map(number => `p${number}: pullRequest(number:${number}) { ${CHECKS} }`) });
   if (!found) return unread(failure);
   const pending = [];
-  const items = builds.flatMap(({ entry, pr, returns, told }) => {
+  const items = builds.flatMap(({ entry, pr, returns, order, told }) => {
     const done = finishOf(found[`p${pr}`]);
     if (done === null || told > done.at || returns.some(at => at > done.pushed)) return [];
     if (done.running || nowMs - done.at < DONE_MS) { pending.push(entry); return []; }
     return [{ key: `checksdone:${pr}:${done.head}:${done.at}`, section: 'checksdone', live: true, session: entry.session,
-      text: `PR #${pr} at ${done.head.slice(0, 7)}: every check finished ${Math.floor((nowMs - done.at) / 60000)} minutes ago (${done.green ? 'all passed' : 'not all passed'}), and its builder ${entry.title || '(no title)'} (session_id ${entry.session}) has not handed over` }];
+      text: `PR #${pr} at ${done.head.slice(0, 7)}: every check finished ${Math.floor((nowMs - done.at) / 60000)} minutes ago (${done.green ? 'all passed' : 'not all passed'}), and its builder ${entry.title || '(no title)'} (session_id ${entry.session}) has not handed over${order === null ? '' : ` since the order it read at ${new Date(order).toISOString().slice(0, 16)}Z`}` }];
   });
   return { items, pending: [...new Set(pending)] };
 }

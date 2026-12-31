@@ -13,7 +13,7 @@
 // It reads only what it is given. It never starts, messages or archives anything, and it changes no lane, queue
 // number or merge approval. Accepted gap: a builder another chat or computer started is not this chat's to park for.
 
-const { NEXT_GATE, assignmentId, taskOf } = require('./toolkit-owed-ready-line.cjs');
+const { NEXT_GATE, assignmentId, reports, returnIn, taskOf } = require('./toolkit-owed-ready-line.cjs');
 const { FIRST_TURN_LINE } = require('./toolkit-gate-brief.cjs');
 const { BuildLinks, passedOn } = require('./toolkit-owed-builds.cjs');
 const { LaneOrder } = require('./toolkit-owed-lane-order.cjs');
@@ -27,6 +27,20 @@ const ACTIVE_MS = 24 * 60 * 60 * 1000;
 // How to park a gate, and how to set a parked one going; one home for every text that says either.
 const PARK = `its brief holds the line \`${FIRST_TURN_LINE}\`, its Assignment line the free id named (an id used once is refused later), and a review's Job line \`review next\` and its Task line \`built by <the builder's assignment id>\`, since a task may have several builds. Assign that id only with the go-ahead, so a parked chat takes no lane`;
 const GO_AHEAD = 'A message to an open chat needs no owner turn, so do this now, in any turn, for each parked session: raise it to its brief\'s Route effort (set_session_effort, then confirm it with get_session), assign its id to the task, then send its go-ahead with `Job: PR <n> at <full head SHA>` for a review, or the plan for a build. The assign of a build or plan checks the queue order again, as for any start. A first refusal with `QUEUE_ORDER` asks a question: where each task it names can take no more lanes, run it again with the reason in `--queue-full`, as the refusal prints it, then send the go-ahead; where one can take a lane, start the next plan or build of that task instead, a parked one first. That a task has no chat open yet is no reason: open its chat first, and only where none can open before the lane would stand empty name it in `--queue-no-chat`, which owes it the next free lane. Never leave the lane empty over it. On any other refusal send no go-ahead, leave the chat parked and do what the refusal says. If the raise fails, try it once more; if it fails again send no go-ahead, start a fresh parked one in the next turn that allows starts, and record the failed raise on the task';
+
+// Every step from a build's hand-over to its review at work, in order; `command` builds a runnable programme.cjs line. The
+// failure it prevents: told only "record it, then start its next gate", a controller assigned the review before the return
+// was recorded, or sent the go-ahead with no assignment, and each was refused in turn (#1808 row 179).
+function reviewSteps(command) {
+  const { assignCommand } = require('../../skills/github-program-reconciler/scripts/programme-gate-start.cjs');
+  const { recordArgs } = require('../../skills/github-program-reconciler/scripts/programme-gate-starts.cjs');
+  const review = { issue: '<n>', assignment: '<the review\'s id>' };
+  const write = args => `\`${command(`${args} --controller --session <your writer name>`)}\``;
+  return `For each build handed over, in this order: 1) record its return: ${write('return --issue <n> --record <return_id> --assignment <its assignment id> --at-head <full head SHA>')}. 2) Assign its review: ${write(assignCommand({ ...review, role: 'G2', supersede: true }))}; leave out \`--supersede --reason <why>\` where nothing holds that job, and add \`--slice <name>\` where the build has one. 3) Name the review's chat on it, the parked one or the one started now: ${write(recordArgs({ ...review, host: 'claude-code', session: '<its session_id>' }))}. 4) Raise that chat to the effort its brief's Route pins (set_session_effort) and confirm it with get_session. 5) Send it the go-ahead with \`Job: PR <n> at <full head SHA>\`.`;
+}
+
+// What to send a build that was never asked for the block its hand-over is read from (ParkedGates.askless).
+const ASK_RETURN = 'Send each one line now: "End your hand-over with the `toolkit-return` block: return_id, verdict_requested, at_head (the full commit), next_action, blockers." Put that line in every build\'s go-ahead.';
 
 // What to do about a review that looks dead (ParkedGates.dead).
 const DEAD_REVIEW = 'Read each chat now, its last rows first. If it still works, leave it and start no other review of that pull request. If it does not, stop its turn, then give its pull request to the next reviewer, a parked one first.';
@@ -443,13 +457,22 @@ class ParkedGates {
 
   // The gates that got their go-ahead below the effort their brief pins and have not finished.
   raises({ landing }) {
-    const returned = item => (this.#readOf(this.#side.get(item.session))?.turns || []).some(turn => String(turn.text || '').includes('```toolkit-return'));
+    const returned = item => this.#turns(item).some(turn => returnIn(turn.text, item.gate) !== undefined);
     const finished = item => returned(item) || (item.gate === 'G2' && ![null, 'NONE'].includes(this.#outcome(item, this.#pullRequests(item), landing)));
     return this.#launches.filter(item => this.#below(item) && !this.#gone(item) && this.#side.has(item.session) && this.#active(item) && !finished(item)).map(item => ({
       key: `raise:${item.session}`, section: 'ready', parked: true,
       text: `${item.title || '(no title)'} (session_id ${item.session}) got its go-ahead below its ${item.pin} effort: ${!item.raise ? 'no raise was made' : item.raise.failed ? 'the raise failed' : `its chat shows ${this.#side.get(item.session).effort}`}. Raise it now, then tell it to carry on`,
     }));
   }
+
+  // The builds given their go-ahead with no word, in brief or message, of the return block, that have not handed over.
+  askless() {
+    const handed = item => this.#turns(item).some(turn => reports({ ...turn, asks: false }, item));
+    return this.#launches.filter(item => item.gate === 'G1' && !item.held && !item.asksReturn && this.#side.has(item.session) && !this.#gone(item) && !this.#landed(item) && this.#active(item) && !handed(item)).map(item => ({
+      key: `askless:${item.session}`, section: 'askless', daily: false, text: `${item.title || '(no title)'} (session_id ${item.session})`,
+    }));
+  }
+  #turns(item) { return this.#readOf(this.#side.get(item.session))?.turns || []; }
 
   #parked() { return this.#launches.filter(item => item.held && this.#side.has(item.session) && !this.#gone(item)); }
   // What a caller asks GitHub about by number, as { tasks, prs }: the parked chats' tasks with no open work in `lanes`, and
@@ -500,4 +523,4 @@ function archiveItems(entries, refused) {
   });
 }
 
-module.exports = Object.freeze({ DEAD_REVIEW, GO_AHEAD, PARK, ParkedGates, UNUSED_MS, archiveItems });
+module.exports = Object.freeze({ ASK_RETURN, DEAD_REVIEW, GO_AHEAD, PARK, ParkedGates, UNUSED_MS, archiveItems, reviewSteps });
