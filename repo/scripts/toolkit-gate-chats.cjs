@@ -27,7 +27,7 @@
 //   { kind: 'verdict', head }                          a published Toolkit-G2 verdict for a head (G2)
 //   { kind: 'push', folder, remote, destinations, all } a git push of named branches (G1)
 //   { kind: 'pr-create', folder, repo, head }          a new pull request for a branch (G1)
-//   { kind: 'plan', plan }                             a plan bind or an evidence save under a plan (G0)
+//   { kind: 'plan', plan, bind }                       a plan bind (`bind`) or an evidence save under a plan (G0)
 // The first such effect ties the chat (a G2 to its head, a G1 to its repository and branch, a G0 to its
 // plan); an effect for another job is refused, and so is anything from a chat marked lost. A G1 or G0
 // tie that another chat on this computer already holds, open or done, is refused too (a job has one
@@ -79,13 +79,17 @@ const CHECK_JOB = 'Check yourself that the call was for this chat\'s own job, an
 const CARRY_ON = 'Carry on, and name this in your return so the controller repairs the record.';
 const note = (text, step = CHECK_JOB) => ({ text: `${PREFIX}${text}`, step });
 
+const PARKED_PLAN = 'plan next';
 // The `Job:` brief line, read default-deny: `plan <slug>` (G0), `PR <n>`, `PR new` (G1),
-// `PR <n> at <40-hex head>` (G2) or `review next` (a parked G2 spare). Anything else is no Job line.
+// `PR <n> at <40-hex head>` (G2), `review next` (a parked G2 spare) or `plan next` (a parked G0, its plan
+// null: its go-ahead names it). Anything else is no Job line. `next` is no plan's name on this line; a plan
+// really called so is tied by the bind of its id, as any parked planner's is.
 function parseJob(text) {
   if (typeof text !== 'string') return null;
   // Only ASCII spaces and tabs are trimmed: any other character (a look-alike or invisible one) is no
   // exact form.
   const value = text.replace(/`/g, '').replace(/^[ \t]+|[ \t]+$/g, '');
+  if (value.toLowerCase() === PARKED_PLAN) return { kind: 'plan', plan: null, text: PARKED_PLAN };
   let match = /^plan ([A-Za-z0-9][A-Za-z0-9._-]{0,99})$/.exec(value);
   if (match) return { kind: 'plan', plan: match[1].toLowerCase(), text: `plan ${match[1].toLowerCase()}` };
   match = /^PR ([1-9]\d{0,8})(?: at ([0-9a-f]{40}))?$/.exec(value);
@@ -97,7 +101,7 @@ function parseJob(text) {
 
 // The plan a G0 brief names: its Job line's plan, else the first word of its Assignment line.
 function planOf(job, assignment) {
-  if (job && job.kind === 'plan') return job.plan;
+  if (job && job.kind === 'plan' && job.plan) return job.plan;
   const match = /^`?([A-Za-z0-9][A-Za-z0-9._-]{0,99})/.exec(String(assignment ?? '').trim());
   return match ? match[1].toLowerCase() : null;
 }
@@ -325,7 +329,7 @@ class GateChats {
       }
       return { deny: PREFIX + otherJob(chat.gate, own, tie), notes };
     }
-    const expected = expectedTie(chat, record);
+    const expected = expectedTie(chat, record, effects.some(effect => effect?.kind === 'plan' && effect.bind === true));
     if (expected && !sameTie(expected, tie)) return { deny: PREFIX + briefMismatch(chat.gate, job, expected, tie), notes };
     let successor = null;
     if (chat.gate !== 'G2') {
@@ -460,11 +464,13 @@ function sameTie(left, right) {
   return left.repo === right.repo && left.branch === right.branch;
 }
 
-// The tie a chat's own brief fixes before its first effect: a G2's `Job: PR <n> at <head>`, a G0's plan.
-function expectedTie(chat, record) {
+// The tie a chat's own brief fixes before its first effect: a G2's `Job: PR <n> at <head>`, a G0's plan. A parked
+// G0 (`Job: plan next`) is tied by the bind (`binds`) of the id its go-ahead gives, which the programme refuses
+// unless that id is open on the task and no other chat's; a save before any bind goes by its Assignment line.
+function expectedTie(chat, record, binds) {
   const job = chat.job || (record && record.job ? parseJob(record.job) : null);
   if (chat.gate === 'G2' && job && job.kind === 'pr' && job.head) return { head: job.head };
-  if (chat.gate === 'G0') { const plan = planOf(job, chat.assignment); return plan ? { plan } : null; }
+  if (chat.gate === 'G0' && !(binds && job && job.kind === 'plan' && !job.plan)) { const plan = planOf(job, chat.assignment); return plan ? { plan } : null; }
   return null;
 }
 
@@ -490,6 +496,7 @@ function otherJob(gate, own, tie) {
 
 function briefMismatch(gate, job, expected, tie) {
   if (gate === 'G2') return `this review chat's brief says \`Job: ${job}\`, but this verdict is for head ${short(tie.head)}. A review of another head is a fresh G2 chat. Stop here and report to the controller.`;
+  if (job === PARKED_PLAN) return `this planning chat is parked (\`Job: ${job}\`) and its Assignment line names ${expected.plan}, but this call is for plan ${tie.plan} and comes before any bind. Bind the assignment id your go-ahead gives first; its evidence then goes under that id. With no go-ahead yet, wait for it.`;
   return `this planning chat's brief is for plan ${expected.plan}, but this call is for plan ${tie.plan}. Another plan starts a fresh G0 chat. ${planName(expected.plan)} Stop here and report to the controller.`;
 }
 

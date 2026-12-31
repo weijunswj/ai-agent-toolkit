@@ -111,11 +111,16 @@ const rowIn = text => { try { const row = JSON.parse(text); return row && typeof
 // `unfinished` says the last row is not whole, as one still being written is.
 function recordOf(sender) {
   const found = [], opened = [];
-  let unread = false, unfinished = false;
+  let unread = false, unfinished = false, readSlice, lineStart;
+  // The log readers are loaded here, not with this script: every tool call's check loads it, and a reader that cannot load
+  // must refuse this message alone, never a call that needs no record. They load outside the `try` below, where a missing
+  // file says the log is gone. The failure that prevents: a reader's own file, gone as an update replaced it, was taken for
+  // a chat with no log, and another session's bare "merge 5" counted as the owner's.
   try {
-    // The log readers are loaded here, not with this script: every tool call's check loads it, and a reader that cannot load
-    // must refuse this message alone, never a call that needs no record.
-    const { readSlice } = require('./toolkit-transcript-head.cjs'), { lineStart } = require('./toolkit-transcript-tail.cjs');
+    ({ readSlice } = require('./toolkit-transcript-head.cjs'));
+    ({ lineStart } = require('./toolkit-transcript-tail.cjs'));
+  } catch { return { name: 'unnamed', text: '', own: false, unread: true, unfinished: false }; }
+  try {
     const size = fs.statSync(sender.file).size;
     let past = size - sender.from > RECORD_BYTES;
     unread = size < sender.from;

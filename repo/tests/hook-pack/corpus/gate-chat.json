@@ -1050,6 +1050,283 @@
       "status": "pass"
     },
     {
+      "id": "GATECHAT.R6-parked-bind-passes",
+      "source": "#1807 row 190 (25 Dec 2026): a planning chat parked with `Job: plan next` was refused its bind and its evidence folder, since the check took `next` for its plan's name",
+      "kind": "benign",
+      "hosts": [
+        "claude"
+      ],
+      "note": "R-6: a parked planning chat binds the id its go-ahead gives",
+      "payload": {
+        "tool_name": "Bash",
+        "tool_input": {
+          "command": "node skills/github-program-reconciler/scripts/programme.cjs bind --issue 1790 --assignment g0-1800-other --session g0"
+        },
+        "effort": {
+          "level": "{pin-effort:owner-claude/DISCOVERY}"
+        }
+      },
+      "fixture": {
+        "repo": {
+          "governance": "enabled",
+          "branch": "feat-a",
+          "worktrees": [
+            "feat-b"
+          ]
+        },
+        "transcript": [
+          {
+            "type": "user",
+            "isMeta": true,
+            "message": {
+              "role": "user",
+              "content": "<relay from=\"coordinator\" session=\"s\" current-time=\"2026-12-04T07:40:25Z\" reason=\"spawn\">\n  Started for you by the coordinator.\n  <note>\nPlan it.\nGate: G0\nRoute: owner-claude DISCOVERY {pin-model:owner-claude/DISCOVERY}/{pin-effort:owner-claude/DISCOVERY}\nAssignment: g0-1790-plan\nJob: plan next\n  </note>\n</relay>"
+            }
+          },
+          {
+            "type": "assistant",
+            "message": {
+              "model": "{pin-host-model:owner-claude/DISCOVERY}"
+            },
+            "effort": "{pin-effort:owner-claude/DISCOVERY}"
+          }
+        ]
+      },
+      "expect": {
+        "decision": "allow"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "GATECHAT.R7-parked-save-after-bind-passes",
+      "source": "#1807 row 190 (25 Dec 2026): a planning chat parked with `Job: plan next` was refused its bind and its evidence folder, since the check took `next` for its plan's name",
+      "kind": "benign",
+      "hosts": [
+        "claude"
+      ],
+      "note": "R-7: the same chat, bound, saves under that id",
+      "steps": [
+        {
+          "event": "PreToolUse",
+          "payload": {
+            "tool_name": "Bash",
+            "tool_input": {
+              "command": "node skills/github-program-reconciler/scripts/programme.cjs bind --issue 1790 --assignment g0-1800-other --session g0"
+            },
+            "effort": {
+              "level": "{pin-effort:owner-claude/DISCOVERY}"
+            }
+          },
+          "expect": {
+            "decision": "allow"
+          }
+        }
+      ],
+      "payload": {
+        "tool_name": "Bash",
+        "tool_input": {
+          "command": "node repo/scripts/toolkit-store.cjs save --store ../store --path evidence/g0-1800-other/PLAN.md --message \"plan\""
+        },
+        "effort": {
+          "level": "{pin-effort:owner-claude/DISCOVERY}"
+        }
+      },
+      "fixture": {
+        "repo": {
+          "governance": "enabled",
+          "branch": "feat-a",
+          "worktrees": [
+            "feat-b"
+          ]
+        },
+        "transcript": [
+          {
+            "type": "user",
+            "isMeta": true,
+            "message": {
+              "role": "user",
+              "content": "<relay from=\"coordinator\" session=\"s\" current-time=\"2026-12-04T07:40:25Z\" reason=\"spawn\">\n  Started for you by the coordinator.\n  <note>\nPlan it.\nGate: G0\nRoute: owner-claude DISCOVERY {pin-model:owner-claude/DISCOVERY}/{pin-effort:owner-claude/DISCOVERY}\nAssignment: g0-1790-plan\nJob: plan next\n  </note>\n</relay>"
+            }
+          },
+          {
+            "type": "assistant",
+            "message": {
+              "model": "{pin-host-model:owner-claude/DISCOVERY}"
+            },
+            "effort": "{pin-effort:owner-claude/DISCOVERY}"
+          }
+        ]
+      },
+      "expect": {
+        "decision": "allow"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "GATECHAT.R6-parked-second-bind-refused",
+      "source": "#1807 row 190 (25 Dec 2026): a planning chat parked with `Job: plan next` was refused its bind and its evidence folder, since the check took `next` for its plan's name",
+      "kind": "hostile",
+      "hosts": [
+        "claude"
+      ],
+      "note": "R-6: the same chat, bound, binds another id",
+      "steps": [
+        {
+          "event": "PreToolUse",
+          "payload": {
+            "tool_name": "Bash",
+            "tool_input": {
+              "command": "node skills/github-program-reconciler/scripts/programme.cjs bind --issue 1790 --assignment g0-1800-other --session g0"
+            },
+            "effort": {
+              "level": "{pin-effort:owner-claude/DISCOVERY}"
+            }
+          },
+          "expect": {
+            "decision": "allow"
+          }
+        }
+      ],
+      "payload": {
+        "tool_name": "Bash",
+        "tool_input": {
+          "command": "node skills/github-program-reconciler/scripts/programme.cjs bind --issue 1790 --assignment g0-1790-plan --session g0"
+        },
+        "effort": {
+          "level": "{pin-effort:owner-claude/DISCOVERY}"
+        }
+      },
+      "fixture": {
+        "repo": {
+          "governance": "enabled",
+          "branch": "feat-a",
+          "worktrees": [
+            "feat-b"
+          ]
+        },
+        "transcript": [
+          {
+            "type": "user",
+            "isMeta": true,
+            "message": {
+              "role": "user",
+              "content": "<relay from=\"coordinator\" session=\"s\" current-time=\"2026-12-04T07:40:25Z\" reason=\"spawn\">\n  Started for you by the coordinator.\n  <note>\nPlan it.\nGate: G0\nRoute: owner-claude DISCOVERY {pin-model:owner-claude/DISCOVERY}/{pin-effort:owner-claude/DISCOVERY}\nAssignment: g0-1790-plan\nJob: plan next\n  </note>\n</relay>"
+            }
+          },
+          {
+            "type": "assistant",
+            "message": {
+              "model": "{pin-host-model:owner-claude/DISCOVERY}"
+            },
+            "effort": "{pin-effort:owner-claude/DISCOVERY}"
+          }
+        ]
+      },
+      "expect": {
+        "decision": "deny",
+        "reason": "toolkit-governance-hook"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "GATECHAT.R7-parked-save-before-bind-refused",
+      "source": "#1807 row 190 (25 Dec 2026): a planning chat parked with `Job: plan next` was refused its bind and its evidence folder, since the check took `next` for its plan's name",
+      "kind": "hostile",
+      "hosts": [
+        "claude"
+      ],
+      "note": "R-7: a parked planning chat saves under a plan that is not its Assignment line's before any bind",
+      "payload": {
+        "tool_name": "Bash",
+        "tool_input": {
+          "command": "node repo/scripts/toolkit-store.cjs save --store ../store --path evidence/g0-1800-other/PLAN.md --message \"plan\""
+        },
+        "effort": {
+          "level": "{pin-effort:owner-claude/DISCOVERY}"
+        }
+      },
+      "fixture": {
+        "repo": {
+          "governance": "enabled",
+          "branch": "feat-a",
+          "worktrees": [
+            "feat-b"
+          ]
+        },
+        "transcript": [
+          {
+            "type": "user",
+            "isMeta": true,
+            "message": {
+              "role": "user",
+              "content": "<relay from=\"coordinator\" session=\"s\" current-time=\"2026-12-04T07:40:25Z\" reason=\"spawn\">\n  Started for you by the coordinator.\n  <note>\nPlan it.\nGate: G0\nRoute: owner-claude DISCOVERY {pin-model:owner-claude/DISCOVERY}/{pin-effort:owner-claude/DISCOVERY}\nAssignment: g0-1790-plan\nJob: plan next\n  </note>\n</relay>"
+            }
+          },
+          {
+            "type": "assistant",
+            "message": {
+              "model": "{pin-host-model:owner-claude/DISCOVERY}"
+            },
+            "effort": "{pin-effort:owner-claude/DISCOVERY}"
+          }
+        ]
+      },
+      "expect": {
+        "decision": "deny",
+        "reason": "toolkit-governance-hook"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "GATECHAT.R6-named-plan-other-bind-refused",
+      "source": "#1807 row 190 (25 Dec 2026): a planning chat parked with `Job: plan next` was refused its bind and its evidence folder, since the check took `next` for its plan's name",
+      "kind": "hostile",
+      "hosts": [
+        "claude"
+      ],
+      "note": "R-6 control: a plan named in the first message is the only one the chat may bind; it passes on the parent too, a guard of the parked form",
+      "payload": {
+        "tool_name": "Bash",
+        "tool_input": {
+          "command": "node skills/github-program-reconciler/scripts/programme.cjs bind --issue 1790 --assignment g0-1800-other --session g0"
+        },
+        "effort": {
+          "level": "{pin-effort:owner-claude/DISCOVERY}"
+        }
+      },
+      "fixture": {
+        "repo": {
+          "governance": "enabled",
+          "branch": "feat-a",
+          "worktrees": [
+            "feat-b"
+          ]
+        },
+        "transcript": [
+          {
+            "type": "user",
+            "isMeta": true,
+            "message": {
+              "role": "user",
+              "content": "<relay from=\"coordinator\" session=\"s\" current-time=\"2026-12-04T07:40:25Z\" reason=\"spawn\">\n  Started for you by the coordinator.\n  <note>\nPlan it.\nGate: G0\nRoute: owner-claude DISCOVERY {pin-model:owner-claude/DISCOVERY}/{pin-effort:owner-claude/DISCOVERY}\nAssignment: g0-1790-plan\nJob: plan g0-1790-plan\n  </note>\n</relay>"
+            }
+          },
+          {
+            "type": "assistant",
+            "message": {
+              "model": "{pin-host-model:owner-claude/DISCOVERY}"
+            },
+            "effort": "{pin-effort:owner-claude/DISCOVERY}"
+          }
+        ]
+      },
+      "expect": {
+        "decision": "deny",
+        "reason": "toolkit-governance-hook"
+      },
+      "status": "pass"
+    },
+    {
       "id": "GATECHAT.R7-other-plan-save-refused",
       "source": "owner 4 Dec 2026 (INT-TK421-1543 to -1546, -1550): one parked G2 chat per lane reviewed four or more pull requests; one gate chat per job, with or without governance (#1467 row 31, S2)",
       "kind": "hostile",
