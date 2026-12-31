@@ -1,9 +1,8 @@
 'use strict';
 
 // What stands behind a move to a folder that a call does not plainly say: an approved merge, a closing, a push and the start of a chat, asked of
-// every shell check of an app together, as the app asks them. Failure it guards (#2366): the old rule on Toolkit's own folder held lists of move
-// words, and by them it also stopped merges and closings in a folder nobody had checked. When the lists went, a move under another name was read
-// by the push check alone. The text is only ever read, never run.
+// every shell check of an app together, as the app asks them. Failure it guards (#2366): a merge or a closing that names no repository is judged for
+// the folder the chat is in, and lands in another one. The text is only ever read, never run.
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const { CLOSE, GUARDS, LAUNCH, context } = require('./toolkit-shell-checks-support.cjs');

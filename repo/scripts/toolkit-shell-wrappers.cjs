@@ -1,8 +1,8 @@
 'use strict';
 
 // The programs that start another one (`sudo`, `env`, `setsid`): which of their options take a value, and the command that stands
-// behind them. The shared reader (toolkit-shell-call.cjs) loads this and hands RUNNERS and valueFollows on. It only reads the words
-// it is given, and never runs them.
+// behind them; and the commands that keep a move for later. The shared reader (toolkit-shell-call.cjs) loads this and hands RUNNERS,
+// keepsMove and valueFollows on. It only reads the words it is given, and never runs them.
 
 const path = require('node:path');
 const { Onward } = require('./toolkit-shell-layout.cjs');
@@ -99,4 +99,22 @@ function runsGiven(words) {
   return at >= 0 && words.slice(at + 1).some(word => Object.hasOwn(RUNNERS, programName(word))) && unwrap({ words, expanding: [] }, RUNNERS).bare;
 }
 
-module.exports = Object.freeze({ ENV_SPLITS, MORE_WRAPPERS, RUNNERS, programName, runsGiven, shortens, unwrap, valueFollows, xargsAt });
+// What a shell may remove from inside a word: ASCII quotes, PowerShell's other quote marks, the
+// backslash and backtick escapes, and the $ of bash's $'...' quoting. `g"it"`, `gi\t` and `$'git'` run
+// git, so a raw-text screen for a word also reads the text without these (mentions) and the git
+// command reader matches a program word without them.
+const SPELLING_MARKS = /["'`\\$\u2018-\u201e]/g;
+const withoutSpellingMarks = (text) => String(text).replace(SPELLING_MARKS, '');
+// Whether a bash command keeps a move for later: under another name (`alias g='X=1 cd'`), or for a signal (`trap 'cd x' DEBUG`).
+// What stands behind it may then run in any folder. The one owner of that question, for merges, closings and pushes.
+const KEPT_MOVE = /(?<![\w-])(?:cd|chdir|pushd|popd)(?![\w-])|\b(?:builtin|command|eval)(?:\s+-\S*)*\s*$/;
+// A value in the word that names a program there may hold any word.
+const KEPT_VALUE = /(?:^|[;&|(){}!\n]|\b(?:then|do|else|if|elif|while|until|time|builtin|command|eval)\s)["' \t]*(?:\w+=\S*[ \t]+)*[\w"'\\]*[$`]/;
+const keptText = text => KEPT_VALUE.test(text) || KEPT_MOVE.test(withoutSpellingMarks(text));
+function keepsMove([program = '', ...given]) {
+  const name = withoutSpellingMarks(program);
+  if (name === 'alias') return given.some(word => word.includes('=') && keptText(word.slice(word.indexOf('=') + 1)));
+  return name === 'trap' && given.length > 1 && given.some(keptText);
+}
+
+module.exports = Object.freeze({ ENV_SPLITS, MORE_WRAPPERS, RUNNERS, SPELLING_MARKS, keepsMove, programName, runsGiven, shortens, unwrap, valueFollows, withoutSpellingMarks, xargsAt });

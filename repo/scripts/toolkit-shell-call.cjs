@@ -29,7 +29,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { LONGEST_LINE, Onward, bashWaits, continuedReadings, documentsIn, runAt, settledReadings, settledText, splitAsShell, waysOf, withEdits } = require('./toolkit-shell-layout.cjs');
 const { REDIRECTION, SHELLS, TAKES_FILE, expressionWords, givenTexts, inOrder, lastPart, ownGroups, readsStdin, redirectsLast, textsRun, unreadPlace, withoutRedirects, writesInto, writtenFiles } = require('./toolkit-shell-piped.cjs');
-const { ENV_SPLITS, MORE_WRAPPERS, RUNNERS, programName, runsGiven, shortens, unwrap, valueFollows, xargsAt } = require('./toolkit-shell-wrappers.cjs');
+const { ENV_SPLITS, MORE_WRAPPERS, RUNNERS, SPELLING_MARKS, keepsMove, programName, runsGiven, shortens, unwrap, valueFollows, withoutSpellingMarks, xargsAt } = require('./toolkit-shell-wrappers.cjs');
 
 // Every tool that runs a command line. A new one goes here and in the Claude attribution hook's
 // matcher; repo/tests/toolkit-shell-call.test.cjs fails when a known command tool is missing.
@@ -59,12 +59,6 @@ class WordsInOrder {
 // The same broad screen the launcher uses when a check cannot run (toolkit-codex-helper-hook.ps1):
 // git ... commit or push, gh ... pr ... create, new, edit or merge, gh ... issue ... close, and gh ... merge, sync, alias or api.
 const GUARDED = [['git', 'commit|push'], ['gh', 'pr', 'create|new|edit|merge'], ['gh', 'issue', 'close'], ['gh', 'merge|sync|alias|api']].map((words) => new WordsInOrder(...words));
-// What a shell may remove from inside a word: ASCII quotes, PowerShell's other quote marks, the
-// backslash and backtick escapes, and the $ of bash's $'...' quoting. `g"it"`, `gi\t` and `$'git'` run
-// git, so a raw-text screen for a word also reads the text without these (mentions) and the git
-// command reader matches a program word without them.
-const SPELLING_MARKS = /["'`\\$\u2018-\u201e]/g;
-const withoutSpellingMarks = (text) => String(text).replace(SPELLING_MARKS, '');
 // A shell also joins a line continuation (a backslash, or PowerShell's backtick, before a line end:
 // gi\<line end>t), and bash's $'...' quoting turns a character escape into its character ($'\x67it',
 // $'\147it' and $'\U00000067it' are git, as is the four-digit \u form). Brace expansion gives each alternative as its
@@ -650,17 +644,6 @@ function readingContext(shell, { settled = '', waits = false, moves = false } = 
   return { powershell, uncertainShell, settled, waits: waits && shell !== 'posix' && shell !== 'powershell', movesTarget: moves };
 }
 const MOVES_TARGET = /(?:^|[\s;&|({])(?:cd|pushd|chdir|set-location|sl|push-location)\s|\bGH_REPO\s*=/i;
-// Whether a bash command keeps a move for later: under another name (`alias g='X=1 cd'`), or for a signal (`trap 'cd x' DEBUG`).
-// What stands behind it may then run in any folder. The one owner of that question, for merges, closings and pushes.
-const KEPT_MOVE = /(?<![\w-])(?:cd|chdir|pushd|popd)(?![\w-])|\b(?:builtin|command|eval)(?:\s+-\S*)*\s*$/;
-// A value in the word that names a program there may hold any word.
-const KEPT_VALUE = /(?:^|[;&|(){}!\n]|\b(?:then|do|else|if|elif|while|until|time|builtin|command|eval)\s)["' \t]*(?:\w+=\S*[ \t]+)*[\w"'\\]*[$`]/;
-const keptText = text => KEPT_VALUE.test(text) || KEPT_MOVE.test(withoutSpellingMarks(text));
-function keepsMove([program = '', ...given]) {
-  const name = withoutSpellingMarks(program);
-  if (name === 'alias') return given.some(word => word.includes('=') && keptText(word.slice(word.indexOf('=') + 1)));
-  return name === 'trap' && given.length > 1 && given.some(keptText);
-}
 const NUMBER_FIELDS = Object.freeze(['pr_number', 'pull_number', 'pullNumber', 'pull_request_number', 'number']);
 const GRAPHQL_OPERATION = /(?:^|__)(?:graphql|graphql_query|execute_graphql)$/i;
 function connectorTarget(args, numberFields = NUMBER_FIELDS) {
