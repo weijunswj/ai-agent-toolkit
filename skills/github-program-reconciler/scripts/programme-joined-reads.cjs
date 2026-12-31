@@ -60,7 +60,7 @@ function fileAnswer(node) {
   if (node?.__typename === 'Tree') return listAnswer(node.entries);
   if (node?.__typename !== 'Blob' || node.isBinary !== false || node.isTruncated !== false || typeof node.text !== 'string') return null;
   const bytes = Buffer.from(node.text, 'utf8');
-  return blobId(bytes) === node.oid ? ok({ sha: node.oid, encoding: 'base64', content: bytes.toString('base64') }) : null;
+  return blobId(bytes) === node.oid ? ok({ sha: node.oid, size: bytes.length, encoding: 'base64', content: bytes.toString('base64') }) : null;
 }
 
 function repositoryAnswer({ nameWithOwner, isPrivate, visibility, viewerPermission }) {

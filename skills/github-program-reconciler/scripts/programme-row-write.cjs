@@ -259,7 +259,7 @@ function moveRow(writer, { issue, to, words, check, binding, warn }) {
   const added = rowChange.add([row.text], copiesOf(writer, to));
   const there = writer.write(to, added, check(to), thenNumbers(added, binding), warn);
   try {
-    const here = writer.write(issue, rowChange.movedAway(row.text, to), check(issue), thenNumbers(rowChange.movedAway(row.text, to), binding));
+    const here = writer.write(issue, rowChange.movedAway(row.text, to), check(issue), thenNumbers(rowChange.movedAway(row.text, to), binding), warn);
     return { outcome: 'DONE', kept: there.kept + here.kept, row: row.text };
   } catch (error) {
     throw new ProgrammeError(error.code || 'FAIL', `The row is on #${to}, and #${issue} still has it too: ${error.message} Nothing is lost; run the same command again.`);
@@ -329,7 +329,7 @@ function runRowWrite({ args, tasks, writer, rehearsal, binding }) {
     }) };
   }
   // What `warn` takes is said once the rest is done too: the other page of a move, the finished rows of a full page.
-  const warned = [], warn = error => warned.push(error.message);
+  const warned = [], warn = error => warned.push(error.details);
   const done = to ? moveRow(writer, { issue: args.issue, to, words: args.move, check, binding, warn }) : writer.write(args.issue, change, check(args.issue), thenNumbers(change, binding), warn);
   const ticks = done.page ? rows.rowTicks(done.page.body).done_when : null;
   const read = done.page ? rows.doneWhenNumbers(done.page.body) : null;
@@ -337,7 +337,15 @@ function runRowWrite({ args, tasks, writer, rehearsal, binding }) {
   // The numbers the new rows have, for the Rows line that will name them.
   const added = args.add && read.numbered ? read.rows.filter(row => given().map(plain).includes(plain(row.text))).map(row => row.id) : null;
   const off = movedOff(writer, binding, to ? [args.issue, to] : done.page.body.length < MOVE_AT ? [] : [args.issue]);
-  if (warned.length) throw new ProgrammeError('BODY_MOVED', [...warned, ...(off.finished_rows_not_moved ?? []).map(({ issue, why }) => `The finished rows of #${issue} are still on it: ${why}`)].join('. '), { done: true });
+  // A full page may stand without its finished rows by now.
+  const said = ({ issue, words }) => {
+    if (!Object.values(off).flat().some(page => page.issue === issue)) return words();
+    try { return words(writer.read(issue).body); } catch (error) {
+      if (!(error instanceof ProgrammeError)) throw error;
+      return `${words()}. #${issue} could not be read again after that, so a finished row named here may be off it by now`;
+    }
+  };
+  if (warned.length) throw new ProgrammeError('BODY_MOVED', [...warned.map(said), ...(off.finished_rows_not_moved ?? []).map(({ issue, why }) => `The finished rows of #${issue} are still on it: ${why}`)].join('. '), { done: true });
   return { outcome: done.outcome, issue: args.issue, ...(to ? { to, row: done.row } : {}), ...(ticks ? { done_when: ticks } : {}), ...(added ? { numbers: added } : {}), other_edits_kept: done.kept, ...off };
 }
 

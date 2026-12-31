@@ -76,10 +76,13 @@ function withHeads(doc, seen) {
     private: { ...doc.private, pr_heads: [...plain(false), ...kept, ...plain(true)] } };
 }
 
-// The task with each of its pull requests in `ended` (Map: number -> MERGED or CLOSED) read as over.
-function withEnded(doc, ended) {
-  const over = pr => (ended.has(pr?.number) ? { ...pr, state: ended.get(pr.number) } : pr);
-  return { ...doc, pr: over(doc.pr), ...(doc.prs === undefined ? {} : { prs: doc.prs.map(over) }) };
+// The task with each of its pull requests in `read` (Map: number -> { state } of one that is over, or { head } it is at now) as read; that
+// head is the newest it keeps, also one pushed back to.
+function withRead(doc, read) {
+  const at = pr => (read.has(pr?.number) ? { ...pr, ...read.get(pr.number) } : pr);
+  const heads = [...read].filter(([, { head }]) => isSha(head)).map(([pr, { head }]) => ({ pr, head })), now = new Set(heads.map(({ head }) => head));
+  return { ...doc, pr: at(doc.pr), ...(doc.prs === undefined ? {} : { prs: doc.prs.map(at) }),
+    ...(heads.length ? { private: { ...doc.private, pr_heads: [...listOf(doc.private?.pr_heads).filter(({ head }) => !now.has(head)), ...heads] } } : {}) };
 }
 
 const newJob = name => ({ name, gate: { role: null, state: null, session_id: null, route: null, returns: [] }, review: { state: null, verdicts: [] },
@@ -500,4 +503,4 @@ function uatOwer(child) {
   return AGENT_UAT_HANDED.includes(agentUatAt(child, child.uat.at_head)) ? 'owner' : 'agent';
 }
 
-module.exports = Object.freeze({ AGENT_UAT_HANDED, HAND_OVER_MS, MAIN, JOBS_LIMIT, OWED_UAT_STATES, TaskJobs, agentUatAt, builtByOthers, isOpen, isSha, jobsProblems, knownPr, owedUat, sliceText, standing, taskPrHeads, uatOwer, uatPr, withEnded, withHeads });
+module.exports = Object.freeze({ AGENT_UAT_HANDED, HAND_OVER_MS, MAIN, JOBS_LIMIT, OWED_UAT_STATES, TaskJobs, agentUatAt, builtByOthers, isOpen, isSha, jobsProblems, knownPr, owedUat, sliceText, standing, taskPrHeads, uatOwer, uatPr, withHeads, withRead });

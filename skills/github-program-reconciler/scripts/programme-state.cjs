@@ -3279,8 +3279,8 @@ function pickOrder(parent, children, facts) {
   const active = parent.outcomes.filter(outcome => !isFinished(outcome, children.get(outcome.issue))).sort(queueNumbers.byNumber);
   const cycles = dependencyCycles(queuedOutcomes(parent, children));
   const owed = require('./programme-queue-answers.cjs').owedFirst(children, GATE_SESSIONS_LIMIT);
-  // The finished pull requests of each task, and the trains a lane is already at work on, through any member.
-  const finished = new Map(active.map(({ issue }) => [issue, children.get(issue) ? landing(children.get(issue), facts) : []]));
+  // The finished pull requests of each task, and the trains a lane is already at work on, through any member. While main is red they wait.
+  const finished = new Map(active.map(({ issue }) => [issue, children.get(issue) ? landing(children.get(issue), facts).map(entry => (facts.mainRed && entry.land ? { ...entry, land: false, tap: true } : entry)) : []]));
   const moved = new Set(active.flatMap(({ issue }) => facts.workOn(issue)).filter(cycle => cycle.moves).map(cycle => cycle.pr)), busy = new Set([...finished.values()].flat().filter(({ pr, aboard }) => moved.has(pr) || moved.has(aboard)).map(({ aboard }) => aboard));
   const rows = active.map(outcome => {
     const child = children.get(outcome.issue);
@@ -3325,6 +3325,7 @@ function laneCycles() {
 }
 const liveCycles = (parent, docs, board) => laneCycles().live(parent, docs, board);
 const waitingCycles = (parent, docs, board) => laneCycles().waiting(parent, docs, board);
+const landingHolds = (parent, docs, board, prs) => laneCycles().holds(parent, docs, board, prs);
 // The newest sign of a returned gate's chat, or null: its journal where this read holds it, else what its sessions record.
 const signAt = (view, facts) => [facts.journals?.get(view.issue)?.has(view.gate.assignment?.id) ? journalAt(view, facts) : null, sessionSignAt(view)].reduce((a, b) => (b === null || a > b ? a : b), null);
 const idleStatus = () => new IdleStatus({ holdsOn, jobsOf, ownerDecides: child => ownerAsk(child) === 'decision', signAt, landing }), landing = (child, facts) => ownPrSteps().landing(child, facts, jobsOf(child));
@@ -3332,14 +3333,17 @@ const idleStatus = () => new IdleStatus({ holdsOn, jobsOf, ownerDecides: child =
 // Lanes in use: one per pull request cycle that moves (liveCycles). Every reader of the lane setting counts here.
 function lanesInUse(parent, docs, board) { return liveCycles(parent, docs, board).length; }
 
-// The row (lanePickRow) or task (freeLanePick) a free lane goes to next, or null (INT-TK421-1526, INT-TK1808-9, -10): the
-// first in the pick order that can start (pickOrder, lanePick), ties to the lower issue. A finished task, one
+// What wants a lane now, in the order lanes are given (laneClaims), and the row (lanePickRow) or task (freeLanePick) the next free
+// one goes to, or null (INT-TK421-1526, INT-TK1808-9, -10, -34). A start, the pick, `show --queue` and the turn end all ask here: the
+// rows of the pick order that can start (pickOrder, lanePick), ties to the lower issue. A finished task, one
 // in `skip` or one with an open native blocked-by (`blockedBy`) is skipped. Free lanes are startPicks' (programme-queue-numbers.cjs).
 const freeLanePick = (...args) => lanePickRow(...args)?.outcome.issue ?? null;
-function lanePickRow(parent, docs, board, { skip = new Set(), blockedBy = null } = {}) {
+const lanePickRow = (...args) => laneClaims(...args)[0] || null;
+function laneClaims(parent, docs, board, { skip = new Set(), blockedBy = null } = {}) {
   const open = outcome => !['COMPLETED', 'RETIRED'].includes(statusText(outcome, docs.get(outcome.issue)));
   const natively = outcome => (blockedBy?.(outcome.issue) || []).length > 0;
-  return pickOrder(parent, docs, board).rows.find(entry => lanePick(entry) && !skip.has(entry.outcome.issue) && open(entry.outcome) && !natively(entry.outcome)) || null;
+  return pickOrder(parent, docs, board).rows.filter(entry => !skip.has(entry.outcome.issue) && open(entry.outcome) && !natively(entry.outcome))
+    .flatMap(entry => [...(lanePick(entry) ? [entry] : []), ...(entry.further ?? []).map(landing => ({ ...entry, landing }))]);
 }
 
 // The tasks a new plan or build on `issue` would pass (#1808 rows 198 and 244), in pick order (byPick, so an owed task passes
@@ -3404,12 +3408,8 @@ function queuedOutcomes(parent, children) {
 // loop whose `after` was set aside. `facts` are the board facts.
 function explainQueue(parent, children, facts, { lanesFree = Infinity } = {}) {
   const { rows: picks, cycles } = pickOrder(parent, children, facts);
-  const startable = picks.filter(lanePick).map(row => ({ issue: row.outcome.issue, landing: row.landing, more: row.more }));
-  const first = queueNumbers.startPicks(startable, { lanesFree, limit: 1 })[0] || null;
   return {
-    next: first?.issue ?? null,
-    more: Boolean(first?.more), landing: first?.landing ?? null,
-    then: first?.more ? startable.slice(startable.indexOf(first) + 1).find(pick => !pick.more)?.issue ?? null : null,
+    ...queueNumbers.nextLane(picks.filter(lanePick).map(row => ({ issue: row.outcome.issue, landing: row.landing, more: row.more })), { lanesFree }),
     chores: picks.filter(row => row.chore).map(({ outcome, chore }) => ({ issue: outcome.issue, ...chore })),
     rows: picks.map(row => {
       const { outcome, number, band, waits, chore, working, more } = row;
@@ -3440,7 +3440,7 @@ function explainQueue(parent, children, facts, { lanesFree = Infinity } = {}) {
 // blocker met); `rowsDue`, the tasks with an open (new or acknowledged) ROWS_UNTICKED finding (a merged PR's
 // rows wait for the controller to tick or name them); `finished`, the tasks finished in their documents. `docs`
 // maps issue -> child document.
-function boardFacts(parent, docs, { now, journals = new Map(), verdicts = null, verdictsUnread = null, owedMerged = null } = {}) {
+function boardFacts(parent, docs, { now, journals = new Map(), verdicts = null, verdictsUnread = null, mainRed = null, owedMerged = null } = {}) {
   const at = typeof now === 'number' ? now : Date.parse(String(now ?? ''));
   if (!Number.isFinite(at)) throw new ProgrammeError('USAGE', 'A board read needs the time it is read at.');
   if (!(journals instanceof Map)) throw new ProgrammeError('USAGE', 'A board read needs its journal times as a map.');
@@ -3493,6 +3493,8 @@ function boardFacts(parent, docs, { now, journals = new Map(), verdicts = null, 
     // The code of a G2 verdict read the pass tried and failed, or null: a PASS cannot be told from one that
     // lists fixes, so its cell says the verdict was not read rather than draw a merge due. The code never shows on the page.
     verdictsUnread: typeof verdictsUnread === 'string' && verdictsUnread ? verdictsUnread : null,
+    // Main is red, so nothing lands before its repair, whose build was refused the lane kept for a landing; not read: the last pass's finding.
+    mainRed: mainRed ?? (parent?.attention || []).some(entry => entry.code === 'MAIN_RED' && OPEN_FINDING_STATES.includes(entry.state)),
   });
   return facts;
 }
@@ -4356,7 +4358,9 @@ function graphRow(outcome, child, issue, facts, at) {
   const progress = progressText(child);
   const cell = !progress ? words : words === '-' ? progress : `${progress}, ${words}`;
   const lanes = facts.lanesOn(outcome.issue).length;
-  return { status, text: `|${taskName(outcome, issue, facts.titles)}|#${outcome.issue}|${status}${status === NOW_IN_PROGRESS ? ` · ${lanes} ${lanes === 1 ? 'lane' : 'lanes'}` : ''}|${cell}|${at === null ? '-' : sgtMinute(at)}|${queueCell(outcome, isFinished(outcome, child))}|` };
+  // A member of a merge train whose one lane stands on another row says that it shares it (#1808 row 414).
+  const count = !lanes && facts.cyclesOn(outcome.issue).some(cycle => cycle.shares) ? 'shares 1 lane' : `${lanes} ${lanes === 1 ? 'lane' : 'lanes'}`;
+  return { status, text: `|${taskName(outcome, issue, facts.titles)}|#${outcome.issue}|${status}${status === NOW_IN_PROGRESS ? ` · ${count}` : ''}|${cell}|${at === null ? '-' : sgtMinute(at)}|${queueCell(outcome, isFinished(outcome, child))}|` };
 }
 
 // The Queue # cell: an open task's queue number, whatever its status, or `-` for one with none and for a
@@ -5218,6 +5222,24 @@ function ghFailure(response, what) {
   return new ProgrammeError('GH_FAILED', `${what} failed (${response.status}): ${response.json?.message || 'no message'}`, { status: response.status });
 }
 
+// The Contents API gives no text for a file over this many bytes, but its blob id.
+const CONTENTS_TEXT_LIMIT = 1024 * 1024;
+
+// One stored file as GitHub answers it (`ask` sends the read): { status, sha, text }, all but `status` null when there is none, and
+// `text` null where GitHub leaves it out for the file's size. An answer that is not whole, as when it was cut off on its way (it is then
+// no JSON), tells nothing of the file: it is asked for once more, and then the read failed (#2366 row 150).
+function storedFile(ask, what) {
+  for (let again = false; ; again = true) {
+    const response = ask(), { status, json } = response;
+    if (status === 404) return { status, sha: null, text: null };
+    if (status !== 200) throw ghFailure(response, `Reading ${what}`);
+    const bytes = json?.encoding === 'base64' && typeof json.content === 'string' ? Buffer.from(json.content, 'base64') : null;
+    const whole = bytes ? bytes.length === json.size : json?.size > CONTENTS_TEXT_LIMIT;
+    if (whole) return { status, sha: json.sha ?? null, text: bytes && bytes.toString('utf8') };
+    if (again) throw new ProgrammeError('GH_FAILED', `Reading ${what} failed: GitHub's answer came back incomplete twice. That says nothing of the file itself: run the same command again.`);
+  }
+}
+
 // A write the store refuses for good, which no retry clears, by GitHub's status and words: an archived store
 // (403), a store or branch that is gone or hidden from this account (404), a branch rule that takes changes
 // only through pull requests (409 or 422), or another refusal of this account (403 that is not GitHub's rate
@@ -5429,9 +5451,9 @@ class StateStore {
 
   // One state file's whole text by its blob id (the Git Data API serves blobs up to 100 MB).
   readBlob(filePath, sha) {
-    const blob = this.transport.request('GET', `repos/${this.store.repository}/git/blobs/${sha}`);
-    if (blob.status !== 200 || blob.json?.encoding !== 'base64') throw ghFailure(blob, `Reading ${filePath}`);
-    return Buffer.from(blob.json.content, 'base64').toString('utf8');
+    const { status, text } = storedFile(() => this.transport.request('GET', `repos/${this.store.repository}/git/blobs/${sha}`), filePath);
+    if (text === null) throw ghFailure({ status }, `Reading ${filePath}`);
+    return text;
   }
 
   // Every parent and child document at the branch head, each with its own blob id: the version its
@@ -5452,7 +5474,7 @@ class StateStore {
       const docPath = this.docPath(kind, Number(match[2]));
       let value;
       try {
-        if (entry.text === null) throw new ProgrammeError('STATE_INVALID', `${docPath} could not be read in full.`);
+        if (entry.text === null) throw new ProgrammeError('GH_FAILED', `Reading ${docPath} failed: GitHub's answer left out its text and its blob id.`);
         let doc;
         try { doc = JSON.parse(entry.text); } catch { throw new ProgrammeError('STATE_INVALID', `${docPath} is not valid JSON.`); }
         value = { doc: this.validateRead(kind, doc), sha: entry.sha, text: entry.text };
@@ -5583,26 +5605,17 @@ class StateStore {
   // Reads the branch, or a fixed commit when `ref` is given. A branch read that still shows the
   // version this process's own write replaced returns the written version instead.
   readPath(docPath, kind, ref = null) {
-    const response = this.transport.request(...this.reads.path(docPath, ref));
+    const file = storedFile(() => this.transport.request(...this.reads.path(docPath, ref)), docPath);
     const own = ref ? null : this.ownWrites.get(docPath);
-    if (own && (response.status === 404 ? own.replaced === null : response.status === 200 && response.json?.sha === own.replaced)) {
-      return { doc: clone(own.doc), sha: own.sha };
-    }
-    if (response.status === 404) return { doc: null, sha: null };
-    // An answer with nothing in it is no read.
-    if (response.status !== 200 || !response.json) throw ghFailure(response, `Reading ${docPath}`);
-    let text;
-    if (response.json.encoding === 'base64') text = Buffer.from(response.json.content, 'base64').toString('utf8');
-    else {
-      // The Contents API leaves out the text of a file over 1 MB (encoding "none"); it is then read
-      // whole by its blob id.
-      if (!isSha(response.json.sha)) throw new ProgrammeError('STATE_INVALID', `${docPath} is too large to read through the Contents API.`);
-      text = this.readBlob(docPath, response.json.sha);
-    }
+    if (own && file.sha === own.replaced) return { doc: clone(own.doc), sha: own.sha };
+    if (file.status === 404) return { doc: null, sha: null };
+    // The text of a file over 1 MB is read whole by its blob id.
+    if (file.text === null && !isSha(file.sha)) throw new ProgrammeError('STATE_INVALID', `${docPath} is too large to read through the Contents API.`);
+    const text = file.text ?? this.readBlob(docPath, file.sha);
     let doc;
     try { doc = JSON.parse(text); }
     catch { throw new ProgrammeError('STATE_INVALID', `${docPath} is not valid JSON.`); }
-    return { doc: this.validateRead(kind, doc), sha: response.json.sha };
+    return { doc: this.validateRead(kind, doc), sha: file.sha };
   }
 
   // State documents and journals, or a public state branch's sidecars and checkpoint.
@@ -5654,10 +5667,8 @@ class StateStore {
   }
 
   readCopyText(docPath, ref = this.store.branch) {
-    const response = this.transport.request('GET', `${this.encodedContents(docPath)}?ref=${encodeURIComponent(ref)}`);
-    if (response.status === 404) return null;
-    if (response.status !== 200) throw ghFailure(response, `Reading ${docPath}`);
-    return response.json?.encoding === 'base64' ? Buffer.from(response.json.content, 'base64').toString('utf8') : null;
+    const { status, sha, text } = storedFile(() => this.transport.request('GET', `${this.encodedContents(docPath)}?ref=${encodeURIComponent(ref)}`), docPath);
+    return status === 404 ? null : text ?? this.readBlob(docPath, sha);
   }
 
   // PUT with compare-and-swap, then read back. A stale sha (409) or a create over an existing file
@@ -6398,10 +6409,9 @@ class BranchStateStore extends StateStore {
 
   // A file's public text at a commit, or null.
   textAt(file, ref) {
-    const response = this.transport.request('GET', `${this.encodedContents(file)}?ref=${encodeURIComponent(ref)}`);
-    if (response.status === 404) return null;
-    if (response.status !== 200 || response.json?.encoding !== 'base64') throw ghFailure(response, `Reading ${file} at ${ref}`);
-    return Buffer.from(response.json.content, 'base64').toString('utf8');
+    const { status, text } = storedFile(() => this.transport.request('GET', `${this.encodedContents(file)}?ref=${encodeURIComponent(ref)}`), `${file} at ${ref}`);
+    if (status !== 404 && text === null) throw ghFailure({ status }, `Reading ${file} at ${ref}`);
+    return text;
   }
 
   // Restore, in order: the ref at the checkpoint head if GitHub still serves it with every file's
@@ -7806,25 +7816,29 @@ function readBoarding(reader, binding, open, now) {
 function readBoardVerdicts({ reader, binding, now }) {
   try {
     const open = reader.graphPullRequests('open', () => {});
-    if (!open.some(pr => !pr.draft)) return { verdicts: [], unread: null };
+    if (!open.some(pr => !pr.draft)) return { verdicts: [], unread: null, open };
     if (!reader.ownAccount().known) return { verdicts: openPrVerdicts().byAuthor(reader, binding, open), unread: null };
     const boarding = readBoarding(reader, binding, open, now);
-    return { verdicts: boarding.verdicts || [], unread: null, boarding };
+    return { verdicts: boarding.verdicts || [], unread: null, boarding, open };
   } catch (error) {
     if (!error.code || error.code === 'GH_AUTH' || STOPS_PASS.has(error.code)) throw error;
-    return { verdicts: null, unread: error.code };
+    return { verdicts: null, unread: error.code, late: error.details?.timed_out === true };
   }
 }
 
-// The verdicts a pass's board reads and the code of a verdict read that failed: from the open-PR facts on a
-// refresh pass (no boarding read, as no open pull request could be ready, reads as none) or from
+// What was read of the open pull requests, for the entries each task keeps of its own (programme-open-prs.cjs).
+function openPrReads(binding, { openPrs = null, boardVerdicts = null, prCache }) {
+  return new (require('./programme-open-prs.cjs').OpenPrReads)({ evaluate: pr => evaluateChecks({ ...pr, configured: binding.required_checks }), passed: (child, number) => ownPrSteps().passedPrs(child, jobsOf(child)).includes(number),
+    boarding: (openPrs ?? boardVerdicts)?.boarding ?? null, failed: ![undefined, null, 'ACCOUNT_UNREAD'].includes(openPrs?.boarding_unread ?? boardVerdicts?.unread), asks: binding.task_prs?.auto_merge !== 'after-gates', trainsOff: binding.task_prs?.merge_train === 'off' }).addAll(prCache);
+}
+
+// The verdicts a pass's board reads, the code of a verdict read that failed and whether main is red (null for not read): from the
+// open-PR facts on a refresh pass (no boarding read, as no open pull request could be ready, reads as none) or from
 // readBoardVerdicts on a pass that reads no other open-PR facts.
-function boardVerdictsOf(observed) {
-  if (observed.openPrs) {
-    const { boarding, boarding_unread: unread, authored } = observed.openPrs;
-    return { verdicts: boarding?.verdicts ?? authored ?? (unread ? null : []), verdictsUnread: authored ? null : unread || null };
-  }
-  return { verdicts: observed.boardVerdicts?.verdicts ?? null, verdictsUnread: observed.boardVerdicts?.unread || null };
+function boardVerdictsOf({ openPrs, boardVerdicts }) {
+  const { boarding = null, authored = null } = openPrs ?? boardVerdicts ?? {}, unread = (openPrs ? openPrs.boarding_unread : boardVerdicts?.unread) || null;
+  const verdicts = openPrs ? boarding?.verdicts ?? authored ?? (unread ? null : []) : boardVerdicts?.verdicts ?? null;
+  return { verdicts, verdictsUnread: authored ? null : unread, mainRed: boarding && Boolean(boarding.main_red?.head) };
 }
 
 function readOpenPrFacts({ reader, binding, parent, docs, open, now }) {
@@ -8406,11 +8420,11 @@ function holdScope(kind) {
 // pass already read (Reconciler.readJournals) are taken as they are; the rest come in one batched store
 // read (StateStore.journalTimes).
 class BoardFactsReader {
-  constructor({ store, now, verdicts = null, verdictsUnread = null, owedMerged = null, folders = undefined }) {
+  constructor({ store, now, verdicts = null, verdictsUnread = null, mainRed = null, owedMerged = null, folders = undefined }) {
     const at = Date.parse(String(now ?? ''));
     if (!Number.isFinite(at)) throw new ProgrammeError('USAGE', 'A board read needs the time it is read at.');
     // `folders` is a map from a caller that judges one picture of the board more than once (journalTimes `read`).
-    Object.assign(this, { store, now: at, verdicts, verdictsUnread, owedMerged, folders });
+    Object.assign(this, { store, now: at, verdicts, verdictsUnread, mainRed, owedMerged, folders });
     this.times = new Map();
     // The checkpoint each of those journals holds (journalTimes `saved`), for a takeover's report.
     this.saved = new Map();
@@ -8441,7 +8455,7 @@ class BoardFactsReader {
     const missing = needed.flatMap(({ issue, assignments }) => assignments.map(assignment => ({ issue, assignment }))).filter(entry => !this.times.has(`${entry.issue}:${entry.assignment}`));
     if (missing.length) for (const [key, at] of this.store.journalTimes(missing, this.saved, this.folders)) this.times.set(key, at);
     const journals = new Map(needed.map(({ issue, assignments }) => [issue, new Map(assignments.map(id => [id, this.times.get(`${issue}:${id}`) ?? null]))]));
-    return boardFacts(parent, docs, { now: this.now, journals, verdicts: this.verdicts, verdictsUnread: this.verdictsUnread, owedMerged: this.owedMerged });
+    return boardFacts(parent, docs, { now: this.now, journals, verdicts: this.verdicts, verdictsUnread: this.verdictsUnread, mainRed: this.mainRed, owedMerged: this.owedMerged });
   }
 }
 
@@ -8743,7 +8757,7 @@ class Reconciler {
     const graph = this.listGraph(parent, outcomes, recordedOn(stored));
     const openPrs = this.openPrFacts(parent, children, graph);
     // A task whose kept entries of its open pull requests moved is read this pass too, after the others with a reason.
-    const openReads = this.openReads({ openPrs, prCache }), moves = all.filter(number => stored(number) && openReads.note(stored(number)) !== stored(number));
+    const openReads = openPrReads(this.binding, { openPrs, prCache }), moves = all.filter(number => stored(number) && openReads.note(stored(number)) !== stored(number));
     for (const number of moves) urgent.add(number);
     order.splice(0, order.length, ...new Set([...urgent, ...order]));
     const closing = this.closing.scan(parent, graph, this.now, excludedGraphPr);
@@ -10072,12 +10086,6 @@ class Reconciler {
     return { files };
   }
 
-  // What this pass read of the open pull requests, for the entries each task keeps of its own (programme-open-prs.cjs).
-  openReads({ openPrs = null, boardVerdicts = null, prCache }) {
-    return new (require('./programme-open-prs.cjs').OpenPrReads)({ evaluate: pr => evaluateChecks({ ...pr, configured: this.binding.required_checks }), passed: (child, number) => ownPrSteps().passedPrs(child, jobsOf(child)).includes(number),
-      boarding: (openPrs ?? boardVerdicts)?.boarding ?? null, failed: ![undefined, null, 'ACCOUNT_UNREAD'].includes(openPrs?.boarding_unread ?? boardVerdicts?.unread), asks: this.binding.task_prs?.auto_merge !== 'after-gates', trainsOff: this.binding.task_prs?.merge_train === 'off' }).addAll(prCache);
-  }
-
   // The child document with observed PR facts and checkpoint journals applied (pure apart from
   // reading `observed`).
   desiredChild(outcome, existing, observed) {
@@ -10106,7 +10114,7 @@ class Reconciler {
       }
     }
     const seen = observed.prGraph?.discovery.get(outcome.issue);
-    child = (observed.openReads ??= this.openReads(observed)).note(notePrHeads(child, seen?.complete ? seen.heads : []));
+    child = (observed.openReads ??= openPrReads(this.binding, observed)).note(notePrHeads(child, seen?.complete ? seen.heads : []));
     // The rows' states this pass worked out from GitHub facts (rowFacts) are kept with the rows, so the
     // table and the count draw the same whether or not a later pass can read the facts.
     const states = observed.rowStates?.get(outcome.issue)?.states;
@@ -12753,10 +12761,10 @@ module.exports = Object.freeze({
   SCHEMA, ASSIGNMENT_ID, BINDING_FILE, HELD_PACKAGE, RETIRED_BINDING_KEYS, withoutRetiredKeys, withoutRetiredKeysText, CLASSES, LIFECYCLES, PATCHABLE_CHILD_FIELDS, PATCHABLE_PARENT_FIELDS, BLOCK_SOURCE, BLOCK_NAME, TRACE_BLOCK_NAME,
   ProgrammeError, stopIfRunsRefused, graphqlData, GitHubTransport, StateStore, STORE_BACKENDS, ProgrammeGraphReader, GitHubMutator, Reconciler,
   canonical, canonicalText, contentDigest, sameState, validateParent, validateChild, validateBinding, bindingEnabled, assertValid, loadBinding,
-  REFRESH_MARK, workingChats, ghFailure, graphPr, claimsIssue, claimsFor,
+  REFRESH_MARK, workingChats, ghFailure, storedFile, graphPr, claimsIssue, claimsFor,
   SETUP_HOLDER, isSetupSession, newParent, newOutcome, newChild, isHolder, isLaneHolder, parentRefusal, authoriseWrite, claimDocument, claimLane, assignGate, assignedJob, reopenGate, reopenedJob, interruptGate,
   quietGate,
-  recordReturn, consumeReturn, readyTasks, blockedTask, blockedTasks, foldJournals, validateJournal, currentGateAccepted, completionAccepted, applyPatch, noteOpenRows, refuseNewLegacy, legacyMigrationPatch, pickOrder, liveCycles, waitingCycles, landing, lanesInUse, freeLanePick, lanePickRow, tasksAhead, heldTasks, laneHeld, rowVariants, laneChores, controllerChore, CONTROLLER_CHORES, prerequisiteWaits, explainQueue, queueDueText, dependencyCycles, NOW_IN_PROGRESS, NOW_NEXT_UP, NOW_ON_HOLD, NOW_BLOCKED, QUIET_HOURS, AGENT_UAT_HOURS, boardFacts, BoardFactsReader, journalsNeeded, jobsOf, taskBand, liveWork, workLive, blockerRecheckDue, waitFindingOpen, WAIT_FINDING_CODES, statusCell, waitingCell, taskStarted, gateSessionLive, gateSessionRecorded, graphOrder, isFinished, findingCodeProblems, RETIRED_FINDING_CODES,
+  recordReturn, consumeReturn, readyTasks, blockedTask, blockedTasks, foldJournals, validateJournal, currentGateAccepted, completionAccepted, applyPatch, noteOpenRows, refuseNewLegacy, legacyMigrationPatch, pickOrder, liveCycles, waitingCycles, landing, lanesInUse, freeLanePick, lanePickRow, laneClaims, landingHolds, openPrReads, boardVerdictsOf, tasksAhead, heldTasks, laneHeld, rowVariants, laneChores, controllerChore, CONTROLLER_CHORES, prerequisiteWaits, explainQueue, queueDueText, dependencyCycles, NOW_IN_PROGRESS, NOW_NEXT_UP, NOW_ON_HOLD, NOW_BLOCKED, QUIET_HOURS, AGENT_UAT_HOURS, boardFacts, BoardFactsReader, journalsNeeded, jobsOf, taskBand, liveWork, workLive, blockerRecheckDue, waitFindingOpen, WAIT_FINDING_CODES, statusCell, waitingCell, taskStarted, gateSessionLive, gateSessionRecorded, graphOrder, isFinished, findingCodeProblems, RETIRED_FINDING_CODES,
   uatLineReader, closeCandidates, graphRow, queueCell, shownRevisions, pageAhead, pageWriteDecision, PAGE_WRITERS, frozenTask, CURRENT_BLOCK_NAME, completedAt, lastUpdatedAt, sgtMinute, newestBlockVersion, versionNewer, normalizeBlockBody,
   evaluateChecks, frozenPage, titleCell, pageTitles, ownerWaits, waitsOnBlocker, OWED_UAT_STATES, uatOwer, agentUatUnstarted, agentUatsOwed, unstartedAgentUats, renderParentBlockBody, renderChildBlockBody, renderTraceBlockBody, renderCurrentBlockBody, renderRowsBlockBody, setRows, ROWS_BLOCK_NAME, renderBlock, blockDigest, findStateBlock, upsertStateBlock, upsertTraceBlock,
   orderMoves, intentId, describeEffect, resolveExecutable, isGitHubHost, originSlug, bindRepository,

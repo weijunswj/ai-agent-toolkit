@@ -97,7 +97,7 @@ class OpenPrReads {
     // still says whether it is a draft.
     const draft = this.#listed?.get(number)?.draft;
     const { missing: _old, ...rest } = before ?? {};
-    if (!raw) return before && before.head === known.head ? { ...(this.#failed && passed ? { ...rest, conflict: null, owner: onlyOwner(before) || null, stale: true } : before), ...(typeof draft === 'boolean' ? { draft } : {}) } : this.#failed ? { pr: number, head: known.head, checks: 'UNREAD', draft: null, conflict: null } : null;
+    if (!raw) return before && before.head === known.head ? { ...(this.#failed && passed ? { ...rest, conflict: null, owner: onlyOwner(before) || null, stale: true } : before), ...(typeof draft === 'boolean' ? { draft } : {}) } : this.#failed ? { pr: number, head: known.head, checks: 'UNREAD', draft: null, conflict: null } : draft && known.checks?.at_head !== known.head ? { pr: number, head: known.head, checks: 'UNREAD', draft, conflict: null, pushed: this.#seenAt(number) } : null;
     const same = before?.head === raw.head ? before : null;
     const clash = raw.merge_state === 'UNKNOWN' ? null : { CONFLICTING: true, MERGEABLE: false, true: false, false: true }[raw.mergeable] ?? null;
     const train = this.#trains.get(number), last = this.#listed || this.#failed ? null : same, still = this.#listed ? null : same?.train;
@@ -114,9 +114,12 @@ class OpenPrReads {
 
   // The open train `number`. A draft is in no landing read, so its checks read as not known.
   #train(number) {
-    const raw = this.#pulls.get(number), listed = this.#listed.get(number);
-    return { pr: number, ...(raw ? this.#checks(raw) : { checks: 'UNREAD' }), owner: this.#owner?.has(number) ?? null, pushed: raw?.committed_at ?? listed?.updated_at ?? listed?.created_at ?? null, ...this.#holds.get(number) };
+    const raw = this.#pulls.get(number);
+    return { pr: number, ...(raw ? this.#checks(raw) : { checks: 'UNREAD' }), owner: this.#owner?.has(number) ?? null, pushed: raw?.committed_at ?? this.#seenAt(number), ...this.#holds.get(number) };
   }
+
+  // When GitHub last saw pull request `number` of the open list change, for one whose push nobody read.
+  #seenAt(number) { const listed = this.#listed.get(number); return listed?.updated_at ?? listed?.created_at ?? null; }
 
   #checks(raw) {
     const { state, pending, reason } = this.#evaluate(raw);

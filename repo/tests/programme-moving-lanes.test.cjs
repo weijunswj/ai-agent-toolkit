@@ -13,7 +13,7 @@ const assert = require('node:assert/strict');
 const test = require('node:test');
 const state = require('../../skills/github-program-reconciler/scripts/programme-state.cjs');
 const { QUEUE_ZERO_READERS_SINCE } = require('../../skills/github-program-reconciler/scripts/programme-readers.cjs');
-const { LaneWorld, head } = require('./support/lane-world.cjs');
+const { LaneWorld, head, since } = require('./support/lane-world.cjs');
 
 const HOUR = 3600000;
 const waits = (w, issue, ...blockers) => w.change(issue, doc => { doc.blockers = blockers; return doc; });
@@ -58,6 +58,7 @@ for (const [say, checks] of [['still run', 'RUNNING'], ['could not be read', 'UN
     w.lanes(4);
     w.built(held, 1100);
     w.change(held, doc => { doc.gate.state = 'RETIRED'; Object.assign(doc.private.open_prs[0], { checks }); return doc; });
+    w.onGitHub(1100, { checks });
     waits(w, held, `task #${other}: its contract lands first`);
     assert.deepEqual([lanes(w), status(w, held)], [1, 'IN PROGRESS']);
     const picks = w.cached().picks.map(({ issue }) => issue);
@@ -197,7 +198,7 @@ const STATES = [
   ['a landing: its checks done', landed({}), 1, 'IN PROGRESS', 'PR #140 - reviewed before its last push'],
   ['a landing: its checks failed', landed({ checks: 'RED' }), 1, 'IN PROGRESS', 'PR #140 - G1 fix due, checks failed'],
   ['a landing: main moved on and clashes', landed({ conflict: true }), 1, 'IN PROGRESS', 'PR #140 - conflicts with main'],
-  ['a landing: only the owner\'s OK left', landed({ owner: true }), 0, 'WAITING MERGE', 'PR #140 - waits for the owner\'s OK'],
+  ['a landing: only the owner\'s OK left', steps(landed({ owner: true }), w => since(w.github, head(140), head(140, 2))), 0, 'WAITING MERGE', 'PR #140 - waits for the owner\'s OK'],
   ['a landing nobody finished in seven hours', steps(landed({}), later(7)), 0, 'WAITING MERGE', /^PR #140 - reviewed before its last push/],
   ['a landing whose task was blocked since', steps(landed({}), blocked), 0, 'BLOCKED', /^Blocked: task #270/],
   ['a landing that merged with rows left', steps(landed({}), w => { w.merged(140); w.pass(A, 140); w.change(A, doc => { doc.private.done_when = { ticked: 1, total: 2 }; return doc; }); }), 0, 'NEXT UP', /./],
@@ -205,7 +206,7 @@ const STATES = [
   ['a merge train that is green', aboard('GREEN'), 1, 'IN PROGRESS', 'PR #140 - in train PR #900'],
   ['a merge train whose checks failed', aboard('RED'), 1, 'IN PROGRESS', 'PR #140 - in train PR #900: its checks failed'],
   ['a merge train that only waits for the owner', aboard('GREEN', { owner: true }), 0, 'WAITING MERGE', 'PR #140 - in train PR #900, which waits for the owner\'s OK'],
-  ['a merge train nobody finished in seven hours', steps(aboard('GREEN'), later(7)), 1, 'IN PROGRESS', /^PR #140 - in train PR #900/],
+  ['a merge train nobody finished in seven hours', steps(aboard('GREEN'), later(7)), 0, 'WAITING MERGE', /^PR #140 - in train PR #900/],
   ['a merge train nobody could read', aboard('UNREAD'), 1, 'IN PROGRESS', 'PR #140 - in train PR #900'],
   ['a review at work on a member of a running train', steps(aboard('RUNNING'), w => w.reopened(A, 'G2', 'g2-again')), 1, 'IN PROGRESS', 'PR #140 - G2'],
   ['a wait on another task, nobody at work', steps(w => parked(w, A, 140), blocked), 0, 'BLOCKED', /^Blocked: task #270/],
@@ -240,6 +241,7 @@ for (const checks of ['RUNNING', 'GREEN', 'RED']) test(`red-first: every task of
 
 const contexts = change => w => on(w, 140, { contexts: w.github.prs.get(140).contexts.map(check => ({ ...check, ...change })) });
 const byController = w => { w.binding.task_prs = { auto_merge: 'after-gates' }; };
+const byOwner = w => { delete w.binding.task_prs; };
 // A landing outside a train, as real passes read it: [the state on GitHub, hours after its push, the task's status, whether a lane is offered it].
 for (const [what, change, hours, reads, offered] of [
   ['its checks run', contexts({ status: 'IN_PROGRESS', conclusion: null }), 0, 'IN PROGRESS', false],
@@ -267,11 +269,11 @@ const SECOND = steps(w => w.reopened(A, 'G1', 'g1-141'), w => w.built(A, 141, { 
 const PASSES = [
   ['a clash with main', w => on(w, 140, { mergeable: 'CONFLICTING' }), /^PR #140 - conflicts with main$/],
   ['a draft', steps(byController, w => on(w, 140, { isDraft: true })), /^PR #140 - draft$/],
-  ['a draft where every landing waits for the owner', w => on(w, 140, { isDraft: true }), /^PR #140 - waits for the owner's OK, still a draft$/],
+  ['a draft where every landing waits for the owner', steps(byOwner, w => on(w, 140, { isDraft: true })), /^PR #140 - waits for the owner's OK, still a draft$/],
   ['checks that run', contexts({ status: 'IN_PROGRESS', conclusion: null }), /^PR #140 - checks running$/],
   ['checks that failed', contexts({ conclusion: 'FAILURE' }), /^PR #140 - G1 fix due, checks failed$/],
   ['a base that moved on', w => on(w, 140, { mergeState: 'BEHIND' }), /^PR #140 - behind main$/],
-  ['only the owner\'s OK left', () => {}, /^PR #140 - waits for the owner's OK$/],
+  ['only the owner\'s OK left', byOwner, /^PR #140 - waits for the owner's OK$/],
   ['nothing left', byController, /^PR #140 - merge due$/],
   ['no UAT line', steps(byController, w => on(w, 140, { body: 'Refs #250' })), /^PR #140 - its body has no valid `UAT:` line$/],
   ['an owner test with no agent test line', steps(byController, w => on(w, 140, { body: 'Refs #250\nUAT: OWNER_TEST_NEEDED (try it)' })), /^PR #140 - its body has no `Agent UAT: PASSED` line for its owner test$/],
@@ -279,7 +281,7 @@ const PASSES = [
   ['a version number of its own', steps(byController, w => on(w, 140, { files: ['repo/contracts/toolkit-local-bridge/version.json'] })), /^PR #140 - brings its own version number, so it lands alone$/],
   ['a train still open that threw it out', steps(byController, w => { w.github.addPr(900, { head: head(900), contexts: w.github.prs.get(140).contexts, branch: 'train/900', body: `${TRAIN([150])}\n\nEjected: #140 at \`${head(140)}\` (its tests fail in the train)` }); }), /^PR #140 - thrown out of its train/],
   ['a clash GitHub has not worked out yet', steps(byController, w => on(w, 140, { mergeable: 'UNKNOWN' })), /^PR #140 - review passed, not known whether it can merge$/],
-  ['a place in a merge train', w => { w.github.addPr(900, { head: head(900), contexts: w.github.prs.get(140).contexts, branch: 'train/900', body: TRAIN([140]) }); }, /^PR #140 - in train PR #900, which waits for the owner's OK$/],
+  ['a place in a merge train', w => { byOwner(w); w.github.addPr(900, { head: head(900), contexts: w.github.prs.get(140).contexts, branch: 'train/900', body: TRAIN([140]) }); }, /^PR #140 - in train PR #900, which waits for the owner's OK$/],
   ['a read of the open pull requests that failed', steps(byController, unread(/toolkitMarker/)), /^PR #140 - review passed, not known whether it can merge$/],
   ['a clash, beside the one its next build is on', steps(SECOND, w => on(w, 140, { mergeable: 'CONFLICTING' })), /PR #140 - conflicts with main \(no lane\)/],
   ['a draft, beside the one its next build is on', steps(byController, SECOND, w => on(w, 140, { isDraft: true })), /PR #140 - draft \(no lane\)/],

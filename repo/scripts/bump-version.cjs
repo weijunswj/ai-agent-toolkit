@@ -66,10 +66,10 @@ function parseArgs(argv) {
 // commits of their own (toolkit-merge-train.cjs, toolkit-rebump-prs.cjs), so neither is a lone landing.
 const OWN_LANDING = /^(?:Merge train: |Merge main for release maintenance$)/;
 
-// Whether the landing route lets this branch's pull request land alone: { refuse }, { note } or null.
+// Whether the landing route lets this branch's pull request land alone, with a lane free for its checks: { refuse }, { note } or null.
 function loneLanding({ base, workspace }) {
   if (OWN_LANDING.test(git(workspace, ['log', '-1', '--format=%s', 'HEAD']).stdout.trim())) return null;
-  return new (require('./toolkit-lone-landing.cjs').LoneLanding)({ cwd: workspace }).bump(base);
+  return new (require('./toolkit-lone-landing.cjs').LoneLanding)({ cwd: workspace, lane: prs => require('../../skills/github-program-reconciler/scripts/programme.cjs').landingLane(workspace, prs) }).bump(base);
 }
 
 function setJsonVersion(file, version) {

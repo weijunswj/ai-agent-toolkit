@@ -55,6 +55,9 @@ class LaneCycles {
   // The open pull requests' cycles that hold none: each stopped and waits.
   waiting(parent, docs, board) { return this.#cycles(parent, docs, board).filter(cycle => !cycle.moves); }
 
+  // Whether the landing of the pull requests `prs` holds a lane already: one of them does, or their train.
+  holds(parent, docs, board, prs) { return this.#cycles(parent, docs, board, { signs: false }).some(cycle => prs.includes(cycle.pr) && (cycle.moves || cycle.shares)); }
+
   // Every cycle of each task: Map<issue, cycles>, so the board and a refused start never disagree. A task not in it has none.
   byTask(parent, docs, board) { return grouped(this.#cycles(parent, docs, board, { signs: false }), cycle => cycle.issue); }
 
@@ -73,12 +76,14 @@ class LaneCycles {
   }
 
   // The cycles with each merge train's lane on the first of its members by queue number (`order`), the row it is offered on, while
-  // the train is under way and no other cycle holds a lane for it. `aboard` is what a member's pull request knows of its train.
+  // the train is under way and no other cycle holds a lane for it; each other member is marked `shares`. `aboard` is what a member's pull request knows of its train.
   static #withTrains(order, cycles) {
     const trains = grouped(cycles.filter(cycle => cycle.aboard), cycle => cycle.aboard.pr);
-    const stands = new Map([...trains].filter(([pr, members]) => ![...members, ...cycles.filter(cycle => cycle.pr === pr)].some(cycle => cycle.moves))
+    const held = new Set([...trains].filter(([pr, members]) => [...members, ...cycles.filter(cycle => cycle.pr === pr)].some(cycle => cycle.moves)).map(([pr]) => pr));
+    const stands = new Map([...trains].filter(([pr]) => !held.has(pr))
       .map(([, members]) => [...members].sort(order)[0]).map(first => [first, first.aboard.moves ?? (first.landing ? 'landing' : null)]));
-    return cycles.map(cycle => { const { aboard, ...rest } = cycle; return stands.get(cycle) ? { ...rest, moves: stands.get(cycle), train: aboard.pr } : rest; });
+    for (const [first, moves] of stands) if (moves) held.add(first.aboard.pr);
+    return cycles.map(cycle => { const { aboard, ...rest } = cycle; return stands.get(cycle) ? { ...rest, moves: stands.get(cycle), train: aboard.pr } : held.has(aboard?.pr) && !rest.moves ? { ...rest, shares: true } : rest; });
   }
 
   // Every job of every unfinished task, and of one given a gate again after it was completed, lowest issue first, with what ties it to a pull request. `on` is the open pull
@@ -245,7 +250,7 @@ function laneWords(cycles, { jobs, workOf, stepOf }) {
     const step = cycle.role === null && cycle.pr !== null ? stepOf(cycle) : null;
     const work = cycle.role === null ? null : workOf(view)?.brief;
     const words = cycle.role !== null ? `${role}${work ? `, ${work}` : ''}` : role && rest && (!step || step.none) ? `${role}${rest}${step?.held ? `, ${step.brief}` : ''}` : step?.brief ?? 'G1 returned';
-    return `${cycle.pr === null ? `new ${cycle.role === 'G0' ? 'plan' : 'build'}` : `PR #${cycle.pr}`} - ${words}${cycle.moves || !cycles.some(other => other.moves) ? '' : ' (no lane)'}`;
+    return `${cycle.pr === null ? `new ${cycle.role === 'G0' ? 'plan' : 'build'}` : `PR #${cycle.pr}`} - ${words}${cycle.moves || !cycles.some(other => other.moves) ? '' : cycle.shares ? " (shares its train's lane)" : ' (no lane)'}`;
   });
   return { text: said.join(' / '), held };
 }

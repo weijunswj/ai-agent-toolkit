@@ -79,7 +79,7 @@ class BranchFakeGitHub extends FakeGitHub {
     }
     if ((found = /^git\/blobs\/([0-9a-f]{40})$/.exec(rest)) && method === 'GET') {
       for (const commit of git.commits.values()) for (const text of commit.files.values()) {
-        if (blobSha(text) === found[1]) return ok(200, { sha: found[1], encoding: 'base64', content: Buffer.from(text, 'utf8').toString('base64') });
+        if (blobSha(text) === found[1]) return ok(200, { sha: found[1], size: Buffer.byteLength(text), encoding: 'base64', content: Buffer.from(text, 'utf8').toString('base64') });
       }
       return ok(404, { message: 'Not Found' });
     }
@@ -153,7 +153,7 @@ class BranchFakeGitHub extends FakeGitHub {
       const files = git.commits.get(sha).files;
       if (files.has(file)) {
         const text = files.get(file);
-        return ok(200, { sha: blobSha(text), encoding: 'base64', content: Buffer.from(text, 'utf8').toString('base64') });
+        return ok(200, { sha: blobSha(text), size: Buffer.byteLength(text), encoding: 'base64', content: Buffer.from(text, 'utf8').toString('base64') });
       }
       const prefix = `${file.replace(/\/$/, '')}/`;
       const entries = [...files].filter(([name]) => name.startsWith(prefix) && !name.slice(prefix.length).includes('/'))
