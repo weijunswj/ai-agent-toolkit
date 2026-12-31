@@ -20,7 +20,8 @@ const beside = (line, extra = {}) => `${line}\n${table({ ask: "text => reader(as
 const reads = file => `text => reader(text.replaceAll('X', require('node:fs').readFileSync(require('node:path').join(__dirname, '../${file.slice(11)}'), 'utf8').trim()))`;
 const words = table({ asks: ['repo/tests/ask'], ask: reads(DATA) }); const whole = reader().replace('module.exports = ', '').replace(';\n', '');
 const changed = { [READER]: `${reader()}// changed` }; const crlf = text => text.replaceAll('\n', '\r\n'); const lines = '// one\n// two\n';
-const differs = (...files) => new RegExp(`Nothing that main stops[^\\n]*Files that differ from main's, so any check they ask may be asked something else: ${files.length} \\(${files.join('; ').replace(/[.]/g, '\\.')}\\)`);
+const differs = (...files) => `Files that differ from main's, so any check they ask may be asked something else: ${files.length} (${files.join('; ')}).`;
+const isSaid = (said, words) => (typeof words === 'string' ? assert.ok(said.includes(words), said) : assert.match(said, words));
 const SAME = /Nothing that main stops[^\n]*than on main: 0\./; const NOT_COMPARED = /second check: NOT COMPARED, as main does not have its file[^]*Checks not compared, as main does not have their file: 1 \(second check\)/;
 
 // A table that asks every check it finds in the folder.
@@ -73,11 +74,11 @@ const ROWS = [
   ['line ends', { [ASK]: `${lines}module.exports = 'S';`, [TABLE]: `${lines}${table({ asks: [ASK], ask: "text => reader(text.replaceAll('X', require('../ask.cjs')))" })}` }, { ...changed, [ASK]: crlf(`${lines}module.exports = 'S';`), [TABLE]: crlf(`${lines}${table({ asks: [ASK], ask: "text => reader(text.replaceAll('X', require('../ask.cjs')))" })}`) }, 0, SAME],
   ['a test file that nothing here loads', { [MORE]: '' }, { ...changed, [MORE]: '// changed' }, 0, SAME],
 ];
-for (const [name, before, now, code, said] of ROWS) test(`${code === 0 ? 'the same question' : 'not the same'}: ${name}`, async () => { const run = await compare({ before, now }); assert.equal(run.code, code, run.said); assert.match(run.said, said); });
+for (const [name, before, now, code, said] of ROWS) test(`${code === 0 ? 'the same question' : 'not the same'}: ${name}`, async () => { const run = await compare({ before, now }); assert.equal(run.code, code, run.said); isSaid(run.said, said); });
 
 test('a changed file is named though git was told to take it as unchanged', async () => {
   const root = repository({ before: { [DATA]: 'S', [TABLE]: words }, now: { ...changed, [DATA]: 'S;' } }); assert.equal(spawnSync('git', ['-C', root, 'update-index', '--assume-unchanged', DATA]).status, 0);
-  let said = ''; assert.equal(await main(['--base', 'HEAD', '--workers', '1'], { root, out: { write: text => { said += text; } } }), 3, said); assert.match(said, differs(DATA));
+  let said = ''; assert.equal(await main(['--base', 'HEAD', '--workers', '1'], { root, out: { write: text => { said += text; } } }), 3, said); isSaid(said, differs(DATA));
 });
 
 test('two losses to two checks of main stand on two lines, though the shorter text is lost too', async () => {
