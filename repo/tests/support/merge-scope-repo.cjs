@@ -7,6 +7,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
+const { quietGit } = require('./quiet-git.cjs');
 
 // A git repository a test writes commits into.
 function gitRepo(t, name) {
@@ -18,8 +19,8 @@ function gitRepo(t, name) {
     return result.stdout.trim();
   };
   run(['init', '-q', '-b', 'main']);
-  // No upkeep of git's own after each commit: that is one more program each time.
-  fs.appendFileSync(path.join(root, '.git', 'config'), '[user]\n\tname = t\n\temail = t@example.com\n[maintenance]\n\tauto = false\n');
+  quietGit(root);
+  fs.appendFileSync(path.join(root, '.git', 'config'), '[user]\n\tname = t\n\temail = t@example.com\n');
   return {
     root,
     // Writes `files` (null deletes one) and commits; returns the commit id.

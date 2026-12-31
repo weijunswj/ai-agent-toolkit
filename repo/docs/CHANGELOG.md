@@ -1,5 +1,13 @@
 # Toolkit Changelog
 
+## 3.361.1
+
+### Fixed
+
+- **A controller takeover keeps the owner's own settings when a read fails:** settings an older Toolkit kept in the evidence store were taken for missing when GitHub's answer came back incomplete or as an error, and new ones were made from Toolkit's default, without the stack profiles, the computer's name and the history saved there. An incomplete answer is now asked for once more. If that fails too, or GitHub refuses or does not answer, nothing is made and nothing is claimed, the takeover says why, and the same command run again finishes it. Changing the lane number in the governance table works the same way.
+- **A takeover no longer reads an incomplete answer as a fact:** the sweep's pin and last run are then "not read" instead of "follows main" and "no run yet", and the takeover's own record is not called "not on this issue".
+- **A row command that makes its change again names a lost line at once:** when an earlier run of it was cut off and wrote over somebody's edit, and its change was then taken off the page, only the run after the next one named what was lost. It costs no extra call to GitHub. Quick changes that somebody takes back within five minutes can look just the same, so a line taken off on purpose may be named too.
+
 ## 3.361.0
 
 ### Added

@@ -13,6 +13,7 @@ const { removeTempFolder } = require('./remove-temp-folder.cjs');
 const { pinPendingGates } = require('./pending-readers-gates.cjs');
 const { neededRelease } = require('../../scripts/toolkit-readers-first.cjs');
 const { TOOLKIT_VERSION } = require('../../scripts/toolkit-version.cjs');
+const { quietGit } = require('./quiet-git.cjs');
 
 const repoRoot = path.resolve(__dirname, '..', '..', '..');
 
@@ -68,8 +69,8 @@ function newCopy() {
   };
   run('init', '-q', '-b', 'main');
   const config = path.join(copy, '.git', 'config');
-  // No background gc or maintenance after a commit, which could still be writing objects at cleanup.
-  fs.appendFileSync(config, '[user]\n\temail = test@example.invalid\n\tname = Test\n[core]\n\tautocrlf = false\n[gc]\n\tauto = 0\n[maintenance]\n\tauto = false\n');
+  quietGit(copy);
+  fs.appendFileSync(config, '[user]\n\temail = test@example.invalid\n\tname = Test\n[core]\n\tautocrlf = false\n');
   run('add', '-A');
   run('commit', '-q', '-m', 'base');
   run('tag', 'base');

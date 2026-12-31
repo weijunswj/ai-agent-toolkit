@@ -7,6 +7,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs'); const os = require('node:os'); const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const test = require('node:test');
+const { quietGit } = require('./support/quiet-git.cjs');
 const { removeTempFolder } = require('./support/remove-temp-folder.cjs');
 const { main } = require('../scripts/toolkit-compare-main.cjs');
 
@@ -27,7 +28,7 @@ function repository({ before = {}, now = {} }) {
   const root = path.join(home, `r${made += 1}`); const isPlain = !Object.keys(before).length; const git = (...args) => { const run = spawnSync('git', ['-C', root, '-c', 'user.name=T', '-c', 'user.email=t@example.com', '-c', 'core.autocrlf=false', ...args], { encoding: 'utf8' }); assert.equal(run.status, 0, run.stderr); };
   const write = files => { for (const [file, text] of Object.entries(files)) { fs.mkdirSync(path.dirname(path.join(root, file)), { recursive: true }); if (text === null) fs.rmSync(path.join(root, file), { force: true }); else fs.writeFileSync(path.join(root, file), text.replaceAll('{root}', root.replaceAll('\\', '/'))); } };
   if (isPlain && committed) fs.cpSync(committed, root, { recursive: true });
-  else { fs.mkdirSync(root); git('init', '-q', '--template='); write({ [READER]: reader(), [CASES]: forms(), [TABLE]: table(), ...before }); git('add', '.'); git('commit', '-qm', 'main'); }
+  else { fs.mkdirSync(root); git('init', '-q', '--template='); quietGit(root); write({ [READER]: reader(), [CASES]: forms(), [TABLE]: table(), ...before }); git('add', '.'); git('commit', '-qm', 'main'); }
   if (isPlain && !committed) { committed = path.join(home, 'committed'); fs.cpSync(root, committed, { recursive: true }); }
   write({ [READER]: `${before[READER] ?? reader()}// changed\n`, ...now });
   return root;

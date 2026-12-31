@@ -11,6 +11,7 @@ const { spawnSync } = require('node:child_process');
 const hold = require('../../scripts/toolkit-merge-hold.cjs');
 const closure = require('../../scripts/toolkit-issue-closure.cjs');
 const hostile = require('./hostile-inputs.cjs');
+const { quietGit } = require('./quiet-git.cjs');
 const closureGuard = { checkPullRequest: () => ({ status: 'allowed' }) };
 
 const SHA = '62405ebd4c27859d66036e18f13c856c645d366d';
@@ -25,6 +26,7 @@ function context(t) {
     const result = spawnSync('git', args, { cwd: repo, encoding: 'utf8' });
     assert.equal(result.status, 0, result.stderr);
   }
+  quietGit(repo);
   const remotes = path.join(repo, '.git', 'refs', 'remotes', 'origin');
   fs.mkdirSync(remotes, { recursive: true });
   fs.writeFileSync(path.join(remotes, 'main'), `${SHA}\n`);
