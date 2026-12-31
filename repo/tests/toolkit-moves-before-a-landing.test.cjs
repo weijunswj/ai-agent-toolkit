@@ -60,9 +60,10 @@ test('red-first (#2366): the same acts behind a move in PowerShell are stopped, 
 test("a trap for the shell's own end, a removed name and a plain line stop nothing", () => {
   const held = [];
   // A push beside any alias or trap is stopped by the attribution check, whatever they say.
-  for (const lead of ['', 'alias\n', 'unalias g;', 'trap\n', "trap 'rm -f x' EXIT;", "trap -- 'cd ../b' EXIT;", 'trap "rm -f $T" EXIT;', 'trap cleanup 0\n', "(trap 'cd ../b' EXIT; true);", "trap 'rm -f x' EXIT; trap - EXIT;", 'ls trap;', 'echo "mind the trap";']) {
-    for (const act of ['an approved merge', 'a closing', ...(lead ? [] : ['a push'])]) for (const tool of IN_BASH) { const by = stopped(tool, `${lead} ${ACTS[act]}`); if (by) held.push(`${act} | ${tool} | ${by} | ${lead}`); }
-  }
+  const harmless = ['alias\n', 'unalias g;', 'trap\n', "trap 'rm -f x' EXIT;", "trap -- 'cd ../b' EXIT;", 'trap "rm -f $T" EXIT;', 'trap cleanup 0\n', "(trap 'cd ../b' EXIT; true);", "trap 'rm -f x' EXIT; trap - EXIT;", 'ls trap;', 'echo "mind the trap";']; const ask = (act, tool, lead) => { const by = stopped(tool, `${lead} ${ACTS[act]}`); if (by) held.push(`${act} | ${tool} | ${by} | ${lead}`); return by; };
+  // All in one line, and each alone only when that line is stopped.
+  for (const act of ['an approved merge', 'a closing']) for (const tool of IN_BASH) if (ask(act, tool, harmless.join(' '))) for (const lead of harmless) ask(act, tool, lead);
+  for (const act of ['an approved merge', 'a closing', 'a push']) for (const tool of IN_BASH) ask(act, tool, '');
   // With its repository named, a closing goes behind any of them.
   for (const lead of ['alias g=cd\ng ../b\n', "trap 'cd ../b' DEBUG;"]) for (const tool of IN_BASH) { const by = stopped(tool, `${lead} ${OWN_CLOSE} -R o/r`); if (by) held.push(`named | ${tool} | ${by} | ${lead}`); }
   assert.deepEqual(held, []);

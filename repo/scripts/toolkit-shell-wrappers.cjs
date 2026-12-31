@@ -106,8 +106,8 @@ function runsGiven(words) {
 const SPELLING_MARKS = /["'`\\$\u2018-\u201e]/g;
 const withoutSpellingMarks = (text) => String(text).replace(SPELLING_MARKS, '');
 // Whether a plain word behind this bash command may move the shell: an alias gives a name a new meaning, and a trap runs its text between the
-// commands. What they keep is never read, as it can always be written in one more way. Only a trap whose words name nothing
-// but the shell's own end runs after the last command. The one owner of that question, for merges, closings and pushes.
+// commands. What they keep is never read, as it can always be written in one more way. Only a trap whose words name nothing but the shell's own
+// end runs after the last command. The one owner of that question, for merges, closings and pushes.
 function keepsMove([program = '', ...given]) {
   const name = withoutSpellingMarks(program);
   if (name !== 'trap') return name === 'alias' && given.length > 0;
