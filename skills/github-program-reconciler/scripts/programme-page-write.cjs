@@ -656,6 +656,9 @@ class PageWriter {
     const first = page.body;
     let from = page.body, sent = 0, waits = 0, looks = 0, settled = false, failed = null, like = null;
     const run = new PageRun({ change, first, outside: this.outside }), { replaced, mine, through } = run;
+    const asks = last ? [change, last] : [change];
+    // What an earlier run may have lost, only to be said. Where GitHub no longer holds the text of an edit there is nothing to read it from (#2366 row 100).
+    const earlierLoss = () => { try { return this.unproved(page, asks).named; } catch (error) { if (error.code !== 'BODY_READBACK_MISMATCH') throw error; return []; } };
     let untold = [], certain = []; // what an earlier run may have lost, as `said` gives it, and the part of it that stops the command
     const missed = (list = untold, end = page.body, body = page.body) => {
       const groups = new Map();
@@ -673,11 +676,10 @@ class PageWriter {
     };
     const look = next => { page = next; run.look(page.edits); }, wait = () => { this.pause(SETTLE_MS); look(this.read(issue)); from = page.body; };
     try {
-      if (change(page.body) === page.body) { const earlier = this.unproved(page, last ? [change, last] : [change]); replaced.push(...earlier.due); ({ named: untold, certain } = earlier); from = run.mend(page, earlier.latest); }
+      if (change(page.body) === page.body) { const earlier = this.unproved(page, asks); replaced.push(...earlier.due); ({ named: untold, certain } = earlier); from = run.mend(page, earlier.latest); }
       // Only rows that wait for their number are left to do: what an earlier run lost is said at the end (none of it is `due` on such a page),
       // and the next run puts back what it may.
-      // Where GitHub no longer holds the text of an edit there is nothing to read it from (#2366 row 100).
-      else if (through(page.body) === page.body) try { untold = this.unproved(page, last ? [change, last] : [change]).named; } catch (error) { if (error.code !== 'BODY_READBACK_MISMATCH') throw error; }
+      else if (through(page.body) === page.body) untold = earlierLoss();
       for (let tries = 0; tries < TRIES; tries += 1) {
         const pages = [[first, ...mine, ...replaced.map(edit => edit.text)], page.body, textsOf(page.edits)];
         const newer = mine.length && page.body !== mine.at(-1) ? change.changedIn?.(...pages) : null;
@@ -702,15 +704,17 @@ class PageWriter {
             [change, last] = [last, null];
             if (change(page.body) !== page.body) { from = page.body; settled = false; continue; }
           }
+          const doubts = replaced.filter(edit => edit.doubt), beside = doubled();
+          // A change that was off the page and is made again hides what an earlier run of it lost from the look above, but not from the next run:
+          // what that one would say is said now, from the edits at hand (#2366 row 151).
+          if (settled && !doubts.length && !beside) untold.push(...earlierLoss());
           if ((settled || !sent) && missed()) {
             const { body } = page, words = end => `#${issue} holds this change, but it is not certain that no earlier run wrote over somebody's edit. ${missed(untold, end, body)} If the page is right as it is, nothing is left to do, and the same command may say this again`;
             (missed(certain) ? error => { throw error; } : warn)(new ProgrammeError('BODY_MOVED', words(body), { named: true, issue, words }));
           }
           if (!sent && !replaced.length) return { outcome: 'NOOP', kept: 0, page };
           if (settled || !sent) {
-            const doubts = replaced.filter(edit => edit.doubt);
             if (doubts.length) throw new ProgrammeError('BODY_MOVED', `#${issue} took another edit while this one ran: ${doubts.map(edit => `the edit of ${edit.at} ${edit.doubt}`).join('; ')}. ${COMPARE}`);
-            const beside = doubled();
             if (beside) throw new ProgrammeError('BODY_MOVED', `another edit took this command's row off and put "${beside.slice(0, 160)}" on the page, and both are on it now. If that is a newer wording of the same row, take this command's row out`, { settled: true });
             return sent ? { outcome: 'DONE', kept: replaced.length, page } : { outcome: 'NOOP', kept: 0, page };
           }
