@@ -7,11 +7,14 @@
 
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
 const test = require('node:test');
 
 const { SessionWaiter } = require('../scripts/toolkit-claude-session-waiter.cjs');
-const { CHILD, HOUR, NOW, PUSH, READY_HEAD, SELF, WAITED, builderDoc, fixture, reads, returnText, sectionOf } = require('./support/owed-check-fixture.cjs');
-const { AT, DONE, HANDED, LOOK, ORDER, OTHER, PLAIN, QUESTION, READY, TESTS, UNREAD, WATCH, assertSays, chat, joined, midTurn, rewrite, said, turn, waiterOf } = require('./support/chat-standing.cjs');
+const { sideTurns } = require('../scripts/toolkit-side-turns.cjs');
+const { CHILD, HOUR, NOW, PUSH, READY_HEAD, SELF, WAITED, builderCli, builderDoc, fixture, reads, returnText, sectionOf } = require('./support/owed-check-fixture.cjs');
+const { AT, DONE, HANDED, LOOK, ORDER, OTHER, FILLER, PLAIN, QUESTION, READY, TESTS, UNREAD, WATCH, assertSays, chat, joined, long, midTurn, rewrite, said, turn, waiterOf } = require('./support/chat-standing.cjs');
 
 // ---- row 384 -------------------------------------------------------------------------------------
 
@@ -176,6 +179,45 @@ test('red-first (#1808 row 384): a hand-over given again after a newer job is to
   assert.equal(sectionOf(fx.run(WAITED), READY), '', 'once');
   rewrite(fx, [...first, ...turn(20, PLAIN, { calls: [LOOK], sent: 60 }), ...turn(3, PLAIN, { calls: [LOOK], sent: 13 })], sent);
   assert.equal(sectionOf(fx.run(WAITED), READY), '', 'said again with no job between');
+});
+
+test('red-first (#1808 row 412): a turn too long to read back to its start is not called ready; the line says it could not tell, and the next look tries again', t => {
+  const far = Array.from({ length: 65 }, () => ({ ...FILLER[0], content: 'x'.repeat(1024 * 1024) }));
+  const sent = [[150, ORDER]];
+  const fx = chat(t, long(turn(20, HANDED), far), { sent });
+  const { items, working } = waiterOf(fx).read({ checks: true });
+  assert.match(items.map(item => item.text).join('\n'), /^Gate 1: session_id \S+, handed over, but whether it has read your messages could not be told from its log: read its chat, or wait for the next look$/);
+  assert.equal(working.length, 1, 'the waiter goes on looking');
+  const stop = fx.run(WAITED);
+  assert.match(sectionOf(stop, 'Session results not acted on'), /could not be told from its log/);
+  assert.equal(sectionOf(stop, READY), '');
+  rewrite(fx, long(turn(20, HANDED)), sent);
+  assertSays(fx, { ready: UNREAD(150) }, 'the next look finds the start');
+});
+
+test('(#1808 row 412): the look back to the start of a turn ends at its time limit or where the log cannot be read, and runs only for a build about to be called ready', t => {
+  const tail = require.resolve('../scripts/toolkit-transcript-tail.cjs');
+  const real = require(tail);
+  let looks = 0;
+  require.cache[tail].exports = { ...real, entriesBack: (...given) => { looks += 1; return real.entriesBack(...given); } };
+  t.after(() => { require.cache[tail].exports = real; });
+  const looked = (rows, options) => { const fx = chat(t, rows, { checks: 2, ...options }); looks = 0; waiterOf(fx).read({ checks: true }); return looks; };
+  const sent = [[150, ORDER]];
+  assert.equal(looked(long(turn(5, HANDED)), { sent }), 1, 'handed over, with a message from before the part read');
+  assert.equal(looked(long(turn(5, 'The tests run.', { calls: [PUSH, TESTS] })), { sent }), 0, 'at work');
+  assert.equal(looked(long(turn(5, HANDED))), 0, 'no message to ask about');
+  assert.equal(looked(long(turn(5, HANDED)), { sent: [...sent, [3, QUESTION]] }), 0, 'held back already');
+  assert.equal(looked(turn(5, HANDED), { sent }), 0, 'its whole log is read');
+
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'long-turn-')), `${builderCli(1)}.jsonl`);
+  t.after(() => fs.rmSync(path.dirname(file), { recursive: true, force: true }));
+  fs.writeFileSync(file, long(turn(5, HANDED)).map(row => JSON.stringify(row)).join('\n'));
+  const read = sideTurns(file, builderCli(1), -Infinity, Infinity);
+  assert.equal(read.back(0), false, 'out of time');
+  assert.equal(read.back(Infinity), true, 'the start is found');
+  assert.equal(read.from, NOW - 200 * 60000);
+  fs.rmSync(file);
+  assert.equal(read.back(Infinity), false, 'the log is gone');
 });
 
 test('red-first (#1808 row 412): an answer that made a local commit takes the hand-over back, and the line says where the newer work is', t => {

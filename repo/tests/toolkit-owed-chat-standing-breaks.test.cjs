@@ -11,7 +11,7 @@ const path = require('node:path');
 const test = require('node:test');
 
 const { CHILD, GREEN_RUN, HOUR, NOW, PUSH, READY_HEAD, SELF, WAITED, builderCli, builderDoc, fixture, iso, returnText, sectionOf, writeSide } = require('./support/owed-check-fixture.cjs');
-const { HANDED, LOOK, MINUTE, ORDER, OTHER, PLAIN, QUESTION, READY: READY_TITLE, TESTS, WATCH, chat, joined, midTurn, rewrite, turn, waiterOf } = require('./support/chat-standing.cjs');
+const { FILLER, HANDED, LOOK, MINUTE, ORDER, OTHER, PLAIN, QUESTION, READY: READY_TITLE, TESTS, WATCH, chat, joined, long, midTurn, rewrite, turn, waiterOf } = require('./support/chat-standing.cjs');
 
 // What the waiter tells of the builder: "ready <head>", with "unread" where a message to it is; "not handed over", with "since
 // an order"; "result" for one to read, which every turn that did work is as well, unless a job of it still runs; "at work" where it says nothing but still watches it; '' where it says nothing at all.
@@ -35,10 +35,6 @@ const runs = (...calls) => t => says(chat(t, turn(30, 'It runs.', { calls: [PUSH
 const ended = (id, ago) => ({ type: 'user', sessionId: builderCli(1), timestamp: iso(NOW - ago * MINUTE), origin: { kind: 'task-notification' }, message: { role: 'user', content: `<task-notification>\n<tool-use-id>${id}</tool-use-id>\n</task-notification>` } });
 const git = command => ({ name: 'Bash', input: { command } });
 const answered = (...calls) => after(turn(30, 'One more thing.', { calls, sent: 41 }), { sent: [[41, QUESTION]] });
-const FILLER = Array.from({ length: 1100 }, (_, index) => ({ type: 'system', sessionId: builderCli(1), timestamp: iso(NOW - 130 * MINUTE + index), content: 'x'.repeat(1000) }));
-// A turn longer than the part of a log that is read: only its opening row, 200 minutes ago, stands before the filler.
-const long = (rows, ...between) => [{ ...rows[0], timestamp: iso(NOW - 200 * MINUTE), turnPosition: { promptIndex: 3 } }, ...between.flat(), ...FILLER, ...rows.slice(1)];
-
 // The same rows as the app writes them for some messages: 407 of those read in the 30 days to 31 Dec 2026 named the sender so.
 const byPipe = rows => rows.map(row => (row.origin?.kind === 'peer' ? { ...row, origin: { ...row.origin, from: 'uds:\\\\.\\pipe\\fixture-msg-1', fromSession: row.origin.from } } : row));
 const BREAK = {
@@ -84,9 +80,10 @@ const BREAK = {
     'plain: an order sent in it, 5 minutes after the hand-over': [t => says(chat(t, long(turn(5, HANDED)), { sent: [[150, ORDER]], checks: 2 })), 'at work'],
     'behind it: still unread after 20 minutes': [t => says(chat(t, long(turn(20, HANDED)), { sent: [[150, ORDER]] })), `${READY}, unread`],
     'a second one: the first read in its middle, the next not': [t => says(chat(t, long(turn(5, HANDED), midTurn(148)), { sent: [[150, ORDER], [140, QUESTION]], checks: 2 })), 'at work'],
+    'no message was sent in it': [t => says(chat(t, long(turn(5, HANDED)), { checks: 2 })), READY],
     'read in its middle': [t => says(chat(t, long(turn(5, HANDED), midTurn(148)), { sent: [[150, ORDER]], checks: 2 })), READY],
     'it is the one that opened the turn': [t => says(chat(t, long(turn(5, HANDED, { sent: 201 })), { sent: [[201, ORDER]], checks: 2 })), READY],
-    'read in its middle, before a summary the app stamped with an older time': [t => says(chat(t, long(turn(5, HANDED), midTurn(148), { ...turn(5, HANDED)[0], origin: undefined, isMeta: undefined, isCompactSummary: true, turnPosition: { promptIndex: 3 }, timestamp: iso(NOW - 190 * MINUTE), message: { role: 'user', content: 'A summary.' } }), { sent: [[150, ORDER]], checks: 2 })), READY],
+    'read in its middle, before a summary the app stamped with an older time': [t => says(chat(t, long(turn(5, HANDED), midTurn(148), { ...turn(5, HANDED)[0], origin: undefined, isMeta: undefined, isCompactSummary: true, turnPosition: { turnIndex: 3 }, timestamp: iso(NOW - 190 * MINUTE), message: { role: 'user', content: 'A summary.' } }), { sent: [[150, ORDER]], checks: 2 })), READY],
     'the app wrote a summary of the chat in it': [t => says(chat(t, (rows => [...rows.slice(0, -1), { ...rows[0], origin: undefined, isMeta: undefined, isCompactSummary: true, timestamp: iso(NOW - 100 * MINUTE), message: { role: 'user', content: 'A summary.' } }, rows.at(-1)])(long(turn(5, HANDED))), { sent: [[150, ORDER]], checks: 2 })), 'at work'],
   },
   'a message not read yet holds the hand-over back (whereStands waits)': {

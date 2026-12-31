@@ -580,6 +580,9 @@ function liveLanesHere(root, repository, deps) {
 // (INT-TK421-1451), from the live verdicts, the cache's builders, the desktop app's session files and this
 // chat's own transcript. Each item stops the turn once (its key names the verdict or the turn end).
 const RESULT_WINDOW_MS = 24 * 60 * 60 * 1000;
+// How long one look reads on for the starts of long turns (`back` of sideTurns), all builders together: the longest of 30 days,
+// 46.5 MB, took 0.6 s with every core busy.
+const BACK_MS = 5000;
 function fixesOwed({ repository, transcript, side, cache, cacheModule, landing, env, deps }) {
   const items = [];
   const notes = [];
@@ -668,6 +671,7 @@ function resultsOwed({ repository, transcript, side, nowMs, self, cover, recorde
   // The ready lines a live read of the pull requests may change: { items, again(landing) } (rejudge in owedList).
   const live = [];
   let unread = 0;
+  const backBy = performance.now() + BACK_MS;
   for (const entry of side.started) {
     const launch = transcript.launches.find(item => item.session === entry.session);
     // A session still held at its first turn (its brief's first-turn line, no go-ahead sent yet) replied
@@ -677,20 +681,31 @@ function resultsOwed({ repository, transcript, side, nowMs, self, cover, recorde
     if (entry.running || entry.turns < 1 || !Number.isFinite(entry.endedAt) || (nowMs - entry.endedAt > RESULT_WINDOW_MS && !checkDue(entry.session)) || finished.has(entry.session)) continue;
     const read = readOf(entry);
     const names = [...entry.names, ...(launch ? launch.names : [])];
-    const stands = read && NEXT_GATE[launch?.gate] ? whereStands(read, launch, { self, orders: transcript.messages.filter(message => names.includes(message.target)), nowMs }) : null;
+    const orders = transcript.messages.filter(message => names.includes(message.target));
+    const stand = () => (read && NEXT_GATE[launch?.gate] ? whereStands(read, launch, { self, orders, nowMs }) : null);
+    const lineOf = stands => (stands && !stands.waits ? readyLine({ entry, launch, turns: read.turns, stands, transcript, own, cover, gates }) : null);
+    let stands = stand(), ready = lineOf(stands);
+    // One to be called ready whose turn began before the part read may have a message of that turn unread: its start is looked for,
+    // and where it is not found the build is not called ready. The next look tries again, so it stays with those at work.
+    if (ready?.items.length && read.back && orders.some(order => order.at < read.from)) {
+      if (!read.back(backBy)) {
+        working.push(entry);
+        items.push({ key: `untold:${entry.session}:${entry.endedAt}`, section: 'result', session: entry.session, reportedAt: entry.endedAt, text: `${entry.title || '(no title)'}: session_id ${entry.session}, handed over, but whether it has read your messages could not be told from its log: read its chat, or wait for the next look` });
+        continue;
+      }
+      stands = stand();
+      ready = lineOf(stands);
+    }
     if (read && (read.newer || stands?.waits || (read.running > 0 && !reports(read.turns.at(-1), launch)))) working.push(entry);
     // The hand-over an unread order overtook is told once that order is read and worked on, or has lain unread (whereStands).
     if (stands?.waits) continue;
     // A G1 or G0 whose newest working turn is ready for its next gate gets the ready line, or nothing once
     // that gate started: never also a generic result (#1808 row 8). A message to it does not clear it.
-    if (NEXT_GATE[launch?.gate]) {
-      const ready = read ? readyLine({ entry, launch, turns: read.turns, stands, transcript, own, cover, gates }) : null;
-      if (ready) {
-        const take = found => { gates.settle(launch, found.settles); items.push(...found.items); return found; };
-        take(ready);
-        if (ready.again) live.push({ items: ready.items, again: landing => take(ready.again(landing)) });
-        continue;
-      }
+    if (ready) {
+      const take = found => { gates.settle(launch, found.settles); items.push(...found.items); return found; };
+      take(ready);
+      if (ready.again) live.push({ items: ready.items, again: landing => take(ready.again(landing)) });
+      continue;
     }
     const since = Math.max(actedAt(names, entry.session, launch?.assignment), stands?.taken ?? -Infinity);
     if (since > entry.endedAt) continue;

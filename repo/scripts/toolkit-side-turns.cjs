@@ -13,8 +13,8 @@ const { givesJob } = require('./toolkit-gate-brief.cjs');
 
 // How much of the end of another chat's transcript is read to see when it last went on.
 const TAIL_BYTES = 1024 * 1024;
-// How far back the start of its newest turn is looked for, where that part does not hold it: of 1,736 builders' turns by 31 Dec
-// 2026, 363 were longer than that part and the longest was 38 MB.
+// How far back the start of its newest turn is looked for, where that part does not hold it: of 7,450 builders' turns in the 30
+// days to 31 Dec 2026, 1,742 were longer than that part and the longest was 46.5 MB.
 const TURN_BYTES = 64 * 1024 * 1024;
 
 function toolText(content) {
@@ -87,9 +87,11 @@ const senderOf = origin => String(origin.fromSession || origin.from || '');
 // (`jobs`: { at, command }), the messages other chats sent that it has read (`heard`: { by, at, sentAt, bodies, job }, one for
 // each row in the order read; one read in the middle of a turn has no time of sending; the app gives several that waited in one
 // row, which holds the words of each, `bodies`, and the first one's time; `job`, whether one gives an assignment or a job; a
-// helper's report gives none), and from when on what it read is known (`from`, -Infinity for all of it): the start of its newest
-// turn at the latest, since a message sent while a turn ran waits for its end, and was called read before (10 of 814 ready lines):
-// { turns, running, newer, stopped, movedAt, jobs, heard, from }. Null when neither that turn nor a later one is there.
+// helper's report gives none), from when on what it read is known (`from`, -Infinity for all of it), and, where the part read
+// does not hold the start of its newest turn, `back(by)`, else null: it reads on to that start, so `heard` and `from` cover
+// that whole turn, and gives true, or false where the start is past TURN_BYTES, the time ran out (`by`, on
+// performance.now()'s clock) or the log cannot be read. A message sent in such a turn was called read before (#1808 row 412):
+// { turns, running, newer, stopped, movedAt, jobs, heard, from, back }. Null when neither that turn nor a later one is there.
 function sideTurns(file, cliId, sinceMs, endedAt) {
   const tail = require('./toolkit-transcript-tail.cjs').readTail(file, TAIL_BYTES);
   if (!tail) return null;
@@ -161,21 +163,21 @@ function sideTurns(file, cliId, sinceMs, endedAt) {
   // The app writes its own mark as the last row of a turn it stopped.
   const last = until(Infinity).filter(row => row.type === 'assistant' || opens(row)).at(-1);
   const stopped = last?.type === 'user' && interrupted(last.message?.content) ? Date.parse(last.timestamp) : null;
-  let from = tail.complete ? -Infinity : Date.parse(rows[0].timestamp);
-  // The app writes a summary of a long chat in the middle of a turn, stamped with an older time: no start of one, and the file's
-  // own order counts, not the times.
-  const begins = row => opens(row) && row.isCompactSummary !== true;
-  if (!tail.complete && !rows.some(begins)) {
+  // The app writes a summary of a long chat in the middle of a turn, stamped with an older time: no start of one (turnOpening),
+  // and the file's own order counts, not the times.
+  const back = by => {
     try {
-      for (const row of require('./toolkit-transcript-tail.cjs').entriesBack(file, { wanted: /"turnPosition"|"queued_command"/, limit: TURN_BYTES })) {
+      for (const row of require('./toolkit-transcript-tail.cjs').entriesBack(file, { wanted: /"turnPosition"|"queued_command"/, limit: TURN_BYTES, until: by })) {
         if (row.isSidechain || Date.parse(row.timestamp) > Date.parse(rows.at(-1).timestamp)) continue;
         hears(row);
-        if (begins(row)) { from = Date.parse(row.timestamp); break; }
+        if (require('./toolkit-message-sender.cjs').turnOpening(row)) { read.from = Date.parse(row.timestamp); return true; }
       }
-    } catch { return null; }
-  }
+    } catch { /* A log that cannot be read shows no start. */ }
+    return false;
+  };
   const movedAt = Math.max(...until(Infinity).filter(row => own(row) || opens(row)).map(row => Date.parse(row.timestamp)));
-  return { turns: turns.filter(item => item.lastAt > sinceMs), running: running.size, newer, stopped, movedAt, jobs: [...running.values()], heard, from };
+  const read = { turns: turns.filter(item => item.lastAt > sinceMs), running: running.size, newer, stopped, movedAt, jobs: [...running.values()], heard, from: tail.complete ? -Infinity : Date.parse(rows[0].timestamp), back: tail.complete || rows.some(row => opens(row) && row.isCompactSummary !== true) ? null : back };
+  return read;
 }
 
 // A turn that a message from this chat (`self`) started and that wrote nothing only answers that message:

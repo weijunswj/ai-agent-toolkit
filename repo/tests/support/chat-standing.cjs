@@ -29,6 +29,11 @@ function turn(ago, text, { calls = [PUSH], from = 'message', sent = null } = {})
 // A message the app gave the builder in the middle of a turn, `ago`.
 const midTurn = ago => ({ type: 'attachment', sessionId: builderCli(1), timestamp: iso(NOW - ago * MINUTE), attachment: { type: 'queued_command', commandMode: 'prompt', prompt: 'x', origin: { kind: 'peer', from: SELF, name: 'Controller' } } });
 
+// Over 1 MB of rows that say nothing, written 130 minutes ago: more than the part of a log that is read.
+const FILLER = Array.from({ length: 1100 }, (_, index) => ({ type: 'system', sessionId: builderCli(1), timestamp: iso(NOW - 130 * MINUTE + index), content: 'x'.repeat(1000) }));
+// A turn longer than that part: only its opening row, 200 minutes ago, and what stands `between` come before the filler.
+const long = (rows, ...between) => [{ ...rows[0], timestamp: iso(NOW - 200 * MINUTE), turnPosition: { turnIndex: 3 } }, ...between.flat(), ...FILLER, ...rows.slice(1)];
+
 // `texts` as the app gives them to a chat: each in a tag of its own.
 const given = texts => `Another Claude session sent a message:\n${texts.map(text => `<cross-session-message from="${SELF}" from-name="Controller">\n${text}\n</cross-session-message>`).join('\n')}`;
 // A turn that several messages of one chat opened, which waited while the builder was busy: the app gives them in one row, with
@@ -87,4 +92,4 @@ function assertSays(fx, { ready = '', done = null }, why) {
 }
 const HANDED = returnText({ id: 'g1-1-r1' });
 
-module.exports = { AT, DONE, HANDED, LOOK, MINUTE, ORDER, OTHER, PLAIN, QUESTION, READY, TESTS, UNREAD, WATCH, assertSays, chat, joined, midTurn, rewrite, said, turn, waiterOf };
+module.exports = { AT, DONE, FILLER, HANDED, LOOK, MINUTE, ORDER, OTHER, PLAIN, QUESTION, READY, TESTS, UNREAD, WATCH, assertSays, chat, joined, long, midTurn, rewrite, said, turn, waiterOf };
