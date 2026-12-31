@@ -25,7 +25,7 @@ const FRONT = { pr: 50, branch: 'toolkit-train/one', members: [1] };
 const FIND = /Run node "[^"]+\/repo\/scripts\/toolkit-merge-train\.cjs" find --out <file>, alone, and follow its next step\./;
 // While main's checks run or a train is open, the step names only #2: a plain find also boards a ready one held back on purpose.
 const FIND_TWO = /Run node "[^"]+\/repo\/scripts\/toolkit-merge-train\.cjs" find --pr 2 --out <file>, alone, and follow its next step\. It boards only the pull requests it names, so for each other ready one that lands now add its number \(--pr 2,<n>\)\./;
-const lone = (f, live, options = {}) => new LoneLanding({ cwd: f.repo, registryOptions: f.opts.registryOptions, facts: repository => new LiveFacts(live, repository), ...options });
+const lone = (f, live, options = {}) => new LoneLanding({ cwd: f.repo, ...f.opts, facts: repository => new LiveFacts(live, repository), ...options });
 
 // The fixture's repository has no bump command and no version of its own, so each row also covers a
 // repository that only the merge step can hold.

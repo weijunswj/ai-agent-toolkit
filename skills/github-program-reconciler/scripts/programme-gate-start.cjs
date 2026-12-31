@@ -7,7 +7,8 @@
 //      start must not take the pull request cycles that move now (programme-state.cjs lanesInUse: one lane each,
 //      whichever task it is on, INT-TK1808-9, -31) past this computer's lane cap (toolkit-controller-settings.cjs
 //      liveLanes, 9 by default and where no settings are kept). Nothing running is ever stopped. A start inside a
-//      running cycle (a review, a fix round, a successor, a repeated order) adds no lane and passes. The later
+//      running cycle (a review, a fix round, a successor, a repeated order) adds no lane and passes; the next step of a landing
+//      that holds none needs a free one, and new work leaves one for each landing that can go on (INT-TK1808-34). The later
 //      layers never get around it, and never free or add a lane.
 //   2. refuseOutOfOrder: the queue order, for a new plan or build.
 //   3. refuseNewBuild: the task's own ready pull requests, for G1 builds; fix rounds with --for-pr and
@@ -16,7 +17,7 @@
 // that start gates require this one, so it requires none of them back.
 
 const { ProgrammeError } = require('./resolve-executable.cjs');
-const { landingText, orderText, setArgs } = require('./programme-queue-numbers.cjs');
+const { landingText, nextLane, nextText, orderText, setArgs } = require('./programme-queue-numbers.cjs');
 const { CHOICE_LIST, GOES_ON, NO_CHAT_STEP, SKIPPED, answerText, choiceExample, choiceOver, choicesText, readNoChat, readQueueFull } = require('./programme-queue-answers.cjs');
 
 // The two commands that start a gate, as the refusals print them.
@@ -131,30 +132,42 @@ function fixRoundText({ role, forPr, assignment, again, jobs }) {
   return prs.length ? ` If this build goes on with ${prs.length === 1 ? 'the task\'s open pull request' : 'one of the task\'s open pull requests'} (a fix round, main merge or CI fix), it is no new work: run ${prs.map(number => `${again} --for-pr ${number}`).join(', or ')}.` : '';
 }
 
-// The lane count of a start that would run past the cap `live`, or null when it may start: { docs, board, cycles, then, unread }.
-// The next step of a landing (`step`, the assignment of a review or a fix round) may start on a pull request `landing(doc, board)`
-// names, full or not: it goes on with the landing. The failure it prevents: main merged into a passed pull request, its checks done,
-// its lane taken by another start, and the review its merge needs refused.
-// `next` turns task `issue`'s document into the one the start would write, `count(docs)` gives { board, cycles } and
-// `liveDocs(docs, cycles)` the documents with each cycle's pull request read live. That read comes before any refusal,
-// so one merged or closed since the last pass holds no lane (#1808 row 238); where it fails, the last pass's count
-// stands and `unread` says so.
-function pastLaneCap({ docs, issue, step = null, next, live, count, landing, liveDocs }) {
-  const over = map => {
+// The lane count of a start that would run past the cap `live`, or null when it may start: { docs, board, cycles, waits, then, kept }.
+// `kept` are the landings that want a lane now and have none (`keeps(docs, board)`, rows of state.laneClaims; none unless the start is
+// new work): each keeps one from it. The failure it prevents: the last free lane went to a new gate while a finished pull request had
+// main to take in, which then ran past the cap.
+// `next` turns task `issue`'s document into the one the start would write, `count(docs)` gives { board, cycles, waits }, those that hold a
+// lane and those that hold none, and `now()` the documents with every open pull request as it is now. Whether the start adds a lane and
+// whether one is free are both asked of that one picture. The failure it prevents: a start that added none by the last pass's picture
+// was never asked, though its lane had gone to other work since. It is read only where the answer can hang on it: not for a write that
+// puts no gate to work or keeps one at work in the same lane, nor where a lane is free even if every open pull request held one. The next
+// step of a cycle between two chats needs its own pull request only: `stands(pr)` says whether that is as its last chat left it.
+function pastLaneCap({ docs, issue, assignment, next, live, count, keeps, stands, now }) {
+  const judge = map => {
     const after = startedDoc(next, map.get(issue));
-    if (!after) return null;
-    const now = count(map);
-    const then = count(new Map(map).set(issue, after)).cycles;
-    const lands = step !== null && landing(map.get(issue), now.board).some(({ pr }) => then.some(cycle => cycle.issue === issue && cycle.assignment === step && cycle.pr === pr));
-    return lands || then.length <= now.cycles.length || then.length <= live ? null : { docs: map, ...now, then, unread: '' };
+    return after && { docs: map, ...count(map), then: count(new Map(map).set(issue, after)) };
   };
-  const full = over(docs);
-  if (!full) return null;
-  try { return over(liveDocs(docs, full.cycles)); } catch (error) {
-    if (!error.code) throw error;
-    return { ...full, unread: ` Whether one of them merged or closed since the last pass could not be read (${error.code}), so run it again if one did.` };
-  }
+  const gates = ({ cycles }) => JSON.stringify(cycles.filter(({ role }) => role !== null).map(({ issue: task, slice, pr, head }) => [task, slice, pr, head]));
+  const last = judge(docs);
+  const own = last?.then.cycles.find(cycle => cycle.role !== null && cycle.issue === issue && cycle.assignment === assignment);
+  if (!own || gates(last) === gates(last.then) || last.then.cycles.length + last.then.waits.length <= live) return null;
+  if (own.pr !== null && last.then.cycles.length <= last.cycles.length && last.cycles.some(({ pr, moves }) => pr === own.pr && moves === 'handover') && stands(own.pr)) return null;
+  const start = judge(now()), then = start?.then.cycles;
+  if (!start || then.length <= start.cycles.length) return null;
+  const kept = keeps(start.docs, start.board);
+  return then.length + kept.length > live ? { ...start, then, kept } : null;
 }
+
+// The finished pull request the start goes on with, or null: `landing(doc, board)` names it and the start's `assignment` would work on it.
+function landingStep({ docs, issue, assignment, next, count, landing }) {
+  const after = docs.get(issue) && startedDoc(next, docs.get(issue));
+  if (!after) return null;
+  const on = count(new Map(docs).set(issue, after)).cycles.find(cycle => cycle.issue === issue && cycle.assignment === assignment)?.pr;
+  return landing(docs.get(issue), count(docs).board).find(({ pr }) => pr === on)?.pr ?? null;
+}
+
+// The landings `kept` holds a lane for, each pull request with what it is at now (`briefOf(issue, pr)`).
+const keptText = (kept, briefOf) => kept.map(({ landing: { prs } }) => landingText({ prs: prs.map(entry => ({ ...entry, why: entry.why ?? briefOf(entry.issue, entry.pr) })), apart: [] })).join(', then ');
 
 // What a LANE_CAP refusal says of the starts that take no lane, where `then` are the cycles this start would leave and `idle` those
 // that hold none now (state.waitingCycles). The failure it prevents: a review of a pull request that had waited was refused with
@@ -171,11 +184,14 @@ function unreadText(cycles, refresh) {
   return ` A lane whose checks nobody has read frees once a pass reads that they do not run: run \`${refresh()}\`, then try again.`;
 }
 
-// Where the next free lane goes, as the LANE_CAP refusal says it: `row` is state.lanePickRow, the first
-// in the pick order (state.pickOrder; INT-TK1808-31), or null.
-function nextLaneText(row) {
+// Where the next free lane goes, as a refusal at the cap says it: `claims` are state.laneClaims, what wants a lane in the order they are
+// given (INT-TK1808-31), and `prs` the pull requests of the landing refused, if it is one.
+function nextLaneText(claims, prs = []) {
+  const [row] = claims;
   if (!row) return '';
-  return ` When a lane frees, it goes to ${row.landing ? `the landing of ${landingText(row.landing)}` : row.more ? `another conflict-free slice of #${row.outcome.issue} beside its open work, if it has one` : `#${row.outcome.issue}`} (queue ${row.number}${row.owed ? ', skipped before with no chat to open' : ''}).`;
+  const said = `(queue ${row.number}${row.owed ? ', skipped before with no chat to open' : ''})`;
+  if (row.landing) return ` When a lane frees, it goes to ${row.landing.prs.some(({ pr }) => prs.includes(pr)) ? 'this landing first, ' : 'the landing of '}${landingText(row.landing)} ${said}.`;
+  return ` When a lane frees, it goes to ${nextText(nextLane(claims.map(({ outcome, more }) => ({ issue: outcome.issue, more })))).replace(/(, then #\d+)?$/, ` ${said}$1`)}.`;
 }
 
 // Agent UAT starts as each PR lands, in parallel with the gate lane: a new G0 or G1 assignment (assign, or reopening an
@@ -188,4 +204,4 @@ function unstartedUatRefusal(role, waiting) {
   return new ProgrammeError('AGENT_UAT_UNSTARTED', `${role} not assigned: the agent UAT of ${named} has not started. Controller: start it now in its own lane, in parallel with the gate lane, and record its start (update --issue <n> --patch with private.agent_uat state STARTED, at_head <the full head> and where it runs), then assign again; or dispose --finding ${waiting.map(entry => entry.id).join(' / ')} --reason <why>. A started agent UAT never blocks.`);
 }
 
-module.exports = Object.freeze({ SUCCESSOR_STATES, unstartedUatRefusal, assignCommand, reopenCommand, refuseAssign, refuseNewBuild, refuseOutOfOrder, pastLaneCap, noLaneText, unreadText, nextLaneText, startedDoc, fixRoundText });
+module.exports = Object.freeze({ SUCCESSOR_STATES, unstartedUatRefusal, assignCommand, reopenCommand, refuseAssign, refuseNewBuild, refuseOutOfOrder, pastLaneCap, landingStep, keptText, noLaneText, unreadText, nextLaneText, startedDoc, fixRoundText });

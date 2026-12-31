@@ -505,6 +505,7 @@ test('show --queue lists the pull request cycles running against this computer\'
   f.mutate(2, doc => ({ gate: { ...doc.gate, role: 'G1', state: 'ACTIVE', assignment: { id: 'g1-2-x', role: 'G1' } }, private: { ...doc.private, gate_sessions: [session] } }));
   f.mutate(3, doc => state.recordReturn({ ...doc, pr: { ...doc.pr, number: 33, state: 'OPEN', head: 'c'.repeat(40) }, gate: { ...doc.gate, role: 'G1', state: 'ACTIVE', assignment: { id: 'g1-3-x', role: 'G1' } } },
     { returnId: 'g1-3-x-r1', assignment: 'g1-3-x', atHead: 'c'.repeat(40) }));
+  f.github.addPr(33, { head: 'c'.repeat(40), branch: 'task/33', body: 'Refs #3' });
   f.run();
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'queue-lanes-')); temps.push(dir);
   const home = { repositoryId: 'queue-lanes-id', registryOptions: { testOnly: true, stateDirectory: dir } };
@@ -526,7 +527,7 @@ test('show --queue lists the pull request cycles running against this computer\'
   assert.equal(show(2, true).queue.next, null, 'the build of #3 just returned, so its lane is kept for its review');
   // #2 is at work, so the next free lane goes to another conflict-free slice of it first, then #4 (#1808 row 181).
   assert.deepEqual((({ next, more, then }) => [next, more, then])(show(3, true).queue), [2, true, 4]);
-  assert.match(show(3), / Next: another conflict-free slice of #2 beside its open work, if it has one, then #4\.$/m);
+  assert.match(show(3), / Next: another conflict-free slice of #2 or #3 beside its open work, if it has one, then #4\.$/m);
   assert.match(show(2), /^2 lanes in use, cap 2: #2 G1, #3 PR #33\.$/m);
   assert.match(show(9), /^2 lanes in use, cap 9: #2 G1, #3 PR #33\.$/m);
   assert.match(show(1), /^2 lanes in use, cap 1: #2 G1, #3 PR #33\. Over the cap: every running cycle goes on, and no new one starts until fewer than 1 run\.$/m);

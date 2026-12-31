@@ -48,13 +48,16 @@ class LoneLanding {
   #registryOptions;
   #readFacts;
   #deadline;
+  #lane;
   #facts = null;
   #survey = null;
 
   // `facts` (tests, or the merge hold's bounded reader) is a function from the repository's name to the
   // finder's GitHub facts; without it they are read through gh. `deadline` is a hook call's end (performance.now()).
-  constructor({ cwd, registryOptions = {}, facts = null, deadline }) {
+  // `lane(pull requests)` says whether their landing may take a step that needs a lane; only `bump` asks it, so only it needs one.
+  constructor({ cwd, registryOptions = {}, facts = null, deadline, lane }) {
     this.#cwd = cwd;
+    this.#lane = lane;
     this.#registryOptions = registryOptions;
     this.#deadline = deadline;
     this.#readFacts = facts || (repository => new (this.#finder().GitHubFacts)(repository, { batch: true, keepIn: this.#registryOptions }));
@@ -177,10 +180,15 @@ class LoneLanding {
       const aboard = this.#aboard(number);
       if (aboard) return { refuse: aboard };
       const judged = this.#judged(pull);
-      if (judged.alone) return { note: `#${number} boards no merge train: ${judged.skip}.` };
+      // A version has the checks run again, so a landing that holds no lane waits for a free one (#1808 row 443).
+      const lane = () => this.#lane([number]);
+      if (judged.alone) {
+        const asked = lane(), note = [`#${number} boards no merge train: ${judged.skip}.`, asked?.note].filter(Boolean).join(' ');
+        return asked?.refuse ? asked : { note };
+      }
       if (judged.skip) return { refuse: `#${number} is not ready to land (${judged.skip}), and a version bump would keep it off every merge train. Bump it only once ${this.#find(number)} says to merge it alone.` };
       const trains = this.#trains(number);
-      return trains && { refuse: `${trains} The train makes the one version bump.` };
+      return trains ? { refuse: `${trains} The train makes the one version bump.` } : lane();
     } catch (error) {
       return { refuse: this.#unread(number, error, '.') };
     }

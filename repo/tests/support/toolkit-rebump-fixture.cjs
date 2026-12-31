@@ -92,6 +92,7 @@ function fixture(t, level = 'minor') {
   const operation = (apply = true, overrides = {}) => {
     const op = new PrRebumpOperation({ workspace: repo, repo: 'example/toolkit', apply }, {
       git: raw,
+      lane: () => null,
       github: args => {
         if (args[0] === 'auth') return '';
         if (args[1] === 'user') return JSON.stringify({ login: 'release-test' });

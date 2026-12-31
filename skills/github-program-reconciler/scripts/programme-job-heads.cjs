@@ -8,7 +8,7 @@
 // train before any pass listed them (#1808 row 238). Reads only; a failed read throws, so the command that asked
 // writes nothing.
 
-const { taskPrHeads, withEnded, withHeads } = require('./programme-jobs.cjs');
+const { taskPrHeads, withHeads, withRead } = require('./programme-jobs.cjs');
 const { githubReads } = require('./programme-reads.cjs');
 
 // Commits and pull requests one call reads at most. GitHub ends a call after 10 seconds: one of 50 took 4 to 5, and once 12 with the wait for it.
@@ -117,8 +117,8 @@ class JobHeads {
     this.#ahead([...heads, ...(found.get(issue) ? this.#returned(found.get(issue)).map(head => ({ doc: found.get(issue), head, asked: false })) : [])], cycles.flatMap(({ pr }) => (pr === null ? [] : [pr])));
     if (found.get(issue)) found.set(issue, withHeads(found.get(issue), this.seen(found.get(issue))));
     for (const { issue: task, head } of cycles) if (head !== null) found.set(task, withHeads(found.get(task), this.at(found.get(task), head)));
-    const ended = new Map(cycles.filter(({ pr }) => pr !== null).map(({ pr }) => [pr, this.#page(pr)?.state]).filter(([, state]) => ['MERGED', 'CLOSED'].includes(state)));
-    return ended.size ? new Map([...found].map(([task, doc]) => [task, doc && withEnded(doc, ended)])) : found;
+    const ended = new Map(cycles.filter(({ pr }) => pr !== null).map(({ pr }) => [pr, { state: this.#page(pr)?.state }]).filter(([, { state }]) => ['MERGED', 'CLOSED'].includes(state)));
+    return ended.size ? new Map([...found].map(([task, doc]) => [task, doc && withRead(doc, ended)])) : found;
   }
 
   #listed(head) {

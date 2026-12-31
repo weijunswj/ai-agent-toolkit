@@ -69,7 +69,8 @@ const consume = word => `return --issue ${TASK} --consume r-new --verdict ${word
 const left = on => JSON.parse(JSON.stringify(on.child(TASK), (key, value) => (/(^|_)at$/.test(key) && !/head/.test(key) && key !== 'volatile' ? undefined : key === 'volatile' ? undefined : value)));
 
 test('red-first: a return and a fix round make as many calls on a task with 12 old heads as on one with 3', () => {
-  const most = { [RECORD]: 2, [consume('REOPEN')]: 3, [`assign --issue ${TASK} --slice docs --role G1 --assignment g1-fix --for-pr ${PR} --supersede --reason fixes --queue-skip INT-TEST-1`]: 7 };
+  // A return sent back asks whether a lane is free: the board and when its chats last wrote are two of its calls.
+  const most = { [RECORD]: 2, [consume('REOPEN')]: 5, [`assign --issue ${TASK} --slice docs --role G1 --assignment g1-fix --for-pr ${PR} --supersede --reason fixes --queue-skip INT-TEST-1`]: 7 };
   const seen = [3, 12].map(turns => {
     const on = world({ turns, before: made => verdict(made, 'FAIL') });
     return Object.keys(most).map(command => {
@@ -101,6 +102,8 @@ test('red-first: a head its train carried to main costs one call more, for its m
   assert.deepEqual(on.child(TASK).private.pr_heads.find(entry => entry.head === NEWEST), { pr: PR, head: NEWEST });
 });
 
+// The calls of a start that every lane in use refuses: 5, and the 4 that read what GitHub has open now, however many that is.
+const REFUSED = 9;
 test('red-first: a start that needs a lane reads every cycle\'s pull request and every returned head in one call, and the journals once', () => {
   const on = world({ turns: 6 });
   on.built(OTHER, FIX);
@@ -109,7 +112,7 @@ test('red-first: a start that needs a lane reads every cycle\'s pull request and
   assert.equal(error?.code, 'LANE_CAP', error?.message);
   assert.match(error.message, /every lane is in use \(2 of 2: /);
   assert.deepEqual([lists(calls), pages(calls), calls.filter(name => name.endsWith(' journalTimes')).length], [0, 0, 1], calls.join('\n'));
-  assert.ok(calls.length <= 5, calls.join('\n'));
+  assert.ok(calls.length <= REFUSED, calls.join('\n'));
 });
 
 // Each command on a task whose own pull request is listed open, or that a train carried: the calls up to its save, and what it asks for.
@@ -118,10 +121,10 @@ const listed = (on, numbers, heads = []) => on.change(TASK, doc => ({ ...doc, pr
 const kept = [{ pr: PR, head: head(PR, 3) }];
 const full = on => { on.built(OTHER, FIX); on.lanes(2); };
 for (const [what, { on: change, command, calls: most, ends = null, wants }] of Object.entries({
-  'red-first: a start with every lane in use, one of them its own task\'s': { on: on => { listed(on, [PR], kept); full(on); }, command: NEW_BUILD, calls: 5, ends: 'LANE_CAP', wants: [PR, FIX] },
-  'red-first: the same, with one more open pull request on the task': { on: on => { on.pr(FIX + 1, [TASK]); listed(on, [PR, FIX + 1], kept); full(on); }, command: NEW_BUILD, calls: 5, ends: 'LANE_CAP', wants: [PR, FIX] },
+  'red-first: a start with every lane in use, one of them its own task\'s': { on: on => { listed(on, [PR], kept); full(on); }, command: NEW_BUILD, calls: REFUSED, ends: 'LANE_CAP', wants: [PR, FIX] },
+  'red-first: the same, with one more open pull request on the task': { on: on => { on.pr(FIX + 1, [TASK]); listed(on, [PR, FIX + 1], kept); full(on); }, command: NEW_BUILD, calls: REFUSED, ends: 'LANE_CAP', wants: [PR, FIX, FIX + 1] },
   'red-first: a review taken in after a train carried its pull request to main': { on: on => { verdict(on, 'PASS'); on.ok(RECORD); listed(on, [PR]); landed(on, [[PR, head(PR, 3)]]); }, command: consume('ACCEPT'), calls: 3, wants: [PR] },
-  'red-first: a review sent back with no verdict on its open pull request, whose page comes with the lists': { on: on => { on.ok(RECORD); listed(on, [PR]); }, command: consume('REOPEN'), calls: 3, wants: [PR] },
+  'red-first: a review sent back with no verdict on its open pull request, whose page comes with the lists': { on: on => { on.ok(RECORD); listed(on, [PR]); }, command: consume('REOPEN'), calls: 5, wants: [PR] },
   'red-first: a build taken in, whose open pull request\'s page comes with the lists': { on: on => { on.ok(RECORD); on.ok(consume('REOPEN')); on.gate(TASK, 'G1', 'g1-again', { slice: 'docs', over: true, fix: PR }); on.pr(PR, [TASK], 4); on.ok(`return --issue ${TASK} --record r-built --assignment g1-again --at-head ${head(PR, 4)}`); listed(on, [PR]); },
     command: `return --issue ${TASK} --consume r-built --verdict ACCEPT`, calls: 3, ends: 'EVIDENCE_STALE', wants: [PR] },
   'red-first: two old heads a train carried ask for the pages of their own members, together': { on: on => { on.pr(FIX, [TASK]); on.pr(FIX + 1, [OTHER]); landed(on, [[FIX, head(PR, 1)], [PR, head(PR, 2)], [FIX + 1, head(FIX + 1)]], { heads: [head(PR, 1), head(PR, 2)] }); }, command: RECORD, calls: 3, wants: [PR, FIX] },
