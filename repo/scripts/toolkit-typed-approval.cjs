@@ -89,6 +89,22 @@ function blockAfter(block, { raw, whole }) {
   return column < block.column && /[^ \t]/.test(raw) ? { ...block, column: Infinity } : block;
 }
 
+// Two rules on top of the block reader, which only ever take an approval away. What a comment or a footnote holds, and where
+// it ends, is not read: a message that holds the start of one approves nothing, and nor does a merge line set in as code is.
+const COMMENT_START = /<(?:!--|\?|![A-Z]|!\[CDATA\[)/i;
+const FOOTNOTE_LABEL = /\[\^[^\] \t\r\n]+(\]:)?/g;
+// The line the app itself puts above each quote of a message the owner replies to. It ends where it starts, so it hides nothing.
+const REPLY_MARK = /(?<![^\n])<!-- reply(?: \d{1,6})? -->(?=\r?\n>)/g;
+const hasMark = text => COMMENT_START.test(text.replace(REPLY_MARK, '')) || [...text.matchAll(FOOTNOTE_LABEL)].some(([, end]) => end);
+// How many columns in Markdown takes a line for code, from where the line or the text behind its list number starts.
+const CODE_COLUMN = 4;
+const SET_IN = /^([ \t]*)(?:(\d+[.)])([ \t]+))?/;
+function setIn(raw) {
+  const [, blanks, number = '', behind = ''] = SET_IN.exec(raw);
+  const before = columnsOf(blanks + number);
+  return columnsOf(blanks) >= CODE_COLUMN || columnsOf(blanks + number + behind) - before >= CODE_COLUMN;
+}
+
 // A line without its blanks at the ends and one matching run of 1 to 3 backticks around it.
 function shapeLine(line) {
   const trimmed = line.replace(/^[ \t]+|[ \t]+$/g, '');
@@ -144,8 +160,12 @@ const SHAPE_NOTE = `Toolkit recorded no merge approval from this message: ${SHAP
 // What the chat is told of a message past the limit with such a line in it.
 const CUT_NOTE = `Toolkit recorded no merge approval from this message: it is longer than the ${LONGEST} Toolkit reads of one, and what stands past them may change what a merge line in it means. If the user meant to approve a merge with it, tell them in one line that it did not count and how to approve it; where this app has a merge card, the card asks them when the merge runs.`;
 
-// What the chat is told of a merge line that a code block with no sure end took with it.
-const BLOCK_NOTE = 'Toolkit did not count a merge line in this message: it stands behind a code block whose end is not clear, so it may be part of the code. A block ends for sure only at a line with nothing but the marks that opened it, right below them. If the user meant to approve a merge with that line, tell them in one line that it did not count and that it does in a message of its own; where this app has a merge card, the card asks them when the merge runs.';
+// What the chat is told of a merge line that was left out: one that a code block with no sure end took with it, one in a
+// message with a mark (hasMark) and one that is set in as code is (setIn).
+const TELL_THEM = 'If the user meant to approve a merge with that line, tell them in one line that it did not count and that it does in a message of its own; where this app has a merge card, the card asks them when the merge runs.';
+const BLOCK_NOTE = `Toolkit did not count a merge line in this message: it stands behind a code block whose end is not clear, so it may be part of the code. A block ends for sure only at a line with nothing but the marks that opened it, right below them. ${TELL_THEM}`;
+const MARK_NOTE = `Toolkit recorded no merge approval from this message: it holds the start of a comment (\`<!--\`, \`<?\`, \`<!\` and a letter, or \`<![CDATA[\`) or the label of a footnote (\`[^1]:\`), and a merge line beside one may be part of pasted text. ${TELL_THEM}`;
+const SET_IN_NOTE = `Toolkit did not count a merge line in this message and recorded no approval from it: it is set in by ${CODE_COLUMN} columns or more, as code is. ${TELL_THEM}`;
 
 // The approvals in one typed message, its lines with a list number (numberedLine), whether a line outside a fence held
 // merge and a number without being either, and whether anything at all stands beside the numbered lines, a fence
@@ -154,12 +174,14 @@ const BLOCK_NOTE = 'Toolkit did not count a merge line in this message: it stand
 // A message longer than MAX_PROMPT_CHARS approves nothing, whatever stands past them, blanks too.
 // The failure that prevents: "1. merge 5", "Do not do it yet" and blanks past the limit lost its last line without a word
 // and approved the merge. No line inside a fenced code block counts, so pasted output in a fence carries no approval; one
-// with no sure end runs to the end of the message, and a merge line in it is told (BLOCK_NOTE).
+// with no sure end runs to the end of the message, and a merge line in it is told (BLOCK_NOTE), as one that hasMark or setIn
+// takes away is.
 function readApprovals(prompt) {
   const found = [];
   const numbered = [];
   let missed = false;
   let loose = false;
+  let deep = false;
   let block = null, inBlock = [];
   // A byte order mark at its head is no part of the first line.
   const text = String(prompt || '').replace(/^\ufeff/, '');
@@ -172,13 +194,17 @@ function readApprovals(prompt) {
     if (block) { loose = true; inBlock = []; continue; }
     const items = shapeApprovals(shapeLine(raw));
     const answer = items ? null : numberedLine(raw);
+    if ((items || answer?.approval) && setIn(raw)) { deep = true; loose = true; continue; }
     if (answer) numbered.push(answer);
     else if (raw.trim()) loose = true;
     if (items) found.push(...items);
     else if (!answer?.approval && namesMerge(raw)) missed = true;
   }
-  const note = block && inBlock.some(raw => shapeApprovals(shapeLine(raw)) || numberedLine(raw)?.approval) ? BLOCK_NOTE : '';
-  return { found, numbered, missed, loose, cutNote: found.length || numbered.some(line => line.approval) ? '' : note, note };
+  const inOpen = block && inBlock.some(raw => shapeApprovals(shapeLine(raw)) || numberedLine(raw)?.approval);
+  const note = [inOpen ? BLOCK_NOTE : '', deep ? SET_IN_NOTE : ''].filter(Boolean).join('\n');
+  const approves = found.length > 0 || numbered.some(line => line.approval);
+  if (approves && hasMark(text)) return { found: [], numbered: [], missed, loose, cutNote: MARK_NOTE, note: '' };
+  return { found, numbered, missed, loose, cutNote: approves ? '' : note, note };
 }
 
 // The approvals in one typed message: [{ repository|null, pr, sha|null }].

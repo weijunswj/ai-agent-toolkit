@@ -86,6 +86,8 @@ test('the Job line reads exact forms only', () => {
     ['PR new', { kind: 'pr', pr: null, head: null }],
     [`PR 1790 at ${A}`, { kind: 'pr', pr: 1790, head: A }],
     ['`review next`', { kind: 'spare' }],
+    ['plan next', { kind: 'plan', plan: null }], ['plan Next', { kind: 'plan', plan: null, text: 'plan next' }],
+    ['plan next-1', { kind: 'plan', plan: 'next-1' }], ['plan next one', null],
     ['  PR 1790\t', { kind: 'pr', pr: 1790, head: null }],
     ['PR #1790', null], ['pr 1790', null], ['PR 1790 and 1791', null], [`PR 1790 at ${A.slice(0, 7)}`, null],
     ['review the next one', null], ['plan', null], ['plan ../x', null], ['PR 0', null], ['', null], [null, null],
@@ -163,6 +165,76 @@ test('one chat does one job: the receiver-side decision table', t => {
     if (want === 'allow') assert.equal(result.deny, undefined, `${label}: ${result.deny}`);
     else assert.match(String(result.deny), want, label);
   });
+});
+
+// #1807 row 190: a parked planner (`Job: plan next`) is tied by the bind of the id its go-ahead gives, as a parked builder is by
+// its first push. The bind itself proves the id: programme.cjs refuses one that is not open or is another chat's.
+const BIND = id => `node skills/github-program-reconciler/scripts/programme.cjs bind --issue 1790 --assignment ${id} --session s`;
+const SAVE = id => `node repo/scripts/toolkit-store.cjs save --store ../t --path evidence/${id}/PLAN.md --message "plan"`;
+function planner(t, extra, before = []) {
+  const dir = scratch(t), work = checkout(dir, { governance: 'enabled' }), home = path.join(dir, 'home');
+  fs.mkdirSync(home);
+  const chat = session(t, { gate: 'G0', extra, folder: work, home });
+  for (const command of before) assert.equal(chat.call(bash(command)).deny, null, `first: ${command}`);
+  return { chat, home, other: more => session(t, { gate: 'G0', extra: more, folder: work, home }) };
+}
+
+test('red-first (#1807 row 190): a parked planning chat binds and saves under the id its go-ahead gives, and a plan named first stays the only one', t => {
+  const run = (extra, ...commands) => { const { chat } = planner(t, extra); return commands.map(command => chat.call(bash(command)).deny); };
+  const PASS = {
+    'the id of its Assignment line': ['Job: plan next', BIND('g0-1790-plan'), SAVE('g0-1790-plan'), BIND('g0-1790-plan')],
+    'another id, given by its go-ahead': ['Job: plan next', BIND('g0-1800-other'), SAVE('g0-1800-other')],
+    'bound and saved in one call': ['Job: plan next', `${BIND('g0-1800-other')} && ${SAVE('g0-1800-other')}`],
+    'in capitals': ['Job: plan NEXT', BIND('g0-1800-other')],
+    'a plan really called next': ['Job: plan next', BIND('next'), SAVE('next')],
+    'no bind at all, as with no programme: its Assignment line names the plan': ['Job: plan next', SAVE('g0-1790-plan')],
+    'a plan named first': ['Job: plan g0-1800-other', BIND('g0-1800-other'), SAVE('g0-1800-other')],
+    'no Job line': ['', BIND('g0-1790-plan'), SAVE('g0-1790-plan')],
+  };
+  for (const [name, [extra, ...commands]] of Object.entries(PASS)) assert.deepEqual(run(extra, ...commands), commands.map(() => null), name);
+  // The dangerous twins: a plan named first, and a parked chat once it is bound, take no other plan.
+  for (const extra of ['Job: plan g0-1790-plan', 'Job: plan next-1', '']) assert.match(String(run(extra, BIND('g0-1800-other'))[0]), /brief is for plan (?:g0-1790-plan|next-1), but this call is for plan g0-1800-other/, extra);
+  assert.match(String(run('Job: plan next', BIND('g0-1790-plan'), BIND('g0-1800-other'))[1]), /plans g0-1790-plan; another plan \(here g0-1800-other\)/);
+});
+
+// The break list of #1807 row 190 (toolkit-gate-chats.cjs): each place that lets a planning chat's call through or takes two
+// plans as one, with inputs that meet its condition and must still be refused, or told where the record cannot be read.
+test('break list (#1807 row 190): a parked planning chat takes one plan, and only by a bind', t => {
+  const PARKED = 'Job: plan next', A = 'g0-1790-plan', B = 'g0-1800-other';
+  const PLACES = {
+    'expectedTie: a bind ties a parked chat to any plan': {
+      'plain: a second plan': [PARKED, [BIND(B)], BIND(A)],
+      'a second bind behind it': [PARKED, [], `${BIND(B)} && ${BIND(A)}`],
+      'a save for another plan behind it': [PARKED, [], `${BIND(B)} && ${SAVE(A)}`],
+      'another chat holds that plan': [PARKED, [], BIND(B), { held: B }],
+      'its record cannot be read': [PARKED, [BIND(B)], BIND(A), { broken: true }],
+    },
+    'planOf: with no bind, the Assignment line names the plan': {
+      'plain: a save for another plan': [PARKED, [], SAVE(B)],
+      'a save for another plan behind its own': [PARKED, [], `${SAVE(A)} && ${SAVE(B)}`],
+      'another chat holds the plan': [PARKED, [], SAVE(A), { held: A }],
+      'a bind that is only printed': [PARKED, [], `echo "${BIND(B)}" && ${SAVE(B)}`],
+      'its record cannot be read': [PARKED, [SAVE(A)], SAVE(B), { broken: true }],
+    },
+    'parseJob: plan next names no plan': {
+      'plain: a plan whose name starts so': ['Job: plan next-1', [], BIND(B)],
+      'more words behind it': ['Job: plan next or later', [], BIND(B)],
+      'a plan named on the first of two Job lines': [`Job: plan ${A}\nJob: plan next`, [], BIND(B)],
+      'a hidden character in it': ['Job: plan next\u200b', [], BIND(B)],
+    },
+  };
+  const wrong = [];
+  for (const [place, inputs] of Object.entries(PLACES)) {
+    for (const [name, [extra, before, command, { held, broken } = {}]] of Object.entries(inputs)) {
+      const { chat, other } = planner(t, extra, before);
+      if (held) assert.equal(other(`Job: plan ${held}`).call(bash(BIND(held))).deny, null, name);
+      if (broken) fs.writeFileSync(chat.store.fileOf(chats.chatHash(chat.id)), '{');
+      const { deny, notes } = chat.call(bash(command));
+      if (!deny && !(broken && /let through unchecked/.test(said(notes)))) wrong.push(`${place}: ${name}`);
+    }
+  }
+  assert.deepEqual(wrong, []);
+  assert.match(planner(t, PARKED).chat.call(bash(SAVE(B))).deny, /is parked \(`Job: plan next`\).*Bind the assignment id your go-ahead gives first/);
 });
 
 test('a job has one chat; lost frees it for exactly one successor', t => {

@@ -68,12 +68,12 @@ const BROKEN = [
   ['an answer that is none', { now: { [READER]: 'module.exports = () => undefined;' } }, /the check of this checkout gave no answer on /],
   ['a main that stops nothing', { before: { [READER]: reader('true') }, now: { [READER]: reader() } }, /main's check stops none of the 150 texts in shell, so nothing was compared there/],
   ['a main that stops nothing in one setting', { now: { [TABLE]: table({ settings: ['shell', 'tab'], ask: "text => reader(text.replaceAll('X', 'S')) + 'p'" }) } }, /stops none of the 150 texts in tab, so/],
-  ['a table that asks this checkout for main too', { now: { [TABLE]: table({ open: "const reader = require('{root}/repo/scripts/reader.cjs'); return text => reader(text.replaceAll('X', 'S'));" }) } }, /main's side of repo\/tests\/decisions\/made-up\.cjs loads .*reader\.cjs of this checkout/],
+  ['a table that asks this checkout for main too', { now: { [TABLE]: table({ open: "const reader = require('{root}/repo/scripts/reader.cjs'); return text => reader(text.replaceAll('X', 'S'));" }) } }, /main's side of repo\/tests\/decisions\/made-up\.cjs loads .*reader\.cjs, which is not main's/],
   ['a table that takes the checker itself to main', { now: { [TABLE]: table({ asks: ['repo/tests/../scripts/reader.cjs'] }) } }, /may take only files of repo\/tests to main, never repo\/tests\/\.\.\/scripts\/reader\.cjs/],
   ['a file among the tables that is none', { now: { 'repo/tests/decisions/notes.md': 'plain words' } }, /repo\/tests\/decisions\/notes\.md is no table: /],
   ['an answer that changes when asked again', { now: { [READER]: "const seen = new Set(); module.exports = text => (seen.has(text) ? 'r' : seen.add(text) && 'p');" } }, /were not the same when asked again/],
   ['too few cases for the texts', { before: { [CASES]: forms(['a X']) }, now: { [CASES]: forms(['a X']) } }, /these cases gave only \d+ different texts of the 150/],
-  ['no time left', {}, /time ran out after 0\.00001 minutes with \d+ of 150 texts done by the check/, '--minutes', '0.00001'],
+  ['no time left', {}, /time ran out after 0\.00001 minutes with \d+ of 150 texts done for check/, '--minutes', '0.00001'],
   ['a base that is no commit', {}, /DIFF_BASE nowhere is not a commit/, '--base', 'nowhere'],
   ['no texts asked for', {}, /--texts 0 is no option/, '--texts', '0'],
   ['an unknown option', {}, /--quick yes is no option/, '--quick', 'yes'],
@@ -138,6 +138,11 @@ test('joined and shortened texts stay whole', () => {
 test('the shell table is read whole here, and both of its checks answer in each setting', () => {
   const shell = require('./decisions/shell.cjs');
   for (const [file, tables] of Object.entries(shell.cases)) for (const one of tables) assert.ok(readCases(fs.readFileSync(path.join(ROOT, file), 'utf8'), file, [one])[0].texts.length > 5, `${file} ${one}`);
-  for (const { name, settings, open } of shell.readers) { const ask = open(); assert.equal(ask('X'), 'r'.repeat(settings.length), name); assert.equal(ask('git status'), 'p'.repeat(settings.length), name); }
+  const kinds = new Set();
+  for (const reader of shell.readers) {
+    const { name, kind, settings, also = [] } = reader; const all = [...settings, ...also]; const ask = reader.open(); assert.equal(all.length, 4, name); assert.equal(ask('git status', all), 'pppp', name);
+    if (!kinds.has(kind)) assert.equal(ask('X', all), 'rrrr', `${name}: the first check of a kind stops it`); kinds.add(kind);
+  }
+  assert.equal(shell.readers.length, 2 * kinds.size, 'both checks are asked for every kind');
   for (const one of shell.asks) assert.ok(fs.existsSync(path.join(ROOT, one)), one);
 });
