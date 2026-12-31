@@ -36,7 +36,8 @@ const STEP = 'Read each builder\'s chat now and send it on: its checks finished,
 // G1 chat's own, unless that chat worked in the last DONE_MS (CALL_MS in a call or a background job), handed over,
 // or waits for the owner's answer (whereStands). `returns` are the times of its hand-overs since the last job it read. One that
 // handed over, then read a new job and did nothing on it, is left alone for CALL_MS; `order` is when it read that job. A chat
-// whose transcript cannot be read is left out: its result is listed as unread. The chat is read up to now: the app stamps a turn's edge as the turn starts too, so a read up to that edge named a builder at work.
+// whose transcript cannot be read is left out: its result is listed as unread. The chat is read up to now: the app stamps a
+// turn's edge as the turn starts too, so a read up to that edge named a builder at work.
 function waitingBuilds({ repository, transcript, side, self = null, nowMs }) {
   const { SideTranscripts, sideTurns } = require('./toolkit-side-turns.cjs');
   const { reports, whereStands } = require('./toolkit-owed-ready-line.cjs');

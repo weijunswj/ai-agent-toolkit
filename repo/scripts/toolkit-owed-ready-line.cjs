@@ -208,7 +208,8 @@ function firstClosing(turn, turns, launch) {
 // reviews sat parked with no go-ahead, and each showed only as a session result not acted on. A G1 that
 // stands at a hand-over no order overtook (`stands`, whereStands) and requests READY_FOR_G2 or ACCEPT at a full
 // head SHA is ready for review; a G0 that requests PLAN_READY or ACCEPT is ready for its build. The return
-// is read default-deny (returnIn), and the task from the launch's Assignment line (taskOf); else no ready turn, and the turn stays a generic result. The return counts
+// is read default-deny (returnIn), and the task from the launch's Assignment line (taskOf); else no ready turn, and the
+// turn stays a generic result. The return counts
 // from the first turn that carried it (same return_id and at_head), so a repeated block is not ready again
 // (PR 1974 G2 M1); the next gate is matched by `gates` (toolkit-owed-parked-gates.cjs ParkedGates nextOf) to this
 // build, so parallel builders on a task keep their own lines (G2 M2). Where parked chats of the task do not say which
