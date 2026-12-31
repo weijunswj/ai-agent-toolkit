@@ -61,9 +61,10 @@ test('a merge train is compared: a loss is red, and a difference is named in the
 });
 
 test('a run that something it loads ends, or whose work goes away, is never a pass', () => {
-  const gone = "require('node:worker_threads').Worker.prototype.ref = function () { this.unref(); };\n";
+  // The end of the workers, which the comparison waits for, never comes, and nothing else keeps the program open.
+  const gone = "require('node:worker_threads').Worker.prototype.terminate = function () { this.unref(); return new Promise(() => {}); };\n";
   const late = "process.once('beforeExit', () => { throw new Error('late'); });\n";
-  for (const [what, head] of [['ended with 0', 'process.exit(0);\n'], ['ended with 0 a little later', 'setTimeout(() => process.exit(0), 20);\n'], ['nothing keeps it open', gone], ['it breaks behind a good answer', late]]) { const { status, said } = ci({ [TABLE]: head + BEFORE[TABLE] }, { body: `${HEAD}${TABLE}: ${WHY}` }); assert.equal(status, 1, `${what}: ${said}`); if (head === late) assert.match(said, /Only a comment changed[^]*Error: late/); }
+  for (const [what, head] of [['ended with 0', 'process.exit(0);\n'], ['ended with 0 a little later', 'setTimeout(() => process.exit(0), 20);\n'], ['nothing keeps it open', gone], ['it breaks behind a good answer', late]]) { const { status, said } = ci({ [TABLE]: head + BEFORE[TABLE] }, { body: `${HEAD}${TABLE}: ${WHY}` }); assert.equal(status, 1, `${what}: ${said}`); if (head === gone) assert.match(said, /texts read(?![^]*Nothing)/); if (head === late) assert.match(said, /Only a comment changed[^]*Error: late/); }
 });
 
 test('a checkout that has no main to compare with is red and says why', () => {
