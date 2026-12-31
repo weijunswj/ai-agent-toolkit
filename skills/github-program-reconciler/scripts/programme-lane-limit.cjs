@@ -157,7 +157,7 @@ class LaneLimit {
   // Nothing running is stopped: over a lowered cap, every running cycle goes on and only new ones wait.
   // With no settings file here, a landing's step (`lands`) and new work start as the cap alone says. Where that file or the open pull
   // requests cannot be read a landing goes on and what was not read is returned, since this order guards nothing.
-  // Returns { note, lane }: what was not read, or null, and what saves a start that takes a lane (StartWrite), null for one that takes none.
+  // Returns { note, lane }: what was not read, and what saves a start that takes a lane (StartWrite), null in a rehearsal, kept in memory.
   refuseStart(context, parentDoc, asked, deps) {
     const { board, issue, next } = asked;
     const note = this.#judge(context, parentDoc, asked, deps);
@@ -168,7 +168,7 @@ class LaneLimit {
     const judge = (parent, snapshot) => this.#judge(context, parent, { ...asked, board: board.from(parent, snapshot) }, deps);
     return {
       note: [note, unread ? marksUnread(unread) : null].filter(Boolean).join(' ') || null,
-      lane: takesLane ? new StartWrite({ store: context.store, parent: parentDoc.parent_issue, judged: board.snapshot, judge }) : null,
+      lane: takesLane && !deps.rehearsal ? new StartWrite({ store: context.store, parent: parentDoc.parent_issue, judged: board.snapshot, judge }) : null,
     };
   }
   #judge(context, parentDoc, { issue, role, assignment, lands, keeps, next, fixRoundOf, board }, deps) {
