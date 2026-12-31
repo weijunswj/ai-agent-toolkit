@@ -86,6 +86,7 @@ const BREAK = {
     'a second one: the first read in its middle, the next not': [t => says(chat(t, long(turn(5, HANDED), midTurn(148)), { sent: [[150, ORDER], [140, QUESTION]], checks: 2 })), 'at work'],
     'read in its middle': [t => says(chat(t, long(turn(5, HANDED), midTurn(148)), { sent: [[150, ORDER]], checks: 2 })), READY],
     'it is the one that opened the turn': [t => says(chat(t, long(turn(5, HANDED, { sent: 201 })), { sent: [[201, ORDER]], checks: 2 })), READY],
+    'read in its middle, before a summary the app stamped with an older time': [t => says(chat(t, long(turn(5, HANDED), midTurn(148), { ...turn(5, HANDED)[0], origin: undefined, isMeta: undefined, isCompactSummary: true, turnPosition: { promptIndex: 3 }, timestamp: iso(NOW - 190 * MINUTE), message: { role: 'user', content: 'A summary.' } }), { sent: [[150, ORDER]], checks: 2 })), READY],
     'the app wrote a summary of the chat in it': [t => says(chat(t, (rows => [...rows.slice(0, -1), { ...rows[0], origin: undefined, isMeta: undefined, isCompactSummary: true, timestamp: iso(NOW - 100 * MINUTE), message: { role: 'user', content: 'A summary.' } }, rows.at(-1)])(long(turn(5, HANDED))), { sent: [[150, ORDER]], checks: 2 })), 'at work'],
   },
   'a message not read yet holds the hand-over back (whereStands waits)': {

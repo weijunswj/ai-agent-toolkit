@@ -106,18 +106,21 @@ function sideTurns(file, cliId, sinceMs, endedAt) {
   let starts = 0;
   const running = new Map();
   const heard = [];
-  const hears = (origin, row, words) => {
+  // Notes the message of another chat that `row` holds, if any: one that opened a turn, or one given in the middle of it.
+  const hears = row => {
+    const { origin, prompt } = row.attachment?.type === 'queued_command' ? row.attachment : { origin: row.origin, prompt: row.message?.content };
+    if (origin?.kind !== 'peer') return;
     const bodies = (origin.members ?? []).map(member => String(member?.body ?? '').trim());
-    heard.push({ by: senderOf(origin), at: Date.parse(row.timestamp), sentAt: Number.isFinite(row.sentAtMs) ? row.sentAtMs : null, bodies, job: !origin.senderTaskId && [toolText(words), ...bodies].some(givesJob) });
+    heard.push({ by: senderOf(origin), at: Date.parse(row.timestamp), sentAt: Number.isFinite(row.sentAtMs) ? row.sentAtMs : null, bodies, job: !origin.senderTaskId && [toolText(prompt), ...bodies].some(givesJob) });
   };
   // The app's notice that a background job ended names the call that started it.
   const ended = text => [...String(text ?? '').matchAll(/<tool-use-id>([^<]+)<\/tool-use-id>/g)].map(match => match[1]);
   const own = row => row.type === 'assistant' || (row.type === 'user' && Array.isArray(row.message?.content) && row.message.content.some(part => part?.type === 'tool_result'));
   for (const row of rows) {
     const content = row.message?.content;
+    hears(row);
     if (opens(row)) {
       const kind = row.origin?.kind;
-      if (kind === 'peer') hears(row.origin, row, content);
       if (kind === 'task-notification') for (const id of ended(typeof content === 'string' ? content : toolText(content))) running.delete(id);
       turn = { from: kind === 'peer' ? 'message' : kind === 'task-notification' ? 'task' : starts === 0 && tail.complete ? 'brief' : 'other',
         by: kind === 'peer' ? senderOf(row.origin) : null, tools: 0, writes: 0, sends: 0, delivers: 0, kept: null, waits: new Set(), open: new Set(), asks: false, lastAt: Date.parse(row.timestamp), text: '' };
@@ -135,7 +138,6 @@ function sideTurns(file, cliId, sinceMs, endedAt) {
     // A background wait whose result came back within the turn is no longer running. Claude Code records a
     // result that lands mid-turn as a `queued_command` attachment whose prompt holds the notification.
     if (row.type === 'attachment' && row.attachment?.type === 'queued_command') for (const id of ended(row.attachment.prompt)) { turn.waits.delete(id); running.delete(id); }
-    if (row.type === 'attachment' && row.attachment?.type === 'queued_command' && row.attachment.origin?.kind === 'peer') hears(row.attachment.origin, row, row.attachment.prompt);
     if (row.type !== 'assistant' || !Array.isArray(content)) continue;
     for (const part of content) {
       // The turn's last reply text, where its toolkit-return block sits (the ready line reads it).
@@ -160,17 +162,15 @@ function sideTurns(file, cliId, sinceMs, endedAt) {
   const last = until(Infinity).filter(row => row.type === 'assistant' || opens(row)).at(-1);
   const stopped = last?.type === 'user' && interrupted(last.message?.content) ? Date.parse(last.timestamp) : null;
   let from = tail.complete ? -Infinity : Date.parse(rows[0].timestamp);
-  // The app writes a summary of a long chat in the middle of a turn: no start of one.
+  // The app writes a summary of a long chat in the middle of a turn, stamped with an older time: no start of one, and the file's
+  // own order counts, not the times.
   const begins = row => opens(row) && row.isCompactSummary !== true;
   if (!tail.complete && !rows.some(begins)) {
     try {
       for (const row of require('./toolkit-transcript-tail.cjs').entriesBack(file, { wanted: /"turnPosition"|"queued_command"/, limit: TURN_BYTES })) {
-        const at = Date.parse(row.timestamp);
-        if (row.isSidechain || !(at < from)) continue;
-        from = at;
-        const [origin, words] = row.type === 'attachment' ? [row.attachment?.origin, row.attachment?.prompt] : [row.origin, row.message?.content];
-        if (origin?.kind === 'peer') hears(origin, row, words);
-        if (begins(row)) break;
+        if (row.isSidechain || Date.parse(row.timestamp) > Date.parse(rows.at(-1).timestamp)) continue;
+        hears(row);
+        if (begins(row)) { from = Date.parse(row.timestamp); break; }
       }
     } catch { return null; }
   }
