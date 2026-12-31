@@ -502,6 +502,11 @@ const MISSED = {
   'a row swapped for a new one that is not on the page: the new one is told of, with the old one in its place': [{ min: SINCE }, (fx, more) => { numbered(fx); cutTogether(fx, [[TICK]], both(swapped, more)); later(fx, HAND_ROW); }, TICK, [`"${NEW_ROW}". The page now has "- [ ] **3.** ${THIRD}" in its place: ${EITHER}`]],
   'a row back twice, ticked and not, on a page with row numbers': [{ min: SINCE }, (fx, more) => { numbered(fx); cutTogether(fx, [[TICK], [TICK_THIRD]], both(body => body.replace(/- \[ \] .*the third row\n/, ''), more)); }, TICK, named(`- [ ] **3.** ${THIRD}`)],
   'a full page whose finished rows move off, the change undone and made again by hand': [fullPage, (fx, more) => { edited(fx.github, full); fx.github.clock += LATER; cutTogether(fx, [[TICK], [TICK_THIRD]], both(HAND_ROW, more)); later(fx, tickOf('The second row', ' '), ticksRow); }, TICK, named(A_ROW)],
+  // #2366 row 151: each command makes its change anew, so the page has no trace of the run before it but the edits.
+  'the change taken off by hand since, a tick lost': [{}, (fx, more) => { cutTogether(fx, [[TICK]], both(tickOf('\\*\\*PR 7', 'x'), more)); later(fx, tickOf('The second row', ' ')); }, TICK, named(`- [x] ${THIRD}`)],
+  'the change wiped by another cut-off command, on a page with row numbers': [{ min: SINCE }, (fx, more) => { numbered(fx); cutTogether(fx, [[TICK_THIRD], [TICK]], both(HAND_ROW, more)); }, TICK, named(A_ROW)],
+  'an added row taken off by hand since, a newer wording lost': [{ min: SINCE }, (fx, more) => { numbered(fx); cutTogether(fx, [[['--add'], 'A row of its own']], both(body => body.replace('Rows get lost.', 'Rows get lost, often.'), more)); later(fx, body => body.replace(/- \[ \] .*A row of its own\n/, '')); }, ['--add'], named('Rows get lost, often.'), 'A row of its own'],
+  'a full page whose finished rows move off, the change taken off by hand since': [fullPage, (fx, more) => { edited(fx.github, full); fx.github.clock += LATER; cutTogether(fx, [[TICK]], both(HAND_ROW, more)); later(fx, tickOf('The second row', ' ')); }, TICK, named(A_ROW)],
 };
 const WAYS = { 'plain': {}, 'a second command behind it': { behind: true }, 'a second loss at the same moment': { more: body => `${body}\n${MORE_WORDS}\n` }, 'the first read of the page fails': { failed: true } };
 for (const [place, [options, lose, argv, says, text = null]] of Object.entries(MISSED)) for (const [way, { behind = false, more = null, failed = false }] of Object.entries(WAYS)) test(`break list | ${place} | ${way}`, () => {
@@ -521,6 +526,16 @@ for (const [place, [options, lose, argv, says, text = null]] of Object.entries(M
   for (const [, row] of (error?.message ?? '').matchAll(/The page now has "([^"]*)"/g)) assert.ok(page.split('\n').includes(row), row);
   if (page.split(THIRD).length > 2) assert.ok(error.message.includes(`The page now has "- [x] **3.** ${THIRD}" beside it: ${EITHER}`), error.message);
   if (behind) assert.equal(fx.row(['--add'], 'A row of a later command').result?.outcome, 'DONE');
+});
+// The last look of a run that made its change anew asks nothing of GitHub; where the read before it fails, the run is not DONE.
+test('break list | the change taken off since, and the last read of the page fails: the write is not proved, and the next run names the loss', () => {
+  const { fx } = remade(OFF['by hand']), reads = () => fx.github.calls.filter(call => call.path === 'graphql').length, story = programme();
+  const before = reads(); later(fx, tickOf('The second row', ' ')); fx.row(TICK); const last = reads() - before;
+  story.github.clock += LATER; cutTogether(story, [[TICK]], noted); later(story, tickOf('The second row', ' '));
+  let nth = 0; story.github.intercept(call => (nth >= 0 && call.path === 'graphql' && (nth += 1) >= last ? { status: 502, json: { message: 'bad' } } : null));
+  const { error } = story.row(TICK); nth = -1;
+  assert.match(error?.message ?? 'nothing was said', /run the same command again|Run the same command again/);
+  assert.ok(runAgain(story, TICK).error?.message.includes(`"${NOTE}"`));
 });
 // The page is read once more for the words of a warning. Where that read fails, they say so.
 test('break list | the page cannot be read again after its finished rows moved off: the warning says so', () => {

@@ -413,6 +413,35 @@ test('#2366 row 152: an incomplete answer is never "follows main", "no run yet" 
   assert.doesNotMatch(record.error.message, /it is not on #/);
 });
 
+// ---- Break list ----
+
+// Each place where a takeover takes an answer for "none", or keeps what stands: answers that meet it as coded and are none.
+const empty = () => ({ status: 200, json: {} }), nothing = () => ({ status: 200, json: null }), folder = () => ({ status: 200, json: [{ name: 'controller-settings.json' }] });
+for (const [what, shapes] of Object.entries({ 'an answer with nothing in it': [nothing, nothing], 'one cut off, the next one refused': [cutOff, refused(502)], 'a folder in its place': [folder, folder], 'an answer without a size, twice': [empty, empty], 'a limit of calls reached': [refused(429)] }))
+  test(`break list | the stored settings, ${what}: nothing is made at this takeover, nor at a second one behind it`, () => {
+    const at = withCopy(shapes);
+    for (const lanes of [[], THREE, THREE]) {
+      assert.equal(at.run(...lanes, '--apply', '--controller').error?.code, 'SETTINGS_UNREAD');
+      assert.deepEqual([at.kept(), at.fx.github.files.has(SETTINGS_FILE), at.fx.records().length], [null, true, 0]);
+    }
+  });
+test('break list | only "not there" is no copy: at the first read, and where the first answer was cut off', () => {
+  for (const shapes of [[refused(404)], [cutOff, refused(404)]]) {
+    const at = withCopy(shapes), done = at.run(...THREE, '--apply', '--controller');
+    assert.deepEqual([done.error, at.kept()?.live_lanes], [null, 3], done.error?.message);
+  }
+});
+const answering = (part, json) => { const fx = fixture(); fx.github.intercept(call => (call.method === 'GET' && call.path.includes(part) ? json : undefined)); return world(fx); };
+for (const [what, json] of Object.entries({ 'nothing': null, 'no fields': {}, 'GitHub\'s own words for a fault': { message: 'Server Error' }, 'another shape': { value: 7, workflow_runs: 'none', body: 'x' } })) test(`break list | an answer that holds ${what} is "not read" for the sweep's pin and its last run, and leaves the takeover's record as it is`, () => {
+  const answer = { status: 200, json };
+  assert.match(answering('variables/TOOLKIT_REF', answer).dry().result.versions.sweep.text, /not read: an incomplete answer/);
+  assert.equal(answering('toolkit-programme-sweep.yml/runs', answer).dry().result.sweep.status, 'not read (an incomplete answer)');
+  const fx = answering('/issues/comments/', answer), { error } = fx.takeover();
+  assert.equal(error?.code, 'TAKEOVER_UNVERIFIED');
+  assert.doesNotMatch(error.message, /it is not on #|NOT USED/);
+  assert.deepEqual(fx.records().map(({ body }) => /NOT USED/.test(body)), [false]);
+});
+
 // G2 M1 on PR 1734: `show --here` before the first takeover made a default file, so the takeover found a
 // file and never moved the store copy (this repository's 2 lanes, owner-claude and the owner's words were
 // lost). Only the takeover makes a missing file: `show` and `render --here` read, `set --here` refuses.
