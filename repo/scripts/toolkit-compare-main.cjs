@@ -36,10 +36,13 @@ class TwoReaders {
   // `fresh`: the readers whose check main does not have. Every other one must load on main's side.
   constructor({ table, roots, fresh }) {
     this.#roots = roots; this.#table = table; const before = new Set(Object.keys(require.cache)); const readersOf = root => require(path.join(root, table)).readers;
-    const main = readersOf(roots.main).map(reader => (fresh.includes(reader.name) ? null : opened('main', reader))); main.forEach(ask => ask?.('X'));
+    const main = new Map(readersOf(roots.main).filter(({ name }) => !fresh.includes(name)).map(reader => [reader.name, opened('main', reader)])); main.forEach(ask => ask('X'));
     // A table that loads a check from a fixed path would ask this checkout twice, and nothing would ever be lost.
     const strange = this.#loadedFrom(roots.head).find(file => !before.has(file)); if (strange) this.#mixed(strange);
-    for (const [at, reader] of readersOf(roots.head).entries()) { const head = opened('this checkout', reader); head('X'); this.#kinds.set(reader.kind, [...(this.#kinds.get(reader.kind) || []), { reader, main: main[at], head }]); }
+    for (const reader of readersOf(roots.head)) {
+      const head = opened('this checkout', reader); head('X'); if (!main.has(reader.name) && !fresh.includes(reader.name)) throw new Error(`${table} does not name the ${reader.name} beside main's files, so main would not be asked`);
+      this.#kinds.set(reader.kind, [...(this.#kinds.get(reader.kind) || []), { reader, main: main.get(reader.name), head }]);
+    }
   }
   #loadedFrom(root) { const real = file => fs.realpathSync.native(file); return Object.keys(require.cache).filter(file => real(file).startsWith(real(root) + path.sep)); }
   #mixed(file) { throw new Error(`main's side of ${this.#table} loads ${file}, which is not main's, so it would be compared with itself`); }
@@ -96,9 +99,9 @@ class Comparison {
     // What could not be removed is said beside the result, never in its place.
     const clear = () => { try { removeHeld(scratch, { what: 'the scratch copy of main' }); } catch (error) { this.#out.write(`Left behind, to be removed by hand: ${error.message}\n`); } }; process.once('exit', clear);
     try {
-      const get = files => checkoutAt({ root: this.#root, commit: this.base, dest: main, paths: files }); const needs = tables => tables.flatMap(({ cases, asks = [] }) => [...Object.keys(cases), ...asks]); get([...paths, TABLES, ...needs(here)]);
-      let there = tablesOf(main, "main's "); const more = needs(there).filter(file => !fs.existsSync(path.join(main, file))); if (more.length) get(more);
-      const questions = [TABLES, ...OWN, ...[...there, ...here].flatMap(({ asks = [] }) => asks)]; this.#differ(main, questions.flatMap(one => [main, this.#root].flatMap(side => filesOf(side, path.posix.normalize(one)))));
+      const get = files => checkoutAt({ root: this.#root, commit: this.base, dest: main, paths: files }); get([...paths, TABLES, ...here.flatMap(({ cases, asks }) => [...Object.keys(cases), ...asks])]);
+      let there = tablesOf(main, "main's "); const more = there.flatMap(({ cases }) => Object.keys(cases)).filter(file => !fs.existsSync(path.join(main, file))); if (more.length) get(more);
+      const questions = [TABLES, ...OWN, ...here.flatMap(({ asks }) => asks)]; this.#differ(main, questions.flatMap(one => [main, this.#root].flatMap(side => filesOf(side, path.posix.normalize(one)))));
       if (there.length) there = there.map(one => ({ ...one, lists: listsOf(main, one.cases, "main's ") }));
       else { this.#out.write(`Main has no table in ${TABLES} yet, so its cases are those it has of the lists named here.\n`); there = here.map(one => ({ ...one, lists: listsOf(main, one.cases, "main's ", { mayLack: true }) })); }
       this.#nameApart(there, here); let open = 0; for (const table of here) open += await this.#compare(table, there, main, scratch);
