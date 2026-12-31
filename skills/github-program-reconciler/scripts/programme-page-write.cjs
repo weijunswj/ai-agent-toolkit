@@ -576,6 +576,8 @@ class PageWriter {
   // A person's edits can leave the very same list. So only what the edit that brought the change in replaced, while no page from that very
   // edit on has held it, goes back on the page (`due`), and only where that page holds the change still, numbers of its rows and all.
   // Whatever else may be lost is not written, only said (`named`).
+  // Known limits (#2366 row 151), both silent: a loss that later saves pushed out of the HISTORY edits read (about 18 of them), and the old
+  // place of a row that a person moved, where a new row waits for its number.
   unproved({ body, edits }, changes) {
     const run = new PageRun({ change: changes[0], outside: this.outside }), pages = []; // the pages the next write may be made from, oldest first
     // What the edit that brought the change in replaced: `sure` where it is the first write of a run, `beside` also where it was made from a
