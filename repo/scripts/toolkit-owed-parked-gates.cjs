@@ -497,7 +497,8 @@ class ParkedGates {
     }));
   }
 
-  #turns(item) { return this.#readOf(this.#side.get(item.session))?.turns || []; }
+  // None for a chat the app does not show here.
+  #turns(item) { return (this.#side.has(item.session) && this.#readOf(this.#side.get(item.session))?.turns) || []; }
 
   #parked() { return this.#launches.filter(item => item.held && this.#side.has(item.session) && !this.#gone(item)); }
   // What a caller asks GitHub about by number, as { tasks, prs }: the parked chats' tasks with no open work in `lanes`, and

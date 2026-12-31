@@ -144,7 +144,7 @@ test('red-first (#1808 row 452): what a builder ran makes no commit of its own t
   const folder = ownFolder(t);
   for (const [what, command, options] of [
     ['a trial merge in a scratch folder', 'cd C:/scratch/trial && git merge --no-edit origin/main'],
-    ['another repository\'s commit', 'git -C C:/other/repo commit -am "Its own work"'],
+    ['another repository\'s commit', `git -C "${path.join(folder.dir, 'remote.git')}" commit -am "Its own work"`],
     ['a fast-forward', 'git fetch origin && git merge origin/main'],
     ['a commit that failed', 'git commit -am "Nothing to commit"', { failed: true }],
     ['the words in a search', 'grep -rn "git commit" repo/docs'],
@@ -275,6 +275,7 @@ test('red-first (#1808 row 460, PR 2510 M1): a failed commit handed over again a
   stillClock(t);
   for (const [what, options] of [
     ['on record', { then: sentBack }],
+    ['after two plain messages and with no record, as on PR 2048', { then: fx => { post(fx, 'FAIL', 44); for (const ago of [40, 33]) fx.send({ to: 'gate-1', message: 'The description is all that failed.' }, { hoursAgo: ago / 60 }); } }],
     ['on record and on its pull request', { then: fx => { post(fx, 'FAIL', 44); sentBack(fx); } }],
     ['under the same return id', { then: sentBack, again: HANDED }],
   ]) {
@@ -282,6 +283,14 @@ test('red-first (#1808 row 460, PR 2510 M1): a failed commit handed over again a
     assert.ok(waiterOf(fx).read({ checks: true }).items.some(item => `- ${item.text}` === READY_AGAIN), `${what}: the waiter`);
     assert.deepEqual([seen(fx).ready, seen(fx).ready], [READY_AGAIN, ''], what);
   }
+  // The same return was told as ready before that review was started: it is a line of its own now, as a line is told once by its key.
+  const keyOf = fx => waiterOf(fx).read({ checks: true }).items.find(item => item.section === 'ready').key;
+  const before = judged(t, { then: sentBack, again: HANDED }), { rows } = before;
+  before.rows = rows.filter(row => Date.parse(row.timestamp) < NOW - 55 * MINUTE && !JSON.stringify(row).includes('Gate 51'));
+  const first = keyOf(before.writeTranscript());
+  before.rows = rows;
+  assert.notEqual(keyOf(before.writeTranscript()), first);
+  assert.equal(keyOf(before), keyOf(before));
   const byItself = judged(t, { then: recordReview });
   assert.deepEqual(seen(byItself), { ready: '', results: '' }, 'the builder only repeats it by itself');
 });

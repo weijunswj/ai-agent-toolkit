@@ -277,22 +277,22 @@ class UnsavedWork {
     return copies.has(sha) ? { sha, copy: copies.get(sha), under: copies.size - 1 } : null;
   }
 
-  // Whether the branch this folder is on, or one of its own that it left (`branches` of the memory), or `folder`, where that is
-  // another worktree of this repository, holds a commit made after `since` that no branch of `origin` does: true or false, or why
-  // that cannot be told, as a text. A folder on no branch, or on one not known as its own with nothing new there, may have left the
-  // commit where nothing here names it, and so may a call whose folder only a shell can name.
-  made({ since, folder }, limitMs) {
+  // Whether the branch this folder is on, or one of its own that it left (`branches` of the memory), or one of `folders`, where
+  // that is another worktree of this repository, holds a commit made after `since` that no branch of `origin` does: true or false,
+  // or why that cannot be told, as a text. A folder on no branch, or on one not known as its own with nothing new there, may have left the
+  // commit where nothing here names it, and so may a call whose folder is gone, or only a shell can name.
+  made({ since, folders }, limitMs) {
     try {
       const git = this.#reach(this.#clock() + limitMs);
       const own = this.#memory.read()?.branches ?? [];
       const on = branchOf(this.#folder);
-      const unnamed = Boolean(folder) && SHELL_NAME.test(folder);
-      const [here, other] = [this.#folder, folder && !unnamed && checkoutOf(folder)].map(place => place && worktreeRecord(place)?.at);
-      const beside = other && samePath(path.dirname(other), here ? path.dirname(here) : path.join(this.#folder, '.git', 'worktrees'));
-      const tips = ['HEAD', ...own.map(name => `refs/heads/${name}`), ...(beside ? [`worktrees/${path.basename(other)}/HEAD`] : [])];
+      const here = worktreeRecord(this.#folder)?.at, shared = here ? path.dirname(here) : path.join(this.#folder, '.git', 'worktrees');
+      const beside = folders.map(folder => worktreeRecord(checkoutOf(folder))?.at).filter(at => at && samePath(path.dirname(at), shared));
+      const tips = ['HEAD', ...own.map(name => `refs/heads/${name}`), ...beside.map(at => `worktrees/${path.basename(at)}/HEAD`)];
       const newer = Number(git(['log', '-1', '--format=%ct', '--ignore-missing', ...tips, '--not', '--remotes=origin', '--'])) * 1000 > since;
       if (on === null) return 'its folder is on no branch now';
-      if (!newer && unnamed) return 'its command names the folder of that commit by a variable';
+      if (!newer && folders.some(folder => SHELL_NAME.test(folder))) return 'its command names the folder of that commit by a variable';
+      if (!newer && folders.some(folder => absent(folder) !== false)) return 'the folder of that commit cannot be reached now';
       return newer || own.includes(on) ? newer : own.length ? 'its folder is on another branch now' : 'which branch is its own is not known here';
     } catch (error) { return error instanceof NotRead ? error.message : 'git could not read it'; }
   }

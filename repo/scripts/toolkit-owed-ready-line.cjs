@@ -174,9 +174,10 @@ const noWork = turn => turn.tools === 0 || (turn.from === 'task' && turn.writes 
 // Whether a turn after a hand-over takes nothing back: it did no work, or only answered a message from `self` (null: from any
 // chat) and left no job running.
 const takesNothing = (turn, self) => noWork(turn) || (onlyAnswers(turn, self ?? turn.by) && turn.waits.size === 0);
-// How long a message the chat has not read holds its hand-over back, from the later of the two (from the hand-over for another
-// chat's, so that several in a row do not hold it with no end): a job sent after the hand-over (JOB), or any other message. A message to a chat between turns is read within seconds, so one unread for longer
-// never reached it, and the hand-over is then told with that said.
+// How long a message the chat has not read holds its hand-over back: a job sent after the hand-over (JOB), or any other message.
+// This chat's own counts from the later of the two, another chat's from the hand-over, so that several in a row do not hold it with
+// no end. A message to a chat between turns is read within seconds, so one unread for longer never reached it, and the hand-over is
+// then told with that said.
 const UNREAD_MS = Object.freeze({ JOB: 60 * 60 * 1000, OTHER: 15 * 60 * 1000 });
 // A message counts as the one a chat read when it was sent up to this long before the time this chat's own row of it shows.
 const SENT_SLACK_MS = 5000;
@@ -193,8 +194,8 @@ const SENT_SLACK_MS = 5000;
 //   (`queued` of sideTurns, #1808 row 457), and `unread`: the newest such message, however long ago, as { at, by }, `by` null
 //   for this chat's own, or null;
 // - `taken`: when it last read a job given to it, by its own log, or -Infinity: what it did before that is overtaken too;
-// - `kept`: where its calls since it last handed over may have made a commit and did not push it, { since, folder }: when that
-//   was, and where the last commit was made (`keptIn` of sideTurns); else null (keptHere);
+// - `kept`: where its calls since it last handed over may have made a commit and not pushed from that folder since, { since,
+//   folders }: when that was, and the folders of a `git commit` among them; else null (keptHere);
 // - `round`: when the newest job sent before that turn ended was sent, or -Infinity: a hand-over is told once in each round;
 // - `asked`: the newest turn since both that asks the owner something, or null.
 function whereStands(read, launch, { self = null, orders = [], nowMs = Infinity } = {}) {
@@ -211,8 +212,9 @@ function whereStands(read, launch, { self = null, orders = [], nowMs = Infinity 
   const waits = handed && left.some(order => nowMs - (order.by === null ? Math.max(order.at, turn.lastAt) : turn.lastAt) < (order.order && order.at > turn.lastAt ? UNREAD_MS.JOB : UNREAD_MS.OTHER));
   const taken = Math.max(-Infinity, ...read.heard.filter(item => item.job).map(item => item.at));
   const last = read.turns.findLastIndex(hands);
-  const made = last < 0 ? null : read.turns.slice(last + 1).findLast(item => item.kept !== null);
-  const kept = made?.kept === true ? { since: read.turns[last].lastAt, folder: made.keptIn } : null;
+  const made = new Map();
+  for (const { what, folder } of last < 0 ? [] : read.turns.slice(last + 1).flatMap(item => item.kept)) { if (what === 'push') made.delete(folder); else made.set(folder, made.get(folder) || what === 'commit'); }
+  const kept = made.size ? { since: read.turns[last].lastAt, folders: [...made.keys()].filter(folder => made.get(folder)) } : null;
   const spent = waits || (handed && taken > turn.lastAt);
   const round = Math.max(-Infinity, ...orders.filter(order => order.order && order.at <= turn?.lastAt).map(order => order.at));
   const unread = left.at(-1) ?? null;

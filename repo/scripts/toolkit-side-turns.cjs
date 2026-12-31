@@ -45,16 +45,14 @@ const WRITE_COMMAND = /toolkit-store\.cjs save|gh (?:pr|issue) (?:create|new|com
 // (`--no-commit`, as a trial merge is) makes none, nor does a fast-forward. The words alone never say whose commit it is or where
 // it went: madeSince (toolkit-unsaved-work.cjs) asks git that.
 const COMMITS = /\bgit(?:[ \t]+-\S+(?:[ \t]+(?:"[^"\n]*"|'[^'\n]*'|[^\s"'-]\S*))?)*[ \t]+(?:commit|merge|cherry-pick|revert|rebase|am)(?![\w-])(?![^\n;&|]*[ \t]--(?:no-commit|dry-run|abort|quit|ff-only)\b)/;
-// Where the last call of `pattern` stands in a command, or -1.
-const lastOf = (pattern, text) => [...text.matchAll(new RegExp(pattern, 'g'))].at(-1)?.index ?? -1;
-// The folder a command's last `git commit` ran in, by its own words: `git -C <folder>`, else the `cd` before it, else `cwd`, where the
-// call ran. Null for any other call that makes one, as a trial merge does.
-const PLACE = /\b(?:git[ \t]+-C|cd)[ \t]+("[^"\n]*"|'[^'\n]*'|[^\s;&|]+)/g;
-function commitFolder(command, cwd) {
-  const { 0: call, index } = [...command.matchAll(new RegExp(COMMITS, 'g'))].at(-1);
-  if (!call.endsWith('commit')) return null;
-  const named = [...command.slice(0, index + call.length).matchAll(PLACE)].at(-1)?.[1].replace(/^["']|["']$/g, '') ?? '.';
-  return path.resolve(cwd ?? '.', process.platform === 'win32' ? named.replace(/^\/([a-z])(?=\/)/i, '$1:') : named);
+// The last call of `pattern` in a command, or null: `at` its place in the words, `what` git was asked to do, and `folder` it ran in, by the call's
+// own `-C` and the `cd` before it, from `cwd` on.
+const FOLDER = /\b(?:cd|pushd|Set-Location)[ \t]+("[^"\n]*"|'[^'\n]*'|[^\s;&|]+)|[ \t]-C[ \t]+("[^"\n]*"|'[^'\n]*'|\S+)/g;
+function lastCall(pattern, command, cwd) {
+  const call = [...command.matchAll(new RegExp(pattern, 'g'))].at(-1);
+  if (!call) return null;
+  const named = (text, group) => (found => (process.platform === 'win32' ? found.replace(/^\/([a-z])(?=\/)/i, (_, drive) => `${drive.toUpperCase()}:`) : found))([...text.matchAll(FOLDER)].findLast(match => match[group])?.[group].replace(/^["']|["']$/g, '') ?? '.');
+  return { at: call.index, what: /\S+$/.exec(call[0])[0], folder: path.resolve(cwd ?? '.', named(command.slice(0, call.index), 1), named(call[0], 2)) };
 }
 
 // Finds a side session's own transcript by its CLI session ids: beside this chat's transcript first,
@@ -114,8 +112,8 @@ function queuedIn(rows) {
 // transcript: each one's start and what started it (a message, and which session sent it; a
 // background-task wake; its brief or another prompt), when its own last row was written (`lastAt`), its tool calls, how many of them wrote something
 // or sent a message, how many left something for others (`delivers`: a push, store or GitHub write, a
-// message, a question), whether its last git call that may have made a commit was followed by a push that went through (`kept`: true for none,
-// false for one, null where it made no such call) and the folder of its last commit (`keptIn`, commitFolder), the background waits it started that had not come back by its end (`waits`), its
+// message, a question), its git calls that may have made a commit or pushed one, in order (`kept`: lastCall's answers, without a
+// push that failed), the background waits it started that had not come back by its end (`waits`), its
 // calls with no result yet (`open`) and its last reply text (`text`). Also how many background jobs any of them started had not come back by now
 // (`running`), and whether the session is on a newer turn already, one its own finished job woke included, or
 // went on with the turn the app marked as ended (`newer`), when it was stopped, where nothing has woken it since
@@ -138,12 +136,10 @@ function sideTurns(file, cliId, sinceMs, endedAt) {
   const rows = [until(endedAt + EDGE_SLACK_MS), newer ? until(Infinity) : []].find(found => found.some(row => row.type === 'assistant'));
   if (!rows) return null;
   // The rows before the tail's first turn start belong to a turn whose start is not in the tail.
-  let turn = { from: 'unknown', by: null, tools: 0, writes: 0, sends: 0, delivers: 0, kept: null, keptIn: null, waits: new Set(), open: new Set(), asks: false, lastAt: -Infinity, text: '' };
-  // The calls of the turn that may have made a commit or pushed one, in order: whether each left one unpushed.
+  let turn = { from: 'unknown', by: null, tools: 0, writes: 0, sends: 0, delivers: 0, kept: [], waits: new Set(), open: new Set(), asks: false, lastAt: -Infinity, text: '' };
+  // The calls that may have made a commit or pushed one (lastCall), by the id of the tool call they stand in.
   const kept = new Map();
-  const keep = (id, unpushed) => { if (unpushed === null) kept.delete(id); else kept.set(id, unpushed); turn.kept = [...kept.values()].at(-1) ?? null; };
   const turns = [turn];
-  const commitCalls = new Set();
   let starts = 0;
   const running = new Map();
   const heard = [];
@@ -161,7 +157,7 @@ function sideTurns(file, cliId, sinceMs, endedAt) {
       const kind = row.origin?.kind;
       if (kind === 'task-notification') for (const id of ended(typeof content === 'string' ? content : toolText(content))) running.delete(id);
       turn = { from: kind === 'peer' ? 'message' : kind === 'task-notification' ? 'task' : starts === 0 && tail.complete ? 'brief' : 'other',
-        by: kind === 'peer' ? senderOf(row.origin) : null, tools: 0, writes: 0, sends: 0, delivers: 0, kept: null, keptIn: null, waits: new Set(), open: new Set(), asks: false, lastAt: Date.parse(row.timestamp), text: '' };
+        by: kind === 'peer' ? senderOf(row.origin) : null, tools: 0, writes: 0, sends: 0, delivers: 0, kept: [], waits: new Set(), open: new Set(), asks: false, lastAt: Date.parse(row.timestamp), text: '' };
       turns.push(turn);
       kept.clear();
       starts += 1;
@@ -176,7 +172,7 @@ function sideTurns(file, cliId, sinceMs, endedAt) {
     if (row.type === 'user' && Array.isArray(content)) for (const part of content) if (part?.type === 'tool_result' && part.is_error === true) {
       turn.waits.delete(part.tool_use_id); running.delete(part.tool_use_id);
       // A call that failed pushed nothing, and may have failed behind a commit it made.
-      if (kept.has(part.tool_use_id)) keep(part.tool_use_id, commitCalls.has(part.tool_use_id) || null);
+      turn.kept = turn.kept.filter(call => call.what !== 'push' || !kept.get(part.tool_use_id)?.includes(call));
     }
     // A background wait whose result came back within the turn is no longer running. Claude Code records a
     // result that lands mid-turn as a `queued_command` attachment whose prompt holds the notification.
@@ -192,11 +188,11 @@ function sideTurns(file, cliId, sinceMs, endedAt) {
       const command = String(part.input?.command || '');
       if (/(?:^|__)(?:SendMessage|send_message)$/.test(name)) { turn.sends += 1; turn.delivers += 1; }
       else {
-        const pushes = PUSHES.test(command), commits = COMMITS.test(command), sends = pushes || WRITE_COMMAND.test(command);
+        const pushes = lastCall(PUSHES, command, row.cwd), commits = lastCall(COMMITS, command, row.cwd), sends = pushes || WRITE_COMMAND.test(command);
         if (sends || commits || /^(?:Edit|Write|NotebookEdit)$/.test(name)) turn.writes += 1;
         if (sends) turn.delivers += 1;
-        if (commits) { commitCalls.add(part.id); turn.keptIn = commitFolder(command, row.cwd); }
-        if (pushes || commits) keep(part.id, !pushes || (commits && lastOf(COMMITS, command) > lastOf(PUSHES, command)));
+        kept.set(part.id, [commits, pushes].filter(Boolean).sort((one, other) => one.at - other.at));
+        turn.kept.push(...kept.get(part.id));
       }
       if (ASKS(part)) { turn.delivers += 1; turn.asks = true; }
       if (name === 'Monitor' || (/^(?:Bash|PowerShell)$/.test(name) && part.input?.run_in_background === true)) { turn.waits.add(String(part.id || '')); running.set(String(part.id || ''), { at: Date.parse(row.timestamp), command }); }
