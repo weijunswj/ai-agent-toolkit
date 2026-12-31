@@ -737,7 +737,7 @@ test('red-first (row 180): a pull request two tasks track is one lane; a plan be
 // lane is held while its checks run, whatever its task waits on. The start check, `show --queue`, the turn-end cache and the page read one count.
 const checks = (head, state = 'GREEN') => ({ state, at_head: head, required_total: 1, required_passed: state === 'GREEN' ? 1 : 0 });
 // The open pull request `number` of task `issue` on GitHub, its checks in `state` at `head`.
-const onGitHub = (fx, issue, number, head, state) => { fx.github.addPr(number, { head, branch: `task/${number}`, body: `Refs #${issue}`, contexts: GREEN.map(check => ({ ...check, ...(state === 'GREEN' ? { completedAt: new Date(fx.github.clock + 60000).toISOString() } : { status: 'IN_PROGRESS', conclusion: null }) })) }); };
+const onGitHub = (fx, issue, number, head, state) => { fx.github.addPr(number, { head, branch: `task/${number}`, body: `Refs #${issue}`, committedAt: '2026-10-22T23:50:00Z', contexts: state === 'GREEN' ? GREEN : GREEN.map(check => ({ ...check, status: 'IN_PROGRESS', conclusion: null })) }); };
 test('red-first (rows 257, 395): a pull request holds a lane on every reader while its checks run, blocked or not, and none once it waits', () => {
   const cache = require('../../skills/github-program-reconciler/scripts/programme-attention-cache.cjs');
   const fx = fixture();
