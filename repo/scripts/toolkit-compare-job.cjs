@@ -4,12 +4,12 @@
 // The CI job that compares a pull request's checks with main's (toolkit-compare-main.cjs), so a check that became looser is red
 // before its first review. It starts a comparison only where the pull request changes a file those checks load or start, a data file one
 // of them reads (but one that hook-scope.json calls ordinary), or what asks them; where it cannot tell, it compares. It passes with
-// nothing to compare, for a merge train (each member was compared in its own pull request) and for a push to main. It fails on a loss,
-// and on a comparison that could not be made, with the reason.
+// nothing to compare and for a push to main. It fails on a loss, and on a comparison that could not be made, with the reason.
 // Where nothing is lost but the two sides were not asked quite the same (exit 3 there), it names each difference in the job's summary,
 // and the description owes one line for each, under the heading "Compare with main":
 //     <the name as printed>: <why this is right, in a sentence of at least five different words>
-// Two files that read how a command is spelled need a sentence each, not the same one twice.
+// Two files that read how a command is spelled need a sentence each, not the same one twice. A merge train is compared too, since two
+// members can lose something only together: a loss there is red, and each difference is only named, as its members answer for it.
 //   node repo/scripts/toolkit-compare-job.cjs    (GITHUB_EVENT_NAME, DIFF_BASE and PR_BODY as validate.yml sets them)
 
 const fs = require('node:fs');
@@ -38,19 +38,18 @@ class CompareJob {
     const base = diffBase({ git: this.#git, environment: this.#environment });
     const why = this.#whyCompare(base);
     if (!why) { this.#out.write(`Nothing to compare: since ${base.slice(0, 7)} no file changed that the checks load, start or read, and nothing that asks them.\n`); return 0; }
-    if (new PackChanges(this.#root, {}).isTrain(body, base, this.#out)) { this.#out.write('A merge train: each member was compared in its own pull request.\n'); return 0; }
     this.#out.write(`Compared with main, as ${why}.\n`);
     const { code, owed } = await compare(['--base', base, '--minutes', String(MINUTES)], { root: this.#root, out: this.#out });
-    return code === 3 ? this.#answered(owed, body) : code && 1;
+    return code === 3 ? this.#answered(owed, body, new PackChanges(this.#root, {}).isTrain(body, base, this.#out)) : code && 1;
   }
 
   // Why a comparison is needed, in words, or '' where nothing changed that could change an answer.
   #whyCompare(base) {
     const { status, stdout, stderr } = this.#git(['diff', '--no-renames', '--name-only', '-z', base, 'HEAD']);
     if (status !== 0) throw new Error(`the changed files could not be read: ${stderr}`);
-    const { checks, questions } = askedOf(this.#root);
+    const { checks, questions, cases } = askedOf(this.#root);
     const changed = stdout.split('\0').filter(Boolean);
-    const asking = changed.find(file => questions.some(one => file === one || file.startsWith(`${one}/`)));
+    const asking = changed.find(file => [...questions, ...cases].some(one => file === one || file.startsWith(`${one}/`)));
     if (asking) return `${asking} changed, which decides what is asked`;
     const entries = [...checks, ...questions.filter(file => file.startsWith('repo/tests/'))]; const blobs = new GitBlobs({ cwd: this.#root });
     for (const commit of ['HEAD', base]) {
@@ -60,13 +59,14 @@ class CompareJob {
     return '';
   }
 
-  // Names each difference with its line of the description, and what is wrong with a line that does not count.
-  #answered(owed, body) {
+  // Names each difference with its line of the description, and what is wrong with a line that does not count. A train owes no line.
+  #answered(owed, body, isTrain) {
     const lines = packLines(body, HEADING).map(line => ({ ...line, text: line.text.replaceAll('`', '') })); const given = new Map();
     const read = owed.map(({ name, why }) => {
-      const mine = lines.filter(({ text }) => text.startsWith(`${name}:`)); const reasons = mine.filter(({ under }) => under).map(({ text }) => text.slice(name.length + 1).trim());
+      if (isTrain) return { name, why, reason: 'not asked of a merge train, whose members answer for it in their own descriptions' };
+      const written = lines.filter(({ text }) => text.startsWith(`${name}:`)); const mine = written.filter(({ seen }) => seen); const reasons = mine.filter(({ under }) => under).map(({ text }) => text.slice(name.length + 1).trim());
       const reason = reasons.find(one => wordsOf(one, name).size >= WORDS); const same = reason && why === NO_CASE ? [...wordsOf(reason, name)].sort().join(' ') : '';
-      const fault = !mine.length ? 'no line names it' : !reasons.length ? `its line does not stand under the first "## ${HEADING}" heading` : !reason ? `its reason is no sentence of at least ${WORDS} different words` : same && given.has(same) ? `its reason is the one of ${given.get(same)}, and each such file needs its own` : '';
+      const fault = !written.length ? 'no line names it' : !mine.length ? 'its line is not shown on the page as text, such as one in a comment or a code block' : !reasons.length ? `its line does not stand under the first "## ${HEADING}" heading` : !reason ? `its reason is no sentence of at least ${WORDS} different words` : same && given.has(same) ? `its reason is the one of ${given.get(same)}, and each such file needs its own` : '';
       if (same && !fault) given.set(same, name); return { name, why, reason, fault };
     });
     const said = read.map(({ name, why, reason, fault }) => `- ${name} (${why}): ${fault ? `NOT ANSWERED, ${fault}` : reason}\n`).join(''); this.#out.write(`Nothing is lost, but this differs from main:\n${said}`);
@@ -92,7 +92,7 @@ async function main({ root = path.resolve(__dirname, '..', '..'), out = process.
   try { return await new CompareJob({ root, out, environment }).run(); } catch (error) { out.write(`The checks could not be compared with main: ${error.message}\n`); return 1; }
 }
 
-// A run that ends before its own answer is never a pass.
-if (require.main === module) { process.exitCode = 1; main().then(code => { process.exitCode = code; }); }
+// A run that ends before its own answer is never a pass, also where something it loads ends it with 0.
+if (require.main === module) { let code = 1; process.once('exit', () => { process.exitCode = code; }); main().then(said => { code = said; }); }
 
 module.exports = Object.freeze({ main });

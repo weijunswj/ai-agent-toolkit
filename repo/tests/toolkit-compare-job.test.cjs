@@ -6,7 +6,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs'); const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const test = require('node:test');
-const { CASES, FORMS, READER, TABLE, forms, home, reader, repository, table } = require('./toolkit-compare-main-support.cjs');
+const { CASES, FORMS, READER, TABLE, board, forms, home, listed, reader, repository, table } = require('./toolkit-compare-main-support.cjs');
 const { gateCommands, workflowJobs } = require('../scripts/ci-test-shards.cjs');
 const { SCOPE, TreeReader, graph } = require('../scripts/toolkit-hook-graph.cjs');
 
@@ -51,12 +51,18 @@ test('one that changed a spelling file without a new case is red until its descr
   const added = ci({ ...now, [CASES]: forms([...FORMS, 'new; X']) }); assert.match(added.said, /\(1 new\)[^]*no new case: 0\./); assert.equal(added.status, 0); assert.equal(added.summary, '');
 });
 
-test('a merge train starts no comparison, and a branch that only lists one is compared', () => {
-  const loose = { [READER]: BEFORE[READER].replace('(false)', '(/loud S/.test(text))') };
-  const listed = head => `## Merge train\n\n| Member | Reviewed head | Tier | Review |\n|---|---|---|---|\n| #5 | \`${head}\` | RISKY | x |\n`;
-  const run = board => ci(loose, { prepare() { const head = git('rev-parse', 'HEAD'); if (board) { git('checkout', '-q', '--detach', 'base'); git('merge', '-q', '--no-ff', '-m', `Merge train: board #5 at ${head.slice(0, 12)}`, head); } return listed(head); } });
-  const train = run(true); assert.match(train.said, /^A merge train: each member was compared in its own pull request\.$/m); assert.doesNotMatch(train.said, /LOST/); assert.equal(train.status, 0);
-  const other = run(false); assert.match(other.said, /LOST/); assert.equal(other.status, 1);
+// Its member's own checks may be older than this job, so nobody would have seen what it lost.
+test('a merge train is compared: a loss is red, and a difference is named in the summary and owes no line', () => {
+  const run = (now, boards = true) => ci(now, { prepare() { const head = git('rev-parse', 'HEAD'); if (boards) { git('checkout', '-q', '--detach', 'base'); board(git, 5, head); } return listed([5, head]); } });
+  const loose = run({ [READER]: BEFORE[READER].replace('(false)', '(/loud S/.test(text))') }); assert.match(loose.said, /LOST \d+ with loud/); assert.equal(loose.status, 1);
+  const now = { [SECOND]: 'module.exports = 1; // a word\n' }; const train = run(now); assert.equal(train.status, 0, train.said);
+  assert.match(train.summary, /^- repo\/scripts\/second\.cjs \(reads how[^)]*\): not asked of a merge train, whose members answer for it in their own descriptions$/m);
+  const other = run(now, false); assert.match(other.said, /second\.cjs[^\n]*NOT ANSWERED/); assert.equal(other.status, 1, 'a branch that only lists a member');
+});
+
+test('a run that something it loads ends, or whose work goes away, is never a pass', () => {
+  const gone = "require('node:worker_threads').Worker.prototype.ref = function () { this.unref(); };\n";
+  for (const [what, head] of [['ended with 0', 'process.exit(0);\n'], ['nothing keeps it open', gone]]) { const { status, said } = ci({ [TABLE]: head + BEFORE[TABLE] }); assert.equal(status, 1, `${what}: ${said}`); }
 });
 
 test('a checkout that has no main to compare with is red and says why', () => {
@@ -71,8 +77,15 @@ test('the job reads only, holds no secret, and the required check waits for it',
 
 // Whatever a spelling file loads reads a command's words too, unless the table says why not.
 test('the shell table lists each file that reads how a command is spelled, or says why it is none', () => {
-  const { beside, spelled } = require('./decisions/shell.cjs'); const known = [...spelled, ...Object.keys(beside)]; const nodes = loads(spelled);
-  const named = fs.readdirSync(path.join(ROOT, 'repo/scripts')).filter(name => /^toolkit-shell-.*\.cjs$/.test(name)).map(name => `repo/scripts/${name}`); assert.ok(named.length > 3 && spelled.length > named.length);
-  const needed = new Set([...named, ...spelled.flatMap(file => [...nodes.get(file).loads])]); assert.deepEqual([...needed].filter(file => !known.includes(file)), [], 'in neither'); assert.deepEqual(Object.keys(beside).filter(file => !needed.has(file)), [], 'no longer loaded');
-  assert.deepEqual(known.filter((file, at) => known.indexOf(file) !== at || !fs.existsSync(path.join(ROOT, file))), []); for (const [file, why] of Object.entries(beside)) assert.ok(why.split(' ').length >= 5, file);
+  const { beside, spelled } = require('./decisions/shell.cjs'); const nodes = loads(spelled); const files = [...fs.readdirSync(path.join(ROOT, 'repo/scripts')).map(name => `repo/scripts/${name}`), ...Object.keys(beside).filter(file => file.startsWith('skills/') && fs.existsSync(path.join(ROOT, file)))]; assert.ok(spelled.length > 3 && files.length > 3);
+  // What is wrong with the two lists, by file, where the folder holds these files.
+  const wrong = (lists, there) => {
+    const known = [...lists.spelled, ...Object.keys(lists.beside)]; const needed = new Set([...there.filter(file => /\/toolkit-shell-[^/]*\.cjs$/.test(file)), ...lists.spelled.flatMap(file => [...nodes.get(file).loads])]);
+    return [...[...needed].filter(file => !known.includes(file)).map(file => `${file} is in neither list`), ...Object.keys(lists.beside).filter(file => !needed.has(file)).map(file => `${file} is no longer loaded`),
+      ...known.filter((file, at) => known.indexOf(file) !== at).map(file => `${file} stands twice`), ...known.filter(file => !there.includes(file)).map(file => `${file} is not there`), ...Object.entries(lists.beside).filter(([, why]) => why.split(' ').length < 5).map(([file]) => `${file} has no reason`)];
+  };
+  assert.deepEqual(wrong({ beside, spelled }, files), []);
+  const made = 'repo/scripts/toolkit-shell-quotes.cjs'; const more = [...files, made]; const why = 'holds the words of a message, never a command';
+  assert.deepEqual(wrong({ beside, spelled }, more), [`${made} is in neither list`]); assert.deepEqual(wrong({ beside: { ...beside, [made]: why }, spelled }, more), [], 'listed with its reason');
+  assert.deepEqual(wrong({ beside: { ...beside, [made]: 'no command' }, spelled }, more), [`${made} has no reason`]); assert.deepEqual(wrong({ beside: { ...beside, [made]: why }, spelled }, files), [`${made} is no longer loaded`, `${made} is not there`]);
 });

@@ -31,6 +31,7 @@ const baseName = rel => rel.slice(rel.lastIndexOf('/') + 1);
 
 // Why a line does not count, in one place for a file, a guard and a changed row.
 const NOT = Object.freeze({
+  seen: 'the page does not show it as text: it stands in a comment or a code block, or behind HTML that hides what follows',
   under: 'only lines under the first "## Pack changes" heading count, up to the next heading, and that heading holds no other sign',
   colon: 'it has no colon behind its files or its row',
   reason: 'it gives no reason',
@@ -54,7 +55,7 @@ const spelled = text => new Set(text.toLowerCase().split(/[^a-z0-9._-]+/).map(wo
 // not count (`fault`). For the messages: `every` word of the line, those `near` where files count (in a line that does not count,
 // anywhere) and those `after` its colon. `names` gives each file that owes a line its short name, which stands for it as its path does; `rows`
 // are the new ids.
-function lineOf({ line, text, under }, names, rows) {
+function lineOf({ line, text, seen, under }, names, rows) {
   const colon = text.includes(':');
   const [label] = text.split(':', 1);
   const rest = text.slice(label.length + 1).trim();
@@ -66,7 +67,7 @@ function lineOf({ line, text, under }, names, rows) {
   const sign = SIGN.exec(text)?.[0].trim();
   const at = none || more.length || !ours ? -1 : rest.search(GUARD);
   const guard = at === -1 ? '' : rest.slice(at + 'guard:'.length).trim();
-  const fault = !under ? NOT.under
+  const fault = !seen ? NOT.seen : !under ? NOT.under
     : sign ? `it starts with ${JSON.stringify(sign.slice(0, 8))}: before its first word a line may hold only a list sign with a space behind it, bold and code marks`
       : !colon ? NOT.colon : none ? (isReason(rest) ? '' : NOT.reason) : more.length || !ours ? NOT.row : at === -1 ? '' : NOT.guard;
   const every = spelled(text);
@@ -91,17 +92,17 @@ function answersOf(body, files, rows) {
     return [...found].map(([why, list]) => `NOT COUNTED for ${list.join(', ')} ${JSON.stringify(said.line.slice(0, 80))}: ${why}\n`);
   });
   const why = notCounted(owed, (said, rel) => {
-    if (!said.under) return said.ours && said.files.includes(rel) && NOT.under;
+    if (!said.under) return said.ours && said.files.includes(rel) && said.fault;
     if (said.files.includes(rel) || said.near.has(baseName(rel).replace(/\.[^.]*$/, '').toLowerCase())) return said.fault || NOT.name;
     return !said.fault && said.none && (said.after.has(rel) || said.after.has(names.get(rel))) && NOT.before;
   });
   const whyNoGuard = ids => notCounted(ids, (said, id) => {
-    if (!said.under) return said.guard && said.id === id && NOT.under;
+    if (!said.under) return said.guard && said.id === id && said.fault;
     if (said.guard || !GUARD_WORD.test(said.text) || !said.every.has(id.toLowerCase())) return '';
     return ![NOT.guard, NOT.guarded, ''].includes(said.fault) ? said.fault : said.none ? NOT.none : said.id !== id ? NOT.alone : GUARD.test(said.rest) ? NOT.reason : NOT.words;
   });
   const whyUnexplained = ids => notCounted(ids, (said, id) => {
-    if (!said.under) return said.id === id && said.alone && isReason(said.rest) && NOT.under;
+    if (!said.under) return said.id === id && said.alone && isReason(said.rest) && said.fault;
     if (!said.every.has(id.toLowerCase())) return '';
     return said.sign ? said.fault : said.id !== id ? NOT.alone : !said.colon ? NOT.colon : said.alone && !said.rest ? NOT.reason : NOT.alone;
   });

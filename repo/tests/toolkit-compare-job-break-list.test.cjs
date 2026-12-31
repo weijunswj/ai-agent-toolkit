@@ -5,28 +5,19 @@
 // the command to stop. A file of its own, or the others would pass their time budget.
 const assert = require('node:assert/strict');
 const fs = require('node:fs'); const path = require('node:path');
-const { spawnSync } = require('node:child_process');
 const test = require('node:test');
-const { CASES, FORMS, READER, TABLE, compare, forms, pullRequest, reader, table } = require('./toolkit-compare-main-support.cjs');
-const { main } = require('../scripts/toolkit-compare-job.cjs');
+const { CASES, FORMS, READER, TABLE, board, compare, forms, job, listed, reader, table } = require('./toolkit-compare-main-support.cjs');
 const { SCOPE } = require('../scripts/toolkit-hook-graph.cjs');
 
 const SECOND = 'repo/scripts/second.cjs'; const WORDS = 'repo/scripts/words.json'; const ASK = 'repo/tests/ask.cjs'; const OTHER = 'repo/tests/decisions/other.cjs';
 const LOUD = '/loud say S/.test(text)'; const HEAD = '## Compare with main\n\n'; const WHY = 'Only a comment changed, so no text is read otherwise.';
 const quick = (extra = {}) => table({ texts: 'cases', ...extra }); const plain = reader(); const same = { [READER]: plain }; // the reader as main has it
-async function job({ before = {}, now = {}, body = '', event = 'pull_request', base = 'HEAD^1', prepare = () => body }) {
-  let said = ''; if (event !== 'pull_request') { const code = await main({ root: '/none', out: { write: more => { said += more; } }, environment: { GITHUB_EVENT_NAME: event } }); return { code, said }; }
-  const root = pullRequest({ before: { [SCOPE]: '{}', [TABLE]: quick(), ...before }, now: { [READER]: before[READER] ?? plain, ...now } });
-  const git = (...args) => { const run = spawnSync('git', ['-C', root, '-c', 'user.name=T', '-c', 'user.email=t@example.com', ...args], { encoding: 'utf8' }); assert.equal(run.status, 0, run.stderr); return run.stdout.trim(); };
-  const text = prepare(git, root); const code = await main({ root, out: { write: more => { said += more; } }, environment: { GITHUB_EVENT_NAME: event, DIFF_BASE: base, PR_BODY: text } }); return { code, said };
-}
 const loose = reader(LOUD); const scope = data_reads => JSON.stringify({ data_reads });
 // A reader that lets through each word of a JSON file, which it loads, or reads by a name that only the scope file gives.
 const BY_WORDS = "const { pass } = require('./words.json');\nmodule.exports = text => (/\\bS\\b/.test(text) && !pass.some(word => text.includes(word)) ? 'r' : 'p');\n";
 const BY_NAME = BY_WORDS.replace("require('./words.json')", "JSON.parse(require('node:fs').readFileSync(require('node:path').join(__dirname, ['words', 'json'].join('.')), 'utf8'))"); const no = '{"pass":[]}'; const loud = '{"pass":["loud"]}';
 const asks = quick({ ask: "text => reader(text.replaceAll('X', require('../ask.cjs')))", asks: [ASK] });
-const listed = (...rows) => `## Merge train\n\n| Member | Reviewed head | Tier | Review |\n|---|---|---|---|\n${rows.map(([pr, head]) => `| #${pr} | \`${head}\` | RISKY | x |\n`).join('')}`;
-const board = (git, pr, head) => git('merge', '-q', '--no-ff', '-m', `Merge train: board #${pr} at ${head.slice(0, 12)}`, head);
+const asIs = { [TABLE]: quick({ spelled: [READER] }) }; const noted = { [READER]: `${plain}//` }; // a spelling file that changed and lost nothing
 
 // [the place and the input, what the job is given, the exit code, what is said]
 const STILL_RED = [
@@ -51,11 +42,11 @@ const STILL_RED = [
   ['ordinary: a second entry of the file is none', { before: { [READER]: BY_NAME, [WORDS]: no, [SCOPE]: scope([{ file: WORDS, readers: [READER], ordinary: true }, { file: WORDS, readers: [READER] }]) }, now: { [WORDS]: loud } }, 1, /words\.json changed[^]*LOST/],
   ['ordinary: the check loads it like a script', { before: { [READER]: BY_WORDS, [WORDS]: no, [SCOPE]: scope([{ file: WORDS, readers: [READER], ordinary: true }]) }, now: { [WORDS]: loud } }, 1, /words\.json changed[^]*LOST/],
   ['ordinary: a check changed beside it', { before: { [WORDS]: no, [SCOPE]: scope([{ file: WORDS, readers: [READER], ordinary: true }]) }, now: { [WORDS]: loud, [READER]: loose } }, 1, /reader\.cjs changed[^]*LOST/],
-  // A merge train passes.
-  ['train: a fix on top of it', { now: { 'a.md': 'x' }, prepare(git, root) { const head = git('rev-parse', 'HEAD'); git('checkout', '-q', '--detach', 'HEAD^1'); board(git, 5, head); fs.writeFileSync(path.join(root, READER), loose); git('commit', '-qam', 'more'); return listed([5, head]); }, base: 'HEAD~2' }, 1, /is no member's[^]*LOST/],
-  ['train: a second member that the description leaves out', { now: { [READER]: loose }, prepare(git) { const head = git('rev-parse', 'HEAD'); git('checkout', '-q', '--detach', 'HEAD^1'); board(git, 5, head); board(git, 6, git('commit-tree', `${head}^{tree}`, '-p', head, '-m', 'six')); return listed([5, head]); }, base: 'HEAD~2' }, 1, /does not list #6[^]*LOST/],
-  ['train: another head than the one that boarded', { now: { [READER]: loose }, prepare(git) { const head = git('rev-parse', 'HEAD'); git('checkout', '-q', '--detach', 'HEAD^1'); board(git, 5, head); return listed([5, 'a'.repeat(40)]); } }, 1, /LOST/],
-  ['train: the heading alone', { now: { [READER]: loose }, body: '## Merge train\n\nSoon.\n' }, 1, /LOST/],
+  // A merge train owes no line.
+  ['train: a fix on top of it', { before: asIs, now: { 'a.md': 'x' }, prepare(git, root) { const head = git('rev-parse', 'HEAD'); git('checkout', '-q', '--detach', 'HEAD^1'); board(git, 5, head); fs.writeFileSync(path.join(root, READER), noted[READER]); git('commit', '-qam', 'more'); return listed([5, head]); }, base: 'HEAD~2' }, 1, /is no member's[^]*NOT ANSWERED/],
+  ['train: a second member that the description leaves out', { before: asIs, now: noted, prepare(git) { const head = git('rev-parse', 'HEAD'); git('checkout', '-q', '--detach', 'HEAD^1'); board(git, 5, head); board(git, 6, git('commit-tree', `${head}^{tree}`, '-p', head, '-m', 'six')); return listed([5, head]); }, base: 'HEAD~2' }, 1, /does not list #6[^]*NOT ANSWERED/],
+  ['train: another head than the one that boarded', { before: asIs, now: noted, prepare(git) { const head = git('rev-parse', 'HEAD'); git('checkout', '-q', '--detach', 'HEAD^1'); board(git, 5, head); return listed([5, 'a'.repeat(40)]); } }, 1, /NOT ANSWERED/],
+  ['train: the heading alone', { before: asIs, now: noted, body: '## Merge train\n\nSoon.\n' }, 1, /NOT ANSWERED/],
   // All that differs is answered.
   ['answered: one of two', { before: { [SECOND]: '', [TABLE]: quick({ spelled: [READER, SECOND] }) }, now: { [READER]: `${plain}//`, [SECOND]: '//' }, body: `${HEAD}${READER}: ${WHY}` }, 1, /reader\.cjs \([^)]*\): Only[^]*second\.cjs \([^)]*\): NOT ANSWERED, no line/],
   ['answered: every line is there, and a text is lost', { before: { [TABLE]: quick({ spelled: [READER] }) }, now: { [READER]: loose }, body: `${HEAD}${READER}: ${WHY}` }, 1, /LOST/],
@@ -89,7 +80,7 @@ const COMMAND = [
   ['new case: one of another table', { [TABLE]: table(spelled), [SECOND]: plain, 'repo/tests/more.test.cjs': forms(), [OTHER]: table({ name: 'other', check: 'other', file: SECOND, texts: 'cases', cases: { 'repo/tests/more.test.cjs': ['FORMS'] } }) }, { 'repo/tests/more.test.cjs': forms([...FORMS, 'more; X']) }, 3, NAMED],
   ['new case: the file left the list in the same change', { [TABLE]: table(spelled) }, { [TABLE]: table({ texts: 'cases' }) }, 3, NAMED],
   // Two sides with the same files and questions are not compared.
-  ['same sides: only a case is new', {}, { ...same, [CASES]: forms([...FORMS, 'more; X']) }, 2, /the same as in main/],
+  ['same sides: a file with cases differs too', {}, { ...same, 'repo/tests/more.test.cjs': forms([...FORMS, 'more; X']) }, 2, /the same as in main/],
   ['same sides: only a note beside them', {}, { ...same, 'repo/docs/note.md': 'x' }, 2, /the same as in main/],
   ['same sides: nothing at all', {}, same, 2, /the same as in main/],
   ['same sides: the table alone is changed', {}, { ...same, [TABLE]: table({ texts: 20 }) }, 3, /asked something else than on main: 1 \(check\)/],
