@@ -267,7 +267,7 @@ function readOnce(get, path) {
     return { status: 0, json: null };
   }
 }
-const unread = status => (status ? `HTTP ${status}` : 'no answer');
+const unread = status => (status === 200 ? 'an incomplete answer' : status ? `HTTP ${status}` : 'no answer');
 const fileText = answer => (answer.status === 200 && answer.json?.encoding === 'base64' ? Buffer.from(String(answer.json.content), 'base64').toString('utf8') : null);
 
 // What this repository's cloud sweep runs: its copy of the sweep workflow on the default branch, judged as
@@ -295,7 +295,7 @@ function sweepOf(get, repository, branch, main) {
   if (copy.state === 'edited') return { state: 'edited', text: 'a copy edited by hand' };
   if (copy.state === 'outdated') return { state: 'outdated', text: `an outdated copy (Toolkit ${short(copy.toolkit)})` };
   const variable = readOnce(get, `repos/${repository}/actions/variables/TOOLKIT_REF`);
-  if (![200, 404].includes(variable.status)) return { state: 'current', text: `follows main unless a TOOLKIT_REF variable pins it (not read: ${unread(variable.status)})`, unread: 'the sweep\'s pin' };
+  if (variable.status !== 404 && typeof variable.json?.value !== 'string') return { state: 'current', text: `follows main unless a TOOLKIT_REF variable pins it (not read: ${unread(variable.status)})`, unread: 'the sweep\'s pin' };
   const pin = variable.status === 200 ? String(variable.json?.value ?? '') : '';
   if (pin === '' || pin === 'main') return { state: 'current', text: 'follows main' };
   if (!PLAIN_REF.test(pin)) return { state: 'pinned', text: 'pinned by the TOOLKIT_REF variable at a value that is not a plain ref', pin: 'a value that is not a plain ref' };
@@ -369,12 +369,16 @@ function settingsOf(get, binding, local) {
   const store = binding.store || {};
   let copy = null;
   if (store.kind === 'github' && store.repository) {
-    const answer = readOnce(get, `repos/${store.repository}/contents/${settings.storePath(binding.repository)}?ref=${encodeURIComponent(store.branch || 'main')}`);
-    const text = answer.status === 200 ? fileText(answer) : null;
-    if (text !== null) {
+    let stored;
+    // A read that failed says nothing of a copy: a file made from the default now would be kept from then on (#2366 row 152).
+    try { stored = state.storedFile(() => get(`repos/${store.repository}/contents/${settings.storePath(binding.repository)}?ref=${encodeURIComponent(store.branch || 'main')}`), 'the controller settings in the evidence store'); } catch (error) {
+      if (!error.code) throw error;
+      return { state: 'copy-unread', text: `not read, so no file is made on this computer: an older Toolkit may have kept the owner's own there. ${error.message.replace(/\.$/, '')}${/ again$/.test(error.message.replace(/\.$/, '')) ? '' : '; run the same command again'}`, store: null };
+    }
+    if (stored.text !== null) {
       try {
-        const value = settings.readSettings(Buffer.from(text, 'utf8'), profiles);
-        if (same(value.repository, binding.repository)) copy = { text, sha: String(answer.json?.sha || ''), value };
+        const value = settings.readSettings(Buffer.from(stored.text, 'utf8'), profiles);
+        if (same(value.repository, binding.repository)) copy = { text: stored.text, sha: stored.sha, value };
       } catch (error) { if (error.code !== 'SETTINGS_INVALID') throw error; }
     }
   }
@@ -639,8 +643,8 @@ class TakeoverRun {
     try {
       const response = this.get(`repos/${this.repository}/actions/workflows/toolkit-programme-sweep.yml/runs?branch=${encodeURIComponent(branch)}&per_page=1`);
       if (response.status === 404) return { status: 'no cloud sweep here' };
-      const run = response.json?.workflow_runs?.[0];
-      if (response.status !== 200) return { status: `not read (HTTP ${response.status})` };
+      if (response.status !== 200 || !Array.isArray(response.json?.workflow_runs)) return { status: `not read (${unread(response.status)})` };
+      const run = response.json.workflow_runs[0];
       return run ? { status: run.conclusion || run.status, at: run.created_at || null, url: run.html_url || null } : { status: 'no run yet' };
     } catch (error) {
       if (!error.code) throw error;
@@ -650,8 +654,9 @@ class TakeoverRun {
 
   // The hold while the owner has never told this computer how many lanes may run: Toolkit's default is the most allowed,
   // and a new controller took it unasked. Settings that could not be read are said in the settings line instead, and a
-  // damaged file refuses every start itself.
+  // damaged file refuses every start itself. The evidence store's copy may hold the owner's number, so a failed read of it holds.
   laneHold({ state: found, said, text }) {
+    if (found === 'copy-unread') return [new ProgrammeError('SETTINGS_UNREAD', `Controller settings: ${text}. Nothing was claimed.`)];
     if (this.input.lanes) return ['unread', 'unreadable'].includes(found) ? [new ProgrammeError('LANES_UNSAVED', `The owner's lane number cannot be saved here: controller settings ${text}. Nothing was claimed. Without --live-lanes the takeover goes on as that line says.`)] : [];
     if (said || !['none', 'set'].includes(found)) return [];
     return [new ProgrammeError(LANES_UNSAID, 'The owner has never told this computer how many lanes may run at once, and Toolkit never picks the most by itself. Ask them once, then run the printed line with --live-lanes <1-9> --lanes-said "<their words>". The number stays on this computer.')];
@@ -829,7 +834,7 @@ class TakeoverRun {
   verify(facts, record) {
     const comment = this.get(`repos/${this.repository}/issues/comments/${record.id}`);
     const refuse = why => new ProgrammeError('TAKEOVER_UNVERIFIED', `The takeover record (comment ${record.id}) was not verified: ${why}.`);
-    if (comment.status !== 200 || !comment.json) throw Object.assign(refuse(`it could not be read (HTTP ${comment.status})`), { keep: true });
+    if (comment.status !== 200 || !comment.json?.id) throw Object.assign(refuse(`it could not be read (${unread(comment.status)})`), { keep: true });
     if (!this.onParent(comment.json)) throw refuse(`it is not on #${this.parent}`);
     if (!same(comment.json.user?.login, facts.login)) throw new ProgrammeError('ACCOUNT_MISMATCH', `The takeover record (comment ${record.id}) was not posted by ${facts.login}, the account that claims.`);
     if (String(comment.json.body || '').trim() !== record.line) throw refuse('it does not read back as posted');

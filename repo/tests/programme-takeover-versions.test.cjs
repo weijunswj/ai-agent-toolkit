@@ -340,6 +340,79 @@ test('a takeover shows this computer\'s controller settings, makes them when the
   assert.equal(none.result.settings.text, 'not read (this run names no folder for them), so starts here use Toolkit\'s default lane number, not one of the owner\'s');
 });
 
+// #2366 row 152: an answer for the store's copy that did not come back whole read as "no copy", and the default made from it was
+// kept from then on. What the real transport hands on of an answer cut off on its way holds a status and no JSON.
+const cutOff = json => { const text = JSON.stringify(json); return state.GitHubTransport.parse(`HTTP/2.0 200 OK\r\nContent-Type: application/json\r\n\r\n${text.slice(0, Math.floor(text.length / 2))}`); };
+const cutText = json => ({ status: 200, json: { ...json, size: Buffer.from(json.content, 'base64').length, content: json.content.slice(0, 40) } });
+const wholeText = json => ({ status: 200, json: { ...json, size: Buffer.from(json.content, 'base64').length } });
+const refused = status => () => ({ status, json: { message: 'no' } });
+const lost = () => { throw new state.ProgrammeError('GH_FAILED', 'gh gave no answer in time.'); };
+// GitHub's answers for the store's copy, one per read, the last one again and again. Returns how often it was read.
+function copyAnswers(github, shapes) {
+  const reads = { count: 0 };
+  github.intercept(call => {
+    if (call.method !== 'GET' || call.path !== SETTINGS_PATH) return undefined;
+    const answer = github.route(call.method, call.path, call.body);
+    reads.count += 1;
+    return shapes[Math.min(reads.count, shapes.length) - 1](answer.json);
+  });
+  return reads;
+}
+const SURFACE = ['--surface', 'Claude Code desktop (host evidence read)', '--next', 'read the repository map'], THREE = ['--live-lanes', '3', '--lanes-said', 'three lanes here'];
+const withCopy = shapes => {
+  const { home, file } = settingsHome(), fx = world(fixture());
+  fx.github.files.set(SETTINGS_FILE, { text: OLD_STORE_TEXT, sha: 'e'.repeat(40) });
+  const reads = copyAnswers(fx.github, shapes), run = (...flags) => fx.run(['takeover', '--session', NEW, ...SURFACE, ...flags, '--json'], { settingsHome: home });
+  return { fx, file, home, reads, run, kept: () => (fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : null) };
+};
+for (const [what, shapes] of Object.entries({ 'cut off on its way twice': [cutOff, cutOff], 'with its text cut off twice': [cutText, cutText], 'refused with 403': [refused(403)], 'refused with 502': [refused(502)], 'that never came': [lost] })) {
+  test(`#2366 row 152: an answer for the stored settings ${what} makes no file, is said, and the next takeover moves the copy`, () => {
+    for (const lanes of [[], THREE]) {
+      const at = withCopy([...shapes, ...shapes, wholeText]);
+      const dry = at.run(...lanes);
+      assert.equal(dry.error, null, dry.error?.message);
+      assert.deepEqual([dry.result.ready, dry.result.holds.map(({ code }) => code)], [false, ['SETTINGS_UNREAD']]);
+      assert.match(dry.result.holds[0].detail, /^Controller settings: not read, so no file is made on this computer: .* again\. Nothing was claimed\.$/);
+      const apply = at.run(...lanes, '--apply', '--controller');
+      assert.equal(apply.error?.code, 'SETTINGS_UNREAD', apply.error?.message);
+      assert.deepEqual([at.kept(), at.fx.github.files.has(SETTINGS_FILE), at.reads.count], [null, true, shapes.length * 2], 'nothing made, the copy left as it is');
+      const next = at.run(...THREE, '--apply', '--controller');
+      assert.equal(next.error, null, next.error?.message);
+      assert.deepEqual(at.kept().changes.map(change => change.owner_said), ['set up', 'three lanes here'], 'the copy was moved, with what the owner had said');
+      assert.equal(at.fx.github.files.has(SETTINGS_FILE), false);
+    }
+  });
+  test(`#2366 row 152: the owner's change in the governance table after an answer ${what} writes nothing and says why`, () => {
+    const { LiveLanes } = require('../scripts/toolkit-governance-lanes.cjs'), { ownerSettings } = require('../../skills/github-program-reconciler/scripts/programme-takeover.cjs');
+    const at = withCopy([...shapes, wholeText]), rows = new LiveLanes({ registryOptions: at.home.registryOptions, environment: {}, settingsMaker: () => ownerSettings({ transport: at.fx.github, binding: at.fx.binding, settingsHome: at.home }) });
+    const set = () => rows.set({ repository_id: SETTINGS_ID, repository: REPO, root: '.' }, { liveLanes: 4, said: 'four here' }), first = set();
+    assert.deepEqual([first.ok, first.unsure, at.kept()], [false, false, null]);
+    assert.match(first.line, /^Live lanes: not changed, because not read, so no file is made on this computer: .* again\. Nothing was written\.$/);
+    assert.equal(set().ok, true);
+    assert.deepEqual([at.kept().live_lanes, at.kept().changes.map(change => change.owner_said)], [4, ['set up', 'four here']]);
+  });
+}
+test('a stored copy whose first answer was cut off is read once more and moved; a computer that has its file never asks', () => {
+  const at = withCopy([cutOff, wholeText, cutText, wholeText]), dry = at.run(...THREE);
+  assert.deepEqual([dry.error, dry.result.ready, at.reads.count], [null, true, 2]);
+  assert.match(dry.result.settings.text, /the takeover moves the evidence store's copy here \(2 live lanes/);
+  const own = withCopy([cutOff]), text = settingsText();
+  fs.mkdirSync(path.dirname(own.file), { recursive: true }); fs.writeFileSync(own.file, text);
+  const done = own.run('--apply', '--controller');
+  assert.deepEqual([done.error, own.reads.count, fs.readFileSync(own.file, 'utf8')], [null, 0, text]);
+});
+// The takeover's other reads that took an answer that came back incomplete for "there is none".
+test('#2366 row 152: an incomplete answer is never "follows main", "no run yet" or "not on this issue"', () => {
+  const cut = part => { const fx = fixture(); fx.github.intercept(call => (call.method === 'GET' && call.path.includes(part) ? cutOff({ value: 'v1.2.3', words: 'x'.repeat(200) }) : undefined)); return world(fx); };
+  const pin = cut('variables/TOOLKIT_REF').dry();
+  assert.equal(pin.result.versions.sweep.text, 'follows main unless a TOOLKIT_REF variable pins it (not read: an incomplete answer)');
+  assert.deepEqual(cut('toolkit-programme-sweep.yml/runs').dry().result.sweep, { status: 'not read (an incomplete answer)' });
+  const record = cut('/issues/comments/').takeover();
+  assert.equal(record.error?.code, 'TAKEOVER_UNVERIFIED');
+  assert.match(record.error.message, /it could not be read \(an incomplete answer\)/);
+  assert.doesNotMatch(record.error.message, /it is not on #/);
+});
+
 // G2 M1 on PR 1734: `show --here` before the first takeover made a default file, so the takeover found a
 // file and never moved the store copy (this repository's 2 lanes, owner-claude and the owner's words were
 // lost). Only the takeover makes a missing file: `show` and `render --here` read, `set --here` refuses.
