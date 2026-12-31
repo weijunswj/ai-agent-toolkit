@@ -50,7 +50,7 @@ const READERS = {
   'owner-steps': { loads: ['node:path', 'node:util', ...['numbered-files', 'needs-you-list', 'needs-you-merge', 'own-words', 'owner-format', 'owner-held-steps', 'owner-questions', 'printed-path'].map(sibling)] },
   'transcript-tail': { loads: ['node:fs', sibling('transcript-head')], reads: ['closeSync', 'fstatSync', 'openSync', 'readSync', 'statSync'] },
   'transcript-head': { loads: ['node:fs'], reads: ['closeSync', 'openSync', 'readSync', 'statSync'] },
-  'message-sender': { loads: ['node:crypto', 'node:fs', sibling('transcript-head'), sibling('transcript-tail')], reads: ['statSync'] },
+  'message-sender': { loads: ['node:crypto', 'node:fs', sibling('transcript-head'), sibling('transcript-tail')], reads: ['lstatSync', 'statSync'] },
   'projects-cloud': { loads: [sibling('transcript-head')] },
 };
 const readerSource = name => readFileSync(join(__dirname, '..', 'scripts', `toolkit-${name}.cjs`), 'utf8');

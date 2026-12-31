@@ -73,13 +73,13 @@ function afterReminders(prompt) {
 // The size of a chat's log: null where it is plainly not there, NaN where that cannot be told (no right to it, a link that
 // leads nowhere, a folder in its place).
 function logSize(file) {
-  const gone = error => (error.code === 'ENOENT' ? null : NaN);
+  const gone = error => (error.code === 'ENOENT' ? null : Number.NaN);
   try {
     const log = fs.statSync(file);
-    return log.isFile() ? log.size : NaN;
+    return log.isFile() ? log.size : Number.NaN;
   } catch (error) {
-    if (gone(error) !== null) return NaN;
-    try { fs.lstatSync(file); return NaN; } catch (missing) { return gone(missing); }
+    if (gone(error) !== null) return Number.NaN;
+    try { fs.lstatSync(file); return Number.NaN; } catch (missing) { return gone(missing); }
   }
 }
 
