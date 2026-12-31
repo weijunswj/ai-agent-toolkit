@@ -210,7 +210,7 @@ test('(#1808 row 412): the look back to the start of a turn ends at its time lim
   const sent = [[150, ORDER]];
   assert.equal(looked(long(turn(5, HANDED)), { sent }), 1, 'handed over, with a message from before the part read');
   assert.equal(looked(long(turn(5, 'The tests run.', { calls: [PUSH, TESTS] })), { sent }), 0, 'at work');
-  assert.equal(looked(long(turn(5, HANDED))), 0, 'no message to ask about');
+  assert.equal(looked(long(turn(5, HANDED))), 1, 'no message of this chat to ask about, but another chat\'s may wait there');
   assert.equal(looked(long(turn(5, HANDED)), { sent: [...sent, [3, QUESTION]] }), 0, 'held back already');
   assert.equal(looked(turn(5, HANDED), { sent }), 0, 'its whole log is read');
 
@@ -218,7 +218,7 @@ test('(#1808 row 412): the look back to the start of a turn ends at its time lim
   t.after(() => fs.rmSync(path.dirname(file), { recursive: true, force: true }));
   fs.writeFileSync(file, long(turn(5, HANDED)).map(row => JSON.stringify(row)).join('\n'));
   const read = sideTurns(file, builderCli(1), -Infinity, Infinity);
-  assert.equal(read.back(0), false, 'out of time');
+  assert.equal(read.back(0), null, 'out of time');
   assert.equal(read.back(Infinity), true, 'the start is found');
   assert.equal(read.from, NOW - 200 * 60000);
   fs.rmSync(file);

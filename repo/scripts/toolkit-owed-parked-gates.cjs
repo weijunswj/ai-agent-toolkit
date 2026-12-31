@@ -218,6 +218,23 @@ class ParkedGates {
   atWork(next, number, landing) {
     return next.find(item => item.gate === 'G2' && this.isFor(item, number) && this.#stateOf(item, number === null ? this.#pullRequests(item) : [number], landing).state === 'WORK') ?? null;
   }
+  // The verdict the commit `head` of the pull request `number` has, given after `since`, as { review, verdict, at }, or null
+  // (#1808 row 460): the one posted there, whoever gave it, else the closing words of a review among `next` that was last given
+  // that commit, by its go-ahead or by a later one of `messages`, this chat's own.
+  judged(next, number, head, since, messages, landing) {
+    const own = next.filter(item => item.gate === 'G2' && !item.held && this.isFor(item, number));
+    const posted = (landing?.posted || []).filter(entry => entry.number === number && entry.head === head && Date.parse(entry.at) > since).at(-1);
+    if (posted) return { review: own.findLast(item => (item.goAheadAt ?? item.at) < Date.parse(posted.at)) ?? null, verdict: posted.verdict, at: Date.parse(posted.at) };
+    return own.flatMap(review => {
+      const given = messages.filter(message => review.names.includes(message.target) && message.commits.length).at(-1) ?? { at: review.at, commits: review.commits };
+      if (!given.commits.some(commit => head.startsWith(commit)) || this.#side.get(review.session)?.running) return [];
+      const turn = this.#turns(review).filter(item => item.tools > 0).at(-1);
+      if (!turn || turn.lastAt <= Math.max(since, given.at, review.goAheadAt ?? review.at)) return [];
+      const line = [...String(turn.text || '').matchAll(VERDICT)].at(-1);
+      const verdict = line ? line[1] || line[2] : verdictWords(turn.text || '', number === null ? [] : [number]);
+      return verdict ? [{ review, verdict, at: turn.lastAt }] : [];
+    }).at(-1) ?? null;
+  }
   // Where a review that got its go-ahead stands on the pull requests `prs`, as { state, moved }. A verdict ends it first,
   // whatever its chat shows (OVER), and so does its archive, a stop, or the end of a turn it worked in with no job left to
   // wait for. Else it is at work (WORK) for `pauseMs` after it last `moved`: a row of its own transcript, a message to it,

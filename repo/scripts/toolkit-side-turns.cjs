@@ -88,6 +88,20 @@ function messageIn(row) {
   const bodies = (origin.members ?? []).map(member => String(member?.body ?? '').trim());
   return { by: senderOf(origin), at: Date.parse(row.timestamp), sentAt: Number.isFinite(row.sentAtMs) ? row.sentAtMs : null, text: toolText(prompt), bodies, helper: Boolean(origin.senderTaskId) };
 }
+// The messages of other chats that `rows`, a log in its own order, put in the queue and never took out: the app writes a row as one
+// goes in, with its whole text, and one as it is taken out, by that text where it is given in the middle of a turn, else the
+// oldest (of 1,461 rows that put one in, in 4 days of December 2026, each was taken out so). A helper's report has another tag.
+const SENT = /^\s*(?:Another Claude session sent a message:\s*)?<cross-session-message\s[^>]*?\bfrom="([^"]+)"/;
+function queuedIn(rows) {
+  const waiting = [];
+  for (const { operation, content, timestamp } of rows) {
+    if (operation === 'enqueue') waiting.push({ content: String(content ?? ''), at: Date.parse(timestamp) });
+    else if (typeof content === 'string') waiting.splice(...(at => (at < 0 ? [0, 0] : [at, 1]))(waiting.findIndex(item => item.content === content)));
+    else if (operation === 'dequeue') waiting.shift();
+    else waiting.length = 0;
+  }
+  return waiting.flatMap(({ content, at }) => (by => (by ? [{ at, by, text: content, order: givesJob(content) }] : []))(SENT.exec(content)?.[1]));
+}
 // The side session's turns that ended after `sinceMs` and by `endedAt`, read from the end of its own
 // transcript: each one's start and what started it (a message, and which session sent it; a
 // background-task wake; its brief or another prompt), when its own last row was written (`lastAt`), its tool calls, how many of them wrote something
@@ -99,11 +113,12 @@ function messageIn(row) {
 // went on with the turn the app marked as ended (`newer`), when it was stopped, where nothing has woken it since
 // (`stopped`, else null), when its newest own row was written, whatever its turn (`movedAt`), the running jobs themselves
 // (`jobs`: { at, command }), the messages other chats sent that it has read (`heard`: messageIn's answers in the
-// order read, each with `job`, whether it gives an assignment or a job; a helper's report gives none), from when on what it read is known (`from`, -Infinity for all of it), and, where the part read
+// order read, each with `job`, whether it gives an assignment or a job; a helper's report gives none), from when on what it read is known (`from`, -Infinity for all of it), the ones another chat sent that still wait in its queue
+// (`queued`: { at, by, text, order }, `order` whether it gives a job), and, where the part read
 // does not hold the start of its newest turn, `back(by)`, else null: it reads on to that start, so `heard` and `from` cover
-// that whole turn, and gives true, or false where the start is past TURN_BYTES, the time ran out (`by`, on
-// performance.now()'s clock) or the log cannot be read. A message sent in such a turn was called read before (#1808 row 412):
-// { turns, running, newer, stopped, movedAt, jobs, heard, from, back }. Null when neither that turn nor a later one is there.
+// that whole turn, and gives true, null where the time ran out (`by`, on performance.now()'s clock), or false where the start is
+// past TURN_BYTES or the log cannot be read. A message sent in such a turn was called read before (#1808 row 412):
+// { turns, running, newer, stopped, movedAt, jobs, heard, queued, from, back }. Null when neither that turn nor a later one is there.
 function sideTurns(file, cliId, sinceMs, endedAt) {
   const tail = require('./toolkit-transcript-tail.cjs').readTail(file, TAIL_BYTES);
   if (!tail) return null;
@@ -185,17 +200,21 @@ function sideTurns(file, cliId, sinceMs, endedAt) {
   // The app writes a summary of a long chat in the middle of a turn, stamped with an older time: no start of one (turnOpening),
   // and the file's own order counts, not the times.
   const back = by => {
+    let ended = false;
+    const rowsBack = function* () { ended = yield* require('./toolkit-transcript-tail.cjs').entriesBack(file, { wanted: /"turnPosition"|"queued_command"|"queue-operation"/, limit: TURN_BYTES, until: by }); };
+    const waiting = [];
     try {
-      for (const row of require('./toolkit-transcript-tail.cjs').entriesBack(file, { wanted: /"turnPosition"|"queued_command"/, limit: TURN_BYTES, until: by })) {
+      for (const row of rowsBack()) {
+        if (row.type === 'queue-operation') { waiting.unshift(row); continue; }
         if (row.isSidechain || Date.parse(row.timestamp) > Date.parse(rows.at(-1).timestamp)) continue;
         hears(row);
-        if (require('./toolkit-message-sender.cjs').turnOpening(row)) { read.from = Date.parse(row.timestamp); return true; }
+        if (require('./toolkit-message-sender.cjs').turnOpening(row)) { read.from = Date.parse(row.timestamp); read.queued = queuedIn(waiting); return true; }
       }
-    } catch { /* A log that cannot be read shows no start. */ }
-    return false;
+    } catch { return false; /* A log that cannot be read shows no start. */ }
+    return ended === null ? null : false;
   };
   const movedAt = Math.max(...until(Infinity).filter(row => own(row) || opens(row)).map(row => Date.parse(row.timestamp)));
-  const read = { turns: turns.filter(item => item.lastAt > sinceMs), running: running.size, newer, stopped, movedAt, jobs: [...running.values()], heard, from: tail.complete ? -Infinity : Date.parse(rows[0].timestamp), back: tail.complete || rows.some(row => opens(row) && row.isCompactSummary !== true) ? null : back };
+  const read = { turns: turns.filter(item => item.lastAt > sinceMs), running: running.size, newer, stopped, movedAt, jobs: [...running.values()], heard, queued: queuedIn(until(Infinity).filter(row => row.type === 'queue-operation')), from: tail.complete ? -Infinity : Date.parse(rows[0].timestamp), back: tail.complete || rows.some(row => opens(row) && row.isCompactSummary !== true) ? null : back };
   return read;
 }
 

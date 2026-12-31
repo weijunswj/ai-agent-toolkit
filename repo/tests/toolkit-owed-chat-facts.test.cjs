@@ -8,8 +8,8 @@
 const assert = require('node:assert/strict');
 const test = require('node:test');
 
-const { CHILD, NOW, SESSION, WAITED, iso, sectionOf } = require('./support/owed-check-fixture.cjs');
-const { AT, HANDED, LOOK, MINUTE, READY_HEAD, assertSays, bindTo, chat, ownFolder, turn, waiterOf } = require('./support/chat-standing.cjs');
+const { CHILD, HOUR, NOW, SELF, SESSION, WAITED, builderCli, builderDoc, iso, sectionOf, writeSide } = require('./support/owed-check-fixture.cjs');
+const { AT, HANDED, LOOK, MINUTE, ORDER, OTHER, READY_HEAD, UNREAD, assertSays, bindTo, chat, long, ownFolder, turn, waiterOf } = require('./support/chat-standing.cjs');
 
 // ---- row 450: one list of the chats that are archived now ----------------------------------------
 
@@ -143,4 +143,106 @@ test('(#1808 row 452): the build\'s own commit on its own branch that GitHub doe
   const before = ownFolder(t);
   before.commit(150);
   assert.equal(behind(t, before, 'git commit -am x', { failed: true }), '', 'its unsaved commit is older than its hand-over');
+});
+
+// ---- row 453: a hand-over in plain lines ----------------------------------------------------------
+
+const plain = ({ lead = 'All rows are built.', id = '', head = '' } = {}) => `Done.\n\n${lead}\n\nreturn_id: g1-1-r1${id}\nhead: ${READY_HEAD}${head}`;
+
+test('red-first (#1808 row 453): a hand-over in plain lines is read under a line that leads in the builder\'s own, and with "as expected" or "no longer a draft" behind it', t => {
+  for (const given of [{ lead: 'Here is my return:' }, { lead: 'Here\'s the return for this round:' }, { lead: 'This is my hand-over for the review:' }, { lead: 'The return for the controller:' },
+    { id: ' (as expected)' }, { head: ' (as expected, one commit on the last)' }, { head: ' (no longer a draft)' }, { head: ', out of draft' }])
+    assertSays(chat(t, turn(5, plain(given)), { checks: 2 }), { ready: AT(READY_HEAD) }, JSON.stringify(given));
+});
+
+test('red-first (#1808 row 453): one that is a draft, hangs on something or is another chat\'s is no hand-over', t => {
+  for (const given of [{ id: ' (draft)' }, { head: ' (CI green, still a draft)' }, { id: ' (if CI is green)' }, { head: ' (provided the owner agrees)' }, { head: ' (expected)' },
+    { lead: 'Here is the return the other builder gave:' }, { lead: 'Here is the reviewer\'s return:' }, { lead: 'This is the return format to use:' }, { lead: 'This is my return once CI is green:' }, { lead: 'The other builder closed so:' }])
+    assertSays(chat(t, turn(5, plain(given)), { checks: 2 }), {}, JSON.stringify(given));
+});
+
+// ---- row 455: a look back that ran out of time ----------------------------------------------------
+
+test('red-first (#1808 row 455): a look back that ran out of time says so, and one that found no start does not', t => {
+  const told = fx => waiterOf(fx).read({ checks: true }).items.map(item => item.text).join('\n');
+  const real = performance.now;
+  t.after(() => { performance.now = real; });
+  const rows = long(turn(5, HANDED));
+  // Each look at the clock finds six seconds gone, as on a computer that is busy.
+  let at = 0;
+  const busy = chat(t, rows, { sent: [[150, ORDER]], checks: 2 });
+  performance.now = () => { at += 6000; return at; };
+  assert.match(told(busy), /handed over, but whether it has read your messages could not be told, as this computer ran out of time while it read its log: read its chat, or wait for the next look$/);
+  performance.now = real;
+  const cut = chat(t, rows.map(({ turnPosition, ...row }) => row), { sent: [[150, ORDER]], checks: 2 });
+  assert.match(told(cut), /handed over, but whether it has read your messages could not be told from its log: read its chat, or wait for the next look$/);
+});
+
+// ---- row 457: another chat's message, not read yet ------------------------------------------------
+
+const PEER = CHILD(77);
+// The app's rows of a message put in the builder's queue and taken out of it.
+const queue = (operation, ago, content) => ({ type: 'queue-operation', operation, sessionId: builderCli(1), timestamp: iso(NOW - ago * MINUTE), ...(content === undefined ? {} : { content }) });
+const sentBy = (from, words) => `<cross-session-message from="${from}" from-name="Controller 2">\n${words}\n</cross-session-message>`;
+const waitsFor = ago => `${AT(READY_HEAD)}; it has not read a message of another chat (${PEER}) of ${iso(NOW - ago * MINUTE).slice(0, 16)}Z`;
+const inOrder = rows => rows.sort((a, b) => Date.parse(a.timestamp) - Date.parse(b.timestamp));
+
+test('red-first (#1808 row 457): a message of another chat the builder has not read holds its hand-over back, and is never called yours', t => {
+  const handed = (...rows) => chat(t, inOrder([...turn(5, HANDED), ...rows]), { checks: 2 });
+  assertSays(handed(queue('enqueue', 8, sentBy(PEER, 'Which row first?'))), {}, 'a few minutes ago');
+  assertSays(handed(queue('enqueue', 4, sentBy(PEER, ORDER))), {}, 'a job after its hand-over');
+  assertSays(handed(queue('enqueue', 8, sentBy(PEER, 'One.')), queue('enqueue', 7, sentBy(PEER, 'Two.')), queue('remove', 6, sentBy(PEER, 'One.'))), {}, 'one of two read');
+  const old = chat(t, inOrder([...turn(20, HANDED), queue('enqueue', 25, sentBy(PEER, 'Which row first?'))]), { checks: 2 });
+  assertSays(old, { ready: waitsFor(25) }, 'unread for longer than a message waits');
+  const rows = long(turn(5, HANDED), [queue('enqueue', 190, sentBy(PEER, 'Which row first?'))]);
+  assertSays(chat(t, rows, { checks: 2 }), {}, 'put in the queue before the part of the log that is read');
+});
+
+test('(#1808 row 457): one it has read, a notice of its own job and a helper\'s report hold nothing back, and your own message is still called yours', t => {
+  const handed = (...rows) => chat(t, inOrder([...turn(5, HANDED), ...rows]), { checks: 2 });
+  const text = sentBy(PEER, 'Which row first?');
+  for (const [what, ...rows] of [
+    ['given in the middle of its turn', queue('enqueue', 9, text), queue('remove', 8, text)],
+    ['taken from the queue', queue('enqueue', 9, text), queue('dequeue', 8)],
+    ['a notice of its own job', queue('enqueue', 8, '<task-notification>\n<tool-use-id>x</tool-use-id>\n</task-notification>')],
+    ['a helper\'s report', queue('enqueue', 8, '<agent-message from="a1b2c3">\nDone.\n</agent-message>')],
+  ]) assertSays(handed(...rows), { ready: AT(READY_HEAD) }, what);
+  const mine = chat(t, inOrder([...turn(20, HANDED), queue('enqueue', 25, sentBy('uds:pipe', 'Which row first?'))]), { sent: [[25, 'Which row first?']], checks: 2 });
+  assertSays(mine, { ready: UNREAD(25) }, 'this chat\'s own message');
+});
+
+// ---- row 460: a commit that has its verdict -------------------------------------------------------
+
+// Builder 1 handed READY_HEAD over 60 minutes ago; review 51 got its go-ahead for it 50 minutes ago and closed with `says` 45
+// minutes ago; the builder then closed with `again` 20 minutes ago. Recheck 52 is parked. `then` adds to this chat.
+function judged(t, { again = returned('g1-1-r2'), says = 'Toolkit-G2: FAIL', read = null, then = () => {}, given = READY_HEAD } = {}) {
+  const fx = chat(t, inOrder([...turn(60, HANDED), ...(read === null ? [] : turn(read, 'I begin.', { calls: [LOOK], sent: read + 11 })), ...turn(20, again)]), { sent: read === null ? [] : [[read + 11, ORDER]], checks: 2, head: /at_head: (\S+)/.exec(again)[1] });
+  const review = (n, id) => fx.launch(n, { gate: 'G2', hoursAgo: 2, brief: `First turn: reply only READY, then stop. The controller sends the go-ahead.\nAssignment: ${id}\n` });
+  review(51, 'g2-1-pr21-1'); review(52, 'g2-1-pr21-2');
+  fx.send({ to: CHILD(51), message: `Go ahead.\nJob: PR 21 at ${given}` }, { hoursAgo: 50 / 60 });
+  then(fx);
+  const closing = turn(45, says, { calls: [LOOK] }).map(row => ({ ...row, sessionId: builderCli(51) }));
+  writeSide(fx.writeTranscript(), closing, { cli: builderCli(51), folder: 'g51' });
+  const files = [[1, NOW - 20 * MINUTE + 1000, {}], [51, NOW - 45 * MINUTE + 1000, { prs: [] }], [52, NOW - 2 * HOUR, { prs: [], completedTurns: 1 }]];
+  return fx.desktop({}, files.map(([n, lastTurnEdgeAt, extra]) => builderDoc(n, { spawnedFrom: { sessionId: SELF, title: `Gate ${n}` }, lastTurnEdgeAt, latestUserFrameAt: lastTurnEdgeAt - 5 * MINUTE, ...extra })));
+}
+const returned = (id, head = READY_HEAD) => HANDED.replace('g1-1-r1', id).replace(READY_HEAD, head);
+const VERDICT = `- PR #21 (#1) at ${READY_HEAD.slice(0, 7)} has its verdict, FAIL, from its review Gate 51 (session_id ${CHILD(51)}): read that verdict and record it; this commit needs no other review`;
+const RECHECK = `; its review Gate 52 (session_id ${CHILD(52)}) is parked with no go-ahead`;
+const seen = fx => { const end = fx.run(WAITED); return { ready: sectionOf(end, 'Ready for the next gate').split('\n')[1] ?? '', results: sectionOf(end, RESULTS).split('\n').filter(line => line.includes('has its verdict')).join('\n') }; };
+
+test('red-first (#1808 row 460): a commit whose review gave its verdict is not called ready again, and the verdict to read is named', t => {
+  for (const says of ['Toolkit-G2: FAIL', 'PR 21 fails: **Verdict: FAIL**']) assert.deepEqual(seen(judged(t, { says })), { ready: '', results: VERDICT }, says);
+  const waits = waiterOf(judged(t)).read({ checks: true }).items.map(item => `- ${item.text}`);
+  assert.ok(waits.includes(VERDICT) && !waits.some(line => /is ready for review/.test(line)), waits.join('\n'));
+});
+
+test('(#1808 row 460): a newer commit, a job after the verdict and a review of another commit are told as before; a verdict on record is not named', t => {
+  const ready = head => `- PR #21 (#1) is ready for review at ${head.slice(0, 7)}${RECHECK}`;
+  assert.deepEqual(seen(judged(t, { again: returned('g1-1-r2', OTHER) })), { ready: ready(OTHER), results: '' }, 'a newer commit');
+  assert.deepEqual(seen(judged(t, { given: OTHER })), { ready: ready(READY_HEAD), results: '' }, 'the review was of another commit');
+  assert.deepEqual(seen(judged(t, { read: 25 })), { ready: ready(READY_HEAD), results: '' }, 'the builder read a job since');
+  assert.deepEqual(seen(judged(t, { says: 'Half of the probes ran.' })), { ready: ready(READY_HEAD), results: '' }, 'it ended with no verdict');
+  const done = judged(t, { then: fx => fx.shell('node programme.cjs return --issue 1 --assignment g2-1-pr21-1 --session ctl --controller', { hoursAgo: 0.1 }) });
+  assert.deepEqual(seen(done), { ready: '', results: '' }, 'on record');
 });
