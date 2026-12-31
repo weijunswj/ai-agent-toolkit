@@ -13,6 +13,7 @@ const state = require('../../skills/github-program-reconciler/scripts/programme-
 
 const TASK = 424;
 const OTHER = 425;
+const THIRD = 426;
 const PR = 900;
 const FIX = 901;
 const TRAIN = 950;
@@ -21,8 +22,8 @@ const trainBody = rows => ['## Merge train', '', '| Member | Reviewed head | Tie
 
 // #424 with its slice `docs` on pull request #900, returned at `turns` heads no pass has listed, its newest one last, and the
 // chat of the review of that one at work. Each pull request but the newest state of #900 is as GitHub lists it now.
-function world({ turns = 3, before = () => {} } = {}) {
-  const on = new LaneWorld({ tasks: [TASK, OTHER] });
+function world({ turns = 3, tasks = [TASK, OTHER], before = () => {} } = {}) {
+  const on = new LaneWorld({ tasks });
   on.gate(TASK, 'G1', 'g1-docs', { slice: 'docs' });
   for (let turn = 1; turn <= turns; turn += 1) {
     on.pr(PR, [TASK], turn);
@@ -57,7 +58,7 @@ function ran(on, command, { alone = false, change = () => null } = {}) {
   on.deps = write => ({ ...plain.call(on, write), transport: alone ? counted : joinedCalls(counted) });
   try {
     const { result, error } = on.run(command);
-    const saved = calls.findIndex(name => name.startsWith('PUT ') && name.includes(`issue-${TASK}.json`));
+    const saved = calls.findIndex(name => name.startsWith('PUT ') && name.includes(`issue-${/--issue (\d+)/.exec(command)[1]}.json`));
     return { result, error, calls, before: saved === -1 ? calls : calls.slice(0, saved), asked };
   } finally { on.deps = plain; }
 }
@@ -120,18 +121,22 @@ const NEW_BUILD = `assign --issue ${TASK} --slice more --role G1 --assignment g1
 const listed = (on, numbers, heads = []) => on.change(TASK, doc => ({ ...doc, prs: numbers.map(number => ({ number, state: 'OPEN', merge_sha: null })), private: { ...doc.private, pr_heads: heads } }));
 const kept = [{ pr: PR, head: head(PR, 3) }];
 const full = on => { on.built(OTHER, FIX); on.lanes(2); };
-for (const [what, { on: change, command, calls: most, ends = null, wants }] of Object.entries({
+for (const [what, { tasks, on: change, command, calls: most, ends = null, wants }] of Object.entries({
   'red-first: a start with every lane in use, one of them its own task\'s': { on: on => { listed(on, [PR], kept); full(on); }, command: NEW_BUILD, calls: REFUSED, ends: 'LANE_CAP', wants: [PR, FIX] },
   'red-first: the same, with one more open pull request on the task': { on: on => { on.pr(FIX + 1, [TASK]); listed(on, [PR, FIX + 1], kept); full(on); }, command: NEW_BUILD, calls: REFUSED, ends: 'LANE_CAP', wants: [PR, FIX, FIX + 1] },
   'red-first: a review taken in after a train carried its pull request to main': { on: on => { verdict(on, 'PASS'); on.ok(RECORD); listed(on, [PR]); landed(on, [[PR, head(PR, 3)]]); }, command: consume('ACCEPT'), calls: 3, wants: [PR] },
   'red-first: a review sent back with no verdict on its open pull request, whose page comes with the lists': { on: on => { on.ok(RECORD); listed(on, [PR]); }, command: consume('REOPEN'), calls: 5, wants: [PR] },
   'red-first: a build taken in, whose open pull request\'s page comes with the lists': { on: on => { on.ok(RECORD); on.ok(consume('REOPEN')); on.gate(TASK, 'G1', 'g1-again', { slice: 'docs', over: true, fix: PR }); on.pr(PR, [TASK], 4); on.ok(`return --issue ${TASK} --record r-built --assignment g1-again --at-head ${head(PR, 4)}`); listed(on, [PR]); },
     command: `return --issue ${TASK} --consume r-built --verdict ACCEPT`, calls: 3, ends: 'EVIDENCE_STALE', wants: [PR] },
+  // #2366 row 92: with either part of the joined read taken out, these two make a call more, and no other count here does.
+  'a start with every lane in use, two of them builds of other tasks on pull requests no pass has listed': { tasks: [TASK, OTHER, THIRD], on: on => { on.built(OTHER, FIX, { seen: false }); on.built(THIRD, FIX + 1, { seen: false }); on.lanes(2); }, command: NEW_BUILD, calls: REFUSED, ends: 'LANE_CAP', wants: [PR, FIX, FIX + 1] },
+  'a review taken in on a task with two open pull requests and no slices': { on: on => { on.built(OTHER, FIX); on.pr(FIX + 1, [OTHER]); on.pass(OTHER, FIX, [FIX + 1]); on.gate(OTHER, 'G2', 'g2-other', { over: true }); verdict(on, 'PASS', FIX, head(FIX)); on.ok(`return --issue ${OTHER} --record r-other --assignment g2-other --at-head ${head(FIX)}`); },
+    command: `return --issue ${OTHER} --consume r-other --verdict ACCEPT`, calls: 4, wants: [FIX, FIX + 1] },
   'red-first: two old heads a train carried ask for the pages of their own members, together': { on: on => { on.pr(FIX, [TASK]); on.pr(FIX + 1, [OTHER]); landed(on, [[FIX, head(PR, 1)], [PR, head(PR, 2)], [FIX + 1, head(FIX + 1)]], { heads: [head(PR, 1), head(PR, 2)] }); }, command: RECORD, calls: 3, wants: [PR, FIX] },
   'red-first: an old head that a train lists and does not name asks for no page': { on: on => { on.pr(FIX + 1, [OTHER]); landed(on, [[PR, head(PR, 2)], [FIX + 1, head(FIX + 1)]], { heads: [head(PR, 1), head(PR, 2)] }); }, command: RECORD, calls: 3, wants: [PR] },
   'red-first: a return at the head of a train itself asks for none of its members': { on: on => { landed(on, [[PR, head(PR, 2)]], { heads: [] }); }, command: RECORD.replace(head(PR, 3), TRAIN_HEAD), calls: 2, wants: [] },
 })) test(what, () => {
-  const on = world();
+  const on = world({ tasks });
   change(on);
   const { error, before, asked } = ran(on, command);
   assert.equal(error?.code ?? null, ends, error?.message);
