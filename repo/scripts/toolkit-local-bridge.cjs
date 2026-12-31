@@ -3344,7 +3344,9 @@ class LocalBridgeRun {
     const copy = this.#sessionCopy(args);
     if (!copy) return false;
     const { root } = copy;
-    const managedCheckout = new HubFolder(args.hub || defaultHubPath()).recordedCheckout();
+    const hubPath = args.hub || defaultHubPath();
+    const hub = new HubFolder(hubPath);
+    const managedCheckout = hub.stands() === HUB.WHOLE ? normalizedState(readJsonIfExists(path.join(hubPath, 'state.json'))).repo_path : hub.recordedCheckout();
     if (managedCheckout && this.#isInstalledCopy(root, managedCheckout)) return false;
     const newer = newerWorkspaceToolkit(root);
     // A cloud session always runs a synced copy and has no checkout to maintain; it hears about

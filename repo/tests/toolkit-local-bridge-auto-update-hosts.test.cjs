@@ -113,7 +113,7 @@ const LOGGED_CHECKS = `'use strict';
 const children = require('node:child_process');
 const { spawnSync } = children;
 children.spawnSync = (program, args, options) => {
-  if (Array.isArray(args) && (args[0] === '--test' || /validate-toolkit\\.cjs$/.test(args[0]))) {
+  if (Array.isArray(args) && args.some((arg) => arg === '--test' || /validate-toolkit\\.cjs$/.test(arg))) {
     require('node:fs').appendFileSync(process.env.TEST_CHECKS_LOG, JSON.stringify([...args, options.timeout]) + '\\n');
   }
   return spawnSync(program, args, options);

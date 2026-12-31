@@ -18,7 +18,8 @@ const DEFAULT_REMOTE = 'https://github.com/weijunswj/ai-agent-toolkit';
 for (const app of ['codex', 'hand']) {
   test(`after a cut-off start, ${app === 'codex' ? 'a Codex session start' : 'an update by hand'} puts the hub folder back and updates`, (t) => {
     const box = new CutOffSandbox(t, app);
-    box.start();
+    if (app === 'codex') box.cutInTheCheck();
+    else box.start();
     const others = box.leaveOthersFolders();
     for (const cut of app === 'codex' ? ['hub-aside', 'hub-copy'] : ['hub-aside']) {
       box.behind();

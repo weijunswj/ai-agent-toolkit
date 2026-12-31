@@ -10,6 +10,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const test = require('node:test');
+const { accountCopy, env, repoRoot, script } = require('./support/toolkit-auto-update-fixture.cjs');
 const { loadWithCommands } = require('./support/toolkit-fetch-race-fixture.cjs');
 const { BRIDGE_VERSION, runRepoValidation } = require('../scripts/toolkit-local-bridge.cjs');
 const { ToolkitFolderPart } = require('../scripts/toolkit-remove-parts.cjs');
@@ -168,6 +169,18 @@ for (const [input, record, main] of [
   assert.ok(asked.includes('ls-remote'), 'the remote is asked');
 });
 
+const bridge = (at, flags, pluginRoot) => spawnSync(process.execPath, [script, '--hub', at.hub, ...flags], { cwd: at.root, encoding: 'utf8', timeout: 120000, env: env(path.join(at.root, 'home'), { CLAUDE_PLUGIN_ROOT: pluginRoot }) });
+
+test('with a damaged hub folder and no whole one, the Claude app\'s copy leaves the new record to the Toolkit folder\'s own script', (t) => {
+  const at = control(t);
+  at.put('current', { 'state.json': half(state('current')) });
+  for (const part of ['.git/HEAD', 'skills/a/SKILL.md']) at.write(`source/ai-agent-toolkit/${part}`, '');
+  at.write('source/ai-agent-toolkit/repo/scripts/toolkit-local-bridge.cjs', "console.log(`its own script runs for ${process.env.TOOLKIT_BRIDGE_HANDOFF_FROM ? 'the app' : 'nobody'}`);");
+  const run = bridge(at, ['--hook', '--sync-enabled', '--write', '--sync-source', 'claude-plugin'], accountCopy(path.join(at.root, 'home')));
+  assert.match(run.stdout, /^its own script runs for the app$/m, run.stdout + run.stderr);
+  assert.equal(fs.readFileSync(path.join(at.hub, 'state.json'), 'utf8'), half(state('current')));
+});
+
 // The real bridge beside a hub folder that is gone and a whole one set aside. Right: these runs change nothing there.
 for (const [input, flags, right, prepare = () => {}, status = 0] of [
   ['a look at how things stand', ['--audit'], /hub/i],
@@ -179,10 +192,7 @@ for (const [input, flags, right, prepare = () => {}, status = 0] of [
   at.put(OLD);
   prepare(at);
   const before = at.names();
-  const home = path.join(at.root, 'home');
-  const run = spawnSync(process.execPath, [path.join(__dirname, '..', 'scripts', 'toolkit-local-bridge.cjs'), '--hub', at.hub, ...flags], { cwd: at.root, encoding: 'utf8', timeout: 120000,
-    env: { ...process.env, HOME: home, USERPROFILE: home, LOCALAPPDATA: path.join(home, 'local'), CLAUDE_CONFIG_DIR: path.join(home, '.claude'), CODEX_HOME: path.join(home, '.codex'), AI_AGENT_TOOLKIT_CONTROL_ROOT: path.join(home, 'control'),
-      CLAUDE_CODE_REMOTE: '', TOOLKIT_BRIDGE_HANDOFF_FROM: '', CLAUDE_PLUGIN_ROOT: path.resolve(__dirname, '..', '..') } });
+  const run = bridge(at, flags, repoRoot);
   assert.equal(run.status, status, run.stdout + run.stderr);
   assert.match(run.stdout + run.stderr, right);
   assert.doesNotMatch(run.stdout, /put back|A new one was made/);

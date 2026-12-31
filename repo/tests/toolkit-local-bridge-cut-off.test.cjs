@@ -14,7 +14,7 @@ const UNREAD_RECORD = /^Toolkit: the record of the last update check could not b
 
 test('a start that is cut off while it writes its last-check record does not stop the next one from updating', (t) => {
   const box = new CutOffSandbox(t, 'claude');
-  box.start();
+  box.cutInTheCheck();
   const recordFile = path.join(box.control, 'remote-check.json');
 
   // Seen for the first time on 28 Dec 2026, in a sandbox: every later start stopped at the half-written record.

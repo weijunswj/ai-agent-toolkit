@@ -6,7 +6,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
-const { env, git, hook, installToolkit, readJson, recordCheckout, sharedManagedCheckout, tmpRoot, writeJson } = require('./toolkit-auto-update-fixture.cjs');
+const { env, git, hook, installToolkit, readJson, recordCheckout, sharedManagedCheckout, tmpRoot, validations, writeJson } = require('./toolkit-auto-update-fixture.cjs');
 const { cutAt } = require('./cut-bridge-start.cjs');
 
 const PUT_BACK = /^Toolkit: Toolkit's update record was missing or damaged, as when a session start is cut off\. The last whole copy was put back, and this run goes on from it\.$/m;
@@ -48,13 +48,26 @@ class CutOffSandbox {
 
   get state() { return readJson(path.join(this.hub, 'state.json')); }
 
-  updates(run, what) {
+  updates(run, what, status = 'updated') {
     const said = `${what}: ${run.stdout}${run.stderr}`;
     assert.equal(run.status, 0, said);
     assert.doesNotMatch(run.stdout + run.stderr, STUCK, said);
     assert.equal(git(this.managed, ['rev-parse', 'HEAD']), this.upstream, said);
-    assert.equal(this.state.last_repo_update_status, 'updated', said);
+    assert.equal(this.state.last_repo_update_status, status, said);
+    assert.equal(this.state.last_repo_update_to_commit, this.upstream, said);
     assert.equal(this.state.update_report_retention_days, RETENTION, `${what}: the recorded settings are kept`);
+  }
+
+  // Ended by the host in the middle of the checks: the next start finds the folder moved and unproven, checks it in
+  // full and records it.
+  cutInTheCheck() {
+    const log = path.join(this.root, 'checks.log');
+    this.behind();
+    this.cut('check');
+    assert.equal(git(this.managed, ['rev-parse', 'HEAD']), this.upstream, 'the folder had moved');
+    assert.notEqual(this.state.last_repo_update_to_commit, this.upstream, 'and nothing said so');
+    this.updates(this.start({ TOOLKIT_TEST_VALIDATION_LOG: log }), 'check', 'up-to-date');
+    assert.equal(validations(log), 1, 'the checks ran again');
   }
 
   // Folders beside the hub that look like an old one of Toolkit's and are not: they are newer by their name.

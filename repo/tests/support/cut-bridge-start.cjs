@@ -4,6 +4,7 @@
 // stopped hook or a power cut ends a real start. TEST_CUT_AT names the write; without it nothing changes.
 // The bridge itself is not changed and does not know.
 
+const children = require('node:child_process');
 const fs = require('node:fs');
 const path = require('node:path');
 
@@ -43,6 +44,11 @@ const CUTS = {
     if (!setAside(file)) return rmSync(file, options);
     rmSync(path.join(file, 'manifest.json'));
     return end();
+  }; },
+  // The host's own limit for a session start comes while the checks run: the folder has moved, nothing is recorded yet.
+  check: () => { const { spawnSync } = children; children.spawnSync = (program, args, options) => {
+    if (Array.isArray(args) && args.some((arg) => /validate-toolkit\.cjs$/.test(arg))) end();
+    return spawnSync(program, args, options);
   }; },
   // A start that puts things right is itself ended: a damaged hub folder is set aside, the whole one not yet back.
   'put-back': () => { fs.renameSync = (from, to) => { renameSync(from, to); if (name(from) === 'current' || (setAside(from) && name(to) === 'current')) end(); }; },
