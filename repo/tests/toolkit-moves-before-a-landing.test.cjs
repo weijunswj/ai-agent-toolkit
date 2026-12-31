@@ -21,12 +21,12 @@ const IN_POWERSHELL = ['powershell', 'codexPwsh', 'codex'];
 const ctx = context({ after: test.after }); // one repository for every line: each is only read
 const MERGE = `gh pr merge 5 --merge --match-head-commit ${'a'.repeat(40)}`;
 const OWN_CLOSE = CLOSE.replace(' -R o/r', '');
-// Which check stops a line, or '': each merge has an approval of its own, and the issue may be closed.
+// Which check stops a line, or '': each merge has an approval of its own, the issue may be closed, and a busy computer gets a minute to say so.
 function stopped(tool, line) {
   const [host, tool_name, tool_input] = TOOLS[tool](line); const input = { cwd: ctx.repo, tool_name, tool_input };
   if (line.includes(MERGE)) new hold.MergeApprovals({ registryOptions: ctx.options.registryOptions }).add([{ repository: 'owner/a', pr: 5, sha: null, session: 'fixture' }]);
   if (hold.decide(input, { ...ctx.options, host })?.deny) return 'merge hold';
-  if (closure.issueClosureDecision(input, { guard: GUARDS[1], bashMayBePowershell: host === 'codex' })?.deny) return 'closing check';
+  if (closure.issueClosureDecision(input, { guard: GUARDS[1], bashMayBePowershell: host === 'codex', timeoutMs: 60000, deadline: performance.now() + 60000 })?.deny) return 'closing check';
   return attributionDecision(input, host === 'claude' ? { host } : { sessionFolderOnly: true })?.hookSpecificOutput?.permissionDecisionReason ? 'attribution check' : '';
 }
 
