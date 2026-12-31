@@ -63,6 +63,8 @@ class SideTranscripts {
   }
 }
 
+// The session that sent a message. The app may write the sender as a pipe address with the session beside it.
+const senderOf = origin => String(origin.fromSession || origin.from || '');
 // The side session's turns that ended after `sinceMs` and by `endedAt`, read from the end of its own
 // transcript: each one's start and what started it (a message, and which session sent it; a
 // background-task wake; its brief or another prompt), when its own last row was written (`lastAt`), its tool calls, how many of them wrote something
@@ -91,7 +93,7 @@ function sideTurns(file, cliId, sinceMs, endedAt) {
   let starts = 0;
   const running = new Map();
   const heard = [];
-  const hears = (origin, row) => heard.push({ by: String(origin.from || ''), at: Date.parse(row.timestamp), sentAt: Number.isFinite(row.sentAtMs) ? row.sentAtMs : null });
+  const hears = (origin, row) => heard.push({ by: senderOf(origin), at: Date.parse(row.timestamp), sentAt: Number.isFinite(row.sentAtMs) ? row.sentAtMs : null });
   // The app's notice that a background job ended names the call that started it.
   const ended = text => [...String(text ?? '').matchAll(/<tool-use-id>([^<]+)<\/tool-use-id>/g)].map(match => match[1]);
   const own = row => row.type === 'assistant' || (row.type === 'user' && Array.isArray(row.message?.content) && row.message.content.some(part => part?.type === 'tool_result'));
@@ -102,7 +104,7 @@ function sideTurns(file, cliId, sinceMs, endedAt) {
       if (kind === 'peer') hears(row.origin, row);
       if (kind === 'task-notification') for (const id of ended(typeof content === 'string' ? content : toolText(content))) running.delete(id);
       turn = { from: kind === 'peer' ? 'message' : kind === 'task-notification' ? 'task' : starts === 0 && tail.complete ? 'brief' : 'other',
-        by: kind === 'peer' ? String(row.origin.from || '') : null, tools: 0, writes: 0, sends: 0, delivers: 0, waits: new Set(), open: new Set(), asks: false, lastAt: Date.parse(row.timestamp), text: '' };
+        by: kind === 'peer' ? senderOf(row.origin) : null, tools: 0, writes: 0, sends: 0, delivers: 0, waits: new Set(), open: new Set(), asks: false, lastAt: Date.parse(row.timestamp), text: '' };
       turns.push(turn);
       starts += 1;
       continue;

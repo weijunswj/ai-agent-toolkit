@@ -34,6 +34,8 @@ const runs = (...calls) => t => says(chat(t, turn(30, 'It runs.', { calls: [PUSH
 const ended = (id, ago) => ({ type: 'user', sessionId: builderCli(1), timestamp: iso(NOW - ago * MINUTE), origin: { kind: 'task-notification' }, message: { role: 'user', content: `<task-notification>\n<tool-use-id>${id}</tool-use-id>\n</task-notification>` } });
 const FILLER = Array.from({ length: 1100 }, (_, index) => ({ type: 'system', sessionId: builderCli(1), timestamp: iso(NOW - 130 * MINUTE + index), content: 'x'.repeat(1000) }));
 
+// The same rows as the app writes them for some messages: 407 of those read in the 30 days to 31 Dec 2026 named the sender so.
+const byPipe = rows => rows.map(row => (row.origin?.kind === 'peer' ? { ...row, origin: { ...row.origin, from: 'uds:\\\\.\\pipe\\fixture-msg-1', fromSession: row.origin.from } } : row));
 const BREAK = {
   'a text is no return in plain lines (plainReturn null)': {
     'plain: words follow the commit on its line': [closes(lines(`head: ${READY_HEAD} (main merged in)`)), READY],
@@ -63,6 +65,8 @@ const BREAK = {
     'plain: another chat\'s message is not this one\'s order': [after(turn(45, 'Parked.', { calls: [], sent: 50 }).map(row => (row.origin ? { ...row, origin: { ...row.origin, from: CHILD(9) } } : row)), { sent: [[50, ORDER]] }), 'at work'],
     'behind it: a second order after the one it read': [after(turn(40, 'All of them.', { calls: [LOOK], sent: 55 }), { sent: [[55, QUESTION], [10, ORDER]] }), 'at work'],
     'a second one: read in the middle of a turn, the next still unread': [after([...turn(40, 'All of them.', { from: 'task', calls: [LOOK] }), midTurn(45)], { sent: [[55, QUESTION], [10, ORDER]] }), 'at work'],
+    'its sender stands as a pipe address, with the session beside it': [after(byPipe(turn(50, 'All of them.', { calls: [LOOK], sent: 61 })), { sent: [[61, QUESTION]] }), READY],
+    'an order by pipe address, read after the hand-over': [after(byPipe(turn(45, 'The tests run.', { calls: [LOOK, TESTS], sent: 60 })), { sent: [[60, ORDER]] }), 'at work'],
     'its time of sending is a little before this chat\'s own row': [after(turn(50, 'All of them.', { calls: [LOOK], sent: 61.05 }), { sent: [[61, QUESTION]] }), READY],
   },
   'an order from before the rows read is left out (whereStands from)': {
