@@ -484,16 +484,23 @@ function packChanges(body) {
   return out;
 }
 
-// A review by another account that failed `pull` and that nothing answered (owner-ask.cjs failedByOther), as { why }, or { unread }
-// where nobody could read whether its author can write here: an outsider's never holds the landing, so find only names it.
+// Whether another account's review failed `pull` and nothing answered it (owner-ask.cjs failedByOther): { why } for yes, {} for no, { unread } where
+// nobody could tell, with the ways on. A read that fails here is said by this answer alone, so it decides nothing else (failedRead).
 function failedReview(pull, facts, account) {
-  return unreadAsSkip(() => ({ why: failedByOther(facts.comments(pull.number), pull.head.sha, account, (one, later) => facts.older(one, later)) }), unread => ({ unread }));
+  const { failedRead } = facts, { sha } = pull.head, short = sha.slice(0, 7);
+  let unread = null;
+  const older = (one, other) => { const answer = facts.older(one, other); if (answer === 'unknown') unread = `whether a later review answers the failed one of ${short} could not be read (which of ${one.slice(0, 7)} and ${other.slice(0, 7)} is older). Run it again.`; return answer; };
+  try {
+    const why = unreadAsSkip(() => failedByOther(facts.comments(pull.number), sha, account, older), message => (unread = message.replace(/^W/, 'w')));
+    return !why ? {} : unread ? { unread: `${unread} A PASS of ${short} by ${account.login}, written after the failed review, answers it as well` } : { why };
+  } finally { facts.failedRead = failedRead; }
 }
 
 // Why the pull request cannot board (`skip`; `alone` when it never will, because it lands by itself whatever
 // else is ready; `unread` when this computer could not read what decides it; `failed` where another account's failed review
-// decides it), or a manifest member.
-function judge(pull, facts, { required, producers, branch, held, tiers, registry, account, kinds }) {
+// decides it), or a manifest member; either with `untold` where nobody could tell whether one failed it (failedReview).
+function judge(pull, facts, survey) {
+  const { branch, held, account, kinds } = survey;
   const head = pull.head && pull.head.sha;
   if (pull.draft) return { skip: 'a draft' };
   // A dependency update lands only by its own workflow (Dependabot patch and minor, where the programme
@@ -507,11 +514,16 @@ function judge(pull, facts, { required, producers, branch, held, tiers, registry
   if (held.has(pull.number)) return { skip: 'already on an open train' };
   // Only the signed-in account's comments: a teammate's verdict never readies our pull request.
   const comments = account.ownComments(facts.comments(pull.number));
-  const verdict = verdictFor(comments, head);
   // Under an always-ask list the list's own rule says so, and the owner may still say yes. The list is read only for one that
-  // was failed: the merge hold judges every open pull request, and no other needs that read to answer.
-  const { why: other } = failedReview(pull, facts, account);
-  if (other && !kinds.listed) return { skip: other, failed: true };
+  // was failed, or may have been: the merge hold judges every open pull request, and no other needs that read to answer.
+  const { why, unread: untold } = failedReview(pull, facts, account), counts = (why || untold) && !kinds.listed;
+  if (why && counts) return { skip: why, failed: true };
+  return { ...reviewed(pull, facts, survey, comments), ...(counts ? { untold } : {}) };
+}
+
+// The rest of judge, for one that nobody else's review decides. `comments` are the signed-in account's.
+function reviewed(pull, facts, { required, producers, tiers, registry }, comments) {
+  const { sha: head } = pull.head, verdict = verdictFor(comments, head);
   if (verdict && verdict.verdict !== 'PASS' && !verdict.carry) return { skip: `its newest verdict for ${head.slice(0, 12)} is FAIL` };
   // The round cap (review-cap.cjs): the verdict's counts and findings block decide a fix owed, rows owed
   // or a landing, the same rule the sweep's boarding read applies.
@@ -983,7 +995,7 @@ class LandingSurvey {
       main: () => (this.#main ??= facts.mainChecks(this.branch)), failed: head => this.#listedFailed(head) });
   }
 
-  // { member } for a pull request ready to land, else { skip, alone } (judge), or { skip, holds, unread } (#failedWork).
+  // { member } for a pull request ready to land, else { skip, alone, untold } (judge), or { skip, holds, unread } (#judge).
   judged(pull) {
     if (!this.#judged.has(pull.number)) {
       const before = this.facts.failedRead, judged = this.#judge(pull);
@@ -993,22 +1005,22 @@ class LandingSurvey {
     return this.#judged.get(pull.number);
   }
 
+  // A certain failure is asked first, and "nobody could tell" last: one that is not ready for another reason keeps that reason.
   #judge(pull) {
-    const judged = unreadAsSkip(() => judge(pull, this.facts, this), why => ({ unread: true, skip: why }));
+    const { untold, ...judged } = unreadAsSkip(() => judge(pull, this.facts, this), why => ({ unread: true, skip: why }));
     if (judged.failed) return { ...judged, skip: `${judged.skip}, so get that answered first`, holds: true };
-    const holds = judged.member && !this.kinds.listed ? this.#failedWork(pull) : null;
-    return holds ? { ...holds, holds: true } : judged.member ? withAgentUat(judged.member, String(pull.body || '')) : judged;
+    const holds = judged.member && !this.kinds.listed && this.#failedWork(pull), ready = judged.member ? withAgentUat(judged.member, String(pull.body || '')) : judged;
+    if (holds) return { ...holds, holds: true };
+    return !untold ? ready : ready.member ? { unread: true, skip: untold, holds: true } : { ...ready, untold };
   }
 
   // With no always-ask list (under one toolkit-train-owner.cjs asks): why `pull` lands neither alone nor on a train, as { skip }, or null: work
   // another account failed lands with it, or may, or this folder cannot say (`unread`). What lands is its own and that of each open one it holds,
   // and its own failed review is asked first (#judge). One beside it holds nothing back, its reviews read or not.
   #failedWork(pull) {
-    const { facts } = this, before = facts.failedRead;
-    const said = other => { try { return { why: readFor(other.number, () => failedReview(other, facts, this.account)).why }; } catch (error) { return { error }; } };
-    this.#failed ??= this.pulls.filter(({ body }) => !mergeTrainMembers(body)).map(other => ({ number: other.number, head: other.head.sha, ...said(other) })).filter(({ why, error }) => why || error);
-    // One whose reviews could not be read counts only where its work lands here, so that read decides nothing else (unread).
-    facts.failedRead = before;
+    const { facts } = this;
+    const said = other => { try { return readFor(other.number, () => failedReview(other, facts, this.account)); } catch (error) { return { error }; } };
+    this.#failed ??= this.pulls.filter(({ body }) => !mergeTrainMembers(body)).map(other => ({ number: other.number, head: other.head.sha, ...said(other) })).filter(({ why, unread, error }) => why || unread || error);
     const others = this.#failed.filter(({ number }) => number !== pull.number);
     if (!others.length) return null;
     let gone = [], found = others, fault = null;
@@ -1020,9 +1032,9 @@ class LandingSurvey {
       if (!(error instanceof Unread)) throw error;
       fault = error.message;
     }
-    const each = (all, say) => all.map(one => `${say(one)}, and on #${one.number} ${one.why || `the reviews could not be read (${one.error.message})`}`), comes = found.filter(({ how }) => ['held', 'above', 'maybe'].includes(how));
-    const known = each(comes.filter(({ why }) => why), ({ number, how, file }) => (how === 'maybe' ? `work of #${number} may land with it (both change ${shown(file)})` : `work of #${number} would land with it (they share commits)`));
-    if (known.length) return { skip: `${known.join('; ')}, so get that answered first` };
+    const each = (all, say) => all.map(one => `${say(one)}, and on #${one.number} ${one.why || one.unread || `the reviews could not be read (${one.error.message})`}`), comes = found.filter(({ how }) => ['held', 'above', 'maybe'].includes(how));
+    const [known, untold] = ['why', 'unread'].map(answer => each(comes.filter(one => one[answer]), ({ number, how, file }) => (how === 'maybe' ? `work of #${number} may land with it (both change ${shown(file)})` : `work of #${number} would land with it (they share commits)`)));
+    if (known.length || untold.length) return known.length ? { skip: `${known.join('; ')}, so get that answered first` } : { unread: true, skip: untold.join('; ') };
     for (const { error } of comes) throw Object.assign(error, { brings: true });
     return found.length ? { unread: true, skip: `${each(found, ({ number }) => `whether work of #${number} would land with it ${fault ? `could not be read (${fault})` : 'is not known in this folder'}`).join('; ')}. ${fault ? 'Retry it' : `Run git fetch origin ${[...gone, ...found.map(({ number }) => `pull/${number}/head`)].join(' ')}, then retry`}` } : null;
   }
@@ -1037,7 +1049,7 @@ class LandingSurvey {
   // may well be ready. The failure it prevents: a lone landing let through because a ready pull request read
   // as "not ready" when GitHub was down or slow. Failures are kept for the whole survey, since an unanswered
   // read two pull requests share is asked only once.
-  unread(outcome) { return outcome.unread ? outcome.skip : outcome.skip && !outcome.holds ? this.facts.failedRead || null : null; }
+  unread(outcome) { return outcome.skip ? (outcome.unread ? outcome.skip : this.facts.failedRead || null) : null; }
 
   // The open train that carries pull request `number`, or null. With the login unknown every train counts.
   carrier(number) {
@@ -1176,9 +1188,7 @@ function find(cwd, options, maxMembers) {
   const empty = survey.kinds.emptyEntries();
   const notes = empty === null ? ['whether each always-ask entry still covers a file could not be read here: run git fetch origin, then find again'] : empty.map(words => `"${words}" on the always-ask list covers no file on the default branch any more, so only its words still ask: propose the list again with its paths corrected`);
   const mixed = survey.mixedTrains();
-  const untold = survey.kinds.listed ? [] : ready.map(({ pr }) => [pr, failedReview(survey.pulls.find(pull => pull.number === pr), survey.facts, survey.account).unread])
-    .filter(([, unread]) => unread).map(([pr, unread]) => `another account failed #${pr}, which reads ready all the same: ${unread}`);
-  if (mixed.length || untold.length) answer.next = [...answer.next, ...mixed, ...untold];
+  if (mixed.length) answer.next = [...answer.next, ...mixed];
   return { ...answer, ...(asks.length ? { asks } : {}), ...(notes.length ? { list_notes: notes } : {}) };
 }
 function planned(cwd, options, { repository, survey, ready }) {

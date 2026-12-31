@@ -90,7 +90,7 @@ test('find: a teammate\'s ready pull request is left alone, with or without Tool
 
 // The failure this prevents: a failed review of the very head that would land, said by no command. Red before: with no
 // always-ask list every one of the held ones was ready. Each place that takes a failed review as answered, or as nobody's, has
-// inputs that must still hold: a plain one, a second behind an answered one, one of an older commit, and one behind an author nobody could read. That author's own is named, and holds nothing.
+// inputs that must still hold: a plain one, a second behind an answered one, one of an older commit, and one behind an author nobody could read. Where nobody could tell, it is not ready either, and says so.
 // With a list it is named as one that asks: toolkit-landing-kinds.test.cjs.
 test('find: ours that a teammate failed is not ready until a later review answers it', t => {
   const f = fixture(t);
@@ -118,8 +118,8 @@ test('find: ours that a teammate failed is not ready until a later review answer
   const facts = { main_head: f.main, permissions: { 'may-write': 'write', 'may-read': 'read' }, api: { [`repos/example/repo/compare/${OLD}...${sha(6)}`]: { status: 'ahead' } } };
   const { result } = find(f, live(f, { ready, files: { 8: ['notes.md'] }, more: facts }));
   for (const [number, by] of [[2, MATE], [3, 'teammate-3'], [4, 'may-write'], [6, MATE], [7, MATE], [8, MATE], [9, MATE]]) assert.equal(reason(result, number), `#${number}: ${by} failed it at ${sha(number).slice(0, 7)}, and no later review answers that, so get that answered first`);
-  assert.deepEqual(result.ready, ['#1', '#5', '#11', '#12', '#13', '#14']);
-  assert.deepEqual(result.next.filter(line => /could not be read/.test(line)).map(line => /^another account failed (#\d+), which reads ready all the same: Whether the author of /.exec(line)?.[1]), ['#5']);
+  assert.deepEqual(result.ready, ['#1', '#11', '#12', '#13', '#14']);
+  assert.match(reason(result, 5), new RegExp(`^#5: whether the author of .* could not be read .* Run it again.* A PASS of ${sha(5).slice(0, 7)} by ${ME}, written after the failed review, answers it as well$`));
 });
 
 test('find: our pull request whose only PASS a teammate wrote is not ready; an Ejected line from a teammate never closes our train', t => {

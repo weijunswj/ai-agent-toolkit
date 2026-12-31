@@ -88,16 +88,25 @@ test('one that a teammate failed after our PASS does not land until that is answ
       assert.doesNotMatch(answer, /failed it/, `${what}, ${who}`);
     }
   }
-  // Whether its author can write here could not be read, and another one waits for its review: it says to retry.
-  assert.match(merge({ waiting: [4] }, [outsider], DOWN), /^whether #2 may land alone could not be read .*HTTP 502.*Retry it;/);
+  // Whether its author can write here could not be read: nobody can tell, so it is refused with both ways on, whatever else is open. Red before: with
+  // nothing else open, or beside one that a teammate failed, it went through with no word.
+  const failed4 = said('FAIL', 1, 'teammate', heads[4]), outsider4 = said('FAIL', 1, 'teammate', heads[4], 'NONE'), four = (...comments) => value => { value.comments[4].push(...comments); };
+  const REFUSED = { status: 1, stderr: 'gh: Must have push access to view collaborator permission. (HTTP 403)' }, passed = { ...said('PASS', 2, 'example-builder'), author_association: 'OWNER' };
+  const UNTOLD = new RegExp(`^#2 does not land now: whether the author of .* can write to this repository could not be read \\(GitHub answered (502|403)\\).* Run it again.* A PASS of ${heads[2].slice(0, 7)} by example-builder, written after the failed review, answers it as well\\. An approval`);
+  for (const [what, state, change] of [['nothing else is open', {}], ['another waits for its review', { waiting: [4] }], ['another was failed', { ready: [2, 4] }, four(failed4)], ['our own review failed it too', {}, value => { value.comments[2].push({ ...said('FAIL', 2, 'example-builder'), author_association: 'OWNER' }); }], ['another was failed, its author not read either', { ready: [2, 4] }, four(outsider4)]]) {
+    for (const right of [DOWN, REFUSED]) assert.match(merge(state, [outsider], right, change) || 'the merge went through', UNTOLD, what);
+    if (!/our own/.test(what)) assert.equal(merge(state, [outsider, passed], DOWN, what.endsWith('either') ? four(failed4) : change), null, `${what}: our later PASS answers it, its author still not read`);
+  }
+  // That read decides nothing for one that could never board: red with the note of it left standing.
+  assert.equal(merge({ ready: [2, 4] }, [], DOWN, value => { four(outsider4)(value); value.pulls.find(pull => pull.number === 4).draft = true; }), null, 'a draft beside it, its author not read');
+  assert.equal(merge({ ready: [2, 4] }, [], DOWN, four(outsider4, { ...said('FAIL', 2, 'example-builder', heads[4]), author_association: 'OWNER' })), null, 'one we failed too beside it, its author not read');
   assert.equal(merge({ ready: [2, 4] }, [fail], undefined, value => { value.pulls.find(pull => pull.number === 2).draft = true; }), null, 'a draft is not ready, whoever failed it');
   // Beside one that a teammate failed, #2 has nothing to wait for: that one boards no train, and find names #2 alone too.
   assert.equal(merge({ ready: [2, 4] }, [], undefined, value => { value.comments[4].push(said('FAIL', 1, 'teammate', heads[4])); }), null, 'the other one failed');
   // It still waits where that one counts as ready after all, or something else is in the way.
   const beside = (state, comments, permission) => merge(state, [], permission, value => { value.comments[4].push(...comments); });
-  const failed4 = said('FAIL', 1, 'teammate', heads[4]), outsider4 = said('FAIL', 1, 'teammate', heads[4], 'NONE');
   for (const [name, expected, ...given] of [['the other one passed since', /^#4 is ready too/, { ready: [2, 4] }, [failed4, said('PASS', 2, 'teammate', heads[4])]], ['only an outsider failed it', /^#4 is ready too/, { ready: [2, 4] }, [outsider4]],
-    ['who failed it could not be read', /^#4 is ready too/, { ready: [2, 4] }, [outsider4], DOWN], ['a third one is ready', /^#6 is ready too/, { ready: [2, 4, 6] }, [failed4]], ['a train is open as well', /^train #50 is open/, { ready: [2, 4], trains: [FRONT] }, [failed4]]]) assert.match(beside(...given) || 'the merge went through', expected, name);
+    ['who failed it could not be read', /^whether #2 may land alone could not be read \(whether #4 is ready too is not known: whether the author of .* answers it as well\), so this merge is refused\.$/, { ready: [2, 4] }, [outsider4], DOWN], ['a third one is ready', /^#6 is ready too/, { ready: [2, 4, 6] }, [failed4]], ['a train is open as well', /^train #50 is open/, { ready: [2, 4], trains: [FRONT] }, [failed4]]]) assert.match(beside(...given) || 'the merge went through', expected, name);
 });
 
 // PR 2125 review M1. Red before: a member skipped as "already on an open train" read as not ready, so the

@@ -108,9 +108,10 @@ class LoneLanding {
     return `#${number} is aboard open train #${train.pr}, so it lands with that train, not alone. Land the train, or take #${number} off it first: run ${eject}, alone, and follow its next step.`;
   }
 
-  // Whether `pull` is ready (LandingSurvey.judged). Throws when that could not be read.
+  // Whether `pull` is ready (LandingSurvey.judged). Throws when that could not be read; held where nobody could tell whether another account failed it.
   #judged(pull) {
     const judged = this.#landing().judged(pull);
+    if (judged.untold) return { skip: judged.untold, holds: true };
     const unread = this.#landing().unread(judged);
     if (unread && !judged.holds) throw new Error(unread);
     return judged;
