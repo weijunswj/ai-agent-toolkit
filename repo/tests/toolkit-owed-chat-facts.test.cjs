@@ -8,7 +8,7 @@
 const assert = require('node:assert/strict');
 const test = require('node:test');
 
-const { CHILD, NOW, WAITED, iso, sectionOf } = require('./support/owed-check-fixture.cjs');
+const { CHILD, NOW, SESSION, WAITED, iso, sectionOf } = require('./support/owed-check-fixture.cjs');
 const { AT, HANDED, MINUTE, READY_HEAD, assertSays, chat, turn, waiterOf } = require('./support/chat-standing.cjs');
 
 // ---- row 450: one list of the chats that are archived now ----------------------------------------
@@ -73,4 +73,31 @@ test('(#1808 row 445): a block that lacks a line of its own, says one twice or g
     ['a line that goes on with its blockers', withLines('  owner: must choose the colour')],
     ['a line with no name', withLines('waits for the owner')],
   ]) assert.match(closing(t, text), RESULT, what);
+});
+
+// ---- row 444: a message in each form the app writes ----------------------------------------------
+
+// The builder's message to this chat, as the app wrote 6,336 of them in the 30 days to 31 Dec 2026.
+const PIPE = { from: 'uds:\\\\.\\pipe\\fixture-msg-1', fromSession: CHILD(1), msg_id: 'm1', verifiedLocal: true };
+const opened = (origin, content = 'Which row first?') => ({ type: 'user', isMeta: true, sentAtMs: NOW - 4 * MINUTE, origin: { kind: 'peer', name: 'Gate 1', ...origin }, message: { role: 'user', content } });
+const given = origin => ({ type: 'attachment', attachment: { type: 'queued_command', commandMode: 'prompt', prompt: 'Which row first?', origin: { kind: 'peer', name: 'Gate 1', ...origin } } });
+const FORMS = {
+  'a row that opened a turn': opened({ from: CHILD(1) }),
+  'under a pipe address': opened(PIPE),
+  'in the middle of a turn': given({ from: CHILD(1) }),
+  'in the middle of a turn, under a pipe address': given(PIPE),
+  'several joined in one row': opened({ from: CHILD(1), hostInjected: true, members: [{ body: 'Which row first?' }, { body: 'Row 2 is done.' }] }),
+};
+// What the turn end lists of the messages `rows` hold, with the builder's log quiet since this chat last wrote to it.
+function messagesOf(t, rows) {
+  const fx = chat(t, turn(30, 'Which row first?', { calls: [] }));
+  for (const [index, row] of rows.entries()) fx.rows.push({ sessionId: SESSION, uuid: `m-${index}`, timestamp: iso(NOW - (3 - index) * MINUTE), ...row });
+  return sectionOf(fx.writeTranscript().run(WAITED), 'Session messages not acted on');
+}
+
+test('red-first (#1808 row 444): a message of a chat is told in every form in which the app writes it, and a helper\'s report is none', t => {
+  for (const [form, row] of Object.entries(FORMS)) assert.match(messagesOf(t, [row]), new RegExp(`\\(1\\):\\n- Gate 1: session_id ${CHILD(1)}, its message at 2026-11-23T11:57Z\\n`), form);
+  assert.match(messagesOf(t, Object.values(FORMS)), /^Session messages not acted on \(5\)/, 'each on its own');
+  const report = { from: 'a1b2c3', senderTaskId: 'a1b2c3', handback: true };
+  assert.equal(messagesOf(t, [given(report), opened(report)]), '', 'a helper');
 });

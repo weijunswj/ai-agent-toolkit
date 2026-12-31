@@ -74,6 +74,17 @@ class SideTranscripts {
 
 // The session that sent a message. The app may write the sender as a pipe address with the session beside it.
 const senderOf = origin => String(origin.fromSession || origin.from || '');
+// The message of another chat that `row` holds, or null: { by, at, sentAt, text, bodies, helper }. The app writes it in the row that
+// opened a turn or, for one given in the middle of a turn, in a `queued_command` attachment; the sender by its session id, or by
+// the address of a pipe with that id beside it; and several that waited in one row, the words of each in `members` (`bodies`)
+// under the time of the first (#1808 row 444: of 6,336 in the 30 days to 31 Dec 2026, 1,052 came in the middle of a turn or by a pipe). One
+// read in the middle of a turn has no time of sending (`sentAt` null), and `helper` marks a report of this chat's own helper.
+function messageIn(row) {
+  const { origin, prompt } = row.attachment?.type === 'queued_command' ? row.attachment : { origin: row.origin, prompt: row.message?.content };
+  if (origin?.kind !== 'peer') return null;
+  const bodies = (origin.members ?? []).map(member => String(member?.body ?? '').trim());
+  return { by: senderOf(origin), at: Date.parse(row.timestamp), sentAt: Number.isFinite(row.sentAtMs) ? row.sentAtMs : null, text: toolText(prompt), bodies, helper: Boolean(origin.senderTaskId) };
+}
 // The side session's turns that ended after `sinceMs` and by `endedAt`, read from the end of its own
 // transcript: each one's start and what started it (a message, and which session sent it; a
 // background-task wake; its brief or another prompt), when its own last row was written (`lastAt`), its tool calls, how many of them wrote something
@@ -84,10 +95,8 @@ const senderOf = origin => String(origin.fromSession || origin.from || '');
 // (`running`), and whether the session is on a newer turn already, one its own finished job woke included, or
 // went on with the turn the app marked as ended (`newer`), when it was stopped, where nothing has woken it since
 // (`stopped`, else null), when its newest own row was written, whatever its turn (`movedAt`), the running jobs themselves
-// (`jobs`: { at, command }), the messages other chats sent that it has read (`heard`: { by, at, sentAt, bodies, job }, one for
-// each row in the order read; one read in the middle of a turn has no time of sending; the app gives several that waited in one
-// row, which holds the words of each, `bodies`, and the first one's time; `job`, whether one gives an assignment or a job; a
-// helper's report gives none), from when on what it read is known (`from`, -Infinity for all of it), and, where the part read
+// (`jobs`: { at, command }), the messages other chats sent that it has read (`heard`: messageIn's answers in the
+// order read, each with `job`, whether it gives an assignment or a job; a helper's report gives none), from when on what it read is known (`from`, -Infinity for all of it), and, where the part read
 // does not hold the start of its newest turn, `back(by)`, else null: it reads on to that start, so `heard` and `from` cover
 // that whole turn, and gives true, or false where the start is past TURN_BYTES, the time ran out (`by`, on
 // performance.now()'s clock) or the log cannot be read. A message sent in such a turn was called read before (#1808 row 412):
@@ -108,12 +117,9 @@ function sideTurns(file, cliId, sinceMs, endedAt) {
   let starts = 0;
   const running = new Map();
   const heard = [];
-  // Notes the message of another chat that `row` holds, if any: one that opened a turn, or one given in the middle of it.
   const hears = row => {
-    const { origin, prompt } = row.attachment?.type === 'queued_command' ? row.attachment : { origin: row.origin, prompt: row.message?.content };
-    if (origin?.kind !== 'peer') return;
-    const bodies = (origin.members ?? []).map(member => String(member?.body ?? '').trim());
-    heard.push({ by: senderOf(origin), at: Date.parse(row.timestamp), sentAt: Number.isFinite(row.sentAtMs) ? row.sentAtMs : null, bodies, job: !origin.senderTaskId && [toolText(prompt), ...bodies].some(givesJob) });
+    const message = messageIn(row);
+    if (message) heard.push({ ...message, job: !message.helper && [message.text, ...message.bodies].some(givesJob) });
   };
   // The app's notice that a background job ended names the call that started it.
   const ended = text => [...String(text ?? '').matchAll(/<tool-use-id>([^<]+)<\/tool-use-id>/g)].map(match => match[1]);
@@ -194,4 +200,4 @@ const onlyWaits = turn => turn.waits.size > 0 && turn.delivers === 0;
 // builder that pushed and then waits for CI did deliver something, so onlyWaits alone listed it.
 const pausedNow = read => read.running > 0 || read.newer;
 
-module.exports = Object.freeze({ SideTranscripts, TAIL_BYTES, UUID, interrupted, onlyAnswers, onlyWaits, pausedNow, sideTurns, toolText });
+module.exports = Object.freeze({ SideTranscripts, TAIL_BYTES, UUID, interrupted, messageIn, onlyAnswers, onlyWaits, pausedNow, sideTurns, toolText });

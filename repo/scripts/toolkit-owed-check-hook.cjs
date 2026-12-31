@@ -197,7 +197,7 @@ const { DEAD_REVIEW, GO_AHEAD, PARK, ParkedGates, archiveItems, reviewSteps } = 
 const { ChatMemory, RESTATED, TurnEnd, hashOf, refOf, waitable } = require('./toolkit-owed-turn-end.cjs');
 const { UnreadReads, heldWhy, unsavedWhy } = require('./toolkit-owed-unread.cjs');
 const { ArchivedChats, WorkingChats } = require('./toolkit-owed-working-chats.cjs');
-const { SideTranscripts, TAIL_BYTES, UUID, onlyAnswers, onlyWaits, pausedNow, sideTurns, toolText } = require('./toolkit-side-turns.cjs');
+const { SideTranscripts, TAIL_BYTES, UUID, messageIn, onlyAnswers, onlyWaits, pausedNow, sideTurns, toolText } = require('./toolkit-side-turns.cjs');
 const { addOwnerLines } = require('./toolkit-claude-hook-route.cjs');
 const sha = text => crypto.createHash('sha256').update(text).digest('hex');
 
@@ -310,9 +310,8 @@ function scanTranscript(file, sessionId, nowMs = Date.now(), { windowBytes = TRA
     const turn = out.turns.length;
     if (stopRow(row, passes)) out.stops[turn] = passes.size;
     if (row.type === 'attachment' && row.attachment?.type === 'hook_cancelled' && row.attachment.hookEvent === 'Stop' && row.attachment.timedOut === true && Number.isFinite(at)) out.kills.push({ turn, at, ms: Number(row.attachment.durationMs) || 0 });
-    if (row.type === 'user' && row.isMeta === true && row.origin?.kind === 'peer' && CLAUDE_SESSION.test(String(row.origin.from))) {
-      peers.push({ from: row.origin.from, at: Date.parse(row.timestamp), id: typeof row.uuid === 'string' && row.uuid ? row.uuid : sha(line).slice(0, 32), text: toolText(row.message?.content) });
-    }
+    const message = messageIn(row);
+    if (message && !message.helper && CLAUDE_SESSION.test(message.by)) peers.push({ from: message.by, at: message.at, id: typeof row.uuid === 'string' && row.uuid ? row.uuid : sha(line).slice(0, 32), text: message.text });
     const from = typeof row.requestSessionId === 'string' && row.requestSessionId !== sessionId ? row.requestSessionId : null;
     if (began && row.type === 'assistant') beganMs = Date.parse(row.timestamp);
     const content = row.message?.content;
