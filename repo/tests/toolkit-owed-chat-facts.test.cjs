@@ -6,10 +6,12 @@
 // and the fake GitHub. Times are minutes before now. Its break list is toolkit-owed-chat-facts-breaks.test.cjs.
 
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
 const test = require('node:test');
 
-const { CHILD, NOW, SESSION, WAITED, iso, sectionOf } = require('./support/owed-check-fixture.cjs');
-const { AT, DONE, HANDED, LOOK, MINUTE, ORDER, OTHER, PEER, READY_HEAD, UNREAD, assertSays, bindTo, chat, inOrder, judged, long, ownFolder, plain, queue, returned, rewrite, sentBy, stillClock, turn, waiterOf } = require('./support/chat-standing.cjs');
+const { CHILD, NOW, SELF, SESSION, WAITED, builderDoc, finished, iso, sectionOf } = require('./support/owed-check-fixture.cjs');
+const { AT, DONE, HANDED, LOOK, MINUTE, ORDER, OTHER, PEER, READY_HEAD, UNREAD, assertSays, bindTo, chat, inOrder, judged, long, ownFolder, plain, post, queue, recordReview, returned, rewrite, sentBy, stillClock, turn, waiterOf } = require('./support/chat-standing.cjs');
 
 // ---- row 450: one list of the chats that are archived now ----------------------------------------
 
@@ -45,6 +47,25 @@ test('(#1808 row 450): a chat archived a moment ago counts as archived before th
   back.appLags = true;
   back.unarchive(1, { hoursAgo: 2 / 60 }).writeTranscript();
   assertSays(back, { ready: AT(READY_HEAD) }, 'brought back two minutes ago');
+  const again = moved(chat(t, turn(5, HANDED)), 90, 5);
+  again.appLags = true;
+  again.desktop({}, [builderDoc(1, { isArchived: true, archiveSetAtMs: NOW - MINUTE, spawnedFrom: { sessionId: SELF, title: 'Gate 1' } })]);
+  assertSays(again, {}, 'the owner archived it a minute ago, after this chat brought it back');
+});
+
+test('(#1808 row 450): an archived chat is asked for nothing: not its finished checks, not a fix, not its archive', t => {
+  assertSays(moved(chat(t, turn(30, 'All pushed.')), 90), {}, 'its finished checks');
+  const failed = (...calls) => { const fx = chat(t, turn(120, HANDED)); post(fx, 'FAIL', 60); return sectionOf(moved(fx, ...calls).run(WAITED), 'Fixes owed, with the builder idle'); };
+  assert.equal(failed(90), '', 'its fix');
+  assert.match(failed(90, 80), /its builder Gate 1 /, 'brought back, it is');
+  const over = lags => {
+    const fx = chat(t, turn(120, HANDED));
+    fx.desktop({}, [builderDoc(1, finished({ sessionId: CHILD(1), spawnedFrom: { sessionId: SELF, title: 'Gate 1' } }))]);
+    fx.appLags = true;
+    return sectionOf((lags ? moved(fx, 2) : fx.writeTranscript()).run(WAITED), 'Finished side sessions, not archived');
+  };
+  assert.equal(over(true), '', 'its archive, two minutes ago');
+  assert.match(over(false), /Gate 1/, 'not archived, it is');
 });
 
 // ---- row 445: a return block with a line more ----------------------------------------------------
@@ -105,15 +126,17 @@ test('red-first (#1808 row 444): a message of a chat is told in every form in wh
 // ---- row 452: a commit not pushed -----------------------------------------------------------------
 
 const NEWER = /; it made a commit after its hand-over and has not pushed it, so newer work is only on its computer$/;
+const UNSURE = why => `; it may have made a commit after its hand-over, and whether GitHub holds it could not be told: ${why}`;
 const RESULTS = 'Session results not acted on';
-// What the turn end's results say behind the builder's turn, once it ran `command` after its hand-over; `failed` where the app
-// says that call failed.
-function behind(t, folder, command, { failed = false } = {}) {
+// What the results say behind the builder's turn, once it ran `command` after its hand-over, as the waiter tells them, or the turn
+// end (`end`); `failed` where the app says that call failed.
+function behind(t, folder, command, { failed = false, end = false } = {}) {
   const later = turn(30, 'One more thing.', { calls: [LOOK, { name: 'Bash', input: { command } }, { name: 'Edit', input: { file_path: 'x' } }] });
   if (failed) for (const row of later) if (row.message?.content?.[0]?.tool_use_id === 't30_1') row.message.content[0].is_error = true;
   const fx = chat(t, [...turn(120, HANDED), ...later]);
-  const line = sectionOf((folder ? bindTo(fx, folder) : fx).run(WAITED), RESULTS).split('\n')[1] ?? 'no result';
-  return line.replace(/^- Gate 1: session_id \S+, its turn ended at [^;]+/, '');
+  if (folder) bindTo(fx, folder);
+  const line = (end ? sectionOf(fx.run(WAITED), RESULTS).split('\n')[1]?.slice(2) : waiterOf(fx).read().items.find(item => item.section === 'result')?.text) ?? 'no result';
+  return line.replace(/^Gate 1: session_id \S+, its turn ended at [^;]+/, '');
 }
 
 test('red-first (#1808 row 452): what a builder ran makes no commit of its own that GitHub lacks: a trial, another repository, a fast-forward, a failure, words in a text', t => {
@@ -136,16 +159,29 @@ test('(#1808 row 452): the build\'s own commit on its own branch that GitHub doe
   folder.commit(35);
   for (const command of ['git commit -am "Close the missed input"', 'git push origin feat/build-9; git commit --amend --no-edit', 'node save.cjs && git merge origin/main'])
     assert.match(behind(t, folder, command), NEWER, command);
-  assert.match(behind(t, folder, 'git commit -am x && git push origin feat/build-9', { failed: true }), NEWER, 'the push behind it failed');
-  assert.equal(behind(t, null, 'git commit -am x'), '; it may have made a commit after its hand-over, and whether GitHub holds it could not be read from its folder', 'no folder of it is known');
+  assert.match(behind(t, folder, 'git commit -am x && git push origin feat/build-9', { failed: true, end: true }), NEWER, 'the push behind it failed');
+  assert.equal(behind(t, null, 'git commit -am x'), UNSURE('its folder is not known here'), 'no folder of it is known');
   folder.git('switch', '--quiet', '-c', 'trial/merge');
-  assert.equal(behind(t, folder, 'git commit -am x'), '', 'its folder is on a branch GitHub never had');
+  assert.match(behind(t, folder, 'git commit -am x'), NEWER, 'a real commit on a branch GitHub never had');
   folder.git('switch', '--quiet', '--detach');
-  assert.equal(behind(t, folder, 'git commit -am x'), '', 'its folder is on no branch');
+  assert.equal(behind(t, folder, 'git commit -am x'), UNSURE('its folder is on no branch now'), 'its folder is on no branch');
   stillClock(t);
   const before = ownFolder(t);
   before.commit(150);
   assert.equal(behind(t, before, 'git commit -am x', { failed: true }), '', 'its unsaved commit is older than its hand-over');
+});
+
+test('red-first (#1808 row 452, PR 2510 M2): a commit that no branch of `origin` holds is told, whatever its branch is called there', t => {
+  stillClock(t);
+  for (const [what, change] of [
+    ['saved under another name', folder => folder.git('branch', '--quiet', '-m', 'claude/priceless-name-1234')],
+    ['its branch on GitHub was deleted after a merge', folder => folder.git('update-ref', '-d', 'refs/remotes/origin/feat/build-9')],
+  ]) {
+    const folder = ownFolder(t);
+    change(folder);
+    folder.commit(35);
+    assert.match(behind(t, folder, 'git commit -am "Close the missed input"'), NEWER, what);
+  }
 });
 
 // ---- row 453: a hand-over in plain lines ----------------------------------------------------------
@@ -174,6 +210,8 @@ test('red-first (#1808 row 455): a look back that ran out of time says so, and o
   const busy = chat(t, rows, { sent: [[150, ORDER]], checks: 2 });
   performance.now = () => { at += 6000; return at; };
   assert.match(told(busy), /handed over, but whether it has read your messages could not be told, as this computer ran out of time while it read its log: read its chat, or wait for the next look$/);
+  const made = bindTo(chat(t, [...turn(120, HANDED), ...turn(30, 'One more thing.', { calls: [LOOK, { name: 'Bash', input: { command: 'git commit -am x' } }] })], { checks: 2 }), ownFolder(t));
+  assert.ok(told(made).endsWith(UNSURE('this computer ran out of time for it')), 'whether GitHub holds a commit');
   performance.now = real;
   const cut = chat(t, rows.map(({ turnPosition, ...row }) => row), { sent: [[150, ORDER]], checks: 2 });
   assert.match(told(cut), /handed over, but whether it has read your messages could not be told from its log: read its chat, or wait for the next look$/);
@@ -189,6 +227,8 @@ test('red-first (#1808 row 457): a message of another chat the builder has not r
   assertSays(handed(queue('enqueue', 8, sentBy(PEER, 'One.')), queue('enqueue', 7, sentBy(PEER, 'Two.')), queue('remove', 6, sentBy(PEER, 'One.'))), {}, 'one of two read');
   const old = chat(t, inOrder([...turn(20, HANDED), queue('enqueue', 25, sentBy(PEER, 'Which row first?'))]), { checks: 2 });
   assertSays(old, { ready: waitsFor(25) }, 'unread for longer than a message waits');
+  const several = chat(t, inOrder([...turn(70, HANDED), ...[40, 26, 12].map(ago => queue('enqueue', ago, sentBy(PEER, `Row ${ago}?`)))]), { checks: 2 });
+  assertSays(several, { ready: waitsFor(12) }, 'messages that follow each other hold it no longer than one (row 465)');
   const rows = long(turn(5, HANDED), [queue('enqueue', 190, sentBy(PEER, 'Which row first?'))]);
   assertSays(chat(t, rows, { checks: 2 }), {}, 'put in the queue before the part of the log that is read');
 });
@@ -213,7 +253,7 @@ const RECHECK = `; its review Gate 52 (session_id ${CHILD(52)}) is parked with n
 const seen = fx => { const end = fx.run(WAITED); return { ready: sectionOf(end, 'Ready for the next gate').split('\n')[1] ?? '', results: sectionOf(end, RESULTS).split('\n').filter(line => line.includes('has its verdict')).join('\n') }; };
 
 test('red-first (#1808 row 460): a commit whose review gave its verdict is not called ready again, and the verdict to read is named', t => {
-  for (const says of ['Toolkit-G2: FAIL', 'PR 21 fails: **Verdict: FAIL**']) assert.deepEqual(seen(judged(t, { says })), { ready: '', results: VERDICT }, says);
+  for (const says of [`Toolkit-G2: FAIL ${READY_HEAD}`, `PR 21 fails: **Verdict: FAIL**\n\n\`\`\`toolkit-return\nreturn_id: g2-1-pr21-1-r1\nverdict_requested: ACCEPT\nat_head: ${READY_HEAD}\n\`\`\``]) assert.deepEqual(seen(judged(t, { says })), { ready: '', results: VERDICT }, says);
   const waits = waiterOf(judged(t)).read({ checks: true }).items.map(item => `- ${item.text}`);
   assert.ok(waits.includes(VERDICT) && !waits.some(line => /is ready for review/.test(line)), waits.join('\n'));
 });
@@ -224,8 +264,39 @@ test('(#1808 row 460): a newer commit, a job after the verdict and a review of a
   assert.deepEqual(seen(judged(t, { given: OTHER })), { ready: ready(READY_HEAD), results: '' }, 'the review was of another commit');
   assert.deepEqual(seen(judged(t, { read: 25 })), { ready: ready(READY_HEAD), results: '' }, 'the builder read a job since');
   assert.deepEqual(seen(judged(t, { says: 'Half of the probes ran.' })), { ready: ready(READY_HEAD), results: '' }, 'it ended with no verdict');
-  const done = judged(t, { then: fx => fx.shell('node programme.cjs return --issue 1 --assignment g2-1-pr21-1 --session ctl --controller', { hoursAgo: 0.1 }) });
+  const done = judged(t, { then: fx => recordReview(fx, 6) });
   assert.deepEqual(seen(done), { ready: '', results: '' }, 'on record');
+});
+
+// The review is on record, and the builder was told in plain words, 33 minutes ago, to set the description right.
+const sentBack = fx => { recordReview(fx); fx.send({ to: 'gate-1', message: 'The review failed on the description only. Please set it right; the commit may stay.' }, { hoursAgo: 33 / 60 }); };
+const READY_AGAIN = `- PR #21 (#1) is ready for review at ${READY_HEAD.slice(0, 7)}${RECHECK}`;
+test('red-first (#1808 row 460, PR 2510 M1): a failed commit handed over again after a message is told, by the waiter and once by the turn end', t => {
+  stillClock(t);
+  for (const [what, options] of [
+    ['on record', { then: sentBack }],
+    ['on record and on its pull request', { then: fx => { post(fx, 'FAIL', 44); sentBack(fx); } }],
+    ['under the same return id', { then: sentBack, again: HANDED }],
+  ]) {
+    const fx = judged(t, options);
+    assert.ok(waiterOf(fx).read({ checks: true }).items.some(item => `- ${item.text}` === READY_AGAIN), `${what}: the waiter`);
+    assert.deepEqual([seen(fx).ready, seen(fx).ready], [READY_AGAIN, ''], what);
+  }
+  const byItself = judged(t, { then: recordReview });
+  assert.deepEqual(seen(byItself), { ready: '', results: '' }, 'the builder only repeats it by itself');
+});
+
+test('(#1808 row 460): a verdict on the pull request counts whoever gave it, from the last job the builder read on; while the review works on, its last words are none', t => {
+  stillClock(t);
+  const silent = 'Half of the probes ran.';
+  const posted = (options, ago = 44) => seen(judged(t, { says: silent, ...options, then: fx => post(fx, 'FAIL', ago) }));
+  assert.deepEqual(posted({}), { ready: '', results: VERDICT }, 'posted, and not in the review\'s own words');
+  assert.deepEqual(posted({ given: OTHER }), { ready: '', results: VERDICT.replace(/from its review .*?\)/, 'posted on the pull request') }, 'its own review was given another commit');
+  assert.deepEqual(posted({ read: 25 }), { ready: READY_AGAIN, results: '' }, 'posted before a job it read');
+  const works = judged(t);
+  const file = path.join(works.sessions, `${CHILD(51)}.json`);
+  fs.writeFileSync(file, JSON.stringify({ ...JSON.parse(fs.readFileSync(file, 'utf8')), latestUserFrameAt: NOW - 2 * MINUTE }));
+  assert.ok(!waiterOf(works).read({ checks: true }).items.some(item => /has its verdict/.test(item.text)), 'its review works on');
 });
 
 // ---- row 454: told again in a new round -----------------------------------------------------------

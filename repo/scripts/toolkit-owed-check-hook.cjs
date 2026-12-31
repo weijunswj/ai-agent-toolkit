@@ -311,7 +311,7 @@ function scanTranscript(file, sessionId, nowMs = Date.now(), { windowBytes = TRA
     if (stopRow(row, passes)) out.stops[turn] = passes.size;
     if (row.type === 'attachment' && row.attachment?.type === 'hook_cancelled' && row.attachment.hookEvent === 'Stop' && row.attachment.timedOut === true && Number.isFinite(at)) out.kills.push({ turn, at, ms: Number(row.attachment.durationMs) || 0 });
     const message = messageIn(row);
-    if (message && !message.helper && CLAUDE_SESSION.test(message.by)) peers.push({ from: message.by, at: message.at, id: typeof row.uuid === 'string' && row.uuid ? row.uuid : sha(line).slice(0, 32), text: message.text });
+    if (message && CLAUDE_SESSION.test(message.by)) peers.push({ from: message.by, at: message.at, id: typeof row.uuid === 'string' && row.uuid ? row.uuid : sha(line).slice(0, 32), text: message.text });
     const from = typeof row.requestSessionId === 'string' && row.requestSessionId !== sessionId ? row.requestSessionId : null;
     if (began && row.type === 'assistant') beganMs = Date.parse(row.timestamp);
     const content = row.message?.content;

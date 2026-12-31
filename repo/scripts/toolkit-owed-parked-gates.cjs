@@ -13,7 +13,7 @@
 // It reads only what it is given. It never starts, messages or archives anything, and it changes no lane, queue
 // number or merge approval. Accepted gap: a builder another chat or computer started is not this chat's to park for.
 
-const { NEXT_GATE, assignmentId, plainPrs, returnIn, taskOf } = require('./toolkit-owed-ready-line.cjs');
+const { NEXT_GATE, assignmentId, commitsIn, plainPrs, returnIn, taskOf } = require('./toolkit-owed-ready-line.cjs');
 const { FIRST_TURN_LINE } = require('./toolkit-gate-brief.cjs');
 const { BuildLinks, passedOn } = require('./toolkit-owed-builds.cjs');
 const { LaneOrder } = require('./toolkit-owed-lane-order.cjs');
@@ -53,6 +53,24 @@ const OF_REVIEW = /\b(?:G2s?|PRs?|pull requests?|(?:re-?)?review(?:ed|s)?|verdic
 const OF_CHECKS = /\b(?:CI|checks?|tests?|jobs?|suites?|runs?|reruns?|shards?|legs?|probes?|mutants?|builds?|push(?:es)?|saves?|calls?|commands?|hooks?|guards?|steps?|code|clone|raise|effort)\b/i;
 const UNSURE = /\b(?:no|not|never|any|if|until|once|when|should|would|could|can|must|may|might|will|to|so far|\w+n't)\b(?:[\s*]+\w+)?[\s*]+$/i;
 const COUNT = /(?<!\bPRs? #?|\bround )(?<![\w#])\d+[\s*]+$/i;
+
+// What a review's last message `text` quotes: a line behind `>`, and a verdict line right under a sentence that ends in a colon.
+const QUOTED = /^[ \t]*>.*$|^\S+(?:[ \t]+\S+){2,}:[ \t]*\n(?:[ \t]*(?:```.*)?\n)*.*\bToolkit-G2:.*$/gm;
+// The verdict that message gives the commit `head`, or null (#1808 row 460): a machine line that names it, else a verdict line or
+// words beside an `at_head` line, or a text that names no other commit, with that commit. Of 1,785 last messages of 30 days 214 hold
+// a machine line. Two verdicts on that commit, and words of a pull request among `others` or of none but others, say nothing sure.
+function lastWord(text, head, number, others) {
+  const said = String(text || '').replace(QUOTED, '');
+  const lines = [...said.matchAll(/\bToolkit-G2:[ \t]*(PASS|FAIL)[ \t]+([0-9a-f]{7,40})\b/g)];
+  if (lines.length) return (found => (found.length === 1 ? found[0] : null))([...new Set(lines.filter(([,, commit]) => head.startsWith(commit)).map(([, verdict]) => verdict))]);
+  const at = [...said.matchAll(/^[ \t]*(?:- )?at_head:[ \t]*([0-9a-f]{7,40})\b/gm)].at(-1)?.[1];
+  const commits = at ? [at] : commitsIn(said);
+  if (!commits.length || !commits.every(commit => head.startsWith(commit))) return null;
+  const line = [...said.matchAll(VERDICT)].at(-1);
+  const named = number === null ? [] : plainPrs(said);
+  if (named.some(other => other !== number && others.includes(other)) || (!line && named.length && !named.includes(number))) return null;
+  return line ? line[1] || line[2] : verdictWords(said, number === null ? [] : [number]);
+}
 
 // PASS, FAIL or null: the first pass or fail said of the review itself, one on a pull request of `prs` before any
 // other. A check run, a test, an effort raise or a count ("2 failed checks") is no verdict (PR 2219 G2 L11), nor is one
@@ -219,24 +237,20 @@ class ParkedGates {
     return next.find(item => item.gate === 'G2' && this.isFor(item, number) && this.#stateOf(item, number === null ? this.#pullRequests(item) : [number], landing).state === 'WORK') ?? null;
   }
   // The verdict the commit `head` of the pull request `number` has, given after `since`, as { review, verdict, at }, or null
-  // (#1808 row 460): the one posted there, whoever gave it, else the closing words of a review among `next` that was last given
-  // that commit, by its go-ahead or by a later one of `messages`, this chat's own. Words that name other pull requests and not
-  // this one say nothing sure of it, nor do any that name another the review has.
+  // (#1808 row 460): the newest one posted there, whoever gave it, else the last word (lastWord) of a review among `next` that was
+  // last given that commit, by its go-ahead or by a later one of `messages`, this chat's own. `review` is null where none was.
   judged(next, number, head, since, messages, landing) {
-    const own = next.filter(item => item.gate === 'G2' && !item.held && this.isFor(item, number));
+    const own = next.filter(item => item.gate === 'G2' && !item.held && this.isFor(item, number))
+      .map(review => ({ review, given: messages.filter(message => review.names.includes(message.target) && message.commits.length).at(-1) ?? review }))
+      .filter(({ given }) => given.commits.some(commit => head.startsWith(commit)));
     const posted = (landing?.posted || []).filter(entry => entry.number === number && entry.head === head && Date.parse(entry.at) > since).at(-1);
-    if (posted) return { review: own.findLast(item => (item.goAheadAt ?? item.at) < Date.parse(posted.at)) ?? null, verdict: posted.verdict, at: Date.parse(posted.at) };
-    return own.flatMap(review => {
-      const given = messages.filter(message => review.names.includes(message.target) && message.commits.length).at(-1) ?? { at: review.at, commits: review.commits };
-      if (!given.commits.some(commit => head.startsWith(commit)) || this.#side.get(review.session)?.running) return [];
-      const turn = this.#turns(review).filter(item => item.tools > 0).at(-1);
-      if (!turn || turn.lastAt <= Math.max(since, given.at, review.goAheadAt ?? review.at)) return [];
-      const line = [...String(turn.text || '').matchAll(VERDICT)].at(-1);
-      const others = number === null ? [] : plainPrs(turn.text).filter(other => other !== number);
-      if (others.some(other => this.#pullRequests(review).includes(other)) || (!line && others.length && !plainPrs(turn.text).includes(number))) return [];
-      const verdict = line ? line[1] || line[2] : verdictWords(turn.text || '', number === null ? [] : [number]);
+    if (posted) return { review: own.findLast(({ given }) => given.at < Date.parse(posted.at))?.review ?? null, verdict: posted.verdict, at: Date.parse(posted.at) };
+    return own.flatMap(({ review, given }) => {
+      const turn = this.#turns(review).at(-1);
+      if (!turn || this.#side.get(review.session)?.running || turn.lastAt <= Math.max(since, given.at, review.goAheadAt ?? review.at)) return [];
+      const verdict = lastWord(turn.text, head, number, this.#pullRequests(review));
       return verdict ? [{ review, verdict, at: turn.lastAt }] : [];
-    }).at(-1) ?? null;
+    }).sort((one, other) => one.at - other.at).at(-1) ?? null;
   }
   // Where a review that got its go-ahead stands on the pull requests `prs`, as { state, moved }. A verdict ends it first,
   // whatever its chat shows (OVER), and so does its archive, a stop, or the end of a turn it worked in with no job left to

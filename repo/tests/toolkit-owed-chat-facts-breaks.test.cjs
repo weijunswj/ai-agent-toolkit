@@ -13,7 +13,7 @@ const test = require('node:test');
 
 const { contextProblems, expectErrors } = require('../scripts/toolkit-hook-pack-expectations.cjs');
 const { CHILD, NOW, PUSH, READY_HEAD, SESSION, WAITED, builderCli, iso, sectionOf } = require('./support/owed-check-fixture.cjs');
-const { HANDED, LOOK, MINUTE, ORDER, OTHER, PEER, QUESTION, bindTo, chat, inOrder, judged, long, ownFolder, plain, queue, returned, sentBy, stillClock, turn, waiterOf } = require('./support/chat-standing.cjs');
+const { HANDED, LOOK, MINUTE, ORDER, OTHER, PEER, QUESTION, bindTo, chat, inOrder, judged, long, ownFolder, plain, post, queue, recordReview, returned, sentBy, stillClock, turn, waiterOf } = require('./support/chat-standing.cjs');
 
 const [READY, NEW] = [READY_HEAD, OTHER].map(head => `ready ${head.slice(0, 7)}`);
 const REVIEW = 'look at its review';
@@ -21,10 +21,11 @@ const REVIEW = 'look at its review';
 function short({ section, text, session }) {
   if (/has its verdict/.test(text)) return `verdict ${/verdict, (\w+)/.exec(text)[1]}`;
   if (session === CHILD(51)) return REVIEW;
-  if (/could not be told/.test(text)) return /ran out of time/.test(text) ? 'no time' : 'not known';
+  if (/could not be told/.test(text) && !/whether GitHub holds it/.test(text)) return /ran out of time/.test(text) ? 'no time' : 'not known';
   if (section === 'ready') return `ready ${/ at ([0-9a-f]{7})/.exec(text)[1]}${/your message/.test(text) ? ', yours unread' : /another chat/.test(text) ? ', another\'s unread' : ''}`;
   if (section === 'checksdone') return 'not handed over';
-  return `result${/may have made a commit/.test(text) ? ', a commit not looked at' : /it made a commit/.test(text) ? ', a commit only here' : ''}`;
+  const unsure = /whether GitHub holds it could not be told: (.*)$/.exec(text)?.[1];
+  return `result${unsure ? `, a commit unsure: ${unsure}` : /it made a commit/.test(text) ? ', a commit only here' : ''}`;
 }
 function says(fx) {
   const { items, working } = waiterOf(fx).read({ checks: true });
@@ -46,27 +47,45 @@ const opened = (origin, content = QUESTION) => ({ type: 'user', isMeta: true, se
 const given = (origin, prompt = QUESTION) => ({ type: 'attachment', attachment: { type: 'queued_command', commandMode: 'prompt', prompt, origin: { kind: 'peer', name: 'Gate 1', from: CHILD(1), ...origin } } });
 const HELPER = { from: 'a1b2c3', senderTaskId: 'a1b2c3', handback: true };
 const block = (...lines) => HANDED.replace('blockers: none', ['blockers: none', ...lines].join('\n'));
-const git = (command, failed = false) => ({ name: 'Bash', input: { command }, failed });
+// A git call of the builder: its command, or what makes one of its folder; `failed`, or the folder it ran in (`cwd`).
+const git = (command, failed = false, cwd = null) => ({ name: 'Bash', input: { command }, failed, cwd });
 // The builder ran `calls` after its hand-over, in its own folder as `set` left it (null: this computer knows none).
 const ran = (set, ...calls) => t => {
-  const rows = turn(30, 'One more thing.', { calls: [LOOK, ...calls.map(({ failed, ...call }) => call)] });
+  stillClock(t);
+  const folder = set === null ? null : set === one ? one() : ownFolder(t);
+  if (set && set !== one) set(folder);
+  const words = made => (typeof made === 'function' ? made(folder) : made);
+  const rows = turn(30, 'One more thing.', { calls: [LOOK, ...calls.map(({ name, input }) => ({ name, input: { command: words(input.command) } }))] });
+  for (const { cwd } of calls) if (cwd) for (const row of rows) row.cwd = words(cwd);
   for (const [index, { failed }] of calls.entries()) if (failed) for (const row of rows) if (row.message?.content?.[0]?.tool_use_id === `t30_${index + 1}`) row.message.content[0].is_error = true;
   const fx = chat(t, [...turn(120, HANDED), ...rows], { checks: 2 });
-  stillClock(t);
-  if (set) bindTo(fx, set === one ? one() : (folder => { set(folder); return folder; })(ownFolder(t)));
-  return says(fx);
+  return says(folder ? bindTo(fx, folder) : fx);
 };
 // Its folder with one commit after the hand-over that GitHub does not hold, made once: each look at it only reads.
 let shared = null;
 const one = () => { if (!shared) { shared = ownFolder({ after: undo => process.on('exit', undo) }); shared.commit(35); } return shared; };
 const COMMIT = git('git commit -am x');
-const HERE = 'result, a commit only here', UNREAD = 'result, a commit not looked at';
+const HERE = 'result, a commit only here', QUIET = 'result', unsure = why => `result, a commit unsure: ${why}`;
+// A second worktree of the builder's repository on a branch of its own, with a commit made after the hand-over.
+const second = folder => path.join(folder.dir, 'second');
+const inSecond = (folder, ago = 35) => { folder.git('worktree', 'add', '--quiet', '-b', 'feat/second', second(folder), 'HEAD'); if (ago) { const own = folder.git('rev-parse', 'HEAD').trim(); folder.commit(ago); folder.git('-C', second(folder), 'reset', '--quiet', '--hard', 'feat/build-9'); folder.git('reset', '--quiet', '--hard', own); } };
 const held = (rows, options = {}) => t => says(chat(t, inOrder([...turn(options.ended ?? 5, HANDED), ...rows]), { checks: 2, ...options }));
 const NOTICE = '<task-notification>\n<tool-use-id>x</tool-use-id>\n</task-notification>';
 const slow = make => t => { const fx = make(t); const real = performance.now; let at = 0; performance.now = () => { at += 6000; return at; }; try { return says(fx); } finally { performance.now = real; } };
 const verdict = options => t => says(judged(t, options));
 const records = (command, more = minutes(6)) => verdict({ then: fx => fx.shell(command, more) });
 const RETURN = id => `node programme.cjs return --issue 1 --assignment ${id} --session ctl --controller`;
+// The builder's review is on record, and this chat wrote to `to` (the builder) `ago`.
+const wrote = (ago = 33, { to = 'gate-1', message = 'Only the description was wrong. The commit may stay.', ...more } = {}) => fx => { recordReview(fx); fx.send({ to, message }, { ...minutes(ago), ...more }); };
+const both = (...steps) => fx => steps.forEach(step => step(fx));
+const consumed = ago => fx => fx.shell('node programme.cjs return --issue 1 --consume g1-1-r1 --session ctl --controller', minutes(ago));
+// What the turn end says of it, which reads the pull request as well.
+const ends = options => t => {
+  const stop = judged(t, options).run(WAITED);
+  const lines = [['Ready for the next gate', 'ready'], ['Session results not acted on', 'result']].flatMap(([title, section]) => sectionOf(stop, title).split('\n').filter(line => /^- /.test(line)).map(text => short({ section, text, session: text.includes(`(session_id ${CHILD(51)})`) || !text.includes(`session_id ${CHILD(51)}`) ? null : CHILD(51) })));
+  return lines.filter(line => line !== REVIEW).join('; ');
+};
+const ofReview = rows => rows.map(row => ({ ...row, sessionId: builderCli(51) }));
 const LATE = 'the look: this computer ran out of time for it';
 const LATE_ROW = { context_contains: ['what the look found'], context_late: LATE };
 
@@ -106,9 +125,18 @@ const BREAK = {
     'plain: a commit written anew after its hand-over': [ran(folder => { folder.commit(35); folder.git('commit', '--quiet', '--amend', '--no-edit'); }, git('git commit --amend --no-edit')), HERE],
     'behind it: one is pushed, the next is not': [ran(folder => { folder.commit(38); folder.push(); folder.commit(35); }, COMMIT), HERE],
     'a second one: main was merged in as well': [ran(folder => { folder.commit(35); folder.git('merge', '--quiet', '--no-edit', 'origin/main'); }, git('git merge origin/main')), HERE],
-    'its read failed: the folder is gone': [ran(folder => fs.rmSync(folder.work, { recursive: true, force: true, maxRetries: 5 }), COMMIT), UNREAD, HERE],
-    'its read failed: git cannot read the folder': [ran(folder => fs.writeFileSync(path.join(folder.work, '.git', 'HEAD'), 'x'), COMMIT), UNREAD, HERE],
-    'its read failed: no folder is known': [ran(null, COMMIT), UNREAD, HERE],
+    'its read failed: the folder is gone': [ran(folder => fs.rmSync(folder.work, { recursive: true, force: true, maxRetries: 5 }), COMMIT), unsure('its folder is gone'), HERE],
+    'its read failed: git cannot read the folder': [ran(folder => fs.writeFileSync(path.join(folder.work, '.git', 'HEAD'), 'x'), COMMIT), unsure('git could not read it'), HERE],
+    'its read failed: no folder is known': [ran(null, COMMIT), unsure('its folder is not known here'), HERE],
+    'its branch is another now, and it was left with the commit': [ran(folder => { folder.commit(35); folder.git('switch', '--quiet', '-c', 'feat/other', 'origin/main'); }, git('git commit -am x && git switch -c feat/other origin/main')), HERE],
+    'its branch is another now, and nothing knows the one it left': [ran(folder => { folder.git('switch', '--quiet', '-c', 'feat/other'); folder.commit(35); folder.git('switch', '--quiet', '-c', 'feat/third', 'origin/main'); }, COMMIT), unsure('its folder is on another branch now'), HERE],
+    'no turn end of it ever looked at its folder': [ran(folder => fs.rmSync(path.join(folder.home, '.ai-agent-toolkit'), { recursive: true, force: true }), COMMIT), unsure('which branch is its own is not known here'), HERE],
+  },
+  'a commit was made in its own folder, or in none of this repository (commitFolder, checkoutOf)': {
+    'plain: in a second worktree, named by git -C': [ran(inSecond, git(folder => `git -C "${second(folder)}" commit -am x`)), HERE],
+    'behind it: after a cd, from a folder inside it': [ran(folder => { inSecond(folder); fs.mkdirSync(path.join(second(folder), 'docs')); }, git(folder => `cd '${second(folder)}/docs' && git add . && git commit -m x`)), HERE],
+    'a second one: a fetch elsewhere, then the commit where the call ran': [ran(inSecond, git('git fetch origin; git commit -am x', false, second)), HERE],
+    'it cannot be read: its folder is a variable': [ran(() => {}, git('cd "$W" && git commit -am x')), unsure('its command names the folder of that commit by a variable'), HERE],
   },
   'a line leads in the builder\'s own return (OWN_LEAD)': {
     'plain: another gate handed it over': [closes(plain({ lead: 'Here is the return Gate 2 handed me:' })), 'result'],
@@ -148,6 +176,42 @@ const BREAK = {
     'its read failed: the review\'s log is cut': [verdict({ log: () => 'not json\n{\n' }), REVIEW],
     'its pull requests stand in its id, and the last machine line is the other\'s': [verdict({ id: 'g2-1-pr21-pr22-1', says: 'PR 21\nToolkit-G2: PASS\nPR 22\nToolkit-G2: FAIL' }), `${READY}; ${REVIEW}`],
   },
+  'words of a review are none of its own, or of another commit (QUOTED, lastWord)': {
+    'plain: its own line stands under a quote of the last round': [verdict({ says: `> Toolkit-G2: PASS ${OTHER}\n\nToolkit-G2: FAIL ${READY_HEAD}` }), `verdict FAIL; ${REVIEW}`, `${READY}; ${REVIEW}`],
+    'behind it: two pull requests, each with its own commit': [verdict({ says: `Toolkit-G2: FAIL ${READY_HEAD}\nToolkit-G2: PASS ${OTHER}`, brief: 'Job: PR 21, PR 22' }), `verdict FAIL; ${REVIEW}`, `${READY}; ${REVIEW}`],
+    'a second one: a short line leads it in, and the commit is cut short': [verdict({ says: `My verdict:\n\nToolkit-G2: FAIL ${READY_HEAD.slice(0, 9)}` }), `verdict FAIL; ${REVIEW}`, `${READY}; ${REVIEW}`],
+    'its machine line lacks the commit, its return has it': [verdict({ says: `Toolkit-G2: FAIL\nbase: ${OTHER}\nat_head: ${READY_HEAD}` }), `verdict FAIL; ${REVIEW}`, `${READY}; ${REVIEW}`],
+  },
+  'a commit is said to have a verdict (lastWord)': {
+    'plain: it names the verdict of another commit and gives none': [verdict({ says: `I had to stop. The round before closed so:\n\nToolkit-G2: FAIL ${OTHER}` }), `${READY}; ${REVIEW}`],
+    'behind it: taken back in a later turn that did no work': [verdict({ log: rows => [...rows, ...ofReview(turn(30, 'I take that verdict back.', { calls: [] }))] }), `${READY}; ${REVIEW}`],
+    'behind it: taken back in a later turn that worked': [verdict({ log: rows => [...rows, ...ofReview(turn(30, 'I take that verdict back.', { calls: [LOOK] }))] }), `${READY}; ${REVIEW}`],
+    'a second one: two verdicts on the one commit': [verdict({ says: `Toolkit-G2: PASS ${READY_HEAD}\nToolkit-G2: FAIL ${READY_HEAD}` }), `${READY}; ${REVIEW}`],
+    'it quotes the first review of the same commit': [verdict({ says: `What the first review said:\n\nToolkit-G2: FAIL ${READY_HEAD}\n\nMine follows.` }), `${READY}; ${REVIEW}`],
+    'which commit it means cannot be told': [verdict({ says: 'Toolkit-G2: FAIL' }), `${READY}; ${REVIEW}`],
+    'its return names another commit': [verdict({ says: `PR 21 fails.\nat_head: ${OTHER}\nSeen before: ${READY_HEAD}` }), `${READY}; ${REVIEW}`],
+  },
+  // M1
+  'a verdict answers a hand-over (anew)': {
+    'plain: on record, sent back in plain words, handed over again': [verdict({ then: wrote() }), READY],
+    'behind it: under the same return id': [verdict({ then: wrote(), again: HANDED }), READY, ''],
+    'a second one: two messages, the last one not read yet': [verdict({ then: both(wrote(40), wrote(25, { to: CHILD(1), message: 'And the title.' })) }), `${READY}, yours unread`],
+    'not on record, and its pull request cannot be read here': [verdict({ then: fx => fx.send({ to: 'gate-1', message: 'Only the description was wrong.' }, minutes(33)) }), `${READY}; ${REVIEW}`],
+    'and the other way round: a second verdict since that message': [ends({ then: both(wrote(), fx => { post(fx, 'FAIL', 44); post(fx, 'PASS', 22); }) }), 'verdict PASS', ''],
+  },
+  'a return was recorded, or its review began (consumed, begun)': {
+    'plain: recorded before it was sent back, and handed over again under the same id': [verdict({ then: both(consumed(48), wrote()), again: HANDED }), READY, ''],
+    'behind it: its first review had its go-ahead after the first hand-over': [verdict({ then: both(wrote(), consumed(58)), again: HANDED }), READY, ''],
+    'a second one: another return was recorded since': [verdict({ then: both(wrote(), fx => fx.shell('node programme.cjs return --issue 1 --consume g1-1-r10 --session ctl --controller', minutes(5))), again: HANDED }), READY, ''],
+    'its write was refused': [verdict({ then: both(wrote(), fx => fx.shell('node programme.cjs return --issue 1 --consume g1-1-r1 --session ctl --controller', { ...minutes(5), ...REFUSED })), again: HANDED }), READY, ''],
+  },
+  // Row 465
+  'an unread message holds a hand-over no longer (whereStands waits)': {
+    'plain: yours was sent long after the hand-over': [held([], { ended: 70, sent: [[10, QUESTION]] }), 'at work'],
+    'behind it: yours, and an older one of another chat': [held([queue('enqueue', 50, sentBy(PEER, QUESTION))], { ended: 70, sent: [[10, 'And the rest?']] }), 'at work'],
+    'a second one: a job of yours, 40 minutes ago': [held([], { ended: 70, sent: [[40, ORDER]] }), 'at work'],
+    'a job of another chat soon after the hand-over': [held([queue('enqueue', 20, sentBy(PEER, ORDER))], { ended: 30 }), 'at work', READY],
+  },
   'a verdict is on record (recorded)': {
     'plain: the record is another review\'s, whose name starts the same': [records(RETURN('g2-1-pr21-10')), `verdict FAIL; ${REVIEW}`, `${READY}; ${REVIEW}`],
     'behind it: the record is the builder\'s': [records(RETURN('g1-1-a1')), `verdict FAIL; ${REVIEW}`, `${READY}; ${REVIEW}`],
@@ -162,4 +226,25 @@ const BREAK = {
     'a row names words that say nothing of time': [() => expectErrors({ decision: 'deny', ...LATE_ROW, context_late: 'any other answer' }, 'expect').length, 1],
   },
 };
+// Every place that makes a line of a chat go quiet, with an input that is rightly quiet, or said no louder, and that the repairs above could
+// have made noisy.
+const SIBLINGS = {
+  'a verdict: on record, and the builder repeats its return by itself': [verdict({ then: recordReview }), '', READY],
+  'a verdict: your message was before it': [verdict({ then: wrote(47) }), '', READY],
+  'a verdict: your message went to the review alone': [verdict({ then: wrote(33, { to: CHILD(51) }) }), '', READY],
+  'a verdict: your message to the builder was refused': [verdict({ then: wrote(33, REFUSED) }), '', READY],
+  'a verdict: your message was after its hand-over, and it only answered': [verdict({ then: wrote(12), rest: turn(1, 'The title is set.', { calls: [LOOK], sent: 12 }) }), '', READY],
+  'a verdict that passed and is on record, with a message before it': [ends({ says: `Toolkit-G2: PASS ${READY_HEAD}`, then: both(wrote(47), fx => post(fx, 'PASS', 44)) }), '', READY],
+  'a review at work: the recheck has its go-ahead': [verdict({ then: both(wrote(), fx => fx.send({ to: CHILD(52), message: `Go ahead.\nJob: PR 21 at ${READY_HEAD}` }, minutes(10))) }), ''],
+  'an archive: sent back, then archived': [verdict({ then: both(wrote(), fx => fx.archive(1, minutes(12))) }), ''],
+  'a record: the new hand-over is recorded': [verdict({ then: both(wrote(), consumed(10)), again: HANDED }), ''],
+  'a message: another chat\'s, read': [held([queue('enqueue', 9, sentBy(PEER, QUESTION)), queue('dequeue', 8)]), READY],
+  'a head that moved: the review was given the new one': [verdict({ again: returned('g1-1-r2', OTHER), then: fx => fx.send({ to: CHILD(51), message: `The head is ${OTHER} now.` }, minutes(15)) }), NEW, NEW],
+  'a commit: saved on GitHub under another name': [ran(folder => { folder.commit(35); folder.git('push', '--quiet', 'origin', 'HEAD:refs/heads/feat/other-name'); }, COMMIT), QUIET, HERE],
+  'a branch that is gone: merged and deleted there, and nothing new here': [ran(folder => { folder.git('push', '--quiet', 'origin', 'HEAD:refs/heads/main'); folder.git('push', '--quiet', 'origin', '--delete', 'feat/build-9'); }, git('git merge origin/main')), QUIET, HERE],
+  'a commit: in a second worktree, and saved': [ran(folder => { inSecond(folder); folder.git('-C', second(folder), 'push', '--quiet', 'origin', 'feat/second'); }, git(folder => `git -C ${second(folder)} commit -am x`)), QUIET, HERE],
+  'a commit: a trial merge in a second worktree': [ran(inSecond, git(folder => `git -C ${second(folder)} merge --no-edit origin/main`)), QUIET, HERE],
+  'a commit: another repository\'s': [ran(folder => { fs.cpSync(folder.work, second(folder), { recursive: true }); fs.writeFileSync(path.join(second(folder), '.git', 'packed-refs'), ''); }, git(folder => `git -C ${second(folder)} commit -am x`)), QUIET, HERE],
+};
+for (const [what, [run, right]] of Object.entries(SIBLINGS)) test(`sibling, ${what}`, t => assert.equal(run(t), right));
 for (const [place, inputs] of Object.entries(BREAK)) for (const [what, [run, right]] of Object.entries(inputs)) test(`${place}: ${what}`, t => assert.equal(run(t), right));

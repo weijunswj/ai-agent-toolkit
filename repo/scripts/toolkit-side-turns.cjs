@@ -47,6 +47,15 @@ const WRITE_COMMAND = /toolkit-store\.cjs save|gh (?:pr|issue) (?:create|new|com
 const COMMITS = /\bgit(?:[ \t]+-\S+(?:[ \t]+(?:"[^"\n]*"|'[^'\n]*'|[^\s"'-]\S*))?)*[ \t]+(?:commit|merge|cherry-pick|revert|rebase|am)(?![\w-])(?![^\n;&|]*[ \t]--(?:no-commit|dry-run|abort|quit|ff-only)\b)/;
 // Where the last call of `pattern` stands in a command, or -1.
 const lastOf = (pattern, text) => [...text.matchAll(new RegExp(pattern, 'g'))].at(-1)?.index ?? -1;
+// The folder a command's last `git commit` ran in, by its own words: `git -C <folder>`, else the `cd` before it, else `cwd`, where the
+// call ran. Null for any other call that makes one, as a trial merge does.
+const PLACE = /\b(?:git[ \t]+-C|cd)[ \t]+("[^"\n]*"|'[^'\n]*'|[^\s;&|]+)/g;
+function commitFolder(command, cwd) {
+  const { 0: call, index } = [...command.matchAll(new RegExp(COMMITS, 'g'))].at(-1);
+  if (!call.endsWith('commit')) return null;
+  const named = [...command.slice(0, index + call.length).matchAll(PLACE)].at(-1)?.[1].replace(/^["']|["']$/g, '') ?? '.';
+  return path.resolve(cwd ?? '.', process.platform === 'win32' ? named.replace(/^\/([a-z])(?=\/)/i, '$1:') : named);
+}
 
 // Finds a side session's own transcript by its CLI session ids: beside this chat's transcript first,
 // then in the other project folders under the same projects folder (a worktree has its own). Null when
@@ -98,7 +107,6 @@ function queuedIn(rows) {
     if (operation === 'enqueue') waiting.push({ content: String(content ?? ''), at: Date.parse(timestamp) });
     else if (typeof content === 'string') waiting.splice(...(at => (at < 0 ? [0, 0] : [at, 1]))(waiting.findIndex(item => item.content === content)));
     else if (operation === 'dequeue') waiting.shift();
-    else waiting.length = 0;
   }
   return waiting.flatMap(({ content, at }) => (by => (by ? [{ at, by, text: content, order: givesJob(content) }] : []))(SENT.exec(content)?.[1]));
 }
@@ -107,7 +115,7 @@ function queuedIn(rows) {
 // background-task wake; its brief or another prompt), when its own last row was written (`lastAt`), its tool calls, how many of them wrote something
 // or sent a message, how many left something for others (`delivers`: a push, store or GitHub write, a
 // message, a question), whether its last git call that may have made a commit was followed by a push that went through (`kept`: true for none,
-// false for one, null where it made no such call), the background waits it started that had not come back by its end (`waits`), its
+// false for one, null where it made no such call) and the folder of its last commit (`keptIn`, commitFolder), the background waits it started that had not come back by its end (`waits`), its
 // calls with no result yet (`open`) and its last reply text (`text`). Also how many background jobs any of them started had not come back by now
 // (`running`), and whether the session is on a newer turn already, one its own finished job woke included, or
 // went on with the turn the app marked as ended (`newer`), when it was stopped, where nothing has woken it since
@@ -130,7 +138,7 @@ function sideTurns(file, cliId, sinceMs, endedAt) {
   const rows = [until(endedAt + EDGE_SLACK_MS), newer ? until(Infinity) : []].find(found => found.some(row => row.type === 'assistant'));
   if (!rows) return null;
   // The rows before the tail's first turn start belong to a turn whose start is not in the tail.
-  let turn = { from: 'unknown', by: null, tools: 0, writes: 0, sends: 0, delivers: 0, kept: null, waits: new Set(), open: new Set(), asks: false, lastAt: -Infinity, text: '' };
+  let turn = { from: 'unknown', by: null, tools: 0, writes: 0, sends: 0, delivers: 0, kept: null, keptIn: null, waits: new Set(), open: new Set(), asks: false, lastAt: -Infinity, text: '' };
   // The calls of the turn that may have made a commit or pushed one, in order: whether each left one unpushed.
   const kept = new Map();
   const keep = (id, unpushed) => { if (unpushed === null) kept.delete(id); else kept.set(id, unpushed); turn.kept = [...kept.values()].at(-1) ?? null; };
@@ -153,7 +161,7 @@ function sideTurns(file, cliId, sinceMs, endedAt) {
       const kind = row.origin?.kind;
       if (kind === 'task-notification') for (const id of ended(typeof content === 'string' ? content : toolText(content))) running.delete(id);
       turn = { from: kind === 'peer' ? 'message' : kind === 'task-notification' ? 'task' : starts === 0 && tail.complete ? 'brief' : 'other',
-        by: kind === 'peer' ? senderOf(row.origin) : null, tools: 0, writes: 0, sends: 0, delivers: 0, kept: null, waits: new Set(), open: new Set(), asks: false, lastAt: Date.parse(row.timestamp), text: '' };
+        by: kind === 'peer' ? senderOf(row.origin) : null, tools: 0, writes: 0, sends: 0, delivers: 0, kept: null, keptIn: null, waits: new Set(), open: new Set(), asks: false, lastAt: Date.parse(row.timestamp), text: '' };
       turns.push(turn);
       kept.clear();
       starts += 1;
@@ -187,7 +195,7 @@ function sideTurns(file, cliId, sinceMs, endedAt) {
         const pushes = PUSHES.test(command), commits = COMMITS.test(command), sends = pushes || WRITE_COMMAND.test(command);
         if (sends || commits || /^(?:Edit|Write|NotebookEdit)$/.test(name)) turn.writes += 1;
         if (sends) turn.delivers += 1;
-        if (commits) commitCalls.add(part.id);
+        if (commits) { commitCalls.add(part.id); turn.keptIn = commitFolder(command, row.cwd); }
         if (pushes || commits) keep(part.id, !pushes || (commits && lastOf(COMMITS, command) > lastOf(PUSHES, command)));
       }
       if (ASKS(part)) { turn.delivers += 1; turn.asks = true; }

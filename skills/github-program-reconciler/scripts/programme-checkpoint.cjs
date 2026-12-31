@@ -169,7 +169,7 @@ function parseReturnBlock(message) {
     const [, indent, label, value] = /^(\s*)([A-Za-z][\w-]*)\s*:\s*(.*?)\s*$/.exec(line) || [];
     const name = label?.toLowerCase().replaceAll('-', '_');
     const own = RETURN_KEYS.includes(label);
-    if (!label || names.has(name) || (!own && (RETURN_KEYS.includes(name) || indent.length > lines[0].search(/\S/)))) return { entry: null, error: 'RETURN_BLOCK_INVALID' };
+    if (!label || names.has(name) || (!own && indent.length > lines[0].search(/\S/))) return { entry: null, error: 'RETURN_BLOCK_INVALID' };
     names.add(name);
     if (own) fields[label] = value;
   }

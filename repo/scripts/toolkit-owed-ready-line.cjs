@@ -174,8 +174,8 @@ const noWork = turn => turn.tools === 0 || (turn.from === 'task' && turn.writes 
 // Whether a turn after a hand-over takes nothing back: it did no work, or only answered a message from `self` (null: from any
 // chat) and left no job running.
 const takesNothing = (turn, self) => noWork(turn) || (onlyAnswers(turn, self ?? turn.by) && turn.waits.size === 0);
-// How long a message the chat has not read holds its hand-over back, from the later of the two: a job sent after the
-// hand-over (JOB), or any other message. A message to a chat between turns is read within seconds, so one unread for longer
+// How long a message the chat has not read holds its hand-over back, from the later of the two (from the hand-over for another
+// chat's, so that several in a row do not hold it with no end): a job sent after the hand-over (JOB), or any other message. A message to a chat between turns is read within seconds, so one unread for longer
 // never reached it, and the hand-over is then told with that said.
 const UNREAD_MS = Object.freeze({ JOB: 60 * 60 * 1000, OTHER: 15 * 60 * 1000 });
 // A message counts as the one a chat read when it was sent up to this long before the time this chat's own row of it shows.
@@ -193,7 +193,8 @@ const SENT_SLACK_MS = 5000;
 //   (`queued` of sideTurns, #1808 row 457), and `unread`: the newest such message, however long ago, as { at, by }, `by` null
 //   for this chat's own, or null;
 // - `taken`: when it last read a job given to it, by its own log, or -Infinity: what it did before that is overtaken too;
-// - `kept`: when it last handed over, where its calls since then may have made a commit and did not push it, else null (keptHere);
+// - `kept`: where its calls since it last handed over may have made a commit and did not push it, { since, folder }: when that
+//   was, and where the last commit was made (`keptIn` of sideTurns); else null (keptHere);
 // - `round`: when the newest job sent before that turn ended was sent, or -Infinity: a hand-over is told once in each round;
 // - `asked`: the newest turn since both that asks the owner something, or null.
 function whereStands(read, launch, { self = null, orders = [], nowMs = Infinity } = {}) {
@@ -207,21 +208,22 @@ function whereStands(read, launch, { self = null, orders = [], nowMs = Infinity 
   const left = [...orders.filter(order => order.at >= read.from && !read.heard.some(item => isOf(item, order))).map(({ at: sent, order }) => ({ at: sent, order, by: null })),
     // This chat's own messages are known by its own log, and by their words where the app names only a pipe.
     ...read.queued.filter(item => item.by !== self && (/^local_/.test(item.by) || !orders.some(order => item.text.includes(order.text))))].sort((one, other) => one.at - other.at);
-  const waits = handed && left.some(order => nowMs - Math.max(order.at, turn.lastAt) < (order.order && order.at > turn.lastAt ? UNREAD_MS.JOB : UNREAD_MS.OTHER));
+  const waits = handed && left.some(order => nowMs - (order.by === null ? Math.max(order.at, turn.lastAt) : turn.lastAt) < (order.order && order.at > turn.lastAt ? UNREAD_MS.JOB : UNREAD_MS.OTHER));
   const taken = Math.max(-Infinity, ...read.heard.filter(item => item.job).map(item => item.at));
   const last = read.turns.findLastIndex(hands);
-  const kept = last >= 0 && read.turns.slice(last + 1).findLast(item => item.kept !== null)?.kept === true ? read.turns[last].lastAt : null;
+  const made = last < 0 ? null : read.turns.slice(last + 1).findLast(item => item.kept !== null);
+  const kept = made?.kept === true ? { since: read.turns[last].lastAt, folder: made.keptIn } : null;
   const spent = waits || (handed && taken > turn.lastAt);
   const round = Math.max(-Infinity, ...orders.filter(order => order.order && order.at <= turn?.lastAt).map(order => order.at));
   const unread = left.at(-1) ?? null;
   return { turn, handed, spent, waits, unread, taken, kept, round, asked: read.turns.slice(Math.max(at, 0)).findLast(item => item.asks && item.lastAt > taken) ?? null };
 }
-// What a line about such a chat adds, where git in the build's own folder shows that commit on its branch and not on `origin`
-// (#1808 row 452): the words of its calls took a trial merge, another repository's commit, a failed one and a search for one too.
-// Git has until `by` (on performance.now()'s clock).
+// What a line about such a chat adds, where git in the build's own folder shows a commit made since that no branch of `origin`
+// holds, or why that could not be told (#1808 row 452): the words of its calls took a trial merge, another repository's commit, a
+// failed one and a search for one too. Git has until `by` (on performance.now()'s clock).
 function keptHere(stands, entry, { by, deps }) {
   const made = stands?.kept ? require('./toolkit-unsaved-work.cjs').madeSince(entry.cli, stands.kept, by - performance.now(), deps) : false;
-  if (made === null) return '; it may have made a commit after its hand-over, and whether GitHub holds it could not be read from its folder';
+  if (typeof made === 'string') return `; it may have made a commit after its hand-over, and whether GitHub holds it could not be told: ${made}`;
   return made ? '; it made a commit after its hand-over and has not pushed it, so newer work is only on its computer' : '';
 }
 // Whether `turn` of `turns` ends in its gate's closing word (a hand-over or a verdict) for the first time, or at
@@ -257,7 +259,8 @@ function firstClosing(turn, turns, launch) {
 // request's and nobody gave it to that review. On 23 Dec 2026 a builder that merged main while its first review ran was
 // called ready again, and its recheck was named as next. One whose commit has a verdict already, given after the last job the
 // builder read (`gates.judged`), needs no review of that commit: the verdict to read is named instead, unless this chat recorded that
-// review since (#1808 row 460).
+// review since (#1808 row 460). A verdict answers the hand-overs before it: one given after a message this chat sent the builder
+// since that verdict (`orders`) is new, whatever the message said (PR 2048 failed on its description alone, and its commit stayed).
 //
 // Returns { items, settles, again }: `settles` the pull requests (or true for all) whose next gate this line says
 // enough about, so none is asked to be parked for them; `again(landing)` judges it once more with a live read of the
@@ -270,7 +273,7 @@ const OVER = new Set(['MERGED', 'CLOSED']);
 const NEXT_GATE = Object.freeze({ G1: { next: 'G2', asks: ['READY_FOR_G2', 'ACCEPT'] }, G0: { next: 'G1', asks: ['PLAN_READY', 'ACCEPT'] } });
 const wordsOf = command => command.split(/\s+/).map(word => word.replace(/^(?:--assignment=)?['"]?|['"]$/g, ''));
 function readyLine(given) {
-  const { entry, launch, turns, stands, transcript, own, cover, gates, landing = null } = given;
+  const { entry, launch, turns, stands, orders, transcript, own, cover, gates, landing = null } = given;
   const gate = NEXT_GATE[launch.gate];
   const task = taskOf(launch.assignment);
   if (!gate || !task || !stands.handed || stands.spent) return null;
@@ -278,7 +281,7 @@ function readyLine(given) {
   const block = returned(stands.turn);
   if (!block || !gate.asks.includes(block.verdict_requested) || (launch.gate === 'G1' && !/^[0-9a-f]{40}$/.test(block.at_head || ''))) return null;
   const same = item => (found => found?.return_id === block.return_id && (found.at_head || '') === (block.at_head || ''))(returned(item));
-  const since = turns.find(item => item.lastAt > stands.taken && same(item)).lastAt;
+  const handedAfter = at => turns.find(item => item.lastAt > Math.max(at, stands.taken) && same(item))?.lastAt ?? null;
   const shown = entry.prs.filter(pr => pr.repo === own);
   const prs = [...new Set(shown.filter(pr => !OVER.has(pr.state)).map(pr => pr.number))];
   if (shown.length && !prs.length) return null;
@@ -288,21 +291,25 @@ function readyLine(given) {
     const words = wordsOf(command);
     return words.includes('return') && words.some((word, index) => word === `--consume=${block.return_id}` || (word === '--consume' && words[index + 1] === block.return_id));
   };
-  const consumed = transcript.records.some(record => record.at > since && consumes(record.command));
-  if (consumed) return { items: [], settles: true };
   const all = gates.nextOf(launch, prs, landing);
   // Each pull request on its own; a plan, or a build that shows none yet, is one piece of work (null).
   const each = launch.gate === 'G1' && prs.length ? prs : [null];
+  const judged = new Map(launch.gate === 'G1' ? each.map(number => [number, gates.judged(all, number, block.at_head, stands.taken, transcript.messages, landing)]).filter(([, found]) => found) : []);
+  // When each was handed over anew since its verdict: the verdict then says nothing of that hand-over.
+  const anew = new Map([...judged].map(([number, { at }]) => [number, handedAfter(orders.find(order => order.at > at)?.at ?? Infinity)]).filter(([, at]) => at !== null));
+  for (const number of anew.keys()) judged.delete(number);
+  const since = number => anew.get(number) ?? handedAfter(-Infinity);
+  const consumed = number => transcript.records.some(record => record.at > since(number) && consumes(record.command));
+  if (each.every(consumed)) return { items: [], settles: true };
   // A start of the next gate that waits for the owner's next message covers it too (#2069 S2).
-  const begun = number => all.some(item => !item.held && (item.goAheadAt ?? item.at) > since && gates.isFor(item, number)) || cover?.next(gate.next, task, number === null ? prs : [number], since, ours);
-  const open = each.filter(number => !begun(number));
+  const begun = number => all.some(item => !item.held && (item.goAheadAt ?? item.at) > since(number) && gates.isFor(item, number)) || cover?.next(gate.next, task, number === null ? prs : [number], since(number), ours);
+  const open = each.filter(number => !consumed(number) && !begun(number));
   if (!open.length) return { items: [], settles: [] };
   const atWork = new Map(launch.gate === 'G1' ? open.map(number => [number, gates.atWork(all, number, landing)]).filter(([, review]) => review) : []);
   // The head GitHub shows on a pull request, or null where it was not read.
   const headOf = number => (landing?.open || []).find(pr => pr.number === number)?.head_sha ?? null;
   // Beside one at review, another waits only where a return handed over the head it has now, or that head is not known.
   const handedOver = number => { const head = headOf(number); return head === null || turns.some(item => (found => gate.asks.includes(found?.verdict_requested) && found.at_head === head)(returned(item))); };
-  const judged = new Map(launch.gate === 'G1' ? open.map(number => [number, gates.judged(all, number, block.at_head, stands.taken, transcript.messages, landing)]).filter(([, found]) => found) : []);
   const rest = open.filter(number => !atWork.has(number) && !judged.has(number) && (open.length === each.length && !atWork.size && !judged.size || handedOver(number)));
   const told = [...atWork].filter(([number, review]) => {
     const head = headOf(number);
@@ -313,11 +320,11 @@ function readyLine(given) {
   });
   const news = told.map(([number, review]) => {
     const tell = () => ({ text: `${number === null ? `#${task}` : `PR #${number} (#${task})`} was handed over at ${block.at_head.slice(0, 7)} while its review ${review.title || '(no title)'} (session_id ${review.session}) is at work, and that review was not given this head` });
-    return { key: `newhead:${number}:${block.at_head}:${review.session}`, section: 'newhead', daily: false, ...tell(), covers: number === null ? [] : [`${number}:${block.at_head}`], prs: number === null ? [] : [number], tell, builder: entry.session, since };
+    return { key: `newhead:${number}:${block.at_head}:${review.session}`, section: 'newhead', daily: false, ...tell(), covers: number === null ? [] : [`${number}:${block.at_head}`], prs: number === null ? [] : [number], tell, builder: entry.session, since: since(number) };
   });
   const recorded = ({ review, at }) => review !== null && transcript.records.some(record => record.at > at && wordsOf(record.command).includes(assignmentId(review.assignment)));
-  news.push(...[...judged].filter(([, found]) => !recorded(found)).map(([number, { review, verdict, at }]) => ({ key: `judged:${number}:${block.at_head}:${verdict}`, section: 'result', session: review?.session ?? entry.session, reportedAt: at,
-    text: `${number === null ? `#${task}` : `PR #${number} (#${task})`} at ${block.at_head.slice(0, 7)} has its verdict, ${verdict}, from ${review === null ? 'a review this chat did not start' : `its review ${review.title || '(no title)'} (session_id ${review.session})`}: read that verdict and record it before any other review of this commit` })));
+  news.push(...[...judged].filter(([number, found]) => open.includes(number) && !recorded(found)).map(([number, { review, verdict, at }]) => ({ key: `judged:${number}:${block.at_head}:${verdict}`, section: 'result', session: review?.session ?? entry.session, reportedAt: at,
+    text: `${number === null ? `#${task}` : `PR #${number} (#${task})`} at ${block.at_head.slice(0, 7)} has its verdict, ${verdict}, ${review === null ? 'posted on the pull request' : `from its review ${review.title || '(no title)'} (session_id ${review.session})`}: read that verdict and record it before any other review of this commit` })));
   const again = !landing && launch.gate === 'G1' && prs.length ? { again: read => readyLine({ ...given, landing: read }) } : {};
   if (!rest.length) return { items: news, settles: [], ...again };
   const line = lineFor(rest[0] === null ? prs : rest);
@@ -343,9 +350,10 @@ function readyLine(given) {
       const unread = stands.unread === null ? '' : `; it has not read ${stands.unread.by === null ? 'your message' : `a message of another chat (${stands.unread.by})`} of ${new Date(stands.unread.at).toISOString().slice(0, 16)}Z`;
       return { text: `${what}; ${refused ? `the owner said no to its ${name}'s start` : state}${unread}`, ...(refused ? {} : { name: parked || unsure.length ? null : `the ${name} of ${work(numbers)}`, covers: launch.gate === 'G1' ? numbers.map(number => `${number}:${block.at_head}`) : [] }) };
     };
-    const key = `${entry.session}:${block.return_id}:${block.at_head || ''}${stands.round > (launch.goAheadAt ?? launch.at) ? `:${stands.round}` : ''}`;
+    const from = Math.max(...rest.map(since));
+    const key = `${entry.session}:${block.return_id}:${block.at_head || ''}${stands.round > (launch.goAheadAt ?? launch.at) ? `:${stands.round}` : ''}${rest.some(number => anew.has(number)) ? `:${from}` : ''}`;
     if (refused) return { items: [{ key: `${refused.kind}:${key}`, section: refused.kind, daily: false, ...tell(prs), prs, tell }] };
-    return { items: [{ key: `ready:${key}:${parked ? parked.session : unsure.length ? 'unmatched' : ''}`, section: 'ready', next: gate.next, parked: Boolean(parked) || unsure.length > 0, unmatched: unsure.length > 0, ...tell(prs), prs, tell, builder: entry.session, since }] };
+    return { items: [{ key: `ready:${key}:${parked ? parked.session : unsure.length ? 'unmatched' : ''}`, section: 'ready', next: gate.next, parked: Boolean(parked) || unsure.length > 0, unmatched: unsure.length > 0, ...tell(prs), prs, tell, builder: entry.session, since: from }] };
   }
 }
 
@@ -361,7 +369,7 @@ const BACK_MS = 5000;
 function readyNow({ read, entry, launch, self, orders, nowMs, backBy, ...given }) {
   const judge = () => {
     const stands = read && NEXT_GATE[launch?.gate] ? whereStands(read, launch, { self, orders, nowMs }) : null;
-    return { stands, ready: stands && !stands.waits ? readyLine({ ...given, entry, launch, turns: read.turns, stands }) : null };
+    return { stands, ready: stands && !stands.waits ? readyLine({ ...given, entry, launch, orders, turns: read.turns, stands }) : null };
   };
   const first = judge();
   if (!first.ready?.items.length || !read.back) return first;

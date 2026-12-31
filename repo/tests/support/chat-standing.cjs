@@ -6,6 +6,8 @@
 const assert = require('node:assert/strict');
 const checkpoint = require('../../../skills/github-program-reconciler/scripts/programme-checkpoint.cjs');
 const { builderFolder } = require('./unsaved-build.cjs');
+const { UnsavedWork, memoryOf } = require('../../scripts/toolkit-unsaved-work.cjs');
+const { defaultRunGit } = require('../../scripts/toolkit-governance-binding.cjs');
 const { StartedSessions } = require('../../scripts/toolkit-claude-session-waiter.cjs');
 const { CHILD, GREEN_RUN, HOUR, NOW, PUSH, READY_HEAD, SELF, SESSION, WAITED, builderCli, builderDoc, fixture, iso, returnText, sectionOf, turnRows, writeSide } = require('./owed-check-fixture.cjs');
 
@@ -67,10 +69,13 @@ function chat(t, rows, { sent = [], head = READY_HEAD, pushed = 180, checks = 40
   fx.github.addPr(21, { head, contexts: [{ ...GREEN_RUN[0], completedAt: iso(NOW - checks * MINUTE) }], createdAt: iso(NOW - pushed * MINUTE) });
   return fx;
 }
-// The builder's own folder: a real repository on its own branch, which `origin` has, and nothing in it is only here.
+// The builder's own folder: a real repository on its own branch, which `origin` has, and nothing in it is only here. The builder's
+// own turn end has looked at it, and left the memory of that (`bindTo` brings it to the computer of `fx`).
+const hashOfBuilder = checkpoint.sessionHash(builderCli(1));
 function ownFolder(t) {
   const folder = builderFolder(t, { now: NOW });
   folder.push();
+  assert.ok(new UnsavedWork({ folder: folder.work, memory: memoryOf(hashOfBuilder, { home: folder.home }), runGit: defaultRunGit, clock: () => 0, nowMs: NOW - 180 * MINUTE }).look(20000).read);
   return folder;
 }
 // Time stands still, so that a busy computer's slow git never ends a look.
@@ -82,7 +87,8 @@ function stillClock(t) {
 }
 // The builder of `fx` bound to it, as `programme.cjs bind` does.
 function bindTo(fx, folder) {
-  checkpoint.writeLocalBinding({ session_hash: checkpoint.sessionHash(builderCli(1)), repository: fx.repository, issue: 1, assignment: 'g1-1-a1', role: 'G1', repo_root: folder.work, bound_at: iso(NOW - 300 * MINUTE) }, { home: fx.home });
+  checkpoint.writeLocalBinding({ session_hash: hashOfBuilder, repository: fx.repository, issue: 1, assignment: 'g1-1-a1', role: 'G1', repo_root: folder.work, bound_at: iso(NOW - 300 * MINUTE) }, { home: fx.home });
+  memoryOf(hashOfBuilder, { home: fx.home }).update(() => memoryOf(hashOfBuilder, { home: folder.home }).read());
   return fx;
 }
 // The builder's log written anew, with its app record, once it went on.
@@ -121,17 +127,22 @@ const queue = (operation, ago, content) => ({ type: 'queue-operation', operation
 const sentBy = (from, words) => `<cross-session-message from="${from}" from-name="Controller 2">\n${words}\n</cross-session-message>`;
 // Builder 1 handed READY_HEAD over 60 minutes ago; review 51 got its go-ahead for `given` 50 minutes ago and closed with `says` 45
 // minutes ago; the builder then closed with `again` 20 minutes ago, after a job it read 10 minutes before `read`. Recheck 52 is
-// parked. `brief` adds to the review's brief and `then` to this chat; `log` changes the review's own rows.
-function judged(t, { again = returned('g1-1-r2'), says = 'Toolkit-G2: FAIL', read = null, then = () => {}, given = READY_HEAD, id: reviewId = 'g2-1-pr21-1', brief = '', log = rows => rows } = {}) {
-  const fx = chat(t, inOrder([...turn(60, HANDED), ...(read === null ? [] : turn(read, 'I begin.', { calls: [LOOK], sent: read + 11 })), ...turn(20, again)]), { sent: read === null ? [] : [[read + 11, ORDER]], checks: 2, head: /at_head: (\S+)/.exec(again)[1] });
+// parked. `rest` are later rows of the builder; `brief` adds to the review's brief and `then` to this chat; `log` changes the review's own rows.
+function judged(t, { again = returned('g1-1-r2'), says = `Toolkit-G2: FAIL ${READY_HEAD}`, read = null, then = () => {}, given = READY_HEAD, rest = [], id: reviewId = 'g2-1-pr21-1', brief = '', log = rows => rows } = {}) {
+  const fx = chat(t, inOrder([...turn(60, HANDED), ...(read === null ? [] : turn(read, 'I begin.', { calls: [LOOK], sent: read + 11 })), ...turn(20, again), ...rest]), { sent: read === null ? [] : [[read + 11, ORDER]], checks: 2, head: /at_head: (\S+)/.exec(again)[1] });
   const review = (n, id, more = '') => fx.launch(n, { gate: 'G2', hoursAgo: 2, brief: `First turn: reply only READY, then stop. The controller sends the go-ahead.\nAssignment: ${id}\n${more}` });
   review(51, reviewId, brief); review(52, 'g2-1-pr21-2');
   fx.send({ to: CHILD(51), message: `Go ahead.\nJob: PR 21 at ${given}` }, { hoursAgo: 50 / 60 });
   then(fx);
   const closing = turn(45, says, { calls: [LOOK] }).map(row => ({ ...row, sessionId: builderCli(51) }));
   writeSide(fx.writeTranscript(), log(closing), { cli: builderCli(51), folder: 'g51' });
-  const files = [[1, NOW - 20 * MINUTE + 1000, {}], [51, NOW - 45 * MINUTE + 1000, { prs: [] }], [52, NOW - 2 * HOUR, { prs: [], completedTurns: 1 }]];
+  const edge = (rows, least) => Math.max(least, ...rows.map(row => Date.parse(row.timestamp)).filter(Number.isFinite)) + 1000;
+  const files = [[1, edge(rest, NOW - 20 * MINUTE), {}], [51, edge([log(closing)].flat().filter(row => row?.timestamp), NOW - 45 * MINUTE), { prs: [] }], [52, NOW - 2 * HOUR, { prs: [], completedTurns: 1 }]];
   return fx.desktop({}, files.map(([n, lastTurnEdgeAt, extra]) => builderDoc(n, { spawnedFrom: { sessionId: SELF, title: `Gate ${n}` }, lastTurnEdgeAt, latestUserFrameAt: lastTurnEdgeAt - 5 * MINUTE, ...extra })));
 }
 
-module.exports = { AT, DONE, FILLER, HANDED, LOOK, MINUTE, ORDER, OTHER, PEER, PLAIN, QUESTION, READY, READY_HEAD, TESTS, UNREAD, WATCH, assertSays, bindTo, chat, inOrder, joined, judged, long, midTurn, ownFolder, plain, queue, returned, rewrite, said, sentBy, stillClock, turn, waiterOf };
+// The controller put the review of `judged` on record 40 minutes ago, and a verdict posted on the pull request `ago`.
+const recordReview = (fx, ago = 40, id = 'g2-1-pr21-1') => fx.shell(`node programme.cjs return --issue 1 --assignment ${id} --session ctl --controller`, { hoursAgo: ago / 60 });
+const post = (fx, verdict, ago, head = READY_HEAD) => fx.github.addComment(21, { body: `Toolkit-G2: ${verdict} ${head} tier=RISKY\nRoute: host-verified opus-5.6/xhigh pin=owner-claude/REVIEWER\nLows: 0\nMediums: 1`, createdAt: iso(NOW - ago * MINUTE) });
+
+module.exports = { AT, DONE, FILLER, HANDED, LOOK, MINUTE, ORDER, OTHER, PEER, PLAIN, QUESTION, READY, READY_HEAD, TESTS, UNREAD, WATCH, assertSays, bindTo, chat, inOrder, joined, judged, long, midTurn, ownFolder, plain, post, queue, recordReview, returned, rewrite, said, sentBy, stillClock, turn, waiterOf };
