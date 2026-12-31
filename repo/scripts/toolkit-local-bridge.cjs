@@ -3285,7 +3285,7 @@ class LocalBridgeRun {
     if (!args.write || args.reconcileStaging) return null;
     const hub = new HubFolder(assertSafeWritePath(args.hub || defaultHubPath(), 'hub path'), { rename: renameSyncWithRetry });
     const stands = hub.stands();
-    if (stands === HUB.WHOLE || (stands === HUB.MISSING && !hub.newestSetAside() && !hub.managedCheckout())) return null;
+    if (stands === HUB.WHOLE || (stands === HUB.MISSING && !hub.wasHere() && (args.repoPath || !hub.managedCheckout()))) return null;
     const copy = this.#sessionCopy(args);
     if (copy && !copy.account && !this.#isInstalledCopy(copy.root, hub.recordedCheckout())) return null;
     const lock = acquireLock(controlRootOf(args), args);

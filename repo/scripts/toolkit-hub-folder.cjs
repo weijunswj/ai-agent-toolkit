@@ -46,15 +46,22 @@ class HubFolder {
     return path.join(path.dirname(this.#path), `.${path.basename(this.#path)}.backup-${process.pid}-${Date.now()}`);
   }
 
-  // The newest folder set aside that is whole: a plain folder with both records, written for this very hub. Null for none.
-  newestSetAside() {
+  // Every one set aside, whole or not, newest first.
+  #setAside() {
     const parent = path.dirname(this.#path);
     const pattern = new RegExp(`^\\.${escaped(path.basename(this.#path))}\\.backup-\\d+-(\\d+)$`);
     let names;
-    try { names = fs.readdirSync(parent); } catch (error) { if (error.code === 'ENOENT') return null; throw error; }
-    const found = names.map((name) => ({ folder: path.join(parent, name), at: Number(pattern.exec(name)?.[1]) }))
+    try { names = fs.readdirSync(parent); } catch (error) { if (error.code === 'ENOENT') return []; throw error; }
+    return names.map((name) => ({ folder: path.join(parent, name), at: Number(pattern.exec(name)?.[1]) }))
       .filter(({ at }) => Number.isFinite(at)).sort((left, right) => right.at - left.at);
-    for (const { folder } of found) {
+  }
+
+  // Whether a hub ever stood here: where none is left, one set aside tells it, also a damaged one.
+  wasHere() { return this.#setAside().length > 0; }
+
+  // The newest folder set aside that is whole: a plain folder with both records, written for this very hub. Null for none.
+  newestSetAside() {
+    for (const { folder } of this.#setAside()) {
       if (!fs.lstatSync(folder, { throwIfNoEntry: false })?.isDirectory()) continue;
       const manifest = this.#record(folder, 'manifest.json');
       const state = this.#record(folder, 'state.json');
@@ -63,10 +70,10 @@ class HubFolder {
     return null;
   }
 
-  // The managed checkout in its standard place, or '' when that is no checkout of Toolkit.
+  // The managed checkout in its standard place, or '' when that is no checkout of Toolkit. One it may not look at stops the run.
   managedCheckout() {
     const checkout = managedCheckoutIn(path.dirname(this.#path));
-    return ['.git', 'skills', path.join('repo', 'scripts', 'toolkit-local-bridge.cjs')].every((part) => fs.existsSync(path.join(checkout, part))) ? checkout : '';
+    return ['.git', 'skills', path.join('repo', 'scripts', 'toolkit-local-bridge.cjs')].every((part) => fs.statSync(path.join(checkout, part), { throwIfNoEntry: false })) ? checkout : '';
   }
 
   // The checkout this computer updates from: as recorded here, else in the whole folder set aside, else the standard one.

@@ -10,7 +10,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const test = require('node:test');
-const { accountCopy, env, repoRoot, script } = require('./support/toolkit-auto-update-fixture.cjs');
+const { accountCopy, env, installToolkit, repoRoot, script } = require('./support/toolkit-auto-update-fixture.cjs');
 const { loadWithCommands } = require('./support/toolkit-fetch-race-fixture.cjs');
 const { BRIDGE_VERSION, runRepoValidation } = require('../scripts/toolkit-local-bridge.cjs');
 const { ToolkitFolderPart } = require('../scripts/toolkit-remove-parts.cjs');
@@ -22,8 +22,9 @@ const state = (name) => JSON.stringify({ schema_version: 1, name, repo_path: '' 
 const half = (text) => text.slice(0, text.length / 2);
 
 // A folder that holds a hub. put() writes the two records of `name`; without a text one is as a whole folder has it.
-function control(t) {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'toolkit-hub-folder-'));
+function control(t, home = '') {
+  const root = home ? path.join(home, '.ai-agent-toolkit') : fs.mkdtempSync(path.join(os.tmpdir(), 'toolkit-hub-folder-'));
+  fs.mkdirSync(root, { recursive: true });
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const hub = path.join(root, 'current');
   const manifest = JSON.stringify({ checksum: 'c', hub_path: hub });
@@ -32,7 +33,7 @@ function control(t) {
     for (const [file, text] of Object.entries({ 'manifest.json': manifest, 'state.json': state(name), ...records })) if (text !== null) write(`${name}/${file}`, text);
   };
   const names = () => fs.readdirSync(root).sort();
-  return { root, hub, manifest, write, put, names };
+  return { root, home: home || path.join(root, 'home'), hub, manifest, write, put, names };
 }
 
 // Another program holds the files whose path ends in `name` for as long as the test runs.
@@ -169,7 +170,7 @@ for (const [input, record, main] of [
   assert.ok(asked.includes('ls-remote'), 'the remote is asked');
 });
 
-const bridge = (at, flags, pluginRoot) => spawnSync(process.execPath, [script, '--hub', at.hub, ...flags], { cwd: at.root, encoding: 'utf8', timeout: 120000, env: env(path.join(at.root, 'home'), { CLAUDE_PLUGIN_ROOT: pluginRoot }) });
+const bridge = (at, flags, pluginRoot) => spawnSync(process.execPath, [script, '--hub', at.hub, ...flags], { cwd: at.root, encoding: 'utf8', timeout: 120000, env: env(at.home, { CLAUDE_PLUGIN_ROOT: pluginRoot }) });
 
 test('with a damaged hub folder and no whole one, the Claude app\'s copy leaves the new record to the Toolkit folder\'s own script', (t) => {
   const at = control(t);
@@ -198,6 +199,42 @@ for (const [input, flags, right, prepare = () => {}, status = 0] of [
   assert.doesNotMatch(run.stdout, /put back|A new one was made/);
   assert.deepEqual(at.names().filter((name) => name !== 'home'), before);
 });
+
+// No hub folder, no whole one set aside and no Toolkit folder in its standard place. Where any is set aside, whole or
+// not, a hub stood here: each way to start then says why nothing is updated, and none writes a record. Where none is,
+// Toolkit was never set up here, and each says what it always said.
+const NONE_LEFT = "Toolkit's update record is damaged, no whole copy of it is left, and no Toolkit folder is in its usual place, so nothing is updated. Say `setup toolkit`";
+const CLAUDE = ['--hook', '--sync-enabled', '--write', '--sync-source', 'claude-plugin'];
+const WAYS = {
+  'by hand': (at) => bridge(at, ['--repo-update-now', '--write'], repoRoot),
+  Codex: (at) => spawnSync(process.execPath, [path.join(repoRoot, 'repo', 'scripts', 'toolkit-codex-session-start.cjs'), '--hook', '--sync-enabled', '--write', '--sync-source', 'codex-plugin'],
+    { cwd: at.root, input: '', encoding: 'utf8', timeout: 120000, env: env(at.home, { PLUGIN_ROOT: repoRoot }) }),
+  'Claude Code': (at) => { installToolkit(at.home, repoRoot); return bridge(at, CLAUDE, repoRoot); },
+  'the Claude app\'s copy': (at) => bridge(at, CLAUDE, accountCopy(at.home)),
+};
+// The hub in the place it has in a home, where a Codex start looks for it.
+const homeHub = (t) => { const home = fs.mkdtempSync(path.join(os.tmpdir(), 'toolkit-hub-home-')); t.after(() => fs.rmSync(home, { recursive: true, force: true })); return control(t, home); };
+const said = (run) => `${run.stdout}${run.stderr}`.trim();
+
+for (const [way, start] of Object.entries(WAYS)) {
+  test(`with only a damaged hub folder set aside, ${way} says that nothing is updated and writes no record`, (t) => {
+    const at = homeHub(t);
+    at.put(OLD, { 'state.json': half(state(OLD)) });
+    const run = start(at);
+    assert.equal(run.status, way === 'by hand' ? 1 : 0, said(run));
+    if (way === 'Codex') assert.equal(said(run), 'Toolkit SessionStart skipped optional maintenance safely. Run `setup toolkit` in Codex to repair the installed hook.');
+    else assert.equal(said(run), `${way === 'by hand' ? 'FAIL:' : 'Toolkit local bridge hook skipped:'} ${NONE_LEFT}`);
+    assert.equal(fs.existsSync(at.hub), false);
+    assert.equal(fs.readFileSync(path.join(at.root, OLD, 'state.json'), 'utf8'), half(state(OLD)));
+  });
+
+  test(`where Toolkit was never set up, ${way} says what it always said`, (t) => {
+    const at = homeHub(t);
+    const run = start(at);
+    assert.equal(run.status, 0, said(run));
+    assert.match(said(run), { 'by hand': /^Toolkit local bridge sync complete\.$/, Codex: /^$/ }[way] || /^Toolkit: this session runs an uninstalled Toolkit copy/);
+  });
+}
 
 // The long list of tests no longer runs after an update by hand. Right: what the short check is there for still stops it.
 const LIGHT = 'repo/tests/toolkit-local-bridge-hook-light.test.cjs';
