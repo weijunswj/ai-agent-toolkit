@@ -40,6 +40,17 @@ test('red-first (#1808 row 259): a row with no work for 3 hours ends with "quiet
   }
 });
 
+test('(#1808 row 271): a builder silent in the fix round after a PASS that lists fixes is raised like any idle gate, as the task\'s own job and as a slice', () => {
+  const fixOwed = number => new Set([`${number}:${SHA}`]);
+  const own = shape(145, { gate: { role: 'G1', id: 'g1-145-b', state: 'ACTIVE', at: T0 - 30 * HOUR, session: 'open' }, pr: { number: 1450, state: 'OPEN', head: SHA }, review: PASSED });
+  const raised = (hours, owed) => state.quietGate(own.outcome, own.doc, factsFor(own, { fixOwed: owed, journal: T0 - hours * HOUR }))?.role ?? null;
+  assert.equal(raised(5, fixOwed(1450)), 'G1', 'silent for 5 hours');
+  assert.equal(raised(2, fixOwed(1450)), null, 'it moved 2 hours ago');
+  assert.equal(raised(5, null), null, 'nothing is left to fix: the merge is due, not the builder');
+  assert.equal(sliced(230, OPEN, [{ name: 'answers', ago: 5 }], fixOwed(2300)).quiet, 'slice answers G1', 'a slice, beside the fix the first build owes');
+  assert.equal(sliced(230, OPEN, [{ name: 'answers', ago: 1 }], fixOwed(2300)).quiet, null, 'a slice that moved an hour ago');
+});
+
 test('(#1808 row 259): a wait on the owner, a running check, a chat at work and a row of another status get no quiet time', () => {
   const open = (issue, extra = {}) => ({ number: issue * 10, state: 'OPEN', head: SHA, ...extra });
   const cases = [
@@ -171,7 +182,7 @@ test('red-first (#1808 row 266): a row names every lane it counts, and beside th
 
 // A task whose first build has a pull request of its own, with G1 slices beside it: { name, ago (hours since its last checkpoint),
 // state, closed }.
-function sliced(issue, shapeOf, slices) {
+function sliced(issue, shapeOf, slices, fixOwed = null) {
   const task = shape(issue, { gate: { role: 'G2', id: `g2-${issue}-a`, state: 'RETIRED', session: 'closed', at: T0 - 40 * HOUR, closedAt: T0 - 30 * HOUR }, ...shapeOf });
   task.doc.gate.returns = [{ return_id: `g2-${issue}-a-r1`, assignment: `g2-${issue}-a`, verdict: 'ACCEPT', at_head: SHA, consumed: true, epoch: 1 }];
   const times = new Map([[`g2-${issue}-a`, iso(T0 - 30 * HOUR)]]);
@@ -183,7 +194,7 @@ function sliced(issue, shapeOf, slices) {
     times.set(id, iso(T0 - ago * HOUR));
   }
   workedAt(task, 30);
-  const facts = { ...factsFor(task), journals: new Map([[issue, times]]) };
+  const facts = { ...factsFor(task, fixOwed ? { fixOwed } : {}), journals: new Map([[issue, times]]) };
   withCycles(state, facts, { outcomes: [task.outcome] }, new Map([[issue, task.doc]]));
   const band = state.taskBand(task.outcome, task.doc, facts);
   return { row: `${band.status} | ${band.reason}`, quiet: state.quietGate(task.outcome, task.doc, facts)?.role ?? null, lanes: facts.lanesOn(issue).length };

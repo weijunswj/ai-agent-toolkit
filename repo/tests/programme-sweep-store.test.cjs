@@ -319,7 +319,7 @@ function contentsWithoutText(f, file) {
   f.github.intercept(call => {
     if (call.method !== 'GET' || !call.path.includes(`/contents/${file}`)) return undefined;
     const answer = f.github.route(call.method, call.path, call.body);
-    if (answer.status === 200) answer.json = { ...answer.json, encoding: 'none', content: '' };
+    if (answer.status === 200) answer.json = { ...answer.json, size: 3 * 1024 * 1024, encoding: 'none', content: '' };
     return answer;
   });
 }

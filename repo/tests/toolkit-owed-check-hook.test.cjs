@@ -1424,6 +1424,16 @@ test('S5-1 a stop re-reads cached findings and closes live once: answered ones d
   }
 });
 
+// #2366 row 150: an answer cut off on its way is no JSON, and says nothing of the parent. It is read once more, in the same time.
+test('a stop reads the parent once more where the answer came back incomplete: whole then, it counts; incomplete again, the cached finding stays with a note', t => {
+  for (const [cut, outcome, note] of [[1, 'NOTHING_OWED', false], [2, 'BLOCK', true]]) {
+    let reads = 0;
+    const { result } = recheck(t, { cached: [IDLE], live: [{ ...IDLE, state: 'resolved' }], before: fx => fx.github.intercept(call => (PARENT_READ(call) && (reads += 1) <= cut ? { status: 200, json: null } : null)) });
+    const reason = result.output?.reason || '';
+    assert.deepEqual([result.outcome, /Findings due \(1\):\n- TASK_IDLE on #7/.test(reason), /Not checked live: whether the findings/.test(reason), reads], [outcome, note, note, 2], `${cut} cut off: ${reason}`);
+  }
+});
+
 // G2 L2 on PR 1729: on a branch-store binding the store's read heals itself, recomputing a lagging
 // checkpoint (a PUT to the private store) or restoring a missing branch. A turn-end hook never writes:
 // the re-check refuses any write before it is sent, and the stop keeps the cached entries with a note.
@@ -2720,7 +2730,7 @@ test('R2-R4 (#1808 row 8): parked, started after the ready turn, started before 
     ['R1 no review at all', fx => fx, [NOT_STARTED]],
     ['a review parked for another task', fx => nextGate(fx, 51, 12), [NOT_STARTED]],
     ['a build (G1) parked for the task is no review', fx => nextGate(fx, 51, 11, { gate: 'G1' }), [NOT_STARTED]],
-    ['a message to the builder after its ready turn does not clear it', fx => nextGate(fx, 51, 11).send({ to: CHILD(1) }, { hoursAgo: 1 }), [PARKED]],
+    ['a message to the builder after its ready turn does not clear it', fx => nextGate(fx, 51, 11).send({ to: CHILD(1) }, { hoursAgo: 1 }), [`${PARKED}; it has not read your message of ${iso(NOW - HOUR).slice(0, 16)}Z`]],
     ['the builder archived here', fx => nextGate(fx, 51, 11).archive(1, { hoursAgo: 1 }), []],
   ];
   for (const [why, then, lines] of CASES) {
