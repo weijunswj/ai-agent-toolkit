@@ -103,11 +103,11 @@ class ParkedGates {
   // while a job it started is not back or it is on a newer turn, `paused` the same for `pauseMs` after it last moved,
   // `newer` where it went on past the turn the app shows as its last, `stopped` when it was stopped, where nothing has
   // woken it since, and `movedAt` when it last moved.
-  constructor({ repository, transcript, side, recorded = [], waiting = [], readOf = () => null, nowMs, pauseMs = 0 }) {
+  constructor({ repository, transcript, side, archived, recorded = [], waiting = [], readOf = () => null, nowMs, pauseMs = 0 }) {
     this.#own = String(repository).toLowerCase();
     this.#launches = transcript.launches;
     this.#side = new Map(side.started.map(entry => [entry.session, entry]));
-    this.#archived = new Set([...side.archived, ...transcript.archived]);
+    this.#archived = archived;
     this.#unread = side.unread || new Set();
     // Each transcript is read once for all these questions.
     const reads = new Map();
@@ -469,7 +469,7 @@ class ParkedGates {
   // What a caller asks GitHub about by number, as { tasks, prs }: the parked chats' tasks with no open work in `lanes`, and
   // the pull requests the app shows open that GitHub's open list (`open`, null when not read) does not hold, which may lag.
   doubted(lanes, open) { return { tasks: this.#parkedTasks(lanes), prs: open ? this.#shownOpen().filter(number => !open.has(number)) : [] }; }
-  #shownOpen() { return [...new Set([...this.#side.values()].flatMap(entry => entry.archived ? [] : entry.prs.filter(pr => pr.repo === this.#own && !this.#closed(pr)).map(pr => pr.number)))]; }
+  #shownOpen() { return [...new Set([...this.#side.values()].flatMap(entry => this.#archived.has(entry.session) ? [] : entry.prs.filter(pr => pr.repo === this.#own && !this.#closed(pr)).map(pr => pr.number)))]; }
   #parkedTasks(lanes) { return [...new Set(this.#parked().map(item => taskOf(item.assignment)).filter(task => task !== null && !ParkedGates.#atWork(lanes, task)))]; }
   static #atWork(lanes, task) { return ['picks', 'working', 'builds', 'blocked'].some(part => (lanes?.[part] || []).some(entry => entry.issue === task)) || (lanes?.held || []).includes(task); }
   // Whether the cached lanes say that `task` has no work left: only where every part was read, and the next tasks do not

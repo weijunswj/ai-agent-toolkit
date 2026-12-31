@@ -196,7 +196,7 @@ const { LaneOrder } = require('./toolkit-owed-lane-order.cjs');
 const { DEAD_REVIEW, GO_AHEAD, PARK, ParkedGates, archiveItems, reviewSteps } = require('./toolkit-owed-parked-gates.cjs');
 const { ChatMemory, RESTATED, TurnEnd, hashOf, refOf, waitable } = require('./toolkit-owed-turn-end.cjs');
 const { UnreadReads, heldWhy, unsavedWhy } = require('./toolkit-owed-unread.cjs');
-const { WorkingChats } = require('./toolkit-owed-working-chats.cjs');
+const { ArchivedChats, WorkingChats } = require('./toolkit-owed-working-chats.cjs');
 const { SideTranscripts, TAIL_BYTES, UUID, onlyAnswers, onlyWaits, pausedNow, sideTurns, toolText } = require('./toolkit-side-turns.cjs');
 const { addOwnerLines } = require('./toolkit-claude-hook-route.cjs');
 const sha = text => crypto.createHash('sha256').update(text).digest('hex');
@@ -265,7 +265,7 @@ function messageTarget(name, input) {
 // gate-session records alone. Accepted gaps: a refused archive older than the window
 // may be asked for again; a chat whose controller acts all predate it reads as no controller.
 function scanTranscript(file, sessionId, nowMs = Date.now(), { windowBytes = TRANSCRIPT_WINDOW_BYTES } = {}) {
-  const out = { file, controller: false, launches: [], claims: [], archived: [], messages: [], records: [], assigns: [], peers: [], refused: new Map(), starts: { calls: [], results: new Map(), errors: new Set() }, turns: [], stops: [], kills: [], acted: 0, window: null };
+  const out = { file, controller: false, launches: [], claims: [], archiveCalls: new Map(), messages: [], records: [], assigns: [], peers: [], refused: new Map(), starts: { calls: [], results: new Map(), errors: new Set() }, turns: [], stops: [], kills: [], acted: 0, window: null };
   let opened = 0;
   let turnIndex = null;
   let passes = new Set();
@@ -379,8 +379,10 @@ function scanTranscript(file, sessionId, nowMs = Date.now(), { windowBytes = TRA
       if (target) out.messages.push({ target, at: call.at, order: givesJob(input.message), text: String(input.message).trim(), commits: commitsIn(input.message), job: messagePrs(input.message), prs: messagePrs(input.message, 'G2') });
       // The first message after the launch is the go-ahead, and the day to record in starts there.
       for (const launch of out.launches) if (launch.held && target && launch.names.includes(target)) Object.assign(launch, { held: false, age, goAheadAt: call.at, ...givenWork(launch, input.message) });
-    } else if (/(?:^|__)archive_session$/.test(name)) {
-      if (age <= ARCHIVE_WINDOW_MS && CLAUDE_SESSION.test(String(input.session_id))) out.archived.push(input.session_id);
+    } else if (/(?:^|__)(?:un)?archive_session$/.test(name)) {
+      // The last call for each chat the app did not refuse, and when this chat last archived it.
+      const archived = !/unarchive_session$/.test(name);
+      if (CLAUDE_SESSION.test(String(input.session_id))) out.archiveCalls.set(input.session_id, { archived, at: call.at, archivedAt: archived ? call.at : out.archiveCalls.get(input.session_id)?.archivedAt });
     } else if (runs.length) {
       out.controller = true;
       // A programme record the controller made, with its time (RESULT_UNREAD reads what it names).
@@ -436,11 +438,11 @@ const FORMAT_NOTE = 'the Claude desktop app\'s session files are not in the form
 
 // Sessions this one started that look finished: not archived, every pull request merged or closed, the
 // last turn's summary current, and nothing waiting on the owner. A session with no pull request is left
-// to the programme's CLOSE_DUE finding and never guessed. Also which of them are archived, and which
-// went on past their first turn.
+// to the programme's CLOSE_DUE finding and never guessed. Also what the file says of each one's archive
+// (ArchivedChats), and which went on past their first turn.
 function finishedSideSessions(self, env, deps) {
   const files = sessionFiles(env, deps);
-  const none = note => ({ due: [], archived: new Set(), movedOn: new Set(), unread: new Set(), started: [], note });
+  const none = note => ({ due: [], movedOn: new Set(), unread: new Set(), started: [], note });
   if (files.length > SESSION_FILES_MAX) return none(`there are over ${SESSION_FILES_MAX} desktop session files, so finished side sessions were not checked`);
   const ownFile = files.find(file => path.basename(file) === `${self}.json`);
   if (!ownFile) return none('this session\'s own file was not found among the Claude desktop app\'s session files, so finished side sessions were not checked');
@@ -449,7 +451,7 @@ function finishedSideSessions(self, env, deps) {
   if (own?.sessionId !== self || typeof own.isArchived !== 'boolean' || !Number.isFinite(own.createdAt)) return none(FORMAT_NOTE);
   const due = [];
   // `unread`: the sessions whose file is there but could not be read this time, so nothing takes them as ended.
-  const [archived, movedOn, unread] = [new Set(), new Set(), new Set()];
+  const [movedOn, unread] = [new Set(), new Set()];
   const started = [];
   for (const file of files) {
     if (file === ownFile) continue;
@@ -462,9 +464,8 @@ function finishedSideSessions(self, env, deps) {
     } catch (error) { if (error.code !== 'ENOENT') unread.add(path.basename(file, '.json')); continue; }
     if (doc?.spawnedFrom?.sessionId !== self) continue;
     if (typeof doc.isArchived !== 'boolean' || (doc.prs !== undefined && !Array.isArray(doc.prs)) || !CLAUDE_SESSION.test(String(doc.sessionId))) return none(FORMAT_NOTE);
-    if (doc.isArchived) archived.add(doc.sessionId);
     started.push({ session: doc.sessionId, names: [doc.sessionId, doc.title, doc.spawnedFrom.title].filter(Boolean).map(String), title: oneLine(doc.spawnedFrom.title || doc.title), at: Number(doc.createdAt), askedAt: Number(doc.latestUserFrameAt || doc.createdAt),
-      archived: doc.isArchived, kept: doc.autoArchiveExempt === true, effort: typeof doc.effort === 'string' ? doc.effort : null, turns: Number(doc.completedTurns) || 0, endedAt: Number(doc.lastTurnEdgeAt), running: !(Number(doc.lastTurnEdgeAt) >= Number(doc.latestUserFrameAt || 0)),
+      archived: doc.isArchived, archivedAt: Number(doc.archiveSetAtMs), kept: doc.autoArchiveExempt === true, effort: typeof doc.effort === 'string' ? doc.effort : null, turns: Number(doc.completedTurns) || 0, endedAt: Number(doc.lastTurnEdgeAt), running: !(Number(doc.lastTurnEdgeAt) >= Number(doc.latestUserFrameAt || 0)),
       // Its own transcript's ids: the one its last reply went to first.
       cli: [...new Set([doc.lastAssistantCliSessionId, doc.cliSessionId].map(String).filter(id => UUID.test(id)))],
       // The pull requests the app shows as its own work (FIX_DUE's builder where no gate record names one).
@@ -486,7 +487,7 @@ function finishedSideSessions(self, env, deps) {
     if (!(Number(doc.lastTurnEdgeAt) >= Number(doc.latestUserFrameAt || 0))) continue;
     due.push({ session: doc.sessionId, title: oneLine(doc.spawnedFrom.title || doc.title), prs: doc.prs.map(pr => Number(pr.prNumber)).filter(Number.isInteger) });
   }
-  return { due, archived, movedOn, unread, started, note: null };
+  return { due, movedOn, unread, started, note: null };
 }
 
 // ---- the owed list ---------------------------------------------------------------------------------
@@ -580,7 +581,7 @@ function liveLanesHere(root, repository, deps) {
 // (INT-TK421-1451), from the live verdicts, the cache's builders, the desktop app's session files and this
 // chat's own transcript. Each item stops the turn once (its key names the verdict or the turn end).
 const RESULT_WINDOW_MS = 24 * 60 * 60 * 1000;
-function fixesOwed({ repository, transcript, side, cache, cacheModule, landing, env, deps }) {
+function fixesOwed({ repository, transcript, side, archived, cache, cacheModule, landing, env, deps }) {
   const items = [];
   const notes = [];
   const sentTo = (names, sinceMs) => transcript.messages.some(message => names.includes(message.target) && message.at > sinceMs);
@@ -598,7 +599,7 @@ function fixesOwed({ repository, transcript, side, cache, cacheModule, landing, 
     }
   }
   const own = String(repository).toLowerCase();
-  const fromDesktop = number => side.started.filter(entry => !entry.archived && entry.prs.some(pr => pr.number === number && pr.repo === own)).sort((a, b) => b.at - a.at)[0] || null;
+  const fromDesktop = number => side.started.filter(entry => !archived.has(entry.session) && entry.prs.some(pr => pr.number === number && pr.repo === own)).sort((a, b) => b.at - a.at)[0] || null;
   let uncached = 0;
   for (const verdict of owed) {
     const counts = [[verdict.lows, 'Low'], [verdict.mediums, 'open Medium']].filter(([count]) => count > 0).map(([count, word]) => `${count} ${word}${count === 1 ? '' : 's'}`);
@@ -612,7 +613,7 @@ function fixesOwed({ repository, transcript, side, cache, cacheModule, landing, 
       try { doc = JSON.parse(fs.readFileSync(where, 'utf8')); } catch { continue; }
       if (!doc) continue;
       builder = { session: doc.sessionId, title: oneLine(doc.spawnedFrom?.title || doc.title || doc.sessionId), names: [doc.sessionId, doc.title, doc.spawnedFrom?.title],
-        archived: doc.isArchived === true, idle: Number(doc.lastTurnEdgeAt) >= Number(doc.latestUserFrameAt || 0) };
+        archived: archived.shown(doc.sessionId, { archived: doc.isArchived === true, archivedAt: Number(doc.archiveSetAtMs) }), idle: Number(doc.lastTurnEdgeAt) >= Number(doc.latestUserFrameAt || 0) };
     } else {
       const found = fromDesktop(verdict.number);
       // A PR with no builder found is never checked silently. The cache lists builders only, so it cannot
@@ -638,7 +639,7 @@ function fixesOwed({ repository, transcript, side, cache, cacheModule, landing, 
 // The session results and messages not acted on (the same window and rules as above), from local files only.
 // `checkDue(session)`: whether a session marked as still at work has reached its next check time (TurnEnd).
 // `working` names the sessions still at work, whose return this chat waits for; `gates` is the chat's parked gates.
-function resultsOwed({ repository, transcript, side, nowMs, self, cover, recorded, waiting, checkDue = () => false }) {
+function resultsOwed({ repository, transcript, side, archived, nowMs, self, cover, recorded, waiting, checkDue = () => false }) {
   const items = [];
   const notes = [];
   const working = [];
@@ -664,7 +665,7 @@ function resultsOwed({ repository, transcript, side, nowMs, self, cover, recorde
   const transcripts = new SideTranscripts(transcript.file);
   const readOf = entry => (found => (found ? sideTurns(found.file, found.id, -Infinity, entry.endedAt) : null))(transcripts.find(entry.cli));
   const paused = read => pausedNow(read) && nowMs - read.movedAt < PAUSE_MS;
-  const gates = new ParkedGates({ repository, transcript, side, recorded, waiting, readOf: entry => (read => read && { turns: read.turns, paused: paused(read), open: pausedNow(read), newer: read.newer, stopped: read.stopped, movedAt: read.movedAt })(readOf(entry)), nowMs, pauseMs: PAUSE_MS });
+  const gates = new ParkedGates({ repository, transcript, side, archived, recorded, waiting, readOf: entry => (read => read && { turns: read.turns, paused: paused(read), open: pausedNow(read), newer: read.newer, stopped: read.stopped, movedAt: read.movedAt })(readOf(entry)), nowMs, pauseMs: PAUSE_MS });
   // The ready lines a live read of the pull requests may change: { items, again(landing) } (rejudge in owedList).
   const live = [];
   let unread = 0;
@@ -673,7 +674,7 @@ function resultsOwed({ repository, transcript, side, nowMs, self, cover, recorde
     const launch = transcript.launches.find(item => item.session === entry.session);
     // A session still held at its first turn (its brief's first-turn line, no go-ahead sent yet) replied
     // READY as asked: that is no result to act on until its go-ahead (a reviewer parked with its builder).
-    if (entry.archived || launch?.held || transcript.archived.includes(entry.session)) continue;
+    if (archived.has(entry.session) || launch?.held) continue;
     if (entry.running && nowMs - entry.askedAt < RESULT_WINDOW_MS) working.push(entry);
     if (entry.running || entry.turns < 1 || !Number.isFinite(entry.endedAt) || (nowMs - entry.endedAt > RESULT_WINDOW_MS && !checkDue(entry.session)) || finished.has(entry.session)) continue;
     const read = readOf(entry);
@@ -726,7 +727,7 @@ function resultsOwed({ repository, transcript, side, nowMs, self, cover, recorde
   const started = new Map(side.started.map(entry => [entry.session, entry]));
   for (const peer of transcript.peers) {
     const entry = started.get(peer.from);
-    if (!entry || entry.archived || transcript.archived.includes(entry.session) || !Number.isFinite(peer.at) || nowMs - peer.at > RESULT_WINDOW_MS) continue;
+    if (!entry || archived.has(entry.session) || !Number.isFinite(peer.at) || nowMs - peer.at > RESULT_WINDOW_MS) continue;
     const launch = transcript.launches.find(item => item.session === entry.session);
     if (launch?.held || actedAt([...entry.names, ...(launch ? launch.names : [])], entry.session, launch?.assignment) > peer.at || gates.passedOn(peer, launch, transcript.messages)) continue;
     items.push({ key: `peer:${peer.id}`, section: 'message', text: `${entry.title || '(no title)'}: session_id ${peer.from}, its message at ${Number.isFinite(peer.at) ? `${new Date(peer.at).toISOString().slice(0, 16)}Z` : 'an unknown time'}` });
@@ -832,10 +833,10 @@ function owedList({ root, repository, transcript, cache, cacheModule, refreshing
   const nowMs = deps.nowMs ?? Date.now();
   const controller = Boolean(transcript && transcript.controller);
   const items = [];
-  let archived = new Set();
   let movedOn = new Set();
   const side = self ? finishedSideSessions(self, env, deps) : null;
-  const toArchive = entries => archiveItems(entries.filter(entry => !working.has(cacheModule.gateSessionHash(entry.session))), transcript?.refused);
+  const archived = new ArchivedChats({ transcript, side, nowMs });
+  const toArchive = entries => archiveItems(entries.filter(entry => !archived.has(entry.session) && !working.has(cacheModule.gateSessionHash(entry.session))), transcript?.refused);
   // The gate sessions recorded on this computer: read before the waiting starts, which a session recorded for
   // the same assignment clears (#2069), and for the gate records owed below.
   const recorded = transcript ? cacheModule.readGateSessions(repository, deps) : [];
@@ -848,9 +849,9 @@ function owedList({ root, repository, transcript, cache, cacheModule, refreshing
   const refusedStarts = [...waitingRead.entries, ...waitingRead.denied];
   // Ready work nobody is on, and the gates parked for it: only here, in a Claude desktop controller chat (row 10).
   const desktop = controller && side && !side.note;
-  const results = desktop ? resultsOwed({ repository, transcript, side, nowMs, self, cover, recorded, waiting: refusedStarts, checkDue }) : null;
+  const results = desktop ? resultsOwed({ repository, transcript, side, archived, nowMs, self, cover, recorded, waiting: refusedStarts, checkDue }) : null;
   if (side) {
-    ({ archived, movedOn } = side);
+    ({ movedOn } = side);
     if (side.note) unread.add('desktop-files', side.note);
     items.push(...toArchive(side.due));
   }
@@ -887,7 +888,7 @@ function owedList({ root, repository, transcript, cache, cacheModule, refreshing
       items.push({ key: `record:${launch.session}`, section: 'record', daily: true, text: `${launch.gate} "${launch.title || '(no title)'}": session_id ${launch.session}${start?.over ? `: its assignment ${assignmentId(launch.assignment)} is closed or over, so nothing records it. Archive the chat, or give its work a new assignment that names it` : start ? `: run ${command(start.args)}` : place ? '' : ': it opened in a folder whose programme this computer cannot read, so take the task and assignment from its brief'}` });
     }
     // Only an assignment whose current session was archived owes a close, not one that went on in another.
-    const gone = new Set(transcript.archived.map(session => cacheModule.gateSessionHash(session)));
+    const gone = new Set(archived.ownSince(ARCHIVE_WINDOW_MS).map(session => cacheModule.gateSessionHash(session)));
     for (const { assignment, sessions, closed } of recorded) {
       if (closed || !gone.has(sessions.at(-1))) continue;
       items.push({ key: `closed:${assignment}`, section: 'closed', daily: true, text: `assignment ${assignment} (its session was archived)` });
@@ -960,7 +961,7 @@ function owedList({ root, repository, transcript, cache, cacheModule, refreshing
   items.push(...(alone ? [] : slots.items), ...(alone || !slots.picked ? lanes.items : []));
   unread.addAll(lanes.notes);
   if (desktop) {
-    const fixes = fixesOwed({ repository, transcript, side, cache, cacheModule, landing, env, deps });
+    const fixes = fixesOwed({ repository, transcript, side, archived, cache, cacheModule, landing, env, deps });
     items.push(...fixes.items);
     unread.addAll(fixes.notes);
   }
@@ -976,7 +977,7 @@ function owedList({ root, repository, transcript, cache, cacheModule, refreshing
   // A moved head with no review running (#1808, INT-TK421-1703), after the ready lines it defers to.
   if (controller && landing.moved?.length) {
     const covered = new Set(items.flatMap(item => item.covers || []));
-    const heads = movedHeads({ repository, landing, transcript: recordedWork(transcript, recorded), recorded, cache, covered, cover, assignmentId, nowMs });
+    const heads = movedHeads({ repository, landing, transcript: recordedWork(transcript, recorded), archived, recorded, cache, covered, cover, assignmentId, nowMs });
     items.push(...heads.items);
     for (const head of heads.unfinished) unread.live(head.what, head);
   }
@@ -992,7 +993,7 @@ function owedList({ root, repository, transcript, cache, cacheModule, refreshing
   // Tasks freed since the last sweep, read live: only in a controller's session (INT-TK421-1529).
   const freed = controller ? unblockRead({ root, cache, env, deps, cover, gate }) : { items: [], notes: [], info: [] };
   items.push(...unread.took(freed), ...(controller ? freedItems(cache) : []));
-  if (desktop) require('./toolkit-owed-checks-done.cjs').addTo({ items, unread }, { repository, transcript, side, self, env, deps, gate }, pending => (results.working.length ? [] : waiterOwed(pending, tasks, 'whose checks have not finished or that read an order')));
+  if (desktop) require('./toolkit-owed-checks-done.cjs').addTo({ items, unread }, { repository, transcript, side, archived, self, env, deps, gate }, pending => (results.working.length ? [] : waiterOwed(pending, tasks, 'whose checks have not finished or that read an order')));
   const fallback = entry => (entry.code === 'PR_HEAD_MOVED' && landing.failed && !reviewed(entry)) || (entry.code === 'UNBLOCKED' && freed.failed && !cover.task(entry.issue));
   const findings = { cache, cacheModule, live, nowMs, full: lanes.full, working, fallback };
   if (!cache || !Array.isArray(cache.net)) {

@@ -96,8 +96,24 @@ function fixture(t, { governed = true } = {}) {
     },
     shell(command, opts = {}) { return fx.call({ name: 'Bash', input: { command }, ...opts }); },
     archive(n, opts = {}) { return fx.call({ name: 'mcp__ccd_session_mgmt__archive_session', input: { session_id: CHILD(n) }, ...opts }); },
+    unarchive(n, opts = {}) { return fx.call({ name: 'mcp__ccd_session_mgmt__unarchive_session', input: { session_id: CHILD(n) }, ...opts }); },
     controller() { return fx.shell('node programme.cjs ack --finding abcdefabcdef --next "x" --session ctl --controller'); },
-    writeTranscript() { fs.writeFileSync(transcript, fx.rows.map(row => JSON.stringify(row)).join('\n') + '\n'); return fx; },
+    // What the app's own files show of the archives and bring-backs so far: its last one for each chat, 20 seconds after the call,
+    // as the app writes it (`appLags`: it has not written them yet).
+    appLags: false,
+    shownByApp() {
+      if (fx.appLags) return fx;
+      const last = new Map();
+      const parts = fx.rows.flatMap(row => (Array.isArray(row.message?.content) ? row.message.content.map(part => ({ ...part, at: Date.parse(row.timestamp) + 20000 })) : []));
+      const refused = new Set(parts.filter(part => part.is_error || /gave no verdict/.test(JSON.stringify(part.content ?? ''))).map(part => part.tool_use_id));
+      for (const { name, id, input, at } of parts) if (/__(?:un)?archive_session$/.test(name) && !refused.has(id)) last.set(input.session_id, { isArchived: !/unarchive/.test(name), at });
+      for (const [session, { isArchived, at }] of last) {
+        const file = path.join(sessions, `${session}.json`);
+        if (fs.existsSync(file)) fs.writeFileSync(file, JSON.stringify({ ...JSON.parse(fs.readFileSync(file, 'utf8')), isArchived, archiveSetAtMs: isArchived ? at : undefined }));
+      }
+      return fx;
+    },
+    writeTranscript() { fs.writeFileSync(transcript, fx.rows.map(row => JSON.stringify(row)).join('\n') + '\n'); return fx.shownByApp(); },
     // The owed agent UATs the cache holds, as programme.cjs attention writes them (none unless a test sets them).
     agentUats: [],
     // The open pull requests' builders the cache holds (none unless a test sets them).
@@ -121,7 +137,7 @@ function fixture(t, { governed = true } = {}) {
       fs.writeFileSync(path.join(sessions, `${SELF}.json`), JSON.stringify({ sessionId: SELF, isArchived: false, createdAt: NOW - 48 * HOUR, ...own }));
       children.forEach((child, index) => fs.writeFileSync(path.join(sessions, `${child.sessionId || CHILD(index + 100)}.json`),
         JSON.stringify({ sessionId: CHILD(index + 100), spawnedFrom: { sessionId: SELF, title: `Side ${index + 100}` }, ...child })));
-      return fx;
+      return fx.shownByApp();
     },
     // One turn end, as the check answers it (`raw`), and the same without each entry's wait ref, which the
     // turn-end tests read on their own.

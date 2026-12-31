@@ -92,4 +92,4 @@ function assertSays(fx, { ready = '', done = null }, why) {
 }
 const HANDED = returnText({ id: 'g1-1-r1' });
 
-module.exports = { AT, DONE, FILLER, HANDED, LOOK, MINUTE, ORDER, OTHER, PLAIN, QUESTION, READY, TESTS, UNREAD, WATCH, assertSays, chat, joined, long, midTurn, rewrite, said, turn, waiterOf };
+module.exports = { AT, DONE, FILLER, HANDED, LOOK, MINUTE, ORDER, OTHER, PLAIN, QUESTION, READY, READY_HEAD, TESTS, UNREAD, WATCH, assertSays, chat, joined, long, midTurn, rewrite, said, turn, waiterOf };

@@ -260,7 +260,7 @@ const owedKeys = (more, { tasks = RUNNING, records = [] } = {}) => t => {
   const attentionDir = fs.mkdtempSync(path.join(os.tmpdir(), 'toolkit-asked-once-'));
   t.after(() => fs.rmSync(attentionDir, { recursive: true, force: true }));
   for (const record of [{ issue: 9, assignment: 'g1-9-late', host: null }, ...records]) assert.equal(attention.writeGateSession('acme/app', record, { attentionDir, now: () => new Date(NOW - 2 * HOUR).toISOString() }), true);
-  const transcript = { launches: [{ session: CHILD(2), gate: 'G2', title: 'Review', held: false, assignment: 'g2-7-x' }], archived: [], ...more };
+  const transcript = { launches: [{ session: CHILD(2), gate: 'G2', title: 'Review', held: false, assignment: 'g2-7-x' }], ...more };
   return require(path.join(ROOT, 'repo/scripts/toolkit-owed-check-hook.cjs')).owedList({ repository: 'acme/app', transcript, tasks, cache: { net: [] }, cacheModule: attention, env: {}, deps: { attentionDir, nowMs: NOW } }).items.map(item => item.key).sort().join();
 };
 const BOTH = `record:${CHILD(2)},unlaunched:9:g1-9-late`;
@@ -310,7 +310,7 @@ test('red-first (PR 2459 G2 L5): each chat and name is looked up once, however m
       const [gate, pr] = [n % 2 ? 'G2' : 'G1', 100 + (n >> 1)];
       return { session: CHILD(n + 1), gate, title: `Gate ${n}`, held: false, at: NOW - 5 * HOUR, assignment: `${gate.toLowerCase()}-7-part${pr} (issue #7)`, commits: [], prs: [pr], work: workNamed(`Assignment: ${gate.toLowerCase()}-7-part${pr} (issue #7)\nJob: PR ${pr}`), get names() { count += 1; return [`Gate ${n}`, CHILD(n + 1)]; } };
     });
-    const parked = new ParkedGates({ repository: 'acme/app', transcript: { launches, archived: [] }, side: { started: [], unread: [], archived: [] }, nowMs: NOW });
+    const parked = new ParkedGates({ repository: 'acme/app', transcript: { launches }, side: { started: [], unread: [] }, archived: new Set(), nowMs: NOW });
     const messages = Array.from({ length: 3000 }, (_, n) => ({ target: `Gate ${n % 60}`, at: NOW - 1000, commits: [NEW], job: [], prs: [] }));
     const passed = Array.from({ length: open }, (_, n) => parked.passedOn({ text: `New head ${NEW}`, at: NOW - 2000 }, launches[n % 60], messages));
     assert.ok(passed.every(Boolean));
@@ -395,7 +395,7 @@ Object.assign(BREAKS, {
     ['plain: the list of what it started is null', owedKeys({ assigns: null }), BOTH],
     ['the host lists no tasks either', owedKeys({}, { tasks: undefined }), BOTH],
     ['a second launch beside it', owedKeys({ launches: [2, 3].map(n => ({ session: CHILD(n), gate: 'G2', title: 'Review', held: false, assignment: 'g2-7-x' })) }), `record:${CHILD(2)},record:${CHILD(3)},unlaunched:9:g1-9-late`],
-    ['its messages were not read, and its record names another assignment, now archived', owedKeys({ archived: [CHILD(2)] }, { records: [{ issue: 9, assignment: 'g2-9-other', host: 'claude-code', session: CHILD(2) }] }), 'closed:g2-9-other,unlaunched:9:g1-9-late'],
+    ['its messages were not read, and its record names another assignment, now archived', owedKeys({ archiveCalls: new Map([[CHILD(2), { archived: true, at: NOW - HOUR, archivedAt: NOW - HOUR }]]) }, { records: [{ issue: 9, assignment: 'g2-9-other', host: 'claude-code', session: CHILD(2) }] }), 'closed:g2-9-other,unlaunched:9:g1-9-late'],
   ],
 });
 for (const [place, inputs] of Object.entries(BREAKS)) {

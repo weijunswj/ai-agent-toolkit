@@ -40,7 +40,7 @@ const STEP = 'Read each builder\'s chat now and send it on: its checks finished,
 // (#1808 row 412): `order` is when it read that job, and `due` when it is named, CALL_MS later for one that had handed over. A chat
 // whose transcript cannot be read is left out: its result is listed as unread. The chat is read up to now: the app stamps a
 // turn's edge as the turn starts too, so a read up to that edge named a builder at work.
-function waitingBuilds({ repository, transcript, side, self = null, nowMs }) {
+function waitingBuilds({ repository, transcript, side, archived, self = null, nowMs }) {
   const { SideTranscripts, sideTurns } = require('./toolkit-side-turns.cjs');
   const { reports, whereStands } = require('./toolkit-owed-ready-line.cjs');
   const own = String(repository).toLowerCase();
@@ -48,7 +48,7 @@ function waitingBuilds({ repository, transcript, side, self = null, nowMs }) {
   return side.started.flatMap(entry => {
     const launch = transcript.launches.find(item => item.session === entry.session);
     const prs = entry.prs.filter(pr => pr.repo === own && pr.state === 'OPEN');
-    if (launch?.gate !== 'G1' || launch.held || entry.archived || transcript.archived.includes(entry.session) || !prs.length) return [];
+    if (launch?.gate !== 'G1' || launch.held || archived.has(entry.session) || !prs.length) return [];
     const found = transcripts.find(entry.cli);
     const read = found && sideTurns(found.file, found.id, -Infinity, nowMs);
     if (!read?.turns.length) return [];
@@ -89,12 +89,12 @@ const CHECKS = 'state headRefOid commits(last:1) { nodes { commit { oid message 
 // hand-over since the head was written and no message to the chat since they finished, or since the job it read and left, if that
 // is later; `pending` the chats this is still to come for, which a waiter has to wake the controller for. Where governance reads are
 // off (a test run) it reads nothing unless a transport is given, nor while `gate` is shut (toolkit-owed-live-reads.cjs LiveGate).
-function checksDone({ repository, transcript, side, self, env, deps, gate }) {
+function checksDone({ repository, transcript, side, archived, self, env, deps, gate }) {
   const NOTHING = { items: [], pending: [] };
   const live = require('./toolkit-owed-live-reads.cjs');
   const nowMs = deps.nowMs ?? Date.now();
   if (!deps.landingTransport && env.TOOLKIT_GOVERNANCE_OFFLINE === '1') return NOTHING;
-  const builds = waitingBuilds({ repository, transcript, side, self, nowMs });
+  const builds = waitingBuilds({ repository, transcript, side, archived, self, nowMs });
   if (!builds.length) return NOTHING;
   const unread = failure => ({ ...NOTHING, failed: { what: 'whether the checks of the builds still open have finished', ...failure } });
   const open = gate || new live.LiveGate();

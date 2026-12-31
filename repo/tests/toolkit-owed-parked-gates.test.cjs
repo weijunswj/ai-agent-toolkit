@@ -119,6 +119,20 @@ test('red-first (#1808 row 251): a parked review that does not say its build is 
   assert.equal(run(fx => fx.send({ to: CHILD(51), message: 'Go: review PR 22 now.' }, { hoursAgo: 1 })), none(21));
 });
 
+test('red-first (#1808 row 450): a parked review archived and brought back is offered again, one archived now is not', t => {
+  const run = then => {
+    const fx = opens(fixture(t).controller(), 'peer', 5);
+    gate(fx, 1, 'G1', 'g1-11-a1');
+    gate(fx, 51, 'G2', 'g2-11-pr21', { held: true });
+    then(fx).writeTranscript().net([]).desktop({}, [builder(1), builder(51, { prs: [], completedTurns: 1 })]);
+    isReady(fx, 1);
+    return items(sectionOf(fx.run(), READY));
+  };
+  const back = fx => fx.archive(51, { hoursAgo: 2 }).unarchive(51, { hoursAgo: 1 });
+  assert.match(run(back), new RegExp(`its review Gate 51 \\(session_id ${CHILD(51)}\\) is parked with no go-ahead$`));
+  assert.match(run(fx => back(fx).archive(51, { hoursAgo: 0.5 })), /; its review has not started$/);
+});
+
 test('red-first (#1030 row 37): a parked gate told to go below its pinned effort is reported until it is raised', t => {
   const run = calls => {
     const fx = opens(fixture(t).controller(), 'peer', 5);

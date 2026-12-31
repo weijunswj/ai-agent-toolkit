@@ -393,7 +393,7 @@ test('a chat recorded without an ID on one slice never hides another slice\'s fi
 
 test('the moved-head reminder: a review slice that names another pull request does not answer for the task\'s own', () => {
   const { movedHeads } = require('../scripts/toolkit-owed-landing-items.cjs');
-  const owed = assignment => movedHeads({ repository: REPOSITORY, transcript: { launches: [], archived: [] }, covered: new Set(), cache: { builders: [{ pr: TASK_PR, issue: TASK }] },
+  const owed = assignment => movedHeads({ repository: REPOSITORY, transcript: { launches: [] }, archived: new Set(), covered: new Set(), cache: { builders: [{ pr: TASK_PR, issue: TASK }] },
     landing: { moved: [{ number: TASK_PR, head: SECOND_HEAD, from: TASK_HEAD, at: '2026-12-17T00:00:00Z', carried: false }] }, recorded: [{ assignment, issue: TASK, at: '2026-12-17T01:00:00Z', closed: false }] }).items.length;
   assert.equal(owed(`g2-${TASK}-pr${TRAIN}`), 1, 'the train\'s review leaves the task\'s recheck owed');
   assert.equal(owed(`g2-${TASK}-pr${TASK_PR}`), 0);
