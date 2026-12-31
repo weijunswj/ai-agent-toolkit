@@ -60,4 +60,7 @@ const heldBrief = brief => /\bREADY\b/.test((HELD_LINE.exec(String(brief ?? ''))
 // The line a controller writes in a brief that starts below its pin (host contract, Parked reviewer).
 const FIRST_TURN_LINE = 'First turn: reply only READY, then stop. The controller sends the go-ahead.';
 
-module.exports = Object.freeze({ FIRST_TURN_LINE, briefFields, declaredGate, heldBrief });
+// Whether a message gives the chat it goes to work: it has an Assignment or a Job line, as every go-ahead and fix order does.
+const givesJob = message => (({ assignment, job }) => assignment !== null || job !== null)(briefFields(String(message || '').split(/\r?\n/)));
+
+module.exports = Object.freeze({ FIRST_TURN_LINE, briefFields, declaredGate, givesJob, heldBrief });

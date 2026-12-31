@@ -6,6 +6,7 @@
 
 const path = require('node:path');
 const { assignmentPrs } = require('./toolkit-owed-landing-items.cjs');
+const { onlyAnswers } = require('./toolkit-side-turns.cjs');
 
 const SCRIPTS = path.join(__dirname, '..', '..', 'skills', 'github-program-reconciler', 'scripts');
 
@@ -87,11 +88,53 @@ function messagePrs(text, gate) {
 // send READY_FOR_G2 once CI is green") does not, nor does one whose verdict word is followed by a wait ("READY_FOR_G2:
 // waiting on CI at abc1234", PR 2229 G2 M1). No real hand-over of those 30 days opens its words after the verdict so.
 const HANDS_OVER = { G0: /^[\s*_`#>-]*PLAN_READY\b[*_`.]*(?=\s*(?:[:([`*]|$))/, G1: /^[\s*_`#>-]*READY_FOR_G2\b[*_`.]*(?=\s*(?:[:([`*]|at\b|PR\b|https:|[0-9a-f]{7,40}\b|$))/ };
-const STILL_WAITS = /^[\s*_`#>-]*(?:PLAN_READY|READY_FOR_G2)\b[\s*_`.:]*(?:not|wait(?:s|ing)?|pending|once|when|after|until|as soon as|still|soon|blocked|hold(?:s|ing)?|held)\b/i;
-function handsOver(text, gate) {
+// Its wait words opening a text with no verdict word before them wait as well (plainReturn asks that of one line's value).
+const STILL_WAITS = /^[\s*_`#>-]*(?:(?:PLAN_READY|READY_FOR_G2)\b[\s*_`.:]*)?(?:not|wait(?:s|ing)?|pending|once|when|after|until|as soon as|still|soon|blocked|hold(?:s|ing)?|held)\b/i;
+function saysReady(text, gate) {
   const opening = String(text || '').split('\n').find(line => line.trim()) || '';
   return Boolean(HANDS_OVER[gate]?.test(opening)) && !STILL_WAITS.test(opening) && (gate !== 'G1' || /\b[0-9a-f]{7,40}\b/.test(text));
 }
+
+// The return a builder closes with in plain lines, as real closings write it (57 in the 30 days to 31 Dec 2026, 56 of them read as
+// a pause, #1808 row 384): a line that holds `return_id: <id>` and nothing else but a note in brackets, and a `head:` or
+// `at_head:` line that opens with the full commit. The last such id counts. A note on either that says it is still to come
+// (TO_COME; one that opens on the checks speaks of them) makes it none. So does a return quoted from another chat, told by `>`,
+// by the id of another gate, or by the line just above it, a sentence that ends in a colon ("The other builder closed so:"; a
+// label of one or two words, as "toolkit-return:", is none). Of 121 real ones by 31 Dec 2026 none had such a note or id, and one
+// such a line. Null for any other text, and where a verdict line asks for none or waits, or a status line says anything but
+// ready (saysReady): a note that work goes on is no return. A verdict in other words ("G2 delta", "READY_TO_LAND") is kept as it is, and two different commits give no `at_head`: like a
+// block that says so, that return is a result to read and never ready for review.
+const LABELLED = /^[ \t]*(?:- )?(return_id|verdict_requested|verdict|status|at_head|head):(.*)$/i;
+const ASKS_NONE = /^(?:$|(?:none|no|n\/a|-)(?![\w-]))/i;
+const TO_COME = /^(?![\s,;(-]*(?:the )?(?:CI|checks?|tests?)\b).*\b(?:not|yet|to come|to follow|follows?|coming|will|wait(?:s|ing)?|pending|once|when|until|later|soon|still|planned|example|expected)\b/i;
+const OTHER_GATE = /^g[02]-/i;
+const QUOTES = /^\S+(?:[ \t]+\S+){2,}:$/;
+function plainReturn(text) {
+  const found = { return_id: [], head: [], verdict: [], status: [] };
+  let above = '', quoted = false;
+  for (const line of String(text || '').split(/\r?\n/).map(row => row.replace(/^[ \t]*```.*|[*`]/g, ''))) {
+    const [, label, value] = LABELLED.exec(line) || [];
+    if (label?.toLowerCase() === 'return_id') quoted = QUOTES.test(above);
+    if (label) found[{ at_head: 'head', verdict_requested: 'verdict' }[label.toLowerCase()] ?? label.toLowerCase()].push(value.trim());
+    else if (line.trim() && !/^[ \t]*(?:- )?[\w-]+:[ \t]*\S/.test(line)) above = line.trim();
+  }
+  const [, id, note = ''] = /^([\w.-]+)(?:[ \t]+(\([^()]*\)))?$/.exec(found.return_id.at(-1) ?? '') ?? [];
+  const given = found.head.map(value => /^([0-9a-f]{40})\b(.*)$/i.exec(value)).filter(Boolean);
+  const heads = [...new Set(given.map(([, commit]) => commit.toLowerCase()))];
+  const ready = value => saysReady(`${value}\n${heads[0]}`, 'G1');
+  if (!id || quoted || OTHER_GATE.test(id) || !heads.length || [note, ...given.map(([,, rest]) => rest)].some(words => TO_COME.test(words)) || !found.status.every(ready) || found.verdict.some(value => ASKS_NONE.test(value) || STILL_WAITS.test(value))) return null;
+  return { return_id: id, verdict_requested: found.verdict.find(value => !ready(value)) ?? 'READY_FOR_G2', at_head: heads.length === 1 ? heads[0] : null };
+}
+// The return a closing `text` of a gate carries: its last toolkit-return block's, null for a block that cannot be read, or a
+// builder's plain lines after that block or without one; undefined for none, and for a builder's quote of another gate's.
+function returnIn(text, gate) {
+  const said = String(text || '');
+  const at = said.lastIndexOf('```toolkit-return');
+  const plain = gate === 'G1' ? plainReturn(at < 0 ? said : said.slice(at).split('\n```').slice(1).join('\n')) : null;
+  const found = plain ?? (at < 0 ? undefined : require(path.join(SCRIPTS, 'programme-checkpoint.cjs')).parseReturnBlock(said).entry);
+  return gate === 'G1' && OTHER_GATE.test(found?.return_id) ? undefined : found;
+}
+const handsOver = (text, gate) => saysReady(text, gate) || (gate === 'G1' && plainReturn(text) !== null);
 
 // Whether a review's closing `text` gives its verdict: the machine line anywhere, or its opening line says PASS or FAIL
 // in capitals, or says in words that reviews or pull requests pass or fail. The bare word is read in capitals only (PR
@@ -118,14 +161,55 @@ function givesVerdict(text) {
 
 // A turn whose end is a result whatever still runs: it carries a return block or hands its work over in plain words
 // (handsOver), it is a review's verdict, or it asked the owner something.
-const reports = (turn, launch) => turn.asks || turn.text.includes('```toolkit-return') || handsOver(turn.text, launch?.gate) || /\bToolkit-G2:/.test(turn.text) || (launch?.gate === 'G2' && (/\b(?:PASS|FAIL)\b/.test(turn.text) || givesVerdict(turn.text)));
+const reports = (turn, launch) => turn.asks || returnIn(turn.text, launch?.gate) !== undefined || handsOver(turn.text, launch?.gate) || /\bToolkit-G2:/.test(turn.text) || (launch?.gate === 'G2' && (/\b(?:PASS|FAIL)\b/.test(turn.text) || givesVerdict(turn.text)));
 // A turn that did no work is no result to act on (INT-TK421-1525, S1): one with no tool call (an
 // acknowledgement, "Parked", "Holding", a held session's READY), or a background-task wake that wrote
 // nothing and sent nothing. On 2-3 Dec 2026, 36 of 116 stops listed such a turn.
 const noWork = turn => turn.tools === 0 || (turn.from === 'task' && turn.writes === 0 && turn.sends === 0);
-// The newest turn that says where a chat stands, or undefined: one that did work or reports. A turn after a hand-over that
-// only read or answered, such as the one a background job's notice opens, takes nothing back.
-const standing = (turns, launch) => turns.findLast(turn => !noWork(turn) || reports(turn, launch));
+// Whether a turn after a hand-over takes nothing back: it did no work, or only answered a message from `self` (null: from any
+// chat) and left no job running.
+const takesNothing = (turn, self) => noWork(turn) || (onlyAnswers(turn, self ?? turn.by) && turn.waits.size === 0);
+// How long a message the chat has not read holds its hand-over back, from the later of the two: a job sent after the
+// hand-over (JOB), or any other message. A message to a chat between turns is read within seconds, so one unread for longer
+// never reached it, and the hand-over is then told with that said.
+const UNREAD_MS = Object.freeze({ JOB: 60 * 60 * 1000, OTHER: 15 * 60 * 1000 });
+// A message counts as the one a chat read when it was sent up to this long before the time this chat's own row of it shows.
+const SENT_SLACK_MS = 5000;
+// Where a gate chat stands: the one answer the ready line, the finished-checks line (toolkit-owed-checks-done.cjs) and the board's
+// chat signs (toolkit-claude-chat-signs.cjs) ask for (#1808 rows 271, 278, 384 and 412). `read` is its log (sideTurns) and
+// `orders` the messages this chat (`self`) sent it ({ at, order }: when, and whether it gives an assignment or a job). Returns:
+// - `turn`: the newest turn that says where it stands, or null; one after a hand-over that takes nothing back is passed over;
+// - `handed`: whether that turn handed over or gave a result. A question to the owner beside it does not count;
+// - `spent`: whether an order overtook that hand-over: a job it read after it, or a message not read yet (`waits`). Messages wait
+//   while a chat is busy, so the builder of PR 2492 handed over at 21:02Z on 30 Dec 2026 with an order of 20:30Z unread, then
+//   worked on it. Its hand-over was real for its commit, but a review of it would be of a head about to change, so nothing is
+//   said until its next one;
+// - `waits`: whether a message it has not read holds the hand-over back now (UNREAD_MS), and `unread`: when the newest such
+//   message was sent, however long ago, or null;
+// - `taken`: when it last read a job given to it, by its own log, or -Infinity: what it did before that is overtaken too;
+// - `kept`: whether its newest commit since its last hand-over was never pushed, so newer work is only on its computer;
+// - `round`: when the newest job sent before that turn ended was sent, or -Infinity: a hand-over is told once in each round;
+// - `asked`: the newest turn since both that asks the owner something, or null.
+function whereStands(read, launch, { self = null, orders = [], nowMs = Infinity } = {}) {
+  const hands = item => reports({ ...item, asks: false }, launch);
+  const at = read.turns.findLastIndex(item => hands(item) || !takesNothing(item, self));
+  const turn = read.turns[at] ?? null;
+  // A row that holds several messages shows the first one's time, so the others are known by their words (150 of 2,823 in 30 days).
+  const isOf = (item, order) => item.by === self && (item.bodies.includes(order.text) ? item.at : item.sentAt ?? item.at) >= order.at - SENT_SLACK_MS;
+  const handed = turn !== null && hands(turn);
+  // An order from before the rows read may have been read before them too.
+  const left = orders.filter(order => order.at >= read.from && !read.heard.some(item => isOf(item, order)));
+  const waits = handed && left.some(order => nowMs - Math.max(order.at, turn.lastAt) < (order.order && order.at > turn.lastAt ? UNREAD_MS.JOB : UNREAD_MS.OTHER));
+  const taken = Math.max(-Infinity, ...read.heard.filter(item => item.job).map(item => item.at));
+  const last = read.turns.findLastIndex(hands);
+  const kept = last >= 0 && read.turns.slice(last + 1).findLast(item => item.kept !== null)?.kept === true;
+  const spent = waits || (handed && taken > turn.lastAt);
+  const round = Math.max(-Infinity, ...orders.filter(order => order.order && order.at <= turn?.lastAt).map(order => order.at));
+  const unread = left.length ? Math.max(...left.map(order => order.at)) : null;
+  return { turn, handed, spent, waits, unread, taken, kept, round, asked: read.turns.slice(Math.max(at, 0)).findLast(item => item.asks && item.lastAt > taken) ?? null };
+}
+// What a line about such a chat adds (`kept`).
+const KEPT_HERE = '; it made a commit after its hand-over and has not pushed it, so newer work is only on its computer';
 // Whether `turn` of `turns` ends in its gate's closing word (a hand-over or a verdict) for the first time, or at
 // another commit than before. That is a result however little the turn itself did: a builder that pushed earlier often
 // only reads its green checks and closes (#1030 row 136). The same closing said again is none.
@@ -139,13 +223,13 @@ function firstClosing(turn, turns, launch) {
 }
 
 // The ready line (#1808 row 8). On 7-8 Dec 2026 six builders returned READY_FOR_G2 while their six
-// reviews sat parked with no go-ahead, and each showed only as a session result not acted on. A G1 whose
-// newest turn that did work (or that carried a return block) requests READY_FOR_G2 or ACCEPT at a full
-// head SHA is ready for review; a G0 that requests PLAN_READY or ACCEPT is ready for its build. The block
-// is read default-deny (programme-checkpoint.cjs parseReturnBlock), and the task from the launch's
-// Assignment line (taskOf); else no ready turn, and the turn stays a generic result. The return counts
-// from the first turn that carried it (same return_id and at_head), so a repeated block is not ready again
-// (PR 1974 G2 M1); the next gate is matched by `gates` (toolkit-owed-parked-gates.cjs ParkedGates nextOf) to this
+// reviews sat parked with no go-ahead, and each showed only as a session result not acted on. A G1 that
+// stands at a hand-over no order overtook (`stands`, whereStands) and requests READY_FOR_G2 or ACCEPT at a full
+// head SHA is ready for review; a G0 that requests PLAN_READY or ACCEPT is ready for its build. The return
+// is read default-deny (returnIn), and the task from the launch's Assignment line (taskOf); else no ready turn, and the
+// turn stays a generic result. The return counts
+// from the first turn that carried it since the last job the chat read (same return_id and at_head), so a repeated block is not
+// ready again (PR 1974 G2 M1), and one given again after a newer job is (#1808 row 384); the next gate is matched by `gates` (toolkit-owed-parked-gates.cjs ParkedGates nextOf) to this
 // build, so parallel builders on a task keep their own lines (G2 M2). Where parked chats of the task do not say which
 // build they are for, the line says so and names none. Null for no ready turn, and for a builder whose every pull request
 // is merged or closed, whose turn is then an ordinary result;
@@ -169,17 +253,15 @@ const commitsIn = text => [...String(text ?? '').matchAll(/\b[0-9a-f]{7,40}\b/g)
 const OVER = new Set(['MERGED', 'CLOSED']);
 const NEXT_GATE = Object.freeze({ G1: { next: 'G2', asks: ['READY_FOR_G2', 'ACCEPT'] }, G0: { next: 'G1', asks: ['PLAN_READY', 'ACCEPT'] } });
 function readyLine(given) {
-  const { entry, launch, turns, quiet, transcript, own, cover, gates, landing = null } = given;
+  const { entry, launch, turns, stands, transcript, own, cover, gates, landing = null } = given;
   const gate = NEXT_GATE[launch.gate];
   const task = taskOf(launch.assignment);
-  const carries = item => item.text.includes('```toolkit-return');
-  const turn = turns.filter(item => !quiet(item) || carries(item)).at(-1);
-  if (!gate || !task || !turn) return null;
-  const { parseReturnBlock } = require(path.join(SCRIPTS, 'programme-checkpoint.cjs'));
-  const block = parseReturnBlock(turn.text).entry;
+  if (!gate || !task || !stands.handed || stands.spent) return null;
+  const returned = item => returnIn(item.text, launch.gate);
+  const block = returned(stands.turn);
   if (!block || !gate.asks.includes(block.verdict_requested) || (launch.gate === 'G1' && !/^[0-9a-f]{40}$/.test(block.at_head || ''))) return null;
-  const same = item => carries(item) && (found => found?.return_id === block.return_id && (found.at_head || '') === (block.at_head || ''))(parseReturnBlock(item.text).entry);
-  const since = turns.find(same).lastAt;
+  const same = item => (found => found?.return_id === block.return_id && (found.at_head || '') === (block.at_head || ''))(returned(item));
+  const since = turns.find(item => item.lastAt > stands.taken && same(item)).lastAt;
   const shown = entry.prs.filter(pr => pr.repo === own);
   const prs = [...new Set(shown.filter(pr => !OVER.has(pr.state)).map(pr => pr.number))];
   if (shown.length && !prs.length) return null;
@@ -202,13 +284,13 @@ function readyLine(given) {
   // The head GitHub shows on a pull request, or null where it was not read.
   const headOf = number => (landing?.open || []).find(pr => pr.number === number)?.head_sha ?? null;
   // Beside one at review, another waits only where a return handed over the head it has now, or that head is not known.
-  const handedOver = number => { const head = headOf(number); return head === null || turns.some(item => carries(item) && (found => gate.asks.includes(found?.verdict_requested) && found.at_head === head)(parseReturnBlock(item.text).entry)); };
+  const handedOver = number => { const head = headOf(number); return head === null || turns.some(item => (found => gate.asks.includes(found?.verdict_requested) && found.at_head === head)(returned(item))); };
   const rest = open.filter(number => !atWork.has(number) && (open.length === each.length && !atWork.size || handedOver(number)));
   const told = [...atWork].filter(([number, review]) => {
     const head = headOf(number);
     if (head === null ? each.length > 1 : head !== block.at_head) return false;
     const given = commit => block.at_head.startsWith(commit);
-    const before = item => carries(item) && item.lastAt <= (review.goAheadAt ?? review.at) && parseReturnBlock(item.text).entry?.at_head === block.at_head;
+    const before = item => item.lastAt <= (review.goAheadAt ?? review.at) && returned(item)?.at_head === block.at_head;
     return !review.commits.some(given) && !turns.some(before) && !transcript.messages.some(message => review.names.includes(message.target) && message.commits.some(given));
   });
   const news = told.map(([number, review]) => {
@@ -237,12 +319,31 @@ function readyLine(given) {
     const work = numbers => (numbers.length ? `PR ${numbers.map(number => `#${number}`).join(', ')} (#${task})` : `#${task}${gates.madeBy(launch)}`);
     const tell = numbers => {
       const what = launch.gate === 'G1' ? `${work(numbers)} is ready for review at ${block.at_head.slice(0, 7)}` : `#${task}'s plan is ready (${block.return_id})`;
-      return { text: `${what}; ${refused ? `the owner said no to its ${name}'s start` : state}`, ...(refused ? {} : { name: parked || unsure.length ? null : `the ${name} of ${work(numbers)}`, covers: launch.gate === 'G1' ? numbers.map(number => `${number}:${block.at_head}`) : [] }) };
+      const unread = stands.unread === null ? '' : `; it has not read your message of ${new Date(stands.unread).toISOString().slice(0, 16)}Z`;
+      return { text: `${what}; ${refused ? `the owner said no to its ${name}'s start` : state}${unread}`, ...(refused ? {} : { name: parked || unsure.length ? null : `the ${name} of ${work(numbers)}`, covers: launch.gate === 'G1' ? numbers.map(number => `${number}:${block.at_head}`) : [] }) };
     };
-    const key = `${entry.session}:${block.return_id}:${block.at_head || ''}`;
+    const key = `${entry.session}:${block.return_id}:${block.at_head || ''}${stands.round > (launch.goAheadAt ?? launch.at) ? `:${stands.round}` : ''}`;
     if (refused) return { items: [{ key: `${refused.kind}:${key}`, section: refused.kind, daily: false, ...tell(prs), prs, tell }] };
     return { items: [{ key: `ready:${key}:${parked ? parked.session : unsure.length ? 'unmatched' : ''}`, section: 'ready', next: gate.next, parked: Boolean(parked) || unsure.length > 0, unmatched: unsure.length > 0, ...tell(prs), prs, tell, builder: entry.session, since }] };
   }
 }
 
-module.exports = Object.freeze({ NEW_HEAD, NEXT_GATE, assignmentId, commitsIn, firstClosing, launchPrs, messagePrs, noWork, plainPrs, readyLine, reports, standing, statedPrs, taskLine, taskOf, trainOf });
+// How long one look reads on for the starts of long turns (`back` of sideTurns), all builders together: the longest of 30 days,
+// 46.5 MB, took 0.6 s with every core busy.
+const BACK_MS = 5000;
+// Where a chat stands now and its ready line: { stands, ready }, each null where there is none. One to be called ready whose turn
+// began before the part of its log that is read may have a message of that turn unread, so that turn's start is looked for first
+// (`backBy`, when that ends). Where it is not found the build waits and is not called ready: `untold` is the item that says
+// so. Each look tries again, and says it again every 15 minutes, never at every turn end (#1808 row 412).
+function readyNow({ read, entry, launch, self, orders, nowMs, backBy, ...given }) {
+  const judge = () => {
+    const stands = read && NEXT_GATE[launch?.gate] ? whereStands(read, launch, { self, orders, nowMs }) : null;
+    return { stands, ready: stands && !stands.waits ? readyLine({ ...given, entry, launch, turns: read.turns, stands }) : null };
+  };
+  const first = judge();
+  if (!first.ready?.items.length || !read.back || !orders.some(order => order.at < read.from)) return first;
+  if (read.back(backBy)) return judge();
+  return { ...first, stands: { ...first.stands, waits: true }, untold: { key: `untold:${entry.session}:${Math.floor(nowMs / UNREAD_MS.OTHER)}`, section: 'result', session: entry.session, reportedAt: entry.endedAt, text: `${entry.title || '(no title)'}: session_id ${entry.session}, handed over, but whether it has read your messages could not be told from its log: read its chat, or wait for the next look` } };
+}
+
+module.exports = Object.freeze({ BACK_MS, KEPT_HERE, NEW_HEAD, NEXT_GATE, assignmentId, commitsIn, firstClosing, launchPrs, messagePrs, noWork, plainPrs, readyNow, reports, returnIn, statedPrs, taskLine, taskOf, trainOf, whereStands });

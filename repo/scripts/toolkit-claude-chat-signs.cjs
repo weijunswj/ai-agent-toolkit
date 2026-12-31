@@ -44,12 +44,12 @@ function asksNow(rows) {
   return open?.tool ?? null;
 }
 
-// Whether the chat handed its gate over, by the turn that says where it stands. A question in that turn's end box does not
-// undo it.
-function handedOver(turns, gate) {
-  const { reports, standing } = require('./toolkit-owed-ready-line.cjs');
-  const last = standing(turns, { gate });
-  return Boolean(last) && reports({ ...last, asks: false }, { gate });
+// Whether the chat handed its gate over, by where it stands (whereStands), and read no job since: one that did has a new round to
+// give, so the board raises it when it falls silent (#1808 row 412). A question in that turn's end box does not undo it, a later
+// one does. What waits unread is not known here.
+function handedOver(read, gate) {
+  const { handed, spent, asked, turn } = read ? require('./toolkit-owed-ready-line.cjs').whereStands(read, { gate }) : {};
+  return Boolean(handed) && !spent && (!asked || asked === turn);
 }
 
 // `of({ session, role })`: { seen } (milliseconds) or { stopped }, for the chat of one gate session entry, or null.
@@ -75,7 +75,7 @@ class ClaudeChats {
       const asks = asksNow(rows);
       // The app stamps a turn's edge as it starts too, so what the chat did is read up to now, never up to that edge.
       const between = Number(record.lastTurnEdgeAt) >= Number(record.latestUserFrameAt || 0);
-      if (between && asks !== 'question' && handedOver(sideTurns(found.file, found.id, -Infinity, Infinity)?.turns || [], role)) return { stopped: { why: 'returned', at: isoOf(lastAt) } };
+      if (between && asks !== 'question' && handedOver(sideTurns(found.file, found.id, -Infinity, Infinity), role)) return { stopped: { why: 'returned', at: isoOf(lastAt) } };
       if (asks) return { stopped: { why: 'owner', at: isoOf(lastAt) } };
       if (between && tail.complete && this.#parked(rows)) return { stopped: { why: 'parked', at: isoOf(lastAt) } };
       return { seen: timeOf(rows.at(-1).timestamp) };
