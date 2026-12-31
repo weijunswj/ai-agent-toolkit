@@ -87,15 +87,16 @@ class LoneLanding {
 
   // Why the check could not be made and what to do about it, from `error`: a read stopped at its time limit is
   // this computer's, so it names no GitHub fault and no sign-in check. A read about another open pull request
-  // (`error.pull`) that GitHub refuses every time would hold every landing back, so the way past it is named.
+  // (`error.pull`) that GitHub refuses every time would hold every landing back, so the way past it is named: a draft is
+  // never ready, yet its work may still come along (`error.brings`). A step the reason names itself (`error.here`) is not said twice.
   #unread(number, error, end) {
     const late = this.#facts?.outOfTime;
     const subject = number ? `#${number}` : 'this pull request';
-    const other = !late && error.pull && error.pull !== number ? ` If GitHub refuses that read of #${error.pull} every time, make #${error.pull} a draft or close it, then retry; or the owner can merge ${subject} with GitHub's own Merge button.` : '';
+    const other = !late && error.pull && error.pull !== number ? ` If GitHub refuses that read of #${error.pull} every time, ${error.brings ? `close #${error.pull}` : `make #${error.pull} a draft or close it`}, then retry; or the owner can merge ${subject} with GitHub's own Merge button.` : '';
     const retry = this.#facts?.goesOn
       ? `Retry it; within ${QUESTIONS_MINUTES} minutes the next try asks GitHub for all of this in one read. The reads were too slow for this check's time, as on a busy computer.`
       : `Retry it; the first read did not finish in this check's time, as on a busy computer. If that repeats, stop other work on this computer first${number ? `, or the owner can merge #${number} with GitHub's own Merge button` : ''}.`;
-    return `whether ${subject} may land alone could not be read (${late ? OUT_OF_TIME : error.message})${end} ${late ? retry : error.here ? 'Retry it after that.' : `Retry it; if this repeats, run gh auth status.${other}`}`;
+    return `whether ${subject} may land alone could not be read (${late ? OUT_OF_TIME : error.message})${end}${late ? ` ${retry}` : error.here ? '' : ` Retry it; if this repeats, run gh auth status.${other}`}`;
   }
 
   // Why pull request `number` does not land alone while an open train carries it, with the way out, or null.
@@ -107,10 +108,9 @@ class LoneLanding {
     return `#${number} is aboard open train #${train.pr}, so it lands with that train, not alone. Land the train, or take #${number} off it first: run ${eject}, alone, and follow its next step.`;
   }
 
-  // Whether `pull` is ready (LandingSurvey.judged), or, with `butFailed`, would be had nobody else failed it. Throws when
-  // that could not be read.
-  #judged(pull, { butFailed = false } = {}) {
-    const judged = butFailed ? this.#landing().judgedButFailed(pull) : this.#landing().judged(pull);
+  // Whether `pull` is ready (LandingSurvey.judged). Throws when that could not be read.
+  #judged(pull) {
+    const judged = this.#landing().judged(pull);
     const unread = this.#landing().unread(judged);
     if (unread && !judged.holds) throw new Error(unread);
     return judged;
@@ -143,8 +143,9 @@ class LoneLanding {
   }
 
   // The merge step: the refusal for merging pull request `number` of `repository` by itself, or null. One
-  // that is not ready to board keeps the merge hold's own approval flow. One that only a teammate's failed review keeps off a
-  // train waits as a ready one does: that flow may have nothing to ask, and a failed review never makes a merge easier.
+  // that is not ready to board keeps the merge hold's own approval flow. With no always-ask list that flow may have nothing to
+  // ask, so whether another account failed what lands, this one or one whose work comes along, is asked by itself and first
+  // (`holds`). Only then does it count who else is ready, so a failed review can only make a merge harder.
   merge(repository, number) {
     const here = this.#governed();
     if (!here || String(repository).toLowerCase() !== here.toLowerCase()) return null;
@@ -155,12 +156,12 @@ class LoneLanding {
       if (!pull || mergeTrainMembers(pull.body)) return null;
       const aboard = this.#aboard(number);
       if (aboard) return `${aboard} An approval does not change this, and none is used up.`;
-      const { failed, skip } = this.#judged(pull), judged = this.#judged(pull, { butFailed: failed });
-      // No train takes one that holds failed work of another either, so what else is open does not count.
+      const judged = this.#judged(pull);
+      // No train takes it either, so what else is open does not count.
       if (judged.holds) return `#${number} does not land now: ${judged.skip}. An approval does not change this, and none is used up. If the owner wants #${number} in now, they merge it with GitHub's own Merge button.`;
       if (!judged.member) return null;
       const trains = this.#trains(number);
-      return trains && `${trains}${failed ? ` No train takes it yet: ${skip}, so get that answered first.` : ''} An approval does not change this, and none is used up. If the owner wants #${number} alone anyway, they merge it with GitHub's own Merge button.`;
+      return trains && `${trains} An approval does not change this, and none is used up. If the owner wants #${number} alone anyway, they merge it with GitHub's own Merge button.`;
     } catch (error) {
       return this.#unread(number, error, ', so this merge is refused.');
     }

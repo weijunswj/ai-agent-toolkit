@@ -63,10 +63,9 @@ test('the merge step leaves alone what never boards a train, another repository 
   assert.equal(lone(f, facts(f, busy)).merge(SLUG, 2), null, 'trains off');
 });
 
-// PR 2497 review M1, through the finder's own gh reader. Red before: every row under "refused" went on to the approval, which
-// has nothing to ask with no always-ask list, so what a teammate failed after our PASS landed alone beside a ready one, an open
-// train or main's running checks. Each row meets "not ready keeps the approval flow" as it was written and must still wait.
-test('one that a teammate failed after our PASS waits as a ready one does, and says who failed it', t => {
+// Through the finder's own gh reader. Red before: the rows under "refused" named a train or nothing, and not the review.
+// Whatever else is open or runs, the failed review is the reason given, and no train is named.
+test('one that a teammate failed after our PASS does not land until that is answered, and says who failed it', t => {
   const f = fixture(t);
   // Whose work lands with whose is read from the commits (toolkit-landing-together.test.cjs), so these are real ones, side by side.
   const heads = Object.fromEntries([2, 4, 6].map(number => [number, f.branch(`pr-${number}`, { [`f${number}.txt`]: 'x\n' })]));
@@ -74,26 +73,23 @@ test('one that a teammate failed after our PASS waits as a ready one does, and s
   const may = permission => ({ status: 0, stdout: JSON.stringify({ permission, user: { login: 'teammate', type: 'User' } }), stderr: '' });
   const merge = (state, said, permission = may('read'), change = () => {}) => mergeThroughGh(f, amend(facts(f, { heads, ready: [2], ...state }), value => { value.main_head = f.main; value.comments[2].push(...said); change(value); }), 2, endpoint => (endpoint.startsWith('collaborators/') ? permission : null));
   const fail = said('FAIL', 1, 'teammate'), outsider = said('FAIL', 1, 'teammate', heads[2], 'NONE');
-  const NAMES = new RegExp(`No train takes it yet: teammate failed it at ${heads[2].slice(0, 7)}, and no later review answers that, so get that answered first\\. An approval does not change this`);
-  const states = { 'another one is ready': [{ ready: [2, 4] }, /^#4 is ready too, so #2 .*\(TRAIN_NEW\)/], 'a train is open': [{ trains: [FRONT] }, /^train #50 is open, so #2 .*\(STACK_ONTO\)/], 'main\'s checks run': [{ main: running }, /^main's required checks are still running after a merge, so #2 .*\(TRAIN_NEW\)/] };
+  const NAMES = new RegExp(`^#2 does not land now: teammate failed it at ${heads[2].slice(0, 7)}, and no later review answers that, so get that answered first\\. An approval does not change this`);
+  const states = { 'nothing else is open': [{}, null], 'another one is ready': [{ ready: [2, 4] }, /^#4 is ready too, so #2 .*\(TRAIN_NEW\)/], 'a train is open': [{ trains: [FRONT] }, /^train #50 is open, so #2 .*\(STACK_ONTO\)/], 'main\'s checks run': [{ main: running }, /^main's required checks are still running after a merge, so #2 .*\(TRAIN_NEW\)/] };
   const refused = { 'a teammate': [[fail]], 'one GitHub says may write': [[outsider], may('write')], 'an answered one before it': [[said('FAIL', 1, 'second-mate'), said('PASS', 2, 'second-mate'), said('FAIL', 3, 'teammate')]], 'an outsider\'s before it': [[said('FAIL', 1, 'passer-by', heads[2], 'NONE'), fail]] };
   for (const [what, [state, expected]] of Object.entries(states)) {
     for (const [who, [comments, permission]] of Object.entries(refused)) {
-      const answer = merge(state, comments, permission);
-      assert.match(answer || 'the merge went through', expected, `${what}, ${who}`);
-      assert.match(answer, NAMES, `${what}, ${who}`);
+      assert.match(merge(state, comments, permission) || 'the merge went through', NAMES, `${what}, ${who}`);
     }
     // Answered since, or by one who cannot write here: it waits as any ready one does, and nobody is named.
     for (const [who, comments] of [['answered since', [fail, { ...said('PASS', 2, 'example-builder'), author_association: 'OWNER' }]], ['an outsider', [outsider]]]) {
       const answer = merge(state, comments);
+      if (!expected) { assert.equal(answer, null, `${what}, ${who}`); continue; }
       assert.match(answer, expected, `${what}, ${who}`);
       assert.doesNotMatch(answer, /failed it/, `${what}, ${who}`);
     }
   }
   // Whether its author can write here could not be read, and another one waits for its review: it says to retry.
   assert.match(merge({ waiting: [4] }, [outsider], DOWN), /^whether #2 may land alone could not be read .*HTTP 502.*Retry it;/);
-  // Nothing in the way: it goes on to the approval flow, as before there was a failed review to name.
-  assert.equal(merge({}, [fail]), null, 'nothing else open');
   assert.equal(merge({ ready: [2, 4] }, [fail], undefined, value => { value.pulls.find(pull => pull.number === 2).draft = true; }), null, 'a draft is not ready, whoever failed it');
   // Beside one that a teammate failed, #2 has nothing to wait for: that one boards no train, and find names #2 alone too.
   assert.equal(merge({ ready: [2, 4] }, [], undefined, value => { value.comments[4].push(said('FAIL', 1, 'teammate', heads[4])); }), null, 'the other one failed');

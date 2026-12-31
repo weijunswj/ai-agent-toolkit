@@ -492,8 +492,8 @@ function failedReview(pull, facts, account) {
 
 // Why the pull request cannot board (`skip`; `alone` when it never will, because it lands by itself whatever
 // else is ready; `unread` when this computer could not read what decides it; `failed` where another account's failed review
-// decides it, which `others` false leaves out), or a manifest member.
-function judge(pull, facts, { required, producers, branch, held, tiers, registry, account, kinds }, others = true) {
+// decides it), or a manifest member.
+function judge(pull, facts, { required, producers, branch, held, tiers, registry, account, kinds }) {
   const head = pull.head && pull.head.sha;
   if (pull.draft) return { skip: 'a draft' };
   // A dependency update lands only by its own workflow (Dependabot patch and minor, where the programme
@@ -508,11 +508,11 @@ function judge(pull, facts, { required, producers, branch, held, tiers, registry
   // Only the signed-in account's comments: a teammate's verdict never readies our pull request.
   const comments = account.ownComments(facts.comments(pull.number));
   const verdict = verdictFor(comments, head);
-  if (verdict && verdict.verdict !== 'PASS' && !verdict.carry) return { skip: `its newest verdict for ${head.slice(0, 12)} is FAIL` };
   // Under an always-ask list the list's own rule says so, and the owner may still say yes. The list is read only for one that
   // was failed: the merge hold judges every open pull request, and no other needs that read to answer.
-  const { why: other } = others ? failedReview(pull, facts, account) : {};
+  const { why: other } = failedReview(pull, facts, account);
   if (other && !kinds.listed) return { skip: other, failed: true };
+  if (verdict && verdict.verdict !== 'PASS' && !verdict.carry) return { skip: `its newest verdict for ${head.slice(0, 12)} is FAIL` };
   // The round cap (review-cap.cjs): the verdict's counts and findings block decide a fix owed, rows owed
   // or a landing, the same rule the sweep's boarding read applies.
   const cap = verdict && capProblem(pull, facts, comments, verdict, head);
@@ -759,9 +759,9 @@ function checksRunning(contexts, required) {
 }
 
 // What `read` gives for pull request `number`; when it throws, the error's `pull` names that pull request, so a
-// refusal can say whose read GitHub keeps refusing.
+// refusal can say whose read GitHub keeps refusing (the innermost, where one is judged by another's reviews).
 function readFor(number, read) {
-  try { return read(); } catch (error) { throw Object.assign(error, { pull: number }); }
+  try { return read(); } catch (error) { throw Object.assign(error, { pull: error.pull ?? number }); }
 }
 
 // Whether one of the `required` checks failed at `head`; one that could not be read did not. listedFailed reads the merged
@@ -983,7 +983,7 @@ class LandingSurvey {
       main: () => (this.#main ??= facts.mainChecks(this.branch)), failed: head => this.#listedFailed(head) });
   }
 
-  // { member } for a pull request ready to land, else { skip, alone, failed } (judge), or { skip, holds, unread } (#failedWork).
+  // { member } for a pull request ready to land, else { skip, alone } (judge), or { skip, holds, unread } (#failedWork).
   judged(pull) {
     if (!this.#judged.has(pull.number)) {
       const before = this.facts.failedRead, judged = this.#judge(pull);
@@ -993,31 +993,38 @@ class LandingSurvey {
     return this.#judged.get(pull.number);
   }
 
-  // The same for one that another account failed, as if it had not.
-  judgedButFailed(pull) { return this.#judge(pull, false); }
-
-  #judge(pull, others) {
-    const judged = unreadAsSkip(() => judge(pull, this.facts, this, others), why => ({ unread: true, skip: why }));
-    const holds = judged.member && !this.kinds.listed ? this.#failedWork(pull) : null;
+  #judge(pull) {
+    const judged = unreadAsSkip(() => judge(pull, this.facts, this), why => ({ unread: true, skip: why }));
+    const holds = judged.failed || (judged.member && !this.kinds.listed) ? this.#failedWork(pull) : null;
     return holds ? { ...holds, holds: true } : judged.member ? withAgentUat(judged.member, String(pull.body || '')) : judged;
   }
 
-  // With no always-ask list (under one toolkit-train-owner.cjs asks): why `pull` lands neither alone nor on a train, as { skip }, or null: work of
-  // an open one another account failed lands with it, or may, or this folder cannot say (`unread`). One beside it holds nothing back.
+  // With no always-ask list (under one toolkit-train-owner.cjs asks): why `pull` lands neither alone nor on a train, as { skip }, or null: work
+  // another account failed lands with it, or may, or this folder cannot say (`unread`). What lands is its own and that of each open one it holds,
+  // so its own failed review is the first of them. One beside it holds nothing back, its reviews read or not.
   #failedWork(pull) {
-    this.#failed ??= this.pulls.filter(({ body }) => !mergeTrainMembers(body)).map(other => ({ number: other.number, head: other.head.sha, why: readFor(other.number, () => failedReview(other, this.facts, this.account)).why })).filter(({ why }) => why);
-    const failed = this.#failed.filter(({ number }) => number !== pull.number);
-    if (!failed.length) return null;
-    const git = this.#git, main = (this.#main ??= this.facts.mainChecks(this.branch)).head, each = (all, say) => all.map(one => `${say(one)}, and on #${one.number} ${one.why}`).join('; ');
-    try {
-      const gone = [[main, this.branch], [pull.head.sha, `pull/${pull.number}/head`]].filter(([commit]) => !commit || !git.isHere(commit)).map(([, ref]) => ref);
-      const found = gone.length ? failed.map(one => ({ ...one, how: 'unread' })) : git.under(main, pull.head.sha, failed), known = found.filter(({ how }) => how !== 'unread');
-      if (known.length) return { skip: `${each(known, ({ number, how, file }) => (how === 'maybe' ? `work of #${number} may land with it (both change ${shown(file)})` : `work of #${number} would land with it (they share commits)`))}, so get that answered first` };
-      return found.length ? { unread: true, skip: `${each(found, ({ number }) => `whether work of #${number} would land with it is not known in this folder`)}. Run git fetch origin ${[...gone, ...found.map(({ number }) => `pull/${number}/head`)].join(' ')}, then retry` } : null;
-    } catch (error) {
-      if (!(error instanceof Unread)) throw error;
-      return { unread: true, skip: `${each(failed, ({ number }) => `whether work of #${number} would land with it could not be read (${error.message})`)}. Retry it` };
+    const { facts } = this, before = facts.failedRead;
+    const said = other => { try { return { why: readFor(other.number, () => failedReview(other, facts, this.account)).why }; } catch (error) { return { error }; } };
+    this.#failed ??= this.pulls.filter(({ body }) => !mergeTrainMembers(body)).map(other => ({ number: other.number, head: other.head.sha, ...said(other) })).filter(({ why, error }) => why || error);
+    // One whose reviews could not be read counts only where its work lands here, so that read decides nothing else (unread).
+    facts.failedRead = before;
+    const own = this.#failed.find(({ number }) => number === pull.number), others = this.#failed.filter(one => one !== own);
+    let gone = [], found = [], fault = null;
+    if (others.length) {
+      try {
+        const main = (this.#main ??= facts.mainChecks(this.branch)).head;
+        gone = [[main, this.branch], [pull.head.sha, `pull/${pull.number}/head`]].filter(([commit]) => !commit || !this.#git.isHere(commit)).map(([, ref]) => ref);
+        found = gone.length ? others : this.#git.under(main, pull.head.sha, others);
+      } catch (error) {
+        if (!(error instanceof Unread)) throw error;
+        [found, fault] = [others, error.message];
+      }
     }
+    const each = (all, say) => all.map(one => `${say(one)}, and on #${one.number} ${one.why || `the reviews could not be read (${one.error.message})`}`), comes = found.filter(({ how }) => ['held', 'above', 'maybe'].includes(how));
+    const known = [...(own ? [own.why] : []), ...each(comes.filter(({ why }) => why), ({ number, how, file }) => (how === 'maybe' ? `work of #${number} may land with it (both change ${shown(file)})` : `work of #${number} would land with it (they share commits)`))];
+    if (known.length) return { skip: `${known.join('; ')}, so get that answered first` };
+    for (const { error } of comes) throw Object.assign(error, { brings: true });
+    return found.length ? { unread: true, skip: `${each(found, ({ number }) => `whether work of #${number} would land with it ${fault ? `could not be read (${fault})` : 'is not known in this folder'}`).join('; ')}. ${fault ? 'Retry it' : `Run git fetch origin ${[...gone, ...found.map(({ number }) => `pull/${number}/head`)].join(' ')}, then retry`}` } : null;
   }
 
   // Why no review stands at the head of `pull`, or null (standingProblem).

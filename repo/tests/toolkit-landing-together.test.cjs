@@ -2,11 +2,11 @@
 
 // Which other open pull requests' work comes along with a landing, and what was said on them: one table on real commits, through
 // the merge hold with the lone landing check and through `find`. #50 lands; #60 is the other one. The columns: how #60 stands to
-// #50 (STANDS), what was said on it (SAID), and what else is so (SETTINGS). The failure it prevents: work another account failed,
-// or that somebody marked, landing inside a pull request with nobody told.
-// Here run the cells where #60's work lands and something was said on it, each way it can stand once, with the twin beside it that
-// must land; with TOGETHER=all every cell is printed as one line of JSON instead, those in the
-// file DONE names left out (some 200 cells, an hour or more on a full computer).
+// #50 (STANDS), what was said on it (SAID), what was said on #50 itself (LANDS), and what else is so (SETTINGS). The failure it
+// prevents: work another account failed, or that somebody marked, landing with nobody told.
+// Here run the cells where #60's work lands and something was said on it, and those where #50 itself was failed, each way #60 can
+// stand once, with the twins that must land; with TOGETHER=all every cell is printed as one line of JSON instead, those in the
+// file DONE names left out (some 800 cells, an hour or more on a full computer).
 
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -49,6 +49,13 @@ const SAID = {
   'answered, then the failed review edited': head => ({ comments: [review('PASS', 10, head), review('FAIL', 11, head, 'teammate', 13), review('PASS', 12, head)] }),
   'not readable': head => ({ comments: [review('PASS', 10, head), review('FAIL', 11, head, 'teammate')], cut: true }),
 };
+// The comments on #50 at `head`.
+const LANDS = {
+  nothing: head => [review('PASS', 20, head)],
+  'failed by a teammate': head => [review('PASS', 20, head), review('FAIL', 21, head, 'teammate')],
+  answered: head => [review('PASS', 20, head), review('FAIL', 21, head, 'teammate'), review('PASS', 22, head)],
+  'answered, then the failed review edited': head => [review('PASS', 20, head), review('FAIL', 21, head, 'teammate', 23), review('PASS', 22, head)],
+};
 const SETTINGS = { 'no list': {}, 'a list': { list: ENTRY }, 'no list, a train open': { train: true }, 'no list, main\'s checks running': { mainRuns: true } };
 
 const REPO = { full_name: 'example/repo' };
@@ -84,21 +91,21 @@ function together(stands, said, { list, train = false, mainRuns = false } = {}, 
     read.comments = number => { if (given.cut && number === 60) throw new Error('could not read the comments of #60'); return comments(number); };
     return read;
   };
-  const step = (repository, number) => new LoneLanding({ cwd: f.repo, registryOptions: f.opts.registryOptions, facts: reads }).merge(repository, number);
-  return { f, top, other, step: number => step('example/repo', number),
+  const step = (repository, number, deadline) => new LoneLanding({ cwd: f.repo, registryOptions: f.opts.registryOptions, facts: reads, deadline }).merge(repository, number);
+  return { f, top, other, step: (number, deadline) => step('example/repo', number, deadline),
     hold: () => judged(s, { options: { loneLanding: asked => step(asked.repository, asked.pr) } }),
     find: prs => finder.find(f.repo, { live, registryOptions: f.opts.registryOptions, out: path.join(f.root, 'manifest.json'), ...(prs ? { prs } : {}) }, 9) };
 }
 
 if (process.env.TOGETHER === 'all') {
-  const done = new Set((process.env.DONE ? fs.readFileSync(process.env.DONE, 'utf8') : '').split('\n').filter(line => line.startsWith('CELL ')).map(line => JSON.parse(line.slice(5))).map(({ stands, said, setting }) => [stands, said, setting].join()));
-  const cells = Object.keys(STANDS).flatMap(stands => Object.keys(SAID).flatMap(said => Object.keys(SETTINGS).map(setting => [stands, said, setting])));
-  for (const [stands, said, setting] of cells.filter(cell => !done.has(cell.join()))) {
-    test(`${stands}, ${said}, ${setting}`, () => {
-      const cell = together(stands, said, SETTINGS[setting]), text = cell.hold();
+  const done = new Set((process.env.DONE ? fs.readFileSync(process.env.DONE, 'utf8') : '').split('\n').filter(line => line.startsWith('CELL ')).map(line => JSON.parse(line.slice(5))).map(({ stands, said, lands, setting }) => [stands, said, lands, setting].join()));
+  const cells = Object.keys(STANDS).flatMap(stands => Object.keys(SAID).flatMap(said => Object.keys(LANDS).flatMap(lands => Object.keys(SETTINGS).map(setting => [stands, said, lands, setting]))));
+  for (const [stands, said, lands, setting] of cells.filter(cell => !done.has(cell.join()))) {
+    test(`${stands}, ${said}, ${lands}, ${setting}`, () => {
+      const cell = together(stands, said, SETTINGS[setting], ({ top }) => ({ 50: { head: top, comments: LANDS[lands](top) } })), text = cell.hold();
       let find;
       try { const { skipped, next } = cell.find(); find = { skipped, next }; } catch (error) { find = { threw: error.message }; }
-      console.log(`CELL ${JSON.stringify({ stands, said, setting, goes: text === null, text, find })}`);
+      console.log(`CELL ${JSON.stringify({ stands, said, lands, setting, goes: text === null, text, find })}`);
     });
   }
 } else {
@@ -125,11 +132,36 @@ if (process.env.TOGETHER === 'all') {
     }
   });
 
+  // Its own failed review is asked first, so nothing else that is open or runs stands in for it.
+  test('with no list, a pull request that a teammate failed is refused with that reason however the others stand, and an answered one is as any other', () => {
+    const lands = said => ({ top }) => ({ 50: { head: top, comments: LANDS[said](top) } });
+    const OWN = /^#50 does not land now: teammate failed it at [0-9a-f]{7}, and no later review answers that, so get that answered first\. An approval does not change this/;
+    for (const stands of Object.keys(STANDS)) {
+      const cell = together(stands, 'nothing', {}, lands(FAILED)), text = cell.step(50), { ready, skipped } = cell.find();
+      assert.match(text || 'the merge went through', OWN, stands);
+      const listed = skipped.find(line => line.startsWith('#50: '));
+      assert.ok(listed && text.includes(listed.slice(5)), `${stands}: find says ${listed}`);
+      assert.ok(!ready.includes('#50'), `${stands}: find`);
+    }
+    for (const stands of ['at the same commit', 'built on it', 'beside it']) assert.match(together(stands, 'nothing', {}, lands('answered, then the failed review edited')).step(50) || 'the merge went through', OWN, `${stands}: edited since`);
+    assert.match(together('beside it', 'nothing', {}, lands(FAILED)).hold() || 'the merge went through', new RegExp(OWN.source.slice(1)), 'through the hold');
+    assert.match(together('beside it', 'nothing', SETTINGS['a list'], lands(FAILED)).hold() || 'the merge went through', /no review stands at its head: teammate failed it/, 'with a list it asks');
+    // Answered at its head, or failed at an older commit and passed since: it lands beside a failed one, and waits for a ready one.
+    const older = ({ top, main }) => ({ 50: { head: top, comments: [review('FAIL', 19, main, 'teammate'), review('PASS', 20, top)] } });
+    for (const [what, more] of [['answered', lands('answered')], ['an older commit failed, passed since', older]]) {
+      assert.equal(together('beside it', FAILED, {}, more).step(50), null, `${what}, beside a failed one`);
+      assert.match(together('built on it', 'nothing', {}, more).step(50), /^#60 is ready too, so #50 lands with a merge train/, `${what}, built on a ready one`);
+    }
+  });
+
   // Each place that lets a landing through, passes something over or says what to do next, with inputs that meet its condition as
   // written and must still be stopped or named: a plain one, a second reason behind the first, a second one open, a failed read.
   const PASS = head => [review('PASS', 10, head)], FAIL = head => [...PASS(head), review('FAIL', 11, head, 'teammate')];
   const works = (number, how = 'would land with it \\(they share commits\\)') => new RegExp(`does not land now: work of #${number} ${how}, and on #${number} teammate failed it at [0-9a-f]{7}, and no later review answers that, so get that answered first\\.`);
   const fetch = (...refs) => new RegExp(`is not known in this folder, .*\\. Run git fetch origin ${refs.join(' ')}, then retry\\.`);
+  const itself = (more = '') => new RegExp(`^#50 does not land now: teammate failed it at [0-9a-f]{7}, and no later review answers that${more}, so get that answered first\\.`);
+  const failed = ({ top }) => ({ 50: { head: top, comments: FAIL(top) } });
+  const edit = (number, change) => facts => change(facts.pulls.find(pull => pull.number === number), facts);
   const beside = (f, main, file = 'side.js') => commit(f, main, { [file]: 'side\n' });
   const rows = {
     'it passes over an open one nobody failed': [
@@ -151,14 +183,28 @@ if (process.env.TOGETHER === 'all') {
     'one that holds failed work holds nothing back itself': [
       ['a third one was built on it', works(60), 71, 'built on it', FAILED, 'no list', ({ f, top }) => { const head = commit(f, top, { 'third.js': 'x\n' }); return { 71: { head, comments: PASS(head) } }; }],
       ['a fourth one is ready', /#72 is ready too, so #71 lands with a merge train/, 71, 'built on it', FAILED, 'no list', ({ f, main }) => { const [head, fourth] = [beside(f, main), beside(f, main, 'fourth.js')]; return { 71: { head, comments: PASS(head) }, 72: { head: fourth, comments: PASS(fourth) } }; }],
-      ['whether it does is not known here', /whether #50 is ready too is not known: whether work of #60 .*Run git fetch origin pull\/50\/head pull\/60\/head, then retry\), so this merge is refused\. Retry it after that\.$/, 71, 'built on it', FAILED, 'no list', ({ f, main }) => { const head = beside(f, main); return { 50: { head: 'e'.repeat(40), comments: [review('PASS', 20, 'e'.repeat(40))] }, 71: { head, comments: PASS(head) } }; }, facts => { facts.checks['e'.repeat(40)] = facts.checks[facts.pulls[0].head.sha]; }],
+      ['whether it does is not known here', /whether #50 is ready too is not known: whether work of #60 .*Run git fetch origin pull\/50\/head pull\/60\/head, then retry\), so this merge is refused\.$/, 71, 'built on it', FAILED, 'no list', ({ f, main }) => { const head = beside(f, main); return { 50: { head: 'e'.repeat(40), comments: [review('PASS', 20, 'e'.repeat(40))] }, 71: { head, comments: PASS(head) } }; }, facts => { facts.checks['e'.repeat(40)] = facts.checks[facts.pulls[0].head.sha]; }],
       ['a train is open', /train #70 is open, so #71 lands with a merge train/, 71, 'built on it', FAILED, 'no list, a train open', ({ f, main }) => { const head = beside(f, main); return { 71: { head, comments: PASS(head) } }; }],
     ],
     'one that is not ready keeps the approval flow': [
-      ['a teammate failed it as well as the one it holds', works(60), 50, 'built on it', FAILED, 'no list', ({ top }) => ({ 50: { head: top, comments: FAIL(top) } })],
-      ['a teammate failed it, and another is ready', /#61 is ready too, so #50 .*No train takes it yet: teammate failed it at/, 50, 'beside it', FAILED, 'no list', ({ f, main, top }) => { const head = beside(f, main); return { 50: { head: top, comments: FAIL(top) }, 61: { head, comments: PASS(head) } }; }],
-      ['a teammate failed it, and main\'s checks run', /main's required checks are still running after a merge, so #50 .*No train takes it yet: teammate failed it at/, 50, 'beside it', FAILED, 'no list, main\'s checks running', ({ top }) => ({ 50: { head: top, comments: FAIL(top) } })],
-      ['a teammate failed it, and the other one\'s commit is not here', fetch('pull/60/head'), 50, 'commit not in this folder', FAILED, 'no list', ({ top }) => ({ 50: { head: top, comments: FAIL(top) } })],
+      ['a teammate failed it as well as the one it holds', itself(`; work of #60 would land with it \\(they share commits\\), and on #60 teammate failed it at [0-9a-f]{7}, and no later review answers that`), 50, 'built on it', FAILED, 'no list', failed],
+      ['a teammate failed it, and another is ready', itself(), 50, 'beside it', FAILED, 'no list', given => { const head = beside(given.f, given.main); return { ...failed(given), 61: { head, comments: PASS(head) } }; }],
+      ['a teammate failed it, and main\'s checks run', itself(), 50, 'beside it', FAILED, 'no list, main\'s checks running', failed],
+      ['a teammate failed it, and the other one\'s commit is not here', itself(), 50, 'commit not in this folder', FAILED, 'no list', failed],
+      ['a teammate failed it, and it carries its own version bump', itself(), 50, 'beside it', FAILED, 'no list', failed, facts => { facts.files[50] = [finder.VERSION_FILE]; }],
+      ['a teammate failed it, and its checks failed', itself(), 50, 'beside it', FAILED, 'no list', failed, facts => { delete facts.checks[facts.pulls[0].head.sha]; }],
+      ['a teammate failed it, and so did we', itself(), 50, 'beside it', FAILED, 'no list', ({ top }) => ({ 50: { head: top, comments: [...FAIL(top), review('FAIL', 12, top)] } })],
+      ['a teammate failed it, and nothing but a draft is open', itself(), 50, 'beside it', 'nothing', 'no list', failed, edit(60, pull => { pull.draft = true; })],
+      ['a teammate failed it, and nobody here reviewed it', itself(), 50, 'beside it', FAILED, 'no list', ({ top }) => ({ 50: { head: top, comments: [review('FAIL', 11, top, 'teammate')] } })],
+      ['a teammate failed it, and the reviews of the other one could not be read', itself(), 50, 'built on it', 'not readable', 'no list', failed],
+    ],
+    'reviews that could not be read count only where the work lands': [
+      ['it was built on that draft', /could not be read \(could not read the comments of #60\).*If GitHub refuses that read of #60 every time, close #60, then retry;/, 50, 'built on it', 'not readable', 'no list', {}, edit(60, pull => { pull.draft = true; })],
+      ['both change one file', /could not be read \(could not read the comments of #60\).* close #60, then retry;/, 50, 'beside it, in one file', 'not readable', 'no list', {}, edit(60, pull => { pull.user.login = 'second-mate'; })],
+      ['its commit is not here', /whether work of #60 would land with it is not known in this folder, and on #60 the reviews could not be read \(could not read the comments of #60\)\. Run git fetch origin pull\/60\/head, then retry\./, 50, 'commit not in this folder', 'not readable', 'no list', {}, edit(60, pull => { pull.draft = true; })],
+      ['a second one, failed, is held', works(61), 50, 'beside it', 'not readable', 'no list', ({ top }) => ({ 61: { head: top, comments: FAIL(top) } }), edit(60, pull => { pull.draft = true; })],
+      ['a third one is ready', /#61 is ready too, so #50 lands with a merge train/, 50, 'beside it', 'not readable', 'no list', ({ f, main }) => { const head = beside(f, main); return { 61: { head, comments: PASS(head) } }; }, edit(60, pull => { pull.draft = true; })],
+      ['it is ours, so it may be ready', /could not be read \(could not read the comments of #60\).* make #60 a draft or close it, then retry;/, 50, 'beside it', 'not readable', 'no list'],
     ],
     'it says to get the review answered, or what to fetch': [
       ['answered since, it waits as for any ready one', /#60 is ready too, so #50 lands with a merge train/, 50, 'built on it', FAILED, 'no list', ({ other }) => ({ 60: { head: other, comments: [...FAIL(other), review('PASS', 12, other)] } })],
@@ -173,6 +219,18 @@ if (process.env.TOGETHER === 'all') {
       for (const [name, expected, number, stands, said, setting, more, change] of inputs) assert.match(together(stands, said, SETTINGS[setting], more, change).step(number) || 'the merge went through', expected, name);
     });
   }
+  test('with no list, one whose reviews GitHub does not give stops no landing it shares nothing with, where it could never board', () => {
+    const kinds = { 'a draft': pull => { pull.draft = true; }, 'another account\'s': pull => { pull.user.login = 'second-mate'; }, 'a dependency update': pull => { pull.user = { login: 'dependabot[bot]', type: 'Bot' }; }, 'onto another branch': pull => { pull.base.ref = 'release'; } };
+    for (const [what, change] of Object.entries(kinds)) assert.equal(together('beside it', 'not readable', {}, {}, edit(60, change)).step(50), null, what);
+  });
+  test('with no list, git out of time says to retry once, for the landing itself and for a third one', () => {
+    const third = ({ f, main }) => { const head = beside(f, main); return { 71: { head, comments: PASS(head) } }; };
+    for (const [number, more] of [[50, {}], [71, third]]) {
+      const text = together('built on it', FAILED, {}, more).step(number, 1) || 'the merge went through';
+      assert.match(text, /whether work of #60 would land with it could not be read \(Toolkit ran out of its own time/, `#${number}`);
+      assert.equal(text.match(/retry/gi).length, 1, `#${number}: ${text}`);
+    }
+  });
   test('with no list, a third one beside a pull request that holds failed work lands', () => {
     const third = ({ f, main }) => { const head = beside(f, main); return { 71: { head, comments: PASS(head) } }; };
     assert.equal(together('built on it', FAILED, {}, third).step(71), null);

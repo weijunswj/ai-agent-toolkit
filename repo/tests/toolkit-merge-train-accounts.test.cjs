@@ -117,7 +117,7 @@ test('find: ours that a teammate failed is not ready until a later review answer
   const ready = Object.entries(said).map(([number, comments]) => ({ pull: pull(Number(number), { extra: { head: { sha: sha(number), ref: `task/${number}`, repo: { full_name: 'example/repo' } } } }), comments: comments.map(make => make(Number(number))) }));
   const facts = { main_head: f.main, permissions: { 'may-write': 'write', 'may-read': 'read' }, api: { [`repos/example/repo/compare/${OLD}...${sha(6)}`]: { status: 'ahead' } } };
   const { result } = find(f, live(f, { ready, files: { 8: ['notes.md'] }, more: facts }));
-  for (const [number, by] of [[2, MATE], [3, 'teammate-3'], [4, 'may-write'], [6, MATE], [7, MATE], [8, MATE], [9, MATE]]) assert.equal(reason(result, number), `#${number}: ${by} failed it at ${sha(number).slice(0, 7)}, and no later review answers that`);
+  for (const [number, by] of [[2, MATE], [3, 'teammate-3'], [4, 'may-write'], [6, MATE], [7, MATE], [8, MATE], [9, MATE]]) assert.equal(reason(result, number), `#${number}: ${by} failed it at ${sha(number).slice(0, 7)}, and no later review answers that, so get that answered first`);
   assert.deepEqual(result.ready, ['#1', '#5', '#11', '#12', '#13', '#14']);
   assert.deepEqual(result.next.filter(line => /could not be read/.test(line)).map(line => /^another account failed (#\d+), which reads ready all the same: Whether the author of /.exec(line)?.[1]), ['#5']);
 });
