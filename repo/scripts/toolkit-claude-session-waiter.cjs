@@ -86,7 +86,7 @@ class StartedSessions {
     const turn = new TurnEnd({ memory, nowMs, transcript });
     const { items, working } = hook.resultsOwed({ repository, transcript, side, nowMs, self: this.#self, cover, recorded, waiting: [...waiting, ...denied], checkDue: session => turn.checkDue(session) });
     // Its own copy of `deps`, since the deadline of a turn end's live reads belongs to one.
-    const done = checks ? require('./toolkit-owed-checks-done.cjs').checksDone({ repository, transcript, side, env: this.#env, deps: { ...this.#deps } }).items : [];
+    const done = checks ? require('./toolkit-owed-checks-done.cjs').checksDone({ repository, transcript, side, self: this.#self, env: this.#env, deps: { ...this.#deps } }).items : [];
     // A session's message opens a turn by itself.
     return { items: turn.untold([...items.filter(item => item.section !== 'message'), ...done]), working };
   }
@@ -103,7 +103,7 @@ function returnedText(items) {
   const { programmeCommand } = require('./toolkit-user-state.cjs');
   const free = items.filter(item => !HELD_STEPS[item.section] && !checks.includes(item) && !heads.includes(item));
   return [
-    ...(free.length ? [`${list(free)}\nAct on each now: read its final report, record it, then send its next step, start its next gate, or archive it once its work is stored.${free.some(item => item.parked) ? ` ${GO_AHEAD}.` : ''}${free.some(item => item.next === 'G2') ? ` ${reviewSteps(args => programmeCommand(args))}` : ''}`] : []),
+    ...(free.length ? [`${list(free)}\nAct on each now: read its final report, record it, then send its next step, start its next gate, or archive it once its work is stored.${free.some(item => item.parked) ? ` ${GO_AHEAD}.` : ''}${free.some(item => item.next === 'G2') ? ` ${reviewSteps(args => programmeCommand(args), 'claude-code')}` : ''}`] : []),
     ...(heads.length ? [`${list(heads)}\nRead its builder's final report and record it. ${require('./toolkit-owed-ready-line.cjs').NEW_HEAD}`] : []),
     ...(checks.length ? [`${list(checks)}\n${require('./toolkit-owed-checks-done.cjs').STEP}`] : []),
     ...Object.entries(HELD_STEPS).map(([section, step]) => [items.filter(item => item.section === section), step]).filter(([rows]) => rows.length)

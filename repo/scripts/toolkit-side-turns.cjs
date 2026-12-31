@@ -74,8 +74,7 @@ class SideTranscripts {
 // (`stopped`, else null), when its newest own row was written, whatever its turn (`movedAt`), the running jobs themselves
 // (`jobs`: { at, command }), the messages other chats sent that it has read (`heard`: { by, at, sentAt }, in the order read; one
 // read in the middle of a turn has no time of sending), and from when on its rows were read (`from`, -Infinity for all of them):
-// { turns, running, newer, stopped, movedAt, jobs, heard, from }. Null when neither that turn nor
-// a later one is there.
+// { turns, running, newer, stopped, movedAt, jobs, heard, from }. Null when neither that turn nor a later one is there.
 function sideTurns(file, cliId, sinceMs, endedAt) {
   const tail = require('./toolkit-transcript-tail.cjs').readTail(file, TAIL_BYTES);
   if (!tail) return null;

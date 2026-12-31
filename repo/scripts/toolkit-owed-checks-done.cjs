@@ -16,8 +16,8 @@ const path = require('node:path');
 const SCRIPTS = path.join(__dirname, '..', '..', 'skills', 'github-program-reconciler', 'scripts');
 const DONE_MS = 15 * 60 * 1000;
 // Whether a background job only watches for checks to finish: it asks GitHub for them, and every other command of its line
-// reads, waits or trims what is read (quoted text that runs nothing reads as the word Q). Once the checks finished nothing is left for
-// it to do, and 51 of 758 such watches in 30 days never told their end. One this does not know counts as work (CALL_MS).
+// reads, waits or trims what is read (quoted text that runs nothing reads as the word Q). Once the checks finished it has
+// nothing left to do, and 51 of 758 such watches in 30 days never told their end. One not known here counts as work.
 const WATCH = /\bgh[ \t]+(?:pr[ \t]+checks|run[ \t]+watch)\b/;
 const QUOTED = /'[^']*'|"(?:[^"`$\\]|\\[^]|\$(?!\())*"/g;
 const REDIRECT = />>?&?[ \t]*[^\s;&|()]+/g;
@@ -85,12 +85,12 @@ const CHECKS = 'state headRefOid commits(last:1) { nodes { commit { oid message 
 // hand-over since the head was written and no message to the chat since they finished; `pending` the chats whose checks
 // have not finished for that long yet, which a waiter still has to wake the controller for. Where governance reads are
 // off (a test run) it reads nothing unless a transport is given, nor while `gate` is shut (toolkit-owed-live-reads.cjs LiveGate).
-function checksDone({ repository, transcript, side, env, deps, gate }) {
+function checksDone({ repository, transcript, side, self, env, deps, gate }) {
   const NOTHING = { items: [], pending: [] };
   const live = require('./toolkit-owed-live-reads.cjs');
   const nowMs = deps.nowMs ?? Date.now();
   if (!deps.landingTransport && env.TOOLKIT_GOVERNANCE_OFFLINE === '1') return NOTHING;
-  const builds = waitingBuilds({ repository, transcript, side, self: env.CLAUDE_CODE_HOST_SESSION_ID, nowMs });
+  const builds = waitingBuilds({ repository, transcript, side, self, nowMs });
   if (!builds.length) return NOTHING;
   const unread = failure => ({ ...NOTHING, failed: { what: 'whether the checks of the builds still open have finished', ...failure } });
   const open = gate || new live.LiveGate();
