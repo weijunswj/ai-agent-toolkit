@@ -137,17 +137,20 @@ class CaseJoiner {
   }
 }
 
-// What is read for each kind of command: `first`, each case's beginning with a bare X, then `count` joined texts from main's own cases
-// (`known`), drawn as if no case were new, and, where some are `added`, `count` more that join those with all of them.
+// What is read for each kind of command: `first`, each case's beginning with a bare X, then as many joined texts as its number says
+// from main's own cases (`known`), drawn as if no case were new, and, where some are `added`, as many more that join those with all.
 class CaseShares {
   #old = []; #main; #start; #added;
-  constructor({ known, added, first, seed }) {
-    const cases = known.filter(hasX); if (cases.length) { this.#main = new CaseJoiner({ cases, added: [], seed }); this.#old = [...new Set([...known, ...this.#main.plain()])]; }
-    if (added.length) this.#added = new CaseJoiner({ cases: [...added, ...cases], added, seed }); this.#start = [...first, ...this.#old, ...(this.#added?.plain() || [])];
+  constructor({ known, cases, added, first, seed }) {
+    const old = known.filter(hasX); if (old.length) { this.#main = new CaseJoiner({ cases: old, added: [], seed }); this.#old = [...new Set([...known, ...this.#main.plain()])]; }
+    if (added.length) this.#added = new CaseJoiner({ cases, added, seed }); this.#start = [...new Set([...first, ...this.#old, ...(this.#added?.plain() || [])])];
   }
-  draw(count) {
-    const texts = [...new Set([...this.#start, ...(this.#main?.draw(this.#old.length + count, this.#old) || [])])];
-    return this.#added ? this.#added.draw(texts.length + count, texts) : texts;
+  // The texts of each kind, in the order of their `counts`. Each share is drawn in two rounds, one that fills each number with the cases
+  // counted in and one for the rest, so that more cases take nothing out of what the same seed read before.
+  draw(counts) {
+    const share = (joiner, start, beside) => { const rounds = counts.map(count => joiner.draw(count, start)); return counts.map((count, at) => joiner.draw(beside[at].length + count, [...beside[at], ...rounds[at]])); };
+    const old = this.#main ? share(this.#main, this.#old, counts.map(() => this.#old)) : counts.map(() => []); const both = old.map(texts => [...new Set([...this.#start, ...texts])]);
+    return this.#added ? share(this.#added, this.#start, both) : both;
   }
 }
 

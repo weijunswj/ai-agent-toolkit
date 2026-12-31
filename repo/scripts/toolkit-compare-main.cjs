@@ -135,13 +135,11 @@ class Comparison {
     const twins = there.flatMap(one => one.readers); const twinOf = reader => twins.find(other => other.name === reader.name); const seed = this.#options['--seed'];
     const known = new Set(there.filter(one => one.readers.some(other => readers.some(reader => reader.name === other.name))).flatMap(one => one.lists).flatMap(({ texts }) => texts)); const own = new Set(lists.flatMap(({ texts }) => texts));
     const all = [...new Set([...own, ...known])]; const cases = all.filter(hasX); const added = cases.filter(text => !known.has(text));
-    const first = [...new Set([...added, ...all, ...meant.flatMap(({ texts }) => texts)])]; const shares = new CaseShares({ known: [...known], added, first, seed });
+    const first = [...new Set([...added, ...all, ...meant.flatMap(({ texts }) => texts)])]; const shares = new CaseShares({ known: [...known], cases, added, first, seed });
     this.#out.write(`${name}: main ${this.base.slice(0, 7)}, seed ${seed}, ${[...known].filter(hasX).length} cases on main, ${[...own].filter(hasX).length} here (${added.length} new), and ${all.length - cases.length} texts without an X, read as they stand\n`);
     const fresh = readers.filter(reader => !twinOf(reader) && this.#isMissing(reader)).map(reader => reader.name); this.uncompared.push(...fresh); const workers = this.#start({ table: rel, roots: { main, head: this.#root }, fresh, compares: true }, scratch);
-    const lost = []; for (const kind of new Set(readers.map(reader => reader.kind))) {
-      const checks = readers.filter(reader => reader.kind === kind); const [{ texts }] = checks;
-      lost.push(...await this.#kind(kind, checks, fresh, texts === ONLY_CASES ? first : shares.draw(Math.min(texts, this.#options['--texts'])), workers));
-    }
+    const lost = []; const kinds = [...Map.groupBy(readers, reader => reader.kind)]; const joined = kinds.filter(([, [{ texts }]]) => texts !== ONLY_CASES); const drawn = shares.draw(joined.map(([, [{ texts }]]) => Math.min(texts, this.#options['--texts'])));
+    for (const [kind, checks] of kinds) { const at = joined.findIndex(([one]) => one === kind); lost.push(...await this.#kind(kind, checks, fresh, at < 0 ? first : drawn[at], workers)); }
     this.#differ(main, (await this.#ask(workers, 'loaded', name, workers.map(() => null), 1)).flat());
     this.changed.push(...readers.filter(reader => twinOf(reader) && questionOf(reader) !== questionOf(twinOf(reader))).map(reader => reader.name));
     await Promise.all(workers.map(({ worker }) => { this.#running.delete(worker); return worker.terminate(); }));
