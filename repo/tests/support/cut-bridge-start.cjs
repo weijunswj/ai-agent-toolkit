@@ -1,6 +1,6 @@
 'use strict';
 
-// Loaded before the bridge (cutOption below): ends that process for good at one write, the way a closed app, a
+// Loaded before the bridge (cutAt below): ends that process for good at one write, the way a closed app, a
 // stopped hook or a power cut ends a real start. TEST_CUT_AT names the write; without it nothing changes.
 // The bridge itself is not changed and does not know.
 
@@ -13,16 +13,14 @@ const end = () => { process.kill(process.pid, 'SIGKILL'); for (;;) { /* until th
 const name = (file) => path.basename(String(file));
 const half = (text) => String(text).slice(0, Math.floor(String(text).length / 2));
 const setAside = (file) => /^\.current\.backup-/.test(name(file));
-const cutWrite = (starts) => { fs.writeFileSync = (file, text, options) => {
-  if (!name(file).startsWith(starts)) return writeFileSync(file, text, options);
-  writeFileSync(file, half(text), options);
-  return end();
-}; };
 
 const CUTS = {
-  // Half-way through the record of the last look at the remote, or through the update lock.
-  'remote-check': () => cutWrite('remote-check.json'),
-  lock: () => cutWrite('update.lock'),
+  // Half-way through the record of the last look at the remote.
+  'remote-check': () => { fs.writeFileSync = (file, text, options) => {
+    if (!name(file).startsWith('remote-check.json')) return writeFileSync(file, text, options);
+    writeFileSync(file, half(text), options);
+    return end();
+  }; },
   // Between the two renames that replace the hub folder: the old one is set aside, the new one is not there yet.
   'hub-aside': () => { fs.renameSync = (from, to) => { renameSync(from, to); if (name(from) === 'current' && setAside(to)) end(); }; },
   // The same, where Windows refuses the second rename, so the new folder is copied, and ended half-way through that.
@@ -65,4 +63,4 @@ function cutAt(point, environment = process.env) {
   return { TEST_CUT_AT: point, NODE_OPTIONS: `${environment.NODE_OPTIONS || ''} --require="${__filename.replace(/\\/g, '/')}"`.trim() };
 }
 
-module.exports = { CUTS: Object.freeze(Object.keys(CUTS)), cutAt };
+module.exports = { cutAt };

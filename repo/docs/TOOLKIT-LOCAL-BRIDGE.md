@@ -66,6 +66,8 @@ Writes are rename-first and atomic in the normal case. On Windows, when the fina
 
 A run that is ended in between leaves no `current`, or half of one, with the last whole folder beside it as `.current.backup-<process>-<time>`. The next run that writes puts the newest whole one back, says so in one line and goes on, for both apps and for an update by hand. Whole means a plain folder with a readable `state.json` and a `manifest.json` that names this very `current`; a damaged `current` is kept beside it, and nothing is deleted. With no whole one left, the run makes a new record for the managed checkout in its standard place, says that the settings are back at their defaults, and updates; without that checkout it says so, updates nothing and asks for `setup toolkit`. This happens under the update lock, so a run that finds another one at work leaves it alone.
 
+Both apps end a session start after 600 seconds, and the Claude app's copy ends the checkout's own script after 300. A start that is ended while the checks run has moved the checkout and recorded nothing, so the next one runs the full update and both checks again.
+
 ### Owned Staging Generations
 
 Every bridge-created hub or target staging directory uses a generation-scoped ownership protocol. Before `mkdir`, the bridge exclusively creates an immutable sidecar that binds Toolkit owner/schema, generation ID, random ownership token, exact staging path and parent, exact final target, operation and source type, process lease identity, creation time, bridge version, and initial state. After `mkdir`, a second sidecar and an in-directory marker bind the token to the directory identity. Completion and handled failure use separate token-bound state markers.
