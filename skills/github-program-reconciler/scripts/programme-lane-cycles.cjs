@@ -172,8 +172,10 @@ function returnedCycle(view, assignmentRole) {
 }
 
 // A live cycle as the lane count names it: `#424 G0`, `#425 PR #140`, `#430 slice b G1`, `#431 build at abc1234`
-// (returned on a pull request no pass has recorded yet, no gate at work on it), with why it counts where no gate moves it.
-function cycleText({ issue, slice, role, pr, head = null, quiet, moves = null, train = null }) {
+// (returned on a pull request no pass has recorded yet, no gate at work on it), with why it counts where no gate moves it; or the
+// landing step `prs` let through at `at` (programme-landing-marks.cjs), which no task's cycle shows yet.
+function cycleText({ issue, slice, role, pr, head = null, quiet, moves = null, train = null, prs, at }) {
+  if (moves === 'step') return `${prs.map(number => `PR #${number}`).join(' and ')} (a landing step was let through at ${new Date(at).toISOString().slice(11, 16)} UTC, so counted until its push, 30 minutes at most)`;
   const what = pr !== null ? `PR #${pr}` : role ?? (head === null ? 'returned gate' : `build at ${String(head).slice(0, 7)}`);
   const why = pr === null ? '' : { checks: train ? ` (the checks of its train PR #${train} run)` : ' (checks running)', unread: ` (${train ? `the checks of its train PR #${train}` : 'its checks'} were not read, so counted)`, landing: ` (${train ? `its train PR #${train}` : 'it'} is being landed)` }[moves] ?? '';
   return `#${issue}${slice === null ? '' : ` ${sliceText(slice)}`} ${what}${quiet ? ` (quiet for over ${QUIET_HOURS} hours, so counted until you confirm or close it)` : why}`;

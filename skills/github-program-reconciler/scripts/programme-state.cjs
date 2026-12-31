@@ -5516,13 +5516,14 @@ class StateStore {
   // lost after the ref update is settled by reading the branch head before anything else runs.
   // `batch.files` (the parent's handover file) is built after the documents on every attempt and rides
   // the same commit; a commit with only such a file is made too, never one with nothing in it.
-  commitBatch(batch, { message = 'programme state: pass' } = {}) {
+  // `tries` is how often the ref update is tried in all, and `readBack` what checks the commit in place of the whole folder's.
+  commitBatch(batch, { message = 'programme state: pass', tries = 2, readBack = (...args) => this.readBack(...args) } = {}) {
     // The sweep lease's commit window: it closes when this returns or throws, with the lease entry
     // that landed, or unsure when a write request went out and its outcome was not confirmed.
     let committed = null;
     let unsure = false;
     try {
-      for (let attempt = 0; attempt < 2; attempt += 1) {
+      for (let attempt = 0; attempt < tries; attempt += 1) {
         const documents = batch.prepare(this);
         const files = batch.files ? batch.files(batch) : [];
         if (!documents.length && !files.length) return { written: [], head: batch.snapshot.head };
@@ -5541,7 +5542,7 @@ class StateStore {
         unsure = true;
         const outcome = this.moveBranch(batch.snapshot.head, commit.json.sha);
         if (outcome === 'MOVED') {
-          this.readBack(commit.json.sha, written, tree.json);
+          readBack(commit.json.sha, written, tree.json);
           unsure = false;
           committed = written.find(entry => entry.kind === 'lease')?.blob || null;
           this.writes += documents.length;
@@ -5554,7 +5555,7 @@ class StateStore {
         // RACED: another writer moved the branch, so this attempt changed nothing. Re-read and
         // re-run every staged change once.
         unsure = false;
-        if (attempt === 0) batch.rerun(this.readSnapshot({ extra: batch.snapshot.extra || null }), this);
+        if (attempt + 1 < tries) batch.rerun(this.readSnapshot({ extra: batch.snapshot.extra || null }), this);
       }
       throw Object.assign(new ProgrammeError('STATE_BRANCH_BUSY', 'The state branch moved twice while this pass was saving; nothing was written and the queue is unchanged.'), { reason: 'state branch busy' });
     } finally {

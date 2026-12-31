@@ -589,20 +589,23 @@ function refuseStart(context, parentDoc, { issue, role, assignment, forPr = null
   const fixRoundOf = task => gateStart.fixRoundText({ role, forPr, assignment, again, jobs: task });
   // One picture of every task for the whole check, read once: the lane cap, the queue and the ready pull requests judge the same board.
   const board = laneLimit.board(context, parentDoc, deps), first = newWork && !replaces;
-  const noted = laneLimit.refuseStart(context, parentDoc, { issue, role, assignment, lands: role === 'G2' || forPr !== null, keeps: first && !queueSkip, next, fixRoundOf, board }, deps);
+  const { note: noted, lane } = laneLimit.refuseStart(context, parentDoc, { issue, role, assignment, lands: role === 'G2' || forPr !== null, keeps: first && !queueSkip, next, fixRoundOf, board }, deps);
   const skipped = gateStart.refuseOutOfOrder({ issue, role, newWork: first, queueSkip, queueFull, queueNoChat, again, fixRound: fixRoundOf(jobs) }, () => queueAheadRead(parentDoc, issue, board, deps));
   gateStart.refuseNewBuild({ role, forPr, successor, again }, {
     fixRoundPr: number => newBuildReader(context, deps).fixRoundPr({ issue, doc: board.docs.get(issue), number }),
     buildRefusal: () => require('./landing-route.cjs').buildRefusal({ ready: readyRead(context, parentDoc, deps, board.docs), issue, findStep: findCommand }),
   });
-  return { skipped, ...(noted ? { said: { lane_note: noted } } : {}) };
+  return { skipped, lane, ...(noted ? { said: { lane_note: noted } } : {}) };
 }
 
 // The same for a gate that goes on after it returned or waited (`next` as above): only whether a lane is free, as it is the same work.
 function refuseGoingOn(context, parentDoc, { issue, gate, next }, deps) {
-  const noted = laneLimit.refuseStart(context, parentDoc, { issue, role: gate.role, assignment: gate.assignment?.id, lands: gate.role !== 'G0', keeps: false, next, fixRoundOf: () => '', board: laneLimit.board(context, parentDoc, deps) }, deps);
-  return { skipped: null, ...(noted ? { said: { lane_note: noted } } : {}) };
+  const { note: noted, lane } = laneLimit.refuseStart(context, parentDoc, { issue, role: gate.role, assignment: gate.assignment?.id, lands: gate.role !== 'G0', keeps: false, next, fixRoundOf: () => '', board: laneLimit.board(context, parentDoc, deps) }, deps);
+  return { skipped: null, lane, ...(noted ? { said: { lane_note: noted } } : {}) };
 }
+
+// Saves the start refuseStart or refuseGoingOn let through (`started`): one that takes a lane only where that lane is still free.
+const saveStart = (context, { lane }, issue, write) => (lane ? lane.save(issue, write) : context.store.mutate('child', issue, write));
 
 // For gateStart.refuseOutOfOrder: the tasks ahead of `issue` (state.tasksAhead), its queue number, what is at work on each task and the day.
 function queueAheadRead(parentDoc, issue, board, deps) {
@@ -1802,11 +1805,11 @@ const commands = {
         next: doc => state.assignGate(doc || state.newChild({ repository: context.repository, outcome }), start),
         goesFirst: () => isLane(context, writer) || takeoverSteps.underWay({ doc: current, gate, role: args.role, supersede: start.supersede, finished: state.isFinished(outcome, current), journals: () => context.store.listJournals(args.issue) }) }, deps);
     }
-    earlyReads.atGateWrite(context, args.issue);
+    earlyReads.atGateWrite(context, args.issue, started.lane);
     const files = context.store.listJournals(args.issue);
     let sessionsDropped = [];
     const [heads, launch] = [jobHeads(context), new AssignedStart(context, { args, parentDoc, writer, deps, record: state.recordGateSession })];
-    const result = context.store.mutate('child', args.issue, {
+    const result = saveStart(context, started, args.issue, {
       writer, parentDoc, create: () => state.newChild({ repository: context.repository, outcome }),
       change: doc => {
         const next = launch.onto(doc, queueAnswers.noteQueueAnswer(state.assignGate(doc, { ...start, seen: forPrHeads(heads, doc, start) }), args.assignment, started.skipped));
@@ -1834,11 +1837,11 @@ const commands = {
         again: gateStart.reopenCommand({ issue: args.issue, role: args.role || gate.role, assignment: args.assignment, slice: again.slice }),
         next: doc => doc && state.reopenGate(doc, again) }, deps);
     } else if (gate) started = refuseGoingOn(context, parentDoc, { issue: args.issue, gate, next: doc => state.reopenGate(doc, again) }, deps);
-    earlyReads.atGateWrite(context, args.issue);
+    earlyReads.atGateWrite(context, args.issue, started.lane);
     const files = context.store.listJournals(args.issue);
     let sessionsDropped = [];
     const [heads, launch] = [jobHeads(context), new AssignedStart(context, { args, parentDoc, writer, deps, record: state.recordGateSession })];
-    const result = context.store.mutate('child', args.issue, { writer, parentDoc, change: doc => {
+    const result = saveStart(context, started, args.issue, { writer, parentDoc, change: doc => {
       const next = launch.onto(doc, queueAnswers.noteQueueAnswer(state.reopenGate(doc, { ...again, seen: forPrHeads(heads, doc, again) }), args.assignment, started.skipped));
       sessionsDropped = gateSessionDrops(doc, next);
       return markJournalsSeen(next, files);
@@ -2036,7 +2039,7 @@ const commands = {
       };
       if (known && args.verdict === 'REOPEN') started = refuseGoingOn(context, parentDoc, { issue: args.issue, gate: child.gate, next: change }, deps);
     }
-    const result = context.store.mutate('child', args.issue, { writer, parentDoc, change });
+    const result = saveStart(context, started, args.issue, { writer, parentDoc, change });
     cacheOwnerStep(context, parentDoc, args.issue, result, deps);
     if (args.record && result.outcome !== 'NOOP') settleRecords(context, new Map([[args.issue, result.doc]]), deps, { issue: args.issue, assignment: args.assignment, id: args.record, at_head: args['at-head'] || null });
     return { ...writeResult('child', args.issue, result, writer), ...(attention ? { attention } : {}), ...started.said, ...painted(paintTask(context, deps, args.issue, result, parentDoc)) };
