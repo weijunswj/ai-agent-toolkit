@@ -27,9 +27,10 @@ class StartWrite {
     if (staged.outcome === 'NOOP') return staged;
     for (let left = TRIES - 1; ; left -= 1) {
       try {
-        const { written: [saved] } = store.commitBatch(batch, { message: 'programme state: start', tries: 1, readBack: (commit, [entry]) => this.#readBack(commit, entry) });
+        const { written: [saved] } = store.commitBatch(batch, { message: 'programme state: start', tries: 1, again: '', readBack: (commit, [entry]) => this.#readBack(commit, entry) });
         return saved ? { outcome: 'WRITTEN', doc: saved.doc, sha: saved.blob } : { ...staged, outcome: 'NOOP' };
       } catch (error) {
+        if (error.code === 'GH_FAILED') throw new ProgrammeError('GH_FAILED', `${error.message.replace(/\.?$/, '.')} Whether this start was saved is not known. Run the same line again: nothing is saved twice.`, error.details);
         if (error.code !== 'STATE_BRANCH_BUSY') throw error;
         if (!left) throw new ProgrammeError('STATE_BRANCH_BUSY', `The programme store got another commit during each of the ${TRIES} tries to save this start, so nothing was written. Run the same line again.`);
       }

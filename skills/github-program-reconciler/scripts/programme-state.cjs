@@ -5516,8 +5516,9 @@ class StateStore {
   // lost after the ref update is settled by reading the branch head before anything else runs.
   // `batch.files` (the parent's handover file) is built after the documents on every attempt and rides
   // the same commit; a commit with only such a file is made too, never one with nothing in it.
-  // `tries` is how often the ref update is tried in all, and `readBack` what checks the commit in place of the whole folder's.
-  commitBatch(batch, { message = 'programme state: pass', tries = 2, readBack = (...args) => this.readBack(...args) } = {}) {
+  // `tries` is how often the ref update is tried in all, `again` what to do after a lost reply, and `readBack` what checks the commit
+  // in place of the whole folder's.
+  commitBatch(batch, { message = 'programme state: pass', tries = 2, again = ' Run refresh again.', readBack = (...args) => this.readBack(...args) } = {}) {
     // The sweep lease's commit window: it closes when this returns or throws, with the lease entry
     // that landed, or unsure when a write request went out and its outcome was not confirmed.
     let committed = null;
@@ -5540,7 +5541,7 @@ class StateStore {
         if (!okStatus(commit.status) || !isSha(commit.json?.sha)) throw ghFailure(commit, 'Writing the state commit');
         // Only the ref update can land this commit: until it is confirmed, the outcome is unsure.
         unsure = true;
-        const outcome = this.moveBranch(batch.snapshot.head, commit.json.sha);
+        const outcome = this.moveBranch(batch.snapshot.head, commit.json.sha, again);
         if (outcome === 'MOVED') {
           readBack(commit.json.sha, written, tree.json);
           unsure = false;
@@ -5565,7 +5566,7 @@ class StateStore {
 
   // MOVED or RACED. A lost reply is decided from the branch head: ours is accepted, the old head is
   // retried once, anything else is compared; if none of that can be read, GH_FAILED and no effect runs.
-  moveBranch(from, to) {
+  moveBranch(from, to, again) {
     const ref = `repos/${this.store.repository}/git/refs/heads/${encodeURIComponent(this.store.branch)}`;
     for (let attempt = 0; attempt < 2; attempt += 1) {
       const moved = this.transport.request('PATCH', ref, { sha: to, force: false });
@@ -5573,16 +5574,16 @@ class StateStore {
       if ([409, 422].includes(moved.status)) return 'RACED';
       const head = this.transport.request('GET', `repos/${this.store.repository}/branches/${encodeURIComponent(this.store.branch)}`);
       const sha = head.status === 200 ? head.json?.commit?.sha : null;
-      if (!isSha(sha)) throw new ProgrammeError('GH_FAILED', 'The state branch update got no reply and the branch head could not be read, so nothing else ran. Run refresh again.', { status: moved.status });
+      if (!isSha(sha)) throw new ProgrammeError('GH_FAILED', `The state branch update got no reply and the branch head could not be read, so nothing else ran.${again}`, { status: moved.status });
       if (sha === to) return 'MOVED';
       if (sha === from) continue;
       const compare = this.transport.request('GET', `repos/${this.store.repository}/compare/${to}...${sha}`);
       if (compare.status !== 200 || !['ahead', 'identical', 'behind', 'diverged'].includes(compare.json?.status)) {
-        throw new ProgrammeError('GH_FAILED', 'The state branch update got no reply and its outcome could not be read, so nothing else ran. Run refresh again.', { status: moved.status });
+        throw new ProgrammeError('GH_FAILED', `The state branch update got no reply and its outcome could not be read, so nothing else ran.${again}`, { status: moved.status });
       }
       return ['ahead', 'identical'].includes(compare.json.status) ? 'MOVED' : 'RACED';
     }
-    throw new ProgrammeError('GH_FAILED', 'The state branch update got no reply twice, so nothing else ran. Run refresh again.');
+    throw new ProgrammeError('GH_FAILED', `The state branch update got no reply twice, so nothing else ran.${again}`);
   }
 
   // The new commit must hold exactly what was written: every text GraphQL returns, and otherwise

@@ -16,8 +16,16 @@ const world = (live, ...all) => { const w = new LaneWorld({ tasks: TASKS }); for
 const finished = (issue, number, facts = {}) => w => { w.built(issue, number); w.passed(issue, number); w.pass(issue, number, [], new Map([[number, facts]])); };
 // A finished pull request that no task has.
 const update = (number, facts = {}) => w => { w.pr(number, []); w.onGitHub(number, facts); };
+// Its review of the head it is at passed, so only the owner's OK is left where that is asked.
+const reviewed = number => w => w.verdict(number, 'PASS');
 // What a landing step leaves on GitHub: a new head, its checks at `checks`.
 const pushed = (issue, number, { turn = 2, ...facts } = {}) => w => { w.pr(number, issue === null ? [] : [issue], turn); since(w.github, head(number), head(number, turn)); w.onGitHub(number, { checks: 'RUNNING', since: w.now(), ...facts }); };
+// The open merge train `number` with just `members` aboard, pushed to now.
+const train = (number, members, { checks = 'RUNNING', owner = false } = {}) => w => {
+  if (w.github.prs.has(number)) w.github.prs.get(number).members = [];
+  for (const member of members) w.onGitHub(member, { owner, train: { pr: number, checks, owner, pushed: w.now() } });
+  w.github.prs.get(number).committedAt = w.now();
+};
 const closed = number => w => { w.github.prs.get(number).state = 'CLOSED'; };
 const later = ms => w => { w.github.clock += ms; };
 const setAside = (number, turn = 1) => w => w.store.mutate('parent', 421, { writer: { session: 'controller-1', prefix: 'INT-TK421-' }, change: doc => ({ ...doc, attention: [...(doc.attention || []), { id: state.findingId('reconcile', 'LAND_DUE', number, head(number, turn)), source: 'reconcile', code: 'LAND_DUE', issue: number, head: head(number, turn), state: 'disposed', first_seen: w.now(), changed_at: w.now() }] }) });
@@ -36,6 +44,17 @@ const folder = w => path.join(w.lanesDir, 'merge-train', 'landing-steps');
 const marks = w => { try { return fs.readdirSync(folder(w)).filter(name => name.endsWith('.json')).map(name => path.join(folder(w), name)); } catch { return []; } };
 const rewrite = (w, file, text) => { fs.writeFileSync(file, text); const at = new Date(w.github.clock); fs.utimesSync(file, at, at); };
 
+// The landing of `prs` refused while a plan has the only lane, which that plan then gives back.
+let plans = 0;
+const refused = (...prs) => w => {
+  const { live } = w, id = `g0-busy-${plans += 1}`, busy = TASKS[3];
+  w.lanes(9); w.gate(busy, 'G0', id); w.lanes(1);
+  if (step(w, ...prs) !== 'waits') throw new Error(`the landing of ${prs.join()} was not refused`);
+  w.lanes(live); w.ok(`interrupt --issue ${busy} --reason ended`); w.github.clock += MINUTE;
+};
+// The mark of the landing of `prs`, or undefined.
+const markOf = (w, ...prs) => marks(w).find(file => { try { return JSON.parse(fs.readFileSync(file, 'utf8')).value.prs.join() === prs.join(); } catch { return false; } });
+
 // Runs `act` once, when the first request `at` matches goes out, and keeps what it says.
 const during = (w, at, act) => { const seen = {}; let done = false; w.github.intercept(call => { if (!done && at(call)) { done = true; seen.said = act(); } return undefined; }); return seen; };
 const isWrite = call => ['PUT', 'POST', 'PATCH', 'DELETE'].includes(call.method) && call.path !== 'graphql';
@@ -43,4 +62,4 @@ const ofParent = call => /parent-421/.test(call.path);
 // A landing step stopped while it was judged.
 const cutOff = (...prs) => w => { during(w, ofParent, () => { throw new TypeError('stopped'); }); try { asks(w, ...prs); } catch (error) { if (error.message !== 'stopped') throw error; } };
 
-module.exports = { TASKS, MINUTE, HOUR, LaneWorld, head, since, world, finished, update, pushed, closed, later, setAside, asks, word, step, started, plan, inTurn, folder, marks, rewrite, during, isWrite, ofParent, cutOff };
+module.exports = { TASKS, MINUTE, HOUR, LaneWorld, head, since, world, finished, update, reviewed, pushed, train, closed, later, setAside, asks, word, step, started, plan, inTurn, folder, marks, markOf, rewrite, refused, during, isWrite, ofParent, cutOff };

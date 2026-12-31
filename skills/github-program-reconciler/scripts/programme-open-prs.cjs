@@ -49,6 +49,10 @@ function checksMove({ checks, pushed, stale = false }, now) {
 // without knowing whether it can merge does not say it.
 const onlyOwner = entry => Boolean(entry) && entry.owner === true && !entry.behind && (entry.conflict === false || entry.stale === true) && [undefined, 'version'].includes(entry.missing);
 
+// Whether GitHub says a pull request clashes with its base (null for not known), and whether its base must be merged in first.
+const clashOf = raw => (raw.merge_state === 'UNKNOWN' ? null : { CONFLICTING: true, MERGEABLE: false, true: false, false: true }[raw.mergeable] ?? null);
+const isBehind = raw => String(raw.merge_state).toUpperCase() === 'BEHIND';
+
 // One pass's reads of the open pull requests, and the entries they give each task.
 class OpenPrReads {
   #evaluate; #passed; #failed; #asks; #open; #pulls = new Map(); #trains = new Map(); #owner; #holds; #missing; #carried; #listed; #alone;
@@ -93,6 +97,9 @@ class OpenPrReads {
     return { ...child, private: { ...rest, ...(list.length ? { open_prs: list } : {}) } };
   }
 
+  // The same of open pull request `number` as this pass read it, for one no task has.
+  onlyOwner(number) { const raw = this.#pulls.get(number); return Boolean(raw) && onlyOwner({ owner: this.#owner?.has(number), behind: isBehind(raw), conflict: clashOf(raw), missing: this.#missing?.get(number) }); }
+
   #entry(child, number, before) {
     const raw = this.#pulls.get(number), passed = this.#passed(child, number), known = prOf(child, number);
     // A read that failed leaves what is known of the checks at that head, and nothing of whether it can merge now. The open list
@@ -101,7 +108,6 @@ class OpenPrReads {
     const { missing: _old, ...rest } = before ?? {};
     if (!raw) return before && before.head === known.head ? { ...(this.#failed && passed ? { ...rest, conflict: null, owner: onlyOwner(before) || null, stale: true } : before), ...(typeof draft === 'boolean' ? { draft } : {}) } : this.#failed ? { pr: number, head: known.head, checks: 'UNREAD', draft: null, conflict: null } : draft && known.checks?.at_head !== known.head ? { pr: number, head: known.head, checks: 'UNREAD', draft, conflict: null, pushed: this.#seenAt(number) } : null;
     const same = before?.head === raw.head ? before : null;
-    const clash = raw.merge_state === 'UNKNOWN' ? null : { CONFLICTING: true, MERGEABLE: false, true: false, false: true }[raw.mergeable] ?? null;
     const train = this.#trains.get(number), last = this.#listed || this.#failed ? null : same, still = this.#listed ? null : same?.train;
     const missing = this.#missing ? this.#missing.get(number) : last?.missing;
     const owner = this.#failed ? onlyOwner(same) || null : this.#asks || (this.#owner?.has(number) ?? last?.owner);
@@ -109,8 +115,8 @@ class OpenPrReads {
     const pushed = raw.committed_at ?? same?.pushed ?? null;
     return { pr: number, head: raw.head, ...this.#checks(raw), draft: raw.draft ?? raw.state === 'DRAFT', pushed,
       // GitHub works a clash out again after each push to the base; until it has, one not passed yet keeps its last answer.
-      conflict: clash ?? (passed ? null : same?.conflict ?? null),
-      ...(passed ? { behind: String(raw.merge_state).toUpperCase() === 'BEHIND', ...(owner === undefined ? {} : { owner }), ...(missing ? { missing } : {}), ...(this.#alone ? { alone: true } : {}), ...(carried === undefined ? {} : { carried }), ...(this.#failed ? { stale: true } : {}) } : {}),
+      conflict: clashOf(raw) ?? (passed ? null : same?.conflict ?? null),
+      ...(passed ? { behind: isBehind(raw), ...(owner === undefined ? {} : { owner }), ...(missing ? { missing } : {}), ...(this.#alone ? { alone: true } : {}), ...(carried === undefined ? {} : { carried }), ...(this.#failed ? { stale: true } : {}) } : {}),
       ...(train === undefined ? still && { train: still } : { train: this.#train(train) }) };
   }
 

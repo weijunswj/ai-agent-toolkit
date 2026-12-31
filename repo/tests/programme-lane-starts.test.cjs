@@ -76,6 +76,35 @@ for (const [every, tries] of [[9, 'at once'], [7, 'at once'], [6, 'within its tr
   } else assert.equal(said(out), 'starts', out.error?.message);
 });
 
+test('red-first: a start whose save got no reply says to run the same line again, which saves nothing twice', () => {
+  const file = `state/acme/app/issue-${A}.json`, w = world(1), before = w.github.commitRows.filter(row => row.files.includes(file)).length;
+  let moves = 0, down = false;
+  // The branch was moved, its reply was lost, and from then on GitHub answers nothing.
+  w.github.intercept(call => { if (down) return { status: 502, json: { message: 'Bad gateway' } }; if (!/git\/refs/.test(call.path) || moves++) return undefined; w.github.request(call.method, call.path, call.body); down = true; return { status: 502, json: { message: 'Bad gateway' } }; });
+  const { error } = plan(w, A);
+  assert.equal(error.code, 'GH_FAILED');
+  assert.match(error.message, /Whether this start was saved is not known\. Run the same line again: nothing is saved twice\.$/);
+  assert.doesNotMatch(error.message, /refresh/);
+  w.github.hooks.length = 0;
+  assert.equal(said(plan(w, A)), 'starts');
+  assert.equal(w.github.commitRows.filter(row => row.files.includes(file)).length - before, 1);
+});
+
+test('a start is only said to be saved when its file reads back as written', () => {
+  const w = world(1);
+  let saved = false;
+  const real = w.github.request;
+  w.github.request = function request(method, path, ...rest) {
+    const answer = real.call(this, method, path, ...rest);
+    if (/git\/refs/.test(path)) saved = true;
+    if (!saved || !path.includes(`issue-${A}.json`) || !answer.json?.content) return answer;
+    const doc = JSON.parse(Buffer.from(answer.json.content, 'base64').toString('utf8'));
+    const other = Buffer.from(JSON.stringify({ ...doc, next_action: 'something else' }));
+    return { ...answer, json: { ...answer.json, size: other.length, content: other.toString('base64') } };
+  };
+  assert.equal(said(plan(w, A)), 'STATE_READBACK_MISMATCH');
+});
+
 test('what a start asks GitHub for: the reads stay as they were, and only a start that takes a lane is a commit', () => {
   const w = world(1);
   const kinds = calls => ({ commits: calls.filter(call => /git\/refs/.test(call)).length, files: calls.filter(call => call.startsWith('PUT') && /issue-\d+\.json/.test(call)).length, boards: calls.length });

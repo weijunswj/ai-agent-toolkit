@@ -160,11 +160,13 @@ class LaneWorld {
     this.back(issue, `g1-${number}`, head(number));
     if (seen) this.pass(issue, tracks, others);
   }
+  // What a review of pull request `number` posts there.
+  verdict(number, word) { this.github.addComment(number, { body: `Toolkit-G2: ${word} ${head(number)} tier=NORMAL\nRoute: host-verified ${ROUTE_MODEL}/xhigh pin=owner-claude/opus${word === 'PASS' ? '\nLows: 0\nMediums: 0' : ''}`, association: 'OWNER' }); }
   // Its review, posted and taken in: a FAIL sends the build back.
   reviewed(issue, number, word) {
     this.gate(issue, 'G2', `g2-${number}`, { over: true });
     if (word === 'PASS') this.reviewedWell.add(number);
-    this.github.addComment(number, { body: `Toolkit-G2: ${word} ${head(number)} tier=NORMAL\nRoute: host-verified ${ROUTE_MODEL}/xhigh pin=owner-claude/opus${word === 'PASS' ? '\nLows: 0\nMediums: 0' : ''}`, association: 'OWNER' });
+    this.verdict(number, word);
     this.ok(`return --issue ${issue} --consume ${this.back(issue, `g2-${number}`, head(number))} --verdict ${word === 'PASS' ? 'ACCEPT' : 'REOPEN'}`);
   }
   passed(issue, number) { this.reviewed(issue, number, 'PASS'); }

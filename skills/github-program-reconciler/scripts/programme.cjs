@@ -121,7 +121,7 @@ const { MAIN, withHeads } = require('./programme-jobs.cjs');
 const { GateChatClose } = require('./gate-chat-close.cjs');
 const { AssignedStart, controllerSessions } = require('./programme-gate-starts.cjs');
 const { ContentWrites, RowPainter } = require('./programme-row-paint.cjs');
-const { joinedCalls } = require('./programme-joined-reads.cjs');
+const { joinedCalls, readsOnly } = require('./programme-joined-reads.cjs');
 const earlyReads = require('./programme-early-reads.cjs');
 const { SaveTail } = require('./programme-save-tail.cjs');
 const { formatAttention, formatBodyDiagnostics } = require('./programme-attention-text.cjs');
@@ -1020,10 +1020,15 @@ const STATE_BLOCK = Object.freeze({ kind: 'branch', branch: state.STATE_BRANCH, 
 
 // A store that runs every write's content checks and keeps the result in memory: the same fence,
 // finding state, field limits and document validation as a real write, and nothing reaches GitHub.
-// It does not check the store's version token, privacy or branch, and logs no order run.
+// It does not check the store's version token, privacy or branch, and logs no order run. Any other write of the store, or of the private
+// one beside it, is refused (`readingStore`). The failure it prevents: a start saved by its own commit went around that memory.
+const readingStore = store => Object.assign(Object.create(store), { ...(store.private ? { private: readingStore(store.private) } : {}), transport: Object.assign(Object.create(store.transport), { request(...call) {
+  if (!readsOnly(...call)) throw new ProgrammeError('DRY_RUN_WRITE', 'This write goes to the store by a way that a dry run cannot keep in memory, so the dry run stopped it and does not say whether it would pass. Nothing was written.');
+  return store.transport.request(...call);
+} }) });
 function rehearsalStore(store) {
   const staged = new Map();
-  const rehearsal = Object.create(store);
+  const rehearsal = readingStore(store);
   rehearsal.read = (kind, number) => {
     const key = `${kind}:${number}`;
     if (staged.has(key)) return { doc: JSON.parse(JSON.stringify(staged.get(key))), sha: store.read(kind, number).sha };

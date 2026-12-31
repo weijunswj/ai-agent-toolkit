@@ -12,7 +12,7 @@ const cli = require('../../skills/github-program-reconciler/scripts/programme.cj
 const state = require('../../skills/github-program-reconciler/scripts/programme-state.cjs');
 const train = require('../scripts/toolkit-merge-train.cjs');
 const { bumpLanding } = require('../scripts/bump-version.cjs');
-const { TASKS: [A, B, C, D, E], MINUTE, HOUR, head, world, finished, update, pushed, later, setAside, asks, step, started, plan, inTurn, folder, marks, rewrite, during, ofParent, cutOff } = require('./support/lane-steps.cjs');
+const { TASKS: [A, B, C, D, E], MINUTE, HOUR, head, world, finished, update, reviewed, pushed, train: aboard, closed, later, setAside, asks, step, started, plan, inTurn, folder, marks, rewrite, refused, during, ofParent, cutOff } = require('./support/lane-steps.cjs');
 const { fixture } = require('./support/merge-train-fixture.cjs');
 
 const two = [finished(A, 140), finished(B, 150)];
@@ -150,6 +150,29 @@ test('a look leaves no mark, and another repository\'s mark counts nothing here'
   assert.equal(plan(other, C), 'starts');
 });
 
+test('of two landing steps that are both still being judged, the earlier one goes on', () => {
+  const w = world(1, ...two);
+  // #150 asks five seconds later and is stopped while it is judged, so only its first mark stands when #140 counts.
+  during(w, ofParent, () => { later(5000)(w); cutOff(150)(w); });
+  assert.equal(step(w, 140), 'goes on');
+});
+
+test('the next step of a landing goes on in the lane its last one took, though every other lane is in use', () => {
+  const w = world(2, ...two);
+  assert.equal(step(w, 140), 'goes on');
+  w.gate(C, 'G0', 'g0-c');
+  w.lanes(1);
+  assert.equal(step(w, 140), 'goes on');
+  assert.equal(step(w, 150), 'waits', 'another landing does not');
+});
+
+test('a mark dated more than a day ahead of this computer\'s clock is no longer used', () => {
+  const w = world(1, update(77), refused(77));
+  assert.equal(started(inTurn(w)), 'LANE_CAP');
+  later(-25 * HOUR)(w);
+  assert.equal(started(inTurn(w)), 'starts');
+});
+
 // A pull request without a task (a dependency update) that is finished: it has no queue number, so its place is its mark's.
 const busy = w => w.gate(D, 'G0', 'g0-d');
 const after140 = ['--queue-full', `${A}=pr #140`];
@@ -157,7 +180,7 @@ const freed = w => w.ok(`interrupt --issue ${D} --reason ended`);
 
 test('red-first: a finished pull request without a task waits for a lane, one frees: new work leaves it to it', () => {
   const w = world(1, update(77), busy);
-  assert.match(asks(w, 77).refuse, /When a lane frees, it goes to this landing first, PR #77 \(no task, so after the numbered landings; it waits since \d\d:\d\d UTC, until it lands, closes, is a draft or is set aside, or a day after its step last ran\)\./);
+  assert.match(asks(w, 77).refuse, /When a lane frees, it goes to this landing first, PR #77 \(no task, so after the numbered landings; it waits since \d\d:\d\d UTC, until a step of it is pushed, it closes, waits only for the owner, is a draft or is set aside, or a day after its step last ran\)\./);
   freed(w);
   const { error } = inTurn(w);
   assert.equal(error?.code, 'LANE_CAP');
@@ -191,6 +214,73 @@ const PLACE = {
   'another lane is free': [w => w.lanes(2), 'starts'],
   'GitHub cannot be read': [w => w.unread(), 'LANE_CAP'],
 };
+// A place lives as long as its pull request needs a lane. How the landing of #77 and #78, both without a task, can go on:
+// [the lanes, what happens, a plan's answer]
+const DONE = { checks: 'GREEN', owner: true };
+const goes = (...prs) => w => { assert.equal(step(w, ...prs), 'goes on'); later(MINUTE)(w); };
+const own = (number, facts) => w => { pushed(null, number, facts)(w); later(MINUTE)(w); };
+const WAYS = {
+  'red-first: refused alone, then aboard a train that was pushed, its checks running': [1, [refused(77), goes(77, 78), aboard(900, [77, 78])], 'starts'],
+  'red-first: the same, only the owner\'s OK left': [1, [refused(77), goes(77, 78), aboard(900, [77, 78], DONE)], 'starts'],
+  'red-first: the same, ten hours on': [1, [refused(77), goes(77, 78), aboard(900, [77, 78], DONE), later(10 * HOUR)], 'starts'],
+  'red-first: the same with a numbered one, only the owner\'s OK left': [1, [finished(A, 140), refused(77), goes(77, 140), aboard(900, [77, 140], DONE)], 'starts'],
+  'red-first: the same with a numbered one, whose train\'s checks run in one of two lanes': [2, [finished(A, 140), refused(77), goes(77, 140), aboard(900, [77, 140])], 'starts'],
+  'a later step of its train is refused': [1, [aboard(900, [77, 78], DONE), later(MINUTE), refused(77, 78)], 'LANE_CAP'],
+  'a later step of its train is refused, each aboard reviewed': [1, [reviewed(77), reviewed(78), aboard(900, [77, 78], DONE), later(MINUTE), refused(77, 78)], 'LANE_CAP'],
+  'refused alone, and later a step of its train too': [1, [refused(77), aboard(900, [77, 78], DONE), later(MINUTE), refused(77, 78)], 'LANE_CAP'],
+  'its train is rebuilt under a new number': [1, [aboard(900, [77, 78], DONE), later(MINUTE), refused(77, 78), goes(77, 78), closed(900), aboard(901, [77, 78], DONE)], 'starts'],
+  'its train goes on without it': [1, [refused(77), goes(77, 78), aboard(900, [77, 78], DONE), later(MINUTE), aboard(900, [78], DONE), w => w.onGitHub(77)], 'LANE_CAP'],
+  'its train is closed': [1, [refused(77), aboard(900, [77, 78], DONE), closed(900)], 'LANE_CAP'],
+  'red-first: its train is a draft': [1, [aboard(900, [77, 78], DONE), later(MINUTE), refused(77, 78), w => w.onGitHub(900, { draft: true })], 'starts'],
+  'its train was a draft and is ready again': [1, [aboard(900, [77, 78], DONE), later(MINUTE), refused(77, 78), w => { w.onGitHub(900, { draft: true }); w.onGitHub(900); }], 'LANE_CAP'],
+  'red-first: refused as two, it landed alone and the other is a draft': [1, [refused(77, 78), goes(77), own(77, DONE), w => w.onGitHub(78, { draft: true })], 'starts'],
+  'refused as two, it landed alone and the other still waits': [1, [refused(77, 78), goes(77), own(77, DONE)], 'LANE_CAP'],
+  'red-first: refused as two, it is on its way alone in one of two lanes': [2, [refused(77, 78), goes(77)], 'LANE_CAP'],
+  'red-first: refused alone and as two: one landing, one of two lanes': [2, [refused(77), refused(77, 78)], 'starts'],
+  'red-first: let through, and that step ended with nothing to push': [1, [refused(77), w => asks(w, 77).ended()], 'LANE_CAP'],
+  'let through with another one, and that step ended with nothing to push': [1, [refused(77), w => asks(w, 77, 78).ended()], 'LANE_CAP'],
+  'red-first: let through, and nobody pushed': [1, [refused(77), goes(77), later(31 * MINUTE)], 'LANE_CAP'],
+  'let through, and on its way in one of two lanes': [2, [refused(77), goes(77)], 'starts'],
+  'red-first: only the owner\'s OK is left': [1, [reviewed(77), refused(77), w => w.onGitHub(77, { owner: true })], 'starts'],
+  'only the owner\'s OK was left, and its checks failed since': [1, [reviewed(77), refused(77), w => w.onGitHub(77, { owner: true, checks: 'RED' })], 'LANE_CAP'],
+  'the owner\'s OK is left, and a review of its head too': [1, [refused(77), w => w.onGitHub(77, { owner: true })], 'LANE_CAP'],
+  'let through and pushed': [1, [refused(77), goes(77), own(77, DONE), later(HOUR)], 'starts'],
+  'let through and pushed, and nobody pushed a later step': [1, [refused(77), goes(77), own(77, DONE), later(HOUR), goes(77), later(31 * MINUTE)], 'starts'],
+  'let through and pushed, and a later step was cut off': [1, [refused(77), goes(77), own(77, DONE), later(HOUR), cutOff(77), later(7 * MINUTE)], 'starts'],
+  'let through and pushed, and a later step is refused': [1, [refused(77), goes(77), own(77, DONE), later(HOUR), refused(77)], 'LANE_CAP'],
+  'let through twice, and nobody pushed': [1, [refused(77), goes(77), later(31 * MINUTE), goes(77), later(31 * MINUTE)], 'LANE_CAP'],
+  'let through and pushed, and a later step ended with nothing to push': [1, [refused(77), goes(77), own(77, DONE), later(HOUR), w => asks(w, 77).ended()], 'starts'],
+  'repaired on its branch, with no step': [1, [refused(77), own(77, { checks: 'GREEN' })], 'LANE_CAP'],
+  'a draft, and ready again': [1, [refused(77), w => { w.onGitHub(77, { draft: true }); w.onGitHub(77); }], 'LANE_CAP'],
+  'merged by hand': [1, [refused(77), w => w.merged(77)], 'starts'],
+  'red-first: refused with a numbered one that is a draft now': [1, [finished(A, 140), refused(77, 140), w => w.onGitHub(140, { draft: true })], 'LANE_CAP'],
+  'red-first: refused with a numbered one that landed alone': [1, [finished(A, 140), refused(77, 140), w => w.merged(140)], 'LANE_CAP'],
+  'refused with a numbered one: one landing, one of two lanes': [2, [finished(A, 140), refused(77, 140)], 'starts'],
+};
+const others = ['--queue-full', [A, B, C, D].map(issue => `${issue}=owner`).join('; ')];
+for (const [name, [live, happens, answer]] of Object.entries(WAYS)) test(`the place of a refused landing: ${name}: a plan ${answer === 'starts' ? 'starts' : 'leaves it the lane'}`, () => {
+  const w = world(9, update(77), update(78), ...happens);
+  w.lanes(live);
+  assert.equal(started(inTurn(w, E, others)), answer);
+});
+
+// [what waits, whether the refusal offers a fix round, whether it says what to do for one without a task]
+for (const [what, stands, fix, none] of [['one without a task', [update(77), refused(77)], false, true], ['a numbered one', [finished(A, 140, { behind: true })], true, false], ['both', [finished(A, 140, { behind: true }), update(77), refused(77)], true, true]]) test(`red-first: the way on that a refused plan names is open: ${what}`, () => {
+  const { error } = inTurn(world(1, ...stands), B, after140);
+  assert.equal(error.code, 'LANE_CAP');
+  assert.deepEqual([/takes a fix round \(--for-pr <n>\)/.test(error.message), /No fix round takes one without a task: repair it on its own branch and run its landing step again, or make it a draft\./.test(error.message)], [fix, none], error.message);
+});
+
+test('one without a task that is red: repaired on its branch and run again it lands, and as a draft it holds nothing up', () => {
+  const red = () => world(1, update(77), refused(77), w => w.onGitHub(77, { checks: 'RED' }));
+  const repaired = red(); own(77, { checks: 'GREEN' })(repaired);
+  assert.equal(step(repaired, 77), 'goes on');
+  own(77, { ...DONE, turn: 3 })(repaired);
+  assert.equal(started(inTurn(repaired)), 'starts');
+  const draft = red(); draft.onGitHub(77, { draft: true, checks: 'RED' });
+  assert.equal(started(inTurn(draft)), 'starts');
+});
+
 for (const [name, [after, answer]] of Object.entries(PLACE)) test(`a pull request without a task waits, then ${name}: a plan ${answer === 'starts' ? 'starts' : 'leaves it the lane'}`, () => {
   const w = world(1, update(77), busy);
   assert.equal(step(w, 77), 'waits');
