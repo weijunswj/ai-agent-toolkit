@@ -537,6 +537,27 @@ test('break list | the change taken off since, and the last read of the page fai
   assert.match(error?.message ?? 'nothing was said', /run the same command again|Run the same command again/);
   assert.ok(runAgain(story, TICK).error?.message.includes(`"${NOTE}"`));
 });
+// Where the run's end has something else to say, or cannot read an edit's text, it leaves the loss out. The same command run again does not.
+const LEFT_OUT = {
+  'the text of the edit that was lost was removed from GitHub': [fx => { fx.github.issues.get(30).edits.find(edit => edit.diff?.includes(NOTE)).diff = null; }, null, null, /has no text on GitHub/],
+  'the row of this command is reworded while it runs': [null, body => body.replace('The second row holds', 'The second row holds well'), /took another edit while this one ran/, null, ['--reword', 'second row'], 'The second row holds, by command'],
+};
+for (const [place, [gone, meanwhile, first, next, argv = TICK, text = null]] of Object.entries(LEFT_OUT)) for (const [way, { behind = false, more = null, failed = false }] of Object.entries(WAYS)) test(`break list | the change taken off since, and ${place}: the next run speaks at the latest | ${way}`, () => {
+  const fx = programme(); fx.github.clock += LATER; const was = numbers(bodyOf(fx.github))[1]; cutTogether(fx, [[argv, text]], both(noted, more ?? (body => body))); gone?.(fx);
+  later(fx, body => body.replace(/- \[.\] The second row.*/, '- [ ] The second row holds')); assert.equal(numbers(bodyOf(fx.github))[1], was);
+  let over = !failed, met = !meanwhile;
+  fx.github.intercept(call => {
+    if (!over && call.path === 'graphql') { over = true; return { status: 502, json: { message: 'bad' } }; }
+    if (!met && call.method === 'PATCH') { met = true; edited(fx.github, meanwhile); }
+    return null;
+  });
+  if (failed) assert.match(runAgain(fx, argv, text).error?.message ?? 'nothing was said', /could not be read/);
+  const said = runAgain(fx, argv, text).error?.message;
+  if (first) assert.match(said ?? 'nothing was said', first);
+  if (behind) assert.equal(fx.row(['--add'], 'A row of a later command').result?.outcome, 'DONE');
+  const told = runAgain(fx, argv, text).error?.message ?? 'nothing was said';
+  if (next) assert.match(told, next); else for (const line of [NOTE, ...(more ? [MORE_WORDS] : [])]) assert.ok(told.includes(`"${line}"`), told);
+});
 // The page is read once more for the words of a warning. Where that read fails, they say so.
 test('break list | the page cannot be read again after its finished rows moved off: the warning says so', () => {
   const story = () => { const fx = programme(fullPage); edited(fx.github, full); lostUntick(fx, 30, ticksRow); return fx; };
