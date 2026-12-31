@@ -40,6 +40,10 @@ const MOVES = {
   'the name made behind another word': ['builtin alias g=cd\ng ../b\n', '\\alias g=cd\ng ../b\n', 'X=1 alias g=cd\ng ../b\n', 'if true; then alias g=cd; fi\ng ../b\n', 'eval "alias g=cd"; g ../b;', 'alias g=cd >/dev/null\ng ../b\n'],
   'the move word behind another in the name': ["alias g='X=1 cd'\ng ../b\n", "alias g='true; cd'\ng ../b\n", "alias g='! cd'\ng ../b\n", "alias g='builtin cd'\ng ../b\n", "alias g='\\cd'\ng ../b\n", 'alias g=c\\d\ng ../b\n', 'alias g=c""d\ng ../b\n', 'D=cd; alias g=$D\ng ../b\n', "alias gh='cd ../b; gh'\n"],
   'a move at a signal': ["trap 'cd ../b' DEBUG;", 'trap "cd ../b" DEBUG\n', "trap -- 'cd ../b' ERR\n", "trap 'X=1 cd ../b' RETURN\n", "trap 'pushd ../b' EXIT DEBUG\n"],
+  'a move with a redirect on its word': ['cd>/dev/null ../b;', 'cd>/dev/null ../b\n', 'cd>>x ../b;', 'cd</dev/null ../b;', 'cd>&2 "$S";', 'cd>x;', 'pushd>/dev/null ../b;', 'chdir>x ../b;', 'if cd>x ../b; then :; fi;', 'f() { cd>x ../b; }; f;', "eval 'cd>x ../b';", 'pushd$() ../b;'],
+  'a name with a redirect on its word': ['alias>/dev/null g=cd\ng ../b\n', 'alias</dev/null g=cd\ng ../b\n', 'alias>|x g=cd\ng ../b\n', '"alias">x g=cd\ng ../b\n', "alias>x g='cd ../b'\ng\n", "D=cd; alias>x g='$D'\ng ../b\n", 'if alias>x g=cd; then :; fi\ng ../b\n'],
+  'a name set behind a sign that the reader takes for the program': ['a+=1 "alias" g=cd\ng ../b\n', "a[0]=1 'alias' g=cd\ng ../b\n", '>|x a\\lias g=cd\ng ../b\n', '$X al""ias g=cd\ng ../b\n'],
+  'a trap for the end of a function, which zsh runs there': ["function f { trap 'cd \"$X\"' EXIT; }; f;", 'f() { trap cd EXIT; }; f;', "f() { trap 'cd -' EXIT; }; f;", 'eval trap cd EXIT >|x DEBUG;'],
   // What a name or a trap keeps is not read: the word that keeps it counts, whatever stands behind it.
   'a name for a value, with something in front of it': ['', '>/dev/null ', '2>/dev/null ', '</dev/null ', '&>x ', '3<f ', 'command -p ', 'time -p ', 'X="a b" ', 'a+=x ', 'X=1 >x ', 'c"ommand" '].flatMap(lead => [`D=cd; alias g='${lead}$D'\ng ../b\n`, `D=c; alias g='ls; ${lead}\${D}d'\ng ../b\n`]),
   'a name or a trap that reads as harmless': ["alias ll='ls -l'\n", 'alias a=b c=d;', 'alias -p;', 'alias "$A"\ng ../b\n', "trap 'echo x' ERR;", 'trap - DEBUG;', 'trap cleanup EXIT INT;', 'trap f 0 USR1;', "trap 'cd ../b' \"$S\";", "trap 'cd ../b' {EXIT,DEBUG};", "trap 'cd ../b' EXIT; trap f DEBUG;", "(trap 'cd ../b' EXIT; trap f ERR; true);"],
@@ -57,16 +61,25 @@ test('red-first (#2366): the same acts behind a move in PowerShell are stopped, 
   for (const act of ['an approved merge', 'a closing', 'the start of a chat that may merge']) for (const move of moves) for (const tool of IN_POWERSHELL) if (!stopped(tool, `${move}${ACTS[act]}`)) ran.push(`${act} | ${tool} | ${move}`);
   assert.deepEqual(ran, []);
 });
-test("a trap for the shell's own end, a removed name and a plain line stop nothing", () => {
+test("a trap for the shell's own end, a removed name and a line that names no word for a move stop nothing", () => {
   const held = [];
   // A push beside any alias or trap is stopped by the attribution check, whatever they say.
-  const harmless = ['alias\n', 'unalias g;', 'trap\n', "trap 'rm -f x' EXIT;", "trap -- 'cd ../b' EXIT;", 'trap "rm -f $T" EXIT;', 'trap cleanup 0\n', "(trap 'cd ../b' EXIT; true);", "trap 'rm -f x' EXIT; trap - EXIT;", 'ls trap;', 'echo "mind the trap";']; const ask = (act, tool, lead) => { const by = stopped(tool, `${lead} ${ACTS[act]}`); if (by) held.push(`${act} | ${tool} | ${by} | ${lead}`); return by; };
+  const harmless = ['unalias g;', 'trap\n', "trap 'rm -f x' EXIT;", "trap -- 'rm -f x' EXIT;", 'trap "rm -f $T" EXIT;', 'trap cleanup 0\n', "(trap 'rm -f x' EXIT; true);", 'cat cd.txt x-cd cd_x .cd abcd;', "trap 'rm -f x' EXIT; trap - EXIT;", 'ls trap;', 'echo "mind the trap";']; const ask = (act, tool, lead) => { const by = stopped(tool, `${lead} ${ACTS[act]}`); if (by) held.push(`${act} | ${tool} | ${by} | ${lead}`); return by; };
   // All in one line, and each alone only when that line is stopped.
   for (const act of ['an approved merge', 'a closing']) for (const tool of IN_BASH) if (ask(act, tool, harmless.join(' '))) for (const lead of harmless) ask(act, tool, lead);
   for (const act of ['an approved merge', 'a closing', 'a push']) for (const tool of IN_BASH) ask(act, tool, '');
-  // With its repository named, a closing goes behind any of them.
-  for (const lead of ['alias g=cd\ng ../b\n', "trap 'cd ../b' DEBUG;"]) for (const tool of IN_BASH) { const by = stopped(tool, `${lead} ${OWN_CLOSE} -R o/r`); if (by) held.push(`named | ${tool} | ${by} | ${lead}`); }
   assert.deepEqual(held, []);
+});
+// No reading of a line into words settles whether such a word runs, so none is asked: the word is enough, also where it only stands in a text (#2366).
+// These moved from the list above: each is harmless and refused, and each runs with its repository named.
+const ONLY_NAMED = ['alias\n', 'gh alias list;', "trap -- 'cd ../b' EXIT;", "(trap 'cd ../b' EXIT; true);", 'echo "then cd ../b";', "grep -n 'pushd' notes.md;", 'ls ./cd;', "echo 'Set-Location is a word';"];
+test('red-first (#2366): a word for a move is enough to refuse a merge or a closing that names no repository, the refusal says so, and one that names it runs', () => {
+  const wrong = []; const [host, tool_name] = ['claude', 'Bash']; const said = line => [hold.decide({ cwd: ctx.repo, tool_name, tool_input: { command: line } }, { ...ctx.options, host }), closure.issueClosureDecision({ cwd: ctx.repo, tool_name, tool_input: { command: line } }, { guard: GUARDS[1] })].map(one => one?.deny || '').join('');
+  for (const lead of [...ONLY_NAMED, 'cd>/dev/null ../b\n', 'alias>x g=cd\ng ../b\n']) for (const [act, line, named] of [['merge', MERGE, `${MERGE} --repo owner/a`], ['merge by its address', MERGE, MERGE.replace(' 5 ', ' https://github.com/owner/a/pull/5 ')], ['closing', OWN_CLOSE, `${OWN_CLOSE} -R o/r`]]) {
+    for (const tool of IN_BASH) { if (!stopped(tool, `${lead} ${line}`)) wrong.push(`ran | ${act} | ${tool} | ${lead}`); const by = stopped(tool, `${lead} ${named}`); if (by) wrong.push(`stopped by the ${by} | ${act}, named | ${tool} | ${lead}`); }
+    if (!/changes folder or GH_REPO.*or may: .*alias anywhere in it is enough, even in a quoted text.*--repo owner\/name/.test(said(`${lead} ${line}`))) wrong.push(`words | ${act} | ${lead} | ${said(`${lead} ${line}`)}`);
+  }
+  assert.deepEqual(wrong, []);
 });
 test('red-first (#2366): an approved merge is stopped where a text that the line prints or hands on may give a name or set a trap', () => {
   const ran = [];
@@ -89,6 +102,24 @@ const BREAK = {
 for (const act of ['an approved merge', 'a closing', 'a push']) test(`${act === 'a push' ? '' : 'red-first (#2366): '}break list, ${act}: a kept or spelled move is seen however the line writes it`, () => {
   const ran = [];
   for (const [place, moves] of Object.entries(BREAK)) for (const move of moves) for (const tool of IN_BASH) if (!stopped(tool, `${move} ${ACTS[act]}`)) ran.push(`${place} | ${tool} | ${move}`);
+  assert.deepEqual(ran, []);
+});
+
+// The break list of the word itself, before a merge and a closing: ACT is the act, NAMED the same act with its repository named, REPO the naming alone.
+const WORD_BREAK = {
+  'a sign in front makes it another word': ['ls x-cd; cd>x ../b; ACT', 'ls .cd; alias>x g=cd\ng ../b\nACT', 'ls ./cd; cd>x ../b; ACT', 'x.cd; "cd">x ../b; ACT'],
+  'a sign behind makes it another word': ['ls cd.txt; cd>x ../b; ACT', 'cd-x; alias>x g=cd\ng ../b\nACT', 'cat cd_x alias.md; cd<x ../b; ACT', 'cd.; cd>x ../b; ACT'],
+  'the signs of a word are left out': ['c"d">x ../b; ACT', 'c\\d>x ../b; ACT', 'al\\\nias>x g=cd\ng ../b\nACT', "$'\\x63d'>x ../b; ACT"],
+  'the caret of cmd is left out': ["cmd /c 'c^d>x ..\\b & ACT'", "cmd /c 'c^\nd ..\\b & ACT'", 'echo ^; cd>x ../b; ACT', 'echo a^b; alias>x g=cd\ng ../b\nACT'],
+  'a printed name is found by the word alone': [`eval "$X"'alias g=cd'\ng ../b\nACT`, `eval "$(echo -- 'alias g=cd')"\ng ../b\nACT`, `eval "$(printf 'x\\nalias g=cd')"\ng ../b\nACT`, `eval "$(printf '\\141lias g=cd')"\ng ../b\nACT`],
+  "a printed trap for the shell's end": ['eval "$(echo "trap f EXIT")"; cd>x ../b; ACT', 'eval "$(echo "trap f EXIT; alias>x g=cd")"\ng ../b\nACT', 'eval "$(echo "trap cd EXIT")"\nACT', 'eval "$(echo "trap f 0")"\nalias>x g=cd\ng ../b\nACT'],
+  'the text that is asked': ["bash -c 'cd>x ../b; ACT'", "bash <<'A'\ncd>x ../b\nACT\nA\n", '# cd\ncd>x ../b\nACT', 'ACT; cd>x ../b; ACT'],
+  'a repository that is named': ['gh pr view 3 REPO; cd>x ../b; ACT', 'cd>x ../b; NAMED; ACT', 'cd>x ../b; echo REPO; ACT', 'cd>x ../b; ACT --repo ""'],
+};
+test('red-first (#2366): break list, a word for a move is found however the line writes it, and only a repository named for the act itself lets it go', () => {
+  const ran = [];
+  for (const [act, repo] of [[MERGE, '--repo owner/a'], [OWN_CLOSE, '-R o/r']]) for (const [place, lines] of Object.entries(WORD_BREAK)) for (const line of lines) for (const tool of IN_BASH)
+    if (!stopped(tool, line.replaceAll('NAMED', () => `${act} ${repo}`).replaceAll('REPO', repo).replaceAll('ACT', act))) ran.push(`${place} | ${tool} | ${line}`);
   assert.deepEqual(ran, []);
 });
 

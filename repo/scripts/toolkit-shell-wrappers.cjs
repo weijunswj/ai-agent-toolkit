@@ -114,7 +114,7 @@ function keepsMove([program = '', ...given]) {
   const [, ...signals] = given[0] === '--' ? given.slice(1) : given;
   return signals.some(signal => !/^(?:EXIT|0)$/.test(signal));
 }
-// The same two words in a text that no reader shows as a command (`eval "$(echo alias g=ls)"`), all but a trap written out for the shell's end.
-const KEEPS_MOVE = /(?<![\w-])(?:alias[ \t]+[^\s;&|)]|trap[ \t](?![ \t]*(?:--[ \t]+)?(?:'[^']*'|"[^"]*"|[\w-]+)[ \t]+(?:EXIT|0)[ \t]*(?:[\n;&|)]|$)))/;
+// A trap in a text that no reader shows as a command (`eval "$(echo trap f DEBUG)"`), all but one written out for the shell's end.
+const KEEPS_MOVE = /(?<![\w-])trap[ \t](?![ \t]*(?:--[ \t]+)?(?:'[^']*'|"[^"]*"|[\w-]+)[ \t]+(?:EXIT|0)[ \t]*(?:[\n;&|)]|$))/;
 
 module.exports = Object.freeze({ ENV_SPLITS, MORE_WRAPPERS, RUNNERS, SPELLING_MARKS, KEEPS_MOVE, keepsMove, programName, runsGiven, shortens, unwrap, valueFollows, withoutSpellingMarks, xargsAt });

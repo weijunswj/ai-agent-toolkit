@@ -262,7 +262,7 @@ const APPROVALS_SCHEMA = 'toolkit.merge-approvals.v1';
 const MAX_AGE_MS = 24 * 60 * 60 * 1000;
 const MAX_APPROVALS = 100;
 
-const { DOCUMENT_READ, LONGEST_LINE: MAX_COMMAND_CHARS, STORE_PUSH_MESSAGE, WordsInOrder, bashWaits, braceBudget, SHELLS, SHELL_TOOLS, ShellCall, KEEPS_MOVE, MOVES_TARGET, connectorTarget, argvText, assignVariable, assignmentOf, absoluteShellPath, continuedReadings, folderWord, inOrder, keepsMove, plainGitLine, readGaveUp, readingContext, scriptCommands, scriptContext, settledReadings, wordText, stdinText, fileIsGenerated, ghCommand, commandWord, mentions, runsProgram, shellCommands, shellOf, shellPath, shellReadings } = require('./toolkit-shell-call.cjs');
+const { DOCUMENT_READ, LONGEST_LINE: MAX_COMMAND_CHARS, STORE_PUSH_MESSAGE, WordsInOrder, bashWaits, braceBudget, SHELLS, SHELL_TOOLS, ShellCall, KEEPS_MOVE, MAY_MOVE, MOVES_TARGET, namesMove, connectorTarget, argvText, assignVariable, assignmentOf, absoluteShellPath, continuedReadings, folderWord, inOrder, keepsMove, plainGitLine, readGaveUp, readingContext, scriptCommands, scriptContext, settledReadings, wordText, stdinText, fileIsGenerated, ghCommand, commandWord, mentions, runsProgram, shellCommands, shellOf, shellPath, shellReadings } = require('./toolkit-shell-call.cjs');
 const { readPushes } = require('./toolkit-push-reader.cjs');
 const { PlainReads } = require('./toolkit-plain-reads.cjs');
 const { REFUSALS, ToolkitFolder, namesSavedFiles } = require('./toolkit-folder-screen.cjs');
@@ -1971,8 +1971,8 @@ function decideCall(input, { registryOptions = {}, now, environment = process.en
     // A wrapper option that moves the folder (`sudo -D x`, `env --chdir x`) moves it as a cd first does: the shared reader marks it.
     // Both are looked for in each reading a merge is read from, so one cut by a line continuation counts too.
     const movedByWrapper = reading => shellReadings(shellOf(input, host)).some(shell => inOrder(sharedCommands(reading, shell) || [])[0].some(command => command.movesTarget));
-    if (merges.some(merge => !merge.explicit) && [text, ...others].some(reading => MOVES_TARGET.test(reading) || KEEPS_MOVE.test(reading) || movedByWrapper(reading))) {
-      return deny('this merge command changes folder or GH_REPO first, so Toolkit cannot tell which repository it merges in and it is refused. Name the repository with --repo owner/name or a pull request URL.');
+    if (merges.some(merge => !merge.explicit) && [text, ...others].some(reading => MOVES_TARGET.test(reading) || namesMove(reading) || KEEPS_MOVE.test(reading) || movedByWrapper(reading))) {
+      return deny(`this merge command ${MAY_MOVE}, so Toolkit cannot tell which repository it merges in and it is refused. Name the repository with --repo owner/name or a pull request URL.`);
     }
   } else if (PROMPT_TOOLS.has(tool)) return plantedApproval(input);
   else return null;

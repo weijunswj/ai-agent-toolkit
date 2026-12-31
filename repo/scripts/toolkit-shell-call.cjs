@@ -643,7 +643,14 @@ function readingContext(shell, { settled = '', waits = false, moves = false } = 
   const powershell = shell === 'powershell' || settled === 'powershell'; const uncertainShell = !powershell && shell !== 'posix';
   return { powershell, uncertainShell, settled, waits: waits && shell !== 'posix' && shell !== 'powershell', movesTarget: moves };
 }
-const MOVES_TARGET = /(?:^|[\s;&|({])(?:cd|pushd|chdir|set-location|sl|push-location)\s|\bGH_REPO\s*=/i;
+const FOLDER_WORDS = 'cd|pushd|chdir|set-location|sl|push-location';
+const MOVES_TARGET = new RegExp(String.raw`(?:^|[\s;&|({])(?:${FOLDER_WORDS})\s|\bGH_REPO\s*=`, 'i');
+// Whether a word for a move, or the one that gives a new name to one, is anywhere in a text: asked before a merge or a closing that names no
+// repository. Where the word stands and what it does there are never asked, so it counts in a quoted text too.
+const MOVE_WORDS = new RegExp(String.raw`(?<![\w.-])(?:${FOLDER_WORDS}|alias)(?![\w.-])`, 'i');
+const namesMove = text => mentions(MOVE_WORDS, String(text).replace(/\^(?:\r?\n)?/g, ''));
+// What both refusals say.
+const MAY_MOVE = 'changes folder or GH_REPO first, or may: a word such as cd, pushd, sl or alias anywhere in it is enough, even in a quoted text, and so is a trap for anything but the end of the shell';
 const NUMBER_FIELDS = Object.freeze(['pr_number', 'pull_number', 'pullNumber', 'pull_request_number', 'number']);
 const GRAPHQL_OPERATION = /(?:^|__)(?:graphql|graphql_query|execute_graphql)$/i;
 function connectorTarget(args, numberFields = NUMBER_FIELDS) {
@@ -1491,4 +1498,4 @@ function githubSlug(url) {
   return match ? match[1].toLowerCase() : null;
 }
 
-module.exports = Object.freeze({ CMD_RUNS, DOCUMENT_READ, GUARDED_SCREEN: GUARDED, LONGEST_LINE, RUNNERS, WordsInOrder, bashWaits, braceBudget, commandWord, continuedReadings, lastPart, mentions, readingContext, runsProgram, spellingReadings, splitAsShell, textsRun, valueFollows, withoutSpellingMarks, STORE_PUSH_MESSAGE, githubSlug, SHELLS, SHELL_TOOL_NAMES, SHELL_TOOLS, UNREADABLE, ShellCall, KEEPS_MOVE, MOVES_TARGET, GRAPHQL_OPERATION, connectorTarget, closureCommands, closureReadings, executableCommands, scriptCommands, scriptContext, wordText, stdinText, fileIsGenerated, ghCommand, inOrder, keepsMove, closureWriteCandidate, absoluteShellPath, argvText, assignVariable, assignmentOf, folderWord, plainGitLine, quoteWords, ranBefore, readGaveUp, runAt, settledReadings, shellCommands, shellOf, shellPath, shellReadings });
+module.exports = Object.freeze({ CMD_RUNS, DOCUMENT_READ, GUARDED_SCREEN: GUARDED, LONGEST_LINE, RUNNERS, WordsInOrder, bashWaits, braceBudget, commandWord, continuedReadings, lastPart, mentions, readingContext, runsProgram, spellingReadings, splitAsShell, textsRun, valueFollows, withoutSpellingMarks, STORE_PUSH_MESSAGE, githubSlug, SHELLS, SHELL_TOOL_NAMES, SHELL_TOOLS, UNREADABLE, ShellCall, KEEPS_MOVE, MAY_MOVE, MOVES_TARGET, namesMove, GRAPHQL_OPERATION, connectorTarget, closureCommands, closureReadings, executableCommands, scriptCommands, scriptContext, wordText, stdinText, fileIsGenerated, ghCommand, inOrder, keepsMove, closureWriteCandidate, absoluteShellPath, argvText, assignVariable, assignmentOf, folderWord, plainGitLine, quoteWords, ranBefore, readGaveUp, runAt, settledReadings, shellCommands, shellOf, shellPath, shellReadings });
