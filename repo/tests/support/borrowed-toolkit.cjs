@@ -7,6 +7,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
+const { quietGit } = require('./quiet-git.cjs');
 
 const ROOT = path.resolve(__dirname, '../../..');
 const WHO = { GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@example.invalid', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@example.invalid' };
@@ -19,6 +20,7 @@ class BorrowedToolkit {
     this.root = dir;
     this.from = from;
     this.git(['init', '--quiet', '-b', 'main']);
+    quietGit(this.root);
     fs.writeFileSync(path.join(dir, '.git', 'objects', 'info', 'alternates'), `${this.#pathOf('objects')}\n`);
   }
 

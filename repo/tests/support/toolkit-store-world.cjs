@@ -10,6 +10,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const store = require('../../scripts/toolkit-store.cjs');
+const { quietGit } = require('./quiet-git.cjs');
 
 const ORIGIN = 'https://github.com/owner/store.git';
 // Built at run time so no test file holds a token shape of its own.
@@ -37,9 +38,11 @@ function world(t, { branch = 'main' } = {}) {
   fs.mkdirSync(home); fs.mkdirSync(tmp);
   const remote = path.join(base, 'remote.git');
   git(base, 'init', '--quiet', '--bare', '-b', branch, remote);
+  quietGit(remote);
   const clone = name => {
     const dir = path.join(base, name);
     git(base, 'clone', '--quiet', remote, dir);
+    quietGit(dir);
     git(dir, 'config', 'user.name', 'Test');
     git(dir, 'config', 'user.email', 'test@example.invalid');
     return dir;

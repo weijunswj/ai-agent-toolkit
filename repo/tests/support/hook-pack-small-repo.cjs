@@ -9,6 +9,7 @@ const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
 const { spawnSync } = require('node:child_process');
+const { quietGit } = require('./quiet-git.cjs');
 const { removeTempFolder } = require('./remove-temp-folder.cjs');
 
 const ROOT = path.resolve(__dirname, '..', '..', '..');
@@ -77,7 +78,7 @@ for (const file of ['host-timeouts.json', 'long-transcript.cjs', 'rows-table.cjs
 git('init', '-q', '-b', 'main');
 git('config', 'user.email', 'test@example.invalid');
 git('config', 'user.name', 'Test');
-git('config', 'maintenance.auto', 'false');
+quietGit(at('.'));
 fs.writeFileSync(at('.git/info/exclude'), '*\n');
 const base = commit(BASE, 'base');
 const pack = require(at('repo/scripts/toolkit-hook-pack.cjs'));

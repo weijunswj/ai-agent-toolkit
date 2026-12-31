@@ -15,6 +15,7 @@ const gate = require(path.join(scripts, 'toolkit-governance-gate.cjs'));
 const governanceApp = require(path.join(scripts, 'toolkit-governance-app.cjs'));
 const { BankTickets } = require(path.join(scripts, 'toolkit-governance-bank.cjs'));
 const { recordMerged, commitFixture } = require('../toolkit-governed-fixture-support.cjs');
+const { quietGit } = require('./quiet-git.cjs');
 
 const SLUG = 'example-owner/example-repo';
 const SESSION = 'session-turn-off';
@@ -27,6 +28,7 @@ function governed(t, name = 'example-repo') {
   const repo = path.join(root, name);
   fs.mkdirSync(path.join(repo, '.github'), { recursive: true });
   childProcess.execFileSync('git', ['init', '--quiet', repo], { windowsHide: true });
+  quietGit(repo);
   childProcess.execFileSync('git', ['-C', repo, 'remote', 'add', 'origin', `https://github.com/${SLUG}.git`], { windowsHide: true });
   fs.writeFileSync(path.join(repo, '.github', 'toolkit-programme.json'), JSON.stringify({
     schema: 'toolkit.programme-binding.v2', repository: SLUG, governance: 'enabled', parents: [{ issue: 3, record_prefix: 'INT-A-' }],

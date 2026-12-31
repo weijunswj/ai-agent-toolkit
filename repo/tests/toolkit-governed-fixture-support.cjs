@@ -13,6 +13,7 @@ const path = require('node:path');
 
 const ROOT = path.resolve(__dirname, '..', '..');
 const { managedAgentsCopy } = require('./support/retired-instruction-copies.cjs');
+const { quietGit } = require('./support/quiet-git.cjs');
 
 let scratchHome = null;
 
@@ -34,6 +35,7 @@ function makeGoverned(repo, name, { home, enable = true, now, isCopy = false } =
   if (enable && !isCopy) require('node:child_process').execFileSync('git', ['init', '--quiet', repo], { stdio: 'ignore', windowsHide: true });
   fs.mkdirSync(path.join(repo, '.git'), { recursive: true });
   if (!isCopy) fs.writeFileSync(path.join(repo, '.git', 'config'), `[core]\n\trepositoryformatversion = 0\n[remote "origin"]\n\turl = https://github.com/${slug}.git\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n`);
+  if (!isCopy) quietGit(repo);
   fs.writeFileSync(path.join(repo, 'AGENTS.md'), managedAgentsCopy());
   fs.mkdirSync(path.join(repo, '.github'), { recursive: true });
   fs.writeFileSync(path.join(repo, '.github', 'toolkit-programme.json'), `${JSON.stringify({

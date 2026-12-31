@@ -10,6 +10,7 @@ const os = require('node:os');
 const path = require('node:path');
 const zlib = require('node:zlib');
 const { spawnSync } = require('node:child_process');
+const { quietGit } = require('./quiet-git.cjs');
 
 const AT = String.fromCharCode(64);
 const PLUS = String.fromCharCode(43);
@@ -156,6 +157,7 @@ class TestRepo {
     this.root = path.join(this.dir, 'work');
     fs.mkdirSync(this.root);
     this.git(bare ? ['init', '-q', '--bare', '-b', 'main'] : ['init', '-q', '-b', 'main']);
+    quietGit(this.root);
     this.git(['config', 'commit.gpgsign', 'false']);
     this.git(['config', 'tag.gpgsign', 'false']);
     if (config) this.write('.github/personal-data-guard.json', `${JSON.stringify(config, null, 2)}\n`);
