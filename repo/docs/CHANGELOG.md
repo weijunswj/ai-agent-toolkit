@@ -1,5 +1,30 @@
 # Toolkit Changelog
 
+## 3.360.1
+
+### Fixed
+
+- **Hook pack check:** a line under `## Pack changes` that does not count is now named with its true reason, also where it is a guard, explains a changed row, or stands under a second heading. Bold, a list sign and code marks no longer decide whether a line counts.
+- **Reasons for `none`:** the hook pack's README lists every reason a `none` line may give, in one place. The refusal, the changelog note's README and the review rule point there.
+- **Windows hook scripts:** a fix in a script that Codex setup starts as a hook on Windows now owes a row or a reason, like any other hook file. The scripts are read from the list setup itself writes.
+- **False merge trains:** a pull request whose description lists a merge train, but whose branch holds any other work, is now asked like an ordinary one. So is a branch whose commits cannot be read.
+- **Hook pack rows:** rows of the base that stand in a file whose name has a letter beyond ASCII, a quote or a tab are no longer left out when a removed or changed row is looked for.
+
+## 3.360.0
+
+### Fixed
+
+- **The CI check-up says how a finding ends:** when you judged one and it rightly stays, the closing line names the way out: an ignore entry with a reason in `.github/ci-checkup.json`, with the finding's path without the line number, or `/` for a finding that has no file.
+- **No login asked for where it cannot help:** when `origin` has no github.com address that the check-up can read, it says so and names both ways on: an ignore entry where the repository has no runs on github.com, else the right address. An address with a port, or written `GitHub.com`, is now read.
+- **Lopsided test legs get a second look first:** slow computers alone can make even legs look lopsided, so the check-up asks for a look with `--runs 15` before the split is changed.
+- **A wait that is over ends by itself:** once a row is ticked, a task closes as completed, a pull request merges or a release is on main, the next programme pass takes the blocker that waited for it off every task. On 29 December a release was out and 21 tasks still read blocked by it an hour later, as each needed a save of its own.
+- **Only a wait nobody has to interpret:** the blocker must be one wait and nothing else (`task #<number> row 5`), or a wait with a note marked as one (`pr #<number>: note: the reader it needs`). Any other words may name something else that is waited for, so that blocker stays for the controller, as do plain words and a wait on the owner, and while a task lists one of these a pass takes nothing out of it. `update` says which blocker will not end by itself and how to write it so that it does.
+- **Told once:** the turn-end check names the freed tasks to the controller once, as one list with the text that went. None takes a lane by itself. A release can be on main before a computer has it.
+
+### Added
+
+- **One command shows what a changed shell check lets through and `main` still stops.** `node repo/scripts/toolkit-compare-main.cjs` reads the cases of the checks' own tests, from `main` and from your checkout, and new commands joined from them. It asks both sides' closing check (an issue closed, closing words in a pull request, an API call that closes) and merge hold (a session started, a push, a merge), and prints each lost answer as a short command with the check and shell that lost it. The commands are only read, never run. The same seed prints the same lines. A run that could not compare something `main` has says what, and does not pass. No CI job runs it yet: whoever changes a shell reader runs it by hand.
+
 ## 3.359.0
 
 ### Added

@@ -882,7 +882,7 @@ function cacheAttention(context, parentDoc, complete, deps = {}, docs = null) {
 const cacheTakeover = (context, parentDoc, deps) => (deps.rehearsal || (deps.originUrl && !deps.attentionDir) ? null : attentionCache.writeTakeover(context.repository, parentDoc, takeoverSteps.takeoverOf(parentDoc), nowText(deps), deps));
 
 // The lanes in use (live pull request cycles), the next tasks a free lane takes, the controller's chores, the held tasks and the builds, for the
-// turn-end check's free-lane and working-chat halves (INT-TK421-1526): { lanes } or { lanes: null, lanesUnknown }. The board facts read the
+// turn-end check's free-lane and working-chat halves (INT-TK421-1526), and the tasks a pass freed: { freed, lanes } or { lanes: null, lanesUnknown }, which leaves the freed list as it was. The board facts read the
 // live gates' checkpoint journals from the store. Accepted gap: a native blocked-by is not read here (it needs a GitHub read per
 // task), so a pick blocked only that way is named; the controller's start reads the task first.
 function laneFacts(context, parentDoc, { map: docs, owed }, deps) {
@@ -890,7 +890,7 @@ function laneFacts(context, parentDoc, { map: docs, owed }, deps) {
     const board = new state.BoardFactsReader({ store: context.store, now: nowText(deps), owedMerged: owed }).facts(parentDoc, docs);
     const builds = state.buildTasks(docs);
     const [blocked, working] = [state.blockedTasks(parentDoc, docs), [...docs].flatMap(([issue, doc]) => workingChats(doc, { parent: parentDoc, docs, board }).map(chat => ({ issue, ...chat, queue: queueNumbers.numberOf(parentDoc, issue) })))];
-    return { lanes: { in_use: state.lanesInUse(parentDoc, docs, board), picks: takeoverWork.lanePicks(parentDoc, docs, board), chores: state.laneChores(parentDoc, docs, board, { limit: attentionCache.CHORES_LIMIT }),
+    return { freed: require('./programme-freed-tasks.cjs').freedTasks(parentDoc, docs, { board, taskBand: state.taskBand }), lanes: { in_use: state.lanesInUse(parentDoc, docs, board), picks: takeoverWork.lanePicks(parentDoc, docs, board), chores: state.laneChores(parentDoc, docs, board, { limit: attentionCache.CHORES_LIMIT }),
       held: state.heldTasks(parentDoc, docs, board).slice(0, attentionCache.LANES_HELD_LIMIT), builds: builds.length > attentionCache.BUILDER_LIMIT ? null : builds, blocked: blocked.length > attentionCache.BUILDER_LIMIT ? null : blocked, working: working.length > attentionCache.BUILDER_LIMIT ? null : working } };
   } catch (error) {
     if (!error.code) throw error;
@@ -2000,12 +2000,14 @@ const commands = {
     const parentDoc = readParent(context);
     const writer = requireParentHolder(context, parentDoc);
     const patch = args.patchValue !== undefined ? args.patchValue : readJsonFile(args.patch, 'patch');
-    const note = patch?.private?.agent_uat?.state === 'STARTED' ? refuseWaitingLaunch(Number(args.issue), deps) : null;
+    let note = patch?.private?.agent_uat?.state === 'STARTED' ? refuseWaitingLaunch(Number(args.issue), deps) : null;
     const attention = TERMINAL.includes(patch?.lifecycle) ? showAttention(parentDoc, args, deps) : null;
     // The blockers the patch adds are checked against the pages they name; the rows it holds are counted open from now.
     const blockers = Array.isArray(patch?.blockers) ? new (require('./programme-blocker-write.cjs').BlockerWrite)({ ProgrammeError, binding: context.binding, repository: context.repository,
       request: (...call) => context.transport.request(...call) }) : null;
-    const page = blockers?.check({ issue: Number(args.issue), previous: context.store.read('child', args.issue).doc?.blockers, next: patch.blockers });
+    const previous = blockers ? context.store.read('child', args.issue).doc?.blockers : [];
+    const page = blockers?.check({ issue: Number(args.issue), previous, next: patch.blockers });
+    note = [note, blockers?.constructor.note(previous, patch.blockers)].filter(Boolean).join(' ') || null;
     const result = context.store.mutate('child', args.issue, { writer, parentDoc, change: doc => {
       const next = state.applyPatch('child', doc, patch, { writer, parentDoc });
       return blockers ? state.noteOpenRows(next, page) : next;

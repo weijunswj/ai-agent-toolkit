@@ -44,6 +44,7 @@ test('red-first (M1): an answer that waits for a whole task or for the finding\'
     fx.refuses('FINDING_REASON_UNCHECKED', /"task #<another task> row <id>: ".*comes back the next day/, `dispose --finding ${fx.open('REVIEW_DUE').id}`, '--reason', `${opening}: it boards once that is done`);
   }
   assert.match(dispose(fx, 'REVIEW_DUE', `task #${OTHER} row 1: that one first`), /^once task #31 row 1 is there, or after 30 days at the latest$/, 'a row of another task is taken');
+  assert.doesNotMatch(dispose(review(), 'REVIEW_DUE', `task #${OTHER} row 1`), /once task/, 'a wait alone is a blocker\'s form, and no reason');
 });
 
 test('red-first (M1): an answer stored in a form that is refused now comes back by its code\'s own days', () => {

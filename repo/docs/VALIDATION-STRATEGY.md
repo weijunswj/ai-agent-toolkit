@@ -2,7 +2,7 @@
 
 Use validation in two phases: fast targeted local checks before pushing, then the full read-only CI gate for PR and `main` readiness.
 
-Last CI check-up: 6 November 2026, offline. No coverage gaps were found. Test timings need a CI refresh on both systems; live job times were not read.
+Last CI check-up: 30 December 2026, on `main` at 2fe6c51, with live job times. No gap and no check; 10 findings are ignored with a reason.
 
 Targeted validation is an iteration strategy, not a quality downgrade. CI runs the full gate on every push, so a local run repeats none of it.
 

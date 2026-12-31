@@ -48,6 +48,7 @@ const { GIT_SHAPES } = require('./toolkit-hook-pack-git-shapes.cjs');
 const { failureKind, revertReport, scoreboard } = require('./toolkit-hook-pack-report.cjs');
 const { SampleRepositories } = require('./toolkit-hook-pack-samples.cjs');
 const { HookStarter, startShellsFirst } = require('./toolkit-hook-pack-starter.cjs');
+const { checkoutAt, installedPaths } = require('./toolkit-plugin-checkout.cjs');
 
 const ROOT = path.resolve(__dirname, '..', '..');
 const CORPUS_REL = 'repo/tests/hook-pack/corpus';
@@ -76,9 +77,7 @@ const HOOK_SESSION_ID = 'hook-pack';
 const HOST_SESSIONS = Object.freeze(['matching', 'mismatching', 'empty']);
 const ROW_KEYS = new Set(['id', 'source', 'kind', 'hosts', 'event', 'payload', 'fixture', 'fault', 'expect', 'expect_by_host', 'status', 'known_bad_on', 'lane', 'added', 'issue', 'note', 'steps', 'host_session', 'postcondition', 'fixture_may_write']);
 const ID = /^[A-Z][A-Za-z0-9._-]*$/;
-// The plugin content the hooks can reach: both host manifests, the scripts and contracts, the skill scripts
-// the hook modules load, and the CHANGELOG every installed copy ships (the turn-end check's neededRelease).
-const PLUGIN_PATHS = Object.freeze(['.claude-plugin', '.codex-plugin', 'repo/scripts', 'repo/contracts', 'repo/docs/CHANGELOG.md', 'skills', 'package.json']);
+const PLUGIN_PATHS = installedPaths(ROOT);
 const HOOKS_JSON = Object.freeze({ claude: '.claude-plugin/hooks/hooks.json', codex: '.codex-plugin/hooks/hooks.json' });
 const ROOT_VARIABLE = Object.freeze({ claude: '${CLAUDE_PLUGIN_ROOT}', codex: '${PLUGIN_ROOT}' });
 // Each hook keeps its own timeout, as the hosts do, on a stall-module row too: a hook that runs a
@@ -340,13 +339,13 @@ const REPOSITORY = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 
 // The corpus as it was at a commit (no rows when the commit has no pack yet).
 function corpusAt(commit, root = ROOT) {
-  const list = spawnSync('git', ['-C', root, 'ls-tree', '--name-only', `${commit}:${CORPUS_REL}`], { encoding: 'utf8', windowsHide: true });
+  const list = spawnSync('git', ['-C', root, 'ls-tree', '-z', '--name-only', `${commit}:${CORPUS_REL}`], { encoding: 'utf8', windowsHide: true });
   if (list.status !== 0) {
     const exists = spawnSync('git', ['-C', root, 'cat-file', '-e', `${commit}^{commit}`], { windowsHide: true });
     if (exists.status !== 0) throw new UsageError(`${commit} is not a commit in this repository.`);
     return { errors: [], rows: [] };
   }
-  const names = list.stdout.split('\n').filter(name => name.endsWith('.json'));
+  const names = list.stdout.split('\0').filter(name => name.endsWith('.json'));
   return loadCorpus({ readFiles: () => names.map(name => ({ name, text: git(root, ['show', `${commit}:${CORPUS_REL}/${name}`]) })) });
 }
 // The stack registry at a commit, for reading its rows' pin placeholders, or null where it has none.
@@ -494,7 +493,7 @@ class PluginRoots {
   constructor(dir, { against } = {}) {
     this.#dir = dir;
     this.#base = path.join(dir, 'plugin');
-    if (against) checkoutAt(against, this.#base); else copyCurrent(this.#base);
+    if (against) checkoutAt({ root: ROOT, commit: against, dest: this.#base, paths: PLUGIN_PATHS, Unread: UsageError }); else copyCurrent(this.#base);
     // Setup records the Node it found for the Windows PowerShell launchers; the installed copy has it.
     fs.writeFileSync(path.join(this.#base, '.codex-plugin', 'session-start-runtime.json'), `${JSON.stringify({ schema: 1, node_path: process.execPath }, null, 2)}\n`);
   }
@@ -534,19 +533,6 @@ function copyCurrent(dest) {
     const from = path.join(ROOT, ...rel.split('/'));
     if (fs.existsSync(from)) fs.cpSync(from, path.join(dest, ...rel.split('/')), { recursive: true, filter: source => path.basename(source) !== 'node_modules' });
   }
-}
-
-// The plugin files as they were at a commit, through a temporary index so the checkout's own index
-// and working tree are never touched.
-function checkoutAt(commit, dest) {
-  const index = path.join(path.dirname(dest), 'against.index');
-  const env = { ...process.env, GIT_INDEX_FILE: index };
-  const read = spawnSync('git', ['-C', ROOT, 'read-tree', commit], { env, encoding: 'utf8', windowsHide: true });
-  if (read.status !== 0) throw new UsageError(`Could not read ${commit}: ${read.stderr.trim()}`);
-  const files = spawnSync('git', ['-C', ROOT, 'ls-files', '-z', '--', ...PLUGIN_PATHS], { env, encoding: 'utf8', windowsHide: true, maxBuffer: 64 * 1024 * 1024 }).stdout;
-  const prefix = dest.replace(/\\/g, '/') + '/';
-  const out = spawnSync('git', ['-C', ROOT, 'checkout-index', `--prefix=${prefix}`, '-z', '--stdin'], { env, input: files, encoding: 'utf8', windowsHide: true });
-  if (out.status !== 0) throw new Error(`Could not write the plugin files of ${commit}: ${out.stderr.trim()}`);
 }
 
 // ---- Fixtures ----
@@ -1555,7 +1541,7 @@ async function main(argv = process.argv.slice(2), out = process.stdout, { now, r
       out.write(corpus.errors.length ? `${corpus.errors.join('\n')}\n` : `Hook pack corpus: ${corpus.rows.length} row(s), no problems.\n`);
       return corpus.errors.length ? 1 : 0;
     }
-    const changes = new PackChanges(ROOT, { corpusAt, loadCorpus, registryAt });
+    const changes = new PackChanges(ROOT, { corpusAt, loadCorpus, registryAt, HOSTS, hostHooks, pluginAt: (commit, dest) => checkoutAt({ root: ROOT, commit, dest, paths: PLUGIN_PATHS }) });
     if (options.command === 'check-expectations') return changes.check(options, out);
     if (options.command === 'check-new-rows') return await changes.prove(options, out, run);
     if (options.command === 'check-issues') return checkIssues(options, out, readIssue);

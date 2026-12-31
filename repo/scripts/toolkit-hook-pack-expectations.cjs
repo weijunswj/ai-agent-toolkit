@@ -144,21 +144,23 @@ function expectationChanges(baseRows, headRows, registry = null) {
 // file is no change either.
 const BOOKKEEPING = new Set(['status', 'known_bad_on', 'lane', 'added', 'issue']);
 
-// The lines under a pull request body's "Pack changes" heading, up to the next heading.
+// Each line of a pull request body: { line, text, under }. "text" is the line without its list sign and its bold marks, which
+// is what every check reads, and "under" says whether it stands under the first "Pack changes" heading, up to the next one.
+const LIST_SIGN = /^(?:[-*+]|\d{1,9}[.)])[ \t]+/;
 function packLines(body) {
   const lines = String(body || '').replace(/\r\n/g, '\n').split('\n').map(line => line.trim());
   const start = lines.findIndex(line => /^#{1,6}\s*Pack changes$/i.test(line));
-  const rest = start === -1 ? [] : lines.slice(start + 1);
-  const end = rest.findIndex(line => /^#{1,6}\s/.test(line));
-  return end === -1 ? rest : rest.slice(0, end);
+  const next = lines.findIndex((line, at) => start !== -1 && at > start && /^#{1,6}\s/.test(line));
+  const end = next === -1 ? lines.length : next;
+  return lines.map((line, at) => ({ line, text: line.replace(LIST_SIGN, '').replaceAll('**', ''), under: start !== -1 && at > start && at < end }));
 }
 
 // The rows a pull request body explains: each of those lines that names a row id followed by a reason.
 function explainedRows(body) {
   const explained = new Map();
-  for (const line of packLines(body)) {
-    const match = /^\s*[-*]?\s*`?([A-Z][A-Za-z0-9._-]*)`?\s*[:\u2013-]\s*(\S[^]*)/.exec(line);
-    if (match) explained.set(match[1], match[2]);
+  for (const { text, under } of packLines(body)) {
+    const match = /^\s*[-*]?\s*`?([A-Z][A-Za-z0-9._-]*)`?\s*[:\u2013-]\s*(\S[^]*)/.exec(text);
+    if (under && match) explained.set(match[1], match[2]);
   }
   return explained;
 }

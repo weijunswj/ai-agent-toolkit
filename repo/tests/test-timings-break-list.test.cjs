@@ -54,7 +54,7 @@ const withRuns = (runs, act) => () => {
   const all = Object.values(runs).flatMap((list) => list || []);
   const answer = (value) => ({ status: value === null ? 1 : 0, stdout: JSON.stringify(value) });
   childProcess.spawnSync = (command, args, options) => {
-    if (args.includes('get-url')) return { status: 0, stdout: 'https://github.com/owner/app.git\n' };
+    if (args.includes('remote')) return { status: 0, stdout: 'origin\thttps://github.com/owner/app.git (fetch)\n' };
     if (command !== process.execPath) return real(command, args, options);
     if (args[0] === 'auth') return answer({});
     if (args[0] === 'repo') return answer({ nameWithOwner: 'owner/app', defaultBranchRef: { name: 'main' } });
