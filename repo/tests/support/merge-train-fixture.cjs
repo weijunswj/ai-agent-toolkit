@@ -118,7 +118,8 @@ function fixture(t) {
   // An isolated Toolkit home whose fresh read of the merged binding has governance enabled, so
   // merge trains are on unless a test calls governed() with other values.
   const home = path.join(root, 'home');
-  const opts = { registryOptions: { userHome: home, testOnly: true } };
+  // `lane`: no landing here waits for a lane; the real one reads the programme (programme.cjs landingLane, programme-lane-limit.test.cjs).
+  const opts = { registryOptions: { userHome: home, testOnly: true }, lane: () => null };
   const governed = (taskPrs = null, extra = {}) => mergedBinding(repo, main, opts.registryOptions, {
     schema: 'toolkit.programme-binding.v2', repository: 'example/repo', governance: 'enabled',
     parents: [{ issue: 1, record_prefix: 'INT-EX-' }],

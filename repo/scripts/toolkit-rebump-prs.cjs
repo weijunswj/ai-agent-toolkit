@@ -117,6 +117,7 @@ class PrRebumpOperation {
     this.github = deps.github || ((args) => checked(runProcess('gh', args, this.workspace), 'GitHub read'));
     this.generate = deps.generate || ((cwd, args) => checked(this.start(process.execPath,
       [path.join(cwd, 'repo/scripts/bump-version.cjs'), ...args], cwd, scrubbedEnv()), 'version generation'));
+    this.lane = deps.lane || (prs => require('../../skills/github-program-reconciler/scripts/programme.cjs').landingLane(this.workspace, prs));
     this.validate = deps.validate || ((cwd, base) => {
       checked(this.start(process.execPath, ['repo/scripts/validate-toolkit.cjs'], cwd, { ...scrubbedEnv(), DIFF_BASE: base }), 'Toolkit validation');
       checked(this.git(cwd, ['diff', '--check']), 'whitespace check');
@@ -258,6 +259,9 @@ class PrRebumpOperation {
         const { notes, mainLog, ...summary } = snapshot;
         return { number: pr.number, ...summary };
       }
+      // A new version has the checks run again, so it waits for a lane like any other step of a landing.
+      const lane = this.lane([pr.number]);
+      if (lane?.refuse) return { number: pr.number, status: 'skipped', reason: lane.refuse };
       const candidate = this.prepare(cwd, pr, snapshot);
       const latest = this.api(`repos/${this.repo}/pulls/${pr.number}`);
       if (this.eligible(latest) || latest.head.ref !== pr.head.ref || latest.head.sha !== snapshot.head ||
@@ -268,7 +272,7 @@ class PrRebumpOperation {
       const push = this.git(cwd, ['push', 'origin', `HEAD:refs/heads/${pr.head.ref}`]);
       const readback = this.remoteSha(pr.head.ref);
       if (readback !== candidate) throw new Error(push.status === 0 ? 'push read-back differs; reconcile before retry' : 'push failed or uncertain; reconcile remote before retry');
-      return { number: pr.number, status: 'verified', main, oldHead: snapshot.head, head: candidate, level: snapshot.level, version: snapshot.target };
+      return { number: pr.number, status: 'verified', main, oldHead: snapshot.head, head: candidate, level: snapshot.level, version: snapshot.target, ...(lane?.note ? { lane_note: lane.note } : {}) };
     } catch (error) {
       // Keep failed preparation for inspection; never retry a push here.
       let reason = error.message;

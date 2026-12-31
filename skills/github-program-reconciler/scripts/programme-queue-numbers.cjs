@@ -55,23 +55,26 @@ const MERGE_DUE = 'merge due';
 // December 2026). Marks the rows of the pick order (`join`: a row's own that can): the first gets `landing`, { prs, apart }, each
 // [{ issue, pr }] (landingOrder, by the tasks whose pages list it, a row's `names`), `apart` those kept out with `why`; every other is `aboard` and takes no lane of its own. One that can only
 // land alone, as it clashes with main or its checks failed, gets a landing of its own after them, its `prs` with `why` for what is in the way; a train that
-// stopped gets one, for its first member. The failure it prevents: each
+// stopped gets one, for its first member. `further` are a row's landings beyond its first, for a task with several that cannot land together. The failure it prevents: each
 // finished pull request took a lane and a test run of its own.
 function joinLandings(rows, cap) {
   const all = key => rows.filter(row => numbered(row.outcome)).flatMap(row => row[key].map(entry => ({ issue: row.outcome.issue, ...entry })));
   const queue = new Map(rows.map(({ outcome }) => [outcome.issue, numbered(outcome) ? outcome.order : null])), joining = all('join');
   const able = landingOrder([...new Set(joining.map(({ pr }) => pr))], pr => rows.filter(({ names }) => names.includes(pr)).map(({ outcome }) => outcome.issue), issue => queue.get(issue)).map(pr => joining.find(entry => entry.pr === pr)), prs = able.slice(0, cap), out = all('apart'), taken = new Set();
   const apart = [...able.slice(cap).map(entry => ({ ...entry, why: 'waits for the next train' })), ...out.filter((entry, at) => out.findIndex(({ pr }) => pr === entry.pr) === at)];
-  for (const row of rows.filter(({ outcome }) => numbered(outcome))) {
+  const own = (row, pr) => {
+    const why = row.apart.find(entry => entry.pr === pr)?.why;
+    taken.add(pr);
+    return { prs: [{ issue: row.outcome.issue, pr, ...(why && why !== MERGE_DUE ? { why } : {}) }], apart: [] };
+  };
+  const mine = rows.filter(({ outcome }) => numbered(outcome));
+  for (const row of mine) {
     const alone = row.land.find(pr => !taken.has(pr));
     if (row.outcome.issue === prs[0]?.issue) row.landing = { prs, apart };
     else if (row.join.length || (row.land.length && alone === undefined)) row.aboard = true;
-    else if (row.land.length) {
-      const why = row.apart.find(({ pr }) => pr === alone)?.why;
-      taken.add(alone);
-      row.landing = { prs: [{ issue: row.outcome.issue, pr: alone, ...(why && why !== MERGE_DUE ? { why } : {}) }], apart: [] };
-    }
+    else if (row.land.length) row.landing = own(row, alone);
   }
+  for (const row of mine) row.further = row.land.filter(pr => !taken.has(pr) && !able.some(entry => entry.pr === pr)).map(pr => own(row, pr));
   return rows;
 }
 // The picks of a cached list with no pull request in `out` left to land: a landing keeps the others.
@@ -156,6 +159,15 @@ function startPicks(picks, { lanesFree = Infinity, limit = Infinity } = {}) {
   let left = lanesFree;
   return picks.slice(0, Math.max(0, limit)).filter(pick => { const starts = left > 0; if (!pick.more) left -= 1; return starts; });
 }
+
+// Where the next free lane goes, of `picks` in pick order: { next, more, landing, also, then }. A task at work may have no other slice,
+// so after one `also` are the others at work and `then` the first that is not. The queue and a refused start say it from here, in nextText's words; the turn end has words of its own (toolkit-owed-landing-items.cjs).
+function nextLane(picks, { lanesFree = Infinity } = {}) {
+  const [first = null] = startPicks(picks, { lanesFree, limit: 1 });
+  const after = first?.more ? picks.slice(picks.indexOf(first) + 1) : [], fresh = after.findIndex(pick => !pick.more);
+  return { next: first?.issue ?? null, more: Boolean(first?.more), landing: first?.landing ?? null, also: after.slice(0, fresh < 0 ? after.length : fresh).map(pick => pick.issue), then: after[fresh]?.issue ?? null };
+}
+const nextText = ({ next, more, also = [], then }) => (more ? `another conflict-free slice of ${[next, ...also].map(issue => `#${issue}`).join(' or ')} beside its open work, if it has one${then ? `, then #${then}` : ''}` : `#${next}`);
 
 // The command's `--set` value as [[issue, number], ...], or the reason it does not read. Each task once,
 // each number once but 0, which several tasks may hold.
@@ -261,4 +273,4 @@ function keepNumbers(previous, outcomes) {
   return { outcomes: outcomes.map(outcome => (outcome && typeof outcome === 'object' ? keep(outcome) : outcome)) };
 }
 
-module.exports = Object.freeze({ STATUS, PICK_ORDER, NEW_WORK, LANDING, pickGroup, orderText, MERGE_DUE, landingOrder, joinLandings, picksWithout, landingText, SHIFT_AGREED, NO_NUMBER, QUEUE_ZERO, RETIRED_FIELDS, WHY_LIMIT, byNumber, byPick, numberOf, clearAutomatic, dueText, giveNumbers, keepNumbers, needsClearing, numberProblems, numbered, openProblems, problemText, problemsValid, readPairs, recordProblems, setArgs, startPicks });
+module.exports = Object.freeze({ STATUS, PICK_ORDER, NEW_WORK, LANDING, pickGroup, orderText, MERGE_DUE, landingOrder, joinLandings, picksWithout, landingText, SHIFT_AGREED, NO_NUMBER, QUEUE_ZERO, RETIRED_FIELDS, WHY_LIMIT, byNumber, byPick, numberOf, clearAutomatic, dueText, giveNumbers, keepNumbers, needsClearing, numberProblems, numbered, openProblems, problemText, problemsValid, readPairs, recordProblems, setArgs, startPicks, nextLane, nextText });

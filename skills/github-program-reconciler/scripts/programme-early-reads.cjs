@@ -26,6 +26,8 @@ function atOpening(args, { transport, origin, binding, store, writes }) {
     ...(writes || issue || rows ? store.early.toRead('parent', binding.parent_issue) : []),
     // Once to judge the command and once to write from: a document that moved in between is refused by its write.
     ...(issue ? [...store.early.toRead('child', issue), ...store.early.toRead('child', issue)] : []),
+    // A return sent back asks whether a lane is free, which the whole board says.
+    ...(issue && args.verdict === 'REOPEN' ? store.early.toSnapshot() : []),
     ...(rows && Number.isInteger(args.issue) && args.confirm === undefined ? [PageWriter.pageRead(binding.repository, args.issue)] : [])]);
 }
 
