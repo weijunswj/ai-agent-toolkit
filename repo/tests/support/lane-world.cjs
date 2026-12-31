@@ -24,6 +24,8 @@ const controller = { session: 'controller-1', prefix: 'INT-TK421-' };
 const head = (number, turn = 1) => `${number}${turn}`.padEnd(40, 'a');
 const GREEN = [{ __typename: 'CheckRun', name: 'validate', status: 'COMPLETED', conclusion: 'SUCCESS', completedAt: '2026-12-17T00:00:00Z', databaseId: 1,
   checkSuite: { app: { databaseId: 15368 }, workflowRun: { event: 'pull_request', file: { path: '.github/workflows/validate.yml' } } }, isRequired: false }];
+const contextsOf = checks => (checks === 'RUNNING' ? GREEN.map(check => ({ ...check, status: 'IN_PROGRESS', conclusion: null, completedAt: null })) : checks === 'RED' ? GREEN.map(check => ({ ...check, conclusion: 'FAILURE' })) : ['NOT_STARTED', 'NONE'].includes(checks) ? [] : GREEN);
+const VERSION = 'repo/contracts/toolkit-local-bridge/version.json';
 // A pinned model, read from the route registry.
 const ROUTE_MODEL = require('../../scripts/toolkit-gate-route.cjs').loadRegistry().profiles['owner-claude'].routes.BUILDER.model;
 
@@ -38,7 +40,7 @@ class LaneWorld {
     this.github = new FakeGitHub({ repository: REPOSITORY, store: 'acme/state-store' });
     const outcomes = tasks.map((issue, i) => ({ issue, class: 'COMMITTED', parent: 421, order: i + 1 }));
     this.binding = state.validateBinding({ schema: state.SCHEMA.bindingV2, repository: REPOSITORY, governance: 'enabled', parents: [{ issue: 421, record_prefix: 'INT-TK421-' }],
-      store: { kind: 'github', repository: 'acme/state-store', branch: 'main', path: `state/${REPOSITORY}/` }, required_checks: ['validate'], min_toolkit: PARALLEL_JOBS_READERS_SINCE });
+      store: { kind: 'github', repository: 'acme/state-store', branch: 'main', path: `state/${REPOSITORY}/` }, required_checks: ['validate'], min_toolkit: PARALLEL_JOBS_READERS_SINCE, task_prs: { auto_merge: 'after-gates', ask_owner: [{ words: 'the shop\'s prices', paths: ['prices/**'] }] } });
     this.github.addIssue(421, { body: '## CURRENT\n' });
     for (const { issue } of outcomes) this.github.addIssue(issue, { parent: 421 });
     this.store = new state.StateStore({ transport: this.github, store: this.binding.store, now: () => this.now(), toolkitVersion: '9.9.9', readers: true });
@@ -83,22 +85,23 @@ class LaneWorld {
     return result;
   }
 
-  // A ready pull request holds its own task's next build, so a new build starts while the checks of the open ones run again.
-  #start(role, fix, run) {
-    const open = role === 'G1' && !fix ? [...this.github.prs.values()].filter(pr => !pr.merged) : [];
-    for (const pr of open) pr.contexts = GREEN.map(check => ({ ...check, status: 'IN_PROGRESS', conclusion: null, completedAt: null }));
+  // A ready pull request holds its own task's next build, so a new build starts while the checks of its task's open ones run again.
+  #start(issue, role, fix, run) {
+    const open = role === 'G1' && !fix ? [...this.github.prs.values()].filter(pr => !pr.merged && pr.body.includes(`Refs #${issue}`)) : [];
+    const were = open.map(pr => pr.contexts);
+    for (const pr of open) pr.contexts = contextsOf('RUNNING');
     const done = run();
-    for (const pr of open) pr.contexts = GREEN;
+    open.forEach((pr, at) => { pr.contexts = were[at]; });
     return done;
   }
   // A start. `over` replaces the gate at work (a review of a returned build, a successor), `fix` is the pull request of a
   // fix round, and `queue` answers the queue order: the owner's record unless the test is about that order.
   start(issue, role, id, { over = false, fix = null, slice = null, queue = ['--queue-skip', 'INT-TEST-1'] } = {}) {
-    return this.#start(role, fix, () => this.run(`assign --issue ${issue} --role ${role} --assignment ${id}${slice ? ` --slice ${slice}` : ''}${fix ? ` --for-pr ${fix}` : ''}`, ...(over ? ['--supersede', '--reason', 'goes on'] : []), ...queue));
+    return this.#start(issue, role, fix, () => this.run(`assign --issue ${issue} --role ${role} --assignment ${id}${slice ? ` --slice ${slice}` : ''}${fix ? ` --for-pr ${fix}` : ''}`, ...(over ? ['--supersede', '--reason', 'goes on'] : []), ...queue));
   }
   gate(issue, role, id, options) { const { error } = this.start(issue, role, id, options); assert.equal(error, null, `${id} on #${issue}: ${error?.message}`); }
   // The next gate over an accepted one.
-  reopen(issue, role, id, { fix = null, queue = ['--queue-skip', 'INT-TEST-1'] } = {}) { return this.#start(role, fix, () => this.run(`reopen --issue ${issue} --role ${role} --assignment ${id}${fix ? ` --for-pr ${fix}` : ''}`, '--reason', 'next', ...queue)); }
+  reopen(issue, role, id, { fix = null, queue = ['--queue-skip', 'INT-TEST-1'] } = {}) { return this.#start(issue, role, fix, () => this.run(`reopen --issue ${issue} --role ${role} --assignment ${id}${fix ? ` --for-pr ${fix}` : ''}`, '--reason', 'next', ...queue)); }
   reopened(issue, role, id, options) { const { error } = this.reopen(issue, role, id, options); assert.equal(error, null, `${id} on #${issue}: ${error?.message}`); }
   // The chat of a gate, as the controller records its launch.
   launched(issue, id) { this.ok(`gate-session --issue ${issue} --assignment ${id} --host codex-app --host-session chat-${id}`); }
@@ -116,16 +119,33 @@ class LaneWorld {
   merged(number) { Object.assign(this.github.prs.get(number), { merged: true, state: 'MERGED', mergedAt: this.now() }); }
   // What a pass writes on a task: the pull request it tracks with its checks green, the ones its page lists, the heads it saw
   // and what it read of each open one, with `reads` (Map: number -> facts) in place of green (running for one in `checking`) and free to merge.
+  // GitHub then says the same of each, for the commands that read it themselves (onGitHub).
   pass(issue, number, others = [], reads = new Map()) {
+    const seen = new Map([number, ...others].map(n => [n, this.onGitHub(n, { ...(this.checking.has(n) ? { checks: 'RUNNING' } : {}), ...reads.get(n) })]));
     const listed = [number, ...others].map(n => ({ n, on: this.github.prs.get(n) }));
     const [first] = listed;
     this.change(issue, doc => {
       doc.pr = { ...doc.pr, number, state: first.on.merged ? 'MERGED' : 'OPEN', head: first.on.head, checks: { state: 'GREEN', at_head: first.on.head, required_total: 1, required_passed: 1 } };
       doc.prs = listed.map(({ n, on }) => ({ number: n, state: on.merged ? 'MERGED' : 'OPEN', merge_sha: null }));
       const kept = (doc.private.pr_heads || []).filter(entry => !listed.some(({ on }) => on.head === entry.head));
-      doc.private = { ...doc.private, open_prs: listed.filter(({ on }) => !on.merged).map(({ n, on }) => openPr(n, on.head, { pushed: this.pushes.get(n), ...(this.checking.has(n) ? { checks: 'RUNNING' } : {}), ...reads.get(n) })), pr_heads: [...kept, ...listed.map(({ n, on }) => ({ pr: n, head: on.head }))] };
+      doc.private = { ...doc.private, open_prs: listed.filter(({ on }) => !on.merged).map(({ n, on }) => openPr(n, on.head, { pushed: this.pushes.get(n), ...seen.get(n) })), pr_heads: [...kept, ...listed.map(({ n, on }) => ({ pr: n, head: on.head }))] };
       return doc;
     });
+  }
+  // What GitHub says of pull request `number` so that a pass reads `facts` of it (programme-open-prs.cjs): green, up to date and nobody's
+  // OK awaited unless they say otherwise. An open train that holds it is a pull request of its own, its members' table grown by it; it
+  // waits for the owner as its member does. Returns the facts, the train's last push named.
+  onGitHub(number, facts = {}) {
+    const { checks = 'GREEN', since = null, draft = false, conflict = false, behind = false, owner = false, missing = null, train = null } = facts;
+    const pr = this.github.prs.get(number), GITHUB = { true: 'CONFLICTING', false: 'MERGEABLE', null: 'UNKNOWN' };
+    Object.assign(pr, { contexts: contextsOf(checks), hasNextPage: checks === 'UNREAD', isDraft: draft, mergeable: GITHUB[conflict], mergeState: conflict === null ? 'UNKNOWN' : conflict ? 'DIRTY' : behind ? 'BEHIND' : 'CLEAN',
+      files: [...(owner || train?.owner ? ['prices/list.txt'] : []), ...(missing === 'version' ? [VERSION] : [])], ...(since ? { committedAt: since } : {}) });
+    if (!train) return facts;
+    const now = this.github.prs.get(train.pr) || { members: [] }, members = [...now.members.filter(row => row.number !== number), { number, head: pr.head }];
+    if (!this.github.prs.has(train.pr)) this.github.addPr(train.pr, { head: head(train.pr), branch: `toolkit-train/${train.pr}`, committedAt: train.pushed ?? this.now() });
+    Object.assign(this.github.prs.get(train.pr), { members, contexts: contextsOf(train.checks), hasNextPage: train.checks === 'UNREAD',
+      body: ['## Merge train', '', '| Member | Reviewed head | Tier |', '|---|---|---|', ...members.map(row => `| #${row.number} | \`${row.head}\` | NORMAL |`), '', 'UAT: NOT_REQUIRED (tests cover it)'].join('\n') });
+    return { ...facts, train: { ...train, pushed: this.github.prs.get(train.pr).committedAt } };
   }
   change(issue, change) { this.store.mutate('child', issue, { writer: controller, parentDoc: this.parent(), change }); }
 
@@ -149,10 +169,12 @@ class LaneWorld {
   cycles() { const docs = this.docs(); return state.liveCycles(this.parent(), docs, this.board(docs)).map(cycle => cycleText(cycle).replace(' (checks running)', '')); }
   // The task's row on the programme page: [its lanes, what it waits on].
   row(issue) {
+    const cells = this.cells(issue);
+    return [Number(/ · (\d+) lanes?$/.exec(cells[3])?.[1] ?? 0), cells[4]];
+  }
+  cells(issue) {
     const docs = this.docs();
-    const { text } = state.graphRow(this.parent().outcomes.find(outcome => outcome.issue === issue), docs.get(issue), null, this.board(docs), null);
-    const cells = text.split('|');
-    return [Number(/(\d+) lanes?$/.exec(cells[3])?.[1] ?? 0), cells[4]];
+    return state.graphRow(this.parent().outcomes.find(outcome => outcome.issue === issue), docs.get(issue), null, this.board(docs), null).text.split('|');
   }
   // The turn-end check's file: as it stands (kept), and its lanes after a whole read (cached).
   kept() { return cache.readCache(REPOSITORY, { attentionDir: this.attentionDir }); }
@@ -161,7 +183,6 @@ class LaneWorld {
   told() { return { board: this.tasks.reduce((sum, issue) => sum + this.row(issue)[0], 0), queue: this.ok('show --queue').lanes.cycles.length, cached: this.cached().in_use }; }
 }
 
-const VERSION = 'repo/contracts/toolkit-local-bridge/version.json';
 // GitHub's answers on the commits since a reviewed head: one commit that changes `files`, the version alone by default, so the
 // PASS carries. `files` null: GitHub does not answer.
 const BUMP = [{ filename: VERSION, status: 'modified', patch: '@@ -1,3 +1,3 @@\n {\n-  "version": "3.282.0",\n+  "version": "3.282.1",\n   "schema": 1' }];

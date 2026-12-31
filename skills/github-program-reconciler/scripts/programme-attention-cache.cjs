@@ -472,11 +472,11 @@ function patchBuilders(repository, issue, entries, deps = {}) {
 // After an accepted controller write on one task, that task's part of the lanes: its builds (`builds`: its
 // buildTasks entries, one per slice at build, none when nothing builds), its chats with live work (`working`: each session hash with the slice whose interrupt frees a lane), the tasks
 // that block it (`blocked`: its blockedTasks entry, null when none does, left out to keep what is held; once the task itself is `finished` it blocks no other), and,
-// once it has a live gate (`started`), it leaves the picks, so the turn-end free lane check never names
-// a task started this turn. A builds, blocked or working list the cache does not hold stays
+// once it has a live gate (`started`), its pick is for another slice only (`more` false: it has none to take), so the turn-end free
+// lane check never names what was started this turn and still offers the task's other slices. A builds, blocked or working list the cache does not hold stays
 // unknown, and nothing is written when it holds no readable lanes part: the next `attention` or refresh writes
 // a whole one. Never throws.
-function patchLanes(repository, issue, { builds: own = [], blocked = undefined, finished = false, started = false, working = [] } = {}, deps = {}) {
+function patchLanes(repository, issue, { builds: own = [], blocked = undefined, finished = false, started = false, more = true, working = [] } = {}, deps = {}) {
   const file = cacheFile(repository, deps);
   const before = readCache(repository, deps);
   if (!file || !before?.lanes || !positive(issue) || own.some(build => build?.issue !== issue) || (blocked && blocked.issue !== issue)) return false;
@@ -487,7 +487,8 @@ function patchLanes(repository, issue, { builds: own = [], blocked = undefined, 
   // The task keeps the queue number the last whole write gave it; the next whole write reads it afresh.
   const queue = before.lanes.working?.find(entry => entry.issue === issue)?.queue ?? null;
   const atWork = patched(before.lanes.working, working.map(({ session, frees }) => ({ issue, session, queue, frees })));
-  const lanes = lanesOf({ ...before.lanes, picks: started ? before.lanes.picks.filter(entry => entry.issue !== issue) : before.lanes.picks, builds, blocked: waits, working: atWork });
+  const left = started ? before.lanes.picks.filter(entry => entry.issue !== issue || (more && !entry.landing)).map(entry => (entry.issue === issue ? { issue, pr: entry.pr, more: true } : entry)) : before.lanes.picks;
+  const lanes = lanesOf({ ...before.lanes, picks: left, builds, blocked: waits, working: atWork });
   if (!lanes) return false;
   if (JSON.stringify(lanes) === JSON.stringify(before.lanes)) return true;
   try {

@@ -157,6 +157,14 @@ function startPicks(picks, { lanesFree = Infinity, limit = Infinity } = {}) {
   return picks.slice(0, Math.max(0, limit)).filter(pick => { const starts = left > 0; if (!pick.more) left -= 1; return starts; });
 }
 
+// Where the next free lane goes, of `picks` in pick order: { next, more, landing, then }, `then` the first task with no live work after
+// one at work, as that one may have no other slice. The queue, a refused start and the turn end say it from here, in nextText's words.
+function nextLane(picks, { lanesFree = Infinity } = {}) {
+  const [first = null] = startPicks(picks, { lanesFree, limit: 1 });
+  return { next: first?.issue ?? null, more: Boolean(first?.more), landing: first?.landing ?? null, then: first?.more ? picks.slice(picks.indexOf(first) + 1).find(pick => !pick.more)?.issue ?? null : null };
+}
+const nextText = ({ next, more, then }) => (more ? `another conflict-free slice of #${next} beside its open work, if it has one${then ? `, then #${then}` : ''}` : `#${next}`);
+
 // The command's `--set` value as [[issue, number], ...], or the reason it does not read. Each task once,
 // each number once but 0, which several tasks may hold.
 function readPairs(text) {
@@ -261,4 +269,4 @@ function keepNumbers(previous, outcomes) {
   return { outcomes: outcomes.map(outcome => (outcome && typeof outcome === 'object' ? keep(outcome) : outcome)) };
 }
 
-module.exports = Object.freeze({ STATUS, PICK_ORDER, NEW_WORK, LANDING, pickGroup, orderText, MERGE_DUE, landingOrder, joinLandings, picksWithout, landingText, SHIFT_AGREED, NO_NUMBER, QUEUE_ZERO, RETIRED_FIELDS, WHY_LIMIT, byNumber, byPick, numberOf, clearAutomatic, dueText, giveNumbers, keepNumbers, needsClearing, numberProblems, numbered, openProblems, problemText, problemsValid, readPairs, recordProblems, setArgs, startPicks });
+module.exports = Object.freeze({ STATUS, PICK_ORDER, NEW_WORK, LANDING, pickGroup, orderText, MERGE_DUE, landingOrder, joinLandings, picksWithout, landingText, SHIFT_AGREED, NO_NUMBER, QUEUE_ZERO, RETIRED_FIELDS, WHY_LIMIT, byNumber, byPick, numberOf, clearAutomatic, dueText, giveNumbers, keepNumbers, needsClearing, numberProblems, numbered, openProblems, problemText, problemsValid, readPairs, recordProblems, setArgs, startPicks, nextLane, nextText });

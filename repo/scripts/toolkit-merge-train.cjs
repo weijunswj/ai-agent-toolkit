@@ -1691,9 +1691,13 @@ function run(argv, cwd = process.cwd(), { registryOptions, programmeDeps, pullCa
     try { return finder.find(cwd, options, MAX_MEMBERS); } catch (error) { throw new TrainError(error.message); }
   }
   const manifest = readManifest(options.manifest);
-  if (options.command === 'build') return build(cwd, manifest, options);
-  if (options.command === 'join') return join(cwd, manifest, options);
-  if (options.command === 'catchup') return catchup(cwd, manifest, options);
+  const step = { build, join, catchup }[options.command];
+  if (step) {
+    // Each has the train's checks run again, so a landing that holds no lane waits for a free one (#1808 row 443).
+    const lane = require('../../skills/github-program-reconciler/scripts/programme.cjs').landingLane(cwd, landing(manifest).map(member => member.pr), options.programmeDeps);
+    if (lane?.refuse) throw new TrainError(lane.refuse, 1);
+    return { ...step(cwd, manifest, options), ...(lane ? { lane_note: lane.note } : {}) };
+  }
   if (options.command === 'verify') return verifyTrain(cwd, manifest, options);
   if (options.command === 'body') return { ok: true, body: body(manifest) };
   if (options.command === 'split') {

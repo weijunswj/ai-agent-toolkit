@@ -3317,6 +3317,7 @@ const canStart = row => row.ready;
 // A row a free lane takes (INT-TK1808-9): a landing (one for all that land together), the next step of a task nobody is at work on, or another
 // slice of one. A task nobody has placed (no number) is never picked.
 const lanePick = row => row.number !== null && !row.aboard && (Boolean(row.landing) || row.more || row.ready);
+const lanePicked = row => ({ issue: row.outcome.issue, landing: row.landing, more: row.more });
 
 // The pull request cycles that hold a lane now, the open ones that hold none, and the lanes on each task: one count, which the
 // lane cap, `show --queue`, the turn end and the board all read (programme-lane-cycles.cjs).
@@ -3325,6 +3326,7 @@ function laneCycles() {
 }
 const liveCycles = (parent, docs, board) => laneCycles().live(parent, docs, board);
 const waitingCycles = (parent, docs, board) => laneCycles().waiting(parent, docs, board);
+const landingHolds = (parent, docs, board, prs) => laneCycles().holds(parent, docs, board, prs);
 // The newest sign of a returned gate's chat, or null: its journal where this read holds it, else what its sessions record.
 const signAt = (view, facts) => [facts.journals?.get(view.issue)?.has(view.gate.assignment?.id) ? journalAt(view, facts) : null, sessionSignAt(view)].reduce((a, b) => (b === null || a > b ? a : b), null);
 const idleStatus = () => new IdleStatus({ holdsOn, jobsOf, ownerDecides: child => ownerAsk(child) === 'decision', signAt, landing }), landing = (child, facts) => ownPrSteps().landing(child, facts, jobsOf(child));
@@ -3332,14 +3334,16 @@ const idleStatus = () => new IdleStatus({ holdsOn, jobsOf, ownerDecides: child =
 // Lanes in use: one per pull request cycle that moves (liveCycles). Every reader of the lane setting counts here.
 function lanesInUse(parent, docs, board) { return liveCycles(parent, docs, board).length; }
 
-// The row (lanePickRow) or task (freeLanePick) a free lane goes to next, or null (INT-TK421-1526, INT-TK1808-9, -10): the
-// first in the pick order that can start (pickOrder, lanePick), ties to the lower issue. A finished task, one
+// What wants a lane now, in the order lanes are given (laneClaims), and the row (lanePickRow) or task (freeLanePick) the next free
+// one goes to, or null (INT-TK421-1526, INT-TK1808-9, -10, -34). A start, the pick, `show --queue` and the turn end all ask here: the
+// rows of the pick order that can start (pickOrder, lanePick), ties to the lower issue. A finished task, one
 // in `skip` or one with an open native blocked-by (`blockedBy`) is skipped. Free lanes are startPicks' (programme-queue-numbers.cjs).
 const freeLanePick = (...args) => lanePickRow(...args)?.outcome.issue ?? null;
-function lanePickRow(parent, docs, board, { skip = new Set(), blockedBy = null } = {}) {
+const lanePickRow = (...args) => laneClaims(...args)[0] || null;
+function laneClaims(parent, docs, board, { skip = new Set(), blockedBy = null } = {}) {
   const open = outcome => !['COMPLETED', 'RETIRED'].includes(statusText(outcome, docs.get(outcome.issue)));
   const natively = outcome => (blockedBy?.(outcome.issue) || []).length > 0;
-  return pickOrder(parent, docs, board).rows.find(entry => lanePick(entry) && !skip.has(entry.outcome.issue) && open(entry.outcome) && !natively(entry.outcome)) || null;
+  return pickOrder(parent, docs, board).rows.filter(entry => lanePick(entry) && !skip.has(entry.outcome.issue) && open(entry.outcome) && !natively(entry.outcome));
 }
 
 // The tasks a new plan or build on `issue` would pass (#1808 rows 198 and 244), in pick order (byPick, so an owed task passes
@@ -3404,12 +3408,8 @@ function queuedOutcomes(parent, children) {
 // loop whose `after` was set aside. `facts` are the board facts.
 function explainQueue(parent, children, facts, { lanesFree = Infinity } = {}) {
   const { rows: picks, cycles } = pickOrder(parent, children, facts);
-  const startable = picks.filter(lanePick).map(row => ({ issue: row.outcome.issue, landing: row.landing, more: row.more }));
-  const first = queueNumbers.startPicks(startable, { lanesFree, limit: 1 })[0] || null;
   return {
-    next: first?.issue ?? null,
-    more: Boolean(first?.more), landing: first?.landing ?? null,
-    then: first?.more ? startable.slice(startable.indexOf(first) + 1).find(pick => !pick.more)?.issue ?? null : null,
+    ...queueNumbers.nextLane(picks.filter(lanePick).map(lanePicked), { lanesFree }),
     chores: picks.filter(row => row.chore).map(({ outcome, chore }) => ({ issue: outcome.issue, ...chore })),
     rows: picks.map(row => {
       const { outcome, number, band, waits, chore, working, more } = row;
@@ -4356,7 +4356,9 @@ function graphRow(outcome, child, issue, facts, at) {
   const progress = progressText(child);
   const cell = !progress ? words : words === '-' ? progress : `${progress}, ${words}`;
   const lanes = facts.lanesOn(outcome.issue).length;
-  return { status, text: `|${taskName(outcome, issue, facts.titles)}|#${outcome.issue}|${status}${status === NOW_IN_PROGRESS ? ` · ${lanes} ${lanes === 1 ? 'lane' : 'lanes'}` : ''}|${cell}|${at === null ? '-' : sgtMinute(at)}|${queueCell(outcome, isFinished(outcome, child))}|` };
+  // A member of a merge train whose one lane stands on another row says that it shares it (#1808 row 414).
+  const count = !lanes && facts.cyclesOn(outcome.issue).some(cycle => cycle.shares) ? 'shares 1 lane' : `${lanes} ${lanes === 1 ? 'lane' : 'lanes'}`;
+  return { status, text: `|${taskName(outcome, issue, facts.titles)}|#${outcome.issue}|${status}${status === NOW_IN_PROGRESS ? ` · ${count}` : ''}|${cell}|${at === null ? '-' : sgtMinute(at)}|${queueCell(outcome, isFinished(outcome, child))}|` };
 }
 
 // The Queue # cell: an open task's queue number, whatever its status, or `-` for one with none and for a
@@ -7806,14 +7808,28 @@ function readBoarding(reader, binding, open, now) {
 function readBoardVerdicts({ reader, binding, now }) {
   try {
     const open = reader.graphPullRequests('open', () => {});
-    if (!open.some(pr => !pr.draft)) return { verdicts: [], unread: null };
+    if (!open.some(pr => !pr.draft)) return { verdicts: [], unread: null, open };
     if (!reader.ownAccount().known) return { verdicts: openPrVerdicts().byAuthor(reader, binding, open), unread: null };
     const boarding = readBoarding(reader, binding, open, now);
-    return { verdicts: boarding.verdicts || [], unread: null, boarding };
+    return { verdicts: boarding.verdicts || [], unread: null, boarding, open };
   } catch (error) {
     if (!error.code || error.code === 'GH_AUTH' || STOPS_PASS.has(error.code)) throw error;
     return { verdicts: null, unread: error.code };
   }
+}
+
+// The documents (Map: issue -> doc) with their pull requests as GitHub has them now, for a question between two passes; nothing is
+// saved. `read` is readBoardVerdicts': where it gave no open list the last pass's answers stand. The failure it prevents: a start
+// judged a finished pull request by a pass from before main moved, saw nothing left to do on it, and took its lane.
+function docsNow(docs, read, binding) {
+  if (!read.open) return docs;
+  const { withEnded } = require('./programme-jobs.cjs'), open = new Set(read.open.map(pr => pr.number)), reads = openPrReads(binding, { boardVerdicts: read });
+  return new Map([...docs].map(([issue, doc]) => [issue, doc && reads.note(withEnded(doc, new Map([...jobsOf(doc).open].filter(number => !open.has(number)).map(number => [number, 'CLOSED']))))]));
+}
+// What was read of the open pull requests, for the entries each task keeps of its own (programme-open-prs.cjs).
+function openPrReads(binding, { openPrs = null, boardVerdicts = null, prCache }) {
+  return new (require('./programme-open-prs.cjs').OpenPrReads)({ evaluate: pr => evaluateChecks({ ...pr, configured: binding.required_checks }), passed: (child, number) => ownPrSteps().passedPrs(child, jobsOf(child)).includes(number),
+    boarding: (openPrs ?? boardVerdicts)?.boarding ?? null, failed: ![undefined, null, 'ACCOUNT_UNREAD'].includes(openPrs?.boarding_unread ?? boardVerdicts?.unread), asks: binding.task_prs?.auto_merge !== 'after-gates', trainsOff: binding.task_prs?.merge_train === 'off' }).addAll(prCache);
 }
 
 // The verdicts a pass's board reads and the code of a verdict read that failed: from the open-PR facts on a
@@ -8743,7 +8759,7 @@ class Reconciler {
     const graph = this.listGraph(parent, outcomes, recordedOn(stored));
     const openPrs = this.openPrFacts(parent, children, graph);
     // A task whose kept entries of its open pull requests moved is read this pass too, after the others with a reason.
-    const openReads = this.openReads({ openPrs, prCache }), moves = all.filter(number => stored(number) && openReads.note(stored(number)) !== stored(number));
+    const openReads = openPrReads(this.binding, { openPrs, prCache }), moves = all.filter(number => stored(number) && openReads.note(stored(number)) !== stored(number));
     for (const number of moves) urgent.add(number);
     order.splice(0, order.length, ...new Set([...urgent, ...order]));
     const closing = this.closing.scan(parent, graph, this.now, excludedGraphPr);
@@ -10072,12 +10088,6 @@ class Reconciler {
     return { files };
   }
 
-  // What this pass read of the open pull requests, for the entries each task keeps of its own (programme-open-prs.cjs).
-  openReads({ openPrs = null, boardVerdicts = null, prCache }) {
-    return new (require('./programme-open-prs.cjs').OpenPrReads)({ evaluate: pr => evaluateChecks({ ...pr, configured: this.binding.required_checks }), passed: (child, number) => ownPrSteps().passedPrs(child, jobsOf(child)).includes(number),
-      boarding: (openPrs ?? boardVerdicts)?.boarding ?? null, failed: ![undefined, null, 'ACCOUNT_UNREAD'].includes(openPrs?.boarding_unread ?? boardVerdicts?.unread), asks: this.binding.task_prs?.auto_merge !== 'after-gates', trainsOff: this.binding.task_prs?.merge_train === 'off' }).addAll(prCache);
-  }
-
   // The child document with observed PR facts and checkpoint journals applied (pure apart from
   // reading `observed`).
   desiredChild(outcome, existing, observed) {
@@ -10106,7 +10116,7 @@ class Reconciler {
       }
     }
     const seen = observed.prGraph?.discovery.get(outcome.issue);
-    child = (observed.openReads ??= this.openReads(observed)).note(notePrHeads(child, seen?.complete ? seen.heads : []));
+    child = (observed.openReads ??= openPrReads(this.binding, observed)).note(notePrHeads(child, seen?.complete ? seen.heads : []));
     // The rows' states this pass worked out from GitHub facts (rowFacts) are kept with the rows, so the
     // table and the count draw the same whether or not a later pass can read the facts.
     const states = observed.rowStates?.get(outcome.issue)?.states;
@@ -12756,7 +12766,7 @@ module.exports = Object.freeze({
   REFRESH_MARK, workingChats, ghFailure, graphPr, claimsIssue, claimsFor,
   SETUP_HOLDER, isSetupSession, newParent, newOutcome, newChild, isHolder, isLaneHolder, parentRefusal, authoriseWrite, claimDocument, claimLane, assignGate, assignedJob, reopenGate, reopenedJob, interruptGate,
   quietGate,
-  recordReturn, consumeReturn, readyTasks, blockedTask, blockedTasks, foldJournals, validateJournal, currentGateAccepted, completionAccepted, applyPatch, noteOpenRows, refuseNewLegacy, legacyMigrationPatch, pickOrder, liveCycles, waitingCycles, landing, lanesInUse, freeLanePick, lanePickRow, tasksAhead, heldTasks, laneHeld, rowVariants, laneChores, controllerChore, CONTROLLER_CHORES, prerequisiteWaits, explainQueue, queueDueText, dependencyCycles, NOW_IN_PROGRESS, NOW_NEXT_UP, NOW_ON_HOLD, NOW_BLOCKED, QUIET_HOURS, AGENT_UAT_HOURS, boardFacts, BoardFactsReader, journalsNeeded, jobsOf, taskBand, liveWork, workLive, blockerRecheckDue, waitFindingOpen, WAIT_FINDING_CODES, statusCell, waitingCell, taskStarted, gateSessionLive, gateSessionRecorded, graphOrder, isFinished, findingCodeProblems, RETIRED_FINDING_CODES,
+  recordReturn, consumeReturn, readyTasks, blockedTask, blockedTasks, foldJournals, validateJournal, currentGateAccepted, completionAccepted, applyPatch, noteOpenRows, refuseNewLegacy, legacyMigrationPatch, pickOrder, liveCycles, waitingCycles, landing, lanesInUse, freeLanePick, lanePickRow, laneClaims, landingHolds, docsNow, tasksAhead, heldTasks, laneHeld, rowVariants, laneChores, controllerChore, CONTROLLER_CHORES, prerequisiteWaits, explainQueue, queueDueText, dependencyCycles, NOW_IN_PROGRESS, NOW_NEXT_UP, NOW_ON_HOLD, NOW_BLOCKED, QUIET_HOURS, AGENT_UAT_HOURS, boardFacts, BoardFactsReader, journalsNeeded, jobsOf, taskBand, liveWork, workLive, blockerRecheckDue, waitFindingOpen, WAIT_FINDING_CODES, statusCell, waitingCell, taskStarted, gateSessionLive, gateSessionRecorded, graphOrder, isFinished, findingCodeProblems, RETIRED_FINDING_CODES,
   uatLineReader, closeCandidates, graphRow, queueCell, shownRevisions, pageAhead, pageWriteDecision, PAGE_WRITERS, frozenTask, CURRENT_BLOCK_NAME, completedAt, lastUpdatedAt, sgtMinute, newestBlockVersion, versionNewer, normalizeBlockBody,
   evaluateChecks, frozenPage, titleCell, pageTitles, ownerWaits, waitsOnBlocker, OWED_UAT_STATES, uatOwer, agentUatUnstarted, agentUatsOwed, unstartedAgentUats, renderParentBlockBody, renderChildBlockBody, renderTraceBlockBody, renderCurrentBlockBody, renderRowsBlockBody, setRows, ROWS_BLOCK_NAME, renderBlock, blockDigest, findStateBlock, upsertStateBlock, upsertTraceBlock,
   orderMoves, intentId, describeEffect, resolveExecutable, isGitHubHost, originSlug, bindRepository,

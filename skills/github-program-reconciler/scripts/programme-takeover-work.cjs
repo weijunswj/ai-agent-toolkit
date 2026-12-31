@@ -56,7 +56,7 @@ function launchComputer(context, host, deps = {}) {
   return { id, ...(name ? { name } : {}) };
 }
 
-// Where the free lanes go, in pick order (state.freeLanePick, INT-TK1808-9, -10): [{ issue, pr, more, group, landing, owed }], pr
+// Where the free lanes go, in pick order (state.laneClaims, INT-TK1808-9, -10): [{ issue, pr, more, group, landing, owed }], pr
 // the task's own open pull request or null, `group` its place in the pick order (programme-queue-numbers.cjs PICK_ORDER, left
 // out for new work), `landing` for a finished one to land with all that can land beside it, `more` true for a task with open work, whose lane is for another
 // conflict-free slice beside its open work. `owed` marks a task a start skipped with no chat to open, which goes
@@ -65,15 +65,10 @@ function launchComputer(context, host, deps = {}) {
 // programme.cjs laneFacts). `unreadable` tasks are never picked: nothing
 // says whether one is at work.
 function lanePicks(parent, docs, board, unreadable = []) {
-  const picks = [];
-  const skip = new Set(unreadable);
-  for (let row = state.lanePickRow(parent, docs, board, { skip }); row && picks.length < attentionCache.LANE_PICKS; row = state.lanePickRow(parent, docs, board, { skip })) {
-    const next = row.outcome.issue;
-    skip.add(next);
-    const pr = docs.get(next)?.pr;
-    picks.push({ issue: next, pr: row.landing?.prs[0].pr ?? (pr?.state === 'OPEN' && Number.isSafeInteger(pr.number) ? pr.number : null), more: row.more, ...(row.group < NEW_WORK ? { group: row.group } : {}), ...(row.landing ? { landing: row.landing } : {}), ...(row.owed ? { owed: true } : {}) });
-  }
-  return picks;
+  return state.laneClaims(parent, docs, board, { skip: new Set(unreadable) }).slice(0, attentionCache.LANE_PICKS).map(row => {
+    const next = row.outcome.issue, pr = docs.get(next)?.pr;
+    return { issue: next, pr: row.landing?.prs[0].pr ?? (pr?.state === 'OPEN' && Number.isSafeInteger(pr.number) ? pr.number : null), more: row.more, ...(row.group < NEW_WORK ? { group: row.group } : {}), ...(row.landing ? { landing: row.landing } : {}), ...(row.owed ? { owed: true } : {}) };
+  });
 }
 
 // One gate chat the old controller left, and what the new one does about it (`route`):
