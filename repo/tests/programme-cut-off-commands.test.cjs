@@ -132,6 +132,14 @@ test('#2366 row 98: a warning on a full page is given once its finished rows are
   assert.match(error.message, LOST);
   assert.ok(!/^- \[x\] .*Finished row/m.test(bodyOf(fx.github)), 'the finished rows moved off');
 });
+test('#2366 row 98: a caller of the page writer that takes no warning is stopped by it', () => {
+  const { PageWriter, rowChange } = require(path.join(SCRIPTS, 'programme-row-write.cjs')), fx = programme({ min: SINCE });
+  lostUntick(fx, 30, ticksRow);
+  const write = (...warn) => new PageWriter({ transport: fx.github, repository: 'acme/app', pause: () => {} }).write(30, rowChange.tick(['second row']), () => {}, null, ...warn), heard = [];
+  assert.throws(() => write(), error => error.code === 'BODY_MOVED' && LOST.test(error.message));
+  assert.equal(write(error => heard.push(error.code)).outcome, 'NOOP');
+  assert.deepEqual(heard, ['BODY_MOVED'], 'the same page is one that a warning is for');
+});
 // Whatever main says of the rest of the work is said too: that the finished rows are still there, and why, and that somebody's edit came in.
 test('#2366 row 98: a warning on a full page says too that its finished rows could not move', () => {
   const fx = programme({ min: MOVES_SINCE });
