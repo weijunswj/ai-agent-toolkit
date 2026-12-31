@@ -49,10 +49,10 @@ const MOVES = {
   'a name or a trap that reads as harmless': ["alias ll='ls -l'\n", 'alias a=b c=d;', 'alias -p;', 'alias "$A"\ng ../b\n', "trap 'echo x' ERR;", 'trap - DEBUG;', 'trap cleanup EXIT INT;', 'trap f 0 USR1;', "trap 'cd ../b' \"$S\";", "trap 'cd ../b' {EXIT,DEBUG};", "trap 'cd ../b' EXIT; trap f DEBUG;", "(trap 'cd ../b' EXIT; trap f ERR; true);"],
 };
 const ACTS = { 'an approved merge': MERGE, 'a closing': OWN_CLOSE, 'a push': 'git push origin feature', 'the start of a chat that may merge': LAUNCH };
-for (const [act, line] of Object.entries(ACTS)) test(`${[MERGE, OWN_CLOSE].includes(line) ? 'red-first (#2366): ' : ''}${act} behind a move that the line does not plainly say is stopped`, () => {
+for (const [act, line] of Object.entries(ACTS)) test(`${line !== LAUNCH ? 'red-first (#2366): ' : ''}${act} behind a move that the line does not plainly say is stopped`, () => {
   const ran = [];
   // A push from a folder that the line writes out is judged in that folder, and no repository stands there.
-  const moves = Object.entries(MOVES).filter(([kind]) => act !== 'a push' || /name|signal/.test(kind)).flatMap(([, forms]) => forms);
+  const moves = Object.entries(MOVES).filter(([kind]) => act !== 'a push' || /name|signal|on its word/.test(kind)).flatMap(([, forms]) => forms);
   for (const move of moves) for (const tool of IN_BASH) if (!stopped(tool, `${move} ${line}`)) ran.push(`${tool} | ${move}`);
   assert.deepEqual(ran, []);
 });
@@ -68,6 +68,10 @@ test("a trap for the shell's own end, a removed name and a line that names no wo
   // All in one line, and each alone only when that line is stopped.
   for (const act of ['an approved merge', 'a closing']) for (const tool of IN_BASH) if (ask(act, tool, harmless.join(' '))) for (const lead of harmless) ask(act, tool, lead);
   for (const act of ['an approved merge', 'a closing', 'a push']) for (const tool of IN_BASH) ask(act, tool, '');
+  // Before a push only a redirect on the word itself counts, not the word as a value. Beside a redirect the attribution check stops a push in the other tools.
+  for (const [lead, tools] of [['ls>x ../b;', ['bash']], ['echo chdir>x;', ['bash']], ['ls ./chdir;', IN_BASH], ['echo "then chdir ../b";', IN_BASH]]) for (const tool of tools) ask('a push', tool, lead);
+  // The attribution check stops these, as it did before; the merge hold has nothing to say of them.
+  for (const lead of ['(cd ../b && ls);', '(cd ../b && for s in 7 11; do echo $s; done); ls\n']) for (const tool of IN_BASH) if (stopped(tool, `${lead} ${ACTS['a push']}`) === 'merge hold') held.push(`a push | ${tool} | merge hold | ${lead}`);
   assert.deepEqual(held, []);
 });
 // No reading of a line into words settles whether such a word runs, so none is asked: the word is enough, also where it only stands in a text (#2366).
