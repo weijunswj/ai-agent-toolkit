@@ -293,6 +293,7 @@ test('break list (#1807 row 211): a chat whose bind or push took, or cannot be t
     'its binding names no assignment': [[BIND(B1)], BIND(A1), home => fs.writeFileSync(bindingOf(home, 's'), '{}')],
     'it was seen to take, and the binding is gone since': [[BIND(B1), SAVE(B1)], BIND(A1), home => fs.rmSync(bindingOf(home, 's'))],
     'the session is written in a way Toolkit cannot read': [[BIND(B1).replace(/ s$/, ' "$MINE"')], BIND(A1), home => fs.rmSync(path.join(home, 'programme-sessions'), { recursive: true, force: true })],
+    'two sessions are named': [[`${BIND(B1)} --session t`], BIND(A1), home => fs.rmSync(path.join(home, 'programme-sessions'), { recursive: true, force: true })],
     'a folder stands where its binding was': [[BIND(B1)], BIND(A1), home => { fs.rmSync(bindingOf(home, 's')); fs.mkdirSync(bindingOf(home, 's')); }],
     'no bind, a save under the Assignment line\'s plan': [[SAVE(A1)], BIND(B1)],
     'the bind did not take, and the save goes under its id': [[], SAVE(B1), null, BIND(B1)],

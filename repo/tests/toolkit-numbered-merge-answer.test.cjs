@@ -341,8 +341,11 @@ test('red-first and break list (#1807 row 216): a chat that can record no approv
   for (const words of ['    merge 9', '<!-- x -->\nmerge 9']) { const says = unproven(words, { source: 'fork', id: 'fork-unproven' }); assert.match(says, /none typed in this chat counts: this session is a fork/); assert.doesNotMatch(says, WRONG_WAY); }
   // A chat that can record one is told the way as before, and so is a cloud thread, whose own ways work.
   assert.match(claude('please merge 9 soon', []).says, /The merge card is the normal way/);
-  const cloud = hold.recordPromptNote({ cwd: world.repo, session_id: 'cloud-none', prompt: '    merge 9' }, { registryOptions: world.registryOptions, environment: { CLAUDE_CODE_REMOTE: 'true' }, host: 'claude' });
-  assert.equal(cloud.count, 0);
+  for (const [prompt, why] of [['log:\n\n    merge 9', /set in/], ['<!-- x -->\nmerge 9', /comment/], ['1. merge 9\n\n[^1]: x', /comment|footnote/], ['merge 9\n\n    merge 10\n<!-- x', /comment/], ['merge 9', /^$/], ['Thanks.', /^$/]]) {
+    const cloud = hold.recordPromptNote({ cwd: world.repo, session_id: 'cloud-none', prompt }, { registryOptions: world.registryOptions, environment: { CLAUDE_CODE_REMOTE: 'true' }, host: 'claude' });
+    assert.equal(cloud.count, 0, prompt);
+    assert.match(cloud.listNote ?? '', why, `a cloud thread: ${prompt}`);
+  }
 });
 
 // #1807 row 215 (toolkit-typed-approval.cjs REPLY_MARK): the app writes the paths of attached files in front of its own mark. The

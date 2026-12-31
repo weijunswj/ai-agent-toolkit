@@ -1125,7 +1125,7 @@ function recordPromptNote(input, { environment = process.env, registryOptions = 
   const { message, missed, cutNote } = read;
   const typed = [...read.found, ...read.numbered.flatMap(line => line.approval ?? [])];
   // The reopened-chat rule is for Claude Code on this computer: a cloud session reads typed lines with no host, so a resumed
-  // one records none, and gets no note (its routes are the Projects card and the typed line in the thread that merges).
+  // one records none, and gets no note but why a line was left out (its routes are the Projects card and the typed line in the thread that merges).
   const cloud = (environment || {}).CLAUDE_CODE_REMOTE === 'true';
   const shapeNote = missed && !message.wrapped && !cloud ? SHAPE_NOTE : '';
   if (!typed.length && !cutNote && !shapeNote) return { count: 0, note: '' };
@@ -1135,7 +1135,7 @@ function recordPromptNote(input, { environment = process.env, registryOptions = 
   // standing-answer route still requires recorded user origin and all standing checks.
   const block = !message.wrapped ? sessionBlock(sessionChecks(sessionId, environment || {}, registryOptions, now, cloud ? null : host, cloud ? null : continuation))
     : new gate.SessionEpochs({ registryOptions, now }).get(sessionId) ? null : 'no-session-mark';
-  const said = !block || cloud ? '' : unrecordedNote(typed.map(entry => ({ ...entry, repository: entry.repository || here })), block);
+  const said = !block || cloud ? cutNote : unrecordedNote(typed.map(entry => ({ ...entry, repository: entry.repository || here })), block);
   if (block) return typed.length || cutNote ? { count: 0, note: '', listNote: said } : { count: 0, note: said };
   if (cutNote || unproven) return { count: 0, note: '', listNote: cutNote || (typed.length ? unproven : '') };
   if (!typed.length) return { count: 0, note: shapeNote };
