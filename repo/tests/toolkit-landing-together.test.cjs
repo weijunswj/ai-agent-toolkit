@@ -295,6 +295,8 @@ if (process.env.TOGETHER === 'all') {
     // Nor does one whose failed review nobody could tell of, there or where our own review failed it as well.
     for (const [what, change] of Object.entries(kinds)) assert.equal(together('beside it', 'nothing', {}, said60(fail), github({}, edit(60, change))).step(50), null, `${what}, the author's right not read`);
     assert.equal(together('beside it', 'nothing', {}, said60(fail, ourFail), github()).step(50), null, 'one our own review failed too');
+    // An outsider's holds nobody, also where which of the two commits is newer went unread.
+    assert.equal(together('beside it', FAILED, {}, lands50((top, main) => asked(11, main), () => review('PASS', 12, LATER)), github({ newcomer: 'read' })).step(50), null, 'an outsider failed an older commit');
   });
   test('with no list, a third one beside a pull request that holds one whose reviews could not be read is told to close that innermost one', () => {
     const third = ({ f, main }) => { const head = beside(f, main); return { 71: { head, comments: PASS(head) } }; };
@@ -311,6 +313,15 @@ if (process.env.TOGETHER === 'all') {
   test('with no list, a third one beside a pull request that holds failed work lands', () => {
     const third = ({ f, main }) => { const head = beside(f, main); return { 71: { head, comments: PASS(head) } }; };
     assert.equal(together('built on it', FAILED, {}, third).step(71), null);
+  });
+
+  // With a list the merge hold asks the owner about a failed review, one nobody could tell of too, so the merge step has no word on it and it still boards.
+  test('with a list, one that nobody could tell of a failed review of is ready, and the merge step says nothing', () => {
+    for (const [name, more] of Object.entries({ 'its author not read': lands50(fail), 'which commit is newer not read': lands50(...older) })) {
+      const cell = together('beside it', 'nothing', SETTINGS['a list'], more, github({}, draft60));
+      assert.equal(cell.step(50), null, name);
+      assert.ok(!cell.find().skipped.some(line => line.startsWith('#50: ')), `${name}: find boards it`);
+    }
   });
 
   // The rule for every read the merge step makes, whoever adds one: where it fails, the answer is the one it would have given, or a refusal that says
