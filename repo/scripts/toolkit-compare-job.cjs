@@ -92,7 +92,7 @@ async function main({ root = path.resolve(__dirname, '..', '..'), out = process.
   try { return await new CompareJob({ root, out, environment }).run(); } catch (error) { out.write(`The checks could not be compared with main: ${error.message}\n`); return 1; }
 }
 
-// A run that ends before its own answer is never a pass, also where something it loads ends it with 0.
-if (require.main === module) { let code = 1; process.once('exit', () => { process.exitCode = code; }); main().then(said => { code = said; }); }
+// A run that ends before its own answer is never a pass, also where something it loads ends it with 0, and one that breaks behind its answer is none either.
+if (require.main === module) { let code = 1; process.once('exit', ended => { process.exitCode = code || ended; }); main().then(said => { code = said; }); }
 
 module.exports = Object.freeze({ main });
