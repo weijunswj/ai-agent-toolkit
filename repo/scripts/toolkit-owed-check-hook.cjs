@@ -191,7 +191,7 @@ const takeoverChat = require('./toolkit-owed-check-takeover.cjs');
 const { FREED_STEP, LiveGate, closedRead, freedItems, landingRead, notesRead, parentRecheck, recordedRead, unblockRead, unblockedStep } = require('./toolkit-owed-live-reads.cjs');
 const { givenWork, recordedWork, workNamed } = require('./toolkit-owed-builds.cjs');
 const { backgroundAssign, beingAssigned, controllerRuns } = require('./toolkit-controller-runs.cjs');
-const { KEPT_HERE, NEXT_GATE, NEW_HEAD, assignmentId, commitsIn, firstClosing, launchPrs, messagePrs, noWork, readyLine, reports, taskOf, whereStands } = require('./toolkit-owed-ready-line.cjs');
+const { BACK_MS, KEPT_HERE, NEXT_GATE, NEW_HEAD, assignmentId, commitsIn, firstClosing, launchPrs, messagePrs, noWork, readyNow, reports, taskOf } = require('./toolkit-owed-ready-line.cjs');
 const { LaneOrder } = require('./toolkit-owed-lane-order.cjs');
 const { DEAD_REVIEW, GO_AHEAD, PARK, ParkedGates, archiveItems, reviewSteps } = require('./toolkit-owed-parked-gates.cjs');
 const { ChatMemory, RESTATED, TurnEnd, hashOf, refOf, waitable } = require('./toolkit-owed-turn-end.cjs');
@@ -580,9 +580,6 @@ function liveLanesHere(root, repository, deps) {
 // (INT-TK421-1451), from the live verdicts, the cache's builders, the desktop app's session files and this
 // chat's own transcript. Each item stops the turn once (its key names the verdict or the turn end).
 const RESULT_WINDOW_MS = 24 * 60 * 60 * 1000;
-// How long one look reads on for the starts of long turns (`back` of sideTurns), all builders together: the longest of 30 days,
-// 46.5 MB, took 0.6 s with every core busy.
-const BACK_MS = 5000;
 function fixesOwed({ repository, transcript, side, cache, cacheModule, landing, env, deps }) {
   const items = [];
   const notes = [];
@@ -682,20 +679,8 @@ function resultsOwed({ repository, transcript, side, nowMs, self, cover, recorde
     const read = readOf(entry);
     const names = [...entry.names, ...(launch ? launch.names : [])];
     const orders = transcript.messages.filter(message => names.includes(message.target));
-    const stand = () => (read && NEXT_GATE[launch?.gate] ? whereStands(read, launch, { self, orders, nowMs }) : null);
-    const lineOf = stands => (stands && !stands.waits ? readyLine({ entry, launch, turns: read.turns, stands, transcript, own, cover, gates }) : null);
-    let stands = stand(), ready = lineOf(stands);
-    // One to be called ready whose turn began before the part read may have a message of that turn unread: its start is looked for,
-    // and where it is not found the build is not called ready. The next look tries again, so it stays with those at work.
-    if (ready?.items.length && read.back && orders.some(order => order.at < read.from)) {
-      if (!read.back(backBy)) {
-        working.push(entry);
-        items.push({ key: `untold:${entry.session}:${entry.endedAt}`, section: 'result', session: entry.session, reportedAt: entry.endedAt, text: `${entry.title || '(no title)'}: session_id ${entry.session}, handed over, but whether it has read your messages could not be told from its log: read its chat, or wait for the next look` });
-        continue;
-      }
-      stands = stand();
-      ready = lineOf(stands);
-    }
+    const { stands, ready, untold } = readyNow({ read, entry, launch, self, orders, nowMs, backBy, transcript, own, cover, gates });
+    if (untold) items.push(untold);
     if (read && (read.newer || stands?.waits || (read.running > 0 && !reports(read.turns.at(-1), launch)))) working.push(entry);
     // The hand-over an unread order overtook is told once that order is read and worked on, or has lain unread (whereStands).
     if (stands?.waits) continue;
