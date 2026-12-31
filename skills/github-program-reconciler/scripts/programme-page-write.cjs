@@ -637,7 +637,7 @@ class PageWriter {
     // One that a newer edit from an older page undid is not on that page: it is told of too, but never put back.
     const told = unheld((edit, text) => kept(edit, text) && (edit.on(text) || !run.replaced.slice(run.replaced.indexOf(edit) + 1).some(newer => newer.stale)));
     const left = told.filter(edit => say || !due.includes(edit)), known = edit => beside.get(edit) ?? [];
-    const maybe = unheld((edit, text) => crossed.held(edit, text), crossed).filter(edit => !run.replaced.some(({ text, over }) => text === edit.text && over === edit.over));
+    const maybe = unheld((edit, text) => crossed.held(edit, text), crossed);
     return { due, latest: below(), certain: left.flatMap(edit => run.said(edit, edits, sure.includes(edit) ? sure : [])),
       named: [...left.flatMap(edit => run.said(edit, edits, known(edit), true)), ...maybe.flatMap(edit => crossed.said(edit, edits, known(edit), true))] };
   }

@@ -102,3 +102,56 @@ test('#2366 row 150: an order whose filed result came back incomplete does not r
   assert.deepEqual([queue().retrying, ran.count], [1, 1], 'it waits');
   assert.deepEqual([queue().done, ran.count, reads.count], [1, 1, 3]);
 });
+
+// ---- Break list ----
+
+// Each place where a reader takes an answer for the file, for no file, or for a result: four answers that come close, with the right word on each.
+const gone = () => ({ status: 404, json: { message: 'Not Found' } }), bad = status => () => ({ status, json: { message: 'bad' } }), noText = size => json => ({ status: 200, json: { ...json, size, encoding: 'none', content: '' } });
+const text = words => json => whole({ ...json, content: Buffer.from(words).toString('base64') }), LARGE = 3 * 1024 * 1024, blobsOf = (fx, shapes) => { let nth = 0; fx.github.intercept(call => (/\/git\/blobs\//.test(call.path) ? shapes[Math.min(nth += 1, shapes.length) - 1](fx.github.route(call.method, call.path, call.body).json) : null)); };
+const READS = {
+  // The answer is whole, so what it says is the file's own.
+  'whole, and the file is empty': [[text('')], /is not valid JSON/],
+  'whole at the second read, and the file is damaged': [[cutOff, text('{"schema": ')], /is not valid JSON/],
+  'whole, and another file\'s text': [[text('{"schema":"x"}')], /state document is invalid/],
+  'cut off, and the second read is refused': [[cutOff, bad(502)], /502/],
+  // GitHub leaves the text out for the size.
+  'no text for its size, and its blob is cut off once': [[noText(LARGE)], null, [cutOff, whole]],
+  'no text for its size, and its blob is cut off twice': [[noText(LARGE)], INCOMPLETE, [cutText, cutText]],
+  'no text, but a size that is no reason for it': [[noText(311 * 1024)], INCOMPLETE],
+  'no text for its size, and its blob is refused': [[noText(LARGE)], /502/, [bad(502)]],
+  // The size is missing, so nothing says that the text is whole.
+  'a text without its size': [[json => ({ status: 200, json: { ...json, size: undefined, content: json.content.slice(0, 80) } })], INCOMPLETE],
+  // No file is said of a 404 alone.
+  'refused for this account': [[bad(403)], /403/],
+  'an answer that is no answer': [[() => ({ status: 200, json: [] })], INCOMPLETE],
+  'a text in another encoding': [[json => ({ status: 200, json: { ...json, encoding: 'utf-8', size: 10 } })], INCOMPLETE],
+};
+for (const [what, [shapes, says, blobs]] of Object.entries(READS)) test(`break list | a state file, ${what}`, () => {
+  const fx = task();
+  if (blobs) blobsOf(fx, blobs);
+  answers(fx.github, FILE, shapes);
+  const { error } = show(fx);
+  if (says) assert.match(error?.message ?? 'nothing was said', says); else assert.equal(error, null, error?.message);
+});
+// An order that waits, by the answers for its own file: how often it ran in two passes of the sweep, and how often it was refused.
+const ORDERS = {
+  'cut off once': [[cutOff, whole], 1, 0], 'no text, but a size that is no reason for it, then whole': [[noText(900), noText(900), whole], 1, 0],
+  'refused by GitHub, then whole': [[bad(502), whole], 1, 0], 'cut off once, and really too large': [[cutOff, noText(LARGE)], 0, 1],
+};
+for (const [what, [shapes, runs, refusals]] of Object.entries(ORDERS)) test(`break list | an order in the queue, ${what}`, () => {
+  const { fx, at, name, ran, queue } = queued(null);
+  answers(fx.github, `${at}pending/${name}`, shapes);
+  const passes = [queue(), queue()];
+  assert.deepEqual([ran.count, passes.reduce((sum, pass) => sum + pass.refused, 0)], [runs, refusals]);
+});
+// Its filed result, by the answers for that file in the pass after a run that could not take the order off the queue: it never runs again.
+const RESULTS = { 'cut off once': [cutOff, whole], 'a text cut off twice': [cutText, cutText, whole], 'refused by GitHub': [bad(502), whole], 'no text, but a size that is no reason for it': [noText(400), noText(400), whole] };
+for (const [what, shapes] of Object.entries(RESULTS)) test(`break list | the result of an order that ran, ${what}`, () => {
+  const { fx, at, name, ran, queue } = queued(null);
+  let refuse = true;
+  fx.github.intercept(call => { if (refuse && call.method === 'DELETE') { refuse = false; return { status: 502, json: {} }; } return null; });
+  queue();
+  answers(fx.github, `${at}done/${name}`, shapes);
+  queue(); queue();
+  assert.equal(ran.count, 1);
+});

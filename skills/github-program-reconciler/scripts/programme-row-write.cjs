@@ -337,9 +337,15 @@ function runRowWrite({ args, tasks, writer, rehearsal, binding }) {
   // The numbers the new rows have, for the Rows line that will name them.
   const added = args.add && read.numbered ? read.rows.filter(row => given().map(plain).includes(plain(row.text))).map(row => row.id) : null;
   const off = movedOff(writer, binding, to ? [args.issue, to] : done.page.body.length < MOVE_AT ? [] : [args.issue]);
-  // A full page may stand without the finished rows by now. Where it cannot be read again, the words are for the page this command wrote.
-  const now = issue => { try { return Object.values(off).flat().some(page => page.issue === issue) ? writer.read(issue).body : undefined; } catch (error) { if (!(error instanceof ProgrammeError)) throw error; } };
-  if (warned.length) throw new ProgrammeError('BODY_MOVED', [...warned.map(({ issue, words }) => words(now(issue))), ...(off.finished_rows_not_moved ?? []).map(({ issue, why }) => `The finished rows of #${issue} are still on it: ${why}`)].join('. '), { done: true });
+  // A full page may stand without its finished rows by now.
+  const said = ({ issue, words }) => {
+    if (!Object.values(off).flat().some(page => page.issue === issue)) return words();
+    try { return words(writer.read(issue).body); } catch (error) {
+      if (!(error instanceof ProgrammeError)) throw error;
+      return `${words()}. #${issue} could not be read again after that, so a finished row named here may be off it by now`;
+    }
+  };
+  if (warned.length) throw new ProgrammeError('BODY_MOVED', [...warned.map(said), ...(off.finished_rows_not_moved ?? []).map(({ issue, why }) => `The finished rows of #${issue} are still on it: ${why}`)].join('. '), { done: true });
   return { outcome: done.outcome, issue: args.issue, ...(to ? { to, row: done.row } : {}), ...(ticks ? { done_when: ticks } : {}), ...(added ? { numbers: added } : {}), other_edits_kept: done.kept, ...off };
 }
 

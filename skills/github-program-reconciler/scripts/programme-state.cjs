@@ -5230,7 +5230,7 @@ function storedFile(ask, what) {
     if (status === 404) return { status, sha: null, text: null };
     if (status !== 200) throw ghFailure(response, `Reading ${what}`);
     const bytes = json?.encoding === 'base64' && typeof json.content === 'string' ? Buffer.from(json.content, 'base64') : null;
-    const whole = bytes ? !Number.isInteger(json.size) || bytes.length === json.size : isSha(json?.sha) || json?.size > CONTENTS_TEXT_LIMIT;
+    const whole = bytes ? bytes.length === json.size : json?.size > CONTENTS_TEXT_LIMIT;
     if (whole) return { status, sha: json.sha ?? null, text: bytes && bytes.toString('utf8') };
     if (again) throw new ProgrammeError('GH_FAILED', `Reading ${what} failed: GitHub's answer came back incomplete twice. That says nothing of the file itself: run the same command again.`);
   }
