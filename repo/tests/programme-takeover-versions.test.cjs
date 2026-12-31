@@ -372,7 +372,7 @@ for (const [what, shapes] of Object.entries({ 'cut off on its way twice': [cutOf
       const dry = at.run(...lanes);
       assert.equal(dry.error, null, dry.error?.message);
       assert.deepEqual([dry.result.ready, dry.result.holds.map(({ code }) => code)], [false, ['SETTINGS_UNREAD']]);
-      assert.match(dry.result.holds[0].detail, /^Controller settings: not read, so no file is made on this computer: .* again\. Nothing was claimed\.$/);
+      assert.match(dry.result.holds[0].detail, /^Controller settings: there are none on this computer yet, and .* could not be read, so none are made here\. .* again\. Nothing was claimed\.$/);
       const apply = at.run(...lanes, '--apply', '--controller');
       assert.equal(apply.error?.code, 'SETTINGS_UNREAD', apply.error?.message);
       assert.deepEqual([at.kept(), at.fx.github.files.has(SETTINGS_FILE), at.reads.count], [null, true, shapes.length * 2], 'nothing made, the copy left as it is');
@@ -387,7 +387,7 @@ for (const [what, shapes] of Object.entries({ 'cut off on its way twice': [cutOf
     const at = withCopy([...shapes, wholeText]), rows = new LiveLanes({ registryOptions: at.home.registryOptions, environment: {}, settingsMaker: () => ownerSettings({ transport: at.fx.github, binding: at.fx.binding, settingsHome: at.home }) });
     const set = () => rows.set({ repository_id: SETTINGS_ID, repository: REPO, root: '.' }, { liveLanes: 4, said: 'four here' }), first = set();
     assert.deepEqual([first.ok, first.unsure, at.kept()], [false, false, null]);
-    assert.match(first.line, /^Live lanes: not changed, because not read, so no file is made on this computer: .* again\. Nothing was written\.$/);
+    assert.match(first.line, /^Live lanes: not changed, because there are none on this computer yet, and .* could not be read, so none are made here\. .* again\. Nothing was written\.$/);
     assert.equal(set().ok, true);
     assert.deepEqual([at.kept().live_lanes, at.kept().changes.map(change => change.owner_said)], [4, ['set up', 'four here']]);
   });

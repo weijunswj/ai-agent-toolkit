@@ -373,7 +373,8 @@ function settingsOf(get, binding, local) {
     // A read that failed says nothing of a copy: a file made from the default now would be kept from then on (#2366 row 152).
     try { stored = state.storedFile(() => get(`repos/${store.repository}/contents/${settings.storePath(binding.repository)}?ref=${encodeURIComponent(store.branch || 'main')}`), 'the controller settings in the evidence store'); } catch (error) {
       if (!error.code) throw error;
-      return { state: 'copy-unread', text: `not read, so no file is made on this computer: an older Toolkit may have kept the owner's own there. ${error.message.replace(/\.$/, '')}${/ again$/.test(error.message.replace(/\.$/, '')) ? '' : '; run the same command again'}`, store: null };
+      const why = error.message.replace(/\.$/, '');
+      return { state: 'copy-unread', text: `there are none on this computer yet, and whether the evidence store holds the owner's own could not be read, so none are made here. ${why}${why.endsWith(' again') ? '' : '; run the same command again'}`, store: null };
     }
     if (stored.text !== null) {
       try {
