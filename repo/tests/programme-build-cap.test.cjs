@@ -120,7 +120,7 @@ test('attention caches the builds at work; assign and interrupt patch the task a
   const assigned = fx.assign('G1', 'g1-a1');
   assert.equal(assigned.error, null, assigned.error?.message);
   assert.deepEqual(lanes().builds, [{ issue: TASK, pr: null }, old]);
-  assert.equal(lanes().picks.some(entry => entry.issue === TASK), false, 'a task started this turn is no pick');
+  assert.deepEqual(lanes().picks.find(entry => entry.issue === TASK), { issue: TASK, pr: null, more: true }, 'a task started this turn is a pick for another slice only (#1808 row 201)');
   assert.equal(fx.run(['interrupt', '--issue', String(TASK), '--reason', 'next gate']).error, null);
   assert.deepEqual(lanes().builds, [old], 'an interrupted build is none');
 });
@@ -536,7 +536,7 @@ test('lane cap, layer 1: past this computer\'s live lanes every role is refused;
     const run = fx.assign(role, `${role.toLowerCase()}-third`, { issue: BUILDS[0] });
     fx.refuses(run, 'LANE_CAP', `${role} on a third task with 2 lanes`);
     assert.match(run.error.message, new RegExp(`^${role} not assigned: the lane cap comes first, and every lane is in use \\(2 of 2: #${TASK} G0, #${OTHER} G0\\)\\. A lane is held only by work that moves, whichever task it is on: a plan, build, fix round or review at work, checks that run, or a landing under way; a pull request that waits holds none\\. A review, fix round or successor of work that holds its lane takes no other\\.`));
-    assert.match(run.error.message, /Nothing running is stopped: wait for one of them to end or stop, or the owner raises the cap \(toolkit governance, Live lanes\)\. When a lane frees, it goes to another conflict-free slice of #424 beside its open work, if it has one \(queue 2\)\. Nothing was written\.$/);
+    assert.match(run.error.message, /Nothing running is stopped: wait for one of them to end or stop, or the owner raises the cap \(toolkit governance, Live lanes\)\. When a lane frees, it goes to another conflict-free slice of #424 beside its open work, if it has one \(queue 2\), then #430\. Nothing was written\.$/);
   }
   assert.equal(JSON.stringify(fx.child(BUILDS[0])), before, 'nothing written');
   // A repeated order adds no lane and is not refused.
@@ -736,11 +736,13 @@ test('red-first (row 180): a pull request two tasks track is one lane; a plan be
 // #1808 rows 257 and 395: a pull request that only waited held a lane for days, so a start the cap had room for was refused. Its
 // lane is held while its checks run, whatever its task waits on. The start check, `show --queue`, the turn-end cache and the page read one count.
 const checks = (head, state = 'GREEN') => ({ state, at_head: head, required_total: 1, required_passed: state === 'GREEN' ? 1 : 0 });
+// The open pull request `number` of task `issue` on GitHub, its checks in `state` at `head`.
+const onGitHub = (fx, issue, number, head, state) => { fx.github.addPr(number, { head, branch: `task/${number}`, body: `Refs #${issue}`, contexts: GREEN.map(check => ({ ...check, ...(state === 'GREEN' ? { completedAt: new Date(fx.github.clock + 60000).toISOString() } : { status: 'IN_PROGRESS', conclusion: null }) })) }); };
 test('red-first (rows 257, 395): a pull request holds a lane on every reader while its checks run, blocked or not, and none once it waits', () => {
   const cache = require('../../skills/github-program-reconciler/scripts/programme-attention-cache.cjs');
   const fx = fixture();
   fx.lanes(2);
-  const onPr = (issue, number, state, extra = {}) => fx.setGate(issue, { role: 'G1', state: 'RETIRED', assignment: { id: `g1-${issue}`, role: 'G1' } }, { pr: { ...fx.child(issue).pr, number, state: 'OPEN', head: sha(number), checks: checks(sha(number), state) }, ...extra });
+  const onPr = (issue, number, state, extra = {}) => onGitHub(fx, issue, number, sha(number), state) || fx.setGate(issue, { role: 'G1', state: 'RETIRED', assignment: { id: `g1-${issue}`, role: 'G1' } }, { pr: { ...fx.child(issue).pr, number, state: 'OPEN', head: sha(number), checks: checks(sha(number), state) }, ...extra });
   onPr(430, 140, 'PENDING');
   onPr(431, 141, 'PENDING');
   const page = issue => {
@@ -772,6 +774,7 @@ test('red-first (rows 257, 395): a pull request holds a lane on every reader whi
 test('(rows 257, 395): whatever a task waits on, its pull request holds a lane while its checks run and none after, one for two tasks that share it', () => {
   const inUse = (blockers, state, shared = false) => {
     const fx = fixture();
+    onGitHub(fx, 430, 140, HEAD, state);
     for (const [issue, waits] of [[430, blockers], ...(shared ? [[431, []]] : [])]) fx.setGate(issue, {}, { pr: { ...fx.child(issue).pr, number: 140, state: 'OPEN', head: HEAD, checks: checks(HEAD, state) }, blockers: waits });
     const lanes = fx.run(['show', '--queue'], { as: [] }).result.lanes;
     return [lanes.cycles.length, lanes.waiting.length];
@@ -1150,7 +1153,7 @@ test('row 198: LANE_CAP names where the next free lane goes', () => {
   assert.equal(fx.assign('G1', 'g1-first').error, null);
   const run = fx.assign('G0', 'g0-other', { issue: OTHER });
   fx.refuses(run, 'LANE_CAP', 'one lane, in use');
-  assert.match(run.error.message, new RegExp(`When a lane frees, it goes to another conflict-free slice of #${TASK} beside its open work, if it has one \\(queue 2\\)\\. Nothing was written\\.$`));
+  assert.match(run.error.message, new RegExp(`When a lane frees, it goes to another conflict-free slice of #${TASK} beside its open work, if it has one \\(queue 2\\), then #${OTHER}\\. Nothing was written\\.$`));
 });
 
 // PR 2294 G2 M2 and L1: whether a start asks about a task ahead, by the state that task is in. Red before this fix: one that

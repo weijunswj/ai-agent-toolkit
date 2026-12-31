@@ -505,6 +505,7 @@ test('show --queue lists the pull request cycles running against this computer\'
   f.mutate(2, doc => ({ gate: { ...doc.gate, role: 'G1', state: 'ACTIVE', assignment: { id: 'g1-2-x', role: 'G1' } }, private: { ...doc.private, gate_sessions: [session] } }));
   f.mutate(3, doc => state.recordReturn({ ...doc, pr: { ...doc.pr, number: 33, state: 'OPEN', head: 'c'.repeat(40) }, gate: { ...doc.gate, role: 'G1', state: 'ACTIVE', assignment: { id: 'g1-3-x', role: 'G1' } } },
     { returnId: 'g1-3-x-r1', assignment: 'g1-3-x', atHead: 'c'.repeat(40) }));
+  f.github.addPr(33, { head: 'c'.repeat(40), branch: 'task/33', body: 'Refs #3' });
   f.run();
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'queue-lanes-')); temps.push(dir);
   const home = { repositoryId: 'queue-lanes-id', registryOptions: { testOnly: true, stateDirectory: dir } };

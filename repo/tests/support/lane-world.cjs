@@ -141,12 +141,14 @@ class LaneWorld {
     Object.assign(pr, { contexts: contextsOf(checks), hasNextPage: checks === 'UNREAD', isDraft: draft, mergeable: GITHUB[conflict], mergeState: conflict === null ? 'UNKNOWN' : conflict ? 'DIRTY' : behind ? 'BEHIND' : 'CLEAN',
       files: [...(owner || train?.owner ? ['prices/list.txt'] : []), ...(missing === 'version' ? [VERSION] : [])], ...(since ? { committedAt: since } : {}) });
     if (!train) return facts;
-    const now = this.github.prs.get(train.pr) || { members: [] }, members = [...now.members.filter(row => row.number !== number), { number, head: pr.head }];
+    const now = this.github.prs.get(train.pr) || {}, members = [...(now.members || []).filter(row => row.number !== number), { number, head: pr.head }];
     if (!this.github.prs.has(train.pr)) this.github.addPr(train.pr, { head: head(train.pr), branch: `toolkit-train/${train.pr}`, committedAt: train.pushed ?? this.now() });
     Object.assign(this.github.prs.get(train.pr), { members, contexts: contextsOf(train.checks), hasNextPage: train.checks === 'UNREAD',
       body: ['## Merge train', '', '| Member | Reviewed head | Tier |', '|---|---|---|', ...members.map(row => `| #${row.number} | \`${row.head}\` | NORMAL |`), '', 'UAT: NOT_REQUIRED (tests cover it)'].join('\n') });
     return { ...facts, train: { ...train, pushed: this.github.prs.get(train.pr).committedAt } };
   }
+  // GitHub answers no read that matches `pattern`: by default the open list with its landings.
+  unread(pattern = /toolkitMarker/) { this.github.intercept(call => (pattern.test(JSON.stringify(call.body ?? '')) ? { status: 502, json: { message: 'Bad gateway' } } : undefined)); }
   change(issue, change) { this.store.mutate('child', issue, { writer: controller, parentDoc: this.parent(), change }); }
 
   // Task `issue`'s build of pull request `number`, returned at its head. `fresh` false: its builder is at work already.

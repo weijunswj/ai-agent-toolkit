@@ -53,7 +53,10 @@ test(`${TRAIN_CAP + 1} finished pull requests that all clash with main are lande
   for (const issue of tasks) finished(w, issue, issue * 10, { conflict: true });
   assert.deepEqual(queue(w).landing, { prs: [{ issue: tasks[0], pr: tasks[0] * 10, why: 'conflicts with main' }], apart: [] });
   assert.deepEqual(w.cached().picks.map(({ issue }) => issue), tasks.slice(0, 9));
-  assert.deepEqual(refusedFor(plan(w, fresh, 'g0-fresh')), tasks);
+  // Each has a landing of its own and there are more of them than lanes, so no lane is left for new work (#1808 row 443).
+  const error = plan(w, fresh, 'g0-fresh');
+  assert.equal(error.code, 'LANE_CAP');
+  assert.deepEqual([...error.message.matchAll(/PR #\d+ of #(\d+) \(conflicts with main\)/g)].map(([, issue]) => Number(issue)), tasks);
 });
 
 // Landings come first, all of them (INT-TK1808-33): each free lane takes the next one before unblocked or new work.
@@ -79,7 +82,7 @@ test('red-first: tasks whose merge train only waits for the owner hold up no oth
 // With no train to join they land one by one by queue number, under the same rule: [what stops it, the switch, what the pass meets].
 for (const [what, why, step] of [
   ['merge trains are off', {}, w => { w.binding.task_prs = { auto_merge: 'after-gates', merge_train: 'off' }; w.ok('reconcile --apply'); w.ok('number --set 110=1,120=2,130=3,140=4 --reason order'); }],
-  ['no pass read whether they can join one', { why: 'review passed, landing not checked yet' }, w => [120, 130, 140].forEach(issue => change(w, issue, doc => { delete doc.private.open_prs; doc.pr.checks = { state: 'GREEN', at_head: doc.pr.head, required_total: 1, required_passed: 1 }; }))],
+  ['no pass read whether they can join one', { why: 'review passed, landing not checked yet' }, w => [120, 130, 140].forEach(issue => change(w, issue, doc => { delete doc.private.open_prs; doc.pr.checks = { state: 'GREEN', at_head: doc.pr.head, required_total: 1, required_passed: 1 }; })) || w.unread()],
 ]) test(`red-first: where ${what}, each finished pull request is a landing of its own by queue number, before other work`, () => {
   const w = new LaneWorld({ tasks: [110, 120, 130, 140] });
   for (const issue of [140, 120, 130]) finished(w, issue, issue * 10);
@@ -205,6 +208,7 @@ test('red-first: one that clashes, waits for the owner or lacks what the landing
   finished(w, A, 1100);
   for (const [issue, [facts]] of Object.entries(apart)) finished(w, Number(issue), issue * 10, facts);
   finished(w, 180, 1800, { draft: true });
+  w.unread(); // As the last pass read them.
   const { landing } = queue(w);
   assert.deepEqual(landing.prs.map(({ issue }) => issue), [A, 180], 'a draft with nothing else in its way joins');
   // One that waits only for the owner comes last, as nobody else has a step on it.
