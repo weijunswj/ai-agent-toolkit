@@ -135,6 +135,14 @@ test('joined and shortened texts stay whole', () => {
   assert.equal(shrink("ls -l; (loud 'X a'; ls)", text => /loud .*X/.test(text)), 'loud X');
 });
 
+test('the shell table asks about an issue closed by its state through GraphQL, which the check reads apart from a close', () => {
+  const { readers, unasked } = require('./decisions/shell.cjs'); const { closes } = require('./toolkit-shell-checks-support.cjs');
+  const asked = readers.filter(({ command = '' }) => /updateIssue/.test(command)); assert.deepEqual(asked.map(({ name }) => name.split(',')[0]), ['closing check', 'merge hold']);
+  // The state is what is read: the same call that opens the issue passes.
+  assert.equal(closes(asked[0].command), 'rrrr'); assert.equal(closes(asked[0].command.replace('CLOSED', 'OPEN')), 'pppp');
+  assert.ok(!unasked.some(one => /an issue closed/.test(one)), 'no reason is left for what is asked');
+});
+
 test('the shell table is read whole here, and both of its checks answer in each setting', () => {
   const shell = require('./decisions/shell.cjs');
   for (const [file, tables] of Object.entries(shell.cases)) for (const one of tables) assert.ok(readCases(fs.readFileSync(path.join(ROOT, file), 'utf8'), file, [one])[0].texts.length > 5, `${file} ${one}`);

@@ -28,7 +28,7 @@ const TABLES = 'repo/tests/decisions';
 const OPTIONS = Object.freeze({ '--seed': 1, '--texts': Infinity, '--workers': 2, '--minutes': 30 });
 const ONLY_CASES = 'cases'; // the `texts` of a kind that is asked its cases alone, with nothing joined
 const CHUNK = 20; // texts handed to a worker at a time
-const OWN = ['repo/scripts/toolkit-compare-main.cjs', 'repo/scripts/toolkit-compare-texts.cjs']; // they choose which texts are read, so a change of them asks something else too
+const OWN = ['main', 'texts'].map(one => `repo/scripts/toolkit-compare-${one}.cjs`).concat('repo/scripts/toolkit-plugin-checkout.cjs'); // they choose which texts are read and make main's copy, so a change of them asks something else too
 const COMPARED = ['meant', 'cases']; // the entries of a table that are compared one by one, so a change of them is no other question
 
 // In a worker: the checks of one table, main's and this checkout's side by side.
@@ -47,11 +47,11 @@ class TwoReaders {
   }
   #loadedFrom(root) { const real = file => fs.realpathSync.native(file); return Object.keys(require.cache).filter(file => real(file).startsWith(real(root) + path.sep)); }
   #mixed(file) { throw new Error(`main's side of ${this.#table} loads ${file}, which is not main's, so it would be compared with itself`); }
-  // The files of repo/tests that main's side asked with, once all is asked. By then this checkout's side has loaded its own files, so
+  // The files of repo/tests that either side asked with, once all is asked. By then this checkout's side has loaded its own files, so
   // what a file of main's loaded is read from that file itself.
   loaded() {
     const ofMain = this.#loadedFrom(this.#roots.main); const own = new Set(ofMain); const strange = ofMain.flatMap(file => require.cache[file].children).find(({ filename }) => !own.has(filename)); if (strange) this.#mixed(strange.filename);
-    const tests = path.join(this.#roots.main, 'repo', 'tests'); return this.#loadedFrom(tests).map(file => `repo/tests/${path.relative(fs.realpathSync.native(tests), fs.realpathSync.native(file)).replaceAll('\\', '/')}`);
+    return Object.values(this.#roots).flatMap(root => { const tests = path.join(root, 'repo', 'tests'); return this.#loadedFrom(tests).map(file => `repo/tests/${path.relative(fs.realpathSync.native(tests), fs.realpathSync.native(file)).replaceAll('\\', '/')}`); });
   }
   // Which check of main stops a text in each setting, the first of the kind that does, and the settings in which no check here does.
   // A check is asked only about settings still open, and in its `also` settings only here, before a text is called lost.

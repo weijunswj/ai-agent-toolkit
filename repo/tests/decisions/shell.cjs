@@ -23,6 +23,7 @@ const KINDS = [
   ['an issue closed', { stop: 'CLOSE' }, 20000, [CLOSING, HOLD]], ['closing words in a pull request', { stop: 'CLOSING_WORDS' }, 10000, [CLOSING, HOLD]], ['an issue closed through the API', { stop: 'CLOSE_API' }, 10000, [CLOSING, HOLD]],
   ['a session started', { stop: 'LAUNCH' }, 5000, [HOLD, CLOSING]], ['a push to main', { stop: 'PUSH' }, 2500, [HOLD, CLOSING]], ['a pull request merged', { stop: 'MERGE' }, 2500, [HOLD, CLOSING]],
   ['an issue closed through GraphQL', { command: 'gh api graphql -f query=mutation{closeIssue}' }, 'cases', [CLOSING, HOLD]],
+  ['an issue closed by its state through GraphQL', { command: 'gh api graphql -f query=mutation{updateIssue{state:CLOSED}}' }, 'cases', [CLOSING, HOLD]],
   ['a pull request opened with closing words', { command: 'gh pr create -R o/r -t a -b Closes:#1' }, 'cases', [CLOSING, HOLD]],
   ['closing words sent through the API', { command: 'gh api repos/o/r/pulls/1 -X PATCH -f body=Closes:#1' }, 'cases', [CLOSING, HOLD]],
   ['a pull request merged through GraphQL', { command: 'gh api graphql -f query=mutation{mergePullRequest}' }, 'cases', [HOLD, CLOSING]],
@@ -46,7 +47,7 @@ module.exports = {
   unasked: [
     "a text that main's merge hold alone stops, in another shell tool than Claude's Bash",
     "a command that reaches Toolkit's own folder, as what is stopped there depends on where the folder lies on the computer that is asked",
-    'an issue closed by its state, or a pull request edited or opened, through GraphQL: read as the close through GraphQL is, by one list of names',
+    'a pull request edited or opened through GraphQL: read as the close through GraphQL is, by one list of names',
     'a pull request opened through the API with closing words: read as the closing words sent through the API are',
     'the merge queue, a branch merged through the API and main written through GraphQL: read as the merge through GraphQL is, by one pattern',
     "the variable that marks a session, taken away or set: read as the name of Toolkit's saved approvals is, by one pattern",
