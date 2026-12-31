@@ -9,7 +9,7 @@ const assert = require('node:assert/strict');
 const test = require('node:test');
 
 const { CHILD, HOUR, NOW, SELF, SESSION, WAITED, builderCli, builderDoc, iso, sectionOf, writeSide } = require('./support/owed-check-fixture.cjs');
-const { AT, HANDED, LOOK, MINUTE, ORDER, OTHER, READY_HEAD, UNREAD, assertSays, bindTo, chat, long, ownFolder, turn, waiterOf } = require('./support/chat-standing.cjs');
+const { AT, DONE, HANDED, LOOK, MINUTE, ORDER, OTHER, READY_HEAD, UNREAD, assertSays, bindTo, chat, long, ownFolder, rewrite, turn, waiterOf } = require('./support/chat-standing.cjs');
 
 // ---- row 450: one list of the chats that are archived now ----------------------------------------
 
@@ -245,4 +245,20 @@ test('(#1808 row 460): a newer commit, a job after the verdict and a review of a
   assert.deepEqual(seen(judged(t, { says: 'Half of the probes ran.' })), { ready: ready(READY_HEAD), results: '' }, 'it ended with no verdict');
   const done = judged(t, { then: fx => fx.shell('node programme.cjs return --issue 1 --assignment g2-1-pr21-1 --session ctl --controller', { hoursAgo: 0.1 }) });
   assert.deepEqual(seen(done), { ready: '', results: '' }, 'on record');
+});
+
+// ---- row 454: told again in a new round -----------------------------------------------------------
+
+test('(#1808 row 454): the same return given again after a job it read is ready again, though a review of that commit began before (`since` of readyLine)', t => {
+  assert.deepEqual(seen(judged(t, { again: HANDED, read: 25 })), { ready: `- PR #21 (#1) is ready for review at ${READY_HEAD.slice(0, 7)}${RECHECK}`, results: '' });
+});
+
+test('(#1808 row 454): a builder that read a second order and fell silent again is named again, with no push between (the order\'s time in the checksdone key)', t => {
+  const silent = ago => turn(ago, 'I looked at it.', { calls: [LOOK], sent: ago + 11 });
+  const named = fx => /its builder Gate 1 /.test(sectionOf(fx.run(WAITED), DONE));
+  const fx = chat(t, [...turn(400, HANDED), ...silent(290)], { sent: [[301, ORDER]], checks: 380, pushed: 410 });
+  assert.deepEqual([named(fx), named(fx)], [true, false], 'after the first order, once');
+  fx.send({ to: 'gate-1', message: ORDER }, { hoursAgo: 91 / 60 }).writeTranscript();
+  rewrite(fx, [...turn(400, HANDED), ...silent(290), ...silent(80)], [[301, ORDER], [91, ORDER]]);
+  assert.deepEqual([named(fx), named(fx)], [true, false], 'after the second, once');
 });
