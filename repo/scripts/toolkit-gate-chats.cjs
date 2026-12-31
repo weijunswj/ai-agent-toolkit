@@ -59,6 +59,13 @@
 // take a job afresh; a G0's plan bind and evidence folder both use its plan name (the brief's Job plan,
 // else the first word of its Assignment line), or the second is refused; in a clone that records no default
 // branch, main and master never tie, even where the default has another name; Codex runs no check yet.
+// Six rare orders of events leave no trace of a bind or push that took, so the chat may take a second job:
+// - a push to a new name (`HEAD:new`) from a clone of one branch, which keeps no note of it;
+// - a builder's only push landed and its branch was pruned everywhere before its next call;
+// - a planning chat was marked done before its bind took;
+// - a bind's note is gone before the chat saved anything, which frees the plan for another chat too;
+// - `HEAD` pushed to a new name, and another branch sent before that push has ended;
+// - two new names pushed in one message: both land, and the chat holds the second.
 
 const crypto = require('node:crypto');
 const fs = require('node:fs');
@@ -319,7 +326,8 @@ class GateChats {
   // ---- The receiver-side decision ----
 
   // { deny } or { notes } (each { text, step }): what a gate chat may do for its job. `chat` is { id, host, gate, job,
-  // assignment, name }: job is parseJob's result (or null), assignment the brief's Assignment text.
+  // jobQuoted, assignment, name }: job is parseJob's result (or null), jobQuoted whether the brief has only quoted Job lines,
+  // assignment the brief's Assignment text.
   // Writes the tie when the call is allowed.
   judge({ chat, effects }) {
     const notes = [];
@@ -354,6 +362,7 @@ class GateChats {
       }
       return { deny: PREFIX + otherJob(chat.gate, own, tie), notes };
     }
+    if (!job && chat.jobQuoted) notes.push(note(`each \`Job:\` line of this chat's brief stands in a code block or a comment, so this ${chat.gate} call was not checked against one.`));
     const expected = expectedTie(chat, record, effects.some(effect => effect?.kind === 'plan' && effect.bind === true));
     if (expected && !sameTie(expected, tie)) return { deny: PREFIX + briefMismatch(chat.gate, job, expected, tie), notes };
     let successor = null;

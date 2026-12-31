@@ -352,6 +352,10 @@ test('red-first and break list (#1807 row 219): a return block counts only where
     'in a comment': `<!--\n${block()}\n-->`,
     'set in as code': `The old one:\n\n${block().split('\n').map(line => `    ${line}`).join('\n')}`,
     'two of them': `~~~\n${block()}\n\n${block('g1-older')}\n~~~`,
+    'in a quote': `It said:\n\n> ${block().split('\n').join('\n> ')}`,
+    'in a quote in a quote': `> > ${block().split('\n').join('\n> > ')}`,
+    'in a quote in a list': `- it said\n\n  > ${block().split('\n').join('\n  > ')}`,
+    'its first line alone in a quote': `> ${block().split('\n')[0]}`,
   };
   for (const [name, text] of Object.entries(QUOTED)) {
     assert.deepEqual(read(text), [null, null], name);
@@ -368,6 +372,8 @@ test('red-first and break list (#1807 row 219): a return block counts only where
     const [id, error] = read(text);
     assert.ok(id === 'g1-old' || error === 'RETURN_BLOCK_INVALID', text);
   }
+  // So is one of its own that is broken beside a quoted one, and one where the page reader is not sure what GitHub draws.
+  for (const text of [`> ${block().split('\n').join('\n> ')}\n\n${F}toolkit-return\nreturn_id: g1-new`, `${F}toolkit-return\nnonsense\n${F}\n\n> ${block().split('\n').join('\n> ')}`, `<!-- old\n${block()}`, `> a\n${F}toolkit-return\nreturn_id: g1-new`]) assert.deepEqual(read(text), [null, 'RETURN_BLOCK_INVALID'], text);
   for (const text of [`${F}toolkit-return\nreturn_id: g1-old`, `${F}toolkit-return\nnonsense\n${F}`, `~~~\n${block()}\n~~~\n\n${F}toolkit-return\nreturn_id: g1-new`]) {
     assert.deepEqual(read(text), [null, 'RETURN_BLOCK_INVALID'], text);
     assert.equal(returnIn(text, 'G2'), null, text);

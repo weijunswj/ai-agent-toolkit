@@ -1137,7 +1137,7 @@ function recordPromptNote(input, { environment = process.env, registryOptions = 
     : new gate.SessionEpochs({ registryOptions, now }).get(sessionId) ? null : 'no-session-mark';
   const said = !block || cloud ? cutNote : unrecordedNote(typed.map(entry => ({ ...entry, repository: entry.repository || here })), block);
   if (block) return typed.length || cutNote ? { count: 0, note: '', listNote: said } : { count: 0, note: said };
-  if (cutNote || unproven) return { count: 0, note: '', listNote: cutNote || (typed.length ? unproven : '') };
+  if (cutNote || (unproven && typed.length)) return { count: 0, note: '', listNote: cutNote || unproven };
   if (!typed.length) return { count: 0, note: shapeNote };
   const { found, note: listNote } = typed.length > read.found.length ? require('./toolkit-numbered-approval.cjs').answered(read, { shown, here }) : read;
   const entries = found.map(entry => ({ repository: entry.repository || here, pr: entry.pr, sha: entry.sha, session: sessionId, ...(sender ? { sender } : {}) }))

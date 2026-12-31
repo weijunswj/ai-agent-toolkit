@@ -449,7 +449,7 @@ function evaluate({ input = {}, environment = process.env, registry, transcript,
   if (marked && gate && marked !== gate) return refuse(marked, `the launcher marked this session ${marked} but its brief says Gate: ${gate}. Launch it again with one role.`);
   gate = marked || gate;
   if (!gate) return { gate: null, stamp: 'Route: UNVERIFIED' };
-  const job = { job: brief.job, assignment: brief.assignment };
+  const job = { job: brief.job, jobQuoted: brief.jobQuoted, assignment: brief.assignment };
   if (brief.override === null && !brief.route && marked && !brief.gate) return { gate, stamp: 'Route: UNVERIFIED', brief: job };
   const checked = checkBriefRoute(registry, gate, brief, { settings, retired: true, now });
   if (checked.problem) return refuse(gate, checked.problem);
@@ -855,7 +855,7 @@ function gateChatProblem(input, decision, { environment = process.env, notes = [
     const id = chatId(input, environment);
     const brief = decision.brief || {};
     const chats = gateChats || new policy.GateChats({ directory: require('./toolkit-user-state.cjs').userStateDirectory() });
-    const result = chats.judge({ chat: { id, host: 'claude-code', gate: decision.gate, job: policy.parseJob(brief.job), assignment: brief.assignment }, effects });
+    const result = chats.judge({ chat: { id, host: 'claude-code', gate: decision.gate, job: policy.parseJob(brief.job), jobQuoted: brief.jobQuoted, assignment: brief.assignment }, effects });
     notes.push(...(result.notes || []));
     return result.deny || null;
   } catch (error) {

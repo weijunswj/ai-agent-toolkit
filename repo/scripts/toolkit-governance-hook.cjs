@@ -309,7 +309,7 @@ function respondSteady(event, input, options) {
       const sent = ownerPromptOf(input, cloud, options.now);
       if (sent.author !== 'other') try {
         const { shownIn, UNPROVEN_MERGE } = require('./toolkit-claude-owner-prompt.cjs');
-        approvalNote = mergeNote(sent, (options.mergeHold || mergeHold()).recordPromptNote({ ...input, prompt: sent.words ?? sent.prompt }, { unproven: sent.author === 'unsure' ? UNPROVEN_MERGE : '', environment: options.environment || process.env, registryOptions: options.registryOptions, now: options.now, host: 'claude', continuation: continuationOf(options), sender: sent.sender, shown: shownIn(input) }));
+        approvalNote = mergeNote(sent, (options.mergeHold || mergeHold()).recordPromptNote({ ...input, prompt: sent.words ?? sent.prompt }, { unproven: sent.author === 'unsure' || sent.sender?.from === null ? UNPROVEN_MERGE : '', environment: options.environment || process.env, registryOptions: options.registryOptions, now: options.now, host: 'claude', continuation: continuationOf(options), sender: sent.sender, shown: shownIn(input) }));
       } catch { approvalNote = 'Toolkit could not record merge approvals from this message. A later merge still needs an unused recorded approval.'; }
       // Cloud override (Projects base-overrides list): the governance question is not asked in
       // cloud sessions, which cannot keep the owner's answer; nothing is held either way.

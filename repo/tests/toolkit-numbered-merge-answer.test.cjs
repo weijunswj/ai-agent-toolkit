@@ -934,6 +934,8 @@ test('red-first and break list (#1807 row 212): a log that cannot be read, as th
     ...Object.fromEntries(['EACCES', 'EMFILE'].map(code => [`it cannot be opened as the merge runs (${code})`, asItRuns(file => failsAt(t, 'openSync', code, file))])),
     'less of it comes than it is long': asItRuns(file => { const real = fs.readSync; t.mock.method(fs, 'readSync', (handle, buffer, offset, length, at) => real(handle, buffer, offset, Math.min(length, at === 0 && length >= PEER.length ? 0 : length), at)); }),
     'the reader throws a not-found of its own': asItRuns(() => { const real = fs.closeSync; t.mock.method(fs, 'closeSync', handle => { real(handle); throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' }); }); }),
+    'neither its size nor its name can be read, as in a folder with no rights': () => { const file = transcript([]); const real = fs.lstatSync; failsAt(t, 'statSync', 'ENOENT', file); t.mock.method(fs, 'lstatSync', (at, ...more) => { if (String(at) === file) throw Object.assign(new Error('EACCES'), { code: 'EACCES' }); return real(at, ...more); }); const sender = point(file); t.mock.restoreAll(); fs.appendFileSync(file, PEER); return judged(sender, file); },
+    'the same with no rights for either call': () => { const file = transcript([]); for (const method of ['statSync', 'lstatSync']) { const real = fs[method]; t.mock.method(fs, method, (at, ...more) => { if (String(at) === file) throw Object.assign(new Error('EPERM'), { code: 'EPERM' }); return real(at, ...more); }); } const sender = point(file); t.mock.restoreAll(); fs.appendFileSync(file, PEER); return judged(sender, file); },
     'a link that leads nowhere, as the message comes': () => { const file = path.join(world.root, `chat-${chats += 1}.jsonl`), real = fs.lstatSync; failsAt(t, 'statSync', 'ENOENT', file); t.mock.method(fs, 'lstatSync', (at, ...more) => (String(at) === file ? { isFile: () => false } : real(at, ...more))); const sender = point(file); t.mock.restoreAll(); return judged(sender, file); },
   };
   assert.deepEqual(wrongIn(REFUSED, run => run()), []);
@@ -943,6 +945,18 @@ test('red-first and break list (#1807 row 212): a log that cannot be read, as th
   const [first, none] = [point(later), point(never)];
   fs.writeFileSync(later, OWN);
   for (const said of [sentWith('', OWN, { judge: (sender, file) => judged(sender, file) }), judged(first, later), judged(none, never)]) assert.equal(said, 'the merge counts, the answer counts');
+});
+
+// A line that can never count is not said to be recorded: with a log that cannot be read as the message comes, a bare one is told
+// what one behind the app's note is. What is said of a line that was left out, or is not in the shape, stays.
+test('red-first and break list (#1807 row 212): a merge line in a chat whose log cannot be read is told that it does not count, and never that it was recorded', t => {
+  const NOT_KEPT = /^Toolkit: this message holds a merge approval line, and Toolkit could not tell that the user typed it, so it recorded no approval\. Run the merge when it is due: Toolkit's merge card asks the user\.$/m;
+  const reply = list(MERGE, SIGN_IN), told = (prompt, code) => { const file = transcript([row(reply)]); if (code) failsAt(t, 'statSync', code, file); try { return claude(prompt, null, { file }); } finally { t.mock.restoreAll(); } };
+  const NEVER = { bare: 'merge 9', 'by its full name': 'merge owner/a#9', 'with its number': '1. merge 9\n2. done', 'two of them': 'merge 9\nmerge 10', 'a word below it': 'merge 9\nthanks', 'behind the app\'s note': '<system-reminder>\nx\n</system-reminder>\n\nmerge 9' };
+  assert.deepEqual(wrongIn(NEVER, prompt => ['EACCES', 'EBUSY', 'EIO'].map(code => { const { stored: kept, says } = told(prompt, code); return kept.length ? 'it is kept' : /recorded \d|noted a merge/.test(says) ? 'it is said to be recorded' : NOT_KEPT.test(says) ? '' : 'it is not told'; }).filter(Boolean).join(', ')), []);
+  for (const [prompt, note] of [['log:\n\n    merge 9', SET_IN_TOLD], ['<!-- x -->\nmerge 9', MARK_TOLD], ['please merge 9 soon', /The merge card is the normal way/]]) for (const code of [null, 'EACCES']) assert.match(told(prompt, code).says, note, `${prompt} ${code}`);
+  assert.doesNotMatch(told('Thanks, all fine.', 'EACCES').says, /merge (?:approval|line|card)/);
+  assert.match(told('merge 9').says, /recorded 1 explicit merge approval/, 'with a log that is read');
 });
 
 // Two rules meet where the log or Toolkit's reader of it breaks: a merge never counts from a record that could not be read

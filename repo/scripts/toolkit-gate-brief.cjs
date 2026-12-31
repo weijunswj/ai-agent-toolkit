@@ -4,11 +4,18 @@
 // gate they declare, read the same way on every host. The gate route check (toolkit-gate-route.cjs) finds
 // the brief in its host's opening message and reads it here; Codex's session start
 // (toolkit-codex-session-start.cjs) reads its chat's opening prompt here, so a Codex gate chat no one
-// marked or recorded is still known as one. It loads only the reader of typed lines and never reads a file.
-
-const { plainLines } = require('./toolkit-typed-approval.cjs');
+// marked or recorded is still known as one. It loads only the reader of a page, for a brief with a Job
+// line, and never reads a file.
 
 const LINE = name => new RegExp(`^[ \\t]*(?:[-*][ \\t]+)?(?:\\*\\*)?${name}:(?:\\*\\*)?[ \\t]*(.*?)[ \\t]*$`, 'i');
+
+// For each line of a text, whether it is quoted for certain: drawn as code, or not drawn at all. A line the page reader is not
+// sure of, and every line where it cannot run, is the text's own: a brief's own line passed over is a check not made.
+function quotedLines(lines) {
+  try {
+    return require('../../skills/github-program-reconciler/scripts/github-page.cjs').readPage(lines.map(line => line.replaceAll('\r', ' ')).join('\n')).lines.map(line => line.sure && (line.kind === 'code' || line.hidden));
+  } catch { return []; }
+}
 
 // The brief's fields from its lines, each from the first such line, except Gate: the first Gate line
 // that names a gate (or none) wins over an earlier one that names nothing, so a note above the brief
@@ -32,8 +39,10 @@ function briefFields(lines) {
   out.override = first('Route override');
   out.assignment = first('Assignment');
   // The job this gate chat is for (toolkit-gate-chats.cjs parseJob reads it default-deny).
-  // Only a line that is plain text is one: an old brief quoted in a code block once tied a chat to its job.
-  out.job = first('Job') === null ? null : plainLines(lines.join('\n')).map(line => LINE('Job').exec(line)?.[1]).find(job => job !== undefined) ?? null;
+  // One that is quoted for certain is none: an old brief in a code block once tied a chat to its job. `jobQuoted` says all are.
+  const jobs = lines.map(line => LINE('Job').exec(line)?.[1]), named = jobs.some(job => job !== undefined), quoted = named ? quotedLines(lines) : [];
+  out.job = jobs.find((job, at) => job !== undefined && !quoted[at]) ?? null;
+  if (named && out.job === null) out.jobQuoted = true;
   // The task an agent UAT start is for (#1430 S4): the first `Agent UAT:` line, read default-deny as
   // `#<n>` with an optional ` at <full head SHA>`; anything else is no task.
   const agentUat = /^#([1-9]\d{0,8})(?: at ([0-9a-f]{40}))?$/.exec(String(first('Agent UAT') ?? '').replace(/`/g, ''));

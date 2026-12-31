@@ -106,28 +106,6 @@ function setIn(raw) {
   return columnsOf(blanks) >= CODE_COLUMN || columnsOf(blanks + number + behind) - before >= CODE_COLUMN;
 }
 
-// The lines of a text as the block reader takes them: { raw, inside, opens, block }, `block` the one open behind the line.
-function* linesOf(text) {
-  let block = null;
-  for (const line of text.split(LINE_ENDS.test(text) ? LINE_ENDS : PROMPT_LINES).flatMap(part => part.split(PROMPT_LINES).map((raw, at, parts) => ({ raw, whole: parts.length === 1 })))) {
-    const inside = block !== null;
-    block = inside ? blockAfter(block, line) : openedBlock(line);
-    yield { raw: line.raw, inside, opens: !inside && block !== null, block };
-  }
-}
-
-// The lines of a text that are plain text for sure, by the rules for a typed merge line: in no code block, not set in as code
-// is, and behind no start of a comment and no footnote's label. For a line of a brief that must be the brief's own.
-function plainLines(text) {
-  const found = [];
-  let before = '';
-  for (const { raw, inside, opens } of linesOf(text)) {
-    if (!inside && !opens && !setIn(raw) && !hasMark(before)) found.push(raw);
-    before += `${raw}\n`;
-  }
-  return found;
-}
-
 // A line without its blanks at the ends and one matching run of 1 to 3 backticks around it.
 function shapeLine(line) {
   const trimmed = line.replace(/^[ \t]+|[ \t]+$/g, '');
@@ -205,14 +183,16 @@ function readApprovals(prompt) {
   let missed = false;
   let loose = false;
   let deep = false;
-  let last = null, inBlock = [];
+  let block = null, inBlock = [];
   // A byte order mark at its head is no part of the first line.
   const text = String(prompt || '').replace(/^\ufeff/, '');
   if (text.length > MAX_PROMPT_CHARS) return { found, numbered, missed, loose: true, cutNote: text.split(PROMPT_LINES).some(namesMerge) ? CUT_NOTE : '', note: '' };
-  for (const { raw, inside, opens, block } of linesOf(text)) {
-    last = block;
-    if (inside) { inBlock.push(raw); continue; }
-    if (opens) { loose = true; inBlock = []; continue; }
+  const lines = text.split(LINE_ENDS.test(text) ? LINE_ENDS : PROMPT_LINES).flatMap(line => line.split(PROMPT_LINES).map((raw, at, parts) => ({ raw, whole: parts.length === 1 })));
+  for (const line of lines) {
+    const { raw } = line;
+    if (block) { block = blockAfter(block, line); inBlock.push(raw); continue; }
+    block = openedBlock(line);
+    if (block) { loose = true; inBlock = []; continue; }
     const items = shapeApprovals(shapeLine(raw));
     const answer = items ? null : numberedLine(raw);
     if ((items || answer?.approval) && setIn(raw)) { deep = true; loose = true; continue; }
@@ -221,7 +201,7 @@ function readApprovals(prompt) {
     if (items) found.push(...items);
     else if (!answer?.approval && namesMerge(raw)) missed = true;
   }
-  const inOpen = last && inBlock.some(raw => shapeApprovals(shapeLine(raw)) || numberedLine(raw)?.approval);
+  const inOpen = block && inBlock.some(raw => shapeApprovals(shapeLine(raw)) || numberedLine(raw)?.approval);
   const note = [inOpen ? BLOCK_NOTE : '', deep ? SET_IN_NOTE : ''].filter(Boolean).join('\n');
   const approves = found.length > 0 || numbered.some(line => line.approval);
   if (approves && hasMark(text)) return { found: [], numbered: [], missed, loose, cutNote: MARK_NOTE, note: '' };
@@ -244,4 +224,4 @@ function mergeLines(prompt, gate) {
 // becomes the shape, and every line the reader counts starts this way (the brief check, S2).
 function shapeStart(line) { return SHAPE_START.test(line) || NUMBERED_START.test(line); }
 
-module.exports = Object.freeze({ MAX_APPROVAL_LINE, PROMPT_LINES, SHAPE_NOTE, SLUG, approvalsIn, mergeLines, mergesNamed, plainLines, shapeStart });
+module.exports = Object.freeze({ MAX_APPROVAL_LINE, PROMPT_LINES, SHAPE_NOTE, SLUG, approvalsIn, mergeLines, mergesNamed, shapeStart });

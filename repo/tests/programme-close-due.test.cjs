@@ -693,9 +693,8 @@ test('red-first (#1808 row 43): a builder that first pushes main of a new scratc
   assert.equal(b.push(chat), null, 'and again');
   assert.match(String(b.push(chat, { command: 'git push origin feat-b' })), /this builder chat builds branch feat-a of github\.com\/acme\/app/, 'a second pull request branch is still refused');
   // A scratch repository's other branch is still a job of its own.
+  fs.writeFileSync(path.join(scratch, '.git', 'refs', 'heads', 'topic'), `${'a'.repeat(40)}\n`);
   assert.equal(b.push(localId(2), { cwd: scratch, command: 'git push origin topic' }), null);
-  fs.mkdirSync(path.join(scratch, '.git', 'refs', 'remotes', 'origin'), { recursive: true });
-  fs.writeFileSync(path.join(scratch, '.git', 'refs', 'remotes', 'origin', 'topic'), `${'a'.repeat(40)}\n`);
   assert.match(String(b.push(localId(2))), /this builder chat builds branch topic of github\.com\/acme\/scratch-push/);
 });
 

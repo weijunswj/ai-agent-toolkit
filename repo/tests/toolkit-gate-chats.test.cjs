@@ -252,10 +252,11 @@ const PUSH = branch => `git push origin ${branch}`;
 function builder(t) {
   const dir = scratch(t), work = checkout(dir, { governance: 'enabled' }), home = path.join(dir, 'home');
   fs.mkdirSync(home);
-  const chat = session(t, { gate: 'G1', extra: 'Job: PR new', folder: work, home });
+  const open = () => session(t, { gate: 'G1', extra: 'Job: PR new', folder: work, home });
+  const chat = open();
   // What git leaves of a push that took, and of a branch made here.
   const ref = (name, there = true) => { const file = path.join(work, '.git', ...name.split('/')); if (!there) return fs.rmSync(file); fs.mkdirSync(path.dirname(file), { recursive: true }); return fs.writeFileSync(file, `${A}\n`); };
-  return { dir, run: command => chat.call(bash(command)).deny, sent: branch => ref(`refs/remotes/origin/${branch}`), pruned: branch => ref(`refs/remotes/origin/${branch}`, false), made: branch => ref(`refs/heads/${branch}`), work };
+  return { dir, run: command => chat.call(bash(command)).deny, other: () => { const next = open(); return { run: command => next.call(bash(command)).deny }; }, sent: branch => ref(`refs/remotes/origin/${branch}`), pruned: branch => ref(`refs/remotes/origin/${branch}`, false), made: branch => ref(`refs/heads/${branch}`), work };
 }
 test('red-first (#1807 row 211): an id or a branch that did not take never keeps a parked chat from the right one', t => {
   const MISTYPED = 'g0-1800-othr', RIGHT = 'g0-1800-other';
@@ -324,40 +325,83 @@ test('break list (#1807 row 211): a chat whose bind or push took, or cannot be t
     'the file git keeps its refs in cannot be read': [({ run, work }) => { run(PUSH('feat-c')); fs.mkdirSync(path.join(work, '.git', 'packed-refs')); }, PUSH('feat-a')],
     'git keeps its refs in its newer form': [({ run, work }) => { fs.mkdirSync(path.join(work, '.git', 'reftable')); run(PUSH('feat-c')); }, PUSH('feat-a')],
     'a long file of refs': [({ run, work }) => { fs.writeFileSync(path.join(work, '.git', 'packed-refs'), `${`${B} refs/tags/x\n`.repeat(25000)}${B} refs/heads/feat-c\n`); run(PUSH('feat-c')); }, PUSH('feat-a')],
+    'its push took from a clone that keeps its note of it': [({ run, sent }) => { run(PUSH('HEAD:feat-c')); sent('feat-c'); }, 'gh pr create --head feat-a --title x ' + G1_BODY],
     'pushed by address, which leaves no trace': [({ run }) => run('git push https://github.com/acme/app.git HEAD:feat-c'), PUSH('feat-a')],
     'a new pull request for a branch that is not here': [({ run }) => run(`gh pr create --head feat-c --title x ${G1_BODY}`), PUSH('feat-a')],
   };
+  // A branch one builder mistyped stays held against another chat: whether its push took cannot be told from there.
+  const first = builder(t);
+  first.run(PUSH('feat-typo'));
+  for (const command of [PUSH('feat-typo'), `gh pr create --head feat-typo --title x ${G1_BODY}`, PUSH('HEAD:feat-typo')]) if (!/already holds branch feat-typo/.test(String(first.other().run(command)))) wrong.push(`another builder's mistyped branch: ${command}`);
+  first.run(PUSH('feat-a'));
+  if (first.other().run(PUSH('feat-typo'))) wrong.push('it is held still once its builder went on with the right one');
   for (const [name, [before, command]] of Object.entries(BUILDERS)) { const world = builder(t); before(world); if (!world.run(typeof command === 'string' ? command : command(world))) wrong.push(name); }
   assert.deepEqual(wrong, []);
 });
 
-// #1807 row 219 (toolkit-gate-brief.cjs): a `Job:` line counts only where it is plain text, by the rule for typed merge lines.
-test('red-first and break list (#1807 row 219): a Job line inside a code block, set in as code or behind a comment is no job', () => {
+// #1807 row 219 (toolkit-gate-brief.cjs): a `Job:` line is passed over only where the page reader is sure that it is quoted. In a
+// brief the careful answer is to read it: nobody is asked, and a line passed over is a check not made (PR 2514 G2 M1).
+test('red-first and break list (#1807 row 219): a quoted Job line is no job, and the brief\'s own counts whatever stands in front of it', t => {
+  const Module = require('node:module');
   const { briefFields, givesJob } = require('../scripts/toolkit-gate-brief.cjs');
-  const job = text => briefFields(text.split(/\r?\n/)).job;
+  const read = text => briefFields(text.split(/\r?\n/)), job = text => read(text).job;
   const F = '```', QUOTED = {
     'plain: a template in a code block': `${F}\nJob: PR 5\n${F}`,
     'in a block of tildes with a language': '~~~text\nJob: PR 5\n~~~',
     'a block in a longer block': `${F}${F}md\n${F}\n${F}\nJob: PR 5\n${F}${F}`,
-    'behind a block with no sure end': `${F}\nold brief\n  ${F} end\nJob: PR 5`,
+    'behind a block closed with a word': `${F}\nold brief\n  ${F} end\nJob: PR 5\n${F}`,
     'a second block behind a closed one': `${F}\na\n${F}\nand\n${F}\nJob: PR 5\n${F}`,
     'a block under a bullet': `- ${F}\n  Job: PR 5\n  ${F}`,
     'set in by four blanks': 'The old one:\n\n    Job: PR 5',
     'set in by a tab': 'The old one:\n\n\tJob: PR 5',
     'in a comment': '<!--\nJob: PR 5\n-->',
-    'in a comment never closed': 'Build it. <!-- old:\nJob: PR 5',
+    'two of them': `${F}\nJob: PR 5\n${F}\n\n<!--\nJob: PR 6\n-->`,
   };
   for (const [name, text] of Object.entries(QUOTED)) {
-    assert.equal(job(text), null, name);
+    assert.deepEqual([job(text), read(text).jobQuoted], [null, true], name);
     assert.equal(givesJob(text), false, `${name}: gives no work`);
-    if (!/comment|no sure end/.test(name)) assert.equal(job(`${text}\n\nJob: PR 9`), 'PR 9', `${name}: the brief's own line behind it`);
-    assert.equal(job(`Job: PR 9\n${text}`), 'PR 9', `${name}: the brief's own line before it`);
+    for (const both of [`${text}\n\nJob: PR 9`, `Job: PR 9\n${text}`]) assert.deepEqual([job(both), read(both).jobQuoted], ['PR 9', undefined], `${name}: beside the brief's own line`);
   }
-  // Every form briefs and go-aheads are written in stays one.
-  for (const text of ['Job: PR 5', '- Job: PR 5', '**Job:** PR 5', '  * **Job:** PR 5', 'Gate: G1\r\nJob: PR 5\r\nFirst turn: READY', '<cross-session-message from="x">\nJob: PR 5\n</cross-session-message>', `Run ${F}x${F} first.\nJob: PR 5`, 'Job: PR 5\n<!-- note -->']) {
-    assert.equal(job(text), 'PR 5', text);
-    assert.equal(givesJob(text), true, text);
+  // A block that never ends takes the rest of the page with it, as GitHub draws it.
+  assert.equal(job(`${F}\nold brief\n  ${F} end\nJob: PR 5`), null);
+  const OWN = {
+    plain: 'Job: PR 5', bulleted: '- Job: PR 5', bold: '**Job:** PR 5', 'both, set in': '  * **Job:** PR 5', 'Windows line ends': 'Gate: G1\r\nJob: PR 5\r\nFirst turn: READY',
+    'in a message': '<cross-session-message from="x">\nJob: PR 5\n</cross-session-message>', 'in a relay': relay('Review.\nGate: G2\nJob: PR 5'),
+    'ticks in front': `Run ${F}x${F} first.\nJob: PR 5`, 'a comment named in ticks in front': 'Keep `<!-- x:y -->` as it is.\nGate: G2\nJob: PR 5', 'its start alone in ticks': 'Keep `<!--` as it is.\nJob: PR 5',
+    'a document type in ticks': 'It opens with `<!DOCTYPE html>`.\nJob: PR 5', 'a footnote\'s label in ticks': 'As `[^1]:` says.\nJob: PR 5', 'a comment that ends, in front': '<!-- note -->\nJob: PR 5', 'a comment behind it': 'Job: PR 5\n<!-- note -->',
+    'a closed block in front': `${F}\nx\n${F} end\n${F}\n\nJob: PR 5`, 'a block in a list, its end set in further': `- ${F}\n  x\n    ${F}\n\nJob: PR 5`, 'a note of the app in front': '<system-reminder>\nKeep `<!-- x -->`.\n</system-reminder>\n\nJob: PR 5',
+    'right below a quote': '> the owner said yes\nJob: PR 5', 'a comment opened in a line and never ended, which GitHub draws as text': 'Build it. <!-- old:\nJob: PR 5', 'a comment on a line of its own, never ended': '<!-- old\nJob: PR 5',
+    'a line cut by a lone return in front': 'one\rJob: PR 6\nJob: PR 5', 'a second one behind it': 'Job: PR 5\nJob: PR 6', 'nested deeper than the page reader goes': `${'> '.repeat(70)}x\n\nJob: PR 5`,
+  };
+  assert.deepEqual(Object.entries(OWN).filter(([, text]) => job(text) !== 'PR 5' || !givesJob(text)).map(([name, text]) => `${name}: ${job(text)}`), []);
+  // With no page reader every line is the brief's own, as before there was one.
+  const load = Module._load;
+  for (const fails of [() => { throw Object.assign(new Error('gone'), { code: 'MODULE_NOT_FOUND' }); }, () => ({}), () => ({ readPage() { throw new Error('x'); } }), () => ({ readPage: () => ({}) })]) {
+    t.mock.method(Module, '_load', function (request, ...others) { return request.endsWith('github-page.cjs') ? fails() : load.call(this, request, ...others); });
+    for (const text of [OWN.plain, OWN['a comment named in ticks in front'], QUOTED['in a comment']]) assert.equal(job(text), 'PR 5', text);
+    t.mock.restoreAll();
   }
+});
+
+// Nothing is passed over without a word where a check hangs on it: a chat whose brief has only quoted Job lines is told once that
+// its call was not checked against one, and a job on its record still decides.
+test('break list (#1807 row 219): a chat whose Job lines are all quoted is told so when its call is tied', t => {
+  const F = '```', TOLD = /each `Job:` line of this chat's brief stands in a code block or a comment, so this G\d call was not checked against one/;
+  const run = (gate, extra, call) => { const dir = scratch(t), home = path.join(dir, 'home'); fs.mkdirSync(home); const chat = session(t, { gate, extra, folder: checkout(dir), home }); return { first: chat.call(call), again: chat.call(call), home }; };
+  for (const [name, gate, extra, call] of [
+    ['a verdict', 'G2', `${F}\nJob: PR 1790 at ${A}\n${F}`, comment(B)], ['a push', 'G1', `<!--\nJob: PR new\n-->`, bash('git push origin feat-a')],
+    ['a bind', 'G0', `${F}\nJob: plan g0-1700-old\n${F}`, bash(BIND('g0-1790-plan'))], ['two of them', 'G2', `${F}\nJob: PR 1 at ${A}\nJob: PR 2 at ${A}\n${F}`, comment(B)],
+  ]) {
+    const { first, again } = run(gate, extra, call);
+    assert.deepEqual([first.deny, again.deny], [null, null], name);
+    assert.match(said(first.notes), TOLD, name);
+    assert.deepEqual(again.notes, [], `${name}: said once`);
+  }
+  const own = `Keep \`<!-- x -->\` as it is.\nJob: PR 1790 at ${A}`;
+  assert.match(String(run('G2', own, comment(B)).first.deny), /brief says `Job: PR 1790 at a{40}`, but this verdict is for head b{7}/, 'its own line behind a named comment is checked');
+  assert.match(String(run('G2', `${F}\nJob: PR 1790 at ${B}\n${F}\n${own}`, comment(B)).first.deny), /brief says `Job: PR 1790 at a{40}`/, 'and beside a quoted one');
+  assert.deepEqual(run('G2', own, comment(A)).first, { deny: null, notes: [] });
+  assert.deepEqual(run('G2', 'No job yet.', comment(A)).first, { deny: null, notes: [] }, 'a brief with no such line is told nothing');
 });
 
 test('a job has one chat; lost frees it for exactly one successor', t => {
