@@ -191,6 +191,11 @@ test('red-first (#1808 row 412): a turn too long to read back to its start is no
   const stop = fx.run(WAITED);
   assert.match(sectionOf(stop, 'Session results not acted on'), /could not be told from its log/);
   assert.equal(sectionOf(stop, READY), '');
+  const again = () => /could not be told from its log/.test(sectionOf(fx.run(WAITED), 'Session results not acted on'));
+  assert.equal(again(), false, 'not at every turn end');
+  fx.deps.nowMs += 15 * 60000;
+  assert.equal(again(), true, 'said again after 15 minutes');
+  fx.deps.nowMs -= 15 * 60000;
   rewrite(fx, long(turn(20, HANDED)), sent);
   assertSays(fx, { ready: UNREAD(150) }, 'the next look finds the start');
 });

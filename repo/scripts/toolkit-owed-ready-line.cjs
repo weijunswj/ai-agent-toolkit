@@ -334,7 +334,7 @@ const BACK_MS = 5000;
 // Where a chat stands now and its ready line: { stands, ready }, each null where there is none. One to be called ready whose turn
 // began before the part of its log that is read may have a message of that turn unread, so that turn's start is looked for first
 // (`backBy`, when that ends). Where it is not found the build waits and is not called ready: `untold` is the item that says
-// so, and the next look tries again (#1808 row 412).
+// so. Each look tries again, and says it again every 15 minutes, never at every turn end (#1808 row 412).
 function readyNow({ read, entry, launch, self, orders, nowMs, backBy, ...given }) {
   const judge = () => {
     const stands = read && NEXT_GATE[launch?.gate] ? whereStands(read, launch, { self, orders, nowMs }) : null;
@@ -343,7 +343,7 @@ function readyNow({ read, entry, launch, self, orders, nowMs, backBy, ...given }
   const first = judge();
   if (!first.ready?.items.length || !read.back || !orders.some(order => order.at < read.from)) return first;
   if (read.back(backBy)) return judge();
-  return { ...first, stands: { ...first.stands, waits: true }, untold: { key: `untold:${entry.session}:${entry.endedAt}`, section: 'result', session: entry.session, reportedAt: entry.endedAt, text: `${entry.title || '(no title)'}: session_id ${entry.session}, handed over, but whether it has read your messages could not be told from its log: read its chat, or wait for the next look` } };
+  return { ...first, stands: { ...first.stands, waits: true }, untold: { key: `untold:${entry.session}:${Math.floor(nowMs / UNREAD_MS.OTHER)}`, section: 'result', session: entry.session, reportedAt: entry.endedAt, text: `${entry.title || '(no title)'}: session_id ${entry.session}, handed over, but whether it has read your messages could not be told from its log: read its chat, or wait for the next look` } };
 }
 
 module.exports = Object.freeze({ BACK_MS, KEPT_HERE, NEW_HEAD, NEXT_GATE, assignmentId, commitsIn, firstClosing, launchPrs, messagePrs, noWork, plainPrs, readyNow, reports, returnIn, statedPrs, taskLine, taskOf, trainOf, whereStands });
