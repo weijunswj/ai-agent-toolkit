@@ -270,7 +270,9 @@ function fullHome(t) {
     'update.lock.recovery', 'update.lock.recovery.claim-0123456789abcdef', 'update.lock.displaced.01234567-89ab-cdef-0123-456789abcdef', '.staging-01234567-89ab-cdef-0123-456789abcdef/x',
     '.toolkit-staging-generation-01234567-89ab-cdef-0123-456789abcdef.json', '.current.backup-123-456/x',
     // The update records the bridge keeps beside its hub snapshot.
-    'remote-check.json', 'agent-rules-notices.json', 'hook-skips.json', 'update.readers/123-abc', 'update.lock', 'update.tree-moving']) {
+    'remote-check.json', 'agent-rules-notices.json', 'hook-skips.json', 'update.readers/123-abc', 'update.lock', 'update.tree-moving',
+    // One of them as a run that was cut off left it.
+    'remote-check.json.123.01234567-89ab-cdef-0123-456789abcdef.tmp']) {
     fs.mkdirSync(path.dirname(path.join(folder, file)), { recursive: true }); fs.writeFileSync(path.join(folder, file), 'x');
   }
   const installed = { 'claude-code': true, codex: false };
@@ -315,7 +317,7 @@ test('full removal: settings, helper files and skill copies go after the OK; the
   assert.match(full, /  - ~\/\.ai-agent-toolkit\/antigravity-refresh\n/);
   for (const name of ['remote-check.json', 'agent-rules-notices.json', 'hook-skips.json', 'update.readers', 'update.lock', 'update.lock.recovery', 'update.tree-moving', 'source', 'current', 'user-state',
     'update.lock.recovery.claim-0123456789abcdef', 'update.lock.displaced.01234567-89ab-cdef-0123-456789abcdef', '.staging-01234567-89ab-cdef-0123-456789abcdef',
-    '.toolkit-staging-generation-01234567-89ab-cdef-0123-456789abcdef.json', '.current.backup-123-456']) assert.ok(full.includes(`  - ~/.ai-agent-toolkit/${name}\n`), name);
+    '.toolkit-staging-generation-01234567-89ab-cdef-0123-456789abcdef.json', '.current.backup-123-456', 'remote-check.json.123.01234567-89ab-cdef-0123-456789abcdef.tmp']) assert.ok(full.includes(`  - ~/.ai-agent-toolkit/${name}\n`), name);
   assert.doesNotMatch(full, /The full lists/);
   // The plugin uninstall lines are the agent's own step, never on the owner's screen.
   assert.doesNotMatch(screen, /`claude plugin|codex plugin|--confirm|[a-f0-9]{64}/);

@@ -25,6 +25,8 @@ const { samePath } = require('./toolkit-canonical-path.cjs');
 const quotedPath = at => { try { return require('./toolkit-printed-path.cjs').quotedPath(at); } catch { return `"${at}"`; } };
 const { exitWhenWritten, runToEnd } = require('./toolkit-run-to-end.cjs');
 const { accountCopyBehind, claudeAccountPluginFolders, refreshReminder } = require('./toolkit-claude-account-copy.cjs');
+const { HUB, HubFolder } = require('./toolkit-hub-folder.cjs');
+const { RECORD, ToolkitRecordFile } = require('./toolkit-record-file.cjs');
 const { whileTreeMoves } = require('./toolkit-update-marker.cjs');
 const { CREDENTIAL_HELPERS, plainGit, signInFailed } = require('./toolkit-git-words.cjs');
 const { updateNotice } = require('./toolkit-update-notice.cjs');
@@ -47,12 +49,9 @@ const SKILL_NAME_PATTERN = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const UPDATE_REPORT_ROOT = path.join('ai-agent-toolkit', 'update-reports');
 const DEFAULT_UPDATE_REPORT_RETENTION_DAYS = 7;
 const DEFAULT_UPDATE_REPORT_MAX_FILES = 200;
-// The full bridge suite: the shared file, its per-host files (Codex, Claude Code) and the files split out of it by area.
-const FULL_VALIDATION_TESTS = Object.freeze(['toolkit-local-bridge.test.cjs', 'toolkit-local-bridge-codex.test.cjs', 'toolkit-local-bridge-claude.test.cjs', 'toolkit-local-bridge-repo-update.test.cjs', 'toolkit-local-bridge-hook-update.test.cjs']
-  .map((name) => path.join('repo', 'tests', name)));
 const HOOK_LIGHT_VALIDATION_TEST = path.join('repo', 'tests', 'toolkit-local-bridge-hook-light.test.cjs');
-const VALIDATE_TOOLKIT_TIMEOUT_MS = 120000;
-const HOOK_LIGHT_VALIDATION_TIMEOUT_MS = 30000;
+// For each of the two checks. On a computer at full load they took 6 s and 1 s, and the first 42 s from a cold disk.
+const VALIDATION_TIMEOUT_MS = 120000;
 const INSTALL_CHECK_TIMEOUT_MS = 60000;
 const DELEGATED_SYNC_TIMEOUT_MS = 120000;
 const FETCH_TIMEOUT_MS = 120000;
@@ -523,48 +522,29 @@ function applyRepoUpdateStatus(state, status, details = {}) {
   return next;
 }
 
-function buildValidationSuite({ hookMode = false } = {}) {
-  return [
-    {
-      kind: 'files',
-      label: 'node repo/scripts/validate-toolkit.cjs',
-      args: [path.join('repo', 'scripts', 'validate-toolkit.cjs')],
-      timeout: VALIDATE_TOOLKIT_TIMEOUT_MS
-    },
-    hookMode
-      ? {
-          kind: 'tests',
-          label: 'node --test repo/tests/toolkit-local-bridge-hook-light.test.cjs',
-          args: ['--test', HOOK_LIGHT_VALIDATION_TEST],
-          timeout: HOOK_LIGHT_VALIDATION_TIMEOUT_MS
-        }
-      : {
-          kind: 'tests',
-          label: 'node --test repo/tests/toolkit-local-bridge.test.cjs repo/tests/toolkit-local-bridge-codex.test.cjs repo/tests/toolkit-local-bridge-claude.test.cjs repo/tests/toolkit-local-bridge-repo-update.test.cjs repo/tests/toolkit-local-bridge-hook-update.test.cjs',
-          args: ['--test', ...FULL_VALIDATION_TESTS],
-          timeout: VALIDATE_TOOLKIT_TIMEOUT_MS
-        }
-  ];
-}
+// The checks of a moved checkout, the same for a session start and an update by hand. CI runs the full tests.
+const VALIDATION_SUITE = Object.freeze([
+  { kind: 'files', label: 'node repo/scripts/validate-toolkit.cjs', args: [path.join('repo', 'scripts', 'validate-toolkit.cjs')] },
+  { kind: 'tests', label: 'node --test repo/tests/toolkit-local-bridge-hook-light.test.cjs', args: ['--test', HOOK_LIGHT_VALIDATION_TEST] }
+]);
 
-function getRepoValidationLabels(options = {}) {
-  return buildValidationSuite(options).map((entry) => entry.label);
+function getRepoValidationLabels() {
+  return VALIDATION_SUITE.map((entry) => entry.label);
 }
 
 // A check stopped at its limit ran out of time, unless it had already printed a failure by then.
 const FAILURE_LINE = /^\s*(?:not ok\b|\u2716|FAIL:)/m;
 const printedFailure = ({ stdout, stderr }) => FAILURE_LINE.test(stripVTControlCharacters(`${stdout}\n${stderr}`));
-function runRepoValidation(repoPath, options = {}) {
-  const validations = buildValidationSuite(options);
+function runRepoValidation(repoPath) {
   const commands = [];
-  for (const validation of validations) {
+  for (const validation of VALIDATION_SUITE) {
     commands.push(validation.label);
     const result = runCommand(process.execPath, validation.args, {
       cwd: repoPath,
-      timeout: validation.timeout
+      timeout: VALIDATION_TIMEOUT_MS
     });
     if (result.outOfTime && !printedFailure(result)) {
-      const message = `${validation.label} ran out of time after ${validation.timeout / 1000} seconds (ETIMEDOUT)`;
+      const message = `${validation.label} ran out of time after ${VALIDATION_TIMEOUT_MS / 1000} seconds (ETIMEDOUT)`;
       throw repoUpdateError('validation-out-of-time', message, { error: message, validationStatus: 'out of time', validationCommand: validation.label });
     }
     if (!result.ok) {
@@ -619,8 +599,19 @@ const REMOTE_CHECK_INTERVAL_MS = 10 * 60 * 1000;
 const REMOTE_CHECK_FILE = 'remote-check.json';
 const CURRENT_STATUSES = new Set(['updated', 'up-to-date']);
 
-function remoteCheckFile(args) {
-  return path.join(controlRootOf(args), REMOTE_CHECK_FILE);
+// A small record beside the hub. It is replaced in one step, so a run that is cut off leaves the last one whole.
+const recordFile = (file) => new ToolkitRecordFile(file, { understand: (value) => (plainObject(value) ? value : null) });
+const remoteCheck = (args) => recordFile(path.join(controlRootOf(args), REMOTE_CHECK_FILE));
+
+// The last look at the remote, or null. One that does not read counts as none: this start then looks again.
+function lastRemoteCheck(args) {
+  const last = remoteCheck(args).read();
+  if (last.state === RECORD.OK) return last.value;
+  if (last.state === RECORD.NONE) return null;
+  console.log('Toolkit: the record of the last update check could not be read, as when a session start is cut off, so this start checks for updates in full.');
+  // It holds nothing to keep, and gone it is told once. One that only cannot be read now stays.
+  if (last.state === RECORD.DAMAGED) try { remoteCheck(args).save(null); } catch { /* this start's own check replaces it */ }
+  return null;
 }
 
 // The open problems as the app whose session start runs knows them; a manual or repo run is no app.
@@ -638,7 +629,7 @@ function checkoutAlreadyCurrent(args, state, { now = Date.now() } = {}) {
   if (openProblems(state, args).anyUpdate()) return false;
   const repoPath = path.resolve(state.repo_path);
   const branch = state.repo_branch || DEFAULT_REPO_BRANCH;
-  const last = readJsonIfExists(remoteCheckFile(args));
+  const last = lastRemoteCheck(args);
   const recordMatches = last && last.repo_path === repoPath && last.branch === branch && last.commit === state.last_repo_update_to_commit;
   if (recordMatches && now - Date.parse(last.checked_at) >= 0 && now - Date.parse(last.checked_at) < REMOTE_CHECK_INTERVAL_MS) return true;
   // An app that cannot start Git gets its report from the full path, like any other failure of the update.
@@ -649,7 +640,7 @@ function checkoutAlreadyCurrent(args, state, { now = Date.now() } = {}) {
   const remote = gitCommand(repoPath, ['ls-remote', '--exit-code', 'origin', `refs/heads/${branch}`], { timeout: 20000 });
   const remoteHead = remote.ok ? remote.stdout.trim().split(/\s+/)[0] : '';
   if (remoteHead !== head) return false;
-  try { writeJson(remoteCheckFile(args), { schema_version: 1, repo_path: repoPath, branch, commit: head, checked_at: new Date(now).toISOString() }); }
+  try { remoteCheck(args).save({ schema_version: 1, repo_path: repoPath, branch, commit: head, checked_at: new Date(now).toISOString() }); }
   catch { /* the next start checks the remote again */ }
   return true;
 }
@@ -758,7 +749,7 @@ function validateAndUpdateRepo(state, args = {}) {
   const changedFiles = changedFilesBetween(repoPath, fromCommit, toCommit);
   let validation = null;
   try {
-    validation = runRepoValidation(repoPath, { hookMode: args.hook === true });
+    validation = runRepoValidation(repoPath);
   } catch (error) {
     throw repoUpdateError(error.repoUpdateStatus || 'validation-failed', error.message, {
       fromCommit,
@@ -1560,7 +1551,7 @@ class AgentRulesNoticeLedger {
     const lastOf = (value) => String(typeof value === 'string' ? value : value?.last || value?.since || '');
     const kept = Object.entries(shown).sort((left, right) => lastOf(right[1]).localeCompare(lastOf(left[1])))
       .slice(0, AgentRulesNoticeLedger.LIMIT);
-    try { if (this.#file) writeJson(this.#file, { schema_version: 2, shown: Object.fromEntries(kept) }); }
+    try { if (this.#file) recordFile(this.#file).save({ schema_version: 2, shown: Object.fromEntries(kept) }); }
     catch { /* the count is best effort; the notice itself still shows */ }
     return entry;
   }
@@ -2367,7 +2358,7 @@ function renameSyncWithRetry(sourcePath, targetPath, options = {}) {
 function replaceDirectoryAtomically(sourceDir, targetDir, options = {}) {
   const parent = path.dirname(targetDir);
   fs.mkdirSync(parent, { recursive: true });
-  const backup = path.join(parent, `.${path.basename(targetDir)}.backup-${process.pid}-${Date.now()}`);
+  const backup = new HubFolder(targetDir).setAsidePath();
   if (fs.existsSync(backup)) fs.rmSync(backup, { recursive: true, force: true });
   if (fs.existsSync(targetDir)) renameSyncWithRetry(targetDir, backup, options);
   try {
@@ -2712,7 +2703,7 @@ function refreshCodexNativePluginCacheFromRepo({ args, state, repoPath, validate
   const setupScript = path.join(resolvedRepoPath, 'repo', 'scripts', 'setup-codex-toolkit-plugin.cjs');
   if (validateRepo) {
     try {
-      runRepoValidation(resolvedRepoPath, { hookMode: true });
+      runRepoValidation(resolvedRepoPath);
     } catch (error) {
       if (error.repoUpdateStatus === 'validation-out-of-time') return refreshOutOfTime(before, error.message, setupScript);
       return {
@@ -3179,7 +3170,7 @@ class RetiredUserState {
 // One bridge invocation: isolated project commands, hook no-ops, audit, the
 // repository auto-update path, active no-target bookkeeping and the locked target sync.
 class LocalBridgeRun {
-  #argv; #testHooks; #args = null; #hubPath = null; #codexGlobalRules = null; #installCheck; #checkoutCurrent = false; #withoutGit = false;
+  #argv; #testHooks; #args = null; #hubPath = null; #codexGlobalRules = null; #installCheck; #checkoutCurrent = false; #withoutGit = false; #mended = '';
   constructor(argv, testHooks = {}) { this.#argv = argv; this.#testHooks = testHooks; }
 
   // The project-local Antigravity skill copy never touches hub state.
@@ -3286,6 +3277,62 @@ class LocalBridgeRun {
     }
   }
 
+  // A run that was cut off while it replaced the hub folder left none, or half a one: every reader then takes this
+  // computer for one Toolkit was never set up on, and it gets no more updates. So before anything reads the hub, a run
+  // that writes puts the last whole folder back. With none left it makes a new record for the managed checkout in
+  // its standard place. Returns a result only when the run ends here.
+  #mendHub(args) {
+    if (!args.write || args.reconcileStaging) return null;
+    const hub = new HubFolder(assertSafeWritePath(args.hub || defaultHubPath(), 'hub path'), { rename: renameSyncWithRetry });
+    const stands = hub.stands();
+    if (stands === HUB.WHOLE || (stands === HUB.MISSING && !hub.newestSetAside() && !hub.managedCheckout())) return null;
+    const copy = this.#sessionCopy(args);
+    if (copy && !copy.account && !this.#isInstalledCopy(copy.root, hub.recordedCheckout())) return null;
+    const lock = acquireLock(controlRootOf(args), args);
+    if (!lock.acquired) {
+      console.log(`Toolkit local bridge: ${sanitizeOutputMessage(lock.skipReason)}; skipping sync.`);
+      return { status: 0, audit: null };
+    }
+    try {
+      // Another run can have replaced or mended it before this one got the lock.
+      if (hub.stands() !== HUB.WHOLE) this.#mended = this.#mendLocked(args, hub, copy?.account);
+      return null;
+    } finally {
+      releaseLock(lock);
+    }
+  }
+
+  // What was done, in one line for the reader.
+  #mendLocked(args, hub, accountCopy) {
+    const whole = hub.newestSetAside();
+    if (whole) {
+      hub.putBack(whole);
+      return "Toolkit: Toolkit's update record was missing or damaged, as when a session start is cut off. The last whole copy was put back, and this run goes on from it.";
+    }
+    // Setup names the checkout itself and writes the new record.
+    if (args.repoPath) { hub.setDamagedAside(); return ''; }
+    const checkout = hub.managedCheckout();
+    if (!checkout) throw new Error("Toolkit's update record is damaged, no whole copy of it is left, and no Toolkit folder is in its usual place, so nothing is updated. Say `setup toolkit`");
+    // The checkout's own script makes the record, with its own version: the account copy can be a newer one.
+    if (accountCopy) return '';
+    hub.setDamagedAside();
+    const state = applyRequestedState(null, { ...args, repoPath: checkout, enableAutoSync: true });
+    writeHubSnapshot({ hubPath: path.resolve(args.hub || defaultHubPath()), args, ...deriveSnapshotGeneration({ args, state, prepareForWrite: true }) }, this.#testHooks);
+    return `Toolkit: Toolkit's update record was missing or damaged, and no whole copy of it was left. A new one was made for the Toolkit folder ${slash(checkout)}, so updates go on. Your Toolkit settings are back at their defaults: say \`setup toolkit\` to choose them again.`;
+  }
+
+  // The Toolkit copy a Claude Code session start runs, and whether it is the claude.ai account's. Null for any other run.
+  #sessionCopy(args) {
+    if (!args.hook || args.syncSource !== 'claude-plugin') return null;
+    const root = runtimeClaudePluginRoot();
+    return { root, get account() { return isClaudeAccountCopy(root); } };
+  }
+
+  // Whether that copy is the installed one, and that is `checkout` (or none is known).
+  #isInstalledCopy(root, checkout) {
+    return (!checkout || samePath(root, checkout)) && (this.#handedOff() || new ClaudePluginRegistry().isRunningCopy(root));
+  }
+
   // A Claude Code session started from a Toolkit copy that is not the installed plugin (a
   // test candidate loaded with --plugin-dir, or an account-synced copy) does no session-start
   // maintenance with its own code and records nothing: the update state and the managed checkout
@@ -3294,19 +3341,19 @@ class LocalBridgeRun {
   // account copy hands the session start to that checkout's own script, so the checkout, global
   // rules and helpers stay current on a PC that only uses the app.
   #uninstalledClaudeCopy(args) {
-    if (!args.hook || args.syncSource !== 'claude-plugin') return false;
-    const root = runtimeClaudePluginRoot();
-    const managedCheckout = normalizedState(readJsonIfExists(path.join(args.hub || defaultHubPath(), 'state.json'))).repo_path;
-    if (managedCheckout && samePath(root, managedCheckout)
-      && (this.#handedOff() || new ClaudePluginRegistry().isRunningCopy(root))) return false;
+    const copy = this.#sessionCopy(args);
+    if (!copy) return false;
+    const { root } = copy;
+    const managedCheckout = new HubFolder(args.hub || defaultHubPath()).recordedCheckout();
+    if (managedCheckout && this.#isInstalledCopy(root, managedCheckout)) return false;
     const newer = newerWorkspaceToolkit(root);
     // A cloud session always runs a synced copy and has no checkout to maintain; it hears about
     // its copy only when the copy is older than a Toolkit repository it works in.
     if (process.env.CLAUDE_CODE_REMOTE === 'true' && !newer) return true;
-    const handOff = isClaudeAccountCopy(root) && managedCheckout
+    const handOff = copy.account && managedCheckout
       ? handOffToCheckout(args, root, managedCheckout)
       : { lines: [`Toolkit: this session runs an uninstalled Toolkit copy (${slash(root)}); session-start maintenance is skipped and nothing is recorded.`] };
-    const lines = handOff.lines;
+    const lines = [this.#mended, ...handOff.lines].filter(Boolean);
     if (newer) lines.push(`Toolkit: this copy is ${BRIDGE_VERSION}, older than the ${newer.version} in the Toolkit repository at ${slash(newer.root)}, so safety hooks added since then do not run in this session. Ask the owner to refresh the account's Toolkit plugin copy.`);
     const appCopy = claudeAppCopyStatus(root, managedCheckout);
     if (appCopy.context) lines.push(appCopy.context);
@@ -3332,7 +3379,10 @@ class LocalBridgeRun {
     const isolated = this.#isolatedProjectCommand(args);
     if (isolated) return isolated;
     if (args.hook) RetiredUserState.atSessionStart();
+    const ended = this.#mendHub(args);
+    if (ended) return ended;
     if (this.#uninstalledClaudeCopy(args)) return { status: 0, audit: null };
+    if (this.#mended) say.log(this.#mended);
     assertReconciliationCommandArgs(args);
     const hubPath = this.#hubPath = assertSafeWritePath(args.hub || defaultHubPath(), 'hub path');
     const existingState = normalizedState(readJsonIfExists(path.join(hubPath, 'state.json')));
@@ -3400,11 +3450,11 @@ function hookSkipFile(argv) {
 
 function recordHookSkip(argv, now = timestamp()) {
   try {
-    const file = hookSkipFile(argv);
-    const previous = readJsonIfExists(file);
+    const file = recordFile(hookSkipFile(argv));
+    const previous = file.read().value;
     const count = Number.isSafeInteger(previous?.count) && previous.count > 0 ? previous.count + 1 : 1;
     const since = count > 1 && typeof previous.since === 'string' ? previous.since : now;
-    writeJson(file, { schema_version: 1, count, since });
+    file.save({ schema_version: 1, count, since });
     return { count, since };
   } catch { return { count: 1, since: now }; }
 }

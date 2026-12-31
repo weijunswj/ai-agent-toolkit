@@ -71,4 +71,4 @@ function main(deps = {}) {
 
 if (require.main === module) process.exitCode = main();
 
-module.exports = { main, runningMs };
+module.exports = { TIME_MS, main, runningMs };

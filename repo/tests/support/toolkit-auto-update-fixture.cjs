@@ -87,11 +87,8 @@ function staleManagedCheckout(root) {
   fs.writeFileSync(path.join(seed, 'repo', 'scripts', 'validate-toolkit.cjs'),
     "'use strict';\nif (process.env.TOOLKIT_TEST_VALIDATION_LOG) require('node:fs').appendFileSync(process.env.TOOLKIT_TEST_VALIDATION_LOG, 'validated\\n');\n");
   fs.mkdirSync(path.join(seed, 'repo', 'tests'), { recursive: true });
-  // The hook runs the light test; a manual update runs the full bridge tests.
-  for (const name of ['hook-light', '', '-codex', '-claude']) {
-    fs.writeFileSync(path.join(seed, 'repo', 'tests', `toolkit-local-bridge${name && `-${name}`.replace('--', '-')}.test.cjs`),
-      `'use strict';\nrequire('node:test')('fixture bridge validation${name}', () => {});\n`);
-  }
+  fs.writeFileSync(path.join(seed, 'repo', 'tests', 'toolkit-local-bridge-hook-light.test.cjs'),
+    "'use strict';\nrequire('node:test')('fixture bridge validation', () => {});\n");
   git(seed, ['add', '.']);
   git(seed, ['commit', '-m', 'runnable fixture']);
   git(seed, ['remote', 'add', 'origin', origin]);

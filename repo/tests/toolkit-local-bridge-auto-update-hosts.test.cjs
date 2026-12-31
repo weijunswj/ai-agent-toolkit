@@ -11,7 +11,7 @@ const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const test = require('node:test');
 const {
-  repoRoot, NOTICE, tmpRoot, readJson, git, env, installToolkit, staleManagedCheckout, recordCheckout, accountCopy, hook, writeJson,
+  repoRoot, NOTICE, tmpRoot, readJson, git, env, installToolkit, sharedManagedCheckout, staleManagedCheckout, recordCheckout, accountCopy, hook, writeJson,
 } = require('./support/toolkit-auto-update-fixture.cjs');
 
 test('the Claude app account copy hands the session start to the stale managed checkout, which fast-forwards', (t) => {
@@ -106,6 +106,40 @@ test('a plain-chat controller check reports a stale checkout, and the command it
   assert.match(result.stdout, NOTICE);
   const after = controllerCheck(options, { readHubState: () => readJson(path.join(hub, 'state.json')) });
   assert.equal(after.checks.find((check) => check.name === 'toolkit').state, 'ok');
+});
+
+// The real bridge process both times. A module loaded before it writes down each check it starts, with its limit.
+const LOGGED_CHECKS = `'use strict';
+const children = require('node:child_process');
+const { spawnSync } = children;
+children.spawnSync = (program, args, options) => {
+  if (Array.isArray(args) && (args[0] === '--test' || /validate-toolkit\\.cjs$/.test(args[0]))) {
+    require('node:fs').appendFileSync(process.env.TEST_CHECKS_LOG, JSON.stringify([...args, options.timeout]) + '\\n');
+  }
+  return spawnSync(program, args, options);
+};
+`;
+test('an update by hand runs the same checks as a session start, with the same limits', (t) => {
+  const root = tmpRoot(t);
+  const { managed, origin, upstream, reset } = sharedManagedCheckout(t);
+  installToolkit(root, managed);
+  const hub = recordCheckout(root, managed, origin);
+  const bridge = path.join(managed, 'repo', 'scripts', 'toolkit-local-bridge.cjs');
+  const preload = path.join(root, 'logged-checks.cjs');
+  fs.writeFileSync(preload, LOGGED_CHECKS);
+  const checks = (args, name) => {
+    reset();
+    const log = path.join(root, `${name}.log`);
+    const run = spawnSync(process.execPath, ['--require', preload, bridge, '--hub', hub, '--write', ...args], { cwd: root, encoding: 'utf8', timeout: 300000,
+      env: env(root, { CLAUDE_PLUGIN_ROOT: managed, TEST_CHECKS_LOG: log }) });
+    return { run, seen: fs.readFileSync(log, 'utf8').trim().split('\n') };
+  };
+  const start = checks(['--hook', '--sync-enabled', '--sync-source', 'claude-plugin'], 'start');
+  const byHand = checks(['--repo-update-now'], 'by-hand');
+  assert.equal(start.seen.length, 2, start.seen.join('\n'));
+  assert.deepEqual(byHand.seen, start.seen);
+  for (const { run } of [start, byHand]) assert.equal(run.status, 0, run.stdout + run.stderr);
+  assert.equal(git(managed, ['rev-parse', 'HEAD']), upstream);
 });
 
 test('a cloud session says nothing about its synced copy unless a Toolkit repository it works in is newer', (t) => {

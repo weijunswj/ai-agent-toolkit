@@ -338,6 +338,7 @@
     "repo/scripts/toolkit-hook-graph-forms.cjs",
     "repo/scripts/toolkit-hook-graph.cjs",
     "repo/scripts/toolkit-host-launch.cjs",
+    "repo/scripts/toolkit-hub-folder.cjs",
     "repo/scripts/toolkit-install-health.cjs",
     "repo/scripts/toolkit-installed-files.cjs",
     "repo/scripts/toolkit-issue-closure.cjs",

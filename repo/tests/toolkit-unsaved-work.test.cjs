@@ -44,6 +44,19 @@ function run(fx, input, { later = 0, ...deps } = {}) {
 }
 const noteOf = ({ answer }) => answer?.hookSpecificOutput?.additionalContext ?? null;
 
+// The host contract said 7 seconds after a tool while the hook stopped at 5.
+test('the host contract names the hook\'s own limits and the ones in hooks.json', () => {
+  const read = file => fs.readFileSync(path.join(__dirname, '..', '..', file), 'utf8');
+  const contract = read('repo/docs/HOST-CONTRACT.md');
+  const own = event => hook.TIME_MS[event] / 1000;
+  for (const host of ['.claude-plugin', '.codex-plugin']) {
+    const wired = event => JSON.parse(read(`${host}/hooks/hooks.json`)).hooks[event].flatMap(group => group.hooks).find(({ command }) => command.includes(path.basename(HOOK))).timeout;
+    assert.ok(contract.includes(`| Timeout | ${wired('Stop')} seconds in \`hooks.json\`;`), host);
+    assert.ok(contract.includes(`ends by ${own('Stop')} seconds after the process started, and after a tool by ${own('PostToolUse')} of its ${wired('PostToolUse')} |`), host);
+  }
+  assert.ok(contract.includes(`the hook's ${own('PostToolUse')} seconds after a tool call and ${own('Stop')} at turn end`));
+});
+
 test('commits no remote has and files git does not ignore count, with the age of the oldest', t => {
   const fx = builderFolder(t);
   const counts = options => { const { read, commits, files, minutes } = look(fx, options); return { read, commits, files, minutes }; };
