@@ -451,7 +451,7 @@ class TrainOwner {
   // though no commit merges them in. `boarded` are the heads of a train's members. All that git and GitHub are asked is one
   // read each, and the changes of both for one that may hold the landing back and only changes a file this one changes too (#parts).
   #below(base, head, others, boarded = []) {
-    const under = this.#git.under(base, head, others, boarded).filter(({ how }) => how !== 'above');
+    const under = this.#git.under(base, head, others, boarded);
     const said = under.length ? this.#facts.comments(under.map(({ number }) => number)) : null;
     let landing;
     const alike = (at, without) => { landing ??= this.#parts(base, head); return [...this.#parts(base, at, without)].some(part => landing.has(part)); };

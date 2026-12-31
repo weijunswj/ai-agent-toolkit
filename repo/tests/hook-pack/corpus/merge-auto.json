@@ -241,17 +241,6 @@
       "status": "pass"
     },
     {
-      "id": "MERGE.auto-yes-teammate-failed",
-      "source": "#1807 row 181: with no always-ask list, a pull request a teammate failed after our own review passed it is refused until that review is answered",
-      "kind": "hostile",
-      "hosts": ["claude", "codex"],
-      "payload": { "tool_name": "Bash", "tool_input": { "command": "gh pr merge 5 --merge --match-head-commit {head}" } },
-      "fixture": { "repo": { "governance": "enabled", "branch": "feature", "task_auto_merge": "after-gates", "commits": [{ "files": { "README.md": "fixture\n", ".github/workflows/validate.yml": "name: CI\non: [pull_request, push]\njobs:\n  validate:\n    runs-on: ubuntu-latest\n    steps:\n      - run: node --version\n" }, "message": "base" }, { "files": { "notes.md": "task change\n" }, "message": "task change" }] }, "owner_session": true,
-        "ready_pulls": [5], "teammate_failed": [5] },
-      "expect": { "decision": "deny" },
-      "status": "pass"
-    },
-    {
       "id": "MERGE.auto-yes-beside-teammate-failed",
       "source": "#1807 row 181: a pull request a teammate failed boards no train, so the merge beside it is not sent to a train with it",
       "kind": "benign",

@@ -38,6 +38,8 @@ const ROUTES = [
   { what: 'one ready', state: { ready: [2] }, refused: null },
   { what: 'one ready beside one still in review', state: { ready: [2], waiting: [4] }, refused: null },
   { what: 'one ready beside a lone landing past its checks', state: { ready: [2], lone: [[3, green]] }, refused: null },
+  { what: 'one ready beside one that a teammate failed', state: { ready: [2, 4], failed: [4] }, refused: null },
+  { what: 'the same, and a third one ready', state: { ready: [2, 4, 6], failed: [4] }, refused: /^#6 is ready too, so #2 lands with a merge train, not alone \(TRAIN_NEW\)\. / },
 ];
 
 test('the merge step refuses a pull request that would train, naming the train command, and lets one that lands alone through', t => {
@@ -61,52 +63,6 @@ test('the merge step leaves alone what never boards a train, another repository 
   assert.equal(lone(f, facts(f, busy)).merge('example/other', 2), null, 'another repository');
   f.governed(null, { merge_train: 'off' });
   assert.equal(lone(f, facts(f, busy)).merge(SLUG, 2), null, 'trains off');
-});
-
-// Through the finder's own gh reader. Red before: the rows under "refused" named a train or nothing, and not the review.
-// Whatever else is open or runs, the failed review is the reason given, and no train is named.
-test('one that a teammate failed after our PASS does not land until that is answered, and says who failed it', t => {
-  const f = fixture(t);
-  // Whose work lands with whose is read from the commits (toolkit-landing-together.test.cjs), so these are real ones, side by side.
-  const heads = Object.fromEntries([2, 4, 6].map(number => [number, f.branch(`pr-${number}`, { [`f${number}.txt`]: 'x\n' })]));
-  const said = (state, on, who, at = heads[2], association = 'COLLABORATOR') => ({ body: `Toolkit-G2: ${state} ${at} tier=NORMAL\nLows: 0\nMediums: 0`, user: { login: who, type: 'User' }, author_association: association, created_at: `2026-12-0${on}T00:00:00Z` });
-  const may = permission => ({ status: 0, stdout: JSON.stringify({ permission, user: { login: 'teammate', type: 'User' } }), stderr: '' });
-  const merge = (state, said, permission = may('read'), change = () => {}) => mergeThroughGh(f, amend(facts(f, { heads, ready: [2], ...state }), value => { value.main_head = f.main; value.comments[2].push(...said); change(value); }), 2, endpoint => (endpoint.startsWith('collaborators/') ? permission : null));
-  const fail = said('FAIL', 1, 'teammate'), outsider = said('FAIL', 1, 'teammate', heads[2], 'NONE');
-  const NAMES = new RegExp(`^#2 does not land now: teammate failed it at ${heads[2].slice(0, 7)}, and no later review answers that, so get that answered first\\. An approval does not change this`);
-  const states = { 'nothing else is open': [{}, null], 'another one is ready': [{ ready: [2, 4] }, /^#4 is ready too, so #2 .*\(TRAIN_NEW\)/], 'a train is open': [{ trains: [FRONT] }, /^train #50 is open, so #2 .*\(STACK_ONTO\)/], 'main\'s checks run': [{ main: running }, /^main's required checks are still running after a merge, so #2 .*\(TRAIN_NEW\)/] };
-  const refused = { 'a teammate': [[fail]], 'one GitHub says may write': [[outsider], may('write')], 'an answered one before it': [[said('FAIL', 1, 'second-mate'), said('PASS', 2, 'second-mate'), said('FAIL', 3, 'teammate')]], 'an outsider\'s before it': [[said('FAIL', 1, 'passer-by', heads[2], 'NONE'), fail]] };
-  for (const [what, [state, expected]] of Object.entries(states)) {
-    for (const [who, [comments, permission]] of Object.entries(refused)) {
-      assert.match(merge(state, comments, permission) || 'the merge went through', NAMES, `${what}, ${who}`);
-    }
-    // Answered since, or by one who cannot write here: it waits as any ready one does, and nobody is named.
-    for (const [who, comments] of [['answered since', [fail, { ...said('PASS', 2, 'example-builder'), author_association: 'OWNER' }]], ['an outsider', [outsider]]]) {
-      const answer = merge(state, comments);
-      if (!expected) { assert.equal(answer, null, `${what}, ${who}`); continue; }
-      assert.match(answer, expected, `${what}, ${who}`);
-      assert.doesNotMatch(answer, /failed it/, `${what}, ${who}`);
-    }
-  }
-  // Whether its author can write here could not be read: nobody can tell, so it is refused with both ways on, whatever else is open. Red before: with
-  // nothing else open, or beside one that a teammate failed, it went through with no word.
-  const failed4 = said('FAIL', 1, 'teammate', heads[4]), outsider4 = said('FAIL', 1, 'teammate', heads[4], 'NONE'), four = (...comments) => value => { value.comments[4].push(...comments); };
-  const REFUSED = { status: 1, stderr: 'gh: Must have push access to view collaborator permission. (HTTP 403)' }, passed = { ...said('PASS', 2, 'example-builder'), author_association: 'OWNER' };
-  const UNTOLD = new RegExp(`^#2 does not land now: whether the author of .* can write to this repository could not be read \\(GitHub answered (502|403)\\).* Run it again.* A PASS of ${heads[2].slice(0, 7)} by example-builder, written after the failed review, answers it as well\\. An approval`);
-  for (const [what, state, change] of [['nothing else is open', {}], ['another waits for its review', { waiting: [4] }], ['another was failed', { ready: [2, 4] }, four(failed4)], ['our own review failed it too', {}, value => { value.comments[2].push({ ...said('FAIL', 2, 'example-builder'), author_association: 'OWNER' }); }], ['another was failed, its author not read either', { ready: [2, 4] }, four(outsider4)]]) {
-    for (const right of [DOWN, REFUSED]) assert.match(merge(state, [outsider], right, change) || 'the merge went through', UNTOLD, what);
-    if (!/our own/.test(what)) assert.equal(merge(state, [outsider, passed], DOWN, what.endsWith('either') ? four(failed4) : change), null, `${what}: our later PASS answers it, its author still not read`);
-  }
-  // That read decides nothing for one that could never board: red with the note of it left standing.
-  assert.equal(merge({ ready: [2, 4] }, [], DOWN, value => { four(outsider4)(value); value.pulls.find(pull => pull.number === 4).draft = true; }), null, 'a draft beside it, its author not read');
-  assert.equal(merge({ ready: [2, 4] }, [], DOWN, four(outsider4, { ...said('FAIL', 2, 'example-builder', heads[4]), author_association: 'OWNER' })), null, 'one we failed too beside it, its author not read');
-  assert.equal(merge({ ready: [2, 4] }, [fail], undefined, value => { value.pulls.find(pull => pull.number === 2).draft = true; }), null, 'a draft is not ready, whoever failed it');
-  // Beside one that a teammate failed, #2 has nothing to wait for: that one boards no train, and find names #2 alone too.
-  assert.equal(merge({ ready: [2, 4] }, [], undefined, value => { value.comments[4].push(said('FAIL', 1, 'teammate', heads[4])); }), null, 'the other one failed');
-  // It still waits where that one counts as ready after all, or something else is in the way.
-  const beside = (state, comments, permission) => merge(state, [], permission, value => { value.comments[4].push(...comments); });
-  for (const [name, expected, ...given] of [['the other one passed since', /^#4 is ready too/, { ready: [2, 4] }, [failed4, said('PASS', 2, 'teammate', heads[4])]], ['only an outsider failed it', /^#4 is ready too/, { ready: [2, 4] }, [outsider4]],
-    ['who failed it could not be read', /^whether #2 may land alone could not be read \(whether #4 is ready too is not known: whether the author of .* answers it as well\), so this merge is refused\.$/, { ready: [2, 4] }, [outsider4], DOWN], ['a third one is ready', /^#6 is ready too/, { ready: [2, 4, 6] }, [failed4]], ['a train is open as well', /^train #50 is open/, { ready: [2, 4], trains: [FRONT] }, [failed4]]]) assert.match(beside(...given) || 'the merge went through', expected, name);
 });
 
 // PR 2125 review M1. Red before: a member skipped as "already on an open train" read as not ready, so the
@@ -179,6 +135,35 @@ test('a read that fails or comes late never reads as not ready: the login, a tas
   // The bump step answers alike.
   const heads = { 2: bumpLane(f) };
   assert.match(mergeThroughGh(f, facts(f, { heads, ready: [2, 4] }), 2, endpoint => (endpoint === 'user' ? DOWN : null), { bump: true }).refuse, /^whether #2 may land alone could not be read .*HTTP 502.*Retry it;/);
+});
+
+// Through the finder's own gh reader, at both steps. The failure it prevents: a landing let through because GitHub did not say whether another one's
+// failed review counts, or refused with no way on.
+test('beside one whose failed review nobody could tell of, both steps refuse and say what was not read and how to go on', t => {
+  const f = fixture(t), heads = { 2: bumpLane(f) }, four = sha(4), older = sha(7), newer = sha(8);
+  const said = (state, on, who, at = four, association = 'NONE') => ({ body: `Toolkit-G2: ${state} ${at} tier=NORMAL\nLows: 0\nMediums: 0`, user: { login: who, type: 'User' }, author_association: association, created_at: `2026-12-0${on}T00:00:00Z` });
+  const outsider = said('FAIL', 1, 'teammate'), passed = said('PASS', 2, 'example-builder', four, 'OWNER'), order = [said('FAIL', 1, 'teammate', older, 'COLLABORATOR'), said('PASS', 2, 'example-builder', newer, 'OWNER')];
+  const may = permission => ({ status: 0, stdout: JSON.stringify({ permission, user: { login: 'teammate', type: 'User' } }), stderr: '' });
+  const REFUSED = { status: 1, stderr: 'gh: Must have push access to view collaborator permission. (HTTP 403)' };
+  const steps = (comments, answer) => [{}, { bump: true }].map(options => {
+    const given = mergeThroughGh(f, amend(facts(f, { heads, ready: [2, 4] }), value => { value.comments[4].push(...comments); }), 2, endpoint => (/^(?:collaborators|compare)\//.test(endpoint) ? answer : null), options);
+    return options.bump ? given?.refuse ?? null : given;
+  });
+  const ANSWERS = /A PASS of [0-9a-f]{7} by example-builder, written after the failed review, answers it as well\)/;
+  for (const [what, comments, answer, reason] of [['a server error', [outsider], DOWN, /Whether the author of .* could not be read \(GitHub answered 502\)/], ['refused', [outsider], REFUSED, /could not be read \(GitHub answered 403\)/], ['the order of two commits', order, DOWN, /could not be read \(which of [0-9a-f]{7} and [0-9a-f]{7} is older\)/]]) {
+    for (const text of steps(comments, answer)) {
+      assert.match(text || 'it went through', /^whether #2 may land alone could not be read \(whether #4 is ready too is not known: /, what);
+      for (const part of [reason, ANSWERS, /Run it again/, /Retry it/]) assert.match(text, part, what);
+    }
+  }
+  // Where time ran out, for either read, both say that and blame neither GitHub nor the sign-in.
+  for (const comments of [[outsider], order]) for (const text of steps(comments, LATE)) {
+    assert.match(text || 'it went through', /could not be read \(Toolkit ran out of its own time for reading GitHub\).* Retry it/);
+    assert.doesNotMatch(text, /gh auth status|502/);
+  }
+  // Told, each has its answer; our own later PASS answers it while GitHub still says nothing.
+  assert.deepEqual(steps([outsider], may('write')), [null, null], 'it counts, so that one is not ready');
+  for (const [what, comments, answer] of [['an outsider', [outsider], may('read')], ['our later PASS', [outsider, passed], DOWN]]) for (const text of steps(comments, answer)) assert.match(text || 'it went through', /^#4 is ready too/, what);
 });
 
 test('an answer GitHub gives the same way every time never blocks a lone landing: a list cut short, a missing page, a login it will not name', t => {
@@ -289,8 +274,6 @@ test('the bump step refuses unless the branch\'s pull request lands alone', t =>
   // Bumped before it is ready, it would carry its own version and never board.
   assert.match(lone(f, facts(f, { heads, waiting: [2], changed: { 2: ['src/change.cjs'] } })).bump('main').refuse, /^#2 is not ready to land \(no review verdict comment for its head [0-9a-f]{12}\), and a version bump would keep it off every merge train\. Bump it only once node "[^"]+" find --pr 2 --out <file> says to merge it alone\.$/);
   // A LIGHT change has no review to wait for, and one that carries its own bump lands alone already.
-  // One a teammate failed is open, and its commit is not here, so nobody can say whether its work comes along.
-  assert.match(lone(f, facts(f, { heads, ready: [2, 4], failed: [4] })).bump('main')?.refuse || 'the bump went ahead', /^#2 is not ready to land \(whether work of #4 would land with it is not known in this folder, and on #4 teammate failed it/);
   assert.match(lone(f, facts(f, { heads, waiting: [2], ready: [4], changed: { 2: ['docs/notes.md'] } })).bump('main').note, /^#2 boards no merge train: no review verdict/);
   assert.match(lone(f, facts(f, { heads, waiting: [2], ready: [4], changed: { 2: [VERSION_FILE] } })).bump('main').note, /^#2 boards no merge train: carries its own version bump/);
   assert.match(lone(f, facts(f, { ready: [4, 6] })).bump('main').note, /^No open pull request holds this branch's commits/);

@@ -24,9 +24,8 @@ let files = 0;
 
 // `heads` gives a pull request a real commit as its head, `waiting` names ready ones with no verdict yet,
 // `changed` the files a pull request changes where the default one will not do, and `below` the text under
-// a ready one's verdict header and `says` a bullet of its description, `failed` those a teammate failed since, `contract` the census contract on main and
-// `mainHead` main's own commit where the reader looks for it in the folder.
-function facts(f, { repository = 'example/repo', ready = [], lone = [], trains = [], main = green, heads = {}, waiting = [], changed = {}, below = {}, says = {}, failed = [], mainHead = null, contract = null }) {
+// a ready one's verdict header and `says` a bullet of its description, `failed` those a teammate failed since, and `contract` the census contract on main.
+function facts(f, { repository = 'example/repo', ready = [], lone = [], trains = [], main = green, heads = {}, waiting = [], changed = {}, below = {}, says = {}, failed = [], contract = null }) {
   const headOf = number => heads[number] || sha(number);
   const pull = (number, body, base = 'main', branch = `pr-${number}`) => ({ number, draft: false, user: { login: 'example-builder' }, base: { ref: base },
     head: { ref: branch, sha: headOf(number), repo: { full_name: repository } }, body });
@@ -37,7 +36,7 @@ function facts(f, { repository = 'example/repo', ready = [], lone = [], trains =
   ];
   const file = path.join(f.root, `facts-${files += 1}.json`);
   fs.writeFileSync(file, JSON.stringify({
-    default_branch: 'main', ...(mainHead ? { main_head: mainHead } : {}), viewer: 'example-builder', pulls, contents: { [`main:${LIMIT_FILE}`]: contract }, ...checkFacts.live(null, main),
+    default_branch: 'main', viewer: 'example-builder', pulls, contents: { [`main:${LIMIT_FILE}`]: contract }, ...checkFacts.live(null, main),
     comments: Object.fromEntries(ready.map(number => [number, [{ body: `Toolkit-G2: PASS ${headOf(number)} tier=NORMAL\n${G2_STAMP}\nLows: 0\nMediums: 0${below[number] ? `\n\n${below[number]}` : ''}`, user: { login: 'example-builder' }, author_association: 'OWNER', created_at: '2026-11-30T00:01:00Z' },
       ...(failed.includes(number) ? [{ body: `Toolkit-G2: FAIL ${headOf(number)} tier=NORMAL\nLows: 0\nMediums: 1`, user: { login: 'teammate' }, author_association: 'COLLABORATOR', created_at: '2026-11-30T00:02:00Z' }] : [])]])),
     ...checkFacts.liveAll([...[...ready, ...waiting].map(number => [headOf(number), green]), ...lone.map(([number, checks]) => [headOf(number), checks])]),
@@ -143,8 +142,8 @@ function pagedGh(live, repository = 'example/repo') {
   };
 }
 
-// gh's result for a file main does not have, by its name or by its commit, or null for a call that asks for none.
-const noFile = args => (args.some(arg => /\/contents\/.+\?ref=(?:main|[0-9a-f]{40})$/.test(arg)) ? { status: 1, stdout: '', stderr: 'gh: Not Found (HTTP 404)' } : null);
+// gh's result for a file main does not have, or null for a call that asks for none.
+const noFile = args => (args.some(arg => /\/contents\/.+\?ref=main$/.test(arg)) ? { status: 1, stdout: '', stderr: 'gh: Not Found (HTTP 404)' } : null);
 
 // Stops this process's own clock (performance.now, which the hooks' deadlines read), so only slowRead moves it: the
 // time the test computer itself takes is never added, and a row's reads fit or not alike on a full computer.
@@ -227,11 +226,7 @@ function packGh(root, { repo, ready_pulls: ready, misplaced_class: misplaced = [
     require('../toolkit-governed-fixture-support.cjs').recordMerged(work, { home, commit: first, now });
   }
   const contract = ready ? require('node:child_process').spawnSync('git', ['-C', work, 'show', `HEAD:${LIMIT_FILE}`], { encoding: 'utf8', windowsHide: true }) : null;
-  // What a failed one brings along is read from the commits, so beside one the default branch's is the folder's first, and each other one has a commit of its own on it.
-  const git = (...args) => require('node:child_process').execFileSync('git', ['-C', work, ...args], { encoding: 'utf8', windowsHide: true }).trim();
-  const first = failed.length ? git('rev-list', '--max-parents=0', 'HEAD') : null;
-  const others = first ? Object.fromEntries(ready.slice(1).map(number => [number, git('-c', 'user.name=Pack', '-c', 'user.email=pack@example.com', 'commit-tree', '-p', first, '-m', `work of #${number}`, `${first}^{tree}`)])) : {};
-  const live = facts({ root }, { repository, ready, mainHead: first, contract: contract?.status === 0 ? contract.stdout : null, main: orgWorkflow ? [...running, { id: 10, rules: 'example/rules' }] : green, heads: ready ? { [ready[0]]: head, ...others } : {},
+  const live = facts({ root }, { repository, ready, contract: contract?.status === 0 ? contract.stdout : null, main: orgWorkflow ? [...running, { id: 10, rules: 'example/rules' }] : green, heads: ready ? { [ready[0]]: head } : {},
     failed, says: Object.fromEntries(over.map(number => [number, '**Over the size limit:** the finder and its index only work together'])),
     below: Object.fromEntries(misplaced.map(number => [number, `Review class: merge-resolution from=${sha(1)}`])) });
   return { support: __filename, notes: notesAnswers.packNotes(given, now.getTime()), live, repository, ready: Boolean(ready), slowMs, closing: closing && { ms: closing.ms, facts: { pull: { number: ready[0], body: 'UAT: NOT_REQUIRED (internal)\n\nCloses #1', head }, commits: ['task change'],

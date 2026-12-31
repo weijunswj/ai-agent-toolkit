@@ -88,15 +88,12 @@ test('find: a teammate\'s ready pull request is left alone, with or without Tool
   assert.deepEqual(find(f, live(f, { ready: [mine(1), upper] })).result.ready.sort(), ['#1', '#5']);
 });
 
-// The failure this prevents: a failed review of the very head that would land, said by no command. Red before: with no
-// always-ask list every one of the held ones was ready. Each place that takes a failed review as answered, or as nobody's, has
-// inputs that must still hold: a plain one, a second behind an answered one, one of an older commit, and one behind an author nobody could read. Where nobody could tell, it is not ready either, and says so.
-// With a list it is named as one that asks: toolkit-landing-kinds.test.cjs.
+// The failure this prevents: a failed review of the very head that would land, said by no command. Red before: every one of the held ones was
+// ready. Each place that takes a failed review as answered, or as nobody's, has inputs that must still hold: a plain one, a second behind an
+// answered one, one with a later PASS of another commit, and one behind an author nobody could read. Where nobody could tell, it is not ready either, and says so.
 test('find: ours that a teammate failed is not ready until a later review answers it', t => {
   const f = fixture(t);
-  // Each has a commit of its own beside the others: what a failed one brings along is read from the commits.
-  const heads = Array.from({ length: 15 }, (_, number) => f.branch(`pr-${number}`, { [`f${number}.txt`]: 'x\n' })), sha = number => heads[number];
-  const OLD = '0'.repeat(40), at = (minute, state, by, { head, association } = {}) => number => ({ ...verdict(head || sha(number), by, association), body: verdict(head || sha(number)).body.replace('PASS', state), created_at: `2026-12-11T00:${minute}:00Z` });
+  const sha = number => (100 + Number(number)).toString(16).repeat(20), OLD = '0'.repeat(40), at = (minute, state, by, { head, association } = {}) => number => ({ ...verdict(head || sha(number), by, association), body: verdict(head || sha(number)).body.replace('PASS', state), created_at: `2026-12-11T00:${minute}:00Z` });
   const ours = (minute, more) => at(minute, 'PASS', ME, more), failed = (minute, by = MATE, more = {}) => at(minute, 'FAIL', by, more);
   const said = {
     1: [ours(10)],
@@ -104,9 +101,7 @@ test('find: ours that a teammate failed is not ready until a later review answer
     3: [failed(10), ours(20), failed(30, 'teammate-3')],
     4: [ours(10), failed(20, 'may-write', { association: 'NONE' })],
     5: [ours(10), failed(20, 'nobody-knows', { association: 'NONE' })],
-    6: [failed(10), ours(20, { head: OLD })],
-    7: [failed(10), ours(20, { head: OLD })],
-    8: [failed(10)],
+    6: [ours(10), failed(20), ours(30, { head: OLD })],
     9: [ours(10), failed(20, 'nobody-knows', { association: 'NONE' }), failed(21)],
     // Answered, or said by one who cannot write here.
     11: [failed(10), ours(20)],
@@ -115,11 +110,11 @@ test('find: ours that a teammate failed is not ready until a later review answer
     14: [ours(10), failed(20, 'may-read', { association: 'NONE' })],
   };
   const ready = Object.entries(said).map(([number, comments]) => ({ pull: pull(Number(number), { extra: { head: { sha: sha(number), ref: `task/${number}`, repo: { full_name: 'example/repo' } } } }), comments: comments.map(make => make(Number(number))) }));
-  const facts = { main_head: f.main, permissions: { 'may-write': 'write', 'may-read': 'read' }, api: { [`repos/example/repo/compare/${OLD}...${sha(6)}`]: { status: 'ahead' } } };
-  const { result } = find(f, live(f, { ready, files: { 8: ['notes.md'] }, more: facts }));
-  for (const [number, by] of [[2, MATE], [3, 'teammate-3'], [4, 'may-write'], [6, MATE], [7, MATE], [8, MATE], [9, MATE]]) assert.equal(reason(result, number), `#${number}: ${by} failed it at ${sha(number).slice(0, 7)}, and no later review answers that, so get that answered first`);
+  const facts = { permissions: { 'may-write': 'write', 'may-read': 'read' } };
+  const { result } = find(f, live(f, { ready, more: facts }));
+  for (const [number, by] of [[2, MATE], [3, 'teammate-3'], [4, 'may-write'], [6, MATE], [9, MATE]]) assert.equal(reason(result, number), `#${number}: ${by} failed it at ${sha(number).slice(0, 7)}, and no later review answers that, so get that answered first`);
   assert.deepEqual(result.ready, ['#1', '#11', '#12', '#13', '#14']);
-  assert.match(reason(result, 5), new RegExp(`^#5: whether the author of .* could not be read .* Run it again.* A PASS of ${sha(5).slice(0, 7)} by ${ME}, written after the failed review, answers it as well$`));
+  assert.match(reason(result, 5), new RegExp(`^#5: Whether the author of .* could not be read .* Run it again.* A PASS of ${sha(5).slice(0, 7)} by ${ME}, written after the failed review, answers it as well$`));
 });
 
 test('find: our pull request whose only PASS a teammate wrote is not ready; an Ejected line from a teammate never closes our train', t => {

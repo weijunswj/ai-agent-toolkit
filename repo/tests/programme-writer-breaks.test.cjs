@@ -460,8 +460,7 @@ const PLACES = {
     ['our verdict, and we can write', t => train(t, [['PASS', 'CONTRIBUTOR']], 'write'), '#1 #2'],
     ['our verdict, and we can only read', t => train(t, [['PASS', 'CONTRIBUTOR']], 'read'), '#1, #2 not reviewed'],
     ['a newer FAIL whose author could not be read', t => train(t, [['PASS', 'OWNER'], ['FAIL', 'NONE']]), 'held, #2 unread'],
-    // #1 waits as well: #2's commit is not in this folder, so whether that work would land with #1 is not known either.
-    ['a newer FAIL by another account, and whether it can write is not read', t => train(t, [['PASS', 'OWNER'], ['FAIL', 'NONE', 'passer']]), ', #2 unread'],
+    ['a newer FAIL by another account, and whether it can write is not read', t => train(t, [['PASS', 'OWNER'], ['FAIL', 'NONE', 'passer']]), 'held, #2 unread'],
     ['the same, and it cannot write', t => train(t, [['PASS', 'OWNER'], ['FAIL', 'NONE', 'passer']], null, [1], { passer: 'read' }), '#1 #2'],
   ],
   'a train member\'s tier': [

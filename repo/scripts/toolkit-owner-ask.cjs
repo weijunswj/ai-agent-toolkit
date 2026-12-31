@@ -79,11 +79,10 @@ class GitFacts {
 
   mergeBases(one, other) { return this.git(['merge-base', '--all', one, other]).split('\n').filter(Boolean); }
 
-  // Those of the open pull requests `others` whose work `head` holds or may hold, or that hold all of its own, each with `how`:
+  // Those of the open pull requests `others` whose work `head` holds or may hold, each with `how` (one built further on `head` is none):
   //   held     in full, or as it was before they moved on: they share a commit the default branch lacks and no member of
   //            `boarded` they were built on (`without`) holds; one at `head` itself too;
-  //   above    they are built further on `head`, so only their commits up to there land;
-  //   maybe    they share none, and change a file that lands too (`file`): it may have been rebased or squashed since;
+  //   maybe    they share none, and change a file that lands too: it may have been rebased or squashed since;
   //   unread   this folder lacks their newest commit, so nobody can say.
   under(base, head, others, boarded = []) {
     if (!others.length) return [];
@@ -100,15 +99,14 @@ class GitFacts {
     const files = ids => new Set([...ids].flatMap(id => commits.get(id).files));
     const held = line(head), landing = files(held);
     return others.flatMap(other => {
-      const at = other.head, without = [], found = (how, file) => [{ ...other, how, file, without }];
+      const at = other.head, without = [], found = how => [{ ...other, how, without }];
       if (!commits.has(at)) return here.has(at) ? [] : found('unread');
       const whole = line(at);
-      if (at !== head && whole.has(head)) return found('above');
+      if (at !== head && whole.has(head)) return [];
       without.push(...boarded.filter(id => whole.has(id)));
       const aboard = line(...without), own = [...whole].filter(id => !aboard.has(id));
       if (own.some(id => held.has(id))) return found('held');
-      const shared = [...files(own)].find(file => landing.has(file));
-      return shared === undefined ? [] : found('maybe', shared);
+      return [...files(own)].some(file => landing.has(file)) ? found('maybe') : [];
     });
   }
 

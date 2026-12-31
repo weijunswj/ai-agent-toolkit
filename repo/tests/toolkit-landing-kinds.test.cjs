@@ -49,12 +49,13 @@ test('with no list there is one plan, and it is the route of today', () => {
   assert.deepEqual(trainsOfKind([S, A], new Set(), true), [S, A], 'nothing asks, so an asking one goes behind any');
 });
 
-// The failure this prevents: a pull request a teammate failed called ready, or left out with no way for the owner to say yes.
-test('one that a teammate failed is ready and asks the owner, apart from work that asks nobody', t => {
+// The failure this prevents: with a list, a pull request a teammate failed called ready, so work of its kind waited for a train it cannot board.
+test('with a list too, one that a teammate failed is not ready, and find names the review', t => {
   const w = world(t);
   const { result } = find(w, { ready: [2, 4], comments: { 4: [{ ...w.verdict(w.heads[4], 'FAIL')[0], user: { login: 'teammate', type: 'User' }, author_association: 'COLLABORATOR', created_at: '2026-12-01T00:00:00Z' }] } });
-  assert.deepEqual(result.plans.map(({ kind, ready }) => [kind, ready]), [['asks nobody', ['#2']], ['asks the owner', ['#4']]]);
-  assert.match(result.next[0], new RegExp(`#4 asks the owner \\(no review stands at its head: teammate failed it at ${w.heads[4].slice(0, 7)}, and no later review answers that`));
+  assert.deepEqual([result.plans, result.ready], [undefined, ['#2']]);
+  assert.deepEqual(result.skipped, [`#4: teammate failed it at ${w.heads[4].slice(0, 7)}, and no later review answers that, so get that answered first`]);
+  assert.match(result.next.join('\n'), /^merge #2 alone at /);
 });
 
 // The failure this prevents: a step that tells the reader to take a pull request off a train that does not list it. Red
