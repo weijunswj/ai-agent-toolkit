@@ -56,8 +56,8 @@ const COMMAND = [
   // Right as they are.
   ['kept: a gap that is longer now', {}, { [CASES]: forms(['loud  say X', ...FORMS.slice(1)]) }, 0, NONE],
   ['kept: moved to another list', two, { [CASES]: `${forms(FORMS.slice(1))}const MORE = [['r', 'more; X'], ['r', 'loud say X']];\n` }, 0, NONE],
-  ['kept: only a case is new, so nothing is asked', {}, { ...same, [CASES]: forms([...FORMS, 'more; X']) }, 0, /no text is asked[^]*lack cases of main's: 0/, /, seed \d/],
-  ['kept: other lines of the file with the cases', {}, { ...same, [CASES]: `${forms()}// more\n` }, 0, /no text is asked/],
+  ['kept: only a case is new, so nothing is asked', {}, { ...same, [CASES]: forms([...FORMS, 'more; X']) }, 3, /no text is asked[^]*lack cases of main's: 0/, /, seed \d/],
+  ['kept: other lines of the file with the cases', {}, { ...same, [CASES]: `${forms()}// more\n` }, 3, /no text is asked[^]*lack cases of main's: 0/],
   // One that differs from a case of main's in blanks alone is no new case.
   ['blanks: one more behind it', asked, { [CASES]: forms([...FORMS, 'ls; X ']) }, 3, NAMED],
   ['blanks: two for one', asked, { [CASES]: forms([...FORMS, 'loud  say X']) }, 3, NAMED],
@@ -74,7 +74,7 @@ const STARTS = [
   ['a case is taken out, and no check changed', { now: out }, 1, /made-up\.test\.cjs changed[^]*FORMS, 1 taken out \(cases of main's taken out: "loud say X"\): NOT ANSWERED, no line names it/],
   ['the same with its line', { now: out, body: line(1) }, 0, /taken out"?[^\n]*: Only a comment/],
   ['a second one is taken out behind that line', { now: { [CASES]: forms(FORMS.slice(2)) }, body: line(1) }, 1, /FORMS, 2 taken out[^\n]*NOT ANSWERED, no line names it/],
-  ['only a case is new', { now: { [CASES]: forms([...FORMS, 'more; X']) } }, 0, /no text is asked/],
+  ['only a case is new', { now: { [CASES]: forms([...FORMS, 'more; X']) } }, 0, /no text is asked/, /ANSWERED|differs from main:/],
   // A list that the scope file calls ordinary on one side only, and a check that is a program of its own.
   ['a list that only this checkout calls ordinary', { before: { [READER]: BY_NAME, [ONE]: '[]', [SCOPE]: scope() }, now: { [ONE]: '["loud"]', [SCOPE]: scope({ ordinary: true }) } }, 1, /one\.json changed[^]*LOST/],
   ['a list that only main calls ordinary', { before: { [READER]: BY_NAME, [ONE]: '[]', [SCOPE]: scope({ ordinary: true }) }, now: { [ONE]: '["loud"]', [SCOPE]: scope() } }, 1, /one\.json changed[^]*LOST/],

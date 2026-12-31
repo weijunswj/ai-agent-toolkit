@@ -63,7 +63,7 @@ test('a base that holds the same files is not compared; an older one, by commit,
   git('tag', 'before'); git('branch', 'older'); git('commit', '-qam', 'loose'); git('update-ref', 'refs/remotes/origin/main', 'HEAD');
   for (const base of ['HEAD', 'origin/main']) { const { code, said } = await ask(base); assert.equal(code, 2, said); assert.match(said, /the same as in main [0-9a-f]{7}; name an older commit/); }
   for (const base of ['HEAD~1', 'before', 'older']) assert.equal((await ask(base)).code, 1, base);
-  fs.writeFileSync(path.join(root, CASES), forms([...FORMS, 'new X'])); assert.equal((await ask('HEAD')).code, 2, 'a new case alone changes no check');
+  fs.writeFileSync(path.join(root, CASES), forms([...FORMS, 'new X'])); const { code, said } = await ask('HEAD'); assert.equal(code, 3, 'a new case alone changes no check'); assert.match(said, /no text is asked[^\n]*name an older one/);
   fs.writeFileSync(path.join(root, SECOND), ''); assert.equal((await ask('HEAD')).code, 0, 'a new file does');
 });
 

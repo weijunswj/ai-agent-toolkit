@@ -13,7 +13,7 @@
 // setting of main that stopped them. Exit 0: nothing is left open, and both sides were asked main's own questions. 1: a line is open. 2: not
 // compared, with the reason. 3: nothing is left open, but the tables or what they ask with differ from main's, but for their `meant`
 // entries and lists of cases, or a check was not compared, or a file that a table lists as `spelled` changed with no new case, or a case
-// of main's was taken out. The last line names each of these, and what no table asks. CI runs it on each pull request (toolkit-compare-job.cjs).
+// of main's was taken out, or only files with cases differ, so that nothing was asked. The last line names each of these, and what no table asks. CI runs it on each pull request (toolkit-compare-job.cjs).
 
 const fs = require('node:fs');
 const os = require('node:os');
@@ -89,7 +89,7 @@ if (!isMainThread && workerData?.compares) {
 
 class Comparison {
   #root; #options; #out; #until; #git; #paths; #compared = 0; #running = new Set();
-  found = 0; uncompared = []; changed = []; differing = new Set(); uncased = new Set(); takenOut = new Map(); unasked = []; // texts lost so far, checks not compared, checks asked otherwise than on main, files of the questions that differ from main's, `spelled` files changed with no new case, main's cases that no list here has, and what the tables say they do not ask
+  onlyCases = false; found = 0; uncompared = []; changed = []; differing = new Set(); uncased = new Set(); takenOut = new Map(); unasked = []; // texts lost so far, checks not compared, checks asked otherwise than on main, files of the questions that differ from main's, `spelled` files changed with no new case, main's cases that no list here has, and what the tables say they do not ask
   constructor({ root, options, out, environment = process.env }) {
     this.#root = root; this.#options = options; this.#out = out; this.#until = Date.now() + options['--minutes'] * 60000; this.#git = args => spawnSync('git', ['-C', root, ...args], { encoding: 'utf8', windowsHide: true });
     this.base = diffBase({ git: this.#git, environment: options['--base'] ? { DIFF_BASE: options['--base'] } : environment });
@@ -99,7 +99,7 @@ class Comparison {
     const { here, checks, questions, cases } = askedOf(this.#root); this.unasked = here.flatMap(({ unasked = [] }) => unasked);
     const paths = this.#paths = [...installedPaths(this.#root), ...checks]; const alike = this.#isAlike([...paths, ...questions]);
     if (alike && this.#isAlike(cases)) throw new Error(`the checks' files here, and what asks them, are the same as in main ${this.base.slice(0, 7)}; name an older commit with --base if this branch is in it already`);
-    if (alike) this.#out.write("Only files with cases differ from main: the checks are main's own, so no text is asked.\n");
+    this.onlyCases = alike; if (alike) this.#out.write(`Only files with cases differ from main ${this.base.slice(0, 7)}: the checks are the same on both sides, so no text is asked. If that commit holds this branch's checks already, name an older one with --base.\n`);
     const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'toolkit-compare-')); const main = path.join(scratch, 'main');
     // What could not be removed is said beside the result, never in its place.
     const clear = () => { try { removeHeld(scratch, { what: 'the scratch copy of main' }); } catch (error) { this.#out.write(`Left behind, to be removed by hand: ${error.message}\n`); } }; process.once('exit', clear);
@@ -253,7 +253,7 @@ async function compare(argv, { root = path.resolve(__dirname, '..', '..'), out =
     comparison = new Comparison({ root, options, out, environment }); const lines = await comparison.run(); const { uncompared, changed, takenOut, unasked } = comparison; const [differing, uncased] = [comparison.differing, comparison.uncased].map(files => [...files].sort()); const listed = list => `${list.length}${list.length ? ` (${list.join('; ')})` : ''}`;
     out.write(`${lines ? `${lines} line(s) open: fix each, or name its texts and where they are lost in a meant entry with the reason.` : 'Nothing that main stops in the texts read is let through here, but for what is meant.'} Checks asked something else than on main: ${listed(changed)}. Files that differ from main's, so any check they ask may be asked something else: ${listed(differing)}. Checks not compared, as main does not have their file: ${listed(uncompared)}. Files that read how a command is spelled, changed with no new case: ${listed(uncased)}. Lists that lack cases of main's: ${listed([...takenOut.keys()])}. Not asked at all: ${listed(unasked)}.\n`);
     const owed = Object.entries({ 'asked something else than on main': changed, 'differs from main, so any check it asks may be asked something else': differing, 'not compared, as main does not have its file': uncompared, [NO_CASE]: uncased }).flatMap(([why, names]) => names.map(name => ({ name, why }))).concat([...takenOut].map(([name, why]) => ({ name, why })));
-    return { code: lines ? 1 : owed.length ? 3 : 0, owed };
+    return { code: lines ? 1 : owed.length || comparison.onlyCases ? 3 : 0, owed };
   } catch (error) { out.write(`Not compared: ${error.message}${comparison?.found ? `. Before that, ${comparison.found} text(s) that main stops were found to pass here` : ''}\n`); return { code: 2, owed: [] }; }
 }
 const main = async (...given) => (await compare(...given)).code;

@@ -60,7 +60,9 @@ class CompareJob {
   }
 
   // Names each difference with its line of the description, and what is wrong with a line that does not count. A train owes no line.
+  // Nothing is owed where only cases are new: the base is main here, so its checks are what they were.
   #answered(owed, body, isTrain) {
+    if (!owed.length) return 0;
     const lines = packLines(body, HEADING).map(line => ({ ...line, text: line.text.replaceAll('`', '') })); const given = new Map();
     const read = owed.map(({ name, why }) => {
       if (isTrain) return { name, why, reason: 'not asked of a merge train, whose members answer for it in their own descriptions' };

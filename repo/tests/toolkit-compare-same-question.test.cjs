@@ -77,7 +77,7 @@ const ROWS = [
   ['nothing but a check', {}, changed, 0, SAME],
   ['a check, and a script nobody asks', {}, { ...changed, [SECOND]: '' }, 0, SAME],
   ['a case that is added', {}, { ...changed, [CASES]: forms([...FORMS, 'more X']) }, 0, SAME],
-  ['a case that is gone', { [CASES]: forms([...FORMS, 'more X']) }, { ...changed, [CASES]: forms() }, 0, SAME],
+  ['a case that is gone', { [CASES]: forms([...FORMS, 'more X']) }, { ...changed, [CASES]: forms() }, 3, /Nothing that main stops[^\n]*than on main: 0\.[^\n]*lack cases of main's: 1 \(repo\/tests\/made-up\.test\.cjs FORMS, 1 taken out\)/],
   ['a list of cases that is added', {}, { ...changed, [MORE]: forms(['more X']), [TABLE]: table({ cases: { [CASES]: ['FORMS'], [MORE]: ['FORMS'] } }) }, 0, SAME],
   ['a meant entry', {}, { [READER]: reader(LOUD), [TABLE]: table({ meant: [{ texts: ['loud X'], where: ['check: shell'], why }] }) }, 0, SAME],
   ['line ends', { [ASK]: `${lines}module.exports = 'S';`, [TABLE]: `${lines}${table({ asks: [ASK], ask: "text => reader(text.replaceAll('X', require('../ask.cjs')))" })}` }, { ...changed, [ASK]: crlf(`${lines}module.exports = 'S';`), [TABLE]: crlf(`${lines}${table({ asks: [ASK], ask: "text => reader(text.replaceAll('X', require('../ask.cjs')))" })}`) }, 0, SAME],
