@@ -565,7 +565,7 @@ function freeLanes({ root, repository, cache, landing, deps, cover, governed = [
   const due = chores.items.filter(entry => !(lands && next.landing.prs.some(({ issue }) => issue === entry.issue)));
   const todo = due.length ? `; the controller's to-do now, never a lane's: ${due.map(entry => `#${entry.issue} ${CONTROLLER_CHORES[entry.kind]}`).join(', ')}${more}` : '';
   out.items.push({ key: `freelane:${pick}:${waits.join(',')}`, landing: lands, section: 'freelane', daily: true, live: true, name: `the next gate of #${pick}`,
-    text: `${inUse}, so ${free} free, while PR ${prs} wait${waits.length === 1 ? 's' : ''} only for the owner's merge card: ${lands ? `land ${landingText(next.landing)}` : `start ${nextText({ next: pick, more: running, then: nextLane(picks).then })}`}, ${first ? 'first, as governance waits on it (it goes before any queue pick)' : next.owed ? 'first, as an earlier start skipped it with no chat to open' : PICK_ORDER[next.group ?? NEW_WORK].why}, in a free lane${todo}` });
+    text: `${inUse}, so ${free} free, while PR ${prs} wait${waits.length === 1 ? 's' : ''} only for the owner's merge card: ${lands ? `land ${landingText(next.landing)}` : `start ${nextText({ ...nextLane(picks), next: pick, more: running })}`}, ${first ? 'first, as governance waits on it (it goes before any queue pick)' : next.owed ? 'first, as an earlier start skipped it with no chat to open' : PICK_ORDER[next.group ?? NEW_WORK].why}, in a free lane${todo}` });
   return out;
 }
 

@@ -527,7 +527,7 @@ test('show --queue lists the pull request cycles running against this computer\'
   assert.equal(show(2, true).queue.next, null, 'the build of #3 just returned, so its lane is kept for its review');
   // #2 is at work, so the next free lane goes to another conflict-free slice of it first, then #4 (#1808 row 181).
   assert.deepEqual((({ next, more, then }) => [next, more, then])(show(3, true).queue), [2, true, 4]);
-  assert.match(show(3), / Next: another conflict-free slice of #2 beside its open work, if it has one, then #4\.$/m);
+  assert.match(show(3), / Next: another conflict-free slice of #2 or #3 beside its open work, if it has one, then #4\.$/m);
   assert.match(show(2), /^2 lanes in use, cap 2: #2 G1, #3 PR #33\.$/m);
   assert.match(show(9), /^2 lanes in use, cap 9: #2 G1, #3 PR #33\.$/m);
   assert.match(show(1), /^2 lanes in use, cap 1: #2 G1, #3 PR #33\. Over the cap: every running cycle goes on, and no new one starts until fewer than 1 run\.$/m);
