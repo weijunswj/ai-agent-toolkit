@@ -64,16 +64,25 @@ const bash = command => ({ tool_name: 'Bash', tool_input: { command } });
 // A G1 pull request body with this builder's own route stamp on its own line.
 const G1_BODY = '--body "Rows: 1\nRoute: host-verified opus-5.6/high pin=owner-claude/BUILDER"';
 
+// The chat's own binding, as the bind command leaves it once the programme took it.
+const bindingOf = (home, by) => path.join(home, 'programme-sessions', `${require('../../skills/github-program-reconciler/scripts/programme-checkpoint.cjs').sessionHash(by)}.json`);
+function bound(home, assignment, by) {
+  fs.mkdirSync(path.join(home, 'programme-sessions'), { recursive: true });
+  fs.writeFileSync(bindingOf(home, by), JSON.stringify({ schema: 'toolkit.programme-session-binding.v1', assignment }));
+}
+
 // One gate chat session: its transcript, folder and chat id; `call` runs the governance hook's route
-// decision for one tool call and returns { deny, notes }.
+// decision for one tool call and returns { deny, notes }. A bind that is let through takes, unless `refused` is set.
 function session(t, { gate, extra, folder, home, id = `local_${gate.toLowerCase()}-${Math.random().toString(36).slice(2, 10)}` }) {
   const file = transcript(path.dirname(home), gate, extra);
   const store = new chats.GateChats({ directory: home, now: () => NOW });
   return {
-    id, store,
+    id, store, refused: false,
     call(payload, environment = {}) {
       const notes = [];
       const deny = route.preToolUse({ session_id: `cli-${id}`, transcript_path: file, cwd: folder, effort: { level: EFFORT[gate] }, ...payload }, { environment: { CLAUDE_CODE_HOST_SESSION_ID: id, ...environment }, registry, notes, gateChats: store });
+      const plain = String(payload.tool_input.command ?? '').replace(/\\(?=[a-z])|'(?=[a-z.])|(?<=[a-z.])'/gi, '');
+      if (!deny && !this.refused) for (const [, assignment, by] of plain.matchAll(/ bind .*?--assignment[ =](\S+) --session (\S+)/g)) bound(home, assignment, /CLAUDE_CODE_SESSION_ID/.test(by) ? `cli-${id}` : by);
       return { deny, notes };
     },
   };
@@ -237,6 +246,82 @@ test('break list (#1807 row 190): a parked planning chat takes one plan, and onl
   assert.match(planner(t, PARKED).chat.call(bash(SAVE(B))).deny, /is parked \(`Job: plan next`\).*Bind the assignment id your go-ahead gives first/);
 });
 
+// #1807 row 211 (toolkit-gate-chats.cjs): what a chat asked for ties it only once it took. The programme refuses a mistyped id,
+// and git a branch that is not there, and the right one must then still pass.
+const PUSH = branch => `git push origin ${branch}`;
+function builder(t) {
+  const dir = scratch(t), work = checkout(dir, { governance: 'enabled' }), home = path.join(dir, 'home');
+  fs.mkdirSync(home);
+  const chat = session(t, { gate: 'G1', extra: 'Job: PR new', folder: work, home });
+  // What git leaves of a push that took, and of a branch made here.
+  const ref = (name, there = true) => { const file = path.join(work, '.git', ...name.split('/')); if (!there) return fs.rmSync(file); fs.mkdirSync(path.dirname(file), { recursive: true }); return fs.writeFileSync(file, `${A}\n`); };
+  return { run: command => chat.call(bash(command)).deny, sent: branch => ref(`refs/remotes/origin/${branch}`), pruned: branch => ref(`refs/remotes/origin/${branch}`, false), made: branch => ref(`refs/heads/${branch}`), work };
+}
+test('red-first (#1807 row 211): an id or a branch that did not take never keeps a parked chat from the right one', t => {
+  const MISTYPED = 'g0-1800-othr', RIGHT = 'g0-1800-other';
+  for (const [name, wrong] of Object.entries({ 'one mistyped id': [BIND(MISTYPED)], 'two of them': [BIND(MISTYPED), BIND('g1-1800-other')], 'with the app\'s own session variable': [BIND(MISTYPED).replace(/ s$/, ' "$CLAUDE_CODE_SESSION_ID"')], 'its own Assignment line, not open yet': [BIND('g0-1790-plan')] })) {
+    const { chat } = planner(t, 'Job: plan next');
+    chat.refused = true;
+    for (const command of wrong) assert.equal(chat.call(bash(command)).deny, null, name);
+    chat.refused = false;
+    for (const command of [BIND(RIGHT), SAVE(RIGHT)]) assert.equal(chat.call(bash(command)).deny, null, `${name}: ${command}`);
+    assert.match(String(chat.call(bash(BIND(MISTYPED))).deny), /plans g0-1800-other; another plan/, `${name}: the right one now holds`);
+  }
+  // Nor does it hold the plan of the chat whose id it is.
+  const { chat, other } = planner(t, 'Job: plan next');
+  chat.refused = true;
+  assert.equal(chat.call(bash(BIND(RIGHT))).deny, null);
+  assert.equal(other('Job: plan next').call(bash(BIND(RIGHT))).deny, null, 'the chat it belongs to');
+  // A parked builder: git knows no such branch, here or there.
+  for (const wrong of [[PUSH('feat-typo')], [PUSH('feat-typo'), PUSH('feat-typo2')]]) {
+    const { run } = builder(t);
+    for (const command of [...wrong, PUSH('feat-a'), `gh pr create --head feat-a --title x ${G1_BODY}`]) assert.equal(run(command), null, command);
+    assert.match(String(run(PUSH('feat-typo'))), /builds branch feat-a/);
+  }
+});
+
+// Each place that takes an own tie for one that did not take, with inputs that meet its condition as far as they go and must
+// still be refused.
+test('break list (#1807 row 211): a chat whose bind or push took, or cannot be told from one, takes no second job', t => {
+  const A1 = 'g0-1790-plan', B1 = 'g0-1800-other';
+  const REFUSED = {
+    'plain: the bind took': [[BIND(B1)], BIND(A1)],
+    'it took under the app\'s own session variable': [[BIND(B1).replace(/ s$/, ' "$CLAUDE_CODE_SESSION_ID"')], BIND(A1)],
+    'it took in capitals': [[BIND(B1.toUpperCase())], BIND(A1)],
+    'a second bind behind the first, in one call': [[], `${BIND(B1)} && ${BIND(A1)}`],
+    'its binding cannot be read': [[BIND(B1)], BIND(A1), home => fs.writeFileSync(bindingOf(home, 's'), '{')],
+    'its binding names no assignment': [[BIND(B1)], BIND(A1), home => fs.writeFileSync(bindingOf(home, 's'), '{}')],
+    'it was seen to take, and the binding is gone since': [[BIND(B1), SAVE(B1)], BIND(A1), home => fs.rmSync(bindingOf(home, 's'))],
+    'the session is written in a way Toolkit cannot read': [[BIND(B1).replace(/ s$/, ' "$MINE"')], BIND(A1), home => fs.rmSync(path.join(home, 'programme-sessions'), { recursive: true, force: true })],
+    'no bind, a save under the Assignment line\'s plan': [[SAVE(A1)], BIND(B1)],
+    'the bind did not take, and the save goes under its id': [[], SAVE(B1), null, BIND(B1)],
+  };
+  const wrong = [];
+  for (const [name, [before, command, change, refused]] of Object.entries(REFUSED)) {
+    const { chat, home } = planner(t, 'Job: plan next', before);
+    if (refused) { chat.refused = true; chat.call(bash(refused)); }
+    change?.(home);
+    if (!chat.call(bash(command)).deny) wrong.push(name);
+  }
+  // A plan another chat holds: one whose bind took, or was seen to take.
+  for (const [name, more] of Object.entries({ 'another chat\'s bind took': [], 'and it saved': [SAVE(B1)] })) {
+    const { other } = planner(t, 'Job: plan next', [BIND(B1), ...more]);
+    if (!other('Job: plan next').call(bash(BIND(B1))).deny) wrong.push(name);
+  }
+  const BUILDERS = {
+    'plain: its own branch': [({ run }) => run(PUSH('feat-a')), PUSH('feat-b')],
+    'a branch made and pushed in one call': [({ run, sent }) => { run(`git checkout -b feat-c && ${PUSH('feat-c')}`); sent('feat-c'); }, PUSH('feat-a')],
+    'pushed under another name': [({ run, sent }) => { run(PUSH('HEAD:feat-c')); sent('feat-c'); }, PUSH('feat-a')],
+    'its push took and git keeps its refs in one file': [({ run, work }) => { run(PUSH('feat-c')); fs.writeFileSync(path.join(work, '.git', 'packed-refs'), `${B} refs/remotes/origin/feat-c\n`); }, PUSH('feat-a')],
+    'seen to take, merged and pruned since': [({ run, sent, pruned }) => { run(PUSH('feat-c')); sent('feat-c'); run(`gh pr create --head feat-c --title x ${G1_BODY}`); pruned('feat-c'); }, PUSH('feat-a')],
+    'a branch that is here, its push refused': [({ run, made }) => { made('feat-c'); run(PUSH('feat-c')); }, PUSH('feat-a')],
+    'pushed by address, which leaves no trace': [({ run }) => run('git push https://github.com/acme/app.git HEAD:feat-c'), PUSH('feat-a')],
+    'a new pull request for a branch that is not here': [({ run }) => run(`gh pr create --head feat-c --title x ${G1_BODY}`), PUSH('feat-a')],
+  };
+  for (const [name, [before, command]] of Object.entries(BUILDERS)) { const world = builder(t); before(world); if (!world.run(command)) wrong.push(name); }
+  assert.deepEqual(wrong, []);
+});
+
 test('a job has one chat; lost frees it for exactly one successor', t => {
   const dir = scratch(t);
   const repo = checkout(dir);
@@ -366,7 +451,7 @@ for (const governance of ['enabled', 'disabled', 'none']) {
     assert.match(said(result.notes), /let through unchecked/, 'R-9 G1 note');
 
     // No check here read a programme file, binding or store: the record folder is the only thing written.
-    assert.deepEqual(fs.readdirSync(home), ['gate-chats']);
+    assert.deepEqual(fs.readdirSync(home).filter(name => name !== 'programme-sessions'), ['gate-chats']);
   });
 }
 

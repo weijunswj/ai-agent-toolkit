@@ -341,6 +341,29 @@ test('W1 G0 to G1 handover: a late turn from the old assignment is reported stal
   assert.equal(fx.child().gate.state, 'ACTIVE');
 });
 
+// #1807 row 211: a parked chat is given its id by a message, and an id of another gate would bind it to that gate's work.
+test('red-first and break list (#1807 row 211): a gate chat binds no assignment of another gate, and is told so in plain words', () => {
+  const ROUTES = { G0: 'DISCOVERY opus-5.6/xhigh', G1: 'BUILDER opus-5.6/high', G2: 'opus opus-5.6/xhigh' };
+  const briefOf = (gate, job = 'plan next') => `Wait.\nGate: ${gate}\nRoute: owner-claude ${ROUTES[gate]}\nJob: ${job}\nFirst turn: reply only READY, then stop. The controller sends the go-ahead.`;
+  // One bind by a chat that opened with `brief`, for an open assignment of `role`.
+  const bind = (role, brief, { unread = false } = {}) => {
+    const fx = fixture(), home = tmp(), session = '11111111-2222-4333-8444-555555555555';
+    fx.ctrl(['assign', '--issue', '423', '--role', role, '--assignment', 'the-id']);
+    const file = path.join(home, 'projects', 'x', `${session}.jsonl`);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    if (brief !== null) fs.writeFileSync(file, unread ? '{' : `${JSON.stringify({ type: 'user', message: { role: 'user', content: brief } })}\n`);
+    const { error } = fx.run(['bind', '--issue', '423', '--assignment', 'the-id', '--session', session], { environment: { CLAUDE_CODE_SESSION_ID: session, CLAUDE_CONFIG_DIR: home } });
+    const written = checkpoint.readLocalBinding(checkpoint.sessionHash(session), { sessionsDir: fx.sessionsDir }) !== null || fx.reconcile().findings.some(entry => entry.code === 'GATE_ACTIVE');
+    return error ? `${error.code}${written ? ', and it was written' : ''}: ${error.message}` : written ? 'bound' : 'nothing written';
+  };
+  for (const [role, gate] of [['G1', 'G0'], ['G2', 'G0'], ['G0', 'G1'], ['G2', 'G1'], ['G1', 'G2']]) {
+    assert.match(bind(role, briefOf(gate)), new RegExp(`^GATE_STATE: Assignment the-id is ${role} work, and this chat is a ${gate} chat by its own brief\\. Nothing was written\\. `), `${gate} chat, ${role} id`);
+  }
+  assert.match(bind('G1', `Build it.\n\n${briefOf('G0')}\nGate: G1`), /^GATE_STATE/, 'the first Gate line is the brief\'s');
+  // Its own gate, a chat with no brief, one that only names a gate, and a log that cannot be read bind as before.
+  for (const [role, brief, more] of [['G0', briefOf('G0')], ['G1', briefOf('G1', 'PR new')], ['G2', briefOf('G2', 'review next')], ['G1', 'Please build #423.'], ['G1', 'Gate: G0 is done, now build it.'], ['G1', null], ['G1', briefOf('G0'), { unread: true }]]) assert.equal(bind(role, brief, more), 'bound', String(brief).slice(0, 40));
+});
+
 test('W2 correction loop: REOPEN keeps the session, the close list counts completion only after G1 is accepted at the live head', () => {
   const fx = fixture();
   const dir = tmp();

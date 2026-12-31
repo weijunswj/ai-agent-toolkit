@@ -19,15 +19,16 @@
 // The record: one file per gate chat in `<user state>/gate-chats/<32-hex hash of the chat id>.json`,
 // schema toolkit.gate-chat.v1, written only by Toolkit (agents' edits of the user-state folder are
 // refused by the owner-only rule), kept 30 days after its last change. No check here reads a programme
-// file, programme record, binding or evidence store, so with governance off and no store every
-// decision is the same.
+// file, programme record or evidence store, so with governance off and no store every decision is the
+// same. Only the bind command's own note on this computer is read, to see whether a bind took.
 //
 // The receiver side (what the gate chat itself does for its job), as neutral effects a harness dialect
 // reads from its own tool calls:
 //   { kind: 'verdict', head }                          a published Toolkit-G2 verdict for a head (G2)
 //   { kind: 'push', folder, remote, destinations, all } a git push of named branches (G1)
 //   { kind: 'pr-create', folder, repo, head }          a new pull request for a branch (G1)
-//   { kind: 'plan', plan, bind }                       a plan bind (`bind`) or an evidence save under a plan (G0)
+//   { kind: 'plan', plan, bind, session }              a plan bind (`bind`, for `session`, null where it cannot be
+//                                                      read) or an evidence save under a plan (G0)
 // The first such effect ties the chat (a G2 to its head, a G1 to its repository and branch, a G0 to its
 // plan); an effect for another job is refused, and so is anything from a chat marked lost. A G1 or G0
 // tie that another chat on this computer already holds, open or done, is refused too (a job has one
@@ -45,9 +46,14 @@
 // A push that a line only spells out in text it saves or prints is no push, unless something in the line may
 // run that text (toolkit-plain-reads.cjs runsNoText).
 //
+// The tie is written before the call runs, with what will show that it took (`asked`): one that did not take ties
+// nothing (#took). The failure that prevents: a parked chat that mistyped its id or branch once was refused the right
+// one for good.
+//
 // Accepted gaps, written down as the hook design playbook asks: a file saved with a push in it and run by a
-// later call is not seen, as any script's push is not; the tie is written before the call
-// runs, so a push another check refuses still ties the chat to that branch; a shell can write the
+// later call is not seen, as any script's push is not; a push of a branch that is there ties the chat to it even
+// where another check or GitHub refuses it; two binds sent at the same moment both pass here, and the programme alone
+// judges them; a branch one builder mistyped stays held against another chat; a shell can write the
 // user-state folder, so this stops slips, not an attacker; a chat started before its record existed
 // ties at its first effect; a chat idle for 30 days loses its record, so it or another chat may then
 // take a job afresh; a G0's plan bind and evidence folder both use its plan name (the brief's Job plan,
@@ -184,18 +190,20 @@ function checkoutKey(dirs) {
   return repoKey(configValue(configText(dirs), 'remote', 'origin', 'url')) || `path:${dirs.root.replace(/\\/g, '/').toLowerCase()}`;
 }
 
-// A push or new pull request read as { repo, home, branches, all, base } against the checkout, or null
+// A push or new pull request read as { repo, home, branches, all, base, remote, has } against the checkout, or null
 // outside one: `repo` is where it goes, `home` the checkout's own repository (origin), `base` the
-// default branch (null when none is recorded), which the push floor owns and which never ties.
+// default branch (null when none is recorded), which the push floor owns and which never ties, `remote` the named
+// remote a push goes to, and `has(branch, remote)` whether the checkout has that branch, made here or known there.
 function branchTarget(effect) {
   const dirs = gitDirs(effect.folder);
   if (!dirs) return null;
   const config = configText(dirs);
   const current = currentBranch(dirs);
+  const has = (branch, remote) => branch === current || hasRef(dirs, `refs/heads/${branch}`) || hasRef(dirs, `refs/remotes/${remote}/${branch}`);
   if (effect.kind === 'pr-create') {
     const repo = effect.repo ? repoKey(effect.repo) : checkoutKey(dirs);
     const branch = effect.head || current;
-    return { repo, home: checkoutKey(dirs), branches: branch ? [branch] : [], all: false, base: defaultBranch(dirs, 'origin') };
+    return { repo, home: checkoutKey(dirs), branches: branch ? [branch] : [], all: false, base: defaultBranch(dirs, 'origin'), has };
   }
   const word = String(effect.remote || '') || (current && configValue(config, 'branch', current, 'remote')) || 'origin';
   const named = /^[A-Za-z0-9._-]+$/.test(word);
@@ -211,7 +219,7 @@ function branchTarget(effect) {
     else if (/^refs\//.test(name)) name = '';
     if (name && !branches.includes(name)) branches.push(name);
   }
-  return { repo, home: checkoutKey(dirs), branches, all: Boolean(effect.all), base };
+  return { repo, home: checkoutKey(dirs), branches, all: Boolean(effect.all), base, remote: named && url ? word : null, has };
 }
 
 // ---- The record ----
@@ -293,6 +301,15 @@ class GateChats {
     return this.list().filter(record => record.hash === hash || record.id === text || (record.name && record.name === text));
   }
 
+  // Whether the call that tied a chat took. `asked` is on the record until that was seen: `session`, the chat a plan was
+  // bound for, whose binding (programme-checkpoint.cjs) then names it, or `remote`, where a branch that was not there was
+  // pushed, which leaves a ref in the checkout (`has`). What cannot be read, and a tie with nothing to see, took.
+  #took({ asked, tie }, has = () => true) {
+    if (asked?.remote) return has(tie.branch, asked.remote);
+    if (!asked?.session) return true;
+    try { return JSON.parse(fs.readFileSync(path.join(path.dirname(this.folder), 'programme-sessions', `${asked.session}.json`), 'utf8')).assignment.toLowerCase() === tie.plan; } catch (error) { return error.code !== 'ENOENT'; }
+  }
+
   // ---- The receiver-side decision ----
 
   // { deny } or { notes } (each { text, step }): what a gate chat may do for its job. `chat` is { id, host, gate, job,
@@ -314,16 +331,18 @@ class GateChats {
     const record = read.record || null;
     if (record && record.state === 'lost') return { deny: `${PREFIX}this ${record.gate} chat was marked lost${record.lost_reason ? ` (${record.lost_reason})` : ''}, so its job went to a successor chat. Stop here and report to the controller.`, notes };
     if (record && record.state === 'closed') return { deny: `${PREFIX}this ${record.gate} chat's gate record was closed by the controller${record.closed_reason ? ` (${record.closed_reason})` : ''}, so its branch is free for a successor builder. Stop here and report to the controller: if this chat is to carry on, recording its live assignment for it again (gate-session --host-session) opens it.`, notes };
-    const own = record && record.tie ? record.tie : null;
-    if (record && record.state === 'done' && !own) return { deny: `${PREFIX}this ${record.gate} chat's job is marked done, so it takes no new work. Stop here and report to the controller.`, notes };
+    const took = Boolean(record?.tie) && this.#took(record, wanted.has);
+    const own = took ? record.tie : null;
+    if (record && record.state === 'done' && !record.tie) return { deny: `${PREFIX}this ${record.gate} chat's job is marked done, so it takes no new work. Stop here and report to the controller.`, notes };
     const job = (record && record.job) || (chat.job ? chat.job.text : null);
     const tie = wanted.ties[0];
     if (wanted.ties.length > 1) return { deny: `${PREFIX}${describeMany(chat.gate, wanted.ties)} One ${chat.gate} chat does one job, so this call is refused. Run it for this chat's own job only.`, notes };
     if (own) {
       if (sameTie(own, tie)) {
-        // A chat at work keeps its record: a refresh at most once a day, so the 30-day prune never frees a live job.
-        if (!(this.now() - Date.parse(record.changed_at) < DAY_MS)) {
-          try { this.write(record); } catch (error) { notes.push(note(`this chat's record could not be refreshed (${error.code || error.message}), so it is kept 30 days from its last change.`, CARRY_ON)); }
+        // A chat at work keeps its record: a refresh at most once a day, so the 30-day prune never frees a live job. That
+        // its tie took is kept at once.
+        if (record.asked || !(this.now() - Date.parse(record.changed_at) < DAY_MS)) {
+          try { this.write({ ...record, asked: null }); } catch (error) { notes.push(note(`this chat's record could not be refreshed (${error.code || error.message}), so it is kept 30 days from its last change.`, CARRY_ON)); }
         }
         return { notes };
       }
@@ -345,7 +364,7 @@ class GateChats {
     const next = {
       schema: SCHEMA, hash, id: chat.id, name: (record && record.name) || chat.name || null, host: (record && record.host) || chat.host || null,
       gate: chat.gate, job: job || null, repo: tie.repo || (record && record.repo) || null, state: chat.gate === 'G2' ? 'done' : (record ? record.state : 'open'),
-      opened_at: (record && record.opened_at) || at, tied_at: at, tie, done_at: chat.gate === 'G2' ? at : (record && record.done_at) || null,
+      opened_at: (record && record.opened_at) || at, tied_at: at, tie, asked: wanted.asked, done_at: chat.gate === 'G2' ? at : (record && record.done_at) || null,
       successor_of: (record && record.successor_of) || successor, lost_reason: null,
     };
     try { this.write(next); } catch (error) {
@@ -355,7 +374,7 @@ class GateChats {
   }
 
   // The other chats of `gate` tied to the same job, freed ones included.
-  holders(hash, gate, tie) { return this.list().filter(other => other.hash !== hash && other.gate === gate && other.tie && sameTie(other.tie, tie)); }
+  holders(hash, gate, tie) { return this.list().filter(other => other.hash !== hash && other.gate === gate && other.tie && sameTie(other.tie, tie) && this.#took(other)); }
 
   // The builder (G1) record under `hash`, or null; throws when it cannot be read.
   builder(hash) {
@@ -434,14 +453,19 @@ function reopenClosed({ directory, hash }) {
   } catch (error) { return `not reopened (${error.code || error.message})`; }
 }
 
-// The ties a call wants for this chat's gate, from its effects: { ties } or { error }.
+// The ties a call wants for this chat's gate, from its effects: { ties, asked, has } or { error }: `asked` is what will
+// show that the call took, null where nothing can, and `has(branch, remote)` whether the call's checkout has a branch.
 function tiesFor(chat, effects, notes) {
   const ties = [];
+  let asked = null, has;
   const add = tie => { if (!ties.some(seen => sameTie(seen, tie))) ties.push(tie); };
   for (const effect of effects) {
     if (!effect || typeof effect !== 'object') continue;
     if (chat.gate === 'G2' && effect.kind === 'verdict' && /^[0-9a-f]{40}$/.test(effect.head || '')) add({ head: effect.head });
-    if (chat.gate === 'G0' && effect.kind === 'plan' && typeof effect.plan === 'string' && effect.plan) add({ plan: effect.plan.toLowerCase() });
+    if (chat.gate === 'G0' && effect.kind === 'plan' && typeof effect.plan === 'string' && effect.plan) {
+      add({ plan: effect.plan.toLowerCase() });
+      if (effect.bind && effect.session) asked = { session: chatHash(effect.session).slice(0, 16) };
+    }
     if (chat.gate === 'G1' && (effect.kind === 'push' || effect.kind === 'pr-create')) {
       let target;
       try { target = branchTarget(effect); } catch (error) { notes.push(note(`the branch this call ${effect.kind === 'push' ? 'pushes' : 'proposes'} could not be read (${error.code || error.message}), so it was let through unchecked.`)); continue; }
@@ -451,10 +475,14 @@ function tiesFor(chat, effects, notes) {
       // With no default branch recorded (a fresh clone of a new repository has no origin/HEAD and tracks no
       // branch), main and master are taken as it, so a scratch repository's first push never ties (#1808 row 43).
       const base = branch => (target.base ? branch === target.base : ['main', 'master'].includes(branch));
-      for (const branch of target.branches) if (!base(branch)) add({ repo: target.repo, branch });
+      has = target.has;
+      for (const branch of target.branches) if (!base(branch)) {
+        add({ repo: target.repo, branch });
+        if (target.remote && !has(branch, target.remote)) asked = { remote: target.remote };
+      }
     }
   }
-  return { ties };
+  return { ties, asked, has };
 }
 
 function sameTie(left, right) {

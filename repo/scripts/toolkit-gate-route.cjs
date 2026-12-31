@@ -788,6 +788,10 @@ function verdictHeads(input) {
   return { heads, unread: streamed.unread };
 }
 
+// A bind's `--session` as the app's own variable for this chat's id, and as an id that is written out.
+const OWN_SESSION = /^\$(?:env:)?\{?CLAUDE_CODE_SESSION_ID\}?$/i;
+const WRITTEN_OUT = /^[A-Za-z0-9._:-]+$/;
+
 // The neutral effects of one call (toolkit-gate-chats.cjs): published verdict heads (a G2's only),
 // pushes and new pull requests with their branches, and plan binds and evidence saves under a plan.
 // `verdicts` is verdictHeads' result for a G2 chat, else null.
@@ -811,7 +815,8 @@ function chatEffects(input, verdicts) {
       words.forEach((word, index) => {
         // The reader keeps a backslash inside a bare word, so a script word is also read as bash joins it.
         if (shellCall.mentions(/(?:^|[\\/])programme\.cjs$/i, word) && spell(words[index + 1] ?? '') === 'bind') {
-          for (const plan of optionValues(words.slice(index + 2), '--assignment', spell)) effects.push({ kind: 'plan', plan, bind: true });
+          const [session, ...others] = optionValues(words.slice(index + 2), '--session').map(value => (OWN_SESSION.test(value) ? input.session_id : value));
+          for (const plan of optionValues(words.slice(index + 2), '--assignment', spell)) effects.push({ kind: 'plan', plan, bind: true, session: !others.length && WRITTEN_OUT.test(session) ? session : null });
         }
         if (shellCall.mentions(/(?:^|[\\/])toolkit-store\.cjs$/i, word) && spell(words[index + 1] ?? '') === 'save') {
           for (const file of optionValues(words.slice(index + 2), '--path', spell)) {
