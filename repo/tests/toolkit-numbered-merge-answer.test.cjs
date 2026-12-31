@@ -516,6 +516,8 @@ const SET_IN = {
 const PLAIN = {
   'alone': 'merge 9', 'in capitals': 'Merge 9', 'with a full stop': 'merge 9.', 'with a yes': 'yes, merge 9', 'with PR': 'merge PR #9', 'by its full name': 'merge owner/a#9', 'by its link': 'merge https://github.com/owner/a/pull/9',
   'in ticks': '`merge 9`', 'in three ticks': '```merge 9```', 'words below': 'merge 9\nthanks', 'words above, Windows line ends': 'ok\r\nmerge 9\r\n', 'three blanks in': 'ok\n\n   merge 9', 'blanks behind it': 'merge 9    \t',
+  'a reply to a quoted message, with the app\'s mark': '<!-- reply 1 -->\n> say yes or no\n\nmerge 9', 'two of them, words between': '<!-- reply 1 -->\n> a\n> - b\n\nok\n\n<!-- reply -->\n> say yes or no\n\nmerge 9',
+  'such a reply with Windows line ends': '<!-- reply 12 -->\r\n> say yes or no\r\n\r\nmerge 9',
   'a quote of my words above': '> say yes or no\n\nmerge 9', 'a quote with a block above': '> ```\n> x\n> ```\n\nmerge 9', 'a closed block above': '```\nx\n```\nmerge 9', 'code set in above, the line at the margin': 'log:\n\n    x\n\nmerge 9',
   'arrows and a heart above': 'a <- b <3 c <! d\nmerge 9', 'a footnote\'s sign with no label': 'see [^1]\nmerge 9', 'a pattern that only looks like a label': '[^a b]: x\nmerge 9', 'a bracket and a colon': '[1]: x\nmerge 9',
   'its own number': '1. merge 9', 'its own number, in ticks': '`1. merge 9`', 'its own number, two blanks in': '  1. merge 9', 'its own number and three blanks': '1.   merge 9', 'its own number and a tab': '1.\tmerge 9',
@@ -570,6 +572,17 @@ const NOT_LET_THROUGH = {
     'a label behind signs that are none': ['see [^1] and [^2] x\n[^3]: y\nmerge 9', '', MARK_TOLD],
     'a mark behind a break Markdown does not know': ['x\u2028<?y\nmerge 9', '', MARK_TOLD],
     'a mark past what is read': [`merge 9\n${'x'.repeat(8000)}<!--`, '', /longer than the 8,000 characters/],
+  },
+  'hasMark: the app\'s mark of a reply is no comment of the message': {
+    'plain: one with no quote below it': ['<!-- reply 1 -->\nmerge 9', '', MARK_TOLD],
+    'a comment behind a true one': ['<!-- reply 1 -->\n> x\n\n<!-- y\nmerge 9', '', MARK_TOLD],
+    'one left open': ['<!-- reply 1\n> x\n\nmerge 9', '', MARK_TOLD],
+    'one inside a comment': ['<!--\n<!-- reply 1 -->\n> x\nmerge 9\n-->', '', MARK_TOLD],
+    'one with other words in it': ['<!-- reply to 1 -->\n> x\n\nmerge 9', '', MARK_TOLD],
+    'one behind other text of its line': ['a <!-- reply 1 -->\n> x\n\nmerge 9', '', MARK_TOLD],
+    'a comment in the quote below it': ['<!-- reply 1 -->\n> <!-- x\n\nmerge 9', '', MARK_TOLD],
+    'a block in the message left open': ['<!-- reply 1 -->\n> x\n\n```\nmerge 9', '', /stands behind a code block/],
+    'the line set in behind it': ['<!-- reply 1 -->\n> x\n\n    merge 9', '', SET_IN_TOLD],
   },
   'setIn: a line less than four columns in is read on': {
     'plain: three blanks and a tab': ['   \tmerge 9', '', SET_IN_TOLD],

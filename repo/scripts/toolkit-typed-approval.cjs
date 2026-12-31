@@ -93,7 +93,9 @@ function blockAfter(block, { raw, whole }) {
 // it ends, is not read: a message that holds the start of one approves nothing, and nor does a merge line set in as code is.
 const COMMENT_START = /<(?:!--|\?|![A-Z]|!\[CDATA\[)/i;
 const FOOTNOTE_LABEL = /\[\^[^\] \t\r\n]+(\]:)?/g;
-const hasMark = text => COMMENT_START.test(text) || [...text.matchAll(FOOTNOTE_LABEL)].some(([, end]) => end);
+// The line the app itself puts above each quote of a message the owner replies to. It ends where it starts, so it hides nothing.
+const REPLY_MARK = /(?<![^\n])<!-- reply(?: \d{1,6})? -->(?=\r?\n>)/g;
+const hasMark = text => COMMENT_START.test(text.replace(REPLY_MARK, '')) || [...text.matchAll(FOOTNOTE_LABEL)].some(([, end]) => end);
 // How many columns in Markdown takes a line for code, from where the line or the text behind its list number starts.
 const CODE_COLUMN = 4;
 const SET_IN = /^([ \t]*)(?:(\d+[.)])([ \t]+))?/;
