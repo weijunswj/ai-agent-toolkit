@@ -105,16 +105,16 @@ function runsGiven(words) {
 // command reader matches a program word without them.
 const SPELLING_MARKS = /["'`\\$\u2018-\u201e]/g;
 const withoutSpellingMarks = (text) => String(text).replace(SPELLING_MARKS, '');
-// Whether a bash command keeps a move for later: under another name (`alias g='X=1 cd'`), or for a signal (`trap 'cd x' DEBUG`).
-// What stands behind it may then run in any folder. The one owner of that question, for merges, closings and pushes.
-const KEPT_MOVE = /(?<![\w-])(?:cd|chdir|pushd|popd)(?![\w-])|\b(?:builtin|command|eval)(?:\s+-\S*)*\s*$/;
-// A value in the word that names a program there may hold any word.
-const KEPT_VALUE = /(?:^|[;&|(){}!\n]|\b(?:then|do|else|if|elif|while|until|time|builtin|command|eval)\s)["' \t]*(?:\w+=\S*[ \t]+)*[\w"'\\]*[$`]/;
-const keptText = text => KEPT_VALUE.test(text) || KEPT_MOVE.test(withoutSpellingMarks(text));
+// Whether a plain word behind this bash command may move the shell: an alias gives a name a new meaning, and a trap runs its text between the
+// commands. What they keep is never read, as it can always be written in one more way. Only a trap whose words name nothing
+// but the shell's own end runs after the last command. The one owner of that question, for merges, closings and pushes.
 function keepsMove([program = '', ...given]) {
   const name = withoutSpellingMarks(program);
-  if (name === 'alias') return given.some(word => word.includes('=') && keptText(word.slice(word.indexOf('=') + 1)));
-  return name === 'trap' && given.length > 1 && given.some(keptText);
+  if (name !== 'trap') return name === 'alias' && given.length > 0;
+  const [, ...signals] = given[0] === '--' ? given.slice(1) : given;
+  return signals.some(signal => !/^(?:EXIT|0)$/.test(signal));
 }
+// The same two words in a text that no reader shows as a command (`eval "$(echo alias g=ls)"`), all but a trap written out for the shell's end.
+const KEEPS_MOVE = /(?<![\w-])(?:alias[ \t]+[^\s;&|)]|trap[ \t](?![ \t]*(?:--[ \t]+)?(?:'[^']*'|"[^"]*"|[\w-]+)[ \t]+(?:EXIT|0)[ \t]*(?:[\n;&|)]|$)))/;
 
-module.exports = Object.freeze({ ENV_SPLITS, MORE_WRAPPERS, RUNNERS, SPELLING_MARKS, keepsMove, programName, runsGiven, shortens, unwrap, valueFollows, withoutSpellingMarks, xargsAt });
+module.exports = Object.freeze({ ENV_SPLITS, MORE_WRAPPERS, RUNNERS, SPELLING_MARKS, KEEPS_MOVE, keepsMove, programName, runsGiven, shortens, unwrap, valueFollows, withoutSpellingMarks, xargsAt });

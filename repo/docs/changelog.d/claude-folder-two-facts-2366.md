@@ -11,6 +11,6 @@
 - **The same answer when the merge check breaks off:** the hooks then ask the same rule, so a harmless command is no longer stopped only because the check failed.
 - **A merge or a push stays held while the merge check is broken,** also when a part of the command cannot be read. Plain GitHub reads and ordinary work go on.
 - **The merge check stands on its own feet:** it refuses a push after a move to a folder it cannot tell, and a program that may take its script from a place nobody can read. The folder check is not needed for either.
-- **A merge, a closing or a push after a move that the command keeps for later** (under another name, or for a signal) is refused, as after a plain move, unless it names its repository. In PowerShell a line that ends in a lone carriage return is read as ended.
+- **A merge or a closing after an `alias` that sets a name, or a `trap` for anything but the shell's own end,** is refused unless it names its repository, whatever the alias or trap says. A push after one is refused, whatever it names. In PowerShell a line that ends in a lone carriage return is read as ended.
 - **A command that hands Toolkit a made-up session start** is refused also while the merge check cannot load.
 - **Refusals about Toolkit's folder say which it was,** the folder's name, a step up or the folder the command starts in, and what to write instead.
