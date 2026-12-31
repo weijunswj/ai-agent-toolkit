@@ -15,8 +15,8 @@ const merges = require('./toolkit-needs-you-merge.cjs');
 // inside the host's 120.
 const READ_MS = 8000;
 
-// The readers every landing path judges its required checks with, given to the item's own facts.
-const strict = () => ({ ...require('../../skills/github-program-reconciler/scripts/required-checks.cjs'), ...require('../../skills/github-program-reconciler/scripts/commit-checks.cjs'), ...require('./toolkit-governance-protection.cjs') });
+// The readers every landing path judges its required checks and its `UAT:` line with, given to the item's own facts.
+const strict = () => ({ uatVerdict: require('./toolkit-auto-merge-eligible.cjs').uatVerdict, ...require('../../skills/github-program-reconciler/scripts/required-checks.cjs'), ...require('../../skills/github-program-reconciler/scripts/commit-checks.cjs'), ...require('./toolkit-governance-protection.cjs') });
 const factsOf = (merge, query) => merges.factsOf(merge, query, strict());
 // The query for a transport ({ request }) that ends at `until`, on performance.now()'s clock. An answer with errors beside
 // its data is half of one: an empty programme file in it would read as no required check (PR 2459 G2 L2).

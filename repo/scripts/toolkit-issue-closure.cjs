@@ -56,7 +56,7 @@ function guardFor(repository, cwd, options = {}) {
     return new GitHubTransport({ ghPath, timeoutMs: options.timeoutMs ?? 5000 }).request(...args);
   } };
   return new IssueClosureGuard({ transport, repository, deadline: options.deadline, deadlineMs: options.deadlineMs ?? 120000, maxRequests: options.maxRequests ?? 500,
-    uatState: body => uatVerdict(body).state, trainBump: require('./toolkit-train-bump.cjs').trainBumpFiles, rows: require('../../skills/github-program-reconciler/scripts/programme-rows.cjs').closureRows, claims: claimsIssue,
+    uat: uatVerdict, trainBump: require('./toolkit-train-bump.cjs').trainBumpFiles, rows: require('../../skills/github-program-reconciler/scripts/programme-rows.cjs').closureRows, claims: claimsIssue,
     stateBlock: body => { const { block } = findStateBlock(body); return block && !block.tampered ? block.body : null; } });
 }
 const TABLES = {
