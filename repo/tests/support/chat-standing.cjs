@@ -10,7 +10,6 @@ const { GREEN_RUN, NOW, PUSH, READY_HEAD, SELF, SESSION, WAITED, builderCli, bui
 const MINUTE = 60000;
 const DONE = 'Builds whose checks finished with no hand-over (read live from GitHub)';
 const READY = 'Ready for the next gate';
-const NO_BLOCK = 'Builds whose go-ahead asks for no return block';
 const WATCH = { name: 'Bash', input: { command: 'gh pr checks 21 --watch', run_in_background: true } };
 const TESTS = { name: 'Bash', input: { command: 'node --test repo/tests/x.test.cjs', run_in_background: true } };
 const LOOK = { name: 'Bash', input: { command: 'gh pr checks 21' } };
@@ -30,6 +29,23 @@ function turn(ago, text, { calls = [PUSH], from = 'message', sent = null } = {})
 // A message the app gave the builder in the middle of a turn, `ago`.
 const midTurn = ago => ({ type: 'attachment', sessionId: builderCli(1), timestamp: iso(NOW - ago * MINUTE), attachment: { type: 'queued_command', commandMode: 'prompt', prompt: 'x', origin: { kind: 'peer', from: SELF, name: 'Controller' } } });
 
+// `texts` as the app gives them to a chat: each in a tag of its own.
+const given = texts => `Another Claude session sent a message:\n${texts.map(text => `<cross-session-message from="${SELF}" from-name="Controller">\n${text}\n</cross-session-message>`).join('\n')}`;
+// A turn that several messages of one chat opened, which waited while the builder was busy: the app gives them in one row, with
+// the words of each in `members` and the time the first was sent (62 such rows in the 30 days to 31 Dec 2026).
+const joined = (rows, texts) => rows.map(row => (row.origin?.kind === 'peer' ? { ...row, origin: { ...row.origin, hostInjected: true, members: texts.map(body => ({ body })) }, message: { ...row.message, content: given(texts) } } : row));
+// The words of each other message in `rows`: the one sent when the row says so, or for one read in the middle of a turn the newest
+// sent before it.
+function worded(rows, sent) {
+  const near = (row, test) => sent.map(([ago, text]) => ({ at: NOW - ago * MINUTE, text })).filter(test).sort((a, b) => a.at - b.at).at(-1)?.text;
+  return rows.map(row => {
+    const note = row.attachment?.origin?.kind === 'peer' ? row.attachment : null;
+    if (note?.prompt === 'x') return { ...row, attachment: { ...note, prompt: given([near(row, item => item.at <= Date.parse(row.timestamp)) ?? 'x']) } };
+    if (row.origin?.kind !== 'peer' || row.message.content !== 'x') return row;
+    return { ...row, message: { ...row.message, content: given([near(row, item => Math.abs(item.at - row.sentAtMs) < MINUTE) ?? 'x']) } };
+  });
+}
+
 // The controller's chat and builder 1 with the log `rows`; `sent` the messages the controller sent it ([ago, text]), its pull
 // request 21 at `head`, pushed and with every check finished the given minutes ago.
 function chat(t, rows, { sent = [], head = READY_HEAD, pushed = 180, checks = 40, doc = {}, brief = '' } = {}) {
@@ -39,10 +55,16 @@ function chat(t, rows, { sent = [], head = READY_HEAD, pushed = 180, checks = 40
   // The turn end before the builder came back, which leaves the memory its waiter reads.
   fx.writeTranscript().desktop().run(WAITED);
   const last = Math.max(...rows.filter(row => row.type === 'assistant').map(row => Date.parse(row.timestamp)));
-  writeSide(fx, rows, { cli: builderCli(1), folder: 'builder-1' })
+  writeSide(fx, worded(rows, sent), { cli: builderCli(1), folder: 'builder-1' })
     .desktop({}, [builderDoc(1, { spawnedFrom: { sessionId: SELF, title: 'Gate 1' }, lastTurnEdgeAt: last + 1000, latestUserFrameAt: last - 5 * MINUTE, ...doc })]);
   fx.github.addPr(21, { head, contexts: [{ ...GREEN_RUN[0], completedAt: iso(NOW - checks * MINUTE) }], createdAt: iso(NOW - pushed * MINUTE) });
   return fx;
+}
+// The builder's log written anew, with its app record, once it went on.
+function rewrite(fx, rows, sent) {
+  const last = Math.max(...rows.filter(row => row.type === 'assistant').map(row => Date.parse(row.timestamp)));
+  return writeSide(fx, worded(rows, sent), { cli: builderCli(1), folder: 'builder-1' })
+    .desktop({}, [builderDoc(1, { spawnedFrom: { sessionId: SELF, title: 'Gate 1' }, lastTurnEdgeAt: last + 1000, latestUserFrameAt: last - 5 * MINUTE })]);
 }
 const waiterOf = fx => new StartedSessions({ env: { ...fx.deps.env, CLAUDE_CODE_SESSION_ID: SESSION, CLAUDE_CONFIG_DIR: fx.dir }, cwd: fx.work, deps: fx.deps });
 // What the waiter, then the turn end, say of the builder: { ready, done } each, of pull request 21 alone.
@@ -65,4 +87,4 @@ function assertSays(fx, { ready = '', done = null }, why) {
 }
 const HANDED = returnText({ id: 'g1-1-r1' });
 
-module.exports = { AT, DONE, HANDED, LOOK, MINUTE, NO_BLOCK, ORDER, OTHER, PLAIN, QUESTION, READY, TESTS, UNREAD, WATCH, assertSays, chat, midTurn, said, turn, waiterOf };
+module.exports = { AT, DONE, HANDED, LOOK, MINUTE, ORDER, OTHER, PLAIN, QUESTION, READY, TESTS, UNREAD, WATCH, assertSays, chat, joined, midTurn, rewrite, said, turn, waiterOf };

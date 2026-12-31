@@ -80,6 +80,39 @@ function fixture(tasks, prs = []) {
   return fx;
 }
 
+// ---- the steps printed after a build's hand-over (#1808 row 179) ----------------------------------
+
+test('red-first (#1808 row 179): the steps printed after a hand-over are taken by the programme wherever the task stands, each refused one with what to do in its place', () => {
+  const { reviewSteps } = require('../scripts/toolkit-owed-parked-gates.cjs');
+  const text = reviewSteps(args => `programme.cjs ${args}`, 'claude-code');
+  const [H1, H2] = [sha('a1'), sha('b2')];
+  const [, record, assignIt, reopenIt, name] = /1\) record its return: `([^`]+)`.*2\) Assign its review: `([^`]+)`.*Where its last review was accepted, that is refused too, so run this in its place: `([^`]+)`.*3\) [^`]*`([^`]+)`/s.exec(text);
+  assert.match(text, /where that is refused, since its fix order was only a message or nothing was recorded for it, leave this step out/);
+  // A task at `start`, then the steps with their blanks filled in, as a controller runs them: each one's refusal, or 'ok'.
+  const follow = (start, { build = 'g1-30-a', head = H1, holds = true } = {}) => {
+    const fx = fixture([{ issue: 30, build: start }], [{ number: 300, head, state: 'OPEN', issue: 30 }]);
+    const blanks = { '<n>': '30', '<return_id>': 'g1-30-r9', '<its assignment id>': build, '<full head SHA>': head, "<the review's id>": 'g2-30-9', '<why>': 'handed-over', '<its session_id>': localId(9), '<your writer name>': controller.session };
+    const run = line => (({ error }) => (error ? error.code : 'ok'))(fx.run((holds ? line : line.replace(' --supersede --reason <why>', '')).replace('programme.cjs ', '').replace(/<[^>]+>/g, blank => blanks[blank]).split(' '), { writer: false }));
+    const said = [run(record), run(assignIt)];
+    if (said[1] !== 'ok') said.push(run(reopenIt));
+    said.push(run(name));
+    const { gate } = fx.child(30);
+    assert.deepEqual([gate.role, gate.state, gate.assignment.id], ['G2', 'ASSIGNED', 'g2-30-9'], 'the review holds the job at the end');
+    return said.join();
+  };
+  const built = doc => launch(assign(doc, 'g1-30-a', 'G1'), 'g1-30-a');
+  const reviewed = doc => launch(assign(withReturn(built(doc), 'g1-30-r1', H1), 'g2-30-1', 'G2', true), 'g2-30-1');
+  for (const [where, found, right] of [
+    ['no return recorded yet', follow(built), 'ok,ok,ok'],
+    ['its return waits already', follow(doc => setGate(withReturn(built(doc), 'g1-30-r9', H1), 'SUBMITTED')), 'ok,ok,ok'],
+    ['a fix round that was assigned', follow(doc => launch(assign(withReturn(reviewed(doc), 'g2-30-1-r1', H1), 'g1-30-b', 'G1', true), 'g1-30-b'), { build: 'g1-30-b', head: H2 }), 'ok,ok,ok'],
+    ['a fix order sent only as a message', follow(doc => setGate(withReturn(reviewed(doc), 'g2-30-1-r1', H1), 'SUBMITTED'), { head: H2 }), 'STALE_ASSIGNMENT,ok,ok'],
+    ['its last review accepted', follow(doc => setGate(reviewed(doc), 'RETIRED'), { head: H2 }), 'STALE_ASSIGNMENT,GATE_STATE,ok,ok'],
+    ['nothing recorded for it', follow(doc => doc, { holds: false }), 'STALE_ASSIGNMENT,ok,ok'],
+    ['its build stopped before', follow(doc => state.interruptGate(built(doc), { reason: 'stopped' }), { holds: false }), 'STALE_ASSIGNMENT,ok,ok'],
+  ]) assert.equal(found, right, where);
+});
+
 // The sweep matrix: each task one row; the expected list names the rows that raise CLOSE_DUE.
 function matrix() {
   const H = { d6: sha(6), d7: sha(7), d8: sha(8), d9a: sha('9a'), d9b: sha('9b'), d10: sha('a1') };

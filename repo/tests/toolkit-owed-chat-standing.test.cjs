@@ -11,7 +11,7 @@ const test = require('node:test');
 
 const { SessionWaiter } = require('../scripts/toolkit-claude-session-waiter.cjs');
 const { CHILD, HOUR, NOW, PUSH, READY_HEAD, SELF, WAITED, builderDoc, fixture, reads, returnText, sectionOf } = require('./support/owed-check-fixture.cjs');
-const { AT, HANDED, LOOK, NO_BLOCK, ORDER, OTHER, PLAIN, QUESTION, READY, TESTS, UNREAD, WATCH, assertSays, chat, midTurn, said, turn, waiterOf } = require('./support/chat-standing.cjs');
+const { AT, DONE, HANDED, LOOK, ORDER, OTHER, PLAIN, QUESTION, READY, TESTS, UNREAD, WATCH, assertSays, chat, joined, midTurn, rewrite, said, turn, waiterOf } = require('./support/chat-standing.cjs');
 
 // ---- row 384 -------------------------------------------------------------------------------------
 
@@ -111,7 +111,7 @@ test('red-first (#1808 row 179): after a hand-over the waiter and the turn end n
   // Each command as printed, its blanks filled in, is one the programme script takes.
   const filled = { '<n>': '1', '<return_id>': 'g1-1-r1', '<its assignment id>': 'g1-1-a1', '<full head SHA>': READY_HEAD, "<the review's id>": 'g2-1-a1', '<why>': 'handed-over', '<its session_id>': CHILD(2), '<your writer name>': 'controller-1' };
   const commands = [...text.matchAll(/programme\.cjs"? ([^`]+)`/g)].map(match => match[1].replace(/<[^>]+>/g, blank => filled[blank] ?? blank));
-  assert.deepEqual(commands.map(line => line.split(' ')[0]), ['return', 'assign', 'gate-session']);
+  assert.deepEqual(commands.map(line => line.split(' ')[0]), ['return', 'assign', 'reopen', 'gate-session']);
   for (const line of commands) assert.doesNotThrow(() => parseArgs(line.split(' ')), line);
 });
 
@@ -125,17 +125,65 @@ test('a watch with a long run of escaped quotes is read in one pass (#1808 row 2
   assert.ok(Math.min(first, second) < 3000, `${Math.round(first)} and ${Math.round(second)} ms of processor time`);
 });
 
-test('red-first (#1808 row 384): a build whose go-ahead asks for no return block is named once, with what to send it', t => {
-  const parked = (message, brief = '') => {
-    const fx = fixture(t).controller().net([]).held(1, { gate: 'G1', brief: `First turn: reply only READY, then stop.\nAssignment: g1-1-a1\n${brief}`, hoursAgo: 2 }).record(1, 'g1-1-a1', { issue: 1 });
-    for (const text of [message].flat()) fx.send({ to: 'gate-1', message: text }, { hoursAgo: 1 });
-    fx.writeTranscript().desktop({}, [builderDoc(1, { pr: 0, spawnedFrom: { sessionId: SELF, title: 'Gate 1' }, lastTurnEdgeAt: NOW - 2 * HOUR, latestUserFrameAt: NOW - HOUR })]);
-    return fx;
-  };
-  const fx = parked('Go ahead: build row 5.');
-  assert.match(sectionOf(fx.run(WAITED), NO_BLOCK), new RegExp(`Gate 1 \\(session_id ${CHILD(1)}\\)[^\\n]*\\n.*toolkit-return`, 's'));
-  assert.equal(sectionOf(fx.run(WAITED), NO_BLOCK), '', 'told once');
-  assert.equal(sectionOf(parked('Go ahead. End with the `toolkit-return` block.').run(WAITED), NO_BLOCK), '', 'the go-ahead asks for it');
-  assert.equal(sectionOf(parked('Go ahead: build row 5.', 'End with the toolkit-return block.').run(WAITED), NO_BLOCK), '', 'its brief asks for it');
-  assert.equal(sectionOf(parked(['Go ahead: build row 5.', 'And end with the toolkit-return block.']).run(WAITED), NO_BLOCK), '', 'a later message asks for it');
+// ---- repair round 1 of PR 2504 -------------------------------------------------------------------
+
+test('red-first (#1808 row 412): every message of a row that holds several is read when that row was read', t => {
+  const again = returnText({ id: 'g1-1-r2', head: OTHER });
+  const sent = [[60, ORDER], [40, QUESTION]];
+  for (const ago of [5, 16]) {
+    assertSays(chat(t, [...turn(120, HANDED), ...joined(turn(ago, again, { sent: 60 }), [ORDER, QUESTION])], { sent, head: OTHER, pushed: ago + 2, checks: 2 }), { ready: AT(OTHER) }, `handed over after both, ${ago} minutes ago`);
+  }
+  assertSays(chat(t, [...turn(120, HANDED), ...joined(turn(45, 'I read both and begin.', { calls: [LOOK], sent: 119 }), [QUESTION, ORDER])], { sent: [[119, QUESTION], [100, ORDER]] }), {}, 'an order behind a question spends the old hand-over');
+});
+
+test('red-first (#1808 row 412): a builder that read an order and fell silent is not handed over on the board, and is named once an hour after it', t => {
+  const { Chats } = require('../scripts/toolkit-claude-chat-signs.cjs');
+  const sign = fx => { const found = new Chats({ env: { ...fx.deps.env, CLAUDE_CONFIG_DIR: fx.dir }, deps: fx.deps }).of({ session: CHILD(1), role: 'G1' }); return found?.stopped?.why ?? (found ? 'seen' : null); };
+  const silent = (ago, text) => chat(t, [...turn(400, HANDED), ...turn(ago, 'I start with M1.', { calls: [LOOK], sent: ago + 11 })], { sent: [[ago + 11, text]], pushed: 420, checks: 390 });
+  assert.equal(sign(silent(300, ORDER)), 'seen', 'the board can call it idle again');
+  assertSays(silent(300, ORDER), { done: /has not handed over since the order it read at \d{4}-\d\d-\d\dT\d\d:\d\dZ$/ }, 'its checks finished before the order');
+  assertSays(silent(20, ORDER), {}, 'within the hour');
+  const once = silent(300, ORDER);
+  assert.match(sectionOf(once.run(WAITED), DONE), /since the order/);
+  assert.equal(sectionOf(once.run(WAITED), DONE), '', 'named once');
+  assert.equal(sign(silent(300, QUESTION)), 'returned', 'a question it only answered');
+  assertSays(silent(300, QUESTION), { ready: AT(READY_HEAD) }, 'a question it only answered');
+});
+
+test('red-first (#1808 row 384): a return noted as still to come, or quoted from another chat, is no hand-over', t => {
+  for (const [what, text] of [
+    ['to come', `return_id: g1-1-r1 (to come)\nhead: ${READY_HEAD}\nTests still run.`],
+    ['not yet', `return_id: g1-1-r1 (not yet: M2 is open)\nhead: ${READY_HEAD}`],
+    ['a review\'s return', `I read the review:\nreturn_id: g2-1-a1-r1\nhead: ${READY_HEAD}\nNow I fix its two findings.`],
+    ['another builder\'s return', `The other builder closed so:\n\`\`\`text\nreturn_id: g1-9-r1\nhead: ${READY_HEAD}\n\`\`\`\nI go on.`],
+    ['what it will send', `Row 3 is left. My closing will be:\nreturn_id: g1-1-r1\nat_head: ${READY_HEAD}`],
+  ]) assertSays(chat(t, turn(5, text, { calls: [PUSH, WATCH] }), { checks: 2 }), {}, what);
+  for (const [what, text] of [
+    ['a note on the round', `return_id: g1-1-r1 (same return, new head)\nhead: ${READY_HEAD} (main merged in)`],
+    ['a note on its checks', `return_id: g1-1-r1\nhead: ${READY_HEAD} (CI still runs)`],
+    ['a label above it', `Done.\n\ntoolkit-return:\nreturn_id: g1-1-r1\nhead: ${READY_HEAD}`],
+  ]) assertSays(chat(t, turn(5, text, { calls: [PUSH, WATCH] }), { checks: 2 }), { ready: AT(READY_HEAD) }, what);
+});
+
+test('red-first (#1808 row 384): a hand-over given again after a newer job is told once more', t => {
+  const sent = [[60, ORDER]];
+  const first = turn(120, PLAIN);
+  const fx = chat(t, first, { checks: 100 });
+  assert.match(sectionOf(fx.run(WAITED), READY), /ready for review/);
+  fx.send({ to: 'gate-1', message: ORDER }, { hoursAgo: 1 }).writeTranscript();
+  rewrite(fx, [...first, ...turn(20, PLAIN, { calls: [LOOK], sent: 60 })], sent);
+  assert.match(sectionOf(fx.run(WAITED), READY), /ready for review/, 'the same id and commit after the job');
+  assert.equal(sectionOf(fx.run(WAITED), READY), '', 'once');
+  rewrite(fx, [...first, ...turn(20, PLAIN, { calls: [LOOK], sent: 60 }), ...turn(3, PLAIN, { calls: [LOOK], sent: 13 })], sent);
+  assert.equal(sectionOf(fx.run(WAITED), READY), '', 'said again with no job between');
+});
+
+test('red-first (#1808 row 412): an answer that made a local commit takes the hand-over back, and the line says where the newer work is', t => {
+  const COMMIT = { name: 'Bash', input: { command: 'git -C "C:/a b" commit -am "Close the missed input"' } };
+  const answered = calls => chat(t, [...turn(120, HANDED), ...turn(30, 'One more fix.', { calls, sent: 41 })], { sent: [[41, QUESTION]] });
+  const fx = answered([LOOK, COMMIT]);
+  const told = [waiterOf(fx).read({ checks: true }).items.map(item => item.text).join('\n'), sectionOf(fx.run(WAITED), 'Session results not acted on')];
+  for (const line of told) assert.match(line, /Gate 1: session_id \S+, its turn ended at \S+; it made a commit after its hand-over and has not pushed it, so newer work is only on its computer/);
+  assertSays(answered([LOOK, COMMIT]), {}, 'a local commit');
+  assertSays(answered([LOOK]), { ready: AT(READY_HEAD) }, 'words only');
 });

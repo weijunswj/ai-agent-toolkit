@@ -14,6 +14,7 @@
 const path = require('node:path');
 
 const SCRIPTS = path.join(__dirname, '..', '..', 'skills', 'github-program-reconciler', 'scripts');
+const { KEPT_HERE } = require('./toolkit-owed-ready-line.cjs');
 const DONE_MS = 15 * 60 * 1000;
 // Whether a background job only watches for checks to finish: it asks GitHub for them, and every other command of its line
 // reads, waits or trims what is read (quoted or escaped text that runs nothing reads as Q). Once the checks finished it has
@@ -32,10 +33,11 @@ const CALL_MS = 60 * 60 * 1000;
 const BUILDS_MAX = 30;
 const STEP = 'Read each builder\'s chat now and send it on: its checks finished, so it fixes a red one or hands over. A builder that no longer answers is interrupted and its work goes to a new chat.';
 
-// The builds that may wait: [{ entry, pr, returns, order }], one per open pull request of `repository` the app shows as a live
-// G1 chat's own, unless that chat worked in the last DONE_MS (CALL_MS in a call or a background job), handed over,
+// The builds that may wait: [{ entry, pr, returns, order, due, kept, told }], one per open pull request of `repository` the app
+// shows as a live G1 chat's own, unless that chat worked in the last DONE_MS (CALL_MS in a call or a background job), handed over,
 // or waits for the owner's answer (whereStands). `returns` are the times of its hand-overs since the last job it read. One that
-// handed over, then read a new job and did nothing on it, is left alone for CALL_MS; `order` is when it read that job. A chat
+// read a job and did nothing on it since is named whenever its checks finished, so a round that ends in silence is always told
+// (#1808 row 412): `order` is when it read that job, and `due` when it is named, CALL_MS later for one that had handed over. A chat
 // whose transcript cannot be read is left out: its result is listed as unread. The chat is read up to now: the app stamps a
 // turn's edge as the turn starts too, so a read up to that edge named a builder at work.
 function waitingBuilds({ repository, transcript, side, self = null, nowMs }) {
@@ -56,10 +58,11 @@ function waitingBuilds({ repository, transcript, side, self = null, nowMs }) {
     const names = [...entry.names, ...launch.names];
     const orders = transcript.messages.filter(message => names.includes(message.target));
     const stands = whereStands(read, launch, { self, orders, nowMs });
-    const overtaken = stands.handed && stands.taken > stands.turn.lastAt;
-    if (works || stands.asked || (stands.handed && !(overtaken && nowMs - stands.taken >= CALL_MS))) return [];
+    const overtaken = stands.taken > (stands.turn?.lastAt ?? -Infinity);
+    if (stands.asked || (!overtaken && (works || stands.handed))) return [];
+    const due = !overtaken ? -Infinity : works ? Infinity : stands.handed ? stands.taken + CALL_MS : -Infinity;
     const told = Math.max(-Infinity, ...orders.map(message => message.at));
-    return prs.map(pr => ({ entry, pr: pr.number, returns: returns.map(turn => turn.lastAt).filter(at => at > stands.taken), order: overtaken ? stands.taken : null, told }));
+    return prs.map(pr => ({ entry, pr: pr.number, returns: returns.map(turn => turn.lastAt).filter(at => at > stands.taken), order: overtaken ? stands.taken : null, due, kept: stands.kept, told }));
   }).slice(0, BUILDS_MAX);
 }
 
@@ -83,8 +86,8 @@ function finishOf(pull) {
 const CHECKS = 'state headRefOid commits(last:1) { nodes { commit { oid message committedDate statusCheckRollup { state contexts(last:100) { nodes { __typename ... on CheckRun { completedAt } ... on StatusContext { state createdAt } } } } } } }';
 
 // { items, pending, failed? }: `items` are the builds of waitingBuilds whose checks finished DONE_MS ago or more, with no
-// hand-over since the head was written and no message to the chat since they finished; `pending` the chats whose checks
-// have not finished for that long yet, which a waiter still has to wake the controller for. Where governance reads are
+// hand-over since the head was written and no message to the chat since they finished, or since the job it read and left, if that
+// is later; `pending` the chats this is still to come for, which a waiter has to wake the controller for. Where governance reads are
 // off (a test run) it reads nothing unless a transport is given, nor while `gate` is shut (toolkit-owed-live-reads.cjs LiveGate).
 function checksDone({ repository, transcript, side, self, env, deps, gate }) {
   const NOTHING = { items: [], pending: [] };
@@ -101,12 +104,12 @@ function checksDone({ repository, transcript, side, self, env, deps, gate }) {
   const { found, failure } = live.askRepository({ state, deps, gate: open, repository, operation: 'buildChecks', fields: prs.map(number => `p${number}: pullRequest(number:${number}) { ${CHECKS} }`) });
   if (!found) return unread(failure);
   const pending = [];
-  const items = builds.flatMap(({ entry, pr, returns, order, told }) => {
+  const items = builds.flatMap(({ entry, pr, returns, order, due, kept, told }) => {
     const done = finishOf(found[`p${pr}`]);
-    if (done === null || told > done.at || returns.some(at => at > done.pushed)) return [];
-    if (done.running || nowMs - done.at < DONE_MS) { pending.push(entry); return []; }
-    return [{ key: `checksdone:${pr}:${done.head}:${done.at}`, section: 'checksdone', live: true, session: entry.session,
-      text: `PR #${pr} at ${done.head.slice(0, 7)}: every check finished ${Math.floor((nowMs - done.at) / 60000)} minutes ago (${done.green ? 'all passed' : 'not all passed'}), and its builder ${entry.title || '(no title)'} (session_id ${entry.session}) has not handed over${order === null ? '' : ` since the order it read at ${new Date(order).toISOString().slice(0, 16)}Z`}` }];
+    if (done === null || told > Math.max(done.at, order ?? -Infinity) || returns.some(at => at > done.pushed)) return [];
+    if (done.running || nowMs < Math.max(done.at + DONE_MS, due)) { pending.push(entry); return []; }
+    return [{ key: `checksdone:${pr}:${done.head}:${done.at}${order === null ? '' : `:${order}`}`, section: 'checksdone', live: true, session: entry.session,
+      text: `PR #${pr} at ${done.head.slice(0, 7)}: every check finished ${Math.floor((nowMs - done.at) / 60000)} minutes ago (${done.green ? 'all passed' : 'not all passed'}), and its builder ${entry.title || '(no title)'} (session_id ${entry.session}) has not handed over${order === null ? '' : ` since the order it read at ${new Date(order).toISOString().slice(0, 16)}Z`}${kept ? KEPT_HERE : ''}` }];
   });
   return { items, pending: [...new Set(pending)] };
 }

@@ -44,11 +44,12 @@ function asksNow(rows) {
   return open?.tool ?? null;
 }
 
-// Whether the chat handed its gate over, by where it stands (whereStands). A question in that turn's end box does not undo it, a
-// later one does.
+// Whether the chat handed its gate over, by where it stands (whereStands), and read no job since: one that did has a new round to
+// give, so the board raises it when it falls silent (#1808 row 412). A question in that turn's end box does not undo it, a later
+// one does. What waits unread is not known here.
 function handedOver(read, gate) {
-  const { handed, asked, turn } = read ? require('./toolkit-owed-ready-line.cjs').whereStands(read, { gate }) : {};
-  return Boolean(handed) && (!asked || asked === turn);
+  const { handed, spent, asked, turn } = read ? require('./toolkit-owed-ready-line.cjs').whereStands(read, { gate }) : {};
+  return Boolean(handed) && !spent && (!asked || asked === turn);
 }
 
 // `of({ session, role })`: { seen } (milliseconds) or { stopped }, for the chat of one gate session entry, or null.

@@ -7176,7 +7176,7 @@
     },
     {
       "id": "GOV.owed-check-ready-review-spent-by-a-newer-order",
-      "source": "#1808 row 412 (PR 2492, 30 Dec 2026: a builder handed over while a fix order waited to be read, then worked on it, and was called ready for review at the old commit): a hand-over before the newest order the builder read is not ready for review",
+      "source": "#1808 row 412 (PR 2492, 30 Dec 2026: a builder handed over while a fix order waited to be read, then worked on it, and was called ready for review at the old commit): a hand-over before the newest order the builder read is not ready for review, also where the app gave it that order behind another message in one row",
       "hosts": [
         "claude"
       ],
@@ -7346,11 +7346,15 @@
               "origin": {
                 "kind": "peer",
                 "from": "local_00000000-0000-4000-8000-000000000001",
-                "name": "Controller"
+                "name": "Controller",
+                "members": [
+                  { "body": "Which tests did you run?" },
+                  { "body": "Fix round.\n\nGate: G1\nAssignment: g1-7-a2\nJob: PR 5\n\nFix M1. End with the toolkit-return block." }
+                ]
               },
               "message": {
                 "role": "user",
-                "content": "Fix round."
+                "content": "Another Claude session sent a message:\n<cross-session-message from=\"local_00000000-0000-4000-8000-000000000001\" from-name=\"Controller\">\nWhich tests did you run?\n</cross-session-message>\n<cross-session-message from=\"local_00000000-0000-4000-8000-000000000001\" from-name=\"Controller\">\nFix round.\n\nGate: G1\nAssignment: g1-7-a2\nJob: PR 5\n\nFix M1. End with the toolkit-return block.\n</cross-session-message>"
               },
               "timestamp": "{minutes_ago:27}"
             },
@@ -7364,8 +7368,7 @@
                     "id": "toolu_side_3",
                     "name": "Bash",
                     "input": {
-                      "command": "node --test repo/tests/x.test.cjs",
-                      "run_in_background": true
+                      "command": "gh pr checks 5"
                     }
                   }
                 ]
@@ -7393,7 +7396,7 @@
                 "content": [
                   {
                     "type": "text",
-                    "text": "The tests run."
+                    "text": "I read both and begin with M1."
                   }
                 ]
               },

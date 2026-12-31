@@ -13,7 +13,7 @@
 // It reads only what it is given. It never starts, messages or archives anything, and it changes no lane, queue
 // number or merge approval. Accepted gap: a builder another chat or computer started is not this chat's to park for.
 
-const { NEXT_GATE, assignmentId, reports, returnIn, taskOf } = require('./toolkit-owed-ready-line.cjs');
+const { NEXT_GATE, assignmentId, returnIn, taskOf } = require('./toolkit-owed-ready-line.cjs');
 const { FIRST_TURN_LINE } = require('./toolkit-gate-brief.cjs');
 const { BuildLinks, passedOn } = require('./toolkit-owed-builds.cjs');
 const { LaneOrder } = require('./toolkit-owed-lane-order.cjs');
@@ -31,16 +31,14 @@ const GO_AHEAD = 'A message to an open chat needs no owner turn, so do this now,
 // Every step from a build's hand-over to its review at work, in order, for a chat of `host`; `command` builds a runnable
 // programme.cjs line. The failure it prevents: told only "record it, then start its next gate", a controller finds the order
 // by refusals: the assign is refused until the return is recorded, the review's own bind until it is assigned (#1808 row 179).
+// This computer keeps no copy of where the task stands, so each step that is refused in some state says so, and what to do then.
 function reviewSteps(command, host) {
-  const { assignCommand } = require('../../skills/github-program-reconciler/scripts/programme-gate-start.cjs');
+  const { assignCommand, reopenCommand } = require('../../skills/github-program-reconciler/scripts/programme-gate-start.cjs');
   const { recordArgs } = require('../../skills/github-program-reconciler/scripts/programme-gate-starts.cjs');
   const review = { issue: '<n>', assignment: '<the review\'s id>' };
   const write = args => `\`${command(`${args} --controller --session <your writer name>`)}\``;
-  return `For each build handed over, in this order: 1) record its return: ${write('return --issue <n> --record <return_id> --assignment <its assignment id> --at-head <full head SHA>')}. 2) Assign its review: ${write(assignCommand({ ...review, role: 'G2', supersede: true }))}; leave out \`--supersede --reason <why>\` where nothing holds that job, and add \`--slice <name>\` where the build has one. 3) Name the review's chat on it, the parked one or the one started now: ${write(recordArgs({ ...review, host, session: '<its session_id>' }))}. 4) Raise that chat to the effort its brief's Route pins (set_session_effort) and confirm it with get_session. 5) Send it the go-ahead with \`Job: PR <n> at <full head SHA>\`.`;
+  return `For each build handed over, in this order: 1) record its return: ${write('return --issue <n> --record <return_id> --assignment <its assignment id> --at-head <full head SHA>')}; where that is refused, since its fix order was only a message or nothing was recorded for it, leave this step out. 2) Assign its review: ${write(assignCommand({ ...review, role: 'G2', supersede: true }))}; leave out \`--supersede --reason <why>\` where nothing holds that job, and add \`--slice <name>\` where the build has one. Where its last review was accepted, that is refused too, so run this in its place: ${write(reopenCommand({ ...review, role: 'G2' }))}. 3) Name the review's chat on it, the parked one or the one started now: ${write(recordArgs({ ...review, host, session: '<its session_id>' }))}. 4) Raise that chat to the effort its brief's Route pins (set_session_effort) and confirm it with get_session. 5) Send it the go-ahead with \`Job: PR <n> at <full head SHA>\`.`;
 }
-
-// What to send a build that was never asked for the block its hand-over is read from (ParkedGates.askless).
-const ASK_RETURN = 'Send each one line now: "End your hand-over with the `toolkit-return` block: return_id, verdict_requested, at_head (the full commit), next_action, blockers." Put that line in every build\'s go-ahead.';
 
 // What to do about a review that looks dead (ParkedGates.dead).
 const DEAD_REVIEW = 'Read each chat now, its last rows first. If it still works, leave it and start no other review of that pull request. If it does not, stop its turn, then give its pull request to the next reviewer, a parked one first.';
@@ -465,13 +463,6 @@ class ParkedGates {
     }));
   }
 
-  // The builds given their go-ahead with no word, in brief or message, of the return block, that have not handed over.
-  askless() {
-    const handed = item => this.#turns(item).some(turn => reports({ ...turn, asks: false }, item));
-    return this.#launches.filter(item => item.gate === 'G1' && !item.held && !item.asksReturn && this.#side.has(item.session) && !this.#gone(item) && !this.#landed(item) && this.#active(item) && !handed(item)).map(item => ({
-      key: `askless:${item.session}`, section: 'askless', daily: false, text: `${item.title || '(no title)'} (session_id ${item.session})`,
-    }));
-  }
   #turns(item) { return this.#readOf(this.#side.get(item.session))?.turns || []; }
 
   #parked() { return this.#launches.filter(item => item.held && this.#side.has(item.session) && !this.#gone(item)); }
@@ -523,4 +514,4 @@ function archiveItems(entries, refused) {
   });
 }
 
-module.exports = Object.freeze({ ASK_RETURN, DEAD_REVIEW, GO_AHEAD, PARK, ParkedGates, UNUSED_MS, archiveItems, reviewSteps });
+module.exports = Object.freeze({ DEAD_REVIEW, GO_AHEAD, PARK, ParkedGates, UNUSED_MS, archiveItems, reviewSteps });
