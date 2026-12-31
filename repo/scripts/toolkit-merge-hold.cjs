@@ -1125,7 +1125,7 @@ function recordPromptNote(input, { environment = process.env, registryOptions = 
   const { message, missed, cutNote } = read;
   const typed = [...read.found, ...read.numbered.flatMap(line => line.approval ?? [])];
   // The reopened-chat rule is for Claude Code on this computer: a cloud session reads typed lines with no host, so a resumed
-  // one records none, and gets no note but why a line was left out (its routes are the Projects card and the typed line in the thread that merges).
+  // one records none, and is told only why a line was left out (its routes: the Projects card, a line in the merging thread).
   const cloud = (environment || {}).CLAUDE_CODE_REMOTE === 'true';
   const shapeNote = missed && !message.wrapped && !cloud ? SHAPE_NOTE : '';
   if (!typed.length && !cutNote && !shapeNote) return { count: 0, note: '' };
