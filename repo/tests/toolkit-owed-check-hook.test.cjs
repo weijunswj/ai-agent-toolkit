@@ -2768,7 +2768,7 @@ test('R6, R7, R10, R11 (#1808 row 8): no block, a block read default-deny as not
   const GENERIC = `- Side 100: session_id ${CHILD(1)}, its turn ended at`;
   const CASES = [
     ['R6 a working turn with no block', { text: 'Pushed the fix.' }],
-    ['R7 an unknown key in the block', { text: returnText({ lines: ['owner: me'] }) }],
+    ['R7 a line in the block that names nothing', { text: returnText({ lines: ['see the table above'] }) }],
     ['R7 an unknown verdict', { text: returnText({ verdict: 'READY' }) }],
     ['R7 WAITING_OWNER is no ready turn', { text: returnText({ verdict: 'WAITING_OWNER' }) }],
     ['R7 a short SHA', { text: returnText({ head: 'ccccccc' }) }],

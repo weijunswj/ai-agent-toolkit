@@ -46,3 +46,31 @@ test('(#1808 row 450): a chat archived a moment ago counts as archived before th
   back.unarchive(1, { hoursAgo: 2 / 60 }).writeTranscript();
   assertSays(back, { ready: AT(READY_HEAD) }, 'brought back two minutes ago');
 });
+
+// ---- row 445: a return block with a line more ----------------------------------------------------
+
+const BLOCK = HANDED.slice(HANDED.indexOf('```toolkit-return'));
+const withLines = (...lines) => BLOCK.replace('blockers: none', ['blockers: none', ...lines].join('\n'));
+const RESULT = /Gate 1: session_id \S+, its turn ended at \S+$/m;
+const closing = (t, text) => waiterOf(chat(t, turn(5, text), { checks: 2 })).read({ checks: true }).items.map(item => item.text).join('\n');
+
+test('red-first (#1808 row 445): a line more in a return block is passed over, and changes nothing its own lines say', t => {
+  for (const [what, text] of [
+    ['a pull request and a tier', withLines('pr: 21', 'tier: RISKY')],
+    ['before its own lines', BLOCK.replace('return_id:', 'assignment: g1-1-a1\nreturn_id:')],
+    ['a commit that is not its head', withLines(`head: ${'e'.repeat(40)}`, 'Gate: G1')],
+    ['a verdict in other words', withLines('verdict: FAIL', 'CI: running')],
+  ]) assert.equal(closing(t, text), AT(READY_HEAD), what);
+});
+
+test('(#1808 row 445): a block that lacks a line of its own, says one twice or goes on below a line is a result to read', t => {
+  for (const [what, text] of [
+    ['no verdict', withLines('pr: 21').replace(/verdict_requested.*\n/, '')],
+    ['no blockers', withLines('pr: 21').replace(/blockers.*\n/, '')],
+    ['its commit twice', withLines(`at_head: ${'e'.repeat(40)}`)],
+    ['its commit in another spelling', withLines(`At-Head: ${'e'.repeat(40)}`)],
+    ['another line twice', withLines('pr: 21', 'PR: 22')],
+    ['a line that goes on with its blockers', withLines('  owner: must choose the colour')],
+    ['a line with no name', withLines('waits for the owner')],
+  ]) assert.match(closing(t, text), RESULT, what);
+});
