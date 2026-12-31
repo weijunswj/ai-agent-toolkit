@@ -536,7 +536,7 @@ test('lane cap, layer 1: past this computer\'s live lanes every role is refused;
     const run = fx.assign(role, `${role.toLowerCase()}-third`, { issue: BUILDS[0] });
     fx.refuses(run, 'LANE_CAP', `${role} on a third task with 2 lanes`);
     assert.match(run.error.message, new RegExp(`^${role} not assigned: the lane cap comes first, and every lane is in use \\(2 of 2: #${TASK} G0, #${OTHER} G0\\)\\. A lane is held only by work that moves, whichever task it is on: a plan, build, fix round or review at work, checks that run, or a landing under way; a pull request that waits holds none\\. A review, fix round or successor of work that holds its lane takes no other\\.`));
-    assert.match(run.error.message, /Nothing running is stopped: wait for one of them to end or stop, or the owner raises the cap \(toolkit governance, Live lanes\)\. When a lane frees, it goes to another conflict-free slice of #424 beside its open work, if it has one \(queue 2\), then #430\. Nothing was written\.$/);
+    assert.match(run.error.message, /Nothing running is stopped: wait for one of them to end or stop, or the owner raises the cap \(toolkit governance, Live lanes\)\. When a lane frees, it goes to another conflict-free slice of #424 or #425 beside its open work, if it has one \(queue 2\), then #430\. Nothing was written\.$/);
   }
   assert.equal(JSON.stringify(fx.child(BUILDS[0])), before, 'nothing written');
   // A repeated order adds no lane and is not refused.
