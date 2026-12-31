@@ -157,9 +157,10 @@ function rowErrors(row) {
     if (!Array.isArray(row.steps) || row.steps.length < 1 || row.steps.length > 24) errors.push('steps must list 1 to 24 preceding hook events');
     else row.steps.forEach((step, index) => {
       if (!step || typeof step !== 'object' || Array.isArray(step)) { errors.push(`step ${index + 1} must be an object`); return; }
-      for (const key of Object.keys(step)) if (!['event', 'payload', 'expect', 'expect_by_host', 'note', 'host_session', 'desktop_self', 'transcript_after', 'reopens', 'runs_out_of_time'].includes(key)) errors.push(`step ${index + 1} has unknown key ${key}`);
+      for (const key of Object.keys(step)) if (!['event', 'payload', 'expect', 'expect_by_host', 'note', 'host_session', 'desktop_self', 'transcript_after', 'reopens', 'bound', 'runs_out_of_time'].includes(key)) errors.push(`step ${index + 1} has unknown key ${key}`);
       if (step.desktop_self !== undefined && (!step.desktop_self || typeof step.desktop_self !== 'object' || Array.isArray(step.desktop_self) || row.fixture?.desktop_self === undefined)) errors.push(`step ${index + 1}: desktop_self must be an object of fields, in a row whose fixture has desktop_self`);
       errors.push(...require(path.join(ROOT, 'repo', 'tests', 'support', 'hook-pack-reopened-tasks.cjs')).reopenErrors(step.reopens, row.fixture, index + 1));
+      if (step.bound !== undefined && (typeof step.bound?.session !== 'string' || typeof step.bound.assignment !== 'string' || !String(step.payload?.tool_input?.command).includes(`--assignment ${step.bound.assignment} --session ${step.bound.session}`))) errors.push(`step ${index + 1}: bound is the { session, assignment } its own bind command names`);
       if (step.runs_out_of_time !== undefined && (step.runs_out_of_time !== true || !row.fixture?.landing_read_ms || step.expect?.decision !== 'deny')) errors.push(`step ${index + 1}: runs_out_of_time is true, on a step refused beside landing_read_ms`);
       if (step.transcript_after !== undefined && (!Array.isArray(step.transcript_after) || !step.transcript_after.length || step.transcript_after.some(entry => !entry || typeof entry !== 'object' || Array.isArray(entry)))) errors.push(`step ${index + 1}: transcript_after lists transcript entries`);
       const candidate = { id: row.id, source: row.source, hosts: row.hosts, kind: row.kind, status: 'pass',
@@ -738,6 +739,12 @@ class Fixture {
 
   // Entries the app adds to this session's transcript after a step's hooks ran (a step's transcript_after).
   appendTranscript(entries) { transcripts().appendLines(this.transcript, entries.map(entry => this.#transcriptLine(entry))); }
+
+  // What a programme bind that took leaves on this computer (a step's bound).
+  bind({ session, assignment }) {
+    const checkpoint = require(path.join(ROOT, 'skills', 'github-program-reconciler', 'scripts', 'programme-checkpoint.cjs'));
+    checkpoint.writeLocalBinding({ session_hash: checkpoint.sessionHash(session), assignment }, { home: this.home });
+  }
 
   // This session's own desktop app session file, with these fields added, such as spawnedFrom for a
   // side session or the Rewind fields the app adds mid-chat (a step's desktop_self writes it again).
@@ -1367,6 +1374,7 @@ async function runOnHost(row, host, fixture, roots, start) {
     forTime.push(...refusedForTime({ fault: row.fault, ...step }, host, observed).map(entry => ({ ...entry, name: `${entry.name} (step ${index + 1})` })));
     if (step.runs_out_of_time && !observed.late.some(({ why }) => why === LATE)) return { ...observed, problems: [`sequence step ${index + 1} did not run out of time, though the row says it does`], unheard: unheard(step, host, { ...observed, late }) };
     if (step.transcript_after) fixture.appendTranscript(step.transcript_after);
+    if (step.bound) fixture.bind(step.bound);
     if (step.reopens) require(path.join(ROOT, 'repo', 'tests', 'support', 'hook-pack-reopened-tasks.cjs')).reopen(fixture.dir, step.reopens);
     if (row.fixture?.owed_check_aged_hours || row.fixture?.owed_check_memory) fixture.changeOwedCheck(row.fixture);
   }
