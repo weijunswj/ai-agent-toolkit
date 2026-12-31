@@ -811,7 +811,7 @@ function chatEffects(input, verdicts) {
       words.forEach((word, index) => {
         // The reader keeps a backslash inside a bare word, so a script word is also read as bash joins it.
         if (shellCall.mentions(/(?:^|[\\/])programme\.cjs$/i, word) && spell(words[index + 1] ?? '') === 'bind') {
-          for (const plan of optionValues(words.slice(index + 2), '--assignment', spell)) effects.push({ kind: 'plan', plan });
+          for (const plan of optionValues(words.slice(index + 2), '--assignment', spell)) effects.push({ kind: 'plan', plan, bind: true });
         }
         if (shellCall.mentions(/(?:^|[\\/])toolkit-store\.cjs$/i, word) && spell(words[index + 1] ?? '') === 'save') {
           for (const file of optionValues(words.slice(index + 2), '--path', spell)) {

@@ -271,4 +271,4 @@ function knownStarts({ repository, issue, assignment, self, recorded, deps = {} 
   } catch { return [{ own: false, unread: true, say: () => '; the notes of its starts on this computer could not be read, so a chat may have it already' }]; }
 }
 
-module.exports = Object.freeze({ AssignedStart, StartNotes, WRITE_MS, controllerSessions, knownStarts, noteStart, owedStart, unrecorded });
+module.exports = Object.freeze({ AssignedStart, StartNotes, WRITE_MS, controllerSessions, knownStarts, noteStart, owedStart, recordArgs, unrecorded });

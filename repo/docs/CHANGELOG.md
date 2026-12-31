@@ -1,5 +1,38 @@
 # Toolkit Changelog
 
+## 3.360.3
+
+### Fixed
+
+- **A builder's hand-over is told at once:** a closing with a plain `return_id:` line and the full commit counts like the `toolkit-return` block, also while the builder's own watch of its checks still runs. A note that the return is still to come, or a return quoted from another chat, does not count.
+- **Never at an old commit:** once the builder reads a newer order, its earlier hand-over is no longer called ready for review. While an order still waits to be read, the hand-over is held back for a short while, then told with that message named as unread. Messages that arrive together, or during a very long turn, are each counted.
+- **A builder whose tests still run in the background is at work:** it is no longer named as one that stopped without handing over. A watch of checks that finished is not work, and a commit that was not pushed is.
+- **All steps after a hand-over, in order:** the turn-end check and the session waiter now name them with their commands: record the return, assign the review, name its chat, raise its effort, send the go-ahead. A step that may be refused says what to do in its place.
+- **A fix round that ends in silence is told:** a builder that read a new order and stopped is no longer shown as handed over, on the board either, and the turn end names it.
+
+## 3.360.2
+
+### Changed
+
+- **The command that compares shell checks with `main` asks every check about every kind of command.** `node repo/scripts/toolkit-compare-main.cjs` used to ask each check only about its own kinds, so a command that only another check stopped could be let through unseen. A text now counts as lost if any check of `main` stops it and none here does, and the printed line names both sides. Twelve more kinds are asked, among them closes and merges through GraphQL and the API, a repository sync and a session started with an emptied environment. The table names the kinds it does not ask, with the reason.
+
+### Fixed
+
+- **It says "nothing was lost" only about what it compared.** A check that `main` has but cannot load, two checks by one name, a check without a number of texts, and a case its reader cannot reach now end with exit 2 and the reason. Exit 3 is new: nothing was lost, but the table, a file it asks with or one of the command's own scripts differs from `main`'s, or `main` does not have a check's file. The last line lists each. Only `meant` entries and lists of cases may change without it. A run that ends early says how many lost answers it had found.
+- **A parked planning chat can start:** a planning chat whose first message says `Job: plan next` is tied to its plan when it binds the assignment id its go-ahead gives, as a parked builder or reviewer is tied by its own first step. Before, `next` was taken for the plan's name, so the chat was refused its bind and its evidence folder for good. A plan named in the first message is still the only one that chat may bind.
+- **A typed merge line counts only in a plain message:** a message that holds the start of a comment or a footnote's label, or a merge line set in by four columns or more, approves no merge; the chat is told so once, and the merge is asked as usual.
+- **A message is never taken for yours because Toolkit's own file was gone:** when a file Toolkit reads the chat's log with vanishes as it loads, as in an update, the log counts as unread, not as a chat without one.
+
+## 3.360.1
+
+### Fixed
+
+- **Hook pack check:** a line under `## Pack changes` that does not count is now named with its true reason, also where it is a guard, explains a changed row, or stands under a second heading. Bold, a list sign and code marks no longer decide whether a line counts.
+- **Reasons for `none`:** the hook pack's README lists every reason a `none` line may give, in one place. The refusal, the changelog note's README and the review rule point there.
+- **Windows hook scripts:** a fix in a script that Codex setup starts as a hook on Windows now owes a row or a reason, like any other hook file. The scripts are read from the list setup itself writes.
+- **False merge trains:** a pull request whose description lists a merge train, but whose branch holds any other work, is now asked like an ordinary one. So is a branch whose commits cannot be read.
+- **Hook pack rows:** rows of the base that stand in a file whose name has a letter beyond ASCII, a quote or a tab are no longer left out when a removed or changed row is looked for.
+
 ## 3.360.0
 
 ### Fixed

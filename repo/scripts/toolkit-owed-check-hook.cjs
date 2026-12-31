@@ -191,9 +191,9 @@ const takeoverChat = require('./toolkit-owed-check-takeover.cjs');
 const { FREED_STEP, LiveGate, closedRead, freedItems, landingRead, notesRead, parentRecheck, recordedRead, unblockRead, unblockedStep } = require('./toolkit-owed-live-reads.cjs');
 const { givenWork, recordedWork, workNamed } = require('./toolkit-owed-builds.cjs');
 const { backgroundAssign, beingAssigned, controllerRuns } = require('./toolkit-controller-runs.cjs');
-const { NEXT_GATE, NEW_HEAD, assignmentId, commitsIn, firstClosing, launchPrs, messagePrs, noWork, readyLine, reports, taskOf } = require('./toolkit-owed-ready-line.cjs');
+const { BACK_MS, KEPT_HERE, NEXT_GATE, NEW_HEAD, assignmentId, commitsIn, firstClosing, launchPrs, messagePrs, noWork, readyNow, reports, taskOf } = require('./toolkit-owed-ready-line.cjs');
 const { LaneOrder } = require('./toolkit-owed-lane-order.cjs');
-const { DEAD_REVIEW, GO_AHEAD, PARK, ParkedGates, archiveItems } = require('./toolkit-owed-parked-gates.cjs');
+const { DEAD_REVIEW, GO_AHEAD, PARK, ParkedGates, archiveItems, reviewSteps } = require('./toolkit-owed-parked-gates.cjs');
 const { ChatMemory, RESTATED, TurnEnd, hashOf, refOf, waitable } = require('./toolkit-owed-turn-end.cjs');
 const { UnreadReads, heldWhy, unsavedWhy } = require('./toolkit-owed-unread.cjs');
 const { WorkingChats } = require('./toolkit-owed-working-chats.cjs');
@@ -218,7 +218,7 @@ function wentOn(file, sessionId, sinceMs) {
 
 // Whether a brief holds the started session at its first turn (its `First turn:` line names READY); any
 // other wording holds nothing, so its record is owed. One reader, shared with the route check.
-const { heldBrief } = require('./toolkit-gate-brief.cjs');
+const { givesJob, heldBrief } = require('./toolkit-gate-brief.cjs');
 const quotedPath = at => { try { return require('./toolkit-printed-path.cjs').quotedPath(at); } catch { return `"${at}"`; } };
 
 // The session a message was sent to: its id, the name or title the app gave it, or that title with the
@@ -376,7 +376,7 @@ function scanTranscript(file, sessionId, nowMs = Date.now(), { windowBytes = TRA
     } else if (/(?:^|__)(?:SendMessage|send_message)$/.test(name)) {
       if (/^\s*\{"success":\s*false/.test(results.get(call.id) || '')) continue;
       const target = messageTarget(name, input);
-      if (target) out.messages.push({ target, at: call.at, commits: commitsIn(input.message), job: messagePrs(input.message), prs: messagePrs(input.message, 'G2') });
+      if (target) out.messages.push({ target, at: call.at, order: givesJob(input.message), text: String(input.message).trim(), commits: commitsIn(input.message), job: messagePrs(input.message), prs: messagePrs(input.message, 'G2') });
       // The first message after the launch is the go-ahead, and the day to record in starts there.
       for (const launch of out.launches) if (launch.held && target && launch.names.includes(target)) Object.assign(launch, { held: false, age, goAheadAt: call.at, ...givenWork(launch, input.message) });
     } else if (/(?:^|__)archive_session$/.test(name)) {
@@ -668,6 +668,7 @@ function resultsOwed({ repository, transcript, side, nowMs, self, cover, recorde
   // The ready lines a live read of the pull requests may change: { items, again(landing) } (rejudge in owedList).
   const live = [];
   let unread = 0;
+  const backBy = performance.now() + BACK_MS;
   for (const entry of side.started) {
     const launch = transcript.launches.find(item => item.session === entry.session);
     // A session still held at its first turn (its brief's first-turn line, no go-ahead sent yet) replied
@@ -676,20 +677,22 @@ function resultsOwed({ repository, transcript, side, nowMs, self, cover, recorde
     if (entry.running && nowMs - entry.askedAt < RESULT_WINDOW_MS) working.push(entry);
     if (entry.running || entry.turns < 1 || !Number.isFinite(entry.endedAt) || (nowMs - entry.endedAt > RESULT_WINDOW_MS && !checkDue(entry.session)) || finished.has(entry.session)) continue;
     const read = readOf(entry);
-    if (read && (read.newer || (read.running > 0 && !reports(read.turns.at(-1), launch)))) working.push(entry);
+    const names = [...entry.names, ...(launch ? launch.names : [])];
+    const orders = transcript.messages.filter(message => names.includes(message.target));
+    const { stands, ready, untold } = readyNow({ read, entry, launch, self, orders, nowMs, backBy, transcript, own, cover, gates });
+    if (untold) items.push(untold);
+    if (read && (read.newer || stands?.waits || (read.running > 0 && !reports(read.turns.at(-1), launch)))) working.push(entry);
+    // The hand-over an unread order overtook is told once that order is read and worked on, or has lain unread (whereStands).
+    if (stands?.waits) continue;
     // A G1 or G0 whose newest working turn is ready for its next gate gets the ready line, or nothing once
     // that gate started: never also a generic result (#1808 row 8). A message to it does not clear it.
-    if (NEXT_GATE[launch?.gate]) {
-      const ready = read ? readyLine({ entry, launch, turns: read.turns, quiet, transcript, own, cover, gates }) : null;
-      if (ready) {
-        const take = found => { gates.settle(launch, found.settles); items.push(...found.items); return found; };
-        take(ready);
-        if (ready.again) live.push({ items: ready.items, again: landing => take(ready.again(landing)) });
-        continue;
-      }
+    if (ready) {
+      const take = found => { gates.settle(launch, found.settles); items.push(...found.items); return found; };
+      take(ready);
+      if (ready.again) live.push({ items: ready.items, again: landing => take(ready.again(landing)) });
+      continue;
     }
-    const names = [...entry.names, ...(launch ? launch.names : [])];
-    const since = actedAt(names, entry.session, launch?.assignment);
+    const since = Math.max(actedAt(names, entry.session, launch?.assignment), stands?.taken ?? -Infinity);
     if (since > entry.endedAt) continue;
     const turns = read ? read.turns.filter(turn => turn.lastAt > since) : null;
     // A pause is no result either (pausedNow); one that goes on for PAUSE_MS may be a job that ended in silence.
@@ -708,9 +711,10 @@ function resultsOwed({ repository, transcript, side, nowMs, self, cover, recorde
     const when = worked && worked !== turns.at(-1)
       ? `its turn that did work ended at ${new Date(worked.lastAt).toISOString().slice(0, 16)}Z (later turns did none)`
       : `its turn ended at ${new Date(entry.endedAt).toISOString().slice(0, 16)}Z`;
+    const kept = stands?.kept ? KEPT_HERE : '';
     // A turn that could not be read may have reported something, so no mark holds it back.
     const reportedAt = turns ? turns.filter(turn => reports(turn, launch)).at(-1)?.lastAt : entry.endedAt;
-    items.push({ key: `result:${entry.session}:${entry.endedAt}`, section: 'result', session: entry.session, ...(reportedAt ? { reportedAt } : {}), text: `${entry.title || '(no title)'}: session_id ${entry.session}, ${when}` });
+    items.push({ key: `result:${entry.session}:${entry.endedAt}`, section: 'result', session: entry.session, ...(reportedAt ? { reportedAt } : {}), text: `${entry.title || '(no title)'}: session_id ${entry.session}, ${when}${kept}` });
   }
   if (unread) notes.push({ kind: 'side-transcripts', text: `${unread} session turn${unread === 1 ? '' : 's'} listed under "Session results not acted on" could not be read from ${unread === 1 ? 'its' : 'their'} own transcript, so whether ${unread === 1 ? 'it' : 'each'} did any work was not checked` });
   // A message a session this chat started sent here, with nothing sent to it, archived or recorded for it
@@ -988,7 +992,7 @@ function owedList({ root, repository, transcript, cache, cacheModule, refreshing
   // Tasks freed since the last sweep, read live: only in a controller's session (INT-TK421-1529).
   const freed = controller ? unblockRead({ root, cache, env, deps, cover, gate }) : { items: [], notes: [], info: [] };
   items.push(...unread.took(freed), ...(controller ? freedItems(cache) : []));
-  if (desktop) require('./toolkit-owed-checks-done.cjs').addTo({ items, unread }, { repository, transcript, side, env, deps, gate }, pending => (results.working.length ? [] : waiterOwed(pending, tasks, 'whose checks have not finished')));
+  if (desktop) require('./toolkit-owed-checks-done.cjs').addTo({ items, unread }, { repository, transcript, side, self, env, deps, gate }, pending => (results.working.length ? [] : waiterOwed(pending, tasks, 'whose checks have not finished or that read an order')));
   const fallback = entry => (entry.code === 'PR_HEAD_MOVED' && landing.failed && !reviewed(entry)) || (entry.code === 'UNBLOCKED' && freed.failed && !cover.task(entry.issue));
   const findings = { cache, cacheModule, live, nowMs, full: lanes.full, working, fallback };
   if (!cache || !Array.isArray(cache.net)) {
@@ -1107,7 +1111,7 @@ const SECTIONS = Object.freeze({
   govpause: { title: 'Governance work waits for a lane', step: (command, rows, landing, turn) => `Governance setup goes first. For a gate named: stop its chat's turn (it keeps its context; never archive or close it, also when its interrupted gate is listed to close: acknowledge that until it is resumed), then interrupt the gate, which is what frees its lane (${command('interrupt --issue <n> --slice <name> --reason "governance goes first"')}), start the governance task's gate in that lane${turn.automated ? '' : ' this turn'} and record the pause so each turn end names it until it is resumed (${require('./toolkit-owed-check-paused.cjs').pauseCommand()}). Where none is named, ${command('show --queue')} lists every lane: the same interrupt frees one shown as G0 or G1 with no pull request; with none of those, land what is ready first and start the governance task in the lane that frees. If you hold it on purpose, record the wait.` },
   paused: { title: 'Lanes paused for governance work', step: () => require('./toolkit-owed-check-paused.cjs').pausedStep() },
   fixdue: { title: 'Fixes owed, with the builder idle', step: () => 'Send each builder its findings this turn (the verdict comment and its report) and ask for the sibling check (gate rules), so it fixes them and every sibling case at its next turn; or say in the PR why the fix waits.' },
-  ready: { title: 'Ready for the next gate', step: (command, rows, landing, turn) => `${rows.every(row => row.parked) ? '' : `Start each gate that has not started${turn.automated ? '' : ', this turn'}. `}${rows.some(row => row.parked) ? `${GO_AHEAD}.` : ''}`.trim() },
+  ready: { title: 'Ready for the next gate', step: (command, rows, landing, turn) => `${rows.every(row => row.parked) ? '' : `Start each gate that has not started${turn.automated ? '' : ', this turn'}. `}${rows.some(row => row.parked) ? `${GO_AHEAD}. ` : ''}${rows.some(row => row.next === 'G2') ? reviewSteps(command, 'claude-code') : ''}`.trim() },
   park: { title: 'Gates to start now, parked, so each begins with no owner turn', step: (command, rows) => `The app allows session starts in this turn and only messages in most later ones, so start each now: ${PARK}.${rows.some(row => row.queued) ? ' One build or plan is kept parked for the whole project, whatever number of lanes it has, so park the one named by queue number and no other.' : ''} Where no such gate will follow (a LIGHT change has no review), record the wait.` },
   newhead: { title: 'Reviews at work whose pull request has a new head', step: () => NEW_HEAD },
   deadreview: { title: 'Reviews that look dead', step: () => DEAD_REVIEW },

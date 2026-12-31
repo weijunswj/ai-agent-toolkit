@@ -2,7 +2,7 @@
 
 A branch writes its notes here and keeps `main`'s version; the Toolkit version bump happens once, at merge time. Name the file after the branch, with `/` replaced by `-`, for example `claude-fix-setup.md`. The fragments name the release level, and nothing else does: an `### Added` section makes the release minor, any other section patch, and a branch with no fragment needs no release. The pull request body pre-flight (`repo/scripts/toolkit-pr-body.cjs`) notes a branch that has none.
 
-A fragment holds what a version entry in [CHANGELOG.md](../CHANGELOG.md) holds: `###` section headings and bullets, starting with the first `###` heading. An optional first line `Title: <words>` adds words to the version heading. Leave the `##` version heading out; the bump command adds it.
+A fragment holds what a version entry in [CHANGELOG.md](../CHANGELOG.md) holds: `###` section headings and bullets, starting with the first `###` heading. An optional first line `Title: <words>` adds words to the version heading. Leave the `##` version heading out; the bump command adds it. A `### Fixed` section also asks for a line under `## Pack changes` in the pull request body for each changed file a hook reaches; the [hook pack README](../../tests/hook-pack/README.md) has its two forms and the reasons for `none`.
 
 A branch with one `## Unreleased` section on top of the CHANGELOG may fold it like a fragment. Use `###` sections and bullets, with optional title words in `## Unreleased (<words>)`. Keep any notes main already holds there. New work uses fragments.
 
