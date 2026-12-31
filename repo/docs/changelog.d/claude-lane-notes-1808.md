@@ -1,0 +1,7 @@
+### Fixed
+
+- **Two steps that ask for the last free lane at once:** one takes it and the other waits. This holds for two starts, on any computer, and for a start beside a landing step or two landing steps on the same computer. Before, each of them saw the same free lane and took it. A start that keeps meeting other saves gives up after eight tries, says that nothing was written, and the same line can be run again.
+- **A landing step holds its lane until its push:** from the moment it is let through, for at most 30 minutes, a start or another landing step counts it, and a refusal names its pull request and when it stops counting. A step that ends with nothing to push gives the lane back at once. While it is still being judged it counts for at most 6 minutes, so a step that was cut off holds nobody up for long.
+- **A closed or merged pull request holds no lane:** a build whose pull request was closed, or merged with its review not yet taken in, no longer keeps its lane.
+- **A draft keeps nothing from new work:** this now also holds when every open pull request is a draft.
+- **A finished pull request without a task has a place in the line:** once its landing step was refused a lane, the next free one on that computer goes to it, after the finished pull requests of numbered tasks and before all new work. The place ends when it lands, closes, turns to a draft or is held on purpose, or when nobody asked again for a day.
