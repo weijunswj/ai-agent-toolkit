@@ -3,7 +3,8 @@
 // The break list of what the controller is told of a chat (#1808 rows 444, 445, 450 to 455, 457 and 460, #1807 row 213): for each
 // place that leaves something out, passes it over, takes two things as the same or calls one done, inputs that meet its
 // condition as written and must still be told, held or read. Each writes chat logs as the app does and reads them through the real
-// waiter or turn-end check. The place is named by its function; the answer was written before the input was run.
+// waiter or turn-end check. The place is named by its function; the answer was written before the input was run, and a last value is
+// what main (3.360.4) answered where that was another.
 
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -71,10 +72,10 @@ const LATE_ROW = { context_contains: ['what the look found'], context_late: LATE
 
 const BREAK = {
   'a chat is left out as archived (ArchivedChats.shown)': {
-    'plain: archived here, and the owner brought it back by hand': [after(fx => fx.archive(1, minutes(90)), { lags: true }), READY],
-    'behind it: brought back, and a second archive was refused': [after(fx => fx.archive(1, minutes(90)).unarchive(1, minutes(60)).archive(1, { ...minutes(30), ...REFUSED })), READY],
+    'plain: archived here, and the owner brought it back by hand': [after(fx => fx.archive(1, minutes(90)), { lags: true }), READY, ''],
+    'behind it: brought back, and a second archive was refused': [after(fx => fx.archive(1, minutes(90)).unarchive(1, minutes(60)).archive(1, { ...minutes(30), ...REFUSED })), READY, ''],
     'a second one: only another chat was archived': [after(fx => fx.archive(2, minutes(5))), READY],
-    'its read failed: the archive call never got an answer': [after(fx => { fx.archive(1, minutes(30)); fx.rows.pop(); }, { lags: true }), READY],
+    'its read failed: the archive call never got an answer': [after(fx => { fx.archive(1, minutes(30)); fx.rows.pop(); }, { lags: true }), READY, ''],
   },
   'no close is asked for (ArchivedChats.ownSince)': {
     'plain: archived, and the app\'s file does not say when': [asksClose(fx => { fx.archive(1, minutes(90)).writeTranscript(); const file = path.join(fx.sessions, `${CHILD(1)}.json`); const { archiveSetAtMs, ...doc } = JSON.parse(fs.readFileSync(file, 'utf8')); fs.writeFileSync(file, JSON.stringify(doc)); fx.appLags = true; }), 1],
@@ -84,20 +85,20 @@ const BREAK = {
   },
   'a row is no message of a chat (messageIn)': {
     'plain: its words speak of a helper': [messages(opened({}, 'My helper is done (senderTaskId a1b2c3).')), 1],
-    'behind it: a helper\'s report, then the chat\'s own': [messages(given(HELPER), given({})), 1],
-    'a second one: the same words twice, by a pipe and by its id': [messages(given({}), given({ from: 'uds:\\\\.\\pipe\\x-1', fromSession: CHILD(1) })), 2],
+    'behind it: a helper\'s report, then the chat\'s own': [messages(given(HELPER), given({})), 1, 0],
+    'a second one: the same words twice, by a pipe and by its id': [messages(given({}), given({ from: 'uds:\\\\.\\pipe\\x-1', fromSession: CHILD(1) })), 2, 0],
     'its words came in parts, not as one text': [messages(opened({}, [{ type: 'text', text: QUESTION }])), 1],
   },
   'a line of a return block is passed over (parseReturnBlock)': {
-    'plain: a line more that sounds like one of its own': [closes(block(`new_head: ${OTHER}`, 'verdict_now: FAIL')), READY],
+    'plain: a line more that sounds like one of its own': [closes(block(`new_head: ${OTHER}`, 'verdict_now: FAIL')), READY, 'result'],
     'behind it: a second block with a line more lacks its commit': [closes(`${HANDED}\n\n${block('pr: 21').replace(/at_head.*\n/, '')}`), 'result'],
     'a second one: its own verdict stands there again in other letters': [closes(block('Verdict-Requested: none')), 'result'],
     'it cannot be read: a line more runs on to the next': [closes(block('note: waits for the', 'owner to choose')), 'result'],
-    'with the line ends of Windows': [closes(block('pr: 21').replace(/\n/g, '\r\n')), READY],
+    'with the line ends of Windows': [closes(block('pr: 21').replace(/\n/g, '\r\n')), READY, 'result'],
   },
   'a commit was pushed, or none was made (sideTurns kept)': {
-    'plain: the push behind the commit failed': [ran(one, COMMIT, git('git push origin feat/build-9', true)), HERE],
-    'behind it: pushed first, then a commit in the same call': [ran(one, git('git push origin feat/build-9 && git commit -am y')), HERE],
+    'plain: the push behind the commit failed': [ran(one, COMMIT, git('git push origin feat/build-9', true)), HERE, 'result'],
+    'behind it: pushed first, then a commit in the same call': [ran(one, git('git push origin feat/build-9 && git commit -am y')), HERE, 'result'],
     'a second one: pushed, and a second commit was not': [ran(one, COMMIT, git('git push origin feat/build-9'), COMMIT), HERE],
     'its call failed behind the commit': [ran(one, git('git commit -am x && node --test y', true)), HERE],
   },
@@ -105,9 +106,9 @@ const BREAK = {
     'plain: a commit written anew after its hand-over': [ran(folder => { folder.commit(35); folder.git('commit', '--quiet', '--amend', '--no-edit'); }, git('git commit --amend --no-edit')), HERE],
     'behind it: one is pushed, the next is not': [ran(folder => { folder.commit(38); folder.push(); folder.commit(35); }, COMMIT), HERE],
     'a second one: main was merged in as well': [ran(folder => { folder.commit(35); folder.git('merge', '--quiet', '--no-edit', 'origin/main'); }, git('git merge origin/main')), HERE],
-    'its read failed: the folder is gone': [ran(folder => fs.rmSync(folder.work, { recursive: true, force: true, maxRetries: 5 }), COMMIT), UNREAD],
-    'its read failed: git cannot read the folder': [ran(folder => fs.writeFileSync(path.join(folder.work, '.git', 'HEAD'), 'x'), COMMIT), UNREAD],
-    'its read failed: no folder is known': [ran(null, COMMIT), UNREAD],
+    'its read failed: the folder is gone': [ran(folder => fs.rmSync(folder.work, { recursive: true, force: true, maxRetries: 5 }), COMMIT), UNREAD, HERE],
+    'its read failed: git cannot read the folder': [ran(folder => fs.writeFileSync(path.join(folder.work, '.git', 'HEAD'), 'x'), COMMIT), UNREAD, HERE],
+    'its read failed: no folder is known': [ran(null, COMMIT), UNREAD, HERE],
   },
   'a line leads in the builder\'s own return (OWN_LEAD)': {
     'plain: another gate handed it over': [closes(plain({ lead: 'Here is the return Gate 2 handed me:' })), 'result'],
@@ -118,25 +119,25 @@ const BREAK = {
   'a note says nothing against a hand-over (NO_NOTE)': {
     'plain: expected, but later': [closes(plain({ id: ' (as expected tomorrow)' })), 'result'],
     'behind it: a condition': [closes(plain({ head: ' (as expected, once CI is green)' })), 'result'],
-    'a second one: no draft, if somebody agrees': [closes(plain({ head: ' (no longer a draft if the owner agrees)' })), 'result'],
-    'a draft behind words about the checks': [closes(plain({ head: ' (CI green; draft)' })), 'result'],
+    'a second one: no draft, if somebody agrees': [closes(plain({ head: ' (no longer a draft if the owner agrees)' })), 'result', READY],
+    'a draft behind words about the checks': [closes(plain({ head: ' (CI green; draft)' })), 'result', READY],
   },
   'a message was taken out of the queue (queuedIn)': {
-    'plain: a notice of its own job was taken out, the message was not': [held([queue('enqueue', 9, NOTICE), queue('enqueue', 8, sentBy(PEER, QUESTION)), queue('dequeue', 7)]), 'at work'],
-    'behind it: the same words again': [held([queue('enqueue', 9, sentBy(PEER, QUESTION)), queue('enqueue', 8, sentBy(PEER, QUESTION)), queue('remove', 7, sentBy(PEER, QUESTION))]), 'at work'],
-    'a second one: of two chats, one was read': [held([queue('enqueue', 9, sentBy(CHILD(78), QUESTION)), queue('enqueue', 8, sentBy(PEER, QUESTION)), queue('remove', 7, sentBy(CHILD(78), QUESTION))]), 'at work'],
-    'a row without words stands before it': [held([queue('enqueue', 9), queue('enqueue', 8, sentBy(PEER, QUESTION)), queue('dequeue', 7)]), 'at work'],
+    'plain: a notice of its own job was taken out, the message was not': [held([queue('enqueue', 9, NOTICE), queue('enqueue', 8, sentBy(PEER, QUESTION)), queue('dequeue', 7)]), 'at work', READY],
+    'behind it: the same words again': [held([queue('enqueue', 9, sentBy(PEER, QUESTION)), queue('enqueue', 8, sentBy(PEER, QUESTION)), queue('remove', 7, sentBy(PEER, QUESTION))]), 'at work', READY],
+    'a second one: of two chats, one was read': [held([queue('enqueue', 9, sentBy(CHILD(78), QUESTION)), queue('enqueue', 8, sentBy(PEER, QUESTION)), queue('remove', 7, sentBy(CHILD(78), QUESTION))]), 'at work', READY],
+    'a row without words stands before it': [held([queue('enqueue', 9), queue('enqueue', 8, sentBy(PEER, QUESTION)), queue('dequeue', 7)]), 'at work', READY],
   },
   'an unread message is this chat\'s own (whereStands)': {
-    'plain: another chat wrote the words this one sent before': [held([queue('enqueue', 8, sentBy(PEER, `${QUESTION} And the rest?`))], { sent: [[15, QUESTION]] }), 'at work'],
-    'behind it: yours was read, another\'s was not': [held([queue('enqueue', 16, sentBy('uds:pipe', QUESTION)), queue('remove', 15, sentBy('uds:pipe', QUESTION)), queue('enqueue', 8, sentBy(PEER, 'And the rest?'))]), 'at work'],
-    'a second one: both wait, another\'s is the newer': [held([queue('enqueue', 24, sentBy(PEER, 'And the rest?'))], { ended: 20, sent: [[28, QUESTION]] }), `${READY}, another's unread`],
-    'whose it is cannot be told: a pipe this chat did not write to': [held([queue('enqueue', 24, sentBy('uds:other', 'And the rest?'))], { ended: 20 }), `${READY}, another's unread`],
+    'plain: another chat wrote the words this one sent before': [held([queue('enqueue', 8, sentBy(PEER, `${QUESTION} And the rest?`))], { sent: [[15, QUESTION]] }), 'at work', READY],
+    'behind it: yours was read, another\'s was not': [held([queue('enqueue', 16, sentBy('uds:pipe', QUESTION)), queue('remove', 15, sentBy('uds:pipe', QUESTION)), queue('enqueue', 8, sentBy(PEER, 'And the rest?'))]), 'at work', READY],
+    'a second one: both wait, another\'s is the newer': [held([queue('enqueue', 24, sentBy(PEER, 'And the rest?'))], { ended: 20, sent: [[28, QUESTION]] }), `${READY}, another's unread`, `${READY}, yours unread`],
+    'whose it is cannot be told: a pipe this chat did not write to': [held([queue('enqueue', 24, sentBy('uds:other', 'And the rest?'))], { ended: 20 }), `${READY}, another's unread`, READY],
   },
   'a build is called ready with its turn not read whole (readyNow)': {
-    'plain: time ran out, and an order of yours may be unread': [slow(t => chat(t, long(turn(5, HANDED)), { sent: [[150, ORDER]], checks: 2 })), 'no time'],
-    'behind it: another chat\'s waits as well': [slow(t => chat(t, long(turn(5, HANDED), [queue('enqueue', 190, sentBy(PEER, QUESTION))]), { sent: [[150, ORDER]], checks: 2 })), 'no time'],
-    'a second one: it was read, and another chat\'s waits before the part read': [t => says(chat(t, long(turn(5, HANDED), [queue('enqueue', 195, sentBy(PEER, 'One.')), queue('remove', 194, sentBy(PEER, 'One.')), queue('enqueue', 190, sentBy(PEER, 'Two.'))]), { checks: 2 })), 'at work'],
+    'plain: time ran out, and an order of yours may be unread': [slow(t => chat(t, long(turn(5, HANDED)), { sent: [[150, ORDER]], checks: 2 })), 'no time', 'not known'],
+    'behind it: another chat\'s waits as well': [slow(t => chat(t, long(turn(5, HANDED), [queue('enqueue', 190, sentBy(PEER, QUESTION))]), { sent: [[150, ORDER]], checks: 2 })), 'no time', 'not known'],
+    'a second one: it was read, and another chat\'s waits before the part read': [t => says(chat(t, long(turn(5, HANDED), [queue('enqueue', 195, sentBy(PEER, 'One.')), queue('remove', 194, sentBy(PEER, 'One.')), queue('enqueue', 190, sentBy(PEER, 'Two.'))]), { checks: 2 })), 'at work', READY],
     'time ran out with no order of yours before it: it is told, never dropped': [slow(t => chat(t, long(turn(5, HANDED)), { checks: 2 })), READY],
   },
   'a commit has its verdict (ParkedGates.judged)': {
@@ -148,14 +149,14 @@ const BREAK = {
     'its pull requests stand in its id, and the last machine line is the other\'s': [verdict({ id: 'g2-1-pr21-pr22-1', says: 'PR 21\nToolkit-G2: PASS\nPR 22\nToolkit-G2: FAIL' }), `${READY}; ${REVIEW}`],
   },
   'a verdict is on record (recorded)': {
-    'plain: the record is another review\'s, whose name starts the same': [records(RETURN('g2-1-pr21-10')), `verdict FAIL; ${REVIEW}`],
-    'behind it: the record is the builder\'s': [records(RETURN('g1-1-a1')), `verdict FAIL; ${REVIEW}`],
-    'a second one: it was written before the verdict': [records(RETURN('g2-1-pr21-1'), minutes(48)), `verdict FAIL; ${REVIEW}`],
-    'its write was refused': [records(RETURN('g2-1-pr21-1'), { ...minutes(6), ...REFUSED }), `verdict FAIL; ${REVIEW}`],
+    'plain: the record is another review\'s, whose name starts the same': [records(RETURN('g2-1-pr21-10')), `verdict FAIL; ${REVIEW}`, `${READY}; ${REVIEW}`],
+    'behind it: the record is the builder\'s': [records(RETURN('g1-1-a1')), `verdict FAIL; ${REVIEW}`, `${READY}; ${REVIEW}`],
+    'a second one: it was written before the verdict': [records(RETURN('g2-1-pr21-1'), minutes(48)), `verdict FAIL; ${REVIEW}`, `${READY}; ${REVIEW}`],
+    'its write was refused': [records(RETURN('g2-1-pr21-1'), { ...minutes(6), ...REFUSED }), `verdict FAIL; ${REVIEW}`, `${READY}; ${REVIEW}`],
   },
   'a pack row takes the words that time ran out (contextProblems)': {
     'plain: something else ran out of time': [() => contextProblems(LATE_ROW, 'the push: this computer ran out of time for it').length, 1],
-    'behind it: a text the row forbids stands there too': [() => contextProblems({ ...LATE_ROW, context_excludes: ['wrong'] }, `${LATE}; wrong`).length, 1],
+    'behind it: a text the row forbids stands there too': [() => contextProblems({ ...LATE_ROW, context_excludes: ['wrong'] }, `${LATE}; wrong`).length, 1, 2],
     'a second one: the words stand there twice': [() => contextProblems(LATE_ROW, `${LATE}\n${LATE}`).length, 1],
     'the hook said nothing': [() => contextProblems(LATE_ROW, '').length, 1],
     'a row names words that say nothing of time': [() => expectErrors({ decision: 'deny', ...LATE_ROW, context_late: 'any other answer' }, 'expect').length, 1],

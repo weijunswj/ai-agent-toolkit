@@ -734,8 +734,8 @@ test('red-first (#1808 row 159): with a first review and its next round both par
   assert.equal(wakened([[...second.slice(0, 3), 3.5], [...first.slice(0, 3), 3]]), 'G2 #11 gate starts');
   // Ids as the turn end gives them mark no round: the one parked first.
   assert.equal(wakened([[51, 'Review A', 'g2-11-1', 3.5], [52, 'Review B', 'g2-11-pr21-1', 3]]), 'Review A');
-  // Once a review ran, the next round's.
-  const ran = fx => { gate(fx, 50, 'G2', 'g2-11-pr21-1', { hoursAgo: 3.8 }); fx.record(50, 'g2-11-pr21-1', { issue: 11 }); posted(fx, 'FAIL', { hoursAgo: 3 }); return [closed(fx, 50, FAILED[0])]; };
+  // Once a review ran, of an older commit, the next round's.
+  const ran = fx => { gate(fx, 50, 'G2', 'g2-11-pr21-1', { hoursAgo: 3.8 }); fx.record(50, 'g2-11-pr21-1', { issue: 11 }); posted(fx, 'FAIL', { head: 'a'.repeat(40), hoursAgo: 3 }); return [closed(fx, 50, FAILED[0])]; };
   assert.equal(wakened([first, second], ran), 'G2 recheck of PR 21');
 });
 
