@@ -10,8 +10,8 @@ const state = require('./programme-state.cjs');
 const gateStart = require('./programme-gate-start.cjs');
 const ownerStepsReader = require('./programme-owner-steps.cjs');
 const takeoverWork = require('./programme-takeover-work.cjs');
-const { cycleText } = require('./programme-lane-cycles.cjs');
-const { isSha, withRead } = require('./programme-jobs.cjs');
+const { clockText, cycleText } = require('./programme-lane-cycles.cjs');
+const { isSha, taskPrHeads, withRead } = require('./programme-jobs.cjs');
 const { StartWrite } = require('./programme-start-write.cjs');
 const { LandingMarks, shares } = require('./programme-landing-marks.cjs');
 const { ProgrammeError } = state;
@@ -19,6 +19,7 @@ const { ProgrammeError } = state;
 const LANES_NOT_READ = "This computer's controller settings file cannot be used, so whether a lane is free is not known; a landing goes on all the same.";
 const MARK_UNSAVED = 'This step could not be noted on this computer, so a start made in the next minutes may not count it.';
 const marksUnread = count => `${count} ${count === 1 ? 'note' : 'notes'} of landing steps on this computer could not be read, so a landing step just let through may not be counted.`;
+const waitsText = at => `no task, so after the numbered landings; it waits since ${clockText(at)}, until it lands, closes, is a draft or is set aside, or a day after its step last ran`;
 const pullsUnread = why => `What became of the open pull requests since the last pass could not be read (${why}), so the last pass's read of them stands; run it again if one merged or closed since.`;
 const whyUnread = (code, late) => (late ? 'it ran out of time' : code);
 
@@ -101,21 +102,35 @@ class LaneLimit {
   #marks(context, deps) { return context.settingsHome ? new LandingMarks(context.settingsHome.registryOptions, context.repository, () => Date.parse(this.#tools.nowText(deps)), JUDGED_MS) : null; }
   // The cycles of any such documents that hold a lane, and those that wait (`waits`), with the facts they are counted by. A landing step
   // let through holds one too, by its mark, until a cycle of its landing does; `counts(mark)` leaves marks out. They are read once a picture.
+  // One refused for pull requests that no task has, none held on purpose, waits as a cycle does.
   #count(parentDoc, board, marks, counts = () => true) {
-    let of = null, steps = [];
+    let of = null, steps = [], waits = [];
+    const held = new Set(state.heldLandings(parentDoc).map(({ pr, head }) => `${pr}:${head}`));
     return docs => {
       const facts = board.at(docs);
-      if (marks && of !== board.docs) [of, steps] = [board.docs, marks.read(board.open).steps.filter(counts)];
+      if (marks && of !== board.docs) {
+        const read = marks.read(board.open), aside = new Set((board.open ?? []).filter(pr => held.has(`${pr.number}:${pr.head_sha}`)).map(pr => pr.number));
+        [of, steps] = [board.docs, read.steps.filter(counts)];
+        waits = read.waits.filter(({ prs }) => !prs.every(pr => aside.has(pr)) && !steps.some(mark => shares(mark.prs, prs)));
+      }
+      const known = new Set(waits.length ? [...docs.values()].flatMap(doc => (doc ? [...taskPrHeads(doc).prs.keys()] : [])) : []);
       const landings = LandingMarks.landings(steps).filter(({ prs }) => !state.landingHolds(parentDoc, docs, facts, prs)).map(({ prs, at, until }) => ({ issue: null, slice: null, role: null, assignment: null, pr: prs[0], prs, head: null, quiet: false, moves: 'step', at, until }));
-      return { board: facts, cycles: [...state.liveCycles(parentDoc, docs, facts), ...landings], waits: state.waitingCycles(parentDoc, docs, facts) };
+      return { board: facts, cycles: [...state.liveCycles(parentDoc, docs, facts), ...landings], waits: [...state.waitingCycles(parentDoc, docs, facts), ...waits.filter(({ prs }) => !prs.some(pr => known.has(pr))).map(({ prs, at }) => ({ issue: null, slice: null, pr: prs[0], prs, head: null, moves: 'line', at }))] };
     };
+  }
+  // What wants a lane (state.laneClaims), with the landings no task has: after the numbered ones and before all new work, since finished
+  // work goes first, by the lowest number, and they have none.
+  #claims(parentDoc, docs, count) {
+    const { board: facts, waits } = count(docs), claims = state.laneClaims(parentDoc, docs, facts);
+    const line = waits.filter(({ moves }) => moves === 'line').sort((a, b) => a.at - b.at).map(({ prs, at }) => ({ number: null, landing: { prs: prs.map(pr => ({ issue: null, pr, why: waitsText(at) })), apart: [] } }));
+    return claims.toSpliced(claims.findLastIndex(({ landing }) => landing) + 1, 0, ...line);
   }
   // The landings new work leaves a lane for: each that wants one, but none held on purpose, so turned back to a draft or with its finding
   // disposed of at the head it is at.
-  #keeps(parentDoc, docs, facts) {
+  #keeps(parentDoc, docs, facts, count) {
     const held = new Set(state.heldLandings(parentDoc).map(({ pr, head }) => `${pr}:${head}`));
     const aside = ({ issue, pr: number }) => state.landing(docs.get(issue), facts).some(({ pr, head, draft }) => pr === number && (draft || held.has(`${pr}:${head}`)));
-    return state.laneClaims(parentDoc, docs, facts).filter(({ landing }) => landing && !landing.prs.every(aside));
+    return this.#claims(parentDoc, docs, count).filter(({ landing }) => landing && !landing.prs.every(aside));
   }
   // Whether pull request `pr` is still open at the head a gate of its task (`doc`) last returned at, by its own page; no when that is not read.
   #stands(context, doc, pr) {
@@ -156,7 +171,7 @@ class LaneLimit {
     const step = () => (lands ? gateStart.landingStep({ docs: board.docs, issue, assignment, next, count, landing: state.landing }) : null);
     if ((live === null || !ruled) && step() !== null) return live === null ? LANES_NOT_READ : null;
     if (live === null) throw new ProgrammeError('LANE_CAP', `${role} not assigned: this computer's controller settings file cannot be used, so how many pull request cycles may run at once is not known. See what is wrong with toolkit-controller-settings.cjs show --here, and fix or remove the file on the owner's word. Nothing was written.`);
-    const full = gateStart.pastLaneCap({ docs: board.docs, issue, assignment, next, live, count, stands: pr => this.#stands(context, board.docs.get(issue), pr), now: () => board.now(issue).docs, keeps: (docs, facts) => (keeps && ruled ? this.#keeps(parentDoc, docs, facts) : []) });
+    const full = gateStart.pastLaneCap({ docs: board.docs, issue, assignment, next, live, count, stands: pr => this.#stands(context, board.docs.get(issue), pr), now: () => board.now(issue).docs, keeps: (docs, facts) => (keeps && ruled ? this.#keeps(parentDoc, docs, facts, count) : []) });
     const stale = board.unread && pullsUnread(board.unread);
     const own = full && step();
     if (!full || (stale && own !== null)) return stale;
@@ -165,7 +180,7 @@ class LaneLimit {
       const briefOf = (task, number) => state.landing(docs.get(task), facts).find(({ pr, aboard }) => [pr, aboard].includes(number))?.brief;
       throw new ProgrammeError('LANE_CAP', `${role} not assigned: ${cycles.length} of ${live} lanes ${cycles.length === 1 ? 'is' : 'are'} in use${cycles.length ? ` (${cycles.map(cycleText).join(', ')})` : ''}, and what is free is kept for finished work, which lands before new work starts: ${gateStart.keptText(kept, briefOf)}. Give it its next step first: ${this.#tools.findCommand()} says how it lands, and one that clashes with main or failed its checks takes a fix round (--for-pr <n>). One that waits only for the owner's OK keeps no lane, nor does a draft or one whose landing finding is set aside with a reason (dispose). Only an order the owner recorded goes before it (--queue-skip <record>).${unread} Nothing was written.`);
     }
-    const claims = state.laneClaims(parentDoc, docs, facts);
+    const claims = this.#claims(parentDoc, docs, count);
     const where = cloud ? ` (no controller settings are kept where this runs, as in the cloud sweep, so it uses Toolkit's default of ${live})` : '';
     throw new ProgrammeError('LANE_CAP', `${role} not assigned: the lane cap${where} comes first, and every lane is in use (${cycles.length} of ${live}${cycles.length ? `: ${cycles.map(cycleText).join(', ')}` : ''}). A lane is held only by work that moves, whichever task it is on: a plan, build, fix round or review at work, checks that run, or a landing under way; a pull request that waits holds none${gateStart.noLaneText({ role, then, idle: waits })}${gateStart.unreadText(cycles, () => require('../../../repo/scripts/toolkit-user-state.cjs').programmeCommand('refresh'))}${takeoverWork.unseenNote(context, docs, { deps, now: this.#tools.nowText(deps) })} Nothing running is stopped: wait for one of them to end or stop, or the owner raises the cap (toolkit governance, Live lanes).${gateStart.nextLaneText(claims, this.#landingOf(docs, facts, [own]))}${fixRoundOf(state.jobsOf(gateStart.startedDoc(next, docs.get(issue))))}${unread} Nothing was written.`);
   }
@@ -196,9 +211,9 @@ class LaneLimit {
       const { docs, unread } = board.now(), { board: facts, cycles } = count(docs);
       if (unread) return goes(pullsUnread(unread));
       if (cycles.length < live || state.landingHolds(parentDoc, docs, facts, prs) || before.some(mark => marks.stands(mark, board.open))) return goes(null);
-      marks.put(prs, 'waits', at);
+      const noted = marks.put(prs, 'waits', at) ? '' : ' Its place in the line could not be noted on this computer, so new work may go first.';
       const named = `PR ${prs.map(number => `#${number}`).join(', ')}`;
-      return { refuse: `every lane is in use (${cycles.length} of ${live}: ${cycles.map(cycleText).join(', ')}), and the landing of ${named} holds none, so this step, which has its checks run again, waits for one.${gateStart.nextLaneText(state.laneClaims(parentDoc, docs, facts), this.#landingOf(docs, facts, prs))} Nothing running is stopped, and a merge that is approved needs no lane. Run this again when one ends. Nothing was changed.` };
+      return { refuse: `every lane is in use (${cycles.length} of ${live}: ${cycles.map(cycleText).join(', ')}), and the landing of ${named} holds none, so this step, which has its checks run again, waits for one.${gateStart.nextLaneText(this.#claims(parentDoc, docs, this.#count(parentDoc, board, marks)), this.#landingOf(docs, facts, prs))}${noted} Nothing running is stopped, and a merge that is approved needs no lane. Run this again when one ends. Nothing was changed.` };
     } catch (error) {
       if (!error.code) throw error;
       if (error.code === 'GITHUB_GOVERNANCE_OFF' && ['DISABLED', 'UNDECIDED'].includes(error.details?.governance)) return null;

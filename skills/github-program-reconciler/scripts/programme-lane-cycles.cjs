@@ -171,12 +171,12 @@ function returnedCycle(view, assignmentRole) {
   return own ? { pr: null, head: last.at_head } : null;
 }
 
+const clockText = ms => `${new Date(ms).toISOString().slice(11, 16)} UTC`;
 // A live cycle as the lane count names it: `#424 G0`, `#425 PR #140`, `#430 slice b G1`, `#431 build at abc1234`
 // (returned on a pull request no pass has recorded yet, no gate at work on it), with why it counts where no gate moves it; or the
 // landing step `prs` that asked for its lane at `at` (programme-landing-marks.cjs), which no task's cycle shows yet.
 function cycleText({ issue, slice, role, pr, head = null, quiet, moves = null, train = null, prs, at, until }) {
-  const clock = ms => `${new Date(ms).toISOString().slice(11, 16)} UTC`;
-  if (moves === 'step') return `${prs.map(number => `PR #${number}`).join(' and ')} (a landing step from ${clock(at)}, counted until its push, or until ${clock(until)} if none comes)`;
+  if (moves === 'step') return `${prs.map(number => `PR #${number}`).join(' and ')} (a landing step from ${clockText(at)}, counted until its push, or until ${clockText(until)} if none comes)`;
   const what = pr !== null ? `PR #${pr}` : role ?? (head === null ? 'returned gate' : `build at ${String(head).slice(0, 7)}`);
   const why = pr === null ? '' : { checks: train ? ` (the checks of its train PR #${train} run)` : ' (checks running)', unread: ` (${train ? `the checks of its train PR #${train}` : 'its checks'} were not read, so counted)`, landing: ` (${train ? `its train PR #${train}` : 'it'} is being landed)` }[moves] ?? '';
   return `#${issue}${slice === null ? '' : ` ${sliceText(slice)}`} ${what}${quiet ? ` (quiet for over ${QUIET_HOURS} hours, so counted until you confirm or close it)` : why}`;
@@ -266,4 +266,4 @@ function lanesDrawn(status, words) {
   return said.length === count && said.every(Boolean) ? said.filter(([, number]) => number).map(([, number]) => Number(number)) : null;
 }
 
-module.exports = Object.freeze({ cycleText, LaneCycles, laneParked, lanesDrawn, laneWords, nameLanes, setBack });
+module.exports = Object.freeze({ clockText, cycleText, LaneCycles, laneParked, lanesDrawn, laneWords, nameLanes, setBack });

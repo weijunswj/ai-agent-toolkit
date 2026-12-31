@@ -9,6 +9,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
 const cli = require('../../skills/github-program-reconciler/scripts/programme.cjs');
+const state = require('../../skills/github-program-reconciler/scripts/programme-state.cjs');
 const train = require('../scripts/toolkit-merge-train.cjs');
 const { bumpLanding } = require('../scripts/bump-version.cjs');
 const { LaneWorld, head, since } = require('./support/lane-world.cjs');
@@ -162,4 +163,57 @@ test('a look leaves no mark, and another repository\'s mark counts nothing here'
   assert.equal(plan(other, C), 'LANE_CAP');
   rewrite(other, file, JSON.stringify({ ...kept, value: { ...kept.value, repository: 'acme/other' } }));
   assert.equal(plan(other, C), 'starts');
+});
+
+// A pull request without a task (a dependency update) that is finished: it has no queue number, so its place is its mark's.
+const update = (number = 77, facts = {}) => w => { w.pr(number, []); w.onGitHub(number, facts); };
+const busy = w => w.gate(D, 'G0', 'g0-d');
+// New work in its turn, with no order of the owner's, which would pass a lane that is kept.
+const inTurn = (w, issue = A, queue = []) => w.start(issue, 'G0', `g0-${issue}`, { queue });
+const after140 = ['--queue-full', `${A}=pr #140`];
+const freed = w => w.ok(`interrupt --issue ${D} --reason ended`);
+
+test('red-first: a finished pull request without a task waits for a lane, one frees: new work leaves it to it', () => {
+  const w = world(1, update(), busy);
+  assert.match(asks(w, 77).refuse, /When a lane frees, it goes to this landing first, PR #77 \(no task, so after the numbered landings; it waits since \d\d:\d\d UTC, until it lands, closes, is a draft or is set aside, or a day after its step last ran\)\./);
+  freed(w);
+  const { error } = inTurn(w);
+  assert.equal(error?.code, 'LANE_CAP');
+  assert.match(error.message, /kept for finished work, which lands before new work starts: PR #77 \(no task, .* a day after its step last ran\)\. Give it its next step first/);
+  assert.equal(step(w, 77), 'goes on');
+});
+
+test('the line: the numbered landings, then the one without a task, then new work', () => {
+  const w = world(1, finished(A, 140, { behind: true }), update(), busy);
+  for (const number of [77, 140]) assert.match(asks(w, number).refuse, /When a lane frees, it goes to (?:this landing first, |the landing of )PR #140 of #250/, `#${number}`);
+  freed(w);
+  assert.match(inTurn(w, B, after140).error.message, /PR #140 of #250.*, then PR #77 \(no task/);
+  w.lanes(2);
+  assert.equal(started(inTurn(w, B, after140)), 'LANE_CAP', 'a lane kept for each');
+  w.lanes(3);
+  assert.equal(started(inTurn(w, B, after140)), 'starts', 'and the third is free');
+});
+
+const setAside = (w, number) => w.store.mutate('parent', 421, { writer: { session: 'controller-1', prefix: 'INT-TK421-' }, change: doc => ({ ...doc, attention: [...(doc.attention || []), { id: state.findingId('reconcile', 'LAND_DUE', number, head(number)), source: 'reconcile', code: 'LAND_DUE', issue: number, head: head(number), state: 'disposed', first_seen: w.now(), changed_at: w.now() }] }) });
+// [what became of #77 after its step was refused and the lane freed, the plan's answer]
+const PLACE = {
+  'nothing': [() => {}, 'LANE_CAP'],
+  'merged': [w => { w.github.prs.get(77).state = 'MERGED'; }, 'starts'],
+  'closed': [w => { w.github.prs.get(77).state = 'CLOSED'; }, 'starts'],
+  'a draft now, and nothing else open': [w => w.onGitHub(77, { draft: true }), 'starts'],
+  'nobody asked again for a day': [w => later(w, 25 * HOUR), 'starts'],
+  'asked again within the day': [w => { later(w, 20 * HOUR); w.lanes(9); w.gate(D, 'G0', 'g0-d2'); w.lanes(1); step(w, 77); freed(w); later(w, 20 * HOUR); }, 'LANE_CAP'],
+  'asked again and cut off': [w => { during(w, call => /parent-421/.test(call.path), () => { throw new TypeError('stopped'); }); assert.throws(() => asks(w, 77), /stopped/); later(w, 31 * MINUTE); }, 'LANE_CAP'],
+  'held on purpose at its head': [w => setAside(w, 77), 'starts'],
+  'held on purpose, then pushed to': [w => { setAside(w, 77); w.pr(77, [], 2); }, 'LANE_CAP'],
+  'a task took it over, whose build holds one of two lanes': [w => { w.lanes(9); w.built(E, 77); w.lanes(2); }, 'starts'],
+  'another lane is free': [w => w.lanes(2), 'starts'],
+  'GitHub cannot be read': [w => w.unread(), 'LANE_CAP'],
+};
+for (const [name, [after, answer]] of Object.entries(PLACE)) test(`a pull request without a task waits, then ${name}: a plan ${answer === 'starts' ? 'starts' : 'leaves it the lane'}`, () => {
+  const w = world(1, update(), busy);
+  assert.equal(step(w, 77), 'waits');
+  freed(w);
+  after(w);
+  assert.match(started(inTurn(w)), new RegExp(`^${answer}`));
 });
