@@ -83,6 +83,9 @@ const os = require('node:os');
 const path = require('node:path');
 const transcriptHead = require('./toolkit-transcript-head.cjs');
 const { briefFields, declaredGate } = require('./toolkit-gate-brief.cjs');
+
+// The variables that hold a chat's session id in its own shell.
+const SESSION_VARIABLES = ['CLAUDE_CODE_SESSION_ID', 'TOOLKIT_HOST_SESSION'];
 // Loaded only to read the served route, so a broken tail reader cannot hide a readable brief from the
 // agent hook, which reads the brief alone.
 const transcriptTail = () => require('./toolkit-transcript-tail.cjs');
@@ -788,8 +791,8 @@ function verdictHeads(input) {
   return { heads, unread: streamed.unread };
 }
 
-// A bind's `--session` as the app's own variable for this chat's id, and as an id that is written out.
-const OWN_SESSION = /^\$(?:env:)?\{?CLAUDE_CODE_SESSION_ID\}?$/i;
+// A bind's `--session` as a variable that holds this chat's id, and as an id that is written out.
+const OWN_SESSION = new RegExp(`^\\$(?:env:)?\\{?(?:${SESSION_VARIABLES.join('|')})\\}?$`, 'i');
 const WRITTEN_OUT = /^[A-Za-z0-9._:-]+$/;
 
 // The neutral effects of one call (toolkit-gate-chats.cjs): published verdict heads (a G2's only),
@@ -911,7 +914,7 @@ function routeProblem(verdict, body, tier, registry, { scripted = false, wording
 // ---- Command line ----
 
 function transcriptFor(environment) {
-  const id = environment.CLAUDE_CODE_SESSION_ID || environment.TOOLKIT_HOST_SESSION;
+  const id = SESSION_VARIABLES.map(name => environment[name]).find(Boolean);
   if (!id || !/^[A-Za-z0-9._:-]{1,128}$/.test(id)) return null;
   const projects = path.join(environment.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude'), 'projects');
   let folders = [];

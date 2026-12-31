@@ -376,7 +376,7 @@ test('red-first and break list (#1807 row 219): a return block counts only where
 
 // #1807 row 211: a parked chat is given its id by a message, and an id of another gate would bind it to that gate's work.
 test('red-first and break list (#1807 row 211): a gate chat binds no assignment of another gate, and is told so in plain words', () => {
-  const ROUTES = { G0: 'DISCOVERY opus-5.6/xhigh', G1: 'BUILDER opus-5.6/high', G2: 'opus opus-5.6/xhigh' };
+  const ROUTES = { G0: 'DISCOVERY any-model/xhigh', G1: 'BUILDER any-model/high', G2: 'opus any-model/xhigh' };
   const briefOf = (gate, job = 'plan next') => `Wait.\nGate: ${gate}\nRoute: owner-claude ${ROUTES[gate]}\nJob: ${job}\nFirst turn: reply only READY, then stop. The controller sends the go-ahead.`;
   // One bind by a chat that opened with `brief`, for an open assignment of `role`.
   const bind = (role, brief, { unread = false, rows = [] } = {}) => {
