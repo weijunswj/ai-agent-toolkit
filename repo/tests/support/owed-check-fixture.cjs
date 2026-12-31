@@ -219,10 +219,11 @@ const sectionOf = (result, title) => {
 const reads = result => sectionOf(result, 'Reads that did not finish');
 
 const [REVIEWER] = require(path.join(ROOT, 'repo', 'scripts', 'toolkit-gate-route.cjs')).loadRegistry().profiles['owner-claude'].reviewers;
+const REVIEW_ROUTE = `Route: host-verified ${REVIEWER.model}/${REVIEWER.reasoning} pin=owner-claude/${REVIEWER.reviewer_id}`;
 // An open pull request ready to land: green, with a G2 PASS at its head.
 function ready(fx, number, head) {
   fx.github.addPr(number, { head, contexts: GREEN_RUN, createdAt: iso(NOW - 2 * HOUR) });
-  fx.github.addComment(number, { body: `Toolkit-G2: PASS ${head} tier=NORMAL\nRoute: host-verified ${REVIEWER.model}/${REVIEWER.reasoning} pin=owner-claude/${REVIEWER.reviewer_id}\nLows: 0\nMediums: 0`, association: 'OWNER' });
+  fx.github.addComment(number, { body: `Toolkit-G2: PASS ${head} tier=NORMAL\n${REVIEW_ROUTE}\nLows: 0\nMediums: 0`, association: 'OWNER' });
   return fx;
 }
 
@@ -232,4 +233,4 @@ const noMemory = fx => { const folder = path.join(fx.home, '.ai-agent-toolkit', 
 // What a turn end's input carries while this chat's waiter runs (toolkit-claude-session-waiter.cjs).
 const WAITED = { background_tasks: [{ id: 'b1', type: 'shell', status: 'running', description: 'Wait for sessions', command: 'node "C:/x/repo/scripts/toolkit-claude-session-waiter.cjs"' }] };
 
-module.exports = { samples, WAITED, reads, ready, noMemory, SESSION, PARENT, SELF, CHILD, NOW, HOUR, iso, finding, fixture, finished, SIDE_CLI, SIDE_ENDED, turnRows, writeSide, PUSH, SAVE, GREEN_RUN, READY_HEAD, READY_ENDED, builderCli, returnText, readyTurn, builderDoc, sectionOf };
+module.exports = { samples, REVIEW_ROUTE, WAITED, reads, ready, noMemory, SESSION, PARENT, SELF, CHILD, NOW, HOUR, iso, finding, fixture, finished, SIDE_CLI, SIDE_ENDED, turnRows, writeSide, PUSH, SAVE, GREEN_RUN, READY_HEAD, READY_ENDED, builderCli, returnText, readyTurn, builderDoc, sectionOf };
