@@ -3279,8 +3279,8 @@ function pickOrder(parent, children, facts) {
   const active = parent.outcomes.filter(outcome => !isFinished(outcome, children.get(outcome.issue))).sort(queueNumbers.byNumber);
   const cycles = dependencyCycles(queuedOutcomes(parent, children));
   const owed = require('./programme-queue-answers.cjs').owedFirst(children, GATE_SESSIONS_LIMIT);
-  // The finished pull requests of each task, and the trains a lane is already at work on, through any member.
-  const finished = new Map(active.map(({ issue }) => [issue, children.get(issue) ? landing(children.get(issue), facts) : []]));
+  // The finished pull requests of each task, and the trains a lane is already at work on, through any member. While main is red they wait.
+  const finished = new Map(active.map(({ issue }) => [issue, children.get(issue) ? landing(children.get(issue), facts).map(entry => (facts.mainRed && entry.land ? { ...entry, land: false, tap: true } : entry)) : []]));
   const moved = new Set(active.flatMap(({ issue }) => facts.workOn(issue)).filter(cycle => cycle.moves).map(cycle => cycle.pr)), busy = new Set([...finished.values()].flat().filter(({ pr, aboard }) => moved.has(pr) || moved.has(aboard)).map(({ aboard }) => aboard));
   const rows = active.map(outcome => {
     const child = children.get(outcome.issue);
@@ -3440,7 +3440,7 @@ function explainQueue(parent, children, facts, { lanesFree = Infinity } = {}) {
 // blocker met); `rowsDue`, the tasks with an open (new or acknowledged) ROWS_UNTICKED finding (a merged PR's
 // rows wait for the controller to tick or name them); `finished`, the tasks finished in their documents. `docs`
 // maps issue -> child document.
-function boardFacts(parent, docs, { now, journals = new Map(), verdicts = null, verdictsUnread = null, owedMerged = null } = {}) {
+function boardFacts(parent, docs, { now, journals = new Map(), verdicts = null, verdictsUnread = null, mainRed = null, owedMerged = null } = {}) {
   const at = typeof now === 'number' ? now : Date.parse(String(now ?? ''));
   if (!Number.isFinite(at)) throw new ProgrammeError('USAGE', 'A board read needs the time it is read at.');
   if (!(journals instanceof Map)) throw new ProgrammeError('USAGE', 'A board read needs its journal times as a map.');
@@ -3493,6 +3493,8 @@ function boardFacts(parent, docs, { now, journals = new Map(), verdicts = null, 
     // The code of a G2 verdict read the pass tried and failed, or null: a PASS cannot be told from one that
     // lists fixes, so its cell says the verdict was not read rather than draw a merge due. The code never shows on the page.
     verdictsUnread: typeof verdictsUnread === 'string' && verdictsUnread ? verdictsUnread : null,
+    // Main is red, so nothing lands before its repair, whose build was refused the lane kept for a landing; not read: the last pass's finding.
+    mainRed: mainRed ?? (parent?.attention || []).some(entry => entry.code === 'MAIN_RED' && OPEN_FINDING_STATES.includes(entry.state)),
   });
   return facts;
 }
@@ -7814,17 +7816,17 @@ function readBoardVerdicts({ reader, binding, now }) {
     return { verdicts: boarding.verdicts || [], unread: null, boarding, open };
   } catch (error) {
     if (!error.code || error.code === 'GH_AUTH' || STOPS_PASS.has(error.code)) throw error;
-    return { verdicts: null, unread: error.code };
+    return { verdicts: null, unread: error.code, late: error.details?.timed_out === true };
   }
 }
 
 // The documents (Map: issue -> doc) with their pull requests as GitHub has them now, for a question between two passes; nothing is
 // saved. `read` is readBoardVerdicts': where it gave no open list the last pass's answers stand. The failure it prevents: a start
-// judged a finished pull request by a pass from before main moved, saw nothing left to do on it, and took its lane.
+// judged a finished pull request by a pass from before main moved, or before a landing step pushed to it, and took its lane.
 function docsNow(docs, read, binding) {
   if (!read.open) return docs;
-  const { withEnded } = require('./programme-jobs.cjs'), open = new Set(read.open.map(pr => pr.number)), reads = openPrReads(binding, { boardVerdicts: read });
-  return new Map([...docs].map(([issue, doc]) => [issue, doc && reads.note(withEnded(doc, new Map([...jobsOf(doc).open].filter(number => !open.has(number)).map(number => [number, 'CLOSED']))))]));
+  const { withRead } = require('./programme-jobs.cjs'), open = new Map(read.open.map(pr => [pr.number, isSha(pr.head_sha) ? { head: pr.head_sha } : {}])), reads = openPrReads(binding, { boardVerdicts: read });
+  return new Map([...docs].map(([issue, doc]) => [issue, doc && reads.note(withRead(doc, new Map([...jobsOf(doc).open].map(number => [number, open.get(number) ?? { state: 'CLOSED' }]))))]));
 }
 // What was read of the open pull requests, for the entries each task keeps of its own (programme-open-prs.cjs).
 function openPrReads(binding, { openPrs = null, boardVerdicts = null, prCache }) {
@@ -7832,15 +7834,13 @@ function openPrReads(binding, { openPrs = null, boardVerdicts = null, prCache })
     boarding: (openPrs ?? boardVerdicts)?.boarding ?? null, failed: ![undefined, null, 'ACCOUNT_UNREAD'].includes(openPrs?.boarding_unread ?? boardVerdicts?.unread), asks: binding.task_prs?.auto_merge !== 'after-gates', trainsOff: binding.task_prs?.merge_train === 'off' }).addAll(prCache);
 }
 
-// The verdicts a pass's board reads and the code of a verdict read that failed: from the open-PR facts on a
-// refresh pass (no boarding read, as no open pull request could be ready, reads as none) or from
+// The verdicts a pass's board reads, the code of a verdict read that failed and whether main is red (null for not read): from the
+// open-PR facts on a refresh pass (no boarding read, as no open pull request could be ready, reads as none) or from
 // readBoardVerdicts on a pass that reads no other open-PR facts.
-function boardVerdictsOf(observed) {
-  if (observed.openPrs) {
-    const { boarding, boarding_unread: unread, authored } = observed.openPrs;
-    return { verdicts: boarding?.verdicts ?? authored ?? (unread ? null : []), verdictsUnread: authored ? null : unread || null };
-  }
-  return { verdicts: observed.boardVerdicts?.verdicts ?? null, verdictsUnread: observed.boardVerdicts?.unread || null };
+function boardVerdictsOf({ openPrs, boardVerdicts }) {
+  const { boarding = null, authored = null } = openPrs ?? boardVerdicts ?? {}, unread = (openPrs ? openPrs.boarding_unread : boardVerdicts?.unread) || null;
+  const verdicts = openPrs ? boarding?.verdicts ?? authored ?? (unread ? null : []) : boardVerdicts?.verdicts ?? null;
+  return { verdicts, verdictsUnread: authored ? null : unread, mainRed: boarding && Boolean(boarding.main_red?.head) };
 }
 
 function readOpenPrFacts({ reader, binding, parent, docs, open, now }) {
@@ -8422,11 +8422,11 @@ function holdScope(kind) {
 // pass already read (Reconciler.readJournals) are taken as they are; the rest come in one batched store
 // read (StateStore.journalTimes).
 class BoardFactsReader {
-  constructor({ store, now, verdicts = null, verdictsUnread = null, owedMerged = null, folders = undefined }) {
+  constructor({ store, now, verdicts = null, verdictsUnread = null, mainRed = null, owedMerged = null, folders = undefined }) {
     const at = Date.parse(String(now ?? ''));
     if (!Number.isFinite(at)) throw new ProgrammeError('USAGE', 'A board read needs the time it is read at.');
     // `folders` is a map from a caller that judges one picture of the board more than once (journalTimes `read`).
-    Object.assign(this, { store, now: at, verdicts, verdictsUnread, owedMerged, folders });
+    Object.assign(this, { store, now: at, verdicts, verdictsUnread, mainRed, owedMerged, folders });
     this.times = new Map();
     // The checkpoint each of those journals holds (journalTimes `saved`), for a takeover's report.
     this.saved = new Map();
@@ -8457,7 +8457,7 @@ class BoardFactsReader {
     const missing = needed.flatMap(({ issue, assignments }) => assignments.map(assignment => ({ issue, assignment }))).filter(entry => !this.times.has(`${entry.issue}:${entry.assignment}`));
     if (missing.length) for (const [key, at] of this.store.journalTimes(missing, this.saved, this.folders)) this.times.set(key, at);
     const journals = new Map(needed.map(({ issue, assignments }) => [issue, new Map(assignments.map(id => [id, this.times.get(`${issue}:${id}`) ?? null]))]));
-    return boardFacts(parent, docs, { now: this.now, journals, verdicts: this.verdicts, verdictsUnread: this.verdictsUnread, owedMerged: this.owedMerged });
+    return boardFacts(parent, docs, { now: this.now, journals, verdicts: this.verdicts, verdictsUnread: this.verdictsUnread, mainRed: this.mainRed, owedMerged: this.owedMerged });
   }
 }
 
@@ -12766,7 +12766,7 @@ module.exports = Object.freeze({
   REFRESH_MARK, workingChats, ghFailure, graphPr, claimsIssue, claimsFor,
   SETUP_HOLDER, isSetupSession, newParent, newOutcome, newChild, isHolder, isLaneHolder, parentRefusal, authoriseWrite, claimDocument, claimLane, assignGate, assignedJob, reopenGate, reopenedJob, interruptGate,
   quietGate,
-  recordReturn, consumeReturn, readyTasks, blockedTask, blockedTasks, foldJournals, validateJournal, currentGateAccepted, completionAccepted, applyPatch, noteOpenRows, refuseNewLegacy, legacyMigrationPatch, pickOrder, liveCycles, waitingCycles, landing, lanesInUse, freeLanePick, lanePickRow, laneClaims, landingHolds, docsNow, tasksAhead, heldTasks, laneHeld, rowVariants, laneChores, controllerChore, CONTROLLER_CHORES, prerequisiteWaits, explainQueue, queueDueText, dependencyCycles, NOW_IN_PROGRESS, NOW_NEXT_UP, NOW_ON_HOLD, NOW_BLOCKED, QUIET_HOURS, AGENT_UAT_HOURS, boardFacts, BoardFactsReader, journalsNeeded, jobsOf, taskBand, liveWork, workLive, blockerRecheckDue, waitFindingOpen, WAIT_FINDING_CODES, statusCell, waitingCell, taskStarted, gateSessionLive, gateSessionRecorded, graphOrder, isFinished, findingCodeProblems, RETIRED_FINDING_CODES,
+  recordReturn, consumeReturn, readyTasks, blockedTask, blockedTasks, foldJournals, validateJournal, currentGateAccepted, completionAccepted, applyPatch, noteOpenRows, refuseNewLegacy, legacyMigrationPatch, pickOrder, liveCycles, waitingCycles, landing, lanesInUse, freeLanePick, lanePickRow, laneClaims, landingHolds, docsNow, boardVerdictsOf, tasksAhead, heldTasks, laneHeld, rowVariants, laneChores, controllerChore, CONTROLLER_CHORES, prerequisiteWaits, explainQueue, queueDueText, dependencyCycles, NOW_IN_PROGRESS, NOW_NEXT_UP, NOW_ON_HOLD, NOW_BLOCKED, QUIET_HOURS, AGENT_UAT_HOURS, boardFacts, BoardFactsReader, journalsNeeded, jobsOf, taskBand, liveWork, workLive, blockerRecheckDue, waitFindingOpen, WAIT_FINDING_CODES, statusCell, waitingCell, taskStarted, gateSessionLive, gateSessionRecorded, graphOrder, isFinished, findingCodeProblems, RETIRED_FINDING_CODES,
   uatLineReader, closeCandidates, graphRow, queueCell, shownRevisions, pageAhead, pageWriteDecision, PAGE_WRITERS, frozenTask, CURRENT_BLOCK_NAME, completedAt, lastUpdatedAt, sgtMinute, newestBlockVersion, versionNewer, normalizeBlockBody,
   evaluateChecks, frozenPage, titleCell, pageTitles, ownerWaits, waitsOnBlocker, OWED_UAT_STATES, uatOwer, agentUatUnstarted, agentUatsOwed, unstartedAgentUats, renderParentBlockBody, renderChildBlockBody, renderTraceBlockBody, renderCurrentBlockBody, renderRowsBlockBody, setRows, ROWS_BLOCK_NAME, renderBlock, blockDigest, findStateBlock, upsertStateBlock, upsertTraceBlock,
   orderMoves, intentId, describeEffect, resolveExecutable, isGitHubHost, originSlug, bindRepository,

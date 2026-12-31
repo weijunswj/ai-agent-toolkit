@@ -36,7 +36,6 @@ const inUse = w => w.cycles().length;
 
 test('30 December: main moved under a finished pull request, and the second new gate is refused the last free lane', () => {
   const w = world(3, gate(D, 'G1', 'g1-d'), finished(A, 140, { owner: true }), now(140, { owner: true, behind: true }));
-  refused(w.start(B, 'G0', 'g0-b', { queue: [] }), 'QUEUE_ORDER', /finished PR #140 to land/);
   assert.equal(w.start(B, 'G0', 'g0-b', { queue: full({ [A]: 'pr #140' }) }).error, null, 'a lane is left for the finished one');
   const said = refused(w.start(C, 'G0', 'g0-c', { queue: full({ [A]: 'pr #140', [B]: 'files g0-b' }) }), 'LANE_CAP', /PR #140 of #250 \(behind main\)/);
   assert.match(said, /2 of 3/);
@@ -47,13 +46,19 @@ test('30 December: main moved under a finished pull request, and the second new 
   assert.equal(inUse(w), 3);
 });
 
+test('the queue order goes by the same read as the lanes, where one was made', () => {
+  const w = world(4, gate(D, 'G1', 'g1-d'), gate(E, 'G1', 'g1-e'), finished(A, 140, { owner: true }), finished(G, 200, { owner: true }), now(140, { owner: true, behind: true }));
+  refused(w.start(B, 'G0', 'g0-b', { queue: [] }), 'QUEUE_ORDER', /finished PR #140 to land/);
+});
+
 test('31 December: a finished pull request whose train opened since the last pass has its lane and holds nobody back', () => {
   const aboard = { train: { pr: 900, checks: 'RUNNING' } };
-  const w = world(3, finished(A, 140, { behind: true }), finished(B, 150, { owner: true }), now(140, aboard), now(150, aboard));
+  const w = world(2, finished(A, 140, { behind: true }), finished(B, 150, { owner: true }), now(140, aboard), now(150, aboard));
   // Both tasks are asked only for their other rows, in the same words: neither has a pull request to land.
   const both = { [A]: 'pr #140', [B]: 'pr #150' };
   assert.doesNotMatch(refused(w.start(C, 'G0', 'g0-c', { queue: [] }), 'QUEUE_ORDER', /#250 \(queue 1, at work\), #260 \(queue 2, at work\) come first/), /finished PR/);
   assert.equal(w.start(C, 'G0', 'g0-c', { queue: full(both) }).error, null);
+  w.lanes(3);
   assert.equal(w.start(D, 'G0', 'g0-d', { queue: full({ ...both, [C]: 'files g0-c' }) }).error, null, 'the train holds one lane, not two, and keeps no other');
   refused(w.start(E, 'G0', 'g0-e', { queue: full({ ...both, [C]: 'files g0-c', [D]: 'files g0-d' }) }), 'LANE_CAP', /3 of 3/);
 });
@@ -180,7 +185,7 @@ test('at the limit with only finished work waiting, the lane that ends goes to i
 
 // What cannot be read holds no landing back, and is said. [what, its step, what a landing step says of it]
 const broken = w => { const file = settings.localFile(w.lanesHome.repositoryId, w.lanesHome.registryOptions); fs.writeFileSync(file, '{'); };
-for (const [what, change, says] of [['the open pull requests', w => w.unread(), /Whether a finished pull request changed since the last pass could not be read/], ['the settings file', broken, /settings file cannot be used, so whether a lane is free is not known; a landing goes on/]]) test(`where ${what} cannot be read, a landing goes on and says so, and new work is held as before`, () => {
+for (const [what, change, says] of [['the open pull requests', w => w.unread(), /What became of the open pull requests since the last pass could not be read/], ['the settings file', broken, /settings file cannot be used, so whether a lane is free is not known; a landing goes on/]]) test(`where ${what} cannot be read, a landing goes on and says so, and new work is held as before`, () => {
   const busy = () => { const w = world(1, both, gate(C, 'G1', 'g1-c')); change(w); return w; };
   const { result, error } = busy().reopen(A, 'G2', 'g2-look');
   assert.equal(error, null, error?.message);

@@ -100,7 +100,7 @@ const PLACES = {
   'a pull request missing from the open ones is closed': {
     'one of two merged': [() => world(1, finished(A, 140), finished(B, 150), w => w.merged(140)), next, '150'],
     'merged, and its lane is given at once': [() => world(1, finished(A, 140), w => w.merged(140)), w => code(w.start(B, 'G0', 'g0-b')), 'starts'],
-    'the open ones cannot be read': [() => world(1, finished(A, 140), unread), next, '140'],
+    'the open ones cannot be read, so no landing is offered': [() => world(1, finished(A, 140), unread), next, '250 260'],
     'its own task goes on after it': [() => world(2, finished(A, 140), w => w.merged(140)), next, '250'],
   },
   'a started task leaves the saved picks': {

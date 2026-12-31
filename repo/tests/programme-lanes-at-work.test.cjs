@@ -122,7 +122,7 @@ const BREAKS = [
   ['only the owner\'s test waits', 'another task\'s pull request is on its page, none of its own', () => at(A, w => { w.gate(A, 'G0', 'g0-a'); w.ok(`interrupt --issue ${A} --reason done`); w.built(B, 150, { names: [A, B] }); w.change(A, doc => { doc.prs = [{ number: 150, state: 'OPEN', merge_sha: null }]; doc.blockers = [TEST]; return doc; }); }), 'UP 0 of 1'],
   // programme-own-prs.cjs idlePrs: a pull request whose review once passed is never idle, however its new head came.
   ['a passed one waits to land', 'the version bump at the merge, its checks running', () => at(A, w => { passedWait(w, A, 140, TEST); w.checking.add(140); moved(w, A, 140); }), 'PROGRESS 1 of 1'],
-  ['a passed one waits to land', 'a push of somebody else that no pass has read', () => at(A, w => { passedWait(w, A, 140, TEST); w.pr(140, [A], 2); }), 'MERGE 0 of 0'],
+  ['a passed one waits to land', 'a push of somebody else that no pass has read, hours ago', () => at(A, w => { passedWait(w, A, 140, TEST); w.pr(140, [A], 2); w.onGitHub(140); w.github.clock += 7 * 3600000; }), 'MERGE 0 of 0'],
   ['a passed one waits to land', 'a real pass reads the new head, and only the owner\'s OK is left', () => at(A, w => { delete w.binding.task_prs; passedWait(w, A, 140, TEST); w.pr(140, [A], 2); since(w.github, head(140), head(140, 2)); w.ok('reconcile --apply'); }), 'MERGE 0 of 0'],
   ['a passed one waits to land', 'three new heads, one after the other', () => at(A, w => { passedWait(w, A, 140, TEST); for (const turn of [2, 3, 4]) moved(w, A, 140, turn); }), 'PROGRESS 1 of 1'],
   ['a passed one waits to land', 'its delta review is running', () => at(A, w => { passedWait(w, A, 140, TEST); moved(w, A, 140); w.reopened(A, 'G2', 'g2-delta'); }), 'PROGRESS 1 of 1'],

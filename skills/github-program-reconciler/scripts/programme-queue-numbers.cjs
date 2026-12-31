@@ -161,7 +161,7 @@ function startPicks(picks, { lanesFree = Infinity, limit = Infinity } = {}) {
 }
 
 // Where the next free lane goes, of `picks` in pick order: { next, more, landing, also, then }. A task at work may have no other slice,
-// so after one `also` are the others at work and `then` the first that is not. The queue, a refused start and the turn end say it from here, in nextText's words.
+// so after one `also` are the others at work and `then` the first that is not. The queue and a refused start say it from here, in nextText's words; the turn end has words of its own (toolkit-owed-landing-items.cjs).
 function nextLane(picks, { lanesFree = Infinity } = {}) {
   const [first = null] = startPicks(picks, { lanesFree, limit: 1 });
   const after = first?.more ? picks.slice(picks.indexOf(first) + 1) : [], fresh = after.findIndex(pick => !pick.more);

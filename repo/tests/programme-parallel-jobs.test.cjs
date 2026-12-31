@@ -849,11 +849,11 @@ test('row 238: at a full cap whose live read fails the start stays refused at th
   fx.lanes(2);
   landedBy(fx, TRAIN, [[TASK_PR, TASK_HEAD], [SECOND_PR, SECOND_HEAD]]);
   const request = fx.github.request.bind(fx.github);
-  fx.github.request = (method, path, body) => (/\/pulls\/\d+$/.test(path) ? { status: 502, json: null } : request(method, path, body));
+  fx.github.request = (method, path, body) => (/\/pulls(\/\d+$|\?)/.test(path) ? { status: 502, json: null } : request(method, path, body));
   const start = () => run(fx, `assign --issue ${OTHER} --role G0 --assignment g0-o1 --queue-skip INT-TEST-1`).error;
   const refused = start();
   assert.equal(refused?.code, 'LANE_CAP', refused?.message);
-  assert.match(refused.message, /every lane is in use \(2 of 2: .* Whether one of them merged or closed since the last pass could not be read \(GH_FAILED\), so run it again if one did\. Nothing was written\.$/);
+  assert.match(refused.message, /every lane is in use \(2 of 2: .* What became of the open pull requests since the last pass could not be read \(GH_FAILED\), so the last pass's read of them stands; run it again if one merged or closed since\. Nothing was written\.$/);
   fx.github.request = request;
   assert.equal(start(), null, 'a plain retry works');
 });
@@ -881,6 +881,7 @@ test('red-first (row 238): a review whose chat closed before it returned leaves 
   fx.ok(launched('g2-a1', 'chat-g2'));
   fx.ok(`gate-session --issue ${TASK} --assignment g2-a1 --closed`);
   fx.lanes(1);
+  fx.github.prs.get(SECOND_PR).hasNextPage = true; // Its checks cannot be read.
   const other = run(fx, `assign --issue ${OTHER} --role G0 --assignment g0-o1`, '--queue-skip', 'INT-TEST-1').error;
   const next = run(fx, assign('g2-a2', 'G2'), '--supersede', '--reason', 'chat lost').error;
   assert.deepEqual([other?.code, next?.code], ['LANE_CAP', undefined]);

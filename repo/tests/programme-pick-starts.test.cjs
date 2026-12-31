@@ -88,7 +88,7 @@ for (const [what, why, step] of [
   for (const issue of [140, 120, 130]) finished(w, issue, issue * 10);
   step(w);
   const alone = issue => ({ prs: [{ issue, pr: issue * 10, ...why }], apart: [] });
-  assert.deepEqual(queue(w).landing, alone(120));
+  assert.deepEqual(queue(w).landing, why.why ? null : alone(120), 'the queue offers none where it could not read them');
   assert.deepEqual(w.cached().picks.map(({ issue, landing }) => [issue, landing ?? null]), [[120, alone(120)], [130, alone(130)], [140, alone(140)], [110, null]]);
   const error = plan(w, 110, 'g0-fresh');
   assert.deepEqual(refusedFor(error), [120, 130, 140]);
@@ -208,8 +208,7 @@ test('red-first: one that clashes, waits for the owner or lacks what the landing
   finished(w, A, 1100);
   for (const [issue, [facts]] of Object.entries(apart)) finished(w, Number(issue), issue * 10, facts);
   finished(w, 180, 1800, { draft: true });
-  w.unread(); // As the last pass read them.
-  const { landing } = queue(w);
+  const { landing } = w.cached().picks[0]; // As the last pass read them.
   assert.deepEqual(landing.prs.map(({ issue }) => issue), [A, 180], 'a draft with nothing else in its way joins');
   // One that waits only for the owner comes last, as nobody else has a step on it.
   assert.deepEqual(landing.apart, [120, 140, 150, 160, 170, 130].map(issue => ({ issue, pr: issue * 10, why: apart[issue][1] })));

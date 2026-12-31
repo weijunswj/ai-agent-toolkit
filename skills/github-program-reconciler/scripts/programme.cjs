@@ -598,6 +598,12 @@ function refuseStart(context, parentDoc, { issue, role, assignment, forPr = null
   return { skipped, ...(noted ? { said: { lane_note: noted } } : {}) };
 }
 
+// The same for a gate that goes on after it returned or waited (`next` as above): only whether a lane is free, as it is the same work.
+function refuseGoingOn(context, parentDoc, { issue, gate, next }, deps) {
+  const noted = laneLimit.refuseStart(context, parentDoc, { issue, role: gate.role, assignment: gate.assignment?.id, lands: gate.role !== 'G0', keeps: false, next, fixRoundOf: () => '', board: laneLimit.board(context, parentDoc, deps) }, deps);
+  return { skipped: null, ...(noted ? { said: { lane_note: noted } } : {}) };
+}
+
 // For gateStart.refuseOutOfOrder: the tasks ahead of `issue` (state.tasksAhead), its queue number, what is at work on each task and the day.
 function queueAheadRead(parentDoc, issue, board, deps) {
   const { docs } = board;
@@ -682,7 +688,7 @@ function parentOf(issue) {
 function queueOf(context, deps = {}) {
   const parentDoc = readParent(context);
   const read = laneLimit.verdicts(context, deps), children = state.docsNow(snapshotChildren(context, parentDoc), read, context.binding);
-  const facts = new state.BoardFactsReader({ store: context.store, now: nowText(deps), verdicts: read.verdicts, owedMerged: owedTestsOf(context, parentDoc, children) }).facts(parentDoc, children);
+  const facts = new state.BoardFactsReader({ store: context.store, now: nowText(deps), ...state.boardVerdictsOf({ boardVerdicts: read }), owedMerged: owedTestsOf(context, parentDoc, children) }).facts(parentDoc, children);
   const unseen = takeoverWork.unseenNote(context, children, { deps, now: nowText(deps) }).trim();
   return { repository: context.repository, parent_issue: parentDoc.parent_issue, revision: parentDoc.revision, ...programmeNumber.queueLanes(parentDoc, children, facts, { ...laneLimit.capOf(context), unseen }),
     ...(read.unread ? { verdicts_unread: read.unread } : {}) };
@@ -1827,7 +1833,7 @@ const commands = {
       started = refuseStart(context, parentDoc, { issue: args.issue, role: args.role || gate.role, assignment: args.assignment, forPr: again.forPr, queueSkip: args['queue-skip'] ?? null, queueFull: args['queue-full'] ?? null, queueNoChat: args['queue-no-chat'] ?? null,
         again: gateStart.reopenCommand({ issue: args.issue, role: args.role || gate.role, assignment: args.assignment, slice: again.slice }),
         next: doc => doc && state.reopenGate(doc, again) }, deps);
-    }
+    } else if (gate) started = refuseGoingOn(context, parentDoc, { issue: args.issue, gate, next: doc => state.reopenGate(doc, again) }, deps);
     earlyReads.atGateWrite(context, args.issue);
     const files = context.store.listJournals(args.issue);
     let sessionsDropped = [];
@@ -1992,7 +1998,7 @@ const commands = {
     const parentDoc = readParent(context);
     const writer = requireParentHolder(context, parentDoc);
     const attention = args.consume ? showAttention(parentDoc, args, deps) : null;
-    let change;
+    let change, started = {};
     const heads = jobHeads(context);
     if (args.record) {
       const atHead = args['at-head'] || null;
@@ -2028,11 +2034,12 @@ const commands = {
         }
         return state.consumeReturn(doc, { seen, returnId: args.consume, verdict: args.verdict, writer, parentDoc, liveHead: head, review, reason: args.reason ?? null, now });
       };
+      if (known && args.verdict === 'REOPEN') started = refuseGoingOn(context, parentDoc, { issue: args.issue, gate: child.gate, next: change }, deps);
     }
     const result = context.store.mutate('child', args.issue, { writer, parentDoc, change });
     cacheOwnerStep(context, parentDoc, args.issue, result, deps);
     if (args.record && result.outcome !== 'NOOP') settleRecords(context, new Map([[args.issue, result.doc]]), deps, { issue: args.issue, assignment: args.assignment, id: args.record, at_head: args['at-head'] || null });
-    return { ...writeResult('child', args.issue, result, writer), ...(attention ? { attention } : {}), ...painted(paintTask(context, deps, args.issue, result, parentDoc)) };
+    return { ...writeResult('child', args.issue, result, writer), ...(attention ? { attention } : {}), ...started.said, ...painted(paintTask(context, deps, args.issue, result, parentDoc)) };
   },
 
   // An executor binds its own session to the controller's current assignment and opens its journal.

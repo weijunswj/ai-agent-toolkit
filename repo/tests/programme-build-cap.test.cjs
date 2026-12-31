@@ -596,6 +596,7 @@ test('red-first (row 180): a lane is a pull request\'s cycle; its review takes n
   const fx = fixture();
   fx.lanes(2);
   // #425's build returned on its open PR #140: one cycle, its review still to come.
+  onGitHub(fx, OTHER, 140, HEAD, 'GREEN');
   fx.setGate(OTHER, { role: 'G1', state: 'ACTIVE', assignment: { id: 'g1-done', role: 'G1' } }, { pr: { ...fx.child(OTHER).pr, number: 140, state: 'OPEN', head: HEAD } });
   fx.store.mutate('child', OTHER, { writer: controller, parentDoc: fx.parent(), change: doc => state.recordReturn(doc, { returnId: 'g1-done-r1', assignment: 'g1-done', atHead: HEAD }) });
   // A gate that waits for the owner with no pull request of its own holds no cycle.
@@ -793,7 +794,7 @@ test('red-first (row 30): with no settings home the start check holds 9 lanes an
   const fx = fixture();
   fx.lanesHome = null;
   // Nine cycles: an open pull request on each of the six tasks, and a plan at work beside three of them.
-  [LANDED, TASK, OTHER, ...BUILDS].forEach((issue, at) => fx.setGate(issue, {}, { pr: { ...fx.child(issue).pr, number: 140 + at, state: 'OPEN', head: HEAD } }));
+  [LANDED, TASK, OTHER, ...BUILDS].forEach((issue, at) => { onGitHub(fx, issue, 140 + at, sha(140 + at), 'PENDING'); fx.setGate(issue, {}, { pr: { ...fx.child(issue).pr, number: 140 + at, state: 'OPEN', head: sha(140 + at) } }); });
   for (const issue of [TASK, OTHER, BUILDS[0]]) fx.setGate(issue, { role: 'G0', state: 'ACTIVE', assignment: { id: `g0-${issue}`, role: 'G0' } });
   const run = fx.assign('G0', 'g0-tenth', { issue: BUILDS[1], extra: ['--queue-skip', 'INT-TEST-8'] });
   fx.refuses(run, 'LANE_CAP', 'a tenth cycle with no settings home');

@@ -132,32 +132,30 @@ function fixRoundText({ role, forPr, assignment, again, jobs }) {
   return prs.length ? ` If this build goes on with ${prs.length === 1 ? 'the task\'s open pull request' : 'one of the task\'s open pull requests'} (a fix round, main merge or CI fix), it is no new work: run ${prs.map(number => `${again} --for-pr ${number}`).join(', or ')}.` : '';
 }
 
-// The lane count of a start that would run past the cap `live`, or null when it may start: { docs, board, cycles, then, kept, unread }.
+// The lane count of a start that would run past the cap `live`, or null when it may start: { docs, board, cycles, waits, then, kept }.
 // `kept` are the landings that want a lane now and have none (`keeps(docs, board)`, rows of state.laneClaims; none unless the start is
 // new work): each keeps one from it. The failure it prevents: the last free lane went to a new gate while a finished pull request had
 // main to take in, which then ran past the cap.
-// `next` turns task `issue`'s document into the one the start would write, `count(docs)` gives { board, cycles }, `fresh()` the
-// documents with every open pull request as it is now, read only for a start that adds a lane, and
-// `liveDocs(docs, cycles)` the documents with each cycle's pull request read live. That read comes before any refusal,
-// so one merged or closed since the last pass holds no lane (#1808 row 238); where it fails, the last pass's count
-// stands and `unread` says so.
-function pastLaneCap({ docs, issue, next, live, count, keeps, fresh, liveDocs }) {
-  const adds = map => {
+// `next` turns task `issue`'s document into the one the start would write, `count(docs)` gives { board, cycles, waits }, those that hold a
+// lane and those that hold none, and `now()` the documents with every open pull request as it is now. Whether the start adds a lane and
+// whether one is free are both asked of that one picture. The failure it prevents: a start that added none by the last pass's picture
+// was never asked, though its lane had gone to other work since. It is read only where the answer can hang on it: not for a write that
+// puts no gate to work or keeps one at work in the same lane, nor where a lane is free even if every open pull request held one. The next
+// step of a cycle between two chats needs its own pull request only: `stands(pr)` says whether that is as its last chat left it.
+function pastLaneCap({ docs, issue, assignment, next, live, count, keeps, stands, now }) {
+  const judge = map => {
     const after = startedDoc(next, map.get(issue));
-    if (!after) return null;
-    const now = count(map), then = count(new Map(map).set(issue, after)).cycles;
-    return then.length > now.cycles.length ? { docs: map, ...now, then, unread: '' } : null;
+    return after && { docs: map, ...count(map), then: count(new Map(map).set(issue, after)) };
   };
-  const over = map => {
-    const start = adds(map), kept = start ? keeps(map, start.board) : [];
-    return start && start.then.length + kept.length > live ? { ...start, kept } : null;
-  };
-  const full = adds(docs) && over(fresh());
-  if (!full) return null;
-  try { return over(liveDocs(full.docs, full.cycles)); } catch (error) {
-    if (!error.code) throw error;
-    return { ...full, unread: ` Whether one of them merged or closed since the last pass could not be read (${error.code}), so run it again if one did.` };
-  }
+  const gates = ({ cycles }) => JSON.stringify(cycles.filter(({ role }) => role !== null).map(({ issue: task, slice, pr, head }) => [task, slice, pr, head]));
+  const last = judge(docs);
+  const own = last?.then.cycles.find(cycle => cycle.role !== null && cycle.issue === issue && cycle.assignment === assignment);
+  if (!own || gates(last) === gates(last.then) || last.then.cycles.length + last.then.waits.length <= live) return null;
+  if (own.pr !== null && last.then.cycles.length <= last.cycles.length && last.cycles.some(({ pr, moves }) => pr === own.pr && moves === 'handover') && stands(own.pr)) return null;
+  const start = judge(now()), then = start?.then.cycles;
+  if (!start || then.length <= start.cycles.length) return null;
+  const kept = keeps(start.docs, start.board);
+  return then.length + kept.length > live ? { ...start, then, kept } : null;
 }
 
 // The finished pull request the start goes on with, or null: `landing(doc, board)` names it and the start's `assignment` would work on it.
