@@ -248,7 +248,7 @@ const WAYS = {
   'let through and pushed, and nobody pushed a later step': [1, [refused(77), goes(77), own(77, DONE), later(HOUR), goes(77), later(31 * MINUTE)], 'starts'],
   'let through and pushed, and a later step was cut off': [1, [refused(77), goes(77), own(77, DONE), later(HOUR), cutOff(77), later(7 * MINUTE)], 'starts'],
   'let through and pushed, and a later step is refused': [1, [refused(77), goes(77), own(77, DONE), later(HOUR), refused(77)], 'LANE_CAP'],
-  'let through twice, and nobody pushed': [1, [refused(77), goes(77), later(31 * MINUTE), goes(77), later(31 * MINUTE)], 'LANE_CAP'],
+  'red-first: let through twice, and nobody pushed': [1, [refused(77), goes(77), later(31 * MINUTE), goes(77), later(31 * MINUTE)], 'LANE_CAP'],
   'let through and pushed, and a later step ended with nothing to push': [1, [refused(77), goes(77), own(77, DONE), later(HOUR), w => asks(w, 77).ended()], 'starts'],
   'repaired on its branch, with no step': [1, [refused(77), own(77, { checks: 'GREEN' })], 'LANE_CAP'],
   'a draft, and ready again': [1, [refused(77), w => { w.onGitHub(77, { draft: true }); w.onGitHub(77); }], 'LANE_CAP'],
