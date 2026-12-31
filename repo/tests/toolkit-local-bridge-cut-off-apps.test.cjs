@@ -62,7 +62,7 @@ test('with no whole hub folder left, a start says so, makes a new record for the
   box.behind();
   // The Toolkit folder in the place setup gives it. Its first address is the sandbox's own remote, the one git reads.
   const checkout = path.join(box.control, 'source', 'ai-agent-toolkit');
-  git(box.root, ['clone', '-q', box.origin, checkout]);
+  git(box.root, ['clone', '-q', '-c', 'core.longpaths=true', box.origin, checkout]);
   git(checkout, ['reset', '-q', '--hard', 'HEAD~1']);
   git(checkout, ['remote', 'set-url', '--add', 'origin', DEFAULT_REMOTE]);
   const half = (file) => fs.writeFileSync(file, fs.readFileSync(file, 'utf8').slice(0, 200));
