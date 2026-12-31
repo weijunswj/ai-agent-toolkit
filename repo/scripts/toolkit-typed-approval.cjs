@@ -47,9 +47,9 @@ const NUMBERED_START = new RegExp(`^ {0,2}\`{0,3}${SHAPE_BLANK}*[1-9]\\d{0,2}[.)
 const SHAPE_START = new RegExp(`^${SHAPE_BLANK}*\`{0,3}${SHAPE_BLANK}*${SHAPE_OPENING}(?:[#0-9]|[A-Za-z0-9._-]+\\/|(?:https?:\\/\\/)?(?:www\\.)?github\\.com\\/)`, 'i');
 // What the chat is told when a line holds merge and a number but is not the shape (recordPromptNote).
 const SHAPE_TEXT = 'a typed merge approval is one line that is only `merge 618`, with an optional `yes, ` or `ok, ` before it, `PR` before the number, `#618`, `owner/name#618` or the pull request link for the number, a list such as `merge 601, 605 and 609` (only numbers, or only `owner/name#N` and links), `at <sha>` after a single pull request, and one `.` or `!` at the end';
-// One list marker: a bullet, a checkbox, (1), 1. 1) 1: (not the start of a time such as 17:00), or a
-// letter marker such as a) or b. A fence is looked for under any number of them (openedBlock).
-const LIST_MARKER = /^\s*(?:[-*+\u2022]|\[[ x]?\]|\(\d{1,9}\)|\d{1,9}[.):](?!\d)|[a-z][.)](?!\d+\s))\s*/i;
+// One list marker: a bullet, a checkbox, a footnote's label ([^1]:), (1), 1. 1) 1: (not the start of a time such as
+// 17:00), or a letter marker such as a) or b. A fence is looked for under any number of them (openedBlock).
+const LIST_MARKER = /^\s*(?:[-*+\u2022]|\[[ x]?\]|\[\^[^ \t]+?\]:|\(\d{1,9}\)|\d{1,9}[.):](?!\d)|[a-z][.)](?!\d+\s))\s*/i;
 
 const PROMPT_LINES = /\r\n|[\n\r\v\f\x1c-\x1e\u0085\u2028\u2029]/;
 
@@ -63,20 +63,43 @@ const LINE_ENDS = /\r\n|[\n\r]/;
 const HIDDEN = /\p{Default_Ignorable_Code_Point}/gu;
 // What stands before the ticks of a line that surely opens a block: blanks, bullets and 1. (another number may be text).
 const SURE_OPENING = /^[ \t]*(?:(?:[-*+]|1[.)])[ \t]+)*(?=`{3}|~{3})/;
-const CLOSING = /^([ \t]*)(`{3,}|~{3,})[ \t]*$/;
 // How many columns a text takes, a tab going on to the next fourth one as in Markdown.
 const columnsOf = text => [...text].reduce((columns, sign) => columns + (sign === '\t' ? 4 - columns % 4 : 1), 0);
+const CLOSING = /^([ \t]*)(`{3,}|~{3,})[ \t]*$/;
+// A footnote's label behind the marks of the list items that hold it, and one that surely opens a block right behind it. The
+// footnote holds the lines that stand at least FOOTNOTE_COLUMN columns in from where it stands, and blank ones.
+const FOOTNOTE_COLUMN = 4;
+const FOOTNOTE = /^([ \t]*(?:(?:[-*+]|\d{1,9}[.)])[ \t]+)*)\[\^[^\] \t]+\]:/;
+const FOOTNOTE_OPENING = /^\[\^[^\] \t]+\]:[ \t]*(?=`{3}|~{3})/;
+// The column left of which a line surely stands outside the footnote `raw` starts. With no list mark before it, the label may
+// stand up to three columns further in than what holds it.
+function footnoteEdge(raw) {
+  const [, before] = FOOTNOTE.exec(raw) ?? [];
+  if (before === undefined) return 1;
+  return before.trim() ? columnsOf(before) + FOOTNOTE_COLUMN : Math.max(FOOTNOTE_COLUMN, columnsOf(before) + 1);
+}
+// The start of a comment, or of a <?, <!X or CDATA mark, that Markdown takes whole up to the line that holds its end: ticks in
+// it open nothing. It starts a line, or stands right behind the marks of a list item or a footnote.
+const COMMENT = /^((?:[ \t]*(?:(?:[-*+]|\d{1,9}[.)])[ \t]|\[\^[^\] \t]+\]:))*[ \t]*)(<!--|<\?|<!\[CDATA\[|<![A-Z])/i;
+const COMMENT_ENDS = Object.freeze({ '<!--': '-->', '<?': '?>', '<![CDATA[': ']]>' });
+const SURE_COMMENT = /^<(?:!--|\?|!\[CDATA\[|![A-Z])/;
 
 // The code block a line may open: { ticks, column }, or null. The rule: whatever may open a block opens it, and only what
 // surely ends that block closes it, so a line never counts where Markdown may show it as code. `column` is where the ticks
-// stand, Infinity where no line can be known to close the block: it then runs to the end of the message.
+// stand, Infinity where no line can be known to close the block: it then runs to the end of the message. `leave` is the
+// column left of which a line surely stands outside the footnote that holds the block, and ends both; 0 where none holds it.
 function openedBlock({ raw, whole }) {
   let text = raw.replace(HIDDEN, '').trim();
-  while (LIST_MARKER.test(text)) text = text.replace(LIST_MARKER, '');
+  let labelled = false;
+  for (let mark = LIST_MARKER.exec(text); mark; mark = LIST_MARKER.exec(text)) {
+    labelled ||= mark[0].includes('[^');
+    text = text.slice(mark[0].length);
+  }
   const [, ticks, tildes] = FENCE.exec(text) ?? [];
   if (!ticks && !tildes) return null;
   const before = whole ? SURE_OPENING.exec(raw) : null;
-  return { ticks: ticks || tildes, column: before ? columnsOf(before[0]) : Infinity };
+  const column = before ? columnsOf(before[0]) : whole && FOOTNOTE_OPENING.test(raw) ? FOOTNOTE_COLUMN : Infinity;
+  return { ticks: ticks || tildes, column, leave: labelled ? footnoteEdge(raw) : 0 };
 }
 
 // The block that is open after a line inside `block`, or null where the line closes it: nothing but the same marks, as many
@@ -88,6 +111,44 @@ function blockAfter(block, { raw, whole }) {
   if (ticks?.startsWith(block.ticks) && column >= block.column && column <= Math.max(block.column, 3)) return null;
   return column < block.column && /[^ \t]/.test(raw) ? { ...block, column: Infinity } : block;
 }
+
+// The comment a line may start: { end, column, sure }, or null. A line further left than `column` is outside the list item or
+// footnote that holds it, and so outside the comment. `sure` says it can be nothing else.
+function startedComment({ raw, whole }) {
+  const [, before, mark] = COMMENT.exec(raw) ?? [];
+  if (!mark) return null;
+  const column = before.includes('[^') ? footnoteEdge(raw) : before.trim() ? columnsOf(before) : 0;
+  return { end: COMMENT_ENDS[mark.toUpperCase()] ?? '>', column, sure: whole && SURE_COMMENT.test(raw) };
+}
+
+// One way to read a message up to a line: outside everything, right behind a comment (`behind`, where a line four columns in is
+// code), in a code block or in a comment. Where a line may start a comment and may not, the message is read both ways from
+// there, and a merge line counts only where no way has it as code.
+const CODE_COLUMN = 4;
+const OUTSIDE = Object.freeze({});
+const BEHIND = Object.freeze({ behind: true });
+const inComment = (comment, { raw, whole }) => (!raw.includes(comment.end) ? [{ comment }] : whole ? [comment.sure ? BEHIND : OUTSIDE] : [OUTSIDE, { comment }]);
+
+// What a line is in one reading, and the readings behind it: { code, opens, next }.
+function readLine(reading, line) {
+  const { block, comment, behind } = reading, { raw, first } = line;
+  const blank = !/[^ \t]/.test(raw), column = columnsOf(/^[ \t]*/.exec(raw)[0]);
+  const leftOf = edge => first && !blank && column < edge;
+  if (block && !leftOf(block.leave)) {
+    const after = blockAfter(block, line);
+    return { code: true, next: [after ? { block: after } : OUTSIDE] };
+  }
+  if (comment && !leftOf(comment.column)) return { code: false, next: inComment(comment, line) };
+  const opened = openedBlock(line);
+  if (opened) return { code: true, opens: true, next: [{ block: opened }] };
+  if (behind && (blank || column >= CODE_COLUMN)) return { code: !blank, next: [reading] };
+  const started = startedComment(line);
+  return { code: false, next: started ? [...(started.sure ? [] : [OUTSIDE]), ...inComment(started, line)] : [OUTSIDE] };
+}
+
+// The readings of a message, each once.
+const readingKey = ({ block, comment, behind }) => (block ? `${block.ticks} ${block.column} ${block.leave}` : comment ? `${comment.end} ${comment.column} ${comment.sure}` : String(behind));
+const eachOnce = readings => (readings.length > 1 ? [...new Map(readings.map(reading => [readingKey(reading), reading])).values()] : readings);
 
 // A line without its blanks at the ends and one matching run of 1 to 3 backticks around it.
 function shapeLine(line) {
@@ -154,22 +215,29 @@ const BLOCK_NOTE = 'Toolkit did not count a merge line in this message: it stand
 // A message longer than MAX_PROMPT_CHARS approves nothing, whatever stands past them, blanks too.
 // The failure that prevents: "1. merge 5", "Do not do it yet" and blanks past the limit lost its last line without a word
 // and approved the merge. No line inside a fenced code block counts, so pasted output in a fence carries no approval; one
-// with no sure end runs to the end of the message, and a merge line in it is told (BLOCK_NOTE).
+// with no sure end runs to the end of the message, and a merge line in it, or in one that may be none, is told (BLOCK_NOTE).
 function readApprovals(prompt) {
   const found = [];
   const numbered = [];
   let missed = false;
   let loose = false;
-  let block = null, inBlock = [];
+  let readings = [OUTSIDE], inBlock = [];
+  const unclear = [];
   // A byte order mark at its head is no part of the first line.
   const text = String(prompt || '').replace(/^\ufeff/, '');
   if (text.length > MAX_PROMPT_CHARS) return { found, numbered, missed, loose: true, cutNote: text.split(PROMPT_LINES).some(namesMerge) ? CUT_NOTE : '', note: '' };
-  const lines = text.split(LINE_ENDS.test(text) ? LINE_ENDS : PROMPT_LINES).flatMap(line => line.split(PROMPT_LINES).map((raw, at, parts) => ({ raw, whole: parts.length === 1 })));
+  const lines = text.split(LINE_ENDS.test(text) ? LINE_ENDS : PROMPT_LINES).flatMap(line => line.split(PROMPT_LINES).map((raw, at, parts) => ({ raw, whole: parts.length === 1, first: at === 0 })));
   for (const line of lines) {
     const { raw } = line;
-    if (block) { block = blockAfter(block, line); inBlock.push(raw); continue; }
-    block = openedBlock(line);
-    if (block) { loose = true; inBlock = []; continue; }
+    const ways = readings.map(reading => readLine(reading, line)), code = ways.filter(way => way.code);
+    readings = eachOnce(ways.flatMap(way => way.next));
+    if (code.length) {
+      loose = true;
+      if (code.every(way => way.opens)) inBlock = [];
+      else inBlock.push(raw);
+      if (code.length < ways.length) unclear.push(raw);
+      continue;
+    }
     const items = shapeApprovals(shapeLine(raw));
     const answer = items ? null : numberedLine(raw);
     if (answer) numbered.push(answer);
@@ -177,7 +245,7 @@ function readApprovals(prompt) {
     if (items) found.push(...items);
     else if (!answer?.approval && namesMerge(raw)) missed = true;
   }
-  const note = block && inBlock.some(raw => shapeApprovals(shapeLine(raw)) || numberedLine(raw)?.approval) ? BLOCK_NOTE : '';
+  const note = [...(readings.some(({ block }) => block) ? inBlock : []), ...unclear].some(raw => shapeApprovals(shapeLine(raw)) || numberedLine(raw)?.approval) ? BLOCK_NOTE : '';
   return { found, numbered, missed, loose, cutNote: found.length || numbered.some(line => line.approval) ? '' : note, note };
 }
 

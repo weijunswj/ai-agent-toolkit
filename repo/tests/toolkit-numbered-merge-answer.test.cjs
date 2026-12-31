@@ -475,6 +475,102 @@ test('red-first (#1807 row 183): a merge line behind a block with no sure end do
   }
 });
 
+// #1807 row 191: two more places hold ticks or a code block, a comment (or a <?, <!X or CDATA mark), which Markdown takes whole up
+// to the line with its end, and a footnote. How GitHub draws each of these was read from its own markdown page.
+const COMMENTS = { 'a comment': ['<!--', '-->'], 'a comment with words': ['<!-- log', 'end -->'], 'a processing mark': ['<?', '?>'], 'a declaration': ['<!X', '>'], 'a CDATA mark': ['<![CDATA[', ']]>'] };
+const DRAWN_AS_CODE = {
+  ...Object.fromEntries(Object.entries(COMMENTS).map(([name, [open, end]]) => [`a block behind ${name} that holds ticks`, `${open}\n\`\`\`\n${end}\n\`\`\`\nmerge 9\n\`\`\``])),
+  'a block in a footnote': '[^1]: ```\n    merge 9\n    ```\n\nx[^1]',
+  'a block in a footnote, with tildes and a word': 'x[^log]\n\n[^log]: ~~~ js\n    a\n\n    merge 9\n    ~~~',
+  'a block in a footnote in a list item': '- x[^1]\n- [^1]: ```\n      merge 9\n      ```',
+};
+const OWNERS_LINE = {
+  ...Object.fromEntries(Object.entries(COMMENTS).flatMap(([name, [open, end]]) => [
+    [`behind ${name} that holds ticks`, `${open}\n\`\`\`\n${end}\nmerge 9`],
+    [`behind ${name} and a block`, `${open}\n\`\`\`\n${end}\n\`\`\`\nx\n\`\`\`\nmerge 9`],
+    [`behind ${name} with no ticks`, `${open}\n${end}\nmerge 9`],
+  ])),
+  'behind a comment on one line': '<!-- x -->\nmerge 9',
+  'behind a comment in a line of text, and a block': 'see <!--\n```\n-->\n```\nmerge 9',
+  'behind a comment in a list item, and a block': '- <!-- x\n```\ny\n```\nmerge 9',
+  'behind a block in a footnote': '[^1]: ```\n    x\n    ```\n\nmerge 9',
+  'behind one its footnote\'s end closes': '[^1]: ```\n    x\n\nmerge 9',
+  'behind a line with a break Markdown does not know, which ends the footnote': '[^1]: ```\nx\u2028y\nmerge 9',
+  'behind a footnote in a list item': '- [^1]: ```\n  merge 9',
+  'behind a footnote of words': '[^1]: x\n\nmerge 9',
+};
+test('red-first (#1807 row 191): a merge line GitHub draws as code behind a comment, or in a footnote, does not count, and the owner\'s own line there does', () => {
+  assert.deepEqual(wrongIn(DRAWN_AS_CODE, prompt => counts(prompt, list(MERGE)).join()), []);
+  assert.deepEqual(wrongIn(OWNERS_LINE, prompt => (counts(prompt, list(MERGE)).join() === 'owner/a#9' ? '' : 'it does not count')), []);
+});
+
+// The break list of #1807 row 191 (toolkit-typed-approval.cjs): each place that takes ticks, a comment or a footnote for done, with
+// inputs that meet its condition and where `merge 9` is code all the same, by GitHub's drawing or for all Toolkit can tell.
+const CODE = '```\nmerge 9\n```', TICKED = '<!--\n```\n-->';
+const CODE_ALL_THE_SAME = {
+  'startedComment: ticks in a comment open nothing': {
+    'plain': `${TICKED}\n${CODE}`,
+    'a second block behind it': `${TICKED}\n\`\`\`\nx\n\`\`\`\n${CODE}`,
+    'a second comment behind it': `${TICKED}\n${TICKED}\n${CODE}`,
+    'its first line is cut by a break Markdown does not know': `<!--\u2028x\n\`\`\`\n-->\n${CODE}`,
+    'a word that only looks like its start': `<! --\n\`\`\`\nmerge 9\n-->\n\`\`\``,
+  },
+  'inComment: a line with the end ends the comment': {
+    'plain: on one line': `<!-- x -->\n${CODE}`,
+    'a second end behind it': `<!-- a --> b -->\n${CODE}`,
+    'a second one left open in a line of text': `<!-- a -->\nx <!--\n${CODE}`,
+    'its end stands behind a break Markdown does not know': `<!--\n\`\`\`\nx\u2028-->\n${CODE}`,
+    'the end of another mark': `<?\n-->\n\`\`\`\n?>\n${CODE}`,
+  },
+  'readLine: a line further left ends a comment in a list item': {
+    'plain': `- <!--\n${CODE}`,
+    'a second item behind it': `- <!--\n- <!--\n${CODE}`,
+    'a second comment left open in a footnote': `- <!--\n[^1]: <!--\n${CODE}`,
+    'a break Markdown does not know, which starts no line': `- <!--\n  x\u2028y\n  -->\n  \`\`\`\n  merge 9\n  \`\`\``,
+  },
+  'readLine: a line further left ends a footnote and its block': {
+    'plain: it opens another': `[^1]: \`\`\`\n    x\n${CODE}`,
+    'a second footnote behind it': '[^1]: ```\n[^2]: ```\n    merge 9\n    ```',
+    'a blank line and a second block': `[^1]: \`\`\`\n    x\n\n${CODE}`,
+    'a break Markdown does not know, which starts no line': '[^1]: ```\n    x\u2028y\n    merge 9',
+    'the footnote stands in a list item': '- a\n  [^1]: ```\n    ```\n    merge 9\n    ```',
+  },
+  'openedBlock: ticks four columns in close a footnote\'s block': {
+    'plain: a second block in it': '[^1]: ```\n    x\n    ```\n    ```\n    merge 9\n    ```',
+    'a second block at the margin': `[^1]: \`\`\`\n    x\n    \`\`\`\n${CODE}`,
+    'fewer ticks': '[^1]: ````\n    ```\n    merge 9\n    ````',
+    'those ticks are cut by a break Markdown does not know': '[^1]: ```\n    x\n    ```\u2028\n    merge 9\n    ```',
+  },
+  'eachOnce: two readings are taken as one': {
+    'plain: two comments of one kind': `- <!--\n- <!--\n  \`\`\`\n  -->\n  \`\`\`\n  merge 9\n  \`\`\``,
+    'of two kinds': `- <!--\n- <?\n  \`\`\`\n  ?>\n  \`\`\`\n  merge 9\n  \`\`\``,
+    'of two depths': `- <!--\n  - <!--\n    \`\`\`\n    -->\n    \`\`\`\n    merge 9\n    \`\`\``,
+    'one cut by a break Markdown does not know': `- <!--\u2028\n  \`\`\`\n  -->\n  \`\`\`\n  merge 9\n  \`\`\``,
+  },
+  'readLine: blank lines keep what stands behind a comment': {
+    'plain: set in by four': '<!-- x -->\n    merge 9',
+    'behind blank lines': '<!-- x -->\n\n\n    merge 9',
+    'set in by a tab': `${TICKED}\n\tmerge 9`,
+    'behind other code': '<!-- x -->\n    y\n    merge 9',
+  },
+};
+test('break list (#1807 row 191): each place that takes a comment, a footnote or a block for ended still sees the code behind it', () => {
+  for (const [place, inputs] of Object.entries(CODE_ALL_THE_SAME)) assert.deepEqual(wrongIn(inputs, prompt => counts(prompt, list(MERGE)).join()), [], place);
+  // A line that is code in one way to read the message and not in another is told, and one that is surely code is not.
+  const told = prompt => /stands behind a code block whose end is not clear/.test(claude(prompt, [row(list(MERGE))]).says);
+  assert.deepEqual([told(CODE_ALL_THE_SAME['eachOnce: two readings are taken as one']['of two kinds']), told(`- <!--\n  -->\n  \`\`\`\n  merge 9\n  \`\`\``), told(DRAWN_AS_CODE['a block behind a comment that holds ticks'])], [true, false, false]);
+});
+
+// Every way to read a message is kept apart, so a long one of nothing but such marks must not take long.
+test('#1807 row 191: the longest messages of comments, footnotes and ticks are read in time', () => {
+  const { approvalsIn } = require('../scripts/toolkit-typed-approval.cjs');
+  const fill = part => part.repeat(Math.ceil(8000 / part.length)).slice(0, 7990);
+  const LONG = [...['- <!--\n', '1. <?\n', '[^1]: ', '[^1]: <!--\n', '- ', '- [^1]: ', ' ', '[^', '<!--', '```\n', '- <!--\n```\n-->\n'].map(fill), Array.from({ length: 125 }, (_, at) => `${' '.repeat(at)}- <!--`).join('\n').slice(0, 7990)];
+  const begun = performance.now();
+  for (const text of LONG) for (const behind of ['\nmerge 9', '<!--\n', '```']) approvalsIn(text + behind);
+  assert.ok(performance.now() - begun < 10000, `${Math.round(performance.now() - begun)} ms`);
+});
+
 // toolkit-message-sender.cjs recordOf: who sent a bare line is read from the app's record of it when the merge runs. "No
 // record", which lets the line count for an older app, is never what a record that could not be read stands for.
 test('red-first (#1807 row 183): a merge line whose own record is cut, or cannot be read, does not count', t => {
@@ -610,6 +706,33 @@ test('red-first (#1807 row 183): a record that lands while the log is looked at 
     [`${kind}: the computer's clock was set back meanwhile`, [kind, 300, 1000, { clockBack: 2000 }]],
   ]));
   assert.deepEqual(wrongIn(SLOW, input => late(...input)), []);
+});
+
+// #1807 row 192 (toolkit-message-sender.cjs recordOf): "file not found" says a chat has no log only of the log itself. Here a
+// reader's own file goes away after Node found it and before it is opened, as an update that replaces Toolkit's files can do.
+test('red-first and break list (#1807 row 192): a log reader that is gone as it loads is an unread log, not a chat without one', t => {
+  const vanished = name => () => {
+    const file = require.resolve(`../scripts/toolkit-transcript-${name}.cjs`), read = fs.readFileSync;
+    delete require.cache[file];
+    t.mock.method(fs, 'readFileSync', (at, ...others) => { if (path.resolve(String(at)) === file) throw Object.assign(new Error(`ENOENT: no such file or directory, open '${file}'`), { code: 'ENOENT', syscall: 'open', path: file }); return read(at, ...others); });
+  };
+  const judged = (after, ...changes) => sentWith('', after, { judge: (sender, file) => {
+    const kept = { ...require.cache };
+    for (const change of changes) change(file);
+    try { return [firstOwn([{ sender }], Date.now()).entry && 'the merge counts', firstOwn([{ sender }, { sender }], Date.now()).entry && 'one of two lines counts', refusal(sender, { nowMs: Date.now() }) ?? 'the answer counts'].filter(what => what && what !== 'unproved').join(', '); } finally { t.mock.restoreAll(); Object.assign(require.cache, kept); }
+  } });
+  const gone = file => fs.rmSync(file), PEER = opened('peer') + REPLY;
+  // The first message of a chat, whose log holds nothing yet when it comes.
+  const REFUSED = {
+    'plain: the first reader is gone': [PEER, vanished('head')],
+    'the second reader is gone': [PEER, vanished('tail')],
+    'a record sent into a turn behind it': [queued('peer') + REPLY, vanished('tail')],
+    'both are gone, and the log too': [PEER, vanished('head'), vanished('tail'), gone],
+    'its record is not there yet': ['', vanished('head')],
+  };
+  assert.deepEqual(wrongIn(REFUSED, input => judged(...input)), []);
+  // The owner's own first message, and one in an app that keeps no log, count as they did.
+  for (const input of [[opened('human') + REPLY], ['', gone]]) assert.equal(judged(...input), 'the merge counts, one of two lines counts, the answer counts');
 });
 
 // Two rules meet where the log or Toolkit's reader of it breaks: a merge never counts from a record that could not be read
