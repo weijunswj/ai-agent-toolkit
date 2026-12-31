@@ -161,7 +161,7 @@ if (process.env.TOGETHER === 'all') {
   const PASS = head => [review('PASS', 10, head)], FAIL = head => [...PASS(head), review('FAIL', 11, head, 'teammate')];
   const works = (number, how = 'would land with it \\(they share commits\\)') => new RegExp(`does not land now: work of #${number} ${how}, and on #${number} teammate failed it at [0-9a-f]{7}, and no later review answers that, so get that answered first\\.`);
   const fetch = (...refs) => new RegExp(`is not known in this folder, .*\\. Run git fetch origin ${refs.join(' ')}, then retry\\.`);
-  const itself = (more = '') => new RegExp(`^#50 does not land now: teammate failed it at [0-9a-f]{7}, and no later review answers that${more}, so get that answered first\\.`);
+  const itself = /^#50 does not land now: teammate failed it at [0-9a-f]{7}, and no later review answers that, so get that answered first\./;
   const failed = ({ top }) => ({ 50: { head: top, comments: FAIL(top) } });
   const edit = (number, change) => facts => change(facts.pulls.find(pull => pull.number === number), facts);
   const beside = (f, main, file = 'side.js') => commit(f, main, { [file]: 'side\n' });
@@ -189,17 +189,17 @@ if (process.env.TOGETHER === 'all') {
       ['a train is open', /train #70 is open, so #71 lands with a merge train/, 71, 'built on it', FAILED, 'no list, a train open', ({ f, main }) => { const head = beside(f, main); return { 71: { head, comments: PASS(head) } }; }],
     ],
     'one that is not ready keeps the approval flow': [
-      ['a teammate failed it as well as the one it holds', itself(`; work of #60 would land with it \\(they share commits\\), and on #60 teammate failed it at [0-9a-f]{7}, and no later review answers that`), 50, 'built on it', FAILED, 'no list', failed],
-      ['a teammate failed it, and another is ready', itself(), 50, 'beside it', FAILED, 'no list', given => { const head = beside(given.f, given.main); return { ...failed(given), 61: { head, comments: PASS(head) } }; }],
-      ['a teammate failed it, and main\'s checks run', itself(), 50, 'beside it', FAILED, 'no list, main\'s checks running', failed],
-      ['a teammate failed it, and the other one\'s commit is not here', itself(), 50, 'commit not in this folder', FAILED, 'no list', failed],
-      ['a teammate failed it, and it carries its own version bump', itself(), 50, 'beside it', FAILED, 'no list', failed, facts => { facts.files[50] = [finder.VERSION_FILE]; }],
-      ['a teammate failed it, and its checks failed', itself(), 50, 'beside it', FAILED, 'no list', failed, facts => { delete facts.checks[facts.pulls[0].head.sha]; }],
-      ['a teammate failed it, and so did we', itself(), 50, 'beside it', FAILED, 'no list', ({ top }) => ({ 50: { head: top, comments: [...FAIL(top), review('FAIL', 12, top)] } })],
-      ['a teammate failed it, and nothing but a draft is open', itself(), 50, 'beside it', 'nothing', 'no list', failed, edit(60, pull => { pull.draft = true; })],
-      ['a teammate failed it, and nobody here reviewed it', itself(), 50, 'beside it', FAILED, 'no list', ({ top }) => ({ 50: { head: top, comments: [review('FAIL', 11, top, 'teammate')] } })],
-      ['a teammate failed it, and a second read of that fails', /^#50 does not land now: teammate failed it at [0-9a-f]{7}, and no later review answers that\./, 50, 'beside it', 'nothing', 'no list', failed, facts => { facts.reads_of_50 = 2; }],
-      ['a teammate failed it, and the reviews of the other one could not be read', itself(), 50, 'built on it', 'not readable', 'no list', failed],
+      ['a teammate failed it as well as the one it holds', itself, 50, 'built on it', FAILED, 'no list', failed],
+      ['a teammate failed it, and another is ready', itself, 50, 'beside it', FAILED, 'no list', given => { const head = beside(given.f, given.main); return { ...failed(given), 61: { head, comments: PASS(head) } }; }],
+      ['a teammate failed it, and main\'s checks run', itself, 50, 'beside it', FAILED, 'no list, main\'s checks running', failed],
+      ['a teammate failed it, and the other one\'s commit is not here', itself, 50, 'commit not in this folder', FAILED, 'no list', failed],
+      ['a teammate failed it, and it carries its own version bump', itself, 50, 'beside it', FAILED, 'no list', failed, facts => { facts.files[50] = [finder.VERSION_FILE]; }],
+      ['a teammate failed it, and its checks failed', itself, 50, 'beside it', FAILED, 'no list', failed, facts => { delete facts.checks[facts.pulls[0].head.sha]; }],
+      ['a teammate failed it, and so did we', itself, 50, 'beside it', FAILED, 'no list', ({ top }) => ({ 50: { head: top, comments: [...FAIL(top), review('FAIL', 12, top)] } })],
+      ['a teammate failed it, and nothing but a draft is open', itself, 50, 'beside it', 'nothing', 'no list', failed, edit(60, pull => { pull.draft = true; })],
+      ['a teammate failed it, and nobody here reviewed it', itself, 50, 'beside it', FAILED, 'no list', ({ top }) => ({ 50: { head: top, comments: [review('FAIL', 11, top, 'teammate')] } })],
+      ['a teammate failed it, and a second read of that fails', itself, 50, 'beside it', 'nothing', 'no list', failed, facts => { facts.reads_of_50 = 2; }],
+      ['a teammate failed it, and the reviews of the other one could not be read', itself, 50, 'built on it', 'not readable', 'no list', failed],
     ],
     'reviews that could not be read count only where the work lands': [
       ['it was built on that draft', /could not be read \(could not read the comments of #60\).*If GitHub refuses that read of #60 every time, close #60, then retry;/, 50, 'built on it', 'not readable', 'no list', {}, edit(60, pull => { pull.draft = true; })],

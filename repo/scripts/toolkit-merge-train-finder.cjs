@@ -995,33 +995,33 @@ class LandingSurvey {
 
   #judge(pull) {
     const judged = unreadAsSkip(() => judge(pull, this.facts, this), why => ({ unread: true, skip: why }));
-    const holds = judged.failed || (judged.member && !this.kinds.listed) ? this.#failedWork(pull) : null;
-    return holds || judged.failed ? { ...(holds || judged), holds: true } : judged.member ? withAgentUat(judged.member, String(pull.body || '')) : judged;
+    if (judged.failed) return { ...judged, skip: `${judged.skip}, so get that answered first`, holds: true };
+    const holds = judged.member && !this.kinds.listed ? this.#failedWork(pull) : null;
+    return holds ? { ...holds, holds: true } : judged.member ? withAgentUat(judged.member, String(pull.body || '')) : judged;
   }
 
   // With no always-ask list (under one toolkit-train-owner.cjs asks): why `pull` lands neither alone nor on a train, as { skip }, or null: work
   // another account failed lands with it, or may, or this folder cannot say (`unread`). What lands is its own and that of each open one it holds,
-  // so its own failed review is the first of them. One beside it holds nothing back, its reviews read or not.
+  // and its own failed review is asked first (#judge). One beside it holds nothing back, its reviews read or not.
   #failedWork(pull) {
     const { facts } = this, before = facts.failedRead;
     const said = other => { try { return { why: readFor(other.number, () => failedReview(other, facts, this.account)).why }; } catch (error) { return { error }; } };
     this.#failed ??= this.pulls.filter(({ body }) => !mergeTrainMembers(body)).map(other => ({ number: other.number, head: other.head.sha, ...said(other) })).filter(({ why, error }) => why || error);
     // One whose reviews could not be read counts only where its work lands here, so that read decides nothing else (unread).
     facts.failedRead = before;
-    const own = this.#failed.find(({ number }) => number === pull.number), others = this.#failed.filter(one => one !== own);
-    let gone = [], found = [], fault = null;
-    if (others.length) {
-      try {
-        const main = (this.#main ??= facts.mainChecks(this.branch)).head;
-        gone = [[main, this.branch], [pull.head.sha, `pull/${pull.number}/head`]].filter(([commit]) => !commit || !this.#git.isHere(commit)).map(([, ref]) => ref);
-        found = gone.length ? others : this.#git.under(main, pull.head.sha, others);
-      } catch (error) {
-        if (!(error instanceof Unread)) throw error;
-        [found, fault] = [others, error.message];
-      }
+    const others = this.#failed.filter(({ number }) => number !== pull.number);
+    if (!others.length) return null;
+    let gone = [], found = others, fault = null;
+    try {
+      const main = (this.#main ??= facts.mainChecks(this.branch)).head;
+      gone = [[main, this.branch], [pull.head.sha, `pull/${pull.number}/head`]].filter(([commit]) => !commit || !this.#git.isHere(commit)).map(([, ref]) => ref);
+      if (!gone.length) found = this.#git.under(main, pull.head.sha, others);
+    } catch (error) {
+      if (!(error instanceof Unread)) throw error;
+      fault = error.message;
     }
     const each = (all, say) => all.map(one => `${say(one)}, and on #${one.number} ${one.why || `the reviews could not be read (${one.error.message})`}`), comes = found.filter(({ how }) => ['held', 'above', 'maybe'].includes(how));
-    const known = [...(own?.why ? [own.why] : []), ...each(comes.filter(({ why }) => why), ({ number, how, file }) => (how === 'maybe' ? `work of #${number} may land with it (both change ${shown(file)})` : `work of #${number} would land with it (they share commits)`))];
+    const known = each(comes.filter(({ why }) => why), ({ number, how, file }) => (how === 'maybe' ? `work of #${number} may land with it (both change ${shown(file)})` : `work of #${number} would land with it (they share commits)`));
     if (known.length) return { skip: `${known.join('; ')}, so get that answered first` };
     for (const { error } of comes) throw Object.assign(error, { brings: true });
     return found.length ? { unread: true, skip: `${each(found, ({ number }) => `whether work of #${number} would land with it ${fault ? `could not be read (${fault})` : 'is not known in this folder'}`).join('; ')}. ${fault ? 'Retry it' : `Run git fetch origin ${[...gone, ...found.map(({ number }) => `pull/${number}/head`)].join(' ')}, then retry`}` } : null;
