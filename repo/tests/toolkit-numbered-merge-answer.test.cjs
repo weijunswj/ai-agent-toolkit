@@ -562,6 +562,24 @@ test('#1807 row 191: what the app puts in front of the owner\'s message is taken
   assert.match(unprovenMerge('log:\n\n    merge 9'), SET_IN_TOLD);
 });
 
+// #1807 row 218 (toolkit-message-sender.cjs afterReminders): the first line behind the app's note stands in the columns it was
+// sent with. The app writes line ends between its note and the owner's words (all of them in the chat logs of a month).
+test('red-first and break list (#1807 row 218): a merge line set in as code asks behind a note of the app as without one, and every plain one counts', () => {
+  const note = times => '<system-reminder>\nLinked sessions now\n</system-reminder>'.concat('\n\n<system-reminder>\nx\n</system-reminder>'.repeat(times - 1));
+  const reply = list(MERGE, SIGN_IN);
+  // Every form behind the gap the app writes, and one of each kind behind the other gaps.
+  for (const [times, gap, all] of [[1, '\n\n\n', true], [1, '\n', false], [1, ' \r\n\t\r\n', false], [2, '\n\n', false]]) {
+    const some = list => (all ? list : list.slice(0, 1)), behind = typed => claude(`${note(times)}${gap}${typed}`, [row(reply)]);
+    for (const [name, typed] of some(Object.entries({ 'four blanks': '    merge 9', 'a tab': '\tmerge 9', 'a blank and a tab': ' \tmerge 9', 'eight blanks': '        merge 9', 'in ticks': '    `merge 9`', 'by its full name': '    merge owner/a#9', 'words below it': '    merge 9\nthanks', 'a second one below it': '    merge 9\n    merge 10', 'set in, with its number': '1.     merge 9' }))) {
+      assert.equal(asks(SET_IN_TOLD, behind(typed)), '', `${times} ${JSON.stringify(gap)} ${name}`);
+    }
+    for (const typed of some(['   merge 9', 'merge 9', ' merge 9', '`merge 9`', 'yes, merge 9', 'merge 9\nthanks', '1. merge 9\n2. done', '  1. merge 9'])) assert.deepEqual(behind(typed).stored, ['owner/a#9'], `${times} ${JSON.stringify(gap)} ${JSON.stringify(typed)}`);
+  }
+  // On the line of the note's own end, the blanks behind it are the line's.
+  assert.deepEqual(claude(`${note(1)}merge 9`, [row(reply)]).stored, ['owner/a#9']);
+  assert.equal(asks(SET_IN_TOLD, claude(`${note(1)}    merge 9`, [row(reply)])), '');
+});
+
 // The break list of #1807 row 191 (toolkit-typed-approval.cjs): each place that lets a line through, leaves one out or says
 // nothing, with inputs that meet its condition. `wanted` is what is stored, `told` what the chat hears beside it; with none, only the
 // place where nothing may be said holds the chat to silence.
@@ -796,8 +814,43 @@ test('red-first and break list (#1807 row 192): a log reader that is gone as it 
     'its record is not there yet': ['', vanished('head')],
   };
   assert.deepEqual(wrongIn(REFUSED, input => judged(...input)), []);
-  // The owner's own first message, and one in an app that keeps no log, count as they did.
-  for (const input of [[opened('human') + REPLY], ['', gone]]) assert.equal(judged(...input), 'the merge counts, one of two lines counts, the answer counts');
+  // The owner's own first message counts as it did (an app that keeps no log is in row 212's test below).
+  assert.equal(judged(opened('human') + REPLY), 'the merge counts, one of two lines counts, the answer counts');
+});
+
+// #1807 row 212 (toolkit-message-sender.cjs): "no log", which lets a bare line count by its text, is only a log that is plainly
+// not there, when the message comes and when the merge runs. Each other way in which it is not read leaves it unread. A peer's
+// message stands in it each time, so one that counts here is a yes nobody typed.
+const failsAt = (t, method, code, file) => { const real = fs[method]; t.mock.method(fs, method, (at, ...more) => { if (String(at) === file) throw Object.assign(new Error(`${code}: ${method} '${file}'`), { code, path: file }); return real(at, ...more); }); };
+test('red-first and break list (#1807 row 212): a log that cannot be read, as the message comes or as the merge runs, is unread, and only one that is plainly not there is no log', t => {
+  const PEER = opened('peer') + REPLY, OWN = opened('human') + REPLY;
+  const point = file => pointerTo({ transcript_path: file, session_id: SESSION, prompt_id: 'p1', prompt: 'merge 9' }, false, Date.now() - 60000);
+  // As the merge hold does it: the pointer is saved between the two.
+  const judged = (sender, file, change = () => {}) => { const kept = JSON.parse(JSON.stringify({ sender })).sender; change(file); try { return [firstOwn([{ sender: kept }], Date.now()).entry && 'the merge counts', refusal(kept, { nowMs: Date.now() }) ?? 'the answer counts'].filter(what => what && what !== 'unproved').join(', '); } finally { t.mock.restoreAll(); } };
+  const asItComes = (code, method = 'statSync') => () => { const file = transcript([]); failsAt(t, method, code, file); const sender = point(file); t.mock.restoreAll(); fs.appendFileSync(file, PEER); return judged(sender, file); };
+  const asItRuns = change => () => sentWith('', PEER, { judge: (sender, file) => judged(sender, file, change) });
+  const folder = file => { fs.rmSync(file, { force: true }); fs.mkdirSync(file); };
+  const REFUSED = {
+    ...Object.fromEntries(['EACCES', 'EPERM', 'EBUSY', 'EIO', 'ELOOP', 'ENOTDIR', 'EMFILE'].map(code => [`its size cannot be read as the message comes (${code})`, asItComes(code)])),
+    'a folder stands in its place as the message comes': () => { const file = path.join(world.root, `chat-${chats += 1}.jsonl`); folder(file); return judged(point(file), file); },
+    'a folder stands there as the message comes, the log behind it later': () => { const file = path.join(world.root, `chat-${chats += 1}.jsonl`); folder(file); const sender = point(file); fs.rmdirSync(file); fs.writeFileSync(file, PEER); return judged(sender, file); },
+    'it is gone as the merge runs': asItRuns(file => fs.rmSync(file)),
+    'it is empty as the merge runs': asItRuns(file => fs.writeFileSync(file, '')),
+    'a folder stands in its place as the merge runs': asItRuns(folder),
+    'it goes between its size and its opening': asItRuns(file => failsAt(t, 'openSync', 'ENOENT', file)),
+    ...Object.fromEntries(['EACCES', 'EBUSY', 'ENOTDIR'].map(code => [`its size cannot be read as the merge runs (${code})`, asItRuns(file => failsAt(t, 'statSync', code, file))])),
+    ...Object.fromEntries(['EACCES', 'EMFILE'].map(code => [`it cannot be opened as the merge runs (${code})`, asItRuns(file => failsAt(t, 'openSync', code, file))])),
+    'less of it comes than it is long': asItRuns(file => { const real = fs.readSync; t.mock.method(fs, 'readSync', (handle, buffer, offset, length, at) => real(handle, buffer, offset, Math.min(length, at === 0 && length >= PEER.length ? 0 : length), at)); }),
+    'the reader throws a not-found of its own': asItRuns(() => { const real = fs.closeSync; t.mock.method(fs, 'closeSync', handle => { real(handle); throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' }); }); }),
+    'a link that leads nowhere, as the message comes': () => { const file = path.join(world.root, `chat-${chats += 1}.jsonl`), real = fs.lstatSync; failsAt(t, 'statSync', 'ENOENT', file); t.mock.method(fs, 'lstatSync', (at, ...more) => (String(at) === file ? { isFile: () => false } : real(at, ...more))); const sender = point(file); t.mock.restoreAll(); return judged(sender, file); },
+  };
+  assert.deepEqual(wrongIn(REFUSED, run => run()), []);
+  // What counted before: the owner's own message in a log that is read, the first one of a chat whose log the app makes only
+  // then, and one in an app that keeps no log at all.
+  const later = path.join(world.root, 'later.jsonl'), never = path.join(world.root, 'never.jsonl');
+  const [first, none] = [point(later), point(never)];
+  fs.writeFileSync(later, OWN);
+  for (const said of [sentWith('', OWN, { judge: (sender, file) => judged(sender, file) }), judged(first, later), judged(none, never)]) assert.equal(said, 'the merge counts, the answer counts');
 });
 
 // Two rules meet where the log or Toolkit's reader of it breaks: a merge never counts from a record that could not be read

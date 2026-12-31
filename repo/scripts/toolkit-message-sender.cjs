@@ -56,25 +56,40 @@ const textHash = text => crypto.createHash('sha256').update(text.replace(/\s+/g,
 const OPEN = '<system-reminder>';
 const CLOSE = '</system-reminder>';
 // The text after the whole reminder blocks a prompt starts with, or null when it starts with none, when one is
-// not closed or holds another's start (a title could plant either), or when nothing is left after them.
+// not closed or holds another's start (a title could plant either), or when nothing is left after them. It starts with a
+// whole line: the blanks in front of its first word say whether that line is set in as code (toolkit-typed-approval.cjs).
 function afterReminders(prompt) {
   let rest = prompt.trimStart();
   if (!rest.startsWith(OPEN)) return null;
   while (rest.startsWith(OPEN)) {
     const end = rest.indexOf(CLOSE);
     if (end < 0 || rest.lastIndexOf(OPEN, end) > 0) return null;
-    rest = rest.slice(end + CLOSE.length).trimStart();
+    rest = rest.slice(end + CLOSE.length);
+    if (rest.trimStart().startsWith(OPEN)) rest = rest.trimStart();
   }
-  return rest.trim() === '' ? null : rest;
+  return rest.trim() === '' ? null : rest.replace(/^\s*[\n\r\v\f\u2028\u2029]/, '');
+}
+
+// The size of a chat's log: null where it is plainly not there, NaN where that cannot be told (no right to it, a link that
+// leads nowhere, a folder in its place).
+function logSize(file) {
+  const gone = error => (error.code === 'ENOENT' ? null : NaN);
+  try {
+    const log = fs.statSync(file);
+    return log.isFile() ? log.size : NaN;
+  } catch (error) {
+    if (gone(error) !== null) return NaN;
+    try { fs.lstatSync(file); return NaN; } catch (missing) { return gone(missing); }
+  }
 }
 
 // The pointer to the message this hook input gives, or null when the input names no transcript or prompt.
-// `behind` says the words came behind the app's reminder.
+// `behind` says the words came behind the app's reminder. `absent` says the log was plainly not there yet, and a `from` of
+// null that it could not be read, so who sent the message can never be shown (`pointed`).
 function pointerTo(input, behind, nowMs) {
   if (typeof input.transcript_path !== 'string' || !input.transcript_path || typeof input.prompt_id !== 'string' || !input.prompt_id || typeof input.session_id !== 'string') return null;
-  let from = 0;
-  try { from = fs.statSync(input.transcript_path).size; } catch (error) { if (error.code !== 'ENOENT') return null; }
-  return { file: input.transcript_path, session: input.session_id, prompt_id: input.prompt_id, from, text: textHash(input.prompt), behind, at: nowMs };
+  const size = logSize(input.transcript_path);
+  return { file: input.transcript_path, session: input.session_id, prompt_id: input.prompt_id, from: Number.isNaN(size) ? null : size ?? 0, ...(size === null ? { absent: true } : {}), text: textHash(input.prompt), behind, at: nowMs };
 }
 
 // Who a message's own record names: 'owner'; 'person' (a person, but the app says the text was not typed, or the
@@ -100,12 +115,15 @@ function nameAll(names) {
   return names.every(name => name === 'owner' || name === 'person') ? 'person' : 'unnamed';
 }
 
+// What a log that was not read says of a message.
+const UNREAD = Object.freeze({ name: 'unnamed', text: '', own: false, unread: true, unfinished: false });
 const rowIn = text => { try { const row = JSON.parse(text); return row && typeof row === 'object' ? row : null; } catch { return null; } };
 
 // { name, text, own, unread, unfinished } from the message's own record: `name` as nameOf gives it, or 'missing'. `own` says the
 // record holds the message's text; without one, the row that opened the turn under the message's prompt id can
 // only refuse. So can rows that could not be read (`unread`: a row cut in half, one past RECORD_BYTES, a file
-// that is gone or shorter than it was), since the record, or another one of its batch, may be among them. The
+// that is gone, empty or shorter than it was), since the record, or another one of its batch, may be among them. A chat has
+// no log only where it was plainly not there as the message came and is not there now. The
 // failure that prevents: another session's plain "merge 5" with such a record counted as the owner's. So every row up to
 // the reply is parsed: one cut early holds no mark of the message, and with the next row on its line it looks whole.
 // `unfinished` says the last row is not whole, as one still being written is.
@@ -113,18 +131,19 @@ function recordOf(sender) {
   const found = [], opened = [];
   let unread = false, unfinished = false, readSlice, lineStart;
   // The log readers are loaded here, not with this script: every tool call's check loads it, and a reader that cannot load
-  // must refuse this message alone, never a call that needs no record. They load outside the `try` below, where a missing
-  // file says the log is gone. The failure that prevents: a reader's own file, gone as an update replaced it, was taken for
-  // a chat with no log, and another session's bare "merge 5" counted as the owner's.
+  // must refuse this message alone, never a call that needs no record.
   try {
     ({ readSlice } = require('./toolkit-transcript-head.cjs'));
     ({ lineStart } = require('./toolkit-transcript-tail.cjs'));
-  } catch { return { name: 'unnamed', text: '', own: false, unread: true, unfinished: false }; }
+  } catch { return UNREAD; }
+  const size = logSize(sender.file);
+  if (size === null && sender.absent) return { ...UNREAD, name: 'missing', unread: false };
+  if (!(size > 0)) return UNREAD;
   try {
-    const size = fs.statSync(sender.file).size;
     let past = size - sender.from > RECORD_BYTES;
-    unread = size < sender.from;
-    const lines = readSlice(sender.file, sender.from, Math.max(0, Math.min(size - sender.from, RECORD_BYTES))).split('\n');
+    const length = Math.max(0, Math.min(size - sender.from, RECORD_BYTES)), slice = readSlice(sender.file, sender.from, length);
+    unread = size < sender.from || Buffer.byteLength(slice) < length;
+    const lines = slice.split('\n');
     // The message may come while another row is half written. That row began before it, so it is not the record, and the rest
     // of it is passed over once the row is whole.
     const start = sender.from > 0 && !unread ? lineStart(sender.file, sender.from, RECORD_BYTES) : sender.from;
@@ -144,7 +163,7 @@ function recordOf(sender) {
       else if (!sentIn) opened.push(name);
     }
     unread ||= past;
-  } catch (error) { unread = error.code !== 'ENOENT' || sender.from > 0; }
+  } catch { unread = true; }
   const names = found.length ? found.map(item => item.name) : opened;
   const name = names.length ? nameAll(names) : 'missing';
   const refused = name === 'other' || name === 'unnamed';
@@ -163,6 +182,7 @@ const waitFrom = () => performance.now() + RECORD_WAIT_MS;
 // time is up: a look takes a second on a long transcript or a busy computer, and what lands meanwhile is not in it. The
 // failure that prevents: another session's bare "merge 5" was judged by its text, its record there but not read.
 function recordSoon(sender, nowMs, until = waitFrom()) {
+  if (!pointed(sender)) return UNREAD;
   const left = Number(sender.at) + RECORD_WAIT_MS - nowMs;
   const due = left > 0 ? performance.now() + left : -Infinity;
   let started = performance.now(), record = recordOf(sender);

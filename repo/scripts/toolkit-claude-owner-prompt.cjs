@@ -51,7 +51,7 @@ function ownerPrompt(input, { nowMs = Date.now() } = {}) {
   if (fromElsewhere(words ?? prompt)) return { prompt, author: 'other', sender: null };
   const sender = pointerTo({ ...input, prompt }, words !== null, nowMs);
   if (words === null) return { prompt, author: null, sender };
-  return sender ? { prompt: words, author: 'claimed', sender } : { prompt, author: 'unsure', sender: null, words };
+  return sender && sender.from !== null ? { prompt: words, author: 'claimed', sender } : { prompt, author: 'unsure', sender: null, words };
 }
 
 // The line for a Toolkit command behind the app's reminder, or ''. With a pointer the agent runs the check
