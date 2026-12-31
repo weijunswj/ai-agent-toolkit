@@ -50,6 +50,11 @@ for (const [act, line] of Object.entries(ACTS)) test(`${[MERGE, OWN_CLOSE].inclu
   for (const move of moves) for (const tool of IN_BASH) if (!stopped(tool, `${move} ${line}`)) ran.push(`${tool} | ${move}`);
   assert.deepEqual(ran, []);
 });
+test('red-first (#2366): the same acts behind a move in PowerShell are stopped, also where a lone carriage return ends the move', () => {
+  const ran = []; const moves = ['cd ../b;', 'cd ../b\n', 'cd ../b\r', 'chdir ../b;', 'sl ../b;', 'pushd ../b;', 'Set-Location ../b;', 'Push-Location ../b\r', '# note\rcd ../b;', 'cd ../b # note\r', "$a = @'\rx\r'@; cd ../b\r", '"a\rb"; cd ../b;', 'if ($true) { cd ../b };', '"cd" | iex; cd ../b;'];
+  for (const act of ['an approved merge', 'a closing', 'the start of a chat that may merge']) for (const move of moves) for (const tool of IN_POWERSHELL) if (!stopped(tool, `${move}${ACTS[act]}`)) ran.push(`${act} | ${tool} | ${move}`);
+  assert.deepEqual(ran, []);
+});
 test('a name or a signal that moves nothing stops nothing', () => {
   const held = [];
   for (const lead of ['', "alias ll='ls -l'\n", "alias dc='docker compose'; dc ps;", 'alias\n', 'alias -p;', 'alias cd-x=ls;', "alias a='ls ~/abcd';", 'unalias g;', "trap 'rm -f x' EXIT;", 'trap cleanup EXIT INT;','trap - DEBUG;', "trap '' INT;", "trap 'echo x' ERR;", 'echo "alias g=cd";', "echo 'trap x DEBUG';"]) {
@@ -57,6 +62,23 @@ test('a name or a signal that moves nothing stops nothing', () => {
     for (const act of ['an approved merge', 'a closing', ...(lead ? [] : ['a push'])]) for (const tool of ['bash', 'codexShell']) { const by = stopped(tool, `${lead} ${ACTS[act]}`); if (by) held.push(`${act} | ${tool} | ${by} | ${lead}`); }
   }
   assert.deepEqual(held, []);
+});
+
+// The break list: for each place that lets a line through or takes two words as one, four lines that meet its condition as written.
+const BREAK = {
+  'a word that is no alias and no trap': [`command alias g=cd\ng ../b\n`, `"alias" g=cd\ng ../b\n`, `a\\lias g=cd\ng ../b\n`, `eval alias g=cd\ng ../b\n`],
+  'an option is left out': [`alias -p g=cd\ng ../b\n`, `alias -- -g=cd\n-g ../b\n`, `trap -- "cd ../b" DEBUG;`, `trap -p; trap "cd ../b" DEBUG;`],
+  'only a word with = gives a name': [`alias ls g=cd\ng ../b\n`, `alias g"="cd\ng ../b\n`, `alias g=ls h=cd\nh ../b\n`, `alias "g"="cd"\ng ../b\n`],
+  'a trap with one word sets nothing': [`trap "cd ../b" DEBUG INT;`, `trap ls INT; trap "cd ../b" DEBUG;`, `f() { cd ../b; }; trap f DEBUG;`, `trap $'cd ../b' DEBUG;`],
+  'a value in front, or a word of a move': [`D=cd; alias g="X=1 $D"\ng ../b\n`, `D=d; alias g="c$D"\ng ../b\n`, `alias g='env -C ../b true; cd'\ng ../b\n`, `alias g="$(echo cd)"\ng ../b\n`],
+  'a word that ends in builtin, command or eval': [`alias g='X=1 command '\ng cd ../b\n`, `alias g='command -p'\ng cd ../b\n`, `alias g='builtin --'\ng cd ../b\n`, `alias g="eval 'cd ../b'"\ng\n`],
+  'the signs of a word are left out': [`c"d" ../b;`, `$"cd" ../b;`, `pu\\shd ../b;`, `"c"'d' ../b;`],
+  'a second move, plain or not, behind the first': [`alias g=ls; cd ../b;`, `alias g=ls\nalias h=cd\nh ../b\n`, `alias g=cd; alias g=ls\ng\ncd ../b\n`, `trap 'echo x' ERR; alias g=pushd\ng ../b\n`],
+};
+for (const act of ['an approved merge', 'a closing', 'a push']) test(`${act === 'a push' ? '' : 'red-first (#2366): '}break list, ${act}: a kept or spelled move is seen however the line writes it`, () => {
+  const ran = [];
+  for (const [place, moves] of Object.entries(BREAK)) for (const move of moves) for (const tool of IN_BASH) if (!stopped(tool, `${move} ${ACTS[act]}`)) ran.push(`${place} | ${tool} | ${move}`);
+  assert.deepEqual(ran, []);
 });
 
 // A push behind a move that the merge hold does not follow is stopped by the attribution check beside it. Neither alone stops every one.

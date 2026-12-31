@@ -652,13 +652,14 @@ function readingContext(shell, { settled = '', waits = false, moves = false } = 
 const MOVES_TARGET = /(?:^|[\s;&|({])(?:cd|pushd|chdir|set-location|sl|push-location)\s|\bGH_REPO\s*=/i;
 // Whether a bash command keeps a move for later: under another name (`alias g='X=1 cd'`), or for a signal (`trap 'cd x' DEBUG`).
 // What stands behind it may then run in any folder. The one owner of that question, for merges, closings and pushes.
-const KEPT_MOVE = /(?<![\w-])(?:cd|chdir|pushd|popd)(?![\w-])|\b(?:builtin|command|eval)\s*$/;
-const keptText = text => /^["'\s]*[$`]/.test(text) || KEPT_MOVE.test(withoutSpellingMarks(text)); // a value in front may be any word
+const KEPT_MOVE = /(?<![\w-])(?:cd|chdir|pushd|popd)(?![\w-])|\b(?:builtin|command|eval)(?:\s+-\S*)*\s*$/;
+// A value in the word that names a program there may hold any word.
+const KEPT_VALUE = /(?:^|[;&|(){}!\n]|\b(?:then|do|else|if|elif|while|until|time|builtin|command|eval)\s)["' \t]*(?:\w+=\S*[ \t]+)*[\w"'\\]*[$`]/;
+const keptText = text => KEPT_VALUE.test(text) || KEPT_MOVE.test(withoutSpellingMarks(text));
 function keepsMove([program = '', ...given]) {
-  const name = withoutSpellingMarks(program); if (name !== 'alias' && name !== 'trap') return false;
-  const words = given.filter(word => !word.startsWith('-'));
-  if (name === 'trap') return words.length > 1 && keptText(words[0]);
-  return words.some(word => word.includes('=') && keptText(word.slice(word.indexOf('=') + 1)));
+  const name = withoutSpellingMarks(program);
+  if (name === 'alias') return given.some(word => word.includes('=') && keptText(word.slice(word.indexOf('=') + 1)));
+  return name === 'trap' && given.length > 1 && given.some(keptText);
 }
 const NUMBER_FIELDS = Object.freeze(['pr_number', 'pull_number', 'pullNumber', 'pull_request_number', 'number']);
 const GRAPHQL_OPERATION = /(?:^|__)(?:graphql|graphql_query|execute_graphql)$/i;
@@ -761,10 +762,11 @@ function documentsRun(source, places, shells) {
 // For bash, the text it is given is settled, so nothing in it is a comment, a backtick is no escape, and
 // a span loses the escapes bash takes off.
 function readScript(text, { marked = false, untested = false, powershell = false, interpolation = false, cmd = false, uncertainShell = false, bashMayBePowershell = false, pipedOut = false, settled = '', waits = false, placing = 0, braces = braceBudget(text) } = {}) {
-  const settle = (one, prose) => (settled && !cmd ? settledText(one, { powershell: powershell || (uncertainShell && settled !== 'posix'), tight: settled === 'tight', prose, marked, untested }) : one);
+  const inPowershell = powershell || (uncertainShell && settled !== 'posix');
+  const settle = (one, prose) => (settled && !cmd ? settledText(one, { powershell: inPowershell, tight: settled === 'tight', prose, marked, untested }) : one);
   const others = new Set(interpolation || cmd || placing ? [] : waysOf(text, { marked }));
   if (!interpolation) text = settle(text, false);
-  text = text.replace(/\r\n/g, '\n');
+  text = text.replace(inPowershell ? /\r\n?/g : /\r\n/g, '\n'); // PowerShell ends a line at a lone carriage return too
   // A place's number is one the text itself names nowhere.
   const docs = new Map(); const nested = []; const edits = []; const first = (text.match(PLACE) || []).reduce((most, place) => Math.max(most, Number(/\d{1,12}(?=__)/.exec(place)) + 1), 0);
   const { opened, endless, either, ways = [] } = interpolation || cmd || placing ? { opened: [] } : documentsIn(text, { powershell: powershell || uncertainShell || bashMayBePowershell, unsure: !powershell, marked, untested });

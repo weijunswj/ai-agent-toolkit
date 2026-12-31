@@ -1,6 +1,6 @@
 {
   "decision": "INT-TK421-1866",
-  "why": "Rows of the old way of reading are gone, by the owner's decision.",
+  "why": "Rows of the old way of reading are gone, by the owner's decision. Five are not in the plan by name but of its kind, since they neither start in the folder nor name it: FAULT.folder-check-throws-braces, -cmd-caret, -joined-values, -system-link and -value-in-place.",
   "moved": { "repo/scripts/toolkit-unknown-places.cjs": "repo/scripts/toolkit-plain-reads.cjs" },
   "runs": [
     "MERGE.checkout-left-and-back",
