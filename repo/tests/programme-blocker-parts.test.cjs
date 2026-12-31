@@ -189,6 +189,19 @@ test('red-first (row 49): update refuses a whole-task blocker whose words name a
   refused(2, 'task #12 holds row 1: the audit', /the rows of #2 have no numbers yet/);
 });
 
+test('red-first (row 392): update says which blocker will not end by itself because of its words, and the form that does', () => {
+  const f = fixture();
+  const said = (...list) => f.block(2, ...list).note ?? null;
+  const line = (named, form) => `${named} will not end by itself once met, as nothing says its other words are no wait. If they only explain, write them behind \`note:\`, such as \`${form}: note: ...\`; a second wait is a blocker of its own.`;
+  assert.equal(said('task #12: the audit', 'pr #20: note: the reader', 'waits for the printer'), line('"task #12"', 'task #12'));
+  assert.equal(said('task #12: the audit', 'pr #20 holds row 2: and PR 30', 'task #12 row 5: x'), line('"pr #20 holds row 2", "task #12 row 5"', 'pr #20 holds row 2'), 'only what this write adds');
+  // What ends by itself, what no form could end, and a write with no blocker: nothing to say.
+  assert.deepEqual([said('task #12'), said('task #12 row 5: note: x', 'toolkit 9.9.9'), said('owner #12 after 2026-12-19: picks the colour', 'the printer'), said(), f.update(2, { next_action: 'Controller: go on' }).note ?? null], [null, null, null, null, null]);
+  // A wait alone names no row by its own words, whichever rows the awaited page has; a note that names one is still refused.
+  assert.equal(said('task #12 holds row 2'), null);
+  assert.throws(() => f.block(2, 'task #12: note: the audit rows'), /Write `task #12 row 5: \.\.\.`/);
+});
+
 test('row 49: a page that could not be read writes nothing and says so', () => {
   const f = fixture();
   f.github.intercept(call => (call.method === 'GET' && /issues\/12$/.test(call.path) ? { status: 502, json: {} } : undefined));
