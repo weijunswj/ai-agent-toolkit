@@ -73,6 +73,8 @@ test('row-write adds, ticks, rewords and moves a row, and the same command again
   assert.deepEqual(added.result, { outcome: 'DONE', issue: 30, done_when: { ticked: 1, total: 5 }, other_edits_kept: 0 });
   assert.deepEqual(ticks(bodyOf(fx.github)), [...START, '  A fourth row', '  A fifth row with `code`'], 'new rows go last, so no row id moves');
   assert.equal(fx.run(['row-write', '--issue', '30', '--tick', 'second row', '--tick', 'PR 7 G2 L1']).result.done_when.ticked, 3);
+  // Later than two commands can cross each other: a tick taken back sooner is named when a command runs again (#2366 row 81).
+  fx.github.clock += 10 * 60000;
   assert.equal(fx.run(['row-write', '--issue', '30', '--untick', 'second row']).result.done_when.ticked, 2);
   assert.equal(fx.run(['row-write', '--issue', '30', '--reword', 'second row'], { text: 'The second row holds, said better' }).error, null);
   const moved = fx.run(['row-write', '--issue', '30', '--move', 'fourth row', '--to', '31']);
@@ -225,7 +227,7 @@ test('three writers at once all keep their rows, and one that cannot tell which 
     // The same command again writes nothing more.
     const { PageWriter } = require(path.join(SCRIPTS, 'programme-row-write.cjs')), sent = writes(github).length;
     for (const work of failed) {
-      try { assert.equal(work(new PageWriter({ transport: github, repository, pause: () => {} })).outcome, 'NOOP', `order ${seed}`); } catch (error) { assert.match(error.message, /it is not certain .* back with the edit of .*: "- \[ \] Row from A"\. Take it off again/, `order ${seed}`); again += 1; }
+      try { assert.equal(work(new PageWriter({ transport: github, repository, pause: () => {} })).outcome, 'NOOP', `order ${seed}`); } catch (error) { assert.match(error.message, /it is not certain .* (?:back with the edit of .*: "- \[ \] Row from A"\. Take it off again|gone with the edit of .*"- \[ \] (.*)"\. The page now has "- \[x\] \1" in its place)/, `order ${seed}`); again += 1; }
     }
     assert.equal(writes(github).length, sent, `order ${seed}`);
   }
