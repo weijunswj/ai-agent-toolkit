@@ -28,7 +28,7 @@ test('the same seed prints the same lines, whatever the number of workers, and a
   const files = { now: { [READER]: reader(KINDS[0][1]), [CASES]: forms([...FORMS, 'more X']) } };
   const [one, three, other] = [await compare(files, '--workers', '1'), await compare(files, '--workers', '3'), await compare(files, '--seed', '2')];
   assert.equal(one.said, three.said); assert.notEqual(one.said, other.said);
-  assert.match(one.said, /^made-up: main <base>, seed 1, 7 cases on main, 8 here \(1 new\), and 1 texts without an X, read as they stand\n {2}check \(shell\): 150 texts read, main stops 149, \d+ of them pass here\n/);
+  assert.match(one.said, /^made-up: main <base>, seed 1, 7 cases on main, 8 here \(1 new\), and 1 texts without an X, read as they stand\n {2}check \(shell\): 315 texts read, main stops 314, \d+ of them pass here\n/);
 });
 
 test('a reader that lost nothing passes, and one that became stricter too', async () => {
@@ -66,14 +66,14 @@ const BROKEN = [
   ['main breaks off on a text', { before: { [READER]: 'module.exports = () => { throw new Error("odd"); };' }, now: { [READER]: reader() } }, /the check of main broke off on ".*": odd/],
   ['this checkout breaks off on a text', { now: { [READER]: 'module.exports = () => { throw new Error("odd"); };' } }, /the check of this checkout broke off on ".*": odd/],
   ['an answer that is none', { now: { [READER]: 'module.exports = () => undefined;' } }, /the check of this checkout gave no answer on /],
-  ['a main that stops nothing', { before: { [READER]: reader('true') }, now: { [READER]: reader() } }, /main's check stops none of the 150 texts in shell, so nothing was compared there/],
-  ['a main that stops nothing in one setting', { now: { [TABLE]: table({ settings: ['shell', 'tab'], ask: "text => reader(text.replaceAll('X', 'S')) + 'p'" }) } }, /stops none of the 150 texts in tab, so/],
+  ['a main that stops nothing', { before: { [READER]: reader('true') }, now: { [READER]: reader() } }, /main's check stops none of the \d+ texts in shell, so nothing was compared there/],
+  ['a main that stops nothing in one setting', { now: { [TABLE]: table({ settings: ['shell', 'tab'], ask: "text => reader(text.replaceAll('X', 'S')) + 'p'" }) } }, /stops none of the \d+ texts in tab, so/],
   ['a table that asks this checkout for main too', { now: { [TABLE]: table({ open: "const reader = require('{root}/repo/scripts/reader.cjs'); return text => reader(text.replaceAll('X', 'S'));" }) } }, /main's side of repo\/tests\/decisions\/made-up\.cjs loads .*reader\.cjs, which is not main's/],
   ['a table that takes the checker itself to main', { now: { [TABLE]: table({ asks: ['repo/tests/../scripts/reader.cjs'] }) } }, /may take only files of repo\/tests to main, never repo\/tests\/\.\.\/scripts\/reader\.cjs/],
   ['a file among the tables that is none', { now: { 'repo/tests/decisions/notes.md': 'plain words' } }, /repo\/tests\/decisions\/notes\.md is no table: /],
   ['an answer that changes when asked again', { now: { [READER]: "const seen = new Set(); module.exports = text => (seen.has(text) ? 'r' : seen.add(text) && 'p');" } }, /were not the same when asked again/],
-  ['too few cases for the texts', { before: { [CASES]: forms(['a X']) }, now: { [CASES]: forms(['a X']) } }, /these cases gave only \d+ different texts of the 150/],
-  ['no time left', {}, /time ran out after 0\.00001 minutes with \d+ of 150 texts done for check/, '--minutes', '0.00001'],
+  ['too few cases for the texts', { before: { [CASES]: forms(['a X']) }, now: { [CASES]: forms(['a X']) } }, /these cases gave only \d+ different texts of the \d+/],
+  ['no time left', {}, /time ran out after 0\.00001 minutes with \d+ of \d+ texts done for check/, '--minutes', '0.00001'],
   ['a base that is no commit', {}, /DIFF_BASE nowhere is not a commit/, '--base', 'nowhere'],
   ['no texts asked for', {}, /--texts 0 is no option/, '--texts', '0'],
   ['an unknown option', {}, /--quick yes is no option/, '--quick', 'yes'],

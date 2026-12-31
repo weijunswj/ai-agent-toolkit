@@ -137,6 +137,20 @@ class CaseJoiner {
   }
 }
 
+// What is read for each kind of command: `first`, each case's beginning with a bare X, then `count` joined texts from main's own cases
+// (`known`), drawn as if no case were new, and, where some are `added`, `count` more that join those with all of them.
+class CaseShares {
+  #old = []; #main; #start; #added;
+  constructor({ known, added, first, seed }) {
+    const cases = known.filter(hasX); if (cases.length) { this.#main = new CaseJoiner({ cases, added: [], seed }); this.#old = [...new Set([...known, ...this.#main.plain()])]; }
+    if (added.length) this.#added = new CaseJoiner({ cases: [...added, ...cases], added, seed }); this.#start = [...first, ...this.#old, ...(this.#added?.plain() || [])];
+  }
+  draw(count) {
+    const texts = [...new Set([...this.#start, ...(this.#main?.draw(this.#old.length + count, this.#old) || [])])];
+    return this.#added ? this.#added.draw(texts.length + count, texts) : texts;
+  }
+}
+
 // `text` without the runs of words, single words and pairs of brackets or quotes that `isLost` does not need.
 function shrink(text, isLost) {
   let words = text.match(/\s+|[^\s;|&(){}<>'"]+|[<>]+|./gs); const holds = list => { const shorter = list.join(''); return hasX(shorter) && isWhole(shorter) && isLost(shorter); };
@@ -152,4 +166,4 @@ function shrink(text, isLost) {
   return words.join('').trim();
 }
 
-module.exports = Object.freeze({ askingPart, CaseJoiner, hasX, isWhole, readCases, shrink });
+module.exports = Object.freeze({ askingPart, CaseJoiner, CaseShares, hasX, isWhole, readCases, shrink });

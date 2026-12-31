@@ -24,8 +24,8 @@ const other = (extra = {}) => table({ name: 'other', check: 'second check', file
 // [what is done, main's files, this checkout's, the exit code, what is said, options]
 const ROWS = [
   // A loss that moves between checks.
-  ['a close that only the other check stopped is lost with it', before, { [READER]: stops('S') }, 1, /a close \(shell\): 150 texts read, main stops \d+ \([1-9]\d* of them only by another check than its own\), [1-9]\d* of them pass here\n {2}LOST \d+ with odd \(starts, a close: shell\): \["odd one X"[^\n]*; here it passes the closes and the starts\n/],
-  ['a close that the other check still stops is not lost', { ...before, [READER]: stops('S'), [SECOND]: stops('T') }, { [READER]: BY_CHANCE, [SECOND]: MISSES }, 0, /a close \(shell\): 150 texts read, main stops \d+ \(0 of them[^\n]* 0 of them pass here\nNothing that main stops/],
+  ['a close that only the other check stopped is lost with it', before, { [READER]: stops('S') }, 1, /a close \(shell\): \d+ texts read, main stops \d+ \([1-9]\d* of them only by another check than its own\), [1-9]\d* of them pass here\n {2}LOST \d+ with odd \(starts, a close: shell\): \["odd one X"[^\n]*; here it passes the closes and the starts\n/],
+  ['a close that the other check still stops is not lost', { ...before, [READER]: stops('S'), [SECOND]: stops('T') }, { [READER]: BY_CHANCE, [SECOND]: MISSES }, 0, /a close \(shell\): \d+ texts read, main stops \d+ \(0 of them[^\n]* 0 of them pass here\nNothing that main stops/],
   ['a close that both stopped, and one alone still does', { ...before, [SECOND]: stops('T') }, { [READER]: stops('S'), [SECOND]: `${stops('T')}// changed\n` }, 0, /Nothing that main stops/],
   ['a loss inside one check is shown as before, beside a second check', before, { [READER]: stops('S', ` && !(${LOUD}) || /odd one T/.test(text)`) }, 1, /LOST \d+ with loud \(starts, a start: shell\)/],
   ['a loss in a setting where the other check is asked only here, and still stops it', { ...before, [TABLE]: pair({}, TWO), [SECOND]: stops('T') }, { [READER]: `${BY_CHANCE}// changed\n`, [SECOND]: stops('T', ' && !/odd one T.*#tab/.test(text)') }, 0, /Nothing that main stops/],

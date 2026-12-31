@@ -7,8 +7,9 @@
 // lost one is shortened. The texts are read, never run:
 //   node repo/scripts/toolkit-compare-main.cjs [--base <commit>] [--seed <n>] [--texts <n>] [--workers <n>] [--minutes <n>]
 // Without --base, main is DIFF_BASE, else where HEAD left origin/main. The tables are repo/tests/decisions/*.cjs, main's own read
-// too: each lists its `readers`, one for each check and kind of command, with the check's own `file`. The cases are always read; --texts bounds what is joined beside them. The same seed and number print the same lines. A line
-// is settled by a fix, or by a `meant` entry { texts, where, why } of the table that names the shortened texts and each check and
+// too: each lists its `readers`, one for each check and kind of command, with the check's own `file`. The cases are always read. The number of texts, which
+// --texts bounds, is what is joined beside them: as many from main's cases alone, and as many again with the new ones. The same seed
+// and number print the same lines. A line is settled by a fix, or by a `meant` entry { texts, where, why } of the table that names the shortened texts and each check and
 // setting of main that stopped them. Exit 0: nothing is left open, and both sides were asked main's own questions. 1: a line is open. 2: not
 // compared, with the reason. 3: nothing is left open, but the tables or what they ask with differ from main's, but for their `meant`
 // entries and lists of cases, or a check was not compared. The last line names each of these, and what no table asks.
@@ -18,7 +19,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const { Worker, isMainThread, parentPort, workerData } = require('node:worker_threads');
-const { askingPart, CaseJoiner, hasX, readCases, shrink } = require('./toolkit-compare-texts.cjs');
+const { askingPart, CaseShares, hasX, readCases, shrink } = require('./toolkit-compare-texts.cjs');
 const { diffBase } = require('./toolkit-diff-base.cjs');
 const { removeHeld } = require('./toolkit-held-remove.cjs');
 const { checkoutAt, installedPaths } = require('./toolkit-plugin-checkout.cjs');
@@ -133,13 +134,13 @@ class Comparison {
     for (const one of [rel, ...asks]) fs.cpSync(path.join(this.#root, one), path.join(main, one), { recursive: true });
     const twins = there.flatMap(one => one.readers); const twinOf = reader => twins.find(other => other.name === reader.name); const seed = this.#options['--seed'];
     const known = new Set(there.filter(one => one.readers.some(other => readers.some(reader => reader.name === other.name))).flatMap(one => one.lists).flatMap(({ texts }) => texts)); const own = new Set(lists.flatMap(({ texts }) => texts));
-    const all = [...new Set([...own, ...known])]; const cases = all.filter(hasX); const added = cases.filter(text => !known.has(text)); const joiner = new CaseJoiner({ cases, added, seed });
-    const first = [...new Set([...added, ...all, ...meant.flatMap(({ texts }) => texts)])]; const more = [...new Set([...first, ...joiner.plain()])];
+    const all = [...new Set([...own, ...known])]; const cases = all.filter(hasX); const added = cases.filter(text => !known.has(text));
+    const first = [...new Set([...added, ...all, ...meant.flatMap(({ texts }) => texts)])]; const shares = new CaseShares({ known: [...known], added, first, seed });
     this.#out.write(`${name}: main ${this.base.slice(0, 7)}, seed ${seed}, ${[...known].filter(hasX).length} cases on main, ${[...own].filter(hasX).length} here (${added.length} new), and ${all.length - cases.length} texts without an X, read as they stand\n`);
     const fresh = readers.filter(reader => !twinOf(reader) && this.#isMissing(reader)).map(reader => reader.name); this.uncompared.push(...fresh); const workers = this.#start({ table: rel, roots: { main, head: this.#root }, fresh, compares: true }, scratch);
     const lost = []; for (const kind of new Set(readers.map(reader => reader.kind))) {
       const checks = readers.filter(reader => reader.kind === kind); const [{ texts }] = checks;
-      lost.push(...await this.#kind(kind, checks, fresh, texts === ONLY_CASES ? first : joiner.draw(Math.min(texts, this.#options['--texts']), more), workers));
+      lost.push(...await this.#kind(kind, checks, fresh, texts === ONLY_CASES ? first : shares.draw(Math.min(texts, this.#options['--texts'])), workers));
     }
     this.#differ(main, (await this.#ask(workers, 'loaded', name, workers.map(() => null), 1)).flat());
     this.changed.push(...readers.filter(reader => twinOf(reader) && questionOf(reader) !== questionOf(twinOf(reader))).map(reader => reader.name));
