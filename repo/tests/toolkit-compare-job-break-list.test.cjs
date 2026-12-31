@@ -11,7 +11,7 @@ const { CASES, FORMS, READER, TABLE, compare, forms, pullRequest, reader, table 
 const { main } = require('../scripts/toolkit-compare-job.cjs');
 const { SCOPE } = require('../scripts/toolkit-hook-graph.cjs');
 
-const SECOND = 'repo/scripts/second.cjs'; const WORDS = 'repo/scripts/words.json'; const ASK = 'repo/tests/ask.cjs'; const DEEP = 'repo/tests/deep.cjs'; const OTHER = 'repo/tests/decisions/other.cjs';
+const SECOND = 'repo/scripts/second.cjs'; const WORDS = 'repo/scripts/words.json'; const ASK = 'repo/tests/ask.cjs'; const OTHER = 'repo/tests/decisions/other.cjs';
 const LOUD = '/loud say S/.test(text)'; const HEAD = '## Compare with main\n\n'; const WHY = 'Only a comment changed, so no text is read otherwise.';
 const quick = (extra = {}) => table({ texts: 'cases', ...extra }); const plain = reader(); const same = { [READER]: plain }; // the reader as main has it
 async function job({ before = {}, now = {}, body = '', event = 'pull_request', base = 'HEAD^1', prepare = () => body }) {
@@ -24,7 +24,7 @@ const loose = reader(LOUD); const scope = data_reads => JSON.stringify({ data_re
 // A reader that lets through each word of a JSON file, which it loads, or reads by a name that only the scope file gives.
 const BY_WORDS = "const { pass } = require('./words.json');\nmodule.exports = text => (/\\bS\\b/.test(text) && !pass.some(word => text.includes(word)) ? 'r' : 'p');\n";
 const BY_NAME = BY_WORDS.replace("require('./words.json')", "JSON.parse(require('node:fs').readFileSync(require('node:path').join(__dirname, ['words', 'json'].join('.')), 'utf8'))"); const no = '{"pass":[]}'; const loud = '{"pass":["loud"]}';
-const asks = extra => quick({ ask: "text => reader(text.replaceAll('X', require('../ask.cjs')))", asks: [ASK], ...extra });
+const asks = quick({ ask: "text => reader(text.replaceAll('X', require('../ask.cjs')))", asks: [ASK] });
 const listed = (...rows) => `## Merge train\n\n| Member | Reviewed head | Tier | Review |\n|---|---|---|---|\n${rows.map(([pr, head]) => `| #${pr} | \`${head}\` | RISKY | x |\n`).join('')}`;
 const board = (git, pr, head) => git('merge', '-q', '--no-ff', '-m', `Merge train: board #${pr} at ${head.slice(0, 12)}`, head);
 
@@ -39,7 +39,7 @@ const STILL_RED = [
   ['nothing: a data file that a check loads', { before: { [READER]: BY_WORDS, [WORDS]: no }, now: { [WORDS]: loud } }, 1, /words\.json changed[^]*LOST/],
   ['nothing: a data file that only the scope file names', { before: { [READER]: BY_NAME, [WORDS]: no, [SCOPE]: scope([{ file: WORDS, readers: [READER] }]) }, now: { [WORDS]: loud } }, 1, /words\.json changed[^]*LOST/],
   ['nothing: a file that a loaded file loads', { before: { [READER]: `module.exports = require('./second.cjs');\n`, [SECOND]: "module.exports = require('./third.cjs');\n", 'repo/scripts/third.cjs': plain }, now: { 'repo/scripts/third.cjs': loose } }, 1, /third\.cjs changed[^]*LOST/],
-  ['nothing: a test file that only what is asked loads', { before: { [TABLE]: asks({ asks: [ASK, DEEP] }), [ASK]: "module.exports = require('./deep.cjs');", [DEEP]: "module.exports = 'S';" }, now: { [DEEP]: "module.exports = 'S ';" } }, 1, /deep\.cjs changed[^]*deep\.cjs \(differs from main[^]*NOT ANSWERED/],
+  ['nothing: a script that only what asks the check loads', { before: { [TABLE]: asks, [ASK]: "module.exports = require('../scripts/second.cjs');", [SECOND]: "module.exports = 'S';" }, now: { [SECOND]: "module.exports = 'quiet';" } }, 1, /second\.cjs changed, which the checks load[^]*LOST/],
   ['nothing: the table alone', { now: { [TABLE]: quick({ settings: ['shell', 'tab'], ask: "text => reader(text.replaceAll('X', 'S')).repeat(2)" }) } }, 1, /made-up\.cjs changed, which decides what is asked/],
   // What cannot be followed is compared.
   ['followed: the scope file is broken', { before: { [SCOPE]: '{' }, now: { 'a.md': 'x' } }, 1, /cannot be followed[^]*the same as in main/],
