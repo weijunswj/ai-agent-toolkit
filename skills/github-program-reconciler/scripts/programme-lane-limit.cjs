@@ -10,6 +10,7 @@ const gateStart = require('./programme-gate-start.cjs');
 const ownerStepsReader = require('./programme-owner-steps.cjs');
 const takeoverWork = require('./programme-takeover-work.cjs');
 const { cycleText } = require('./programme-lane-cycles.cjs');
+const { isSha, withRead } = require('./programme-jobs.cjs');
 const { ProgrammeError } = state;
 
 const LANES_NOT_READ = "This computer's controller settings file cannot be used, so whether a lane is free is not known; a landing goes on all the same.";
@@ -28,9 +29,18 @@ function inTime(context, { readClock = Date.now }) {
   } }) });
 }
 
+// The documents (Map: issue -> doc) with their pull requests as `read` (readBoardVerdicts) has them now, or as they are where it gave
+// no open list; nothing is saved. The failure it prevents: a start judged a finished pull request by a pass from before main moved, or before a landing step
+// pushed to it, and took its lane.
+function docsNow(docs, read, binding) {
+  if (!read.open) return docs;
+  const open = new Map(read.open.map(pr => [pr.number, isSha(pr.head_sha) ? { head: pr.head_sha } : {}])), reads = state.openPrReads(binding, { boardVerdicts: read });
+  return new Map([...docs].map(([issue, doc]) => [issue, doc && reads.note(withRead(doc, new Map([...state.jobsOf(doc).open].map(number => [number, open.get(number) ?? { state: 'CLOSED' }]))))]));
+}
+
 // The one picture a lane question is judged on: `docs` (issue -> document) and the facts of any such documents (`at`), as the last pass
 // left them until `now()` reads every open pull request from GitHub, once: at which head it is and what its checks and its landing are
-// at (state.docsNow), and those a returned build is on that no pass has listed (JobHeads cyclesNow; of the task `issue` a start is for,
+// at (docsNow), and those a returned build is on that no pass has listed (JobHeads cyclesNow; of the task `issue` a start is for,
 // every return's). Where that read fails the last pass's answers stand, and `unread` says why.
 class LaneBoard {
   #context; #parent; #tools; #facts; #folders = new Map(); #read = false;
@@ -54,7 +64,7 @@ class LaneBoard {
       if (!error.code) throw error;
       this.unread ??= whyUnread(error.code, error.details?.timed_out);
     }
-    if (read.open) [this.docs, this.#facts] = [state.docsNow(this.docs, read, this.#context.binding), this.#reader(state.boardVerdictsOf({ boardVerdicts: read }))];
+    if (read.open) [this.docs, this.#facts] = [docsNow(this.docs, read, this.#context.binding), this.#reader(state.boardVerdictsOf({ boardVerdicts: read }))];
     return this;
   }
 }
@@ -166,4 +176,4 @@ class LaneLimit {
   }
 }
 
-module.exports = Object.freeze({ LaneLimit });
+module.exports = Object.freeze({ LaneLimit, docsNow });
