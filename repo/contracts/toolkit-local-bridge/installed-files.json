@@ -614,6 +614,7 @@
     "skills/github-program-reconciler/scripts/programme-joined-reads.cjs",
     "skills/github-program-reconciler/scripts/programme-landed-gates.cjs",
     "skills/github-program-reconciler/scripts/programme-lane-cycles.cjs",
+    "skills/github-program-reconciler/scripts/programme-lane-limit.cjs",
     "skills/github-program-reconciler/scripts/programme-lock.cjs",
     "skills/github-program-reconciler/scripts/programme-moved-rows.cjs",
     "skills/github-program-reconciler/scripts/programme-number.cjs",

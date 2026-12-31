@@ -54,8 +54,8 @@ class LoneLanding {
 
   // `facts` (tests, or the merge hold's bounded reader) is a function from the repository's name to the
   // finder's GitHub facts; without it they are read through gh. `deadline` is a hook call's end (performance.now()).
-  // `lane(pull requests)` is programme.cjs landingLane for this folder.
-  constructor({ cwd, registryOptions = {}, facts = null, deadline, lane = prs => require('../../skills/github-program-reconciler/scripts/programme.cjs').landingLane(cwd, prs) }) {
+  // `lane(pull requests)` says whether their landing may take a step that needs a lane; only `bump` asks it, so only it needs one.
+  constructor({ cwd, registryOptions = {}, facts = null, deadline, lane }) {
     this.#cwd = cwd;
     this.#lane = lane;
     this.#registryOptions = registryOptions;

@@ -3317,7 +3317,6 @@ const canStart = row => row.ready;
 // A row a free lane takes (INT-TK1808-9): a landing (one for all that land together), the next step of a task nobody is at work on, or another
 // slice of one. A task nobody has placed (no number) is never picked.
 const lanePick = row => row.number !== null && !row.aboard && (Boolean(row.landing) || row.more || row.ready);
-const lanePicked = row => ({ issue: row.outcome.issue, landing: row.landing, more: row.more });
 
 // The pull request cycles that hold a lane now, the open ones that hold none, and the lanes on each task: one count, which the
 // lane cap, `show --queue`, the turn end and the board all read (programme-lane-cycles.cjs).
@@ -3410,7 +3409,7 @@ function queuedOutcomes(parent, children) {
 function explainQueue(parent, children, facts, { lanesFree = Infinity } = {}) {
   const { rows: picks, cycles } = pickOrder(parent, children, facts);
   return {
-    ...queueNumbers.nextLane(picks.filter(lanePick).map(lanePicked), { lanesFree }),
+    ...queueNumbers.nextLane(picks.filter(lanePick).map(row => ({ issue: row.outcome.issue, landing: row.landing, more: row.more })), { lanesFree }),
     chores: picks.filter(row => row.chore).map(({ outcome, chore }) => ({ issue: outcome.issue, ...chore })),
     rows: picks.map(row => {
       const { outcome, number, band, waits, chore, working, more } = row;

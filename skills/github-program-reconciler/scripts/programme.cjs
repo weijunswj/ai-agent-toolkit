@@ -142,7 +142,6 @@ const takeoverRun = require('./programme-takeover.cjs');
 const takeoverWork = require('./programme-takeover-work.cjs');
 const takeoverSteps = require('./programme-takeover-steps.cjs');
 const programmeNumber = require('./programme-number.cjs');
-const { cycleText } = require('./programme-lane-cycles.cjs');
 const { OwedTests, withoutOwed } = require('./programme-owed-tests.cjs');
 const queueNumbers = require('./programme-queue-numbers.cjs');
 const { takeLock, lockState, lockMinutes, LOCK_STALE_MS, LOCK_ABANDONED_MS } = require('./programme-lock.cjs');
@@ -575,7 +574,7 @@ function requireGateWriter(context, parentDoc, child, outcome) {
 }
 
 // The one start check for a gate: a takeover's open steps with the agent UATs not started (said together where both hold it),
-// the lane cap (laneCapRefusal), the queue order and the ready pull requests, in that order (programme-gate-start.cjs). Nothing is written here. `next` turns the
+// the lane cap (programme-lane-limit.cjs), the queue order and the ready pull requests, in that order (programme-gate-start.cjs). Nothing is written here. `next` turns the
 // task's document into the one the start would write; `replaces` marks a same-role successor of its gate still at work (ASSIGNED or ACTIVE);
 // `goesFirst` says whether the start may go before a takeover's steps. It returns the start's answer to the queue (refuseOutOfOrder), or null.
 function refuseStart(context, parentDoc, { issue, role, assignment, forPr = null, successor = false, replaces = false, queueSkip = null, queueFull = null, queueNoChat = null, again, next, goesFirst = () => false }, deps) {
@@ -589,8 +588,8 @@ function refuseStart(context, parentDoc, { issue, role, assignment, forPr = null
   if (uat) throw uat;
   const fixRoundOf = task => gateStart.fixRoundText({ role, forPr, assignment, again, jobs: task });
   // One picture of every task for the whole check, read once: the lane cap, the queue and the ready pull requests judge the same board.
-  const board = new LaneBoard(context, parentDoc, deps), first = newWork && !replaces;
-  const noted = laneCapRefusal(context, parentDoc, { issue, role, assignment, lands: role === 'G2' || forPr !== null, keeps: first && !queueSkip, next, fixRoundOf, board }, deps);
+  const board = laneLimit.board(context, parentDoc, deps), first = newWork && !replaces;
+  const noted = laneLimit.refuseStart(context, parentDoc, { issue, role, assignment, lands: role === 'G2' || forPr !== null, keeps: first && !queueSkip, next, fixRoundOf, board }, deps);
   const skipped = gateStart.refuseOutOfOrder({ issue, role, newWork: first, queueSkip, queueFull, queueNoChat, again, fixRound: fixRoundOf(jobs) }, () => queueAheadRead(parentDoc, issue, board, deps));
   gateStart.refuseNewBuild({ role, forPr, successor, again }, {
     fixRoundPr: number => newBuildReader(context, deps).fixRoundPr({ issue, doc: board.docs.get(issue), number }),
@@ -599,104 +598,11 @@ function refuseStart(context, parentDoc, { issue, role, assignment, forPr = null
   return { skipped, ...(noted ? { said: { lane_note: noted } } : {}) };
 }
 
-// The board a lane question is judged on, read once: `docs` (issue -> document) and the facts of any such documents (`at`). `fresh()`
-// also reads the open pull requests from GitHub (state.docsNow), for a question a lane hangs on, where a task has a finished one: only
-// that read tells what is left of its landing. Where it fails the last pass's answers stand, and `unread` is its code.
-class LaneBoard {
-  #context; #parent; #deps; #facts; #folders = new Map(); #read = false;
-  constructor(context, parentDoc, deps) {
-    [this.#context, this.#parent, this.#deps] = [context, parentDoc, deps];
-    this.docs = snapshotChildren(context, parentDoc);
-    this.unread = null;
-    this.#facts = this.#reader();
-  }
-  #reader(read = {}) { return new state.BoardFactsReader({ store: this.#context.store, now: nowText(this.#deps), folders: this.#folders, ...read }); }
-  at(docs = this.docs) { return this.#facts.facts(this.#parent, docs); }
-  fresh() {
-    const facts = this.at();
-    if (this.#read || ![...this.docs.values()].some(doc => doc && state.landing(doc, facts).length)) return this;
-    this.#read = true;
-    const read = boardVerdicts(this.#context, this.#deps);
-    if (read.open) [this.docs, this.#facts] = [state.docsNow(this.docs, read, this.#context.binding), this.#reader({ verdicts: read.verdicts })];
-    else this.unread = read.unread ?? 'ACCOUNT_UNREAD';
-    return this;
-  }
-}
-// The open pull requests and their G2 verdicts read live, as the sweep's board reads them.
-const boardVerdicts = (context, deps) => state.readBoardVerdicts({ reader: new state.ProgrammeGraphReader({ transport: context.transport, repository: context.repository, judges: ownerStepsReader.landingJudges(context) }), binding: context.binding, now: nowText(deps) });
-
-// The lane cap's layer of the start check (owner, 21 Dec 2026, INT-TK1808-9, -10; #1808 row 180): a start that would
-// add a cycle that moves (state.liveCycles) past this computer's lane cap is refused, naming the cycles. A review, fix
-// round or successor of a cycle that holds its lane adds none, so it passes at a full cap; any
-// other on a pull request that stopped and waits needs a free lane (gateStart.noLaneText), the next step of a landing too. A repeated order adds none.
-// New work (`keeps`) also leaves a lane for each landing that can go on and has none (INT-TK1808-34); an order the owner recorded passes that, never the cap.
-// Nothing running is stopped: over a lowered cap, every running cycle goes on and only new ones wait.
-// With no settings file here, a landing's step (`lands`) and new work start as the cap alone says. Where that file or the open pull
-// requests cannot be read a landing goes on and what was not read is returned, since this order guards nothing.
-function laneCapRefusal(context, parentDoc, { issue, role, assignment, lands, keeps, next, fixRoundOf, board }, deps) {
-  const { live, cloud, kept: ruled } = laneCapOf(context);
-  const count = docs => { const facts = board.at(docs); return { board: facts, cycles: state.liveCycles(parentDoc, docs, facts) }; };
-  const step = () => (lands ? gateStart.landingStep({ docs: board.docs, issue, assignment, next, count, landing: state.landing }) : null);
-  if ((live === null || !ruled) && step() !== null) return live === null ? LANES_NOT_READ : null;
-  if (live === null) throw new ProgrammeError('LANE_CAP', `${role} not assigned: this computer's controller settings file cannot be used, so how many pull request cycles may run at once is not known. See what is wrong with toolkit-controller-settings.cjs show --here, and fix or remove the file on the owner's word. Nothing was written.`);
-  const full = gateStart.pastLaneCap({ docs: board.docs, issue, next, live, count, fresh: () => board.fresh().docs, liveDocs: (docs, cycles) => jobHeads(context).cyclesNow(docs, cycles, issue),
-    keeps: (docs, facts) => (keeps && ruled ? state.laneClaims(parentDoc, docs, facts).filter(row => row.landing) : []) });
-  const stale = board.unread && pullsUnread(board.unread);
-  const own = full && step();
-  if (!full || (stale && own !== null)) return stale;
-  const { docs, board: facts, cycles, then, kept } = full, unread = `${full.unread}${stale ? ` ${stale}` : ''}`;
-  if (then.length <= live) {
-    const briefOf = (task, number) => state.landing(docs.get(task), facts).find(({ pr, aboard }) => [pr, aboard].includes(number))?.brief;
-    throw new ProgrammeError('LANE_CAP', `${role} not assigned: ${cycles.length} of ${live} lanes ${cycles.length === 1 ? 'is' : 'are'} in use${cycles.length ? ` (${cycles.map(cycleText).join(', ')})` : ''}, and what is free is kept for finished work, which lands before new work starts: ${gateStart.keptText(kept, briefOf)}. Give it its next step first: ${findCommand()} says how it lands, and one that clashes with main or failed its checks takes a fix round (--for-pr <n>). One that waits only for the owner's OK keeps no lane. Only an order the owner recorded goes before it (--queue-skip <record>).${unread} Nothing was written.`);
-  }
-  const claims = state.laneClaims(parentDoc, docs, facts);
-  const where = cloud ? ` (no controller settings are kept where this runs, as in the cloud sweep, so it uses Toolkit's default of ${live})` : '';
-  throw new ProgrammeError('LANE_CAP', `${role} not assigned: the lane cap${where} comes first, and every lane is in use (${cycles.length} of ${live}${cycles.length ? `: ${cycles.map(cycleText).join(', ')}` : ''}). A lane is held only by work that moves, whichever task it is on: a plan, build, fix round or review at work, checks that run, or a landing under way; a pull request that waits holds none${gateStart.noLaneText({ role, then: full.then, idle: state.waitingCycles(parentDoc, docs, facts) })}${gateStart.unreadText(cycles, () => require('../../../repo/scripts/toolkit-user-state.cjs').programmeCommand('refresh'))}${takeoverWork.unseenNote(context, docs, { deps, now: nowText(deps) })} Nothing running is stopped: wait for one of them to end or stop, or the owner raises the cap (toolkit governance, Live lanes).${gateStart.nextLaneText(claims, [own])}${fixRoundOf(state.jobsOf(gateStart.startedDoc(next, docs.get(issue))))}${unread} Nothing was written.`);
-}
-
 // For gateStart.refuseOutOfOrder: the tasks ahead of `issue` (state.tasksAhead), its queue number, what is at work on each task and the day.
 function queueAheadRead(parentDoc, issue, board, deps) {
   const { docs } = board;
   return { ahead: state.tasksAhead(parentDoc, docs, board.at(), issue), own: queueNumbers.numberOf(parentDoc, issue),
     work: new Map([...docs].map(([number, doc]) => [number, state.jobsOf(doc).atWork()])), today: nowText(deps).slice(0, 10) };
-}
-
-const pullsUnread = code => `Whether a finished pull request changed since the last pass could not be read (${code}), so what that pass read of it stands.`;
-const LANES_NOT_READ = "This computer's controller settings file cannot be used, so whether a lane is free is not known; a landing goes on all the same.";
-
-// Whether the landing of the pull requests `prs` may take a step that has its checks run again (a version, a merge train built,
-// joined or caught up), for the repository at `root`: null when it may, { note } when that could not be read, or { refuse } at a full
-// cap where the landing holds no lane. It keeps an order and guards nothing, so in doubt the landing goes on; a merge never asks.
-function landingLane(root, prs, deps = {}) {
-  try {
-    const context = openContext({ command: 'show', 'repo-root': root }, deps), { live, kept } = laneCapOf(context);
-    if (live === null) return { note: LANES_NOT_READ };
-    if (!kept) return null;
-    const parentDoc = readParent(context), board = new LaneBoard(context, parentDoc, deps).fresh();
-    const count = docs => state.liveCycles(parentDoc, docs, board.at(docs));
-    const note = board.unread && { note: pullsUnread(board.unread) };
-    const free = docs => count(docs).length < live || state.landingHolds(parentDoc, docs, board.at(docs), prs);
-    if (note || free(board.docs)) return note || null;
-    const docs = jobHeads(context).cyclesNow(board.docs, count(board.docs), null);
-    if (free(docs)) return null;
-    const cycles = count(docs), named = `PR ${prs.map(number => `#${number}`).join(', ')}`;
-    return { refuse: `every lane is in use (${cycles.length} of ${live}: ${cycles.map(cycleText).join(', ')}), and the landing of ${named} holds none, so this step, which has its checks run again, waits for one.${gateStart.nextLaneText(state.laneClaims(parentDoc, docs, board.at(docs)), prs)} Nothing running is stopped, and a merge that is approved needs no lane. Run this again when one ends. Nothing was changed.` };
-  } catch (error) {
-    if (!error.code) throw error;
-    if (error.code === 'GITHUB_GOVERNANCE_OFF' && ['DISABLED', 'UNDECIDED'].includes(error.details?.governance)) return null;
-    return { note: `Whether a lane is free could not be read (${error.code}), so this landing went on without it.` };
-  }
-}
-
-// The lane cap a start is held to (toolkit-controller-settings.cjs liveLanes): { live, cloud, kept }, `live` the owner's count
-// from 1 to 9, or null for a settings file that cannot be used, which holds the start with that reason. Where there is
-// no place for settings (the cloud sweep running holder orders, a repository Toolkit cannot identify) the owner set no
-// number here, so the start uses Toolkit's default (`cloud` true) and the refusal says so (#1808 row 30). `kept`: a settings file is kept here.
-function laneCapOf(context) {
-  const settings = require('../../../repo/scripts/toolkit-controller-settings.cjs');
-  if (!context.settingsHome) return { live: settings.defaultSettings().live_lanes, cloud: true, kept: false };
-  const { repositoryId, registryOptions } = context.settingsHome;
-  return { live: settings.liveLanes({ ...context.settingsHome, repository: context.repository }), cloud: false, kept: fs.existsSync(settings.localFile(repositoryId, registryOptions)) };
 }
 
 // The merge train's find as this computer runs it, by the installed copy's absolute path.
@@ -716,6 +622,9 @@ function readyRead(context, parentDoc, deps, children = snapshotChildren(context
 
 // Every child of the parent as one store snapshot holds them.
 const snapshotChildren = (context, parentDoc, snapshot = context.store.readSnapshot()) => new Map(parentDoc.outcomes.map(outcome => [outcome.issue, context.store.snapshotDoc(snapshot, 'child', outcome.issue).doc]));
+
+// The lane limit of this computer, for a start, a landing's step and what the turn end keeps.
+const laneLimit = new (require('./programme-lane-limit.cjs').LaneLimit)({ openContext, readParent, snapshotChildren, jobHeads, nowText: deps => nowText(deps), findCommand });
 
 // The ready pull requests of the repository at `root` and what each holds, read only: landing-route.cjs readyReport of
 // readyRead, with the repository it is for. Throws GITHUB_GOVERNANCE_OFF where governance is off (nothing is held
@@ -772,10 +681,10 @@ function parentOf(issue) {
 // chore, and the result says so (`verdicts_unread`). `queue` and `lanes` are programme-number.cjs queueLanes'.
 function queueOf(context, deps = {}) {
   const parentDoc = readParent(context);
-  const read = boardVerdicts(context, deps), children = state.docsNow(snapshotChildren(context, parentDoc), read, context.binding);
+  const read = laneLimit.verdicts(context, deps), children = state.docsNow(snapshotChildren(context, parentDoc), read, context.binding);
   const facts = new state.BoardFactsReader({ store: context.store, now: nowText(deps), verdicts: read.verdicts, owedMerged: owedTestsOf(context, parentDoc, children) }).facts(parentDoc, children);
   const unseen = takeoverWork.unseenNote(context, children, { deps, now: nowText(deps) }).trim();
-  return { repository: context.repository, parent_issue: parentDoc.parent_issue, revision: parentDoc.revision, ...programmeNumber.queueLanes(parentDoc, children, facts, { ...laneCapOf(context), unseen }),
+  return { repository: context.repository, parent_issue: parentDoc.parent_issue, revision: parentDoc.revision, ...programmeNumber.queueLanes(parentDoc, children, facts, { ...laneLimit.capOf(context), unseen }),
     ...(read.unread ? { verdicts_unread: read.unread } : {}) };
 }
 
@@ -987,19 +896,12 @@ function cacheOwnerStep(context, parentDoc, issue, result, deps = {}) {
   if (cached?.builders) attentionCache.patchBuilders(context.repository, issue, hashedBuilders(parentDoc, docs), deps);
   // Its prerequisite waits too, so a blocker the controller removed or rewrote is not read as cleared.
   if (cached?.waits) attentionCache.patchWaits(context.repository, issue, state.prerequisiteWaits(parentDoc, docs, { now: nowText(deps), limit: attentionCache.WAIT_ON_LIMIT }), deps);
-  cacheLanes(context, Number(issue), result.doc, deps, { wants: laneWants(parentDoc, Number(issue), result.doc, deps), blocked: state.blockedTask(parentDoc, Number(issue), result.doc, number => context.store.read('child', number).doc), finished: state.TERMINAL_LIFECYCLES.includes(result.doc.lifecycle) });
+  cacheLanes(context, Number(issue), result.doc, deps, { wants: laneLimit.wants(parentDoc, Number(issue), result.doc, deps), blocked: state.blockedTask(parentDoc, Number(issue), result.doc, number => context.store.read('child', number).doc), finished: state.TERMINAL_LIFECYCLES.includes(result.doc.lifecycle) });
   if (!cached?.owner_steps) return;
   const steps = ownerStepsReader.ownerSteps({ parent: parentDoc, docs, owed: owedTestsOf(context, parentDoc, docs), ...stepReaders(context, deps) });
   attentionCache.patchOwnerSteps(context.repository, issue, steps, deps);
 }
 
-// What task `issue` still wants a lane for (state.laneClaims), by its own document alone: { more } another slice beside its work and
-// { prs } its finished pull requests. When its chats last wrote changes nothing of that, so no journal is read.
-const laneWants = (parentDoc, issue, doc, deps) => {
-  const own = { ...parentDoc, outcomes: parentDoc.outcomes.filter(outcome => outcome.issue === issue) }, docs = new Map([[issue, doc]]);
-  const rows = state.laneClaims(own, docs, state.boardFacts(own, docs, { now: nowText(deps), journals: new Map([[issue, new Map([...state.jobsOf(doc).liveAssignments()].map(id => [id, null]))]]) }));
-  return { more: rows.some(row => row.more), prs: rows.flatMap(row => row.landing?.prs ?? []).map(({ pr }) => pr) };
-};
 // Its build, pick and chats at work, so a gate given this turn is no pick for itself and no list asks to close a chat bound again.
 const workingChats = (...read) => state.workingChats(...read).map(({ session, frees }) => ({ session: attentionCache.gateSessionHash(session), frees }));
 const cacheLanes = (context, issue, doc, deps, part = {}) => attentionCache.patchLanes(context.repository, issue, { builds: state.buildTasks(new Map([[issue, doc]])), started: state.jobsOf(doc).live().length > 0, working: workingChats(doc), ...part }, deps);
@@ -2616,4 +2518,4 @@ if (require.main === module) {
   }
 }
 
-module.exports = Object.freeze({ queueOf, readyOf, landingLane, ownerDoneWhenBackfill, ownerParentHolder, ownerSettings, cloudLayoutFindings, parseArgs, traceArgs, passBudgetMs, sweepRequestCap, toolkitVersion, takeLock, lockState, defaultLockFile, againFile, LOCK_STALE_MS, LOCK_ABANDONED_MS, MAX_PASSES, openContext, commands, localCommands, formatReport, main, MergedSweepBindingReader });
+module.exports = Object.freeze({ queueOf, readyOf, landingLane: (...args) => laneLimit.landing(...args), ownerDoneWhenBackfill, ownerParentHolder, ownerSettings, cloudLayoutFindings, parseArgs, traceArgs, passBudgetMs, sweepRequestCap, toolkitVersion, takeLock, lockState, defaultLockFile, againFile, LOCK_STALE_MS, LOCK_ABANDONED_MS, MAX_PASSES, openContext, commands, localCommands, formatReport, main, MergedSweepBindingReader });
