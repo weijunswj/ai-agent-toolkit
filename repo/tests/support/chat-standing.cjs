@@ -143,6 +143,7 @@ function judged(t, { again = returned('g1-1-r2'), says = `Toolkit-G2: FAIL ${REA
 
 // The controller put the review of `judged` on record 40 minutes ago, and a verdict posted on the pull request `ago`.
 const recordReview = (fx, ago = 40, id = 'g2-1-pr21-1') => fx.shell(`node programme.cjs return --issue 1 --assignment ${id} --session ctl --controller`, { hoursAgo: ago / 60 });
-const post = (fx, verdict, ago, head = READY_HEAD) => fx.github.addComment(21, { body: `Toolkit-G2: ${verdict} ${head} tier=RISKY\nRoute: host-verified opus-5.6/xhigh pin=owner-claude/REVIEWER\nLows: 0\nMediums: 1`, createdAt: iso(NOW - ago * MINUTE) });
+const { model: REVIEW_MODEL, effort: REVIEW_EFFORT } = require('../../scripts/toolkit-gate-route.cjs').loadRegistry().profiles['owner-claude'].routes.REVIEWER;
+const post = (fx, verdict, ago, head = READY_HEAD) => fx.github.addComment(21, { body: `Toolkit-G2: ${verdict} ${head} tier=RISKY\nRoute: host-verified ${REVIEW_MODEL}/${REVIEW_EFFORT} pin=owner-claude/REVIEWER\nLows: 0\nMediums: 1`, createdAt: iso(NOW - ago * MINUTE) });
 
 module.exports = { AT, DONE, FILLER, HANDED, LOOK, MINUTE, ORDER, OTHER, PEER, PLAIN, QUESTION, READY, READY_HEAD, TESTS, UNREAD, WATCH, assertSays, bindTo, chat, inOrder, joined, judged, long, midTurn, ownFolder, plain, post, queue, recordReview, returned, rewrite, said, sentBy, stillClock, turn, waiterOf };
