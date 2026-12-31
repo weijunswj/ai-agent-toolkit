@@ -101,27 +101,25 @@ function saysReady(text, gate) {
 // (TO_COME; one that opens on the checks speaks of them) or that it is a draft makes it none; "as expected" and "out of draft" say
 // the opposite. So does a return quoted from another chat, told by `>`, by the id of another gate, or by the line just above it, a
 // sentence that ends in a colon ("The other builder closed so:"; a label of one or two words, as "toolkit-return:", is none), unless
-// it plainly leads in the builder's own ("Here is my return:", ownLead; #1808 row 453). Of 121 real ones by 31 Dec 2026 none had such a note or id, and one
+// it plainly leads in the builder's own ("Here is my return:", OWN; #1808 row 453). Of 121 real ones by 31 Dec 2026 none had such a note or id, and one
 // such a line. Null for any other text, and where a verdict line asks for none or waits, or a status line says anything but
 // ready (saysReady): a note that work goes on is no return. A verdict in other words ("G2 delta", "READY_TO_LAND") is kept as it is, and two different commits give no `at_head`: like a
 // block that says so, that return is a result to read and never ready for review.
 const LABELLED = /^[ \t]*(?:- )?(return_id|verdict_requested|verdict|status|at_head|head):(.*)$/i;
 const ASKS_NONE = /^(?:$|(?:none|no|n\/a|-)(?![\w-]))/i;
-const TO_COME = /^(?![\s,;(-]*(?:the )?(?:CI|checks?|tests?)\b).*\b(?:not|yet|to come|to follow|follows?|coming|will|wait(?:s|ing)?|pending|once|when|until|later|soon|still|planned|example|expected|if|unless|provided|assuming)\b/i;
+const TO_COME = /^(?![\s,;(-]*(?:the )?(?:CI|checks?|tests?)\b).*\b(?:not|yet|to come|to follow|follows?|coming|will|wait(?:s|ing)?|pending|once|when|until|later|soon|tomorrow|tonight|still|planned|example|expected|if|unless|provided|assuming)\b/i;
 const DRAFT = /\bdraft\b/i;
-const NO_NOTE = /\b(?:as|than) (?:expected|planned|agreed)\b|\b(?:not|no longer|out of)(?: an?| the| in)? draft\b/gi;
+const NO_NOTE = /\b(?:as|than) (?:expected|planned|agreed)\b(?=\s*(?:[,.;:)]|$))|\b(?:not|no longer|out of)(?: an?| the| in)? draft\b/gi;
 const comes = words => (said => TO_COME.test(said) || DRAFT.test(said))(words.replace(NO_NOTE, ''));
 const OTHER_GATE = /^g[02]-/i;
 const QUOTES = /^\S+(?:[ \t]+\S+){2,}:$/;
-const OWN = /^(?:here(?: is|'s)|below is|this is|(?:and |so )*(?:the |my |our )?(?:final |plain )?(?:return|hand-?over)\b)/i;
-const OF_ANOTHER = /\b(?:not|other|another|its|their|his|her|your|from|of (?:the |a )?(?:build|chat|review)\w*|builder|reviewer|chat|sibling|quot\w*|copied|sa(?:id|ys)|wr\w+|closed|sent|gave|given|got|old|older|earlier|previous|last|first|example|template|form\w*|shape|would|will|should|could|can|once|when|after|until|later|yet|draft|if|expect\w*|g[0-2]-\S*)\b|#\d|\w's\b/i;
-const ownLead = line => OWN.test(line) && /\b(?:return|hand-?over)\b/i.test(line) && !OF_ANOTHER.test(line.replace(/^here's\b|\bthis (?:build|round)'s\b|\bfor (?:the |its )?(?:reviewer|review|controller)\b/gi, ''));
+const OWN = /^(?:(?:here(?: is|'s)|below is|this is) )?(?:(?:and|so) )*(?:(?:the|my|our|this (?:build|round)'s) )?(?:(?:final|plain) )*(?:return|hand-?over)(?: block)?(?: for (?:(?:the|this|its) )?(?:reviewer|review|controller|round|build))*:$/i;
 function plainReturn(text) {
   const found = { return_id: [], head: [], verdict: [], status: [] };
   let above = '', quoted = false;
   for (const line of String(text || '').split(/\r?\n/).map(row => row.replace(/^[ \t]*```.*|[*`]/g, ''))) {
     const [, label, value] = LABELLED.exec(line) || [];
-    if (label?.toLowerCase() === 'return_id') quoted = QUOTES.test(above) && !ownLead(above);
+    if (label?.toLowerCase() === 'return_id') quoted = QUOTES.test(above) && !OWN.test(above);
     if (label) found[{ at_head: 'head', verdict_requested: 'verdict' }[label.toLowerCase()] ?? label.toLowerCase()].push(value.trim());
     else if (line.trim() && !/^[ \t]*(?:- )?[\w-]+:[ \t]*\S/.test(line)) above = line.trim();
   }
@@ -207,8 +205,8 @@ function whereStands(read, launch, { self = null, orders = [], nowMs = Infinity 
   const handed = turn !== null && hands(turn);
   // An order from before the rows read may have been read before them too.
   const left = [...orders.filter(order => order.at >= read.from && !read.heard.some(item => isOf(item, order))).map(({ at: sent, order }) => ({ at: sent, order, by: null })),
-    // This chat's own messages are known by its own log, and its words name them where the app names only a pipe.
-    ...read.queued.filter(item => item.by !== self && !orders.some(order => item.text.includes(order.text)))].sort((one, other) => one.at - other.at);
+    // This chat's own messages are known by its own log, and by their words where the app names only a pipe.
+    ...read.queued.filter(item => item.by !== self && (/^local_/.test(item.by) || !orders.some(order => item.text.includes(order.text))))].sort((one, other) => one.at - other.at);
   const waits = handed && left.some(order => nowMs - Math.max(order.at, turn.lastAt) < (order.order && order.at > turn.lastAt ? UNREAD_MS.JOB : UNREAD_MS.OTHER));
   const taken = Math.max(-Infinity, ...read.heard.filter(item => item.job).map(item => item.at));
   const last = read.turns.findLastIndex(hands);
@@ -270,6 +268,7 @@ const commitsIn = text => [...String(text ?? '').matchAll(/\b[0-9a-f]{7,40}\b/g)
 // The states of a pull request whose work is over.
 const OVER = new Set(['MERGED', 'CLOSED']);
 const NEXT_GATE = Object.freeze({ G1: { next: 'G2', asks: ['READY_FOR_G2', 'ACCEPT'] }, G0: { next: 'G1', asks: ['PLAN_READY', 'ACCEPT'] } });
+const wordsOf = command => command.split(/\s+/).map(word => word.replace(/^(?:--assignment=)?['"]?|['"]$/g, ''));
 function readyLine(given) {
   const { entry, launch, turns, stands, transcript, own, cover, gates, landing = null } = given;
   const gate = NEXT_GATE[launch.gate];
@@ -286,7 +285,7 @@ function readyLine(given) {
   const ours = gates.ours(launch);
   // A `return --consume <id>` record naming exactly this return (never a longer id that starts with it).
   const consumes = command => {
-    const words = command.split(/\s+/).map(word => word.replace(/^['"]|['"]$/g, ''));
+    const words = wordsOf(command);
     return words.includes('return') && words.some((word, index) => word === `--consume=${block.return_id}` || (word === '--consume' && words[index + 1] === block.return_id));
   };
   const consumed = transcript.records.some(record => record.at > since && consumes(record.command));
@@ -316,9 +315,9 @@ function readyLine(given) {
     const tell = () => ({ text: `${number === null ? `#${task}` : `PR #${number} (#${task})`} was handed over at ${block.at_head.slice(0, 7)} while its review ${review.title || '(no title)'} (session_id ${review.session}) is at work, and that review was not given this head` });
     return { key: `newhead:${number}:${block.at_head}:${review.session}`, section: 'newhead', daily: false, ...tell(), covers: number === null ? [] : [`${number}:${block.at_head}`], prs: number === null ? [] : [number], tell, builder: entry.session, since };
   });
-  const recorded = ({ review, at }) => review !== null && transcript.records.some(record => record.at > at && record.command.includes(assignmentId(review.assignment)));
+  const recorded = ({ review, at }) => review !== null && transcript.records.some(record => record.at > at && wordsOf(record.command).includes(assignmentId(review.assignment)));
   news.push(...[...judged].filter(([, found]) => !recorded(found)).map(([number, { review, verdict, at }]) => ({ key: `judged:${number}:${block.at_head}:${verdict}`, section: 'result', session: review?.session ?? entry.session, reportedAt: at,
-    text: `${number === null ? `#${task}` : `PR #${number} (#${task})`} at ${block.at_head.slice(0, 7)} has its verdict, ${verdict}, from ${review === null ? 'a review this chat did not start' : `its review ${review.title || '(no title)'} (session_id ${review.session})`}: read that verdict and record it; this commit needs no other review` })));
+    text: `${number === null ? `#${task}` : `PR #${number} (#${task})`} at ${block.at_head.slice(0, 7)} has its verdict, ${verdict}, from ${review === null ? 'a review this chat did not start' : `its review ${review.title || '(no title)'} (session_id ${review.session})`}: read that verdict and record it before any other review of this commit` })));
   const again = !landing && launch.gate === 'G1' && prs.length ? { again: read => readyLine({ ...given, landing: read }) } : {};
   if (!rest.length) return { items: news, settles: [], ...again };
   const line = lineFor(rest[0] === null ? prs : rest);
