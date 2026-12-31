@@ -13,10 +13,11 @@ const owed = require('../scripts/toolkit-owed-landing-items.cjs');
 const { LaneWorld, head, since, VERSION, BUMP, CODE } = require('./support/lane-world.cjs');
 const { A, B, C, PR, stamped, verdictOf, on, later, queue, status, says, lanes, pass, byController, unread, finished, landing, RED, train, delta, readyOf, handedOver, report, twelve } = require('./support/landing-world.cjs');
 
+const byOwner = w => { delete w.binding.task_prs; };
 const next = w => w.start(B, 'G0', 'g0-next', { queue: [] }).error;
 
 // Row 398: whether only the owner's OK is left, asked of every finished pull request.
-for (const [who, setup] of [['the owner merges here', () => {}], ['the controller merges, and this one asks the owner', byController]]) {
+for (const [who, setup] of [['the owner merges here', byOwner], ['the controller merges, and this one asks the owner', byController]]) {
   for (const [what, brings] of [['brings its own version number', [VERSION, 'src/a.cjs']], ['was reviewed before its landing\'s push, and the review still stands', ['src/a.cjs']]]) {
     test(`${who}: one that ${what} and waits only for the owner holds no lane (#1808 row 398)`, () => {
       const w = new LaneWorld({ tasks: [A, B, C] });
@@ -125,6 +126,7 @@ for (const [what, asks] of [['only waits for the owner', true], ['is landing', f
 test('red-first (#1808 row 398): one that waits for the owner is still that where a pass cannot read it, and the row says so', () => {
   const w = new LaneWorld({ tasks: [A, B, C] });
   w.lanes(1);
+  byOwner(w);
   finished(w);
   landing(w);
   pass(w);

@@ -106,13 +106,8 @@ function queueLanes(parentDoc, children, facts, { live, cloud = false, unseen })
   return { queue: state.explainQueue(parentDoc, children, facts, { lanesFree }), lanes };
 }
 
-// The queue's next pick as its header says it (state.explainQueue): a landing names its pull requests, a task at
-// work its next slice, then the next task.
-function nextText({ next, more, then, landing }) {
-  if (!next) return 'none';
-  if (landing) return `land ${queueNumbers.landingText(landing)}`;
-  return more ? `another conflict-free slice of #${next} beside its open work, if it has one${then ? `, then #${then}` : ''}` : `#${next}`;
-}
+// The queue's next pick as its header says it (state.explainQueue): a landing names its pull requests.
+const nextText = queue => (queue.landing ? `land ${queueNumbers.landingText(queue.landing)}` : queue.next ? queueNumbers.nextText(queue) : 'none');
 
 function formatQueue(result) {
   const { rows, cycles, problems } = result.queue;

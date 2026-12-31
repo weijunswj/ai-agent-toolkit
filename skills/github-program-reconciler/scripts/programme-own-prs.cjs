@@ -84,12 +84,12 @@ function reviewPassed(child) {
 const fixOwed = (pr, facts) => Boolean(facts?.fixOwed?.has(`${pr.number}:${pr.head}`));
 
 // The task's own open pull requests that are finished and reviewed, so only their landing is left (reviewPassed, no fix owed),
-// ascending: [{ pr, text, brief, land, alone, aboard, tap, since }], `text` and `brief` the step (prStep), `alone` true for one that cannot join a merge train as it stands, `aboard` the number of the train it is in, `why` what keeps that train from landing, `tap` for one that waits only for the owner's OK, itself or its train, `since` when a landing of its own that began last moved, else null, and `land` true for one the controller can land now, one whose train stopped too, never one whose train still moves or that waits for the owner's
+// ascending: [{ pr, text, brief, land, alone, aboard, tap, since, head, draft }], `text` and `brief` the step (prStep), `alone` true for one that cannot join a merge train as it stands, `aboard` the number of the train it is in, `why` what keeps that train from landing, `tap` for one that waits only for the owner's OK, itself or its train, `since` when a landing of its own that began last moved, else null, and `land` true for one the controller can land now, one whose train stopped too, never one whose train still moves or that waits for the owner's
 // OK or for rows, or has its checks running, and one whose own gate asks the owner something is not listed. `jobs` are the task's: each pull request is read by the job that holds it.
 function landing(child, facts, jobs) {
   const listed = [child?.pr, ...(child?.prs || [])].filter(isOpen).map(pr => pr.number), own = ownPrs(child, facts);
   return [...new Set(listed)].filter(number => own.has(number)).sort((a, b) => a - b).map(number => onPr(jobs.forPr(number), number))
-    .filter(view => view.pr && reviewPassed(view) && !fixOwed(view.pr, facts) && !(view.gate?.state === 'WAITING_OWNER' && view.gate.role !== 'G0')).map(view => { const { text, brief, land = false, alone = false, aboard = null, why = null, tap = false } = prStep(view, facts); return { pr: view.pr.number, text, brief, land, alone, aboard, why, tap, since: landingSince(view, facts) }; });
+    .filter(view => view.pr && reviewPassed(view) && !fixOwed(view.pr, facts) && !(view.gate?.state === 'WAITING_OWNER' && view.gate.role !== 'G0')).map(view => { const { text, brief, land = false, alone = false, aboard = null, why = null, tap = false } = prStep(view, facts); return { pr: view.pr.number, text, brief, land, alone, aboard, why, tap, since: landingSince(view, facts), head: view.pr.head, draft: openPrFact(view, view.pr.number, facts.now).draft === true }; });
 }
 
 // When a landing that began on a finished pull request last moved, or null: its last push after the review, or while it ran, and, where

@@ -53,13 +53,14 @@ test('red-first: a save starts gh a few times, not once per read', () => {
   const fx = fixture({ quiet: 3, rows: true });
   const on = ['--issue', String(TASK)];
   // Starts at most. With a read of its own each, these were 20, 9, 33, 21, 22 and 14; with the pages, the holder and the
-  // task's issue and comments each asked for after the save, 11, 5, 16, 11, 11 and 7.
+  // task's issue and comments each asked for after the save, 11, 5, 16, 11, 11 and 7. An answered return that sends the gate back
+  // is 8 and the two that say whether a lane is free: the board and when its chats last wrote.
   const most = {
     update: [8, ['update', ...on, '--patch', fx.patch(PATCH)]],
     'a ticked row': [5, ['row-write', ...on, '--tick', 'First row']],
     'a new build': [13, ['assign', ...on, '--assignment', 'g1-424-a', '--role', 'G1']],
     'a recorded return': [8, ['return', ...on, '--record', 'r1', '--assignment', 'g1-424-a', '--at-head', 'a'.repeat(40)]],
-    'an answered return': [8, ['return', ...on, '--consume', 'r1', '--verdict', 'REOPEN', '--reason', 'fix it']],
+    'an answered return': [10, ['return', ...on, '--consume', 'r1', '--verdict', 'REOPEN', '--reason', 'fix it']],
     'a closed gate chat': [6, ['gate-session', ...on, '--assignment', 'g1-424-a', '--closed']],
   };
   for (const [name, [starts, argv]] of Object.entries(most)) {

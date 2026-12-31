@@ -131,6 +131,7 @@ const BREAKS = {
 };
 for (const [place, rows] of Object.entries(BREAKS)) for (const [what, run, want] of rows) test(`${place}; not for: ${what}`, () => {
   const w = new LaneWorld({ tasks: [A, B, C, D] });
+  delete w.binding.task_prs; // Every merge is the owner's, unless a row says otherwise (byController).
   run(w);
   if (want.lanes !== undefined) assert.equal(lanes(w), want.lanes, says(w, A));
   if (want.reads) assert.equal(status(w, A), want.reads);
