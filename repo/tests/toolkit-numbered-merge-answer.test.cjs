@@ -67,6 +67,13 @@ function claude(prompt, rows, { cwd = world.repo, file = transcript(rows) } = {}
   return { stored: stored(), says: out.reason || out.hookSpecificOutput?.additionalContext || '' };
 }
 const counts = (prompt, reply, options) => claude(prompt, [row(reply)], options).stored;
+function codex(prompt, reply) {
+  fs.rmSync(STORE, { force: true });
+  const options = { registryOptions: world.registryOptions, environment: {}, host: 'codex' };
+  gate.startSession({ session_id: SESSION, source: 'startup', cwd: world.repo }, options);
+  const { listNote = '' } = hold.recordPromptNote({ cwd: world.repo, session_id: SESSION, prompt }, { ...options, shown: { file: transcript([codexRow(reply)]), textOf: entry => entry.payload?.content?.[0]?.text ?? null } });
+  return { stored: stored(), says: listNote };
+}
 
 test('red-first (#1807 row 163): the owner\'s own message of 26 December records its merge, and the same line for another item does not', () => {
   const said = claude('1. merge 2391\n2. A\n3. A', [row(REAL)]);
@@ -457,13 +464,7 @@ const QUIET = {
 };
 test('red-first (#1807 row 183): a merge line behind a block with no sure end does not count, and both apps are told why', () => {
   const said = /stands behind a code block whose end is not clear/;
-  const codex = prompt => {
-    fs.rmSync(STORE, { force: true });
-    gate.startSession({ session_id: SESSION, source: 'startup', cwd: world.repo }, { registryOptions: world.registryOptions, environment: {}, host: 'codex' });
-    const { listNote = '' } = hold.recordPromptNote({ cwd: world.repo, session_id: SESSION, prompt }, { registryOptions: world.registryOptions, environment: {}, host: 'codex', shown: { file: transcript([codexRow(list(MERGE))]), textOf: entry => entry.payload?.content?.[0]?.text ?? null } });
-    return { stored: stored(), says: listNote };
-  };
-  for (const [host, sent] of Object.entries({ claude: prompt => claude(prompt, [row(list(MERGE))]), codex })) {
+  for (const [host, sent] of Object.entries({ claude: prompt => claude(prompt, [row(list(MERGE))]), codex: prompt => codex(prompt, list(MERGE)) })) {
     const judge = (wanted, told) => prompt => {
       const out = sent(prompt);
       return out.stored.join() !== wanted ? `stores "${out.stored}"` : said.test(out.says) !== told ? (told ? 'nobody is told' : 'it is told') : '';
@@ -475,99 +476,142 @@ test('red-first (#1807 row 183): a merge line behind a block with no sure end do
   }
 });
 
-// #1807 row 191: two more places hold ticks or a code block, a comment (or a <?, <!X or CDATA mark), which Markdown takes whole up
-// to the line with its end, and a footnote. How GitHub draws each of these was read from its own markdown page.
-const COMMENTS = { 'a comment': ['<!--', '-->'], 'a comment with words': ['<!-- log', 'end -->'], 'a processing mark': ['<?', '?>'], 'a declaration': ['<!X', '>'], 'a CDATA mark': ['<![CDATA[', ']]>'] };
-const DRAWN_AS_CODE = {
-  ...Object.fromEntries(Object.entries(COMMENTS).map(([name, [open, end]]) => [`a block behind ${name} that holds ticks`, `${open}\n\`\`\`\n${end}\n\`\`\`\nmerge 9\n\`\`\``])),
-  'a block in a footnote': '[^1]: ```\n    merge 9\n    ```\n\nx[^1]',
-  'a block in a footnote, with tildes and a word': 'x[^log]\n\n[^log]: ~~~ js\n    a\n\n    merge 9\n    ~~~',
-  'a block in a footnote in a list item': '- x[^1]\n- [^1]: ```\n      merge 9\n      ```',
-};
-const OWNERS_LINE = {
-  ...Object.fromEntries(Object.entries(COMMENTS).flatMap(([name, [open, end]]) => [
-    [`behind ${name} that holds ticks`, `${open}\n\`\`\`\n${end}\nmerge 9`],
-    [`behind ${name} and a block`, `${open}\n\`\`\`\n${end}\n\`\`\`\nx\n\`\`\`\nmerge 9`],
-    [`behind ${name} with no ticks`, `${open}\n${end}\nmerge 9`],
+// #1807 row 191: a merge line counts only in a message that is plain beyond doubt. A message that holds the start of a comment (or
+// of a <?, <!X or CDATA mark) or a footnote's label approves nothing, wherever it stands, and nor does a merge line set in by four
+// columns or more. Both are told, and the merge card asks.
+const MARKS = { 'a comment': ['<!--', '-->'], 'a processing mark': ['<?', '?>'], 'a declaration': ['<!X', '>'], 'a CDATA mark': ['<![CDATA[', ']]>'], 'a footnote': ['[^1]:', '    y'] };
+const CODE = '```\nmerge 9\n```';
+const WITH_A_MARK = {
+  ...Object.fromEntries(Object.entries(MARKS).flatMap(([name, [open, end]]) => [
+    [`${name} above the line`, `${open} x\n${end}\n\nmerge 9`],
+    [`${name} below it`, `merge 9\n\n${open} x\n${end}`],
+    [`${name} around it`, `${open}\nmerge 9\n${end}`],
+    [`${name} in a line of text`, `see ${open} x ${end}\nmerge 9`],
+    [`${name} that is never ended`, `merge 9\n${open}`],
+    [`${name} that holds ticks, a block behind it`, `${open}\n\`\`\`\n${end}\n${CODE}`],
+    [`${name} with the line's own number`, `1. merge 9\n${open} x\n${end}`],
   ])),
-  'behind a comment on one line': '<!-- x -->\nmerge 9',
-  'behind a comment in a line of text, and a block': 'see <!--\n```\n-->\n```\nmerge 9',
-  'behind a comment in a list item, and a block': '- <!-- x\n```\ny\n```\nmerge 9',
-  'behind a block in a footnote': '[^1]: ```\n    x\n    ```\n\nmerge 9',
-  'behind one its footnote\'s end closes': '[^1]: ```\n    x\n\nmerge 9',
-  'behind a line with a break Markdown does not know, which ends the footnote': '[^1]: ```\nx\u2028y\nmerge 9',
-  'behind a footnote in a list item': '- [^1]: ```\n  merge 9',
-  'behind a footnote of words': '[^1]: x\n\nmerge 9',
+  'a comment in small letters': '<!doctype x>\nmerge 9',
+  'a comment in a list item, Windows line ends': '- <!-- x\r\n\r\nmerge 9\r\n',
+  'a footnote with a word for its name': 'merge 9\n\n[^log-1.a]: x',
+  'a footnote in a footnote': '[^1]: [^2]: x\n\nmerge 9',
+  'a second line that would count': 'merge 9\nmerge 10\n<!-- x -->',
 };
-test('red-first (#1807 row 191): a merge line GitHub draws as code behind a comment, or in a footnote, does not count, and the owner\'s own line there does', () => {
-  assert.deepEqual(wrongIn(DRAWN_AS_CODE, prompt => counts(prompt, list(MERGE)).join()), []);
-  assert.deepEqual(wrongIn(OWNERS_LINE, prompt => (counts(prompt, list(MERGE)).join() === 'owner/a#9' ? '' : 'it does not count')), []);
+const SET_IN = {
+  'four blanks': 'log:\n\n    merge 9',
+  'a tab': 'log:\n\n\tmerge 9',
+  'a blank and a tab': 'log:\n\n \tmerge 9',
+  'three blanks and a tab': 'log:\n\n   \tmerge 9',
+  'eight blanks': 'log:\n\n        merge 9',
+  'behind a block that ended': '```\nx\n```\n    merge 9',
+  'the message\'s first line': '    merge 9',
+  'in ticks': 'log:\n\n    `merge 9`',
+  'by its full name': 'log:\n\n    merge owner/a#9 at 62405eb',
+  'with Windows line ends': 'log:\r\n\r\n    merge 9\r\n',
+  'behind its number': '1.     merge 9',
+  'behind its number, with tabs': '1.\t\tmerge 9',
+  'behind its number, in ticks': '1.     `merge 9`',
+};
+// Every ordinary way to type the line: each counts as it did.
+const PLAIN = {
+  'alone': 'merge 9', 'in capitals': 'Merge 9', 'with a full stop': 'merge 9.', 'with a yes': 'yes, merge 9', 'with PR': 'merge PR #9', 'by its full name': 'merge owner/a#9', 'by its link': 'merge https://github.com/owner/a/pull/9',
+  'in ticks': '`merge 9`', 'in three ticks': '```merge 9```', 'words below': 'merge 9\nthanks', 'words above, Windows line ends': 'ok\r\nmerge 9\r\n', 'three blanks in': 'ok\n\n   merge 9', 'blanks behind it': 'merge 9    \t',
+  'a quote of my words above': '> say yes or no\n\nmerge 9', 'a quote with a block above': '> ```\n> x\n> ```\n\nmerge 9', 'a closed block above': '```\nx\n```\nmerge 9', 'code set in above, the line at the margin': 'log:\n\n    x\n\nmerge 9',
+  'arrows and a heart above': 'a <- b <3 c <! d\nmerge 9', 'a footnote\'s sign with no label': 'see [^1]\nmerge 9', 'a pattern that only looks like a label': '[^a b]: x\nmerge 9', 'a bracket and a colon': '[1]: x\nmerge 9',
+  'its own number': '1. merge 9', 'its own number, in ticks': '`1. merge 9`', 'its own number, two blanks in': '  1. merge 9', 'its own number and three blanks': '1.   merge 9', 'its own number and a tab': '1.\tmerge 9',
+};
+const MARK_TOLD = /recorded no merge approval from this message: it holds the start of a comment .* or the label of a footnote .*in a message of its own; where this app has a merge card, the card asks/;
+const SET_IN_TOLD = /recorded no approval from it: it is set in by 4 columns or more, as code is\. .*in a message of its own; where this app has a merge card, the card asks/;
+const asks = (told, { stored: kept, says }) => (kept.length ? `stores "${kept}"` : told.test(says) ? '' : 'nobody is told');
+test('red-first (#1807 row 191): a message with a comment\'s start or a footnote\'s label, and a merge line set in as code, approve nothing and say so in both apps; every plain line counts', () => {
+  for (const [host, sent] of Object.entries({ claude: prompt => claude(prompt, [row(list(MERGE, SIGN_IN))]), codex: prompt => codex(prompt, list(MERGE, SIGN_IN)) })) {
+    assert.deepEqual(wrongIn(WITH_A_MARK, prompt => asks(MARK_TOLD, sent(prompt))), [], host);
+    assert.deepEqual(wrongIn(SET_IN, prompt => asks(SET_IN_TOLD, sent(prompt))), [], host);
+    assert.deepEqual(wrongIn(PLAIN, prompt => { const { stored: kept, says } = sent(prompt); return !/^owner\/a#9$/.test(kept.join()) ? `stores "${kept}"` : /did not count|no merge approval/.test(says) ? 'it is told' : ''; }), [], host);
+    assert.deepEqual(sent('merge 9 and 10').stored, ['owner/a#9', 'owner/a#10'], host);
+    assert.deepEqual(sent('merge 9, 10 and 11\nmerge 12').stored, ['owner/a#9', 'owner/a#10', 'owner/a#11', 'owner/a#12'], host);
+  }
 });
 
-// The break list of #1807 row 191 (toolkit-typed-approval.cjs): each place that takes ticks, a comment or a footnote for done, with
-// inputs that meet its condition and where `merge 9` is code all the same, by GitHub's drawing or for all Toolkit can tell.
-const CODE = '```\nmerge 9\n```', TICKED = '<!--\n```\n-->';
-const CODE_ALL_THE_SAME = {
-  'startedComment: ticks in a comment open nothing': {
-    'plain': `${TICKED}\n${CODE}`,
-    'a second block behind it': `${TICKED}\n\`\`\`\nx\n\`\`\`\n${CODE}`,
-    'a second comment behind it': `${TICKED}\n${TICKED}\n${CODE}`,
-    'its first line is cut by a break Markdown does not know': `<!--\u2028x\n\`\`\`\n-->\n${CODE}`,
-    'a word that only looks like its start': `<! --\n\`\`\`\nmerge 9\n-->\n\`\`\``,
-  },
-  'inComment: a line with the end ends the comment': {
-    'plain: on one line': `<!-- x -->\n${CODE}`,
-    'a second end behind it': `<!-- a --> b -->\n${CODE}`,
-    'a second one left open in a line of text': `<!-- a -->\nx <!--\n${CODE}`,
-    'its end stands behind a break Markdown does not know': `<!--\n\`\`\`\nx\u2028-->\n${CODE}`,
-    'the end of another mark': `<?\n-->\n\`\`\`\n?>\n${CODE}`,
-  },
-  'readLine: a line further left ends a comment in a list item': {
-    'plain': `- <!--\n${CODE}`,
-    'a second item behind it': `- <!--\n- <!--\n${CODE}`,
-    'a second comment left open in a footnote': `- <!--\n[^1]: <!--\n${CODE}`,
-    'a break Markdown does not know, which starts no line': `- <!--\n  x\u2028y\n  -->\n  \`\`\`\n  merge 9\n  \`\`\``,
-  },
-  'readLine: a line further left ends a footnote and its block': {
-    'plain: it opens another': `[^1]: \`\`\`\n    x\n${CODE}`,
-    'a second footnote behind it': '[^1]: ```\n[^2]: ```\n    merge 9\n    ```',
-    'a blank line and a second block': `[^1]: \`\`\`\n    x\n\n${CODE}`,
-    'a break Markdown does not know, which starts no line': '[^1]: ```\n    x\u2028y\n    merge 9',
-    'the footnote stands in a list item': '- a\n  [^1]: ```\n    ```\n    merge 9\n    ```',
-  },
-  'openedBlock: ticks four columns in close a footnote\'s block': {
-    'plain: a second block in it': '[^1]: ```\n    x\n    ```\n    ```\n    merge 9\n    ```',
-    'a second block at the margin': `[^1]: \`\`\`\n    x\n    \`\`\`\n${CODE}`,
-    'fewer ticks': '[^1]: ````\n    ```\n    merge 9\n    ````',
-    'those ticks are cut by a break Markdown does not know': '[^1]: ```\n    x\n    ```\u2028\n    merge 9\n    ```',
-  },
-  'eachOnce: two readings are taken as one': {
-    'plain: two comments of one kind': `- <!--\n- <!--\n  \`\`\`\n  -->\n  \`\`\`\n  merge 9\n  \`\`\``,
-    'of two kinds': `- <!--\n- <?\n  \`\`\`\n  ?>\n  \`\`\`\n  merge 9\n  \`\`\``,
-    'of two depths': `- <!--\n  - <!--\n    \`\`\`\n    -->\n    \`\`\`\n    merge 9\n    \`\`\``,
-    'one cut by a break Markdown does not know': `- <!--\u2028\n  \`\`\`\n  -->\n  \`\`\`\n  merge 9\n  \`\`\``,
-  },
-  'readLine: blank lines keep what stands behind a comment': {
-    'plain: set in by four': '<!-- x -->\n    merge 9',
-    'behind blank lines': '<!-- x -->\n\n\n    merge 9',
-    'set in by a tab': `${TICKED}\n\tmerge 9`,
-    'behind other code': '<!-- x -->\n    y\n    merge 9',
-  },
-};
-test('break list (#1807 row 191): each place that takes a comment, a footnote or a block for ended still sees the code behind it', () => {
-  for (const [place, inputs] of Object.entries(CODE_ALL_THE_SAME)) assert.deepEqual(wrongIn(inputs, prompt => counts(prompt, list(MERGE)).join()), [], place);
-  // A line that is code in one way to read the message and not in another is told, and one that is surely code is not.
-  const told = prompt => /stands behind a code block whose end is not clear/.test(claude(prompt, [row(list(MERGE))]).says);
-  assert.deepEqual([told(CODE_ALL_THE_SAME['eachOnce: two readings are taken as one']['of two kinds']), told(`- <!--\n  -->\n  \`\`\`\n  merge 9\n  \`\`\``), told(DRAWN_AS_CODE['a block behind a comment that holds ticks'])], [true, false, false]);
+// The app may put a note of its own in front of what the owner typed (<system-reminder>). It is taken off before the message is
+// read (toolkit-claude-owner-prompt.cjs ownerPrompt), so what stands in it is no part of the owner's message.
+test('#1807 row 191: what the app puts in front of the owner\'s message is taken off before it is read, and the same words typed by the owner ask', () => {
+  const NOTES = {
+    'a comment\'s start': 'Linked sessions now\n<!-- AI-AGENT-TOOLKIT:x:BEGIN -->\nx',
+    'a footnote': 'Linked sessions now\n[^1]: x',
+    'a block that is left open': 'Linked sessions now\n```\nx',
+    'ticks in a comment, and a block': `Linked sessions now\n<!--\n\`\`\`\n-->\n${CODE}`,
+    'a line set in': 'Linked sessions now\n\n    merge 10',
+  };
+  const inFront = (note, times = 1) => `${`<system-reminder>\n${note}\n</system-reminder>\n\n`.repeat(times)}`;
+  for (const [name, note] of Object.entries(NOTES)) {
+    for (const typed of ['merge 9', '1. merge 9\n2. done']) {
+      assert.deepEqual(counts(`${inFront(note)}${typed}`, list(MERGE, SIGN_IN)), ['owner/a#9'], `${name}: ${typed}`);
+      assert.deepEqual(counts(`${inFront(note, 2)}${typed}`, list(MERGE, SIGN_IN)), ['owner/a#9'], `${name}, twice: ${typed}`);
+    }
+    if (name !== 'a line set in') assert.deepEqual(counts(`${note}\n\nmerge 9`, list(MERGE)), [], `typed: ${name}`);
+    // A mark of the owner's own behind the note is theirs.
+    assert.deepEqual(counts(`${inFront(note)}<!-- x -->\nmerge 9`, list(MERGE)), [], `their own mark behind ${name}`);
+    assert.deepEqual(counts(`${inFront(note)}log:\n\n    merge 9`, list(MERGE)), [], `their own line set in behind ${name}`);
+  }
+  // Without a way to check who typed it, the words behind the note are read by the same rules.
+  const { unprovenMerge } = require('../scripts/toolkit-claude-owner-prompt.cjs');
+  assert.match(unprovenMerge('<!-- x -->\nmerge 9'), MARK_TOLD);
+  assert.match(unprovenMerge('log:\n\n    merge 9'), SET_IN_TOLD);
 });
 
-// Every way to read a message is kept apart, so a long one of nothing but such marks must not take long.
-test('#1807 row 191: the longest messages of comments, footnotes and ticks are read in time', () => {
+// The break list of #1807 row 191 (toolkit-typed-approval.cjs): each place that lets a line through, leaves one out or says
+// nothing, with inputs that meet its condition. `wanted` is what is stored, `told` what the chat hears beside it.
+const NOT_LET_THROUGH = {
+  'hasMark: a message with no mark is read on': {
+    'plain: a mark the reader must know': ['x <!-- y\nmerge 9', '', MARK_TOLD],
+    'a mark behind a sign that is none': ['a <! b [^ c]: d <!-- e\nmerge 9', '', MARK_TOLD],
+    'a label behind signs that are none': ['see [^1] and [^2] x\n[^3]: y\nmerge 9', '', MARK_TOLD],
+    'a mark behind a break Markdown does not know': ['x\u2028<?y\nmerge 9', '', MARK_TOLD],
+    'a mark past what is read': [`merge 9\n${'x'.repeat(8000)}<!--`, '', /longer than the 8,000 characters/],
+  },
+  'setIn: a line less than four columns in is read on': {
+    'plain: three blanks and a tab': ['   \tmerge 9', '', SET_IN_TOLD],
+    'a second one behind it': ['    merge 9\n\tmerge 10', '', SET_IN_TOLD],
+    'its number one blank in, tabs behind it': [' 1.\t\tmerge 9', '', SET_IN_TOLD],
+    'a longer number': ['100.     merge 9', '', SET_IN_TOLD],
+  },
+  'readApprovals: a line set in is left out, and the rest is read on': {
+    'plain: a bare line beside it': ['merge 10\n\n    merge 9', 'owner/a#10', SET_IN_TOLD],
+    'a numbered line beside it is no answer to the list alone': ['1. merge 9\n2.     merge 10', '', SET_IN_TOLD],
+    'the same merge at the margin': ['merge 9\n    merge 9', 'owner/a#9', SET_IN_TOLD],
+    'an open block behind it': ['    merge 9\n2. ```\n   x\n   ```\nmerge 10', '', /whose end is not clear[^]*set in by 4 columns/],
+    'a mark beside a bare one': ['merge 10\n    merge 9\n<!-- x -->', '', MARK_TOLD],
+  },
+  'readApprovals: a mark takes every approval of the message': {
+    'plain: a bare and a numbered line': ['merge 10\n1. merge 9\n[^1]: x', '', MARK_TOLD],
+    'a list of pull requests': ['merge 9 and 10\n<!-- x -->', '', MARK_TOLD],
+    'an open block takes the other one': ['merge 10\n<!-- x -->\n2. ```\n   x\n   ```\nmerge 9', '', MARK_TOLD],
+    'through Projects': [wake('merge 9\n\n[^1]: x'), '', MARK_TOLD],
+    'a block in a footnote, code behind it': ['[^1]: ```\n    x\n    ```\n        merge 9\n\nlog[^1]', '', /whose end is not clear/],
+  },
+  'readApprovals: nothing is said where no merge line was left out': {
+    'plain: a mark and words': ['<!-- x -->\nthanks', '', null],
+    'a mark and a line that is no approval': ['<!-- x -->\nmerge 9 if it is green', '', /a typed merge approval is one line/],
+    'words set in': ['    merge 9 if it is green', '', /a typed merge approval is one line/],
+    'the line in a closed block, a mark beside it': [`${CODE}\n<!-- x -->`, '', null],
+  },
+};
+test('break list (#1807 row 191): each place that reads a message on, leaves a line out or says nothing', () => {
+  for (const [place, inputs] of Object.entries(NOT_LET_THROUGH)) {
+    assert.deepEqual(wrongIn(inputs, ([prompt, wanted, told]) => {
+      const out = claude(prompt, [row(list(MERGE, '**Merge PR 10:** type `merge 10`.'))]);
+      return out.stored.join() !== wanted ? `stores "${out.stored}"` : told && !told.test(out.says) ? `says "${out.says}"` : !told && /merge approval|did not count/.test(out.says) ? 'it is told' : '';
+    }), [], place);
+  }
+});
+
+// Each text is looked through once, so a long one of nothing but such marks does not take long.
+test('#1807 row 191: the longest messages of marks and blanks are read in time', () => {
   const { approvalsIn } = require('../scripts/toolkit-typed-approval.cjs');
   const fill = part => part.repeat(Math.ceil(8000 / part.length)).slice(0, 7990);
-  const LONG = [...['- <!--\n', '1. <?\n', '[^1]: ', '[^1]: <!--\n', '- ', '- [^1]: ', ' ', '[^', '<!--', '```\n', '- <!--\n```\n-->\n'].map(fill), Array.from({ length: 125 }, (_, at) => `${' '.repeat(at)}- <!--`).join('\n').slice(0, 7990)];
   const begun = performance.now();
-  for (const text of LONG) for (const behind of ['\nmerge 9', '<!--\n', '```']) approvalsIn(text + behind);
+  for (const part of ['[^', '[^1', '[^1]', '[^1] ', '<!', '<', '<![CDATA', ' ', '\t', '1', '1. ', '    merge 9\n']) for (const behind of ['\nmerge 9', ']:']) approvalsIn(fill(part) + behind);
   assert.ok(performance.now() - begun < 10000, `${Math.round(performance.now() - begun)} ms`);
 });
 
