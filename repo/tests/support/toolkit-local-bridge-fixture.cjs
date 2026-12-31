@@ -10,6 +10,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const { TOOLKIT_VERSION } = require('../../scripts/toolkit-version.cjs');
+const { quietGit } = require('./quiet-git.cjs');
 
 const repoRoot = path.resolve(__dirname, '..', '..', '..');
 const script = path.join(repoRoot, 'repo', 'scripts', 'toolkit-local-bridge.cjs');
@@ -112,6 +113,7 @@ function createMinimalToolkitSource(root, skills = { alpha: 'alpha v1\n', beta: 
   const repo = path.join(root, 'source-repo');
   fs.mkdirSync(repo, { recursive: true });
   git(repo, ['init']);
+  quietGit(repo);
   git(repo, ['checkout', '-B', 'main']);
   configureGitUser(repo);
   for (const [name, body] of Object.entries(skills)) {
@@ -216,6 +218,7 @@ function createRepoAutoUpdateFixture() {
   git(root, ['init', '--bare', origin]);
   fs.mkdirSync(repo, { recursive: true });
   git(repo, ['init']);
+  for (const folder of [origin, repo]) quietGit(folder);
   git(repo, ['checkout', '-B', 'main']);
   configureGitUser(repo);
   writeRepoToolkitFixture(repo, 'initial');
@@ -224,6 +227,7 @@ function createRepoAutoUpdateFixture() {
   git(repo, ['push', '-u', 'origin', 'main']);
   git(root, ['--git-dir', origin, 'symbolic-ref', 'HEAD', 'refs/heads/main']);
   git(root, ['clone', origin, upstream]);
+  quietGit(upstream);
   configureGitUser(upstream);
   return { root, origin, repo, upstream, initialCommit };
 }

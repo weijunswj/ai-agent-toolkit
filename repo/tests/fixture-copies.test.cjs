@@ -6,6 +6,7 @@
 
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
 
@@ -55,6 +56,26 @@ test('red-first: each builder\'s folder is the one asked for, whatever a test di
   const plain = builderFolder(t, { now });
   assert.equal(plain.git('rev-list', '--count', 'refs/remotes/origin/main..HEAD'), '0', 'no commit asked for');
   assert.deepEqual([origin(plain), origin(builderFolder(t, { now, name: 'other' }))], ['toolkit-test-fixture/unsaved', 'toolkit-test-fixture/other'], 'another repository');
+});
+
+// #2366 row 158: after a commit Git starts its own clean-up in the background, with a lock file in the repository. A copy made while
+// that stood there held a file more than the next one, so the test above failed now and then.
+test('no command in a builder\'s folder starts Git\'s own clean-up, the ones that make it included', t => {
+  const trace = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'fixture-trace-')), 'trace.json'), before = process.env.GIT_TRACE2_EVENT;
+  t.after(() => { if (before === undefined) delete process.env.GIT_TRACE2_EVENT; else process.env.GIT_TRACE2_EVENT = before; fs.rmSync(path.dirname(trace), { recursive: true, force: true }); });
+  process.env.GIT_TRACE2_EVENT = trace;
+  const fx = builderFolder(t, { name: 'traced' });
+  fx.commit(5, 'more.txt');
+  fx.push();
+  const said = fs.readFileSync(trace, 'utf8').trim().split('\n').map(line => JSON.parse(line));
+  assert.ok(said.filter(({ event, argv }) => event === 'start' && argv.includes('commit')).length >= 2, 'the commits are in the trace');
+  assert.deepEqual(said.filter(({ event, argv }) => event === 'child_start' && argv.some(word => ['maintenance', 'gc'].includes(word))).map(({ argv }) => argv.join(' ')), []);
+});
+test('every shared fixture that makes a repository turns that clean-up off in it', () => {
+  const makes = /(?<!: )'(?:init|clone)'[,\]]/, files = ['', 'support/'].flatMap(folder => fs.readdirSync(path.join(__dirname, folder)).filter(name => /(?<!\.test)\.cjs$/.test(name)).map(name => folder + name));
+  const making = files.map(name => [name, fs.readFileSync(path.join(__dirname, name), 'utf8')]).filter(([, text]) => makes.test(text));
+  assert.ok(making.length > 20, 'the fixtures are found');
+  assert.deepEqual(making.filter(([, text]) => !text.includes('quietGit(')).map(([name]) => name), []);
 });
 
 test('the controller\'s own repository starts empty in every fixture', t => {

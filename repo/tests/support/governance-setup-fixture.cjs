@@ -15,6 +15,7 @@ const journey = require(path.join(scripts, 'toolkit-governance-journey.cjs'));
 const finishing = require(path.join(scripts, 'toolkit-governance-finish.cjs'));
 const governance = require(path.join(scripts, 'toolkit-governance-state.cjs'));
 const governanceApp = require(path.join(scripts, 'toolkit-governance-app.cjs'));
+const { quietGit } = require('./quiet-git.cjs');
 const OWNER = 'toolkit-test-fixture';
 const SLUG = `${OWNER}/fresh`;
 const STORE = `${OWNER}/TRANSPORT-fresh`;
@@ -115,6 +116,7 @@ function merged(t, { requiredChecks = [], files = {} } = {}) {
   const repo = path.join(root, 'example-repo');
   fs.mkdirSync(path.join(repo, '.github'), { recursive: true });
   childProcess.execFileSync('git', ['init', '--quiet', repo], { windowsHide: true });
+  quietGit(repo);
   childProcess.execFileSync('git', ['-C', repo, 'remote', 'add', 'origin', 'https://github.com/example-owner/example-repo.git'], { windowsHide: true });
   fs.writeFileSync(path.join(repo, '.github', 'toolkit-programme.json'), JSON.stringify({
     schema: 'toolkit.programme-binding.v2', repository: 'example-owner/example-repo', governance: 'enabled', parents: [{ issue: 3, record_prefix: 'INT-A-' }],

@@ -21,6 +21,7 @@ const os = require('node:os');
 const path = require('node:path');
 const childProcess = require('node:child_process');
 const { parseScript } = require('./pinned-parser.cjs');
+const { quietGit } = require('./quiet-git.cjs');
 
 const ROOT = path.resolve(__dirname, '..', '..', '..');
 const SCRIPTS = path.join(ROOT, 'repo', 'scripts');
@@ -415,6 +416,7 @@ function scratchRepository(folder, state) {
   fs.mkdirSync(repo, { recursive: true });
   const git = args => childProcess.execFileSync('git', args, { cwd: repo, encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
   git(['init', '--quiet']);
+  quietGit(repo);
   git(['remote', 'add', 'origin', `https://github.com/${REPOSITORY}.git`]);
   const registryPath = path.join(folder, 'home', '.ai-agent-toolkit', 'user-state', 'repository-governance.v1.json');
   const registryOptions = { registryPath, testOnly: true, home: path.join(folder, 'home') };

@@ -10,6 +10,7 @@ const { spawnSync } = require('node:child_process');
 const train = require('../../scripts/toolkit-merge-train.cjs');
 const governance = require('../../scripts/toolkit-governance-state.cjs');
 const bindingCache = require('../../scripts/toolkit-governance-binding.cjs');
+const { quietGit } = require('./quiet-git.cjs');
 
 const SCRIPT = path.join(__dirname, '..', '..', 'scripts', 'toolkit-merge-train.cjs');
 const BUMP_SCRIPT = [
@@ -66,8 +67,7 @@ function baseRepository() {
     runGit(repo, ['config', 'user.name', 'Train test']);
     runGit(repo, ['config', 'user.email', 'train@example.com']);
     runGit(repo, ['config', 'commit.gpgsign', 'false']);
-    // Else a merge starts git's own upkeep in the background, which can still write while a test removes its folder.
-    runGit(repo, ['config', 'maintenance.auto', 'false']);
+    quietGit(repo);
     writeIn(repo, 'VERSION', '1.0.0\n');
     writeIn(repo, 'a.txt', 'one\ntwo\nthree\n');
     writeIn(repo, 'scripts/bump.cjs', BUMP_SCRIPT);

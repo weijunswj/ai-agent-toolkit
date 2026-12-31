@@ -16,6 +16,7 @@ const codexHook = require(path.join(scripts, 'toolkit-codex-helper-hook.cjs'));
 const codexSessionStartScript = require(path.join(scripts, 'toolkit-codex-session-start.cjs'));
 const codexSetup = require(path.join(scripts, 'setup-codex-toolkit-plugin.cjs'));
 const managedBlock = require(path.join(scripts, 'toolkit-managed-block.cjs'));
+const { quietGit } = require('./support/quiet-git.cjs');
 const REMOTE = 'https://github.com/example-owner/example-repo.git';
 const QUESTION_LINE = 'Toolkit: this repository has no GitHub governance decision yet, so it counts as off.';
 const AGENT_LINE = `For agents: ${gate.NEVER_OWNER_SHORT}`;
@@ -33,6 +34,7 @@ function gitRepo(ctx, name, { remote = REMOTE, block = false, binding = false } 
   const repo = path.join(ctx.root, name);
   fs.mkdirSync(repo, { recursive: true });
   git(ctx.root, ['init', '--quiet', repo]);
+  quietGit(repo);
   if (remote !== null) git(repo, ['remote', 'add', 'origin', remote]);
   if (block) {
     const rendered = managedBlock.renderBlock({ source: 'repo/contracts/agent-rules/toolkit-governed-rules.md', name: 'TOOLKIT-GOVERNED-RULES', version: '3.8.0', body: '# Rules\n\nFixture body.' });

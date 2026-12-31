@@ -9,6 +9,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const cleanup = require('../../scripts/toolkit-cleanup.cjs');
+const { quietGit } = require('./quiet-git.cjs');
 
 const git = (cwd, ...args) => {
   const result = spawnSync('git', ['-C', cwd, '-c', 'user.name=T', '-c', 'user.email=t@example.invalid', '-c', 'commit.gpgsign=false', ...args], { encoding: 'utf8' });
@@ -24,6 +25,7 @@ function world(t, { store = true } = {}) {
   for (const dir of [home, tmp]) fs.mkdirSync(dir);
   spawnSync('git', ['init', '--quiet', '--bare', '-b', 'main', remote]);
   spawnSync('git', ['init', '--quiet', '-b', 'main', main]);
+  for (const folder of [remote, main]) quietGit(folder);
   fs.writeFileSync(path.join(main, '.gitignore'), '.tmp/\n*.log\n');
   fs.mkdirSync(path.join(main, 'src'));
   fs.writeFileSync(path.join(main, 'src', 'keep.txt'), 'real work\n');
@@ -37,6 +39,7 @@ function world(t, { store = true } = {}) {
     made.storeDir = path.join(base, 'store');
     spawnSync('git', ['init', '--quiet', '--bare', '-b', 'main', storeRemote]);
     spawnSync('git', ['init', '--quiet', '-b', 'main', made.storeDir]);
+    for (const folder of [storeRemote, made.storeDir]) quietGit(folder);
     fs.writeFileSync(path.join(made.storeDir, 'report.md'), 'evidence\n');
     git(made.storeDir, 'add', '.'); git(made.storeDir, 'commit', '--quiet', '-m', 'evidence');
     git(made.storeDir, 'remote', 'add', 'origin', storeRemote); git(made.storeDir, 'push', '--quiet', '-u', 'origin', 'main');

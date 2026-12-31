@@ -10,6 +10,7 @@ const { spawnSync } = require('node:child_process');
 const { isolatedHomeEnv, repoRoot, run, runTestGit, tmpRoot } = require('../toolkit-setup-test-support.cjs');
 const fake = require('./fake-codex-cli.cjs');
 const { setupJournalPath } = require('../../scripts/setup-codex-toolkit-plugin.cjs');
+const { quietGit } = require('./quiet-git.cjs');
 
 const AUTHOR = ['-c', 'user.name=Setup Test', '-c', 'user.email=setup-test@example.invalid', '-c', 'commit.gpgsign=false'];
 
@@ -22,11 +23,13 @@ class FullCodexSetup {
     this.#origin = path.join(this.home, 'origin.git');
     fs.mkdirSync(path.dirname(this.managed), { recursive: true });
     runTestGit(this.home, ['init', '-q', '--bare', '-b', 'main', this.#origin]);
+    quietGit(this.#origin);
     // The files of this checkout as they are now, also those not committed yet.
     const work = ['-c', 'core.bare=false', '-c', 'core.longpaths=true', '-c', 'core.safecrlf=false', `--git-dir=${this.#origin}`, `--work-tree=${repoRoot}`];
     runTestGit(repoRoot, [...work, 'add', '-A']);
     runTestGit(repoRoot, [...work, ...AUTHOR, 'commit', '-q', '-m', 'this checkout']);
     runTestGit(this.home, ['-c', 'core.longpaths=true', '-c', 'core.autocrlf=false', 'clone', '-q', '--branch', 'main', this.#origin, this.managed]);
+    quietGit(this.managed);
     runTestGit(this.managed, ['config', 'core.longpaths', 'true']);
     runTestGit(this.managed, ['config', 'core.autocrlf', 'false']);
   }

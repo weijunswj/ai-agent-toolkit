@@ -10,6 +10,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const tidyModule = require('../../scripts/toolkit-memory-tidy.cjs');
+const { quietGit } = require('./quiet-git.cjs');
 
 const ROOT = path.resolve(__dirname, '..', '..', '..');
 const VERSION = JSON.parse(fs.readFileSync(path.join(ROOT, 'repo/contracts/toolkit-local-bridge/version.json'), 'utf8')).version;
@@ -44,6 +45,7 @@ function world(t, { notes = true, extras = false } = {}) {
   const seed = path.join(base, 'seed');
   fs.mkdirSync(seed);
   runGit(seed, 'init', '-q');
+  quietGit(seed);
   fs.writeFileSync(path.join(seed, 'AGENTS.md'), '# Rules\n\n- Run the tests one file at a time.\n');
   fs.writeFileSync(path.join(seed, '.gitignore'), '.tmp/\n');
   runGit(seed, 'add', '.');
@@ -51,15 +53,18 @@ function world(t, { notes = true, extras = false } = {}) {
   const origin = path.join(base, 'origin.git');
   runGit(base, 'clone', '-q', '--bare', seed, origin);
   runGit(base, 'clone', '-q', origin, path.join(base, 'work', 'repo'));
+  for (const folder of [origin, path.join(base, 'work', 'repo')]) quietGit(folder);
   const main = top(path.join(base, 'work', 'repo'));
   let worktree; let clone; let scratch;
   if (extras) {
     runGit(main, 'worktree', 'add', '-q', path.join(base, 'work', 'repo-wt'), '-b', 'wt');
     worktree = top(path.join(base, 'work', 'repo-wt'));
     runGit(base, 'clone', '-q', origin, path.join(base, 'other', 'clone'));
+    quietGit(path.join(base, 'other', 'clone'));
     clone = top(path.join(base, 'other', 'clone'));
     fs.mkdirSync(path.join(main, '.tmp', 'scratch'), { recursive: true });
     runGit(path.join(main, '.tmp', 'scratch'), 'init', '-q');
+    quietGit(path.join(main, '.tmp', 'scratch'));
     scratch = top(path.join(main, '.tmp', 'scratch'));
   }
   const env = { HOME: home, USERPROFILE: home, CLAUDE_CONFIG_DIR: config };
