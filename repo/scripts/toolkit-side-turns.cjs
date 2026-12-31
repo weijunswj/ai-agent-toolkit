@@ -9,9 +9,13 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
+const { givesJob } = require('./toolkit-gate-brief.cjs');
 
 // How much of the end of another chat's transcript is read to see when it last went on.
 const TAIL_BYTES = 1024 * 1024;
+// How far back the start of its newest turn is looked for, where that part does not hold it: of 7,450 builders' turns in the 30
+// days to 31 Dec 2026, 1,742 were longer than that part and the longest was 46.5 MB.
+const TURN_BYTES = 64 * 1024 * 1024;
 
 function toolText(content) {
   if (typeof content === 'string') return content;
@@ -34,7 +38,12 @@ const EDGE_SLACK_MS = 60 * 1000;
 const ASKS = part => String(part.name || '') === 'AskUserQuestion' || (/(?:^|__)wrap_up$/.test(String(part.name || '')) && Boolean(String(part.input?.ask || '').trim()));
 // A tool call that leaves something behind for others: a push, a store save, a pull request, issue or
 // programme write, or a file edit. A message sent is counted on its own.
-const WRITE_COMMAND = /git push|toolkit-store\.cjs save|gh (?:pr|issue) (?:create|new|comment|edit|merge|close|reopen)|gh api .*(?:-X (?:POST|PATCH|PUT)|--method (?:POST|PATCH|PUT)|-[fF] body)|programme\.cjs (?:checkpoint|handover|bind)/;
+const PUSHES = /\bgit(?:[ \t]+-\S+(?:[ \t]+(?:"[^"\n]*"|'[^'\n]*'|[^\s"'-]\S*))?)*[ \t]+push(?![\w-])/;
+const WRITE_COMMAND = /toolkit-store\.cjs save|gh (?:pr|issue) (?:create|new|comment|edit|merge|close|reopen)|gh api .*(?:-X (?:POST|PATCH|PUT)|--method (?:POST|PATCH|PUT)|-[fF] body)|programme\.cjs (?:checkpoint|handover|bind)/;
+// A git call that makes a commit on this computer: work like a file edit, however it was made (#1808 row 412). Of 7,913 such
+// calls of builders in 30 days, 2,268 were no plain `git commit`: a folder named first, a merge, a cherry-pick. One only tried
+// (`--no-commit`, as a trial merge is) makes none.
+const COMMITS = /\bgit(?:[ \t]+-\S+(?:[ \t]+(?:"[^"\n]*"|'[^'\n]*'|[^\s"'-]\S*))?)*[ \t]+(?:commit|merge|cherry-pick|revert|rebase|am)(?![\w-])(?![^\n;&|]*[ \t]--(?:no-commit|dry-run|abort|quit)\b)/;
 
 // Finds a side session's own transcript by its CLI session ids: beside this chat's transcript first,
 // then in the other project folders under the same projects folder (a worktree has its own). Null when
@@ -63,17 +72,26 @@ class SideTranscripts {
   }
 }
 
+// The session that sent a message. The app may write the sender as a pipe address with the session beside it.
+const senderOf = origin => String(origin.fromSession || origin.from || '');
 // The side session's turns that ended after `sinceMs` and by `endedAt`, read from the end of its own
 // transcript: each one's start and what started it (a message, and which session sent it; a
 // background-task wake; its brief or another prompt), when its own last row was written (`lastAt`), its tool calls, how many of them wrote something
 // or sent a message, how many left something for others (`delivers`: a push, store or GitHub write, a
-// message, a question), the background waits it started that had not come back by its end (`waits`), its
+// message, a question), whether its last commit was pushed (`kept`: true for one that was not, null where it made and pushed
+// none), the background waits it started that had not come back by its end (`waits`), its
 // calls with no result yet (`open`) and its last reply text (`text`). Also how many background jobs any of them started had not come back by now
 // (`running`), and whether the session is on a newer turn already, one its own finished job woke included, or
 // went on with the turn the app marked as ended (`newer`), when it was stopped, where nothing has woken it since
-// (`stopped`, else null), and when its newest own row was written, whatever its turn (`movedAt`): { turns, running, newer,
-// stopped, movedAt }. Null when neither that turn nor
-// a later one is there.
+// (`stopped`, else null), when its newest own row was written, whatever its turn (`movedAt`), the running jobs themselves
+// (`jobs`: { at, command }), the messages other chats sent that it has read (`heard`: { by, at, sentAt, bodies, job }, one for
+// each row in the order read; one read in the middle of a turn has no time of sending; the app gives several that waited in one
+// row, which holds the words of each, `bodies`, and the first one's time; `job`, whether one gives an assignment or a job; a
+// helper's report gives none), from when on what it read is known (`from`, -Infinity for all of it), and, where the part read
+// does not hold the start of its newest turn, `back(by)`, else null: it reads on to that start, so `heard` and `from` cover
+// that whole turn, and gives true, or false where the start is past TURN_BYTES, the time ran out (`by`, on
+// performance.now()'s clock) or the log cannot be read. A message sent in such a turn was called read before (#1808 row 412):
+// { turns, running, newer, stopped, movedAt, jobs, heard, from, back }. Null when neither that turn nor a later one is there.
 function sideTurns(file, cliId, sinceMs, endedAt) {
   const tail = require('./toolkit-transcript-tail.cjs').readTail(file, TAIL_BYTES);
   if (!tail) return null;
@@ -85,20 +103,29 @@ function sideTurns(file, cliId, sinceMs, endedAt) {
   const rows = [until(endedAt + EDGE_SLACK_MS), newer ? until(Infinity) : []].find(found => found.some(row => row.type === 'assistant'));
   if (!rows) return null;
   // The rows before the tail's first turn start belong to a turn whose start is not in the tail.
-  let turn = { from: 'unknown', by: null, tools: 0, writes: 0, sends: 0, delivers: 0, waits: new Set(), open: new Set(), asks: false, lastAt: -Infinity, text: '' };
+  let turn = { from: 'unknown', by: null, tools: 0, writes: 0, sends: 0, delivers: 0, kept: null, waits: new Set(), open: new Set(), asks: false, lastAt: -Infinity, text: '' };
   const turns = [turn];
   let starts = 0;
-  const running = new Set();
+  const running = new Map();
+  const heard = [];
+  // Notes the message of another chat that `row` holds, if any: one that opened a turn, or one given in the middle of it.
+  const hears = row => {
+    const { origin, prompt } = row.attachment?.type === 'queued_command' ? row.attachment : { origin: row.origin, prompt: row.message?.content };
+    if (origin?.kind !== 'peer') return;
+    const bodies = (origin.members ?? []).map(member => String(member?.body ?? '').trim());
+    heard.push({ by: senderOf(origin), at: Date.parse(row.timestamp), sentAt: Number.isFinite(row.sentAtMs) ? row.sentAtMs : null, bodies, job: !origin.senderTaskId && [toolText(prompt), ...bodies].some(givesJob) });
+  };
   // The app's notice that a background job ended names the call that started it.
   const ended = text => [...String(text ?? '').matchAll(/<tool-use-id>([^<]+)<\/tool-use-id>/g)].map(match => match[1]);
   const own = row => row.type === 'assistant' || (row.type === 'user' && Array.isArray(row.message?.content) && row.message.content.some(part => part?.type === 'tool_result'));
   for (const row of rows) {
     const content = row.message?.content;
+    hears(row);
     if (opens(row)) {
       const kind = row.origin?.kind;
       if (kind === 'task-notification') for (const id of ended(typeof content === 'string' ? content : toolText(content))) running.delete(id);
       turn = { from: kind === 'peer' ? 'message' : kind === 'task-notification' ? 'task' : starts === 0 && tail.complete ? 'brief' : 'other',
-        by: kind === 'peer' ? String(row.origin.from || '') : null, tools: 0, writes: 0, sends: 0, delivers: 0, waits: new Set(), open: new Set(), asks: false, lastAt: Date.parse(row.timestamp), text: '' };
+        by: kind === 'peer' ? senderOf(row.origin) : null, tools: 0, writes: 0, sends: 0, delivers: 0, kept: null, waits: new Set(), open: new Set(), asks: false, lastAt: Date.parse(row.timestamp), text: '' };
       turns.push(turn);
       starts += 1;
       continue;
@@ -123,16 +150,34 @@ function sideTurns(file, cliId, sinceMs, endedAt) {
       const name = String(part.name || '');
       const command = String(part.input?.command || '');
       if (/(?:^|__)(?:SendMessage|send_message)$/.test(name)) { turn.sends += 1; turn.delivers += 1; }
-      else if (/^(?:Edit|Write|NotebookEdit)$/.test(name) || WRITE_COMMAND.test(command)) { turn.writes += 1; if (WRITE_COMMAND.test(command)) turn.delivers += 1; }
+      else {
+        const pushes = PUSHES.test(command), commits = COMMITS.test(command), sends = pushes || WRITE_COMMAND.test(command);
+        if (sends || commits || /^(?:Edit|Write|NotebookEdit)$/.test(name)) turn.writes += 1;
+        if (sends) turn.delivers += 1;
+        if (pushes || commits) turn.kept = !pushes;
+      }
       if (ASKS(part)) { turn.delivers += 1; turn.asks = true; }
-      if (name === 'Monitor' || (/^(?:Bash|PowerShell)$/.test(name) && part.input?.run_in_background === true)) { turn.waits.add(String(part.id || '')); running.add(String(part.id || '')); }
+      if (name === 'Monitor' || (/^(?:Bash|PowerShell)$/.test(name) && part.input?.run_in_background === true)) { turn.waits.add(String(part.id || '')); running.set(String(part.id || ''), { at: Date.parse(row.timestamp), command }); }
     }
   }
   // The app writes its own mark as the last row of a turn it stopped.
   const last = until(Infinity).filter(row => row.type === 'assistant' || opens(row)).at(-1);
   const stopped = last?.type === 'user' && interrupted(last.message?.content) ? Date.parse(last.timestamp) : null;
+  // The app writes a summary of a long chat in the middle of a turn, stamped with an older time: no start of one (turnOpening),
+  // and the file's own order counts, not the times.
+  const back = by => {
+    try {
+      for (const row of require('./toolkit-transcript-tail.cjs').entriesBack(file, { wanted: /"turnPosition"|"queued_command"/, limit: TURN_BYTES, until: by })) {
+        if (row.isSidechain || Date.parse(row.timestamp) > Date.parse(rows.at(-1).timestamp)) continue;
+        hears(row);
+        if (require('./toolkit-message-sender.cjs').turnOpening(row)) { read.from = Date.parse(row.timestamp); return true; }
+      }
+    } catch { /* A log that cannot be read shows no start. */ }
+    return false;
+  };
   const movedAt = Math.max(...until(Infinity).filter(row => own(row) || opens(row)).map(row => Date.parse(row.timestamp)));
-  return { turns: turns.filter(item => item.lastAt > sinceMs), running: running.size, newer, stopped, movedAt };
+  const read = { turns: turns.filter(item => item.lastAt > sinceMs), running: running.size, newer, stopped, movedAt, jobs: [...running.values()], heard, from: tail.complete ? -Infinity : Date.parse(rows[0].timestamp), back: tail.complete || rows.some(row => opens(row) && row.isCompactSummary !== true) ? null : back };
+  return read;
 }
 
 // A turn that a message from this chat (`self`) started and that wrote nothing only answers that message:

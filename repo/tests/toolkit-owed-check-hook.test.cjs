@@ -2720,7 +2720,7 @@ test('R2-R4 (#1808 row 8): parked, started after the ready turn, started before 
     ['R1 no review at all', fx => fx, [NOT_STARTED]],
     ['a review parked for another task', fx => nextGate(fx, 51, 12), [NOT_STARTED]],
     ['a build (G1) parked for the task is no review', fx => nextGate(fx, 51, 11, { gate: 'G1' }), [NOT_STARTED]],
-    ['a message to the builder after its ready turn does not clear it', fx => nextGate(fx, 51, 11).send({ to: CHILD(1) }, { hoursAgo: 1 }), [PARKED]],
+    ['a message to the builder after its ready turn does not clear it', fx => nextGate(fx, 51, 11).send({ to: CHILD(1) }, { hoursAgo: 1 }), [`${PARKED}; it has not read your message of ${iso(NOW - HOUR).slice(0, 16)}Z`]],
     ['the builder archived here', fx => nextGate(fx, 51, 11).archive(1, { hoursAgo: 1 }), []],
   ];
   for (const [why, then, lines] of CASES) {
