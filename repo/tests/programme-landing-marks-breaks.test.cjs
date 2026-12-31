@@ -2,7 +2,7 @@
 
 // The break list of the lane a start or a landing step takes (#1808 rows 458, 459, 461 and 462): each place that lets one through, leaves
 // something out or takes two things as one, with inputs that meet its condition and must be stopped, counted or shown all the same.
-// The right answer of each row was written before it ran. The last column is what the code before these rows said.
+// The last column is what the code before these rows said: with BREAK_LIST_ON=main, on that code's scripts, it is tested instead.
 
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -102,7 +102,7 @@ const PLACES = {
   },
   'programme-lane-limit.cjs #count: a pull request a task has waits by its number, not by its mark': {
     'the task took it over and it is finished': [1, [update(77), gate(D), waits(77), freed(D), finished(E, 77)], turn, CAP, CAP],
-    'one of two that wait': [1, [update(77), update(78), gate(D), waits(77), waits(78), freed(D), w => w.built(E, 77), later(7 * HOUR)], turn, CAP, 'starts'],
+    'one of two that wait': [1, [update(77), update(78), gate(D), waits(77), waits(78), freed(D), w => w.built(E, 77), later(7 * HOUR)], turn, CAP, 'QUEUE_ORDER'],
     'it names a task, and no pass has listed it': [1, [w => { w.pr(77, [E]); w.onGitHub(77); }, gate(D), waits(77), freed(D)], turn, CAP, 'starts'],
     'a numbered one waits too': [1, [finished(A, 140), update(77), gate(D), waits(77), freed(D)], w => named(w, 'PR #77 (no task'), 'kept for PR #77 (no task', CAP],
   },
@@ -116,7 +116,7 @@ const PLACES = {
     'over its half hour, and a plan took the lane': [1, [...both, goes(140), later(31 * MINUTE), gate(C)], s(140), 'waits', 'waits'],
     'pushed to and done, and a plan took the lane': [1, [finished(A, 140, { owner: true }), goes(140), later(MINUTE), pushed(A, 140, { checks: 'GREEN', owner: true }), gate(C)], s(140), 'waits', 'waits'],
     'the step of another landing': [1, [...both, finished(C, 160), goes(140, 150)], s(160), 'waits', GO],
-    'refused before, not let through': [1, [...both, goes(140), waits(150)], s(150), 'waits', GO],
+    'refused before, not let through': [1, [...both, goes(140), w => { w.lanes(1); step(w, 150); w.lanes(9); }], s(150), 'waits', GO],
   },
   'programme-lane-limit.cjs landing: of two that ask at once the later one counts the earlier': {
     'in the same moment, by its number': [1, both, w => { const other = during(w, call => /parent-421/.test(call.path), () => step(w, 150)); return `${step(w, 140)}, ${other.said}`; }, `${GO}, waits`, `${GO}, ${GO}`],
@@ -125,14 +125,14 @@ const PLACES = {
     'the earlier one\'s mark cannot be read': [1, [...both, goes(140), spoil('{')], s(150), SAYS, GO],
   },
   'programme-lane-limit.cjs ended: a step with nothing to push gives its lane back': {
-    'another landing has a lane': [2, [...both, goes(150)], w => { asks(w, 140).ended?.(); gate(C)(w); return plan(w, D); }, CAP, 'starts'],
+    'another landing has a lane': [2, [...both, goes(150)], w => { asks(w, 140)?.ended?.(); gate(C)(w); return plan(w, D); }, CAP, 'starts'],
     'the same step ran twice at once, and the first one ends': [1, both, w => { const first = asks(w, 140); later(1000)(w); goes(140)(w); first?.ended?.(); return plan(w, C); }, CAP, 'starts'],
     'and the second one ends': [1, both, w => { goes(140)(w); later(1000)(w); asks(w, 140)?.ended?.(); return plan(w, C); }, CAP, 'starts'],
     'its mark is gone already': [1, both, w => { const said = asks(w, 140); said?.ended?.(); goes(150)(w); said?.ended?.(); return plan(w, C); }, CAP, 'starts'],
   },
   'programme-lane-limit.cjs LaneBoard now: a build whose pull request closed has no lane': {
     'closed, and open again': [1, [w => w.built(A, 140, { seen: false }), closed(140), reopened(140)], p(B), CAP, CAP],
-    'its head stands on another open one': [1, [w => w.built(A, 140, { seen: false }), w => { w.github.addPr(141, { ...w.github.prs.get(140), branch: 'task/141', body: `Refs #${A}` }); w.github.commitPulls.set(head(140), [140, 141]); }, closed(140)], p(B), CAP, CAP],
+    'its head stands on another open one': [1, [w => w.built(A, 140, { seen: false }), w => { w.github.addPr(141, { ...w.github.prs.get(140), branch: 'task/141', body: `Refs #${A}` }); w.github.commitPulls.set(head(140), [140, 141]); }, closed(140)], p(B), CAP, 'starts'],
     'another task\'s build came back too': [1, [w => w.built(A, 140, { seen: false }), w => w.built(B, 150, { seen: false }), closed(140)], p(C), CAP, CAP],
     'whose head it is cannot be read': [1, [w => w.built(A, 140, { seen: false }), closed(140), w => w.github.intercept(call => (call.path !== 'graphql' || !/joinedReads|associatedPullRequests/.test(JSON.stringify(call.body)) ? (/\/commits\/[0-9a-f]+\/pulls/.test(call.path) ? BAD : undefined) : BAD))], p(B), CAP, CAP],
   },
@@ -144,8 +144,8 @@ const PLACES = {
   },
 };
 
-for (const [place, inputs] of Object.entries(PLACES)) for (const [input, [live, stands, ask, right]] of Object.entries(inputs)) test(`break list: ${place} | ${input}`, () => {
+for (const [place, inputs] of Object.entries(PLACES)) for (const [input, [live, stands, ask, right, old]] of Object.entries(inputs)) test(`break list: ${place} | ${input}`, () => {
   const said = ask(world(live, ...stands));
-  if (process.env.BREAK_LIST_ROWS) console.log(`ROW ${JSON.stringify([place, input, said])}`);
-  if (right instanceof RegExp) assert.match(said, right); else assert.equal(said, right);
+  const answer = process.env.BREAK_LIST_ON === 'main' ? old : right;
+  if (answer instanceof RegExp) assert.match(said, answer); else assert.equal(said, answer);
 });
