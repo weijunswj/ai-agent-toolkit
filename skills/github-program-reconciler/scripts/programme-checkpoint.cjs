@@ -159,8 +159,9 @@ const GATED_VERDICTS = ['READY_FOR_G2', 'PLAN_READY'];
 function parseReturnBlock(message) {
   if (typeof message !== 'string' || !message.includes('```toolkit-return')) return { entry: null, error: null };
   const { lines } = require('./github-page.cjs').readPage(message);
-  const own = lines.filter(line => line.kind === 'mark' && !line.hidden && !line.quote && line.text.includes('```toolkit-return')).map(line => RETURN_BLOCK.exec(message.slice(line.start)));
-  const blocks = own.filter(found => found?.index <= found?.input.indexOf('\n'));
+  const own = lines.filter(line => line.text.includes('```toolkit-return') && line.kind !== 'code' && !line.hidden && !line.quote);
+  const blocks = own.filter(line => line.kind === 'mark').map(line => RETURN_BLOCK.exec(message.slice(line.start))).filter(found => found?.index <= found?.input.indexOf('\n'));
+  // One it shows in another way, as below a raw tag, is said to be unreadable.
   if (!blocks.length) return { entry: null, error: own.length || !RETURN_BLOCK.test(message) ? 'RETURN_BLOCK_INVALID' : null };
   const fields = {};
   for (const line of blocks.at(-1)[1].split(/\r?\n/)) {

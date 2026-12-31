@@ -363,6 +363,11 @@ test('red-first and break list (#1807 row 219): a return block counts only where
   }
   // As before: its own block in every form replies have, and one that cannot be read is said as that.
   for (const text of [block(), returnBlock('g1-old'), block().replace(/\n/g, '\r\n'), `Done. <!-- note -->\n\n${block()}`, `Done: the \`<!--\` case.\n\n${block()}`, `- item\n\n  ${block().split('\n').join('\n  ')}`, `${block('g1-first')}\n\n${block()}`]) assert.deepEqual(read(text), ['g1-old', null], text);
+  // Shown, and not as a block: it is told, never dropped without a word.
+  for (const text of [`<details>\n${block()}\n</details>`, `My return is ${block()}`, `| a |\n| - |\n${block().split('\n')[0]} |\n\n~~~\n${block()}\n~~~`]) {
+    const [id, error] = read(text);
+    assert.ok(id === 'g1-old' || error === 'RETURN_BLOCK_INVALID', text);
+  }
   for (const text of [`${F}toolkit-return\nreturn_id: g1-old`, `${F}toolkit-return\nnonsense\n${F}`, `~~~\n${block()}\n~~~\n\n${F}toolkit-return\nreturn_id: g1-new`]) {
     assert.deepEqual(read(text), [null, 'RETURN_BLOCK_INVALID'], text);
     assert.equal(returnIn(text, 'G2'), null, text);
@@ -374,12 +379,12 @@ test('red-first and break list (#1807 row 211): a gate chat binds no assignment 
   const ROUTES = { G0: 'DISCOVERY opus-5.6/xhigh', G1: 'BUILDER opus-5.6/high', G2: 'opus opus-5.6/xhigh' };
   const briefOf = (gate, job = 'plan next') => `Wait.\nGate: ${gate}\nRoute: owner-claude ${ROUTES[gate]}\nJob: ${job}\nFirst turn: reply only READY, then stop. The controller sends the go-ahead.`;
   // One bind by a chat that opened with `brief`, for an open assignment of `role`.
-  const bind = (role, brief, { unread = false } = {}) => {
+  const bind = (role, brief, { unread = false, rows = [] } = {}) => {
     const fx = fixture(), home = tmp(), session = '11111111-2222-4333-8444-555555555555';
     fx.ctrl(['assign', '--issue', '423', '--role', role, '--assignment', 'the-id']);
     const file = path.join(home, 'projects', 'x', `${session}.jsonl`);
     fs.mkdirSync(path.dirname(file), { recursive: true });
-    if (brief !== null) fs.writeFileSync(file, unread ? '{' : `${JSON.stringify({ type: 'user', message: { role: 'user', content: brief } })}\n`);
+    if (brief !== null) fs.writeFileSync(file, unread ? '{' : `${[brief, ...rows].map(content => JSON.stringify({ type: 'user', message: { role: 'user', content } })).join('\n')}\n`);
     const { error } = fx.run(['bind', '--issue', '423', '--assignment', 'the-id', '--session', session], { environment: { CLAUDE_CODE_SESSION_ID: session, CLAUDE_CONFIG_DIR: home } });
     const written = checkpoint.readLocalBinding(checkpoint.sessionHash(session), { sessionsDir: fx.sessionsDir }) !== null || fx.reconcile().findings.some(entry => entry.code === 'GATE_ACTIVE');
     return error ? `${error.code}${written ? ', and it was written' : ''}: ${error.message}` : written ? 'bound' : 'nothing written';
@@ -387,7 +392,14 @@ test('red-first and break list (#1807 row 211): a gate chat binds no assignment 
   for (const [role, gate] of [['G1', 'G0'], ['G2', 'G0'], ['G0', 'G1'], ['G2', 'G1'], ['G1', 'G2']]) {
     assert.match(bind(role, briefOf(gate)), new RegExp(`^GATE_STATE: Assignment the-id is ${role} work, and this chat is a ${gate} chat by its own brief\\. Nothing was written\\. `), `${gate} chat, ${role} id`);
   }
-  assert.match(bind('G1', `Build it.\n\n${briefOf('G0')}\nGate: G1`), /^GATE_STATE/, 'the first Gate line is the brief\'s');
+  const REFUSED = {
+    'the first Gate line is the brief\'s': [`Build it.\n\n${briefOf('G0')}\nGate: G1`],
+    'behind a note of the app': [`<system-reminder>\nx\n</system-reminder>\n\n${briefOf('G0')}`],
+    'in parts': [[{ type: 'text', text: 'Plan it.' }, { type: 'text', text: briefOf('G0') }]],
+    'a later message names the other gate': [briefOf('G0'), { rows: [briefOf('G1', 'PR new')] }],
+    'a row behind it is broken': [briefOf('G0'), { rows: ['x'.repeat(2e6), 'go on'] }],
+  };
+  assert.deepEqual(Object.entries(REFUSED).filter(([, [brief, more]]) => !/^GATE_STATE: /.test(bind('G1', brief, more))).map(([name]) => name), []);
   // Its own gate, a chat with no brief, one that only names a gate, and a log that cannot be read bind as before.
   for (const [role, brief, more] of [['G0', briefOf('G0')], ['G1', briefOf('G1', 'PR new')], ['G2', briefOf('G2', 'review next')], ['G1', 'Please build #423.'], ['G1', 'Gate: G0 is done, now build it.'], ['G1', null], ['G1', briefOf('G0'), { unread: true }]]) assert.equal(bind(role, brief, more), 'bound', String(brief).slice(0, 40));
 });

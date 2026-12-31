@@ -1043,6 +1043,7 @@ test('red-first and break list (#1807 row 226): a train\'s own line on testing i
     'a line for another member in a comment above': body => `<!--\n${OTHER}\n-->\n\n${body}`,
     'one in a block of code above': body => `\`\`\`\n${OTHER}\n\`\`\`\n\n${body}`,
     'two in a comment above': body => `<!--\n${OTHER}\n${OTHER}\n-->\n\n${body}`,
+    'one in a longer block, a block in it': body => `\`\`\`\`\n\`\`\`\n${OTHER}\n\`\`\`\n\`\`\`\`\n\n${body}`,
     'nothing hidden': body => body,
   };
   assert.deepEqual(Object.entries(HELD).filter(([, change]) => status(change) !== 'refused').map(([name]) => name), []);

@@ -255,7 +255,7 @@ function builder(t) {
   const chat = session(t, { gate: 'G1', extra: 'Job: PR new', folder: work, home });
   // What git leaves of a push that took, and of a branch made here.
   const ref = (name, there = true) => { const file = path.join(work, '.git', ...name.split('/')); if (!there) return fs.rmSync(file); fs.mkdirSync(path.dirname(file), { recursive: true }); return fs.writeFileSync(file, `${A}\n`); };
-  return { run: command => chat.call(bash(command)).deny, sent: branch => ref(`refs/remotes/origin/${branch}`), pruned: branch => ref(`refs/remotes/origin/${branch}`, false), made: branch => ref(`refs/heads/${branch}`), work };
+  return { dir, run: command => chat.call(bash(command)).deny, sent: branch => ref(`refs/remotes/origin/${branch}`), pruned: branch => ref(`refs/remotes/origin/${branch}`, false), made: branch => ref(`refs/heads/${branch}`), work };
 }
 test('red-first (#1807 row 211): an id or a branch that did not take never keeps a parked chat from the right one', t => {
   const MISTYPED = 'g0-1800-othr', RIGHT = 'g0-1800-other';
@@ -293,6 +293,7 @@ test('break list (#1807 row 211): a chat whose bind or push took, or cannot be t
     'its binding names no assignment': [[BIND(B1)], BIND(A1), home => fs.writeFileSync(bindingOf(home, 's'), '{}')],
     'it was seen to take, and the binding is gone since': [[BIND(B1), SAVE(B1)], BIND(A1), home => fs.rmSync(bindingOf(home, 's'))],
     'the session is written in a way Toolkit cannot read': [[BIND(B1).replace(/ s$/, ' "$MINE"')], BIND(A1), home => fs.rmSync(path.join(home, 'programme-sessions'), { recursive: true, force: true })],
+    'a folder stands where its binding was': [[BIND(B1)], BIND(A1), home => { fs.rmSync(bindingOf(home, 's')); fs.mkdirSync(bindingOf(home, 's')); }],
     'no bind, a save under the Assignment line\'s plan': [[SAVE(A1)], BIND(B1)],
     'the bind did not take, and the save goes under its id': [[], SAVE(B1), null, BIND(B1)],
   };
@@ -304,10 +305,12 @@ test('break list (#1807 row 211): a chat whose bind or push took, or cannot be t
     if (!chat.call(bash(command)).deny) wrong.push(name);
   }
   // A plan another chat holds: one whose bind took, or was seen to take.
-  for (const [name, more] of Object.entries({ 'another chat\'s bind took': [], 'and it saved': [SAVE(B1)] })) {
-    const { other } = planner(t, 'Job: plan next', [BIND(B1), ...more]);
+  for (const [name, [more, change]] of Object.entries({ 'another chat\'s bind took': [[]], 'and it saved': [[SAVE(B1)]], 'another chat\'s binding cannot be read': [[], home => fs.writeFileSync(bindingOf(home, 's'), '{')], 'another chat\'s bind took, and it is gone since it saved': [[SAVE(B1)], home => fs.rmSync(bindingOf(home, 's'))] })) {
+    const { other, home } = planner(t, 'Job: plan next', [BIND(B1), ...more]);
+    change?.(home);
     if (!other('Job: plan next').call(bash(BIND(B1))).deny) wrong.push(name);
   }
+  const SECOND = ({ dir }) => `git -C "${path.join(dir, 'second').replaceAll('\\', '/')}" push origin feat-a`;
   const BUILDERS = {
     'plain: its own branch': [({ run }) => run(PUSH('feat-a')), PUSH('feat-b')],
     'a branch made and pushed in one call': [({ run, sent }) => { run(`git checkout -b feat-c && ${PUSH('feat-c')}`); sent('feat-c'); }, PUSH('feat-a')],
@@ -315,10 +318,15 @@ test('break list (#1807 row 211): a chat whose bind or push took, or cannot be t
     'its push took and git keeps its refs in one file': [({ run, work }) => { run(PUSH('feat-c')); fs.writeFileSync(path.join(work, '.git', 'packed-refs'), `${B} refs/remotes/origin/feat-c\n`); }, PUSH('feat-a')],
     'seen to take, merged and pruned since': [({ run, sent, pruned }) => { run(PUSH('feat-c')); sent('feat-c'); run(`gh pr create --head feat-c --title x ${G1_BODY}`); pruned('feat-c'); }, PUSH('feat-a')],
     'a branch that is here, its push refused': [({ run, made }) => { made('feat-c'); run(PUSH('feat-c')); }, PUSH('feat-a')],
+    'it took in one checkout, and the next push is from another': [({ run, sent, dir }) => { run(PUSH('feat-c')); sent('feat-c'); checkout(dir, { name: 'second', governance: 'enabled' }); }, SECOND],
+    'its checkout is gone since': [({ run, work, dir }) => { run(PUSH('feat-c')); checkout(dir, { name: 'second', governance: 'enabled' }); fs.rmSync(path.join(work, '.git'), { recursive: true }); }, SECOND],
+    'the file git keeps its refs in cannot be read': [({ run, work }) => { run(PUSH('feat-c')); fs.mkdirSync(path.join(work, '.git', 'packed-refs')); }, PUSH('feat-a')],
+    'git keeps its refs in its newer form': [({ run, work }) => { fs.mkdirSync(path.join(work, '.git', 'reftable')); run(PUSH('feat-c')); }, PUSH('feat-a')],
+    'a long file of refs': [({ run, work }) => { fs.writeFileSync(path.join(work, '.git', 'packed-refs'), `${`${B} refs/tags/x\n`.repeat(25000)}${B} refs/heads/feat-c\n`); run(PUSH('feat-c')); }, PUSH('feat-a')],
     'pushed by address, which leaves no trace': [({ run }) => run('git push https://github.com/acme/app.git HEAD:feat-c'), PUSH('feat-a')],
     'a new pull request for a branch that is not here': [({ run }) => run(`gh pr create --head feat-c --title x ${G1_BODY}`), PUSH('feat-a')],
   };
-  for (const [name, [before, command]] of Object.entries(BUILDERS)) { const world = builder(t); before(world); if (!world.run(command)) wrong.push(name); }
+  for (const [name, [before, command]] of Object.entries(BUILDERS)) { const world = builder(t); before(world); if (!world.run(typeof command === 'string' ? command : command(world))) wrong.push(name); }
   assert.deepEqual(wrong, []);
 });
 

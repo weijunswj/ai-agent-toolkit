@@ -160,9 +160,15 @@ function currentBranch(dirs) {
 }
 
 function hasRef(dirs, ref) {
-  if (fs.existsSync(path.join(dirs.common, ...ref.split('/')))) return true;
-  try { return readSmall(path.join(dirs.common, 'packed-refs')).split(/\r?\n/).some(line => line.endsWith(` ${ref}`)); } catch { return false; }
+  return fs.existsSync(path.join(dirs.common, ...ref.split('/'))) || Boolean(packedRefs(dirs)?.some(line => line.endsWith(` ${ref}`)));
 }
+// The lines of the file git keeps older refs in, none where there is no such file, null where it cannot be read.
+function packedRefs(dirs) {
+  try { return fs.readFileSync(path.join(dirs.common, 'packed-refs'), 'utf8').split(/\r?\n/); } catch (error) { return error.code === 'ENOENT' ? [] : null; }
+}
+// Whether a checkout has a branch, made there or known on `remote`; one that is gone, cannot be read or keeps its refs in
+// git's newer form may have it.
+const mayHave = (dirs, branch, remote) => hasRef(dirs, `refs/heads/${branch}`) || hasRef(dirs, `refs/remotes/${remote}/${branch}`) || !fs.existsSync(dirs.common) || fs.existsSync(path.join(dirs.common, 'reftable')) || packedRefs(dirs) === null;
 
 // The default branch of `remote` as this checkout last saw it, else main or master when tracked.
 function defaultBranch(dirs, remote) {
@@ -190,20 +196,19 @@ function checkoutKey(dirs) {
   return repoKey(configValue(configText(dirs), 'remote', 'origin', 'url')) || `path:${dirs.root.replace(/\\/g, '/').toLowerCase()}`;
 }
 
-// A push or new pull request read as { repo, home, branches, all, base, remote, has } against the checkout, or null
+// A push or new pull request read as { repo, home, branches, all, base, remote, dirs } against the checkout, or null
 // outside one: `repo` is where it goes, `home` the checkout's own repository (origin), `base` the
 // default branch (null when none is recorded), which the push floor owns and which never ties, `remote` the named
-// remote a push goes to, and `has(branch, remote)` whether the checkout has that branch, made here or known there.
+// remote a push goes to, and `dirs` the checkout's own folders.
 function branchTarget(effect) {
   const dirs = gitDirs(effect.folder);
   if (!dirs) return null;
   const config = configText(dirs);
   const current = currentBranch(dirs);
-  const has = (branch, remote) => branch === current || hasRef(dirs, `refs/heads/${branch}`) || hasRef(dirs, `refs/remotes/${remote}/${branch}`);
   if (effect.kind === 'pr-create') {
     const repo = effect.repo ? repoKey(effect.repo) : checkoutKey(dirs);
     const branch = effect.head || current;
-    return { repo, home: checkoutKey(dirs), branches: branch ? [branch] : [], all: false, base: defaultBranch(dirs, 'origin'), has };
+    return { repo, home: checkoutKey(dirs), branches: branch ? [branch] : [], all: false, base: defaultBranch(dirs, 'origin') };
   }
   const word = String(effect.remote || '') || (current && configValue(config, 'branch', current, 'remote')) || 'origin';
   const named = /^[A-Za-z0-9._-]+$/.test(word);
@@ -219,7 +224,7 @@ function branchTarget(effect) {
     else if (/^refs\//.test(name)) name = '';
     if (name && !branches.includes(name)) branches.push(name);
   }
-  return { repo, home: checkoutKey(dirs), branches, all: Boolean(effect.all), base, remote: named && url ? word : null, has };
+  return { repo, home: checkoutKey(dirs), branches, all: Boolean(effect.all), base, remote: named && url ? word : null, dirs };
 }
 
 // ---- The record ----
@@ -303,9 +308,10 @@ class GateChats {
 
   // Whether the call that tied a chat took. `asked` is on the record until that was seen: `session`, the chat a plan was
   // bound for, whose binding (programme-checkpoint.cjs) then names it, or `remote`, where a branch that was not there was
-  // pushed, which leaves a ref in the checkout (`has`). What cannot be read, and a tie with nothing to see, took.
-  #took({ asked, tie }, has = () => true) {
-    if (asked?.remote) return has(tie.branch, asked.remote);
+  // pushed, which leaves a ref in that checkout (`common`, its git folder). What cannot be read, and a tie with nothing to
+  // see, took.
+  #took({ asked, tie }) {
+    if (asked?.remote) return mayHave(asked, tie.branch, asked.remote);
     if (!asked?.session) return true;
     try { return JSON.parse(fs.readFileSync(path.join(path.dirname(this.folder), 'programme-sessions', `${asked.session}.json`), 'utf8')).assignment.toLowerCase() === tie.plan; } catch (error) { return error.code !== 'ENOENT'; }
   }
@@ -331,7 +337,7 @@ class GateChats {
     const record = read.record || null;
     if (record && record.state === 'lost') return { deny: `${PREFIX}this ${record.gate} chat was marked lost${record.lost_reason ? ` (${record.lost_reason})` : ''}, so its job went to a successor chat. Stop here and report to the controller.`, notes };
     if (record && record.state === 'closed') return { deny: `${PREFIX}this ${record.gate} chat's gate record was closed by the controller${record.closed_reason ? ` (${record.closed_reason})` : ''}, so its branch is free for a successor builder. Stop here and report to the controller: if this chat is to carry on, recording its live assignment for it again (gate-session --host-session) opens it.`, notes };
-    const took = Boolean(record?.tie) && this.#took(record, wanted.has);
+    const took = Boolean(record?.tie) && this.#took(record);
     const own = took ? record.tie : null;
     if (record && record.state === 'done' && !record.tie) return { deny: `${PREFIX}this ${record.gate} chat's job is marked done, so it takes no new work. Stop here and report to the controller.`, notes };
     const job = (record && record.job) || (chat.job ? chat.job.text : null);
@@ -374,7 +380,7 @@ class GateChats {
   }
 
   // The other chats of `gate` tied to the same job, freed ones included.
-  holders(hash, gate, tie) { return this.list().filter(other => other.hash !== hash && other.gate === gate && other.tie && sameTie(other.tie, tie) && this.#took(other)); }
+  holders(hash, gate, tie) { return this.list().filter(other => other.hash !== hash && other.gate === gate && other.tie && sameTie(other.tie, tie) && (other.asked?.remote || this.#took(other))); }
 
   // The builder (G1) record under `hash`, or null; throws when it cannot be read.
   builder(hash) {
@@ -453,11 +459,11 @@ function reopenClosed({ directory, hash }) {
   } catch (error) { return `not reopened (${error.code || error.message})`; }
 }
 
-// The ties a call wants for this chat's gate, from its effects: { ties, asked, has } or { error }: `asked` is what will
-// show that the call took, null where nothing can, and `has(branch, remote)` whether the call's checkout has a branch.
+// The ties a call wants for this chat's gate, from its effects: { ties, asked } or { error }: `asked` is what will show
+// that the call took, null where nothing can.
 function tiesFor(chat, effects, notes) {
   const ties = [];
-  let asked = null, has;
+  let asked = null;
   const add = tie => { if (!ties.some(seen => sameTie(seen, tie))) ties.push(tie); };
   for (const effect of effects) {
     if (!effect || typeof effect !== 'object') continue;
@@ -475,14 +481,13 @@ function tiesFor(chat, effects, notes) {
       // With no default branch recorded (a fresh clone of a new repository has no origin/HEAD and tracks no
       // branch), main and master are taken as it, so a scratch repository's first push never ties (#1808 row 43).
       const base = branch => (target.base ? branch === target.base : ['main', 'master'].includes(branch));
-      has = target.has;
       for (const branch of target.branches) if (!base(branch)) {
         add({ repo: target.repo, branch });
-        if (target.remote && !has(branch, target.remote)) asked = { remote: target.remote };
+        if (target.remote && branch !== currentBranch(target.dirs) && !mayHave(target.dirs, branch, target.remote)) asked = { remote: target.remote, common: target.dirs.common };
       }
     }
   }
-  return { ties, asked, has };
+  return { ties, asked };
 }
 
 function sameTie(left, right) {
