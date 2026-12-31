@@ -287,7 +287,6 @@ function unprovenCommand(sent) {
 // What is said of the merge lines a message held: the ones noted, with who sent them still to be checked behind
 // the app's reminder, or the note the hold gave instead.
 function mergeNote(sent, { count, note, listNote = '' }) {
-  if (sent.author === 'unsure') return require('./toolkit-claude-owner-prompt.cjs').unprovenMerge(sent.words);
   if (!count) return note || listNote;
   return (sent.author === 'claimed' ? `Toolkit noted a merge line in this message (${count}), after the note the app put in front of it. It counts only if the app's record shows the user sent the message, which Toolkit checks when the merge runs.` : `Toolkit recorded ${count} explicit merge approval(s).`) + (listNote && `\n${listNote}`);
 }
@@ -309,7 +308,8 @@ function respondSteady(event, input, options) {
       // The host is this entry point's own (Claude Code), never a payload field.
       const sent = ownerPromptOf(input, cloud, options.now);
       if (sent.author !== 'other') try {
-        approvalNote = mergeNote(sent, (options.mergeHold || mergeHold()).recordPromptNote({ ...input, prompt: sent.prompt }, { environment: options.environment || process.env, registryOptions: options.registryOptions, now: options.now, host: 'claude', continuation: continuationOf(options), sender: sent.sender, shown: require('./toolkit-claude-owner-prompt.cjs').shownIn(input) }));
+        const { shownIn, UNPROVEN_MERGE } = require('./toolkit-claude-owner-prompt.cjs');
+        approvalNote = mergeNote(sent, (options.mergeHold || mergeHold()).recordPromptNote({ ...input, prompt: sent.words ?? sent.prompt }, { unproven: sent.author === 'unsure' ? UNPROVEN_MERGE : '', environment: options.environment || process.env, registryOptions: options.registryOptions, now: options.now, host: 'claude', continuation: continuationOf(options), sender: sent.sender, shown: shownIn(input) }));
       } catch { approvalNote = 'Toolkit could not record merge approvals from this message. A later merge still needs an unused recorded approval.'; }
       // Cloud override (Projects base-overrides list): the governance question is not asked in
       // cloud sessions, which cannot keep the owner's answer; nothing is held either way.

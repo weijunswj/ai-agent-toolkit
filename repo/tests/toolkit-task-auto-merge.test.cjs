@@ -549,9 +549,9 @@ if (HOST === 'claude-code') test('closure matrix: typed, card, offer and standin
     assert.equal(typed.count, row.records ? 1 : 0, `${row.id} typed`);
     if (row.records) assert.equal(typed.note, '', `${row.id} no note`);
     else {
-      assert.match(typed.note, /read a merge approval for owner\/a#7 in this message but did not record it/, row.id);
-      assert.match(typed.note, /in a new chat on this computer, as a direct Projects message to the lane, or by the Merge button on GitHub/, row.id);
-      assert.match(typed.note, /Do not ask the user to type it again in this chat/, row.id);
+      assert.match(typed.listNote, /read a merge approval for owner\/a#7 in this message but did not record it/, row.id);
+      assert.match(typed.listNote, /in a new chat on this computer, as a direct Projects message to the lane, or by the Merge button on GitHub/, row.id);
+      assert.match(typed.listNote, /Do not ask the user to type it again in this chat/, row.id);
     }
     new hold.MergeApprovals({ registryOptions }).drop('owner/a', 7);
     // Card: the exact card is noted for its answer only where a tap could count.
@@ -592,7 +592,7 @@ if (HOST === 'claude-code') test('closure matrix, cloud: a resumed cloud session
     setup(id);
     const typed = hold.recordPromptNote({ cwd: ctx.repo, session_id: id, prompt: 'merge 7' }, { registryOptions, environment: cloud, host: 'claude' });
     assert.equal(typed.count, records ? 1 : 0, row);
-    assert.equal(typed.note, '', `${row}: no note in a cloud session`);
+    assert.equal(typed.note || typed.listNote || '', '', `${row}: no note in a cloud session`);
     new hold.MergeApprovals({ registryOptions }).drop('owner/a', 7);
     const said = claudeHook.respond('UserPromptSubmit', { cwd: ctx.repo, session_id: id, prompt: 'merge 7' }, { registryOptions, environment: cloud });
     assert.equal(Boolean(found()), records, `${row} through the hook`);
