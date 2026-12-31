@@ -88,7 +88,9 @@ function together(stands, said, { list, train = false, mainRuns = false } = {}, 
   fs.writeFileSync(live, JSON.stringify(facts));
   const reads = repository => {
     const read = new finder.LiveFacts(live, repository), comments = read.comments.bind(read);
-    read.comments = number => { if (given.cut && number === 60) throw new Error('could not read the comments of #60'); return comments(number); };
+    // `reads_of_50` (change): how often GitHub gives #50's comments before a read of them fails.
+    let left = facts.reads_of_50 ?? Infinity;
+    read.comments = number => { if ((given.cut && number === 60) || (number === 50 && (left -= 1) < 0)) throw new Error(`could not read the comments of #${number}`); return comments(number); };
     return read;
   };
   const step = (repository, number, deadline) => new LoneLanding({ cwd: f.repo, registryOptions: f.opts.registryOptions, facts: reads, deadline }).merge(repository, number);
@@ -196,6 +198,7 @@ if (process.env.TOGETHER === 'all') {
       ['a teammate failed it, and so did we', itself(), 50, 'beside it', FAILED, 'no list', ({ top }) => ({ 50: { head: top, comments: [...FAIL(top), review('FAIL', 12, top)] } })],
       ['a teammate failed it, and nothing but a draft is open', itself(), 50, 'beside it', 'nothing', 'no list', failed, edit(60, pull => { pull.draft = true; })],
       ['a teammate failed it, and nobody here reviewed it', itself(), 50, 'beside it', FAILED, 'no list', ({ top }) => ({ 50: { head: top, comments: [review('FAIL', 11, top, 'teammate')] } })],
+      ['a teammate failed it, and a second read of that fails', /^#50 does not land now: teammate failed it at [0-9a-f]{7}, and no later review answers that\./, 50, 'beside it', 'nothing', 'no list', failed, facts => { facts.reads_of_50 = 2; }],
       ['a teammate failed it, and the reviews of the other one could not be read', itself(), 50, 'built on it', 'not readable', 'no list', failed],
     ],
     'reviews that could not be read count only where the work lands': [

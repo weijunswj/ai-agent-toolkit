@@ -996,7 +996,7 @@ class LandingSurvey {
   #judge(pull) {
     const judged = unreadAsSkip(() => judge(pull, this.facts, this), why => ({ unread: true, skip: why }));
     const holds = judged.failed || (judged.member && !this.kinds.listed) ? this.#failedWork(pull) : null;
-    return holds ? { ...holds, holds: true } : judged.member ? withAgentUat(judged.member, String(pull.body || '')) : judged;
+    return holds || judged.failed ? { ...(holds || judged), holds: true } : judged.member ? withAgentUat(judged.member, String(pull.body || '')) : judged;
   }
 
   // With no always-ask list (under one toolkit-train-owner.cjs asks): why `pull` lands neither alone nor on a train, as { skip }, or null: work
@@ -1021,7 +1021,7 @@ class LandingSurvey {
       }
     }
     const each = (all, say) => all.map(one => `${say(one)}, and on #${one.number} ${one.why || `the reviews could not be read (${one.error.message})`}`), comes = found.filter(({ how }) => ['held', 'above', 'maybe'].includes(how));
-    const known = [...(own ? [own.why] : []), ...each(comes.filter(({ why }) => why), ({ number, how, file }) => (how === 'maybe' ? `work of #${number} may land with it (both change ${shown(file)})` : `work of #${number} would land with it (they share commits)`))];
+    const known = [...(own?.why ? [own.why] : []), ...each(comes.filter(({ why }) => why), ({ number, how, file }) => (how === 'maybe' ? `work of #${number} may land with it (both change ${shown(file)})` : `work of #${number} would land with it (they share commits)`))];
     if (known.length) return { skip: `${known.join('; ')}, so get that answered first` };
     for (const { error } of comes) throw Object.assign(error, { brings: true });
     return found.length ? { unread: true, skip: `${each(found, ({ number }) => `whether work of #${number} would land with it ${fault ? `could not be read (${fault})` : 'is not known in this folder'}`).join('; ')}. ${fault ? 'Retry it' : `Run git fetch origin ${[...gone, ...found.map(({ number }) => `pull/${number}/head`)].join(' ')}, then retry`}` } : null;
