@@ -1,8 +1,8 @@
 'use strict';
 
 // Row commands (programme.cjs row-write) that are cut off at the same moment, and what the next run of one of them says: every line they
-// wrote over is back or named (#2366 rows 98 and 99), and a warning that only row 98 gives stops nothing the command still has to do. The rules under it are
-// tried in programme-page-parts.test.cjs.
+// wrote over is back or named (#2366 rows 81, 98, 99, 100, 108, 114 and 115), and a warning that main does not give stops nothing the command still has to do.
+// The rules under it are tried in programme-page-parts.test.cjs.
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -99,7 +99,7 @@ for (const [answer, does] of [['puts the note on again', [noted]], ['leaves it o
 
 const HAND_ROW = body => body.replace(/(- \[.\] .*the third (?:row|line)\n)/, '$1- [ ] A row by hand\n'), LINE = 'Last words by hand.', MOVE = ['--move', 'second row', '--to', '31'];
 const FULL = `${Array.from({ length: 12 }, (_, at) => `- [x] Finished row ${at} ${'with many words that say what was done and how it was proved '.repeat(5)}`).join('\n')}\n`, LONG = Array.from({ length: 100 }, (_, at) => `Line ${at}${' of the long part of this page'.repeat(17)}.\n`).join('');
-const full = body => `${body.replace('- [x] The first row holds\n', first => `${first}${FULL}`)}\n${LONG}`;
+const full = body => `${body.replace(/- \[x\] The first (?:row|line) holds\n/, first => `${first}${FULL}`)}\n${LONG}`;
 // A holder order of two row commands: the tick on #30, then one on #31.
 function runOrder(fx) {
   const parent = fx.parent(), file = path.join(tmp(), 'order.json');
@@ -109,8 +109,8 @@ function runOrder(fx) {
 }
 // A loss the first run of a command did not see: its change was made and taken back before (#2366 row 98), a tick on the third row was taken
 // off by hand, and the cut-off command wrote from the page that still had it. Main said nothing at all.
-function lostUntick(fx, number, change) {
-  const third = body => body.replace(/- \[ \] (.*the third)/, '- [x] $1'), first = bodyOf(fx.github, number), older = third(first), line = body => `${body}\n${LINE}\n`;
+function lostUntick(fx, number, change, third = body => body.replace(/- \[ \] (.*the third)/, '- [x] $1')) {
+  const first = bodyOf(fx.github, number), older = third(first), line = body => `${body}\n${LINE}\n`;
   for (const text of [change(first), first, older, first]) { fx.github.clock += LATER; edited(fx.github, () => text, number); }
   for (const text of [line(older), change(older), line(change(older))]) edited(fx.github, () => text, number);
   fx.github.clock += LATER;
@@ -179,11 +179,12 @@ test('a row by hand that two cut-off moves wrote over is named at every run, als
     assert.match(error.message, /"- \[ \] A row by hand"/);
   }
 });
-// A row by hand waits for its number, and a cut-off command had written over a note: the command does its work to the end, as it always did.
+// A row by hand waits for its number, and a cut-off command had written over a note: the command does its work to the end, as it always did,
+// and then names the note (#2366 row 100: until then it said DONE and no more).
 for (const [what, number, page, run, right] of [
-  ['a move', 31, body => body, fx => fx.row(MOVE).result?.outcome, fx => /- \[x\] (?:\*\*\d+\.\*\* )?The second row holds: moved to #31/.test(bodyOf(fx.github))],
-  ['a full page', 30, full, fx => fx.row(TICK).result?.outcome, fx => !/^- \[x\] .*Finished row/m.test(bodyOf(fx.github))],
-  ['a holder order', 30, body => body, fx => runOrder(fx).results.map(write => write.outcome).join(), fx => /- \[x\] (?:\*\*\d+\.\*\* )?The second line/.test(bodyOf(fx.github, 31))],
+  ['a move', 31, body => body, fx => fx.row(MOVE), fx => /- \[x\] (?:\*\*\d+\.\*\* )?The second row holds: moved to #31/.test(bodyOf(fx.github))],
+  ['a full page', 30, full, fx => fx.row(TICK), fx => !/^- \[x\] .*Finished row/m.test(bodyOf(fx.github))],
+  ['a holder order', 30, body => body, fx => runOrder(fx).results, fx => /- \[x\] (?:\*\*\d+\.\*\* )?The second line/.test(bodyOf(fx.github, 31))],
 ]) test(`a row that waits for its number does not stop ${what} after a cut-off run`, () => {
   const fx = programme({ min: MOVES_SINCE });
   for (const issue of [30, 31]) assert.equal(fx.run(['row-write', '--issue', String(issue), '--number']).error, null);
@@ -191,7 +192,9 @@ for (const [what, number, page, run, right] of [
   edited(fx.github, page); fx.github.clock += LATER;
   cutTogether(fx, [[number === 31 ? MOVE : TICK]], noted, number);
   fx.github.clock += LATER; edited(fx.github, HAND_ROW, number); fx.github.clock += LATER;
-  assert.match(String(run(fx)), /^DONE(,DONE)?$/);
+  const said = run(fx), { error } = said;
+  if (error) assert.equal(error.details?.done, true, error.message); else assert.deepEqual(said.map?.(write => write.outcome), ['WARNED', 'DONE']);
+  assert.ok((error?.message ?? said[0].detail).includes(`"${NOTE}"`));
   assert.ok(right(fx), bodyOf(fx.github).slice(0, 600));
   assert.match(bodyOf(fx.github, number), /- \[ \] \*\*\d+\.\*\* A row by hand/);
 });
@@ -226,4 +229,286 @@ for (const min of [null, SINCE]) test(`#2366 row 99: a row somebody ticked, back
   cutTogether(fx, [[TICK], [['--add'], 'Row of another command']], tickOf('\\*\\*PR 7', 'x'));
   const { error } = runAgain(fx, TICK), row = `${number}**PR 7 G2 L1 (real):** the third row`;
   assert.ok(error?.message.includes(`"- [x] ${row}". The page now has "- [ ] ${row}" in its place: ${EITHER}`), error?.message ?? 'nothing was said');
+});
+
+// ---- The very same change made twice (#2366 row 81) ----
+
+const wait = seconds => fx => body => { fx.github.clock += seconds * 1000; return body; }, waited = (fx, seconds, edit) => body => edit(wait(seconds)(fx)(body)), THIRD = '**PR 7 G2 L1 (real):** the third row';
+const drop = text => body => body.replace(text, ''), unnote = drop(`\n${NOTE}\n`);
+// Red on main from 4 seconds on: the page then reads as somebody's undo, and the command said NOOP with the note on no page.
+for (const by of ['a command', 'hand']) for (const seconds of [4, 30, 200]) test(`#2366 row 81: a note between two writes of one change, ${seconds} s apart, is back or named | the first one by ${by}`, () => {
+  const fx = programme(), note = waited(fx, seconds, noted);
+  if (by === 'hand') cutTogether(fx, [[TICK]], [ticksRow, note]); else cutTogether(fx, [[TICK], [TICK]], [], 30, [note]);
+  const page = bodyOf(fx.github);
+  assert.ok(!page.includes(NOTE), 'the note is off');
+  const { error, sent } = runAgain(fx, TICK);
+  if (error) assert.deepEqual([error.message.includes(`"${NOTE}"`), sent, bodyOf(fx.github)], [true, 0, page], error.message);
+  else assert.ok(bodyOf(fx.github).includes(NOTE), 'nothing was said');
+});
+// Its twins: what a person took off stays off, and no run says a word of it once the time in which two commands can cross is over.
+for (const seconds of [4, 30, 200, 400]) test(`#2366 row 81: a note a person takes off again ${seconds} s later stays off`, () => {
+  const fx = programme();
+  assert.equal(fx.row(TICK).error, null);
+  for (const edit of [noted, waited(fx, seconds, unnote)]) edited(fx.github, edit);
+  const page = bodyOf(fx.github);
+  for (const run of [1, 2]) {
+    const { error, sent } = runAgain(fx, TICK);
+    assert.deepEqual([sent, bodyOf(fx.github)], [0, page], `run ${run}`);
+    if (error && seconds <= 300) assert.match(error.message, /If the page is right as it is, nothing is left to do/); else assert.equal(error, null);
+  }
+});
+// A third writer's older page took the note off before the second write of the change replaced both.
+test('#2366 row 81: a note that an older page took off between two writes of one change is named', () => {
+  const fx = programme();
+  cutTogether(fx, [[TICK], [TICK]], [], 30, [waited(fx, 30, noted), body => tickOf('\\*\\*PR 7', 'x')(unnote(body))]);
+  const { error } = runAgain(fx, TICK);
+  for (const line of [NOTE, `- [x] ${THIRD}`]) assert.ok(error?.message.includes(`"${line}"`), error?.message ?? 'nothing was said');
+});
+// Somebody typed a wrong value, took it off and had GitHub remove that text: it cannot be read, and stops no command.
+test('#2366 row 81: a note taken off again at once, whose text was removed from GitHub, stops nothing', () => {
+  const fx = programme();
+  assert.equal(fx.row(TICK).error, null);
+  for (const edit of [noted, waited(fx, 30, unnote)]) edited(fx.github, edit);
+  fx.github.issues.get(30).edits[1].diff = null;
+  const { error, result } = runAgain(fx, TICK);
+  assert.deepEqual([error, result?.outcome], [null, 'NOOP']);
+});
+
+// ---- A row that waits for its number (#2366 row 100) ----
+
+// Red on main: the run numbered the row and said DONE, without a look at what a cut-off run lost.
+for (const [what, runs, argv, text] of [['one cut-off run', [[TICK]], TICK], ['two cut-off runs', [[TICK], [TICK_THIRD]], TICK], ['one cut-off add', [[['--add'], 'A row of its own']], ['--add'], 'A row of its own']])
+  test(`#2366 row 100: a note that ${what} wrote over is named where a row waits for its number`, () => {
+    const fx = programme({ min: SINCE });
+    assert.equal(fx.row(['--number']).error, null);
+    fx.github.clock += LATER;
+    cutTogether(fx, runs, noted);
+    fx.github.clock += LATER; edited(fx.github, HAND_ROW);
+    const { error } = runAgain(fx, argv, text);
+    assert.ok(error?.message.includes(`"${NOTE}"`), error?.message ?? 'nothing was said');
+    assert.equal(error.details?.done, true);
+    assert.match(bodyOf(fx.github), /- \[ \] \*\*\d+\.\*\* A row by hand/);
+    // The next run is one with nothing to do, and puts back what is sure, as ever.
+    const next = runAgain(fx, argv, text);
+    assert.ok(bodyOf(fx.github).includes(NOTE) || next.error?.message.includes(`"${NOTE}"`), next.error?.message ?? 'nothing was said');
+  });
+// GitHub no longer holds the text of the cut-off write, so what it replaced cannot be read: the row still gets its number.
+test('#2366 row 100: a row gets its number where the text of the cut-off write was removed from GitHub', () => {
+  const fx = programme({ min: SINCE });
+  assert.equal(fx.row(['--number']).error, null);
+  fx.github.clock += LATER;
+  cutTogether(fx, [[TICK]], noted);
+  const written = fx.github.issues.get(30).edits.length;
+  for (const edit of [tickOf('\\*\\*PR 7', 'x'), HAND_ROW]) { fx.github.clock += LATER; edited(fx.github, edit); }
+  fx.github.issues.get(30).edits[written - 1].diff = null;
+  const { error, result } = runAgain(fx, TICK);
+  assert.deepEqual([error, result?.outcome], [null, 'DONE']);
+  assert.match(bodyOf(fx.github), /- \[ \] \*\*\d+\.\*\* A row by hand/);
+});
+test('#2366 row 100: a row that waits for its number after a person took a note off gets it without a word', () => {
+  const fx = programme({ min: SINCE });
+  assert.equal(fx.row(TICK).error, null);
+  for (const edit of [noted, unnote, HAND_ROW]) { fx.github.clock += LATER; edited(fx.github, edit); }
+  const { error, result } = runAgain(fx, TICK);
+  assert.deepEqual([error, result?.outcome], [null, 'DONE']);
+  assert.ok(!bodyOf(fx.github).includes(NOTE));
+});
+
+// ---- What a second run left out (#2366 row 108) ----
+
+// Red on main: only the tick of the third row was named.
+test('#2366 row 108: a note lost before the change was undone and made again is named with the rest', () => {
+  const fx = programme();
+  cutTogether(fx, [[TICK], [TICK_THIRD]], noted);
+  for (const to of [' ', 'x']) { fx.github.clock += LATER; edited(fx.github, tickOf('The second row', to)); }
+  const { error } = runAgain(fx, TICK);
+  for (const line of [NOTE, `- [x] ${THIRD}`]) assert.ok(error?.message.includes(`"${line}"`), error?.message ?? 'nothing was said');
+});
+// Red on main: the old row stood beside the new one and nothing was said of it.
+test('#2366 row 108: a row that came back beside the one a person had put in its place is named', () => {
+  const fx = programme({ min: SINCE });
+  assert.equal(fx.row(['--number']).error, null);
+  fx.github.clock += LATER;
+  const swap = body => body.replace(/- \[ \] .*the third row/, '- [ ] A new row');
+  cutTogether(fx, [[TICK]], swap);
+  fx.github.clock += LATER; edited(fx.github, body => body.replace(/(- \[ \] .*the third row\n)/, '$1- [ ] A new row\n'));
+  const { error } = runAgain(fx, TICK);
+  assert.ok(error?.message.includes(`"- [ ] **3.** ${THIRD}". Take it off again if nobody put it back on purpose`), error?.message ?? 'nothing was said');
+});
+// Red on main: the message told to take the open one off and did not say that the ticked one stands there too.
+test('#2366 row 108: a row that stands there twice, ticked and not, is named with both', () => {
+  const fx = programme();
+  cutTogether(fx, [[TICK], [TICK_THIRD]], drop(`- [ ] ${THIRD}\n`));
+  const { error } = runAgain(fx, TICK);
+  assert.equal(bodyOf(fx.github).split(THIRD).length, 3, 'the row stands there twice');
+  assert.ok(error?.message.includes(`"- [ ] ${THIRD}". The page now has "- [x] ${THIRD}" beside it: ${EITHER}`), error?.message ?? 'nothing was said');
+});
+// Where the new row is on no page, the old one stands in its place: one thing to settle, said once.
+test('#2366 row 108: a row that came back in the place of the one a person had put there is told of once', () => {
+  const fx = programme({ min: SINCE });
+  assert.equal(fx.row(['--number']).error, null);
+  fx.github.clock += LATER;
+  cutTogether(fx, [[TICK], [TICK_THIRD]], body => body.replace(/- \[ \] .*the first row|- \[ \] .*the third row/, '- [ ] A new row'));
+  const { error } = runAgain(fx, TICK);
+  assert.ok(error?.message.includes('"- [ ] A new row". The page now has'), error?.message ?? 'nothing was said');
+  assert.doesNotMatch(error.message, /Take it off again/);
+});
+// Two rows with the same words, one ticked and there all along: the open one that is lost is a row of its own.
+test('#2366 row 108: a lost row is to be added again also where its like stood there before it', () => {
+  const fx = programme(), like = `- [ ] The first row holds`;
+  cutTogether(fx, [[TICK], [TICK_THIRD]], body => body.replace('- [ ] The second row holds\n', all => `${all}${like}\n`));
+  const { error } = runAgain(fx, TICK);
+  assert.ok(error?.message.includes(`"${like}". Add it again if nobody took it off on purpose`), error?.message ?? 'nothing was said');
+});
+
+// ---- The page as it is once the command is done (#2366 rows 114 and 115) ----
+
+// Red on main: "The page now has ..." named the row that the same command had just moved off.
+for (const moves of [true, false]) test(`#2366 row 114: a warning on a full page names only rows that still stand there | the finished rows ${moves ? 'moved off' : 'could not move'}`, () => {
+  const fx = programme({ min: MOVES_SINCE }), row = `- [x] **PR 7 G2 L1 (real):** the third row`;
+  edited(fx.github, full); lostUntick(fx, 30, ticksRow);
+  if (!moves) fx.github.intercept(call => (call.method === 'POST' && /\/comments$/.test(call.path) ? { status: 403, json: {} } : null));
+  const { error } = fx.row(TICK), bare = (error?.message ?? 'nothing was said').replace(/\*\*\d+\.\*\* /g, '');
+  assert.match(bare, LOST);
+  assert.equal(bare.includes(`The page now has "${row}"`), !moves, bare);
+  assert.equal(bare.includes(`"${row}" is off the page since, as the finished rows of a full page are: untick it if it is still open`), moves, bare);
+  assert.equal(/^- \[x\] .*the third row/m.test(bodyOf(fx.github)), !moves);
+});
+// A finished row that a person took off came back with the cut-off write, and the same command then moved it off as finished.
+test('#2366 row 114: a finished row that came back and moved off since is not to be taken off again', () => {
+  const fx = programme({ min: MOVES_SINCE }), row = '- [x] The first row holds';
+  edited(fx.github, body => full(body).replace(`${row}\n`, ''));
+  lostUntick(fx, 30, ticksRow, body => body.replace('- [x] Finished row 0', `${row}\n- [x] Finished row 0`));
+  const { error } = runAgain(fx, TICK), bare = (error?.message ?? 'nothing was said').replace(/\*\*\d+\.\*\* /g, '');
+  assert.ok(!bodyOf(fx.github).includes('The first row holds'), 'the row moved off');
+  assert.ok(bare.includes(`"${row}" is off the page since, as the finished rows of a full page are`), bare);
+  assert.ok(!bare.includes(`"${row}". Take it off again`), bare);
+});
+// The row was moved and opened again before. Another chat runs the same move: its write of the page the row leaves is made from an older page and
+// lands after this command looked at that page. Red on main: "#30 still has it too", though the row was off it.
+test('#2366 row 115: a warning about the page a row leaves is given once the move is done', () => {
+  const fx = programme(), put = (edit, number = 30) => { fx.github.clock += LATER; edited(fx.github, edit, number); };
+  assert.equal(fx.row(MOVE).error, null);
+  put(body => body.replace(/- \[x\] The second row holds: moved to #31.*/, '- [ ] The second row holds')); put(drop('- [ ] The second row holds\n'), 31);
+  const before = bodyOf(fx.github);
+  put(tickOf('\\*\\*PR 7', 'x'));
+  const older = bodyOf(fx.github), line = body => `${body}\n${LINE}\n`;
+  put(() => before); fx.github.clock += LATER;
+  let there = false, came = false;
+  fx.github.intercept(call => {
+    if (call.method === 'PATCH' && call.path.endsWith('/31')) there = true;
+    else if (there && !came && call.path === 'graphql' && call.body?.variables?.number === 30) {
+      came = true;
+      for (const edit of [() => line(older), () => older.replace('- [ ] The second row holds', '- [x] The second row holds: moved to #31, which owns it'), line]) edited(fx.github, edit);
+    }
+    return null;
+  });
+  const { error } = fx.row(MOVE);
+  assert.ok(came);
+  assert.match(error?.message ?? 'nothing was said', LOST);
+  assert.ok(!error.message.includes('still has it too'), error.message);
+  assert.equal(error.details?.done, true);
+});
+// A move that ends in a warning says of each of its two pages that the finished rows are still on it.
+test('#2366 row 115: a move that warned names both pages whose finished rows could not move', () => {
+  const fx = programme({ min: MOVES_SINCE });
+  for (const issue of [30, 31]) edited(fx.github, full, issue);
+  lostUntick(fx, 31, addsRow);
+  fx.github.intercept(call => (call.method === 'POST' && /\/comments$/.test(call.path) ? { status: 403, json: {} } : null));
+  const { error } = fx.row(MOVE);
+  assert.match(error?.message ?? 'nothing was said', LOST);
+  for (const issue of [30, 31]) assert.match(error.message, new RegExp(`The finished rows of #${issue} are still on it: `));
+});
+// The line that would stop the command is put back by hand while the page gets its first row numbers. Only the note is off then, and that stops nothing.
+test('#2366 row 115: a line put back just before the last look no longer stops a holder order', () => {
+  const fx = programme({ min: SINCE });
+  cutTogether(fx, [[TICK], [TICK_THIRD]], noted);
+  for (const to of [' ', 'x']) { fx.github.clock += LATER; edited(fx.github, tickOf('The second row', to)); }
+  fx.github.clock += LATER;
+  let wrote = false, back = false;
+  fx.github.intercept(call => {
+    if (call.method === 'PATCH') wrote = true;
+    else if (wrote && !back && call.path === 'graphql') { back = true; edited(fx.github, tickOf('\\*\\*PR 7', 'x')); }
+    return null;
+  });
+  const { results } = runOrder(fx);
+  assert.ok(back);
+  assert.deepEqual(results.map(write => write.outcome), ['WARNED', 'DONE'], results[0].detail);
+  assert.ok(results[0].detail.includes(`"${NOTE}"`) && !results[0].detail.includes('the third row'), results[0].detail);
+});
+
+// ---- Break list ----
+
+// Each place where a command goes quiet, only names, or goes on: a loss that meets its condition as coded and must still be told of. Every one
+// runs four ways: plain, with a second command behind it, with a second loss at the same moment, and with the first read of the page failing.
+// `lose` makes the loss (`more`: the second one, made in the edit that is lost), `argv` is the command and `says` what it has to say.
+const MORE_WORDS = 'More words by hand.', NEW_ROW = '- [ ] A new row', A_ROW = '- [ ] A row by hand', named = (...lines) => lines.map(line => `"${line}"`);
+const numbered = fx => { assert.equal(fx.row(['--number']).error, null); fx.github.clock += LATER; }, later = (fx, ...edits) => { for (const edit of edits) { fx.github.clock += LATER; edited(fx.github, edit); } };
+const swapped = body => body.replace(/- \[ \] .*the third row/, NEW_ROW), both = (one, other) => body => other(one(body)), fullPage = { min: MOVES_SINCE };
+const MISSED = {
+  'a save that reads as an undo, 295 seconds after the change: a row': [{}, (fx, more) => cutTogether(fx, [[TICK], [TICK]], [], 30, [waited(fx, 295, both(HAND_ROW, more))]), TICK, named(A_ROW)],
+  'the same after the change by hand: a tick': [{}, (fx, more) => cutTogether(fx, [[TICK]], [ticksRow, waited(fx, 100, both(tickOf('\\*\\*PR 7', 'x'), more))]), TICK, named(`- [x] ${THIRD}`)],
+  'the same with an untick, on a page with row numbers': [{ min: SINCE }, (fx, more) => { numbered(fx); cutTogether(fx, [[['--untick', 'first row']], [['--untick', 'first row']]], [], 30, [waited(fx, 60, both(HAND_ROW, more))]); }, ['--untick', 'first row'], named(A_ROW)],
+  'two rows wait for their numbers: a tick': [{ min: SINCE }, (fx, more) => { numbered(fx); cutTogether(fx, [[TICK]], both(tickOf('\\*\\*PR 7', 'x'), more)); later(fx, HAND_ROW, HAND_ROW); }, TICK, named(`- [x] **3.** ${THIRD}`)],
+  'a row waits, and an edit older than the loss has no text any more': [{ min: SINCE }, (fx, more) => { numbered(fx); later(fx, body => body.replace('Rows get lost.', 'Rows get lost, often.')); fx.github.clock += LATER; cutTogether(fx, [[TICK]], both(tickOf('\\*\\*PR 7', 'x'), more)); later(fx, HAND_ROW); fx.github.issues.get(30).edits.at(-1).diff = null; }, TICK, named(`- [x] **3.** ${THIRD}`)],
+  'the change undone and made again by commands since: a row': [{}, (fx, more) => { cutTogether(fx, [[TICK], [TICK_THIRD]], both(HAND_ROW, more)); runAgain(fx, ['--untick', 'second row']); runAgain(fx, TICK); }, TICK, named(A_ROW)],
+  'a row swapped for a new one, both on the page since: the old one is told of': [{ min: SINCE }, (fx, more) => { numbered(fx); cutTogether(fx, [[['--add'], 'A row of its own']], both(swapped, more)); later(fx, body => body.replace(/(- \[ \] .*the third row\n)/, `$1${NEW_ROW}\n`)); }, ['--add'], [`"- [ ] **3.** ${THIRD}". Take it off again`], 'A row of its own'],
+  'a row swapped for a new one that is not on the page: the new one is told of, with the old one in its place': [{ min: SINCE }, (fx, more) => { numbered(fx); cutTogether(fx, [[TICK]], both(swapped, more)); later(fx, HAND_ROW); }, TICK, [`"${NEW_ROW}". The page now has "- [ ] **3.** ${THIRD}" in its place: ${EITHER}`]],
+  'a row back twice, ticked and not, on a page with row numbers': [{ min: SINCE }, (fx, more) => { numbered(fx); cutTogether(fx, [[TICK], [TICK_THIRD]], both(body => body.replace(/- \[ \] .*the third row\n/, ''), more)); }, TICK, named(`- [ ] **3.** ${THIRD}`)],
+  'a full page whose finished rows move off, the change undone and made again by hand': [fullPage, (fx, more) => { edited(fx.github, full); fx.github.clock += LATER; cutTogether(fx, [[TICK], [TICK_THIRD]], both(HAND_ROW, more)); later(fx, tickOf('The second row', ' '), ticksRow); }, TICK, named(A_ROW)],
+};
+const WAYS = { 'plain': {}, 'a second command behind it': { behind: true }, 'a second loss at the same moment': { more: body => `${body}\n${MORE_WORDS}\n` }, 'the first read of the page fails': { failed: true } };
+for (const [place, [options, lose, argv, says, text = null]] of Object.entries(MISSED)) for (const [way, { behind = false, more = null, failed = false }] of Object.entries(WAYS)) test(`break list | ${place} | ${way}`, () => {
+  const fx = programme(options);
+  lose(fx, more ?? (body => body)); fx.github.clock += LATER;
+  if (failed) {
+    let over = false;
+    fx.github.intercept(call => (!over && call.path === 'graphql' && (over = true) ? { status: 502, json: { message: 'bad' } } : null));
+    const { error, sent } = fx.row(argv, text);
+    assert.match(error?.message ?? 'nothing was said', /could not be read/);
+    assert.deepEqual([over, sent], [true, 0]);
+  }
+  const { error } = fx.row(argv, text), page = bodyOf(fx.github);
+  // What the command put back on the page is told by the page.
+  for (const line of [...says, ...(more ? named(MORE_WORDS) : [])]) assert.ok(error?.message.includes(line) || page.split('\n').some(one => `"${one.replace(/\*\*\d+\.\*\* /, '')}"` === line), `${line}\n${error?.message ?? 'nothing was said'}`);
+  // No row is called one that stands there when it does not.
+  for (const [, row] of (error?.message ?? '').matchAll(/The page now has "([^"]*)"/g)) assert.ok(page.split('\n').includes(row), row);
+  if (page.split(THIRD).length > 2) assert.ok(error.message.includes(`The page now has "- [x] **3.** ${THIRD}" beside it: ${EITHER}`), error.message);
+  if (behind) assert.equal(fx.row(['--add'], 'A row of a later command').result?.outcome, 'DONE');
+});
+// The page is read once more for the words of a warning. Where that read fails, they say so.
+test('break list | the page cannot be read again after its finished rows moved off: the warning says so', () => {
+  const story = () => { const fx = programme(fullPage); edited(fx.github, full); lostUntick(fx, 30, ticksRow); return fx; };
+  const reads = fx => fx.github.calls.filter(call => call.path === 'graphql').length, first = story(), before = reads(first);
+  first.row(TICK);
+  const last = reads(first) - before, fx = story();
+  let nth = 0;
+  fx.github.intercept(call => (call.path === 'graphql' && (nth += 1) >= last ? { status: 502, json: { message: 'bad' } } : null));
+  const { error } = fx.row(TICK);
+  assert.ok(!/^- \[x\] .*Finished row/m.test(bodyOf(fx.github)), 'the finished rows moved off');
+  assert.match(error?.message ?? 'nothing was said', LOST);
+  assert.match(error.message, /#30 could not be read again after that, so a finished row named here may be off it by now/);
+});
+// What main names of the page a row leaves stops the move, as it did: the same command finishes it.
+test('break list | a line that is certain to be lost from the page a row leaves still stops the move', () => {
+  const fx = programme();
+  cutTogether(fx, [[MOVE]], []);
+  const { error } = fx.row(MOVE);
+  assert.equal(error, null, error?.message);
+  const again = programme(), at = [];
+  let there = false, came = false;
+  again.github.intercept(call => {
+    if (call.method === 'PATCH' && call.path.endsWith('/31')) there = true;
+    else if (there && !came && call.path === 'graphql' && call.body?.variables?.number === 30) {
+      came = true;
+      const read = bodyOf(again.github), gone = body => body.replace('- [ ] The second row holds', '- [x] The second row holds: moved to #31, which owns it');
+      for (const edit of [HAND_ROW, () => tickOf('\\*\\*PR 7', 'x')(read), () => gone(read)]) edited(again.github, edit);
+      at.push(read);
+    }
+    return null;
+  });
+  const { error: told } = again.row(MOVE);
+  assert.ok(came);
+  assert.match(told?.message ?? 'nothing was said', /still has it too: .*not certain/);
+  assert.equal(told.details?.done, undefined);
 });

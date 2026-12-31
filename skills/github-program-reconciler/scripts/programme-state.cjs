@@ -5218,6 +5218,24 @@ function ghFailure(response, what) {
   return new ProgrammeError('GH_FAILED', `${what} failed (${response.status}): ${response.json?.message || 'no message'}`, { status: response.status });
 }
 
+// The Contents API gives no text for a file over this many bytes, but its blob id.
+const CONTENTS_TEXT_LIMIT = 1024 * 1024;
+
+// One stored file as GitHub answers it (`ask` sends the read): { status, sha, text }, all but `status` null when there is none, and
+// `text` null where GitHub leaves it out for the file's size. An answer that is not whole, as when it was cut off on its way (it is then
+// no JSON), tells nothing of the file: it is asked for once more, and then the read failed (#2366 row 150).
+function storedFile(ask, what) {
+  for (let again = false; ; again = true) {
+    const response = ask(), { status, json } = response;
+    if (status === 404) return { status, sha: null, text: null };
+    if (status !== 200) throw ghFailure(response, `Reading ${what}`);
+    const bytes = json?.encoding === 'base64' && typeof json.content === 'string' ? Buffer.from(json.content, 'base64') : null;
+    const whole = bytes ? bytes.length === json.size : json?.size > CONTENTS_TEXT_LIMIT;
+    if (whole) return { status, sha: json.sha ?? null, text: bytes && bytes.toString('utf8') };
+    if (again) throw new ProgrammeError('GH_FAILED', `Reading ${what} failed: GitHub's answer came back incomplete twice. That says nothing of the file itself: run the same command again.`);
+  }
+}
+
 // A write the store refuses for good, which no retry clears, by GitHub's status and words: an archived store
 // (403), a store or branch that is gone or hidden from this account (404), a branch rule that takes changes
 // only through pull requests (409 or 422), or another refusal of this account (403 that is not GitHub's rate
@@ -5429,9 +5447,9 @@ class StateStore {
 
   // One state file's whole text by its blob id (the Git Data API serves blobs up to 100 MB).
   readBlob(filePath, sha) {
-    const blob = this.transport.request('GET', `repos/${this.store.repository}/git/blobs/${sha}`);
-    if (blob.status !== 200 || blob.json?.encoding !== 'base64') throw ghFailure(blob, `Reading ${filePath}`);
-    return Buffer.from(blob.json.content, 'base64').toString('utf8');
+    const { status, text } = storedFile(() => this.transport.request('GET', `repos/${this.store.repository}/git/blobs/${sha}`), filePath);
+    if (text === null) throw ghFailure({ status }, `Reading ${filePath}`);
+    return text;
   }
 
   // Every parent and child document at the branch head, each with its own blob id: the version its
@@ -5452,7 +5470,7 @@ class StateStore {
       const docPath = this.docPath(kind, Number(match[2]));
       let value;
       try {
-        if (entry.text === null) throw new ProgrammeError('STATE_INVALID', `${docPath} could not be read in full.`);
+        if (entry.text === null) throw new ProgrammeError('GH_FAILED', `Reading ${docPath} failed: GitHub's answer left out its text and its blob id.`);
         let doc;
         try { doc = JSON.parse(entry.text); } catch { throw new ProgrammeError('STATE_INVALID', `${docPath} is not valid JSON.`); }
         value = { doc: this.validateRead(kind, doc), sha: entry.sha, text: entry.text };
@@ -5583,26 +5601,17 @@ class StateStore {
   // Reads the branch, or a fixed commit when `ref` is given. A branch read that still shows the
   // version this process's own write replaced returns the written version instead.
   readPath(docPath, kind, ref = null) {
-    const response = this.transport.request(...this.reads.path(docPath, ref));
+    const file = storedFile(() => this.transport.request(...this.reads.path(docPath, ref)), docPath);
     const own = ref ? null : this.ownWrites.get(docPath);
-    if (own && (response.status === 404 ? own.replaced === null : response.status === 200 && response.json?.sha === own.replaced)) {
-      return { doc: clone(own.doc), sha: own.sha };
-    }
-    if (response.status === 404) return { doc: null, sha: null };
-    // An answer with nothing in it is no read.
-    if (response.status !== 200 || !response.json) throw ghFailure(response, `Reading ${docPath}`);
-    let text;
-    if (response.json.encoding === 'base64') text = Buffer.from(response.json.content, 'base64').toString('utf8');
-    else {
-      // The Contents API leaves out the text of a file over 1 MB (encoding "none"); it is then read
-      // whole by its blob id.
-      if (!isSha(response.json.sha)) throw new ProgrammeError('STATE_INVALID', `${docPath} is too large to read through the Contents API.`);
-      text = this.readBlob(docPath, response.json.sha);
-    }
+    if (own && file.sha === own.replaced) return { doc: clone(own.doc), sha: own.sha };
+    if (file.status === 404) return { doc: null, sha: null };
+    // The text of a file over 1 MB is read whole by its blob id.
+    if (file.text === null && !isSha(file.sha)) throw new ProgrammeError('STATE_INVALID', `${docPath} is too large to read through the Contents API.`);
+    const text = file.text ?? this.readBlob(docPath, file.sha);
     let doc;
     try { doc = JSON.parse(text); }
     catch { throw new ProgrammeError('STATE_INVALID', `${docPath} is not valid JSON.`); }
-    return { doc: this.validateRead(kind, doc), sha: response.json.sha };
+    return { doc: this.validateRead(kind, doc), sha: file.sha };
   }
 
   // State documents and journals, or a public state branch's sidecars and checkpoint.
@@ -5654,10 +5663,8 @@ class StateStore {
   }
 
   readCopyText(docPath, ref = this.store.branch) {
-    const response = this.transport.request('GET', `${this.encodedContents(docPath)}?ref=${encodeURIComponent(ref)}`);
-    if (response.status === 404) return null;
-    if (response.status !== 200) throw ghFailure(response, `Reading ${docPath}`);
-    return response.json?.encoding === 'base64' ? Buffer.from(response.json.content, 'base64').toString('utf8') : null;
+    const { status, sha, text } = storedFile(() => this.transport.request('GET', `${this.encodedContents(docPath)}?ref=${encodeURIComponent(ref)}`), docPath);
+    return status === 404 ? null : text ?? this.readBlob(docPath, sha);
   }
 
   // PUT with compare-and-swap, then read back. A stale sha (409) or a create over an existing file
@@ -6398,10 +6405,9 @@ class BranchStateStore extends StateStore {
 
   // A file's public text at a commit, or null.
   textAt(file, ref) {
-    const response = this.transport.request('GET', `${this.encodedContents(file)}?ref=${encodeURIComponent(ref)}`);
-    if (response.status === 404) return null;
-    if (response.status !== 200 || response.json?.encoding !== 'base64') throw ghFailure(response, `Reading ${file} at ${ref}`);
-    return Buffer.from(response.json.content, 'base64').toString('utf8');
+    const { status, text } = storedFile(() => this.transport.request('GET', `${this.encodedContents(file)}?ref=${encodeURIComponent(ref)}`), `${file} at ${ref}`);
+    if (status !== 404 && text === null) throw ghFailure({ status }, `Reading ${file} at ${ref}`);
+    return text;
   }
 
   // Restore, in order: the ref at the checkpoint head if GitHub still serves it with every file's
@@ -12753,7 +12759,7 @@ module.exports = Object.freeze({
   SCHEMA, ASSIGNMENT_ID, BINDING_FILE, HELD_PACKAGE, RETIRED_BINDING_KEYS, withoutRetiredKeys, withoutRetiredKeysText, CLASSES, LIFECYCLES, PATCHABLE_CHILD_FIELDS, PATCHABLE_PARENT_FIELDS, BLOCK_SOURCE, BLOCK_NAME, TRACE_BLOCK_NAME,
   ProgrammeError, stopIfRunsRefused, graphqlData, GitHubTransport, StateStore, STORE_BACKENDS, ProgrammeGraphReader, GitHubMutator, Reconciler,
   canonical, canonicalText, contentDigest, sameState, validateParent, validateChild, validateBinding, bindingEnabled, assertValid, loadBinding,
-  REFRESH_MARK, workingChats, ghFailure, graphPr, claimsIssue, claimsFor,
+  REFRESH_MARK, workingChats, ghFailure, storedFile, graphPr, claimsIssue, claimsFor,
   SETUP_HOLDER, isSetupSession, newParent, newOutcome, newChild, isHolder, isLaneHolder, parentRefusal, authoriseWrite, claimDocument, claimLane, assignGate, assignedJob, reopenGate, reopenedJob, interruptGate,
   quietGate,
   recordReturn, consumeReturn, readyTasks, blockedTask, blockedTasks, foldJournals, validateJournal, currentGateAccepted, completionAccepted, applyPatch, noteOpenRows, refuseNewLegacy, legacyMigrationPatch, pickOrder, liveCycles, waitingCycles, landing, lanesInUse, freeLanePick, lanePickRow, tasksAhead, heldTasks, laneHeld, rowVariants, laneChores, controllerChore, CONTROLLER_CHORES, prerequisiteWaits, explainQueue, queueDueText, dependencyCycles, NOW_IN_PROGRESS, NOW_NEXT_UP, NOW_ON_HOLD, NOW_BLOCKED, QUIET_HOURS, AGENT_UAT_HOURS, boardFacts, BoardFactsReader, journalsNeeded, jobsOf, taskBand, liveWork, workLive, blockerRecheckDue, waitFindingOpen, WAIT_FINDING_CODES, statusCell, waitingCell, taskStarted, gateSessionLive, gateSessionRecorded, graphOrder, isFinished, findingCodeProblems, RETIRED_FINDING_CODES,
