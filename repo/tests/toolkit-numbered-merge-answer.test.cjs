@@ -561,7 +561,8 @@ test('#1807 row 191: what the app puts in front of the owner\'s message is taken
 });
 
 // The break list of #1807 row 191 (toolkit-typed-approval.cjs): each place that lets a line through, leaves one out or says
-// nothing, with inputs that meet its condition. `wanted` is what is stored, `told` what the chat hears beside it.
+// nothing, with inputs that meet its condition. `wanted` is what is stored, `told` what the chat hears beside it; with none, only the
+// place where nothing may be said holds the chat to silence.
 const NOT_LET_THROUGH = {
   'hasMark: a message with no mark is read on': {
     'plain: a mark the reader must know': ['x <!-- y\nmerge 9', '', MARK_TOLD],
@@ -590,6 +591,13 @@ const NOT_LET_THROUGH = {
     'through Projects': [wake('merge 9\n\n[^1]: x'), '', MARK_TOLD],
     'a block in a footnote, code behind it': ['[^1]: ```\n    x\n    ```\n        merge 9\n\nlog[^1]', '', /whose end is not clear/],
   },
+  'readApprovals: no comment or footnote is followed to its end': {
+    'plain: a block in a comment': [`<!--\n${CODE}\n-->\nplease look`, '', null],
+    'a second comment and a block behind it': [`<!--\n\`\`\`\n-->\n<!--\n\`\`\`\n-->\n${CODE}`, '', null],
+    'a block in a list item behind a footnote': ['- x\n  [^1]: ```\n    ```\n  merge 9\n  ```\n\nlog[^1]', '', null],
+    'a label behind other text': ['a) [^1]: ```\n  ```\nmerge 9\n  ```', '', null],
+    'a comment left open in a list item': [`- <!--\n${CODE}`, '', null],
+  },
   'readApprovals: nothing is said where no merge line was left out': {
     'plain: a mark and words': ['<!-- x -->\nthanks', '', null],
     'a mark and a line that is no approval': ['<!-- x -->\nmerge 9 if it is green', '', /a typed merge approval is one line/],
@@ -601,7 +609,7 @@ test('break list (#1807 row 191): each place that reads a message on, leaves a l
   for (const [place, inputs] of Object.entries(NOT_LET_THROUGH)) {
     assert.deepEqual(wrongIn(inputs, ([prompt, wanted, told]) => {
       const out = claude(prompt, [row(list(MERGE, '**Merge PR 10:** type `merge 10`.'))]);
-      return out.stored.join() !== wanted ? `stores "${out.stored}"` : told && !told.test(out.says) ? `says "${out.says}"` : !told && /merge approval|did not count/.test(out.says) ? 'it is told' : '';
+      return out.stored.join() !== wanted ? `stores "${out.stored}"` : told && !told.test(out.says) ? `says "${out.says}"` : place.includes('nothing is said') && !told && /merge approval|did not count/.test(out.says) ? 'it is told' : '';
     }), [], place);
   }
 });
