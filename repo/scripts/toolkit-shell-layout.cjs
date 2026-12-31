@@ -2,7 +2,7 @@
 
 // How a shell splits a command's text before it reads a word, for bash and for PowerShell: which characters its quotes and
 // escapes keep in a word, where its comments and heredoc bodies stand, and which lines it joins. The shared reader of a shell
-// call (toolkit-shell-call.cjs) loads this and hands it on. It only reads the text it is given and never runs it.
+// call (toolkit-shell-call.cjs) loads this and hands it on. It only reads the text it is given, and never runs it.
 
 // The readers take ordinary text a run at a time, not a character at a time: a command near the read
 // limit is a million characters, and a string grown by one for each costs more than reading them.
