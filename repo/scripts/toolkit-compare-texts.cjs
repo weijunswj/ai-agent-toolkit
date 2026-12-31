@@ -47,6 +47,16 @@ function changesOf(node, list) {
   return [...(isChange ? [node] : []), ...Object.values(node).flatMap(one => changesOf(one, list))];
 }
 
+// The text of a table that asks something: all of it but the values of the named entries of its one module.exports, where those are
+// plain data and no other line speaks of them.
+function askingPart(source, names) {
+  const isPlain = node => (node?.type === 'Literal') || (node?.type === 'TemplateLiteral' && !node.expressions.length) || (node?.type === 'ArrayExpression' && node.elements.every(isPlain))
+    || (node?.type === 'ObjectExpression' && node.properties.every(({ computed, value }) => !computed && isPlain(value)));
+  const said = []; const tables = acorn.parse(source, { ecmaVersion: 'latest', sourceType: 'script', allowHashBang: true, onToken: said }).body.map(({ expression }) => expression).filter(one => one?.type === 'AssignmentExpression' && /^module\s*\.\s*exports$/.test(source.slice(one.left.start, one.left.end)));
+  const values = tables.length !== 1 ? [] : (tables[0].right.properties || []).filter(({ key, computed, value }) => !computed && names.includes(key?.name) && said.filter(one => one.type.label === 'name' && one.value === key.name).length === 1 && isPlain(value)).map(({ value }) => value);
+  return values.reduceRight((text, { start, end }) => text.slice(0, start) + text.slice(end), source);
+}
+
 // Each character of a text that stands for itself, with the quote it stands in; an escaped one is passed over with its backslash.
 function* signs(text) {
   let quote = '';
@@ -142,4 +152,4 @@ function shrink(text, isLost) {
   return words.join('').trim();
 }
 
-module.exports = Object.freeze({ CaseJoiner, hasX, isWhole, readCases, shrink });
+module.exports = Object.freeze({ askingPart, CaseJoiner, hasX, isWhole, readCases, shrink });

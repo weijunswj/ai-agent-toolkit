@@ -39,7 +39,7 @@ const SIDES = [
   ["main's table naming a list main has not", { [TABLE]: table({ cases: { [CASES]: ['GONE'] } }) }, { [TABLE]: table() }, 2, /main's \S+ has no table GONE/],
   // A check that is new here: compared where main has it, else named as not compared.
   ['a new table for a check main has', {}, { [READER]: reader(LOUD), [OTHER]: table({ name: 'other', check: 'new check' }) }, 1, /Only here: repo\S+other\.cjs, new check: shell\n[^]*new check \(shell\): 150[^]*LOST \d+ with loud \(new check: shell\)/],
-  ['a new check main has no file for', {}, { [SECOND]: reader(), [OTHER]: second() }, 0, /second check: NOT COMPARED, as main has no such check/],
+  ['a new check main has no file for', {}, { [SECOND]: reader(), [OTHER]: second() }, 3, /second check: NOT COMPARED, as main does not have its file/],
   ['a new check main has no file for, beside a lost answer', {}, { [READER]: reader(LOUD), [SECOND]: reader(), [OTHER]: second() }, 1, /LOST \d+ with loud \(check: shell\)[^]*second check: NOT COMPARED/],
   ['a new check that this checkout cannot load either', {}, { [SECOND]: 'throw new Error("broken");', [OTHER]: second() }, 2, /second check of this checkout could not be loaded/],
   ["a new check whose file is broken on main", { [SECOND]: 'throw new Error("broken");' }, { [SECOND]: reader(), [OTHER]: second() }, 2, /second check of main could not be loaded: broken/],
