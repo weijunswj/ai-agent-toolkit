@@ -43,6 +43,8 @@
     "repo/tests/toolkit-local-bridge*.test.cjs",
     "repo/tests/support/toolkit-local-bridge-fixture.cjs",
     "repo/tests/support/toolkit-auto-update-fixture.cjs",
+    "repo/tests/support/cut-bridge-start.cjs",
+    "repo/tests/support/cut-off-sandbox.cjs",
     "repo/tests/support/installed-copy.cjs",
     "repo/tests/support/toolkit-bridge-hooks-driver.cjs",
     "repo/tests/support/toolkit-fetch-race-fixture.cjs",
