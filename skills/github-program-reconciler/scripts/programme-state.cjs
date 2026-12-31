@@ -7830,7 +7830,7 @@ function readBoardVerdicts({ reader, binding, now }) {
 // What was read of the open pull requests, for the entries each task keeps of its own (programme-open-prs.cjs).
 function openPrReads(binding, { openPrs = null, boardVerdicts = null, prCache }) {
   return new (require('./programme-open-prs.cjs').OpenPrReads)({ evaluate: pr => evaluateChecks({ ...pr, configured: binding.required_checks }), passed: (child, number) => ownPrSteps().passedPrs(child, jobsOf(child)).includes(number),
-    boarding: (openPrs ?? boardVerdicts)?.boarding ?? null, failed: ![undefined, null, 'ACCOUNT_UNREAD'].includes(openPrs?.boarding_unread ?? boardVerdicts?.unread), asks: binding.task_prs?.auto_merge !== 'after-gates', trainsOff: binding.task_prs?.merge_train === 'off' }).addAll(prCache);
+    boarding: (openPrs ?? boardVerdicts)?.boarding ?? null, open: openPrs ? null : boardVerdicts?.open, failed: ![undefined, null, 'ACCOUNT_UNREAD'].includes(openPrs?.boarding_unread ?? boardVerdicts?.unread), asks: binding.task_prs?.auto_merge !== 'after-gates', trainsOff: binding.task_prs?.merge_train === 'off' }).addAll(prCache);
 }
 
 // The verdicts a pass's board reads, the code of a verdict read that failed and whether main is red (null for not read): from the

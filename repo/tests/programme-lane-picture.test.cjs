@@ -42,6 +42,12 @@ const step = (...prs) => w => { const said = asked(w, ...prs); return said?.refu
 const last = (...all) => w => { let said; for (const one of all) said = one(w); return said; };
 const next = w => { const { queue } = w.ok('show --queue'); return queue.landing ? queue.landing.prs.map(({ pr }) => `PR ${pr}`).join(' ') : `${queue.next}`; };
 const PR = { [A]: 'pr #140', [B]: 'pr #150', [D]: 'pr #180' };
+// A finished pull request whose fix round came back at a new head, with no pass since; then it is given up, or merged.
+const fixedAgain = (issue, number) => w => { finished(issue, number)(w); w.reopened(issue, 'G1', 'g1-again', { fix: number }); w.pr(number, [issue], 2); since(w.github, head(number), head(number, 2)); w.back(issue, 'g1-again', head(number, 2)); };
+const gone = (number, state = 'CLOSED') => w => { if (state === 'MERGED') w.merged(number); else w.github.prs.get(number).state = 'CLOSED'; };
+const anyPlan = w => code(w.start(B, 'G0', 'g0-b'));
+const listUnread = w => w.github.intercept(call => (/\/pulls\?state=open/.test(call.path) ? { status: 502, json: { message: 'Bad gateway' } } : undefined));
+const noneListed = w => w.github.intercept(call => (/commits\/[0-9a-f]+\/pulls|commitPulls|associatedPullRequests/.test(`${call.path}${JSON.stringify(call.body ?? '')}`) ? { status: 502, json: { message: 'Bad gateway' } } : undefined));
 
 for (const limit of [1, 2]) test(`with a limit of ${limit}, ${limit + 1} landing steps in a row with no pass between them: the last one waits`, () => {
   const landings = [[A, 140], [B, 150], [C, 160]].slice(0, limit + 1);
@@ -64,6 +70,20 @@ const ROWS = {
     'pushed back to an older head': [() => world(1, finished(A, 140), finished(B, 150), pushed(A, 140, 2), read(A, 140), pushed(A, 140, 1)), step(150), 'waits'],
     'a draft pushed to': [() => world(1, finished(B, 150), built(A, 140), later(7), read(A, 140), pushed(A, 140), now(140, { checks: 'RUNNING', draft: true })), step(150), 'waits'],
     'a draft pushed to seven hours ago': [() => world(1, finished(B, 150), built(A, 140), later(7), read(A, 140), pushed(A, 140), now(140, { draft: true }), later(7)), step(150), 'goes on'],
+  },
+  'a pull request that is gone or a draft takes nothing from new work, whatever the last pass wrote (rows 461 and 462)': {
+    'its fix round came back, then it closed': [() => world(1, fixedAgain(A, 140), gone(140)), anyPlan, 'starts'],
+    'its fix round came back, then it merged': [() => world(1, fixedAgain(A, 140), gone(140, 'MERGED')), anyPlan, 'starts'],
+    'the same, and a landing step': [() => world(1, finished(B, 150), fixedAgain(A, 140), gone(140)), step(150), 'goes on'],
+    'its fix round came back and it is open: its lane stands': [() => world(1, fixedAgain(A, 140)), plan(B, PR), 'LANE_CAP'],
+    'a build came back with no pull request yet: its lane stands': [() => world(1, gate(A, 'G1', 'g1-a'), w => w.back(A, 'g1-a', head(999))), plan(B, { [A]: 'files g1-a' }), 'LANE_CAP'],
+    'another task\'s closed, the open one\'s fix round came back': [() => world(1, fixedAgain(C, 160), fixedAgain(A, 140), gone(160)), anyPlan, 'LANE_CAP'],
+    'whose head it is cannot be read': [() => world(1, fixedAgain(A, 140), gone(140), noneListed), plan(B, PR), 'LANE_CAP'],
+    'finished, then a draft, and nothing else open': [() => world(1, finished(A, 140), now(140, { draft: true })), plan(B, PR), 'starts'],
+    'both finished ones are drafts now': [() => world(1, finished(A, 140), finished(D, 180), ...[140, 180].map(number => now(number, { draft: true }))), plan(B, PR), 'starts'],
+    'one a draft, one finished': [() => world(1, finished(A, 140), finished(D, 180), now(140, { draft: true })), plan(B, PR), 'LANE_CAP'],
+    'a draft at the last pass, ready again': [() => world(1, finished(A, 140), read(A, 140, { draft: true }), now(140, {})), plan(B, PR), 'LANE_CAP'],
+    'all drafts, and the list cannot be read': [() => world(1, finished(A, 140), now(140, { draft: true }), listUnread), plan(B, PR), 'LANE_CAP'],
   },
   'what stopped since the last pass holds none': {
     'its checks ran then, and new work starts': [() => world(1, finished(A, 140, { owner: true }), read(A, 140, { checks: 'RUNNING', owner: true }), now(140, { owner: true })), plan(B, PR), 'starts'],

@@ -51,20 +51,22 @@ const onlyOwner = entry => Boolean(entry) && entry.owner === true && !entry.behi
 
 // One pass's reads of the open pull requests, and the entries they give each task.
 class OpenPrReads {
-  #evaluate; #passed; #failed; #asks; #pulls = new Map(); #trains = new Map(); #owner; #holds; #missing; #carried; #listed; #alone;
+  #evaluate; #passed; #failed; #asks; #open; #pulls = new Map(); #trains = new Map(); #owner; #holds; #missing; #carried; #listed; #alone;
 
   // `evaluate(raw)` judges a pull request's required checks at its head (required-checks.cjs evaluate) and `passed(child, number)`
   // says whether a review ever passed it. `boarding` is the pass's boarding read (programme-state.cjs readBoarding): the open list,
   // each pull request there that is no draft, and those whose merge waits only for the owner (null where that was not read). A pass
   // that made none keeps what the last one said of the train and the owner at the same head. `failed`: that read failed. `asks`: task
   // auto-merge is off here, so every landing waits for the owner, also for a sweep that acts for no account and reads no landings.
-  constructor({ evaluate, passed, boarding = null, failed = false, trainsOff = false, asks = false }) {
+  // `open` is the open list where it was read with no boarding, as when every one is a draft: it says which are.
+  constructor({ evaluate, passed, boarding = null, open = null, failed = false, trainsOff = false, asks = false }) {
     this.#evaluate = evaluate;
     this.#passed = passed;
     this.#failed = failed;
     this.#asks = asks;
     this.#alone = trainsOff;
     this.#listed = boarding && new Map((boarding.open || []).map(pr => [pr.number, pr]));
+    this.#open = this.#listed ?? new Map((open || []).map(pr => [pr.number, pr]));
     this.#missing = boarding && new Map((boarding.missing || []).map(entry => [entry.number, entry.what]));
     this.#carried = boarding?.moved ? new Map([...boarding.moved.map(entry => [entry.number, entry.carried === false ? false : null]), ...boarding.carried.map(entry => [entry.number, true])]) : null;
     this.#owner = boarding?.owner_wait ? new Set(boarding.owner_wait.map(entry => entry.number)) : null;
@@ -95,7 +97,7 @@ class OpenPrReads {
     const raw = this.#pulls.get(number), passed = this.#passed(child, number), known = prOf(child, number);
     // A read that failed leaves what is known of the checks at that head, and nothing of whether it can merge now. The open list
     // still says whether it is a draft.
-    const draft = this.#listed?.get(number)?.draft;
+    const draft = this.#open.get(number)?.draft;
     const { missing: _old, ...rest } = before ?? {};
     if (!raw) return before && before.head === known.head ? { ...(this.#failed && passed ? { ...rest, conflict: null, owner: onlyOwner(before) || null, stale: true } : before), ...(typeof draft === 'boolean' ? { draft } : {}) } : this.#failed ? { pr: number, head: known.head, checks: 'UNREAD', draft: null, conflict: null } : draft && known.checks?.at_head !== known.head ? { pr: number, head: known.head, checks: 'UNREAD', draft, conflict: null, pushed: this.#seenAt(number) } : null;
     const same = before?.head === raw.head ? before : null;

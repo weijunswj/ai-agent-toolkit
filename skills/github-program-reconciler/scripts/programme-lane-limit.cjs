@@ -71,13 +71,20 @@ class LaneBoard {
     const { read, heads } = this.#live ??= this.#tools.live();
     if (!read.open) this.unread = whyUnread(read.unread ?? 'ACCOUNT_UNREAD', read.late);
     // Which of the known ones ended the open list says, else each one's own page.
-    const cycles = state.liveCycles(this.#parent, this.docs, this.at()).filter(({ head }) => head !== null || !read.open);
-    try { this.docs = heads.cyclesNow(this.docs, cycles, issue); } catch (error) {
-      if (!error.code) throw error;
-      this.unread ??= whyUnread(error.code, error.details?.timed_out);
-    }
+    const cycles = () => state.liveCycles(this.#parent, this.docs, this.at()), known = cycles().filter(({ head }) => head !== null || !read.open);
+    const look = (which, own) => {
+      try { this.docs = heads.cyclesNow(this.docs, which, own); } catch (error) {
+        if (!error.code) throw error;
+        this.unread ??= whyUnread(error.code, error.details?.timed_out);
+      }
+    };
+    look(known, issue);
     this.open = read.open?.map(pr => ({ ...pr, pushed: read.boarding?.pulls?.get(pr.number)?.committed_at ?? null })) ?? null;
     if (read.open) [this.docs, this.#facts] = [docsNow(this.docs, read, this.#context.binding), this.#reader(state.boardVerdictsOf({ boardVerdicts: read }))];
+    // Without a pull request that closed, its last build reads as one with none yet, so GitHub says whose head that is too. The failure
+    // it prevents: a task given up kept its lane until the next pass.
+    const bare = read.open ? cycles().filter(({ head }) => head !== null && !known.some(cycle => cycle.head === head)) : [];
+    if (bare.length) look(bare, null);
     return this;
   }
 }

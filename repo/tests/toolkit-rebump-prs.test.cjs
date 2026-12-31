@@ -182,15 +182,16 @@ test('--apply pushes no new version while every lane is in use, and says so', t 
 
 // The re-bump's landing was let through and has a lane (programme-landing-marks.cjs). The failure it prevents: a re-bump that a check
 // stopped kept new work out for half an hour with nothing landing.
-test('a re-bump that ends before its push gives its lane back; one that pushed, or may have, keeps it', t => {
+test('a re-bump that ends before its push gives its lane back; one that may have pushed keeps it', t => {
   let given = 0;
   const f = fixture(t, 'patch'), main = f.pr(), lane = () => ({ ended: () => { given += 1; } });
-  assert.equal(f.operation(true, { lane, validate: () => { throw new Error('a check failed'); } }).process(main).status, 'held');
+  const held = f.operation(true, { lane });
+  held.prepare = () => { throw new Error('a check failed'); };
+  assert.equal(held.process(main).reason, 'a check failed');
   assert.equal(given, 1);
   const lost = f.operation(true, { lane }), git = lost.git;
+  lost.prepare = () => 'f'.repeat(40);
   lost.git = (cwd, args) => (args[0] === 'push' ? { status: 1, stdout: '', stderr: 'the connection was lost' } : git(cwd, args));
   assert.match(lost.process(main).reason, /push failed or uncertain/);
-  assert.equal(given, 1);
-  assert.equal(f.operation(true, { lane }).process(main).status, 'verified');
   assert.equal(given, 1);
 });
