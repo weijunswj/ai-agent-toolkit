@@ -10,6 +10,7 @@ const { spawnSync } = require('node:child_process');
 const train = require('../../scripts/toolkit-merge-train.cjs');
 const governance = require('../../scripts/toolkit-governance-state.cjs');
 const bindingCache = require('../../scripts/toolkit-governance-binding.cjs');
+const { quietGit } = require('./quiet-git.cjs');
 
 const SCRIPT = path.join(__dirname, '..', '..', 'scripts', 'toolkit-merge-train.cjs');
 const BUMP_SCRIPT = [
@@ -66,8 +67,7 @@ function baseRepository() {
     runGit(repo, ['config', 'user.name', 'Train test']);
     runGit(repo, ['config', 'user.email', 'train@example.com']);
     runGit(repo, ['config', 'commit.gpgsign', 'false']);
-    // Else a merge starts git's own upkeep in the background, which can still write while a test removes its folder.
-    runGit(repo, ['config', 'maintenance.auto', 'false']);
+    quietGit(repo);
     writeIn(repo, 'VERSION', '1.0.0\n');
     writeIn(repo, 'a.txt', 'one\ntwo\nthree\n');
     writeIn(repo, 'scripts/bump.cjs', BUMP_SCRIPT);
@@ -118,7 +118,8 @@ function fixture(t) {
   // An isolated Toolkit home whose fresh read of the merged binding has governance enabled, so
   // merge trains are on unless a test calls governed() with other values.
   const home = path.join(root, 'home');
-  const opts = { registryOptions: { userHome: home, testOnly: true } };
+  // `lane`: no landing here waits for a lane; the real one reads the programme (programme.cjs landingLane, programme-lane-limit.test.cjs).
+  const opts = { registryOptions: { userHome: home, testOnly: true }, lane: () => null };
   const governed = (taskPrs = null, extra = {}) => mergedBinding(repo, main, opts.registryOptions, {
     schema: 'toolkit.programme-binding.v2', repository: 'example/repo', governance: 'enabled',
     parents: [{ issue: 1, record_prefix: 'INT-EX-' }],

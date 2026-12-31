@@ -211,14 +211,16 @@ test('row 296: a review or a fix round starts at a full cap wherever its pull re
   one.gate(250, 'G2', 'g2-again', { over: true });
   assert.deepEqual(one.cycles(), ['#250 PR #141']);
   // A build reviewed at a head no pass saw, beside the task's other open pull request: its next review and its fix round read it live.
-  for (const next of [w => w.reopen(250, 'G2', 'g2-again'), w => w.reopen(250, 'G1', 'g1-fix', { fix: 141 })]) {
+  // While its checks run it holds a lane; once they are done nobody is at work on it, so either needs a free one.
+  for (const checks of ['RUNNING', 'GREEN']) for (const next of [w => w.reopen(250, 'G2', 'g2-again'), w => w.reopen(250, 'G1', 'g1-fix', { fix: 141 })]) {
     const unseen = world();
     waitingAndNext(unseen);
     unseen.pr(141, [250]);
     unseen.back(250, 'g1-141', head(141));
     unseen.passed(250, 141);
+    unseen.onGitHub(141, { checks });
     unseen.lanes(1);
-    assert.equal(next(unseen).error, null);
+    assert.equal(next(unseen).error?.code ?? null, checks === 'RUNNING' ? null : 'LANE_CAP');
   }
 });
 

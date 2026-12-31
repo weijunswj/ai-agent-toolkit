@@ -232,7 +232,7 @@ function landingOf({ landing }) {
 }
 
 // The lanes in use, the next tasks for a free lane, the controller's chores, the held tasks and the builds: { in_use,
-// picks: [{ issue, pr, group, landing, more, owed }] (`more`, a lane for another slice, and `owed` only where true, `group` only for one that goes before new work, `landing` { prs, apart } for a landing, programme-queue-numbers.cjs), chores: { items: [{ issue, kind }], count }, held: [issue] or null, builds: [{ issue, pr, since, fix, others }] or null (`others`, the pull requests other builders made, left out for none),
+// picks: [{ issue, pr, group, landing, more, owed }] (`more`, a lane for another slice, and `owed` only where true, `group` only for one that goes before new work, `landing` { prs, apart } for a landing, programme-queue-numbers.cjs; a task once, or once for each landing of its own), chores: { items: [{ issue, kind }], count }, held: [issue] or null, builds: [{ issue, pr, since, fix, others }] or null (`others`, the pull requests other builders made, left out for none),
 // blocked: [{ issue, pr, on: [issue] }] or null, working: [{ issue, session, queue, frees }] or null }, when well formed, else null. A cache an older Toolkit wrote has no `held`, `builds`, `blocked` or
 // `working`, or no `queue` or `frees` on a working chat; that and null read as null (unknown, never none).
 function lanesOf(value) {
@@ -240,7 +240,7 @@ function lanesOf(value) {
   if (!Array.isArray(value.picks) || value.picks.length > LANE_PICKS) return null;
   const picks = [];
   for (const entry of value.picks) {
-    if (!entry || typeof entry !== 'object' || Array.isArray(entry) || !positive(entry.issue) || !(entry.pr === null || positive(entry.pr)) || picks.some(other => other.issue === entry.issue)) return null;
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry) || !positive(entry.issue) || !(entry.pr === null || positive(entry.pr)) || picks.some(other => other.issue === entry.issue && !(other.landing && entry.landing && other.pr !== entry.pr))) return null;
     picks.push({ issue: entry.issue, pr: entry.pr, ...(PICK_ORDER.slice(0, NEW_WORK)[entry.group] ? { group: entry.group } : {}), ...(landingOf(entry) ?? {}), ...(entry.more === true ? { more: true } : {}), ...(entry.owed === true ? { owed: true } : {}) });
   }
   const chores = value.chores;
@@ -472,11 +472,12 @@ function patchBuilders(repository, issue, entries, deps = {}) {
 // After an accepted controller write on one task, that task's part of the lanes: its builds (`builds`: its
 // buildTasks entries, one per slice at build, none when nothing builds), its chats with live work (`working`: each session hash with the slice whose interrupt frees a lane), the tasks
 // that block it (`blocked`: its blockedTasks entry, null when none does, left out to keep what is held; once the task itself is `finished` it blocks no other), and,
-// once it has a live gate (`started`), it leaves the picks, so the turn-end free lane check never names
-// a task started this turn. A builds, blocked or working list the cache does not hold stays
+// once it has a live gate (`started`), its pick is for another slice only and its finished pull requests keep theirs, each while the task still
+// `wants` it ({ more, prs }; not known: it does), so the turn-end free lane check never names what was started this turn and still
+// offers the rest. A builds, blocked or working list the cache does not hold stays
 // unknown, and nothing is written when it holds no readable lanes part: the next `attention` or refresh writes
 // a whole one. Never throws.
-function patchLanes(repository, issue, { builds: own = [], blocked = undefined, finished = false, started = false, working = [] } = {}, deps = {}) {
+function patchLanes(repository, issue, { builds: own = [], blocked = undefined, finished = false, started = false, wants = null, working = [] } = {}, deps = {}) {
   const file = cacheFile(repository, deps);
   const before = readCache(repository, deps);
   if (!file || !before?.lanes || !positive(issue) || own.some(build => build?.issue !== issue) || (blocked && blocked.issue !== issue)) return false;
@@ -487,7 +488,12 @@ function patchLanes(repository, issue, { builds: own = [], blocked = undefined, 
   // The task keeps the queue number the last whole write gave it; the next whole write reads it afresh.
   const queue = before.lanes.working?.find(entry => entry.issue === issue)?.queue ?? null;
   const atWork = patched(before.lanes.working, working.map(({ session, frees }) => ({ issue, session, queue, frees })));
-  const lanes = lanesOf({ ...before.lanes, picks: started ? before.lanes.picks.filter(entry => entry.issue !== issue) : before.lanes.picks, builds, blocked: waits, working: atWork });
+  const { LANDING, picksWithout } = require('./programme-queue-numbers.cjs');
+  const left = pick => {
+    if (pick.group === LANDING) return picksWithout([pick], (pick.landing?.prs ?? [pick]).filter(entry => entry.issue === issue && wants && !wants.prs.includes(entry.pr)).map(({ pr }) => pr));
+    return pick.issue !== issue ? [pick] : !wants || wants.more ? [{ issue, pr: pick.pr, more: true }] : [];
+  };
+  const lanes = lanesOf({ ...before.lanes, picks: started ? before.lanes.picks.flatMap(left) : before.lanes.picks, builds, blocked: waits, working: atWork });
   if (!lanes) return false;
   if (JSON.stringify(lanes) === JSON.stringify(before.lanes)) return true;
   try {

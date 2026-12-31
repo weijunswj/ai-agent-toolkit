@@ -17,6 +17,7 @@ const { RefreshProof } = require('../../scripts/toolkit-copies-proof.cjs');
 const { BorrowedToolkit } = require('./borrowed-toolkit.cjs');
 const governance = require('../../scripts/toolkit-governance-state.cjs');
 const bindingCache = require('../../scripts/toolkit-governance-binding.cjs');
+const { quietGit } = require('./quiet-git.cjs');
 
 const ROOT = path.resolve(__dirname, '../../..');
 const SLUG = 'owner/a';
@@ -66,6 +67,7 @@ function context(t) {
   const repo = path.join(root, 'a');
   fs.mkdirSync(repo);
   git(repo, ['init', '-q', '-b', 'feature']);
+  quietGit(repo);
   git(repo, ['remote', 'add', 'origin', `https://github.com/${SLUG}.git`]);
   fs.writeFileSync(path.join(repo, 'README.md'), 'a\n');
   git(repo, ['add', '-A']);

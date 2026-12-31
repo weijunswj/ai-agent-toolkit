@@ -242,6 +242,10 @@ test('a writer of whole pages puts a block back as lines like any other, and a r
 
 // ---- A command run again later ----
 
+// Between one move and the next: longer than two commands can cross each other. What is taken back sooner is named, and never put back
+// (#2366 row 81, programme-cut-off-commands.test.cjs).
+const A_WHILE = 10 * 60000;
+
 // Commands that ended and edits by hand, one after another; a number is the page after that many of them, put back by hand. The last
 // command then runs again, and its change is there: it writes nothing, whatever somebody took off the page on purpose since.
 const [TICK, UNTICK, ADD] = [['tick', ['Bravo row']], ['tick', ['Bravo row'], false], ['add', ['Echo row']]];
@@ -257,11 +261,11 @@ for (const [what, steps, again] of [
   const issue = github.issues.get(30), pages = [issue.body];
   const run = ([kind, ...words]) => new PageWriter({ transport: github, repository, pause: () => {} }).write(30, rowChange[kind](...words)).outcome;
   for (const step of steps) {
-    github.clock += 20000;
+    github.clock += A_WHILE;
     if (Array.isArray(step)) run(step); else { github.pageEdits(issue); issue.body = typeof step === 'number' ? pages[step] : step(issue.body); github.pageEdits(issue); }
     pages.push(issue.body);
   }
-  github.clock += 20000;
+  github.clock += A_WHILE;
   assert.equal(run(again), 'NOOP');
   assert.equal(issue.body, pages.at(-1));
 });
@@ -308,6 +312,8 @@ const BREAKS = {
   'the page a command left, put back by hand: what came after it stays off': [SPLIT, [{ does: TICKS }, row, 1, { does: TICKS }], ['DONE', 'NOOP'], NO_ROW],
   'the very same change by another writer, all in one moment: the row is named': [SPLIT, [{ does: TICKS, at: { 1: [tick, row] }, cut: 1 }, { does: TICKS }], ['cut off', 'BODY_MOVED'], NO_ROW, ['"- [ ] New row"'], true],
   'an edit that was back on the page and went again: it stays off': [SPLIT, [{ does: TICKS, at: { 1: [row] }, cut: 1 }, { does: TICKS }, noRow, { does: TICKS }], ['cut off', 'DONE', 'NOOP'], NO_ROW],
+  // #2366 row 151. The row somebody takes off and puts on again while the second run waits is no loss of the first one.
+  'the change taken off since a run that lost a note, and a row that goes and comes while this one is at work: only the note is named': [SPLIT, [{ does: TICKS, at: { 1: [end] }, cut: 1 }, swap('- [x] Alpha', '- [ ] Alpha'), { does: TICKS, at: { 1: [row] }, waits: [noRow, row], warns: true }], ['cut off', 'BODY_MOVED'], RIGHT, ['"A new note."'], true],
   'the change made by hand long before this command made it, with a note taken off: the page stays': [SPLIT, [end, all(tick, page => page.replace('\nA new note.\n', '')), swap('- [x] Alpha', '- [ ] Alpha'), { does: TICKS }, { does: TICKS }], ['DONE', 'BODY_MOVED'], NO_ROW, ['"A new note."']],
   'a row the earlier run\'s second edit put back, then taken off by hand: only what that edit replaced is named': [SPLIT, [{ does: TICKS, at: { 1: [row], 2: [end] }, cut: 2 }, noRow, { does: TICKS }], ['cut off', 'BODY_MOVED'], NO_ROW, ['"A new note."']],
   'of two lost edits, one put back by hand and taken off again: only the other comes back': [SPLIT, [{ does: TICKS, at: { 1: [end, row] }, cut: 1 }, row, noRow, { does: TICKS }], ['cut off', 'DONE'], `${NO_ROW} / A new note.`],
@@ -345,7 +351,7 @@ function play(page, moves, { behind = false, second = false, failed = false } = 
   github.addIssue(30, { body: page });
   const issue = github.issues.get(30), hand = next => { github.pageEdits(issue); issue.body = next; github.pageEdits(issue); };
   const answered = github.request.bind(github), first = moves.find(move => move.at) ?? moves.find(move => move.does);
-  const run = ({ does, whole, numbers = false, at = {}, cut = 0, slow = 0, waits = [] }, extra) => {
+  const run = ({ does, whole, numbers = false, at = {}, cut = 0, slow = 0, waits = [], warns = false }, extra) => {
     let sends = 0, reads = 0, stopped = false;
     const waiting = [...waits];
     github.request = (method, ...rest) => {
@@ -358,11 +364,11 @@ function play(page, moves, { behind = false, second = false, failed = false } = 
     };
     const writer = new (whole ? WholePageWriter : PageWriter)({ transport: github, repository, pause: () => { github.clock += 1000; if (sends) for (const edit of waiting.splice(0)) hand(edit(issue.body)); } });
     const change = does && rowChange[does[0]](...does.slice(1));
-    try { said.push(whole ? writer.replace(30, issue.body, whole(issue.body)).outcome : writer.write(30, change, () => {}, numbers ? numbering(change, { first: true }) : null).outcome); } catch (error) { said.push(error.code || error.message); told.push(error.message); }
+    try { said.push(whole ? writer.replace(30, issue.body, whole(issue.body)).outcome : writer.write(30, change, () => {}, numbers ? numbering(change, { first: true }) : null, warns ? error => { throw error; } : null).outcome); } catch (error) { said.push(error.code || error.message); told.push(error.message); }
     github.request = answered;
   };
   for (const move of [...moves, ...(behind ? [{ does: ADDS }] : [])]) {
-    github.clock += 20000;
+    github.clock += A_WHILE;
     github.pageEdits(issue);
     listed = issue.edits.map(({ diff }) => diff);
     if (move === 'no text') issue.edits[0].diff = null; else if (move.textless) issue.edits[move.textless].diff = null; else if (typeof move === 'object') run(move, move === first); else hand(typeof move === 'number' ? pages[move] : move(issue.body));
@@ -428,11 +434,11 @@ const WAYS = {
 };
 const EDITS_BY_HAND = { 'a note': end, 'two notes with the same words': twoNotes, 'a row': page => page.replace(/^- \[ \] (\*\*\d+\.\*\* )?Bravo row\n/m, line => line + NEW), 'a tick': mark('Charlie', ' ', 'x'), 'a wording': swap('Last words.', 'Final words.'), 'a row taken off': page => page.replace(/^- \[ \] (\*\*\d+\.\*\* )?Charlie row\n/m, '') };
 // The commands `runs` once more, on a page whose edit list has the pages `texts`, oldest first and a second apart.
-function again(texts, runs, numbers = false) {
+function again(texts, runs, numbers = false, apart = 1000) {
   const github = new FakeGitHub({ repository, store: 'acme/state-store' }), told = [];
   github.addIssue(30, { body: texts.at(-1) });
   const issue = github.issues.get(30);
-  issue.edits = texts.map((diff, nth) => ({ id: `edit-${nth}`, editedAt: new Date(Date.UTC(2026, 9, 23, 12) + nth * 1000).toISOString(), diff })).reverse();
+  issue.edits = texts.map((diff, nth) => ({ id: `edit-${nth}`, editedAt: new Date(Date.UTC(2026, 9, 23, 12) + nth * apart).toISOString(), diff })).reverse();
   github.clock = Date.UTC(2026, 9, 25, 12);
   for (const does of runs) {
     const change = rowChange[does[0]](...does.slice(1));
@@ -453,7 +459,7 @@ for (const [way, [pages, runs]] of Object.entries(WAYS)) for (const numbers of [
   assert.deepEqual(wrong, []);
 });
 test('a note that an older page took along, put on again and then taken off by hand: it is not named', () => {
-  const lost = ticksAlpha(CHARLIE), { body, named } = again([CHARLIE, end(CHARLIE), ticksBravo(CHARLIE), lost, end(lost), lost], [TICKS]);
+  const lost = ticksAlpha(CHARLIE), { body, named } = again([CHARLIE, end(CHARLIE), ticksBravo(CHARLIE), lost, end(lost), lost], [TICKS], false, A_WHILE);
   assert.deepEqual({ page: show(body), named }, { page: show(lost), named: ['"- [x] Bravo row"'] });
 });
 // A whole run saw what its later write replaced, so an older page of others there is theirs to look at.

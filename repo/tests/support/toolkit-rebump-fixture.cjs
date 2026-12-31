@@ -10,6 +10,7 @@ const { VERSION_REL_PATH } = require('../../scripts/toolkit-version.cjs');
 const { MANIFEST_REL_PATHS } = require('../../scripts/bump-version.cjs');
 const { CHANGELOG_REL_PATH, foldFragments, nextVersion, versionProblems } = require('../../scripts/toolkit-version-at-merge.cjs');
 const { LIST_REL_PATH } = require('../../scripts/toolkit-installed-files.cjs');
+const { quietGit } = require('./quiet-git.cjs');
 const ROOT = path.resolve(__dirname, '../../..');
 const NOTES = '### Changed\n\n- Keep the branch change.\n';
 const BASE_LOG = '# Toolkit Changelog\n\n## 3.1.0\n\n### Changed\n\n- A released note.\n';
@@ -25,7 +26,7 @@ function fixture(t, level = 'minor') {
   const raw = (cwd, args) => {
     const result = spawnSync('git', args, { cwd, encoding: 'utf8', windowsHide: true });
     // Clones do not inherit the writer's local identity; configure disposable repos only.
-    if (args[0] === 'clone' && result.status === 0) setIdentity(args.at(-1));
+    if (args[0] === 'clone' && result.status === 0) { quietGit(args.at(-1)); setIdentity(args.at(-1)); }
     return result;
   };
   const git = (cwd, ...args) => { const result = raw(cwd, args); assert.equal(result.status, 0, `${args.join(' ')}: ${result.stderr}`); return result.stdout.trim(); };
@@ -35,6 +36,7 @@ function fixture(t, level = 'minor') {
   };
   git(temp, 'init', '--bare', '-q', remote);
   git(repo, 'init', '-q', '-b', 'main');
+  for (const folder of [remote, repo]) quietGit(folder);
   setIdentity(repo);
   git(repo, 'config', 'core.autocrlf', 'false');
   git(repo, 'remote', 'add', 'origin', remote);
@@ -92,6 +94,7 @@ function fixture(t, level = 'minor') {
   const operation = (apply = true, overrides = {}) => {
     const op = new PrRebumpOperation({ workspace: repo, repo: 'example/toolkit', apply }, {
       git: raw,
+      lane: () => null,
       github: args => {
         if (args[0] === 'auth') return '';
         if (args[1] === 'user') return JSON.stringify({ login: 'release-test' });

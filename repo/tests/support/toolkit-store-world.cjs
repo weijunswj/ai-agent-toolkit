@@ -10,13 +10,14 @@ const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const store = require('../../scripts/toolkit-store.cjs');
+const { QUIET_CALL, quietGit } = require('./quiet-git.cjs');
 
 const ORIGIN = 'https://github.com/owner/store.git';
 // Built at run time so no test file holds a token shape of its own.
 const PLANTED = ['gh', 'p_', 'Zq7Rk2Lm9Xw4Tv8Bn3Hs6Jd1Pf5Yc0Ga2Ue7'].join('');
 
 function git(cwd, ...args) {
-  const result = spawnSync('git', ['-C', cwd, ...args], { encoding: 'utf8', env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } });
+  const result = spawnSync('git', ['-C', cwd, ...QUIET_CALL, ...args], { encoding: 'utf8', env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } });
   if (result.status !== 0) throw new Error(`git ${args.join(' ')}: ${result.stderr}`);
   return result.stdout.trim();
 }
@@ -37,6 +38,7 @@ function world(t, { branch = 'main' } = {}) {
   fs.mkdirSync(home); fs.mkdirSync(tmp);
   const remote = path.join(base, 'remote.git');
   git(base, 'init', '--quiet', '--bare', '-b', branch, remote);
+  quietGit(remote);
   const clone = name => {
     const dir = path.join(base, name);
     git(base, 'clone', '--quiet', remote, dir);

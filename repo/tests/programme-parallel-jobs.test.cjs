@@ -741,6 +741,7 @@ test('red-first (row 238): the same while the pull requests are still open, and 
   fx.ok(consume('g2-b1-r1'));
   assert.deepEqual(gates(fx).map(([, is]) => is), ['RETIRED', 'RETIRED']);
   fx.lanes(1);
+  fx.github.prs.get(TASK_PR).hasNextPage = true; // Its checks cannot be read.
   assert.match(run(fx, `assign --issue ${OTHER} --role G0 --assignment g0-o1`, '--queue-skip', 'INT-TEST-1').error?.message || '', /every lane is in use \(1 of 1: #424 slice main PR #1852 \(its checks were not read, so counted\)\)/, 'the open one counts while its checks are not read, the merged one never');
 });
 
@@ -848,11 +849,11 @@ test('row 238: at a full cap whose live read fails the start stays refused at th
   fx.lanes(2);
   landedBy(fx, TRAIN, [[TASK_PR, TASK_HEAD], [SECOND_PR, SECOND_HEAD]]);
   const request = fx.github.request.bind(fx.github);
-  fx.github.request = (method, path, body) => (/\/pulls\/\d+$/.test(path) ? { status: 502, json: null } : request(method, path, body));
+  fx.github.request = (method, path, body) => (/\/pulls(\/\d+$|\?)/.test(path) ? { status: 502, json: null } : request(method, path, body));
   const start = () => run(fx, `assign --issue ${OTHER} --role G0 --assignment g0-o1 --queue-skip INT-TEST-1`).error;
   const refused = start();
   assert.equal(refused?.code, 'LANE_CAP', refused?.message);
-  assert.match(refused.message, /every lane is in use \(2 of 2: .* Whether one of them merged or closed since the last pass could not be read \(GH_FAILED\), so run it again if one did\. Nothing was written\.$/);
+  assert.match(refused.message, /every lane is in use \(2 of 2: .* What became of the open pull requests since the last pass could not be read \(GH_FAILED\), so the last pass's read of them stands; run it again if one merged or closed since\. Nothing was written\.$/);
   fx.github.request = request;
   assert.equal(start(), null, 'a plain retry works');
 });
@@ -868,6 +869,7 @@ test('red-first (row 238): a passed review accepted on an open pull request no p
   fx.ok(`return --issue ${TASK} --record r2 --assignment g2-a1 --at-head ${SECOND_HEAD}`);
   fx.ok(consume('r2'));
   fx.lanes(1);
+  fx.github.prs.get(SECOND_PR).hasNextPage = true; // Its checks cannot be read.
   assert.equal(run(fx, `assign --issue ${OTHER} --role G0 --assignment g0-o1`, '--queue-skip', 'INT-TEST-1').error?.code, 'LANE_CAP', 'its pull request still waits to merge');
 });
 test('red-first (row 238): a review whose chat closed before it returned leaves the build its lane, and the next review starts', () => {
@@ -879,6 +881,7 @@ test('red-first (row 238): a review whose chat closed before it returned leaves 
   fx.ok(launched('g2-a1', 'chat-g2'));
   fx.ok(`gate-session --issue ${TASK} --assignment g2-a1 --closed`);
   fx.lanes(1);
+  fx.github.prs.get(SECOND_PR).hasNextPage = true; // Its checks cannot be read.
   const other = run(fx, `assign --issue ${OTHER} --role G0 --assignment g0-o1`, '--queue-skip', 'INT-TEST-1').error;
   const next = run(fx, assign('g2-a2', 'G2'), '--supersede', '--reason', 'chat lost').error;
   assert.deepEqual([other?.code, next?.code], ['LANE_CAP', undefined]);
@@ -891,6 +894,7 @@ test('red-first (row 238): the same for a lost fix round, and for a new plan bes
     fx.pr(SECOND_PR, SECOND_HEAD, { verdict: 'PASS' });
     fx.ok(`return --issue ${TASK} --record r1 --assignment g1-a1 --at-head ${SECOND_HEAD}`);
     fx.lanes(1);
+    fx.github.prs.get(SECOND_PR).hasNextPage = true; // Its checks cannot be read.
     return fx;
   };
   const PR = `#${TASK} PR #${SECOND_PR} (its checks were not read, so counted)`;
