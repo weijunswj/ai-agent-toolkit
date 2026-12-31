@@ -16,10 +16,10 @@ const path = require('node:path');
 const SCRIPTS = path.join(__dirname, '..', '..', 'skills', 'github-program-reconciler', 'scripts');
 const DONE_MS = 15 * 60 * 1000;
 // Whether a background job only watches for checks to finish: it asks GitHub for them, and every other command of its line
-// reads, waits or trims what is read (quoted text that runs nothing reads as the word Q). Once the checks finished it has
+// reads, waits or trims what is read (quoted or escaped text that runs nothing reads as Q). Once the checks finished it has
 // nothing left to do, and 51 of 758 such watches in 30 days never told their end. One not known here counts as work.
 const WATCH = /\bgh[ \t]+(?:pr[ \t]+checks|run[ \t]+watch)\b/;
-const QUOTED = /'[^']*'|"(?:[^"`$\\]|\\[^]|\$(?!\())*"/g;
+const QUOTED = /\\[^]|'[^']*'|"(?:[^"`$\\]|\\[^]|\$(?!\())*"/g;
 const REDIRECT = />>?&?[ \t]*[^\s;&|()]+/g;
 const WATCH_PART = /^(?:(?:while|until|do|if|then|else|!|timeout[ \t]+\w+)[ \t]+)*(?:gh[ \t]+(?:pr[ \t]+(?:checks|view)|run[ \t]+(?:watch|view|list)|api)\b|git[ \t]+(?:rev-parse|log|fetch|ls-remote)\b|(?:cd|sleep|seq|date|echo|printf|cat|tail|head|grep|jq|awk|sort|uniq|cut|tr|wc|for|true|break|exit|done|fi|Start-Sleep|Select-Object|Select-String)\b|\[|\w+=\S*$|\$?$)/;
 const onlyWatches = command => WATCH.test(command) && command.replace(QUOTED, 'Q').replace(REDIRECT, '').split(/[;&|()`\n]+/).every(part => WATCH_PART.test(part.trim()));

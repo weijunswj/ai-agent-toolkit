@@ -115,6 +115,16 @@ test('red-first (#1808 row 179): after a hand-over the waiter and the turn end n
   for (const line of commands) assert.doesNotThrow(() => parseArgs(line.split(' ')), line);
 });
 
+// Each of the 60,000 escaped quotes behind an open one was read again to the end: 20 seconds a read, growing with the
+// square of the length, where one pass takes a few milliseconds.
+test('a watch with a long run of escaped quotes is read in one pass (#1808 row 271)', t => {
+  const command = `gh pr checks 21 --watch; echo "${'\\"'.repeat(60000)}`;
+  const fx = chat(t, turn(30, 'It runs.', { calls: [PUSH, { name: 'Bash', input: { command, run_in_background: true } }] }));
+  const read = () => { const at = process.cpuUsage(); waiterOf(fx).read({ checks: true }); return process.cpuUsage(at).user / 1000; };
+  const [first, second] = [read(), read()];
+  assert.ok(Math.min(first, second) < 3000, `${Math.round(first)} and ${Math.round(second)} ms of processor time`);
+});
+
 test('red-first (#1808 row 384): a build whose go-ahead asks for no return block is named once, with what to send it', t => {
   const parked = (message, brief = '') => {
     const fx = fixture(t).controller().net([]).held(1, { gate: 'G1', brief: `First turn: reply only READY, then stop.\nAssignment: g1-1-a1\n${brief}`, hoursAgo: 2 }).record(1, 'g1-1-a1', { issue: 1 });

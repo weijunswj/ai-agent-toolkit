@@ -98,6 +98,8 @@ const BREAK = {
     'behind it: a script reads what it wrote': [runs(job('gh pr checks 21 --watch > "C:/a b/c.txt" 2>&1; node fix.cjs')), 'at work'],
     'a second one: tests inside quoted text that runs them': [runs(job('gh pr checks 21 --watch; echo "$(npm test)"')), 'at work'],
     'tests beside it in a job of their own': [runs(WATCH, job('npm test')), 'at work'],
+    'an escaped quote opens nothing, and its push still counts': [runs(job('gh pr checks 21 --watch; echo \\"; git push; echo \\"')), 'at work'],
+    'a watch carried on to a second line is no work': [runs(job('gh pr checks 21 \\\n  --watch')), LEFT],
     'a watch in the words chats use is no work': [runs(job('for i in $(seq 1 60); do gh pr checks 21 --json bucket --jq \'map(.bucket) | unique\' > "C:/a b/c.txt" 2>&1; sleep 60; done; echo "exit=$?"')), LEFT],
   },
   'a build that waits for the owner or handed over is not named (waitingBuilds)': {
