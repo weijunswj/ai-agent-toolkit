@@ -220,8 +220,8 @@ class ParkedGates {
   }
   // The verdict the commit `head` of the pull request `number` has, given after `since`, as { review, verdict, at }, or null
   // (#1808 row 460): the one posted there, whoever gave it, else the closing words of a review among `next` that was last given
-  // that commit, by its go-ahead or by a later one of `messages`, this chat's own. Words that name
-  // other pull requests and not this one say nothing sure of it, nor does any that names another the review has.
+  // that commit, by its go-ahead or by a later one of `messages`, this chat's own. Words that name other pull requests and not
+  // this one say nothing sure of it, nor do any that name another the review has.
   judged(next, number, head, since, messages, landing) {
     const own = next.filter(item => item.gate === 'G2' && !item.held && this.isFor(item, number));
     const posted = (landing?.posted || []).filter(entry => entry.number === number && entry.head === head && Date.parse(entry.at) > since).at(-1);
