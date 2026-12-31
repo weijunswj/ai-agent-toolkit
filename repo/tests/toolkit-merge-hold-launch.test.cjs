@@ -369,7 +369,8 @@ test('red-first (#2366): a call that may run a script from a place nobody can re
 const HANDED_ON = {
   'the program itself': ["sh -c '/dev/fd//0 y <<A\nS\nA'", "sh -c '/dev/fd/0 <<A\nS\nA'", "echo 'S' | sh -c '/dev/fd/0 -c :'", "echo 'S' | xargs -I{} sh -c '/dev/fd/0 -c :'"],
   'a value': ["sh -c 'f=/dev/stdin; . $f <<A\nS\nA'", "watch -n 5 'f=/dev/stdin; . $f <<A\nS\nA'", "timeout 5 sh -c 'f=/dev/std; . ${f}in <<A\nS\nA'", "bash -c 'f=/dev/fd/0; eval \"$(cat $f)\"' <<< 'S'"],
-  'a list': ["for f in /dev/fd/$((0)); do . $f; done <<A\nS\nA", "for f in a /dev/fd/*; do sh \"$f\"; done <<A\nS\nA"],
+  'a list': ["for f in /dev/fd/$((0)); do . $f; done <<A\nS\nA", "for f in a /dev/fd/*; do sh \"$f\"; done <<A\nS\nA", "for f in \"/dev/stdin\"; do . \"$f\"; done <<A\nS\nA"],
+  'a name behind a move': ["cd /dev; sh std?n <<A\nS\nA"],
   'behind a start': ["for i in 1; do xargs -a /dev/fd/3 -I{} sh -c '{}'; done 3<<< 'S'", "if true; then xargs -a /dev/fd/$n sh -c; fi 3<<< 'S'"],
   'behind an end': ["while read -r l; do $l; done /dev/fd/$((0)) <<A\nS\nA", "while read -r l; do $l; done 3< /dev/fd/$n"],
 };
@@ -379,7 +380,7 @@ test('red-first (#2366): a place that a shell gets in another way than as a plai
   for (const [way, forms] of Object.entries(HANDED_ON)) for (const form of forms) for (const script of ['gh issue close 1 -R o/r', 'claude -p hello', 'ls']) for (const host of ['claude', 'codex']) if (!says(form.replaceAll('S', script), host)) ran.push(host + ' | ' + way + ' | ' + form.replaceAll('S', script));
   assert.deepEqual(ran, []);
   // The nearest twins: only shown or searched, named in a text that nobody runs, or no such place.
-  for (const command of ['cat /dev/std?n <<A\nls\nA', "echo a | grep -s a bash /dev/../dev/stdin", "git commit -m 'f=/dev/stdin; . $f' && npm test", 'f=/dev/stdin; cat $f', 'for f in /dev/fd/3 a; do ls $f; done', 'f=/dev/null; bash x.sh > $f', 'OUT=/dev/stdout; bash x.sh > $OUT', 'for p in /proc/[0-9]*; do cat $p/comm; done; bash x.sh', "{ bash; } <<< 'ls'", "{ cat; } <<< 'see /dev/fd/3'", "npm test <<< 'see /dev/fd/3'", 'X=/dev/shm/x; . $X/env', "ssh h 'cat /proc/loadavg; docker ps'", 'while read l; do npm test; done < /dev/tty']) assert.equal(says(command), '', command);
+  for (const command of ['cat /dev/std?n <<A\nls\nA', "echo a | grep -s a bash /dev/../dev/stdin", "git commit -m 'f=/dev/stdin; . $f' && npm test", 'f=/dev/stdin; cat $f', 'for f in /dev/fd/3 a; do ls $f; done', 'f=/dev/stdin; cp $f x.txt', 'f=/dev/null; bash x.sh > $f', 'OUT=/dev/stdout; bash x.sh > $OUT', 'for p in /proc/[0-9]*; do cat $p/comm; done; bash x.sh', "{ bash; } <<< 'ls'", "{ cat; } <<< 'see /dev/fd/3'", "npm test <<< 'see /dev/fd/3'", 'X=/dev/shm/x; . $X/env', "ssh h 'cat /proc/loadavg; docker ps'", 'while read l; do npm test; done < /dev/tty']) assert.equal(says(command), '', command);
 });
 
 test('no hostile text shape carries an approval through a launch that starts', t => {

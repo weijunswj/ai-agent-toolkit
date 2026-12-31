@@ -650,6 +650,16 @@ function readingContext(shell, { settled = '', waits = false, moves = false } = 
   return { powershell, uncertainShell, settled, waits: waits && shell !== 'posix' && shell !== 'powershell', movesTarget: moves };
 }
 const MOVES_TARGET = /(?:^|[\s;&|({])(?:cd|pushd|chdir|set-location|sl|push-location)\s|\bGH_REPO\s*=/i;
+// Whether a bash command keeps a move for later: under another name (`alias g='X=1 cd'`), or for a signal (`trap 'cd x' DEBUG`).
+// What stands behind it may then run in any folder. The one owner of that question, for merges, closings and pushes.
+const KEPT_MOVE = /(?<![\w-])(?:cd|chdir|pushd|popd)(?![\w-])|\b(?:builtin|command|eval)\s*$/;
+const keptText = text => /^["'\s]*[$`]/.test(text) || KEPT_MOVE.test(withoutSpellingMarks(text)); // a value in front may be any word
+function keepsMove([program = '', ...given]) {
+  const name = withoutSpellingMarks(program); if (name !== 'alias' && name !== 'trap') return false;
+  const words = given.filter(word => !word.startsWith('-'));
+  if (name === 'trap') return words.length > 1 && keptText(words[0]);
+  return words.some(word => word.includes('=') && keptText(word.slice(word.indexOf('=') + 1)));
+}
 const NUMBER_FIELDS = Object.freeze(['pr_number', 'pull_number', 'pullNumber', 'pull_request_number', 'number']);
 const GRAPHQL_OPERATION = /(?:^|__)(?:graphql|graphql_query|execute_graphql)$/i;
 function connectorTarget(args, numberFields = NUMBER_FIELDS) {
@@ -1241,7 +1251,7 @@ function readCommands(text, depth, context) {
     if (!words.length) { result.push({ words, expanding, allWords: command.words, sourceWords: command.words, powershell: context.powershell, docs, movesTarget, offsets: command.offsets, ...place }); continue; }
     if (/^(?:for|foreach|done|fi|esac)$/i.test(words[0])) continue;
     if (/^(?:export|unset)$/i.test(words[0]) && words.slice(1).some(word => /^GH_REPO(?:=|$)/.test(word))) movesTarget = true;
-    if (MOVES_TARGET.test(words[0] + ' ') || /^\$env:GH_REPO$/i.test(words[0])) movesTarget = true;
+    if (MOVES_TARGET.test(withoutSpellingMarks(words[0]) + ' ') || keepsMove(words) || /^\$env:GH_REPO$/i.test(words[0])) movesTarget = true;
     const program = programName(words[0]);
     let script = null; let beside = null; let outerExpansion = Boolean(context.outerExpansion); const alsoRuns = []; let doubled = false; let standing = moved || command.words.some(word => unreadPlace(word)); const into = writtenFiles(command, masked);
     if (/^(?:start-process|saps|start)$/i.test(program)) {
@@ -1496,4 +1506,4 @@ function githubSlug(url) {
   return match ? match[1].toLowerCase() : null;
 }
 
-module.exports = Object.freeze({ CMD_RUNS, DOCUMENT_READ, GUARDED_SCREEN: GUARDED, LONGEST_LINE, RUNNERS, WordsInOrder, bashWaits, braceBudget, commandWord, continuedReadings, lastPart, mentions, readingContext, runsProgram, spellingReadings, splitAsShell, textsRun, valueFollows, withoutSpellingMarks, STORE_PUSH_MESSAGE, githubSlug, SHELLS, SHELL_TOOL_NAMES, SHELL_TOOLS, UNREADABLE, ShellCall, MOVES_TARGET, GRAPHQL_OPERATION, connectorTarget, closureCommands, closureReadings, executableCommands, scriptCommands, scriptContext, wordText, stdinText, fileIsGenerated, ghCommand, inOrder, closureWriteCandidate, absoluteShellPath, argvText, assignVariable, assignmentOf, folderWord, plainGitLine, quoteWords, ranBefore, readGaveUp, runAt, settledReadings, shellCommands, shellOf, shellPath, shellReadings });
+module.exports = Object.freeze({ CMD_RUNS, DOCUMENT_READ, GUARDED_SCREEN: GUARDED, LONGEST_LINE, RUNNERS, WordsInOrder, bashWaits, braceBudget, commandWord, continuedReadings, lastPart, mentions, readingContext, runsProgram, spellingReadings, splitAsShell, textsRun, valueFollows, withoutSpellingMarks, STORE_PUSH_MESSAGE, githubSlug, SHELLS, SHELL_TOOL_NAMES, SHELL_TOOLS, UNREADABLE, ShellCall, MOVES_TARGET, GRAPHQL_OPERATION, connectorTarget, closureCommands, closureReadings, executableCommands, scriptCommands, scriptContext, wordText, stdinText, fileIsGenerated, ghCommand, inOrder, keepsMove, closureWriteCandidate, absoluteShellPath, argvText, assignVariable, assignmentOf, folderWord, plainGitLine, quoteWords, ranBefore, readGaveUp, runAt, settledReadings, shellCommands, shellOf, shellPath, shellReadings });

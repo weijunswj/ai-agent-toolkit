@@ -323,7 +323,6 @@ function quotedFolders(text) {
   const rest = text.replace(QUOTED, '');
   return new Set([...text.matchAll(QUOTED)].slice(0, MOST_QUOTED).map(([, , word]) => word).filter(word => !rest.includes(word)));
 }
-const NAMES_MOVE = /=\W*(?:cd|pushd|popd|builtin|command)\b/;
 class PushBearings {
   #shell; #changers; #built; #lists; #links; #functions; #ownHome; #quoted;
   constructor(parts, shell, text = '') {
@@ -336,8 +335,6 @@ class PushBearings {
     this.#ownHome = parts.some(words => words.some(word => /^HOME=/.test(word))) || !this.#holds('HOME');
   }
 
-  // Whether a command gives a move another name, so that no later folder can be told.
-  static renames(words) { return words[0] === 'alias' && words.some(word => NAMES_MOVE.test(word)); }
   // Whether the call gives `name` no other value than one plain assignment, or none.
   #holds(name) { return !this.#changers.some(words => words.some(word => word.includes(name))); }
   // What `word` may stand for, its value read (`$W/x`), through the values that one holds.
