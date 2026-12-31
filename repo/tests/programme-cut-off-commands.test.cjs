@@ -541,14 +541,16 @@ test('break list | the change taken off since, and the last read of the page fai
 const LEFT_OUT = {
   'the text of the edit that was lost was removed from GitHub': [fx => { fx.github.issues.get(30).edits.find(edit => edit.diff?.includes(NOTE)).diff = null; }, null, null, /has no text on GitHub/],
   'the row of this command is reworded while it runs': [null, body => body.replace('The second row holds', 'The second row holds well'), /took another edit while this one ran/, null, ['--reword', 'second row'], 'The second row holds, by command'],
+  'somebody words the added row anew while the run puts another edit back': [null, [HAND_ROW, body => body.replace('A row of its own', 'A row of its own, said better')], /and both are on it now/, null, ['--add'], 'A row of its own'],
 };
 for (const [place, [gone, meanwhile, first, next, argv = TICK, text = null]] of Object.entries(LEFT_OUT)) for (const [way, { behind = false, more = null, failed = false }] of Object.entries(WAYS)) test(`break list | the change taken off since, and ${place}: the next run speaks at the latest | ${way}`, () => {
   const fx = programme(); fx.github.clock += LATER; const was = numbers(bodyOf(fx.github))[1]; cutTogether(fx, [[argv, text]], both(noted, more ?? (body => body))); gone?.(fx);
-  later(fx, body => body.replace(/- \[.\] The second row.*/, '- [ ] The second row holds')); assert.equal(numbers(bodyOf(fx.github))[1], was);
-  let over = !failed, met = !meanwhile;
+  later(fx, body => body.replace(/- \[.\] The second row.*/, '- [ ] The second row holds').replace('- [ ] A row of its own\n', '')); assert.equal(numbers(bodyOf(fx.github))[1], was);
+  const saves = [meanwhile ?? []].flat();
+  let over = !failed;
   fx.github.intercept(call => {
     if (!over && call.path === 'graphql') { over = true; return { status: 502, json: { message: 'bad' } }; }
-    if (!met && call.method === 'PATCH') { met = true; edited(fx.github, meanwhile); }
+    if (over && saves.length && call.method === 'PATCH') edited(fx.github, saves.shift());
     return null;
   });
   if (failed) assert.match(runAgain(fx, argv, text).error?.message ?? 'nothing was said', /could not be read/);
@@ -557,6 +559,24 @@ for (const [place, [gone, meanwhile, first, next, argv = TICK, text = null]] of 
   if (behind) assert.equal(fx.row(['--add'], 'A row of a later command').result?.outcome, 'DONE');
   const told = runAgain(fx, argv, text).error?.message ?? 'nothing was said';
   if (next) assert.match(told, next); else for (const line of [NOTE, ...(more ? [MORE_WORDS] : [])]) assert.ok(told.includes(`"${line}"`), told);
+});
+// The write that takes the finished rows off a full page has nobody to warn: stopped after it landed, it would be told of as rows that are still there.
+for (const [way, { behind = false, more = null, failed = false }] of Object.entries(WAYS)) test(`break list | the finished rows put back since a run that moved them off lost a note: they move off again, and nothing says that they are still there | ${way}`, () => {
+  const fx = programme(fullPage), off = body => !/^- \[x\] .*Finished row/m.test(body); edited(fx.github, full); fx.github.clock += LATER;
+  let whole = null, busy = false, over = !failed;
+  fx.github.intercept(call => {
+    if (busy) return null;
+    if (whole && call) { if (whole.over) return null; throw new Error(CUT_OFF); }
+    if (call.method === 'PATCH' && off(call.body?.body ?? call.data?.body ?? '')) { whole = { body: bodyOf(fx.github) }; busy = true; edited(fx.github, both(noted, more ?? (body => body))); busy = false; }
+    return null;
+  });
+  fx.row(TICK); assert.ok(whole && off(bodyOf(fx.github)) && !bodyOf(fx.github).includes(NOTE), 'the rows went, and the note with them'); whole.over = true;
+  later(fx, () => whole.body); fx.github.clock += LATER;
+  if (failed) { fx.github.intercept(call => (!over && call.path === 'graphql' && (over = true) ? { status: 502, json: { message: 'bad' } } : null)); assert.match(fx.row(['--add'], 'A row of its own').error?.message ?? 'nothing was said', /could not be read/); }
+  const still = ({ error, result }) => /still on it/.test(error?.message ?? '') || result?.finished_rows_not_moved;
+  assert.ok(!still(fx.row(['--add'], 'A row of its own')), 'said to be there');
+  assert.ok(off(bodyOf(fx.github)), 'the rows are off again');
+  if (behind) assert.ok(!still(fx.row(['--add'], 'A row of a later command')));
 });
 // The page is read once more for the words of a warning. Where that read fails, they say so.
 test('break list | the page cannot be read again after its finished rows moved off: the warning says so', () => {

@@ -650,9 +650,9 @@ class PageWriter {
   // `last`, when given, is the same change with what only follows from the page (first row numbers) added: an edit of its own,
   // sent once the change is proved, so a writer that puts an older page of this run back can undo `last` but never the change.
   // `warn` takes the error for a page that holds the change where only `beside` tells of an edit it may lack (#2366 row 98); a caller with
-  // more to do gives it at its end, in the `words` for the page as it is then. Any other stops the command at once: said later, it would be
-  // lost with a command that fails before that.
-  write(issue, change, check = () => {}, last = null, warn = error => { throw error; }) {
+  // more to do gives it at its end, in the `words` for the page as it is then. Any other, and that one without `warn`, stops the command at
+  // once: said later, it would be lost with a command that fails before that.
+  write(issue, change, check = () => {}, last = null, warn = null) {
     let page = this.read(issue);
     check(page);
     const { body: first, edits: before } = page;
@@ -706,17 +706,19 @@ class PageWriter {
             [change, last] = [last, null];
             if (change(page.body) !== page.body) { from = page.body; settled = false; continue; }
           }
-          const doubts = replaced.filter(edit => edit.doubt), beside = doubled();
           // A change that was off the page and is made again hides what an earlier run of it lost from the look above, but not from the next run:
           // what that one would say is said now, from the edits at hand (#2366 row 151). What went while this run was at work is no loss of theirs.
-          if (settled && !doubts.length && !beside) untold.push(...earlierLoss());
+          // Only to a caller that takes a warning: any other would take a write that landed for one that failed.
+          if (settled && warn) untold.push(...earlierLoss());
           if ((settled || !sent) && missed()) {
             const { body } = page, words = end => `#${issue} holds this change, but it is not certain that no earlier run wrote over somebody's edit. ${missed(untold, end, body)} If the page is right as it is, nothing is left to do, and the same command may say this again`;
-            (missed(certain) ? error => { throw error; } : warn)(new ProgrammeError('BODY_MOVED', words(body), { named: true, issue, words }));
+            (!warn || missed(certain) ? error => { throw error; } : warn)(new ProgrammeError('BODY_MOVED', words(body), { named: true, issue, words }));
           }
           if (!sent && !replaced.length) return { outcome: 'NOOP', kept: 0, page };
           if (settled || !sent) {
+            const doubts = replaced.filter(edit => edit.doubt);
             if (doubts.length) throw new ProgrammeError('BODY_MOVED', `#${issue} took another edit while this one ran: ${doubts.map(edit => `the edit of ${edit.at} ${edit.doubt}`).join('; ')}. ${COMPARE}`);
+            const beside = doubled();
             if (beside) throw new ProgrammeError('BODY_MOVED', `another edit took this command's row off and put "${beside.slice(0, 160)}" on the page, and both are on it now. If that is a newer wording of the same row, take this command's row out`, { settled: true });
             return sent ? { outcome: 'DONE', kept: replaced.length, page } : { outcome: 'NOOP', kept: 0, page };
           }
