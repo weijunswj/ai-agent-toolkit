@@ -286,6 +286,12 @@ const COMMIT = 'c'.repeat(40);
 const branchOf = target => ({ ref: target && { target } });
 const reads = new state.StateStore({ transport: null, store: { repository: 'acme/state-store', branch: 'main', path: 'state/acme/app/' } }).reads;
 const JOURNALS = reads.journalFolders([1]);
+test('a file from a joined answer is whole at the first read, with letters past plain ones too', () => {
+  const words = 'n\u00e9 \u{1f600}\r\n', [answer] = joinReads([at('a'), at('b')]).answers({ status: 200, headers: {}, json: { data: { r0: text(words), r1: text('B') } } });
+  let asked = 0;
+  assert.equal(state.storedFile(() => { asked += 1; return answer; }, 'a').text, words);
+  assert.equal(asked, 1);
+});
 const JOIN_ROWS = [
   ['a file that is not there', 'beside a file read at the same branch', () => joined([at('a'), at('b')], { r0: text('A'), r1: { file: null } }), ['A', 404]],
   ['a file that is not there', 'with no other file read there', () => joined([at('a'), REPO], { r0: { file: null }, r1: repo() }), [null, { full_name: 'acme/state-store', private: true, visibility: 'private', permissions: { push: true } }]],

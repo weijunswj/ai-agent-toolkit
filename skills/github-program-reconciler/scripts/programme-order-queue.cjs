@@ -75,12 +75,10 @@ class OrderQueue {
   // The pending file as listed, read at the commit that queued it. A file changed since it was listed
   // waits for the next listing, so the order that runs is always the one its result names.
   readText(entry) {
-    const response = this.transport.request('GET', `${this.contents(entry.path)}?ref=${encodeURIComponent(entry.commit)}`);
-    if (response.status !== 200) throw new state.ProgrammeError('GH_FAILED', `Reading ${entry.path} failed (${response.status}).`);
-    if (response.json?.sha !== entry.sha) throw new state.ProgrammeError('STATE_CONFLICT', `${entry.path} changed after it was listed; the next run reads it again.`);
-    if (response.json?.encoding !== 'base64') return null;
-    const bytes = Buffer.from(response.json.content, 'base64');
-    return bytes.length > MAX_ORDER_BYTES ? null : bytes.toString('utf8').replace(/^﻿/, '');
+    const { status, sha, text } = state.storedFile(() => this.transport.request('GET', `${this.contents(entry.path)}?ref=${encodeURIComponent(entry.commit)}`), entry.path);
+    if (status !== 200) throw new state.ProgrammeError('GH_FAILED', `Reading ${entry.path} failed (${status}).`);
+    if (sha !== entry.sha) throw new state.ProgrammeError('STATE_CONFLICT', `${entry.path} changed after it was listed; the next run reads it again.`);
+    return text === null || Buffer.byteLength(text) > MAX_ORDER_BYTES ? null : text.replace(/^﻿/, '');
   }
 
   // Writes the result file (replacing one a crashed run left) and reads it back.
@@ -113,11 +111,10 @@ class OrderQueue {
   filed(entry) {
     for (const folder of ['done', 'refused']) {
       const file = `${this.dir}${folder}/${entry.name}`;
-      const response = this.transport.request('GET', `${this.contents(file)}?ref=${encodeURIComponent(this.store.store.branch)}`);
-      if (response.status === 404) continue;
-      if (response.status !== 200) throw new state.ProgrammeError('GH_FAILED', `Reading ${file} failed (${response.status}).`);
+      // One that did not come back whole is no missing result: the order would run again.
+      const { text } = state.storedFile(() => this.transport.request('GET', `${this.contents(file)}?ref=${encodeURIComponent(this.store.store.branch)}`), file);
       let doc;
-      try { doc = JSON.parse(Buffer.from(response.json?.content || '', 'base64').toString('utf8')); } catch { continue; }
+      try { doc = JSON.parse(text); } catch { continue; }
       if (doc?.schema !== RESULT_SCHEMA) continue;
       if (doc.queued_by === entry.commit) return doc;
     }

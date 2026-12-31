@@ -266,7 +266,7 @@ class FakeGitHub {
     }
     if ((match = /^repos\/[^/]+\/[^/]+\/git\/blobs\/([0-9a-f]{40})$/.exec(path)) && method === 'GET') {
       for (const files of [this.files, ...this.snapshots.values()]) for (const entry of files.values()) {
-        if (entry.sha === match[1]) return ok(200, { sha: entry.sha, encoding: 'base64', content: Buffer.from(entry.text, 'utf8').toString('base64') });
+        if (entry.sha === match[1]) return ok(200, { sha: entry.sha, size: Buffer.byteLength(entry.text), encoding: 'base64', content: Buffer.from(entry.text, 'utf8').toString('base64') });
       }
       return ok(404, { message: 'Not Found' });
     }
@@ -476,7 +476,7 @@ class FakeGitHub {
           .map(([name, entry]) => ({ type: 'file', name: name.slice(prefix.length), path: name, sha: entry.sha }));
         return entries.length ? ok(200, entries) : ok(404, { message: 'Not Found' });
       }
-      return ok(200, { sha: found.sha, encoding: 'base64', content: Buffer.from(found.text, 'utf8').toString('base64') });
+      return ok(200, { sha: found.sha, size: Buffer.byteLength(found.text), encoding: 'base64', content: Buffer.from(found.text, 'utf8').toString('base64') });
     }
     if (method === 'DELETE') {
       if (!file) return ok(404, {});
