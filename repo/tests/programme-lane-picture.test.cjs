@@ -73,6 +73,12 @@ const ROWS = {
     'the checks of its train ran then, and a member is looked at': [() => world(2, ...[[A, 140], [D, 180]].map(([issue, number]) => finished(issue, number, { train: { pr: 900, checks: 'RUNNING', owner: true } })), gate(B, 'G1', 'g1-b'), ...[140, 180].map(number => now(number, { train: { pr: 900, checks: 'GREEN', owner: true } }))),
       last(w => assert.equal(plan(C, { ...PR, [B]: 'files g1-b' })(w), 'starts'), look(A)), 'LANE_CAP'],
   },
+  'where GitHub cannot be read the last pass stands': {
+    'its checks ran then': [() => world(1, finished(A, 140, { checks: 'RUNNING' }), now(140, {}), unread), plan(B, PR), 'LANE_CAP'],
+    'they were done then': [() => world(1, finished(A, 140, { owner: true }), pushed(A, 140), unread), plan(B, PR), 'starts'],
+    'a landing step': [() => world(1, finished(A, 140), gate(C, 'G1', 'g1-c'), unread), step(140), 'goes on and says so'],
+    'two landing steps': [() => world(1, finished(A, 140), finished(B, 150), gate(C, 'G1', 'g1-c'), unread), last(step(140), step(150)), 'goes on and says so'],
+  },
   'while main is red no lane is kept for a landing': {
     'the build that repairs it': [() => world(1, finished(A, 140), red), w => code(w.start(B, 'G1', 'g1-repair', { queue: full(PR) })), 'starts'],
     'beside other work': [() => world(2, finished(A, 140), gate(C, 'G1', 'g1-c'), red), w => code(w.start(B, 'G1', 'g1-repair', { queue: full({ ...PR, [C]: 'files g1-c' }) })), 'starts'],
