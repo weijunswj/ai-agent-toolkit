@@ -55,23 +55,26 @@ const MERGE_DUE = 'merge due';
 // December 2026). Marks the rows of the pick order (`join`: a row's own that can): the first gets `landing`, { prs, apart }, each
 // [{ issue, pr }] (landingOrder, by the tasks whose pages list it, a row's `names`), `apart` those kept out with `why`; every other is `aboard` and takes no lane of its own. One that can only
 // land alone, as it clashes with main or its checks failed, gets a landing of its own after them, its `prs` with `why` for what is in the way; a train that
-// stopped gets one, for its first member. The failure it prevents: each
+// stopped gets one, for its first member. `further` are a row's landings beyond its first, for a task with several that cannot land together. The failure it prevents: each
 // finished pull request took a lane and a test run of its own.
 function joinLandings(rows, cap) {
   const all = key => rows.filter(row => numbered(row.outcome)).flatMap(row => row[key].map(entry => ({ issue: row.outcome.issue, ...entry })));
   const queue = new Map(rows.map(({ outcome }) => [outcome.issue, numbered(outcome) ? outcome.order : null])), joining = all('join');
   const able = landingOrder([...new Set(joining.map(({ pr }) => pr))], pr => rows.filter(({ names }) => names.includes(pr)).map(({ outcome }) => outcome.issue), issue => queue.get(issue)).map(pr => joining.find(entry => entry.pr === pr)), prs = able.slice(0, cap), out = all('apart'), taken = new Set();
   const apart = [...able.slice(cap).map(entry => ({ ...entry, why: 'waits for the next train' })), ...out.filter((entry, at) => out.findIndex(({ pr }) => pr === entry.pr) === at)];
-  for (const row of rows.filter(({ outcome }) => numbered(outcome))) {
+  const own = (row, pr) => {
+    const why = row.apart.find(entry => entry.pr === pr)?.why;
+    taken.add(pr);
+    return { prs: [{ issue: row.outcome.issue, pr, ...(why && why !== MERGE_DUE ? { why } : {}) }], apart: [] };
+  };
+  const mine = rows.filter(({ outcome }) => numbered(outcome));
+  for (const row of mine) {
     const alone = row.land.find(pr => !taken.has(pr));
     if (row.outcome.issue === prs[0]?.issue) row.landing = { prs, apart };
     else if (row.join.length || (row.land.length && alone === undefined)) row.aboard = true;
-    else if (row.land.length) {
-      const why = row.apart.find(({ pr }) => pr === alone)?.why;
-      taken.add(alone);
-      row.landing = { prs: [{ issue: row.outcome.issue, pr: alone, ...(why && why !== MERGE_DUE ? { why } : {}) }], apart: [] };
-    }
+    else if (row.land.length) row.landing = own(row, alone);
   }
+  for (const row of mine) row.further = row.land.filter(pr => !taken.has(pr) && !able.some(entry => entry.pr === pr)).map(pr => own(row, pr));
   return rows;
 }
 // The picks of a cached list with no pull request in `out` left to land: a landing keeps the others.

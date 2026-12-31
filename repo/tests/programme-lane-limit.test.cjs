@@ -65,7 +65,7 @@ const refusal = run => { try { return run()?.refuse ?? null; } catch (error) { r
 const laneOf = (f, w) => prs => cli.landingLane(f.repo, prs, w.deps());
 const trains = (command, extra = {}) => (f, w) => {
   const manifest = f.manifestFile({ members: [140, 150].map(number => f.member(number, head(number))), ...extra });
-  const args = { build: ['--branch', 'toolkit-train/one', '--live', f.noTrains, '--out', path.join(f.root, 'train.json')], join: ['--add', manifest, '--live', f.noTrains], catchup: ['--branch', 'toolkit-train/one'] };
+  const args = { build: ['--branch', 'toolkit-train/one', '--live', f.noTrains, '--out', path.join(f.root, 'train.json')], join: ['--add', manifest, '--live', f.noTrains], catchup: ['--branch', 'toolkit-train/one'], eject: ['--branch', 'toolkit-train/one', '--pr', '150', '--reason', 'its checks failed'] };
   const said = refusal(() => train.run([command, '--manifest', manifest, ...args[command], '--main', 'main'], f.repo, { ...f.opts, lane: laneOf(f, w) }));
   return /lane/.test(said ?? '') ? said : null;
 };
@@ -84,6 +84,7 @@ const STEPS = {
   'a train built': trains('build'),
   'a train joined': trains('join'),
   'a train caught up with main': trains('catchup'),
+  'a member taken off a train': trains('eject'),
 };
 const both = steps(finished(A, 140), finished(B, 150));
 for (const [what, step] of Object.entries(STEPS)) test(`a landing step needs a free lane: ${what}`, t => {

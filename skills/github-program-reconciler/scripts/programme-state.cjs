@@ -3343,7 +3343,8 @@ const lanePickRow = (...args) => laneClaims(...args)[0] || null;
 function laneClaims(parent, docs, board, { skip = new Set(), blockedBy = null } = {}) {
   const open = outcome => !['COMPLETED', 'RETIRED'].includes(statusText(outcome, docs.get(outcome.issue)));
   const natively = outcome => (blockedBy?.(outcome.issue) || []).length > 0;
-  return pickOrder(parent, docs, board).rows.filter(entry => lanePick(entry) && !skip.has(entry.outcome.issue) && open(entry.outcome) && !natively(entry.outcome));
+  return pickOrder(parent, docs, board).rows.filter(entry => !skip.has(entry.outcome.issue) && open(entry.outcome) && !natively(entry.outcome))
+    .flatMap(entry => [...(lanePick(entry) ? [entry] : []), ...(entry.further ?? []).map(landing => ({ ...entry, landing }))]);
 }
 
 // The tasks a new plan or build on `issue` would pass (#1808 rows 198 and 244), in pick order (byPick, so an owed task passes

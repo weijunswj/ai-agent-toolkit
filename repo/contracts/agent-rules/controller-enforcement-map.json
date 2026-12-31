@@ -114,8 +114,8 @@
     {
       "file": "repo/CONTROLLER.md",
       "rule": "**Lane order:**",
-      "rule_sha": "c26792bef41a",
-      "covers": "Lanes in use are counted from the work that moves, one count for the page, the queue, a start and the turn end, and a start over the cap is refused (LANE_CAP); a landing names every finished pull request that can go together and each left out with its reason, or one at a time by queue number where no merge train can take them; a new plan or build that passes a finished pull request to land, an unblocked task or a lower queue number is refused (QUEUE_ORDER) until the start says in fixed choices what holds the open rows of each task ahead (a missing chat is none of them, and a build or pull request named must be at work or open), names the ones no chat could open for, which are then owed the next free lane, or names the owner's record; whether two slices share a file is the controller's to judge",
+      "rule_sha": "7ce6b3abc4b6",
+      "covers": "Lanes in use are counted from the work that moves, one count for the page, the queue, a start and the turn end, and a start over the cap is refused (LANE_CAP), as is the next step of a landing that holds no lane (a review, a fix round, a version bump, a train built, joined, caught up or ejected from) and new work that would take the lane a finished pull request still needs; main taken in by a push or on GitHub, checks started again there and the re-bump workflow are only counted once they run, since no Toolkit command starts them; a landing names every finished pull request that can go together and each left out with its reason, or one at a time by queue number where no merge train can take them; a new plan or build that passes a finished pull request to land, an unblocked task or a lower queue number is refused (QUEUE_ORDER) until the start says in fixed choices what holds the open rows of each task ahead (a missing chat is none of them, and a build or pull request named must be at work or open), names the ones no chat could open for, which are then owed the next free lane, or names the owner's record; whether two slices share a file is the controller's to judge",
       "enforced_by": [
         {
           "kind": "reconciler",
@@ -131,6 +131,11 @@
           "kind": "reconciler",
           "path": "skills/github-program-reconciler/scripts/programme-queue-numbers.cjs",
           "test": "repo/tests/programme-pick-starts.test.cjs"
+        },
+        {
+          "kind": "reconciler",
+          "path": "skills/github-program-reconciler/scripts/programme.cjs",
+          "test": "repo/tests/programme-lane-limit.test.cjs"
         }
       ]
     },

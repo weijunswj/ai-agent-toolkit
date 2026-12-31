@@ -1691,7 +1691,7 @@ function run(argv, cwd = process.cwd(), { registryOptions, programmeDeps, pullCa
     try { return finder.find(cwd, options, MAX_MEMBERS); } catch (error) { throw new TrainError(error.message); }
   }
   const manifest = readManifest(options.manifest);
-  const step = { build, join, catchup }[options.command];
+  const step = { build, join, catchup, eject }[options.command];
   if (step) {
     // Each has the train's checks run again, so a landing that holds no lane waits for a free one (#1808 row 443).
     const lane = laneOf(landing(manifest).map(member => member.pr));
@@ -1704,7 +1704,6 @@ function run(argv, cwd = process.cwd(), { registryOptions, programmeDeps, pullCa
     if (!options.outPrefix) throw new TrainError('--out-prefix is required');
     return split(manifest, options.outPrefix);
   }
-  if (options.command === 'eject') return eject(cwd, manifest, options);
   if (options.command === 'close-replaced') return closeReplaced(cwd, manifest, options);
   return land(cwd, manifest, options);
 }
