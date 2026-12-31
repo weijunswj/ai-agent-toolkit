@@ -330,11 +330,13 @@ function localSettings({ repositoryId, repository, registryOptions = {}, storeTe
 
 // The lane cap this computer's settings give `repository`, for a local check that must never write: 1 to
 // MAX_LANES, the owner's count as it reads (lanesFrom) or Toolkit's default with no file or no number the owner
-// said, or null for a file that cannot be used: damaged, or another repository's. Never throws.
+// said, or null for one that cannot be read or used: damaged, another repository's, or a file of Toolkit's own gone. Never
+// throws.
 function liveLanes({ repositoryId, repository, registryOptions = {} }) {
   try {
+    const file = localFile(repositoryId, registryOptions);
     let bytes = null;
-    try { bytes = fs.readFileSync(localFile(repositoryId, registryOptions)); } catch (error) { if (error.code !== 'ENOENT') return null; }
+    try { bytes = fs.readFileSync(file); } catch (error) { if (error.code !== 'ENOENT') return null; }
     if (bytes === null) return defaultSettings().live_lanes;
     const value = readSettings(bytes, null);
     return value.repository.toLowerCase() === String(repository || '').toLowerCase() ? lanesFrom(value) : null;

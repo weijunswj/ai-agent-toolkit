@@ -241,4 +241,4 @@ function firstOwn(entries, nowMs) {
   return { entry: null, why };
 }
 
-module.exports = Object.freeze({ RECORD_WAIT_MS, afterReminders, blocksText, firstOwn, notOwner, pointerTo, recordSoon, refusal, sayOnce, senderOf, turnOpening, unrecorded });
+module.exports = Object.freeze({ RECORD_WAIT_MS, afterReminders, blocksText, firstOwn, logSize, notOwner, pointerTo, recordSoon, refusal, sayOnce, senderOf, turnOpening, unrecorded });

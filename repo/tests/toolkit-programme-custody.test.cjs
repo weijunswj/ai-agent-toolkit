@@ -341,6 +341,34 @@ test('W1 G0 to G1 handover: a late turn from the old assignment is reported stal
   assert.equal(fx.child().gate.state, 'ACTIVE');
 });
 
+// #1807 row 219: an old return a chat quotes was recorded, and announced, as its own new one.
+test('red-first and break list (#1807 row 219): a return block counts only where the reply shows it as its own', () => {
+  const { returnIn } = require('../../repo/scripts/toolkit-owed-ready-line.cjs');
+  const block = (id = 'g1-old') => returnBlock(id, { verdict: 'READY_FOR_G2' }).split('\n\n').slice(1).join('\n\n').trim();
+  const read = text => { const { entry, error } = checkpoint.parseReturnBlock(text); return [entry?.return_id ?? null, error]; };
+  const F = '```', QUOTED = {
+    'plain: in a longer code block': `The format is\n\n${F}${F}md\n${block()}\n${F}${F}`,
+    'in a block of tildes': `~~~\n${block()}\n~~~`,
+    'in a comment': `<!--\n${block()}\n-->`,
+    'set in as code': `The old one:\n\n${block().split('\n').map(line => `    ${line}`).join('\n')}`,
+    'two of them': `~~~\n${block()}\n\n${block('g1-older')}\n~~~`,
+  };
+  for (const [name, text] of Object.entries(QUOTED)) {
+    assert.deepEqual(read(text), [null, null], name);
+    assert.equal(returnIn(text, 'G2'), undefined, `${name}: no return for the turn-end check`);
+    for (const both of [`${block('g1-new')}\n\n${text}`, `${text}\n\n${block('g1-new')}`]) {
+      assert.deepEqual(read(both), ['g1-new', null], `${name}, beside its own`);
+      assert.equal(returnIn(both, 'G2').return_id, 'g1-new', `${name}, beside its own`);
+    }
+  }
+  // As before: its own block in every form replies have, and one that cannot be read is said as that.
+  for (const text of [block(), returnBlock('g1-old'), block().replace(/\n/g, '\r\n'), `Done. <!-- note -->\n\n${block()}`, `Done: the \`<!--\` case.\n\n${block()}`, `- item\n\n  ${block().split('\n').join('\n  ')}`, `${block('g1-first')}\n\n${block()}`]) assert.deepEqual(read(text), ['g1-old', null], text);
+  for (const text of [`${F}toolkit-return\nreturn_id: g1-old`, `${F}toolkit-return\nnonsense\n${F}`, `~~~\n${block()}\n~~~\n\n${F}toolkit-return\nreturn_id: g1-new`]) {
+    assert.deepEqual(read(text), [null, 'RETURN_BLOCK_INVALID'], text);
+    assert.equal(returnIn(text, 'G2'), null, text);
+  }
+});
+
 // #1807 row 211: a parked chat is given its id by a message, and an id of another gate would bind it to that gate's work.
 test('red-first and break list (#1807 row 211): a gate chat binds no assignment of another gate, and is told so in plain words', () => {
   const ROUTES = { G0: 'DISCOVERY opus-5.6/xhigh', G1: 'BUILDER opus-5.6/high', G2: 'opus opus-5.6/xhigh' };

@@ -4,7 +4,9 @@
 // gate they declare, read the same way on every host. The gate route check (toolkit-gate-route.cjs) finds
 // the brief in its host's opening message and reads it here; Codex's session start
 // (toolkit-codex-session-start.cjs) reads its chat's opening prompt here, so a Codex gate chat no one
-// marked or recorded is still known as one. It loads nothing and never reads a file.
+// marked or recorded is still known as one. It loads only the reader of typed lines and never reads a file.
+
+const { plainLines } = require('./toolkit-typed-approval.cjs');
 
 const LINE = name => new RegExp(`^[ \\t]*(?:[-*][ \\t]+)?(?:\\*\\*)?${name}:(?:\\*\\*)?[ \\t]*(.*?)[ \\t]*$`, 'i');
 
@@ -30,7 +32,8 @@ function briefFields(lines) {
   out.override = first('Route override');
   out.assignment = first('Assignment');
   // The job this gate chat is for (toolkit-gate-chats.cjs parseJob reads it default-deny).
-  out.job = first('Job');
+  // Only a line that is plain text is one: an old brief quoted in a code block once tied a chat to its job.
+  out.job = first('Job') === null ? null : plainLines(lines.join('\n')).map(line => LINE('Job').exec(line)?.[1]).find(job => job !== undefined) ?? null;
   // The task an agent UAT start is for (#1430 S4): the first `Agent UAT:` line, read default-deny as
   // `#<n>` with an optional ` at <full head SHA>`; anything else is no task.
   const agentUat = /^#([1-9]\d{0,8})(?: at ([0-9a-f]{40}))?$/.exec(String(first('Agent UAT') ?? '').replace(/`/g, ''));

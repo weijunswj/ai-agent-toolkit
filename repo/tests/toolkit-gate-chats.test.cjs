@@ -322,6 +322,35 @@ test('break list (#1807 row 211): a chat whose bind or push took, or cannot be t
   assert.deepEqual(wrong, []);
 });
 
+// #1807 row 219 (toolkit-gate-brief.cjs): a `Job:` line counts only where it is plain text, by the rule for typed merge lines.
+test('red-first and break list (#1807 row 219): a Job line inside a code block, set in as code or behind a comment is no job', () => {
+  const { briefFields, givesJob } = require('../scripts/toolkit-gate-brief.cjs');
+  const job = text => briefFields(text.split(/\r?\n/)).job;
+  const F = '```', QUOTED = {
+    'plain: a template in a code block': `${F}\nJob: PR 5\n${F}`,
+    'in a block of tildes with a language': '~~~text\nJob: PR 5\n~~~',
+    'a block in a longer block': `${F}${F}md\n${F}\n${F}\nJob: PR 5\n${F}${F}`,
+    'behind a block with no sure end': `${F}\nold brief\n  ${F} end\nJob: PR 5`,
+    'a second block behind a closed one': `${F}\na\n${F}\nand\n${F}\nJob: PR 5\n${F}`,
+    'a block under a bullet': `- ${F}\n  Job: PR 5\n  ${F}`,
+    'set in by four blanks': 'The old one:\n\n    Job: PR 5',
+    'set in by a tab': 'The old one:\n\n\tJob: PR 5',
+    'in a comment': '<!--\nJob: PR 5\n-->',
+    'in a comment never closed': 'Build it. <!-- old:\nJob: PR 5',
+  };
+  for (const [name, text] of Object.entries(QUOTED)) {
+    assert.equal(job(text), null, name);
+    assert.equal(givesJob(text), false, `${name}: gives no work`);
+    if (!/comment|no sure end/.test(name)) assert.equal(job(`${text}\n\nJob: PR 9`), 'PR 9', `${name}: the brief's own line behind it`);
+    assert.equal(job(`Job: PR 9\n${text}`), 'PR 9', `${name}: the brief's own line before it`);
+  }
+  // Every form briefs and go-aheads are written in stays one.
+  for (const text of ['Job: PR 5', '- Job: PR 5', '**Job:** PR 5', '  * **Job:** PR 5', 'Gate: G1\r\nJob: PR 5\r\nFirst turn: READY', '<cross-session-message from="x">\nJob: PR 5\n</cross-session-message>', `Run ${F}x${F} first.\nJob: PR 5`, 'Job: PR 5\n<!-- note -->']) {
+    assert.equal(job(text), 'PR 5', text);
+    assert.equal(givesJob(text), true, text);
+  }
+});
+
 test('a job has one chat; lost frees it for exactly one successor', t => {
   const dir = scratch(t);
   const repo = checkout(dir);

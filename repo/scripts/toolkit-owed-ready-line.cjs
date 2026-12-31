@@ -125,13 +125,14 @@ function plainReturn(text) {
   if (!id || quoted || OTHER_GATE.test(id) || !heads.length || [note, ...given.map(([,, rest]) => rest)].some(words => TO_COME.test(words)) || !found.status.every(ready) || found.verdict.some(value => ASKS_NONE.test(value) || STILL_WAITS.test(value))) return null;
   return { return_id: id, verdict_requested: found.verdict.find(value => !ready(value)) ?? 'READY_FOR_G2', at_head: heads.length === 1 ? heads[0] : null };
 }
-// The return a closing `text` of a gate carries: its last toolkit-return block's, null for a block that cannot be read, or a
+// The return a closing `text` of a gate carries: its last toolkit-return block's, null for a block of its own that cannot be read, or a
 // builder's plain lines after that block or without one; undefined for none, and for a builder's quote of another gate's.
 function returnIn(text, gate) {
   const said = String(text || '');
   const at = said.lastIndexOf('```toolkit-return');
   const plain = gate === 'G1' ? plainReturn(at < 0 ? said : said.slice(at).split('\n```').slice(1).join('\n')) : null;
-  const found = plain ?? (at < 0 ? undefined : require(path.join(SCRIPTS, 'programme-checkpoint.cjs')).parseReturnBlock(said).entry);
+  const block = plain || at < 0 ? {} : require(path.join(SCRIPTS, 'programme-checkpoint.cjs')).parseReturnBlock(said);
+  const found = plain ?? block.entry ?? (block.error ? null : undefined);
   return gate === 'G1' && OTHER_GATE.test(found?.return_id) ? undefined : found;
 }
 const handsOver = (text, gate) => saysReady(text, gate) || (gate === 'G1' && plainReturn(text) !== null);

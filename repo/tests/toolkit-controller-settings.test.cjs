@@ -508,6 +508,26 @@ test('a profile the registry dropped is repaired by setting another, and holds e
   assert.deepEqual([stored(old).stack_profile, stored(old).stack_profiles], [undefined, { 'claude-code': 'owner-claude' }]);
 });
 
+// #1807 row 210: with a file of Toolkit's own gone, the lane cap read as the default instead of unread.
+test('red-first and break list (#1807 row 210): only a settings file that is plainly not there gives the default lanes', t => {
+  const home = scratch(t), registryOptions = { testOnly: true, userHome: home };
+  const lanes = (id = 'repo-id-one') => settingsModule.liveLanes({ repositoryId: id, repository: 'example-owner/example-repo', registryOptions });
+  const Module = require('node:module'), load = Module._load, read = fs.readFileSync;
+  const gone = code => Object.assign(new Error('x'), { code });
+  // Runs `lanes` while `fails(name)` gives the error the load or read of that file ends in.
+  const with_ = (fails, id) => {
+    const failing = original => function (file, ...rest) { const error = fails(path.basename(String(file))); if (error) throw error; return original.call(this, file, ...rest); };
+    Module._load = failing(load); fs.readFileSync = failing(read);
+    try { return lanes(id); } finally { Module._load = load; fs.readFileSync = read; }
+  };
+  assert.equal(lanes(), 9, 'no settings file: the default');
+  assert.equal(with_(name => name === 'toolkit-user-state.cjs' && gone('ENOENT')), null, 'the reader of the folder is gone');
+  assert.equal(with_(name => name === 'toolkit-user-state.cjs' && gone('MODULE_NOT_FOUND')), null, 'and as Node says it');
+  assert.equal(with_(name => name === path.basename(settingsModule.DEFAULT_REL) && gone('ENOENT')), null, 'the default itself is gone');
+  assert.equal(with_(name => name === 'repo-id-one.json' && gone('EACCES')), null, 'the settings file cannot be read');
+  assert.equal(lanes('../escape'), null, 'no readable identity');
+});
+
 // INT-TK421-1515: the settings live only on this computer, one file per repository in Toolkit's own
 // state folder. A missing file is made from Toolkit's default, or once from the copy an older Toolkit
 // kept in the evidence store (values and history kept); a file that exists is never replaced, and a
