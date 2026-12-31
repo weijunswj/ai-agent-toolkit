@@ -91,7 +91,7 @@ function messageIn(row) {
 // The messages of other chats that `rows`, a log in its own order, put in the queue and never took out: the app writes a row as one
 // goes in, with its whole text, and one as it is taken out, by that text where it is given in the middle of a turn, else the
 // oldest (of 1,461 rows that put one in, in 4 days of December 2026, each was taken out so). A helper's report has another tag.
-const SENT = /^\s*(?:Another Claude session sent a message:\s*)?<cross-session-message\s[^>]*?\bfrom="([^"]+)"/;
+const SENT = /^\s*<cross-session-message\s[^>]*?\bfrom="([^"]+)"/;
 function queuedIn(rows) {
   const waiting = [];
   for (const { operation, content, timestamp } of rows) {
