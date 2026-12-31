@@ -42,8 +42,11 @@ const PUSHES = /\bgit(?:[ \t]+-\S+(?:[ \t]+(?:"[^"\n]*"|'[^'\n]*'|[^\s"'-]\S*))?
 const WRITE_COMMAND = /toolkit-store\.cjs save|gh (?:pr|issue) (?:create|new|comment|edit|merge|close|reopen)|gh api .*(?:-X (?:POST|PATCH|PUT)|--method (?:POST|PATCH|PUT)|-[fF] body)|programme\.cjs (?:checkpoint|handover|bind)/;
 // A git call that makes a commit on this computer: work like a file edit, however it was made (#1808 row 412). Of 7,913 such
 // calls of builders in 30 days, 2,268 were no plain `git commit`: a folder named first, a merge, a cherry-pick. One only tried
-// (`--no-commit`, as a trial merge is) makes none.
-const COMMITS = /\bgit(?:[ \t]+-\S+(?:[ \t]+(?:"[^"\n]*"|'[^'\n]*'|[^\s"'-]\S*))?)*[ \t]+(?:commit|merge|cherry-pick|revert|rebase|am)(?![\w-])(?![^\n;&|]*[ \t]--(?:no-commit|dry-run|abort|quit)\b)/;
+// (`--no-commit`, as a trial merge is) makes none, nor does a fast-forward. The words alone never say whose commit it is or where
+// it went: madeSince (toolkit-unsaved-work.cjs) asks git that.
+const COMMITS = /\bgit(?:[ \t]+-\S+(?:[ \t]+(?:"[^"\n]*"|'[^'\n]*'|[^\s"'-]\S*))?)*[ \t]+(?:commit|merge|cherry-pick|revert|rebase|am)(?![\w-])(?![^\n;&|]*[ \t]--(?:no-commit|dry-run|abort|quit|ff-only)\b)/;
+// Where the last call of `pattern` stands in a command, or -1.
+const lastOf = (pattern, text) => [...text.matchAll(new RegExp(pattern, 'g'))].at(-1)?.index ?? -1;
 
 // Finds a side session's own transcript by its CLI session ids: beside this chat's transcript first,
 // then in the other project folders under the same projects folder (a worktree has its own). Null when
@@ -89,8 +92,8 @@ function messageIn(row) {
 // transcript: each one's start and what started it (a message, and which session sent it; a
 // background-task wake; its brief or another prompt), when its own last row was written (`lastAt`), its tool calls, how many of them wrote something
 // or sent a message, how many left something for others (`delivers`: a push, store or GitHub write, a
-// message, a question), whether its last commit was pushed (`kept`: true for one that was not, null where it made and pushed
-// none), the background waits it started that had not come back by its end (`waits`), its
+// message, a question), whether its last git call that may have made a commit was followed by a push that went through (`kept`: true for none,
+// false for one, null where it made no such call), the background waits it started that had not come back by its end (`waits`), its
 // calls with no result yet (`open`) and its last reply text (`text`). Also how many background jobs any of them started had not come back by now
 // (`running`), and whether the session is on a newer turn already, one its own finished job woke included, or
 // went on with the turn the app marked as ended (`newer`), when it was stopped, where nothing has woken it since
@@ -113,7 +116,11 @@ function sideTurns(file, cliId, sinceMs, endedAt) {
   if (!rows) return null;
   // The rows before the tail's first turn start belong to a turn whose start is not in the tail.
   let turn = { from: 'unknown', by: null, tools: 0, writes: 0, sends: 0, delivers: 0, kept: null, waits: new Set(), open: new Set(), asks: false, lastAt: -Infinity, text: '' };
+  // The calls of the turn that may have made a commit or pushed one, in order: whether each left one unpushed.
+  const kept = new Map();
+  const keep = (id, unpushed) => { if (unpushed === null) kept.delete(id); else kept.set(id, unpushed); turn.kept = [...kept.values()].at(-1) ?? null; };
   const turns = [turn];
+  const commitCalls = new Set();
   let starts = 0;
   const running = new Map();
   const heard = [];
@@ -133,6 +140,7 @@ function sideTurns(file, cliId, sinceMs, endedAt) {
       turn = { from: kind === 'peer' ? 'message' : kind === 'task-notification' ? 'task' : starts === 0 && tail.complete ? 'brief' : 'other',
         by: kind === 'peer' ? senderOf(row.origin) : null, tools: 0, writes: 0, sends: 0, delivers: 0, kept: null, waits: new Set(), open: new Set(), asks: false, lastAt: Date.parse(row.timestamp), text: '' };
       turns.push(turn);
+      kept.clear();
       starts += 1;
       continue;
     }
@@ -142,7 +150,11 @@ function sideTurns(file, cliId, sinceMs, endedAt) {
     if (own(row)) turn.lastAt = Math.max(turn.lastAt, Date.parse(row.timestamp));
     if (row.type === 'user' && Array.isArray(content)) for (const part of content) if (part?.type === 'tool_result') turn.open.delete(part.tool_use_id);
     // A background call the app refused never started, so nothing of it runs (PR 2218's builder, #1030 row 136).
-    if (row.type === 'user' && Array.isArray(content)) for (const part of content) if (part?.type === 'tool_result' && part.is_error === true) { turn.waits.delete(part.tool_use_id); running.delete(part.tool_use_id); }
+    if (row.type === 'user' && Array.isArray(content)) for (const part of content) if (part?.type === 'tool_result' && part.is_error === true) {
+      turn.waits.delete(part.tool_use_id); running.delete(part.tool_use_id);
+      // A call that failed pushed nothing, and may have failed behind a commit it made.
+      if (kept.has(part.tool_use_id)) keep(part.tool_use_id, commitCalls.has(part.tool_use_id) || null);
+    }
     // A background wait whose result came back within the turn is no longer running. Claude Code records a
     // result that lands mid-turn as a `queued_command` attachment whose prompt holds the notification.
     if (row.type === 'attachment' && row.attachment?.type === 'queued_command') for (const id of ended(row.attachment.prompt)) { turn.waits.delete(id); running.delete(id); }
@@ -160,7 +172,8 @@ function sideTurns(file, cliId, sinceMs, endedAt) {
         const pushes = PUSHES.test(command), commits = COMMITS.test(command), sends = pushes || WRITE_COMMAND.test(command);
         if (sends || commits || /^(?:Edit|Write|NotebookEdit)$/.test(name)) turn.writes += 1;
         if (sends) turn.delivers += 1;
-        if (pushes || commits) turn.kept = !pushes;
+        if (commits) commitCalls.add(part.id);
+        if (pushes || commits) keep(part.id, !pushes || (commits && lastOf(COMMITS, command) > lastOf(PUSHES, command)));
       }
       if (ASKS(part)) { turn.delivers += 1; turn.asks = true; }
       if (name === 'Monitor' || (/^(?:Bash|PowerShell)$/.test(name) && part.input?.run_in_background === true)) { turn.waits.add(String(part.id || '')); running.set(String(part.id || ''), { at: Date.parse(row.timestamp), command }); }

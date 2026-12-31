@@ -271,6 +271,18 @@ class UnsavedWork {
     return copies.has(sha) ? { sha, copy: copies.get(sha), under: copies.size - 1 } : null;
   }
 
+  // Whether the newest commit of the branch this folder is on was made after `sinceMs` and is not on `origin`, or null where that
+  // could not be read within `limitMs`. A folder on no branch, or on one `origin` never had, holds a trial or other work, and
+  // no newer work of what was handed over.
+  made(sinceMs, limitMs) {
+    if (this.#gone() !== null || absent(this.#folder) !== false) return null;
+    try {
+      const git = this.#git(this.#folder, this.#clock() + limitMs);
+      const [, seconds, branch] = /^(\d+) HEAD -> refs\/heads\/([^,\n]+)/.exec(git(['log', '-1', '--decorate=full', '--format=%ct %D', 'HEAD', '--not', '--remotes=origin'])) ?? [];
+      return Number(seconds) * 1000 > sinceMs && this.#refs(git(['for-each-ref', '--format=%(refname) %(objectname)', `refs/remotes/origin/${branch}`])).size > 0;
+    } catch { return null; }
+  }
+
   // The controller looked for this work and did not find it: named no more, until its folder is back or a look finds something.
   giveUp() { return this.#memory.update(kept => ({ ...kept, look: kept?.look ?? null, given_up: kept?.look?.at ?? null })); }
   // For a build closed at `closedAt`: whether it may still hold work. A memory that cannot be read says nothing, so it may. With
@@ -465,6 +477,16 @@ function workIn(folder, memory, deps) {
   return new UnsavedWork({ folder, memory, runGit: deps.runGit || require('./toolkit-governance-binding.cjs').defaultRunGit, clock: deps.runningClock || (() => performance.now()), nowMs: deps.nowMs ?? Date.now() });
 }
 
+// Whether the build of the chat with the session ids `ids` made a commit after `sinceMs` that only its own folder holds
+// (UnsavedWork.made), or null where this computer knows no folder of it or could not read it.
+function madeSince(ids, sinceMs, limitMs, deps) {
+  for (const hash of ids.map(id => checkpoint().sessionHash(id))) {
+    const folder = checkpoint().readLocalBinding(hash, deps)?.repo_root;
+    if (folder) return workIn(folder, memoryOf(hash, deps), deps).made(sinceMs, limitMs);
+  }
+  return null;
+}
+
 // Whether a record is a build's: by its binding's role, else by the first gate its id names (`g0-...`, `g2d-...` and
 // `1265-g2-pr1480` are other gates, `g1-1808-g2-lows` is a build). One that names none counts.
 const isBuild = (assignment, role) => (role ? role === 'G1' : ['1', undefined].includes(/(?:^|-)g([012])d?(?=-|$)/i.exec(assignment)?.[1]));
@@ -607,4 +629,4 @@ class UnsavedBuilds {
   }
 }
 
-module.exports = Object.freeze({ DRIVE_LOST, LIST_AFTER_MS, SaveReminder, UnsavedBuilds, UnsavedWork, memoryOf });
+module.exports = Object.freeze({ DRIVE_LOST, LIST_AFTER_MS, SaveReminder, UnsavedBuilds, UnsavedWork, madeSince, memoryOf });

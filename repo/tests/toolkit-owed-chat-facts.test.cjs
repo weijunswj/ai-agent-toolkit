@@ -9,7 +9,7 @@ const assert = require('node:assert/strict');
 const test = require('node:test');
 
 const { CHILD, NOW, SESSION, WAITED, iso, sectionOf } = require('./support/owed-check-fixture.cjs');
-const { AT, HANDED, MINUTE, READY_HEAD, assertSays, chat, turn, waiterOf } = require('./support/chat-standing.cjs');
+const { AT, HANDED, LOOK, MINUTE, READY_HEAD, assertSays, bindTo, chat, ownFolder, turn, waiterOf } = require('./support/chat-standing.cjs');
 
 // ---- row 450: one list of the chats that are archived now ----------------------------------------
 
@@ -100,4 +100,47 @@ test('red-first (#1808 row 444): a message of a chat is told in every form in wh
   assert.match(messagesOf(t, Object.values(FORMS)), /^Session messages not acted on \(5\)/, 'each on its own');
   const report = { from: 'a1b2c3', senderTaskId: 'a1b2c3', handback: true };
   assert.equal(messagesOf(t, [given(report), opened(report)]), '', 'a helper');
+});
+
+// ---- row 452: a commit not pushed -----------------------------------------------------------------
+
+const NEWER = /; it made a commit after its hand-over and has not pushed it, so newer work is only on its computer$/;
+const RESULTS = 'Session results not acted on';
+// What the turn end's results say behind the builder's turn, once it ran `command` after its hand-over; `failed` where the app
+// says that call failed.
+function behind(t, folder, command, { failed = false } = {}) {
+  const later = turn(30, 'One more thing.', { calls: [LOOK, { name: 'Bash', input: { command } }, { name: 'Edit', input: { file_path: 'x' } }] });
+  if (failed) for (const row of later) if (row.message?.content?.[0]?.tool_use_id === 't30_1') row.message.content[0].is_error = true;
+  const fx = chat(t, [...turn(120, HANDED), ...later]);
+  const line = sectionOf((folder ? bindTo(fx, folder) : fx).run(WAITED), RESULTS).split('\n')[1] ?? 'no result';
+  return line.replace(/^- Gate 1: session_id \S+, its turn ended at [^;]+/, '');
+}
+
+test('red-first (#1808 row 452): what a builder ran makes no commit of its own that GitHub lacks: a trial, another repository, a fast-forward, a failure, words in a text', t => {
+  const folder = ownFolder(t);
+  for (const [what, command, options] of [
+    ['a trial merge in a scratch folder', 'cd C:/scratch/trial && git merge --no-edit origin/main'],
+    ['another repository\'s commit', 'git -C C:/other/repo commit -am "Its own work"'],
+    ['a fast-forward', 'git fetch origin && git merge origin/main'],
+    ['a commit that failed', 'git commit -am "Nothing to commit"', { failed: true }],
+    ['the words in a search', 'grep -rn "git commit" repo/docs'],
+    ['the words in a text it wrote', 'cat > notes.md <<\'E\'\nThen run git commit -am done\nE'],
+    ['a commit that it saved another way', 'git commit -am x'],
+  ]) assert.equal(behind(t, folder, command, options), '', what);
+});
+
+test('(#1808 row 452): the build\'s own commit on its own branch that GitHub does not hold is told, and one that could not be looked at is told as that', t => {
+  const folder = ownFolder(t);
+  folder.commit(35);
+  for (const command of ['git commit -am "Close the missed input"', 'git push origin feat/build-9; git commit --amend --no-edit', 'node save.cjs && git merge origin/main'])
+    assert.match(behind(t, folder, command), NEWER, command);
+  assert.match(behind(t, folder, 'git commit -am x && git push origin feat/build-9', { failed: true }), NEWER, 'the push behind it failed');
+  assert.equal(behind(t, null, 'git commit -am x'), '; it may have made a commit after its hand-over, and whether GitHub holds it could not be read from its folder', 'no folder of it is known');
+  folder.git('switch', '--quiet', '-c', 'trial/merge');
+  assert.equal(behind(t, folder, 'git commit -am x'), '', 'its folder is on a branch GitHub never had');
+  folder.git('switch', '--quiet', '--detach');
+  assert.equal(behind(t, folder, 'git commit -am x'), '', 'its folder is on no branch');
+  const before = ownFolder(t);
+  before.commit(150);
+  assert.equal(behind(t, before, 'git commit -am x', { failed: true }), '', 'its unsaved commit is older than its hand-over');
 });

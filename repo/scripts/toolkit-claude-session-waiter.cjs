@@ -85,7 +85,7 @@ class StartedSessions {
     const { entries: waiting, denied } = launches.turnEnd({ transcript, side, recorded, nowMs, ended: launches.endedOf(memory), dropped: launches.droppedOf(memory) });
     const cover = launches.coverOf(waiting, denied);
     const turn = new TurnEnd({ memory, nowMs, transcript });
-    const { items, working } = hook.resultsOwed({ repository, transcript, side, archived, nowMs, self: this.#self, cover, recorded, waiting: [...waiting, ...denied], checkDue: session => turn.checkDue(session) });
+    const { items, working } = hook.resultsOwed({ repository, transcript, side, archived, nowMs, self: this.#self, cover, recorded, waiting: [...waiting, ...denied], checkDue: session => turn.checkDue(session), deps: this.#deps });
     // Its own copy of `deps`, since the deadline of a turn end's live reads belongs to one.
     const done = checks ? require('./toolkit-owed-checks-done.cjs').checksDone({ repository, transcript, side, archived, self: this.#self, env: this.#env, deps: { ...this.#deps } }).items : [];
     // A session's message opens a turn by itself.

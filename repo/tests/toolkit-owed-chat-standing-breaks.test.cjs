@@ -18,7 +18,7 @@ const { FILLER, HANDED, LOOK, MINUTE, ORDER, OTHER, PLAIN, QUESTION, READY: READ
 function says(fx) {
   const { items, working } = waiterOf(fx).read({ checks: true });
   const words = items.map(({ section, text }) => section === 'ready' ? `ready ${/ at ([0-9a-f]{7})/.exec(text)[1]}${/has not read your message/.test(text) ? ', unread' : ''}`
-    : `${section === 'checksdone' ? `not handed over${/ since the order/.test(text) ? ' since an order' : ''}` : section}${/only on its computer/.test(text) ? ', newer work kept' : ''}`);
+    : `${section === 'checksdone' ? `not handed over${/ since the order/.test(text) ? ' since an order' : ''}` : section}${/may have made a commit/.test(text) ? ', a commit to look at' : ''}`);
   return words.join('; ') || (working.length ? 'at work' : '');
 }
 const R2 = returnText({ id: 'g1-1-r2', head: OTHER });
@@ -156,10 +156,10 @@ const BREAK = {
     'an id of a later job is its own': [closes(`return_id: g1-1-a7-r1\nhead: ${READY_HEAD}`), READY],
   },
   'a commit is no newer work, or was pushed (sideTurns kept)': {
-    'plain: a commit in a folder named first': [answered(git('git -C "C:/a b" commit -am x')), 'result, newer work kept'],
-    'behind it: pushed, then one more': [answered(PUSH, git('git commit -am y')), 'result, newer work kept'],
-    'a second one: main merged in on this computer': [answered(git('git fetch origin && git merge origin/main')), 'result, newer work kept'],
-    'made by a cherry-pick with a setting first': [answered(git('git -c core.editor=true cherry-pick abc1234')), 'result, newer work kept'],
+    'plain: a commit in a folder named first': [answered(git('git -C "C:/a b" commit -am x')), 'result, a commit to look at'],
+    'behind it: pushed, then one more': [answered(PUSH, git('git commit -am y')), 'result, a commit to look at'],
+    'a second one: main merged in on this computer': [answered(git('git fetch origin && git merge origin/main')), 'result, a commit to look at'],
+    'made by a cherry-pick with a setting first': [answered(git('git -c core.editor=true cherry-pick abc1234')), 'result, a commit to look at'],
     'made and pushed in one command is not kept': [answered(git('git commit -am x && git -C . push')), 'result'],
     'a look at commits makes none': [answered(git('git log --grep commit; git merge-base HEAD origin/main')), READY],
     'nor does a trial merge': [answered(git('git -C ../trial merge --no-ff --no-commit origin/main; git -C ../trial merge --abort')), READY],

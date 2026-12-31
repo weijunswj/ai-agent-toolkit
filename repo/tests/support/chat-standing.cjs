@@ -4,6 +4,8 @@
 // chat, for toolkit-owed-chat-standing.test.cjs and its break list. Times are minutes before now.
 
 const assert = require('node:assert/strict');
+const checkpoint = require('../../../skills/github-program-reconciler/scripts/programme-checkpoint.cjs');
+const { builderFolder } = require('./unsaved-build.cjs');
 const { StartedSessions } = require('../../scripts/toolkit-claude-session-waiter.cjs');
 const { GREEN_RUN, NOW, PUSH, READY_HEAD, SELF, SESSION, WAITED, builderCli, builderDoc, fixture, iso, returnText, sectionOf, turnRows, writeSide } = require('./owed-check-fixture.cjs');
 
@@ -65,6 +67,17 @@ function chat(t, rows, { sent = [], head = READY_HEAD, pushed = 180, checks = 40
   fx.github.addPr(21, { head, contexts: [{ ...GREEN_RUN[0], completedAt: iso(NOW - checks * MINUTE) }], createdAt: iso(NOW - pushed * MINUTE) });
   return fx;
 }
+// The builder's own folder: a real repository on its own branch, which `origin` has, and nothing in it is only here.
+function ownFolder(t) {
+  const folder = builderFolder(t, { now: NOW });
+  folder.push();
+  return folder;
+}
+// The builder of `fx` bound to it, as `programme.cjs bind` does.
+function bindTo(fx, folder) {
+  checkpoint.writeLocalBinding({ session_hash: checkpoint.sessionHash(builderCli(1)), repository: fx.repository, issue: 1, assignment: 'g1-1-a1', role: 'G1', repo_root: folder.work, bound_at: iso(NOW - 300 * MINUTE) }, { home: fx.home });
+  return fx;
+}
 // The builder's log written anew, with its app record, once it went on.
 function rewrite(fx, rows, sent) {
   const last = Math.max(...rows.filter(row => row.type === 'assistant').map(row => Date.parse(row.timestamp)));
@@ -92,4 +105,4 @@ function assertSays(fx, { ready = '', done = null }, why) {
 }
 const HANDED = returnText({ id: 'g1-1-r1' });
 
-module.exports = { AT, DONE, FILLER, HANDED, LOOK, MINUTE, ORDER, OTHER, PLAIN, QUESTION, READY, READY_HEAD, TESTS, UNREAD, WATCH, assertSays, chat, joined, long, midTurn, rewrite, said, turn, waiterOf };
+module.exports = { AT, DONE, FILLER, HANDED, LOOK, MINUTE, ORDER, OTHER, PLAIN, QUESTION, READY, READY_HEAD, TESTS, UNREAD, WATCH, assertSays, bindTo, chat, joined, long, midTurn, ownFolder, rewrite, said, turn, waiterOf };

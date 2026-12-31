@@ -187,7 +187,7 @@ const SENT_SLACK_MS = 5000;
 // - `waits`: whether a message it has not read holds the hand-over back now (UNREAD_MS), and `unread`: when the newest such
 //   message was sent, however long ago, or null;
 // - `taken`: when it last read a job given to it, by its own log, or -Infinity: what it did before that is overtaken too;
-// - `kept`: whether its newest commit since its last hand-over was never pushed, so newer work is only on its computer;
+// - `kept`: when it last handed over, where its calls since then may have made a commit and did not push it, else null (keptHere);
 // - `round`: when the newest job sent before that turn ended was sent, or -Infinity: a hand-over is told once in each round;
 // - `asked`: the newest turn since both that asks the owner something, or null.
 function whereStands(read, launch, { self = null, orders = [], nowMs = Infinity } = {}) {
@@ -202,14 +202,20 @@ function whereStands(read, launch, { self = null, orders = [], nowMs = Infinity 
   const waits = handed && left.some(order => nowMs - Math.max(order.at, turn.lastAt) < (order.order && order.at > turn.lastAt ? UNREAD_MS.JOB : UNREAD_MS.OTHER));
   const taken = Math.max(-Infinity, ...read.heard.filter(item => item.job).map(item => item.at));
   const last = read.turns.findLastIndex(hands);
-  const kept = last >= 0 && read.turns.slice(last + 1).findLast(item => item.kept !== null)?.kept === true;
+  const kept = last >= 0 && read.turns.slice(last + 1).findLast(item => item.kept !== null)?.kept === true ? read.turns[last].lastAt : null;
   const spent = waits || (handed && taken > turn.lastAt);
   const round = Math.max(-Infinity, ...orders.filter(order => order.order && order.at <= turn?.lastAt).map(order => order.at));
   const unread = left.length ? Math.max(...left.map(order => order.at)) : null;
   return { turn, handed, spent, waits, unread, taken, kept, round, asked: read.turns.slice(Math.max(at, 0)).findLast(item => item.asks && item.lastAt > taken) ?? null };
 }
-// What a line about such a chat adds (`kept`).
-const KEPT_HERE = '; it made a commit after its hand-over and has not pushed it, so newer work is only on its computer';
+// What a line about such a chat adds, where git in the build's own folder shows that commit on its branch and not on `origin`
+// (#1808 row 452): the words of its calls took a trial merge, another repository's commit, a failed one and a search for one too.
+// Git has until `by` (on performance.now()'s clock).
+function keptHere(stands, entry, { by, deps }) {
+  const made = stands?.kept ? require('./toolkit-unsaved-work.cjs').madeSince(entry.cli, stands.kept, by - performance.now(), deps) : false;
+  if (made === null) return '; it may have made a commit after its hand-over, and whether GitHub holds it could not be read from its folder';
+  return made ? '; it made a commit after its hand-over and has not pushed it, so newer work is only on its computer' : '';
+}
 // Whether `turn` of `turns` ends in its gate's closing word (a hand-over or a verdict) for the first time, or at
 // another commit than before. That is a result however little the turn itself did: a builder that pushed earlier often
 // only reads its green checks and closes (#1030 row 136). The same closing said again is none.
@@ -346,4 +352,4 @@ function readyNow({ read, entry, launch, self, orders, nowMs, backBy, ...given }
   return { ...first, stands: { ...first.stands, waits: true }, untold: { key: `untold:${entry.session}:${Math.floor(nowMs / UNREAD_MS.OTHER)}`, section: 'result', session: entry.session, reportedAt: entry.endedAt, text: `${entry.title || '(no title)'}: session_id ${entry.session}, handed over, but whether it has read your messages could not be told from its log: read its chat, or wait for the next look` } };
 }
 
-module.exports = Object.freeze({ BACK_MS, KEPT_HERE, NEW_HEAD, NEXT_GATE, assignmentId, commitsIn, firstClosing, launchPrs, messagePrs, noWork, plainPrs, readyNow, reports, returnIn, statedPrs, taskLine, taskOf, trainOf, whereStands });
+module.exports = Object.freeze({ BACK_MS, NEW_HEAD, NEXT_GATE, assignmentId, commitsIn, firstClosing, keptHere, launchPrs, messagePrs, noWork, plainPrs, readyNow, reports, returnIn, statedPrs, taskLine, taskOf, trainOf, whereStands });

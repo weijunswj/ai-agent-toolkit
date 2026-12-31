@@ -191,7 +191,7 @@ const takeoverChat = require('./toolkit-owed-check-takeover.cjs');
 const { FREED_STEP, LiveGate, closedRead, freedItems, landingRead, notesRead, parentRecheck, recordedRead, unblockRead, unblockedStep } = require('./toolkit-owed-live-reads.cjs');
 const { givenWork, recordedWork, workNamed } = require('./toolkit-owed-builds.cjs');
 const { backgroundAssign, beingAssigned, controllerRuns } = require('./toolkit-controller-runs.cjs');
-const { BACK_MS, KEPT_HERE, NEXT_GATE, NEW_HEAD, assignmentId, commitsIn, firstClosing, launchPrs, messagePrs, noWork, readyNow, reports, taskOf } = require('./toolkit-owed-ready-line.cjs');
+const { BACK_MS, NEXT_GATE, NEW_HEAD, assignmentId, commitsIn, firstClosing, keptHere, launchPrs, messagePrs, noWork, readyNow, reports, taskOf } = require('./toolkit-owed-ready-line.cjs');
 const { LaneOrder } = require('./toolkit-owed-lane-order.cjs');
 const { DEAD_REVIEW, GO_AHEAD, PARK, ParkedGates, archiveItems, reviewSteps } = require('./toolkit-owed-parked-gates.cjs');
 const { ChatMemory, RESTATED, TurnEnd, hashOf, refOf, waitable } = require('./toolkit-owed-turn-end.cjs');
@@ -638,7 +638,7 @@ function fixesOwed({ repository, transcript, side, archived, cache, cacheModule,
 // The session results and messages not acted on (the same window and rules as above), from local files only.
 // `checkDue(session)`: whether a session marked as still at work has reached its next check time (TurnEnd).
 // `working` names the sessions still at work, whose return this chat waits for; `gates` is the chat's parked gates.
-function resultsOwed({ repository, transcript, side, archived, nowMs, self, cover, recorded, waiting, checkDue = () => false }) {
+function resultsOwed({ repository, transcript, side, archived, nowMs, self, cover, recorded, waiting, checkDue = () => false, deps }) {
   const items = [];
   const notes = [];
   const working = [];
@@ -711,10 +711,9 @@ function resultsOwed({ repository, transcript, side, archived, nowMs, self, cove
     const when = worked && worked !== turns.at(-1)
       ? `its turn that did work ended at ${new Date(worked.lastAt).toISOString().slice(0, 16)}Z (later turns did none)`
       : `its turn ended at ${new Date(entry.endedAt).toISOString().slice(0, 16)}Z`;
-    const kept = stands?.kept ? KEPT_HERE : '';
     // A turn that could not be read may have reported something, so no mark holds it back.
     const reportedAt = turns ? turns.filter(turn => reports(turn, launch)).at(-1)?.lastAt : entry.endedAt;
-    items.push({ key: `result:${entry.session}:${entry.endedAt}`, section: 'result', session: entry.session, ...(reportedAt ? { reportedAt } : {}), text: `${entry.title || '(no title)'}: session_id ${entry.session}, ${when}${kept}` });
+    items.push({ key: `result:${entry.session}:${entry.endedAt}`, section: 'result', session: entry.session, ...(reportedAt ? { reportedAt } : {}), text: `${entry.title || '(no title)'}: session_id ${entry.session}, ${when}${keptHere(stands, entry, { by: backBy, deps })}` });
   }
   if (unread) notes.push({ kind: 'side-transcripts', text: `${unread} session turn${unread === 1 ? '' : 's'} listed under "Session results not acted on" could not be read from ${unread === 1 ? 'its' : 'their'} own transcript, so whether ${unread === 1 ? 'it' : 'each'} did any work was not checked` });
   // A message a session this chat started sent here, with nothing sent to it, archived or recorded for it
@@ -848,7 +847,7 @@ function owedList({ root, repository, transcript, cache, cacheModule, refreshing
   const refusedStarts = [...waitingRead.entries, ...waitingRead.denied];
   // Ready work nobody is on, and the gates parked for it: only here, in a Claude desktop controller chat (row 10).
   const desktop = controller && side && !side.note;
-  const results = desktop ? resultsOwed({ repository, transcript, side, archived, nowMs, self, cover, recorded, waiting: refusedStarts, checkDue }) : null;
+  const results = desktop ? resultsOwed({ repository, transcript, side, archived, nowMs, self, cover, recorded, waiting: refusedStarts, checkDue, deps }) : null;
   if (side) {
     ({ movedOn } = side);
     if (side.note) unread.add('desktop-files', side.note);

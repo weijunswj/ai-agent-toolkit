@@ -14,7 +14,7 @@
 const path = require('node:path');
 
 const SCRIPTS = path.join(__dirname, '..', '..', 'skills', 'github-program-reconciler', 'scripts');
-const { KEPT_HERE } = require('./toolkit-owed-ready-line.cjs');
+const { BACK_MS, keptHere } = require('./toolkit-owed-ready-line.cjs');
 const DONE_MS = 15 * 60 * 1000;
 // Whether a background job only watches for checks to finish: it asks GitHub for them, and every other command of its line
 // reads, waits or trims what is read (quoted or escaped text that runs nothing reads as Q). Once the checks finished it has
@@ -33,7 +33,7 @@ const CALL_MS = 60 * 60 * 1000;
 const BUILDS_MAX = 30;
 const STEP = 'Read each builder\'s chat now and send it on: its checks finished, so it fixes a red one or hands over. A builder that no longer answers is interrupted and its work goes to a new chat.';
 
-// The builds that may wait: [{ entry, pr, returns, order, due, kept, told }], one per open pull request of `repository` the app
+// The builds that may wait: [{ entry, pr, returns, order, due, stands, told }], one per open pull request of `repository` the app
 // shows as a live G1 chat's own, unless that chat worked in the last DONE_MS (CALL_MS in a call or a background job), handed over,
 // or waits for the owner's answer (whereStands). `returns` are the times of its hand-overs since the last job it read. One that
 // read a job and did nothing on it since is named whenever its checks finished, so a round that ends in silence is always told
@@ -62,7 +62,7 @@ function waitingBuilds({ repository, transcript, side, archived, self = null, no
     if (stands.asked || (!overtaken && (works || stands.handed))) return [];
     const due = !overtaken ? -Infinity : works ? Infinity : stands.handed ? stands.taken + CALL_MS : -Infinity;
     const told = Math.max(-Infinity, ...orders.map(message => message.at));
-    return prs.map(pr => ({ entry, pr: pr.number, returns: returns.map(turn => turn.lastAt).filter(at => at > stands.taken), order: overtaken ? stands.taken : null, due, kept: stands.kept, told }));
+    return prs.map(pr => ({ entry, pr: pr.number, returns: returns.map(turn => turn.lastAt).filter(at => at > stands.taken), order: overtaken ? stands.taken : null, due, stands, told }));
   }).slice(0, BUILDS_MAX);
 }
 
@@ -104,12 +104,13 @@ function checksDone({ repository, transcript, side, archived, self, env, deps, g
   const { found, failure } = live.askRepository({ state, deps, gate: open, repository, operation: 'buildChecks', fields: prs.map(number => `p${number}: pullRequest(number:${number}) { ${CHECKS} }`) });
   if (!found) return unread(failure);
   const pending = [];
-  const items = builds.flatMap(({ entry, pr, returns, order, due, kept, told }) => {
+  const by = performance.now() + BACK_MS;
+  const items = builds.flatMap(({ entry, pr, returns, order, due, stands, told }) => {
     const done = finishOf(found[`p${pr}`]);
     if (done === null || told > Math.max(done.at, order ?? -Infinity) || returns.some(at => at > done.pushed)) return [];
     if (done.running || nowMs < Math.max(done.at + DONE_MS, due)) { pending.push(entry); return []; }
     return [{ key: `checksdone:${pr}:${done.head}:${done.at}${order === null ? '' : `:${order}`}`, section: 'checksdone', live: true, session: entry.session,
-      text: `PR #${pr} at ${done.head.slice(0, 7)}: every check finished ${Math.floor((nowMs - done.at) / 60000)} minutes ago (${done.green ? 'all passed' : 'not all passed'}), and its builder ${entry.title || '(no title)'} (session_id ${entry.session}) has not handed over${order === null ? '' : ` since the order it read at ${new Date(order).toISOString().slice(0, 16)}Z`}${kept ? KEPT_HERE : ''}` }];
+      text: `PR #${pr} at ${done.head.slice(0, 7)}: every check finished ${Math.floor((nowMs - done.at) / 60000)} minutes ago (${done.green ? 'all passed' : 'not all passed'}), and its builder ${entry.title || '(no title)'} (session_id ${entry.session}) has not handed over${order === null ? '' : ` since the order it read at ${new Date(order).toISOString().slice(0, 16)}Z`}${keptHere(stands, entry, { by, deps })}` }];
   });
   return { items, pending: [...new Set(pending)] };
 }

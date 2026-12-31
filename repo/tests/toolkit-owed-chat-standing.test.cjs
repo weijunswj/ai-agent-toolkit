@@ -225,12 +225,12 @@ test('(#1808 row 412): the look back to the start of a turn ends at its time lim
   assert.equal(read.back(Infinity), false, 'the log is gone');
 });
 
-test('red-first (#1808 row 412): an answer that made a local commit takes the hand-over back, and the line says where the newer work is', t => {
+test('red-first (#1808 row 412): an answer that made a local commit takes the hand-over back, and the line says so', t => {
   const COMMIT = { name: 'Bash', input: { command: 'git -C "C:/a b" commit -am "Close the missed input"' } };
   const answered = calls => chat(t, [...turn(120, HANDED), ...turn(30, 'One more fix.', { calls, sent: 41 })], { sent: [[41, QUESTION]] });
   const fx = answered([LOOK, COMMIT]);
   const told = [waiterOf(fx).read({ checks: true }).items.map(item => item.text).join('\n'), sectionOf(fx.run(WAITED), 'Session results not acted on')];
-  for (const line of told) assert.match(line, /Gate 1: session_id \S+, its turn ended at \S+; it made a commit after its hand-over and has not pushed it, so newer work is only on its computer/);
+  for (const line of told) assert.match(line, /Gate 1: session_id \S+, its turn ended at \S+; it may have made a commit after its hand-over, and whether GitHub holds it could not be read from its folder/);
   assertSays(answered([LOOK, COMMIT]), {}, 'a local commit');
   assertSays(answered([LOOK]), { ready: AT(READY_HEAD) }, 'words only');
 });
