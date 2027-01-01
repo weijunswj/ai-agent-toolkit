@@ -163,7 +163,7 @@ test('break list: a line answers only for the files it names, with a new row or 
     ['brackets round the files', changes('none (small-words.cjs; small-reader.cjs): x'), [WORDS, READER]],
     ['a file named twice', changes('none small-words.cjs, small-words.cjs: x'), [WORDS]],
     ['a heading with a colon', changes('none small-words.cjs: x').replace('Pack changes', 'Pack changes:'), []],
-    ['a heading with closing signs', changes('none small-words.cjs: x').replace('Pack changes', 'Pack changes ##'), []],
+    ['a heading with closing signs', changes('none small-words.cjs: x').replace('Pack changes', 'Pack changes ##'), [WORDS]],
     ['a heading in bold', changes('none small-words.cjs: x').replace('## Pack changes', '**Pack changes**'), []],
     ['a heading in small letters', changes('none small-words.cjs: x').replace('Pack changes', 'pack changes'), [WORDS]],
     ['no body', undefined, []],
@@ -269,10 +269,16 @@ test('red-first: a line that the page does not show as text counts for no file, 
   const HIDDEN = /NOT COUNTED[^\n]*: the page does not show it as text/;
   for (const [head, tail, ask] of KINDS) {
     const line = `- ${head}: ${tail}`;
-    for (const [why, body] of [['a comment of several lines', changes(`<!--\n${line}\n-->`)], ['a code block', changes(`\`\`\`\n${line}\n\`\`\``)], ['an indented block', changes(`Text.\n\n    ${head}: ${tail}`)], ['a comment with no end', changes(`<!--\n${line}`)]]) { const [counts, said] = ask(body); assert.equal(counts, false, `${why}: ${head}`); assert.match(said, HIDDEN, `${why}: ${head}`); }
+    for (const [why, body] of [['a comment of several lines', changes(`<!--\n${line}\n-->`)], ['a code block', changes(`\`\`\`\n${line}\n\`\`\``)], ['an indented block', changes(`Text.\n\n    ${head}: ${tail}`)], ['a comment with no end', changes(`<!--\n${line}`)],
+      ['the value of a tag over lines', changes(`<a title="\n${head}: ${tail}\n">a</a>`)], ['the value of a tag that holds a block', changes(`<div title="\n${head}: ${tail}\n">\n\na\n\n</div>`)],
+      ['the title of a link over lines', changes(`[a](https://example.com "a\n${head}: ${tail}\nb") c`)], ['the last line of such a title', changes(`[a](https://example.com 'a\n${head}: ${tail}') c`)], ['the title of a picture over lines', changes(`![a](<a b> (a\n${head}: ${tail}\nb))`)]]) { const [counts, said] = ask(body); assert.equal(counts, false, `${why}: ${head}`); assert.match(said, HIDDEN, `${why}: ${head}`); }
     // The heading itself is hidden, so nothing stands under it; a comment beside or behind a line takes nothing from it.
     assert.equal(ask(`<!--\n${changes()}\n-->\n\n${line}\n`)[0], false, head); assert.equal(ask(changes(`<!-- ${line} -->`))[0], false, head);
-    for (const body of [changes(`${line} <!-- a note -->`), changes(`<!-- a note -->\n\n${line}`), changes(`\`\`\`\n# code\n\`\`\`\n\n${line}`), changes(`<details>\n\n${line}\n\n</details>`)]) assert.deepEqual(ask(body), [true, ''], body);
+    for (const body of [changes(`${line} <!-- a note -->`), changes(`<!-- a note -->\n\n${line}`), changes(`\`\`\`\n# code\n\`\`\`\n\n${line}`), changes(`<details>\n\n${line}\n\n</details>`),
+      changes(`${line} <b>a</b>`), changes(`<a title="\na\n">a</a>\n${head}: ${tail}`), changes(`[a](https://example.com "a\nb") c\n${head}: ${tail}`), changes(`[a](https://example.com/a_(b)) "c\n${head}: ${tail}\n"`), `<div title="\n## Pack changes\n">\n\n</div>\n\n${changes(line)}`]) assert.deepEqual(ask(body), [true, ''], body);
+    // A file or a row that only the value of a tag names is not named on the page.
+    assert.equal(ask(changes(`<a title="a\n${head}: ${tail}">a</a>`))[0], false, head);
+    const [first] = head.split(':'); assert.equal(ask(changes(`<a title="${first}">a</a>: ${tail}`))[0], false, head); assert.equal(ask(changes(`> ${head}: ${tail} <b>a</b>`))[0], false, head);
   }
 });
 

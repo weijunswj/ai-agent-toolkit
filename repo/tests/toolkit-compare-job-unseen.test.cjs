@@ -101,7 +101,7 @@ test('only a heading that the page shows starts the part whose lines count, or e
   const under = body => packLines(body, 'Compare with main').filter(({ text, under: counts }) => counts && text).map(({ text }) => text);
   for (const [label, body, counts] of [
     ['the heading in a comment', '<!--\n## Compare with main\n-->\n\na: b', []], ['the heading in code', '```\n## Compare with main\n```\n\na: b', []], ['the first one in a comment, the next one shown', `<!--\n${HEAD}-->\n\n${HEAD}a: b`, ['a: b']],
-    ['a heading in code does not end it', `${HEAD}\`\`\`\n# more\n\`\`\`\n\na: b`, ['```', '```', 'a: b']], ['one in a comment does not end it', `${HEAD}<!--\n## More\n-->\n\na: b`, ['a: b']], ['a shown one ends it', `${HEAD}a: b\n\n## More\n\nc: d`, ['a: b']],
+    ['a heading in code does not end it', `${HEAD}\`\`\`\n# more\n\`\`\`\n\na: b`, ['a: b']], ['one in a comment does not end it', `${HEAD}<!--\n## More\n-->\n\na: b`, ['a: b']], ['a shown one ends it', `${HEAD}a: b\n\n## More\n\nc: d`, ['a: b']],
     ['a comment that never ends', `<!--\n\n${HEAD}a: b`, []], ['a tag that hides what follows', `${HEAD}a: b\n\n<select>\n\nc: d`, ['a: b']], ['lines that end with a lone return sign', `${HEAD}a: b\rc: d`, ['a: b', 'c: d']], ['no description', undefined, []],
   ]) assert.deepEqual(under(body), counts, label);
 });

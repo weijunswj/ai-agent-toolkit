@@ -488,7 +488,7 @@ class HtmlStream {
       if (end < 0) { this.doubt(index, 'an HTML tag there is left open'); return; }
       if (!this.spend(index, end - at)) return;
       if (UNREADABLE.test(word)) { this.doubt(index, `GitHub drops or moves what a \`<${word}>\` holds`); return; }
-      write(end, () => {});
+      write(end, (line, text) => { if (text.trim()) this.lines[line].tagged = true; });
       this.#tag(word, Boolean(name[1]), index);
       // A tag splits the line for a reader that looks at how each piece starts; what it draws stays on it.
       for (const line of new Set([index, lineNow()])) this.lines[line].parts.push('');
@@ -526,6 +526,8 @@ const AUTOLINK = /<(?:[A-Za-z][A-Za-z0-9.+-]{1,31}:[^\s<>]*|[A-Za-z0-9.!#$%&'*+/
 const INSTRUCTION = /<\?|<!\[CDATA\[|<![A-Za-z]/y;
 // A link's destination and title that clearly end before the HTML after them.
 const LINK_END = /^\]\((?:[^()\s<>]*|<[^<>\n]*>)(?:[ \t\n]+(?:"[^"\n]*"|'[^'\n]*'))?[ \t\n]*\)/;
+// A link or a picture from its `](` on, with a title: up to where the title starts, and the title.
+const LINK_TITLE = /(\]\(\s*(?:<[^<>\n]*>|(?:[^\s()]|\([^\s()]*\))+)\s+)("(?:\\[^]|[^"\\])*"|'(?:\\[^]|[^'\\])*'|\((?:\\[^]|[^()\\])*\))\s*\)/g;
 const PUNCTUATION = /[!-/:-@[-`{-~]/;
 
 // One paragraph, heading or table cell read as GitHub reads its inline marks, first come first served: an escaped
@@ -549,6 +551,8 @@ function inline(rows, stream, doubt) {
     }
   };
   const show = (from, to) => each(from, to, (index, words) => stream.text(index, words));
+  // No line that starts within a title is drawn.
+  if (rows.length > 1) for (const { index, 1: { length }, 2: title } of text.matchAll(LINK_TITLE)) for (let row = rowAt(index + length - 1) + 1; starts[row] < index + length + title.length; row += 1) stream.lines[rows[row][0]].title = true;
   // Each run of backticks by its length, so a run with no partner is found at once.
   const runs = new Map();
   for (const { 0: { length }, index } of text.matchAll(/`+/g)) if (runs.has(length)) runs.get(length).push(index); else runs.set(length, [index]);
@@ -621,7 +625,7 @@ function inline(rows, stream, doubt) {
 //   parts     `shown` split where a raw tag stands and between a table's cells;
 //   hidden    the line holds words and an HTML comment or an unused footnote hides them all;
 //   covered   a comment hides some of it; `comments` a comment starts on it; `comment` it is part of an HTML block that opens
-//             with a comment; `opens` a comment starts it, in an HTML block and in no other comment; `level` a heading's level;
+//             with a comment; `tagged` some of it is a raw tag, its values included; `title` it starts within a link's title; `opens` a comment starts it, in an HTML block and in no other comment; `level` a heading's level;
 //   depth     how many quotes, lists, items and footnotes hold it (a top list's item is at 2); `odd` a raw tag
 //             that changes how words read (ODD) holds its first words; `top` neither; `quote` it is in a quote, Markdown's or a raw one; `lazy` it goes on the
 //             quote or item above it with no mark of its own; `starts` it is its block's first line with words;
@@ -635,7 +639,7 @@ class GitHubPage {
     const blocks = new BlockReader(text).settle();
     this.unsure = blocks.unsure;
     const doubt = (line, why) => { if (!this.unsure || line < this.unsure.line) this.unsure = { line, why }; };
-    this.lines = blocks.lines.map(line => ({ ...line, kind: line.text.trim() ? 'mark' : 'blank', shown: '', parts: [''], tags: '', hidden: false, covered: false, comments: false, opens: false,
+    this.lines = blocks.lines.map(line => ({ ...line, kind: line.text.trim() ? 'mark' : 'blank', shown: '', parts: [''], tags: '', hidden: false, covered: false, tagged: false, title: false, comments: false, opens: false,
       level: 0, top: true, quote: false, lazy: false, odd: false, code: false, listed: false, comment: false, starts: false, item: null, depth: 0, sure: true, fenced: false }));
     const stream = new HtmlStream(this.lines, doubt);
     this.footnotes = blocks.leaves.some(leaf => within(leaf.container, 'footnote'));
@@ -686,7 +690,7 @@ class GitHubPage {
   }
 
   // Whether a mark opened on a line above in the same paragraph and closed on one below may draw line `index` struck out or
-  // as a link's or a picture's words. Leans to yes.
+  // as a link's or a picture's words, or hide it in the link's title. Leans to yes.
   wrapped(index) {
     const line = this.lines[index];
     if (line.kind !== 'text') return false;
@@ -694,7 +698,7 @@ class GitHubPage {
     const above = line.starts ? '' : [...reads(index - 1, -1, entry => entry.starts), this.lines.slice(0, index).findLast(entry => entry.starts)?.shown ?? ''].join('\n');
     const below = reads(index + 1, 1, entry => entry.starts).join('\n');
     const [over, under] = [above, below].map(text => text.replace(/`[^`]*`/g, '').replace(/\\./g, '').replace(/\[[^[\]]*\]/g, ''));
-    return ((over.match(/~+(?=[^\s~])/g) || []).length % 2 === 1 && /[^\s~]~/.test(under)) || (over.includes('[') && under.includes(']'));
+    return line.title || ((over.match(/~+(?=[^\s~])/g) || []).length % 2 === 1 && /[^\s~]~/.test(under)) || (over.includes('[') && under.includes(']'));
   }
 }
 

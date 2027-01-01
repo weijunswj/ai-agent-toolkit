@@ -112,9 +112,12 @@ const EJECTED_HEADING = /^### Ejected[ \t]*$/m;
 // the named member's head, not by a merge of its own.
 const CARRIED_CELL = /\(carried by #([1-9][0-9]*): its head holds #([1-9][0-9]*)'s\) \|[ \t]*$/;
 // The member rows of a train body ({ pr, head, by? }, `by` the member a carried row names), or null for any
-// other body. Only rows above the `### Ejected` heading are members: a PR that never boarded was never carried.
-function mergeTrainRows(body) {
-  if (typeof body !== 'string' || body.length > 1024 * 1024 || !TRAIN_HEADING.test(body) || !TRAIN_TABLE.test(body)) return null;
+// other body. Only rows above the `### Ejected` heading are members: a PR that never boarded was never carried. Only what the page
+// certainly shows as a heading or a table counts: no comment, code or tag.
+function mergeTrainRows(written) {
+  if (typeof written !== 'string' || written.length > 1024 * 1024 || !TRAIN_HEADING.test(written) || !TRAIN_TABLE.test(written)) return null;
+  const body = require('./github-page.cjs').readPage(written).lines.filter(({ kind, sure, top, hidden }) => sure && top && !hidden && (kind === 'heading' || kind === 'table')).map(({ text }) => text).join('\n');
+  if (!TRAIN_HEADING.test(body) || !TRAIN_TABLE.test(body)) return null;
   const rows = new Map();
   for (const match of body.split(EJECTED_HEADING)[0].matchAll(TRAIN_ROW)) {
     const pr = Number(match[1]);

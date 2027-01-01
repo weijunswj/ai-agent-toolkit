@@ -11,6 +11,7 @@ const test = require('node:test');
 const ROOT = process.env.A2A_SOURCE_ROOT || path.resolve(__dirname, '../..');
 const rows = require(path.join(ROOT, 'skills', 'github-program-reconciler', 'scripts', 'programme-child-rows.cjs'));
 const reviewCap = require(path.join(ROOT, 'skills', 'github-program-reconciler', 'scripts', 'review-cap.cjs'));
+const { readPage } = require(path.join(ROOT, 'skills', 'github-program-reconciler', 'scripts', 'github-page.cjs'));
 const uat = require(path.join(ROOT, 'repo', 'scripts', 'toolkit-auto-merge-eligible.cjs'));
 const hostile = require('./support/hostile-inputs.cjs');
 
@@ -267,4 +268,16 @@ test('reading a page takes time in step with its length', () => {
     const read = hostile.timing(text => { rows.rowTicks(text); uat.agentUatVerdict(text); }, build, { maxSize: 1 << 16 });
     assert.ok(read.ok, `${what}: ${read.message}`);
   }
+});
+
+// What a line's reader needs to know of a line that holds no words of its own: a tag's value and a link's title are drawn nowhere.
+test('a line that starts within the title of a link is marked, and so is one that holds part of a tag', () => {
+  const marks = (...lines) => readPage(lines.join('\n')).lines.map(({ title, tagged }) => (title ? 't' : tagged ? 'g' : '-')).join('');
+  for (const [lines, said] of [
+    [['[a](b "c', 'd', 'e") f', 'g'], '-tt-'], [["![a](<b c> 'd", "e')"], '-t'], [['[a](b (c', 'd))'], '-t'], [['[a](b', '"c', 'd")'], '-tt'], [['[a](b_(c) "d \\"', 'e")'], '-t'], [['[a](b "c") [d](e "f', 'g")'], '-t'],
+    // No title: a link that ends before, one that never ends, and quotes of the text.
+    [['[a](b "c") "d', 'e"'], '--'], [['[a](b "c', 'd" e'], '--'], [['a (b "c', 'd")'], '--'], [['[a](b)', '"c', 'd")'], '---'], [['- [a](b "c', '- d")'], '--'], [['[a](b "c', '', 'd")'], '---'],
+    [['<a title="b', 'c', '">d</a>', 'e'], 'ggg-'], [['<div title="', '# b', '">', 'c'], 'ggg-'], [['a <b>c</b>', 'd'], 'g-'], [['`<b>`', '<!-- a -->'], '--'],
+  ]) assert.equal(marks(...lines), said, JSON.stringify(lines));
+  for (const body of [`[a](${' '.repeat(60000)}`, '[a](b "'.repeat(8000), '[a](b (\n'.repeat(7000), `[a](b "${'c\n'.repeat(30000)}`]) { const began = Date.now(); readPage(body); assert.ok(Date.now() - began < 20000, body.slice(0, 20)); }
 });
