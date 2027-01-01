@@ -141,6 +141,7 @@ test('rows 479 and 490: from its first return a pull request is that slice\'s, a
 // Break list: each place of the rule that leaves something out, takes two as one or names nobody, by inputs that meet it and must still be
 // told right: [what, steps, whose each of `open` is, lanes, line].
 const listed = (w, ...numbers) => w.pass(A, numbers[0], numbers.slice(1));
+const reviewing = w => { later(MINUTE)(w); w.gate(A, 'G2', 'g2-main', slice('main')); };
 const plan = (w, name) => { later(MINUTE)(w); w.gate(A, 'G0', `g0-${name}`, slice(name)); };
 // A pass that could not read its pull requests.
 const unread = w => w.change(A, doc => { doc.private.open_prs = doc.private.open_prs.map(({ opened: _opened, ...entry }) => ({ ...entry, checks: 'UNREAD', pushed: null })); return doc; });
@@ -210,6 +211,7 @@ for (const [place, inputs] of Object.entries(BREAKS)) for (const [what, act, who
 const CALLED = {
   'stands: the gate is shown on the pull request it surely made': [
     ['one opened by hand before it began, with the higher number', w => { opens(w, 150); listed(w, 150); build(w, 'page'); opens(w, 140); listed(w, 150, 140); }, ['PR #150', 'slice page PR #140'], on(140)],
+    ['a review of one opened by hand, beside a builder', w => { opens(w, 140); listed(w, 140); reviewing(w); build(w, 'page'); opens(w, 150); listed(w, 140, 150); }, ['slice main PR #140', 'slice page PR #150'], `PR #140 - G2 / ${on(150)}`],
     ['one opened by hand before it began, beside an accepted job', w => { accepted(w); opens(w, 140); listed(w, 140, 130); build(w, 'page'); opens(w, 150); listed(w, 140, 150, 130); }, ['PR #140', 'slice page PR #150'], on(150)],
     ['two opened by hand before it began', w => { opens(w, 140); opens(w, 151); listed(w, 140, 151); build(w, 'page'); opens(w, 150); listed(w, 140, 150, 151); }, ['PR #140', 'slice page PR #150'], on(150)],
     ['one opened by hand, and when each was opened was not read', w => { opens(w, 140); listed(w, 140); build(w, 'page'); opens(w, 150); listed(w, 140, 150); unread(w); }, ['slice page PR #140'], on(140)],
@@ -315,7 +317,6 @@ for (const [what, act, lanes, line] of TIMES) test(`row 495: ${what}: counted ri
 });
 
 // Break list of the third round: [what, steps, whose each of `open` is, lanes, line].
-const reviewing = w => { later(MINUTE)(w); w.gate(A, 'G2', 'g2-main', slice('main')); };
 const BACK = '; G2 returned, controller\'s step';
 const looked = (w, name, number) => { later(MINUTE)(w); w.gate(A, 'G2', `g2-${name}`, slice(name)); w.back(A, `g2-${name}`, head(number)); };
 const PLACES = {
