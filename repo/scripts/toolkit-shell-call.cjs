@@ -1213,7 +1213,7 @@ function readCommands(text, depth, context) {
     // A here-string is what stands before a pipe to its command (`cat <<< '...' | sh` is `echo '...' | cat | sh`). Its group's own input, which that
     // command is not given, is told on the echo, for the shell that stands behind it in the group (`{ cat <<< a; sh; }`).
     const given = asStands ? [] : givenTexts(command, masked, context.powershell);
-    if (given.length) { const said = ['echo', ...given]; result.push({ words: said, expanding: said.map(Boolean), allWords: said, sourceWords: said, powershell: context.powershell, docs, movesTarget, offsets: said.map(() => command.offsets[0]), pipes: true, ...(command.fed ? { fed: command.fed } : {}) }); command.behind = true; delete command.fed; }
+    if (given.length) { const said = ['echo', ...given]; result.push({ words: said, expanding: said.map(Boolean), allWords: said, sourceWords: said, powershell: context.powershell, docs, movesTarget, offsets: said.map(() => command.offsets[0]), pipes: true, ...(command.fed ? { fed: command.fed } : {}), ...(/^(?:done|fi|esac|[)}]?$|\d*[<>&])/.test(command.words[0] || '') ? { feedsLoop: true } : {}) }); command.behind = true; delete command.fed; }
     const unwrapped = unwrap(command, asStands ? undefined : MORE_WRAPPERS); let { words, expanding } = unwrapped;
     if (!asStands && (moved || given.length || unwrapped.past)) context.past.looked = true;
     const hidden = Boolean(context.hidden || unwrapped.hidden); const nextContext = { ...context, hidden };

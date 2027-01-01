@@ -130,7 +130,8 @@ const PRINTS_WORDS = /^(?:echo|printf|write-output|write-host)$/i;
 // A group behind a |, or in a `>( )`, reads what was printed to it wherever in the group its shell stands (`echo '...' | (true; sh)`, `| tee >(true; sh)`), as the
 // program a variable names (`while read -r l; do $l; done`) or as that variable's own text (`sh -c "$l"`) too. In PowerShell a
 // variable runs only when it is called, by & or a dot (`% { & $_ }`) or as a shell's text (`iex $_`): alone it is printed.
-const RUNS_VARIABLE = /^"?\$(?:\w|\{\w)/;
+const RUNS_VARIABLE = /^"?\$(?:\w|\{\w|$)/;
+const OPENS_LOOP = /^(?:while|until|do)$/;
 function runsVariable({ words: [first = '', second = ''], powershell, psLike, called, fed }) {
   if (psLike && (first === '.' ? RUNS_VARIABLE.test(second) : first.startsWith('.') && RUNS_VARIABLE.test(first.slice(1)))) return true;
   return RUNS_VARIABLE.test(first) && (called || !(powershell || fed?.loop));
@@ -141,10 +142,12 @@ const flow = (said, ...from) => { const given = [...new Set(from.filter(Boolean)
 function pipedScripts(commands, inBash = false) {
   // What was printed into the pipeline under way and the input of its groups that it hands on, both again as the last program written to was given
   // them, and what each group is given.
-  const scripts = []; let printed = null; let carried = null; let given = null; let handed = null; const inputs = new Map();
+  const scripts = []; let loops = false; let runsFed = false; let printed = null; let carried = null; let given = null; let handed = null; const inputs = new Map();
   const take = (...from) => { for (const left = from; left.length;) { const one = left.pop(); if (!one || one.taken) continue; one.taken = true; left.push(...one.from); for (const script of one.said) scripts.push(script); } };
+  // A program that a variable names is run anew for each line the loop reads, so each line is read as a text of its own as well.
+  const takeLines = from => { const first = scripts.length; take(from); for (const script of scripts.slice(first)) if (script.includes('\n')) for (const line of new Set(script.split('\n'))) if (line.trim()) scripts.push(line); };
   for (const command of commands) {
-    const { words, allWords = words, pipes, fed, aside } = command;
+    const { words, allWords = words, pipes, fed, aside } = command; loops ||= (command.sourceWords || words).some(word => OPENS_LOOP.test(word));
     const opens = command.opens || allWords.at(-1) === '>';
     // Another reading of the command behind it (`aside`) is given what that one is, and leaves it all of that: no group in it takes any. Named
     // failure: `echo '...' | env -S "bash -c 'tee >(cat > log) | bash'"` passed, since a `>( )` of the first reading had taken what was printed.
@@ -158,13 +161,15 @@ function pipedScripts(commands, inBash = false) {
     // `env -S 'tee f' >(cat) >(sh)` is the input of what env splits, and only the first program was given that.
     if (opens && !printed) { printed = given; carried = flow([], carried, handed); }
     if (command.runsGiven || readsStdin(words) && !(inBash && command.psLike === false && ONLY_POWERSHELL.test(lastPart(words[0])))) { take(input, carried, printed); printed = null; }
-    else if (input && runsVariable(command)) take(input);
+    else if (runsVariable(command)) { runsFed ||= loops; if (input) takeLines(input); }
     if (opens) { given = printed; handed = flow([], input, carried); }
     if (!pipes && !opens) { printed = null; carried = null; continue; }
     carried = flow([], carried, input);
     // A value alone is printed, and so is each of a PowerShell list ('a', 'b').
     const said = PRINTS_WORDS.test(words[0] || '') ? words.slice(1) : words.slice(0, -1).every(word => word.endsWith(',')) ? words.flatMap(word => [word, ...word.split(',')]) : [];
     printed = flow([...new Set([...said, said.join(' ')].filter(Boolean).map(script => script.replace(/\\[nr]/g, '\n')))], printed);
+    // What a here-string behind `done`, or what closes a group around the loop, gives it stands behind the loop's own commands.
+    if (command.feedsLoop && runsFed) takeLines(printed);
   }
   return scripts;
 }

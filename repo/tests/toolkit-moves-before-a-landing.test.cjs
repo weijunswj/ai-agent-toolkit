@@ -69,7 +69,7 @@ test("a trap for the shell's own end, a removed name and a line that names no wo
   for (const act of ['an approved merge', 'a closing']) for (const tool of IN_BASH) if (ask(act, tool, harmless.join(' '))) for (const lead of harmless) ask(act, tool, lead);
   for (const act of ['an approved merge', 'a closing', 'a push']) for (const tool of IN_BASH) ask(act, tool, '');
   // Before a push only a redirect on the word itself counts, not the word as a value. Beside a redirect the attribution check stops a push in the other tools.
-  for (const [lead, tools] of [['ls>x ../b;', ['bash']], ['echo chdir>x;', ['bash']], ['ls ./chdir;', IN_BASH], ['echo "then chdir ../b";', IN_BASH]]) for (const tool of tools) ask('a push', tool, lead);
+  for (const [lead, tools] of [['sleep 5;', IN_BASH], ['abcd>x ../b;', ['bash']], ['ls>x ../b;', ['bash']], ['echo chdir>x;', ['bash']], ['ls ./chdir;', IN_BASH], ['echo "then chdir ../b";', IN_BASH]]) for (const tool of tools) ask('a push', tool, lead);
   // The attribution check stops these, as it did before; the merge hold has nothing to say of them.
   for (const lead of ['(cd ../b && ls);', '(cd ../b && for s in 7 11; do echo $s; done); ls\n']) for (const tool of IN_BASH) if (stopped(tool, `${lead} ${ACTS['a push']}`) === 'merge hold') held.push(`a push | ${tool} | merge hold | ${lead}`);
   assert.deepEqual(held, []);
