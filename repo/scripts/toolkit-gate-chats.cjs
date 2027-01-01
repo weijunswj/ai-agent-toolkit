@@ -58,8 +58,8 @@
 // ties at its first effect; a chat idle for 30 days loses its record, so it or another chat may then
 // take a job afresh; a G0's plan bind and evidence folder both use its plan name (the brief's Job plan,
 // else the first word of its Assignment line), or the second is refused; in a clone that records no default
-// branch, main and master never tie, even where the default has another name; in a clone of one branch a new name that was
-// refused for any other reason than that git has no such branch, or beside its new pull request, still ties, and the refusal names the way out; Codex runs no check yet.
+// branch, main and master never tie, even where the default has another name; where a clone notes no push of it (one branch, or no fetch line) a new name that was
+// refused for any other reason than that git has no such branch, or beside its new pull request, still ties, as anywhere one sent by name and by address in one call, and the refusal names the way out; Codex runs no check yet.
 // Three rare orders of events leave no trace of a bind or push that took, so the chat may take a second job:
 // - a builder's only push landed and its branch was pruned everywhere before its next call: git removes each note of it;
 // - a bind's note is gone before the chat saved anything, which frees the plan for another chat too: no Toolkit code
@@ -322,12 +322,12 @@ class GateChats {
 
   // Whether the call that tied a chat took. `asked` is on the record until that was seen: `session`, the chat a plan was
   // bound for, whose binding (programme-checkpoint.cjs) then names it, or `remote`, where a branch that was not there was
-  // pushed, which leaves a ref in that checkout (`common`, its git folder), or `unseen`, where this clone notes none and only git's
-  // own no to that name says that it did not go out (`notSent(asked)`). What cannot be read, a tie with nothing to
+  // pushed, which leaves a ref in that checkout (`common`, its git folder), and `unseen` with them, where this clone notes none:
+  // then git's own no to that name must say as well that it did not go out (`notSent(asked)`). What cannot be read, a tie with nothing to
   // see, and that of a chat marked done took.
-  #took({ asked, tie, state }, notSent = () => false) {
+  #took({ asked, tie, state }, notSent) {
     if (state === 'done') return true;
-    if (asked?.unseen) return !notSent({ ...asked, branch: tie.branch });
+    if (asked?.unseen && !notSent({ ...asked, branch: tie.branch })) return true;
     if (asked?.remote) return mayHave(asked, tie.branch, asked.remote);
     if (!asked?.session) return true;
     try { return JSON.parse(fs.readFileSync(path.join(path.dirname(this.folder), 'programme-sessions', `${asked.session}.json`), 'utf8')).assignment.toLowerCase() === tie.plan; } catch (error) { return error.code !== 'ENOENT'; }
@@ -505,7 +505,7 @@ function tiesFor(chat, effects, notes) {
       const base = branch => (target.base ? branch === target.base : ['main', 'master'].includes(branch));
       for (const branch of target.branches) if (!base(branch)) {
         add({ repo: target.repo, branch });
-        if (asked !== null && effect.kind === 'push' && branch !== currentBranch(target.dirs) && !mayHave(target.dirs, branch, target.remote)) asked = !target.remote ? null : keepsNote(target.dirs, branch, target.remote) ? { remote: target.remote, common: target.dirs.common } : effect.once?.includes(branch) ? { unseen: true } : null;
+        if (asked !== null && effect.kind === 'push' && branch !== currentBranch(target.dirs) && !mayHave(target.dirs, branch, target.remote)) asked = !target.remote ? null : keepsNote(target.dirs, branch, target.remote) ? { remote: target.remote, common: target.dirs.common } : effect.once?.includes(branch) ? { unseen: true, remote: target.remote, common: target.dirs.common } : null;
       }
     }
   }

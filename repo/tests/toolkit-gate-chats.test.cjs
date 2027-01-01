@@ -6,6 +6,7 @@
 // computer's record, so governance on or off, with or without a store, decides the same. Each table row
 // is one cell of the plan's closure matrix or one of its invariants.
 const assert = require('node:assert/strict');
+const { spawnSync } = require('node:child_process');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -341,8 +342,8 @@ test('break list (#1807 row 211): a chat whose bind or push took, or cannot be t
 
 // #1807 row 227: a call ties its chat while it may still be running, and where nothing will show whether it took. The log holds each
 // call, its answer and the notice at the end of one in the background, as Claude Code writes them.
-function logged(t, { gate = 'G1', extra = 'Job: PR new', fetch } = {}) {
-  const dir = scratch(t), work = checkout(dir, { governance: 'enabled' }), home = path.join(dir, 'home'), config = path.join(work, '.git', 'config');
+function logged(t, { gate = 'G1', extra = 'Job: PR new', fetch, at: real } = {}) {
+  const dir = scratch(t), work = real ?? checkout(dir, { governance: 'enabled' }), home = path.join(dir, 'home'), config = path.join(work, '.git', 'config');
   fs.mkdirSync(home);
   if (fetch !== undefined) fs.writeFileSync(config, fs.readFileSync(config, 'utf8').replace(/\tfetch = .*\n/, fetch));
   let clock = NOW;
@@ -465,7 +466,7 @@ const WAYS = {
 };
 const answered = (w, id, text, good = false) => w.answer(id, { message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, content: text, ...(good ? {} : { is_error: true }) }] } });
 const sentWith = (t, options, command, background = false) => { const w = logged(t, options); if (options.shallow) fs.writeFileSync(path.join(w.work, '.git', 'shallow'), `${A}\n`); fs.writeFileSync(path.join(w.work, 'body.md'), MADE_BODY); return [w, w.send(typeof command === 'string' ? command : command(w), { id: 'c1', background })]; };
-const nextGets = w => { const got = w.send(PUSH('feat-b'), { id: 'c2' }); return /builds branch feat-typo/.test(got) ? 'H' : { passes: '+', 'not ended': '.' }[got] ?? got; };
+const nextGets = (w, message) => { const got = w.send(PUSH('feat-b'), { id: 'c2', message }); return /builds branch feat-typo/.test(got) ? 'H' : { passes: '+', 'not ended': '.' }[got] ?? got; };
 const CLONES = { whole: {}, 'depth 1': { fetch: ONE_BRANCH, shallow: true }, 'single branch': { fetch: ONE_BRANCH } };
 test('red-first (#1807 row 227): over every kind of clone, way of sending and answer, a tie is freed by git alone', t => {
   const wrong = [], broken = [];
@@ -492,6 +493,60 @@ test('red-first (#1807 row 227): over every kind of clone, way of sending and an
   assert.deepEqual({ wrong, broken }, { wrong: [], broken: [] });
 });
 
+// Git said no to a name, and then the branch is made and goes out, or nothing does: each call run by real git in a real clone, its remote a folder here.
+// What the next name gets in a whole clone, one of depth 1, one of a single branch and one with no fetch line: on main before this rule, and now.
+const LATER = {
+  nothing: [[], '++++', '++++'], 'a fetch': [['git fetch -q origin'], '++++', '++++'],
+  'made and sent as HEAD in one call': [['git switch -q -c NAME && git push -q -u origin HEAD'], 'HHHH', 'HHHH'], 'made in one call, sent as HEAD in the next': [['git switch -q -c NAME', 'git push -q -u origin HEAD'], 'HHHH', 'HHHH'],
+  'renamed and sent as HEAD in one call': [['git switch -q -c NAME-old && git branch -m NAME && git push -q -u origin HEAD'], 'HHHH', 'HHHH'], 'sent from a second folder': [['git worktree add -q -b NAME ../NAME && git -C ../NAME push -q -u origin HEAD'], 'HHHH', 'HHHH'],
+  'sent by a script': [['git switch -q -c NAME && bash ../send.sh'], 'HHHH', 'HHHH'], 'made and sent by its name': [['git switch -q -c NAME && git push -q -u origin NAME'], 'HHHH', 'HHHH'],
+  'an older line printed, then sent with no word': [['cat ../push.log; git switch -q -c NAME && git push -q origin NAME'], 'HHHH', 'HHHH'], 'sent from another name': [['git push -q origin HEAD:NAME'], 'H+++', 'HHHH'],
+};
+const GIT_ALONE = { ...process.env, GIT_CONFIG_GLOBAL: path.join(os.tmpdir(), 'no-such-config'), GIT_CONFIG_NOSYSTEM: '1', GIT_TERMINAL_PROMPT: '0', ...Object.fromEntries(['AUTHOR', 'COMMITTER'].flatMap(who => [[`GIT_${who}_NAME`, 'x'], [`GIT_${who}_EMAIL`, 'x@example.com']])) };
+test("red-first (#1807 row 227): git's no to a name frees no chat once that name is in the clone", t => {
+  const dir = scratch(t), origin = path.join(dir, 'app.git'), url = `file:///${origin.replaceAll('\\', '/').replace(/^\//, '')}`, wrong = [], broken = [];
+  const git = (cwd, ...args) => { const ran = spawnSync('git', args, { cwd, env: GIT_ALONE, encoding: 'utf8' }); return { failed: ran.status !== 0, text: `${ran.status ? `Exit code ${ran.status}\n` : ''}${ran.stdout}${ran.stderr}` }; };
+  const does = (...args) => { const ran = git(...args); assert.equal(ran.failed, false, ran.text); return ran.text; };
+  does(dir, 'init', '-q', '--bare', '-b', 'main', origin); does(dir, 'init', '-q', '-b', 'main', 'seed'); does(path.join(dir, 'seed'), 'commit', '-q', '--allow-empty', '-m', 'a'); does(path.join(dir, 'seed'), 'push', '-q', origin, 'main');
+  Object.entries({ whole: [], 'depth 1': ['--depth', '1'], 'single branch': ['--single-branch'], 'no fetch line': [] }).forEach(([clone, options], k) => {
+    const work = path.join(dir, `work-${k}`, 'app'); does(dir, 'clone', '-q', ...options, url, work); if (clone === 'no fetch line') does(work, 'config', '--unset-all', 'remote.origin.fetch');
+    Object.entries(LATER).forEach(([way, [calls, main, right]], n) => {
+      const w = logged(t, { at: work }), name = `feat-t${k}-${n}`, first = git(work, 'push', '-u', 'origin', name);
+      assert.equal(w.send(PUSH(name), { id: 'c0' }), 'passes'); answered(w, 'c0', first.text); assert.match(first.text, new RegExp(`^error: src refspec ${name} does not match any$`, 'm'));
+      calls.forEach((call, at) => {
+        const command = call.replaceAll('NAME', name); w.send(command, { id: `c${at + 1}` });
+        const ran = command.split(/ && |; /).map(step => (step.startsWith('cat ') ? first.text : does(work, ...(step.startsWith('bash ') ? 'push -q -u origin HEAD' : step.slice(4)).split(' '))));
+        answered(w, `c${at + 1}`, ran.join(''), true);
+      });
+      const said = w.send(PUSH('HEAD:feat-b'), { id: 'next' }), got = new RegExp(`builds branch ${name} `).test(said) ? 'H' : said === 'passes' ? '+' : said;
+      if (got !== right[k]) wrong.push(`${clone}, ${way}: ${got}`);
+      if (main[k] === 'H' && got !== 'H') broken.push(`(a) ${clone}, ${way}`);
+      if (got === 'H' && main[k] !== 'H' && clone === 'whole') broken.push(`(b) ${clone}, ${way}`);
+      if (got !== 'H' && does(origin, 'branch', '--list', name).trim()) broken.push(`on the remote, and let go: ${clone}, ${way}`);
+      does(work, 'switch', '-q', 'main');
+    });
+  });
+  assert.deepEqual({ wrong, broken }, { wrong: [], broken: [] });
+});
+
+// Git said no to the name in a clone of one branch; what stands there, and what came behind it, must hold the chat all the same.
+const makes = (w, file, text = `${A}\n`) => { const at = path.join(w.work, '.git', file); fs.mkdirSync(path.dirname(at), { recursive: true }); fs.writeFileSync(at, text); };
+const OTHER = w => (/already holds branch feat-typo/.test(w.other().call(bash(P)).deny) ? 'H' : 'passes');
+const AFTER_NO = {
+  // The look at the clone beside git's no: made and not sent; sent again with its answer lost; sent again and under way; refs that cannot be read.
+  'made here, not sent': w => { makes(w, 'refs/heads/feat-typo'); return nextGets(w); }, 'sent again, its answer lost': w => { w.send(P, { id: 'c3' }); answered(w, 'c3', LOST); return nextGets(w); },
+  'sent again, not ended': w => { w.send(P, { id: 'c3', message: 'c2' }); return nextGets(w, 'c2'); }, 'its older refs cannot be read': w => { fs.mkdirSync(path.join(w.work, '.git', 'packed-refs')); return nextGets(w); },
+  // Where the tie says to look: among the older refs; a note of the remote, fetched by hand; the newer store of refs; the clone is gone.
+  'among the older refs': w => { makes(w, 'packed-refs', `${A} refs/heads/feat-typo\n`); return nextGets(w); }, 'fetched by hand': w => { w.sent('feat-typo'); return nextGets(w); },
+  'the newer store of refs': w => { fs.mkdirSync(path.join(w.work, '.git', 'reftable')); return nextGets(w); }, 'its second folder has it': w => { makes(w, 'worktrees/two/HEAD', 'ref: refs/heads/feat-typo\n'); makes(w, 'refs/heads/feat-typo'); return nextGets(w); },
+  // Against another chat: after git's no; made here; under way again; the log is gone.
+  'another chat asks for it': OTHER, 'another chat asks, made here': w => { makes(w, 'refs/heads/feat-typo'); return OTHER(w); }, 'another chat asks, under way again': w => { w.send(P, { id: 'c3' }); return OTHER(w); }, 'another chat asks, the log is gone': w => { fs.rmSync(w.chat.file); return OTHER(w); },
+};
+test("break list (#1807 row 227): git's no to a name is not taken for good", t => {
+  const got = Object.entries(AFTER_NO).map(([name, then]) => { const [w] = sentWith(t, ONE, P); answered(w, 'c1', NO); return [name, then(w)]; });
+  assert.deepEqual(got.filter(([, cell]) => cell !== 'H'), []);
+});
+
 // The answers that once freed a chat and prove nothing, and for each place that lets a chat go four more that must hold; beside them the two that pass.
 const QUIET = `${MAKE} > /dev/null 2>&1`, LOST = 'pull request create failed: Post "https://api.github.com/graphql": EOF', WENT_ON = ANSWERS['stopped while it ran'][0];
 const ONE = CLONES['single branch'], ALL = CLONES.whole, NO = ANSWERS["git's no"][0];
@@ -502,6 +557,8 @@ const HELD_STILL = [
   ['two addresses, one took it with no word', ONE, 'git push -q origin feat-typo', "Exit code 1\nTo https://example.com/mirror.git\n ! [rejected]        feat-typo -> feat-typo (fetch first)"],
   // git's line: not whole; the name up to date beside it; its pull request beside it; an answer with no text.
   ['a line that only begins as git\'s', ONE, P, `Exit code 1\n${NO_NAME} of them`], ['and then up to date', ONE, P, `${NO_NAME}\nEverything up-to-date`, true], ['and its pull request', ONE, P, `${NO_NAME}\nhttps://github.com/acme/app/pull/7`, true], ['an answer that cannot be read', ONE, P, [{ type: 'image' }]],
+  // The name shown on GitHub beside git's line: sent by a script, in a list, by a fetch.
+  ['and then its arrow', ONE, `${P}; bash send.sh`, `${NO_NAME}\n${LANDED.replace('feat-typo ->', 'HEAD ->')}`, true], ['and then in a list', ONE, `${P}; git ls-remote origin`, `${NO_NAME}\n${A}\trefs/heads/feat-typo`, true], ['and then a fetch brings it', ONE, `${P}; git fetch origin feat-typo`, `${NO_NAME}\n * [new branch]      feat-typo -> origin/feat-typo`, true],
   // The one push of a call: another name here; again under another name; a pull request beside it; a name on its next line.
   ['sent from another name', ONE, 'git push origin feat-x:feat-typo', NO], ['sent again from another name', ONE, `${P}; git push origin HEAD:feat-typo`, NO], ['a pull request beside it', ONE, `${P}; ${QUIET}`, NO_NAME, true], ['a name on the next line', ONE, 'git push origin \\\nfeat-typo', NO],
   // A new pull request: GitHub's own no; before a push by address; behind git's no by address with &&; with no answer.
@@ -515,6 +572,7 @@ test('red-first (#1807 row 227): no answer but git\'s own no to that name frees 
   const gets = ([, options, command, text, good]) => { const [w, first] = sentWith(t, options, command); if (text !== undefined) answered(w, 'c1', text, good); return first === 'passes' ? nextGets(w) : first; };
   assert.deepEqual(HELD_STILL.filter(row => !['H', '.'].includes(gets(row))).map(([name]) => name), []);
   assert.equal(gets(['', ONE, P, NO]), '+');
+  assert.equal(require('../scripts/toolkit-transcript-tail.cjs').notSent(path.join(scratch(t), 'none.jsonl'), { call: 'c1', branch: 'feat-typo' }), false);
   assert.equal(gets(['', ALL, `${P} && ${MAKE}`, NO]), '+');
 });
 
