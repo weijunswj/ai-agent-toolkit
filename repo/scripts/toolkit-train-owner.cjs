@@ -474,7 +474,8 @@ class TrainOwner {
   }
 
   // Why the merge of `pull` at `head` waits for the user's own approval, as { why, first }, `first` being the
-  // step that comes before asking them (or null); null when it does not wait.
+  // step that comes before asking them (or null), with `unread` true where nothing that asks was read; null when it does
+  // not wait.
   reason(pull, head) {
     const found = this.waits(pull, head);
     if (!found) return null;
@@ -485,7 +486,7 @@ class TrainOwner {
         first: `${name} and ${found.unread}: run git fetch origin, then run this merge again. Only if it is refused again:` };
     }
     const lands = [...(found.risky.length ? [`lands RISKY ${found.risky.map(number => `#${number}`).join(', ')}`] : []), ...(found.outside.length ? [outsideText(found.outside)] : [])];
-    if (!lands.length) return { why: `${name}, but Toolkit could not tell whether it lands a RISKY pull request (${found.unread}), ${needs}`, first: null };
+    if (!lands.length) return { unread: true, why: `${name}, but Toolkit could not tell whether it lands a RISKY pull request (${found.unread}), ${needs}`, first: null };
     const summary = [...(found.risky.length ? ['its RISKY pull requests'] : []), ...(found.outside.length ? ['those changes'] : [])].join(' and ');
     return { why: `${name} that ${lands.join(' and ')}, and ${found.outside.length ? 'work like that' : 'a RISKY pull request'} waits for the owner, ${needs} Name ${summary} in the merge summary${found.unread ? `, and say there may be more: Toolkit could not read all of it (${found.unread})` : ''}.`, first: null };
   }
@@ -610,4 +611,4 @@ function factsFrom(reader, { main, pulls }) {
 // What a train holds outside its members, as part of a sentence about the train.
 const outsideText = outside => `holds changes no member's review covers (${outside.slice(0, MOST_NAMED).join('; ')}${outside.length > MOST_NAMED ? `; and ${outside.length - MOST_NAMED} more` : ''})`;
 
-module.exports = Object.freeze({ TrainOwner, factsFrom, memberTier, riskyRows });
+module.exports = Object.freeze({ BOARDING, TrainOwner, factsFrom, memberTier, riskyRows });

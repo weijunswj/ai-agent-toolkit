@@ -100,16 +100,21 @@ function graphqlAnswer(given, repository, query, at) {
   const main = given.main_head || sha(0);
   const pulls = given.pulls || [];
   const pageSize = Number(/pullRequests\(states:OPEN,first:(\d+)/.exec(query)[1]);
-  return { ...errors, data: { viewer: given.viewer ? { login: given.viewer } : null, repository: { ...asked, nameWithOwner: repository,
+  // The small read gives the comments of one pull request, and of the others none.
+  const commentsOf = number => {
+    const comments = (given.comments || {})[number] || [];
+    return { pageInfo: { hasPreviousPage: comments.length > 100 }, nodes: comments.slice(-100).map(comment => ({ body: comment.body, url: comment.html_url || `https://example.test/${number}`, author: author(comment.user),
+      authorAssociation: comment.author_association, createdAt: comment.created_at, updatedAt: comment.updated_at || comment.created_at })) };
+  };
+  const own = Number(/own: pullRequest\(number:(\d+)\)/.exec(query)?.[1]);
+  return { ...errors, data: { viewer: given.viewer ? { login: given.viewer } : null, repository: { ...asked, ...(own ? { own: { comments: commentsOf(own) } } : {}), nameWithOwner: repository,
     defaultBranchRef: { name: given.default_branch, target: { oid: main, committedDate: given.main_committed_at || '2026-11-30T00:00:00Z', ...checks(main, size) } },
     pullRequests: cut(pulls.map(pull => {
-      const comments = (given.comments || {})[pull.number] || [];
       const paths = (given.files || {})[pull.number] || [];
-      return { number: pull.number, title: pull.title || `Change ${pull.number}`, body: pull.body, isDraft: pull.draft === true, author: author(pull.user), baseRefName: pull.base.ref,
+      return { number: pull.number, title: pull.title || `Change ${pull.number}`, body: pull.body, isDraft: pull.draft === true, updatedAt: pull.updated_at || '2026-11-30T00:00:00Z', author: author(pull.user), baseRefName: pull.base.ref,
         headRefName: pull.head.ref, headRefOid: pull.head.sha, headRepository: pull.head.repo ? { nameWithOwner: pull.head.repo.full_name } : null,
         files: cut(paths.map(file => ({ path: file })), 100),
-        comments: { pageInfo: { hasPreviousPage: comments.length > 100 }, nodes: comments.slice(-100).map(comment => ({ body: comment.body, url: comment.html_url || `https://example.test/${pull.number}`, author: author(comment.user),
-          authorAssociation: comment.author_association, createdAt: comment.created_at, updatedAt: comment.updated_at || comment.created_at })) },
+        ...(own ? {} : { comments: commentsOf(pull.number) }),
         commits: { nodes: [{ commit: { oid: pull.head.sha, ...checks(pull.head.sha, size) } }] } };
     }), pageSize, start) } } };
 }
@@ -177,8 +182,8 @@ function slowRead(ms, options) {
 
 // NODE_OPTIONS for a child process in which `gh api` answers from the facts file `live` as GitHub would,
 // and every other gh call fails as a signed-out one does, a file main does not have as GitHub's 404. Nothing reaches the network. With `slowMs`, each
-// call takes that long (slowRead); `log` gets each call's arguments, one line a call.
-function ghPreload(f, live, { slowMs = 0, log = null } = {}) {
+// call takes that long (slowRead), and the small read of one pull request `smallMs`; `log` gets each call's arguments, one line a call.
+function ghPreload(f, live, { slowMs = 0, smallMs = slowMs, log = null } = {}) {
   const file = path.join(f.root, `gh-${files += 1}.cjs`);
   fs.writeFileSync(file, `'use strict';
 const cp = require('node:child_process');
@@ -189,7 +194,7 @@ const real = cp.spawnSync;
 cp.spawnSync = (file, args, options) => {
   if (!/^gh(?:\\.exe)?$/i.test(require('node:path').basename(String(file)))) return real(file, args, options);
   if (${JSON.stringify(log)}) require('node:fs').appendFileSync(${JSON.stringify(log)}, JSON.stringify(args) + '\\n');
-  const late = support.slowRead(${slowMs}, options);
+  const late = support.slowRead(String(args.at(-1)).includes('own: pullRequest') ? ${smallMs} : ${slowMs}, options);
   if (late) return late;
   const stdout = gh(args);
   // gh prints an answer GitHub added errors to, and ends with 1.

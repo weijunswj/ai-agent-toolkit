@@ -21,6 +21,13 @@
 // takes (toolkit-landing-reads.cjs), the answers about exact commits are kept for a retry, and in the merge
 // hold so is what the check had to ask, so its retry asks for all of it again in one call and fits the hook's
 // time on a busy computer; a read stopped at its time limit is said to be that.
+// After a try in the merge hold that ran out of time, the answer `find` gave for this very head stands in for the
+// read of every other pull request (KeptReads), and one small read asks again what can change in between: the
+// verdict, the checks, the head, an open train, the default branch, and whether any other one was touched since. The
+// failure it prevents: on a slow computer every try read the same again and was refused, until the owner merged by hand.
+// A merge train lands by no route of this check, which its own description says, so for a branch whose commits board
+// members that small read comes first and ends it. The failure it prevents: the whole read took most of the hook's time
+// just to learn that, and the check whether a train waits for the owner (toolkit-train-owner.cjs) had none left.
 
 const { spawnSync } = require('node:child_process');
 const governance = require('./toolkit-governance-state.cjs');
@@ -29,7 +36,9 @@ const { resolveExecutable } = require('../../skills/github-program-reconciler/sc
 const { TRAIN_CAP } = require('../../skills/github-program-reconciler/scripts/landing-route.cjs');
 
 const { inTurn } = require('./toolkit-landing-kinds.cjs');
-const { QUESTIONS_MINUTES } = require('./toolkit-landing-reads.cjs');
+const { ALONE_MINUTES, KeptReads, LateTries } = require('./toolkit-landing-reads.cjs');
+const { GitFacts, OutOfTime } = require('./toolkit-owner-ask.cjs');
+const { BOARDING } = require('./toolkit-train-owner.cjs');
 
 const OUT_OF_TIME = 'Toolkit ran out of its own time for reading GitHub';
 
@@ -49,14 +58,21 @@ class LoneLanding {
   #readFacts;
   #deadline;
   #lane;
+  #landed;
+  #tries;
+  #said = null;
   #facts = null;
   #survey = null;
 
   // `facts` (tests, or the merge hold's bounded reader) is a function from the repository's name to the
   // finder's GitHub facts; without it they are read through gh. `deadline` is a hook call's end (performance.now()).
   // `lane(pull requests)` says whether their landing may take a step that needs a lane; only `bump` asks it, so only it needs one.
-  constructor({ cwd, registryOptions = {}, facts = null, deadline, lane }) {
+  // In the merge hold `landing` is the { repository, pr, head } asked about and `tries` its LateTries, and `facts` takes the
+  // heads of a small read too.
+  constructor({ cwd, registryOptions = {}, facts = null, deadline, lane, landing = null, tries = null }) {
     this.#cwd = cwd;
+    this.#landed = landing;
+    this.#tries = tries;
     this.#lane = lane;
     this.#registryOptions = registryOptions;
     this.#deadline = deadline;
@@ -92,13 +108,11 @@ class LoneLanding {
   // this computer's, so it names no GitHub fault and no sign-in check. A read about another open pull request
   // (`error.pull`) that GitHub refuses every time would hold every landing back, so the way past it is named.
   #unread(number, error, end) {
-    const late = this.#facts?.outOfTime;
+    const late = this.#facts?.outOfTime || error instanceof OutOfTime;
     const subject = number ? `#${number}` : 'this pull request';
     const other = !late && error.pull && error.pull !== number ? ` If GitHub refuses that read of #${error.pull} every time, make #${error.pull} a draft or close it, then retry; or the owner can merge ${subject} with GitHub's own Merge button.` : '';
-    const retry = this.#facts?.goesOn
-      ? `Retry it; within ${QUESTIONS_MINUTES} minutes the next try asks GitHub for all of this in one read. The reads were too slow for this check's time, as on a busy computer.`
-      : `Retry it; the first read did not finish in this check's time, as on a busy computer. If that repeats, stop other work on this computer first${number ? `, or the owner can merge #${number} with GitHub's own Merge button` : ''}.`;
-    return `whether ${subject} may land alone could not be read (${late ? OUT_OF_TIME : error.message})${end} ${late ? retry : `Retry it; if this repeats, run gh auth status.${other}`}`;
+    const out = late && this.#tries?.late().twice ? ` It ran out of time twice in a row, so if the next try does too: stop other work on this computer, run ${this.#find(number)}, alone, and within ${ALONE_MINUTES} minutes this merge, which then needs one small read; or the owner can merge ${subject} with GitHub's own Merge button.` : '';
+    return `whether ${subject} may land alone could not be read (${late ? OUT_OF_TIME : error.message})${end} ${late ? `Retry it; ${LateTries.AGAIN}.${out}` : `Retry it; if this repeats, run gh auth status.${other}`}`;
   }
 
   // Why pull request `number` does not land alone while an open train carries it, with the way out, or null.
@@ -126,7 +140,7 @@ class LoneLanding {
     const routed = byKind => {
       const at = ready => (byKind ? survey.plans(ready) : [survey.route(ready)])[0];
       const plan = at([number]);
-      const other = plan.route === 'LAND_ALONE' ? survey.otherReady(number, byKind ? plan.asks : null) : null;
+      const other = plan.route === 'LAND_ALONE' && !this.#said ? survey.otherReady(number, byKind ? plan.asks : null) : null;
       return { plan: other ? at([number, other].sort((a, b) => a - b)) : plan, other };
     };
     let { plan, other } = routed(false);
@@ -150,18 +164,57 @@ class LoneLanding {
     const here = this.#governed();
     if (!here || String(repository).toLowerCase() !== here.toLowerCase()) return null;
     try {
-      const pull = this.#open(here).find(entry => entry.number === number);
-      const turn = this.#turn(here, number);
-      if (turn) return `${turn} An approval does not change this, and none is used up. If the owner wants #${number} in now, they merge it with GitHub's own Merge button.`;
-      if (!pull || mergeTrainMembers(pull.body)) return null;
-      const aboard = this.#aboard(number);
-      if (aboard) return `${aboard} An approval does not change this, and none is used up.`;
-      if (!this.#judged(pull).member) return null;
-      const trains = this.#trains(number);
-      return trains && `${trains} An approval does not change this, and none is used up. If the owner wants #${number} alone anyway, they merge it with GitHub's own Merge button.`;
+      let answer = this.#small(here, number);
+      if (answer === undefined) answer = this.#decided(here, number);
+      this.#tries?.over();
+      return answer;
     } catch (error) {
       return this.#unread(number, error, ', so this merge is refused.');
     }
+  }
+
+  // Whether its newest commits board members, as a merge train's do. It only says which read comes first: one this
+  // folder cannot tell, or a train made by hand, is read whole.
+  #boards() {
+    try {
+      return new GitFacts({ cwd: this.#cwd, deadline: this.#deadline }).git(['log', '--first-parent', '--no-show-signature', '-n', '50', '--format=%s', this.#landed.head]).split('\n').some(subject => BOARDING.test(subject));
+    } catch { return false; }
+  }
+
+  // The same answer from the small read, with the finder's in place of the read of every other pull request, or undefined
+  // where that does not do: no train, and no late try before, no fresh answer for this head, or another pull request
+  // touched since.
+  #small(here, number) {
+    const reads = new KeptReads(this.#registryOptions), said = this.#tries?.before ? reads.alone(this.#landed) : null;
+    if (!said && !(this.#landed && this.#boards())) return undefined;
+    this.#said = said;
+    this.#facts = this.#readFacts(here, [this.#landed.head, ...(said?.others || []).filter(other => other.checks).map(other => other.head)]);
+    const answer = this.#decided(here, number, true);
+    if (said && answer !== null) reads.dropAlone(this.#landed);
+    if (answer === undefined) this.#said = this.#facts = this.#survey = null;
+    return answer;
+  }
+
+  // Why #`number` may not land alone, or null; undefined where the finder's answer does not hold any more.
+  #decided(here, number, small = false) {
+    const pull = this.#open(here).find(entry => entry.number === number);
+    const turn = this.#turn(here, number);
+    if (turn) return `${turn} An approval does not change this, and none is used up. If the owner wants #${number} in now, they merge it with GitHub's own Merge button.`;
+    if (!pull || mergeTrainMembers(pull.body)) return null;
+    if (small && !this.#said) return undefined;
+    const aboard = this.#aboard(number);
+    if (aboard) return `${aboard} An approval does not change this, and none is used up.`;
+    const changed = why => `${why}, so this merge is refused. Run ${this.#find(number)}, alone, and follow its next step.`;
+    if (this.#said) {
+      if (pull.head.sha !== this.#landed.head) return changed(`#${number} has a newer head than find read`);
+      const moved = this.#landing().changedSince(this.#said, number);
+      if (moved === 'others') return undefined;
+      if (moved) return changed('the default branch moved since find read it');
+    }
+    const judged = this.#judged(pull);
+    if (!judged.member) return this.#said ? changed(`#${number} is not as find read it (${judged.skip})`) : null;
+    const trains = this.#trains(number);
+    return trains && `${trains} An approval does not change this, and none is used up. If the owner wants #${number} alone anyway, they merge it with GitHub's own Merge button.`;
   }
 
   // The merge-time bump on the branch at HEAD, which holds `base`: { refuse }, { note } when it may go ahead
@@ -221,9 +274,10 @@ class LoneLanding {
 // null. Its GitHub reads use gh's full path (never a program in the folder) and stop at `deadline`, which
 // leaves the call time for the closure check after it.
 function hookCheck(merge, { cwd, registryOptions = {}, environment = process.env, deadline }) {
-  const facts = repository => new (require('./toolkit-merge-train-finder.cjs').GitHubFacts)(repository, { batch: true, keepIn: registryOptions, landing: { pr: merge.pr, head: String(merge.sha || '').toLowerCase() },
+  const landing = { repository: String(merge.repository || '').toLowerCase(), pr: merge.pr, head: String(merge.sha || '').toLowerCase() };
+  const facts = (repository, own) => new (require('./toolkit-merge-train-finder.cjs').GitHubFacts)(repository, { batch: true, keepIn: registryOptions, landing, own,
     spawn: boundedGh({ ghPath: resolveExecutable('gh', { cwd, environment }), timeLeft: () => deadline - globalThis.performance.now() }) });
-  return new LoneLanding({ cwd, registryOptions, facts, deadline }).merge(merge.repository, merge.pr);
+  return new LoneLanding({ cwd, registryOptions, facts, deadline, landing, tries: new LateTries(registryOptions, { ...landing, question: 'alone' }) }).merge(merge.repository, merge.pr);
 }
 
 module.exports = Object.freeze({ LoneLanding, boundedGh, hookCheck });

@@ -4,14 +4,19 @@
 //   - OpenPullsRead: one GraphQL call for what judging the open pull requests takes (the signed-in login, the
 //     default branch's head and checks, and every open pull request with its comments and files), one more
 //     for the checks at the open heads once one is asked for, and one for the task pages a verdict names;
-//   - KeptReads: the answers about exact commits a read that ran out of time had finished, for its retry;
+//   - KeptReads: the answers about exact commits a read that ran out of time had finished, for its retry, and
+//     the finder's answer that one landing goes alone;
 //   - KeptQuestions: which heads and task pages the last check had to ask about, so its retry asks for them
-//     with the open pull requests, in one call.
+//     with the open pull requests, in one call;
+//   - LateTries: how many tries of one landing in a row ran out of time, and what each says;
+//   - KeptGit: the git answers about exact commits such a try had, for its retry.
 // The failures they prevent: the lone landing check runs inside a hook's time, and one `gh` process a fact
 // (about 28 with nine pull requests open) used that time up on a busy computer, on every retry alike, so no
 // merge got through; then, at 100% CPU, even three calls one after another did. None decides anything: an
-// answer they do not hold is read on its own as before, and no answer that can change is ever kept.
+// answer they do not hold is read on its own as before, and of what can change only the finder's answer is kept,
+// for the route alone.
 
+const { spawnSync } = require('node:child_process');
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -28,12 +33,15 @@ const TASKS_A_CALL = 50;
 // GitHub's limit, read live on 19 December 2026.
 const HEADS_BESIDE_PULLS = 6;
 const taskPart = number => `t${number}: issueOrPullRequest(number:${number}) { __typename ... on Issue { body } }`;
-const pullsQuery = (after, { heads = [], tasks = [] } = {}) => `query($owner:String!,$name:String!) { viewer { login } repository(owner:$owner,name:$name) { nameWithOwner
+const COMMENTS = 'comments(last:100) { pageInfo { hasPreviousPage } nodes { body url author { __typename login } authorAssociation createdAt updatedAt } }';
+// With `own`, a pull request's number, the small read: the comments of that one alone, and no others'.
+const pullsQuery = (after, { heads = [], tasks = [] } = {}, own = null) => `query($owner:String!,$name:String!) { viewer { login } repository(owner:$owner,name:$name) { nameWithOwner
   defaultBranchRef { name target { ... on Commit { oid committedDate ${commitChecks(100)} } } }
-  pullRequests(states:OPEN,first:${PULLS_A_PAGE}${after ? `,after:${JSON.stringify(after)}` : ''},orderBy:{field:CREATED_AT,direction:DESC}) { pageInfo { hasNextPage endCursor } nodes {
-    number title body isDraft author { __typename login } baseRefName headRefName headRefOid headRepository { nameWithOwner }
+  ${own && !after ? `own: pullRequest(number:${own}) { ${COMMENTS} }` : ''}
+  pullRequests(states:OPEN,first:${own ? 100 : PULLS_A_PAGE}${after ? `,after:${JSON.stringify(after)}` : ''},orderBy:{field:CREATED_AT,direction:DESC}) { pageInfo { hasNextPage endCursor } nodes {
+    number title body isDraft updatedAt author { __typename login } baseRefName headRefName headRefOid headRepository { nameWithOwner }
     files(first:100) { pageInfo { hasNextPage } nodes { path } }
-    comments(last:100) { pageInfo { hasPreviousPage } nodes { body url author { __typename login } authorAssociation createdAt updatedAt } }
+    ${own ? '' : COMMENTS}
   } } ${[...heads.map((sha, index) => headPart(sha, index, commitChecks(50))), ...tasks.map(taskPart)].join(' ')} } }`;
 
 // Who wrote something, as REST names them: an App's login ends in `[bot]` there.
@@ -53,9 +61,12 @@ class OpenPullsRead {
   #asked;
 
   // `asked` is what the last check had to ask (KeptQuestions), or null: { heads, tasks }, read with the open
-  // pull requests. `tooMuch()` is told when GitHub would not read that much in one call.
+  // pull requests. `tooMuch()` is told when GitHub would not read that much in one call. With `own` it is the
+  // small read of that pull request (pullsQuery).
   #tooMuch;
-  constructor({ repository, run, asked = null, tooMuch = () => {} }) {
+  #own;
+  constructor({ repository, run, asked = null, own = null, tooMuch = () => {} }) {
+    this.#own = own;
     this.#repository = repository;
     this.#run = run;
     this.#asked = asked;
@@ -89,7 +100,7 @@ class OpenPullsRead {
     let first = null;
     const together = this.#asked && this.#together();
     for (let after = null, more = true; more;) {
-      const answer = first ? this.#ask(pullsQuery(after)) : together || this.#ask(pullsQuery(null));
+      const answer = first ? this.#ask(pullsQuery(after, {}, this.#own)) : together || this.#ask(pullsQuery(null, {}, this.#own));
       const page = answer?.repo.pullRequests;
       if (!page || (answer !== together && answer.errors.length)) return null;
       first ??= answer;
@@ -102,10 +113,11 @@ class OpenPullsRead {
     if (!SHA.test(main?.oid || '') || !Number.isFinite(Date.parse(main.committedDate)) || ![...nodes.values()].every(node => SHA.test(node.headRefOid))) return null;
     this.#name = nameWithOwner;
     this.#commits.set(main.oid, main);
-    const pulls = [...nodes.values()].map(node => ({ number: node.number, title: node.title, body: node.body, draft: node.isDraft, user: userOf(node.author),
+    const pulls = [...nodes.values()].map(node => ({ number: node.number, title: node.title, body: node.body, draft: node.isDraft, updated_at: node.updatedAt, user: userOf(node.author),
       base: { ref: node.baseRefName, repo: { full_name: nameWithOwner } },
       head: { ref: node.headRefName, sha: node.headRefOid, repo: node.headRepository ? { full_name: node.headRepository.nameWithOwner } : null } }));
     this.#nodes = nodes;
+    if (nodes.has(this.#own)) Object.assign(nodes.get(this.#own), first.repo.own);
     if (together) {
       // A commit GitHub no longer has is left to be asked for as before.
       for (const [index, sha] of this.#asked.heads.entries()) if (together.repo[`c${index}`]) this.#commits.set(sha, together.repo[`c${index}`]);
@@ -119,7 +131,7 @@ class OpenPullsRead {
   // The first page of open pull requests with everything the last check asked about, all read now, or null when
   // GitHub refused it. A task page it does not have is its answer (task below), not a refusal.
   #together() {
-    const answer = this.#ask(pullsQuery(null, this.#asked));
+    const answer = this.#ask(pullsQuery(null, this.#asked, this.#own));
     if (answer?.repo.pullRequests && answer.errors.every(error => error.type === 'NOT_FOUND' && /^t\d+$/.test(error.path?.at(-1) || ''))) return answer;
     if (this.#errors.length) this.#tooMuch();
     return null;
@@ -189,6 +201,8 @@ const PINNED = /^repos\/[^/]+\/[^/]+\/(?:compare\/[0-9a-f]{40}\.\.\.[0-9a-f]{40}
 const DAY_MS = 24 * 60 * 60 * 1000;
 // How long a check's questions are kept for its retry.
 const QUESTIONS_MINUTES = 30;
+// How long the finder's answer that a landing goes alone may stand in for the read of every other open pull request.
+const ALONE_MINUTES = 10;
 
 // Small values kept on this computer, in Toolkit's user-state (merge-train/<folder>/, one file a key): never used
 // once older than `maxAgeMs`, and removed then or past the newest `most` when the next one is kept. A file that
@@ -262,11 +276,22 @@ class KeptFiles {
 }
 
 // The pinned answers this computer already read, kept a day, so a landing check that ran out of time goes on
-// from there when it is retried.
+// from there when it is retried. And the finder's answer that the landing { repository, pr, head } goes alone:
+// { began, main, others }, when it began to read, the default branch's head, and every other open pull request as
+// { number, head, updated, checks }, `checks` whether only its checks kept it from being ready.
 class KeptReads {
   #files;
 
   constructor(registryOptions = {}) { this.#files = new KeptFiles(registryOptions, 'landing-reads', { maxAgeMs: DAY_MS }); }
+
+  // That answer while it is fresh, or null. Any program on this computer can write it, so it decides the route only
+  // (toolkit-lone-landing.cjs): whether the owner is asked is read by the merge check itself, each time.
+  alone(landing) {
+    const said = this.#files.get({ alone: landing });
+    return Math.abs(Date.now() - said?.began) <= ALONE_MINUTES * 60000 && Array.isArray(said.others) ? said : null;
+  }
+  keepAlone(landing, said) { this.#files.put({ alone: landing }, said); }
+  dropAlone(landing) { this.#files.drop({ alone: landing }); }
 
   // `spawn` with each pinned `gh api` read answered from here when it can be, and kept when it was not.
   spawn(spawn) {
@@ -317,4 +342,62 @@ class KeptQuestions {
   }
 }
 
-module.exports = Object.freeze({ KeptFiles, KeptQuestions, KeptReads, OpenPullsRead, QUESTIONS_MINUTES, userOf });
+// The one rule for a merge check that ran out of its own time: once, the same merge is run again; twice in a row at
+// the same head (and the same default branch, where `main` is given) the way out is named too. `question` says which
+// check. The count is the merge check's own note, and a made-up one only brings the small read or the way out sooner.
+class LateTries {
+  #files;
+  #key;
+
+  constructor(registryOptions, { repository, pr, head, main = null, question }) {
+    this.#files = new KeptFiles(registryOptions, 'landing-questions', { maxAgeMs: QUESTIONS_MINUTES * 60 * 1000 });
+    this.#key = { late: question, repository, pr, head, main };
+  }
+
+  // Whether the last try ran out of time, and the git answers it had (KeptGit).
+  get before() { return Array.isArray(this.#files.get(this.#key)); }
+  get answers() { return this.#files.get(this.#key) || []; }
+
+  // Notes that this try did, with the git `answers` it had, and gives { again, twice }: what to do now, and whether the
+  // one before was late too.
+  late(answers = []) {
+    const twice = this.before;
+    this.#files.put(this.#key, answers);
+    return { again: `Retry it; ${LateTries.AGAIN}. Ask the user nothing.`, twice };
+  }
+
+  // This try read all of it.
+  over() { if (this.before) this.#files.drop(this.#key); }
+
+  static AGAIN = 'run the same merge again as it is: this computer was too busy to read all of it in time';
+}
+
+// Starts git, and answers again what it was asked before of full commits alone, which never changes: [[question, answer]].
+// A commit this folder lacks may be fetched in between, so a question that passes over those is always asked anew. The
+// failure it prevents: a train of five took 13 to 26 seconds of git on a full computer, so a larger one on a slower
+// one ran out of time however often it was tried.
+class KeptGit {
+  #answers;
+  #start;
+
+  constructor(answers = [], start = spawnSync) { this.#answers = new Map(answers); this.#start = start; }
+
+  get answers() { return [...this.#answers]; }
+
+  run = (file, args, options) => {
+    const asked = JSON.stringify([options.cwd, ...args]);
+    if (this.#answers.has(asked)) return { status: 0, stdout: this.#answers.get(asked), stderr: '' };
+    const result = this.#start(file, args, options);
+    if (!result.error && result.status === 0 && KeptGit.#exact(args)) this.#answers.set(asked, result.stdout);
+    return result;
+  };
+
+  // [--no-replace-objects, -C <folder>] <command> [--flags] <full commits> [-- <files>]
+  static #exact(args) {
+    const paths = args.indexOf('--'), words = (paths < 0 ? args : args.slice(0, paths)).filter((word, at) => word !== '-C' && args[at - 1] !== '-C');
+    const named = words.filter(word => !word.startsWith('-')).slice(1);
+    return !words.includes('--ignore-missing') && named.length > 0 && named.every(word => word === 'blob' || /^\^?[0-9a-f]{40}(?:\.\.[0-9a-f]{40}|:.+)?$/s.test(word));
+  }
+}
+
+module.exports = Object.freeze({ ALONE_MINUTES, KeptFiles, KeptGit, KeptQuestions, KeptReads, LateTries, OpenPullsRead, userOf });

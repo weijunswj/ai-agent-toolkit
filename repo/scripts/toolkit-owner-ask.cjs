@@ -32,12 +32,14 @@ const OUT_OF_TIME = 'Toolkit ran out of its own time before reading all of it';
 
 // What could not be read; the message is said to the agent as it is.
 class Unread extends Error {}
+// The same where the time ended first.
+class OutOfTime extends Unread { constructor() { super(OUT_OF_TIME); } }
 
 // Gives the milliseconds one more read may take before `deadline` (performance.now), undefined for no limit, or
 // throws Unread.
 const timeLeft = deadline => () => {
   const left = deadline - globalThis.performance.now();
-  if (left < READ_FLOOR_MS) throw new Unread(OUT_OF_TIME);
+  if (left < READ_FLOOR_MS) throw new OutOfTime();
   return left === Infinity ? undefined : Math.ceil(left);
 };
 
@@ -62,7 +64,7 @@ class GitFacts {
 
   git(args) {
     const run = this.spawn(args);
-    if (run.error?.code === 'ETIMEDOUT') throw new Unread(OUT_OF_TIME);
+    if (run.error?.code === 'ETIMEDOUT') throw new OutOfTime();
     if (run.error || run.status !== 0) throw new Unread(`git could not read its commits here (${args[0]})`);
     return run.stdout;
   }
@@ -298,4 +300,4 @@ class PullAsk {
   }
 }
 
-module.exports = Object.freeze({ ENTRY, GitFacts, OUT_OF_TIME, PullAsk, READ_FLOOR_MS, Unread, timeLeft });
+module.exports = Object.freeze({ ENTRY, GitFacts, OUT_OF_TIME, OutOfTime, PullAsk, READ_FLOOR_MS, Unread, timeLeft });
