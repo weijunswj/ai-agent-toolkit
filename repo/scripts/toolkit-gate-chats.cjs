@@ -59,7 +59,7 @@
 // take a job afresh; a G0's plan bind and evidence folder both use its plan name (the brief's Job plan,
 // else the first word of its Assignment line), or the second is refused; in a clone that records no default
 // branch, main and master never tie, even where the default has another name; in a clone of one branch a new name that was
-// refused for any other reason than that git has no such branch still ties, and the refusal names the way out; Codex runs no check yet.
+// refused for any other reason than that git has no such branch, or beside its new pull request, still ties, and the refusal names the way out; Codex runs no check yet.
 // Three rare orders of events leave no trace of a bind or push that took, so the chat may take a second job:
 // - a builder's only push landed and its branch was pruned everywhere before its next call: git removes each note of it;
 // - a bind's note is gone before the chat saved anything, which frees the plan for another chat too: no Toolkit code
