@@ -799,7 +799,7 @@ function mergeWords(before, words) {
   const all = [...before, ...words]; const at = all.flatMap((word, index) => (/^(?:--repo(?:=|$)|-[A-Za-z]*R)/.test(word) ? [index] : []));
   const repositories = at.map(index => (/^(?:--repo|-R)$/.test(all[index]) ? all[index + 1] : /^(?:--repo|-R)=(.*)$/s.exec(all[index])?.[1]) || '');
   const unclear = !url && (repositories.some(one => !one || one !== repositories[0]) || at.some(index => VALUE_FLAGS.has(all[index - 1])));
-  return { pr, named: (url ? url[1] : repositories.at(-1)) || null, unclear, sha: flagValue(words, ['--match-head-commit']), auto: words.includes('--auto'), flags: words.filter(word => word.startsWith('-')) };
+  return { pr, named: (url ? url[1] : repositories[0]) || null, unclear, sha: flagValue(words, ['--match-head-commit']), auto: words.includes('--auto'), flags: words.filter(word => word.startsWith('-')) };
 }
 const mergeKey = ({ pr, named, sha, auto }) => JSON.stringify([pr, named, sha, auto]);
 

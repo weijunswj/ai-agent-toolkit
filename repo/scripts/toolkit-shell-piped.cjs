@@ -138,13 +138,21 @@ const decoded = text => text.replace(/\\(?:x([0-9A-Fa-f]{1,2})|0?([0-7]{3}))/g, 
 // The programs whose words are only text to them, each group with its reason. Every other program may hand its words to a shell. One that does so
 // in some places of its own says which words stand there (`hands`), and those are read as an unknown program's are.
 const GIT_TEXT = /^(?:-[A-Za-z]*m|-[SGF]|--(?:message|grep|author|trailer|format|pretty|date|file))$/; const GIT_GLUED = /^(?:-[A-Za-z]*m.|-[SG].|--(?:message|grep|author|trailer|format|pretty|date|file)=)/;
+const gitHands = given => {
+  const verb = given.findIndex((word, at) => !word.startsWith('-') && !/^-[cC]$/.test(given[at - 1] || ''));
+  return given.filter((word, at) => (given[verb] === 'grep' && at > verb ? /^-O.|^--open/.test(word) : !GIT_GLUED.test(word) && !GIT_TEXT.test(given[at - 1] || '')));
+};
+const IN_PLACE = /\[[^]*(?:\$\(|`)/;
 const ONLY_TEXT = Object.freeze([
-  { names: /^(?:echo|printf|cat|grep|rg|cut|sort|tr|od|head|tail|ls|stat|file|wc|jq|test|\[|\[\[|readlink|realpath|pwd|true|:|__subst__)$/, why: 'prints, searches or measures what it is given' },
-  { names: /^(?:cd|pushd|popd|for|select|case|read|export|local|declare|set|return|exit)$/, why: 'goes to a folder, or keeps a value: what runs a value is asked for itself' },
-  { names: /^(?:(?:write|get|where|select|format|sort|measure|test|out|convertto|convertfrom)-[a-z]+|where|\?|(?:set|add)-content|new-item|\[(?:system\.)?(?:io\.(?:file|path|directory)|console|convert|regex|string|environment|text\.[\w.]+)\]::\w+)$/, why: 'shows, filters or stores it in PowerShell' },
+  { names: /^(?:echo|printf|cat|grep|rg|cut|sort|tr|od|head|tail|ls|stat|file|wc|jq|readlink|realpath|pwd|true|:|__subst__)$/, why: 'prints, searches or measures what it is given' },
+  { names: /^(?:cd|pushd|popd|for|select|case|set|return|exit)$/, why: 'goes to a folder, or keeps a value: what runs a value is asked for itself' },
+  { names: /^(?:test|\[|\[\[|read|export|local|declare)$/, why: 'compares or keeps a value, but works out a place in a list (`a[$(...)]`)', hands: given => given.filter(word => IN_PLACE.test(word)) },
+  { names: /^(?:(?:write|get|where|select|format|sort|measure|test|out|convertto|convertfrom)-[a-z]+|where|\?|\[(?:system\.)?(?:io\.(?:file|path|directory)|console|convert|regex|string|environment|text\.[\w.]+)\]::\w+)$/, why: 'shows or filters it in PowerShell' },
+  { names: /^(?:(?:set|add)-content|new-item)$/, why: 'stores it, but may store it as a function or an alias', hands: given => (given.some(word => /^(?:function|alias):/i.test(word)) ? given : []) },
   { names: /^(?:sed|g?awk|node|python3?)$/, why: 'takes code of a language of its own, which no reader here reads' },
-  { names: /^(?:claude|codex|curl)$/, why: 'takes a prompt or sends it on' },
-  { names: /^git$/, why: 'takes a message or a pattern, but runs the text of an alias, a setting, --exec, bisect run or submodule foreach', hands: given => (given.includes('grep') ? [] : given.filter((word, at) => !GIT_GLUED.test(word) && !GIT_TEXT.test(given[at - 1] || ''))) },
+  { names: /^curl$/, why: 'sends it on' },
+  { names: /^(?:claude|codex)$/, why: 'takes a prompt, but runs the text of an MCP server and of a setting', hands: given => (given[0] === 'mcp' ? given : given.filter(word => /^(?:--settings=)?\{|^[\w.]+=\[/.test(word)).flatMap(word => word.match(/(["'])(?:(?!\1)[^\\]|\\.)*\1/gs)?.map(one => one.slice(1, -1)) || [])) },
+  { names: /^git$/, why: 'takes a message or a pattern, but runs the text of an alias, a setting, --exec, bisect run, submodule foreach or a pager', hands: gitHands },
   { names: /^gh$/, why: 'takes titles, bodies and queries, but runs an alias, an extension, a setting or a codespace command', hands: given => (/^(?:api|auth|browse|gist|issue|label|org|pr|project|release|run|search|secret|status|variable|workflow)$/.test(given.find(word => !word.startsWith('-')) || '') ? [] : given) },
 ]);
 const onlyText = name => ONLY_TEXT.find(({ names }) => names.test(name));
@@ -245,6 +253,7 @@ class HandedTexts {
     if (!this.fed) for (const [, name] of given.matchAll(NAMES)) { const values = this.#values.get(name) || []; if (!this.#given.has(name)) for (const one of values) this.#add(one); this.#given.add(name); }
     const [, value] = /^[\w.-]+(?:\[[^\]]*\])?\+?=(.*)$/s.exec(word) || [];
     if (!/\s/.test(word)) return;
+    if (IN_PLACE.test(word)) this.#add(word);
     this.#add(value ?? word.replace(/^(?:\d*<<<|-[A-Za-z](?=\S))/, '')); if (word.includes(',')) for (const part of word.split(',')) this.#add(part);
   }
   #all({ said, program, docs }) {
