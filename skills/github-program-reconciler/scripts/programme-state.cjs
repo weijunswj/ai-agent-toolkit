@@ -124,8 +124,7 @@ const ROTATION_PASSES = 12;
 const BOARD_REDRAW_MS = 60 * 60 * 1000;
 const VERDICTS = ['ACCEPT', 'REOPEN', 'WAITING_OWNER'];
 const RETURN_MODES = ['native', 'toolkit_assisted'];
-// What a return may ask for, or, from a review, say: the one list each reader of a `verdict_requested` line takes.
-const REQUESTED_VERDICTS = ['ACCEPT', 'WAITING_OWNER', 'READY_FOR_G2', 'PLAN_READY', 'PASS', 'FAIL'];
+const REQUESTED_VERDICTS = ['ACCEPT', 'WAITING_OWNER', 'READY_FOR_G2', 'PLAN_READY', 'PASS', 'FAIL']; // each reader of a `verdict_requested` line takes this list
 const ASSIGNMENT_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,59}$/;
 const RETURN_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/;
 const SESSION_HASH = /^[0-9a-f]{16}$/;
@@ -2756,7 +2755,7 @@ function interruptJob(doc, { reason }) {
 function gateReturns() {
   const { GateReturns } = require('./programme-gate-returns.cjs');
   return new GateReturns({ LIVE_GATE_STATES, ASSIGNMENT_ID, RETURN_ID, SESSION_HASH, VERDICTS, isDecisionHolder, jobsOf, shortSha,
-    changeJob, keepHeads, assignmentRole, logGate, needsReason, clone, optional, isInt, isObject, isSha, isText });
+    changeJob, keepHeads, assignmentRole, logGate, needsReason, clone, journalWhy: code => require('./programme-checkpoint.cjs').journalWhy(code), optional, isInt, isObject, isSha, isText });
 }
 const recordReturn = (...args) => gateReturns().recordReturn(...args);
 const consumeReturn = (...args) => gateReturns().consumeReturn(...args);

@@ -20,7 +20,8 @@ const { classifyRunType } = require('../scripts/toolkit-usage-report.cjs');
 const registry = route.loadRegistry();
 const F = '```', A = 'a'.repeat(40), B = 'b'.repeat(40), C = 'c'.repeat(40);
 const NOT_READ = /in a code block or a comment, where none counts/;
-const ROUTE = { G0: 'DISCOVERY opus-5.6/xhigh', G1: 'BUILDER opus-5.6/high', G2: 'opus opus-5.6/xhigh' };
+const { model: PIN } = registry.profiles['owner-claude'].routes.BUILDER, HOST_MODEL = `claude-${PIN.replace('.', '-')}`;
+const ROUTE = { G0: `DISCOVERY ${PIN}/xhigh`, G1: `BUILDER ${PIN}/high`, G2: `opus ${PIN}/xhigh` };
 const EFFORT = { G0: 'xhigh', G1: 'high', G2: 'xhigh' };
 const JOB = { G0: id => `plan ${id}`, G1: () => 'PR 1700', G2: (id, head) => `PR 1700 at ${head}` };
 // A whole brief, as a controller writes it.
@@ -38,7 +39,7 @@ function checkout(dir) {
   fs.writeFileSync(path.join(root, '.git', 'refs', 'remotes', 'origin', 'HEAD'), 'ref: refs/remotes/origin/main\n');
   return root;
 }
-const stamp = gate => (gate ? 'host-verified opus-5.6/xhigh pin=owner-claude/opus' : 'UNVERIFIED');
+const stamp = gate => (gate ? `host-verified ${PIN}/xhigh pin=owner-claude/opus` : 'UNVERIFIED');
 const verdict = (head, gate = 'G2') => ({ tool_name: 'mcp__github__add_issue_comment', tool_input: { owner: 'acme', repo: 'app', issue_number: 1790, body: `Toolkit-G2: PASS ${head} tier=RISKY\nRoute: ${stamp(gate)}\nLows: 0\nMediums: 0\n\nReport: evidence/g2/REPORT.md` } });
 const bash = command => ({ tool_name: 'Bash', tool_input: { command } });
 const bind = id => bash(`node "C:/t/skills/github-program-reconciler/scripts/programme.cjs" bind --issue 1700 --assignment ${id} --session $CLAUDE_CODE_SESSION_ID`);
@@ -48,7 +49,7 @@ let chats = 0;
 function chat(t, text, effort = 'xhigh', environment = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'brief-lines-')), file = path.join(dir, 'chat.jsonl'), id = `local_brief-${chats += 1}`;
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-  fs.writeFileSync(file, [{ type: 'user', message: { role: 'user', content: text } }, { type: 'assistant', message: { model: 'claude-opus-5-6' }, effort }].map(row => JSON.stringify(row)).join('\n') + '\n');
+  fs.writeFileSync(file, [{ type: 'user', message: { role: 'user', content: text } }, { type: 'assistant', message: { model: HOST_MODEL }, effort }].map(row => JSON.stringify(row)).join('\n') + '\n');
   const input = { session_id: `cli-${id}`, transcript_path: file, cwd: checkout(dir), effort: { level: effort } }, gateChats = new GateChats({ directory: path.join(dir, 'home') });
   return {
     gate: () => route.evaluate({ input, environment: {}, registry }).gate,
@@ -101,7 +102,7 @@ test('red-first (#1807 row 228): a note the host sets in is the brief itself, bl
 
 // The start of a chat (toolkit-claude-gate-launch-hook.cjs).
 test('red-first (#1807 row 228): a start whose brief only quotes a gate\'s is no gate start, and the one who starts it is told', () => {
-  const start = fields => launch.preToolUse({ tool_name: 'mcp__ccd_session__start_session', tool_input: { title: 'Read an older brief', prompt: 'x', background: 'b'.repeat(90), model: 'claude-opus-5-6', effort: 'high', ...fields }, effort: { level: 'high' } }, { environment: {}, registry }).hookSpecificOutput ?? {};
+  const start = fields => launch.preToolUse({ tool_name: 'mcp__ccd_session__start_session', tool_input: { title: 'Read an older brief', prompt: 'x', background: 'b'.repeat(90), model: HOST_MODEL, effort: 'high', ...fields }, effort: { level: 'high' } }, { environment: {}, registry }).hookSpecificOutput ?? {};
   for (const [form, quote] of Object.entries(QUOTES)) {
     const prompt = `Say what went wrong in it:\n\n${quote(brief('G2', 'g2-1700-old'))}`, own = `${prompt}\n\nYours:\n\n${brief('G1', 'g1-1790-own')}`;
     const plain = start({ prompt, model: 'claude-sonnet-5-6' });
@@ -109,7 +110,7 @@ test('red-first (#1807 row 228): a start whose brief only quotes a gate\'s is no
     assert.match(plain.additionalContext, /the first `Gate:`, `Route:` and `Assignment:` lines of this brief stand in a code block or a comment, where none counts, so this start was checked as no gate's/, form);
     assert.match(start({ prompt, title: 'G2 PR 1700' }).permissionDecisionReason, /has no `Gate:` line.* Here the first `Gate:`, `Route:` and `Assignment:` lines of this brief stand in a code block/, form);
     assert.deepEqual(start({ prompt: own }), {}, `${form}: its own lines decide`);
-    assert.match(start({ prompt: own, effort: 'xhigh' }).permissionDecisionReason, /above its pin opus-5\.6\/high/, `${form}: and are checked`);
+    assert.ok(start({ prompt: own, effort: 'xhigh' }).permissionDecisionReason.includes(`above its pin ${PIN}/high`), `${form}: and are checked`);
   }
   assert.deepEqual(start({ prompt: `Fix it.\n\n${F}\nGate: none\n${F}\n\nGate: none` }), {}, 'a start that says it is no gate is told nothing');
 });
@@ -178,7 +179,7 @@ test('break list (#1807 row 228): each place that passes a line over', t => {
     ],
     'evaluate: a chat with quoted gate lines alone is no gate': [
       ['plain', () => /no gate chat/.test(say(`${F}\n${old}\n${F}`, bash('git push origin feat-a'))), true], ['a second call in it', () => /no gate chat/.test(say(`${F}\n${old}\n${F}`, bash('git status; git push origin feat-a'))), true],
-      ['its Route line alone quoted', () => /no gate chat/.test(say(`Gate: G2\n${F}\nRoute: owner-claude opus opus-5.6/xhigh\n${F}`, bash('git push origin feat-a'))), true], ['a quoted line that never made a gate', () => say(`${F}\nGate: G2\n${F}`, bash('git push origin feat-a')), ''],
+      ['its Route line alone quoted', () => /no gate chat/.test(say(`Gate: G2\n${F}\nRoute: owner-claude ${ROUTE.G2}\n${F}`, bash('git push origin feat-a'))), true], ['a quoted line that never made a gate', () => say(`${F}\nGate: G2\n${F}`, bash('git push origin feat-a')), ''],
       ['a command that cannot be read', () => /no gate chat/.test(say(`${F}\n${old}\n${F}`, bash(`git push origin ${'{,}'.repeat(40)}`))), true],
     ],
     'gateChatProblem: a gate chat with a line passed over is told at each call, a refused one too': [
