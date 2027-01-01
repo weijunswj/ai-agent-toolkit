@@ -16,7 +16,7 @@ const { CLOSE, GUARDS, LAUNCH, PUSH, READERS, closes, context, held } = require(
 // The break list: every place of the change that skips something, ends something or takes two things as one, with inputs that meet its
 // condition and must still be refused, each near a harmless twin (marked: it passes). X is a launch in the first four letters, a close in the
 // next four (both of them r refused, p passed, in the order of READERS) and a push to the default branch in the last four, asked of the merge
-// hold: before the change, then now. PowerShell has no here-string of bash's kind, so a p stands there. A push from /dev or / is one from no
+// hold: before the change, then now. PowerShell has no here-string of bash's kind and runs nothing of such a line: it is held there as a named limit where a shell in it is given a text, else a p stands there. A push from /dev or / is one from no
 // repository. A twin's text that names a push beside a shell is refused by the hold as before.
 const PLACES = {
   'a loop runs the lines of a here-string': [

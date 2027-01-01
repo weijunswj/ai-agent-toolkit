@@ -17,7 +17,7 @@ const { CLOSE, GUARDS, LAUNCH, closes, context, held } = require('./toolkit-shel
 // The break list: every place of the shared reading that skips something, ends something or takes two things as one, with inputs that
 // meet its condition and must still be refused. X is a launch in the first four letters and a close in the last four (r refused, p passed,
 // in the order of READERS): before the shared reading, then now. PowerShell runs nothing of a text it cannot parse, and Claude's Bash
-// tool nothing behind a quote that never closes, so a p stands there.
+// tool nothing behind a quote that never closes, so a p stands there, or an r as a named limit where the text is held all the same.
 const PLACES = {
   "a text with no gh in it is read once": [
     ['pppp pppp', 'pppp rrrp', "echo 'g\\h issue close 1 -R o/r' | sh"],
