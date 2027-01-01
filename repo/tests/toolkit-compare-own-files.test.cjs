@@ -63,6 +63,16 @@ const ROWS = [
   ['the way out: the two files are named', { ...main, [TABLE]: asking({ asks: [ASK, HELP] }), [ASK]: "const at = './support/' + 'help.cjs'; module.exports = require(at);\n", [HELP]: word() }, { ...changed, [HELP]: word('S ') }, 3, differs(HELP)],
   ['the way out: the data file is named', { ...main, [TABLE]: asking({ asks: [TEXT] }), [ASK]: "module.exports = require('node:fs').readFileSync(`${__dirname}/word.txt`, 'utf8');\n", [TEXT]: 'S' }, loose, 1, LOST],
   ['the way out: what the scope file declares', { ...main, [SCOPE]: JSON.stringify({ dynamic_requires: [{ file: ASK, loads: [HELP] }] }), [ASK]: "const at = './support/' + 'help.cjs'; module.exports = require(at);\n", [HELP]: word() }, loose, 1, LOST],
+  // A case that is gone, though its blanks alone tell it from one that is there.
+  ['taken out: a tab that ends a document is a blank now', { [CASES]: forms([...FORMS, 'cat <<-E\n\tE\nX']) }, { ...changed, [CASES]: forms([...FORMS, 'cat <<-E\n E\nX']) }, 3, /lack cases of main's: 1 \([^)]* FORMS, 1 taken out\)/],
+  ['taken out: a blank that is a tab now', { [CASES]: forms([...FORMS, 'cat <<-E\n E\nX']) }, { ...changed, [CASES]: forms([...FORMS, 'cat <<-E\n\tE\nX']) }, 3, /FORMS, 1 taken out/],
+  ['taken out: two blanks in quotes are one now', { [CASES]: forms([...FORMS, "say 'a  b' X"]) }, { ...changed, [CASES]: forms([...FORMS, "say 'a b' X"]) }, 3, /FORMS, 1 taken out/],
+  ['taken out: the one of two that has a tab', { [CASES]: forms([...FORMS, 'ls;\tX']) }, { ...changed, [CASES]: forms() }, 3, /FORMS, 1 taken out/],
+  ['taken out: a blank behind the word that ends a document is gone', { [CASES]: forms([...FORMS, 'cat <<E\nE \nX']) }, { ...changed, [CASES]: forms([...FORMS, 'cat <<E\nE\nX']) }, 3, /FORMS, 1 taken out/],
+  ['taken out: the blank behind the last word is gone', { [CASES]: forms([...FORMS, 'X \\ ']) }, { ...changed, [CASES]: forms([...FORMS, 'X \\']) }, 3, /FORMS, 1 taken out/],
+  ['still there: a gap of two blanks is one of four now', { [CASES]: forms([...FORMS, 'more  X']) }, { ...changed, [CASES]: forms([...FORMS, 'more    X']) }, 0, /lack cases of main's: 0\./],
+  ['still there: two tabs are one now', { [CASES]: forms([...FORMS, 'cat <<-E\n\t\tE\nX']) }, { ...changed, [CASES]: forms([...FORMS, 'cat <<-E\n\tE\nX']) }, 0, /lack cases of main's: 0\./],
+  ['still there: a gap behind quotes', { [CASES]: forms([...FORMS, "say 'a b'  X"]) }, { ...changed, [CASES]: forms([...FORMS, "say 'a b' X"]) }, 0, /lack cases of main's: 0\./],
 ];
 const ask = (name, before, now, code, said) => test(name, async () => {
   const run = await compare({ before: { [TABLE]: table({ texts: 'cases' }), ...before }, now: { [READER]: before[READER] ?? reader(), ...now } });
@@ -70,9 +80,9 @@ const ask = (name, before, now, code, said) => test(name, async () => {
 });
 for (const [name, before, now, code, said] of ROWS) ask(name, before, now, code, said);
 
-// Each place above that leaves something out, with new inputs that meet its condition and must still be
+// Each place above that leaves something out or takes two things as the same, with new inputs that meet its condition and must still be
 // stopped, asked for or shown.
-const blindAt = (at, rest = '') => `const at = [${JSON.stringify(at)}].join(''); ${rest}module.exports = require(at);\n`; const BLIND = say('repo/tests/ask\\.cjs', 'require\\(at\\)');
+const blindAt = (at, rest = '') => `const at = [${JSON.stringify(at)}].join(''); ${rest}module.exports = require(at);\n`; const BLIND = say('repo/tests/ask\\.cjs', 'require\\(at\\)'); const taken = (from, to) => [{ [CASES]: forms([...FORMS, from]) }, { ...changed, [CASES]: forms([...FORMS, to]) }, 3, /FORMS, 1 taken out/];
 const BREAKS = [
   // Main's own checks are looked at only where a file given to main is changed here.
   ["apart: main's check starts the changed file as a program", { ...main, [READER]: `${PATH}require('node:child_process').spawnSync(process.execPath, [path.join(__dirname, '../tests/ask.cjs')]);\n${reader()}` }, { [READER]: `${PATH}require('node:child_process').spawnSync(process.execPath, [path.join(__dirname, '../tests/ask.cjs')]);\n${reader()}`, [ASK]: word('S ') }, 2, /main's own checks use repo\/tests\/ask\.cjs/],
@@ -94,6 +104,11 @@ const BREAKS = [
   ['named: a second one beside it is not', { ...behind, [TABLE]: asking({ asks: [ASK] }) }, { ...changed, [HELP]: blindAt('./more.cjs'), [MORE]: word() }, 2, say('repo/tests/support/help\\.cjs', 'require\\(at\\)')],
   ['named: what it loads is not named, and a failed load is passed over', { ...main, [TABLE]: asking({ asks: [ASK] }), [ASK]: "const at = ['./support/help.cjs'].join(''); let word = 'S'; try { word = require(at); } catch { /* none */ } module.exports = word;\n", [HELP]: word() }, { ...changed, [HELP]: word('S ') }, 3, differs(HELP)],
   ['declared: what it starts is not', { ...main, [SCOPE]: JSON.stringify({ dynamic_requires: [{ file: ASK, loads: [] }] }) }, { [ASK]: starts("[__dirname, 'support/help.cjs'].join('/')"), [HELP]: "process.stdout.write('S');\n" }, 2, say('repo/tests/ask\\.cjs', 'spawnSync')],
+  // Two cases that differ in the length of a gap are the same.
+  ['the same case: a blank behind an escape, which makes two words of one', ...taken('more a\\  b X', 'more a\\ b X')],
+  ["the same case: PowerShell's escape", ...taken('more a`  b X', 'more a` b X')],
+  ['the same case: a quote that is not closed', ...taken("more 'a  b X", "more 'a b X")],
+  ['the same case: a tab behind a blank is two blanks now', ...taken('cat <<-E\n \tE\nX', 'cat <<-E\n  E\nX')],
 ];
 for (const [name, before, now, code, said] of BREAKS) ask(name, before, now, code, said);
 

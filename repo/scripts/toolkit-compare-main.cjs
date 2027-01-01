@@ -214,8 +214,9 @@ class Comparison {
   }
 }
 const placeOf = (check, setting) => `${check}: ${setting}`;
-// A case still stands where only the length of a gap changed, and is new only by more than its blanks.
-const oneBlank = text => text.replace(/[ \t]+/g, ' ').trim(); const noBlank = text => text.replace(/\s+/g, '');
+// A case still stands where only the length of a gap changed: not where a tab became a blank, which may not end a document, nor in quotes or behind
+// an escape, where a blank more is another word, nor where a gap came or went. It is new only by more than its blanks.
+const oneBlank = text => text.replace(/'[^']*(?:'|$)|"(?:\\[^]|[^"\\])*(?:"|$)|[\\`][^]|([ \t])\1+/g, (all, blank) => blank ?? all); const noBlank = text => text.replace(/\s+/g, '');
 // What a reader asks its check: its data and its code.
 const questionOf = ({ open, ...data }) => JSON.stringify([data, String(open).replaceAll('\r', '')]);
 // The files of a path, a folder's all, and what one of them asks: line ends are the checkout's own. A file that is not there asks nothing.
