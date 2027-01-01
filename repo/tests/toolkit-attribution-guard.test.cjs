@@ -703,6 +703,23 @@ test('push check: every command form finds the folder, remote and branch it send
   assert.deepEqual(outgoingChanges('gh pr create --base=next', dir), [{ folder: dir, pullRequest: true, base: 'next', sources: [] }]);
 });
 
+// Each form with the branch and the base that GitHub's program takes of it: an option without a value may stand in front of others in one word, one
+// with a value takes the rest of its word or the next word whatever that says, and of two the last one counts.
+const TAKEN = {
+  '-dH topic': 'topic', '-dHtopic': 'topic', '-dH=topic': 'topic', '-dfH topic': 'topic', '-wdefH topic': 'topic', '-fdB next -H topic': 'topic next', '-B next -H topic': 'topic next', '-Bnext -Htopic': 'topic next', '-B=next -H=topic': 'topic next',
+  '--head topic --base next': 'topic next', '--head=topic --base=next': 'topic next', '-H a -H topic': 'topic', '-H a --head topic': 'topic', '-dH a -eH topic': 'topic', '-dB next': ' next', '-dt title -H topic': 'topic', '-dtH topic': '', '-dbH topic': '', '-fa me -dH topic': 'topic',
+  '-daH topic': '', '-dT x -H topic': 'topic', '-dlB -H topic': 'topic', '-tH topic -H other': 'other', '-dRo/r -H topic': 'topic', '-dFb.md -H topic': 'topic', '-H topic -- -H other': 'topic', '-d=true -H topic': 'topic', '--draft=false -H topic': 'topic', '-H topic --new-one -d': 'topic',
+  '-H topic --title -dHother': 'topic', '-H topic -t -dHother': 'topic', '-H topic --body -fHother': 'topic', '-H topic --title -Hother': 'topic', '-H topic --body --head=other': 'topic', '-H topic --title=-dHother': 'topic', '-H topic -t-dHother': 'topic', '-H topic -b "-dHother text"': 'topic',
+  '-B next -H topic -t -wBmain': 'topic next', '-B next -H topic -m -eB': 'topic next', '-H topic -l -dH': 'topic', '-H topic --title "-Bold move"': 'topic', '-H topic --title "-dBm note"': 'topic', '-H topic --title "-ffBuild"': 'topic', '-H topic --title "-wHat"': 'topic',
+  '-H topic --title "-feed Home"': 'topic', '-H topic --title "-dev Board"': 'topic', '-H topic --body "-deH"': 'topic', '-H topic -l wH': 'topic', '-H topic --title "- dH x"': 'topic', '-H topic --title -- -B next': 'topic next', '-H topic --title --dry-run': 'topic', '-H topic -b --dry-run -B next': 'topic next',
+  '-H topic --dry-run=false': 'topic', '-H topic --body x --body-file y': 'topic', '-H owner:topic -B next': 'topic next', '-H topic -B': 'topic',
+};
+test('the branch and the base of a new pull request are read as GitHub\'s program reads them', () => {
+  const dir = os.tmpdir(); const read = form => outgoingChanges(`gh pr create ${form}`, dir).map(({ base, sources }) => `${sources.join()} ${base}`.trimEnd());
+  assert.deepEqual(Object.fromEntries(Object.keys(TAKEN).map(form => [form, read(form)])), Object.fromEntries(Object.entries(TAKEN).map(([form, want]) => [form, [want]])));
+  for (const form of ['--dry-run', '-H topic --dry-run', '-dH topic --title x --dry-run']) assert.deepEqual(read(form), [], form);
+});
+
 test('fetch repository URLs are reads, while local refspec writes are retained', () => {
   const folder = os.tmpdir();
   for (const command of ['git fetch https://example.com/repo.git main', 'git fetch git@example.com:repo.git main',

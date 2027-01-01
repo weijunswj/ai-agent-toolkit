@@ -36,7 +36,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
-const { STORE_PUSH_MESSAGE, ShellCall, commandWord, githubSlug, mentions, plainGitLine, readGaveUp, runsProgram, shellCommands, shellOf, shellPath, spellingReadings } = require('./toolkit-shell-call.cjs');
+const { STORE_PUSH_MESSAGE, ShellCall, commandWord, flagValues, githubSlug, mentions, plainGitLine, readGaveUp, runsProgram, shellCommands, shellOf, shellPath, spellingReadings } = require('./toolkit-shell-call.cjs');
 const { readPushes } = require('./toolkit-push-reader.cjs');
 
 const MESSAGE = 'Remove the AI attribution trailers, session links and generated footers, then retry.';
@@ -406,26 +406,13 @@ function storePushRefusal(command, cwd, { registryOptions = {}, shell = null, re
   return refused ? STORE_PUSH_MESSAGE : '';
 }
 
-// The value of a gh option given as `--name value`, `--name=value`, `-X value` or `-Xvalue`.
-function ghOption(words, long, short) {
-  let value = '';
-  for (let index = 0; index < words.length; index += 1) {
-    // A short one may stand behind those of its neighbours that take no value (`-dH x`).
-    const word = words[index].replace(/^-[defw]+(?=[A-Za-z])/, '-');
-    if (word === long || word === short) value = words[++index] || '';
-    else if (word.startsWith(`${long}=`)) value = word.slice(long.length + 1);
-    else if (word.startsWith(short) && word.length > 2) value = word.slice(word[2] === '=' ? 3 : 2);
-  }
-  return value;
-}
-
 // A new pull request with its base branch (--base or -B) and the branch it proposes (--head or -H,
 // `owner:branch` read as `branch`), or null for a dry run. `detail` adds the repository it names
 // (--repo or -R).
 function pullRequestTarget(args, folder, detail = false) {
-  if (args.includes('--dry-run')) return null;
-  const head = ghOption(args, '--head', '-H').replace(/^[^:]*:/, '');
-  return { folder, pullRequest: true, base: ghOption(args, '--base', '-B'), sources: head ? [head] : [], ...(detail ? { repo: ghOption(args, '--repo', '-R') } : {}) };
+  const { flags } = flagValues(args, 'target'); if (flags.get('dry-run') === true) return null;
+  const [base, head, repo] = ['base', 'head', 'repo'].map((name) => flags.get(name) || ''); const source = head.replace(/^[^:]*:/, '');
+  return { folder, pullRequest: true, base, sources: source ? [source] : [], ...(detail ? { repo } : {}) };
 }
 
 // What a `git push` sends: { remote, sources } from its remote and the local side of each refspec,

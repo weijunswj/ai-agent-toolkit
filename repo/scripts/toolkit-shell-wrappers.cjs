@@ -110,12 +110,14 @@ function keepsMove([program = '', ...given]) {
 const KEEPS_MOVE = /(?<![\w-])trap[ \t](?![ \t]*(?:--[ \t]+)?(?:'[^']*'|"[^"]*"|[\w-]+)[ \t]+(?:EXIT|0)[ \t]*(?:[\n;&|)]|$))/;
 
 // The options of the gh commands that the checks judge, each with its short name, and the one reader of them. Of an option that `pr merge` is given
-// twice gh takes the last, and so does this reader; the other commands are refused there.
+// twice gh takes the last, and so does this reader; the other commands are refused there. `target` reads a new pull request just as gh does (`asGiven`): any
+// word is a value, the last one counts, and an option gh has not is passed over, since gh then sends nothing.
 const TABLES = {
   merge: { last: true, values: ['repo:R','author-email:A','body:b','body-file:F','match-head-commit','subject:t'], booleans: ['admin','auto','delete-branch:d','disable-auto','merge:m','rebase:r','squash:s'] },
   create: { values: ['repo:R','assignee:a','base:B','body:b','body-file:F','head:H','label:l','milestone:m','project:p','recover','reviewer:r','template:T','title:t'], booleans: ['draft:d','dry-run','editor:e','fill:f','fill-first','fill-verbose','no-maintainer-edit','web:w'] },
   edit: { values: ['repo:R','add-assignee','add-label','add-project','add-reviewer','base:B','body:b','body-file:F','milestone:m','remove-assignee','remove-label','remove-project','remove-reviewer','title:t'], booleans: ['remove-milestone'] },
   close: { values: ['repo:R','comment:c','reason:r','duplicate-of'], booleans: [] },
+  get target() { return { ...TABLES.create, last: true, asGiven: true }; },
   api: { values: ['cache','field:F','header:H','hostname','input','jq:q','method:X','preview:p','raw-field:f','template:t'], booleans: ['include:i','paginate','silent','slurp','verbose'] },
 };
 const REPEAT = new Set(['assignee','label','project','reviewer','add-assignee','add-label','add-project','add-reviewer','remove-assignee','remove-label','remove-project','remove-reviewer','header','field','raw-field','preview']);
@@ -126,26 +128,25 @@ function flagValues(words, kind, expanding = []) {
     if (short) aliases.set(`-${short}`, { key: long, takesValue });
   }
   const flags = new Map(); const positional = []; const expansions = new Map(); const given = [];
-  for (let i = 0; i < words.length; i++) {
-    const word = words[i];
+  // Short options that take no value may share a word with the one behind them: `at` is the letter that is read, and `next` the one after it.
+  for (let i = 0, at = 1, next = 1; i < words.length; i += next > 1 ? 0 : 1, at = next, next = 1) {
+    const word = words[i]; const long = word.startsWith('--');
     if (word === '--') { positional.push(...words.slice(i + 1)); break; }
     if (!word.startsWith('-')) { positional.push(word); continue; }
-    const equal = word.indexOf('=');
-    const key = word.startsWith('--') ? equal > 0 ? word.slice(0, equal) : word : word.slice(0,2);
+    const equal = long || (at === 1 && !table.asGiven) ? word.indexOf('=') : word[at + 1] === '=' ? at + 1 : -1;
+    const key = long ? equal > 0 ? word.slice(0, equal) : word : `-${word[at] || ''}`;
     const spec = aliases.get(key);
+    if (!spec && table.asGiven) continue;
     if (!spec) throw new Error(`Unknown flag ${/^--?[a-zA-Z][a-zA-Z-]*$/.test(key) ? key : '(unreadable name)'} on a guarded GitHub write. Use the documented subcommand flags.`);
     let value = true;
     let expands = expanding[i] || false;
     if (spec.takesValue) {
-      value = word.startsWith('--') ? equal > 0 ? word.slice(equal + 1) : words[++i] : word.length > 2 ? word.slice(word[2] === '=' ? 3 : 2) : words[++i];
+      value = long ? equal > 0 ? word.slice(equal + 1) : words[++i] : word.length > at + 1 ? word.slice(word[at + 1] === '=' ? at + 2 : at + 1) : words[++i];
       expands ||= expanding[i] || false;
-      if (value === undefined || /^--?[a-zA-Z][\w-]*$/.test(value)) throw new Error(`Missing value for ${spec.key}.`);
-    } else if (equal > 0) throw new Error('Boolean flags cannot carry values.');
-    else if (!word.startsWith('--') && word.length > 2) {
-      // Re-read clustered short options; a value-taking final option keeps its tail.
-      words = [...words.slice(0, i + 1), '-' + word.slice(2), ...words.slice(i + 1)];
-      expanding = [...expanding.slice(0, i + 1), expands, ...expanding.slice(i + 1)];
-    }
+      if (!table.asGiven && (value === undefined || /^--?[a-zA-Z][\w-]*$/.test(value))) throw new Error(`Missing value for ${spec.key}.`);
+    } else if (equal > 0 && !table.asGiven) throw new Error('Boolean flags cannot carry values.');
+    else if (equal > 0) value = word.slice(equal + 1);
+    else if (!long && word.length > at + 1) next = at + 1;
     given.push({ key: spec.key, value, expands });
     if (flags.has(spec.key) && !REPEAT.has(spec.key) && !table.last) throw new Error(`Repeated ${spec.key} option is ambiguous.`);
     // Repeated options add to one list in place: copying it for each one made a long run of them slow to read.
@@ -153,7 +154,7 @@ function flagValues(words, kind, expanding = []) {
     if (!flags.has(spec.key)) { flags.set(spec.key, []); expansions.set(spec.key, []); }
     flags.get(spec.key).push(value); expansions.get(spec.key).push(expands);
   }
-  if (flags.has('body') && flags.has('body-file')) throw new Error('Conflicting body sources.');
+  if (flags.has('body') && flags.has('body-file') && !table.asGiven) throw new Error('Conflicting body sources.');
   return { flags, positional, expansions, given };
 }
 module.exports = Object.freeze({ flagValues, ENV_SPLITS, MORE_WRAPPERS, RUNNERS, SPELLING_MARKS, KEEPS_MOVE, keepsMove, programName, shortens, unwrap, valueFollows, withoutSpellingMarks });
