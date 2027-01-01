@@ -567,7 +567,7 @@ class TakeoverRun {
         if (!newest || ms(entry.at) > ms(newest.at)) newest = entry;
       } else if (at && (!floor || ms(at) > ms(floor))) floor = at;
       const states = rows.filter(entry => own(entry) && STATE_COMMIT.test(firstLine(entry.commit?.message)));
-      // Only the holder writes state documents, so the last one's account is the last holder's, and so is each since its record: facts() tells them by the time.
+      // Only the holder writes state documents, so the last one's account is the last holder's, and so is the newest one named since its record: facts() tells that by the time.
       if (holder === undefined && states.length) holder = states[0].author?.login || null;
       accounts.push(...states.map(entry => ({ login: entry.author?.login, at: entry.commit.committer?.date })));
     }
@@ -744,14 +744,14 @@ class TakeoverRun {
     Object.assign(facts, { oldName: held.name, oldUnread: held.unread || null });
     facts.stop = this.readStop(facts);
     const [commits] = facts.stop.sources;
-    // Every account that wrote since the record counts; one without a time on both sides, or of the same second, counts as since.
-    const since = (commits.accounts || []).filter(({ at }) => !(ms(at) < ms(held.at))).map(entry => entry.login);
-    const other = [held.author, commits.holder, ...since].find(account => account && !same(account, login));
+    // The newest account that wrote since the record counts; without a time on both sides, or in the same second, it holds and names nobody.
+    const since = (commits.accounts || []).find(({ login: name, at }) => name && !(ms(at) < ms(held.at)));
+    const other = [held.author, commits.holder || since?.login].find(account => account && !same(account, login));
     if (other) {
       hold('ACCOUNT_MISMATCH', `The controller that holds #${this.parent} writes as ${other}, and this command runs as ${login}. Its comments and merges are read only for the account it runs as, so nothing would show that controller stopped. Sign in as ${other}.${held.at || commits.holder ? '' : ` But ${held.why}, so ${other} may be of the controller before it${held.failed ? ': run the same command again first' : ''}.`}`);
       return facts;
     }
-    if (!held.author && !commits.holder) Object.assign(facts.stop, { login, failed: held.failed || !commits.read, nameless: `${held.why}, and ${commits.read ? 'the state commits read do not name it' : `the state commits were not read (${commits.reason})`}` });
+    if (!held.author && !commits.holder && !(ms(since?.at) > ms(held.at))) Object.assign(facts.stop, { login, failed: held.failed || !commits.read, nameless: `${held.why}, and ${commits.read ? 'the state commits read do not name it' : `the state commits were not read (${commits.reason})`}` });
     const refused = this.stopHold(facts.stop, this.clock());
     holds.push(...(refused ? [refused] : []), ...this.laneHold(facts.settings));
     return facts;

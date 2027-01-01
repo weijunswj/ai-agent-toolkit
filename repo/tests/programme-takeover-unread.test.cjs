@@ -629,10 +629,10 @@ const sinceRecord = (after, options) => ['store', 'branch'].map(backend => {
 const HELD = /^ACCOUNT_MISMATCH: [^\n]* writes as third-account, [^\n]*\nACCOUNT_MISMATCH: [^\n]* writes as third-account, [^\n]*$/;
 const EARLIER = { before: THIRD, claim: null };
 BREAKS.push(
-  ['every account that wrote since the record counts', 'another one, the newest names none', HELD, () => sinceRecord([THIRD, null])],
-  ['every account that wrote since the record counts', 'another one, this one after it, the newest names none', HELD, () => sinceRecord([THIRD, 'owner', null])],
-  ['every account that wrote since the record counts', 'another one twice, the two newest name none', HELD, () => sinceRecord([THIRD, THIRD, null, null])],
-  ['every account that wrote since the record counts', 'another one alone is named, the record refused', HELD, () => sinceRecord([THIRD, null], { before: null, claim: null, record: BAD.refused })],
+  ['the newest account that wrote since the record counts', 'plain', HELD, () => sinceRecord([THIRD, null])],
+  ['the newest account that wrote since the record counts', 'a second account beside it', HELD, () => sinceRecord(['owner', THIRD, null])],
+  ['the newest account that wrote since the record counts', 'a second commit', HELD, () => sinceRecord([THIRD, THIRD, null, null])],
+  ['the newest account that wrote since the record counts', 'the record\'s read failed', HELD, () => sinceRecord([THIRD, null], { before: null, claim: null, record: BAD.refused })],
   ['an older commit counts for the controller before', 'the record refused, so nothing says which is older', HELD, () => sinceRecord([], { ...EARLIER, record: BAD.refused })],
   ['an older commit counts for the controller before', 'the record names no time', HELD, () => sinceRecord([], { ...EARLIER, record: answer => ({ ...answer, json: { ...answer.json, created_at: null } }) })],
   ['an older commit counts for the controller before', 'the commit names no time', HELD, () => sinceRecord([null], { ...EARLIER, change: dated(null) })],
@@ -642,8 +642,33 @@ for (const [place, input, right, run] of BREAKS) test(`break list: ${place}: ${i
 
 test('an account that only commits older than the last holder\'s record name is of the controller before it, and holds nothing', () => {
   for (const after of [[], [null, null], ['owner']]) assert.equal(sinceRecord(after, EARLIER), 'claimed\nclaimed', JSON.stringify(after));
-  // The record is the last holder's own word: what was written since by another account holds the one it names, and that other one too.
+  // The newest account named since the record is the last holder's, also where the record itself names none.
+  assert.equal(sinceRecord([THIRD, 'owner', null]), 'claimed\nclaimed');
+  const nobody = answer => ({ ...answer, json: { ...answer.json, user: null } });
+  assert.equal(sinceRecord(['owner', null], { ...EARLIER, record: nobody }), 'claimed\nclaimed');
+  assert.match(sinceRecord([null], { before: 'owner', claim: null, record: nobody }), /^ACCOUNT_UNREAD: [^\n]*\nACCOUNT_UNREAD: /, 'one before the record names nobody');
   assert.match(sinceRecord(['owner', THIRD]), HELD);
+});
+
+// What a rule that counts every account since would hold for good: the newest commit names this one, only an older one another.
+test('the account the newest state commit names may take over, also where the last holder\'s record was not read, is gone or was never left', () => {
+  const shapes = { ...BAD, gone: GONE, 'refused with 403': () => ({ status: 403, json: { message: 'x' } }), 'a list': json([]), 'a web page': json('<html>') };
+  for (const backend of ['store', 'branch']) for (const words of [[], STOPPED, MAY]) {
+    for (const [shape, record] of Object.entries(shapes)) {
+      assert.equal(said(wrote(backend, [], { before: THIRD, record }).takeover(words, { session: NEW })), 'claimed', `${backend}, ${shape}, ${words.length} words`);
+    }
+    // None was ever left: the last holder holds the parent from before the takeover records.
+    const fx = fixture({ backend });
+    fx.wait(61);
+    let first = true;
+    fx.github.intercept(call => {
+      if (call.method !== 'GET' || !/\/commits\?/.test(call.path)) return undefined;
+      const answer = fx.github.route(call.method, call.path, call.body);
+      first = true;
+      return { ...answer, json: answer.json.map(row => { const login = first ? 'owner' : THIRD; first = first && !/^programme[ -]state: /.test(row.commit.message); return { ...row, author: { login } }; }) };
+    });
+    assert.equal(said(fx.takeover(words, { session: NEW })), 'claimed', `${backend}, none was ever left, ${words.length} words`);
+  }
 });
 
 test('where no time shows that an account is of the controller before, the hold says so and what to do', () => {
