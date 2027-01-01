@@ -53,7 +53,7 @@
 //   takeover --session <new name> --surface <text> --next <text> [--owner-stop <the owner's words> [--owner-account <their words>]] [--live-lanes <1-9> --lanes-said <their words>] [--session-copy <folder>] [--apply]
 //                                                      without --apply, a dry run anyone may make: the facts and the
 //                                                      record it would post; with it, that and the claim, both read back. Only this moves a parent's epoch
-//   takeover-steps [--done <ids> | --skip <ids>] [--reason <text>]
+//   takeover-steps [--done <ids> | --skip <id>] [--reason <text>, one step a call]
 //                                                      the claim's steps, before any new plan or build: anyone may list them, the holder marks
 //   claim --issue <n> --lane [--takeover]
 //                                         a start by this chat is recorded with its assignment (programme-gate-starts.cjs);
@@ -1767,7 +1767,7 @@ const commands = {
   // The takeover's steps after its claim (programme-takeover-steps.cjs): listed by anyone, marked by the parent's holder.
   'takeover-steps'(args, context, deps = {}) {
     return new takeoverSteps.TakeoverStepsCommand({ context, now: nowText(deps), holder: doc => requireParentHolder(context, doc), commands: takeoverSteps.commandsOf(context), tell: doc => cacheTakeover(context, doc, deps),
-      tidied: () => attentionCache.readMemoryTidy(context.repository, deps),
+      tidied: () => attentionCache.readMemoryTidy(context.repository, deps), owed: doc => childDocsOf(context, doc).owed,
       written: (result, writer) => writeResult('parent', context.binding.parent_issue, result, writer) }).run(args, readParent(context));
   },
 

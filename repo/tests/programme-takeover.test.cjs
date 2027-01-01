@@ -56,7 +56,7 @@ test('P8 after the appointment the new controller writes its first child and run
     assert.equal(took.error, null, took.error?.message);
     const early = fx.run(['assign', '--issue', '423', '--role', 'G1', '--assignment', 'g1-a1', '--controller', '--session', NEW]);
     assert.equal(early.error?.code, 'TAKEOVER_OPEN', 'the first build waits for the steps of the first appointment too');
-    const settled = fx.run(['takeover-steps', '--done', 'gates,orientation,findings,sweep,shards,memory,table,scheduled,land', '--reason', 'a new programme', '--controller', '--session', NEW]);
+    const settled = fx.run(['takeover-steps', '--done', 'gates,orientation,findings,sweep,shards,memory,table,scheduled,land', '--controller', '--session', NEW]);
     assert.equal(settled.error, null, settled.error?.message);
     const assigned = fx.run(['assign', '--issue', '423', '--role', 'G1', '--assignment', 'g1-a1', '--controller', '--session', NEW]);
     assert.equal(assigned.error, null, assigned.error?.message);

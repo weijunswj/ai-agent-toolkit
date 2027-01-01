@@ -49,9 +49,9 @@ test('red-first: a claim keeps an open list, says it is not done, and names each
   assert.deepEqual(fx.claim.steps.open, steps.IDS);
   assert.equal(fx.claim.steps.lines.length, 10);
   for (const line of fx.claim.steps.lines) assert.match(line, /^\d+\. .* \([a-z]+\): .*\. See (?:`node "[^"]+"|the takeover playbook's step 9g)/, line);
-  assert.match(fx.claim.next_action, /takeover-steps --done gates,orientation,findings,sweep,shards,memory,table,scheduled,land .*takeover-steps --skip <ids> --reason "<why>"/);
+  assert.match(fx.claim.next_action, /takeover-steps --done gates,orientation,findings,sweep,shards,memory,table,scheduled,land .*takeover-steps --skip <id> --reason "<why>"/);
   // Only what this run read as empty is offered ready made: no gate chats here, no ready merges; never the numbers.
-  assert.match(fx.claim.steps.ready_made, /takeover-steps --done gates,land --reason "the takeover read it as empty"/);
+  assert.match(fx.claim.steps.ready_made, /takeover-steps --done gates,land (?!--reason)/);
 });
 
 // Each start on #501 while all ten steps are open.
@@ -138,7 +138,8 @@ test('steps are marked in any order; the last mark reports each one, and the num
   assert.equal(listed.error, null, listed.error?.message);
   wroteNothing(fx, listed, 'the list');
   assert.match(listed.result, /^Takeover of #421 at epoch 2: claimed, not done yet, 10 of 10 steps open\.\n1\. Queue numbers \(numbers\): open\. .*Now: every open task has its own; `node .* settles it\n2\. /s);
-  const first = fx.marks(['--done', 'land,gates', '--reason', 'read as empty']);
+  assert.equal(fx.marks(['--done', 'gates']).error, null);
+  const first = fx.marks(['--done', 'land', '--reason', 'read as empty']);
   assert.match(first.result, /claimed, not done yet, 7 of 10 steps open\./);
   assert.deepEqual(steps.openSteps(fx.parentDoc()), ['orientation', 'findings', 'sweep', 'shards', 'memory', 'table', 'scheduled']);
   assert.deepEqual(live(fx).steps.land, { state: 'done', note: 'read as empty', at: live(fx).steps.land.at });
@@ -148,11 +149,13 @@ test('steps are marked in any order; the last mark reports each one, and the num
   const last = fx.marks(['--done', 'orientation,findings,sweep,shards,table,scheduled']);
   assert.match(last.result, /^Takeover done: the steps of #421 at epoch 2 are settled \(8 done, 2 skipped\)\. New plans and builds may start \(in a Projects chat, once its extras are done too\)\.\n1\. Queue numbers: done \(every open task has its own \(\d+\)\)\n/);
   assert.match(last.result, /\n7\. Memory tidy: skipped \(the owner tidied it today\)\n.*\n10\. Ready merges: skipped \(nothing is ready\)\n$/s);
-  // Over: a further mark says so and writes nothing.
-  const over = fx.marks(['--skip', 'land', '--reason', 'again']);
-  assert.equal(over.error, null);
-  wroteNothing(fx, over, 'a mark after the end');
-  assert.match(over.result, /Nothing was marked \(land\)\./);
+  // Over: a further mark that says nothing new says so and writes nothing.
+  for (const argv of [['--skip', 'land', '--reason', 'nothing is ready'], ['--done', 'gates,sweep']]) {
+    const over = fx.marks(argv);
+    assert.equal(over.error, null);
+    wroteNothing(fx, over, 'a mark after the end');
+    assert.match(over.result, new RegExp(`\\nNothing was marked \\(${argv[1].replace(',', ', ')}\\): it stands as it was, with the reason it had; a new reason goes with --reason, one step a call\\.`));
+  }
 });
 
 test('the queue numbers stay open while the task list is not read or a task has none, and settle once it is right', () => {
@@ -276,7 +279,7 @@ test('one holder order marks the steps and then assigns; an order that assigns f
     fs.writeFileSync(file, JSON.stringify({ schema: 'toolkit.programme-holder-order.v1', order_id: `steps-order-${orders}`, parent_issue: 421, holder_session: NEW, epoch: 2, expires_at: new Date(fx.github.clock + 60 * MINUTE).toISOString(), record: 'steps test', ops }));
     return fx.run(['run-order', '--order', file, '--session', NEW, '--json', ...extra], { orderClock: () => fx.github.clock });
   };
-  const mark = { command: 'takeover-steps', done: HAND, reason: 'all read' };
+  const mark = { command: 'takeover-steps', done: HAND };
   const assign = { command: 'assign', issue: 501, role: 'G1', assignment: 'g1-new' };
   for (const extra of [['--dry-run'], []]) {
     const fx = taken();
@@ -311,4 +314,100 @@ test('the same steps hold and settle on the public state branch', () => {
   assert.equal(assign().error?.code, 'TAKEOVER_OPEN');
   assert.match(fx.run(['takeover-steps', '--done', HAND, ...AS(NEW)]).result, /^Takeover done: /);
   assert.equal(assign().error, null);
+});
+
+// ---- what the findings step says, and whose reason is whose (#1546 row 293) ----------------------
+
+// One open finding, `hours` old, or acknowledged until `due` hours from now.
+const finding = (fx, code, issue, { hours = 30, answered = null, number = issue } = {}) => {
+  const at = new Date(fx.github.clock - hours * 60 * MINUTE).toISOString();
+  return { id: state.findingId('reconcile', code, number, null), source: 'reconcile', code, issue, head: null, state: answered === null ? 'new' : 'acknowledged', first_seen: at, changed_at: at, ...(answered === null ? {} : { due: new Date(fx.github.clock + answered * 60 * MINUTE).toISOString() }) };
+};
+const found = (fx, ...list) => { const made = list.map(([code, issue, how]) => finding(fx, code, issue, how)); fx.parentIs(doc => ({ ...doc, attention: made })); return made; };
+
+test('red-first: the findings step is not done while findings are due; the refusal and the list name each, and nothing is marked', () => {
+  const fx = taken();
+  const [one, two] = found(fx, ['CHECKS_RED', 501], ['HANDOVER_STALE', 502, { hours: 5 }], ['CHILD_ADDED', 502, { hours: 1 }]);
+  const listed = fx.marks([], null);
+  assert.ok(listed.result.includes(`Now: 2 due: CHECKS_RED on #501 (${one.id}), HANDOVER_STALE on #502 (${two.id}). See `), listed.result);
+  for (const ids of ['findings', 'gates,findings,land', HAND]) {
+    const run = fx.marks(['--done', ids]);
+    assert.equal(run.error?.code, 'STEP_NOT_DONE', ids);
+    assert.ok(run.error.message.startsWith(`The findings step is not done, and nothing was marked: 2 due: CHECKS_RED on #501 (${one.id}), HANDOVER_STALE on #502 (${two.id}). `), run.error.message);
+    assert.match(run.error.message, /attention --refresh.*takeover-steps --skip findings --reason "<which one waits, and for what>"/);
+    wroteNothing(fx, run, ids);
+  }
+  assert.deepEqual(live(fx).steps, {});
+  // Each answered (one acknowledged, one gone), the step is done; an acknowledgement past its time is due again.
+  found(fx, ['CHECKS_RED', 501, { hours: 1, answered: 3 }], ['CHILD_ADDED', 502, { hours: 1 }]);
+  assert.match(fx.marks([], null).result, /\(findings\): open\. .*Now: none is due\. See /);
+  assert.equal(fx.marks(['--done', 'findings']).error, null);
+  assert.equal(live(fx).steps.findings.state, 'done');
+  const late = taken();
+  found(late, ['CHECKS_RED', 501, { hours: 5, answered: -1 }]);
+  assert.equal(late.marks(['--done', 'findings']).error?.code, 'STEP_NOT_DONE');
+  // One whose answer waits: the step is skipped with that as its reason, never done.
+  assert.equal(late.marks(['--skip', 'findings', '--reason', 'CHECKS_RED waits for the new build of #501']).error, null);
+  assert.deepEqual([live(late).steps.findings.state, live(late).steps.findings.note], ['skipped', 'CHECKS_RED waits for the new build of #501']);
+});
+
+test('a finding whose answer starts new work holds no step: it is named in it, as new work waits for the last mark', () => {
+  const fx = taken();
+  const [idle] = found(fx, ['TASK_IDLE', 501]);
+  const left = `left for after the last mark: TASK_IDLE on #501 (${idle.id})`;
+  assert.ok(fx.marks([], null).result.includes(`Now: none is due; ${left}. See `));
+  assert.equal(fx.marks(['--done', 'findings', '--reason', 'all read']).error, null);
+  assert.equal(live(fx).steps.findings.note, `all read; ${left}`);
+  const bare = taken();
+  assert.equal(bare.marks(['--done', 'findings']).error, null);
+  assert.equal(live(bare).steps.findings.note, 'no pass has written a findings list yet');
+});
+
+test('a close that waits for a test is not due, as the turn-end check has it; one that does not is; one whose tests were not read is named', () => {
+  for (const [uat, code, note] of [['UAT: OWNER_TEST_NEEDED (open the page and press Save)', null, ''], ['UAT: NOT_REQUIRED (internal; a test covers it)', 'STEP_NOT_DONE'], ['UAT: NOT_REQUIRED (not read)', null, 'not known to be due, as its tests were not read: READY_TO_CLOSE on #501 (ID)']]) {
+    const fx = taken({ 501: doc => ({ ...doc, lifecycle: 'ACTIVE', pr: { ...doc.pr, number: 22, state: 'MERGED' } }), 502: doc => doc }, at => {
+      at.github.addIssue(501, { body: 'Task' });
+      at.github.addPr(22, { head: HEAD, state: 'MERGED', merged: true, body: `Refs #501\n${uat}` });
+    });
+    fx.github.issuePrLinks.set(501, { timeline: [22] });
+    if (note) fx.github.intercept(call => (/\/pulls\/22$/.test(call.path) || call.path === 'graphql' ? { status: 502, json: {} } : undefined));
+    const [close] = found(fx, ['READY_TO_CLOSE', 501]);
+    const due = fx.marks([], null).result;
+    const shown = /READY_TO_CLOSE/.test(fx.run(['attention']).result);
+    assert.equal(/Now: 1 due: READY_TO_CLOSE/.test(due), shown, 'as the attention list shows it');
+    assert.equal(shown, Boolean(code), 'the case is the one meant');
+    assert.equal(fx.marks(['--done', 'findings']).error?.code ?? null, code);
+    assert.equal(live(fx).steps.findings?.note, note?.replace('ID', close.id));
+  }
+});
+
+test('red-first: a reason goes with one step alone, and can be put right after the last mark without opening anything again', () => {
+  const fx = taken();
+  for (const argv of [['--done', 'gates,land', '--reason', 'no gate chats'], ['--skip', 'memory,scheduled', '--reason', 'not here']]) {
+    const run = fx.marks(argv);
+    assert.equal(run.error?.code, 'USAGE', argv.join(' '));
+    assert.match(run.error.message, /^--reason belongs to the one step it is given for, and this names 2 \(\w+, \w+\): mark each that has a reason in a call of its own/);
+    wroteNothing(fx, run, argv.join(' '));
+  }
+  assert.equal(fx.marks(['--done', 'gates', '--reason', 'no gate chats']).error, null);
+  // A later mark of all of them leaves that reason where it was given.
+  assert.match(fx.marks(['--done', HAND]).result, /^Takeover done: /);
+  assert.deepEqual([live(fx).steps.gates.note, live(fx).steps.land.note], ['no gate chats', '']);
+  // A finding due since, and a task with no number: neither opens a finished takeover again.
+  found(fx, ['CHECKS_RED', 501]);
+  fx.github.addIssue(599, { parent: 421 });
+  for (const [argv, id, kept] of [[['--done', 'land', '--reason', 'no ready merges'], 'land', { state: 'done', note: 'no ready merges' }], [['--done', 'findings', '--reason', 'all answered'], 'findings', { state: 'done', note: 'all answered' }],
+    [['--skip', 'sweep', '--reason', 'it never ran'], 'sweep', { state: 'skipped', note: 'it never ran' }]]) {
+    const run = fx.marks(argv);
+    assert.equal(run.error, null, run.error?.message);
+    assert.match(run.result, new RegExp(`^Takeover done: [^]*: ${kept.state} \\(${kept.note}\\)`));
+    assert.doesNotMatch(run.result, /Nothing was marked/);
+    const { state: as, note } = live(fx).steps[id];
+    assert.deepEqual({ state: as, note }, kept);
+    assert.deepEqual(steps.openSteps(fx.parentDoc()), []);
+  }
+  assert.equal(live(fx).steps.gates.note, 'no gate chats', 'the others keep theirs');
+  // A step skipped then, and marked done now, rests on what it says now.
+  assert.equal(fx.marks(['--skip', 'findings', '--reason', 'one waits']).error, null);
+  assert.equal(fx.marks(['--done', 'findings']).error?.code, 'STEP_NOT_DONE');
 });

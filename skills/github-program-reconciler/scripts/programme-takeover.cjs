@@ -1085,7 +1085,7 @@ class TakeoverRun {
     result.owed = takeoverWork.owedLines(result.work, { controller: this.writer.session, commands, seen: readersReady(this.binding), table: result.table?.controller || [] });
     result.steps = { ...takeoverSteps.takeoverOf(doc), lines: takeoverSteps.openLines(doc, commands) };
     const empty = this.emptySteps(result, doc).filter(id => result.steps.open.includes(id));
-    result.steps.ready_made = empty.length ? commands.write(`takeover-steps --done ${empty.join(',')} --reason "the takeover read it as empty"`) : null;
+    result.steps.ready_made = empty.length ? commands.write(`takeover-steps --done ${empty.join(',')}`) : null;
   }
 
   // The steps this run has just read as empty, in order: never one it could not read, and never one the controller reads
