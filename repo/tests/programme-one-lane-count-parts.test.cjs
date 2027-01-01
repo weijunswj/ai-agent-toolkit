@@ -29,3 +29,10 @@ test('row 478: a finished pull request stays its maker\'s in the queue, whoever 
     assert.deepEqual(lands(at(3, finished(A, 140), ...acts)), prs, `twin: ${what}, and nobody else tracks it`);
   }
 });
+
+test('row 479: waiting starts are counted by what they start, not by their titles', t => {
+  const free = (...starts) => told(turnEnd(t, at(4), ...starts).lanes())[0];
+  assert.equal(free(waits(E), waits(E, 'G0', `g0-${E}-x`, 'another title')), 3, 'one assignment under two titles is one start');
+  assert.equal(free(waits(E), waits(E, 'G0', `g0-${E}-y`, 'another title')), 2, 'two assignments of one task are two');
+  assert.equal(free(waits(E), waits(E, 'G0', `g0-${E}-x`, 'another title'), waits(D)), 2, 'and another start beside it');
+});
