@@ -46,13 +46,15 @@ function closedIssueRows(rows, readIssue) {
   return problems;
 }
 
-// Reads an issue of `repository` through gh (GH_TOKEN in CI): { state, pullRequest }, or throws.
+// Reads an issue or a pull request of `repository` through gh (GH_TOKEN in CI): { state, pullRequest, body }, or throws.
 function githubIssue(number, repository) {
   const { GitHubTransport } = require('../../skills/github-program-reconciler/scripts/programme-state.cjs');
   const { resolveExecutable } = require('../../skills/github-program-reconciler/scripts/resolve-executable.cjs');
   const response = new GitHubTransport({ ghPath: resolveExecutable('gh', { cwd: ROOT }), timeoutMs: 30000 }).request('GET', `repos/${repository}/issues/${number}`);
   if (response.status !== 200) throw new Error(`GitHub answered ${response.status}`);
-  return { state: response.json?.state, pullRequest: Boolean(response.json?.pull_request) };
+  return { state: response.json?.state, pullRequest: Boolean(response.json?.pull_request), body: response.json?.body || '' };
 }
+// The description of a pull request of the repository that CI runs for.
+const pullBody = number => githubIssue(number, process.env.GITHUB_REPOSITORY).body;
 
-module.exports = Object.freeze({ KNOWN_BAD_DAYS, agedKnownBad, closedIssueRows, githubIssue, knownBadHosts });
+module.exports = Object.freeze({ KNOWN_BAD_DAYS, agedKnownBad, closedIssueRows, githubIssue, knownBadHosts, pullBody });

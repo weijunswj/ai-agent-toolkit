@@ -12,7 +12,8 @@
 // The failure this prevents: five of 51 builds that failed review in December 2026 changed what a hook answers with no
 // row that fails on the parent, one of them pointing at 52 old rows that pass there too.
 // Which files a hook reaches comes from the hook graph at both ends, so a deleted file counts and one the scope file
-// leaves out does; the scripts Codex starts on Windows come from setup's own hooks for it. A merge train is asked for neither: each member answered in its own pull request.
+// leaves out does; the scripts Codex starts on Windows come from setup's own hooks for it. A merge train owes neither: each member was asked in its own pull request, and the
+// train names the ones that did not answer there.
 
 const fs = require('node:fs');
 const path = require('node:path');
@@ -130,7 +131,7 @@ function patchFiles(shown) {
 
 class PackChanges {
   #root; #pack;
-  // `pack` gives the runner's own readers: loadCorpus, corpusAt, registryAt, HOSTS, hostHooks and pluginAt.
+  // `pack` gives the runner's own readers: readPull (a description by its number), loadCorpus, corpusAt, registryAt, HOSTS, hostHooks and pluginAt.
   constructor(root, pack) { this.#root = root; this.#pack = pack; }
 
   #git(...args) {
@@ -174,6 +175,28 @@ class PackChanges {
     return !own;
   }
 
+  // The members of a train: what each one's own commits change, and the descriptions that answer for it, its own and those of the members it
+  // carried. `unread` says which of these could not be read.
+  members(body, base) {
+    const { mergeTrainRows } = require('../../skills/github-program-reconciler/scripts/issue-closure.cjs'); const rows = mergeTrainRows(body);
+    const said = new Map(rows.map(({ pr }) => { try { return [pr, { body: this.#pack.readPull(pr) }]; } catch (error) { return [pr, { unread: `the description of #${pr} could not be read: ${error.message}` }]; } }));
+    return rows.map(({ pr, head }) => {
+      const from = this.#git('merge-base', base, head).trim(); const own = rows.filter(row => row.pr === pr || row.by === pr).map(row => said.get(row.pr));
+      return { pr, head, from, changed: this.#changed(from, head), bodies: own.filter(({ unread }) => !unread).map(one => one.body), unread: own.flatMap(({ unread }) => unread || []).join('; ') };
+    });
+  }
+
+  // Names the members that `look` finds to owe something (`owes`). Only told: a train is never red for what a member was asked, and never said
+  // to be answered for where that could not be seen.
+  async #tell(out, what, look) {
+    const warn = text => out.write(`::warning title=A member of this train did not answer::${text}\n`);
+    try {
+      const open = (await look()).filter(({ owes }) => owes.length); if (!open.length) out.write(`A merge train: each member answered ${what}.\n`);
+      for (const { pr, owes, unread } of open) warn(`#${pr} owes an answer ${what}: ${owes.join(', ')}${unread ? ` (${unread})` : ''}`);
+    } catch (error) { warn(`whether each answered ${what} could not be seen: ${error.message}`); }
+    return 0;
+  }
+
   // What this branch holds beside the heads that boarded (`boards`) and what the train tool makes, in words, or ''. Judged by what
   // each other commit changes, since its words prove nothing: a merge changes only files the train rebuilds, and any other
   // commit nothing, only what a release writes (the version bump and its revert) or what git's own revert of a boarding
@@ -206,7 +229,7 @@ class PackChanges {
     } catch (error) { return `${at} could not be read (${error.message})`; }
   }
 
-  #changed(base, ...more) { return this.#git('diff', '--no-renames', '--name-only', '-z', ...more, base, 'HEAD').split('\0').filter(Boolean); }
+  #changed(base, head = 'HEAD', ...more) { return this.#git('diff', '--no-renames', '--name-only', '-z', ...more, base, head).split('\0').filter(Boolean); }
 
   // The rows that pass on some host here and on none at the base, which lacks them or has them as known-bad only: one
   // that fails on the base shows a fix.
@@ -218,11 +241,11 @@ class PackChanges {
 
   // Whether the notes this change adds, in a fragment as the fold reads one or folded into the changelog, say it fixes
   // something.
-  #saysFixed(base, changed) {
+  #saysFixed(base, changed, head = 'HEAD') {
     const { CHANGELOG_REL_PATH, changelogAt, isFragment, parseFragment } = require('./toolkit-version-at-merge.cjs');
-    if (this.#changed(base, '--diff-filter=d').some(rel => isFragment(rel) && FIXED.test(parseFragment(this.#git('show', `HEAD:${rel}`)).body))) return true;
+    if (this.#changed(base, head, '--diff-filter=d').some(rel => isFragment(rel) && FIXED.test(parseFragment(this.#git('show', `${head}:${rel}`)).body))) return true;
     const before = new Set(sectionsOf(changelogAt(this.#root, base)));
-    return changed.includes(CHANGELOG_REL_PATH) && sectionsOf(changelogAt(this.#root, 'HEAD')).some(section => !before.has(section) && FIXED.test(section));
+    return changed.includes(CHANGELOG_REL_PATH) && sectionsOf(changelogAt(this.#root, head)).some(section => !before.has(section) && FIXED.test(section));
   }
 
   // The changed files a hook reaches at either end, each with its chain from the hook that loads it. One where only a
@@ -277,13 +300,13 @@ class PackChanges {
   }
 
   // The exit code of the row reasons and the fix proofs together, so one run names all that is owed.
-  check(options, out) {
+  async check(options, out) {
     const head = this.#pack.loadCorpus({ root: this.#root });
     if (head.errors.length) { out.write(`Hook pack corpus problems:\n${head.errors.map(error => `  ${error}`).join('\n')}\n`); return 1; }
     const base = this.#base(options);
     if (!base) { out.write('No base commit to compare the hook pack with (a new branch); nothing to check.\n'); return 0; }
     const body = this.#body(options);
-    return Math.max(this.#reasons(base, head.rows, body, out), this.#fixes(base, head.rows, body, out));
+    return Math.max(this.#reasons(base, head.rows, body, out), await this.#fixes(base, head.rows, body, out));
   }
 
   #reasons(base, rows, body, out) {
@@ -301,9 +324,13 @@ class PackChanges {
     return 1;
   }
 
-  #fixes(base, rows, body, out) {
+  async #fixes(base, rows, body, out) {
     if (body === null) { out.write('Outside a pull request no fix is asked for its hook pack row.\n'); return 0; }
-    if (this.isTrain(body, base, out)) { out.write('A merge train: each member answered for its own fixes.\n'); return 0; }
+    if (this.isTrain(body, base, out)) return this.#tell(out, 'for its own fixes', () => {
+      const asked = this.members(body, base).filter(({ from, changed, head }) => this.#saysFixed(from, changed, head)); if (!asked.length) return [];
+      const chains = this.#hookFiles(base, this.#changed(base), out); const fresh = new Set(this.#newRows(base, rows));
+      return asked.map(one => { const files = one.changed.filter(rel => chains.has(rel)); const done = new Set(one.bodies.flatMap(own => [...answersOf(own, files, fresh).covered])); return { ...one, owes: files.filter(rel => !done.has(rel)) }; });
+    });
     const changed = this.#changed(base);
     if (!this.#saysFixed(base, changed)) { out.write('Hook pack: the changelog notes add no "### Fixed", so no fix owes a row.\n'); return 0; }
     const chains = this.#hookFiles(base, changed, out);
@@ -324,8 +351,17 @@ class PackChanges {
     const base = this.#base(options);
     const body = this.#body(options);
     if (!base || body === null) { out.write(`${base ? 'Outside a pull request' : 'With no base commit'} no new row is run against the base.\n`); return 0; }
-    if (this.isTrain(body, base, out)) { out.write('A merge train: each member ran its own new rows.\n'); return 0; }
     const fresh = this.#newRows(base, this.#pack.loadCorpus({ root: this.#root }).rows);
+    if (this.isTrain(body, base, out)) return this.#tell(out, 'for its own new rows', async () => {
+      const members = this.members(body, base).map(one => {
+        const mine = this.#newRows(one.from, this.#pack.corpusAt(one.head, this.#root).rows).filter(id => fresh.includes(id)); const guards = new Set(one.bodies.flatMap(own => [...answersOf(own, [], new Set(mine)).guards.keys()]));
+        return { ...one, owes: mine.filter(id => !guards.has(id)) };
+      });
+      const asked = [...new Set(members.flatMap(({ owes }) => owes))]; if (!asked.length) return [];
+      let said = ''; const code = await run({ ...options, against: base, rows: asked }, { write: text => { said += text; out.write(text); } });
+      const open = new Set([...said.matchAll(/^NOT PROVED (\S+) on /gm)].map(([, id]) => id)); if (code && !open.size) throw new Error('the new rows were not run to an end');
+      return members.map(one => ({ ...one, owes: one.owes.filter(id => open.has(id)) }));
+    });
     const { guards, whyNoGuard } = answersOf(body, [], new Set(fresh));
     for (const [id, what] of guards) out.write(`guard ${id}: ${what}\n`);
     const rows = fresh.filter(id => !guards.has(id));

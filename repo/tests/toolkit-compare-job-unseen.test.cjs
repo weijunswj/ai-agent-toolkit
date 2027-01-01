@@ -14,14 +14,15 @@ const { packLines } = require('../scripts/toolkit-hook-pack-expectations.cjs');
 const SECOND = 'repo/scripts/second.cjs'; const [ONE, TWO] = ['one', 'two'].map(name => `repo/scripts/${name}.json`); const MORE = 'repo/tests/more.test.cjs'; const OTHER = 'repo/tests/decisions/other.cjs';
 const plain = reader(); const LOUD = '/loud say S/.test(text)'; const loose = reader(LOUD); const HEAD = '## Compare with main\n\n'; const WHY = 'Only a comment changed, so no text is read otherwise.';
 const quick = (extra = {}) => table({ texts: 'cases', ...extra }); const LIST = `${CASES} FORMS`;
-const run = async (t, rows, ask) => { await Promise.all(rows.map(([label, given, code, says, never]) => t.test(label, async () => { const { code: ended, said } = await ask(given); assert.match(said, says); if (never) assert.doesNotMatch(said, never); assert.equal(ended, code, said); }))); };
+const run = async (t, rows, ask) => { await Promise.all(rows.map(([label, given, code, says, never]) => t.test(label, async () => { const { code: ended, said } = await ask(given); if (typeof says === 'function') assert.ok(says(said), said); else assert.match(said, says); if (never) assert.doesNotMatch(said, never); assert.equal(ended, code, said); }))); };
 
 // A command passes where a word of each list stands in it, so either list alone lets nothing through.
 const BY_BOTH = "const [one, two] = [require('./one.json'), require('./two.json')];\nmodule.exports = text => (/\\bS\\b/.test(text) && !(one.some(word => text.includes(word)) && two.some(word => text.includes(word))) ? 'r' : 'p');\n";
 const both = { [READER]: BY_BOTH, [ONE]: '[]', [TWO]: '[]', [TABLE]: quick({ spelled: [READER, SECOND] }), [SECOND]: '' };
+const answers = (...names) => `${HEAD}${names.map(name => `- ${name}: ${WHY}\n`).join('')}`; const ALL = answers(SECOND, 'check', TABLE, READER, `${LIST}, 1 taken out`); const ANSWERS = { 5: ALL, 6: ALL };
 // Makes a commit upon main's with these files, or upon where HEAD stands.
 const commit = (git, root, files, from = '') => { if (from) git('checkout', '-q', '-f', '--detach', from); for (const [file, text] of Object.entries(files)) fs.writeFileSync(path.join(root, file), text); git('add', '-A'); git('commit', '-qm', 'made'); return git('rev-parse', 'HEAD'); };
-const train = (...members) => ({ base: 'main-now', prepare(git, root) {
+const train = (...members) => ({ base: 'main-now', pulls: ANSWERS, prepare(git, root) {
   const main = git('rev-parse', 'HEAD^1'); git('branch', 'main-now', main); const heads = members.map((files, at) => [at + 5, commit(git, root, files, main)]);
   git('checkout', '-q', '-f', '--detach', main); for (const [pr, head] of heads) board(git, pr, head); return listed(...heads);
 } });
@@ -31,8 +32,17 @@ const TRAINS = [
   ['a second member that lost something behind one that did not', { before: both, ...train({ 'a.md': 'x' }, { [READER]: loose }) }, 1, /LOST/],
   ['a member whose check cannot be loaded', { before: both, ...train({ [READER]: 'module.exports = 1;' }) }, 1, /Not compared/],
   ['a loss beside a difference that owes no line', { before: both, ...train({ [SECOND]: '//' }, { [READER]: loose }) }, 1, /LOST/],
-  ['two members that each changed what is asked, and lost nothing', { before: both, ...train({ [SECOND]: '//' }, { [TABLE]: quick({ spelled: [READER, SECOND], ask: "text => reader(text.replaceAll('X', 'S '))" }) }) }, 0, /second\.cjs \([^)]*\): not asked of a merge train[^]*|- check \([^)]*\): not asked of a merge train/, /NOT ANSWERED/],
-  ['a member that took a case out', { before: both, ...train({ [READER]: `${BY_BOTH}//`, [CASES]: forms(FORMS.slice(1)) }) }, 0, /FORMS, 1 taken out \(cases of main's taken out: "loud say X"\): not asked of a merge train/],
+  ['two members that each changed what is asked, and lost nothing', { before: both, ...train({ [SECOND]: '//' }, { [TABLE]: quick({ spelled: [READER, SECOND], ask: "text => reader(text.replaceAll('X', 'S '))" }) }) }, 0, /- check \([^)]*\): not asked of a merge train, whose members answered/, /NOT ANSWERED/],
+  ['a member that took a case out', { before: both, ...train({ [READER]: `${BY_BOTH}//`, [CASES]: forms(FORMS.slice(1)) }) }, 0, /FORMS, 1 taken out \(cases of main's taken out: "loud say X"\): not asked of a merge train, whose members answered/],
+  // A member that left a difference unanswered is named, and nothing is red for it.
+  ...[
+    ['a member with no such line', { 5: '' }, [{ [READER]: `${BY_BOTH}//` }], 'changed with no new case', '#5'], ['the second of two that changed the file', { 6: '' }, [{ [READER]: `${BY_BOTH}//` }, { [READER]: `${BY_BOTH}//` }], 'changed with no new case', '#6'],
+    ['only the one that changed it', { 5: '', 6: '' }, [{ 'a.md': 'x' }, { [READER]: `${BY_BOTH}//` }], 'changed with no new case', '#6'], ['a line for another file', { 5: answers(SECOND) }, [{ [READER]: `${BY_BOTH}//` }], 'changed with no new case', '#5'],
+    ['a line of four words', { 5: `${HEAD}- ${READER}: no case is new\n` }, [{ [READER]: `${BY_BOTH}//` }], 'changed with no new case', '#5'], ['a line in a comment', { 5: `<!--\n${ALL}\n-->` }, [{ [READER]: `${BY_BOTH}//` }], 'changed with no new case', '#5'],
+    ['a description that could not be read', { 5: new Error('no answer from there') }, [{ [READER]: `${BY_BOTH}//` }], 'changed with no new case', '#5 (the description of #5 could not be read: no answer from there)'],
+    ['a case taken out', { 5: answers(READER) }, [{ [CASES]: forms(FORMS.slice(1)) }], '1 taken out', '#5'], ['a check asked otherwise, by one of two that changed the table', { 5: '' }, [{ [TABLE]: quick({ spelled: [READER, SECOND], ask: "text => reader(text.replaceAll('X', 'S '))" }) }, { 'a.md': 'x' }], 'asked something else than on main', '#5'],
+  ].map(([label, pulls, members, what, who]) => [`unanswered: ${label}`, { before: both, ...train(...members), pulls: { ...ANSWERS, ...pulls } }, 0, said => said.split('\n').some(line => line.startsWith('- ') && line.includes(what) && line.endsWith(`: not asked of a merge train, but NOT ANSWERED by ${who}, which changed it or what asks it`))]),
+  ['answered: a count of cases that is not the train\'s', { before: both, ...train({ [CASES]: forms(FORMS.slice(1)) }), pulls: { 5: answers(`${LIST}, 4 taken out`) } }, 0, /taken out[^\n]*whose members answered/, /NOT ANSWERED/],
 ];
 test('a merge train is compared as it stands, whatever its members were asked before', async t => { await run(t, TRAINS, job); });
 

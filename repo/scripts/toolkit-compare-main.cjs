@@ -311,4 +311,4 @@ if (isMainThread && require.main === module) {
   main(process.argv.slice(2)).then(code => { process.exitCode = code; });
 }
 
-module.exports = Object.freeze({ Comparison, NO_CASE, askedOf, compare, main, reachOf });
+module.exports = Object.freeze({ Comparison, NO_CASE, TABLES, askedOf, compare, main, reachOf });

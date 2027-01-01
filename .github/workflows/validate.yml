@@ -277,6 +277,7 @@ jobs:
         env:
           DIFF_BASE: HEAD^1
           PR_BODY: ${{ github.event.pull_request.body }}
+          GH_TOKEN: ${{ github.token }}
         run: node repo/scripts/toolkit-compare-job.cjs
 
   gate:
@@ -326,6 +327,7 @@ jobs:
           DIFF_BASE: ${{ github.event_name == 'pull_request' && 'HEAD^1' || github.event.before }}
           TEST_LEGS: ${{ steps.legs.outputs.legs }}
           PR_BODY: ${{ github.event.pull_request.body }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           node repo/scripts/sync-repo-doc-contract.cjs --check
           node repo/scripts/sync-agent-instruction-shims.cjs --check
