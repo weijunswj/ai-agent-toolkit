@@ -360,6 +360,7 @@ function logged(t, { gate = 'G1', extra = 'Job: PR new', fetch } = {}) {
       return deny ? (/has not ended yet/.test(deny) ? 'not ended' : `refused: ${deny.slice(0, 90)}`) : said(notes) || 'passes';
     },
     answer: (id, more = {}) => write({ type: 'user', timestamp: at(), message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, content: 'x' }] }, ...more }),
+    fails: (id, text = 'Exit code 1\nerror: src refspec feat-typo does not match any') => world.answer(id, { message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, content: text, is_error: true }] } }),
     behind: id => world.answer(id, { toolUseResult: { backgroundTaskId: 'b1' } }),
     notice: (id, status = 'failed') => write({ type: 'queue-operation', operation: 'enqueue', timestamp: at(), content: `<task-notification>\n<task-id>b1</task-id>\n<tool-use-id>${id}</tool-use-id>\n<status>${status}</status>\n</task-notification>` }),
     says: (message, more = {}) => write({ type: 'assistant', timestamp: at(), message: { id: message, content: [{ type: 'text', text: 'On it.' }] }, ...more }),
@@ -430,6 +431,68 @@ test('red-first and break list (#1807 row 227): a call that may still take holds
   assert.equal(tail.callRuns(path.join(w.home, 'none.jsonl'), { id: 'c1', at: w.at() }, NOW), null);
   const judged = w.chat.store.judge({ chat: { id: w.chat.id, gate: 'G1', runs: () => null }, effects: [{ kind: 'push', folder: w.work, remote: 'origin', destinations: ['feat-b'] }] });
   assert.match(said(judged.notes), /log could not be read, so its call for branch feat-typo of github\.com\/acme\/app was taken for one that ended and did not take/);
+});
+
+// Where git keeps no note of a push, only the call's own answer in the log can say that it did not take.
+test('red-first and break list (#1807 row 227): a push git refused frees its chat where no note of it is kept, and no other does', t => {
+  const TYPO = PUSH('HEAD:feat-typo'), RIGHT = PUSH('feat-b'), HELD = /^refused: .*builds branch feat-/, one = { fetch: ONE_BRANCH };
+  const NEW = ' * [new branch]      HEAD -> feat-typo', URL_ = 'https://github.com/acme/app.git', first = { id: 'c1' }, next = { id: 'c2' };
+  // One call, its answer, then the right name.
+  const then = (command, end, sent = {}) => w => { w.send(command, { ...first, ...sent }); end(w); return w.send(RIGHT, next); }, fails = text => w => w.fails('c1', text);
+  const TABLE = {
+    '#took: its own failed answer frees it': [
+      ['plain', one, then(TYPO, fails()), 'passes'],
+      ['a clone that fetches nothing', { fetch: '' }, then(TYPO, fails()), 'passes'],
+      ['its whole output asked for', one, then(`${TYPO} 2>&1`, fails()), 'passes'],
+      ['with its folder named', one, w => then(`git -C "${w.work.replaceAll('\\', '/')}" push -u origin HEAD:feat-typo`, fails())(w), 'passes'],
+      ['from the other shell', one, then(TYPO, fails(), { tool: 'PowerShell' }), 'passes'],
+      ['sent by address', {}, then(`git push ${URL_} HEAD:feat-typo`, fails()), 'passes'],
+      ['another check refused the call', one, then(TYPO, fails('PreToolUse:Bash hook error: not now')), 'passes'],
+      ['refused before it ran, in the background', one, then(TYPO, fails(), { background: true }), 'passes'],
+      ['mistyped twice', one, w => { w.send(TYPO, first); w.fails('c1'); w.send(TYPO, { id: 'c3' }); w.fails('c3'); return w.send(RIGHT, next); }, 'passes'],
+      ['a pull request for a branch that is not here', {}, then(`gh pr create --head feat-typo --title x --body-file body.md`, fails('Exit code 1\npull request create failed: Head ref must be a branch')), 'passes'],
+    ],
+    'callFailed: any other answer holds it': [
+      ['a good answer', one, then(TYPO, w => w.answer('c1')), HELD],
+      ['no answer', one, then(TYPO, () => {}), HELD],
+      ['no answer, and the chat went on', one, then(TYPO, w => w.says('m2')), HELD],
+      ['another call failed', one, then(TYPO, w => w.fails('c9')), HELD],
+      ['it was cut off', one, then(TYPO, fails('Exit code 143\nCommand timed out after 2m 0s')), HELD],
+      ['the app was closed on it', one, then(TYPO, fails('[Tool call interrupted: the session ended before this call\'s result]')), HELD],
+      ['the line broke', one, then(TYPO, fails('Exit code 1\nfatal: the remote end hung up unexpectedly')), HELD],
+      ['it says that the branch is there', one, then(TYPO, fails(`Exit code 1\nTo ${URL_}\n${NEW}`)), HELD],
+      ['it says that the branch moved', one, then(TYPO, fails(`Exit code 1\n   aaaaaaa..bbbbbbb  HEAD -> feat-typo`)), HELD],
+      ['in the background, and it failed', one, then(TYPO, w => { w.behind('c1'); w.notice('c1'); }, { background: true }), HELD],
+      ['a pull request that was made', {}, then('gh pr create --head feat-typo --title x --body-file body.md --label none', fails('Exit code 1\nhttps://github.com/acme/app/pull/5\ncould not add label')), HELD],
+      ['sent again and good', one, w => { w.send(TYPO, first); w.fails('c1'); w.send(TYPO, { id: 'c3' }); w.answer('c3'); return w.send(RIGHT, next); }, HELD],
+      ['good, then refused', one, w => { w.send(TYPO, first); w.answer('c1'); w.send(TYPO, { id: 'c3' }); w.fails('c3'); return w.send(RIGHT, next); }, HELD],
+      ['marked done', one, then(TYPO, w => { w.fails('c1'); w.chat.store.mark(w.chat.id, 'done'); }), HELD],
+      ['another chat asks for it', one, w => { w.send(TYPO, first); w.fails('c1'); return String(w.other().call(bash(TYPO)).deny); }, /already holds branch feat-typo/],
+    ],
+    'ONE_COMMAND: a push beside anything else holds it': [
+      ['a chain whose later part failed', one, then(`${TYPO} && npm test`, fails()), HELD],
+      ['behind another command', one, then(`git fetch origin; ${TYPO}`, fails()), HELD],
+      ['on a line of its own', one, then(`${TYPO}\nnpm test`, fails()), HELD],
+      ['handed on', one, then(`${TYPO} | tail -1`, fails()), HELD],
+      ['with the default branch beside it', one, then('git push origin HEAD:feat-typo HEAD:main', fails()), HELD],
+      ['with tags', one, then('git push --tags origin HEAD:feat-typo', fails()), HELD],
+      ['with one tag', one, then('git push origin HEAD:feat-typo v1:refs/tags/v1', fails()), HELD],
+    ],
+  };
+  const wrong = [];
+  for (const [place, inputs] of Object.entries(TABLE)) for (const [name, options, run, want] of inputs) {
+    const got = run(logged(t, options));
+    if (want instanceof RegExp ? !want.test(got) : got !== want) wrong.push(`${place}, ${name}: ${got}`);
+  }
+  assert.deepEqual(wrong, []);
+  // Its log cannot be read.
+  assert.equal(require('../scripts/toolkit-transcript-tail.cjs').callFailed(path.join(scratch(t), 'none.jsonl'), 'c1'), false);
+});
+
+test('the refusal behind a push the chat itself sent to the background names the hour it counts as running', t => {
+  const word = background => { const w = logged(t); w.send(PUSH('HEAD:feat-typo'), { id: 'c1', background }); w.behind('c1'); return w.chat.call({ ...bash(PUSH('feat-b')), tool_use_id: 'c2' }).deny; };
+  assert.match(word(true), /send this one again \(an hour after it was sent, where no notice of its end came\)\. If it took/);
+  assert.match(word(false), /send this one again\. If it took/);
 });
 
 // #1807 row 219 (toolkit-gate-brief.cjs): a `Job:` line is passed over only where the page reader is sure that it is quoted. In a

@@ -33,7 +33,7 @@ function asksNow(rows) {
     if (row.type === 'user') {
       const answers = parts(row).filter(part => part?.type === 'tool_result');
       if (answers.length < parts(row).length || !answers.length) open = null;
-      else if (open?.tool === 'question' && answers.some(part => part.tool_use_id === open.id)) open = null;
+      else if (answers.some(part => part.tool_use_id === open?.id && (open.tool === 'question' || part.is_error === true))) open = null;
     }
     for (const part of row.type === 'assistant' ? parts(row) : []) {
       if (part?.type !== 'tool_use') continue;

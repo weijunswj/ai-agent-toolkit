@@ -125,18 +125,18 @@ function startedModel(entries) {
   return null;
 }
 
-// The skill names a main-thread entry loads: a Skill tool call's `skill`, or a typed
-// `/<skill>` command.
-function loadedSkills(entry) {
+// The skill names a main-thread entry loads: a Skill tool call's `skill`, unless its answer in `entries` says that it failed, or
+// a typed `/<skill>` command, which opens the app's own message.
+function loadedSkills(entry, entries) {
   if (entry.isSidechain) return [];
   const content = entry.message && entry.message.content;
   if (entry.type === 'assistant' && Array.isArray(content)) {
-    return content.filter(part => part && part.type === 'tool_use' && part.name === 'Skill' && part.input && typeof part.input.skill === 'string')
+    return content.filter(part => part && part.type === 'tool_use' && part.name === 'Skill' && part.input && typeof part.input.skill === 'string' && !entries.some(({ message }) => Array.isArray(message?.content) && message.content.some(each => each?.tool_use_id === part.id && each.is_error === true)))
       .map(part => part.input.skill.trim().replace(/^\//, ''));
   }
   if (entry.type !== 'user') return [];
   const texts = typeof content === 'string' ? [content] : Array.isArray(content) ? content.filter(part => part && part.type === 'text').map(part => String(part.text)) : [];
-  return texts.flatMap(text => [...text.matchAll(/<command-name>\/?([^<\s]+)<\/command-name>/g)].map(match => match[1]));
+  return texts.filter(text => /^\s*<command-/.test(text)).flatMap(text => [...text.matchAll(/<command-name>\/?([^<\s]+)<\/command-name>/g)].map(match => match[1]));
 }
 
 const isCompaction = entry => entry.type === 'system' && entry.subtype === 'compact_boundary';
@@ -150,7 +150,7 @@ function skillLoadedSinceCompaction(tail, skill) {
   for (let index = tail.entries.length - 1; index >= 0; index -= 1) {
     const entry = tail.entries[index];
     if (isCompaction(entry)) return false;
-    if (loadedSkills(entry).some(wanted)) return true;
+    if (loadedSkills(entry, tail.entries).some(wanted)) return true;
   }
   return false;
 }
@@ -169,4 +169,11 @@ function callRuns(file, { id, at, background }, now) {
   return !answer && !entries.some(entry => entry.type === 'assistant' && !entry.isSidechain && entry.timestamp > (call?.timestamp ?? at) && entry.message?.id !== (call?.message?.id ?? null));
 }
 
-module.exports = Object.freeze({ EFFORTS, callRuns, entriesBack, lineStart, readTail, servedRoute, startedModel, skillLoadedSinceCompaction });
+// Whether the log `file` holds an answer of the tool call `id` that says it failed, and in which nothing shows that its push or pull
+// request may have taken: that it was cut off, that the line broke, or what was made.
+function callFailed(file, id) {
+  const part = readTail(file, LOG_BYTES)?.entries.flatMap(entry => entry.message?.content ?? []).find(each => each?.type === 'tool_result' && each.tool_use_id === id);
+  return part?.is_error === true && !/^\[|^Exit code (?!(?:1|12[678])\b)|hung up|\[new branch\]|[0-9a-f]{7,}\.{2,3}[0-9a-f]{7,}|\/pull\/\d/.test([part.content].flat().map(each => each?.text ?? each).join('\n'));
+}
+
+module.exports = Object.freeze({ EFFORTS, callFailed, callRuns, entriesBack, lineStart, readTail, servedRoute, startedModel, skillLoadedSinceCompaction });

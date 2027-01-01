@@ -82,7 +82,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const transcriptHead = require('./toolkit-transcript-head.cjs');
-const { briefFields, declaredGate, noteLines, passedOver } = require('./toolkit-gate-brief.cjs');
+const { briefFields, declaredGate, noteLines, passedOver, quotedLines } = require('./toolkit-gate-brief.cjs');
 
 // The variables that hold a chat's session id in its own shell.
 const SESSION_VARIABLES = ['CLAUDE_CODE_SESSION_ID', 'TOOLKIT_HOST_SESSION'];
@@ -325,7 +325,7 @@ function parseBrief(text, { opening = true } = {}) {
   // The host puts its own relay after the session context it opens the message with, so a spawn relay
   // written inside that context (project instructions, a shared file) is never the opening's relay.
   const leading = opening ? hostContexts(text) : [];
-  const spawn = spawnRelay(text, leading);
+  let spawn = spawnRelay(text, leading), next;
   // No host relay (a cloud Projects thread a mention or a person opens, a desktop side session, a plain
   // prompt): the session context is the host's and never a brief, so only the text after it is read. A
   // context opener left at its start (one the host never closed, or a block the leading run does not take)
@@ -339,18 +339,25 @@ function parseBrief(text, { opening = true } = {}) {
   // coordinator's note decides, read from <note> to the last </note>, with any relay it quotes removed, so
   // no Gate or Route line quoted in the note, after the relay or in the session context (project
   // instructions included) can change the gate. A launcher's brief never holds the host's relay: the started
-  // session reads it after the host's own lines, so there the relay is quoted.
-  if (opening && !beforeRelay(text, spawn.index)) {
+  // session reads it after the host's own lines, so there the relay is quoted. The host sets its tag in by nothing.
+  if (opening && !/^ {4}$|\t$/.test(text.slice(Math.max(0, spawn.index - 4), spawn.index)) && !beforeRelay(text, spawn.index)) {
     const open = text.indexOf('<note>', spawn.index) + '<note>'.length;
     const note = withoutRelays(text.slice(open, text.lastIndexOf('</note>')));
     return { ...out, ...briefFields(noteLines(note)), relay: true };
   }
+  // Any other relay that stands quoted for certain is passed over, as its lines are. What stands behind it may be set in as a note is.
+  const page = withoutContexts(text).replaceAll('<note>', '<note>\n'), marks = quotedLines(page.split(/\r?\n/)), skip = [];
+  while ((next = spawnRelay(page, skip)) && marks[page.slice(0, next.index).split('\n').length - 1]) skip.push([next.index, next.end]);
+  const end = (skip.length && /^[\s\S]*<\/relay>(?:\s*(?:`{3,}|~{3,}|-->))?[^\n]*/.exec(page)?.[0].length) || 0;
+  if (skip.length && !next) return { ...out, ...briefFields([...page.slice(0, end).split(/\r?\n/), ...noteLines(page.slice(end))]) };
+  if (skip.length) [text, spawn] = [page, next];
   // Otherwise the message is a brief that quotes a relay: a brief that declares a gate itself (a Gate line
   // naming one, with a Route line) is read as written, without the quoted relay; else the relay's note.
   const after = text.slice(spawn.end).replace(/^[\s\S]*?<\/relay>/, '');
   const own = briefFields(withoutContexts(`${text.slice(0, spawn.index)}\n${after}`).split(/\r?\n/));
   if (typeof own.gate === 'string' && own.gate !== 'none' && own.route !== null) return { ...out, ...own };
   const quoted = briefFields(noteLines(spawn.note));
+  if (skip.length) quoted.quoted = [...new Set([...own.quoted, ...quoted.quoted])];
   // A brief whose own Gate line names a gate but has no Route line keeps it when the quoted note declares
   // no gate: no gate either way, and the launch check still asks for the Route line.
   if (typeof own.gate === 'string' && own.gate !== 'none' && !declaredGate({ ...quoted, relay: true })) return { ...out, ...own };
@@ -800,12 +807,14 @@ function verdictHeads(input) {
 // A bind's `--session` as a variable that holds this chat's id, and as an id that is written out.
 const OWN_SESSION = new RegExp(`^\\$(?:env:)?\\{?(?:${SESSION_VARIABLES.join('|')})\\}?$`, 'i');
 const WRITTEN_OUT = /^[A-Za-z0-9._:-]+$/;
+// A call that is one git or gh command, so that its answer is that command's own.
+const ONE_COMMAND = /^\s*(?:git|gh)(?:\.exe)?\s(?!.*\s--(?:follow-)?tags\b)[^;|&\n$`(){}<>]*(?:2>&1)?\s*$/i;
 
 // The neutral effects of one call (toolkit-gate-chats.cjs): published verdict heads (a G2's only),
 // pushes and new pull requests with their branches, and plan binds and evidence saves under a plan.
 // `verdicts` is verdictHeads' result for a G2 chat, else null.
 function chatEffects(input, verdicts) {
-  const effects = [];
+  const effects = [], lone = ONE_COMMAND.test(String(input?.tool_input?.command));
   for (const head of verdicts ? verdicts.heads : []) effects.push({ kind: 'verdict', head });
   const tool = (input && input.tool_input) || {};
   if (!SHELL.test(String(input && input.tool_name || '')) || !mayCarryChatEffect(tool.command)) return effects;
@@ -813,8 +822,8 @@ function chatEffects(input, verdicts) {
   const call = shellCall.ShellCall.from(input, { shell: true });
   const shell = shellCall.shellOf(input, 'claude');
   for (const target of require('./toolkit-attribution-guard.cjs').outgoingTargets(call.text, call.folder, shell)) {
-    if (target.pullRequest) effects.push({ kind: 'pr-create', folder: target.folder, repo: target.repo || '', head: target.sources[0] || '' });
-    else effects.push({ kind: 'push', folder: target.folder, remote: target.remote, destinations: target.destinations, all: target.all });
+    if (target.pullRequest) effects.push({ kind: 'pr-create', folder: target.folder, repo: target.repo || '', head: target.sources[0] || '', lone });
+    else effects.push({ kind: 'push', folder: target.folder, remote: target.remote, destinations: target.destinations, all: target.all, lone: lone && target.destinations.length === 1 });
   }
   for (const reading of shellCall.shellReadings(shell)) {
     // The reader keeps a backslash inside a bare word, which bash drops (`bi\nd` runs `bind`), so outside
@@ -870,7 +879,8 @@ function gateChatProblem(input, decision, { environment = process.env, notes = [
     const chats = gateChats || new policy.GateChats({ directory: require('./toolkit-user-state.cjs').userStateDirectory() });
     const result = chats.judge({ chat: { id, host: 'claude-code', gate: decision.gate, job: policy.parseJob(brief.job), jobQuoted: brief.jobQuoted, assignment: brief.assignment,
       call: input.tool_use_id ? { call: input.tool_use_id, background: input.tool_input?.run_in_background === true } : null,
-      runs: ({ call, at, background }) => require('./toolkit-transcript-tail.cjs').callRuns(input.transcript_path, { id: call, at, background }, chats.now()) }, effects });
+      runs: ({ call, at, background }) => require('./toolkit-transcript-tail.cjs').callRuns(input.transcript_path, { id: call, at, background }, chats.now()),
+      failed: ({ call }) => require('./toolkit-transcript-tail.cjs').callFailed(input.transcript_path, call) }, effects });
     const missed = over.length ? without(`this ${decision.gate} call was checked without what stands there`) : null;
     if (result.deny) return missed ? `${result.deny} ${missed.text}` : result.deny;
     notes.push(...(missed ? [missed] : []), ...(result.notes || []));

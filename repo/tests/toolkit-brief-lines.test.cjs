@@ -108,6 +108,77 @@ test('red-first (#1807 row 241): a note the host sets in is the brief itself, bl
   }
 });
 
+// An older opening quoted whole, its relay tags with it, is a quote like any other line.
+test('red-first and break list (#1807 row 228): an older opening quoted with its relay tags is none of the chat\'s own', t => {
+  const wrong = [], six = text => text.split('\n').map(line => (line ? `      ${line}` : line)).join('\n');
+  const CALLS = { G0: [bind('g0-1790-own'), bind('g0-1700-old')], G1: [bash('git push origin feat-a')], G2: [verdict(A), verdict(C)] };
+  const at = (name, got, want) => { if (JSON.stringify(got) !== JSON.stringify(want)) wrong.push(`${name}: ${JSON.stringify(got)}`); };
+  for (const gate of ['G0', 'G1', 'G2']) for (const [form, quote] of Object.entries(QUOTES)) for (const [opened, open] of Object.entries({ plain: OPENED.plain, side })) for (const note of [x => x, six]) {
+    const name = `${gate}, ${form}, ${opened}`, low = gate.toLowerCase(), old = quote(relay(note(brief(gate, `${low}-1700-old`)))), own = brief(gate, `${low}-1790-own`, A);
+    // Alone: no gate chat, and told.
+    const alone = chat(t, open(`Say what went wrong:\n\n${old}`), 'medium'), { deny, word } = alone.call(bash('git push origin feat-a'));
+    if (alone.gate() !== null || deny || !NOT_READ.test(word) || !/this chat is no gate chat/.test(word)) wrong.push(`${name}, alone: ${alone.gate()}, ${word.slice(0, 90)}`);
+    // Beside the chat's own order, above it and below it: that one decides.
+    for (const [where, text] of [['above', `${old}\n\nYours:\n\n${own}`], ['below', `${own}\n\nThe older one:\n\n${old}`]]) {
+      const [mine, theirs] = CALLS[gate], first = chat(t, open(text), EFFORT[gate]).call(mine);
+      if (first.deny) wrong.push(`${name}, ${where}: its own call refused: ${first.deny.slice(0, 110)}`);
+      if (theirs && !chat(t, open(text), EFFORT[gate]).call(theirs).deny) wrong.push(`${name}, ${where}: the older one's call goes through`);
+    }
+  }
+  const Module = require('node:module'), load = Module._load;
+  const noPage = run => { t.mock.method(Module, '_load', function (request, ...others) { if (request.endsWith('github-page.cjs')) throw new Error('gone'); return load.call(this, request, ...others); }); try { return run(); } finally { t.mock.restoreAll(); } };
+  const read = (text, opening) => { const { gate, assignment, relay: counted, quoted } = route.parseBrief(text, { opening }); return [gate, assignment, counted, quoted.includes('Gate')]; };
+  const old = brief('G2', 'g2-1700-old'), mine = brief('G2', 'g2-1790-own', A), code = text => `${F}\n${text}\n${F}`, OWN = ['G2', 'g2-1790-own', false, true], NONE = [null, null, false, true], ITS = ['G2', 'g2-1790-own', true, true], REAL = ['G2', 'g2-1790-own', true, false], context = text => `<session-context>${text}</session-context>`;
+  const TABLE = {
+    // The host's own relay, and one set in as code.
+    'set in by four, all there is': [set(relay(old)), NONE],
+    'set in by a tab, its own order behind it': [`${relay(old).replace(/^/gm, '\t')}\n\n${mine}`, OWN],
+    'set in by four behind the context': [`${context('x')}\n\n${set(relay(old))}`, NONE],
+    'set in by three: no code': [`   ${relay(mine)}`, REAL],
+    'the host\'s own behind blank lines': [`\n\n\n\n\n${relay(mine)}`, REAL],
+    // What stands behind a quoted one.
+    'the chat\'s own lines set in by six under it, as main reads them': [`Was:\n${code(relay(old))}\n\n${six(mine)}`, OWN],
+    'so, and a block in them': [`Was:\n${code(relay(old))}\n\n${six(`${code(old)}\n\n${mine}`)}`, OWN],
+    'so, under a comment': [`Was:\n<!--\n${relay(old)}\n-->\n\n${six(mine)}`, OWN],
+    'set in by four under it: code': [`Was:\n${code(relay(old))}\n\n${set(mine)}`, NONE],
+    'the block goes on behind it': [`Was:\n${F}\n${relay(old)}\n${old}\n${F}\n\n${mine}`, OWN],
+    'the block never ends': [`Was:\n${F}\n${relay(old)}\n\n${mine}`, NONE],
+    'it never closes': [`Was:\n${code(relay(old).replace('</relay>', ''))}\n\n${mine}`, OWN],
+    'the older one with its own context': [`Was:\n${code(`${context('x')}\n${relay(old)}`)}`, NONE],
+    'its own line under it that names no gate': [`Was:\n${code(relay(old))}\n\nGate: none`, ['none', null, false, true]],
+    'two of them': [`Was:\n${code(relay(old))}\n\n${code(relay(old))}`, NONE],
+    'one that is not quoted behind it': [`Was:\n${code(relay(old))}\n\nNow:\n${relay(mine)}`, ITS],
+    'two behind it, the first quoted too': [`Was:\n${code(relay(old))}\n\n${code(relay(old))}\n\nNow:\n${relay(mine)}`, ITS],
+    'one that is not quoted in front of it': [`Now:\n${relay(mine)}\n\nWas:\n${code(relay(old))}`, REAL],
+    'one behind it that names no gate': [`Was:\n${code(relay(old))}\n\nNow:\n${relay('Go on.')}`, [null, null, true, true]],
+    'its first line beside the tag': [`Was:\n${code(relay('x').replace('<note>\nx', '<note>Gate: G2'))}`, NONE],
+    'behind the host\'s own context': [`${context('x')}\nWas:\n${code(relay(old))}`, NONE],
+    'a block left open in that context': [`${context(`\n${F}\nx\n`)}\nWas:\n${relay(mine)}`, ['G2', 'g2-1790-own', true, false]],
+    'the block starts behind it': [`Was:\n${relay(mine)}\n\n${F}\nx\n${F}`, ['G2', 'g2-1790-own', true, false]],
+    'it is not sure that it is quoted': [`Was:\n${relay(mine)}`, ['G2', 'g2-1790-own', true, false]],
+  };
+  for (const [name, [text, want]] of Object.entries(TABLE)) at(name, read(text, true), want);
+  at('a start\'s', read(`See:\n${code(relay(old))}`, false), NONE);
+  at('a start\'s, with its own order', read(`${code(relay(old))}\n\n${mine}`, false), OWN);
+  at('its read failed: it counts, as an unquoted one', noPage(() => read(`Was:\n${code(relay(old))}`, true)), ['G2', 'g2-1700-old', true, false]);
+  const start = prompt => launch.preToolUse({ tool_name: 'mcp__ccd_session__start_session', tool_input: { title: 'Read an older brief', prompt, background: 'b'.repeat(90), model: HOST_MODEL, effort: 'medium' }, effort: { level: 'medium' } }, { environment: {}, registry }).hookSpecificOutput ?? {};
+  for (const [form, quote] of Object.entries(QUOTES)) {
+    const { permissionDecision, additionalContext } = start(`Say what went wrong:\n\n${quote(relay(old))}`);
+    if (permissionDecision || !NOT_READ.test(additionalContext)) wrong.push(`a start, ${form}: ${permissionDecision}, ${additionalContext}`);
+    at(`the usage report, ${form}`, classifyRunType([`Say what went wrong:\n\n${quote(relay(old))}`]), 'other');
+  }
+  at('the usage report, a real one', classifyRunType([`${context(`\n${F}\nx\n`)}\n${relay(mine)}`]), 'g2');
+  at('the usage report, its own order first', classifyRunType([`${mine}\n\n${code(relay(brief('G1', 'g1-1700-old')))}`]), 'g2');
+  at('the usage report, two of them', classifyRunType([`Was:\n${code(relay(old))}\n\n${code(relay(old))}`]), 'other');
+  at('the usage report, a real one in the next message', classifyRunType([`Was:\n${code(relay(brief('G1', 'g1-1700-old')))}`, relay(mine)]), 'g2');
+  at('the usage report, its read failed', noPage(() => classifyRunType([`Was:\n${code(relay(old))}`])), 'g2');
+  // Many of them are read in time.
+  const many = `Was:\n${code(`${relay('x')}\n`.repeat(3000))}\n\n${mine}`, began = performance.now();
+  at('three thousand of them', read(many, true), ['G2', 'g2-1790-own', false, false]);
+  if (performance.now() - began > 20000) wrong.push(`three thousand of them took ${Math.round(performance.now() - began)} ms`);
+  assert.deepEqual(wrong, []);
+});
+
 // The start of a chat (toolkit-claude-gate-launch-hook.cjs).
 test('red-first (#1807 row 228): a start whose brief only quotes a gate\'s is no gate start, and the one who starts it is told', () => {
   const start = fields => launch.preToolUse({ tool_name: 'mcp__ccd_session__start_session', tool_input: { title: 'Read an older brief', prompt: 'x', background: 'b'.repeat(90), model: HOST_MODEL, effort: 'high', ...fields }, effort: { level: 'high' } }, { environment: {}, registry }).hookSpecificOutput ?? {};

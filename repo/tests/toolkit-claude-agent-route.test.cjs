@@ -427,6 +427,12 @@ test('the transcript tail reader: last served route, skill since compaction, par
     assert.deepEqual(tail.servedRoute(sidechainLast, { sidechain: true }), { model: 'claude-haiku-5-5', effort: 'xhigh' });
     assert.equal(tail.skillLoadedSinceCompaction(read, 'agent-cost-control'), true);
     assert.equal(tail.skillLoadedSinceCompaction(read, 'cost-control'), false, 'a name is matched whole');
+    // A load whose own answer says that it failed loaded nothing, and a typed command that a message quotes is none (#1807 row 227 and 228).
+    const answered = (id, more) => ({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, content: 'x', ...more }] } }), loads = entries => tail.skillLoadedSinceCompaction({ entries }, 'agent-cost-control');
+    const quoting = { type: 'user', message: { role: 'user', content: `My log says:\n\n\`\`\`\n${typed('agent-cost-control').message.content}\n\`\`\`` } }, other = { type: 'user', message: { role: 'user', content: '<command-message>agent-cost-control</command-message>\n<command-name>/agent-cost-control</command-name>' } };
+    const again = { ...SKILL, message: { ...SKILL.message, content: [{ ...SKILL.message.content[0], id: 't2' }] } };
+    assert.deepEqual([[SKILL, answered('t1')], [SKILL], [SKILL, answered('t1', { is_error: true })], [SKILL, answered('t1', { is_error: true }), again, answered('t2')], [SKILL, answered('t1'), again, answered('t2', { is_error: true })], [SKILL, answered('t9', { is_error: true })],
+      [typed('agent-cost-control')], [other], [quoting], [quoting, typed('agent-cost-control')]].map(loads), [true, true, false, true, true, true, true, true, false, true]);
     // A slice that starts mid-file drops its partial first line, and a skill read past the slice counts as not read.
     const padding = { type: 'user', message: { role: 'user', content: 'x'.repeat(4000) } };
     scratch.entries([SKILL, padding, said('claude-opus-5-5', 'high')]);

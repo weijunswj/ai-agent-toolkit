@@ -89,4 +89,4 @@ const FIRST_TURN_LINE = 'First turn: reply only READY, then stop. The controller
 // Whether a message gives the chat it goes to work: it has an Assignment or a Job line, as every go-ahead and fix order does.
 const givesJob = message => (({ assignment, job }) => assignment !== null || job !== null)(briefFields(String(message || '').split(/\r?\n/)));
 
-module.exports = Object.freeze({ FIRST_TURN_LINE, briefFields, declaredGate, givesJob, noteLines, passedOver });
+module.exports = Object.freeze({ FIRST_TURN_LINE, briefFields, declaredGate, givesJob, noteLines, passedOver, quotedLines });

@@ -89,7 +89,7 @@ const gateIn = lines => (({ gate }) => (/^G[012]$/.test(gate) ? gate.toLowerCase
 // project instructions that mention hourly runs, never counts.
 function classifyRunType(texts) {
   const list = Array.isArray(texts) ? texts.filter((text) => typeof text === 'string') : [];
-  const relay = list.find((text) => text.includes('<relay from="coordinator"'));
+  const relay = list.find((text) => text.includes('<relay from="coordinator"') && require('./toolkit-gate-route.cjs').parseBrief(text).relay);
   if (relay) {
     const note = /<note>([\s\S]*?)<\/note>/.exec(relay);
     const gate = note && gateIn(require('./toolkit-gate-brief.cjs').noteLines(note[1]));
