@@ -15,6 +15,7 @@ const test = require('node:test');
 const scripts = path.join(__dirname, '..', 'scripts');
 const protection = require(path.join(scripts, 'toolkit-governance-protection.cjs'));
 const hostile = require('./support/hostile-inputs.cjs');
+const { quietGit } = require('./support/quiet-git.cjs');
 
 const AGGREGATE = [
   'name: CI',
@@ -48,7 +49,7 @@ function repo(t, workflows = { 'ci.yml': AGGREGATE }, remote = 'https://github.c
   // A commit starts `git maintenance run --auto --detach`. Where git can detach (Linux), that child
   // outlives the commit and creates and deletes .git/objects/maintenance.lock while P-12 reads the
   // repository, so auto maintenance is off here and no git process runs behind a test.
-  for (const [key, value] of [['maintenance.auto', 'false'], ['gc.auto', '0']]) childProcess.execFileSync('git', ['-C', root, 'config', key, value], { windowsHide: true });
+  quietGit(root);
   if (remote) childProcess.execFileSync('git', ['-C', root, 'remote', 'add', 'origin', remote], { windowsHide: true });
   fs.mkdirSync(path.join(root, '.github', 'workflows'), { recursive: true });
   for (const [name, text] of Object.entries(workflows)) fs.writeFileSync(path.join(root, '.github', 'workflows', name), text);

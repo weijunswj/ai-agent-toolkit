@@ -36,6 +36,29 @@ test('notes join an answer already decided: a refusal keeps its text, and a note
     { ...allowed.hookSpecificOutput, additionalContext: 'The record could not be read. Check it by hand.\nThe record could not be read. Check it by hand.' });
 });
 
+// #1807 row 219: a note says that a check was not made, so a missing route file must not swallow it (PR 2514 G2 round 3, H2).
+test('red-first and break list (#1807 row 219): with the route file missing a note still reaches the agent, and a refusal stays one', t => {
+  const Module = require('node:module'), load = Module._load, dir = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'hook-route-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const { respond } = require('../scripts/toolkit-governance-hook.cjs');
+  const notes = [{ text: 'It was checked against no line.', step: 'Check it by hand.' }, { text: 'The record could not be saved.', step: 'Carry on.' }], both = 'It was checked against no line. Check it by hand.\nThe record could not be saved. Carry on.';
+  const ask = ({ given = notes, decided = null, route: refusal = null, merge = null } = {}) => respond('PreToolUse', { tool_name: 'Bash', tool_input: { command: 'echo hi' }, cwd: dir, session_id: 's' }, {
+    environment: {}, registryOptions: { registryPath: path.join(dir, 'registry.json'), testOnly: true }, home: dir, localAppData: dir, gate: { insideRepository: () => false, ToolGate: class { decide() { return decided; } } },
+    gateRoute: { preToolUse: (input, options) => { options.notes.push(...given); return refusal; } }, mergeHold: { decide: (input, options) => (options.checked ? merge : null), mayMerge: () => false },
+  }).hookSpecificOutput;
+  t.mock.method(Module, '_load', function (request, ...others) { if (request.endsWith('toolkit-claude-hook-route.cjs')) throw Object.assign(new Error('gone'), { code: 'MODULE_NOT_FOUND' }); return load.call(this, request, ...others); });
+  assert.deepEqual(ask(), { hookEventName: 'PreToolUse', additionalContext: both }, 'a call let through');
+  const allowed = ask({ merge: { checked: { command: 'echo hi', why: 'Checked.' } } });
+  assert.deepEqual([allowed.permissionDecision, allowed.additionalContext], ['allow', both], 'a call the hook allows itself');
+  for (const [name, refused, why] of [['another check of the hook', ask({ decided: { deny: 'no' } }), /^no$/], ['the final merge check', ask({ merge: { deny: 'ask first' } }), /ask first/], ['the gate route', ask({ route: 'off the pin' }), /off the pin/]]) {
+    assert.deepEqual([refused.permissionDecision, refused.additionalContext], ['deny', undefined], name);
+    assert.match(refused.permissionDecisionReason, why, name);
+  }
+  assert.equal(ask({ given: [] }), undefined, 'nothing to say');
+  t.mock.restoreAll();
+  assert.deepEqual(ask(), { hookEventName: 'PreToolUse', additionalContext: both }, 'the same words as with it');
+});
+
 // One real line per step, as its hook writes it; a step with no line here fails.
 const LINES = {
   decide: 'Waiting on you: a decision on #7',

@@ -2050,7 +2050,8 @@ const commands = {
     return { ...writeResult('child', args.issue, result, writer), ...(attention ? { attention } : {}), ...started.said, ...painted(paintTask(context, deps, args.issue, result, parentDoc)) };
   },
 
-  // An executor binds its own session to the controller's current assignment and opens its journal.
+  // An executor binds its own session to the controller's current assignment and opens its journal. A gate chat binds only
+  // its own gate's: a mistyped id would make it, say, the builder of a task it is to plan.
   bind(args, context, deps) {
     refuseSetupSession(args.session);
     const hash = checkpoint.sessionHash(args.session);
@@ -2061,6 +2062,8 @@ const commands = {
     if (gate.assignment?.id !== args.assignment || !['ASSIGNED', 'ACTIVE'].includes(gate.state)) {
       throw new ProgrammeError('STALE_ASSIGNMENT', `Assignment ${args.assignment} is not open on #${args.issue} (current: ${gate.assignment?.id || 'none'}, ${gate.state || 'no gate'}). Report to the controller.`);
     }
+    const declared = gateOfThisChat(deps.environment || process.env);
+    if (declared && declared !== gate.assignment.role) throw new ProgrammeError('GATE_STATE', `Assignment ${args.assignment} is ${gate.assignment.role} work, and this chat is a ${declared} chat by its own brief. Nothing was written. Bind the id your go-ahead gives, or report to the controller.`);
     const files = context.store.listJournals(args.issue);
     const elsewhere = files.filter(file => file.assignment === args.assignment && file.session_hash !== hash);
     if (elsewhere.length || (gate.session_id && gate.session_id !== hash)) {
@@ -2079,6 +2082,16 @@ const commands = {
     return { journal: name, outcome: result.outcome, seq: result.doc?.seq ?? null, acting: { session_hash: hash, issue: args.issue, assignment: args.assignment } };
   },
 };
+
+// The gate the brief of the Claude Code chat this runs in declares, or null: no brief that declares one, another app, or
+// nothing that could be read (a copy of this skill without Toolkit's scripts too), which refuses nothing.
+function gateOfThisChat(environment) {
+  try {
+    const route = require('../../../repo/scripts/toolkit-gate-route.cjs');
+    const { brief } = route.readTranscript(route.transcriptFor(environment), { brief: true });
+    return brief && route.declaredGate(route.parseBrief(brief));
+  } catch { return null; }
+}
 
 // Commands that never open the repository context: a checkpoint reads only the local binding (and
 // writes the journal), and `show --session` reads only local files.

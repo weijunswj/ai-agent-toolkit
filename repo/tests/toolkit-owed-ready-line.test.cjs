@@ -8,7 +8,7 @@ const assert = require('node:assert/strict');
 const path = require('node:path');
 const test = require('node:test');
 
-const { CHILD, fixture, writeSide, returnText, readyTurn, builderCli, builderDoc, sectionOf } = require('./support/owed-check-fixture.cjs');
+const { CHILD, PUSH, fixture, writeSide, returnText, readyTurn, builderCli, builderDoc, sectionOf } = require('./support/owed-check-fixture.cjs');
 
 // The reviewer's route, its model read from the stack registry's owner-claude stack rather than copied here.
 const REGISTRY = require(path.join(__dirname, '..', 'contracts', 'controller-kernel', 'stack-registry-v3.json'));
@@ -66,4 +66,48 @@ test('red-first PR 2229 G2 M1: progress lines are no closing, and verdicts and h
     'The review is done: a pass with two small leftovers.',
   ]) assert.equal(closes(text, 'G2'), true, text);
   for (const text of ['READY_FOR_G2: I opened PR 5 at 0a5a3af with CI green.', '**READY_FOR_G2:** [PR 21](https://github.com/toolkit-test-fixture/owed/pull/21) at `0a5a3af`.']) assert.equal(closes(text, 'G1'), true, text);
+});
+
+// #1807 row 219 (closesGate): a return that is passed over as quoted may be the chat's own, behind a code
+// block that was never closed. It is no hand-over, and the controller is still told that the turn ended with a result.
+test('red-first and break list (#1807 row 219): a turn whose only return stands in a code block or a comment is listed as a result, whatever else it did', t => {
+  const F = '```', back = id => returnText({ id, verdict: id.startsWith('g0') ? 'PLAN_READY' : 'WAITING_OWNER' }).replace('Ready for review.\n\n', '');
+  const FORMS = {
+    'behind a block that is never closed': text => `All done.\n\n${F}\nnpm test\n\n${text}`, 'in a longer code block': text => `All done.\n\n${F}${F}\n${text}\n${F}${F}`,
+    'in a comment': text => `All done.\n\n<!--\n${text}\n-->`, 'two of them': text => `All done.\n\n~~~\n${text}\n\n${text}\n~~~`,
+  };
+  const end = (gate, text, calls) => {
+    const fx = fixture(t).controller().launch(1, { gate, hoursAgo: 5, brief: `Assignment: ${gate.toLowerCase()}-11-a1` });
+    fx.writeTranscript().net([]).desktop({}, [builderDoc(1)]);
+    writeSide(fx, readyTurn({ n: 1, text, calls }), { cli: builderCli(1) });
+    const result = fx.run();
+    return { ready: sectionOf(result, 'Ready for the next gate'), listed: sectionOf(result, 'Session results not acted on') };
+  };
+  const wrong = [];
+  for (const [gate, id] of [['G0', 'g0-11-r1'], ['G1', 'g1-11-r1'], ['G2', 'g2-11-r1']]) for (const [form, put] of Object.entries(FORMS)) for (const calls of [[], [PUSH]]) {
+    const { ready, listed } = end(gate, put(back(id)), calls);
+    if (ready || !/^- .*its turn ended at/m.test(listed)) wrong.push(`${gate}, ${form}, ${calls.length} calls: ${ready || listed || 'nothing said'}`);
+  }
+  assert.deepEqual(wrong, []);
+  // Of its own and beside a quoted one it is the ready line, as before.
+  const quoted = FORMS['two of them'](back('g0-10-r1')), own = back('g0-11-r1');
+  for (const text of [`${quoted}\n\n${own}`, `${own}\n\n${quoted}`]) {
+    const { ready, listed } = end('G0', text, []);
+    assert.match(ready, /plan is ready \(g0-11-r1\)/);
+    assert.equal(listed, '');
+  }
+});
+
+// The same behind an earlier hand-over (PR 2514 G2 round 3, siblings): a plain return given again is told by the ready line, and a
+// quoted one at the same commit was told by nothing once an order came between.
+test('red-first (#1807 row 219): a quoted return is listed at the same commit as an earlier hand-over too', t => {
+  const { HANDED, LOOK, ORDER, OTHER, chat, turn, waiterOf } = require('./support/chat-standing.cjs');
+  const { READY_HEAD } = require('./support/owed-check-fixture.cjs');
+  const quoted = text => `All done.\n\n\`\`\`\nnpm test\n\n${text}`, again = head => returnText({ id: 'g1-1-r2', head });
+  const says = (text, calls, head = READY_HEAD) => waiterOf(chat(t, [...turn(120, HANDED), ...turn(30, text, { calls, sent: 41 })], { head, sent: [[41, ORDER]] })).read({ checks: true }).items
+    .map(({ section, text: said }) => `${section}${/its turn ended at/.test(said) ? ', this turn' : ''}`);
+  for (const [name, text, calls, head] of [['a new return', again(READY_HEAD), []], ['a new return after a look', again(READY_HEAD), [LOOK]], ['the same return', HANDED, []], ['at another commit', again(OTHER), [], OTHER]]) {
+    assert.deepEqual(says(quoted(text), calls, head), ['result, this turn'], name);
+    assert.deepEqual(says(text, calls, head), ['ready'], `${name}, plain`);
+  }
 });

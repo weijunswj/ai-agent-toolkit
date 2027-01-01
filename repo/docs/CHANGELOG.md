@@ -1,5 +1,22 @@
 # Toolkit Changelog
 
+## 3.362.5
+
+### Fixed
+
+- **The comparison with main finds the test files it asks with by itself:** a change to a test helper that the table of questions does not name no longer ends with "cannot find module". The command reads what each table loads, under `repo/tests` only; a script, a skill or a hook is always main's own. Where a load cannot be read from the text, or main's own checks use a changed test file, the message names the file and says what to do.
+- **A command whose tab became a blank is another command to that comparison:** only the length of a gap, outside quotes, is taken as the same. So a case that was lost that way is named.
+- **A computer that updates its own Toolkit no longer fails the test file that runs meanwhile:** the test guard passes over an update report only where the report, this computer's Toolkit folder and that folder's record of moves say the same. A report that a test wrote is red as before, and any other says to run the file again. An update by the same version as the checkout's still asks for another run.
+- **A loss that one pull request meant no longer turns the next ones red:** an entry of that list that main has already is spent. It is held against nobody and settles nothing, so a command that is let through again is named again, with what to do. An entry that settles nothing now names the system that was asked.
+- **A new check that stops none of the commands it is asked about is named when it arrives:** it used to end the comparison of every later pull request.
+- **A chat that can record no merge approval says so at once:** a merge line that was left out there, or words that may have been meant as one, now get the real reason and the ways that work, on Claude Code and on Codex. Before, some of these notes named a way to type it that could not count in that chat.
+- **A reply with a file attached counts:** the app writes the file's path in front of its own reply mark, and Toolkit took the message for one that holds a comment, so a plain `merge 618` in it was left out.
+- **The merge check asks in two more cases:** when it cannot tell for certain who typed a merge line, or whether the line was part of quoted code, the merge card asks. Where the chat's own log cannot be read, the chat is told at once that the line does not count, and no longer that it was recorded.
+- **"Your testing: None." means what the merge check means:** the owner's list and the check that keeps a task open until its test is done now read a pull request's `UAT:` line with the merge check's own reader, so a line in a comment or a block of code no longer counts.
+- **A mistyped id no longer locks a waiting chat:** a parked planning or build chat is tied to a job only once its bind or push took, so the right id or branch still passes after a wrong one. An id that belongs to another gate is refused in plain words, with nothing written.
+- **Quoted text is no order and no hand-over:** an old `Job:` line or `toolkit-return` block quoted in a block of code or a comment is passed over, and so is a return block behind `>`. A `Job:` line behind `>` does not count either, as before; any other one does. Where a brief's first one is passed over, as one behind a code block that is never closed is too, the chat is told with each call that goes through which line it was checked against, or that it was checked against none.
+- **A missing Toolkit file is said:** the look for a lost merge approval says it could not check, and the lane setting reads as unreadable instead of as the default.
+
 ## 3.362.4
 
 ### Changed

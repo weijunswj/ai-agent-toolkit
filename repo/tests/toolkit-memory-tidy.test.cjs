@@ -12,6 +12,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const tidyModule = require('../scripts/toolkit-memory-tidy.cjs');
 const hostile = require('./support/hostile-inputs.cjs');
+const { quietGit } = require('./support/quiet-git.cjs');
 const {
   ROOT, VERSION, RULE_FILE, RULE_QUOTE, RULE_SAYS, GONE_PATH, FACT_LINE, runGit, top, note, world, cli, cliBare, sheetFile, readSheet, writeSheet, row, filled, verified, previewCode, snapshot, backups, backupOf,
 } = require('./support/memory-tidy-fixture.cjs');
@@ -32,6 +33,7 @@ test('find: lists the main, worktree and other-clone folders, leaves scratch rep
   const otherRepo = path.join(w.base, 'unrelated');
   fs.mkdirSync(otherRepo);
   runGit(otherRepo, 'init', '-q');
+  quietGit(otherRepo);
   fs.writeFileSync(path.join(w.project('unrelated', top(otherRepo)), 'u.md'), note('u', 'Another repository.'));
 
   const found = new tidyModule.MemoryTidy({ repoRoot: w.worktree, environment: w.env }).find();
