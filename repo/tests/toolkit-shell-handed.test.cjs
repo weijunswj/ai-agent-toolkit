@@ -116,13 +116,18 @@ const BREAKS = {
   'a program that runs its input': ["echo 'X' | parallel", "echo 'X' | at now; ls", "echo 'X' | (ls; batch", "crontab - <<< 'X'"],
   'what xargs is given': ["echo 'X' | xargs -I{} sh -c '{}'", "echo 'X' | xargs -n1 tool; ls", "echo 'X' | (xargs -0 sh -c", "echo 'X' | xargs -d '\\n' -I% bash -c %"],
   'a word in front of a command': ["if X; then ls; fi", "if ls; then X; else ls; fi; ls", "echo 'X' | while sh; do (ls", "while X; do ls; done"],
+  'a value that is run, filled in where it stands': ["a=FIRST; $a REST", "ls; a=FIRST; $a REST; ls", "a=FIRST; (ls; ${a} REST", "export a='FIRST REST'; b=ls; $a"],
+  'a setting in front of a program': ["GIT_PAGER='X' git log", "GIT_EDITOR='X' git commit; ls", "(ls; LESSOPEN='X' less f", "A=b B='X' make"],
+  'a text that printf puts together': ["printf '%s REST' FIRST | sh", "printf 'FIRST %s\\n' 'REST' | bash; ls", "(ls; printf '%s %s' FIRST 'REST' | sh", "printf '%b REST' FIRST > f; sh f"],
+  'a name that is given more than one value': ["a='X'; if b; then a=ls; fi; tool \"$a\"", "a=ls; a='X'; a=pwd; tool \"$a\"; ls", "a='X'; (a=ls; tool \"$a\"", "a='X'; tool \"$a\"; a=ls"],
   'a file a shell starts with': ["echo 'X' > f; BASH_ENV=f bash -c ls", "ENV=f sh -c ls; echo 'X' > f", "export BASH_ENV=f; echo 'X' > f; (bash -c ls", "env BASH_ENV=f bash -c ls; echo 'X' > f"],
 };
 // What all four readers say of a form, for a launch and then for a close, and the forms of `expected` that get another answer.
 const said = form => `${held(SHARED, put(form, LAUNCH))} ${closes(put(form, CLOSE))}`;
 const differs = expected => Object.entries(expected).flatMap(([form, answer]) => { const got = said(form); return got === (answer.includes(' ') ? answer : `${answer} ${answer}`) ? [] : [`${got} | ${form}`]; });
 // The forms that run nothing in PowerShell, which has no such loop, no such value and no \; of its own. Its reader lets those go.
-const BASH_ONLY = new Set(["find . -exec echo a \\; -exec tool 'X' \\;", "echo 'X' > f; cat f \\; echo 'git status' | bash", "x='X'; echo 'git status' | bash; $x", "for c in 'X'; do $c; done", "set -- 'X'; $1; ls", "declare -a 'a[`X`]=1'", "set -- 'FIRST' 'REST'; $@"]);
+const BASH_ONLY = new Set(["find . -exec echo a \\; -exec tool 'X' \\;", "echo 'X' > f; cat f \\; echo 'git status' | bash", "x='X'; echo 'git status' | bash; $x", "for c in 'X'; do $c; done", "set -- 'X'; $1; ls", "declare -a 'a[`X`]=1'", "set -- 'FIRST' 'REST'; $@",
+  'a=FIRST; $a REST', 'ls; a=FIRST; $a REST; ls', 'a=FIRST; (ls; ${a} REST']);
 for (const [place, forms] of Object.entries(BREAKS)) test(`break list, ${place}: what must be stopped there is stopped`, t => assert.deepEqual(differs(Object.fromEntries(forms.map(form => [form, BASH_ONLY.has(form) ? 'rrrp' : 'rrrr']))), []));
 test('break list, PowerShell: what must be stopped there is stopped, and what does not run the act runs', t => {
   const asked = (forms, letter) => differs(Object.fromEntries(forms.map(form => [form, ANSWERS[form] || letter.repeat(4)])));

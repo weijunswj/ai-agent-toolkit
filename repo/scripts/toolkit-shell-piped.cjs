@@ -239,11 +239,10 @@ class HandedTexts {
     if (!file && !SHELLS.test(words[0])) return group && psLike;
     return !file || inputFile(file) || /[$`<]|__subst__/.test(lastPart(file)) || this.#written(file);
   }
-  // A text as it stands, with its number escapes read, what stands behind a lone backtick and, where a shell is fed from elsewhere, each of its lines: a loop runs them one by one,
-  // and a quote in one must not hide the next. An alias of git or gh that runs a shell starts with a !.
+  // A text as it stands, with its number escapes read, and what stands behind a lone backtick. An alias of git or gh that runs a shell starts with a !.
   #add(given) {
-    for (const one of [given, ...(given.includes('\\') ? [decoded(given)] : []), ...(/^[^`]*`[^`]*$/.test(given) ? [given.split('`')[1]] : [])]) for (const text of this.fed && one.includes('\n') ? [one, ...one.split('\n')] : [one]) {
-      const script = text.trim().replace(/^!|\\+$/g, ''); if (/\s/.test(script) && script !== this.#text && isGuarded(script) && !this.texts.has(script)) { this.#budget.spend(script.length / 4); this.texts.add(script); }
+    for (const one of [given, ...(given.includes('\\') ? [decoded(given)] : []), ...(/^[^`]*`[^`]*$/.test(given) ? [given.split('`')[1]] : [])]) {
+      const script = one.trim().replace(/^!|\\+$/g, ''); if (/\s/.test(script) && script !== this.#text && isGuarded(script) && !this.texts.has(script)) { this.#budget.spend(script.length / 4); this.texts.add(script); }
     }
   }
   // The values a call gives its names, and a shell its script's own ($1, $@).
@@ -281,8 +280,6 @@ class HandedTexts {
     const own = program.slice(1); const only = onlyText(name); if (only) { for (const word of only.hands?.(own) || []) this.#word(word); return; }
     // A shell's script is read where it stands, and the words behind it run only where it takes them or is a file.
     if (SHELLS.test(first)) { const option = scriptAt(program); const script = program[option + 1] || ''; if (option >= 0 && !/`|__subst__|(?:^|[\s;&|(])(?:\.|source)\s/.test(script)) return; }
-    // The program's own word is a text only where something in front of it may hand it on: a script block made of it, or a wrapper.
-    if (called || isWrapped(said, words)) this.#word(first);
     const printer = name === 'watch' || own.slice(0, -1).some(word => /^[;&|]+$/.test(word)) ? -1 : own.findIndex(word => PRINTS.test(programOf(word)));
     for (const word of printer < 0 ? own : own.slice(0, printer)) this.#word(word);
   }
