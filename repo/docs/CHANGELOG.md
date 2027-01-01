@@ -1,5 +1,23 @@
 # Toolkit Changelog
 
+## 3.361.2
+
+### Fixed
+
+- **A chat that was brought back from the archive is told again:** the turn-end check, the session waiter and the check for parked chats now ask one list, and the app's own file decides. Before, one archive call left a chat out for good.
+- **A return with a line more is read:** a `toolkit-return` block may hold lines of its own besides the five. A block that also lacks one of the five, or names one twice, is refused as before.
+- **Messages in every form the app writes them are read:** also one given in the middle of a turn, and one sent through a pipe address.
+- **"A commit that is not pushed" is said where Git shows it:** Toolkit looks in the builder's own folder, and in another working folder of the same repository that it made a commit in, for one that no branch on GitHub holds. Where the builder's own folder cannot tell, the line says why: it is gone, it is on another branch, or time ran out. A commit made on a branch the builder has left, or in another clone, is not seen. A trial merge elsewhere, a failed commit or the word in a search no longer counts.
+- **A hand-over in plain lines is read for what it says:** "Here is my return:" above it and "(as expected)" behind it are fine. A draft, a condition or another chat's return is no hand-over.
+- **A message of another chat that the builder has not read holds its hand-over back for a while,** and is no longer called your message.
+- **A commit that has its review's verdict is not called ready for review again:** the line names the verdict to read, until it is on record. A verdict counts only for the commit it names. Once you wrote to the builder after that verdict, the same commit handed over again is ready again.
+- **A look that ran out of time says so:** both when Toolkit reads a long log back, and in the hook pack's rows for a lost folder, which now take that answer on a busy computer.
+- **Two steps that ask for the last free lane at once:** one takes it and the other waits. This holds for two starts, on any computer, and for a start beside a landing step or two landing steps on the same computer. Before, each of them saw the same free lane and took it. A start that keeps meeting other saves gives up after eight tries, says that nothing was written, and the same line can be run again.
+- **A landing step holds its lane until its push:** from the moment it is let through, for at most 30 minutes, a start or another landing step counts it, and a refusal names its pull request and when it stops counting. A step that ends with nothing to push gives the lane back at once. While it is still being judged it counts for at most 6 minutes, so a step that was cut off holds nobody up for long.
+- **A closed or merged pull request holds no lane:** a build whose pull request was closed, or merged with its review not yet taken in, no longer keeps its lane.
+- **A draft keeps nothing from new work:** this now also holds when every open pull request is a draft.
+- **A finished pull request without a task has a place in the line:** once its landing step was refused a lane, the next free one on that computer goes to it, after the finished pull requests of numbered tasks and before all new work. The place ends once a step that carries it was pushed, its own or a merge train's, when it closes, waits only for the owner's OK, turns to a draft or is held on purpose, or when nobody asked again for a day. A step that ends with nothing pushed gives the place back.
+
 ## 3.361.1
 
 ### Fixed
