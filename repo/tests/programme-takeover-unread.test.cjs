@@ -191,3 +191,74 @@ test('a read of gh that runs out of time says so and that the same command works
   assert.deepEqual(said('POST', late), ['gh ran out of time before an answer came (a busy computer or a slow network).', true]);
   assert.deepEqual(said('GET', Object.assign(new Error('spawn gh ENOENT'), { code: 'ENOENT' })), ['gh could not run: spawn gh ENOENT', false]);
 });
+
+// ---- the settings copy an older Toolkit kept ----------------------------------------------------
+
+const COPY = `state/${REPO}/controller-settings.json`;
+const AT = '2026-11-20T08:00:00.000Z';
+const copyOf = (change = value => value, repository = REPO) => `${JSON.stringify(change({ schema: 'toolkit.controller-settings.v1', repository, live_lanes: 3,
+  said: { live_lanes: { at: AT, owner_said: 'three lanes' } }, changes: [{ at: AT, keys: ['repository', 'live_lanes'], owner_said: 'set up' }] }), null, 2)}\n`;
+const LANES = ['--live-lanes', '4', '--lanes-said', 'four lanes here'];
+// [the copy as it lies there, why it is of no use].
+const USELESS = {
+  empty: ['', 'it is empty'],
+  'not JSON': ['# Notes\n', 'it is not JSON'],
+  'cut short when it was written': [copyOf().slice(0, 90), 'it is not JSON'],
+  'without the settings': ['{}\n', 'it has another schema'],
+  'a newer format': [copyOf(value => ({ ...value, schema: 'toolkit.controller-settings.v2' })), 'it has another schema'],
+  'a newer key': [copyOf(value => ({ ...value, colour: 'blue' })), 'it has a key Toolkit does not know'],
+  'another repository\'s': [copyOf(undefined, 'acme/other'), 'it is for acme/other, not this repository'],
+  'over 1 MB': ['x'.repeat(1024 * 1024 + 1), 'it is over 1 MB, so GitHub gave no text of it'],
+};
+// A programme whose evidence store holds `text` as the copy (null: none), and a computer with no settings file yet.
+function withCopy(text) {
+  const fx = fixture();
+  if (text !== null) fx.github.files.set(COPY, { text, sha: 'e'.repeat(40) });
+  // The fake's own answer carries no size, as GitHub's does, nor leaves out the text of a large file.
+  fx.github.intercept(call => {
+    const file = call.method === 'GET' && call.path.startsWith(`repos/${STORE_REPO}/contents/${COPY}?`) && fx.github.files.get(COPY);
+    if (!file) return undefined;
+    const bytes = Buffer.from(file.text);
+    const large = bytes.length > 1024 * 1024;
+    return { status: 200, json: { sha: file.sha, size: bytes.length, encoding: large ? 'none' : 'base64', content: large ? '' : bytes.toString('base64') } };
+  });
+  const settingsHome = { repositoryId: 'repo-id-acme-app', registryOptions: { testOnly: true, stateDirectory: temporary() }, app: 'claude-code' };
+  fx.go = (argv, apply) => fx.takeover(argv, { apply, deps: { settingsHome } });
+  fx.plain = argv => fx.run(['takeover', '--session', NEW, '--surface', 'test harness', '--next', 'read the map', ...argv], { settingsHome });
+  return fx;
+}
+
+for (const [label, [text, why]] of Object.entries(USELESS)) {
+  test(`a stored settings copy that is ${label} is named as not used, with the default taken, and is left as it is`, () => {
+    const unused = `the evidence store holds a copy of them at ${COPY} that was not used: ${why}; it was left as it is`;
+    const fx = withCopy(text);
+    const dry = fx.go([], false);
+    assert.equal(dry.error, null, dry.error?.message);
+    assert.match(dry.result.settings.text, /^none on this computer yet; the takeover makes them from Toolkit's default \(/);
+    assert.ok(dry.result.settings.text.endsWith(`; ${unused}`), dry.result.settings.text);
+    assert.ok(fx.plain([]).result.includes(`; ${unused}\n`), 'the printed dry run');
+    // The owner is still asked for the number: the copy may have held theirs.
+    assert.equal(fx.go([], true).error?.code, 'LANES_UNSAID');
+    const run = fx.go(LANES, true);
+    assert.equal(run.error, null, run.error?.message);
+    assert.match(run.result.settings.text, /^4 live lanes \(the owner\), .*\(this computer, made from Toolkit's default\)/);
+    assert.ok(run.result.settings.text.endsWith(`; ${unused}`), run.result.settings.text);
+    assert.doesNotMatch(run.result.done_line, /acme\/other|not used/, 'the line that may be posted');
+    assert.equal(fx.github.files.get(COPY).text, text, 'the copy is as it was');
+    const printed = withCopy(text).plain([...LANES, '--apply', '--controller']);
+    assert.ok(printed.result.includes(`\nController settings: made from Toolkit's default; ${unused}.\n`), printed.result.slice(0, 1500));
+  });
+}
+
+test('a copy that is not there is said as before, and one that can be used is moved as before', () => {
+  const none = withCopy(null);
+  assert.match(none.go([], false).result.settings.text, /^none on this computer yet; the takeover makes them from Toolkit's default \([^]*\)$/);
+  const made = none.go(LANES, true).result.settings;
+  assert.match(made.text, /\(this computer, made from Toolkit's default\)$/);
+  assert.ok(!Object.hasOwn(made, 'unused'));
+  assert.doesNotMatch(withCopy(null).plain([...LANES, '--apply', '--controller']).result, /Controller settings: made/);
+  const good = withCopy(copyOf());
+  assert.match(good.go([], false).result.settings.text, /the takeover moves the evidence store's copy here \(3 live lanes \(the owner\)/);
+  assert.match(good.go(LANES, true).result.settings.text, /\(this computer, moved from the evidence store, whose copy was removed\)$/);
+  assert.equal(good.github.files.has(COPY), false);
+});

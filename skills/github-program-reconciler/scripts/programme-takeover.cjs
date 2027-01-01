@@ -339,7 +339,7 @@ function versionsOf({ get, main, chat = null, repository = null, branch = 'main'
 // toolkit-controller-settings.cjs localFile), read without writing: { state, text, store } where
 // `store` is the copy an older Toolkit kept in the evidence store ({ text, sha }), read only while this
 // computer has no file. `local` is { repositoryId, registryOptions }, or null where this run names no
-// folder for them (a test that brings its own GitHub). A fact the controller acts on, never a hold. The
+// folder for them (a test that brings its own GitHub). `unused` names a copy there that is of no use, and why. A fact the controller acts on, never a hold. The
 // text names no device or folder. It holds the owner's lane number, so the done line leaves it out.
 function settingsOf(get, binding, local) {
   const settings = require('../../../repo/scripts/toolkit-controller-settings.cjs');
@@ -370,6 +370,7 @@ function settingsOf(get, binding, local) {
   // None on this computer yet: the takeover makes it, from the store's copy where an older Toolkit kept one.
   const store = binding.store || {};
   let copy = null;
+  let useless = null;
   if (store.kind === 'github' && store.repository) {
     let stored;
     // A read that failed says nothing of a copy: a file made from the default now would be kept from then on (#2366 row 152).
@@ -378,15 +379,20 @@ function settingsOf(get, binding, local) {
       const why = error.message.replace(/\.$/, '');
       return { state: 'copy-unread', text: `there are none on this computer yet, and whether the evidence store holds the owner's own could not be read, so none are made here. ${why}${why.endsWith(' again') ? '' : '; run the same command again'}`, store: null };
     }
-    if (stored.text !== null) {
+    if (stored.text) {
       try {
         const value = settings.readSettings(Buffer.from(stored.text, 'utf8'), profiles);
         if (same(value.repository, binding.repository)) copy = { text: stored.text, sha: stored.sha, value };
-      } catch (error) { if (error.code !== 'SETTINGS_INVALID') throw error; }
-    }
+        else useless = `it is for ${value.repository}, not this repository`;
+      } catch (error) {
+        if (error.code !== 'SETTINGS_INVALID') throw error;
+        useless = error.message.replace(/^The controller settings file/, 'it').replace(/\.$/, '');
+      }
+    } else if (stored.status === 200) useless = stored.text === null ? 'it is over 1 MB, so GitHub gave no text of it' : 'it is empty';
   }
+  const unused = useless && `the evidence store holds a copy of them at ${settings.storePath(binding.repository)} that was not used: ${useless}; it was left as it is`;
   return { state: 'none', text: copy ? `none on this computer yet; the takeover moves the evidence store's copy here (${describe(copy.value)})`
-    : `none on this computer yet; the takeover makes them from Toolkit's default (${describe(null)})`, store: copy };
+    : `none on this computer yet; the takeover makes them from Toolkit's default (${describe(null)})${unused ? `; ${unused}` : ''}`, store: copy, ...(unused ? { unused } : {}) };
 }
 
 // The app this takeover runs in, which the stack profile follows (INT-TK421-1513): the one the settings
@@ -409,11 +415,12 @@ function settleSettings(fact, { local, binding, transport, environment = process
   }
   const said = settings.stated({ settings: made.settings, app: appOf(local) });
   const describe = said.text;
-  const then = said.ask ? `; ${said.ask}` : '';
+  const unused = fact.unused ? { unused: fact.unused } : {};
+  const then = `${fact.unused ? `; ${fact.unused}` : ''}${said.ask ? `; ${said.ask}` : ''}`;
   const lanes = settings.lanesFrom(made.settings);
   // A file that appeared since the dry run (made is null) is used as it is; the store copy stays.
-  if (made.made === null) return { lanes, state: 'set', text: `${describe} (this computer, already there${fact.store ? `; the evidence store's copy at ${settings.storePath(binding.repository)} was left in place` : ''})${then}`, store: null };
-  if (made.made !== 'store') return { lanes, state: 'set', text: `${describe} (this computer, made from Toolkit's default)${then}`, store: null };
+  if (made.made === null) return { lanes, state: 'set', text: `${describe} (this computer, already there${fact.store ? `; the evidence store's copy at ${settings.storePath(binding.repository)} was left in place` : ''})${then}`, store: null, ...unused };
+  if (made.made !== 'store') return { lanes, state: 'set', text: `${describe} (this computer, made from Toolkit's default)${then}`, store: null, ...unused };
   // The store copy goes only now that this computer's file holds its values, so it is never the sole copy.
   const store = binding.store;
   const where = `repos/${store.repository}/contents/${settings.storePath(binding.repository).split('/').map(encodeURIComponent).join('/')}`;
@@ -436,7 +443,8 @@ function saveLanes(fact, { local, binding, transport, environment, lanes }) {
   catch (error) { if (!error.code) throw error; refuse(error.message); }
   const now = settingsOf(where => transport.request('GET', where), binding, local);
   // How the file got here stays said, a store copy left behind included.
-  return { ...now, text: now.text.replace('(this computer)', () => /\(this computer[^()]*\)/.exec(made.text)?.[0] ?? '(this computer)') };
+  const text = now.text.replace('(this computer)', () => /\(this computer[^()]*\)/.exec(made.text)?.[0] ?? '(this computer)');
+  return { ...now, text: made.unused ? `${text}; ${made.unused}` : text, ...(made.unused ? { unused: made.unused } : {}) };
 }
 
 // The settings fact once a live lanes value outside 1 to 9 is rewritten (ControllerSettings.fixDrift), with the
@@ -1147,7 +1155,7 @@ class TakeoverRun {
     result.record = { record_id: record.record_id, line: record.line, comment_id: record.id, url: record.url, created_at: record.created_at, author: record.login, resumed: record.resumed, ...(record.renumbered_from ? { renumbered_from: record.renumbered_from } : {}) };
     result.claim = { commit: sent.landed.commit, acting: { prefix: this.writer.prefix, session: this.writer.session } };
     facts.settings = settleSettings(facts.settings, { local: this.settingsHome, binding: this.binding, transport: this.transport, environment: this.here.environment || process.env });
-    result.settings = { state: facts.settings.state, text: facts.settings.text };
+    result.settings = { state: facts.settings.state, text: facts.settings.text, ...(facts.settings.unused ? { unused: facts.settings.unused } : {}) };
     // Read after the claim, so a gate the old controller assigned in its last minutes is listed too.
     this.owe(result, back, facts, { claimed: true });
     result.steps.left = takeoverSteps.leftText(facts.doc);
@@ -1263,7 +1271,8 @@ function formatTakeover(result) {
   const { parent, stop, record } = result;
   const owed = `${result.notes ? `${result.notes}\n` : ''}${stepText(result.steps)}${result.owed?.length ? `Owed now, in the same order:\n${result.owed.map(line => `- ${line}`).join('\n')}\n` : ''}${result.work ? `${result.work.rows.join('\n')}\n` : ''}${result.steps?.ready_made ? `Read as empty just now, so mark them: ${result.steps.ready_made}\n` : ''}`;
   const table = tableLines(result.table).map(line => `${line}\n`).join('');
-  if (result.done_line) return `${result.done_line}\n${owed}${result.next_action}\n${table}`;
+  // Not in the done line, which may be posted: a copy may name another repository.
+  if (result.done_line) return `${result.done_line}\n${result.settings?.unused ? `Controller settings: made from Toolkit's default; ${result.settings.unused}.\n` : ''}${owed}${result.next_action}\n${table}`;
   if (result.owed) return `${result.holds.map(entry => `${entry.code}: ${entry.detail}`).join('\n')}\nNothing was written. Parent #${parent.issue} is at epoch ${parent.epoch}; ${takeoverWork.gatesLine(result.work)}; ${takeoverWork.slotsLine(result.work)}.\n${owed}${table}`;
   const lines = [`Takeover dry run${result.repository ? ` of ${result.repository.name} (default branch ${result.repository.default_branch})` : ''}: ${result.ready ? 'ready' : 'not ready'}. Nothing was written.`,
     `Governance: ${result.governance.state}`, ...tableLines(result.table),
