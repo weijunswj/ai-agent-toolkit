@@ -13,7 +13,7 @@ const READER = path.join(SCRIPTS, 'toolkit-plain-git-read.cjs');
 const PRELOAD = path.join(__dirname, 'toolkit-test-module-blocker-preload.cjs');
 const CLAUDE_HOOK = path.join(SCRIPTS, 'toolkit-governance-hook.cjs');
 const CODEX_HOOK = path.join(SCRIPTS, 'toolkit-codex-helper-hook.cjs');
-const HELD = /the governance check failed, so nothing runs in this repository|the merge check failed, so this merge or push is refused|Toolkit helper guard failed|the check of which folder this command reaches broke off before it had an answer, so the command was not run/;
+const HELD = /the governance check failed, so nothing runs in this repository|the merge check failed, so this merge or push is refused|Toolkit helper guard failed|files that check for merges, pushes and Toolkit's own folder are missing or damaged/;
 
 // The reader is loaded by path so the hook tests below still run (and fail for the right reason)
 // on a base without it.
@@ -162,7 +162,7 @@ test('Claude Code: on the failure path a read that leaves the repository, or a w
       for (const command of OUTSIDE_READS) {
         const run = claude(t, broken, bash(command, tool));
         assert.equal(run.denied, true, `${broken} ${tool} ${command}: ${run.text}`);
-        assert.match(run.text, HELD, command);
+        assert.match(run.text, command.includes(USER_STATE) && broken[0] !== 'toolkit-shell-call.cjs' ? /Toolkit's user-state files .* must be read and changed only by Toolkit itself/ : HELD, command);
       }
     }
   }

@@ -129,15 +129,15 @@ function mergeDecision(input, options = {}) {
   try { return require('./toolkit-merge-hold.cjs').decide(input || {}, { host: 'codex', loneLanding: (...args) => require('./toolkit-lone-landing.cjs').hookCheck(...args), reviews: () => require('./toolkit-merge-train-finder.cjs'), closingReads: (...args) => require('./toolkit-closing-read.cjs').closingRead(...args), ...options }); } catch {
     let mayMerge = true;
     try { mayMerge = require('./toolkit-merge-hold.cjs').mayMerge(input || {}); } catch { mayMerge = !plainRead(input) && mentionsMergeOrPush(input); }
-    return mayMerge ? { deny: 'Toolkit: the merge check failed, so this merge or push is refused. Retry it; if this repeats, run `setup toolkit` to repair the Toolkit plugin.' } : folderBrokeOff(input);
+    return mayMerge ? { deny: 'Toolkit: the merge check failed, so this merge or push is refused. Retry it; if this repeats, run `setup toolkit` to repair the Toolkit plugin.' } : standIn(input);
   }
 }
-// The merge hold's folder check failed with it, so a shell call that may reach Toolkit's own folder is refused
-// (toolkit-folder-screen.cjs); when that file cannot load either, each shell call but a plain git read is.
-function folderBrokeOff(input) {
-  try { return require('./toolkit-folder-screen.cjs').brokeOff(input, { shellTools: SHELL_TOOL_NAMES }); } catch { return SHELL_TOOL_NAMES.has(input?.tool_name) && !plainRead(input) ? { deny: FOLDER_CHECK_DAMAGED } : null; }
+// The merge hold gave no answer, so its stand-in is asked (toolkit-merge-stand-in.cjs); when that file cannot load or read the
+// call either, each shell call but a plain git read is refused.
+function standIn(input) {
+  try { return require('./toolkit-merge-stand-in.cjs').standIn(input, SHELL_TOOL_NAMES); } catch { return SHELL_TOOL_NAMES.has(input?.tool_name) && !plainRead(input) ? { deny: CHECK_FILES_DAMAGED } : null; }
 }
-const FOLDER_CHECK_DAMAGED = 'Toolkit: files of the check of which folder a command reaches are missing or damaged, so the command was not run. Nothing is known to be wrong with the command: run it again once. If it is held again, repair Toolkit: update or reinstall its plugin in this app.';
+const CHECK_FILES_DAMAGED = 'Toolkit: files that check for merges, pushes and Toolkit\'s own folder are missing or damaged, so the command was not run. Nothing is known to be wrong with the command: run it again once. If it is held again, repair Toolkit: update or reinstall its plugin in this app.';
 
 // The screen when the merge hold cannot load: the call's text names merge or push, as written or as
 // the shell may spell its words (spellingReadings in toolkit-shell-call.cjs, written out here because
@@ -243,7 +243,6 @@ function mentionsMergeOrPush(input) {
   const paths = readings.flatMap((reading) => [reading, reading.replace(/%([2-7][0-9A-Fa-f])/g, (match, hex) => String.fromCharCode(parseInt(hex, 16)))]);
   return [...new Set(paths)].some((reading) => landsIn(reading.replace(/\/{2,}/g, '/')));
 }
-
 // How Codex's session log keeps what this chat showed, for the reader of its newest Needs you list (toolkit-numbered-approval.cjs).
 const shownIn = (file) => ({ file, textOf: ({ type, payload }) => {
   if (type !== 'response_item' || payload?.type !== 'message' || payload.role !== 'assistant') return null;
@@ -331,8 +330,8 @@ const PROMPT_TOOLS = new Set([
 // Each test reads one fact on its own, so a screen stays linear in the command's length. Never
 // narrower than the merge hold: tests compare the screen with it on a list of calls it refuses.
 const HOLD_ROUTES = [
-  // Toolkit's own folder, its user-state files and the session variable (STATE_WORDS, ToolkitFolders).
-  (text) => /\.ai-agent-toolkit/i.test(text) || namesSavedFiles(text),
+  // Toolkit's own folder; ownFolder asks the rule itself about each call.
+  (text) => /\.ai-agent-toolkit/i.test(text),
   // A folder move or GH_REPO: the merge hold follows each move to see where the command runs.
   (text) => /(?:^|[\s;&|(){}<>!])(?:cd|pushd|chdir|set-location|sl|push-location)(?=$|[\s;&|(){}<>])|\bGH_REPO\s*=/i.test(text),
   // A command that names Toolkit's hook scripts, which could feed them an event (HOOK_FEED).
@@ -653,15 +652,12 @@ function braceReadingCost(text, spans, comments) {
 }
 // The issue closure check's connector routes: a pull request create or edit, an issue close and GraphQL.
 const CLOSURE_TOOL = /(?:create|update|edit)_pull_request$|close_issue$|issue_write$|update_issue$|(?:^|__)(?:graphql|graphql_query|execute_graphql)$/i;
-// Whether a shell call may reach Toolkit's own folder unseen (toolkit-folder-screen.cjs). Such a call is decided in a
-// process of its own too: a folder check that ends this one, out of memory, would let the call run. When the file cannot
-// load, each shell call is.
-function mayReachToolkit(input) {
-  try { return require('./toolkit-folder-screen.cjs').callMayReach(input); } catch { return true; }
-}
-// Whether a text names Toolkit's saved files, by the words that file keeps for both hooks; true when it cannot load.
-function namesSavedFiles(text) {
-  try { return require('./toolkit-folder-screen.cjs').SAVED_FILES.test(text); } catch { return true; }
+// Whether the merge hold's stand-in refuses a shell call (toolkit-merge-stand-in.cjs). Such a call is decided in a
+// process of its own too: a merge hold that ends this one, out of memory, would let the call run. When the file cannot
+// load, each shell call is, and so is a long one, which this process does not read in full.
+const LONG_LINE = 1 << 14;
+function heldByStandIn(input, text) {
+  try { return text.length > LONG_LINE || Boolean(require('./toolkit-merge-stand-in.cjs').standIn(input, SHELL_TOOL_NAMES)); } catch { return true; }
 }
 // The string values of a tool input, joined by spaces: the words as the shell gets them, so a tab or a
 // line break between two words reads as the space it is (the input's JSON text writes it as `\t` or
@@ -693,7 +689,7 @@ function flagged(input) {
   // As written, as the shell may spell its words, and with cmd.exe's carets dropped (`.ai^-agent-toolkit`).
   const readings = [text, ...spellingReadings(text)];
   if (text.includes('^')) readings.push(text.replace(/\^/g, ''));
-  return filledLanding(readings) || readings.some((reading) => FLAGGED.some((screen) => screen(reading)) || HOLD_ROUTES.some((route) => route(reading))) || mayReachToolkit(input);
+  return filledLanding(readings) || readings.some((reading) => FLAGGED.some((screen) => screen(reading)) || HOLD_ROUTES.some((route) => route(reading))) || heldByStandIn(input, text);
 }
 const stalledReason = (cause) => `Toolkit could not check this call (${cause}), so it refused it: its checks guard commits, pushes, pull requests, merges, issue closes, Toolkit's own folder and new coding-agent sessions. Retry it; if this repeats, do the same work in smaller commands, or open Codex in a folder outside any git repository and say \`setup toolkit\` to repair the installed hooks. ${NEVER_OWNER}`;
 
@@ -770,4 +766,4 @@ async function main() {
   // hook failure and continues). An admitted request is exit 0 with empty output.
 }
 if (require.main === module) main().catch(() => deny(HELD));
-module.exports = { CODEX_DEADLINE_MS, CONNECTOR_MERGE, LOAD_MS, ANSWER_MS, PROMPT_TOOLS, SHELL_TOOL_NAMES, main, decide, decideInOwnProcess, decidePrompt, braceCost, flagged, governed, inputText, promptEvent, NEVER_OWNER, PROMPT_FAILED };
+module.exports = { CODEX_DEADLINE_MS, CONNECTOR_MERGE, LOAD_MS, ANSWER_MS, PROMPT_TOOLS, SHELL_TOOL_NAMES, main, decide, decideInOwnProcess, decidePrompt, braceCost, flagged, mergeDecision, governed, inputText, promptEvent, NEVER_OWNER, PROMPT_FAILED };

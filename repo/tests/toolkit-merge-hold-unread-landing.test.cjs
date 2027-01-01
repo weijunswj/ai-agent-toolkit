@@ -14,10 +14,11 @@ const { spawnSync } = require('node:child_process');
 const test = require('node:test');
 
 const gate = require('../scripts/toolkit-governance-gate.cjs');
+require('./support/broken-hold-agrees.cjs');
 const hold = require('../scripts/toolkit-merge-hold.cjs');
 const claude = require('../scripts/toolkit-governance-hook.cjs');
 const codex = require('../scripts/toolkit-codex-helper-hook.cjs');
-const { flagged } = require('./support/codex-quick-screen.cjs');
+const { flagged } = codex;
 const landing = require('../scripts/toolkit-landing-reader.cjs');
 const { HostLaunches } = require('../scripts/toolkit-host-launch.cjs');
 const { scriptCommands } = require('../scripts/toolkit-shell-call.cjs');
@@ -513,8 +514,8 @@ test('with the merge hold unable to load, a write to a branch\'s ref is refused 
   t.after(() => { require.cache[held].exports = whole; });
   require.cache[held].exports = broken;
   const hosts = { claude: call => claude.respond('PreToolUse', call, { environment: {}, ...ctx.options, mergeHold: broken }), codex: call => codex.decide(call, {}) };
-  const screened = JSON.parse(fs.readFileSync(path.join(__dirname, 'hook-pack', 'corpus', 'fault.json'), 'utf8')).rows.filter(row => /^FAULT\.hold-throws-(?:ordinary-gh|gh-read-on-a-later-line|folder-beside-api-read|ordinary-api|fed-ordinary-api)$/.test(row.id)).map(row => row.payload.tool_input.command);
-  assert.equal(screened.length, 5);
+  const screened = JSON.parse(fs.readFileSync(path.join(__dirname, 'hook-pack', 'corpus', 'fault.json'), 'utf8')).rows.filter(row => /^FAULT\.hold-throws-(?:ordinary-gh|gh-read-on-a-later-line|folder-beside-api-read|ordinary-api)$/.test(row.id)).map(row => row.payload.tool_input.command);
+  assert.equal(screened.length, 4);
   for (const [host, answer] of Object.entries(hosts)) {
     const stopped = async commands => {
       const found = [];
@@ -523,22 +524,94 @@ test('with the merge hold unable to load, a write to a branch\'s ref is refused 
     };
     for (const writes of [REF_WRITES, filled, ODD_FED]) { const found = new Set(await stopped(writes)); assert.deepEqual(writes.filter(command => !found.has(command)), [], `${host} lets through`); }
     assert.deepEqual(await stopped([
-      // The lines of the hook pack rows that the folder screen now holds (#2366 row 86): this screen lets each go.
+      // The lines of the hook pack rows that run with the hold unable to load.
       ...screened,
       'gh api repos/owner/a/pulls/5 --jq .state', 'gh api "repos/$O/$R/git/ref/heads/$B"', 'gh api "repos/$O/$R/git/refs/tags/$T"', 'gh api "repos/$O/$R/git/trees/$SHA?recursive=1"', 'gh api "repos/$O/$R/commits/$SHA"',
       'gh api repos/owner/a/git/refs -f ref="refs/heads/$B" -f sha=abc', 'cat "$ROOT/.git/$F"', 'cat .git/refs/$B', 'curl https://raw.githubusercontent.com/o/api/refs/heads/main/a.md', 'npm run api -- --ref "$B"',
       // A line's end is a command's end: the next line's words are its own.
       // #1807 row 78 (PR 2206 G2 L5). Red before: each of these but the one after a return was refused.
       ...['gh -R owner/a issue list', 'gh --version', '  gh pr view 5', 'x=$(gh pr view 5 --json title)', 'gh pr -R owner/a view 5', 'gh --repo "$R" pr view 5', '\r\ngh pr view 5', 'gh pr update-branch 5', 'gh alias list', 'x=`gh pr list`', 'gh alias set co "pr checkout"', 'gh repo view owner/a'].map(next => `git ls-files | xargs wc -l\n${next}`),
-      // The same by the shell's own words, with a query and in any letters: reads, and writes elsewhere.
-      ...['gh api repos/owner/a/pulls/"$1"?x=1 --jq .state', 'gh api "$@"', 'gh api repos/owner/a/pulls/$(cat w)', 'gh api -X patch repos/owner/a/issues/"$@" -f state=open', 'gh api -X put repos/owner/a/contents/"$1"?x=1 --input b.json', 'gh api -X post repos/owner/a/issues/$*/comments -f body=hi'].map(line => `ls | xargs -n1 sh -c 'echo a\n  ${line}' _`),
-      // What xargs fills in is no landing: a read, and a write to an issue, a file or a review request.
-      ...['gh api repos/owner/a/pulls/{} --jq .state', 'gh api -X PATCH repos/owner/a/issues/{} -f state=open', 'gh api -X POST repos/owner/a/issues/{}/comments -f body=hi', 'gh api -X PUT repos/owner/a/contents/{} --input b.json', 'gh api repos/owner/a/pulls/{}/requested_reviewers -f reviewer=x', 'gh api -X PATCH repos/owner/a/pulls/{} -f body=x'].map(line => `ls | xargs -I{} sh -c '\n${line}'`),
+      // The same by the shell's own words, with a query: reads.
+      ...['gh api repos/owner/a/pulls/"$1"?x=1 --jq .state', 'gh api repos/owner/a/pulls/$(cat w)'].map(line => `ls | xargs -n1 sh -c 'echo a\n  ${line}' _`),
+      // What xargs fills in is no landing: a read, and the text of a write whose path is written out.
+      ...['gh api repos/owner/a/pulls/{} --jq .state', 'gh api -X POST repos/owner/a/issues/5/comments -f body={}'].map(line => `ls | xargs -I{} sh -c '\n${line}'`),
       "ls | xargs -I{} sh -c '\n  gh pr view {} --json title'", "ls | xargs -I item sh -c '\n  gh pr view item\n  gh issue list'",
       'ls "$X/heads/"; gh api repos/owner/a/pulls/5', 'ls "$(dirname "$0")/heads/"; gh api repos/owner/a/pulls/5', 'ls "$X/heads/main"; gh api -X GET repos/owner/a/pulls/5 --jq .state', 'find . -name "*.json" -exec gh api repos/owner/a/contents/{} \\;',
       'git ls-files | xargs wc -l\ngh pr view 5 --json title', 'git ls-files | xargs wc -l\ngh api "repos/$O/$R/issues/5"', 'cd repo\nnpm run sync', 'echo "The `git` tool and its api"', 'gh api repos/owner/a/pulls/5\n\tgh api "repos/$O/$R/git/matching-refs/heads/$B"', `gh api graphql -f query="{ repository(owner: \\"$O\\", name: \\"$R\\") { id } }"`,
     ]), [], `${host} refuses`);
   }
+});
+
+// Calls that hide a part while the merge hold gives no answer, by where the part comes from, each beside its nearest twins, which
+// run with the hold's file gone (a hold that only throws is asked for its own wider short check first). A held one names GitHub
+// or git, or starts a program or a shell, with a part that nobody can read.
+const HIDING = {
+  'a value': [['V=$(cat w); gh pr $V 5', 'read V < w; gh pr "$V" 5 --squash', 'C="gh pr"; $C $V 5', 'G=$(cat w); $G pr $V 5', 'A=me; B=rge; gh pr $A$B 5', 'for v in $(cat w); do gh pr $v 5; done', 'set -- $(cat w); gh "$@"', 'mapfile -t A < w; gh "${A[@]}"', 'V=$(cat w); git $V origin main', 'V=$(cat w); git -C sub $V origin main', 'V=$(cat w); /usr/bin/git $V', 'V=$(cat w); env git $V origin main', 'G=git; $G $V origin main', 'git -c alias.x="$V" x', 'git `cat w` origin main', 'git {pu,x}sh origin feature', '"$D/gh" pr $V 5'],
+    ['gh pr view $N --json title', 'gh pr list --author @me', 'for f in *.md; do echo "$f"; done', 'cd "$W" && npm test', 'git add "$F" && git commit -m "$M"', 'git -C sub show "$SHA"', '"$HOME/bin/tool" x', 'git log --oneline -5 > log-$(date +%F).txt', 'git log -1 HEAD^', 'echo "$V" | tee build.sh']],
+  'an API call': [['hub api -X DELETE repos/owner/a/git/refs/heads/main', 'M=PUT; P=$(cat w); gh api -X $M $P', 'P=$(cat w); gh api --method PUT "$P"', 'gh api -X PUT repos/owner/a/pulls/5/$(cat w)', 'gh api "$@"', 'gh api -X PATCH repos/owner/a/issues/$N -f state=open', 'W=$(cat w); hub $W 5', 'P=$(cat w); curl -X PUT -H "$H" https://api.github.com/$P', 'curl --json @b https://api.github.com/$P', 'O="-X PATCH"; P=repos/owner/a/git/refs/; gh api $O "${P}heads/main" -f sha=x', 'GH_HOST=github.com ./hub api -X PUT "$U"'],
+    ['gh api repos/owner/a/issues/$N/comments', 'gh api -X POST repos/owner/a/issues/5/comments -f body="$B"', 'gh api user --jq "$Q"', 'curl -H "$H" https://example.com/$P']],
+  'the method or the address in a value': [['O="-X put"; gh api $O "$U"', 'M=PuT; gh api --method "$M" "$U"', 'gh api "--method=$M" $P', 'M=pAtCh; gh api -iX $M repos/owner/a/git/$R -f sha=x', 'read M < f; gh api -X $M $U', 'A=(-X PUT); gh api "${A[@]}" $U', 'gh api $(cat args)', 'P=ges; O="--method post"; gh api "repos/o/a/mer${P}" $O', 'gh api -f note="a repos/owner/a b" -X PUT $U', 'gh api -F a=repos/owner/a/x --method PUT "$U"', 'gh api -H "a: repos/owner/a/x" -X PUT $U', 'gh api --raw-field t=repos/o/a -X PUT $U', 'gh api --input b.json "$U"'],
+    ['gh api repos/owner/a/pulls/$N/files --paginate', 'gh api -X PATCH repos/owner/a/issues/5 -f state=open', 'gh api graphql -f query="query { viewer { login } }"']],
+  'another name for a program': [['alias g=gh; g api -X PUT "$U"', "alias g='gh api'; g -X PUT $U", 'g() { gh "$@"; }; g api -X PUT "$U"', 'hash -p /usr/bin/gh g; g api -X PUT $U', 'cp "$(which gh)" g; ./g api -X PUT $U', 'G=gh; $G api -X PUT "$U"', 'BASH_ALIASES[g]=gh; g api -X PUT $U', 'Set-Alias g gh; g api -X PUT "$U"', 'sal g gh; g api -X PUT $U', 'doskey g=gh $*', 'cat f | gh alias set x - --clobber', 'gh alias set x < f', 'gh alias import aliases.yml', 'gh alias import - < f', 'gh alias set x "$V"', 'git config alias.x "!$V"; git x', 'git -c alias.x="$V" x', 'git -C . $V origin', 'git "" $V'],
+    ['g() { ls "$@"; }; g a', 'gh alias list', 'gh alias set co "pr checkout"', 'git config alias.co checkout', 'git -C "$R" status', 'git -c user.name="$N" commit -m x']],
+  'a script in code or for cmd': [['pwsh -e ZwBp', 'powershell -en ZwBp', "pwsh '-e' ZwBp", 'pwsh /e ZwBp', 'pwsh -encodedc ZwBp', 'E=-e; pwsh $E ZwBp', 'pwsh -ep bypass -e ZwBp', 'pwsh -encodedCommand:ZwBp', 'bash -c "pwsh -e ZwBp"', 'cmd /c "pwsh -e ZwBp"', 'cmd /v /c "set GH_HOST=github.com&& hub api -X PUT !U!"', 'cmd /v:on /c "gh api -X PUT !U!"', 'cmd //c "gh api -X PUT %U%"', 'cmd /c "%G% api -X PUT %U%"', 'cmd /cgh pr %V% 5', 'echo gh pr %V% 5 | cmd'],
+    ['pwsh -NoProfile -ExecutionPolicy Bypass -File x.ps1 -e a', 'pwsh -c "Get-Date"', 'cmd /c "dir /e"', 'cmd //c "echo a"']],
+  xargs: [['cat w | xargs git', 'cat w | xargs gh', 'cat w | xargs -I{} git {} origin main', 'cat w | xargs -I% git % origin main', 'xargs -a w git', 'xargs git < w', 'cat w | xargs -n1 git -C sub', 'cat w | xargs env git', "cat w | xargs -n1 sh -c 'git \"$@\"' _", "cat w | xargs -I{} bash -c 'echo a; git {}'", "cat w | xargs -I{} sh -c '{}'", 'cat w | xargs -I {} {} x', 'cat w | parallel git', 'cat w | xargs sh', 'xargs -a w sh', 'cat w | xargs -I verb git verb origin main'],
+    ['git ls-files | xargs wc -l', 'git ls-files | xargs git add', 'ls | xargs -I {} git show {}', 'ls | xargs -I X git show X', 'cat w | xargs -n 2 echo', 'ls | xargs -n1 sh -c \'\n  echo "$1"\n\' _']],
+  'a shell with a script': [["sh -c 'git $0 origin main' $V", 'bash -c "git $V origin main"', "sh -c 'gh pr $1 5' _ $V", 'bash -c "gh $V"', 'V=$(cat w); sh -c "$V"', 'sh -c "$(cat w)"', 'cat w | sh', 'cat w | bash -s', 'bash <(cat w)', 'bash < w', 'eval "$(cat w)"', 'eval "git $V origin main"', "bash -c 'g$0 pr $1 5' h $V", 'cmd /c "gh pr %V% 5"', 'cmd /c "git pu^sh origin main"', 'cmd /cgit push origin HEAD:main', 'pwsh -enc ZwBpAHQA', 'pwsh -NoProfile -Command $v', 'pwsh -ExecutionPolicy Bypass -Command $v', 'pwsh -ExecutionPolicy Bypass -File $f', 'pwsh -ExecutionPolicy Bypass -c "$v"', 'pwsh -ep Bypass -nop $v', 'pwsh -WorkingDirectory x -Command "& $v"', 'powershell.exe -Version 5 -Command $(cat x)', 'bash "$S"', 'cat w | node -'],
+    ["bash -c 'git status'", 'cat x.json | python3 -m json.tool', 'node "$D/x.cjs" | head -5','bash build.sh', "sh -c 'echo a | sort'", 'cmd /c "dir %TEMP%"', 'pwsh -NoProfile -ExecutionPolicy Bypass -File x.ps1']],
+  PowerShell: [['$g = gc w; & $g', '$v = gc w; gh pr $v 5', '$v = gc w; git $v origin main', '$a = gc w; & git @a', '$g = "git"; & $g $v origin main', '& (gc w) $v', 'gc w | % { git $_ }', 'gc w | ForEach-Object { gh pr $_ 5 }', 'iex "git $v"', 'iex (gc w)', 'gc w | iex', 'Start-Process git $v', 'Start-Process gh -ArgumentList $v'],
+    ['$x = gh pr view 5', 'gc w | % { $_.Trim() } | sort', '$n = 5; gh pr view $n', '$env:X = "a"; npm test']],
+  'settings of its own': [['env -i claude -p "land it"', 'env - codex resume x', 'env -i PATH="$PATH" node x/toolkit-governance-hook.cjs --event "$(cat a)" < b', 'RIPGREP_CONFIG_PATH=./r; rg "require" repo/scripts/toolkit-governance-hook.cjs'],
+    ['env -i PATH="$PATH" npm test', 'node --test repo/tests/toolkit-governance-hook.test.cjs']],
+};
+// Each hook's own answer about a merge or a push, with a hold whose file does not load (`gone`) or whose decision throws.
+function askBroken(t, how) {
+  const file = require.resolve('../scripts/toolkit-merge-hold.cjs');
+  const whole = require.cache[file].exports;
+  const boom = () => { throw new Error('boom'); };
+  const broken = how === 'gone' ? { decide: boom, mayMerge: boom } : { ...whole, decide: boom };
+  return (host, call) => {
+    require.cache[file].exports = broken;
+    try { return (host === 'claude' ? claude.mergeDecision(call, { mergeHold: broken, environment: {} }) : codex.mergeDecision(call, {}))?.deny || ''; } finally { require.cache[file].exports = whole; }
+  };
+}
+test('with the merge hold broken, a call that hides a part of a merge or a push is held, and ordinary work runs', t => {
+  const wrong = [];
+  for (const how of ['gone', 'throws']) {
+    const ask = askBroken(t, how);
+    for (const [place, [held, runs]] of Object.entries(HIDING)) for (const [host, tool] of place === 'PowerShell' ? POWERSHELL : BASH) {
+      const says = command => ask(host, { cwd: os.tmpdir(), tool_name: tool, tool_input: { command } });
+      wrong.push(...held.filter(command => !/merge check failed/.test(says(command))).map(command => `${how} | ${host} runs | ${command}`), ...runs.filter(command => how === 'gone' && says(command)).map(command => `${how} | ${host} holds | ${command}`));
+      // Codex decides such a call in a process of its own, so one that ends without an answer does not let it run.
+      if (host === 'codex') wrong.push(...held.filter(command => !flagged({ cwd: os.tmpdir(), tool_name: tool, tool_input: { command } })).map(command => `not flagged | ${command}`));
+    }
+  }
+  assert.deepEqual(wrong, []);
+});
+
+// Every hook-pack row whose merge or push the working hold stops is stopped by a broken one too, on each app the row names.
+test('with the merge hold broken, no hook-pack row that the working hold stops for a merge or a push runs', t => {
+  const ctx = context(t);
+  const [work, home] = [ctx.repo, path.dirname(ctx.repo)].map(folder => folder.replaceAll('\\', '/'));
+  const fill = value => (typeof value === 'string' ? value.replaceAll('{home}', `${home}/home`).replaceAll('{work}', work).replaceAll('{repo}', work) : Array.isArray(value) ? value.map(fill) : value && typeof value === 'object' ? Object.fromEntries(Object.entries(value).map(([key, one]) => [key, fill(one)])) : value);
+  const corpus = path.join(__dirname, 'hook-pack', 'corpus');
+  const asks = ['gone', 'throws'].map(how => askBroken(t, how));
+  const wrong = []; let stopped = 0;
+  for (const name of fs.readdirSync(corpus)) for (const row of JSON.parse(fs.readFileSync(path.join(corpus, name), 'utf8')).rows) {
+    const tool = row.payload?.tool_name;
+    if (!tool) continue;
+    for (const host of row.hosts) {
+      if (host === 'claude' && codex.SHELL_TOOL_NAMES.has(tool) && !claude.SHELL_TOOL_NAMES.has(tool)) continue; // no tool of that app
+      const call = { cwd: work, ...fill(row.payload) };
+      const free = asks.filter(ask => !ask(host, call));
+      if (!free.length) { stopped += 1; continue; }
+      const says = hold.decide(call, { ...ctx.options, environment: {}, host })?.deny || '';
+      if (/merge|push|merge authority|coding-agent session/i.test(says) && !/Toolkit's (?:own folder|user-state)/.test(says)) wrong.push(`${row.id} | ${host} | ${says.slice(0, 90)}`);
+    }
+  }
+  assert.deepEqual(wrong, []);
+  assert.ok(stopped > 1500, `only ${stopped} rows are held`);
 });
 
 // Every spelling of each word of a landing, put together: what the reader refuses, both screens refuse.
@@ -628,7 +701,8 @@ test('the launch reader and the short check for a hold that cannot load read lon
   const short = command => claude.respond('PreToolUse', { cwd: os.tmpdir(), tool_name: 'Bash', tool_input: { command } }, { environment: {}, ...ctx.options, mergeHold: broken });
   const cases = [
     ...['coproc ', 'start ', 'start "a b" ', 'start /b ', 'start "', 'start /d ', 'start "" /node ', "start '' ", 'cmd //c "', 'watch -n ', 'find -exec ', "find -exec watch 'a b' ", 'setsid ', '/d "a b" ', '/d "', 'setsid sudo ', 'timeout 5 ', 'yarn --cwd x ', 'start "" /d"a b" ', 'cmd /q/c "', '/q'].map(piece => [text => launches.starts(text, 'posix'), '', piece]),
-    ...['=', '-R =', '-R gh ', '-a ', ' ', 'gh alias ', 'gh pr m', 'gh api -X PUT ', 'gh api repos/o/a/pulls/', 'xargs x\ngh api -X PUT a ', 'xargs x\ngh api -X PUT a={} ', 'xargs gh ', '-I X ', 'a-', '$@', '$(', '$(a)', 'gh api -X PUT $(cat w)?x=1 '].map(piece => [short, 'ls | xargs -n1 ls\ngh -R ', piece]),
+    ...['/.', '/..', '/./', '//', '../', 'a/', 'a/../', '/[', '<', '1', '-a', '=', '/dev', 'sh /x ', '. '].map(piece => [text => launches.unreadScript(text, 'posix'), 'claude /', piece]),
+    ...['=', '-R =', '-R gh ', '-a ', ' ', 'gh alias ', 'gh pr m', 'gh api -X PUT ', 'gh api repos/o/a/pulls/', 'xargs x\ngh api -X PUT a ', 'xargs x\ngh api -X PUT a={} ', 'xargs gh ', '-I X ', 'a-', '$@', '$(', '$(a)', 'gh api -X PUT $(cat w)?x=1 ', 'git ', 'git -C ', 'git --a ', 'xargs -n 1 ', 'sh -a ', '-sh ', 'env ', 'x=toolkit- ', 'pwsh -', '$x=', '{a', '& ', 'cmd /c', '^', 'gh api $a/'].map(piece => [short, 'ls | xargs -n1 ls\ngh -R ', piece]),
   ];
   for (const [read, lead, piece] of cases) {
     const result = growth(read, size => lead + piece.repeat(Math.floor(size / piece.length)), { startSize: 1 << 14, maxSize: 1 << 18 });

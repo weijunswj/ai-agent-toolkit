@@ -586,8 +586,10 @@ test('read-only API text, literal dash values and document markers keep their co
 test('proven refusals omit unreadable-state recovery and moved body files name the actual recovery',()=>{
   const refused=adapter.issueClosureDecision(shell(`gh issue close 1 -R ${repo}`),{guard:setup().guard});
   assert.match(refused.deny,/open native descendants/);assert.doesNotMatch(refused.deny,/retry when GitHub is readable/);
-  const moved=adapter.issueClosureDecision(shell(`cd sub && gh pr create -R ${repo} --title T --body-file f.md`),{guard:setup().guard});
-  assert.match(moved.deny,/changes folder first.*absolute path/);assert.doesNotMatch(moved.deny,/may be generated/);
+  for(const move of ['cd sub','\\cd sub','"cd" sub']){
+    const moved=adapter.issueClosureDecision(shell(`${move} && gh pr create -R ${repo} --title T --body-file f.md`),{guard:setup().guard});
+    assert.match(moved.deny,/changes folder first.*absolute path/,move);assert.doesNotMatch(moved.deny,/may be generated/,move);
+  }
   const unknown=adapter.issueClosureDecision(shell(`gh issue close 1 -R ${repo}`),{guard:{assertClosable(){return {status:'unknown',reason:'unavailable'};}}});assert.match(unknown.deny,/retry when GitHub is readable/);
 });
 

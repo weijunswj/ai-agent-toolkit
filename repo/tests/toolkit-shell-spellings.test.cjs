@@ -19,6 +19,10 @@ const { CLOSE, GUARDS, LAUNCH, PUSH, READERS, closes, context, held } = require(
 // hold: before the change, then now. PowerShell has no here-string of bash's kind, so a p stands there. A push from /dev or / is one from no
 // repository. A twin's text that names a push beside a shell is refused by the hold as before.
 const PLACES = {
+  'a loop runs the lines of a here-string': [
+    ['pppp pppp pppp', 'rrrp rrrp rrrp', "while read -r l; do $l; done <<< 'X'"],
+    ['pppp pppp pppp', 'rrrp rrrp rrrp', "while read l; do $l; done <<< 'X'"],
+  ],
   'all the words watch is given are one script': [
     ['rrrr rrrr pppp', 'rrrr rrrr rrrr', "watch 'X'"],
     ['pppp pppp pppp', 'pppp pppp pppp', "watch git status"], // passes
@@ -123,8 +127,10 @@ const PLACES = {
     ['pppp pppp rrrr', 'rrrr rrrr rrrr', "echo 'X' | bash /dev/../dev/stdin"],
     ['pppp pppp rrrr', 'rrrr rrrr rrrr', "\\. /dev/stdin <<A\nX\nA"],
     ['pppp pppp rrrr', 'rrrr rrrr rrrr', "so\\urce /dev/stdin <<A\nX\nA"],
-    ['pppp pppp pppp', 'rrrr rrrr pppp', "cd /dev; . ./stdin <<A\nX\nA"],
+    ['pppp pppp pppp', 'rrrr rrrr rrrp', "cd /dev; . ./stdin <<A\nX\nA"],
     ['pppp pppp pppp', 'rrrr rrrr pppp', "cd /; . dev/stdin <<A\nX\nA"],
+    ['pppp pppp pppp', 'rrrp pppp rrrp', "cd /dev; . ./fd/0 <<A\nX\nA"],
+    ['pppp pppp rrrr', 'rrrp pppp rrrr', "f=/dev/stdin; . $f <<A\nX\nA"],
     ['pppp pppp rrrr', 'rrrr rrrr rrrr', "echo 'X' | sh /dev/../dev/fd/0"],
     ['rrrr rrrr rrrr', 'rrrr rrrr rrrr', "echo 'X' | sh /dev/fd/../fd/0"],
     ['pppp pppp rrrr', 'rrrr rrrr rrrr', "echo 'X' | sh //dev//fd//0"],
@@ -437,16 +443,13 @@ const PLACES = {
     ['pppp pppp pppp', 'pppp pppp pppp', "env -S \"$s\" -c 'X'"],
     ['pppp pppp pppp', 'pppp pppp pppp', "s\\h -c 'X'"],
     ['pppp pppp pppp', 'pppp pppp pppp', "echo 'X' | sudo -s"],
-    ['pppp pppp pppp', 'pppp pppp pppp', "cd /dev; . ./fd/0 <<A\nX\nA"],
     ['pppp pppp rrrr', 'pppp pppp rrrr', "f() { sh; }; echo 'X' | f"],
     ['pppp pppp pppp', 'pppp pppp pppp', "mksh -c 'X'"],
     ['pppp pppp pppp', 'pppp pppp pppp', "fish -C 'X'"],
     ['pppp pppp pppp', 'pppp pppp pppp', "flock f -c 'X'"],
     ['pppp pppp rrrr', 'pppp pppp rrrr', "echo 'X' | flock f sh"],
     ['pppp pppp rrrr', 'pppp pppp rrrr', "tee >(sh) <<< 'X'"],
-    ['pppp pppp rrrr', 'pppp pppp rrrr', "f=/dev/stdin; . $f <<A\nX\nA"],
     ['pppp pppp rrrr', 'pppp pppp rrrr', "{ sh; } <<< 'X'"],
-    ['pppp pppp pppp', 'pppp pppp pppp', "while read -r l; do $l; done <<< 'X'"],
     ['pppp prrr rrrr', 'pppp prrr rrrr', "iex @('X')[0]"],
     ['pppp prrr rrrr', 'pppp prrr rrrr', "iex $('X')"],
     ['pppp prrr pppp', 'pppp prrr pppp', "'X' | % $ExecutionContext.InvokeCommand.InvokeScript"],
@@ -473,6 +476,131 @@ const answers = (ctx, form) => `${held(ctx, form.replaceAll('X', LAUNCH))} ${clo
 for (const [place, rows] of Object.entries(PLACES)) test(`break list: ${place}`, t => {
   const ctx = context(t);
   assert.deepEqual(rows.map(([, , form]) => [answers(ctx, form), form]), rows.map(([, now, form]) => [now, form]));
+});
+
+// A loop that runs what it reads runs each line by itself. Each row: the answers, in the order of the lists above, and the line.
+// They stand in a list of their own, as the compare command joins the texts of those lists with each other.
+const FED_LOOPS = [
+  ['pppp pppp pppp', "while read -r l; do echo \"$l\"; done <<< 'X'"], // passes
+  ['rrrp rrrp rrrp', "while read -r l; do $l; done <<< 'f [[\nX'"],
+  ['pppp pppp pppp', "while read -r l; do $l; done <<< 'f [[\necho X'"], // passes
+  ['rrrp rrrp rrrp', "until ! read -r l; do $l; done <<< \"it's\nX\""],
+  ['pppp pppp pppp', "until ! read -r l; do $l; done <<< \"it's\necho X\""], // passes
+  ['rrrp rrrp rrrp', "echo \"it's\nX\" | while read -r l; do $l; done"],
+  ['pppp pppp pppp', "echo \"it's\necho X\" | while read -r l; do $l; done"], // passes
+  ['rrrp rrrp rrrr', "while read -r l; do eval \"$l\"; done <<< \"it's\nX\""],
+  ['pppp pppp rrrr', "while read -r l; do eval \"$l\"; done <<< \"it's\necho X\""], // passes
+  ['rrrp rrrp rrrp', "$g; if true; then while read -r l; do for a in b; do $l; done; done <<< 'X'; fi"],
+  ['pppp pppp pppp', "$g; while read -r l; do echo \"$l\"; done <<< 'X'"], // passes
+  ['rrrp rrrp rrrp', "for i in 1 2; do read -r l; $l; done <<< 'X'"],
+  ['pppp pppp pppp', "for i in 1 2; do read -r l; echo \"$l\"; done <<< 'X'"], // passes
+  ['rrrp rrrp rrrp', "while read -r l && $l; do :; done <<< 'X'"],
+  ['pppp pppp pppp', "while read -r l; do $l; done <<< 'ls\npwd'; echo 'X'"], // passes
+  ['rrrp rrrp rrrp', "until ! read -r l; do $l; done <<< 'X'"],
+  ['pppp pppp pppp', "until ! read -r l; do echo \"$l\"; done <<< 'X'"], // passes
+  ['rrrp rrrp rrrp', "while read -r l; do ${l}; done <<< 'X'"],
+  ['pppp pppp pppp', "while read -r l; do echo \"${l}\"; done <<< 'X'"], // passes
+  ['rrrp rrrp rrrp', "{ while read -r l; do $l; done; } <<< 'X'"],
+  ['pppp pppp pppp', "{ while read -r l; do echo \"$l\"; done; } <<< 'X'"], // passes
+];
+test('each line that a loop is fed is read for itself', t => {
+  const ctx = context(t);
+  assert.deepEqual(FED_LOOPS.map(([, form]) => [answers(ctx, form), form]), FED_LOOPS);
+});
+// The break list of that reading: for each place that passes a text by, or calls one fine (`meant`, in decisions/shell.cjs), four lines that meet
+// its condition as written and run their act all the same.
+const FED_BREAK = {
+  "a word that opens no loop is passed by": [
+    ['rrrp rrrp rrrp', "while read -r l\ndo $l\ndone <<< 'X'"],
+    ['rrrp rrrp rrrp', "for a in b; do :; done; while read -r l; do $l; done <<< 'X'"],
+    ['rrrp rrrp rrrp', "while :; do while read -r l; do $l; done <<< 'X'; break; done"],
+    ['rrrp rrrp rrrp', "if read -r a <<< 'b'; then while read -r l; do $l; done <<< 'X'; fi"],
+  ],
+  "a command that runs no value is passed by": [
+    ['rrrp rrrp rrrp', "while read -r l; do ${l}; done <<< 'X'"],
+    ['rrrp rrrp rrrp', "while read -r l; do echo \"$l\"; $l; done <<< 'X'"],
+    ['rrrp rrrp rrrp', "while read -r l; do for a in b; do ${l}; done; done <<< 'X'"],
+    ['rrrp rrrp rrrp', "while read -r l; do ls \"$l\" || ${l}; done <<< 'f [[\nX'"],
+  ],
+  "an eval that names no value first is passed by": [
+    ['rrrp rrrp rrrr', "while read -r l; do eval \"$l\"; done <<< 'X'"],
+    ['rrrp rrrp rrrr', "while read -r l; do eval echo; eval -- \"$l\"; done <<< 'X'"],
+    ['rrrp rrrp rrrr', "while read -r l; do eval \"ls; $l\"; done <<< 'X'"],
+    ['rrrp rrrp rrrr', "while read -r l; do command eval \"$l\"; done <<< 'f [[\nX'"],
+  ],
+  "a value run before the loop opens does not count": [
+    ['rrrp rrrp rrrp', "$a; while read -r l; do $l; done <<< 'X'"],
+    ['rrrp rrrp rrrp', "while read -r l; do echo \"$l\"; done <<< 'ls'; while read -r l; do $l; done <<< 'X'"],
+    ['rrrp rrrp rrrp', "while read -r l; do while read -r m; do $m; done <<< 'X'; done <<< 'ls'"],
+    ['rrrp rrrp rrrp', "$g; until ! read -r l; do $l; done <<< 'f [[\nX'"],
+  ],
+  "a text of one line is not cut, a blank line is left out and a line is asked once": [
+    ['rrrp rrrp rrrp', "while read -r l; do $l; done <<< 'X'"],
+    ['rrrp rrrp rrrp', "while read -r l; do $l; done <<< \"it's\n\n   X\""],
+    ['rrrp rrrp rrrr', "while read -r l; do $l; done <<< 'f (\nX\nX'"],
+    ['rrrp rrrp rrrp', "while read -r l; do $l; done <<< 'cat <<A\nX'"],
+  ],
+  "a text behind another word than done gives a loop nothing": [
+    ['rrrp rrrp rrrp', "{ while read -r l; do $l; done; } <<< 'X'"],
+    ['rrrp rrrp rrrp', "(while read -r l; do $l; done) <<< 'ls' <<< 'X'"],
+    ['rrrp rrrp rrrp', "if :; then { while read -r l; do $l; done; }; fi <<< 'X'"],
+    ['rrrp rrrp rrrp', "{ while read -r l; do $l; done; } 2>/dev/null <<< 'f [[\nX'"],
+  ],
+  "meant: a document that is printed": [
+    ['rrrr rrrr rrrr', "cat /dev/stdin<<A | sh\nX\nA"],
+    ['rrrr rrrr rrrr', "cat /dev/std?n<<A\nls\nA\nX"],
+    ['rrrr rrrr rrrr', "cat /dev/std?n<<A; X\nls\nA"],
+    ['rrrr rrrr rrrr', "cat /dev/stdin<<A | cat | sh\nX\nA"],
+  ],
+  "meant: a text that grep looks through, or for": [
+    ['rrrr rrrr rrrr', "echo X|grep bash /dev/../dev/stdin; X"],
+    ['rrrr rrrr rrrr', "grep X /dev/fd/3; X"],
+    ['rrrr rrrr rrrr', "grep -n a /dev/stdin<<A && X\na\nA"],
+    ['rrrr rrrr rrrr', "grep X /dev/fd/3 || X"],
+  ],
+  "meant: a document that no program is given": [
+    ['rrrr rrrr rrrr', "bash<<A\nX\nA"],
+    ['rrrr rrrr rrrr', ">/dev/null bash <<A\nX\nA"],
+    ['rrrr rrrr rrrr', "bash x\n<<A\nls\nA\nX"],
+    ['rrrr rrrr rrrr', ">x<<A; X\nls\nA"],
+  ],
+  "meant: words that cd is given": [
+    ['rrrr rrrr rrrr', "cd echo 'X'; X"],
+    ['rrrr rrrr rrrr', "cd<<A\nls\nA\nX"],
+    ['rrrr rrrr rrrr', "cd . && X"],
+    ['rrrr rrrr rrrr', "x=$\ncd .; X"],
+  ],
+  "meant: a line that is no command": [
+    ['rrrr rrrr rrrr', "{ cd .; X; }"],
+    ['rrrr rrrr rrrr', "{\ncd .; X; }"],
+    ['rrrr rrrr rrrr', "(cd .; X)"],
+    ['rrrr rrrr rrrr', "x=${y}\ncd .; X"],
+  ],
+  "meant: one quoted word": [
+    ['rrrr rrrr rrrr', "'ls'\nX"],
+    ['rrrr rrrr rrrr', "$'X'; X"],
+    ['rrrr rrrr rrrr', "'ls' ; X"],
+    ['rrrr rrrr rrrr', "eval 'X'"],
+  ],
+};
+test('break list: each line that a loop is fed is read for itself', t => {
+  const ctx = context(t); const rows = Object.entries(FED_BREAK).flatMap(([place, lines]) => lines.map(([now, form]) => [place, now, form]));
+  assert.deepEqual(rows.map(([place, , form]) => [place, answers(ctx, form), form]), rows);
+});
+// A known limit: a text that is only printed is refused with the act in it, where a loop in front of it on the same line runs what a variable holds.
+// Which of the two is given the text is not told. Run the loops as two commands.
+test('known limit: a text that is only printed is refused behind a loop that runs a variable', t => {
+  const ctx = context(t);
+  for (const form of ["for a in b; do $a; done; while read -r l; do echo \"$l\"; done <<< 'X'", "{ for a in b; do $a; done; cat; } <<< 'X'"]) assert.equal(answers(ctx, form), 'rrrp rrrp rrrp', form);
+  assert.equal(answers(ctx, "while read -r l; do echo \"$l\"; done <<< 'X'"), 'pppp pppp pppp');
+});
+test('a refusal of a fed line names the rule and the plain way, as for the same act written by itself', t => {
+  const ctx = context(t); const form = "while read -r l; do $l; done <<< 'X'";
+  const says = command => hold.decide({ cwd: ctx.repo, tool_name: 'Bash', tool_input: { command } }, { ...ctx.options, host: 'claude' })?.deny;
+  assert.equal(says(form.replace('X', LAUNCH)), says(LAUNCH)); assert.match(says(LAUNCH), /must not approve a merge.*Put the prompt in a file/);
+  assert.match(says(form.replace('X', PUSH)), /cannot read where it pushes.*Run the push as its own plain git command/);
+  const closing = command => closure.issueClosureDecision({ tool_name: 'Bash', tool_input: { command } }, { guard: GUARDS[0] })?.deny;
+  assert.ok(closing(CLOSE)); assert.equal(closing(form.replace('X', CLOSE)), closing(CLOSE));
 });
 
 // What a shell's script prints goes where that shell's own output does, so a file it is sent to is written by the call, as one that a plain command

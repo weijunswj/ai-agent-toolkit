@@ -307,6 +307,12 @@ test('what is piped into a shell is read alike by both checks', t => {
   const forms = ["echo 'X' | sh", "printf '%s' 'X' | bash -s", "echo 'X' | tee >(sh)", "echo 'X' | (true; sh)", "echo 'X' | sudo bash", "echo 'cd /tmp; X' | sh", "echo 'X' | bash /dev/stdin", "'X' | % { iex -Command $_ }"];
   for (const form of forms) assert.deepEqual([form, closes(form.replaceAll('X', CLOSE))], [form, held(ctx, form.replaceAll('X', LAUNCH))]);
 });
+test('red-first (#2366): a script on any input number is read by both checks', t => {
+  const ctx = context(t); const run = [];
+  const forms = ["bash /dev/fd/3 3<<< 'X'", "sh /dev/fd/7 7<<< 'X'", ". /dev/fd/3 3<<< 'X'", "source /proc/self/fd/4 4<<< 'X'", "bash < /dev/fd/3 3<<< 'X'", "sudo bash /dev/fd/3 3<<<'X'", "exec 3<<< 'X'; bash /dev/fd/3", "exec 5<<< 'X'; . /dev/fd/5", "exec 3<<< 'X'; sh <&3", "bash /dev/fd/3 3<<A\nX\nA", "{ sh /dev/fd/3; } 3<<< 'X'"];
+  for (const form of forms) { if (closes(form.replaceAll('X', CLOSE)) === 'pppp') run.push(`close | ${form}`); if (held(ctx, form.replaceAll('X', LAUNCH)) === 'pppp') run.push(`launch | ${form}`); }
+  assert.deepEqual(run, []);
+});
 test('a close that may go ahead is asked about once, and passes in the same forms', () => {
   const forms = ['X', "echo 'X' | sh", 'y=${x%% #*}; X', "echo $'a\\'b'; X", '>f X'];
   assert.deepEqual(forms.map(form => form.replaceAll('X', CLOSE)).filter(command => closes(command, GUARDS[1]) !== 'pppp'), []);
