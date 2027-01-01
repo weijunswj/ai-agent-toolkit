@@ -2,7 +2,7 @@
 
 // The comparison with main gives the same answer wherever the checkout lies: in a clone of GitHub, in a clone of a folder, or in an unpacked
 // archive that was made a repository. The closing questions name no repository, so they hang on the one they are asked from, which is the
-// questions' own. The real command, table and checks are copied into a repository each; only the kinds and the cases are fewer.
+// questions' own. The real command, table and checks are copied into a repository; only the kinds and the cases are fewer.
 const assert = require('node:assert/strict');
 const fs = require('node:fs'); const os = require('node:os'); const path = require('node:path');
 const { spawnSync } = require('node:child_process');
@@ -28,20 +28,20 @@ const NO_STOP = { [CLOSURE]: swap(FILES[CLOSURE], 'if (!repository && (command.m
 const NOTHING = { 'repo/scripts/toolkit-train-bump.cjs': `${FILES['repo/scripts/toolkit-train-bump.cjs']}// changed\n` };
 
 const home = fs.mkdtempSync(path.join(os.tmpdir(), 'compare-any-folder-')); test.after(() => removeTempFolder(home));
-// A checkout with the origin given, asked by its own command from its own folder.
-function asked(name, origin, now) {
-  const root = path.join(home, name); const git = (...args) => { const run = spawnSync('git', ['-C', root, '-c', 'user.name=T', '-c', 'user.email=t@example.com', '-c', 'core.autocrlf=false', ...args], { encoding: 'utf8', windowsHide: true }); assert.equal(run.status, 0, run.stderr); };
+// The checkout, with the origin given, asked by its own command from its own folder.
+function asked(origin, now) {
+  const root = path.join(home, 'checkout'); const git = (...args) => { const run = spawnSync('git', ['-C', root, '-c', 'user.name=T', '-c', 'user.email=t@example.com', '-c', 'core.autocrlf=false', ...args], { encoding: 'utf8', windowsHide: true }); assert.equal(run.status, 0, run.stderr); };
   const write = files => { for (const [file, text] of Object.entries(files)) { fs.mkdirSync(path.dirname(path.join(root, file)), { recursive: true }); fs.writeFileSync(path.join(root, file), text); } };
-  if (!fs.existsSync(root)) { write(FILES); git('init', '-q', '--template='); quietGit(root); if (origin) git('remote', 'add', 'origin', origin); git('add', '.'); git('commit', '-qm', 'main'); } else git('checkout', '-q', '-f', '.');
-  write(now); const { status, stdout, stderr } = spawnSync(process.execPath, [COMMAND, '--base', 'HEAD', '--texts', '1', '--workers', '1'], { cwd: root, encoding: 'utf8', windowsHide: true, env: { ...process.env, NODE_PATH: path.join(ROOT, 'node_modules') } });
+  if (!fs.existsSync(root)) { write(FILES); git('init', '-q', '--template='); quietGit(root); git('add', '.'); git('commit', '-qm', 'main'); } else git('checkout', '-q', '-f', '.');
+  git('config', 'remote.origin.url', origin); write(now); const { status, stdout, stderr } = spawnSync(process.execPath, [COMMAND, '--base', 'HEAD', '--texts', '1', '--workers', '1'], { cwd: root, encoding: 'utf8', windowsHide: true, env: { ...process.env, NODE_PATH: path.join(ROOT, 'node_modules') } });
   return { status, said: (stdout + stderr).replace(/main [0-9a-f]{7},/, 'main <base>,') };
 }
 
 test('red-first: a moved closing that is no longer stopped is lost, and nothing else is, whatever the origin of the checkout', async t => {
   const answers = [];
   for (const [what, origin] of [['an origin on GitHub', 'https://github.com/owner/b.git'], ['a folder as its origin', path.join(home, 'elsewhere')]]) await t.test(what, () => {
-    const lost = asked(what, origin, NO_STOP); for (const kind of KINDS) assert.match(lost.said, new RegExp(`LOST [^\\n]*closing check, ${kind}: `), lost.said); assert.equal(lost.status, 1, lost.said);
-    const kept = asked(what, origin, NOTHING); assert.doesNotMatch(kept.said, /LOST/); assert.equal(kept.status, 0, kept.said); answers.push([lost.said, kept.said]);
+    const lost = asked(origin, NO_STOP); for (const kind of KINDS) assert.match(lost.said, new RegExp(`LOST [^\\n]*closing check, ${kind}: `), lost.said); assert.equal(lost.status, 1, lost.said);
+    const kept = asked(origin, NOTHING); assert.doesNotMatch(kept.said, /LOST/); assert.equal(kept.status, 0, kept.said); answers.push([lost.said, kept.said]);
   });
   assert.deepEqual(answers[1], answers[0]);
 });
