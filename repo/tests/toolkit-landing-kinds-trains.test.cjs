@@ -17,7 +17,7 @@ test('an asking train is open: work that asks nobody lands beside it, joins it n
   assert.match(alone.next[0], /^merge #2 alone at /, JSON.stringify(alone));
   assert.equal(merge(w, { ready: [2], open: [60] }, 2), null, 'the merge step lets it through too');
   assert.match(merge(w, { ready: [5], open: [60] }, 5), /^train #60 is open, so #5 lands with a merge train, not alone \(STACK_ONTO\)\. It asks the owner: it touches "Who can sign in"/);
-  assert.match(merge(w, { ready: [2, 4], open: [60] }, 2), /^#4 is ready too, so #2 lands with a merge train, not alone \(TRAIN_NEW\)\./);
+  assert.match(merge(w, { ready: [2, 4], open: [60], moved: true }, 2), /^#4 is ready too, so #2 lands with a merge train, not alone \(TRAIN_NEW\)\./);
   assert.equal(merge(w, { ready: [2, 5], open: [60] }, 2), null, 'one that asks is no reason to wait');
   // Two of them go as a train of their own, on main beside the asking one, which build allows with no reason given.
   const two = find(w, { ready: [2, 4], open: [60], main: running });
@@ -51,7 +51,7 @@ test('a train that asks nobody is open: work that asks starts behind it and neve
 
 test('with no list the same pull requests share trains, joins and answers as they do today', t => {
   const w = world(t, { list: null });
-  const { result, manifest, out } = find(w, { ready: [2, 3] });
+  const { result, manifest, out } = find(w, { ready: [2, 3], moved: true });
   assert.deepEqual([manifest.members.map(entry => entry.pr), result.plans, result.asks], [[2, 3], undefined, undefined]);
   assert.equal(w.build('toolkit-train/both', out).ok, true);
   w.board(50, [2]);
