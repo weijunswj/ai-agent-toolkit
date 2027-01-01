@@ -358,14 +358,14 @@ test('C-2: an accepted gate-session is kept in this computer\'s cache; a refused
   assert.deepEqual(kept().map(entry => `${entry.assignment} ${entry.sessions.length}`).sort(), ['g1 1', 'g2 0']);
   // End to end: the owed check lists the launch until that run records it, and the archive until its close is.
   const owed = transcript => owedCheck.owedList({ repository: 'acme/app', transcript, cache: { net: [] }, cacheModule: attentionCache, env: {}, deps: { attentionDir: fx.attentionDir } }).items.map(item => item.key);
-  const launched = { launches: [{ session: localId(3), gate: 'G2', title: 'Review', held: false, assignment: 'g2' }], archived: [] };
+  const launched = { launches: [{ session: localId(3), gate: 'G2', title: 'Review', held: false, assignment: 'g2' }] };
   assert.deepEqual(owed(launched), [`record:${localId(3)}`]);
   run();
   assert.deepEqual(kept().find(entry => entry.assignment === 'g2'), { issue: 30, assignment: 'g2', sessions: [hash(3)], closed: false });
   assert.deepEqual(owed(launched), []);
-  assert.deepEqual(owed({ launches: [], archived: [localId(3)] }), ['closed:g2']);
+  assert.deepEqual(owed({ launches: [], archiveCalls: new Map([[localId(3), { archived: true, at: Date.now(), archivedAt: Date.now() }]]) }), ['closed:g2']);
   assert.equal(fx.run(['gate-session', '--issue', '30', '--assignment', 'g2', '--closed']).error, null);
-  assert.deepEqual(owed({ launches: [], archived: [localId(3)] }), []);
+  assert.deepEqual(owed({ launches: [], archiveCalls: new Map([[localId(3), { archived: true, at: Date.now(), archivedAt: Date.now() }]]) }), []);
 });
 
 // #1467 row 73 (PR 1877 G2 L5): a close the task's state can no longer take (it keeps the newest gate
@@ -402,7 +402,7 @@ test('red-first (#1467 R2): assign and reopen keep the assignment here with no h
   fx.attentionDir = tmp();
   const kept = () => attentionCache.readGateSessions('acme/app', { attentionDir: fx.attentionDir })
     .map(({ issue, assignment, host, sessions, closed }) => ({ issue, assignment, host, sessions: sessions.length, closed })).sort((a, b) => a.issue - b.issue || a.assignment.localeCompare(b.assignment));
-  const owed = (minutes, launches = []) => owedCheck.owedList({ repository: 'acme/app', transcript: { launches, archived: [] }, cache: { net: [] }, cacheModule: attentionCache, env: {},
+  const owed = (minutes, launches = []) => owedCheck.owedList({ repository: 'acme/app', transcript: { launches }, cache: { net: [] }, cacheModule: attentionCache, env: {},
     deps: { attentionDir: fx.attentionDir, nowMs: start + minutes * 60000 } }).items.map(item => item.key).sort();
   const start = fx.github.clock;
   assert.equal(fx.run(['assign', '--issue', '30', '--role', 'G1', '--assignment', 'g1']).error, null);

@@ -241,6 +241,7 @@ class PrRebumpOperation {
   attempt(pr, run) {
     let scratch;
     let snapshot;
+    let lane = null;
     try {
       const skip = this.eligible(pr);
       if (skip) return { number: pr.number, status: 'skipped', reason: skip };
@@ -260,7 +261,7 @@ class PrRebumpOperation {
         return { number: pr.number, ...summary };
       }
       // A new version has the checks run again, so it waits for a lane like any other step of a landing.
-      const lane = this.lane([pr.number]);
+      lane = this.lane([pr.number]);
       if (lane?.refuse) return { number: pr.number, status: 'skipped', reason: lane.refuse };
       const candidate = this.prepare(cwd, pr, snapshot);
       const latest = this.api(`repos/${this.repo}/pulls/${pr.number}`);
@@ -269,11 +270,14 @@ class PrRebumpOperation {
       const group = remoteGroupRefusal(this.g(cwd, SETTING_NAMES).split(/\r?\n/));
       if (group) throw new Error(`${group.stopped} Next: ${group.next}`);
       // No force, lease, rebase, default-branch push or GitHub merge operation.
+      const { note } = lane || {};
+      lane = null; // From here it may have been pushed, so its mark stays.
       const push = this.git(cwd, ['push', 'origin', `HEAD:refs/heads/${pr.head.ref}`]);
       const readback = this.remoteSha(pr.head.ref);
       if (readback !== candidate) throw new Error(push.status === 0 ? 'push read-back differs; reconcile before retry' : 'push failed or uncertain; reconcile remote before retry');
-      return { number: pr.number, status: 'verified', main, oldHead: snapshot.head, head: candidate, level: snapshot.level, version: snapshot.target, ...(lane?.note ? { lane_note: lane.note } : {}) };
+      return { number: pr.number, status: 'verified', main, oldHead: snapshot.head, head: candidate, level: snapshot.level, version: snapshot.target, ...(note ? { lane_note: note } : {}) };
     } catch (error) {
+      lane?.ended?.();
       // Keep failed preparation for inspection; never retry a push here.
       let reason = error.message;
       if (scratch && fs.existsSync(path.join(scratch, '.git', 'MERGE_HEAD'))) {

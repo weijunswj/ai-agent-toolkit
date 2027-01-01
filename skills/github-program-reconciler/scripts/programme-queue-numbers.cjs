@@ -83,7 +83,7 @@ const picksWithout = (picks, out) => picks.flatMap(pick => {
   const { prs, apart } = pick.landing ?? { prs: [{ issue: pick.issue, pr: pick.pr }], apart: [] }, left = prs.filter(({ pr }) => !out.includes(pr));
   return left.length ? [{ ...pick, ...left[0], landing: { prs: left, apart } }] : [];
 });
-const landingText = ({ prs, apart }) => `${prs.map(({ issue, pr, why }) => `PR #${pr} of #${issue}${why ? ` (${why})` : ''}`).join(', ')}${prs.length > 1 ? ' together in one merge train' : ''}${apart.length ? ` (not with ${prs.length > 1 ? 'them' : 'it'}: ${apart.map(({ issue, pr, why }) => `PR #${pr} of #${issue}, ${why}`).join('; ')})` : ''}`;
+const landingText = ({ prs, apart }) => `${prs.map(({ issue, pr, why }) => `PR #${pr}${issue === null ? '' : ` of #${issue}`}${why ? ` (${why})` : ''}`).join(', ')}${prs.length > 1 ? ' together in one merge train' : ''}${apart.length ? ` (not with ${prs.length > 1 ? 'them' : 'it'}: ${apart.map(({ issue, pr, why }) => `PR #${pr} of #${issue}, ${why}`).join('; ')})` : ''}`;
 const urgent = outcome => outcome?.urgent === true;
 const numbered = outcome => urgent(outcome) || (Number.isSafeInteger(outcome?.order) && outcome.order > NO_NUMBER);
 // A task's queue number in the parent document, or null where it has none (the attention cache's working chats, #1546 row 161).

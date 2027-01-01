@@ -156,6 +156,9 @@ const GATED_VERDICTS = ['READY_FOR_G2', 'PLAN_READY'];
 //   at_head: <full 40-character SHA>
 //   next_action: one line
 //   blockers: first; second
+// A line more, `name: value` with a name of one word, is passed over (#1808 row 445: 171 of 920 builders' returns had one, as
+// `pr:` or `tier:`), beside all five of these only, and it changes none of them. Refused: a name given twice, one of the five in
+// another spelling, and a line with no such name or set in deeper than the first, which may go on with the line above it.
 function parseReturnBlock(message) {
   if (typeof message !== 'string' || !message.includes('```toolkit-return')) return { entry: null, error: null };
   const own = require('./github-page.cjs').readPage(message).lines.filter(line => line.text.includes('```toolkit-return') && !(line.sure && (line.kind === 'code' || line.hidden || line.quote)));
@@ -163,12 +166,17 @@ function parseReturnBlock(message) {
   // One it shows in another way, as below a raw tag, is said to be unreadable.
   if (!blocks.length) return { entry: null, error: own.length ? 'RETURN_BLOCK_INVALID' : null };
   const fields = {};
-  for (const line of blocks.at(-1)[1].split(/\r?\n/)) {
-    if (!line.trim()) continue;
-    const match = /^\s*([a-z_]+)\s*:\s*(.*?)\s*$/.exec(line);
-    if (!match || !RETURN_KEYS.includes(match[1]) || Object.hasOwn(fields, match[1])) return { entry: null, error: 'RETURN_BLOCK_INVALID' };
-    fields[match[1]] = match[2];
+  const names = new Set();
+  const lines = blocks.at(-1)[1].split(/\r?\n/).filter(line => line.trim());
+  for (const line of lines) {
+    const [, indent, label, value] = /^(\s*)([A-Za-z][\w-]*)\s*:\s*(.*?)\s*$/.exec(line) || [];
+    const name = label?.toLowerCase().replaceAll('-', '_');
+    const own = RETURN_KEYS.includes(label);
+    if (!label || names.has(name) || (!own && indent.length > lines[0].search(/\S/))) return { entry: null, error: 'RETURN_BLOCK_INVALID' };
+    names.add(name);
+    if (own) fields[label] = value;
   }
+  if (names.size > Object.keys(fields).length && !RETURN_KEYS.every(key => Object.hasOwn(fields, key))) return { entry: null, error: 'RETURN_BLOCK_INVALID' };
   const verdict = !fields.verdict_requested || /^none$/i.test(fields.verdict_requested) ? null : fields.verdict_requested.toUpperCase();
   const entry = {
     return_id: fields.return_id || '',

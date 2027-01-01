@@ -165,7 +165,7 @@ check('every check finished', [
 ]);
 
 const NOW = Date.parse('2026-12-26T12:00:00Z');
-const moved = entries => movedHeads({ repository: 'example/app', transcript: { launches: [], archived: [] }, covered: new Set(), cache: null, recorded: [], assignmentId: () => null, nowMs: NOW,
+const moved = entries => movedHeads({ repository: 'example/app', transcript: { launches: [] }, archived: new Set(), covered: new Set(), cache: null, recorded: [], assignmentId: () => null, nowMs: NOW,
   landing: { moved: entries.map((entry, at) => ({ number: at + 1, head: HEAD, from: OLD, at: '2026-12-25T00:00:00Z', carried: false, ...entry })) } }).items.map(({ text }) => [Number(/#(\d+)/.exec(text)[1]), /only a save/.test(text)]);
 const hoursAgo = hours => new Date(NOW - hours * 60 * MINUTE).toISOString();
 check('a moved head that is only a save is left out', [

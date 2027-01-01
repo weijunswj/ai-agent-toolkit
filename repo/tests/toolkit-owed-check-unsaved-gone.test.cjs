@@ -50,6 +50,28 @@ for (const [name, set, why, hint] of REFUSED) {
   });
 }
 
+// A look at a folder that is gone starts git six times. Beside a full load on 31 December 2026 each took 1.5 to 2.8 seconds, so one
+// look took 11 of the 5 it has. The hook says so then, and the hook pack's rows for such a build take that answer too.
+test('red-first (#1808 row 451, #1807 row 213): the pack rows of a build whose folder is gone take the hook\'s own words that time ran out, and no other answer without theirs', t => {
+  const pack = require('../scripts/toolkit-hook-pack.cjs');
+  const rows = pack.loadCorpus().rows.filter(row => /^UNSAVED\.controller-told-of-a-commit-(?:on-no-branch|let-go-as-rewritten)$/.test(row.id));
+  assert.equal(rows.length, 2);
+  const answer = context => ({ decision: 'deny', reason: 'toolkit-owed-check-hook', context, problems: [], failed: [], late: [] });
+  const { build, git, close, end, newChat } = lostBuild(t);
+  const says = minutes => { newChat(); return end(minutes).result.output.reason; };
+  const { work } = build(3, { hours: 3 });
+  says(0); close(); remove(work);
+  git.takes = 6000; git.fail = () => true;
+  const late = says(31);
+  git.takes = 0;
+  const failed = says(62);
+  for (const row of rows) {
+    assert.equal(pack.meets(row, 'claude', answer(late)), true, `${row.id}: ${late}`);
+    assert.equal(pack.meets(row, 'claude', answer(failed)), false, `${row.id}: git could not read it, for another reason`);
+    assert.equal(pack.meets(row, 'claude', answer(late.replaceAll('this repository was not read for it just now', 'x'))), false, `${row.id}: something else ran out of time`);
+  }
+});
+
 test('red-first (PR 2410 G2 M4): a build ended by gone is named again when its folder is back', t => {
   const { build, named, close, ends, refused } = lostBuild(t);
   const { work } = build(3, { hours: 3 });

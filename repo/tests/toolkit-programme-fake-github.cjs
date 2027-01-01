@@ -79,6 +79,7 @@ class FakeGitHub {
     // listed), null for a login GitHub does not know, a number, the status of a refused read, or a whole answer { status, json }.
     this.permissions = new Map();
     this.sweepHead = crypto.createHash('sha1').update('initial fake state').digest('hex');
+    this.fileCommits = new Map(); // A file write's commit, and the one it was made on.
     this.sweepTrees = new Map(); this.sweepCommits = new Map(); this.sweepSequence = 0;
     this.snapshots.set(this.sweepHead, new Map());
   }
@@ -271,9 +272,11 @@ class FakeGitHub {
       return ok(404, { message: 'Not Found' });
     }
     if ((match = /^repos\/[^/]+\/[^/]+\/compare\/([0-9a-f]{40})\.\.\.([0-9a-f]{40})$/.exec(path)) && method === 'GET') {
-      const ancestors = sha => { const seen = new Set(); const walk = at => { if (!at || seen.has(at)) return; seen.add(at); for (const parent of this.sweepCommits.get(at)?.parents || this.programmeParents(at)) walk(parent); }; walk(sha); return seen; };
+      const ancestors = sha => { const seen = new Set(); const walk = at => { if (!at || seen.has(at)) return; seen.add(at); for (const parent of this.sweepCommits.get(at)?.parents || this.fileCommits.get(at) || this.programmeParents(at)) walk(parent); }; walk(sha); return seen; };
       const [base, head] = [match[1], match[2]];
-      return ok(200, { status: base === head ? 'identical' : ancestors(head).has(base) ? 'ahead' : ancestors(base).has(head) ? 'behind' : 'diverged' });
+      const at = [base, head].map(sha => this.snapshots.get(sha) || new Map());
+      const files = [...new Set(at.flatMap(tree => [...tree.keys()]))].filter(file => at[0].get(file)?.sha !== at[1].get(file)?.sha).map(filename => ({ filename }));
+      return ok(200, { status: base === head ? 'identical' : ancestors(head).has(base) ? 'ahead' : ancestors(base).has(head) ? 'behind' : 'diverged', files });
     }
     if (path === 'user' && method === 'GET') return ok(200, { login: this.login });
     if ((match = /^repos\/weijunswj\/ai-agent-toolkit\/(commits\/main|contents\/repo\/CONTROLLER\.md)$/.exec(path)) && method === 'GET') {
@@ -509,7 +512,9 @@ class FakeGitHub {
     const before = this.snapshots.get(`c${this.commits}`) || new Map();
     this.commits += 1;
     this.snapshots.set(`c${this.commits}`, new Map(this.files));
+    const last = this.sweepHead;
     this.sweepHead = crypto.createHash('sha1').update(`contents-${this.commits}-${++this.sweepSequence}`).digest('hex');
+    this.fileCommits.set(this.sweepHead, [last]);
     this.snapshots.set(this.sweepHead, new Map(this.files));
     this.touched(before, this.sweepHead, message);
   }
