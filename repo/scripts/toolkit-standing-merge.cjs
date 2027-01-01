@@ -18,7 +18,6 @@
 // with nothing to ask for showed the merge card, as no try was given a second chance.
 
 const { TrainOwner } = require('./toolkit-train-owner.cjs');
-const { KeptGit, LateTries } = require('./toolkit-landing-reads.cjs');
 const { openerOf } = require('../../skills/github-program-reconciler/scripts/own-account.cjs');
 
 const SHA = /^[0-9a-f]{40}$/;
@@ -31,9 +30,6 @@ function readOptions(deadline, floorMs) {
   if (left < floorMs) return null;
   return left === Infinity ? {} : { timeoutMs: Math.max(1, Math.ceil(left)) };
 }
-
-// The late tries of `merge` at the question `question`, at one commit `main` of the default branch where that was read.
-const lateTries = (merge, question, { registryOptions, main = null }) => new LateTries(registryOptions, { repository: merge.repository.toLowerCase(), pr: merge.pr, head: merge.sha.toLowerCase(), main, question });
 
 // The default branch's commit as GitHub has it now, read once for a hook call. The failure it prevents: a
 // folder whose copy of that branch is old read a pull request that puts back a newer change to the merge rules
@@ -72,19 +68,25 @@ class LiveMain {
   }
 }
 
-// `standing` is the hold's standing answer (its repository, its folder, the default branch's commit and the merge scope,
+// What LiveMain read for the folder `root`, asked once for a whole hook call: `kept` is the Map that call shares.
+function liveMain(kept, root, parts) {
+  const key = `live-main:${root}`;
+  if (!kept.has(key)) kept.set(key, new LiveMain(parts));
+  return kept.get(key).read();
+}
+
+// `standing` is the hold's standing answer (its repository, its folder, the default branch's commit, the late tries of a
+// merge where it keeps any, and the merge scope,
 // toolkit-auto-merge-eligible.cjs, which holds the always-ask list and what the landing itself touches), `account`
 // a function giving the signed-in account (own-account.cjs), `transport` one giving the hook call's GitHub
 // transport (or `facts` a reader in its place, toolkit-train-owner.cjs GitHubTrainFacts), `rules` the
 // eligibility check's readers of a UAT: line and of listed files (uatVerdict, listedAt), `reviews` a function giving
 // the merge train finder's readers of a review (toolkit-owner-ask.cjs PullAsk), `deadline` the call's
-// performance.now() end, `floorMs` the least time a read starts with and `registryOptions` where its late tries are
-// noted. The merge train's land asks the same thing for its route.
+// performance.now() end and `floorMs` the least time a read starts with. The merge train's land asks the same thing for its route.
 class StandingMerge {
-  #standing; #account; #transport; #facts; #rules; #reviews; #deadline; #floorMs; #registryOptions; #git = new KeptGit();
+  #standing; #account; #transport; #facts; #rules; #reviews; #deadline; #floorMs; #git = null;
 
-  constructor({ standing, account, transport, facts = null, rules, reviews = null, deadline = Infinity, floorMs = 0, registryOptions = {} }) {
-    this.#registryOptions = registryOptions;
+  constructor({ standing, account, transport, facts = null, rules, reviews = null, deadline = Infinity, floorMs = 0 }) {
     this.#standing = standing;
     this.#account = account;
     this.#transport = transport;
@@ -115,16 +117,16 @@ class StandingMerge {
   // The same as one refusal, made by `deny` (a sentence to the refusal that asks), or { again } where the time ended with
   // nothing read that asks: why to run the merge again, with no question to the owner; null when it does not wait.
   refusal(merge, pull, deny) {
-    const tries = lateTries(merge, 'owner', { registryOptions: this.#registryOptions, main: this.#standing.base() });
-    this.#git = new KeptGit(tries.answers);
+    const tries = this.#standing.tries?.(merge, 'owner', this.#standing.base());
+    this.#git = tries?.git();
     const found = this.reasons(merge, pull);
-    const late = found.length && found.every(entry => entry.unread) && !readOptions(this.#deadline, this.#floorMs) ? tries.late(this.#git.answers) : null;
-    if (!late) tries.over();
+    const late = tries && found.length && found.every(entry => entry.unread) && !readOptions(this.#deadline, this.#floorMs) ? tries.late(this.#git.answers) : null;
+    if (!late) tries?.over();
     if (!found.length) return null;
     const name = `${merge.repository}#${merge.pr}`;
     if (late && !late.twice) return { again: `whether ${name} waits for the user could not be read (${outOfTime('all of it')}), so this merge is refused. ${late.again}` };
-    const first = late ? `${name}: ${LateTries.AGAIN}. Only if it is refused again:` : found.map(entry => entry.first).find(Boolean);
-    return { ...deny(`task auto-merge is on for ${this.#standing.repository}, but ${found.map(entry => entry.why).join(' Also, ')}${late ? ` Before you ask, ${LateTries.AGAIN}.` : ''}`), ...(first ? { first } : {}) };
+    const first = late ? `${name}: ${late.step}. Only if it is refused again:` : found.map(entry => entry.first).find(Boolean);
+    return { ...deny(`task auto-merge is on for ${this.#standing.repository}, but ${found.map(entry => entry.why).join(' Also, ')}${late ? ` Before you ask, ${late.step}.` : ''}`), ...(first ? { first } : {}) };
   }
 
   // The same beside a reason the hold found before the closure check read the pull request, so it is read here:
@@ -171,8 +173,8 @@ class StandingMerge {
 
   #owner(listed = null) {
     const { root, repository, base } = this.#standing;
-    return new TrainOwner({ cwd: root, base: base(), repository, transport: this.#transport, facts: this.#facts, listed, deadline: this.#deadline, run: this.#git.run });
+    return new TrainOwner({ cwd: root, base: base(), repository, transport: this.#transport, facts: this.#facts, listed, deadline: this.#deadline, run: this.#git?.run });
   }
 }
 
-module.exports = Object.freeze({ LiveMain, StandingMerge, lateTries });
+module.exports = Object.freeze({ StandingMerge, liveMain });

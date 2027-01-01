@@ -182,7 +182,7 @@ class GitHubFacts {
     this.#spawn = (file, args, options) => this.#noted(args, run(file, args, options));
     // A batched read GitHub refused is read again through REST, so only one that did not finish is a failed read.
     if (batch && keepIn && !own && SHA40.test(landing?.head || '')) this.#questions = new KeptQuestions(keepIn, { repository, pr: landing.pr, head: landing.head });
-    if (batch) this.#batch = new OpenPullsRead({ repository, ...(own ? { own: landing.pr, asked: { heads: own, tasks: [] } } : { asked: this.#questions?.last(), tooMuch: () => this.#questions.tooMuch() }), run: args => {
+    if (batch) this.#batch = new OpenPullsRead({ repository, pageText: reviewCap.taskPageText, ...(own ? { own: landing.pr, asked: { heads: own, tasks: [] } } : { asked: this.#questions?.last(), tooMuch: () => this.#questions.tooMuch() }), run: args => {
       const result = run('gh', args, { encoding: 'utf8', windowsHide: true, maxBuffer: 64 * 1024 * 1024 });
       return result.error ? this.#noted(args, result) : result;
     } });

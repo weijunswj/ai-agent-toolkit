@@ -107,6 +107,23 @@ test('the next try asks git only for what the late one had not', t => {
   assert.ok(rest < whole, `${rest} of ${whole}`);
 });
 
+// The hold counts late tries only with what its hook entry passes in, and without it each one brings the card again.
+test('each app\'s hook entry passes the late tries in', async () => {
+  const s = scene('normal'), at = require.resolve('../scripts/toolkit-merge-hold.cjs'), real = require.cache[at].exports, seen = [];
+  const input = { cwd: s.f.root, session_id: SESSION, tool_name: 'Bash', tool_input: { command: `gh pr merge 50 --merge --match-head-commit ${s.head}` } };
+  const mergeHold = { ...real, decide: (_, options) => { seen.push(options); return { deny: 'stopped here' }; } };
+  require.cache[at].exports = mergeHold;
+  try {
+    await require('../scripts/toolkit-codex-helper-hook.cjs').decide(input, {});
+    await require('../scripts/toolkit-governance-hook.cjs').respond('PreToolUse', input, { mergeHold, registryOptions: s.f.opts.registryOptions, environment: {} });
+  } finally { require.cache[at].exports = real; }
+  assert.deepEqual(seen.map(({ host }) => host), ['codex', 'claude']);
+  for (const { host, lateTries } of seen) {
+    const tries = () => lateTries({ repository: 'Example/Repo', pr: 50, sha: s.head.toUpperCase() }, host, s.f.opts.registryOptions);
+    assert.deepEqual([tries().late().twice, tries().late().twice], [false, true], host);
+  }
+});
+
 test('only an answer about full commits that are here is kept', () => {
   const one = 'a'.repeat(40), two = 'b'.repeat(40), asked = [];
   const git = (status = 0) => new KeptGit([], (file, args) => { asked.push(args); return { status, stdout: 'x', stderr: '' }; });

@@ -22,7 +22,6 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { HEADS_A_CALL, checkSuites, commitChecks, headPart, suiteContexts } = require('../../skills/github-program-reconciler/scripts/commit-checks.cjs');
 const requiredChecks = require('../../skills/github-program-reconciler/scripts/required-checks.cjs');
-const reviewCap = require('../../skills/github-program-reconciler/scripts/review-cap.cjs');
 
 const SHA = /^[0-9a-f]{40}$/;
 // GitHub stops a query that reads too much (RESOURCE_LIMITS_EXCEEDED): twenty busy pull requests and their
@@ -62,10 +61,12 @@ class OpenPullsRead {
 
   // `asked` is what the last check had to ask (KeptQuestions), or null: { heads, tasks }, read with the open
   // pull requests. `tooMuch()` is told when GitHub would not read that much in one call. With `own` it is the
-  // small read of that pull request (pullsQuery).
+  // small read of that pull request (pullsQuery). `pageText` gives a task page's text (review-cap.cjs taskPageText).
+  #pageText;
   #tooMuch;
   #own;
-  constructor({ repository, run, asked = null, own = null, tooMuch = () => {} }) {
+  constructor({ repository, run, pageText, asked = null, own = null, tooMuch = () => {} }) {
+    this.#pageText = pageText;
     this.#own = own;
     this.#repository = repository;
     this.#run = run;
@@ -121,7 +122,7 @@ class OpenPullsRead {
     if (together) {
       // A commit GitHub no longer has is left to be asked for as before.
       for (const [index, sha] of this.#asked.heads.entries()) if (together.repo[`c${index}`]) this.#commits.set(sha, together.repo[`c${index}`]);
-      for (const task of this.#asked.tasks) this.#tasks.set(task, reviewCap.taskPageText(together.repo[`t${task}`]));
+      for (const task of this.#asked.tasks) this.#tasks.set(task, this.#pageText(together.repo[`t${task}`]));
     }
     return { defaultBranch: branch.name, main: { head: main.oid, committedAt: main.committedDate }, viewer: first.viewer?.login ?? null, pulls };
   }
@@ -188,7 +189,7 @@ class OpenPullsRead {
       const batch = [...new Set([number, ...wanted()])].filter(task => !this.#tasks.has(task)).slice(0, TASKS_A_CALL);
       const answer = this.#ask(`query($owner:String!,$name:String!) { repository(owner:$owner,name:$name) { ${batch.map(taskPart).join(' ')} } }`);
       if (!answer || answer.errors.some(error => error.type !== 'NOT_FOUND')) { this.#tasksRefused = true; return undefined; }
-      for (const task of batch) this.#tasks.set(task, reviewCap.taskPageText(answer.repo[`t${task}`]));
+      for (const task of batch) this.#tasks.set(task, this.#pageText(answer.repo[`t${task}`]));
     }
     return this.#tasks.get(number);
   }
@@ -354,16 +355,21 @@ class LateTries {
     this.#key = { late: question, repository, pr, head, main };
   }
 
+  // Those of `merge`, as the merge hold knows it, at `main` where the default branch's commit was read.
+  static of(merge, question, registryOptions, main = null) { return new LateTries(registryOptions, { repository: merge.repository.toLowerCase(), pr: merge.pr, head: merge.sha.toLowerCase(), main, question }); }
+
   // Whether the last try ran out of time, and the git answers it had (KeptGit).
   get before() { return Array.isArray(this.#files.get(this.#key)); }
   get answers() { return this.before ? this.#files.get(this.#key).filter(pair => Array.isArray(pair) && pair.length === 2 && pair.every(text => typeof text === 'string')) : []; }
 
-  // Notes that this try did, with the git `answers` it had, and gives { again, twice }: what to do now, and whether the
-  // one before was late too.
+  git() { return new KeptGit(this.answers); }
+
+  // Notes that this try did, with the git `answers` it had, and gives { step, again, twice }: what to do now, the same as
+  // the whole answer, and whether the one before was late too.
   late(answers = []) {
     const twice = this.before;
     this.#files.put(this.#key, answers);
-    return { again: `Retry it; ${LateTries.AGAIN}. Ask the user nothing.`, twice };
+    return { step: LateTries.AGAIN, again: `Retry it; ${LateTries.AGAIN}. Ask the user nothing.`, twice };
   }
 
   // This try read all of it.
