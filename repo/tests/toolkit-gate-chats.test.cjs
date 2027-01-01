@@ -383,8 +383,8 @@ test('red-first and break list (#1807 row 219): a Job line that is quoted for ce
   }
 });
 
-// Nothing is passed over without a word where a check hangs on it: a chat whose brief has only quoted Job lines is told once that
-// its call was not checked against one, and a job on its record still decides.
+// Nothing is passed over without a word where a check hangs on it: a chat whose brief has only quoted Job lines is told with
+// each call that it was not checked against one, and a job on its record still decides.
 test('break list (#1807 row 219): a chat whose Job lines are all quoted is told so when its call is tied', t => {
   const F = '```', TOLD = /the first `Job:` line of this chat's brief stands in a code block or a comment, where none counts, so this G\d call was checked against no `Job:` line\./;
   const run = (gate, extra, call) => { const dir = scratch(t), home = path.join(dir, 'home'); fs.mkdirSync(home); const chat = session(t, { gate, extra, folder: checkout(dir), home }); return { first: chat.call(call), again: chat.call(call), home }; };
@@ -395,7 +395,7 @@ test('break list (#1807 row 219): a chat whose Job lines are all quoted is told 
     const { first, again } = run(gate, extra, call);
     assert.deepEqual([first.deny, again.deny], [null, null], name);
     assert.match(said(first.notes), TOLD, name);
-    assert.deepEqual(again.notes, [], `${name}: said once`);
+    assert.deepEqual(again.notes, first.notes, `${name}: said with each call that goes through`);
   }
   const own = `Keep \`<!-- x -->\` as it is.\nJob: PR 1790 at ${A}`;
   assert.match(String(run('G2', own, comment(B)).first.deny), /brief says `Job: PR 1790 at a{40}`, but this verdict is for head b{7}/, 'its own line behind a named comment is checked');
@@ -473,7 +473,7 @@ test('break list (#1807 row 219): what a chat is told of an order that was passe
     const chat = start(gate, extra), first = chat.call(call);
     assert.equal(first.deny, null, name);
     assert.match(said(first.notes), want, name);
-    assert.deepEqual(chat.call(call).notes, [], `${name}: said once`);
+    assert.deepEqual(chat.call(call).notes, first.notes, `${name}: said with each call that goes through`);
   }
   // A refusal by the line outside says so itself, as no note goes with one; the right call behind it is told too, and a second verdict is not.
   const older = start('G2', `${quoted}\n${old}`);
@@ -498,6 +498,71 @@ test('break list (#1807 row 219): what a chat is told of an order that was passe
   fs.mkdirSync(unread.store.folder, { recursive: true });
   fs.writeFileSync(unread.store.fileOf(chats.chatHash(unread.id)), '{ not json');
   assert.match(said(unread.call(bash('git push origin feat-a')).notes), /could not be read .*let through unchecked/);
+});
+
+// A word about a check that was not made goes with each call let through, whatever came before it (PR 2514 G2 round 3, H2): no
+// cell passes without it. `main` is what the repository's main branch answers to the same call.
+test('red-first (#1807 row 219): a call let through for a chat whose order was passed over always carries the word', t => {
+  const F = '```', words = 'Job: review it with care.';
+  const GATE = {
+    G2: { own: `Job: PR 1790 at ${A}`, old: `Job: PR 1700 at ${C}`, call: old => comment(old ? C : B), stamp: call => JSON.parse(JSON.stringify(call).replace('/xhigh pin', '/high pin')), main: 'refused' },
+    G0: { own: 'Job: plan g0-1790-own', old: 'Job: plan g0-1700-old', call: old => bash(SAVE(old ? 'g0-1700-old' : 'g0-1790-plan')), stamp: call => ({ ...call, effort: { level: 'low' } }), main: 'refused' },
+    G1: { own: 'Job: PR 1790', old: 'Job: PR 1700', call: () => bash('git push origin feat-a'), stamp: call => ({ ...call, effort: { level: 'low' } }), main: 'passes' },
+  };
+  const BESIDE = { 'the order alone': () => '', 'a line of words below it': () => `\n${words}`, 'an older order below it': ({ old }) => `\n${old}` };
+  // Each course up to the call, and whether the tie is on record by then. A call another check refused loses its note with the answer.
+  const COURSE = {
+    'nothing before': () => {}, 'a try that another check refused': (chat, call) => { assert.equal(chat.call(call).deny, null); }, 'a try refused for its stamp': (chat, call, { stamp }) => { assert.match(String(chat.call(stamp(call)).deny), /gate route check/); },
+    'the same call let through': (chat, call) => { assert.equal(chat.call(call).deny, null); assert.equal(chat.call(call).deny, null); }, 'a tie that cannot be saved': chat => { chat.store.write = () => { throw Object.assign(new Error('full'), { code: 'ENOSPC' }); }; },
+  };
+  const wrong = [], cells = { refused: 0, passes: 0 };
+  for (const [gate, given] of Object.entries(GATE)) for (const [beside, more] of Object.entries(BESIDE)) for (const [course, before] of Object.entries(COURSE)) {
+    cells[given.main] += 1;
+    const dir = scratch(t), home = path.join(dir, 'home'); fs.mkdirSync(home);
+    const chat = session(t, { gate, extra: `${F}\n${given.own}\n${F}${more(given)}`, folder: checkout(dir), home }), older = beside.startsWith('an older'), call = given.call(older);
+    before(chat, call, given);
+    const { deny, notes } = chat.call(call), text = notes.length ? said(notes) : '';
+    const word = `so this ${gate} call was checked against ${older && gate !== 'G1' ? `\`${given.old}\` instead` : 'no `Job:` line'}.`;
+    if (deny || text.split(word).length !== 2) wrong.push(`${gate}, ${beside}, ${course}: ${deny || text || 'passes with no word'}`);
+  }
+  assert.deepEqual(cells, { refused: 30, passes: 15 });
+  assert.deepEqual(wrong, [], `${wrong.length} of 45 cells`);
+});
+
+test('break list (#1807 row 219): the one way out of a judged call, and what goes with it', t => {
+  const F = '```', own = `Job: PR 1790 at ${A}`, old = `Job: PR 1700 at ${C}`, quoted = `${F}\n${own}\n${F}`, WORD = /first `Job:` line of this chat's brief/;
+  const start = (gate, extra) => { const dir = scratch(t), home = path.join(dir, 'home'); fs.mkdirSync(home); return session(t, { gate, extra, folder: checkout(dir), home }); };
+  const tied = (chat, gate, tie, more = {}) => { chat.store.write({ schema: 'toolkit.gate-chat.v1', hash: chats.chatHash(chat.id), id: chat.id, gate, state: gate === 'G2' ? 'done' : 'open', job: null, tie, ...more }); return chat; };
+  // The line named is the one the call was held to: a tie made by another line, as an older Toolkit left it, is held to no line.
+  assert.match(said(tied(start('G2', `${quoted}\n${old}`), 'G2', { head: A }).call(comment(A)).notes), /checked against no `Job:` line\./, 'a tie of the quoted order');
+  assert.match(said(tied(start('G2', `${quoted}\n${old}`), 'G2', { head: C }).call(comment(C)).notes), /checked against `Job: PR 1700 at c{40}` instead\./, 'a tie of the line outside');
+  // A second job is refused as before, in its own words alone; so is a chat that lost its job.
+  for (const [name, chat, head, want] of [
+    ['another head', tied(start('G2', quoted), 'G2', { head: A }), B, /already gave its verdict for head aaaaaaa/],
+    ['the quoted head, the tie on the older one', tied(start('G2', `${quoted}\n${old}`), 'G2', { head: C }), A, /already gave its verdict for head ccccccc/],
+    ['marked lost', tied(start('G2', quoted), 'G2', { head: B }, { state: 'lost', lost_reason: 'gone' }), B, /marked lost \(gone\)/],
+  ]) { const deny = String(chat.call(comment(head)).deny); assert.match(deny, want, name); assert.doesNotMatch(deny, WORD, name); }
+  const held = start('G1', `${F}\nJob: PR 1790\n${F}`);
+  held.store.write({ schema: 'toolkit.gate-chat.v1', hash: chats.chatHash('local_other'), id: 'local_other', gate: 'G1', state: 'open', job: null, tie: { repo: 'github.com/acme/app', branch: 'feat-a' } });
+  assert.match(String(held.call(bash('git push origin feat-a')).deny), /local_other on this computer already holds branch feat-a/, 'a branch another builder holds');
+  const post = head => `gh pr comment 1790 --repo acme/app --body '${verdict(head)}'`;
+  for (const chat of [start('G2', quoted), tied(start('G2', quoted), 'G2', { head: B })]) assert.match(String(chat.call(bash(`${post(B)} && ${post(C)}`)).deny), /One G2 chat does one job/, 'a second verdict behind the first');
+  // A record that cannot be read: a verdict is refused, and anything else says itself that nothing was checked.
+  for (const [gate, call, refused] of [['G2', comment(B), true], ['G0', bash(SAVE('g0-1790-plan')), false], ['G1', bash('git push origin feat-a'), false]]) {
+    const chat = start(gate, quoted); fs.mkdirSync(chat.store.folder, { recursive: true }); fs.writeFileSync(chat.store.fileOf(chats.chatHash(chat.id)), '{');
+    const { deny, notes } = chat.call(call);
+    assert.match(refused ? String(deny) : said(notes), refused ? /may be its second is refused/ : /let through unchecked/, `${gate}: a broken record`);
+  }
+  // A builder's first push of a new branch that did not take is judged anew, and told anew.
+  const fresh = start('G1', `${F}\nJob: PR 1790\n${F}`);
+  for (const branch of ['feat-typo', 'feat-new']) assert.match(said(fresh.call(bash(`git push origin HEAD:${branch}`)).notes), WORD, branch);
+  // A record that could not be refreshed, or written, is said beside the word; an order of the chat's own brings no word, however often.
+  const stale = tied(start('G1', `${F}\nJob: PR 1790\n${F}`), 'G1', { repo: 'github.com/acme/app', branch: 'feat-a' }); stale.call(bash('git push origin feat-a'));
+  const kept = stale.store.read(chats.chatHash(stale.id)).record; fs.writeFileSync(stale.store.fileOf(kept.hash), JSON.stringify({ ...kept, changed_at: '2026-12-01T00:00:00.000Z' }));
+  stale.store.write = () => { throw Object.assign(new Error('full'), { code: 'ENOSPC' }); };
+  const both = said(stale.call(bash('git push origin feat-a')).notes);
+  assert.match(both, /could not be refreshed \(ENOSPC\)/); assert.match(both, WORD);
+  const plain = start('G2', own); for (let turn = 0; turn < 3; turn += 1) assert.deepEqual(plain.call(comment(A)), { deny: null, notes: [] }, 'its own order');
 });
 
 test('a job has one chat; lost frees it for exactly one successor', t => {

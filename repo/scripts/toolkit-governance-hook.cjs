@@ -633,10 +633,13 @@ function gateRouteDecision(input, options) {
   }
 }
 
-// An answer already decided, with notes for the agent that made the call (toolkit-claude-hook-route.cjs). A
-// note that cannot be added, its module missing included, leaves the answer as it is.
+// An answer already decided, with notes for the agent that made the call (toolkit-claude-hook-route.cjs). With that module
+// missing the notes are joined here, a refusal as it is, so that a check not made is never passed over in silence.
 function withNotes(event, output, notes) {
-  try { return require('./toolkit-claude-hook-route.cjs').addNotes(event, output, notes); } catch { return output || {}; }
+  try { return require('./toolkit-claude-hook-route.cjs').addNotes(event, output, notes); } catch {
+    const own = output?.hookSpecificOutput;
+    return own?.permissionDecision === 'deny' ? output : { ...output, hookSpecificOutput: { ...own, hookEventName: event, additionalContext: [own?.additionalContext, ...notes.map(({ text, step }) => `${text} ${step}`)].filter(Boolean).join('\n') } };
+  }
 }
 
 const CLOUD_CLOSURE_STEP = 'Required CI must verify closure safety: check yourself that each issue this closes has no open sub-issue and no owed test, and reopen one that does.';

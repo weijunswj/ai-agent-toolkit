@@ -351,41 +351,39 @@ class GateChats {
     const job = (record && record.job) || (chat.job ? chat.job.text : null);
     const tie = wanted.ties[0];
     if (wanted.ties.length > 1) return { deny: `${PREFIX}${describeMany(chat.gate, wanted.ties)} One ${chat.gate} chat does one job, so this call is refused. Run it for this chat's own job only.`, notes };
-    if (own) {
-      if (sameTie(own, tie)) {
-        // A chat at work keeps its record: a refresh at most once a day, so the 30-day prune never frees a live job. That
-        // its tie took is kept at once.
-        if (record.asked || !(this.now() - Date.parse(record.changed_at) < DAY_MS)) {
-          try { this.write({ ...record, asked: null }); } catch (error) { notes.push(note(`this chat's record could not be refreshed (${error.code || error.message}), so it is kept 30 days from its last change.`, CARRY_ON)); }
-        }
-        return { notes };
-      }
-      return { deny: PREFIX + otherJob(chat.gate, own, tie), notes };
-    }
+    if (own && !sameTie(own, tie)) return { deny: PREFIX + otherJob(chat.gate, own, tie), notes };
     const expected = expectedTie(chat, record, effects.some(effect => effect?.kind === 'plan' && effect.bind === true));
-    const passed = chat.jobQuoted ? passedOver(chat.gate, expected && (chat.job || parseJob(job))) : '';
-    if (expected && !sameTie(expected, tie)) return { deny: `${PREFIX}${briefMismatch(chat.gate, job, expected, tie)}${passed && ` Also, ${passed}`}`, notes };
+    const passed = chat.jobQuoted ? passedOver(chat.gate, expected && (!own || sameTie(expected, own)) && (chat.job || parseJob(job))) : '';
+    if (own) {
+      // A chat at work keeps its record: a refresh at most once a day, so the 30-day prune never frees a live job. That
+      // its tie took is kept at once.
+      if (record.asked || !(this.now() - Date.parse(record.changed_at) < DAY_MS)) {
+        try { this.write({ ...record, asked: null }); } catch (error) { notes.push(note(`this chat's record could not be refreshed (${error.code || error.message}), so it is kept 30 days from its last change.`, CARRY_ON)); }
+      }
+    } else {
+      if (expected && !sameTie(expected, tie)) return { deny: `${PREFIX}${briefMismatch(chat.gate, job, expected, tie)}${passed && ` Also, ${passed}`}`, notes };
+      let successor = null;
+      if (chat.gate !== 'G2') {
+        const holders = this.holders(hash, chat.gate, tie);
+        // A done chat still holds its job: only a chat marked lost, or a builder whose gate record was closed, frees
+        // it for one successor.
+        const open = holders.find(other => !FREED.includes(other.state));
+        if (open) return { deny: PREFIX + heldElsewhere(chat.gate, tie, open), notes };
+        const freed = holders.find(other => FREED.includes(other.state));
+        if (freed) successor = freed.hash;
+      }
+      const at = new Date(this.now()).toISOString();
+      const next = {
+        schema: SCHEMA, hash, id: chat.id, name: (record && record.name) || chat.name || null, host: (record && record.host) || chat.host || null,
+        gate: chat.gate, job: job || null, repo: tie.repo || (record && record.repo) || null, state: chat.gate === 'G2' ? 'done' : (record ? record.state : 'open'),
+        opened_at: (record && record.opened_at) || at, tied_at: at, tie, asked: wanted.asked, done_at: chat.gate === 'G2' ? at : (record && record.done_at) || null,
+        successor_of: (record && record.successor_of) || successor, lost_reason: null,
+      };
+      try { this.write(next); } catch (error) { notes.push(note(`this chat's tie to ${describe(chat.gate, tie)} could not be saved (${error.code || error.message}), so later calls are not checked against it.`)); }
+    }
+    // The one way out for a call that was judged and goes through. The word goes with each of them: nothing here knows whether
+    // an earlier one reached the chat, as another check may refuse the call and a refusal takes no note with it.
     if (passed) notes.push(note(passed));
-    let successor = null;
-    if (chat.gate !== 'G2') {
-      const holders = this.holders(hash, chat.gate, tie);
-      // A done chat still holds its job: only a chat marked lost, or a builder whose gate record was closed, frees
-      // it for one successor.
-      const open = holders.find(other => !FREED.includes(other.state));
-      if (open) return { deny: PREFIX + heldElsewhere(chat.gate, tie, open), notes };
-      const freed = holders.find(other => FREED.includes(other.state));
-      if (freed) successor = freed.hash;
-    }
-    const at = new Date(this.now()).toISOString();
-    const next = {
-      schema: SCHEMA, hash, id: chat.id, name: (record && record.name) || chat.name || null, host: (record && record.host) || chat.host || null,
-      gate: chat.gate, job: job || null, repo: tie.repo || (record && record.repo) || null, state: chat.gate === 'G2' ? 'done' : (record ? record.state : 'open'),
-      opened_at: (record && record.opened_at) || at, tied_at: at, tie, asked: wanted.asked, done_at: chat.gate === 'G2' ? at : (record && record.done_at) || null,
-      successor_of: (record && record.successor_of) || successor, lost_reason: null,
-    };
-    try { this.write(next); } catch (error) {
-      return { notes: [...notes, note(`this chat's tie to ${describe(chat.gate, tie)} could not be saved (${error.code || error.message}), so later calls are not checked against it.`)] };
-    }
     return { notes };
   }
 
