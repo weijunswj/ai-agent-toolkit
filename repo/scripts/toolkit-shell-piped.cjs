@@ -220,7 +220,7 @@ class HandedTexts {
     if (ONLY_POWERSHELL.test(shell) && this.#inBash && psLike === false) return false;
     if (shell === 'eval' || ONLY_POWERSHELL.test(shell)) {
       const own = expressionWords(words); const lead = words.length - own.length;
-      return !own.length || own.some((word, i) => (live[lead + i] && !(/__subst__|\$\(/.test(word) && (this.outside ??= this.#outside()))) || this.#unseen(word.replace(RUNS_FIRST, '')) || /^-$|^[\s-]*\d*[<>]/.test(word) || inputFile(word));
+      return !own.length || own.some((word, i) => (live[lead + i] && !(/__subst__|\$\(/.test(word) && (this.outside ??= this.#outside()))) || this.#unseen(word.replace(RUNS_FIRST, '')) || /^-$|^[\s-]*\d*[<>][^]*\s/.test(word) || inputFile(word));
     }
     const option = words.findIndex((word, at) => at > 0 && SCRIPT_OPTION.test(word)); const script = option < 0 ? undefined : words[option + 1];
     if (script !== undefined) return Boolean(live[option + 1]) || /^\d*[<>]|^-$/.test(script);

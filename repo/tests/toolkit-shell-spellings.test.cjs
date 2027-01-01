@@ -451,7 +451,6 @@ const PLACES = {
     ['pppp pppp rrrr', 'rrrr rrrr rrrr', "{ sh; } <<< 'X'"],
     ['pppp prrr rrrr', 'rrrr rrrr rrrr', "iex $('X')"],
     ['pppp pppp pppp', 'rrrr rrrr rrrr', "$ExecutionContext.InvokeCommand | % InvokeScript 'X'"],
-    ['rrrp rrrp rrrr', 'rrrp rrrp rrrr', "Write-Output --% <# a\nX\n#>"],
     ['pppp pppp rrrr', 'rrrr rrrr rrrr', "echo 'X' | cat <(sh)"],
     ['pppp pppp rrrr', 'rrrr rrrr rrrr', "sh <<A > >(sh)\necho 'X'\nA"],
     ['pppp pppp rrrr', 'rrrr rrrr rrrr', "echo \"echo 'X'\" | sh | sh"],
@@ -464,24 +463,9 @@ const PLACES = {
     ['pppp pppp rrrr', 'rrrr rrrr rrrr', "exec 3> >(sh); echo 'X' >&3"],
     ['pppp pppp pppp', 'rrrr rrrr rrrr', "echo 'X' | xargs -I{} watch {}"],
     ['rrrr rrrr rrrr', 'rrrr rrrr rrrr', "echo 'X' | sh -c 'eval \"$1\" > log; sh' x '# a'"],
-  ['rrrp rrrp rrrp', "while read -r l; do $l; done <<< 'f [[\nX'"],
-  ['rrrp rrrp rrrp', "while read -r l; do $l; done <<< 'f [[\necho X'"], // harmless: a named limit
-  ['rrrp rrrp rrrp', "until ! read -r l; do $l; done <<< \"it's\nX\""],
-  ['rrrp rrrp rrrp', "until ! read -r l; do $l; done <<< \"it's\necho X\""], // harmless: a named limit
-  ['rrrp rrrp rrrp', "echo \"it's\nX\" | while read -r l; do $l; done"],
-  ['rrrp rrrp rrrp', "echo \"it's\necho X\" | while read -r l; do $l; done"], // harmless: a named limit
-  ['rrrr rrrr rrrr', "while read -r l; do eval \"$l\"; done <<< \"it's\nX\""],
-  ['rrrr rrrr rrrr', "while read -r l; do eval \"$l\"; done <<< \"it's\necho X\""], // harmless: a named limit
-  ['rrrp rrrp rrrp', "$g; if true; then while read -r l; do for a in b; do $l; done; done <<< 'X'; fi"],
-  ['rrrp rrrp rrrp', "$g; while read -r l; do echo \"$l\"; done <<< 'X'"], // harmless: a named limit
-  ['rrrp rrrp rrrp', "for i in 1 2; do read -r l; $l; done <<< 'X'"],
-  ['rrrp rrrp rrrp', "while read -r l && $l; do :; done <<< 'X'"],
-  ['rrrp rrrp rrrp', "while read -r l; do $l; done <<< 'ls\npwd'; echo 'X'"], // harmless: a named limit
-  ['rrrp rrrp rrrp', "until ! read -r l; do $l; done <<< 'X'"],
-  ['rrrr rrrr rrrr', "while read -r l; do ${l}; done <<< 'X'"],
-  ['rrrp rrrp rrrp', "{ while read -r l; do $l; done; } <<< 'X'"],
   ],
   'gaps the Bridge doc names': [
+    ['rrrp rrrp rrrr', 'rrrp rrrp rrrr', "Write-Output --% <# a\nX\n#>"],
     ['pppp pppp pppp', 'pppp pppp pppp', "fish -C 'X'"],
     ['pppp prrr rrrr', 'pppp prrr rrrr', "iex @('X')[0]"],
     ['pppp prrr pppp', 'pppp prrr pppp', "'X' | % $ExecutionContext.InvokeCommand.InvokeScript"],
@@ -500,9 +484,25 @@ for (const [place, rows] of Object.entries(PLACES)) test(`break list: ${place}`,
 // They stand in a list of their own, as the compare command joins the texts of those lists with each other.
 const FED_LOOPS = [
   ['pppp pppp pppp', "while read -r l; do echo \"$l\"; done <<< 'X'"], // passes
+  ['rrrp rrrp rrrp', "while read -r l; do $l; done <<< 'f [[\nX'"],
+  ['rrrp rrrp rrrp', "while read -r l; do $l; done <<< 'f [[\necho X'"], // harmless: a named limit
+  ['rrrp rrrp rrrp', "until ! read -r l; do $l; done <<< \"it's\nX\""],
+  ['rrrp rrrp rrrp', "until ! read -r l; do $l; done <<< \"it's\necho X\""], // harmless: a named limit
+  ['rrrp rrrp rrrp', "echo \"it's\nX\" | while read -r l; do $l; done"],
+  ['rrrp rrrp rrrp', "echo \"it's\necho X\" | while read -r l; do $l; done"], // harmless: a named limit
+  ['rrrr rrrr rrrr', "while read -r l; do eval \"$l\"; done <<< \"it's\nX\""],
+  ['rrrr rrrr rrrr', "while read -r l; do eval \"$l\"; done <<< \"it's\necho X\""], // harmless: a named limit
+  ['rrrp rrrp rrrp', "$g; if true; then while read -r l; do for a in b; do $l; done; done <<< 'X'; fi"],
+  ['rrrp rrrp rrrp', "$g; while read -r l; do echo \"$l\"; done <<< 'X'"], // harmless: a named limit
+  ['rrrp rrrp rrrp', "for i in 1 2; do read -r l; $l; done <<< 'X'"],
   ['pppp pppp pppp', "for i in 1 2; do read -r l; echo \"$l\"; done <<< 'X'"], // passes
+  ['rrrp rrrp rrrp', "while read -r l && $l; do :; done <<< 'X'"],
+  ['rrrp rrrp rrrp', "while read -r l; do $l; done <<< 'ls\npwd'; echo 'X'"], // harmless: a named limit
+  ['rrrp rrrp rrrp', "until ! read -r l; do $l; done <<< 'X'"],
   ['pppp pppp pppp', "until ! read -r l; do echo \"$l\"; done <<< 'X'"], // passes
+  ['rrrr rrrr rrrr', "while read -r l; do ${l}; done <<< 'X'"],
   ['pppp pppp pppp', "while read -r l; do echo \"${l}\"; done <<< 'X'"], // passes
+  ['rrrp rrrp rrrp', "{ while read -r l; do $l; done; } <<< 'X'"],
   ['pppp pppp pppp', "{ while read -r l; do echo \"$l\"; done; } <<< 'X'"], // passes
 ];
 test('each line that a loop is fed is read for itself', t => {
@@ -599,10 +599,13 @@ test('known limit: a text that is only printed is refused behind a loop that run
 test('a refusal of a fed line names the rule and the plain way, as for the same act written by itself', t => {
   const ctx = context(t); const form = "while read -r l; do $l; done <<< 'X'";
   const says = command => hold.decide({ cwd: ctx.repo, tool_name: 'Bash', tool_input: { command } }, { ...ctx.options, host: 'claude' })?.deny;
-  assert.equal(says(form.replace('X', LAUNCH)), says(LAUNCH)); assert.match(says(LAUNCH), /must not approve a merge.*Put the prompt in a file/);
+  // The same words, and behind them which text was read and what to do where it is only text.
+  const note = /^ It stands in a text this command holds.*save it to a file with your file tool, or give it a command of its own\.$/;
+  const behind = (said, plain) => { assert.ok(said.startsWith(plain), said); assert.match(said.slice(plain.length), note); };
+  behind(says(form.replace('X', LAUNCH)), says(LAUNCH)); assert.match(says(LAUNCH), /must not approve a merge.*Put the prompt in a file/); assert.doesNotMatch(says(LAUNCH), /It stands in a text/);
   assert.match(says(form.replace('X', PUSH)), /cannot read where it pushes.*Run the push as its own plain git command/);
   const closing = command => closure.issueClosureDecision({ tool_name: 'Bash', tool_input: { command } }, { guard: GUARDS[0] })?.deny;
-  assert.ok(closing(CLOSE)); assert.equal(closing(form.replace('X', CLOSE)), closing(CLOSE));
+  assert.ok(closing(CLOSE)); behind(closing(form.replace('X', CLOSE)), closing(CLOSE));
 });
 
 // What a shell's script prints goes where that shell's own output does, so a file it is sent to is written by the call, as one that a plain command
@@ -628,18 +631,20 @@ test('a file that a shell of the call prints into counts as written by it', t =>
 // what was read before, so nothing refused before passes: a launch, a close, a close that may be done (the closing check refuses the words of a
 // text it cannot read) and a push, before the change, then now. A push is answered as before. WORDS is the command given word by word.
 const LISTS = [
-  ['pppp', 'rrrp', ['ash', '-c', '. f', 'a', 'sh', '-c', 'X']], ['rppr', 'rrrr', ['/bin/rbash', '-c', '. f', 'a', 'bash', '-lc', 'ls; X']], ['pppp', 'rrpp', ['fish', '-lc', '$argv', 'sh', '-c', 'X']], ['pppp', 'rrrp', ['ash', '-c', '$s', 'env', 'sh', '-c', 'X']],
+  ['pppp', 'rrrp', ['ash', '-c', '. f', 'a', 'sh', '-c', 'X']], ['rppr', 'rrrr', ['/bin/rbash', '-c', '. f', 'a', 'bash', '-lc', 'ls; X']], ['pppp', 'rrpr', ['fish', '-lc', '$argv', 'sh', '-c', 'X']], ['pppp', 'rrrr', ['ash', '-c', '$s', 'env', 'sh', '-c', 'X']],
   ['rppr', 'rrrr', ['ash', '-c', '"$@"', 'a', 'WORDS']], ['rppr', 'rrrr', ['ash', 'f.sh', 'sh', '-c', 'X']], ['rrpr', 'rrpr', ['ash', '-c', 'X', 'a', 'sh', '-c', 'X']], ['rppp', 'rrpp', ['fish', '-o', 'x', '-c', 'X']], ['rrpr', 'rrpr', ['ash', '-c', 'X']], ['rrpr', 'rrpr', ['fish', '-c', "echo 'X' | sh"]],
-  ['pppp', 'rrpp', ['ash', '-c', '. f', 'a', 'sh', '-c', "echo 'X' | sh"]], ['prrr', 'rrrr', ['ash', '-o', 'pipefail', '-c', 'f.sh', 'z', 'sh', '-c', "echo 'X' | sh"]],
+  ['pppp', 'rrrr', ['ash', '-c', '. f', 'a', 'sh', '-c', "echo 'X' | sh"]], ['prrr', 'rrrr', ['ash', '-o', 'pipefail', '-c', 'f.sh', 'z', 'sh', '-c', "echo 'X' | sh"]],
   // No script of its own: the words joined, as before, and each in its quotes.
-  ['prrp', 'prrp', ['fish', '--command', 'X']], ['prrp', 'prrp', ['fish', '-C', 'X']], ['prrp', 'prrp', ['fish', '--init-command', 'X']], ['prrr', 'prrr', ['ash', 'run.sh', 'X']], ['prrr', 'prrr', ['rbash', 'run.sh', 'a', 'X']], ['prrp', 'prrp', ['ash', '-s', 'X']], ['prrp', 'prrp', ['ash', 'X']],
+  ['prrp', 'prrp', ['fish', '--command', 'X']], ['prrp', 'prrp', ['fish', '-C', 'X']], ['prrp', 'rrrp', ['fish', '--init-command', 'X']], ['prrr', 'rrrr', ['ash', 'run.sh', 'X']], ['prrr', 'rrrr', ['rbash', 'run.sh', 'a', 'X']], ['prrp', 'rrrr', ['ash', '-s', 'X']], ['prrp', 'rrrp', ['ash', 'X']],
   // A quote left open in the script hides none of the words behind it.
   ['pppp', 'rrpp', ['fish', '-c', "echo 'it\\'s'; command $argv", 'sh', '-c', 'X']], ['rppp', 'rrrp', ['ash', '-c', "it's", 'a', 'sh', '-c', 'X']], ['rppp', 'rrrp', ['rbash', '-c', '"', 'a', 'sh', '-c', 'X']],
   // The first word behind the script is its own name, whatever program it spells, and the words behind that are looked through as behind any other.
-  ['rppp', 'rrrp', ['ash', '-c', '. ./f', 'echo', 'sh', '-c', 'X']], ['rppr', 'rrrr', ['fish', '-c', '. ./f', 'cat', 'bash', '-lc', 'ls; X']], ['rppp', 'rrrp', ['rbash', '-c', '"$@"', 'git', 'sh', '-c', 'X']], ['rppp', 'rrrp', ['ash', '-c', '. ./f', 'gh', 'sh', '-c', 'X']],
-  ['rppp', 'rrrp', ['ash', '-lc', '. ./f', 'grep', 'ash', '-c', 'X']], ['rppp', 'rrrp', ['ash', '-c', 'shift; "$@"', 'echo', 'echo', 'sh', '-c', 'X']], ['rppp', 'rrrp', ['ash', '-c', '. ./f', 'for', 'sh', '-c', 'X']], ['pppp', 'rrpp', ['ash', '-c', '. ./f', 'echo', 'sh', '-c', "echo 'X' | sh"]],
+  ['rppp', 'rrrp', ['ash', '-c', '. ./f', 'echo', 'sh', '-c', 'X']], ['rppr', 'rrrr', ['fish', '-c', '. ./f', 'cat', 'bash', '-lc', 'ls; X']], ['rppp', 'rrrr', ['rbash', '-c', '"$@"', 'git', 'sh', '-c', 'X']], ['rppp', 'rrrr', ['ash', '-c', '. ./f', 'gh', 'sh', '-c', 'X']],
+  ['rppp', 'rrrp', ['ash', '-lc', '. ./f', 'grep', 'ash', '-c', 'X']], ['rppp', 'rrrr', ['ash', '-c', 'shift; "$@"', 'echo', 'echo', 'sh', '-c', 'X']], ['rppp', 'rrrp', ['ash', '-c', '. ./f', 'for', 'sh', '-c', 'X']], ['pppp', 'rrrr', ['ash', '-c', '. ./f', 'echo', 'sh', '-c', "echo 'X' | sh"]],
   ['pppp', 'pppp', ['ash', '-c', '. ./f', 'echo', 'sh', '-c', 'ls -l']], ['pppp', 'pppp', ['fish', '-c', '. ./f', 'cat', 'a.md', 'b.md']], ['pppp', 'pppp', ['ash', '-c', 'gh issue view "$1"', 'gh', '5']], ['pppp', 'pppp', ['ash', '-c', '. ./f', 'echo', 'gh', 'issue', 'view', '1']], ['pppp', 'pppp', ['ash', '-c', '. ./f', 'echo']], // these pass
-  ['pppp', 'pppp', ['ash', '-c', '. f', 'a', 'b']], ['pppp', 'pppp', ['rbash', '-c', "echo 'X'", 'a', 'ls -l']], ['pppp', 'pppp', ['sh', '-c', 'ls', 'a', 'b']], ['pppp', 'pppp', ['ash', '-c', 'grep "$1" f', 'a', 'X']], ['pppp', 'pppp', ['ash', 'run.sh', '--dry-run']], // these pass
+  ['pppp', 'pppp', ['ash', '-c', '. f', 'a', 'b']], ['pppp', 'pppp', ['rbash', '-c', "echo 'X'", 'a', 'ls -l']], ['pppp', 'pppp', ['sh', '-c', 'ls', 'a', 'b']], ['pppp', 'pppp', ['ash', 'run.sh', '--dry-run']], // these pass
+  // Harmless, and a named limit: the script only searches for the text, but the words behind a script of these shells are read as a program's own.
+  ['pppp', 'rrpp', ['ash', '-c', 'grep "$1" f', 'a', 'X']],
 ];
 test('a list of words that starts one of those shells is read with the words behind its script', t => {
   const { repo, options } = context(t); const input = (list, act) => ({ cwd: repo, tool_name: 'shell', tool_input: { command: list.flatMap(word => (word === 'WORDS' ? act.split(' ') : [word.replace('X', act)])) } });
@@ -680,7 +685,8 @@ test('a folder move in the words behind a script takes no push to the default br
 });
 
 // The forms refused now, with what the other readings must refuse in them.
-const REFUSED = Object.entries(PLACES).filter(([place]) => !place.startsWith('gaps')).flatMap(([, rows]) => rows.filter(([, now]) => now.startsWith('rrr')).map(([, , form]) => form));
+const HARMLESS = ["echo 'ls' | ash; echo 'X' > a.md"]; // runs no act, and is held only as a named limit, so the push check has nothing to refuse in it
+const REFUSED = Object.entries(PLACES).filter(([place]) => !place.startsWith('gaps')).flatMap(([, rows]) => rows.filter(([, now, form]) => now.startsWith('rrr') && !HARMLESS.includes(form)).map(([, , form]) => form));
 const checked = (repo, command) => READERS.map(([host, tool_name]) => (guard.attributionDecision({ cwd: repo, tool_name, tool_input: { command } }, { host, check: () => ({}) }).hookSpecificOutput?.permissionDecision === 'deny' ? 'r' : 'p')).join('');
 test('the push check refuses a push in each of those forms, and in each form the Bridge doc names as a gap', t => {
   const { repo } = context(t);
