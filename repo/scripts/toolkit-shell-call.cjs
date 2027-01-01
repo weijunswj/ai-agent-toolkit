@@ -250,7 +250,11 @@ function shellCommands(text, { powershell = false, uncertainShell = false, cmd =
       // An unquoted `{` (not `${` or PowerShell's `@{`) may open a brace expansion, outside PowerShell and cmd.
       // The text's previous character, not the word's: reading a growing word's last character copies it.
       if (char === '{' && !powershell && !cmd && text[index - 1] !== '$' && text[index - 1] !== '@') braced = true;
-      if (char === '<' || char === '>') redirectAt = index;
+      if (char === '<' || char === '>') {
+        // It ends the word before it (`sh>log`), but for a number, a name in braces, a * or an & that belongs to it. PowerShell keeps an option's word whole.
+        if (started && redirectAt !== index - 1 && next !== '(' && !(powershell && /^[-=<]/.test(word)) && !/^(?:\d+|\*|&|\{\w+\})$/.test(word)) { finishWord(); offset = index; }
+        redirectAt = index;
+      }
       word += char; started = true;
     }
   }
@@ -888,7 +892,7 @@ function readScript(text, { marked = false, untested = false, powershell = false
       const prefix = prefixText.trim();
       const keyword = /^(?:for(?:each)?|while|until|if|elif|elseif|else|do|then|try|catch|finally|switch|function|filter|%|\.|foreach-object|invoke-command|icm|start-job|measure-command)(?:\b|\s|$)|^[\w-]+\s*\(\s*\)\s*$/i.test(prefix);
       // Outside PowerShell one opens after what may stand before a command too: !, time, coproc, a parenthesis, or a case pattern's end.
-      const leads = !powershell && /\s/.test(source[i + 1] || '') && /^(?:(?:[(!]+|time|-p|--)(?:\s+|$))+$|^coproc(?:\s+\w+)?$|[(!)]$/.test(prefix);
+      const leads = !powershell && /\s/.test(source[i + 1] || '') && /^(?:(?:[(!]+|time|-p|--|if|while|until|elif|then|else|do)(?:\s+|$))+$|^coproc(?:\s+\w+)?$|[(!)]$/.test(prefix);
       const attached = i > 0 && !/[\s;&|()}]/.test(source[i - 1]) && source[i - 1] !== '@' && !keyword;
       if (attached) {
         const end = balanced(i, '{', '}');

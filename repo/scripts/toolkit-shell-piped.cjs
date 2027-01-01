@@ -163,8 +163,8 @@ const SCRIPT_PLACE = /(?<![\w.-])(?:(?:r?bash|sh|zsh|d?ash|ksh|fish|pwsh|powersh
 // whether an opening parenthesis that opens no block cuts it off, and whether PowerShell calls it by & or a script block). A shell is fed from elsewhere when it reads its input, when its script or its own name is a
 // value or a print, when it runs a file the call names elsewhere too, when xargs starts it, or when a setting names its start file. Then every
 // text of the call is read as a script of its own, in whatever order its commands stand. Where none is, only the words of a program that is
-// not known to take them as text are. Each text gets the answer it would get as a plain line. Named failure: a closing and a session start in
-// a text that one part of a call handed to a shell in another (`printf '...' > a; . ./a`) passed.
+// not known to take them as text are. Each text gets the answer it would get as a plain line. Named failure: a text
+// that one part of a call gave to a shell in another part was not read.
 class HandedTexts {
   #text; #inBash; #budget; #names = null; #texts = new Set(); #values = new Map(); #given = new Set();
   constructor(calls, text, { fed, inBash, budget }) {
@@ -231,13 +231,13 @@ class HandedTexts {
   }
   // The values a call gives its names, and a shell its script's own ($1, $@).
   #keep({ said, program }) {
-    const keep = (name, value) => { if (value) this.#values.set(name, [...(this.#values.get(name) || []), value]); };
+    const keep = (name, value) => { if (!this.#values.has(name)) this.#values.set(name, []); if (value) this.#values.get(name).push(value); };
     for (const [at, word] of said.entries()) { const [, name, value] = /^\$?([A-Za-z_][\w-]*)(?:\[[^\]]*\])?\+?=(.*)$/s.exec(word) || (said[at + 1] === '=' && [word, word.replace(/^\$/, ''), said[at + 2]]) || []; if (name) keep(name, value); }
     const option = SHELLS.test(program[0]) ? program.findIndex(word => SCRIPT_OPTION.test(word)) : -1;
     if (option >= 0) for (const [at, word] of program.slice(option + 2).entries()) for (const name of [String(at), '@', '*']) keep(name, word);
   }
-  // A word with the last value of each name in it put in its place.
-  #filled(word) { return word.replace(NAMES, (whole, name) => { const value = this.#values.get(name)?.at(-1) ?? whole; this.#budget.spend(value.length); return value; }); }
+  // A word with the last value of each name in it put in its place. To put one there takes far less time than to read it.
+  #filled(word) { return word.replace(NAMES, (whole, name) => { const value = this.#values.get(name)?.at(-1) ?? whole; this.#budget.spend(value.length / 16); return value; }); }
   // A word, or what it gives a name or an option, and each part of a list.
   #word(given) {
     const word = this.fed ? given : this.#filled(given);
