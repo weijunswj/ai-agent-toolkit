@@ -447,7 +447,7 @@ test('9 a record is marked only for what it can never carry, and marked whole', 
   fx.github.intercept(call => (READS_RECORD(call) && !fx.once ? (fx.once = true, { status: 502, json: {} }) : undefined));
   const run = fx.takeover();
   assert.equal(run.error?.code, 'TAKEOVER_UNVERIFIED');
-  assert.match(run.error.message, /could not be read \(HTTP 502\)\. No claim was made\.$/);
+  assert.match(run.error.message, /could not be read \(HTTP 502\)\. No claim was made\. Run the same command again\.$/);
   assert.ok(fx.records()[0].body.startsWith(PREFIX), 'not marked');
   assert.equal(fx.takeover().result?.record.resumed, true, 'the next run uses it');
   // A record posted by hand in the exact form, with lines under it, is never resumed and keeps them when it is marked.

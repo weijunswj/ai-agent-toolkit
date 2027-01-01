@@ -432,6 +432,24 @@ test('the findings step stays open where the read behind a close failed or ran o
   assert.equal(live(fx).steps.findings.state, 'skipped');
 });
 
+// The break list: inputs that meet what lets the findings step be marked, or be told as none due, and must still be refused or shown.
+// [the place, the input, the right answer, run]; the same rows run on the code before the change.
+const markFindings = fx => { const run = fx.marks(['--done', 'findings']); return run.error ? `${run.error.code}: ${run.error.message}` : `done: ${live(fx).steps.findings?.note}`; };
+const nowOf = fx => /\(findings\): open\. .*?(Now: .*?)\. See /.exec(fx.marks([], null).result)[1];
+const answeredBy = (fx, match, bad = REFUSED_READ) => { fx.github.intercept(call => (match(call) ? bad() : undefined)); return fx; };
+const FINDING_BREAKS = [
+  ['the findings are answered', 'a close whose pull request GitHub does not show', /^STEP_NOT_DONE: .*READY_TO_CLOSE on #501/, () => markFindings(answeredBy(closing(INTERNAL), TESTS, () => ({ status: 404, json: { message: 'Not Found' } })))],
+  ['the findings are answered', 'its tests cut off', /^STEP_NOT_DONE: .*READY_TO_CLOSE on #501/, () => markFindings(answeredBy(closing(INTERNAL), TESTS, () => ({ status: 200, json: null })))],
+  ['the findings are answered', 'a close the owner said yes to, its tests not read', /^STEP_NOT_DONE: .*OWNER_OK_CLOSE on #501/, () => { const fx = closing(INTERNAL); found(fx, ['OWNER_OK_CLOSE', 501]); return markFindings(answeredBy(fx, TESTS)); }],
+  ['the findings are answered', 'two closes, neither read', /^STEP_NOT_DONE: .*not read: (?=.*READY_TO_CLOSE on #501).*READY_TO_CLOSE on #502/, () => markFindings(answeredBy(closing(INTERNAL, ['READY_TO_CLOSE', 502]), DOCS))],
+  ['the findings are answered', 'a close not read beside new work', /^STEP_NOT_DONE: .*not read: READY_TO_CLOSE on #501/, () => markFindings(answeredBy(closing(INTERNAL, ['TASK_IDLE', 502]), TESTS))],
+  ['none is due', 'a close not read beside new work', /^Now: not known to be due, .*run this again; left for after the last mark: TASK_IDLE on #502/, () => nowOf(answeredBy(closing(INTERNAL, ['TASK_IDLE', 502]), TESTS))],
+  ['none is due', 'no list on the public branch', /^Now: no pass has written a findings list yet$/, () => { const fx = fixture({ backend: 'branch', outcomes: catalogue([501, 502]) }); assert.equal(fx.takeover().error, null); return /\(findings\): open\. .*?(Now: .*?)\. See /.exec(fx.run(['takeover-steps']).result)[1]; }],
+  ['none is due', 'each finding acknowledged in time', /^Now: none is due$/, () => { const fx = taken(); found(fx, ['CHECKS_RED', 501, { hours: 1, answered: 3 }]); return nowOf(fx); }],
+  ['none is due', 'an acknowledgement past its time', /^Now: 1 due: CHECKS_RED on #501/, () => { const fx = taken(); found(fx, ['CHECKS_RED', 501, { hours: 5, answered: -1 }]); return nowOf(fx); }],
+];
+for (const [place, input, right, run] of FINDING_BREAKS) test(`break list: ${place}: ${input}`, () => { assert.match(run(), right); });
+
 test('red-first: a reason goes with one step alone, and can be put right after the last mark without opening anything again', () => {
   const fx = taken();
   for (const argv of [['--done', 'gates,land', '--reason', 'no gate chats'], ['--skip', 'memory,scheduled', '--reason', 'not here']]) {

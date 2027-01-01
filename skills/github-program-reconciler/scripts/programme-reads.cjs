@@ -84,7 +84,7 @@ class PrivateReads extends StoreReads {
 // ---- what an answer says when it is no whole one ----
 
 function ghFailure(response, what) {
-  return new ProgrammeError('GH_FAILED', `${what} failed (${response.status}): ${response.json?.message || 'no message'}`, { status: response.status });
+  return new ProgrammeError('GH_FAILED', `${what} failed (${response.status === 200 ? 'an incomplete answer' : response.status}): ${response.json?.message || 'no message'}`, { status: response.status });
 }
 
 // An answer with status 200 that does not hold what GitHub always gives there, as when it was cut off on its way: a failed read.

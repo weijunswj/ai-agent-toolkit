@@ -102,7 +102,7 @@ for (const [label, options, words, code] of ACCOUNTS) {
       assert.match(run.error.message, /^Nothing says which account the old controller writes as: its takeover record \(comment \d+\) (?:was not read \((?:HTTP 502|an incomplete answer|it is gone)\)|names no account), and (?:the state commits read do not name it|the state commits were not read \(HTTP 502\))\. /);
       // A second run is the way only where a read failed; where none did, the owner's words alone lift it. The question says the same.
       const failed = /HTTP 502|an incomplete answer/.test(run.error.message), owner = 'sk the owner whether it stopped and \\S+ may take over, and pass their own words with --owner-stop and --owner-account\\.$';
-      assert.match(run.error.message, new RegExp(failed ? `Nothing was claimed\\. Run the same command again first: a read that failed often works then\\. If it stays so, a${owner}` : `Nothing was claimed\\. No read failed, so a second run says the same: a${owner}`));
+      assert.match(run.error.message, new RegExp(failed ? `Nothing was claimed\\. Run the same command again first: a read that failed often works then\\. If it stays so, a${owner}` : `Nothing was claimed\\. A second run finds no more: a${owner}`));
       const text = printed(fx, words);
       assert.equal(text.includes('\nRun this dry run again first, as a read failed. If it stays so, ask the owner, one card, before any wait:\n'), failed, text);
       assert.equal(text.includes('\nAsk the owner now, one card, before any wait:\n'), !failed, text);
@@ -449,6 +449,39 @@ test('a moved settings copy whose removal no read confirmed is not said to be th
   }
 });
 
+// ---- each read in turn --------------------------------------------------------------------------
+
+const QUERY = call => call.method === 'GET' || (call.path === 'graphql' && /^query\b/.test(String(call.body?.query)));
+const NO_NETWORK = () => { throw new state.ProgrammeError('GH_FAILED', 'gh returned no HTTP status: error connecting to api.github.com'); };
+// Every place that prints what one failed read left unknown, in words of its own.
+const UNREAD = /not read|could not be read|was not used|not compared|nothing shows/;
+for (const backend of ['store', 'branch']) {
+  for (const [shape, bad] of Object.entries({ refused: BAD.refused, 'cut off': BAD['cut off'], 'without a network': NO_NETWORK })) {
+    test(`each read of a takeover fails in turn, ${shape}, the state in the ${backend === 'store' ? 'private store' : 'public branch'}: a held one says to run it again, and one that claims says what was not read`, () => {
+      const at = nth => {
+        const fx = fixture({ backend });
+        const first = fx.takeover([], { session: HOLDER });
+        assert.equal(first.error, null, first.error?.message);
+        fx.wait(61);
+        let seen = 0;
+        fx.github.intercept(call => { if (!QUERY(call) || (seen += 1) !== nth) return undefined; fx.failed = `${call.method} ${call.path.replace(/\?.*$/, '')}`; return bad(); });
+        const run = fx.run(['takeover', '--session', NEW, ...WORDS, '--apply', '--controller']);
+        return { fx, run, reads: seen };
+      };
+      const whole = at(0), reads = whole.reads, wrong = [];
+      assert.ok(!whole.run.error && reads > 30, `${reads} reads`);
+      for (let nth = 1; nth <= reads; nth += 1) {
+        const { fx, run } = at(nth);
+        const said = run.error ? run.error.message : `${run.result}\n${fx.records().at(-1).body}`;
+        // A read made again within the run, or in another way, left nothing unknown.
+        const healed = !run.error && run.calls.length > whole.run.calls.length;
+        if (!healed && !(run.error ? /\bagain\b/ : UNREAD).test(said)) wrong.push(`${nth} ${fx.failed}: ${said.slice(0, 200)}`);
+      }
+      assert.deepEqual(wrong, []);
+    });
+  }
+}
+
 // ---- the break list -----------------------------------------------------------------------------
 // For each place that lets a takeover through or says what is so: inputs that meet its condition as coded, or come close, and
 // must still be stopped, asked or shown. [the place, the input, the right answer, run]; `run` uses nothing the change added but
@@ -501,6 +534,57 @@ BREAKS.push(
   ['a free lane\'s task has no pull request', 'the account answered with no name', MAYBE, () => freeLanes(json({ id: 7 }))],
   ['a free lane\'s task has no pull request', 'the account refused', MAYBE, () => freeLanes(BAD.refused)],
   ['a free lane\'s task has no pull request', 'the account answered with a name that is no text', MAYBE, () => freeLanes(json({ login: 7 }))],
+);
+// The places of the second round. The right answer was written first; `text` is what a person reads: the hold or the answer, and the record a claim left.
+const text = (fx, words = []) => { const run = fx.run(['takeover', '--session', NEW, ...WORDS, ...words, '--apply', '--controller']); return run.error ? `${run.error.code}: ${run.error.message}` : `claimed: ${run.result}\n${fx.records().at(-1).body}`; };
+const commits = (fx, change) => { fx.github.intercept(call => { if (call.method !== 'GET' || !isCommits(call)) return undefined; const a = fx.github.route(call.method, call.path, call.body); return { ...a, json: change(a.json) }; }); return fx; };
+const by = (...logins) => rows => { let at = 0; return rows.map(row => (/^programme[ -]state: /.test(row.commit.message) ? { ...row, author: at < logins.length ? logins[at++] && { login: logins[at - 1] } : row.author } : row)); };
+const branchOf = value => () => ({ status: 200, json: { full_name: REPO, private: false, permissions: { admin: true, push: true }, default_branch: value } });
+const storeSays = (status, message, headers = {}) => text(reading(`repos/${STORE_REPO}`, 1, () => Object.defineProperty({ status, json: { message } }, 'headers', { value: headers, enumerable: false })));
+const askedAgain = json => { const fx = fixture({ backend: 'branch' }); let posted = false; fx.github.intercept(call => { if (POSTS(call)) posted = true; return posted && call.method === 'GET' && call.path === `repos/${STORE_REPO}` ? { status: 200, json } : undefined; }); return text(fx); };
+const first = (status, message) => text(reading(`repos/${REPO}`, 1, () => ({ status, json: { message } })));
+const DUE = /a second run finds no more: ask the owner/i, AGAIN = /Run the same command again first: /;
+const UNSAID = /its takeover record \(comment \d+\) was not read \([^)]+\)/;
+const spoken = words => text(second({ record: BAD.refused, commits: 'name none' }), [...STOPPED, '--owner-account', words]);
+const order = (fx, words = []) => /\n(.*before any wait:)\n/.exec(printed(fx, words))?.[1] ?? 'no question';
+const FIRST = /^Run this dry run again first, as a read failed\. If it stays so, ask the owner, /, NOW = /^Ask the owner now, /;
+BREAKS.push(
+  ['the owner is asked at once', 'the merges were not read, and no lane number was ever said', FIRST, () => { const fx = withCopy(null); answered(fx, call => call.path.includes('/activity?'), BAD.refused); return /\n(.*before any wait:)\n/.exec(fx.plain([]).result)[1]; }],
+  ['the owner is asked at once', 'its record names no account, and the commits were refused', FIRST, () => { const fx = second({ commits: 'refused' }); return order(answered(fx, isRecord(fx), json({ id: 7, ...ghost }))); }],
+  ['the owner is asked at once', 'the old controller wrote a minute ago, every read made', NOW, () => { const fx = fixture(); fx.oldWrites(); fx.wait(1); return order(fx); }],
+  ['the owner is asked at once', 'the rights were not read', /^no question$/, () => order(reading(`repos/${REPO}`, 2, BAD.refused))],
+  ['no second run is offered', 'its record gone, the commits cut off', AGAIN, () => text(answered(second({ record: GONE }), isCommits, BAD['cut off']))],
+  ['no second run is offered', 'its record gone, the commits name none, and the comments refused as well', DUE, () => text(answered(second({ record: GONE, commits: 'name none' }), call => call.path.includes('/issues/comments?'), BAD.refused))],
+  ['no second run is offered', 'its record refused at GitHub\'s limit', AGAIN, () => text(second({ record: () => ({ status: 403, json: { message: 'API rate limit exceeded' } }), commits: 'name none' }))],
+  ['no second run is offered', 'its record without an account, the commits refused', AGAIN, () => { const fx = second({ commits: 'refused' }); return text(answered(fx, isRecord(fx), json({ id: 7, ...ghost }))); }],
+  ['no record names the last holder', 'its record as a list', UNSAID, () => text(second({ record: json([]), login: null }))],
+  ['no record names the last holder', 'its record as a web page', UNSAID, () => text(second({ record: json('<html>'), login: null }))],
+  ['no record names the last holder', 'its record refused, with the owner\'s words that it stopped', UNSAID, () => text(second({ record: () => ({ status: 401, json: null }), login: null }), STOPPED)],
+  ['no record names the last holder', 'its record refused, and the merges too', /was not read \(HTTP 502\); not read: merges\)/, () => text(answered(second({ record: BAD.refused, login: null }), call => call.path.includes('/activity?'), BAD.refused), STOPPED)],
+  ['only the newest commit names the last holder', 'it names another account than the record', /^ACCOUNT_MISMATCH: /, () => text(commits(second({ login: null }), by(OTHER)))],
+  ['only the newest commit names the last holder', 'the two newest name none, an older one this account, its record refused', /^ACCOUNT_UNREAD: /, () => text(commits(second({ record: BAD.refused, login: null }), by(null, null)))],
+  ['only the newest commit names the last holder', 'the newest a bot\'s, the one before another account\'s, its record gone', /^ACCOUNT_MISMATCH: /, () => text(commits(second({ record: GONE, login: null }), rows => [{ ...rows[0], sha: 'f'.repeat(40), author: { login: 'x[bot]', type: 'Bot' } }, ...by(OTHER)(rows)]))],
+  ['only the newest commit names the last holder', 'an older one another account\'s, its record refused, the owner says only that it stopped', /^ACCOUNT_UNREAD: /, () => text(second({ record: BAD.refused, commits: 'name only an older one', login: null }), STOPPED)],
+  ['words that are the owner\'s', 'the blank without its comma', /^USAGE: .*printed as a blank/, () => spoken('what they said about this account in their words')],
+  ['words that are the owner\'s', 'the blank in quotes', /^USAGE: .*printed as a blank/, () => spoken('"what they said about this account, in their words"')],
+  ['words that are the owner\'s', 'the owner named in the blank', /^USAGE: .*printed as a blank/, () => spoken('What the owner said about that account, in their words')],
+  ['words that are the owner\'s', 'the other blank with the account named in it', /^USAGE: .*printed as a blank/, () => spoken('their words about this account')],
+  ['the store asked again is private', 'private as a number', /^STORE_UNREACHABLE: .*an incomplete answer/, () => askedAgain({ private: 1 })],
+  ['the store asked again is private', 'only the visibility is given', /^STORE_UNREACHABLE: .*an incomplete answer/, () => askedAgain({ visibility: 'private' })],
+  ['the store asked again is private', 'an error\'s words with status 200', /^STORE_UNREACHABLE: .*an incomplete answer/, () => askedAgain({ message: 'Server Error' })],
+  ['the store asked again is private', 'it says public', /^STORE_UNREACHABLE: .*no longer private/, () => askedAgain({ private: false, visibility: 'public' })],
+  ['the store met GitHub\'s limit', 'a hidden store, whose words speak of a limit', /could not be read \(404\)\. Choose a private repository/, () => storeSays(404, 'rate limit')],
+  ['the store met GitHub\'s limit', 'no right to read it, with requests left', /could not be read \(403\)\. Choose a private repository/, () => storeSays(403, 'Must have admin rights', { 'x-ratelimit-remaining': '12' })],
+  ['the store met GitHub\'s limit', 'not signed in, with a time to come back', /could not be read \(401\)\. Choose a private repository/, () => storeSays(401, 'Bad credentials', { 'retry-after': '5' })],
+  ['the store met GitHub\'s limit', 'its second limit, in capitals', /limit on requests, HTTP 403\)/, () => storeSays(403, 'Secondary Rate Limit')],
+  ['a default branch was read', 'an object in its place', /^RIGHTS_UNREAD: /, () => text(reading(`repos/${REPO}`, 2, branchOf({ name: 'main' })))],
+  ['a default branch was read', 'left out, with the owner\'s words that it stopped', /^RIGHTS_UNREAD: /, () => text(reading(`repos/${REPO}`, 2, branchOf(undefined)), STOPPED)],
+  ['a default branch was read', 'left out, and the sweep refused too', /^RIGHTS_UNREAD: /, () => text(answered(reading(`repos/${REPO}`, 2, branchOf(undefined)), call => call.path.includes('/actions/'), BAD.refused))],
+  ['a default branch was read', 'another name than main', /^claimed: /, () => text(reading(`repos/${REPO}`, 2, branchOf('trunk')))],
+  ['a failed read is left without "again"', 'GitHub\'s own words name a 404', /failed \(502\): upstream \(404\)\. Run the same command again\.$/, () => first(502, 'upstream (404)')],
+  ['a failed read is left without "again"', 'GitHub\'s limit at the first read', /rate limit exceeded\. Run the same command again\.$/, () => first(403, 'API rate limit exceeded')],
+  ['a failed read is left without "again"', 'a repository this account cannot see', /failed \(404\): Not Found$/, () => first(404, 'Not Found')],
+  ['a failed read is left without "again"', 'a store branch that is not there', /could not be read \(404\)\.$/, () => text(reading(`repos/${STORE_REPO}/branches/main`, 1, GONE))],
 );
 for (const [place, input, right, run] of BREAKS) test(`break list: ${place}: ${input}`, () => { assert.match(run(), right); });
 

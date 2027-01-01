@@ -272,10 +272,13 @@ function readOnce(get, path) {
 }
 // A gh call that ran out of time, as a takeover says it. The shared transport keeps its own words: a hook tells a time-out by them.
 const lateWords = text => text.replace(/gh could not run: .*?ETIMEDOUT/g, 'gh ran out of time before an answer came (a busy computer or a slow network)');
+// A read that failed, where the words name no next step. One refused for what it asks (401, 403, 404) fails again, save at GitHub's limit.
+const FAILED_READ = /^(?:Reading|Listing) .* failed \(|could not be read \(|gh returned no HTTP status|gh ran out of time/;
 function saidPlainly(run) {
   try { return run(); } catch (error) {
     const said = lateWords(String(error.message));
-    if (said !== error.message) error.message = /\bagain\b/.test(said) ? said : `${said.replace(/\.$/, '')}. Run the same command again.`;
+    const again = FAILED_READ.test(said) && !/\bagain\b/.test(said) && (!/(?:failed|be read) \((?:HTTP )?40[134]\)/.test(said) || /rate limit/i.test(said));
+    error.message = again ? `${said.replace(/\.$/, '')}. Run the same command again.` : said;
     throw error;
   }
 }
@@ -618,7 +621,7 @@ class TakeoverRun {
   // Whether the stop stands at `at` (GitHub's time of the record, or now before there is one).
   stopHold(stop, at) {
     if (stop.nameless && !this.input.ownerAccount) {
-      return new ProgrammeError(ACCOUNT_UNREAD, `Nothing says which account the old controller writes as: ${stop.nameless}. Its comments and merges are read only for the account this runs as, ${stop.login}, so nothing shows that it stopped. Nothing was claimed. ${stop.failed ? 'Run the same command again first: a read that failed often works then. If it stays so, ' : 'No read failed, so a second run says the same: '}ask the owner whether it stopped and ${stop.login} may take over, and pass their own words with --owner-stop and --owner-account.`);
+      return new ProgrammeError(ACCOUNT_UNREAD, `Nothing says which account the old controller writes as: ${stop.nameless}. Its comments and merges are read only for the account this runs as, ${stop.login}, so nothing shows that it stopped. Nothing was claimed. ${stop.failed ? 'Run the same command again first: a read that failed often works then. If it stays so, ' : 'A second run finds no more: '}ask the owner whether it stopped and ${stop.login} may take over, and pass their own words with --owner-stop and --owner-account.`);
     }
     if (this.input.ownerStop) return null;
     if (stop.unread.length) {
