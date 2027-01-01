@@ -1,0 +1,5 @@
+### Fixed
+
+- **A computer with many old chats is read again:** with over 5,000 session files of the Claude desktop app, the turn-end check read no side session at all and the session waiter stopped with a fault. Files older than the chat no longer count. When more than 5,000 newer ones are left, the newest are read, and both the check and the waiter say how many were not.
+- **A row that waits is not left to build:** a row confirmed as waiting on a person, a reply, a date or a live step is left out of the count of rows to build. A task whose open rows all wait reads BLOCKED and names the waits, takes no lane and is no pick for one. It comes back by itself when a wait ends. A task with one row to build reads as before, with the count of the rows that can be built.
+- **A wait on a read that did not finish covers that read only:** it ends when a read works, and the line comes back after its own quiet time, four hours for live reads of GitHub. The line then says since when nothing was read. Before, one look by hand kept later time-outs hidden for a day.

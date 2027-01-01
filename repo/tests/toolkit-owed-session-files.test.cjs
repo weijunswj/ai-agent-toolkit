@@ -42,7 +42,8 @@ function start({ othersAt, sidesAt = NOW - HOUR }) {
   const ended = NOW - 2 * HOUR;
   fx.desktop({}, [builderDoc(1, { spawnedFrom: { sessionId: SELF, title: 'Gate 1' }, lastTurnEdgeAt: ended, latestUserFrameAt: NOW - 4 * HOUR }), { sessionId: CHILD(2), ...finished() }]);
   writeSide(fx, readyTurn({ n: 1, text: returnText({ id: 'g1-1-r1', head: READY_HEAD }), endedAt: ended }), { cli: builderCli(1), folder: 'builder-1' });
-  written(OTHERS.filter((file, n) => n % LINKS === 0), othersAt);
+  // The second and third stand alone once a test wrote them anew.
+  written(OTHERS.filter((file, n) => n % LINKS === 0 || n < 3), othersAt);
   written(OWN, sidesAt);
 }
 const sides = () => hook.finishedSideSessions(SELF, fx.deps.env, fx.deps);
@@ -64,12 +65,18 @@ test('red-first (#1808 row 467): with over 5,000 old session files the newer one
 
 test('red-first (#1808 row 467): past 5,000 newer ones the newest are read, and the line says how many were not', () => {
   start({ othersAt: NOW - 3 * HOUR });
-  const stop = fx.run();
+  const stop = fx.raw();
   assert.match(sectionOf(stop, SIDES), new RegExp(CHILD(2)), 'the newest were read');
   assert.match(sectionOf(stop, 'Ready for the next gate'), /PR #21/);
   assert.match(reads(stop), LEFT(2));
   assert.match(reads(stop), /Check this chat's side sessions with the app's session list/);
-  // Its own two are the oldest: neither is read, and neither is taken as gone.
+  // BREAKS: that line, told and with a wait of its own, hides no other fault of the same read.
+  const say = { code: 0, write(text) { this.text = (this.text || '') + text; } };
+  const [ref] = /\(ref ([0-9a-f]{6})\)/.exec(reads(stop).split('\n').find(line => LEFT(2).test(line))).slice(1);
+  assert.equal(hook.waitMain([ref, '--because', 'looked in the app'], { ...fx.deps, env: { CLAUDE_CODE_SESSION_ID: SESSION }, stdout: say, stderr: say }), 0, say.text);
+  fs.writeFileSync(path.join(fx.sessions, `${SELF}.json`), '{');
+  assert.match(reads(fx.run()), /session files are not in the format this check knows/);
+  // BREAKS: its own two are the oldest, so neither is read, and neither is taken as gone.
   start({ othersAt: NOW - HOUR, sidesAt: NOW - 3 * HOUR });
   const side = sides();
   assert.deepEqual([side.started.length, side.note], [0, null]);
@@ -107,4 +114,42 @@ test('twins: exactly 5,000 newer files leave nothing out, and a chat with no fil
   assert.deepEqual([side.started.length, side.note, side.left], [2, null, null]);
   fs.rmSync(path.join(fx.sessions, `${SELF}.json`));
   assert.match(sides().note, /^this session's own file was not found/);
+});
+
+// ---- the break list: each place where a session file is left out, or a session is said to be over, with inputs that
+// meet its condition as it is written and must still be read or said: [input, what the code before said, run, answer] ----
+
+// What the turn end knows of its own two sessions: read, unread (never taken as ended) or gone; then what it says it left out.
+const known = () => {
+  const { started, unread, note, left } = sides();
+  return [...[1, 2].map(n => (started.some(one => one.session === CHILD(n)) ? 'read' : unread.has(CHILD(n)) ? 'unread' : 'gone')), note ? 'fault' : left ? `${parseInt(left, 10)} left out` : 'all'].join(', ');
+};
+// A file the app is still writing.
+const half = file => { const at = fs.statSync(file).mtimeMs; fs.writeFileSync(file, '{"sessionId":"local_'); written([file], at); };
+const GAVE_UP = 'gone, gone, fault';
+const BREAKS = {
+  'a file older than this chat is left out': [
+    ['plain: written in the very moment this chat started', GAVE_UP, () => { start({ othersAt: OPENED - HOUR, sidesAt: OPENED }); return known(); }, 'read, read, all'],
+    ['a second one behind it that cannot be read', GAVE_UP, () => { start({ othersAt: OPENED - HOUR }); half(OWN[0]); return known(); }, 'unread, read, all'],
+    ['both of its own cannot be read', GAVE_UP, () => { start({ othersAt: OPENED - HOUR }); OWN.forEach(half); return known(); }, 'unread, unread, all'],
+    ['this chat\'s own file does not say when it started', GAVE_UP, () => { start({ othersAt: OPENED - HOUR }); const own = path.join(fx.sessions, `${SELF}.json`), { createdAt, ...doc } = JSON.parse(fs.readFileSync(own, 'utf8')); fs.writeFileSync(own, JSON.stringify(doc)); return known(); }, 'gone, gone, fault'],
+  ],
+  'past 5,000 the oldest are left out': [
+    ['plain: one of its own is old, the other new', GAVE_UP, () => { start({ othersAt: NOW - 3 * HOUR }); written([OWN[0]], NOW - 4 * HOUR); return known(); }, 'unread, read, 2 left out'],
+    ['one of its own, among the newest, is half written', GAVE_UP, () => { start({ othersAt: NOW - 3 * HOUR }); half(OWN[0]); return known(); }, 'unread, read, 2 left out'],
+    ['this chat\'s own file is the oldest of all', GAVE_UP, () => { start({ othersAt: NOW - 3 * HOUR }); written([path.join(fx.sessions, `${SELF}.json`)], OPENED - 9 * HOUR); return known(); }, 'read, read, 2 left out'],
+    ['all were written in the same moment: none of its own is taken as gone', GAVE_UP, () => { start({ othersAt: NOW - HOUR }); return known().replace(/\bread\b|unread/g, 'known'); }, 'known, known, 2 left out'],
+  ],
+  'the waiter says nobody is at work': [
+    ['plain: one it read is at work, others were not read', 'FAILED', async t => { start({ othersAt: NOW - 3 * HOUR }); working(OWN[1]); fs.rmSync(OWN[0]); const end = await waiter(t, { limitMs: 200 }); return [end.outcome, /Still at work/.test(end.text), LEFT(1).test(end.text)].join(' '); }, 'LIMIT true true'],
+    ['its own are old and the others older than the chat', 'FAILED', async t => { start({ othersAt: OPENED - HOUR }); working(OWN[1]); fs.rmSync(OWN[0]); const end = await waiter(t, { limitMs: 200 }); return [end.outcome, /Still at work/.test(end.text), /not read/.test(end.text)].join(' '); }, 'LIMIT true false'],
+    ['this chat\'s own file cannot be read', 'FAILED', async t => { start({ othersAt: OPENED - HOUR }); fs.writeFileSync(path.join(fx.sessions, `${SELF}.json`), '{'); return (await waiter(t, { limitMs: 200 })).outcome; }, 'FAILED'],
+    ['one is at work and a second cannot be read', 'FAILED', async t => { start({ othersAt: OPENED - HOUR }); working(OWN[1]); half(OWN[0]); const end = await waiter(t, { limitMs: 200 }); return [end.outcome, /Still at work/.test(end.text), /Nothing to do/.test(end.text)].join(' '); }, 'LIMIT true false'],
+  ],
+};
+// The session of `file` with a turn that has not ended.
+function working(file) { const at = fs.statSync(file).mtimeMs; fs.writeFileSync(file, JSON.stringify({ ...JSON.parse(fs.readFileSync(file, 'utf8')), lastTurnEdgeAt: NOW - 3 * HOUR, latestUserFrameAt: NOW - 2 * HOUR })); written([file], at); }
+for (const [place, inputs] of Object.entries(BREAKS)) for (const [what, before, run, expected] of inputs) test(`BREAKS (#1808 row 467) ${place}: ${what} (before: ${before})`, { timeout: 60000 }, async t => {
+  t.after(() => { for (const file of OWN) fs.rmSync(file, { force: true }); });
+  assert.equal(await run(t), expected);
 });
