@@ -363,22 +363,68 @@ test('a finding whose answer starts new work holds no step: it is named in it, a
   assert.equal(live(bare).steps.findings.note, 'no pass has written a findings list yet');
 });
 
-test('a close that waits for a test is not due, as the turn-end check has it; one that does not is; one whose tests were not read is named', () => {
-  for (const [uat, code, note] of [['UAT: OWNER_TEST_NEEDED (open the page and press Save)', null, ''], ['UAT: NOT_REQUIRED (internal; a test covers it)', 'STEP_NOT_DONE'], ['UAT: NOT_REQUIRED (not read)', null, 'not known to be due, as its tests were not read: READY_TO_CLOSE on #501 (ID)']]) {
-    const fx = taken({ 501: doc => ({ ...doc, lifecycle: 'ACTIVE', pr: { ...doc.pr, number: 22, state: 'MERGED' } }), 502: doc => doc }, at => {
-      at.github.addIssue(501, { body: 'Task' });
-      at.github.addPr(22, { head: HEAD, state: 'MERGED', merged: true, body: `Refs #501\n${uat}` });
-    });
-    fx.github.issuePrLinks.set(501, { timeline: [22] });
-    if (note) fx.github.intercept(call => (/\/pulls\/22$/.test(call.path) || call.path === 'graphql' ? { status: 502, json: {} } : undefined));
-    const [close] = found(fx, ['READY_TO_CLOSE', 501]);
+// A takeover whose task 501 has its one pull request merged and a close for it in the findings; `uat` is what that pull request says of its tests.
+function closing(uat, ...more) {
+  const fx = taken({ 501: doc => ({ ...doc, lifecycle: 'ACTIVE', pr: { ...doc.pr, number: 22, state: 'MERGED' } }), 502: doc => doc }, at => {
+    at.github.addIssue(501, { body: 'Task' });
+    at.github.addPr(22, { head: HEAD, state: 'MERGED', merged: true, body: `Refs #501\n${uat}` });
+  });
+  fx.github.issuePrLinks.set(501, { timeline: [22] });
+  fx.made = found(fx, ['READY_TO_CLOSE', 501], ...more);
+  return fx;
+}
+const INTERNAL = 'UAT: NOT_REQUIRED (internal; a test covers it)';
+test('a close that waits for a test is not due, as the turn-end check has it; one that does not is', () => {
+  for (const [uat, code, note] of [['UAT: OWNER_TEST_NEEDED (open the page and press Save)', null, ''], [INTERNAL, 'STEP_NOT_DONE']]) {
+    const fx = closing(uat);
     const due = fx.marks([], null).result;
     const shown = /READY_TO_CLOSE/.test(fx.run(['attention']).result);
     assert.equal(/Now: 1 due: READY_TO_CLOSE/.test(due), shown, 'as the attention list shows it');
     assert.equal(shown, Boolean(code), 'the case is the one meant');
     assert.equal(fx.marks(['--done', 'findings']).error?.code ?? null, code);
-    assert.equal(live(fx).steps.findings?.note, note?.replace('ID', close.id));
+    assert.equal(live(fx).steps.findings?.note, note);
   }
+});
+
+const TESTS = call => /\/pulls\/22$/.test(call.path) || call.path === 'graphql';
+const DOCS = call => (call.path === 'graphql' && /stateSnapshot/.test(call.body?.query)) || /issue-50|git\/(?:trees|blobs)|contents\/state\/acme\/app(?:\?|$)/.test(call.path);
+const REFUSED_READ = () => ({ status: 502, json: {} });
+const LATE_READ = () => { throw new state.ProgrammeError('GH_FAILED', 'gh could not run: spawnSync gh ETIMEDOUT', { timed_out: true }); };
+test('the findings step stays open where the read behind a close failed or ran out of time, as the queue numbers step does, and a run that reads it settles it', () => {
+  for (const [what, match, bad] of [['its tests refused', TESTS, REFUSED_READ], ['its tests late', TESTS, LATE_READ], ['the task documents refused', DOCS, REFUSED_READ], ['the task documents late', DOCS, LATE_READ]]) {
+    for (const more of [[], [['CHECKS_RED', 502]]]) {
+      const fx = closing('UAT: OWNER_TEST_NEEDED (open the page and press Save)', ...more);
+      const label = `${what}, ${more.length} more`;
+      let failing = true;
+      fx.github.intercept(call => (failing && match(call) ? bad() : undefined));
+      const [close, red] = fx.made;
+      const unread = `not known to be due, as its tests were not read: READY_TO_CLOSE on #501 (${close.id})`;
+      const due = red ? `1 due: CHECKS_RED on #502 (${red.id}); ` : '';
+      assert.ok(fx.marks([], null).result.includes(`Now: ${due}${unread}, so it stays open: run this again. See `), `${label}: ${fx.marks([], null).result}`);
+      for (const ids of ['findings', 'gates,findings,land']) {
+        const run = fx.marks(['--done', ids]);
+        assert.equal(run.error?.code, 'STEP_NOT_DONE', label);
+        assert.ok(run.error.message.startsWith(`The findings step is not done, and nothing was marked: ${due}${unread}. Run this again: a read that failed often works then. `), `${label}: ${run.error.message}`);
+        assert.equal(/Give each/.test(run.error.message), Boolean(red), label);
+        wroteNothing(fx, run, label);
+      }
+      assert.deepEqual(live(fx).steps, {}, label);
+      // Once read, the task still owes its test: the close is not due, and nothing unread is left to say.
+      failing = false;
+      if (red) continue;
+      assert.equal(fx.marks(['--done', 'findings']).error, null, label);
+      assert.equal(live(fx).steps.findings.note, '', label);
+      // A new reason for the step once it is done opens nothing again, and says what this run could not read.
+      failing = true;
+      assert.equal(fx.marks(['--done', 'findings', '--reason', 'all answered']).error, null, label);
+      assert.equal(live(fx).steps.findings.note, `all answered; ${unread}`, label);
+    }
+  }
+  // Where it stays unread, the owner of the step says why it waits.
+  const fx = closing(INTERNAL);
+  fx.github.intercept(call => (TESTS(call) ? REFUSED_READ() : undefined));
+  assert.equal(fx.marks(['--skip', 'findings', '--reason', 'GitHub gives no answer on #501 today']).error, null);
+  assert.equal(live(fx).steps.findings.state, 'skipped');
 });
 
 test('red-first: a reason goes with one step alone, and can be put right after the last mark without opening anything again', () => {

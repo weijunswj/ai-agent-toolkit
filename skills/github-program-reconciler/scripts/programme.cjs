@@ -1768,7 +1768,7 @@ const commands = {
   // The takeover's steps after its claim (programme-takeover-steps.cjs): listed by anyone, marked by the parent's holder.
   'takeover-steps'(args, context, deps = {}) {
     return new takeoverSteps.TakeoverStepsCommand({ context, now: nowText(deps), holder: doc => requireParentHolder(context, doc), commands: takeoverSteps.commandsOf(context), tell: doc => cacheTakeover(context, doc, deps),
-      tidied: () => attentionCache.readMemoryTidy(context.repository, deps), owed: doc => childDocsOf(context, doc).owed,
+      tidied: () => attentionCache.readMemoryTidy(context.repository, deps), owed: doc => childDocsOf(context, doc, deps).owed,
       written: (result, writer) => writeResult('parent', context.binding.parent_issue, result, writer) }).run(args, readParent(context));
   },
 
