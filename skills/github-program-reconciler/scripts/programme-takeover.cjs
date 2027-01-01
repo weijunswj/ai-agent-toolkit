@@ -681,17 +681,18 @@ class TakeoverRun {
     const login = user.status === 200 ? String(user.json?.login || '') : '';
     const repo = this.get(`repos/${this.repository}`);
     const access = repo.json?.permissions || {};
-    const permission = access.admin ? 'admin' : access.maintain ? 'maintain' : access.push ? 'push' : 'read';
+    const known = repo.status === 200 && typeof access.push === 'boolean';
+    const permission = !known ? 'not read' : access.admin ? 'admin' : access.maintain ? 'maintain' : access.push ? 'push' : 'read';
     const branch = repo.json?.default_branch || 'main';
     const get = path => this.get(path);
     const toolkit = readToolkit(get);
     const facts = { login, permission, branch, holds, stop: null, oldName: null, fence: null, attention: null, appointment: false, toolkit, sweep: this.sweep(branch), settings: settingsOf(get, this.binding, this.settingsHome),
       versions: versionsOf({ get, main: toolkit.main, chat: this.input.chat, repository: this.repository, branch, git: this.git }) };
     if (this.writer.prefix !== this.prefix) hold('ROLE_REFUSED', `A lane controller (${this.writer.prefix}) never holds the parent document.`);
-    if (!login || permission === 'read') {
-      hold('ACCOUNT_MISMATCH', login ? `The signed-in account ${login} cannot write to ${this.repository}, so it cannot take over as controller. Sign in with the repository's own account.` : 'The signed-in GitHub account could not be read.');
-    }
-    if (!facts.toolkit.main || !facts.toolkit.controller_blob) hold('TOOLKIT_UNREADABLE', `Toolkit main or its CONTROLLER.md could not be read (${facts.toolkit.reason}), so the record cannot name what this controller is bound to.`);
+    if (!login) hold('ACCOUNT_MISMATCH', `The signed-in GitHub account could not be read (${unread(user.status)}). Run the same command again; if it stays so, look at gh auth status.`);
+    else if (permission === 'read') hold('ACCOUNT_MISMATCH', `The signed-in account ${login} cannot write to ${this.repository}, so it cannot take over as controller. Sign in with the repository's own account.`);
+    if (!known) hold('RIGHTS_UNREAD', `Whether the signed-in account can write to ${this.repository} was not read (${unread(repo.status)}). That says nothing of its rights: run the same command again.`);
+    if (!facts.toolkit.main || !facts.toolkit.controller_blob) hold('TOOLKIT_UNREADABLE', `Toolkit main or its CONTROLLER.md could not be read (${facts.toolkit.reason}), so the record cannot name what this controller is bound to. Run the same command again.`);
     const { doc } = this.store.read('parent', this.parent);
     if (!doc) {
       hold('STATE_MISSING', `No parent state for #${this.parent} yet: run toolkit governance in the repository to finish setup.`);
@@ -1173,10 +1174,10 @@ function readToolkit(get) {
   try {
     const head = get(`repos/${TOOLKIT_REPOSITORY}/commits/main`);
     const main = /^[0-9a-f]{40}$/.test(head.json?.sha || '') && head.status === 200 ? head.json.sha : null;
-    if (!main) return { main: null, controller_blob: null, reason: `HTTP ${head.status}` };
+    if (!main) return { main: null, controller_blob: null, reason: unread(head.status) };
     const file = get(`repos/${TOOLKIT_REPOSITORY}/contents/repo/CONTROLLER.md?ref=${main}`);
     const blob = /^[0-9a-f]{40}$/.test(file.json?.sha || '') && file.status === 200 ? file.json.sha : null;
-    return { main, controller_blob: blob, ...(blob ? {} : { reason: `HTTP ${file.status}` }) };
+    return { main, controller_blob: blob, ...(blob ? {} : { reason: unread(file.status) }) };
   } catch (error) {
     if (!error.code) throw error;
     return { main: null, controller_blob: null, reason: error.code };

@@ -16,7 +16,6 @@ test.after(() => { for (const dir of temps) fs.rmSync(dir, { recursive: true, fo
 const temporary = () => { const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'takeover-unread-')); temps.push(dir); return dir; };
 
 // One answer in place of the whole one.
-const LATE = Object.assign(() => { throw new state.ProgrammeError('GH_FAILED', 'gh ran out of time', { timed_out: true }); }, { late: true });
 const BAD = {
   refused: () => ({ status: 502, json: { message: 'Server Error' } }),
   'cut off': () => ({ status: 200, json: null }),
@@ -142,4 +141,53 @@ test('a record left by a run held after it is used again only with the same word
   assert.match(fx.records().at(-1).body, /"other words"/);
 });
 
-module.exports = { LATE, temporary };
+// ---- the repository, its store and the rights --------------------------------------------------
+
+// The nth read of one path answers as `bad`, in the takeover the real command makes.
+function reading(path, nth, bad) {
+  const fx = fixture();
+  let seen = 0;
+  fx.github.intercept(call => (call.method === 'GET' && call.path === path && (seen += 1) === nth ? bad() : undefined));
+  return fx;
+}
+const OTHER_SHAPE = () => ({ status: 200, json: [{ full_name: REPO }] });
+const READS = [
+  ['the repository\'s identity', `repos/${REPO}`, 1, 'GH_FAILED', { 'cut off': /^Reading acme\/app failed: GitHub's answer came back incomplete\. That says nothing of the repository itself: run the same command again\.$/, refused: /^Reading acme\/app failed \(502\)/ }],
+  ['the evidence store', `repos/${STORE_REPO}`, 1, 'STORE_UNREACHABLE', { 'cut off': /was not used because reading it failed \(an incomplete answer\)\. That says nothing of the store itself: run the same command again\.$/, refused: /reading it failed \(HTTP 502\)\. .*run the same command again\.$/ }],
+  ['the rights', `repos/${REPO}`, 2, 'RIGHTS_UNREAD', { 'cut off': /^Whether the signed-in account can write to acme\/app was not read \(an incomplete answer\)\. That says nothing of its rights: run the same command again\.$/, refused: /was not read \(HTTP 502\)/ }],
+  ['the signed-in account', 'user', 1, 'ACCOUNT_MISMATCH', { 'cut off': /^The signed-in GitHub account could not be read \(an incomplete answer\)\. Run the same command again; if it stays so, look at gh auth status\.$/, refused: /could not be read \(HTTP 502\)/ }],
+];
+for (const [what, where, nth, code, words] of READS) {
+  test(`${what}: a failed, cut off, empty or misshapen answer is a failed read with a second run as the way, never a crash or another repository's or account's fault`, () => {
+    for (const [shape, bad] of Object.entries({ ...BAD, 'another shape': OTHER_SHAPE })) {
+      const fx = reading(where, nth, bad);
+      const run = fx.takeover();
+      assert.equal(run.error?.code, code, `${shape}: ${run.error?.message}`);
+      assert.match(run.error.message, words[shape] || words['cut off'], shape);
+      assert.doesNotMatch(run.error.message, /Sign in|Choose a private repository|Cannot read/, shape);
+      wroteNothing(fx, run, shape);
+      // Once read, the same command claims.
+      assert.equal(fx.takeover().error, null, `${shape}: the second run`);
+      const dry = reading(where, nth, bad).dry();
+      assert.equal(dry.error ? dry.error.message : dry.result.holds[0].detail, run.error.message, `${shape}: the dry run says the same`);
+      if (code === 'RIGHTS_UNREAD') assert.equal(dry.result.account.permission, 'not read');
+    }
+  });
+}
+
+test('an answer that really refuses keeps its own advice: no right to write, a store that is public, hidden or read-only', () => {
+  const answer = (repository, change) => { const fx = fixture(); change(fx.github.repos.get(repository)); return fx.takeover().error; };
+  assert.match(answer(REPO, repo => { repo.permissions.push = false; }).message, /^The signed-in account \S+ cannot write to acme\/app, .* Sign in with the repository's own account\.$/);
+  assert.match(answer(STORE_REPO, repo => { repo.private = false; }).message, /it is not private\. Choose a private repository/);
+  assert.match(answer(STORE_REPO, repo => { repo.permissions.push = false; }).message, /cannot write to it\. Choose a private repository/);
+  assert.match(reading(`repos/${STORE_REPO}`, 1, GONE).takeover().error.message, /could not be read \(404\)\. Choose a private repository/);
+});
+
+test('a read of gh that runs out of time says so and that the same command works again, without blaming GitHub; a write does not ask to be sent again', () => {
+  const gh = error => new state.GitHubTransport({ ghPath: 'gh', run: () => ({ error }) });
+  const late = Object.assign(new Error('spawnSync gh ETIMEDOUT'), { code: 'ETIMEDOUT' });
+  const said = (method, error) => { try { gh(error).request(method, 'user'); } catch (thrown) { return [thrown.message, thrown.details.timed_out]; } return null; };
+  assert.deepEqual(said('GET', late), ['gh ran out of time before an answer came (a busy computer or a slow network): run the same command again.', true]);
+  assert.deepEqual(said('POST', late), ['gh ran out of time before an answer came (a busy computer or a slow network).', true]);
+  assert.deepEqual(said('GET', Object.assign(new Error('spawn gh ENOENT'), { code: 'ENOENT' })), ['gh could not run: spawn gh ENOENT', false]);
+});

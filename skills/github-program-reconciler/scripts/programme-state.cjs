@@ -5182,7 +5182,9 @@ class GitHubTransport {
       maxBuffer: 64 * 1024 * 1024, windowsHide: true, timeout: Math.max(1, Math.floor(Math.min(this.timeoutMs, timeoutMs))),
       ...(this.env ? { env: this.env } : {}),
     });
-    if (result.error) throw new ProgrammeError('GH_FAILED', `gh could not run: ${result.error.message}`, { timed_out: result.error.code === 'ETIMEDOUT' });
+    const late = result.error?.code === 'ETIMEDOUT';
+    if (late) throw new ProgrammeError('GH_FAILED', `gh ran out of time before an answer came (a busy computer or a slow network)${method === 'GET' ? ': run the same command again' : ''}.`, { timed_out: true });
+    if (result.error) throw new ProgrammeError('GH_FAILED', `gh could not run: ${result.error.message}`, { timed_out: false });
     // gh exits 4 when it is not signed in, before any request: a refusal, never "unreachable".
     if (result.status === 4 && !/^HTTP\/[\d.]+ \d{3}/m.test(String(result.stdout || ''))) {
       throw new ProgrammeError('GH_AUTH', 'gh is not signed in on this computer (gh auth login), so GitHub was not read.');
@@ -5222,6 +5224,9 @@ function ghFailure(response, what) {
   return new ProgrammeError('GH_FAILED', `${what} failed (${response.status}): ${response.json?.message || 'no message'}`, { status: response.status });
 }
 
+// An answer with status 200 that does not hold what GitHub always gives there, as when it was cut off on its way: a failed read.
+const notWhole = (what, thing, times = '') => new ProgrammeError('GH_FAILED', `Reading ${what} failed: GitHub's answer came back incomplete${times}. That says nothing of ${thing} itself: run the same command again.`);
+
 // The Contents API gives no text for a file over this many bytes, but its blob id.
 const CONTENTS_TEXT_LIMIT = 1024 * 1024;
 
@@ -5236,7 +5241,7 @@ function storedFile(ask, what) {
     const bytes = json?.encoding === 'base64' && typeof json.content === 'string' ? Buffer.from(json.content, 'base64') : null;
     const whole = bytes ? bytes.length === json.size : json?.size > CONTENTS_TEXT_LIMIT;
     if (whole) return { status, sha: json.sha ?? null, text: bytes && bytes.toString('utf8') };
-    if (again) throw new ProgrammeError('GH_FAILED', `Reading ${what} failed: GitHub's answer came back incomplete twice. That says nothing of the file itself: run the same command again.`);
+    if (again) throw notWhole(what, 'the file', ' twice');
   }
 }
 
@@ -5372,6 +5377,11 @@ class StateStore {
     // a wrong store, so the advice is to wait for the owner's computer, never to pick another store.
     if (this.cloudSession && [401, 403, 404].includes(repo.status)) {
       throw new ProgrammeError('STATE_STORE_UNVERIFIED', `The state store ${this.store.repository} is not reachable from this cloud session (${repo.status}), so nothing was read or written. The check waits for the owner's computer: the next refresh there reads the store.`);
+    }
+    // A failed or incomplete answer says nothing of the store, so it asks for no other one.
+    const whole = typeof repo.json?.private === 'boolean' && (this.installationWrite || typeof repo.json.permissions?.push === 'boolean');
+    if (repo.status === 200 ? !whole : ![401, 403, 404].includes(repo.status)) {
+      throw new ProgrammeError('STATE_STORE_UNVERIFIED', `The state store ${this.store.repository} was not used because reading it failed (${repo.status === 200 ? 'an incomplete answer' : `HTTP ${repo.status}`}). That says nothing of the store itself: run the same command again.`);
     }
     const writable = this.installationWrite || repo.json?.permissions?.push === true;
     const reason = repo.status !== 200 ? `it could not be read (${repo.status})`
@@ -12749,7 +12759,8 @@ function bindRepository({ transport, originUrl, binding }) {
   if (!origin) throw new ProgrammeError('REPO_IDENTITY_MISMATCH', 'The origin remote is not a GitHub repository.');
   const response = transport.request(...githubReads.repository(origin));
   if (response.status !== 200) throw ghFailure(response, `Reading ${origin}`);
-  const live = response.json.full_name;
+  const live = response.json?.full_name;
+  if (typeof live !== 'string') throw notWhole(origin, 'the repository');
   if (live.toLowerCase() !== origin.toLowerCase() || live.toLowerCase() !== binding.repository.toLowerCase()) {
     throw new ProgrammeError('REPO_IDENTITY_MISMATCH', `origin is ${origin}, GitHub calls it ${live}, and the binding names ${binding.repository}; they must all match.`);
   }
