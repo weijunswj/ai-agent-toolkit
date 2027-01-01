@@ -260,7 +260,7 @@ if (process.env.TOGETHER === 'all') {
     'no other one that lands holds its work': [
       ['a second one is built on it', 'step', 'beside it', with61(on60)],
       ['the second one is failed too', 'step', 'beside it', with61(on60, made => made.comments.push(mateFail(made.head)))],
-      ['a train holds it and does not name it', 'find', 'beside it', with61(on60, (made, { main }) => { made.body = trainOf(main, 62); }), edit(61, pull => { pull.head.ref = 'toolkit-train/one'; })],
+      ['a train holds it and does not name it', 'find', 'beside it', with61(on60, (made, { main }) => { Object.assign(made, { body: trainOf(main, 62), comments: [] }); }), edit(61, pull => { pull.head.ref = 'toolkit-train/one'; })],
       ['whether the second one is ready could not be read', 'step', 'beside it', with61(on60), facts => { facts.unread = 61; }],
       ['the commit of the second one is not in this folder', 'step', 'beside it', with61(() => LATER)],
     ],
