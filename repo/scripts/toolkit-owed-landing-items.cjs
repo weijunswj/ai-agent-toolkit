@@ -31,7 +31,7 @@ function assignmentPrs(assignment) {
 // named for its builder once it has stood for SAVE_MS.
 const SAVE_MS = 2 * 60 * 60 * 1000;
 const LANES_UNREAD = 'this computer\'s controller settings file for this repository cannot be used, so free lanes were not checked (toolkit-controller-settings.cjs show --here says what is wrong with it)';
-function movedHeads({ repository, landing, transcript, recorded, cache, covered, cover, assignmentId, nowMs }) {
+function movedHeads({ repository, landing, transcript, archived, recorded, cache, covered, cover, assignmentId, nowMs }) {
   const launchedFor = assignment => transcript.launches.filter(launch => assignmentId(launch.assignment) === assignment).flatMap(launch => launch.prs);
   const items = [];
   const unread = [];
@@ -40,7 +40,7 @@ function movedHeads({ repository, landing, transcript, recorded, cache, covered,
     const since = Date.parse(entry.at);
     const after = at => !Number.isFinite(since) || at > since;
     const task = (cache?.builders || []).find(builder => builder.pr === entry.number)?.issue ?? null;
-    const launched = transcript.launches.some(launch => launch.gate === 'G2' && launch.prs.includes(entry.number) && !transcript.archived.includes(launch.session) && after(launch.at));
+    const launched = transcript.launches.some(launch => launch.gate === 'G2' && launch.prs.includes(entry.number) && !archived.has(launch.session) && after(launch.at));
     const forThis = ({ assignment, issue }) => { const named = [assignmentPrs(assignment), launchedFor(assignment)].find(prs => prs.length) || []; return named.length ? named.includes(entry.number) : task !== null && issue === task; };
     const assigned = (recorded || []).some(record => !record.closed && /^g2/i.test(record.assignment) && forThis(record) && after(Date.parse(record.at)));
     if (launched || assigned || cover?.review(entry.number, since)) continue;

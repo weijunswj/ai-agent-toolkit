@@ -1,5 +1,42 @@
 # Toolkit Changelog
 
+## 3.362.2
+
+### Fixed
+
+- **A session start that was cut off no longer stops a computer's Toolkit updates:** closing the app at the wrong moment could leave a half-written record of the last update check, or no update folder at all. From then on every session start skipped its update, in both apps. The next start now goes on from the last whole copy, keeps your settings and says so in one line. With no whole copy left it makes a new record for the Toolkit folder and says that your settings are back at their defaults. Where that folder is not in its usual place either, nothing is updated and it asks for `setup toolkit`. **If a computer is already stuck, say `refresh toolkit` there once** and answer setup's question if it asks: its older Toolkit cannot mend itself.
+- **An update by hand no longer runs out of time on a busy computer:** `--repo-update-now --write` ran a long list of tests that a session start does not run. Both now run the same short check, with the same time for each part, and CI still runs every test before a release.
+
+## 3.362.1
+
+### Fixed
+
+- **A chat that was brought back from the archive is told again:** the turn-end check, the session waiter and the check for parked chats now ask one list, and the app's own file decides. Before, one archive call left a chat out for good.
+- **A return with a line more is read:** a `toolkit-return` block may hold lines of its own besides the five. A block that also lacks one of the five, or names one twice, is refused as before.
+- **Messages in every form the app writes them are read:** also one given in the middle of a turn, and one sent through a pipe address.
+- **"A commit that is not pushed" is said where Git shows it:** Toolkit looks in the builder's own folder, and in another working folder of the same repository that it made a commit in, for one that no branch on GitHub holds. Where the builder's own folder cannot tell, the line says why: it is gone, it is on another branch, or time ran out. A commit made on a branch the builder has left, or in another clone, is not seen. A trial merge elsewhere, a failed commit or the word in a search no longer counts.
+- **A hand-over in plain lines is read for what it says:** "Here is my return:" above it and "(as expected)" behind it are fine. A draft, a condition or another chat's return is no hand-over.
+- **A message of another chat that the builder has not read holds its hand-over back for a while,** and is no longer called your message.
+- **A commit that has its review's verdict is not called ready for review again:** the line names the verdict to read, until it is on record. A verdict counts only for the commit it names. Once you wrote to the builder after that verdict, the same commit handed over again is ready again.
+- **A look that ran out of time says so:** both when Toolkit reads a long log back, and in the hook pack's rows for a lost folder, which now take that answer on a busy computer.
+- **Two steps that ask for the last free lane at once:** one takes it and the other waits. This holds for two starts, on any computer, and for a start beside a landing step or two landing steps on the same computer. Before, each of them saw the same free lane and took it. A start that keeps meeting other saves gives up after eight tries, says that nothing was written, and the same line can be run again.
+- **A landing step holds its lane until its push:** from the moment it is let through, for at most 30 minutes, a start or another landing step counts it, and a refusal names its pull request and when it stops counting. A step that ends with nothing to push gives the lane back at once. While it is still being judged it counts for at most 6 minutes, so a step that was cut off holds nobody up for long.
+- **A closed or merged pull request holds no lane:** a build whose pull request was closed, or merged with its review not yet taken in, no longer keeps its lane.
+- **A draft keeps nothing from new work:** this now also holds when every open pull request is a draft.
+- **A finished pull request without a task has a place in the line:** once its landing step was refused a lane, the next free one on that computer goes to it, after the finished pull requests of numbered tasks and before all new work. The place ends once a step that carries it was pushed, its own or a merge train's, when it closes, waits only for the owner's OK, turns to a draft or is held on purpose, or when nobody asked again for a day. A step that ends with nothing pushed gives the place back.
+
+## 3.362.0
+
+### Added
+
+- **CI compares a pull request's shell checks with `main`'s.** The new `compare-checks` job of Validate asks both sides the same commands and is red when one that `main` stops passes in the pull request, or when it could not compare. It starts only where the pull request changes a file those checks load, start or read, or what asks them. A merge train is compared too: what it lost is red, and other differences are only named, as its members answer for them. Where nothing is lost but the two sides were not asked quite the same, the description owes one line for each difference under `## Compare with main`. A changed file that reads how a command is spelled owes a new case, or a line with the reason why none is needed, and a case of `main`'s that is taken out owes one too.
+
+### Fixed
+
+- **New cases no longer thin out what `toolkit-compare-main.cjs` searches.** `main`'s own cases are joined as if no case were new, and the new ones get a share of their own beside them. A table's number now counts the joined commands alone.
+- **The compare command notices more ways in which the two sides differ:** a test file that only the pull request has, and a change of the script that lays out `main`'s copy. An issue closed by its state through GraphQL is now asked too.
+- **A line under `## Pack changes` that the page does not show as text no longer counts.** One in an HTML comment or a code block answered for a changed row or file though nobody could read it there as an answer; the checks now say so.
+
 ## 3.361.1
 
 ### Fixed

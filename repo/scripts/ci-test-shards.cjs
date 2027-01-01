@@ -40,10 +40,10 @@ const LEG_JOBS = Object.freeze(SYSTEMS.map((system) => `tests-${system}`));
 // same commit (repo/scripts/ci-validate-route.cjs); every other event runs them.
 const TEST_JOBS = Object.freeze(['tests-clock-ahead', 'hook-pack', 'hook-pack-windows']);
 // The jobs the required validate check needs: the gate (every repository check, and the test jobs
-// above, run here or reused) and the issue-closure job, which reads the pull request text on every
-// event. Personal data is the copied guard's own required check (personal-data), as in every governed
+// above, run here or reused), the issue-closure job and the compare-checks job, which read the pull
+// request text on every event. Personal data is the copied guard's own required check (personal-data), as in every governed
 // repository, and the test legs are the Toolkit Tests workflow's own required check (its tests job).
-const REQUIRED_JOBS = Object.freeze(['gate', 'issue-closure']);
+const REQUIRED_JOBS = Object.freeze(['gate', 'issue-closure', 'compare-checks']);
 // The Toolkit Tests job the required tests check needs: the tests-gate job, which checks the legs (run
 // here or reused) from their summaries. On a light run the legs are skipped, so the tests job needs only
 // the tests-gate job, as validate.yml's validate job needs its gate.
@@ -54,7 +54,7 @@ const TESTS_REQUIRED_JOBS = Object.freeze(['tests-gate']);
 const LEG_SETS = Object.freeze({ legs: LEG_JOBS, gate: TEST_JOBS, validate: REQUIRED_JOBS, tests: TESTS_REQUIRED_JOBS });
 // The job sets `--verify-jobs` takes.
 const VERIFY_JOB_SETS = Object.freeze(['gate', 'validate', 'tests']);
-const JOB_ORDER = Object.freeze(['route', ...TEST_JOBS, 'issue-closure', 'gate', 'validate']);
+const JOB_ORDER = Object.freeze(['route', ...TEST_JOBS, 'issue-closure', 'compare-checks', 'gate', 'validate']);
 // The hook-pack groups: each matrix member runs the families joined by +.
 const HOOK_PACK_LINUX_GROUPS = Object.freeze(['attribution+closure-powershell+closure-shell+fault+gate-chat+governance+governance-session', 'closure-matrix+fault-stall-screen+merge-folder', 'env-edit+fault-stall-closure+issue-closure', 'fault-stall+merge-sequence', 'merge+merge-auto+merge-launch+merge-train+merge-unread+owner-replies+push']);
 const HOOK_PACK_WINDOWS_GROUPS = Object.freeze(['attribution+issue-closure', 'closure-matrix', 'closure-powershell+fault-stall-screen', 'closure-shell', 'env-edit+merge-auto', 'fault+merge', 'fault-stall+merge-train', 'fault-stall-closure+gate-chat', 'governance+owner-replies', 'governance-session+merge-folder', 'merge-launch', 'merge-sequence+merge-unread', 'push']);
@@ -132,7 +132,7 @@ const checkoutSteps = (depth) => [
   '          node-version: 22',
 ];
 const CHECKOUT_STEP = checkoutSteps(0);
-// Every job but the gate reads no history, so it fetches only the commit it runs: the whole history does not always come
+// Every job but the gate and compare-checks reads no history, so it fetches only the commit it runs: the whole history does not always come
 // in the time they have. A test that needs an old commit makes it.
 const ONE_COMMIT_STEP = checkoutSteps(1);
 
@@ -267,6 +267,29 @@ const ISSUE_CLOSURE_JOB = [
   '        env:',
   '          GH_TOKEN: ${{ github.token }}',
   '        run: node repo/scripts/toolkit-hook-pack.cjs check-issues',
+].join('\n');
+
+// Compares the pull request's checks with main's (toolkit-compare-job.cjs). It needs the packages (acorn) and the history: main's files
+// are the first parent's of the merge that GitHub checks, and a merge train is known by its commits.
+const COMPARE_JOB = [
+  '  compare-checks:',
+  '    runs-on: ubuntu-latest',
+  '    # The job downloads the whole history, which can come slowly (ci-whole-history.cjs); the comparison gets 15 minutes.',
+  '    timeout-minutes: 130',
+  '    permissions:',
+  '      contents: read',
+  '    steps:',
+  ...CHECKOUT_STEP,
+  '',
+  '      - name: Install dependencies',
+  '        run: npm ci --ignore-scripts',
+  '',
+  '      - name: Compare the checks with main',
+  '        timeout-minutes: 15',
+  '        env:',
+  '          DIFF_BASE: HEAD^1',
+  '          PR_BODY: ${{ github.event.pull_request.body }}',
+  '        run: node repo/scripts/toolkit-compare-job.cjs',
 ].join('\n');
 
 const GATE_HEADER = [
@@ -408,12 +431,14 @@ const WORKFLOW_HEADER = [
   '# job over its timeout counts as cancelled). The issue-closure job checks live PR text and all',
   '# commits against native descendant state, and that each known-bad hook-pack row names an open issue',
   '# (toolkit-hook-pack.cjs check-issues). It runs on every event, light runs included, so a fixed body',
-  '# clears it without a new commit. Personal data and plain text are checked by the copied personal',
-  '# data guard and plain-text workflows, and the test files by the Toolkit Tests workflow\'s tests job,',
-  '# each its own required check. The required validate job needs the gate and issue-closure jobs and',
-  '# fails unless both passed. It runs always(), so a cancelled run fails it: GitHub counts a skipped',
-  '# required check as passed. It only checks those results, because GitHub lets a running always() job',
-  '# finish after a cancel and the next run waits.',
+  '# clears it without a new commit. The compare-checks job asks main\'s shell checks and the pull',
+  '# request\'s the same commands, and fails on one that only main stops (toolkit-compare-job.cjs); it',
+  '# too runs on every event, as it reads the description. Personal data and plain text are checked by',
+  '# the copied personal data guard and plain-text workflows, and the test files by the Toolkit Tests',
+  '# workflow\'s tests job, each its own required check. The required validate job needs the gate,',
+  '# issue-closure and compare-checks jobs and fails unless all passed. It runs always(), so a cancelled',
+  '# run fails it: GitHub counts a skipped required check as passed. It only checks those results, because',
+  '# GitHub lets a running always() job finish after a cancel and the next run waits.',
   'jobs:',
 ].join('\n');
 
@@ -432,6 +457,8 @@ function workflowText(commands) {
     HOOK_PACK_WINDOWS_JOB,
     '',
     ISSUE_CLOSURE_JOB,
+    '',
+    COMPARE_JOB,
     '',
     gateJobText(commands),
     '',
@@ -476,7 +503,7 @@ function workflowErrors(source) {
   const text = commands ? withPinUpdatesAccepted(raw, workflowText(commands)) : raw;
   const jobs = workflowJobs(text);
   if ([...jobs.keys()].join(',') !== JOB_ORDER.join(',')) errors.push(`validate.yml jobs must be exactly ${JOB_ORDER.join(', ')} in that order (found ${[...jobs.keys()].join(', ') || 'none'}); the test legs run in ${testsWorkflow.WORKFLOW_REL}`);
-  const pinned = [['route', ROUTE_JOB], ['tests-clock-ahead', CLOCK_AHEAD_JOB], ['hook-pack', HOOK_PACK_JOB], ['hook-pack-windows', HOOK_PACK_WINDOWS_JOB], ['issue-closure', ISSUE_CLOSURE_JOB]];
+  const pinned = [['route', ROUTE_JOB], ['tests-clock-ahead', CLOCK_AHEAD_JOB], ['hook-pack', HOOK_PACK_JOB], ['hook-pack-windows', HOOK_PACK_WINDOWS_JOB], ['issue-closure', ISSUE_CLOSURE_JOB], ['compare-checks', COMPARE_JOB]];
   for (const [id, want] of pinned) {
     const job = jobs.get(id);
     if (job !== undefined && job !== want) errors.push(`the ${id} job differs from its pinned text`);

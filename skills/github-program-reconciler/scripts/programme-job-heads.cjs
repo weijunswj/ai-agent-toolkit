@@ -139,7 +139,7 @@ class JobHeads {
   }
 
   // The pull request `head` was made on: the one at it now, else the member of a merge train that brought it to main,
-  // else the one that holds it and is not stacked on another that does, of several the task's own one opened first.
+  // else the one that holds it and is not stacked on another that does, of several one not given up, then the task's own one opened first.
   // A merge train carries other pull requests, so it is nobody's.
   #of(head, { known, issue, asked }) {
     const { trains, pulls, at } = this.#sorted(head);
@@ -148,7 +148,7 @@ class JobHeads {
       if (member) return this.#entry(member.number, member, head, issue);
     }
     const below = pulls.filter(({ raw }) => !pulls.some(({ raw: other }) => other !== raw && other.head?.ref && other.head.ref === raw.base?.ref));
-    const pull = (at.length ? at : below).sort((a, b) => known.has(b.raw.number) - known.has(a.raw.number) || a.raw.number - b.raw.number)[0];
+    const pull = (at.length ? at : below).sort((a, b) => (a.facts?.state === 'CLOSED') - (b.facts?.state === 'CLOSED') || known.has(b.raw.number) - known.has(a.raw.number) || a.raw.number - b.raw.number)[0];
     return pull ? this.#entry(pull.raw.number, pull.facts, head, issue) : null;
   }
 

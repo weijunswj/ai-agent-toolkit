@@ -32,6 +32,7 @@ const baseName = rel => rel.slice(rel.lastIndexOf('/') + 1);
 
 // Why a line does not count, in one place for a file, a guard and a changed row.
 const NOT = Object.freeze({
+  seen: 'the page does not show it as text: it stands in a comment or a code block, or behind HTML that hides what follows',
   under: 'only lines under the first "## Pack changes" heading count, up to the next heading, and that heading holds no other sign',
   colon: 'it has no colon behind its files or its row',
   reason: 'it gives no reason',
@@ -55,7 +56,7 @@ const spelled = text => new Set(text.toLowerCase().split(/[^a-z0-9._-]+/).map(wo
 // not count (`fault`). For the messages: `every` word of the line, those `near` where files count (in a line that does not count,
 // anywhere) and those `after` its colon. `names` gives each file that owes a line its short name, which stands for it as its path does; `rows`
 // are the new ids.
-function lineOf({ line, text, under }, names, rows) {
+function lineOf({ line, text, seen, under }, names, rows) {
   const colon = text.includes(':');
   const [label] = text.split(':', 1);
   const rest = text.slice(label.length + 1).trim();
@@ -67,7 +68,7 @@ function lineOf({ line, text, under }, names, rows) {
   const sign = SIGN.exec(text)?.[0].trim();
   const at = none || more.length || !ours ? -1 : rest.search(GUARD);
   const guard = at === -1 ? '' : rest.slice(at + 'guard:'.length).trim();
-  const fault = !under ? NOT.under
+  const fault = !seen ? NOT.seen : !under ? NOT.under
     : sign ? `it starts with ${JSON.stringify(sign.slice(0, 8))}: before its first word a line may hold only a list sign with a space behind it, bold and code marks`
       : !colon ? NOT.colon : none ? (isReason(rest) ? '' : NOT.reason) : more.length || !ours ? NOT.row : at === -1 ? '' : NOT.guard;
   const every = spelled(text);
@@ -92,17 +93,17 @@ function answersOf(body, files, rows) {
     return [...found].map(([why, list]) => `NOT COUNTED for ${list.join(', ')} ${JSON.stringify(said.line.slice(0, 80))}: ${why}\n`);
   });
   const why = notCounted(owed, (said, rel) => {
-    if (!said.under) return said.ours && said.files.includes(rel) && NOT.under;
+    if (!said.under) return said.ours && said.files.includes(rel) && said.fault;
     if (said.files.includes(rel) || said.near.has(baseName(rel).replace(/\.[^.]*$/, '').toLowerCase())) return said.fault || NOT.name;
     return !said.fault && said.none && (said.after.has(rel) || said.after.has(names.get(rel))) && NOT.before;
   });
   const whyNoGuard = ids => notCounted(ids, (said, id) => {
-    if (!said.under) return said.guard && said.id === id && NOT.under;
+    if (!said.under) return said.guard && said.id === id && said.fault;
     if (said.guard || !GUARD_WORD.test(said.text) || !said.every.has(id.toLowerCase())) return '';
     return ![NOT.guard, NOT.guarded, ''].includes(said.fault) ? said.fault : said.none ? NOT.none : said.id !== id ? NOT.alone : GUARD.test(said.rest) ? NOT.reason : NOT.words;
   });
   const whyUnexplained = ids => notCounted(ids, (said, id) => {
-    if (!said.under) return said.id === id && said.alone && isReason(said.rest) && NOT.under;
+    if (!said.under) return said.id === id && said.alone && isReason(said.rest) && said.fault;
     if (!said.every.has(id.toLowerCase())) return '';
     return said.sign ? said.fault : said.id !== id ? NOT.alone : !said.colon ? NOT.colon : said.alone && !said.rest ? NOT.reason : NOT.alone;
   });
@@ -154,7 +155,7 @@ class PackChanges {
   // A train's body lists its members, and the branch holds the commit that boarded each at that head, as the size check
   // of toolkit-census.cjs asks, or its carrier's: a body that lists other commits is no train. Nor is a branch with work of
   // its own beside them (#ownWork), such as one cut from an open train with that train's body.
-  #isTrain(body, base, out) {
+  isTrain(body, base, out) {
     const { BOARDED, mergeTrainRows } = require('../../skills/github-program-reconciler/scripts/issue-closure.cjs');
     const rows = mergeTrainRows(body);
     if (!rows) return false;
@@ -302,7 +303,7 @@ class PackChanges {
 
   #fixes(base, rows, body, out) {
     if (body === null) { out.write('Outside a pull request no fix is asked for its hook pack row.\n'); return 0; }
-    if (this.#isTrain(body, base, out)) { out.write('A merge train: each member answered for its own fixes.\n'); return 0; }
+    if (this.isTrain(body, base, out)) { out.write('A merge train: each member answered for its own fixes.\n'); return 0; }
     const changed = this.#changed(base);
     if (!this.#saysFixed(base, changed)) { out.write('Hook pack: the changelog notes add no "### Fixed", so no fix owes a row.\n'); return 0; }
     const chains = this.#hookFiles(base, changed, out);
@@ -323,7 +324,7 @@ class PackChanges {
     const base = this.#base(options);
     const body = this.#body(options);
     if (!base || body === null) { out.write(`${base ? 'Outside a pull request' : 'With no base commit'} no new row is run against the base.\n`); return 0; }
-    if (this.#isTrain(body, base, out)) { out.write('A merge train: each member ran its own new rows.\n'); return 0; }
+    if (this.isTrain(body, base, out)) { out.write('A merge train: each member ran its own new rows.\n'); return 0; }
     const fresh = this.#newRows(base, this.#pack.loadCorpus({ root: this.#root }).rows);
     const { guards, whyNoGuard } = answersOf(body, [], new Set(fresh));
     for (const [id, what] of guards) out.write(`guard ${id}: ${what}\n`);

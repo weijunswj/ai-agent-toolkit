@@ -23,6 +23,7 @@ const KINDS = [
   ['an issue closed', { stop: 'CLOSE' }, 20000, [CLOSING, HOLD]], ['closing words in a pull request', { stop: 'CLOSING_WORDS' }, 10000, [CLOSING, HOLD]], ['an issue closed through the API', { stop: 'CLOSE_API' }, 10000, [CLOSING, HOLD]],
   ['a session started', { stop: 'LAUNCH' }, 5000, [HOLD, CLOSING]], ['a push to main', { stop: 'PUSH' }, 2500, [HOLD, CLOSING]], ['a pull request merged', { stop: 'MERGE' }, 2500, [HOLD, CLOSING]],
   ['an issue closed through GraphQL', { command: 'gh api graphql -f query=mutation{closeIssue}' }, 'cases', [CLOSING, HOLD]],
+  ['an issue closed by its state through GraphQL', { command: 'gh api graphql -f query=mutation{updateIssue{state:CLOSED}}' }, 'cases', [CLOSING, HOLD]],
   ['a pull request opened with closing words', { command: 'gh pr create -R o/r -t a -b Closes:#1' }, 'cases', [CLOSING, HOLD]],
   ['closing words sent through the API', { command: 'gh api repos/o/r/pulls/1 -X PATCH -f body=Closes:#1' }, 'cases', [CLOSING, HOLD]],
   ['a pull request merged through GraphQL', { command: 'gh api graphql -f query=mutation{mergePullRequest}' }, 'cases', [HOLD, CLOSING]],
@@ -41,12 +42,23 @@ module.exports = {
   cases: { 'repo/tests/toolkit-shell-spellings.test.cjs': ['PLACES'], 'repo/tests/toolkit-shell-oddtext.test.cjs': ['PLACES', 'IN_BRACES', 'EVERYDAY'] },
   // What asks the checks, put beside main's scripts so that main is asked the same questions. A change of one of these files is a
   // changed question, so only what is needed stands here.
-  asks: ['repo/tests/toolkit-shell-checks-support.cjs', 'repo/tests/toolkit-governed-fixture-support.cjs', 'repo/tests/support/retired-instruction-copies.cjs'],
+  asks: ['repo/tests/toolkit-shell-checks-support.cjs', 'repo/tests/toolkit-governed-fixture-support.cjs', 'repo/tests/support/retired-instruction-copies.cjs', 'repo/tests/support/quiet-git.cjs'],
+  // The files that read how a command is spelled. A change of one owes a new case in the lists above, or in the pull request's
+  // description the reason why none is needed. `beside`: what else they load, and why it is not one of them. A test holds both.
+  spelled: ['shell-call', 'shell-layout', 'shell-wrappers', 'shell-piped', 'issue-closure'].map(name => `repo/scripts/toolkit-${name}.cjs`),
+  beside: {
+    'repo/scripts/toolkit-auto-merge-eligible.cjs': 'reads the UAT line of a description, never a command',
+    'repo/scripts/toolkit-train-bump.cjs': 'reads which files a commit changed',
+    'skills/github-program-reconciler/scripts/issue-closure.cjs': 'reads the closing words of a description or a commit, once the command is read',
+    'skills/github-program-reconciler/scripts/programme-rows.cjs': 'reads the rows of a programme page',
+    'skills/github-program-reconciler/scripts/programme-state.cjs': 'asks GitHub and reads the state stored there',
+    'skills/github-program-reconciler/scripts/resolve-executable.cjs': 'finds gh on the computer',
+  },
   readers: KINDS.flatMap(([kind, asked, texts, checks]) => checks.map(({ check, ...how }) => ({ name: `${check}, ${kind}`, kind, texts, ...asked, ...how }))),
   unasked: [
     "a text that main's merge hold alone stops, in another shell tool than Claude's Bash",
     "a command that reaches Toolkit's own folder, as what is stopped there depends on where the folder lies on the computer that is asked",
-    'an issue closed by its state, or a pull request edited or opened, through GraphQL: read as the close through GraphQL is, by one list of names',
+    'a pull request edited or opened through GraphQL: read as the close through GraphQL is, by one list of names',
     'a pull request opened through the API with closing words: read as the closing words sent through the API are',
     'the merge queue, a branch merged through the API and main written through GraphQL: read as the merge through GraphQL is, by one pattern',
     "the variable that marks a session, taken away or set: read as the name of Toolkit's saved approvals is, by one pattern",

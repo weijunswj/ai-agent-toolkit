@@ -47,28 +47,30 @@ const before = error => Object.assign(error, { before: true });
 const PATCH = { lifecycle: 'ACTIVE', next_action: 'Controller: assign G0' };
 const update = fx => fx.run(['update', '--issue', String(TASK), '--patch', fx.patch(PATCH)]);
 const count = (calls, words) => calls.filter(name => name.includes(words)).length;
-const edited = calls => count(calls, 'PATCH ');
+const edited = calls => count(calls, 'PATCH repos/acme/app/issues/');
 
 test('red-first: a save starts gh a few times, not once per read', () => {
   const fx = fixture({ quiet: 3, rows: true });
   const on = ['--issue', String(TASK)];
   // Starts at most. With a read of its own each, these were 20, 9, 33, 21, 22 and 14; with the pages, the holder and the
   // task's issue and comments each asked for after the save, 11, 5, 16, 11, 11 and 7. An answered return that sends the gate back
-  // is 8 and the two that say whether a lane is free: the board and when its chats last wrote.
+  // is 8 and the two that say whether a lane is free: the board and when its chats last wrote. A start that takes a lane is saved
+  // as one commit on the store's branch, in three calls and not one, so no other start can take that lane beside it.
   const most = {
     update: [8, ['update', ...on, '--patch', fx.patch(PATCH)]],
     'a ticked row': [5, ['row-write', ...on, '--tick', 'First row']],
-    'a new build': [13, ['assign', ...on, '--assignment', 'g1-424-a', '--role', 'G1']],
-    'a recorded return': [8, ['return', ...on, '--record', 'r1', '--assignment', 'g1-424-a', '--at-head', 'a'.repeat(40)]],
+    'a new build': [15, ['assign', ...on, '--assignment', 'g1-424-a', '--role', 'G1']],
+    'a build that takes over its lane': [13, ['assign', ...on, '--assignment', 'g1-424-b', '--role', 'G1', '--supersede', '--reason', 'its chat was lost']],
+    'a recorded return': [8, ['return', ...on, '--record', 'r1', '--assignment', 'g1-424-b', '--at-head', 'a'.repeat(40)]],
     'an answered return': [10, ['return', ...on, '--consume', 'r1', '--verdict', 'REOPEN', '--reason', 'fix it']],
-    'a closed gate chat': [6, ['gate-session', ...on, '--assignment', 'g1-424-a', '--closed']],
+    'a closed gate chat': [6, ['gate-session', ...on, '--assignment', 'g1-424-b', '--closed']],
   };
   for (const [name, [starts, argv]] of Object.entries(most)) {
     const seen = timed(fx);
     fx.run(argv);
     assert.ok(seen.calls.length <= starts, `${name}: ${seen.calls.length} starts, ${starts} at most:\n${seen.calls.join('\n')}`);
     // The longest part of a real save was from its record to its first page edit: four calls, one after another. It is one.
-    const saved = seen.calls.indexOf(ORDER[0]);
+    const saved = seen.calls.findIndex(isSave);
     if (saved !== -1) assert.deepEqual(seen.calls.slice(saved + 1, saved + 3), [JOINED, ORDER[1]], `${name}: ${seen.calls.join('\n')}`);
   }
 });
@@ -382,6 +384,8 @@ for (const [input, read] of ALONE_ROWS) test(`break list: which reads are joined
 
 // The writes of one command go out in the order they always did, each after the answer to the one before it.
 const ORDER = [`PUT repos/acme/state-store/contents/${DOC}`, `PATCH repos/acme/app/issues/${TASK}`, `PATCH repos/acme/app/issues/${PARENT}`, `PUT repos/acme/state-store/contents/state/acme/app/${FILE}`];
+// The call that saves a task's document: its file's own write or, for a start that takes a lane, the store branch's.
+function isSave(call) { return call === ORDER[0] || call === 'PATCH repos/acme/state-store/git/refs/heads/main'; }
 for (const inTurn of [false, true]) test(`the writes of a save keep their order: the document, the two pages, then the handover file (${inTurn ? 'in turn' : 'joined'})`, () => {
   const fx = fixture();
   const seen = timed(fx, undefined, { inTurn });
@@ -403,7 +407,7 @@ for (const [what, write, sent, act, held, boards] of GUARDS) for (const [meanwhi
     const run = fx => fx.run([argv[0], '--issue', String(TASK), ...(argv[0] === 'update' ? ['--patch', fx.patch(PATCH)] : argv.slice(1))]);
     const plain = fixture(); setUp(plain); const order = timed(plain, undefined, { inTurn }); run(plain);
     // The last one: a page that could not be proved is marked in the task's document, and the file goes out after that.
-    const [from, to] = [order.calls.indexOf(ORDER[0]) + 1, order.calls.lastIndexOf(sent)];
+    const [from, to] = [order.calls.findIndex(isSave) + 1, order.calls.lastIndexOf(sent)];
     assert.ok(from > 0 && to > from, order.calls.join('\n'));
     const missed = [];
     for (let at = from; at <= to; at += 1) {
@@ -421,7 +425,7 @@ test('a file drawn before a page was marked in the task document is drawn again 
   const seen = timed(fx);
   fx.github.intercept(call => (call.method === 'PATCH' && call.path.endsWith(`/${PARENT}`) ? { status: 429, json: { message: 'secondary rate limit' } } : undefined));
   assert.equal(update(fx).handover.outcome, 'WRITTEN');
-  const last = seen.calls.findLastIndex(call => call === ORDER[0]);
+  const last = seen.calls.findLastIndex(isSave);
   const reads = seen.calls.slice(last, seen.calls.indexOf(ORDER[3]));
   assert.ok(reads.some(call => call.startsWith(`GET repos/acme/state-store/contents/${DOC}?ref=main`)), reads.join('\n'));
 });

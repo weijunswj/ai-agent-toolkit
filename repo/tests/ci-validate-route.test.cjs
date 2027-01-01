@@ -47,7 +47,7 @@ const reported = (name) => (name.length > 100 ? `${name.slice(0, 97)}...` : name
 // artifacts name the commit; the workflow's other jobs failed, which never matters to the reuse.
 function fullRun(id, { createdAt = '2026-11-13T10:00:00Z', tested = TESTED, profile = TESTS } = {}) {
   const jobs = Object.values(profile.checkNames(MANIFEST)).flat().map((name) => ({ name: reported(name), status: 'completed', conclusion: 'success' }));
-  const others = profile === TESTS ? ['route', 'tests'] : ['route', 'issue-closure', 'gate', 'validate'];
+  const others = profile === TESTS ? ['route', 'tests'] : ['route', 'issue-closure', 'compare-checks', 'gate', 'validate'];
   jobs.push(...others.map((name) => ({ name, status: 'completed', conclusion: 'failure' })));
   const artifacts = profile.artifactPrefixes(MANIFEST).map((prefix) => ({ name: `${prefix}-attempt-1-${tested}`, expired: false }));
   return {

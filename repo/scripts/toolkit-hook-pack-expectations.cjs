@@ -9,6 +9,7 @@ const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const { UNSAID, brokenAnswer, crashed, ranOut, refusedByHost } = require('./toolkit-hook-pack-ends.cjs');
 const { knownBadHosts } = require('./toolkit-hook-pack-known-bad.cjs');
+const { readPage } = require('../../skills/github-program-reconciler/scripts/github-page.cjs');
 
 // What is wrong with one `expect` (a row's, or one host's in `expect_by_host`), as validate reports it.
 function expectErrors(expect, label) {
@@ -19,18 +20,18 @@ function expectErrors(expect, label) {
   for (const key of ['context_contains', 'context_excludes']) if (expect[key] !== undefined
     && (!Array.isArray(expect[key]) || !expect[key].length || expect[key].some(text => typeof text !== 'string' || !text.trim())
       || new Set(expect[key]).size !== expect[key].length)) errors.push(`${label}.${key} must list unique nonempty strings`);
+  if (expect.context_late !== undefined && (typeof expect.context_late !== 'string' || !expect.context_contains || !ranOut({ stdout: expect.context_late, stderr: '' }))) errors.push(`${label}.context_late is the text that says time ran out where the hook could not say what context_contains names`);
   if (expect.granted !== undefined && (typeof expect.granted !== 'boolean' || expect.decision !== 'allow')) errors.push(`${label}.granted is true or false, with decision allow: whether a hook told the host "allow"`);
   if (expect.failed_hooks !== undefined && (!Array.isArray(expect.failed_hooks) || !expect.failed_hooks.length || expect.failed_hooks.some(name => typeof name !== 'string' || !/^[a-z0-9.-]+$/.test(name))
     || new Set(expect.failed_hooks).size !== expect.failed_hooks.length)) errors.push(`${label}.failed_hooks lists the hooks (script file names without .cjs) this call is meant to break; left out, none may fail`);
-  for (const key of Object.keys(expect)) if (!['decision', 'reason', 'granted', 'context_contains', 'context_excludes', 'failed_hooks'].includes(key)) errors.push(`${label} has unknown key ${key}`);
+  for (const key of Object.keys(expect)) if (!['decision', 'reason', 'granted', 'context_contains', 'context_excludes', 'context_late', 'failed_hooks'].includes(key)) errors.push(`${label} has unknown key ${key}`);
   return errors;
 }
 
+// `context_late` stands in for `context_contains`: a hook whose reads a busy computer cut short says that instead (#1808 row 451).
 function contextProblems(expect, context = '') {
-  const problems = [];
-  for (const text of expect.context_contains || []) {
-    if (context.split(text).length !== 2) problems.push('required context absent or duplicated');
-  }
+  const once = text => context.split(text).length === 2;
+  const problems = expect.context_late && once(expect.context_late) ? [] : (expect.context_contains || []).filter(text => !once(text)).map(() => 'required context absent or duplicated');
   for (const text of expect.context_excludes || []) if (context.includes(text)) problems.push('excluded context present');
   return problems;
 }
@@ -144,15 +145,16 @@ function expectationChanges(baseRows, headRows, registry = null) {
 // file is no change either.
 const BOOKKEEPING = new Set(['status', 'known_bad_on', 'lane', 'added', 'issue']);
 
-// Each line of a pull request body: { line, text, under }. "text" is the line without its list sign and its bold marks, which
-// is what every check reads, and "under" says whether it stands under the first "Pack changes" heading, up to the next one.
+// Each line of a pull request body: { line, text, seen, under }. "text" is the line without its list sign, its bold marks and what
+// a comment hides, which is what every check reads; a line that is all comment keeps its words, so that a check can name it. "seen" says whether GitHub certainly draws it as text (github-page.cjs), so not
+// in a comment or as code, and "under" whether such a line stands under the first heading of that name, up to the next one.
 const LIST_SIGN = /^(?:[-*+]|\d{1,9}[.)])[ \t]+/;
-function packLines(body) {
-  const lines = String(body || '').replace(/\r\n/g, '\n').split('\n').map(line => line.trim());
-  const start = lines.findIndex(line => /^#{1,6}\s*Pack changes$/i.test(line));
-  const next = lines.findIndex((line, at) => start !== -1 && at > start && /^#{1,6}\s/.test(line));
+function packLines(body, heading = 'Pack changes') {
+  const lines = readPage(body).lines.map(({ text, shown, covered, hidden, kind, sure }) => ({ line: (hidden ? text.split('<!--').at(-1).split('-->')[0] : covered ? shown : text).trim(), seen: sure && !hidden && kind !== 'code' }));
+  const start = lines.findIndex(({ line, seen }) => seen && /^#{1,6}/.test(line) && line.replace(/^#{1,6}\s*/, '').toLowerCase() === heading.toLowerCase());
+  const next = lines.findIndex(({ line, seen }, at) => start !== -1 && at > start && seen && /^#{1,6}\s/.test(line));
   const end = next === -1 ? lines.length : next;
-  return lines.map((line, at) => ({ line, text: line.replace(LIST_SIGN, '').replaceAll('**', ''), under: start !== -1 && at > start && at < end }));
+  return lines.map(({ line, seen }, at) => ({ line, text: line.replace(LIST_SIGN, '').replaceAll('**', ''), seen, under: seen && start !== -1 && at > start && at < end }));
 }
 
 // The rows a pull request body explains: each of those lines that names a row id followed by a reason.

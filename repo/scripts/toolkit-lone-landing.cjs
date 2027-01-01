@@ -184,7 +184,7 @@ class LoneLanding {
       const lane = () => this.#lane([number]);
       if (judged.alone) {
         const asked = lane(), note = [`#${number} boards no merge train: ${judged.skip}.`, asked?.note].filter(Boolean).join(' ');
-        return asked?.refuse ? asked : { note };
+        return asked?.refuse ? asked : { ...asked, note };
       }
       if (judged.skip) return { refuse: `#${number} is not ready to land (${judged.skip}), and a version bump would keep it off every merge train. Bump it only once ${this.#find(number)} says to merge it alone.` };
       const trains = this.#trains(number);

@@ -156,7 +156,7 @@ test('break list: a line answers only for the files it names, with a new row or 
     ['a reason of two blanks', changes('none small-words.cjs: <why> <what>'), []],
     ['a folder', changes('none repo/scripts/: x'), []],
     ['a star as the list mark', changes('* none small-words.cjs: x'), [WORDS]],
-    ['a line pushed in', changes('    - none small-words.cjs: x'), [WORDS]],
+    ['a line pushed in below another', changes('- Files:', '    - none small-words.cjs: x'), [WORDS]], ['a line pushed in by itself, which the page draws as code', changes('    - none small-words.cjs: x'), []],
     ['a reason in another script', changes('none small-words.cjs: \u4ec5\u753b\u9762'), [WORDS]],
     ['a blank beside words', changes('none small-words.cjs: <page> only a page reads it'), [WORDS]],
     ['a colon in the reason', changes('none small-words.cjs: a page: no hook'), [WORDS]],
@@ -201,7 +201,8 @@ const SHAPES = [
   ['a plus as the list sign', (head, tail) => `+ ${head}: ${tail}`, all('')],
   ['numbered', (head, tail) => `1. ${head}: ${tail}`, all('')],
   ['numbered with a bracket', (head, tail) => `12) ${head}: ${tail}`, all('')],
-  ['pushed in', (head, tail) => `    - ${head}: ${tail}`, all('')],
+  ['pushed in below another', (head, tail) => `- Files:\n    - ${head}: ${tail}`, all('')],
+  ['pushed in by itself, so drawn as code', (head, tail) => `    - ${head}: ${tail}`, all(/the page does not show it as text/)],
   ['a bold label', (head, tail) => `- **${head}:** ${tail}`, all('')],
   ['a bold label, its colon outside', (head, tail) => `- **${head}**: ${tail}`, all('')],
   ['bold as a whole', (head, tail) => `**${head}: ${tail}**`, all('')],
@@ -209,7 +210,7 @@ const SHAPES = [
   ['a label in bold and code marks', (head, tail) => `- **\`${head}\`:** ${tail}`, all('')],
   ['quoted', (head, tail) => `> ${head}: ${tail}`, all(starts('>'))],
   ['a table row', (head, tail) => `| ${head}: ${tail} |`, all(starts('|'))],
-  ['hidden', (head, tail) => `<!-- ${head}: ${tail} -->`, all(starts('<!--'))],
+  ['hidden', (head, tail) => `<!-- ${head}: ${tail} -->`, all(/the page does not show it as text/)],
   ['a box to tick', (head, tail) => `- [ ] ${head}: ${tail}`, all(starts('[ ]'))],
   ['quotes round the label', (head, tail) => `"${head}": ${tail}`, all(starts('"'))],
   ['words before it', (head, tail) => `Here ${head}: ${tail}`, [ROW, ROW, ALONE]],
@@ -261,6 +262,18 @@ test('red-first: each shape of a line counts, or is named with its true reason, 
   assert.equal(both('NEW.beta: small-words.cjs, small-reader.cjs'), '');
   for (const line of ['NEW.beta: small-words.cjs', 'NEW.beta: small-guard.cjs', 'NEW.beta: guard.cjs', 'NEW.gamma: guard: NEW.beta still runs']) assert.deepEqual(answersOf(changes(line), [], ROWS).whyNoGuard(['NEW.beta']), [], line);
   assert.deepEqual(answersOf(`OLD.alpha is a row\n${changes('OLD.alphabet: x')}`, [], ROWS).whyUnexplained(['OLD.alpha']), []);
+});
+
+// A line in a comment or in code is one that no reader of the page is told, so it answers for nothing and is named as such.
+test('red-first: a line that the page does not show as text counts for no file, guard or changed row', () => {
+  const HIDDEN = /NOT COUNTED[^\n]*: the page does not show it as text/;
+  for (const [head, tail, ask] of KINDS) {
+    const line = `- ${head}: ${tail}`;
+    for (const [why, body] of [['a comment of several lines', changes(`<!--\n${line}\n-->`)], ['a code block', changes(`\`\`\`\n${line}\n\`\`\``)], ['an indented block', changes(`Text.\n\n    ${head}: ${tail}`)], ['a comment with no end', changes(`<!--\n${line}`)]]) { const [counts, said] = ask(body); assert.equal(counts, false, `${why}: ${head}`); assert.match(said, HIDDEN, `${why}: ${head}`); }
+    // The heading itself is hidden, so nothing stands under it; a comment beside or behind a line takes nothing from it.
+    assert.equal(ask(`<!--\n${changes()}\n-->\n\n${line}\n`)[0], false, head); assert.equal(ask(changes(`<!-- ${line} -->`))[0], false, head);
+    for (const body of [changes(`${line} <!-- a note -->`), changes(`<!-- a note -->\n\n${line}`), changes(`\`\`\`\n# code\n\`\`\`\n\n${line}`), changes(`<details>\n\n${line}\n\n</details>`)]) assert.deepEqual(ask(body), [true, ''], body);
+  }
 });
 
 test('red-first: both commands print those reasons, for a guard line and for a changed row under a second heading too', async () => {

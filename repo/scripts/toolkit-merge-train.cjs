@@ -1696,7 +1696,9 @@ function run(argv, cwd = process.cwd(), { registryOptions, programmeDeps, pullCa
     // Each has the train's checks run again, so a landing that holds no lane waits for a free one (#1808 row 443).
     const lane = laneOf(landing(manifest).map(member => member.pr));
     if (lane?.refuse) throw new TrainError(lane.refuse, 1);
-    return { ...step(cwd, manifest, options), ...(lane ? { lane_note: lane.note } : {}) };
+    let done = null;
+    try { done = step(cwd, manifest, options); } finally { if (!done?.ok) lane?.ended?.(); } // Nothing to push, so it needs no lane.
+    return { ...done, ...(lane?.note ? { lane_note: lane.note } : {}) };
   }
   if (options.command === 'verify') return verifyTrain(cwd, manifest, options);
   if (options.command === 'body') return { ok: true, body: body(manifest) };
