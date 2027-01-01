@@ -3318,7 +3318,7 @@ class LocalBridgeRun {
     hub.setDamagedAside();
     const state = applyRequestedState(null, { ...args, repoPath: checkout, enableAutoSync: true });
     writeHubSnapshot({ hubPath: path.resolve(args.hub || defaultHubPath()), args, ...deriveSnapshotGeneration({ args, state, prepareForWrite: true }) }, this.#testHooks);
-    return `Toolkit: Toolkit's update record was missing or damaged, and no whole copy of it was left. A new one was made for the Toolkit folder ${slash(checkout)}, so updates go on. Your Toolkit settings are back at their defaults: say \`setup toolkit\` to choose them again.`;
+    return `Toolkit: Toolkit's update record was missing or damaged, and no whole copy of it was left. A new one was made for the Toolkit folder ${slash(checkout)}, and this run goes on from it. Your Toolkit settings are back at their defaults: say \`setup toolkit\` to choose them again.`;
   }
 
   // The Toolkit copy a Claude Code session start runs, and whether it is the claude.ai account's. Null for any other run.

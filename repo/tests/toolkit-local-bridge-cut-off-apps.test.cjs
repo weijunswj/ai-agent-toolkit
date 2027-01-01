@@ -56,15 +56,20 @@ test('the Claude app\'s copy puts the hub folder back before it hands the start 
   box.updates(next, 'the app\'s copy');
 });
 
-test('with no whole hub folder left, a start says so, makes a new record for the Toolkit folder and updates it', (t) => {
-  const box = new CutOffSandbox(t, 'claude');
-  box.start();
-  box.behind();
-  // The Toolkit folder in the place setup gives it. Its first address is the sandbox's own remote, the one git reads.
+// The Toolkit folder in the place setup gives it. Its first address is the sandbox's own remote, the one git reads.
+function standardCheckout(box) {
   const checkout = path.join(box.control, 'source', 'ai-agent-toolkit');
   git(box.root, ['clone', '-q', '-c', 'core.longpaths=true', box.origin, checkout]);
   git(checkout, ['reset', '-q', '--hard', 'HEAD~1']);
   git(checkout, ['remote', 'set-url', '--add', 'origin', DEFAULT_REMOTE]);
+  return checkout;
+}
+
+test('with no whole hub folder left, a start says so, makes a new record for the Toolkit folder and updates it', (t) => {
+  const box = new CutOffSandbox(t, 'claude');
+  box.start();
+  box.behind();
+  const checkout = standardCheckout(box);
   const half = (file) => fs.writeFileSync(file, fs.readFileSync(file, 'utf8').slice(0, 200));
   const start = (extra) => spawnSync(process.execPath, [path.join(checkout, 'repo', 'scripts', 'toolkit-codex-session-start.cjs'), '--hook', '--sync-enabled', '--write', '--sync-source', 'codex-plugin'],
     { cwd: box.root, input: '', encoding: 'utf8', timeout: 300000, env: env(box.root, extra) });
@@ -74,7 +79,7 @@ test('with no whole hub folder left, a start says so, makes a new record for the
   const kept = fs.readFileSync(path.join(box.control, aside, 'state.json'), 'utf8');
 
   const next = start();
-  assert.match(next.stdout, /^Toolkit: Toolkit's update record was missing or damaged, and no whole copy of it was left\. A new one was made for the Toolkit folder .+\/source\/ai-agent-toolkit, so updates go on\. Your Toolkit settings are back at their defaults: say `setup toolkit` to choose them again\.$/m);
+  assert.match(next.stdout, /^Toolkit: Toolkit's update record was missing or damaged, and no whole copy of it was left\. A new one was made for the Toolkit folder .+\/source\/ai-agent-toolkit, and this run goes on from it\. Your Toolkit settings are back at their defaults: say `setup toolkit` to choose them again\.$/m);
   assert.doesNotMatch(next.stdout + next.stderr, STUCK);
   assert.equal(git(checkout, ['rev-parse', 'HEAD']), box.upstream, next.stdout);
   assert.equal(path.resolve(box.state.repo_path), path.resolve(checkout));
@@ -93,4 +98,34 @@ test('with no whole hub folder left, a start says so, makes a new record for the
     { cwd: box.root, encoding: 'utf8', timeout: 300000, env: env(box.root) });
   assert.equal(setup.status, 0, setup.stderr);
   assert.equal(path.resolve(box.state.repo_path), path.resolve(box.managed));
+});
+
+// Right: the new record is made and named, and nothing says that Toolkit updated or will. (main: a JSON error.)
+test('break list: a new record was made, and the update after it does not happen', async (t) => {
+  const box = new CutOffSandbox(t, 'hand');
+  const checkout = standardCheckout(box);
+  const old = git(checkout, ['rev-parse', 'HEAD']);
+  const clean = fs.readFileSync(path.join(checkout, '.git', 'config'));
+  for (const [input, prepare] of [
+    ['the folder has changed files', () => fs.appendFileSync(path.join(checkout, 'skills', 'fixture-skill', 'SKILL.md'), 'mine\n')],
+    ['the folder has a commit of its own', () => git(checkout, ['-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-q', '--allow-empty', '-m', 'mine'])],
+    ['its remote cannot be reached', () => git(checkout, ['config', '--replace-all', 'remote.origin.url', path.join(box.root, 'gone.git'), 'origin\\.git$'])],
+    ['it has no remote', () => git(checkout, ['remote', 'remove', 'origin'])],
+  ]) {
+    await t.test(input, () => {
+      fs.writeFileSync(path.join(checkout, '.git', 'config'), clean);
+      git(checkout, ['reset', '-q', '--hard', old]);
+      fs.writeFileSync(path.join(box.hub, 'state.json'), '{"half');
+      prepare();
+      const at = git(checkout, ['rev-parse', 'HEAD']);
+      const script = path.join(box.managed, 'repo', 'scripts', 'toolkit-local-bridge.cjs');
+      const run = spawnSync(process.execPath, [script, '--repo-update-now', '--write'], { cwd: box.root, encoding: 'utf8', timeout: 300000, env: env(box.root) });
+      const said = run.stdout + run.stderr;
+      assert.equal(run.status, 1, said);
+      assert.match(said, /A new one was made for the Toolkit folder .+, and this run goes on from it\. /);
+      assert.match(said, /^FAIL: .+/m);
+      assert.doesNotMatch(said, /updates go on|sync complete|already up to date|update notice/);
+      assert.equal(git(checkout, ['rev-parse', 'HEAD']), at);
+    });
+  }
 });
