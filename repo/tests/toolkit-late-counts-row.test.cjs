@@ -8,6 +8,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
+const hold = require('../scripts/toolkit-merge-hold.cjs');
 const { GitHubFacts } = require('../scripts/toolkit-merge-train-finder.cjs');
 const { LateTries } = require('../scripts/toolkit-landing-reads.cjs');
 const { LoneLanding } = require('../scripts/toolkit-lone-landing.cjs');
@@ -80,6 +81,20 @@ test('a late train is told only what helps a train (toolkit-lone-landing.cjs #un
     const head = s.head;
     s.head = 'e'.repeat(40);
     try { for (const text of [late, late].map(check => check({ repository: 'example/repo', pr: 50, sha: s.head }))) assert.doesNotMatch(text, FIND); } finally { s.head = head; }
+  });
+  // A yes at this head does not stand in for a read that ran out of time: it is kept, and lands the train once all was read.
+  await t.test('one the owner approved at this head is still refused while the read is late', t => {
+    const asks = fresh(scene('risky')), { registryOptions } = asks.f.opts;
+    const open = facts(asks.f, { trains: [{ pr: 50, branch: 'toolkit-train/one', members: [1, 2] }], waiting: [6], heads: { ...asks.heads, 50: asks.head }, main_head: asks.base });
+    const slow = landing(asks, open, { late: true }), approvals = () => new hold.MergeApprovals({ registryOptions });
+    approvals().add([{ repository: 'example/repo', pr: 50, sha: asks.head, session: 'late-counts' }]);
+    const said = [slow, slow, slow].map(check => attempt(t, asks, { landing: check }));
+    assert.equal(kind(said[0]), 'again');
+    for (const text of said.slice(1)) assert.match(text, WAY);
+    for (const text of said) assert.doesNotMatch(text, FIND);
+    assert.ok(approvals().find('example/repo', 50), 'the approval is kept');
+    assert.equal(attempt(t, asks, { landing: landing(asks, open) }), null, 'read in time, it lands');
+    assert.equal(kind(attempt(t, asks, { landing: landing(asks, open) })), 'card', 'one approval is one merge');
   });
   await t.test('one that is no train still gets the way that helps it', t => {
     const one = fresh(lone({ value: null, files: { 'b.js': 'x\n' } }));
