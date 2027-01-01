@@ -1034,6 +1034,7 @@ function rehearsalStore(store) {
     if (staged.has(key)) return { doc: JSON.parse(JSON.stringify(staged.get(key))), sha: store.read(kind, number).sha };
     return store.read(kind, number);
   };
+  rehearsal.snapshotDoc = (snapshot, kind, number) => (staged.has(`${kind}:${number}`) ? rehearsal.read(kind, number) : store.snapshotDoc(snapshot, kind, number)); // So a start counts the lanes the steps before it took.
   rehearsal.write = (kind, number, next, { previous }) => {
     if (previous && state.sameState(previous, next)) return { outcome: 'NOOP', doc: previous };
     const doc = JSON.parse(JSON.stringify(next));

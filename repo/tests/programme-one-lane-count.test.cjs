@@ -130,3 +130,24 @@ test('row 478 twin: its own idle pull request still does', () => {
   patch(w, B, { blockers: [`task #${D} holds the owner test: the owner's test needs its page`] });
   assert.match(w.cells(B).join('|'), /BLOCKED/);
 });
+
+test('row 476: a dry run judges each step on what the steps before it left', () => {
+  const w = world(1), dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lane-order-')), file = path.join(dir, 'order.json');
+  const assign = issue => ({ command: 'assign', issue, role: 'G0', assignment: `g0-o${issue}`, 'queue-skip': 'INT-TEST-1' });
+  const run = (...extra) => {
+    let output = '';
+    try { cli.main(['run-order', '--order', file, '--session', 'controller-1', ...extra, '--json'], w.deps(text => { output += text; })); } catch (error) { return error.code; }
+    return JSON.parse(output).ops.map(op => op.code ?? op.status);
+  };
+  const order = id => fs.writeFileSync(file, JSON.stringify({ schema: 'toolkit.programme-holder-order.v1', order_id: id, parent_issue: 421, holder_session: 'controller-1', epoch: w.parent().fence.epoch,
+    expires_at: new Date(w.github.clock + HOUR).toISOString(), record: 'INT-TEST-1', ops: [assign(A), assign(B)] }));
+  try {
+    order('o-1');
+    const from = w.github.calls.length;
+    assert.deepEqual(run('--dry-run'), ['WOULD_RUN', 'LANE_CAP'], 'one lane');
+    assert.equal(w.github.calls.slice(from).filter(isWrite).length, 0);
+    w.lanes(2);
+    order('o-2');
+    assert.deepEqual(run('--dry-run'), ['WOULD_RUN', 'WOULD_RUN'], 'two lanes');
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
