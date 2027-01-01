@@ -130,13 +130,14 @@ function plainReturn(text) {
   if (!id || quoted || OTHER_GATE.test(id) || !heads.length || [note, ...given.map(([,, rest]) => rest)].some(comes) || !found.status.every(ready) || found.verdict.some(value => ASKS_NONE.test(value) || STILL_WAITS.test(value))) return null;
   return { return_id: id, verdict_requested: found.verdict.find(value => !ready(value)) ?? 'READY_FOR_G2', at_head: heads.length === 1 ? heads[0] : null };
 }
-// The return a closing `text` of a gate carries: its last toolkit-return block's, null for a block that cannot be read, or a
+// The return a closing `text` of a gate carries: its last toolkit-return block's, null for a block of its own that cannot be read, or a
 // builder's plain lines after that block or without one; undefined for none, and for a builder's quote of another gate's.
 function returnIn(text, gate) {
   const said = String(text || '');
   const at = said.lastIndexOf('```toolkit-return');
   const plain = gate === 'G1' ? plainReturn(at < 0 ? said : said.slice(at).split('\n```').slice(1).join('\n')) : null;
-  const found = plain ?? (at < 0 ? undefined : require(path.join(SCRIPTS, 'programme-checkpoint.cjs')).parseReturnBlock(said).entry);
+  const block = plain || at < 0 ? {} : require(path.join(SCRIPTS, 'programme-checkpoint.cjs')).parseReturnBlock(said);
+  const found = plain ?? block.entry ?? (block.error ? null : undefined);
   return gate === 'G1' && OTHER_GATE.test(found?.return_id) ? undefined : found;
 }
 const handsOver = (text, gate) => saysReady(text, gate) || (gate === 'G1' && plainReturn(text) !== null);
@@ -231,13 +232,15 @@ function keptHere(stands, entry, { by, deps }) {
 // Whether `turn` of `turns` ends in its gate's closing word (a hand-over or a verdict) for the first time, or at
 // another commit than before. That is a result however little the turn itself did: a builder that pushed earlier often
 // only reads its green checks and closes (#1030 row 136). The same closing said again is none.
-const closesGate = (turn, launch) => handsOver(turn.text, launch?.gate) || (launch?.gate === 'G2' && givesVerdict(turn.text));
+// So is each reply whose return is passed over as quoted, the same one again too (#1807 row 219): it may be the chat's own.
+const passedOver = text => text.includes('```toolkit-return') && Object.values(require(path.join(SCRIPTS, 'programme-checkpoint.cjs')).parseReturnBlock(text)).every(part => part === null);
+const closesGate = (turn, launch) => handsOver(turn.text, launch?.gate) || (launch?.gate === 'G2' && givesVerdict(turn.text)) || passedOver(turn.text);
 const commitIn = text => /\b[0-9a-f]{7,40}\b/.exec(text)?.[0].slice(0, 7);
 function firstClosing(turn, turns, launch) {
   if (!closesGate(turn, launch)) return false;
   const before = turns.slice(0, turns.indexOf(turn)).filter(item => closesGate(item, launch));
   const commit = commitIn(turn.text);
-  return !before.length || Boolean(commit && before.every(item => commitIn(item.text) !== commit));
+  return passedOver(turn.text) || !before.length || Boolean(commit && before.every(item => commitIn(item.text) !== commit));
 }
 
 // The ready line (#1808 row 8). On 7-8 Dec 2026 six builders returned READY_FOR_G2 while their six

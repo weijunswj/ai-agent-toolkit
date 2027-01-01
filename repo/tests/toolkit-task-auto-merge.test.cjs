@@ -538,9 +538,27 @@ if (HOST === 'claude-code') test('closure matrix: typed, card, offer and standin
     { id: 'S9a', setup: id => { start(id, 'startup', {}, 'codex'); start(id, 'resume', {}, 'codex'); }, hookHost: 'codex', reason: 'resume-needs-typed-merge' },
     { id: 'S9b', setup: id => { start(id, 'startup'); start(id, 'resume'); }, hookHost: null, reason: 'resume-needs-typed-merge' },
   ];
+  // The other forms of a message (PR 2514 G2 8.2): a line behind the app's note, through the prompt hook where that host has one, a
+  // line that is left out and words that are not in the shape. Each keeps what it kept on main, and each note is true.
+  const claudeHook = require('../scripts/toolkit-governance-hook.cjs');
+  const FORMS = { behind: '<system-reminder>\nx\n</system-reminder>\n\nmerge 7', out: 'log:\n\n    merge 7', shape: 'please merge 7 soon' };
+  const log = path.join(ctx.repo, 'matrix-log.jsonl'), store = path.join(path.dirname(registryOptions.registryPath), hold.APPROVALS_BASENAME);
+  fs.writeFileSync(log, '');
+  const said = (row, id, options, form) => {
+    const input = { cwd: ctx.repo, session_id: id, prompt: FORMS[form] };
+    fs.rmSync(store, { force: true });
+    const text = options.host === 'claude' ? (out => out.reason || out.hookSpecificOutput?.additionalContext || '')(claudeHook.respond('UserPromptSubmit', { ...input, hook_event_name: 'UserPromptSubmit', transcript_path: log, prompt_id: 'p1' }, options))
+      : (({ note, listNote }) => listNote || note)(hold.recordPromptNote(input, options));
+    const kept = fs.existsSync(store) ? JSON.parse(fs.readFileSync(store, 'utf8')).approvals.length : 0;
+    fs.rmSync(store, { force: true });
+    const what = /noted a merge line/.test(text) ? 'noted, checked later' : /did not record it: /.test(text) ? 'not recorded, why' : /none typed in this chat counts: /.test(text) ? 'none counts here, why' : /set in by 4 columns/.test(text) ? 'set in' : /The merge card is the normal way/.test(text) ? 'the shape' : /merge/.test(text) ? text : 'nothing';
+    return `${kept} ${what}`;
+  };
+  const forms = [];
   for (const row of rows) {
     const id = `matrix-${row.id}`;
     row.setup(id);
+    forms.push([row.id, ...Object.keys(FORMS).map(form => said(row, id, { registryOptions, environment: row.environment || {}, host: row.hookHost === undefined ? 'claude' : row.hookHost }, form))].join(' | '));
     const environment = row.environment || {};
     const hookHost = row.hookHost === undefined ? 'claude' : row.hookHost;
     const options = { registryOptions, environment, host: hookHost };
@@ -549,9 +567,9 @@ if (HOST === 'claude-code') test('closure matrix: typed, card, offer and standin
     assert.equal(typed.count, row.records ? 1 : 0, `${row.id} typed`);
     if (row.records) assert.equal(typed.note, '', `${row.id} no note`);
     else {
-      assert.match(typed.note, /read a merge approval for owner\/a#7 in this message but did not record it/, row.id);
-      assert.match(typed.note, /in a new chat on this computer, as a direct Projects message to the lane, or by the Merge button on GitHub/, row.id);
-      assert.match(typed.note, /Do not ask the user to type it again in this chat/, row.id);
+      assert.match(typed.listNote, /read a merge approval for owner\/a#7 in this message but did not record it/, row.id);
+      assert.match(typed.listNote, /in a new chat on this computer, as a direct Projects message to the lane, or by the Merge button on GitHub/, row.id);
+      assert.match(typed.listNote, /Do not ask the user to type it again in this chat/, row.id);
     }
     new hold.MergeApprovals({ registryOptions }).drop('owner/a', 7);
     // Card: the exact card is noted for its answer only where a tap could count.
@@ -572,6 +590,8 @@ if (HOST === 'claude-code') test('closure matrix: typed, card, offer and standin
     if (row.id !== 'S9b') assert.equal(standing.eligible, Boolean(row.records), `${row.id} standing`);
     if (row.reason && row.id !== 'S9b') assert.equal(standing.reason, row.reason, `${row.id} standing reason`);
   }
+  // Behind the app's note a line is the owner's only on a host that writes one, so the two last rows have none to read.
+  assert.deepEqual(forms, rows.map(row => [row.id, ...(row.records ? ['1 noted, checked later', '0 set in', '0 the shape'] : [row.hookHost === undefined ? '0 not recorded, why' : '0 nothing', '0 none counts here, why', '0 none counts here, why'])].join(' | ')));
 });
 
 // The reopened-chat rule is for Claude Code on this computer only: a cloud session
@@ -592,7 +612,7 @@ if (HOST === 'claude-code') test('closure matrix, cloud: a resumed cloud session
     setup(id);
     const typed = hold.recordPromptNote({ cwd: ctx.repo, session_id: id, prompt: 'merge 7' }, { registryOptions, environment: cloud, host: 'claude' });
     assert.equal(typed.count, records ? 1 : 0, row);
-    assert.equal(typed.note, '', `${row}: no note in a cloud session`);
+    assert.equal(typed.note || typed.listNote || '', '', `${row}: no note in a cloud session`);
     new hold.MergeApprovals({ registryOptions }).drop('owner/a', 7);
     const said = claudeHook.respond('UserPromptSubmit', { cwd: ctx.repo, session_id: id, prompt: 'merge 7' }, { registryOptions, environment: cloud });
     assert.equal(Boolean(found()), records, `${row} through the hook`);

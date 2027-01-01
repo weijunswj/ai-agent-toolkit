@@ -21,7 +21,7 @@ const HOOK_DEADLINE_MS = 20000;
 const CALL_TIMEOUT_MS = 8000;
 const SHA40 = /^[0-9a-f]{40}$/;
 const RETURN_KEYS = ['return_id', 'verdict_requested', 'at_head', 'next_action', 'blockers'];
-const RETURN_BLOCK = /```toolkit-return[ \t]*\r?\n([\s\S]*?)\r?\n[ \t]*```/g;
+const RETURN_BLOCK = /```toolkit-return[ \t]*\r?\n([\s\S]*?)\r?\n[ \t]*```/;
 
 // Only a hash of the host session ID is stored or used in a file name.
 function sessionHash(sessionId) {
@@ -149,7 +149,8 @@ function collectFacts(repoRoot, deps = {}) {
 // reads them (programme-readers.cjs RETURN_VERDICTS_READERS_SINCE, INT-TK421-1638).
 const GATED_VERDICTS = ['READY_FOR_G2', 'PLAN_READY'];
 
-// The executor's typed return, from the last ```toolkit-return block in its final message:
+// The executor's typed return, from the last ```toolkit-return block its final message shows as one of its own: one
+// inside another code block, a comment or a quote is somebody's old one or a sample, and is no return and no error.
 //   return_id: g1-r2
 //   verdict_requested: ACCEPT        (or WAITING_OWNER, READY_FOR_G2, PLAN_READY, or none)
 //   at_head: <full 40-character SHA>
@@ -160,8 +161,10 @@ const GATED_VERDICTS = ['READY_FOR_G2', 'PLAN_READY'];
 // another spelling, and a line with no such name or set in deeper than the first, which may go on with the line above it.
 function parseReturnBlock(message) {
   if (typeof message !== 'string' || !message.includes('```toolkit-return')) return { entry: null, error: null };
-  const blocks = [...message.matchAll(RETURN_BLOCK)];
-  if (!blocks.length) return { entry: null, error: 'RETURN_BLOCK_INVALID' };
+  const own = require('./github-page.cjs').readPage(message).lines.filter(line => line.text.includes('```toolkit-return') && !(line.sure && (line.kind === 'code' || line.hidden || line.quote)));
+  const blocks = own.filter(line => line.kind === 'mark').map(line => RETURN_BLOCK.exec(message.slice(line.start))).filter(found => found?.index <= found?.input.indexOf('\n'));
+  // One it shows in another way, as below a raw tag, is said to be unreadable.
+  if (!blocks.length) return { entry: null, error: own.length ? 'RETURN_BLOCK_INVALID' : null };
   const fields = {};
   const names = new Set();
   const lines = blocks.at(-1)[1].split(/\r?\n/).filter(line => line.trim());

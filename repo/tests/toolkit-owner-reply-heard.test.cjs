@@ -186,6 +186,13 @@ test('with no record of its own, a bare reply counts by its text as before and o
   const blind = chat(t);
   assertTold(blind.opens([NOTE, '1A'], null, { input: { prompt_id: undefined } }), /could not tell that the user typed this message/, 'no prompt id');
   assert.equal(blind.waits(), true);
+  // A log that cannot be read as the message comes: the same behind a note, and a bare answer is refused aloud when it is used.
+  const unread = { input: { transcript_path: blind.folder } };
+  blind.show();
+  assertTold(blind.opens([NOTE, '1A'], null, unread), /could not tell that the user typed this message/, 'behind a note, its log unread');
+  blind.show();
+  assertTold(blind.use(blind.opens(['1A'], null, unread)), /could not find the app's record/, 'bare, its log unread');
+  assert.equal(blind.waits(), true);
 });
 
 test('a bare message counts only when its own record names a person: one that names nobody, or the app\'s with other text than the hook had, is refused aloud and approves nothing', t => {
@@ -320,7 +327,7 @@ test('a merge line counts only from the owner: behind a note or bare, in the fir
   missing.opens('merge 12', null);
   assert.equal(missing.merge(), 'approved', 'a bare line with no record counts as before');
   const blind = chat(t, { earlier: false, shown: false });
-  assert.match(blind.opens([NOTE, 'merge 12'], null, { input: { prompt_id: undefined } }), /holds a merge approval line behind a note .* recorded no approval/);
+  assert.match(blind.opens([NOTE, 'merge 12'], null, { input: { prompt_id: undefined } }), /holds a merge approval line, and Toolkit could not tell .* recorded no approval/);
   assert.notEqual(blind.merge(), 'approved');
 });
 

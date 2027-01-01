@@ -535,21 +535,22 @@ function sessionBlock(checks, standing = false) {
 }
 function startedByUser(checks, standing = false) { return sessionBlock(checks, standing) === null; }
 
-// What this session can no longer do with a typed line, said plainly: the line was read and not
-// recorded, why, and where the user can approve instead. Never asks for a retype in this chat.
+// What this session cannot do with a typed line, said plainly: it was read and not recorded (with no entry: left out, or not
+// in the shape), why, and where the user can approve instead. Never asks for a retype in this chat.
 function unrecordedNote(entries, reason) {
   const names = [...new Set(entries.map(entry => (entry.repository ? `${entry.repository}#${entry.pr}` : `#${entry.pr}`)))];
+  if (!names.length) return `Toolkit recorded no merge approval from this message, and none typed in this chat counts: ${standingReason(reason)}. If the user meant to approve a merge with it, tell them in one line that they can do so ${MERGE_ROUTES}. Do not ask the user to type it again in this chat.`;
   return `Toolkit read a merge approval for ${names.join(', ')} in this message but did not record it: ${standingReason(reason)}. Approve it ${MERGE_ROUTES}. Do not ask the user to type it again in this chat.`;
 }
 
-// Keeps the approvals a typed message carries: { count, note, listNote }. count is how many were kept; note is '' or one line
-// naming approvals read in a plain message that this session could not record, or, when no line is in the approval shape but
-// one holds merge and a number, the shape note; listNote, which both hosts show, names the lines with a list number that did
-// not count, beside whatever did (toolkit-numbered-approval.cjs, which reads the newest list from `shown`, how this host
-// keeps its chat), or says why a merge line was left out (toolkit-typed-approval.cjs). It never adds, changes or drops an approval.
+// Keeps the approvals a typed message carries: { count, note, listNote }. count is how many were kept; note is '' or the shape
+// note, for a line with merge and a number and none in the shape; listNote, which both hosts show, names the numbered lines
+// that did not count (toolkit-numbered-approval.cjs, by the newest list in `shown`, how this host keeps its chat) or says why
+// a merge line was left out. In a chat that can record none either gives that reason (unrecordedNote). `unproven` is said of
+// a merge line where nothing can show later who sent it, and none is kept.
 // `host` is the hook entry's own host ('claude', 'codex'), never the payload's; without it a resumed session records
 // nothing. `sender` points at the message, where the host records who sent it: MergeApprovals.find checks it.
-function recordPromptNote(input, { environment = process.env, registryOptions = {}, now, host = null, continuation = null, sender = null, shown = null } = {}) {
+function recordPromptNote(input, { environment = process.env, registryOptions = {}, now, host = null, continuation = null, sender = null, shown = null, unproven = '' } = {}) {
   // A Projects merge card tap (toolkit-projects-cloud.cjs) counts like a typed `merge N at <sha>`
   // from the same thread, once, under the same session-mark rule as a wrapped typed message.
   const tap = projectsCloud.mergeCardTap(input && input.prompt);
@@ -560,23 +561,22 @@ function recordPromptNote(input, { environment = process.env, registryOptions = 
   }
   const read = mergeLines(input && input.prompt, gate);
   const { message, missed, cutNote } = read;
-  if (cutNote) return { count: 0, note: '', listNote: cutNote };
   const typed = [...read.found, ...read.numbered.flatMap(line => line.approval ?? [])];
-  // The reopened-chat rule is for Claude Code on this computer: a cloud session reads typed lines
-  // with no host, as before, so a resumed cloud session records none, and gets no note either
-  // (its routes are the Projects card and the typed line in the thread that merges).
+  // The reopened-chat rule is for Claude Code on this computer: a cloud session reads typed lines with no host, so a resumed
+  // one records none, and is told only why a line was left out (its routes: the Projects card, a line in the merging thread).
   const cloud = (environment || {}).CLAUDE_CODE_REMOTE === 'true';
-  if (typed.length === 0) return { count: 0, note: missed && !message.wrapped && !cloud ? SHAPE_NOTE : '' };
+  const shapeNote = missed && !message.wrapped && !cloud ? SHAPE_NOTE : '';
+  if (!typed.length && !cutNote && !shapeNote) return { count: 0, note: '' };
   const sessionId = input && typeof input.session_id === 'string' ? input.session_id : null;
   const here = repositoryOf(input && input.cwd);
-  // A direct Projects human trigger attests this message only. The standing-answer route still
-  // requires recorded user origin and all standing checks. Even an attested message needs this host's session-start mark.
-  if (message.wrapped) {
-    if (!new gate.SessionEpochs({ registryOptions, now }).get(sessionId)) return { count: 0, note: '' };
-  } else {
-    const block = sessionBlock(sessionChecks(sessionId, environment || {}, registryOptions, now, cloud ? null : host, cloud ? null : continuation));
-    if (block) return { count: 0, note: cloud ? '' : unrecordedNote(typed.map(entry => ({ ...entry, repository: entry.repository || here })), block) };
-  }
+  // A direct Projects human trigger attests this message only, and even one needs this host's session-start mark. The
+  // standing-answer route still requires recorded user origin and all standing checks.
+  const block = !message.wrapped ? sessionBlock(sessionChecks(sessionId, environment || {}, registryOptions, now, cloud ? null : host, cloud ? null : continuation))
+    : new gate.SessionEpochs({ registryOptions, now }).get(sessionId) ? null : 'no-session-mark';
+  const said = !block || cloud ? cutNote : unrecordedNote(typed.map(entry => ({ ...entry, repository: entry.repository || here })), block);
+  if (block) return typed.length || cutNote ? { count: 0, note: '', listNote: said } : { count: 0, note: said };
+  if (cutNote || (unproven && typed.length)) return { count: 0, note: '', listNote: cutNote || unproven };
+  if (!typed.length) return { count: 0, note: shapeNote };
   const { found, note: listNote } = typed.length > read.found.length ? require('./toolkit-numbered-approval.cjs').answered(read, { shown, here }) : read;
   const entries = found.map(entry => ({ repository: entry.repository || here, pr: entry.pr, sha: entry.sha, session: sessionId, ...(sender ? { sender } : {}) }))
     .filter(entry => typeof entry.repository === 'string');

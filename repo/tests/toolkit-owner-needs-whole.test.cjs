@@ -178,6 +178,27 @@ test('row 326: a fact that was not read, or is not so, is never written as one',
   for (const version of ['3.350.2', '3.349.9', '2.999.9']) assert.match(itemWith({ pull: ALONE, head: at(version) }), /^\*\*PR 43, titled "Keep steps whole":\*\*/, `${version}: it changes none`);
 });
 
+// #1807 row 226 (toolkit-needs-you-merge.cjs factsOf): the item says "None." only where the merge check itself reads no test.
+test('red-first and break list (#1807 row 226): the owner\'s item says no test is theirs only where the merge check reads the page so', () => {
+  const NONE = 'UAT: NOT_REQUIRED (covered by its tests)', OWED = 'UAT: OWNER_TEST_NEEDED (one test)';
+  const says = body => (/Your testing:\*\* None\./.test(itemWith({ pull: { ...ALONE, body } })) ? 'none' : 'to fill in');
+  const FILL_IN = {
+    'only in a comment': `Text.\n\n<!--\n${NONE}\n-->`,
+    'in a comment, a second one behind it': `<!-- a -->\n<!--\n${NONE}\n-->`,
+    'only in a block of code': `\`\`\`\n${NONE}\n\`\`\``,
+    'in the open, a test dressed as a bullet': `${NONE}\n\n- ${OWED}`,
+    'in the open, a test in bold behind it': `${NONE}\n\n**UAT:** OWNER_TEST_NEEDED (one test)`,
+    'in a comment that is never ended': `Text.\n<!--\n${NONE}`,
+    'twice': `${NONE}\n\n${NONE}`,
+    'with no reason': 'UAT: NOT_REQUIRED',
+    'in other HTML': `<details>\n<pre>\n${NONE}\n</pre>\n</details>`,
+    'the owner passed it': 'UAT: PASSED (the owner\'s OK)',
+    'no page at all': null,
+  };
+  assert.deepEqual(Object.entries(FILL_IN).filter(([, body]) => says(body) !== 'to fill in').map(([name]) => name), []);
+  for (const body of [NONE, `Text.\n\n${NONE}\n`, `<!--\n${OWED}\n-->\n\n${NONE}`, `\`\`\`\n${OWED}\n\`\`\`\n\n${NONE}`, TRAIN_BODY]) assert.equal(says(body), 'none', body);
+});
+
 test('row 326: how to approve it fits the app', () => {
   const print = require(path.join(ROOT, 'repo/scripts/toolkit-needs-you-merge-print.cjs'));
   const how = environment => itemWith({ pull: ALONE }, { approve: environment ? wordedIn(environment) : undefined, here: true }).split('\n')[0].replace(/^.*?:\*\* /, '');
