@@ -7,7 +7,9 @@
 // lost one is shortened. The texts are read, never run:
 //   node repo/scripts/toolkit-compare-main.cjs [--base <commit>] [--seed <n>] [--texts <n>] [--workers <n>] [--minutes <n>]
 // Without --base, main is DIFF_BASE, else where HEAD left origin/main. The tables are repo/tests/decisions/*.cjs, main's own read
-// too: each lists its `readers`, one for each check and kind of command, with the check's own `file`. The cases are always read. The number of texts, which
+// too: each lists its `readers`, one for each check and kind of command, with the check's own `file`. The files of
+// repo/tests that it asks with are found by reading what it loads, and given to main's side; `asks` names only what reading cannot find.
+// The cases are always read. The number of texts, which
 // --texts bounds, is what is joined beside them: as many from main's cases alone, and as many again with the new ones. The same seed
 // and number print the same lines. A line is settled by a fix, or by a `meant` entry { texts, where, why } of the table that names the shortened texts and each check and
 // setting of main that stopped them. Exit 0: nothing is left open, and both sides were asked main's own questions. 1: a line is open. 2: not
