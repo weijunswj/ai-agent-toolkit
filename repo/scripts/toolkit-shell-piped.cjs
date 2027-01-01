@@ -154,6 +154,7 @@ const VALUE = /^["'`]?(?:\$[\w{("'@*#]|`)|__subst__/; const SCRIPT_OPTION = /^-[
 // The options of ssh whose value is the next word.
 const SSH_VALUES = [...'BbcDEeFIiJLlmOopQRSWw'].map(letter => `-${letter}`);
 const plainWords = words => words.filter((word, at) => !REDIRECTION.test(word) && !TAKES_FILE.test(words[at - 1] || ''));
+const NAMES = /\$\{?(\w+|[@*])(?:\[[^\]]*\])?\}?/g;
 const WRITES_A_FILE = /(?:^|[^<>&\d-])\d?>{1,2}(?!&|\s*\/dev\/null)|\b(?:tee|cp|mv|dd|install|set-content|add-content|out-file)\b/i;
 // Where a shell is given the name of its script.
 const SCRIPT_PLACE = /(?<![\w.-])(?:(?:r?bash|sh|zsh|d?ash|ksh|fish|pwsh|powershell)(?:\.exe)?|source|\.)[ \t]+(?:-[-\w]+[ \t]+)*["']?[^\s"';|&<>()]+/g;
@@ -165,16 +166,13 @@ const SCRIPT_PLACE = /(?<![\w.-])(?:(?:r?bash|sh|zsh|d?ash|ksh|fish|pwsh|powersh
 // not known to take them as text are. Each text gets the answer it would get as a plain line. Named failure: a closing and a session start in
 // a text that one part of a call handed to a shell in another (`printf '...' > a; . ./a`) passed.
 class HandedTexts {
-  #text; #inBash; #budget; #names = null; #texts = new Set(); #values = new Map();
+  #text; #inBash; #budget; #names = null; #texts = new Set(); #values = new Map(); #given = new Set();
   constructor(calls, text, { fed, inBash, budget }) {
     this.#text = text; this.#inBash = inBash; this.#budget = budget; this.fed = fed;
     if (!GUARDED_NAME.test(unmarked(text)) && !text.includes('$')) return;
     this.writes = WRITES_A_FILE.test(text);
     this.fed ||= calls.some(call => this.#isFed(call));
-    for (const { said } of calls) for (const [at, word] of said.entries()) {
-      const [, name, value] = /^\$?([A-Za-z_][\w-]*)(?:\[[^\]]*\])?\+?=(.*)$/s.exec(word) || (said[at + 1] === '=' && [word, word.replace(/^\$/, ''), said[at + 2] || '']) || [];
-      if (name && value) this.#values.set(name, value);
-    }
+    for (const call of calls) this.#keep(call);
     for (const call of calls) if (this.fed) this.#all(call); else this.#handed(call);
   }
   get texts() { return this.#texts; }
@@ -231,11 +229,21 @@ class HandedTexts {
       const script = text.trim().replace(/^!/, ''); if (/\s/.test(script) && script !== this.#text && GUARDED_NAME.test(unmarked(script))) this.#texts.add(script);
     }
   }
-  // The values the text gives its names, put where a word takes them.
-  #filled(word) { return word.replace(/\$\{?(\w+)(?:\[[^\]]*\])?\}?/g, (whole, name) => { const value = this.#values.get(name) ?? whole; this.#budget.spend(value.length); return value; }); }
+  // The values a call gives its names, and a shell its script's own ($1, $@).
+  #keep({ said, program }) {
+    const keep = (name, value) => { if (value) this.#values.set(name, [...(this.#values.get(name) || []), value]); };
+    for (const [at, word] of said.entries()) { const [, name, value] = /^\$?([A-Za-z_][\w-]*)(?:\[[^\]]*\])?\+?=(.*)$/s.exec(word) || (said[at + 1] === '=' && [word, word.replace(/^\$/, ''), said[at + 2]]) || []; if (name) keep(name, value); }
+    const option = SHELLS.test(program[0]) ? program.findIndex(word => SCRIPT_OPTION.test(word)) : -1;
+    if (option >= 0) for (const [at, word] of program.slice(option + 2).entries()) for (const name of [String(at), '@', '*']) keep(name, word);
+  }
+  // A word with the last value of each name in it put in its place.
+  #filled(word) { return word.replace(NAMES, (whole, name) => { const value = this.#values.get(name)?.at(-1) ?? whole; this.#budget.spend(value.length); return value; }); }
   // A word, or what it gives a name or an option, and each part of a list.
   #word(given) {
-    const word = this.fed ? given : this.#filled(given); const [, value] = /^[\w.-]+(?:\[[^\]]*\])?\+?=(.*)$/s.exec(word) || [];
+    const word = this.fed ? given : this.#filled(given);
+    // Every value a name in it has is handed on with it, whichever it has by then.
+    if (!this.fed) for (const [, name] of given.matchAll(NAMES)) { const values = this.#values.get(name) || []; if (!this.#given.has(name)) for (const one of values) this.#add(one); this.#given.add(name); }
+    const [, value] = /^[\w.-]+(?:\[[^\]]*\])?\+?=(.*)$/s.exec(word) || [];
     if (!/\s/.test(word)) return;
     this.#add(value ?? word.replace(/^(?:\d*<<<|-[A-Za-z](?=\S))/, '')); if (word.includes(',')) for (const part of word.split(',')) this.#add(part);
   }
@@ -251,8 +259,8 @@ class HandedTexts {
     if (!program.length || /^-|,$/.test(first) || (powershell && !called && VALUE.test(first)) || (this.#inBash && psLike === false && ONLY_POWERSHELL.test(name))) return;
     for (const word of said) if (SETTING.test(word)) this.#word(word);
     const own = program.slice(1); const only = onlyText(name); if (only) { for (const word of only.hands?.(own) || []) this.#word(word); return; }
-    // The words behind a shell's script run only where that script takes them or is a file.
-    if (SHELLS.test(first)) { const option = program.findIndex(word => SCRIPT_OPTION.test(word)); const script = option < 0 ? '$' : program[option + 1] || ''; if (!/[$`]|__subst__|(?:^|[\s;&|(])(?:\.|source)\s/.test(script)) { this.#add(script); return; } }
+    // A shell's script is read where it stands, and the words behind it run only where it takes them or is a file.
+    if (SHELLS.test(first)) { const option = program.findIndex(word => SCRIPT_OPTION.test(word)); const script = program[option + 1] || ''; if (option >= 0 && !/`|__subst__|(?:^|[\s;&|(])(?:\.|source)\s/.test(script)) return; }
     // The program's own word is a text only where something in front of it may hand it on: a script block made of it, or a wrapper.
     if (called || said.slice(0, said.length - words.length).some(word => Object.hasOwn(RUNNERS, programOf(word)))) this.#word(first);
     const printer = name === 'watch' ? -1 : own.findIndex(word => PRINTS.test(programOf(word)));

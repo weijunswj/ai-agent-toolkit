@@ -283,7 +283,7 @@ function readOperations(input, options, reading) {
     operations.push({ ...op, repository, number, ...note });
   }
   // A text is read in more than one way, and what two of them find is asked about once: each ask reads GitHub.
-  return { operations: [...new Map(operations.map(op => [JSON.stringify(op), op])).values()], cwd: call.folder };
+  return { operations: [...new Map(operations.map(op => [JSON.stringify({ ...op, note: '' }), op])).values()], cwd: call.folder };
 }
 
 function connectorOperations(input, options = {}) {
