@@ -591,13 +591,15 @@ function wordsOf(text) {
 
 // The words of a merge behind its word `merge`, which ends at `start` in `text`, up to the end of its command or a comment, without its redirections: a quote keeps
 // what stands in it together, a ; or a line break too, and so does one glued to an option (--subject="a; b"). One that never closes ends
-// the script the merge stands in (sh -c "..."): a value keeps that quote and then names nothing, an option does not. `spreads` says the shell may make several words of one of them, which then hold options nobody sees here.
+// the script the merge stands in (sh -c "..."): a value keeps that quote and then names nothing, an option does not. `spreads` says the shell may make several words of one of them, which then hold options nobody sees
+// here, or that an option stands in the comment, which is none to cmd or to a zsh somebody types in.
 const rawWords = text => text.match(/(?:"(?:[^"\\]|\\[^])*"|'[^']*'|\\(?:[^]|$)|["'][^]*$|[^\s"'\\])+/g) || []; const UNCLOSED = /^(?=((?:"(?:[^"\\]|\\[^])*"|'[^']*'|\\[^]|[^"'\\])*))\1(["'])[^]*$/; const QUOTED = /"((?:[^"\\]|\\[^])*)"|'([^']*)'/g;
 const quotedWords = text => rawWords(text).map(word => word.replace(QUOTED, (_, double, single) => double ?? single));
+const beforeNote = words => { const note = words.findIndex((word, at) => at > 0 && word.startsWith('#')); return note < 0 ? words : words.slice(0, note); };
 function mergeArguments(text, start) {
   const end = /(?:"(?:[^"\\]|\\[^])*"|'[^']*'|\\[^]|[<>][&|]|&>|["'][^\n;&|]*|[^\n;&|"'\\])*/y; end.lastIndex = start; const raw = rawWords(end.exec(text)[0]).map(word => word.replace(UNCLOSED, (_, before, mark) => (/^--?[A-Za-z][\w-]*$/.test(before) ? before : before + mark)));
-  const note = raw.findIndex((word, at) => at > 0 && word.startsWith('#')); const words = (note < 0 ? raw : raw.slice(0, note)).filter(isPlain);
-  return [words.flatMap(quotedWords), words.some(word => /[$`{]|^@/.test(word.replace(QUOTED, '')) || /\$\{?\w*\[?@/.test(word.replace(/'[^']*'/g, '')))];
+  const said = beforeNote(raw); const words = said.filter(isPlain);
+  return [words.flatMap(quotedWords), raw.slice(said.length).some(word => /^--?[A-Za-z]/.test(word)) || words.some(word => /[$`{(]|^@/.test(word.replace(QUOTED, '')) || /\$\{?\w*\[?@/.test(word.replace(/'[^']*'/g, '')))];
 }
 const mergeStart = match => match.index + match[0].length - match[2].length;
 
@@ -666,7 +668,7 @@ function unjudgedMerge(text, shell) {
     const quoted = quotedWords(part); const split = prMergeAt(quoted) ? quoted : wordsOf(part);
     for (const words of [...(one === null ? [] : [split]), ...commands.map(command => command.words)]) {
       const found = prMergeAt(words);
-      if (!found || isJudged(mergeWords(words.slice(found.gh + 1, found.at).filter(word => commandWord(word) !== 'pr'), words.slice(found.at + 1).filter(isPlain)))) continue;
+      if (!found || isJudged(mergeWords(words.slice(found.gh + 1, found.at).filter(word => commandWord(word) !== 'pr'), beforeNote(words.slice(found.at + 1)).filter(isPlain)))) continue;
       // A merge at the front of the segment, as split or as the shell reads it ("g"h pr merge), is
       // spelled; any other runs behind the program the shell reads first.
       const outer = shellCommands(part, { powershell: shell === 'powershell', braces })[0]?.words || split;
@@ -1978,7 +1980,7 @@ function decideCall(input, { registryOptions = {}, now, environment = process.en
       }
     }
     if (merges.some(merge => merge.unclear)) return deny('this merge command names its repository twice, or in a way Toolkit cannot read for sure, so it is refused. Name it once, with --repo owner/name or a pull request URL, and put the text of a comment in a file (--body-file).');
-    if (merges.some(merge => merge.unread) || (merges.length && [text, ...others].some(reading => /\bGH_HOST\b/.test(reading)))) return deny('this merge command has an option Toolkit cannot read as GitHub\'s own program does, or names another host, so it is refused. Write it plainly: `gh pr merge <number> --repo owner/name --merge --match-head-commit <sha>`, with the text of a comment in a file (--body-file).');
+    if (merges.some(merge => merge.unread) || (merges.length && [text, ...others].some(reading => /\bGH_HOST\b/.test(reading.replace(/["'\\^`]/g, ''))))) return deny('this merge command has an option Toolkit cannot read as GitHub\'s own program does, or names another host, so it is refused. Write it plainly: `gh pr merge <number> --repo owner/name --merge --match-head-commit <sha>`, with the text of a comment in a file (--body-file).');
     // A wrapper option that moves the folder (`sudo -D x`, `env --chdir x`) moves it as a cd first does: the shared reader marks it.
     // Both are looked for in each reading a merge is read from, so one cut by a line continuation counts too.
     const movedByWrapper = reading => shellReadings(shellOf(input, host)).some(shell => inOrder(sharedCommands(reading, shell) || [])[0].some(command => command.movesTarget));

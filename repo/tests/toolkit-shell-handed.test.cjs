@@ -108,6 +108,9 @@ const BREAKS = {
   'a print that only starts a program': ["eval \"$(ssh-agent)\" 'X'", "eval \"$(ssh-agent)\"; echo 'X' | sh", "(eval \"$(ssh-agent)\"; eval 'X'", "eval \"$(ssh-agent)$(echo 'X')\""],
   'words that set puts in a new order': ["set -- 'X'; eval \"$@\"", "set -- \"$2\" \"$1\"; eval \"$@\"; echo 'X' | sh", "set -- \"$1\"; (echo 'X' | sh", "set -- 'FIRST' 'REST'; $@"],
   'a redirect, which is no word': ["tool >x 'X'", ">x tool 'X'; ls", "(tool 2>&1 'X' >x", "2>x sh -c 'X'"],
+  'documents that the commands of a text share': ["cat > a <<'A'; sh <<'B'\nls\nA\nX\nB", "cat <<'A' | sh; cat > b <<'B'\nX\nA\nls\nB", "(ls | sh; cat > a <<'A'\nX\nA", "sh -c \"cat <<'A' | sh\nX\nA\"", "cat > a <<'A'\nX\nA\ncat > b <<'A'\nX\nA\nls | sh"],
+  'a program that another one starts': ["nohup sh -c 'X'", "sudo nohup tool 'X'; ls", "(env A=b nohup tool 'X'", "echo 'X' | nohup sh"],
+  'a line of a text that a shell is given': ["printf 'ls\nX\n' | sh", "cat <<'A' | sh\nls\nX\nA", "(cat <<'A' | bash\nls; X\nls\nA", "echo 'ls\nif a; then X; fi' | sh"],
   'a shell behind a sign': ["y=$<<A sh -c 'X'", "y=$<<A sh -c 'X'\nls\nA", "ls; (>f sh -c 'X'", "2>f bash -c 'ls; X'", "'X' | pwsh { -Command:$_}", "pwsh<<A\n'X'|>(<<<)>\nA"],
   'a sign that writes over a file': ["FIRST>|x REST", "ls; FIRST >| x REST; ls", "(ls; >|x FIRST REST", "echo 'X' >| x | sh", "sh>|x -c 'X'", "ls | sh; echo 'X' >| a.md", "echo '>'| FIRST REST", "echo 'X' >| sh", "echo \\>| FIRST REST", "echo \"FIRST>|x REST\" | sh"],
   'a number or a name that belongs to a redirect': ["FIRST REST 2>x", "ls 2>x; FIRST>x REST", "(echo a 1>x; sh 0<<<'X'", "{fd}>x FIRST REST"],
@@ -236,7 +239,7 @@ test('break list, a call with too much text: what stands in it is never let go',
 });
 
 // The time a check takes grows with the length of a text, not with its square: twice as many of a part take about twice as long. Measured in the
-// check's own processor time, and asked again where another program got in between, so a busy computer changes nothing.
+// check's own processor time, the lowest of a few for each length, so that a busy computer changes nothing.
 for (const [what, part] of Object.entries({
   'small documents beside a shell that reads its input': at => `cat > a${at}.md <<'A'\ngit log ${at}\nA\n`,
   'texts printed to a program that only reads them': at => `echo 'git log ${at}' | cat; `,
@@ -245,6 +248,6 @@ for (const [what, part] of Object.entries({
 })) test(`break list, a call with many ${what}: twice as many take about twice as long`, t => {
   const text = count => `cat f | bash\n${Array.from({ length: count }, (_, at) => part(at)).join('')}\ntool "$a x"; tool '${CLOSE}'\n`;
   const spent = count => { const command = text(count); const from = process.cpuUsage(); closure.issueClosureDecision({ tool_name: 'Bash', tool_input: { command } }, { guard: GUARDS[0], bashMayBePowershell: true }); const { user, system } = process.cpuUsage(from); return user + system; };
-  spent(1000); const grown = []; while (grown.length < 4 && !(grown.at(-1) <= 2.5)) grown.push(spent(6000) / spent(3000));
-  assert.ok(grown.at(-1) <= 2.5, `twice the text took ${grown.map(one => one.toFixed(1)).join(', ')} times as long`);
+  spent(1000); let [half, whole] = [Infinity, Infinity]; for (let round = 0; round < 6 && !(whole / half <= 2.5); round += 1) { half = Math.min(half, spent(3000)); whole = Math.min(whole, spent(6000)); }
+  assert.ok(whole / half <= 2.5, `twice the text took ${(whole / half).toFixed(1)} times as long`);
 });
