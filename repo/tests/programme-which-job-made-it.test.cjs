@@ -204,6 +204,30 @@ for (const [place, inputs] of Object.entries(BREAKS)) for (const [what, act, who
   });
 }
 
+// What the refusal at the cap calls each lane of #250.
+const CALLED = {
+  'stands: the gate is shown on the pull request it surely made': [
+    ['one opened by hand before it began, with the higher number', w => { opens(w, 150); listed(w, 150); build(w, 'page'); opens(w, 140); listed(w, 150, 140); }, ['slice page PR #140', 'slice page PR #150'], on(140)],
+    ['one opened by hand before it began, beside an accepted job', w => { accepted(w); opens(w, 140); listed(w, 140, 130); build(w, 'page'); opens(w, 150); listed(w, 140, 150, 130); }, ['slice page PR #140', 'slice page PR #150'], on(150)],
+    ['two opened by hand before it began', w => { opens(w, 140); opens(w, 151); listed(w, 140, 151); build(w, 'page'); opens(w, 150); listed(w, 140, 150, 151); }, ['slice page PR #140', 'slice page PR #150'], on(150)],
+    ['one opened by hand, and when each was pushed to was not read', w => { opens(w, 140); listed(w, 140); build(w, 'page'); opens(w, 150); listed(w, 140, 150); unread(w); }, ['slice page PR #140'], on(140)],
+  ],
+  'slice: one of no named job is called the task\'s': [
+    ['two stopped', w => { JOBS['two stopped'](w); opens(w, 140); listed(w, 140); }, ['PR #140'], runs(140)],
+    ['two stopped beside one at work on its own', w => { JOBS['two stopped'](w); build(w, 'page'); opens(w, 140); listed(w, 140); w.back(A, 'g1-page', head(140)); opens(w, 150); listed(w, 140, 150); }, ['PR #150', 'slice page PR #140'], runs(150)],
+    ['two stopped, two open', w => { JOBS['two stopped'](w); opens(w, 140); opens(w, 150); listed(w, 140, 150); }, ['PR #140', 'PR #150'], runs(140)],
+    ['two stopped, not read', w => { JOBS['two stopped'](w); opens(w, 140); listed(w, 140); unread(w); }, ['PR #140 (its checks were not read, so counted)'], UNREAD],
+  ],
+};
+for (const [place, inputs] of Object.entries(CALLED)) for (const [what, act, lanes, words] of inputs) {
+  test(`break list: ${place} | ${what}`, () => {
+    const w = world(9);
+    act(w);
+    assert.deepEqual(w.cycles(), lanes.map(name => `#${A} ${name}`));
+    assert.ok(w.row(A)[1].includes(words), w.row(A)[1]);
+  });
+}
+
 // What the turn end leaves out of a build as another builder's: never one that may be its own.
 const OTHERS = [
   ['one open, two at work', w => { JOBS['two at work'](w); opens(w, 140); listed(w, 140); }, { side: [], page: [] }],
