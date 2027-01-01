@@ -132,7 +132,7 @@ function answer(world, { own, order, pulls, turned }, { valid = false } = {}) {
 }
 
 // What is so, whoever made each: `could(job, number)`, whether that job can have made that one, and the lanes in between. `most`: each gate and
-// each running pull request, but for those a builder at work can have made, one for each such builder; no way of making them leaves fewer. `least`: each gate and each
+// each running pull request, but for those a builder at work can have made, one for each such builder (`theirs` aside); no way of making them leaves fewer. `least`: each gate and each
 // running one that no builder at work can have made and that is a task's work, as one tracks it or a stopped builder can have made the only one open.
 function truth(world) {
   const second = SECOND[world.second], numbers = world.pulls.map((_, nth) => 140 + nth), running = numbers.filter((_, nth) => world.pulls[nth].running);
@@ -143,14 +143,17 @@ function truth(world) {
     return Boolean(KINDS[world.kinds[job]]?.loose) && (world.unread || job < pull.slot);
   };
   const builders = [...world.kinds.flatMap((kind, at) => (KINDS[kind].loose && KINDS[kind].works ? [at] : [])), ...(second.works ? [`#${B}`] : [])];
+  // One that #260 tracks and that is only one of more than #250 has builders for stands as #260's own: #250 seeks none of them, and a task's track is the better record.
+  const seeks = world.kinds.filter(kind => KINDS[kind].loose).length, sought = numbers.filter(number => world.kinds.some((_, at) => could(at, number))).length;
+  const theirs = number => Boolean(second.tracks) && world.on === number && sought > seeks && world.tracks !== number;
   const matched = new Map();
-  const place = (builder, seen) => running.some(number => !seen.has(number) && could(builder, number) && (seen.add(number), !matched.has(number) || place(matched.get(number), seen)) && matched.set(number, builder));
+  const place = (builder, seen) => running.some(number => !seen.has(number) && !theirs(number) && could(builder, number) && (seen.add(number), !matched.has(number) || place(matched.get(number), seen)) && matched.set(number, builder));
   for (const builder of builders) place(builder, new Set());
   const gates = world.kinds.filter(kind => KINDS[kind].works).length + (second.works ? 1 : 0);
   const tracked = number => world.tracks === number || (second.tracks && world.on === number), stopped = number => numbers.length === 1 && world.kinds.some((_, at) => could(at, number));
   // A review back at a head nobody has read may have read the one its task tracks where that is no job's, which then stands for it.
   const sure = gates - (world.tracks >= 140 ? world.kinds.filter(kind => kind === 'looked').length : 0);
-  return { could, most: gates + running.length - matched.size, least: sure + running.filter(number => !builders.some(builder => could(builder, number)) && (tracked(number) || stopped(number))).length };
+  return { could, most: gates + running.length - matched.size, least: sure + running.filter(number => (theirs(number) || !builders.some(builder => could(builder, number))) && (tracked(number) || stopped(number))).length };
 }
 
 // What of a board line is asked in every order: its status with its lanes and, where it counts any, the pull requests it names with those a gate at work is on. The

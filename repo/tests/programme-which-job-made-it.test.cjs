@@ -291,6 +291,15 @@ for (const [what, before] of [['with no builder', () => {}], ['that landed one b
   });
 }
 
+// The builder's task lists more open ones than it has builders, so it seeks none of them: the one another task tracks stays that task's (G2 of 1 January, 105 cells).
+for (const [what, more] of [['and a second one', () => {}], ['and a second one, where a stopped slice stands by', w => { build(w, 'side'); stop(w, 'side'); opens(w, 160); }]]) test(`row 490: a build at work, one that another task tracks ${what}: each holds its lane`, t => {
+  const w = world(9);
+  today(w); build(w, 'page'); more(w); opens(w, 140, [A, B]); opens(w, 150); listed(w, ...w.github.prs.keys()); w.pass(B, 140);
+  w.change(A, doc => ({ ...doc, pr: { ...doc.pr, number: null, state: null, head: null, checks: { state: 'UNKNOWN', at_head: null, required_total: 0, required_passed: 0 } } })); // It tracks none of them.
+  everywhere(t, w, 1, 1);
+  assert.match(w.row(B)[1], /PR #140 - checks running/);
+});
+
 // Row 495: when GitHub says it was opened decides, never the time its last commit bears.
 const dated = (w, number, at) => { w.pushes.set(number, at); w.github.prs.get(number).committedAt = at; };
 const TIMES = [
