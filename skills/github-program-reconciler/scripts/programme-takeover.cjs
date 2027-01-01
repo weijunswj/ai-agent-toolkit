@@ -706,7 +706,7 @@ class TakeoverRun {
     const repo = this.get(`repos/${this.repository}`);
     const access = repo.json?.permissions || {};
     // An answer that leaves out the default branch is not a whole one: no other branch is taken in its place.
-    const branch = (repo.status === 200 && typeof repo.json?.default_branch === 'string' && repo.json.default_branch) || null;
+    const branch = (repo.status === 200 && typeof repo.json?.default_branch === 'string' && repo.json.default_branch.trim()) || null;
     const known = branch !== null && ['admin', 'maintain', 'push'].some(right => typeof access[right] === 'boolean');
     const permission = !known ? 'not read' : access.admin ? 'admin' : access.maintain ? 'maintain' : access.push ? 'push' : 'read';
     const get = path => this.get(path);

@@ -578,6 +578,7 @@ BREAKS.push(
   ['the store met GitHub\'s limit', 'not signed in, with a time to come back', /could not be read \(401\)\. Choose a private repository/, () => storeSays(401, 'Bad credentials', { 'retry-after': '5' })],
   ['the store met GitHub\'s limit', 'its second limit, in capitals', /limit on requests, HTTP 403\)/, () => storeSays(403, 'Secondary Rate Limit')],
   ['a default branch was read', 'an object in its place', /^RIGHTS_UNREAD: /, () => text(reading(`repos/${REPO}`, 2, branchOf({ name: 'main' })))],
+  ['a default branch was read', 'a text of blanks', /^RIGHTS_UNREAD: /, () => text(reading(`repos/${REPO}`, 2, branchOf('  ')))],
   ['a default branch was read', 'left out, with the owner\'s words that it stopped', /^RIGHTS_UNREAD: /, () => text(reading(`repos/${REPO}`, 2, branchOf(undefined)), STOPPED)],
   ['a default branch was read', 'left out, and the sweep refused too', /^RIGHTS_UNREAD: /, () => text(answered(reading(`repos/${REPO}`, 2, branchOf(undefined)), call => call.path.includes('/actions/'), BAD.refused))],
   ['a default branch was read', 'another name than main', /^claimed: /, () => text(reading(`repos/${REPO}`, 2, branchOf('trunk')))],
