@@ -214,8 +214,8 @@
 // the variable itself).
 //
 // Not covered: a fresh `codex exec` launch from a running Codex shell still keeps standing as it
-// did before, host launches through Start-Process and the like, or in a form the shared shell reader misses (the Bridge doc names each kind once,
-// under What the shell reader misses), a host started through a variable, alias or function, launch text the shell reshapes before the new session reads it (variables or substitutions
+// did before, host launches through Start-Process and the like, or in a form the shared shell reader misses (the private record
+// holds those), a host started through a variable, alias or function, launch text the shell reshapes before the new session reads it (variables or substitutions
 // that spell the letters merge only after expansion; quote marks and escapes that split the letters are read as the shell
 // joins them, mergeLetters, but other rewrites are not: $'...' escapes in the letters of merge such as \x65 or
 // \145, PowerShell's `u{65}, brace expansion and PowerShell string joins such as ('mer'+'ge')),
@@ -262,9 +262,7 @@ const APPROVALS_SCHEMA = 'toolkit.merge-approvals.v1';
 const MAX_AGE_MS = 24 * 60 * 60 * 1000;
 const MAX_APPROVALS = 100;
 
-const { flagValues } = require('./toolkit-shell-wrappers.cjs');
-const { isPlain } = require('./toolkit-shell-piped.cjs');
-const { readNote, GLUED_MOVE, LONGEST_LINE: MAX_COMMAND_CHARS, STORE_PUSH_MESSAGE, WordsInOrder, bashWaits, braceBudget, SHELLS, SHELL_TOOLS, ShellCall, KEEPS_MOVE, MAY_MOVE, MOVES_TARGET, namesMove, connectorTarget, argvText, assignVariable, assignmentOf, absoluteShellPath, continuedReadings, folderWord, inOrder, keepsMove, plainGitLine, readGaveUp, readingContext, scriptCommands, scriptContext, settledReadings, wordText, stdinText, fileIsGenerated, ghCommand, commandWord, mentions, runsProgram, shellCommands, shellOf, shellPath, shellReadings } = require('./toolkit-shell-call.cjs');
+const { flagValues, isPlain, readNote, GLUED_MOVE, LONGEST_LINE: MAX_COMMAND_CHARS, STORE_PUSH_MESSAGE, WordsInOrder, bashWaits, braceBudget, SHELLS, SHELL_TOOLS, ShellCall, KEEPS_MOVE, MAY_MOVE, MOVES_TARGET, namesMove, connectorTarget, argvText, assignVariable, assignmentOf, absoluteShellPath, continuedReadings, folderWord, inOrder, keepsMove, plainGitLine, readGaveUp, readingContext, scriptCommands, scriptContext, settledReadings, wordText, stdinText, fileIsGenerated, ghCommand, commandWord, mentions, runsProgram, shellCommands, shellOf, shellPath, shellReadings } = require('./toolkit-shell-call.cjs');
 const { readPushes } = require('./toolkit-push-reader.cjs');
 const { PlainReads } = require('./toolkit-plain-reads.cjs');
 const { REFUSALS, ToolkitFolder, namesSavedFiles } = require('./toolkit-folder-screen.cjs');
