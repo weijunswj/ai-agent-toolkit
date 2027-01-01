@@ -87,12 +87,13 @@ test('in the hook, a lone merge whose every whole read is late lands on its seco
 });
 
 test('a second late try in a row names the way out, and a try that read all of it starts the count again', t => {
-  const f = fixture(t), live = facts(f, { ready: [2] }), late = { budget: 0, cost: () => 1 };
+  // Git knows the commit, so it can say that this is no train, for which `find` keeps no answer.
+  const f = fixture(t), head = f.branch('pr-2', { 'b.txt': 'b\n' }), live = facts(f, { ready: [2], heads: { 2: head } }), late = { head, budget: 0, cost: () => 1 };
   assert.doesNotMatch(check(f, live, late).answer, /twice in a row|Merge button/);
   const second = check(f, live, late).answer;
   assert.match(second, AGAIN);
   assert.match(second, /twice in a row.*find.*--pr 2.*the owner can merge #2 with GitHub's own Merge button/s);
-  assert.equal(check(f, live).answer, null);
+  assert.equal(check(f, live, { head }).answer, null);
   assert.doesNotMatch(check(f, live, late).answer, /twice in a row|Merge button/);
   // Another head is another merge.
   assert.doesNotMatch(check(f, live, { ...late, head: sha(99) }).answer, /twice in a row/);
