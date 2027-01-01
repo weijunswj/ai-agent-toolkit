@@ -46,7 +46,7 @@
 //                    "regenerated": ["README.md", ...]   (written by build and join: generated files its boarding rebuilt) } ],
 //     "major": true,   (written by build --major: the owner chose a major release)
 //     "onto": { "pr": 40, "branch": "<train branch>", "head": "<40-hex train head>" },   (optional: written by find, or by build for a train stacked by --onto)
-//     "replaces": { "pr": 40, "branch": "<old train branch>", "head": "<40-hex>" },   (written by build --replaces, for close-replaced)
+//     "replaces": { "pr": 40, "branch": "<old train branch>", "head": "<40-hex>", "earlier": [38] },   (written by build --replaces, for close-replaced and the landing turn)
 //     "carried": [ { <a member entry>, "by": <the member whose head holds it> } ],   (written by build and join)
 //     "catchups": [ { "commit": "<merge of main>", "regenerated": ["README.md", ...] } ] }   (written by catchup: generated files it rebuilt)
 // A carried pull request boards inside another member's head instead of by a merge of its own; GitHub
@@ -369,6 +369,8 @@ function checkManifest(value) {
       throw new TrainError(`"${key}" must name ${what}: { "pr": <number>, "branch": "<plain ref>", "head": "<full SHA>" }`);
     }
   }
+  const { earlier = [] } = value.replaces || {};
+  if (!Array.isArray(earlier) || !earlier.every(pr => Number.isInteger(pr) && pr > 0)) throw new TrainError('"replaces": "earlier" must list the numbers of the trains that one was rebuilt from');
   if (value.separate !== undefined && (typeof value.separate !== 'string' || !value.separate.trim() || value.separate.includes('\n'))) {
     throw new TrainError('"separate" must be the one-line reason the train was built beside an open train');
   }
@@ -670,7 +672,9 @@ function build(cwd, manifest, options) {
   delete manifest.rebumps; // a join's bump reverts are not on a rebuilt train, and verify looks for each
   if (!stacked) delete manifest.onto;
   // The train this build replaces, as it is now: the one pull request close-replaced may close.
-  if (replaced) manifest.replaces = { pr: replaced.pr, branch: replaced.branch, head: replaced.head };
+  // `earlier` names the trains that one was rebuilt from in turn, so an answer of the owner used on any of them stays used.
+  const earlier = [...new Set([...(manifest.replaces?.earlier || []), manifest.replaces?.pr])].filter(pr => pr && pr !== options.replaces);
+  if (replaced) manifest.replaces = { pr: replaced.pr, branch: replaced.branch, head: replaced.head, ...(earlier.length ? { earlier } : {}) };
   else delete manifest.replaces;
   // Stacked by --onto, it records the open train of ours at that head as its onto, as find does, for join.
   const at = stacked && !manifest.onto ? trains.find(entry => entry.head === onto && plainRef(entry.branch)) : null;
@@ -1471,7 +1475,7 @@ function land(cwd, manifest, options) {
   // A carried pull request is checked as a member is: GitHub marks it
   // merged with the train.
   const words = new ClosingWords(manifest.repository, landing(manifest));
-  const owner = new LandingOwner({ cwd, members: landing(manifest), replaced: manifest.replaces?.pr, body: () => body(manifest), main: checked.main, options });
+  const owner = new LandingOwner({ cwd, members: landing(manifest), replaced: manifest.replaces ? [manifest.replaces.pr, ...(manifest.replaces.earlier || [])] : [], body: () => body(manifest), main: checked.main, options });
   for (const member of landing(manifest)) {
     const facts = livePr(manifest.repository, member.pr, options.live);
     const holds = memberHolds(member, facts);

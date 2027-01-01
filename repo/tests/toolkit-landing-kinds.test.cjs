@@ -49,6 +49,33 @@ test('with no list there is one plan, and it is the route of today', () => {
   assert.deepEqual(trainsOfKind([S, A], new Set(), true), [S, A], 'nothing asks, so an asking one goes behind any');
 });
 
+// The failure this prevents: with a list, a pull request a teammate failed called ready, so work of its kind waited for a train it cannot board.
+test('with a list too, one that a teammate failed is not ready, and find names the review', t => {
+  const w = world(t);
+  const { result } = find(w, { ready: [2, 4], comments: { 4: [{ ...w.verdict(w.heads[4], 'FAIL')[0], user: { login: 'teammate', type: 'User' }, author_association: 'COLLABORATOR', created_at: '2026-12-01T00:00:00Z' }] } });
+  assert.deepEqual([result.plans, result.ready], [undefined, ['#2']]);
+  assert.deepEqual(result.skipped, [`#4: teammate failed it at ${w.heads[4].slice(0, 7)}, and no later review answers that, so get that answered first`]);
+  assert.match(result.next.join('\n'), /^merge #2 alone at /);
+});
+
+// The failure this prevents: a step that tells the reader to take a pull request off a train that does not list it. Red
+// before: with the marked one moved on, find saw nothing to ask at all.
+test('a train whose member was built on a marked pull request is no train to take that one off', t => {
+  const w = world(t), { f } = w;
+  const lower = f.commitOn('pr-8', w.heads[2], { 'low.txt': 'low\n' });
+  w.heads[2] = f.commitOn('pr-2', lower, { 'b.txt': 'built on it\n' });
+  w.board(60, [2]);
+  const moved = f.commitOn('pr-8', lower, { 'later.txt': 'x\n' });
+  const said = body => {
+    const edit = value => { value.pulls.push({ ...value.pulls[0], number: 8, title: 'Change 8', body, draft: true, head: { ...value.pulls[0].head, sha: moved, ref: 'pr-8' } }); value.comments[8] = []; };
+    return find(w, { ready: [4], open: [60], edit }).result;
+  };
+  const marked = said('A change.\n\nAlways ask: Who can sign in\n');
+  assert.doesNotMatch(JSON.stringify(marked), /take #8 out/);
+  assert.match(marked.next.join('\n'), /^merge #4 alone at /, 'the train asks, so work that asks nobody stays off it');
+  assert.match(said('A change.\n').next.join('\n'), /^stack #4 onto train #60 /m);
+});
+
 test('both kinds ready at once: find writes a manifest for each and says why they are apart', t => {
   const w = world(t);
   const { result, out, manifest } = find(w, { ready: [2, 3, 4, 5] });

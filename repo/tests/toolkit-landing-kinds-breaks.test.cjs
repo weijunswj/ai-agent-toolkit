@@ -146,9 +146,10 @@ test('a yes is taken for a new one: what must give no other turn, and what must'
   const { w, add, kinds } = open(t);
   const a = add(60, w.heads[5], ['auth/roles.ts'], { branch: 'toolkit-train/a' });
   const again = add(70, w.heads[5], ['auth/roles.ts'], { branch: 'toolkit-train/a-r2' });
+  add(65, w.heads[5], ['auth/roles.ts'], { branch: 'toolkit-train/a-r3' });
   const LINK = 'https://github.com/example/repo/pull/60#issuecomment-1';
   // What land says of train `of` for answers `oks`, each of `had` ([answers, minutes ago, on which train]) having given a turn.
-  const grant = (oks, had = [], { of = 60, replaced = null } = {}) => {
+  const grant = (oks, had = [], { of = 60, replaced = [] } = {}) => {
     const marks = answers => /\(yes ([0-9a-f ]+)\)/.exec(kinds().grant({ pr: 60, head: a.head }, answers).comment)[1].split(' ');
     const posted = had.map(([answers, minutes, on = 60]) => [on, { body: turnComment({ pr: on, until: Date.now() + (TURN_MINUTES - minutes) * MINUTE, yes: marks(answers) }), user: { login: VIEWER, type: 'User' }, author_association: 'OWNER', created_at: new Date(Date.now() - minutes * MINUTE).toISOString() }]);
     const said = kinds({ edit: value => { for (const [on, comment] of posted) value.comments[on].push(comment); } }).grant({ pr: of, head: of === 60 ? a.head : again.head }, oks, replaced);
@@ -163,9 +164,14 @@ test('a yes is taken for a new one: what must give no other turn, and what must'
     'the same words in other letters and spaces': [grant([' Yes,  land it '], [[['yes, land it'], 90]]), 'over'],
     'the same link in other words': [grant([`the owner's OK: <${LINK}>.`], [[[LINK], 90]]), 'over'],
     'two yeses had a turn each': [grant(['a', 'b'], [[['a'], 200], [['b'], 90]]), 'over'],
-    'the train rebuilt under another number': [grant([LINK], [[[LINK], 90]], { of: 70, replaced: 60 }), 'over'],
+    'the train rebuilt under another number': [grant([LINK], [[[LINK], 90]], { of: 70, replaced: [60] }), 'over'],
+    'rebuilt twice, its turn on the first': [grant([LINK], [[[LINK], 90]], { of: 70, replaced: [65, 60] }), 'over'],
+    'rebuilt twice, each of two yeses used on another': [grant([LINK, 'b'], [[[LINK], 200], [['b'], 90, 65]], { of: 70, replaced: [65, 60] }), 'over'],
+    'rebuilt twice, one of two yeses new': [grant([LINK, 'b'], [[[LINK], 90]], { of: 70, replaced: [65, 60] }), 'a turn of 60 minutes'],
+    'rebuilt twice, a turn on a train it was not rebuilt from': [grant([LINK], [[[LINK], 90]], { of: 70, replaced: [65] }), 'a turn of 60 minutes'],
     // Correct ones a wider rule could stop.
-    'the train rebuilt while its turn runs: what is left goes on there': [grant([LINK], [[[LINK], 20]], { of: 70, replaced: 60 }), 'a turn of 40 minutes'],
+    'the train rebuilt while its turn runs: what is left goes on there': [grant([LINK], [[[LINK], 20]], { of: 70, replaced: [60] }), 'a turn of 40 minutes'],
+    'rebuilt twice while its turn runs': [grant([LINK], [[[LINK], 20]], { of: 70, replaced: [65, 60] }), 'a turn of 40 minutes'],
     'the first yes': [grant(['yes, land it']), 'a turn of 60 minutes'],
     'a new yes after that turn': [grant(['yes, again'], [[['yes, land it'], 90]]), 'a turn of 60 minutes'],
     'a member with a yes of its own came aboard': [grant(['a', 'b'], [[['a'], 90]]), 'a turn of 60 minutes'],

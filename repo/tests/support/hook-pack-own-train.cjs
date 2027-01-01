@@ -14,7 +14,9 @@
 // `issue` member #21 is an issue, not a pull request: GraphQL finds no pull request of that number, the open
 // ones do not list it, and REST gives its comments, as it does any issue's. `verdict` is what #22's review says at its
 // head (PASS unless given), `later` a verdict a teammate who can write here gave #22 there after it, and `marked` a line in
-// #21's own description. With `onTop` the pull request is one commit on top of #21, reviewed whole, and no train.
+// #21's own description. With `onTop` the pull request is one commit on top of #21, reviewed whole, and no train; with
+// `redone` #21 was written anew since, its change and one more in one commit. With `olderPass` #22 has three commits: after
+// our PASS of its head a teammate failed the second and then passed the first.
 const VERSIONED = 'scripts/setup-fixture.json';
 const version = number => `{\n  "version": "${number}"\n}\n`;
 const KINDS = Object.freeze({
@@ -25,6 +27,10 @@ const KINDS = Object.freeze({
   failed: { risky: false, rows: ['NORMAL', 'NORMAL'], verdict: 'FAIL' },
   'failed-by-teammate': { risky: false, rows: ['NORMAL', 'NORMAL'], later: 'FAIL' },
   'near-marked': { risky: false, rows: ['NORMAL', 'NORMAL'], marked: 'Always ask - who can sign in' },
+  'please-marked': { risky: false, rows: ['NORMAL', 'NORMAL'], marked: 'Always please ask: who can sign in' },
+  'passed-before-failed': { risky: false, rows: ['NORMAL', 'NORMAL'], olderPass: true },
+  'on-top-redone': { risky: false, rows: [], onTop: true, redone: true },
+  'on-top-redone-marked': { risky: false, rows: [], onTop: true, redone: true, marked: 'Always ask: Who can sign in' },
   'on-top': { risky: false, rows: [], onTop: true },
   'on-top-marked': { risky: false, rows: [], onTop: true, marked: 'Always ask: Who can sign in' },
   'row-lowered': { risky: true, rows: ['NORMAL', 'NORMAL'] },
@@ -47,11 +53,12 @@ const LOGIN = 'fixture-owner';
 // Boards the members and gives GitHub's answers about the train. `git(args)` runs git in the fixture's
 // folder, `write(files)` writes files there and `branch` is the fixture's branch.
 function boardOwnTrain(kind, { repository, branch, git, write }) {
-  const { risky, rows, silent, byHand, alone, rest, issue, onTop, verdict = 'PASS', later = null, marked = '', after = {} } = KINDS[kind];
+  const { risky, rows, silent, byHand, alone, rest, issue, onTop, redone, olderPass, verdict = 'PASS', later = null, marked = '', after = {} } = KINDS[kind];
   const commit = (files, message) => { write(files); git(['add', '-A']); git(['commit', '--quiet', '-m', message]); };
   const heads = (alone ? [] : [21, 22]).map(number => {
     git(['checkout', '--quiet', '-b', `member-${number}`, 'refs/remotes/origin/main']);
     commit({ [number === 22 && risky ? 'scripts/setup-fixture.cjs' : `member-${number}.txt`]: `member ${number}\n` }, `member ${number}`);
+    if (olderPass && number === 22) for (const file of ['second.txt', 'third.txt']) commit({ [file]: 'x\n' }, file);
     const head = git(['rev-parse', 'HEAD']).trim();
     git(['checkout', '--quiet', branch]);
     if (!onTop) git(['merge', '--quiet', '--no-ff', '-m', byHand ? `Merge member-${number}` : `Merge train: board #${number} at ${head.slice(0, 12)}`, head]);
@@ -59,6 +66,12 @@ function boardOwnTrain(kind, { repository, branch, git, write }) {
   });
   if (onTop) git(['checkout', '--quiet', '-B', branch, heads[0]]);
   if (alone || onTop) commit({ 'notes.txt': 'a change\n' }, 'a change');
+  if (redone) {
+    git(['checkout', '--quiet', '-B', 'member-21', 'refs/remotes/origin/main']);
+    commit({ 'member-21.txt': 'member 21\n', 'later.txt': 'x\n' }, 'member 21 anew');
+    heads[0] = git(['rev-parse', 'HEAD']).trim();
+    git(['checkout', '--quiet', branch]);
+  }
   if (after.commit) commit(after.commit, 'by hand');
   if (after.merge) {
     git(['checkout', '--quiet', '-b', 'member-23', 'refs/remotes/origin/main']);
@@ -85,9 +98,10 @@ function boardOwnTrain(kind, { repository, branch, git, write }) {
     head: { sha: git(['rev-parse', 'HEAD']).trim() }, user: { login: LOGIN, type: 'User' } };
   const at = '2026-12-16T10:00:00Z';
   const said = (state, head, login, on) => ({ body: `Toolkit-G2: ${state} ${head} tier=NORMAL\nMediums: 0\nLows: 0`, author: { login, __typename: 'User' }, authorAssociation: login === LOGIN ? 'OWNER' : 'COLLABORATOR', createdAt: on, updatedAt: on });
+  const older = olderPass ? [['FAIL', 1, 17], ['PASS', 2, 18]].map(([state, back, day]) => said(state, git(['rev-parse', `member-22~${back}`]).trim(), 'teammate', `2026-12-${day}T10:00:00Z`)) : [];
   const member = index => ({ number: 21 + index, title: `Change ${21 + index}`, body: `A change.\n\n${index === 0 ? marked : ''}\n\nUAT: NOT_REQUIRED (fixture)\n`, headRefName: `member-${21 + index}`, baseRefName: 'main',
     headRepository: { nameWithOwner: repository }, author: { login: LOGIN, __typename: 'User' }, comments: { pageInfo: { hasPreviousPage: false },
-    nodes: [said(index === 1 ? verdict : 'PASS', heads[index], LOGIN, at), ...(index === 1 && later ? [said(later, heads[index], 'teammate', '2026-12-17T10:00:00Z')] : [])] } });
+    nodes: [said(index === 1 ? verdict : 'PASS', heads[index], LOGIN, at), ...(index === 1 && later ? [said(later, heads[index], 'teammate', '2026-12-17T10:00:00Z')] : []), ...(index === 1 ? older : [])] } });
   // The train itself, which nobody reviewed: an always-ask list is asked of it too.
   const itself = { number: 5, title: pull.title, body: pull.body, headRefName: branch, baseRefName: 'main', headRepository: { nameWithOwner: repository }, author: { login: LOGIN, __typename: 'User' }, comments: { pageInfo: { hasPreviousPage: false }, nodes: onTop ? [said('PASS', pull.head.sha, LOGIN, at)] : [] } };
   const open = [{ number: 5, headRefOid: pull.head.sha }, ...heads.map((headRefOid, index) => ({ number: 21 + index, headRefOid })).filter(({ number }) => !(issue && number === 21))];

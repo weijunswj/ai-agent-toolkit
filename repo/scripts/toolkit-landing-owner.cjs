@@ -17,12 +17,12 @@ const { AskList, OwnerAsk } = require('../../skills/github-program-reconciler/sc
 // check of the pull request (toolkit-standing-merge.cjs) answers on the same facts, so `auto` is never printed where
 // the hold will ask. With no always-ask list on the default branch, RISKY members keep the owner gate even with an OK
 // recorded; with one, a member asks by the list, and so needs its OK, whatever its tier. `members` are the manifest's
-// rows that land, `replaced` the number of the train this one was rebuilt from, `body` a function giving the train's own body, `main` the default branch's commit and `options` the
+// rows that land, `replaced` the numbers of the trains this one was rebuilt from, `body` a function giving the train's own body, `main` the default branch's commit and `options` the
 // command's.
 class LandingOwner {
   #cwd; #members; #replaced; #body; #main; #options; #answer; #scope; #standing = null; #ask = null;
 
-  constructor({ cwd, members, replaced = null, body, main, options }) {
+  constructor({ cwd, members, replaced = [], body, main, options }) {
     this.#cwd = cwd;
     this.#members = members;
     this.#replaced = replaced;
