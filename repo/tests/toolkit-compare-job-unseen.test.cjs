@@ -21,7 +21,8 @@ const BY_BOTH = "const [one, two] = [require('./one.json'), require('./two.json'
 const both = { [READER]: BY_BOTH, [ONE]: '[]', [TWO]: '[]', [TABLE]: quick({ spelled: [READER, SECOND] }), [SECOND]: '' };
 const answers = (...names) => `${HEAD}${names.map(name => `- ${name}: ${WHY}\n`).join('')}`; const ALL = answers(SECOND, 'check', TABLE, READER, `${LIST}, 1 taken out`); const ANSWERS = { 5: ALL, 6: ALL };
 // Makes a commit upon main's with these files, or upon where HEAD stands.
-const commit = (git, root, files, from = '') => { if (from) git('checkout', '-q', '-f', '--detach', from); for (const [file, text] of Object.entries(files)) fs.writeFileSync(path.join(root, file), text); git('add', '-A'); git('commit', '-qm', 'made'); return git('rev-parse', 'HEAD'); };
+let made = 0; // in each one's words, or two alike in one second are one commit
+const commit = (git, root, files, from = '') => { if (from) git('checkout', '-q', '-f', '--detach', from); for (const [file, text] of Object.entries(files)) fs.writeFileSync(path.join(root, file), text); git('add', '-A'); git('commit', '-qm', `made ${made += 1}`); return git('rev-parse', 'HEAD'); };
 const train = (...members) => ({ base: 'main-now', pulls: ANSWERS, prepare(git, root) {
   const main = git('rev-parse', 'HEAD^1'); git('branch', 'main-now', main); const heads = members.map((files, at) => [at + 5, commit(git, root, files, main)]);
   git('checkout', '-q', '-f', '--detach', main); for (const [pr, head] of heads) board(git, pr, head); return listed(...heads);

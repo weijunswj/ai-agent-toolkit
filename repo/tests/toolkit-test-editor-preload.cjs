@@ -113,8 +113,8 @@ function noteMoved(from, to) {
   let brought = []; try { brought = fs.readdirSync(path.join(pathOf(from), inside)); } catch { /* it brings no report, or the copy itself fails */ }
   for (const name of brought) noteReport(path.join(reports, name));
 }
-// A file that is opened is written only with a flag that says so.
-const isWriting = (flags = 'r') => (typeof flags === 'number' ? (flags & (fs.constants.O_WRONLY | fs.constants.O_RDWR)) !== 0 : /[wa+]/.test(String(flags)));
+// A file that is opened is made or written only with a flag that says so.
+const isWriting = (flags = 'r') => (typeof flags === 'number' ? (flags & (fs.constants.O_WRONLY | fs.constants.O_RDWR | fs.constants.O_CREAT)) !== 0 : /[wa+]/.test(String(flags)));
 for (const [owner, name] of [[fs, 'openSync'], [fs, 'open'], [fs.promises, 'open']]) {
   const original = owner[name];
   owner[name] = function guardedOpen(target, flags, ...rest) {
@@ -129,7 +129,7 @@ for (const [owner, name] of [...['writeFileSync', 'appendFileSync', 'rmSync', 'u
     return original.call(this, target, ...rest);
   };
 }
-for (const [owner, name] of [...['renameSync', 'copyFileSync', 'cpSync', 'rename', 'copyFile', 'cp'].map(name => [fs, name]), ...['rename', 'copyFile', 'cp'].map(name => [fs.promises, name])]) {
+for (const [owner, name] of [fs, fs.promises].flatMap(owner => ['rename', 'copyFile', 'cp', 'link', 'symlink'].flatMap(name => [name, `${name}Sync`]).filter(name => owner[name]).map(name => [owner, name]))) {
   const original = owner[name];
   owner[name] = function guardedMove(from, to, ...rest) {
     refuseProtected(to); noteMoved(from, to);

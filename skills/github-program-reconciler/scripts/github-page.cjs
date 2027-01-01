@@ -528,6 +528,8 @@ const INSTRUCTION = /<\?|<!\[CDATA\[|<![A-Za-z]/y;
 const LINK_END = /^\]\((?:[^()\s<>]*|<[^<>\n]*>)(?:[ \t\n]+(?:"[^"\n]*"|'[^'\n]*'))?[ \t\n]*\)/;
 // A link or a picture from its `](` on, with a title: up to where the title starts, and the title.
 const LINK_TITLE = /(\]\(\s*(?:<[^<>\n]*>|(?:[^\s()]|\([^\s()]*\))+)\s+)("(?:\\[^]|[^"\\])*"|'(?:\\[^]|[^'\\])*'|\((?:\\[^]|[^()\\])*\))\s*\)/g;
+// A picture's words, which stand in for it where it cannot be shown: up to where they start, and the words.
+const PICTURE_WORDS = /(!\[)((?:\\[^]|[^[\]\\])+)\][([]/g;
 const PUNCTUATION = /[!-/:-@[-`{-~]/;
 
 // One paragraph, heading or table cell read as GitHub reads its inline marks, first come first served: an escaped
@@ -551,8 +553,8 @@ function inline(rows, stream, doubt) {
     }
   };
   const show = (from, to) => each(from, to, (index, words) => stream.text(index, words));
-  // No line that starts within a title is drawn.
-  if (rows.length > 1) for (const { index, 1: { length }, 2: title } of text.matchAll(LINK_TITLE)) for (let row = rowAt(index + length - 1) + 1; starts[row] < index + length + title.length; row += 1) stream.lines[rows[row][0]].title = true;
+  // No line that starts within a title or a picture's words is drawn.
+  if (rows.length > 1) for (const { index, 1: { length }, 2: title } of [LINK_TITLE, PICTURE_WORDS].flatMap(words => [...text.matchAll(words)])) for (let row = rowAt(index + length - 1) + 1; starts[row] < index + length + title.length; row += 1) stream.lines[rows[row][0]].title = true;
   // Each run of backticks by its length, so a run with no partner is found at once.
   const runs = new Map();
   for (const { 0: { length }, index } of text.matchAll(/`+/g)) if (runs.has(length)) runs.get(length).push(index); else runs.set(length, [index]);
@@ -625,7 +627,7 @@ function inline(rows, stream, doubt) {
 //   parts     `shown` split where a raw tag stands and between a table's cells;
 //   hidden    the line holds words and an HTML comment or an unused footnote hides them all;
 //   covered   a comment hides some of it; `comments` a comment starts on it; `comment` it is part of an HTML block that opens
-//             with a comment; `tagged` some of it is a raw tag, its values included; `title` it starts within a link's title; `opens` a comment starts it, in an HTML block and in no other comment; `level` a heading's level;
+//             with a comment; `tagged` some of it is a raw tag, its values included; `title` it starts within a link's title or a picture's words; `opens` a comment starts it, in an HTML block and in no other comment; `level` a heading's level;
 //   depth     how many quotes, lists, items and footnotes hold it (a top list's item is at 2); `odd` a raw tag
 //             that changes how words read (ODD) holds its first words; `top` neither; `quote` it is in a quote, Markdown's or a raw one; `lazy` it goes on the
 //             quote or item above it with no mark of its own; `starts` it is its block's first line with words;

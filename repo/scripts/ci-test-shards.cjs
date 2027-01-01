@@ -270,7 +270,8 @@ const ISSUE_CLOSURE_JOB = [
 ].join('\n');
 
 // Compares the pull request's checks with main's (toolkit-compare-job.cjs). It needs the packages (acorn) and the history: main's files
-// are the first parent's of the merge that GitHub checks, and a merge train is known by its commits.
+// are the first parent's of the merge that GitHub checks, and a merge train is known by its commits. It reads the description of each
+// member of a train, as the gate job does for the hook pack.
 const COMPARE_JOB = [
   '  compare-checks:',
   '    runs-on: ubuntu-latest',
@@ -278,6 +279,7 @@ const COMPARE_JOB = [
   '    timeout-minutes: 130',
   '    permissions:',
   '      contents: read',
+  '      pull-requests: read',
   '    steps:',
   ...CHECKOUT_STEP,
   '',
@@ -289,6 +291,7 @@ const COMPARE_JOB = [
   '        env:',
   '          DIFF_BASE: HEAD^1',
   '          PR_BODY: ${{ github.event.pull_request.body }}',
+  '          GH_TOKEN: ${{ github.token }}',
   '        run: node repo/scripts/toolkit-compare-job.cjs',
 ].join('\n');
 
@@ -302,6 +305,7 @@ const GATE_HEADER = [
   '    permissions:',
   '      actions: read',
   '      contents: read',
+  '      pull-requests: read',
   '    steps:',
 ];
 const GATE_STEP_NAMES = Object.freeze(['Checkout', 'Set up Node', 'Install dependencies', 'Find the test legs', GATE_STEP]);
@@ -338,6 +342,7 @@ function gateJobText(commands) {
     "          DIFF_BASE: ${{ github.event_name == 'pull_request' && 'HEAD^1' || github.event.before }}",
     '          TEST_LEGS: ${{ steps.legs.outputs.legs }}',
     '          PR_BODY: ${{ github.event.pull_request.body }}',
+    '          GH_TOKEN: ${{ github.token }}',
     '        run: |',
     ...commands.map((command) => `          ${command}`),
   ].join('\n');

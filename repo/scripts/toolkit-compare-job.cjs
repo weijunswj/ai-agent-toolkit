@@ -61,10 +61,10 @@ class CompareJob {
   }
 
   // What a train says of a difference: which member left it unanswered in its own description. Each one that changed the file is asked, or a table
-  // where the name is that of a check. A count of cases is the train's own, so it is not compared.
+  // where the name is that of a check. How many cases a line says were taken out is not compared, as the train has more of them.
   #byMembers(body, base) {
     const open = 'not asked of a merge train'; let members; try { members = this.#changes.members(body, base); } catch (error) { return () => ({ reason: `${open}, and whether its members answered could not be seen: ${error.message}` }); }
-    const asked = members.map(one => ({ ...one, answers: one.bodies.map(own => answerOf(own, text => text.replace(/, \d+ taken out(?=:|$)/, ''))) })); const has = (one, name, why) => one.answers.some(answer => !answer(name, why).fault);
+    const asked = members.map(one => ({ ...one, answers: one.bodies.map(own => answerOf(own, text => text.replace(/, \d+ taken out(?=:|$)/, ', some taken out'))) })); const has = (one, name, why) => one.answers.some(answer => !answer(name, why).fault);
     return (name, why) => {
       const by = is => asked.filter(({ changed }) => changed.some(is)); const own = [by(file => file === name.split(' ')[0]), by(file => file.startsWith(`${TABLES}/`)), asked].find(list => list.length); const left = own.filter(one => !has(one, name, why));
       return { reason: left.length ? `${open}, but NOT ANSWERED by ${left.map(({ pr, unread }) => `#${pr}${unread ? ` (${unread})` : ''}`).join(', ')}, which changed it or what asks it` : `${open}, whose members answered for it in their own descriptions` };
