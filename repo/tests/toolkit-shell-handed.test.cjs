@@ -92,6 +92,9 @@ const BREAKS = {
   'the words behind a program that prints': ["find . -exec echo a \\; -exec tool 'X' \\;", "flock f echo a; flock f sh -c 'X'", "(flock f grep a b; tool 'X'", "ssh h echo a ';' 'X'"],
   'the words of a program that takes only text': ["echo a; tool 'X'", "cat f | tool 'X'; ls", "(cat f; echo 'X') | tail -n 1 | sh", "echo 'X' | grep . | sh"],
   'a title for a window, and a file to open': ["start \"a b\" tool 'X'", "start \"\" notepad a; tool 'X'", "(start /b \"a b\" /wait sh -c 'X'", "start \"\" \"C:/a b/x.exe\" 'X'", "start tool 'X'", "start \"a b\" \"c d\" echo 'X'", "notepad \"$(X)\"", "echo 'X' > f; notepad f; sh f"],
+  'a plain text that the echo in front gives a shell': ["echo 'X' | bash; echo 'git status' | bash", "echo 'X' > f; echo 'sh f' | bash", "echo 'X' > f; echo '. ./f' | sh", "echo 'X' > f; echo './f' | sh", "export v='X'; echo '$v' | bash", "export v='X'; echo 'eval \"$v\"' | bash", "echo 'X' > f; echo 'git status' | bash < f", "echo 'git status' | bash <<< 'X'", "echo 'git status' | bash <<'A'\nX\nA", "echo 'X' > f; echo 'git status' | bash; sh f",
+    "echo 'X' | sh -c 'echo ls | sh; sh'", "echo 'git status; X' | bash", "echo 'git status && X' | bash", "echo 'X' > f; (cat f; echo 'git status') | bash", "echo 'X' > f; echo 'git status' | cat - f | bash", "echo 'X' > f; echo 'case a in a) sh f;; esac' | bash", "echo 'X' > f; echo 'for i in 1; do sh f; done' | bash", "echo 'X' > f; echo 'ls > >(sh f)' | bash", "echo 'X' > f; echo 'start sh f' | bash", "echo 'X' > f; echo 'cat f | sh' | bash",
+    "echo 'X' > f; cat f \\; echo 'git status' | bash", "echo 'X' > f; cat f '; echo ' 'git status' | bash", "echo 'X' | tee f; echo 'git status' | { ls; sh f; }", "git config alias.x '!X'; echo 'git x' | bash", "gh alias set x '!X'; echo 'gh x' | bash", "echo 'X' > f; echo 'git status\nsh f' | bash", "echo 'X' > f; echo 'BASH_ENV=f bash -c ls' | bash", "echo 'X' > f; echo 'git status' | BASH_ENV=f bash", "echo 'X' | bash -c 'echo ls | bash; bash'", "echo 'X' > f; echo 'git status' | sh f", "echo 'X' > f; echo 'echo a; sh' 'f' | sh", "x='X'; echo 'git status' | bash; $x"],
   'a value that is only kept': ["for c in 'X'; do $c; done", "set -- 'X'; $1; ls", "case 'X' in *) ls;; esac; for c in 'X'; do eval \"$c\"; done", "for c in ls 'X'; do sh -c \"$c\"; done"],
   'a word that works out no place in a list': ["test -v 'a[$(X)]'", "export b=1 'a[$(X)]=1'; ls", "[ -v 'a[$(X)]' ] && (ls", "declare -a 'a[`X`]=1'"],
   'a message or pattern of git': ["git log --grep a --exec 'X'", "git commit -m a; git rebase --exec 'X'", "(git log -Sa; git -C b submodule foreach 'X'", "git commit -m a -c core.editor='X'"],
@@ -119,6 +122,14 @@ test('break list, PowerShell: what must be stopped there is stopped, and what do
   assert.deepEqual(asked(["Write-Output 'X'", "'X' > a.md", "Set-Content a.md 'X'", "$c = 'X'; $c", "Select-String 'X' a.md", 'Get-Content f | % { $_ }'], 'p'), []);
 });
 test('break list: harmless lines near those places run', t => assert.deepEqual(wrong(SHARED, ['ls | parallel gzip', "notepad 'X'", 'start notepad a.md','crontab -l', "find . -name '*.md' -exec grep 'X' {} \\;", "find . -exec echo 'X' \\;", "ssh h grep 'X' f", "ssh h cat f '&&' ls", "echo 'NUMBER REST'", "printf 'OCTAL REST' > a.md", 'a=FIRST; echo "$a REST" > a.md', "git commit -m 'X' && git log --oneline | head -3", "gh pr comment 5 --body 'X' | tail -1", "grep -rn 'X' . | head", "cat > a.md <<'A'\nX\nA", "echo 'X' | tee a.md", "printf '%s\\n' 'X' > a.md", 'ls | while read -r f; do echo "$f"; done'], 'p'), []));
+// A shell given one plain text by the echo in front sees nothing else of the call, so the call's other texts stay text. Anything else it may read
+// holds them: the order of commands is not followed (a named limit).
+test('a text that is only searched, counted, printed or saved runs beside a shell that is given a plain text', t => {
+  const uses = ["echo 'X' | grep x", "echo 'X' | wc -l", "echo 'X' > a.md", "echo 'X' >> a.md", "echo 'X' | tee a.md", "printf '%s\\n' 'X' | sort", "grep -c 'X' a.md", "rg 'X' .", "git log --grep 'X'", "git commit -m 'X'", "echo 'X' | head -1"];
+  const shells = ["echo 'git status' | bash", 'echo "git status" | sh', "echo 'cd x; git log | head -3' | bash -s", "echo 'ls' | sudo bash", "echo 'echo hi' | sh -x"];
+  assert.deepEqual(wrong(SHARED, uses.flatMap(use => shells.flatMap(shell => [`${use}; ${shell}`, `${shell}; ${use}`])), 'p'), []);
+  assert.deepEqual(wrong(SHARED, ["echo 'X' > a.md; ls | sh", "echo 'X' > a.md; echo 'npm test' | bash", "grep 'X' a.md; cat b.sh | bash", "grep 'X' a.md; xargs rm < f"], 'r'), []);
+});
 
 // Two starts of a session that are refused whatever they say: with an emptied environment, and Toolkit's own start script.
 test('a session start of either kind is refused wherever a shell is given it, and runs as text', t => {

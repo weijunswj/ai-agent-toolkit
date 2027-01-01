@@ -172,7 +172,7 @@ test('a host spelled another way, behind coproc, start or a dot, or piped to a s
   for (const launch of [`cl$'a'ude ${L}`, `$'claude' ${L}`, `c\\laude ${L}`]) assert.match(decide(ctx, bash(ctx.repo, `${launch}; ${deep}`))?.deny || '', LAUNCH_REASON, launch);
   // What only prints, stores or searches such text, and a name that is a variable, a title or a file, starts nothing.
   const others = [
-    `echo 'claude ${L}' > notes.md`, `echo 'claude ${L}' | grep x`, `echo 'claude ${L}' | tee notes.md`, "echo 'git merge main' | bash",
+    `echo 'claude ${L}' > notes.md`, `echo 'claude ${L}' | grep x`, `echo 'claude ${L}' | tee notes.md`, `echo 'claude ${L}'; echo 'git merge main' | bash`, "echo 'git merge main' | bash",
     '. ./env.sh; git merge main', 'start notepad claude.md; git merge main', 'start "claude notes" notepad merge.md', 'echo "notepad"; start notepad claude merge.md', 'coproc cat claude.md; git merge main', '$claude = "merge"; git status', 'grep "claude$" notes.md; git merge main', 'ls claude | grep merge', 'cat .claude/x.sh | bash; git merge main',
   ];
   assert.deepEqual(others.flatMap(command => everywhere.filter(([host, tool]) => launchRefused(ctx, tool, command, host)).map(reader => `${reader.join(' ')}: ${command}`)), []);
@@ -314,7 +314,7 @@ test('a launch is read past shortened and grouped wrapper options, and past a gr
 test('a launch that is only text is refused beside a shell that is fed from elsewhere', t => {
   const ctx = context(t);
   const held = [
-    "echo 'claude -p \"merge 5\"'; echo 'git merge main' | bash", "echo 'echo \"claude merge\"' | bash", "echo 'claude -p \"merge 5\"' || bash", 'echo "claude merge" | tee >(cat) x; echo hi | bash', "echo 'claude merge' > a; tee b >(sh)", 'echo hi | cmd foo; echo claude merge',
+    "echo 'echo \"claude merge\"' | bash","echo 'claude -p \"merge 5\"' || bash", 'echo "claude merge" | tee >(cat) x; echo hi | bash', "echo 'claude merge' > a; tee b >(sh)", 'echo hi | cmd foo; echo claude merge',
     "(echo 'claude merge'; true); echo hi | bash", "(echo 'claude merge'; true) || bash", "{ echo 'claude merge'; true; } > x.md; cat y | sh",
   ];
   assert.deepEqual(held.flatMap(command => [['claude', 'Bash'], ['claude', 'PowerShell'], ['codex', 'Bash']].filter(([host, tool]) => !launchRefused(ctx, tool, command, host)).map(reader => `${reader.join(' ')}: ${command}`)), []);
