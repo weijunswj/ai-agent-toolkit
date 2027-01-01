@@ -18,7 +18,7 @@ const { GitHubFacts, LiveFacts } = require('../scripts/toolkit-merge-train-finde
 const { LoneLanding, boundedGh } = require('../scripts/toolkit-lone-landing.cjs');
 const { bumpLanding } = require('../scripts/bump-version.cjs');
 const { fixture } = require('./support/merge-train-fixture.cjs');
-const { facts, ghPreload, green, pagedGh, running, sha, VERSION_FILE } = require('./support/landing-facts.cjs');
+const { besides, facts, ghPreload, green, pagedGh, running, sha, VERSION_FILE } = require('./support/landing-facts.cjs');
 
 const BUMP = path.join(__dirname, '..', 'scripts', 'bump-version.cjs');
 const SLUG = 'example/repo';
@@ -27,6 +27,9 @@ const FIND = /Run node "[^"]+\/repo\/scripts\/toolkit-merge-train\.cjs" find --o
 // While main's checks run or a train is open, the step names only #2: a plain find also boards a ready one held back on purpose.
 const FIND_TWO = /Run node "[^"]+\/repo\/scripts\/toolkit-merge-train\.cjs" find --pr 2 --out <file>, alone, and follow its next step\. It boards only the pull requests it names, so for each other ready one that lands now add its number \(--pr 2,<n>\)\./;
 const lone = (f, live, options = {}) => new LoneLanding({ cwd: f.repo, ...f.opts, facts: repository => new LiveFacts(live, repository), ...options });
+
+// The facts of one state. Where a teammate failed one, each is a real commit on main, so git can say that none holds another's work.
+const stated = (f, { heads = {}, ...state }) => facts(f, { ...state, ...(state.failed ? { main_head: f.main, heads: { ...besides(f.repo, f.main, state.ready), ...heads } } : { heads }) });
 
 // The fixture's repository has no bump command and no version of its own, so each row also covers a
 // repository that only the merge step can hold.
@@ -39,12 +42,14 @@ const ROUTES = [
   { what: 'one ready', state: { ready: [2] }, refused: null },
   { what: 'one ready beside one still in review', state: { ready: [2], waiting: [4] }, refused: null },
   { what: 'one ready beside a lone landing past its checks', state: { ready: [2], lone: [[3, green]] }, refused: null },
+  { what: 'one ready beside one that a teammate failed', state: { ready: [2, 4], failed: [4] }, refused: null },
+  { what: 'the same, and a third one ready', state: { ready: [2, 4, 6], failed: [4] }, refused: /^#6 is ready too, so #2 lands with a merge train, not alone \(TRAIN_NEW\)\. / },
 ];
 
 test('the merge step refuses a pull request that would train, naming the train command, and lets one that lands alone through', t => {
   const f = fixture(t);
   for (const { what, state, refused, wait } of ROUTES) {
-    const answer = lone(f, facts(f, state)).merge(SLUG, 2);
+    const answer = lone(f, stated(f, state)).merge(SLUG, 2);
     if (!refused) { assert.equal(answer, null, what); continue; }
     assert.match(answer, refused, what);
     if (!wait) assert.match(answer, state.ready.length > 1 ? FIND : FIND_TWO, what);
@@ -93,7 +98,7 @@ function mergeThroughGh(f, live, number, answer, options = {}) {
     const stdout = gh(args);
     return stdout === null ? { status: 1, stdout: '', stderr: 'gh: Not Found (HTTP 404)' } : { status: 0, stdout, stderr: '' };
   };
-  const step = new LoneLanding({ cwd: f.repo, registryOptions: f.opts.registryOptions, facts: repository => new GitHubFacts(repository, { spawn: run }) });
+  const step = new LoneLanding({ cwd: f.repo, registryOptions: f.opts.registryOptions, facts: repository => new GitHubFacts(repository, { spawn: run }), lane: () => null });
   return options.bump ? step.bump('main') : step.merge(SLUG, number);
 }
 const DOWN = { status: 1, stderr: 'gh: Server Error (HTTP 502)' };
@@ -134,6 +139,36 @@ test('a read that fails or comes late never reads as not ready: the login, a tas
   // The bump step answers alike.
   const heads = { 2: bumpLane(f) };
   assert.match(mergeThroughGh(f, facts(f, { heads, ready: [2, 4] }), 2, endpoint => (endpoint === 'user' ? DOWN : null), { bump: true }).refuse, /^whether #2 may land alone could not be read .*HTTP 502.*Retry it;/);
+});
+
+// Through the finder's own gh reader, at both steps. The failure it prevents: a landing let through because GitHub did not say whether another one's
+// failed review counts, or refused with no way on.
+test('beside one whose failed review nobody could tell of, both steps refuse and say what was not read and how to go on', t => {
+  const f = fixture(t), heads = { ...besides(f.repo, f.main, [4]), 2: bumpLane(f) }, four = heads[4], older = sha(7), newer = sha(8);
+  const said = (state, on, who, at = four, association = 'NONE') => ({ body: `Toolkit-G2: ${state} ${at} tier=NORMAL\nLows: 0\nMediums: 0`, user: { login: who, type: 'User' }, author_association: association, created_at: `2026-12-0${on}T00:00:00Z` });
+  const outsider = said('FAIL', 1, 'teammate'), passed = said('PASS', 2, 'example-builder', four, 'OWNER'), order = [said('FAIL', 1, 'teammate', older, 'COLLABORATOR'), said('PASS', 2, 'example-builder', newer, 'OWNER')];
+  const may = permission => ({ status: 0, stdout: JSON.stringify({ permission, user: { login: 'teammate', type: 'User' } }), stderr: '' });
+  const REFUSED = { status: 1, stderr: 'gh: Must have push access to view collaborator permission. (HTTP 403)' };
+  const steps = (comments, answer) => [{}, { bump: true }].map(options => {
+    const given = mergeThroughGh(f, amend(facts(f, { heads, ready: [2, 4], main_head: f.main }), value => { value.comments[4].push(...comments); }), 2, endpoint => (/^(?:collaborators|compare)\//.test(endpoint) ? answer : null), options);
+    return options.bump ? given?.refuse ?? null : given;
+  });
+  const ANSWERS = /A PASS of [0-9a-f]{7} by example-builder, written after the failed review, answers it as well\)/;
+  for (const [what, comments, answer, reason] of [['a server error', [outsider], DOWN, /Whether the author of .* could not be read \(GitHub answered 502\)/], ['refused', [outsider], REFUSED, /could not be read \(GitHub answered 403\)/], ['the order of two commits', order, DOWN, /could not be read \(which of [0-9a-f]{7} and [0-9a-f]{7} is older\)/]]) {
+    for (const text of steps(comments, answer)) {
+      assert.equal(text?.match(/Run it again|Retry it/g).length, comments === order ? 1 : 2, `${what}: ${text}`);
+      assert.match(text || 'it went through', /^whether #2 may land alone could not be read \(whether #4 is ready too is not known: /, what);
+      for (const part of [reason, ANSWERS, /Retry it/]) assert.match(text, part, what);
+    }
+  }
+  // Where time ran out, for either read, both say that and blame neither GitHub nor the sign-in.
+  for (const comments of [[outsider], order]) for (const text of steps(comments, LATE)) {
+    assert.match(text || 'it went through', /could not be read \(Toolkit ran out of its own time for reading GitHub\).* Retry it/);
+    assert.doesNotMatch(text, /gh auth status|502/);
+  }
+  // Told, each has its answer; our own later PASS answers it while GitHub still says nothing.
+  assert.deepEqual(steps([outsider], may('write')), [null, null], 'it counts, so that one is not ready');
+  for (const [what, comments, answer] of [['an outsider', [outsider], may('read')], ['our later PASS', [outsider, passed], DOWN]]) for (const text of steps(comments, answer)) assert.match(text || 'it went through', /^#4 is ready too/, what);
 });
 
 test('an answer GitHub gives the same way every time never blocks a lone landing: a list cut short, a missing page, a login it will not name', t => {
@@ -248,7 +283,7 @@ test('the bump step refuses unless the branch\'s pull request lands alone', t =>
   const f = fixture(t);
   const heads = { 2: bumpLane(f) };
   for (const { what, state, refused } of ROUTES) {
-    const answer = lone(f, facts(f, { heads, ...state })).bump('main');
+    const answer = lone(f, stated(f, { heads, ...state })).bump('main');
     if (!refused) { assert.equal(answer, null, what); continue; }
     assert.match(answer.refuse, refused, what);
     assert.match(answer.refuse, / The train makes the one version bump\.$/, what);

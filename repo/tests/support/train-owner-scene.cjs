@@ -34,6 +34,8 @@ const KINDS = {
   workflow: { paths: { 1: 'b.txt', 2: '.github/workflows/ci.yml' }, tiers: { 1: 'NORMAL', 2: 'RISKY' } },
   // On a default branch whose programme file already holds this always-ask list.
   asking: { paths: { 1: 'b.js', 2: 'setup-tool.txt' }, tiers: { 1: 'NORMAL', 2: 'RISKY' }, asks: [{ words: 'Who can sign in', paths: ['auth/**'] }] },
+  // The same with NORMAL members, #1 built on a commit (`lower`) of another pull request, which no scene lists as open.
+  stacked: { paths: { 1: 'b.js', 2: 'c.js' }, tiers: { 1: 'NORMAL', 2: 'NORMAL' }, asks: [{ words: 'Who can sign in', paths: ['auth/**'] }], stacked: true },
   // The same, its bump's files on no list.
   unlisted: { paths: { 1: 'b.txt', 2: 'c.txt' }, tiers: { 1: 'NORMAL', 2: 'NORMAL' }, asks: [{ words: 'Who can sign in', paths: ['auth/**'] }], tierList: null },
   carried: { paths: { 1: 'b.txt', 2: 'c.txt' }, tiers: { 1: 'RISKY', 2: 'NORMAL', 3: 'NORMAL' }, carried: true },
@@ -73,7 +75,7 @@ function merge(f, from, other, files = {}, message = 'Merge by hand') {
 }
 
 // A train of #1 and #2, open as #50, built by the train tool.
-function make({ paths, tiers, asks = undefined, carried = false, tierList = BUMPED_LIGHT }) {
+function make({ paths, tiers, asks = undefined, carried = false, stacked = false, tierList = BUMPED_LIGHT }) {
   const f = fixture({ after: clean => cleanups.push(clean) });
   f.governed({ auto_merge: 'after-gates' });
   // A RISKY file on the default branch from the start, with a version number a bump may move.
@@ -81,8 +83,8 @@ function make({ paths, tiers, asks = undefined, carried = false, tierList = BUMP
   f.git('merge', '--quiet', '--ff-only', start);
   f.git('update-ref', 'refs/remotes/origin/main', start);
   f.git('symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/main');
-  const heads = {};
-  for (const [pr, file] of Object.entries(paths)) heads[pr] = commit(f, start, { [file]: `change ${pr}\n`, [`repo/docs/changelog.d/pr-${pr}.md`]: '### Fixed\n\n- A change.\n' });
+  const heads = {}, lower = stacked ? commit(f, start, { 'low.js': 'low\n' }) : null;
+  for (const [pr, file] of Object.entries(paths)) heads[pr] = commit(f, pr === '1' && lower ? lower : start, { [file]: `change ${pr}\n`, [`repo/docs/changelog.d/pr-${pr}.md`]: '### Fixed\n\n- A change.\n' });
   if (carried) {
     // #3 builds on #1's branch, so #1 boards inside #3's head with no boarding commit of its own.
     heads[3] = commit(f, heads[1], { 'd.txt': 'change 3\n' });
@@ -92,7 +94,7 @@ function make({ paths, tiers, asks = undefined, carried = false, tierList = BUMP
   const made = built(f, boards.map(member), carried ? { carried: [{ ...member(1), by: 3 }] } : {});
   assert.equal(made.result.ok, true, JSON.stringify(made.result.problems));
   // `base` is the scratch repository's own default branch, which nothing here moves again.
-  const s = { f, heads, base: start, out: made.out, built: made.result.head, written: train.body(train.checkManifest(read(made.out))) };
+  const s = { f, heads, lower, base: start, out: made.out, built: made.result.head, written: train.body(train.checkManifest(read(made.out))) };
   s.verdict = (pr, tier, at = heads[pr]) => ({ body: `Toolkit-G2: PASS ${at} tier=${tier}\nRoute: x\nMediums: 0\nLows: 0`, author: { login: s.reviewer, __typename: 'User' }, authorAssociation: 'OWNER', createdAt: '2026-12-16T00:00:00Z', updatedAt: '2026-12-16T00:00:00Z' });
   // GitHub as the hold reads it: the train pull request (its body as `s.body` says now), the signed-in
   // account, the open pull requests and each member's comments, through GraphQL, and through REST too with

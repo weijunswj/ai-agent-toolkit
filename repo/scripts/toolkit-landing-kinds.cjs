@@ -146,12 +146,12 @@ class LandingKinds {
 
   // The turn an owner's yes gives open train `train` ({ pr, head }) once the default branch moved, as { comment, yes }: the
   // comment to post on it. `oks` are the recorded OKs of the members that ask. Each answer of the owner gives one turn,
-  // whichever members it stands on: where every one had its turn, here or on `replaced`, the train this one was rebuilt
-  // from, there is no other, and { until } says when the last ends or ended. One still running there goes on here.
-  grant(train, oks, replaced = null) {
+  // whichever members it stands on: where every one had its turn, here or on one of `replaced`, the trains this one
+  // was rebuilt from, there is no other, and { until } says when the last ends or ended. One still running there goes on here.
+  grant(train, oks, replaced = []) {
     const yes = [...new Set(oks.map(answerMark))].sort();
-    const [here, there] = [train.pr, replaced].map(pr => (pr ? landingTurns(this.#facts.comments(pr), this.#account, pr) : new Map()));
-    const turns = yes.map(mark => here.get(mark) ?? there.get(mark));
+    const [here, ...there] = [train.pr, ...replaced].map(pr => landingTurns(this.#facts.comments(pr), this.#account, pr));
+    const turns = yes.map(mark => [here, ...there].find(given => given.has(mark))?.get(mark));
     const now = Date.now();
     if (!turns.every(Boolean)) return { comment: turnComment({ pr: train.pr, until: now + TURN_MINUTES * 60000, yes }) };
     const until = Math.max(...turns.map(turn => turn.until));
