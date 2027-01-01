@@ -592,12 +592,12 @@ function wordsOf(text) {
 }
 
 // The words of a merge behind its word `merge`, which ends at `start` in `text`, up to the end of its command or a comment, without its redirections: a quote keeps
-// what stands in it together, a ; or a line break too, and so does one glued to an option (--subject="a; b"). One that never closes stays in its
-// word, which then names nothing. `spreads` says the shell may make several words of one of them, which then hold options nobody sees here.
-const rawWords = text => text.match(/(?:"(?:[^"\\]|\\[^])*"|'[^']*'|\\(?:[^]|$)|["'][^]*$|[^\s"'\\])+/g) || []; const QUOTED = /"((?:[^"\\]|\\[^])*)"|'([^']*)'/g;
+// what stands in it together, a ; or a line break too, and so does one glued to an option (--subject="a; b"). One that never closes ends
+// the script the merge stands in (sh -c "..."): a value keeps that quote and then names nothing, an option does not. `spreads` says the shell may make several words of one of them, which then hold options nobody sees here.
+const rawWords = text => text.match(/(?:"(?:[^"\\]|\\[^])*"|'[^']*'|\\(?:[^]|$)|["'][^]*$|[^\s"'\\])+/g) || []; const UNCLOSED = /^(?=((?:"(?:[^"\\]|\\[^])*"|'[^']*'|\\[^]|[^"'\\])*))\1(["'])[^]*$/; const QUOTED = /"((?:[^"\\]|\\[^])*)"|'([^']*)'/g;
 const quotedWords = text => rawWords(text).map(word => word.replace(QUOTED, (_, double, single) => double ?? single));
 function mergeArguments(text, start) {
-  const end = /(?:"(?:[^"\\]|\\[^])*"|'[^']*'|\\[^]|[<>][&|]|&>|["'][^\n;&|]*|[^\n;&|"'\\])*/y; end.lastIndex = start; const raw = rawWords(end.exec(text)[0]);
+  const end = /(?:"(?:[^"\\]|\\[^])*"|'[^']*'|\\[^]|[<>][&|]|&>|["'][^\n;&|]*|[^\n;&|"'\\])*/y; end.lastIndex = start; const raw = rawWords(end.exec(text)[0]).map(word => word.replace(UNCLOSED, (_, before, mark) => (/^--?[A-Za-z][\w-]*$/.test(before) ? before : before + mark)));
   const note = raw.findIndex((word, at) => at > 0 && word.startsWith('#')); const words = (note < 0 ? raw : raw.slice(0, note)).filter(isPlain);
   return [words.flatMap(quotedWords), words.some(word => /[$`{]|^@/.test(word.replace(QUOTED, '')) || /\$\{?\w*\[?@/.test(word.replace(/'[^']*'/g, '')))];
 }
@@ -659,19 +659,20 @@ function unjudgedMerge(text, shell) {
   const isJudged = merge => judged.some(found => found.key === mergeKey(merge) && [...options(merge)].every(flag => found.options.has(flag)));
   // Every segment's reading spends the whole command's one brace budget.
   const braces = braceBudget(text);
-  // The whole text first, whose commands end where the shell ends them (a ; in a value, `2>&1`), then each part of it.
-  for (const [at, part] of [text, ...text.split(SEGMENT_BREAK)].entries()) {
+  // Each part, then the whole text (null), whose commands end where the shell ends them (a ; in a value, `2>&1`).
+  for (const one of [...text.split(SEGMENT_BREAK), null]) {
+    const part = one ?? text;
     if (!mentions(/merge/i, part)) continue;
     const commands = sharedCommands(part, shell, braces);
     if (commands === null) return SPELLED_MERGE;
     const quoted = quotedWords(part); const split = prMergeAt(quoted) ? quoted : wordsOf(part);
-    for (const words of [...(at ? [split] : []), ...commands.map(command => command.words)]) {
+    for (const words of [...(one === null ? [] : [split]), ...commands.map(command => command.words)]) {
       const found = prMergeAt(words);
       if (!found || isJudged(mergeWords(words.slice(found.gh + 1, found.at).filter(word => commandWord(word) !== 'pr'), words.slice(found.at + 1).filter(isPlain)))) continue;
       // A merge at the front of the segment, as split or as the shell reads it ("g"h pr merge), is
       // spelled; any other runs behind the program the shell reads first.
       const outer = shellCommands(part, { powershell: shell === 'powershell', braces })[0]?.words || split;
-      if (prMergeAt(split) || prMergeAt(outer)) return SPELLED_MERGE;
+      if (one === null || prMergeAt(split) || prMergeAt(outer)) return SPELLED_MERGE;
       const lead = outer.find(word => !/^[A-Za-z_][A-Za-z0-9_]*=/.test(word)) || 'another command';
       return wrappedMerge(lead.length > 40 ? `${lead.slice(0, 40)}...` : lead);
     }
@@ -2045,7 +2046,7 @@ function decideCall(input, { registryOptions = {}, now, environment = process.en
           // Every title and body counts, also one that a later one takes the place of, and with a word like `>` read as a sign and as a text.
           const places = command.words.map((_, at) => at).filter(at => at >= gh.start);
           const texts = merge.kind === 'api' ? [] : [places, places.filter(at => isPlain(command.words[at], at, command.words))].flatMap(list => flagValues(list.map(at => command.words[at]), 'merge', list.map(at => command.expanding[at])).given);
-          for (const { key, value, expands } of texts) {
+          for (const { key, value, expands } of new Map(texts.map(one => [JSON.stringify([one.key, one.value]), one])).values()) {
             if (key === 'body-file') mergeTexts.push(read(value)); else if (key !== 'subject' && key !== 'body') continue;
             else { const result = wordText({ ...command, words: [value], expanding: [expands] }, 0); if (result.unresolved) throw unresolved(); mergeTexts.push(result.value); }
           }
