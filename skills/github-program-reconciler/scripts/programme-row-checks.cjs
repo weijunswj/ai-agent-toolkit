@@ -215,7 +215,7 @@ const rowWaitsValid = value => isObject(value) && Object.entries(value).every(([
 // person or a date read NEXT UP, `rows left to build`, and was the next free lane's pick.
 function rowsWaiting({ parent, child, now, held, elsewhere, pageRows }) {
   const groups = readGroups(parent?.private?.row_checks?.[child.issue]) || [], { done_when: count, rows: set } = child.private || {};
-  const open = count ? count.total - count.ticked : 0, waits = group => stands(group, now) || Boolean(group.pr && elsewhere(group.pr));
+  const open = count ? count.total - count.ticked : 0, waits = group => stands(group, now) || (Boolean(group.pr) && elsewhere(group.pr) !== null);
   if (!open || !groups.some(waits)) return null;
   const kept = groups.flatMap(group => group.rows.map(([id, digest]) => ({ id, digest, wait: waits(group) ? group : null })));
   const waitOf = ({ id, text }) => kept.find(row => row.id === id && row.digest === digestOf(text))?.wait ?? null;

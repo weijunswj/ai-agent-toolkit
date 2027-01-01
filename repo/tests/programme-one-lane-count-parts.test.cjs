@@ -100,3 +100,21 @@ test('row 479: waiting starts are counted by what they start, not by their title
   assert.equal(free(waits(E), waits(E, 'G0', `g0-${E}-y`, 'another title')), 2, 'two assignments of one task are two');
   assert.equal(free(waits(E), waits(E, 'G0', `g0-${E}-x`, 'another title'), waits(D)), 2, 'and another start beside it');
 });
+
+test('row 479: what the controller took in leaves its to-do list at once, and what it owes next is on it', () => {
+  const w = at(3, w => w.gate(A, 'G0', 'g0-a')), owed = () => w.kept().lanes.chores.items.map(({ issue, kind }) => `${issue} ${kind}`);
+  const plan = w.back(A, 'g0-a', head(1));
+  assert.deepEqual(owed(), [`${A} returned`]);
+  w.ok(`return --issue ${A} --consume ${plan} --verdict ACCEPT`);
+  assert.deepEqual(owed(), []);
+  w.cached();
+  assert.deepEqual(owed(), [], 'as the next pass has it');
+});
+
+test('row 479: a wait on a pull request of its own is no prerequisite, whoever else tracks that one', () => {
+  for (const other of [[], [w => { w.github.prs.get(140).body = `Refs #${A}\nRefs #${B}\nUAT: NOT_REQUIRED (tests cover it)`; w.pass(B, 140); }]]) {
+    const w = at(3, w => w.built(A, 140), w => w.ok(`interrupt --issue ${A} --reason ended`), w => w.gate(A, 'G1', 'g1-150'), w => { w.pr(150, [A]); w.back(A, 'g1-150', head(150)); w.pass(A, 150, [140]); w.ok(`interrupt --issue ${A} --reason ended`); }, ...other,
+      w => w.change(D, doc => ({ ...doc, lifecycle: 'DONE' })), w => w.change(A, doc => ({ ...doc, blockers: [`task #${D}: its page`, 'pr #140: its review'] })));
+    assert.match(w.row(A)[1], /Ready: task #280, pr #140 met$/);
+  }
+});

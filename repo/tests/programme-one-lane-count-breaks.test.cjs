@@ -130,6 +130,7 @@ const PLACES = {
   },
   'toolkit-owed-turn-end.cjs stands: a recorded wait answers each later turn end that says the same': {
     'another start waits in place of the one that did': [3, [], waited([start(E)], (w, chat) => chat.letGo(), (w, chat) => chat.waits(...start(D))), '2 free: 250 260', 'nothing'],
+    'the same, and neither start has an id': [3, [], waited([['G0 one', 'G0', 'none']], (w, chat) => chat.letGo(), (w, chat) => chat.waits('G0 two', 'G0', 'none')), '2 free: 250 260', 'nothing'],
     'one more lane is free': [2, [], waited([start(E)], w => w.lanes(3)), '2 free: 250 260', '3 free: 250 260 270'],
     'a start took its lane and gave it back': [2, [], waited([start(E)], gate(A), (w, chat) => say(chat), freed(A)), '1 free: 250', 'nothing'],
     'the cap no longer reads': [2, [], waited([start(E)], (w, chat) => { chat.fx.deps.liveLanes = () => null; }), UNCHECKED, UNCHECKED],

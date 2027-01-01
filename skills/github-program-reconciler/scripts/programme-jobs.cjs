@@ -444,7 +444,7 @@ class PullMakers {
   #works; #sought;
   constructor(jobsByTask, { sure = false } = {}) {
     this.#works = [...jobsByTask].flatMap(([issue, jobs]) => jobs.names.map(name => ({ issue, name, jobs, ...jobs.worked(name) })));
-    this.#sought = sure ? [] : [...jobsByTask.keys()].flatMap(issue => this.#soughtBy(this.#works.filter(work => work.issue === issue && work.build?.loose)));
+    this.#sought = sure ? [] : [...jobsByTask].flatMap(([issue, jobs]) => this.#soughtBy(issue, jobs));
   }
   // The jobs that made it, [{ issue, name }]: those whose builders returned on it; else the one whose builder's pull request is not known yet
   // and can be this one, and none where two tasks can, as no record says which.
@@ -465,11 +465,10 @@ class PullMakers {
     return made.filter(([, by]) => by.length && !by.some(entry => entry.issue === issue && entry.name === name)).map(([number]) => number).sort((a, b) => a - b);
   }
   #on(number, part) { return this.#works.filter(work => work[part].has(number)); }
-  // The open pull requests that can be those of one task's builders with none known (`loose`), each with its job: of the ones no builder returned
+  // The open pull requests that can be those of task `issue`'s builders with none known (`loose`), each with its job: of the ones no builder returned
   // on, all where it lists no more than it has such builders, else the one it tracks; never one last pushed to before they all began.
-  #soughtBy(loose) {
-    if (!loose.length) return [];
-    const { jobs, issue } = loose[0], tracked = jobs.trackedOpen;
+  #soughtBy(issue, jobs) {
+    const loose = this.#works.filter(work => work.issue === issue && work.build?.loose), tracked = jobs.trackedOpen;
     const free = [...jobs.open].filter(number => !this.#on(number, 'built').length && !loose.every(({ build }) => jobs.pushedAt(number) < build.since));
     return (free.length <= loose.length ? free : free.filter(number => number === tracked)).map((number, at) => ({ number, issue, name: loose[at].name }));
   }

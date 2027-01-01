@@ -500,7 +500,7 @@ function patchBuilders(repository, issue, entries, deps = {}) {
 // buildTasks entries, one per slice at build, none when nothing builds), its chats with live work (`working`: each session hash with the slice whose interrupt frees a lane), the tasks
 // that block it (`blocked`: its blockedTasks entry, null when none does, left out to keep what is held; once the task itself is `finished` it blocks no other), and,
 // once it has a live gate (`started`), its pick is for another slice only and its finished pull requests keep theirs, each while the task still
-// `wants` it ({ more, lands, cycles }; not known: it does), so the turn-end free lane check never names what was started this turn and still
+// `wants` it ({ more, lands, cycles, chores }; not known: it does), so the turn-end free lane check never names what was started this turn and still
 // offers the rest. A finished pull request it wants landed now (`lands`) is a landing at once. The lanes it holds by that document (`wants.cycles`) take the place of its earlier ones at once, a member of a train that shared its lane going on sharing it. A builds, blocked or working list the cache does not hold stays
 // unknown, and nothing is written when it holds no readable lanes part: the next `attention` or refresh writes
 // a whole one. Never throws.
@@ -522,7 +522,8 @@ function patchLanes(repository, issue, { builds: own = [], blocked = undefined, 
   const shared = ({ pr }) => before.lanes.cycles.some(entry => entry.issue === issue && entry.pr === pr && entry.shares);
   const cycles = wants && before.lanes.cycles ? patched(before.lanes.cycles, wants.cycles.map(entry => (entry.assignment === null && shared(entry) ? { ...entry, shares: true } : entry))) : before.lanes.cycles;
   const at = (deps.now || (() => new Date().toISOString()))(), told = wants ? patched(before.lanes.patched, [{ issue, at }]) : before.lanes.patched;
-  const lanes = lanesOf({ ...before.lanes, cycles, patched: told, picks: wanted.flatMap(started ? left : idle), builds, blocked: waits, working: atWork });
+  const { items, count } = before.lanes.chores, chores = wants?.chores && count === items.length ? patched(items, wants.chores).slice(0, CHORES_LIMIT) : null; // A list cut short waits for the next pass.
+  const lanes = lanesOf({ ...before.lanes, ...(chores ? { chores: { items: chores, count: chores.length } } : {}), cycles, patched: told, picks: wanted.flatMap(started ? left : idle), builds, blocked: waits, working: atWork });
   if (!lanes) return false;
   if (JSON.stringify(lanes) === JSON.stringify(before.lanes)) return true;
   try {

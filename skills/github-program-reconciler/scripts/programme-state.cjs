@@ -3450,9 +3450,8 @@ function boardFacts(parent, docs, { now, journals = new Map(), verdicts = null, 
   // only once the blockers are removed or no longer met. It counts only for the blockers it was raised
   // for: one last changed before the task's blockers were (private.blockers_at) waits for the next full
   // pass to raise it again.
-  const unblocked = unblockedTasks(parent, docs);
-  const tracked = trackedPrs(parent, docs);
   let cycles = null, passed = null, made = null;
+  const tracked = trackedPrs(parent, docs), makers = () => (made ??= makersOf(parent, docs)), unblocked = unblockedTasks(parent, docs, { makers });
   const facts = Object.freeze({
     now: at,
     journals,
@@ -3467,12 +3466,12 @@ function boardFacts(parent, docs, { now, journals = new Map(), verdicts = null, 
     // Open states only, unlike `unblocked`: a disposed ROWS_UNTICKED is the controller leaving those rows, so
     // the task's rows left are lane work again.
     rowsDue: new Set((parent?.attention || []).filter(entry => entry.code === 'ROWS_UNTICKED' && OPEN_FINDING_STATES.includes(entry.state)).map(entry => entry.issue)),
-    finished: finishedTasks(parent, docs), rowWaits: child => (child ? require('./programme-row-checks.cjs').rowsWaiting({ parent, child, now: at, pageRows: rowsReader(), elsewhere: pr => facts.makers().elsewhere(child.issue, pr), held: () => (unblocked.has(child.issue) ? [] : splitWaits(child, parentIssue).parts.flatMap(({ wait }) => wait.holds.rows || [])) }) : null),
+    finished: finishedTasks(parent, docs), rowWaits(child) { return child ? require('./programme-row-checks.cjs').rowsWaiting({ parent, child, now: at, pageRows: rowsReader(), elsewhere: pr => this.makers().elsewhere(child.issue, pr), held: () => (unblocked.has(child.issue) ? [] : splitWaits(child, parentIssue).parts.flatMap(({ wait }) => wait.holds.rows || [])) }) : null; },
     // The tasks each task waits for in a loop (`after`), which hold none of them.
     loops: new Map(dependencyCycles(queuedOutcomes({ outcomes }, docs || new Map())).flatMap(loop => loop.map(issue => [issue, loop]))),
     closesHanded: closesHanded(parent),
     // The pull request each unfinished task tracks, by number: Map<PR number, Set<issue>>; and whose each open one is (PullMakers).
-    tracked, makers: () => (made ??= makersOf(parent, docs)),
+    tracked, makers,
     // Whether a review recorded on any task ever passed a pull request (passedPrs), read when first asked.
     passed: number => (passed ??= new Set([...(docs?.values() || [])].filter(Boolean).flatMap(doc => ownPrSteps().passedPrs(doc, jobsOf(doc))))).has(number),
     // The pull request heads whose newest G2 verdict a pass read is a PASS the round cap reads as a fix owed
@@ -3500,8 +3499,8 @@ function boardFacts(parent, docs, { now, journals = new Map(), verdicts = null, 
 }
 
 // The tasks whose blockers are met: an UNBLOCKED finding, open or disposed, says so (boardFacts), or every one that held it (holdsOn) is a finished task and no plain words are left to read.
-function unblockedTasks(parent, docs, finished = finishedTasks(parent, docs)) {
-  const facts = { parent: parent?.parent_issue ?? null, tracked: trackedPrs(parent, docs) }, freed = child => holdsOn(child, facts).length > 0 && !holdsOn(child, { ...facts, finished }).length && holdingWaits(child, facts.parent).every(({ wait }) => wait);
+function unblockedTasks(parent, docs, { finished = finishedTasks(parent, docs), makers = () => makersOf(parent, docs) } = {}) {
+  const facts = { parent: parent?.parent_issue ?? null, tracked: trackedPrs(parent, docs), makers }, freed = child => holdsOn(child, facts).length > 0 && !holdsOn(child, { ...facts, finished }).length && holdingWaits(child, facts.parent).every(({ wait }) => wait);
   return new Set([...(parent?.attention || []).filter(entry => entry.code === 'UNBLOCKED' && [...OPEN_FINDING_STATES, 'disposed'].includes(entry.state)
     && !(Date.parse(docs?.get(entry.issue)?.private?.blockers_at || '') > Date.parse(entry.changed_at))).map(entry => entry.issue), ...[...(docs || [])].filter(([, child]) => freed(child)).map(([issue]) => issue)]);
 }
@@ -3984,15 +3983,14 @@ function laneHeld(outcome, child, facts) {
 // The board facts a task's row could read once every task's document is seen, for a reader that holds only
 // the task's own (the row painter): `facts` with `tracked` set each way other documents could set it: whether a pull
 // request the page lists, other than the one the task tracks, is another task's (a wait on it is then a
-// prerequisite, ownPrs; PR 2031 G2 L5). The painter draws the row only when every variant draws it the same. Task 0
-// stands for a task whose document was not read.
+// prerequisite, ownPrs; PR 2031 G2 L5), and whether another task's builder made one that no builder of this task did.
+// The painter draws the row only when every variant draws it the same. Task 0 stands for a task whose document was not read.
 function rowVariants(outcome, child, facts) {
   const unseen = 0;
   const listed = (Array.isArray(child?.prs) ? child.prs.map(entry => entry?.number) : []).filter(number => Number.isSafeInteger(number) && number !== child?.pr?.number);
-  if (!listed.length) return [facts];
-  const othersTrack = new Map(facts.tracked);
+  const made = { ...facts, makers: () => ({ of: () => [], elsewhere: (_issue, number) => (facts.makers().of(number).length ? null : unseen) }) }, othersTrack = new Map(facts.tracked);
   for (const number of listed) othersTrack.set(number, new Set([...(othersTrack.get(number) || []), unseen]));
-  return [facts, { ...facts, tracked: othersTrack }];
+  return [facts, made, ...(listed.length ? [{ ...facts, tracked: othersTrack }] : [])];
 }
 
 // A started task with rows left that is not on hold or set back to planned.

@@ -118,7 +118,7 @@ function lanesNow({ cache, landing, cover, live, governed = [], here: { marks = 
   const wanted = lands.filter(pick => (pick.landing?.prs ?? [pick]).some(kept)), onIts = ({ prs }) => wanted.some(pick => (pick.landing?.prs ?? [pick]).some(({ pr }) => prs.includes(pr)));
   const free = Math.max(0, open - wanted.length - starts.filter(start => !onIts(start)).length);
   const begun = new Set([...unseen.map(({ issue }) => issue), ...starts.filter(({ gate }) => gate !== 'G2').map(({ task }) => task)]);
-  return { inUse, open, free, starts, begun, picks, lands, stands: `lanes:${free}:${starts.map(({ assignment, title }) => assignment ?? title).sort().join(',')}:${governed.join(',')}` };
+  return { inUse, open, free, starts, begun, picks, lands, stands: `lanes:${free}:${starts.map(({ assignment, title }) => assignment || title).sort().join(',')}:${governed.join(',')}` };
 }
 // The lanes in use and the cap in words, with the lanes that waiting starts take.
 const lanesText = ({ inUse, starts }, live, unit = '') => `${inUse}${unit && ` ${unit}${inUse === 1 ? '' : 's'}`} in use${starts.length ? ` and ${starts.length} for ${starts.length === 1 ? 'a start that waits' : 'starts that wait'}` : ''}, cap ${live}`;

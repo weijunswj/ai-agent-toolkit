@@ -254,11 +254,11 @@ class LaneLimit {
   }
 
   // What task `issue` still wants a lane for (state.laneClaims), by its own document alone: { more } another slice beside its work and
-  // { lands } its finished pull requests ({ issue, pr, why, alone }), with the { cycles } it holds (kept). When its chats last wrote changes nothing of that, so no journal is read.
+  // { lands } its finished pull requests ({ issue, pr, why, alone }), with the { cycles } it holds (kept) and the { chores } it leaves the controller. When its chats last wrote changes nothing of that, so no journal is read.
   wants(parentDoc, issue, doc, deps) {
     const own = { ...parentDoc, outcomes: parentDoc.outcomes.filter(outcome => outcome.issue === issue) }, docs = new Map([[issue, doc]]);
     const facts = state.boardFacts(own, docs, { now: this.#tools.nowText(deps), journals: new Map([[issue, new Map([...state.jobsOf(doc).liveAssignments()].map(id => [id, null]))]]) }), rows = state.laneClaims(own, docs, facts);
-    return { cycles: LaneLimit.kept(own, docs, facts).cycles, more: rows.some(row => row.more), lands: rows.flatMap(({ landing, alone }) => (landing?.prs ?? []).map(entry => ({ ...entry, alone }))) };
+    return { cycles: LaneLimit.kept(own, docs, facts).cycles, more: rows.some(row => row.more), lands: rows.flatMap(({ landing, alone }) => (landing?.prs ?? []).map(entry => ({ ...entry, alone }))), chores: state.laneChores(own, docs, facts).items };
   }
 }
 
