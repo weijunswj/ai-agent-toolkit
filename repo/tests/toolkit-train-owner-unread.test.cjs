@@ -43,7 +43,7 @@ test('no time left, or git that cannot answer, asks', () => {
   const s = scene('normal');
   const owner = extra => new TrainOwner({ cwd: s.f.repo, base: s.main, repository: 'example/repo', transport: () => s.transport, ...extra }).waits({ number: 50, body: s.body }, s.head);
   assert.equal(owner({}), null);
-  assert.deepEqual(owner({ deadline: globalThis.performance.now() + 500 }), found({ unread: 'Toolkit ran out of its own time before reading all of it' }));
+  assert.deepEqual(owner({ deadline: globalThis.performance.now() + 500 }), found({ unread: 'Toolkit ran out of its own time before reading all of it', late: true }));
   assert.deepEqual(owner({ cwd: s.f.root }), found({ unread: 'git could not read its commits here (log)' }));
   assert.deepEqual(owner({ transport: () => { throw new Error('gh is missing'); } }), found({ unread: 'GitHub did not answer the read of its members' }));
 });

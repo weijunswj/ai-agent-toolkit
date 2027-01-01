@@ -58,6 +58,8 @@ class LoneLanding {
   #lane;
   #landed;
   #tries;
+  // Whether the one that lands is a train: null until read.
+  #train = null;
   #said = null;
   #facts = null;
   #survey = null;
@@ -103,12 +105,13 @@ class LoneLanding {
 
   // Why the check could not be made and what to do about it, from `error`: a read stopped at its time limit is
   // this computer's, so it names no GitHub fault and no sign-in check. A read about another open pull request
-  // (`error.pull`) that GitHub refuses every time would hold every landing back, so the way past it is named.
+  // (`error.pull`) that GitHub refuses every time would hold every landing back, so the way past it is named. `find` keeps
+  // no answer for a train, so that way is named only where git said it is none.
   #unread(number, error, end) {
     const late = this.#facts?.outOfTime || error instanceof OutOfTime;
     const subject = number ? `#${number}` : 'this pull request';
     const other = !late && error.pull && error.pull !== number ? ` If GitHub refuses that read of #${error.pull} every time, make #${error.pull} a draft or close it, then retry; or the owner can merge ${subject} with GitHub's own Merge button.` : '';
-    const out = late && this.#tries?.late().twice ? ` It ran out of time twice in a row, so if the next try does too: stop other work on this computer, run ${this.#find(number)}, alone, and within ${ALONE_MINUTES} minutes this merge, which then needs one small read; or the owner can merge ${subject} with GitHub's own Merge button.` : '';
+    const out = late && this.#tries?.late().twice ? ` It ran out of time twice in a row, so if the next try does too: stop other work on this computer${this.#train === false ? `, run ${this.#find(number)}, alone, and within ${ALONE_MINUTES} minutes this merge, which then needs one small read` : ', then run this merge again'}; or the owner can merge ${subject} with GitHub's own Merge button.` : '';
     return `whether ${subject} may land alone could not be read (${late ? OUT_OF_TIME : error.message})${end} ${late ? `Retry it; ${LateTries.AGAIN}.${out}` : `Retry it; if this repeats, run gh auth status.${other}`}`;
   }
 
@@ -178,7 +181,7 @@ class LoneLanding {
   #boards() {
     try {
       return new GitFacts({ cwd: this.#cwd, deadline: this.#deadline }).git(['log', '--first-parent', '--no-show-signature', '-n', '50', '--format=%s', this.#landed.head]).split('\n').some(subject => BOARDING.test(subject));
-    } catch { return false; }
+    } catch { return null; }
   }
 
   // The same answer from the small read, with the finder's in place of the read of every other pull request, or undefined
@@ -186,7 +189,8 @@ class LoneLanding {
   // touched since.
   #small(here, number) {
     const reads = new KeptReads(this.#registryOptions), said = this.#tries?.before ? reads.alone(this.#landed) : null;
-    if (!said && !(this.#landed && this.#boards())) return undefined;
+    if (this.#landed) this.#train = said ? false : this.#boards();
+    if (!said && !this.#train) return undefined;
     this.#said = said;
     this.#facts = this.#readFacts(here, [this.#landed.head, ...(said?.others || []).filter(other => other.checks).map(other => other.head)]);
     const answer = this.#decided(here, number, true);
@@ -198,9 +202,11 @@ class LoneLanding {
   // Why #`number` may not land alone, or null; undefined where the finder's answer does not hold any more.
   #decided(here, number, small = false) {
     const pull = this.#open(here).find(entry => entry.number === number);
+    const members = pull && mergeTrainMembers(pull.body);
+    if (members) this.#train = true;
     const turn = this.#turn(here, number);
     if (turn) return `${turn} An approval does not change this, and none is used up. If the owner wants #${number} in now, they merge it with GitHub's own Merge button.`;
-    if (!pull || mergeTrainMembers(pull.body)) return null;
+    if (!pull || members) return null;
     if (small && !this.#said) return undefined;
     const aboard = this.#aboard(number);
     if (aboard) return `${aboard} An approval does not change this, and none is used up.`;

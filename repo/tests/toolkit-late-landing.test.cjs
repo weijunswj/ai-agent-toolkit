@@ -112,7 +112,7 @@ test('the finder\'s answer stands in only after a late try, and is not used once
     assert.equal(reads.alone(landing), null, String(began));
   }
   assert.match(check(f, live, WHOLE_LATE).answer, AGAIN);
-  // No facts file's answer is ever kept: it may be anybody's.
+  // An answer from a facts file is never kept: it is not GitHub's.
   const g = fixture(t), file = facts(g, { ready: [2] });
   find(g, file, '--live', file);
   assert.equal(new KeptReads(g.opts.registryOptions).alone(landing), null);

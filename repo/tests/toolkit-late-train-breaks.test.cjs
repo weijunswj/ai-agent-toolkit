@@ -96,8 +96,8 @@ test('the lone landing check ends at the description of a train, in one small re
   assert.deepEqual(other.calls.slice(0, 2), ['small', 'whole']);
 });
 
-// What a made-up file could say: that the last try was late, and that the finder read this one as landing alone.
-test('a made-up answer of the finder, or a made-up late try, decides the route only', async t => {
+// The last try was late, and the finder read this one as landing alone: it is still asked again before it lands.
+test('the finder\'s answer after a late try decides the route only', async t => {
   const failed = at => [{ ...at.verdict(50, 'NORMAL'), body: `Toolkit-G2: FAIL ${at.head} tier=NORMAL\nLows: 0\nMediums: 1` }];
   const ends = {
     'RISKY work': [() => lone({ value: null, tier: 'RISKY', files: { 'setup-tool.txt': 'x\n' } })],
@@ -115,12 +115,12 @@ test('a made-up answer of the finder, or a made-up late try, decides the route o
     new KeptReads(registryOptions).keepAlone(asked, { began: Date.now(), main: s.main, others: [] });
     const made = landing(s, live);
     assert.equal(judged(s, { options: { loneLanding: made.loneLanding } }), plain, 'the same words as with the whole read');
-    assert.deepEqual(made.calls, ['small'], 'and the made-up answer was the one used');
+    assert.deepEqual(made.calls, ['small'], 'and the finder\'s answer was the one used');
   });
-  // The note that a train's last try was late may only bring the card sooner.
+  // A late try before brings a train's card on the next late one, and holds up nothing that is in time.
   const s = fresh(scene('normal')), note = notes(s, 'owner', s.main);
   note.late();
-  assert.equal(attempt(t, s), 'it goes', 'in time it goes, whatever the note says');
+  assert.equal(attempt(t, s), 'it goes', 'in time it goes, after a late one too');
   note.late();
   assert.match(attempt(t, s, { ends: 'graphql' }), CARD);
 });

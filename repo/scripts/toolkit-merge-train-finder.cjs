@@ -1247,7 +1247,7 @@ function planned(cwd, options, { repository, survey, ready, same }) {
   if (order) plans = plan(order);
   const step = (plan, out) => {
     const answer = landingStep(plan, { ...options, out }, { survey, repository, ready, skipped });
-    return more && !order && plan.later.length ? { ...answer, next: [...answer.next, `the queue numbers could not be read, so the ${plan.board.length} lowest pull request numbers go first`] } : answer;
+    return more && !order && plan.later.length ? { ...answer, next: [...answer.next, `the queue numbers could not be read, so ${plan.board.length === 1 ? 'of those that can go first, the one with the lowest pull request number does' : `the ${plan.board.length} lowest pull request numbers go first`}`] } : answer;
   };
   if (plans.length === 1) return step(plans[0], options.out);
   // Both kinds are ready: a plan and a manifest each, the work that asks nobody first.

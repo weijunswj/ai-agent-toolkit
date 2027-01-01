@@ -48,6 +48,7 @@ test('one that holds main and needs no bump lands alone, the one behind comes af
   const found = find(f, live);
   assert.deepEqual([found.written, found.ready], [false, ['#4']]);
   assert.match(found.next[0], /^merge #4 alone at .*: it holds the newest main and needs no version bump, so it goes first; run find again for #2 once it landed$/);
+  assert.equal(found.next.at(-1), 'the queue numbers could not be read, so of those that can go first, the one with the lowest pull request number does');
 });
 
 // Alone, #4 would land #2's work with nobody told what #2 asks for; the other way round it stays behind.

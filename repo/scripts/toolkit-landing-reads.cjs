@@ -285,8 +285,8 @@ class KeptReads {
 
   constructor(registryOptions = {}) { this.#files = new KeptFiles(registryOptions, 'landing-reads', { maxAgeMs: DAY_MS }); }
 
-  // That answer while it is fresh, or null. Any program on this computer can write it, so it decides the route only
-  // (toolkit-lone-landing.cjs): whether the owner is asked is read by the merge check itself, each time.
+  // That answer while it is fresh, or null. It is asked again before anything lands, so it decides the route only
+  // (toolkit-lone-landing.cjs).
   alone(landing) {
     const said = this.#files.get({ alone: landing });
     return Math.abs(Date.now() - said?.began) <= ALONE_MINUTES * 60000 && Array.isArray(said.others) && said.others.every(other => other?.head) ? said : null;
@@ -344,8 +344,9 @@ class KeptQuestions {
 
 // The one rule for a merge check that ran out of its own time: once, the same merge is run again; twice in a row at
 // the same head (and the same default branch, where `main` is given) the way out is named too. `question` says which
-// check. A made-up count only brings the small read or the way out sooner. The git answers kept with it are trusted as
-// the merge approvals in the same folder are: the merge hold refuses every command that could reach either.
+// check. The git answers of a late try are kept with the count, so the next try goes on from them: on a full computer a
+// large train would else run out of time on every try. They are asked anew once a try was in time, after `QUESTIONS_MINUTES`
+// minutes, and for another head or default branch.
 class LateTries {
   #files;
   #key;
@@ -365,14 +366,16 @@ class LateTries {
   git() { return new KeptGit(this.answers); }
 
   // Notes that this try did, with the git `answers` it had, and gives { step, again, twice }: what to do now, the same as
-  // the whole answer, and whether the one before was late too.
+  // the whole answer, and whether the one before was late too. A note that is not there afterwards counts as the
+  // second: no later try would find it, and the way out would never be named.
   late(answers = []) {
-    const twice = this.before;
+    const before = this.before;
     this.#files.put(this.#key, answers);
+    const twice = before || !this.before;
     return { step: LateTries.AGAIN, again: `Retry it; ${LateTries.AGAIN}. Ask the user nothing.`, twice };
   }
 
-  // This try read all of it.
+  // This try was not late.
   over() { if (this.before) this.#files.drop(this.#key); }
 
   static AGAIN = 'run the same merge again as it is: this computer was too busy to read all of it in time';

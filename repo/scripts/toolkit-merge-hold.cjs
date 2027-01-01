@@ -1193,7 +1193,7 @@ function judge(merge, approvals, standing, evidence, others) {
     const ask = denyNoting(approvals, merge);
     const problem = standingProblem(merge, standing);
     if (problem) return { refusal: ask(`task auto-merge is on for ${standing.repository}, but this merge of ${name} ${problem}, so it needs the user's typed approval. A merge without one must be exactly \`gh pr merge ${merge.pr} --merge --match-head-commit <full head sha>\` from this repository's folder, or the connector's merge tool with merge_method "merge" and its head SHA field, once the gate rules' task auto-merge conditions hold.`) };
-    const main = standing.main(), late = main.late ? standing.tries(merge, 'main')?.late() : null;
+    const main = standing.main(), tries = standing.tries(merge, 'main'), late = main.late ? tries?.late() : tries?.over();
     if (late && !late.twice) return { refusal: refuse(`${main.problem}, so this merge of ${name} is refused. ${late.again}`) };
     if (!main.commit) return { refusal: { ...ask(`task auto-merge is on for ${standing.repository}, but ${main.problem}, so Toolkit cannot tell whether ${name} changes the merge rules: ${main.step}. If it is refused again, it needs the user's typed approval.`), first: `${main.problem}: ${main.step}. Only if it is refused again:` } };
     const scope = standing.scope(merge.sha);
@@ -1986,7 +1986,7 @@ function decideCall(input, { registryOptions = {}, now, environment = process.en
   let account = null;
   const ownAccount = () => {
     if (account) return account;
-    if (deadline - globalThis.performance.now() < READ_FLOOR_MS) return (account = OwnAccount.unread('Toolkit ran out of its own time before reading it'));
+    if (deadline - globalThis.performance.now() < READ_FLOOR_MS) return (account = OwnAccount.outOfTime());
     let reader;
     try { reader = github(); } catch { return (account = OwnAccount.unread('gh is unavailable on this computer')); }
     return (account = signedInThrough(reader, { timeoutMs: Math.max(1, Math.ceil(deadline - globalThis.performance.now())) }));

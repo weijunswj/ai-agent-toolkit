@@ -2,7 +2,7 @@
 
 // A merge train whose check runs out of time (#1807 row 220): the same merge is run again first, and the owner is asked
 // only where work that asks was read, or where two tries in a row could not read it. Red before: one late try of a train
-// with nothing to ask for showed the merge card. What a made-up note can do is in toolkit-late-train-breaks.test.cjs.
+// with nothing to ask for showed the merge card. The places it may not answer for are in toolkit-late-train-breaks.test.cjs.
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
