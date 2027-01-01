@@ -380,6 +380,20 @@ test('row 495: a start reads when each was opened itself, where no pass has kept
   assert.match(w.start(C, 'G0', 'g0-c').error?.message ?? 'started', /#250 slice old PR #140 \(checks running\).*#250 slice page G1|#250 slice page G1.*#250 slice old PR #140 \(checks running\)/s);
 });
 
+// Which ones the builders at work account for (programme-jobs.cjs buildsNow), by when each was opened and, in the same second, by number: never by place.
+const NOWS = [
+  ['two in the same second, one builder', w => build(w, 'page'), [[150, 5], [140, 5]], [140]],
+  ['two in the same second, two builders', w => { build(w, 'page'); build(w, 'side'); }, [[150, 5], [140, 5]], [140, 150]],
+  ['the higher number first by time', w => build(w, 'page'), [[140, 6], [150, 5]], [150]],
+  ['a time that was not read', w => build(w, 'page'), [[150, 5], [140, null]], [150]],
+];
+for (const [what, act, pulls, right] of NOWS) test(`break list, third round: buildsNow: which one a builder at work accounts for never hangs on its place | ${what}`, () => {
+  const w = world(9);
+  act(w);
+  const since = Date.parse(w.now()), opened = pulls.map(([number, after]) => ({ number, at: after === null ? null : new Date(since + after * MINUTE).toISOString(), builder: true }));
+  for (const list of [opened, [...opened].reverse()]) assert.deepEqual([...state.jobsOf(w.child(A)).buildsNow(list)].sort(), right);
+});
+
 // Which of its lanes a task that tracks none of them is read by (programme-own-prs.cjs onOwnLane): one with a gate first, then the newest, in any order.
 const ROWS = [
   ['the newest stands first', [[150, null], [140, null]], 150],

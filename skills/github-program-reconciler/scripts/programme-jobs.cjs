@@ -183,8 +183,8 @@ class TaskJobs {
   // unsure, build }. `built` holds the pull requests its builders returned on and its fix round's, `reviewed` those its
   // reviewers returned on (never a planner's), `unsure` those of a return whose role no record says. `build` is its newest
   // build, or null: { pr, head, seeking }, with `pr` the open pull request it works on or null, `head` the newest head it
-  // returned at while no pass has said whose that is, else null, and `seeking` true while its pull request is not known, `loose` too where
-  // its work was not accepted either, so an open one may be its, given out at `since`; `line` is that builder and those whose work it goes on with, newest first. A builder goes on with the pull request the ones
+  // returned at while no pass has said whose that is, else null, `seeking` true while its pull request is not known, `loose` too where
+  // its work was not accepted either, so an open one may be its, given out at `since`, and `live` while its job's gate is no plan and has not ended; `line` is that builder and those whose work it goes on with, newest first. A builder goes on with the pull request the ones
   // before it in its job returned on until a review of that is accepted or a plan comes between: a failed, replaced or interrupted review,
   // and a builder that was replaced or interrupted, end no pull request. The failure it prevents: a fix round started with no
   // --for-pr counted as a second lane beside its own pull request, and was refused at a full cap.
@@ -271,7 +271,7 @@ class TaskJobs {
     const waiting = new Map([...working].filter(([name, { id }]) => this.#fixOf(name)?.assignment !== id
       && !listOf(this.#gateOf(name)?.returns).some(entry => entry.assignment === id && headPr.has(entry.at_head))).map(([name, { since }]) => [name, since]));
     const out = new Set();
-    for (const { number, at, builder } of [...opened].sort((a, b) => time(a.at) - time(b.at))) {
+    for (const { number, at, builder } of [...opened].sort((a, b) => time(a.at) - time(b.at) || a.number - b.number)) {
       const said = this.#claimant(number);
       const name = said ?? (builder ? [...waiting].find(([, since]) => since <= time(at))?.[0] : undefined);
       if (!working.has(name)) continue;
