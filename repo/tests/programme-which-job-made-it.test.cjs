@@ -6,8 +6,11 @@
 
 const assert = require('node:assert/strict');
 const test = require('node:test');
+const state = require('../../skills/github-program-reconciler/scripts/programme-state.cjs');
+const { PullMakers } = require('../../skills/github-program-reconciler/scripts/programme-jobs.cjs');
 const { LaneChat } = require('./support/lane-turn-end.cjs');
-const { TASKS: [A, B], MINUTE, head, later, world } = require('./support/lane-steps.cjs');
+const { NOW } = require('./support/owed-check-fixture.cjs');
+const { TASKS: [A, B, C], MINUTE, head, later, world } = require('./support/lane-steps.cjs');
 
 const slice = name => ({ slice: name });
 const build = (w, name, id = `g1-${name}`, options = {}) => { later(MINUTE)(w); w.gate(A, 'G1', id, { ...slice(name), ...options }); w.launched(A, id); };
@@ -88,4 +91,132 @@ for (const [jobs, count, record, who, lanes, line] of TABLE) {
   });
 }
 
-module.exports = { cell, answer, TABLE, LaneChat, B };
+// The ways an older job of #250 was stopped with no pull request of its own.
+const STOPPED = {
+  'its own first build': w => { w.gate(A, 'G1', 'g1-own'); w.launched(A, 'g1-own'); w.ok(`interrupt --issue ${A} --reason ended`); },
+  'an older slice': w => { build(w, 'old'); stop(w, 'old'); },
+  'a build after one that landed': w => { landed(w); w.reopened(A, 'G1', 'g1-own'); w.launched(A, 'g1-own'); w.ok(`interrupt --issue ${A} --reason ended`); },
+};
+for (const [name, before] of Object.entries(STOPPED)) {
+  test(`rows 479 and 490: beside ${name} that was stopped, the slice at work and its pull request are one lane: the start, the queue, the turn end and the board line`, t => {
+    const w = world(9);
+    later(NOW - w.github.clock)(w);
+    before(w); build(w, 'page'); opens(w, 140); w.pass(A, 140); w.lanes(2); w.cached();
+    assert.deepEqual(answer(w, [140]).slice(1), [1, on(140)]);
+    assert.equal(w.ok('show --queue').lanes.cycles.length, 1);
+    assert.match(new LaneChat(t, w).lanes(), new RegExp(`^- 1 lane free .*#${B}`));
+    assert.equal(w.start(B, 'G0', 'g0-b').error, null, 'a plan on another task takes the free lane');
+  });
+}
+
+test('rows 479 and 490: with two slices at work nobody is named for the one that is open, and they are two lanes, also beside a stopped one', t => {
+  for (const jobs of ['two at work', 'two at work, one stopped']) {
+    const w = world(9);
+    later(NOW - w.github.clock)(w);
+    JOBS[jobs](w); opens(w, 140); w.pass(A, 140); w.lanes(3); w.cached();
+    assert.deepEqual(w.cycles(), ['side', 'page'].map(name => `#${A} slice ${name} G1`), jobs);
+    assert.match(new LaneChat(t, w).lanes(), /^- 1 lane free /, jobs);
+    assert.equal(w.start(B, 'G0', 'g0-b').error, null, jobs);
+    assert.equal(w.start(C, 'G0', 'g0-c').error?.code, 'LANE_CAP', `${jobs}: and not one more`);
+  }
+});
+
+test('rows 479 and 490: from its first return a pull request is that slice\'s, and the count does not jump on the way', () => {
+  for (const [jobs, lanes] of [['one at work', 1], ['one at work, one stopped', 1], ['two at work', 2], ['two at work, one stopped', 2]]) for (const turn of [1, 2]) {
+    const w = world(9), at = [jobs, `return at its ${turn === 1 ? 'first head' : 'next head, which no pass has read'}`].join(', '), count = () => w.row(A)[0];
+    JOBS[jobs](w); opens(w, 140); w.pass(A, 140);
+    const before = count();
+    if (turn === 2) { later(MINUTE)(w); w.pr(140, [A], turn); }
+    w.back(A, 'g1-page', head(140, turn));
+    const returned = count();
+    w.pass(A, 140);
+    assert.deepEqual([before, returned, count()], [lanes, lanes, lanes], at);
+    assert.match(w.cycles().join(), /slice page PR #140/, at);
+    if (whose(w, [140]) !== null) assert.equal(whose(w, [140]), 'page', at);
+  }
+});
+
+// Break list: each place of the rule that leaves something out, takes two as one or names nobody, by inputs that meet it and must still be
+// told right: [what, steps, whose each of `open` is, lanes, line].
+const listed = (w, ...numbers) => w.pass(A, numbers[0], numbers.slice(1));
+const plan = (w, name) => { later(MINUTE)(w); w.gate(A, 'G0', `g0-${name}`, slice(name)); };
+// A pass that could not read its pull requests.
+const unread = w => w.change(A, doc => { doc.private.open_prs = doc.private.open_prs.map(entry => ({ ...entry, checks: 'UNREAD', pushed: null })); return doc; });
+const both = [A, B], PLAN = 'new plan - G0', UNREAD = 'checks not known';
+const BREAKS = {
+  'worked live: a job still at work is one whose gate is no plan and did not end': [
+    ['its builder returned at a head no pass has read', w => { JOBS['one at work, one stopped'](w); opens(w, 140); listed(w, 140); later(MINUTE)(w); w.pr(140, [A], 2); w.back(A, 'g1-page', head(140, 2)); }, 'page', 1, null],
+    ['a plan at work in the job whose build was stopped, beside a builder', w => { build(w, 'old'); stop(w, 'old'); plan(w, 'old'); build(w, 'page'); opens(w, 140); listed(w, 140); }, 'page', 2, `${PLAN} / ${on(140)}`],
+    ['a second one open, where the record names the first as the one of the job at work', w => { JOBS['one at work, one stopped'](w); opens(w, 140); listed(w, 140); w.back(A, 'g1-page', head(140)); opens(w, 150); listed(w, 140, 150); }, 'page old', 2, `${runs(150)} / ${runs(140)}`],
+    ['its pull request was not read', w => { JOBS['one at work, one stopped'](w); opens(w, 140); listed(w, 140); unread(w); }, 'page', 1, on(140)],
+  ],
+  'could: one last pushed to before a builder began is not that builder\'s': [
+    ['pushed while the stopped one was at work, and a builder began since', w => { build(w, 'old'); opens(w, 140); listed(w, 140); stop(w, 'old'); build(w, 'page'); }, 'old', 2, `${NEW} / ${runs(140)}`],
+    ['the same with two stopped ones', w => { build(w, 'old'); build(w, 'older'); opens(w, 140); listed(w, 140); stop(w, 'old'); stop(w, 'older'); build(w, 'page'); }, '#250', 2, `${NEW} / ${runs(140)}`],
+    ['and a second one, opened since that builder began', w => { build(w, 'old'); opens(w, 140); listed(w, 140); stop(w, 'old'); build(w, 'page'); opens(w, 150); listed(w, 140, 150); }, 'old page', 2, `${on(150)} / ${runs(140)}`],
+    ['when it was pushed to was not read', w => { build(w, 'old'); opens(w, 140); listed(w, 140); stop(w, 'old'); build(w, 'page'); unread(w); }, 'page', 1, on(140)],
+  ],
+  'only: the one job that could have made it, else the one of those at work': [
+    ['a builder that took over from a stopped one in the same job', w => { build(w, 'page'); stop(w, 'page'); build(w, 'page', 'g1-again'); opens(w, 140); listed(w, 140); }, 'page', 1, on(140)],
+    ['two stopped ones beside it', w => { JOBS['two stopped'](w); build(w, 'page'); opens(w, 140); listed(w, 140); }, 'page', 1, on(140)],
+    ['two at work, and a second one open that the record names', w => { JOBS['two at work'](w); opens(w, 140); listed(w, 140); w.back(A, 'g1-side', head(140)); opens(w, 150); listed(w, 140, 150); }, 'side page', 2, `${on(150)} / ${runs(140)}`],
+    ['two at work, its pull request was not read', w => { JOBS['two at work'](w); opens(w, 140); listed(w, 140); unread(w); }, '#250', 2, `${NEW} / ${NEW}`],
+  ],
+  'free: one no builder of the task can have made is left out': [
+    ['opened by hand before the builder began, and not pushed to since', w => { opens(w, 140); listed(w, 140); build(w, 'page'); }, 'nobody', 1, on(140)],
+    ['the same beside a stopped one that began later too', w => { opens(w, 140); listed(w, 140); JOBS['one at work, one stopped'](w); }, 'nobody', 1, NEW],
+    ['and a second one that the builder opened', w => { opens(w, 140); listed(w, 140); build(w, 'page'); opens(w, 150); listed(w, 140, 150); }, 'nobody page', 2, `${on(150)} / ${runs(140)}`],
+    ['opened by hand, not read since', w => { opens(w, 140); listed(w, 140); build(w, 'page'); unread(w); }, 'page', 1, on(140)],
+  ],
+  'sure: a job that could have made two of them is named for none, but for the tracked one where it alone could': [
+    ['one builder, two open, the task tracks the second', w => { build(w, 'page'); opens(w, 140); opens(w, 150); listed(w, 150, 140); }, 'nobody page', 1, on(150)],
+    ['one at work and one stopped, two open, the task tracks the second', w => { JOBS['one at work, one stopped'](w); opens(w, 140); opens(w, 150); listed(w, 150, 140); }, '#250 #250', 1, NEW],
+    ['two at work, one of two was pushed before the second began', w => { build(w, 'side'); opens(w, 140); listed(w, 140); build(w, 'page'); opens(w, 150); listed(w, 140, 150); }, 'side #250', 2, `${on(140)} / ${NEW}`],
+    ['one at work and one stopped, two open and neither read', w => { JOBS['one at work, one stopped'](w); opens(w, 140); opens(w, 150); listed(w, 140, 150); unread(w); }, '#250 #250', 1, NEW],
+  ],
+  'more open than builders: only the tracked one is the task\'s': [
+    ['two at work, three open', w => { JOBS['two at work'](w); opens(w, 140); opens(w, 150); opens(w, 151); listed(w, 140, 150, 151); }, '#250 nobody', 2, `${NEW} / ${NEW}`],
+    ['one at work and one stopped, three open', w => { JOBS['one at work, one stopped'](w); opens(w, 140); opens(w, 150); opens(w, 151); listed(w, 140, 150, 151); }, '#250 nobody', 1, NEW],
+    ['one stopped, two open, the second names another task too', w => { JOBS['one stopped'](w); opens(w, 140); opens(w, 150, both); listed(w, 140, 150); }, 'old nobody', 1, runs(140)],
+    ['one stopped, two open and neither read', w => { JOBS['one stopped'](w); opens(w, 140); opens(w, 150); listed(w, 140, 150); unread(w); }, 'old nobody', 1, `PR #140 - G1 interrupted, ${UNREAD}`],
+  ],
+  'taken: one of no named job has no lane of its own while a job at work may have made it': [
+    ['none at work', w => { JOBS['two stopped'](w); opens(w, 140); listed(w, 140); }, '#250', 1, runs(140)],
+    ['the one at work has its own, beside two stopped ones', w => { JOBS['two stopped'](w); build(w, 'page'); opens(w, 140); listed(w, 140); w.back(A, 'g1-page', head(140)); opens(w, 150); listed(w, 140, 150); }, 'page #250', 2, `${runs(150)} / ${runs(140)}`],
+    ['two stopped, two open', w => { JOBS['two stopped'](w); opens(w, 140); opens(w, 150); listed(w, 140, 150); }, '#250 #250', 2, `${runs(140)} / ${runs(150)}`],
+    ['none at work, its pull request was not read', w => { JOBS['two stopped'](w); opens(w, 140); listed(w, 140); unread(w); }, '#250', 1, `PR #140 - ${UNREAD}`],
+  ],
+  'of: two tasks that could both have made it, and one of no named job': [
+    ['two at work on #250, and #260 that it names has no builder', w => { JOBS['two at work'](w); opens(w, 140, both); listed(w, 140); w.pass(B, 140); }, '#250', 2, `${NEW} / ${NEW}`],
+    ['two at work on #250 and one on #260', w => { JOBS['two at work'](w); w.gate(B, 'G1', 'g1-b'); w.launched(B, 'g1-b'); opens(w, 140, both); listed(w, 140); w.pass(B, 140); }, 'nobody', 2, `${NEW} / ${NEW}`],
+    ['the same, and #260 returned on the second', w => { JOBS['two at work'](w); w.gate(B, 'G1', 'g1-b'); w.launched(B, 'g1-b'); opens(w, 140, both); opens(w, 150, both); listed(w, 140, 150); w.pass(B, 150, [140]); w.back(B, 'g1-b', head(150)); }, '#250 main', 2, `${NEW} / ${NEW}`],
+    ['two at work on #250 and neither read', w => { JOBS['two at work'](w); opens(w, 140, both); opens(w, 150, both); listed(w, 140, 150); w.pass(B, 140, [150]); unread(w); }, '#250 #250', 2, `${NEW} / ${NEW}`],
+  ],
+};
+for (const [place, inputs] of Object.entries(BREAKS)) for (const [what, act, who, lanes, line] of inputs) {
+  test(`break list: ${place} | ${what}`, () => {
+    const w = world(9);
+    act(w);
+    const said = answer(w, [140, 150].slice(0, who.split(' ').length));
+    if (said[0] !== null) assert.equal(said[0], who);
+    assert.equal(said[1], lanes, `lanes: ${said[2]}`);
+    if (line !== null) assert.equal(said[2], line);
+  });
+}
+
+// What the turn end leaves out of a build as another builder's: never one that may be its own.
+const OTHERS = [
+  ['one open, two at work', w => { JOBS['two at work'](w); opens(w, 140); listed(w, 140); }, { side: [], page: [] }],
+  ['one that the record names beside it', w => { JOBS['two at work, one stopped'](w); opens(w, 140); listed(w, 140); w.back(A, 'g1-page', head(140)); opens(w, 150); listed(w, 140, 150); }, { side: [140], page: [150] }],
+  ['two open, two at work, one stopped', w => { JOBS['two at work, one stopped'](w); opens(w, 140); opens(w, 150); listed(w, 140, 150); }, { side: [], page: [] }],
+  ['one open, two at work, not read', w => { JOBS['two at work'](w); opens(w, 140, both); listed(w, 140); unread(w); }, { side: [], page: [] }],
+];
+for (const [what, act, right] of OTHERS) {
+  test(`break list: others: one of no named job is not another's for a job of its task, and is for another task | ${what}`, () => {
+    const w = world(9);
+    act(w);
+    const makers = new PullMakers(new Map([...w.docs()].map(([issue, doc]) => [issue, state.jobsOf(doc)])));
+    assert.deepEqual(Object.fromEntries(Object.keys(right).map(name => [name, makers.others(A, name)])), right);
+    assert.deepEqual(makers.others(B, 'main'), [140, 150].filter(number => makers.of(number).length));
+  });
+}

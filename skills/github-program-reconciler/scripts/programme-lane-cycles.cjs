@@ -130,8 +130,8 @@ class LaneCycles {
     const { outcome, view, build, role, handed, tracked } = job;
     const cycle = (gate, pr, { head = null, moves = gate && 'gate', aboard = null, landing = false } = {}) => ({ issue: outcome.issue, slice: gate === null && job.makes(pr)?.name === null ? null : job.slice, role: gate, assignment: gate ? view.gate.assignment.id : null, pr, head,
       quiet: signs && gate !== null && pr === null && this.#rules.jobWork(outcome, view, board)?.kind === 'quiet', moves, train: null, landing, aboard });
-    // One it is tied to only as sought stands for a build whose own is not known.
-    const stands = mine.find(number => SEEKING.includes(tie(job, number))) ?? null;
+    // One it is tied to only as sought stands for a build whose own is not known: the surest tie, never the lower number.
+    const stands = mine.filter(number => SEEKING.includes(tie(job, number))).sort((a, b) => tie(job, a) - tie(job, b))[0] ?? null;
     const atWork = role === 'G0' ? null : role;
     const on = (atWork || handed) && (job.on ?? stands);
     const ofPr = number => {
