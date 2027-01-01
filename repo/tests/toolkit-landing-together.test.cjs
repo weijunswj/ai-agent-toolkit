@@ -13,8 +13,8 @@ const test = require('node:test');
 
 // First: the scripts take the way to start a program as they load.
 const eachRead = require('./support/each-read.cjs');
-const { both, edit, fail, FAIL, FAILED, github, GOES, lands50, LATER, LANDS, LOOKS, mains, mateFail, NAMED, of60, older, ourFail, ourPass, asked, PASS, draft60, READY, review, said60, SAID, SAYS, SETTINGS, STANDS, third, together } = require('./support/landing-pair.cjs');
-const { clean, PLAIN } = require('./support/train-owner-scene.cjs');
+const { both, edit, fail, FAIL, FAILED, github, GOES, lands50, LATER, LANDS, LOOKS, mains, MARKED, mateFail, NAMED, of60, older, ourFail, ourPass, asked, PASS, draft60, READY, review, said60, SAID, SAYS, SETTINGS, STANDS, third, together } = require('./support/landing-pair.cjs');
+const { clean } = require('./support/train-owner-scene.cjs');
 
 test.after(clean);
 

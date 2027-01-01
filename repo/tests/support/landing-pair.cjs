@@ -134,4 +134,4 @@ const LOOKS = { step: cell => cell.step(50) ?? 'it goes', hold: cell => cell.hol
 const GOES = /^it goes$/, READY = number => new RegExp(`^#${number} is ready too, so #50 lands with a merge train`), SAYS = /teammate failed it at [0-9a-f]{7}, and no later review answers that/;
 const NAMED = new RegExp(`^#60: ${SAYS.source}, so get that answered first$`);
 
-module.exports = { both, edit, fail, FAIL, FAILED, github, GOES, lands50, LATER, LANDS, LOOKS, mains, mateFail, NAMED, node, of60, older, ourFail, ourPass, asked, PASS, draft60, READY, review, said60, SAID, SAYS, SETTINGS, STANDS, third, tiered, together, trainOf };
+module.exports = { both, edit, fail, FAIL, FAILED, github, GOES, lands50, LATER, LANDS, LOOKS, mains, MARKED, mateFail, NAMED, node, of60, older, ourFail, ourPass, asked, PASS, draft60, READY, review, said60, SAID, SAYS, SETTINGS, STANDS, third, tiered, together, trainOf };
