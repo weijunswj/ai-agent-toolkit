@@ -166,6 +166,9 @@ class HostLaunches {
     return false;
   }
 
+  // Every text the call runs, its own first.
+  texts(text, shell, read = this.reader(shell), waits = false) { return [...new Set([...textsRun([text], shell, read, { waits })].map(one => one.text))]; }
+
   // Whether a program that may run it could take a script from a place nobody can read (unreadPlace): the call names such a place, and not
   // every program in it only reads. The two may stand in different commands, since a file, a numbered input or a substitution can bring
   // them together, and what the script says does not count.

@@ -795,8 +795,11 @@ function mergeWords(before, words) {
   const target = words.find((word, index) => !word.startsWith('-') && !VALUE_FLAGS.has(words[index - 1]));
   const url = target ? PR_URL.exec(target) : null;
   const pr = url ? Number(url[2]) : target && /^#?\d+$/.test(target) ? Number(target.replace('#', '')) : null;
-  const named = url ? url[1] : flagValue(words, ['--repo', '-R']) || flagValue(before, ['--repo', '-R']);
-  return { pr, named: named || null, sha: flagValue(words, ['--match-head-commit']), auto: words.includes('--auto'), flags: words.filter(word => word.startsWith('-')) };
+  // gh takes the last repository named, and none in another option's value, so one that stands there, differs or is not plain makes it unclear.
+  const all = [...before, ...words]; const at = all.flatMap((word, index) => (/^(?:--repo(?:=|$)|-[A-Za-z]*R)/.test(word) ? [index] : []));
+  const repositories = at.map(index => (/^(?:--repo|-R)$/.test(all[index]) ? all[index + 1] : /^(?:--repo|-R)=(.*)$/s.exec(all[index])?.[1]) || '');
+  const unclear = !url && (repositories.some(one => !one || one !== repositories[0]) || at.some(index => VALUE_FLAGS.has(all[index - 1])));
+  return { pr, named: (url ? url[1] : repositories.at(-1)) || null, unclear, sha: flagValue(words, ['--match-head-commit']), auto: words.includes('--auto'), flags: words.filter(word => word.startsWith('-')) };
 }
 const mergeKey = ({ pr, named, sha, auto }) => JSON.stringify([pr, named, sha, auto]);
 
@@ -806,8 +809,8 @@ function shellMerges(text, cwd, environment = {}) {
   const merges = [];
   const here = () => (typeof environment.GH_REPO === 'string' && environment.GH_REPO ? environment.GH_REPO : ambiguousTarget(cwd) ? null : repositoryOf(cwd));
   for (const match of text.matchAll(GH_PR_MERGE)) {
-    const { pr, named, sha, auto, flags } = mergeWords(wordsOf(match[1]), wordsOf(match[2]));
-    merges.push({ repository: named || here(), pr, sha, auto, explicit: Boolean(named), kind: 'gh', flags, end: match.index + match[0].length - match[2].length });
+    const { pr, named, unclear, sha, auto, flags } = mergeWords(wordsOf(match[1]), wordsOf(match[2]));
+    merges.push({ repository: named || here(), pr, sha, auto, explicit: Boolean(named), unclear, kind: 'gh', flags, end: match.index + match[0].length - match[2].length });
   }
   // Searched across the whole command, so a quoted value with a newline, ; & or | before it does
   // not hide the path. With more than one, no sha= field is trusted.
@@ -1240,7 +1243,7 @@ function launchReads(waits, beside) {
   const found = new Map();
   return (text, shell) => {
     const key = `${shell === 'posix' || shell === 'powershell' ? shell : ''} ${text}`;
-    if (!found.has(key)) { const read = launches.reader(shell); let starts; found.set(key, { shared: read(text, { waits }), settled: () => settledReadings(text, shell).map(settled => read(text, { settled, waits })), printsPush: () => launches.printsPush(text, shell, read, waits), unreadScript: () => launches.unreadScript(text, shell, read, waits), starts: () => (starts ??= [text, ...beside].reduce((started, one) => started || launches.starts(one, shell, read, waits), false)) }); }
+    if (!found.has(key)) { const read = launches.reader(shell); let starts; found.set(key, { shared: read(text, { waits }), settled: () => settledReadings(text, shell).map(settled => read(text, { settled, waits })), texts: () => launches.texts(text, shell, read, waits), printsPush: () => launches.printsPush(text, shell, read, waits), unreadScript: () => launches.unreadScript(text, shell, read, waits), starts: () => (starts ??= [text, ...beside].reduce((started, one) => started || launches.starts(one, shell, read, waits), false)) }); }
     return found.get(key);
   };
 }
@@ -1251,10 +1254,11 @@ const UNREAD_SCRIPT = 'this command names a place whose text Toolkit cannot read
 // what an approval can allow; '' when there is none.
 function shellRefusal(text, cwd, registryOptions, shell, destinations, launched) {
   if (namesSavedFiles(text)) return refuse(REFUSALS.saved);
-  if (clearedHostEnvironment(text)) return refuse('starting another coding-agent session with an empty environment hides the running session, so this launch is refused.');
+  const runs = launched(text, shell).texts();
+  if (runs.some(clearedHostEnvironment)) return refuse('starting another coding-agent session with an empty environment hides the running session, so this launch is refused.');
   // Search arguments and test files are not hook invocations. Read the common command wrappers
   // and Node's harmless warning flag; Codex's start script writes a mark without any event flag.
-  const sessionStartFeed = hookStartFeed(text);
+  const sessionStartFeed = runs.some(one => hookStartFeed(one));
   if (HOOK_FEED.test(text) && clearedEnvironment(text)) return refuse('merge authority must come from the user, so a command that names Toolkit\'s hook scripts and starts with an empty environment is refused. ' + HOOK_TESTS);
   if (HOOK_FEED.test(text) && ((PROMPT_HOOK_FEED.test(text) && (FEED_WORDS.test(text) || (TOOL_FEED_WORDS.test(text) && runsScript(text)))) || sessionStartFeed) && !PlainReads.only(text, cwd, shell)) return refuse('merge authority must come from the user, so commands that load Toolkit\'s hook scripts or feed them a prompt, tool or session-start event are refused. ' + HOOK_TESTS);
   // Pushes are judged on each reading, and a refusal under any stands: the split reading
@@ -1945,7 +1949,7 @@ function decideCall(input, { registryOptions = {}, now, environment = process.en
     // git is asked once and its time limit covers every reading.
     const destinations = () => scopeProofs.get(PushDestinations) || scopeProofs.set(PushDestinations, new PushDestinations(governance, registryOptions)).get(PushDestinations);
     // An unknown shell is judged under each reading (shellReadings); the first refusal stands.
-    const launched = launchReads(!joined && !shellOf(input, host) && bashWaits(call.text), call.beside);
+    const launched = launchReads(!joined && !shellOf(input, host) && bashWaits(call.text), [...call.beside, ...(readings.includes(call.text) ? [] : [call.text])]);
     const refusal = shellReadings(shellOf(input, host)).flatMap(shell => readings.map(reading => shellRefusal(joined ? `${reading}\n${joined}` : reading, cwd, registryOptions, shell, destinations, launched))).find(Boolean) || folderRefusal(input, registryOptions, host);
     if (refusal) return refusal;
     if (isCheckCommand(text, cwd)) return { deny: checkText(input, cwd, { environment, registryOptions, now, host, continuation, startedBySession }) };
@@ -1968,6 +1972,7 @@ function decideCall(input, { registryOptions = {}, now, environment = process.en
         }
       }
     }
+    if (merges.some(merge => merge.unclear)) return deny('this merge command names its repository twice, or in a way Toolkit cannot read for sure, so it is refused. Name it once, with --repo owner/name or a pull request URL, and put the text of a comment in a file (--body-file).');
     // A wrapper option that moves the folder (`sudo -D x`, `env --chdir x`) moves it as a cd first does: the shared reader marks it.
     // Both are looked for in each reading a merge is read from, so one cut by a line continuation counts too.
     const movedByWrapper = reading => shellReadings(shellOf(input, host)).some(shell => inOrder(sharedCommands(reading, shell) || [])[0].some(command => command.movesTarget));
