@@ -52,6 +52,9 @@ const digestOf = text => crypto.createHash('sha256').update(String(text).replace
 // The time a day given as 2027-01-15 starts (UTC), or null where it is no day of the calendar.
 const dayOf = text => { const at = /^\d{4}-\d\d-\d\d$/.test(text ?? '') ? Date.parse(text) : NaN; return Number.isFinite(at) && new Date(at).toISOString().startsWith(text) ? at : null; };
 const untilOf = note => dayOf(/^until (\S{10}): /.exec(note ?? '')?.[1]);
+// Whether a recorded wait still stands at `now`: one on somebody until a record is posted, one on a date until that day. An
+// answer dated ahead (a clock that was wrong) and a date with no day to read stand for nothing.
+const stands = ({ at, waits, note, news }, now) => !news && now - Date.parse(at) > -DAY && (waits === 'date' ? now < (untilOf(note) ?? now) : WORD.includes(waits));
 // The newest record a check, or a stored group of them, knows of.
 const knownTo = ({ at, news }) => Date.parse(news ?? at);
 const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
@@ -118,8 +121,9 @@ class TaskChecks {
   due({ check }) {
     if (check.waits === 'build') return false;
     if (check.news) return true;
-    const at = Date.parse(check.at), until = check.waits === 'date' ? untilOf(check.note) : null;
-    return !(this.now < (until ?? at + CHECK_DAYS * DAY) && this.now - at > -DAY);
+    if (check.waits === 'date' && untilOf(check.note) !== null) return !stands(check, this.now);
+    const at = Date.parse(check.at);
+    return !(this.now < at + CHECK_DAYS * DAY && this.now - at > -DAY);
   }
 
   // Whether these rows say all the task waits on, so that no other finding has to: each waits on a person, a reply, a live
@@ -199,6 +203,30 @@ function rowWaits(parent) {
   return Object.fromEntries(Object.entries(kept).map(([issue, stored]) => [issue, open(stored).map(({ at, waits, news, rows }) => ({ at, waits, ...(news === undefined ? {} : { news }), rows }))]).filter(([, groups]) => groups.length));
 }
 const rowWaitsValid = value => isObject(value) && Object.entries(value).every(([issue, stored]) => /^[1-9]\d{0,8}$/.test(issue) && readGroups(stored) !== null);
+
+// What the recorded waits leave of one task to build, for its board row and all that reads it, by the parent's stored checks
+// and the task's own document (`child`): { build, text }, how many of its open rows can be built and which ones wait on what,
+// never why; null where no wait stands or its rows are not counted. `held()` gives the rows a blocker of their own holds. A
+// row not looked at yet counts as one to build. The failure it prevents (#1808 row 447): a task whose every row waited on a
+// person or a date read NEXT UP, `rows left to build`, and was the next free lane's pick.
+function rowsWaiting({ parent, child, now, held, pageRows }) {
+  const groups = readGroups(parent?.private?.row_checks?.[child.issue]) || [], { done_when: count, rows: set } = child.private || {};
+  const open = count ? count.total - count.ticked : 0;
+  if (!open || !groups.some(group => stands(group, now))) return null;
+  const kept = groups.flatMap(group => group.rows.map(([id, digest]) => ({ id, digest, wait: stands(group, now) ? group : null })));
+  const waitOf = ({ id, text }) => kept.find(row => row.id === id && row.digest === digestOf(text))?.wait ?? null;
+  const rows = set ? [...pageRows.rowsLeft(set).map(item => ({ id: item.id, own: item.slice === 'You', wait: waitOf(item) })), ...kept.filter(row => !row.id)] : kept;
+  const waiting = rows.filter(row => row.wait);
+  if (!waiting.length) return null;
+  const { runsOf, runsText } = require('./programme-finding-facts.cjs'), parts = held();
+  const left = rows.filter(row => !row.wait && !row.own && !(row.id && parts.includes(row.id))).length;
+  const on = new Map();
+  for (const { id, wait } of waiting) { const what = `${WAITS[wait.waits]}${wait.waits === 'date' ? `, ${new Date(untilOf(wait.note)).toISOString().slice(0, 10)}` : ''}`; on.set(what, [...(on.get(what) || []), id]); }
+  const named = ids => { const numbers = ids.filter(Boolean).sort((a, b) => a - b), loose = ids.length - numbers.length; return [numbers.length ? `row${numbers.length === 1 ? '' : 's'} ${runsText(runsOf(numbers))}` : null, loose ? `${plural(loose, 'row')} with no number` : null].filter(Boolean).join(' and '); };
+  const own = rows.filter(row => row.own && !row.wait).map(row => row.id);
+  return { build: Math.min(open, left + Math.max(0, open - rows.length)),
+    text: [...[...on].map(([what, ids]) => `${named(ids)} ${ids.length === 1 ? 'waits' : 'wait'} ${what}`), ...(own.length ? [`${named(own)} ${own.length === 1 ? 'is' : 'are'} the owner's test`] : [])].join('; ') };
+}
 
 // The time from which the comments of a task with these stored checks are to be read for rowsHeard.
 const rowsKnownTo = stored => new Date(Math.min(...stored.map(knownTo))).toISOString();
@@ -302,6 +330,9 @@ class RowCheckPass {
     const held = (doc.attention || []).filter(entry => entry.code === CODE).map(entry => entry.id);
     return list.map(fold => ({ ...fold, seen: (fold.seen || []).filter(finding => finding.code !== CODE), hold: [...(fold.hold || []), ...held] }));
   }
+
+  // `parent` with the checks this pass found, for the pages it plans; as it is where nothing changed or it holds newer ones.
+  over(parent) { return this.changed && this.current(parent) ? { ...parent, private: { ...parent.private, row_checks: this.next } } : parent; }
 
   // Puts the checks on the document being written: true when that changed it.
   put(doc) {
@@ -412,4 +443,4 @@ function takeoverLines(parent, binding, command) {
     ...(broken.length ? [`The checks on record of ${broken.join(', ')} do not read, so the next refresh lists those rows again`] : [])];
 }
 
-module.exports = Object.freeze({ CHECK_DAYS, CODE, dayOf, RowCheckPass, TaskChecks, WAITS, argsProblem, confirmRows, confirmedBefore, gateRows, openRows, readsWaiting, rowWaits, rowWaitsValid, rowsHeard, rowsKnownTo, takeoverLines });
+module.exports = Object.freeze({ CHECK_DAYS, CODE, dayOf, RowCheckPass, TaskChecks, WAITS, argsProblem, confirmRows, confirmedBefore, gateRows, openRows, readsWaiting, rowWaits, rowWaitsValid, rowsHeard, rowsKnownTo, rowsWaiting, takeoverLines });

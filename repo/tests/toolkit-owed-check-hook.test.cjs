@@ -2157,7 +2157,7 @@ test('O-48d a task waiting on its own pull request stays on the held list', () =
   };
   const tasks = [task(3, 30), task(61, 610, ['pr #610: G2 round 1 at aaaaaaa is running'])];
   const held = state.heldTasks({ outcomes: tasks.map(entry => entry.outcome) }, new Map(tasks.map(entry => [entry.outcome.issue, entry.doc])),
-    { now: NOW, journals: new Map(), unblocked: new Set(), finished: new Set(), fixOwed: null, owedMerged: new Map(), reviewHeld: new Map() });
+    { now: NOW, journals: new Map(), unblocked: new Set(), finished: new Set(), fixOwed: null, owedMerged: new Map(), reviewHeld: new Map(), rowWaits: () => null });
   assert.deepEqual(held, [3, 61]);
 });
 
