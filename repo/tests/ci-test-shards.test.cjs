@@ -15,6 +15,7 @@ const shards = require('../scripts/ci-test-shards.cjs');
 const testsWorkflow = require('../scripts/toolkit-tests-workflow.cjs');
 const runner = require('../scripts/run-tests.cjs');
 const nodeTest = require('../scripts/test-split/pieces/node-test.cjs');
+const { quietGit } = require('./support/quiet-git.cjs');
 const { holdOnRemove } = require('./support/remove-temp-folder.cjs');
 const { writeTestConfig } = require('./support/test-config-fixture.cjs');
 
@@ -1111,6 +1112,7 @@ test('the runner says what a local run leaves to CI, and one flag takes the wide
   delete process.env.NODE_TEST_CONTEXT;
   t.after(() => { if (context !== undefined) process.env.NODE_TEST_CONTEXT = context; });
   git('init', '-q');
+  quietGit(work);
   git('add', '-A');
   git('commit', '-q', '-m', 'base');
   const base = git('rev-parse', 'HEAD');

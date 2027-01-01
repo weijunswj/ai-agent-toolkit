@@ -507,7 +507,7 @@ test('each line that a loop is fed is read for itself', t => {
   const ctx = context(t);
   assert.deepEqual(FED_LOOPS.map(([, form]) => [answers(ctx, form), form]), FED_LOOPS);
 });
-// The break list of that reading: for each place that passes a text by, or calls one fine (`meant`, in decisions/shell.cjs), four lines that meet
+// The break list of that reading: for each place that passes a text by, or calls one fine (it was `meant`, in decisions/shell.cjs), four lines that meet
 // its condition as written and run their act all the same.
 const FED_BREAK = {
   "a word that opens no loop is passed by": [
