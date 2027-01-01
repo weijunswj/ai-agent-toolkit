@@ -365,12 +365,13 @@ const lastTry = entry => entry.again?.at ?? entry.at;
 // numbers its title and brief name; with none, it covers the gate of work that began before it (`since`), and only
 // while that work is the one task at work then (`sole(at)`, the caller's read): with two, it may be either's, so it
 // holds neither (PR 2225 G2 L2) and is named on its own. One that another start of its task passed covers only work
-// with no start of its own (`served` false).
+// with no start of its own (`served` false). `lanes(held)` gives the starts that take a free lane once the owner's next message begins
+// them, whatever their task: a plan, build or review, but none parked and none that `held` says has its lane already.
 function coverOf(entries, denied = []) {
   const { plainPrs, taskOf, launchPrs } = require('./toolkit-owed-ready-line.cjs');
   const { workNamed } = require('./toolkit-owed-builds.cjs');
   const { heldBrief } = require('./toolkit-gate-brief.cjs');
-  const read = entry => ({ gate: entry.gate, assignment: entry.assignment, task: taskOf(entry.assignment), work: workNamed(entry.brief), prs: launchPrs(entry.brief), agentUat: entry.agentUat, at: entry.at, kind: entry.kind, held: heldBrief(entry.brief) });
+  const read = entry => ({ title: entry.title, gate: entry.gate, assignment: entry.assignment, task: taskOf(entry.assignment), work: workNamed(entry.brief), prs: launchPrs(entry.brief), agentUat: entry.agentUat, at: entry.at, kind: entry.kind, held: heldBrief(entry.brief) });
   const waits = (entries || []).map(read);
   const refused = denied.map(entry => {
     const words = `${entry.title}\n${entry.brief}`;
@@ -385,6 +386,7 @@ function coverOf(entries, denied = []) {
   const NOBODY = () => null;
   return Object.freeze({
     task: issue => list.some(item => item.task !== null && item.task === issue),
+    lanes: held => waits.filter(item => ['G0', 'G1', 'G2'].includes(item.gate) && !item.agentUat && !item.held && !held(item)),
     parked: waits.filter(item => (item.gate === 'G0' || item.gate === 'G1') && item.held).length,
     build: issue => list.some(item => (item.gate === 'G0' || item.gate === 'G1') && (item.task === issue || (item.task === null && item.named?.includes(issue)))),
     agentUat: (issue, head) => list.some(item => item.agentUat?.issue === issue && (item.agentUat.head === null || item.agentUat.head === head)),

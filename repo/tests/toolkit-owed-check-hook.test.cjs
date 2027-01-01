@@ -2113,7 +2113,11 @@ test('O-48b the cache lanes part holds numbers only and is refused whole when ma
   assert.deepEqual([...cache.CHORE_KINDS], Object.keys(state.CONTROLLER_CHORES), 'the cache knows every chore kind the reconciler names');
   const fx = fixture(t);
   const deps = { home: fx.home, now: () => iso(NOW) };
-  const write = lanes => { cache.writeCache(fx.repository, { complete: true, net: [], lanes }, deps); const read = cache.readCache(fx.repository, deps); return [read.lanes, read.lanes_unknown]; };
+  const write = lanes => { cache.writeCache(fx.repository, { complete: true, net: [], lanes }, deps); const read = cache.readCache(fx.repository, deps);
+    // The lanes one by one are unknown in a part written without them, and read back as they were.
+    const { cycles, prs, patched, ...rest } = read.lanes ?? {}, as = { cycles: lanes.cycles ?? null, prs: lanes.prs ?? null, patched: lanes.patched ?? [] };
+    if (read.lanes) assert.deepEqual({ cycles, prs, patched }, as);
+    return [read.lanes && rest, read.lanes_unknown]; };
   const none = { items: [], count: 0 };
   const good = { in_use: 2, picks: [{ issue: 9, pr: null }, { issue: 6, pr: 60 }], chores: { items: [{ issue: 3, kind: 'merge' }], count: 4 } };
   // A lanes part with no held list, builds or working chats (an older writer) reads them as unknown, never as none.
@@ -2134,6 +2138,11 @@ test('O-48b the cache lanes part holds numbers only and is refused whole when ma
   assert.deepEqual(write({ ...good, blocked: [waits] }), [{ ...good, held: null, builds: null, blocked: [waits], working: null }, null]);
   for (const bad of [waits, [waits, waits], [{ ...waits, issue: 'x' }], [{ ...waits, pr: '60' }], [{ ...waits, on: ['free text'] }], [{ ...waits, on: 6 }]]) assert.deepEqual(write({ ...good, blocked: bad }), [null, 'MALFORMED'], JSON.stringify(bad));
   for (const bad of [chat, [chat, chat], [{ ...chat, session: CHILD(1) }], [{ session: chat.session }], [{ ...chat, queue: -1 }], [{ ...chat, queue: '4' }], [{ ...chat, frees: true }], [{ ...chat, frees: 'free text' }]]) assert.deepEqual(write({ ...good, working: bad }), [null, 'MALFORMED'], JSON.stringify(bad));
+  // The lanes one by one: `in_use` is counted from them, one a pull request and none for a member of a train.
+  const lane = { issue: 3, pr: 30, assignment: 'g1-3' }, alone = { issue: 9, pr: null, assignment: 'g0-9' }, read = { held: null, builds: null, blocked: null, working: null };
+  for (const [cycles, inUse] of [[[], 0], [[lane, alone], 2], [[lane, { ...lane, issue: 6 }], 1], [[lane, { ...alone, pr: 60, shares: true }], 1]]) assert.deepEqual(write({ ...good, cycles, prs: [30, 60] }), [{ ...good, ...read, in_use: inUse }, null], JSON.stringify(cycles));
+  for (const bad of [lane, [{ ...lane, issue: 'x' }], [{ ...lane, pr: '30' }], [{ ...lane, assignment: 7 }]]) assert.deepEqual(write({ ...good, cycles: bad }), [null, 'MALFORMED'], JSON.stringify(bad));
+  for (const bad of [{ prs: ['30'] }, { prs: 30 }, { patched: [{ issue: 3 }] }, { patched: [{ issue: 3, at: 'now' }] }]) assert.deepEqual(write({ ...good, ...bad }), [null, 'MALFORMED'], JSON.stringify(bad));
   // The held list is issue numbers only, lowest first, each once, at most LANES_HELD_LIMIT.
   for (const bad of [[9, 3], [3, 3], ['3'], [0], 3, Array.from({ length: cache.LANES_HELD_LIMIT + 1 }, (_, i) => i + 1)]) {
     assert.deepEqual(write({ ...good, held: bad }), [null, 'MALFORMED'], JSON.stringify(bad));

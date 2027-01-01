@@ -1,0 +1,91 @@
+'use strict';
+
+// How many lanes are free, and for which task, has one answer: a start, `show --queue`, a dry run and the turn end of the
+// controller's chat give the same one (#1808 rows 473, 476, 478 and 479). Each test drives the real commands on a programme of
+// its own (support/lane-world.cjs) and the real turn end on the files they keep (support/lane-turn-end.cjs).
+
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const test = require('node:test');
+const cli = require('../../skills/github-program-reconciler/scripts/programme.cjs');
+const cache = require('../../skills/github-program-reconciler/scripts/programme-attention-cache.cjs');
+const { TASKS: [A, B, C, D, E], HOUR, world: made, finished, later, step, plan, inTurn, during, isWrite, refused, update } = require('./support/lane-steps.cjs');
+const { LaneChat } = require('./support/lane-turn-end.cjs');
+const { REPOSITORY } = require('./support/lane-world.cjs');
+const { NOW } = require('./support/owed-check-fixture.cjs');
+
+// A programme at the time of the chat's fixture, its picture read once.
+const world = (live, ...all) => { const w = made(live, w => later(NOW - w.github.clock)(w), ...all); w.cached(); return w; };
+// What a turn end of a new chat says of the lanes, with `waiting` starts ([title, gate, assignment, ...lines]).
+const turnEnd = (t, w, ...waiting) => { const chat = new LaneChat(t, w); for (const start of waiting) chat.waits(...start); return chat.lanes(); };
+// Its free lanes and the tasks it names to start: [1, 250, 260].
+const told = text => (text ? [Number(/(\d+) lanes? free/.exec(text)?.[1]), ...[...(/lanes are taken: (.*?) \(a task that waits/.exec(text)?.[1] ?? '').matchAll(/#(\d+)/g)].map(match => Number(match[1]))] : []);
+const queue = w => { const { lanes, queue: { next } } = w.ok('show --queue'); return [lanes.cycles.length, next]; };
+const attentionFile = w => cache.cacheFile(REPOSITORY, { attentionDir: w.attentionDir });
+const patch = (w, issue, value) => {
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'lane-patch-')), 'patch.json');
+  fs.writeFileSync(file, JSON.stringify(value));
+  try { w.ok(`update --issue ${issue} --patch`, file); } finally { fs.rmSync(path.dirname(file), { recursive: true, force: true }); }
+};
+
+test('row 479: a start that waits for the owner takes a free lane, whether or not its task is a pick', t => {
+  assert.deepEqual(told(turnEnd(t, world(2))), [2, A, B], 'nothing waits');
+  // #290 is the fifth in the queue, so no pick of two lanes.
+  const text = turnEnd(t, world(2), [`G0 #${E}`, 'G0', `g0-${E}-x`]);
+  assert.deepEqual(told(text), [1, A]);
+  assert.match(text, new RegExp(`1 lane free \\(0 in use and 1 for a start that waits, cap 2\\).*; #${E} already waits to start at the owner's next message`));
+  assert.deepEqual(told(turnEnd(t, world(3), [`G0 #${B}`, 'G0', `g0-${B}-x`])), [2, A, C], 'one that is a pick');
+});
+
+test('row 479: with every free lane taken by a start that waits, the turn end names no task', t => {
+  assert.equal(turnEnd(t, world(1), [`G0 #${E}`, 'G0', `g0-${E}-x`]), '');
+  assert.equal(turnEnd(t, world(2), [`G0 #${D}`, 'G0', `g0-${D}-x`], [`G0 #${E}`, 'G0', `g0-${E}-x`]), '');
+});
+
+test('row 479 twin: a start that the controller let go frees its lane again', t => {
+  const w = world(1), chat = new LaneChat(t, w).waits(`G0 #${E}`, 'G0', `g0-${E}-x`);
+  assert.equal(chat.lanes(), '');
+  chat.letGo();
+  assert.deepEqual(told(chat.lanes()), [1, A]);
+});
+
+test('row 479: a recorded wait holds while the free lanes and the waiting starts are the same, and ends once a lane is free', t => {
+  const w = world(3), chat = new LaneChat(t, w).waits(`G0 #${E}`, 'G0', `g0-${E}-x`);
+  assert.deepEqual(told(chat.lanes()), [2, A, B]);
+  assert.match(chat.wait(), /^Saved: /);
+  assert.equal(chat.lanes(), '', 'the same picture');
+  patch(w, A, { lifecycle: 'HOLD' });
+  w.cached();
+  assert.equal(chat.lanes(), '', 'other picks, as many free lanes');
+  w.lanes(4);
+  assert.deepEqual(told(chat.lanes()), [3, B, C, D], 'a newly free lane is always told');
+});
+
+test('row 479: a start made while a pass reads the tasks still holds its lane after the pass saved its picture', t => {
+  const w = world(2);
+  // The pass has its tasks before it reads the open pull requests, and saves what it then knew over the start.
+  const seen = during(w, call => /app\/pulls\?state=open/.test(call.path), () => plan(w, A));
+  w.cached();
+  assert.equal(seen.said, 'starts');
+  assert.deepEqual(told(turnEnd(t, w)), [1, A, B], '#250 only for another slice beside that plan');
+});
+
+test('row 479: a picture older than a start that this computer recorded counts that start', t => {
+  const w = world(2), before = fs.readFileSync(attentionFile(w), 'utf8');
+  w.gate(A, 'G0', `g0-${A}-x`);
+  w.launched(A, `g0-${A}-x`);
+  fs.writeFileSync(attentionFile(w), before);
+  assert.deepEqual(told(turnEnd(t, w)).slice(0, 1), [1]);
+});
+
+test('row 479: each start and each end counts at the next turn end, with no pass between', t => {
+  const w = world(2);
+  w.gate(A, 'G0', 'g0-a');
+  assert.deepEqual(told(turnEnd(t, w)).slice(0, 1), [1]);
+  w.gate(B, 'G0', 'g0-b');
+  assert.equal(turnEnd(t, w), '');
+  w.ok(`interrupt --issue ${A} --reason ended`);
+  assert.deepEqual(told(turnEnd(t, w)).slice(0, 1), [1]);
+});

@@ -8135,13 +8135,13 @@ function ownerScripts() {
 // when no pull request is open outside drafts. Where merge trains are off, each ready pull request
 // merges alone. `open`, when given, is the open list already read (graphPullRequests), so a caller that
 // needs it too reads it once. With `carries` (a carry reader), also `moved` and `carried`: the open pull requests whose
-// head moved past their last passing review and need a delta review, or do not (boardingOf). Throws what the reads throw.
+// head moved past their last passing review and need a delta review, or do not (boardingOf). `pulls` is what was read of each. Throws what the reads throw.
 function landingDue({ reader, binding, now, open = null, carries = null }) {
   const listed = (open || reader.graphPullRequests('open', () => {})).filter(pr => pr.state === 'OPEN');
   const live = listed.filter(pr => !pr.draft).map(pr => pr.number);
   if (!live.length) return { inflight: null, main: 'free', route: 'NONE', ready: [], ...(carries ? { moved: [], carried: [] } : {}) };
   const required = binding.required_checks || [], read = reader.boardingFacts(live, { required, whole: false });
-  const judge = how => boardingOf(read, listed, required, now, { repository: binding.repository, trainsOff: binding.task_prs?.merge_train === 'off', autoMerge: binding.task_prs?.auto_merge ?? null, askOwner: binding.task_prs?.ask_owner, account: reader.ownAccount(), judges: reader.judges, ...how });
+  const judge = how => Object.assign(boardingOf(read, listed, required, now, { repository: binding.repository, trainsOff: binding.task_prs?.merge_train === 'off', autoMerge: binding.task_prs?.auto_merge ?? null, askOwner: binding.task_prs?.ask_owner, account: reader.ownAccount(), judges: reader.judges, ...how }), { pulls: read.pulls });
   const told = new Map(), once = carries && ((from, to, how) => { const key = `${from}:${to}`; if (!told.has(key)) told.set(key, carries(from, to, how)); return told.get(key); });
   const due = judge({ carries: once });
   const green = new Set([...due.ready, ...(due.ejected || []), ...(due.owner_wait || [])].map(entry => entry.number));

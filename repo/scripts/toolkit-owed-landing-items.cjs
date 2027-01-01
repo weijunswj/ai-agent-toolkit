@@ -93,23 +93,52 @@ function reviewCapItems(landing) {
   return out;
 }
 
-// Free lanes are owed work (#1467, owner 11 Dec 2026), at a controller's turn end: this computer's lane cap less the lanes in
-// use (the attention cache's `in_use`, programme-state.cjs lanesInUse), less one for each landing the picks hold and nobody
-// does, is how many plans and builds may start now. Each free lane gets one pick, in the order the lanes take them
+// The lanes now and what wants one, as a start counts them (programme-lane-limit.cjs), for everything a turn end says of free lanes. The attention
+// cache (`cache.lanes`, which holds some) has the cycles and the picks of the last pass, each task's own as the last accepted write left them; this
+// adds what only this computer knows now: the landing steps here (`here.marks`, LandingMarks read), a start recorded here (`here.recorded`)
+// that the cache does not show yet, and the starts that wait for the owner's next message (`cover`), each of which takes one free lane whatever
+// its task. `live` is the lane cap. Returns { inUse, open, free, starts, begun, picks, lands, stands }: `begun` are the tasks such a start is for, never named to start again, `open` lanes hold nothing, `free` are those left for new
+// work once each landing that can go on and each start that waits has one, and `stands` names the free lanes, the waiting starts and the tasks governance waits on (`governed`), for a recorded wait.
+// The failure it prevents: a start, a landing step and a refused start each took a lane that the turn end went on calling free (1 Jan 2027).
+function lanesNow({ cache, landing, cover, live, governed = [], here: { marks = { steps: [], waits: [] }, recorded = [] } = {} }) {
+  const { LandingMarks } = require('../../skills/github-program-reconciler/scripts/programme-landing-marks.cjs');
+  const { lanes, lanes_as_of: asOf } = cache, cycles = lanes.cycles ?? [];
+  const holds = prs => cycles.some(({ pr }) => prs.includes(pr));
+  // Without the cycles one by one (an older Toolkit's cache) nothing says which of these the count holds already.
+  const steps = lanes.cycles ? LandingMarks.lanes(marks.steps, holds) : [];
+  const seen = issue => Math.max(...[asOf, ...(lanes.patched ?? []).filter(entry => entry.issue === issue).map(({ at }) => at)].map(at => Date.parse(at ?? 0)));
+  const known = ({ assignment, task, prs = [] }) => cycles.some(cycle => (assignment && cycle.assignment === assignment) || (/^g2/i.test(assignment ?? '') && !prs.length && cycle.issue === task)) || holds(prs) || steps.some(step => step.prs.some(pr => prs.includes(pr)));
+  const unseen = lanes.cycles ? (recorded ?? []).filter(({ issue, assignment, closed, at }) => !closed && Date.parse(at) > seen(issue) && !known({ assignment, task: issue, prs: assignmentPrs(assignment) })) : [];
+  const starts = cover?.lanes(start => known(start) || unseen.some(({ assignment }) => assignment === start.assignment)) ?? [];
+  const inUse = lanes.in_use + steps.length + unseen.length, open = live - inUse;
+  const line = lanes.prs ? LandingMarks.line(marks.waits, new Set(lanes.prs)) : [];
+  const picks = picksWithout(LandingMarks.inLine(lanes.picks, line, steps.flatMap(({ prs }) => prs)), landing.ownerWait || []), lands = picks.filter(({ group }) => group === LANDING);
+  const aside = new Set((cache.held_landings || []).map(({ pr, head }) => `${pr}:${head}`)), kept = ({ pr: number }) => !(landing.open || []).some(pr => pr.number === number && (pr.draft || aside.has(`${number}:${pr.head_sha}`)));
+  // A start on a pull request that wants to land is that landing's next step, so the two take one lane.
+  const wanted = lands.filter(pick => (pick.landing?.prs ?? [pick]).some(kept)), onIts = ({ prs }) => wanted.some(pick => (pick.landing?.prs ?? [pick]).some(({ pr }) => prs.includes(pr)));
+  const free = Math.max(0, open - wanted.length - starts.filter(start => !onIts(start)).length);
+  const begun = new Set([...unseen.map(({ issue }) => issue), ...starts.filter(({ gate }) => gate !== 'G2').map(({ task }) => task)]);
+  return { inUse, open, free, starts, begun, picks, lands, stands: `lanes:${free}:${starts.map(({ assignment, title }) => assignment ?? title).sort().join(',')}:${governed.join(',')}` };
+}
+// The lanes in use and the cap in words, with the lanes that waiting starts take.
+const lanesText = ({ inUse, starts }, live, unit = '') => `${inUse}${unit && ` ${unit}${inUse === 1 ? '' : 's'}`} in use${starts.length ? ` and ${starts.length} for ${starts.length === 1 ? 'a start that waits' : 'starts that wait'}` : ''}, cap ${live}`;
+
+// Free lanes are owed work (#1467, owner 11 Dec 2026), at a controller's turn end: the lanes free for plans and builds (lanesNow)
+// are how many may start now. Each free lane gets one pick, in the order the lanes take them
 // (programme-state.cjs pickOrder), as the cache holds them (leaving out a task the sweep names to start stacked or whose own
 // pull request waits for the owner's merge card), with no lane going back to a home (INT-TK1808-9, -10). A task with a chat at
 // work (the cache's `working`) stays in its place, named for another conflict-free slice beside its open work, as many as it
 // has. A ready pull request holds only its own task's next build (INT-TK1467-1, landing-route.cjs readyReport `held`), so a
 // task it holds is left out of the picks and the rest are named beside it. No other number limits builds (INT-TK1808-6). With
 // no free lane nothing is listed. The failure it prevents: on 11 Dec 2026 the check named one task while 3 lanes sat free.
-// A pick whose start already waits for the owner's next message (`cover`, toolkit-claude-waiting-launches.cjs coverOf, #2069
-// S2) keeps its lane and is named as waiting, never asked for again. `report` is landing-route.cjs readyReport and
+// A start that waits for the owner's next message (`cover`, toolkit-claude-waiting-launches.cjs coverOf, #2069 S2) keeps its lane and is
+// named as waiting, never asked for again; a parked one keeps the lane of its own task's pick, and one the owner said No to keeps none. `report` is landing-route.cjs readyReport and
 // `liveLanes()` the lane cap. Returns { items, notes, picked }; `picked` only when it named picks, so the free-lane item,
 // which names a single pick, is left out only then. `governed` are the tasks a governance row waits on that can start
 // (governanceStarts): they come before any queue pick (#1546 row 161). `held` are the tasks whose own ready pull request
 // waits to land, for the builds to park (nextBuilds). Where landings take every free lane, or nothing else can start, the item
 // names those the ready items do not (`lands`): one that needs a repair stood there for a day with no word.
-function freeSlots({ cache, landing, report, liveLanes, cover, governed = [] }) {
+function freeSlots({ cache, landing, report, liveLanes, cover, governed = [], here }) {
   const out = { items: [], notes: [], picked: false, held: [] };
   if (!landing.read || !Array.isArray(landing.open)) return out;
   // A ready pull request holds its own task whether or not the lanes could be read.
@@ -124,32 +153,32 @@ function freeSlots({ cache, landing, report, liveLanes, cover, governed = [] }) 
   const held = new Set(out.held);
   const ahead = governed.filter(issue => !held.has(issue));
   const startable = nextBuilds({ cache, landing, held: out.held }).filter(entry => !governed.includes(entry.issue));
-  const lands = picksWithout(cache.lanes.picks, landing.ownerWait || []).filter(entry => entry.group === LANDING && !governed.includes(entry.issue));
-  const said = new Set((landing.items || []).map(item => item.pr)), repairs = lands.filter(entry => !entry.landing.prs.every(({ pr }) => said.has(pr)));
-  if (!ahead.length && !startable.length && !repairs.length) return out;
   let live = null;
   try { live = liveLanes(); } catch { live = null; }
+  const now = lanesNow({ cache, landing, cover, live: live ?? 0, governed, here }), { open, free, inUse } = now;
+  const lands = now.lands.filter(entry => !governed.includes(entry.issue));
+  const said = new Set((landing.items || []).map(item => item.pr)), repairs = lands.filter(entry => !entry.landing.prs.every(({ pr }) => said.has(pr)));
+  if (!ahead.length && !startable.length && !repairs.length) return out;
   if (!Number.isInteger(live)) {
     out.notes.push({ kind: 'settings', text: LANES_UNREAD });
     return out;
   }
-  // A free lane goes to a landing first, one for all that can land together: each the picks hold and nobody else does takes one before any build.
-  const open = live - cache.lanes.in_use, free = Math.max(0, open - lands.length);
   const running = new Set([...(cache.lanes.working || []), ...startable.filter(entry => entry.more)].map(entry => entry.issue));
-  const chosen = startPicks([...ahead, ...startable.map(entry => entry.issue)].map(issue => ({ issue, more: running.has(issue) })), { lanesFree: free }).map(entry => entry.issue);
+  const declined = issue => Boolean(cover?.build(issue) && (cover.refused('G0', issue) || cover.refused('G1', issue)));
+  const chosen = startPicks([...ahead, ...startable.map(entry => entry.issue)].filter(issue => !now.begun.has(issue)).map(issue => ({ issue, more: running.has(issue) || declined(issue) })), { lanesFree: free }).map(entry => entry.issue);
   const waiting = chosen.filter(issue => cover?.build(issue));
   const picks = chosen.filter(issue => !waiting.includes(issue));
   if (!picks.length) {
     const named = lands.slice(0, Math.max(0, open)).filter(entry => repairs.includes(entry));
     if (!named.length) return out;
-    out.items.push({ key: `slots:land:${named.map(entry => entry.landing.prs.map(({ pr }) => pr)).join(',')}:${cache.lanes.in_use}`, section: 'slots', daily: true, live: true, lands: named.length, name: `the landing of ${named.map(entry => landingText(entry.landing)).join(', then of ')}`,
-      text: `${plural(open, 'lane')} free (${cache.lanes.in_use} in use, cap ${live}): ${named.map(entry => `land ${landingText(entry.landing)}`).join(', then ')} before any new gate` });
+    out.items.push({ key: `slots:land:${named.map(entry => entry.landing.prs.map(({ pr }) => pr)).join(',')}:${inUse}`, section: 'slots', daily: true, live: true, lands: named.length, name: `the landing of ${named.map(entry => landingText(entry.landing)).join(', then of ')}`,
+      text: `${plural(open, 'lane')} free (${lanesText(now, live)}): ${named.map(entry => `land ${landingText(entry.landing)}`).join(', then ')} before any new gate` });
     out.picked = true;
     return out;
   }
-  const refused = waiting.filter(issue => cover.refused('G0', issue) || cover.refused('G1', issue));
-  const queuedUp = waiting.filter(issue => !refused.includes(issue));
-  const already = `${queuedUp.length ? `; ${queuedUp.map(issue => `#${issue}`).join(', ')} already wait${queuedUp.length === 1 ? 's' : ''} to start at the owner's next message` : ''}${refused.length ? `; the start of ${refused.map(issue => `#${issue}`).join(', ')} was refused and is held` : ''}`;
+  const refused = waiting.filter(declined);
+  const queuedUp = [...now.starts.map(({ task, title }) => (task === null ? `"${oneLine(title)}"` : `#${task}`)), ...waiting.filter(issue => !refused.includes(issue)).map(issue => `#${issue}`)];
+  const already = `${queuedUp.length ? `; ${[...new Set(queuedUp)].join(', ')} already wait${queuedUp.length === 1 ? 's' : ''} to start at the owner's next message` : ''}${refused.length ? `; the start of ${refused.map(issue => `#${issue}`).join(', ')} was refused and is held` : ''}`;
   const landsFirst = lands.length ? `, and ${lands.map(entry => landingText(entry.landing)).join(', then ')} ${lands.length === 1 && lands[0].landing.prs.length === 1 ? 'lands' : 'land'} first` : '';
   const first = picks.filter(issue => ahead.includes(issue));
   const queued = picks.filter(issue => !ahead.includes(issue));
@@ -158,8 +187,8 @@ function freeSlots({ cache, landing, report, liveLanes, cover, governed = [] }) 
   const owed = queued.filter(issue => startable.some(entry => entry.issue === issue && entry.owed));
   const rest = queued.filter(issue => !owed.includes(issue));
   const lowest = [owed.length ? `${list(owed)} first, as an earlier start skipped ${owed.length === 1 ? 'it' : 'them'} with no chat to open` : '', rest.length ? `fill in the order lanes are taken: ${list(rest)}` : ''].filter(Boolean).join(', then ');
-  out.items.push({ key: `slots:${picks.join(',')}:${cache.lanes.in_use}`, section: 'slots', daily: true, live: true, name: `the next gate of ${picks.map(issue => `#${issue}`).join(', ')}`,
-    text: `${plural(free, 'lane')} free (${cache.lanes.in_use} in use, cap ${live}${landsFirst}): ${governs}${lowest} (a task that waits or is a controller chore is skipped${held.size ? `, and so is one whose own ready PR waits to land` : ''})${already}${chosen.length < free ? '; no more tasks can start' : ''}${held.size ? `; ${report().line}` : ''}` });
+  out.items.push({ key: `slots:${picks.join(',')}:${inUse}:${now.stands}`, stands: now.stands, section: 'slots', daily: true, live: true, name: `the next gate of ${picks.map(issue => `#${issue}`).join(', ')}`,
+    text: `${plural(free, 'lane')} free (${lanesText(now, live)}${landsFirst}): ${governs}${lowest} (a task that waits or is a controller chore is skipped${held.size ? `, and so is one whose own ready PR waits to land` : ''})${already}${chosen.length < free ? '; no more tasks can start' : ''}${held.size ? `; ${report().line}` : ''}` });
   out.picked = true;
   return out;
 }
@@ -183,4 +212,4 @@ function aside({ cache, landing, held = [] }) {
 // What both free-lane reads (freeSlots, the hook's freeLanes) say where the cache holds no lanes, so it is said once.
 const lanesNotHeld = why => `free lanes were not checked: the attention cache does not hold the lanes in use (${heldWhy(why)})`;
 
-module.exports = Object.freeze({ LANES_UNREAD, lanesNotHeld, aside, assignmentPrs, freeSlots, movedHeads, nextBuilds, oneLine, reviewCapItems, sayOnlySaved, stillStands });
+module.exports = Object.freeze({ LANES_UNREAD, lanesNotHeld, aside, assignmentPrs, freeSlots, lanesNow, lanesText, movedHeads, nextBuilds, oneLine, reviewCapItems, sayOnlySaved, stillStands });

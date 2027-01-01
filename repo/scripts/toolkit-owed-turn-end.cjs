@@ -30,6 +30,8 @@
 //   live    read live from GitHub, so a failed or skipped read does not mean it is gone;
 //   fact    the same thing under two names: `<code>:<number>`, shared by a live item and the cached finding
 //           that restates it, so the list going from one to the other is nothing new;
+//   stands  what a wait recorded for it answers: the wait holds for every later item that says the same, and ends at the first
+//           turn end whose live read finds none;
 //   session the session a result is of, and `reportedAt` when that session last reported something (a return, a
 //           verdict, a question): what `wait --check` holds back, and what ends it early.
 // Entries are remembered by hash only; the starts the prompt hook names at the owner's next message (`starts`, the
@@ -285,7 +287,7 @@ class TurnEnd {
         waiting.push(`${item.text} (still at work, next check ${new Date(check.until).toISOString().slice(0, 16)}Z: ${String(check.reason)})`);
         return false;
       }
-      const wait = this.#waits.get(hash) || (item.fact && !item.live ? [...this.#waits.values()].find(entry => entry.fact === factHash('live', item.fact)) : null);
+      const wait = this.#waits.get(hash) || (item.fact && !item.live ? [...this.#waits.values()].find(entry => entry.fact === factHash('live', item.fact)) : null) || (item.stands ? [...this.#waits.values()].find(entry => entry.stands === hashOf(item.stands)) : null);
       // One that names no read, as an older memory holds it, covers none.
       if (!wait || (item.read && !namesOf(item).every(name => wait.of?.includes(hashOf(name)))) || (item.quiet && this.#nowMs - (this.#seen.get(hash) ?? wait.at) >= item.quiet)) return true;
       waiting.push(`${item.text} (wait recorded: ${String(wait.reason)})`);
@@ -358,10 +360,11 @@ class TurnEnd {
   #readsAfter(all, { worked, whole }) {
     const failing = new Map(all.filter(item => item.read).flatMap(item => namesOf(item).map(name => [hashOf(name), { at: this.#nowMs, read: item.read, ...(item.through ? { through: item.through } : {}) }])));
     const live = new Set([...worked].map(hashOf));
+    const standing = new Set(all.filter(item => item.stands).map(item => hashOf(item.stands)));
     const stood = name => (name.startsWith('read:') ? !failing.has(hashOf(name)) : live.has(hashOf(name)));
     const over = (hash, { read, through = [] }) => !this.#after && !failing.has(hash) && (read === 'live' ? live.has(hash) : whole && through.every(stood));
     const reads = new Map([...failing, ...[...this.#reads].filter(([hash, entry]) => !over(hash, entry))]);
-    const waits = new Map([...this.#waits].map(([hash, wait]) => [hash, wait.of ? { ...wait, of: wait.of.filter(name => reads.has(name)) } : wait]).filter(([, wait]) => wait.of?.length !== 0));
+    const waits = new Map([...this.#waits].map(([hash, wait]) => [hash, wait.of ? { ...wait, of: wait.of.filter(name => reads.has(name)) } : wait]).filter(([, wait]) => wait.of?.length !== 0 && (!wait.stands || this.#after || !live.has(hashOf('landing')) || standing.has(wait.stands))));
     return { reads, waits };
   }
 
@@ -409,7 +412,7 @@ class TurnEnd {
       ...(worked.size ? { live_at: now } : this.#liveAt ? { live_at: this.#liveAt } : {}),
       ...(this.#checks.size ? { checks: Object.fromEntries(this.#checks) } : {}),
       // What `wait` may name: the entries of the last stop, each with the fact a live one shares and its session.
-      waitable: listed ? Object.fromEntries(items.filter(waitable).map(item => [hashOf(item.key), { ...(item.fact && item.live ? { fact: factHash('live', item.fact) } : {}), ...(item.session ? { session: hashOf(item.session) } : {}), ...(item.read ? { of: namesOf(item).map(hashOf), hours: (item.quiet ?? DAY_MS) / HOUR_MS } : {}) }])) : past.waitable || {},
+      waitable: listed ? Object.fromEntries(items.filter(waitable).map(item => [hashOf(item.key), { ...(item.fact && item.live ? { fact: factHash('live', item.fact) } : {}), ...(item.session ? { session: hashOf(item.session) } : {}), ...(item.stands ? { stands: hashOf(item.stands) } : {}), ...(item.read ? { of: namesOf(item).map(hashOf), hours: (item.quiet ?? DAY_MS) / HOUR_MS } : {}) }])) : past.waitable || {},
       ...(rest ? { slow_until: rest } : {}),
       ...(past.crash ? { crash: past.crash } : {}),
       ...(this.#told.length || refused.length ? { told: [...this.#told, ...refused].slice(-TOLD_LIMIT) } : {}),
@@ -455,7 +458,7 @@ class TurnEnd {
       stdout.write(`Saved: ${sessions.length} ${sessions.length === 1 ? 'session is' : 'sessions are'} still at work (${why}). This check lists ${sessions.length === 1 ? 'it' : 'each'} again at ${new Date(until).toISOString().slice(0, 16)}Z, or sooner once it returns its work or asks something.\n`);
       return 0;
     }
-    const waits = Object.fromEntries([...chosen].map(([hash, entry]) => [hash, { at: nowMs, reason: why, ...(entry?.fact ? { fact: entry.fact } : {}), ...(entry?.of ? { of: entry.of } : {}) }]));
+    const waits = Object.fromEntries([...chosen].map(([hash, entry]) => [hash, { at: nowMs, reason: why, ...(entry?.fact ? { fact: entry.fact } : {}), ...(entry?.stands ? { stands: entry.stands } : {}), ...(entry?.of ? { of: entry.of } : {}) }]));
     if (!store.update(now => ({ ...(now || previous), waits: { ...((now || previous).waits || {}), ...waits } }))) return fail(UNSAVED);
     const reads = [...chosen.values()].filter(entry => entry?.of), spans = [...new Set(reads.map(entry => entry.hours))].sort((a, b) => a - b);
     const once = `for this read only: until a read works, or ${spans.join(' or ')} ${spans.at(-1) === 1 ? 'hour' : 'hours'} after it was listed`;

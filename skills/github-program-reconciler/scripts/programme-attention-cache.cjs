@@ -231,12 +231,21 @@ function landingOf({ landing }) {
   return { landing: { prs: landing.prs.map(({ issue, pr, why }) => ({ issue, pr, ...(why ? { why } : {}) })), apart: landing.apart.map(({ issue, pr, why }) => ({ issue, pr, why })) } };
 }
 
+// The lanes some cycles hold: one for each pull request, and one for each that has none yet; a member that `shares` its train's holds none of its own.
+const lanesHeld = cycles => { const moving = cycles.filter(({ shares }) => !shares); return moving.filter(({ pr }, at) => pr === null || moving.findIndex(other => other.pr === pr) === at).length; };
+
 // The lanes in use, the next tasks for a free lane, the controller's chores, the held tasks and the builds: { in_use,
 // picks: [{ issue, pr, group, landing, more, owed }] (`more`, a lane for another slice, and `owed` only where true, `group` only for one that goes before new work, `landing` { prs, apart } for a landing, programme-queue-numbers.cjs; a task once, or once for each landing of its own), chores: { items: [{ issue, kind }], count }, held: [issue] or null, builds: [{ issue, pr, since, fix, others }] or null (`others`, the pull requests other builders made, left out for none),
-// blocked: [{ issue, pr, on: [issue] }] or null, working: [{ issue, session, queue, frees }] or null }, when well formed, else null. A cache an older Toolkit wrote has no `held`, `builds`, `blocked` or
+// blocked: [{ issue, pr, on: [issue] }] or null, working: [{ issue, session, queue, frees }] or null, cycles: [{ issue, pr, assignment, shares }] or null (what `in_use` counts, programme-lane-limit.cjs kept), prs: the open pull requests a task
+// knows, or null, patched: [{ issue, at }] (the tasks whose lanes an accepted write set since the documents were read) }, when well formed, else null. A cache an older Toolkit wrote has no `held`, `builds`, `blocked`, `cycles`, `prs` or
 // `working`, or no `queue` or `frees` on a working chat; that and null read as null (unknown, never none).
 function lanesOf(value) {
-  if (!value || typeof value !== 'object' || Array.isArray(value) || !Number.isSafeInteger(value.in_use) || value.in_use < 0) return null;
+  const listed = key => (Object.hasOwn(value, key) && value[key] !== null ? value[key] : null);
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const [cycles, prs, patched] = [listed('cycles'), listed('prs'), listed('patched') ?? []], list = (entries, good) => Array.isArray(entries) && entries.length <= BUILDER_LIMIT && entries.every(good);
+  if ((cycles && !list(cycles, entry => positive(entry?.issue) && (entry.pr === null || positive(entry.pr)) && (entry.assignment === null || typeof entry.assignment === 'string'))) || (prs && !list(prs, positive)) || !list(patched, entry => positive(entry?.issue) && ISO(entry.at))) return null;
+  const inUse = cycles ? lanesHeld(cycles) : value.in_use;
+  if (!Number.isSafeInteger(inUse) || inUse < 0) return null;
   if (!Array.isArray(value.picks) || value.picks.length > LANE_PICKS) return null;
   const picks = [];
   for (const entry of value.picks) {
@@ -289,7 +298,8 @@ function lanesOf(value) {
       working.push({ issue: entry.issue, session: entry.session, queue: entry.queue ?? null, frees: entry.frees ?? null });
     }
   }
-  return { in_use: value.in_use, picks, chores: { items, count: chores.count }, held, builds, blocked, working };
+  return { in_use: inUse, picks, chores: { items, count: chores.count }, held, builds, blocked, working,
+    cycles: cycles && cycles.map(({ issue, pr, assignment, shares }) => ({ issue, pr, assignment, ...(shares === true ? { shares } : {}) })), prs: prs && [...prs], patched: patched.map(({ issue, at }) => ({ issue, at })) };
 }
 
 // The lanes part of a cache file as read: { lanes, lanes_unknown, lanes_as_of }, as ownerStepsPart.
@@ -301,13 +311,24 @@ function lanesPart(value) {
   return lanes && asOf ? { lanes, lanes_unknown: null, lanes_as_of: asOf } : { lanes: null, lanes_unknown: 'MALFORMED', lanes_as_of: null };
 }
 
+// A whole read's `lanes`, its documents read at `asOf`, with what the cache (`before`) holds of each task an accepted write changed since: its
+// lanes, builds and chats, and its own pick where a gate was started. The failure it prevents: a pass that began before a start was saved after it,
+// and the turn end called that start's lane free and named its task again.
+function withPatched(lanes, before, asOf) {
+  const patched = (before?.patched ?? []).filter(({ at }) => Date.parse(at) >= Date.parse(asOf)), late = new Set(patched.map(({ issue }) => issue));
+  const own = key => (lanes[key] && before?.[key] ? [...lanes[key].filter(({ issue }) => !late.has(issue)), ...before[key].filter(({ issue }) => late.has(issue))].sort((a, b) => a.issue - b.issue) : lanes[key]);
+  const started = new Set((before?.cycles ?? []).filter(({ issue, assignment }) => assignment && late.has(issue)).map(({ issue }) => issue));
+  const picks = lanes.picks.flatMap(pick => (pick.landing || !started.has(pick.issue) ? [pick] : before.picks.filter(({ issue, landing }) => !landing && issue === pick.issue)));
+  return late.size ? { ...lanes, picks, cycles: own('cycles'), builds: own('builds'), working: own('working'), patched } : lanes;
+}
+
 // The lanes keys to write, as ownerStepsKeys does for owner steps.
 function lanesKeys(lanes, lanesUnknown, before, asOf) {
   if (lanes === undefined) {
     if (!before || before.lanes_unknown === 'NOT_RECORDED') return {};
     return { lanes: before.lanes, lanes_unknown: before.lanes_unknown, lanes_as_of: before.lanes_as_of };
   }
-  const kept = lanes === null ? null : lanesOf(lanes);
+  const read = lanes === null ? null : lanesOf(lanes), kept = read && lanesOf(withPatched(read, before?.lanes, asOf));
   if (kept) return { lanes: kept, lanes_unknown: null, lanes_as_of: asOf };
   return { lanes: null, lanes_unknown: lanes === null && REASON.test(String(lanesUnknown)) ? lanesUnknown : 'MALFORMED', lanes_as_of: asOf };
 }
@@ -429,21 +450,21 @@ function waitsKeys(waits, waitsUnknown, before) {
 }
 
 // Records what a run on this computer read: { complete, net, ownerSteps, ownerStepsUnknown, agentUats,
-// agentUatsUnknown, builders, buildersUnknown, waits, waitsUnknown, lanes, lanesUnknown, holder, heldLandings, rowWaits, freed }. Never throws: a
+// agentUatsUnknown, builders, buildersUnknown, waits, waitsUnknown, lanes, lanesUnknown, lanesAsOf (when its documents were read, now unless given), holder, heldLandings, rowWaits, freed }. Never throws: a
 // cache that cannot be written (or a malformed net list) only means the turn-end check says it could not check the findings.
-function writeCache(repository, { complete, net, ownerSteps, ownerStepsUnknown = null, agentUats, agentUatsUnknown = null, builders, buildersUnknown = null, waits, waitsUnknown = null, lanes, lanesUnknown = null, holder = null, heldLandings = [], rowWaits, freed }, deps = {}) {
+function writeCache(repository, { complete, net, ownerSteps, ownerStepsUnknown = null, agentUats, agentUatsUnknown = null, builders, buildersUnknown = null, waits, waitsUnknown = null, lanes, lanesUnknown = null, lanesAsOf = null, holder = null, heldLandings = [], rowWaits, freed }, deps = {}) {
   const file = cacheFile(repository, deps);
   const kept = netOf(net);
   const held = heldLandingsOf(heldLandings);
   if (!file || !kept || !held) return false;
   try {
     const asOf = (deps.now || (() => new Date().toISOString()))();
-    const before = ownerSteps === undefined || agentUats === undefined || builders === undefined || waits === undefined || lanes === undefined ? readCache(repository, deps) : null;
+    const before = readCache(repository, deps);
     const owner = ownerStepsKeys(ownerSteps, ownerStepsUnknown, ownerSteps === undefined ? before : null, asOf);
     const agent = agentUatsKeys(agentUats, agentUatsUnknown, agentUats === undefined ? before : null, asOf);
     const built = buildersKeys(builders, buildersUnknown, builders === undefined ? before : null);
     const waiting = waitsKeys(waits, waitsUnknown, waits === undefined ? before : null);
-    const laneKeys = lanesKeys(lanes, lanesUnknown, lanes === undefined ? before : null, asOf), told = freed ?? before?.freed;
+    const laneKeys = lanesKeys(lanes, lanesUnknown, before, lanesAsOf ?? asOf), told = freed ?? before?.freed;
     writeAtomically(file, { schema: CACHE_SCHEMA, repository: String(repository).toLowerCase(), as_of: asOf, complete: complete !== false, net: kept, held_landings: held, ...(rowWaits ? { row_waits: rowWaits } : {}), ...(told ? { freed: freedOf(told) } : {}), ...owner, ...agent, ...built, ...waiting, ...laneKeys, ...(HOLDERS.includes(holder) ? { parent_holder: holder } : {}) });
     return true;
   } catch { return false; }
@@ -473,8 +494,8 @@ function patchBuilders(repository, issue, entries, deps = {}) {
 // buildTasks entries, one per slice at build, none when nothing builds), its chats with live work (`working`: each session hash with the slice whose interrupt frees a lane), the tasks
 // that block it (`blocked`: its blockedTasks entry, null when none does, left out to keep what is held; once the task itself is `finished` it blocks no other), and,
 // once it has a live gate (`started`), its pick is for another slice only and its finished pull requests keep theirs, each while the task still
-// `wants` it ({ more, prs }; not known: it does), so the turn-end free lane check never names what was started this turn and still
-// offers the rest. A builds, blocked or working list the cache does not hold stays
+// `wants` it ({ more, prs, cycles }; not known: it does), so the turn-end free lane check never names what was started this turn and still
+// offers the rest. The lanes it holds by that document (`wants.cycles`) take the place of its earlier ones at once, a member of a train that shared its lane going on sharing it. A builds, blocked or working list the cache does not hold stays
 // unknown, and nothing is written when it holds no readable lanes part: the next `attention` or refresh writes
 // a whole one. Never throws.
 function patchLanes(repository, issue, { builds: own = [], blocked = undefined, finished = false, started = false, wants = null, working = [] } = {}, deps = {}) {
@@ -493,7 +514,12 @@ function patchLanes(repository, issue, { builds: own = [], blocked = undefined, 
     if (pick.group === LANDING) return picksWithout([pick], (pick.landing?.prs ?? [pick]).filter(entry => entry.issue === issue && wants && !wants.prs.includes(entry.pr)).map(({ pr }) => pr));
     return pick.issue !== issue ? [pick] : !wants || wants.more ? [{ issue, pr: pick.pr, more: true }] : [];
   };
-  const lanes = lanesOf({ ...before.lanes, picks: started ? before.lanes.picks.flatMap(left) : before.lanes.picks, builds, blocked: waits, working: atWork });
+  // Nobody is at work on it any more, so its pick takes a lane again.
+  const idle = pick => (pick.issue === issue && pick.more && wants && !wants.more ? [{ issue, pr: pick.pr }] : [pick]);
+  const shared = ({ pr }) => before.lanes.cycles.some(entry => entry.issue === issue && entry.pr === pr && entry.shares);
+  const cycles = wants && before.lanes.cycles ? patched(before.lanes.cycles, wants.cycles.map(entry => (entry.assignment === null && shared(entry) ? { ...entry, shares: true } : entry))) : before.lanes.cycles;
+  const at = (deps.now || (() => new Date().toISOString()))(), told = wants ? patched(before.lanes.patched, [{ issue, at }]) : before.lanes.patched;
+  const lanes = lanesOf({ ...before.lanes, cycles, patched: told, picks: before.lanes.picks.flatMap(started ? left : idle), builds, blocked: waits, working: atWork });
   if (!lanes) return false;
   if (JSON.stringify(lanes) === JSON.stringify(before.lanes)) return true;
   try {
