@@ -196,6 +196,42 @@ test('a merge behind sudo in a login shell is refused as one that moves its fold
   assert.deepEqual(['sudo -u wei', 'sudo -uwei', 'sudo -nu wei', 'sudo -pi', 'sudo --login-class staff', 'sudo -E'].filter(lead => { approve(); return decide(ctx, BASH, `${lead} ${merge}`); }), []);
 });
 
+// An approved merge is read as GitHub's own program reads it: glued options, the last of two, an option's value that looks like an option, a host
+// named in front. What cannot be read so is refused. N is the approved number and A the approved commit; 9 and B are not approved.
+const OTHER_SHA = 'b'.repeat(40); const PIN = '--merge --match-head-commit A';
+const MERGES = {
+  passes: ['gh pr merge N PIN', 'gh pr merge N PIN -R owner/a', 'gh pr merge N --repo owner/a --merge --delete-branch --match-head-commit A', 'gh pr merge N PIN -R owner/a -R owner/a', 'gh pr merge https://github.com/owner/a/pull/N PIN', 'gh pr merge N PIN 2>&1', 'gh pr merge N PIN > log',
+    'gh pr merge N PIN --subject "a; b -x (#9)"', "gh pr merge N PIN --subject='a - b'", 'gh pr merge N PIN --body "x --match-head-commit B y"', 'gh pr merge N PIN -db text', 'gh pr merge N PIN -- ', 'gh pr merge > log N PIN', 'gh pr merge N PIN # approved by me', 'gh pr merge N PIN --body "costs 5 > 3; ok"', "gh pr merge N PIN --body 'a `b` c'", 'gh pr merge N PIN; git status', 'gh pr merge N PIN && echo done | cat', 'bash -c "gh pr merge N PIN --subject \\"a\\""'],
+  refused: ['gh pr merge 9 PIN', 'gh pr merge PIN -db N 9', 'gh pr merge PIN -dt N 9', 'gh pr merge --match-head-commit A -sF N 9', 'gh pr merge --match-head-commit A -mb N 9', 'gh pr merge PIN -dbN 9', 'gh pr merge PIN -A N 9', 'gh pr merge PIN -dA=N 9',
+    'gh pr merge N PIN --match-head-commit B', 'gh pr merge N PIN --match-head-commit=B -d', 'gh pr merge N PIN --subject "a; b" --match-head-commit B', "gh pr merge N PIN --body='a; b' --match-head-commit B", 'gh pr merge N --merge --body --match-head-commit=A', 'gh pr merge N --merge -b --match-head-commit=A', 'gh pr merge N --merge -t --match-head-commit A',
+    'GH_HOST=ghe.example.com gh pr merge N PIN', 'export GH_HOST=ghe.example.com; gh pr merge N PIN', 'env GH_HOST=ghe.example.com gh pr merge N PIN -R owner/a', 'gh pr merge https://ghe.example.com/github.com/owner/a/pull/N PIN', 'gh pr merge N PIN -R ghe.example.com/owner/a',
+    'gh pr merge N PIN --body --squash', 'gh pr merge N PIN --later', 'gh pr merge N PIN --auto=false', 'gh pr merge N PIN --body', 'bash -c "gh pr merge N PIN"', 'bash -c "gh pr merge 9 PIN --subject \\"a\\""', 'bash -c "gh pr merge N PIN --subject \\"a\\" --match-head-commit B"', 'gh pr merge N PIN -dt="a b"',
+    'gh pr merge > N 9 PIN', 'gh pr merge 2> N 9 PIN', 'gh pr merge < N 9 PIN', 'gh pr merge N --merge --match-head-commit B # --match-head-commit A', 'gh pr merge 9 PIN # N', 'gh pr merge N PIN --body ">" --match-head-commit B',
+    'gh pr merge N PIN 2>&1 --match-head-commit B', 'gh pr merge N PIN &> log --match-head-commit B', 'gh pr merge N PIN >| log --match-head-commit B', 'gh pr merge N PIN --author-email a\\;b --match-head-commit B', 'gh pr merge N PIN --author-email a`;b --match-head-commit B',
+    'gh pr merge N PIN --author-email $(date; id) --match-head-commit B', 'gh pr merge N PIN --author-email <(date; id) --match-head-commit B', 'gh pr merge N PIN $MORE', 'gh pr merge N PIN --author-email $MORE', 'gh pr merge N PIN --{auto,match-head-commit=B}', 'gh pr merge N PIN "$@"', 'gh pr merge N PIN @more'],
+};
+const mergeOf = (ctx, form, number, options = {}) => {
+  new hold.MergeApprovals({ registryOptions: ctx.options.registryOptions }).add([{ repository: 'owner/a', pr: number, sha: SHA, session: 'fixture' }]);
+  const command = form.replaceAll('PIN', PIN).replace(/\bN\b|(?<=-db)N/g, number).replace(/\bA\b(?!-)(?= |$|"|;)/g, (word, at, text) => (/-[a-z]*$/.test(text.slice(0, at)) ? word : SHA)).replaceAll(/\bB\b/g, OTHER_SHA);
+  return reader => decide({ ...ctx, options: { ...ctx.options, ...options } }, reader, command);
+};
+for (const [name, reader] of Object.entries({ "Claude's Bash tool": BASH, 'the terminal tab': TAB, "Codex's shell tool": CODEX, "Claude's PowerShell tool": POWERSHELL })) test(`break list, an approved merge in ${name}: what GitHub's program would merge otherwise is refused, and the plain one passes`, t => {
+  const ctx = context(t); let number = 100; const said = form => mergeOf(ctx, form, number += 1)(reader);
+  assert.deepEqual(MERGES.refused.filter(form => !said(form)), [], 'must be refused');
+  assert.deepEqual(MERGES.passes.flatMap(form => (said(form) ? [`${form} => ${said(form).slice(0, 160)}`] : [])), [], 'must pass');
+});
+test('break list, an approved merge: a quoted text that the two shells end in different places is refused', t => {
+  const ctx = context(t); assert.notEqual(mergeOf(ctx, 'gh pr merge N PIN --body "a\\" --match-head-commit B "', 301)(POWERSHELL), '');
+  assert.match(mergeOf(ctx, 'gh pr merge N PIN --later', 302)(BASH), /Write it plainly: `gh pr merge <number> --repo owner\/name --merge --match-head-commit <sha>`/);
+});
+// The closing check is given every title and body of the merge, whatever stands in front of it or behind it.
+test('break list, an approved merge: a title or a body behind glued options is checked for closing words', t => {
+  const ctx = context(t); let number = 400; let texts = null; const guard = { checkPullRequest: (_, { mergeTexts }) => { texts = mergeTexts; return { status: 'allowed' }; } };
+  for (const form of ['-b "Closes #1"', '-db "Closes #1"', '-dt "Closes #1"', '-dbx -t "Closes #1"', '--body="Closes #1"', '-b "Closes #1" -b x', '--body ">" --subject "Closes #1"', '--subject ">" -b "Closes #1"', '> log -b "Closes #1"', '-b > log "Closes #1"', '-mdb "Closes #1" -R owner/a']) {
+    texts = null; assert.equal(mergeOf(ctx, `gh pr merge N PIN ${form}`, number += 1, { closureGuard: guard })(BASH), '', form); assert.ok(texts?.includes('Closes #1'), `${form}: ${JSON.stringify(texts)}`);
+  }
+});
+
 // #1807 row 115 (PR 2299 G2 L2): where the shell is not known, a comment ends a line only where bash and PowerShell both read
 // one, and a # or <# inside a PowerShell word is text. Red before: each but the last two passed on the parent.
 test('a landing beside a comment mark is refused where only one of the shells reads a comment', t => {

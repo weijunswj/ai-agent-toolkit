@@ -162,7 +162,7 @@ const VALUE = /^["'`]?(?:\$[\w{("'@*#]|`)|__subst__/; const SCRIPT_OPTION = /^-[
 // Where the option of a shell stands whose value is its script, or -1. PowerShell's is a word of its own, and its others may hold a c (-ExecutionPolicy).
 const POWERSHELL = /^(?:pwsh|powershell)$/; const scriptAt = ([shell, ...words]) => { const option = POWERSHELL.test(programOf(shell)) ? /^--?c(?:om?|omma?|omman|ommand)?:?$/i : SCRIPT_OPTION; return words.findIndex(word => option.test(word)) + 1 || -1; };
 const SSH_VALUES = [...'BbcDEeFIiJLlmOopQRSWw'].map(letter => `-${letter}`); const RUNS_INPUT = /^(?:parallel|at|batch|crontab|script|chroot|unshare|nsenter|newgrp)$/; // ssh's options whose value is the next word; what runs its input or starts a shell
-const plainWords = words => words.filter((word, at) => (!REDIRECTION.test(word) || (/\s/.test(word) && !/^\d*<</.test(word))) && !TAKES_FILE.test(words[at - 1] || '')); // a quoted text that starts with a sign stays; next, whether a pipe, a group or a loop gives input to what may run it (a pattern behind =~ holds none)
+const isPlain = (word, at, words) => (!REDIRECTION.test(word) || (/\s/.test(word) && !/^\d*<</.test(word))) && !TAKES_FILE.test(words[at - 1] || ''); const plainWords = words => words.filter(isPlain); // a quoted text that starts with a sign stays; next, whether a pipe, a group or a loop gives input to what may run it (a pattern behind =~ holds none)
 const feeds = text => /[<>]\(|\bdone\s{0,9}\d*</.test(text) || [...text.replace(/=~\s*\S+/g, '').matchAll(/(?<!\|)\|(?!\|)&?\s*([^\s;|&]*)/g)].some(([, word]) => /^(?:for|select|case)$/.test(word) || !(word === 'tee' || onlyText(programOf(word)))) || text.replace(/=~\s*\S+|'[^']*'|"[^"]*"/g, '').split(/[;\n]/).some(part => /^[^|]*(?:\|\|[^|]*)*\|(?!\|)[^]*(?:\(|(?<!\$)\{)/.test(part));
 // Whether a program of a command that starts another one (env, nohup) stands before its own.
 const isWrapped = (said, words) => said.slice(0, said.length - words.length).some(word => Object.hasOwn(RUNNERS, programOf(word)));
@@ -325,4 +325,4 @@ class Around { // the commands around a handed text, those of each text it stand
   with(own) { this.#all ??= this.#outer.length ? this.#outer.with(this.#commands) : this.#commands; this.#budget.spend(this.#all.length + own.length); return [...this.#all, ...own]; }
 }
 
-module.exports = Object.freeze({ HOST_NAMED, HOST_PROGRAM, REDIRECTION, SHELLS, TAKES_FILE, decoded, expressionWords, feeds, givesInput, inOrder, lastPart, readsStdin, redirectsLast, textsRun, unreadPlace, withoutRedirects, writesInto, writtenFiles });
+module.exports = Object.freeze({ HOST_NAMED, HOST_PROGRAM, REDIRECTION, SHELLS, TAKES_FILE, decoded, expressionWords, feeds, givesInput, inOrder, isPlain, lastPart, readsStdin, redirectsLast, textsRun, unreadPlace, withoutRedirects, writesInto, writtenFiles });

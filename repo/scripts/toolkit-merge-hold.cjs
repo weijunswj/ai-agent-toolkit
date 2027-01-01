@@ -262,6 +262,8 @@ const APPROVALS_SCHEMA = 'toolkit.merge-approvals.v1';
 const MAX_AGE_MS = 24 * 60 * 60 * 1000;
 const MAX_APPROVALS = 100;
 
+const { flagValues } = require('./toolkit-shell-wrappers.cjs');
+const { isPlain } = require('./toolkit-shell-piped.cjs');
 const { readNote, GLUED_MOVE, LONGEST_LINE: MAX_COMMAND_CHARS, STORE_PUSH_MESSAGE, WordsInOrder, bashWaits, braceBudget, SHELLS, SHELL_TOOLS, ShellCall, KEEPS_MOVE, MAY_MOVE, MOVES_TARGET, namesMove, connectorTarget, argvText, assignVariable, assignmentOf, absoluteShellPath, continuedReadings, folderWord, inOrder, keepsMove, plainGitLine, readGaveUp, readingContext, scriptCommands, scriptContext, settledReadings, wordText, stdinText, fileIsGenerated, ghCommand, commandWord, mentions, runsProgram, shellCommands, shellOf, shellPath, shellReadings } = require('./toolkit-shell-call.cjs');
 const { readPushes } = require('./toolkit-push-reader.cjs');
 const { PlainReads } = require('./toolkit-plain-reads.cjs');
@@ -288,7 +290,7 @@ const SHA_FIELD_FOR = Object.freeze({ pr_number: 'expected_head_sha', pullNumber
 const GH_PR_MERGE = /\bgh(?:\.exe)?["']?\s+pr\s+((?:(?:-R|--repo)(?:=|\s+)\S+\s+)*)merge\b([^\n;&|]*)/gi;
 const GH_API = /\bgh(?:\.exe)?\s+api\b([^\n;&|]*)/gi;
 const PULL_MERGE_PATH = /\brepos\/([A-Za-z0-9._-]+|\{owner\}|:owner)\/([A-Za-z0-9._-]+|\{repo\}|:repo)\/pulls\/(\d+)\/merge\b/;
-const PR_URL = /github\.com\/([A-Za-z0-9._-]+\/[A-Za-z0-9._-]+)\/pull\/(\d+)/i;
+const PR_URL = /^(?:https?:\/\/)?(?:www\.)?github\.com\/([A-Za-z0-9._-]+\/[A-Za-z0-9._-]+)\/pull\/(\d+)/i;
 const GH_REPO_SYNC = /\bgh(?:\.exe)?\s+repo\s+sync\b/i;
 
 // Most moves and GIT_DIR settings followed for one command before the folder counts as not known, and most runner words
@@ -301,8 +303,6 @@ const FEED_WORDS = /\brequire\b|\brecordPrompt\b|\bUserPromptSubmit\b|\bimport\b
 // Tool-event words count only in a command that runs a script runtime (not its test runner), so a
 // search, a diff or a commit message that names a hook script and an event is not a feed.
 const TOOL_FEED_WORDS = /\bPreToolUse\b|\bPostToolUse\b|\bcardAsked\b|\bcardAnswered\b/;
-// gh pr merge flags that take a value, so the value is not read as the pull request.
-const VALUE_FLAGS = new Set(['--repo', '-R', '--match-head-commit', '--subject', '-t', '--body', '-b', '--body-file', '-F', '--author-email', '-A']);
 const GIT_VALUE_OPTIONS = new Set(['-C', '-c', '--git-dir', '--work-tree', '--namespace', '--config-env', '--exec-path']);
 
 const MERGE_ROUTES = 'in a new chat on this computer, as a direct Projects message to the lane, or by the Merge button on GitHub';
@@ -591,16 +591,17 @@ function wordsOf(text) {
   return [...String(text).matchAll(/"((?:[^"\\]|\\.)*)"|'([^']*)'|(\S+)/g)].map(match => match[1] ?? match[2] ?? match[3]);
 }
 
-// The value of a flag in a command's words ("--repo x", "--repo=x", "-R x").
-function flagValue(words, names) {
-  for (let index = 0; index < words.length; index += 1) {
-    for (const name of names) {
-      if (words[index] === name && index + 1 < words.length) return words[index + 1];
-      if (words[index].startsWith(`${name}=`)) return words[index].slice(name.length + 1);
-    }
-  }
-  return null;
+// The words of a merge behind its word `merge`, which ends at `start` in `text`, up to the end of its command or a comment, without its redirections: a quote keeps
+// what stands in it together, a ; or a line break too, and so does one glued to an option (--subject="a; b"). One that never closes stays in its
+// word, which then names nothing. `spreads` says the shell may make several words of one of them, which then hold options nobody sees here.
+const rawWords = text => text.match(/(?:"(?:[^"\\]|\\[^])*"|'[^']*'|\\(?:[^]|$)|["'][^]*$|[^\s"'\\])+/g) || []; const QUOTED = /"((?:[^"\\]|\\[^])*)"|'([^']*)'/g;
+const quotedWords = text => rawWords(text).map(word => word.replace(QUOTED, (_, double, single) => double ?? single));
+function mergeArguments(text, start) {
+  const end = /(?:"(?:[^"\\]|\\[^])*"|'[^']*'|\\[^]|[<>][&|]|&>|["'][^\n;&|]*|[^\n;&|"'\\])*/y; end.lastIndex = start; const raw = rawWords(end.exec(text)[0]);
+  const note = raw.findIndex((word, at) => at > 0 && word.startsWith('#')); const words = (note < 0 ? raw : raw.slice(0, note)).filter(isPlain);
+  return [words.flatMap(quotedWords), words.some(word => /[$`{]|^@/.test(word.replace(QUOTED, '')) || /\$\{?\w*\[?@/.test(word.replace(/'[^']*'/g, '')))];
 }
+const mergeStart = match => match.index + match[0].length - match[2].length;
 
 // The shell segments of a command line, each as words.
 const SEGMENT_BREAK = /\r?\n|;|&&|\|\||\||&/;
@@ -650,22 +651,23 @@ const wrappedMerge = (wrapper) => `this command runs \`gh pr merge\` through \`$
 function unjudgedMerge(text, shell) {
   // The merge reader keeps a closing quote on a word (bash -c "gh pr merge 7 ... <sha>" reads `<sha>"`);
   // the comparison drops it, as the shell does.
-  const bare = part => wordsOf(part).map(word => word.replace(/^["']+|["']+$/g, ''));
+  const bare = words => words.map(word => word.replace(/^["']+|["']+$/g, ''));
   // A merge counts as judged when one the merge reader found names the same target and carries every
   // option it does (a spelled --admin or --squash cannot ride a plain merge's approval).
   const options = merge => new Set(merge.flags.map(flag => flag.replace(/=[\s\S]*$/, '')).filter(flag => /^--?[A-Za-z][A-Za-z-]*$/.test(flag)));
-  const judged = [...String(text).matchAll(GH_PR_MERGE)].map(match => mergeWords(bare(match[1]), bare(match[2]))).map(merge => ({ key: mergeKey(merge), options: options(merge) }));
+  const judged = [...text.matchAll(GH_PR_MERGE)].map(match => mergeWords(bare(wordsOf(match[1])), ...[mergeArguments(text, mergeStart(match))].flatMap(([words, spreads]) => [bare(words), spreads]))).map(merge => ({ key: mergeKey(merge), options: options(merge) }));
   const isJudged = merge => judged.some(found => found.key === mergeKey(merge) && [...options(merge)].every(flag => found.options.has(flag)));
   // Every segment's reading spends the whole command's one brace budget.
   const braces = braceBudget(text);
-  for (const part of String(text).split(SEGMENT_BREAK)) {
+  // The whole text first, whose commands end where the shell ends them (a ; in a value, `2>&1`), then each part of it.
+  for (const [at, part] of [text, ...text.split(SEGMENT_BREAK)].entries()) {
     if (!mentions(/merge/i, part)) continue;
     const commands = sharedCommands(part, shell, braces);
     if (commands === null) return SPELLED_MERGE;
-    const split = wordsOf(part);
-    for (const words of [split, ...commands.map(command => command.words)]) {
+    const quoted = quotedWords(part); const split = prMergeAt(quoted) ? quoted : wordsOf(part);
+    for (const words of [...(at ? [split] : []), ...commands.map(command => command.words)]) {
       const found = prMergeAt(words);
-      if (!found || isJudged(mergeWords(words.slice(found.gh + 1, found.at).filter(word => commandWord(word) !== 'pr'), words.slice(found.at + 1)))) continue;
+      if (!found || isJudged(mergeWords(words.slice(found.gh + 1, found.at).filter(word => commandWord(word) !== 'pr'), words.slice(found.at + 1).filter(isPlain)))) continue;
       // A merge at the front of the segment, as split or as the shell reads it ("g"h pr merge), is
       // spelled; any other runs behind the program the shell reads first.
       const outer = shellCommands(part, { powershell: shell === 'powershell', braces })[0]?.words || split;
@@ -791,26 +793,30 @@ function defaultBranchOf(cwd) { return new PushDestinations(governance).target(c
 
 // What a `gh pr merge` names, from the words before `merge` (`-R owner/name`) and after it: the
 // pull request (a number or URL), the repository a flag or URL names, the head commit, --auto and the flags.
-function mergeWords(before, words) {
-  const target = words.find((word, index) => !word.startsWith('-') && !VALUE_FLAGS.has(words[index - 1]));
+function mergeWords(before, words, spreads = false) {
+  // Read as gh reads them: glued options, the last of two, and a value that looks like an option. What cannot be read so is `unread`, and refused.
+  let read = null; try { read = spreads ? null : flagValues([...before, ...words], 'merge'); } catch { /* said as `unread` */ }
+  const [target] = read?.positional || [];
   const url = target ? PR_URL.exec(target) : null;
   const pr = url ? Number(url[2]) : target && /^#?\d+$/.test(target) ? Number(target.replace('#', '')) : null;
   // gh takes the last repository named, and none in another option's value, so one that stands there, differs or is not plain makes it unclear.
   const all = [...before, ...words]; const at = all.flatMap((word, index) => (/^(?:--repo(?:=|$)|-[A-Za-z]*R)/.test(word) ? [index] : []));
   const repositories = at.map(index => (/^(?:--repo|-R)$/.test(all[index]) ? all[index + 1] : /^(?:--repo|-R)=(.*)$/s.exec(all[index])?.[1]) || '');
-  const unclear = !url && (repositories.some(one => !one || one !== repositories[0]) || at.some(index => VALUE_FLAGS.has(all[index - 1])));
-  return { pr, named: (url ? url[1] : repositories[0]) || null, unclear, sha: flagValue(words, ['--match-head-commit']), auto: words.includes('--auto'), flags: words.filter(word => word.startsWith('-')) };
+  const unclear = !url && (repositories.some(one => !one || one !== repositories[0]) || (read && read.given.filter(one => one.key === 'repo').length !== at.length));
+  return { pr, named: (url ? url[1] : repositories[0]) || null, unclear, unread: !read, sha: read?.flags.get('match-head-commit') ?? null, auto: Boolean(read?.flags.has('auto')), flags: words.filter(word => word.startsWith('-')) };
 }
-const mergeKey = ({ pr, named, sha, auto }) => JSON.stringify([pr, named, sha, auto]);
+const mergeKey = ({ pr, named, sha, auto, unread }) => JSON.stringify([pr, named, sha, auto, unread]);
 
 // Every merge a shell command asks for: [{ repository, pr, sha, auto, explicit, end }], or a refusal. `end` is the place
 // in the text where its merge word ends.
 function shellMerges(text, cwd, environment = {}) {
   const merges = [];
   const here = () => (typeof environment.GH_REPO === 'string' && environment.GH_REPO ? environment.GH_REPO : ambiguousTarget(cwd) ? null : repositoryOf(cwd));
+  const unescaped = text.replace(/\\/g, '/'); // as PowerShell reads it, where a backslash keeps no quote: a merge the two read as another one is `unread`
   for (const match of text.matchAll(GH_PR_MERGE)) {
-    const { pr, named, unclear, sha, auto, flags } = mergeWords(wordsOf(match[1]), wordsOf(match[2]));
-    merges.push({ repository: named || here(), pr, sha, auto, explicit: Boolean(named), unclear, kind: 'gh', flags, end: match.index + match[0].length - match[2].length });
+    const merge = from => mergeWords(wordsOf(match[1]), ...mergeArguments(from, mergeStart(match)));
+    const { pr, named, unclear, sha, auto, flags, ...read } = merge(text); const unread = read.unread || mergeKey(merge(unescaped)) !== mergeKey(merge(text));
+    merges.push({ repository: named || here(), pr, sha, auto, explicit: Boolean(named), unclear, unread, kind: 'gh', flags, end: mergeStart(match) });
   }
   // Searched across the whole command, so a quoted value with a newline, ; & or | before it does
   // not hide the path. With more than one, no sha= field is trusted.
@@ -1973,6 +1979,7 @@ function decideCall(input, { registryOptions = {}, now, environment = process.en
       }
     }
     if (merges.some(merge => merge.unclear)) return deny('this merge command names its repository twice, or in a way Toolkit cannot read for sure, so it is refused. Name it once, with --repo owner/name or a pull request URL, and put the text of a comment in a file (--body-file).');
+    if (merges.some(merge => merge.unread) || (merges.length && [text, ...others].some(reading => /\bGH_HOST\b/.test(reading)))) return deny('this merge command has an option Toolkit cannot read as GitHub\'s own program does, or names another host, so it is refused. Write it plainly: `gh pr merge <number> --repo owner/name --merge --match-head-commit <sha>`, with the text of a comment in a file (--body-file).');
     // A wrapper option that moves the folder (`sudo -D x`, `env --chdir x`) moves it as a cd first does: the shared reader marks it.
     // Both are looked for in each reading a merge is read from, so one cut by a line continuation counts too.
     const movedByWrapper = reading => shellReadings(shellOf(input, host)).some(shell => inOrder(sharedCommands(reading, shell) || [])[0].some(command => command.movesTarget));
@@ -2035,14 +2042,15 @@ function decideCall(input, { registryOptions = {}, now, environment = process.en
             if (fileIsGenerated(file, command, commands, commandIndex)) throw unresolved();
             return readClosureFile(shellPath(cwd, file));
           };
+          // Every title and body counts, also one that a later one takes the place of, and with a word like `>` read as a sign and as a text.
+          const places = command.words.map((_, at) => at).filter(at => at >= gh.start);
+          const texts = merge.kind === 'api' ? [] : [places, places.filter(at => isPlain(command.words[at], at, command.words))].flatMap(list => flagValues(list.map(at => command.words[at]), 'merge', list.map(at => command.expanding[at])).given);
+          for (const { key, value, expands } of texts) {
+            if (key === 'body-file') mergeTexts.push(read(value)); else if (key !== 'subject' && key !== 'body') continue;
+            else { const result = wordText({ ...command, words: [value], expanding: [expands] }, 0); if (result.unresolved) throw unresolved(); mergeTexts.push(result.value); }
+          }
           for (let i = 0; i < command.words.length; i += 1) {
             const word = command.words[i];
-            const literal = (index, slice = 0) => {
-              const value = command.words[index]?.slice(slice);
-              const result = wordText({ ...command, words: [value], expanding: [command.expanding[index]] }, 0);
-              if (result.unresolved) throw unresolved();
-              return result.value;
-            };
             if (merge.kind === 'api') {
               if (word === '--input' || word.startsWith('--input=')) {
                 if (commandIndex > 0) throw unresolved();
@@ -2057,13 +2065,7 @@ function decideCall(input, { registryOptions = {}, now, environment = process.en
                   mergeTexts.push((word === '-F' || word === '--field' || /^-F|^--field=/.test(word)) && value.startsWith('@') ? read(value.slice(1)) : result.value);
                 }
               }
-              continue;
             }
-            if (['--subject', '-t', '--body', '-b'].includes(word)) mergeTexts.push(literal(++i));
-            else if (word === '--body-file' || word === '-F') mergeTexts.push(read(command.words[++i]));
-            else if (/^--body-file=/.test(word) || /^-F.+/.test(word)) mergeTexts.push(read(word.startsWith('--') ? word.slice(12) : word.slice(word[2] === '=' ? 3 : 2)));
-            else if (/^--(?:subject|body)=/.test(word)) mergeTexts.push(literal(i, word.indexOf('=') + 1));
-            else if (/^-[tb].+/.test(word)) mergeTexts.push(literal(i, word[2] === '=' ? 3 : 2));
           }
         }
       } else {

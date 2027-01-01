@@ -109,4 +109,51 @@ function keepsMove([program = '', ...given]) {
 // A trap in a text that no reader shows as a command (`eval "$(echo trap f DEBUG)"`), all but one written out for the shell's end.
 const KEEPS_MOVE = /(?<![\w-])trap[ \t](?![ \t]*(?:--[ \t]+)?(?:'[^']*'|"[^"]*"|[\w-]+)[ \t]+(?:EXIT|0)[ \t]*(?:[\n;&|)]|$))/;
 
-module.exports = Object.freeze({ ENV_SPLITS, MORE_WRAPPERS, RUNNERS, SPELLING_MARKS, KEEPS_MOVE, keepsMove, programName, shortens, unwrap, valueFollows, withoutSpellingMarks });
+// The options of the gh commands that the checks judge, each with its short name, and the one reader of them. Of an option that `pr merge` is given
+// twice gh takes the last, and so does this reader; the other commands are refused there.
+const TABLES = {
+  merge: { last: true, values: ['repo:R','author-email:A','body:b','body-file:F','match-head-commit','subject:t'], booleans: ['admin','auto','delete-branch:d','disable-auto','merge:m','rebase:r','squash:s'] },
+  create: { values: ['repo:R','assignee:a','base:B','body:b','body-file:F','head:H','label:l','milestone:m','project:p','recover','reviewer:r','template:T','title:t'], booleans: ['draft:d','dry-run','editor:e','fill:f','fill-first','fill-verbose','no-maintainer-edit','web:w'] },
+  edit: { values: ['repo:R','add-assignee','add-label','add-project','add-reviewer','base:B','body:b','body-file:F','milestone:m','remove-assignee','remove-label','remove-project','remove-reviewer','title:t'], booleans: ['remove-milestone'] },
+  close: { values: ['repo:R','comment:c','reason:r','duplicate-of'], booleans: [] },
+  api: { values: ['cache','field:F','header:H','hostname','input','jq:q','method:X','preview:p','raw-field:f','template:t'], booleans: ['include:i','paginate','silent','slurp','verbose'] },
+};
+const REPEAT = new Set(['assignee','label','project','reviewer','add-assignee','add-label','add-project','add-reviewer','remove-assignee','remove-label','remove-project','remove-reviewer','header','field','raw-field','preview']);
+function flagValues(words, kind, expanding = []) {
+  const table = TABLES[kind]; const aliases = new Map();
+  for (const [entries, takesValue] of [[table.values, true], [[...table.booleans, 'help:h'], false]]) for (const entry of entries) {
+    const [long, short] = entry.split(':'); aliases.set(`--${long}`, { key: long, takesValue });
+    if (short) aliases.set(`-${short}`, { key: long, takesValue });
+  }
+  const flags = new Map(); const positional = []; const expansions = new Map(); const given = [];
+  for (let i = 0; i < words.length; i++) {
+    const word = words[i];
+    if (word === '--') { positional.push(...words.slice(i + 1)); break; }
+    if (!word.startsWith('-')) { positional.push(word); continue; }
+    const equal = word.indexOf('=');
+    const key = word.startsWith('--') ? equal > 0 ? word.slice(0, equal) : word : word.slice(0,2);
+    const spec = aliases.get(key);
+    if (!spec) throw new Error(`Unknown flag ${/^--?[a-zA-Z][a-zA-Z-]*$/.test(key) ? key : '(unreadable name)'} on a guarded GitHub write. Use the documented subcommand flags.`);
+    let value = true;
+    let expands = expanding[i] || false;
+    if (spec.takesValue) {
+      value = word.startsWith('--') ? equal > 0 ? word.slice(equal + 1) : words[++i] : word.length > 2 ? word.slice(word[2] === '=' ? 3 : 2) : words[++i];
+      expands ||= expanding[i] || false;
+      if (value === undefined || /^--?[a-zA-Z][\w-]*$/.test(value)) throw new Error(`Missing value for ${spec.key}.`);
+    } else if (equal > 0) throw new Error('Boolean flags cannot carry values.');
+    else if (!word.startsWith('--') && word.length > 2) {
+      // Re-read clustered short options; a value-taking final option keeps its tail.
+      words = [...words.slice(0, i + 1), '-' + word.slice(2), ...words.slice(i + 1)];
+      expanding = [...expanding.slice(0, i + 1), expands, ...expanding.slice(i + 1)];
+    }
+    given.push({ key: spec.key, value, expands });
+    if (flags.has(spec.key) && !REPEAT.has(spec.key) && !table.last) throw new Error(`Repeated ${spec.key} option is ambiguous.`);
+    // Repeated options add to one list in place: copying it for each one made a long run of them slow to read.
+    if (!REPEAT.has(spec.key)) { flags.set(spec.key, value); expansions.set(spec.key, expands); continue; }
+    if (!flags.has(spec.key)) { flags.set(spec.key, []); expansions.set(spec.key, []); }
+    flags.get(spec.key).push(value); expansions.get(spec.key).push(expands);
+  }
+  if (flags.has('body') && flags.has('body-file')) throw new Error('Conflicting body sources.');
+  return { flags, positional, expansions, given };
+}
+module.exports = Object.freeze({ flagValues, ENV_SPLITS, MORE_WRAPPERS, RUNNERS, SPELLING_MARKS, KEEPS_MOVE, keepsMove, programName, shortens, unwrap, valueFollows, withoutSpellingMarks });
