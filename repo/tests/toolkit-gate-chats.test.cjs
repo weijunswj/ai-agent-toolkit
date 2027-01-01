@@ -14,6 +14,7 @@ const test = require('node:test');
 const chats = require('../scripts/toolkit-gate-chats.cjs');
 const route = require('../scripts/toolkit-gate-route.cjs');
 const hostile = require('./support/hostile-inputs.cjs');
+const { quietGit } = require('./support/quiet-git.cjs');
 
 const A = 'a'.repeat(40);
 const B = 'b'.repeat(40);
@@ -507,9 +508,10 @@ test("red-first (#1807 row 227): git's no to a name frees no chat once that name
   const dir = scratch(t), origin = path.join(dir, 'app.git'), url = `file:///${origin.replaceAll('\\', '/').replace(/^\//, '')}`, wrong = [], broken = [];
   const git = (cwd, ...args) => { const ran = spawnSync('git', args, { cwd, env: GIT_ALONE, encoding: 'utf8' }); return { failed: ran.status !== 0, text: `${ran.status ? `Exit code ${ran.status}\n` : ''}${ran.stdout}${ran.stderr}` }; };
   const does = (...args) => { const ran = git(...args); assert.equal(ran.failed, false, ran.text); return ran.text; };
-  does(dir, 'init', '-q', '--bare', '-b', 'main', origin); does(dir, 'init', '-q', '-b', 'main', 'seed'); does(path.join(dir, 'seed'), 'commit', '-q', '--allow-empty', '-m', 'a'); does(path.join(dir, 'seed'), 'push', '-q', origin, 'main');
+  does(dir, 'init', '-q', '--bare', '-b', 'main', origin); does(dir, 'init', '-q', '-b', 'main', 'seed'); for (const made of [origin, path.join(dir, 'seed')]) quietGit(made);
+  does(path.join(dir, 'seed'), 'commit', '-q', '--allow-empty', '-m', 'a'); does(path.join(dir, 'seed'), 'push', '-q', origin, 'main');
   Object.entries({ whole: [], 'depth 1': ['--depth', '1'], 'single branch': ['--single-branch'], 'no fetch line': [] }).forEach(([clone, options], k) => {
-    const work = path.join(dir, `work-${k}`, 'app'); does(dir, 'clone', '-q', ...options, url, work); if (clone === 'no fetch line') does(work, 'config', '--unset-all', 'remote.origin.fetch');
+    const work = path.join(dir, `work-${k}`, 'app'); does(dir, 'clone', '-q', ...options, url, work); quietGit(work); if (clone === 'no fetch line') does(work, 'config', '--unset-all', 'remote.origin.fetch');
     Object.entries(LATER).forEach(([way, [calls, main, right]], n) => {
       const w = logged(t, { at: work }), name = `feat-t${k}-${n}`, first = git(work, 'push', '-u', 'origin', name);
       assert.equal(w.send(PUSH(name), { id: 'c0' }), 'passes'); answered(w, 'c0', first.text); assert.match(first.text, new RegExp(`^error: src refspec ${name} does not match any$`, 'm'));
