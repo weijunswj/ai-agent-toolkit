@@ -320,7 +320,7 @@ test('a merge line counts only from the owner: behind a note or bare, in the fir
   missing.opens('merge 12', null);
   assert.equal(missing.merge(), 'approved', 'a bare line with no record counts as before');
   const blind = chat(t, { earlier: false, shown: false });
-  assert.match(blind.opens([NOTE, 'merge 12'], null, { input: { prompt_id: undefined } }), /holds a merge approval line behind a note .* recorded no approval/);
+  assert.match(blind.opens([NOTE, 'merge 12'], null, { input: { prompt_id: undefined } }), /holds a merge approval line, and Toolkit could not tell .* recorded no approval/);
   assert.notEqual(blind.merge(), 'approved');
 });
 
