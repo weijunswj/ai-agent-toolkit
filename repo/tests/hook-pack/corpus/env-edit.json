@@ -67,7 +67,7 @@
       "hosts": ["claude"],
       "payload": { "tool_name": "PowerShell", "tool_input": { "command": "Get-ChildItem (Join-Path $HOME '.ai-agent-toolkit' 'env' 'edit') | Get-Content" } },
       "fixture": { "repo": { "governance": "disabled", "branch": "feature" } },
-      "expect": { "decision": "deny", "reason": "toolkit-claude-env-edit-hook" },
+      "expect": { "decision": "deny", "reason": "toolkit-governance-hook" },
       "status": "pass"
     },
     {

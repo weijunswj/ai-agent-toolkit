@@ -1,7 +1,7 @@
 'use strict';
 const test = require('node:test');
 const hostile = require('./support/hostile-inputs.cjs');
-const { flagged } = require('./support/codex-quick-screen.cjs');
+const { flagged } = require('../scripts/toolkit-codex-helper-hook.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -816,7 +816,7 @@ test('6A: the Codex quick screen flags the merge hold\'s other refusals and the 
 // The same named failure, by folder: a call whose folder (Codex's chat folder, workdir or the tool's own
 // cwd) is Toolkit's own folder or inside it, through a link too, is flagged whatever it runs, since the
 // merge hold allows only a closed set of plain commands there and nothing in user-state.
-test('6A: the Codex quick screen flags any shell call that runs in Toolkit\'s own folder', t => {
+test('6A: the Codex quick screen flags each shell call from Toolkit\'s own folder that the rule refuses, however the folder is named', t => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-screen-home-'));
   t.after(() => fs.rmSync(home, { recursive: true, force: true }));
   const saved = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE };
@@ -829,15 +829,15 @@ test('6A: the Codex quick screen flags any shell call that runs in Toolkit\'s ow
   const link = path.join(home, 'plain-name');
   fs.symlinkSync(toolkit, link, process.platform === 'win32' ? 'junction' : 'dir');
   for (const call of [
-    { tool_name: 'Bash', cwd: toolkit, tool_input: { command: 'ls' } },
-    { tool_name: 'exec_command', cwd: work, tool_input: { cmd: 'ls', workdir: path.join(toolkit, 'deep') } },
-    { tool_name: 'exec_command', cwd: work, tool_input: { cmd: 'ls', workdir: '../.ai-agent-toolkit' } },
-    { tool_name: 'mcp__terminal__run_in_terminal', cwd: work, tool_input: { command: 'ls', cwd: link } },
-    { tool_name: 'Bash', cwd: link, tool_input: { command: 'ls' } },
-    { tool_name: 'Bash', cwd: path.join(link, 'not-made-yet'), tool_input: { command: 'ls' } },
+    { tool_name: 'Bash', cwd: toolkit, tool_input: { command: 'cat x' } },
+    { tool_name: 'exec_command', cwd: work, tool_input: { cmd: 'cat x', workdir: path.join(toolkit, 'deep') } },
+    { tool_name: 'exec_command', cwd: work, tool_input: { cmd: 'cat x', workdir: '../.ai-agent-toolkit' } },
+    { tool_name: 'mcp__terminal__run_in_terminal', cwd: work, tool_input: { command: 'cat x', cwd: link } },
+    { tool_name: 'Bash', cwd: link, tool_input: { command: 'cat x' } },
+    { tool_name: 'Bash', cwd: path.join(link, 'not-made-yet'), tool_input: { command: 'cat x' } },
   ]) assert.equal(flagged(call), true, JSON.stringify(call));
-  assert.equal(flagged({ tool_name: 'Bash', cwd: work, tool_input: { command: 'ls' } }), false);
-  assert.equal(flagged({ tool_name: 'exec_command', cwd: work, tool_input: { cmd: 'ls', workdir: home } }), false);
+  assert.equal(flagged({ tool_name: 'Bash', cwd: work, tool_input: { command: 'cat x' } }), false);
+  assert.equal(flagged({ tool_name: 'exec_command', cwd: work, tool_input: { cmd: 'cat x', workdir: home } }), false);
   // PR 2090 G2 L4 (#1005): a `~` or Git Bash drive workdir (or a terminal tool's cwd) was resolved as a
   // plain relative path, while the merge hold resolves it as the shell does (shellPath), so a call in a
   // link to Toolkit's folder named that way was refused by the hold and not flagged. Red before.
@@ -992,8 +992,9 @@ test('6A: the Codex quick screen flags a command whose brace expansions may spen
 test('6A: the quick screens stay linear on long commands', () => {
   const claude = require('../scripts/toolkit-claude-attribution-hook.cjs');
   for (const unit of ['git ', 'gh ', 'claude ', '{,', '{', 'cd', '.ai-agent', 'issue close ', 'merge ', 'pwsh -x ', '$1', 'g ', 'a/', '{a,b}', "'", '"\\', 'iex ', '"$(', '$(', '`', '"`', '$({,}', '# ', '#\n', '$(#\n', '`#', '<<A\n', 'cat <<A\nA\n', '<<-A\n\tA\n', "@'\n", "@' ", "@'\n'@\n", '`\\', '$(a)', '`a`', '$($(', 'a}#', '<<A "\n', '{,}" "']) {
-    const command = unit.repeat(Math.ceil(200000 / unit.length));
-    for (const [name, screen] of [['codex', flagged], ['claude', claude.flagged]]) {
+    // The Codex screen reads no line in full that is longer than 16,384 characters, so it is timed just below that too.
+    for (const [name, screen, length] of [['codex', flagged, 200000], ['codex', flagged, 16000], ['claude', claude.flagged, 200000]]) {
+      const command = unit.repeat(Math.floor(length / unit.length));
       const read = hostile.paceWithin(text => screen({ tool_name: 'Bash', tool_input: { command: text } }), command, 3000);
       assert.ok(read.ok, `${name}: ${JSON.stringify(unit)}: ${read.message}`);
     }

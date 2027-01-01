@@ -137,7 +137,9 @@ test('unreadable shapes with a git word spelled with quotes, escapes or PowerShe
 // load; a screen with an older copy would be narrower than the reader. Same lines, character for character.
 test('the hooks copy the spelling readings exactly', () => {
   const fs = require('node:fs');
-  const source = file => fs.readFileSync(path.join(__dirname, '..', 'scripts', file), 'utf8').replace(/\r\n/g, '\n');
+  const read = file => fs.readFileSync(path.join(__dirname, '..', 'scripts', file), 'utf8').replace(/\r\n/g, '\n');
+  // The reader keeps the signs of a word in its own part for what stands around a command.
+  const source = file => (file === 'toolkit-shell-call.cjs' ? `${read(file)}\n${read('toolkit-shell-wrappers.cjs')}` : read(file));
   const copied = file => ['SPELLING_MARKS', 'LINE_CONTINUATION', 'CHARACTER_ESCAPE', 'BRACE_SEQUENCE'].map(name => source(file).match(new RegExp(`^const ${name} = .*$`, 'm'))?.[0])
     .concat(['braceSequence\\(inner\\)', 'braceReading\\(text, joiner\\)', 'spellingReadings\\(text\\)'].map(signature => source(file).match(new RegExp(`^function ${signature} \\{\\n[\\s\\S]*?\\n\\}$`, 'm'))?.[0]));
   assert.ok(copied('toolkit-shell-call.cjs').every(Boolean));

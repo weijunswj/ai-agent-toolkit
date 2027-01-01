@@ -1,7 +1,8 @@
 'use strict';
 
 // What a pull request owes the hook test pack (repo/scripts/toolkit-hook-pack.cjs), compared with its base:
-//   - check (`check-expectations`): a reason for each row it removes, lowers or changes, and a proof for each fix.
+//   - check (`check-expectations`): a reason for each row it removes, lowers or changes, in its body or in a list that an owner
+//     decision adds (decidedRows), and a proof for each fix.
 //     When its changelog notes hold "### Fixed", each file it changes that a hook loads, starts or reads stands
 //     under the body's "Pack changes" heading, on one of two lines that may each name several files:
 //         <new row id>: <the files it proves>
@@ -18,7 +19,7 @@ const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const { diffBase } = require('./toolkit-diff-base.cjs');
 const { removeHeld } = require('./toolkit-held-remove.cjs');
-const { expectationChanges, explainedRows, packLines } = require('./toolkit-hook-pack-expectations.cjs');
+const { addedDecisions, decidedRows, expectationChanges, explainedRows, packLines } = require('./toolkit-hook-pack-expectations.cjs');
 const { knownBadHosts } = require('./toolkit-hook-pack-known-bad.cjs');
 
 const FIXED = /^###[ \t]+Fixed\b/im;
@@ -286,9 +287,12 @@ class PackChanges {
   }
 
   #reasons(base, rows, body, out) {
-    const changes = expectationChanges(this.#pack.corpusAt(base, this.#root).rows, rows, this.#pack.registryAt(base, this.#root));
+    const before = this.#pack.corpusAt(base, this.#root).rows;
+    const changes = expectationChanges(before, rows, this.#pack.registryAt(base, this.#root));
+    const decided = decidedRows(addedDecisions(base, this.#root), before, rows, changes, rel => fs.existsSync(path.join(this.#root, rel)));
+    if (decided.problems.length) { out.write(`Hook pack rows of an owner decision:\n${decided.problems.map(problem => `  ${problem}`).join('\n')}\n`); return 1; }
     if (!changes.length) { out.write(`Hook pack: no row was removed, lowered or changed since ${base.slice(0, 7)}.\n`); return 0; }
-    const explained = explainedRows(body);
+    const explained = new Map([...explainedRows(body), ...decided.explained]);
     for (const change of changes) out.write(`${explained.has(change.id) ? 'explained' : 'UNEXPLAINED'} ${change.id}: ${change.change}\n`);
     if (changes.every(change => explained.has(change.id))) return 0;
     if (body === null) { out.write('Outside a pull request these are only listed; a pull request must explain each under a "Pack changes" heading.\n'); return 0; }

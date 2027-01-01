@@ -1130,8 +1130,8 @@
     {
       "file": "repo/contracts/agent-rules/gate-rules.md",
       "rule": "**Commands that pass:**",
-      "rule_sha": "d7fc5c1f60d9",
-      "covers": "Each guard refuses the other form and its refusal ends with this one: a raw push to a bound evidence store, GitHub text the issue-closure check cannot read, and an unreadable word in Toolkit's own folder.",
+      "rule_sha": "210a1c85ebd8",
+      "covers": "Two guards refuse the other form and end with this one: a raw push to a bound evidence store, and GitHub text the issue-closure check cannot read. The check on Toolkit's own folder lets this move out of its copy of the code run, and from the folder itself the move to that copy; its refusals say both ways and to write the full path.",
       "enforced_by": [
         {
           "kind": "hook",
@@ -1146,7 +1146,7 @@
         {
           "kind": "hook",
           "path": "repo/scripts/toolkit-merge-hold.cjs",
-          "test": "repo/tests/toolkit-merge-hold-folder-refusals.test.cjs"
+          "test": "repo/tests/toolkit-folder-screen.test.cjs"
         }
       ]
     },

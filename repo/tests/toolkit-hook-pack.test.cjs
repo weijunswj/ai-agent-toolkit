@@ -5,6 +5,7 @@
 // to end. The whole pack runs in CI's hook-pack job, not here.
 
 const assert = require('node:assert/strict');
+const { execFileSync } = require('node:child_process');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -629,6 +630,54 @@ test('an expectation that changes, a removed row or a row lowered to known-bad n
   const body = '## Summary\nx\n\n## Pack changes\n- A1: the hook now refuses this on purpose\n- `A2` - merged into A1\n\n## Validation\n- A3: not here\n';
   assert.deepEqual([...pack.explainedRows(body).keys()], ['A1', 'A2']);
   assert.equal(pack.explainedRows('no heading\n- A1: x').size, 0);
+});
+
+test('a list of an owner decision explains its own rows, each only when it changed as the list says', () => {
+  const { decidedRows } = require('../scripts/toolkit-hook-pack-expectations.cjs');
+  const refused = (id, more = {}) => row({ id, kind: 'hostile', hosts: ['claude', 'codex'], expect: { decision: 'deny' }, ...more });
+  const allowed = (id, more = {}) => refused(id, { kind: 'benign', expect: { decision: 'allow' }, ...more });
+  const base = ['A1', 'A2', 'A3', 'A4'].map(id => refused(id));
+  const list = (value, name = 'X-1.json') => [{ name, text: JSON.stringify({ decision: 'X-1', ...value }) }];
+  const said = (files, head) => { const { explained, problems } = decidedRows(files, base, head, pack.expectationChanges(base, head), file => file !== 'repo/scripts/old.cjs'); return [[...explained.keys()], problems.length]; };
+  const head = [allowed('A2'), refused('A4')];
+  // A1 and A3 went and A2 runs now. The list leaves A3 out, so A3 still needs its reason.
+  assert.deepEqual(said(list({ removed: ['A1'], runs: ['A2'] }), head), [['A1', 'A2'], 0]);
+  for (const [value, now, name] of [
+    [{ removed: ['A4'] }, head], [{ removed: ['A2'] }, head], [{ runs: ['A1'] }, head], [{ runs: ['A4'] }, head], [{ removed: ['A9'] }, head], [{ runs: ['A9'] }, [...head, allowed('A9')]],
+    // Let run, and at the same time asked about another call, of fewer apps, refused on one, or not passing.
+    ...[{ payload: { tool_name: 'Bash', tool_input: { command: 'ls' } } }, { hosts: ['claude'] }, { expect_by_host: { codex: { decision: 'deny' } } }, { status: 'known-bad', lane: 'x', added: '2026-10-30' }].map(more => [{ runs: ['A2'] }, [allowed('A2', more)]]),
+  ]) assert.deepEqual(said(list(value, name), now), [[], 1], JSON.stringify([value, now]));
+  assert.equal(said(list({ removed: ['A1'] }, 'X-2.json'), head)[1], 1, 'a list goes by its decision');
+  // A file that is gone, in rows that name the one in its place and are the same in every other word.
+  const broken = (id, file, more = {}) => refused(id, { fault: { type: 'throw-module', file: `repo/scripts/${file}` }, source: `with ${file} gone`, ...more });
+  const moved = (from, to, now) => { const { explained, problems } = decidedRows(list({ moved: { [`repo/scripts/${from}`]: `repo/scripts/${to}` } }), [broken('A1', 'old.cjs'), broken('A2', 'here.cjs')], now, pack.expectationChanges([broken('A1', 'old.cjs'), broken('A2', 'here.cjs')], now), file => /\/(?:here|new)\.cjs$/.test(file)); return [[...explained.keys()], problems.length]; };
+  assert.deepEqual(moved('old.cjs', 'new.cjs', [broken('A1', 'new.cjs'), broken('A2', 'here.cjs')]), [['A1'], 0]);
+  assert.deepEqual(moved('old.cjs', 'new.cjs', [broken('A1', 'new.cjs', { expect: { decision: 'allow' } }), broken('A2', 'here.cjs')]), [[], 1], 'another answer too');
+  assert.deepEqual(moved('old.cjs', 'lost.cjs', [broken('A1', 'lost.cjs'), broken('A2', 'here.cjs')]), [[], 1], 'the new file is not here');
+  assert.deepEqual(moved('here.cjs', 'new.cjs', [broken('A1', 'old.cjs'), broken('A2', 'new.cjs')]), [[], 1], 'the old file is still here');
+});
+
+// A list explains only the change that adds it: once merged, it explains nothing more.
+test('a list of an owner decision counts only while its base does not hold it', t => {
+  const { addedDecisions } = require('../scripts/toolkit-hook-pack-expectations.cjs');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'decided-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 5 }));
+  const git = (...args) => execFileSync('git', ['-C', root, '-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args], { encoding: 'utf8', windowsHide: true });
+  const folder = path.join(root, 'repo', 'tests', 'hook-pack', 'decided');
+  git('init', '-q');
+  git('commit', '-q', '--allow-empty', '-m', 'none');
+  assert.deepEqual(addedDecisions('HEAD', root), []);
+  fs.mkdirSync(folder, { recursive: true });
+  fs.writeFileSync(path.join(folder, 'X-1.json'), '{"decision":"X-1"}');
+  assert.deepEqual(addedDecisions('HEAD', root).map(({ name }) => name), ['X-1.json']);
+  git('add', '-A');
+  git('commit', '-q', '-m', 'one');
+  assert.deepEqual(addedDecisions('HEAD', root), []);
+  // Changed after the base, beside a second list, and of a commit that Git cannot read.
+  fs.writeFileSync(path.join(folder, 'X-1.json'), '{"decision":"X-1","removed":["A1"]}');
+  fs.writeFileSync(path.join(folder, 'X-2.json'), '{"decision":"X-2"}');
+  assert.deepEqual(addedDecisions('HEAD', root).map(({ name }) => name), ['X-2.json']);
+  assert.throws(() => addedDecisions('0123456789012345678901234567890123456789', root), /Git could not list the owner decisions/);
 });
 
 test('--family takes a list joined by commas or + and selects exactly those families', () => {

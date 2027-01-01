@@ -12,6 +12,7 @@ const { spawnSync } = require('node:child_process');
 const test = require('node:test');
 
 const gate = require('../scripts/toolkit-governance-gate.cjs');
+require('./support/broken-hold-agrees.cjs');
 const hold = require('../scripts/toolkit-merge-hold.cjs');
 
 // A clone-shaped repository on branch `work`, origin on github.com, and a temporary home.
@@ -103,7 +104,7 @@ test('an approved merge in the script of ash, rbash or fish counts, and one in t
   for (const shell of ['sh', 'ash', 'rbash', 'fish']) {
     const run = feature(t);
     fs.writeFileSync(path.join(run.repo, 'body.md'), 'A body.\n'); const filed = `${merge} --body-file body.md`;
-    const texts = [`out=$(${shell} -c '${filed}')`, `echo "$(${shell} -lc '${filed}' 2>&1)"`, `${shell} -c 'npm test' a sh -c 'cat body.md'; ${filed}`, `${shell} -c '. ./f' a sh -c 'cd x'; ${merge}`, `${shell} -c "${merge}"`, `${shell} -lc '${merge} --subject "a b"' >f`, `${shell} -c "${merge}" 2>&1 | tail -3`, `sudo ${shell} -c "${merge}" && ls`];
+    const texts = [`out=$(${shell} -c '${filed}')`, `echo "$(${shell} -lc '${filed}' 2>&1)"`, `${shell} -c 'npm test' a sh -c 'cat body.md'; ${filed}`, `${shell} -c '. ./f' a sh -c 'ls x'; ${merge}`, `${shell} -c '. ./f' a sh -c 'cd x'; ${merge} --repo owner/feature`, `${shell} -c "${merge}"`, `${shell} -lc '${merge} --subject "a b"' >f`, `${shell} -c "${merge}" 2>&1 | tail -3`, `sudo ${shell} -c "${merge}" && ls`];
     const asked = [...texts.flatMap(text => [['claude', 'Bash', text], ['codex', 'shell', text]]), ...[[merge], [filed, 'a', 'body.md']].map(words => ['codex', 'shell', [shell, '-lc', ...words]])];
     for (const [host, tool, command] of asked) {
       assert.ok(run(command, { host, tool }), `not approved: ${command}`);
@@ -114,6 +115,8 @@ test('an approved merge in the script of ash, rbash or fish counts, and one in t
     // What the shell prints beside the body file changes nothing, and what it prints into that file is not what the user saw.
     for (const command of [`${shell} -c 'npm test' > body.md.log; ${filed}`, `out=$(${shell} -c '${filed}' > body.md.log)`]) { run.types(['merge 618']); assert.equal(run(command), null, command); }
     run.types(['merge 618']); assert.ok(run(`${shell} -c 'gen' > body.md; ${filed}`), shell); run.types(['merge 618']);
+    // A word for a move in such a text refuses the merge unless it names its repository, as in the line above, though nothing moves here (#2366).
+    run.types(['merge 618']); assert.ok(run(`${shell} -c '. ./f' a sh -c 'cd x'; ${merge}`), shell);
     for (const command of [`${shell} -c '. ./f' a sh -c '${merge}'`, `${shell} -c '"$@"' a ${merge}`]) assert.ok(run(command), command);
   }
 });

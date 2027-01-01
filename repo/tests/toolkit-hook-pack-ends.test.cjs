@@ -44,7 +44,7 @@ test('every text of the Toolkit scripts that says time ran out is one the pack r
     const lines = fs.readFileSync(path.join(ROOT, ...folder.split('/'), name), 'utf8').split(/\r?\n/);
     for (const [index, line] of lines.entries()) {
       if (/^\s*(?:\/\/|\*)/.test(line)) continue;
-      for (const [, , held] of line.matchAll(/(['"`])((?:\\.|(?!\1).){8,})\1/g)) {
+      for (const [, , held] of line.matchAll(/(['"`])((?:\\.|(?!\1)[^\\]){8,})\1/g)) {
         // A value put in at run time stands as a number, which is what these texts hold.
         const text = held.replace(/\$\{[^}]*\}/g, '30').replace(/\\(['"`])/g, '$1');
         if (!/[a-z] [a-z]/i.test(text) || !SPEAKS_OF_IT.test(text)) continue;
