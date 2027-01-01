@@ -6,16 +6,17 @@ const { checksMove, openPrFact } = require('./programme-open-prs.cjs');
 
 // How a job of a task is tied to an open pull request, the surest first: its builders returned on it or its fix round
 // works on it; its reviewers returned on it; something no record names a role for returned on it; its builder's pull request
-// is not known yet and the task tracks this one; its review is at work on it; the task merely tracks it.
+// is not known yet and this one is its (PullMakers), or the task tracks this one; its review is at work on it; the task merely tracks it.
 const TIES = Object.freeze([
   (job, number) => job.built.has(number),
   (job, number) => job.reviewed.has(number),
   (job, number) => job.unsure.has(number),
+  (job, number) => job.makes(number),
   (job, number) => job.tracked === number && Boolean(job.build?.seeking),
   (job, number) => job.on === number,
   (job, number) => job.tracked === number,
 ]);
-const SEEKING = 3;
+const SEEKING = [3, 4];
 const grouped = (list, key) => list.reduce((map, item) => map.set(key(item), [...(map.get(key(item)) || []), item]), new Map());
 const tie = (job, number) => (job.open.has(number) ? TIES.findIndex(test => test(job, number)) : -1);
 
@@ -108,7 +109,8 @@ class LaneCycles {
         const tracked = open.has(view.pr?.number) ? view.pr.number : null;
         const newest = Math.max(...[...built, ...reviewed, ...unsure].filter(number => open.has(number)));
         const read = build?.pr ?? (build?.seeking && build.head ? null : tracked ?? (Number.isFinite(newest) ? newest : null));
-        return { ...worked, outcome, view, slice: jobs.named ? name : null, doc, role, handed, blocked, underWay, open, tracked, on: last === 'G1' ? build?.pr ?? null : last === 'G2' ? read : null };
+        const makes = number => Boolean(build?.seeking) && Boolean(board.makers?.().of(number).some(made => made.issue === outcome.issue && made.name === name));
+        return { ...worked, makes, outcome, view, slice: jobs.named ? name : null, doc, role, handed, blocked, underWay, open, tracked, on: last === 'G1' ? build?.pr ?? null : last === 'G2' ? read : null };
       });
     });
   }
@@ -128,8 +130,8 @@ class LaneCycles {
     const { outcome, view, build, role, handed, tracked } = job;
     const cycle = (gate, pr, { head = null, moves = gate && 'gate', aboard = null, landing = false } = {}) => ({ issue: outcome.issue, slice: job.slice, role: gate, assignment: gate ? view.gate.assignment.id : null, pr, head,
       quiet: signs && gate !== null && pr === null && this.#rules.jobWork(outcome, view, board)?.kind === 'quiet', moves, train: null, landing, aboard });
-    // The tracked pull request stands for a build whose own is not known, unless another gate of the job made it.
-    const stands = mine.includes(tracked) && tie(job, tracked) === SEEKING ? tracked : null;
+    // One it is tied to only as sought stands for a build whose own is not known.
+    const stands = mine.find(number => SEEKING.includes(tie(job, number))) ?? null;
     const atWork = role === 'G0' ? null : role;
     const on = (atWork || handed) && (job.on ?? stands);
     const ofPr = number => {

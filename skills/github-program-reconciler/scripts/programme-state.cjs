@@ -27,7 +27,7 @@ const { OTHER_COMMENTS } = require('./decision-tags.cjs');
 const { ProgrammeError, resolveExecutable } = require('./resolve-executable.cjs');
 const queueNumbers = require('./programme-queue-numbers.cjs');
 const { githubReads, StoreReads, PrivateReads } = require('./programme-reads.cjs');
-const { AGENT_UAT_HANDED, MAIN, OWED_UAT_STATES, TaskJobs, agentUatAt, builtByOthers, isSha, jobsProblems, owedUat, sliceText, taskPrHeads, uatOwer, uatPr, withHeads } = require('./programme-jobs.cjs');
+const { AGENT_UAT_HANDED, MAIN, OWED_UAT_STATES, TaskJobs, agentUatAt, isSha, PullMakers, jobsProblems, owedUat, sliceText, taskPrHeads, uatOwer, uatPr, withHeads } = require('./programme-jobs.cjs');
 const quietRule = require('./programme-quiet.cjs');
 const { IdleStatus } = require('./programme-idle-status.cjs');
 const { WriterStanding, lastCounted, leftOut, unlessUnread, userOf, writes } = require('./writer-standing.cjs');
@@ -3467,12 +3467,12 @@ function boardFacts(parent, docs, { now, journals = new Map(), verdicts = null, 
     // Open states only, unlike `unblocked`: a disposed ROWS_UNTICKED is the controller leaving those rows, so
     // the task's rows left are lane work again.
     rowsDue: new Set((parent?.attention || []).filter(entry => entry.code === 'ROWS_UNTICKED' && OPEN_FINDING_STATES.includes(entry.state)).map(entry => entry.issue)),
-    finished: finishedTasks(parent, docs), rowWaits: child => (child ? require('./programme-row-checks.cjs').rowsWaiting({ parent, child, now: at, pageRows: rowsReader(), elsewhere: () => (made ??= madeElsewhere(parent, docs))(child.issue), held: () => (unblocked.has(child.issue) ? [] : splitWaits(child, parentIssue).parts.flatMap(({ wait }) => wait.holds.rows || [])) }) : null),
+    finished: finishedTasks(parent, docs), rowWaits: child => (child ? require('./programme-row-checks.cjs').rowsWaiting({ parent, child, now: at, pageRows: rowsReader(), elsewhere: pr => facts.makers().elsewhere(child.issue, pr), held: () => (unblocked.has(child.issue) ? [] : splitWaits(child, parentIssue).parts.flatMap(({ wait }) => wait.holds.rows || [])) }) : null),
     // The tasks each task waits for in a loop (`after`), which hold none of them.
     loops: new Map(dependencyCycles(queuedOutcomes({ outcomes }, docs || new Map())).flatMap(loop => loop.map(issue => [issue, loop]))),
     closesHanded: closesHanded(parent),
-    // The pull request each unfinished task tracks, by number: Map<PR number, Set<issue>>, and the open ones others' builders made and no gate of it worked on (ownPrs), with whose each is.
-    tracked, madeElsewhere: issue => (made ??= madeElsewhere(parent, docs))(issue),
+    // The pull request each unfinished task tracks, by number: Map<PR number, Set<issue>>; and whose each open one is (PullMakers).
+    tracked, makers: () => (made ??= new PullMakers(new Map(openDocs(parent, docs).map(([issue, doc]) => [issue, jobsOf(doc)])))),
     // Whether a review recorded on any task ever passed a pull request (passedPrs), read when first asked.
     passed: number => (passed ??= new Set([...(docs?.values() || [])].filter(Boolean).flatMap(doc => ownPrSteps().passedPrs(doc, jobsOf(doc))))).has(number),
     // The pull request heads whose newest G2 verdict a pass read is a PASS the round cap reads as a fix owed
@@ -3510,10 +3510,6 @@ function unblockedTasks(parent, docs, finished = finishedTasks(parent, docs)) {
 const trackedPrs = (parent, docs) => openDocs(parent, docs).reduce((map, [issue, { pr }]) => (Number.isSafeInteger(pr?.number) ? map.set(pr.number, new Set([...(map.get(pr.number) || []), issue])) : map), new Map());
 // The unfinished tasks that have a document: [issue, document, outcome].
 const openDocs = (parent, docs) => (parent?.outcomes || []).map(outcome => [outcome.issue, docs?.get(outcome.issue), outcome]).filter(([, doc, outcome]) => doc && !isFinished(outcome, doc));
-function madeElsewhere(parent, docs) {
-  const jobs = new Map(openDocs(parent, docs).map(([issue, doc]) => [issue, jobsOf(doc)])), built = builtByOthers(jobs)(null, null); // By any task.
-  return issue => { const own = jobs.get(issue), on = new Set((own?.names || []).map(name => own.worked(name)).flatMap(work => [...work.built, ...work.reviewed, ...work.unsure])), maker = number => [...jobs].find(([, job]) => job.names.some(name => job.worked(name).built.has(number)))[0]; return new Map(built.filter(number => !on.has(number)).map(number => [number, maker(number)])); };
-}
 
 function finishedTasks(parent, docs) {
   return new Set((parent?.outcomes || []).filter(outcome => isFinished(outcome, docs?.get(outcome.issue))).map(outcome => outcome.issue));
@@ -8167,9 +8163,9 @@ function heldLandings(parent) {
 // catalogue class, as landing-route.cjs buildOf gives it; a G1 gate left live on a finished task builds nothing.
 // `children` maps each task number to its document. The takeover and the attention cache's lanes part both read builds here.
 function buildTasks(children) {
-  const others = builtByOthers(new Map([...children].map(([issue, doc]) => [issue, jobsOf(doc)])));
+  const makers = new PullMakers(new Map([...children].map(([issue, doc]) => [issue, jobsOf(doc)])));
   return [...children].filter(([, doc]) => doc && !TERMINAL_LIFECYCLES.includes(doc.lifecycle))
-    .flatMap(([issue, doc]) => jobsOf(doc).live().filter(({ doc: view }) => view.gate.role === 'G1').map(({ name, doc: view }) => require('./landing-route.cjs').buildOf(issue, view, others(issue, name), jobsOf(doc).worked(name).build)))
+    .flatMap(([issue, doc]) => jobsOf(doc).live().filter(({ doc: view }) => view.gate.role === 'G1').map(({ name, doc: view }) => require('./landing-route.cjs').buildOf(issue, view, makers.others(issue, name), jobsOf(doc).worked(name).build)))
     .sort((a, b) => a.issue - b.issue);
 }
 

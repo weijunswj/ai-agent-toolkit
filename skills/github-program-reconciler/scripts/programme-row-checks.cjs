@@ -210,12 +210,12 @@ const rowWaitsValid = value => isObject(value) && Object.entries(value).every(([
 // What the recorded waits leave of one task to build, for its board row and all that reads it, by the parent's stored checks
 // and the task's own document (`child`): { build, text }, how many of its open rows can be built and which ones wait on what,
 // never why; null where no wait stands or its rows are not counted. `held()` gives the rows a blocker of their own holds,
-// `elsewhere()` the open pull requests that another task's builders made (Map: number -> that task): a row one of them settles waits for it. A
+// `elsewhere(pr)` the other task whose builders made an open pull request, or null: a row one of those settles waits for it. A
 // row not looked at yet counts as one to build. The failure it prevents (#1808 row 447): a task whose every row waited on a
 // person or a date read NEXT UP, `rows left to build`, and was the next free lane's pick.
 function rowsWaiting({ parent, child, now, held, elsewhere, pageRows }) {
   const groups = readGroups(parent?.private?.row_checks?.[child.issue]) || [], { done_when: count, rows: set } = child.private || {};
-  const open = count ? count.total - count.ticked : 0, made = open && groups.some(group => group.pr) ? elsewhere() : new Map(), waits = group => stands(group, now) || made.has(group.pr);
+  const open = count ? count.total - count.ticked : 0, waits = group => stands(group, now) || Boolean(group.pr && elsewhere(group.pr));
   if (!open || !groups.some(waits)) return null;
   const kept = groups.flatMap(group => group.rows.map(([id, digest]) => ({ id, digest, wait: waits(group) ? group : null })));
   const waitOf = ({ id, text }) => kept.find(row => row.id === id && row.digest === digestOf(text))?.wait ?? null;
@@ -225,7 +225,7 @@ function rowsWaiting({ parent, child, now, held, elsewhere, pageRows }) {
   const { runsOf, runsText } = require('./programme-finding-facts.cjs'), parts = held();
   const left = rows.filter(row => !row.wait && !row.own && !(row.id && parts.includes(row.id))).length;
   const on = new Map();
-  for (const { id, wait } of waiting) { const what = !stands(wait, now) ? `for PR #${wait.pr} of #${made.get(wait.pr)}` : `${WAITS[wait.waits]}${wait.waits === 'date' ? `, ${new Date(untilOf(wait.note)).toISOString().slice(0, 10)}` : ''}`; on.set(what, [...(on.get(what) || []), id]); }
+  for (const { id, wait } of waiting) { const what = !stands(wait, now) ? `for PR #${wait.pr} of #${elsewhere(wait.pr)}` : `${WAITS[wait.waits]}${wait.waits === 'date' ? `, ${new Date(untilOf(wait.note)).toISOString().slice(0, 10)}` : ''}`; on.set(what, [...(on.get(what) || []), id]); }
   const named = ids => { const numbers = ids.filter(Boolean).sort((a, b) => a - b), loose = ids.length - numbers.length; return [numbers.length ? `row${numbers.length === 1 ? '' : 's'} ${runsText(runsOf(numbers))}` : null, loose ? `${plural(loose, 'row')} with no number` : null].filter(Boolean).join(' and '); };
   const own = rows.filter(row => row.own && !row.wait).map(row => row.id);
   return { build: Math.min(open, left + Math.max(0, open - rows.length)),

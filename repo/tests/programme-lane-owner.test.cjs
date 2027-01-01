@@ -123,7 +123,7 @@ for (const lower of [false, true]) for (const higher of [false, true]) {
     w.built(445, 704);
     w.gate(446, 'G1', 'g1-446');
     w.built(575, 700);
-    assert.deepEqual(w.cycles(), [lower ? '#209 PR #702' : '#209 G1', '#260 PR #703', '#445 PR #704', '#446 G1', '#575 PR #700']);
+    assert.deepEqual(w.cycles(), ['#209 PR #702', '#260 PR #703', '#445 PR #704', '#446 G1', '#575 PR #700']);
     assert.deepEqual([w.told(), w.row(209)[0], w.row(260)[0]], [{ board: 5, queue: 5, cached: 5 }, 1, 1]);
     w.lanes(5);
     assert.equal(w.start(600, 'G0', 'g0-600').error?.code, 'LANE_CAP');
