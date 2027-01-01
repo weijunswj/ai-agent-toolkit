@@ -116,6 +116,17 @@ test('row 490: a slice whose work was accepted looks for no pull request, so it 
   assert.doesNotMatch(shown(fx), /of #31/, 'one builder and two open ones that nobody returned on: no record says which is its');
 });
 
+test('row 490: of more open pull requests than it has builders, only the one a task tracks can be its builder\'s', () => {
+  const fx = building(); // An older one, which nobody returned on, names #31 since.
+  opens(fx, [OTHER], 68); fx.look();
+  assert.equal(fx.child(OTHER).pr.number, 70, '#31 goes on tracking its own');
+  assert.match(shown(fx), /row 2 waits for PR #70 of #31$/);
+  const two = begun(); // Two at once, so a pass cannot say which one #31 tracks.
+  gate(two, OTHER, 'G1', 'g1-p'); opens(two, [OTHER], 68); opens(two); two.look();
+  assert.equal(two.child(OTHER).pr.number, null);
+  assert.doesNotMatch(shown(two), /of #31/);
+});
+
 test('row 490: where two tasks could both be the maker nobody is named, and one that a record rules out is not counted', () => {
   const both = merged({ rows: [row(2)], tasks: [TASK, OTHER, THIRD] });
   gate(both, OTHER, 'G1', 'g1-p'); gate(both, THIRD, 'G1', 'g1-t'); opens(both, [OTHER, TASK, THIRD]); both.look();
