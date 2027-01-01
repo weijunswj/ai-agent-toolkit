@@ -304,7 +304,8 @@ const inOrder = commands => [commands.filter(one => !one.besideScript), commands
 const MOST_PRINTED_DEPTH = 4;
 function* textsRun(texts, shell, read, { waits = false, inBash = false } = {}) {
   const queue = [...new Set(texts)].map(text => ({ text, depth: 0, outer: [], moves: false, fed: false })); const seen = new Set(); const budget = new TextBudget(texts);
-  for (const { text, depth, outer, document, moves, fed } of queue) {
+  for (const one of queue) {
+    const { text, depth, outer, document, moves, fed } = one; if (text.includes('>|')) queue.push({ ...one, text: text.replaceAll('>|', '>') }); // >| is the sign >, so it is read as that too
     for (const settled of ['', ...settledReadings(text, shell)]) {
       if (depth) budget.spend(text.length);
       const scripts = new Set(); const commands = read(text, { settled, waits: waits && depth === 0, moves });
