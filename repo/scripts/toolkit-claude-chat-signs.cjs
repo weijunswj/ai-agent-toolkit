@@ -114,7 +114,7 @@ class ClaudeChats {
   #parked(rows) {
     const opened = rows.filter(row => row.type === 'user' && !parts(row).some(part => part?.type === 'tool_result') && (row.isMeta !== true || row.origin?.kind === 'peer'));
     const text = typeof opened[0]?.message?.content === 'string' ? opened[0].message.content : parts(opened[0]).map(part => part?.text || '').join('\n');
-    return opened.length === 1 && require('./toolkit-gate-brief.cjs').heldBrief(text);
+    return opened.length === 1 && require('./toolkit-gate-route.cjs').parseBrief(text).held;
   }
 
   // The app's own record of the chat, or null when there is none or more than one.

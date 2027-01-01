@@ -518,7 +518,7 @@ function expectedTie(chat, record, binds) {
 // What a chat is told whose brief's first Job line is quoted for certain: which line its call was checked against instead. `job` is
 // the one that stands outside, where the call is checked at all; only a G2's head and a G0's plan are.
 function passedOver(gate, job) {
-  return `the first \`Job:\` line of this chat's brief stands in a code block or a comment, where none counts, so this ${gate} call was checked against ${job?.[gate === 'G2' ? 'head' : 'plan'] ? `\`Job: ${job.text}\` instead` : 'no `Job:` line'}.`;
+  return `${require('./toolkit-gate-brief.cjs').passedOver(['Job'])}, so this ${gate} call was checked against ${job?.[gate === 'G2' ? 'head' : 'plan'] ? `\`Job: ${job.text}\` instead` : 'no `Job:` line'}.`;
 }
 
 function describe(gate, tie) {

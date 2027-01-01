@@ -358,9 +358,9 @@ test('red-first and break list (#1807 row 219): a Job line that is quoted for ce
     'two of them': `${F}\nJob: PR 5\n${F}\n\n<!--\nJob: PR 6\n-->`,
   };
   for (const [name, text] of Object.entries(QUOTED)) {
-    assert.deepEqual([job(text), read(text).jobQuoted], [null, true], name);
+    assert.deepEqual([job(text), read(text).quoted], [null, ['Job']], name);
     assert.equal(givesJob(text), false, `${name}: gives no work`);
-    for (const [both, over] of [[`${text}\n\nJob: PR 9`, true], [`Job: PR 9\n${text}`, undefined]]) assert.deepEqual([job(both), read(both).jobQuoted], ['PR 9', over], `${name}: beside the brief's own line`);
+    for (const [both, over] of [[`${text}\n\nJob: PR 9`, ['Job']], [`Job: PR 9\n${text}`, []]]) assert.deepEqual([job(both), read(both).quoted], ['PR 9', over], `${name}: beside the brief's own line`);
   }
   // A block that never ends takes the rest of the page with it, as GitHub draws it.
   assert.equal(job(`${F}\nold brief\n  ${F} end\nJob: PR 5`), null);
@@ -434,18 +434,21 @@ test('red-first (#1807 row 219): wherever an order is passed over as quoted, the
       const deny = route.preToolUse({ session_id: `cli-${id}`, transcript_path: file, cwd: folder, effort: { level: EFFORT[gate] }, ...call }, { environment: { CLAUDE_CODE_HOST_SESSION_ID: id }, registry, notes, gateChats: new chats.GateChats({ directory: home, now: () => NOW }) });
       return { deny, word: deny || (notes.length ? said(notes) : '') };
     };
+    // The order is passed over where it stands first; with no other gate line outside a quote, the chat is no gate chat.
+    const over = QUOTED.includes(form) && !(other?.[0] === 'above' && !other[1]), open_ = form === 'behind a block that is never closed', lost = over && (open_ || !other || Boolean(other[1]));
     // A chat with no gate line is no review chat, and stamps its verdict so.
-    const line = name => new RegExp(`^[ \\t]*${name}: (.*)$`, 'm').exec(text)?.[1] ?? null, stamped = call => (line('Gate') ? call : JSON.parse(JSON.stringify(call).replace(/Route: host-verified [^\\]*/, 'Route: UNVERIFIED')));
+    const line = name => new RegExp(`^[ \\t]*${name}: (.*)$`, 'm').exec(text)?.[1] ?? null, stamped = call => (line('Gate') && !lost ? call : JSON.parse(JSON.stringify(call).replace(/Route: host-verified [^\\]*/, 'Route: UNVERIFIED')));
     const answers = Object.entries(CALLS[gate]).map(([name, call]) => [name, ask(stamped(call))]), passed = answers.filter(([, answer]) => !answer.deny).map(([name]) => name);
     const checked = passed.length === answers.length ? 'none' : passed.join(' and ');
     // What main checks: the first Job line that stands in the brief, quoted or not; a G0 whose line names none goes by its Assignment.
     const first = JOBS[gate].indexOf(line('Job'));
     const main = gate === 'G1' || !line('Gate') ? 'none' : ['own', 'older'][first] ?? (gate === 'G2' ? 'none' : line('Assignment') === 'g0-1790-given' ? 'given' : 'older given');
-    const over = QUOTED.includes(form) && other?.[0] !== 'above';
-    const open_ = form === 'behind a block that is never closed', stands = { own: JOBS[gate][0], older: JOBS[gate][1] }[checked];
-    const right = !over ? main : open_ || !other || other[1] ? (gate === 'G0' ? 'given' : 'none') : gate === 'G1' ? 'none' : 'older';
-    const word = `the first \`Job:\` line of this chat's brief stands in a code block or a comment, where none counts, so this ${gate} call was checked against ${stands ? `\`Job: ${stands}\` instead` : 'no `Job:` line'}.`;
-    const silent = answers.filter(([, answer]) => over !== answer.word.includes(word)).map(([name]) => name);
+    const stands = { own: JOBS[gate][0], older: JOBS[gate][1] }[checked];
+    const right = !over ? main : lost || gate === 'G1' ? 'none' : 'older';
+    const top = other?.[0] === 'above' ? '`Gate:`, `Route:` and `Assignment:`' : '`Gate:`, `Route:`, `Assignment:` and `Job:`', where = 'of this chat\'s brief stand in a code block or a comment, where none counts';
+    const words = lost ? [`the first ${top} lines ${where}, so this chat is no gate chat and its call was checked against no gate.`]
+      : [`the first \`Gate:\`, \`Route:\` and \`Assignment:\` lines ${where}, so this ${gate} call was checked without what stands there.`, `the first \`Job:\` line of this chat's brief stands in a code block or a comment, where none counts, so this ${gate} call was checked against ${stands ? `\`Job: ${stands}\` instead` : 'no `Job:` line'}.`];
+    const silent = answers.filter(([, answer]) => over !== (words.every(word => answer.word.includes(word)) || (!over && answer.word.includes('where none counts')))).map(([name]) => name);
     if (checked !== right || (checked !== main && !over) || silent.length) wrong.push(`${gate}, ${form}, ${beside}, ${opened}: main checks ${main}, here ${checked}, should be ${right}; the word is ${over ? 'missing' : 'said for nothing'} at: ${silent.join(', ') || '-'}`);
   }
   assert.equal(cells, 270);
@@ -458,7 +461,7 @@ test('break list (#1807 row 219): what a chat is told of an order that was passe
   const start = (gate, extra) => { const dir = scratch(t), home = path.join(dir, 'home'); fs.mkdirSync(home); return session(t, { gate, extra, folder: checkout(dir), home }); };
   const INSTEAD = /checked against `Job: PR 1700 at c{40}` instead\./, NONE = /checked against no `Job:` line\./, PASSED = /first `Job:` line of this chat's brief/;
   // The mark, by the lines of the brief.
-  const marked = text => briefFields(text.split(/\r?\n/)).jobQuoted === true;
+  const marked = text => briefFields(text.split(/\r?\n/)).quoted.includes('Job');
   for (const [name, text, want] of [
     ['plain', quoted, true], ['a second one behind it', `${quoted}\n${old}`, true], ['a second one in an open block', `${quoted}\n${F}\n${old}`, true], ['a second quoted one behind the own', `${own}\n${F}\n${old}\n${F}`, false],
     ['a line of words in front', `Job: see below.\n${quoted}`, false], ['no Job line', `${F}\nx\n${F}`, false], ['a name that only holds the word', `${F}\nMy Job: PR 5\n${F}\n${own}`, false],

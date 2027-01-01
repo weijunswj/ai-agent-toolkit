@@ -119,6 +119,13 @@ function checkLimit(input) {
 const rank = effort => gateRoute().EFFORTS.indexOf(effort);
 const deny = problem => ({ deny: `${PREFIX}${problem}` });
 
+// The brief of one start_session call, and the lines of it that launchCheck reads and passed over as quoted.
+function briefOf(call) {
+  const background = call.context !== 'fork' && typeof call.background === 'string' ? call.background : '';
+  const brief = gateRoute().parseBrief(background ? `${background}\n\n${call.prompt}` : call.prompt, { opening: false });
+  return { ...brief, over: brief.quoted.filter(name => ['Gate', 'Route', 'Assignment'].includes(name)) };
+}
+
 // The launch decision for one start_session call: { gate: null } for a start that is not a gate
 // brief, { deny } for one that must not start, or the gate's pinned launch.
 function launchCheck(toolInput, { registry, callerEffort = null } = {}) {
@@ -127,8 +134,7 @@ function launchCheck(toolInput, { registry, callerEffort = null } = {}) {
   const prompt = typeof call.prompt === 'string' ? call.prompt : '';
   if (!prompt.trim()) return { gate: null };
   const fork = call.context === 'fork';
-  const background = !fork && typeof call.background === 'string' ? call.background : '';
-  const brief = route.parseBrief(background ? `${background}\n\n${prompt}` : prompt, { opening: false });
+  const brief = briefOf(call);
   const titled = TITLE_GATE.exec(typeof call.title === 'string' ? call.title : '');
   if (brief.gate === 'none') return { gate: null };
   registry = registry || route.loadRegistry();
@@ -211,7 +217,10 @@ function preToolUse(input, { environment = process.env, registry } = {}) {
   if (!TOOL.test(String(input && input.tool_name || ''))) return {};
   try {
     const decision = launchCheck(input.tool_input, { registry, callerEffort: callerEffortOf(input, environment) });
-    return decision.deny ? { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: decision.deny } } : {};
+    const { gate, over } = decision.deny || !decision.gate && input.tool_input?.prompt?.trim?.() ? briefOf(input.tool_input) : { over: [] };
+    const said = over.length ? require('./toolkit-gate-brief.cjs').passedOver(over, 'this brief') : '';
+    if (decision.deny) return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: `${decision.deny}${said && ` Here ${said}.`}` } };
+    return gate === null && over.includes('Gate') ? require('./toolkit-claude-hook-route.cjs').toAgent('PreToolUse', `${PREFIX}${said}, so this start was checked as no gate's and the started chat runs with no gate check.`, 'If it is to be a gate, stop it and start it again with its own lines outside the block; else carry on.') : {};
   } catch (error) { return failed('PreToolUse', error); }
 }
 

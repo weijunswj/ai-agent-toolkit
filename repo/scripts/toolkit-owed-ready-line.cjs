@@ -39,12 +39,11 @@ function taskOf(assignment) {
 // is the line's first word (backticks dropped), so `g2-7-pr5 (round 2)` names PR 5 as `g2-7-pr5` does. A planner's or
 // builder's brief links the work it follows, never its own pull request, so its links are not read (PR 2219 G2 L12:
 // another pull request's failed review decided for it); the app shows its own.
-const jobPrs = text => (match => (match ? [Number(match[1])] : []))(/^[ \t]*`?Job:[ \t]*`?PR #?(\d+)\b/m.exec(text));
+const jobPrs = jobs => jobs.map(job => /^`?PR #?(\d+)\b/.exec(job)).filter(Boolean).slice(0, 1).map(match => Number(match[1]));
 const PLAIN_PR = /(?<![\w-])(?:pr|pull request)[ \t]*#?(\d+)(?!\w)/gi;
 const plainPrs = text => [...new Set([...String(text || '').matchAll(PLAIN_PR)].map(match => Number(match[1])))];
 const parsedBrief = brief => require('./toolkit-gate-route.cjs').parseBrief(brief, { opening: false });
-const TASK_LINE = /^[ \t]*(?:[-*][ \t]+)?(?:\*\*)?Task:.*$/im;
-const taskLine = brief => TASK_LINE.exec(String(brief || ''))?.[0] ?? '';
+const taskLine = brief => (({ task }) => (task === null ? '' : `Task: ${task}`))(parsedBrief(String(brief || '')));
 // The merge train a review is of, as { pr }, null for its number where the brief gives none, or null for any other gate:
 // its id says so (`g2-7-train40`, `g2-train-40`, `g2t-7-next-train`), or its Job or Task line opens on it ("a delta review
 // of merge train PR 40", "Task: #7 merge train PR 40 (members ...)"). It states that pull request and links its members',
@@ -60,7 +59,7 @@ function trainOf(brief) {
 }
 function statedPrs(brief) {
   const { assignment, job } = parsedBrief(brief);
-  for (const found of [assignmentPrs(assignmentId(assignment)), plainPrs(assignment), jobPrs(`Job: ${job ?? ''}`)]) if (found.length) return found;
+  for (const found of [assignmentPrs(assignmentId(assignment)), plainPrs(assignment), jobPrs([job ?? ''])]) if (found.length) return found;
   return [trainOf(brief)?.pr].filter(Boolean);
 }
 function launchPrs(brief) {
@@ -76,7 +75,7 @@ function launchPrs(brief) {
 const REVIEWS_PR = [/\b(?:re-?)?(?:review|check|delta)(?:[ \t]+of)?[ \t:]+(?:the[ \t]+)?(?:pr|pull request)[ \t]*#?(\d+)(?!\w)/i, /(?<![\w-])(?:pr|pull request)[ \t]*#?(\d+)[ \t]+at[ \t]+(?:head[ \t]+)?`?[0-9a-f]{7,40}\b/i];
 function messagePrs(text, gate) {
   const body = String(text || '');
-  const [job] = jobPrs(body);
+  const [job] = jobPrs(require('./toolkit-gate-brief.cjs').briefFields(body.split(/\r?\n/)).jobs);
   const reviewed = () => REVIEWS_PR.map(pattern => pattern.exec(body)?.[1]).find(Boolean) ?? plainPrs(body)[0] ?? /\/pull\/(\d+)\b/.exec(body)?.[1];
   const found = job ?? (gate === 'G2' ? reviewed() : undefined);
   return found === undefined ? [] : [Number(found)];

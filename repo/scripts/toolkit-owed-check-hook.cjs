@@ -44,7 +44,7 @@
 // - gate records owed: a gate this session launched with no `programme.cjs gate-session` record, and an
 //   archived gate session whose close is not recorded. A record is what programme.cjs accepted, read
 //   from this computer's own cache (programme-attention-cache.cjs), never the words of a command. A
-//   gate held at its first turn (heldBrief) owes its record once it was sent its go-ahead, or its assignment is given. A start
+//   gate held at its first turn (briefFields) owes its record once it was sent its go-ahead, or its assignment is given. A start
 //   records itself (programme-gate-starts.cjs), so only one whose write did not land is listed. Also an
 //   assignment with no launch recorded (#1467): `assign` and `reopen` keep the assignment on this computer
 //   with no host, and one still with no host and no session 30 minutes on, that no launch or waiting start of
@@ -218,7 +218,7 @@ function wentOn(file, sessionId, sinceMs) {
 
 // Whether a brief holds the started session at its first turn (its `First turn:` line names READY); any
 // other wording holds nothing, so its record is owed. One reader, shared with the route check.
-const { givesJob, heldBrief } = require('./toolkit-gate-brief.cjs');
+const { givesJob } = require('./toolkit-gate-brief.cjs');
 const quotedPath = at => { try { return require('./toolkit-printed-path.cjs').quotedPath(at); } catch { return `"${at}"`; } };
 
 // The session a message was sent to: its id, the name or title the app gave it, or that title with the
@@ -371,7 +371,7 @@ function scanTranscript(file, sessionId, nowMs = Date.now(), { windowBytes = TRA
       const started = /\(session_id: (local_[0-9a-f-]{36})(?:, name: ([^)\n]+))?/.exec(results.get(call.id) || '');
       if (!gate || !started) continue;
       out.controller = true;
-      if (CLAUDE_SESSION.test(started[1])) out.launches.push({ session: started[1], call: input, gate, title: oneLine(input.title), names: [started[1], started[2], input.title].filter(Boolean), held: heldBrief(brief), age, at: call.at, assignment: parseBrief(brief, { opening: false }).assignment, prs: launchPrs(brief), work: workNamed(brief), commits: commitsIn(brief), pin: parseBrief(brief, { opening: false }).route?.effort || null, effort: input.effort || null });
+      if (CLAUDE_SESSION.test(started[1])) out.launches.push({ session: started[1], call: input, gate, title: oneLine(input.title), names: [started[1], started[2], input.title].filter(Boolean), held: parseBrief(brief, { opening: false }).held, age, at: call.at, assignment: parseBrief(brief, { opening: false }).assignment, prs: launchPrs(brief), work: workNamed(brief), commits: commitsIn(brief), pin: parseBrief(brief, { opening: false }).route?.effort || null, effort: input.effort || null });
     } else if (/(?:^|__)(?:SendMessage|send_message)$/.test(name)) {
       if (/^\s*\{"success":\s*false/.test(results.get(call.id) || '')) continue;
       const target = messageTarget(name, input);

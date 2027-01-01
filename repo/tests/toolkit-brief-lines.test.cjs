@@ -1,0 +1,182 @@
+'use strict';
+
+// Every line of a brief is read by one reader (toolkit-gate-brief.cjs), and means the same to all who ask: a line that stands in
+// a code block or a comment is a quote, never the chat's own order. What a chat may do for its job, which gate it is, its start,
+// its go-ahead and the turn end's lists all go by it.
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const test = require('node:test');
+const route = require('../scripts/toolkit-gate-route.cjs');
+const launch = require('../scripts/toolkit-claude-gate-launch-hook.cjs');
+const ready = require('../scripts/toolkit-owed-ready-line.cjs');
+const { GateChats } = require('../scripts/toolkit-gate-chats.cjs');
+const { givesJob } = require('../scripts/toolkit-gate-brief.cjs');
+const { workNamed } = require('../scripts/toolkit-owed-builds.cjs');
+const { coverOf } = require('../scripts/toolkit-claude-waiting-launches.cjs');
+const { classifyRunType } = require('../scripts/toolkit-usage-report.cjs');
+
+const registry = route.loadRegistry();
+const F = '```', A = 'a'.repeat(40), B = 'b'.repeat(40), C = 'c'.repeat(40);
+const NOT_READ = /in a code block or a comment, where none counts/;
+const ROUTE = { G0: 'DISCOVERY opus-5.6/xhigh', G1: 'BUILDER opus-5.6/high', G2: 'opus opus-5.6/xhigh' };
+const EFFORT = { G0: 'xhigh', G1: 'high', G2: 'xhigh' };
+const JOB = { G0: id => `plan ${id}`, G1: () => 'PR 1700', G2: (id, head) => `PR 1700 at ${head}` };
+// A whole brief, as a controller writes it.
+const brief = (gate, id, head = C) => `Gate: ${gate}\nRoute: owner-claude ${ROUTE[gate]}\nAssignment: ${id}\nJob: ${JOB[gate](id, head)}\nTask: #1700 the older work, PR 1700\nFirst turn: reply only READY, then stop. The controller sends the go-ahead.`;
+const set = text => text.split('\n').map(line => (line ? `    ${line}` : line)).join('\n');
+const QUOTES = { 'in a code block': text => `${F}\n${text}\n${F}`, 'in a comment': text => `<!--\n${text}\n-->`, 'set in by four blanks': set };
+const relay = note => `<relay from="coordinator" session="s" current-time="2026-12-04T07:40:25Z" reason="spawn">\n  Started for you by the coordinator.\n  <note>\n${note}\n  </note>\n</relay>`;
+const side = text => `Background (from the session that started this one):\nThis is the repository acme/app.\n\nTask:\n${text}`;
+
+function checkout(dir) {
+  const root = path.join(dir, 'work');
+  fs.mkdirSync(path.join(root, '.git', 'refs', 'remotes', 'origin'), { recursive: true });
+  fs.writeFileSync(path.join(root, '.git', 'HEAD'), 'ref: refs/heads/feat-a\n');
+  fs.writeFileSync(path.join(root, '.git', 'config'), '[remote "origin"]\n\turl = https://github.com/acme/app.git\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n');
+  fs.writeFileSync(path.join(root, '.git', 'refs', 'remotes', 'origin', 'HEAD'), 'ref: refs/remotes/origin/main\n');
+  return root;
+}
+const stamp = gate => (gate ? 'host-verified opus-5.6/xhigh pin=owner-claude/opus' : 'UNVERIFIED');
+const verdict = (head, gate = 'G2') => ({ tool_name: 'mcp__github__add_issue_comment', tool_input: { owner: 'acme', repo: 'app', issue_number: 1790, body: `Toolkit-G2: PASS ${head} tier=RISKY\nRoute: ${stamp(gate)}\nLows: 0\nMediums: 0\n\nReport: evidence/g2/REPORT.md` } });
+const bash = command => ({ tool_name: 'Bash', tool_input: { command } });
+const bind = id => bash(`node "C:/t/skills/github-program-reconciler/scripts/programme.cjs" bind --issue 1700 --assignment ${id} --session $CLAUDE_CODE_SESSION_ID`);
+
+// A chat opened with `text`; each call goes through the governance hook's route decision, and what the chat reads comes back.
+let chats = 0;
+function chat(t, text, effort = 'xhigh', environment = {}) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'brief-lines-')), file = path.join(dir, 'chat.jsonl'), id = `local_brief-${chats += 1}`;
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  fs.writeFileSync(file, [{ type: 'user', message: { role: 'user', content: text } }, { type: 'assistant', message: { model: 'claude-opus-5-6' }, effort }].map(row => JSON.stringify(row)).join('\n') + '\n');
+  const input = { session_id: `cli-${id}`, transcript_path: file, cwd: checkout(dir), effort: { level: effort } }, gateChats = new GateChats({ directory: path.join(dir, 'home') });
+  return {
+    gate: () => route.evaluate({ input, environment: {}, registry }).gate,
+    call(call) {
+      const notes = [], deny = route.preToolUse({ ...input, ...call }, { environment: { CLAUDE_CODE_HOST_SESSION_ID: id, ...environment }, registry, notes, gateChats });
+      return { deny, word: deny || notes.map(({ text: said, step }) => `${said} ${step}`).join('\n') };
+    },
+  };
+}
+const OPENED = { plain: text => text, 'a side session': side, 'a Projects chat': relay };
+
+test('red-first (#1807 row 228): a chat that quotes a whole older brief is no gate chat by it, and is told so', t => {
+  const wrong = [];
+  for (const gate of ['G0', 'G1', 'G2']) for (const [form, quote] of Object.entries(QUOTES)) for (const [opened, open] of Object.entries(OPENED)) {
+    const name = `${gate}, ${form}, ${opened}`, text = open(`Say what went wrong in this older brief:\n\n${quote(brief(gate, `${gate.toLowerCase()}-1700-old`))}`);
+    // Its own effort is not the older gate's: as that gate's chat, each of its tools is refused.
+    const world = chat(t, text, 'medium');
+    if (world.gate() !== null) wrong.push(`${name}: read as a ${world.gate()}`);
+    for (const [what, call] of [['a push', bash('git push origin feat-a')], ['a bind', bind('g0-1700-old')], ['a comment', verdict(A, null)]]) {
+      const { deny, word } = world.call(call);
+      if (deny) wrong.push(`${name}: ${what} refused: ${deny.slice(0, 90)}`);
+      else if (!NOT_READ.test(word) || !/this chat is no gate chat and its call was checked against no gate/.test(word)) wrong.push(`${name}: ${what} goes through without a word`);
+    }
+    if (world.call(bash('git status')).word) wrong.push(`${name}: a plain read is told of it`);
+  }
+  assert.deepEqual(wrong, []);
+});
+
+test('red-first (#1807 row 228): beside a whole older brief in a quote, above or below, a chat goes by its own lines', t => {
+  const wrong = [];
+  const CALLS = { G0: [bind('g0-1790-own'), bind('g0-1700-old')], G1: [bash('git push origin feat-a'), null], G2: [verdict(A), verdict(C)] };
+  for (const gate of ['G0', 'G1', 'G2']) for (const older of ['G0', 'G1', 'G2']) for (const [form, quote] of Object.entries(QUOTES)) for (const above of [true, false]) {
+    const own = brief(gate, `${gate.toLowerCase()}-1790-own`, A), old = `The older one:\n\n${quote(brief(older, `${older.toLowerCase()}-1700-old`))}\n\nYours:`;
+    const name = `${gate} beside a ${older} ${form}, ${above ? 'above' : 'below'}`, [mine, theirs] = CALLS[gate], text = above ? `${old}\n\n${own}` : `${own}\n\n${old}`;
+    const first = chat(t, text, EFFORT[gate]).call(mine);
+    if (first.deny) wrong.push(`${name}: its own call refused: ${first.deny.slice(0, 110)}`);
+    if (above !== NOT_READ.test(first.word)) wrong.push(`${name}: ${above ? 'not told' : 'told for nothing'}`);
+    if (theirs && !chat(t, text, EFFORT[gate]).call(theirs).deny) wrong.push(`${name}: the older brief's call goes through`);
+  }
+  assert.deepEqual(wrong, []);
+});
+
+test('red-first (#1807 row 228): a note the host sets in is the brief itself, blank lines in it and all', () => {
+  const own = brief('G2', 'g2-1790-own', A).replace('\nJob:', '\n\nJob:');
+  for (const by of ['  ', '      ', '\t', '\t\t']) {
+    const read = route.parseBrief(relay(own.split('\n').map(line => (line ? by + line : line)).join('\n')));
+    assert.deepEqual([read.gate, read.assignment, read.job, read.task, read.held, read.quoted], ['G2', 'g2-1790-own', `PR 1700 at ${A}`, '#1700 the older work, PR 1700', true, []], JSON.stringify(by));
+  }
+});
+
+// The start of a chat (toolkit-claude-gate-launch-hook.cjs).
+test('red-first (#1807 row 228): a start whose brief only quotes a gate\'s is no gate start, and the one who starts it is told', () => {
+  const start = fields => launch.preToolUse({ tool_name: 'mcp__ccd_session__start_session', tool_input: { title: 'Read an older brief', prompt: 'x', background: 'b'.repeat(90), model: 'claude-opus-5-6', effort: 'high', ...fields }, effort: { level: 'high' } }, { environment: {}, registry }).hookSpecificOutput ?? {};
+  for (const [form, quote] of Object.entries(QUOTES)) {
+    const prompt = `Say what went wrong in it:\n\n${quote(brief('G2', 'g2-1700-old'))}`, own = `${prompt}\n\nYours:\n\n${brief('G1', 'g1-1790-own')}`;
+    const plain = start({ prompt, model: 'claude-sonnet-5-6' });
+    assert.equal(plain.permissionDecision, undefined, `${form}: ${plain.permissionDecisionReason}`);
+    assert.match(plain.additionalContext, /the first `Gate:`, `Route:` and `Assignment:` lines of this brief stand in a code block or a comment, where none counts, so this start was checked as no gate's/, form);
+    assert.match(start({ prompt, title: 'G2 PR 1700' }).permissionDecisionReason, /has no `Gate:` line.* Here the first `Gate:`, `Route:` and `Assignment:` lines of this brief stand in a code block/, form);
+    assert.deepEqual(start({ prompt: own }), {}, `${form}: its own lines decide`);
+    assert.match(start({ prompt: own, effort: 'xhigh' }).permissionDecisionReason, /above its pin opus-5\.6\/high/, `${form}: and are checked`);
+  }
+  assert.deepEqual(start({ prompt: `Fix it.\n\n${F}\nGate: none\n${F}\n\nGate: none` }), {}, 'a start that says it is no gate is told nothing');
+});
+
+// The turn end's lists (toolkit-owed-check-hook.cjs), its waiting starts and the usage report.
+test('red-first (#1807 row 228): a go-ahead, a start and a report read no quoted line as the order', () => {
+  for (const [form, quote] of Object.entries(QUOTES)) {
+    const old = `The older one:\n\n${quote(brief('G2', 'g2-1700-old'))}`;
+    assert.deepEqual([givesJob(old), ready.messagePrs(old, 'G1'), ready.taskLine(old), ready.statedPrs(old), ready.trainOf(old)], [false, [], '', [], null], form);
+    assert.deepEqual(ready.messagePrs(`${old}\n\nGo on.\nJob: PR 1790`, 'G1'), [1790], `${form}: its own line counts`);
+    assert.deepEqual(workNamed(`${old}\n\nYours:\n\n${brief('G1', 'g1-1790-own').replace(/PR 1700/g, 'PR 1790')}`).prs, [1790], form);
+    const own = brief('G2', 'g2-1790-own').replace(/^First turn.*$/m, 'Start at once.');
+    const held = text => coverOf([{ gate: 'G2', assignment: 'x', brief: text, at: 1, kind: 'start' }]);
+    assert.equal(typeof held(`${old}\n\n${own}`), typeof held(own), form);
+    assert.equal(route.parseBrief(`${old}\n\n${own}`).held, false, `${form}: an older hold holds nothing`);
+    assert.equal(classifyRunType([relay(`${old}\n\nGo on.`)]), 'other', form);
+    assert.equal(classifyRunType([relay(`${old}\n\nYours:\n\n${brief('G1', 'g1-1790-own')}`)]), 'g1', form);
+  }
+  // What stays: each form main reads.
+  for (const [text, want] of [['Job: PR 5', [5]], ['  Job: PR #5', [5]], ['`Job: PR 5`', [5]], ['Job: `PR 5`', [5]], ['Job: see below.\nJob: PR 5', [5]], ['**Job:** PR 5', [5]], ['Job: plan next', []], ['My Job: PR 5', []], ['`Job: PR 4` was the old one.\nJob: PR 5', [5]]]) assert.deepEqual(ready.messagePrs(text, 'G1'), want, text);
+  assert.equal(ready.taskLine('- **Task:** #7 merge train PR 40'), 'Task: #7 merge train PR 40');
+  assert.equal(ready.trainOf('Task: #7 merge train PR 40 (members 1, 2)').pr, 40);
+  assert.equal(route.parseBrief(side('Build it.')).task, '', 'the host\'s own bare line is the first, as it was');
+});
+
+// Break list (#1807 row 228). Each place of the change that passes a line over, lets a call through or says that nothing is
+// wrong; each with a plain input, a second order behind it, a second one open, and its read failed.
+test('break list (#1807 row 228): each place that passes a line over', t => {
+  const Module = require('node:module'), load = Module._load, mine = brief('G2', 'g2-1790-own', A), old = brief('G2', 'g2-1700-old');
+  const noPage = run => { t.mock.method(Module, '_load', function (request, ...others) { if (request.endsWith('github-page.cjs')) throw Object.assign(new Error('gone'), { code: 'MODULE_NOT_FOUND' }); return load.call(this, request, ...others); }); try { return run(); } finally { t.mock.restoreAll(); } };
+  const fields = text => (({ gate, assignment, job }) => [gate, assignment, job])(route.parseBrief(text)), OWN = ['G2', 'g2-1790-own', `PR 1700 at ${A}`], OLD = ['G2', 'g2-1700-old', `PR 1700 at ${C}`], NONE = [null, null, null];
+  const say = (text, call, effort = 'xhigh') => chat(t, text, effort).call(call).word;
+  const title = (prompt, more = {}) => JSON.stringify(launch.preToolUse({ tool_name: 'mcp__ccd_session__start_session', tool_input: { title: 'Notes', prompt, ...more } }, { environment: {}, registry }));
+  const TABLE = {
+    'quotedLines: a line in a block or a comment is none of the brief\'s': [
+      ['plain', () => fields(`${F}\n${old}\n${F}`), NONE], ['a second order behind it', () => fields(`${F}\n${old}\n${F}\n${mine}`), OWN],
+      ['a second block open behind the own lines', () => fields(`${mine}\n\n${F}\n${old}`), OWN], ['its read failed', () => noPage(() => fields(`${F}\n${old}\n${F}`)), OLD],
+    ],
+    'quotedLines: what the whole text is set in by is no code': [
+      ['plain', () => fields(set(mine.replace('\nJob', '\n\nJob'))), OWN], ['a quote set in further', () => fields(`${set(mine)}\n\n${set(set(old))}`), OWN],
+      ['one line less far in', () => fields(`Yours:\n\n${set(mine)}`), NONE], ['its read failed', () => noPage(() => fields(set(mine))), OWN],
+    ],
+    'evaluate: a chat with quoted gate lines alone is no gate': [
+      ['plain', () => /no gate chat/.test(say(`${F}\n${old}\n${F}`, bash('git push origin feat-a'))), true], ['a second call in it', () => /no gate chat/.test(say(`${F}\n${old}\n${F}`, bash('git status; git push origin feat-a'))), true],
+      ['its Route line alone quoted', () => /no gate chat/.test(say(`Gate: G2\n${F}\nRoute: owner-claude opus opus-5.6/xhigh\n${F}`, bash('git push origin feat-a'))), true], ['a quoted line that never made a gate', () => say(`${F}\nGate: G2\n${F}`, bash('git push origin feat-a')), ''],
+      ['a command that cannot be read', () => /no gate chat/.test(say(`${F}\n${old}\n${F}`, bash(`git push origin ${'{,}'.repeat(40)}`))), true],
+    ],
+    'gateChatProblem: a gate chat with a line passed over is told at each call, a refused one too': [
+      ['plain', () => NOT_READ.test(say(`${F}\n${old}\n${F}\n${mine}`, verdict(A))), true], ['refused', () => /^(?=.*but this verdict is for head)(?=.*without what stands there)/s.test(say(`${F}\n${old}\n${F}\n${mine}`, verdict(B))), true],
+      ['only its Assignment line', () => /the first `Assignment:` line of this chat's brief stands/.test(say(`${F}\nAssignment: g0-1\n${F}\n${brief('G0', 'g0-1790-own')}`, bind('g0-1790-own'))), true], ['nothing quoted', () => say(mine, verdict(A)), ''],
+    ],
+    'stampProblem: a verdict stamped as a gate\'s names the quoted line': [
+      ['plain', () => /is not a declared G2 \(the first `Gate:`.* where none counts, and it has no launcher mark\)/.test(say(`${F}\n${old}\n${F}`, verdict(A))), true], ['no brief at all', () => /is not a declared G2 \(no `Gate: G2` brief line or launcher mark\)/.test(say('Look.', verdict(A))), true],
+      ['stamped as no gate', () => /no gate chat/.test(say(`${F}\n${old}\n${F}`, verdict(A, null))), true], ['its own line behind', () => NOT_READ.test(say(`${F}\n${old}\n${F}\n${mine}`, verdict(A))), true],
+    ],
+    'preToolUse of a start: one that only quotes a gate goes ahead': [
+      ['plain', () => NOT_READ.test(title(`${F}\n${old}\n${F}`)), true], ['in the background', () => NOT_READ.test(title('Do it.', { background: `${F}\n${old}\n${F}` })), true],
+      ['no gate by its own word', () => title(`${F}\n${old}\n${F}\nGate: none`), '{}'], ['its read failed', () => noPage(() => /permissionDecision":"deny/.test(title(`${F}\n${old}\n${F}`))), true], ['no prompt', () => title('', { proposal_id: 'task_1' }), '{}'],
+    ],
+    'messagePrs: the first own Job line that names a pull request': [
+      ['plain', () => ready.messagePrs(`${F}\nJob: PR 1\n${F}`, 'G1'), []], ['a second behind it', () => ready.messagePrs('Job: PR 1\nJob: PR 2', 'G1'), [1]], ['a quoted one first', () => ready.messagePrs(`${F}\nJob: PR 1\n${F}\nJob: PR 2`, 'G1'), [2]], ['its read failed', () => noPage(() => ready.messagePrs(`${F}\nJob: PR 1\n${F}`, 'G1')), [1]],
+    ],
+    'held: a hold in a quote holds nothing': [
+      ['plain', () => route.parseBrief(`${F}\nFirst turn: READY\n${F}`).held, false], ['its own behind', () => route.parseBrief(`${F}\nFirst turn: go\n${F}\nFirst turn: READY`).held, true], ['a second own one', () => route.parseBrief('First turn: go\nFirst turn: READY').held, false], ['its read failed', () => noPage(() => route.parseBrief(`${F}\nFirst turn: READY\n${F}`).held), true],
+    ],
+  };
+  const wrong = [];
+  for (const [place, inputs] of Object.entries(TABLE)) for (const [name, run, want] of inputs) { const got = run(); try { assert.deepEqual(got, want); } catch { wrong.push(`${place}, ${name}: ${JSON.stringify(got).slice(0, 200)}`); } }
+  assert.deepEqual(wrong, []);
+});
