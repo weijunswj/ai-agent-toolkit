@@ -9,6 +9,7 @@ const test = require('node:test');
 
 const { TURN_MINUTES, landingTurn, landingTurns, turnComment } = require('../../skills/github-program-reconciler/scripts/landing-route.cjs');
 const { OwnAccount } = require('../../skills/github-program-reconciler/scripts/own-account.cjs');
+const train = require('../scripts/toolkit-merge-train.cjs');
 const { VIEWER, find, merge, world } = require('./support/landing-kinds-world.cjs');
 const { green } = require('./support/landing-facts.cjs');
 
@@ -64,6 +65,25 @@ test('land gives the turn once the owner\'s yes finds main moved, asks again at 
   assert.match(next([said('example-stranger', 0)]), /^the owner said yes .* post "Landing turn/, 'a comment of another account gives and ends nothing');
   assert.match(next([said(VIEWER, 0)]), /^this train's landing turn runs until 20\d\d-\d\d-\d\d \d\d:\d\d UTC: catch it up now/);
   assert.match(next([said(VIEWER, -61)]), /^the landing turn that yes gave this train is over \(.*\), so other merges go on: catch it up as named above, then ask the owner again/);
+});
+
+// Red before: a train knew only the one it was rebuilt from, so rebuilt twice it was given a second turn for the same yes.
+test('a train rebuilt twice gets no second landing turn for the yes that gave the first one its turn', t => {
+  const w = world(t);
+  w.board(60, [3]);
+  w.moveMain();
+  const [, comment] = /post "(Landing turn: train #60 until .*?It approves nothing\.)"/.exec(w.land(60, { ok: [3] }).next.join('\n'));
+  w.board(70, [3], { replaces: 60 });
+  w.board(80, [3], { replaces: 70 });
+  w.moveMain();
+  const said = w.land(80, { ok: [3], as: 60, comments: { 60: [{ body: comment, user: { login: VIEWER, type: 'User' }, author_association: 'OWNER', created_at: iso(Date.now() - 61 * MINUTE) }] } });
+  assert.match(said.next.join('\n'), /^the landing turn that yes gave this train is over \(/);
+});
+
+test('a manifest whose list of earlier trains cannot be read is refused, never taken for a train with no turn behind it', () => {
+  const manifest = earlier => ({ repository: 'example/repo', members: [{ pr: 3, head: 'a'.repeat(40), g2: 'G2 PASS report', tier: 'NORMAL', uat: 'UAT: NOT_REQUIRED (internal)', links: ['Refs #30'] }], replaces: { pr: 70, branch: 'toolkit-train/a', head: 'b'.repeat(40), earlier } });
+  for (const earlier of ['60', [60, '61'], [0], [null], { 0: 60 }, null]) assert.throws(() => train.checkManifest(manifest(earlier)), /"replaces": "earlier" must list the numbers of the trains/, JSON.stringify(earlier));
+  for (const earlier of [undefined, [], [60, 61]]) assert.doesNotThrow(() => train.checkManifest(manifest(earlier)), JSON.stringify(earlier));
 });
 
 test('while a train has its landing turn every other merge waits, and a failed check, its end or a forged one lets them on', t => {
