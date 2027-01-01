@@ -318,7 +318,7 @@ function checkManifest(value) {
     if (seenPr.has(member.pr)) throw new TrainError(`${where} is listed twice`);
     seenPr.add(member.pr);
     if (!SHA.test(member.head || '')) throw new TrainError(`${where}: "head" must be the full 40-character SHA its review passed`);
-    if (seenHead.has(member.head)) throw new TrainError(`${where} shares its head with another member`);
+    if (seenHead.has(member.head)) throw new TrainError(`${where} shares its head with another member, so merging one lands both: get any failed review of either answered, then close one of them or make it a draft, then run find again`);
     seenHead.add(member.head);
     if (typeof member.g2 !== 'string' || !member.g2.trim()) throw new TrainError(`${where}: "g2" must name its review PASS at that head`);
     if (!TIERS.includes(member.tier)) throw new TrainError(`${where}: "tier" must be ${TIERS.join(', ')}`);

@@ -21,13 +21,11 @@
 // takes (toolkit-landing-reads.cjs), the answers about exact commits are kept for a retry, and in the merge
 // hold so is what the check had to ask, so its retry asks for all of it again in one call and fits the hook's
 // time on a busy computer; a read stopped at its time limit is said to be that.
-// After a try in the merge hold that ran out of time, the answer `find` gave for this very head stands in for the
-// read of every other pull request (KeptReads), and one small read asks again what can change in between: the
-// verdict, the checks, the head, an open train, the default branch, and whether any other one was touched since. The
-// failure it prevents: on a slow computer every try read the same again and was refused, until the owner merged by hand.
-// A merge train lands by no route of this check, which its own description says, so for a branch whose commits board
-// members that small read comes first and ends it. The failure it prevents: the whole read took most of the hook's time
-// just to learn that, and the check whether a train waits for the owner (toolkit-train-owner.cjs) had none left.
+// After a try in the merge hold that ran out of time, `find`'s answer for this very head stands in for the read of every
+// other pull request (KeptReads), and one small read asks again for its verdict, checks and head, an open train, main, and
+// any other one touched since. The failure it prevents: every try on a slow computer was refused, until the owner merged by hand.
+// A merge train's own description ends this check, so for a branch whose commits board members that small read comes
+// first. The failure it prevents: the whole read left the check whether it waits for the owner no time.
 
 const { spawnSync } = require('node:child_process');
 const governance = require('./toolkit-governance-state.cjs');
@@ -67,12 +65,11 @@ class LoneLanding {
   // `facts` (tests, or the merge hold's bounded reader) is a function from the repository's name to the
   // finder's GitHub facts; without it they are read through gh. `deadline` is a hook call's end (performance.now()).
   // `lane(pull requests)` says whether their landing may take a step that needs a lane; only `bump` asks it, so only it needs one.
-  // In the merge hold `landing` is the { repository, pr, head } asked about and `tries` its LateTries, and `facts` takes the
-  // heads of a small read too.
-  constructor({ cwd, registryOptions = {}, facts = null, deadline, lane, landing = null, tries = null }) {
+  // In the merge hold `landing` is the { repository, pr, head } asked about, and `facts` takes the heads of a small read too.
+  constructor({ cwd, registryOptions = {}, facts = null, deadline, lane, landing = null }) {
     this.#cwd = cwd;
     this.#landed = landing;
-    this.#tries = tries;
+    this.#tries = landing && new LateTries(registryOptions, { ...landing, question: 'alone' });
     this.#lane = lane;
     this.#registryOptions = registryOptions;
     this.#deadline = deadline;
@@ -137,24 +134,27 @@ class LoneLanding {
     const survey = this.#landing();
     const ejected = survey.ejection(this.#facts.pulls().find(pull => pull.number === number));
     if (ejected) return `#${number} does not land alone while that train is open: ${ejected}.`;
+    const alone = plan => plan.route === 'LAND_ALONE' && plan.board[0] === number;
     const routed = byKind => {
       const at = ready => (byKind ? survey.plans(ready) : [survey.route(ready)])[0];
       const plan = at([number]);
       const other = plan.route === 'LAND_ALONE' && !this.#said ? survey.otherReady(number, byKind ? plan.asks : null) : null;
-      return { plan: other ? at([number, other].sort((a, b) => a - b)) : plan, other };
+      return { plan: other ? at([number, other]) : plan, other };
     };
     let { plan, other } = routed(false);
-    if (plan.route === 'LAND_ALONE') return null;
+    if (alone(plan)) return null;
     // Which kind each is matters only where something is in the way.
     if (survey.kinds.listed) ({ plan, other } = routed(true));
-    if (plan.route === 'LAND_ALONE') return null;
+    if (alone(plan)) return null;
     if (plan.turn && plan.route === 'WAIT_FOR') return `${inTurn(plan.turn)}, so #${number} waits for it (WAIT_FOR).`;
     // Another account's train is waited for whatever its checks say (landing-route.cjs theirLandings).
     if (plan.route === 'WAIT_FOR') return `#${plan.wait_for} is landing now, so #${number} waits for it (WAIT_FOR). Once #${plan.wait_for} lands or closes${survey.foreign.has(plan.wait_for) ? '' : ', or its checks finish'}, run ${this.#find(number)}, alone, and follow its next step.`;
     const why = plan.tip ? `train #${plan.tip.pr} is open` : other ? `#${other} is ready too` : 'main\'s required checks are still running after a merge';
     const step = other ? `Run ${new (require('./toolkit-landing-commands.cjs').LandingCommands)().train('find')}, alone, and follow its next step. If #${other} is being held back, run ${this.#find(number)} instead: it writes a train of only the pull requests it names.`
       : `Run ${this.#find(number)}, alone, and follow its next step. It boards only the pull requests it names, so for each other ready one that lands now add its number (--pr ${number},<n>).`;
-    const asks = plan.asks ? ` It asks the owner: ${survey.kinds.of({ pr: number, head: this.#facts.pulls().find(pull => pull.number === number).head.sha }).reasons.join('; ')}.` : '';
+    const asks = plan.asks ? ` It asks the owner: ${survey.kinds.of({ pr: number, head: this.#facts.pulls().find(pull => pull.number === number).head.sha }).reasons.join('; ')}.` : '', same = survey.sameCommit(number);
+    if (same) return `${same}.${asks} Then run ${this.#find(number)}, alone, and follow its next step.`;
+    if (plan.route === 'LAND_ALONE') return `#${other} is ready too, holds the newest ${survey.branch} and needs no version bump, so it goes first, alone, and #${number} after it.${asks} ${step}`;
     return `${why}, so #${number} lands with a merge train, not alone (${plan.route}).${asks} ${step}`;
   }
 
@@ -190,7 +190,7 @@ class LoneLanding {
     this.#said = said;
     this.#facts = this.#readFacts(here, [this.#landed.head, ...(said?.others || []).filter(other => other.checks).map(other => other.head)]);
     const answer = this.#decided(here, number, true);
-    if (said && answer !== null) reads.dropAlone(this.#landed);
+    if (said && answer !== null) reads.keepAlone(this.#landed, null);
     if (answer === undefined) this.#said = this.#facts = this.#survey = null;
     return answer;
   }
@@ -277,7 +277,7 @@ function hookCheck(merge, { cwd, registryOptions = {}, environment = process.env
   const landing = { repository: String(merge.repository || '').toLowerCase(), pr: merge.pr, head: String(merge.sha || '').toLowerCase() };
   const facts = (repository, own) => new (require('./toolkit-merge-train-finder.cjs').GitHubFacts)(repository, { batch: true, keepIn: registryOptions, landing, own,
     spawn: boundedGh({ ghPath: resolveExecutable('gh', { cwd, environment }), timeLeft: () => deadline - globalThis.performance.now() }) });
-  return new LoneLanding({ cwd, registryOptions, facts, deadline, landing, tries: new LateTries(registryOptions, { ...landing, question: 'alone' }) }).merge(merge.repository, merge.pr);
+  return new LoneLanding({ cwd, registryOptions, facts, deadline, landing }).merge(merge.repository, merge.pr);
 }
 
 module.exports = Object.freeze({ LoneLanding, boundedGh, hookCheck });

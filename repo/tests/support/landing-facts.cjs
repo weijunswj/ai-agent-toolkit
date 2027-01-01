@@ -33,6 +33,9 @@ function besides(cwd, main, numbers) {
   }));
 }
 
+// The commit main moved on to from `main`, so what stands beside that one is behind it and lands with a train where two are ready.
+const movedOn = (cwd, main) => require('node:child_process').execFileSync('git', ['-C', cwd, '-c', 'user.name=Landing test', '-c', 'user.email=landing@example.com', 'commit-tree', `${main}^{tree}`, '-p', main, '-m', 'newer'], { encoding: 'utf8', windowsHide: true }).trim();
+
 // `heads` gives a pull request a real commit as its head, `main_head` is main's, `waiting` names ready ones with no verdict yet,
 // `changed` the files a pull request changes where the default one will not do, and `below` the text under
 // a ready one's verdict header and `says` a bullet of its description, `failed` those a teammate failed since, and `contract` the census contract on main.
@@ -270,4 +273,4 @@ function packAnswer({ live, repository, ready, slowMs, closing, whole, notes }, 
   return stdout === null ? noFile(args) : slowRead(slowMs, options) || { status: 0, stdout, stderr: '' };
 }
 
-module.exports = Object.freeze({ besides, G1_STAMP, G2_STAMP, facts, pagedGh, packAnswer, packErrors, packGh, ghPreload, holdClock, noFile, slowRead, green, running, sha, VERSION_FILE });
+module.exports = Object.freeze({ besides, movedOn, G1_STAMP, G2_STAMP, facts, pagedGh, packAnswer, packErrors, packGh, ghPreload, holdClock, noFile, slowRead, green, running, sha, VERSION_FILE });
