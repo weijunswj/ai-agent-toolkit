@@ -86,6 +86,6 @@ test('a late train is told only what helps a train (toolkit-lone-landing.cjs #un
     const alone = landing(one, facts(one.f, { ready: [50], waiting: [6], heads: { 50: one.head }, main_head: one.main }), { late: true });
     const said = [alone, alone].map(check => attempt(t, one, { landing: check }));
     assert.equal(kind(said[0]), 'again');
-    assert.match(said[1], /find --pr 50.*small read; or the owner can merge #50 with GitHub's own Merge button/);
+    assert.match(said[1], /find --pr 50.*, alone; where it says to merge #50 alone, this merge needs only one small read for 10 minutes; or the owner can merge #50 with GitHub's own Merge button/);
   });
 });

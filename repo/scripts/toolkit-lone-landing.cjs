@@ -111,7 +111,7 @@ class LoneLanding {
     const late = this.#facts?.outOfTime || error instanceof OutOfTime;
     const subject = number ? `#${number}` : 'this pull request';
     const other = !late && error.pull && error.pull !== number ? ` If GitHub refuses that read of #${error.pull} every time, make #${error.pull} a draft or close it, then retry; or the owner can merge ${subject} with GitHub's own Merge button.` : '';
-    const out = late && this.#tries?.late().twice ? ` It ran out of time twice in a row, so if the next try does too: stop other work on this computer${this.#train === false ? `, run ${this.#find(number)}, alone, and within ${ALONE_MINUTES} minutes this merge, which then needs one small read` : ', then run this merge again'}; or the owner can merge ${subject} with GitHub's own Merge button.` : '';
+    const out = late && this.#tries?.late().twice ? ` It ran out of time twice in a row, so if the next try does too: stop other work on this computer${this.#train === false ? `, then run ${this.#find(number)}, alone; where it says to merge ${subject} alone, this merge needs only one small read for ${ALONE_MINUTES} minutes` : ', then run this merge again'}; or the owner can merge ${subject} with GitHub's own Merge button.` : '';
     return `whether ${subject} may land alone could not be read (${late ? OUT_OF_TIME : error.message})${end} ${late ? `Retry it; ${LateTries.AGAIN}.${out}` : `Retry it; if this repeats, run gh auth status.${other}`}`;
   }
 
