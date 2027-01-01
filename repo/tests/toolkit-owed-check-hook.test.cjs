@@ -195,18 +195,20 @@ test('O-11 the per-session memory holds hashes only: no session IDs, titles, fin
   const fx = fixture(t).launch(1).writeTranscript().desktop({}, [finished()]).net([{ id: 'aaaaaaaaaaaa', code: 'TASK_IDLE', state: 'new', changed_at: iso(NOW - 5 * HOUR) }]);
   assert.equal(fx.run().outcome, 'BLOCK');
   const folder = path.join(fx.home, '.ai-agent-toolkit', 'user-state', 'owed-check');
-  // The memory file, and the empty once-per-chat stamp of the permissions line, both named by hash.
+  // The memory file, what was read of the session files, and the empty once-per-chat stamp of the permissions line, all named by hash.
   const all = fs.readdirSync(folder);
-  assert.equal(all.length, 2);
+  assert.equal(all.length, 3);
   for (const name of all) assert.equal(name.includes(SESSION), false, name);
   const stamps = all.filter(name => name.endsWith('.permissions'));
   assert.equal(stamps.length, 1);
   assert.equal(fs.readFileSync(path.join(folder, stamps[0]), 'utf8'), '');
+  const sessions = JSON.parse(fs.readFileSync(path.join(folder, all.find(name => name.endsWith('.files'))), 'utf8'));
+  assert.deepEqual([Object.keys(sessions), Object.entries(sessions.others).filter(([name, at]) => !/^[0-9a-f]{16}$/.test(name) || !Number.isFinite(at))], [['schema', 'others'], []]);
   const files = all.filter(name => name.endsWith('.json'));
   assert.equal(files.length, 1);
   const text = fs.readFileSync(path.join(folder, files[0]), 'utf8');
   for (const secret of [fx.repository, 'local_', 'Gate 1', 'Side 100', 'aaaaaaaaaaaa', fx.dir.replace(/\\/g, '\\\\'), SESSION]) assert.equal(text.includes(secret), false, secret);
-  assert.deepEqual(Object.keys(JSON.parse(text)).sort(), ['checked_at', 'fresh', 'keys', 'mark', 'notes', 'reads', 'schema', 'seen', 'stopped_at', 'waitable']);
+  assert.deepEqual(Object.keys(JSON.parse(text)).sort(), ['checked_at', 'fresh', 'keys', 'live_at', 'mark', 'notes', 'reads', 'schema', 'seen', 'stopped_at', 'waitable']);
   for (const [hash, read] of Object.entries(JSON.parse(text).reads)) assert.deepEqual([/^[0-9a-f]{16}$/.test(hash), read], [true, { at: NOW, read: 'live' }]);
   // The controller's notes: when they were saved, landed after and read, for which repository by its hash.
   const { repository, ...rest } = JSON.parse(text).notes;

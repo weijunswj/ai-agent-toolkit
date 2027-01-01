@@ -6,7 +6,7 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
-const { oneLine } = require('./toolkit-owed-landing-items.cjs');
+const { oneLine, stillStands } = require('./toolkit-owed-landing-items.cjs');
 const { heldWhy } = require('./toolkit-owed-unread.cjs');
 const { LocalMainMerges } = require('./toolkit-local-main-merges.cjs');
 
@@ -28,7 +28,7 @@ class LiveGate {
   #startedAt;
   #closed;
   #slow = false;
-  #read = false;
+  #worked = new Set();
   constructor({ clock = Date.now, startedAt = clock(), closed = null } = {}) {
     this.#clock = clock;
     this.#startedAt = startedAt;
@@ -47,9 +47,9 @@ class LiveGate {
   }
   // Whether a read ran out of time here.
   get slow() { return this.#slow; }
-  // Whether a live read gave its whole answer here, as each read notes itself.
-  get read() { return this.#read; }
-  worked() { this.#read = true; }
+  // The names of the live reads that gave their whole answer here, as each notes itself.
+  get read() { return this.#worked; }
+  worked(name) { this.#worked.add(name); }
   // How long the check has run, for the reads of this computer's own folders after the live ones.
   get runningMs() { return this.#clock() - this.#startedAt; }
 }
@@ -125,13 +125,14 @@ class LiveRead {
 
 function landingRead({ root, repository, env, deps, gate = new LiveGate() }) {
   const nothing = { read: false, items: [], verdicts: null, ownerWait: null, moved: null, open: null, notes: [] };
-  const unread = failure => ({ ...nothing, failed: { what: 'the open pull requests (ready ones left waiting, moved heads, findings with no row, free lanes)', ...failure } });
+  const unread = failure => ({ ...nothing, failed: { name: 'landing', what: 'the open pull requests (ready ones left waiting, moved heads, findings with no row, free lanes)', ...failure } });
   if (!deps.landingTransport && env.TOOLKIT_GOVERNANCE_OFFLINE === '1') return nothing;
-  if (gate.shut) return gate.shut.after ? nothing : unread(gate.shut);
+  if (gate.shut?.after) return nothing;
   const state = require(path.join(SCRIPTS, 'programme-state.cjs'));
   let binding;
   try { binding = validBinding(root, state); }
   catch { return { ...nothing, notes: [{ kind: 'programme-file', text: 'the programme file could not be read, so the open pull requests were not checked' }] }; }
+  if (gate.shut) return unread(gate.shut);
   const live = new LiveRead(LANDING_DEADLINE_MS);
   try {
     const transport = live.watch(deps.landingTransport || deadlineTransport(state, LANDING_DEADLINE_MS));
@@ -168,7 +169,7 @@ function landingRead({ root, repository, env, deps, gate = new LiveGate() }) {
     }
     // Main red at its head (the same read MAIN_RED comes from): the landing step says to fix main first.
     const red = due.main_red && !due.main_red.unread && typeof due.main_red.head === 'string' ? due.main_red.head.slice(0, 7) : null;
-    gate.worked();
+    for (const name of ['landing', ...open.filter(pr => !unchecked.has(pr.head)).map(pr => stillStands(pr.number))]) gate.worked(name);
     return { read: true, notes: [], open, account, verdicts: Array.isArray(due.verdicts) ? due.verdicts : [], posted: due.posted || [], ejected: due.ejected || [], saves: due.saves || [], carried: due.carried || [], ownerWait: Array.isArray(due.owner_wait) ? due.owner_wait.filter(entry => !entry.stuck).map(entry => entry.number) : [],
       moved: (Array.isArray(due.moved) ? due.moved : []).map(entry => (unchecked.has(entry.head) ? { ...entry, unread: unchecked.get(entry.head) } : entry)), items: due.ready.map(entry => ({ key: `landing:${entry.code}:${entry.number}:${entry.head}`, section: 'landing', live: true, fact: `${entry.code}:${entry.number}`,
         restates: `${entry.code}:${entry.number}`, pr: entry.number, head: entry.head, ...(red ? { red } : {}), ...(entry.apart ? { apart: true } : {}), text: `${entry.code} on PR #${entry.number}: ${oneLine(entry.detail, 200)}` })) };
@@ -202,7 +203,7 @@ function unblockRead({ root, cache, env, deps, cover, gate = new LiveGate() }) {
   }
   if (!cache.waits.length || (!deps.landingTransport && env.TOOLKIT_GOVERNANCE_OFFLINE === '1')) return nothing;
   const state = require(path.join(SCRIPTS, 'programme-state.cjs'));
-  const unread = failure => ({ ...nothing, failed: { what: 'the prerequisites tasks wait on', ...failure } });
+  const unread = failure => ({ ...nothing, failed: { name: 'prerequisiteStates', what: 'the prerequisites tasks wait on', ...failure } });
   if (gate.shut) return gate.shut.after ? nothing : unread(gate.shut);
   let binding;
   try { binding = validBinding(root, state); }
@@ -238,7 +239,7 @@ function recordedRead({ root, cache, env, deps, gate = new LiveGate(), nowMs }) 
   const waiting = Object.keys(cache.row_waits).map(Number).sort((a, b) => a - b), tasks = waiting.slice(0, RECORD_TASKS);
   if (!tasks.length || (!deps.landingTransport && env.TOOLKIT_GOVERNANCE_OFFLINE === '1')) return nothing;
   const what = 'whether a record was posted for the rows that wait on somebody';
-  const unread = failure => ({ ...nothing, failed: { what, ...failure } });
+  const unread = failure => ({ ...nothing, failed: { name: 'rowRecords', what, ...failure } });
   if (gate.shut) return gate.shut.after ? nothing : unread(gate.shut);
   const state = require(path.join(SCRIPTS, 'programme-state.cjs')), { rowsHeard, rowsKnownTo } = require(path.join(SCRIPTS, 'programme-row-checks.cjs')), { userOf } = require(path.join(SCRIPTS, 'writer-standing.cjs'));
   let binding;
@@ -262,7 +263,7 @@ function recordedRead({ root, cache, env, deps, gate = new LiveGate(), nowMs }) 
     const named = [...(rows.length ? [`row${rows.length === 1 ? '' : 's'} ${rows.join(', ')}`] : []), ...(loose ? [`${loose} open row${loose === 1 ? '' : 's'} with no number`] : [])].join(' and ');
     items.push({ key: `recorded:${issue}:${heard.at}`, section: 'recorded', live: true, text: `#${issue}: ${named} (a record was posted at ${heard.at.slice(0, 16)}Z)` });
   }
-  return { items, notes: [], info, ...(missed.length ? { failed: { what: `${what} (${missed.join(', ')})`, cause: 'other', why: 'its page, all comments since the last check or who wrote them could not be read' } } : {}) };
+  return { items, notes: [], info, ...(missed.length ? { failed: { name: 'rowRecords', what: `${what} (${missed.join(', ')})`, cause: 'other', why: 'its page, all comments since the last check or who wrote them could not be read' } } : {}) };
 }
 
 // The states of issues (`t<n>`) and pull requests (`p<n>`) by number, in one GraphQL request within the deadline
@@ -272,7 +273,8 @@ function askStates({ state, deps, gate, binding, operation, tasks, prs = [] }) {
     fields: [...tasks.map(number => `t${number}: issue(number:${number}) { state }`), ...prs.map(number => `p${number}: pullRequest(number:${number}) { merged closed }`)] });
 }
 
-// One read of `fields` (GraphQL fields of the repository, each with its own alias) within that same deadline:
+// One read of `fields` (GraphQL fields of the repository, each with its own alias) within that same deadline, which has worked by the name
+// of its `operation` once GitHub gave it all:
 // { found, partial } (`partial`: GitHub named an error beside it, so a null in it may be no answer) or { failure }.
 function askRepository({ state, deps, gate, repository, operation, fields }) {
   const live = new LiveRead(PARENT_DEADLINE_MS);
@@ -283,7 +285,7 @@ function askRepository({ state, deps, gate, repository, operation, fields }) {
     const found = response?.status === 200 ? response.json?.data?.repository : null;
     if (!found) return { failure: gate.failed(live.failure()) };
     const partial = Boolean(response.json.errors?.length);
-    if (!partial) gate.worked();
+    if (!partial) gate.worked(operation);
     return { found, partial };
   } catch (error) {
     return { failure: gate.failed(live.failure(error)) };
@@ -304,7 +306,7 @@ function closedRead({ root, env, deps, issues, starts = [], over = [], parked = 
   if (!(issues.length + starts.length + over.length + parked.tasks.length + parked.prs.length) || (!deps.landingTransport && env.TOOLKIT_GOVERNANCE_OFFLINE === '1')) return nothing;
   const what = [...(issues.length ? ['whether the tasks governance waits on are closed'] : []), ...(starts.length ? ['whether the work the waiting session starts are for is still open'] : []), ...(parked.tasks.length + parked.prs.length ? ['whether the work of parked chats and ready builds is still open'] : [])].join('; ');
   // Work found over stays so while it cannot be read, which needs no word.
-  const unread = failure => (what ? { ...nothing, failed: { what, ...failure } } : nothing);
+  const unread = failure => (what ? { ...nothing, failed: { name: 'governedTaskStates', what, ...failure } } : nothing);
   if (gate.shut) return gate.shut.after ? nothing : unread(gate.shut);
   const state = require(path.join(SCRIPTS, 'programme-state.cjs'));
   let binding;
@@ -326,7 +328,7 @@ function closedRead({ root, env, deps, issues, starts = [], over = [], parked = 
 // reads are off or this pass starts none. Of the 50 pull requests changed last, since more in a day still leaves the day's own limit.
 function notesRead({ root, env, deps, gate = new LiveGate() }) {
   if (!deps.landingTransport && env.TOOLKIT_GOVERNANCE_OFFLINE === '1') return null;
-  const unread = failure => ({ failed: { what: `how old the controller's saved notes are (${require('./toolkit-user-state.cjs').scriptCommand('toolkit-controller-notes.cjs', 'status', deps.home ? { userHome: deps.home } : {})} shows it)`, ...failure } });
+  const unread = failure => ({ failed: { name: 'controllerNotes', what: `how old the controller's saved notes are (${require('./toolkit-user-state.cjs').scriptCommand('toolkit-controller-notes.cjs', 'status', deps.home ? { userHome: deps.home } : {})} shows it)`, ...failure } });
   if (gate.shut) return gate.shut.after ? null : unread(gate.shut);
   const state = require(path.join(SCRIPTS, 'programme-state.cjs'));
   const { ControllerNotes } = require('./toolkit-controller-notes-file.cjs');
@@ -354,7 +356,7 @@ function notesRead({ root, env, deps, gate = new LiveGate() }) {
 function parentRecheck({ root, env, deps, gate = new LiveGate() }) {
   if (!deps.landingTransport && env.TOOLKIT_GOVERNANCE_OFFLINE === '1') return null;
   const state = require(path.join(SCRIPTS, 'programme-state.cjs'));
-  const unread = failure => ({ failed: { what: 'whether the findings and closes here are still open on the parent', ...failure } });
+  const unread = failure => ({ failed: { name: 'parent', what: 'whether the findings and closes here are still open on the parent', ...failure } });
   if (gate.shut) return gate.shut.after ? null : unread(gate.shut);
   let binding;
   try { binding = validBinding(root, state); }
@@ -364,7 +366,7 @@ function parentRecheck({ root, env, deps, gate = new LiveGate() }) {
     const transport = readOnlyTransport(live.watch(recheckTransport(state, deps)));
     const { doc } = state.openStore({ transport, binding }).read('parent', binding.parent_issue);
     if (!doc) return unread({ cause: 'other', why: 'the programme store holds no parent document' });
-    gate.worked();
+    gate.worked('parent');
     return { takeover: require(path.join(SCRIPTS, 'programme-attention-cache.cjs')).takeoverRecord(doc, require(path.join(SCRIPTS, 'programme-takeover-steps.cjs')).takeoverOf(doc), new Date(deps.nowMs ?? Date.now()).toISOString()),
       net: state.openFindings(doc.attention).filter(entry => state.NET_CODES.has(entry.code))
       .map(entry => ({ id: entry.id, code: entry.code, issue: entry.issue ?? null, kind: state.KIND_CODES.has(entry.code) ? entry.kind ?? null : null, state: entry.state, changed_at: entry.changed_at, due: entry.due ?? null })),

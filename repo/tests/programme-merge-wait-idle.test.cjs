@@ -142,6 +142,18 @@ for (const [what, facts] of [['is behind main', { mergeState: 'BEHIND' }], ['cla
   assert.deepEqual(fx.open('MERGE_WAIT_IDLE'), []);
 });
 
+test('red-first (#1808 row 447): a task whose open rows all wait is not asked to start stacked on a landing it waits for', () => {
+  const digest = require('node:crypto').createHash('sha256').update('One').digest('hex').slice(0, 12);
+  const named = waits => {
+    const fx = fixture();
+    fx.github.issues.get(10).body = '## DONE WHEN\n\n- [ ] 1. One\n';
+    fx.store.mutate('parent', 421, { writer: controller, change: doc => { doc.private = { ...doc.private, row_checks: { 10: [{ at: iso(START), waits, rows: [[1, digest]] }] } }; return doc; } });
+    fx.pass();
+    return fx.open('MERGE_WAIT_IDLE');
+  };
+  assert.deepEqual([named('person'), named('build')], [[], [10]]);
+});
+
 test('S2b.5 that dependent task with a live gate is not named', () => {
   const fx = fixture({ live: 5, dependentGate: true });
   fx.pass();

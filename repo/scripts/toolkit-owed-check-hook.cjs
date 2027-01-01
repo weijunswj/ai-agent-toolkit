@@ -168,8 +168,9 @@ const PR_STATES = new Set(['OPEN', 'MERGED', 'CLOSED']);
 // The most of the end of this session's transcript read, so the hook stays inside its timeout; a longer one is read
 // from its newest part, and a line says so (scanTranscript).
 const TRANSCRIPT_WINDOW_BYTES = 256 * 1024 * 1024;
-// Desktop session files read per turn end, at most; past it the check says it stopped early.
-const SESSION_FILES_MAX = 5000;
+// How long a turn end reads the desktop app's session files. The host ends it at 60 s, no live read starts past 15 s, and its
+// other parts took 6 s and more. At full load, or on a first read of files just written, about 40 files a second were read.
+const SESSION_FILES_MS = 8 * 1000;
 const LIST_LIMIT = 12;
 // A launch record is owed right after the launch, so launches older than LAUNCH_WINDOW_MS are not
 // checked (an older one predates the check or was settled long ago); archives are checked for a week.
@@ -438,8 +439,9 @@ const FORMAT_NOTE = 'the Claude desktop app\'s session files are not in the form
 // Sessions this one started that look finished: not archived, every pull request merged or closed, the
 // last turn's summary current, and nothing waiting on the owner. A session with no pull request is left
 // to the programme's CLOSE_DUE finding and never guessed. Also what the file says of each one's archive
-// (ArchivedChats), and which went on past their first turn. Of the files written since this one started the newest
-// SESSION_FILES_MAX are read, and `left` says how many were not (#1808 row 467), null with none.
+// (ArchivedChats), and which went on past their first turn. The files written since this one started are read
+// newest first for SESSION_FILES_MS, one at least, and `left` says how many were not reached (#1808 row 467), null with none. Kept
+// beside the chat's memory are another chat's, not read again until they change, and its own (0), read each time: so the next turn end reaches the rest.
 function finishedSideSessions(self, env, deps) {
   const files = sessionFiles(env, deps);
   const none = note => ({ due: [], movedOn: new Set(), unread: new Set(), started: [], note, left: null });
@@ -453,18 +455,23 @@ function finishedSideSessions(self, env, deps) {
   const [movedOn, unread] = [new Set(), new Set()];
   const started = [];
   const missed = (file, error) => { if (error?.code !== 'ENOENT') unread.add(path.basename(file, '.json')); };
+  const memory = new ChatMemory(stateFile(self, deps).replace(/\.json$/, '.files'), STATE_SCHEMA), known = memory.read()?.others || {}, others = {};
   // A file last written before this session started cannot be a session it started.
-  const newer = files.filter(file => file !== ownFile).map(file => { try { return { file, at: fs.statSync(file).mtimeMs }; } catch (error) { missed(file, error); return null; } }).filter(entry => entry?.at >= own.createdAt);
-  const over = Math.max(0, newer.length - SESSION_FILES_MAX);
-  if (over) for (const { file } of newer.sort((a, b) => b.at - a.at).splice(SESSION_FILES_MAX)) missed(file);
-  for (const { file } of newer) {
+  const newer = files.filter(file => file !== ownFile).map(file => { try { return { file, at: fs.statSync(file).mtimeMs }; } catch (error) { missed(file, error); return null; } }).filter(entry => entry?.at >= own.createdAt).sort((a, b) => b.at - a.at);
+  const clock = deps.filesClock || (() => performance.now()), by = clock() + SESSION_FILES_MS;
+  let left = 0, late = false;
+  for (const { file, at } of newer) {
+    const name = hashOf(file), mine = known[name] === 0;
+    if (known[name] === at) { others[name] = at; continue; }
+    if (late && !mine) { left += 1; missed(file); continue; }
     let doc;
     try {
       const text = fs.readFileSync(file, 'utf8');
       doc = text.trimEnd().endsWith('}') && !text.includes(self) ? null : JSON.parse(text);
-    } catch (error) { missed(file, error); continue; }
-    if (doc?.spawnedFrom?.sessionId !== self) continue;
+    } catch (error) { missed(file, error); continue; } finally { late ||= !mine && clock() >= by; }
+    if (doc?.spawnedFrom?.sessionId !== self) { others[name] = at; continue; }
     if (typeof doc.isArchived !== 'boolean' || (doc.prs !== undefined && !Array.isArray(doc.prs)) || !CLAUDE_SESSION.test(String(doc.sessionId))) return none(FORMAT_NOTE);
+    others[name] = 0;
     started.push({ session: doc.sessionId, names: [doc.sessionId, doc.title, doc.spawnedFrom.title].filter(Boolean).map(String), title: oneLine(doc.spawnedFrom.title || doc.title), at: Number(doc.createdAt), askedAt: Number(doc.latestUserFrameAt || doc.createdAt),
       archived: doc.isArchived, archivedAt: Number(doc.archiveSetAtMs), kept: doc.autoArchiveExempt === true, effort: typeof doc.effort === 'string' ? doc.effort : null, turns: Number(doc.completedTurns) || 0, endedAt: Number(doc.lastTurnEdgeAt), running: !(Number(doc.lastTurnEdgeAt) >= Number(doc.latestUserFrameAt || 0)),
       // Its own transcript's ids: the one its last reply went to first.
@@ -488,7 +495,10 @@ function finishedSideSessions(self, env, deps) {
     if (!(Number(doc.lastTurnEdgeAt) >= Number(doc.latestUserFrameAt || 0))) continue;
     due.push({ session: doc.sessionId, title: oneLine(doc.spawnedFrom.title || doc.title), prs: doc.prs.map(pr => Number(pr.prNumber)).filter(Number.isInteger) });
   }
-  return { due, movedOn, unread, started, note: null, left: over ? `${over} of the Claude desktop app's session files written since this chat started were not read (only the newest ${SESSION_FILES_MAX} are), so a side session among them was not checked` : null };
+  for (const list of [due, started]) list.sort((a, b) => (a.session < b.session ? -1 : 1));
+  // One that cannot be saved costs a second read of these files, never an answer.
+  if (Object.entries(others).some(([name, at]) => known[name] !== at)) memory.write({ others });
+  return { due, movedOn, unread, started, note: null, left: left ? `${left} of the Claude desktop app's session files written since this chat started were not read in the ${SESSION_FILES_MS / 1000} seconds a turn end has for them, so a side session among them was not checked; the next one goes on with them` : null };
 }
 
 // ---- the owed list ---------------------------------------------------------------------------------
@@ -1033,7 +1043,7 @@ function owedList({ root, repository, transcript, cache, cacheModule, refreshing
   items.push(...kept.items);
   // The rows a record posted on their task since the last look may settle (#1808 row 392), only there too: the caller asks last.
   const records = () => (controller ? recordedRead({ root, cache, env, deps, gate, nowMs }) : {});
-  return { items, unread, records, notes: kept.notes, findings, command, landing: new (require('./toolkit-landing-commands.cjs').LandingCommands)(deps.home ? { userHome: deps.home } : {}), waiting: waitingRead.entries, ended: waitingRead.ended, tried: !controller || landing.read,
+  return { items, unread, records, notes: kept.notes, findings, command, landing: new (require('./toolkit-landing-commands.cjs').LandingCommands)(deps.home ? { userHome: deps.home } : {}), waiting: waitingRead.entries, ended: waitingRead.ended,
     automated: (transcript?.turns || []).at(-1)?.starts === false, turned: Boolean(transcript?.turns?.length) };
 }
 
@@ -1273,7 +1283,7 @@ function pruneOld(stamp) {
   try {
     const newest = fs.statSync(stamp).mtimeMs;
     for (const name of fs.readdirSync(folder)) {
-      if (!/\.(?:permissions|waiter|tmp|draft)$/.test(name)) continue;
+      if (!/\.(?:permissions|waiter|files|tmp|draft)$/.test(name)) continue;
       const file = path.join(folder, name);
       try { if (newest - fs.statSync(file).mtimeMs > STAMP_KEEP_MS) fs.rmSync(file, { force: true }); } catch { /* the next new chat tries again */ }
     }
@@ -1439,7 +1449,7 @@ function owedCheck(input, deps = {}) {
   const owners = addOwnerLines(lines);
   if (owners.unbuilt.length && ownerStartedChat(env, deps)) unread.add('owner-line', owners.unbuilt.map(({ text }) => `a line for the owner could not be shown to them: "${oneLine(text, 200)}"`).join('; '));
   const given = { attention: command('attention'), steps: command('takeover-steps'), bind: command('bind --issue <n> --assignment <id> --session <session_id>'), show: args => command(`show ${args}`), record: command('gate-session --issue <n> --assignment <id> --host claude-code --host-session <session_id>'),
-    refreshLog: require(path.join(SCRIPTS, 'programme-refresh-trigger.cjs')).lastRunFile(deps, root), folder: memory.folder, asOf: cache ? cacheModule.ageText(cacheAgeMs) : '', since: (...read) => turn.unreadSince(...read) };
+    refreshLog: require(path.join(SCRIPTS, 'programme-refresh-trigger.cjs')).lastRunFile(deps, root), folder: memory.folder, asOf: cache ? cacheModule.ageText(cacheAgeMs) : '', since: name => turn.unreadSince(name), dry: () => (gate.read.size ? null : turn.drySince) };
   const says = { format: Boolean(reply), needsYou: ownerFormat.asksOwner(input.last_assistant_message), saved: !turn.behind };
   const judge = () => {
     const all = [...settle(owed.items), ...unread.items(given)];
@@ -1481,7 +1491,7 @@ function owedCheck(input, deps = {}) {
     unread.info(`The attention cache holds only the ${cacheModule.NET_LIMIT} most actionable open findings (work-queue and new ones first, the newest first), so the least actionable and oldest may be missing here (run ${given.attention} to list them all)`);
   }
   const cutOff = turn.cutOff;
-  const remember = () => ({ ...turn.after(judged.decision, judged.items, { liveFailed: unread.liveFailed, slow: gate.slow || cutOff, finishedAt: clock(), all: judged.all, worked: gate.read, whole: owed.tried === true && !unread.liveFailed }), ...(untried.length ? { starts: untried.map(({ name, id }) => ({ name, ...(id ? { id } : {}) })) } : {}),
+  const remember = () => ({ ...turn.after(judged.decision, judged.items, { liveFailed: unread.liveFailed, slow: gate.slow || cutOff, finishedAt: clock(), all: judged.all, worked: gate.read, whole: Boolean(transcript) }), ...(untried.length ? { starts: untried.map(({ name, id }) => ({ name, ...(id ? { id } : {}) })) } : {}),
     ...(owed.notes ? { notes: owed.notes } : {}), ...waitingLaunches().toKeep(owed, previous) });
   const prepared = memory.prepare(remember());
   if (!prepared && says.saved) {

@@ -6,7 +6,10 @@
 
 const assert = require('node:assert/strict');
 const test = require('node:test');
-const { CODE, DAY, HOUR, TASK, row, world } = require('./support/row-checks-fixture.cjs');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { CODE, DAY, HOUR, MINUTE, TASK, load, row, world } = require('./support/row-checks-fixture.cjs');
 const { DONE, OTHER, merged, picks, queue, record, shown, waitOn } = require('./support/row-waits-fixture.cjs');
 
 test('red-first (#1808 row 447): a task whose open rows all wait reads BLOCKED with its waits, is no pick and holds no lane', () => {
@@ -102,6 +105,97 @@ test('red-first (#1808 row 447): rows a merged pull request still owes ticks for
   assert.equal(shown(fx), 'NEXT UP: Merged; 2 of 3 rows not ticked');
   waitOn(fx);
   assert.equal(shown(fx), 'BLOCKED: Blocked: row 2 waits on a person; row 3 waits on a date, 2027-01-15; Merged; 2 of 3 rows not ticked');
+});
+
+// ---- "can this task move?" has one answer, the board's, and every finding takes it ----
+
+// The stuck ends of blocker chains a pass names: #31 waits on the task.
+const stuckEnds = fx => { fx.later(MINUTE); return fx.pass().findings.filter(({ code }) => code === 'BLOCKER_CHAIN_STUCK').map(({ issue }) => issue); };
+const behind = fx => { fx.patch(doc => { doc.blockers = [`task #${TASK}: its schema lands first`]; }, OTHER); fx.look(); return fx; };
+const fresh = () => { const fx = world(); fx.patch(doc => { doc.lifecycle = 'PLANNED'; }); return behind(fx); };
+
+test('red-first (#1808 row 447): a task whose rows all wait is no stuck end of a chain, started or not, whatever they wait on', () => {
+  for (const [waits, due] of [['person'], ['reply'], ['live'], ['date', '2027-01-15']]) for (const [what, make, rows] of [['never started', fresh, '1-3'], ['started', () => behind(merged()), '2-3']]) {
+    const fx = make();
+    fx.confirm(rows, waits, 'the owner knows', TASK, due);
+    assert.deepEqual(stuckEnds(fx), [], `${what}, ${waits}`);
+    assert.match(shown(fx), /^BLOCKED/, `${what}, ${waits}`);
+  }
+});
+
+test('red-first (#1808 row 447): a pass over one task draws it, and keeps its answers, by the rows it has just read', t => {
+  const fx = waitOn(merged()), dir = fs.mkdtempSync(path.join(os.tmpdir(), 'row-waits-')), file = path.join(dir, 'row.md');
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  fs.writeFileSync(file, 'The page of the shop\n');
+  fx.ok(`row-write --issue ${TASK} --tick 2`);
+  fx.ok(`row-write --issue ${TASK} --add`, '--file', file);
+  fx.ok(`reconcile --issue ${TASK} --apply`);
+  assert.equal(shown(fx), 'NEXT UP: Merged; 1 of 4 rows left to build');
+  assert.equal(picks(fx).next, TASK);
+});
+
+test('red-first (#1808 row 447): a merged task whose rows all wait is not asked for its next slice until a wait ends', () => {
+  const asked = (fx, ms) => { fx.look(ms); return ['TASK_MERGED_OPEN', 'TASK_IDLE'].filter(code => fx.open(code)); };
+  const fx = waitOn(merged());
+  assert.deepEqual([asked(fx, 2 * HOUR), asked(fx, 26 * HOUR)], [[], []]);
+  assert.ok(fx.open(CODE), 'the waits themselves are asked about each day');
+  assert.deepEqual(asked(fx, 30 * DAY), ['TASK_MERGED_OPEN'], 'the day came');
+  assert.deepEqual(asked(waitOn(merged({ rows: [row(2), row(3), row(4)] })), 2 * HOUR), ['TASK_MERGED_OPEN'], 'one row is left to build');
+});
+
+test('red-first (#1808 row 447): a prerequisite that lands frees no task whose own rows all wait', () => {
+  const waits = fx => load('programme-state.cjs').prerequisiteWaits(fx.parent(), new Map([TASK, OTHER].map(issue => [issue, fx.child(issue)])), { now: fx.now() }).map(({ issue }) => issue);
+  const fx = world();
+  fx.patch(doc => { doc.lifecycle = 'PLANNED'; doc.blockers = [`task #${OTHER}: its schema lands first`]; });
+  fx.look();
+  assert.deepEqual(waits(fx), [TASK]);
+  fx.confirm('1-3', 'person');
+  assert.deepEqual(waits(fx), []);
+  fx.confirm('1', 'build');
+  assert.deepEqual(waits(fx), [TASK]);
+});
+
+test('red-first (#1808 row 447): a row whose own blocker is met is work again, and its task a pick, in the pass that finds it met', () => {
+  const fx = merged();
+  fx.openPr(70, `Refs #${OTHER}`);
+  fx.patch(doc => { doc.blockers = ['pr #70 holds row 2: needs it']; });
+  fx.confirm('3', 'live');
+  fx.look();
+  assert.deepEqual([shown(fx), picks(fx).next], ['BLOCKED: Blocked: row 3 waits on a live step; row 2 waits on pr #70', OTHER]);
+  fx.merge(70);
+  fx.look();
+  assert.match(shown(fx), /^UNBLOCKED: Merged; 1 of 3 rows left to build; row 2 is ready: pr #70 met/);
+  assert.equal(picks(fx).next, TASK);
+});
+
+test('red-first (#1808 row 447): a task at work is offered for a second slice only while a row is left to build', () => {
+  for (const [rows, more, next] of [[[row(2), row(3)], false, OTHER], [[row(2), row(3), row(4)], true, TASK]]) {
+    const fx = waitOn(merged({ rows }));
+    fx.gate('g1-b', 'G1', 'api');
+    fx.look();
+    assert.deepEqual(picks(fx), { next, waits: false, more });
+  }
+});
+
+test('red-first (#1808 row 447): beside the waits stand the controller\'s note and a lane\'s own wait, and an open pull request of the task comes first', () => {
+  const beside = (text, pr = false) => { const fx = waitOn(merged()); if (pr) { fx.openPr(61); fx.look(); } fx.patch(doc => { doc.blockers = text ? [text] : []; }); fx.look(pr ? 4 * DAY : MINUTE); return shown(fx); };
+  const WAITS = 'BLOCKED: Blocked: row 2 waits on a person; row 3 waits on a date, 2027-01-15';
+  assert.equal(beside('Ask the shop about the sign'), `${WAITS}; Note: Ask the shop about the sign (replace with a readable blocker)`);
+  assert.equal(beside('waits for a free lane'), WAITS);
+  assert.match(beside(null, true), /^(?!BLOCKED).*PR #61/);
+});
+
+test('red-first (#1808 row 447): a row given other words is work to build before any pass has read them', () => {
+  const fx = merged(), items = ['One', 'Two', 'Three'].map((text, i) => ({ id: i + 1, slice: `S${i + 1}`, text }));
+  fx.patch(doc => { doc.private = { ...doc.private, rows: { record: '1', set_at: fx.now(), taken: null, plan: null, items } }; });
+  fx.look();
+  const page = fx.github.issues.get(TASK);
+  page.body = page.body.replace(/^- \[.\] .*\n/gm, '');
+  fx.confirm('1-3', 'live');
+  fx.look();
+  assert.equal(picks(fx).next, OTHER);
+  fx.patch(doc => { doc.private.rows.items[1].text = 'The page of the shop'; });
+  assert.equal(picks(fx).next, TASK);
 });
 
 // ---- twins: what must stay as it is ----

@@ -4031,6 +4031,8 @@ const notesText = notes => `Note: ${notes.map(entry => publicText(entry.text)).j
 // set with only the owner's test rows left after a merge (the rows chore), rows left after a merge that no merged PR settled and no wait
 // holds (lane work: rows nobody built yet), else nobody on it. Where every open row waits (allWait) that comes first, `blocked`.
 const allWait = (child, facts) => facts.rowWaits(child)?.build === 0 && ownPrSteps().ownOpenPr(child, facts) === null;
+// The one answer to "can this task move?" where its rows say no: the board shows it BLOCKED and each open row waits. No finding asks for its start or next slice.
+const rowsHold = (outcome, child, facts) => facts.rowWaits(child)?.build === 0 && taskBand(outcome, child, facts).status === NOW_BLOCKED;
 function waitReason(outcome, child, facts, { notes, fact }) {
   const lane = text => ({ text, chore: null }), chore = (text, kind) => ({ text, chore: kind });
   // Nothing but its own open rows says what it waits on (diffAged).
@@ -4140,7 +4142,7 @@ function prerequisiteWaits(parent, docs, { now, limit = 20 } = {}) {
   const out = [];
   for (const outcome of parent.outcomes) {
     const child = docs.get(outcome.issue);
-    if (!child || isFinished(outcome, child) || facts.unblocked.has(outcome.issue)) continue;
+    if (!child || isFinished(outcome, child) || facts.unblocked.has(outcome.issue) || rowsHold(outcome, child, facts)) continue;
     if (workingRole(child) !== null) continue;
     // The lane's own waits are no prerequisite (INT-TK421-1675): nothing is read for them.
     // So does one on a row of a task: ticking the row is no change this read sees (the sweep reads the page).
@@ -9255,7 +9257,7 @@ class Reconciler {
         continue;
       }
       const found = stall(outcome);
-      if (!found) continue;
+      if (!found || rowsHold(outcome, found.doc, facts)) continue;
       const { doc, open, merged, hours, latest } = found;
       const listed = listsBlocker(doc);
       const blocker = (observed.blockedBy.get(outcome.issue) || []).find(moving);
@@ -9907,7 +9909,7 @@ class Reconciler {
     const open = outcome => observed.issues.get(outcome.issue)?.state !== 'closed' && !['COMPLETED', 'RETIRED'].includes(statusText(outcome, docs.get(outcome.issue)));
     const waitOf = number => byPr.get(docs.get(number)?.pr?.number) || null;
     for (const outcome of parent.outcomes) {
-      if (!open(outcome) || live(outcome) || waitOf(outcome.issue)) continue;
+      if (!open(outcome) || live(outcome) || waitOf(outcome.issue) || rowsHold(outcome, docs.get(outcome.issue), board)) continue;
       const deps = [...new Set([...(outcome.after || []), ...(observed.blockedBy?.get(outcome.issue) || [])])];
       const task = deps.find(number => waitOf(number));
       if (!task) continue;
@@ -11164,7 +11166,7 @@ class Reconciler {
     }));
     // Open rows nobody has checked, on every open task, whichever ones this pass reads in full; before the pages, which show what they leave to build.
     const rowChecks = parentOverride ? null : require('./programme-row-checks.cjs').RowCheckPass.judge({ parent, docs: desiredDocs, observed, now: this.now(), binding: this.binding, account: this.reader.ownAccount?.(), pageRows: rowsReader() });
-    this.rowChecks = only ? null : rowChecks;
+    this.rowChecks = rowChecks;
     const blockHoldStart = holds.length;
     this.diffBlocks(parent, projected, observed, only, effects, findings, holds, null, resolutions);
     const blockHolds = new Set(holds.slice(blockHoldStart));
@@ -11177,7 +11179,7 @@ class Reconciler {
     this.diffAged(parent, desiredDocs, observed, only, findings, rowChecks);
     this.diffBoard(parent, desiredDocs, observed, only, findings);
     this.diffStaleNet(parent, desiredDocs, observed, only, findings, effects, holds);
-    findings.push(...(this.rowChecks?.findings || []));
+    if (!only) findings.push(...(rowChecks?.findings || []));
     this.diffOpenPrs(parent, desiredDocs, observed, findings);
     this.diffMergeWait(parent, desiredDocs, observed, findings);
     if (!only && !parentOverride) this.diffVisibility(parent, effects, findings);
@@ -12777,5 +12779,5 @@ module.exports = Object.freeze({
   refreshWriter, isDecisionHolder, sha256, sessionsOf,
   SAFE_LIMIT, PAGE_BUDGETS, pageBudgetFinding, CHILD_REOPEN_PER_PASS, childReopenNotice, renderContextBlockBody, renderNavBlockBody, renderPrNavBlockBody, upsertPrLinks, oldPrStatus, upsertNavBlock, assertBlocksReadBack, NAV_BLOCK_NAME, latestPr, MAX_RELAYS_PER_PASS, TASK_IDLE_HOURS, TASK_MERGED_OPEN_HOURS, REVIEW_BIND_HOURS, KEPT_OPEN_IDLE_HOURS, stampChild, PR_STALE_HOURS, BLOCKED_SKIP_DAYS, WORK_QUEUE_CODES, workQueue, findingNextAction, NET_CODES, WAIT_AGED_HOURS, NET_CALLOUT_HOURS, CATCH_ALL_HOURS, NEAREST_WINDOW_DAYS, netCallout, GATE_SESSION_HOSTS, GATE_SESSIONS_LIMIT, recordGateSession, closeDueOf, workingGates, unseenReturns, closeDueSessions, KIND_CODES, refText, OPEN_PR_CODES, openPrRows, DEPENDENCY_BOTS, dependencyUpdate, readOpenPrFacts, readBoardVerdicts, notePrHeads, boardingOf, landingDue, heldLandings, buildTasks, NewBuildReader, reviewDueOf, reviewsDueOf, fixDueOf, prBuilders,
   contextCommentIds, excludedGraphPr, StateBatch, validateSweepRecord, validateSweepHistory, SWEEP_HISTORY_SCHEMA, ROTATION_PASSES, PASS_PHASES, STOPS_PASS, writersThrough,
-  DISCOVERY_BASE, discoveryBudget, CHANGED_PAGES, LIST_PAGE_GUARD, LIVE_GATE_STATES, TERMINAL_LIFECYCLES, cutText, publicText, graphClass, agentUatAt, shortSha, splitWaits, holdingWaits, canStart, ownerAsk,
+  DISCOVERY_BASE, discoveryBudget, CHANGED_PAGES, LIST_PAGE_GUARD, LIVE_GATE_STATES, TERMINAL_LIFECYCLES, cutText, publicText, graphClass, agentUatAt, shortSha, splitWaits, holdingWaits, canStart, rowsHold, ownerAsk,
 });

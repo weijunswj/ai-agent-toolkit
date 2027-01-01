@@ -109,6 +109,68 @@ test('red-first (#1808 row 449): the wait command says what such a wait covers',
   assert.match(chat.record([ref, '--because', 'looked by hand']).text, /^Saved: 1 entry waits \(looked by hand\), for this read only: until a read works, or 4 hours after it was listed\.\n$/);
 });
 
+// ---- each read has its own time ----
+
+const OPEN = 'the open pull requests', NEEDED = 'the prerequisites tasks wait on';
+// A chat with a task that waits on another, so that a second live read is made at each turn end.
+const two = t => { const chat = Chat.make(t); chat.fx.waits = [{ issue: 9, on: [{ kind: 'task', number: 8 }] }]; return chat.net([]).open(); };
+// From now on GitHub answers the named reads with an error, or the one of `partly` with an error beside its answer.
+function refuse(chat, names, partly = null) {
+  const real = chat.fx.github;
+  chat.fx.deps.landingTransport = { request: (method, url, body, options) => {
+    const name = /query (prerequisiteStates|controllerNotes|landedPulls)/.exec(body?.query || '')?.[1];
+    if (names.includes({ prerequisiteStates: NEEDED, controllerNotes: 'notes', landedPulls: 'notes' }[name] ?? OPEN)) return { status: 502, json: null };
+    return name === 'prerequisiteStates' ? { status: 200, json: { data: { repository: { t8: { state: 'OPEN' } } }, ...(partly === NEEDED ? { errors: [{ message: 'x' }] } : {}) } } : real.request(method, url, body, options);
+  } };
+  return chat;
+}
+// What a stop says: for each read not finished since when, `new` the first time, and since when no live read worked.
+const minuteOf = text => text?.slice(8, 16).replace('T', ' ') ?? 'new';
+function times(stop) {
+  const text = reads(stop), found = {};
+  for (const [name, words] of [['open', OPEN], ['needed', NEEDED]]) if (text.includes(words)) found[name] = minuteOf(new RegExp(`${words}[^;]*?\\(not read since (\\S+)Z\\)`).exec(text)?.[1]);
+  const none = /Nothing was read live here since (\S+)Z/.exec(text)?.[1];
+  return { ...found, ...(none ? { none: minuteOf(none) } : {}) };
+}
+// A turn end five hours on, where the list is due again, acted on.
+function next(chat, hours = 5) { const stop = later(chat, hours * HOUR); chat.call('Bash', { command: 'gh pr list' }); chat.after(); return stop; }
+
+test('red-first (#1808 row 449): each live read keeps the time it first failed until it works itself, and "nothing was read" stands only where none did', t => {
+  const chat = refuse(two(t), [NEEDED]);
+  assert.deepEqual(times(next(chat, 0)), { needed: 'new' });
+  assert.deepEqual(times(next(chat)), { needed: '23 12:00' }, 'the open pull requests were read');
+  refuse(chat, [OPEN, NEEDED, 'notes']);
+  assert.deepEqual(times(next(chat)), { open: 'new', needed: '23 12:00' });
+  assert.deepEqual(times(next(chat)), { open: '23 22:00', needed: '23 12:00', none: '23 22:00' });
+  refuse(chat, [OPEN]);
+  assert.deepEqual(times(next(chat)), { open: '23 22:00' });
+  refuse(chat, [OPEN, NEEDED, 'notes']);
+  assert.deepEqual(times(next(chat)), { open: '23 22:00', needed: 'new' }, 'it worked in between');
+});
+
+test('red-first (#1808 row 449): a file of this computer read while GitHub does not answer ends its own time, and no other', t => {
+  const chat = offline(Chat.make(t)).open(), own = path.join(chat.fx.sessions, `${SELF}.json`), good = fs.readFileSync(own, 'utf8');
+  const since = stop => /not in the format[^\n]*?Not read since (\S+)Z\./.exec(reads(stop))?.[1];
+  fs.writeFileSync(own, '{');
+  next(chat, 0);
+  assert.equal(since(next(chat, 25)), '2026-11-23T12:00');
+  fs.writeFileSync(own, good);
+  assert.match(reads(next(chat)), /Nothing was read live here since 2026-11-23T12:00Z\./);
+  fs.writeFileSync(own, '{');
+  const again = next(chat, 25);
+  assert.match(reads(again), FORMAT);
+  assert.equal(since(again), undefined);
+});
+
+test('red-first (#1808 row 449): a memory of the version before, whose waits and times name no read, holds none back and tells no time', t => {
+  const chat = waiting(t), file = require('../scripts/toolkit-owed-check-hook.cjs').stateFile(require('./support/owed-check-fixture.cjs').SESSION, chat.fx.deps);
+  const { reads: kept, live_at: at, ...memory } = JSON.parse(fs.readFileSync(file, 'utf8'));
+  fs.writeFileSync(file, JSON.stringify({ ...memory, waits: Object.fromEntries(Object.entries(memory.waits).map(([hash, { of, ...wait }]) => [hash, wait])) }));
+  const stop = beside(chat, 20 * MINUTE);
+  assert.equal(said(stop), 'listed -');
+  assert.doesNotMatch(reads(stop), /since 2026/);
+});
+
 test('twins: a wait on another line stays as it is while reads fail, work and fail again', t => {
   const chat = offline(Chat.make(t)).open().sides(1);
   const stop = chat.end();
@@ -134,6 +196,7 @@ test('twins: a turn end that read nothing ends no wait: the pass after a stop, a
 // ---- the break list: each place where a wait holds something back or ends, with inputs that meet its condition as it
 // is written and must still be listed, or still be held: [input, what the code before said, run, answer] ----
 
+const settle = (chat, stop) => { chat.record([...refs(stop), '--because', 'looked by hand']); chat.after(); return chat; };
 const HTTP = { request: () => ({ status: 502, json: null }) };
 const fails = (chat, transport) => { chat.fx.deps.landingTransport = transport; return chat; };
 const FORMAT = /session files are not in the format this check knows/;
@@ -161,15 +224,43 @@ const BREAKS = {
       later(chat, HOUR);
       return FORMAT.test(held(later(offline(chat), 20 * MINUTE)));
     }, true],
-    ['GitHub\'s read fails, so nobody knows whether all of this computer\'s were tried', true, t => {
+    ['GitHub\'s read fails, and this computer\'s own read worked in between', true, t => {
       const chat = Chat.make(t).open(), own = path.join(chat.fx.sessions, `${SELF}.json`), good = fs.readFileSync(own, 'utf8'); breakOwn(chat);
       chat.record([...refs(chat.end()), '--because', 'looked']); chat.after();
       fs.writeFileSync(own, good); later(offline(chat), HOUR); breakOwn(chat);
       return FORMAT.test(held(later(fails(chat, HTTP), 20 * MINUTE)));
-    }, true],
+    }, false],
     ['the live reads rest and none was tried', HELD, t => said(beside(online(waiting(t)), 5 * MINUTE)), HELD],
   ],
+  'a wait holds back only the reads it was recorded for': [
+    ['plain: a second live read fails the same way', HELD, t => { const chat = refuse(two(t), [OPEN]); settle(chat, chat.end()); return said(beside(refuse(chat, [OPEN, NEEDED]), 20 * MINUTE)); }, LISTED],
+    ['the one it was for worked in between and fails again', LISTED, t => { const chat = refuse(two(t), [OPEN]); settle(chat, chat.end()); next(refuse(chat, []), 1); return said(beside(refuse(chat, [OPEN]), 20 * MINUTE)); }, LISTED],
+    ['two it was for, and one of them works', LISTED, t => { const chat = refuse(two(t), [OPEN, NEEDED]); settle(chat, chat.end()); return said(beside(refuse(chat, [OPEN]), 20 * MINUTE)); }, HELD],
+    ['two it was for, and the one that worked fails again beside the other', LISTED, t => { const chat = refuse(two(t), [OPEN, NEEDED]); settle(chat, chat.end()); next(refuse(chat, [OPEN]), 1); return said(beside(refuse(chat, [OPEN, NEEDED]), 20 * MINUTE)); }, LISTED],
+  ],
+  'a read\'s own time ends': [
+    ['plain: GitHub gave only a part of it', null, t => { const chat = refuse(two(t), [NEEDED]); next(chat, 0); next(refuse(chat, [], NEEDED)); return times(next(refuse(chat, [NEEDED]))).needed; }, '23 12:00'],
+    ['behind it: the pass after a stop does not try the programme file', null, t => {
+      const chat = Chat.make(t).open(), file = path.join(chat.fx.work, '.github', 'toolkit-programme.json'), good = fs.readFileSync(file, 'utf8');
+      const since = stop => /programme file could not be read[^\n]*?Not read since (\S+)Z\./.exec(reads(stop))?.[1] ?? 'new';
+      const bad = () => fs.writeFileSync(file, JSON.stringify({ ...JSON.parse(good), schema: 'x' }));
+      bad(); next(chat, 0);
+      return since(next(chat, 25));
+    }, '2026-11-23T12:00'],
+    ['a second one: what was left out, while none of these files could be read', null, t => {
+      const chat = Chat.make(t).open(), own = path.join(chat.fx.sessions, `${SELF}.json`), good = fs.readFileSync(own, 'utf8');
+      const few = () => { let now = 0; chat.fx.deps.filesClock = () => (now += 9000); };
+      for (const n of [200, 201]) fs.writeFileSync(path.join(chat.fx.sessions, `${CHILD(n)}.json`), '{');
+      few(); next(chat, 0);
+      fs.writeFileSync(own, '{'); next(chat, 25);
+      fs.writeFileSync(own, good); few();
+      return /seconds a turn end has for them[^\n]*?Not read since (\S+)Z\./.exec(reads(next(chat, 25)))?.[1] ?? 'new';
+    }, '2026-11-23T12:00'],
+    ['its read failed: no live read was made, as they rest', null, t => { const chat = waiting(t); later(online(chat), 10 * MINUTE); return times(later(offline(chat), 4 * HOUR)).open; }, '23 12:00'],
+  ],
   'the line says since when nothing was read': [
+    ['plain: another read works at every turn end', null, t => { const chat = refuse(two(t), [NEEDED]); next(chat, 0); next(chat); return times(next(chat)).none ?? null; }, null],
+    ['one worked in between, and all fail since', null, t => { const chat = refuse(two(t), [NEEDED]); next(chat, 0); next(refuse(chat, [OPEN, NEEDED, 'notes'])); return times(next(chat)).none; }, '23 17:00'],
     ['plain: two faults in a row are one time', null, t => { const chat = waiting(t); later(fails(chat, HTTP), HOUR); return /live here since (\S+)Z\./.exec(reads(later(offline(chat), 4 * HOUR)))?.[1] ?? null; }, '2026-11-23T12:00'],
     ['the first time says none', null, t => /since \S+Z\./.exec(reads(offline(Chat.make(t)).open().end()))?.[0] ?? null, null],
     ['a second fault after a read that worked starts anew', null, t => { const chat = waiting(t); later(online(chat), HOUR); later(offline(chat), HOUR); return /live here since (\S+)Z\./.exec(reads(later(chat, 4 * HOUR)))?.[1] ?? null; }, '2026-11-23T14:00'],

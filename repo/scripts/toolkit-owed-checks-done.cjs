@@ -96,7 +96,7 @@ function checksDone({ repository, transcript, side, archived, self, env, deps, g
   if (!deps.landingTransport && env.TOOLKIT_GOVERNANCE_OFFLINE === '1') return NOTHING;
   const builds = waitingBuilds({ repository, transcript, side, archived, self, nowMs });
   if (!builds.length) return NOTHING;
-  const unread = failure => ({ ...NOTHING, failed: { what: 'whether the checks of the builds still open have finished', ...failure } });
+  const unread = failure => ({ ...NOTHING, failed: { name: 'buildChecks', what: 'whether the checks of the builds still open have finished', ...failure } });
   const open = gate || new live.LiveGate();
   if (open.shut) return open.shut.after ? NOTHING : unread(open.shut);
   const state = require(path.join(SCRIPTS, 'programme-state.cjs'));

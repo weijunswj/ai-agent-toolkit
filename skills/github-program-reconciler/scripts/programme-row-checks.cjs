@@ -260,7 +260,8 @@ function atWork(issue, doc, claims, pageRows) {
 }
 
 // The checks of one refresh pass over every open task, whichever ones it reads in full: the task list a pass starts with
-// holds every page. A pass that reads no pull requests (reconcile) judges nothing: what the last refresh listed stands. Null
+// holds every page. A pass that reads no pull requests (reconcile) finds nothing new: what the last refresh listed stands, and the
+// answers follow the rows as the page has them now. Null
 // below the readers gate.
 class RowCheckPass {
   static judge({ parent, docs, observed, now, binding, account, pageRows }) {
@@ -278,10 +279,13 @@ class RowCheckPass {
       this.next = this.before;
       for (const { issue } of parent.outcomes) {
         const entry = openEntry(parent, issue), page = observed.issues.get(issue);
-        if (!entry || page?.state === 'closed') continue;
-        this.raise(issue, entry.diagnostics);
+        if (page?.state === 'closed') continue;
+        if (entry) this.raise(issue, entry.diagnostics);
         const read = page ? openRows({ body: page.body, doc: docs.get(issue) || null, pageRows }) : { unread: true };
-        if (!read.unread && !read.partly) this.known.set(issue, { checks: new TaskChecks({ rows: read.rows, stored: this.before[issue], created: page.created_at, now }), covered: new Set() });
+        if (read.unread || read.partly) continue;
+        const checks = new TaskChecks({ rows: read.rows, stored: this.before[issue], created: page.created_at, now });
+        if (entry) this.known.set(issue, { checks, covered: new Set() });
+        if (this.before[issue]) this.next = { ...this.next, [issue]: checks.stored() };
       }
       return;
     }
