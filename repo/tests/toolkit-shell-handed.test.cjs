@@ -91,6 +91,7 @@ const BREAKS = {
   'a text without a space': ["a='X'; echo ls | sh; sh -c \"$a\"", "echo 'FIRST\tREST' | sh; ls", "echo 'FIRST\nREST' | sh -c 'X", "echo 'FIRST${IFS}REST' | sh; X"],
   'the words behind a program that prints': ["find . -exec echo a \\; -exec tool 'X' \\;", "flock f echo a; flock f sh -c 'X'", "(flock f grep a b; tool 'X'", "ssh h echo a ';' 'X'"],
   'the words of a program that takes only text': ["echo a; tool 'X'", "cat f | tool 'X'; ls", "(cat f; echo 'X') | tail -n 1 | sh", "echo 'X' | grep . | sh"],
+  'a title for a window, and a file to open': ["start \"a b\" tool 'X'", "start \"\" notepad a; tool 'X'", "(start /b \"a b\" /wait sh -c 'X'", "start \"\" \"C:/a b/x.exe\" 'X'", "start tool 'X'", "start \"a b\" \"c d\" echo 'X'", "notepad \"$(X)\"", "echo 'X' > f; notepad f; sh f"],
   'a value that is only kept': ["for c in 'X'; do $c; done", "set -- 'X'; $1; ls", "case 'X' in *) ls;; esac; for c in 'X'; do eval \"$c\"; done", "for c in ls 'X'; do sh -c \"$c\"; done"],
   'a word that works out no place in a list': ["test -v 'a[$(X)]'", "export b=1 'a[$(X)]=1'; ls", "[ -v 'a[$(X)]' ] && (ls", "declare -a 'a[`X`]=1'"],
   'a message or pattern of git': ["git log --grep a --exec 'X'", "git commit -m a; git rebase --exec 'X'", "(git log -Sa; git -C b submodule foreach 'X'", "git commit -m a -c core.editor='X'"],
@@ -117,7 +118,7 @@ test('break list, PowerShell: what must be stopped there is stopped, and what do
   assert.deepEqual(asked(['& { X }', "$c = 'X'; & $c", "'X' | iex", "iex ('X')", "$(echo 'X') | iex", "Set-Content function:f 'X'; f", "New-Item alias:x -Value 'X'", "'X' > f.ps1; ./f.ps1", "Get-Content f | % { iex $_ }; 'X' > f", "powershell -Command 'X'", "Write-Output 'X' | pwsh -", "tool 'X'"], 'r'), []);
   assert.deepEqual(asked(["Write-Output 'X'", "'X' > a.md", "Set-Content a.md 'X'", "$c = 'X'; $c", "Select-String 'X' a.md", 'Get-Content f | % { $_ }'], 'p'), []);
 });
-test('break list: harmless lines near those places run', t => assert.deepEqual(wrong(SHARED, ['ls | parallel gzip', 'crontab -l', "find . -name '*.md' -exec grep 'X' {} \\;", "find . -exec echo 'X' \\;", "ssh h grep 'X' f", "ssh h cat f '&&' ls", "echo 'NUMBER REST'", "printf 'OCTAL REST' > a.md", 'a=FIRST; echo "$a REST" > a.md', "git commit -m 'X' && git log --oneline | head -3", "gh pr comment 5 --body 'X' | tail -1", "grep -rn 'X' . | head", "cat > a.md <<'A'\nX\nA", "echo 'X' | tee a.md", "printf '%s\\n' 'X' > a.md", 'ls | while read -r f; do echo "$f"; done'], 'p'), []));
+test('break list: harmless lines near those places run', t => assert.deepEqual(wrong(SHARED, ['ls | parallel gzip', "notepad 'X'", 'start notepad a.md','crontab -l', "find . -name '*.md' -exec grep 'X' {} \\;", "find . -exec echo 'X' \\;", "ssh h grep 'X' f", "ssh h cat f '&&' ls", "echo 'NUMBER REST'", "printf 'OCTAL REST' > a.md", 'a=FIRST; echo "$a REST" > a.md', "git commit -m 'X' && git log --oneline | head -3", "gh pr comment 5 --body 'X' | tail -1", "grep -rn 'X' . | head", "cat > a.md <<'A'\nX\nA", "echo 'X' | tee a.md", "printf '%s\\n' 'X' > a.md", 'ls | while read -r f; do echo "$f"; done'], 'p'), []));
 
 // Two starts of a session that are refused whatever they say: with an emptied environment, and Toolkit's own start script.
 test('a session start of either kind is refused wherever a shell is given it, and runs as text', t => {

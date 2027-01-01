@@ -142,7 +142,7 @@ const gitHands = given => {
   const verb = given.findIndex((word, at) => !word.startsWith('-') && !/^-[cC]$/.test(given[at - 1] || ''));
   return given.filter((word, at) => (given[verb] === 'grep' && at > verb ? /^-O.|^--open/.test(word) : !GIT_GLUED.test(word) && !GIT_TEXT.test(given[at - 1] || '')));
 };
-const IN_PLACE = /\[[^]*(?:\$\(|`)/;
+const startHands = given => { let at = given.findIndex(word => !word.startsWith('/')); if (at < 0) return given; if (/^$|\s/.test(given[at]) && at + 1 < given.length) at += 1; while (/^\//.test(given[at] || '')) at += 1; const only = onlyText(programOf(given[at] || '')); return only ? only.hands?.(given.slice(at + 1)) || [] : given.slice(at); }; const IN_PLACE = /\[[^]*(?:\$\(|`)/;
 const ONLY_TEXT = Object.freeze([
   { names: /^(?:echo|printf|cat|grep|rg|cut|sort|tr|od|head|tail|ls|stat|file|wc|jq|readlink|realpath|pwd|true|:|__subst__)$/, why: 'prints, searches or measures what it is given' },
   { names: /^(?:cd|pushd|popd|for|select|case|set|return|exit)$/, why: 'goes to a folder, or keeps a value: what runs a value is asked for itself' },
@@ -150,7 +150,8 @@ const ONLY_TEXT = Object.freeze([
   { names: /^(?:(?:write|get|where|select|format|sort|measure|test|out|convertto|convertfrom)-[a-z]+|where|\?|\[(?:system\.)?(?:io\.(?:file|path|directory)|console|convert|regex|string|environment|text\.[\w.]+)\]::\w+)$/, why: 'shows or filters it in PowerShell' },
   { names: /^(?:(?:set|add)-content|new-item)$/, why: 'stores it, but may store it as a function or an alias', hands: given => (given.some(word => /^(?:function|alias):/i.test(word)) ? given : []) },
   { names: /^(?:sed|g?awk|node|python3?)$/, why: 'takes code of a language of its own, which no reader here reads' },
-  { names: /^curl$/, why: 'sends it on' },
+  { names: /^(?:curl|notepad)$/, why: 'sends it on, or opens it as a file' },
+  { names: /^start$/, why: 'takes a title for a window, but starts the program behind it', hands: startHands },
   { names: HOST_PROGRAM, why: 'takes a prompt, but runs the text of an MCP server and of a setting', hands: given => (given[0] === 'mcp' ? given : given.filter(word => /^(?:--settings=)?\{|^[\w.]+=\[/.test(word)).flatMap(word => word.match(/(["'])(?:(?!\1)[^\\]|\\.)*\1/gs)?.map(one => one.slice(1, -1)) || [])) },
   { names: /^git$/, why: 'takes a message or a pattern, but runs the text of an alias, a setting, --exec, bisect run, submodule foreach or a pager', hands: gitHands },
   { names: /^gh$/, why: 'takes titles, bodies and queries, but runs an alias, an extension, a setting or a codespace command', hands: given => (/^(?:api|auth|browse|gist|issue|label|org|pr|project|release|run|search|secret|status|variable|workflow)$/.test(given.find(word => !word.startsWith('-')) || '') ? [] : given) },
