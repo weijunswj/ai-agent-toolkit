@@ -702,9 +702,21 @@ test('the owner\'s change in the governance table names a stored copy that was n
 
 const ACCOUNT_BLANK = 'what they said about this account, in their words', STOP_BLANK = 'the owner\'s answer, in their words';
 test('what is left of a printed blank is never taken as the owner\'s words', () => {
-  for (const words of [ACCOUNT_BLANK.slice(0, -2), ACCOUNT_BLANK.slice(0, -6), 'what they said about this', 'in their words', STOP_BLANK.replace('\'', '\u02bc'), `${ACCOUNT_BLANK} ${ACCOUNT_BLANK}`, `${STOP_BLANK}, ${ACCOUNT_BLANK}`]) {
+  for (const words of [ACCOUNT_BLANK.slice(0, -2), ACCOUNT_BLANK.slice(0, -6), 'what they said about this', 'in their words', STOP_BLANK.replaceAll('\'', '\u02bc'), `${ACCOUNT_BLANK} ${ACCOUNT_BLANK}`, `${STOP_BLANK}, ${ACCOUNT_BLANK}`]) {
     assert.match(spoken(words), /^USAGE: --owner-account holds the words Toolkit printed as a blank/, words);
   }
+});
+
+test('a long text of blank upon blank with a word behind it is judged at once', () => {
+  const { isBlank } = require('../scripts/toolkit-own-words.cjs');
+  for (const [first, again] of [['your words', ' in their words your reply'], ['your words about ', 'th0 words your reply about '], ['what they said', ' in their words what they said'], ['what they said in their', ' words what they said in their']]) {
+    const started = Date.now();
+    assert.equal(isBlank(`${first}${again.repeat(28)} yes: go on`), false);
+    isBlank(`${first}${again.repeat(5000)}`);
+    assert.ok(Date.now() - started < 5000, `${first}: ${Date.now() - started} ms`);
+  }
+  assert.equal(isBlank('in their words '.repeat(5000)), true);
+  assert.deepEqual(['', ' ', '!', 'yes'].map(isBlank), [false, false, false, false]);
 });
 
 test('the owner\'s own words that are close to the printed blank are taken as theirs', () => {
