@@ -108,6 +108,7 @@ const BREAKS = {
   'a print that only starts a program': ["eval \"$(ssh-agent)\" 'X'", "eval \"$(ssh-agent)\"; echo 'X' | sh", "(eval \"$(ssh-agent)\"; eval 'X'", "eval \"$(ssh-agent)$(echo 'X')\""],
   'words that set puts in a new order': ["set -- 'X'; eval \"$@\"", "set -- \"$2\" \"$1\"; eval \"$@\"; echo 'X' | sh", "set -- \"$1\"; (echo 'X' | sh", "set -- 'FIRST' 'REST'; $@"],
   'a redirect, which is no word': ["tool >x 'X'", ">x tool 'X'; ls", "(tool 2>&1 'X' >x", "2>x sh -c 'X'"],
+  'a shell behind a sign': ["y=$<<A sh -c 'X'", "y=$<<A sh -c 'X'\nls\nA", "ls; (>f sh -c 'X'", "2>f bash -c 'ls; X'", "'X' | pwsh { -Command:$_}", "pwsh<<A\n'X'|>(<<<)>\nA"],
   'a sign that writes over a file': ["FIRST>|x REST", "ls; FIRST >| x REST; ls", "(ls; >|x FIRST REST", "echo 'X' >| x | sh", "sh>|x -c 'X'", "ls | sh; echo 'X' >| a.md", "echo '>'| FIRST REST", "echo 'X' >| sh", "echo \\>| FIRST REST", "echo \"FIRST>|x REST\" | sh"],
   'a number or a name that belongs to a redirect': ["FIRST REST 2>x", "ls 2>x; FIRST>x REST", "(echo a 1>x; sh 0<<<'X'", "{fd}>x FIRST REST"],
   'a text that was read before': ["echo 'X' > f; echo 'X' | sh", "echo ls | sh; echo 'X' | sh; echo 'X'", "echo 'X'; echo 'X' | (sh", "sh -c 'echo a'; sh -c 'echo a'; tool 'X'"],

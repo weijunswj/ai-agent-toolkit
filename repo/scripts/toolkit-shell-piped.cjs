@@ -281,8 +281,8 @@ class HandedTexts {
     if (!program.length || /^-|,$/.test(first) || (powershell && !called && VALUE.test(first)) || (this.#inBash && psLike === false && ONLY_POWERSHELL.test(name))) return;
     for (const word of said.slice(0, said.length - words.length)) if (SETTING.test(word)) this.#word(word);
     const own = program.slice(1); const only = onlyText(name); if (only) { for (const word of only.hands?.(own) || []) this.#word(word); return; }
-    // A shell's script is read where it stands, and the words behind it run only where it takes them or is a file.
-    if (SHELLS.test(first)) { const option = scriptAt(program); const script = program[option + 1] || ''; if (option >= 0 && !/`|__subst__|(?:^|[\s;&|(])(?:\.|source)\s/.test(script)) return; }
+    // A shell's script is read where it stands, but behind a sign in PowerShell, and the words behind it run only where it takes them or is a file.
+    if (SHELLS.test(first) && words[0] === first) { const option = scriptAt(program); const script = program[option + 1] || ''; if (option >= 0 && !/`|__subst__|(?:^|[\s;&|(])(?:\.|source)\s/.test(script)) return; }
     const printer = name === 'watch' || own.slice(0, -1).some(word => /^[;&|]+$/.test(word)) ? -1 : own.findIndex(word => PRINTS.test(programOf(word)));
     for (const word of printer < 0 ? own : own.slice(0, printer)) this.#word(word);
   }
