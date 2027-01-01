@@ -225,7 +225,7 @@ class LeftWork {
   constructor({ docs, repository, pulls, held, saved, times, unread, epoch }) {
     // `naming`: every open pull request that names a task, whoever opened it.
     this.#at = { docs, repository, pulls, held, saved, times, unread, epoch, open: new Map((pulls?.open || []).map(pr => [pr.number, pr])), naming: state.referencedIssues(pulls?.open || [], { repository }),
-      makers: new PullMakers(new Map([...docs].filter(([, doc]) => doc).map(([issue, doc]) => [issue, state.jobsOf(doc)]))) };
+      makers: new PullMakers(new Map([...docs].filter(([, doc]) => doc).map(([issue, doc]) => [issue, state.jobsOf(doc)])), { sure: true }) };
     this.#claims = this.#claimed();
     Object.freeze(this);
   }
@@ -243,7 +243,7 @@ class LeftWork {
   // What the records say of job `name`'s build and its pull requests (landing-route.cjs buildOf).
   #buildOf(issue, name) {
     const jobs = state.jobsOf(this.#at.docs.get(issue));
-    return require('./landing-route.cjs').buildOf(issue, jobs.view(name), this.#at.makers.others(issue, name, { sure: true }), jobs.worked(name).build);
+    return require('./landing-route.cjs').buildOf(issue, jobs.view(name), this.#at.makers.others(issue, name), jobs.worked(name).build);
   }
 
   // The open pull requests on the branch a builder's saved state names. A saved head counts only where no branch was saved:

@@ -439,12 +439,13 @@ class TaskJobs {
 
 // Whose an open pull request is, over the jobs of the tasks given (Map: issue -> TaskJobs). The failures it prevents: a pull request that names
 // two tasks stood in for the build of the one that did not make it, so a takeover gave that build another's; and until its first return
-// one was told, and handed out, as the work of the other task it names (#1808 row 490).
+// one was told, and handed out, as the work of the other task it names (#1808 row 490). `sure`: by their returns alone, for a reader with better
+// proof of the rest, such as the branch a build saved, or with only some of the tasks.
 class PullMakers {
   #works; #sought;
-  constructor(jobsByTask) {
+  constructor(jobsByTask, { sure = false } = {}) {
     this.#works = [...jobsByTask].flatMap(([issue, jobs]) => jobs.names.map(name => ({ issue, name, jobs, ...jobs.worked(name) })));
-    this.#sought = [...jobsByTask.keys()].flatMap(issue => this.#soughtBy(this.#works.filter(work => work.issue === issue && work.build?.loose)));
+    this.#sought = sure ? [] : [...jobsByTask.keys()].flatMap(issue => this.#soughtBy(this.#works.filter(work => work.issue === issue && work.build?.loose)));
     Object.freeze(this);
   }
   // The jobs that made it, [{ issue, name }]: those whose builders returned on it; else the one whose builder's pull request is not known yet
@@ -460,10 +461,9 @@ class PullMakers {
     const made = this.of(number);
     return [...made, ...this.#on(number, 'reviewed'), ...this.#on(number, 'unsure')].some(entry => entry.issue === issue) ? null : made[0]?.issue ?? null;
   }
-  // The open ones that jobs other than job `name` of task `issue` made and it did not: [number], ascending. `sure`: by their returns alone, for a
-  // reader that has better proof of the rest, such as the branch a build saved.
-  others(issue, name, { sure = false } = {}) {
-    const made = [...new Set(this.#works.flatMap(({ jobs }) => [...jobs.open]))].map(number => [number, sure ? this.#on(number, 'built') : this.of(number)]);
+  // The open ones that jobs other than job `name` of task `issue` made and it did not: [number], ascending.
+  others(issue, name) {
+    const made = [...new Set(this.#works.flatMap(({ jobs }) => [...jobs.open]))].map(number => [number, this.of(number)]);
     return made.filter(([, by]) => by.length && !by.some(entry => entry.issue === issue && entry.name === name)).map(([number]) => number).sort((a, b) => a - b);
   }
   #on(number, part) { return this.#works.filter(work => work[part].has(number)); }

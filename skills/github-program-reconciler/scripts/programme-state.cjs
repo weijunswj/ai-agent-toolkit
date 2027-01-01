@@ -3472,7 +3472,7 @@ function boardFacts(parent, docs, { now, journals = new Map(), verdicts = null, 
     loops: new Map(dependencyCycles(queuedOutcomes({ outcomes }, docs || new Map())).flatMap(loop => loop.map(issue => [issue, loop]))),
     closesHanded: closesHanded(parent),
     // The pull request each unfinished task tracks, by number: Map<PR number, Set<issue>>; and whose each open one is (PullMakers).
-    tracked, makers: () => (made ??= new PullMakers(new Map(openDocs(parent, docs).map(([issue, doc]) => [issue, jobsOf(doc)])))),
+    tracked, makers: () => (made ??= makersOf(parent, docs)),
     // Whether a review recorded on any task ever passed a pull request (passedPrs), read when first asked.
     passed: number => (passed ??= new Set([...(docs?.values() || [])].filter(Boolean).flatMap(doc => ownPrSteps().passedPrs(doc, jobsOf(doc))))).has(number),
     // The pull request heads whose newest G2 verdict a pass read is a PASS the round cap reads as a fix owed
@@ -3510,6 +3510,8 @@ function unblockedTasks(parent, docs, finished = finishedTasks(parent, docs)) {
 const trackedPrs = (parent, docs) => openDocs(parent, docs).reduce((map, [issue, { pr }]) => (Number.isSafeInteger(pr?.number) ? map.set(pr.number, new Set([...(map.get(pr.number) || []), issue])) : map), new Map());
 // The unfinished tasks that have a document: [issue, document, outcome].
 const openDocs = (parent, docs) => (parent?.outcomes || []).map(outcome => [outcome.issue, docs?.get(outcome.issue), outcome]).filter(([, doc, outcome]) => doc && !isFinished(outcome, doc));
+// Whose each open pull request is, by the builders of the unfinished tasks (PullMakers).
+const makersOf = (parent, docs, how) => new PullMakers(new Map(openDocs(parent, docs).map(([issue, doc]) => [issue, jobsOf(doc)])), how);
 
 function finishedTasks(parent, docs) {
   return new Set((parent?.outcomes || []).filter(outcome => isFinished(outcome, docs?.get(outcome.issue))).map(outcome => outcome.issue));
@@ -8055,10 +8057,10 @@ function reviewDueOf(doc, now = new Date().toISOString(), { openHeads = null } =
 // The builder of every open pull request a task knows (its tracked `pr` and its PR history `prs`, so
 // stacked PRs count while the tracked one is merged): the newest G1 assignment with a recorded session
 // (`at`, when it was issued) of the job the pull request belongs to (TaskJobs forPr). A pull request more than one task holds is listed once, with the
-// builder of the task whose build made it (`made`, #1808 row 296), else the newest of their builders (a tie: the lower task number). From the documents given: [{ issue, pr, session,
+// builder of the task whose build made it (`made`, makersOf; `how`: its options, #1808 row 296), else the newest of their builders (a tie: the lower task number). From the documents given: [{ issue, pr, session,
 // at, made }], lowest PR first per task, for this computer's attention cache (FIX_DUE).
-function prBuilders(parent, docs) {
-  const all = (parent?.outcomes || []).flatMap(outcome => {
+function prBuilders(parent, docs, how) {
+  const makers = makersOf(parent, docs, how), all = (parent?.outcomes || []).flatMap(outcome => {
     const doc = docs.get(outcome.issue);
     if (!doc) return [];
     const open = [...new Set([doc.pr, ...(Array.isArray(doc.prs) ? doc.prs : [])].filter(pr => isInt(pr?.number, 1) && pr.state === 'OPEN').map(pr => pr.number))].sort((x, y) => x - y);
@@ -8066,7 +8068,7 @@ function prBuilders(parent, docs) {
       const jobs = jobsOf(doc);
       const sessions = jobs.forPr(pr).private?.gate_sessions;
       const builder = (Array.isArray(sessions) ? [...sessions] : []).reverse().find(entry => entry.role === 'G1' && entry.session);
-      return builder ? [{ issue: outcome.issue, pr, session: builder.session, at: builder.at, ...(jobs.names.some(name => jobs.worked(name).built.has(pr)) ? { made: true } : {}) }] : [];
+      return builder ? [{ issue: outcome.issue, pr, session: builder.session, at: builder.at, ...(makers.of(pr).some(({ issue }) => issue === outcome.issue) ? { made: true } : {}) }] : [];
     });
   });
   const newest = new Map();
@@ -8169,14 +8171,14 @@ function buildTasks(children) {
     .sort((a, b) => a.issue - b.issue);
 }
 
-// The tasks each ready pull request belongs to (INT-TK1467-1: a ready PR holds only its
-// own task's next build): the tasks that track it (`tracked`: [{ issue, pr }]) and the tasks its body claims
+// The tasks each ready pull request belongs to (INT-TK1467-1: a ready PR holds only its own task's next build): the one whose builder made it
+// (`makers(number)`), else those that track it (`tracked`: [{ issue, pr }]), else those its body claims
 // (referencedIssues over the open list `open`: Refs, Closes and the like, or its PATH block). Returns each
 // ready entry with `tasks`, ascending; a ready PR no task owns gets [] and holds no build.
-function readyTasks(ready, { open, repository, tracked = [] }) {
+function readyTasks(ready, { open, repository, tracked = [], makers = () => [] }) {
   const claims = [...referencedIssues(open, { repository })];
-  return ready.map(entry => ({ ...entry, tasks: [...new Set([...tracked.filter(task => task.pr === entry.number).map(task => task.issue),
-    ...claims.filter(([, prs]) => prs.includes(entry.number)).map(([issue]) => issue)])].sort((a, b) => a - b) }));
+  const tasks = number => [makers(number), tracked.filter(task => task.pr === number), claims.filter(([, prs]) => prs.includes(number)).map(([issue]) => ({ issue }))].find(list => list.length) ?? [];
+  return ready.map(entry => ({ ...entry, tasks: [...new Set(tasks(entry.number).map(({ issue }) => issue))].sort((a, b) => a - b) }));
 }
 
 // What a new G1 build waits on (landing-route.cjs buildRefusal), read live and never
@@ -8199,9 +8201,9 @@ class NewBuildReader {
     const open = this.openList();
     const due = landingDue({ reader: this.reader, binding: this.binding, now: this.now, open });
     const held = new Set(heldLandings(parent).map(entry => `${entry.pr}:${entry.head}`));
-    const tracked = [...children].map(([issue, doc]) => ({ issue, pr: doc?.pr?.number ?? null }));
+    const tracked = openDocs(parent, children).map(([issue, doc]) => ({ issue, pr: doc.pr?.number ?? null })), makers = makersOf(parent, children);
     return readyTasks([...(due.ready || []), ...(due.ejected || [])].filter(entry => !held.has(`${entry.number}:${entry.head}`)).map(({ number, head, ejected }) => ({ number, head, ...(ejected ? { ejected } : {}) })),
-      { open, repository: this.binding.repository, tracked });
+      { open, repository: this.binding.repository, tracked, makers: number => makers.of(number) });
   }
 
   // A fix round works on an open pull request of this repository (its head here, not a fork's), opened by

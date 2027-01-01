@@ -880,7 +880,7 @@ function laneFacts(context, parentDoc, { map: docs, owed, at }, deps) {
 }
 
 // The open pull requests' builders with each host session as a hash only (the cache holds no session ID).
-const hashedBuilders = (parentDoc, docs) => attentionCache.hashBuilders(state.prBuilders(parentDoc, docs));
+const hashedBuilders = (parentDoc, docs, how) => attentionCache.hashBuilders(state.prBuilders(parentDoc, docs, how));
 
 // The GitHub readers owner steps use: the Toolkit version each owed UAT needs, read at its head (heads the
 // cache already read are not read again), and whether a passed review carries to a held merge's PR head.
@@ -902,7 +902,7 @@ function cacheOwnerStep(context, parentDoc, issue, result, deps = {}) {
   const cached = attentionCache.readCache(context.repository, deps);
   const docs = new Map([[issue, result.doc]]);
   if (cached?.agent_uats) attentionCache.patchAgentUats(context.repository, issue, state.agentUatsOwed(parentDoc, docs), deps);
-  if (cached?.builders) attentionCache.patchBuilders(context.repository, issue, hashedBuilders(parentDoc, docs), deps);
+  if (cached?.builders) attentionCache.patchBuilders(context.repository, issue, hashedBuilders(parentDoc, docs, { sure: true }), deps);
   // Its prerequisite waits too, so a blocker the controller removed or rewrote is not read as cleared.
   if (cached?.waits) attentionCache.patchWaits(context.repository, issue, state.prerequisiteWaits(parentDoc, docs, { now: nowText(deps), limit: attentionCache.WAIT_ON_LIMIT }), deps);
   cacheLanes(context, parentDoc, Number(issue), result.doc, deps, { blocked: state.blockedTask(parentDoc, Number(issue), result.doc, number => context.store.read('child', number).doc), finished: state.TERMINAL_LIFECYCLES.includes(result.doc.lifecycle) });
