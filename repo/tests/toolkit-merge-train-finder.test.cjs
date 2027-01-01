@@ -390,9 +390,9 @@ test('find --pr judges only the named pull requests and writes the ready ones, s
   assert.deepEqual(JSON.parse(fs.readFileSync(out, 'utf8')).members.map(member => member.pr), [1, 2]);
   assert.deepEqual(result.skipped, ['#3: required checks not green: validate', '#9: not an open pull request here']);
   // Named past the cap: the first nine board, the rest go to the next train.
-  live = facts(f, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11].map(n => ready(n)));
-  result = train.run(['find', '--out', path.join(f.root, 'named-3.json'), '--live', live, '--pr', '1,2,3,4,5,6,7,8,9,10,11'], f.repo, f.opts);
-  assert.deepEqual(result.next, ['board the next train with #10, #11']);
+  live = facts(f, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12].map(n => ready(n)));
+  result = train.run(['find', '--out', path.join(f.root, 'named-3.json'), '--live', live, '--pr', '1,2,3,4,5,6,7,8,9,10,12'], f.repo, f.opts);
+  assert.deepEqual(result.next, ['board the next train with #10, #12']);
   for (const bad of ['', '7,,5', 'x', '7,7', '0']) {
     assert.throws(() => train.run(['find', '--out', out, '--live', live, '--pr', bad], f.repo, f.opts), /--pr for find takes pull request numbers separated by commas, each once/, JSON.stringify(bad));
   }

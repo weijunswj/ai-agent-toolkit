@@ -406,4 +406,4 @@ class KeptGit {
   }
 }
 
-module.exports = Object.freeze({ ALONE_MINUTES, KeptFiles, KeptGit, KeptQuestions, KeptReads, LateTries, OpenPullsRead, userOf });
+module.exports = Object.freeze({ ALONE_MINUTES, KeptFiles, KeptGit, KeptQuestions, KeptReads, LateTries, OpenPullsRead, QUESTIONS_MINUTES, userOf });
