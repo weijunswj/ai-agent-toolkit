@@ -28,8 +28,8 @@
 const os = require('node:os');
 const path = require('node:path');
 const { LONGEST_LINE, Onward, bashWaits, continuedReadings, documentsIn, runAt, settledReadings, settledText, splitAsShell, waysOf, withEdits } = require('./toolkit-shell-layout.cjs');
-const { REDIRECTION, SHELLS, TAKES_FILE, expressionWords, givenTexts, inOrder, lastPart, ownGroups, readsStdin, redirectsLast, textsRun, unreadPlace, withoutRedirects, writesInto, writtenFiles } = require('./toolkit-shell-piped.cjs');
-const { ENV_SPLITS, MORE_WRAPPERS, RUNNERS, SPELLING_MARKS, KEEPS_MOVE, keepsMove, programName, runsGiven, shortens, unwrap, valueFollows, withoutSpellingMarks, xargsAt } = require('./toolkit-shell-wrappers.cjs');
+const { REDIRECTION, SHELLS, TAKES_FILE, expressionWords, inOrder, lastPart, readsStdin, redirectsLast, textsRun, unreadPlace, withoutRedirects, writesInto, writtenFiles } = require('./toolkit-shell-piped.cjs');
+const { ENV_SPLITS, MORE_WRAPPERS, RUNNERS, SPELLING_MARKS, KEEPS_MOVE, keepsMove, programName, shortens, unwrap, valueFollows, withoutSpellingMarks } = require('./toolkit-shell-wrappers.cjs');
 
 // Every tool that runs a command line. A new one goes here and in the Claude attribution hook's
 // matcher; repo/tests/toolkit-shell-call.test.cjs fails when a known command tool is missing.
@@ -166,18 +166,12 @@ const PLAIN_WORD = /^[A-Za-z0-9_@%+=:,./-]+$/;
 // in Windows paths stay.
 // A cmd script (`cmd: true`) has no backslash or backtick escapes, single quotes or # comments.
 // A command cut by an opening parenthesis is marked `opensGroup`: in PowerShell its next argument
-// is the group's value, which this reader does not see. One whose output a `|` hands on is marked `pipes`, and so is each
-// command of a group that a `|` follows, in parentheses or in bash's if, case and loops, whatever redirections stand between
-// (`(cat; true) 2>&1 | sh`). Each command of a group that stands behind a `|` holds the same `fed`, an object of that group's own:
-// any of them may read what was piped to it (`loop` says PowerShell's % or ? opened it), and so does each in a `>( )`, which reads what is
-// written there. `after` is the `fed` that is given the text first: that of the group around it or, for a `>( )`, of the one before it in the same command (`tee >(ls) >(sh)`). A group that writes there itself (`(echo a; ls) > >(sh)`) is marked `writes`. One in several such groups holds the innermost one's. A command that stands behind a
-// `|` itself is marked `behind`. `line` counts the lines the commands start on, a line that a |, && or || carries on as one with the next.
+// is the group's value, which this reader does not see. `line` counts the lines the commands start on, a line that a |, && or ||
+// carries on as one with the next.
 // By default a backtick escapes the next character, as PowerShell reads it, so one reading stands for
 // both shells. `backtickSpans` (a bash-only reading, never with `powershell`) reads a backtick span as
 // bash does: one command substitution kept whole in its word, spaces included, its value unknown
 // (expanding), so `> \`echo push.log\`` is one redirection target (#1467 row 112).
-const GROUP_ENDS = Object.freeze({ if: 'fi', while: 'done', until: 'done', for: 'done', select: 'done', case: 'esac' }); const GROUP_LEADS = /^(?:then|do|else|elif|!|time|-p|--)$/;
-const LOOP_BLOCK = /^(?:%|\?|foreach(?:-object)?|where(?:-object)?)$/i;
 function shellCommands(text, { powershell = false, uncertainShell = false, cmd = false, backtickSpans = false, braces = braceBudget(text) } = {}) {
   const commands = [];
   let words = []; let offsets = []; let expanding = []; let expands = false; let word = ''; let started = false; let quote = ''; let offset = 0; let braced = false;
@@ -191,37 +185,11 @@ function shellCommands(text, { powershell = false, uncertainShell = false, cmd =
     for (const piece of braced ? braceWords(word, braces) : [word]) { words.push(piece); offsets.push(offset); expanding.push(expands); }
     word = ''; started = false; expands = false; braced = false;
   };
-  // Each open group ({ from, around, end, cases }: where its commands start, the `fed` around it, the word of bash that ends it,
-  // '' for one in parentheses, and how many case commands are open in those), and where the group's commands start that ended with
-  // nothing but words after it (-1 for none).
-  // `marked` gives where the commands from a place on that have a mark end, so groups inside one another are marked once. `behind` says a
-  // `|` stands before the command under way.
-  const groups = []; let ended = -1; const marked = { pipes: new Map(), writes: new Map() }; let behind = false; let fed = null; let before = null; let line = 0; let carries = false;
-  const openGroup = (from, end, stands, loop = false, writes = null) => { groups.push({ from, around: fed, end, writes, cases: (end && groups.at(-1)?.end ? groups.at(-1).cases : 0) + (end === 'esac' ? 1 : 0) }); if (writes || stands) fed = { loop, after: writes?.after || fed }; };
-  const closeGroup = () => { const group = groups.pop(); before = group.writes && fed; fed = group.around; return group.from; };
-  // A word ends the group it belongs to alone: in a case, `fi)` is a pattern. esac ends what a pattern such as `if)` seemed to open.
-  const endsGroup = word => { const group = groups.at(-1); if (!group?.end) return false; if (word === 'esac' && group.cases) { while (groups.at(-1).end !== word) closeGroup(); return true; } return group.end === word; };
-  const finishCommand = (opensGroup = false, pipes = false, writes = false) => {
+  let line = 0; let carries = false;
+  const finishCommand = (opensGroup = false) => {
     finishWord();
-    const stands = behind; if (words.length) { behind = false; carries = false; }
-    if (!powershell && !cmd && words.length) {
-      if (endsGroup(words[0])) ended = closeGroup();
-      else for (const lead of words) { if (Object.hasOwn(GROUP_ENDS, lead)) openGroup(commands.length, GROUP_ENDS[lead], stands); else if (!GROUP_LEADS.test(lead)) break; if (/^(?:for|select|case)$/.test(lead)) break; }
-    }
-    const after = ended >= 0 && before;
-    // A group with no command in it marks none.
-    for (const mark of ended >= 0 && ended < commands.length ? [pipes && 'pipes', writes && !after && 'writes'].filter(Boolean) : []) {
-      const onward = new Onward(ended);
-      for (let at = ended; at < commands.length; at = onward.to(marked[mark].get(at) ?? at + 1)) commands[at][mark] = true;
-      marked[mark].set(ended, commands.length);
-    }
-    ended = -1;
-    // What opens the group stands in it for what is piped to it (`| % { iex $_ }`), but for a file made of one (`| cat <(sh)`, `| tee >(sh)`).
-    const around = fed;
-    if (opensGroup) { openGroup(commands.length + (words.length ? 1 : 0), '', stands && !/^[<>]$/.test(words.at(-1) || ''), LOOP_BLOCK.test(words[0] || ''), writes && { after }); behind = false; }
-    if (words.length) commands.push({ words, offsets, expanding, line, ...(opensGroup ? { opensGroup } : {}), ...(pipes ? { pipes } : {}), ...((writes ? around : fed) ? { fed: writes ? around : fed } : {}), ...(stands ? { behind: true } : {}), ...(writes ? { writes } : {}) });
+    if (words.length) { carries = false; commands.push({ words, offsets, expanding, line, ...(opensGroup ? { opensGroup } : {}) }); }
     words = []; offsets = []; expanding = [];
-    if (pipes) behind = true;
   };
   const onward = new Onward();
   for (let index = 0; index < text.length; index = onward.to(index + 1)) {
@@ -274,9 +242,8 @@ function shellCommands(text, { powershell = false, uncertainShell = false, cmd =
       continue;
     }
     if (char === ';' || char === '|' || char === '\n' || char === '(' || char === ')' || (char === '&' && next === '&')) {
-      finishCommand(char === '(', char === '|' && next !== '|', !powershell && !cmd && char === '(' && started && redirectAt === index - 1 && text[redirectAt] === '>');
+      finishCommand(char === '(');
       if (char === '\n') line += carries ? 0 : 1; else if (char === '|' || char === '&') carries = true;
-      if (char === ')') { while (groups.at(-1)?.end) closeGroup(); if (groups.length) ended = closeGroup(); }
       if ((char === '|' || char === '&') && next === char) index += 1;
     } else if (/\s/.test(char)) finishWord();
     else {
@@ -324,7 +291,7 @@ const BRACE_LIMIT = 'Toolkit could not read this shell command: its brace expans
 const braceLimit = () => Object.assign(new Error(BRACE_LIMIT), { code: 'SHELL_BRACE_LIMIT' });
 // Whether an error says the reader gave a command up, for its brace expansions or a place it could not get past (Onward): its
 // message is the reason a check refuses with.
-const readGaveUp = error => error?.code === 'SHELL_BRACE_LIMIT' || error?.code === 'SHELL_READ_STUCK';
+const readGaveUp = error => /^SHELL_(?:BRACE_LIMIT|READ_STUCK|TEXT_LIMIT)$/.test(error?.code);
 function braceWords(word, braces) {
   const pending = [word]; const done = [];
   while (pending.length && done.length < MAX_BRACE_WORDS) {
@@ -684,6 +651,10 @@ const LEADS = /^(?:[&{(!]|then|do|else|elif|if|while|until|time|-p|--|coproc)$/;
 const MAKES_SCRIPT = /scriptblock\]::create$|(?:invokescript|newscriptblock)$/i; const UNTOLD = '<<#'; const PLACE = /__here(?:doc|str)_\d+__/g; const MOST_PLACE_DEPTH = 8; const MOST_SCRIPT_DEPTH = 2; const GIVES_NO_SCRIPT = /^(?:[-+<>&\d}]|__heredoc_|\/dev\/|\/proc\/)/; const SHELL_VALUE = /^(?:[-+][A-Za-z]*[oO]|--rcfile|--init-file|-ep|-executionpolicy)$/i;
 // What a refusal says beside its reason when what it refuses is a command of a document's text (`document` on the command).
 const DOCUMENT_READ = 'It stands in the text of a document (a here-document or a here-string), which Toolkit read as commands, since a shell may run it or Toolkit cannot tell that none does. If it is only text, give that one document a command of its own, such as one that saves it to a file.';
+// And when it is one of a text that the call hands on or may (`handed`). Named failure: a note that only prints an act beside a shell was refused
+// as a plain act, with no word on how to write it.
+const TEXT_READ = 'It stands in a text this command holds, which Toolkit read as commands, since a shell may be given it. If it is only text, save it to a file with your file tool, or give it a command of its own.';
+const readNote = command => (command?.document ? ` ${DOCUMENT_READ}` : command?.handed ? ` ${TEXT_READ}` : '');
 // The documents of a text that its commands may run (a Set of their places): each with a shell on its line, each heredoc where a shell
 // anywhere reads its input or behind another one on its line, and each that no command is seen to be given. `source` is the text with each
 // document's place in it, and `shells` how the shells that may run it split it (settledText's options), since a quote or a comment that
@@ -1132,15 +1103,11 @@ function documentScript(script, docs) {
   });
   return { text, expands };
 }
-// The commands `inner` of what `command` runs, where it stands. What a shell runs writes where the shell does, so a pipe behind it is theirs too
-// (`cmd /c more | bash`), and so is a program it writes to (`ash -c 'tee' >(sh)`: `opens`). What stands behind a | hands its input to the shell
-// in its script (`| sh -c 'true; sh'`), as a group does (one of its own, in a group too), but for a group in that script with an input of its own. The files the shell writes to
-// (`into`) are theirs as well, and a script with no command in it still opens them. Named failure: a body file that a shell's own output went into
-// (`sh -c 'gen' > b.md; gh pr edit 5 --body-file b.md`) was read as it stood before the command.
-function inPlaceOf({ words, opensGroup, writes, pipes, behind, fed: around }, inner, into) {
-  const fed = behind ? { after: around } : around;
-  const opens = writes || (opensGroup && words.at(-1) === '>'); const commands = inner.length || !into.length ? ownGroups(inner, fed) : [{ words: [], expanding: [], docs: new Map() }];
-  return pipes || opens || fed || into.length ? commands.map(one => ({ ...one, ...(pipes ? { pipes } : {}), ...(opens ? { opens } : {}), ...(fed ? { fed: one.fed || fed, called: true } : {}), ...(into.length ? { into: [...(one.into || []), into] } : {}) })) : commands;
+// The commands `inner` of a shell, with the files it writes to (`into`), which are theirs as well; a script with no command in it still opens them.
+// Named failure: a body file that a shell's own output went into (`sh -c 'gen' > b.md; gh pr edit 5 --body-file b.md`) was read as it stood before the command.
+function writingInto(inner, into) {
+  if (!into.length) return inner;
+  return (inner.length ? inner : [{ words: [], expanding: [], docs: new Map() }]).map(one => ({ ...one, into: [...(one.into || []), into] }));
 }
 function scriptWords(words, expanding) {
   if (words.length === 1) return words[0];
@@ -1160,7 +1127,9 @@ function handedScripts(program, words, expanding) {
 // The commands of a text. Where its reading looked past something that stands before a program (a redirection, a here-string, setsid, watch), the
 // text is read a second time with each word left where it stands, and gives the commands of both, the first marked `looksPast`. Named failure: a guarded gh write in words that
 // the first reading took for plain text (`setsid echo gh issue close 1 | xargs env`) passed, since that reading had taken the other one's place.
+// `calls` on those of a whole text holds what HandedTexts asks about, a row for each command in it.
 function executableCommands(text, depth = 0, context = {}) {
+  if (!context.calls) { const calls = []; return Object.defineProperty(executableCommands(text, depth, { ...context, calls }), 'calls', { value: calls }); }
   if (!context.past && !context.asStands) {
     const past = { looked: false }; const commands = executableCommands(text, depth, { ...context, past });
     return past.looked ? [...commands.map(one => ({ ...one, looksPast: true })), ...executableCommands(text, depth, { ...context, asStands: true })] : commands;
@@ -1185,7 +1154,7 @@ function executableCommands(text, depth = 0, context = {}) {
   const spent = reads.get(key);
   if (spent && braces.left > spent.left && placements.steps >= spent.steps && placements.chars >= spent.chars) {
     braces.left -= spent.left; placements.steps -= spent.steps; placements.chars -= spent.chars;
-    return ownGroups(spent.commands);
+    return spent.commands;
   }
   const { left } = braces; const { steps, chars } = placements;
   const commands = readCommands(text, depth, context);
@@ -1210,14 +1179,12 @@ function readCommands(text, depth, context) {
     dropStopParsing(command, masked); const { asStands } = context; const moved = redirectsLast(command, masked, context.powershell, asStands);
     if (substitutions.length) command.words = command.words.map((word, i) => word.replace(/__subword_(\d+)__/g, (_, n) => { command.expanding[i] = true; return substitutions[n]; }));
     if (context.outerExpansion) command.expanding = command.expanding.map((value,i) => value || /\$/.test(command.words[i]));
-    // A here-string is what stands before a pipe to its command (`cat <<< '...' | sh` is `echo '...' | cat | sh`). Its group's own input, which that
-    // command is not given, is told on the echo, for the shell that stands behind it in the group (`{ cat <<< a; sh; }`).
-    const given = asStands ? [] : givenTexts(command, masked, context.powershell);
-    if (given.length) { const said = ['echo', ...given]; result.push({ words: said, expanding: said.map(Boolean), allWords: said, sourceWords: said, powershell: context.powershell, docs, movesTarget, offsets: said.map(() => command.offsets[0]), pipes: true, ...(command.fed ? { fed: command.fed } : {}), ...(/^(?:done|fi|esac|[)}]?$|\d*[<>&])/.test(command.words[0] || '') ? { feedsLoop: true } : {}) }); command.behind = true; delete command.fed; }
     const unwrapped = unwrap(command, asStands ? undefined : MORE_WRAPPERS); let { words, expanding } = unwrapped;
-    if (!asStands && (moved || given.length || unwrapped.past)) context.past.looked = true;
+    if (!asStands && (moved || unwrapped.past)) context.past.looked = true;
     const hidden = Boolean(context.hidden || unwrapped.hidden); const nextContext = { ...context, hidden };
     movesTarget ||= unwrapped.movesTarget;
+    const from = command.offsets[command.words.length - words.length] ?? 0;
+    if (unwrapped.script === undefined) context.calls.push({ said: command.words, program: words, live: expanding, docs, powershell: context.powershell, psLike: powershellLike(context), group: Boolean(command.opensGroup) && !/^\S*\s*\(;/.test(masked.slice(command.offsets.at(-1), command.offsets.at(-1) + 64)), called: powershellLike(context) && CALLS.test(masked.slice(Math.max(0, from - 64), from)) });
     // PowerShell hash entries (@{a=gh ...}, @{a=iex '...'}) look like environment assignments but run
     // their value: a value that starts gh, a runner or Start-Process is read as that command.
     if (powershellLike(context)) {
@@ -1235,11 +1202,10 @@ function readCommands(text, depth, context) {
       }
       if (hashValue) continue;
     }
-    const xargs = xargsAt(command.words) >= 0 ? ['xargs'] : [];
+    const xargs = command.words.some(word => programName(word) === 'xargs') ? ['xargs'] : [];
     // What env splits is env's own words again, with those behind it (`env -S 'sh -c' 'gh ...'`), and is read alone too.
-    if (unwrapped.script !== undefined) { result.push(...executableCommands(unwrapped.script, depth + 1, { ...nextContext, outerExpansion: context.outerExpansion || unwrapped.scriptExpanding, movesTarget }).map(one => ({ ...one, aside: 'env' })), ...inPlaceOf(command, executableCommands(scriptWords([...xargs, 'env', ...words], [...xargs.map(() => false), false, ...expanding]).replace('env', env => `${env} ${unwrapped.script}`), depth + 1, { ...nextContext, outerExpansion: context.outerExpansion || unwrapped.scriptExpanding, movesTarget }), writtenFiles(command, masked))); continue; }
-    const place = { ...(command.writes ? { opens: true } : {}), ...(xargs.length && runsGiven(withoutRedirects(command, command.words, masked)) ? { runsGiven: true } : {}), ...(command.fed ? { fed: command.fed, called: CALLS.test(masked.slice(Math.max(0, command.offsets[0] - 64), command.offsets[0])) } : {}) };
-    if (!words.length) { result.push({ words, expanding, allWords: command.words, sourceWords: command.words, powershell: context.powershell, docs, movesTarget, offsets: command.offsets, ...place }); continue; }
+    if (unwrapped.script !== undefined) { result.push(...executableCommands(unwrapped.script, depth + 1, { ...nextContext, outerExpansion: context.outerExpansion || unwrapped.scriptExpanding, movesTarget }), ...writingInto(executableCommands(scriptWords([...xargs, 'env', ...words], [...xargs.map(() => false), false, ...expanding]).replace('env', env => `${env} ${unwrapped.script}`), depth + 1, { ...nextContext, outerExpansion: context.outerExpansion || unwrapped.scriptExpanding, movesTarget }), writtenFiles(command, masked))); continue; }
+    if (!words.length) { result.push({ words, expanding, allWords: command.words, sourceWords: command.words, powershell: context.powershell, docs, movesTarget, offsets: command.offsets }); continue; }
     if (/^(?:for|foreach|done|fi|esac)$/i.test(words[0])) continue;
     if (/^(?:export|unset)$/i.test(words[0]) && words.slice(1).some(word => /^GH_REPO(?:=|$)/.test(word))) movesTarget = true;
     if (MOVES_TARGET.test(withoutSpellingMarks(words[0]) + ' ') || keepsMove(words) || /^\$env:GH_REPO$/i.test(words[0])) movesTarget = true;
@@ -1264,7 +1230,7 @@ function readCommands(text, depth, context) {
       const expression = /^(?:eval|iex|invoke-expression)$/.test(program);
       script = expression ? expressionWords(asStands ? words : withoutRedirects(command, words, masked)).join(' ') : index >= 0 ? (kind === 'posix' ? words[scriptAt] : [attachedScript, ...words.slice(index + 1)].filter(Boolean).join(' ')) : here >= 0 ? words[here].replace(/^0?<<</, '') || words[here + 1] : program === 'powershell' ? words.slice(1).join(' ') : null;
       // Its options as written too, since a word taken for an option's value may be the text; and what stands behind a 0<<< as words of its own.
-      if (expression && script !== words.slice(1).join(' ')) result.push(...executableCommands(words.slice(1).join(' '), depth + 1, { ...nextContext, outerExpansion: outerExpansion || expanding.slice(1).some(Boolean), movesTarget }).map(one => ({ ...one, aside: 'options', ...(command.fed ? { fed: command.fed } : {}) })));
+      if (expression && script !== words.slice(1).join(' ')) result.push(...executableCommands(words.slice(1).join(' '), depth + 1, { ...nextContext, outerExpansion: outerExpansion || expanding.slice(1).some(Boolean), movesTarget }));
       standing ||= here >= 0 && words[here].startsWith('0');
       // cmd hands a quoted word on whole, or drops its line's first and last quote: `script` is its words with no quotes,
       // cmdWords the same words with theirs, and both are read (`cmd /c bash -c "npx claude"`, `cmd /c "cd x &" claude`).
@@ -1323,7 +1289,7 @@ function readCommands(text, depth, context) {
       const knownShell = POSIX_SHELL.test(program) || POWERSHELL.test(program) || program === 'cmd' || HANDS_ON.test(program);
       const fromDocument = documentScript(script, docs); script = fromDocument.text; outerExpansion ||= fromDocument.expands;
       const inner = [script, ...alsoRuns.filter(Boolean)].flatMap((one, at) => executableCommands(one, depth + 1, { ...nextContext, cmd: program === 'cmd' && at === 0, powershell: POWERSHELL.test(program) ? true : knownShell ? false : context.powershell, uncertainShell: knownShell ? false : context.uncertainShell, bashMayBePowershell: knownShell ? false : context.bashMayBePowershell, outerExpansion, movesTarget }));
-      result.push(...inPlaceOf(command, inner, into));
+      result.push(...writingInto(inner, into));
       // PowerShell hands cmd.exe a script with legacy quoting, so embedded quotes may not quote there.
       if (program === 'cmd' && powershellLike(context) && script.includes('"') && /\bgh\b/i.test(script)) result.push(...executableCommands(script.replace(/"/g, ' '), depth + 1, { ...nextContext, cmd: true, powershell: false, uncertainShell: false, bashMayBePowershell: false, outerExpansion, movesTarget, hidden: true }));
       if (/^(?:eval|iex|invoke-expression)$/.test(program) && inner.some(command => command.movesTarget)) movesTarget = true;
@@ -1337,7 +1303,7 @@ function readCommands(text, depth, context) {
       if (redirect && masked.slice(offset, offset + redirect[0].length) === redirect[0]) { if (words[i] === redirect[0]) i++; continue; }
       kept.push(words[i]); keptFlags.push(expanding[i] || context.powershell && words[i] === '{' && masked[offset] === '{');
     }
-    const record = { words: kept, expanding: keptFlags, allWords, sourceWords: command.words, powershell: context.powershell, psLike: powershellLike(context), docs, movesTarget, hidden, unreadableInput: allWords.some(word => docs.has(word)), offsets: command.offsets, ...(command.pipes ? { pipes: true } : {}), ...place, ...beside };
+    const record = { words: kept, expanding: keptFlags, allWords, sourceWords: command.words, powershell: context.powershell, psLike: powershellLike(context), docs, movesTarget, hidden, unreadableInput: allWords.some(word => docs.has(word)), offsets: command.offsets, ...beside };
     // gh (...) or gh api (...): PowerShell passes the group's value as the next argument.
     const grouped = command.opensGroup && powershellLike(context) && ghCommand(kept);
     if (grouped && (!grouped.noun || ['pr','issue'].includes(grouped.noun) && !grouped.verb || guardedGh(grouped))) {
@@ -1405,8 +1371,9 @@ function closureReadings(input, options = {}) {
   const read = (text, how) => (text === written && !how.settled ? commands : executableCommands(text, 0, readingContext(shell, how)));
   for (const { commands: found, outer } of textsRun([written, ...beside].flatMap(text => (text ? [text, ...continuedReadings(text, shell).readings] : [])), shell, read, { waits: !shell && bashWaits(written), inBash: shell === 'posix' && !written.includes('<<') })) {
     if (found === commands) continue;
-    if (!outer.length) { for (const [wanted, known] of kinds) for (const [key, writes] of writesOf(found, wanted)) if (writes.length > (known.get(key)?.length ?? 0)) judged.push(...writes); continue; }
-    for (const writes of writesOf(found).values()) { const all = [...outer, ...found]; judged.push(...writes.map(({ command, index }) => ({ command, index: outer.length + index, commands: all }))); }
+    if (!outer) { for (const [wanted, known] of kinds) for (const [key, writes] of writesOf(found, wanted)) if (writes.length > (known.get(key)?.length ?? 0)) judged.push(...writes); continue; }
+    const writes = [...writesOf(found).values()].flat(); if (!writes.length) continue;
+    const all = outer.with(found); judged.push(...writes.map(({ command, index }) => ({ command: { ...command, handed: true }, index: all.length - found.length + index, commands: all })));
   }
   return judged;
 }
@@ -1497,4 +1464,4 @@ function githubSlug(url) {
   return match ? match[1].toLowerCase() : null;
 }
 
-module.exports = Object.freeze({ CMD_RUNS, DOCUMENT_READ, GLUED_MOVE, GUARDED_SCREEN: GUARDED, LONGEST_LINE, RUNNERS, WordsInOrder, bashWaits, braceBudget, commandWord, continuedReadings, lastPart, mentions, readingContext, runsProgram, spellingReadings, splitAsShell, textsRun, valueFollows, withoutSpellingMarks, STORE_PUSH_MESSAGE, githubSlug, SHELLS, SHELL_TOOL_NAMES, SHELL_TOOLS, UNREADABLE, ShellCall, KEEPS_MOVE, MAY_MOVE, MOVES_TARGET, namesMove, GRAPHQL_OPERATION, connectorTarget, closureCommands, closureReadings, executableCommands, scriptCommands, scriptContext, wordText, stdinText, fileIsGenerated, ghCommand, inOrder, keepsMove, closureWriteCandidate, absoluteShellPath, argvText, assignVariable, assignmentOf, folderWord, plainGitLine, quoteWords, ranBefore, readGaveUp, runAt, settledReadings, shellCommands, shellOf, shellPath, shellReadings });
+module.exports = Object.freeze({ CMD_RUNS, GLUED_MOVE, readNote, GUARDED_SCREEN: GUARDED, LONGEST_LINE, RUNNERS, WordsInOrder, bashWaits, braceBudget, commandWord, continuedReadings, lastPart, mentions, readingContext, runsProgram, spellingReadings, splitAsShell, textsRun, valueFollows, withoutSpellingMarks, STORE_PUSH_MESSAGE, githubSlug, SHELLS, SHELL_TOOL_NAMES, SHELL_TOOLS, UNREADABLE, ShellCall, KEEPS_MOVE, MAY_MOVE, MOVES_TARGET, namesMove, GRAPHQL_OPERATION, connectorTarget, closureCommands, closureReadings, executableCommands, scriptCommands, scriptContext, wordText, stdinText, fileIsGenerated, ghCommand, inOrder, keepsMove, closureWriteCandidate, absoluteShellPath, argvText, assignVariable, assignmentOf, folderWord, plainGitLine, quoteWords, ranBefore, readGaveUp, runAt, settledReadings, shellCommands, shellOf, shellPath, shellReadings });

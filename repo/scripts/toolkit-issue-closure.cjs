@@ -6,7 +6,7 @@
 const fs = require('node:fs');
 const { spawnSync } = require('node:child_process');
 const { performance } = require('node:perf_hooks');
-const { DOCUMENT_READ, ShellCall, closureReadings, connectorTarget, GRAPHQL_OPERATION, shellPath, wordText, stdinText, fileIsGenerated, ghCommand, ranBefore, MAY_MOVE, namesMove } = require('./toolkit-shell-call.cjs');
+const { readNote, ShellCall, closureReadings, connectorTarget, GRAPHQL_OPERATION, shellPath, wordText, stdinText, fileIsGenerated, ghCommand, ranBefore, MAY_MOVE, namesMove } = require('./toolkit-shell-call.cjs');
 const { IssueClosureGuard, closingReferences, unprovedClosing } = require('../../skills/github-program-reconciler/scripts/issue-closure.cjs');
 const { GitHubTransport, claimsIssue, findStateBlock } = require('../../skills/github-program-reconciler/scripts/programme-state.cjs');
 const { resolveExecutable } = require('../../skills/github-program-reconciler/scripts/resolve-executable.cjs');
@@ -220,15 +220,15 @@ function pullRequestText(kind, { flags, expansions }, call, command, commands, i
   if (kind === 'edit' && title === undefined && body === undefined && [...flags.keys()].every(key => key === 'repo')) throw unread('Editor PR content cannot be inspected.');
   return { title, body };
 }
-// The guarded writes of a shell call. What it cannot read in a document's text is refused with that said (DOCUMENT_READ).
+// The guarded writes of a shell call. What it cannot read in a text the call only holds is refused with that said (readNote).
 function shellOperations(input, options = {}) {
   const reading = { command: null };
-  try { return readOperations(input, options, reading); } catch (error) { if (reading.command?.document) error.message += ` ${DOCUMENT_READ}`; throw error; }
+  try { return readOperations(input, options, reading); } catch (error) { error.message += readNote(reading.command); throw error; }
 }
 function readOperations(input, options, reading) {
   const call = ShellCall.from(input); const operations = [];
   for (const { commands, index, command } of closureReadings(input, { ...options, closingReferences })) {
-    reading.command = command; const document = command.document ? { document: true } : {};
+    reading.command = command; const note = { note: readNote(command) };
     if (command.unreadableReason) throw Object.assign(new Error(command.unreadableReason), { complete: true });
     if (command.unreadableGh) throw new Error('Start-Process gh arguments cannot be inspected. Use one literal argument string and supported options, or run gh as its own command.');
     const gh = ghCommand(command.words); if (!gh) continue;
@@ -266,7 +266,7 @@ function readOperations(input, options, reading) {
     if (kind === 'api') {
       let op;
       try { op = withStep(() => apiOperation(flags, positional, call, command, commands, index, expansions)); } catch (error) { if (command.hidden) throw hidden(); throw error; }
-      if (op) { if (command.hidden) throw hidden(); operations.push({ ...op, ...document }); } continue;
+      if (op) { if (command.hidden) throw hidden(); operations.push({ ...op, ...note }); } continue;
     }
     const op = { kind };
     if (kind !== 'close') {
@@ -280,7 +280,7 @@ function readOperations(input, options, reading) {
     if (kind !== 'create' && (!Number.isSafeInteger(number) || number < 1)) throw new Error(`Missing or invalid ${kind === 'close' ? 'issue' : 'PR'} number.`);
     if (!repository && (command.movesTarget || namesMove(call.text))) throw Object.assign(new Error(`The command ${MAY_MOVE}, so Toolkit cannot tell which repository it writes to. Name the repository with --repo owner/name.`), { complete: true });
     repository ||= process.env.GH_REPO || originRepository(call.folder, options); explicit(repository);
-    operations.push({ ...op, repository, number, ...document });
+    operations.push({ ...op, repository, number, ...note });
   }
   // A text is read in more than one way, and what two of them find is asked about once: each ask reads GitHub.
   return { operations: [...new Map(operations.map(op => [JSON.stringify(op), op])).values()], cwd: call.folder };
@@ -317,7 +317,7 @@ function issueClosureDecision(input, options = {}) {
     const shell = ShellCall.isShellTool(input?.tool_name);
     const { operations, cwd } = shell ? shellOperations(input, options) : { operations: connectorOperations(input, options), cwd: input?.cwd || process.cwd() };
     for (const op of operations) {
-      const said = op.document ? ` ${DOCUMENT_READ}` : '';
+      const said = op.note || '';
       if (op.kind !== 'close') {
         for (const key of ['title','body']) {
           if (op[key] == null) op[key] = undefined;

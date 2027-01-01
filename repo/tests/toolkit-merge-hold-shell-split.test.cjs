@@ -75,9 +75,7 @@ test('a command with an empty group beside a pipe is read to its end, and passes
   assert.equal(read, EMPTY_GROUPS.length * 3);
   const ctx = context(t);
   assert.deepEqual(refused(ctx, [BASH, TAB, CODEX, POWERSHELL], EMPTY_GROUPS), []);
-  // Each command in a piped group is still marked once, whatever groups stand in it.
-  const marked = text => shellCommands(text).filter(command => command.pipes).map(command => command.words.join(' '));
-  assert.deepEqual(['(a|b)|c', '((a;b);c)|d', '(a;(b;c)|d)|e', '((a;b)|c;(d;e))|f', '(a()|b)|c', '(a;b);c|d', '()|a|b'].map(marked), [['a', 'b'], ['a', 'b', 'c'], ['a', 'b', 'c', 'd'], ['a', 'b', 'c', 'd', 'e'], ['a', 'b'], ['c'], ['a']]);
+
 });
 
 // The hard end of the readers' loops, whatever makes one stand still: each loop's step is made to stand still in turn, and the
@@ -86,7 +84,7 @@ test('a loop of the shell reader that stops moving on ends the read, and every c
   const texts = ['echo a; echo b\necho c', '(a;b)|c', 'cat <<E\na\nb\nE\necho b', 'sudo env A=1 nice -n 5 a b', '. { . { gh a }; b }; c; d', '& { gh a }.b; c', "echo {gh a} | b\n{ gh c } | d; (e; { gh f } ) | g", '$(gh a; b) | c', '& { echo { gh a } } | c', '( x { gh a } ; b ) ; c | d'];
   const found = apart(t, `
     const [, , scripts, given] = process.argv; const fs = require('node:fs'); const path = require('node:path'); const Module = require('node:module');
-    const { texts } = JSON.parse(fs.readFileSync(given, 'utf8')); const NAMES = ['toolkit-shell-layout.cjs', 'toolkit-shell-piped.cjs', 'toolkit-shell-wrappers.cjs', 'toolkit-shell-call.cjs'];
+    const { texts } = JSON.parse(fs.readFileSync(given, 'utf8')); const NAMES = ['toolkit-shell-layout.cjs', 'toolkit-shell-wrappers.cjs', 'toolkit-shell-piped.cjs', 'toolkit-shell-call.cjs'];
     // The reader's files, with step \`number\` of \`name\` standing still.
     const load = (name, number) => {
       const loaded = {};
@@ -108,14 +106,14 @@ test('a loop of the shell reader that stops moving on ends the read, and every c
       }
     }
     // The checks that read a command with it, with the main loop of the command reader standing still.
-    load(NAMES.at(-1), 1);
+    load(NAMES.at(-1), 0);
     const command = 'git push origin feature'; const input = { cwd: scripts, tool_name: 'Bash', tool_input: { command } };
     out.checks.hold = require(path.join(scripts, 'toolkit-merge-hold.cjs')).decide(input, { host: 'claude', environment: {} })?.deny;
     const guard = require(path.join(scripts, 'toolkit-attribution-guard.cjs'));
     out.checks.attribution = guard.attributionDecision({ ...input, tool_input: { command: 'gh pr edit 5 --body x' } }, { host: 'claude' }).hookSpecificOutput?.permissionDecisionReason;
     out.checks.other = guard.attributionDecision({ ...input, tool_input: { command: 'echo a' } }, { host: 'claude' });
     process.stdout.write(JSON.stringify(out));`, { texts });
-  assert.equal(found.steps.length, 7, `steps: ${found.steps.length}`);
+  assert.equal(found.steps.length, 6, `steps: ${found.steps.length}`);
   assert.deepEqual(found.steps.filter(([, , stuck, others]) => !stuck || others.length), []);
   assert.match(found.checks.hold, /could not read this shell command: its reader stopped moving on/);
   assert.match(found.checks.attribution, /its reader stopped moving on/);

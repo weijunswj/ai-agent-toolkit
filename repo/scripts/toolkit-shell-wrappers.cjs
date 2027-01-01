@@ -91,14 +91,6 @@ function unwrap(command, wrappers = WRAPPERS) {
   const bare = !rest.length; if (bare && linux) rest.push('sh');
   return { words: rest, bare, expanding: command.expanding.slice(at), movesTarget, hidden, past, script, scriptExpanding };
 }
-const xargsAt = words => words.findIndex(word => programName(word) === 'xargs');
-// Whether xargs hands its input to a program that only starts another (`xargs env`, `xargs watch`) in these words, which hold no redirection: with
-// no program behind it, the input is what runs.
-function runsGiven(words) {
-  const at = xargsAt(words);
-  return at >= 0 && words.slice(at + 1).some(word => Object.hasOwn(RUNNERS, programName(word))) && unwrap({ words, expanding: [] }, RUNNERS).bare;
-}
-
 // What a shell may remove from inside a word: ASCII quotes, PowerShell's other quote marks, the
 // backslash and backtick escapes, and the $ of bash's $'...' quoting. `g"it"`, `gi\t` and `$'git'` run
 // git, so a raw-text screen for a word also reads the text without these (mentions) and the git
@@ -117,4 +109,4 @@ function keepsMove([program = '', ...given]) {
 // A trap in a text that no reader shows as a command (`eval "$(echo trap f DEBUG)"`), all but one written out for the shell's end.
 const KEEPS_MOVE = /(?<![\w-])trap[ \t](?![ \t]*(?:--[ \t]+)?(?:'[^']*'|"[^"]*"|[\w-]+)[ \t]+(?:EXIT|0)[ \t]*(?:[\n;&|)]|$))/;
 
-module.exports = Object.freeze({ ENV_SPLITS, MORE_WRAPPERS, RUNNERS, SPELLING_MARKS, KEEPS_MOVE, keepsMove, programName, runsGiven, shortens, unwrap, valueFollows, withoutSpellingMarks, xargsAt });
+module.exports = Object.freeze({ ENV_SPLITS, MORE_WRAPPERS, RUNNERS, SPELLING_MARKS, KEEPS_MOVE, keepsMove, programName, shortens, unwrap, valueFollows, withoutSpellingMarks });

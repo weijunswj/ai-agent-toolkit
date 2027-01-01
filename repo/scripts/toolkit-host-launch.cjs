@@ -151,16 +151,16 @@ class HostLaunches {
   // value, a path argument, a heredoc or a session name starts nothing. The commands it did read always decide; when
   // it could not read the whole text (nested too deeply, or not at all), the text also counts as a launch when it
   // names claude or codex as a word, as written or spelled out (cl"aude").
-  // Gives 'document' for a launch in a document's text, true for any other, else false.
+  // Gives the launching command, with `handed` where it stands in a text the call hands on, true for a text that could not be read, else false.
   starts(text, shell, read = this.reader(shell), waits = false) {
     const pieces = new Map();
-    for (const { text: one, commands, scripts } of textsRun([text], shell, read, { waits })) {
+    for (const { text: one, commands, outer, scripts } of textsRun([text], shell, read, { waits })) {
       if (!pieces.has(one)) pieces.set(one, quotedPieces(one));
       const quoted = pieces.get(one);
       // A $ before a quote is bash's alone, so a text with one is read without it too.
       if (/\$['"]/.test(one)) scripts.add(one.replace(/\$(?=['"])/g, ''));
       const started = (commands || []).find(command => startsHost(this.segmentOf(command), quoted, scripts) || startsHost(command.words, quoted, scripts));
-      if (started) return started.document ? 'document' : true;
+      if (started) return { ...started, handed: Boolean(outer) };
       if ((commands === null || read.cut.has(one)) && this.spelledOut(one).some(reading => HOST_NAMED.test(reading))) return true;
     }
     return false;
@@ -198,7 +198,7 @@ class HostLaunches {
   // through a shell the text names.
   printsPush(text, shell, read = this.reader(shell), waits = false) {
     const pushes = words => { const at = words.findIndex(word => !ASSIGNS.test(word)); return runsProgram(words[at], 'git') && words.slice(at + 1).some(word => commandWord(word) === 'push'); };
-    return [...textsRun([text], shell, read, { waits })].some(({ outer, commands }) => outer.length > 0 && (commands === null || commands.some(command => !command.unreadableGh && pushes(this.segmentOf(command)))));
+    return [...textsRun([text], shell, read, { waits })].some(({ outer, commands }) => outer && (commands === null || commands.some(command => !command.unreadableGh && pushes(this.segmentOf(command)))));
   }
 }
 

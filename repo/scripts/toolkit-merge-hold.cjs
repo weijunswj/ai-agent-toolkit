@@ -262,7 +262,7 @@ const APPROVALS_SCHEMA = 'toolkit.merge-approvals.v1';
 const MAX_AGE_MS = 24 * 60 * 60 * 1000;
 const MAX_APPROVALS = 100;
 
-const { DOCUMENT_READ, GLUED_MOVE, LONGEST_LINE: MAX_COMMAND_CHARS, STORE_PUSH_MESSAGE, WordsInOrder, bashWaits, braceBudget, SHELLS, SHELL_TOOLS, ShellCall, KEEPS_MOVE, MAY_MOVE, MOVES_TARGET, namesMove, connectorTarget, argvText, assignVariable, assignmentOf, absoluteShellPath, continuedReadings, folderWord, inOrder, keepsMove, plainGitLine, readGaveUp, readingContext, scriptCommands, scriptContext, settledReadings, wordText, stdinText, fileIsGenerated, ghCommand, commandWord, mentions, runsProgram, shellCommands, shellOf, shellPath, shellReadings } = require('./toolkit-shell-call.cjs');
+const { readNote, GLUED_MOVE, LONGEST_LINE: MAX_COMMAND_CHARS, STORE_PUSH_MESSAGE, WordsInOrder, bashWaits, braceBudget, SHELLS, SHELL_TOOLS, ShellCall, KEEPS_MOVE, MAY_MOVE, MOVES_TARGET, namesMove, connectorTarget, argvText, assignVariable, assignmentOf, absoluteShellPath, continuedReadings, folderWord, inOrder, keepsMove, plainGitLine, readGaveUp, readingContext, scriptCommands, scriptContext, settledReadings, wordText, stdinText, fileIsGenerated, ghCommand, commandWord, mentions, runsProgram, shellCommands, shellOf, shellPath, shellReadings } = require('./toolkit-shell-call.cjs');
 const { readPushes } = require('./toolkit-push-reader.cjs');
 const { PlainReads } = require('./toolkit-plain-reads.cjs');
 const { REFUSALS, ToolkitFolder, namesSavedFiles } = require('./toolkit-folder-screen.cjs');
@@ -1263,7 +1263,7 @@ function shellRefusal(text, cwd, registryOptions, shell, destinations, launched)
   const read = launched(text, shell);
   const { shared } = read;
   if (shared === null && /\b(?:push|merge)\b/i.test(text)) return refuse('Toolkit\'s shell reader cannot read this command (shells nested too deeply), and it may push or merge, so it is refused. Split it into plain commands.');
-  const started = mergeLetters(text) && read.starts(); if (started) return refuse(started === 'document' ? `${LAUNCH_REFUSAL} ${DOCUMENT_READ}` : LAUNCH_REFUSAL);
+  const started = mergeLetters(text) && read.starts(); if (started) return refuse(`${LAUNCH_REFUSAL}${readNote(started)}`);
   if (shell !== 'powershell' && read.unreadScript()) return refuse(UNREAD_SCRIPT);
   const partsOf = commands => commands.filter(command => !command.unreadableGh).map(sharedSegment).filter(words => words.length > 0);
   if (GH_REPO_SYNC.test(text)) return refuse('`gh repo sync` writes to a default branch without a pull request, so it is refused. Ask the user to run it themselves.');
@@ -1275,7 +1275,7 @@ function shellRefusal(text, cwd, registryOptions, shell, destinations, launched)
   if (api && alwaysRefused(text)) return refuse('this API call merges or moves a branch in a way an approval cannot cover (GraphQL merges, the merge queue, branch merges or a ref write to the default branch), so it is refused. Use `gh pr merge <number> --match-head-commit <sha>` after the user approves, or ask the user to do it.');
   const sent = text.replace(KEEPS_PLACE, (all, own) => (own ? NEW_PLACE : '.')); const placed = sent === text ? read : launched(sent, shell); const plain = segments(sent);
   const reasons = [...new Set([...pushReasons(plain, cwd, { destinations, shell, text: sent, read: readPushes(text, { folder: cwd, shell }).readings.flat().filter(({ sub, stored }) => sub === 'push' && !stored) }), ...[placed.shared, ...(mentions(/\bpush\b/i, text) ? placed.settled() : [])].flatMap(commands => inOrder(commands || []).flatMap(own => pushReasons(partsOf(own), cwd, { destinations, shell, text: sent, written: plain })))])];
-  if (reasons.length || (mentions(/\bpush\b/i, text) && read.printsPush())) return refuse(reasons.join(' Also: ') || NESTED_PUSH);
+  if (reasons.length || (mentions(/\bpush\b/i, text) && read.printsPush())) return refuse(reasons.join(' Also: ') || `${NESTED_PUSH}${readNote({ handed: true })}`);
   // Any landing left once those judged as approvals (shellMerges) are out; only unjudgedMerge compares targets.
   if (mayHoldUnreadLanding(text, { judged: [{ pattern: GH_PR_MERGE, keep: 2 }, ...(api ? [{ pattern: PULL_MERGE_PATH }] : [])], commands: shared || [], shell, alwaysRefused, branchOf: () => defaultBranchOf(cwd) })) return refuse(UNREAD_LANDING);
   return '';
@@ -1908,7 +1908,7 @@ function decide(input, options = {}) {
   try { return decideCall(input, options); } catch (error) {
     if (!readGaveUp(error)) throw error;
     const call = ShellCall.from(input);
-    return error.code === 'SHELL_READ_STUCK' || unreadableMayLand(call, shellOf(input, options.host || null)) ? { deny: error.message } : folderRefusal(input, options.registryOptions || {}, options.host);
+    return error.code !== 'SHELL_BRACE_LIMIT' || unreadableMayLand(call, shellOf(input, options.host || null)) ? { deny: error.message } : folderRefusal(input, options.registryOptions || {}, options.host);
   }
 }
 // Whether a shell command too long or too costly to read may merge or push: the words as written or as
