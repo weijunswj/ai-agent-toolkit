@@ -2,7 +2,7 @@
 
 // The Claude desktop app's own record of a chat, read for Claude Code's hooks only (no Codex entry
 // loads this file) and, for the name of the app's message tool alone, by a takeover's check of this
-// computer's scheduled tasks (toolkit-claude-computer-tasks.cjs). Five readers, and the turn-end entry that asks
+// computer's scheduled tasks (toolkit-claude-computer-tasks.cjs). Six readers, and the turn-end entry that asks
 // for the waiter (waiterOwed):
 //
 //   - startedBySession says whether another session (a side session) or a scheduled task started this
@@ -10,6 +10,7 @@
 //   - scheduledChatLine gives the session-start line of a chat a scheduled task started, else ''.
 //   - sessionFiles lists the app's session files, <data>/claude-code-sessions/<a>/<b>/local_<id>.json,
 //     in each of the app's data folders on this platform (dataFolders).
+//   - startedChats reads, of those files, the chats one chat started, within a time.
 //   - rewindAncestors says whether the app's own record proves that this Claude Code session is the
 //     app's Rewind of an earlier session of the same chat, and which earlier sessions it came from.
 //   - movedChat says whether that record shows the chat was rewound at all, whichever session asks:
@@ -95,6 +96,32 @@ function sessionFiles(env, deps = {}) {
     }
   }
   return files;
+}
+
+// The records of the chats `self` started, by name, among `files`: { docs, unread, left }. A file last written before `since`, when
+// `self` started, cannot be one. The rest are read newest first for `ms`, one at least; `left` is how many were not reached, and
+// `unread` names these and each that is there but does not read. `memory` keeps, by `nameOf` a file, when another chat's was written,
+// so it is not read again until it changes, and 0 for one of `self`'s own, read each time: so the next read reaches the rest.
+function startedChats(self, files, { since, ms, memory, nameOf, clock = () => performance.now() }) {
+  const known = memory.read()?.others || {}, others = {}, docs = [], unread = new Set();
+  const missed = (file, error) => { if (error?.code !== 'ENOENT') unread.add(path.basename(file, '.json')); };
+  const newer = files.map(file => { try { return { file, at: fs.statSync(file).mtimeMs }; } catch (error) { missed(file, error); return null; } }).filter(entry => entry?.at >= since).sort((a, b) => b.at - a.at);
+  const by = clock() + ms;
+  let left = 0, late = false;
+  for (const { file, at } of newer) {
+    const name = nameOf(file), mine = known[name] === 0;
+    if (known[name] === at) { others[name] = at; continue; }
+    if (late && !mine) { left += 1; missed(file); continue; }
+    try {
+      const text = fs.readFileSync(file, 'utf8');
+      const doc = text.trimEnd().endsWith('}') && !text.includes(self) ? null : JSON.parse(text), its = doc?.spawnedFrom?.sessionId === self;
+      others[name] = its ? 0 : at;
+      if (its) docs.push(doc);
+    } catch (error) { missed(file, error); } finally { late ||= !mine && clock() >= by; }
+  }
+  // One that cannot be saved costs a second read of these files, never an answer.
+  if (Object.entries(others).some(([name, at]) => known[name] !== at)) memory.write({ others });
+  return { docs: docs.sort((a, b) => (a.sessionId < b.sessionId ? -1 : 1)), unread, left };
 }
 
 const plainObject = value => value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -271,4 +298,4 @@ function waiterOwed(working, tasks, doing = 'at work') {
   return [{ key: `watch:${working.map(entry => entry.session).sort().join(',')}`, section: 'watch', daily: true, text: `${working.length} ${doing}: ${titles(working)}` }];
 }
 
-module.exports = Object.freeze({ continuation, movedChat, recordMoved, recordProof, recordStartedBy, rewindAncestors, scheduledChatLine, sessionFiles, startStep, startedBySession, titles, waiterOwed, CHAT_MESSAGE_TOOL, MAX_EDGES, MAX_RECORD_BYTES, MAX_STEPS, SCHEDULED_CHAT_LINE });
+module.exports = Object.freeze({ continuation, movedChat, recordMoved, recordProof, recordStartedBy, rewindAncestors, scheduledChatLine, sessionFiles, startStep, startedBySession, startedChats, titles, waiterOwed, CHAT_MESSAGE_TOOL, MAX_EDGES, MAX_RECORD_BYTES, MAX_STEPS, SCHEDULED_CHAT_LINE });

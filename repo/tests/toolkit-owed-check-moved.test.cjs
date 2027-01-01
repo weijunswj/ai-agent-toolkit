@@ -136,7 +136,7 @@ function mergedCase(t, prs, answer = () => undefined, list = () => undefined) {
     asked.push(path);
     return answer(path, asked) || paths.get(path);
   });
-  return { run: input => fx.run(input), github: fx.github, asked, paths };
+  return { run: input => fx.run(input), deps: fx.deps, github: fx.github, asked, paths };
 }
 const repeated = asked => asked.filter((path, index) => asked.indexOf(path) !== index);
 
@@ -164,7 +164,7 @@ test('red-first (#1808 PR 2130 L6): a moved head whose check did not finish is o
   assert.equal(once.asked.filter(path => path === shared).length, 2);
   // The owner hears nothing of it; the agent reads one line, and again in any other stop.
   const told = mergedCase(t, [7], path => (path === shared ? { status: 502, json: {} } : undefined));
-  const COMPARE = /- Not checked live: whether PR #7's G2 PASS still stands \(compare by hand: gh api repos\/toolkit-test-fixture\/owed\/compare\/[0-9a-f]{40}\.\.\.[0-9a-f]{40}; assign a delta review unless only merges of main or a version bump came since\) \(GitHub answered HTTP 502\)\./;
+  const COMPARE = /- Not checked live: whether PR #7's G2 PASS still stands \(compare by hand: gh api repos\/toolkit-test-fixture\/owed\/compare\/[0-9a-f]{40}\.\.\.[0-9a-f]{40}; assign a delta review unless only merges of main or a version bump came since\)(?: \(not read since [-\dT:]+Z\))? \(GitHub answered HTTP 502\)\./;
   assert.match(told.run().output.reason, COMPARE);
   for (let turn = 2; turn <= 4; turn += 1) assert.equal(told.run().output, null, `turn end ${turn}`);
   const stop = told.run({ last_assistant_message: 'Merged.\n\n.' }).output;
@@ -174,6 +174,24 @@ test('red-first (#1808 PR 2130 L6): a moved head whose check did not finish is o
   const blank = mergedCase(t, [7, 8], (path, asked) => (path === shared && asked.filter(other => other === shared).length === 1 ? { status: 200, json: null } : undefined));
   assert.equal(movedOf(blank.run()), '');
   assert.equal(blank.asked.filter(path => path === shared).length, 2);
+});
+
+test('red-first (#1808 row 449): each moved head keeps the time its own check first failed', t => {
+  const failing = new Set([7]);
+  const fx = mergedCase(t, [7, 8], path => ([...failing].some(n => path.startsWith(pass(n))) ? { status: 502, json: {} } : undefined));
+  // A reply that breaks the format, so that every stop shows the line.
+  const since = hours => {
+    fx.deps.nowMs = NOW + hours * HOUR;
+    const text = fx.run({ last_assistant_message: 'Merged.\n\n.' }).output.reason;
+    return [7, 8].map(n => (text.includes(`whether PR #${n}'s`) ? new RegExp(`whether PR #${n}'s[^;]*;[^;]*?\\(not read since [\\d-]+T(\\d\\d)`).exec(text)?.[1] ?? 'new' : '-')).join(' ');
+  };
+  assert.equal(since(0), 'new -');
+  failing.add(8);
+  assert.equal(since(1), '12 new');
+  failing.delete(7);
+  assert.equal(since(2), '- 13');
+  failing.add(7);
+  assert.equal(since(3), 'new 13', 'it was read in between');
 });
 
 // The limit of the read's shared deadline: from the first call it stops, every later one is stopped too.
