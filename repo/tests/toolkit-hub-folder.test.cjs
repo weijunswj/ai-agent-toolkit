@@ -236,6 +236,63 @@ for (const [way, start] of Object.entries(WAYS)) {
   });
 }
 
+// Each input leaves no hub folder and no whole one. Right: it is never taken for a computer Toolkit was never set up on.
+// The first three are real updates by hand. (main: each said "sync complete".)
+const refuse = (t, name, blocked, code = 'EPERM') => {
+  const real = fs[name];
+  t.mock.method(fs, name, (file, ...rest) => { if (String(file) === blocked) throw Object.assign(new Error(`${code}: refused`), { code }); return real(file, ...rest); });
+};
+for (const [input, prepare, right] of [
+  ['one that is empty', (at) => fs.mkdirSync(path.join(at.root, OLD))],
+  ['a file that stood in the hub\'s place', (at) => at.write(OLD, 'x')],
+  ['two, both damaged', (at) => { at.put(OLD, { 'state.json': '' }); at.put(NEW, { 'manifest.json': null }); }],
+  ['the folder they are in cannot be listed', (at, t) => { at.put(OLD, { 'state.json': '' }); refuse(t, 'readdirSync', at.root); }, /EPERM/],
+]) test(`break list: no hub ever stood here: set aside is ${input}`, (t) => {
+  const at = control(t);
+  prepare(at, t);
+  if (right) { assert.throws(() => new (hubFolder().HubFolder)(at.hub).wasHere(), right); return; }
+  const before = at.names();
+  assert.equal(said(bridge(at, ['--repo-update-now', '--write'], repoRoot)), `FAIL: ${NONE_LEFT}`);
+  assert.deepEqual(at.names().filter((name) => !['home', 'update.lock'].includes(name)), before);
+});
+
+// Right: a checkout that is there is found, and one that may not be looked at stops the run. (main: never looked for.)
+for (const [input, prepare, right] of [
+  ['its .git is a file, as in a worktree', (at, folder) => at.write(`${folder}/.git`, 'gitdir: x')],
+  ['the folder is a link to the checkout', (at, folder) => { fs.renameSync(path.join(at.root, folder), path.join(at.root, 'elsewhere')); fs.symlinkSync(path.join(at.root, 'elsewhere'), path.join(at.root, folder), 'junction'); }],
+  ['its .git may not be looked at', (at, folder, t) => { refuse(t, 'statSync', path.join(at.root, folder, '.git')); t.mock.method(fs, 'existsSync', () => false); }, /EPERM/],
+  ['its script may not be looked at', (at, folder, t) => { refuse(t, 'statSync', path.join(at.root, folder, 'repo', 'scripts', 'toolkit-local-bridge.cjs'), 'EACCES'); t.mock.method(fs, 'existsSync', () => false); }, /EACCES/],
+]) test(`break list: no Toolkit folder is in its usual place: ${input}`, (t) => {
+  const at = control(t);
+  const folder = path.join('source', 'ai-agent-toolkit');
+  for (const part of [...(input.includes('worktree') ? [] : ['.git/HEAD']), 'skills/a/SKILL.md', 'repo/scripts/toolkit-local-bridge.cjs']) at.write(`${folder}/${part}`, '');
+  prepare(at, folder, t);
+  const hub = new (hubFolder().HubFolder)(at.hub);
+  if (right) assert.throws(() => hub.managedCheckout(), right);
+  else assert.equal(hub.managedCheckout(), path.join(at.root, folder));
+});
+
+// Setup names the Toolkit folder, so its run needs none in the usual place. Right: it still takes the settings back from
+// a whole hub folder, keeps a damaged one and waits for another run. (main: lost the settings of the first two.)
+const RETENTION = 21;
+const setBefore = (at, name) => at.put(name, { 'state.json': JSON.stringify({ schema_version: 1, update_report_retention_days: RETENTION }) });
+for (const [input, prepare, right] of [
+  ['a whole one is set aside', (at) => setBefore(at, OLD), RETENTION],
+  ['a damaged one stands and a whole one is set aside', (at) => { at.put('current', { 'state.json': '' }); setBefore(at, OLD); }, RETENTION],
+  ['only a damaged one is set aside', (at) => at.put(OLD, { 'state.json': '' }), 7],
+  ['another run is at work', (at) => { setBefore(at, OLD); at.write('update.lock', JSON.stringify({ created_at: new Date().toISOString(), pid: process.pid, token: 'other' })); }, null],
+]) test(`break list: setup names the Toolkit folder itself: ${input}`, (t) => {
+  const at = control(t);
+  prepare(at);
+  const run = bridge(at, ['--repo-path', repoRoot, '--enable-auto-sync', '--write'], repoRoot);
+  if (right === null) { assert.match(said(run), /FAIL: Toolkit bridge lock at .* is held by live process/); assert.equal(fs.existsSync(at.hub), false); return; }
+  assert.equal(run.status, 0, said(run));
+  const recorded = JSON.parse(fs.readFileSync(path.join(at.hub, 'state.json'), 'utf8'));
+  assert.equal(recorded.update_report_retention_days, right, said(run));
+  assert.equal(path.resolve(recorded.repo_path), repoRoot);
+  if (right !== RETENTION) assert.equal(fs.readFileSync(path.join(at.root, OLD, 'state.json'), 'utf8'), '');
+});
+
 // The long list of tests no longer runs after an update by hand. Right: what the short check is there for still stops it.
 const LIGHT = 'repo/tests/toolkit-local-bridge-hook-light.test.cjs';
 const VALIDATE = 'repo/scripts/validate-toolkit.cjs';
