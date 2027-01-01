@@ -175,6 +175,22 @@ test('"passed" is not said of a commit while the check\'s own workflow has a run
   assert.deepEqual([unplaced.state, unplaced.passed], ['green', ['validate']]);
 });
 
+test('where the runs a push started cannot be read, or only in part, no reader takes the check for one that does not run there', () => {
+  const runs = on('push')['its run waits, with no job yet'];
+  const given = answer => {
+    const fx = fixture({ main: facts.rollup(runs), workflows: facts.workflowTree() }), request = fx.github.request.bind(fx.github);
+    fx.github.mainCommittedAt = iso(COMMITTED);
+    fx.github.request = (method, endpoint, ...rest) => (/actions\/runs\?head_sha=.*event=push/.test(endpoint) ? answer(request(method, endpoint, ...rest)) : request(method, endpoint, ...rest));
+    return fx;
+  };
+  const refused = given(() => ({ status: 502, json: { message: 'Bad gateway' } }));
+  assert.match(refused.turnEnd().ready[0].detail, /could not be read, so the train finder decides$/);
+  assert.throws(() => refused.reader().boardingFacts([8], { required: ['validate'] }), { code: 'GH_FAILED' });
+  const cut = given(whole => ({ ...whole, json: { ...whole.json, total_count: 500 } }));
+  assert.equal(cut.reader().boardingFacts([8], { required: ['validate'] }).main.complete, false);
+  assert.equal(cut.turnEnd().inflight, 'main\'s required checks');
+});
+
 test('a pull request whose check passed stays green while a changed description starts its workflow again', () => {
   for (const extra of [{ id: 5, jobs: false, status: 'queued', conclusion: null }, { id: 5, name: 'gate', status: 'in_progress', conclusion: null }]) assert.equal(openPr([{ id: 1 }, extra]), 'GREEN');
 });
