@@ -464,7 +464,7 @@ const PLACES = {
     ['pppp pppp pppp', 'rrrr rrrr rrrr', "echo 'X' | xargs -I{} watch {}"],
     ['rrrr rrrr rrrr', 'rrrr rrrr rrrr', "echo 'X' | sh -c 'eval \"$1\" > log; sh' x '# a'"],
   ],
-  'gaps the Bridge doc names': [
+  'gaps kept in the private record': [
     ['rrrp rrrp rrrr', 'rrrp rrrp rrrr', "Write-Output --% <# a\nX\n#>"],
     ['pppp pppp pppp', 'pppp pppp pppp', "fish -C 'X'"],
     ['pppp prrr rrrr', 'pppp prrr rrrr', "iex @('X')[0]"],
@@ -685,15 +685,14 @@ test('a folder move in the words behind a script takes no push to the default br
 });
 
 // The forms refused now, with what the other readings must refuse in them.
-const HARMLESS = ["echo 'ls' | ash; echo 'X' > a.md"]; // runs no act, and is held only as a named limit, so the push check has nothing to refuse in it
-const REFUSED = Object.entries(PLACES).filter(([place]) => !place.startsWith('gaps')).flatMap(([, rows]) => rows.filter(([, now, form]) => now.startsWith('rrr') && !HARMLESS.includes(form)).map(([, , form]) => form));
+const REFUSED = Object.entries(PLACES).filter(([place]) => !place.startsWith('gaps')).flatMap(([, rows]) => rows.filter(([, now, form]) => now.startsWith('rrr')).map(([, , form]) => form));
 const checked = (repo, command) => READERS.map(([host, tool_name]) => (guard.attributionDecision({ cwd: repo, tool_name, tool_input: { command } }, { host, check: () => ({}) }).hookSpecificOutput?.permissionDecision === 'deny' ? 'r' : 'p')).join('');
-test('the push check refuses a push in each of those forms, and in each form the Bridge doc names as a gap', t => {
+test('the push check refuses a push in each of those forms, and in each form that is known as a gap', t => {
   const { repo } = context(t);
   assert.deepEqual(REFUSED.filter(form => checked(repo, form.replaceAll('X', PUSH)) !== 'rrrr'), []);
   // What stands behind PowerShell's --% or an escaped quote is text to a shell that is not PowerShell, or to PowerShell alone.
   const odd = ['Write-Output --% <#', "Write-Output \\' <<A", 'Write-Output \\"<<A'];
-  assert.deepEqual(PLACES['gaps the Bridge doc names'].filter(([, , form]) => checked(repo, form.replaceAll('X', PUSH)) !== 'rrrr' && !odd.some(start => form.startsWith(start))), []);
+  assert.deepEqual(PLACES['gaps kept in the private record'].filter(([, , form]) => checked(repo, form.replaceAll('X', PUSH)) !== 'rrrr' && !odd.some(start => form.startsWith(start))), []);
   for (const command of ['watch git status', "watch 'git status; ls -l'", 'watch -n 5 gh pr checks 5', 'git commit -m "watch the push to main"']) assert.equal(checked(repo, command), 'pppp', command);
 });
 for (const [name, act] of [['a merge', 'gh pr merge 5 --merge'], ['an API merge', 'gh api -X PUT repos/o/r/pulls/5/merge']]) test(`${name} in those forms is refused`, t => {
