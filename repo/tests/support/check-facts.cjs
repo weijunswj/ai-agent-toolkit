@@ -11,13 +11,14 @@
 // rules = null (the repository of an organisation's required workflow, whose file `workflow` then is: read live
 // on 17 December 2026, its run gives the plain path, and only the workflow's address names the other repository),
 // minute = id (when it completed), joined = true (false: its workflow run is not listed), suite = id (its
-// check suite; a re-run of a job keeps its workflow run's suite, and the run list shows that run once) }.
+// check suite; a re-run of a job keeps its workflow run's suite, and the run list shows that run once), jobs = true
+// (false: a workflow run with no check run yet), runStatus = status (its workflow run's, where that goes on after it) }.
 
 const ACTIONS = 15368;
 const START = Date.UTC(2026, 11, 6, 8, 0);
 
 function spec(run) {
-  return { name: 'validate', id: 1, status: 'completed', conclusion: 'success', workflow: '.github/workflows/validate.yml', event: 'pull_request', app: ACTIONS, rules: null, joined: true, ...run, minute: run.minute ?? run.id ?? 1 };
+  return { name: 'validate', id: 1, status: 'completed', conclusion: 'success', workflow: '.github/workflows/validate.yml', event: 'pull_request', app: ACTIONS, rules: null, joined: true, jobs: true, runStatus: run.status ?? 'completed', ...run, minute: run.minute ?? run.id ?? 1 };
 }
 
 const suiteOf = run => 128577000000 + (run.suite ?? run.id);
@@ -31,9 +32,9 @@ const workflowPage = run => `/${REPOSITORY}/actions/workflows/${run.rules ? `req
 function rest(runs) {
   const all = runs.map(spec);
   return {
-    check_runs: all.map(run => ({ id: 145767000000 + run.id, name: run.name, status: run.status, conclusion: run.conclusion, completed_at: completedAt(run), app: { id: run.app }, check_suite: { id: suiteOf(run) } })),
+    check_runs: all.filter(run => run.jobs).map(run => ({ id: 145767000000 + run.id, name: run.name, status: run.status, conclusion: run.conclusion, completed_at: completedAt(run), app: { id: run.app }, check_suite: { id: suiteOf(run) } })),
     workflow_runs: [...new Map(all.filter(run => run.app === ACTIONS && run.joined).map(run => [suiteOf(run), run])).values()]
-      .map(run => ({ id: 47550000000 + (run.suite ?? run.id), check_suite_id: suiteOf(run), event: run.event, path: run.workflow, status: run.status, conclusion: run.conclusion,
+      .map(run => ({ id: 47550000000 + (run.suite ?? run.id), check_suite_id: suiteOf(run), event: run.event, path: run.workflow, status: run.runStatus, conclusion: run.runStatus === 'completed' ? run.conclusion : null,
         workflow_url: `https://api.github.com/repos/${REPOSITORY}/actions/${run.rules ? 'required_workflows' : 'workflows'}/372043429` })),
   };
 }
@@ -63,27 +64,27 @@ function liveAll(entries) {
 // GraphQL statusCheckRollup nodes.
 function rollup(runs, statuses = [], { required = false } = {}) {
   return [
-    ...runs.map(spec).map(run => ({ __typename: 'CheckRun', databaseId: 145767000000 + run.id, name: run.name, status: run.status.toUpperCase(), conclusion: run.conclusion ? run.conclusion.toUpperCase() : null,
+    ...runs.map(spec).map(run => ({ __typename: run.jobs ? 'CheckRun' : 'WorkflowRun', runStatus: run.runStatus.toUpperCase(), databaseId: 145767000000 + run.id, name: run.name, status: run.status.toUpperCase(), conclusion: run.conclusion ? run.conclusion.toUpperCase() : null,
       completedAt: completedAt(run), isRequired: required,
       checkSuite: { app: { databaseId: run.app }, workflowRun: run.app === ACTIONS && run.joined ? { event: run.event, file: { path: run.workflow }, workflow: { resourcePath: workflowPage(run) } } : null } })),
     ...statuses.map(entry => ({ __typename: 'StatusContext', context: entry.context, state: entry.state.toUpperCase(), isRequired: required })),
   ];
 }
 
-// GitHub leaves the runs of these events out of a commit's statusCheckRollup, and lists them everywhere else: in the
+// A workflow run with no check run yet is in no list of check runs. GitHub leaves the runs of these events out of a commit's statusCheckRollup, and lists them everywhere else: in the
 // commit's check suites and over REST. Every fake below answers both ways from one list of rollup nodes, so a reader
 // that takes the rollup for the whole list fails here as it would live.
 const UNROLLED = new Set(['workflow_dispatch', 'schedule', 'issues', 'issue_comment', 'workflow_run']);
-const rolled = nodes => nodes.filter(node => !UNROLLED.has(node.checkSuite?.workflowRun?.event));
+const rolled = nodes => nodes.filter(node => node.__typename !== 'WorkflowRun' && !UNROLLED.has(node.checkSuite?.workflowRun?.event));
 
 // `nodes` at one commit as GraphQL's `status` and `checkSuites` give them, a suite a run, the page of `size` suites
 // after `after`.
 function suites(nodes, { repository = REPOSITORY, size = 100, after = 0 } = {}) {
   const statuses = nodes.filter(node => node.__typename === 'StatusContext').map(({ context, state }) => ({ context, state }));
-  const all = nodes.filter(node => node.__typename !== 'StatusContext').map(({ checkSuite, databaseId, name, status, conclusion }) => {
+  const all = nodes.filter(node => node.__typename !== 'StatusContext').map(({ __typename, runStatus, checkSuite, databaseId, name, status, conclusion }) => {
     const run = checkSuite?.workflowRun || null;
-    return { app: checkSuite?.app || null, workflowRun: run && { ...run, file: run.file ? { repositoryName: repository, ...run.file } : null },
-      checkRuns: { pageInfo: { hasNextPage: false }, nodes: [{ databaseId, name, status, conclusion }] } };
+    return { ...(runStatus ? { status: runStatus } : {}), app: checkSuite?.app || null, workflowRun: run && { ...run, file: run.file ? { repositoryName: repository, ...run.file } : null },
+      checkRuns: { pageInfo: { hasNextPage: false }, nodes: __typename === 'WorkflowRun' ? [] : [{ databaseId, name, status, conclusion }] } };
   });
   return { status: statuses.length ? { contexts: statuses } : null, checkSuites: { pageInfo: { hasNextPage: all.length > after + size, endCursor: String(after + size) }, nodes: all.slice(after, after + size) } };
 }
@@ -105,13 +106,13 @@ function namedAnswer(endpoint, nodesAt) {
   const lower = value => (value ? value.toLowerCase() : null);
   const runs = sha => (nodesAt(sha) || []).filter(node => node.__typename !== 'StatusContext');
   if (runsAt && url.searchParams.has('check_name')) {
-    const found = runs(runsAt[1]).filter(node => node.name === url.searchParams.get('check_name'));
+    const found = runs(runsAt[1]).filter(node => node.__typename !== 'WorkflowRun' && node.name === url.searchParams.get('check_name'));
     return { total_count: found.length, check_runs: found.map(node => ({ id: node.databaseId, name: node.name, status: lower(node.status), conclusion: lower(node.conclusion), app: node.checkSuite?.app ? { id: node.checkSuite.app.databaseId } : null, check_suite: { id: node.databaseId } })) };
   }
   if (/\/actions\/runs$/.test(url.pathname) && url.searchParams.has('head_sha')) {
-    const suite = Number(url.searchParams.get('check_suite_id'));
-    const found = runs(url.searchParams.get('head_sha')).filter(node => node.checkSuite?.workflowRun && (!suite || node.databaseId === suite));
-    return { total_count: found.length, workflow_runs: found.map(node => ({ id: node.databaseId, check_suite_id: node.databaseId, event: node.checkSuite.workflowRun.event, path: node.checkSuite.workflowRun.file?.path, workflow_url: 'https://api.github.com/repos/example/repo/actions/workflows/1' })) };
+    const suite = Number(url.searchParams.get('check_suite_id')), event = url.searchParams.get('event');
+    const found = runs(url.searchParams.get('head_sha')).filter(node => node.checkSuite?.workflowRun && (!suite || node.databaseId === suite) && (!event || node.checkSuite.workflowRun.event === event));
+    return { total_count: found.length, workflow_runs: found.map(node => ({ id: node.databaseId, check_suite_id: node.databaseId, status: lower(node.runStatus), event: node.checkSuite.workflowRun.event, path: node.checkSuite.workflowRun.file?.path, workflow_url: `https://api.github.com/repos/example/repo/actions/${/\/required\//.test(node.checkSuite.workflowRun.workflow?.resourcePath) ? 'required_workflows' : 'workflows'}/1` })) };
   }
   return null;
 }

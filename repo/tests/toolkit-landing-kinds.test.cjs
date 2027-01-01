@@ -78,7 +78,7 @@ test('a train whose member was built on a marked pull request is no train to tak
 
 test('both kinds ready at once: find writes a manifest for each and says why they are apart', t => {
   const w = world(t);
-  const { result, out, manifest } = find(w, { ready: [2, 3, 4, 5] });
+  const { result, out, manifest } = find(w, { ready: [2, 3, 4, 5], moved: true });
   assert.deepEqual(manifest.members.map(entry => entry.pr), [2, 4]);
   const asks = read(out.replace(/\.json$/, '.asks.json'));
   assert.deepEqual(asks.members.map(entry => entry.pr), [3, 5]);
@@ -90,7 +90,7 @@ test('both kinds ready at once: find writes a manifest for each and says why the
   assert.match(alone.next[1], /^\(asks nobody\) merge #2 alone at /);
   assert.match(alone.next[2], /^\(asks the owner\) merge #3 alone at /);
   // One kind only: the same answer as without a list, and no second file.
-  const one = find(w, { ready: [2, 4] });
+  const one = find(w, { ready: [2, 4], moved: true });
   assert.deepEqual([one.result.plans, one.manifest.members.length, fs.existsSync(one.out.replace(/\.json$/, '.asks.json'))], [undefined, 2, false]);
   // Both kinds built by hand on one train is refused, naming the next step.
   const mixed = w.build('toolkit-train/mixed', w.manifest([2, 3]));

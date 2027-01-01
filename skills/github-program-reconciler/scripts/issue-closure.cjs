@@ -132,7 +132,8 @@ function mergeTrainMembers(body) {
 // GitHub makes a push's check runs a little after the commit lands, so right after a merge a required
 // check can have no run at main's head yet. For this long after main's head was committed such a check
 // counts as running (the merge train's find and land, and the sweep's boarding check); after it, a
-// required check with no run there (one that runs on pull requests only) is not running. A head with
+// required check with no run there (one that runs on pull requests only) is not running, unless its own
+// workflow has a run there that is not finished (required-checks.cjs checkResults). A head with
 // no readable commit time is past the window.
 const MAIN_CHECKS_GRACE_MS = 10 * 60 * 1000;
 // Whether a required check with no run at main's head may still start: main's head was committed

@@ -119,7 +119,7 @@
 // green. "main_head" is the default branch's head, which "merge_bases" compares a train with.)
 // ("main_checks", "main_workflow_runs" and "main_statuses" are those at the default branch's head and
 // "main_committed_at" when that head was committed: a required check with no GitHub Actions run listed
-// counts as running for ten minutes after it, and with no time given the head is old, so none listed
+// counts as running for ten minutes after it and while a run of its own workflow is open, and with no time given the head is old, so none listed
 // means none running).
 
 const fs = require('node:fs');
@@ -453,7 +453,8 @@ function missingChecks(contexts, required, producers) {
 }
 
 // Whether main's CI is still running: a required check (every check when none is required) with a
-// deciding run or status not finished at the default branch's head, or with no GitHub Actions run there
+// deciding run or status not finished at the default branch's head, whose own workflow has a run there
+// that is not finished (required-checks.cjs checkResults), or with no GitHub Actions run there
 // yet while main's head is new (mainCheckMayStart, issue-closure.cjs). With none required and no run at
 // all yet, a new head counts as running too. `producers` is each required check's own workflow file
 // (missingChecks): only a run from it is the check's run, so a look-alike pass from another workflow
