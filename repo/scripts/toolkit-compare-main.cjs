@@ -226,7 +226,7 @@ const questionAt = (root, file) => { const at = path.join(root, file); const isT
 function askedOf(root) {
   const tables = tablesOf(root, ''); if (!tables.length) throw new Error(`${TABLES} holds no table to compare`); tables.forEach(table => checkOwn(table, root));
   const here = tables.map(table => {
-    const { found, blind } = askingFiles(table, root); if (blind) throw new Error(`what ${blind.file} loads or starts cannot be read from its text: ${blind.site}. ${wayOut(table.rel)}, and ${blind.file} beside it`);
+    const { found, blind } = askingFiles(table, root); if (blind) throw new Error(`what ${blind.file} loads or starts cannot be read from its text: ${blind.site}. ${wayOut(table.rel)}, and ${blind.file === table.rel ? 'that table itself' : blind.file} beside them`);
     return { ...table, asks: [...new Set([...table.asks, ...found])] };
   });
   return { here, checks: here.flatMap(({ readers }) => readers.flatMap(({ file, was }) => (was ? [file, was] : [file]))), questions: [TABLES, ...OWN, ...here.flatMap(({ asks }) => asks)], cases: here.flatMap(({ cases }) => Object.keys(cases)) };
@@ -240,8 +240,9 @@ function reachOf(reader, entries, stops) {
   return { nodes, scope, lost };
 }
 // The files of repo/tests that a table asks its checks with: what it and the files it names in `asks` load or start, found by reading and
-// never by loading, and the first one that cannot be followed. A script, a skill or a hook stays main's own, and so does a file with cases, or main would be asked by this checkout's
-// checks. A path outside repo/tests with no file here brings nothing: main may have it, as a check's former file.
+// never by loading, and the first one that cannot be followed. A script, a skill or a hook stays main's own, and so does a file with cases, or
+// main would be asked by this checkout's checks. A path outside repo/tests with no file here brings nothing: main may have it, as a check's
+// former file.
 function askingFiles({ rel, asks }, root) {
   const named = asks.flatMap(one => filesOf(root, path.posix.normalize(one))); const isOurs = file => file.startsWith(TESTS) && !/\.test\.[cm]?js$/.test(file);
   const { nodes, lost } = reachOf(new TreeReader(root), [rel, ...named.filter(file => SCRIPT_EXTENSIONS.includes(path.extname(file)))], { has: file => !isOurs(file) });
