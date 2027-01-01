@@ -6937,6 +6937,7 @@ class ProgrammeGraphReader {
     const response = this.transport.request('GET', `repos/${this.repository}/issues/comments/${id}`);
     if (response.status === 404) return null;
     if (response.status !== 200) throw ghFailure(response, 'Reading an archive comment');
+    if (!response.json?.id) throw notWhole('an archive comment', 'the comment');
     return response.json;
   }
   nativeChildState(number) {

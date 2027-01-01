@@ -259,8 +259,9 @@ class TakeoverStepsCommand {
     const before = takeoverOf(parentDoc);
     // Never kept, or over with no step named: there is nothing to mark, and no answer here may read as a mark made.
     if (!before.open.length && (before.kept !== 'kept' || !asked.ids.length)) return this.report(parentDoc, { mode: 'mark', outcome: 'NOOP', numbers: null, unmarked: asked.ids });
-    const proves = id => asked.state === 'done' && asked.ids.includes(id) && before.marks[id]?.state !== 'done';
-    const proofs = { ...(proves('memory') ? { memory: this.memoryProof(parentDoc) } : {}), ...(proves('findings') ? { findings: this.findingsProof(parentDoc) } : {}) };
+    const marking = id => asked.state === 'done' && asked.ids.includes(id), proves = id => marking(id) && before.marks[id]?.state !== 'done';
+    // A new reason for findings already done keeps beside it what is left for later; what came due since opens nothing again.
+    const proofs = { ...(proves('memory') ? { memory: this.memoryProof(parentDoc) } : {}), ...(marking('findings') ? { findings: proves('findings') ? this.findingsProof(parentDoc) : this.findings(parentDoc).rest } : {}) };
     // After the last mark a reason may still be put right; what the steps settled is not read again.
     const numbers = before.open.length ? this.numbers(parentDoc) : null;
     const result = this.context.store.mutate('parent', parentDoc.parent_issue, { writer, change: doc => this.mark(doc, asked, numbers, proofs) });

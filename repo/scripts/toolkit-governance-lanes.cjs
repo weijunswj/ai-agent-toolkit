@@ -32,7 +32,7 @@ class LiveLanes {
   // point 7).
   set(state, { liveLanes, said }) {
     const words = String(liveLanes);
-    let begun = false;
+    let begun = false, unused = '';
     const failed = why => ({ ok: false, unsure: begun, line: begun ? `Live lanes: Toolkit cannot tell whether they changed, because ${why.replace(/\.$/, '')}. Say toolkit governance to see how they stand now.` : `Live lanes: not changed, because ${why.replace(/\.$/, '')}. Nothing was written.` });
     try {
       const file = this.#file(state);
@@ -40,11 +40,12 @@ class LiveLanes {
         const made = this.#settingsMaker ? this.#settingsMaker(state.root) : null;
         begun = fs.existsSync(file);
         if (!made || !fs.existsSync(file)) return failed(made?.text || 'this computer has no controller settings file yet, and it could not be made from here');
+        if (made.unused) unused = ` Beside that, ${made.unused}.`;
       }
       const result = new settings.ControllerSettings({ file, environment: this.#environment }).set({ live_lanes: liveLanes }, { ownerSaid: said });
       begun = true;
       if (this.read(state) !== liveLanes) return failed('it did not read back');
-      return { ok: true, changed: result.changed.length > 0, line: result.changed.length ? `Live lanes: ${words} from now on. The controller's next gate start follows it, and nothing running is stopped.` : `Live lanes is already ${words}. Nothing changed.` };
+      return { ok: true, changed: result.changed.length > 0, line: result.changed.length ? `Live lanes: ${words} from now on. The controller's next gate start follows it, and nothing running is stopped.${unused}` : `Live lanes is already ${words}. Nothing changed.${unused}` };
     } catch (error) {
       if (!error.code) throw error;
       return failed(error.code.startsWith('SETTINGS_') ? error.message : `the settings file could not be written (${error.code})`);

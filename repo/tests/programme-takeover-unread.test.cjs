@@ -284,3 +284,80 @@ test('a moved settings copy whose removal no read confirmed is not said to be th
     assert.match(fx.go(LANES, true).result.settings.text, /\(this computer, moved from the evidence store; nothing shows that its copy at state\/acme\/app\/controller-settings\.json is gone: if it is still there, remove it with toolkit-store\.cjs\)$/);
   }
 });
+
+// ---- the break list -----------------------------------------------------------------------------
+// For each place that lets a takeover through or says what is so: inputs that meet its condition as coded, or come close, and
+// must still be stopped, asked or shown. [the place, the input, the right answer, run]; `run` uses nothing the change added but
+// the flag, so the same rows run on the code before it.
+const said = run => (run.error ? `${run.error.code}: ${run.error.message}` : 'claimed');
+const answered = (fx, match, bad) => { fx.github.intercept(call => (call.method === 'GET' && match(call) ? bad(call) : undefined)); return fx; };
+const isRecord = fx => call => call.path === `repos/${REPO}/issues/comments/${fx.recordOf}`;
+const isCommits = call => call.path.startsWith(`repos/${STORE_REPO}/commits?`);
+const claim = (fx, words = []) => said(fx.takeover(words, { session: NEW }));
+const json = value => () => ({ status: 200, json: value });
+const rights = value => { const fx = reading(`repos/${REPO}`, 2, json({ full_name: REPO, default_branch: 'main', private: false, permissions: value })); return said(fx.takeover()); };
+const store = change => { const fx = fixture(); fx.github.repos.set(STORE_REPO, { ...fx.github.repos.get(STORE_REPO), ...change }); return said(fx.takeover()); };
+const copied = text => { const run = withCopy(text).go(LANES, true); return run.error ? said(run) : run.result.settings.text; };
+const ghost = { user: null, body: 'gone' };
+const BREAKS = [
+  ['the account counts as named', 'its record by a deleted account, and the newest commit by a bot', /^ACCOUNT_(UNREAD|MISMATCH): /, () => { const fx = second({ commits: 'name none' }); return claim(answered(fx, isRecord(fx), json({ id: 7, ...ghost }))); }],
+  ['the account counts as named', 'the commits come back as no list, its record is gone', /^(ACCOUNT_UNREAD|STOP_UNREADABLE): /, () => { const fx = second({ record: GONE }); return claim(answered(fx, isCommits, json({ message: 'x' }))); }],
+  ['the account counts as named', 'the commits come back empty, its record is refused', /^(ACCOUNT_UNREAD|STOP_UNREADABLE): /, () => { const fx = second({ record: BAD.refused }); return claim(answered(fx, isCommits, json([]))); }],
+  ['the account counts as named', 'its record cut off once the dry run had read it', /^ACCOUNT_UNREAD: /, () => { const fx = second({ commits: 'name none', login: null }); assert.deepEqual(holdsOf(fx.dry([], { session: NEW })), []); return claim(answered(fx, isRecord(fx), json(null))); }],
+  ['the owner\'s words about the account', 'the state commits were not read at all', /^claimed$/, () => claim(second({ record: GONE, commits: 'refused' }), MAY)],
+  ['the owner\'s words about the account', 'the signed-in account was not read', /^ACCOUNT_MISMATCH: The signed-in GitHub account could not be read/, () => claim(answered(second({ record: GONE, commits: 'name none' }), call => call.path === 'user', BAD['cut off']), MAY)],
+  ['the owner\'s words about the account', 'only spaces', /^USAGE: /, () => claim(second({ record: GONE, commits: 'refused' }), [...STOPPED, '--owner-account', '   '])],
+  ['the owner\'s words about the account', 'the rights were not read either', /^RIGHTS_UNREAD: /, () => { const fx = second({ record: GONE, commits: 'name none' }); let seen = 0; return claim(answered(fx, call => call.path === `repos/${REPO}` && (seen += 1) === 2, BAD.empty), MAY); }],
+  ['the rights count as read', 'an empty list of rights', /^RIGHTS_UNREAD: .*was not read/, () => rights({})],
+  ['the rights count as read', 'push neither yes nor no', /^RIGHTS_UNREAD: .*was not read/, () => rights({ push: null })],
+  ['the rights count as read', 'read alone', /^RIGHTS_UNREAD: .*was not read/, () => rights({ pull: true })],
+  ['the rights count as read', 'push refused, triage given', /^ACCOUNT_MISMATCH: .*cannot write to/, () => rights({ push: false, triage: true, pull: true })],
+  ['the repository counts as read', 'a name that is no text', /^GH_FAILED: .*incomplete/, () => said(reading(`repos/${REPO}`, 1, json({ full_name: 7 })).takeover())],
+  ['the repository counts as read', 'a text in place of the answer', /^GH_FAILED: .*incomplete/, () => said(reading(`repos/${REPO}`, 1, json('acme/app')).takeover())],
+  ['the repository counts as read', 'another repository\'s whole answer', /^(?!GH_FAILED)[A-Z_]+: /, () => said(reading(`repos/${REPO}`, 1, json({ full_name: 'acme/other', default_branch: 'main' })).takeover())],
+  ['the repository counts as read', 'an error\'s words with status 200', /^GH_FAILED: .*incomplete/, () => said(reading(`repos/${REPO}`, 1, json({ message: 'x' })).takeover())],
+  ['the store counts as read', 'private left out', /^STORE_UNREACHABLE: .*reading it failed/, () => store({ private: undefined })],
+  ['the store counts as read', 'the rights left out', /^STORE_UNREACHABLE: .*reading it failed/, () => store({ permissions: undefined })],
+  ['the store counts as read', 'too many calls for now', /^STORE_UNREACHABLE: .*reading it failed/, () => said(reading(`repos/${STORE_REPO}`, 1, () => ({ status: 429, json: { message: 'x' } })).takeover())],
+  ['the store counts as read', 'public, and its rights left out', /^STORE_UNREACHABLE: /, () => store({ private: false, permissions: undefined })],
+  ['the copy is none or used', 'only blank lines', /that was not used: it is not JSON; it was left as it is$/, () => copied('\n\n')],
+  ['the copy is none or used', 'a list', /that was not used: .*; it was left as it is$/, () => copied('[]\n')],
+  ['the copy is none or used', 'null', /that was not used: .*; it was left as it is$/, () => copied('null\n')],
+  ['the copy is none or used', 'a lane number that is a word', /that was not used: .*; it was left as it is$/, () => copied(copyOf(value => ({ ...value, live_lanes: 'four' })))],
+  ['the copy is gone', 'its removal refused', /; nothing shows that its copy at \S+ is gone: if it is still there, remove it/, () => { const fx = withCopy(copyOf()); fx.github.intercept(call => (call.method === 'DELETE' ? { status: 409, json: {} } : undefined)); return fx.go(LANES, true).result.settings.text; }],
+  ['the copy is gone', 'its removal gave no answer and it is still there', /; nothing shows that its copy at \S+ is gone/, () => { const fx = withCopy(copyOf()); fx.github.intercept(call => (call.method === 'DELETE' ? { status: 0, json: null } : undefined)); return fx.go(LANES, true).result.settings.text; }],
+];
+const freeLanes = (bad, from = 2) => { const fx = fixture(); let seen = 0; answered(fx, call => call.path === 'user' && (seen += 1) >= from, bad); return fx.takeover().result.done_line; };
+const MAYBE = /; the signed-in account was not read, so one of them may have an open pull request already: /;
+const moved = bad => { const fx = withCopy(copyOf()); let gone = false; fx.github.intercept(call => { if (call.method === 'DELETE') gone = true; return gone && call.method === 'GET' && call.path.includes(`/contents/${COPY}?`) ? bad() : undefined; }); return fx.go(LANES, true).result.settings.text; };
+BREAKS.push(
+  ['the copy is gone', 'the read after it came back empty', /; nothing shows that its copy at \S+ is gone/, () => moved(BAD.empty)],
+  ['the copy is gone', 'the read after it still gives the copy', /; nothing shows that its copy at \S+ is gone/, () => moved(json({ sha: 'e'.repeat(40), size: 3, encoding: 'base64', content: Buffer.from('{}\n').toString('base64') }))],
+  ['a free lane\'s task has no pull request', 'the account answered as an app', MAYBE, () => freeLanes(json({ login: 'toolkit-app[bot]' }))],
+  ['a free lane\'s task has no pull request', 'the account answered with no name', MAYBE, () => freeLanes(json({ id: 7 }))],
+  ['a free lane\'s task has no pull request', 'the account refused', /not read/, () => freeLanes(BAD.refused)],
+  ['a free lane\'s task has no pull request', 'the account answered with a name that is no text', MAYBE, () => freeLanes(json({ login: 7 }))],
+);
+for (const [place, input, right, run] of BREAKS) test(`break list: ${place}: ${input}`, () => { assert.match(run(), right); });
+
+// ---- the siblings --------------------------------------------------------------------------------
+// The same mistake where the same kind of thing is read elsewhere: an answer that is not whole, and a copy that was not used.
+// The evidence store's own check is in toolkit-store.test.cjs.
+test('an archive comment whose answer was cut off or empty is a failed read, never a comment that is gone', () => {
+  const read = answer => { try { return new state.ProgrammeGraphReader({ transport: { request: () => answer }, repository: REPO }).archiveComment(7); } catch (error) { return error.message; } };
+  for (const bad of [BAD['cut off'], BAD.empty, json('x')]) assert.match(read(bad()), /^Reading an archive comment failed: GitHub's answer came back incomplete\. .*run the same command again\.$/);
+  assert.equal(read(GONE()), null);
+  assert.deepEqual(read({ status: 200, json: { id: 7 } }), { id: 7 });
+});
+
+test('the owner\'s change in the governance table names a stored copy that was not used, and says nothing of one where there is none', () => {
+  const { LiveLanes } = require('../scripts/toolkit-governance-lanes.cjs');
+  const { ownerSettings } = require('../../skills/github-program-reconciler/scripts/programme-takeover.cjs');
+  const line = text => {
+    const fx = withCopy(text), home = { repositoryId: 'repo-id-acme-app', registryOptions: { testOnly: true, stateDirectory: temporary() }, app: 'claude-code' };
+    return new LiveLanes({ registryOptions: home.registryOptions, environment: {}, settingsMaker: () => ownerSettings({ transport: fx.github, binding: fx.binding, settingsHome: home }) })
+      .set({ repository_id: home.repositoryId, repository: REPO, root: '.' }, { liveLanes: 4, said: 'four here' }).line;
+  };
+  for (const text of ['', '# Notes\n', copyOf(undefined, 'acme/other')]) assert.match(line(text), /nothing running is stopped\. Beside that, the evidence store holds a copy of them at \S+ that was not used: .*; it was left as it is\.$/);
+  for (const text of [null, copyOf()]) assert.match(line(text), /nothing running is stopped\.$/);
+});

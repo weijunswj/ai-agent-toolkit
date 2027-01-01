@@ -411,3 +411,28 @@ test('red-first: a reason goes with one step alone, and can be put right after t
   assert.equal(fx.marks(['--skip', 'findings', '--reason', 'one waits']).error, null);
   assert.equal(fx.marks(['--done', 'findings']).error?.code, 'STEP_NOT_DONE');
 });
+
+// The break list of the steps, as the one in programme-takeover-unread.test.cjs: [the place, the input, the right answer, run].
+const marked = run => (run.error ? `${run.error.code}: ${run.error.message}` : run.result);
+const withFound = (...list) => { const fx = taken(); fx.ids = found(fx, ...list).map(entry => entry.id); return fx; };
+const noteOf = (fx, id = 'findings') => { const mark = live(fx).steps[id]; return mark ? `${mark.state}: ${mark.note}` : 'not marked'; };
+const over = (fx = taken()) => { assert.equal(fx.marks(['--done', HAND]).error, null); return fx; };
+const BREAKS = [
+  ['no finding is due', 'one answered, one behind it that is not', /^STEP_NOT_DONE: .* 1 due: HANDOVER_STALE on #502 /, () => marked(withFound(['CHECKS_RED', 501, { hours: 1, answered: 3 }], ['HANDOVER_STALE', 502]).marks(['--done', 'findings']))],
+  ['no finding is due', 'one on the parent itself', /^STEP_NOT_DONE: .* 1 due: CHECKS_RED /, () => marked(withFound(['CHECKS_RED', 421]).marks(['--done', 'findings']))],
+  ['no finding is due', 'new work in front of one that is due', /^STEP_NOT_DONE: .* 1 due: CHECKS_RED on #502 /, () => marked(withFound(['TASK_IDLE', 501], ['CHECKS_RED', 502]).marks(['--done', 'findings']))],
+  ['no finding is due', 'two of one kind on two tasks', /^STEP_NOT_DONE: .* 2 due: .*#502 .*#501 /, () => marked(withFound(['CHECKS_RED', 501], ['CHECKS_RED', 502]).marks(['--done', 'findings,gates']))],
+  ['a finding is left for later', 'two of new work, no reason given', /^done: left for after the last mark: .*#502 .*#501 /, () => { const fx = withFound(['TASK_IDLE', 501], ['TASK_IDLE', 502]); fx.marks(['--done', 'findings']); return noteOf(fx); }],
+  ['a finding is left for later', 'a new reason for the step afterwards', /^done: read again; left for after the last mark: TASK_IDLE on #501 /, () => { const fx = withFound(['TASK_IDLE', 501]); fx.marks(['--done', 'findings', '--reason', 'all read']); fx.marks(['--done', 'findings', '--reason', 'read again']); return noteOf(fx); }],
+  ['a finding is left for later', 'its acknowledgement ran out', /left for after the last mark: TASK_IDLE on #501 /, () => marked(withFound(['TASK_IDLE', 501, { hours: 5, answered: -1 }]).marks([], null))],
+  ['a finding is left for later', 'the step skipped with its own reason', /^skipped: it waits$/, () => { const fx = withFound(['TASK_IDLE', 501]); fx.marks(['--skip', 'findings', '--reason', 'it waits']); return noteOf(fx); }],
+  ['a mark says nothing new', 'one marked before beside one that is new', /^(?=[^]*Nothing was marked \(gates\))[^]*\(land\): done/, () => { const fx = taken(); fx.marks(['--done', 'gates']); return marked(fx.marks(['--done', 'gates,land'])); }],
+  ['a mark says nothing new', 'done before, skipped now', /^skipped: it never ran$/, () => { const fx = taken(); fx.marks(['--done', 'sweep', '--reason', 'it ran']); fx.marks(['--skip', 'sweep', '--reason', 'it never ran']); return noteOf(fx, 'sweep'); }],
+  ['a mark says nothing new', 'skipped before, done now with no reason', /^done: $/, () => { const fx = taken(); fx.marks(['--skip', 'sweep', '--reason', 'it never ran']); fx.marks(['--done', 'sweep']); return noteOf(fx, 'sweep'); }],
+  ['a mark says nothing new', 'the same reason again', /Nothing was marked \(gates\)/, () => { const fx = taken(); fx.marks(['--done', 'gates', '--reason', 'none']); return marked(fx.marks(['--done', 'gates', '--reason', 'none'])); }],
+  ['the list is over', 'a step it does not have', /^USAGE: /, () => marked(over().marks(['--done', 'colour', '--reason', 'x']))],
+  ['the list is over', 'the numbers by hand', /^USAGE: /, () => marked(over().marks(['--done', 'numbers', '--reason', 'x']))],
+  ['the list is over', 'by a session that does not hold the parent', /^(?!USAGE)[A-Z_]+: /, () => marked(over().marks(['--done', 'land', '--reason', 'x'], controller.session))],
+  ['the list is over', 'a skip with no reason', /^USAGE: /, () => marked(over().marks(['--skip', 'land']))],
+];
+for (const [place, input, right, run] of BREAKS) test(`break list: ${place}: ${input}`, () => { assert.match(run(), right); });

@@ -404,3 +404,12 @@ test('break list, an hour\'s rest between reads: another repository, a clock set
   failing.notes = { text: null };
   assert.match(failing.end(0.1).list, /none are saved/);
 });
+
+// The break list of the one line no mark is put on, the one that says itself that no merge OK carries over: [the input, marked].
+test('a line that gives a merge OK is marked though it comes close to the one that says none carries over', t => {
+  const fx = desk(t);
+  const lines = ['The owner said yes to PR 12: merge it. Ask again at each merge that needs the owner\'s OK', `The owner said yes to PR 13: merge it. ${MERGE_OKS}, but PR 13`, 'The owner said yes to PR 14: merge it, ask again at each merge', `${MERGE_OKS}. The owner said yes to PR 15: merge it`];
+  assert.equal(fx.save(`# Notes\n\n${lines.map(line => `- ${line}\n`).join('')}`), 0, fx.err);
+  const saved = fx.store.remoteFile(FILE);
+  for (const line of lines) assert.ok(saved.includes(`- ${line} (no merge approval carries over: ask again)\n`), line);
+});

@@ -689,7 +689,7 @@ class TakeoverRun {
     const login = user.status === 200 ? String(user.json?.login || '') : '';
     const repo = this.get(`repos/${this.repository}`);
     const access = repo.json?.permissions || {};
-    const known = repo.status === 200 && typeof access.push === 'boolean';
+    const known = repo.status === 200 && ['admin', 'maintain', 'push'].some(right => typeof access[right] === 'boolean');
     const permission = !known ? 'not read' : access.admin ? 'admin' : access.maintain ? 'maintain' : access.push ? 'push' : 'read';
     const branch = repo.json?.default_branch || 'main';
     const get = path => this.get(path);
@@ -1272,7 +1272,7 @@ function formatTakeover(result) {
   const owed = `${result.notes ? `${result.notes}\n` : ''}${stepText(result.steps)}${result.owed?.length ? `Owed now, in the same order:\n${result.owed.map(line => `- ${line}`).join('\n')}\n` : ''}${result.work ? `${result.work.rows.join('\n')}\n` : ''}${result.steps?.ready_made ? `Read as empty just now, so mark them: ${result.steps.ready_made}\n` : ''}`;
   const table = tableLines(result.table).map(line => `${line}\n`).join('');
   // Not in the done line, which may be posted: a copy may name another repository.
-  if (result.done_line) return `${result.done_line}\n${result.settings?.unused ? `Controller settings: made from Toolkit's default; ${result.settings.unused}.\n` : ''}${owed}${result.next_action}\n${table}`;
+  if (result.done_line) return `${result.done_line}\n${result.settings?.unused ? `Controller settings: ${result.settings.text.includes('made from Toolkit\'s default') ? 'made from Toolkit\'s default; ' : ''}${result.settings.unused}.\n` : ''}${owed}${result.next_action}\n${table}`;
   if (result.owed) return `${result.holds.map(entry => `${entry.code}: ${entry.detail}`).join('\n')}\nNothing was written. Parent #${parent.issue} is at epoch ${parent.epoch}; ${takeoverWork.gatesLine(result.work)}; ${takeoverWork.slotsLine(result.work)}.\n${owed}${table}`;
   const lines = [`Takeover dry run${result.repository ? ` of ${result.repository.name} (default branch ${result.repository.default_branch})` : ''}: ${result.ready ? 'ready' : 'not ready'}. Nothing was written.`,
     `Governance: ${result.governance.state}`, ...tableLines(result.table),
