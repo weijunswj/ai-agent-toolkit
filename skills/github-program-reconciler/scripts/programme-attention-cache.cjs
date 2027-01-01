@@ -501,7 +501,7 @@ function patchBuilders(repository, issue, entries, deps = {}) {
 // that block it (`blocked`: its blockedTasks entry, null when none does, left out to keep what is held; once the task itself is `finished` it blocks no other), and,
 // once it has a live gate (`started`), its pick is for another slice only and its finished pull requests keep theirs, each while the task still
 // `wants` it ({ more, lands, cycles }; not known: it does), so the turn-end free lane check never names what was started this turn and still
-// offers the rest. A finished pull request it wants landed now (`lands`) is a landing at once, unless another task's builder made it. The lanes it holds by that document (`wants.cycles`) take the place of its earlier ones at once, a member of a train that shared its lane going on sharing it. A builds, blocked or working list the cache does not hold stays
+// offers the rest. A finished pull request it wants landed now (`lands`) is a landing at once. The lanes it holds by that document (`wants.cycles`) take the place of its earlier ones at once, a member of a train that shared its lane going on sharing it. A builds, blocked or working list the cache does not hold stays
 // unknown, and nothing is written when it holds no readable lanes part: the next `attention` or refresh writes
 // a whole one. Never throws.
 function patchLanes(repository, issue, { builds: own = [], blocked = undefined, finished = false, started = false, wants = null, working = [] } = {}, deps = {}) {
@@ -515,8 +515,7 @@ function patchLanes(repository, issue, { builds: own = [], blocked = undefined, 
   // The task keeps the queue number the last whole write gave it; the next whole write reads it afresh.
   const queue = before.lanes.working?.find(entry => entry.issue === issue)?.queue ?? null;
   const atWork = patched(before.lanes.working, working.map(({ session, frees }) => ({ issue, session, queue, frees })));
-  const theirs = ({ pr }) => (before.builders ?? []).some(entry => entry.pr === pr && entry.made && entry.issue !== issue);
-  const wanted = wants ? relanded(before.lanes.picks, issue, wants.lands.filter(entry => !theirs(entry))) : before.lanes.picks;
+  const wanted = wants ? relanded(before.lanes.picks, issue, wants.lands) : before.lanes.picks;
   const left = pick => (pick.issue !== issue || pick.landing ? [pick] : !wants || wants.more ? [{ issue, pr: pick.pr, more: true }] : []);
   // Nobody is at work on it any more, so its pick takes a lane again.
   const idle = pick => (pick.issue === issue && pick.more && wants && !wants.more ? [{ issue, pr: pick.pr }] : [pick]);

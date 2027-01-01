@@ -107,6 +107,7 @@ test('row 490: a slice whose work was accepted looks for no pull request, so it 
   gate(fx, OTHER, 'G2', 'g2-done', `${slice('done')} --supersede`); fx.verdict(69, 'PASS'); fx.ok(`return --issue ${OTHER} --record ret-g2-done --assignment g2-done --at-head ${sha(69)}`);
   fx.ok(`return --issue ${OTHER} --consume ret-g2-done --verdict ACCEPT`); fx.merge(69); fx.look();
   fx.patch(doc => { doc.private.pr_heads = doc.private.pr_heads.filter(entry => entry.pr !== 69); doc.prs = doc.prs.filter(pr => pr.number !== 69); }, OTHER); // Both lists keep the newest only.
+  gate(fx, OTHER, 'G0', 'g0-done', slice('done')); // That slice goes on with a plan, which builds nothing.
   gate(fx, THIRD, 'G1', 'g1-t'); opens(fx, [THIRD, OTHER], 71); fx.ok(`return --issue ${THIRD} --record ret-g1-t --assignment g1-t --at-head ${sha(71)}`); fx.look();
   gate(fx, OTHER, 'G1', 'g1-p', slice('live')); opens(fx); fx.look();
   assert.match(shown(fx, OTHER), /PR #70 - G1/, 'the job that builds it, not the finished one');
@@ -122,6 +123,10 @@ test('row 490: where two tasks could both be the maker nobody is named, and one 
   const older = begun(); // Pushed by somebody before #31's builder began, and not since.
   opens(older); older.look(); gate(older, OTHER, 'G1', 'g1-p'); older.look();
   assert.doesNotMatch(shown(older), /of #31/);
+  const unsure = building(); // A gate of #32 returned on it, and nothing kept says what it was.
+  gate(unsure, THIRD, 'G1', 'g1-t'); unsure.github.prs.get(70).body += `\nRefs #${THIRD}`; unsure.ok(`return --issue ${THIRD} --record ret-g1-t --assignment g1-t --at-head ${sha(70)}`);
+  unsure.patch(doc => { doc.private.gate_sessions = []; doc.private.gate_history = []; doc.gate.assignment = null; doc.gate.state = 'INTERRUPTED'; }, THIRD); unsure.look();
+  assert.doesNotMatch(shown(unsure), /of #3[12]/);
   const later = building(); // A builder of #32 that began after the last push cannot have made it.
   gate(later, THIRD, 'G1', 'g1-t'); later.github.prs.get(70).body += `\nRefs #${THIRD}`; later.look();
   assert.match(shown(later), /row 2 waits for PR #70 of #31$/);

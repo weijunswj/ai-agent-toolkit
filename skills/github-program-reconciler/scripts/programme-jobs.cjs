@@ -205,7 +205,7 @@ class TaskJobs {
     const pr = this.open.has(named) ? named : null;
     const head = own.length && own.at(-1).pr === null ? own.at(-1).head : null;
     const seeking = pr === null && (named === null || head !== null || (current && AT_WORK.includes(gate.state)));
-    const over = ['DONE', 'RETIRED'].includes(this.#doc?.lifecycle) || (gate?.state === 'RETIRED' && gate.role !== 'G0') || (!current && (ended < 0 || ends.slice(ended).some(entry => entry.role !== 'G0' && entry.ended === 'ACCEPTED')));
+    const over = (gate?.state === 'RETIRED' && gate.role !== 'G0') || (!current && (ended < 0 || ends.slice(ended).some(entry => entry.role !== 'G0' && entry.ended === 'ACCEPTED')));
     const since = time(listOf(this.#doc?.private?.gate_sessions).find(entry => entry.assignment === line.at(-1))?.at);
     return { built: new Set([fix?.pr, ...on('G1')].filter(isNumber)), reviewed: new Set(on('G2')), unsure: new Set(on(null)),
       build: id === null ? null : { line, pr, head, seeking, loose: seeking && !over, since } };
@@ -439,14 +439,12 @@ class TaskJobs {
 
 // Whose an open pull request is, over the jobs of the tasks given (Map: issue -> TaskJobs). The failures it prevents: a pull request that names
 // two tasks stood in for the build of the one that did not make it, so a takeover gave that build another's; and until its first return
-// one was told, and handed out, as the work of the other task it names (#1808 row 490). `sure`: by their returns alone, for a reader with better
-// proof of the rest, such as the branch a build saved, or with only some of the tasks.
+// one was told, and handed out, as the work of the other task it names (#1808 row 490). `sure`: by their returns alone, for a reader with better proof or only some tasks.
 class PullMakers {
   #works; #sought;
   constructor(jobsByTask, { sure = false } = {}) {
     this.#works = [...jobsByTask].flatMap(([issue, jobs]) => jobs.names.map(name => ({ issue, name, jobs, ...jobs.worked(name) })));
     this.#sought = sure ? [] : [...jobsByTask.keys()].flatMap(issue => this.#soughtBy(this.#works.filter(work => work.issue === issue && work.build?.loose)));
-    Object.freeze(this);
   }
   // The jobs that made it, [{ issue, name }]: those whose builders returned on it; else the one whose builder's pull request is not known yet
   // and can be this one, and none where two tasks can, as no record says which.
@@ -472,7 +470,7 @@ class PullMakers {
   #soughtBy(loose) {
     if (!loose.length) return [];
     const { jobs, issue } = loose[0], tracked = jobs.trackedOpen;
-    const free = [...jobs.open].filter(number => !this.#on(number, 'built').length && !loose.every(({ build }) => jobs.pushedAt(number) < build.since)).sort((a, b) => (b === tracked) - (a === tracked) || a - b);
+    const free = [...jobs.open].filter(number => !this.#on(number, 'built').length && !loose.every(({ build }) => jobs.pushedAt(number) < build.since));
     return (free.length <= loose.length ? free : free.filter(number => number === tracked)).map((number, at) => ({ number, issue, name: loose[at].name }));
   }
 }

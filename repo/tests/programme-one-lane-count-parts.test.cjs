@@ -20,6 +20,70 @@ const turnEnd = (t, w, ...starts) => { const chat = new LaneChat(t, w); for (con
 const waits = (issue, gate = 'G0', id = `${gate.toLowerCase()}-${issue}-x`, title = `${gate} #${issue}`, ...lines) => [title, gate, id, ...lines];
 const lands = w => w.ok('show --queue').queue.landing?.prs.map(({ pr }) => pr) ?? [];
 
+test('row 479: what is recorded between a pass\'s read of the tasks and its list of pull requests stands over that pass', t => {
+  const ends = at(2, w => w.gate(A, 'G0', 'g0-a'));
+  midPass(w => w.ok(`interrupt --issue ${A} --reason ended`))(ends);
+  assert.equal(told(turnEnd(t, ends).lanes())[0], 2, 'a plan that ended gives its lane back');
+  const starts = at(2);
+  midPass(w => w.gate(A, 'G0', 'g0-a'))(starts);
+  // Its own record here is gone, as for a start another chat's computer made.
+  fs.rmSync(path.join(starts.attentionDir, fs.readdirSync(starts.attentionDir).find(name => name.endsWith('.gates')) ?? 'none'), { recursive: true, force: true });
+  assert.equal(told(turnEnd(t, starts).lanes())[0], 1, 'a plan that started keeps it');
+});
+
+test('row 490: a list of pull requests that was not read whole clears nothing that settles a row', () => {
+  const { fx } = shared();
+  const { RowCheckPass } = load('programme-row-checks.cjs'), parent = fx.parent();
+  const judge = openComplete => RowCheckPass.judge({ parent, docs: new Map([[TASK, fx.child(TASK)]]), now: fx.now(), binding: { min_toolkit: '9.9.9', repository: 'acme/app' }, account: { known: true }, pageRows: load('programme-rows.cjs'),
+    observed: { issues: new Map([[TASK, { state: 'open', body: fx.github.issues.get(TASK).body, created_at: '2026-11-01T00:00:00Z' }]]), prGraph: { openListed: [], openComplete, openReferences: new Map() } } }).next[TASK].map(group => group.pr);
+  assert.deepEqual(judge(false), [70], 'it may be on the part that was not read');
+  assert.deepEqual(judge(true).filter(Boolean), [], 'twin: read whole, it is no longer open');
+});
+
+test('row 478: a gate of no known role that returned on a pull request keeps it with its task', () => {
+  const { fx } = shared();
+  fx.ok(`assign --issue ${TASK} --role G2 --assignment g2-own --queue-skip INT-TEST-1`);
+  fx.ok(`return --issue ${TASK} --record ret-own --assignment g2-own --at-head ${fx.github.prs.get(70).head}`);
+  fx.ok(`interrupt --issue ${TASK} --reason ended`);
+  fx.patch(doc => { doc.private.gate_sessions = []; doc.private.gate_history = []; doc.gate.assignment = null; }); // Nothing kept says what it was.
+  fx.later(ROW_MINUTE); fx.look();
+  assert.doesNotMatch(shown(fx), /of #31/);
+});
+
+test('row 479: a landing turned back to a draft since the last pass keeps no lane at the turn end', t => {
+  const w = at(1, finished(A, 140));
+  w.onGitHub(140, { draft: true });
+  assert.deepEqual(told(turnEnd(t, w).lanes()), [1, B], 'its lane is free for other work');
+});
+
+test('row 479: a start on a pull request whose landing step is under way takes no second lane', t => {
+  const w = at(3, finished(A, 140));
+  assert.equal(step(w, 140), 'goes on');
+  assert.equal(told(turnEnd(t, w, waits(A, 'G1', `g1-${A}-pr140-fix1`, 'fix', 'Job: PR 140')).lanes())[0], 2);
+});
+
+test('row 473: a member of a train goes on sharing its lane after its task is saved', t => {
+  const w = at(3, finished(A, 140), finished(B, 150), train(900, [140, 150]), w => { for (const [issue, number] of [[A, 140], [B, 150]]) w.pass(issue, number, [], new Map([[number, { train: { pr: 900, checks: 'RUNNING', owner: false, pushed: w.now() } }]])); });
+  assert.equal(w.kept().lanes.in_use, 1);
+  for (const issue of [A, B]) { w.github.clock += MINUTE; w.ok(`gate-session --issue ${issue} --assignment g2-${issue === A ? 140 : 150} --host codex-app --host-session chat-${issue}`); assert.equal(w.kept().lanes.in_use, 1, `#${issue} saved`); }
+});
+
+test('row 479: a recorded wait ends once governance waits on a task', () => {
+  const { lanesNow } = require('../scripts/toolkit-owed-landing-items.cjs');
+  const w = at(3), stands = governed => lanesNow({ cache: w.kept(), landing: { open: [], ownerWait: [] }, cover: null, live: 3, governed }).stands;
+  assert.notEqual(stands([E]), stands([]));
+  assert.equal(stands([E]), stands([E]));
+});
+
+test('row 473: the queue offers no landing whose review could not be read, and one that closed since is none', () => {
+  const unread = pattern => w => w.github.intercept(call => (pattern.test(call.path) ? { status: 502, json: { message: 'Bad gateway' } } : undefined));
+  for (const [what, act, offered] of [['all read', () => {}, [140]], ['no list of open pull requests', unread(LISTED), []], ['no reviews', unread(/^graphql$/), []], ['it was closed since', w => { w.github.prs.get(140).state = 'CLOSED'; }, []]]) {
+    const w = at(1, finished(A, 140));
+    act(w);
+    assert.deepEqual(lands(w), offered, what);
+  }
+});
+
 test('row 478: a finished pull request stays its maker\'s in the queue, whoever else tracks it', () => {
   const names = w => { w.github.prs.get(140).body = `Refs #${A}\nRefs #${B}\nUAT: NOT_REQUIRED (tests cover it)`; w.pass(B, 140, []); };
   const second = w => { w.gate(A, 'G1', 'g1-150'); w.pr(150, [A]); w.back(A, 'g1-150', head(150)); w.pass(A, 150, [140]); };

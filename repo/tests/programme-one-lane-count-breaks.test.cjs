@@ -12,7 +12,7 @@ const path = require('node:path');
 const test = require('node:test');
 const cli = require('../../skills/github-program-reconciler/scripts/programme.cjs');
 const cache = require('../../skills/github-program-reconciler/scripts/programme-attention-cache.cjs');
-const { TASKS: [A, B, C, D, E], MINUTE, HOUR, head, world, finished, update, pushed, later, setAside, step, plan, during, marks, rewrite, refused } = require('./support/lane-steps.cjs');
+const { TASKS: [A, B, C, D, E], MINUTE, HOUR, head, world, finished, update, pushed, later, setAside, step, plan, midPass, patched, marks, rewrite, refused } = require('./support/lane-steps.cjs');
 const { LaneChat } = require('./support/lane-turn-end.cjs');
 const { REPOSITORY } = require('./support/lane-world.cjs');
 const { NOW } = require('./support/owed-check-fixture.cjs');
@@ -42,13 +42,6 @@ const edited = change => w => { const kept = JSON.parse(fs.readFileSync(fileOf(w
 // What happens while the picture stays as it was before it.
 const behind = (...acts) => w => { const kept = fs.readFileSync(fileOf(w), 'utf8'); for (const act of acts) act(w); fs.writeFileSync(fileOf(w), kept); };
 const record = (issue, role = 'G0') => w => { gate(issue, role)(w); w.launched(issue, `${role.toLowerCase()}-${issue}-x`); };
-// What happens once a pass has read the tasks and before it saves its picture.
-const midPass = (...acts) => w => { w.github.clock += MINUTE; during(w, call => LISTED.test(call.path), () => { for (const act of acts) act(w); }); w.cached(); };
-const patched = (issue, value) => w => {
-  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'lane-patch-')), 'patch.json');
-  fs.writeFileSync(file, JSON.stringify(value));
-  try { w.ok(`update --issue ${issue} --patch`, file); } finally { fs.rmSync(path.dirname(file), { recursive: true, force: true }); }
-};
 const draft = (number, on = true) => w => w.onGitHub(number, { draft: on });
 const both = [finished(A, 140), finished(B, 150)];
 
