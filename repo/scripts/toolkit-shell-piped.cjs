@@ -269,14 +269,16 @@ class HandedTexts {
     for (const word of said) this.#word(word);
     // Its words behind the program and its first options, as one line, and those from a here-string on.
     if (said[0] !== 'set' || (this.joins ??= JOINED.test(this.#text.replace(WHOLE, '')))) for (const words of said.length === program.length ? [said] : [said, program]) this.#add(plainWords(words).slice(1).join(' ').replace(/^(?:-\S*\s+)+/, ''));
-    const here = said.findIndex(word => /^\d*<<</.test(word)); if (here >= 0) this.#add(said.slice(here).join(' ').replace(/^\d*<<<\s*/, ''));
+    this.#here(said);
     if (programOf(program[0]) === 'printf') { const fills = program.slice(2); this.#add((program[1] || '').replace(/%[sbq]/g, () => fills.shift() ?? '')); }
     if (VALUE.test(program[0] || '')) this.#add(this.#filled(program.join(' ')));
     // All commands of one text share its documents, so they are walked once: once for each command took time that grew with the square.
     if (docs && !this.#given.has(docs)) for (const { value } of docs.values()) { this.#add(value); this.documents.add(value.trim()); }
     this.#given.add(docs);
   }
+  #here(said) { const here = said.findIndex(word => /^\d*<<</.test(word)); if (here >= 0) this.#add(said.slice(here).join(' ').replace(/^\d*<<<\s*/, '')); }
   #handed({ said, program: words, called, powershell, psLike }) {
+    if (said.some(word => /^\d*<&/.test(word))) this.#here(said); // beside a copied input it is not told which of the two is read
     const program = plainWords(words); const [first = ''] = program; const name = programOf(first);
     if (!program.length || /^-|,$/.test(first) || (powershell && !called && VALUE.test(first)) || (this.#inBash && psLike === false && ONLY_POWERSHELL.test(name))) return;
     for (const word of said.slice(0, said.length - words.length)) if (SETTING.test(word)) this.#word(word);
