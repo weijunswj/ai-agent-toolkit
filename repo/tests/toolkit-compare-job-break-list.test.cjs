@@ -33,7 +33,7 @@ const STILL_RED = [
   ['nothing: a script that only what asks the check loads', { before: { [TABLE]: asks, [ASK]: "module.exports = require('../scripts/second.cjs');", [SECOND]: "module.exports = 'S';" }, now: { [SECOND]: "module.exports = 'quiet';" } }, 1, /second\.cjs changed, which the checks load[^]*LOST/],
   ['nothing: the table alone', { now: { [TABLE]: quick({ settings: ['shell', 'tab'], ask: "text => reader(text.replaceAll('X', 'S')).repeat(2)" }) } }, 1, /made-up\.cjs changed, which decides what is asked/],
   // What cannot be followed is compared.
-  ['followed: the scope file is broken', { before: { [SCOPE]: '{' }, now: { 'a.md': 'x' } }, 1, /cannot be followed[^]*the same as in main/],
+  ['followed: the scope file is broken', { before: { [SCOPE]: '{' }, now: { 'a.md': 'x' } }, 1, /could not be compared with main: repo\/contracts\/hooks\/hook-scope\.json is no JSON[^\n]*: repair it/],
   ['followed: a file is loaded by a name made of parts', { before: { [READER]: "module.exports = require('./' + ['second', 'cjs'].join('.'));\n", [SECOND]: plain }, now: { [SECOND]: loose } }, 1, /cannot be followed[^]*LOST/],
   ['followed: a program is started by a name made of parts', { before: { [READER]: `const start = () => require('node:child_process').spawnSync(process.execPath, [['a', 'b'].join('')]);\n${plain}` }, now: { 'a.md': 'x' } }, 1, /cannot be followed/],
   ['followed: a loaded file is not there', { before: { [READER]: `const gone = () => require('./gone.cjs');\n${plain}` }, now: { 'a.md': 'x' } }, 1, /cannot be followed[^]*the same as in main/],

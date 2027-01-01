@@ -236,7 +236,8 @@ function askedOf(root) {
 // What files load or start, read from their text by the reader of the hooks' own scope check with what the scope file declares, and the
 // files among them that cannot be followed. The walk goes no further than a file that `stops` has.
 function reachOf(reader, entries, stops) {
-  const scope = JSON.parse(reader.readMany([SCOPE]).get(SCOPE) || '{}'); const [dynamic, dynamicSpawns] = ['dynamic_requires', 'dynamic_spawns'].map(key => new Map((scope[key] || []).map(item => [item.file, item])));
+  let scope; try { scope = JSON.parse(reader.readMany([SCOPE]).get(SCOPE) || '{}'); } catch (error) { throw new Error(`${SCOPE} is no JSON, and it declares what some files load: repair it (${error.message})`); }
+  const [dynamic, dynamicSpawns] = ['dynamic_requires', 'dynamic_spawns'].map(key => new Map((scope[key] || []).map(item => [item.file, item])));
   const nodes = graph(reader, entries, { stops, dynamic, dynamicSpawns, spawns: true });
   const lost = [...nodes].map(([file, node]) => ({ file, sites: [...(dynamic.has(file) ? [] : node.unresolved), ...(dynamicSpawns.has(file) ? [] : node.unresolvedSpawns)], missing: node.missing })).filter(({ sites, missing }) => missing || sites.length);
   return { nodes, scope, lost };
