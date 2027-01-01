@@ -23,7 +23,7 @@ const withPr = (child, number) => ((child.prs || []).some(pr => sameNumber(pr, n
 // Whether another unfinished task tracks pull request `number` (`facts.tracked`, boardFacts) and this one's builders did not make it, so it is that task's.
 const trackedElsewhere = (child, facts) => number => [...(facts?.tracked?.get?.(number) || [])].some(issue => issue !== child?.issue) && !facts.makers?.().of(number).some(({ issue }) => issue === child?.issue);
 
-// Whether another unfinished task's builders made pull request `number` and no gate of this task worked on it (`facts.madeElsewhere`, boardFacts),
+// Whether another unfinished task's builders made pull request `number` and no gate of this task worked on it (`facts.makers`, boardFacts),
 // so it is that task's work whichever of the two tracks it: a pass tracks the newest one that names the task. The failure it prevents: a
 // task that only tracked such a one read BLOCKED beside a wait of its owner's test, and dropped out of the picks (#1808 row 478).
 const madeElsewhere = (child, facts) => number => (facts?.makers?.().elsewhere(child?.issue, number) ?? null) !== null;
