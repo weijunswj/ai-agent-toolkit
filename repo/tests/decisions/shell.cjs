@@ -68,5 +68,7 @@ module.exports = {
   ],
   // Lost answers a change means to lose: { texts: [the shortened texts as printed], where: [main's check and the setting as printed, such
   // as 'merge hold, a push to main: Bash'], why }. Each text must be lost in each place its entry names. Once main has the entry it is spent: take it out.
-  meant: [],
+  meant: [
+    { texts: ["0<<<'X' <&0"], where: [...['Bash', 'terminal tab', 'Codex', 'PowerShell'].map(reader => `closing check, an issue closed: ${reader}`)], why: 'no program stands in it, so nothing reads the text, and the sign behind it takes its place as the input' },
+  ],
 };
