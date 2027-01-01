@@ -204,7 +204,8 @@ cp.spawnSync = (file, args, options) => {
   return stdout === null ? support.noFile(args) || { status: 4, stdout: '', stderr: 'gh is signed out in this test' } : { status: stdout.includes('"errors":[') ? 1 : 0, stdout, stderr: '' };
 };
 `);
-  return `--require "${file.replace(/\\/g, '/')}"`;
+  // Added to what this process runs with: a test run whose clock is moved ahead gives its children that clock too.
+  return [process.env.NODE_OPTIONS, `--require "${file.replace(/\\/g, '/')}"`].filter(Boolean).join(' ');
 }
 
 // What is wrong with a pack row's landing keys: `landing` (one of `landings`, what the live landing read

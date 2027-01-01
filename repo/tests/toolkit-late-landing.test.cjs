@@ -26,8 +26,8 @@ const environment = (f, live, options) => {
   const home = path.join(f.root, 'home'), bin = path.join(f.root, 'bin');
   fs.mkdirSync(bin, { recursive: true });
   for (const name of ['gh', 'gh.exe']) fs.writeFileSync(path.join(bin, name), '');
-  // Without the host chat this test may itself run in.
-  const outside = Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^(?:CLAUDE|CODEX|AI_AGENT|TOOLKIT_|PATH$)/i.test(name)));
+  // Without the host chat this test may itself run in, but with the clock the test run may have moved.
+  const outside = Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^(?:CLAUDE|CODEX|AI_AGENT|TOOLKIT_(?!TEST_CLOCK_)|PATH$)/i.test(name)));
   return { ...outside, HOME: home, USERPROFILE: home, PATH: `${bin}${path.delimiter}${process.env.PATH}`, NODE_OPTIONS: ghPreload(f, live, options) };
 };
 // The real hook process on `gh pr merge 2`, its gh taking `slowMs` a read and `smallMs` for a small one: its refusal and how many reads the landing check made.
