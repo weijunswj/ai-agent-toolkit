@@ -165,7 +165,7 @@ function configValues(text, section, name, key) {
 // Whether git notes a push of `branch` to `remote` here, where mayHave looks: a clone of one branch notes no other.
 const keepsNote = (dirs, branch, remote) => configValues(configText(dirs), 'remote', remote, 'fetch').some(line => {
   const [from, to = ''] = line.replace(/^\+/, '').split(':'), [head, tail] = from.split('*'), ref = `refs/heads/${branch}`;
-  return to.replace('*', tail === undefined ? '' : ref.slice(head.length, ref.length - tail.length)) === `refs/remotes/${remote}/${branch}` && (tail === undefined ? ref === from : ref.startsWith(head) && ref.endsWith(tail));
+  return to.split('*').join(tail === undefined ? '' : ref.slice(head.length, ref.length - tail.length)) === `refs/remotes/${remote}/${branch}` && (tail === undefined ? ref === from : ref.startsWith(head) && ref.endsWith(tail));
 });
 
 function currentBranch(dirs) {
