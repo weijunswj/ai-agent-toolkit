@@ -83,6 +83,18 @@ const picksWithout = (picks, out) => picks.flatMap(pick => {
   const { prs, apart } = pick.landing ?? { prs: [{ issue: pick.issue, pr: pick.pr }], apart: [] }, left = prs.filter(({ pr }) => !out.includes(pr));
   return left.length ? [{ ...pick, ...left[0], landing: { prs: left, apart } }] : [];
 });
+// The cached picks once task `issue` wants just `lands` landed, [{ issue, pr, why, alone }]: one it wants no more leaves its landing, and a new one
+// joins the first landing that takes others, as joinLandings has it, else gets its own after them, in place of the task's other pick.
+function picksLanding(picks, issue, lands, cap) {
+  const prsOf = pick => pick.landing?.prs ?? [{ issue: pick.issue, pr: pick.pr }], landed = picks.filter(({ group }) => group === LANDING), had = landed.flatMap(prsOf);
+  const kept = picksWithout(landed, had.filter(entry => entry.issue === issue && !lands.some(({ pr }) => pr === entry.pr)).map(({ pr }) => pr));
+  for (const { alone, ...entry } of lands.filter(({ pr }) => !had.some(other => other.pr === pr))) {
+    const on = alone ? undefined : kept.find(pick => prsOf(pick).length < cap && !prsOf(pick).some(({ why }) => why));
+    if (on) kept[kept.indexOf(on)] = { ...on, landing: { prs: [...prsOf(on), entry], apart: on.landing?.apart ?? [] } };
+    else kept.push({ issue, pr: entry.pr, group: LANDING, landing: { prs: [entry], apart: [] } });
+  }
+  return [...kept, ...picks.filter(pick => pick.group !== LANDING && !(pick.issue === issue && kept.some(other => other.issue === issue)))];
+}
 const landingText = ({ prs, apart }) => `${prs.map(({ issue, pr, why }) => `PR #${pr}${issue === null ? '' : ` of #${issue}`}${why ? ` (${why})` : ''}`).join(', ')}${prs.length > 1 ? ' together in one merge train' : ''}${apart.length ? ` (not with ${prs.length > 1 ? 'them' : 'it'}: ${apart.map(({ issue, pr, why }) => `PR #${pr} of #${issue}, ${why}`).join('; ')})` : ''}`;
 const urgent = outcome => outcome?.urgent === true;
 const numbered = outcome => urgent(outcome) || (Number.isSafeInteger(outcome?.order) && outcome.order > NO_NUMBER);
@@ -273,4 +285,4 @@ function keepNumbers(previous, outcomes) {
   return { outcomes: outcomes.map(outcome => (outcome && typeof outcome === 'object' ? keep(outcome) : outcome)) };
 }
 
-module.exports = Object.freeze({ STATUS, PICK_ORDER, NEW_WORK, LANDING, pickGroup, orderText, MERGE_DUE, landingOrder, joinLandings, picksWithout, landingText, SHIFT_AGREED, NO_NUMBER, QUEUE_ZERO, RETIRED_FIELDS, WHY_LIMIT, byNumber, byPick, numberOf, clearAutomatic, dueText, giveNumbers, keepNumbers, needsClearing, numberProblems, numbered, openProblems, problemText, problemsValid, readPairs, recordProblems, setArgs, startPicks, nextLane, nextText });
+module.exports = Object.freeze({ STATUS, PICK_ORDER, NEW_WORK, LANDING, pickGroup, orderText, MERGE_DUE, landingOrder, joinLandings, picksWithout, picksLanding, landingText, SHIFT_AGREED, NO_NUMBER, QUEUE_ZERO, RETIRED_FIELDS, WHY_LIMIT, byNumber, byPick, numberOf, clearAutomatic, dueText, giveNumbers, keepNumbers, needsClearing, numberProblems, numbered, openProblems, problemText, problemsValid, readPairs, recordProblems, setArgs, startPicks, nextLane, nextText });

@@ -313,14 +313,18 @@ function lanesPart(value) {
   return lanes && asOf ? { lanes, lanes_unknown: null, lanes_as_of: asOf } : { lanes: null, lanes_unknown: 'MALFORMED', lanes_as_of: null };
 }
 
+// The picks with the landings of task `issue` as it wants them (`lands`), at most LANE_PICKS.
+const relanded = (picks, issue, lands) => require('./programme-queue-numbers.cjs').picksLanding(picks, issue, lands, require('./landing-route.cjs').TRAIN_CAP).slice(0, LANE_PICKS);
+
 // A whole read's `lanes`, its documents read at `asOf`, with what the cache (`before`) holds of each task an accepted write changed since: its
-// lanes, builds and chats, and its own pick where a gate was started. The failure it prevents: a pass that began before a start was saved after it,
-// and the turn end called that start's lane free and named its task again.
+// lanes, builds, chats and landings, and its own pick where a gate was started. The failure it prevents: a pass that began before a start was saved
+// after it, and the turn end called that start's lane free and named its task again.
 function withPatched(lanes, before, asOf) {
   const patched = (before?.patched ?? []).filter(({ at }) => Date.parse(at) >= Date.parse(asOf)), late = new Set(patched.map(({ issue }) => issue));
   const own = key => (lanes[key] && before?.[key] ? [...lanes[key].filter(({ issue }) => !late.has(issue)), ...before[key].filter(({ issue }) => late.has(issue))].sort((a, b) => a.issue - b.issue) : lanes[key]);
   const started = new Set((before?.cycles ?? []).filter(({ issue, assignment }) => assignment && late.has(issue)).map(({ issue }) => issue));
-  const picks = lanes.picks.flatMap(pick => (pick.landing || !started.has(pick.issue) ? [pick] : before.picks.filter(({ issue, landing }) => !landing && issue === pick.issue)));
+  const landed = (before?.picks ?? []).flatMap(({ landing }) => landing?.prs.map(entry => ({ ...entry, alone: landing.prs.length === 1 })) ?? []);
+  const picks = [...late].reduce((all, issue) => relanded(all, issue, landed.filter(entry => entry.issue === issue)), lanes.picks).flatMap(pick => (pick.landing || !started.has(pick.issue) ? [pick] : before.picks.filter(({ issue, landing }) => !landing && issue === pick.issue)));
   return late.size ? { ...lanes, picks, cycles: own('cycles'), builds: own('builds'), working: own('working'), patched } : lanes;
 }
 
@@ -496,8 +500,8 @@ function patchBuilders(repository, issue, entries, deps = {}) {
 // buildTasks entries, one per slice at build, none when nothing builds), its chats with live work (`working`: each session hash with the slice whose interrupt frees a lane), the tasks
 // that block it (`blocked`: its blockedTasks entry, null when none does, left out to keep what is held; once the task itself is `finished` it blocks no other), and,
 // once it has a live gate (`started`), its pick is for another slice only and its finished pull requests keep theirs, each while the task still
-// `wants` it ({ more, prs, cycles }; not known: it does), so the turn-end free lane check never names what was started this turn and still
-// offers the rest. The lanes it holds by that document (`wants.cycles`) take the place of its earlier ones at once, a member of a train that shared its lane going on sharing it. A builds, blocked or working list the cache does not hold stays
+// `wants` it ({ more, lands, cycles }; not known: it does), so the turn-end free lane check never names what was started this turn and still
+// offers the rest. A finished pull request it wants landed now (`lands`) is a landing at once, unless another task's builder made it. The lanes it holds by that document (`wants.cycles`) take the place of its earlier ones at once, a member of a train that shared its lane going on sharing it. A builds, blocked or working list the cache does not hold stays
 // unknown, and nothing is written when it holds no readable lanes part: the next `attention` or refresh writes
 // a whole one. Never throws.
 function patchLanes(repository, issue, { builds: own = [], blocked = undefined, finished = false, started = false, wants = null, working = [] } = {}, deps = {}) {
@@ -511,17 +515,15 @@ function patchLanes(repository, issue, { builds: own = [], blocked = undefined, 
   // The task keeps the queue number the last whole write gave it; the next whole write reads it afresh.
   const queue = before.lanes.working?.find(entry => entry.issue === issue)?.queue ?? null;
   const atWork = patched(before.lanes.working, working.map(({ session, frees }) => ({ issue, session, queue, frees })));
-  const { LANDING, picksWithout } = require('./programme-queue-numbers.cjs');
-  const left = pick => {
-    if (pick.group === LANDING) return picksWithout([pick], (pick.landing?.prs ?? [pick]).filter(entry => entry.issue === issue && wants && !wants.prs.includes(entry.pr)).map(({ pr }) => pr));
-    return pick.issue !== issue ? [pick] : !wants || wants.more ? [{ issue, pr: pick.pr, more: true }] : [];
-  };
+  const theirs = ({ pr }) => (before.builders ?? []).some(entry => entry.pr === pr && entry.made && entry.issue !== issue);
+  const wanted = wants ? relanded(before.lanes.picks, issue, wants.lands.filter(entry => !theirs(entry))) : before.lanes.picks;
+  const left = pick => (pick.issue !== issue || pick.landing ? [pick] : !wants || wants.more ? [{ issue, pr: pick.pr, more: true }] : []);
   // Nobody is at work on it any more, so its pick takes a lane again.
   const idle = pick => (pick.issue === issue && pick.more && wants && !wants.more ? [{ issue, pr: pick.pr }] : [pick]);
   const shared = ({ pr }) => before.lanes.cycles.some(entry => entry.issue === issue && entry.pr === pr && entry.shares);
   const cycles = wants && before.lanes.cycles ? patched(before.lanes.cycles, wants.cycles.map(entry => (entry.assignment === null && shared(entry) ? { ...entry, shares: true } : entry))) : before.lanes.cycles;
   const at = (deps.now || (() => new Date().toISOString()))(), told = wants ? patched(before.lanes.patched, [{ issue, at }]) : before.lanes.patched;
-  const lanes = lanesOf({ ...before.lanes, cycles, patched: told, picks: before.lanes.picks.flatMap(started ? left : idle), builds, blocked: waits, working: atWork });
+  const lanes = lanesOf({ ...before.lanes, cycles, patched: told, picks: wanted.flatMap(started ? left : idle), builds, blocked: waits, working: atWork });
   if (!lanes) return false;
   if (JSON.stringify(lanes) === JSON.stringify(before.lanes)) return true;
   try {
