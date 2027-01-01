@@ -242,6 +242,25 @@ test('a read of the old controller\'s last writes, or of the record list, that c
   assert.match(fx.takeover().error.message, /^Reading \S+\/issues\/comments failed \(an incomplete answer\)\. Run the same command again\./);
 });
 
+test('GitHub\'s limit on requests at the store\'s first read is told as that, with a later run as the way, never as a wrong repository', () => {
+  const limited = (message, headers = {}, status = 403) => () => Object.defineProperty({ status, json: { message } }, 'headers', { value: headers, enumerable: false });
+  const LIMITS = [limited('API rate limit exceeded for user ID 1.'), limited('You have exceeded a secondary rate limit.'), limited('Forbidden', { 'x-ratelimit-remaining': '0' }), limited('Forbidden', { 'retry-after': '60' }), limited('Too many requests', {}, 429)];
+  const CLOUD = { deps: { environment: { CLAUDE_CODE_REMOTE: 'true' } } };
+  for (const bad of LIMITS) for (const where of [{}, CLOUD]) {
+    const status = bad().status;
+    const fx = reading(`repos/${STORE_REPO}`, 1, bad);
+    const run = fx.takeover([], where);
+    assert.equal(run.error?.code, 'STORE_UNREACHABLE', run.error?.message);
+    assert.equal(run.error.message, `The state store ${STORE_REPO} was not used because reading it failed (GitHub's limit on requests, HTTP ${status}). That says nothing of the store itself: run the same command again once the limit lifts.`);
+    wroteNothing(fx, run, bad().json.message);
+    assert.equal(fx.takeover().error, null, 'the second run');
+  }
+  // A 403 that is no limit keeps its own advice, here and in a cloud session.
+  const no = limited('Resource not accessible by integration', { 'x-ratelimit-remaining': '4000' });
+  assert.match(reading(`repos/${STORE_REPO}`, 1, no).takeover().error.message, /could not be read \(403\)\. Choose a private repository/);
+  assert.match(reading(`repos/${STORE_REPO}`, 1, no).takeover([], CLOUD).error.message, /is not reachable from this cloud session \(403\)/);
+});
+
 test('the private store asked again before the public state is written: an answer that is not whole is a failed read, and the next run claims with the same record', () => {
   for (const [shape, bad] of Object.entries({ ...BAD, 'another shape': () => ({ status: 200, json: [] }), 'private as a word': () => ({ status: 200, json: { private: 'true' } }) })) {
     const fx = fixture({ backend: 'branch' });

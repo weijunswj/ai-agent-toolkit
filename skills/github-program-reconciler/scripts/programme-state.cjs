@@ -5346,15 +5346,16 @@ class StateStore {
   // one store, and the sweep lease's write, which comes before any state is saved, proves it.
   verify() {
     const repo = this.transport.request(...this.reads.repository());
+    const limited = [403, 429].includes(repo.status) && requiredChecks().rateLimited({ status: repo.status, message: repo.json?.message, headers: repo.headers });
     // In a cloud session a refused or hidden store is most often one not attached to the session, not
     // a wrong store, so the advice is to wait for the owner's computer, never to pick another store.
-    if (this.cloudSession && [401, 403, 404].includes(repo.status)) {
+    if (!limited && this.cloudSession && [401, 403, 404].includes(repo.status)) {
       throw new ProgrammeError('STATE_STORE_UNVERIFIED', `The state store ${this.store.repository} is not reachable from this cloud session (${repo.status}), so nothing was read or written. The check waits for the owner's computer: the next refresh there reads the store.`);
     }
     // A failed or incomplete answer says nothing of the store, so it asks for no other one.
     const whole = typeof repo.json?.private === 'boolean' && (this.installationWrite || typeof repo.json.permissions?.push === 'boolean');
-    if (repo.status === 200 ? !whole : ![401, 403, 404].includes(repo.status)) {
-      throw new ProgrammeError('STATE_STORE_UNVERIFIED', `The state store ${this.store.repository} was not used because reading it failed (${repo.status === 200 ? 'an incomplete answer' : `HTTP ${repo.status}`}). That says nothing of the store itself: run the same command again.`);
+    if (repo.status === 200 ? !whole : limited || ![401, 403, 404].includes(repo.status)) {
+      throw new ProgrammeError('STATE_STORE_UNVERIFIED', `The state store ${this.store.repository} was not used because reading it failed (${repo.status === 200 ? 'an incomplete answer' : `${limited ? 'GitHub\'s limit on requests, ' : ''}HTTP ${repo.status}`}). That says nothing of the store itself: run the same command again${limited ? ' once the limit lifts' : ''}.`);
     }
     const writable = this.installationWrite || repo.json?.permissions?.push === true;
     const reason = repo.status !== 200 ? `it could not be read (${repo.status})`
