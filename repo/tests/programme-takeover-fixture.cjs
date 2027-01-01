@@ -37,7 +37,6 @@ const temporary = () => { const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pro
 function fixture({ held = true, missing = false, holder = controller, backend = 'store', outcomes = OUTCOMES } = {}) {
   const branch = backend === 'branch';
   const github = new (branch ? BranchFakeGitHub : FakeGitHub)({ repository: REPO, store: STORE_REPO });
-  github.repos.get(REPO).default_branch = 'main';
   github.addIssue(421, { body: '## CURRENT\n' });
   github.addIssue(423, { body: 'Task' });
   const now = () => new Date(github.clock).toISOString();
