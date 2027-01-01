@@ -643,7 +643,7 @@ const LISTS = [
   ['rppp', 'rrrp', ['ash', '-lc', '. ./f', 'grep', 'ash', '-c', 'X']], ['rppp', 'rrrr', ['ash', '-c', 'shift; "$@"', 'echo', 'echo', 'sh', '-c', 'X']], ['rppp', 'rrrp', ['ash', '-c', '. ./f', 'for', 'sh', '-c', 'X']], ['pppp', 'rrrr', ['ash', '-c', '. ./f', 'echo', 'sh', '-c', "echo 'X' | sh"]],
   ['pppp', 'pppp', ['ash', '-c', '. ./f', 'echo', 'sh', '-c', 'ls -l']], ['pppp', 'pppp', ['fish', '-c', '. ./f', 'cat', 'a.md', 'b.md']], ['pppp', 'pppp', ['ash', '-c', 'gh issue view "$1"', 'gh', '5']], ['pppp', 'pppp', ['ash', '-c', '. ./f', 'echo', 'gh', 'issue', 'view', '1']], ['pppp', 'pppp', ['ash', '-c', '. ./f', 'echo']], // these pass
   ['pppp', 'pppp', ['ash', '-c', '. f', 'a', 'b']], ['pppp', 'pppp', ['rbash', '-c', "echo 'X'", 'a', 'ls -l']], ['pppp', 'pppp', ['sh', '-c', 'ls', 'a', 'b']], ['pppp', 'pppp', ['ash', 'run.sh', '--dry-run']], // these pass
-  // Harmless, and a named limit: the script only searches for the text, but the words behind a script of these shells are read as a program's own.
+  // Harmless, and a named limit: the script only searches for the text, and the same line typed plainly is held too.
   ['pppp', 'rrpp', ['ash', '-c', 'grep "$1" f', 'a', 'X']],
 ];
 test('a list of words that starts one of those shells is read with the words behind its script', t => {
@@ -654,7 +654,7 @@ test('a list of words that starts one of those shells is read with the words beh
 
 // The rule: what is read beside the script of a shell is no command that ran before another one, so it makes no file, moves no folder and stands in
 // no command's place. S is the shell, G a pull request whose body is in a file and J one whose fields are, which GitHub allows: each form is
-// answered for ash, rbash and fish as for sh, which nothing is read beside. The r rows really may write the file first.
+// answered for ash, rbash and fish as for sh, whose words are read only as its whole line. The r rows really may write the file first.
 const G = 'gh pr create -t a --body-file b.md'; const J = 'gh api -X PATCH repos/o/r/pulls/5 --input b.json';
 const BESIDE = [
   ['p', "out=$(S -c 'G')"], ['p', "echo \"$(S -c 'G')\""], ['p', "out=$(S -lc 'G' 2>&1)"], ['p', "out=$(S -o pipefail -c 'G')"], ['p', "out=$(sudo S -c 'G')"], ['p', "out=$(env -S 'S' -c 'G')"], ['p', "out=$(S -c 'S -c \"G\"')"], ['p', "out=$(sh -c \"S -c 'G'\")"],

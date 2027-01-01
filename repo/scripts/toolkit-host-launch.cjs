@@ -4,7 +4,7 @@
 // refuses one whose text holds the letters merge. The hold hands in how it reads a command (HostLaunches); the text
 // is only ever read, never run. What it does not read is in the hold's Not covered list.
 
-const { CMD_RUNS, RUNNERS, commandWord, lastPart, runsProgram, spellingReadings, textsRun, valueFollows } = require('./toolkit-shell-call.cjs');
+const { CMD_RUNS, RUNNERS, commandWord, lastPart, quoteWords, runsProgram, spellingReadings, textsRun, valueFollows } = require('./toolkit-shell-call.cjs');
 const { SHELLS, givesInput, unreadPlace } = require('./toolkit-shell-piped.cjs');
 
 // A coding-agent host program: a word whose last path part is exactly claude, claude-code or codex,
@@ -166,7 +166,7 @@ class HostLaunches {
     return false;
   }
 
-  texts(text, shell, read = this.reader(shell), waits = false) { return [...new Set([...textsRun([text], shell, read, { waits })].map(one => one.text))]; }
+  texts(text, shell, read = this.reader(shell), waits = false) { return [...new Set([...textsRun([text], shell, read, { waits })].flatMap(one => [one.text, ...(one.commands || []).map(command => quoteWords(command.sourceWords || command.words))]))]; } // and each command as it was written
 
   // Whether a program that may run it could take a script from a place nobody can read (unreadPlace): the call names such a place, and not
   // every program in it only reads. The two may stand in different commands, since a file, a numbered input or a substitution can bring

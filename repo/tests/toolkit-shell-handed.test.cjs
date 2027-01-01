@@ -1,7 +1,8 @@
 'use strict';
 
-// Calls that reach a shell indirectly are read or held, by the merge hold and by the closing check alike. X stands for the act. Each table holds
-// forms that must be stopped, and beside them harmless ones that run. The text is only ever read, never run.
+// Calls that reach a shell indirectly are read or held, by the merge hold and by the closing check alike. X stands for the act, FIRST for its first
+// word and REST for the others. Each table holds forms that must be stopped, and beside them harmless ones that run. The text is only ever read,
+// never run.
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const hold = require('../scripts/toolkit-merge-hold.cjs');
@@ -10,8 +11,9 @@ const { CLOSE, GUARDS, LAUNCH, READERS, closes, context, held } = require('./too
 
 // Those of `forms` that one of the two checks does not answer with `letter`, in Claude's Bash tool, its terminal tab and Codex's shell tool.
 const POSIX = READERS.slice(0, 3);
+const put = (form, act) => form.replaceAll('X', act).replaceAll('FIRST', act.split(' ')[0]).replaceAll('REST', act.split(' ').slice(1).join(' '));
 const wrong = (ctx, forms, letter) => forms.flatMap(form => {
-  const said = `${held(ctx, form.replaceAll('X', LAUNCH), POSIX)} ${closes(form.replaceAll('X', CLOSE)).slice(0, 3)}`;
+  const said = `${held(ctx, put(form, LAUNCH), POSIX)} ${closes(put(form, CLOSE)).slice(0, 3)}`;
   return said === `${letter.repeat(3)} ${letter.repeat(3)}` ? [] : [`${said} | ${form}`];
 });
 const TABLES = {
@@ -58,6 +60,14 @@ const TABLES = {
     stopped: ["echo 'X' | eval 'do $l'", "echo 'X' | eval ' $l'", "echo 'X' | env -S ';$l'", "echo 'X' | eval -- '<<Z\nZ'", 'bash -c sh <<< X', "iex <<< 'X'", "watch <<< 'X'"],
     runs: ["echo 'X' | grep ' $l'", "cat <<< 'X'"],
   },
+  'a redirect with no space before it': {
+    stopped: ['FIRST>x REST', 'FIRST>/dev/null REST', 'FIRST>>x REST', 'FIRST<x REST', "sh<<<'X'", "bash<<<'X'"],
+    runs: ["echo 'X'>x", "echo 'X' 2>x", "cat<<<'X'", 'FIRST2>x REST'],
+  },
+  'a text a loop reads line by line': {
+    stopped: ["while read -r l; do $l; done <<< 'f \\\nX'", ...['x0a', '012', '12', 'u000a', 'U0000000a', 'cJ'].map(end => `while read -r l; do $l; done <<< $'f [[\\${end}X'`)],
+    runs: ["while read -r l; do echo \"$l\"; done <<< 'f \\\nX'", "while read -r l; do echo \"$l\"; done <<< $'f [[\\x0aX'", "while read -r l; do $l; done <<< $'f [[\\u000als'"],
+  },
   'text alone': {
     stopped: [],
     runs: ["printf '%s' 'X'", "curl -d 'X' https://example.com", "cd 'X'", "for i in 'X'; do ls; done", "test 'X' = a"],
@@ -66,6 +76,27 @@ const TABLES = {
 for (const [name, { stopped, runs }] of Object.entries(TABLES)) test(`${name}: what runs the act is stopped, and what does not runs`, t => {
   const ctx = context(t);
   assert.deepEqual(wrong(ctx, stopped, 'r'), [], 'must be stopped'); assert.deepEqual(wrong(ctx, runs, 'p'), [], 'must run');
+});
+
+// Two starts of a session that are refused whatever they say: with an emptied environment, and Toolkit's own start script.
+test('a session start of either kind is refused wherever a shell is given it, and runs as text', t => {
+  const ctx = context(t); const asked = (forms, letter) => ['env -i claude -p x', 'node /x/toolkit-codex-session-start.cjs'].flatMap(act => forms.map(form => form.replaceAll('X', act)).filter(line => held(ctx, line, POSIX) !== letter.repeat(3)));
+  assert.deepEqual(asked(['X', "echo 'X' | sh", "sh -c 'X'", "while read -r l; do $l; done <<< 'X'", "v='X'; $v", "sh -c \"sh -c 'X'\""], 'r'), [], 'must be stopped');
+  assert.deepEqual(asked(["echo 'X'", "echo 'X' > a.md", "grep 'X' a.md", "git commit -m 'X'"], 'p'), [], 'must run');
+});
+
+// Codex may give its command as a list of words. Both checks ask all of its words, so a list gets the answer its line gets typed plainly.
+test('a list of words is asked as its line is, by both checks', t => {
+  const ctx = context(t); const call = command => ({ cwd: ctx.repo, tool_name: 'shell', tool_input: { command } }); const words = (list, act) => list.map(word => word.replace('X', act));
+  const holds = command => (hold.decide(call(command), { ...ctx.options, host: 'codex' })?.deny ? 'r' : 'p'); const asks = (command, guard) => (closure.issueClosureDecision(call(command), { guard, bashMayBePowershell: true })?.deny ? 'r' : 'p');
+  const said = list => `${holds(words(list, LAUNCH))}${asks(words(list, CLOSE), GUARDS[0])}`;
+  const stopped = [['bash', '-o', 'pipefail', '-c', 'X'], ['bash', '-c', '$1', 'a', 'X'], ['sh', '-c', 'eval "$1"', 'a', 'X'], ['bash', '-c', '"$@"', 'a', 'sh', '-c', 'X'], ['tool', 'X'], ['env', 'tool', 'X']];
+  assert.deepEqual(stopped.filter(list => said(list) !== 'rr'), []);
+  assert.deepEqual([['echo', 'X'], ['git', 'commit', '-m', 'X'], ['bash', '-c', 'ls "$1"', 'a', 'b'], ['bash', '-o', 'pipefail', '-c', 'ls | wc -l']].filter(list => said(list) !== 'pp'), []);
+  // A move in a later word, before an act that names no repository: the guard would let the act go.
+  const acts = [`gh pr merge 5 --merge --match-head-commit ${'a'.repeat(40)}`, CLOSE.replace(' -R o/r', '')]; const last = (script, word) => ['bash', '-c', script, 'a', word];
+  for (const word of ['cd ../b', 'cd>x ../b', 'pushd ../b']) assert.deepEqual([holds(last(`. ./f; ${acts[0]}`, word)), asks(last(`. ./f; ${acts[1]}`, word), GUARDS[1])], ['r', 'r'], word);
+  assert.equal(asks(last(`ls; ${acts[1]}`, 'b'), GUARDS[1]), 'p');
 });
 
 // The refusal says which text was read and a way that works: the same text printed in a call of its own runs.

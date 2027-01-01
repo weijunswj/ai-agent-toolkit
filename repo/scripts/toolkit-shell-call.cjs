@@ -467,11 +467,11 @@ function argvReadings(words) {
 
 // What a list that starts a shell in LOOKED_THROUGH says beside that, each word in its quotes: the words behind its script, or the whole list where
 // no script is found. The first word behind a script is the script's own name, so they are read with a plain name in its place too. Named failure:
-// `['ash', '-c', '. f', 'echo', 'sh', '-c', '...']` was read as an echo, which runs none of its words. Each is a text of its own (none for any other
-// list), so it takes no place of the first and stands before none of its commands.
+// `['ash', '-c', '. f', 'echo', 'sh', '-c', '...']` was read as an echo, which runs none of its words. Of any other shell, the whole list as one line, where
+// its script is not the last word of it. Each is a text of its own, so it takes no place of the first and stands before none of its commands.
 function wordsBeside(words) {
-  if (!LOOKED_THROUGH.test(programName(words[0] || ''))) return [];
-  const at = words.indexOf(argvText(words)) + 1; const behind = words.slice(at);
+  const program = programName(words[0] || ''); const at = words.indexOf(argvText(words)) + 1; const behind = words.slice(at);
+  if (!LOOKED_THROUGH.test(program)) return POSIX_SHELL.test(program) && behind.length ? [quoteWords(words)] : [];
   return [...new Set([behind, ...(at && behind.length > 1 ? [['name', ...behind.slice(1)]] : [])].map(quoteWords))].filter(Boolean);
 }
 

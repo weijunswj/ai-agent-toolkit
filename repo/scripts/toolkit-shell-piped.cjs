@@ -131,8 +131,8 @@ class TextBudget {
 const GUARDED_NAME = /(?<![\w-])(?:gh|git|claude(?:-code)?|codex|toolkit-[\w-]+)(?:\.\w+)?(?!\w)/i;
 const isGuarded = text => GUARDED_NAME.test(text) || GUARDED_NAME.test(text.replace(/["'\\`]/g, ''));
 const programOf = word => lastPart(word).replace(/\.exe$/, '').replace(/^\\/, '');
-// A text with the characters that echo and printf write as numbers (`\\x67h`), and its written line breaks as such.
-const decoded = text => text.replace(/\\(?:x([0-9A-Fa-f]{1,2})|0?([0-7]{3}))/g, (_, hex, octal) => String.fromCharCode(hex ? parseInt(hex, 16) : parseInt(octal, 8) % 256)).replace(/\\[nr]/g, '\n');
+// A text with the characters that echo, printf and $'...' write as numbers or as a control letter (`\\x67h`, `\\u000a`, `\\cJ`), and its written line breaks as such.
+const decoded = text => text.replace(/\\(?:x([\da-fA-F]{1,2})|u([\da-fA-F]{1,4})|U([\da-fA-F]{1,8})|0?([0-7]{1,3})|c([@-_a-z]))/g, (_, hex, short, long, octal, control) => String.fromCodePoint(octal ? parseInt(octal, 8) % 256 : control ? control.charCodeAt(0) % 32 : Math.min(parseInt(hex ?? short ?? long, 16), 0x10ffff))).replace(/\\[nr]/g, '\n');
 // The programs whose words are only text to them, each group with its reason. Every other program may hand its words to a shell. One that does so
 // in some places of its own says which words stand there (`hands`), and those are read as an unknown program's are.
 const GIT_TEXT = /^(?:-[A-Za-z]*m|-[SGF]|--(?:message|grep|author|trailer|format|pretty|date|file))$/; const GIT_GLUED = /^(?:-[A-Za-z]*m.|-[SG].|--(?:message|grep|author|trailer|format|pretty|date|file)=)/;
