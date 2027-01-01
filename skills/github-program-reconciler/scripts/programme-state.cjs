@@ -3467,11 +3467,11 @@ function boardFacts(parent, docs, { now, journals = new Map(), verdicts = null, 
     // Open states only, unlike `unblocked`: a disposed ROWS_UNTICKED is the controller leaving those rows, so
     // the task's rows left are lane work again.
     rowsDue: new Set((parent?.attention || []).filter(entry => entry.code === 'ROWS_UNTICKED' && OPEN_FINDING_STATES.includes(entry.state)).map(entry => entry.issue)),
-    finished: finishedTasks(parent, docs), rowWaits: child => (child ? require('./programme-row-checks.cjs').rowsWaiting({ parent, child, now: at, pageRows: rowsReader(), held: () => (unblocked.has(child.issue) ? [] : splitWaits(child, parentIssue).parts.flatMap(({ wait }) => wait.holds.rows || [])) }) : null),
+    finished: finishedTasks(parent, docs), rowWaits: child => (child ? require('./programme-row-checks.cjs').rowsWaiting({ parent, child, now: at, pageRows: rowsReader(), elsewhere: () => (made ??= madeElsewhere(parent, docs))(child.issue), held: () => (unblocked.has(child.issue) ? [] : splitWaits(child, parentIssue).parts.flatMap(({ wait }) => wait.holds.rows || [])) }) : null),
     // The tasks each task waits for in a loop (`after`), which hold none of them.
     loops: new Map(dependencyCycles(queuedOutcomes({ outcomes }, docs || new Map())).flatMap(loop => loop.map(issue => [issue, loop]))),
     closesHanded: closesHanded(parent),
-    // The pull request each unfinished task tracks, by number: Map<PR number, Set<issue>>, and the open ones others' builders made and no gate of it worked on (ownPrs).
+    // The pull request each unfinished task tracks, by number: Map<PR number, Set<issue>>, and the open ones others' builders made and no gate of it worked on (ownPrs), with whose each is.
     tracked, madeElsewhere: issue => (made ??= madeElsewhere(parent, docs))(issue),
     // Whether a review recorded on any task ever passed a pull request (passedPrs), read when first asked.
     passed: number => (passed ??= new Set([...(docs?.values() || [])].filter(Boolean).flatMap(doc => ownPrSteps().passedPrs(doc, jobsOf(doc))))).has(number),
@@ -3512,7 +3512,7 @@ const trackedPrs = (parent, docs) => openDocs(parent, docs).reduce((map, [issue,
 const openDocs = (parent, docs) => (parent?.outcomes || []).map(outcome => [outcome.issue, docs?.get(outcome.issue), outcome]).filter(([, doc, outcome]) => doc && !isFinished(outcome, doc));
 function madeElsewhere(parent, docs) {
   const jobs = new Map(openDocs(parent, docs).map(([issue, doc]) => [issue, jobsOf(doc)])), built = builtByOthers(jobs)(null, null); // By any task.
-  return issue => { const own = jobs.get(issue), on = new Set((own?.names || []).map(name => own.worked(name)).flatMap(work => [...work.built, ...work.reviewed, ...work.unsure])); return new Set(built.filter(number => !on.has(number))); };
+  return issue => { const own = jobs.get(issue), on = new Set((own?.names || []).map(name => own.worked(name)).flatMap(work => [...work.built, ...work.reviewed, ...work.unsure])), maker = number => [...jobs].find(([, job]) => job.names.some(name => job.worked(name).built.has(number)))[0]; return new Map(built.filter(number => !on.has(number)).map(number => [number, maker(number)])); };
 }
 
 function finishedTasks(parent, docs) {

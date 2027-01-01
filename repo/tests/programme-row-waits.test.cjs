@@ -11,7 +11,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { CODE, DAY, HOUR, MINUTE, TASK, load, row, world } = require('./support/row-checks-fixture.cjs');
 const { sha } = require('./support/stale-findings-fixture.cjs');
-const { DONE, OTHER, merged, picks, queue, record, shown, waitOn } = require('./support/row-waits-fixture.cjs');
+const { DONE, OTHER, THIRD, merged, picks, queue, record, shared, shown, waitOn } = require('./support/row-waits-fixture.cjs');
 
 test('red-first (#1808 row 447): a task whose open rows all wait reads BLOCKED with its waits, is no pick and holds no lane', () => {
   const fx = merged();
@@ -260,4 +260,35 @@ test('twins: a row waiting to be built, one nobody answered and every other task
   assert.equal(shown(fx), 'NEXT UP: Merged; 2 of 3 rows left to build');
   waitOn(fx);
   assert.equal(shown(fx, OTHER), 'NEXT UP: Nobody on it');
+});
+
+const WAITS = 'BLOCKED: Blocked: row 2 waits for PR #70 of #31';
+
+test('red-first (#1808 row 478): rows that another task\'s open pull request settles wait for it, whatever its step is, and name whose it is', () => {
+  for (const steps of [['before its review'], ['in review'], ['in review', 'failed and back with its builder'], ['in review', 'passed and waiting to merge']]) {
+    const { fx, at } = shared();
+    for (const step of steps) at[step]();
+    assert.equal(shown(fx), WAITS, steps.at(-1));
+    assert.notEqual(picks(fx).next, TASK, steps.at(-1));
+    assert.equal(picks(fx).waits, true, steps.at(-1));
+    assert.match(shown(fx, OTHER), /#70/, `${steps.at(-1)}: its own task tells the step`);
+    assert.doesNotMatch(shown(fx, THIRD), /#70/, `${steps.at(-1)}: two rows of it are left, so it is not held`);
+  }
+});
+
+test('red-first (#1808 row 478): the row is work again once that pull request closes, and a task with more to build stays a pick', () => {
+  const closed = shared().fx;
+  closed.later(MINUTE); Object.assign(closed.github.prs.get(70), { state: 'CLOSED' }); closed.look();
+  assert.equal(shown(closed), 'NEXT UP: Merged; 1 of 2 rows left to build');
+  assert.equal(picks(closed).next, TASK);
+  const more = shared({ rows: [row(2), row(3)] }).fx;
+  assert.equal(shown(more), 'NEXT UP: Merged; 1 of 3 rows left to build');
+  assert.equal(picks(more).next, TASK);
+  const part = shared({ claims: '2 (part)' }).fx;
+  assert.equal(shown(part), 'NEXT UP: Merged; 1 of 2 rows left to build', 'a part of a row leaves the rest of it to build');
+  const person = shared({ rows: [row(2), row(3)] }).fx;
+  person.confirm('3', 'person', 'Sam Example signs it'); person.look();
+  assert.equal(shown(person), 'BLOCKED: Blocked: row 2 waits for PR #70 of #31; row 3 waits on a person');
+  person.confirm('2', 'build'); // The answer leaves what settles the row as it was, before the next pass too.
+  assert.match(shown(person), /^BLOCKED/); assert.equal(picks(person).waits, true);
 });

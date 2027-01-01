@@ -4,6 +4,7 @@
 // the queue say of it (#1808 row 447).
 
 const { MINUTE, TASK, row, world } = require('./row-checks-fixture.cjs');
+const { sha } = require('./stale-findings-fixture.cjs');
 
 const OTHER = 31;
 const DONE = row(1, 'Thing 1', 'x');
@@ -29,4 +30,23 @@ function merged({ rows = [row(2), row(3)], ...options } = {}) {
 const record = fx => { fx.later(MINUTE); fx.github.addComment(TASK, { body: 'Owner decision: the price stays\n---\nINT-TK421-78 (OWNER-DECISION, SCOPE)\n\nThe price stays.', createdAt: fx.now() }); };
 const waitOn = (fx, day = '2027-01-15') => { fx.confirm('2', 'person', 'Sam Example signs it'); fx.confirm('3', 'date', 'the shop opens', TASK, day); fx.look(); return fx; };
 
-module.exports = { DONE, OTHER, merged, picks, queue, record, shown, waitOn };
+// Task #30 with `rows` left and pull request 70, which names #30, #31 and #32 and was built by #31: { fx, at: what #31's gates do next }.
+const THIRD = 32, INTO = '--queue-skip INT-TEST-1';
+function shared({ rows = [row(2)], claims = '2' } = {}) {
+  const fx = merged({ rows, tasks: [TASK, OTHER, THIRD] });
+  fx.ok(`number --set ${THIRD}=3`, '--reason', 'the order');
+  const gate = (role, id, more = '') => { fx.ok(`assign --issue ${OTHER} --role ${role} --assignment ${id} ${INTO}${more}`, ...(more ? ['--reason', 'next'] : [])); fx.ok(`gate-session --issue ${OTHER} --assignment ${id} --host codex-app --host-session chat-${id}`); };
+  const returned = id => fx.ok(`return --issue ${OTHER} --record ret-${id} --assignment ${id} --at-head ${sha(70)}`);
+  const reviewed = (word, verdict) => { fx.verdict(70, word); returned('g2-p'); fx.ok(`return --issue ${OTHER} --consume ret-g2-p --verdict ${verdict}`); fx.look(); };
+  gate('G1', 'g1-p');
+  fx.openPr(70, [OTHER, TASK, THIRD].map(issue => `Refs #${issue}`).join('\n') + `\n\nRows #${OTHER}: 1\nRows #${TASK}: ${claims}\nRows #${THIRD}: 1`);
+  returned('g1-p');
+  fx.look();
+  return { fx, at: {
+    'before its review': () => {},
+    'in review': () => { gate('G2', 'g2-p', ' --supersede'); fx.look(); },
+    'failed and back with its builder': () => { reviewed('FAIL', 'REOPEN'); gate('G1', 'g1-p2', ' --supersede --for-pr 70'); fx.look(); },
+    'passed and waiting to merge': () => reviewed('PASS', 'ACCEPT') } };
+}
+
+module.exports = { DONE, OTHER, THIRD, merged, picks, queue, record, shared, shown, waitOn };

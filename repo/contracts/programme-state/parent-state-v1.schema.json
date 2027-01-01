@@ -176,7 +176,7 @@
         }
       }
     },
-    "private": { "type": "object", "description": "Private sidecar facts. detached_children lists every finished task the reconciler detached from its native parent: { issue, parent, at }, newest last. release_updates records each release data update the sweep ran: { [id]: { first, last, count, toolkit } }. queue_numbers records when and why the number command gave each task its queue number: { [issue]: { at, why } }. row_checks records when each open row of a task was last checked and what it waits on, never its words: { [issue]: [{ at, waits, note?, news?, rows: [[number, digest]] }] }. accounts_unread lists the accounts a refresh could not ask about, for the next one: { logins, tasks }." },
+    "private": { "type": "object", "description": "Private sidecar facts. detached_children lists every finished task the reconciler detached from its native parent: { issue, parent, at }, newest last. release_updates records each release data update the sweep ran: { [id]: { first, last, count, toolkit } }. queue_numbers records when and why the number command gave each task its queue number: { [issue]: { at, why } }. row_checks records when each open row of a task was last checked and what it waits on, never its words: { [issue]: [{ at, waits, note?, news?, pr?, rows: [[number, digest]] }] }, `pr` the open pull request that settles those rows. accounts_unread lists the accounts a refresh could not ask about, for the next one: { logins, tasks }." },
     "volatile": { "type": "object" },
     "sweep": {
       "type": "object", "additionalProperties": false, "required": ["queue", "failures"],
