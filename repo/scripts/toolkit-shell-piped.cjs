@@ -160,7 +160,7 @@ const PRINTS = /^(?:echo|printf|grep|rg|cat|sed|g?awk)$/; // those that print wh
 const WHOLE = /(?<=^|[;&|\n'])[ \t]*"\$@"(?=[ \t]*(?:$|[;&|\n']))|\bset --(?: "\$\d")+/g; const JOINED = /\$\{?[@*\d]/;
 const VALUE = /^["'`]?(?:\$[\w{("'@*#]|`)|__subst__/; const SCRIPT_OPTION = /^-[A-Za-z]*c[A-Za-z]*$|^--?c(?:ommand)?$|^\/{1,2}[ckr]/i; const SETTING = /^[A-Za-z_]\w*\+?=/;
 const SSH_VALUES = [...'BbcDEeFIiJLlmOopQRSWw'].map(letter => `-${letter}`); const RUNS_INPUT = /^(?:parallel|at|batch|crontab|script|chroot|unshare|nsenter|newgrp)$/; // ssh's options whose value is the next word; what runs its input or starts a shell
-const plainWords = words => words.filter((word, at) => (!REDIRECTION.test(word) || /\s/.test(word)) && !TAKES_FILE.test(words[at - 1] || '')); // a quoted text that starts with a sign stays; next, whether a pipe, a group or a loop gives input to what may run it (a pattern behind =~ holds none)
+const plainWords = words => words.filter((word, at) => (!REDIRECTION.test(word) || (/\s/.test(word) && !/^\d*<</.test(word))) && !TAKES_FILE.test(words[at - 1] || '')); // a quoted text that starts with a sign stays; next, whether a pipe, a group or a loop gives input to what may run it (a pattern behind =~ holds none)
 const feeds = text => /[<>]\(|\bdone\s{0,9}\d*</.test(text) || [...text.replace(/=~\s*\S+/g, '').matchAll(/(?<!\|)\|(?!\|)&?\s*([^\s;|&]*)/g)].some(([, word]) => /^(?:for|select|case)$/.test(word) || !(word === 'tee' || onlyText(programOf(word)))) || text.replace(/=~\s*\S+|'[^']*'|"[^"]*"/g, '').split(/[;\n]/).some(part => /^[^|]*(?:\|\|[^|]*)*\|(?!\|)[^]*(?:\(|(?<!\$)\{)/.test(part));
 // Whether a program of a command that starts another one (env, nohup) stands before its own.
 const isWrapped = (said, words) => said.slice(0, said.length - words.length).some(word => Object.hasOwn(RUNNERS, programOf(word)));
@@ -197,15 +197,15 @@ class HandedTexts {
 
   #isFed(call) {
     const { said, program: words, live, called, psLike, powershell } = call; const [first = '', second = ''] = words; const name = programOf(first); const inBash = this.#inBash && psLike === false;
-    const starts = names => said.findIndex(word => names.test(programOf(word)));
-    if (said.some(word => /^(?:BASH_ENV|ENV)=/.test(word)) || RUNS_INPUT.test(name)) return true;
-    // sudo, su and ssh start a shell of their own where no program stands behind them.
-    if (starts(/^(?:sudo|doas)$/) >= 0 && (!plainWords(words).length || /^-[si]$/.test(first))) return true;
+    const starts = names => said.findIndex(word => names.test(programOf(word))); const bare = plainWords(words);
+    if (said.some(word => /^(?:BASH_ENV|ENV)=/.test(word)) || RUNS_INPUT.test(name) || (/^-/.test(plainWords(said)[0] || '') && said.some(word => /^\d*<|^__heredoc_/.test(word)))) return true;
+    // sudo, wsl, su and ssh start a shell of their own where no program stands behind them.
+    if (starts(/^(?:sudo|doas|wsl)$/) >= 0 && (!bare.length || /^-[si]$/.test(first) || (name === 'wsl' && bare.slice(1).every(word => word.startsWith('-'))))) return true;
     if (name === 'su' ? !words.some(word => SCRIPT_OPTION.test(word)) : name === 'ssh' && plainWords(words).filter((word, at, all) => at && !word.startsWith('-') && !valueFollows(SSH_VALUES, all[at - 1])).length < 2) return true;
     const xargs = starts(/^xargs$/); if (xargs >= 0 && (name ? !onlyText(name) : plainWords(said.slice(xargs + 1)).some(word => /^[^-\d]/.test(word)))) return true;
     // What runs its words as a command may be given one by a document or a here-string too.
     if (/^(?:watch|iex|invoke-expression)$/.test(name) && words.some((word, at) => at && /^\d*<</.test(word))) return true;
-    if (readsStdin(first.startsWith('-') ? plainWords(words) : words)) { if (inBash && ONLY_POWERSHELL.test(name)) return this.splits; const seen = startsText(call.plain); if (seen) this.#add(call.plain); return !seen; }
+    if (readsStdin(bare)) { if (inBash && ONLY_POWERSHELL.test(name)) return this.splits; const seen = startsText(call.plain); if (seen) this.#add(call.plain); return !seen; }
     // A value alone is printed in PowerShell, and run behind &, a dot or a program that starts another, or where env splits a text.
     const printed = (powershell && !isWrapped(said, words) && !this.splits) || (psLike && /^["']?\$_\b/.test(first) && (this.block ??= /(?:^|[\s|;])(?:%|\?|foreach(?:-object)?|where(?:-object)?)\s*\{/i.test(this.#text)));
     if (first === '$' && (second !== ']]' || (this.feeds ??= feeds(this.#text)))) return true;
