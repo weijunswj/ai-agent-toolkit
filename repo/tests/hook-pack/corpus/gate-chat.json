@@ -793,7 +793,7 @@
       "hosts": [
         "claude"
       ],
-      "note": "R-3: the review's order stands in a code block and a line of words starts with Job: below it, so its verdict is checked against no Job line, and it is told",
+      "note": "R-3: the review's Job line stands in a code block and a line of words starts with Job: below it, so its verdict is checked against no Job line, and it is told",
       "payload": {
         "tool_name": "mcp__github__add_issue_comment",
         "tool_input": {
@@ -820,7 +820,7 @@
             "isMeta": true,
             "message": {
               "role": "user",
-              "content": "<relay from=\"coordinator\" session=\"s\" current-time=\"2026-12-04T07:40:25Z\" reason=\"spawn\">\n  Started for you by the coordinator.\n  <note>\nYour order:\n```\nGate: G2\nRoute: owner-claude opus {pin-model:owner-claude/opus}/xhigh\nAssignment: g2-1790-x-1\nJob: PR 1790 at aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n```\nJob: review it with care.\n  </note>\n</relay>"
+              "content": "<relay from=\"coordinator\" session=\"s\" current-time=\"2026-12-04T07:40:25Z\" reason=\"spawn\">\n  Started for you by the coordinator.\n  <note>\nGate: G2\nRoute: owner-claude opus {pin-model:owner-claude/opus}/xhigh\nAssignment: g2-1790-x-1\nYour order:\n```\nJob: PR 1790 at aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n```\nJob: review it with care.\n  </note>\n</relay>"
             }
           },
           {
