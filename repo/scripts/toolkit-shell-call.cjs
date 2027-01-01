@@ -658,7 +658,7 @@ const MAKES_SCRIPT = /scriptblock\]::create$|(?:invokescript|newscriptblock)$/i;
 // What a refusal says beside its reason when what it refuses is a command of a document's text (`document` on the command).
 const DOCUMENT_READ = 'It stands in the text of a document (a here-document or a here-string), which Toolkit read as commands, since a shell may run it or Toolkit cannot tell that none does. If it is only text, give that one document a command of its own, such as one that saves it to a file.';
 // And when it is one of a text the call hands on (`handed`). Named failure: a note that only prints an act was refused with no word on how to write it.
-const TEXT_READ = 'It stands in a text this command holds, which Toolkit read as commands, since a shell may be given it. If it is only text, save it to a file with your file tool, or give it a command of its own.';
+const TEXT_READ = 'It stands in a text this command holds, which Toolkit read as commands, since a shell may be given it. If it is only text, save it to a file with your file tool and give the command that file, or, where another command stands beside it, give it a command of its own.';
 const readNote = command => (command?.document ? ` ${DOCUMENT_READ}` : command?.handed ? ` ${TEXT_READ}` : '');
 // The documents of a text that its commands may run (a Set of their places): each with a shell on its line, each heredoc where a shell
 // anywhere reads its input or behind another one on its line, and each that no command is seen to be given. `source` is the text with each

@@ -138,12 +138,13 @@ const decoded = text => text.replace(/\\(?:x([\da-fA-F]{1,2})|u([\da-fA-F]{1,4})
 // The programs whose words are only text to them, each group with its reason. Every other program may hand its words to a shell. One that does so
 // in some places of its own says which words stand there (`hands`), and those are read as an unknown program's are.
 const GIT_TEXT = /^(?:-[A-Za-z]*m|-[SGF]|--(?:message|grep|author|trailer|format|pretty|date|file))$/; const GIT_GLUED = /^(?:-[A-Za-z]*m.|-[SG].|--(?:message|grep|author|trailer|format|pretty|date|file)=)/;
-const gitHands = given => { const verb = given.findIndex((word, at) => !word.startsWith('-') && !/^-[cC]$/.test(given[at - 1] || '')); return given.filter((word, at) => (given[verb] === 'grep' && at > verb ? /^-O.|^--open/.test(word) : !GIT_GLUED.test(word) && !GIT_TEXT.test(given[at - 1] || ''))); };
+const gitHands = given => { const verb = given.findIndex((word, at) => !word.startsWith('-') && !/^-[cC]$/.test(given[at - 1] || '')); return given.filter((word, at) => (given[verb] === 'grep' && at > verb ? /^-O.|^--open/.test(word) : given[verb] === 'stash' && at > verb ? false : !GIT_GLUED.test(word) && !GIT_TEXT.test(given[at - 1] || ''))); };
 const startHands = given => { let at = given.findIndex(word => !word.startsWith('/')); if (at < 0) return given; if (/^$|\s/.test(given[at]) && at + 1 < given.length) at += 1; while (/^\//.test(given[at] || '')) at += 1; const only = onlyText(programOf(given[at] || '')); return only ? only.hands?.(given.slice(at + 1)) || [] : given.slice(at); }; const IN_PLACE = /\[[^]*(?:\$\(|`)/;
 const ONLY_TEXT = Object.freeze([
-  { names: /^(?:echo|printf|cat|grep|rg|cut|sort|tr|od|head|tail|ls|stat|file|wc|jq|readlink|realpath|pwd|true|:|__subst__)$/, why: 'prints, searches or measures what it is given' },
+  { names: /^(?:echo|printf|cat|[ef]?grep|findstr|rg|cut|sort|tr|od|head|tail|ls|stat|file|wc|jq|readlink|realpath|pwd|true|:|__subst__)$/, why: 'prints, searches or measures what it is given' },
   { names: /^(?:cd|pushd|popd|for|select|case|set|return|exit)$/, why: 'goes to a folder, or keeps a value: what runs a value is asked for itself' },
-  { names: /^(?:test|\[|\[\[|read|export|local|declare)$/, why: 'compares or keeps a value, but works out a place in a list (`a[$(...)]`)', hands: given => given.filter(word => IN_PLACE.test(word)) },
+  { names: /^(?:export|local|declare)$/, why: 'keeps a value, which may be a setting of a later program', hands: given => given.filter(word => SETTING.test(word) || IN_PLACE.test(word)) },
+  { names: /^(?:test|\[|\[\[|read)$/, why: 'compares or keeps a value, but works out a place in a list (`a[$(...)]`)', hands: given => given.filter(word => IN_PLACE.test(word)) },
   { names: /^(?:(?:write|get|where|select|format|sort|measure|test|out|convertto|convertfrom)-[a-z]+|where|\?|\[(?:system\.)?(?:io\.(?:file|path|directory)|console|convert|regex|string|environment|text\.[\w.]+)\]::\w+)$/, why: 'shows or filters it in PowerShell' },
   { names: /^(?:(?:set|add)-content|new-item)$/, why: 'stores it, but may store it as a function or an alias', hands: given => (given.some(word => /^(?:function|alias):/i.test(word)) ? given : []) },
   { names: /^(?:sed|g?awk|node|python3?)$/, why: 'takes code of a language of its own, which no reader here reads' },
@@ -151,7 +152,7 @@ const ONLY_TEXT = Object.freeze([
   { names: /^start$/, why: 'takes a title for a window, but starts the program behind it', hands: startHands },
   { names: HOST_PROGRAM, why: 'takes a prompt, but runs the text of an MCP server and of a setting', hands: given => (given[0] === 'mcp' ? given : given.filter(word => /^(?:--settings=)?\{|^[\w.]+=\[/.test(word)).flatMap(word => word.match(/(["'])(?:(?!\1)[^\\]|\\.)*\1/gs)?.map(one => one.slice(1, -1)) || [])) },
   { names: /^git$/, why: 'takes a message or a pattern, but runs the text of an alias, a setting, --exec, bisect run, submodule foreach or a pager', hands: gitHands },
-  { names: /^gh$/, why: 'takes titles, bodies and queries, but runs an alias, an extension, a setting or a codespace command', hands: given => (/^(?:api|auth|browse|gist|issue|label|org|pr|project|release|run|search|secret|status|variable|workflow)$/.test(given.find(word => !word.startsWith('-')) || '') ? [] : given) },
+  { names: /^gh$/, why: 'takes titles, bodies and queries, but runs an alias, an extension, a setting or a codespace command', hands: given => (/^(?:api|auth|browse|gist|issue|label|org|pr|project|release|run|search|secret|status|variable|workflow)$/.test(given.find((word, at) => !word.startsWith('-') && !/^(?:-R|--repo|--hostname)$/.test(given[at - 1] || '')) || '') ? [] : given) },
 ]);
 const onlyText = name => ONLY_TEXT.find(({ names }) => names.test(name)); // and whether a shell's whole input starts only such programs, so that the rest of the call stays text:
 const startsText = (input = '(') => !/[(){}<>]/.test(input) && input.split(/[;&|\n]+/).every(part => { const name = programOf(part.trim().split(/\s/)[0]); const only = onlyText(name); return only && (!only.hands || /^(?:git|gh)$/.test(name)); });
@@ -278,7 +279,7 @@ class HandedTexts {
   #handed({ said, program: words, called, powershell, psLike }) {
     const program = plainWords(words); const [first = ''] = program; const name = programOf(first);
     if (!program.length || /^-|,$/.test(first) || (powershell && !called && VALUE.test(first)) || (this.#inBash && psLike === false && ONLY_POWERSHELL.test(name))) return;
-    for (const word of said) if (SETTING.test(word)) this.#word(word);
+    for (const word of said.slice(0, said.length - words.length)) if (SETTING.test(word)) this.#word(word);
     const own = program.slice(1); const only = onlyText(name); if (only) { for (const word of only.hands?.(own) || []) this.#word(word); return; }
     // A shell's script is read where it stands, and the words behind it run only where it takes them or is a file.
     if (SHELLS.test(first)) { const option = scriptAt(program); const script = program[option + 1] || ''; if (option >= 0 && !/`|__subst__|(?:^|[\s;&|(])(?:\.|source)\s/.test(script)) return; }

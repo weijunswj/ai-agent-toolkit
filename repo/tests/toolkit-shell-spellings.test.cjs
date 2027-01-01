@@ -600,7 +600,7 @@ test('a refusal of a fed line names the rule and the plain way, as for the same 
   const ctx = context(t); const form = "while read -r l; do $l; done <<< 'X'";
   const says = command => hold.decide({ cwd: ctx.repo, tool_name: 'Bash', tool_input: { command } }, { ...ctx.options, host: 'claude' })?.deny;
   // The same words, and behind them which text was read and what to do where it is only text.
-  const note = /^ It stands in a text this command holds.*save it to a file with your file tool, or give it a command of its own\.$/;
+  const note = /^ It stands in a text this command holds.*save it to a file with your file tool and give the command that file, or, where another command stands beside it, give it a command of its own\.$/;
   const behind = (said, plain) => { assert.ok(said.startsWith(plain), said); assert.match(said.slice(plain.length), note); };
   behind(says(form.replace('X', LAUNCH)), says(LAUNCH)); assert.match(says(LAUNCH), /must not approve a merge.*Put the prompt in a file/); assert.doesNotMatch(says(LAUNCH), /It stands in a text/);
   assert.match(says(form.replace('X', PUSH)), /cannot read where it pushes.*Run the push as its own plain git command/);
