@@ -130,7 +130,7 @@ The claim prints "Takeover claimed, not done yet" and its open steps, kept on th
 7. **Memory tidy (`memory`):** step 9d.
 8. **Governance table (`table`):** step 9e.
 9. **Scheduled tasks (`scheduled`):** step 9g.
-10. **Ready merges (`land`):** give each pull request that is ready to land its landing step or its named wait. A merge OK given in the old controller's chat does not carry over: ask again at each merge.
+10. **Ready merges (`land`):** give each pull request that is ready to land its landing step or its named wait. A merge OK given in the old controller's chat does not carry over: ask again at each merge that needs the owner's OK. One that lands by the repository's or the task's auto-merge asks nothing.
 
 Done means placed, not answered: a step whose rest waits on the owner is done once their question or text is ready for the ending. Mark steps with the printed `takeover-steps --done <ids>` line, or `--skip <id> --reason "<why>"` for one you will not do. A reason belongs to one step: give it in a call for that step alone; after the last mark it can still be put right the same way. Mark a step only after every command it prints, not the first one alone; `memory` is refused until its list was made after the claim, and `findings` while a finding is due (the refusal names each; one whose answer starts new work is named in the step instead). `takeover-steps` alone lists what is open and may be run by anyone. Only the last mark prints "Takeover done".
 

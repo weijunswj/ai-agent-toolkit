@@ -262,3 +262,25 @@ test('a copy that is not there is said as before, and one that can be used is mo
   assert.match(good.go(LANES, true).result.settings.text, /\(this computer, moved from the evidence store, whose copy was removed\)$/);
   assert.equal(good.github.files.has(COPY), false);
 });
+
+// ---- reads after the claim ----------------------------------------------------------------------
+
+test('free lanes picked while the signed-in account was not read say that one of them may have a pull request already', () => {
+  const own = bad => {
+    const fx = fixture();
+    let seen = 0;
+    fx.github.intercept(call => (call.method === 'GET' && call.path === 'user' && (seen += 1) > 1 && bad ? bad() : undefined));
+    return fx.takeover().result;
+  };
+  for (const bad of [BAD['cut off'], BAD.empty]) assert.match(own(bad).done_line, /free lanes: [^;]*#423 can start [^;]*; the signed-in account was not read, so one of them may have an open pull request already: run show --queue before you start it;/);
+  assert.doesNotMatch(own(null).done_line, /account was not read/);
+});
+
+test('a moved settings copy whose removal no read confirmed is not said to be there, nor gone', () => {
+  for (const bad of [BAD['cut off'], BAD.refused]) {
+    const fx = withCopy(copyOf());
+    let gone = false;
+    fx.github.intercept(call => { if (call.method === 'DELETE') gone = true; return gone && call.method === 'GET' && call.path.includes(`/contents/${COPY}?`) ? bad() : undefined; });
+    assert.match(fx.go(LANES, true).result.settings.text, /\(this computer, moved from the evidence store; nothing shows that its copy at state\/acme\/app\/controller-settings\.json is gone: if it is still there, remove it with toolkit-store\.cjs\)$/);
+  }
+});

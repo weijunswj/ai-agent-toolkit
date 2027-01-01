@@ -19,6 +19,7 @@ const { NEW, REPO, STORE_PATH, controller, fixture: programme } = require('./pro
 const { PLANTED, git, world } = require('./support/toolkit-store-world.cjs');
 const { pii, prText } = require('./support/personal-data-fixtures.cjs');
 const answers = require('./support/controller-notes-answers.cjs');
+const { MERGE_OKS } = require('../../skills/github-program-reconciler/scripts/programme-takeover-work.cjs');
 const { CHILD, HOUR, NOW, SESSION, iso, fixture: chat, sectionOf, reads } = require('./support/owed-check-fixture.cjs');
 const { builderFolder } = require('./support/unsaved-build.cjs');
 
@@ -139,10 +140,10 @@ test('red-first (PR 2410 G2 M2): what the file holds decides, also where the sto
 
 test('a merge OK written after the draft is marked as the notes are saved, once however often they are, and the drafted words are left', t => {
   const fx = desk(t);
-  const text = '# Notes\n\n- The owner said yes to PR 12: merge it when green\n- Task 12 waits.\n- A merge OK does not carry over: ask again at each merge\n';
+  const text = `# Notes\n\n- The owner said yes to PR 12: merge it when green\n- Task 12 waits.\n- ${MERGE_OKS}\n`;
   assert.equal(fx.save(text), 0, fx.err);
   const saved = fx.store.remoteFile(FILE);
-  assert.match(saved, /merge it when green \(no merge approval carries over: ask again\)\n- Task 12 waits\.\n- A merge OK does not carry over: ask again at each merge\n$/);
+  assert.ok(saved.endsWith(`merge it when green (no merge approval carries over: ask again)\n- Task 12 waits.\n- ${MERGE_OKS}\n`), saved);
   fx.publish();
   fx.run('draft');
   assert.equal(fx.save(fx.out), 0, fx.err);

@@ -429,7 +429,7 @@ function settleSettings(fact, { local, binding, transport, environment = process
     const answer = transport.request('DELETE', where, { message: 'controller settings: moved to the controller\'s computer', sha: fact.store.sha, branch: store.branch || 'main' });
     removed = answer.status === 200 && transport.request('GET', `${where}?ref=${encodeURIComponent(store.branch || 'main')}`).status === 404;
   } catch (error) { if (!error.code) throw error; }
-  return { lanes, state: 'set', text: `${describe} (this computer, moved from the evidence store${removed ? ', whose copy was removed' : `; remove its copy at ${settings.storePath(binding.repository)} with toolkit-store.cjs`})${then}`, store: null };
+  return { lanes, state: 'set', text: `${describe} (this computer, moved from the evidence store${removed ? ', whose copy was removed' : `; nothing shows that its copy at ${settings.storePath(binding.repository)} is gone: if it is still there, remove it with toolkit-store.cjs`})${then}`, store: null };
 }
 
 // The owner's lane number, saved with their words on this computer before anything is claimed: the settings fact with it, or

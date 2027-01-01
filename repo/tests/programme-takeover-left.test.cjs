@@ -287,7 +287,7 @@ test('red-first: a verdict on the pull request that no record holds is recorded,
 
 test('red-first: the takeover says in one line that a merge OK given in the old chat does not carry over', () => {
   const fx = world({ 501: gate('g1-501', 'G1', away()) });
-  const said = 'A merge OK the owner gave in the old controller\'s chat does not carry over: ask again at each merge';
+  const said = 'A merge OK the owner gave in the old controller\'s chat does not carry over: ask again at each merge that needs the owner\'s OK';
   assert.ok(fx.run(['takeover', '--session', NEW, ...WORDS], placed).result.includes(`\n${said}.\n`));
   assert.equal(claimed(fx).owed.filter(line => line === said).length, 1);
 });
