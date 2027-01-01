@@ -97,3 +97,17 @@ test('red-first and break list (#1807 row 219): a turn whose only return stands 
     assert.equal(listed, '');
   }
 });
+
+// The same behind an earlier hand-over (PR 2514 G2 round 3, siblings): a plain return given again is told by the ready line, and a
+// quoted one at the same commit was told by nothing once an order came between.
+test('red-first (#1807 row 219): a quoted return is listed at the same commit as an earlier hand-over too', t => {
+  const { HANDED, LOOK, ORDER, OTHER, chat, turn, waiterOf } = require('./support/chat-standing.cjs');
+  const { READY_HEAD } = require('./support/owed-check-fixture.cjs');
+  const quoted = text => `All done.\n\n\`\`\`\nnpm test\n\n${text}`, again = head => returnText({ id: 'g1-1-r2', head });
+  const says = (text, calls, head = READY_HEAD) => waiterOf(chat(t, [...turn(120, HANDED), ...turn(30, text, { calls, sent: 41 })], { head, sent: [[41, ORDER]] })).read({ checks: true }).items
+    .map(({ section, text: said }) => `${section}${/its turn ended at/.test(said) ? ', this turn' : ''}`);
+  for (const [name, text, calls, head] of [['a new return', again(READY_HEAD), []], ['a new return after a look', again(READY_HEAD), [LOOK]], ['the same return', HANDED, []], ['at another commit', again(OTHER), [], OTHER]]) {
+    assert.deepEqual(says(quoted(text), calls, head), ['result, this turn'], name);
+    assert.deepEqual(says(text, calls, head), ['ready'], `${name}, plain`);
+  }
+});
