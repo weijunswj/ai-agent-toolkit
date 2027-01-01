@@ -100,7 +100,7 @@ test('quietGit leaves no command that starts the clean-up, in any kind of reposi
 // sides of one choice (`bare ? ['init', …] : ['init', …]`) make one, a second call for the same one right after the first is none, and what a
 // comment says is nothing. Every shared fixture has to do it in each one. A test file has to where it copies a folder whole, as the copy is
 // where the lock file shows.
-const MAKES = /(?<!: |\] : \[|note\()(["'`])(?:git )?(?:init(?:\1[,\])]| -)|clone(?:\1[,\]]| -))/g; const isWhole = text => [...text.matchAll(/\bcp(?:Sync)?\([^;]*?recursive: true[^;}]*\}/g)].some(([call]) => !call.includes('filter'));
+const MAKES = /(?<!: |\] : \[|note\()(["'`])(?:git )?(?:init(?:\1[,\])]| -)|clone(?:\1[,\]]| -))/g; const isWhole = text => [...text.matchAll(/\bcp(?:Sync)?\([^;]*?recursive: true[^;}]*\}/g)].some(([call]) => !call.includes('filter')) || (/\bcp(?:Sync)?\(/.test(text) && /= \{[^}]*recursive: true/.test(text));
 const codeOf = text => text.replace(/^\s*\/\/.*$/gm, '').replace(/(?<=[;{}),] )\/\/ .*$/gm, '');
 const quieted = text => {
   let last = ''; const steps = [...text.matchAll(new RegExp(`${MAKES.source}|(?:for \\(const \\w+ of \\[([^\\n]*?)\\]\\) )?quietGit\\(([^\\n;]*)`, 'g'))];
@@ -120,6 +120,7 @@ test('that scan sees each repository that is left out', () => {
     ['a clone beside it', 'a.cjs', `${init('a')}${quiet('a')}run(['clone', a, b]);\n`, true], ['the helper is loaded and not used', 'a.cjs', `const { quietGit } = require('./quiet-git.cjs');\n${init('a')}`, true], ['a test with two copies, one of them filtered', 'a.test.cjs', `${init('a')}fs.cpSync(a, b, { recursive: true, filter });\n${copy}`, true],
     ['a choice, and one beside it', 'a.cjs', `git(bare ? ['init', '--bare'] : ['init']);\n${init('b')}${quiet('a')}`, true], ['one choice is one', 'a.cjs', `git(bare ? ['init', '--bare'] : ['init']);\n${quiet('a')}`, false],
     ['one is made quiet twice', 'a.cjs', init('a') + init('b') + quiet('a') + quiet('a'), true], ['a comment says so', 'a.cjs', `${init('a')}// ${quiet('a')}run(); // quietGit(a)\n`, true], ['the command as one text', 'a.cjs', "execSync('git init -q');\n", true], ['a copy with more settings, over two lines', 'a.test.cjs', `${init('a')}fs.cpSync(a, b,\n  { force: true, recursive: true, dereference: true });\n`, true],
+    ['a copy whose settings stand elsewhere', 'a.test.cjs', `const whole = { recursive: true };\n${init('a')}fs.cpSync(a, b, whole);\n`, true], ['a copy by a promise', 'a.test.cjs', `${init('a')}await fs.promises.cp(a, b, { recursive: true });\n`, true], ['the command in other quotes', 'a.cjs', 'git(a, "init", "-q");\n', true],
     ['each one is quiet', 'a.cjs', init('a') + init('b') + quiet('a') + quiet('b'), false], ['a list of both', 'a.test.cjs', `${init('a')}${init('b')}for (const one of [a, path.join(b, 'c')]) quietGit(one);\n${copy}`, false],
     ['a test that copies nothing', 'a.test.cjs', init('a'), false], ['a word that is no command', 'a.test.cjs', `note('clone', 'x'); const one = { subtype: 'init', x };\n${copy}`, false],
   ]) assert.equal(isLoud(name, text), loud, what);
