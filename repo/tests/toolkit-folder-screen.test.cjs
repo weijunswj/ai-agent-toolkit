@@ -132,6 +132,7 @@ test('red-first (#2366): elsewhere in Toolkit\'s folder only the short written l
 // that meet the place's condition and must still be refused. A line starts in a folder elsewhere, or in the one named beside it.
 const SH = 'asks', PS = 'powershell';
 const BREAKS = [
+  ['a list of names with a step up in it', SH, [`cd ${CODE} && rm -rf .{.,x}/../y`, `cd ${CODE}; ls .tmp/{a,b}; rm -rf ../.{.,x}`, `cd ${CODE} && (ls; rm -rf ../.{x,.}`, `cd ${CODE} && rm -rf ../{.,x}.`, `cd ${CODE} && rm -rf {.,x}{.,y}/..`, `cd ${CODE} && rm -rf ../.{x,{.,y}}`, `cd ${CODE} && rm -rf ../..{,/x}`, `cd ${CODE} && rm -rf ../".{.,x}" ../.{.,x}`]],
   ["a name that only starts like the folder's", SH, ['rm -rf ~/.ai-agent-toolkit.', 'rm -rf ~/.ai-agent-toolkit.json ~/.ai-agent-toolkit', 'tar xf ~/.ai-agent-toolkit-old.tar; mv ~/.ai-agent-toolkit gone', 'rm -rf ~/.ai-agent-toolkit:']],
   ['a command that only lists', SH, ['./ls ~/.ai-agent-toolkit', 'test.sh ~/.ai-agent-toolkit', 'ls ~/.ai-agent-toolkit; find-all ~/.ai-agent-toolkit', "find ~/.ai-agent-toolkit $'-delete'"]],
   ['a filter behind it', SH, ['ls ~/.ai-agent-toolkit | grep x | xargs rm', 'ls ~/.ai-agent-toolkit | head | sh', 'ls ~/.ai-agent-toolkit | sort | sort.sh', 'ls x | tail ~/.ai-agent-toolkit']],
