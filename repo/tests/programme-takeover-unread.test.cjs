@@ -574,7 +574,7 @@ BREAKS.push(
   ['the store asked again is private', 'an error\'s words with status 200', /^STORE_UNREACHABLE: .*an incomplete answer/, () => askedAgain({ message: 'Server Error' })],
   ['the store asked again is private', 'it says public', /^STORE_UNREACHABLE: .*no longer private/, () => askedAgain({ private: false, visibility: 'public' })],
   ['the store met GitHub\'s limit', 'a hidden store, whose words speak of a limit', /could not be read \(404\)\. Choose a private repository/, () => storeSays(404, 'rate limit')],
-  ['the store met GitHub\'s limit', 'no right to read it, with requests left', /could not be read \(403\)\. Choose a private repository/, () => storeSays(403, 'Must have admin rights', { 'x-ratelimit-remaining': '12' })],
+  ['the store met GitHub\'s limit', 'no right to read it, with requests left', /could not be read \(403\)\. Choose a private repository you can write to in \S+\.json\.(?!.*again)/, () => storeSays(403, 'Must have admin rights', { 'x-ratelimit-remaining': '12' })],
   ['the store met GitHub\'s limit', 'not signed in, with a time to come back', /could not be read \(401\)\. Choose a private repository/, () => storeSays(401, 'Bad credentials', { 'retry-after': '5' })],
   ['the store met GitHub\'s limit', 'its second limit, in capitals', /limit on requests, HTTP 403\)/, () => storeSays(403, 'Secondary Rate Limit')],
   ['a default branch was read', 'an object in its place', /^RIGHTS_UNREAD: /, () => text(reading(`repos/${REPO}`, 2, branchOf({ name: 'main' })))],
@@ -583,6 +583,9 @@ BREAKS.push(
   ['a default branch was read', 'another name than main', /^claimed: /, () => text(reading(`repos/${REPO}`, 2, branchOf('trunk')))],
   ['a failed read is left without "again"', 'GitHub\'s own words name a 404', /failed \(502\): upstream \(404\)\. Run the same command again\.$/, () => first(502, 'upstream (404)')],
   ['a failed read is left without "again"', 'GitHub\'s limit at the first read', /rate limit exceeded\. Run the same command again\.$/, () => first(403, 'API rate limit exceeded')],
+  ['a failed read is left without "again"', 'GitHub\'s limit at the store\'s branch', /could not be read \(403\)\. Run the same command again\.$/, () => text(reading(`repos/${STORE_REPO}/branches/main`, 1, () => ({ status: 403, json: { message: 'API rate limit exceeded' } })))],
+  ['a failed read is left without "again"', 'GitHub\'s limit as the new record is read back', /could not be read \(HTTP 403\)\. No claim was made\. Run the same command again\.$/, () => { const fx = fixture(); let posted = false; fx.github.intercept(call => { if (POSTS(call)) posted = true; return posted && call.method === 'GET' && /issues\/comments\/\d+$/.test(call.path) ? { status: 403, json: { message: 'API rate limit exceeded' } } : undefined; }); return text(fx); }],
+  ['a failed read is left without "again"', 'a repository GitHub says this account may not read', /failed \(403\): Resource not accessible$/, () => first(403, 'Resource not accessible')],
   ['a failed read is left without "again"', 'a repository this account cannot see', /failed \(404\): Not Found$/, () => first(404, 'Not Found')],
   ['a failed read is left without "again"', 'a store branch that is not there', /could not be read \(404\)\.$/, () => text(reading(`repos/${STORE_REPO}/branches/main`, 1, GONE))],
 );

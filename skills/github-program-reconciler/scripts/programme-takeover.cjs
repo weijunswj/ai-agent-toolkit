@@ -272,12 +272,12 @@ function readOnce(get, path) {
 }
 // A gh call that ran out of time, as a takeover says it. The shared transport keeps its own words: a hook tells a time-out by them.
 const lateWords = text => text.replace(/gh could not run: .*?ETIMEDOUT/g, 'gh ran out of time before an answer came (a busy computer or a slow network)');
-// A read that failed, where the words name no next step. One refused for what it asks (401, 403, 404) fails again, save at GitHub's limit.
+// A read that failed, where the words name no next step. One refused for what it asks (401, 404, a 403 that says why) fails again; a 403 may be GitHub's limit.
 const FAILED_READ = /^(?:Reading|Listing) .* failed \(|could not be read \(|gh returned no HTTP status|gh ran out of time/;
 function saidPlainly(run) {
   try { return run(); } catch (error) {
     const said = lateWords(String(error.message));
-    const again = FAILED_READ.test(said) && !/\bagain\b/.test(said) && (!/(?:failed|be read) \((?:HTTP )?40[134]\)/.test(said) || /rate limit/i.test(said));
+    const again = FAILED_READ.test(said) && !/\bagain\b|\bChoose a\b/.test(said) && !/(?:failed|be read) \((?:HTTP )?(?:40[14]\)|403\): (?!.*rate limit))/i.test(said);
     error.message = again ? `${said.replace(/\.$/, '')}. Run the same command again.` : said;
     throw error;
   }
