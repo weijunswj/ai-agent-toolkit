@@ -111,7 +111,7 @@ const BREAKS = {
   'documents that the commands of a text share': ["cat > a <<'A'; sh <<'B'\nls\nA\nX\nB", "cat <<'A' | sh; cat > b <<'B'\nX\nA\nls\nB", "(ls | sh; cat > a <<'A'\nX\nA", "sh -c \"cat <<'A' | sh\nX\nA\"", "cat > a <<'A'\nX\nA\ncat > b <<'A'\nX\nA\nls | sh"],
   'a program that another one starts': ["nohup sh -c 'X'", "sudo nohup tool 'X'; ls", "(env A=b nohup tool 'X'", "echo 'X' | nohup sh"],
   'a line of a text that a shell is given': ["printf 'ls\nX\n' | sh", "cat <<'A' | sh\nls\nX\nA", "(cat <<'A' | bash\nls; X\nls\nA", "echo 'ls\nif a; then X; fi' | sh"],
-  'a here-string beside a copied input': ["0<<<'X' <&0", "ls; 0<<<'X' <&3; ls", "(cat 0<<<'X' <&0", "tool <&3 <<<'X'", "0<<<'X' <&0 cat"],
+  'a here-string beside a copied input': ["0<<<'X' <&0", "ls; 0<<<'X' <&3; ls", "(cat 0<<<'X' <&0", "tool <&3 <<<'X'", "0<<<'X' <&0 cat", "0<<<'X'|<&0", "cat <<<'X' | tr a b | 3<&0"],
   'a shell behind a sign': ["y=$<<A sh -c 'X'", "y=$<<A sh -c 'X'\nls\nA", "ls; (>f sh -c 'X'", "2>f bash -c 'ls; X'", "'X' | pwsh { -Command:$_}", "pwsh<<A\n'X'|>(<<<)>\nA"],
   'a sign that writes over a file': ["FIRST>|x REST", "ls; FIRST >| x REST; ls", "(ls; >|x FIRST REST", "echo 'X' >| x | sh", "sh>|x -c 'X'", "ls | sh; echo 'X' >| a.md", "echo '>'| FIRST REST", "echo 'X' >| sh", "echo \\>| FIRST REST", "echo \"FIRST>|x REST\" | sh"],
   'a number or a name that belongs to a redirect': ["FIRST REST 2>x", "ls 2>x; FIRST>x REST", "(echo a 1>x; sh 0<<<'X'", "{fd}>x FIRST REST"],

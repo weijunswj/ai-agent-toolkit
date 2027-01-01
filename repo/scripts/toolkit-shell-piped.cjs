@@ -278,7 +278,7 @@ class HandedTexts {
   }
   #here(said) { const here = said.findIndex(word => /^\d*<<</.test(word)); if (here >= 0) this.#add(said.slice(here).join(' ').replace(/^\d*<<<\s*/, '')); }
   #handed({ said, program: words, called, powershell, psLike }) {
-    if (said.some(word => /^\d*<&/.test(word))) this.#here(said); // beside a copied input it is not told which of the two is read
+    if (this.copies ??= /<&/.test(this.#text)) this.#here(said); // beside a copied input it is not told which of the two is read
     const program = plainWords(words); const [first = ''] = program; const name = programOf(first);
     if (!program.length || /^-|,$/.test(first) || (powershell && !called && VALUE.test(first)) || (this.#inBash && psLike === false && ONLY_POWERSHELL.test(name))) return;
     for (const word of said.slice(0, said.length - words.length)) if (SETTING.test(word)) this.#word(word);
