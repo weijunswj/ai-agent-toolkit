@@ -9,7 +9,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
-const { fixture, state, wroteNothing, REPO, STORE_REPO, NEW } = require('./programme-takeover-fixture.cjs');
+const { fixture, state, wroteNothing, REPO, STORE_REPO, NEW, WORDS } = require('./programme-takeover-fixture.cjs');
 
 const temps = [];
 test.after(() => { for (const dir of temps) fs.rmSync(dir, { recursive: true, force: true }); });
@@ -95,7 +95,7 @@ for (const [label, options, words, code] of ACCOUNTS) {
     wroteNothing(fx, run, 'a held takeover');
     assert.equal(run.error.message, dry.result.holds[0].detail, 'the dry run says what the real one does');
     if (code === 'ACCOUNT_UNREAD') {
-      assert.match(run.error.message, /^Nothing says which account the old controller writes as: its takeover record \(comment \d+\) (?:was not read \((?:HTTP 502|an incomplete answer)\)|is gone|names no account), and (?:the state commits read do not name it|the state commits were not read \(HTTP 502\))\. /);
+      assert.match(run.error.message, /^Nothing says which account the old controller writes as: its takeover record \(comment \d+\) (?:was not read \((?:HTTP 502|an incomplete answer|it is gone)\)|names no account), and (?:the state commits read do not name it|the state commits were not read \(HTTP 502\))\. /);
       assert.match(run.error.message, /Nothing was claimed\. Run the same command again first: .* sign in with the account it wrote as; .* ask the owner .* --owner-stop and --owner-account\.$/);
     }
   });
@@ -116,6 +116,38 @@ test('the owner is asked once whether it stopped and this account may take over;
   const read = second({ login: null });
   assert.equal(read.takeover(MAY, { session: NEW }).error, null);
   assert.doesNotMatch(read.records().at(-1).body, /its account was not read|new account may/);
+});
+
+// A takeover as a person reads it: the printed dry run, and the printed answer of the claim.
+const printed = (fx, words, apply = false) => fx.run(['takeover', '--session', NEW, ...WORDS, ...words, ...(apply ? ['--apply', '--controller'] : [])]).result;
+test('a last holder\'s record that was not read is said in the dry run, the answer and the new record, where the state commits alone named the account; only a whole read says that no record names it', () => {
+  const shapes = { refused: [BAD.refused, 'HTTP 502'], 'cut off': [BAD['cut off'], 'an incomplete answer'], gone: [GONE, 'it is gone'] };
+  for (const [shape, [record, why]] of Object.entries(shapes)) {
+    const fx = second({ record, login: null });
+    const said = `its takeover record (comment ${fx.recordOf}) was not read (${why})`;
+    const dry = printed(fx, []);
+    assert.ok(dry.includes(`: epoch 2, held by a INT-TK421- controller; ${said}; a takeover makes it epoch 3\n`), `${shape}: ${dry}`);
+    assert.equal(fx.dry([], { session: NEW }).result.parent.holder_unread, said, shape);
+    const done = printed(fx, [], true);
+    assert.ok(done.startsWith(`Takeover claimed, not done yet: ${NEW} holds #421 at epoch 3 (was 2; ${said}); `), `${shape}: ${done.slice(0, 400)}`);
+    assert.match(fx.records().at(-1).body, /; old writer stopped: its last own write is /, shape);
+    assert.ok(fx.records().at(-1).body.includes(`; ${said}; next: `), `${shape}: ${fx.records().at(-1).body}`);
+    for (const text of [dry, done, fx.records().at(-1).body]) assert.doesNotMatch(text, /no earlier record/, shape);
+  }
+  // Both read: the holder by name, and nothing said of an unread record. None was ever left: no record names it.
+  const whole = second({ login: null });
+  assert.match(printed(whole, []), /held by desk-controller-5; a takeover/);
+  assert.doesNotMatch(printed(whole, [], true) + whole.records().at(-1).body, /its takeover record/);
+  assert.match(printed(fixture(), []), /held by a INT-TK421- controller no earlier record names; a takeover/);
+  // A dry run held before that read was made says that, in place of what the record would have said.
+  assert.match(printed(answered(second({ login: null }), call => call.path === 'user', BAD.refused), []), /held by a INT-TK421- controller; its takeover record was not looked up; a takeover/);
+});
+
+test('a source of the last writes that was not read is said in the dry run and the answer too, where the owner\'s words carry it', () => {
+  const unread = () => { const fx = fixture(); fx.github.intercept(call => (call.method === 'GET' && call.path.includes('/activity?') ? BAD.refused() : undefined)); return fx; };
+  assert.match(printed(unread(), STOPPED), /\nStop: proven \(the owner's words\); not read: merges \(HTTP 502\)\n/);
+  assert.match(printed(unread(), STOPPED, true), /^Takeover claimed, not done yet: \S+ holds #421 at epoch 2 \(was 1; not read: merges\); /);
+  assert.doesNotMatch(printed(fixture(), STOPPED), /not read: /);
 });
 
 test('the words about the account never stand alone, as a printed blank, or with private text', () => {

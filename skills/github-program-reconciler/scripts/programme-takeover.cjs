@@ -655,14 +655,17 @@ class TakeoverRun {
   commentUrl(row) { return row.html_url || `https://github.com/${this.repository}/issues/${this.parent}#issuecomment-${row.id}`; }
 
   // The old holder's own takeover record: who posted it, and its name, only when that record already
-  // names it in public. `why` says why it names no account.
+  // names it in public. `why` says why it names no account, `unread` that it was not read.
   heldRecord(parentDoc) {
     const taken = Array.isArray(parentDoc.private?.takeovers) ? parentDoc.private.takeovers.at(-1) : null;
     const holder = parentDoc.fence.holder_session;
     if (!taken?.comment_id || !holder) return { name: null, author: null, why: 'it left no takeover record' };
     const comment = this.get(`repos/${this.repository}/issues/comments/${taken.comment_id}`);
     const record = `its takeover record (comment ${taken.comment_id})`;
-    if (comment.status !== 200 || !comment.json?.id) return { name: null, author: null, why: comment.status === 404 ? `${record} is gone` : `${record} was not read (${unread(comment.status)})` };
+    if (comment.status !== 200 || !comment.json?.id) {
+      const why = `${record} was not read (${comment.status === 404 ? 'it is gone' : unread(comment.status)})`;
+      return { name: null, author: null, why, unread: why };
+    }
     const named = new RegExp(`(?<![A-Za-z0-9._-])${escapeRegExp(holder)}(?![A-Za-z0-9_-])`).test(String(comment.json?.body || ''));
     return { name: named && !privateText(holder) ? holder : null, author: comment.json.user?.login || null, why: `${record} names no account` };
   }
@@ -704,7 +707,7 @@ class TakeoverRun {
     const branch = repo.json?.default_branch || 'main';
     const get = path => this.get(path);
     const toolkit = readToolkit(get);
-    const facts = { login, permission, branch, holds, stop: null, oldName: null, fence: null, attention: null, appointment: false, toolkit, sweep: this.sweep(branch), settings: settingsOf(get, this.binding, this.settingsHome),
+    const facts = { login, permission, branch, holds, stop: null, oldName: null, oldUnread: null, fence: null, attention: null, appointment: false, toolkit, sweep: this.sweep(branch), settings: settingsOf(get, this.binding, this.settingsHome),
       versions: versionsOf({ get, main: toolkit.main, chat: this.input.chat, repository: this.repository, branch, git: this.git }) };
     if (this.writer.prefix !== this.prefix) hold('ROLE_REFUSED', `A lane controller (${this.writer.prefix}) never holds the parent document.`);
     if (!login) hold('ACCOUNT_MISMATCH', `The signed-in GitHub account could not be read (${unread(user.status)}). Run the same command again; if it stays so, look at gh auth status.`);
@@ -721,6 +724,7 @@ class TakeoverRun {
     facts.fence = { ...doc.fence };
     // A parent nobody holds, or only setup holds, is appointed without a stop proof.
     facts.appointment = !doc.fence.holder_session || doc.fence.holder_session === state.SETUP_HOLDER;
+    if (!facts.appointment) facts.oldUnread = 'its takeover record was not looked up';
     const retired = Array.isArray(doc.private?.retired_holders) ? doc.private.retired_holders : [];
     if (state.isHolder(doc, this.writer)) {
       const taken = Array.isArray(doc.private?.takeovers) ? doc.private.takeovers.at(-1) : null;
@@ -731,7 +735,7 @@ class TakeoverRun {
     if (holds.length) return facts;
     if (facts.appointment) { holds.push(...this.laneHold(facts.settings)); return facts; }
     const held = this.heldRecord(doc);
-    facts.oldName = held.name;
+    Object.assign(facts, { oldName: held.name, oldUnread: held.unread || null });
     facts.stop = this.readStop(facts);
     const other = [held.author, facts.stop.sources[0].author].find(account => account && !same(account, login));
     if (other) {
@@ -755,7 +759,7 @@ class TakeoverRun {
     const name = facts.oldName ? `old writer ${facts.oldName}` : 'old writer';
     const seen = last && last.at === since ? `its last own write is ${last.what} at ${last.at}` : since ? `no own write of it since ${since}` : 'no own write of it found';
     const said = this.input.ownerStop ? `the owner said "${this.input.ownerStop}"; ${this.accountWords(facts)}` : '';
-    return `${name} stopped: ${said}${seen}${this.input.ownerStop ? '' : `, ${QUIET_MS / 60000} minutes or more before this record`}${unread.length ? `; not read: ${unread.map(entry => entry.replace(/ \(.*$/, '')).join(', ')}` : ''}`;
+    return `${name} stopped: ${said}${seen}${this.input.ownerStop ? '' : `, ${QUIET_MS / 60000} minutes or more before this record`}${facts.oldUnread ? `; ${facts.oldUnread}` : ''}${unread.length ? `; not read: ${unread.map(entry => entry.replace(/ \(.*$/, '')).join(', ')}` : ''}`;
   }
 
   // ---- the record ---------------------------------------------------------------------------
@@ -1078,7 +1082,7 @@ class TakeoverRun {
       governance: { state: 'ENABLED' }, account: { login: facts.login || null, permission: facts.permission },
       toolkit: { main: facts.toolkit.main, controller_blob: facts.toolkit.controller_blob }, versions: facts.versions, sweep: facts.sweep, settings: facts.settings ? { state: facts.settings.state, text: facts.settings.text } : null, attention: facts.attention,
       notes: new (require('../../../repo/scripts/toolkit-controller-notes-file.cjs').ControllerNotes)(this.binding.store).line(this.transport, ms(this.now())),
-      parent: { issue: this.parent, epoch: fence?.epoch ?? null, held: Boolean(fence?.holder_session), holder_prefix: fence?.holder_prefix ?? null, holder: facts.oldName,
+      parent: { issue: this.parent, epoch: fence?.epoch ?? null, held: Boolean(fence?.holder_session), holder_prefix: fence?.holder_prefix ?? null, holder: facts.oldName, holder_unread: facts.oldUnread,
         next_epoch: fence ? fence.epoch + 1 : null },
       stop: !fence || facts.appointment ? null : { proven: Boolean(stop) && !this.stopHold(stop, this.clock()), by: this.input.ownerStop ? 'owner' : 'quiet',
         last_write: stop?.last || null, quiet_at: stop?.since ? iso(ms(stop.since) + QUIET_MS) : null, sources: stop?.sources.map(({ name, read, reason }) => ({ name, read, ...(reason ? { reason } : {}) })) || [] },
@@ -1179,7 +1183,8 @@ class TakeoverRun {
   // owner's lane number is not in it; the report's own settings line has every value.
   doneLine(facts, result) {
     const handover = require('./programme-handover.cjs').handoverUrl(this.binding.store, this.parent);
-    return [`Takeover claimed, not done yet: ${this.writer.session} holds #${this.parent} at epoch ${result.parent.epoch} (was ${facts.fence.epoch}${facts.oldName ? `, ${facts.oldName}` : ''})`,
+    const sources = (result.stop?.sources || []).filter(entry => !entry.read).map(entry => entry.name);
+    return [`Takeover claimed, not done yet: ${this.writer.session} holds #${this.parent} at epoch ${result.parent.epoch} (was ${facts.fence.epoch}${facts.oldName ? `, ${facts.oldName}` : ''}${facts.oldUnread ? `; ${facts.oldUnread}` : ''}${sources.length ? `; not read: ${sources.join(', ')}` : ''})`,
       `record ${result.record.record_id} ${result.record.url}`, `Toolkit main ${short(facts.toolkit.main)}, Controller blob ${short(facts.toolkit.controller_blob)}`,
       facts.versions.line, `latest sweep run: ${facts.sweep.status}`, `controller settings: ${['unread', 'unreadable'].includes(facts.settings.state) ? facts.settings.text : 'kept on this computer only'}`,
       takeoverWork.gatesLine(result.work), takeoverWork.slotsLine(result.work, { lanes: false }), takeoverWork.numbersLine(result.work), `open steps: ${result.steps.open.join(', ')}`, `handover file ${handover}`, `next: ${this.input.next}`].join('; ') + '.';
@@ -1284,6 +1289,7 @@ function formatTakeover(result) {
   // Not in the done line, which may be posted: a copy may name another repository.
   if (result.done_line) return `${result.done_line}\n${result.settings?.unused ? `Controller settings: ${result.settings.text.includes('made from Toolkit\'s default') ? 'made from Toolkit\'s default; ' : ''}${result.settings.unused}.\n` : ''}${owed}${result.next_action}\n${table}`;
   if (result.owed) return `${result.holds.map(entry => `${entry.code}: ${entry.detail}`).join('\n')}\nNothing was written. Parent #${parent.issue} is at epoch ${parent.epoch}; ${takeoverWork.gatesLine(result.work)}; ${takeoverWork.slotsLine(result.work)}.\n${owed}${table}`;
+  const missed = (stop?.sources || []).filter(entry => !entry.read).map(entry => `${entry.name} (${entry.reason})`);
   const lines = [`Takeover dry run${result.repository ? ` of ${result.repository.name} (default branch ${result.repository.default_branch})` : ''}: ${result.ready ? 'ready' : 'not ready'}. Nothing was written.`,
     `Governance: ${result.governance.state}`, ...tableLines(result.table),
     ...(result.account ? [`Account: ${result.account.login || 'not read'} (${result.account.permission})`] : []),
@@ -1292,9 +1298,9 @@ function formatTakeover(result) {
     ...(result.notes ? [result.notes] : []),
     ...(result.settings ? [`Controller settings: ${result.settings.text}`] : []),
     ...(result.sweep ? [`Latest sweep run: ${result.sweep.status}${result.sweep.url ? ` (${result.sweep.url})` : ''}`] : []),
-    ...(parent?.epoch === null || !parent ? [] : [`Parent #${parent.issue}: epoch ${parent.epoch}, ${parent.held ? `held by ${parent.holder || `a ${parent.holder_prefix} controller no earlier record names`}` : 'held by nobody'}; a takeover makes it epoch ${parent.next_epoch}`]),
+    ...(parent?.epoch === null || !parent ? [] : [`Parent #${parent.issue}: epoch ${parent.epoch}, ${parent.held ? `held by ${parent.holder || `a ${parent.holder_prefix} controller${parent.holder_unread ? `; ${parent.holder_unread}` : ' no earlier record names'}`}` : 'held by nobody'}; a takeover makes it epoch ${parent.next_epoch}`]),
     ...(stop?.last_write ? [`Old controller's last own write: ${stop.last_write.what} at ${stop.last_write.at} (${stop.last_write.url})`] : []),
-    ...(stop ? [`Stop: ${stop.proven ? `proven (${stop.by === 'owner' ? 'the owner\'s words' : 'quiet for 10 minutes'})` : `not proven yet${stop.quiet_at ? `; quiet for 10 minutes at ${stop.quiet_at}` : ''}`}`] : []),
+    ...(stop ? [`Stop: ${stop.proven ? `proven (${stop.by === 'owner' ? 'the owner\'s words' : 'quiet for 10 minutes'})` : `not proven yet${stop.quiet_at ? `; quiet for 10 minutes at ${stop.quiet_at}` : ''}`}${missed.length ? `; not read: ${missed.join(', ')}` : ''}`] : []),
     ...workLines(result.work),
     ...result.holds.map(entry => `Hold ${entry.code}: ${entry.detail}`),
     ...formatAsks(result.asks),
