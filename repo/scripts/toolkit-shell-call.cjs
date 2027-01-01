@@ -1374,7 +1374,7 @@ function closureReadings(input, options = {}) {
   const read = (text, how) => (text === written && !how.settled ? commands : executableCommands(text, 0, readingContext(shell, how)));
   for (const { commands: found, outer, document } of textsRun([written, ...beside].flatMap(text => (text ? [text, ...continuedReadings(text, shell).readings] : [])), shell, read, { waits: !shell && bashWaits(written), inBash: shell === 'posix' && !written.includes('<<') })) {
     if (found === commands) continue;
-    if (!outer) { for (const [wanted, known] of kinds) for (const [key, writes] of writesOf(found, wanted)) if (writes.length > (known.get(key)?.length ?? 0)) judged.push(...writes); continue; }
+    if (!outer.length) { for (const [wanted, known] of kinds) for (const [key, writes] of writesOf(found, wanted)) if (writes.length > (known.get(key)?.length ?? 0)) judged.push(...writes); continue; }
     const writes = [...writesOf(found).values()].flat(); if (!writes.length) continue;
     const all = outer.with(found); judged.push(...writes.map(({ command, index }) => ({ command: { ...command, handed: true, document: command.document || document }, index: all.length - found.length + index, commands: all })));
   }

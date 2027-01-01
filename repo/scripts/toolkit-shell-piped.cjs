@@ -120,8 +120,7 @@ function readsStdin([given = '', ...rest]) {
   }
   return true;
 }
-// Each text a shell may be given is read as a script of its own, so a limit of its own keeps that in time.
-const MOST_TEXT = 4; const LEAST_TEXT = 1024 * 1024;
+const MOST_TEXT = 4; const LEAST_TEXT = 1024 * 1024; // each text a shell may be given is read as a script, so a limit keeps that in time
 const TEXT_LIMIT = 'Toolkit ran out of time for this command, so it was refused: it holds more text that a shell in it may be given than can be read in one go. Save the text to a file in a call of its own, or split the command.';
 class TextBudget {
   #left;
@@ -130,7 +129,7 @@ class TextBudget {
 }
 // What a guarded act starts with. A text that names none of them is never read by the rule below, and so never held by it.
 const GUARDED_NAME = /(?<![\w-])(?:gh|git|claude(?:-code)?|codex|toolkit-[\w-]+)(?:\.\w+)?(?!\w)/i;
-const unmarked = text => text.replace(/["'\\`]/g, '');
+const isGuarded = text => GUARDED_NAME.test(text) || GUARDED_NAME.test(text.replace(/["'\\`]/g, ''));
 const programOf = word => lastPart(word).replace(/\.exe$/, '').replace(/^\\/, '');
 // A text with the characters that echo and printf write as numbers (`\\x67h`), and its written line breaks as such.
 const decoded = text => text.replace(/\\(?:x([0-9A-Fa-f]{1,2})|0?([0-7]{3}))/g, (_, hex, octal) => String.fromCharCode(hex ? parseInt(hex, 16) : parseInt(octal, 8) % 256)).replace(/\\[nr]/g, '\n');
@@ -155,8 +154,9 @@ const ONLY_TEXT = Object.freeze([
   { names: /^gh$/, why: 'takes titles, bodies and queries, but runs an alias, an extension, a setting or a codespace command', hands: given => (/^(?:api|auth|browse|gist|issue|label|org|pr|project|release|run|search|secret|status|variable|workflow)$/.test(given.find(word => !word.startsWith('-')) || '') ? [] : given) },
 ]);
 const onlyText = name => ONLY_TEXT.find(({ names }) => names.test(name));
-// Those of them that print what is behind them, whatever program starts them (`flock f echo '...'`).
-const PRINTS = /^(?:echo|printf|grep|rg|cat|sed|g?awk)$/;
+const PRINTS = /^(?:echo|printf|grep|rg|cat|sed|g?awk)$/; // those that print what is behind them, whatever starts them (`flock f echo '...'`)
+// Where a shell's words stay whole: "$@" alone as a command, and quoted ones put in a new order. Anywhere else they may be joined (JOINED).
+const WHOLE = /(?<=^|[;&|\n'])[ \t]*"\$@"(?=[ \t]*(?:$|[;&|\n']))|\bset --(?: "\$\d")+/g; const JOINED = /\$\{?[@*\d]/;
 const VALUE = /^["'`]?(?:\$[\w{("'@*#]|`)|__subst__/; const SCRIPT_OPTION = /^-[A-Za-z]*c[A-Za-z]*$|^--?c(?:ommand)?$|^\/{1,2}[ckr]/i; const SETTING = /^[A-Za-z_]\w*\+?=/;
 const SSH_VALUES = [...'BbcDEeFIiJLlmOopQRSWw'].map(letter => `-${letter}`); // its options whose value is the next word
 const plainWords = words => words.filter((word, at) => !REDIRECTION.test(word) && !TAKES_FILE.test(words[at - 1] || ''));
@@ -165,8 +165,7 @@ const isWrapped = (said, words) => said.slice(0, said.length - words.length).som
 const RUNS_FIRST = /^[^]*?(?:[;&|({\n]|\b(?:do|then|else|if|while|until))\s{0,9}(?=\$)/; // what stands before a value that a script runs
 const NAMES = /\$\{?(\w+|[@*])(?:\[[^\]]*\])?\}?/g;
 const WRITES_A_FILE = /(?:^|[^<>&\d-])\d?>{1,2}(?!&|\s*\/dev\/null)|\b(?:tee|cp|mv|dd|install|set-content|add-content|out-file)\b/i;
-// Where a shell is given the name of its script.
-const SCRIPT_PLACE = /(?<![\w.-])(?:(?:r?bash|sh|zsh|d?ash|ksh|fish|pwsh|powershell)(?:\.exe)?|source|\.)[ \t]+(?:-[-\w]+[ \t]+)*["']?[^\s"';|&<>()]+/g;
+const SCRIPT_PLACE = /(?<![\w.-])(?:(?:r?bash|sh|zsh|d?ash|ksh|fish|pwsh|powershell)(?:\.exe)?|source|\.)[ \t]+(?:-[-\w]+[ \t]+)*["']?[^\s"';|&<>()]+/g; // a shell and its script's name
 // The rule on a text that reaches a shell from a place nobody sees here, asked of the `calls` of one reading: a command's words (`said`), those of
 // the program behind its wrappers, which hold a value (`live`), its documents, and whether PowerShell calls it by & or a script block (`called`). A
 // shell is fed from elsewhere in the cases of #isFed. Then every text of the call is read as a script of its own, in whatever order its commands
@@ -175,7 +174,7 @@ class HandedTexts {
   #text; #inBash; #budget; #names = null; #texts = new Set(); #values = new Map(); #given = new Set(); documents = new Set();
   constructor(calls, text, { fed, inBash, budget }) {
     this.#text = text; this.#inBash = inBash; this.#budget = budget; this.fed = fed;
-    if (!GUARDED_NAME.test(unmarked(text)) && !text.includes('$')) return;
+    if (!isGuarded(text) && !text.includes('$')) return;
     this.writes = WRITES_A_FILE.test(text);
     this.fed ||= calls.some(call => this.#isFed(call));
     for (const call of calls) this.#keep(call);
@@ -209,7 +208,8 @@ class HandedTexts {
     if (readsStdin(first.startsWith('-') ? plainWords(words) : words)) return !(inBash && ONLY_POWERSHELL.test(name));
     // A value alone is printed in PowerShell, and run behind &, a dot or a program that starts another, or where env splits a text.
     const printed = (powershell && !isWrapped(said, words) && !(this.splits ??= /\benv\b/.test(this.#text) && /(?:^|\s)-(?:[A-Za-z]*S|-sp)/.test(this.#text))) || (psLike && /^["']?\$_\b/.test(first) && (this.block ??= /(?:^|[\s|;])(?:%|\?|foreach(?:-object)?|where(?:-object)?)\s*\{/i.test(this.#text)));
-    if (first === '$' && (second !== ']]' || (this.loops ??= /\|\s{0,9}(?:while|until)\b/.test(this.#text)))) return true;
+    if (first === '$' && (second !== ']]' || (this.loops ??= /\|\s{0,9}(?:while|until|for)\b|\bdone\s{0,9}\d*</.test(this.#text)))) return true;
+    if (first === '>&' && this.#unseen(second)) return true;
     if (printed ? (called && /[$`]|__subst__|^\(/.test(first)) || (first === '.' && this.#unseen(second)) : this.#unseen(first)) return true;
     const at = onlyText(name) ? -1 : words.findIndex((word, i) => SHELLS.test(word) || (!i && /^\\?(?:\.|source)$/.test(word)));
     return at < 0 ? /^\.{0,2}[\\/]/.test(first) && this.#written(first, 1) : this.#scriptUnseen(words.slice(at), live.slice(at), call);
@@ -220,7 +220,7 @@ class HandedTexts {
     if (ONLY_POWERSHELL.test(shell) && this.#inBash && psLike === false) return false;
     if (shell === 'eval' || ONLY_POWERSHELL.test(shell)) {
       const own = expressionWords(words); const lead = words.length - own.length;
-      return !own.length || own.some((word, i) => (live[lead + i] && !(/__subst__|\$\(/.test(word) && (this.outside ??= this.#outside()))) || this.#unseen(word.replace(RUNS_FIRST, '')) || /^-$|^\s*<</.test(word) || inputFile(word));
+      return !own.length || own.some((word, i) => (live[lead + i] && !(/__subst__|\$\(/.test(word) && (this.outside ??= this.#outside()))) || this.#unseen(word.replace(RUNS_FIRST, '')) || /^-$|^[\s-]*\d*[<>]/.test(word) || inputFile(word));
     }
     const option = words.findIndex((word, at) => at > 0 && SCRIPT_OPTION.test(word)); const script = option < 0 ? undefined : words[option + 1];
     if (script !== undefined) return Boolean(live[option + 1]) || /^\d*[<>]|^-$/.test(script);
@@ -230,11 +230,11 @@ class HandedTexts {
     return !file || inputFile(file) || /[$`<]|__subst__/.test(lastPart(file)) || this.#written(file);
   }
 
-  // A text as it stands, with its number escapes read and, where a shell is fed from elsewhere, each of its lines: a loop runs them one by one,
+  // A text as it stands, with its number escapes read, what stands behind a lone backtick and, where a shell is fed from elsewhere, each of its lines: a loop runs them one by one,
   // and a quote in one must not hide the next. An alias of git or gh that runs a shell starts with a !.
   #add(given) {
-    for (const one of given.includes('\\') ? [given, decoded(given)] : [given]) for (const text of this.fed && one.includes('\n') ? [one, ...one.split('\n')] : [one]) {
-      const script = text.trim().replace(/^!/, ''); if (/\s/.test(script) && script !== this.#text && GUARDED_NAME.test(unmarked(script)) && !this.#texts.has(script)) { this.#budget.spend(script.length / 4); this.#texts.add(script); }
+    for (const one of [given, ...(given.includes('\\') ? [decoded(given)] : []), ...(/^[^`]*`[^`]*$/.test(given) ? [given.split('`')[1]] : [])]) for (const text of this.fed && one.includes('\n') ? [one, ...one.split('\n')] : [one]) {
+      const script = text.trim().replace(/^!/, ''); if (/\s/.test(script) && script !== this.#text && isGuarded(script) && !this.#texts.has(script)) { this.#budget.spend(script.length / 4); this.#texts.add(script); }
     }
   }
   // The values a call gives its names, and a shell its script's own ($1, $@).
@@ -259,7 +259,7 @@ class HandedTexts {
   #all({ said, program, docs }) {
     for (const word of said) this.#word(word);
     // Its words behind the program and its first options, as one line, and those from a here-string on.
-    this.#add(plainWords(said).slice(1).join(' ').replace(/^(?:-\S*\s+)+/, ''));
+    if (said[0] !== 'set' || (this.joins ??= JOINED.test(this.#text.replace(WHOLE, '')))) this.#add(plainWords(said).slice(1).join(' ').replace(/^(?:-\S*\s+)+/, ''));
     const here = said.findIndex(word => /^\d*<<</.test(word)); if (here >= 0) this.#add(said.slice(here).join(' ').replace(/^\d*<<<\s*/, ''));
     if (programOf(program[0]) === 'printf') { const fills = program.slice(2); this.#add((program[1] || '').replace(/%[sbq]/g, () => fills.shift() ?? '')); }
     if (VALUE.test(program[0] || '')) this.#add(this.#filled(program.join(' ')));
@@ -289,12 +289,12 @@ const inOrder = commands => [commands.filter(one => !one.besideScript), commands
 // closing check while a launch in the same place was refused.
 // `read(text, { settled, waits, moves })` gives the commands of one reading, with the `calls` HandedTexts asks about, or null; `waits` says bash
 // runs none of the call's own documents (bashWaits), which is said of no script in it, and `moves` that what runs the script changed folder first.
-// Gives { text, commands, outer, document, scripts }: `outer` holds the commands around a handed text (null for the call's own), `document` says it is
+// Gives { text, commands, outer, document, scripts }: `outer` holds the commands around a handed text (empty for the call's own), `document` says it is
 // one's text, and a check may add to `scripts` what a command runs. `inBash` says bash runs the call's own text, so what it pipes to iex runs nowhere:
 // the closing check lets it pass, while the launch check refuses it all the same. What runs a handed text or a document is not told, so there iex counts for both.
 const MOST_PRINTED_DEPTH = 4;
 function* textsRun(texts, shell, read, { waits = false, inBash = false } = {}) {
-  const queue = [...new Set(texts)].map(text => ({ text, depth: 0, outer: null, moves: false, fed: false })); const seen = new Set(); const budget = new TextBudget(texts);
+  const queue = [...new Set(texts)].map(text => ({ text, depth: 0, outer: [], moves: false, fed: false })); const seen = new Set(); const budget = new TextBudget(texts);
   for (const { text, depth, outer, document, moves, fed } of queue) {
     for (const settled of ['', ...settledReadings(text, shell)]) {
       if (depth) budget.spend(text.length);
@@ -313,8 +313,8 @@ function* textsRun(texts, shell, read, { waits = false, inBash = false } = {}) {
 class Around { // the commands around a handed text, those of each text it stands in, outermost first: put together once, for a check that asks
   #commands; #outer; #budget; #all = null;
   constructor(commands, outer, budget) { this.#commands = commands; this.#outer = outer; this.#budget = budget; }
-  // Those commands with the `own` ones of the text behind them.
-  with(own) { this.#all ??= this.#outer ? this.#outer.with(this.#commands) : this.#commands; this.#budget.spend(this.#all.length + own.length); return [...this.#all, ...own]; }
+  get length() { return this.#outer.length + 1; } // how many texts it stands in; `with` gives those commands with the `own` ones behind them
+  with(own) { this.#all ??= this.#outer.length ? this.#outer.with(this.#commands) : this.#commands; this.#budget.spend(this.#all.length + own.length); return [...this.#all, ...own]; }
 }
 
 module.exports = Object.freeze({ REDIRECTION, SHELLS, TAKES_FILE, expressionWords, givesInput, inOrder, lastPart, readsStdin, redirectsLast, textsRun, unreadPlace, withoutRedirects, writesInto, writtenFiles });

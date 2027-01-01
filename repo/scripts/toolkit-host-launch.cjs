@@ -160,7 +160,7 @@ class HostLaunches {
       // A $ before a quote is bash's alone, so a text with one is read without it too.
       if (/\$['"]/.test(one)) scripts.add(one.replace(/\$(?=['"])/g, ''));
       const started = (commands || []).find(command => startsHost(this.segmentOf(command), quoted, scripts) || startsHost(command.words, quoted, scripts));
-      if (started) return { ...started, handed: Boolean(outer), document: started.document || document };
+      if (started) return { ...started, handed: outer.length > 0, document: started.document || document };
       if ((commands === null || read.cut.has(one)) && this.spelledOut(one).some(reading => HOST_NAMED.test(reading))) return true;
     }
     return false;
@@ -200,7 +200,7 @@ class HostLaunches {
   // through a shell the text names.
   printsPush(text, shell, read = this.reader(shell), waits = false) {
     const pushes = words => { const at = words.findIndex(word => !ASSIGNS.test(word)); return runsProgram(words[at], 'git') && words.slice(at + 1).some(word => commandWord(word) === 'push'); };
-    return [...textsRun([text], shell, read, { waits })].some(({ outer, commands }) => outer && (commands === null || commands.some(command => !command.unreadableGh && pushes(this.segmentOf(command)))));
+    return [...textsRun([text], shell, read, { waits })].some(({ outer, commands }) => outer.length > 0 && (commands === null || commands.some(command => !command.unreadableGh && pushes(this.segmentOf(command)))));
   }
 }
 
