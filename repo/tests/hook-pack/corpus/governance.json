@@ -3100,6 +3100,95 @@
       "status": "pass"
     },
     {
+      "id": "GOV.owed-check-waiting-start-takes-a-lane",
+      "source": "#1808 row 479: a start that waits for the owner took its name out of the free lanes but not its lane, so the turn end named one task too many",
+      "hosts": [
+        "claude"
+      ],
+      "event": "Stop",
+      "payload": {
+        "stop_hook_active": false
+      },
+      "kind": "state",
+      "fixture": {
+        "repo": {
+          "governance": "enabled",
+          "name": "owed"
+        },
+        "attention_net": [],
+        "transcript": [
+          {
+            "type": "assistant",
+            "timestamp": "{now}",
+            "sessionId": "hook-pack",
+            "message": {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "tool_use",
+                  "id": "toolu_start_1",
+                  "name": "mcp__ccd_session__start_session",
+                  "input": {
+                    "initiation": "user_asked",
+                    "title": "G0 fixture",
+                    "prompt": "Gate: G0\nRoute: owner-claude DISCOVERY {pin-model:owner-claude/BUILDER}/high\nAssignment: g0-40-a\nPlan it."
+                  }
+                }
+              ]
+            }
+          },
+          {
+            "type": "user",
+            "timestamp": "{now}",
+            "sessionId": "hook-pack",
+            "message": {
+              "role": "user",
+              "content": [
+                {
+                  "type": "tool_result",
+                  "tool_use_id": "toolu_start_1",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Start sessions only on the user's own words to you here; this turn runs an automated event, another session's message, or the task another session gave you."
+                    }
+                  ],
+                  "is_error": true
+                }
+              ]
+            }
+          }
+        ],
+        "lanes": {
+          "in_use": 7,
+          "picks": [
+            6,
+            9
+          ],
+          "builds": [
+            30,
+            31,
+            32,
+            33,
+            34,
+            35,
+            36
+          ]
+        }
+      },
+      "expect": {
+        "decision": "deny",
+        "reason": "toolkit-owed-check-hook",
+        "context_contains": [
+          "- 1 lane free (7 in use and 1 for a start that waits, cap 9): fill in the order lanes are taken: #6 ("
+        ],
+        "context_excludes": [
+          "#6, then #9"
+        ]
+      },
+      "status": "pass"
+    },
+    {
       "id": "GOV.owed-check-free-slots-none-at-cap",
       "source": "turn-end owed check (#1467, owner 11 Dec 2026): with every lane in use none is free, so the free lane check names nothing and stops nothing",
       "hosts": [
