@@ -45,7 +45,7 @@ const saysInput = word => /^-[A-Za-z]*s[A-Za-z]*$/.test(word) || inputFile(word)
 const POSIX_NAME = /^(?:r?bash|sh|zsh|d?ash|ksh|fish)$/;
 // The options of bash, and of PowerShell, whose value is the next word.
 const POSIX_VALUE = /^(?:[-+][A-Za-z]*[oO]|--rcfile|--init-file)$/;
-const POWERSHELL_VALUE = /^-(?:ep|ex(?:ec|ecutionpolicy)?|w(?:indowstyle)?|(?:in|out)putformat|version)$/i;
+const POWERSHELL_VALUE = /^-(?:ep|wd|wo(?:rkingdirectory)?|settingsfile|configuration(?:name|file)|custompipename|ex(?:ec|ecutionpolicy)?|w(?:indowstyle)?|(?:in|out)putformat|version)$/i;
 const CMD_OPTION = /^(?:\/{1,2}[a-z](?::[^\s/]*)?)+$/i;
 // cmd runs a command and reads no input only with /c, /k or /r, glued behind other options or not; any other word it
 // leaves alone (`cmd foo` reads its input).
@@ -56,7 +56,7 @@ const REDIRECTION = /^(?:\d*|\*|\{\w+\})(?:&?>|<)/; const TAKES_FILE = /^(?:\d*|
 // of them are put last, where every reader of the words looks past them. Says whether that moved one: a document's place counts as one, and a <
 // PowerShell reads as no redirection stays. A > with nothing behind it, which opens a group (`tee >(sh)`), is still the last word. In a text read
 // as it stands (`asStands`), only those before the program are, but for a document, a here-string of one plain word, which is no script, and a *>.
-const HEREDOC = /^__heredoc_\d+__$/;
+const HEREDOC = /^__heredoc_\d+__$/; const BLOCK = /^\{(?!\})|^__inert_block__$/; // a block of PowerShell, as bash splits it and as PowerShell does
 function redirectsLast(command, raw, powershell, asStands) {
   const { words, offsets } = command; const own = []; const redirects = []; let leads = true;
   for (let at = 0; at < words.length; at += 1) {
@@ -159,6 +159,8 @@ const PRINTS = /^(?:echo|printf|grep|rg|cat|sed|g?awk)$/; // those that print wh
 // Where a shell's words stay whole: "$@" alone as a command, and quoted ones put in a new order. Anywhere else they may be joined (JOINED).
 const WHOLE = /(?<=^|[;&|\n'])[ \t]*"\$@"(?=[ \t]*(?:$|[;&|\n']))|\bset --(?: "\$\d")+/g; const JOINED = /\$\{?[@*\d]/;
 const VALUE = /^["'`]?(?:\$[\w{("'@*#]|`)|__subst__/; const SCRIPT_OPTION = /^-[A-Za-z]*c[A-Za-z]*$|^--?c(?:ommand)?$|^\/{1,2}[ckr]/i; const SETTING = /^[A-Za-z_]\w*\+?=/;
+// Where the option of a shell stands whose value is its script, or -1. PowerShell's is a word of its own, and its others may hold a c (-ExecutionPolicy).
+const POWERSHELL = /^(?:pwsh|powershell)$/; const scriptAt = ([shell, ...words]) => { const option = POWERSHELL.test(programOf(shell)) ? /^--?c(?:om?|omma?|omman|ommand)?:?$/i : SCRIPT_OPTION; return words.findIndex(word => option.test(word)) + 1 || -1; };
 const SSH_VALUES = [...'BbcDEeFIiJLlmOopQRSWw'].map(letter => `-${letter}`); const RUNS_INPUT = /^(?:parallel|at|batch|crontab|script|chroot|unshare|nsenter|newgrp)$/; // ssh's options whose value is the next word; what runs its input or starts a shell
 const plainWords = words => words.filter((word, at) => (!REDIRECTION.test(word) || (/\s/.test(word) && !/^\d*<</.test(word))) && !TAKES_FILE.test(words[at - 1] || '')); // a quoted text that starts with a sign stays; next, whether a pipe, a group or a loop gives input to what may run it (a pattern behind =~ holds none)
 const feeds = text => /[<>]\(|\bdone\s{0,9}\d*</.test(text) || [...text.replace(/=~\s*\S+/g, '').matchAll(/(?<!\|)\|(?!\|)&?\s*([^\s;|&]*)/g)].some(([, word]) => /^(?:for|select|case)$/.test(word) || !(word === 'tee' || onlyText(programOf(word)))) || text.replace(/=~\s*\S+|'[^']*'|"[^"]*"/g, '').split(/[;\n]/).some(part => /^[^|]*(?:\|\|[^|]*)*\|(?!\|)[^]*(?:\(|(?<!\$)\{)/.test(part));
@@ -195,36 +197,44 @@ class HandedTexts {
   }
   #unseen(word) { return VALUE.test(word.trimStart()) && !(/__subst__/.test(word) && (this.outside ??= this.#outside())); }
 
+  // Whether a pipe, a group or a loop brings a text to what may run it, or a file or a here-string does to a program with these words.
+  #isBroughtTo(words) { return (this.brought ??= feeds(this.#text)) || words.some(word => /^\d*</.test(word)); }
   #isFed(call) {
     const { said, program: words, live, called, psLike, powershell } = call; const [first = '', second = ''] = words; const name = programOf(first); const inBash = this.#inBash && psLike === false;
     const starts = names => said.findIndex(word => names.test(programOf(word))); const bare = plainWords(words);
+    const own = bare.filter(word => !HEREDOC.test(word)); const given = own.length === bare.length || this.#isBroughtTo(words); // not a document alone
     if (said.some(word => /^(?:BASH_ENV|ENV)=/.test(word)) || RUNS_INPUT.test(name) || (/^-/.test(plainWords(said)[0] || '') && said.some(word => /^\d*<|^__heredoc_/.test(word)))) return true;
     // sudo, wsl, su and ssh start a shell of their own where no program stands behind them.
-    if (starts(/^(?:sudo|doas|wsl)$/) >= 0 && (!bare.length || /^-[si]$/.test(first) || (name === 'wsl' && (words.at(-1) === '>' || bare.slice(1).every(word => word.startsWith('-')))))) return true;
-    if (name === 'su' ? !words.some(word => SCRIPT_OPTION.test(word)) : name === 'ssh' && plainWords(words).filter((word, at, all) => at && !word.startsWith('-') && !valueFollows(SSH_VALUES, all[at - 1])).length < 2) return true;
+    if (given && starts(/^(?:sudo|doas|wsl)$/) >= 0 && (!own.length || /^-[si]$/.test(first) || (name === 'wsl' && (words.at(-1) === '>' || own.slice(1).every(word => word.startsWith('-')))))) return true;
+    if (name === 'su' ? !words.some(word => SCRIPT_OPTION.test(word)) : given && name === 'ssh' && own.filter((word, at, all) => at && !word.startsWith('-') && !valueFollows(SSH_VALUES, all[at - 1])).length < 2) return true;
     const xargs = starts(/^xargs$/); if (xargs >= 0 && (name ? !onlyText(name) : plainWords(said.slice(xargs + 1)).some(word => /^[^-\d]/.test(word)))) return true;
     // What runs its words as a command may be given one by a document or a here-string too.
     if (/^(?:watch|iex|invoke-expression)$/.test(name) && words.some((word, at) => at && /^\d*<</.test(word))) return true;
     if (readsStdin(bare)) { if (inBash && ONLY_POWERSHELL.test(name)) return this.splits; const seen = startsText(call.plain); if (seen) this.#add(call.plain); return !seen; }
     // A value alone is printed in PowerShell, and run behind &, a dot or a program that starts another, or where env splits a text.
     const printed = (powershell && !isWrapped(said, words) && !this.splits) || (psLike && /^["']?\$_\b/.test(first) && (this.block ??= /(?:^|[\s|;])(?:%|\?|foreach(?:-object)?|where(?:-object)?)\s*\{/i.test(this.#text)));
-    if (first === '$' && (second !== ']]' || (this.feeds ??= feeds(this.#text)))) return true;
+    if (first === '$' && (second !== ']]' || this.#isBroughtTo([]))) return true;
     if (first === '>&' && this.#unseen(second)) return true;
     if (printed ? (called && /[$`]|__subst__|^\(/.test(first)) || (first === '.' && this.#unseen(second)) : this.#unseen(first)) return true;
     const at = onlyText(name) ? -1 : words.findIndex((word, i) => SHELLS.test(word) || (!i && /^\\?(?:\.|source)$/.test(word)));
-    return at < 0 ? /^\.{0,2}[\\/]/.test(first) && this.#written(first, 1) : this.#scriptUnseen(words.slice(at), live.slice(at), call);
+    return at < 0 ? /^\.{0,2}[\\/]/.test(first) && this.#written(first, 1) : this.#scriptUnseen(words.slice(at), live.slice(at), { ...call, behind: at > 0 });
   }
-  // Whether the script of a shell, whose words these are, does not stand in them.
-  #scriptUnseen(words, live, { group, psLike }) {
+  // Whether a shell, whose words these are, may run a text that does not stand in them. Each text it is given is asked for itself: a document or a block
+  // that stands there is read there, and never answers for what a pipe brings beside it (zsh reads a pipe and a document, a block runs its $input).
+  // One given to a shell `behind` a program nobody knows is read by no other reader. Named failure: a text piped to a shell that had a document or a
+  // block too was let go.
+  #scriptUnseen(words, live, { group, psLike, behind }) {
     const shell = programOf(words[0]);
     if (ONLY_POWERSHELL.test(shell) && this.#inBash && psLike === false) return false;
     if (shell === 'eval' || ONLY_POWERSHELL.test(shell)) {
       const own = expressionWords(words); const lead = words.length - own.length;
       return !own.length || own.some((word, i) => (live[lead + i] && !(/__subst__|\$\(/.test(word) && (this.outside ??= this.#outside()))) || this.#unseen(word.replace(RUNS_FIRST, '')) || /^-$|^[\s-]*\d*[<>][^]*\s/.test(word) || inputFile(word.replace(/^[\s-]+|\s[^]*$/g, '')));
     }
-    const option = words.findIndex((word, at) => at > 0 && SCRIPT_OPTION.test(word)); const script = option < 0 ? undefined : words[option + 1];
+    if (POWERSHELL.test(shell) && words.some(word => BLOCK.test(word)) && this.#isBroughtTo(words)) return true;
+    const option = scriptAt(words); const script = option < 0 ? undefined : words[option + 1];
     if (script !== undefined) return Boolean(live[option + 1]) || /^\d*[<>]|^-$/.test(script);
-    const file = words.slice(1).find(word => !/^[-+]/.test(word));
+    const value = POSIX_NAME.test(shell) ? POSIX_VALUE : POWERSHELL_VALUE; const file = plainWords(words).slice(1).find((word, at, all) => !/^[-+]/.test(word) && !HEREDOC.test(word) && !value.test(all[at - 1] || ''));
+    const brought = behind || this.#isBroughtTo(words); if (words.some(word => HEREDOC.test(word)) && (brought || !file)) return brought;
     // A dot with nothing behind it stands before a block, which is read where it stands, or in PowerShell before a name in parentheses.
     if (!file && !SHELLS.test(words[0])) return group && psLike;
     return !file || inputFile(file) || /[$`<]|__subst__/.test(lastPart(file)) || this.#written(file);
@@ -240,7 +250,7 @@ class HandedTexts {
   #keep({ said, program }) {
     const keep = (name, value) => { if (!this.#values.has(name)) this.#values.set(name, []); if (value) this.#values.get(name).push(value); };
     for (const [at, word] of said.entries()) { const [, name, value] = /^\$?([A-Za-z_][\w-]*)(?:\[[^\]]*\])?\+?=(.*)$/s.exec(word) || (said[at + 1] === '=' && [word, word.replace(/^\$/, ''), said[at + 2]]) || []; if (name) keep(name, value); }
-    const option = SHELLS.test(program[0]) ? program.findIndex(word => SCRIPT_OPTION.test(word)) : -1;
+    const option = SHELLS.test(program[0]) ? scriptAt(program) : -1;
     if (option >= 0) for (const [at, word] of program.slice(option + 2).entries()) for (const name of [String(at), '@', '*']) keep(name, word);
   }
   // A word with the last value of each name in it put in its place. To put one there takes far less time than to read it.
@@ -270,7 +280,7 @@ class HandedTexts {
     for (const word of said) if (SETTING.test(word)) this.#word(word);
     const own = program.slice(1); const only = onlyText(name); if (only) { for (const word of only.hands?.(own) || []) this.#word(word); return; }
     // A shell's script is read where it stands, and the words behind it run only where it takes them or is a file.
-    if (SHELLS.test(first)) { const option = program.findIndex(word => SCRIPT_OPTION.test(word)); const script = program[option + 1] || ''; if (option >= 0 && !/`|__subst__|(?:^|[\s;&|(])(?:\.|source)\s/.test(script)) return; }
+    if (SHELLS.test(first)) { const option = scriptAt(program); const script = program[option + 1] || ''; if (option >= 0 && !/`|__subst__|(?:^|[\s;&|(])(?:\.|source)\s/.test(script)) return; }
     // The program's own word is a text only where something in front of it may hand it on: a script block made of it, or a wrapper.
     if (called || isWrapped(said, words)) this.#word(first);
     const printer = name === 'watch' || own.slice(0, -1).some(word => /^[;&|]+$/.test(word)) ? -1 : own.findIndex(word => PRINTS.test(programOf(word)));

@@ -118,13 +118,39 @@ const BREAKS = {
   'a word in front of a command': ["if X; then ls; fi", "if ls; then X; else ls; fi; ls", "echo 'X' | while sh; do (ls", "while X; do ls; done"],
   'a file a shell starts with': ["echo 'X' > f; BASH_ENV=f bash -c ls", "ENV=f sh -c ls; echo 'X' > f", "export BASH_ENV=f; echo 'X' > f; (bash -c ls", "env BASH_ENV=f bash -c ls; echo 'X' > f"],
 };
-for (const [place, forms] of Object.entries(BREAKS)) test(`break list, ${place}: what must be stopped there is stopped`, t => assert.deepEqual(wrong(SHARED, forms, 'r'), []));
+// What all four readers say of a form, for a launch and then for a close, and the forms of `expected` that get another answer.
+const said = form => `${held(SHARED, put(form, LAUNCH))} ${closes(put(form, CLOSE))}`;
+const differs = expected => Object.entries(expected).flatMap(([form, answer]) => { const got = said(form); return got === (answer.includes(' ') ? answer : `${answer} ${answer}`) ? [] : [`${got} | ${form}`]; });
+// The forms that run nothing in PowerShell, which has no such loop, no such value and no \; of its own. Its reader lets those go.
+const BASH_ONLY = new Set(["find . -exec echo a \\; -exec tool 'X' \\;", "echo 'X' > f; cat f \\; echo 'git status' | bash", "x='X'; echo 'git status' | bash; $x", "for c in 'X'; do $c; done", "set -- 'X'; $1; ls", "declare -a 'a[`X`]=1'", "set -- 'FIRST' 'REST'; $@"]);
+for (const [place, forms] of Object.entries(BREAKS)) test(`break list, ${place}: what must be stopped there is stopped`, t => assert.deepEqual(differs(Object.fromEntries(forms.map(form => [form, BASH_ONLY.has(form) ? 'rrrp' : 'rrrr']))), []));
 test('break list, PowerShell: what must be stopped there is stopped, and what does not run the act runs', t => {
-  const ctx = SHARED; const asked = (forms, letter) => forms.filter(form => `${held(ctx, put(form, LAUNCH), READERS.slice(3))}${closes(put(form, CLOSE)).slice(3)}` !== letter.repeat(2));
+  const asked = (forms, letter) => differs(Object.fromEntries(forms.map(form => [form, ANSWERS[form] || letter.repeat(4)])));
+  // Bash has no iex, so the closing check lets a close beside it run there, and a value with a space before its = is run there, whatever it holds.
+  const ANSWERS = { "'X' | iex": 'rrrr prrr', "iex ('X')": 'rrrr prrr', "$c = 'X'; $c": 'rrrp' };
   assert.deepEqual(asked(['& { X }', "$c = 'X'; & $c", "'X' | iex", "iex ('X')", "$(echo 'X') | iex", "Set-Content function:f 'X'; f", "New-Item alias:x -Value 'X'", "'X' > f.ps1; ./f.ps1", "Get-Content f | % { iex $_ }; 'X' > f", "powershell -Command 'X'", "Write-Output 'X' | pwsh -", "tool 'X'"], 'r'), []);
   assert.deepEqual(asked(["Write-Output 'X'", "'X' > a.md", "Set-Content a.md 'X'", "$c = 'X'; $c", "Select-String 'X' a.md", 'Get-Content f | % { $_ }'], 'p'), []);
 });
-test('break list: harmless lines near those places run', t => assert.deepEqual(wrong(SHARED, ["[[ $a =~ ^(x|y)$ ]] && echo 'X' > a.md", "[[ $a =~ ^(x|y)$ ]]; echo 'X' | grep a", "echo 'X'> a.md", 'grep< f a b','ls | parallel gzip', "notepad 'X'", 'start notepad a.md','crontab -l', "find . -name '*.md' -exec grep 'X' {} \\;", "find . -exec echo 'X' \\;", "ssh h grep 'X' f", "ssh h cat f '&&' ls", "echo 'NUMBER REST'", "printf 'OCTAL REST' > a.md", 'a=FIRST; echo "$a REST" > a.md', "git commit -m 'X' && git log --oneline | head -3", "gh pr comment 5 --body 'X' | tail -1", "grep -rn 'X' . | head", "cat > a.md <<'A'\nX\nA", "echo 'X' | tee a.md", "printf '%s\\n' 'X' > a.md", 'ls | while read -r f; do echo "$f"; done'], 'p'), []));
+test('break list: harmless lines near those places run', t => assert.deepEqual(differs(Object.fromEntries(["[[ $a =~ ^(x|y)$ ]] && echo 'X' > a.md", "[[ $a =~ ^(x|y)$ ]]; echo 'X' | grep a", "echo 'X'> a.md", 'grep< f a b','ls | parallel gzip', "notepad 'X'", 'start notepad a.md','crontab -l', "find . -name '*.md' -exec grep 'X' {} \\;", "find . -exec echo 'X' \\;", "ssh h grep 'X' f", "ssh h cat f '&&' ls", "echo 'NUMBER REST'", "printf 'OCTAL REST' > a.md", 'a=FIRST; echo "$a REST" > a.md', "git commit -m 'X' && git log --oneline | head -3", "gh pr comment 5 --body 'X' | tail -1", "grep -rn 'X' . | head", "cat > a.md <<'A'\nX\nA", "echo 'X' | tee a.md", "printf '%s\\n' 'X' > a.md", 'ls | while read -r f; do echo "$f"; done'].map(form => [form, 'pppp']))), []));
+// Every text that a shell is given is read or held by itself. What stands as its script, by what is brought to it beside that, by the shell: with an act
+// in any one place it is stopped in all four readers, but where the shell never runs that place, and with an act in none it runs. `T` is the script
+// that stands there, `P` what a pipe brings, `D` a document and `H` a here-string. zsh reads a pipe and a document both; bash the last one alone.
+const SCRIPTS = {
+  posix: { nothing: 'S', word: "S -c 'T'", 'a word that runs its input': "S -c '{ sh; }'", file: 'S f', document: "S <<'A'\nT\nA" },
+  powershell: { nothing: 'S -', word: "S -Command 'T'", 'a block that runs its input': 'S -Command { $input | iex }', file: 'S f.ps1', document: "S - <<'A'\nT\nA" },
+};
+const BROUGHT = { nothing: ['', ''], pipe: ["echo 'P' | ", ''], document: ['', " <<'B'"], both: ["echo 'P' | ", " <<'B'"], 'here-string': ['', " <<< 'H'"] };
+// A script that stands there and reads no input, and a file, of which nobody can say that it does. A document beside a script is read only where the shell itself is known.
+const NEVER_RUN = new Set(['word pipe P', 'word both P', 'word here-string H', 'file pipe P', 'file here-string H']);
+for (const [kind, shells] of Object.entries({ posix: ['bash', 'zsh', 'sudo sh', 'bash -o pipefail', 'docker exec -i c sh'], powershell: ['pwsh', 'powershell', 'pwsh -ExecutionPolicy Bypass'] })) for (const shell of shells) test(`each text given to ${shell} is asked for itself, whatever stands beside it`, t => {
+  const held = {}; const runs = {};
+  for (const [script, words] of Object.entries(SCRIPTS[kind])) for (const [brought, [front, back]] of Object.entries(BROUGHT)) {
+    const [line, ...body] = words.replace('S', shell).split('\n'); const form = [`${front}${line}${back}`, ...body, ...(back.includes('<<\'') ? ['D', 'B'] : [])].join('\n'); const fill = act => form.replace(/(?<![\w$-])[TPDH](?!\w)/g, place => (place === act ? 'X' : 'ls'));
+    runs[fill()] = 'pppp';
+    for (const [place] of form.matchAll(/(?<![\w$-])[TPDH](?!\w)/g)) if (!NEVER_RUN.has(`${script} ${brought} ${place}`) && !(shell.startsWith('docker') && script === 'word' && place === 'D')) held[fill(place)] = 'rrrr';
+  }
+  assert.deepEqual(differs(held), [], 'must be stopped'); assert.deepEqual(differs(runs), [], 'must run');
+});
 // A shell given one plain text by the echo in front sees nothing else of the call, so the call's other texts stay text. Anything else it may read
 // holds them: the order of commands is not followed (a named limit).
 test('a text that is only searched, counted, printed or saved runs beside a shell that is given a plain text', t => {
