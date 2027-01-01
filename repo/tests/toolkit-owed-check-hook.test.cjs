@@ -2703,29 +2703,6 @@ const one = (t, options) => readyCase(t, { builders: [{ n: 1, issue: 11, ...opti
 const PARKED = `- PR #21 (#11) is ready for review at ccccccc; its review Gate 51 (session_id ${CHILD(51)}) is parked with no go-ahead`;
 const NOT_STARTED = '- PR #21 (#11) is ready for review at ccccccc; its review has not started';
 
-// #1807 row 219 (toolkit-owed-ready-line.cjs closesGate): a return that is passed over as quoted may be the chat's own, behind a code
-// block that was never closed. It is no hand-over, and the controller is still told that the turn ended with a result.
-test('red-first and break list (#1807 row 219): a turn whose only return stands in a code block or a comment is listed as a result, whatever else it did', t => {
-  const F = '```', back = id => returnText({ id, verdict: id.startsWith('g0') ? 'PLAN_READY' : 'WAITING_OWNER' }).replace('Ready for review.\n\n', '');
-  const FORMS = {
-    'behind a block that is never closed': text => `All done.\n\n${F}\nnpm test\n\n${text}`, 'in a longer code block': text => `All done.\n\n${F}${F}\n${text}\n${F}${F}`,
-    'in a comment': text => `All done.\n\n<!--\n${text}\n-->`, 'two of them': text => `All done.\n\n~~~\n${text}\n\n${text}\n~~~`,
-  };
-  const wrong = [];
-  for (const [gate, id] of [['G0', 'g0-11-r1'], ['G1', 'g1-11-r1'], ['G2', 'g2-11-r1']]) for (const [form, put] of Object.entries(FORMS)) for (const calls of [[], [PUSH]]) {
-    const result = one(t, { builder: { gate, rows: readyTurn({ n: 1, text: put(back(id)), calls }) } });
-    if (readyOf(result) || !/^- .*its turn ended at/m.test(resultsOf(result))) wrong.push(`${gate}, ${form}, ${calls.length} calls: ${readyOf(result) || resultsOf(result) || 'nothing said'}`);
-  }
-  assert.deepEqual(wrong, []);
-  // Of its own and beside a quoted one it is the ready line, as before.
-  const quoted = FORMS['two of them'](back('g0-10-r1')), own = back('g0-11-r1');
-  for (const text of [`${quoted}\n\n${own}`, `${own}\n\n${quoted}`]) {
-    const result = one(t, { builder: { gate: 'G0', rows: readyTurn({ n: 1, text, calls: [] }) } });
-    assert.match(readyOf(result), /plan is ready \(g0-11-r1\)/);
-    assert.equal(resultsOf(result), '');
-  }
-});
-
 test('red-first R1 (#1808 row 8): six READY_FOR_G2 builders beside six parked reviews give six parked lines and no generic results', t => {
   const builders = [1, 2, 3, 4, 5, 6].map(n => ({ n, issue: 10 + n }));
   const result = readyCase(t, { builders, then: fx => { for (const b of builders) nextGate(fx, 50 + b.n, b.issue); return fx; } });

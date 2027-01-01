@@ -787,7 +787,7 @@
       "status": "pass"
     },
     {
-      "id": "GATECHAT.R3-quoted-order-beside-a-job-line-of-words-told",
+      "id": "GATECHAT.R3-quoted-job-and-words-told",
       "source": "#1807 row 219: a brief's order in a code block was passed over while another Job line stood outside it, and the chat was told nothing (PR 2514 G2 round 2, H1)",
       "kind": "state",
       "hosts": [
@@ -842,7 +842,7 @@
       "status": "pass"
     },
     {
-      "id": "GATECHAT.R3-quoted-order-beside-an-older-one-told",
+      "id": "GATECHAT.R3-quoted-job-and-older-told",
       "source": "#1807 row 219: a brief's order in a code block was passed over while another Job line stood outside it, and the chat was told nothing (PR 2514 G2 round 2, H1)",
       "kind": "state",
       "hosts": [
