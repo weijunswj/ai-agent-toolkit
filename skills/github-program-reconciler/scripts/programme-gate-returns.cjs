@@ -217,7 +217,7 @@ class GateReturns {
       if (!journal || journal.issue !== issue || journal.assignment !== liveId || journal.session_hash !== file.session_hash) {
         if (fresh(file)) findings.push({ code: 'JOURNAL_INVALID', issue, detail: `the checkpoint journal for assignment ${liveId} could not be used (${file.error || 'it names another issue, assignment or session'})` });
       } else {
-        if (journal.last_error && fresh(file)) findings.push({ code: 'JOURNAL_ERROR', issue, since: journal.last_error.at, detail: `the executor's checkpoint hook reported ${journal.last_error.code} at ${journal.last_error.at}` });
+        if (journal.last_error && fresh(file)) findings.push({ code: 'JOURNAL_ERROR', issue, since: journal.last_error.at, detail: `the executor's checkpoint hook reported ${journal.last_error.code} at ${journal.last_error.at}${(why => (why ? `: its return was not recorded, as ${why}` : ''))(require('./programme-checkpoint.cjs').journalWhy(journal.last_error.code))}` });
         if (gate.state === 'ASSIGNED') {
           gate.state = 'ACTIVE';
           gate.session_id = file.session_hash;

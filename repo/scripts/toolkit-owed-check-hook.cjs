@@ -787,9 +787,9 @@ function markRestated(items, net, nowMs) {
 // A gate chat's turn record that could not be saved in the last day (programme-checkpoint.cjs): the chat itself
 // cannot tell anyone, so its controller checks its work and records it.
 function unrecordedTurns(root, nowMs, deps) {
-  return require(path.join(SCRIPTS, 'programme-checkpoint.cjs')).failedRecordsAt(root, deps).filter(({ at }) => nowMs - Date.parse(at) < LAUNCH_WINDOW_MS).map(({ name, hash, issue, assignment, code, whose, byHand }) => ({
+  return require(path.join(SCRIPTS, 'programme-checkpoint.cjs')).failedRecordsAt(root, deps).filter(({ at }) => nowMs - Date.parse(at) < LAUNCH_WINDOW_MS).map(({ name, hash, issue, assignment, code, why, whose, byHand }) => ({
     key: `gaterecord:${hash}:${issue}:${assignment}:${code}`, section: 'gaterecord',
-    text: `${whose}: the record of that turn was not saved (${unsavedWhy(code)}); its name is ${name}. ${byHand}`,
+    text: `${whose}: the record of that turn was not saved (${unsavedWhy({ code, why })}); its name is ${name}. ${byHand}`,
   }));
 }
 

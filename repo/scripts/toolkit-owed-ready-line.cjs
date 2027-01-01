@@ -148,7 +148,8 @@ const handsOver = (text, gate) => saysReady(text, gate) || (gate === 'G1' && pla
 // ("All four PRs pass their round 3 recheck", not "Still on the checks: all five rows pass"). Of 2,179 closings of
 // reviews on this computer in the 30 days to 21 Dec 2026, this reads every verdict the plain words gave and none of
 // 30 progress lines with "pass" or "fail" in them.
-const VERDICT_LINE = /\bToolkit-G2:[ \t]*(?:PASS|FAIL)\b|^verdict_requested:[ \t]*(?:PASS|FAIL)\b/m;
+// The machine line, and a return's (of the values one may hold, programme-state.cjs REQUESTED_VERDICTS, these two say a result).
+const VERDICT_LINE = /^verdict_requested:[ \t]*(PASS|FAIL)\b|\bToolkit-G2:[ \t]*(PASS|FAIL)\b/m;
 const VERDICT_WORD = /\b(?:PASS|FAIL)\b/;
 const VERDICT_VERB = /\b(?:pass(?:es|ed)?|fail(?:s|ed)?)\b/i;
 const REVIEWED = /\b(?:PRs?|pull requests?|(?:re-?)?reviews?|rechecks?|G2s?|rounds?)\b/i;
@@ -383,4 +384,4 @@ function readyNow({ read, entry, launch, self, orders, nowMs, backBy, ...given }
   return { ...first, stands: { ...first.stands, waits: true }, untold: { key: `untold:${entry.session}:${Math.floor(nowMs / UNREAD_MS.OTHER)}`, section: 'result', session: entry.session, reportedAt: entry.endedAt, text: `${entry.title || '(no title)'}: session_id ${entry.session}, handed over, but whether it has read your messages could not be told${found === null ? ', as this computer ran out of time while it read its log' : ' from its log'}: read its chat, or wait for the next look` } };
 }
 
-module.exports = Object.freeze({ BACK_MS, NEW_HEAD, NEXT_GATE, assignmentId, commitsIn, firstClosing, keptHere, launchPrs, messagePrs, noWork, plainPrs, readyNow, reports, returnIn, statedPrs, taskLine, taskOf, trainOf, whereStands });
+module.exports = Object.freeze({ BACK_MS, NEW_HEAD, NEXT_GATE, VERDICT_LINE, assignmentId, commitsIn, firstClosing, keptHere, launchPrs, messagePrs, noWork, plainPrs, readyNow, reports, returnIn, statedPrs, taskLine, taskOf, trainOf, whereStands });
