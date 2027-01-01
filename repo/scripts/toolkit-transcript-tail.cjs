@@ -169,18 +169,11 @@ function callRuns(file, { id, at, background }, now) {
   return !answer && !entries.some(entry => entry.type === 'assistant' && !entry.isSidechain && entry.timestamp > (call?.timestamp ?? at) && entry.message?.id !== (call?.message?.id ?? null));
 }
 
-// Whether the log `file` holds an answer of the tool call `call` that proves that `branch` did not go out. No other answer proves anything, nor does
-// none, nor one of a git that speaks another language. `unseen` is 'name' where only git's own no to that very name proves it, with nothing beside
-// it that shows the name on GitHub, and 'call' where the call is one push or one new pull request, whose every no does that came before or in place
-// of it: the call never ran (another check, the user, the app); git has no such name (remote.c), did not reach the host (remote-curl.c) or was
-// turned down (transport.c); gh stopped before its request (create.go), found no host (cmd.go) or has GitHub's no to it (queries_pr.go).
-const NEVER_RAN = /^(?:PreToolUse:\w+ hook error|The user doesn't want to proceed with this tool use|The server-side auto mode classifier gave no verdict)/;
-const NOT_SENT = /^(?:error: src refspec .+ does not match any|fatal: unable to access '|ssh: Could not resolve host|\s*!\s*\[(?:remote )?rejected\]|error checking for existing pull request: |error connecting to |pull request create failed: GraphQL: .*\(createPullRequest\)\s*$)/m;
-const MAY_BE_THERE = /hung up|\[new branch\]|[0-9a-f]{7,}\.{2,3}[0-9a-f]{7,}|\/pull\/\d|already exists|Something went wrong/;
-function notSent(file, { call, branch, unseen }) {
+// Whether the answer of the tool call `call` in the log `file` holds git's own line that it has no branch `branch`, whole, and nothing beside it that
+// shows the name on GitHub. No other words count: an answer tells of one thing that a call did, and never that nothing else went out.
+function notSent(file, { call, branch }) {
   const part = readTail(file, LOG_BYTES)?.entries.flatMap(entry => entry.message?.content ?? []).find(each => each?.type === 'tool_result' && each.tool_use_id === call);
-  const text = [part?.content].flat().map(each => each?.text ?? each).join('\n'), lines = text.split(/\r?\n/), rest = lines.filter(line => line !== `error: src refspec ${branch} does not match any`);
-  if (unseen === 'call') return part?.is_error === true && (NEVER_RAN.test(text) || (NOT_SENT.test(text) && !MAY_BE_THERE.test(text)));
+  const lines = [part?.content].flat().map(each => each?.text ?? each).join('\n').split(/\r?\n/), rest = lines.filter(line => line !== `error: src refspec ${branch} does not match any`);
   return rest.length < lines.length && !rest.some(line => /up-to-date|\/pull\//.test(line) || line.includes(`-> ${branch}`) || line.includes(`/${branch}`));
 }
 

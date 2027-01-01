@@ -25,8 +25,8 @@
 // The receiver side (what the gate chat itself does for its job), as neutral effects a harness dialect
 // reads from its own tool calls:
 //   { kind: 'verdict', head }                          a published Toolkit-G2 verdict for a head (G2)
-//   { kind: 'push', folder, remote, destinations, all, lone, once } a git push of named branches (G1), `lone` where the call is that alone, `once` the names its one push sends as they are called here
-//   { kind: 'pr-create', folder, repo, head, lone }    a new pull request for a branch (G1)
+//   { kind: 'push', folder, remote, destinations, all, once } a git push of named branches (G1), `once` those sent as they are called here, once, where the call sends nothing else
+//   { kind: 'pr-create', folder, repo, head }          a new pull request for a branch (G1)
 //   { kind: 'plan', plan, bind, session }              a plan bind (`bind`, for `session`, null where it cannot be
 //                                                      read) or an evidence save under a plan (G0)
 // The first such effect ties the chat (a G2 to its head, a G1 to its repository and branch, a G0 to its
@@ -58,7 +58,8 @@
 // ties at its first effect; a chat idle for 30 days loses its record, so it or another chat may then
 // take a job afresh; a G0's plan bind and evidence folder both use its plan name (the brief's Job plan,
 // else the first word of its Assignment line), or the second is refused; in a clone that records no default
-// branch, main and master never tie, even where the default has another name; Codex runs no check yet.
+// branch, main and master never tie, even where the default has another name; in a clone of one branch a new name that was
+// refused for any other reason than that git has no such branch still ties, and the refusal names the way out; Codex runs no check yet.
 // Three rare orders of events leave no trace of a bind or push that took, so the chat may take a second job:
 // - a builder's only push landed and its branch was pruned everywhere before its next call: git removes each note of it;
 // - a bind's note is gone before the chat saved anything, which frees the plan for another chat too: no Toolkit code
@@ -221,7 +222,7 @@ function branchTarget(effect) {
   if (effect.kind === 'pr-create') {
     const repo = effect.repo ? repoKey(effect.repo) : checkoutKey(dirs);
     const branch = effect.head || current;
-    return { repo, home: checkoutKey(dirs), branches: branch ? [branch] : [], all: false, base: defaultBranch(dirs, 'origin'), remote: null, dirs };
+    return { repo, home: checkoutKey(dirs), branches: branch ? [branch] : [], all: false, base: defaultBranch(dirs, 'origin') };
   }
   const word = String(effect.remote || '') || (current && configValue(config, 'branch', current, 'remote')) || 'origin';
   const named = /^[A-Za-z0-9._-]+$/.test(word);
@@ -321,8 +322,8 @@ class GateChats {
 
   // Whether the call that tied a chat took. `asked` is on the record until that was seen: `session`, the chat a plan was
   // bound for, whose binding (programme-checkpoint.cjs) then names it, or `remote`, where a branch that was not there was
-  // pushed, which leaves a ref in that checkout (`common`, its git folder), or `unseen`, where only the call's own answer can
-  // prove that the branch did not go out (`notSent(asked)`). What cannot be read, a tie with nothing to
+  // pushed, which leaves a ref in that checkout (`common`, its git folder), or `unseen`, where this clone notes none and only git's
+  // own no to that name says that it did not go out (`notSent(asked)`). What cannot be read, a tie with nothing to
   // see, and that of a chat marked done took.
   #took({ asked, tie, state }, notSent = () => false) {
     if (state === 'done') return true;
@@ -337,7 +338,7 @@ class GateChats {
   // { deny } or { notes } (each { text, step }): what a gate chat may do for its job. `chat` is { id, host, gate, job,
   // jobQuoted, assignment, name }: job is parseJob's result (or null), jobQuoted whether the brief's first Job line was passed over,
   // assignment the brief's Assignment text, `call` what names this call later ({ call, background }) and runs(asked) whether
-  // the call that `asked` names may still be running, null where that cannot be told, and notSent(asked) whether its answer proves that its branch did not go out.
+  // the call that `asked` names may still be running, null where that cannot be told, and notSent(asked) whether git said there that it has no such branch.
   // Writes the tie when the call is allowed.
   judge({ chat, effects }) {
     const notes = [];
@@ -504,7 +505,7 @@ function tiesFor(chat, effects, notes) {
       const base = branch => (target.base ? branch === target.base : ['main', 'master'].includes(branch));
       for (const branch of target.branches) if (!base(branch)) {
         add({ repo: target.repo, branch });
-        if (asked !== null && branch !== currentBranch(target.dirs) && !mayHave(target.dirs, branch, target.remote)) asked = target.remote && keepsNote(target.dirs, branch, target.remote) ? { remote: target.remote, common: target.dirs.common } : effect.lone ? { unseen: 'call' } : effect.once?.includes(branch) ? { unseen: 'name' } : effect.kind === 'push' ? null : asked;
+        if (asked !== null && effect.kind === 'push' && branch !== currentBranch(target.dirs) && !mayHave(target.dirs, branch, target.remote)) asked = !target.remote ? null : keepsNote(target.dirs, branch, target.remote) ? { remote: target.remote, common: target.dirs.common } : effect.once?.includes(branch) ? { unseen: true } : null;
       }
     }
   }

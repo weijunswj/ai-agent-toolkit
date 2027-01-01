@@ -807,25 +807,22 @@ function verdictHeads(input) {
 // A bind's `--session` as a variable that holds this chat's id, and as an id that is written out.
 const OWN_SESSION = new RegExp(`^\\$(?:env:)?\\{?(?:${SESSION_VARIABLES.join('|')})\\}?$`, 'i');
 const WRITTEN_OUT = /^[A-Za-z0-9._:-]+$/;
-// A call that is one git or gh command, so that its answer is that command's own.
-const ONE_COMMAND = /^\s*(?:git|gh)(?:\.exe)?\s(?!.*\s--(?:follow-)?tags\b)[^;|&\n$`(){}<>]*(?:2>&1)?\s*$/i;
 
 // The neutral effects of one call (toolkit-gate-chats.cjs): published verdict heads (a G2's only),
 // pushes and new pull requests with their branches, and plan binds and evidence saves under a plan.
 // `verdicts` is verdictHeads' result for a G2 chat, else null.
 function chatEffects(input, verdicts) {
-  const effects = [], text = String(input?.tool_input?.command), lone = ONE_COMMAND.test(text);
+  const effects = [];
   for (const head of verdicts ? verdicts.heads : []) effects.push({ kind: 'verdict', head });
   const tool = (input && input.tool_input) || {};
   if (!SHELL.test(String(input && input.tool_name || '')) || !mayCarryChatEffect(tool.command)) return effects;
   const shellCall = require('./toolkit-shell-call.cjs');
   const call = shellCall.ShellCall.from(input, { shell: true });
   const shell = shellCall.shellOf(input, 'claude');
-  const targets = require('./toolkit-attribution-guard.cjs').outgoingTargets(call.text, call.folder, shell), pushes = text.split(/[;|&\n]/).filter(part => /\bpush\b/.test(part));
-  const once = ({ sources, destinations }) => targets.filter(each => !each.pullRequest).length > 1 ? [] : destinations.filter(name => sources.includes(name) && pushes.filter(part => part.includes(name)).length === 1);
+  const targets = require('./toolkit-attribution-guard.cjs').outgoingTargets(call.text, call.folder, shell), times = name => call.text.split(/[;|&\n]/).filter(part => /\bpush\b/.test(part) && part.includes(name)).length;
   for (const target of targets) {
-    if (target.pullRequest) effects.push({ kind: 'pr-create', folder: target.folder, repo: target.repo || '', head: target.sources[0] || '', lone });
-    else effects.push({ kind: 'push', folder: target.folder, remote: target.remote, destinations: target.destinations, all: target.all, lone: lone && target.destinations.length === 1, once: once(target) });
+    if (target.pullRequest) effects.push({ kind: 'pr-create', folder: target.folder, repo: target.repo || '', head: target.sources[0] || '' });
+    else effects.push({ kind: 'push', folder: target.folder, remote: target.remote, destinations: target.destinations, all: target.all, once: target.destinations.filter(name => targets.length === 1 && target.sources.includes(name) && times(name) === 1) });
   }
   for (const reading of shellCall.shellReadings(shell)) {
     // The reader keeps a backslash inside a bare word, which bash drops (`bi\nd` runs `bind`), so outside
