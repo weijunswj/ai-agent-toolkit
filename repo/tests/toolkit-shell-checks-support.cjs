@@ -38,6 +38,11 @@ const GUARDS = [no, yes].map(answer => ({ assertClosable: answer, checkTexts: an
 const held = (ctx, command, readers = READERS) => readers.map(([host, tool_name]) => {
   const refused = hold.decide({ cwd: ctx.repo, tool_name, session_id: ctx.session_id, tool_input: { command } }, { ...ctx.options, host })?.deny; if (!refused) ctx.record?.(); return refused ? 'r' : 'p';
 }).join('');
-const closes = (command, guard = GUARDS[0]) => READERS.map(([host, tool_name]) => (closure.issueClosureDecision({ tool_name, tool_input: { command } }, { guard, bashMayBePowershell: host === 'codex' })?.deny ? 'r' : 'p')).join('');
+// The closing check is asked from a repository of its own too, never from the folder the program was started in: a closing that names no repository
+// is refused where the origin is not on GitHub, moved or not. It holds the one page that a case reads. GH_REPO would be read before the origin, and a
+// busy computer gets a minute to say what the origin is, or a refusal for want of time would count as an answer.
+delete process.env.GH_REPO;
+let asking; const place = () => { if (!asking) { asking = context({ after: done => process.once('exit', done) }).repo; fs.writeFileSync(path.join(asking, 'README.md'), 'A page.\n'); } return asking; };
+const closes = (command, guard = GUARDS[0]) => READERS.map(([host, tool_name]) => (closure.issueClosureDecision({ tool_name, cwd: place(), tool_input: { command } }, { guard, bashMayBePowershell: host === 'codex', timeoutMs: 60000, deadline: performance.now() + 60000 })?.deny ? 'r' : 'p')).join('');
 
 module.exports = { CLOSE, CLOSE_API, CLOSING_WORDS, GUARDS, LAUNCH, MERGE, OWN_CLOSE, OWN_MERGE, OWN_WORDS, PUSH, READERS, approving, closes, context, held };
