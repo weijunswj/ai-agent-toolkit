@@ -37,8 +37,9 @@ function atStart({ transport, store }, { issue, role, forPr, successor }) {
   readAhead(transport, [...store.early.toRead('child', issue), ...store.early.toSnapshot(), ...(build ? [githubReads.user()] : [])]);
 }
 
-// Right before a gate's write: the task's journal list and its document, which the write is made from.
-function atGateWrite({ transport, store }, issue) { readAhead(transport, [...store.early.toListJournals(issue), ...store.early.toRead('child', issue)]); }
+// Right before a gate's write: the task's journal list and its document, which the write is made from; for a start that takes a lane
+// (`lane`, programme-start-write.cjs) also the store's branch, which it is made on.
+function atGateWrite({ transport, store }, issue, lane = null) { readAhead(transport, [...store.early.toListJournals(issue), ...store.early.toRead('child', issue), ...(lane ? store.early.toSnapshot() : [])]); }
 
 // The other tasks' documents that ending failed turn records reads after a closed gate session or a recorded return.
 function afterSave(args, { repository, store }, deps) {

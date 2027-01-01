@@ -197,13 +197,18 @@ class KeptFiles {
   #folder;
   #maxAgeMs;
   #most;
+  #now;
   #pruned = false;
 
-  constructor(registryOptions, folder, { maxAgeMs, most = 100 }) {
+  constructor(registryOptions, folder, { maxAgeMs, most = 100, now = Date.now }) {
     this.#folder = path.join(require('./toolkit-user-state.cjs').userStateDirectory(registryOptions), 'merge-train', folder);
     this.#maxAgeMs = maxAgeMs;
     this.#most = most;
+    this.#now = now;
   }
+
+  // Too old to use, or dated as far ahead of a clock that went back.
+  #over(at) { return Math.abs(this.#now() - at) > this.#maxAgeMs; }
 
   #file(key) { return path.join(this.#folder, `${crypto.createHash('sha256').update(JSON.stringify(key)).digest('hex')}.json`); }
 
@@ -211,10 +216,22 @@ class KeptFiles {
   get(key) {
     try {
       const file = this.#file(key);
-      if (Date.now() - fs.statSync(file).mtimeMs > this.#maxAgeMs) return null;
+      if (this.#over(fs.statSync(file).mtimeMs)) return null;
       const entry = JSON.parse(fs.readFileSync(file, 'utf8'));
       return JSON.stringify(entry.key) === JSON.stringify(key) ? entry.value ?? null : null;
     } catch { return null; }
+  }
+
+  // All it holds: { values, unread }, `unread` how many could not be read. A folder nobody wrote to holds none.
+  list() {
+    const values = [];
+    let names, unread = 0;
+    try { names = fs.readdirSync(this.#folder); } catch (error) { return { values, unread: error.code === 'ENOENT' ? 0 : 1 }; }
+    for (const file of names.filter(name => name.endsWith('.json')).map(name => path.join(this.#folder, name))) {
+      try { if (!this.#over(fs.statSync(file).mtimeMs)) values.push(JSON.parse(fs.readFileSync(file, 'utf8')).value); }
+      catch (error) { if (error.code !== 'ENOENT') unread += 1; }
+    }
+    return { values, unread };
   }
 
   // Whether `value` was kept.
@@ -226,18 +243,21 @@ class KeptFiles {
       const temp = `${file}.${process.pid}.tmp`;
       fs.writeFileSync(temp, JSON.stringify({ key, value }), { mode: 0o600 });
       // Dated by this process's clock, which judges its age; a file server's clock may differ.
-      const now = new Date();
+      const now = new Date(this.#now());
       fs.utimesSync(temp, now, now);
       fs.renameSync(temp, file);
       return true;
     } catch { return false; }
   }
 
+  // Whether what is kept under `key` was taken away.
+  drop(key) { try { fs.rmSync(this.#file(key)); return true; } catch { return false; } }
+
   #prune() {
     if (this.#pruned) return;
     this.#pruned = true;
     const files = fs.readdirSync(this.#folder).map(name => path.join(this.#folder, name)).map(file => ({ file, at: fs.statSync(file).mtimeMs })).sort((a, b) => b.at - a.at);
-    for (const [index, { file, at }] of files.entries()) if (index >= this.#most || Date.now() - at > this.#maxAgeMs) fs.rmSync(file, { force: true });
+    for (const [index, { file, at }] of files.entries()) if (index >= this.#most || this.#over(at)) fs.rmSync(file, { force: true });
   }
 }
 

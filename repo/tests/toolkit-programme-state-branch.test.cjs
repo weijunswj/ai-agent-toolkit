@@ -328,6 +328,17 @@ test('B: a refresh pass on the public state branch never writes the parent hando
   assert.equal(fx.github.calls.some(call => call.method === 'POST' && call.path.endsWith('/git/trees') && call.body.tree.some(entry => entry.path.includes('handover/'))), false);
 });
 
+test('B: an order run dry sends no write to the private store beside the public branch, also from a command that goes past the rehearsal\'s memory', () => {
+  const fx = fixture(), real = cli.commands.update, file = path.join(fx.dir, 'order.json'), writes = fx.writes().length;
+  fs.writeFileSync(file, JSON.stringify({ schema: 'toolkit.programme-holder-order.v1', order_id: 'o-dry', parent_issue: 7, holder_session: controller.session, epoch: fx.store().read('parent', 7).doc.fence.epoch,
+    expires_at: new Date(Date.now() + 3600000).toISOString(), record: 'INT-ER7-1', ops: [{ command: 'update', issue: 12, patch: { next_action: 'x' } }] }));
+  cli.commands.update = (args, context) => context.store.savePageCopy(12, 'a page');
+  const run = (() => { try { return fx.run(['run-order', '--order', file, '--session', controller.session, '--dry-run']); } finally { cli.commands.update = real; } })();
+  assert.equal(run.error, null, run.error?.message);
+  assert.equal(run.result.ops[0].code, 'DRY_RUN_WRITE');
+  assert.equal(fx.writes().length, writes);
+});
+
 test('B: a write that stops after its sidecar leaves an orphan that is ignored; the next write succeeds', () => {
   const fx = fixture();
   let fail = true;
