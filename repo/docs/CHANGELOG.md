@@ -1,6 +1,6 @@
 # Toolkit Changelog
 
-## 3.361.2
+## 3.362.1
 
 ### Fixed
 
@@ -17,6 +17,18 @@
 - **A closed or merged pull request holds no lane:** a build whose pull request was closed, or merged with its review not yet taken in, no longer keeps its lane.
 - **A draft keeps nothing from new work:** this now also holds when every open pull request is a draft.
 - **A finished pull request without a task has a place in the line:** once its landing step was refused a lane, the next free one on that computer goes to it, after the finished pull requests of numbered tasks and before all new work. The place ends once a step that carries it was pushed, its own or a merge train's, when it closes, waits only for the owner's OK, turns to a draft or is held on purpose, or when nobody asked again for a day. A step that ends with nothing pushed gives the place back.
+
+## 3.362.0
+
+### Added
+
+- **CI compares a pull request's shell checks with `main`'s.** The new `compare-checks` job of Validate asks both sides the same commands and is red when one that `main` stops passes in the pull request, or when it could not compare. It starts only where the pull request changes a file those checks load, start or read, or what asks them. A merge train is compared too: what it lost is red, and other differences are only named, as its members answer for them. Where nothing is lost but the two sides were not asked quite the same, the description owes one line for each difference under `## Compare with main`. A changed file that reads how a command is spelled owes a new case, or a line with the reason why none is needed, and a case of `main`'s that is taken out owes one too.
+
+### Fixed
+
+- **New cases no longer thin out what `toolkit-compare-main.cjs` searches.** `main`'s own cases are joined as if no case were new, and the new ones get a share of their own beside them. A table's number now counts the joined commands alone.
+- **The compare command notices more ways in which the two sides differ:** a test file that only the pull request has, and a change of the script that lays out `main`'s copy. An issue closed by its state through GraphQL is now asked too.
+- **A line under `## Pack changes` that the page does not show as text no longer counts.** One in an HTML comment or a code block answered for a changed row or file though nobody could read it there as an answer; the checks now say so.
 
 ## 3.361.1
 
