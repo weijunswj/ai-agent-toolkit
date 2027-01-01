@@ -264,7 +264,7 @@ test('twins: a row waiting to be built, one nobody answered and every other task
 
 const WAITS = 'BLOCKED: Blocked: row 2 waits for PR #70 of #31';
 
-test('red-first (#1808 row 478): rows that another task\'s open pull request settles wait for it, whatever its step is, and name whose it is', () => {
+test('red-first (#1808 row 490): rows that another task\'s open pull request settles wait for it, whatever its step is, and name whose it is', () => {
   for (const steps of [['before its review'], ['in review'], ['in review', 'failed and back with its builder'], ['in review', 'passed and waiting to merge']]) {
     const { fx, at } = shared();
     for (const step of steps) at[step]();
@@ -276,7 +276,7 @@ test('red-first (#1808 row 478): rows that another task\'s open pull request set
   }
 });
 
-test('red-first (#1808 row 478): the row is work again once that pull request closes, and a task with more to build stays a pick', () => {
+test('red-first (#1808 row 490): the row is work again once that pull request closes, and a task with more to build stays a pick', () => {
   const closed = shared().fx;
   closed.later(MINUTE); Object.assign(closed.github.prs.get(70), { state: 'CLOSED' }); closed.look();
   assert.equal(shown(closed), 'NEXT UP: Merged; 1 of 2 rows left to build');
