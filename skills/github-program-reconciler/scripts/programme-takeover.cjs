@@ -506,7 +506,7 @@ class TakeoverRun {
     const rows = [];
     for (let page = 1; page <= pages; page += 1) {
       const response = this.get(`${path}${path.includes('?') ? '&' : '?'}per_page=${PAGE}&page=${page}`);
-      if (response.status !== 200 || !Array.isArray(response.json)) throw new ProgrammeError('GH_FAILED', `Reading ${path.split('?')[0]} failed (HTTP ${response.status}).`, { status: response.status });
+      if (response.status !== 200 || !Array.isArray(response.json)) throw new ProgrammeError('GH_FAILED', `Reading ${path.split('?')[0]} failed (${unread(response.status)}). Run the same command again.`, { status: response.status });
       rows.push(...response.json);
       if (page < ALL_PAGES && lastPage(response)) return { rows, floor: null };
       if (enough(rows)) break;
@@ -521,7 +521,7 @@ class TakeoverRun {
     try { return { name, read: true, ...reader() }; }
     catch (error) {
       if (!error.code) throw error;
-      return { name, read: false, newest: null, floor: null, reason: error.details?.status ? `HTTP ${error.details.status}` : error.code };
+      return { name, read: false, newest: null, floor: null, reason: error.details?.timed_out ? 'it ran out of time' : error.details?.status ? unread(error.details.status) : error.code };
     }
   }
 

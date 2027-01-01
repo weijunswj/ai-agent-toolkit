@@ -175,6 +175,22 @@ for (const [what, where, nth, code, words] of READS) {
   });
 }
 
+test('a read of the old controller\'s last writes, or of the record list, that came back cut off is told as that, and one that ran out of time too', () => {
+  const late = () => { throw new state.ProgrammeError('GH_FAILED', 'late', { timed_out: true }); };
+  for (const [bad, why] of [[BAD['cut off'], 'an incomplete answer'], [BAD.refused, 'HTTP 502'], [late, 'it ran out of time']]) {
+    const fx = second({ login: null });
+    fx.github.intercept(call => (call.method === 'GET' && /\/activity\?|\/issues\/comments\?|\/commits\?/.test(call.path) ? bad() : undefined));
+    const run = fx.takeover([], { session: NEW });
+    assert.equal(run.error?.code, 'STOP_UNREADABLE', run.error?.message);
+    assert.ok(run.error.message.includes(`could not be read from: state commits (${why}), parent comments (${why}), merges (${why}). `), run.error.message);
+    assert.match(run.error.message, /Run takeover again/);
+  }
+  let reads = 0;
+  const fx = fixture();
+  fx.github.intercept(call => (call.method === 'GET' && call.path.includes('/issues/comments?') && (reads += 1) === 2 ? BAD['cut off']() : undefined));
+  assert.match(fx.takeover().error.message, /^Reading \S+\/issues\/comments failed \(an incomplete answer\)\. Run the same command again\./);
+});
+
 test('an answer that really refuses keeps its own advice: no right to write, a store that is public, hidden or read-only', () => {
   const answer = (repository, change) => { const fx = fixture(); change(fx.github.repos.get(repository)); return fx.takeover().error; };
   assert.match(answer(REPO, repo => { repo.permissions.push = false; }).message, /^The signed-in account \S+ cannot write to acme\/app, .* Sign in with the repository's own account\.$/);
