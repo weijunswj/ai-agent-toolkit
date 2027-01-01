@@ -9,7 +9,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
-const { fixture, state, wroteNothing, REPO, STORE_REPO, NEW, WORDS } = require('./programme-takeover-fixture.cjs');
+const { fixture, state, wroteNothing, REPO, STORE_REPO, NEW, WORDS, POSTS } = require('./programme-takeover-fixture.cjs');
 
 const temps = [];
 test.after(() => { for (const dir of temps) fs.rmSync(dir, { recursive: true, force: true }); });
@@ -240,6 +240,31 @@ test('a read of the old controller\'s last writes, or of the record list, that c
   const fx = fixture();
   fx.github.intercept(call => (call.method === 'GET' && call.path.includes('/issues/comments?') && (reads += 1) === 2 ? BAD['cut off']() : undefined));
   assert.match(fx.takeover().error.message, /^Reading \S+\/issues\/comments failed \(an incomplete answer\)\. Run the same command again\./);
+});
+
+test('the private store asked again before the public state is written: an answer that is not whole is a failed read, and the next run claims with the same record', () => {
+  for (const [shape, bad] of Object.entries({ ...BAD, 'another shape': () => ({ status: 200, json: [] }), 'private as a word': () => ({ status: 200, json: { private: 'true' } }) })) {
+    const fx = fixture({ backend: 'branch' });
+    let posted = false, failing = true;
+    fx.github.intercept(call => { if (POSTS(call)) posted = true; return posted && failing && call.method === 'GET' && call.path === `repos/${STORE_REPO}` ? bad() : undefined; });
+    const run = fx.takeover();
+    assert.equal(run.error?.code, 'STORE_UNREACHABLE', `${shape}: ${run.error?.message}`);
+    assert.ok(run.error.message.includes(`The private store ${STORE_REPO} could not be read (${shape === 'refused' ? '502' : 'an incomplete answer'}); no public state was written. Controller: run takeover --apply again; it uses this same record`), `${shape}: ${run.error.message}`);
+    assert.doesNotMatch(run.error.message, /no longer private|make it private/, shape);
+    assert.match(run.error.message, /No claim was made\.$/, shape);
+    assert.deepEqual([fx.fence().epoch, fx.records().length, fx.records()[0].body.startsWith('NOT USED')], [1, 1, false], shape);
+    failing = false;
+    const again = fx.takeover();
+    assert.equal(again.error, null, `${shape}: ${again.error?.message}`);
+    assert.deepEqual([again.result.record.resumed, fx.records().length], [true, 1], shape);
+  }
+});
+
+test('a page copy: a store whose answer is not whole was not read, and one that says it is public is told as public', () => {
+  const asked = json => ({ request: (method, path) => { assert.deepEqual([method, path], ['GET', `repos/${STORE_REPO}`], 'nothing is asked or written after it'); return { status: 200, json }; } });
+  const kept = json => new state.StateStore({ transport: asked(json), store: { kind: 'github', repository: STORE_REPO, branch: 'main', path: 'state/' }, toolkitVersion: '3.9.0' }).savePageCopy(7, '# Page\n');
+  for (const json of [null, {}, [], { private: null }]) assert.throws(() => kept(json), { code: 'GH_FAILED', message: /answer came back incomplete\. That says nothing of the store itself: run the same command again\.$/ });
+  assert.throws(() => kept({ private: false }), { code: 'STORE_NOT_PRIVATE' });
 });
 
 test('an answer that really refuses keeps its own advice: no right to write, a store that is public, hidden or read-only', () => {

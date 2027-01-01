@@ -5624,7 +5624,8 @@ class StateStore {
     if (secretShaped(text)) throw new ProgrammeError('PAGE_COPY_REFUSED', 'The page holds text shaped like a secret, so no copy was saved and nothing was moved.');
     const repo = this.transport.request('GET', `repos/${this.store.repository}`);
     if (repo.status !== 200) throw ghFailure(repo, 'Reading the private store');
-    if (repo.json?.private !== true) throw new ProgrammeError('STORE_NOT_PRIVATE', `The store ${this.store.repository} is not private, so no page copy was saved and nothing was moved.`);
+    if (typeof repo.json?.private !== 'boolean') throw notWhole('the private store', 'the store');
+    if (!repo.json.private) throw new ProgrammeError('STORE_NOT_PRIVATE', `The store ${this.store.repository} is not private, so no page copy was saved and nothing was moved.`);
     const digest = sha256(text);
     const docPath = this.pageCopyPath(issue, digest);
     const existing = this.readCopyText(docPath);
@@ -6558,8 +6559,8 @@ class BranchStateStore extends StateStore {
   // The private store must still be private before any sidecar is written.
   requirePrivateStore() {
     const repo = this.transport.request('GET', `repos/${this.binding.store.repository}`);
-    if (repo.status !== 200) throw new ProgrammeError('STATE_STORE_UNVERIFIED', `The private store ${this.binding.store.repository} could not be read (${repo.status}); no public state was written.`);
-    if (repo.json.private !== true) throw new ProgrammeError('STORE_NOT_PRIVATE', `The private store ${this.binding.store.repository} is no longer private, so no sidecar and no public state was written. Controller: make it private again.`);
+    if (repo.status !== 200 || typeof repo.json?.private !== 'boolean') throw new ProgrammeError('STATE_STORE_UNVERIFIED', `The private store ${this.binding.store.repository} could not be read (${repo.status === 200 ? 'an incomplete answer' : repo.status}); no public state was written.`);
+    if (!repo.json.private) throw new ProgrammeError('STORE_NOT_PRIVATE', `The private store ${this.binding.store.repository} is no longer private, so no sidecar and no public state was written. Controller: make it private again.`);
   }
 
   // Writes `next` only when its state differs from `previous`, as StateStore does: the sidecar first,
