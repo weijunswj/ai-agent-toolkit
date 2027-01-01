@@ -51,7 +51,7 @@ function ownerPrompt(input, { nowMs = Date.now() } = {}) {
   if (fromElsewhere(words ?? prompt)) return { prompt, author: 'other', sender: null };
   const sender = pointerTo({ ...input, prompt }, words !== null, nowMs);
   if (words === null) return { prompt, author: null, sender };
-  return sender ? { prompt: words, author: 'claimed', sender } : { prompt, author: 'unsure', sender: null, words };
+  return sender && sender.from !== null ? { prompt: words, author: 'claimed', sender } : { prompt, author: 'unsure', sender: null, words };
 }
 
 // The line for a Toolkit command behind the app's reminder, or ''. With a pointer the agent runs the check
@@ -65,12 +65,9 @@ function unprovenCommand(words, sender) {
     : `Toolkit: this message holds the Toolkit command ${named}, but Toolkit could not tell that the user typed it, so nothing was started for it. Ask the user once whether to run it, unless another session sent this message.`;
 }
 
-// The same for a merge line with nothing to check its sender by: none was noted.
-function unprovenMerge(words) {
-  const { holds, cutNote } = require('./toolkit-typed-approval.cjs').holdsMergeLine(words);
-  if (!holds) return cutNote;
-  return 'Toolkit: this message holds a merge approval line behind a note the app put in front of it, and Toolkit could not tell that the user typed it, so it recorded no approval. Run the merge when it is due: Toolkit\'s merge card asks the user.';
-}
+// The same for a merge line that can never count, with nothing to check its sender by or a chat log that could not be read as
+// it came (toolkit-merge-hold.cjs recordPromptNote).
+const UNPROVEN_MERGE = 'Toolkit: this message holds a merge approval line, and Toolkit could not tell that the user typed it, so it recorded no approval. Run the merge when it is due: Toolkit\'s merge card asks the user.';
 
 // How the transcript keeps what this chat showed the owner, for the reader of its newest Needs you list
 // (toolkit-numbered-approval.cjs): its own replies, none of a subagent or another chat.
@@ -91,6 +88,6 @@ function main(argv = process.argv.slice(2), { environment = process.env, stdout 
   return line ? 0 : 1;
 }
 
-module.exports = Object.freeze({ fromElsewhere, main, ownerPrompt, shownIn, unprovenCommand, unprovenMerge });
+module.exports = Object.freeze({ fromElsewhere, main, ownerPrompt, shownIn, unprovenCommand, UNPROVEN_MERGE });
 
 if (require.main === module) process.exitCode = main();

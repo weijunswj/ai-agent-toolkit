@@ -83,6 +83,9 @@ const os = require('node:os');
 const path = require('node:path');
 const transcriptHead = require('./toolkit-transcript-head.cjs');
 const { briefFields, declaredGate } = require('./toolkit-gate-brief.cjs');
+
+// The variables that hold a chat's session id in its own shell.
+const SESSION_VARIABLES = ['CLAUDE_CODE_SESSION_ID', 'TOOLKIT_HOST_SESSION'];
 // Loaded only to read the served route, so a broken tail reader cannot hide a readable brief from the
 // agent hook, which reads the brief alone.
 const transcriptTail = () => require('./toolkit-transcript-tail.cjs');
@@ -446,7 +449,7 @@ function evaluate({ input = {}, environment = process.env, registry, transcript,
   if (marked && gate && marked !== gate) return refuse(marked, `the launcher marked this session ${marked} but its brief says Gate: ${gate}. Launch it again with one role.`);
   gate = marked || gate;
   if (!gate) return { gate: null, stamp: 'Route: UNVERIFIED' };
-  const job = { job: brief.job, assignment: brief.assignment };
+  const job = { job: brief.job, jobQuoted: brief.jobQuoted, assignment: brief.assignment };
   if (brief.override === null && !brief.route && marked && !brief.gate) return { gate, stamp: 'Route: UNVERIFIED', brief: job };
   const checked = checkBriefRoute(registry, gate, brief, { settings, retired: true, now });
   if (checked.problem) return refuse(gate, checked.problem);
@@ -788,6 +791,10 @@ function verdictHeads(input) {
   return { heads, unread: streamed.unread };
 }
 
+// A bind's `--session` as a variable that holds this chat's id, and as an id that is written out.
+const OWN_SESSION = new RegExp(`^\\$(?:env:)?\\{?(?:${SESSION_VARIABLES.join('|')})\\}?$`, 'i');
+const WRITTEN_OUT = /^[A-Za-z0-9._:-]+$/;
+
 // The neutral effects of one call (toolkit-gate-chats.cjs): published verdict heads (a G2's only),
 // pushes and new pull requests with their branches, and plan binds and evidence saves under a plan.
 // `verdicts` is verdictHeads' result for a G2 chat, else null.
@@ -811,7 +818,8 @@ function chatEffects(input, verdicts) {
       words.forEach((word, index) => {
         // The reader keeps a backslash inside a bare word, so a script word is also read as bash joins it.
         if (shellCall.mentions(/(?:^|[\\/])programme\.cjs$/i, word) && spell(words[index + 1] ?? '') === 'bind') {
-          for (const plan of optionValues(words.slice(index + 2), '--assignment', spell)) effects.push({ kind: 'plan', plan, bind: true });
+          const [session, ...others] = optionValues(words.slice(index + 2), '--session').map(value => (OWN_SESSION.test(value) ? input.session_id : value));
+          for (const plan of optionValues(words.slice(index + 2), '--assignment', spell)) effects.push({ kind: 'plan', plan, bind: true, session: !others.length && WRITTEN_OUT.test(session) ? session : null });
         }
         if (shellCall.mentions(/(?:^|[\\/])toolkit-store\.cjs$/i, word) && spell(words[index + 1] ?? '') === 'save') {
           for (const file of optionValues(words.slice(index + 2), '--path', spell)) {
@@ -847,7 +855,7 @@ function gateChatProblem(input, decision, { environment = process.env, notes = [
     const id = chatId(input, environment);
     const brief = decision.brief || {};
     const chats = gateChats || new policy.GateChats({ directory: require('./toolkit-user-state.cjs').userStateDirectory() });
-    const result = chats.judge({ chat: { id, host: 'claude-code', gate: decision.gate, job: policy.parseJob(brief.job), assignment: brief.assignment }, effects });
+    const result = chats.judge({ chat: { id, host: 'claude-code', gate: decision.gate, job: policy.parseJob(brief.job), jobQuoted: brief.jobQuoted, assignment: brief.assignment }, effects });
     notes.push(...(result.notes || []));
     return result.deny || null;
   } catch (error) {
@@ -906,7 +914,7 @@ function routeProblem(verdict, body, tier, registry, { scripted = false, wording
 // ---- Command line ----
 
 function transcriptFor(environment) {
-  const id = environment.CLAUDE_CODE_SESSION_ID || environment.TOOLKIT_HOST_SESSION;
+  const id = SESSION_VARIABLES.map(name => environment[name]).find(Boolean);
   if (!id || !/^[A-Za-z0-9._:-]{1,128}$/.test(id)) return null;
   const projects = path.join(environment.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude'), 'projects');
   let folders = [];
