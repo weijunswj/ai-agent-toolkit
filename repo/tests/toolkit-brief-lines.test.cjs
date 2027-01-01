@@ -139,6 +139,7 @@ test('red-first and break list (#1807 row 228): an older opening quoted with its
     // What stands behind a quoted one.
     'the chat\'s own lines set in by six under it, as main reads them': [`Was:\n${code(relay(old))}\n\n${six(mine)}`, OWN],
     'so, and a block in them': [`Was:\n${code(relay(old))}\n\n${six(`${code(old)}\n\n${mine}`)}`, OWN],
+    'so, under two older openings': [`Was:\n${code(relay(old))}\n\nAnd:\n${code(relay(old))}\n\n${six(mine)}`, OWN],
     'so, under a comment': [`Was:\n<!--\n${relay(old)}\n-->\n\n${six(mine)}`, OWN],
     'set in by four under it: code': [`Was:\n${code(relay(old))}\n\n${set(mine)}`, NONE],
     'the block goes on behind it': [`Was:\n${F}\n${relay(old)}\n${old}\n${F}\n\n${mine}`, OWN],

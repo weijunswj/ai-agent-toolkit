@@ -814,16 +814,18 @@ const ONE_COMMAND = /^\s*(?:git|gh)(?:\.exe)?\s(?!.*\s--(?:follow-)?tags\b)[^;|&
 // pushes and new pull requests with their branches, and plan binds and evidence saves under a plan.
 // `verdicts` is verdictHeads' result for a G2 chat, else null.
 function chatEffects(input, verdicts) {
-  const effects = [], lone = ONE_COMMAND.test(String(input?.tool_input?.command));
+  const effects = [], text = String(input?.tool_input?.command), lone = ONE_COMMAND.test(text);
   for (const head of verdicts ? verdicts.heads : []) effects.push({ kind: 'verdict', head });
   const tool = (input && input.tool_input) || {};
   if (!SHELL.test(String(input && input.tool_name || '')) || !mayCarryChatEffect(tool.command)) return effects;
   const shellCall = require('./toolkit-shell-call.cjs');
   const call = shellCall.ShellCall.from(input, { shell: true });
   const shell = shellCall.shellOf(input, 'claude');
-  for (const target of require('./toolkit-attribution-guard.cjs').outgoingTargets(call.text, call.folder, shell)) {
+  const targets = require('./toolkit-attribution-guard.cjs').outgoingTargets(call.text, call.folder, shell), pushes = text.split(/[;|&\n]/).filter(part => /\bpush\b/.test(part));
+  const once = ({ sources, destinations }) => targets.filter(each => !each.pullRequest).length > 1 ? [] : destinations.filter(name => sources.includes(name) && pushes.filter(part => part.includes(name)).length === 1);
+  for (const target of targets) {
     if (target.pullRequest) effects.push({ kind: 'pr-create', folder: target.folder, repo: target.repo || '', head: target.sources[0] || '', lone });
-    else effects.push({ kind: 'push', folder: target.folder, remote: target.remote, destinations: target.destinations, all: target.all, lone: lone && target.destinations.length === 1 });
+    else effects.push({ kind: 'push', folder: target.folder, remote: target.remote, destinations: target.destinations, all: target.all, lone: lone && target.destinations.length === 1, once: once(target) });
   }
   for (const reading of shellCall.shellReadings(shell)) {
     // The reader keeps a backslash inside a bare word, which bash drops (`bi\nd` runs `bind`), so outside
@@ -880,7 +882,7 @@ function gateChatProblem(input, decision, { environment = process.env, notes = [
     const result = chats.judge({ chat: { id, host: 'claude-code', gate: decision.gate, job: policy.parseJob(brief.job), jobQuoted: brief.jobQuoted, assignment: brief.assignment,
       call: input.tool_use_id ? { call: input.tool_use_id, background: input.tool_input?.run_in_background === true } : null,
       runs: ({ call, at, background }) => require('./toolkit-transcript-tail.cjs').callRuns(input.transcript_path, { id: call, at, background }, chats.now()),
-      failed: ({ call }) => require('./toolkit-transcript-tail.cjs').callFailed(input.transcript_path, call) }, effects });
+      notSent: asked => require('./toolkit-transcript-tail.cjs').notSent(input.transcript_path, asked) }, effects });
     const missed = over.length ? without(`this ${decision.gate} call was checked without what stands there`) : null;
     if (result.deny) return missed ? `${result.deny} ${missed.text}` : result.deny;
     notes.push(...(missed ? [missed] : []), ...(result.notes || []));

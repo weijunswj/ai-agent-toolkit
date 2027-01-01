@@ -169,11 +169,19 @@ function callRuns(file, { id, at, background }, now) {
   return !answer && !entries.some(entry => entry.type === 'assistant' && !entry.isSidechain && entry.timestamp > (call?.timestamp ?? at) && entry.message?.id !== (call?.message?.id ?? null));
 }
 
-// Whether the log `file` holds an answer of the tool call `id` that says it failed, and in which nothing shows that its push or pull
-// request may have taken: that it was cut off, that the line broke, or what was made.
-function callFailed(file, id) {
-  const part = readTail(file, LOG_BYTES)?.entries.flatMap(entry => entry.message?.content ?? []).find(each => each?.type === 'tool_result' && each.tool_use_id === id);
-  return part?.is_error === true && !/^\[|^Exit code (?!(?:1|12[678])\b)|hung up|\[new branch\]|[0-9a-f]{7,}\.{2,3}[0-9a-f]{7,}|\/pull\/\d/.test([part.content].flat().map(each => each?.text ?? each).join('\n'));
+// Whether the log `file` holds an answer of the tool call `call` that proves that `branch` did not go out. No other answer proves anything, nor does
+// none, nor one of a git that speaks another language. `unseen` is 'name' where only git's own no to that very name proves it, with nothing beside
+// it that shows the name on GitHub, and 'call' where the call is one push or one new pull request, whose every no does that came before or in place
+// of it: the call never ran (another check, the user, the app); git has no such name (remote.c), did not reach the host (remote-curl.c) or was
+// turned down (transport.c); gh stopped before its request (create.go), found no host (cmd.go) or has GitHub's no to it (queries_pr.go).
+const NEVER_RAN = /^(?:PreToolUse:\w+ hook error|The user doesn't want to proceed with this tool use|The server-side auto mode classifier gave no verdict)/;
+const NOT_SENT = /^(?:error: src refspec .+ does not match any|fatal: unable to access '|ssh: Could not resolve host|\s*!\s*\[(?:remote )?rejected\]|error checking for existing pull request: |error connecting to |pull request create failed: GraphQL: .*\(createPullRequest\)\s*$)/m;
+const MAY_BE_THERE = /hung up|\[new branch\]|[0-9a-f]{7,}\.{2,3}[0-9a-f]{7,}|\/pull\/\d|already exists|Something went wrong/;
+function notSent(file, { call, branch, unseen }) {
+  const part = readTail(file, LOG_BYTES)?.entries.flatMap(entry => entry.message?.content ?? []).find(each => each?.type === 'tool_result' && each.tool_use_id === call);
+  const text = [part?.content].flat().map(each => each?.text ?? each).join('\n'), lines = text.split(/\r?\n/), rest = lines.filter(line => line !== `error: src refspec ${branch} does not match any`);
+  if (unseen === 'call') return part?.is_error === true && (NEVER_RAN.test(text) || (NOT_SENT.test(text) && !MAY_BE_THERE.test(text)));
+  return rest.length < lines.length && !rest.some(line => /up-to-date|\/pull\//.test(line) || line.includes(`-> ${branch}`) || line.includes(`/${branch}`));
 }
 
-module.exports = Object.freeze({ EFFORTS, callFailed, callRuns, entriesBack, lineStart, readTail, servedRoute, startedModel, skillLoadedSinceCompaction });
+module.exports = Object.freeze({ EFFORTS, callRuns, entriesBack, lineStart, notSent, readTail, servedRoute, startedModel, skillLoadedSinceCompaction });

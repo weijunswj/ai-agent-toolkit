@@ -450,9 +450,9 @@ test('red-first and break list (#1807 row 227): a push git refused frees its cha
       ['another check refused the call', one, then(TYPO, fails('PreToolUse:Bash hook error: not now')), 'passes'],
       ['refused before it ran, in the background', one, then(TYPO, fails(), { background: true }), 'passes'],
       ['mistyped twice', one, w => { w.send(TYPO, first); w.fails('c1'); w.send(TYPO, { id: 'c3' }); w.fails('c3'); return w.send(RIGHT, next); }, 'passes'],
-      ['a pull request for a branch that is not here', {}, then(`gh pr create --head feat-typo --title x --body-file body.md`, fails('Exit code 1\npull request create failed: Head ref must be a branch')), 'passes'],
+      ['a pull request for a branch that is not here', {}, then(`gh pr create --head feat-typo --title x --body-file body.md`, fails('Exit code 1\npull request create failed: GraphQL: Head sha can\'t be blank, Head ref must be a branch (createPullRequest)')), 'passes'],
     ],
-    'callFailed: any other answer holds it': [
+    'notSent: any other answer holds it': [
       ['a good answer', one, then(TYPO, w => w.answer('c1')), HELD],
       ['no answer', one, then(TYPO, () => {}), HELD],
       ['no answer, and the chat went on', one, then(TYPO, w => w.says('m2')), HELD],
@@ -486,7 +486,87 @@ test('red-first and break list (#1807 row 227): a push git refused frees its cha
   }
   assert.deepEqual(wrong, []);
   // Its log cannot be read.
-  assert.equal(require('../scripts/toolkit-transcript-tail.cjs').callFailed(path.join(scratch(t), 'none.jsonl'), 'c1'), false);
+  for (const unseen of ['call', 'name']) assert.equal(require('../scripts/toolkit-transcript-tail.cjs').notSent(path.join(scratch(t), 'none.jsonl'), { call: 'c1', branch: 'feat-typo', unseen }), false);
+});
+
+// Only a proof that the name did not go out frees the chat: kind of clone by way of sending by answer.
+const NO_NAME = 'error: src refspec feat-typo does not match any', LANDED = ' * [new branch]      feat-typo -> feat-typo';
+const MADE_BODY = /"([^]*)"/.exec(G1_BODY)[1];
+const MAKE = (name = 'feat-typo') => `gh pr create --head ${name} --title x --body-file body.md`;
+const WAYS = {
+  alone: () => PUSH('feat-typo'), 'behind a change of folder': w => `cd "${w.work.replaceAll('\\', '/')}" && ${PUSH('feat-typo')}`, 'handed on': () => `${PUSH('feat-typo')} 2>&1 | tail -5`,
+  'with its pull request': () => `${PUSH('feat-typo')} && ${MAKE()}`, 'in the background': () => PUSH('feat-typo'), twice: () => `${PUSH('feat-typo')} || ${PUSH('feat-typo')}`,
+};
+// Each answer: its text, null for a good one, and whether the branch landed.
+const ANSWERS = {
+  none: [], good: [null, true], 'no such name': [`Exit code 1\n${NO_NAME}\nerror: failed to push some refs to 'https://github.com/acme/app.git'`], 'another no': ['Exit code 1\n ! [rejected]        feat-typo -> feat-typo (fetch first)'],
+  unknown: ['Exit code 1\nfatal: words that nobody thought of'], 'cut off': ['Exit code 143\nCommand timed out after 2m 0s'], 'landed, then failed': [`Exit code 1\n${LANDED}\nnpm error`, true], 'no such name, then landed': [`Exit code 1\n${NO_NAME}\n${LANDED}`, true],
+};
+const shape = got => (/builds branch feat-typo/.test(got) ? 'held' : got);
+test('red-first (#1807 row 227): whichever way a name was sent, only a proof that it did not go out frees its chat', t => {
+  const wrong = [], FREE = { 'one branch': { alone: ['no such name', 'another no'], 'behind a change of folder': ['no such name'], 'handed on': ['no such name'], 'with its pull request': ['no such name'] } };
+  for (const [clone, options] of [['whole', {}], ['one branch', { fetch: ONE_BRANCH }]]) for (const [way, command] of Object.entries(WAYS)) for (const [name, [text, landed]] of Object.entries(ANSWERS)) {
+    const w = logged(t, options), background = way === 'in the background';
+    fs.writeFileSync(path.join(w.work, 'body.md'), MADE_BODY);
+    assert.equal(w.send(command(w), { id: 'c1', background }), 'passes', `${clone}, ${way}`);
+    if (landed && clone === 'whole') w.sent('feat-typo');
+    if (background) { w.behind('c1'); if (name !== 'none') w.notice('c1'); } else if (text) w.fails('c1', text); else if (text === null) w.answer('c1');
+    // A whole clone notes each push that lands, so its end says all; a call with no answer ends with the chat's next message.
+    const want = clone === 'whole' ? (landed ? 'held' : background && name === 'none' ? 'not ended' : 'passes') : FREE[clone][way]?.includes(name) ? 'passes' : 'held', got = shape(w.send(PUSH('feat-b'), { id: 'c2' }));
+    if (got !== want) wrong.push(`${clone}, ${way}, ${name}: ${got}`);
+  }
+  assert.deepEqual(wrong, []);
+});
+test('red-first and break list (#1807 row 227): what proves that a name did not go out, and what only looks like it', t => {
+  const one = { fetch: ONE_BRANCH }, URL_ = 'https://github.com/acme/app.git', NO = `Exit code 1\n${NO_NAME}`, CREATE = 'Exit code 1\npull request create failed: ', P = PUSH('feat-typo'), T = PUSH('HEAD:feat-typo'), DOT = name => `git push origin ${name}`;
+  // [name, clone, command, answer (a list: a good one), what the next name gets]
+  const TABLE = {
+    'NOT_SENT, a new pull request': [
+      ['the line broke', {}, MAKE(), `${CREATE}Post "https://api.github.com/graphql": read tcp 10.0.0.2:61012->10.0.0.3:443: wsarecv: closed`, 'held'], ['it ended', {}, MAKE(), `${CREATE}Post "https://api.github.com/graphql": EOF`, 'held'],
+      ['the server gave up', {}, MAKE(), `${CREATE}HTTP 504: 504 Gateway Timeout (https://api.github.com/graphql)`, 'held'], ['the server cannot tell', {}, MAKE(), `${CREATE}GraphQL: Something went wrong while executing your query. (createPullRequest)`, 'held'],
+      ['only a part of its answer failed', {}, MAKE(), `${CREATE}GraphQL: Resource not accessible (createPullRequest.pullRequest.url)`, 'held'], ['one is there', {}, MAKE(), `${CREATE}GraphQL: A pull request already exists for acme:feat-typo. (createPullRequest)`, 'held'],
+      ['one was made, a later step found no host', {}, MAKE(), 'Exit code 1\nhttps://github.com/acme/app/pull/5\nerror connecting to api.github.com', 'held'], ['its later step failed', {}, MAKE(), 'Exit code 1\npull request update failed: GraphQL: no (createPullRequest)', 'held'],
+      ['GitHub said no', {}, MAKE(), `${CREATE}GraphQL: No commits between main and feat-typo, Head ref must be a branch (createPullRequest)`, 'passes'], ['no host', {}, MAKE(), 'Exit code 1\nerror connecting to api.github.com\ncheck your internet connection or https://githubstatus.com', 'passes'],
+      ['it stopped before its request', {}, MAKE(), 'Exit code 1\nerror checking for existing pull request: Post "https://api.github.com/graphql": read tcp 10.0.0.2:61012->10.0.0.3:443: closed', 'passes'],
+    ],
+    'NOT_SENT, a push': [
+      ['the other side did not say', one, T, `Exit code 1\nTo ${URL_}\n ! [remote failure]  HEAD -> feat-typo (remote failed to report status)`, 'held'], ['stopped by hand', one, T, '<error>Command was aborted before completion</error>', 'held'],
+      ['turned down by one address, landed at the other', one, T, `Exit code 1\nTo a\n ! [rejected]        HEAD -> feat-typo (fetch first)\nTo b\n * [new branch]      HEAD -> feat-typo`, 'held'], ['the request broke', one, T, 'Exit code 1\nerror: RPC failed; curl 56 Recv failure: Connection was reset\nfatal: the remote end hung up unexpectedly', 'held'],
+      ['a good answer with the words', one, T, [NO], 'held'], ['the words inside a line', one, T, `Exit code 1\nnote: ${NO_NAME}`, 'held'],
+      ['no host', one, T, `Exit code 128\nfatal: unable to access '${URL_}/': Could not resolve host: github.com`, 'passes'], ['no host, by the other way in', one, T, 'Exit code 128\nssh: Could not resolve hostname github.com: Name or service not known', 'passes'], ['turned down', one, T, `Exit code 1\nTo ${URL_}\n ! [remote rejected] HEAD -> feat-typo (protected branch hook declined)`, 'passes'],
+    ],
+    NEVER_RAN: [
+      ['its words name a pull request', one, T, 'PreToolUse:Bash hook error: see https://github.com/acme/app/pull/5', 'passes'], ['the user said no', one, T, 'The user doesn\'t want to proceed with this tool use. The tool use was rejected', 'passes'],
+      ['the words behind others', one, T, 'Exit code 1\nPreToolUse:Bash hook error: not now', 'held'], ['a good answer with the words', one, T, ['PreToolUse:Bash hook error: not now'], 'held'], ['a check behind the call', one, T, 'PostToolUse:Bash hook error: not now', 'held'], ['a chain', one, `${T} && npm test`, 'PreToolUse:Bash hook error: not now', 'held'],
+    ],
+    "the name's own no": [
+      ['of a longer name', one, `${P} && npm test`, 'Exit code 1\nerror: src refspec feat-typo-2 does not match any', 'held'], ['of a name that ends like it', one, `${P} && npm test`, 'Exit code 1\nerror: src refspec my/feat-typo does not match any', 'held'], ['of the default branch beside it', one, `${DOT('feat-typo:main')} && ${DOT('HEAD:feat-typo')} -q`, NO, 'held'],
+      ['it was sent from another name', one, `${DOT('feat-old:feat-typo')} && npm test`, NO, 'held'], ['the words inside a line', one, `${P} && npm test`, `Exit code 1\n> ${NO_NAME}`, 'held'], ['the default branch went with it, and nothing did', one, `${DOT('feat-typo HEAD:main')} && npm test`, NO, 'passes'],
+      ['handed on, its answer good', one, `${P} 2>&1 | tail -5`, [NO_NAME], 'passes'], ['its lines end in the Windows way', one, `${P} && npm test`, `${NO}\r\nerror: failed\r\n`, 'passes'], ['in a clone of everything, sent by address', {}, `git push ${URL_} feat-typo && npm test`, NO, 'passes'],
+    ],
+    'sent once': [
+      ['its pull request on a line of its own', one, `${P}\n${MAKE()}`, `${NO}\naborted: you must first push the current branch to a remote, or use the --head flag`, 'passes'],
+      ['twice, something between', one, `${P} || sleep 1; ${P} -q`, NO, 'held'], ['again under another spelling', one, `${P} || git push -q origin HEAD:feat-typo`, NO, 'held'], ['again once the branch was made', one, `${P} || git branch feat-typo && ${P} -q`, NO, 'held'], ['again as the branch checked out', one, `${P} || git push -q origin HEAD:main`, NO, 'held'],
+      ['a fetch beside it', one, `git fetch origin && ${P}`, `Exit code 1\nFrom ${URL_}\n   aaaaaaa..bbbbbbb  main       -> origin/main\n${NO_NAME}`, 'passes'], ['a commit beside it', one, `git commit -qm "Push it" && ${P}`, NO, 'passes'],
+    ],
+    'shown on GitHub': [
+      ['a pull request was made', one, `${P}; ${MAKE()}`, `${NO}\nhttps://github.com/acme/app/pull/5`, 'held'], ['a list of its branches has it', one, `${P} || git ls-remote origin`, `${NO}\n0123456789012345678901234567890123456789\trefs/heads/feat-typo`, 'held'],
+      ['it was there', one, `${P} || npm test`, `${NO}\nEverything up-to-date`, 'held'], ['a fetch brought it', one, `${P} || git fetch origin feat-typo`, `${NO}\n * [new branch]      feat-typo -> origin/feat-typo`, 'held'],
+    ],
+    'asked: a push that nothing can show is not outweighed': [
+      ['by address, then by name', {}, `git push ${URL_} feat-typo || ${P}`, NO, 'held'], ['by name, then by address', {}, `${P} || git push ${URL_} feat-typo`, NO, 'held'],
+      ['its pull request first', {}, `${MAKE()}; ${P}`, NO, 'passes'], ['its pull request alone in a chain', {}, `${MAKE()} && npm test`, `${CREATE}GraphQL: No commits between main and feat-typo (createPullRequest)`, 'held'],
+    ],
+  };
+  const wrong = [];
+  for (const [place, inputs] of Object.entries(TABLE)) for (const [name, options, command, said_, want] of inputs) {
+    const w = logged(t, options); fs.writeFileSync(path.join(w.work, 'body.md'), MADE_BODY);
+    const first = w.send(command, { id: 'c1' });
+    if (Array.isArray(said_)) w.answer('c1', { message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'c1', content: said_[0] }] } }); else w.fails('c1', said_);
+    const got = shape(w.send(PUSH('feat-b'), { id: 'c2' }));
+    if (first !== 'passes' || got !== want) wrong.push(`${place}, ${name}: ${first}, then ${got}`);
+  }
+  assert.deepEqual(wrong, []);
 });
 
 test('the refusal behind a push the chat itself sent to the background names the hour it counts as running', t => {
