@@ -6,7 +6,7 @@ const { checksMove, openPrFact } = require('./programme-open-prs.cjs');
 
 // How a job of a task is tied to an open pull request, the surest first: its builders returned on it or its fix round
 // works on it; its reviewers returned on it; something no record names a role for returned on it; its builder's pull request
-// is not known yet and this one is its (PullMakers), or the task tracks this one; its review is at work on it; the task merely tracks it.
+// is not known yet and this one is its (PullMakers), or the task tracks this one, opened since it began; its review is at work on it; the task merely tracks it.
 const TIES = Object.freeze([
   (job, number) => job.built.has(number),
   (job, number) => job.reviewed.has(number),
@@ -24,7 +24,7 @@ const tie = (job, number) => (job.open.has(number) ? TIES.findIndex(test => test
 // train, landing }], lowest issue first. A cycle is a G0 plan until it returns, or a build from its G1's assign until its pull request merges
 // or closes: a job (a task's own, or a named slice) has one for each open pull request its gates worked on, and one more for a build
 // whose pull request is not known and is none of those, at work or returned at a head no pass has recorded (returnedCycle). A pull request two tasks track is one cycle, on the task with a gate at work on it, else the one with the surest tie
-// to it (TIES); of equal ties an unblocked task goes first, then the one that lists no open pull request of its own beside it, then the
+// to it (TIES), and on nobody's gate where no record says which of the builders at work made it; of equal ties an unblocked task goes first, then the one that lists no open pull request of its own beside it, then the
 // lower number. One a page only lists, that no gate of the task worked on, adds none.
 // A lane is held only by a cycle that moves (owner, INT-TK1808-31; #1808 row 395), as `moves` says, else null:
 //   gate       a gate is at work in it: assigned or active, its chat not recorded closed, whatever its task waits on (INT-TK421-1837).
@@ -89,7 +89,7 @@ class LaneCycles {
 
   // Every job of every unfinished task, and of one given a gate again after it was completed, lowest issue first, with what ties it to a pull request. `on` is the open pull
   // request its gate at work is surely on: a builder's known one; for a review that of the build it reads, else the one its
-  // task tracks, else the newest its gates worked on. A review of a build returned at a head nobody has read has none yet.
+  // task tracks, else the newest its gates worked on, else the one the task tracks where no other job claims it (`read`). A review of a build returned at a head nobody has read has none yet.
   #jobs(parent, docs, board) {
     // What holds a task is asked without the lanes, which are only now being counted.
     const rules = this.#rules, facts = { ...board, cyclesOn: undefined };
@@ -108,9 +108,9 @@ class LaneCycles {
         const { build, built, reviewed, unsure } = worked;
         const tracked = open.has(view.pr?.number) ? view.pr.number : null;
         const newest = Math.max(...[...built, ...reviewed, ...unsure].filter(number => open.has(number)));
-        const read = build?.pr ?? (build?.seeking && build.head ? null : tracked ?? (Number.isFinite(newest) ? newest : build ? null : jobs.trackedOpen));
+        const read = build?.pr ?? (build?.seeking && build.head ? null : tracked ?? (Number.isFinite(newest) ? newest : build || jobs.holderOf(jobs.trackedOpen, name) !== null ? null : jobs.trackedOpen));
         const makes = number => (build?.seeking && board.makers?.().of(number).find(made => made.issue === outcome.issue && (made.name === name || (made.name === null && !build.live)))) || null;
-        return { ...worked, makes, jobs, outcome, view, slice: jobs.named ? name : null, doc, role, handed, blocked, underWay, open, tracked, on: last === 'G1' ? build?.pr ?? null : last === 'G2' ? read : null };
+        return { ...worked, makes, read, jobs, outcome, view, slice: jobs.named ? name : null, doc, role, handed, blocked, underWay, open, tracked, on: last === 'G1' ? build?.pr ?? null : last === 'G2' ? read : null };
       });
     });
   }
@@ -127,7 +127,7 @@ class LaneCycles {
 
   // The cycles of one job, which owns the pull requests `mine`.
   #held(job, mine, { board, signs }) {
-    const { outcome, view, build, role, handed, tracked } = job;
+    const { outcome, view, build, role, handed } = job;
     const cycle = (gate, pr, { head = null, moves = gate && 'gate', aboard = null, landing = false } = {}) => ({ issue: outcome.issue, slice: gate === null && pr !== null && tie(job, pr) >= SEEKING[0] && !job.makes(pr)?.name ? null : job.slice, role: gate, assignment: gate ? view.gate.assignment.id : null, pr, head,
       quiet: signs && gate !== null && pr === null && this.#rules.jobWork(outcome, view, board)?.kind === 'quiet', moves, train: null, landing, aboard });
     // One it is tied to only as sought stands for a build whose own is not known: the surest tie, never the lower number.
@@ -142,7 +142,7 @@ class LaneCycles {
     };
     const cycles = [...(role === 'G0' ? [cycle('G0', null)] : []), ...mine.map(ofPr)];
     if (atWork && on === null) cycles.push(cycle(atWork, null, { head: build?.head ?? null }));
-    const loose = stands === null && (build ? build.pr === null : tracked === null && !mine.length);
+    const loose = stands === null && (build ? build.pr : job.read) === null;
     const returned = !atWork && loose ? returnedCycle(view, this.#rules.assignmentRole) : null;
     if (returned && returned.pr === null) cycles.push(cycle(null, null, { head: returned.head, moves: 'unread' }));
     else if (handed && on === null) cycles.push(cycle(null, null, { head: build?.head ?? null, moves: 'handover' }));

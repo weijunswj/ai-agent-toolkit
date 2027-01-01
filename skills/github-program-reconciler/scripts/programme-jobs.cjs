@@ -470,9 +470,9 @@ class PullMakers {
   }
   #on(number, part) { return this.#works.filter(work => work[part].has(number)); }
   // The open pull requests that can be those of task `issue`'s builders with none known (`loose`), each with its job: of the ones no builder returned
-  // on, all where it lists no more than it has such builders, else the one it tracks; never one last pushed to before they all began.
+  // on, all where it lists no more than it has such builders, else the one it tracks; never one that was opened before they all began.
   // Its job is the only one that could have made it, else the only one of those still at work, and null where that is none, more than one, or
-  // one that could have made another of them as well: then it is the task's alone. `taken` is true where one at work may have made it.
+  // one that could have made another of them as well: then it is the task's alone.
   #soughtBy(issue, jobs) {
     const loose = this.#works.filter(work => work.issue === issue && work.build?.loose), tracked = jobs.trackedOpen;
     const could = number => loose.filter(({ build }) => !jobs.openBefore(number, build.since)), live = number => could(number).filter(({ build }) => build.live);

@@ -14,16 +14,18 @@ const headOf = number => String(number).padEnd(40, 'a');
 // Each job or push begins ten minutes after the one before it; now is soon after the last of them.
 const began = at => (at + 1) * 10, openedAt = (slot, nth) => began(slot - 1) + 1 + nth, NOW = iso(60);
 
-// What a job is: `loose`, its builder has no known pull request; `works`, a gate of it is at work or between two chats; `own`, the one its records name.
+// What a job is: `loose`, its builder has no known pull request; `works`, it holds a lane: a gate of it is at work, between two chats or back at a head nobody has read; `own`, the one its records name.
 const KINDS = {
   work: { loose: true, works: true },
   again: { loose: true, works: true }, // Landed one before, and builds the next.
   stopped: { loose: true },
+  unheard: { loose: true, works: true }, // Returned at a head no pass has recorded, so it holds a lane till one does.
   accepted: { own: 'OPEN' },
   landed: { own: 'MERGED' },
   fix: { own: 'OPEN', works: true },
   returned: { own: 'OPEN', works: true },
   left: { own: 'OPEN' }, // Returned, then stopped.
+  looked: { works: true }, // A review with no build of its own, back at a head no pass has recorded.
 };
 const SECOND = {
   none: {}, tracks: { lists: true, tracks: true }, landed: { lists: true, tracks: true, own: true },
@@ -44,10 +46,12 @@ function jobParts(kind, key, own, at) {
     work: () => ({ gate: gate(first, 'G1', 'ASSIGNED'), review: none, history: [], chats: [chat(first, 'G1', at)] }),
     again: () => ({ gate: gate(last, 'G1', 'ASSIGNED', passed), review: none, history: [...accepted, { assignment: review, ended: 'ACCEPTED', reason: 'next', role: 'G2' }], chats: [chat(first, 'G1', -9), chat(review, 'G2', -8), chat(last, 'G1', at)] }),
     stopped: () => ({ gate: gate(first, 'G1', 'INTERRUPTED'), review: none, history: [{ assignment: first, ended: 'INTERRUPTED', reason: 'ended', role: 'G1' }], chats: [chat(first, 'G1', at)] }),
+    unheard: () => ({ gate: gate(first, 'G1', 'SUBMITTED', [{ ...back(first, null), at_head: headOf(190 + at) }]), review: none, history: [], chats: [chat(first, 'G1', at)] }),
     accepted: () => ({ gate: gate(review, 'G2', 'RETIRED', passed), review: judged('PASSED'), history: accepted, chats }),
     fix: () => ({ gate: gate(last, 'G1', 'ASSIGNED', [back(first, null), { ...back(review, 'REOPEN') }]), review: judged('NOT_PASSED'), fix: { assignment: last, pr: own },
       history: [over, { assignment: review, at: iso(at + 4), ended: 'CONSUMED', return_id: `ret-${review}`, role: 'G2', verdict: 'REOPEN' }, { assignment: review, ended: 'SUPERSEDED', reason: 'goes on', role: 'G2' }], chats: [...chats, chat(last, 'G1', at + 5)] }),
     returned: () => ({ gate: gate(first, 'G1', 'SUBMITTED', [back(first, null)]), review: none, history: [], chats: [chat(first, 'G1', at)] }),
+    looked: () => ({ gate: gate(review, 'G2', 'SUBMITTED', [{ ...back(review, null), at_head: headOf(190 + at) }]), review: none, history: [], chats: [chat(review, 'G2', at)] }),
     left: () => ({ gate: gate(first, 'G1', 'INTERRUPTED', [back(first, null)]), review: none, history: [{ assignment: first, ended: 'INTERRUPTED', reason: 'ended', role: 'G1' }], chats: [chat(first, 'G1', at)] }),
   };
   return { ...(parts[kind] || parts.accepted)(), next: 'Controller: the next step' };
@@ -76,14 +80,14 @@ const ordersOf = list => (list.length < 2 ? [list] : list.flatMap((item, at) => 
 const chosen = (list, count) => (count === 0 ? [[]] : list.flatMap((item, at) => chosen(list.slice(at), count - 1).map(rest => [item, ...rest])));
 const sequences = (list, count) => (count === 0 ? [[]] : list.flatMap(item => sequences(list, count - 1).map(rest => [item, ...rest])));
 
-// Every world: { kinds, pulls, tracks, second, on, unread }. `kinds` stand in the order they began, those with a pull request the record names first, as when they
+// Every world: { kinds, pulls, tracks, second, on, unread }. `kinds` stand in the order they began, those whose builder is not sought first, as when they
 // began decides nothing. A pull request's `slot` is how many of them had begun when it was opened, 0 for one opened by hand before them all. `on` is the one
-// #260 lists, asked with up to two open. `unread`: when each was opened is not known, so there is one such world for all its slots.
+// #260 lists, asked with up to two open, as a build back at a head nobody has read is; a review back at one is asked with one. `unread`: when each was opened is not known, so there is one such world for all its slots.
 function* worlds() {
   const names = Object.keys(KINDS), loose = names.filter(kind => KINDS[kind].loose), known = names.filter(kind => !KINDS[kind].loose);
   for (let count = 1; count <= 3; count += 1) for (let seeking = 0; seeking <= count; seeking += 1) for (const first of chosen(known, count - seeking)) for (const then of sequences(loose, seeking)) {
     const kinds = [...first, ...then], slots = [0, ...then.map((_, at) => first.length + at + 1)], own = kinds.flatMap((kind, at) => (KINDS[kind].own === 'OPEN' ? [ownOf(at)] : []));
-    for (const unread of [false, true]) for (let open = unread ? 1 : 0; open <= 3; open += 1) for (const pulls of chosen((unread ? slots.slice(-1) : slots).flatMap(slot => [true, false].map(running => ({ slot, running }))), open)) {
+    for (const unread of [false, true]) for (let open = unread ? 1 : 0; open <= (kinds.includes('looked') ? 1 : kinds.includes('unheard') ? 2 : 3); open += 1) for (const pulls of chosen((unread ? slots.slice(-1) : slots).flatMap(slot => [true, false].map(running => ({ slot, running }))), open)) {
       const numbers = pulls.map((_, nth) => 140 + nth);
       for (const tracks of [null, ELSEWHERE, ...numbers, ...own]) for (const second of open > 2 ? ['none'] : Object.keys(SECOND)) for (const on of SECOND[second].lists ? numbers : [null]) yield { kinds, pulls, tracks, second, on, unread };
     }
@@ -127,7 +131,7 @@ function answer(world, { own, order, pulls, turned }, { valid = false } = {}) {
     lines: [A, B].map(issue => state.graphRow(outcomes.find(outcome => outcome.issue === issue), docs.get(issue), null, facts, null).text.split('|').slice(3, 5).join('|').trim()) };
 }
 
-// What is so, whoever made each: `could(job, number)`, whether that job can have made that one, `gates`, those at work, and the lanes in between. `most`: each gate and
+// What is so, whoever made each: `could(job, number)`, whether that job can have made that one, and the lanes in between. `most`: each gate and
 // each running pull request, but for those a builder at work can have made, one for each such builder; no way of making them leaves fewer. `least`: each gate and each
 // running one that no builder at work can have made and that is a task's work, as one tracks it or a stopped builder can have made the only one open.
 function truth(world) {
@@ -144,7 +148,9 @@ function truth(world) {
   for (const builder of builders) place(builder, new Set());
   const gates = world.kinds.filter(kind => KINDS[kind].works).length + (second.works ? 1 : 0);
   const tracked = number => world.tracks === number || (second.tracks && world.on === number), stopped = number => numbers.length === 1 && world.kinds.some((_, at) => could(at, number));
-  return { could, gates, most: gates + running.length - matched.size, least: gates + running.filter(number => !builders.some(builder => could(builder, number)) && (tracked(number) || stopped(number))).length };
+  // A review back at a head nobody has read may have read the one its task tracks where that is no job's, which then stands for it.
+  const sure = gates - (world.tracks >= 140 ? world.kinds.filter(kind => kind === 'looked').length : 0);
+  return { could, most: gates + running.length - matched.size, least: sure + running.filter(number => !builders.some(builder => could(builder, number)) && (tracked(number) || stopped(number))).length };
 }
 
 // What of a board line is asked in every order: its status with its lanes and, where it counts any, the pull requests it names with those a gate at work is on. The
@@ -155,14 +161,14 @@ const drawn = line => { const [status, words] = line.split('|'); return [status,
 function wrongs(world, { whole = false } = {}) {
   const all = ordersFor(world), by = key => [...new Map(all.map(order => [JSON.stringify(key(order)), key(order)])).values()], pulls = by(order => order.pulls);
   const orders = whole ? all : by(({ own, order }) => ({ own, order })).map((order, at) => ({ ...order, pulls: pulls[at % pulls.length], turned: at % 2 === 1 }));
-  const { could, gates, most, least } = truth(world), out = new Set();
+  const { could, most, least } = truth(world), out = new Set();
   let first = null;
   for (const order of orders) {
     const said = answer(world, order, { valid: first === null }), kept = { lanes: said.by, whose: said.whose, shown: said.shown, line: said.lines.map(drawn) };
     first ??= kept;
     for (const key of Object.keys(kept)) if (JSON.stringify(kept[key]) !== JSON.stringify(first[key])) out.add(`the order changes its ${key}`);
     if (said.lanes > most) out.add('a build counts twice');
-    if (said.lanes < Math.max(gates, least)) out.add('a lane is lost');
+    if (said.lanes < least) out.add('a lane is lost');
     if (said.gates.some(([number, job]) => !could(job, number))) out.add('a gate is shown on one it cannot have made');
     if (Object.entries(said.whose || {}).some(([number, who]) => who.split('+').some(job => !['nobody', 'the task', `#${A}`].includes(job) && !could(/^\d+$/.test(job) ? Number(job) : job, Number(number))))) out.add('one is named for a job that cannot have made it');
   }

@@ -307,6 +307,8 @@ for (const [what, act, lanes, line] of TIMES) test(`row 495: ${what}: counted ri
 
 // Break list of the third round: [what, steps, whose each of `open` is, lanes, line].
 const reviewing = w => { later(MINUTE)(w); w.gate(A, 'G2', 'g2-main', slice('main')); };
+const BACK = '; G2 returned, controller\'s step';
+const looked = (w, name, number) => { later(MINUTE)(w); w.gate(A, 'G2', `g2-${name}`, slice(name)); w.back(A, `g2-${name}`, head(number)); };
 const PLACES = {
   'openBefore: where no open list was read, no time rules a job out': [
     ['the stopped one\'s, and a builder began since', w => { build(w, 'old'); opens(w, 140); listed(w, 140); stop(w, 'old'); build(w, 'page'); unread(w); }, 'page', 1, on(140)],
@@ -331,6 +333,12 @@ const PLACES = {
     ['beside an accepted job', w => { accepted(w); opens(w, 140); listed(w, 140, 130); build(w, 'page'); }, 'nobody', 2, `${NEW} / ${runs(140)} / PR #130 - merge due (no lane)`],
     ['a second one of its own beside it', w => { opens(w, 140); listed(w, 140); w.gate(A, 'G1', 'g1-own'); w.launched(A, 'g1-own'); opens(w, 150); listed(w, 140, 150); }, 'nobody main', 2, `${on(150)} / ${runs(140)}`],
     ['and nothing was read', w => { opens(w, 140); listed(w, 140); w.gate(A, 'G1', 'g1-own'); w.launched(A, 'g1-own'); unread(w); }, 'main', 1, on(140)],
+  ],
+  'read: a review with no build of its own, back at a head no pass has recorded, read the tracked one where no other job claims it': [
+    ['one review', w => { opens(w, 140); listed(w, 140); looked(w, 'look', 998); }, 'nobody', 1, `${runs(140)}${BACK}`],
+    ['two reviews, in slices', w => { opens(w, 140); listed(w, 140); looked(w, 'look', 998); looked(w, 'glance', 999); }, 'nobody', 1, `${runs(140)}${BACK}`],
+    ['the tracked one is another job\'s', w => { accepted(w); looked(w, 'look', 998); }, 'nobody', 1, null],
+    ['and nothing was read', w => { opens(w, 140); listed(w, 140); looked(w, 'look', 998); unread(w); }, 'nobody', 1, `PR #140 - ${UNREAD}${BACK}`],
   ],
   'tracked: the running checks of a tracked one that no builder can have made hold a lane, also where no job is shown with it': [
     ['two at work', w => { opens(w, 140); listed(w, 140); JOBS['two at work'](w); }, 'nobody', 3, `${NEW} / ${NEW} / ${runs(140)}`],
