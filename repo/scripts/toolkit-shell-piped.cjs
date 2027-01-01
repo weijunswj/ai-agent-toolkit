@@ -176,7 +176,7 @@ const SCRIPT_PLACE = /(?<![\w.-])(?:(?:r?bash|sh|zsh|d?ash|ksh|fish|pwsh|powersh
 // not known to take them as text are. Each text gets the answer it would get as a plain line. Named failure: a text
 // that one part of a call gave to a shell in another part was not read.
 class HandedTexts {
-  #text; #inBash; #budget; #names = null; #texts = new Set(); #values = new Map(); #given = new Set();
+  #text; #inBash; #budget; #names = null; #texts = new Set(); #values = new Map(); #given = new Set(); documents = new Set();
   constructor(calls, text, { fed, inBash, budget }) {
     this.#text = text; this.#inBash = inBash; this.#budget = budget; this.fed = fed;
     if (!GUARDED_NAME.test(unmarked(text)) && !text.includes('$')) return;
@@ -211,8 +211,8 @@ class HandedTexts {
     // What runs its words as a command may be given one by a here-string too.
     if (/^(?:watch|iex|invoke-expression)$/.test(name) && words.some((word, at) => at && /^\d*<<</.test(word))) return true;
     if (readsStdin(words)) return !(inBash && ONLY_POWERSHELL.test(name));
-    // A value alone is printed in PowerShell, and run behind &, a dot or a program that starts another.
-    const printed = (powershell && !isWrapped(said, words)) || (psLike && /^["']?\$_\b/.test(first) && (this.block ??= /(?:^|[\s|;])(?:%|\?|foreach(?:-object)?|where(?:-object)?)\s*\{/i.test(this.#text)));
+    // A value alone is printed in PowerShell, and run behind &, a dot or a program that starts another, or where env splits a text.
+    const printed = (powershell && !isWrapped(said, words) && !(this.splits ??= /\benv\b/.test(this.#text) && /(?:^|\s)-(?:[A-Za-z]*S|-sp)/.test(this.#text))) || (psLike && /^["']?\$_\b/.test(first) && (this.block ??= /(?:^|[\s|;])(?:%|\?|foreach(?:-object)?|where(?:-object)?)\s*\{/i.test(this.#text)));
     if (first === '$' && second !== ']]') return true;
     if (printed ? (called && /[$`]|__subst__|^\(/.test(first)) || (first === '.' && this.#unseen(second)) : this.#unseen(first)) return true;
     const at = onlyText(name) ? -1 : words.findIndex((word, i) => SHELLS.test(word) || (!i && /^\\?(?:\.|source)$/.test(word)));
@@ -262,11 +262,12 @@ class HandedTexts {
   }
   #all({ said, program, docs }) {
     for (const word of said) this.#word(word);
-    // Its words behind the program and its first options, as one line.
+    // Its words behind the program and its first options, as one line, and those from a here-string on.
     const own = plainWords(said).slice(1); this.#add(own.slice(Math.max(0, own.findIndex(word => !word.startsWith('-')))).join(' '));
+    const here = said.findIndex(word => /^\d*<<</.test(word)); if (here >= 0) this.#add(said.slice(here).join(' ').replace(/^\d*<<<\s*/, ''));
     if (programOf(program[0]) === 'printf') { const fills = program.slice(2); this.#add((program[1] || '').replace(/%[sbq]/g, () => fills.shift() ?? '')); }
     if (VALUE.test(program[0] || '')) this.#add(this.#filled(program.join(' ')));
-    for (const { value } of docs?.values() || []) if (!this.#texts.has(value)) this.#add(value);
+    for (const { value } of docs?.values() || []) if (!this.#texts.has(value)) { this.#add(value); this.documents.add(value.trim()); }
   }
   #handed({ said, program: words, called, powershell, psLike }) {
     const program = plainWords(words); const [first = ''] = program; const name = programOf(first);
@@ -292,23 +293,24 @@ const inOrder = commands => [commands.filter(one => !one.besideScript), commands
 // closing check while a launch in the same place was refused.
 // `read(text, { settled, waits, moves })` gives the commands of one reading, with the `calls` HandedTexts asks about, or null; `waits` says bash
 // runs none of the call's own documents (bashWaits), which is said of no script in it, and `moves` that what runs the script changed folder first.
-// Gives { text, commands, outer, scripts }: `outer` holds the commands around a handed text (null for the call's own text), and a check may add to
+// Gives { text, commands, outer, document, scripts }: `outer` holds the commands around a handed text (null for the call's own text), `document`
+// says it is one of a document, and a check may add to
 // `scripts` a text it finds one of the commands to run. `inBash` says bash runs the call's own text, so what that text pipes to iex runs nowhere:
 // the closing check lets it pass, while the launch check refuses it all the same. What runs a handed text or a document is not told, so there iex counts for both.
 const MOST_PRINTED_DEPTH = 4;
 function* textsRun(texts, shell, read, { waits = false, inBash = false } = {}) {
   const queue = [...new Set(texts)].map(text => ({ text, depth: 0, outer: null, moves: false, fed: false })); const seen = new Set(); const budget = new TextBudget(texts);
-  for (const { text, depth, outer, moves, fed } of queue) {
+  for (const { text, depth, outer, document, moves, fed } of queue) {
     for (const settled of ['', ...settledReadings(text, shell)]) {
       if (depth) budget.spend(text.length);
       const scripts = new Set(); const commands = read(text, { settled, waits: waits && depth === 0, moves });
-      yield { text, commands, outer, scripts };
+      yield { text, commands, outer, document, scripts };
       if (depth === MOST_PRINTED_DEPTH) continue;
       const handed = new HandedTexts(commands?.calls || [], text, { fed, inBash: inBash && depth === 0, budget });
       const moved = moves || (commands || []).some(command => command.movesTarget); const around = new Around(commands || [], outer, budget);
       for (const script of [...scripts, ...handed.texts]) {
         const key = `${moved} ${handed.fed} ${script}`; if (seen.has(key)) continue;
-        seen.add(key); queue.push({ text: script, depth: depth + 1, outer: around, moves: moved, fed: handed.fed });
+        seen.add(key); queue.push({ text: script, depth: depth + 1, outer: around, document: document || handed.documents.has(script), moves: moved, fed: handed.fed });
       }
     }
   }

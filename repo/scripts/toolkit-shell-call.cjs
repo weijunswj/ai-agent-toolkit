@@ -1373,11 +1373,11 @@ function closureReadings(input, options = {}) {
   // A write of a text as it stands is known only from the first reading of it as it stands, and one found by looking past a word from either.
   const asStands = command => !command.looksPast; const kinds = [[asStands, writesOf(commands, asStands)], [command => command.looksPast, writesOf(commands)]];
   const read = (text, how) => (text === written && !how.settled ? commands : executableCommands(text, 0, readingContext(shell, how)));
-  for (const { commands: found, outer } of textsRun([written, ...beside].flatMap(text => (text ? [text, ...continuedReadings(text, shell).readings] : [])), shell, read, { waits: !shell && bashWaits(written), inBash: shell === 'posix' && !written.includes('<<') })) {
+  for (const { commands: found, outer, document } of textsRun([written, ...beside].flatMap(text => (text ? [text, ...continuedReadings(text, shell).readings] : [])), shell, read, { waits: !shell && bashWaits(written), inBash: shell === 'posix' && !written.includes('<<') })) {
     if (found === commands) continue;
     if (!outer) { for (const [wanted, known] of kinds) for (const [key, writes] of writesOf(found, wanted)) if (writes.length > (known.get(key)?.length ?? 0)) judged.push(...writes); continue; }
     const writes = [...writesOf(found).values()].flat(); if (!writes.length) continue;
-    const all = outer.with(found); judged.push(...writes.map(({ command, index }) => ({ command: { ...command, handed: true }, index: all.length - found.length + index, commands: all })));
+    const all = outer.with(found); judged.push(...writes.map(({ command, index }) => ({ command: { ...command, handed: true, document: command.document || document }, index: all.length - found.length + index, commands: all })));
   }
   return judged;
 }
