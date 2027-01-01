@@ -543,6 +543,7 @@ class TakeoverRun {
     let newest = null;
     let floor = null;
     let holder;
+    const accounts = [];
     let head = null;
     for (const place of this.store.historyPlaces()) {
       const path = file => `repos/${place.repository}/commits?sha=${encodeURIComponent(place.branch)}&path=${encodeURIComponent(file)}`;
@@ -566,10 +567,11 @@ class TakeoverRun {
         if (!newest || ms(entry.at) > ms(newest.at)) newest = entry;
       } else if (at && (!floor || ms(at) > ms(floor))) floor = at;
       const states = rows.filter(entry => own(entry) && STATE_COMMIT.test(firstLine(entry.commit?.message)));
-      // Only the holder writes state documents, so the last one's account is the last holder's: an older one may be of the controller before it.
+      // Only the holder writes state documents, so the last one's account is the last holder's, and so is each since its record: facts() tells them by the time.
       if (holder === undefined && states.length) holder = states[0].author?.login || null;
+      accounts.push(...states.map(entry => ({ login: entry.author?.login, at: entry.commit.committer?.date })));
     }
-    return { newest, floor, holder: holder ?? null, head };
+    return { newest, floor, holder: holder ?? null, accounts, head };
   }
 
   // The repository's comments, newest first. The same read shows the numbers in use.
@@ -669,7 +671,7 @@ class TakeoverRun {
       return { name: null, author: null, why, unread: why, failed: comment.status !== 404 };
     }
     const named = new RegExp(`(?<![A-Za-z0-9._-])${escapeRegExp(holder)}(?![A-Za-z0-9_-])`).test(String(comment.json?.body || ''));
-    return { name: named && !privateText(holder) ? holder : null, author: comment.json.user?.login || null, why: `${record} names no account` };
+    return { name: named && !privateText(holder) ? holder : null, author: comment.json.user?.login || null, at: comment.json.created_at, why: `${record} names no account` };
   }
 
   // The latest cloud sweep run on the default branch: a fact to report, never a hold.
@@ -742,9 +744,11 @@ class TakeoverRun {
     Object.assign(facts, { oldName: held.name, oldUnread: held.unread || null });
     facts.stop = this.readStop(facts);
     const [commits] = facts.stop.sources;
-    const other = [held.author, commits.holder].find(account => account && !same(account, login));
+    // Every account that wrote since the record counts; one without a time on both sides, or of the same second, counts as since.
+    const since = (commits.accounts || []).filter(({ at }) => !(ms(at) < ms(held.at))).map(entry => entry.login);
+    const other = [held.author, commits.holder, ...since].find(account => account && !same(account, login));
     if (other) {
-      hold('ACCOUNT_MISMATCH', `The controller that holds #${this.parent} writes as ${other}, and this command runs as ${login}. Its comments and merges are read only for the account it runs as, so nothing would show that controller stopped. Sign in as ${other}.`);
+      hold('ACCOUNT_MISMATCH', `The controller that holds #${this.parent} writes as ${other}, and this command runs as ${login}. Its comments and merges are read only for the account it runs as, so nothing would show that controller stopped. Sign in as ${other}.${held.at || commits.holder ? '' : ` But ${held.why}, so ${other} may be of the controller before it${held.failed ? ': run the same command again first' : ''}.`}`);
       return facts;
     }
     if (!held.author && !commits.holder) Object.assign(facts.stop, { login, failed: held.failed || !commits.read, nameless: `${held.why}, and ${commits.read ? 'the state commits read do not name it' : `the state commits were not read (${commits.reason})`}` });

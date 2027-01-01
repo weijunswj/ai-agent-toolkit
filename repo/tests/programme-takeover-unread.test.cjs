@@ -69,8 +69,8 @@ const ACCOUNTS = [
   ]),
   ['its record refused, an older commit alone names one', { record: BAD.refused, commits: 'name only an older one', login: OTHER }, [], 'ACCOUNT_UNREAD'],
   ['its record names no account any more, the commits name none', { record: () => ({ status: 200, json: { id: 7, body: 'x', user: null } }), commits: 'name none' }, [], 'ACCOUNT_UNREAD'],
-  ['its record refused, an older commit alone names another than this one', { record: BAD.refused, commits: 'name only an older one', login: null }, [], 'ACCOUNT_UNREAD'],
-  ['its record refused, an older commit alone names another than this one, the owner\'s words', { record: BAD.refused, commits: 'name only an older one', login: null }, MAY, null],
+  ['its record refused, an older commit alone names another than this one', { record: BAD.refused, commits: 'name only an older one', login: null }, [], 'ACCOUNT_MISMATCH'],
+  ['its record refused, an older commit alone names another than this one, the owner\'s words', { record: BAD.refused, commits: 'name only an older one', login: null }, MAY, 'ACCOUNT_MISMATCH'],
   ['its record names this account, an older commit alone names another', { commits: 'name only an older one', login: null }, [], null],
   ['its record names the other account, an older commit alone names this one', { commits: 'name only an older one' }, [], 'ACCOUNT_MISMATCH'],
   // As before the change: one of the two names it.
@@ -564,7 +564,7 @@ BREAKS.push(
   ['only the newest commit names the last holder', 'it names another account than the record', /^ACCOUNT_MISMATCH: /, () => text(commits(second({ login: null }), by(OTHER)))],
   ['only the newest commit names the last holder', 'the two newest name none, an older one this account, its record refused', /^ACCOUNT_UNREAD: /, () => text(commits(second({ record: BAD.refused, login: null }), by(null, null)))],
   ['only the newest commit names the last holder', 'the newest a bot\'s, the one before another account\'s, its record gone', /^ACCOUNT_MISMATCH: /, () => text(commits(second({ record: GONE, login: null }), rows => [{ ...rows[0], sha: 'f'.repeat(40), author: { login: 'x[bot]', type: 'Bot' } }, ...by(OTHER)(rows)]))],
-  ['only the newest commit names the last holder', 'an older one another account\'s, its record refused, the owner says only that it stopped', /^ACCOUNT_UNREAD: /, () => text(second({ record: BAD.refused, commits: 'name only an older one', login: null }), STOPPED)],
+  ['only the newest commit names the last holder', 'an older one another account\'s, its record refused, the owner says only that it stopped', /^ACCOUNT_MISMATCH: /, () => text(second({ record: BAD.refused, commits: 'name only an older one', login: null }), STOPPED)],
   ['words that are the owner\'s', 'the blank without its comma', /^USAGE: .*printed as a blank/, () => spoken('what they said about this account in their words')],
   ['words that are the owner\'s', 'the blank in quotes', /^USAGE: .*printed as a blank/, () => spoken('"what they said about this account, in their words"')],
   ['words that are the owner\'s', 'the owner named in the blank', /^USAGE: .*printed as a blank/, () => spoken('What the owner said about that account, in their words')],
@@ -590,7 +590,68 @@ BREAKS.push(
   ['a failed read is left without "again"', 'a repository this account cannot see', /failed \(404\): Not Found$/, () => first(404, 'Not Found')],
   ['a failed read is left without "again"', 'a store branch that is not there', /could not be read \(404\)\.$/, () => text(reading(`repos/${STORE_REPO}/branches/main`, 1, GONE))],
 );
+// A last holder that took over as `owner`, then wrote the state once for each of `after`: the account GitHub names, or null for none.
+// The commits before its record are `before`'s, its claim's own is `claim`'s; `change` alters a commit as GitHub lists it, `record` its record.
+const THIRD = 'third-account';
+function wrote(backend, after, { before = 'owner', claim: claimed = 'owner', change = row => row, record = null } = {}) {
+  const fx = fixture({ backend });
+  const first = fx.takeover([], { session: HOLDER });
+  assert.equal(first.error, null, first.error?.message);
+  fx.recordOf = fx.records().at(-1).id;
+  const made = Date.parse(fx.github.route('GET', `repos/${REPO}/issues/comments/${fx.recordOf}`).json.created_at);
+  fx.wait(1);
+  const claimedAt = fx.github.clock;
+  const writes = after.map(login => {
+    fx.wait(1);
+    fx.aside(() => fx.other().mutate('parent', 421, { writer: { session: HOLDER, prefix: 'INT-TK421-' }, change: doc => { doc.private.note = `at ${fx.github.clock}`; return doc; } }));
+    return { at: fx.github.clock, login };
+  });
+  fx.wait(12);
+  fx.github.intercept(call => {
+    if (call.method !== 'GET') return undefined;
+    if (record && isRecord(fx)(call)) return record(fx.github.route(call.method, call.path, call.body));
+    if (!/\/commits\?/.test(call.path)) return undefined;
+    const answer = fx.github.route(call.method, call.path, call.body);
+    return { ...answer, json: answer.json.map(row => {
+      const at = Date.parse(row.commit.committer.date);
+      const login = at > claimedAt ? writes.find(write => write.at >= at).login : at >= made ? claimed : before;
+      return change({ ...row, author: login && { login } }, at < made, made);
+    }) };
+  });
+  return fx;
+}
+const dated = date => (row, older) => (older ? { ...row, commit: { ...row.commit, committer: { ...row.commit.committer, date } } } : row);
+const sinceRecord = (after, options) => ['store', 'branch'].map(backend => {
+  const fx = wrote(backend, after, options), dry = fx.dry([], { session: NEW }), run = fx.takeover([], { session: NEW });
+  assert.deepEqual(holdsOf(dry), run.error ? [run.error.code] : [], 'the dry run says what the real one does');
+  return run.error ? `${run.error.code}: ${run.error.message}` : 'claimed';
+}).join('\n');
+const HELD = /^ACCOUNT_MISMATCH: [^\n]* writes as third-account, [^\n]*\nACCOUNT_MISMATCH: [^\n]* writes as third-account, [^\n]*$/;
+const EARLIER = { before: THIRD, claim: null };
+BREAKS.push(
+  ['every account that wrote since the record counts', 'another one, the newest names none', HELD, () => sinceRecord([THIRD, null])],
+  ['every account that wrote since the record counts', 'another one, this one after it, the newest names none', HELD, () => sinceRecord([THIRD, 'owner', null])],
+  ['every account that wrote since the record counts', 'another one twice, the two newest name none', HELD, () => sinceRecord([THIRD, THIRD, null, null])],
+  ['every account that wrote since the record counts', 'another one alone is named, the record refused', HELD, () => sinceRecord([THIRD, null], { before: null, claim: null, record: BAD.refused })],
+  ['an older commit counts for the controller before', 'the record refused, so nothing says which is older', HELD, () => sinceRecord([], { ...EARLIER, record: BAD.refused })],
+  ['an older commit counts for the controller before', 'the record names no time', HELD, () => sinceRecord([], { ...EARLIER, record: answer => ({ ...answer, json: { ...answer.json, created_at: null } }) })],
+  ['an older commit counts for the controller before', 'the commit names no time', HELD, () => sinceRecord([null], { ...EARLIER, change: dated(null) })],
+  ['an older commit counts for the controller before', 'both of the same second', HELD, () => sinceRecord([], { ...EARLIER, change: (row, older, made) => dated(new Date(made).toISOString())(row, older) })],
+);
 for (const [place, input, right, run] of BREAKS) test(`break list: ${place}: ${input}`, () => { assert.match(run(), right); });
+
+test('an account that only commits older than the last holder\'s record name is of the controller before it, and holds nothing', () => {
+  for (const after of [[], [null, null], ['owner']]) assert.equal(sinceRecord(after, EARLIER), 'claimed\nclaimed', JSON.stringify(after));
+  // The record is the last holder's own word: what was written since by another account holds the one it names, and that other one too.
+  assert.match(sinceRecord(['owner', THIRD]), HELD);
+});
+
+test('where no time shows that an account is of the controller before, the hold says so and what to do', () => {
+  const held = record => sinceRecord([], { ...EARLIER, record }).split('\n')[0];
+  assert.match(held(BAD.refused), / Sign in as third-account\. But its takeover record \(comment \d+\) was not read \(HTTP 502\), so third-account may be of the controller before it: run the same command again first\.$/);
+  assert.match(held(GONE), / But its takeover record \(comment \d+\) was not read \(it is gone\), so third-account may be of the controller before it\.$/);
+  assert.doesNotMatch(sinceRecord([THIRD, null]), / But /);
+});
 
 // ---- the siblings --------------------------------------------------------------------------------
 // The same mistake where the same kind of thing is read elsewhere: an answer that is not whole, and a copy that was not used.
