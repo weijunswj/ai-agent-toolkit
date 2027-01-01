@@ -28,7 +28,7 @@
 const os = require('node:os');
 const path = require('node:path');
 const { LONGEST_LINE, Onward, bashWaits, continuedReadings, documentsIn, runAt, settledReadings, settledText, splitAsShell, waysOf, withEdits } = require('./toolkit-shell-layout.cjs');
-const { REDIRECTION, SHELLS, TAKES_FILE, expressionWords, inOrder, lastPart, readsStdin, redirectsLast, textsRun, unreadPlace, withoutRedirects, writesInto, writtenFiles } = require('./toolkit-shell-piped.cjs');
+const { REDIRECTION, SHELLS, TAKES_FILE, decoded, expressionWords, inOrder, lastPart, readsStdin, redirectsLast, textsRun, unreadPlace, withoutRedirects, writesInto, writtenFiles } = require('./toolkit-shell-piped.cjs');
 const { ENV_SPLITS, MORE_WRAPPERS, RUNNERS, SPELLING_MARKS, KEEPS_MOVE, keepsMove, programName, shortens, unwrap, valueFollows, withoutSpellingMarks } = require('./toolkit-shell-wrappers.cjs');
 
 // Every tool that runs a command line. A new one goes here and in the Claude attribution hook's
@@ -1355,7 +1355,7 @@ function closureCommands(input, { bashMayBePowershell, closingReferences } = {})
 function closureReadings(input, options = {}) {
   const { bashMayBePowershell, closingReferences } = options; const { text: written, beside } = ShellCall.from(input);
   const commands = closureCommands(input, options); const judged = commands.map((command, index) => ({ command, index, commands }));
-  if (![written, ...beside].some(text => mentions(/gh/i, text))) return judged;
+  if (![written, ...beside].some(text => mentions(/gh/i, text) || mentions(/gh/i, decoded(text)))) return judged;
   const { powershell, uncertainShell, bashMayBePowershell: unsure } = scriptContext(input, { bashMayBePowershell });
   const shell = uncertainShell || unsure ? null : powershell ? 'powershell' : 'posix';
   // The guarded writes of a reading, by what tells two of them apart: those `wanted`.

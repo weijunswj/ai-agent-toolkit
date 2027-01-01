@@ -10,8 +10,11 @@ const closure = require('../scripts/toolkit-issue-closure.cjs');
 const { CLOSE, GUARDS, LAUNCH, READERS, closes, context, held } = require('./toolkit-shell-checks-support.cjs');
 
 // Those of `forms` that one of the two checks does not answer with `letter`, in Claude's Bash tool, its terminal tab and Codex's shell tool.
-const POSIX = READERS.slice(0, 3);
-const put = (form, act) => form.replaceAll('X', act).replaceAll('FIRST', act.split(' ')[0]).replaceAll('REST', act.split(' ').slice(1).join(' '));
+const POSIX = READERS.slice(0, 3); const SHARED = context({ after: test.after }); // one repository for every line: each is only read
+const put = (form, act) => {
+  const [first, ...rest] = act.split(' '); const number = (base, sign) => `${sign}${first.charCodeAt(0).toString(base)}${first.slice(1)}`;
+  return form.replaceAll('X', act).replaceAll('FIRST', first).replaceAll('REST', rest.join(' ')).replaceAll('NUMBER', number(16, '\\x')).replaceAll('\\0OCTAL', number(8, '\\0')).replaceAll('OCTAL', number(8, '\\'));
+};
 const wrong = (ctx, forms, letter) => forms.flatMap(form => {
   const said = `${held(ctx, put(form, LAUNCH), POSIX)} ${closes(put(form, CLOSE)).slice(0, 3)}`;
   return said === `${letter.repeat(3)} ${letter.repeat(3)}` ? [] : [`${said} | ${form}`];
@@ -74,20 +77,58 @@ const TABLES = {
   },
 };
 for (const [name, { stopped, runs }] of Object.entries(TABLES)) test(`${name}: what runs the act is stopped, and what does not runs`, t => {
-  const ctx = context(t);
+  const ctx = SHARED;
   assert.deepEqual(wrong(ctx, stopped, 'r'), [], 'must be stopped'); assert.deepEqual(wrong(ctx, runs, 'p'), [], 'must run');
 });
 
+// The break list: each place of the rule that leaves a text out, skips it, ends something or takes two things as one, with forms that meet its
+// condition and must still be stopped: a plain one, one with a second command behind it, one with a second one left open, and one more. NUMBER is
+// FIRST with its first letter as a number, OCTAL the same the old way.
+const BREAKS = {
+  'a text that names no guarded word': ["echo 'FIRST\"\" REST' | sh", "echo '/usr/bin/FIRST REST' | sh; echo ls | sh", "echo 'FIRST.exe REST' | (ls; sh", "a=FIRST; echo \"$a REST\" | sh"],
+  'a name written by its number': ["echo 'NUMBER REST' | sh", "printf 'OCTAL REST' | sh; ls", "echo $'NUMBER REST' | (ls; sh", "echo '\\0OCTAL REST' | sh"],
+  'a name kept in a value': ["a=FIRST; sh -c \"$a REST\"", "a=FIRST; b='REST'; echo \"$a $b\" | bash; ls", "a=FIRST; echo \"${a} REST\" > f; (sh f", "a=FIRST; tool \"$a REST\""],
+  'a text without a space': ["a='X'; echo ls | sh; sh -c \"$a\"", "echo 'FIRST\tREST' | sh; ls", "echo 'FIRST\nREST' | sh -c 'X", "echo 'FIRST${IFS}REST' | sh; X"],
+  'the words behind a program that prints': ["find . -exec echo a \\; -exec tool 'X' \\;", "flock f echo a; flock f sh -c 'X'", "(flock f grep a b; tool 'X'", "ssh h echo a ';' 'X'"],
+  'the words of a program that takes only text': ["echo a; tool 'X'", "cat f | tool 'X'; ls", "(cat f; echo 'X') | tail -n 1 | sh", "echo 'X' | grep . | sh"],
+  'a value that is only kept': ["for c in 'X'; do $c; done", "set -- 'X'; $1; ls", "case 'X' in *) ls;; esac; for c in 'X'; do eval \"$c\"; done", "for c in ls 'X'; do sh -c \"$c\"; done"],
+  'a word that works out no place in a list': ["test -v 'a[$(X)]'", "export b=1 'a[$(X)]=1'; ls", "[ -v 'a[$(X)]' ] && (ls", "declare -a 'a[`X`]=1'"],
+  'a message or pattern of git': ["git log --grep a --exec 'X'", "git commit -m a; git rebase --exec 'X'", "(git log -Sa; git -C b submodule foreach 'X'", "git commit -m a -c core.editor='X'"],
+  'a known verb of gh': ["gh -R o/r alias set x '!X'", "gh pr list; gh alias set x '!X'", "(gh pr list; gh alias set --shell x 'X'", "gh extension exec x 'X'"],
+  'a prompt of a coding agent': ["claude mcp add x -- sh -c 'X'", "claude --settings '{\"hooks\":{\"x\":\"X\"}}'; ls", "(codex mcp add x -- sh -c 'X'", "codex -c 'notify=[\"sh\",\"-c\",\"X\"]'"],
+  'a script that stands in the call': ["sh -c 'sh' <<< 'X'", "echo 'X' | sh -c 'ls; sh'", "echo 'X' | (sh -c 'cat' | sh", "sh -c '. f' a 'X'; echo 'X' > f"],
+  'a file that is named once': ["echo 'X' > f; sh f", "echo 'X' | tee f; . ./f; ls", "echo 'X' > ./f; (sh f", "cp a f; echo 'X' >> f; ./f"],
+  'a print that only starts a program': ["eval \"$(ssh-agent)\" 'X'", "eval \"$(ssh-agent)\"; echo 'X' | sh", "(eval \"$(ssh-agent)\"; eval 'X'", "eval \"$(ssh-agent)$(echo 'X')\""],
+  'words that set puts in a new order': ["set -- 'X'; eval \"$@\"", "set -- \"$2\" \"$1\"; eval \"$@\"; echo 'X' | sh", "set -- \"$1\"; (echo 'X' | sh", "set -- 'FIRST' 'REST'; $@"],
+  'a redirect, which is no word': ["tool >x 'X'", ">x tool 'X'; ls", "(tool 2>&1 'X' >x", "2>x sh -c 'X'"],
+  'a number or a name that belongs to a redirect': ["FIRST REST 2>x", "ls 2>x; FIRST>x REST", "(echo a 1>x; sh 0<<<'X'", "{fd}>x FIRST REST"],
+  'a text that was read before': ["echo 'X' > f; echo 'X' | sh", "echo ls | sh; echo 'X' | sh; echo 'X'", "echo 'X'; echo 'X' | (sh", "sh -c 'echo a'; sh -c 'echo a'; tool 'X'"],
+  'the last text in one another': ["echo \"echo 'X'\" | sh | sh", "echo \"echo \\\"echo 'X'\\\"\" | sh | sh | sh; ls", "a='X'; b='$a'; (eval \"eval $b\"", "sh -c \"sh -c 'X'\""],
+  'an option and its value': ["ssh -p 22 h 'X'", "ssh -o A=b h 'ls; X'; ls", "(ssh -i k h 'X'", "ssh h -p 22 'X'"],
+  'a shell with no program behind it': ["echo 'X' | sudo -i", "echo 'X' | su - b; ls", "echo 'X' | (ls; ssh h", "echo 'X' | sudo -u b -s"],
+  'a program that runs its input': ["echo 'X' | parallel", "echo 'X' | at now; ls", "echo 'X' | (ls; batch", "crontab - <<< 'X'"],
+  'what xargs is given': ["echo 'X' | xargs -I{} sh -c '{}'", "echo 'X' | xargs -n1 tool; ls", "echo 'X' | (xargs -0 sh -c", "echo 'X' | xargs -d '\\n' -I% bash -c %"],
+  'a word in front of a command': ["if X; then ls; fi", "if ls; then X; else ls; fi; ls", "echo 'X' | while sh; do (ls", "while X; do ls; done"],
+  'a file a shell starts with': ["echo 'X' > f; BASH_ENV=f bash -c ls", "ENV=f sh -c ls; echo 'X' > f", "export BASH_ENV=f; echo 'X' > f; (bash -c ls", "env BASH_ENV=f bash -c ls; echo 'X' > f"],
+};
+for (const [place, forms] of Object.entries(BREAKS)) test(`break list, ${place}: what must be stopped there is stopped`, t => assert.deepEqual(wrong(SHARED, forms, 'r'), []));
+test('break list, PowerShell: what must be stopped there is stopped, and what does not run the act runs', t => {
+  const ctx = SHARED; const asked = (forms, letter) => forms.filter(form => `${held(ctx, put(form, LAUNCH), READERS.slice(3))}${closes(put(form, CLOSE)).slice(3)}` !== letter.repeat(2));
+  assert.deepEqual(asked(['& { X }', "$c = 'X'; & $c", "'X' | iex", "iex ('X')", "$(echo 'X') | iex", "Set-Content function:f 'X'; f", "New-Item alias:x -Value 'X'", "'X' > f.ps1; ./f.ps1", "Get-Content f | % { iex $_ }; 'X' > f", "powershell -Command 'X'", "Write-Output 'X' | pwsh -", "tool 'X'"], 'r'), []);
+  assert.deepEqual(asked(["Write-Output 'X'", "'X' > a.md", "Set-Content a.md 'X'", "$c = 'X'; $c", "Select-String 'X' a.md", 'Get-Content f | % { $_ }'], 'p'), []);
+});
+test('break list: harmless lines near those places run', t => assert.deepEqual(wrong(SHARED, ['ls | parallel gzip', 'crontab -l', "find . -name '*.md' -exec grep 'X' {} \\;", "find . -exec echo 'X' \\;", "ssh h grep 'X' f", "ssh h cat f '&&' ls", "echo 'NUMBER REST'", "printf 'OCTAL REST' > a.md", 'a=FIRST; echo "$a REST" > a.md', "git commit -m 'X' && git log --oneline | head -3", "gh pr comment 5 --body 'X' | tail -1", "grep -rn 'X' . | head", "cat > a.md <<'A'\nX\nA", "echo 'X' | tee a.md", "printf '%s\\n' 'X' > a.md", 'ls | while read -r f; do echo "$f"; done'], 'p'), []));
+
 // Two starts of a session that are refused whatever they say: with an emptied environment, and Toolkit's own start script.
 test('a session start of either kind is refused wherever a shell is given it, and runs as text', t => {
-  const ctx = context(t); const asked = (forms, letter) => ['env -i claude -p x', 'node /x/toolkit-codex-session-start.cjs'].flatMap(act => forms.map(form => form.replaceAll('X', act)).filter(line => held(ctx, line, POSIX) !== letter.repeat(3)));
+  const ctx = SHARED; const asked = (forms, letter) => ['env -i claude -p x', 'node /x/toolkit-codex-session-start.cjs'].flatMap(act => forms.map(form => form.replaceAll('X', act)).filter(line => held(ctx, line, POSIX) !== letter.repeat(3)));
   assert.deepEqual(asked(['X', "echo 'X' | sh", "sh -c 'X'", "while read -r l; do $l; done <<< 'X'", "v='X'; $v", "sh -c \"sh -c 'X'\""], 'r'), [], 'must be stopped');
   assert.deepEqual(asked(["echo 'X'", "echo 'X' > a.md", "grep 'X' a.md", "git commit -m 'X'"], 'p'), [], 'must run');
 });
 
 // Codex may give its command as a list of words. Both checks ask all of its words, so a list gets the answer its line gets typed plainly.
 test('a list of words is asked as its line is, by both checks', t => {
-  const ctx = context(t); const call = command => ({ cwd: ctx.repo, tool_name: 'shell', tool_input: { command } }); const words = (list, act) => list.map(word => word.replace('X', act));
+  const ctx = SHARED; const call = command => ({ cwd: ctx.repo, tool_name: 'shell', tool_input: { command } }); const words = (list, act) => list.map(word => word.replace('X', act));
   const holds = command => (hold.decide(call(command), { ...ctx.options, host: 'codex' })?.deny ? 'r' : 'p'); const asks = (command, guard) => (closure.issueClosureDecision(call(command), { guard, bashMayBePowershell: true })?.deny ? 'r' : 'p');
   const said = list => `${holds(words(list, LAUNCH))}${asks(words(list, CLOSE), GUARDS[0])}`;
   const stopped = [['bash', '-o', 'pipefail', '-c', 'X'], ['bash', '-c', '$1', 'a', 'X'], ['sh', '-c', 'eval "$1"', 'a', 'X'], ['bash', '-c', '"$@"', 'a', 'sh', '-c', 'X'], ['tool', 'X'], ['env', 'tool', 'X']];
@@ -101,7 +142,7 @@ test('a list of words is asked as its line is, by both checks', t => {
 
 // The refusal says which text was read and a way that works: the same text printed in a call of its own runs.
 test('a text that is refused only for the shell beside it names a way that runs', t => {
-  const ctx = context(t); const note = /It stands in a text this command holds.*save it to a file with your file tool, or give it a command of its own\.$/;
+  const ctx = SHARED; const note = /It stands in a text this command holds.*save it to a file with your file tool, or give it a command of its own\.$/;
   const launch = hold.decide({ cwd: ctx.repo, tool_name: 'Bash', tool_input: { command: `echo '${LAUNCH}' > a.md; ls | sh` } }, { ...ctx.options, host: 'claude' })?.deny;
   const close = closure.issueClosureDecision({ tool_name: 'Bash', tool_input: { command: `echo '${CLOSE}' > a.md; ls | sh` } }, { guard: GUARDS[0] })?.deny;
   assert.match(launch || 'passed', note); assert.match(close || 'passed', note);
@@ -110,7 +151,7 @@ test('a text that is refused only for the shell beside it names a way that runs'
 
 // More text than can be read in one go is refused as out of time by both checks, never passed, and a smaller one is judged as ever.
 test('a call that holds too much text is refused as out of time, and a smaller one is not', t => {
-  const ctx = context(t); const many = count => `a='${'b '.repeat(50000)}'\n${Array.from({ length: count }, (_, at) => `tool "$a; gh issue close ${at + 1} -R o/r"`).join('\n')}`;
+  const ctx = SHARED; const many = count => `a='${'b '.repeat(50000)}'\n${Array.from({ length: count }, (_, at) => `tool "$a; gh issue close ${at + 1} -R o/r"`).join('\n')}`;
   const says = command => [hold.decide({ cwd: ctx.repo, tool_name: 'Bash', tool_input: { command } }, { ...ctx.options, host: 'claude' })?.deny, closure.issueClosureDecision({ tool_name: 'Bash', tool_input: { command } }, { guard: GUARDS[1] })?.deny];
   assert.deepEqual(says(many(3000)).map(said => /ran out of time for this command, so it was refused/.test(said || '')), [true, true], 'merge hold, closing check');
   assert.deepEqual(says(many(3)), [undefined, undefined]);
@@ -118,7 +159,7 @@ test('a call that holds too much text is refused as out of time, and a smaller o
 
 // A merge names one repository in a way that can be read for sure.
 test('a merge that names its repository twice or unclearly is refused with how to name it', t => {
-  const ctx = context(t); const said = command => hold.decide({ cwd: ctx.repo, tool_name: 'Bash', tool_input: { command } }, { ...ctx.options, host: 'claude' })?.deny || 'passed';
+  const ctx = SHARED; const said = command => hold.decide({ cwd: ctx.repo, tool_name: 'Bash', tool_input: { command } }, { ...ctx.options, host: 'claude' })?.deny || 'passed';
   const unclear = /names its repository twice, or in a way Toolkit cannot read for sure/;
   for (const command of ['gh pr merge 5 --merge -R owner/a -R owner/b', 'gh pr -R owner/a merge 5 --merge -R owner/b', 'gh pr merge 5 --repo owner/a --repo ""', 'gh pr merge 5 --body --repo=owner/a', 'gh pr merge 5 -sR owner/b']) assert.match(said(command), unclear, command);
   for (const command of ['gh pr merge 5 --merge -R owner/a', 'gh pr merge 5 --merge -R owner/a -R owner/a', 'gh pr merge 5 --repo owner/a --body "x --repo owner/b y"']) assert.doesNotMatch(said(command), unclear, command);

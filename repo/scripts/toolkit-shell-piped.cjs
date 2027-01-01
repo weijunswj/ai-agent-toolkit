@@ -158,7 +158,7 @@ const PRINTS = /^(?:echo|printf|grep|rg|cat|sed|g?awk)$/; // those that print wh
 // Where a shell's words stay whole: "$@" alone as a command, and quoted ones put in a new order. Anywhere else they may be joined (JOINED).
 const WHOLE = /(?<=^|[;&|\n'])[ \t]*"\$@"(?=[ \t]*(?:$|[;&|\n']))|\bset --(?: "\$\d")+/g; const JOINED = /\$\{?[@*\d]/;
 const VALUE = /^["'`]?(?:\$[\w{("'@*#]|`)|__subst__/; const SCRIPT_OPTION = /^-[A-Za-z]*c[A-Za-z]*$|^--?c(?:ommand)?$|^\/{1,2}[ckr]/i; const SETTING = /^[A-Za-z_]\w*\+?=/;
-const SSH_VALUES = [...'BbcDEeFIiJLlmOopQRSWw'].map(letter => `-${letter}`); // its options whose value is the next word
+const SSH_VALUES = [...'BbcDEeFIiJLlmOopQRSWw'].map(letter => `-${letter}`); const RUNS_INPUT = /^(?:parallel|at|batch|crontab|script|chroot|unshare|nsenter|newgrp)$/; // ssh's options whose value is the next word; what runs its input or starts a shell
 const plainWords = words => words.filter((word, at) => !REDIRECTION.test(word) && !TAKES_FILE.test(words[at - 1] || ''));
 // Whether a program of a command that starts another one (env, nohup) stands before its own.
 const isWrapped = (said, words) => said.slice(0, said.length - words.length).some(word => Object.hasOwn(RUNNERS, programOf(word)));
@@ -174,7 +174,7 @@ class HandedTexts {
   #text; #inBash; #budget; #names = null; #texts = new Set(); #values = new Map(); #given = new Set(); documents = new Set();
   constructor(calls, text, { fed, inBash, budget }) {
     this.#text = text; this.#inBash = inBash; this.#budget = budget; this.fed = fed;
-    if (!isGuarded(text) && !text.includes('$')) return;
+    if (!isGuarded(text) && !text.includes('$') && !isGuarded(decoded(text))) return;
     this.writes = WRITES_A_FILE.test(text);
     this.fed ||= calls.some(call => this.#isFed(call));
     for (const call of calls) this.#keep(call);
@@ -198,7 +198,7 @@ class HandedTexts {
   #isFed(call) {
     const { said, program: words, live, called, psLike, powershell } = call; const [first = '', second = ''] = words; const name = programOf(first); const inBash = this.#inBash && psLike === false;
     const starts = names => said.findIndex(word => names.test(programOf(word)));
-    if (said.some(word => /^(?:BASH_ENV|ENV)=/.test(word))) return true;
+    if (said.some(word => /^(?:BASH_ENV|ENV)=/.test(word)) || RUNS_INPUT.test(name)) return true;
     // sudo, su and ssh start a shell of their own where no program stands behind them.
     if (starts(/^(?:sudo|doas)$/) >= 0 && (!plainWords(words).length || /^-[si]$/.test(first))) return true;
     if (name === 'su' ? !words.some(word => SCRIPT_OPTION.test(word)) : name === 'ssh' && plainWords(words).filter((word, at, all) => at && !word.startsWith('-') && !valueFollows(SSH_VALUES, all[at - 1])).length < 2) return true;
@@ -248,7 +248,7 @@ class HandedTexts {
   #filled(word) { return word.replace(NAMES, (whole, name) => { const value = this.#values.get(name)?.at(-1) ?? whole; this.#budget.spend(value.length / 64); return value; }); }
   // A word, or what it gives a name or an option, and each part of a list.
   #word(given) {
-    const word = this.fed ? given : this.#filled(given);
+    const word = this.fed ? given : this.#filled(given); if (this.fed && /\$\{?[A-Za-z_]/.test(given)) this.#add(this.#filled(given)); // a script's own $1 is put in by the reader
     // Every value a name in it has is handed on with it, whichever it has by then.
     if (!this.fed) for (const [, name] of given.matchAll(NAMES)) { const values = this.#values.get(name) || []; if (!this.#given.has(name)) for (const one of values) this.#add(one); this.#given.add(name); }
     const [, value] = /^[\w.-]+(?:\[[^\]]*\])?\+?=(.*)$/s.exec(word) || [];
@@ -274,7 +274,7 @@ class HandedTexts {
     if (SHELLS.test(first)) { const option = program.findIndex(word => SCRIPT_OPTION.test(word)); const script = program[option + 1] || ''; if (option >= 0 && !/`|__subst__|(?:^|[\s;&|(])(?:\.|source)\s/.test(script)) return; }
     // The program's own word is a text only where something in front of it may hand it on: a script block made of it, or a wrapper.
     if (called || isWrapped(said, words)) this.#word(first);
-    const printer = name === 'watch' ? -1 : own.findIndex(word => PRINTS.test(programOf(word)));
+    const printer = name === 'watch' || own.slice(0, -1).some(word => /^[;&|]+$/.test(word)) ? -1 : own.findIndex(word => PRINTS.test(programOf(word)));
     for (const word of printer < 0 ? own : own.slice(0, printer)) this.#word(word);
   }
 }
@@ -317,4 +317,4 @@ class Around { // the commands around a handed text, those of each text it stand
   with(own) { this.#all ??= this.#outer.length ? this.#outer.with(this.#commands) : this.#commands; this.#budget.spend(this.#all.length + own.length); return [...this.#all, ...own]; }
 }
 
-module.exports = Object.freeze({ REDIRECTION, SHELLS, TAKES_FILE, expressionWords, givesInput, inOrder, lastPart, readsStdin, redirectsLast, textsRun, unreadPlace, withoutRedirects, writesInto, writtenFiles });
+module.exports = Object.freeze({ REDIRECTION, SHELLS, TAKES_FILE, decoded, expressionWords, givesInput, inOrder, lastPart, readsStdin, redirectsLast, textsRun, unreadPlace, withoutRedirects, writesInto, writtenFiles });
