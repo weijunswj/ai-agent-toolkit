@@ -270,8 +270,16 @@ const ISSUE_CLOSURE_JOB = [
 ].join('\n');
 
 // Compares the pull request's checks with main's (toolkit-compare-job.cjs). It needs the packages (acorn) and the history: main's files
-// are the first parent's of the merge that GitHub checks, and a merge train is known by its commits. It reads the description of each
-// member of a train, as the gate job does for the hook pack.
+// are the first parent's of the merge that GitHub checks, and a merge train is known by its commits. A step of its own reads the
+// descriptions of a train's members, as in the gate job: no step that loads a pull request's checks holds the token.
+const DESCRIPTIONS_STEP = Object.freeze([
+  "      - name: Read the descriptions of a merge train's members",
+  '        timeout-minutes: 5',
+  '        env:',
+  '          PR_BODY: ${{ github.event.pull_request.body }}',
+  '          GH_TOKEN: ${{ github.token }}',
+  '        run: node repo/scripts/toolkit-train-descriptions.cjs',
+]);
 const COMPARE_JOB = [
   '  compare-checks:',
   '    runs-on: ubuntu-latest',
@@ -279,19 +287,19 @@ const COMPARE_JOB = [
   '    timeout-minutes: 130',
   '    permissions:',
   '      contents: read',
-  '      pull-requests: read',
   '    steps:',
   ...CHECKOUT_STEP,
   '',
   '      - name: Install dependencies',
   '        run: npm ci --ignore-scripts',
   '',
+  ...DESCRIPTIONS_STEP,
+  '',
   '      - name: Compare the checks with main',
   '        timeout-minutes: 15',
   '        env:',
   '          DIFF_BASE: HEAD^1',
   '          PR_BODY: ${{ github.event.pull_request.body }}',
-  '          GH_TOKEN: ${{ github.token }}',
   '        run: node repo/scripts/toolkit-compare-job.cjs',
 ].join('\n');
 
@@ -305,10 +313,9 @@ const GATE_HEADER = [
   '    permissions:',
   '      actions: read',
   '      contents: read',
-  '      pull-requests: read',
   '    steps:',
 ];
-const GATE_STEP_NAMES = Object.freeze(['Checkout', 'Set up Node', 'Install dependencies', 'Find the test legs', GATE_STEP]);
+const GATE_STEP_NAMES = Object.freeze(['Checkout', 'Set up Node', 'Install dependencies', 'Find the test legs', "Read the descriptions of a merge train's members", GATE_STEP]);
 
 // The exact text of the gate job around its gate commands. The commands stay listed only in
 // validate.yml, the one gate list; each is checked on its own (PLAIN_GATE_COMMAND, GATE_VERIFY_COMMAND
@@ -332,6 +339,8 @@ function gateJobText(commands) {
     '          NEEDS: ${{ toJSON(needs) }}',
     `        run: ${LEGS_COMMAND}`,
     '',
+    ...DESCRIPTIONS_STEP,
+    '',
     '      # The one gate list: `npm run validate:all` runs these same commands (repo/scripts/run-validation-gate.cjs),',
     '      # with the Toolkit Tests checks in place of the last one and every test file run locally.',
     "      # A pull request run checks GitHub's merge of the head into main, so its base is that merge's first",
@@ -342,7 +351,6 @@ function gateJobText(commands) {
     "          DIFF_BASE: ${{ github.event_name == 'pull_request' && 'HEAD^1' || github.event.before }}",
     '          TEST_LEGS: ${{ steps.legs.outputs.legs }}',
     '          PR_BODY: ${{ github.event.pull_request.body }}',
-    '          GH_TOKEN: ${{ github.token }}',
     '        run: |',
     ...commands.map((command) => `          ${command}`),
   ].join('\n');

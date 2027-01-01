@@ -254,7 +254,6 @@ jobs:
     timeout-minutes: 130
     permissions:
       contents: read
-      pull-requests: read
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -273,12 +272,18 @@ jobs:
       - name: Install dependencies
         run: npm ci --ignore-scripts
 
+      - name: Read the descriptions of a merge train's members
+        timeout-minutes: 5
+        env:
+          PR_BODY: ${{ github.event.pull_request.body }}
+          GH_TOKEN: ${{ github.token }}
+        run: node repo/scripts/toolkit-train-descriptions.cjs
+
       - name: Compare the checks with main
         timeout-minutes: 15
         env:
           DIFF_BASE: HEAD^1
           PR_BODY: ${{ github.event.pull_request.body }}
-          GH_TOKEN: ${{ github.token }}
         run: node repo/scripts/toolkit-compare-job.cjs
 
   gate:
@@ -290,7 +295,6 @@ jobs:
     permissions:
       actions: read
       contents: read
-      pull-requests: read
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -319,6 +323,13 @@ jobs:
           NEEDS: ${{ toJSON(needs) }}
         run: node repo/scripts/ci-validate-route.cjs legs validate
 
+      - name: Read the descriptions of a merge train's members
+        timeout-minutes: 5
+        env:
+          PR_BODY: ${{ github.event.pull_request.body }}
+          GH_TOKEN: ${{ github.token }}
+        run: node repo/scripts/toolkit-train-descriptions.cjs
+
       # The one gate list: `npm run validate:all` runs these same commands (repo/scripts/run-validation-gate.cjs),
       # with the Toolkit Tests checks in place of the last one and every test file run locally.
       # A pull request run checks GitHub's merge of the head into main, so its base is that merge's first
@@ -329,7 +340,6 @@ jobs:
           DIFF_BASE: ${{ github.event_name == 'pull_request' && 'HEAD^1' || github.event.before }}
           TEST_LEGS: ${{ steps.legs.outputs.legs }}
           PR_BODY: ${{ github.event.pull_request.body }}
-          GH_TOKEN: ${{ github.token }}
         run: |
           node repo/scripts/sync-repo-doc-contract.cjs --check
           node repo/scripts/sync-agent-instruction-shims.cjs --check

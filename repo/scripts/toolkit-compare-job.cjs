@@ -20,7 +20,7 @@ const { diffBase } = require('./toolkit-diff-base.cjs');
 const { CommitReader, GitBlobs } = require('./toolkit-hook-graph.cjs');
 const { PackChanges } = require('./toolkit-hook-pack-changes.cjs');
 const { packLines } = require('./toolkit-hook-pack-expectations.cjs');
-const { pullBody } = require('./toolkit-hook-pack-known-bad.cjs');
+const { savedBody } = require('./toolkit-train-descriptions.cjs');
 
 const HEADING = 'Compare with main';
 const MINUTES = 12; // the step has 15, so a comparison that is late still says so itself
@@ -28,7 +28,7 @@ const WORDS = 5; // different words that make a sentence of a reason
 
 class CompareJob {
   #root; #out; #environment; #changes;
-  constructor({ root, out, environment, readPull = pullBody }) { this.#root = root; this.#out = out; this.#environment = environment; this.#changes = new PackChanges(root, { readPull }); }
+  constructor({ root, out, environment, readPull = number => savedBody(number, environment) }) { this.#root = root; this.#out = out; this.#environment = environment; this.#changes = new PackChanges(root, { readPull }); }
   #git = args => spawnSync('git', ['-C', this.#root, ...args], { encoding: 'utf8', windowsHide: true, maxBuffer: 256 * 1024 * 1024 });
 
   // The exit code of the job.

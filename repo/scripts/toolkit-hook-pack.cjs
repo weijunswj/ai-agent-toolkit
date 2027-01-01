@@ -39,10 +39,11 @@ const crypto = require('node:crypto');
 const { spawnSync } = require('node:child_process');
 const { GitBash } = require('./toolkit-git-bash.cjs');
 const { removeHeld } = require('./toolkit-held-remove.cjs');
-const { KNOWN_BAD_DAYS, agedKnownBad, closedIssueRows, githubIssue, pullBody } = require('./toolkit-hook-pack-known-bad.cjs');
+const { KNOWN_BAD_DAYS, agedKnownBad, closedIssueRows, githubIssue } = require('./toolkit-hook-pack-known-bad.cjs');
 const { LATE, STOPPED, failureOf, readAnswer, readingOf, whyUnsure } = require('./toolkit-hook-pack-ends.cjs');
 const { contextProblems, expectErrors, failedHookProblem, refusedForTime, unheardHooks, ownerMessageProblems, expectationChanges, explainedRows, fillPins, buildStamp, pinValue } = require('./toolkit-hook-pack-expectations.cjs');
 const { PackChanges } = require('./toolkit-hook-pack-changes.cjs');
+const { savedBody } = require('./toolkit-train-descriptions.cjs');
 const { FAULTS, breakFile, breaksFile, faultErrors, lateEnvironment } = require('./toolkit-hook-pack-faults.cjs');
 const { GIT_SHAPES } = require('./toolkit-hook-pack-git-shapes.cjs');
 const { failureKind, revertReport, scoreboard } = require('./toolkit-hook-pack-report.cjs');
@@ -1537,7 +1538,7 @@ function parseArgs(argv) {
 }
 
 // The third argument is for tests: a clock, an issue reader, a reader of descriptions and a hook process starter (runOnHost).
-async function main(argv = process.argv.slice(2), out = process.stdout, { now, readIssue, readPull = pullBody, start, clock } = {}) {
+async function main(argv = process.argv.slice(2), out = process.stdout, { now, readIssue, readPull = savedBody, start, clock } = {}) {
   let options;
   try { options = parseArgs(argv); } catch (error) { out.write(`${error.message}\n`); return 2; }
   if (now !== undefined) options.now = now;

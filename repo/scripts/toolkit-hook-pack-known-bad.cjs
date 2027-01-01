@@ -54,7 +54,5 @@ function githubIssue(number, repository) {
   if (response.status !== 200) throw new Error(`GitHub answered ${response.status}`);
   return { state: response.json?.state, pullRequest: Boolean(response.json?.pull_request), body: response.json?.body || '' };
 }
-// The description of a pull request of the repository that CI runs for.
-const pullBody = number => githubIssue(number, process.env.GITHUB_REPOSITORY).body;
 
-module.exports = Object.freeze({ KNOWN_BAD_DAYS, agedKnownBad, closedIssueRows, githubIssue, knownBadHosts, pullBody });
+module.exports = Object.freeze({ KNOWN_BAD_DAYS, agedKnownBad, closedIssueRows, githubIssue, knownBadHosts });

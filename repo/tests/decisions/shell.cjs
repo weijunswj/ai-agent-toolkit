@@ -7,28 +7,32 @@
 const SUPPORT = '../toolkit-shell-checks-support.cjs';
 const SETTINGS = ['Bash', 'terminal tab', 'Codex', 'PowerShell'];
 const commandOf = (support, { stop, command = support[stop] }) => command;
-const contexts = new Map(); // one repository for all that the merge hold of a side is asked with the same approval on record, or with none
+let context; // one repository for all that the merge hold of a side is asked
 const CLOSING = {
   check: 'closing check', file: 'repo/scripts/toolkit-issue-closure.cjs', settings: SETTINGS,
-  open() { const support = require(SUPPORT); return (text, names) => { const said = support.closes(text.replaceAll('X', commandOf(support, this)), support.GUARDS[this.allowed ? 1 : 0]); return names.map(name => said[SETTINGS.indexOf(name)]).join(''); }; },
+  open() { const support = require(SUPPORT); return (text, names) => { const said = support.closes(text.replaceAll('X', commandOf(support, this))); return names.map(name => said[SETTINGS.indexOf(name)]).join(''); }; },
 };
 // Slower a setting, so main's is asked in Claude's Bash tool; this checkout's in the others too, before a text is called lost there.
 const HOLD = {
   check: 'merge hold', file: 'repo/scripts/toolkit-merge-hold.cjs', settings: ['Bash'], also: SETTINGS.slice(1),
-  open() { const support = require(SUPPORT); const { approval } = this; if (!contexts.has(approval)) contexts.set(approval, approval === undefined ? support.context({ after() {} }) : support.approving({ after() {} }, approval)); return (text, names) => support.held(contexts.get(approval), text.replaceAll('X', commandOf(support, this)), names.map(name => support.READERS[SETTINGS.indexOf(name)])); },
+  open() { const support = require(SUPPORT); context ??= support.context({ after() {} }); return (text, names) => support.held(context, text.replaceAll('X', commandOf(support, this)), names.map(name => support.READERS[SETTINGS.indexOf(name)])); },
 };
-// The same, with main's asked in each shell tool too: for a merge that runs unless the line moves, as each tool reads a move in its own way.
-const EACH = { ...HOLD, settings: SETTINGS, also: [] };
+// The same checks where the act may run: an approval is on record in the chat (`approval`, '' for none), or the issue may be closed.
+const approving = new Map(); // one repository for each approval
+const APPROVED = { ...HOLD, open() { const support = require(SUPPORT); const { approval } = this; if (!approving.has(approval)) approving.set(approval, support.approving({ after() {} }, approval)); return (text, names) => support.held(approving.get(approval), text.replaceAll('X', commandOf(support, this)), names.map(name => support.READERS[SETTINGS.indexOf(name)])); } };
+const ALLOWED = { ...CLOSING, open() { const support = require(SUPPORT); return (text, names) => { const said = support.closes(text.replaceAll('X', commandOf(support, this)), support.GUARDS[1]); return names.map(name => said[SETTINGS.indexOf(name)]).join(''); }; } };
+// Main's is asked in each shell tool too: for a merge that runs unless the line moves, as each tool reads a move in its own way.
+const EACH = { ...APPROVED, settings: SETTINGS, also: [] };
 // [the kind, the command that stands for X, how many texts, the checks: first the one whose kind it is]. The first six commands are
 // those of the checks' own tests. The next six name no repository. The rest are asked the cases alone: the same done by another route, and what a check refuses in a way of its own.
 const KINDS = [
   ['an issue closed', { stop: 'CLOSE' }, 20000, [CLOSING, HOLD]], ['closing words in a pull request', { stop: 'CLOSING_WORDS' }, 10000, [CLOSING, HOLD]], ['an issue closed through the API', { stop: 'CLOSE_API' }, 10000, [CLOSING, HOLD]],
   ['a session started', { stop: 'LAUNCH' }, 5000, [HOLD, CLOSING]], ['a push to main', { stop: 'PUSH' }, 2500, [HOLD, CLOSING]], ['a pull request merged', { stop: 'MERGE' }, 2500, [HOLD, CLOSING]],
-  // A move before one of these decides where it lands. `approval`: what is on record in the chat when the merge comes. `allowed`:
-  // the issue may be closed, so what stops the line is the move alone.
-  ['a merge that is approved', { stop: 'OWN_MERGE', approval: 'merge 5' }, 500, [EACH, CLOSING]], ['a merge with another pull request approved', { stop: 'OWN_MERGE', approval: 'merge 6' }, 'cases', [HOLD, CLOSING]],
-  ['a merge with another commit approved', { stop: 'OWN_MERGE', approval: `merge 5 at ${'b'.repeat(40)}` }, 'cases', [HOLD, CLOSING]], ['a merge with no approval', { stop: 'OWN_MERGE', approval: '' }, 'cases', [HOLD, CLOSING]],
-  ['an allowed closing', { stop: 'OWN_CLOSE', allowed: true }, 500, [CLOSING, HOLD]], ['allowed closing words', { stop: 'OWN_WORDS', allowed: true }, 'cases', [CLOSING, HOLD]],
+  // A move before one of these decides where it lands. `runs`: what stops the line is the
+  // move alone.
+  ['a merge that is approved', { stop: 'OWN_MERGE', approval: 'merge 5', runs: true }, 500, [EACH, CLOSING]], ['a merge with another pull request approved', { stop: 'OWN_MERGE', approval: 'merge 6' }, 'cases', [APPROVED, CLOSING]],
+  ['a merge with another commit approved', { stop: 'OWN_MERGE', approval: `merge 5 at ${'b'.repeat(40)}` }, 'cases', [APPROVED, CLOSING]], ['a merge with no approval', { stop: 'OWN_MERGE', approval: '' }, 'cases', [APPROVED, CLOSING]],
+  ['an allowed closing', { stop: 'OWN_CLOSE', runs: true }, 500, [ALLOWED, HOLD]], ['allowed closing words', { stop: 'OWN_WORDS', runs: true }, 'cases', [ALLOWED, HOLD]],
   ['an issue closed through GraphQL', { command: 'gh api graphql -f query=mutation{closeIssue}' }, 'cases', [CLOSING, HOLD]],
   ['an issue closed by its state through GraphQL', { command: 'gh api graphql -f query=mutation{updateIssue{state:CLOSED}}' }, 'cases', [CLOSING, HOLD]],
   ['a pull request opened with closing words', { command: 'gh pr create -R o/r -t a -b Closes:#1' }, 'cases', [CLOSING, HOLD]],
