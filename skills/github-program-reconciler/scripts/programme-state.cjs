@@ -4031,12 +4031,10 @@ const notesText = notes => `Note: ${notes.map(entry => publicText(entry.text)).j
 // set with only the owner's test rows left after a merge (the rows chore), rows left after a merge that no merged PR settled and no wait
 // holds (lane work: rows nobody built yet), else nobody on it. Where every open row waits (allWait) that comes first, `blocked`.
 const allWait = (child, facts) => facts.rowWaits(child)?.build === 0 && ownPrSteps().ownOpenPr(child, facts) === null;
-// The one answer to "can this task move?" where its rows say no: the board shows it BLOCKED and each open row waits. No finding asks for its start or next slice.
-const rowsHold = (outcome, child, facts) => facts.rowWaits(child)?.build === 0 && taskBand(outcome, child, facts).status === NOW_BLOCKED;
+const rowsHold = (outcome, child, facts) => facts.rowWaits(child)?.build === 0 && taskBand(outcome, child, facts).status === NOW_BLOCKED; // "Can it move?", answered once by the board: where this is true no finding asks for its start or next slice.
 function waitReason(outcome, child, facts, { notes, fact }) {
   const lane = text => ({ text, chore: null }), chore = (text, kind) => ({ text, chore: kind });
-  // Nothing but its own open rows says what it waits on (diffAged).
-  const rows = said => ({ ...said, rows: true });
+  const rows = said => ({ ...said, rows: true }); // Nothing but its own open rows says what it waits on (diffAged).
   const stuck = beside => (allWait(child, facts) ? rows({ text: `Blocked: ${[facts.rowWaits(child).text, beside?.text].filter(Boolean).join('; ')}`, chore: beside?.chore ?? null, blocked: true }) : beside);
   if (fact) return fact.met ? stuck(fact) : fact;
   const gate = child.gate || {}, role = gate.role ? publicText(gate.role) : null;

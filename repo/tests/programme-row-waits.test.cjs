@@ -134,11 +134,16 @@ test('red-first (#1808 row 447): a pass over one task draws it, and keeps its an
   assert.equal(picks(fx).next, TASK);
 });
 
-test('red-first (#1808 row 447): a merged task whose rows all wait is not asked for its next slice until a wait ends', () => {
+test('red-first (#1808 rows 447 and 486): a merged task whose rows all wait is not asked for its next slice until a wait ends', () => {
   const asked = (fx, ms) => { fx.look(ms); return ['TASK_MERGED_OPEN', 'TASK_IDLE'].filter(code => fx.open(code)); };
   const fx = waitOn(merged());
   assert.deepEqual([asked(fx, 2 * HOUR), asked(fx, 26 * HOUR)], [[], []]);
   assert.ok(fx.open(CODE), 'the waits themselves are asked about each day');
+  for (const [waits, due] of [['person'], ['reply'], ['live'], ['date', '2027-01-15']]) {
+    const one = merged();
+    one.confirm('2-3', waits, 'the owner knows', TASK, due);
+    assert.deepEqual([asked(one, 2 * HOUR), asked(one, 26 * HOUR)], [[], []], waits);
+  }
   assert.deepEqual(asked(fx, 30 * DAY), ['TASK_MERGED_OPEN'], 'the day came');
   assert.deepEqual(asked(waitOn(merged({ rows: [row(2), row(3), row(4)] })), 2 * HOUR), ['TASK_MERGED_OPEN'], 'one row is left to build');
 });

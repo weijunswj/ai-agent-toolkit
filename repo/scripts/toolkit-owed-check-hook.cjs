@@ -432,16 +432,15 @@ function lastAct(lines, sessionId) {
 // ---- desktop session files ---------------------------------------------------------------------
 
 // The Claude desktop app's session files (toolkit-claude-desktop-chat.cjs).
-const { sessionFiles, startStep, waiterOwed } = require('./toolkit-claude-desktop-chat.cjs');
+const { sessionFiles, startStep, startedChats, waiterOwed } = require('./toolkit-claude-desktop-chat.cjs');
 
 const FORMAT_NOTE = 'the Claude desktop app\'s session files are not in the format this check knows, so finished side sessions were not checked';
 
 // Sessions this one started that look finished: not archived, every pull request merged or closed, the
 // last turn's summary current, and nothing waiting on the owner. A session with no pull request is left
 // to the programme's CLOSE_DUE finding and never guessed. Also what the file says of each one's archive
-// (ArchivedChats), and which went on past their first turn. The files written since this one started are read
-// newest first for SESSION_FILES_MS, one at least, and `left` says how many were not reached (#1808 row 467), null with none. Kept
-// beside the chat's memory are another chat's, not read again until they change, and its own (0), read each time: so the next turn end reaches the rest.
+// (ArchivedChats), and which went on past their first turn. `unread`: the sessions whose file is there but could not be read this time,
+// so nothing takes them as ended. `left` says how many were not reached in SESSION_FILES_MS (startedChats, #1808 row 467), null with none.
 function finishedSideSessions(self, env, deps) {
   const files = sessionFiles(env, deps);
   const none = note => ({ due: [], movedOn: new Set(), unread: new Set(), started: [], note, left: null });
@@ -450,28 +449,10 @@ function finishedSideSessions(self, env, deps) {
   let own;
   try { own = JSON.parse(fs.readFileSync(ownFile, 'utf8')); } catch { return none(FORMAT_NOTE); }
   if (own?.sessionId !== self || typeof own.isArchived !== 'boolean' || !Number.isFinite(own.createdAt)) return none(FORMAT_NOTE);
-  const due = [];
-  // `unread`: the sessions whose file is there but could not be read this time, so nothing takes them as ended.
-  const [movedOn, unread] = [new Set(), new Set()];
-  const started = [];
-  const missed = (file, error) => { if (error?.code !== 'ENOENT') unread.add(path.basename(file, '.json')); };
-  const memory = new ChatMemory(stateFile(self, deps).replace(/\.json$/, '.files'), STATE_SCHEMA), known = memory.read()?.others || {}, others = {};
-  // A file last written before this session started cannot be a session it started.
-  const newer = files.filter(file => file !== ownFile).map(file => { try { return { file, at: fs.statSync(file).mtimeMs }; } catch (error) { missed(file, error); return null; } }).filter(entry => entry?.at >= own.createdAt).sort((a, b) => b.at - a.at);
-  const clock = deps.filesClock || (() => performance.now()), by = clock() + SESSION_FILES_MS;
-  let left = 0, late = false;
-  for (const { file, at } of newer) {
-    const name = hashOf(file), mine = known[name] === 0;
-    if (known[name] === at) { others[name] = at; continue; }
-    if (late && !mine) { left += 1; missed(file); continue; }
-    let doc;
-    try {
-      const text = fs.readFileSync(file, 'utf8');
-      doc = text.trimEnd().endsWith('}') && !text.includes(self) ? null : JSON.parse(text);
-    } catch (error) { missed(file, error); continue; } finally { late ||= !mine && clock() >= by; }
-    if (doc?.spawnedFrom?.sessionId !== self) { others[name] = at; continue; }
+  const due = [], started = [], movedOn = new Set();
+  const { docs, unread, left } = startedChats(self, files.filter(file => file !== ownFile), { since: own.createdAt, ms: SESSION_FILES_MS, clock: deps.filesClock, nameOf: hashOf, memory: new ChatMemory(stateFile(self, deps).replace(/\.json$/, '.files'), STATE_SCHEMA) });
+  for (const doc of docs) {
     if (typeof doc.isArchived !== 'boolean' || (doc.prs !== undefined && !Array.isArray(doc.prs)) || !CLAUDE_SESSION.test(String(doc.sessionId))) return none(FORMAT_NOTE);
-    others[name] = 0;
     started.push({ session: doc.sessionId, names: [doc.sessionId, doc.title, doc.spawnedFrom.title].filter(Boolean).map(String), title: oneLine(doc.spawnedFrom.title || doc.title), at: Number(doc.createdAt), askedAt: Number(doc.latestUserFrameAt || doc.createdAt),
       archived: doc.isArchived, archivedAt: Number(doc.archiveSetAtMs), kept: doc.autoArchiveExempt === true, effort: typeof doc.effort === 'string' ? doc.effort : null, turns: Number(doc.completedTurns) || 0, endedAt: Number(doc.lastTurnEdgeAt), running: !(Number(doc.lastTurnEdgeAt) >= Number(doc.latestUserFrameAt || 0)),
       // Its own transcript's ids: the one its last reply went to first.
@@ -495,9 +476,6 @@ function finishedSideSessions(self, env, deps) {
     if (!(Number(doc.lastTurnEdgeAt) >= Number(doc.latestUserFrameAt || 0))) continue;
     due.push({ session: doc.sessionId, title: oneLine(doc.spawnedFrom.title || doc.title), prs: doc.prs.map(pr => Number(pr.prNumber)).filter(Number.isInteger) });
   }
-  for (const list of [due, started]) list.sort((a, b) => (a.session < b.session ? -1 : 1));
-  // One that cannot be saved costs a second read of these files, never an answer.
-  if (Object.entries(others).some(([name, at]) => known[name] !== at)) memory.write({ others });
   return { due, movedOn, unread, started, note: null, left: left ? `${left} of the Claude desktop app's session files written since this chat started were not read in the ${SESSION_FILES_MS / 1000} seconds a turn end has for them, so a side session among them was not checked; the next one goes on with them` : null };
 }
 
