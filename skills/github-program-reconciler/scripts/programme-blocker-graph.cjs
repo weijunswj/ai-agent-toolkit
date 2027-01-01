@@ -132,7 +132,7 @@ function blockerGraph({ tasks, state, gaining, moves, ticked = () => false }) {
 // stuck finding, and a page it did not read no whole-task one: those open and disposed findings are carried as they stand.
 // The caller writes them only once the binding's readers know the codes (newReadersReady).
 function blockerGraphFindings({ parent, docs, observed, findings, board, facts, helpers }) {
-  const { openFindings, isFinished, splitWaits, holdingWaits, taskStarted, pickOrder, workLive, laneHeld, controllerChore, canStart, ownerAsk, uatOwer, taskBand, cutText, publicText, closureRows } = helpers;
+  const { openFindings, isFinished, splitWaits, holdingWaits, taskStarted, pickOrder, workLive, laneHeld, controllerChore, canStart, rowsHold, ownerAsk, uatOwer, taskBand, cutText, publicText, closureRows } = helpers;
   const added = [];
   // A finding this pass cannot decide is carried as it stands, open or disposed: one dropped here would settle as resolved
   // and come back new on the next readable pass, losing the controller's disposal (PR 2107 G2 L4). `carried`: it says nothing of whether the answer still stands.
@@ -175,8 +175,8 @@ function blockerGraphFindings({ parent, docs, observed, findings, board, facts, 
     // The owner's decision, or a UAT owed by the owner or the agent (uatOwer; after merge too), clears without any task moving;
     // so does an owner test owed only through the newest merged PR's UAT line, not yet recorded in state (owedMerged).
     if (ownerAsk(doc) === 'decision' || uatOwer(doc) || board.owedMerged?.has(number)) return { moves: true };
-    // A wait outside the task graph (a pull request, a release, the owner, a note) moves on its own; its own findings cover it.
-    if (holdingWaits(doc, parent.parent_issue).some(entry => entry.wait?.kind !== 'task')) return { moves: true };
+    // A wait outside the task graph (a pull request, a release, the owner, a note, or one of its own on every row) moves on its own; its own findings cover it.
+    if (rowsHold(outcome, doc, board) || holdingWaits(doc, parent.parent_issue).some(entry => entry.wait?.kind !== 'task')) return { moves: true };
     return { moves: false, why: cutText(publicText(taskBand(outcome, doc, board).reason), 120) };
   };
   const result = blockerGraph({ tasks, state: issueState, gaining, moves, ticked });
