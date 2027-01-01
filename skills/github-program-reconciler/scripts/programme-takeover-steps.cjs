@@ -27,6 +27,8 @@ const { NEW_WORK_CODES } = require('../../../repo/scripts/toolkit-owed-check-tak
 
 const { ProgrammeError } = state;
 const NOTE_LIMIT = 200;
+// Said in place of 'none is due' and 'clear' where there is no list to say it of.
+const NO_LIST = 'no pass has written a findings list yet';
 const OLDER = 'claimed by an older Toolkit, no list kept';
 const isPlain = value => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 
@@ -101,9 +103,9 @@ function leftText(parentDoc) {
   return `The last takeover (epoch ${parentDoc.fence.epoch}) left ${[...(open.length ? [`open: ${open.join(', ')}`] : []), ...(skipped.length ? [`skipped: ${skipped.map(id => `${id} (${marks[id].note})`).join(', ')}`] : [])].join('; ')}`;
 }
 
-// The attention line `line` with the takeover said first while steps are open, so it never reads as clear.
-function attentionLine(parentDoc, line) {
-  const open = openSteps(parentDoc);
+// The attention line, `counted` where a list was written, with the takeover said first while steps are open, so it never reads as clear.
+function attentionLine(parentDoc, counted) {
+  const open = openSteps(parentDoc), line = parentDoc.attention ? counted : `Attention: ${NO_LIST}`;
   return open.length ? `Attention: takeover claimed, not done yet (open: ${open.join(', ')}; run takeover-steps); findings: ${line.replace(/^Attention: /, '')}` : line;
 }
 
@@ -208,7 +210,7 @@ class TakeoverStepsCommand {
   // repository here: { at, notes, left }, or null; `owed(doc)` gives the tasks that still owe a test (OwedTests), whose close is not due.
   constructor({ context, now, holder, written, commands, tell, tidied, owed }) { Object.assign(this, { context, now, holder, written, commands, tell, tidied, owed }); }
 
-  // The due findings as the turn-end check names them, each in words: { due, unread, rest }. `unread`: of a close no read said whether its
+  // The due findings as the turn-end check names them, in words: { due, none, unread, rest }. `unread`: of a close no read said whether its
   // task still owes a test; one that does is not due. `rest` holds no step: an answer that starts new work waits for the last mark.
   findings(parentDoc) {
     const { entries } = state.netCallout(parentDoc.attention, this.now);
@@ -218,7 +220,7 @@ class TakeoverStepsCommand {
     const test = entry => (CLOSE_CODES.includes(entry.code) && (owed === undefined || owed?.has(issueOf.get(entry.id))) ? owed?.get(issueOf.get(entry.id)) ?? 'unread' : null);
     const said = (words, wanted) => { const list = entries.filter(wanted).map(entry => `${entry.code} on ${entry.ref} (${entry.id})`); return list.length ? [`${words}: ${list.join(', ')}`] : []; };
     const due = entry => !NEW_WORK_CODES.has(entry.code) && !test(entry);
-    return { due: said(`${entries.filter(due).length} due`, due).join(''), rest: said('left for after the last mark', entry => NEW_WORK_CODES.has(entry.code)).join(''),
+    return { none: parentDoc.attention ? 'none is due' : NO_LIST, due: said(`${entries.filter(due).length} due`, due).join(''), rest: said('left for after the last mark', entry => NEW_WORK_CODES.has(entry.code)).join(''),
       unread: said('not known to be due, as its tests were not read', entry => test(entry) === 'unread').join('') };
   }
 
@@ -229,7 +231,7 @@ class TakeoverStepsCommand {
     if (done) return [unread, rest].filter(Boolean).join('; ');
     const next = due ? `Give each its answer (a fix, an ack or a dispose), run ${this.commands.read('attention --refresh')}, then mark the step; where an answer has to wait for new work, name it` : 'Where it stays so, name it';
     if (due || unread) throw new ProgrammeError('STEP_NOT_DONE', `The findings step is not done, and nothing was marked: ${[due, unread].filter(Boolean).join('; ')}. ${unread ? 'Run this again: a read that failed often works then. ' : ''}${next}: ${this.commands.write('takeover-steps --skip findings --reason "<which one waits, and for what>"')}.`);
-    return rest || (parentDoc.attention ? '' : 'no pass has written a findings list yet');
+    return rest || (parentDoc.attention ? '' : NO_LIST);
   }
 
   // What "memory done" rests on, in words, or the refusal: ticked after a count of the notes, it said done with none judged.
@@ -313,7 +315,7 @@ class TakeoverStepsCommand {
         ...steps.map((step, index) => `${index + 1}. ${step.title}: ${step.state}${note(step)}`), ...nothing, ...this.toldLine(told)].join('\n');
     }
     return [`Takeover of #${parent} at epoch ${epoch}: claimed, not done yet, ${open.length} of ${steps.length} steps open.`,
-      ...steps.map((step, index) => `${index + 1}. ${step.title} (${step.id}): ${step.state === 'open' ? `open. Done means: ${step.means}. ${step.id === 'numbers' ? this.numbersText(numbers, step.command) : `${step.id === 'findings' ? `Now: ${[findings.due || (findings.unread ? '' : 'none is due'), findings.unread && `${findings.unread}, so it stays open: run this again`, findings.rest].filter(Boolean).join('; ')}. ` : ''}See ${step.command}`}` : `${step.state}${note(step)}`}`),
+      ...steps.map((step, index) => `${index + 1}. ${step.title} (${step.id}): ${step.state === 'open' ? `open. Done means: ${step.means}. ${step.id === 'numbers' ? this.numbersText(numbers, step.command) : `${step.id === 'findings' ? `Now: ${[findings.due || (findings.unread ? '' : findings.none), findings.unread && `${findings.unread}, so it stays open: run this again`, findings.rest].filter(Boolean).join('; ')}. ` : ''}See ${step.command}`}` : `${step.state}${note(step)}`}`),
       `Mark what is settled: ${markCommands(this.commands, open)}. New plans and builds start after the last mark.`, ...nothing, ...this.toldLine(told)].join('\n');
   }
 

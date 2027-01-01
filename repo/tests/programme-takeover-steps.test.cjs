@@ -300,7 +300,8 @@ test('one holder order marks the steps and then assigns; an order that assigns f
 
 test('the stored attention line never reads as clear while steps are open, and reads as before once they are settled', () => {
   const fx = taken();
-  fx.parentIs(doc => ({ ...doc, attention: [] }));
+  // An empty list alone is no change to the document, so it is written beside one.
+  fx.parentIs(doc => ({ ...doc, attention: [], private: { ...doc.private, note: 'a pass ran' } }));
   assert.match(fx.run(['attention']).result, /^Attention: takeover claimed, not done yet \(open: numbers, gates, .*; run takeover-steps\); findings: /);
   fx.marks(['--done', HAND]);
   assert.match(fx.run(['attention']).result, /^Attention: clear/);
@@ -358,7 +359,11 @@ test('a finding whose answer starts new work holds no step: it is named in it, a
   assert.ok(fx.marks([], null).result.includes(`Now: none is due; ${left}. See `));
   assert.equal(fx.marks(['--done', 'findings', '--reason', 'all read']).error, null);
   assert.equal(live(fx).steps.findings.note, `all read; ${left}`);
+  // No list was ever written: nothing is told as none due, or as clear, before the mark or in it.
   const bare = taken();
+  assert.match(bare.marks([], null).result, /\(findings\): open\. .*Now: no pass has written a findings list yet\. See /);
+  assert.match(bare.run(['attention']).result, /^Attention: takeover claimed, not done yet \(.*\); findings: no pass has written a findings list yet \(stored on #421/);
+  assert.match(world({ 501: doc => doc }).run(['attention']).result, /^Attention: no pass has written a findings list yet \(stored on #421/);
   assert.equal(bare.marks(['--done', 'findings']).error, null);
   assert.equal(live(bare).steps.findings.note, 'no pass has written a findings list yet');
 });
