@@ -438,11 +438,11 @@ const FORMAT_NOTE = 'the Claude desktop app\'s session files are not in the form
 // Sessions this one started that look finished: not archived, every pull request merged or closed, the
 // last turn's summary current, and nothing waiting on the owner. A session with no pull request is left
 // to the programme's CLOSE_DUE finding and never guessed. Also what the file says of each one's archive
-// (ArchivedChats), and which went on past their first turn.
+// (ArchivedChats), and which went on past their first turn. Of the files written since this one started the newest
+// SESSION_FILES_MAX are read, and `left` says how many were not (#1808 row 467), null with none.
 function finishedSideSessions(self, env, deps) {
   const files = sessionFiles(env, deps);
-  const none = note => ({ due: [], movedOn: new Set(), unread: new Set(), started: [], note });
-  if (files.length > SESSION_FILES_MAX) return none(`there are over ${SESSION_FILES_MAX} desktop session files, so finished side sessions were not checked`);
+  const none = note => ({ due: [], movedOn: new Set(), unread: new Set(), started: [], note, left: null });
   const ownFile = files.find(file => path.basename(file) === `${self}.json`);
   if (!ownFile) return none('this session\'s own file was not found among the Claude desktop app\'s session files, so finished side sessions were not checked');
   let own;
@@ -452,15 +452,17 @@ function finishedSideSessions(self, env, deps) {
   // `unread`: the sessions whose file is there but could not be read this time, so nothing takes them as ended.
   const [movedOn, unread] = [new Set(), new Set()];
   const started = [];
-  for (const file of files) {
-    if (file === ownFile) continue;
-    // A file last written before this session started cannot be a session it started.
+  const missed = (file, error) => { if (error?.code !== 'ENOENT') unread.add(path.basename(file, '.json')); };
+  // A file last written before this session started cannot be a session it started.
+  const newer = files.filter(file => file !== ownFile).map(file => { try { return { file, at: fs.statSync(file).mtimeMs }; } catch (error) { missed(file, error); return null; } }).filter(entry => entry?.at >= own.createdAt);
+  const over = Math.max(0, newer.length - SESSION_FILES_MAX);
+  if (over) for (const { file } of newer.sort((a, b) => b.at - a.at).splice(SESSION_FILES_MAX)) missed(file);
+  for (const { file } of newer) {
     let doc;
     try {
-      if (fs.statSync(file).mtimeMs < own.createdAt) continue;
       const text = fs.readFileSync(file, 'utf8');
       doc = text.trimEnd().endsWith('}') && !text.includes(self) ? null : JSON.parse(text);
-    } catch (error) { if (error.code !== 'ENOENT') unread.add(path.basename(file, '.json')); continue; }
+    } catch (error) { missed(file, error); continue; }
     if (doc?.spawnedFrom?.sessionId !== self) continue;
     if (typeof doc.isArchived !== 'boolean' || (doc.prs !== undefined && !Array.isArray(doc.prs)) || !CLAUDE_SESSION.test(String(doc.sessionId))) return none(FORMAT_NOTE);
     started.push({ session: doc.sessionId, names: [doc.sessionId, doc.title, doc.spawnedFrom.title].filter(Boolean).map(String), title: oneLine(doc.spawnedFrom.title || doc.title), at: Number(doc.createdAt), askedAt: Number(doc.latestUserFrameAt || doc.createdAt),
@@ -486,7 +488,7 @@ function finishedSideSessions(self, env, deps) {
     if (!(Number(doc.lastTurnEdgeAt) >= Number(doc.latestUserFrameAt || 0))) continue;
     due.push({ session: doc.sessionId, title: oneLine(doc.spawnedFrom.title || doc.title), prs: doc.prs.map(pr => Number(pr.prNumber)).filter(Number.isInteger) });
   }
-  return { due, movedOn, unread, started, note: null };
+  return { due, movedOn, unread, started, note: null, left: over ? `${over} of the Claude desktop app's session files written since this chat started were not read (only the newest ${SESSION_FILES_MAX} are), so a side session among them was not checked` : null };
 }
 
 // ---- the owed list ---------------------------------------------------------------------------------
@@ -850,7 +852,7 @@ function owedList({ root, repository, transcript, cache, cacheModule, refreshing
   const results = desktop ? resultsOwed({ repository, transcript, side, archived, nowMs, self, cover, recorded, waiting: refusedStarts, checkDue, deps }) : null;
   if (side) {
     ({ movedOn } = side);
-    if (side.note) unread.add('desktop-files', side.note);
+    if (side.note || side.left) unread.add('desktop-files', side.note || side.left);
     items.push(...toArchive(side.due));
   }
   if (results) {
