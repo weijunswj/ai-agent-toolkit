@@ -228,3 +228,17 @@ test('break list, a call with too much text: what stands in it is never let go',
   const lines = act => [`a='${long}'\n${many}\n${act}`, `${act}\na='${long}'\n${many}`, `a='${long}'\n${many}\n(ls; ${act}`, `a='${long}'\n${many}\necho '${act}' | sh`];
   lines(LAUNCH).forEach((line, at) => assert.equal(says(line)[0], 'r', `launch ${at}`)); lines(CLOSE).forEach((line, at) => assert.equal(says(line)[1], 'r', `close ${at}`));
 });
+
+// The time a check takes grows with the length of a text, not with its square: twice as many of a part take about twice as long. Measured in the
+// check's own processor time, and asked again where another program got in between, so a busy computer changes nothing.
+for (const [what, part] of Object.entries({
+  'small documents beside a shell that reads its input': at => `cat > a${at}.md <<'A'\ngit log ${at}\nA\n`,
+  'texts printed to a program that only reads them': at => `echo 'git log ${at}' | cat; `,
+  'shells that are given a document each': at => `bash <<'A'\ngit log ${at}\nA\n`,
+  'values of one name': at => `a='git log ${at}'; `,
+})) test(`break list, a call with many ${what}: twice as many take about twice as long`, t => {
+  const text = count => `cat f | bash\n${Array.from({ length: count }, (_, at) => part(at)).join('')}\ntool "$a x"; tool '${CLOSE}'\n`;
+  const spent = count => { const command = text(count); const from = process.cpuUsage(); closure.issueClosureDecision({ tool_name: 'Bash', tool_input: { command } }, { guard: GUARDS[0], bashMayBePowershell: true }); const { user, system } = process.cpuUsage(from); return user + system; };
+  spent(1000); const grown = []; while (grown.length < 4 && !(grown.at(-1) <= 2.5)) grown.push(spent(6000) / spent(3000));
+  assert.ok(grown.at(-1) <= 2.5, `twice the text took ${grown.map(one => one.toFixed(1)).join(', ')} times as long`);
+});

@@ -271,7 +271,9 @@ class HandedTexts {
     const here = said.findIndex(word => /^\d*<<</.test(word)); if (here >= 0) this.#add(said.slice(here).join(' ').replace(/^\d*<<<\s*/, ''));
     if (programOf(program[0]) === 'printf') { const fills = program.slice(2); this.#add((program[1] || '').replace(/%[sbq]/g, () => fills.shift() ?? '')); }
     if (VALUE.test(program[0] || '')) this.#add(this.#filled(program.join(' ')));
-    for (const { value } of docs?.values() || []) if (!this.texts.has(value)) { this.#add(value); this.documents.add(value.trim()); }
+    // All commands of one text share its documents, so they are walked once: once for each command took time that grew with the square.
+    if (docs && !this.#given.has(docs)) for (const { value } of docs.values()) { this.#add(value); this.documents.add(value.trim()); }
+    this.#given.add(docs);
   }
   #handed({ said, program: words, called, powershell, psLike }) {
     const program = plainWords(words); const [first = ''] = program; const name = programOf(first);
