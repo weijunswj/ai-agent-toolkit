@@ -72,6 +72,14 @@ function loneLanding({ base, workspace }) {
   return new (require('./toolkit-lone-landing.cjs').LoneLanding)({ cwd: workspace, lane: prs => require('../../skills/github-program-reconciler/scripts/programme.cjs').landingLane(workspace, prs) }).bump(base);
 }
 
+// Bumps where the landing route lets it (`ask`). A bump that fails has nothing to push, so it needs no lane.
+function bumpLanding(args, ask = loneLanding) {
+  const lone = ask(args);
+  if (lone?.refuse) throw new Error(lone.refuse);
+  if (lone?.note) console.log(lone.note);
+  try { return bumpNext({ level: args.next, base: args.base, workspace: args.workspace }); } catch (error) { lone?.ended?.(); throw error; }
+}
+
 function setJsonVersion(file, version) {
   const value = JSON.parse(fs.readFileSync(file, 'utf8'));
   if (typeof value.version !== 'string') throw new Error(`${file} has no version field`);
@@ -164,10 +172,7 @@ function main() {
   try {
     const args = parseArgs(process.argv.slice(2));
     if (args.next) {
-      const lone = loneLanding(args);
-      if (lone?.refuse) throw new Error(lone.refuse);
-      if (lone?.note) console.log(lone.note);
-      const result = bumpNext({ level: args.next, base: args.base, workspace: args.workspace });
+      const result = bumpLanding(args);
       console.log(`Toolkit version is now ${result.version} (${args.base} at ${result.baseSha} was ${result.baseVersion}). Wrote ${result.files.join(', ')}; refreshed ${result.refreshed.join(', ')}.`);
       console.log(`Folded ${result.folded.join(', ')} into ${CHANGELOG_REL_PATH}.${result.skillVersion ? ` Projects skill Version is now ${result.skillVersion}.` : ''}`);
       if (result.overrides) console.log(`The notes ask for a ${result.overrides} release, and --next ${args.next} set a ${args.next} one instead.`);
@@ -187,4 +192,4 @@ function main() {
 
 if (require.main === module) main();
 
-module.exports = { MANIFEST_REL_PATHS, REFRESH_COMMANDS, bumpNext, bumpVersion, parseArgs };
+module.exports = { MANIFEST_REL_PATHS, REFRESH_COMMANDS, bumpLanding, bumpNext, bumpVersion, parseArgs };

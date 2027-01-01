@@ -189,9 +189,9 @@ function unreadText(cycles, refresh) {
 function nextLaneText(claims, prs = []) {
   const [row] = claims;
   if (!row) return '';
-  const said = `(queue ${row.number}${row.owed ? ', skipped before with no chat to open' : ''})`;
-  if (row.landing) return ` When a lane frees, it goes to ${row.landing.prs.some(({ pr }) => prs.includes(pr)) ? 'this landing first, ' : 'the landing of '}${landingText(row.landing)} ${said}.`;
-  return ` When a lane frees, it goes to ${nextText(nextLane(claims.map(({ outcome, more }) => ({ issue: outcome.issue, more })))).replace(/(, then #\d+)?$/, ` ${said}$1`)}.`;
+  const said = row.number === null ? '' : ` (queue ${row.number}${row.owed ? ', skipped before with no chat to open' : ''})`;
+  if (row.landing) return ` When a lane frees, it goes to ${row.landing.prs.some(({ pr }) => prs.includes(pr)) ? 'this landing first, ' : 'the landing of '}${landingText(row.landing)}${said}.`;
+  return ` When a lane frees, it goes to ${nextText(nextLane(claims.map(({ outcome, more }) => ({ issue: outcome.issue, more })))).replace(/(, then #\d+)?$/, `${said}$1`)}.`;
 }
 
 // Agent UAT starts as each PR lands, in parallel with the gate lane: a new G0 or G1 assignment (assign, or reopening an

@@ -16,6 +16,7 @@ const hold = require('../scripts/toolkit-merge-hold.cjs');
 const gate = require('../scripts/toolkit-governance-gate.cjs');
 const { GitHubFacts, LiveFacts } = require('../scripts/toolkit-merge-train-finder.cjs');
 const { LoneLanding, boundedGh } = require('../scripts/toolkit-lone-landing.cjs');
+const { bumpLanding } = require('../scripts/bump-version.cjs');
 const { fixture } = require('./support/merge-train-fixture.cjs');
 const { besides, facts, ghPreload, green, pagedGh, running, sha, VERSION_FILE } = require('./support/landing-facts.cjs');
 
@@ -265,6 +266,18 @@ function bumpLane(f, subject = 'Merge branch main') {
   f.git('merge', '--quiet', '--no-ff', '-m', subject, 'main');
   return head;
 }
+
+test('a version that fails gives the lane back, also for a pull request that boards no train', t => {
+  const f = fixture(t), heads = { 2: bumpLane(f) }, given = [];
+  const lane = prs => ({ note: 'Let through.', ended: () => given.push(prs) });
+  for (const [what, state, note] of [['it boards none', { waiting: [2], ready: [4], changed: { 2: ['docs/notes.md'] } }, /^#2 boards no merge train: .* Let through\.$/], ['it is the only ready one', { ready: [2] }, /^Let through\.$/]]) {
+    const step = lone(f, facts(f, { heads, ...state }), { lane });
+    assert.match(step.bump('main').note, note, what);
+    // The fixture has no version of its own, so there is nothing to bump.
+    assert.throws(() => bumpLanding({ next: 'from-notes', base: 'main', workspace: f.repo }, () => step.bump('main')), what);
+    assert.deepEqual(given.splice(0), [[2]], what);
+  }
+});
 
 test('the bump step refuses unless the branch\'s pull request lands alone', t => {
   const f = fixture(t);

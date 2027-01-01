@@ -49,22 +49,28 @@ function checksMove({ checks, pushed, stale = false }, now) {
 // without knowing whether it can merge does not say it.
 const onlyOwner = entry => Boolean(entry) && entry.owner === true && !entry.behind && (entry.conflict === false || entry.stale === true) && [undefined, 'version'].includes(entry.missing);
 
+// Whether GitHub says a pull request clashes with its base (null for not known), and whether its base must be merged in first.
+const clashOf = raw => (raw.merge_state === 'UNKNOWN' ? null : { CONFLICTING: true, MERGEABLE: false, true: false, false: true }[raw.mergeable] ?? null);
+const isBehind = raw => String(raw.merge_state).toUpperCase() === 'BEHIND';
+
 // One pass's reads of the open pull requests, and the entries they give each task.
 class OpenPrReads {
-  #evaluate; #passed; #failed; #asks; #pulls = new Map(); #trains = new Map(); #owner; #holds; #missing; #carried; #listed; #alone;
+  #evaluate; #passed; #failed; #asks; #open; #pulls = new Map(); #trains = new Map(); #owner; #holds; #missing; #carried; #listed; #alone;
 
   // `evaluate(raw)` judges a pull request's required checks at its head (required-checks.cjs evaluate) and `passed(child, number)`
   // says whether a review ever passed it. `boarding` is the pass's boarding read (programme-state.cjs readBoarding): the open list,
   // each pull request there that is no draft, and those whose merge waits only for the owner (null where that was not read). A pass
   // that made none keeps what the last one said of the train and the owner at the same head. `failed`: that read failed. `asks`: task
   // auto-merge is off here, so every landing waits for the owner, also for a sweep that acts for no account and reads no landings.
-  constructor({ evaluate, passed, boarding = null, failed = false, trainsOff = false, asks = false }) {
+  // `open` is the open list where it was read with no boarding, as when every one is a draft: it says which are.
+  constructor({ evaluate, passed, boarding = null, open = null, failed = false, trainsOff = false, asks = false }) {
     this.#evaluate = evaluate;
     this.#passed = passed;
     this.#failed = failed;
     this.#asks = asks;
     this.#alone = trainsOff;
     this.#listed = boarding && new Map((boarding.open || []).map(pr => [pr.number, pr]));
+    this.#open = this.#listed ?? new Map((open || []).map(pr => [pr.number, pr]));
     this.#missing = boarding && new Map((boarding.missing || []).map(entry => [entry.number, entry.what]));
     this.#carried = boarding?.moved ? new Map([...boarding.moved.map(entry => [entry.number, entry.carried === false ? false : null]), ...boarding.carried.map(entry => [entry.number, true])]) : null;
     this.#owner = boarding?.owner_wait ? new Set(boarding.owner_wait.map(entry => entry.number)) : null;
@@ -91,15 +97,17 @@ class OpenPrReads {
     return { ...child, private: { ...rest, ...(list.length ? { open_prs: list } : {}) } };
   }
 
+  // The same of open pull request `number` as this pass read it, for one no task has.
+  onlyOwner(number) { const raw = this.#pulls.get(number); return Boolean(raw) && onlyOwner({ owner: this.#owner?.has(number), behind: isBehind(raw), conflict: clashOf(raw), missing: this.#missing?.get(number) }); }
+
   #entry(child, number, before) {
     const raw = this.#pulls.get(number), passed = this.#passed(child, number), known = prOf(child, number);
     // A read that failed leaves what is known of the checks at that head, and nothing of whether it can merge now. The open list
     // still says whether it is a draft.
-    const draft = this.#listed?.get(number)?.draft;
+    const draft = this.#open.get(number)?.draft;
     const { missing: _old, ...rest } = before ?? {};
     if (!raw) return before && before.head === known.head ? { ...(this.#failed && passed ? { ...rest, conflict: null, owner: onlyOwner(before) || null, stale: true } : before), ...(typeof draft === 'boolean' ? { draft } : {}) } : this.#failed ? { pr: number, head: known.head, checks: 'UNREAD', draft: null, conflict: null } : draft && known.checks?.at_head !== known.head ? { pr: number, head: known.head, checks: 'UNREAD', draft, conflict: null, pushed: this.#seenAt(number) } : null;
     const same = before?.head === raw.head ? before : null;
-    const clash = raw.merge_state === 'UNKNOWN' ? null : { CONFLICTING: true, MERGEABLE: false, true: false, false: true }[raw.mergeable] ?? null;
     const train = this.#trains.get(number), last = this.#listed || this.#failed ? null : same, still = this.#listed ? null : same?.train;
     const missing = this.#missing ? this.#missing.get(number) : last?.missing;
     const owner = this.#failed ? onlyOwner(same) || null : this.#asks || (this.#owner?.has(number) ?? last?.owner);
@@ -107,8 +115,8 @@ class OpenPrReads {
     const pushed = raw.committed_at ?? same?.pushed ?? null;
     return { pr: number, head: raw.head, ...this.#checks(raw), draft: raw.draft ?? raw.state === 'DRAFT', pushed,
       // GitHub works a clash out again after each push to the base; until it has, one not passed yet keeps its last answer.
-      conflict: clash ?? (passed ? null : same?.conflict ?? null),
-      ...(passed ? { behind: String(raw.merge_state).toUpperCase() === 'BEHIND', ...(owner === undefined ? {} : { owner }), ...(missing ? { missing } : {}), ...(this.#alone ? { alone: true } : {}), ...(carried === undefined ? {} : { carried }), ...(this.#failed ? { stale: true } : {}) } : {}),
+      conflict: clashOf(raw) ?? (passed ? null : same?.conflict ?? null),
+      ...(passed ? { behind: isBehind(raw), ...(owner === undefined ? {} : { owner }), ...(missing ? { missing } : {}), ...(this.#alone ? { alone: true } : {}), ...(carried === undefined ? {} : { carried }), ...(this.#failed ? { stale: true } : {}) } : {}),
       ...(train === undefined ? still && { train: still } : { train: this.#train(train) }) };
   }
 
@@ -119,7 +127,7 @@ class OpenPrReads {
   }
 
   // When GitHub last saw pull request `number` of the open list change, for one whose push nobody read.
-  #seenAt(number) { const listed = this.#listed.get(number); return listed?.updated_at ?? listed?.created_at ?? null; }
+  #seenAt(number) { const listed = this.#open.get(number); return listed?.updated_at ?? listed?.created_at ?? null; }
 
   #checks(raw) {
     const { state, pending, reason } = this.#evaluate(raw);

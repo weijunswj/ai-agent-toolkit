@@ -80,13 +80,14 @@ class StartedSessions {
     const side = hook.finishedSideSessions(this.#self, this.#env, this.#deps);
     if (side.note) throw new Error(side.note);
     const launches = require('./toolkit-claude-waiting-launches.cjs');
+    const archived = new (require('./toolkit-owed-working-chats.cjs').ArchivedChats)({ transcript, side, nowMs });
     const recorded = require('../../skills/github-program-reconciler/scripts/programme-attention-cache.cjs').readGateSessions(repository, this.#deps);
     const { entries: waiting, denied } = launches.turnEnd({ transcript, side, recorded, nowMs, ended: launches.endedOf(memory), dropped: launches.droppedOf(memory) });
     const cover = launches.coverOf(waiting, denied);
     const turn = new TurnEnd({ memory, nowMs, transcript });
-    const { items, working } = hook.resultsOwed({ repository, transcript, side, nowMs, self: this.#self, cover, recorded, waiting: [...waiting, ...denied], checkDue: session => turn.checkDue(session) });
+    const { items, working } = hook.resultsOwed({ repository, transcript, side, archived, nowMs, self: this.#self, cover, recorded, waiting: [...waiting, ...denied], checkDue: session => turn.checkDue(session), deps: this.#deps });
     // Its own copy of `deps`, since the deadline of a turn end's live reads belongs to one.
-    const done = checks ? require('./toolkit-owed-checks-done.cjs').checksDone({ repository, transcript, side, self: this.#self, env: this.#env, deps: { ...this.#deps } }).items : [];
+    const done = checks ? require('./toolkit-owed-checks-done.cjs').checksDone({ repository, transcript, side, archived, self: this.#self, env: this.#env, deps: { ...this.#deps } }).items : [];
     // A session's message opens a turn by itself.
     return { items: turn.untold([...items.filter(item => item.section !== 'message'), ...done]), working };
   }
