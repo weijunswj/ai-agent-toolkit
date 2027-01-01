@@ -279,6 +279,7 @@ function saidPlainly(run) {
     throw error;
   }
 }
+const NO_BRANCH = 'not read (no default branch was read)';
 const unread = status => (status === 200 ? 'an incomplete answer' : status ? `HTTP ${status}` : 'no answer');
 const fileText = answer => (answer.status === 200 && answer.json?.encoding === 'base64' ? Buffer.from(String(answer.json.content), 'base64').toString('utf8') : null);
 
@@ -288,6 +289,7 @@ const fileText = answer => (answer.status === 200 && answer.json?.encoding === '
 function sweepOf(get, repository, branch, main) {
   const workflows = require('../../../repo/scripts/toolkit-cloud-workflows.cjs');
   if (same(repository, workflows.TOOLKIT_REPOSITORY)) return { state: 'own', text: 'runs this repository\'s own commit' };
+  if (!branch) return { state: 'unread', text: NO_BRANCH, unread: 'the sweep' };
   const { id, file, source: template } = workflows.DEFAULT_CLOUD_WORKFLOWS.find(row => row.id === 'programme-sweep');
   const answer = readOnce(get, `repos/${repository}/contents/${file}?ref=${encodeURIComponent(branch)}`);
   const text = fileText(answer);
@@ -672,6 +674,7 @@ class TakeoverRun {
 
   // The latest cloud sweep run on the default branch: a fact to report, never a hold.
   sweep(branch) {
+    if (!branch) return { status: NO_BRANCH };
     try {
       const response = this.get(`repos/${this.repository}/actions/workflows/toolkit-programme-sweep.yml/runs?branch=${encodeURIComponent(branch)}&per_page=1`);
       if (response.status === 404) return { status: 'no cloud sweep here' };
@@ -702,9 +705,10 @@ class TakeoverRun {
     const login = user.status === 200 ? String(user.json?.login || '') : '';
     const repo = this.get(`repos/${this.repository}`);
     const access = repo.json?.permissions || {};
-    const known = repo.status === 200 && ['admin', 'maintain', 'push'].some(right => typeof access[right] === 'boolean');
+    // An answer that leaves out the default branch is not a whole one: no other branch is taken in its place.
+    const branch = (repo.status === 200 && typeof repo.json?.default_branch === 'string' && repo.json.default_branch) || null;
+    const known = branch !== null && ['admin', 'maintain', 'push'].some(right => typeof access[right] === 'boolean');
     const permission = !known ? 'not read' : access.admin ? 'admin' : access.maintain ? 'maintain' : access.push ? 'push' : 'read';
-    const branch = repo.json?.default_branch || 'main';
     const get = path => this.get(path);
     const toolkit = readToolkit(get);
     const facts = { login, permission, branch, holds, stop: null, oldName: null, oldUnread: null, fence: null, attention: null, appointment: false, toolkit, sweep: this.sweep(branch), settings: settingsOf(get, this.binding, this.settingsHome),
@@ -1290,7 +1294,7 @@ function formatTakeover(result) {
   if (result.done_line) return `${result.done_line}\n${result.settings?.unused ? `Controller settings: ${result.settings.text.includes('made from Toolkit\'s default') ? 'made from Toolkit\'s default; ' : ''}${result.settings.unused}.\n` : ''}${owed}${result.next_action}\n${table}`;
   if (result.owed) return `${result.holds.map(entry => `${entry.code}: ${entry.detail}`).join('\n')}\nNothing was written. Parent #${parent.issue} is at epoch ${parent.epoch}; ${takeoverWork.gatesLine(result.work)}; ${takeoverWork.slotsLine(result.work)}.\n${owed}${table}`;
   const missed = (stop?.sources || []).filter(entry => !entry.read).map(entry => `${entry.name} (${entry.reason})`);
-  const lines = [`Takeover dry run${result.repository ? ` of ${result.repository.name} (default branch ${result.repository.default_branch})` : ''}: ${result.ready ? 'ready' : 'not ready'}. Nothing was written.`,
+  const lines = [`Takeover dry run${result.repository ? ` of ${result.repository.name} (default branch ${result.repository.default_branch ?? 'not read'})` : ''}: ${result.ready ? 'ready' : 'not ready'}. Nothing was written.`,
     `Governance: ${result.governance.state}`, ...tableLines(result.table),
     ...(result.account ? [`Account: ${result.account.login || 'not read'} (${result.account.permission})`] : []),
     `Toolkit main ${result.toolkit.main || 'not read'}; CONTROLLER.md blob ${result.toolkit.controller_blob || 'not read'}`,

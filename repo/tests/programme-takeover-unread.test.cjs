@@ -195,8 +195,8 @@ test('a record left by a run held after it is used again only with the same word
 // ---- the repository, its store and the rights --------------------------------------------------
 
 // The nth read of one path answers as `bad`, in the takeover the real command makes.
-function reading(path, nth, bad) {
-  const fx = fixture();
+function reading(path, nth, bad, options = {}) {
+  const fx = fixture(options);
   let seen = 0;
   fx.github.intercept(call => (call.method === 'GET' && call.path === path && (seen += 1) === nth ? bad() : undefined));
   return fx;
@@ -292,6 +292,26 @@ test('an answer that really refuses keeps its own advice: no right to write, a s
   assert.match(answer(STORE_REPO, repo => { repo.private = false; }).message, /it is not private\. Choose a private repository/);
   assert.match(answer(STORE_REPO, repo => { repo.permissions.push = false; }).message, /cannot write to it\. Choose a private repository/);
   assert.match(reading(`repos/${STORE_REPO}`, 1, GONE).takeover().error.message, /could not be read \(404\)\. Choose a private repository/);
+});
+
+test('a repository answer that leaves out its default branch is a failed read: it holds, nothing is asked on a branch it did not name, and no branch is printed', () => {
+  const whole = { full_name: REPO, default_branch: 'main', private: false, permissions: { push: true } };
+  for (const branch of [undefined, null, '', 7]) {
+    const bad = () => ({ status: 200, json: { ...whole, default_branch: branch } });
+    for (const backend of ['store', 'branch']) {
+      const fx = reading(`repos/${REPO}`, 2, bad, { backend });
+      const run = fx.takeover();
+      assert.equal(run.error?.code, 'RIGHTS_UNREAD', `${branch}: ${run.error?.message}`);
+      assert.match(run.error.message, /was not read \(an incomplete answer\)\. That says nothing of its rights: run the same command again\.$/);
+      wroteNothing(fx, run, String(branch));
+      assert.deepEqual(run.calls.map(call => call.path).filter(path => /[?&](?:branch|ref)=main\b|refs%2Fheads%2Fmain/.test(path) && path.startsWith(`repos/${REPO}/`)), [], 'nothing is asked of a branch no read named');
+      assert.equal(fx.takeover().error, null, 'the second run');
+    }
+    const dry = printed(reading(`repos/${REPO}`, 2, bad), []);
+    assert.match(dry, /^Takeover dry run of acme\/app \(default branch not read\): not ready\./);
+    assert.match(dry, /\nLatest sweep run: not read \(no default branch was read\)\n/);
+    assert.match(dry, /, sweep not read \(no default branch was read\); /);
+  }
 });
 
 // What the real transport throws for a gh call that ran out of time, its path with a space as on Windows.
