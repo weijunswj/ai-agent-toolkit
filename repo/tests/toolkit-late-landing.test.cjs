@@ -10,7 +10,7 @@ const { spawnSync } = require('node:child_process');
 const test = require('node:test');
 const gate = require('../scripts/toolkit-governance-gate.cjs');
 const { GitHubFacts } = require('../scripts/toolkit-merge-train-finder.cjs');
-const { KeptReads, LateTries } = require('../scripts/toolkit-landing-reads.cjs');
+const { KeptReads } = require('../scripts/toolkit-landing-reads.cjs');
 const { LoneLanding } = require('../scripts/toolkit-lone-landing.cjs');
 const { fixture } = require('./support/merge-train-fixture.cjs');
 const { besides, facts, ghPreload, pagedGh, running, sha } = require('./support/landing-facts.cjs');
@@ -59,7 +59,7 @@ const WHOLE_LATE = { budget: 100, cost: args => (/own: pullRequest/.test(args.at
 // One merge check of #2 as the hook makes it, or `find`'s answer through the same gh, kept as `find` keeps it.
 function check(f, live, { deadline, head = sha(2), ...slow } = {}) {
   const { registryOptions } = f.opts, { spawn, calls } = slowGh(live, slow), landing = { repository: SLUG, pr: 2, head };
-  const answer = new LoneLanding({ cwd: f.repo, registryOptions, deadline, landing, tries: new LateTries(registryOptions, { ...landing, question: 'alone' }),
+  const answer = new LoneLanding({ cwd: f.repo, registryOptions, deadline, landing,
     facts: (repository, own) => new GitHubFacts(repository, { batch: true, keepIn: registryOptions, landing, own, spawn }) }).merge(SLUG, 2);
   return { answer, calls };
 }

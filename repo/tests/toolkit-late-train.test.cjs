@@ -2,16 +2,13 @@
 
 // A merge train whose check runs out of time (#1807 row 220): the same merge is run again first, and the owner is asked
 // only where work that asks was read, or where two tries in a row could not read it. Red before: one late try of a train
-// with nothing to ask for showed the merge card. And what Toolkit keeps for a retry of any merge decides its route only.
+// with nothing to ask for showed the merge card. What a made-up note can do is in toolkit-late-train-breaks.test.cjs.
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
-const { GitHubFacts } = require('../scripts/toolkit-merge-train-finder.cjs');
-const { KeptGit, KeptReads, LateTries } = require('../scripts/toolkit-landing-reads.cjs');
-const { LoneLanding } = require('../scripts/toolkit-lone-landing.cjs');
-const { HOSTS, SESSION, scene, judged, lone, clean } = require('./support/train-owner-scene.cjs');
-const { facts, pagedGh } = require('./support/landing-facts.cjs');
+const { KeptGit, LateTries } = require('../scripts/toolkit-landing-reads.cjs');
+const { HOSTS, SESSION, scene, judged, clean } = require('./support/train-owner-scene.cjs');
 
 test.after(clean);
 
@@ -123,62 +120,4 @@ test('only an answer about full commits that are here is kept', () => {
   asked.length = 0;
   kept.run('git', [...on, 'diff-tree', one, two], { cwd: 'another folder' });
   assert.equal(asked.length, 1);
-});
-
-// The lone landing check as the hook asks it, over a gh that answers from \`live\`, and the reads it made.
-function landing(s, live) {
-  const gh = pagedGh(live), calls = [], { registryOptions } = s.f.opts;
-  const spawn = (file, args) => {
-    calls.push(args[1] === 'graphql' ? (/own: pullRequest/.test(args.at(-1)) ? 'small' : 'whole') : args.at(-1));
-    const stdout = gh(args);
-    return stdout === null ? { status: 1, stdout: '', stderr: 'gh: Not Found (HTTP 404)' } : { status: 0, stdout, stderr: '' };
-  };
-  const loneLanding = merge => {
-    const asked = { repository: merge.repository, pr: merge.pr, head: merge.sha };
-    return new LoneLanding({ cwd: s.f.repo, registryOptions, landing: asked, tries: new LateTries(registryOptions, { ...asked, question: 'alone' }),
-      facts: (repository, own) => new GitHubFacts(repository, { batch: true, keepIn: registryOptions, landing: asked, own, spawn }) }).merge(merge.repository, merge.pr);
-  };
-  return { loneLanding, calls };
-}
-
-test('the lone landing check ends at the description of a train, in one small read', () => {
-  const s = scene('normal');
-  const live = facts(s.f, { trains: [{ pr: 50, branch: 'toolkit-train/one', members: [1, 2] }], waiting: [6], heads: { ...s.heads, 50: s.head }, main_head: s.base });
-  const { loneLanding, calls } = landing(s, live);
-  assert.equal(judged(s, { options: { loneLanding } }), null);
-  assert.deepEqual(calls, ['small']);
-  // Its description no longer says so: read whole, as any other.
-  const value = JSON.parse(fs.readFileSync(live, 'utf8'));
-  value.pulls.find(pull => pull.number === 50).body = 'Change.';
-  fs.writeFileSync(live, JSON.stringify(value));
-  const other = landing(s, live);
-  other.loneLanding({ repository: 'example/repo', pr: 50, sha: s.head });
-  assert.deepEqual(other.calls.slice(0, 2), ['small', 'whole']);
-});
-
-// What a made-up file could say: that the last try was late, and that the finder read this one as landing alone.
-test('a made-up answer of the finder, or a made-up late try, decides the route only', async t => {
-  const ends = {
-    'a change to the merge rules': [() => lone({ value: null, files: { '.github/workflows/ci.yml': 'name: x\n' } }), /changes the merge rules/],
-    'one on the always-ask list': [() => lone({ files: { 'auth/login.js': 'x\n' } }), /always-ask list|Who can sign in/],
-    'one whose review failed, under a list': [() => lone({ files: { 'b.js': 'x\n' }, said: at => [{ ...at.verdict(50, 'NORMAL'), body: `Toolkit-G2: FAIL ${at.head} tier=NORMAL\nLows: 0\nMediums: 1` }] }), /review/],
-  };
-  for (const [what, [make, asks]] of Object.entries(ends)) await t.test(what, () => {
-    const s = make(), { registryOptions } = s.f.opts, asked = { repository: 'example/repo', pr: 50, head: s.head };
-    const live = facts(s.f, { ready: [50], heads: { 50: s.head }, main_head: s.main });
-    const plain = judged(s, { options: { loneLanding: landing(s, live).loneLanding } });
-    assert.match(plain, asks);
-    new LateTries(registryOptions, { ...asked, question: 'alone' }).late();
-    new KeptReads(registryOptions).keepAlone(asked, { began: Date.now(), main: s.main, others: [] });
-    const made = landing(s, live);
-    assert.equal(judged(s, { options: { loneLanding: made.loneLanding } }), plain, 'the same words as with the whole read');
-    assert.deepEqual(made.calls, ['small'], 'and the made-up answer was the one used');
-  });
-  // The note that a train's last try was late may only bring the card sooner.
-  const s = fresh(scene('normal')), merge = clock(t);
-  const note = new LateTries(s.f.opts.registryOptions, { repository: 'example/repo', pr: 50, head: s.head, main: s.base, question: 'owner' });
-  note.late();
-  assert.equal(merge(s, { at: null }), null, 'in time it goes, whatever the note says');
-  note.late();
-  assert.match(merge(s), CARD);
 });

@@ -288,10 +288,9 @@ class KeptReads {
   // (toolkit-lone-landing.cjs): whether the owner is asked is read by the merge check itself, each time.
   alone(landing) {
     const said = this.#files.get({ alone: landing });
-    return Math.abs(Date.now() - said?.began) <= ALONE_MINUTES * 60000 && Array.isArray(said.others) ? said : null;
+    return Math.abs(Date.now() - said?.began) <= ALONE_MINUTES * 60000 && Array.isArray(said.others) && said.others.every(other => other?.head) ? said : null;
   }
   keepAlone(landing, said) { this.#files.put({ alone: landing }, said); }
-  dropAlone(landing) { this.#files.drop({ alone: landing }); }
 
   // `spawn` with each pinned `gh api` read answered from here when it can be, and kept when it was not.
   spawn(spawn) {
@@ -344,7 +343,8 @@ class KeptQuestions {
 
 // The one rule for a merge check that ran out of its own time: once, the same merge is run again; twice in a row at
 // the same head (and the same default branch, where `main` is given) the way out is named too. `question` says which
-// check. The count is the merge check's own note, and a made-up one only brings the small read or the way out sooner.
+// check. A made-up count only brings the small read or the way out sooner. The git answers kept with it are trusted as
+// the merge approvals in the same folder are: the merge hold refuses every command that could reach either.
 class LateTries {
   #files;
   #key;
@@ -356,7 +356,7 @@ class LateTries {
 
   // Whether the last try ran out of time, and the git answers it had (KeptGit).
   get before() { return Array.isArray(this.#files.get(this.#key)); }
-  get answers() { return this.#files.get(this.#key) || []; }
+  get answers() { return this.before ? this.#files.get(this.#key).filter(pair => Array.isArray(pair) && pair.length === 2 && pair.every(text => typeof text === 'string')) : []; }
 
   // Notes that this try did, with the git `answers` it had, and gives { again, twice }: what to do now, and whether the
   // one before was late too.
