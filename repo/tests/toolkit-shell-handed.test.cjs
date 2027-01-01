@@ -247,7 +247,7 @@ for (const [what, part] of Object.entries({
   'values of one name': at => `a='git log ${at}'; `,
 })) test(`break list, a call with many ${what}: twice as many take about twice as long`, t => {
   const text = count => `cat f | bash\n${Array.from({ length: count }, (_, at) => part(at)).join('')}\ntool "$a x"; tool '${CLOSE}'\n`;
-  const spent = count => { const command = text(count); const from = process.cpuUsage(); closure.issueClosureDecision({ tool_name: 'Bash', tool_input: { command } }, { guard: GUARDS[0], bashMayBePowershell: true }); const { user, system } = process.cpuUsage(from); return user + system; };
-  spent(1000); let [half, whole] = [Infinity, Infinity]; for (let round = 0; round < 6 && !(whole / half <= 2.5); round += 1) { half = Math.min(half, spent(3000)); whole = Math.min(whole, spent(6000)); }
+  const spent = count => { const command = text(count); const from = process.cpuUsage(); const answer = closure.issueClosureDecision({ tool_name: 'Bash', tool_input: { command } }, { guard: GUARDS[0], bashMayBePowershell: true }); const { user, system } = process.cpuUsage(from); assert.match(answer?.deny || 'passed', /^Toolkit: open native descendants/, 'read to its end'); return user + system; };
+  spent(1000); let [half, whole] = [Infinity, Infinity]; for (let round = 0; round < 6 && !(whole / half <= 2.5); round += 1) { half = Math.min(half, spent(6000)); whole = Math.min(whole, spent(12000)); }
   assert.ok(whole / half <= 2.5, `twice the text took ${(whole / half).toFixed(1)} times as long`);
 });
