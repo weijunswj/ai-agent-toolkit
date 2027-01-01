@@ -17,6 +17,7 @@
 // nothing. Never two writers: orders run only inside the cloud pass's lease. An order whose run met a
 // passing GitHub failure stays pending for the next run, until its own expiry refuses it.
 const state = require('./programme-state.cjs');
+const { storedFile } = require('./programme-reads.cjs');
 
 const secretShaped = text => state.SECRET_SHAPES.some(([, pattern]) => pattern.test(String(text || '')));
 const RESULT_SCHEMA = 'toolkit.programme-order-result.v1';
@@ -75,7 +76,7 @@ class OrderQueue {
   // The pending file as listed, read at the commit that queued it. A file changed since it was listed
   // waits for the next listing, so the order that runs is always the one its result names.
   readText(entry) {
-    const { status, sha, text } = state.storedFile(() => this.transport.request('GET', `${this.contents(entry.path)}?ref=${encodeURIComponent(entry.commit)}`), entry.path);
+    const { status, sha, text } = storedFile(() => this.transport.request('GET', `${this.contents(entry.path)}?ref=${encodeURIComponent(entry.commit)}`), entry.path);
     if (status !== 200) throw new state.ProgrammeError('GH_FAILED', `Reading ${entry.path} failed (${status}).`);
     if (sha !== entry.sha) throw new state.ProgrammeError('STATE_CONFLICT', `${entry.path} changed after it was listed; the next run reads it again.`);
     return text === null || Buffer.byteLength(text) > MAX_ORDER_BYTES ? null : text.replace(/^﻿/, '');
@@ -112,7 +113,7 @@ class OrderQueue {
     for (const folder of ['done', 'refused']) {
       const file = `${this.dir}${folder}/${entry.name}`;
       // One that did not come back whole is no missing result: the order would run again.
-      const { text } = state.storedFile(() => this.transport.request('GET', `${this.contents(file)}?ref=${encodeURIComponent(this.store.store.branch)}`), file);
+      const { text } = storedFile(() => this.transport.request('GET', `${this.contents(file)}?ref=${encodeURIComponent(this.store.store.branch)}`), file);
       let doc;
       try { doc = JSON.parse(text); } catch { continue; }
       if (doc?.schema !== RESULT_SCHEMA) continue;

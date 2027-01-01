@@ -35,6 +35,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const state = require('./programme-state.cjs');
+const { storedFile } = require('./programme-reads.cjs');
 const { isArchiveComment } = require('./decision-tags.cjs');
 const { INDEX_COMMENT_MARKER } = require('./decision-trace-audit.cjs');
 const { FACTS } = require('./closing-comments.cjs');
@@ -374,7 +375,7 @@ function settingsOf(get, binding, local) {
   if (store.kind === 'github' && store.repository) {
     let stored;
     // A read that failed says nothing of a copy: a file made from the default now would be kept from then on (#2366 row 152).
-    try { stored = state.storedFile(() => get(`repos/${store.repository}/contents/${settings.storePath(binding.repository)}?ref=${encodeURIComponent(store.branch || 'main')}`), 'the controller settings in the evidence store'); } catch (error) {
+    try { stored = storedFile(() => get(`repos/${store.repository}/contents/${settings.storePath(binding.repository)}?ref=${encodeURIComponent(store.branch || 'main')}`), 'the controller settings in the evidence store'); } catch (error) {
       if (!error.code) throw error;
       const why = error.message.replace(/\.$/, '');
       return { state: 'copy-unread', text: `there are none on this computer yet, and whether the evidence store holds the owner's own could not be read, so none are made here. ${why}${why.endsWith(' again') ? '' : '; run the same command again'}`, store: null };

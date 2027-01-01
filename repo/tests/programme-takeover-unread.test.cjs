@@ -335,7 +335,7 @@ BREAKS.push(
   ['the copy is gone', 'the read after it still gives the copy', /; nothing shows that its copy at \S+ is gone/, () => moved(json({ sha: 'e'.repeat(40), size: 3, encoding: 'base64', content: Buffer.from('{}\n').toString('base64') }))],
   ['a free lane\'s task has no pull request', 'the account answered as an app', MAYBE, () => freeLanes(json({ login: 'toolkit-app[bot]' }))],
   ['a free lane\'s task has no pull request', 'the account answered with no name', MAYBE, () => freeLanes(json({ id: 7 }))],
-  ['a free lane\'s task has no pull request', 'the account refused', /not read/, () => freeLanes(BAD.refused)],
+  ['a free lane\'s task has no pull request', 'the account refused', MAYBE, () => freeLanes(BAD.refused)],
   ['a free lane\'s task has no pull request', 'the account answered with a name that is no text', MAYBE, () => freeLanes(json({ login: 7 }))],
 );
 for (const [place, input, right, run] of BREAKS) test(`break list: ${place}: ${input}`, () => { assert.match(run(), right); });

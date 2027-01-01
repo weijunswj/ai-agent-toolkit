@@ -26,7 +26,7 @@ const { DEFAULT_THRESHOLD, INDEX_COMMENT_MARKER, DIRECTORY_COMMENT_MARKER, MAX_I
 const { OTHER_COMMENTS } = require('./decision-tags.cjs');
 const { ProgrammeError, resolveExecutable } = require('./resolve-executable.cjs');
 const queueNumbers = require('./programme-queue-numbers.cjs');
-const { githubReads, StoreReads, PrivateReads } = require('./programme-reads.cjs');
+const { githubReads, StoreReads, PrivateReads, ghFailure, notWhole, storedFile } = require('./programme-reads.cjs');
 const { AGENT_UAT_HANDED, MAIN, OWED_UAT_STATES, TaskJobs, agentUatAt, builtByOthers, isSha, jobsProblems, owedUat, sliceText, taskPrHeads, uatOwer, uatPr, withHeads } = require('./programme-jobs.cjs');
 const quietRule = require('./programme-quiet.cjs');
 const { IdleStatus } = require('./programme-idle-status.cjs');
@@ -5219,31 +5219,6 @@ class GitHubTransport {
 }
 
 function okStatus(status) { return status >= 200 && status < 300; }
-
-function ghFailure(response, what) {
-  return new ProgrammeError('GH_FAILED', `${what} failed (${response.status}): ${response.json?.message || 'no message'}`, { status: response.status });
-}
-
-// An answer with status 200 that does not hold what GitHub always gives there, as when it was cut off on its way: a failed read.
-const notWhole = (what, thing, times = '') => new ProgrammeError('GH_FAILED', `Reading ${what} failed: GitHub's answer came back incomplete${times}. That says nothing of ${thing} itself: run the same command again.`);
-
-// The Contents API gives no text for a file over this many bytes, but its blob id.
-const CONTENTS_TEXT_LIMIT = 1024 * 1024;
-
-// One stored file as GitHub answers it (`ask` sends the read): { status, sha, text }, all but `status` null when there is none, and
-// `text` null where GitHub leaves it out for the file's size. An answer that is not whole, as when it was cut off on its way (it is then
-// no JSON), tells nothing of the file: it is asked for once more, and then the read failed (#2366 row 150).
-function storedFile(ask, what) {
-  for (let again = false; ; again = true) {
-    const response = ask(), { status, json } = response;
-    if (status === 404) return { status, sha: null, text: null };
-    if (status !== 200) throw ghFailure(response, `Reading ${what}`);
-    const bytes = json?.encoding === 'base64' && typeof json.content === 'string' ? Buffer.from(json.content, 'base64') : null;
-    const whole = bytes ? bytes.length === json.size : json?.size > CONTENTS_TEXT_LIMIT;
-    if (whole) return { status, sha: json.sha ?? null, text: bytes && bytes.toString('utf8') };
-    if (again) throw notWhole(what, 'the file', ' twice');
-  }
-}
 
 // A write the store refuses for good, which no retry clears, by GitHub's status and words: an archived store
 // (403), a store or branch that is gone or hidden from this account (404), a branch rule that takes changes
@@ -12775,7 +12750,7 @@ module.exports = Object.freeze({
   SCHEMA, ASSIGNMENT_ID, BINDING_FILE, HELD_PACKAGE, RETIRED_BINDING_KEYS, withoutRetiredKeys, withoutRetiredKeysText, CLASSES, LIFECYCLES, PATCHABLE_CHILD_FIELDS, PATCHABLE_PARENT_FIELDS, BLOCK_SOURCE, BLOCK_NAME, TRACE_BLOCK_NAME,
   ProgrammeError, stopIfRunsRefused, graphqlData, GitHubTransport, StateStore, STORE_BACKENDS, ProgrammeGraphReader, GitHubMutator, Reconciler,
   canonical, canonicalText, contentDigest, sameState, validateParent, validateChild, validateBinding, bindingEnabled, assertValid, loadBinding,
-  REFRESH_MARK, workingChats, ghFailure, storedFile, graphPr, claimsIssue, claimsFor,
+  REFRESH_MARK, workingChats, graphPr, claimsIssue, claimsFor,
   SETUP_HOLDER, isSetupSession, newParent, newOutcome, newChild, isHolder, isLaneHolder, parentRefusal, authoriseWrite, claimDocument, claimLane, assignGate, assignedJob, reopenGate, reopenedJob, interruptGate,
   quietGate,
   recordReturn, consumeReturn, readyTasks, blockedTask, blockedTasks, foldJournals, validateJournal, currentGateAccepted, completionAccepted, applyPatch, noteOpenRows, refuseNewLegacy, legacyMigrationPatch, pickOrder, liveCycles, waitingCycles, landing, lanesInUse, freeLanePick, lanePickRow, laneClaims, landingHolds, openPrReads, boardVerdictsOf, tasksAhead, heldTasks, laneHeld, rowVariants, laneChores, controllerChore, CONTROLLER_CHORES, prerequisiteWaits, explainQueue, queueDueText, dependencyCycles, NOW_IN_PROGRESS, NOW_NEXT_UP, NOW_ON_HOLD, NOW_BLOCKED, QUIET_HOURS, AGENT_UAT_HOURS, boardFacts, BoardFactsReader, journalsNeeded, jobsOf, taskBand, liveWork, workLive, blockerRecheckDue, waitFindingOpen, WAIT_FINDING_CODES, statusCell, waitingCell, taskStarted, gateSessionLive, gateSessionRecorded, graphOrder, isFinished, findingCodeProblems, RETIRED_FINDING_CODES,

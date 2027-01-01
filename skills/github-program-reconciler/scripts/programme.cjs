@@ -114,6 +114,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const { spawnSync } = require('node:child_process');
 const state = require('./programme-state.cjs');
+const { ghFailure } = require('./programme-reads.cjs');
 const rowWrite = require('./programme-row-write.cjs'), rowChecks = require('./programme-row-checks.cjs');
 const gateStart = require('./programme-gate-start.cjs');
 const queueAnswers = require('./programme-queue-answers.cjs');
@@ -1242,7 +1243,7 @@ function jobHeads(context) {
   const { JobHeads, PullReads } = require('./programme-job-heads.cjs');
   const { repository } = context;
   const reader = new state.ProgrammeGraphReader({ transport: context.transport, repository, login: context.login || null, cloudOwner: context.cloudOwner ?? null });
-  return new JobHeads({ reader, pullReads: new PullReads({ transport: context.transport, repository, failure: state.ghFailure }), jobsOf: state.jobsOf, trainCarried: require('./issue-closure.cjs').trainCarried, facts: raw => state.graphPr(raw, repository),
+  return new JobHeads({ reader, pullReads: new PullReads({ transport: context.transport, repository, failure: ghFailure }), jobsOf: state.jobsOf, trainCarried: require('./issue-closure.cjs').trainCarried, facts: raw => state.graphPr(raw, repository),
     claims: (pr, issue) => state.claimsIssue(pr.body, issue, pr.number, repository) && state.claimsFor(reader.ownAccount(), pr) });
 }
 const forPrHeads = (heads, doc, { slice, forPr }) => (forPr !== null && (state.jobsOf(doc).named || ![null, MAIN].includes(slice)) ? heads.seen(doc) : []);

@@ -4,6 +4,8 @@
 // ahead (programme-joined-reads.cjs) that is not letter for letter the one its reader asks for would answer nobody, so a
 // reader and whoever starts its read early take the request from here.
 
+const { ProgrammeError } = require('./resolve-executable.cjs');
+
 // A task's comments, in the form ProgrammeGraphReader.taskFacts reads.
 const TASK_COMMENTS = 'pageInfo { hasPreviousPage startCursor } nodes { fullDatabaseId author { login __typename } authorAssociation body createdAt updatedAt }';
 const TASK_FACTS = 'number fullDatabaseId state stateReason title body createdAt updatedAt closedAt parent { number repository { nameWithOwner } } issueDependenciesSummary { totalBlockedBy } subIssuesSummary { total completed }';
@@ -79,4 +81,31 @@ class PrivateReads extends StoreReads {
   toSnapshot() { return []; }
 }
 
-module.exports = Object.freeze({ githubReads, StoreReads, PrivateReads });
+// ---- what an answer says when it is no whole one ----
+
+function ghFailure(response, what) {
+  return new ProgrammeError('GH_FAILED', `${what} failed (${response.status}): ${response.json?.message || 'no message'}`, { status: response.status });
+}
+
+// An answer with status 200 that does not hold what GitHub always gives there, as when it was cut off on its way: a failed read.
+const notWhole = (what, thing, times = '') => new ProgrammeError('GH_FAILED', `Reading ${what} failed: GitHub's answer came back incomplete${times}. That says nothing of ${thing} itself: run the same command again.`);
+
+// The Contents API gives no text for a file over this many bytes, but its blob id.
+const CONTENTS_TEXT_LIMIT = 1024 * 1024;
+
+// One stored file as GitHub answers it (`ask` sends the read): { status, sha, text }, all but `status` null when there is none, and
+// `text` null where GitHub leaves it out for the file's size. An answer that is not whole, as when it was cut off on its way (it is then
+// no JSON), tells nothing of the file: it is asked for once more, and then the read failed (#2366 row 150).
+function storedFile(ask, what) {
+  for (let again = false; ; again = true) {
+    const response = ask(), { status, json } = response;
+    if (status === 404) return { status, sha: null, text: null };
+    if (status !== 200) throw ghFailure(response, `Reading ${what}`);
+    const bytes = json?.encoding === 'base64' && typeof json.content === 'string' ? Buffer.from(json.content, 'base64') : null;
+    const whole = bytes ? bytes.length === json.size : json?.size > CONTENTS_TEXT_LIMIT;
+    if (whole) return { status, sha: json.sha ?? null, text: bytes && bytes.toString('utf8') };
+    if (again) throw notWhole(what, 'the file', ' twice');
+  }
+}
+
+module.exports = Object.freeze({ githubReads, StoreReads, PrivateReads, ghFailure, notWhole, storedFile });
