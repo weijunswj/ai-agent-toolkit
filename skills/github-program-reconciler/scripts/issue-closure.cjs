@@ -153,11 +153,8 @@ function trainCarried(train, member, head) {
   }
   return train.state === 'OPEN' && member.state === 'OPEN' && typeof member.head === 'string' && member.head.toLowerCase() === head;
 }
-// The members a train's own OWNER_TEST_NEEDED line names as owing the owner's test.
-function trainOwing(body) {
-  const line = /^UAT: OWNER_TEST_NEEDED \(([^\r\n]*)\)[ \t]*$/m.exec(String(body || ''));
-  return new Set(line ? [...line[1].matchAll(/#([1-9][0-9]*)/g)].map(match => Number(match[1])) : []);
-}
+// The members the reason of a train's own OWNER_TEST_NEEDED line names as owing the owner's test.
+const trainOwing = reason => new Set([...reason.matchAll(/#([1-9][0-9]*)/g)].map(match => Number(match[1])));
 
 // The owner's test result for a merged pull request, recorded on the task that PR holds: a comment
 // whose first line is exactly `OWNER-UAT-RESULT: PR #<n> PASSED` (or FAILED; OWNER-UAT-RERUN is the
@@ -287,8 +284,8 @@ function undoneBy(changed, undo) {
 }
 
 class IssueClosureGuard {
-  // `uatState`, when given, reads a PR body's UAT verdict (NOT_REQUIRED, OWNER_TEST_NEEDED, PASSED or
-  // invalid); with it, closing words are also refused for a task that a merged PR still waiting on
+  // `uat`, when given, is the merge check's reader of a PR body's UAT line (toolkit-auto-merge-eligible.cjs uatVerdict:
+  // `state`, NOT_REQUIRED, OWNER_TEST_NEEDED, PASSED or invalid, and `detail`, its reason); with it, closing words are also refused for a task that a merged PR still waiting on
   // the owner's test references, until the task records that test's pass (ownerTestPrs). Without it
   // that check is skipped (a copy of the skill alone).
   // `trainBump`, when given, reads the files of a merge train's bump commit (GitHub's commit `files`)
@@ -299,9 +296,9 @@ class IssueClosureGuard {
   // repository names are case-insensitive, so the lower-cased name reads the same repository.
   // `onTargets`, when given, is told every issue the texts close before the first is read, so a transport can
   // read them together.
-  constructor({ transport, repository, maxRequests = 500, maxPages = 50, deadlineMs = 30000, deadline, now = () => performance.now(), uatState = null, trainBump = null, readFloorMs = 0, rows = null, onTargets = null, claims = null, stateBlock = () => null }) {
+  constructor({ transport, repository, maxRequests = 500, maxPages = 50, deadlineMs = 30000, deadline, now = () => performance.now(), uat = null, trainBump = null, readFloorMs = 0, rows = null, onTargets = null, claims = null, stateBlock = () => null }) {
     if (!REPOSITORY.test(repository)) throw new Error('Invalid repository.');
-    Object.assign(this, { transport, repository: repository.toLowerCase(), maxRequests, maxPages, deadlineMs, deadline, now, uatState, trainBump, readFloorMs, rows, onTargets, claims, stateBlock });
+    Object.assign(this, { transport, repository: repository.toLowerCase(), maxRequests, maxPages, deadlineMs, deadline, now, uat, trainBump, readFloorMs, rows, onTargets, claims, stateBlock });
   }
 
   // Merged PRs in the same repository that reference the task and still say UAT: OWNER_TEST_NEEDED.
@@ -314,7 +311,7 @@ class IssueClosureGuard {
   // count, and one GitHub's timeline does not name (linked by hand) is read by its number.
   ownerTestPrs(repository, issue, budget, own = null) {
     const number = issue.number;
-    if (typeof this.uatState !== 'function' || isParentPage(issue.body)) return [];
+    if (typeof this.uat !== 'function' || isParentPage(issue.body)) return [];
     const { merged, named } = this.linkedPrs(repository, number, budget);
     for (const pr of own || []) {
       const page = named.has(pr) ? null : this.get(`repos/${repository}/pulls/${pr}`, budget, { missing: true });
@@ -324,7 +321,8 @@ class IssueClosureGuard {
     const counts = (pr, body) => !own || own.has(pr) || !this.claims || this.claims(body, number, pr, repository);
     const asMerged = entry => entry && { state: 'MERGED', merged_at: entry.merged_at };
     for (const [pr, { body, merged_at }] of merged) {
-      if (this.uatState(body) !== 'OWNER_TEST_NEEDED' || !counts(pr, body)) continue;
+      const said = this.uat(body);
+      if (said.state !== 'OWNER_TEST_NEEDED' || !counts(pr, body)) continue;
       // A merge train's UAT line is its strictest member's. It releases this task only when every
       // member it references here was carried by the train, owes nothing by its own strict UAT line
       // (NOT_REQUIRED or PASSED) and is not named by the train's line as owing the owner's test.
@@ -333,11 +331,11 @@ class IssueClosureGuard {
       // (programme-state.cjs withoutCarriers): the member answers for itself.
       if (own && rows?.some(row => row.pr !== pr && merged.has(row.pr) && counts(row.pr, merged.get(row.pr).body) && trainCarried({ state: 'MERGED', merged_at }, asMerged(merged.get(row.pr)), row.head))) continue;
       if (rows) {
-        const owing = trainOwing(body);
+        const owing = trainOwing(said.detail);
         const train = { state: 'MERGED', merged_at };
         const backing = rows.filter(row => row.pr !== pr && merged.has(row.pr) && counts(row.pr, merged.get(row.pr).body));
         if (backing.length && backing.every(row => trainCarried(train, asMerged(merged.get(row.pr)), row.head) && !owing.has(row.pr)
-          && ['NOT_REQUIRED', 'PASSED'].includes(this.uatState(merged.get(row.pr).body)))
+          && ['NOT_REQUIRED', 'PASSED'].includes(this.uat(merged.get(row.pr).body).state))
           && this.carriedHeads(repository, pr, rows, backing, budget)) continue;
       }
       found.add(pr);

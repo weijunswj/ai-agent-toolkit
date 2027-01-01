@@ -50,7 +50,7 @@ const READERS = {
   'owner-steps': { loads: ['node:path', 'node:util', ...['numbered-files', 'needs-you-list', 'needs-you-merge', 'own-words', 'owner-format', 'owner-held-steps', 'owner-questions', 'printed-path'].map(sibling)] },
   'transcript-tail': { loads: ['node:fs', sibling('transcript-head')], reads: ['closeSync', 'fstatSync', 'openSync', 'readSync', 'statSync'] },
   'transcript-head': { loads: ['node:fs'], reads: ['closeSync', 'openSync', 'readSync', 'statSync'] },
-  'message-sender': { loads: ['node:crypto', 'node:fs', sibling('transcript-head'), sibling('transcript-tail')], reads: ['statSync'] },
+  'message-sender': { loads: ['node:crypto', 'node:fs', sibling('transcript-head'), sibling('transcript-tail')], reads: ['lstatSync', 'statSync'] },
   'projects-cloud': { loads: [sibling('transcript-head')] },
 };
 const readerSource = name => readFileSync(join(__dirname, '..', 'scripts', `toolkit-${name}.cjs`), 'utf8');
@@ -127,7 +127,7 @@ test('no script, skill or plugin hook runs a pull request merge', () => {
         const source = fs.readFileSync(full, 'utf8');
         const loads = [...source.matchAll(/\brequire\s*\(([^)]*)\)/g)].map((match) => match[1].trim());
         // Repository identity already loads through governance state; its direct import normalises the target identity.
-        assert.deepEqual(loads.sort(), ["'../../skills/github-program-reconciler/scripts/own-account.cjs'", "'../../skills/github-program-reconciler/scripts/programme-state.cjs'", "'../../skills/github-program-reconciler/scripts/resolve-executable.cjs'", "'./toolkit-auto-merge-eligible.cjs'", "'./toolkit-checkout-exit.cjs'", "'./toolkit-copies-proof.cjs'", "'./toolkit-folder-screen.cjs'", "'./toolkit-governance-binding.cjs'", "'./toolkit-governance-gate.cjs'", "'./toolkit-governance-ready.cjs'", "'./toolkit-governance-state.cjs'", "'./toolkit-host-launch.cjs'", "'./toolkit-landing-reader.cjs'", "'./toolkit-message-sender.cjs'", "'./toolkit-needs-you-merge.cjs'", "'./toolkit-numbered-approval.cjs'", "'./toolkit-plain-reads.cjs'", "'./toolkit-projects-cloud.cjs'", "'./toolkit-projects-delivery.cjs'", "'./toolkit-push-destinations.cjs'", "'./toolkit-push-reader.cjs'", "'./toolkit-repository-identity.cjs'", "'./toolkit-shell-call.cjs'", "'./toolkit-spelled-moves.cjs'", "'./toolkit-standing-merge.cjs'", "'./toolkit-typed-approval.cjs'", "'./toolkit-unknown-places.cjs'", "'./toolkit-user-state.cjs'", "'node:crypto'", "'node:fs'", "'node:path'"]);
+        assert.deepEqual(loads.sort(), ["'../../skills/github-program-reconciler/scripts/own-account.cjs'", "'../../skills/github-program-reconciler/scripts/programme-state.cjs'", "'../../skills/github-program-reconciler/scripts/resolve-executable.cjs'", "'./toolkit-auto-merge-eligible.cjs'", "'./toolkit-copies-proof.cjs'", "'./toolkit-folder-screen.cjs'", "'./toolkit-governance-binding.cjs'", "'./toolkit-governance-gate.cjs'", "'./toolkit-governance-ready.cjs'", "'./toolkit-governance-state.cjs'", "'./toolkit-host-launch.cjs'", "'./toolkit-landing-reader.cjs'", "'./toolkit-message-sender.cjs'", "'./toolkit-needs-you-merge.cjs'", "'./toolkit-numbered-approval.cjs'", "'./toolkit-plain-reads.cjs'", "'./toolkit-projects-cloud.cjs'", "'./toolkit-projects-delivery.cjs'", "'./toolkit-push-destinations.cjs'", "'./toolkit-push-reader.cjs'", "'./toolkit-repository-identity.cjs'", "'./toolkit-shell-call.cjs'", "'./toolkit-standing-merge.cjs'", "'./toolkit-typed-approval.cjs'", "'./toolkit-user-state.cjs'", "'node:crypto'", "'node:fs'", "'node:path'"]);
         // The user-state module (read only, proved with the governance scope above) gives it only the refused-merge step's text.
         assert.deepEqual([...source.matchAll(/require\('\.\/toolkit-user-state\.cjs'\)\.(\w+)/g)].map((match) => match[1]), ['refusedMergeStep']);
         // What it reads a typed approval, the chat's own log and a message's sender with is held to that by READERS below.
@@ -141,23 +141,12 @@ test('no script, skill or plugin hook runs a pull request merge', () => {
         assert.doesNotMatch(destinations, /\bimport\s*\(|child_process|(?<![.\w])(?:spawn|exec|execFile|fork)(?:Sync)?\s*\(|\bfetch\s*\(|node:https?\b|node:net\b|\.request\(/);
         assert.deepEqual([...destinations.matchAll(/this\.#git\(dirs, \[([^\]]*)\]/g)].map(match => match[1]), ["'config', '--list', '-z'", "'remote', 'get-url', '--push', '--all', remote"]);
         assert.equal(destinations.split('defaultRunGit(').length, 2);
-        // The checkout exit it loads only looks folders up: it starts, asks for and writes nothing.
-        const exit = fs.readFileSync(path.join(root, 'repo', 'scripts', 'toolkit-checkout-exit.cjs'), 'utf8');
-        assert.deepEqual([...exit.matchAll(/\brequire\s*\(([^)]*)\)/g)].map((match) => match[1].trim()), ["'node:fs'", "'node:path'", "'./toolkit-shell-call.cjs'"]);
-        assert.deepEqual([...new Set([...exit.matchAll(/\bfs\.(\w+)/g)].map((match) => match[1]))].sort(), ['accessSync', 'constants', 'realpathSync', 'statSync']);
-        assert.doesNotMatch(exit, /\bimport\s*\(|child_process|\bfetch\s*\(|node:https?\b|node:net\b|\.request\(/);
-        // So does the screen for the time when the folder check breaks off, and it loads no file of Toolkit's.
+        // The rule on Toolkit's own folder only looks folders up, and loads no file of Toolkit's.
         const screen = fs.readFileSync(path.join(root, 'repo', 'scripts', 'toolkit-folder-screen.cjs'), 'utf8');
         assert.deepEqual([...screen.matchAll(/\brequire\s*\(([^)]*)\)/g)].map((match) => match[1].trim()), ["'node:fs'", "'node:os'", "'node:path'"]);
         assert.deepEqual([...new Set([...screen.matchAll(/\bfs\.(\w+)/g)].map((match) => match[1]))], ['realpathSync']);
         assert.doesNotMatch(screen, /\bimport\s*\(|child_process|\bfetch\s*\(|node:https?\b|node:net\b|\.request\(/);
-        // The plain-reads list and the reader of moves that nobody can place only look folders and links up;
-        // toolkit-plain-reads.test.cjs and toolkit-unknown-places.test.cjs hold them to that.
-        // The reader of a line with a loop or a here-document reads only its text and two of git's settings: it opens no file.
-        const spelled = fs.readFileSync(path.join(root, 'repo', 'scripts', 'toolkit-spelled-moves.cjs'), 'utf8');
-        assert.deepEqual([...spelled.matchAll(/\brequire\s*\(([^)]*)\)/g)].map((match) => match[1].trim()), ["'./toolkit-shell-layout.cjs'", "'./toolkit-plain-reads.cjs'", "'./toolkit-push-reader.cjs'"]);
-        assert.deepEqual([...new Set([...spelled.matchAll(/\bprocess\b(?:\.\w+)*/g)].map((match) => match[0]))].sort(), ['process.env.GIT_DIR', 'process.env.GIT_WORK_TREE']);
-        assert.doesNotMatch(spelled, /\bimport\s*\(|child_process|\bfetch\s*\(|\bnode:|\bfs\b|\.request\(/);
+        // The plain-reads list reads only the text; toolkit-plain-reads.test.cjs holds it to that.
         // The readiness hold it reads for standing task auto-merge only reads local files: it runs no
         // process and no GitHub request of its own.
         const ready = fs.readFileSync(path.join(root, 'repo', 'scripts', 'toolkit-governance-ready.cjs'), 'utf8');

@@ -42,7 +42,7 @@ module.exports = {
   cases: { 'repo/tests/toolkit-shell-spellings.test.cjs': ['PLACES'], 'repo/tests/toolkit-shell-oddtext.test.cjs': ['PLACES', 'IN_BRACES', 'EVERYDAY'] },
   // What asks the checks, put beside main's scripts so that main is asked the same questions. A change of one of these files is a
   // changed question, so only what is needed stands here.
-  asks: ['repo/tests/toolkit-shell-checks-support.cjs', 'repo/tests/toolkit-governed-fixture-support.cjs', 'repo/tests/support/retired-instruction-copies.cjs', 'repo/tests/support/quiet-git.cjs'],
+  asks: [], // what this table loads is found by itself: name only what its text does not show, such as a data file that is read
   // The files that read how a command is spelled. A change of one owes a new case in the lists above, or in the pull request's
   // description the reason why none is needed. `beside`: what else they load, and why it is not one of them. A test holds both.
   spelled: ['shell-call', 'shell-layout', 'shell-wrappers', 'shell-piped', 'issue-closure'].map(name => `repo/scripts/toolkit-${name}.cjs`),
@@ -67,6 +67,6 @@ module.exports = {
     'a merge, a close or a question that another tool than a shell sends, as this table asks about shell commands',
   ],
   // Lost answers a change means to lose: { texts: [the shortened texts as printed], where: [main's check and the setting as printed, such
-  // as 'merge hold, a push to main: Bash'], why }. Each text must be lost in each place its entry names. Take an entry out once main has the change.
+  // as 'merge hold, a push to main: Bash'], why }. Each text must be lost in each place its entry names. Once main has the entry it is spent: take it out.
   meant: [],
 };

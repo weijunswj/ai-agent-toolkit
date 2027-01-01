@@ -93,9 +93,10 @@ function blockAfter(block, { raw, whole }) {
 // it ends, is not read: a message that holds the start of one approves nothing, and nor does a merge line set in as code is.
 const COMMENT_START = /<(?:!--|\?|![A-Z]|!\[CDATA\[)/i;
 const FOOTNOTE_LABEL = /\[\^[^\] \t\r\n]+(\]:)?/g;
-// The line the app itself puts above each quote of a message the owner replies to. It ends where it starts, so it hides nothing.
-const REPLY_MARK = /(?<![^\n])<!-- reply(?: \d{1,6})? -->(?=\r?\n>)/g;
-const hasMark = text => COMMENT_START.test(text.replace(REPLY_MARK, '')) || [...text.matchAll(FOOTNOTE_LABEL)].some(([, end]) => end);
+// The line the app itself puts above each quote of a message the owner replies to, behind the paths of the files they
+// attached (`@"C:\x\notes.md" `), which are read on. It ends where it starts, so it hides nothing.
+const REPLY_MARK = /(?<![^\n])((?:@"(?:[A-Za-z]:\\|\\\\|\/)[^"<\r\n]*" )*)<!-- reply(?: \d{1,6})? -->(?=\r?\n>)/g;
+const hasMark = text => COMMENT_START.test(text.replace(REPLY_MARK, '$1')) || [...text.matchAll(FOOTNOTE_LABEL)].some(([, end]) => end);
 // How many columns in Markdown takes a line for code, from where the line or the text behind its list number starts.
 const CODE_COLUMN = 4;
 const SET_IN = /^([ \t]*)(?:(\d+[.)])([ \t]+))?/;
@@ -210,13 +211,6 @@ function readApprovals(prompt) {
 // The approvals in one typed message: [{ repository|null, pr, sha|null }].
 function approvalsIn(prompt) { return readApprovals(prompt).found; }
 
-// Whether a message holds a merge line, with a list number in front of it or without, and what the chat is told where the
-// only ones were left out: { holds, cutNote }.
-function holdsMergeLine(prompt) {
-  const { found, numbered, cutNote } = readApprovals(prompt);
-  return { holds: found.length > 0 || numbered.some(line => line.approval), cutNote };
-}
-
 // The merge lines one prompt can approve with, whichever chat it is in: { message } and what readApprovals gives, with
 // `message` as `gate` (the governance gate module) reads the prompt, and no line where its markup bars it.
 function mergeLines(prompt, gate) {
@@ -230,4 +224,4 @@ function mergeLines(prompt, gate) {
 // becomes the shape, and every line the reader counts starts this way (the brief check, S2).
 function shapeStart(line) { return SHAPE_START.test(line) || NUMBERED_START.test(line); }
 
-module.exports = Object.freeze({ MAX_APPROVAL_LINE, PROMPT_LINES, SHAPE_NOTE, SLUG, approvalsIn, holdsMergeLine, mergeLines, mergesNamed, shapeStart });
+module.exports = Object.freeze({ MAX_APPROVAL_LINE, PROMPT_LINES, SHAPE_NOTE, SLUG, approvalsIn, mergeLines, mergesNamed, shapeStart });

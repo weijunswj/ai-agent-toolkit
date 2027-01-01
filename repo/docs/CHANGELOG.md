@@ -1,5 +1,42 @@
 # Toolkit Changelog
 
+## 3.362.5
+
+### Fixed
+
+- **The comparison with main finds the test files it asks with by itself:** a change to a test helper that the table of questions does not name no longer ends with "cannot find module". The command reads what each table loads, under `repo/tests` only; a script, a skill or a hook is always main's own. Where a load cannot be read from the text, or main's own checks use a changed test file, the message names the file and says what to do.
+- **A command whose tab became a blank is another command to that comparison:** only the length of a gap, outside quotes, is taken as the same. So a case that was lost that way is named.
+- **A computer that updates its own Toolkit no longer fails the test file that runs meanwhile:** the test guard passes over an update report only where the report, this computer's Toolkit folder and that folder's record of moves say the same. A report that a test wrote is red as before, and any other says to run the file again. An update by the same version as the checkout's still asks for another run.
+- **A loss that one pull request meant no longer turns the next ones red:** an entry of that list that main has already is spent. It is held against nobody and settles nothing, so a command that is let through again is named again, with what to do. An entry that settles nothing now names the system that was asked.
+- **A new check that stops none of the commands it is asked about is named when it arrives:** it used to end the comparison of every later pull request.
+- **A chat that can record no merge approval says so at once:** a merge line that was left out there, or words that may have been meant as one, now get the real reason and the ways that work, on Claude Code and on Codex. Before, some of these notes named a way to type it that could not count in that chat.
+- **A reply with a file attached counts:** the app writes the file's path in front of its own reply mark, and Toolkit took the message for one that holds a comment, so a plain `merge 618` in it was left out.
+- **The merge check asks in two more cases:** when it cannot tell for certain who typed a merge line, or whether the line was part of quoted code, the merge card asks. Where the chat's own log cannot be read, the chat is told at once that the line does not count, and no longer that it was recorded.
+- **"Your testing: None." means what the merge check means:** the owner's list and the check that keeps a task open until its test is done now read a pull request's `UAT:` line with the merge check's own reader, so a line in a comment or a block of code no longer counts.
+- **A mistyped id no longer locks a waiting chat:** a parked planning or build chat is tied to a job only once its bind or push took, so the right id or branch still passes after a wrong one. An id that belongs to another gate is refused in plain words, with nothing written.
+- **Quoted text is no order and no hand-over:** an old `Job:` line or `toolkit-return` block quoted in a block of code or a comment is passed over, and so is a return block behind `>`. A `Job:` line behind `>` does not count either, as before; any other one does. Where a brief's first one is passed over, as one behind a code block that is never closed is too, the chat is told with each call that goes through which line it was checked against, or that it was checked against none.
+- **A missing Toolkit file is said:** the look for a lost merge approval says it could not check, and the lane setting reads as unreadable instead of as the default.
+
+## 3.362.4
+
+### Changed
+
+- **The check on Toolkit's own folder is short and plain now.** It asks two things about a command: does it start in `~/.ai-agent-toolkit`, and does it name that folder. Before, it tried to work out where a command would go, and stopped ordinary work whenever it could not.
+  - **Stopped now:** deleting, moving, copying or handing on the folder by its name, also with the name cut off by a wildcard, and steps up (`..`) that lead back to it. Before, only commands that started in the folder or moved to it were stopped.
+  - **Runs now:** loops, values, saved texts and moves to a folder that only the command knows, as long as they do not name the folder; ordinary work in Toolkit's copy of its code; and a plain listing of the folder.
+  - **Still stopped:** any command that names Toolkit's saved files, and nearly everything that starts elsewhere in the folder.
+  - **What was given up:** the check no longer follows a command to where it goes; it reads those two things only. The owner chose this, since following commands stopped far more ordinary work than harm.
+
+### Fixed
+
+- **The same answer when the merge check breaks off:** the hooks then ask the same rule, so a harmless command is no longer stopped only because the check failed.
+- **A merge or a push stays held while the merge check is broken,** also when a part of the command cannot be read. Plain GitHub reads and ordinary work go on.
+- **The merge check stands on its own feet:** it refuses a push after a move to a folder it cannot tell, and a program that may take its script from a place nobody can read. The folder check is not needed for either.
+- **A merge or a closing that names no repository** is refused when a word for a move, such as `cd`, `pushd`, `sl` or `alias`, is anywhere in the command, also in a quoted text, or a `trap` for anything but the shell's own end. The refusal says so, and naming the repository (`--repo owner/name`) ends it. A push after an `alias` that sets a name, or such a trap, is refused, whatever it names. In PowerShell a line that ends in a lone carriage return is read as ended.
+- **Each line that a loop is fed is read for itself** where the checks on merges, closings, pushes and session starts follow the loop.
+- **A command that hands Toolkit a made-up session start** is refused also while the merge check cannot load.
+- **Refusals about Toolkit's folder say which it was,** the folder's name, a step up or the folder the command starts in, and what to write instead.
+
 ## 3.362.3
 
 ### Fixed

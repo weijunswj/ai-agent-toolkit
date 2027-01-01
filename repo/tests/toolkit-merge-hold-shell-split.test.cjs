@@ -11,6 +11,7 @@ const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const test = require('node:test');
 
+require('./support/broken-hold-agrees.cjs');
 const hold = require('../scripts/toolkit-merge-hold.cjs');
 const closure = require('../scripts/toolkit-issue-closure.cjs');
 const { attributionRefusal } = require('../scripts/toolkit-attribution-guard.cjs');

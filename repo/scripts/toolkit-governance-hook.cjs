@@ -287,7 +287,6 @@ function unprovenCommand(sent) {
 // What is said of the merge lines a message held: the ones noted, with who sent them still to be checked behind
 // the app's reminder, or the note the hold gave instead.
 function mergeNote(sent, { count, note, listNote = '' }) {
-  if (sent.author === 'unsure') return require('./toolkit-claude-owner-prompt.cjs').unprovenMerge(sent.words);
   if (!count) return note || listNote;
   return (sent.author === 'claimed' ? `Toolkit noted a merge line in this message (${count}), after the note the app put in front of it. It counts only if the app's record shows the user sent the message, which Toolkit checks when the merge runs.` : `Toolkit recorded ${count} explicit merge approval(s).`) + (listNote && `\n${listNote}`);
 }
@@ -309,7 +308,8 @@ function respondSteady(event, input, options) {
       // The host is this entry point's own (Claude Code), never a payload field.
       const sent = ownerPromptOf(input, cloud, options.now);
       if (sent.author !== 'other') try {
-        approvalNote = mergeNote(sent, (options.mergeHold || mergeHold()).recordPromptNote({ ...input, prompt: sent.prompt }, { environment: options.environment || process.env, registryOptions: options.registryOptions, now: options.now, host: 'claude', continuation: continuationOf(options), sender: sent.sender, shown: require('./toolkit-claude-owner-prompt.cjs').shownIn(input) }));
+        const { shownIn, UNPROVEN_MERGE } = require('./toolkit-claude-owner-prompt.cjs');
+        approvalNote = mergeNote(sent, (options.mergeHold || mergeHold()).recordPromptNote({ ...input, prompt: sent.words ?? sent.prompt }, { unproven: sent.author === 'unsure' || sent.sender?.from === null ? UNPROVEN_MERGE : '', environment: options.environment || process.env, registryOptions: options.registryOptions, now: options.now, host: 'claude', continuation: continuationOf(options), sender: sent.sender, shown: shownIn(input) }));
       } catch { approvalNote = 'Toolkit could not record merge approvals from this message. A later merge still needs an unused recorded approval.'; }
       // Cloud override (Projects base-overrides list): the governance question is not asked in
       // cloud sessions, which cannot keep the owner's answer; nothing is held either way.
@@ -633,10 +633,13 @@ function gateRouteDecision(input, options) {
   }
 }
 
-// An answer already decided, with notes for the agent that made the call (toolkit-claude-hook-route.cjs). A
-// note that cannot be added, its module missing included, leaves the answer as it is.
+// An answer already decided, with notes for the agent that made the call (toolkit-claude-hook-route.cjs). With that module
+// missing the notes are joined here, a refusal as it is, so that a check not made is never passed over in silence.
 function withNotes(event, output, notes) {
-  try { return require('./toolkit-claude-hook-route.cjs').addNotes(event, output, notes); } catch { return output || {}; }
+  try { return require('./toolkit-claude-hook-route.cjs').addNotes(event, output, notes); } catch {
+    const own = output?.hookSpecificOutput;
+    return own?.permissionDecision === 'deny' ? output : { ...output, hookSpecificOutput: { ...own, hookEventName: event, additionalContext: [own?.additionalContext, ...notes.map(({ text, step }) => `${text} ${step}`)].filter(Boolean).join('\n') } };
+  }
 }
 
 const CLOUD_CLOSURE_STEP = 'Required CI must verify closure safety: check yourself that each issue this closes has no open sub-issue and no owed test, and reopen one that does.';
@@ -658,17 +661,17 @@ function mergeDecision(input, options = {}) {
   try { return (options.mergeHold || mergeHold()).decide(input, { registryOptions: options.registryOptions, now: options.now, environment: options.environment || process.env, host: 'claude', continuation: continuationOf(options), startedBySession: startedBySessionOf(options), consume: options.consume !== false, checked: options.checked === true, readEvidenceGitHub: options.readEvidenceGitHub, evidenceResponses: options.evidenceResponses, scopeProofs: options.scopeProofs, closureGuard: options.closureGuard, transport: options.transport, loneLanding: options.loneLanding || ((...args) => require('./toolkit-lone-landing.cjs').hookCheck(...args)), reviews: () => require('./toolkit-merge-train-finder.cjs'), closingReads: (...args) => require('./toolkit-closing-read.cjs').closingRead(...args), deadline: options.deadline }); } catch {
     let mayMerge = true;
     try { mayMerge = (options.mergeHold || mergeHold()).mayMerge(input); } catch { mayMerge = STATE_CHANGING_TOOLS.test(String(input && input.tool_name || '')) && !plainRead(input) && mentionsMergeOrPush(input); }
-    return mayMerge ? { deny: MERGE_CHECK_FAILED } : folderBrokeOff(input);
+    return mayMerge ? { deny: MERGE_CHECK_FAILED } : standIn(input);
   }
 }
-// The merge hold's folder check failed with it, so a shell call that may reach Toolkit's own folder is refused
-// (toolkit-folder-screen.cjs); when that file cannot load either, each shell call but a plain git read is.
-function folderBrokeOff(input) {
-  try { return require('./toolkit-folder-screen.cjs').brokeOff(input, { shellTools: SHELL_TOOL_NAMES }); } catch { return SHELL_TOOL_NAMES.has(input?.tool_name) && !plainRead(input) ? { deny: FOLDER_CHECK_DAMAGED } : null; }
+// The merge hold gave no answer, so its stand-in is asked (toolkit-merge-stand-in.cjs); when that file cannot load or read the
+// call either, each shell call but a plain git read is refused.
+function standIn(input) {
+  try { return require('./toolkit-merge-stand-in.cjs').standIn(input, SHELL_TOOL_NAMES, 'claude'); } catch { return SHELL_TOOL_NAMES.has(input?.tool_name) && !plainRead(input) ? { deny: CHECK_FILES_DAMAGED } : null; }
 }
 // Claude Code's shell tools (SHELL_TOOL_NAMES in toolkit-shell-call.cjs), written out since that file may be what failed.
 const SHELL_TOOL_NAMES = new Set(['Bash', 'PowerShell', 'Monitor', 'mcp__terminal__run_in_terminal']);
-const FOLDER_CHECK_DAMAGED = 'Toolkit: files of the check of which folder a command reaches are missing or damaged, so the command was not run. Nothing is known to be wrong with the command: run it again once. If it is held again, repair Toolkit: update or reinstall its plugin in this app.';
+const CHECK_FILES_DAMAGED = 'Toolkit: files that check for merges, pushes and Toolkit\'s own folder are missing or damaged, so the command was not run. Nothing is known to be wrong with the command: run it again once. If it is held again, repair Toolkit: update or reinstall its plugin in this app.';
 const MERGE_CHECK_FAILED = 'Toolkit: the merge check failed, so this merge or push is refused. Retry it; if this repeats, run `setup toolkit` to repair the Toolkit plugin.';
 // The screen when the merge hold cannot load: the call's text names merge or push, as written or as
 // the shell may spell its words (spellingReadings in toolkit-shell-call.cjs, written out here because
@@ -774,7 +777,6 @@ function mentionsMergeOrPush(input) {
   const paths = readings.flatMap((reading) => [reading, reading.replace(/%([2-7][0-9A-Fa-f])/g, (match, hex) => String.fromCharCode(parseInt(hex, 16)))]);
   return [...new Set(paths)].some((reading) => landsIn(reading.replace(/\/{2,}/g, '/')));
 }
-
 // Claude Code's shape for the host allow (#827, owner option A): the merge hold named one checked
 // merge (its exact command), and the call is that command alone in Claude Code's own shell tool, with
 // no input field but the command, its description and its timeout (so not run in the background or
@@ -900,4 +902,4 @@ function main(argv = process.argv.slice(2), stdin = () => fs.readFileSync(0, 'ut
 
 if (require.main === module) process.exitCode = main(undefined, undefined, { processStart: true });
 
-module.exports = Object.freeze({ CHECK_MS, EVENTS, PRE_TOOL_DEADLINE_MS, OTHER_EVENT_DEADLINE_MS, eventDeadlineMs, ASKING_LINE, CLOUD_LINE, NEVER_OWNER, SHELL_TOOL_NAMES, STATE_CHANGING_TOOLS, TREE_MOVING, exportHostSession, hostAllow, respond, main });
+module.exports = Object.freeze({ CHECK_MS, EVENTS, PRE_TOOL_DEADLINE_MS, OTHER_EVENT_DEADLINE_MS, eventDeadlineMs, ASKING_LINE, CLOUD_LINE, NEVER_OWNER, SHELL_TOOL_NAMES, STATE_CHANGING_TOOLS, TREE_MOVING, exportHostSession, hostAllow, mergeDecision, respond, main });

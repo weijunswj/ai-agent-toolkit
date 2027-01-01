@@ -534,7 +534,7 @@ test('a check that ran out of its own time, or of pages to read, says so and wha
       if (/\/timeline\?/.test(endpoint)) return { status, json: Array.from({ length: 100 }, () => ({ event: 'labeled' })) };
       return /\/pulls\/7$/.test(endpoint) ? { status: 200, json: { number: 7, title: 'Part', body: '', commits: 0, head: { sha: SHA } } } : plain(method, endpoint, body);
     };
-    const guard = new IssueClosureGuard({ repository: repo, transport: github, now: () => time, deadlineMs, maxPages, uatState: () => null });
+    const guard = new IssueClosureGuard({ repository: repo, transport: github, now: () => time, deadlineMs, maxPages, uat: () => ({ state: null }) });
     return adapter.issueClosureDecision(shell(command), { guard });
   };
   const close = `gh issue close 1 -R ${repo}`, word = `gh pr create -R ${repo} --title Part --body 'Closes #1'`, change = `gh pr edit 7 -R ${repo} --body 'Closes #1'`;
@@ -586,8 +586,10 @@ test('read-only API text, literal dash values and document markers keep their co
 test('proven refusals omit unreadable-state recovery and moved body files name the actual recovery',()=>{
   const refused=adapter.issueClosureDecision(shell(`gh issue close 1 -R ${repo}`),{guard:setup().guard});
   assert.match(refused.deny,/open native descendants/);assert.doesNotMatch(refused.deny,/retry when GitHub is readable/);
-  const moved=adapter.issueClosureDecision(shell(`cd sub && gh pr create -R ${repo} --title T --body-file f.md`),{guard:setup().guard});
-  assert.match(moved.deny,/changes folder first.*absolute path/);assert.doesNotMatch(moved.deny,/may be generated/);
+  for(const move of ['cd sub','\\cd sub','"cd" sub']){
+    const moved=adapter.issueClosureDecision(shell(`${move} && gh pr create -R ${repo} --title T --body-file f.md`),{guard:setup().guard});
+    assert.match(moved.deny,/changes folder first.*absolute path/,move);assert.doesNotMatch(moved.deny,/may be generated/,move);
+  }
   const unknown=adapter.issueClosureDecision(shell(`gh issue close 1 -R ${repo}`),{guard:{assertClosable(){return {status:'unknown',reason:'unavailable'};}}});assert.match(unknown.deny,/retry when GitHub is readable/);
 });
 
@@ -748,7 +750,7 @@ function ownerTestSetup(prBody, { merged = true, otherRepo = false } = {}) {
   github.intercept(call => (call.method === 'GET' && /\/issues\/1\/timeline\?/.test(call.path)
     ? { status: 200, json: [{ event: 'cross-referenced', source: { issue: source } }, { event: 'labeled' }] } : undefined));
   const { uatVerdict } = require('../scripts/toolkit-auto-merge-eligible.cjs');
-  return new IssueClosureGuard({ transport: github, repository: repo, uatState: body => uatVerdict(body).state });
+  return new IssueClosureGuard({ transport: github, repository: repo, uat: uatVerdict });
 }
 // INT-TK421-1673: PR 1915 said `Closes #1585`, and GitHub closed #1585 on merge with a DONE WHEN row still
 // unticked. A closing word now waits while the task keeps an unticked row the PR's own Rows line does not
@@ -913,7 +915,7 @@ function timelineGuard(sources, { trainBump = trainBumpFiles } = {}) {
     if (rows) mergedTrain(github, source.number, { chain: source.chain || [...rows.map(row => ['board', row.head]), ['bump']], ...source });
   }
   const { uatVerdict } = require('../scripts/toolkit-auto-merge-eligible.cjs');
-  return Object.assign(new IssueClosureGuard({ transport: github, repository: repo, uatState: body => uatVerdict(body).state, trainBump }), { github });
+  return Object.assign(new IssueClosureGuard({ transport: github, repository: repo, uat: uatVerdict, trainBump }), { github });
 }
 test('a merged train does not hold an issue its merged member answers for with UAT: NOT_REQUIRED', () => {
   const guard = timelineGuard([{ number: 970, body: TRAIN_BODY([948, 947]) }, { number: 947, body: 'Closes #1\n\nUAT: NOT_REQUIRED (internal)' }]);
@@ -1035,6 +1037,21 @@ test('closure matrix B: without a bump reader no train with a bump releases', ()
   const result = timelineGuard([{ ...TRAIN_970, chain: [['board', H948], ['board', H947], ['bump']] }, MEMBER_947], { trainBump: null }).checkTexts(['Closes #1']);
   assert.equal(result.status, 'refused');
 });
+// #1807 row 226 (issue-closure.cjs ownerTestPrs): whom a train names as owing a test is read from the line the merge check reads.
+test('red-first and break list (#1807 row 226): a train\'s own line on testing is the one the merge check reads, whatever its page hides', () => {
+  const OTHER = 'UAT: OWNER_TEST_NEEDED (each member\'s own test after the merge: #947)';
+  const status = change => timelineGuard([{ number: 970, body: change(TRAIN_BODY([948, 947])) }, { number: 948, body: 'Refs #1\n\nUAT: NOT_REQUIRED (x)', at: MEMBER_LATER }]).checkTexts(['Closes #1']).status;
+  const HELD = {
+    'a line for another member in a comment above': body => `<!--\n${OTHER}\n-->\n\n${body}`,
+    'one in a block of code above': body => `\`\`\`\n${OTHER}\n\`\`\`\n\n${body}`,
+    'two in a comment above': body => `<!--\n${OTHER}\n${OTHER}\n-->\n\n${body}`,
+    'one in a longer block, a block in it': body => `\`\`\`\`\n\`\`\`\n${OTHER}\n\`\`\`\n\`\`\`\`\n\n${body}`,
+    'nothing hidden': body => body,
+  };
+  assert.deepEqual(Object.entries(HELD).filter(([, change]) => status(change) !== 'refused').map(([name]) => name), []);
+  // The other way round: a hidden line that names this member holds nothing.
+  assert.equal(status(body => `<!--\nUAT: OWNER_TEST_NEEDED (#948)\n-->\n\n${body.replace(/^UAT: .*$/m, OTHER)}`), 'allowed');
+});
 test('closure matrix B: a six-member train is proven in eleven reads beyond the task itself', () => {
   const prs = [941, 942, 943, 944, 945, 946];
   const body = TRAIN_BODY(prs).replace(/^UAT: .*$/m, 'UAT: OWNER_TEST_NEEDED (each member\'s own test after the merge: #946)');
@@ -1063,7 +1080,7 @@ test('without a UAT reader (the skill copied alone) the merged-PR check is skipp
 test('the hook guard passes the UAT reader', () => {
   const adapter = require('../scripts/toolkit-issue-closure.cjs');
   const guard = adapter.guardFor(repo, process.cwd(), { ghPath: process.execPath });
-  assert.equal(typeof guard.uatState, 'function');
+  assert.equal(typeof guard.uat, 'function');
   assert.equal(guard.trainBump, trainBumpFiles);
 });
 
@@ -1197,7 +1214,7 @@ test('an open native child is still a proven refusal when the timeline cannot be
   github.addIssue(1); github.addIssue(2, { parent: 1 });
   github.intercept(call => (/\/timeline/.test(call.path) ? { status: 404, json: {} } : undefined));
   const { uatVerdict } = require('../scripts/toolkit-auto-merge-eligible.cjs');
-  const result = new IssueClosureGuard({ transport: github, repository: repo, uatState: body => uatVerdict(body).state }).checkTexts(['Closes #1']);
+  const result = new IssueClosureGuard({ transport: github, repository: repo, uat: uatVerdict }).checkTexts(['Closes #1']);
   assert.equal(result.status, 'refused', 'a cloud hook allows unknown, so a later failed read must not hide the open child');
 });
 

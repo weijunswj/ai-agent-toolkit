@@ -67,6 +67,15 @@ function claude(prompt, rows, { cwd = world.repo, file = transcript(rows) } = {}
   return { stored: stored(), says: out.reason || out.hookSpecificOutput?.additionalContext || '' };
 }
 const counts = (prompt, reply, options) => claude(prompt, [row(reply)], options).stored;
+// The same where nothing can show later who sent the words behind the app's note: the input gives no message id.
+function unproven(words, { source = 'startup', id = 'unproven' } = {}) {
+  fs.rmSync(STORE, { force: true });
+  const options = { registryOptions: world.registryOptions, environment: {} };
+  gate.startSession({ session_id: id, source, cwd: world.repo }, { ...options, host: 'claude' });
+  const out = claudeHook.respond('UserPromptSubmit', { cwd: world.repo, session_id: id, transcript_path: transcript([]), hook_event_name: 'UserPromptSubmit', prompt: `<system-reminder>\nx\n</system-reminder>\n\n${words}` }, options);
+  assert.deepEqual(stored(), [], words.slice(0, 40));
+  return out.reason || out.hookSpecificOutput?.additionalContext || '';
+}
 function codex(prompt, reply) {
   fs.rmSync(STORE, { force: true });
   const options = { registryOptions: world.registryOptions, environment: {}, host: 'codex' };
@@ -287,7 +296,92 @@ test('#1807 row 163: a chat that records no typed approval records no numbered o
   const { shownIn } = require('../scripts/toolkit-claude-owner-prompt.cjs');
   const kept = hold.recordPromptNote({ cwd: world.repo, session_id: 'launched', prompt: '1. merge 9' }, { ...options, shown: shownIn({ transcript_path: file, session_id: 'launched' }) });
   assert.equal(kept.count, 0);
-  assert.match(kept.note, /did not record it/);
+  assert.match(kept.listNote, /did not record it/);
+});
+
+// #1807 row 216 (toolkit-merge-hold.cjs recordPromptNote): in a chat that can record no approval, no note names a way to type
+// one there, on either host. BARRED is each way such a chat starts; ASKED each message that was told such a way.
+const BARRED = {
+  'a fork': [['fork'], /this session is a fork/],
+  'a launched chat': [['startup'], /a Toolkit launcher marker is present/, { TOOLKIT_GATE_ROLE: 'G1' }],
+  'a chat with no start on record': [[], /no readable session-start mark/],
+  'a run resumed from a chat\'s shell': [['startup', 'resume'], /a resume carried the host-session variable/, null, { [gate.HOST_SESSION_VARIABLE]: 'another-chat' }],
+};
+const WRONG_WAY = /in a message of its own|card asks|merge card is the normal way|is one line that is only/;
+const ASKED = {
+  'the line is set in': 'log:\n\n    merge 9',
+  'a comment stands beside it': '<!-- x -->\nmerge 9',
+  'a footnote stands beside it, and it has a number': '1. merge 9\n\n[^1]: x',
+  'a block has no sure end': '- ```\nx\n```\nmerge 9',
+  'the message is too long': cutBy(`merge 9\n${WAIT}`),
+  'a line that counts elsewhere': 'merge 9',
+  'one with its list number': '1. merge 9',
+  'two, one of them set in': 'merge 9\n\n    merge 10',
+};
+// The two hosts' own prompt checks, in a chat that started as `how` says.
+function barred(host, how, prompt, at) {
+  const [sources, , environment = null, shell = null] = how, id = `barred-${host}-${at}`;
+  fs.rmSync(STORE, { force: true });
+  for (const source of sources) gate.startSession({ session_id: id, source, cwd: world.repo }, { registryOptions: world.registryOptions, environment: { ...environment, ...(source === 'resume' ? shell : null) }, host });
+  const options = { registryOptions: world.registryOptions, environment: environment ?? {} };
+  const input = { cwd: world.repo, session_id: id, transcript_path: transcript([]), hook_event_name: 'UserPromptSubmit', prompt, prompt_id: 'p1' };
+  const says = host === 'codex' ? hold.recordPromptNote(input, { ...options, host }).listNote ?? '' : (out => out.reason || out.hookSpecificOutput?.additionalContext || '')(claudeHook.respond('UserPromptSubmit', input, options));
+  return { stored: stored(), says };
+}
+test('red-first and break list (#1807 row 216): a chat that can record no approval is told why at once, on both hosts, and never a way to type it there', () => {
+  for (const host of ['claude', 'codex']) for (const [at, [name, how]] of Object.entries(BARRED).entries()) {
+    const told = (prompt, reason) => { const { stored: kept, says } = barred(host, how, prompt, at); return kept.length ? `stores "${kept}"` : WRONG_WAY.test(says) ? 'it is told a way that cannot work here' : reason.test(says) ? '' : 'the reason is not told'; };
+    // Every message in one such chat, and one of each kind in the others.
+    assert.deepEqual(wrongIn(at ? { 'the line is set in': ASKED['the line is set in'], 'a line that counts elsewhere': 'merge 9' } : ASKED, prompt => told(prompt, how[1])), [], `${host}: ${name}`);
+    assert.doesNotMatch(barred(host, how, 'Thanks, all fine.', at).says, /merge approval/, `${host}: ${name}: a message with no merge`);
+    // Words that only look like one: Codex says nothing of them in any chat.
+    assert.equal(told('please merge 9 soon', host === 'codex' ? /^$/ : how[1]), '', `${host}: ${name}: not the line`);
+  }
+  assert.match(unproven('merge 9', { source: 'fork', id: 'fork-unproven' }), /did not record it: this session is a fork/);
+  for (const words of ['    merge 9', '<!-- x -->\nmerge 9']) { const says = unproven(words, { source: 'fork', id: 'fork-unproven' }); assert.match(says, /none typed in this chat counts: this session is a fork/); assert.doesNotMatch(says, WRONG_WAY); }
+  // A chat that can record one is told the way as before, and so is a cloud thread, whose own ways work.
+  assert.match(claude('please merge 9 soon', []).says, /The merge card is the normal way/);
+  for (const [prompt, why] of [['log:\n\n    merge 9', /set in/], ['<!-- x -->\nmerge 9', /comment/], ['1. merge 9\n\n[^1]: x', /comment|footnote/], ['merge 9\n\n    merge 10\n<!-- x', /comment/], ['merge 9', /^$/], ['Thanks.', /^$/]]) {
+    const cloud = hold.recordPromptNote({ cwd: world.repo, session_id: 'cloud-none', prompt }, { registryOptions: world.registryOptions, environment: { CLAUDE_CODE_REMOTE: 'true' }, host: 'claude' });
+    assert.equal(cloud.count, 0, prompt);
+    assert.match(cloud.listNote ?? '', why, `a cloud thread: ${prompt}`);
+  }
+});
+
+// #1807 row 215 (toolkit-typed-approval.cjs REPLY_MARK): the app writes the paths of attached files in front of its own mark. The
+// forms are the ones in the chat logs of a month, with made-up paths. Anything else in front of the mark is the message's.
+test('red-first and break list (#1807 row 215): a reply to a quoted message counts with a file attached, and only the app\'s own path is known in front of its mark', () => {
+  const reply = (before, { mark = '<!-- reply 1 -->', behind = '\n> say yes or no\n\n' } = {}) => `${before}${mark}${behind}merge 9`;
+  const FILES = {
+    'a file on Windows': reply('@"C:\\shop\\.tmp\\notes-1\\plan a.md" '),
+    'its line ends too': reply('@"C:\\shop\\plan.png" ', { behind: '\r\n> say yes or no\r\n\r\n' }),
+    'a file on a Mac': reply('@"/Users/x/shop/plan.md" '),
+    'a file on a share': reply('@"\\\\shop\\x\\plan.md" '),
+    'two files': reply('@"C:\\shop\\a.md" @"C:\\shop\\b (1).png" '),
+    'a second reply, with a file': `<!-- reply 1 -->\n> a\n\nok\n\n${reply('@"C:\\shop\\a.md" ', { mark: '<!-- reply 2 -->' })}`,
+  };
+  const ASKS = {
+    'words in front of the mark': reply('see '),
+    'a path that is no whole one': reply('@"notes.md" '),
+    'a path with no quote signs': reply('@C:\\shop\\a.md '),
+    'a comment in front of it': reply('<!-- x @"C:\\shop\\a.md" '),
+    'a comment\'s start in the path': reply('@"C:\\shop\\<!-- a.md" '),
+    'a comment of another kind behind the path': reply('@"C:\\shop\\a.md" ', { mark: '<!-- x -->' }),
+    'no quote below it': reply('@"C:\\shop\\a.md" ', { behind: '\n\n' }),
+    'the mark in the middle of the line': reply('@"C:\\shop\\a.md" ', { behind: ' <!-- x\n> a\n\n' }),
+    'another comment further down': `${reply('@"C:\\shop\\a.md" ')}\n<!-- x`,
+    'a footnote below it': `${reply('@"C:\\shop\\a.md" ')}\n\n[^1]: x`,
+    'the path over two lines': reply('@"C:\\shop\\\na.md" '),
+    'the line set in behind it': '@"C:\\shop\\a.md" <!-- reply 1 -->\n> a\n\n    merge 9',
+  };
+  for (const [host, sent] of Object.entries({ claude: prompt => claude(prompt, []), codex: prompt => codex(prompt, 'x') })) {
+    assert.deepEqual(wrongIn(FILES, prompt => { const { stored: kept } = sent(prompt); return kept.join() === 'owner/a#9' ? '' : `stores "${kept}"`; }), [], host);
+    assert.deepEqual(wrongIn(ASKS, prompt => (sent(prompt).stored.length ? 'it counts' : '')), [], host);
+  }
+  // The longest line of paths is read in time.
+  const long = performance.now();
+  hold.recordPromptNote({ cwd: world.repo, session_id: SESSION, prompt: `${'@"C:\\a" '.repeat(880)}x\nmerge 9` }, { registryOptions: world.registryOptions, environment: {}, host: 'claude' });
+  assert.ok(performance.now() - long < 2000);
 });
 
 test('#1807 row 163: out of time is said as that, and never blamed on the list', t => {
@@ -353,10 +447,9 @@ test('red-first (#1807 row 183): a message longer than Toolkit reads approves no
 });
 
 test('#1807 row 183: a message that is too long says so where nothing can show who typed it, too', () => {
-  const { unprovenMerge } = require('../scripts/toolkit-claude-owner-prompt.cjs');
-  for (const words of [CUT['plain: a bare line, a hold and blanks'], CUT['a numbered line and blanks alone'], CUT['the merge line stands past the limit'], CUT['a second merge past the limit']]) assert.match(unprovenMerge(words), /it is longer than the 8,000 characters/);
-  assert.match(unprovenMerge('merge 9'), /could not tell that the user typed it/);
-  assert.equal(unprovenMerge('x'.repeat(9000)), '');
+  for (const words of [CUT['plain: a bare line, a hold and blanks'], CUT['a numbered line and blanks alone'], CUT['the merge line stands past the limit'], CUT['a second merge past the limit']]) assert.match(unproven(words), /it is longer than the 8,000 characters/);
+  assert.match(unproven('merge 9'), /could not tell that the user typed it/);
+  assert.doesNotMatch(unproven('x'.repeat(9000)), /merge approval/);
 });
 
 // toolkit-typed-approval.cjs readApprovals: the list marks taken off a line before a code block is looked for.
@@ -557,9 +650,26 @@ test('#1807 row 191: what the app puts in front of the owner\'s message is taken
     assert.deepEqual(counts(`${inFront(note)}log:\n\n    merge 9`, list(MERGE)), [], `their own line set in behind ${name}`);
   }
   // Without a way to check who typed it, the words behind the note are read by the same rules.
-  const { unprovenMerge } = require('../scripts/toolkit-claude-owner-prompt.cjs');
-  assert.match(unprovenMerge('<!-- x -->\nmerge 9'), MARK_TOLD);
-  assert.match(unprovenMerge('log:\n\n    merge 9'), SET_IN_TOLD);
+  assert.match(unproven('<!-- x -->\nmerge 9'), MARK_TOLD);
+  assert.match(unproven('log:\n\n    merge 9'), SET_IN_TOLD);
+});
+
+// #1807 row 218 (toolkit-message-sender.cjs afterReminders): the first line behind the app's note stands in the columns it was
+// sent with. The app writes line ends between its note and the owner's words (all of them in the chat logs of a month).
+test('red-first and break list (#1807 row 218): a merge line set in as code asks behind a note of the app as without one, and every plain one counts', () => {
+  const note = times => '<system-reminder>\nLinked sessions now\n</system-reminder>'.concat('\n\n<system-reminder>\nx\n</system-reminder>'.repeat(times - 1));
+  const reply = list(MERGE, SIGN_IN);
+  // Every form behind the gap the app writes, and one of each kind behind the other gaps.
+  for (const [times, gap, all] of [[1, '\n\n\n', true], [1, '\n', false], [1, ' \r\n\t\r\n', false], [2, '\n\n', false]]) {
+    const some = list => (all ? list : list.slice(0, 1)), behind = typed => claude(`${note(times)}${gap}${typed}`, [row(reply)]);
+    for (const [name, typed] of some(Object.entries({ 'four blanks': '    merge 9', 'a tab': '\tmerge 9', 'a blank and a tab': ' \tmerge 9', 'eight blanks': '        merge 9', 'in ticks': '    `merge 9`', 'by its full name': '    merge owner/a#9', 'words below it': '    merge 9\nthanks', 'a second one below it': '    merge 9\n    merge 10', 'set in, with its number': '1.     merge 9' }))) {
+      assert.equal(asks(SET_IN_TOLD, behind(typed)), '', `${times} ${JSON.stringify(gap)} ${name}`);
+    }
+    for (const typed of some(['   merge 9', 'merge 9', ' merge 9', '`merge 9`', 'yes, merge 9', 'merge 9\nthanks', '1. merge 9\n2. done', '  1. merge 9'])) assert.deepEqual(behind(typed).stored, ['owner/a#9'], `${times} ${JSON.stringify(gap)} ${JSON.stringify(typed)}`);
+  }
+  // On the line of the note's own end, the blanks behind it are the line's.
+  assert.deepEqual(claude(`${note(1)}merge 9`, [row(reply)]).stored, ['owner/a#9']);
+  assert.equal(asks(SET_IN_TOLD, claude(`${note(1)}    merge 9`, [row(reply)])), '');
 });
 
 // The break list of #1807 row 191 (toolkit-typed-approval.cjs): each place that lets a line through, leaves one out or says
@@ -796,8 +906,57 @@ test('red-first and break list (#1807 row 192): a log reader that is gone as it 
     'its record is not there yet': ['', vanished('head')],
   };
   assert.deepEqual(wrongIn(REFUSED, input => judged(...input)), []);
-  // The owner's own first message, and one in an app that keeps no log, count as they did.
-  for (const input of [[opened('human') + REPLY], ['', gone]]) assert.equal(judged(...input), 'the merge counts, one of two lines counts, the answer counts');
+  // The owner's own first message counts as it did (an app that keeps no log is in row 212's test below).
+  assert.equal(judged(opened('human') + REPLY), 'the merge counts, one of two lines counts, the answer counts');
+});
+
+// #1807 row 212 (toolkit-message-sender.cjs): "no log", which lets a bare line count by its text, is only a log that is plainly
+// not there, when the message comes and when the merge runs. Each other way in which it is not read leaves it unread. A peer's
+// message stands in it each time, so one that counts here is a yes nobody typed.
+const failsAt = (t, method, code, file) => { const real = fs[method]; t.mock.method(fs, method, (at, ...more) => { if (String(at) === file) throw Object.assign(new Error(`${code}: ${method} '${file}'`), { code, path: file }); return real(at, ...more); }); };
+test('red-first and break list (#1807 row 212): a log that cannot be read, as the message comes or as the merge runs, is unread, and only one that is plainly not there is no log', t => {
+  const PEER = opened('peer') + REPLY, OWN = opened('human') + REPLY;
+  const point = file => pointerTo({ transcript_path: file, session_id: SESSION, prompt_id: 'p1', prompt: 'merge 9' }, false, Date.now() - 60000);
+  // As the merge hold does it: the pointer is saved between the two.
+  const judged = (sender, file, change = () => {}) => { const kept = JSON.parse(JSON.stringify({ sender })).sender; change(file); try { return [firstOwn([{ sender: kept }], Date.now()).entry && 'the merge counts', refusal(kept, { nowMs: Date.now() }) ?? 'the answer counts'].filter(what => what && what !== 'unproved').join(', '); } finally { t.mock.restoreAll(); } };
+  const asItComes = (code, method = 'statSync') => () => { const file = transcript([]); failsAt(t, method, code, file); const sender = point(file); t.mock.restoreAll(); fs.appendFileSync(file, PEER); return judged(sender, file); };
+  const asItRuns = change => () => sentWith('', PEER, { judge: (sender, file) => judged(sender, file, change) });
+  const folder = file => { fs.rmSync(file, { force: true }); fs.mkdirSync(file); };
+  const REFUSED = {
+    ...Object.fromEntries(['EACCES', 'EPERM', 'EBUSY', 'EIO', 'ELOOP', 'ENOTDIR', 'EMFILE'].map(code => [`its size cannot be read as the message comes (${code})`, asItComes(code)])),
+    'a folder stands in its place as the message comes': () => { const file = path.join(world.root, `chat-${chats += 1}.jsonl`); folder(file); return judged(point(file), file); },
+    'a folder stands there as the message comes, the log behind it later': () => { const file = path.join(world.root, `chat-${chats += 1}.jsonl`); folder(file); const sender = point(file); fs.rmdirSync(file); fs.writeFileSync(file, PEER); return judged(sender, file); },
+    'it is gone as the merge runs': asItRuns(file => fs.rmSync(file)),
+    'it is empty as the merge runs': asItRuns(file => fs.writeFileSync(file, '')),
+    'a folder stands in its place as the merge runs': asItRuns(folder),
+    'it goes between its size and its opening': asItRuns(file => failsAt(t, 'openSync', 'ENOENT', file)),
+    ...Object.fromEntries(['EACCES', 'EBUSY', 'ENOTDIR'].map(code => [`its size cannot be read as the merge runs (${code})`, asItRuns(file => failsAt(t, 'statSync', code, file))])),
+    ...Object.fromEntries(['EACCES', 'EMFILE'].map(code => [`it cannot be opened as the merge runs (${code})`, asItRuns(file => failsAt(t, 'openSync', code, file))])),
+    'less of it comes than it is long': asItRuns(file => { const real = fs.readSync; t.mock.method(fs, 'readSync', (handle, buffer, offset, length, at) => real(handle, buffer, offset, Math.min(length, at === 0 && length >= PEER.length ? 0 : length), at)); }),
+    'the reader throws a not-found of its own': asItRuns(() => { const real = fs.closeSync; t.mock.method(fs, 'closeSync', handle => { real(handle); throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' }); }); }),
+    'neither its size nor its name can be read, as in a folder with no rights': () => { const file = transcript([]); const real = fs.lstatSync; failsAt(t, 'statSync', 'ENOENT', file); t.mock.method(fs, 'lstatSync', (at, ...more) => { if (String(at) === file) throw Object.assign(new Error('EACCES'), { code: 'EACCES' }); return real(at, ...more); }); const sender = point(file); t.mock.restoreAll(); fs.appendFileSync(file, PEER); return judged(sender, file); },
+    'the same with no rights for either call': () => { const file = transcript([]); for (const method of ['statSync', 'lstatSync']) { const real = fs[method]; t.mock.method(fs, method, (at, ...more) => { if (String(at) === file) throw Object.assign(new Error('EPERM'), { code: 'EPERM' }); return real(at, ...more); }); } const sender = point(file); t.mock.restoreAll(); fs.appendFileSync(file, PEER); return judged(sender, file); },
+    'a link that leads nowhere, as the message comes': () => { const file = path.join(world.root, `chat-${chats += 1}.jsonl`), real = fs.lstatSync; failsAt(t, 'statSync', 'ENOENT', file); t.mock.method(fs, 'lstatSync', (at, ...more) => (String(at) === file ? { isFile: () => false } : real(at, ...more))); const sender = point(file); t.mock.restoreAll(); return judged(sender, file); },
+  };
+  assert.deepEqual(wrongIn(REFUSED, run => run()), []);
+  // What counted before: the owner's own message in a log that is read, the first one of a chat whose log the app makes only
+  // then, and one in an app that keeps no log at all.
+  const later = path.join(world.root, 'later.jsonl'), never = path.join(world.root, 'never.jsonl');
+  const [first, none] = [point(later), point(never)];
+  fs.writeFileSync(later, OWN);
+  for (const said of [sentWith('', OWN, { judge: (sender, file) => judged(sender, file) }), judged(first, later), judged(none, never)]) assert.equal(said, 'the merge counts, the answer counts');
+});
+
+// A line that can never count is not said to be recorded: with a log that cannot be read as the message comes, a bare one is told
+// what one behind the app's note is. What is said of a line that was left out, or is not in the shape, stays.
+test('red-first and break list (#1807 row 212): a merge line in a chat whose log cannot be read is told that it does not count, and never that it was recorded', t => {
+  const NOT_KEPT = /^Toolkit: this message holds a merge approval line, and Toolkit could not tell that the user typed it, so it recorded no approval\. Run the merge when it is due: Toolkit's merge card asks the user\.$/m;
+  const reply = list(MERGE, SIGN_IN), told = (prompt, code) => { const file = transcript([row(reply)]); if (code) failsAt(t, 'statSync', code, file); try { return claude(prompt, null, { file }); } finally { t.mock.restoreAll(); } };
+  const NEVER = { bare: 'merge 9', 'by its full name': 'merge owner/a#9', 'with its number': '1. merge 9\n2. done', 'two of them': 'merge 9\nmerge 10', 'a word below it': 'merge 9\nthanks', 'behind the app\'s note': '<system-reminder>\nx\n</system-reminder>\n\nmerge 9' };
+  assert.deepEqual(wrongIn(NEVER, prompt => ['EACCES', 'EBUSY', 'EIO'].map(code => { const { stored: kept, says } = told(prompt, code); return kept.length ? 'it is kept' : /recorded \d|noted a merge/.test(says) ? 'it is said to be recorded' : NOT_KEPT.test(says) ? '' : 'it is not told'; }).filter(Boolean).join(', ')), []);
+  for (const [prompt, note] of [['log:\n\n    merge 9', SET_IN_TOLD], ['<!-- x -->\nmerge 9', MARK_TOLD], ['please merge 9 soon', /The merge card is the normal way/]]) for (const code of [null, 'EACCES']) assert.match(told(prompt, code).says, note, `${prompt} ${code}`);
+  assert.doesNotMatch(told('Thanks, all fine.', 'EACCES').says, /merge (?:approval|line|card)/);
+  assert.match(told('merge 9').says, /recorded 1 explicit merge approval/, 'with a log that is read');
 });
 
 // Two rules meet where the log or Toolkit's reader of it breaks: a merge never counts from a record that could not be read

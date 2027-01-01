@@ -28,8 +28,8 @@
 const os = require('node:os');
 const path = require('node:path');
 const { LONGEST_LINE, Onward, bashWaits, continuedReadings, documentsIn, runAt, settledReadings, settledText, splitAsShell, waysOf, withEdits } = require('./toolkit-shell-layout.cjs');
-const { REDIRECTION, SHELLS, TAKES_FILE, expressionWords, givenTexts, inOrder, lastPart, ownGroups, readsStdin, redirectsLast, textsRun, withoutRedirects, writesInto, writtenFiles } = require('./toolkit-shell-piped.cjs');
-const { ENV_SPLITS, MORE_WRAPPERS, RUNNERS, programName, runsGiven, shortens, unwrap, valueFollows, xargsAt } = require('./toolkit-shell-wrappers.cjs');
+const { REDIRECTION, SHELLS, TAKES_FILE, expressionWords, givenTexts, inOrder, lastPart, ownGroups, readsStdin, redirectsLast, textsRun, unreadPlace, withoutRedirects, writesInto, writtenFiles } = require('./toolkit-shell-piped.cjs');
+const { ENV_SPLITS, MORE_WRAPPERS, RUNNERS, SPELLING_MARKS, KEEPS_MOVE, keepsMove, programName, runsGiven, shortens, unwrap, valueFollows, withoutSpellingMarks, xargsAt } = require('./toolkit-shell-wrappers.cjs');
 
 // Every tool that runs a command line. A new one goes here and in the Claude attribution hook's
 // matcher; repo/tests/toolkit-shell-call.test.cjs fails when a known command tool is missing.
@@ -59,12 +59,6 @@ class WordsInOrder {
 // The same broad screen the launcher uses when a check cannot run (toolkit-codex-helper-hook.ps1):
 // git ... commit or push, gh ... pr ... create, new, edit or merge, gh ... issue ... close, and gh ... merge, sync, alias or api.
 const GUARDED = [['git', 'commit|push'], ['gh', 'pr', 'create|new|edit|merge'], ['gh', 'issue', 'close'], ['gh', 'merge|sync|alias|api']].map((words) => new WordsInOrder(...words));
-// What a shell may remove from inside a word: ASCII quotes, PowerShell's other quote marks, the
-// backslash and backtick escapes, and the $ of bash's $'...' quoting. `g"it"`, `gi\t` and `$'git'` run
-// git, so a raw-text screen for a word also reads the text without these (mentions) and the git
-// command reader matches a program word without them.
-const SPELLING_MARKS = /["'`\\$\u2018-\u201e]/g;
-const withoutSpellingMarks = (text) => String(text).replace(SPELLING_MARKS, '');
 // A shell also joins a line continuation (a backslash, or PowerShell's backtick, before a line end:
 // gi\<line end>t), and bash's $'...' quoting turns a character escape into its character ($'\x67it',
 // $'\147it' and $'\U00000067it' are git, as is the four-digit \u form). Brace expansion gives each alternative as its
@@ -649,7 +643,13 @@ function readingContext(shell, { settled = '', waits = false, moves = false } = 
   const powershell = shell === 'powershell' || settled === 'powershell'; const uncertainShell = !powershell && shell !== 'posix';
   return { powershell, uncertainShell, settled, waits: waits && shell !== 'posix' && shell !== 'powershell', movesTarget: moves };
 }
-const MOVES_TARGET = /(?:^|[\s;&|({])(?:cd|pushd|chdir|set-location|sl|push-location)\s|\bGH_REPO\s*=/i;
+const FOLDER_WORDS = 'cd|pushd|chdir|set-location|sl|push-location';
+const MOVES_TARGET = new RegExp(String.raw`(?:^|[\s;&|({])(?:${FOLDER_WORDS})\s|\bGH_REPO\s*=`, 'i');
+// Whether a word for a move, or the one that gives it a new name, is anywhere in a text, quoted too: asked before a merge or a closing that names no repository. Where it stands and what it does there are not asked.
+const MOVE_WORDS = new RegExp(String.raw`(?<![\w.-])(?:${FOLDER_WORDS}|alias)(?![\w.-])`, 'i');
+const GLUED_MOVE = new RegExp(`^(?:${FOLDER_WORDS})[<>]`, 'i');
+const namesMove = text => mentions(MOVE_WORDS, String(text).replace(/\^(?:\r?\n)?/g, ''));
+const MAY_MOVE = 'changes folder or GH_REPO first, or may: a word such as cd, pushd, sl or alias anywhere in it is enough, even in a quoted text, and so is a trap for anything but the end of the shell';
 const NUMBER_FIELDS = Object.freeze(['pr_number', 'pull_number', 'pullNumber', 'pull_request_number', 'number']);
 const GRAPHQL_OPERATION = /(?:^|__)(?:graphql|graphql_query|execute_graphql)$/i;
 function connectorTarget(args, numberFields = NUMBER_FIELDS) {
@@ -751,10 +751,11 @@ function documentsRun(source, places, shells) {
 // For bash, the text it is given is settled, so nothing in it is a comment, a backtick is no escape, and
 // a span loses the escapes bash takes off.
 function readScript(text, { marked = false, untested = false, powershell = false, interpolation = false, cmd = false, uncertainShell = false, bashMayBePowershell = false, pipedOut = false, settled = '', waits = false, placing = 0, braces = braceBudget(text) } = {}) {
-  const settle = (one, prose) => (settled && !cmd ? settledText(one, { powershell: powershell || (uncertainShell && settled !== 'posix'), tight: settled === 'tight', prose, marked, untested }) : one);
+  const inPowershell = powershell || (uncertainShell && settled !== 'posix');
+  const settle = (one, prose) => (settled && !cmd ? settledText(one, { powershell: inPowershell, tight: settled === 'tight', prose, marked, untested }) : one);
   const others = new Set(interpolation || cmd || placing ? [] : waysOf(text, { marked }));
   if (!interpolation) text = settle(text, false);
-  text = text.replace(/\r\n/g, '\n');
+  text = text.replace(inPowershell ? /\r\n?/g : /\r\n/g, '\n'); // PowerShell ends a line at a lone carriage return too
   // A place's number is one the text itself names nowhere.
   const docs = new Map(); const nested = []; const edits = []; const first = (text.match(PLACE) || []).reduce((most, place) => Math.max(most, Number(/\d{1,12}(?=__)/.exec(place)) + 1), 0);
   const { opened, endless, either, ways = [] } = interpolation || cmd || placing ? { opened: [] } : documentsIn(text, { powershell: powershell || uncertainShell || bashMayBePowershell, unsure: !powershell, marked, untested });
@@ -1212,7 +1213,7 @@ function readCommands(text, depth, context) {
     // A here-string is what stands before a pipe to its command (`cat <<< '...' | sh` is `echo '...' | cat | sh`). Its group's own input, which that
     // command is not given, is told on the echo, for the shell that stands behind it in the group (`{ cat <<< a; sh; }`).
     const given = asStands ? [] : givenTexts(command, masked, context.powershell);
-    if (given.length) { const said = ['echo', ...given]; result.push({ words: said, expanding: said.map(Boolean), allWords: said, sourceWords: said, powershell: context.powershell, docs, movesTarget, offsets: said.map(() => command.offsets[0]), pipes: true, ...(command.fed ? { fed: command.fed } : {}) }); command.behind = true; delete command.fed; }
+    if (given.length) { const said = ['echo', ...given]; result.push({ words: said, expanding: said.map(Boolean), allWords: said, sourceWords: said, powershell: context.powershell, docs, movesTarget, offsets: said.map(() => command.offsets[0]), pipes: true, ...(command.fed ? { fed: command.fed } : {}), ...(/^(?:done|fi|esac|[)}]?$|\d*[<>&])/.test(command.words[0] || '') ? { feedsLoop: true } : {}) }); command.behind = true; delete command.fed; }
     const unwrapped = unwrap(command, asStands ? undefined : MORE_WRAPPERS); let { words, expanding } = unwrapped;
     if (!asStands && (moved || given.length || unwrapped.past)) context.past.looked = true;
     const hidden = Boolean(context.hidden || unwrapped.hidden); const nextContext = { ...context, hidden };
@@ -1241,9 +1242,9 @@ function readCommands(text, depth, context) {
     if (!words.length) { result.push({ words, expanding, allWords: command.words, sourceWords: command.words, powershell: context.powershell, docs, movesTarget, offsets: command.offsets, ...place }); continue; }
     if (/^(?:for|foreach|done|fi|esac)$/i.test(words[0])) continue;
     if (/^(?:export|unset)$/i.test(words[0]) && words.slice(1).some(word => /^GH_REPO(?:=|$)/.test(word))) movesTarget = true;
-    if (MOVES_TARGET.test(words[0] + ' ') || /^\$env:GH_REPO$/i.test(words[0])) movesTarget = true;
+    if (MOVES_TARGET.test(withoutSpellingMarks(words[0]) + ' ') || keepsMove(words) || /^\$env:GH_REPO$/i.test(words[0])) movesTarget = true;
     const program = programName(words[0]);
-    let script = null; let beside = null; let outerExpansion = Boolean(context.outerExpansion); const alsoRuns = []; let doubled = false; let standing = moved; const into = writtenFiles(command, masked);
+    let script = null; let beside = null; let outerExpansion = Boolean(context.outerExpansion); const alsoRuns = []; let doubled = false; let standing = moved || command.words.some(word => unreadPlace(word)); const into = writtenFiles(command, masked);
     if (/^(?:start-process|saps|start)$/i.test(program)) {
       const start = startProcess(words, expanding, masked, command.offsets.slice(command.words.length - words.length));
       movesTarget ||= start.movesTarget;
@@ -1496,4 +1497,4 @@ function githubSlug(url) {
   return match ? match[1].toLowerCase() : null;
 }
 
-module.exports = Object.freeze({ CMD_RUNS, DOCUMENT_READ, GUARDED_SCREEN: GUARDED, LONGEST_LINE, RUNNERS, WordsInOrder, bashWaits, braceBudget, commandWord, continuedReadings, lastPart, mentions, readingContext, runsProgram, spellingReadings, splitAsShell, textsRun, valueFollows, withoutSpellingMarks, STORE_PUSH_MESSAGE, githubSlug, SHELLS, SHELL_TOOL_NAMES, SHELL_TOOLS, UNREADABLE, ShellCall, MOVES_TARGET, GRAPHQL_OPERATION, connectorTarget, closureCommands, closureReadings, executableCommands, scriptCommands, scriptContext, wordText, stdinText, fileIsGenerated, ghCommand, inOrder, closureWriteCandidate, absoluteShellPath, argvText, assignVariable, assignmentOf, folderWord, plainGitLine, quoteWords, ranBefore, readGaveUp, runAt, settledReadings, shellCommands, shellOf, shellPath, shellReadings });
+module.exports = Object.freeze({ CMD_RUNS, DOCUMENT_READ, GLUED_MOVE, GUARDED_SCREEN: GUARDED, LONGEST_LINE, RUNNERS, WordsInOrder, bashWaits, braceBudget, commandWord, continuedReadings, lastPart, mentions, readingContext, runsProgram, spellingReadings, splitAsShell, textsRun, valueFollows, withoutSpellingMarks, STORE_PUSH_MESSAGE, githubSlug, SHELLS, SHELL_TOOL_NAMES, SHELL_TOOLS, UNREADABLE, ShellCall, KEEPS_MOVE, MAY_MOVE, MOVES_TARGET, namesMove, GRAPHQL_OPERATION, connectorTarget, closureCommands, closureReadings, executableCommands, scriptCommands, scriptContext, wordText, stdinText, fileIsGenerated, ghCommand, inOrder, keepsMove, closureWriteCandidate, absoluteShellPath, argvText, assignVariable, assignmentOf, folderWord, plainGitLine, quoteWords, ranBefore, readGaveUp, runAt, settledReadings, shellCommands, shellOf, shellPath, shellReadings });

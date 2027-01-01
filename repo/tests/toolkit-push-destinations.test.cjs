@@ -14,8 +14,10 @@ const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const test = require('node:test');
+const { quietGit } = require('./support/quiet-git.cjs');
 const { removeTempFolder } = require('./support/remove-temp-folder.cjs');
 
+require('./support/broken-hold-agrees.cjs');
 const hold = require('../scripts/toolkit-merge-hold.cjs');
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'toolkit-push-destinations-'));
@@ -24,11 +26,13 @@ const environment = { ...process.env, GIT_CONFIG_GLOBAL: path.join(root, 'none')
 const git = (cwd, ...args) => spawnSync('git', args, { cwd, env: environment, encoding: 'utf8', windowsHide: true });
 const run = (cwd, ...args) => { const done = git(cwd, ...args); assert.equal(done.status, 0, `git ${args.join(' ')}: ${done.stderr}`); };
 const url = name => path.join(root, `${name}.git`).replace(/\\/g, '/');
-for (const name of ['real', 'other', 'TRANSPORT-a', 'TRANSPORT-b']) run(root, 'init', '-q', '--bare', '-b', 'main', url(name));
+const bare = name => { run(root, 'init', '-q', '--bare', '-b', 'main', url(name)); quietGit(url(name)); };
+for (const name of ['real', 'other', 'TRANSPORT-a', 'TRANSPORT-b']) bare(name);
 
 // The checkout every case starts from, made once: one commit on `main`.
 const base = path.join(root, 'base');
 run(root, 'init', '-q', '-b', 'main', base);
+quietGit(base);
 run(base, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.com', 'commit', '-q', '--allow-empty', '-m', 'base');
 const commit = git(base, 'rev-parse', 'HEAD').stdout.trim();
 
@@ -50,7 +54,7 @@ function checkout(config, { fetched = [], branch = 'main' } = {}) {
 }
 const remote = (name, at) => `[remote "${name}"]\n\turl = ${url(at)}\n`;
 const decide = (repo, words) => hold.decide({ cwd: repo, tool_name: 'Bash', tool_input: { command: ['git', 'push', ...words].join(' ') } },
-  { closureGuard: { checkPullRequest: () => ({ status: 'allowed' }) }, registryOptions: { home: root, userHome: root, stateDirectory: path.join(root, 'state'), testOnly: true }, environment: {} })?.deny || '';
+  { closureGuard: { checkPullRequest: () => ({ status: 'allowed' }) }, registryOptions: { home: root, userHome: root, stateDirectory: path.join(root, '.ai-agent-toolkit', 'user-state'), testOnly: true }, environment: {} })?.deny || '';
 // The folders git says this push goes to. A git that cannot push to a group names none.
 const goesTo = (repo, words) => [...git(repo, 'push', '--dry-run', '--porcelain', ...words).stdout.matchAll(/^To (.+)$/gm)].map(match => path.basename(match[1].trim(), '.git'));
 
@@ -125,6 +129,30 @@ test('a repository that fetched from an address only is not new, and a group tha
   assert.match(decide(checkout(STORES.config, STORES), ['loop', 'main']), /default branch `main`/);
 });
 
+// Failure it guards: the hold took a folder it could not place for one with no repository in it, so a push to a default branch
+// after such a move was judged nowhere (#2366). OTHER is a folder with no repository.
+const ASTRAY = ['cd OTHER; cd "$OLDPWD"', 'cd OTHER; cd "$X"', 'cd "$X" &&', 'cd OTHER; cd $(cat x)', 'cd OTHER; cd *', 'cd ../on*;', 'cd ../o[t]her;', 'cd $PWD/../other;', 'cd "\${X:-OTHER}";', 'cd ~-;', 'cd /usr; cd ../c/x', 'cd /tmp/a; cd ../../c', 'cd /proc/self/cwd', 'cd /proc/self/cwd/../a', 'cd /dev/fd/3', 'cd /dev/fd/0', 'cd /dev; cd fd/0', 'cd /usr/../c/x',
+  'S=OTHER; let S=5; cd $S', 'S=OTHER; read -aS < x; cd $S', 'S=OTHER; exec {S}>x; cd $S', 'S=OTHER; S=$(cat x); cd "$S"', 'S=a; S=OTHER; cd $S', 'S=(OTHER); cd "\${S}"', 'printf -v S OTHER; cd $S', 'set -- OTHER; cd $1', 'export HOME=OTHER; cd ~', 'export HOME=OTHER; cd', 'HOME=OTHER; cd', 'HOME=OTHER cd', 'X=1; cd OTHER; for S in a/*; do cd $S; done',
+  'ln -s OTHER l; cd l', 'ln -s OTHER l && cd l/x &&', 'alias g=cd; g OTHER', 'alias g=ls; g', '\\cd "$X"', 'X=1 cd "$Y"', 'if cd "$X"; then ls; fi', 'pushd "$X"', 'W=$(mktemp -d); cd "$W/x"', 'cd "$(git -C a rev-parse --show-toplevel)" &&',
+  'cd "../o[t]her-folder"; cd a; cd ../o[t]her-folder', 'cd "../o[t]"her-folder', 'cd "../o[t]her-folder"; c""d ../o[t]her-folder', 'cd "../o[t]her-folder"; cd ""../o[t]her-folder""', 'bash -c "cd "../o[t]her-folder"";', 'eval cd "../o[t]her-folder"', 'eval "cd "../o[t]her-folder" "', 'W="../o[t]her-folder"; cd $W', 'set -- "../o[t]her-folder"; cd $1', 'cd "../o*"; cd ../o*'];
+// What main let run before the folder rule read two facts, and must run still: the two everyday forms, a value that the call sets once to a
+// plain text, a plain list, and what may move the folder in a file or a program that nobody reads.
+const FOLLOWED = ['cd "app/[id]" &&', "cd 'app/[...slug]/x';", 'if [ -f x ]; then ls; fi; pushd "app/[id]";', 'git add "app/[id]/page.tsx" && git commit -m "Fix app/[id]" && cd "app/[id]" &&', 'cd -- "app/[id]" &&', 'cd "$(git rev-parse --show-toplevel)" &&', 'R=$(git rev-parse --show-toplevel); cd "$R" &&', 'cd $(git rev-parse --show-toplevel)/a;', 'W=$(mktemp -d); cd "$W" &&', 'W=$(mktemp -d -t x.XXX) && cd "$W" &&', 'W=$(pwd); cd a; cd "$W";', 'W=OTHER; cd "$W/a" &&', 'W=OTHER; V=$W/a; cd $V;', 'W=OTHER\ncd "$W"', 'for d in a b; do cd $d; ls; done;', 'ln -s one-name two-name; cd OTHER;', "trap 'rm -f x' EXIT;", 'g() { cd "$1"; }; g a;', 'cd "$HOME/a";', '. ./f;', 'cd OTHER; source f;', 'cd OTHER; $P sub;', 'cd a; cd -;', 'pushd a; popd;', 'cd /tmp;', 'mkdir n && cd n &&'];
+test('red-first (#2366): a push after a move Toolkit cannot follow is refused, whatever it names', () => {
+  const repo = checkout(remote('origin', 'real'), { fetched: ['origin'] }); const other = path.join(root, 'other-folder'); fs.mkdirSync(other, { recursive: true });
+  const after = (cwd, move, push, tool = 'Bash') => hold.decide({ cwd, tool_name: tool, tool_input: { command: `${move.replaceAll('OTHER', other.replaceAll('\\', '/'))}\n${push}` } },
+    { closureGuard: { checkPullRequest: () => ({ status: 'allowed' }) }, host: 'claude', registryOptions: { home: root, userHome: root, stateDirectory: path.join(root, '.ai-agent-toolkit', 'user-state'), testOnly: true }, environment: {} })?.deny || '';
+  const ran = []; for (const move of ASTRAY) for (const push of ['git push origin main', 'git push', 'git push origin feature', 'git push -u origin HEAD']) for (const cwd of [repo, other]) if (!after(cwd, move, push)) ran.push(`${cwd === repo ? 'repository' : 'no repository'} | ${move} | ${push}`);
+  // PowerShell reads a pattern in quotes too.
+  if (!after(repo, 'cd "../o[t]her-folder"', 'git push origin feature', 'PowerShell')) ran.push('PowerShell, a pattern in quotes');
+  assert.deepEqual(ran, []);
+  // A push whose folder is known, and one that names its own, run as before.
+  const held = []; for (const move of FOLLOWED) for (const push of ['git push origin feature', 'git push -u origin feature']) if (after(repo, move, push)) held.push(`${move} | ${push}`);
+  for (const move of ['cd OTHER', 'cd OTHER; cd ../a', 'cd ../other-folder', 'S=OTHER; cd $S', 'S=OTHER; cd "$S"; ls', 'cd "$X"; cd OTHER', 'export A=1; cd ~', 'cd OTHER; read y < f; ls', 'for i in 1 2; do ls; done; cd OTHER']) if (after(repo, move, 'git push origin main')) held.push(move);
+  if (after(repo, 'cd "$X"', 'git -C OTHER push origin main'.replace('OTHER', other.replaceAll('\\', '/')))) held.push('git -C');
+  assert.deepEqual(held, []);
+});
+
 // Failure it guards: git 2.55 and later push to the group, an older one to the remote, so a group of stores
 // hid the real repository an older git pushes to (review of pull request 2178, L3).
 test('a name that is both a remote group and a remote is judged for both', () => {
@@ -138,7 +166,7 @@ test('a name that is both a remote group and a remote is judged for both', () =>
 // Failure it guards: the refusal's only advice was `git remote set-head`, which cannot work on an empty
 // repository, so its first push had no way forward (review of pull request 2178, L1).
 test('the refusal of a first push to a new, empty second remote names a step that works there', () => {
-  run(root, 'init', '-q', '--bare', '-b', 'main', url('fresh'));
+  bare('fresh');
   const repo = checkout(`${remote('origin', 'real')}${remote('fresh', 'fresh')}\tfetch = +refs/heads/*:refs/remotes/fresh/*\n`, { fetched: ['origin'] });
   const refusal = decide(repo, ['fresh', 'main']);
   assert.match(refusal, /default branch `main`/);

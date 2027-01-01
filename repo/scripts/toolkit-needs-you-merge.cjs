@@ -161,7 +161,6 @@ function factsOf(merge, query, strict) {
   const found = orNull(() => read(factsQuery(strict))?.repository);
   const pull = found?.pullRequest;
   if (!pull) return {};
-  const body = String(pull.body ?? '');
   const base = pull.baseRef?.target;
   const [version, before] = [versionIn(found.object), versionIn(base)];
   return {
@@ -170,8 +169,7 @@ function factsOf(merge, query, strict) {
     // Another head is on GitHub now, so this one is not what would land.
     moved: pull.headRefOid && pull.headRefOid !== sha ? pull.headRefOid : null,
     version: version && before ? { now: version, changed: isLater(version, before) } : null,
-    // Every line on testing has to say so.
-    untested: /^UAT:/m.test(body) && [...body.matchAll(/^UAT:(.*)$/gm)].every(([, says]) => /^\s*NOT_REQUIRED\b/.test(says)),
+    untested: orNull(() => strict.uatVerdict(pull.body).state === 'NOT_REQUIRED'),
     checks: orNull(() => checksOf(merge, found, read, strict)),
     // A builder's save: what other apps checked there is not what the checks say.
     unasked: strict.skipsChecks(found.object?.message),
