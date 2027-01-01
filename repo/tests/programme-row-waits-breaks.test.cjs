@@ -22,6 +22,8 @@ const chained = (waits = 'live', day = null) => { const fx = world(); fx.ok(`num
 // Never started, waiting on #31, with its rows answered the same way: whether the landing of #31 frees it.
 const behind = (waits = 'live', day = null) => { const fx = world(); fx.patch(doc => { doc.lifecycle = 'PLANNED'; doc.blockers = [`task #${OTHER}: its schema lands first`]; }); fx.look(); fx.confirm('1-3', waits, 'the owner knows', TASK, day); return fx; };
 const freed = fx => load('programme-state.cjs').prerequisiteWaits(fx.parent(), new Map([TASK, OTHER].map(issue => [issue, fx.child(issue)])), { now: fx.now() }).some(({ issue }) => issue === TASK);
+// Started, with its rows answered, then `change`, and waiting on #31.
+const waits31 = change => { const fx = waitOn(merged()); change(fx); fx.patch(doc => { doc.blockers = [`task #${OTHER}: its schema lands first`]; }); return fx; };
 const offered = (fx, ms = MINUTE) => `${asked(fx, ms)}, next #${picks(fx).next}`;
 const broken = fx => { stored(fx, checks => { checks[TASK] = 'x'; }); return fx; };
 // A pass over the one task, then what the page and the store say of it.
@@ -46,6 +48,14 @@ const BREAKS = {
     ['behind it: the day all its rows waited for came', true, () => { const fx = behind('date', '2026-12-22'); fx.later(3 * DAY); return freed(fx); }, true],
     ['a second open row nobody answered', true, () => { const fx = behind(); fx.body(row(1), row(2), row(3), row(4)); fx.look(); return freed(fx); }, true],
     ['its answers do not read', true, () => freed(broken(behind())), true],
+  ],
+  'a landing still names a task whose rows all wait, where something else of it can move': [
+    ['plain: its chat returned a plan nobody took in', true, () => { const fx = behind(); fx.ok(`assign --issue ${TASK} --role G0 --assignment g0-a`); fx.ok(`return --issue ${TASK} --record ret-1 --assignment g0-a`); return freed(fx); }, true],
+    ['behind it: a second task waits on the one its chat works on', '31', () => { const fx = chained(); fx.ok(`assign --issue ${TASK} --role G0 --assignment g0-a`); return load('programme-state.cjs').prerequisiteWaits(fx.parent(), new Map([TASK, OTHER].map(issue => [issue, fx.child(issue)])), { now: fx.now() }).map(({ issue }) => issue).join(' '); }, String(OTHER)],
+    ['a pull request of its own is open', true, () => { const fx = waits31(fx => { fx.openPr(61, `Refs #${TASK}`); fx.look(); }); fx.later(8 * HOUR); return freed(fx); }, true],
+    ['the agent owes its test', true, () => freed(waits31(fx => fx.patch(doc => { doc.uat = { state: 'PENDING', at_head: doc.pr.head }; }))), true],
+    ['the chat of its gate was closed with no return', true, () => freed(waits31(fx => { fx.gate('g1-b', 'G1'); fx.close('g1-b'); })), true],
+    ['its answers do not read while its chat returned', true, () => { const fx = behind(); fx.ok(`assign --issue ${TASK} --role G0 --assignment g0-a`); fx.ok(`return --issue ${TASK} --record ret-1 --assignment g0-a`); return freed(broken(fx)); }, true],
   ],
   'a pass over one task keeps its answers by the rows it has now': [
     ['plain: a row was given other words, the other one still waits', LEFT(2), () => { const fx = waitOn(merged()); fx.body(DONE, row(2), row(3, 'The page of the shop')); return shown(single(fx)); }, LEFT(1)],

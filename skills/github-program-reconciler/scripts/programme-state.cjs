@@ -4031,7 +4031,7 @@ const notesText = notes => `Note: ${notes.map(entry => publicText(entry.text)).j
 // set with only the owner's test rows left after a merge (the rows chore), rows left after a merge that no merged PR settled and no wait
 // holds (lane work: rows nobody built yet), else nobody on it. Where every open row waits (allWait) that comes first, `blocked`.
 const allWait = (child, facts) => facts.rowWaits(child)?.build === 0 && ownPrSteps().ownOpenPr(child, facts) === null;
-const rowsHold = (outcome, child, facts) => facts.rowWaits(child)?.build === 0 && taskBand(outcome, child, facts).status === NOW_BLOCKED; // "Can it move?", answered once by the board: where this is true no finding asks for its start or next slice.
+const rowsHold = (outcome, child, facts) => facts.rowWaits(child)?.build === 0 && taskBand(outcome, child, facts).status === NOW_BLOCKED; // "Can it move?", answered once by the board: where this is true no finding asks for its start or next slice. It reads the running chats' journals (BoardFactsReader); a caller with none asks allWait of a task with no open gate.
 function waitReason(outcome, child, facts, { notes, fact }) {
   const lane = text => ({ text, chore: null }), chore = (text, kind) => ({ text, chore: kind });
   const rows = said => ({ ...said, rows: true }); // Nothing but its own open rows says what it waits on (diffAged).
@@ -4133,14 +4133,14 @@ function blockerRecheckDue(outcome, child) {
 // for them, and, while never started, every unfinished catalogued task its `after` names. A task listing
 // any other blocker, or more than `limit` prerequisites, waits on more than one read can settle, so the
 // sweep keeps it. A task whose document is not in `docs` is left out. Returns [{ issue, on: [{ kind:
-// 'task' | 'pr', number }] }], lowest issue first.
+// 'task' | 'pr', number }] }], lowest issue first. One whose open rows all wait is left out, unless it owes a UAT or a gate of it is open (returned, or its chat closed).
 function prerequisiteWaits(parent, docs, { now, limit = 20 } = {}) {
   const facts = boardFacts(parent, docs, { now });
   const catalogued = new Set(parent.outcomes.map(outcome => outcome.issue));
   const out = [];
   for (const outcome of parent.outcomes) {
     const child = docs.get(outcome.issue);
-    if (!child || isFinished(outcome, child) || facts.unblocked.has(outcome.issue) || rowsHold(outcome, child, facts)) continue;
+    if (!child || isFinished(outcome, child) || facts.unblocked.has(outcome.issue) || (allWait(child, facts) && !uatOwer(child) && !journalsNeeded(outcome, child).length)) continue;
     if (workingRole(child) !== null) continue;
     // The lane's own waits are no prerequisite (INT-TK421-1675): nothing is read for them.
     // So does one on a row of a task: ticking the row is no change this read sees (the sweep reads the page).

@@ -10,6 +10,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { CODE, DAY, HOUR, MINUTE, TASK, load, row, world } = require('./support/row-checks-fixture.cjs');
+const { sha } = require('./support/stale-findings-fixture.cjs');
 const { DONE, OTHER, merged, picks, queue, record, shown, waitOn } = require('./support/row-waits-fixture.cjs');
 
 test('red-first (#1808 row 447): a task whose open rows all wait reads BLOCKED with its waits, is no pick and holds no lane', () => {
@@ -158,6 +159,32 @@ test('red-first (#1808 row 447): a prerequisite that lands frees no task whose o
   assert.deepEqual(waits(fx), []);
   fx.confirm('1', 'build');
   assert.deepEqual(waits(fx), [TASK]);
+});
+
+// A chat at work on a task whose open rows all wait, for its live step or its plan. The failure it prevents: the list of freed tasks asked for
+// the task's status, which needs the chat's journal, so the commands wrote and then ended as failed, and the turn end kept an old list.
+for (const [what, { role = 'G1', slice = null, planned = false }] of Object.entries({ 'never started': { role: 'G0', planned: true }, started: {}, 'on a slice': { slice: 'api' } })) test(`red-first (#1808 row 447): a chat is started on a task whose rows all wait and returns, and the turn end's list moves on: ${what}`, () => {
+  const fx = planned ? world() : merged();
+  if (planned) fx.patch(doc => { doc.lifecycle = 'PLANNED'; });
+  fx.look();
+  fx.confirm(planned ? '1-3' : '2-3', 'live');
+  fx.prints('attention', '--json');
+  const held = () => load('programme-attention-cache.cjs').readCache('acme/app', { attentionDir: fx.deps().attentionDir, now: fx.now });
+  const asks = (command, lanes) => { const was = held().as_of; fx.later(MINUTE); assert.doesNotMatch(fx.prints(command), /unknown \(/); assert.notEqual(held().as_of, was, command); assert.equal(held().lanes.in_use, lanes, command); };
+  const assign = () => fx.ok(`assign --issue ${TASK} --role ${role} --assignment a-1${slice ? ` --slice ${slice}` : ''}`).outcome;
+  assert.deepEqual([assign(), assign()], ['WRITTEN', 'NOOP']);
+  assert.equal(fx.ok(`gate-session --issue ${TASK} --assignment a-1 --host codex-app --host-session chat-of-a-1`).outcome, 'WRITTEN');
+  asks('attention', 1);
+  asks('attention --refresh', 1);
+  fx.later(4 * HOUR);
+  asks('attention --refresh', 1);
+  assert.deepEqual(held().lanes.chores.items, [{ issue: TASK, kind: 'quiet' }]);
+  if (!planned) fx.openPr(61);
+  const back = () => fx.ok(`return --issue ${TASK} --record ret-1 --assignment a-1${planned ? '' : ` --at-head ${sha(61)}`}`).outcome;
+  assert.deepEqual([back(), back()], ['WRITTEN', 'NOOP']);
+  asks('attention', planned ? 0 : 1);
+  asks('attention --refresh', planned ? 0 : 1);
+  assert.equal(held().lanes.chores.items[0].kind, 'returned');
 });
 
 test('red-first (#1808 row 447): a row whose own blocker is met is work again, and its task a pick, in the pass that finds it met', () => {
