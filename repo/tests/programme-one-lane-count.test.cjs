@@ -151,3 +151,16 @@ test('row 476: a dry run judges each step on what the steps before it left', () 
     assert.deepEqual(run('--dry-run'), ['WOULD_RUN', 'WOULD_RUN'], 'two lanes');
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('row 479: the saved lanes are kept one by one, counted from them, and refused whole when one is malformed', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'one-lane-count-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const deps = { attentionDir: dir, now: () => new Date(NOW).toISOString() };
+  let n = 0;
+  const write = part => { const name = `acme/app${n += 1}`; cache.writeCache(name, { complete: true, net: [], lanes: { in_use: 2, picks: [], chores: { items: [], count: 0 }, ...part } }, deps); const { lanes, lanes_unknown: unknown } = cache.readCache(name, deps); return lanes ? [lanes.in_use, lanes.cycles, lanes.prs, lanes.patched] : unknown; };
+  const lane = { issue: 3, pr: 30, assignment: 'g1-3' }, alone = { issue: 9, pr: null, assignment: 'g0-9' }, patched = [{ issue: 3, at: deps.now() }];
+  // One lane a pull request, and none for a member of a train.
+  for (const [cycles, inUse] of [[[], 0], [[lane, alone], 2], [[lane, { ...lane, issue: 6 }], 1], [[lane, { ...alone, pr: 60, shares: true }], 1]]) assert.deepEqual(write({ cycles, prs: [30, 60], patched }), [inUse, cycles, [30, 60], patched], JSON.stringify(cycles));
+  for (const bad of [lane, [{ ...lane, issue: 'x' }], [{ ...lane, pr: '30' }], [{ ...lane, assignment: 7 }]]) assert.equal(write({ cycles: bad }), 'MALFORMED', JSON.stringify(bad));
+  for (const bad of [{ prs: ['30'] }, { prs: 30 }, { patched: [{ issue: 3 }] }, { patched: [{ issue: 3, at: 'now' }] }]) assert.equal(write(bad), 'MALFORMED', JSON.stringify(bad));
+});
