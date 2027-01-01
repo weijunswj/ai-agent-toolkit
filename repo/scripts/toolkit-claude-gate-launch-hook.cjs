@@ -93,7 +93,7 @@ function routeLines(registry, gate, { claudeOnly = false } = {}) {
 }
 
 // Whether a start declares a gate, as launchCheck finds it, for the answer when that runs out of time. It reads the lines
-// with the brief reader itself (toolkit-gate-brief.cjs, which loads nothing), since any other test also refuses ordinary
+// with the brief reader itself (toolkit-gate-brief.cjs, which loads at most the page reader), since any other test also refuses ordinary
 // starts: "Investigate the slow page" holds the letters of a gate. Accepted gap: a brief that quotes a Projects relay
 // counts with any line in it that names a gate, where launchCheck first works out which part is the brief.
 function mayBeGate(input) {

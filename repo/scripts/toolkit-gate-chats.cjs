@@ -326,7 +326,7 @@ class GateChats {
   // ---- The receiver-side decision ----
 
   // { deny } or { notes } (each { text, step }): what a gate chat may do for its job. `chat` is { id, host, gate, job,
-  // jobQuoted, assignment, name }: job is parseJob's result (or null), jobQuoted whether the brief has only quoted Job lines,
+  // jobQuoted, assignment, name }: job is parseJob's result (or null), jobQuoted whether the brief's first Job line was passed over,
   // assignment the brief's Assignment text.
   // Writes the tie when the call is allowed.
   judge({ chat, effects }) {
@@ -362,9 +362,10 @@ class GateChats {
       }
       return { deny: PREFIX + otherJob(chat.gate, own, tie), notes };
     }
-    if (!job && chat.jobQuoted) notes.push(note(`each \`Job:\` line of this chat's brief stands in a code block or a comment, so this ${chat.gate} call was not checked against one.`));
     const expected = expectedTie(chat, record, effects.some(effect => effect?.kind === 'plan' && effect.bind === true));
-    if (expected && !sameTie(expected, tie)) return { deny: PREFIX + briefMismatch(chat.gate, job, expected, tie), notes };
+    const passed = chat.jobQuoted ? passedOver(chat.gate, expected && (chat.job || parseJob(job))) : '';
+    if (expected && !sameTie(expected, tie)) return { deny: `${PREFIX}${briefMismatch(chat.gate, job, expected, tie)}${passed && ` Also, ${passed}`}`, notes };
+    if (passed) notes.push(note(passed));
     let successor = null;
     if (chat.gate !== 'G2') {
       const holders = this.holders(hash, chat.gate, tie);
@@ -514,6 +515,12 @@ function expectedTie(chat, record, binds) {
   if (chat.gate === 'G2' && job && job.kind === 'pr' && job.head) return { head: job.head };
   if (chat.gate === 'G0' && !(binds && job && job.kind === 'plan' && !job.plan)) { const plan = planOf(job, chat.assignment); return plan ? { plan } : null; }
   return null;
+}
+
+// What a chat is told whose brief's first Job line is quoted for certain: which line its call was checked against instead. `job` is
+// the one that stands outside, where the call is checked at all; only a G2's head and a G0's plan are.
+function passedOver(gate, job) {
+  return `the first \`Job:\` line of this chat's brief stands in a code block or a comment, where none counts, so this ${gate} call was checked against ${job?.[gate === 'G2' ? 'head' : 'plan'] ? `\`Job: ${job.text}\` instead` : 'no `Job:` line'}.`;
 }
 
 function describe(gate, tie) {

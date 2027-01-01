@@ -39,10 +39,11 @@ function briefFields(lines) {
   out.override = first('Route override');
   out.assignment = first('Assignment');
   // The job this gate chat is for (toolkit-gate-chats.cjs parseJob reads it default-deny).
-  // One that is quoted for certain is none: an old brief in a code block once tied a chat to its job. `jobQuoted` says all are.
-  const jobs = lines.map(line => LINE('Job').exec(line)?.[1]), named = jobs.some(job => job !== undefined), quoted = named ? quotedLines(lines) : [];
+  // One that is quoted for certain is none: an old brief in a code block once tied a chat to its job. `jobQuoted` says that the
+  // first was passed over so, whatever other Job line the brief has: that one may be the chat's order (GateChats.judge tells it).
+  const jobs = lines.map(line => LINE('Job').exec(line)?.[1]), top = jobs.findIndex(job => job !== undefined), quoted = top < 0 ? [] : quotedLines(lines);
   out.job = jobs.find((job, at) => job !== undefined && !quoted[at]) ?? null;
-  if (named && out.job === null) out.jobQuoted = true;
+  if (quoted[top]) out.jobQuoted = true;
   // The task an agent UAT start is for (#1430 S4): the first `Agent UAT:` line, read default-deny as
   // `#<n>` with an optional ` at <full head SHA>`; anything else is no task.
   const agentUat = /^#([1-9]\d{0,8})(?: at ([0-9a-f]{40}))?$/.exec(String(first('Agent UAT') ?? '').replace(/`/g, ''));

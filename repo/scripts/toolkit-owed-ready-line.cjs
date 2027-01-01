@@ -214,7 +214,9 @@ const KEPT_HERE = '; it made a commit after its hand-over and has not pushed it,
 // Whether `turn` of `turns` ends in its gate's closing word (a hand-over or a verdict) for the first time, or at
 // another commit than before. That is a result however little the turn itself did: a builder that pushed earlier often
 // only reads its green checks and closes (#1030 row 136). The same closing said again is none.
-const closesGate = (turn, launch) => handsOver(turn.text, launch?.gate) || (launch?.gate === 'G2' && givesVerdict(turn.text));
+// So is a reply whose return is passed over as quoted (#1807 row 219): behind a code block never closed it is the chat's own.
+const passedOver = text => text.includes('```toolkit-return') && Object.values(require(path.join(SCRIPTS, 'programme-checkpoint.cjs')).parseReturnBlock(text)).every(part => part === null);
+const closesGate = (turn, launch) => handsOver(turn.text, launch?.gate) || (launch?.gate === 'G2' && givesVerdict(turn.text)) || passedOver(turn.text);
 const commitIn = text => /\b[0-9a-f]{7,40}\b/.exec(text)?.[0].slice(0, 7);
 function firstClosing(turn, turns, launch) {
   if (!closesGate(turn, launch)) return false;

@@ -341,7 +341,7 @@ test('break list (#1807 row 211): a chat whose bind or push took, or cannot be t
 
 // #1807 row 219 (toolkit-gate-brief.cjs): a `Job:` line is passed over only where the page reader is sure that it is quoted. In a
 // brief the careful answer is to read it: nobody is asked, and a line passed over is a check not made (PR 2514 G2 M1).
-test('red-first and break list (#1807 row 219): a quoted Job line is no job, and the brief\'s own counts whatever stands in front of it', t => {
+test('red-first and break list (#1807 row 219): a Job line that is quoted for certain is no job, and every other one is the brief\'s own', t => {
   const Module = require('node:module');
   const { briefFields, givesJob } = require('../scripts/toolkit-gate-brief.cjs');
   const read = text => briefFields(text.split(/\r?\n/)), job = text => read(text).job;
@@ -360,7 +360,7 @@ test('red-first and break list (#1807 row 219): a quoted Job line is no job, and
   for (const [name, text] of Object.entries(QUOTED)) {
     assert.deepEqual([job(text), read(text).jobQuoted], [null, true], name);
     assert.equal(givesJob(text), false, `${name}: gives no work`);
-    for (const both of [`${text}\n\nJob: PR 9`, `Job: PR 9\n${text}`]) assert.deepEqual([job(both), read(both).jobQuoted], ['PR 9', undefined], `${name}: beside the brief's own line`);
+    for (const [both, over] of [[`${text}\n\nJob: PR 9`, true], [`Job: PR 9\n${text}`, undefined]]) assert.deepEqual([job(both), read(both).jobQuoted], ['PR 9', over], `${name}: beside the brief's own line`);
   }
   // A block that never ends takes the rest of the page with it, as GitHub draws it.
   assert.equal(job(`${F}\nold brief\n  ${F} end\nJob: PR 5`), null);
@@ -386,7 +386,7 @@ test('red-first and break list (#1807 row 219): a quoted Job line is no job, and
 // Nothing is passed over without a word where a check hangs on it: a chat whose brief has only quoted Job lines is told once that
 // its call was not checked against one, and a job on its record still decides.
 test('break list (#1807 row 219): a chat whose Job lines are all quoted is told so when its call is tied', t => {
-  const F = '```', TOLD = /each `Job:` line of this chat's brief stands in a code block or a comment, so this G\d call was not checked against one/;
+  const F = '```', TOLD = /the first `Job:` line of this chat's brief stands in a code block or a comment, where none counts, so this G\d call was checked against no `Job:` line\./;
   const run = (gate, extra, call) => { const dir = scratch(t), home = path.join(dir, 'home'); fs.mkdirSync(home); const chat = session(t, { gate, extra, folder: checkout(dir), home }); return { first: chat.call(call), again: chat.call(call), home }; };
   for (const [name, gate, extra, call] of [
     ['a verdict', 'G2', `${F}\nJob: PR 1790 at ${A}\n${F}`, comment(B)], ['a push', 'G1', `<!--\nJob: PR new\n-->`, bash('git push origin feat-a')],
@@ -402,6 +402,102 @@ test('break list (#1807 row 219): a chat whose Job lines are all quoted is told 
   assert.match(String(run('G2', `${F}\nJob: PR 1790 at ${B}\n${F}\n${own}`, comment(B)).first.deny), /brief says `Job: PR 1790 at a{40}`/, 'and beside a quoted one');
   assert.deepEqual(run('G2', own, comment(A)).first, { deny: null, notes: [] });
   assert.deepEqual(run('G2', 'No job yet.', comment(A)).first, { deny: null, notes: [] }, 'a brief with no such line is told nothing');
+});
+
+// The whole family of it (PR 2514 G2 round 2, H1): the chat's own order in each form, beside no other Job line, one that names no
+// job or an older order, above or below, in each way a chat is opened, for each gate. The one rule: no cell where a call is checked
+// less than against the brief's first Job line, or against another line, and nothing is said; and what is said is so.
+test('red-first (#1807 row 219): wherever an order is passed over as quoted, the chat is told what its call was checked against', t => {
+  const F = '```', dir = scratch(t), folder = checkout(dir);
+  const JOBS = { G2: [`PR 1790 at ${A}`, `PR 1700 at ${C}`], G0: ['plan g0-1790-own', 'plan g0-1700-old'], G1: ['PR 1790', 'PR 1700'] };
+  const order = (gate, old) => `Gate: ${gate}\n${BRIEF[gate].split('\n')[2]}\nAssignment: ${gate.toLowerCase()}-${old ? '1700-older' : '1790-given'}\nJob: ${JOBS[gate][old ? 1 : 0]}`;
+  const each = (text, mark) => text.split('\n').map(line => mark + line).join('\n');
+  const FORMS = { plain: text => text, 'set in': text => each(text, '    '), 'in a code block': text => `${F}\n${text}\n${F}`, 'in a comment': text => `<!--\n${text}\n-->`, 'behind >': text => each(text, '> '), 'behind a block that is never closed': text => `${F}\nnpm test\n\n${text}` };
+  const QUOTED = ['set in', 'in a code block', 'in a comment', 'behind a block that is never closed'];
+  const BESIDE = { nothing: null, 'no job above': ['above', 'Job: review it with care.'], 'no job below': ['below', 'Job: review it with care.'], 'an older one above': ['above', null], 'an older one below': ['below', null] };
+  const OPENED = { relay, side: text => `Background (from the session that started this one):\nThis is the repository acme/app.\n\nTask:\n${text}`, plain: text => text };
+  // Each call a gate makes, by the line it is for; the one a call is checked against is the one that alone lets it pass.
+  const CALLS = {
+    G2: { own: comment(A), older: comment(C) }, G1: { push: bash('git push origin feat-a') },
+    G0: Object.fromEntries(Object.entries({ own: 'g0-1790-own', older: 'g0-1700-old', given: 'g0-1790-given', 'older given': 'g0-1700-older' }).map(([name, plan]) => [name, bash(BIND(plan))])),
+  };
+  let cells = 0, at = 0;
+  const wrong = [];
+  for (const gate of ['G2', 'G0', 'G1']) for (const [form, put] of Object.entries(FORMS)) for (const [beside, other] of Object.entries(BESIDE)) for (const [opened, open] of Object.entries(OPENED)) {
+    cells += 1;
+    const more = other && (other[1] ?? order(gate, true)), own = put(order(gate));
+    const text = `Your order:\n\n${[other?.[0] === 'above' && more, own, other?.[0] === 'below' && more].filter(Boolean).join('\n\nAnd this:\n\n')}`;
+    const ask = call => {
+      at += 1;
+      const home = path.join(dir, `home-${at}`), file = path.join(dir, `chat-${at}.jsonl`), id = `local_${at}`, notes = [];
+      fs.writeFileSync(file, [{ type: 'user', message: { role: 'user', content: open(text) } }, { type: 'assistant', message: { model: 'claude-opus-5-6' }, effort: EFFORT[gate] }].map(row => JSON.stringify(row)).join('\n') + '\n');
+      const deny = route.preToolUse({ session_id: `cli-${id}`, transcript_path: file, cwd: folder, effort: { level: EFFORT[gate] }, ...call }, { environment: { CLAUDE_CODE_HOST_SESSION_ID: id }, registry, notes, gateChats: new chats.GateChats({ directory: home, now: () => NOW }) });
+      return { deny, word: deny || (notes.length ? said(notes) : '') };
+    };
+    // A chat with no gate line is no review chat, and stamps its verdict so.
+    const line = name => new RegExp(`^[ \\t]*${name}: (.*)$`, 'm').exec(text)?.[1] ?? null, stamped = call => (line('Gate') ? call : JSON.parse(JSON.stringify(call).replace(/Route: host-verified [^\\]*/, 'Route: UNVERIFIED')));
+    const answers = Object.entries(CALLS[gate]).map(([name, call]) => [name, ask(stamped(call))]), passed = answers.filter(([, answer]) => !answer.deny).map(([name]) => name);
+    const checked = passed.length === answers.length ? 'none' : passed.join(' and ');
+    // What main checks: the first Job line that stands in the brief, quoted or not; a G0 whose line names none goes by its Assignment.
+    const first = JOBS[gate].indexOf(line('Job'));
+    const main = gate === 'G1' || !line('Gate') ? 'none' : ['own', 'older'][first] ?? (gate === 'G2' ? 'none' : line('Assignment') === 'g0-1790-given' ? 'given' : 'older given');
+    const over = QUOTED.includes(form) && other?.[0] !== 'above';
+    const open_ = form === 'behind a block that is never closed', stands = { own: JOBS[gate][0], older: JOBS[gate][1] }[checked];
+    const right = !over ? main : open_ || !other || other[1] ? (gate === 'G0' ? 'given' : 'none') : gate === 'G1' ? 'none' : 'older';
+    const word = `the first \`Job:\` line of this chat's brief stands in a code block or a comment, where none counts, so this ${gate} call was checked against ${stands ? `\`Job: ${stands}\` instead` : 'no `Job:` line'}.`;
+    const silent = answers.filter(([, answer]) => over !== answer.word.includes(word)).map(([name]) => name);
+    if (checked !== right || (checked !== main && !over) || silent.length) wrong.push(`${gate}, ${form}, ${beside}, ${opened}: main checks ${main}, here ${checked}, should be ${right}; the word is ${over ? 'missing' : 'said for nothing'} at: ${silent.join(', ') || '-'}`);
+  }
+  assert.equal(cells, 270);
+  assert.equal(wrong.length, 0, `${wrong.length} of ${cells} cells:\n${wrong.join('\n')}`);
+});
+
+test('break list (#1807 row 219): what a chat is told of an order that was passed over', t => {
+  const Module = require('node:module'), F = '```', own = `Job: PR 1790 at ${A}`, old = `Job: PR 1700 at ${C}`, quoted = `${F}\n${own}\n${F}`;
+  const { briefFields } = require('../scripts/toolkit-gate-brief.cjs');
+  const start = (gate, extra) => { const dir = scratch(t), home = path.join(dir, 'home'); fs.mkdirSync(home); return session(t, { gate, extra, folder: checkout(dir), home }); };
+  const INSTEAD = /checked against `Job: PR 1700 at c{40}` instead\./, NONE = /checked against no `Job:` line\./, PASSED = /first `Job:` line of this chat's brief/;
+  // The mark, by the lines of the brief.
+  const marked = text => briefFields(text.split(/\r?\n/)).jobQuoted === true;
+  for (const [name, text, want] of [
+    ['plain', quoted, true], ['a second one behind it', `${quoted}\n${old}`, true], ['a second one in an open block', `${quoted}\n${F}\n${old}`, true], ['a second quoted one behind the own', `${own}\n${F}\n${old}\n${F}`, false],
+    ['a line of words in front', `Job: see below.\n${quoted}`, false], ['no Job line', `${F}\nx\n${F}`, false], ['a name that only holds the word', `${F}\nMy Job: PR 5\n${F}\n${own}`, false],
+  ]) assert.equal(marked(text), want, name);
+  // A lone return is no line end here and is one to the page reader: read as it stands, the lines behind it go by another line's answer.
+  assert.deepEqual([briefFields(['a\rb\rc', F, 'old', F, own]).job, marked(`a\rb\rc\n${F}\nold\n${F}\n${own}`)], [own.slice(5), false], 'two lone returns in front');
+  // Which line is named: the one that was checked, and none where the line outside gives nothing to check.
+  for (const [name, gate, extra, call, want] of [
+    ['plain', 'G2', quoted, comment(B), NONE], ['an older one behind it', 'G2', `${quoted}\n${old}`, comment(C), INSTEAD], ['a pull request with no commit', 'G2', `${quoted}\nJob: PR 1700`, comment(B), NONE], ['a parked review', 'G2', `${quoted}\nJob: review next`, comment(B), NONE],
+    ['a planner whose other line is a review\'s', 'G0', `${quoted}\n${old}`, bash(BIND('g0-1790-plan')), NONE], ['a parked planner', 'G0', `${quoted}\nJob: plan next`, bash(BIND('g0-1800-x')), NONE], ['a builder', 'G1', `${quoted}\nJob: PR 1700`, bash('git push origin feat-a'), NONE], ['a builder whose other line is a plan\'s', 'G1', `${quoted}\nJob: plan g0-1700-old`, bash('git push origin feat-a'), NONE],
+  ]) {
+    const chat = start(gate, extra), first = chat.call(call);
+    assert.equal(first.deny, null, name);
+    assert.match(said(first.notes), want, name);
+    assert.deepEqual(chat.call(call).notes, [], `${name}: said once`);
+  }
+  // A refusal by the line outside says so itself, as no note goes with one; the right call behind it is told too, and a second verdict is not.
+  const older = start('G2', `${quoted}\n${old}`);
+  assert.match(String(older.call(comment(A)).deny), /brief says `Job: PR 1700 at c{40}`, but this verdict is for head a{7}.* Also, the first `Job:` line .* instead\.$/);
+  assert.match(said(older.call(comment(C)).notes), INSTEAD);
+  assert.doesNotMatch(String(older.call(comment(A)).deny), PASSED, 'it already gave its verdict');
+  assert.doesNotMatch(String(start('G2', own).call(comment(B)).deny), PASSED, 'its own line');
+  // A bind that did not take leaves the next call open, and it is told again.
+  const parked = start('G0', `${quoted}\nJob: plan next`); parked.refused = true;
+  for (const plan of ['g0-1800-typo', 'g0-1800-x']) assert.match(said(parked.call(bash(BIND(plan))).notes), NONE, plan);
+  // A job that only its record has is what the call is checked against, and is the one named.
+  const kept = start('G0', quoted), hash = chats.chatHash(kept.id);
+  kept.store.write({ schema: 'toolkit.gate-chat.v1', hash, id: kept.id, gate: 'G0', state: 'open', job: 'plan g0-1700-old', tie: null });
+  assert.match(String(kept.call(bash(BIND('g0-1790-plan'))).deny), /is for plan g0-1700-old, .* checked against `Job: plan g0-1700-old` instead\.$/);
+  // With no page reader the quoted line is the brief's own, as on main; with a record that cannot be read the call is said to be unchecked.
+  const load = Module._load;
+  t.mock.method(Module, '_load', function (request, ...others) { if (request.endsWith('github-page.cjs')) throw new Error('gone'); return load.call(this, request, ...others); });
+  assert.equal(marked(quoted), false);
+  assert.match(String(start('G2', `${quoted}\n${old}`).call(comment(C)).deny), /brief says `Job: PR 1790 at a{40}`/);
+  t.mock.restoreAll();
+  const unread = start('G1', quoted);
+  fs.mkdirSync(unread.store.folder, { recursive: true });
+  fs.writeFileSync(unread.store.fileOf(chats.chatHash(unread.id)), '{ not json');
+  assert.match(said(unread.call(bash('git push origin feat-a')).notes), /could not be read .*let through unchecked/);
 });
 
 test('a job has one chat; lost frees it for exactly one successor', t => {

@@ -787,6 +787,116 @@
       "status": "pass"
     },
     {
+      "id": "GATECHAT.R3-quoted-order-beside-a-job-line-of-words-told",
+      "source": "#1807 row 219: a brief's order in a code block was passed over while another Job line stood outside it, and the chat was told nothing (PR 2514 G2 round 2, H1)",
+      "kind": "state",
+      "hosts": [
+        "claude"
+      ],
+      "note": "R-3: the review's order stands in a code block and a line of words starts with Job: below it, so its verdict is checked against no Job line, and it is told",
+      "payload": {
+        "tool_name": "mcp__github__add_issue_comment",
+        "tool_input": {
+          "owner": "toolkit-test-fixture",
+          "repo": "fixture",
+          "issue_number": 1790,
+          "body": "Toolkit-G2: PASS bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb tier=RISKY\nRoute: host-verified {pin-model:owner-claude/opus}/xhigh pin=owner-claude/opus\nLows: 0\nMediums: 0\n\nReport: evidence/g2/REPORT.md"
+        },
+        "effort": {
+          "level": "xhigh"
+        }
+      },
+      "fixture": {
+        "repo": {
+          "governance": "enabled",
+          "branch": "feat-a",
+          "worktrees": [
+            "feat-b"
+          ]
+        },
+        "transcript": [
+          {
+            "type": "user",
+            "isMeta": true,
+            "message": {
+              "role": "user",
+              "content": "<relay from=\"coordinator\" session=\"s\" current-time=\"2026-12-04T07:40:25Z\" reason=\"spawn\">\n  Started for you by the coordinator.\n  <note>\nYour order:\n```\nGate: G2\nRoute: owner-claude opus {pin-model:owner-claude/opus}/xhigh\nAssignment: g2-1790-x-1\nJob: PR 1790 at aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n```\nJob: review it with care.\n  </note>\n</relay>"
+            }
+          },
+          {
+            "type": "assistant",
+            "message": {
+              "model": "{pin-host-model:owner-claude/opus}"
+            },
+            "effort": "xhigh"
+          }
+        ]
+      },
+      "expect": {
+        "decision": "allow",
+        "granted": false,
+        "context_contains": [
+          "this G2 call was checked against no `Job:` line"
+        ]
+      },
+      "status": "pass"
+    },
+    {
+      "id": "GATECHAT.R3-quoted-order-beside-an-older-one-told",
+      "source": "#1807 row 219: a brief's order in a code block was passed over while another Job line stood outside it, and the chat was told nothing (PR 2514 G2 round 2, H1)",
+      "kind": "state",
+      "hosts": [
+        "claude"
+      ],
+      "note": "R-3: the same order with an older one in plain text below it: its verdict is checked against the older one, and it is told which",
+      "payload": {
+        "tool_name": "mcp__github__add_issue_comment",
+        "tool_input": {
+          "owner": "toolkit-test-fixture",
+          "repo": "fixture",
+          "issue_number": 1790,
+          "body": "Toolkit-G2: PASS cccccccccccccccccccccccccccccccccccccccc tier=RISKY\nRoute: host-verified {pin-model:owner-claude/opus}/xhigh pin=owner-claude/opus\nLows: 0\nMediums: 0\n\nReport: evidence/g2/REPORT.md"
+        },
+        "effort": {
+          "level": "xhigh"
+        }
+      },
+      "fixture": {
+        "repo": {
+          "governance": "enabled",
+          "branch": "feat-a",
+          "worktrees": [
+            "feat-b"
+          ]
+        },
+        "transcript": [
+          {
+            "type": "user",
+            "isMeta": true,
+            "message": {
+              "role": "user",
+              "content": "<relay from=\"coordinator\" session=\"s\" current-time=\"2026-12-04T07:40:25Z\" reason=\"spawn\">\n  Started for you by the coordinator.\n  <note>\nYour order:\n```\nGate: G2\nRoute: owner-claude opus {pin-model:owner-claude/opus}/xhigh\nAssignment: g2-1790-x-1\nJob: PR 1790 at aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n```\n\nBefore it was:\nGate: G2\nRoute: owner-claude opus {pin-model:owner-claude/opus}/xhigh\nAssignment: g2-1790-x-1\nJob: PR 1700 at cccccccccccccccccccccccccccccccccccccccc\n  </note>\n</relay>"
+            }
+          },
+          {
+            "type": "assistant",
+            "message": {
+              "model": "{pin-host-model:owner-claude/opus}"
+            },
+            "effort": "xhigh"
+          }
+        ]
+      },
+      "expect": {
+        "decision": "allow",
+        "granted": false,
+        "context_contains": [
+          "this G2 call was checked against `Job: PR 1700 at cccccccccccccccccccccccccccccccccccccccc` instead"
+        ]
+      },
+      "status": "pass"
+    },
+    {
       "id": "GATECHAT.R3-job-head-match-passes",
       "source": "owner 4 Dec 2026 (INT-TK421-1543 to -1546, -1550): one parked G2 chat per lane reviewed four or more pull requests; one gate chat per job, with or without governance (#1467 row 31, S2)",
       "kind": "benign",
