@@ -1,5 +1,13 @@
 # Toolkit Changelog
 
+## 3.362.6
+
+### Fixed
+
+- **A computer with many old chats is read again:** with over 5,000 session files of the Claude desktop app, the turn-end check read no side session at all and the session waiter stopped with a fault. Files older than the chat no longer count. The newer ones are read for 8 seconds at a turn end, newest first, and the next turn end goes on with those not reached. The check says once a day how many there were, and the waiter says it each time.
+- **A row that waits is not left to build:** a row confirmed as waiting on a person, a reply, a date or a live step is left out of the count of rows to build. A task whose open rows all wait reads BLOCKED and names the waits, takes no lane and is no pick for one. It comes back by itself when a wait ends. A task with one row to build reads as before, with the count of the rows that can be built. Every finding that asks for a task's start or next slice takes the same answer, so a task whose rows all wait is no longer named as the stuck end of a chain, as merged and left open, or as idle.
+- **A wait on a read that did not finish covers that read only:** it ends when that read works, and the line comes back after its own quiet time, four hours for live reads of GitHub. The line names each read and since when that one failed, and says that nothing was read live only where no live read worked since. Before, one look by hand kept later time-outs hidden for a day.
+
 ## 3.362.5
 
 ### Fixed

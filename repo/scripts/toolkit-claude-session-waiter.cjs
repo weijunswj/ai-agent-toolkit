@@ -64,8 +64,8 @@ class StartedSessions {
       return true;
     } catch (error) { return error.code !== 'ENOENT'; }
   }
-  // { items, working }: the returns this chat was not told of, and the sessions still at work; with `checks`, also the
-  // builds whose checks finished with no hand-over. GitHub not answering leaves those to the next read and the turn end.
+  // { items, working, left }: the returns this chat was not told of, the sessions still at work and the words for session
+  // files not read, or null; with `checks`, also the builds whose checks finished with no hand-over. GitHub not answering leaves those to the next read and the turn end.
   read({ checks = false } = {}) {
     const hook = owedCheck();
     const nowMs = this.#deps.nowMs ?? Date.now();
@@ -89,7 +89,7 @@ class StartedSessions {
     // Its own copy of `deps`, since the deadline of a turn end's live reads belongs to one.
     const done = checks ? require('./toolkit-owed-checks-done.cjs').checksDone({ repository, transcript, side, archived, self: this.#self, env: this.#env, deps: { ...this.#deps } }).items : [];
     // A session's message opens a turn by itself.
-    return { items: turn.untold([...items.filter(item => item.section !== 'message'), ...done]), working };
+    return { items: turn.untold([...items.filter(item => item.section !== 'message'), ...done]), working, left: side.left };
   }
 }
 
@@ -172,16 +172,17 @@ class SessionWaiter {
     }), this.#settleMs);
   }
   #read(options) {
-    const { items, working } = this.#sessions.read(options);
-    return { items: items.filter(item => !this.#reported.includes(hashOf(item.key))), working };
+    const { items, ...rest } = this.#sessions.read(options);
+    return { items: items.filter(item => !this.#reported.includes(hashOf(item.key))), ...rest };
   }
   #look({ atLimit = false, checks = false } = {}) {
-    const { items, working } = this.#read({ checks });
+    const { items, working, left } = this.#read({ checks });
+    const unread = left ? ` Not known: ${left}. Check those with the app's session list.` : '';
     this.#reported.push(...items.map(item => hashOf(item.key)));
     if (items.length) this.#claim(this.#sessions.claim);
-    if (items.length) return this.#end('RETURNED', `work came back here.\n${returnedText(items)}${working.length ? ` Still at work: ${titles(working)}. ${startStep()}` : ''}`);
-    if (atLimit && working.length) return this.#end('LIMIT', `its time limit passed, ${Math.round(this.#limitMs / 60000)} minutes with no return. Still at work: ${titles(working)}. Check that each still runs. ${startStep()}`);
-    if (atLimit) this.#end('LIMIT', 'no session this chat started is at work any more. Nothing to do.');
+    if (items.length) return this.#end('RETURNED', `work came back here.\n${returnedText(items)}${working.length ? ` Still at work: ${titles(working)}. ${startStep()}` : ''}${unread}`);
+    if (atLimit && working.length) return this.#end('LIMIT', `its time limit passed, ${Math.round(this.#limitMs / 60000)} minutes with no return. Still at work: ${titles(working)}. Check that each still runs. ${startStep()}${unread}`);
+    if (atLimit) this.#end('LIMIT', left ? `no session this chat started is at work any more, of those it could read.${unread}` : 'no session this chat started is at work any more. Nothing to do.');
   }
   #end(outcome, text) {
     clearTimeout(this.#settle);
