@@ -228,6 +228,15 @@ test('break list, an approved merge: a quoted text that the two shells end in di
   const ctx = context(t); assert.notEqual(mergeOf(ctx, 'gh pr merge N PIN --body "a\\" --match-head-commit B "', 301)(POWERSHELL), '');
   assert.match(mergeOf(ctx, 'gh pr merge N PIN --later', 302)(BASH), /Write it plainly: `gh pr merge <number> --repo owner\/name --merge --match-head-commit <sha>`/);
 });
+// The same for a merge through the API: the commit it names is the one GitHub is given, and no other.
+test('break list, an approved merge through the API: only the commit that GitHub is given counts', t => {
+  const ctx = context(t); let number = 500; const U = 'gh api -X PUT repos/owner/a/pulls/N/merge'; const said = (form, reader) => mergeOf(ctx, form.replaceAll('U', U).replace(/=A\b/g, `=${SHA}`).replace(/=B\b/g, `=${OTHER_SHA}`), number += 1)(reader);
+  const refused = ['U -f sha=B', 'U -f sha=A -f sha=B', 'U -f sha=A -fsha=B', 'U -f sha=A --raw-field "sha"=B', 'U --input f -f sha=A', 'U -f merge_method=merge # -f sha=A', 'U; echo -f sha=A', 'echo -f sha=A && U', 'U --hostname ghe.example.com -f sha=A', 'U -f sha=A; gh api -X PUT repos/owner/a/pulls/9/merge', '(U -f sha=A -F sha=B'];
+  for (const reader of [BASH, TAB, CODEX, POWERSHELL]) {
+    assert.deepEqual(refused.filter(form => !said(form, reader)), [], reader.join());
+    assert.deepEqual(['U -f sha=A', 'U -f "commit_title=a; b # c" -f sha=A', 'U -f sha=A # as approved', 'U -f sha=A; git status', "U -f 'sha=A'"].flatMap(form => (said(form, reader) ? [`${form} => ${said(form, reader).slice(0, 160)}`] : [])), [], reader.join());
+  }
+});
 // The closing check is given every title and body of the merge, whatever stands in front of it or behind it.
 test('break list, an approved merge: a title or a body behind glued options is checked for closing words', t => {
   const ctx = context(t); let number = 400; let texts = null; const guard = { checkPullRequest: (_, { mergeTexts }) => { texts = mergeTexts; return { status: 'allowed' }; } };

@@ -410,10 +410,11 @@ function storePushRefusal(command, cwd, { registryOptions = {}, shell = null, re
 function ghOption(words, long, short) {
   let value = '';
   for (let index = 0; index < words.length; index += 1) {
-    const word = words[index];
+    // A short one may stand behind those of its neighbours that take no value (`-dH x`).
+    const word = words[index].replace(/^-[defw]+(?=[A-Za-z])/, '-');
     if (word === long || word === short) value = words[++index] || '';
     else if (word.startsWith(`${long}=`)) value = word.slice(long.length + 1);
-    else if (word.startsWith(short) && word.length > 2) value = word.slice(2);
+    else if (word.startsWith(short) && word.length > 2) value = word.slice(word[2] === '=' ? 3 : 2);
   }
   return value;
 }
