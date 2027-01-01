@@ -211,7 +211,7 @@ test('each job that checks needs its own job set, and the tests-gate job every s
   assert.deepEqual(shards.LEG_SETS.legs, ['tests-linux', 'tests-windows']);
   assert.deepEqual(shards.LEG_SETS.tests, ['tests-gate']);
   assert.deepEqual(shards.LEG_SETS.gate, ['tests-clock-ahead', 'hook-pack', 'hook-pack-windows']);
-  assert.deepEqual(shards.LEG_SETS.validate, ['gate', 'issue-closure']);
+  assert.deepEqual(shards.LEG_SETS.validate, ['gate', 'issue-closure', 'compare-checks']);
   const jobs = (set, mutate = () => {}) => {
     const needs = legsFor(set);
     mutate(needs);
@@ -228,6 +228,10 @@ test('each job that checks needs its own job set, and the tests-gate job every s
     ['validate', 'the gate skipped', (n) => { n.gate.result = 'skipped'; }, /gate finished as skipped/],
     ['validate', 'the gate missing', (n) => { delete n.gate; }, /required job gate is missing/],
     ['validate', 'issue-closure failed (a bad body)', (n) => { n['issue-closure'].result = 'failure'; }, /issue-closure finished as failure/],
+    ['validate', 'compare-checks failed (a lost answer)', (n) => { n['compare-checks'].result = 'failure'; }, /compare-checks finished as failure/],
+    ['validate', 'compare-checks cancelled', (n) => { n['compare-checks'].result = 'cancelled'; }, /compare-checks finished as cancelled/],
+    ['validate', 'compare-checks missing', (n) => { delete n['compare-checks']; }, /required job compare-checks is missing/],
+    ['validate', 'compare-checks skipped', (n) => { n['compare-checks'].result = 'skipped'; }, /compare-checks finished as skipped/],
     ['validate', 'issue-closure missing', (n) => { delete n['issue-closure']; }, /required job issue-closure is missing/],
     ['tests', 'the tests-gate failed (a failed leg or summary check)', (n) => { n['tests-gate'].result = 'failure'; }, /test job tests-gate finished as failure/],
     ['tests', 'the tests-gate skipped', (n) => { n['tests-gate'].result = 'skipped'; }, /tests-gate finished as skipped/],
@@ -605,15 +609,16 @@ function assertValidateGuard(WORKFLOW) {
   const verify = `          ${shards.GATE_VERIFY_COMMAND}`;
   const heavyIf = "    if: ${{ !cancelled() && needs.route.outputs.mode != 'light' }}\n";
   const gateNeeds = 'needs: [route, tests-clock-ahead, hook-pack, hook-pack-windows]';
-  const validateNeeds = 'needs: [gate, issue-closure]';
+  const validateNeeds = 'needs: [gate, issue-closure, compare-checks]';
   const mutations = [
     ['a title or body edit cancels the run in progress', WORKFLOW.replace("  cancel-in-progress: ${{ github.event.action != 'edited' }}\n", '  cancel-in-progress: true\n')],
     ['no new commit cancels the run in progress', WORKFLOW.replace("  cancel-in-progress: ${{ github.event.action != 'edited' }}\n", '  cancel-in-progress: false\n')],
     ['a body edit no longer runs the checks', WORKFLOW.replace('types: [opened, edited, reopened, synchronize]', 'types: [opened, reopened, synchronize]')],
     ['edit runs in their own group, racing the code run', WORKFLOW.replace("github.event_name == 'pull_request' && github.ref ||", "github.event_name == 'pull_request' && format('{0}-{1}', github.ref, github.event.action) ||")],
     ['the gate not waiting for the clock-ahead run', WORKFLOW.replace(gateNeeds, 'needs: [route, hook-pack, hook-pack-windows]')],
-    ['the aggregate not waiting for the gate', WORKFLOW.replace(validateNeeds, 'needs: [issue-closure]')],
-    ['the aggregate needing the test jobs directly (a light run would skip them)', WORKFLOW.replace(validateNeeds, 'needs: [gate, hook-pack, issue-closure]')],
+    ['the aggregate not waiting for the gate', WORKFLOW.replace(validateNeeds, 'needs: [issue-closure, compare-checks]')],
+    ['the aggregate not waiting for the comparison with main', WORKFLOW.replace(validateNeeds, 'needs: [gate, issue-closure]')],
+    ['the aggregate needing the test jobs directly (a light run would skip them)', WORKFLOW.replace(validateNeeds, 'needs: [gate, hook-pack, issue-closure, compare-checks]')],
     ['the aggregate condition removed', WORKFLOW.replace(`${validateNeeds}\n    if: \${{ always() }}\n`, `${validateNeeds}\n`)],
     ['the aggregate left to GitHub in a cancelled run', WORKFLOW.replace(`${validateNeeds}\n    if: \${{ always() }}\n`, `${validateNeeds}\n    if: \${{ !cancelled() }}\n`)],
     ['the gate condition removed (a failed pack would skip it)', WORKFLOW.replace(`${gateNeeds}\n    if: \${{ !cancelled() }}\n`, `${gateNeeds}\n`)],
@@ -637,7 +642,11 @@ function assertValidateGuard(WORKFLOW) {
     ['the clock-ahead job removed', WORKFLOW.replace(/\n  tests-clock-ahead:\n[\s\S]*?(?=\n  hook-pack:\n)/, '')],
     ['the clock-ahead run narrowed to one file', WORKFLOW.replace('--clock-ahead --clock-offset-days 400', 'repo/tests/skill-routing.test.cjs --clock-offset-days 400')],
     ['the clock-ahead run moved one day only', WORKFLOW.replace('--clock-ahead --clock-offset-days 400', '--clock-ahead --clock-offset-days 1')],
-    ['the closure check removed', WORKFLOW.replace(/\n  issue-closure:\n[\s\S]*?(?=\n  gate:\n)/, '')],
+    ['the closure check removed', WORKFLOW.replace(/\n  issue-closure:\n[\s\S]*?(?=\n  compare-checks:\n)/, '')],
+    ['the comparison with main removed', WORKFLOW.replace(/\n  compare-checks:\n[\s\S]*?(?=\n  gate:\n)/, '')],
+    ['the comparison with main skipped on light runs', WORKFLOW.replace('  compare-checks:\n', `  compare-checks:\n    needs: [route]\n${heavyIf}`)],
+    ['the comparison with main given a token', WORKFLOW.replace('          DIFF_BASE: HEAD^1\n', '          DIFF_BASE: HEAD^1\n          GH_TOKEN: ${{ github.token }}\n')],
+    ['the comparison with main allowed to fail', WORKFLOW.replace('      - name: Compare the checks with main\n', '      - name: Compare the checks with main\n        continue-on-error: true\n')],
     ['the aggregate not waiting for closure safety', WORKFLOW.replace(validateNeeds, 'needs: [gate]')],
     ['the closure check given write permissions', WORKFLOW.replace('      issues: read', '      issues: write')],
     ['the closure check skipped on PRs', WORKFLOW.replace("        if: ${{ github.event_name == 'pull_request' }}", "        if: ${{ github.event_name == 'push' }}")],

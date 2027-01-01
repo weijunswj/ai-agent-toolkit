@@ -127,6 +127,7 @@ const WHOLE_HISTORY = Object.freeze({
   'personal-data-sweep.yml sweep: fetch-depth 0': 'every commit message; of the files, only those of the commit it runs',
   'source-watch-pr.yml notify: fetch-depth 0': 'main and the review branch it adds a commit to',
   'source-watch-pr.yml notify: a download in a command': 'main as it is at that moment',
+  'validate.yml compare-checks: fetch-depth 0': 'the files of the base of the change, and the commits since, with the heads that a merge train boarded',
   'validate.yml gate: fetch-depth 0': 'the base of the change, the commits since, and main before the base, for the commit that brought the growth limit',
 });
 
@@ -143,7 +144,7 @@ test('red-first: every job that downloads the whole history has the time for it,
   assert.deepEqual(jobs.map(({ file, job }) => `${file} ${job}: fetch-depth 0`).sort(), Object.keys(WHOLE_HISTORY).filter(what => what.endsWith(': fetch-depth 0')).sort(), 'the command sees each job the list names');
   assert.deepEqual(historyTime.timeErrors(jobs, MEASURED + HALF_A_YEAR * historyTime.WEEK_BYTES), []);
   // What the jobs do besides the download keeps a limit of its own, so a check that hangs ends as early as before.
-  for (const [file, name, most] of [['personal-data-guard.yml', 'Check for personal data', 15], ['personal-data-push.yml', 'Check for personal data', 15], ['personal-data-sweep.yml', 'Sweep what is already here', 60], ['validate.yml', 'Run validation', 15]]) {
+  for (const [file, name, most] of [['personal-data-guard.yml', 'Check for personal data', 15], ['personal-data-push.yml', 'Check for personal data', 15], ['personal-data-sweep.yml', 'Sweep what is already here', 60], ['validate.yml', 'Run validation', 15], ['validate.yml', 'Compare the checks with main', 15]]) {
     const step = read(`.github/workflows/${file}`).split(/^(?= {6}- )/m).find(text => text.startsWith(`      - name: ${name}\n`));
     assert.equal(minutesOf(step, ' {6}(?:- | {2})'), most, file);
   }
@@ -479,7 +480,7 @@ test('the short jobs of the test workflows start no program, so their answer nee
   assert.deepEqual(oneCommit.map(([file, job]) => `${path.posix.basename(file)} ${job}`), [...inTests, ...inTests, 'validate.yml route', 'validate.yml tests-clock-ahead', 'validate.yml hook-pack', 'validate.yml hook-pack-windows', 'validate.yml issue-closure', 'validate.yml validate']);
   const commands = new Set(oneCommit.filter(([, job]) => !OTHERS.includes(job)).flatMap(([, , [command, ...more]]) => { assert.deepEqual(more, [], 'one command'); return command; }));
   assert.equal(commands.size, 4);
-  const passed = { TEST_LEGS: JSON.stringify(Object.fromEntries(['gate', 'issue-closure', 'tests-gate'].map(job => [job, { result: 'success' }]))) };
+  const passed = { TEST_LEGS: JSON.stringify(Object.fromEntries(['gate', 'issue-closure', 'compare-checks', 'tests-gate'].map(job => [job, { result: 'success' }]))) };
   const asked = [...commands].flatMap(command => (command.includes('ci-validate-route.cjs route ')
     ? EVENTS.map(([label, env, says]) => ({ label: `${command}, ${label}`, says, probe: ask(command, env) }))
     : [{ label: command, says: /^Every job the (?:tests|validate) job needs passed/, probe: ask(command, passed) }]));
