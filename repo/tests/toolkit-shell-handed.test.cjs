@@ -53,6 +53,11 @@ const TABLES = {
     stopped: ["[ -v 'a[$(X)]' ]", "[[ -v 'a[$(X)]' ]]", "declare 'a[$(X)]=1'"],
     runs: ["[ \"$x\" = 'X' ]", "read -p 'X' x", "a='X'; echo b"],
   },
+  // Stopped before this rule too, and lost for a while as it was written.
+  'a value or a document mark in front': {
+    stopped: ["echo 'X' | eval 'do $l'", "echo 'X' | eval ' $l'", "echo 'X' | env -S ';$l'", "echo 'X' | eval -- '<<Z\nZ'", 'bash -c sh <<< X', "iex <<< 'X'", "watch <<< 'X'"],
+    runs: ["echo 'X' | grep ' $l'", "cat <<< 'X'"],
+  },
   'text alone': {
     stopped: [],
     runs: ["printf '%s' 'X'", "curl -d 'X' https://example.com", "cd 'X'", "for i in 'X'; do ls; done", "test 'X' = a"],
