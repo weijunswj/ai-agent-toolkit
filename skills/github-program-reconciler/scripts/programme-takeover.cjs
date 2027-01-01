@@ -539,7 +539,6 @@ class TakeoverRun {
   stateCommits() {
     let newest = null;
     let floor = null;
-    let author = null;
     let holder;
     let head = null;
     for (const place of this.store.historyPlaces()) {
@@ -563,13 +562,11 @@ class TakeoverRun {
         const entry = { key: row.sha, at: row.commit.committer.date, what: `state commit ${short(row.sha)}`, url: `https://github.com/${place.repository}/commit/${row.sha}` };
         if (!newest || ms(entry.at) > ms(newest.at)) newest = entry;
       } else if (at && (!floor || ms(at) > ms(floor))) floor = at;
-      // Only the holder writes state documents, so this is the old controller's account.
       const states = rows.filter(entry => own(entry) && STATE_COMMIT.test(firstLine(entry.commit?.message)));
-      author = author || states.find(entry => entry.author?.login)?.author.login || null;
-      // The last one's account alone is the last holder's: an older one may be of the controller before it.
+      // Only the holder writes state documents, so the last one's account is the last holder's: an older one may be of the controller before it.
       if (holder === undefined && states.length) holder = states[0].author?.login || null;
     }
-    return { newest, floor, author, holder: holder ?? null, head };
+    return { newest, floor, holder: holder ?? null, head };
   }
 
   // The repository's comments, newest first. The same read shows the numbers in use.
@@ -621,11 +618,11 @@ class TakeoverRun {
   // Whether the stop stands at `at` (GitHub's time of the record, or now before there is one).
   stopHold(stop, at) {
     if (stop.nameless && !this.input.ownerAccount) {
-      return new ProgrammeError(ACCOUNT_UNREAD, `Nothing says which account the old controller writes as: ${stop.nameless}. Its comments and merges are read only for the account this runs as, ${stop.login}, so nothing shows that it stopped. Nothing was claimed. Run the same command again first: a read that failed often works then. If it stays so, sign in with the account it wrote as; where that is out of reach, ask the owner whether it stopped and ${stop.login} may take over, and pass their own words with --owner-stop and --owner-account.`);
+      return new ProgrammeError(ACCOUNT_UNREAD, `Nothing says which account the old controller writes as: ${stop.nameless}. Its comments and merges are read only for the account this runs as, ${stop.login}, so nothing shows that it stopped. Nothing was claimed. ${stop.failed ? 'Run the same command again first: a read that failed often works then. If it stays so, ' : 'No read failed, so a second run says the same: '}ask the owner whether it stopped and ${stop.login} may take over, and pass their own words with --owner-stop and --owner-account.`);
     }
     if (this.input.ownerStop) return null;
     if (stop.unread.length) {
-      return new ProgrammeError('STOP_UNREADABLE', `The old controller's last write could not be read from: ${stop.unread.join(', ')}. That is no proof that it stopped. Run takeover again, or pass the owner's own words that it stopped with --owner-stop.`);
+      return new ProgrammeError('STOP_UNREADABLE', `The old controller's last write could not be read from: ${stop.unread.join(', ')}. That is no proof that it stopped. Run takeover again first; if it stays so, pass the owner's own words that it stopped with --owner-stop.`);
     }
     if (stop.since && !(at - ms(stop.since) >= QUIET_MS)) {
       const what = stop.last && stop.last.at === stop.since ? `the old controller's last own write is ${stop.last.what} at ${stop.last.at} (${stop.last.url})` : `its writes could be read back only to ${stop.since}`;
@@ -657,7 +654,7 @@ class TakeoverRun {
   commentUrl(row) { return row.html_url || `https://github.com/${this.repository}/issues/${this.parent}#issuecomment-${row.id}`; }
 
   // The old holder's own takeover record: who posted it, and its name, only when that record already
-  // names it in public. `why` says why it names no account, `unread` that it was not read.
+  // names it in public. `why` says why it names no account, `unread` that it was not read, `failed` that a second read may be.
   heldRecord(parentDoc) {
     const taken = Array.isArray(parentDoc.private?.takeovers) ? parentDoc.private.takeovers.at(-1) : null;
     const holder = parentDoc.fence.holder_session;
@@ -666,7 +663,7 @@ class TakeoverRun {
     const record = `its takeover record (comment ${taken.comment_id})`;
     if (comment.status !== 200 || !comment.json?.id) {
       const why = `${record} was not read (${comment.status === 404 ? 'it is gone' : unread(comment.status)})`;
-      return { name: null, author: null, why, unread: why };
+      return { name: null, author: null, why, unread: why, failed: comment.status !== 404 };
     }
     const named = new RegExp(`(?<![A-Za-z0-9._-])${escapeRegExp(holder)}(?![A-Za-z0-9_-])`).test(String(comment.json?.body || ''));
     return { name: named && !privateText(holder) ? holder : null, author: comment.json.user?.login || null, why: `${record} names no account` };
@@ -741,13 +738,13 @@ class TakeoverRun {
     const held = this.heldRecord(doc);
     Object.assign(facts, { oldName: held.name, oldUnread: held.unread || null });
     facts.stop = this.readStop(facts);
-    const other = [held.author, facts.stop.sources[0].author].find(account => account && !same(account, login));
+    const [commits] = facts.stop.sources;
+    const other = [held.author, commits.holder].find(account => account && !same(account, login));
     if (other) {
       hold('ACCOUNT_MISMATCH', `The controller that holds #${this.parent} writes as ${other}, and this command runs as ${login}. Its comments and merges are read only for the account it runs as, so nothing would show that controller stopped. Sign in as ${other}.`);
       return facts;
     }
-    const [commits] = facts.stop.sources;
-    if (!held.author && !commits.holder) Object.assign(facts.stop, { login, nameless: `${held.why}, and ${commits.read ? 'the state commits read do not name it' : `the state commits were not read (${commits.reason})`}` });
+    if (!held.author && !commits.holder) Object.assign(facts.stop, { login, failed: held.failed || !commits.read, nameless: `${held.why}, and ${commits.read ? 'the state commits read do not name it' : `the state commits were not read (${commits.reason})`}` });
     const refused = this.stopHold(facts.stop, this.clock());
     holds.push(...(refused ? [refused] : []), ...this.laneHold(facts.settings));
     return facts;
@@ -1307,7 +1304,7 @@ function formatTakeover(result) {
     ...(stop ? [`Stop: ${stop.proven ? `proven (${stop.by === 'owner' ? 'the owner\'s words' : 'quiet for 10 minutes'})` : `not proven yet${stop.quiet_at ? `; quiet for 10 minutes at ${stop.quiet_at}` : ''}`}${missed.length ? `; not read: ${missed.join(', ')}` : ''}`] : []),
     ...workLines(result.work),
     ...result.holds.map(entry => `Hold ${entry.code}: ${entry.detail}`),
-    ...formatAsks(result.asks),
+    ...formatAsks(result.asks, Boolean(result.work?.unread.gates)),
     ...(record ? ['', `Record (${record.carrier}${record.unused ? `; an unused one is already there: ${record.unused.url}` : ''}):`, record.line] : [])];
   return `${lines.join('\n')}\n`;
 }

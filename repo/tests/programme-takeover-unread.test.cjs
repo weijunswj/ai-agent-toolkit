@@ -69,6 +69,10 @@ const ACCOUNTS = [
   ]),
   ['its record refused, an older commit alone names one', { record: BAD.refused, commits: 'name only an older one', login: OTHER }, [], 'ACCOUNT_UNREAD'],
   ['its record names no account any more, the commits name none', { record: () => ({ status: 200, json: { id: 7, body: 'x', user: null } }), commits: 'name none' }, [], 'ACCOUNT_UNREAD'],
+  ['its record refused, an older commit alone names another than this one', { record: BAD.refused, commits: 'name only an older one', login: null }, [], 'ACCOUNT_UNREAD'],
+  ['its record refused, an older commit alone names another than this one, the owner\'s words', { record: BAD.refused, commits: 'name only an older one', login: null }, MAY, null],
+  ['its record names this account, an older commit alone names another', { commits: 'name only an older one', login: null }, [], null],
+  ['its record names the other account, an older commit alone names this one', { commits: 'name only an older one' }, [], 'ACCOUNT_MISMATCH'],
   // As before the change: one of the two names it.
   ['its record refused, the commits name the other account', { record: BAD.refused }, [], 'ACCOUNT_MISMATCH'],
   ['its record refused, the commits name this account', { record: BAD.refused, login: null }, [], null],
@@ -96,7 +100,14 @@ for (const [label, options, words, code] of ACCOUNTS) {
     assert.equal(run.error.message, dry.result.holds[0].detail, 'the dry run says what the real one does');
     if (code === 'ACCOUNT_UNREAD') {
       assert.match(run.error.message, /^Nothing says which account the old controller writes as: its takeover record \(comment \d+\) (?:was not read \((?:HTTP 502|an incomplete answer|it is gone)\)|names no account), and (?:the state commits read do not name it|the state commits were not read \(HTTP 502\))\. /);
-      assert.match(run.error.message, /Nothing was claimed\. Run the same command again first: .* sign in with the account it wrote as; .* ask the owner .* --owner-stop and --owner-account\.$/);
+      // A second run is the way only where a read failed; where none did, the owner's words alone lift it. The question says the same.
+      const failed = /HTTP 502|an incomplete answer/.test(run.error.message), owner = 'sk the owner whether it stopped and \\S+ may take over, and pass their own words with --owner-stop and --owner-account\\.$';
+      assert.match(run.error.message, new RegExp(failed ? `Nothing was claimed\\. Run the same command again first: a read that failed often works then\\. If it stays so, a${owner}` : `Nothing was claimed\\. No read failed, so a second run says the same: a${owner}`));
+      const text = printed(fx, words);
+      assert.equal(text.includes('\nRun this dry run again first, as a read failed. If it stays so, ask the owner, one card, before any wait:\n'), failed, text);
+      assert.equal(text.includes('\nAsk the owner now, one card, before any wait:\n'), !failed, text);
+      assert.match(text, failed ? /\n {3}B\. No, or not sure: change nothing -> only their own words, or a run that reads the account, lift this hold\n/ : /\n {3}B\. No, or not sure: change nothing -> only their own words lift this hold\n/);
+      assert.doesNotMatch(text, /sign in with the account/);
     }
   });
 }
@@ -108,7 +119,6 @@ test('the owner is asked once whether it stopped and this account may take over;
   assert.deepEqual(more, []);
   assert.match(ask.question, /^Nothing says which account the old controller \(last write .*\) writes as\. Has it stopped, and may other-account take over\?$/);
   assert.match(ask.options[0].then, /--owner-stop "<the owner's answer, in their words>" --owner-account "<what they said about this account, in their words>" --apply/);
-  assert.match(ask.options[1].then, /run this dry run again.* or sign in with the account it wrote as/);
   const run = fx.takeover(MAY, { session: NEW });
   assert.equal(run.error, null, run.error?.message);
   assert.match(fx.records().at(-1).body, /; old writer stopped: the owner said "it stopped"; its account was not read, and the owner said "yes, the new account may take over"; its last own write is /);
@@ -148,6 +158,12 @@ test('a source of the last writes that was not read is said in the dry run and t
   assert.match(printed(unread(), STOPPED), /\nStop: proven \(the owner's words\); not read: merges \(HTTP 502\)\n/);
   assert.match(printed(unread(), STOPPED, true), /^Takeover claimed, not done yet: \S+ holds #421 at epoch 2 \(was 1; not read: merges\); /);
   assert.doesNotMatch(printed(fixture(), STOPPED), /not read: /);
+});
+
+test('where the open gate chats were not read, the questions come after a second run, as the line of the gate chats says', () => {
+  const dry = failing => { const fx = withCopy(null); fx.github.intercept(call => (failing && ((call.path === 'graphql' && /stateSnapshot/.test(call.body?.query)) || /contents\/state\/acme\/app(?:\?|$)|git\/(?:trees|blobs)/.test(call.path)) ? BAD.refused() : undefined)); return fx.plain([]).result; };
+  assert.match(dry(true), /\nOpen gate chats: not read \(\S+\): run this dry run again before you ask the owner or apply\n[^]*\nRun this dry run again first, as a read failed\. If it stays so, ask the owner, one card, before any wait:\n1\. How many lanes/);
+  assert.match(dry(false), /\nAsk the owner now, one card, before any wait:\n1\. How many lanes/);
 });
 
 test('the words about the account never stand alone, as a printed blank, or with private text', () => {
@@ -234,7 +250,8 @@ test('a read of the old controller\'s last writes, or of the record list, that c
     const run = fx.takeover([], { session: NEW });
     assert.equal(run.error?.code, 'STOP_UNREADABLE', run.error?.message);
     assert.ok(run.error.message.includes(`could not be read from: state commits (${why}), parent comments (${why}), merges (${why}). `), run.error.message);
-    assert.match(run.error.message, /Run takeover again/);
+    assert.match(run.error.message, /Run takeover again first; if it stays so, pass the owner's own words that it stopped with --owner-stop\.$/);
+    assert.match(printed(fx, []), /\nRun this dry run again first, as a read failed\. If it stays so, ask the owner, one card, before any wait:\n1\. Has the old controller/);
   }
   let reads = 0;
   const fx = fixture();

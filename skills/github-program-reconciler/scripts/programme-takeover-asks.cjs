@@ -48,13 +48,13 @@ function stopAsk({ holds, stop, oldName, quietAt, input, commands }) {
   if (!holds.some(code => STOP_CODES.has(code))) return null;
   const apply = applyLine({ holds, input, commands });
   const known = [oldName, stop?.last ? `last write ${stop.last.at}` : null].filter(Boolean);
-  // Waiting does not help here: a second read may, and only the owner knows an account nothing names.
+  // Waiting does not help here: a second read may, where one failed, and only the owner knows an account nothing names.
   if (holds.includes(ACCOUNT_UNREAD)) {
-    return { id: 'old-controller-stopped', question: `Nothing says which account the old controller${known.length ? ` (${known.join(', ')})` : ''} writes as. Has it stopped, and may ${stop.login} take over?`,
+    return { id: 'old-controller-stopped', again: Boolean(stop.failed), question: `Nothing says which account the old controller${known.length ? ` (${known.join(', ')})` : ''} writes as. Has it stopped, and may ${stop.login} take over?`,
       options: [{ label: 'Yes, it has stopped, and this account takes over', then: `run ${apply}` },
-        { label: 'No, or not sure: change nothing', then: 'run this dry run again, as a read that failed often works then, or sign in with the account it wrote as' }] };
+        { label: 'No, or not sure: change nothing', then: `only their own words${stop.failed ? ', or a run that reads the account,' : ''} lift this hold` }] };
   }
-  return { id: 'old-controller-stopped', question: `Has the old controller${known.length ? ` (${known.join(', ')})` : ''} stopped?`,
+  return { id: 'old-controller-stopped', again: holds.includes('STOP_UNREADABLE'), question: `Has the old controller${known.length ? ` (${known.join(', ')})` : ''} stopped?`,
     options: [{ label: 'Yes, it has stopped: take over now', then: `run ${apply}` },
       { label: `No, or not sure: wait${quietAt ? ` until ${quietAt}` : ''}`, then: `run this dry run again ${quietAt ? `at ${quietAt}` : 'later'}; it is ready once the old controller has been quiet for 10 minutes` }] };
 }
@@ -91,9 +91,10 @@ function takeoverAsks({ holds, stop, oldName, quietAt, input, parent, gates, arc
   return [stopAsk({ holds, stop, oldName, quietAt, input, commands }), lanesAsk({ holds, input, commands }), gatesAsk({ gates, input, commands }), archiveAsk({ archiveAllowed, parent })].filter(Boolean);
 }
 
-function formatAsks(asks) {
+function formatAsks(asks, unread = false) {
   if (!asks.length) return [];
-  return ['', `Ask the owner now, ${asks.length === 1 ? 'one card' : `${asks.length} questions together`}, before any wait:`,
+  // The same order as the hold above it: a failed read is made again before anyone is asked about what it would show.
+  return ['', `${unread || asks.some(ask => ask.again) ? 'Run this dry run again first, as a read failed. If it stays so, ask the owner' : 'Ask the owner now'}, ${asks.length === 1 ? 'one card' : `${asks.length} questions together`}, before any wait:`,
     ...asks.flatMap((ask, index) => [`${index + 1}. ${ask.question}`, ...ask.options.map((option, at) => `   ${'ABC'[at]}. ${option.label} -> ${option.then}`)])];
 }
 
