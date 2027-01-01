@@ -129,7 +129,7 @@ class LaneWorld {
       doc.pr = { ...doc.pr, number, state: first.on.merged ? 'MERGED' : 'OPEN', head: first.on.head, checks: { state: 'GREEN', at_head: first.on.head, required_total: 1, required_passed: 1 } };
       doc.prs = listed.map(({ n, on }) => ({ number: n, state: on.merged ? 'MERGED' : 'OPEN', merge_sha: null }));
       const kept = (doc.private.pr_heads || []).filter(entry => !listed.some(({ on }) => on.head === entry.head));
-      doc.private = { ...doc.private, open_prs: listed.filter(({ on }) => !on.merged).map(({ n, on }) => openPr(n, on.head, { pushed: this.pushes.get(n), ...seen.get(n) })), pr_heads: [...kept, ...listed.map(({ n, on }) => ({ pr: n, head: on.head }))] };
+      doc.private = { ...doc.private, open_prs: listed.filter(({ on }) => !on.merged).map(({ n, on }) => openPr(n, on.head, { pushed: this.pushes.get(n), opened: on.createdAt, ...seen.get(n) })), pr_heads: [...kept, ...listed.map(({ n, on }) => ({ pr: n, head: on.head }))] };
       return doc;
     });
   }

@@ -12,9 +12,9 @@ const TIES = Object.freeze([
   (job, number) => job.reviewed.has(number),
   (job, number) => job.unsure.has(number),
   (job, number) => job.makes(number),
-  (job, number) => job.tracked === number && Boolean(job.build?.seeking),
+  (job, number) => job.tracked === number && Boolean(job.build?.seeking) && !job.jobs.openBefore(number, job.build.since),
   (job, number) => job.on === number,
-  (job, number) => job.tracked === number,
+  (job, number) => job.jobs.trackedOpen === number,
 ]);
 const SEEKING = [3, 4];
 const grouped = (list, key) => list.reduce((map, item) => map.set(key(item), [...(map.get(key(item)) || []), item]), new Map());
@@ -71,7 +71,7 @@ class LaneCycles {
   // `signs`: whether a cycle says it is quiet.
   #cycles(parent, docs, board, { signs = true } = {}) {
     const jobs = this.#jobs(parent, docs, board);
-    const owners = new Map([...new Set(jobs.flatMap(job => [...job.open]))].map(number => [number, LaneCycles.#owner(jobs, number)]));
+    const owners = new Map([...new Set(jobs.flatMap(job => [...job.open]))].map(number => [number, LaneCycles.#owner(jobs, number, board.makers?.().taken(number))]));
     const outcomes = new Map(parent.outcomes.map(outcome => [outcome.issue, outcome]));
     return LaneCycles.#withTrains((a, b) => this.#rules.byNumber(outcomes.get(a.issue), outcomes.get(b.issue)) || a.pr - b.pr, jobs.flatMap(job => this.#held(job, [...owners].filter(([, owner]) => owner === job).map(([number]) => number).sort((a, b) => a - b), { board, signs })));
   }
@@ -108,18 +108,18 @@ class LaneCycles {
         const { build, built, reviewed, unsure } = worked;
         const tracked = open.has(view.pr?.number) ? view.pr.number : null;
         const newest = Math.max(...[...built, ...reviewed, ...unsure].filter(number => open.has(number)));
-        const read = build?.pr ?? (build?.seeking && build.head ? null : tracked ?? (Number.isFinite(newest) ? newest : null));
-        const makes = number => (build?.seeking && board.makers?.().of(number).find(made => made.issue === outcome.issue && (made.name === name || (made.name === null && !made.taken)))) || null;
-        return { ...worked, makes, outcome, view, slice: jobs.named ? name : null, doc, role, handed, blocked, underWay, open, tracked, on: last === 'G1' ? build?.pr ?? null : last === 'G2' ? read : null };
+        const read = build?.pr ?? (build?.seeking && build.head ? null : tracked ?? (Number.isFinite(newest) ? newest : build ? null : jobs.trackedOpen));
+        const makes = number => (build?.seeking && board.makers?.().of(number).find(made => made.issue === outcome.issue && (made.name === name || (made.name === null && !build.live)))) || null;
+        return { ...worked, makes, jobs, outcome, view, slice: jobs.named ? name : null, doc, role, handed, blocked, underWay, open, tracked, on: last === 'G1' ? build?.pr ?? null : last === 'G2' ? read : null };
       });
     });
   }
 
   // The job whose cycle open pull request `number` is, or undefined: that of a gate at work on it, one on a task nothing blocks
   // first, else the surest tie.
-  static #owner(jobs, number) {
+  static #owner(jobs, number, taken = false) {
     const another = job => [...job.open].some(other => other !== number && !jobs.some(({ outcome, open }) => outcome !== job.outcome && open.has(other)));
-    const tied = jobs.map(job => ({ job, rank: tie(job, number) })).filter(({ rank }) => rank >= 0)
+    const tied = jobs.map(job => ({ job, rank: tie(job, number) })).filter(({ job, rank }) => rank >= 0 && !(taken && rank >= SEEKING[0] && job.on !== number))
       .sort((a, b) => a.rank - b.rank || a.job.blocked - b.job.blocked || another(a.job) - another(b.job)).map(({ job }) => job);
     const working = tied.filter(job => job.role !== null && job.on === number);
     return working.find(job => !job.blocked) ?? working[0] ?? tied[0];
@@ -128,7 +128,7 @@ class LaneCycles {
   // The cycles of one job, which owns the pull requests `mine`.
   #held(job, mine, { board, signs }) {
     const { outcome, view, build, role, handed, tracked } = job;
-    const cycle = (gate, pr, { head = null, moves = gate && 'gate', aboard = null, landing = false } = {}) => ({ issue: outcome.issue, slice: gate === null && job.makes(pr)?.name === null ? null : job.slice, role: gate, assignment: gate ? view.gate.assignment.id : null, pr, head,
+    const cycle = (gate, pr, { head = null, moves = gate && 'gate', aboard = null, landing = false } = {}) => ({ issue: outcome.issue, slice: gate === null && pr !== null && tie(job, pr) >= SEEKING[0] && !job.makes(pr)?.name ? null : job.slice, role: gate, assignment: gate ? view.gate.assignment.id : null, pr, head,
       quiet: signs && gate !== null && pr === null && this.#rules.jobWork(outcome, view, board)?.kind === 'quiet', moves, train: null, landing, aboard });
     // One it is tied to only as sought stands for a build whose own is not known: the surest tie, never the lower number.
     const stands = mine.filter(number => SEEKING.includes(tie(job, number))).sort((a, b) => tie(job, a) - tie(job, b))[0] ?? null;

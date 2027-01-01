@@ -141,8 +141,8 @@ class TaskJobs {
   get names() { return [MAIN, ...this.#jobs.map(job => job.name)]; }
   has(name) { return this.names.includes(name); }
   get trackedOpen() { return this.open.has(this.#doc?.pr?.number) ? this.#doc.pr.number : null; }
-  // When open pull request `number` was last pushed to, by the commit's own time; NaN where that was not read.
-  pushedAt(number) { return time(listOf(this.#doc?.private?.open_prs).find(entry => entry?.pr === number)?.pushed); }
+  // Whether open pull request `number` was there before `since`, by when GitHub says it was opened; false where that was not read.
+  openBefore(number, since) { return time(listOf(this.#doc?.private?.open_prs).find(entry => entry?.pr === number)?.opened) < since; }
 
   #gateOf(name) { return name === MAIN ? this.#doc?.gate : this.#jobs.find(job => job.name === name)?.gate; }
 
@@ -464,6 +464,10 @@ class PullMakers {
     const made = [...new Set(this.#works.flatMap(({ jobs }) => [...jobs.open]))].map(number => [number, this.of(number)]);
     return made.filter(([, by]) => by.length && !by.some(entry => entry.issue === issue && [name, null].includes(entry.name))).map(([number]) => number).sort((a, b) => a - b);
   }
+  // Whether `number`, which no job is named for, may be that of a builder at work with none of its own known: then that builder's lane stands for it.
+  taken(number) {
+    return !this.of(number).some(({ name }) => name !== null) && this.#works.some(({ jobs, build }) => build?.loose && build.live && jobs.open.has(number) && !jobs.openBefore(number, build.since));
+  }
   #on(number, part) { return this.#works.filter(work => work[part].has(number)); }
   // The open pull requests that can be those of task `issue`'s builders with none known (`loose`), each with its job: of the ones no builder returned
   // on, all where it lists no more than it has such builders, else the one it tracks; never one last pushed to before they all began.
@@ -471,11 +475,11 @@ class PullMakers {
   // one that could have made another of them as well: then it is the task's alone. `taken` is true where one at work may have made it.
   #soughtBy(issue, jobs) {
     const loose = this.#works.filter(work => work.issue === issue && work.build?.loose), tracked = jobs.trackedOpen;
-    const could = number => loose.filter(({ build }) => !(jobs.pushedAt(number) < build.since)), live = number => could(number).filter(({ build }) => build.live);
+    const could = number => loose.filter(({ build }) => !jobs.openBefore(number, build.since)), live = number => could(number).filter(({ build }) => build.live);
     const only = number => [could(number), live(number)].find(list => list.length === 1)?.[0].name ?? null;
     const free = [...jobs.open].filter(number => !this.#on(number, 'built').length && could(number).length);
     const sure = number => free.every(other => other === number || only(other) !== only(number)) || (number === tracked && could(number).length === 1);
-    return (free.length <= loose.length ? free : free.filter(number => number === tracked)).map(number => ({ number, issue, name: sure(number) ? only(number) : null, taken: live(number).length > 0 }));
+    return (free.length <= loose.length ? free : free.filter(number => number === tracked)).map(number => ({ number, issue, name: sure(number) ? only(number) : null }));
   }
 }
 

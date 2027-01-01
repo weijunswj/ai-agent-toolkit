@@ -15,7 +15,7 @@ const sameNumber = (pr, number) => pr?.number === number;
 function onOwnLane(child, facts) {
   const lanes = (facts?.cyclesOn?.(child?.issue) || []).filter(cycle => cycle.pr !== null);
   if (!isOpen(child?.pr) || !lanes.length || lanes.some(cycle => cycle.pr === child.pr.number)) return child;
-  return withPr(child, (lanes.find(cycle => cycle.role !== null) ?? lanes.at(-1)).pr);
+  return withPr(child, [...lanes].sort((a, b) => (b.role !== null) - (a.role !== null) || b.pr - a.pr)[0].pr);
 }
 // The document with `number`, a pull request it lists, as the tracked one.
 const withPr = (child, number) => ((child.prs || []).some(pr => sameNumber(pr, number)) ? { ...child, pr: knownPr(child, number) } : child);
