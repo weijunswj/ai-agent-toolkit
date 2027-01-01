@@ -502,17 +502,7 @@ function continuedReadings(given, shell, way = {}) {
   return { text, tight, readings: [...new Set([text, tight, ...(given.includes('<<') && LINE_GOES_ON.test(given) ? [textIn(shell, true), tightly(true)] : []), ...(shell !== 'powershell' && given.includes('<<') && TICK_ENDS_LINE.test(given) ? [joined(mark => (mark === '\\' ? '' : `${mark}\n`), 'posix')] : []), ...(!shell && SPAN_ENDS_LINE.test(given) ? [textIn('posix')] : []), ...(!shell && /\s--%\s/.test(given) ? [textIn('powershell')] : []), ...(/[\\`^]\r?\n/.test(given) ? waysOf(given, way).flatMap(one => continuedReadings(given, shell, one).readings) : [])])] };
 }
 
-// The longest line a check reads, in characters, and the longest text that the values of a line may make of a word.
+// The longest line a check reads, in characters.
 const LONGEST_LINE = 1024 * 1024;
 
-// A text with each read of a name (`$x`, `${x}`) for what `valueOf(read, name)` gives, or null where that is longer than
-// LONGEST_LINE. Named failure (#2366 row 79): `a=aaaaaaaa; a=$a$a$a$a; ...` makes a value too long for Node to hold with 12
-// settings, so the length is counted before anything is joined.
-const READ = /\$(?:\{([A-Za-z_]\w*)\}|([A-Za-z_]\w*))/g;
-function withValues(text, valueOf) {
-  let length = text.length;
-  for (const [read, braced, plain] of text.matchAll(READ)) length += valueOf(read, braced ?? plain).length - read.length;
-  return length > LONGEST_LINE ? null : text.replace(READ, (read, braced, plain) => valueOf(read, braced ?? plain));
-}
-
-module.exports = Object.freeze({ LONGEST_LINE, READ, Onward, bashWaits, commentsIn, continuedReadings, documentsIn, runAt, settledReadings, settledText, splitAsShell, waysOf, withEdits, withValues });
+module.exports = Object.freeze({ LONGEST_LINE, Onward, bashWaits, commentsIn, continuedReadings, documentsIn, runAt, settledReadings, settledText, splitAsShell, waysOf, withEdits });

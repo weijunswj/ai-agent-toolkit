@@ -185,13 +185,9 @@
 //     included, or that sets or clears TOOLKIT_HOST_SESSION (assignment,
 //     unset, env -u, Remove-Item Env:\, export -n, declare +x, SetEnvironmentVariable, or an empty
 //     environment on a host launch through env -i, --ignore-environment or a bare -), names
-//     Toolkit's user-state folder or runs where it could reach it (ToolkitFolders: anything inside
-//     user-state, anything in Toolkit's own folder but a closed set of plain commands, and a path that
-//     could lead back up from deeper in it through `..`, a wildcard or a variable, or code the shell
-//     runs in itself from a file; near Toolkit's folder a move it does not follow counts as Toolkit's own
-//     folder, and from a start inside it every folder reached is judged too; also read with
-//     quotes, escapes, `$'...'` and braces undone and line continuations joined as the shell joins
-//     them), or the hook scripts together with what would feed them a prompt,
+//     Toolkit's user-state files, starts in Toolkit's own folder or names it where it may do more
+//     than look (the rule and its one owner: toolkit-folder-screen.cjs), or names
+//     the hook scripts together with what would feed them a prompt,
 //     a SessionStart event, or a tool event (PreToolUse, PostToolUse or the card functions) when
 //     any command in the text runs node, bun or deno and the word after it is not --test or test;
 //     also text that names the hook scripts with a command that starts env whose leading words
@@ -266,14 +262,11 @@ const APPROVALS_SCHEMA = 'toolkit.merge-approvals.v1';
 const MAX_AGE_MS = 24 * 60 * 60 * 1000;
 const MAX_APPROVALS = 100;
 
-const { DOCUMENT_READ, LONGEST_LINE: MAX_COMMAND_CHARS, STORE_PUSH_MESSAGE, WordsInOrder, bashWaits, braceBudget, SHELLS, SHELL_TOOLS, ShellCall, MOVES_TARGET, connectorTarget, argvText, assignVariable, assignmentOf, absoluteShellPath, continuedReadings, folderWord, inOrder, plainGitLine, readGaveUp, readingContext, runAt, scriptCommands, scriptContext, settledReadings, wordText, stdinText, fileIsGenerated, ghCommand, commandWord, mentions, runsProgram, shellCommands, shellOf, shellPath, shellReadings } = require('./toolkit-shell-call.cjs');
+const { DOCUMENT_READ, GLUED_MOVE, LONGEST_LINE: MAX_COMMAND_CHARS, STORE_PUSH_MESSAGE, WordsInOrder, bashWaits, braceBudget, SHELLS, SHELL_TOOLS, ShellCall, KEEPS_MOVE, MAY_MOVE, MOVES_TARGET, namesMove, connectorTarget, argvText, assignVariable, assignmentOf, absoluteShellPath, continuedReadings, folderWord, inOrder, keepsMove, plainGitLine, readGaveUp, readingContext, scriptCommands, scriptContext, settledReadings, wordText, stdinText, fileIsGenerated, ghCommand, commandWord, mentions, runsProgram, shellCommands, shellOf, shellPath, shellReadings } = require('./toolkit-shell-call.cjs');
 const { readPushes } = require('./toolkit-push-reader.cjs');
 const { PlainReads } = require('./toolkit-plain-reads.cjs');
-const { SpelledLine } = require('./toolkit-spelled-moves.cjs');
-const { UnknownPlaces } = require('./toolkit-unknown-places.cjs');
-const folderScreen = require('./toolkit-folder-screen.cjs');
-const { CLIMBS, CheckoutExit, climbs, mayLead, pathsIn, realFolder, within } = require('./toolkit-checkout-exit.cjs');
-const { PushDestinations, gitDirs } = require('./toolkit-push-destinations.cjs');
+const { REFUSALS, ToolkitFolder, namesSavedFiles } = require('./toolkit-folder-screen.cjs');
+const { NEW_PLACE, PushBearings, PushDestinations, gitDirs } = require('./toolkit-push-destinations.cjs');
 // A connector's merge or auto-merge tool, whatever its server is called (a claude.ai connector's
 // server name is a UUID): the tool name ends in one of these after a _ or -.
 const AUTO_MERGE_NAME = 'enable[_-]?(?:pr[_-]?|pull[_-]?request[_-]?)?auto[_-]?merge';
@@ -297,566 +290,11 @@ const GH_API = /\bgh(?:\.exe)?\s+api\b([^\n;&|]*)/gi;
 const PULL_MERGE_PATH = /\brepos\/([A-Za-z0-9._-]+|\{owner\}|:owner)\/([A-Za-z0-9._-]+|\{repo\}|:repo)\/pulls\/(\d+)\/merge\b/;
 const PR_URL = /github\.com\/([A-Za-z0-9._-]+\/[A-Za-z0-9._-]+)\/pull\/(\d+)/i;
 const GH_REPO_SYNC = /\bgh(?:\.exe)?\s+repo\s+sync\b/i;
-// Toolkit's user-state files, and any setting or clearing of the session variable that tells a
-// session another one started it. Searching for its bare name is fine; PowerShell variable and
-// environment-provider references are refused too, including reads.
-const STATE_WORDS = /merge-approvals|[\\/]\.ai-agent-toolkit[\\/]user-state\b|\bTOOLKIT_HOST_SESSION\s*=|(?:\bunset|-u|--unset(?:=|\s+)|\benv:\\?|\$env:|\bexport\s+-n\s+|\bdeclare\s+\+x\s+)\s*TOOLKIT_HOST_SESSION\b|\bSetEnvironmentVariable\s*\(\s*['"]TOOLKIT_HOST_SESSION['"]/i;
-// The user-state folder named by path (STATE_WORDS) or reached through a folder change: the
-// Toolkit folder and `user-state` anywhere in one command, read as two linear checks. cmd.exe drops a
-// caret inside a word (`.ai^-agent-toolkit`, `user^-state`), and any shell can start cmd, so the text
-// is also read with its carets dropped (withoutCarets).
-function stateWords(text) { return namesState(text) || (String(text).includes('^') && namesState(withoutCarets(text))); }
-function namesState(text) { return STATE_WORDS.test(text) || (/\.ai-agent-toolkit\b/i.test(text) && /\buser-state\b/i.test(text)); }
-const withoutCarets = text => String(text).replace(/\^/g, '');
 
-const STATE_FOLDER_MESSAGE = 'this command runs in Toolkit\'s own folder or its user-state folder (or may end up there) and could reach Toolkit\'s user-state files (merge approvals, GitHub observations and pending proposals), which only Toolkit itself reads and changes. Every folder the command may be in is judged, its starting folder included, and a folder it does not spell out (`cd -`, `~-`, a wildcard, or a variable, but for one that the line sets once to a plain path, on a line of its own or between `;`, before any loop) counts as Toolkit\'s own, and so does a place nobody can know before the command runs (a value set twice or by a program, one with a wildcard read outside quotes, `/proc/self/cwd`, a `cd` that names no folder, a step up out of `/usr` or another folder in the root, a link the command itself makes or moves), wherever it starts, and a move it does not follow (a move word behind a prefix such as `X=1`, `!` or `if`, a CDPATH, HOME or OLDPWD setting, an alias set in the command, a shell such as `bash -ce` or `| bash` whose script it cannot find) where the command starts in or names Toolkit\'s folder. In Toolkit\'s own folder only listing, reading, changing folder, read-only git (no `git diff` with paths) and running a script file with node are allowed, with no wildcards, variables, substitutions, quotes, escapes, redirections or `..`; in its managed checkout, a Bash line of only plain readers (ls, cat, head, grep, `sed -n 1,9p`, `git log`) may use a wildcard in a file name; deeper in it, no wildcards, variables or substitutions, no path back up to it and no code the shell runs in itself from a file (`source`, `.`, a PowerShell script); from a start in it, a folder the command reaches outside it is judged the same way, every path word read, and one that holds Toolkit\'s folder as Toolkit\'s own; nothing runs in the user-state folder. Never act as the user.';
-// What may run with Toolkit's own folder (the one that holds user-state) as its working folder.
-const HOME_PROGRAMS = /^(?:ls|dir|gci|get-childitem|pwd|get-location|gl|echo|write-output|write-host|cat|type|get-content|gc|head|tail|test-path|stat|wc|cd|chdir|pushd|popd|set-location|sl|push-location|pop-location)$/i;
-const HOME_GIT = /^(?:status|log|diff|show|rev-parse|remote|branch|describe|ls-files)$/;
-const HOME_LISTING = /^(?:ls|dir|gci|get-childitem)$/i;
-// A listing that walks into subfolders (ls -R, --recursive, PowerShell's -Recurse and -Depth, cmd's
-// dir /s) reaches user-state, and in PowerShell can feed its files to Get-Content down a pipe.
-const recursive = word => /^-[A-Za-z]*R[A-Za-z]*$/.test(word) || /^--recursive$|^-r(?:e(?:c(?:u(?:r(?:s(?:e)?)?)?)?)?)?(?::.*)?$|^-dep|^\/s$/i.test(word);
-// Node options that run code from the command line or another file than the script.
-const NODE_CODE = /^(?:-e|--eval|-p|--print|-r|--require|--import|--loader|--experimental-loader|--input-type)(?:=|$)/;
-// Shell text the reader cannot follow safely: wildcards, braces, variables, substitutions, `..`.
-const UNREADABLE_PATH = /[*?[\]{}$`%]|(?:^|[\\/=])\.\.(?:[\\/]|$)/;
-
-// Toolkit's own folder and its user-state folder, resolved once from the same place the user-state
-// module reads (so a test home works), each by its real path. It judges whether a shell command
-// started in a folder could reach the user-state files, refusing by default: the starting folder
-// always counts (a comment, a pipeline part or a background job can drop a `cd`), every folder a
-// move in the command could reach counts too, and a folder the reader cannot work out from the
-// command alone counts as Toolkit's own folder (a move it hides only near Toolkit's folder). In
-// user-state nothing runs; in Toolkit's own folder, or one that holds it reached from a start inside
-// it, only a closed set of plain commands does; deeper in it, or outside it reached from a start
-// inside it, a word naming user-state, a word the reader cannot read plainly (a wildcard, a brace, a
-// variable, a substitution), or a path to Toolkit's folder or above is refused. One start is let go: a
-// bash command that starts in Toolkit's managed checkout and first moves, plainly, to a folder outside
-// Toolkit's folder (CheckoutExit) is judged from there, where an unreadable word is ordinary work unless what
-// it spells out leads back. A cloud app had moved an audit into the checkout, and a command that began by
-// moving to its scratch folder was refused (2 Dec 2026). This is a tripwire for agent mistakes, not a
-// lock: code inside other programs is not read.
-class ToolkitFolders {
-  #home;
-  #state;
-  #exit;
-  #plain;
-  // Real paths already read for this command, by path, and those of the parts of each (realFolder).
-  #real = { whole: new Map(), parts: new Map() };
-
-  constructor(registryOptions = {}) {
-    const state = governance.userStateDirectory(registryOptions);
-    this.#state = realFolder(state);
-    this.#home = realFolder(path.dirname(state));
-    this.#exit = new CheckoutExit({ home: this.#home, realOf: folder => this.#realOf(folder) });
-    this.#plain = new PlainReads({ home: this.#home, realOf: folder => this.#realOf(folder) });
-  }
-
-  // Whether `folder` is Toolkit's own folder or inside it.
-  holds(folder) { return typeof folder === 'string' && within(realFolder(folder), this.#home); }
-
-  // What a refused command that started in `cwd` can run instead.
-  instead(cwd) { return this.#exit.instead(cwd); }
-
-  #realOf(folder) {
-    if (!this.#real.whole.has(folder)) this.#real.whole.set(folder, realFolder(folder, this.#real.parts));
-    return this.#real.whole.get(folder);
-  }
-
-  // Whether a command started in `cwd` could reach the user-state files, read as `shell` splits it
-  // (bash's and PowerShell's readings both when the host does not say). With both, the folders come
-  // from the moves of both readings together, so a move one shell reads and a move the other reads
-  // can follow each other; every part of each reading is judged in all of them.
-  reaches(text, cwd, shell = null) {
-    const left = shell === 'posix' ? this.#exit.leaving(text, cwd) : null;
-    return (!(left && !this.#reached(left.rest, left.folder, shell, true)) && this.#reached(text, cwd, shell) && !this.#spelledOut(text, cwd, shell) && !this.#followed(text, cwd, shell) && !this.#onlyReads(text, cwd, shell)) || this.#unplaced(text, this.#realOf(cwd || process.cwd()), shell);
-  }
-
-  // Whether a line that may go otherwise leads somewhere that nobody can place before it runs. PowerShell has none of these forms.
-  #unplaced(text, cwd, shell) { return shell !== 'powershell' && UnknownPlaces.in(text, { cwd, partsOf: given => commandParts(given, 'posix'), foldersOf: targets => this.#folders(targets, cwd, false, false, true), leads: (folder, steps) => mayLead(folder, this.#home, steps) }); }
-
-  // Whether a bash command that starts outside Toolkit's folder spells out every folder it moves to (PlainReads), no
-  // word leads to Toolkit's folder from any of them, and it is judged as strictly as after an exit from the checkout.
-  #spelledOut(text, cwd, shell) {
-    const start = this.#realOf(cwd || process.cwd());
-    const targets = within(start, this.#home) ? null : PlainReads.moves(text, cwd, shell);
-    return Boolean(targets?.length) && !this.#reached(text, cwd, shell, true, { targets, again: LOOPS.test(text) }) && this.#plain.keepsAway(text, cwd, shell, this.#folders(targets, start, false, false, true));
-  }
-
-  // The same for a line with a loop, a group or a here-document in it, which SpelledLine reads whole; no folder it moves to may hold Toolkit's.
-  #followed(text, cwd, shell) {
-    const start = this.#realOf(cwd || process.cwd());
-    if (shell !== 'posix' || within(start, this.#home) || this.#names(text, [])) return false;
-    const line = SpelledLine.read(text, { cwd: start, partsOf: given => commandParts(given, shell), targetOf: part => moveTarget(part, shell, new Map()), top: () => governance.findGitRoot(start) });
-    if (!line || this.#reached(line.text, cwd, shell, false, line)) return false;
-    const folders = this.#folders(line.targets, start, line.again, false, true);
-    return folders.every(folder => !within(folder, this.#home) && !within(this.#home, folder)) && this.#plain.climbsPlainly(['.', ...line.targets.flat()], [path.resolve(cwd || '.'), ...folders]) && this.#plain.leadsNowhere(line.words, folders);
-  }
-
-  // Whether the command only reads Toolkit's managed checkout (PlainReads): judged in every folder it may be in.
-  #onlyReads(text, cwd, shell) {
-    return this.#plain.onlyCheckout(text, cwd, shell, targets => this.#folders(targets, this.#realOf(cwd || process.cwd()), false, false, true));
-  }
-
-  // `left`: the command moved out of Toolkit's checkout first (CheckoutExit). It is judged as strictly as from a
-  // start inside, but for an unreadable word that cannot lead back; a move it does not spell
-  // out, or Toolkit's folder named, counts as reaching. `spelled`: every folder it moves to (`targets`), read
-  // elsewhere, and whether a move may run more than once (`again`).
-  #reached(text, cwd, shell, left = false, spelled = null) {
-    // A line break other than LF (a lone CR, NEL, LS or PS) may end a command in one shell and not in
-    // another, so the parts read here may not be the ones that run.
-    const oddBreaks = /\r(?!\n)|[\u0085\u2028\u2029]/.test(text);
-    const kinds = shell === 'powershell' ? ['powershell'] : shell === 'posix' ? ['posix'] : ['posix', 'powershell'];
-    const readings = kinds.map(kind => { const parts = commandParts(text, kind); return { parts, ...this.#moves(parts, kind, left) }; });
-    const start = this.#realOf(cwd || process.cwd());
-    // A script the line hands to a shell holds moves of its own, which `spelled` does not.
-    if (spelled) for (const reading of readings) { reading.unknown = reading.parts.some(part => part.nests !== undefined); reading.targets.push(...spelled.targets.map((target, at) => ({ at, target }))); }
-    // A move both readings read the same way counts once.
-    const targets = [...new Map(readings.flatMap(reading => reading.targets).sort((a, b) => a.at - b.at).map(item => [`${item.at}\0${item.target}`, item.target])).values()];
-    if ((left || spelled) && (oddBreaks || readings.some(reading => reading.unknown || reading.hidden) || this.#names(text, readings))) return true;
-    const inside = left || within(start, this.#home);
-    const folders = this.#folders(targets, start, spelled ? spelled.again : LOOPS.test(text), readings.some(reading => reading.unknown), inside);
-    // A word that may steer or hide a move counts only near Toolkit's folder: where the command starts
-    // in it, reaches it by a folder it spells out, or names it. Elsewhere it is ordinary work.
-    if (!folders.includes(this.#home) && readings.some(reading => reading.hidden) && (folders.some(folder => within(folder, this.#home)) || this.#names(text, readings))) folders.push(this.#home);
-    if ((oddBreaks || (shell !== 'posix' && CALL_OPERATOR.test(text))) && folders.some(folder => within(folder, this.#home))) return true;
-    const budget = { paths: MOST_PATHS }; const near = folders.filter(folder => inside || within(folder, this.#home) || within(folder, this.#state));
-    return near.length > 0 && readings.some(({ parts }) => parts.some(part => near.some(folder => this.#reachesFrom(part, folder, shell, budget, inside, left))));
-  }
-
-  // Whether the command names Toolkit's folder, as written or as a word reads once unquoted.
-  #names(text, readings) {
-    const name = path.basename(this.#home).toLowerCase();
-    return String(text).toLowerCase().includes(name) || readings.some(({ parts }) => parts.some(part => part.words.some(word => word.text.toLowerCase().includes(name))));
-  }
-
-  // The moves (cd, pushd, Set-Location and their kin) in one reading, in text order, each with its
-  // place in the text, and whether one goes to a folder the command does not spell out (`~-`,
-  // `$OLDPWD`, a wildcard, a substitution, a bare pushd) or more moves than the reader follows.
-  #moves(parts, kind, left) {
-    const targets = [];
-    const variables = new Map();
-    let unknown = false;
-    let hidden = false;
-    let moves = 0;
-    let backs = 0;
-    for (const part of parts) {
-      // A setting cd reads (CDPATH, HOME, OLDPWD, PWD, autocd, cdable_vars) or an alias can send a
-      // later move somewhere its words do not say, and a shell whose script the reader cannot find
-      // (commandParts) may move anywhere: each hides a move (counted near Toolkit's folder only).
-      if (part.opaque || part.words.some(word => steersMoves(word.text))) hidden = true;
-      const assigned = assignmentOf(part.words.map(word => word.text));
-      if (assigned) { assignVariable(variables, assigned); continue; }
-      const move = moveTarget(part, kind, variables);
-      // A move word anywhere but as the part's own command (behind `X=1`, `!`, `if`, `time`,
-      // `command -p`, `{` or any other prefix) is a move this reader does not follow.
-      if (hiddenMoves(part) > (move === null ? 0 : 1)) hidden = true;
-      if (move === null) continue;
-      // After an exit, a variable can be empty or hold `-`, and the part that set it may not have run.
-      if (left && part.words.some(word => word.vars)) unknown = true;
-      if (move === MOVE_BACK) {
-        // `cd -` goes back to a folder an earlier move in the same shell left, already counted; with
-        // none (or only moves in a pipeline part, a background job or a subshell) it is the folder
-        // before this command, which the reader cannot see. PowerShell's history steps further back
-        // on each repeat. After an exit it may be the checkout left, since a move after it may not run.
-        backs += 1;
-        if (left || moves === 0 || (kind === 'powershell' && backs > moves)) unknown = true;
-        continue;
-      }
-      if (!part.sub) moves += 1;
-      if (move === MOVE_UNKNOWN || targets.length >= MOST_FOLDERS) unknown = true;
-      else targets.push({ at: part.at, target: move });
-    }
-    return { targets, unknown, hidden };
-  }
-
-  // The folders any part of the command could run in: the starting folder, and each folder a move
-  // could reach from a folder found before it, in text order (any move may not run), or again and
-  // again when a loop or function can run a move more than once. A folder outside Toolkit's folder
-  // that the moves after it cannot climb back to Toolkit's folder is left out (only what could lead
-  // there matters), unless the command starts in Toolkit's folder: then every folder counts, since a
-  // path word read there may lead back. An unknown move, or more folders than the reader follows,
-  // adds Toolkit's own folder. popd and Pop-Location go back to a folder already counted, or stay put.
-  #folders(targets, start, loops, unknown, inside) {
-    const folders = [start];
-    // The `..` steps the moves after each one could take: a folder found there must be at most that
-    // many steps below the folder it shares with Toolkit's folder to matter.
-    const steps = targets.map(target => Math.max(...[target].flat().map(climbs)));
-    const later = steps.map((_, index) => (loops && steps.some(Boolean) ? Infinity : steps.slice(index + 1).reduce((sum, value) => sum + value, 0)));
-    const seen = new Set();
-    for (let pass = 0, grew = true; grew && !unknown && pass < MOST_FOLDERS; pass += 1) {
-      grew = false;
-      for (const [index, item] of targets.entries()) {
-        // One move that may go to more than one folder (a loop's name) is a list: it goes to one of them.
-        for (const [from, target] of folders.flatMap(folder => [item].flat().map(to => [folder, to]))) {
-          const key = `${from}\0${target}`;
-          if (seen.has(key)) continue;
-          seen.add(key);
-          const next = this.#realOf(shellPath(from, target));
-          if (folders.includes(next) || !(inside || mayLead(next, this.#home, later[index]))) continue;
-          if (folders.length >= MOST_FOLDERS) { unknown = true; break; }
-          folders.push(next);
-          grew = loops;
-        }
-        if (unknown) break;
-      }
-    }
-    if (unknown && !folders.includes(this.#home)) folders.push(this.#home);
-    return folders;
-  }
-
-  // Whether one command part, run in `folder` (one `reaches` counts), could reach them. From a start inside
-  // Toolkit's folder, a folder outside it is judged as one deeper in it (and one that holds it as
-  // Toolkit's own folder), with every path word read, since a plain name there can lead back in.
-  #reachesFrom(part, folder, shell, budget, inside, left) {
-    if (within(folder, this.#state)) return true;
-    const outside = !within(folder, this.#home);
-    const texts = part.words.map(word => word.text);
-    if (texts.some(item => /\buser-state\b/i.test(item))) return true;
-    const away = left && outside && !within(this.#home, folder);
-    if (part.words.some(word => (word.open || word.vars) && !(away && this.#exit.staysAway(word.text, folder, budget)))) return true;
-    const deep = texts.some(recursive);
-    if (inPlaceCode(part, shell) || texts.some(item => this.#exit.wildcardLeads(item, folder, budget, deep))) return true;
-    // In Toolkit's own folder quotes, escapes and redirections are unreadable too: they can spell a
-    // name the words do not show, or write a file. A backslash is an escape only where the shell makes
-    // it one (bash; a shell not named, except on Windows, where Codex runs PowerShell).
-    if (within(this.#home, folder)) return (backslashEscapes(shell) ? /['"`\\<>\u2018-\u201e]/ : /['"`<>\u2018-\u201e]/).test(part.raw) || part.redirect || !homeCommand(texts);
-    // A move's own folder is judged as a folder (#folders), not as a path here.
-    if (moveTarget(part, null, new Map()) !== null) return false;
-    return texts.some(item => this.#climbs(item, folder, shell, budget, outside));
-  }
-
-  // A plain path word that leads to Toolkit's own folder or above it, or into user-state. Inside
-  // Toolkit's folder only a word with a `..` part or an absolute (or `~`) start can; outside it any
-  // word can. One with a `=` is read after it too, and where PowerShell may read it, so is each part of
-  // a list and what stands behind `-Path:` (pathsIn). Past MOST_PATHS such words, the rest count as reaching.
-  #climbs(word, folder, shell, budget, any = false) {
-    const values = [...new Set([word, ...(word.includes('=') ? [word.slice(word.indexOf('=') + 1)] : []), ...(shell === 'posix' ? [] : pathsIn(word))])];
-    return values.some(value => {
-      if (!any && !CLIMBS.test(value) && !absoluteShellPath(value)) return false;
-      budget.paths -= 1;
-      if (budget.paths < 0) return true;
-      const target = this.#realOf(shellPath(folder, value));
-      return within(this.#home, target) || within(target, this.#state);
-    });
-  }
-}
-
-// Most folders, moves and paths read for one command before the rest counts as Toolkit's own folder,
-// and most runner words (bash, pwsh, eval and their kin) before the rest counts as encoded.
+// Most moves and GIT_DIR settings followed for one command before the folder counts as not known, and most runner words
+// (bash, pwsh, eval and their kin) before the rest counts as encoded.
 const MOST_FOLDERS = 16;
 const MOST_RUNNERS = 16;
-const MOST_PATHS = 2000;
-// A loop or function can run a move more than once, and from a later folder.
-const LOOPS = /\b(?:for|while|until|select|do|foreach|function|foreach-object)\b|\(\s*\)/i;
-const MOVES = /^(?:cd|chdir|pushd|set-location|sl|push-location)$/i; const MOVE_PATH = /(?:^|[\\/])(?:cd|chdir|pushd|set-location|sl|push-location)$/i;
-
-const MOVE_UNKNOWN = Symbol('unknown folder');
-const MOVE_BACK = Symbol('folder before');
-
-// The folder a move part goes to, as written (relative to the folder it runs in) with the variables
-// the command assigned before it, MOVE_BACK for a step back (`cd -`), MOVE_UNKNOWN when the command
-// does not spell it out, or null when the part is not a move. A bare cd goes to the user's home folder.
-function moveTarget(part, kind, variables) {
-  const { words } = part;
-  let at = 0;
-  while (at < words.length - 1 && /^(?:builtin|command)$/.test(words[at].text)) at += 1;
-  if (!words[at] || !MOVES.test(words[at].text)) return null;
-  const texts = words.slice(at).map(word => word.text);
-  const target = locationTarget(texts, kind);
-  if (target.none) return /^(?:pushd|push-location)$/i.test(texts[0]) ? MOVE_UNKNOWN : '~';
-  if (target.back) return MOVE_BACK;
-  if (target.unknown) return MOVE_UNKNOWN;
-  const index = words.findIndex((item, place) => place > at && (item.text === target.word || item.text.endsWith(`:${target.word}`)));
-  const word = words[index];
-  if (!word || word.open) return MOVE_UNKNOWN;
-  // A second folder word (zsh's and ksh's `cd old new` swaps text in the current folder's path).
-  if (words.slice(index + 1).some(item => !item.fd && !item.target && !item.text.startsWith('-'))) return MOVE_UNKNOWN;
-  const value = word.vars ? folderWord(word.text, variables, kind) : word.text;
-  return /[$%`]/.test(value) ? MOVE_UNKNOWN : value;
-}
-
-// What a shell reads when it moves, besides the move's own words: bash's and zsh's CDPATH (cdpath),
-// HOME, OLDPWD and PWD, set in any way (not read as `$NAME`), the options that make another word a
-// move (autocd, cdable_vars), and an alias, which can make any later word a move (alias, Set-Alias,
-// New-Alias, sal, nal).
-// Variable names keep their case in bash and zsh (a `$env:HOME` read, which PowerShell's moves never
-// use, is not one); zsh's option names ignore case and underscores.
-function steersMoves(text) {
-  return /(?:^|[^A-Za-z0-9_$:])(?:CDPATH|cdpath|OLDPWD|PWD|HOME)(?=$|:?=)/.test(text) || /autocd|cdablevars/i.test(text.replace(/_/g, '')) || /^(?:alias|set-alias|new-alias|sal|nal)$/i.test(text);
-}
-
-// The move words (MOVES, read through a PowerShell module name such as
-// `Microsoft.PowerShell.Management\Set-Location`) in a part, before any words it hands to a nested
-// shell (commandParts reads those).
-function hiddenMoves(part) {
-  const words = part.nests === undefined ? part.words : part.words.slice(0, part.nests);
-  return words.filter(word => MOVE_PATH.test(word.text)).length;
-}
-
-// Code a shell runs in itself from a file, or from a name this reader cannot read, which may move it
-// anywhere: `source` and `.` with a file, a loadable builtin (enable), a callback (mapfile, readarray),
-// history (fc), key and completion bindings, a startup file a nested shell reads (BASH_ENV, ENV,
-// ZDOTDIR, --rcfile, --init-file), and in PowerShell a script file (`.ps1`, `.psm1`, `.psd1`, or any
-// command given as a path, since `./x` runs x.ps1), a module, or a call operator (`&`, `.`) before a
-// name built from parts. Refused only where the part runs in Toolkit's folder.
-const IN_PLACE_WORDS = /^(?:enable|mapfile|readarray|fc|bind|complete|import-module|ipmo|using)$|\.ps[dm]?1$|^--(?:rcfile|init-file)$/i;
-const IN_PLACE_SETTING = /(?:^|[^A-Za-z0-9_$])(?:BASH_ENV|ENV|ZDOTDIR)=/i;
-function inPlaceCode(part, shell) {
-  const { words } = part;
-  // `source` and `.` run a file when a word follows them, unless they are an option's value
-  // (`git -C source status`) or the last word (`cd source`, `find .`).
-  const runsFile = (word, at) => /^(?:source|\.)$/.test(word.text) && words[at + 1] && !words[at + 1].text.startsWith('-') && !(at > 0 && words[at - 1].text.startsWith('-'));
-  if (words.some((word, at) => IN_PLACE_WORDS.test(word.text) || IN_PLACE_SETTING.test(word.text) || runsFile(word, at))) return true;
-  return shell !== 'posix' && /[\\/]/.test(words[0]?.text || '');
-}
-// PowerShell's call operators before a name built from parts (`&('s'+'l')`, `. "x"`, `& $name`); the
-// shell reader splits at `&` and `(`, so this is read on the whole text.
-const CALL_OPERATOR = /(?:^|[\s;|(){}])[&.]\s*[('"$\u2018-\u201e]/;
-
-// Programs that run their argument as a command line, and the options that pass it.
-const RUNNERS = /^(?:bash|sh|dash|zsh|ksh|pwsh|powershell|cmd)$/; const MAY_NEST = /sh|powershell|cmd|eval|iex|invoke-expression|trap|alias/i;
-const RUNNER_SCRIPT = { posix: /^-[A-Za-z]*c$/, powershell: /^-c(?:o(?:m(?:m(?:a(?:n(?:d)?)?)?)?)?)?$/i, cmd: /^\/[ckr]$/i };
-const RUNNER_ENCODED = /^-e(?:c|n(?:c(?:o(?:d(?:e(?:d(?:c(?:o(?:m(?:m(?:a(?:n(?:d)?)?)?)?)?)?)?)?)?)?)?)?)?$/i;
-
-// The parts of a command line (shellWords), with the command lines that eval, Invoke-Expression,
-// trap, an alias or a shell's -c (pwsh -Command, cmd /c) would run read as parts too, three levels
-// deep. Such a word counts in any place in a part, not only as its command, since a prefix
-// (`X=1`, `exec`, `nohup`, `timeout 9`, `!`) can stand before it; the part keeps where its nested
-// words start (nests). An encoded PowerShell command cannot be read, so its part gets an unreadable word.
-function commandParts(text, kind, depth = 0) {
-  const parts = shellWords(text, kind);
-  if (depth >= 3) return parts;
-  const nested = [];
-  for (const part of parts) {
-    const texts = part.words.map(word => word.text);
-    if (!texts.some(item => MAY_NEST.test(item))) continue;
-    // A nested script's parts take the place of the part that runs it.
-    const inside = (script, scriptKind) => commandParts(script, scriptKind, depth + 1).map(item => ({ ...item, at: part.at }));
-    // The next word after each place that passes a script to each kind of shell, found in one pass
-    // from the end, so a part of many runner words is read in step with its length.
-    const next = { posix: [], powershell: [], cmd: [] };
-    for (let index = texts.length - 1; index >= 0; index -= 1) {
-      for (const kindName of Object.keys(next)) {
-        const word = texts[index + 1];
-        const matches = word !== undefined && (RUNNER_SCRIPT[kindName].test(word) || (kindName === 'powershell' && RUNNER_ENCODED.test(word)));
-        next[kindName][index] = matches ? index + 1 : (next[kindName][index + 1] ?? -1);
-      }
-    }
-    for (let start = 0; start < texts.length; start += 1) {
-      const program = path.win32.basename(path.posix.basename(texts[start])).replace(/\.exe$/i, '').toLowerCase();
-      if (/^(?:eval|iex|invoke-expression)$/.test(program)) { part.nests = start + 1; nested.push(...inside(texts.slice(start + 1).join(' '), kind)); break; }
-      // trap's action, and each alias's value, is a command line.
-      if (program === 'trap') {
-        const action = texts.slice(start + 1).find(item => !item.startsWith('-'));
-        part.nests = start + 1;
-        if (action !== undefined) nested.push(...inside(action, kind));
-        break;
-      }
-      if (program === 'alias') {
-        part.nests = start + 1;
-        for (const item of texts.slice(start + 1)) if (item.includes('=')) nested.push(...inside(item.slice(item.indexOf('=') + 1), kind));
-        break;
-      }
-      if (!RUNNERS.test(program)) continue;
-      const inner = /^(?:pwsh|powershell)$/.test(program) ? 'powershell' : 'posix';
-      const at = next[program === 'cmd' ? 'cmd' : inner][start];
-      // Fail closed: a shell whose script this reader cannot find exactly (a script option it does
-      // not know, a value or a script file before it, or none, so the script comes from a file or
-      // stdin) runs code that may move anywhere.
-      const option = program === 'cmd' ? /^\// : inner === 'posix' ? /^[-+]/ : /^-/;
-      if (at < 0 || texts.slice(start + 1, at).some(item => !option.test(item))) part.opaque = true;
-      if (at < 0) continue;
-      // A script word of `-` is not the script: PowerShell then reads its script from stdin
-      // (`-Command -`), and a POSIX shell takes `-` or `--` as the end of its options.
-      if (texts[at + 1] === '-' || (inner === 'posix' && texts[at + 1] === '--')) part.opaque = true;
-      part.nests = at + 1;
-      if (inner === 'powershell' && RUNNER_ENCODED.test(texts[at])) { part.words.push({ text: '', open: true, vars: false }); break; }
-      nested.push(...inside(texts.slice(at + 1).join(' '), inner));
-      break;
-    }
-  }
-  return [...parts, ...nested];
-}
-
-const WORD_RUN = /[^\s|&(){};<>\\`'"$~*?[\]%\u2018-\u201e]+/y; // text shellWords reads a run at a time (runAt)
-const QUOTED_RUNS = { posix: { single: /[^']+/y, double: /[^"\\`$]+/y }, powershell: { single: /[^'\u2018-\u201b]+/y, double: /[^"`$\u201c-\u201e]+/y } };
-// One command line read the way `kind` splits and unquotes it (posix: bash, dash and cmd's plain
-// words; powershell), in one pass. Parts end at a line break, `;`, `|`, `&`, `(` or `)` (and `{` or
-// `}` in PowerShell), and a bash backtick substitution is a part of its own. A part is `sub` when it
-// may run in another shell than the next part: a pipeline part, a background job, or one inside
-// parentheses, braces or a substitution. Each word holds its
-// text with quotes and escapes removed (a line continuation joins with nothing between), `vars` when
-// it uses a plain variable (kept as written), and `open` when an unquoted wildcard, brace, `%`, tilde
-// form other than `~` and `~/`, substitution, `$'...'` string or unclosed quote leaves its value
-// unknown, and `lost` too when that value is not in its text (all of these but a wildcard, a brace and `%`). Each part keeps
-// its raw text and whether it redirects.
-function shellWords(text, kind) {
-  const posix = kind !== 'powershell'; const runs = QUOTED_RUNS[posix ? 'posix' : 'powershell'];
-  const source = String(text); const n = source.length;
-  const parts = [];
-  let words = []; let word = null;
-  let start = 0;
-  let redirect = false;
-  let depth = 0;
-  let piped = false;
-  let tick = false;
-  // The next word is a redirection's file.
-  let target = false;
-  const take = () => {
-    if (!word) { word = { text: '', open: false, vars: false }; if (target) word.target = true; target = false; }
-    return word;
-  };
-  const endWord = () => { if (word) words.push(word); word = null; };
-  const endPart = (end, sub = false) => {
-    endWord();
-    if (words.length) parts.push({ words, raw: source.slice(start, end), at: start, redirect, sub: sub || piped || depth > 0 || tick });
-    words = [];
-    redirect = false;
-    target = false;
-    piped = false;
-    start = end + 1;
-  };
-  const nameChar = posix ? /[A-Za-z0-9_]/ : /[A-Za-z0-9_:]/;
-  const singleQuote = c => c === "'" || (!posix && /[\u2018-\u201b]/.test(c));
-  const doubleQuote = c => c === '"' || (!posix && /[\u201c-\u201e]/.test(c));
-  // A `$` at `at`: a plain variable name ($name, ${name}) is kept as written; anything else is open, and so is a name that bash
-  // ends at a quote or an escape with more of a name behind it, which the text would join. Returns where reading goes on.
-  const dollar = (at, quoted = false) => {
-    const current = take();
-    if (source[at + 1] === '{') {
-      let close = at + 2;
-      while (close < n && nameChar.test(source[close])) close += 1;
-      if (source[close] === '}' && close > at + 2) { current.text += source.slice(at, close + 1); current.vars = true; return close + 1; }
-      current.open = current.lost = true;
-      return at + 1;
-    }
-    if (/[A-Za-z_]/.test(source[at + 1] || '')) {
-      let end = at + 1;
-      while (end < n && nameChar.test(source[end])) end += 1;
-      current.text += source.slice(at, end); current.vars = true;
-      if (posix && runAt(quoted ? /(?:\\\n)*"(?:["']|\\\n?)*\w/y : /(?:["']|\\\n?)+\w/y, source, end)) current.open = current.lost = true;
-      return end;
-    }
-    current.open = current.lost = true;
-    return at + 1;
-  };
-  let at = 0;
-  while (at < n) {
-    const c = source[at];
-    if (c === '|' || c === '&') {
-      // `||` and `&&` run in the same shell; a lone `|` pipes into another one, a lone `&` runs a job.
-      if (source[at + 1] === c) { endPart(at); start = at + 2; at += 2; continue; }
-      endPart(at, true);
-      if (c === '|') piped = true;
-      at += 1;
-      continue;
-    }
-    if (c === '(' || (!posix && c === '{')) { endPart(at); depth += 1; at += 1; continue; }
-    if (c === ')' || (!posix && c === '}')) { endPart(at); depth = Math.max(0, depth - 1); at += 1; continue; }
-    if (c === '\n' || c === ';') { endPart(at); at += 1; continue; }
-    if (c === ' ' || c === '\t' || c === '\r' || c === '\f' || c === '\v') { endWord(); at += 1; continue; }
-    if (c === '<' || c === '>') {
-      // A file descriptor number written against it (`2>`) and the word after it are not arguments.
-      if (word && /^\d+$/.test(word.text) && !word.open && !word.vars) word.fd = true;
-      redirect = true;
-      endWord();
-      target = true;
-      at += 1;
-      continue;
-    }
-    if ((posix && c === '\\') || (!posix && c === '`')) {
-      // A line continuation: bash joins the lines with nothing between, PowerShell with a space.
-      if (source[at + 1] === '\n') { if (!posix) endWord(); } else take().text += source[at + 1] ?? '';
-      at += 2;
-      continue;
-    }
-    if (posix && c === '`') { word = take(); word.open = word.lost = true; endPart(at); tick = !tick; at += 1; continue; }
-    if (singleQuote(c)) {
-      const current = take();
-      let end = at + 1;
-      for (;;) {
-        const run = runAt(runs.single, source, end); current.text += run; end += run.length;
-        if (end >= n) { current.open = current.lost = true; break; }
-        // PowerShell reads two quotes in a row as one quote.
-        if (!posix && singleQuote(source[end + 1] || '')) { current.text += "'"; end += 2; continue; }
-        break;
-      }
-      at = end + 1;
-      continue;
-    }
-    if (doubleQuote(c)) {
-      const current = take();
-      let end = at + 1;
-      while (end < n && !doubleQuote(source[end])) {
-        const d = source[end]; const run = runAt(runs.double, source, end);
-        if (run) { current.text += run; end += run.length; continue; }
-        if (posix && d === '\\' && '$`"\\\n'.includes(source[end + 1] ?? '')) { if (source[end + 1] !== '\n') current.text += source[end + 1]; end += 2; continue; }
-        if (!posix && d === '`') { current.text += source[end + 1] ?? ''; end += 2; continue; }
-        if (d === '$') { end = dollar(end, true); continue; }
-        if (posix && d === '`') current.open = current.lost = true;
-        else current.text += d;
-        end += 1;
-      }
-      if (end >= n) current.open = current.lost = true;
-      at = end + 1;
-      continue;
-    }
-    if (c === '$') {
-      if (posix && source[at + 1] === "'") {
-        word = take(); word.open = word.lost = true;
-        let end = at + 2;
-        while (end < n && source[end] !== "'") end += source[end] === '\\' ? 2 : 1;
-        at = end + 1;
-        continue;
-      }
-      at = dollar(at);
-      continue;
-    }
-    if (c === '~' && !word) {
-      const next = source[at + 1];
-      const current = take();
-      current.text += '~';
-      if (!(next === undefined || /[\s;|&()<>/]/.test(next) || (!posix && next === '\\'))) current.open = current.lost = true;
-      at += 1;
-      continue;
-    }
-    const current = take();
-    if ('*?[]%'.includes(c) || (posix && (c === '{' || c === '}'))) current.open = true;
-    const run = runAt(WORD_RUN, source, at) || c; current.text += run; at += run.length;
-  }
-  endPart(n);
-  return parts;
-}
-
-// Whether a backslash escapes the next character in `shell`: in bash, and in a shell the host does
-// not name except on Windows, where Codex runs PowerShell and a backslash separates folders.
-function backslashEscapes(shell) { return shell === 'posix' || (shell !== 'powershell' && process.platform !== 'win32'); }
-
-// Whether a segment is one of the plain commands allowed in Toolkit's own folder.
-function homeCommand(words) {
-  if (words.some(word => UNREADABLE_PATH.test(word))) return false;
-  let at = 0;
-  while (at < words.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[at])) at += 1;
-  const program = path.basename(words[at] || '').replace(/\.exe$/i, '');
-  const rest = words.slice(at + 1);
-  if (HOME_LISTING.test(program)) return !rest.some(recursive);
-  if (HOME_PROGRAMS.test(program)) return true;
-  if (/^git$/i.test(program)) {
-    let index = 0;
-    while (index < rest.length && rest[index].startsWith('-')) index += GIT_VALUE_OPTIONS.has(rest[index]) ? 2 : 1;
-    // `git diff` given a path compares plain folders where there is no work tree (as --no-index
-    // does), so it could read user-state.
-    if (rest[index] === 'diff' && rest.slice(index + 1).some(word => !word.startsWith('-'))) return false;
-    return HOME_GIT.test(rest[index] || '') && !rest.includes('--no-index');
-  }
-  if (/^node$/i.test(program)) {
-    if (rest.some(word => NODE_CODE.test(word))) return false;
-    return rest.some(word => !word.startsWith('-')) || (rest.length > 0 && rest.every(word => /^(?:-v|--version|-h|--help)$/.test(word)));
-  }
-  return false;
-}
 const PROMPT_HOOK_FEED = /toolkit-(?:merge-hold|governance-hook|codex-helper-hook)/i;
 const HOOK_FEED = /toolkit-(?:merge-hold|governance-hook|codex-helper-hook|codex-session-start)/i;
 const FEED_WORDS = /\brequire\b|\brecordPrompt\b|\bUserPromptSubmit\b|\bimport\b/;
@@ -1241,7 +679,9 @@ function unjudgedMerge(text, shell) {
 
 // ---- git push to the default branch -----------------------------------------------------------
 
-const UNKNOWN_FOLDER_PUSH = 'this command pushes after `cd -`, `Set-Location -` or `pushd +N`/`-N` returns to a folder Toolkit cannot see from this command alone, or after more folder changes than Toolkit follows, so it is refused. Name the folder with `cd <path>` or `git -C <path>` and retry.';
+const UNKNOWN_FOLDER_PUSH = 'this command pushes after a move to a folder Toolkit cannot see from this command alone (by a value it cannot read, a pattern, a link or another name for the move, a place under /dev or /proc, or a step back), or after more folder changes than Toolkit follows, so it is refused. Name the folder with `cd <path>` or `git -C <path>` and retry.';
+// What the push check takes for the folder the call is in: the top folder of its repository, and a value set to a new folder or to that one.
+const KEEPS_PLACE = /\$\(git rev-parse --show-toplevel\)|(?<=\b[A-Za-z_]\w*=)\$\((mktemp -d[^()`$"']*|pwd)\)/g;
 
 // What a cd, chdir, pushd, Set-Location, sl or Push-Location segment moves to: { word } for a
 // folder, { back: true } for `-` (also after `--` or as -Path's value, and `+` outside bash,
@@ -1800,16 +1240,17 @@ function launchReads(waits, beside) {
   const found = new Map();
   return (text, shell) => {
     const key = `${shell === 'posix' || shell === 'powershell' ? shell : ''} ${text}`;
-    if (!found.has(key)) { const read = launches.reader(shell); let starts; found.set(key, { shared: read(text, { waits }), settled: () => settledReadings(text, shell).map(settled => read(text, { settled, waits })), printsPush: () => launches.printsPush(text, shell, read, waits), starts: () => (starts ??= [text, ...beside].reduce((started, one) => started || launches.starts(one, shell, read, waits), false)) }); }
+    if (!found.has(key)) { const read = launches.reader(shell); let starts; found.set(key, { shared: read(text, { waits }), settled: () => settledReadings(text, shell).map(settled => read(text, { settled, waits })), printsPush: () => launches.printsPush(text, shell, read, waits), unreadScript: () => launches.unreadScript(text, shell, read, waits), starts: () => (starts ??= [text, ...beside].reduce((started, one) => started || launches.starts(one, shell, read, waits), false)) }); }
     return found.get(key);
   };
 }
 const LAUNCH_REFUSAL = 'a session an agent starts must not approve a merge, so starting another coding-agent session with a command that holds the letters "merge" anywhere, branch upkeep such as git merge included, is refused. Put the prompt in a file and pass its path, start the session through the app, or ask the user.';
+const UNREAD_SCRIPT = 'this command names a place whose text Toolkit cannot read (a numbered input or a link under /dev or /proc, or a step up from a top folder) beside a program that may run it as a script, so it is refused. Write the script to a file and name that file by its own path, or only read the place.';
 
 // A refusal for a shell command that could make an approval without the user, or merges outside
 // what an approval can allow; '' when there is none.
 function shellRefusal(text, cwd, registryOptions, shell, destinations, launched) {
-  if (stateWords(text) || stateWords(unescaped(text))) return refuse('Toolkit\'s user-state files (merge approvals, GitHub observations and pending proposals) and its session variable must be read and changed only by Toolkit itself. Never act as the user.');
+  if (namesSavedFiles(text)) return refuse(REFUSALS.saved);
   if (clearedHostEnvironment(text)) return refuse('starting another coding-agent session with an empty environment hides the running session, so this launch is refused.');
   // Search arguments and test files are not hook invocations. Read the common command wrappers
   // and Node's harmless warning flag; Codex's start script writes a mark without any event flag.
@@ -1823,6 +1264,7 @@ function shellRefusal(text, cwd, registryOptions, shell, destinations, launched)
   const { shared } = read;
   if (shared === null && /\b(?:push|merge)\b/i.test(text)) return refuse('Toolkit\'s shell reader cannot read this command (shells nested too deeply), and it may push or merge, so it is refused. Split it into plain commands.');
   const started = mergeLetters(text) && read.starts(); if (started) return refuse(started === 'document' ? `${LAUNCH_REFUSAL} ${DOCUMENT_READ}` : LAUNCH_REFUSAL);
+  if (shell !== 'powershell' && read.unreadScript()) return refuse(UNREAD_SCRIPT);
   const partsOf = commands => commands.filter(command => !command.unreadableGh).map(sharedSegment).filter(words => words.length > 0);
   if (GH_REPO_SYNC.test(text)) return refuse('`gh repo sync` writes to a default branch without a pull request, so it is refused. Ask the user to run it themselves.');
   const unjudged = unjudgedMerge(text, shell);
@@ -1831,22 +1273,25 @@ function shellRefusal(text, cwd, registryOptions, shell, destinations, launched)
   const api = /\bgh(?:\.exe)?\s+api\b/i.test(text);
   const alwaysRefused = alwaysRefusedApi(() => defaultBranchOf(cwd));
   if (api && alwaysRefused(text)) return refuse('this API call merges or moves a branch in a way an approval cannot cover (GraphQL merges, the merge queue, branch merges or a ref write to the default branch), so it is refused. Use `gh pr merge <number> --match-head-commit <sha>` after the user approves, or ask the user to do it.');
-  const reasons = [...new Set([...pushReasons(segments(text), cwd, { destinations, shell, read: readPushes(text, { folder: cwd, shell }).readings.flat().filter(({ sub, stored }) => sub === 'push' && !stored) }), ...[shared, ...(mentions(/\bpush\b/i, text) ? read.settled() : [])].flatMap(commands => inOrder(commands || []).flatMap(own => pushReasons(partsOf(own), cwd, { destinations, shell })))])];
+  const sent = text.replace(KEEPS_PLACE, (all, own) => (own ? NEW_PLACE : '.')); const placed = sent === text ? read : launched(sent, shell); const plain = segments(sent);
+  const reasons = [...new Set([...pushReasons(plain, cwd, { destinations, shell, text: sent, read: readPushes(text, { folder: cwd, shell }).readings.flat().filter(({ sub, stored }) => sub === 'push' && !stored) }), ...[placed.shared, ...(mentions(/\bpush\b/i, text) ? placed.settled() : [])].flatMap(commands => inOrder(commands || []).flatMap(own => pushReasons(partsOf(own), cwd, { destinations, shell, text: sent, written: plain })))])];
   if (reasons.length || (mentions(/\bpush\b/i, text) && read.printsPush())) return refuse(reasons.join(' Also: ') || NESTED_PUSH);
   // Any landing left once those judged as approvals (shellMerges) are out; only unjudgedMerge compares targets.
   if (mayHoldUnreadLanding(text, { judged: [{ pattern: GH_PR_MERGE, keep: 2 }, ...(api ? [{ pattern: PULL_MERGE_PATH }] : [])], commands: shared || [], shell, alwaysRefused, branchOf: () => defaultBranchOf(cwd) })) return refuse(UNREAD_LANDING);
-  // The folders are read with carets dropped too, as cmd.exe reads them (stateWords).
-  const folders = new ToolkitFolders(registryOptions); const reached = folders.reaches(text, cwd, shell) || (text.includes('^') && folders.reaches(withoutCarets(text), cwd, shell));
-  return reached ? refuse(`${STATE_FOLDER_MESSAGE} ${reached === true ? folders.instead(cwd) : reached}`) : '';
+  return '';
 }
 
-// The text with no quotes, backticks or backslash escapes, which could hide the user-state words (stateWords).
-function unescaped(text) { return String(text).replace(/\\(.)/gs, '$1').replace(/['"`]/g, ''); }
+// Toolkit's own folder, from the same place the user-state module reads (so a test home works), and its refusal of a call, or null.
+const ownFolder = registryOptions => new ToolkitFolder(path.dirname(governance.userStateDirectory(registryOptions)));
+function folderRefusal(input, registryOptions, host) {
+  const refusal = ownFolder(registryOptions).refusal(input, shellOf(input, host) === 'powershell');
+  return refusal ? refuse(refusal) : null;
+}
 
 // The reasons each default-branch push in a reading of the command (its segments, each as words) is
 // refused, each once: a command that pushes both a default branch and a bound store gets the pull
 // request advice and the store-command message. `read` holds the closed push reader's pushes, judged beside them.
-function pushReasons(parts, cwd, { destinations, shell, read = [] }) {
+function pushReasons(parts, cwd, { destinations, shell, text, written = [], read = [] }) {
   const variables = new Map();
   const reasons = [];
   // The folders the command could be in at each point: usually one, more after a `cd -` whose
@@ -1862,6 +1307,7 @@ function pushReasons(parts, cwd, { destinations, shell, read = [] }) {
   // outnumber the moves. A reading whose shell is not known takes both.
   let previous = null;
   const visited = [...roots];
+  let made; const bearings = () => (made ??= new PushBearings([...parts, ...written], shell, text)); // only for a call that moves
   let moves = 0;
   let backs = 0;
   const saved = [];
@@ -1881,15 +1327,18 @@ function pushReasons(parts, cwd, { destinations, shell, read = [] }) {
   // Past MOST_FOLDERS settings a push is refused, so the check stays in step with the command's length.
   const gitDirValues = [null];
   let gitDirsUnknown = false;
-  for (const words of parts) {
-    const setting = gitDirSetting(words);
+  for (const given of parts) {
+    const setting = gitDirSetting(given);
     if (setting && !gitDirValues.includes(setting)) {
       if (gitDirValues.length > MOST_FOLDERS) gitDirsUnknown = true;
       else gitDirValues.push(setting);
     }
-    const assigned = assignmentOf(words);
+    const assigned = assignmentOf(given);
     if (assigned) { assignVariable(variables, assigned); continue; }
-    const moving = /^(?:cd|pushd|chdir|set-location|sl|push-location|popd|pop-location)$/i.test(words[0]);
+    // A move counts behind a value of its own (`X=1 cd a`) and with its name escaped (`\cd a`).
+    const lead = given.findIndex(word => !/^[A-Za-z_]\w*=/.test(word)); const name = commandWord(given[lead] ?? '');
+    const moving = /^(?:cd|pushd|chdir|set-location|sl|push-location|popd|pop-location)$/i.test(name);
+    const words = moving ? [name, ...given.slice(lead + 1)] : given;
     if (moving && followed >= MOST_FOLDERS) {
       if (roots[0] !== null || roots.length > 1) move([null]);
       continue;
@@ -1903,7 +1352,7 @@ function pushReasons(parts, cwd, { destinations, shell, read = [] }) {
         // stack this command may not show, so unknown). PowerShell 7's Set-Location also goes home,
         // Windows PowerShell's and cmd's stay put, and Push-Location saves the folder and stays; a
         // reading whose shell is not bash takes both.
-        const home = roots.map(root => shellPath(root || process.cwd(), '~'));
+        const home = bearings().leads('~', roots, variables);
         if (/^pushd$/i.test(words[0])) move([null]);
         else if (/^(?:cd|chdir|set-location|sl)$/i.test(words[0])) move(shell === 'posix' ? home : [...roots, ...home]);
         continue;
@@ -1916,12 +1365,10 @@ function pushReasons(parts, cwd, { destinations, shell, read = [] }) {
         const back = shell === 'posix' ? bash : shell === 'powershell' ? history : [...bash, ...history];
         moves -= 1;
         move(back);
-      } else {
-        const word = folderWord(target.word, variables, shell);
-        move(roots.map(root => (root === null && !absoluteShellPath(word) ? null : shellPath(root || process.cwd(), word))));
-      }
+      } else move(bearings().leads(target.word, roots, variables));
       continue;
     }
+    if (keepsMove(words) || GLUED_MOVE.test(words[0])) move([null]);
     for (const root of roots) {
       for (const gitDir of gitDirValues) {
         const reason = pushRefusal(words, root, { destinations, variables, shell, gitDir, gitDirsUnknown });
@@ -2456,19 +1903,19 @@ function checkedMerge(input, merges, routes) {
 // `host` is the hook's own host ('claude' or 'codex'), set by the entry point, never read from the payload.
 // A shell command whose brace expansions spend the shell reader's budget cannot be read (BRACE_LIMIT
 // in toolkit-shell-call.cjs, thrown from any reading below): it is refused with that reason where it
-// may merge, push or touch Toolkit's user-state files, like a command too long to check, and whatever it holds where the reader stopped moving on.
+// may merge or push, like a command too long to check, and whatever it holds where the reader stopped moving on.
 function decide(input, options = {}) {
   try { return decideCall(input, options); } catch (error) {
     if (!readGaveUp(error)) throw error;
     const call = ShellCall.from(input);
-    return error.code === 'SHELL_READ_STUCK' || unreadableMayGuard(call, options.registryOptions || {}, shellOf(input, options.host || null)) ? { deny: error.message } : null;
+    return error.code === 'SHELL_READ_STUCK' || unreadableMayLand(call, shellOf(input, options.host || null)) ? { deny: error.message } : folderRefusal(input, options.registryOptions || {}, options.host);
   }
 }
-// Whether a shell command too long or too costly to read may merge, push or touch Toolkit's user-state
-// files: the words as written or as the shell may spell them (mentions), in both of those readings.
-function unreadableMayGuard(call, registryOptions, shell) {
+// Whether a shell command too long or too costly to read may merge or push: the words as written or as
+// the shell may spell them (mentions), in both of those readings.
+function unreadableMayLand(call, shell) {
   const { text, tight } = continuedReadings(call.text, shell);
-  return mentions(/merge|push|\.ai-agent-toolkit\b/i, text) || [text, tight].some(reading => landingWords(reading) || stateWords(reading) || stateWords(unescaped(reading)) || MOVES_TARGET.test(reading)) || new ToolkitFolders(registryOptions).holds(call.folder);
+  return mentions(/merge|push/i, text) || [text, tight].some(reading => landingWords(reading) || MOVES_TARGET.test(reading));
 }
 function decideCall(input, { registryOptions = {}, now, environment = process.env, host = null, continuation = null, startedBySession = null, consume = true, checked = false, readEvidenceGitHub, refreshEvidenceBinding, evidenceResponses, scopeProofs = new Map(), closureGuard, transport, loneLanding = null, reviews = null, closingReads = null, deadline, timeoutMs = 30000, deadlineMs = 120000, maxRequests = 500 } = {}) {
   deadline ??= globalThis.performance.now() + (host ? HOOK_CALL_MS : deadlineMs);
@@ -2485,7 +1932,7 @@ function decideCall(input, { registryOptions = {}, now, environment = process.en
     const { text, tight, readings } = continuedReadings(call.text, shellOf(input, host));
     cwd = call.folder;
     if (Math.max(text.length, ...call.beside.map(one => one.length)) > MAX_COMMAND_CHARS) {
-      return unreadableMayGuard(call, registryOptions, shellOf(input, host)) || folderScreen.mayReach(call.text) ? refuse('this command is too long to check for a merge, a push or Toolkit\'s user-state files, so it is refused. Split it.') : null;
+      return unreadableMayLand(call, shellOf(input, host)) ? refuse('this command is too long to check for a merge or a push, so it is refused. Split it.') : folderRefusal(input, registryOptions, host);
     }
     // The host's shell wrapper is already unwrapped; only a runner inside its script is nested.
     const nested = nestedRefusal(call.text);
@@ -2499,7 +1946,7 @@ function decideCall(input, { registryOptions = {}, now, environment = process.en
     const destinations = () => scopeProofs.get(PushDestinations) || scopeProofs.set(PushDestinations, new PushDestinations(governance, registryOptions)).get(PushDestinations);
     // An unknown shell is judged under each reading (shellReadings); the first refusal stands.
     const launched = launchReads(!joined && !shellOf(input, host) && bashWaits(call.text), call.beside);
-    const refusal = shellReadings(shellOf(input, host)).flatMap(shell => readings.map(reading => shellRefusal(joined ? `${reading}\n${joined}` : reading, cwd, registryOptions, shell, destinations, launched))).find(Boolean);
+    const refusal = shellReadings(shellOf(input, host)).flatMap(shell => readings.map(reading => shellRefusal(joined ? `${reading}\n${joined}` : reading, cwd, registryOptions, shell, destinations, launched))).find(Boolean) || folderRefusal(input, registryOptions, host);
     if (refusal) return refusal;
     if (isCheckCommand(text, cwd)) return { deny: checkText(input, cwd, { environment, registryOptions, now, host, continuation, startedBySession }) };
     // The merges are read from every reading the refusal check reads: joined tight at a line
@@ -2524,8 +1971,8 @@ function decideCall(input, { registryOptions = {}, now, environment = process.en
     // A wrapper option that moves the folder (`sudo -D x`, `env --chdir x`) moves it as a cd first does: the shared reader marks it.
     // Both are looked for in each reading a merge is read from, so one cut by a line continuation counts too.
     const movedByWrapper = reading => shellReadings(shellOf(input, host)).some(shell => inOrder(sharedCommands(reading, shell) || [])[0].some(command => command.movesTarget));
-    if (merges.some(merge => !merge.explicit) && [text, ...others].some(reading => MOVES_TARGET.test(reading) || movedByWrapper(reading))) {
-      return deny('this merge command changes folder or GH_REPO first, so Toolkit cannot tell which repository it merges in and it is refused. Name the repository with --repo owner/name or a pull request URL.');
+    if (merges.some(merge => !merge.explicit) && [text, ...others].some(reading => MOVES_TARGET.test(reading) || namesMove(reading) || KEEPS_MOVE.test(reading) || movedByWrapper(reading))) {
+      return deny(`this merge command ${MAY_MOVE}, so Toolkit cannot tell which repository it merges in and it is refused. Name the repository with --repo owner/name or a pull request URL.`);
     }
   } else if (PROMPT_TOOLS.has(tool)) return plantedApproval(input);
   else return null;
@@ -2715,11 +2162,9 @@ function mayMerge(input) {
   let json, raw;
   try { json = JSON.stringify(args); raw = stringValues(args); } catch { json = raw = String(args); }
   for (const text of [json, raw]) {
-    if (landingWords(text) || mentions(new WordsInOrder('git', 'push'), text) || stateWords(text) || stateWords(unescaped(text)) || mentions(HOOK_FEED, text) || mentions(HOST_NAMED, text)) return true;
+    if (landingWords(text) || mentions(new WordsInOrder('git', 'push'), text) || mentions(HOOK_FEED, text) || mentions(HOST_NAMED, text)) return true;
   }
-  // A command in Toolkit's own folder is guarded too (ToolkitFolders); a folder that cannot be read
-  // here is not, as before.
-  try { return new ToolkitFolders().holds(ShellCall.from(input).folder); } catch { return false; }
+  return false;
 }
 
 const CHECK_FAILED = 'Toolkit: the merge check failed, so this merge or push is refused. Retry it; if this repeats, run `setup toolkit` to repair the Toolkit plugin.';

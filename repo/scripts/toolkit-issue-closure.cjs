@@ -6,7 +6,7 @@
 const fs = require('node:fs');
 const { spawnSync } = require('node:child_process');
 const { performance } = require('node:perf_hooks');
-const { DOCUMENT_READ, ShellCall, closureReadings, connectorTarget, GRAPHQL_OPERATION, shellPath, wordText, stdinText, fileIsGenerated, ghCommand, ranBefore } = require('./toolkit-shell-call.cjs');
+const { DOCUMENT_READ, ShellCall, closureReadings, connectorTarget, GRAPHQL_OPERATION, shellPath, wordText, stdinText, fileIsGenerated, ghCommand, ranBefore, MAY_MOVE, namesMove } = require('./toolkit-shell-call.cjs');
 const { IssueClosureGuard, closingReferences, unprovedClosing } = require('../../skills/github-program-reconciler/scripts/issue-closure.cjs');
 const { GitHubTransport, claimsIssue, findStateBlock } = require('../../skills/github-program-reconciler/scripts/programme-state.cjs');
 const { resolveExecutable } = require('../../skills/github-program-reconciler/scripts/resolve-executable.cjs');
@@ -278,7 +278,7 @@ function readOperations(input, options, reading) {
     const url = /^https:\/\/github\.com\/([^/]+\/[^/]+)\/(?:pull|issues)\/(\d+)$/.exec(positional[0] || '');
     if (url) { if (repository && repository.toLowerCase() !== url[1].toLowerCase()) throw new Error('Conflicting repository identities.'); repository = url[1]; number = Number(url[2]); }
     if (kind !== 'create' && (!Number.isSafeInteger(number) || number < 1)) throw new Error(`Missing or invalid ${kind === 'close' ? 'issue' : 'PR'} number.`);
-    if (!repository && command.movesTarget) throw new Error('The command changes folder or GH_REPO. Name the repository explicitly.');
+    if (!repository && (command.movesTarget || namesMove(call.text))) throw Object.assign(new Error(`The command ${MAY_MOVE}, so Toolkit cannot tell which repository it writes to. Name the repository with --repo owner/name.`), { complete: true });
     repository ||= process.env.GH_REPO || originRepository(call.folder, options); explicit(repository);
     operations.push({ ...op, repository, number, ...document });
   }
