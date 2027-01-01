@@ -14,7 +14,7 @@ test('hook-light validation confirms bridge helpers remain loadable', () => {
 });
 
 test('hook-light validation uses dedicated smoke command path', () => {
-  const commands = getRepoValidationLabels({ hookMode: true });
+  const commands = getRepoValidationLabels();
   assert.equal(commands.length, 2);
   assert.equal(commands[0], 'node repo/scripts/validate-toolkit.cjs');
   assert.equal(commands[1], 'node --test repo/tests/toolkit-local-bridge-hook-light.test.cjs');

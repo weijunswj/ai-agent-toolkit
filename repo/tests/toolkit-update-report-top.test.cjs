@@ -861,7 +861,8 @@ test('a check that hangs on a busy computer is told as out of time, at a session
     assert.doesNotMatch(late.stdout + late.stderr, /did not pass|Tell the owner/);
     if (!manual) assert.match(late.stdout, /^Toolkit: no action needed yet \(this session start\): .*ran out of time/m);
 
-    const retry = bridge(start);
+    // An update by hand is tried again by hand, a session start by the next one.
+    const retry = bridge(manual ? ['--repo-update-now'] : start);
     assert.equal(retry.status, 0, retry.stderr);
     assert.equal(retry.state.last_repo_update_status, 'up-to-date', retry.stdout + retry.stderr);
     assert.equal(retry.state.open_action_report, null);
@@ -931,7 +932,7 @@ require('node:child_process').spawn(process.execPath, ['-e', 'setTimeout(() => {
 process.exitCode = 1;
 `);
   let status = '';
-  try { load('runRepoValidation')(root, { hookMode: true }); } catch (error) { status = error.repoUpdateStatus; }
+  try { load('runRepoValidation')(root); } catch (error) { status = error.repoUpdateStatus; }
   assert.equal(status, 'validation-failed');
 
   const printedFailure = load('printedFailure');

@@ -48,7 +48,7 @@ class ToolkitRecordFile {
       return error.code === 'EISDIR' ? { state: RECORD.DAMAGED, text: '' } : { state: RECORD.UNREADABLE, code: error.code || 'unknown' };
     }
     let value = null;
-    try { value = this.#understand(JSON.parse(text)); } catch { /* damaged */ }
+    try { value = this.#understand(JSON.parse(text.replace(/^\uFEFF/, ''))); } catch { /* damaged */ }
     return value === null || value === undefined ? { state: RECORD.DAMAGED, text } : { state: RECORD.OK, value };
   }
 

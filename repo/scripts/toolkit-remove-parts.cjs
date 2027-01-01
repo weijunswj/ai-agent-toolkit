@@ -44,11 +44,12 @@ const MARKETPLACE = 'ai-agent-toolkit-local';
 const FOLDER_ENTRIES = Object.freeze(['source', 'current', 'user-state', 'agent-control', 'backups', 'global-rules.json', 'n8n-official-skills.json', 'antigravity-toolkit-skills.json', 'antigravity-refresh',
   'remote-check.json', 'update.readers', 'update.lock', 'update.lock.recovery', 'update.tree-moving', 'agent-rules-notices.json', 'hook-skips.json']);
 // The names the bridge gives its short-lived entries (toolkit-local-bridge.cjs, toolkit-staging-generations.cjs):
-// lock claims, displaced locks and their tombstones, staging folders and their records, and the old hub
-// kept during a swap.
+// lock claims, displaced locks and their tombstones, staging folders and their records, the old hub
+// kept during a swap, and a record a run was cut off while writing (toolkit-record-file.cjs).
 const UUID = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
 const FOLDER_PATTERNS = Object.freeze([/^update\.lock\.recovery\.claim-[0-9a-f]{16}$/, new RegExp(`^update\\.lock\\.displaced\\.${UUID}(?:\\.retired-[0-9a-f]{16})?$`),
-  new RegExp(`^\\.staging-${UUID}$`), new RegExp(`^\\.toolkit-staging-generation-${UUID}(?:\\.(?:ready|completed|failed))?\\.json$`), /^\.current\.backup-\d+-\d+$/]);
+  new RegExp(`^\\.staging-${UUID}$`), new RegExp(`^\\.toolkit-staging-generation-${UUID}(?:\\.(?:ready|completed|failed))?\\.json$`), /^\.current\.backup-\d+-\d+$/,
+  new RegExp(`^(?:remote-check|agent-rules-notices|hook-skips)\\.json\\.\\d+\\.${UUID}\\.tmp$`)]);
 const isToolkitEntry = name => FOLDER_ENTRIES.includes(name) || FOLDER_PATTERNS.some(pattern => pattern.test(name));
 // What stays: the list of the owner's keys and the evidence of outside resources checked before a
 // live change.

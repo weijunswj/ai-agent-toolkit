@@ -15,6 +15,7 @@ const test = require('node:test');
 const train = require('../scripts/toolkit-merge-train.cjs');
 const { fixture, built } = require('./support/merge-train-fixture.cjs');
 const checkFacts = require('./support/check-facts.cjs');
+const { besides } = require('./support/landing-facts.cjs');
 const { failedBoardings } = require('../../skills/github-program-reconciler/scripts/landing-route.cjs');
 const state = require('../../skills/github-program-reconciler/scripts/programme-state.cjs');
 const { OwnAccount } = require('../../skills/github-program-reconciler/scripts/own-account.cjs');
@@ -50,8 +51,8 @@ const trainBody = (...members) => `## Merge train\n\n| Member | Reviewed head | 
 const trainPull = (number, by, ...members) => ({ ...pull(number, { by }), head: { sha: sha(number), ref: `toolkit-train/${number}`, repo: { full_name: 'example/repo' } }, body: trainBody(...members) });
 
 // find's --live facts: `ready` pull requests, each with its verdicts and green checks; `viewer` the
-// signed-in login (null: it could not be read); `others` more pulls (trains, landings) with their checks.
-function live(f, { ready = [], others = [], viewer = ME, checks = {}, files = {}, main = [] }) {
+// signed-in login (null: it could not be read); `others` more pulls (trains, landings) with their checks; `more` further facts.
+function live(f, { ready = [], others = [], viewer = ME, checks = {}, files = {}, main = [], more = {} }) {
   const pulls = [...ready.map(entry => entry.pull), ...others];
   const file = path.join(f.root, `facts-${Math.random().toString(16).slice(2)}.json`);
   fs.writeFileSync(file, JSON.stringify({
@@ -59,7 +60,7 @@ function live(f, { ready = [], others = [], viewer = ME, checks = {}, files = {}
     comments: Object.fromEntries(ready.map(entry => [entry.pull.number, entry.comments])),
     ...checkFacts.live(null, main),
     ...checkFacts.liveAll([...ready.map(entry => [entry.pull.head.sha, green]), ...Object.entries(checks)]),
-    files: { ...Object.fromEntries(ready.map(entry => [entry.pull.number, [`f${entry.pull.number}.txt`]])), ...files },
+    files: { ...Object.fromEntries(ready.map(entry => [entry.pull.number, [`f${entry.pull.number}.txt`]])), ...files }, ...more,
   }));
   return file;
 }
@@ -86,6 +87,35 @@ test('find: a teammate\'s ready pull request is left alone, with or without Tool
   // Logins are case-insensitive: our login in other letter case is still ours.
   const upper = { pull: pull(5, { by: ME.toUpperCase() }), comments: [verdict(sha(5))] };
   assert.deepEqual(find(f, live(f, { ready: [mine(1), upper] })).result.ready.sort(), ['#1', '#5']);
+});
+
+// The failure this prevents: a failed review of the very head that would land, said by no command. Red before: every one of the held ones was
+// ready. Each place that takes a failed review as answered, or as nobody's, has inputs that must still hold: a plain one, a second behind an
+// answered one, one with a later PASS of another commit, and one behind an author nobody could read. Where nobody could tell, it is not ready either, and says so.
+test('find: ours that a teammate failed is not ready until a later review answers it', t => {
+  const f = fixture(t);
+  const heads = besides(f.repo, f.main, [1, 2, 3, 4, 5, 6, 9, 11, 12, 13, 14]), sha = number => heads[number], OLD = '0'.repeat(40), at = (minute, state, by, { head, association } = {}) => number => ({ ...verdict(head || sha(number), by, association), body: verdict(head || sha(number)).body.replace('PASS', state), created_at: `2026-12-11T00:${minute}:00Z` });
+  const ours = (minute, more) => at(minute, 'PASS', ME, more), failed = (minute, by = MATE, more = {}) => at(minute, 'FAIL', by, more);
+  const said = {
+    1: [ours(10)],
+    2: [ours(10), failed(20)],
+    3: [failed(10), ours(20), failed(30, 'teammate-3')],
+    4: [ours(10), failed(20, 'may-write', { association: 'NONE' })],
+    5: [ours(10), failed(20, 'nobody-knows', { association: 'NONE' })],
+    6: [ours(10), failed(20), ours(30, { head: OLD })],
+    9: [ours(10), failed(20, 'nobody-knows', { association: 'NONE' }), failed(21)],
+    // Answered, or said by one who cannot write here.
+    11: [failed(10), ours(20)],
+    12: [failed(10, MATE, { head: OLD }), ours(20)],
+    13: [ours(10), failed(20), at(30, 'PASS', MATE)],
+    14: [ours(10), failed(20, 'may-read', { association: 'NONE' })],
+  };
+  const ready = Object.entries(said).map(([number, comments]) => ({ pull: pull(Number(number), { extra: { head: { sha: sha(number), ref: `task/${number}`, repo: { full_name: 'example/repo' } } } }), comments: comments.map(make => make(Number(number))) }));
+  const facts = { main_head: f.main, permissions: { 'may-write': 'write', 'may-read': 'read' } };
+  const { result } = find(f, live(f, { ready, more: facts }));
+  for (const [number, by] of [[2, MATE], [3, 'teammate-3'], [4, 'may-write'], [6, MATE], [9, MATE]]) assert.equal(reason(result, number), `#${number}: ${by} failed it at ${sha(number).slice(0, 7)}, and no later review answers that, so get that answered first`);
+  assert.deepEqual(result.ready, ['#1', '#11', '#12', '#13', '#14']);
+  assert.match(reason(result, 5), new RegExp(`^#5: Whether the author of .* could not be read .* Run it again.* A PASS of ${sha(5).slice(0, 7)} by ${ME}, written after the failed review, answers it as well$`));
 });
 
 test('find: our pull request whose only PASS a teammate wrote is not ready; an Ejected line from a teammate never closes our train', t => {

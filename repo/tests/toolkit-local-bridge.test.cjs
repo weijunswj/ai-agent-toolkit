@@ -9,8 +9,6 @@ const { spawn, spawnSync } = require('node:child_process');
 const test = require('node:test');
 const {
   run: runBridge,
-  runRepoValidation,
-  getRepoValidationLabels,
   openReportPaths,
   openUpdateReport,
   cleanupUpdateReports,
@@ -2254,36 +2252,6 @@ test('routine bridge CLI output sanitizes success, hook skip, lock, cleanup warn
   assert.match(result.stderr, /Toolkit update report cleanup warning: .*<private-path>/);
   assert.equal(result.stderr.includes(blockedReportDir), false);
   assert.equal(result.stderr.includes('synthetic temporary root with spaces'), false);
-});
-
-test('hook mode validation uses hook-light smoke validation and skips full bridge test suite', () => {
-  const fixture = createRepoAutoUpdateFixture();
-  writeFile(path.join(fixture.repo, 'repo', 'tests', 'toolkit-local-bridge.test.cjs'), [
-    "'use strict';",
-    "const test = require('node:test');",
-    "test('full suite sanity', () => assert.equal(1 + 1, 2));",
-    ''
-  ].join('\n'));
-  writeFile(path.join(fixture.repo, 'repo', 'tests', 'toolkit-local-bridge-hook-light.test.cjs'), [
-    "'use strict';",
-    "const test = require('node:test');",
-    "test('hook-light validation runs', () => {});",
-    ''
-  ].join('\n'));
-
-  const fullSuiteValidation = getRepoValidationLabels();
-  assert.equal(fullSuiteValidation.length, 2);
-  assert.equal(fullSuiteValidation[0], 'node repo/scripts/validate-toolkit.cjs');
-  assert.equal(fullSuiteValidation[1], 'node --test repo/tests/toolkit-local-bridge.test.cjs repo/tests/toolkit-local-bridge-codex.test.cjs repo/tests/toolkit-local-bridge-claude.test.cjs repo/tests/toolkit-local-bridge-repo-update.test.cjs repo/tests/toolkit-local-bridge-hook-update.test.cjs');
-
-  const validation = runRepoValidation(path.join(fixture.repo), { hookMode: true });
-  assert.equal(validation.status, 'passed');
-  assert.equal(validation.commands.length, 2);
-  assert.equal(validation.commands[0], 'node repo/scripts/validate-toolkit.cjs');
-  assert.equal(
-    validation.commands[1],
-    'node --test repo/tests/toolkit-local-bridge-hook-light.test.cjs'
-  );
 });
 
 test('agent-rules preflight names a governed-rules copy as a leftover and ignores literal marker examples', () => {

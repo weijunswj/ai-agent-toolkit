@@ -144,10 +144,12 @@ const reviewCap = require('../../skills/github-program-reconciler/scripts/review
 const { carryReader } = require('../../skills/github-program-reconciler/scripts/programme-owner-steps.cjs');
 const resolutionCheck = require('./toolkit-merge-resolution.cjs');
 const { KeptQuestions, KeptReads, OpenPullsRead } = require('./toolkit-landing-reads.cjs');
+const { failedByOther } = require('../../skills/github-program-reconciler/scripts/owner-ask.cjs');
 const { OwnAccount, aboardProblems, readSignedIn } = require('../../skills/github-program-reconciler/scripts/own-account.cjs');
 
 const { WriterStanding } = require('../../skills/github-program-reconciler/scripts/writer-standing.cjs');
 const { LandingKinds, inTurn, named } = require('./toolkit-landing-kinds.cjs');
+const { GitFacts } = require('./toolkit-owner-ask.cjs');
 
 const { VERDICT } = g2;
 // The commands its next steps name, by the managed checkout's absolute path (toolkit-landing-commands.cjs).
@@ -269,9 +271,11 @@ class GitHubFacts {
     return result.stdout.trim();
   }
   // Whether a PASS at `from` still holds at `to` (programme-owner-steps.cjs carryReader): true,
-  // false or 'unknown'. A read that fails is 'unknown'. `resolution` gives the same answer as a class.
+  // false or 'unknown'. A read that fails is 'unknown'. `resolution` gives the same answer as a class, and `older` says
+  // whether `one` is an older commit of `other`'s line.
   carries(from, to) { return this.#reader()(from, to); }
   resolution(from, to) { return this.#reader().resolution(from, to); }
+  older(one, other) { return this.#reader().older(one, other); }
   #reader() { return (this.#carries ??= carryReader({ repository: this.repository, transport: this.#transport() })); }
   // The carry reader's GitHub, with the default branch's name answered from the batched read and what a commit
   // holds against that branch asked of its head there, the exact commit read just now, so a retry keeps that too.
@@ -375,6 +379,7 @@ class LiveFacts {
   queueNumbers() { const { queue } = this.facts; return queue ? issue => queue[issue] ?? null : null; }
   carries(from, to) { return this.#reader()(from, to); }
   resolution(from, to) { return this.#reader().resolution(from, to); }
+  older(one, other) { return this.#reader().older(one, other); }
   #reader() {
     const api = this.facts.api || {};
     return (this.reader ??= carryReader({ repository: this.repository, transport: {
@@ -477,6 +482,17 @@ function packChanges(body) {
     if (line.trim()) out.push(line.trim());
   }
   return out;
+}
+
+// Why `pull`, else ready, is not: { skip } where another account's review failed it and nothing answered that (owner-ask.cjs failedByOther), with
+// `unread` where nobody could tell; null for neither.
+function failedReview(pull, facts, account) {
+  const { sha } = pull.head, short = sha.slice(0, 7);
+  let unread = null;
+  const older = (one, other) => { const answer = facts.older(one, other); if (answer === 'unknown') unread = `Whether a later review answers the failed one of ${short} could not be read (which of ${one.slice(0, 7)} and ${other.slice(0, 7)} is older). Run it again.`; return answer; };
+  const why = unreadAsSkip(() => failedByOther(facts.comments(pull.number), sha, account, older), message => (unread = message));
+  if (!why) return null;
+  return unread ? { unread: true, skip: `${unread} A PASS of ${short} by ${account.login}, written after the failed review, answers it as well` } : { skip: `${why}, so get that answered first` };
 }
 
 // Why the pull request cannot board (`skip`; `alone` when it never will, because it lands by itself whatever
@@ -921,6 +937,7 @@ const SHA40 = /^[0-9a-f]{40}$/;
 // so the two never answer differently. Each pull request is judged once, and only when asked for.
 class LandingSurvey {
   #judged = new Map();
+  #ready = new Map();
   // The pull request whose judging first met a read GitHub did not answer (facts.failedRead), or null.
   #failedAt = null;
   #main = null;
@@ -936,6 +953,7 @@ class LandingSurvey {
     this.producers = this.required.length ? protection.mergedProducers(cwd, this.required, registryOptions) : null;
     this.facts = facts;
     this.registryOptions = registryOptions;
+    this.git = new GitFacts({ cwd, deadline });
     this.maxMembers = maxMembers;
     this.branch = defaultBranchOf(facts, repository);
     this.pulls = facts.pulls().slice().sort((a, b) => a.number - b.number);
@@ -964,15 +982,43 @@ class LandingSurvey {
       main: () => (this.#main ??= facts.mainChecks(this.branch)), failed: head => this.#listedFailed(head) });
   }
 
-  // { member } for a pull request ready to land, else { skip, alone } (judge).
+  // { member } for a pull request ready to land, else { skip, alone } (judge). It says nothing of another account's review: of the landing
+  // itself the merge hold asks for that, where the repository has an always-ask list.
   judged(pull) {
-    if (!this.#judged.has(pull.number)) {
-      const before = this.facts.failedRead;
+    return this.#once(this.#judged, pull, () => {
       const judged = unreadAsSkip(() => judge(pull, this.facts, this), why => ({ unread: true, skip: why }));
-      if (!before && this.facts.failedRead) this.#failedAt = pull.number;
-      this.#judged.set(pull.number, judged.member ? withAgentUat(judged.member, String(pull.body || '')) : judged);
+      return judged.member ? withAgentUat(judged.member, String(pull.body || '')) : judged;
+    });
+  }
+
+  // The same for one that boards a train or that a landing waits for: one another account failed is not ready (failedReview), unless its work
+  // may land with another one, where only its being ready brings the owner's ask. It is asked last, so what cannot be read of one that is not
+  // ready anyway holds nobody.
+  ready(pull) {
+    return this.#once(this.#ready, pull, () => {
+      const judged = this.judged(pull), failed = judged.member && failedReview(pull, this.facts, this.account);
+      return failed && !this.#mayComeAlong(pull) ? failed : judged;
+    });
+  }
+
+  // Whether work of `pull` may land with another open one that is a train, ready or not readable: false only where git here shows for each
+  // that it holds none (it stands beside `pull`, or `pull` is built further on it). A shallow folder shows no commit whole.
+  #mayComeAlong({ number, head }) {
+    const { git } = this, lands = other => mergeTrainMembers(other.body) || this.judged(other).member || this.unread(this.judged(other));
+    try {
+      const main = (this.#main ??= this.facts.mainChecks(this.branch)).head;
+      return git.git(['rev-parse', '--is-shallow-repository']).trim() !== 'false' || this.pulls.some(other => other.number !== number && lands(other)
+        && (!git.isHere(other.head.sha) || git.under(main, other.head.sha, [{ number, head: head.sha }]).length > 0));
+    } catch { return true; }
+  }
+
+  #once(answers, pull, read) {
+    if (!answers.has(pull.number)) {
+      const before = this.facts.failedRead, answer = read();
+      if (!before && this.facts.failedRead) this.#failedAt ??= pull.number;
+      answers.set(pull.number, answer);
     }
-    return this.#judged.get(pull.number);
+    return answers.get(pull.number);
   }
 
   // Why no review stands at the head of `pull`, or null (standingProblem).
@@ -1086,25 +1132,26 @@ class LandingSurvey {
   mixedTrains() {
     if (!this.kinds.listed) return [];
     return this.trains.flatMap(train => {
-      const { members, whole, asks } = this.kinds.of(train);
-      const rest = mergeTrainMembers(this.pulls.find(pull => pull.number === train.pr).body).filter(pr => !members.includes(pr));
-      if (!asks || whole || !members.length || !rest.length) return [];
+      const { members, whole, asks } = this.kinds.of(train), aboard = mergeTrainMembers(this.pulls.find(pull => pull.number === train.pr).body);
+      const rest = aboard.filter(pr => !members.includes(pr));
+      // One that asks and is no member (a member was built on it) cannot be taken off.
+      if (!asks || whole || !members.length || !rest.length || !members.every(pr => aboard.includes(pr))) return [];
       const off = named(members);
       return [`train #${train.pr} holds ${off}, which ask${members.length === 1 ? 's' : ''} the owner, beside ${named(rest)}, which ask${rest.length === 1 ? 's' : ''} nobody. So that ${named(rest)} need not wait, take ${off} out of the members in <train #${train.pr}'s manifest>, rebuild it (${rebuildLine(`<train #${train.pr}'s manifest>`, rebuildOf(train))}) and follow its steps, then run find again for ${off}`];
     });
   }
 
   // The first other pull request ready to land beside `number`, or null. Throws when none reads ready but
-  // whether one is could not be read; the error's `pull` is the other pull request whose read failed. With `asks` given,
+  // whether one is could not be read (its caller says to retry); the error's `pull` is the other pull request whose read failed. With `asks` given,
   // only one of that kind counts (landing-route.cjs landingPlans).
   otherReady(number, asks = null) {
     let unread = null;
     for (const pull of this.pulls) {
       if (pull.number === number || mergeTrainMembers(pull.body)) continue;
-      const outcome = readFor(pull.number, () => this.judged(pull));
+      const outcome = readFor(pull.number, () => this.ready(pull));
       if (outcome.member) { if (asks === null || this.kinds.asking([outcome.member]).has(pull.number) === asks) return pull.number; continue; }
       const why = this.unread(outcome);
-      if (why) unread ??= Object.assign(new Error(`whether #${pull.number} is ready too is not known: ${why}`), outcome.unread ? {} : { pull: this.#failedAt });
+      if (why) unread ??= Object.assign(new Error(`whether #${pull.number} is ready too is not known: ${why.replace(' Run it again.', '')}`), outcome.unread ? {} : { pull: this.#failedAt });
     }
     if (unread) throw unread;
     return null;
@@ -1134,7 +1181,7 @@ function planned(cwd, options, { repository, survey, ready }) {
     if (named && !named.has(pull.number)) continue; // only the named pull requests are judged
     if (mergeTrainMembers(pull.body)) { if (named) skipped.push(`#${pull.number}: a train pull request, not a member`); continue; }
     const ejected = survey.ejection(pull);
-    const outcome = ejected ? { skip: ejected } : survey.judged(pull);
+    const outcome = ejected ? { skip: ejected } : survey.ready(pull);
     if (outcome.member) ready.push(outcome.member);
     else skipped.push(`#${pull.number}: ${outcome.skip}`);
   }
