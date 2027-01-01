@@ -11,11 +11,9 @@ const LINE = name => new RegExp(`^[ \\t]*(?:[-*][ \\t]+)?(?:\\*\\*)?${name}:(?:\
 
 // For each line of a text, whether it is quoted for certain: drawn as code, or not drawn at all. A line the page reader is not
 // sure of, and every line where it cannot run, is the text's own: a brief's own line passed over is a check not made.
-// What the whole text is set in by is no code: a host sets a relay's note in by six blanks.
 function quotedLines(lines) {
   try {
-    const inset = Math.min(...lines.filter(line => line.trim()).map(line => line.search(/[^ \t]/)));
-    return require('../../skills/github-program-reconciler/scripts/github-page.cjs').readPage(lines.map(line => line.slice(inset).replaceAll('\r', ' ')).join('\n')).lines.map(line => line.sure && (line.kind === 'code' || line.hidden));
+    return require('../../skills/github-program-reconciler/scripts/github-page.cjs').readPage(lines.map(line => line.replaceAll('\r', ' ')).join('\n')).lines.map(line => line.sure && (line.kind === 'code' || line.hidden));
   } catch { return []; }
 }
 

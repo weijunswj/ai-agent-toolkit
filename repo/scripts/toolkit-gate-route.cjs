@@ -313,6 +313,13 @@ function beforeRelay(text, at) {
   return isSpawnWake(kept) ? '' : kept;
 }
 
+// The lines of a relay's note, without the six blanks the host may set each in by (every set-in opening of 3,945 was such a note,
+// by six). Set in by more, or by less, all of it is a block of code its writer quoted.
+function noteLines(note) {
+  const lines = note.split(/\r?\n/), inset = Math.min(...lines.filter(line => line.trim()).map(line => line.search(/[^ ]/)));
+  return inset === 6 ? lines.map(line => line.slice(6)) : lines;
+}
+
 // The Gate, Route and Assignment lines of a brief, and the retired Route override line's text (kept
 // only so the check can refuse it). Each is the first such line; the Assignment line is kept as
 // written, for the launch check.
@@ -343,14 +350,14 @@ function parseBrief(text, { opening = true } = {}) {
   if (opening && !beforeRelay(text, spawn.index)) {
     const open = text.indexOf('<note>', spawn.index) + '<note>'.length;
     const note = withoutRelays(text.slice(open, text.lastIndexOf('</note>')));
-    return { ...out, ...briefFields(note.split(/\r?\n/)), relay: true };
+    return { ...out, ...briefFields(noteLines(note)), relay: true };
   }
   // Otherwise the message is a brief that quotes a relay: a brief that declares a gate itself (a Gate line
   // naming one, with a Route line) is read as written, without the quoted relay; else the relay's note.
   const after = text.slice(spawn.end).replace(/^[\s\S]*?<\/relay>/, '');
   const own = briefFields(withoutContexts(`${text.slice(0, spawn.index)}\n${after}`).split(/\r?\n/));
   if (typeof own.gate === 'string' && own.gate !== 'none' && own.route !== null) return { ...out, ...own };
-  const quoted = briefFields(spawn.note.split(/\r?\n/));
+  const quoted = briefFields(noteLines(spawn.note));
   // A brief whose own Gate line names a gate but has no Route line keeps it when the quoted note declares
   // no gate: no gate either way, and the launch check still asks for the Route line.
   if (typeof own.gate === 'string' && own.gate !== 'none' && !declaredGate({ ...quoted, relay: true })) return { ...out, ...own };
@@ -868,7 +875,9 @@ function gateChatProblem(input, decision, { environment = process.env, notes = [
     const id = chatId(input, environment);
     const brief = decision.brief || {};
     const chats = gateChats || new policy.GateChats({ directory: require('./toolkit-user-state.cjs').userStateDirectory() });
-    const result = chats.judge({ chat: { id, host: 'claude-code', gate: decision.gate, job: policy.parseJob(brief.job), jobQuoted: brief.jobQuoted, assignment: brief.assignment }, effects });
+    const result = chats.judge({ chat: { id, host: 'claude-code', gate: decision.gate, job: policy.parseJob(brief.job), jobQuoted: brief.jobQuoted, assignment: brief.assignment,
+      call: input.tool_use_id ? { call: input.tool_use_id, background: input.tool_input?.run_in_background === true } : null,
+      runs: ({ call, at, background }) => require('./toolkit-transcript-tail.cjs').callRuns(input.transcript_path, { id: call, at, background }, chats.now()) }, effects });
     const missed = over.length ? without(`this ${decision.gate} call was checked without what stands there`) : null;
     if (result.deny) return missed ? `${result.deny} ${missed.text}` : result.deny;
     notes.push(...(missed ? [missed] : []), ...(result.notes || []));

@@ -92,11 +92,17 @@ test('red-first (#1807 row 228): beside a whole older brief in a quote, above or
   assert.deepEqual(wrong, []);
 });
 
-test('red-first (#1807 row 228): a note the host sets in is the brief itself, blank lines in it and all', () => {
+test('red-first (#1807 row 241): a note the host sets in is the brief itself, blank lines in it and all, and a text that is all code is not', () => {
   const own = brief('G2', 'g2-1790-own', A).replace('\nJob:', '\n\nJob:');
-  for (const by of ['  ', '      ', '\t', '\t\t']) {
-    const read = route.parseBrief(relay(own.split('\n').map(line => (line ? by + line : line)).join('\n')));
+  const all = (text, by) => text.split('\n').map(line => (line ? by + line : line)).join('\n');
+  for (const by of ['', '  ', '      ']) {
+    const read = route.parseBrief(relay(all(own, by)));
     assert.deepEqual([read.gate, read.assignment, read.job, read.task, read.held, read.quoted], ['G2', 'g2-1790-own', `PR 1700 at ${A}`, '#1700 the older work, PR 1700', true, []], JSON.stringify(by));
+  }
+  // An older brief quoted so, as all there is: by four, by six in a plain message, by four within the host's six.
+  for (const [name, text] of Object.entries({ 'a note, by four': relay(all(own, '    ')), 'a note, by eight': relay(all(own, '        ')), 'a note, by a tab': relay(all(own, '\t')), 'a set-in note, by four': relay(all(own, ' '.repeat(10))), 'a message, by four': all(own, '    '), 'a message, by six': all(own, '      ') })) {
+    const read = route.parseBrief(text);
+    assert.deepEqual([read.gate, read.assignment, read.job, read.task, read.held, read.quoted.includes('Gate')], [null, null, null, null, false, true], name);
   }
 });
 
@@ -168,14 +174,15 @@ test('break list (#1807 row 228): each place that passes a line over', t => {
   const fields = text => (({ gate, assignment, job }) => [gate, assignment, job])(route.parseBrief(text)), OWN = ['G2', 'g2-1790-own', `PR 1700 at ${A}`], OLD = ['G2', 'g2-1700-old', `PR 1700 at ${C}`], NONE = [null, null, null];
   const say = (text, call, effort = 'xhigh') => chat(t, text, effort).call(call).word;
   const title = (prompt, more = {}) => JSON.stringify(launch.preToolUse({ tool_name: 'mcp__ccd_session__start_session', tool_input: { title: 'Notes', prompt, ...more } }, { environment: {}, registry }));
+  const six = text => text.split('\n').map(line => (line ? `      ${line}` : line)).join('\n');
   const TABLE = {
     'quotedLines: a line in a block or a comment is none of the brief\'s': [
       ['plain', () => fields(`${F}\n${old}\n${F}`), NONE], ['a second order behind it', () => fields(`${F}\n${old}\n${F}\n${mine}`), OWN],
       ['a second block open behind the own lines', () => fields(`${mine}\n\n${F}\n${old}`), OWN], ['its read failed', () => noPage(() => fields(`${F}\n${old}\n${F}`)), OLD],
     ],
-    'quotedLines: what the whole text is set in by is no code': [
-      ['plain', () => fields(set(mine.replace('\nJob', '\n\nJob'))), OWN], ['a quote set in further', () => fields(`${set(mine)}\n\n${set(set(old))}`), OWN],
-      ['one line less far in', () => fields(`Yours:\n\n${set(mine)}`), NONE], ['its read failed', () => noPage(() => fields(set(mine))), OWN],
+    'noteLines: what the host sets a note in by is no code': [
+      ['plain', () => fields(relay(six(mine.replace('\nJob', '\n\nJob')))), OWN], ['a quote set in further', () => fields(relay(six(`${mine}\n\n${set(old)}`))), OWN], ['a quote set in further, above', () => fields(relay(six(`Was:\n\n${set(old)}\n\n${mine}`))), OWN],
+      ['one line less far in', () => fields(relay(`Yours:\n\n${six(mine)}`)), NONE], ['all of it a quote', () => fields(relay(set(mine))), NONE], ['a relay quoted in a start\'s brief', () => route.parseBrief(`See:\n${relay(six(mine))}`, { opening: false }).gate, 'G2'], ['its read failed', () => noPage(() => fields(relay(six(mine)))), OWN],
     ],
     'evaluate: a chat with quoted gate lines alone is no gate': [
       ['plain', () => /no gate chat/.test(say(`${F}\n${old}\n${F}`, bash('git push origin feat-a'))), true], ['a second call in it', () => /no gate chat/.test(say(`${F}\n${old}\n${F}`, bash('git status; git push origin feat-a'))), true],
