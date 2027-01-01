@@ -179,10 +179,16 @@ test('red-first (#1808 row 447): a task at work is offered for a second slice on
 
 test('red-first (#1808 row 447): beside the waits stand the controller\'s note and a lane\'s own wait, and an open pull request of the task comes first', () => {
   const beside = (text, pr = false) => { const fx = waitOn(merged()); if (pr) { fx.openPr(61); fx.look(); } fx.patch(doc => { doc.blockers = text ? [text] : []; }); fx.look(pr ? 4 * DAY : MINUTE); return shown(fx); };
+  const NOTE = 'Note: Ask the shop about the sign (replace with a readable blocker)';
   const WAITS = 'BLOCKED: Blocked: row 2 waits on a person; row 3 waits on a date, 2027-01-15';
-  assert.equal(beside('Ask the shop about the sign'), `${WAITS}; Note: Ask the shop about the sign (replace with a readable blocker)`);
+  assert.equal(beside('Ask the shop about the sign'), `${WAITS}; ${NOTE}`);
   assert.equal(beside('waits for a free lane'), WAITS);
   assert.match(beside(null, true), /^(?!BLOCKED).*PR #61/);
+  assert.equal(beside('Ask the shop about the sign', true), `NEXT UP: PR #61 - checks not started; ${NOTE}`);
+  // The same before any pass has looked at that wait.
+  const written = waitOn(merged());
+  written.patch(doc => { doc.blockers = ['waits for a free lane']; });
+  assert.equal(picks(written).next, OTHER);
 });
 
 test('red-first (#1808 row 447): a row given other words is work to build before any pass has read them', () => {

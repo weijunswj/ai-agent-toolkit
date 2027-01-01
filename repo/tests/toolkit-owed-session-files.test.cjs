@@ -177,7 +177,8 @@ const BREAKS = {
     ['it was half written, and is whole with the same time', GAVE_UP, () => { start({ othersAt: OPENED - HOUR }); const own = fs.readFileSync(OWN[0]), at = fs.statSync(OWN[0]).mtimeMs; half(OWN[0]); known(); fs.writeFileSync(OWN[0], own); written([OWN[0]], at); return known(); }, 'read, read, all'],
     ['a second one of that name in another folder is another chat\'s', GAVE_UP, t => { start({ othersAt: OPENED - HOUR }); const twin = path.join(others, path.basename(OWN[0])); t.after(() => fs.rmSync(twin, { force: true })); fs.writeFileSync(twin, '{"sessionId":"other"}'); written([twin], NOW - HOUR); known(); return known(); }, 'read, read, all'],
     ['what was read before cannot be read', GAVE_UP, () => { start({ othersAt: OPENED - HOUR }); known(); fs.writeFileSync(READ, '{'); return known(); }, 'read, read, all'],
-    ['one of its own is at work again', GAVE_UP, () => { start({ othersAt: OPENED - HOUR }); known(); working(OWN[0]); return sides().started.map(({ running }) => running).join(', '); }, 'true, false'],
+    ['behind it: newer files of other chats take up the time, and its own are older', GAVE_UP, () => { start({ othersAt: OPENED - HOUR }); known(); written(OTHERS.slice(1, 5).map(file => { fs.rmSync(file); fs.writeFileSync(file, '{"sessionId":"other"}'); return file; }), NOW); time(1); return known(); }, 'read, read, 3 left out'],
+    ['one of its own is at work again', '', () => { start({ othersAt: OPENED - HOUR }); known(); working(OWN[0]); return sides().started.map(({ running }) => running).join(', '); }, 'true, false'],
   ],
   'the waiter says nobody is at work': [
     ['plain: one it read is at work, others were not read', 'FAILED', async t => { start({ othersAt: NOW - 3 * HOUR }); working(OWN[1]); fs.rmSync(OWN[0]); time(3); const end = await waiter(t, { limitMs: 200 }); return [end.outcome, /Still at work/.test(end.text), LEFT('\\d+').test(end.text)].join(' '); }, 'LIMIT true true'],
@@ -190,5 +191,7 @@ const BREAKS = {
 function working(file) { const at = fs.statSync(file).mtimeMs; fs.writeFileSync(file, JSON.stringify({ ...JSON.parse(fs.readFileSync(file, 'utf8')), lastTurnEdgeAt: NOW - 3 * HOUR, latestUserFrameAt: NOW - 2 * HOUR })); written([file], at); }
 for (const [place, inputs] of Object.entries(BREAKS)) for (const [what, before, run, expected] of inputs) test(`BREAKS (#1808 row 467) ${place}: ${what} (before: ${before})`, { timeout: 60000 }, async t => {
   t.after(() => { for (const file of OWN) fs.rmSync(file, { force: true }); });
-  assert.equal(await run(t), expected);
+  const got = await run(t);
+  if (process.env.SAY) console.log(JSON.stringify([what, before, got]));
+  assert.equal(got, expected);
 });

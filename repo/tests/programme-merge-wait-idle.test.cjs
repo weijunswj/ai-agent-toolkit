@@ -17,6 +17,7 @@ const { queueOf } = require('../../skills/github-program-reconciler/scripts/prog
 const checkpoint = require('../../skills/github-program-reconciler/scripts/programme-checkpoint.cjs');
 const { FakeGitHub } = require('./toolkit-programme-fake-github.cjs');
 const { placed } = require('./support/queue-numbers.cjs');
+const { READY } = require('./support/stale-findings-fixture.cjs');
 
 const { model: MODEL } = require('../scripts/toolkit-gate-route.cjs').loadRegistry().profiles['owner-claude'].routes.BUILDER;
 // What the train finder asks of a finished pull request's body.
@@ -33,13 +34,13 @@ const SETTINGS_PATH = 'state/acme/app/controller-settings.json';
 // queued after #6.
 // `finished`: live-gate tasks whose work is done (closed, DONE) with the gate left behind; `quiet`: live-gate
 // tasks whose session last checkpointed two days ago.
-function fixture({ live = 3, tier = 'RISKY', files = ['skills/example/scripts/a.cjs'], dependentGate = false, reviewed = false, finished = [], quiet = [], asks = undefined, body = 'Change.\n\nRefs #6' } = {}) {
+function fixture({ live = 3, tier = 'RISKY', files = ['skills/example/scripts/a.cjs'], dependentGate = false, reviewed = false, finished = [], quiet = [], asks = undefined, body = 'Change.\n\nRefs #6', minToolkit = null } = {}) {
   const repository = 'acme/app';
   const github = new FakeGitHub({ repository, store: 'acme/state-store' });
   github.clock = START;
   const binding = state.validateBinding({
     schema: state.SCHEMA.bindingV2, repository, governance: 'enabled', parents: [{ issue: 421, record_prefix: 'INT-TK421-' }],
-    store: { kind: 'github', repository: 'acme/state-store', branch: 'main', path: `state/${repository}/` }, required_checks: ['validate'],
+    store: { kind: 'github', repository: 'acme/state-store', branch: 'main', path: `state/${repository}/` }, required_checks: ['validate'], ...(minToolkit ? { min_toolkit: minToolkit } : {}),
     task_prs: { auto_merge: 'after-gates', ...(asks ? { ask_owner: asks } : {}) },
   });
   const numbers = [...Array.from({ length: live }, (_, i) => i + 1), ...(reviewed ? [7] : []), 6, 9, 10];
@@ -144,14 +145,16 @@ for (const [what, facts] of [['is behind main', { mergeState: 'BEHIND' }], ['cla
 
 test('red-first (#1808 row 447): a task whose open rows all wait is not asked to start stacked on a landing it waits for', () => {
   const digest = require('node:crypto').createHash('sha256').update('One').digest('hex').slice(0, 12);
-  const named = waits => {
-    const fx = fixture();
-    fx.github.issues.get(10).body = '## DONE WHEN\n\n- [ ] 1. One\n';
-    fx.store.mutate('parent', 421, { writer: controller, change: doc => { doc.private = { ...doc.private, row_checks: { 10: [{ at: iso(START), waits, rows: [[1, digest]] }] } }; return doc; } });
+  const named = (waits, { at = iso(START), until = null, rows = ['One'], checks = [{ at, waits, ...(until ? { note: until } : {}), rows: [[1, digest]] }] } = {}) => {
+    const fx = fixture({ minToolkit: READY });
+    fx.github.issues.get(10).body = `## DONE WHEN\n\n${rows.map((text, i) => `- [ ] **${i + 1}.** ${text}\n`).join('')}`;
+    fx.store.mutate('parent', 421, { writer: controller, change: doc => { doc.private = { ...doc.private, row_checks: { 10: checks } }; return doc; } });
     fx.pass();
     return fx.open('MERGE_WAIT_IDLE');
   };
   assert.deepEqual([named('person'), named('build')], [[], [10]]);
+  // Each meets that condition as it is written, and must be named as on main: a row with other words, a day that came, a second open row, and an answer that does not read.
+  for (const [what, given] of Object.entries({ words: ['live', { rows: ['Two'] }], day: ['date', { until: 'until 2026-11-29: the shop opens' }], second: ['live', { rows: ['One', 'Two'] }], unread: ['live', { checks: 'x' }] })) assert.deepEqual(named(...given), [10], what);
 });
 
 test('S2b.5 that dependent task with a live gate is not named', () => {
