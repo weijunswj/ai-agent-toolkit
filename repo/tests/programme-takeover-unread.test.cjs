@@ -613,3 +613,9 @@ test('the owner\'s change in the governance table names a stored copy that was n
   for (const text of ['', '# Notes\n', copyOf(undefined, 'acme/other')]) assert.match(line(text), /nothing running is stopped\. Beside that, the evidence store holds a copy of them at \S+ that was not used: .*; it was left as it is\.$/);
   for (const text of [null, copyOf()]) assert.match(line(text), /nothing running is stopped\.$/);
 });
+
+test('the owner\'s own words that are close to the printed blank are taken as theirs', () => {
+  for (const words of ['they said yes about this account', 'what they said about this account: it may take over', 'the owner said this account may take over', 'in their words: go ahead with this one']) {
+    assert.match(spoken(words), /^claimed/, words);
+  }
+});
