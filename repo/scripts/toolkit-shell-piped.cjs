@@ -19,6 +19,25 @@ const SHELLS = /(?:^|[\\/])(?:r?bash|sh|zsh|d?ash|ksh|fish|pwsh|powershell|cmd|e
 // with, or its last name, tells it, as written and with its path tidied once (`/dev/../dev/fd/0`).
 const INPUT_FILE = /^\/(?:dev\/(?:stdin|fd\/|.*[?*[])|proc\/)|(?:^|\/)stdin$/;
 const inputFile = word => INPUT_FILE.test(word) || (word.includes('/') && INPUT_FILE.test(path.posix.normalize(word)));
+// A place whose text nobody can read before the call runs, behind a redirection's sign or an option's too: a numbered input, a link or a
+// wildcard under /dev or /proc, or a path that steps up from a top folder. A relative one is read from `base`, the folder a move wrote out. The
+// input itself (inputFile reads it), and every other device or fact of the computer, is none.
+const UNREAD_PLACE = /^\/(?:dev\/(?:fd(?:\/|$)|[^/]*[*?[{$`])|proc\/(?:.*\/)?(?:fd|cwd|root|exe)(?:\/|$))/i;
+const KNOWN_PLACE = /^\/dev\/fd\/{1,2}[01]$/;
+function unreadPlace(word, base = '') {
+  if (!base && !word.includes('/')) return false; // most words, told at once
+  const given = word.replace(/[\\"']/g, '').replace(/^(?:\d*&?[<>]+|-[\w-]*=|\w+=|-[A-Za-z](?=\/))/, '');
+  if (!given || /\s/.test(given)) return false;
+  // Steps up from a folder nobody wrote out may end at the top.
+  if (!base && /^(?:\.\.\/)+(?:dev\/(?:std|fd)|proc\/)/i.test(given) && /^(?:\.\.\/){3}|\/(?:fd|std\w*)\b/.test(given)) return true;
+  const file = given.startsWith('/') || !base ? given : `${base}/${given}`;
+  if (!file.startsWith('/')) return false;
+  let deep = 0;
+  for (const step of file.split('/')) { if (step === '..') { deep -= 1; if (deep <= 0) return true; } else if (step && step !== '.') deep += 1; }
+  return /dev|proc/i.test(file) && UNREAD_PLACE.test(path.posix.normalize(file)) && !KNOWN_PLACE.test(file);
+}
+// Whether a place gives input under any name, the plain ones too: for where a place stands that is no plain argument.
+const givesInput = word => word.includes('/') && (unreadPlace(word) || /^\/dev\/(?:std(?:in)?|fd(?:\/0)?\/?)$/i.test(path.posix.normalize(word)));
 const readsInput = word => /^(?:-.*|\+[A-Za-z]+)$/.test(word) || inputFile(word);
 // What names it to bash, after which every word is an argument of the script: -s, or the file of an input.
 const saysInput = word => /^-[A-Za-z]*s[A-Za-z]*$/.test(word) || inputFile(word);
@@ -111,7 +130,8 @@ const PRINTS_WORDS = /^(?:echo|printf|write-output|write-host)$/i;
 // A group behind a |, or in a `>( )`, reads what was printed to it wherever in the group its shell stands (`echo '...' | (true; sh)`, `| tee >(true; sh)`), as the
 // program a variable names (`while read -r l; do $l; done`) or as that variable's own text (`sh -c "$l"`) too. In PowerShell a
 // variable runs only when it is called, by & or a dot (`% { & $_ }`) or as a shell's text (`iex $_`): alone it is printed.
-const RUNS_VARIABLE = /^"?\$(?:\w|\{\w)/;
+const RUNS_VARIABLE = /^"?\$(?:\w|\{\w|$)/;
+const OPENS_LOOP = /^(?:while|until|do)$/;
 function runsVariable({ words: [first = '', second = ''], powershell, psLike, called, fed }) {
   if (psLike && (first === '.' ? RUNS_VARIABLE.test(second) : first.startsWith('.') && RUNS_VARIABLE.test(first.slice(1)))) return true;
   return RUNS_VARIABLE.test(first) && (called || !(powershell || fed?.loop));
@@ -122,10 +142,12 @@ const flow = (said, ...from) => { const given = [...new Set(from.filter(Boolean)
 function pipedScripts(commands, inBash = false) {
   // What was printed into the pipeline under way and the input of its groups that it hands on, both again as the last program written to was given
   // them, and what each group is given.
-  const scripts = []; let printed = null; let carried = null; let given = null; let handed = null; const inputs = new Map();
+  const scripts = []; let loops = false; let runsFed = false; let printed = null; let carried = null; let given = null; let handed = null; const inputs = new Map();
   const take = (...from) => { for (const left = from; left.length;) { const one = left.pop(); if (!one || one.taken) continue; one.taken = true; left.push(...one.from); for (const script of one.said) scripts.push(script); } };
+  // A program that a variable names is run anew for each line the loop reads, so each line is read as a text of its own as well.
+  const takeLines = from => { const first = scripts.length; take(from); for (const script of scripts.slice(first)) if (script.includes('\n')) for (const line of new Set(script.split('\n'))) if (line.trim()) scripts.push(line); };
   for (const command of commands) {
-    const { words, allWords = words, pipes, fed, aside } = command;
+    const { words, allWords = words, pipes, fed, aside } = command; loops ||= (command.sourceWords || words).some(word => OPENS_LOOP.test(word));
     const opens = command.opens || allWords.at(-1) === '>';
     // Another reading of the command behind it (`aside`) is given what that one is, and leaves it all of that: no group in it takes any. Named
     // failure: `echo '...' | env -S "bash -c 'tee >(cat > log) | bash'"` passed, since a `>( )` of the first reading had taken what was printed.
@@ -139,15 +161,24 @@ function pipedScripts(commands, inBash = false) {
     // `env -S 'tee f' >(cat) >(sh)` is the input of what env splits, and only the first program was given that.
     if (opens && !printed) { printed = given; carried = flow([], carried, handed); }
     if (command.runsGiven || readsStdin(words) && !(inBash && command.psLike === false && ONLY_POWERSHELL.test(lastPart(words[0])))) { take(input, carried, printed); printed = null; }
-    else if (input && runsVariable(command)) take(input);
+    else if (runsVariable(command)) { runsFed ||= loops; if (input) takeLines(input); }
     if (opens) { given = printed; handed = flow([], input, carried); }
     if (!pipes && !opens) { printed = null; carried = null; continue; }
     carried = flow([], carried, input);
     // A value alone is printed, and so is each of a PowerShell list ('a', 'b').
     const said = PRINTS_WORDS.test(words[0] || '') ? words.slice(1) : words.slice(0, -1).every(word => word.endsWith(',')) ? words.flatMap(word => [word, ...word.split(',')]) : [];
     printed = flow([...new Set([...said, said.join(' ')].filter(Boolean).map(script => script.replace(/\\[nr]/g, '\n')))], printed);
+    // What a here-string behind `done`, or what closes a group around the loop, gives it stands behind the loop's own commands.
+    if (command.feedsLoop && runsFed) takeLines(printed);
   }
   return scripts;
+}
+
+// The texts that here-strings give an input with a number of its own (`exec 3<<< '...'`), where a command of the text reads such an input.
+function numberedScripts(commands) {
+  const all = commands.map(({ words, allWords = words }) => allWords);
+  const texts = all.flatMap(words => words.flatMap((word, at) => (/^\d+<<</.test(word) ? [word.replace(/^\d+<<</, '') || words[at + 1] || ''] : [])));
+  return texts.length && all.some(words => words.some(word => /\/fd\/|^\d*<&\d/.test(word))) ? texts : [];
 }
 
 // The commands of a text read before, in groups of their own (`fed`): the same text run a second time is given an input of its own. Named failure:
@@ -187,7 +218,7 @@ function* textsRun(texts, shell, read, { waits = false, inBash = false } = {}) {
       let around = null;
       for (const [at, own] of inOrder(commands || []).entries()) {
         const moved = moves || own.some(command => command.movesTarget);
-        for (const script of [...(at ? [] : scripts), ...pipedScripts(own, inBash && depth === 0), ...watched(own)]) {
+        for (const script of [...(at ? [] : scripts), ...pipedScripts(own, inBash && depth === 0), ...numberedScripts(own), ...watched(own)]) {
           const key = `${moved} ${script}`; if (seen.has(key)) continue;
           around ??= [...outer, ...(commands || [])];
           seen.add(key); queue.push({ text: script, depth: depth + 1, outer: around, moves: moved });
@@ -197,4 +228,4 @@ function* textsRun(texts, shell, read, { waits = false, inBash = false } = {}) {
   }
 }
 
-module.exports = Object.freeze({ REDIRECTION, SHELLS, TAKES_FILE, expressionWords, givenTexts, inOrder, lastPart, ownGroups, pipedScripts, readsStdin, redirectsLast, textsRun, withoutRedirects, writesInto, writtenFiles });
+module.exports = Object.freeze({ REDIRECTION, SHELLS, TAKES_FILE, expressionWords, givenTexts, givesInput, inOrder, lastPart, ownGroups, pipedScripts, readsStdin, redirectsLast, textsRun, unreadPlace, withoutRedirects, writesInto, writtenFiles });

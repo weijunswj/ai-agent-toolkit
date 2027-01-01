@@ -13,6 +13,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
 
+require('./support/broken-hold-agrees.cjs');
 const hold = require('../scripts/toolkit-merge-hold.cjs');
 const hook = require('../scripts/toolkit-governance-hook.cjs');
 const gate = require('../scripts/toolkit-governance-gate.cjs');

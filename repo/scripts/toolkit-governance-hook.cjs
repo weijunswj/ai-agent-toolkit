@@ -658,17 +658,17 @@ function mergeDecision(input, options = {}) {
   try { return (options.mergeHold || mergeHold()).decide(input, { registryOptions: options.registryOptions, now: options.now, environment: options.environment || process.env, host: 'claude', continuation: continuationOf(options), startedBySession: startedBySessionOf(options), consume: options.consume !== false, checked: options.checked === true, readEvidenceGitHub: options.readEvidenceGitHub, evidenceResponses: options.evidenceResponses, scopeProofs: options.scopeProofs, closureGuard: options.closureGuard, transport: options.transport, loneLanding: options.loneLanding || ((...args) => require('./toolkit-lone-landing.cjs').hookCheck(...args)), reviews: () => require('./toolkit-merge-train-finder.cjs'), closingReads: (...args) => require('./toolkit-closing-read.cjs').closingRead(...args), lateTries: (...args) => require('./toolkit-landing-reads.cjs').LateTries.of(...args), deadline: options.deadline }); } catch {
     let mayMerge = true;
     try { mayMerge = (options.mergeHold || mergeHold()).mayMerge(input); } catch { mayMerge = STATE_CHANGING_TOOLS.test(String(input && input.tool_name || '')) && !plainRead(input) && mentionsMergeOrPush(input); }
-    return mayMerge ? { deny: MERGE_CHECK_FAILED } : folderBrokeOff(input);
+    return mayMerge ? { deny: MERGE_CHECK_FAILED } : standIn(input);
   }
 }
-// The merge hold's folder check failed with it, so a shell call that may reach Toolkit's own folder is refused
-// (toolkit-folder-screen.cjs); when that file cannot load either, each shell call but a plain git read is.
-function folderBrokeOff(input) {
-  try { return require('./toolkit-folder-screen.cjs').brokeOff(input, { shellTools: SHELL_TOOL_NAMES }); } catch { return SHELL_TOOL_NAMES.has(input?.tool_name) && !plainRead(input) ? { deny: FOLDER_CHECK_DAMAGED } : null; }
+// The merge hold gave no answer, so its stand-in is asked (toolkit-merge-stand-in.cjs); when that file cannot load or read the
+// call either, each shell call but a plain git read is refused.
+function standIn(input) {
+  try { return require('./toolkit-merge-stand-in.cjs').standIn(input, SHELL_TOOL_NAMES, 'claude'); } catch { return SHELL_TOOL_NAMES.has(input?.tool_name) && !plainRead(input) ? { deny: CHECK_FILES_DAMAGED } : null; }
 }
 // Claude Code's shell tools (SHELL_TOOL_NAMES in toolkit-shell-call.cjs), written out since that file may be what failed.
 const SHELL_TOOL_NAMES = new Set(['Bash', 'PowerShell', 'Monitor', 'mcp__terminal__run_in_terminal']);
-const FOLDER_CHECK_DAMAGED = 'Toolkit: files of the check of which folder a command reaches are missing or damaged, so the command was not run. Nothing is known to be wrong with the command: run it again once. If it is held again, repair Toolkit: update or reinstall its plugin in this app.';
+const CHECK_FILES_DAMAGED = 'Toolkit: files that check for merges, pushes and Toolkit\'s own folder are missing or damaged, so the command was not run. Nothing is known to be wrong with the command: run it again once. If it is held again, repair Toolkit: update or reinstall its plugin in this app.';
 const MERGE_CHECK_FAILED = 'Toolkit: the merge check failed, so this merge or push is refused. Retry it; if this repeats, run `setup toolkit` to repair the Toolkit plugin.';
 // The screen when the merge hold cannot load: the call's text names merge or push, as written or as
 // the shell may spell its words (spellingReadings in toolkit-shell-call.cjs, written out here because
@@ -774,7 +774,6 @@ function mentionsMergeOrPush(input) {
   const paths = readings.flatMap((reading) => [reading, reading.replace(/%([2-7][0-9A-Fa-f])/g, (match, hex) => String.fromCharCode(parseInt(hex, 16)))]);
   return [...new Set(paths)].some((reading) => landsIn(reading.replace(/\/{2,}/g, '/')));
 }
-
 // Claude Code's shape for the host allow (#827, owner option A): the merge hold named one checked
 // merge (its exact command), and the call is that command alone in Claude Code's own shell tool, with
 // no input field but the command, its description and its timeout (so not run in the background or
@@ -900,4 +899,4 @@ function main(argv = process.argv.slice(2), stdin = () => fs.readFileSync(0, 'ut
 
 if (require.main === module) process.exitCode = main(undefined, undefined, { processStart: true });
 
-module.exports = Object.freeze({ CHECK_MS, EVENTS, PRE_TOOL_DEADLINE_MS, OTHER_EVENT_DEADLINE_MS, eventDeadlineMs, ASKING_LINE, CLOUD_LINE, NEVER_OWNER, SHELL_TOOL_NAMES, STATE_CHANGING_TOOLS, TREE_MOVING, exportHostSession, hostAllow, respond, main });
+module.exports = Object.freeze({ CHECK_MS, EVENTS, PRE_TOOL_DEADLINE_MS, OTHER_EVENT_DEADLINE_MS, eventDeadlineMs, ASKING_LINE, CLOUD_LINE, NEVER_OWNER, SHELL_TOOL_NAMES, STATE_CHANGING_TOOLS, TREE_MOVING, exportHostSession, hostAllow, mergeDecision, respond, main });

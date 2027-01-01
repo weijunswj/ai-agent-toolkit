@@ -6,6 +6,7 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
+const { spawnSync } = require('node:child_process');
 const { UNSAID, brokenAnswer, crashed, ranOut, refusedByHost } = require('./toolkit-hook-pack-ends.cjs');
 const { knownBadHosts } = require('./toolkit-hook-pack-known-bad.cjs');
 const { readPage } = require('../../skills/github-program-reconciler/scripts/github-page.cjs');
@@ -166,6 +167,45 @@ function explainedRows(body) {
   return explained;
 }
 
+// The lists of owner decisions that are here and not at a commit, so a list explains only the change that adds it.
+const DECIDED_REL = 'repo/tests/hook-pack/decided';
+function addedDecisions(commit, root) {
+  const folder = path.join(root, DECIDED_REL);
+  const names = fs.existsSync(folder) ? fs.readdirSync(folder).filter(name => name.endsWith('.json')) : [];
+  const listed = spawnSync('git', ['-C', root, 'ls-tree', '-r', '--name-only', commit, '--', DECIDED_REL], { encoding: 'utf8', windowsHide: true });
+  if (listed.status !== 0) throw new Error(`Git could not list the owner decisions at ${commit}: ${String(listed.stderr || listed.error?.message || '').trim()}`);
+  const before = new Set(listed.stdout.split('\n').map(line => path.posix.basename(line.trim())));
+  return names.filter(name => !before.has(name)).map(name => ({ name, text: fs.readFileSync(path.join(folder, name), 'utf8') }));
+}
+// The rows that an owner decision takes out (`removed`) or lets run from now on (`runs`), from the files that a pull request
+// adds under repo/tests/hook-pack/decided: { explained, problems }. A row counts only when it changed as its list says: gone,
+// or allowed on each app with the call itself unchanged. A listed row that changed otherwise is a problem. `moved` maps a file
+// that is gone to the one that took its place: each row that is word for word the old one with the new name is explained.
+// `holds` says whether a file is here.
+const TURNED = new Set(['expect', 'expect_by_host', 'kind', 'note', 'source']);
+function decidedRows(files, baseRows, headRows, changes, holds) {
+  const [base, head] = [baseRows, headRows].map(rows => new Map(rows.map(row => [row.id, row])));
+  const change = new Map(changes.map(one => [one.id, one.change]));
+  const runs = id => {
+    const [before, after] = [base.get(id), head.get(id)];
+    return Boolean(before && after) && after.status === 'pass' && [after.expect, ...Object.values(after.expect_by_host || {})].every(expect => expect.decision === 'allow')
+      && [...new Set([...Object.keys(before), ...Object.keys(after)])].every(key => TURNED.has(key) || JSON.stringify(before[key]) === JSON.stringify(after[key]));
+  };
+  const explained = new Map(), problems = [];
+  for (const { name, text } of files) {
+    const { decision, removed = [], runs: turned = [], moved = {} } = JSON.parse(text);
+    if (`${decision}.json` !== name) problems.push(`${name} is not named after its decision`);
+    for (const [ids, meets, says] of [[removed, id => change.get(id) === 'removed', 'removed'], [turned, id => change.has(id) && runs(id), 'let run']]) for (const id of ids) {
+      if (meets(id)) explained.set(id, decision); else problems.push(`${name} lists ${id} as ${says}, and it is not`);
+    }
+    for (const [from, to] of Object.entries(moved)) {
+      const renamed = [...change.keys()].filter(id => head.has(id) && JSON.stringify(base.get(id)).replaceAll(path.posix.basename(from), path.posix.basename(to)) === JSON.stringify(head.get(id)));
+      if (holds(from) || !holds(to) || !renamed.length) problems.push(`${name} says ${from} moved to ${to}, and no row shows it`); else for (const id of renamed) explained.set(id, decision);
+    }
+  }
+  return { explained, problems };
+}
+
 // What is wrong with the owner message in a hook's answer (readAnswer) on `host`, or nothing: each line must name an owner step of
 // that host's hook route (toolkit-<host>-hook-route.cjs ownerFault), whichever file printed it (INT-TK421-1733). A
 // host with no route of its own is not checked.
@@ -176,4 +216,4 @@ function ownerMessageProblems(host, name, output) {
   return line === null ? [] : [`${name} showed the owner a message that names no owner step: ${String(line).slice(0, 160)}`];
 }
 
-module.exports = Object.freeze({ buildStamp, ownerMessageProblems, contextProblems, failedHookProblem, howOf, refusedForTime, unheardHooks, expectErrors, expectationChanges, explainedRows, fillPins, packLines, pinValue });
+module.exports = Object.freeze({ buildStamp, ownerMessageProblems, contextProblems, failedHookProblem, howOf, refusedForTime, unheardHooks, expectErrors, expectationChanges, addedDecisions, decidedRows, explainedRows, fillPins, packLines, pinValue });
