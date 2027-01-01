@@ -675,8 +675,17 @@ test('the owner\'s change in the governance table names a stored copy that was n
   for (const text of [null, copyOf()]) assert.match(line(text), /nothing running is stopped\.$/);
 });
 
+const ACCOUNT_BLANK = 'what they said about this account, in their words', STOP_BLANK = 'the owner\'s answer, in their words';
+test('what is left of a printed blank is never taken as the owner\'s words', () => {
+  for (const words of [ACCOUNT_BLANK.slice(0, -2), ACCOUNT_BLANK.slice(0, -6), 'what they said about this', 'in their words', STOP_BLANK.replace('\'', '\u02bc'), `${ACCOUNT_BLANK} ${ACCOUNT_BLANK}`, `${STOP_BLANK}, ${ACCOUNT_BLANK}`]) {
+    assert.match(spoken(words), /^USAGE: --owner-account holds the words Toolkit printed as a blank/, words);
+  }
+});
+
 test('the owner\'s own words that are close to the printed blank are taken as theirs', () => {
-  for (const words of ['they said yes about this account', 'what they said about this account: it may take over', 'the owner said this account may take over', 'in their words: go ahead with this one']) {
+  for (const words of ['they said yes about this account', 'what they said about this account: it may take over', 'the owner said this account may take over', 'in their words: go ahead with this one',
+    'what they said about this account is right: it may take over', 'this account, yes', 'yes, this account may take over', 'what they said about this account, in their words, was yes', 'the words of the owner: yes', 'yes to what they said about this account',
+    'my answer about this account is yes', 'what I said about this account yesterday stands', 'their answer was yes', 'what the owner said about the old chat: it stopped', 'reply: go on']) {
     assert.match(spoken(words), /^claimed/, words);
   }
 });
