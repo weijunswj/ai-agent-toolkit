@@ -50,7 +50,7 @@
 //                                                      its first number yourself; change one an open task already has,
 //                                                      --shift included, only after the owner agreed, and name that
 //                                                      agreement in --reason
-//   takeover --session <new name> --surface <text> --next <text> [--owner-stop <the owner's words>] [--live-lanes <1-9> --lanes-said <their words>] [--session-copy <folder>] [--apply]
+//   takeover --session <new name> --surface <text> --next <text> [--owner-stop <the owner's words> [--owner-account <their words>]] [--live-lanes <1-9> --lanes-said <their words>] [--session-copy <folder>] [--apply]
 //                                                      without --apply, a dry run anyone may make: the facts and the
 //                                                      record it would post; with it, that and the claim, both read back. Only this moves a parent's epoch
 //   takeover-steps [--done <ids> | --skip <ids>] [--reason <text>]
@@ -152,7 +152,7 @@ const COMMANDS = ['reconcile', 'refresh', 'show', 'init-parent', 'update-parent'
   'inventory', 'attention', 'ack', 'dispose', 'migrate-state', 'closing-comment', 'run-order', 'mark-archive', 'gate-session', 'done-when-rows', 'status', 'file', 'rows', 'shape', 'row-write'];
 const FLAGS = new Set(['--owner', '--apply', '--parent', '--include-private', '--takeover', '--route-read-back', '--json', '--controller', '--supersede', '--lane', '--refresh', '--dry-run', '--force-another', '--scheduled', '--closed', '--seen', '--replace', '--queue', '--open', '--turn-end', '--setup', '--rebuild', '--full', '--shift', '--check', '--add', '--number']);
 const VALUES = new Set(['--done', '--skip', '--budget-ms', '--issue', '--parent-file', '--catalogue', '--patch', '--role', '--model', '--effort', '--record', '--consume', '--verdict', '--session',
-  '--prefix', '--repo-root', '--assignment', '--title', '--file', '--out', '--under', '--reason', '--at-head', '--surface', '--owner-stop', '--live-lanes', '--lanes-said', '--session-copy', '--message-file', '--finding', '--deadline-ms', '--plan-digest', '--pr', '--body-file', '--order', '--next', '--due', '--before', '--remove', '--host', '--host-session', '--for-pr', '--queue-skip', '--queue-full', '--queue-no-chat', '--slice', '--set', '--tick', '--untick', '--reword', '--move', '--to', '--confirm', '--waits']);
+  '--prefix', '--repo-root', '--assignment', '--title', '--file', '--out', '--under', '--reason', '--at-head', '--surface', '--owner-stop', '--owner-account', '--live-lanes', '--lanes-said', '--session-copy', '--message-file', '--finding', '--deadline-ms', '--plan-digest', '--pr', '--body-file', '--order', '--next', '--due', '--before', '--remove', '--host', '--host-session', '--for-pr', '--queue-skip', '--queue-full', '--queue-no-chat', '--slice', '--set', '--tick', '--untick', '--reword', '--move', '--to', '--confirm', '--waits']);
 const EXECUTOR_COMMANDS = ['bind', 'checkpoint'];
 const LANE_COMMANDS = ['assign', 'interrupt'];
 const DRY_RUN_COMMANDS = ['run-order', 'closing-comment', 'migrate-state', 'file', 'shape', 'rows', 'row-write'];

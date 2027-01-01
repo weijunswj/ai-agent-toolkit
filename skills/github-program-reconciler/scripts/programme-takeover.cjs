@@ -38,7 +38,7 @@ const state = require('./programme-state.cjs');
 const { isArchiveComment } = require('./decision-tags.cjs');
 const { INDEX_COMMENT_MARKER } = require('./decision-trace-audit.cjs');
 const { FACTS } = require('./closing-comments.cjs');
-const { LANES_UNSAID, OWNER_CODES, takeoverAsks, takeoverCommands, formatAsks } = require('./programme-takeover-asks.cjs');
+const { ACCOUNT_UNREAD, LANES_UNSAID, OWNER_CODES, takeoverAsks, takeoverCommands, formatAsks } = require('./programme-takeover-asks.cjs');
 const takeoverWork = require('./programme-takeover-work.cjs');
 const takeoverSteps = require('./programme-takeover-steps.cjs');
 const { readersReady } = require('./programme-readers.cjs');
@@ -146,7 +146,9 @@ function takeoverInput(args) {
   const surface = recordText('--surface', args.surface);
   if (surface.includes(';')) throw usage('--surface may not hold a semicolon: the record separates its parts with them.');
   const ownerStop = args['owner-stop'] === undefined ? null : ownerWords('--owner-stop', recordText('--owner-stop', args['owner-stop'])).replace(/"/g, '\'');
-  return { session: args.session, surface, next: recordText('--next', args.next).replace(/[.;]+$/, ''), ownerStop, lanes: lanesGiven(args), chat: chatCopy(args['session-copy']), copy: args['session-copy'] ?? null, prefix: args.prefix ?? null };
+  const ownerAccount = args['owner-account'] === undefined ? null : ownerWords('--owner-account', recordText('--owner-account', args['owner-account'])).replace(/"/g, '\'');
+  if (ownerAccount && !ownerStop) throw usage('--owner-account goes with --owner-stop: the owner says that the old controller stopped, and that this account may take over. Nothing was read or written.');
+  return { session: args.session, surface, next: recordText('--next', args.next).replace(/[.;]+$/, ''), ownerStop, ownerAccount, lanes: lanesGiven(args), chat: chatCopy(args['session-copy']), copy: args['session-copy'] ?? null, prefix: args.prefix ?? null };
 }
 
 // The owner's answer about lanes: { count, said }, or null when the line names none. The number never goes without their
@@ -518,6 +520,7 @@ class TakeoverRun {
     let newest = null;
     let floor = null;
     let author = null;
+    let holder;
     let head = null;
     for (const place of this.store.historyPlaces()) {
       const path = file => `repos/${place.repository}/commits?sha=${encodeURIComponent(place.branch)}&path=${encodeURIComponent(file)}`;
@@ -541,9 +544,12 @@ class TakeoverRun {
         if (!newest || ms(entry.at) > ms(newest.at)) newest = entry;
       } else if (at && (!floor || ms(at) > ms(floor))) floor = at;
       // Only the holder writes state documents, so this is the old controller's account.
-      author = author || rows.find(entry => own(entry) && STATE_COMMIT.test(firstLine(entry.commit?.message)) && entry.author?.login)?.author.login || null;
+      const states = rows.filter(entry => own(entry) && STATE_COMMIT.test(firstLine(entry.commit?.message)));
+      author = author || states.find(entry => entry.author?.login)?.author.login || null;
+      // The last one's account alone is the last holder's: an older one may be of the controller before it.
+      if (holder === undefined && states.length) holder = states[0].author?.login || null;
     }
-    return { newest, floor, author, head };
+    return { newest, floor, author, holder: holder ?? null, head };
   }
 
   // The repository's comments, newest first. The same read shows the numbers in use.
@@ -594,6 +600,9 @@ class TakeoverRun {
 
   // Whether the stop stands at `at` (GitHub's time of the record, or now before there is one).
   stopHold(stop, at) {
+    if (stop.nameless && !this.input.ownerAccount) {
+      return new ProgrammeError(ACCOUNT_UNREAD, `Nothing says which account the old controller writes as: ${stop.nameless}. Its comments and merges are read only for the account this runs as, ${stop.login}, so nothing shows that it stopped. Nothing was claimed. Run the same command again first: a read that failed often works then. If it stays so, sign in with the account it wrote as; where that is out of reach, ask the owner whether it stopped and ${stop.login} may take over, and pass their own words with --owner-stop and --owner-account.`);
+    }
     if (this.input.ownerStop) return null;
     if (stop.unread.length) {
       return new ProgrammeError('STOP_UNREADABLE', `The old controller's last write could not be read from: ${stop.unread.join(', ')}. That is no proof that it stopped. Run takeover again, or pass the owner's own words that it stopped with --owner-stop.`);
@@ -628,15 +637,16 @@ class TakeoverRun {
   commentUrl(row) { return row.html_url || `https://github.com/${this.repository}/issues/${this.parent}#issuecomment-${row.id}`; }
 
   // The old holder's own takeover record: who posted it, and its name, only when that record already
-  // names it in public.
+  // names it in public. `why` says why it names no account.
   heldRecord(parentDoc) {
     const taken = Array.isArray(parentDoc.private?.takeovers) ? parentDoc.private.takeovers.at(-1) : null;
     const holder = parentDoc.fence.holder_session;
-    if (!taken?.comment_id || !holder) return { name: null, author: null };
+    if (!taken?.comment_id || !holder) return { name: null, author: null, why: 'it left no takeover record' };
     const comment = this.get(`repos/${this.repository}/issues/comments/${taken.comment_id}`);
-    if (comment.status !== 200) return { name: null, author: null };
+    const record = `its takeover record (comment ${taken.comment_id})`;
+    if (comment.status !== 200 || !comment.json?.id) return { name: null, author: null, why: comment.status === 404 ? `${record} is gone` : `${record} was not read (${unread(comment.status)})` };
     const named = new RegExp(`(?<![A-Za-z0-9._-])${escapeRegExp(holder)}(?![A-Za-z0-9_-])`).test(String(comment.json?.body || ''));
-    return { name: named && !privateText(holder) ? holder : null, author: comment.json?.user?.login || null };
+    return { name: named && !privateText(holder) ? holder : null, author: comment.json.user?.login || null, why: `${record} names no account` };
   }
 
   // The latest cloud sweep run on the default branch: a fact to report, never a hold.
@@ -709,10 +719,15 @@ class TakeoverRun {
       hold('ACCOUNT_MISMATCH', `The controller that holds #${this.parent} writes as ${other}, and this command runs as ${login}. Its comments and merges are read only for the account it runs as, so nothing would show that controller stopped. Sign in as ${other}.`);
       return facts;
     }
+    const [commits] = facts.stop.sources;
+    if (!held.author && !commits.holder) Object.assign(facts.stop, { login, nameless: `${held.why}, and ${commits.read ? 'the state commits read do not name it' : `the state commits were not read (${commits.reason})`}` });
     const refused = this.stopHold(facts.stop, this.clock());
     holds.push(...(refused ? [refused] : []), ...this.laneHold(facts.settings));
     return facts;
   }
+
+  // What the record says of a last holder whose account nothing named: that, and the owner's words.
+  accountWords({ stop }) { return stop?.nameless ? `its account was not read, and the owner said "${this.input.ownerAccount}"; ` : ''; }
 
   // The stop proof as the record says it.
   oldWriter(facts) {
@@ -720,7 +735,7 @@ class TakeoverRun {
     const { last, since, unread } = facts.stop;
     const name = facts.oldName ? `old writer ${facts.oldName}` : 'old writer';
     const seen = last && last.at === since ? `its last own write is ${last.what} at ${last.at}` : since ? `no own write of it since ${since}` : 'no own write of it found';
-    const said = this.input.ownerStop ? `the owner said "${this.input.ownerStop}"; ` : '';
+    const said = this.input.ownerStop ? `the owner said "${this.input.ownerStop}"; ${this.accountWords(facts)}` : '';
     return `${name} stopped: ${said}${seen}${this.input.ownerStop ? '' : `, ${QUIET_MS / 60000} minutes or more before this record`}${unread.length ? `; not read: ${unread.map(entry => entry.replace(/ \(.*$/, '')).join(', ')}` : ''}`;
   }
 
@@ -809,7 +824,7 @@ class TakeoverRun {
       return record && !record.unused && record.controller === this.writer.session && record.from === facts.fence.epoch && record.to === record.from + 1;
     });
     const fresh = row => facts.appointment || (this.input.ownerStop
-      ? firstLine(row.body).includes(`the owner said "${this.input.ownerStop}"`) && !(facts.stop.last && ms(facts.stop.last.at) >= ms(row.created_at))
+      ? firstLine(row.body).includes(`the owner said "${this.input.ownerStop}"; ${this.accountWords(facts)}`) && !(facts.stop.last && ms(facts.stop.last.at) >= ms(row.created_at))
       : this.stopHold(facts.stop, ms(row.created_at)) === null);
     // One with other text in it can never be verified, so it is an older record from here on.
     const found = mine.find(row => String(row.body).trim() === firstLine(row.body).trim() && fresh(row)) || null;
