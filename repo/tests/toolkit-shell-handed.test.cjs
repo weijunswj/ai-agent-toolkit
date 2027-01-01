@@ -222,9 +222,9 @@ test('a merge that names its repository twice or unclearly is refused with how t
 
 // The break list of the places outside the shared reading: what passes as one repository, as a list read already, or as few enough words.
 test('break list, a merge that names one repository: two are never taken as one', t => {
-  const ctx = SHARED; const said = command => hold.decide({ cwd: ctx.repo, tool_name: 'Bash', tool_input: { command } }, { ...ctx.options, host: 'claude' })?.deny || 'passed';
+  const ctx = SHARED; const said = (command, [host, tool_name]) => hold.decide({ cwd: ctx.repo, tool_name, tool_input: { command } }, { ...ctx.options, host })?.deny || 'passed';
   const lines = ['gh pr merge 5 -R=owner/a -R owner/b', 'gh pr merge 5 -R owner/a; gh pr merge 6 -R owner/a -R owner/b', '(gh pr merge 5 --repo owner/b -R owner/a', 'gh pr merge 5 -R owner/a --repo "$r"', 'gh pr merge 5 -t --repo=owner/b -R owner/a', 'gh pr merge 5 -Rowner/b -R owner/a', 'gh pr merge 5 -R', 'gh pr -R owner/b merge 5 -R owner/a; ls'];
-  assert.deepEqual(lines.filter(line => !/names its repository twice, or in a way Toolkit cannot read for sure/.test(said(line))), []);
+  assert.deepEqual(READERS.flatMap(reader => lines.filter(line => !/names its repository twice, or in a way Toolkit cannot read for sure/.test(said(line, reader))).map(line => `${reader[1]}: ${line}`)), []);
 });
 test('break list, a list of words: each word of it is asked', t => {
   const ctx = SHARED; const call = command => ({ cwd: ctx.repo, tool_name: 'shell', tool_input: { command } });
@@ -233,9 +233,8 @@ test('break list, a list of words: each word of it is asked', t => {
 });
 test('break list, a call with too much text: what stands in it is never let go', t => {
   const ctx = SHARED; const long = 'b '.repeat(50000); const many = Array.from({ length: 3000 }, (_, at) => `tool "$a ${at}; git log"`).join('\n');
-  const says = (command, tool = 'Bash') => [hold.decide({ cwd: ctx.repo, tool_name: tool, tool_input: { command } }, { ...ctx.options, host: 'claude' })?.deny, closure.issueClosureDecision({ tool_name: tool, tool_input: { command } }, { guard: GUARDS[0] })?.deny].map(said => (said ? 'r' : 'p')).join('');
   const lines = act => [`a='${long}'\n${many}\n${act}`, `${act}\na='${long}'\n${many}`, `a='${long}'\n${many}\n(ls; ${act}`, `a='${long}'\n${many}\necho '${act}' | sh`];
-  lines(LAUNCH).forEach((line, at) => assert.equal(says(line)[0], 'r', `launch ${at}`)); lines(CLOSE).forEach((line, at) => assert.equal(says(line)[1], 'r', `close ${at}`));
+  assert.deepEqual([lines(LAUNCH).map(line => held(ctx, line)), lines(CLOSE).map(line => closes(line))], [Array(4).fill('rrrr'), Array(4).fill('rrrr')]);
 });
 
 // The time a check takes grows with the length of a text, not with its square: twice as many of a part take about twice as long. Measured in the
