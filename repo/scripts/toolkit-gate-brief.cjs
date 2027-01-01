@@ -17,6 +17,13 @@ function quotedLines(lines) {
   } catch { return []; }
 }
 
+// The lines of a relay's note, without the six blanks the host may set each in by (every set-in opening of 3,945 was such a note,
+// by six). Set in by more, or by less, all of it is a block of code its writer quoted.
+function noteLines(note) {
+  const lines = note.split(/\r?\n/), inset = Math.min(...lines.filter(line => line.trim()).map(line => line.search(/[^ ]/)));
+  return inset === 6 ? lines.map(line => line.slice(6)) : lines;
+}
+
 // The brief's fields from its lines, each from the first such line that is not quoted for certain: an old brief in a code block
 // once tied a chat to its job. `quoted` names each field whose first line was passed over so, whatever other one the brief has:
 // that one may be the chat's order, so the chat is told (passedOver). One exception, Gate: the first Gate line
@@ -82,4 +89,4 @@ const FIRST_TURN_LINE = 'First turn: reply only READY, then stop. The controller
 // Whether a message gives the chat it goes to work: it has an Assignment or a Job line, as every go-ahead and fix order does.
 const givesJob = message => (({ assignment, job }) => assignment !== null || job !== null)(briefFields(String(message || '').split(/\r?\n/)));
 
-module.exports = Object.freeze({ FIRST_TURN_LINE, briefFields, declaredGate, givesJob, passedOver });
+module.exports = Object.freeze({ FIRST_TURN_LINE, briefFields, declaredGate, givesJob, noteLines, passedOver });

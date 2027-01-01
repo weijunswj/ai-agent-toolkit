@@ -102,7 +102,7 @@ function mayBeGate(input) {
   if (typeof call.prompt !== 'string' || !call.prompt.trim()) return false;
   const brief = `${call.context !== 'fork' && typeof call.background === 'string' ? call.background : ''}\n\n${call.prompt}`;
   const names = gate => typeof gate === 'string' && gate !== 'none';
-  if (brief.includes('<relay') && brief.split(/\r?\n|<note>/).some(line => names(briefFields([line]).gate))) return true;
+  if (brief.includes('<relay') && brief.split(/\r?\n|<note>/).some(line => names(briefFields([line.trim()]).gate))) return true;
   const { gate } = briefFields(brief.split(/\r?\n/));
   return gate !== 'none' && (names(gate) || (typeof call.title === 'string' && TITLE_GATE.test(call.title)));
 }

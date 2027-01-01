@@ -82,7 +82,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const transcriptHead = require('./toolkit-transcript-head.cjs');
-const { briefFields, declaredGate, passedOver } = require('./toolkit-gate-brief.cjs');
+const { briefFields, declaredGate, noteLines, passedOver } = require('./toolkit-gate-brief.cjs');
 
 // The variables that hold a chat's session id in its own shell.
 const SESSION_VARIABLES = ['CLAUDE_CODE_SESSION_ID', 'TOOLKIT_HOST_SESSION'];
@@ -311,13 +311,6 @@ function beforeRelay(text, at) {
   if (opening && !text.includes(opening[1] ? `</session-context nonce="${opening[1]}">` : '</session-context>', at)) return '';
   const kept = rest.trim();
   return isSpawnWake(kept) ? '' : kept;
-}
-
-// The lines of a relay's note, without the six blanks the host may set each in by (every set-in opening of 3,945 was such a note,
-// by six). Set in by more, or by less, all of it is a block of code its writer quoted.
-function noteLines(note) {
-  const lines = note.split(/\r?\n/), inset = Math.min(...lines.filter(line => line.trim()).map(line => line.search(/[^ ]/)));
-  return inset === 6 ? lines.map(line => line.slice(6)) : lines;
 }
 
 // The Gate, Route and Assignment lines of a brief, and the retired Route override line's text (kept

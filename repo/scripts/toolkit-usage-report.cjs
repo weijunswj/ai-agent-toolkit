@@ -80,7 +80,7 @@ function sortedObject(map) {
   return Object.fromEntries([...map.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)));
 }
 
-const gateIn = text => (({ gate }) => (/^G[012]$/.test(gate) ? gate.toLowerCase() : null))(require('./toolkit-gate-brief.cjs').briefFields(text.split(/\r?\n/)));
+const gateIn = lines => (({ gate }) => (/^G[012]$/.test(gate) ? gate.toLowerCase() : null))(require('./toolkit-gate-brief.cjs').briefFields(lines));
 
 // The run type a session's opening messages show. The first coordinator relay's note, or a plain
 // prompt's first line, names the gate (`Gate: G0|G1|G2`); otherwise the thread title (the initiator
@@ -92,12 +92,12 @@ function classifyRunType(texts) {
   const relay = list.find((text) => text.includes('<relay from="coordinator"'));
   if (relay) {
     const note = /<note>([\s\S]*?)<\/note>/.exec(relay);
-    const gate = note && gateIn(note[1]);
+    const gate = note && gateIn(require('./toolkit-gate-brief.cjs').noteLines(note[1]));
     if (gate) return gate;
   } else {
     for (const text of list) {
       const first = text.split(/\r?\n/).find((line) => line.trim());
-      const gate = first && gateIn(first);
+      const gate = first && gateIn([first]);
       if (gate) return gate;
     }
   }

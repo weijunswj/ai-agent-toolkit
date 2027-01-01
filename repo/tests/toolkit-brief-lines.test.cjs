@@ -98,6 +98,8 @@ test('red-first (#1807 row 241): a note the host sets in is the brief itself, bl
   for (const by of ['', '  ', '      ']) {
     const read = route.parseBrief(relay(all(own, by)));
     assert.deepEqual([read.gate, read.assignment, read.job, read.task, read.held, read.quoted], ['G2', 'g2-1790-own', `PR 1700 at ${A}`, '#1700 the older work, PR 1700', true, []], JSON.stringify(by));
+    assert.equal(classifyRunType([relay(all(own, by))]), 'g2', `the usage report: ${JSON.stringify(by)}`);
+    assert.match(launch.preToolUse({ tool_name: 'mcp__ccd_session__start_session', tool_input: { title: 'Notes', prompt: relay(all('Gate: G2', by)) } }, { environment: {}, registry }).hookSpecificOutput.permissionDecisionReason, /./, `a start that quotes the relay: ${JSON.stringify(by)}`);
   }
   // An older brief quoted so, as all there is: by four, by six in a plain message, by four within the host's six.
   for (const [name, text] of Object.entries({ 'a note, by four': relay(all(own, '    ')), 'a note, by eight': relay(all(own, '        ')), 'a note, by a tab': relay(all(own, '\t')), 'a set-in note, by four': relay(all(own, ' '.repeat(10))), 'a message, by four': all(own, '    '), 'a message, by six': all(own, '      ') })) {
