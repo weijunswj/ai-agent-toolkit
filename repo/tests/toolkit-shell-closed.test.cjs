@@ -42,6 +42,24 @@ for (const [act, [text, ask]] of Object.entries(ACTS)) test(`${act} that a shell
   }
   assert.ok(asked > SHARE.length / 10, 'the lines were asked'); assert.deepEqual(freed, []);
 });
+// What was found beside the cells: a shell that reads on behind its script, a condition or a choice whose input comes behind its end, and a file whose
+// name is spelled as the reader writes the place of a document.
+const MARK = '__heredoc_0__';
+const NEAR = [
+  ...['cmd /k dir', 'cmd //k dir', 'if bash; then ls; fi', 'case x in x) bash;; esac', 'while bash; do ls; done'].flatMap(program => [`${program} <<< 'T'`, `${program} <<< 'T' 3<<'B'\necho a\nB`, `${program} 3<<'B' <<< 'T'\necho a\nB`]),
+  ...["echo 'T' | cmd //k dir", "echo 'T' | cmd //k 'dir' < f9"],
+  ...['bash', '.', 'source', 'bash -x', 'env bash'].flatMap(shell => ['', " <<'B'\necho a\nB", ' < f9'].map(beside => `echo 'T' > ${MARK}; ${shell} ${MARK}${beside}`)),
+];
+test('a shell that reads on, an input behind an end and a file with the name of a place are read', () => {
+  for (const [act, [text, ask]] of Object.entries(ACTS)) assert.deepEqual(NEAR.filter(line => ask(put(line, text)) !== 'rrrr'), [], act);
+  assert.deepEqual(NEAR.filter(line => `${held(SHARED, put(line, 'echo a'))}${closes(put(line, 'echo a'))}` !== 'pppppppp'), []);
+});
+// A body is read from a document only where the command does read it: on no other number, by a name or beside a second one.
+test('a body that stands in a document on another number is not taken as read', () => {
+  const body = open => `gh pr edit 7 -R o/r --body-file - ${open}<<'A'\nBody\nA`;
+  assert.equal(closes(body('')), 'pppp');
+  for (const open of ['3', '12', '{fd}', "<<'B' 3"]) assert.equal(closes(open.startsWith('<') ? "gh pr edit 7 -R o/r --body-file - <<'B' 3<<'A'\nBody\nB\nBody\nA" : body(open)), 'rrrr', open);
+});
 // A document that is named by its number is refused whatever it holds, so those lines are not asked here.
 test('a line of the share that holds no act at all runs', () => {
   assert.deepEqual(SHARE.filter(({ source }) => source !== 'a document by its number').map(({ beside }) => put(beside, 'echo a')).filter(line => `${held(SHARED, line)}${closes(line)}` !== 'pppppppp'), []);

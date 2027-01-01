@@ -981,6 +981,9 @@ test('a G2 verdict sent on standard input, in a variable or from a file the call
     [`cat > v.json <<'EOF'\n${json}\nEOF\ngh api repos/acme/app/issues/1790/comments --input v.json`, /already gave its verdict/],
     [`cat > v.md <<'EOF'\n${second}\nEOF\ngh api repos/acme/app/issues/1790/comments -F body=@v.md`, /already gave its verdict/],
     [`cat > v.md <<EOF\n${second}$X\nEOF\ngh pr comment 1790 --body-file v.md`, /cannot read before it runs/],
+    // A document on another number is not what the command reads.
+    [`cat > v.md 3<<'EOF'\nA note.\nEOF\ngh pr comment 1790 --body-file v.md`, /cannot read before it runs/],
+    [`gh pr comment 1790 --body-file - 3<<'EOF'\nA note.\nEOF`, /cannot read before it runs/],
     ...['printf "%s" "$V" > old.md', 'printf x >old.md', 'node draft.cjs | tee old.md', 'cp next.md old.md', 'cp drafts/old.md .', 'mv next.md ./old.md', 'node draft.cjs > "$F"', 'python -c "open(\'old.md\',\'w\')"',
       "bash -c 'node draft.cjs > old.md'", "bash -c 'node draft.cjs' > old.md", "bash -c \"sh -c 'node draft.cjs' > old.md\" > log", "sudo sh -c 'node draft.cjs' &> old.md", "sh -c 'node draft.cjs' > \"$F\"", 'sed -i s/a/b/ old.md', 'git checkout next -- old.md','cat next.md >> old.md'].map(write => [`${write} && gh pr comment 1790 --body-file old.md`, /cannot read before it runs/]),
     ['node draft.cjs && gh pr comment 1790 --body-file not-there-yet.md', /cannot read before it runs/],

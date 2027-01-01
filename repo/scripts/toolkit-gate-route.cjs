@@ -708,7 +708,7 @@ function writtenBody(file, commands, index, cwd) {
     if (targets.some((target) => base(target) === name ||/[$`]|__subst__/.test(target))) {
       const doc = words.find((word) => /^__heredoc_\d+__$/.test(word));
       const found = doc && command.docs && command.docs.get(doc);
-      if (program(words) !== 'cat' || words.length !== 4 || !words.includes('>') || !found || !found.literal) unread();
+      if (program(words) !== 'cat' || words.length !== 4 || !words.includes('>') || !found || !found.literal || found.number) unread();
       text = found.value;
     } else if (!FILE_READERS.test(program(command.words))) {
       ran = true;

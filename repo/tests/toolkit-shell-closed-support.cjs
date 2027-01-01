@@ -15,7 +15,7 @@ const KINDS = {
 };
 // The words that start another program, each with what it needs to do so.
 const NEEDS = { timeout: 'timeout 5', nice: 'nice -n 5', env: 'env A=1' };
-const STARTS = ['', ...Object.keys(RUNNERS).map(name => NEEDS[name] || name), 'docker exec -i c', 'tool'];
+const STARTS = ['', ...Object.keys(RUNNERS).map(name => NEEDS[name] || name), 'env -S', 'docker exec -i c', 'tool'];
 
 // Each place a text may come from: what stands before the line (`before`), in its pipe, at its signs and in its documents. `at` keeps two of one kind apart.
 const PLACES = {
