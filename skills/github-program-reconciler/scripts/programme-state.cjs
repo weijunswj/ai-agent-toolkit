@@ -5182,9 +5182,7 @@ class GitHubTransport {
       maxBuffer: 64 * 1024 * 1024, windowsHide: true, timeout: Math.max(1, Math.floor(Math.min(this.timeoutMs, timeoutMs))),
       ...(this.env ? { env: this.env } : {}),
     });
-    const late = result.error?.code === 'ETIMEDOUT';
-    if (late) throw new ProgrammeError('GH_FAILED', `gh ran out of time before an answer came (a busy computer or a slow network)${method === 'GET' ? ': run the same command again' : ''}.`, { timed_out: true });
-    if (result.error) throw new ProgrammeError('GH_FAILED', `gh could not run: ${result.error.message}`, { timed_out: false });
+    if (result.error) throw new ProgrammeError('GH_FAILED', `gh could not run: ${result.error.message}`, { timed_out: result.error.code === 'ETIMEDOUT' });
     // gh exits 4 when it is not signed in, before any request: a refusal, never "unreachable".
     if (result.status === 4 && !/^HTTP\/[\d.]+ \d{3}/m.test(String(result.stdout || ''))) {
       throw new ProgrammeError('GH_AUTH', 'gh is not signed in on this computer (gh auth login), so GitHub was not read.');

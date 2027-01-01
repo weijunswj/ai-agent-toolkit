@@ -199,13 +199,29 @@ test('an answer that really refuses keeps its own advice: no right to write, a s
   assert.match(reading(`repos/${STORE_REPO}`, 1, GONE).takeover().error.message, /could not be read \(404\)\. Choose a private repository/);
 });
 
-test('a read of gh that runs out of time says so and that the same command works again, without blaming GitHub; a write does not ask to be sent again', () => {
-  const gh = error => new state.GitHubTransport({ ghPath: 'gh', run: () => ({ error }) });
-  const late = Object.assign(new Error('spawnSync gh ETIMEDOUT'), { code: 'ETIMEDOUT' });
-  const said = (method, error) => { try { gh(error).request(method, 'user'); } catch (thrown) { return [thrown.message, thrown.details.timed_out]; } return null; };
-  assert.deepEqual(said('GET', late), ['gh ran out of time before an answer came (a busy computer or a slow network): run the same command again.', true]);
-  assert.deepEqual(said('POST', late), ['gh ran out of time before an answer came (a busy computer or a slow network).', true]);
-  assert.deepEqual(said('GET', Object.assign(new Error('spawn gh ENOENT'), { code: 'ENOENT' })), ['gh could not run: spawn gh ENOENT', false]);
+// What the real transport throws for a gh call that ran out of time, its path with a space as on Windows.
+const LATE = (method = 'GET') => new state.GitHubTransport({ ghPath: 'gh', run: () => ({ error: Object.assign(new Error('spawnSync C:\\Program Files\\gh.exe ETIMEDOUT'), { code: 'ETIMEDOUT' }) }) }).request(method, 'user');
+test('a gh call of a takeover that runs out of time is told as that, with a second run as the way, and never blames GitHub', () => {
+  const plain = 'gh ran out of time before an answer came (a busy computer or a slow network)';
+  for (const [what, match, nth] of [['the repository', `repos/${REPO}`, 1], ['the store', `repos/${STORE_REPO}`, 1], ['the account', 'user', 1], ['the settings copy', `/contents/${COPY}?`, 1], ['the record list', '/issues/comments?', 2]]) {
+    const late = () => { const fx = withCopy(null); let seen = 0; fx.github.intercept(call => (call.method === 'GET' && (call.path === match || (match.endsWith('?') && call.path.includes(match))) && (seen += 1) === nth ? LATE() : undefined)); return fx; };
+    const fx = late(), run = fx.go(LANES, true), dry = late().go(LANES, false);
+    for (const words of [run.error?.message, ...(what === 'the record list' ? [] : [dry.error ? dry.error.message : JSON.stringify(dry.result)])]) {
+      assert.ok(words?.includes(plain), `${what}: ${words}`);
+      assert.match(words, /again/, what);
+      assert.doesNotMatch(words, /ETIMEDOUT|could not run/, what);
+    }
+    wroteNothing(fx, run, what);
+  }
+  const fx = fixture();
+  fx.github.intercept(call => (call.method === 'PUT' && call.path.endsWith('/parent-421.json') ? LATE('PUT') : undefined));
+  const claim = fx.takeover().error.message;
+  assert.ok(claim.includes(plain) && /again/.test(claim) && !/ETIMEDOUT/.test(claim), claim);
+});
+
+// The hooks that close, edit or land read through the same transport, and tell a time-out by its words.
+test('the shared transport keeps its own words for a call that ran out of time', () => {
+  assert.throws(() => LATE(), { code: 'GH_FAILED', message: 'gh could not run: spawnSync C:\\Program Files\\gh.exe ETIMEDOUT' });
 });
 
 // ---- the settings copy an older Toolkit kept ----------------------------------------------------

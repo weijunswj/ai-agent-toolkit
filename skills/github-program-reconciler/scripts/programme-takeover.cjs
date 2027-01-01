@@ -270,6 +270,15 @@ function readOnce(get, path) {
     return { status: 0, json: null };
   }
 }
+// A gh call that ran out of time, as a takeover says it. The shared transport keeps its own words: a hook tells a time-out by them.
+const lateWords = text => text.replace(/gh could not run: .*?ETIMEDOUT/g, 'gh ran out of time before an answer came (a busy computer or a slow network)');
+function saidPlainly(run) {
+  try { return run(); } catch (error) {
+    const said = lateWords(String(error.message));
+    if (said !== error.message) error.message = /\bagain\b/.test(said) ? said : `${said.replace(/\.$/, '')}. Run the same command again.`;
+    throw error;
+  }
+}
 const unread = status => (status === 200 ? 'an incomplete answer' : status ? `HTTP ${status}` : 'no answer');
 const fileText = answer => (answer.status === 200 && answer.json?.encoding === 'base64' ? Buffer.from(String(answer.json.content), 'base64').toString('utf8') : null);
 
@@ -377,7 +386,7 @@ function settingsOf(get, binding, local) {
     // A read that failed says nothing of a copy: a file made from the default now would be kept from then on (#2366 row 152).
     try { stored = storedFile(() => get(`repos/${store.repository}/contents/${settings.storePath(binding.repository)}?ref=${encodeURIComponent(store.branch || 'main')}`), 'the controller settings in the evidence store'); } catch (error) {
       if (!error.code) throw error;
-      const why = error.message.replace(/\.$/, '');
+      const why = lateWords(error.message).replace(/\.$/, '');
       return { state: 'copy-unread', text: `there are none on this computer yet, and whether the evidence store holds the owner's own could not be read, so none are made here. ${why}${why.endsWith(' again') ? '' : '; run the same command again'}`, store: null };
     }
     if (stored.text) {
@@ -1114,7 +1123,7 @@ class TakeoverRun {
       catch (error) {
         if (!error.code) throw error;
         result.ready = false;
-        result.holds.push({ code: error.code, detail: error.message });
+        result.holds.push({ code: error.code, detail: lateWords(error.message) });
       }
       if (result.record && !facts.appointment) {
         const unused = this.comments.find(row => { const record = this.onParent(row) && parseRecord(row.body, this.prefix); return record && !record.unused && record.controller === this.writer.session && record.from === facts.fence.epoch; });
@@ -1198,7 +1207,7 @@ function readToolkit(get) {
 // The programme a takeover acts on, or, for a dry run where governance or the store keeps it shut, why.
 function openTakeover(args, deps, openContext) {
   const input = takeoverInput(args);
-  try { return { ...openContext(args, deps), input }; }
+  try { return { ...saidPlainly(() => openContext(args, deps)), input }; }
   catch (error) {
     // A session that cannot reach the store (a cloud one, often) claims nothing and says where to go on.
     const unreachable = /is not reachable from this cloud session|it could not be read \((?:401|403|404)\)/.test(error.message);
@@ -1227,7 +1236,7 @@ function takeover(args, context, { attention, git, here, gateRecords, governance
   if (context.closed) return closedReport(context, git, governance);
   const run = new TakeoverRun({ store: context.store, transport: context.transport, binding: context.binding, repository: context.repository, writer: context.writer, input: context.input, now: context.now, git, attention,
     settingsHome: context.settingsHome || null, here, gateRecords, chats: context.chatSigns || null, repoRoot: context.repoRoot || null, governance, tell });
-  return args.apply ? run.apply() : run.dryRun();
+  return saidPlainly(() => (args.apply ? run.apply() : run.dryRun()));
 }
 
 // The open gate chats, free lanes, queue numbers and unchecked rows of a dry run.
