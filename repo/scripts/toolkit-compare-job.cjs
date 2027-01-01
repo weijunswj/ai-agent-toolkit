@@ -15,9 +15,9 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
-const { NO_CASE, askedOf, compare } = require('./toolkit-compare-main.cjs');
+const { NO_CASE, askedOf, compare, reachOf } = require('./toolkit-compare-main.cjs');
 const { diffBase } = require('./toolkit-diff-base.cjs');
-const { CommitReader, GitBlobs, SCOPE, graph } = require('./toolkit-hook-graph.cjs');
+const { CommitReader, GitBlobs } = require('./toolkit-hook-graph.cjs');
 const { PackChanges } = require('./toolkit-hook-pack-changes.cjs');
 const { packLines } = require('./toolkit-hook-pack-expectations.cjs');
 
@@ -84,9 +84,8 @@ const wordsOf = (reason, name) => new Set([name, path.posix.basename(name)].redu
 // Every file that the checks, and what asks them, load or start at one commit, and the data files that the scope file
 // says one of those reads (check-hook-scope.cjs, in the gate, keeps that list whole). Throws where one cannot be followed.
 function loadedAt(reader, entries) {
-  const scope = JSON.parse(reader.readMany([SCOPE]).get(SCOPE) || '{}'); const [dynamic, dynamicSpawns] = ['dynamic_requires', 'dynamic_spawns'].map(key => new Map((scope[key] || []).map(item => [item.file, item])));
-  const nodes = graph(reader, entries.filter(file => reader.isFile(file)), { dynamic, dynamicSpawns, spawns: true });
-  for (const [file, node] of nodes) if (node.missing || (node.unresolved.length && !dynamic.has(file)) || (node.unresolvedSpawns.length && !dynamicSpawns.has(file))) throw new Error(`${file} ${node.missing ? 'is missing' : 'loads or starts what cannot be read from its text'}`);
+  const { nodes, scope, lost: [first] } = reachOf(reader, entries.filter(file => reader.isFile(file)));
+  if (first) throw new Error(`${first.file} ${first.missing ? 'is missing' : 'loads or starts what cannot be read from its text'}`);
   return new Set([...nodes.keys(), ...[...nodes.values()].flatMap(({ data }) => [...data]), ...(scope.data_reads || []).filter(({ ordinary, readers = [] }) => ordinary !== true && readers.some(file => nodes.has(file))).map(({ file }) => file)]);
 }
 

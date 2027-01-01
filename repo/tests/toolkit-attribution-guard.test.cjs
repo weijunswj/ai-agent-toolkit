@@ -8,6 +8,7 @@ const childProcess = require('node:child_process');
 const { spawnSync } = childProcess;
 const test = require('node:test');
 const hostile = require('./support/hostile-inputs.cjs');
+const { quietGit } = require('./support/quiet-git.cjs');
 const { FORCE_MESSAGE, attributionRefusal, attributionDecision, forceRefusal, MESSAGE } = require('../scripts/toolkit-attribution-guard.cjs');
 
 const repoRoot = path.resolve(__dirname, '..', '..');
@@ -477,6 +478,7 @@ test('N3: a governed repository is protected by its merged state or its working-
     const root = path.join(dir, name);
     fs.mkdirSync(root, { recursive: true });
     childProcess.execFileSync('git', ['init', '--quiet', root]);
+    quietGit(root);
     childProcess.execFileSync('git', ['-C', root, 'remote', 'add', 'origin', `https://github.com/example-owner/${name}.git`]);
     if (block) fs.writeFileSync(path.join(root, 'AGENTS.md'), '<!-- AI-AGENT-TOOLKIT:repo/contracts/agent-rules/toolkit-governed-rules.md:BEGIN TOOLKIT-GOVERNED-RULES v2 toolkit=0.0.0 sha256=000000000000 -->\n');
     if (binding !== null) {
@@ -543,6 +545,7 @@ function pushFixtures() {
     const work = path.join(dir, `${name}-base`);
     git(dir, 'init', '--quiet', '--bare', origin);
     git(dir, 'init', '--quiet', work);
+    for (const folder of [origin, work]) quietGit(folder);
     writeFiles(work, { 'README.md': 'A fixture.\n', ...files });
     commitAll(work, 'base');
     git(work, 'remote', 'add', 'origin', origin);
@@ -768,6 +771,7 @@ test('push check: what is sent is each pushed commit the target does not have', 
   assert.equal(outgoingRefusal('git push', repo, quiet()), '');
   const other = path.join(path.dirname(repo), 'range-other.git');
   git(path.dirname(repo), 'init', '--quiet', '--bare', other);
+  quietGit(other);
   git(repo, 'remote', 'add', 'other', other);
   git(repo, 'fetch', '--quiet', 'other');
   assert.equal(outgoingRefusal('git push other HEAD:feature', repo, quiet()), '', 'history another remote holds is not read again');

@@ -219,6 +219,37 @@ test('#1808 row 319: a look for a lost approval that fails or runs out of time s
   assert.equal(look(path.join(at, 'none.jsonl')), refusal, 'a chat with no transcript');
 });
 
+// Runs `work` with Toolkit's own `name` as if its file were gone, each module that loads it loaded anew.
+function without(name, work) {
+  const Module = require('node:module'), load = Module._load;
+  Module._load = function (request, ...rest) {
+    if (path.basename(request) === name) throw Object.assign(new Error(`Cannot find module '${request}'`), { code: 'MODULE_NOT_FOUND' });
+    return load.call(this, request, ...rest);
+  };
+  try { return work(); } finally { Module._load = load; }
+}
+test('red-first and break list (#1807 row 210): a look for a lost approval that misses a file says so, and only a chat with no transcript is silent', t => {
+  const UNREAD = / Toolkit: whether an approval the user already gave for it was lost could not be checked\.$/;
+  const refusal = 'Toolkit has no unused approval recorded for owner/a#618 from the last day.';
+  const fx = chat(t, [message(3), stop(2), reply(1)]), at = folder(t);
+  const look = file => withLost(refusal, { session_id: 'user', transcript_path: file }, { registryOptions: { testOnly: true, userHome: fx.home } });
+  assert.match(look(fx.file), /was not recorded/, 'the fixture is a lost approval');
+  // A file of Toolkit's own, gone in both ways Node says it.
+  for (const name of ['toolkit-transcript-tail.cjs', 'toolkit-message-sender.cjs', 'toolkit-claude-owner-prompt.cjs', 'toolkit-typed-approval.cjs', 'toolkit-governance-gate.cjs', 'toolkit-merge-hold.cjs']) assert.match(without(name, () => look(fx.file)), UNREAD, name);
+  const open = fs.openSync, tail = path.join(__dirname, '../scripts/toolkit-transcript-tail.cjs');
+  const gone = code => Object.assign(new Error('x'), { code });
+  // A bare number is read by the repository of the folder it was typed in.
+  const bare = chat(t, [message(3, 'merge 618'), stop(2), reply(1)]);
+  assert.match(without('toolkit-governance-state.cjs', () => look(bare.file)), UNREAD, 'the reader of the repository');
+  // Toolkit's own data file, said as plainly not there while the transcript is.
+  fs.openSync = function (file, ...rest) { if (file === fx.file) throw gone('ENOENT'); return open.call(this, file, ...rest); };
+  try { assert.match(look(fx.file), UNREAD, 'gone between the look and the opening'); } finally { fs.openSync = open; }
+  assert.ok(fs.existsSync(tail));
+  fs.mkdirSync(path.join(at, 'folder.jsonl'));
+  assert.match(look(path.join(at, 'folder.jsonl')), UNREAD, 'a folder in its place');
+  assert.equal(look(path.join(at, 'none.jsonl')), refusal, 'a chat with no transcript');
+});
+
 test('red-first (#1808 row 319): a chat that records no approval says so and never blames time', t => {
   for (const options of [{ start: null }, { start: 'resume' }, { start: 'startup', environment: { TOOLKIT_GATE_ROLE: 'G1' } }]) {
     const refusal = chat(t, [message(3), stop(2), reply(1)], options).merge();

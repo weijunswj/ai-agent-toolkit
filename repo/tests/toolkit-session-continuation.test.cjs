@@ -323,7 +323,7 @@ test('the merge hold refuses a typed line, card tap or standing answer from a mo
     const options = { registryOptions: w.registryOptions, environment: {}, host: 'claude', continuation: proves(P) };
     const result = hold.recordPromptNote({ cwd: w.repo, prompt: 'merge 5', session_id: id }, options);
     assert.equal(result.count, 0, `row ${row}: ${name}`);
-    if (reason === 'moved-chat-shell') assert.match(result.note, /a chat the app rewound/, `row ${row}`);
+    if (reason === 'moved-chat-shell') assert.match(result.listNote, /a chat the app rewound/, `row ${row}`);
     assert.equal(hold.cardAsked({ cwd: w.repo, session_id: id, tool_name: 'AskUserQuestion', tool_use_id: 'toolu_card', tool_input: card }, options), false, `row ${row}: no card`);
     assert.equal(hold.standingAnswer({ session_id: id }, w.repo, options).typedBlock, reason, `row ${row}`);
   }
@@ -350,7 +350,7 @@ test('the merge hold: a typed line in a continued chat counts as the earlier cha
     make(w);
     const result = typed(w, 'merge 5', continuation);
     assert.equal(result.count, count, name);
-    if (note) assert.match(result.note, note, name); else assert.equal(result.note, '', name);
+    if (note) assert.match(result.listNote, note, name); else assert.equal(result.note + (result.listNote ?? ''), '', name);
     if (count === 0 && !(continuation && continuation(S)?.ancestors && w.mark(P))) assert.equal(w.mark(S), null, `${name}: typed text creates no mark`);
   }
 });

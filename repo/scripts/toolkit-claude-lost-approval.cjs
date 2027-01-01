@@ -37,8 +37,8 @@ const textOf = content => (typeof content === 'string' ? content : Array.isArray
 
 // "owner/name" of the GitHub repository a bare number was typed in, or null.
 function repositoryOf(cwd) {
+  const governance = require('./toolkit-governance-state.cjs');
   try {
-    const governance = require('./toolkit-governance-state.cjs');
     const identity = governance.readIdentity(cwd);
     return identity.valid && identity.remote.host === 'github.com' ? governance.remoteSlug(identity.remote) : null;
   } catch { return null; }
@@ -113,18 +113,22 @@ function recorded(wanted, sessionId, since, registryOptions) {
   return [store.approvals, store.spent].flat().some(entry => entry?.pr === wanted.pr && same(entry.repository, wanted.repository) && entry.session === sessionId && Date.parse(entry.at) >= since);
 }
 
-// The merge refusal, with what was lost after it; unchanged where nothing was, or where the chat has no transcript.
+// The merge refusal, with what was lost after it; unchanged where nothing was, or where the chat's transcript is plainly not
+// there. A look that failed on anything else, a file of Toolkit's own that is gone too, is said.
 function withLost(reason, input, options = {}) {
   try {
     const named = typeof reason === 'string' && WANTING.test(reason) && !CANNOT.test(reason) ? NAMED.exec(reason) : null;
     if (!named || options.cloud === true || typeof input?.transcript_path !== 'string' || typeof input.session_id !== 'string') return reason;
+    const size = require('./toolkit-message-sender.cjs').logSize(input.transcript_path);
+    if (size === null) return reason;
+    if (Number.isNaN(size)) throw new Error('the transcript cannot be read');
     const wanted = { repository: named[1], pr: Number(named[2]) };
     const nowMs = options.nowMs ?? (options.now ? options.now().getTime() : Date.now());
     const word = newestWord(input.transcript_path, input.session_id, wanted, nowMs, Math.min(performance.now() + LOOK_MS, options.deadline ?? Infinity));
     if (word === 'late') return `${reason} Toolkit: this computer ran out of time checking whether an approval the user already gave for it was lost.`;
     if (!word?.lost || recorded(wanted, input.session_id, word.since, options.registryOptions || {})) return reason;
     return `${reason} Toolkit: the user ${word.how} ${wanted.repository}#${wanted.pr} (${word.at}), and it was not recorded: this computer ran out of time, and the app stopped Toolkit's check of it after ${LIMIT_MS / 1000} seconds. Nothing is wrong with GitHub or with what they did. Say so in one line when you ask again.`;
-  } catch (error) { return error.code === 'ENOENT' ? reason : `${reason} Toolkit: whether an approval the user already gave for it was lost could not be checked.`; }
+  } catch { return `${reason} Toolkit: whether an approval the user already gave for it was lost could not be checked.`; }
 }
 
 module.exports = Object.freeze({ LIMIT_MS, withLost });
