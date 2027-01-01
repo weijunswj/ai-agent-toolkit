@@ -21,6 +21,7 @@ function savedBody(number, environment = process.env) {
 // Reads the description of each member that the body of a train lists; `readIssue` gives { body } by a number.
 function save({ environment = process.env, out = process.stdout, readIssue = number => require('./toolkit-hook-pack-known-bad.cjs').githubIssue(number, environment.GITHUB_REPOSITORY) } = {}) {
   const { mergeTrainRows } = require('../../skills/github-program-reconciler/scripts/issue-closure.cjs');
+  try { out.write(`Trial: the description of #2492 has ${readIssue(2492).body.length} characters.\n`); } catch (error) { out.write(`Trial: ${error.message}\n`); }
   const rows = mergeTrainRows(environment.PR_BODY || '') || []; const said = {};
   for (const { pr } of rows) try { said[pr] = { body: readIssue(pr).body }; } catch (error) { said[pr] = { unread: error.message }; }
   fs.writeFileSync(fileIn(environment), JSON.stringify(said));
