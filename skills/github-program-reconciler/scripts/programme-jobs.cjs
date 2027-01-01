@@ -208,7 +208,7 @@ class TaskJobs {
     const over = (gate?.state === 'RETIRED' && gate.role !== 'G0') || (!current && (ended < 0 || ends.slice(ended).some(entry => entry.role !== 'G0' && entry.ended === 'ACCEPTED')));
     const since = time(listOf(this.#doc?.private?.gate_sessions).find(entry => entry.assignment === line.at(-1))?.at);
     return { built: new Set([fix?.pr, ...on('G1')].filter(isNumber)), reviewed: new Set(on('G2')), unsure: new Set(on(null)),
-      build: id === null ? null : { line, pr, head, seeking, loose: seeking && !over, since } };
+      build: id === null ? null : { line, pr, head, seeking, loose: seeking && !over, live: gate?.role !== 'G0' && !ENDED.includes(gate?.state), since } };
   }
 
   // Whether the build at work in job `name` fixes pull request `number`: a fix round on it, or one a review there did not pass.
@@ -459,18 +459,23 @@ class PullMakers {
     const made = this.of(number);
     return [...made, ...this.#on(number, 'reviewed'), ...this.#on(number, 'unsure')].some(entry => entry.issue === issue) ? null : made[0]?.issue ?? null;
   }
-  // The open ones that jobs other than job `name` of task `issue` made and it did not: [number], ascending.
+  // The open ones that jobs other than job `name` of task `issue` made and it did not: [number], ascending. One no job of that task is named for may be its.
   others(issue, name) {
     const made = [...new Set(this.#works.flatMap(({ jobs }) => [...jobs.open]))].map(number => [number, this.of(number)]);
-    return made.filter(([, by]) => by.length && !by.some(entry => entry.issue === issue && entry.name === name)).map(([number]) => number).sort((a, b) => a - b);
+    return made.filter(([, by]) => by.length && !by.some(entry => entry.issue === issue && [name, null].includes(entry.name))).map(([number]) => number).sort((a, b) => a - b);
   }
   #on(number, part) { return this.#works.filter(work => work[part].has(number)); }
   // The open pull requests that can be those of task `issue`'s builders with none known (`loose`), each with its job: of the ones no builder returned
   // on, all where it lists no more than it has such builders, else the one it tracks; never one last pushed to before they all began.
+  // Its job is the only one that could have made it, else the only one of those still at work, and null where that is none, more than one, or
+  // one that could have made another of them as well: then it is the task's alone. `taken` is true where one at work may have made it.
   #soughtBy(issue, jobs) {
     const loose = this.#works.filter(work => work.issue === issue && work.build?.loose), tracked = jobs.trackedOpen;
-    const free = [...jobs.open].filter(number => !this.#on(number, 'built').length && !loose.every(({ build }) => jobs.pushedAt(number) < build.since));
-    return (free.length <= loose.length ? free : free.filter(number => number === tracked)).map((number, at) => ({ number, issue, name: loose[at].name }));
+    const could = number => loose.filter(({ build }) => !(jobs.pushedAt(number) < build.since)), live = number => could(number).filter(({ build }) => build.live);
+    const only = number => [could(number), live(number)].find(list => list.length === 1)?.[0].name ?? null;
+    const free = [...jobs.open].filter(number => !this.#on(number, 'built').length && could(number).length);
+    const sure = number => free.every(other => other === number || only(other) !== only(number)) || (number === tracked && could(number).length === 1);
+    return (free.length <= loose.length ? free : free.filter(number => number === tracked)).map(number => ({ number, issue, name: sure(number) ? only(number) : null, taken: live(number).length > 0 }));
   }
 }
 

@@ -109,7 +109,7 @@ class LaneCycles {
         const tracked = open.has(view.pr?.number) ? view.pr.number : null;
         const newest = Math.max(...[...built, ...reviewed, ...unsure].filter(number => open.has(number)));
         const read = build?.pr ?? (build?.seeking && build.head ? null : tracked ?? (Number.isFinite(newest) ? newest : null));
-        const makes = number => Boolean(build?.seeking) && Boolean(board.makers?.().of(number).some(made => made.issue === outcome.issue && made.name === name));
+        const makes = number => (build?.seeking && board.makers?.().of(number).find(made => made.issue === outcome.issue && (made.name === name || (made.name === null && !made.taken)))) || null;
         return { ...worked, makes, outcome, view, slice: jobs.named ? name : null, doc, role, handed, blocked, underWay, open, tracked, on: last === 'G1' ? build?.pr ?? null : last === 'G2' ? read : null };
       });
     });
@@ -128,7 +128,7 @@ class LaneCycles {
   // The cycles of one job, which owns the pull requests `mine`.
   #held(job, mine, { board, signs }) {
     const { outcome, view, build, role, handed, tracked } = job;
-    const cycle = (gate, pr, { head = null, moves = gate && 'gate', aboard = null, landing = false } = {}) => ({ issue: outcome.issue, slice: job.slice, role: gate, assignment: gate ? view.gate.assignment.id : null, pr, head,
+    const cycle = (gate, pr, { head = null, moves = gate && 'gate', aboard = null, landing = false } = {}) => ({ issue: outcome.issue, slice: gate === null && job.makes(pr)?.name === null ? null : job.slice, role: gate, assignment: gate ? view.gate.assignment.id : null, pr, head,
       quiet: signs && gate !== null && pr === null && this.#rules.jobWork(outcome, view, board)?.kind === 'quiet', moves, train: null, landing, aboard });
     // One it is tied to only as sought stands for a build whose own is not known.
     const stands = mine.find(number => SEEKING.includes(tie(job, number))) ?? null;
