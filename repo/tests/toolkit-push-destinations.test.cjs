@@ -14,6 +14,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const test = require('node:test');
+const { quietGit } = require('./support/quiet-git.cjs');
 const { removeTempFolder } = require('./support/remove-temp-folder.cjs');
 
 const hold = require('../scripts/toolkit-merge-hold.cjs');
@@ -24,11 +25,13 @@ const environment = { ...process.env, GIT_CONFIG_GLOBAL: path.join(root, 'none')
 const git = (cwd, ...args) => spawnSync('git', args, { cwd, env: environment, encoding: 'utf8', windowsHide: true });
 const run = (cwd, ...args) => { const done = git(cwd, ...args); assert.equal(done.status, 0, `git ${args.join(' ')}: ${done.stderr}`); };
 const url = name => path.join(root, `${name}.git`).replace(/\\/g, '/');
-for (const name of ['real', 'other', 'TRANSPORT-a', 'TRANSPORT-b']) run(root, 'init', '-q', '--bare', '-b', 'main', url(name));
+const bare = name => { run(root, 'init', '-q', '--bare', '-b', 'main', url(name)); quietGit(url(name)); };
+for (const name of ['real', 'other', 'TRANSPORT-a', 'TRANSPORT-b']) bare(name);
 
 // The checkout every case starts from, made once: one commit on `main`.
 const base = path.join(root, 'base');
 run(root, 'init', '-q', '-b', 'main', base);
+quietGit(base);
 run(base, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.com', 'commit', '-q', '--allow-empty', '-m', 'base');
 const commit = git(base, 'rev-parse', 'HEAD').stdout.trim();
 
@@ -138,7 +141,7 @@ test('a name that is both a remote group and a remote is judged for both', () =>
 // Failure it guards: the refusal's only advice was `git remote set-head`, which cannot work on an empty
 // repository, so its first push had no way forward (review of pull request 2178, L1).
 test('the refusal of a first push to a new, empty second remote names a step that works there', () => {
-  run(root, 'init', '-q', '--bare', '-b', 'main', url('fresh'));
+  bare('fresh');
   const repo = checkout(`${remote('origin', 'real')}${remote('fresh', 'fresh')}\tfetch = +refs/heads/*:refs/remotes/fresh/*\n`, { fetched: ['origin'] });
   const refusal = decide(repo, ['fresh', 'main']);
   assert.match(refusal, /default branch `main`/);

@@ -8,11 +8,13 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { spawnSync } = require('node:child_process');
 const test = require('node:test');
 
 const { SCOPE } = require('../scripts/check-hook-scope.cjs');
 const { ROOT, RealCopy } = require('./support/hook-scope-fixture.cjs');
 const owed = require('./support/owed-check-fixture.cjs');
+const { quietGit } = require('./support/quiet-git.cjs');
 const { BRANCH, builderFolder, refOf } = require('./support/unsaved-build.cjs');
 const { commitAt, commitWork, gitIn, lostBuild, remove } = require('./support/unsaved-builds-scene.cjs');
 
@@ -60,6 +62,8 @@ test('red-first: each builder\'s folder is the one asked for, whatever a test di
 
 // #2366 row 158: after a commit Git starts its own clean-up in the background, with a lock file in the repository. A copy made while
 // that stood there held a file more than the next one, so the test above failed now and then.
+const traced = file => fs.readFileSync(file, 'utf8').trim().split('\n').map(line => JSON.parse(line));
+const cleanUps = said => said.filter(({ event, argv }) => event === 'child_start' && argv.some(word => ['maintenance', 'gc'].includes(word))).map(({ argv }) => argv.join(' '));
 test('no command in a builder\'s folder starts Git\'s own clean-up, the ones that make it included', t => {
   const trace = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'fixture-trace-')), 'trace.json'), before = process.env.GIT_TRACE2_EVENT;
   t.after(() => { if (before === undefined) delete process.env.GIT_TRACE2_EVENT; else process.env.GIT_TRACE2_EVENT = before; fs.rmSync(path.dirname(trace), { recursive: true, force: true }); });
@@ -67,15 +71,58 @@ test('no command in a builder\'s folder starts Git\'s own clean-up, the ones tha
   const fx = builderFolder(t, { name: 'traced' });
   fx.commit(5, 'more.txt');
   fx.push();
-  const said = fs.readFileSync(trace, 'utf8').trim().split('\n').map(line => JSON.parse(line));
+  const said = traced(trace);
   assert.ok(said.filter(({ event, argv }) => event === 'start' && argv.includes('commit')).length >= 2, 'the commits are in the trace');
-  assert.deepEqual(said.filter(({ event, argv }) => event === 'child_start' && argv.some(word => ['maintenance', 'gc'].includes(word))).map(({ argv }) => argv.join(' ')), []);
+  assert.deepEqual(cleanUps(said), []);
 });
-test('every shared fixture that makes a repository turns that clean-up off in it', () => {
-  const makes = /(?<!: )'(?:init|clone)'[,\]]/, files = ['', 'support/'].flatMap(folder => fs.readdirSync(path.join(__dirname, folder)).filter(name => /(?<!\.test)\.cjs$/.test(name)).map(name => folder + name));
-  const making = files.map(name => [name, fs.readFileSync(path.join(__dirname, name), 'utf8')]).filter(([, text]) => makes.test(text));
-  assert.ok(making.length > 20, 'the fixtures are found');
-  assert.deepEqual(making.filter(([, text]) => !text.includes('quietGit(')).map(([name]) => name), []);
+// The cause itself, by Git's own trace: what starts the clean-up in a repository as Git makes it, and that nothing does once quietGit
+// turned it off there. With the scan below this holds in each repository a fixture makes. Each kind of repository and of copy is here.
+test('quietGit leaves no command that starts the clean-up, in any kind of repository', t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'fixture-kinds-')); t.after(() => fs.rmSync(root, { recursive: true, force: true })); let step = 0;
+  const started = quiet => {
+    const at = name => path.join(root, quiet ? 'quiet' : 'plain', name); fs.mkdirSync(at('.'), { recursive: true }); const own = { GIT_CONFIG_GLOBAL: path.join(root, 'none'), GIT_CONFIG_NOSYSTEM: '1' };
+    const git = (name, folder, ...args) => {
+      const trace = path.join(root, `${step += 1}.json`); const ran = spawnSync('git', ['-C', at(folder), '-c', 'user.name=T', '-c', 'user.email=t@example.com', ...args], { encoding: 'utf8', windowsHide: true, env: { ...process.env, ...own, GIT_TRACE2_EVENT: trace } });
+      assert.equal(ran.status, 0, `${args.join(' ')}: ${ran.stderr}`); return cleanUps(traced(trace)).length ? [name] : [];
+    };
+    const make = (folder, ...args) => { const said = git(folder, '.', ...args, at(folder)); if (quiet) quietGit(at(folder)); return said; }; const commit = ['commit', '-q', '--allow-empty', '-m', 'one'];
+    return [
+      ...make('checkout', 'init', '-q', '-b', 'main'), ...make('bare', 'init', '-q', '--bare', '-b', 'main'), ...git('commit', 'checkout', ...commit), ...git('push', 'checkout', 'push', '-q', at('bare'), 'main'), ...make('clone', 'clone', '-q', at('bare')),
+      ...git('commit before a fetch', 'checkout', ...commit), ...git('push again', 'checkout', 'push', '-q', at('bare'), 'main'), ...git('fetch', 'clone', 'fetch', '-q'), ...git('merge', 'clone', 'merge', '-q', 'origin/main'),
+      ...git('worktree', 'checkout', 'worktree', 'add', '-q', '-b', 'side', at('worktree')), ...git('commit in the worktree', 'worktree', ...commit), ...(fs.cpSync(at('clone'), at('copy'), { recursive: true }), git('commit in a copy', 'copy', ...commit)),
+    ];
+  };
+  const plain = started(false); for (const name of ['commit', 'push', 'fetch', 'merge', 'commit in the worktree', 'commit in a copy']) assert.ok(plain.includes(name), `${name} starts it in a plain repository: ${plain}`);
+  assert.deepEqual(started(true), []);
+});
+
+// How many repositories a file makes, and in how many it turns the clean-up off: a call for each, or a loop over a written list. The two
+// sides of one choice (`bare ? ['init', …] : ['init', …]`) make one, a second call for the same one right after the first is none, and what a
+// comment says is nothing. Every shared fixture has to do it in each one. A test file has to where it copies a folder whole, as the copy is
+// where the lock file shows.
+const MAKES = /(?<!: |\] : \[|note\()(["'`])(?:git )?(?:init(?:\1[,\])]| -)|clone(?:\1[,\]]| -))/g; const isWhole = text => [...text.matchAll(/\bcp(?:Sync)?\([^;]*?recursive: true[^;}]*\}/g)].some(([call]) => !call.includes('filter'));
+const codeOf = text => text.replace(/^\s*\/\/.*$/gm, '').replace(/(?<=[;{}),] )\/\/ .*$/gm, '');
+const quieted = text => {
+  let last = ''; const steps = [...text.matchAll(new RegExp(`${MAKES.source}|(?:for \\(const \\w+ of \\[([^\\n]*?)\\]\\) )?quietGit\\(([^\\n;]*)`, 'g'))];
+  return steps.reduce((sum, [all, , list, at]) => { const isAgain = at !== undefined && all === last; last = all; return sum + (at === undefined || isAgain ? 0 : list === undefined ? 1 : list.replace(/\([^()]*\)/g, '').split(',').length); }, 0) + text.split('...QUIET_CALL').length - 1;
+};
+const isLoud = (name, said) => { const text = codeOf(said); return (!name.endsWith('.test.cjs') || isWhole(text)) && (text.match(MAKES) || []).length > quieted(text); };
+test('every shared fixture, and every test that copies its repository, turns that clean-up off in each one it makes', () => {
+  const files = ['', 'support/'].flatMap(folder => fs.readdirSync(path.join(__dirname, folder)).filter(name => name.endsWith('.cjs')).map(name => [folder + name, fs.readFileSync(path.join(__dirname, folder, name), 'utf8')])).filter(([name]) => name !== path.basename(__filename));
+  const making = files.filter(([, text]) => text.match(MAKES)); assert.ok(making.filter(([name]) => !name.endsWith('.test.cjs')).length > 20, 'the fixtures are found'); assert.ok(making.filter(([name, text]) => name.endsWith('.test.cjs') && isWhole(text)).length > 5, 'the tests that copy are found');
+  assert.deepEqual(making.filter(([name, text]) => isLoud(name, text)).map(([name]) => name), []);
+});
+test('that scan sees each repository that is left out', () => {
+  const init = at => `git(dir, 'init', '--quiet', ${at});\n`; const copy = 'fs.cpSync(a, b, { recursive: true });\n'; const quiet = at => `quietGit(${at});\n`;
+  for (const [what, name, text, loud] of [
+    ['two are made and one is quiet', 'a.cjs', init('a') + init('b') + quiet('a'), true], ['the same in a test that copies', 'a.test.cjs', init('a') + init('b') + quiet('a') + copy, true],
+    ['a list of two, and a third one', 'a.cjs', init('a') + init('b') + init('c') + 'for (const one of [a, b]) quietGit(one);\n', true], ['a path with commas is one', 'a.cjs', init('a') + init('b') + "for (const one of [path.join(a, 'b', 'c')]) quietGit(one);\n", true],
+    ['a clone beside it', 'a.cjs', `${init('a')}${quiet('a')}run(['clone', a, b]);\n`, true], ['the helper is loaded and not used', 'a.cjs', `const { quietGit } = require('./quiet-git.cjs');\n${init('a')}`, true], ['a test with two copies, one of them filtered', 'a.test.cjs', `${init('a')}fs.cpSync(a, b, { recursive: true, filter });\n${copy}`, true],
+    ['a choice, and one beside it', 'a.cjs', `git(bare ? ['init', '--bare'] : ['init']);\n${init('b')}${quiet('a')}`, true], ['one choice is one', 'a.cjs', `git(bare ? ['init', '--bare'] : ['init']);\n${quiet('a')}`, false],
+    ['one is made quiet twice', 'a.cjs', init('a') + init('b') + quiet('a') + quiet('a'), true], ['a comment says so', 'a.cjs', `${init('a')}// ${quiet('a')}run(); // quietGit(a)\n`, true], ['the command as one text', 'a.cjs', "execSync('git init -q');\n", true], ['a copy with more settings, over two lines', 'a.test.cjs', `${init('a')}fs.cpSync(a, b,\n  { force: true, recursive: true, dereference: true });\n`, true],
+    ['each one is quiet', 'a.cjs', init('a') + init('b') + quiet('a') + quiet('b'), false], ['a list of both', 'a.test.cjs', `${init('a')}${init('b')}for (const one of [a, path.join(b, 'c')]) quietGit(one);\n${copy}`, false],
+    ['a test that copies nothing', 'a.test.cjs', init('a'), false], ['a word that is no command', 'a.test.cjs', `note('clone', 'x'); const one = { subtype: 'init', x };\n${copy}`, false],
+  ]) assert.equal(isLoud(name, text), loud, what);
 });
 
 test('the controller\'s own repository starts empty in every fixture', t => {

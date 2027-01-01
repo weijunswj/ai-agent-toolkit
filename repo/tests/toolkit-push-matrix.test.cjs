@@ -9,6 +9,7 @@ const path = require('node:path');
 const childProcess = require('node:child_process');
 const { spawnSync } = childProcess;
 const test = require('node:test');
+const { quietGit } = require('./support/quiet-git.cjs');
 const { FORCE_MESSAGE, MESSAGE, attributionDecision, outgoingRefusal } = require('../scripts/toolkit-attribution-guard.cjs');
 
 const repoRoot = path.resolve(__dirname, '..', '..');
@@ -111,6 +112,7 @@ function chainRepos(t) {
     const work = path.join(dir, name);
     git(dir, 'init', '--quiet', '--bare', origin);
     git(dir, 'init', '--quiet', work);
+    for (const folder of [origin, work]) quietGit(folder);
     writeFiles(work, { 'README.md': 'A fixture.\n' });
     git(work, 'add', '-A');
     git(work, 'commit', '--quiet', '-m', 'base');
@@ -148,6 +150,7 @@ test('commit and push in one command: what the commit could add is refused befor
   // A first commit in a new repository: there is no commit to read yet, only what it could add.
   const fresh = path.join(dir, 'fresh');
   git(dir, 'init', '--quiet', fresh);
+  quietGit(fresh);
   newFile(fresh);
   assert.match(outgoingRefusal('git add -A && git commit -m init && git push -u origin main', fresh, quiet()), /uat-config\.txt:1 \(not committed yet\)/, 'first commit');
   // Through both shell hooks as processes, Bash and PowerShell separators.
@@ -296,6 +299,7 @@ function laneRepos(t, { lanes = true, credentials = true } = {}) {
     }
   }
   git(dir, 'clone', '--quiet', '--bare', repo, path.join(dir, 'uat.git'));
+  quietGit(path.join(dir, 'uat.git'));
   git(repo, 'remote', 'add', 'uat', path.join(dir, 'uat.git'));
   git(repo, 'fetch', '--quiet', 'uat');
   git(repo, 'checkout', '--quiet', '-b', 'feature');
@@ -394,6 +398,7 @@ test('matrix: a Codex call that names no folder is checked in the working tree i
   assert.match(codexDecision(branchRepo, 'git checkout -b brand-new; git add -A; git commit -m x; git push -u origin brand-new'), /uat-config\.txt:1 \(not committed yet\)/);
   const fresh = path.join(chainDir, 'fresh');
   chainGit(chainDir, 'init', '--quiet', fresh);
+  quietGit(fresh);
   writeFiles(fresh, { 'uat-config.txt': `token = "${fakeToken()}"\n` });
   assert.match(codexDecision(fresh, 'git add -A && git commit -m init && git push -u origin main'), /uat-config\.txt:1 \(not committed yet\)/, 'first commit');
   writeFiles(fresh, { 'uat-config.txt': 'Plain words only.\n' });

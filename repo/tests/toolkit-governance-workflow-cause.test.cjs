@@ -13,6 +13,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
+const { quietGit } = require('./support/quiet-git.cjs');
 
 const scripts = path.join(__dirname, '..', 'scripts');
 const protection = require(path.join(scripts, 'toolkit-governance-protection.cjs'));
@@ -73,7 +74,8 @@ function repo(t) {
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const git = args => childProcess.execFileSync('git', ['-C', root, ...args], { encoding: 'utf8', windowsHide: true }).trim();
   git(['init', '--quiet']);
-  for (const [key, value] of [['maintenance.auto', 'false'], ['gc.auto', '0'], ['core.autocrlf', 'false']]) git(['config', key, value]);
+  quietGit(root);
+  git(['config', 'core.autocrlf', 'false']);
   git(['remote', 'add', 'origin', 'https://github.com/example-owner/example-repo.git']);
   fs.mkdirSync(path.join(root, '.github', 'workflows'), { recursive: true });
   fs.writeFileSync(path.join(root, '.github', 'workflows', 'ci.yml'), CI);
