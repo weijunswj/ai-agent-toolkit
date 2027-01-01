@@ -11,7 +11,7 @@ const test = require('node:test');
 const { MINUTE, ROOT, SCRIPTS, TASK, fixture, landed, sha, state } = require('./support/stale-findings-fixture.cjs');
 const { fixture: trainFixture } = require('./support/merge-train-fixture.cjs');
 const checkFacts = require('./support/check-facts.cjs');
-const { G1_STAMP, G2_STAMP } = require('./support/landing-facts.cjs');
+const { besides, G1_STAMP, G2_STAMP } = require('./support/landing-facts.cjs');
 const { FakeGitHub } = require('./toolkit-programme-fake-github.cjs');
 const load = name => require(path.join(SCRIPTS, name));
 const tool = name => require(path.join(ROOT, 'repo/scripts', name));
@@ -252,13 +252,13 @@ const ME = 'example-builder';
 // `find` over the `ready` ones and #2 with `comments`; `permission`: what the facts file says of our account, `rights` of others. Where only one is ready,
 // landing it alone asks whether #2 is ready too, so a #2 nobody could judge holds it.
 function train(t, comments, permission, ready = [1], rights = {}) {
-  const f = trainFixture(t);
-  const pull = n => ({ number: n, draft: false, user: { login: ME }, base: { ref: 'main' }, head: { sha: sha(n) }, body: `Change ${n}.\n\n${G1_STAMP}\nBump: patch\nUAT: NOT_REQUIRED (internal)\n\nRefs #${n + 100}` });
-  const comment = (n, word, association, minute, who = ME) => ({ body: `Toolkit-G2: ${word} ${sha(n)} tier=NORMAL\n${G2_STAMP}\nLows: 0\nMediums: 0\n---\nReport`, user: { login: who }, author_association: association, created_at: at(minute), html_url: `https://example.test/${n}-${minute}` });
+  const f = trainFixture(t), { main } = f, heads = besides(f.repo, main, [...ready, 2]);
+  const pull = n => ({ number: n, draft: false, user: { login: ME }, base: { ref: 'main' }, head: { sha: heads[n] }, body: `Change ${n}.\n\n${G1_STAMP}\nBump: patch\nUAT: NOT_REQUIRED (internal)\n\nRefs #${n + 100}` });
+  const comment = (n, word, association, minute, who = ME) => ({ body: `Toolkit-G2: ${word} ${heads[n]} tier=NORMAL\n${G2_STAMP}\nLows: 0\nMediums: 0\n---\nReport`, user: { login: who }, author_association: association, created_at: at(minute), html_url: `https://example.test/${n}-${minute}` });
   const live = path.join(f.root, 'facts.json');
-  fs.writeFileSync(live, JSON.stringify({ default_branch: 'main', viewer: ME, permissions: { ...rights, ...(permission ? { [ME]: permission } : {}) }, pulls: [...ready, 2].map(pull),
+  fs.writeFileSync(live, JSON.stringify({ default_branch: 'main', main_head: main, viewer: ME, permissions: { ...rights, ...(permission ? { [ME]: permission } : {}) }, pulls: [...ready, 2].map(pull),
     comments: { ...Object.fromEntries(ready.map(n => [n, [comment(n, 'PASS', 'OWNER', 1)]])), 2: comments.map(([word, association, who], index) => comment(2, word, association, index + 1, who)) },
-    ...checkFacts.liveAll([...ready, 2].map(n => [sha(n), [{ id: 1, name: 'validate', status: 'completed', conclusion: 'success' }]])), files: Object.fromEntries([...ready, 2].map(n => [n, [`${n}.txt`]])) }));
+    ...checkFacts.liveAll([...ready, 2].map(n => [heads[n], [{ id: 1, name: 'validate', status: 'completed', conclusion: 'success' }]])), files: Object.fromEntries([...ready, 2].map(n => [n, [`${n}.txt`]])) }));
   let result;
   try { result = tool('toolkit-merge-train.cjs').run(['find', '--out', path.join(f.root, 'found.json'), '--live', live], f.repo, f.opts); }
   catch (error) { if (/whether #2 is ready too is not known: Whether the author of/.test(error.message)) return 'held, #2 unread'; throw error; }
