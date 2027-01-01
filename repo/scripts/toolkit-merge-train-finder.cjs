@@ -149,6 +149,7 @@ const { OwnAccount, aboardProblems, readSignedIn } = require('../../skills/githu
 
 const { WriterStanding } = require('../../skills/github-program-reconciler/scripts/writer-standing.cjs');
 const { LandingKinds, inTurn, named } = require('./toolkit-landing-kinds.cjs');
+const { GitFacts } = require('./toolkit-owner-ask.cjs');
 
 const { VERDICT } = g2;
 // The commands its next steps name, by the managed checkout's absolute path (toolkit-landing-commands.cjs).
@@ -952,6 +953,7 @@ class LandingSurvey {
     this.producers = this.required.length ? protection.mergedProducers(cwd, this.required, registryOptions) : null;
     this.facts = facts;
     this.registryOptions = registryOptions;
+    this.git = new GitFacts({ cwd, deadline });
     this.maxMembers = maxMembers;
     this.branch = defaultBranchOf(facts, repository);
     this.pulls = facts.pulls().slice().sort((a, b) => a.number - b.number);
@@ -989,19 +991,31 @@ class LandingSurvey {
     });
   }
 
-  // The same for one that boards a train or that a landing waits for: one another account failed is not ready (failedReview). It is asked last,
-  // so what cannot be read of one that is not ready anyway holds nobody.
+  // The same for one that boards a train or that a landing waits for: one another account failed is not ready (failedReview), unless its work
+  // may land with another one, where only its being ready brings the owner's ask. It is asked last, so what cannot be read of one that is not
+  // ready anyway holds nobody.
   ready(pull) {
     return this.#once(this.#ready, pull, () => {
-      const judged = this.judged(pull);
-      return (judged.member && failedReview(pull, this.facts, this.account)) || judged;
+      const judged = this.judged(pull), failed = judged.member && failedReview(pull, this.facts, this.account);
+      return failed && !this.#mayComeAlong(pull) ? failed : judged;
     });
+  }
+
+  // Whether work of `pull` may land with another open one that is a train, ready or not readable: false only where git here shows for each
+  // that it holds none (it stands beside `pull`, or `pull` is built further on it). A shallow folder shows no commit whole.
+  #mayComeAlong({ number, head }) {
+    const { git } = this, lands = other => mergeTrainMembers(other.body) || this.judged(other).member || this.unread(this.judged(other));
+    try {
+      const main = (this.#main ??= this.facts.mainChecks(this.branch)).head;
+      return git.git(['rev-parse', '--is-shallow-repository']).trim() !== 'false' || this.pulls.some(other => other.number !== number && lands(other)
+        && (!git.isHere(other.head.sha) || git.under(main, other.head.sha, [{ number, head: head.sha }]).length > 0));
+    } catch { return true; }
   }
 
   #once(answers, pull, read) {
     if (!answers.has(pull.number)) {
       const before = this.facts.failedRead, answer = read();
-      if (!before && this.facts.failedRead) this.#failedAt = pull.number;
+      if (!before && this.facts.failedRead) this.#failedAt ??= pull.number;
       answers.set(pull.number, answer);
     }
     return answers.get(pull.number);
@@ -1128,7 +1142,7 @@ class LandingSurvey {
   }
 
   // The first other pull request ready to land beside `number`, or null. Throws when none reads ready but
-  // whether one is could not be read; the error's `pull` is the other pull request whose read failed. With `asks` given,
+  // whether one is could not be read (its caller says to retry); the error's `pull` is the other pull request whose read failed. With `asks` given,
   // only one of that kind counts (landing-route.cjs landingPlans).
   otherReady(number, asks = null) {
     let unread = null;
@@ -1137,7 +1151,7 @@ class LandingSurvey {
       const outcome = readFor(pull.number, () => this.ready(pull));
       if (outcome.member) { if (asks === null || this.kinds.asking([outcome.member]).has(pull.number) === asks) return pull.number; continue; }
       const why = this.unread(outcome);
-      if (why) unread ??= Object.assign(new Error(`whether #${pull.number} is ready too is not known: ${why}`), outcome.unread ? {} : { pull: this.#failedAt });
+      if (why) unread ??= Object.assign(new Error(`whether #${pull.number} is ready too is not known: ${why.replace(' Run it again.', '')}`), outcome.unread ? {} : { pull: this.#failedAt });
     }
     if (unread) throw unread;
     return null;

@@ -15,6 +15,7 @@ const test = require('node:test');
 const train = require('../scripts/toolkit-merge-train.cjs');
 const { fixture, built } = require('./support/merge-train-fixture.cjs');
 const checkFacts = require('./support/check-facts.cjs');
+const { besides } = require('./support/landing-facts.cjs');
 const { failedBoardings } = require('../../skills/github-program-reconciler/scripts/landing-route.cjs');
 const state = require('../../skills/github-program-reconciler/scripts/programme-state.cjs');
 const { OwnAccount } = require('../../skills/github-program-reconciler/scripts/own-account.cjs');
@@ -93,7 +94,7 @@ test('find: a teammate\'s ready pull request is left alone, with or without Tool
 // answered one, one with a later PASS of another commit, and one behind an author nobody could read. Where nobody could tell, it is not ready either, and says so.
 test('find: ours that a teammate failed is not ready until a later review answers it', t => {
   const f = fixture(t);
-  const sha = number => (100 + Number(number)).toString(16).repeat(20), OLD = '0'.repeat(40), at = (minute, state, by, { head, association } = {}) => number => ({ ...verdict(head || sha(number), by, association), body: verdict(head || sha(number)).body.replace('PASS', state), created_at: `2026-12-11T00:${minute}:00Z` });
+  const heads = besides(f.repo, f.main, [1, 2, 3, 4, 5, 6, 9, 11, 12, 13, 14]), sha = number => heads[number], OLD = '0'.repeat(40), at = (minute, state, by, { head, association } = {}) => number => ({ ...verdict(head || sha(number), by, association), body: verdict(head || sha(number)).body.replace('PASS', state), created_at: `2026-12-11T00:${minute}:00Z` });
   const ours = (minute, more) => at(minute, 'PASS', ME, more), failed = (minute, by = MATE, more = {}) => at(minute, 'FAIL', by, more);
   const said = {
     1: [ours(10)],
@@ -110,7 +111,7 @@ test('find: ours that a teammate failed is not ready until a later review answer
     14: [ours(10), failed(20, 'may-read', { association: 'NONE' })],
   };
   const ready = Object.entries(said).map(([number, comments]) => ({ pull: pull(Number(number), { extra: { head: { sha: sha(number), ref: `task/${number}`, repo: { full_name: 'example/repo' } } } }), comments: comments.map(make => make(Number(number))) }));
-  const facts = { permissions: { 'may-write': 'write', 'may-read': 'read' } };
+  const facts = { main_head: f.main, permissions: { 'may-write': 'write', 'may-read': 'read' } };
   const { result } = find(f, live(f, { ready, more: facts }));
   for (const [number, by] of [[2, MATE], [3, 'teammate-3'], [4, 'may-write'], [6, MATE], [9, MATE]]) assert.equal(reason(result, number), `#${number}: ${by} failed it at ${sha(number).slice(0, 7)}, and no later review answers that, so get that answered first`);
   assert.deepEqual(result.ready, ['#1', '#11', '#12', '#13', '#14']);
