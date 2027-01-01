@@ -160,6 +160,25 @@ test('the words about the account never stand alone, as a printed blank, or with
   }
 });
 
+// The printed line as a person runs it with each blank's brackets taken off, which is all a shell or a hasty hand leaves of them.
+test('each blank of the printed line is refused as the owner\'s words once its brackets are off', () => {
+  const fx = second({ record: BAD.refused, commits: 'name none' });
+  const line = fx.dry([], { session: NEW }).result.asks[0].options[0].then;
+  const blank = flag => new RegExp(`${flag} "<([^>]+)>"`).exec(line)[1];
+  const [stop, account] = [blank('--owner-stop'), blank('--owner-account')];
+  for (const text of [account, `(${account})`, account.toUpperCase(), `${account}.`, account.replace(/,.*$/, ''), stop]) {
+    const run = fx.takeover([...STOPPED, '--owner-account', text], { session: NEW });
+    assert.equal(run.error?.code, 'USAGE', text);
+    assert.match(run.error.message, /^(?:USAGE: )?--owner-account holds the words Toolkit printed as a blank, not the owner's: /, text);
+    assert.deepEqual(run.calls, [], text);
+  }
+  assert.match(fx.takeover(['--owner-stop', stop], { session: NEW }).error?.message, /^(?:USAGE: )?--owner-stop holds the words Toolkit printed as a blank/);
+  // What an owner may well say of it is theirs.
+  for (const text of ['what they said about this account is right: it may take over', 'this account, yes']) {
+    assert.equal(second({ record: BAD.refused, commits: 'name none' }).takeover([...STOPPED, '--owner-account', text], { session: NEW }).error, null, text);
+  }
+});
+
 test('a record left by a run held after it is used again only with the same words about the account', () => {
   const fx = second({ record: BAD.refused, commits: 'name none' });
   let claims = 0;
