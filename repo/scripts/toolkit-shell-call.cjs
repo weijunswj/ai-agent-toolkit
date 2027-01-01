@@ -28,7 +28,7 @@
 const os = require('node:os');
 const path = require('node:path');
 const { LONGEST_LINE, Onward, bashWaits, continuedReadings, documentsIn, runAt, settledReadings, settledText, splitAsShell, waysOf, withEdits } = require('./toolkit-shell-layout.cjs');
-const { REDIRECTION, SHELLS, TAKES_FILE, decoded, expressionWords, inOrder, lastPart, readsStdin, redirectsLast, textsRun, unreadPlace, withoutRedirects, writesInto, writtenFiles } = require('./toolkit-shell-piped.cjs');
+const { REDIRECTION, SHELLS, TAKES_FILE, decoded, expressionWords, feeds, inOrder, lastPart, readsStdin, redirectsLast, textsRun, unreadPlace, withoutRedirects, writesInto, writtenFiles } = require('./toolkit-shell-piped.cjs');
 const { ENV_SPLITS, MORE_WRAPPERS, RUNNERS, SPELLING_MARKS, KEEPS_MOVE, keepsMove, programName, shortens, unwrap, valueFollows, withoutSpellingMarks } = require('./toolkit-shell-wrappers.cjs');
 
 // Every tool that runs a command line. A new one goes here and in the Claude attribution hook's
@@ -251,8 +251,10 @@ function shellCommands(text, { powershell = false, uncertainShell = false, cmd =
       // The text's previous character, not the word's: reading a growing word's last character copies it.
       if (char === '{' && !powershell && !cmd && text[index - 1] !== '$' && text[index - 1] !== '@') braced = true;
       if (char === '<' || char === '>') {
-        // It ends the word before it (`sh>log`), but for a number, a name in braces, a * or an & that belongs to it. PowerShell keeps an option's word whole.
-        if (started && redirectAt !== index - 1 && next !== '(' && !(powershell && /^[-=<]/.test(word)) && !/^(?:\d+|\*|&|\{\w+\})$/.test(word)) { finishWord(); offset = index; }
+        // It ends the word before it (`sh>log`), but for a number, a name in braces, a * or an & that belongs to it. PowerShell keeps an option's word whole. Where
+        // words stand behind its file too (`a< gh b c`) it ends a word of a shell's or of xargs alone: what those words start is looked for there.
+        const behind = started && /^>?[ \t]+([^\s;&|<>()]+)[ \t]+[^\s;&|<>()\d#]/.exec(text.slice(index + 1, index + 300));
+        if (started && !(behind && (/\bgh$/.test(behind[1]) || word !== 'xargs' && ![...words, word].some(one => SHELLS.test(one)))) && redirectAt !== index - 1 && next !== '(' && !(powershell && /^[-=<]/.test(word)) && !/^(?:\d+|\*|&|\{\w+\})$/.test(word)) { finishWord(); offset = index; }
         redirectAt = index;
       }
       word += char; started = true;
@@ -1180,7 +1182,7 @@ function readCommands(text, depth, context) {
   }
   let before = null; for (const command of shellCommands(masked, context)) {
     // The one plain text that the echo in front gives this command (`echo 'git status' | bash`), where nothing else gives it any.
-    const plain = before?.words.length === 2 && before.words[0] === 'echo' && /^(['"])[^'"$`\\]*\1[ \t]*\|[ \t]*$/.test(masked.slice(before.offsets[1], command.offsets[0])) && !command.words.some(word => /[<>]/.test(word)) ? before.words[1] : undefined; before = command;
+    const plain = depth === 0 && before?.words.length === 2 && !feeds(masked.slice(0, before.offsets[0])) && before.words[0] === 'echo' && /^(['"])[^'"$`\\]*\1[ \t]*\|[ \t]*$/.test(masked.slice(before.offsets[1], command.offsets[0])) && !command.words.some(word => /[<>]/.test(word)) ? before.words[1] : undefined; before = command;
     dropStopParsing(command, masked); const { asStands } = context; const moved = redirectsLast(command, masked, context.powershell, asStands);
     if (substitutions.length) command.words = command.words.map((word, i) => word.replace(/__subword_(\d+)__/g, (_, n) => { command.expanding[i] = true; return substitutions[n]; }));
     if (context.outerExpansion) command.expanding = command.expanding.map((value,i) => value || /\$/.test(command.words[i]));
