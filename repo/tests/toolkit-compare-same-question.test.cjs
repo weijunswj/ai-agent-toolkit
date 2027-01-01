@@ -26,6 +26,8 @@ const SAME = /Nothing that main stops[^\n]*than on main: 0\./; const NOT_COMPARE
 
 // A table that asks every check it finds in the folder.
 const FOUND = `const fs = require('node:fs'); const path = require('node:path'); const folder = path.join(__dirname, '../../scripts');\n${table().replace(/readers: \[.*\], meant/, `readers: fs.readdirSync(folder).filter(name => name.startsWith('check-')).map(name => ({ name: name.slice(0, 7), kind: name.slice(0, 7), file: 'repo/scripts/' + name, texts: 150, settings: ['shell'], open() { const reader = require(path.join(folder, name)); return text => reader(text.replaceAll('X', 'S')); } })), meant`)}`;
+// One that asks with a test file where there is such a file.
+const IF_THERE = table({ ask: `text => reader(text.replaceAll('X', require('node:fs').existsSync(require('node:path').join(__dirname, '../ask.cjs')) ? require('../ask.cjs') : 'S'))` });
 
 // [what differs, main's files, this checkout's, the exit code, what is said]
 const ROWS = [
@@ -51,6 +53,12 @@ const ROWS = [
   ['an empty file that is new in a folder', { [DATA]: 'S', [TABLE]: words }, { ...changed, 'repo/tests/ask/none.txt': '' }, 3, differs('repo/tests/ask/none.txt')],
   ['a return sign that is no line end', { [DATA]: 'S', [TABLE]: words }, { ...changed, [DATA]: 'S\r' }, 3, differs(DATA)],
   ['a list of cases that the question loads', { [CASES]: `${forms()}module.exports = 'S';`, [TABLE]: table({ ask: "text => reader(text.replaceAll('X', require('../made-up.test.cjs')))" }) }, { ...changed, [CASES]: `${forms()}module.exports = 'S;';` }, 3, differs(CASES)],
+  // A question that loads a test file only where it is there: main's side has none.
+  ['a test file that only this checkout has', { [TABLE]: IF_THERE }, { [READER]: reader("text.endsWith(';')"), [ASK]: "module.exports = 'S;';" }, 1, /LOST/],
+  ['the same, and nothing is lost by it', { [TABLE]: IF_THERE }, { ...changed, [ASK]: "module.exports = 'S;';" }, 3, differs(ASK)],
+  ['one that only another test file here loads', { [TABLE]: IF_THERE }, { ...changed, [ASK]: "module.exports = require('./deep.cjs');", 'repo/tests/deep.cjs': "module.exports = 'S;';" }, 3, differs(ASK, 'repo/tests/deep.cjs')],
+  ['one that main has too, and that its copy lacks as `asks` does not name it', { [TABLE]: IF_THERE, [ASK]: "module.exports = 'S;';" }, changed, 3, differs(ASK)],
+  ['the script that makes the copy of main', { 'repo/scripts/toolkit-plugin-checkout.cjs': '// main' }, { 'repo/scripts/toolkit-plugin-checkout.cjs': '// changed' }, 3, differs('repo/scripts/toolkit-plugin-checkout.cjs')],
   ['the script that joins the texts', { [TEXTS]: '// main' }, { [TEXTS]: '// changed' }, 3, differs(TEXTS)],
   // Whether main has the check.
   ['the check moved out of a file that stays', { [BOTH]: `module.exports = { first: ${whole}, second: ${whole} };` }, { [BOTH]: `module.exports = { first: ${whole} };`, [SECOND]: reader(LOUD), [OTHER]: other() }, 3, NOT_COMPARED],
@@ -58,6 +66,7 @@ const ROWS = [
   ['a check outside the folders that are always copied', { [TOOL]: reader() }, { [TOOL]: reader(LOUD), [OTHER]: other({ file: TOOL, open: loads(TOOL) }) }, 1, /LOST \d+ with loud \(second check: shell\)/],
   ['a check in the table that main has not, though the table asks nothing else', {}, { [SECOND]: reader(), [TABLE]: table({ more: [{ check: 'second check', file: SECOND }] }) }, 3, NOT_COMPARED],
   ['a new check that the table finds by itself', { [READER]: null, [TABLE]: FOUND, 'repo/scripts/check-b.cjs': reader() }, { [READER]: null, 'repo/scripts/check-a.cjs': reader(), 'repo/scripts/check-b.cjs': `${reader()}// changed` }, 3, /check-a: NOT COMPARED[^]*than on main: 0\. Files that differ[^\n]*else: 0\. Checks not compared[^\n]*file: 1 \(check-a\)/],
+  ['a check that the table finds by its name, in another file', { [READER]: null, [TABLE]: FOUND, 'repo/scripts/check-a.cjs': reader() }, { [READER]: null, 'repo/scripts/check-a.cjs': null, 'repo/scripts/check-a2.cjs': `${reader()}// changed` }, 3, /than on main: 1 \(check-a\)\. Files that differ[^\n]*else: 0\./],
   ['the same, and the check behind it lost something', { [READER]: null, [TABLE]: FOUND, 'repo/scripts/check-b.cjs': reader() }, { [READER]: null, 'repo/scripts/check-a.cjs': reader(LOUD), 'repo/scripts/check-b.cjs': reader(LOUD) }, 1, /LOST \d+ with loud \(check-b: shell\)/],
   ["a check that the table names only where this checkout's files are", { [TABLE]: FOUND, 'repo/scripts/check-b.cjs': reader(), [BOTH]: '' }, { 'repo/scripts/check-b.cjs': reader(LOUD), [TABLE]: FOUND.replace(".startsWith('check-')", ".startsWith('check-') && !fs.existsSync(path.join(folder, 'both.cjs'))"), [BOTH]: null }, 2, /does not name the check-b beside main's files/],
   // Whose code ran, looked at once all is asked.
@@ -68,7 +77,7 @@ const ROWS = [
   ['nothing but a check', {}, changed, 0, SAME],
   ['a check, and a script nobody asks', {}, { ...changed, [SECOND]: '' }, 0, SAME],
   ['a case that is added', {}, { ...changed, [CASES]: forms([...FORMS, 'more X']) }, 0, SAME],
-  ['a case that is gone', { [CASES]: forms([...FORMS, 'more X']) }, { ...changed, [CASES]: forms() }, 0, SAME],
+  ['a case that is gone', { [CASES]: forms([...FORMS, 'more X']) }, { ...changed, [CASES]: forms() }, 3, /Nothing that main stops[^\n]*than on main: 0\.[^\n]*lack cases of main's: 1 \(repo\/tests\/made-up\.test\.cjs FORMS, 1 taken out\)/],
   ['a list of cases that is added', {}, { ...changed, [MORE]: forms(['more X']), [TABLE]: table({ cases: { [CASES]: ['FORMS'], [MORE]: ['FORMS'] } }) }, 0, SAME],
   ['a meant entry', {}, { [READER]: reader(LOUD), [TABLE]: table({ meant: [{ texts: ['loud X'], where: ['check: shell'], why }] }) }, 0, SAME],
   ['line ends', { [ASK]: `${lines}module.exports = 'S';`, [TABLE]: `${lines}${table({ asks: [ASK], ask: "text => reader(text.replaceAll('X', require('../ask.cjs')))" })}` }, { ...changed, [ASK]: crlf(`${lines}module.exports = 'S';`), [TABLE]: crlf(`${lines}${table({ asks: [ASK], ask: "text => reader(text.replaceAll('X', require('../ask.cjs')))" })}`) }, 0, SAME],

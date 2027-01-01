@@ -38,12 +38,14 @@ concurrency:
 # job over its timeout counts as cancelled). The issue-closure job checks live PR text and all
 # commits against native descendant state, and that each known-bad hook-pack row names an open issue
 # (toolkit-hook-pack.cjs check-issues). It runs on every event, light runs included, so a fixed body
-# clears it without a new commit. Personal data and plain text are checked by the copied personal
-# data guard and plain-text workflows, and the test files by the Toolkit Tests workflow's tests job,
-# each its own required check. The required validate job needs the gate and issue-closure jobs and
-# fails unless both passed. It runs always(), so a cancelled run fails it: GitHub counts a skipped
-# required check as passed. It only checks those results, because GitHub lets a running always() job
-# finish after a cancel and the next run waits.
+# clears it without a new commit. The compare-checks job asks main's shell checks and the pull
+# request's the same commands, and fails on one that only main stops (toolkit-compare-job.cjs); it
+# too runs on every event, as it reads the description. Personal data and plain text are checked by
+# the copied personal data guard and plain-text workflows, and the test files by the Toolkit Tests
+# workflow's tests job, each its own required check. The required validate job needs the gate,
+# issue-closure and compare-checks jobs and fails unless all passed. It runs always(), so a cancelled
+# run fails it: GitHub counts a skipped required check as passed. It only checks those results, because
+# GitHub lets a running always() job finish after a cancel and the next run waits.
 jobs:
   route:
     runs-on: ubuntu-latest
@@ -246,6 +248,37 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: node repo/scripts/toolkit-hook-pack.cjs check-issues
 
+  compare-checks:
+    runs-on: ubuntu-latest
+    # The job downloads the whole history, which can come slowly (ci-whole-history.cjs); the comparison gets 15 minutes.
+    timeout-minutes: 130
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+        env:
+          GIT_HTTP_LOW_SPEED_LIMIT: 1000
+          GIT_HTTP_LOW_SPEED_TIME: 60
+
+      - name: Set up Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+
+      - name: Install dependencies
+        run: npm ci --ignore-scripts
+
+      - name: Compare the checks with main
+        timeout-minutes: 15
+        env:
+          DIFF_BASE: HEAD^1
+          PR_BODY: ${{ github.event.pull_request.body }}
+        run: node repo/scripts/toolkit-compare-job.cjs
+
   gate:
     needs: [route, tests-clock-ahead, hook-pack, hook-pack-windows]
     if: ${{ !cancelled() }}
@@ -313,7 +346,7 @@ jobs:
           node repo/scripts/run-tests.cjs --verify-jobs gate
 
   validate:
-    needs: [gate, issue-closure]
+    needs: [gate, issue-closure, compare-checks]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
