@@ -22,7 +22,7 @@ const ROWS = [
   ['step: it has a case now, and is lost', held(), { [READER]: reader(QUIET), [TABLE]: own(), [CASES]: forms([...FORMS, NONE]) }, 1, 'LOST 1 with loud'],
   ['taken out: one text of an entry with two', { [TABLE]: own([entry([NONE, 'loud rare X'])]) }, { [READER]: reader('/loud rare/.test(text)'), [TABLE]: own([entry([NONE])]) }, 1, '["loud rare X"]', gone(['loud rare X'])],
   ['taken out: but another entry here holds it', held(), { [READER]: reader(QUIET), [TABLE]: own([entry([NONE], NEW)]) }, 0, `settled (check: shell): "${NONE}"`, "Lists that lack cases of main's: 0."],
-  ['taken out: only the length of a gap changed', held(), { [READER]: touched, [TABLE]: own(), [CASES]: forms([...FORMS, 'loud  none X']) }, 0, "Lists that lack cases of main's: 0."],
+  ['taken out: only the length of a gap changed', held(), { [READER]: touched, [TABLE]: own(), [CASES]: forms([...FORMS, 'loud  none X']) }, 3, gone(['x'])],
   ['taken out: a gap in quotes changed', { [TABLE]: own([entry(["loud 'a  b' X"])]) }, { [READER]: touched, [TABLE]: own(), [CASES]: forms([...FORMS, "loud 'a b' X"]) }, 3, gone(['x'])],
   ['taken out: a second table of main holds it for a check of its own', { ...held(), [SECOND]: reader(), [OTHER]: table({ name: 'other', check: 'second check', file: SECOND, texts: 'cases' }) }, { [READER]: reader(QUIET), [TABLE]: own(), [OTHER]: table({ name: 'other', check: 'second check', file: SECOND, texts: 'cases', meant: [entry([NONE], NEW, ['second check: shell'])] }) }, 1, 'LOST 1 with loud (check: shell)', gone()],
 ];

@@ -156,8 +156,8 @@ class Comparison {
     const all = [...new Set([...own, ...known])]; const cases = all.filter(hasX); const added = cases.filter(text => !known.has(text));
     // Without it the next change could loosen just that and nothing would tell. A note counts too: nothing here can tell it from a case. One line answers for a list, and the number in its name goes with what was taken out.
     // The texts of main's `meant` entries count as its cases do, but one that an entry or a list here still has stands.
-    const listed = new Set([...own].map(oneBlank)); const textsOf = entries => entries.flatMap(({ texts }) => texts); const entries = before.map(one => ({ name: `${one.rel} meant`, texts: textsOf(one.meant), more: textsOf(meant).map(oneBlank) }));
-    for (const { name: list, texts, more = [] } of [...before.flatMap(one => one.lists), ...entries]) { const kept = new Set([...listed, ...more]); const out = [...new Set(texts)].filter(text => !kept.has(oneBlank(text))); if (out.length) this.takenOut.set(`${list}, ${out.length} taken out`, `${list.endsWith(' meant') ? "texts of main's entries" : "cases of main's"} taken out: ${out.map(text => JSON.stringify(text)).join(', ')}`); }
+    const textsOf = entries => entries.flatMap(({ texts }) => texts); const entries = before.map(one => ({ name: `${one.rel} meant`, texts: textsOf(one.meant), more: textsOf(meant) }));
+    for (const { name: list, texts, more = [] } of [...before.flatMap(one => one.lists), ...entries]) { const kept = new Set([...own, ...more]); const out = [...new Set(texts)].filter(text => !kept.has(text)); if (out.length) this.takenOut.set(`${list}, ${out.length} taken out`, `${list.endsWith(' meant') ? "texts of main's entries" : "cases of main's"} taken out: ${out.map(text => JSON.stringify(text)).join(', ')}`); }
     if (alike) return 0;
     const old = new Set([...known].map(noBlank)); if (!added.some(text => !old.has(noBlank(text)))) this.#touched([...spelled, ...before.flatMap(one => one.spelled || [])]).forEach(file => this.uncased.add(file));
     const first = [...new Set([...added, ...all, ...textsOf(meant), ...entries.flatMap(({ texts }) => texts)])]; const shares = new CaseShares({ known: [...known], cases, added, first, seed });
@@ -227,9 +227,9 @@ class Comparison {
   }
 }
 const placeOf = (check, setting) => `${check}: ${setting}`;
-// A case still stands where only the length of a gap changed: not where a tab became a blank, which may not end a document, nor in quotes or behind
-// an escape, where a blank more is another word, nor where a gap came or went. It is new only by more than its blanks.
-const oneBlank = text => text.replace(/'[^']*(?:'|$)|"(?:\\[^]|[^"\\])*(?:"|$)|[\\`][^]|([ \t])\1+/g, (all, blank) => blank ?? all); const noBlank = text => text.replace(/\s+/g, '');
+// A case still stands only in the very same characters: whether a blank more is another word hangs on all that stands around it, which a check and
+// each shell read in their own way. It is new only by more than its blanks.
+const noBlank = text => text.replace(/\s+/g, '');
 // What a reader asks its check: its data and its code.
 const questionOf = ({ open, ...data }) => JSON.stringify([data, String(open).replaceAll('\r', '')]);
 // The files of a path, a folder's all, and what one of them asks: line ends are the checkout's own. A file that is not there asks nothing.

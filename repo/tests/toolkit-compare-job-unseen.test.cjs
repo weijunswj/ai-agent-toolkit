@@ -54,7 +54,7 @@ const COMMAND = [
   ['taken out: one that holds the command itself, so no X', { [CASES]: forms([...FORMS, 'more; S']) }, { [CASES]: forms() }, 3, lack(1)],
   ['taken out: only a note, which nothing here can tell from a case', {}, { [CASES]: forms().replaceAll('"r"', '"stopped"') }, 3, lack(1)],
   // Right as they are.
-  ['kept: a gap that is longer now', {}, { [CASES]: forms(['loud  say X', ...FORMS.slice(1)]) }, 0, NONE],
+  ['taken out: a gap that is longer now', {}, { [CASES]: forms(['loud  say X', ...FORMS.slice(1)]) }, 3, lack(1)],
   ['kept: moved to another list', two, { [CASES]: `${forms(FORMS.slice(1))}const MORE = [['r', 'more; X'], ['r', 'loud say X']];\n` }, 0, NONE],
   ['kept: only a case is new, so nothing is asked', {}, { ...same, [CASES]: forms([...FORMS, 'more; X']) }, 3, /no text is asked[^]*lack cases of main's: 0/, /, seed \d/],
   ['kept: other lines of the file with the cases', {}, { ...same, [CASES]: `${forms()}// more\n` }, 3, /no text is asked[^]*lack cases of main's: 0/],
