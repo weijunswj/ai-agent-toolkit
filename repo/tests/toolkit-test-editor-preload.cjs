@@ -8,6 +8,9 @@
 // It also refuses writes to the real user-level instruction files named by
 // TOOLKIT_TEST_PROTECTED_FILES, so the global rules installer can never touch them in a test.
 //
+// A write to the real folder of update reports is noted in the same record, by name: the temp guard then knows a
+// test wrote that report, whatever the report says.
+//
 // On Windows the bridge opens each action-required update report with spawn('notepad.exe', ...).
 // Here that call gets an inert stand-in child, so no window opens. Any other Notepad start that
 // reaches Node's process layer (exec, execFile, a shell command line, the sync variants, or a
@@ -94,17 +97,21 @@ function refuseProtected(target) {
     throw new Error(`Toolkit test guard refused a write to the real user file ${target}; isolate the test's home.`);
   }
 }
-for (const name of ['writeFileSync', 'appendFileSync', 'rmSync', 'unlinkSync']) {
-  const original = fs[name];
-  fs[name] = function guardedWrite(target, ...rest) {
-    refuseProtected(target);
+const reports = process.env.TOOLKIT_TEST_REAL_REPORTS; const { appendFileSync } = fs;
+function noteReport(target) {
+  if (reports && typeof target === 'string' && path.resolve(path.dirname(target)).toLowerCase() === path.resolve(reports).toLowerCase()) appendFileSync(process.env[RECORD_VARIABLE], `${JSON.stringify({ pid: process.pid, report: path.basename(target) })}\n`);
+}
+for (const [owner, name] of [...['writeFileSync', 'appendFileSync', 'rmSync', 'unlinkSync', 'writeFile', 'appendFile', 'createWriteStream'].map(name => [fs, name]), ...['writeFile', 'appendFile'].map(name => [fs.promises, name])]) {
+  const original = owner[name];
+  owner[name] = function guardedWrite(target, ...rest) {
+    refuseProtected(target); noteReport(target);
     return original.call(this, target, ...rest);
   };
 }
-for (const name of ['renameSync', 'copyFileSync']) {
-  const original = fs[name];
-  fs[name] = function guardedMove(from, to, ...rest) {
-    refuseProtected(to);
+for (const [owner, name] of [...['renameSync', 'copyFileSync', 'cpSync', 'rename', 'copyFile', 'cp'].map(name => [fs, name]), ...['rename', 'copyFile', 'cp'].map(name => [fs.promises, name])]) {
+  const original = owner[name];
+  owner[name] = function guardedMove(from, to, ...rest) {
+    refuseProtected(to); noteReport(to);
     return original.call(this, from, to, ...rest);
   };
 }

@@ -21,6 +21,7 @@ const { render } = require('../scripts/toolkit-cloud-workflows-render.cjs');
 const { pinnedCopy } = require('./support/pinned-cloud-copy.cjs');
 const { putCopied } = require('./support/default-cloud-workflows.cjs');
 const { BorrowedToolkit } = require('./support/borrowed-toolkit.cjs');
+const { quietGit } = require('./support/quiet-git.cjs');
 const plainText = require('../../skills/secure-ci-cd/scripts/install-plain-text-check.cjs');
 const { fetchedHead, fetchedState } = require('./support/fetched-default-branch.cjs');
 const ROOT = path.resolve(__dirname, '../..');
@@ -57,6 +58,7 @@ function governedRepo(t, commit, gateCommit = commit, pinned = true, copied = nu
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const repo = path.join(dir, 'work');
   execFileSync('git', ['init', '--quiet', repo], { stdio: 'ignore', windowsHide: true });
+  quietGit(repo);
   fs.mkdirSync(path.join(repo, '.github', 'workflows'), { recursive: true });
   if (commit === null) return { dir, repo };
   for (const [id, file] of COPIES) {

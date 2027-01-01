@@ -25,7 +25,7 @@ const isSaid = (said, words) => (typeof words === 'string' ? assert.ok(said.incl
 const SAME = /Nothing that main stops[^\n]*than on main: 0\./; const NOT_COMPARED = /second check: NOT COMPARED, as main does not have its file[^]*Checks not compared, as main does not have their file: 1 \(second check\)/;
 
 // A table that asks every check it finds in the folder.
-const FOUND = `const fs = require('node:fs'); const path = require('node:path'); const folder = path.join(__dirname, '../../scripts');\n${table().replace(/readers: \[.*\], meant/, `readers: fs.readdirSync(folder).filter(name => name.startsWith('check-')).map(name => ({ name: name.slice(0, 7), kind: name.slice(0, 7), file: 'repo/scripts/' + name, texts: 150, settings: ['shell'], open() { const reader = require(path.join(folder, name)); return text => reader(text.replaceAll('X', 'S')); } })), meant`)}`;
+const FOUND = `const fs = require('node:fs'); const path = require('node:path'); const folder = path.join(__dirname, '../../scripts');\n${table({ asks: [TABLE] }).replace(/readers: \[.*\], meant/, `readers: fs.readdirSync(folder).filter(name => name.startsWith('check-')).map(name => ({ name: name.slice(0, 7), kind: name.slice(0, 7), file: 'repo/scripts/' + name, texts: 150, settings: ['shell'], open() { const reader = require(path.join(folder, name)); return text => reader(text.replaceAll('X', 'S')); } })), meant`)}`;
 // One that asks with a test file where there is such a file.
 const IF_THERE = table({ ask: `text => reader(text.replaceAll('X', require('node:fs').existsSync(require('node:path').join(__dirname, '../ask.cjs')) ? require('../ask.cjs') : 'S'))` });
 
@@ -57,7 +57,6 @@ const ROWS = [
   ['a test file that only this checkout has', { [TABLE]: IF_THERE }, { [READER]: reader("text.endsWith(';')"), [ASK]: "module.exports = 'S;';" }, 1, /LOST/],
   ['the same, and nothing is lost by it', { [TABLE]: IF_THERE }, { ...changed, [ASK]: "module.exports = 'S;';" }, 3, differs(ASK)],
   ['one that only another test file here loads', { [TABLE]: IF_THERE }, { ...changed, [ASK]: "module.exports = require('./deep.cjs');", 'repo/tests/deep.cjs': "module.exports = 'S;';" }, 3, differs(ASK, 'repo/tests/deep.cjs')],
-  ['one that main has too, and that its copy lacks as `asks` does not name it', { [TABLE]: IF_THERE, [ASK]: "module.exports = 'S;';" }, changed, 3, differs(ASK)],
   ['the script that makes the copy of main', { 'repo/scripts/toolkit-plugin-checkout.cjs': '// main' }, { 'repo/scripts/toolkit-plugin-checkout.cjs': '// changed' }, 3, differs('repo/scripts/toolkit-plugin-checkout.cjs')],
   ['the script that joins the texts', { [TEXTS]: '// main' }, { [TEXTS]: '// changed' }, 3, differs(TEXTS)],
   // Whether main has the check.
@@ -81,6 +80,7 @@ const ROWS = [
   ['a list of cases that is added', {}, { ...changed, [MORE]: forms(['more X']), [TABLE]: table({ cases: { [CASES]: ['FORMS'], [MORE]: ['FORMS'] } }) }, 0, SAME],
   ['a meant entry', {}, { [READER]: reader(LOUD), [TABLE]: table({ meant: [{ texts: ['loud X'], where: ['check: shell'], why }] }) }, 0, SAME],
   ['line ends', { [ASK]: `${lines}module.exports = 'S';`, [TABLE]: `${lines}${table({ asks: [ASK], ask: "text => reader(text.replaceAll('X', require('../ask.cjs')))" })}` }, { ...changed, [ASK]: crlf(`${lines}module.exports = 'S';`), [TABLE]: crlf(`${lines}${table({ asks: [ASK], ask: "text => reader(text.replaceAll('X', require('../ask.cjs')))" })}`) }, 0, SAME],
+  ['a test file that main has too, and that `asks` does not name', { [TABLE]: IF_THERE, [ASK]: "module.exports = 'S;';" }, changed, 0, SAME],
   ['a test file that nothing here loads', { [MORE]: '' }, { ...changed, [MORE]: '// changed' }, 0, SAME],
 ];
 for (const [name, before, now, code, said] of ROWS) test(`${code === 0 ? 'the same question' : 'not the same'}: ${name}`, async () => { const run = await compare({ before, now }); assert.equal(run.code, code, run.said); isSaid(run.said, said); });
