@@ -127,8 +127,10 @@ class TextBudget {
   constructor(texts) { this.#left = LEAST_TEXT + MOST_TEXT * texts.reduce((sum, text) => sum + text.length, 0); }
   spend(length) { if ((this.#left -= length) < 0) throw Object.assign(new Error(TEXT_LIMIT), { code: 'SHELL_TEXT_LIMIT', complete: true }); }
 }
+// A coding agent's own program, as a whole word and named anywhere in a text, which a text that cannot be read in full is held for.
+const HOST_NAMES = 'claude(?:-code)?|codex'; const HOST_PROGRAM = new RegExp(`^(?:${HOST_NAMES})$`, 'i'); const HOST_NAMED = new RegExp(`\\b(?:${HOST_NAMES})\\b`, 'i');
 // What a guarded act starts with. A text that names none of them is never read by the rule below, and so never held by it.
-const GUARDED_NAME = /(?<![\w-])(?:gh|git|claude(?:-code)?|codex|toolkit-[\w-]+)(?:\.\w+)?(?!\w)/i;
+const GUARDED_NAME = new RegExp(`(?<![\\w-])(?:gh|git|${HOST_NAMES}|toolkit-[\\w-]+)(?:\\.\\w+)?(?!\\w)`, 'i');
 const isGuarded = text => GUARDED_NAME.test(text) || GUARDED_NAME.test(text.replace(/["'\\`]/g, ''));
 const programOf = word => lastPart(word).replace(/\.exe$/, '').replace(/^\\/, '');
 // A text with the characters that echo, printf and $'...' write as numbers or as a control letter (`\\x67h`, `\\u000a`, `\\cJ`), and its written line breaks as such.
@@ -149,7 +151,7 @@ const ONLY_TEXT = Object.freeze([
   { names: /^(?:(?:set|add)-content|new-item)$/, why: 'stores it, but may store it as a function or an alias', hands: given => (given.some(word => /^(?:function|alias):/i.test(word)) ? given : []) },
   { names: /^(?:sed|g?awk|node|python3?)$/, why: 'takes code of a language of its own, which no reader here reads' },
   { names: /^curl$/, why: 'sends it on' },
-  { names: /^(?:claude|codex)$/, why: 'takes a prompt, but runs the text of an MCP server and of a setting', hands: given => (given[0] === 'mcp' ? given : given.filter(word => /^(?:--settings=)?\{|^[\w.]+=\[/.test(word)).flatMap(word => word.match(/(["'])(?:(?!\1)[^\\]|\\.)*\1/gs)?.map(one => one.slice(1, -1)) || [])) },
+  { names: HOST_PROGRAM, why: 'takes a prompt, but runs the text of an MCP server and of a setting', hands: given => (given[0] === 'mcp' ? given : given.filter(word => /^(?:--settings=)?\{|^[\w.]+=\[/.test(word)).flatMap(word => word.match(/(["'])(?:(?!\1)[^\\]|\\.)*\1/gs)?.map(one => one.slice(1, -1)) || [])) },
   { names: /^git$/, why: 'takes a message or a pattern, but runs the text of an alias, a setting, --exec, bisect run, submodule foreach or a pager', hands: gitHands },
   { names: /^gh$/, why: 'takes titles, bodies and queries, but runs an alias, an extension, a setting or a codespace command', hands: given => (/^(?:api|auth|browse|gist|issue|label|org|pr|project|release|run|search|secret|status|variable|workflow)$/.test(given.find(word => !word.startsWith('-')) || '') ? [] : given) },
 ]);
@@ -317,4 +319,4 @@ class Around { // the commands around a handed text, those of each text it stand
   with(own) { this.#all ??= this.#outer.length ? this.#outer.with(this.#commands) : this.#commands; this.#budget.spend(this.#all.length + own.length); return [...this.#all, ...own]; }
 }
 
-module.exports = Object.freeze({ REDIRECTION, SHELLS, TAKES_FILE, decoded, expressionWords, givesInput, inOrder, lastPart, readsStdin, redirectsLast, textsRun, unreadPlace, withoutRedirects, writesInto, writtenFiles });
+module.exports = Object.freeze({ HOST_NAMED, HOST_PROGRAM, REDIRECTION, SHELLS, TAKES_FILE, decoded, expressionWords, givesInput, inOrder, lastPart, readsStdin, redirectsLast, textsRun, unreadPlace, withoutRedirects, writesInto, writtenFiles });

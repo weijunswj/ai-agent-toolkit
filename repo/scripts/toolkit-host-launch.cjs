@@ -5,14 +5,13 @@
 // is only ever read, never run. What it does not read is in the hold's Not covered list.
 
 const { CMD_RUNS, RUNNERS, commandWord, lastPart, quoteWords, runsProgram, spellingReadings, textsRun, valueFollows } = require('./toolkit-shell-call.cjs');
-const { SHELLS, givesInput, unreadPlace } = require('./toolkit-shell-piped.cjs');
+const { HOST_NAMED, HOST_PROGRAM, SHELLS, givesInput, unreadPlace } = require('./toolkit-shell-piped.cjs');
 
 // A coding-agent host program: a word whose last path part is exactly claude, claude-code or codex,
 // with an optional @<version> and .exe, .cmd or .ps1 (C:/tools/codex.cmd, @openai/codex,
 // @anthropic-ai/claude-code@latest). A word that only holds one of these names inside it, such as a
 // session name (claude-code-desktop-controller-8), is not one. The word is read as written and as the shell
 // spells it (c\laude, $'\x63laude'), but a variable's name ($claude) is no program.
-const HOST_PROGRAM = /^(?:claude(?:-code)?|codex)$/i;
 function hostProgram(word) {
   const given = String(word || '');
   return [given, ...(given.includes('\\') && !given.includes('$') ? spellingReadings(given) : [])]
@@ -27,8 +26,6 @@ const READ_FILE = /(?:(?:\b(?:done|fi|esac)|[)}])[ \t]*\d*<[ \t]*|\b(?:done|fi|e
 const VALUE = /^(\w+)=(.*)$/s; const LOOP_LIST = /\b(?:for|select)[ \t]+(\w+)[ \t]+in[ \t]+([^;\n]*)/g;
 const RUNS_WORD = /^(?:\.|source|\$.*)$/; // a program that is no shell by name, and yet runs what it is given
 const SPREAD_SCRIPT = /(?:^|[\s;&|(])(?:\.|source|(?:ba|z|da|k)?sh)[ \t][^\n;|&]{0,200}\/(?:dev|proc)\/[^\s"'$]{0,200}\{/i;
-// Claude or Codex named as a word anywhere: what a text the readers cannot read in full is held for.
-const HOST_NAMED = /\b(?:claude|codex)\b/i;
 const ASSIGNS = /^[A-Za-z_][A-Za-z0-9_]*=/;
 // The programs the launch rule reads past to the program they run, with their dash options. `source`
 // and PowerShell's `.` run the file after them, and bash's coproc may give its program a name (`coproc C { claude; }`).
