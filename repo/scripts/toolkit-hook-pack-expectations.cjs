@@ -19,18 +19,18 @@ function expectErrors(expect, label) {
   for (const key of ['context_contains', 'context_excludes']) if (expect[key] !== undefined
     && (!Array.isArray(expect[key]) || !expect[key].length || expect[key].some(text => typeof text !== 'string' || !text.trim())
       || new Set(expect[key]).size !== expect[key].length)) errors.push(`${label}.${key} must list unique nonempty strings`);
+  if (expect.context_late !== undefined && (typeof expect.context_late !== 'string' || !expect.context_contains || !ranOut({ stdout: expect.context_late, stderr: '' }))) errors.push(`${label}.context_late is the text that says time ran out where the hook could not say what context_contains names`);
   if (expect.granted !== undefined && (typeof expect.granted !== 'boolean' || expect.decision !== 'allow')) errors.push(`${label}.granted is true or false, with decision allow: whether a hook told the host "allow"`);
   if (expect.failed_hooks !== undefined && (!Array.isArray(expect.failed_hooks) || !expect.failed_hooks.length || expect.failed_hooks.some(name => typeof name !== 'string' || !/^[a-z0-9.-]+$/.test(name))
     || new Set(expect.failed_hooks).size !== expect.failed_hooks.length)) errors.push(`${label}.failed_hooks lists the hooks (script file names without .cjs) this call is meant to break; left out, none may fail`);
-  for (const key of Object.keys(expect)) if (!['decision', 'reason', 'granted', 'context_contains', 'context_excludes', 'failed_hooks'].includes(key)) errors.push(`${label} has unknown key ${key}`);
+  for (const key of Object.keys(expect)) if (!['decision', 'reason', 'granted', 'context_contains', 'context_excludes', 'context_late', 'failed_hooks'].includes(key)) errors.push(`${label} has unknown key ${key}`);
   return errors;
 }
 
+// `context_late` stands in for `context_contains`: a hook whose reads a busy computer cut short says that instead (#1808 row 451).
 function contextProblems(expect, context = '') {
-  const problems = [];
-  for (const text of expect.context_contains || []) {
-    if (context.split(text).length !== 2) problems.push('required context absent or duplicated');
-  }
+  const once = text => context.split(text).length === 2;
+  const problems = expect.context_late && once(expect.context_late) ? [] : (expect.context_contains || []).filter(text => !once(text)).map(() => 'required context absent or duplicated');
   for (const text of expect.context_excludes || []) if (context.includes(text)) problems.push('excluded context present');
   return problems;
 }

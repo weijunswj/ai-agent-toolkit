@@ -5516,13 +5516,15 @@ class StateStore {
   // lost after the ref update is settled by reading the branch head before anything else runs.
   // `batch.files` (the parent's handover file) is built after the documents on every attempt and rides
   // the same commit; a commit with only such a file is made too, never one with nothing in it.
-  commitBatch(batch, { message = 'programme state: pass' } = {}) {
+  // `tries` is how often the ref update is tried in all, `again` what to do after a lost reply, and `readBack` what checks the commit
+  // in place of the whole folder's.
+  commitBatch(batch, { message = 'programme state: pass', tries = 2, again = ' Run refresh again.', readBack = (...args) => this.readBack(...args) } = {}) {
     // The sweep lease's commit window: it closes when this returns or throws, with the lease entry
     // that landed, or unsure when a write request went out and its outcome was not confirmed.
     let committed = null;
     let unsure = false;
     try {
-      for (let attempt = 0; attempt < 2; attempt += 1) {
+      for (let attempt = 0; attempt < tries; attempt += 1) {
         const documents = batch.prepare(this);
         const files = batch.files ? batch.files(batch) : [];
         if (!documents.length && !files.length) return { written: [], head: batch.snapshot.head };
@@ -5539,9 +5541,9 @@ class StateStore {
         if (!okStatus(commit.status) || !isSha(commit.json?.sha)) throw ghFailure(commit, 'Writing the state commit');
         // Only the ref update can land this commit: until it is confirmed, the outcome is unsure.
         unsure = true;
-        const outcome = this.moveBranch(batch.snapshot.head, commit.json.sha);
+        const outcome = this.moveBranch(batch.snapshot.head, commit.json.sha, again);
         if (outcome === 'MOVED') {
-          this.readBack(commit.json.sha, written, tree.json);
+          readBack(commit.json.sha, written, tree.json);
           unsure = false;
           committed = written.find(entry => entry.kind === 'lease')?.blob || null;
           this.writes += documents.length;
@@ -5554,7 +5556,7 @@ class StateStore {
         // RACED: another writer moved the branch, so this attempt changed nothing. Re-read and
         // re-run every staged change once.
         unsure = false;
-        if (attempt === 0) batch.rerun(this.readSnapshot({ extra: batch.snapshot.extra || null }), this);
+        if (attempt + 1 < tries) batch.rerun(this.readSnapshot({ extra: batch.snapshot.extra || null }), this);
       }
       throw Object.assign(new ProgrammeError('STATE_BRANCH_BUSY', 'The state branch moved twice while this pass was saving; nothing was written and the queue is unchanged.'), { reason: 'state branch busy' });
     } finally {
@@ -5564,7 +5566,7 @@ class StateStore {
 
   // MOVED or RACED. A lost reply is decided from the branch head: ours is accepted, the old head is
   // retried once, anything else is compared; if none of that can be read, GH_FAILED and no effect runs.
-  moveBranch(from, to) {
+  moveBranch(from, to, again) {
     const ref = `repos/${this.store.repository}/git/refs/heads/${encodeURIComponent(this.store.branch)}`;
     for (let attempt = 0; attempt < 2; attempt += 1) {
       const moved = this.transport.request('PATCH', ref, { sha: to, force: false });
@@ -5572,16 +5574,16 @@ class StateStore {
       if ([409, 422].includes(moved.status)) return 'RACED';
       const head = this.transport.request('GET', `repos/${this.store.repository}/branches/${encodeURIComponent(this.store.branch)}`);
       const sha = head.status === 200 ? head.json?.commit?.sha : null;
-      if (!isSha(sha)) throw new ProgrammeError('GH_FAILED', 'The state branch update got no reply and the branch head could not be read, so nothing else ran. Run refresh again.', { status: moved.status });
+      if (!isSha(sha)) throw new ProgrammeError('GH_FAILED', `The state branch update got no reply and the branch head could not be read, so nothing else ran.${again}`, { status: moved.status });
       if (sha === to) return 'MOVED';
       if (sha === from) continue;
       const compare = this.transport.request('GET', `repos/${this.store.repository}/compare/${to}...${sha}`);
       if (compare.status !== 200 || !['ahead', 'identical', 'behind', 'diverged'].includes(compare.json?.status)) {
-        throw new ProgrammeError('GH_FAILED', 'The state branch update got no reply and its outcome could not be read, so nothing else ran. Run refresh again.', { status: moved.status });
+        throw new ProgrammeError('GH_FAILED', `The state branch update got no reply and its outcome could not be read, so nothing else ran.${again}`, { status: moved.status });
       }
       return ['ahead', 'identical'].includes(compare.json.status) ? 'MOVED' : 'RACED';
     }
-    throw new ProgrammeError('GH_FAILED', 'The state branch update got no reply twice, so nothing else ran. Run refresh again.');
+    throw new ProgrammeError('GH_FAILED', `The state branch update got no reply twice, so nothing else ran.${again}`);
   }
 
   // The new commit must hold exactly what was written: every text GraphQL returns, and otherwise
@@ -7829,7 +7831,7 @@ function readBoardVerdicts({ reader, binding, now }) {
 // What was read of the open pull requests, for the entries each task keeps of its own (programme-open-prs.cjs).
 function openPrReads(binding, { openPrs = null, boardVerdicts = null, prCache }) {
   return new (require('./programme-open-prs.cjs').OpenPrReads)({ evaluate: pr => evaluateChecks({ ...pr, configured: binding.required_checks }), passed: (child, number) => ownPrSteps().passedPrs(child, jobsOf(child)).includes(number),
-    boarding: (openPrs ?? boardVerdicts)?.boarding ?? null, failed: ![undefined, null, 'ACCOUNT_UNREAD'].includes(openPrs?.boarding_unread ?? boardVerdicts?.unread), asks: binding.task_prs?.auto_merge !== 'after-gates', trainsOff: binding.task_prs?.merge_train === 'off' }).addAll(prCache);
+    boarding: (openPrs ?? boardVerdicts)?.boarding ?? null, open: openPrs ? null : boardVerdicts?.open, failed: ![undefined, null, 'ACCOUNT_UNREAD'].includes(openPrs?.boarding_unread ?? boardVerdicts?.unread), asks: binding.task_prs?.auto_merge !== 'after-gates', trainsOff: binding.task_prs?.merge_train === 'off' }).addAll(prCache);
 }
 
 // The verdicts a pass's board reads, the code of a verdict read that failed and whether main is red (null for not read): from the

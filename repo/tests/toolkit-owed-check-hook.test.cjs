@@ -1364,6 +1364,8 @@ test('S1-5 a message from a session started here, with nothing sent, archived or
     ['a message sent to it after', fx2 => peer(fx2, { hoursAgo: 0.6 }).send({ to: CHILD(100) }, { hoursAgo: 0.5 }), false],
     ['a message sent to it before only', fx2 => peer(fx2, { hoursAgo: 0.6 }).send({ to: CHILD(100) }, { hoursAgo: 0.7 }), true],
     ['archived after', fx2 => peer(fx2, { hoursAgo: 0.6 }).archive(100, { hoursAgo: 0.5 }), false],
+    // Red on main: a chat brought back stayed archived for a week (#1808 row 450).
+    ['archived before it, and brought back', fx2 => peer(fx2.archive(100, { hoursAgo: 0.9 }).unarchive(100, { hoursAgo: 0.8 }), { hoursAgo: 0.6 }), true],
     ['a record naming it after', fx2 => peer(fx2, { hoursAgo: 0.6 }).shell(`node programme.cjs gate-session --issue 9 --assignment g1-9 --host claude-code --host-session ${CHILD(100)} --session ctl --controller`, { hoursAgo: 0.5 }), false],
     // G2 L1: a model request body (api-request-blob, no time) repeats old tool calls; it is no act, and it
     // never hides a real answer.
@@ -2766,7 +2768,7 @@ test('R6, R7, R10, R11 (#1808 row 8): no block, a block read default-deny as not
   const GENERIC = `- Side 100: session_id ${CHILD(1)}, its turn ended at`;
   const CASES = [
     ['R6 a working turn with no block', { text: 'Pushed the fix.' }],
-    ['R7 an unknown key in the block', { text: returnText({ lines: ['owner: me'] }) }],
+    ['R7 a line in the block that names nothing', { text: returnText({ lines: ['see the table above'] }) }],
     ['R7 an unknown verdict', { text: returnText({ verdict: 'READY' }) }],
     ['R7 WAITING_OWNER is no ready turn', { text: returnText({ verdict: 'WAITING_OWNER' }) }],
     ['R7 a short SHA', { text: returnText({ head: 'ccccccc' }) }],

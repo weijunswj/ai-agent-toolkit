@@ -63,6 +63,8 @@ test('red-first (#1808 row 38): a fix-round head with no return and no review is
   assert.equal(movedOf(movedCase(t, { then: fx => fx.held(62, { gate: 'G2', hoursAgo: 1, brief: 'FIRST TURN: reply only READY, then stop. The controller sends the go-ahead.\nAssignment: g2d-11-pr21' }) })), '', 'parked');
   assert.equal(movedOf(movedCase(t, { then: fx => fx.record(null, 'g2d-11-pr21', { issue: 11 }) })), '', 'assigned here (its id names pr21)');
   assert.equal(movedOf(movedCase(t, { builders: [{ issue: 11, pr: 21, builder: 'f'.repeat(32), at: iso(NOW - 9 * HOUR) }], then: fx => fx.record(null, 'g2d-11-r2', { issue: 11 }) })), '', 'assigned here on its task');
+  // Red on main: one archived and brought back was no review for a week (#1808 row 450).
+  assert.equal(movedOf(movedCase(t, { then: fx => fx.launch(61, { gate: 'G2', hoursAgo: 2, brief: 'Assignment: g2d-11-pr21' }).archive(61, { hoursAgo: 1 }).unarchive(61, { hoursAgo: 0.5 }) })), '', 'archived and brought back');
   // Not a review of this head: the reviewer that wrote the PASS (launched before it), one since archived, a
   // closed assignment, a G1, or a G2 for another pull request.
   for (const [why, then] of [

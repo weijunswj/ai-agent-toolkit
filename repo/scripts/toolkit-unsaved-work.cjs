@@ -101,6 +101,12 @@ function worktreeRecord(folder) {
     return { at, mark: markOf(at) };
   } catch { return null; }
 }
+// The branch a folder is on, by its own .git, or null for none.
+const branchOf = folder => /^ref: refs\/heads\/(.+?)\s*$/.exec(fs.readFileSync(path.join(worktreeRecord(folder)?.at ?? path.join(folder, '.git'), 'HEAD'), 'utf8'))?.[1] ?? null;
+// The checkout a place is in: the nearest folder up from it with a .git, else the top one.
+const checkoutOf = place => (fs.existsSync(path.join(place, '.git')) || place === path.dirname(place) ? place : checkoutOf(path.dirname(place)));
+// A place whose name only a shell can read.
+const SHELL_NAME = /[$`%]|[\\/]~(?:[\\/]|$)/;
 // The place that record gives now, or null where it is another's or gone: git writes a worktree's new place there when it moves one.
 function placeOf(record) {
   try { return record.mark === markOf(record.at) ? path.dirname(path.resolve(record.at, fs.readFileSync(path.join(record.at, 'gitdir'), 'utf8').trim())) : null; } catch { return null; }
@@ -271,6 +277,26 @@ class UnsavedWork {
     return copies.has(sha) ? { sha, copy: copies.get(sha), under: copies.size - 1 } : null;
   }
 
+  // Whether the branch this folder is on, or one of its own that it left (`branches` of the memory), or one of `folders`, where
+  // that is another worktree of this repository, holds a commit made after `since` that no branch of `origin` does: true or false,
+  // or why that cannot be told, as a text. A folder on no branch, or on one not known as its own with nothing new there, may have left the
+  // commit where nothing here names it, and so may a call whose folder is gone, or only a shell can name.
+  made({ since, folders }, limitMs) {
+    try {
+      const git = this.#reach(this.#clock() + limitMs);
+      const own = this.#memory.read()?.branches ?? [];
+      const on = branchOf(this.#folder);
+      const here = worktreeRecord(this.#folder)?.at, shared = here ? path.dirname(here) : path.join(this.#folder, '.git', 'worktrees');
+      const beside = folders.map(folder => worktreeRecord(checkoutOf(folder))?.at).filter(at => at && samePath(path.dirname(at), shared));
+      const tips = ['HEAD', ...own.map(name => `refs/heads/${name}`), ...beside.map(at => `worktrees/${path.basename(at)}/HEAD`)];
+      const newer = Number(git(['log', '-1', '--format=%ct', '--ignore-missing', ...tips, '--not', '--remotes=origin', '--'])) * 1000 > since;
+      if (on === null) return 'its folder is on no branch now';
+      if (!newer && folders.some(folder => SHELL_NAME.test(folder))) return 'its command names the folder of that commit by a variable';
+      if (!newer && folders.some(folder => absent(folder) !== false)) return 'the folder of that commit cannot be reached now';
+      return newer || own.includes(on) ? newer : own.length ? 'its folder is on another branch now' : 'which branch is its own is not known here';
+    } catch (error) { return error instanceof NotRead ? error.message : 'git could not read it'; }
+  }
+
   // The controller looked for this work and did not find it: named no more, until its folder is back or a look finds something.
   giveUp() { return this.#memory.update(kept => ({ ...kept, look: kept?.look ?? null, given_up: kept?.look?.at ?? null })); }
   // For a build closed at `closedAt`: whether it may still hold work. A memory that cannot be read says nothing, so it may. With
@@ -286,11 +312,16 @@ class UnsavedWork {
     return !isTime(kept.look?.at) || kept.look.at <= closedAt;
   }
 
-  #read(until) {
+  // Git in this folder until then, or NotRead where the folder is gone or cannot be reached.
+  #reach(until) {
     const gone = this.#gone();
     if (gone) throw new NotRead(gone);
     if (absent(this.#folder) !== false) throw new NotRead('its folder, or the drive it is on, cannot be reached now');
-    const git = this.#git(this.#folder, until);
+    return this.#git(this.#folder, until);
+  }
+
+  #read(until) {
+    const git = this.#reach(until);
     const status = this.#status(git(['status', '--porcelain=v2', '--branch', '-z', '--untracked-files=all', '--no-renames', '--ignore-submodules=none']));
     const kept = this.#memory.read()?.branches;
     const followed = (Array.isArray(kept) ? kept : []).filter(name => typeof name === 'string' && name !== status.branch);
@@ -465,6 +496,16 @@ function workIn(folder, memory, deps) {
   return new UnsavedWork({ folder, memory, runGit: deps.runGit || require('./toolkit-governance-binding.cjs').defaultRunGit, clock: deps.runningClock || (() => performance.now()), nowMs: deps.nowMs ?? Date.now() });
 }
 
+// Whether the build of the chat with the session ids `ids` made a commit (`kept` of whereStands) that is only on this computer, or
+// why that cannot be told (UnsavedWork.made).
+function madeSince(ids, kept, limitMs, deps) {
+  for (const hash of ids.map(id => checkpoint().sessionHash(id))) {
+    const folder = checkpoint().readLocalBinding(hash, deps)?.repo_root;
+    if (folder) return workIn(folder, memoryOf(hash, deps), deps).made(kept, limitMs);
+  }
+  return 'its folder is not known here';
+}
+
 // Whether a record is a build's: by its binding's role, else by the first gate its id names (`g0-...`, `g2d-...` and
 // `1265-g2-pr1480` are other gates, `g1-1808-g2-lows` is a build). One that names none counts.
 const isBuild = (assignment, role) => (role ? role === 'G1' : ['1', undefined].includes(/(?:^|-)g([012])d?(?=-|$)/i.exec(assignment)?.[1]));
@@ -607,4 +648,4 @@ class UnsavedBuilds {
   }
 }
 
-module.exports = Object.freeze({ DRIVE_LOST, LIST_AFTER_MS, SaveReminder, UnsavedBuilds, UnsavedWork, memoryOf });
+module.exports = Object.freeze({ DRIVE_LOST, LIST_AFTER_MS, SaveReminder, UnsavedBuilds, UnsavedWork, madeSince, memoryOf });
