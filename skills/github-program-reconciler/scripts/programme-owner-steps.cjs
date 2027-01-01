@@ -178,7 +178,8 @@ const blocksMeet = (a, b) => a.some(x => b.some(y => x.start <= y.end && y.start
 // the same answer as a class: { verdict: CARRY (true), SHORT (false, but every commit since is a main
 // merge or a bump and only hand-fixed files hold lines to check, listed in `files`: [{ file, lines }]),
 // FULL (false otherwise) or UNKNOWN ('unknown', with the files it could not judge in `cannot`: [{ file, why }]) }.
-// A listing of over MAX_SHORT_LINES changed lines is FULL.
+// A listing of over MAX_SHORT_LINES changed lines is FULL. `reader.older(one, other)` says whether `one` is an older commit of
+// `other`'s line: true, false, or 'unknown' where GitHub did not say.
 const MAX_CARRY_COMMITS = 20;
 const MAX_COMPARE_FILES = 300;
 const MAX_SHORT_LINES = 200;
@@ -460,7 +461,8 @@ function carryReader({ transport, repository }) {
     return memo.get(key);
   };
   const answer = { CARRY: true, SHORT: false, FULL: false, UNKNOWN: 'unknown' };
-  return Object.assign((from, to) => answer[resolution(from, to).verdict], { resolution });
+  const older = (one, other) => { try { return get(`repos/${repository}/compare/${one}...${other}`).status === 'ahead'; } catch { return 'unknown'; } };
+  return Object.assign((from, to) => answer[resolution(from, to).verdict], { resolution, older });
 }
 
 module.exports = Object.freeze({ VERSION_PATH, carryReader, landingJudges, ownerSteps, versionReader });

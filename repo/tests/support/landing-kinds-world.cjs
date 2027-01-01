@@ -66,19 +66,21 @@ function world(t, { list = LIST } = {}) {
     const { branch, head, manifest: from } = trains.get(pr);
     return run('join', '--manifest', from, '--add', manifest(prs, { top: { join: { pr, branch, head } } }), '--main', 'main', '--live', holding({ open: [pr], ...state }, prs));
   };
-  // Train `pr` of `prs`, built by the train tool and open from then on where `live` lists it.
-  const board = (pr, prs) => {
+  // Train `pr` of `prs`, built by the train tool and open from then on where `live` lists it; with `replaces`, rebuilt from
+  // that train's own manifest while it is open.
+  const board = (pr, prs, { replaces = null } = {}) => {
     const from = manifest(prs);
-    const result = build(`toolkit-train/t${pr}`, from);
+    if (replaces) fs.copyFileSync(trains.get(replaces).manifest, from);
+    const result = build(`toolkit-train/t${pr}`, from, ...(replaces ? [{ open: [replaces] }, '--replaces', String(replaces)] : []));
     assert.equal(result.ok, true, JSON.stringify(result));
     trains.set(pr, { branch: `toolkit-train/t${pr}`, base: 'main', head: result.head, members: prs, manifest: from });
     return trains.get(pr);
   };
-  // What land says of open train `pr`, green at its head; `ok` are the members whose manifest row records the owner's OK.
-  const land = (pr, { ok = [], open = [pr], ...state } = {}) => {
+  // What land says of open train `pr`, green at its head; `ok` are the members whose manifest row records the owner's OK, as typed for train `as`.
+  const land = (pr, { ok = [], as = pr, open = [pr], ...state } = {}) => {
     const { head, members, manifest: from } = trains.get(pr);
     const value = read(from);
-    for (const member of value.members) if (ok.includes(member.pr)) member.owner_ok = `the owner typed merge ${pr}`;
+    for (const member of value.members) if (ok.includes(member.pr)) member.owner_ok = `the owner typed merge ${as}`;
     const agreed = file();
     fs.writeFileSync(agreed, JSON.stringify(value));
     const body = number => `Change ${number}.\n\nUAT: NOT_REQUIRED (internal)\n`;
