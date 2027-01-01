@@ -698,6 +698,7 @@ test('push check: every command form finds the folder, remote and branch it send
   assert.deepEqual(outgoingChanges('git push --all origin', dir), [{ folder: dir, remote: 'origin', sources: ['--branches'] }]);
   assert.deepEqual(outgoingChanges('git push origin :gone', dir), []);
   assert.deepEqual(outgoingChanges('gh pr create --base release --head owner:topic --title x', dir), [{ folder: dir, pullRequest: true, base: 'release', sources: ['topic'] }]);
+  for (const flags of ['-dB next -fH topic', '-dwBnext -dH=topic', '-B main -Bnext -H other -dHtopic']) assert.deepEqual(outgoingChanges(`gh pr create ${flags}`, dir), [{ folder: dir, pullRequest: true, base: 'next', sources: ['topic'] }], flags);
   assert.deepEqual(outgoingChanges('gh pr create -Bnext -Htopic', dir), [{ folder: dir, pullRequest: true, base: 'next', sources: ['topic'] }]);
   assert.deepEqual(outgoingChanges('gh pr create --base=next', dir), [{ folder: dir, pullRequest: true, base: 'next', sources: [] }]);
 });
