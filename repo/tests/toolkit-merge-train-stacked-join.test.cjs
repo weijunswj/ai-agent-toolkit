@@ -148,7 +148,7 @@ test('a train stacked by a build with no --out joins and verifies from the train
   assert.equal(joined.bump, null, 'a stacked train takes no bump until catchup');
   const after = read(manifest);
   assert.deepEqual([after.stacked, after.onto, after.members.map(member => member.pr)], [true, onto, [2, 3]], 'join records it as stacked for catchup and land');
-  assert.match(joined.next[0], /It stacks on train #50: once that lands, catchup gives it its bump, then verify$/);
+  assert.match(joined.next[0], /^push toolkit-train\/two \(no force: it only moved forward\), update the train pull request body from body, then wait for CI\. It stacks on train #50: once that lands, catchup gives it its bump, then verify$/);
   const verified = verifyAt(joined.head);
   assert.deepEqual([verified.ok, verified.problems, verified.members], [false, NO_BUMP, [2, 3]]);
 

@@ -910,8 +910,8 @@ function join(cwd, manifest, options) {
     return {
       ok: true, branch, head, main, joined: joined.map(member => member.pr), carried: carried.map(entry => entry.pr), dropped: dropped.map(({ pr, head: sha, reason }) => ({ pr, head: sha, reason })), bump, reverts: made,
       next: [manifest.stacked
-        ? `push ${branch} (no force: it only moved forward), then wait for CI; update the train pull request body from body. It stacks on train #${manifest.onto.pr}: once that lands, catchup gives it its bump, then verify`
-        : `push ${branch} (no force: it only moved forward), run verify, then wait for CI; update the train pull request body from body`, ...nextFor(dropped), ...closedStep],
+        ? `push ${branch} (no force: it only moved forward), update the train pull request body from body, then wait for CI. It stacks on train #${manifest.onto.pr}: once that lands, catchup gives it its bump, then verify`
+        : `push ${branch} (no force: it only moved forward), run verify, update the train pull request body from body, then wait for CI`, ...nextFor(dropped), ...closedStep],
     };
   });
 }
