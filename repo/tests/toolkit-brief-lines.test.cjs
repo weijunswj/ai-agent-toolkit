@@ -135,6 +135,30 @@ test('red-first (#1807 row 228): a go-ahead, a start and a report read no quoted
   assert.equal(route.parseBrief(side('Build it.')).task, '', 'the host\'s own bare line is the first, as it was');
 });
 
+// #1807 row 239: where the check of a chat's brief broke off, its call was judged by nobody and nothing was said. Each breaks in turn.
+test('red-first and break list (#1807 row 239): a check that breaks off gives the gate chat check\'s own answer', t => {
+  const Module = require('node:module'), load = Module._load, CANNOT = /^Toolkit gate chat check: the check could not run \(gone\), so /;
+  const broken = (names, run) => { t.mock.method(Module, '_load', function (request, ...others) { if (names.some(name => request.endsWith(name))) throw new Error('gone'); return load.call(this, request, ...others); }); try { return run(); } finally { t.mock.restoreAll(); } };
+  const SERVED = ['toolkit-transcript-tail.cjs'], open = fs.openSync;
+  // The app holds its log for a moment.
+  const noBrief = run => { t.mock.method(fs, 'openSync', function (file, ...others) { if (String(file).endsWith('chat.jsonl') && others[0] === 'r') throw new Error('gone'); return open.call(this, file, ...others); }); try { return run(); } finally { t.mock.restoreAll(); } };
+  const push = bash('git push origin feat-a'), G1 = brief('G1', 'g1-1790-own'), G2 = brief('G2', 'g2-1790-own', A), unread = bash('gh pr comment 1790 --body "$SAID"');
+  const wrong = [], ask = (name, text, effort, call, want, via = run => broken(SERVED, run), environment = {}) => { const { deny, word } = via(() => chat(t, text, effort, environment).call(call)); const got = deny ? 'refused' : word ? 'told' : 'silent'; if (got !== want || (want !== 'silent' && !CANNOT.test(word) && !environment.TOOLKIT_GATE_ROLE)) wrong.push(`${name}: ${got}, ${word.slice(0, 120)}`); };
+  // A review: its verdict, for its own commit or another, a second one in the call, and one that cannot be read.
+  ask('a review\'s verdict', G2, 'xhigh', verdict(A), 'refused'); ask('for another commit', G2, 'xhigh', verdict(B), 'refused'); ask('a comment that cannot be read', G2, 'xhigh', unread, 'refused');
+  ask('a review\'s push', G2, 'xhigh', push, 'told'); ask('a review that reads', G2, 'xhigh', bash('git status'), 'silent');
+  // A build and a plan: let through, with the word; a verdict of theirs is not.
+  ask('a build\'s push', G1, 'high', push, 'told'); ask('behind another command', G1, 'high', bash('git status && git push origin feat-b'), 'told'); ask('a plan\'s bind', brief('G0', 'g0-1790-own'), 'xhigh', bind('g0-other'), 'told');
+  ask('a build\'s verdict', G1, 'high', verdict(A), 'refused'); ask('a build\'s comment that cannot be read', G1, 'high', unread, 'told'); ask('a build that edits', G1, 'high', { tool_name: 'Edit', tool_input: { file_path: 'a.js', old_string: 'push', new_string: 'x' } }, 'silent');
+  // No gate, by its brief: as ever. Where the brief cannot be read either, it may be any.
+  ask('a chat with no brief', 'Look at it.', 'high', push, 'silent'); ask('a push where the brief cannot be read', 'Look at it.', 'high', push, 'told', noBrief); ask('a verdict there', G2, 'xhigh', verdict(B), 'refused', noBrief); ask('an edit there', G1, 'high', { tool_name: 'Write', tool_input: { file_path: 'a.js', content: 'x' } }, 'silent', noBrief);
+  // A launcher's mark still refuses every tool; and with nothing broken the same calls are judged.
+  ask('a marked gate', G1, 'high', bash('git status'), 'refused', undefined, { TOOLKIT_GATE_ROLE: 'G1' });
+  assert.equal(chat(t, G2).call(verdict(A)).word, '', 'its own verdict');
+  assert.match(chat(t, G2).call(verdict(B)).deny, /but this verdict is for head b{7}/);
+  assert.deepEqual(wrong, []);
+});
+
 // Break list (#1807 row 228). Each place of the change that passes a line over, lets a call through or says that nothing is
 // wrong; each with a plain input, a second order behind it, a second one open, and its read failed.
 test('break list (#1807 row 228): each place that passes a line over', t => {

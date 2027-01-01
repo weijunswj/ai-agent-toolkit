@@ -627,15 +627,16 @@ function stampProblem(input, decision) {
   return null;
 }
 
-// The governance hook's PreToolUse answer: a refusal reason, or null. A declared gate whose check
-// fails refuses its state-changing tools; anything else that fails lets the call through.
+// The governance hook's PreToolUse answer: a refusal reason, or null. A launcher-marked gate whose check
+// fails refuses its state-changing tools; any other call then gets the gate chat check's own answer for one
+// it could not judge (unjudged).
 function preToolUse(input, { environment = process.env, registry, notes = [], gateChats } = {}) {
   const name = String(input && input.tool_name || '');
   if (!STATE_CHANGING.test(name) || REPORT_TOOLS.test(name)) return null;
   let decision;
   try { decision = evaluate({ input, environment, registry }); } catch (error) {
     const marked = ['G0', 'G1', 'G2'].includes(environment.TOOLKIT_GATE_ROLE);
-    return marked ? `Toolkit gate route check: the check failed (${error.message}), so this gate's tools are refused until it works. Run setup toolkit to repair the plugin.` : null;
+    return marked ? `Toolkit gate route check: the check failed (${error.message}), so this gate's tools are refused until it works. Run setup toolkit to repair the plugin.` : unjudgedChat(input, error, notes);
   }
   if (decision.deny) return decision.deny;
   try { const problem = stampProblem(input, decision); if (problem) return `Toolkit gate route check: ${problem}`; } catch { if (decision.gate) return 'Toolkit gate route check: this write could not be read for its route stamp, so it is refused. Retry it with the body inline.'; }
@@ -872,17 +873,34 @@ function gateChatProblem(input, decision, { environment = process.env, notes = [
     if (result.deny) return missed ? `${result.deny} ${missed.text}` : result.deny;
     notes.push(...(missed ? [missed] : []), ...(result.notes || []));
     return null;
-  } catch (error) {
-    const command = input && input.tool_input && input.tool_input.command;
-    if (error && Object.hasOwn(CHAT_GAVE_UP, error.code) && mayCarryChatEffect(command)) return CHAT_GAVE_UP[error.code];
-    // A possible second verdict refuses, as an unreadable record does (owner decision); the rest passes with a note.
-    let verdict = false;
-    if (decision.gate === 'G2') { try { const read = verdictHeads(input); verdict = read.unread || read.heads.length > 0; } catch { verdict = true; } }
-    if (verdict) return `Toolkit gate chat check: the check could not run (${error.message}), so a verdict that may be this review chat's second is refused. Run setup toolkit to repair the plugin; a fresh G2 chat posts this review.`;
-    notes.push({ text: `Toolkit gate chat check: the check could not run (${error.message}), so this ${decision.gate} call was let through unchecked.`,
-      step: 'Check yourself that the call was for this chat\'s own job, and name this in your return so the controller has Toolkit repaired.' });
-    return null;
-  }
+  } catch (error) { return unjudged(input, decision.gate, error, notes); }
+}
+
+// The answer for a chat whose route decision broke off. Its brief alone may still say which gate it is: no gate, no answer, as
+// for any such chat. A comment that gives a verdict is answered as a review's whoever posts it: its stamp was not checked either.
+function unjudgedChat(input, error, notes) {
+  let gate = 'gate chat', effects = null;
+  try { gate = declaredGate(parseBrief(readTranscript(input.transcript_path, { brief: true, served: false }).brief)); } catch { /* It may be any. */ }
+  if (gate !== 'gate chat' && !['G0', 'G1', 'G2'].includes(gate)) return null;
+  try {
+    const read = verdictHeads(input);
+    if (read.heads.length) gate = 'G2';
+    if (!read.unread) effects = chatEffects(input, read);
+  } catch { /* What may act is answered. */ }
+  return effects?.length === 0 ? null : unjudged(input, gate, error, notes);
+}
+
+// The answer for a call the gate chat check could not judge.
+function unjudged(input, gate, error, notes) {
+  const command = input && input.tool_input && input.tool_input.command;
+  if (error && Object.hasOwn(CHAT_GAVE_UP, error.code) && mayCarryChatEffect(command)) return CHAT_GAVE_UP[error.code];
+  // A possible second verdict refuses, as an unreadable record does (owner decision); the rest passes with a note.
+  let verdict = false;
+  if (gate === 'G2') { try { const read = verdictHeads(input); verdict = read.unread || read.heads.length > 0; } catch { verdict = true; } }
+  if (verdict) return `Toolkit gate chat check: the check could not run (${error.message}), so a verdict that may be this review chat's second is refused. Run setup toolkit to repair the plugin; a fresh G2 chat posts this review.`;
+  notes.push({ text: `Toolkit gate chat check: the check could not run (${error.message}), so this ${gate} call was let through unchecked.`,
+    step: 'Check yourself that the call was for this chat\'s own job, and name this in your return so the controller has Toolkit repaired.' });
+  return null;
 }
 
 // ---- Train acceptance ----
