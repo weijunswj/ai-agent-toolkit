@@ -23,9 +23,10 @@ const { Worker, isMainThread, parentPort, workerData } = require('node:worker_th
 const { askingPart, CaseShares, hasX, readCases, shrink } = require('./toolkit-compare-texts.cjs');
 const { diffBase } = require('./toolkit-diff-base.cjs');
 const { removeHeld } = require('./toolkit-held-remove.cjs');
+const { SCOPE, SCRIPT_EXTENSIONS, TreeReader, graph } = require('./toolkit-hook-graph.cjs');
 const { checkoutAt, installedPaths } = require('./toolkit-plugin-checkout.cjs');
 
-const TABLES = 'repo/tests/decisions';
+const TESTS = 'repo/tests/'; const TABLES = `${TESTS}decisions`;
 const OPTIONS = Object.freeze({ '--seed': 1, '--texts': Infinity, '--workers': 2, '--minutes': 30 });
 const ONLY_CASES = 'cases'; // the `texts` of a kind that is asked its cases alone, with nothing joined
 const CHUNK = 20; // texts handed to a worker at a time
@@ -39,7 +40,7 @@ class TwoReaders {
   // `fresh`: the readers whose check main does not have. Every other one must load on main's side.
   constructor({ table, roots, fresh }) {
     this.#roots = roots; this.#table = table; const before = new Set(Object.keys(require.cache)); const readersOf = root => require(path.join(root, table)).readers;
-    const main = new Map(readersOf(roots.main).filter(({ name }) => !fresh.includes(name)).map(reader => [reader.name, opened('main', reader)])); main.forEach(ask => ask('X'));
+    const main = new Map(readersOf(roots.main).filter(({ name }) => !fresh.includes(name)).map(reader => [reader.name, opened('main', reader, `Main is asked with its own scripts, and with those files of repo/tests here whose path stands in full in the text. ${wayOut(table)}; a new script has to be on main first`)])); main.forEach(ask => ask('X'));
     // A table that loads a check from a fixed path would ask this checkout twice, and nothing would ever be lost.
     const strange = this.#loadedFrom(roots.head).find(file => !before.has(file)); if (strange) this.#mixed(strange);
     for (const reader of readersOf(roots.head)) {
@@ -73,10 +74,12 @@ class TwoReaders {
 }
 
 // Asks one side of a reader: an `r` (refused) or `p` (passed) for each setting. Anything else is no answer.
-function opened(side, reader) {
-  const { name, settings } = reader; let ask; try { ask = reader.open(); } catch (error) { throw new Error(`the ${name} of ${side} could not be loaded: ${error.message}`, { cause: error }); }
+// `hint`: what to do where a file is not there.
+function opened(side, reader, hint = '') {
+  const wordsOfIt = error => `${error.message}${hint && ['MODULE_NOT_FOUND', 'ENOENT'].includes(error.code) ? `\n${hint}` : ''}`;
+  const { name, settings } = reader; let ask; try { ask = reader.open(); } catch (error) { throw new Error(`the ${name} of ${side} could not be loaded: ${wordsOfIt(error)}`, { cause: error }); }
   return (text, names = settings) => {
-    let said; try { said = ask(text, names); } catch (error) { throw new Error(`the ${name} of ${side} broke off on ${JSON.stringify(text)}: ${error.message}`); }
+    let said; try { said = ask(text, names); } catch (error) { throw new Error(`the ${name} of ${side} broke off on ${JSON.stringify(text)}: ${wordsOfIt(error)}`); }
     if (typeof said !== 'string' || said.length !== names.length || /[^rp]/.test(said)) throw new Error(`the ${name} of ${side} gave no answer on ${JSON.stringify(text)}: ${said}`);
     return said;
   };
@@ -106,7 +109,7 @@ class Comparison {
     try {
       const get = files => checkoutAt({ root: this.#root, commit: this.base, dest: main, paths: files }); get([...paths, TABLES, ...here.flatMap(({ cases, asks }) => [...Object.keys(cases), ...asks])]);
       let there = tablesOf(main, "main's "); const more = there.flatMap(({ cases }) => Object.keys(cases)).filter(file => !fs.existsSync(path.join(main, file))); if (more.length) get(more);
-      this.#differ(main, questions.flatMap(one => [main, this.#root].flatMap(side => filesOf(side, path.posix.normalize(one)))));
+      this.#differ(main, questions.flatMap(one => [main, this.#root].flatMap(side => filesOf(side, path.posix.normalize(one))))); this.#keepApart(main, here, checks);
       if (there.length) there = there.map(one => ({ ...one, lists: listsOf(main, one.cases, "main's ") }));
       else { this.#out.write(`Main has no table in ${TABLES} yet, so its cases are those it has of the lists named here.\n`); there = here.map(one => ({ ...one, lists: listsOf(main, one.cases, "main's ", { mayLack: true }) })); }
       this.#nameApart(there, here); let open = 0; for (const table of here) open += await this.#compare(table, there, main, scratch, alike);
@@ -126,6 +129,12 @@ class Comparison {
   }
   // Notes the files that ask a check otherwise than main's do: whatever is not the same text, but for a table's COMPARED entries.
   #differ(main, files) { for (const file of files) if (questionAt(main, file) !== questionAt(this.#root, file)) this.differing.add(file); }
+  // A file of repo/tests that main's own checks load or start too, and that is changed here, would have main asked by this checkout's code.
+  #keepApart(main, here, checks) {
+    const given = here.flatMap(({ asks }) => asks.flatMap(one => filesOf(this.#root, path.posix.normalize(one)))).filter(file => this.differing.has(file)); if (!given.length) return;
+    const { nodes } = reachOf(new TreeReader(main), checks); const mixed = given.find(file => nodes.has(file) || [...nodes.values()].some(({ data }) => [...data].includes(file)));
+    if (mixed) throw new Error(`main's own checks use ${mixed}, which is changed here, so main would be asked by this checkout's code. Move what those checks use to a file of its own under repo/scripts`);
+  }
   // Those of the files that are not as main has them. Only a comment changed counts too: nothing here can tell that it is one.
   #touched(files) { if (!files.length) return []; const { status, stdout, stderr } = this.#git(['diff', '--no-renames', '--name-only', '-z', this.base, '--', ...files]); if (status !== 0) throw new Error(`the files could not be compared with main: ${stderr}`); return stdout.split('\0').filter(Boolean); }
   // Whether main lacks a check that none of its tables asks. Git knows main's files, the copy only holds some of them. A file gone here may
@@ -214,9 +223,32 @@ const filesOf = (root, one) => { const at = path.join(root, one); return !fs.exi
 const questionAt = (root, file) => { const at = path.join(root, file); const isTable = file.startsWith(`${TABLES}/`); if (!fs.existsSync(at)) return null; const text = fs.readFileSync(at, isTable ? 'utf8' : 'latin1').replaceAll('\r\n', '\n'); return isTable ? askingPart(text, COMPARED) : text; };
 // This checkout's tables, the files of their checks (the former ones too), all that decides what those are asked, and the files of their cases.
 function askedOf(root) {
-  const here = tablesOf(root, ''); if (!here.length) throw new Error(`${TABLES} holds no table to compare`); here.forEach(table => checkOwn(table, root));
+  const tables = tablesOf(root, ''); if (!tables.length) throw new Error(`${TABLES} holds no table to compare`); tables.forEach(table => checkOwn(table, root));
+  const here = tables.map(table => {
+    const { found, blind } = askingFiles(table, root); if (blind) throw new Error(`what ${blind.file} loads or starts cannot be read from its text: ${blind.site}. ${wayOut(table.rel)}, and ${blind.file} beside it`);
+    return { ...table, asks: [...new Set([...table.asks, ...found])] };
+  });
   return { here, checks: here.flatMap(({ readers }) => readers.flatMap(({ file, was }) => (was ? [file, was] : [file]))), questions: [TABLES, ...OWN, ...here.flatMap(({ asks }) => asks)], cases: here.flatMap(({ cases }) => Object.keys(cases)) };
 }
+// What files load or start, read from their text by the reader of the hooks' own scope check with what the scope file declares, and the
+// files among them that cannot be followed. The walk goes no further than a file that `stops` has.
+function reachOf(reader, entries, stops) {
+  const scope = JSON.parse(reader.readMany([SCOPE]).get(SCOPE) || '{}'); const [dynamic, dynamicSpawns] = ['dynamic_requires', 'dynamic_spawns'].map(key => new Map((scope[key] || []).map(item => [item.file, item])));
+  const nodes = graph(reader, entries, { stops, dynamic, dynamicSpawns, spawns: true });
+  const lost = [...nodes].map(([file, node]) => ({ file, sites: [...(dynamic.has(file) ? [] : node.unresolved), ...(dynamicSpawns.has(file) ? [] : node.unresolvedSpawns)], missing: node.missing })).filter(({ sites, missing }) => missing || sites.length);
+  return { nodes, scope, lost };
+}
+// The files of repo/tests that a table asks its checks with: what it and the files it names in `asks` load or start, found by reading and
+// never by loading, and the first one that cannot be followed. A script, a skill or a hook stays main's own, and so does a file with cases, or main would be asked by this checkout's
+// checks. A path outside repo/tests with no file here brings nothing: main may have it, as a check's former file.
+function askingFiles({ rel, asks }, root) {
+  const named = asks.flatMap(one => filesOf(root, path.posix.normalize(one))); const isOurs = file => file.startsWith(TESTS) && !/\.test\.[cm]?js$/.test(file);
+  const { nodes, lost } = reachOf(new TreeReader(root), [rel, ...named.filter(file => SCRIPT_EXTENSIONS.includes(path.extname(file)))], { has: file => !isOurs(file) });
+  const isOutside = (file, site) => { const [, to] = /\('([^']*)'\) finds no file$/.exec(site) || []; return to !== undefined && !`${path.posix.join(path.posix.dirname(file), to)}/`.startsWith(TESTS); };
+  const blind = lost.filter(({ file }) => !named.includes(file)).map(({ file, sites }) => ({ file, site: sites.find(site => !isOutside(file, site)) })).find(({ site }) => site);
+  return { found: [...nodes].flatMap(([file, { data }]) => [file, ...data]).filter(file => isOurs(file) && file !== rel), blind };
+}
+function wayOut(rel) { return `Write the path out in full there, or name each file of repo/tests that it uses in the \`asks\` of ${rel}`; }
 // The tables of one side, read from its own files, with every check and setting they ask.
 function tablesOf(root, side) {
   const folder = path.join(root, TABLES); const asked = new Map(); return (fs.existsSync(folder) ? fs.readdirSync(folder).sort() : []).map(file => {
@@ -263,4 +295,4 @@ if (isMainThread && require.main === module) {
   main(process.argv.slice(2)).then(code => { process.exitCode = code; });
 }
 
-module.exports = Object.freeze({ Comparison, NO_CASE, askedOf, compare, main });
+module.exports = Object.freeze({ Comparison, NO_CASE, askedOf, compare, main, reachOf });
