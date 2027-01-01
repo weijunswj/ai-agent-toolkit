@@ -162,6 +162,8 @@ const VALUE = /^["'`]?(?:\$[\w{("'@*#]|`)|__subst__/; const SCRIPT_OPTION = /^-[
 // The options of ssh whose value is the next word.
 const SSH_VALUES = [...'BbcDEeFIiJLlmOopQRSWw'].map(letter => `-${letter}`);
 const plainWords = words => words.filter((word, at) => !REDIRECTION.test(word) && !TAKES_FILE.test(words[at - 1] || ''));
+// Whether a program of a command that starts another one (env, nohup) stands before its own.
+const isWrapped = (said, words) => said.slice(0, said.length - words.length).some(word => Object.hasOwn(RUNNERS, programOf(word)));
 const NAMES = /\$\{?(\w+|[@*])(?:\[[^\]]*\])?\}?/g;
 const WRITES_A_FILE = /(?:^|[^<>&\d-])\d?>{1,2}(?!&|\s*\/dev\/null)|\b(?:tee|cp|mv|dd|install|set-content|add-content|out-file)\b/i;
 // Where a shell is given the name of its script.
@@ -206,9 +208,11 @@ class HandedTexts {
     if (starts(/^(?:sudo|doas)$/) >= 0 && (!plainWords(words).length || /^-[si]$/.test(first))) return true;
     if (name === 'su' ? !words.some(word => SCRIPT_OPTION.test(word)) : name === 'ssh' && plainWords(words).filter((word, at, all) => at && !word.startsWith('-') && !valueFollows(SSH_VALUES, all[at - 1])).length < 2) return true;
     const xargs = starts(/^xargs$/); if (xargs >= 0 && (name ? !onlyText(name) : plainWords(said.slice(xargs + 1)).some(word => /^[^-\d]/.test(word)))) return true;
+    // What runs its words as a command may be given one by a here-string too.
+    if (/^(?:watch|iex|invoke-expression)$/.test(name) && words.some((word, at) => at && /^\d*<<</.test(word))) return true;
     if (readsStdin(words)) return !(inBash && ONLY_POWERSHELL.test(name));
-    // A value alone is printed in PowerShell, and run behind & or a dot.
-    const printed = powershell || (psLike && /^["']?\$_\b/.test(first) && (this.block ??= /(?:^|[\s|;])(?:%|\?|foreach(?:-object)?|where(?:-object)?)\s*\{/i.test(this.#text)));
+    // A value alone is printed in PowerShell, and run behind &, a dot or a program that starts another.
+    const printed = (powershell && !isWrapped(said, words)) || (psLike && /^["']?\$_\b/.test(first) && (this.block ??= /(?:^|[\s|;])(?:%|\?|foreach(?:-object)?|where(?:-object)?)\s*\{/i.test(this.#text)));
     if (first === '$' && second !== ']]') return true;
     if (printed ? (called && /[$`]|__subst__|^\(/.test(first)) || (first === '.' && this.#unseen(second)) : this.#unseen(first)) return true;
     const at = onlyText(name) ? -1 : words.findIndex((word, i) => SHELLS.test(word) || (!i && /^\\?(?:\.|source)$/.test(word)));
@@ -258,7 +262,8 @@ class HandedTexts {
   }
   #all({ said, program, docs }) {
     for (const word of said) this.#word(word);
-    for (const words of said.length > 2 ? [said.filter(word => !/^(?:-\w*|--|\d*[<>].*)$/.test(word)), said] : []) this.#add(words.slice(1).join(' '));
+    // Its words behind the program and its first options, as one line.
+    const own = plainWords(said).slice(1); this.#add(own.slice(Math.max(0, own.findIndex(word => !word.startsWith('-')))).join(' '));
     if (programOf(program[0]) === 'printf') { const fills = program.slice(2); this.#add((program[1] || '').replace(/%[sbq]/g, () => fills.shift() ?? '')); }
     if (VALUE.test(program[0] || '')) this.#add(this.#filled(program.join(' ')));
     for (const { value } of docs?.values() || []) if (!this.#texts.has(value)) this.#add(value);
@@ -271,7 +276,7 @@ class HandedTexts {
     // A shell's script is read where it stands, and the words behind it run only where it takes them or is a file.
     if (SHELLS.test(first)) { const option = program.findIndex(word => SCRIPT_OPTION.test(word)); const script = program[option + 1] || ''; if (option >= 0 && !/`|__subst__|(?:^|[\s;&|(])(?:\.|source)\s/.test(script)) return; }
     // The program's own word is a text only where something in front of it may hand it on: a script block made of it, or a wrapper.
-    if (called || said.slice(0, said.length - words.length).some(word => Object.hasOwn(RUNNERS, programOf(word)))) this.#word(first);
+    if (called || isWrapped(said, words)) this.#word(first);
     const printer = name === 'watch' ? -1 : own.findIndex(word => PRINTS.test(programOf(word)));
     for (const word of printer < 0 ? own : own.slice(0, printer)) this.#word(word);
   }

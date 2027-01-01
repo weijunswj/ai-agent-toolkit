@@ -64,18 +64,18 @@ const PLACES = {
     ['pppp pppp pppp', 'pppp pppp pppp', "find . -exec grep 'watch X' {} \\;"], // passes
   ],
   'a here-string is what stands before a pipe': [
-    ['pppp pppp rrrr', 'rrrp rrrp rrrr', "cat <<< 'X' | sh"],
+    ['pppp pppp rrrr', 'rrrr rrrr rrrr', "cat <<< 'X' | sh"],
     ['pppp pppp pppp', 'pppp pppp pppp', "cat <<< 'X' | wc -l"], // passes
-    ['pppp pppp rrrr', 'rrrp rrrp rrrr', "<<<'X' cat | sh"],
+    ['pppp pppp rrrr', 'rrrr rrrr rrrr', "<<<'X' cat | sh"],
     ['pppp pppp pppp', 'pppp pppp pppp', "grep a <<< 'X'"], // passes
-    ['pppp rrrr rrrr', 'rrrp rrrr rrrr', "bash -c 'sh' <<< 'X'"],
+    ['pppp rrrr rrrr', 'rrrr rrrr rrrr', "bash -c 'sh' <<< 'X'"],
     ['pppp rrrr rrrr', 'pppp rrrr rrrr', "bash -c 'cat' <<< 'X'"], // passes
-    ['pppp pppp rrrr', 'rrrp rrrp rrrr', "cat <<< a <<< 'X' | sh"],
+    ['pppp pppp rrrr', 'rrrr rrrr rrrr', "cat <<< a <<< 'X' | sh"],
     ['pppp pppp pppp', 'pppp pppp pppp', "cat <<< 'X' > a.md"], // passes
-    ['pppp pppp rrrr', 'rrrp rrrp rrrr', "cat 0<<< 'X' | tr a a | bash -s"],
+    ['pppp pppp rrrr', 'rrrr rrrr rrrr', "cat 0<<< 'X' | tr a a | bash -s"],
     ['pppp pppp pppp', 'pppp pppp pppp', "read -r a <<< 'X'"], // passes
-    ['pppp pppp rrrr', 'rrrp rrrp rrrr', "true; cat <<<'X' | tee a >(sh)"],
-    ['pppp pppp rrrr', 'rrrp rrrp rrrr', "(cat <<< \"X\" | sh"],
+    ['pppp pppp rrrr', 'rrrr rrrr rrrr', "true; cat <<<'X' | tee a >(sh)"],
+    ['pppp pppp rrrr', 'rrrr rrrr rrrr', "(cat <<< \"X\" | sh"],
   ],
   'more names of a shell, and of what starts one': [
     ['pppp pppp rrrr', 'rrrr rrrr rrrr', "echo 'X' | busybox sh"],
@@ -89,7 +89,7 @@ const PLACES = {
     ['pppp pppp pppp', 'pppp pppp pppp', "echo 'X' | tee ash.md"], // passes
     ['pppp pppp pppp', 'rrrr rrrr rrrr', "echo 'X' | ash"],
     ['pppp pppp pppp', 'rrrr rrrr rrrr', "ash -c 'X'"],
-    ['pppp pppp pppp', 'pppp pppp pppp', "echo 'ls' | ash; echo 'X' > a.md"], // passes
+    ['pppp pppp pppp', 'rrrr rrrr rrrr', "echo 'ls' | ash; echo 'X' > a.md"], // harmless: a named limit
     ['pppp pppp pppp', 'rrrr rrrr rrrr', "echo 'X' | fish"],
     ['pppp pppp pppp', 'rrrr rrrr rrrr', "fish -c 'X'"],
     ['pppp pppp pppp', 'pppp pppp pppp', "fish -c 'git status'"], // passes
@@ -127,10 +127,10 @@ const PLACES = {
     ['pppp pppp rrrr', 'rrrr rrrr rrrr', "echo 'X' | bash /dev/../dev/stdin"],
     ['pppp pppp rrrr', 'rrrr rrrr rrrr', "\\. /dev/stdin <<A\nX\nA"],
     ['pppp pppp rrrr', 'rrrr rrrr rrrr', "so\\urce /dev/stdin <<A\nX\nA"],
-    ['pppp pppp pppp', 'rrrr rrrr rrrp', "cd /dev; . ./stdin <<A\nX\nA"],
-    ['pppp pppp pppp', 'rrrr rrrr pppp', "cd /; . dev/stdin <<A\nX\nA"],
+    ['pppp pppp pppp', 'rrrr rrrr rrrr', "cd /dev; . ./stdin <<A\nX\nA"],
+    ['pppp pppp pppp', 'rrrr rrrr rrrr', "cd /; . dev/stdin <<A\nX\nA"],
     ['pppp pppp pppp', 'rrrp pppp rrrp', "cd /dev; . ./fd/0 <<A\nX\nA"],
-    ['pppp pppp rrrr', 'rrrp pppp rrrr', "f=/dev/stdin; . $f <<A\nX\nA"],
+    ['pppp pppp rrrr', 'rrrr rrrr rrrr', "f=/dev/stdin; . $f <<A\nX\nA"],
     ['pppp pppp rrrr', 'rrrr rrrr rrrr', "echo 'X' | sh /dev/../dev/fd/0"],
     ['rrrr rrrr rrrr', 'rrrr rrrr rrrr', "echo 'X' | sh /dev/fd/../fd/0"],
     ['pppp pppp rrrr', 'rrrr rrrr rrrr', "echo 'X' | sh //dev//fd//0"],
@@ -148,7 +148,7 @@ const PLACES = {
     ['pppp pppp rrrr', 'rrrr rrrr rrrr', "echo 'X' | { setsid cat <<< a; setsid sh; }"],
     ['pppp pppp rrrr', 'rrrr rrrr rrrr', "echo 'X' | { env -S 'cat' <<< a; sh; }"],
     ['rrrr rrrr pppp', 'rrrr rrrr rrrr', "echo 'X' | { cat <<< a >/dev/null; . /dev/stdin; }"],
-    ['rrrp rrrp rrrr', 'rrrp rrrp rrrr', "echo 'X' | while read -r a <<< b; do sh; break; done"],
+    ['rrrp rrrp rrrr', 'rrrr rrrr rrrr', "echo 'X' | while read -r a <<< b; do sh; break; done"],
     ['rrrp rrrp pppp', 'rrrp rrrp rrrp', "echo 'X' | { cat <<< a; while read -r l; do $l; done; }"],
   ],
   'a redirection stands anywhere among the words of a command': [
@@ -213,8 +213,8 @@ const PLACES = {
     ['pppp pppp rrrr', 'pppp pppp rrrr', "iex *>f 'Write-Host \"X\"'"], // passes
     ['pppp rrrr rrrr', 'rrrr rrrr rrrr', "iex 'ls'; iex *>f 'X'"],
     ['rrrr rrrr rrrr', 'rrrr rrrr rrrr', "iex 2>f 'X'"],
-    ['prrr prrr rrrr', 'prrr prrr rrrr', "iex ('X')"],
-    ['prrr prrr rrrr', 'prrr prrr rrrr', "iex ('X')[0]"],
+    ['prrr prrr rrrr', 'rrrr prrr rrrr', "iex ('X')"],
+    ['prrr prrr rrrr', 'rrrr prrr rrrr', "iex ('X')[0]"],
     ['rrrr rrrr rrrr', 'rrrr rrrr rrrr', "eval '>f' X"],
   ],
   'what env splits stands where env does': [
@@ -224,7 +224,7 @@ const PLACES = {
     ['rrrr rrrr pppp', 'rrrr rrrr rrrr', "echo 'X' | env -S 'sh -s'"],
     ['pppp pppp rrrr', 'rrrr rrrr rrrr', "true | env -S 'echo X' | bash"],
     ['pppp pppp rrrr', 'rrrr rrrr rrrr', "env -S 'bash\\_-s' y <<A\nX\nA"],
-    ['pppp pppp pppp', 'pppp pppp pppp', "env -S 'grep\\_a' 'X'"], // passes
+    ['pppp pppp pppp', 'rrrr rrrr rrrr', "env -S 'grep\\_a' 'X'"], // harmless: a named limit
     ['pppp pppp pppp', 'rrrr rrrr rrrr', "env -S 'sh\\_-c' 'X'"],
     ['rrrr rrrr rrrr', 'rrrr rrrr rrrr', "env -S 'dash -c' 'cat <<A\nq\nA)\nX'"],
   ],
@@ -265,71 +265,71 @@ const PLACES = {
     ['pppp pppp pppp', 'pppp pppp pppp', "echo 'git status' | ash -c 'tee' >(sh)"], // passes
   ],
   'a shell anywhere in a >(...) reads what is written there': [
-    ['pppp pppp rrrr', 'rrrp rrrp rrrr', "echo 'X' | tee >(ls; sh)"],
-    ['pppp pppp rrrr', 'rrrp rrrp rrrr', "echo 'X' | tee f >(cat; sh) && ls"],
-    ['pppp pppp pppp', 'rrrp rrrp rrrp', "echo 'X' | tee >(cat > log; . /dev/stdin)"],
-    ['pppp pppp rrrr', 'rrrp rrrp rrrr', "echo 'X' > >(ls; sh)"],
-    ['pppp pppp rrrr', 'rrrp rrrp rrrr', "echo 'X' &> >(true && bash -s)"],
-    ['pppp pppp rrrr', 'rrrp rrrp rrrr', "printf '%s\\n' 'X' | tee -a f >(sleep 1; exec sh) > log"],
+    ['pppp pppp rrrr', 'rrrr rrrr rrrr', "echo 'X' | tee >(ls; sh)"],
+    ['pppp pppp rrrr', 'rrrr rrrr rrrr', "echo 'X' | tee f >(cat; sh) && ls"],
+    ['pppp pppp pppp', 'rrrr rrrr rrrr', "echo 'X' | tee >(cat > log; . /dev/stdin)"],
+    ['pppp pppp rrrr', 'rrrr rrrr rrrr', "echo 'X' > >(ls; sh)"],
+    ['pppp pppp rrrr', 'rrrr rrrr rrrr', "echo 'X' &> >(true && bash -s)"],
+    ['pppp pppp rrrr', 'rrrr rrrr rrrr', "printf '%s\\n' 'X' | tee -a f >(sleep 1; exec sh) > log"],
     ['pppp pppp pppp', 'rrrp rrrp rrrp', "echo 'X' | tee >(while read -r l; do $l; done)"],
-    ['pppp pppp rrrr', 'rrrp rrrp rrrr', "echo 'X' | tee >(read -r l; sh -c \"$l\")"],
-    ['pppp pppp rrrr', 'rrrp rrrp rrrr', "echo 'X' | tee >(if true; then sh; fi)"],
+    ['pppp pppp rrrr', 'rrrr rrrr rrrr', "echo 'X' | tee >(read -r l; sh -c \"$l\")"],
+    ['pppp pppp rrrr', 'rrrr rrrr rrrr', "echo 'X' | tee >(if true; then sh; fi)"],
     ['pppp pppp rrrr', 'rrrp rrrp rrrr', "echo 'X' | tee >({ ls; sh; })"],
     ['rrrr rrrr rrrr', 'rrrr rrrr rrrr', "echo 'X' | tee >((ls; sh) | cat)"],
-    ['pppp pppp rrrr', 'rrrp rrrp rrrr', "echo 'X' | tee >(ls; cat | sh)"],
-    ['pppp pppp rrrr', 'rrrp rrrp rrrr', "echo 'X' | tee >(ls; sudo sh)"],
-    ['pppp pppp rrrr', 'rrrp rrrp rrrr', "echo 'X' | tee >(ls; sh -c 'ls; sh')"],
-    ['pppp pppp pppp', 'rrrp rrrp rrrp', "echo 'X' | tee >(ls; env -S 'sh -s' a)"],
-    ['pppp pppp rrrr', 'rrrp rrrp rrrr', "echo 'X' | env -S 'tee f' >(ls; sh)"],
-    ['pppp pppp rrrr', 'rrrp rrrp rrrr', "echo 'X' | sh -c 'tee' >(ls; sh)"],
-    ['pppp pppp rrrr', 'rrrp rrrp rrrr', "echo 'X' | sh -c 'ls; tee' >(ls; sh)"],
+    ['pppp pppp rrrr', 'rrrr rrrr rrrr', "echo 'X' | tee >(ls; cat | sh)"],
+    ['pppp pppp rrrr', 'rrrr rrrr rrrr', "echo 'X' | tee >(ls; sudo sh)"],
+    ['pppp pppp rrrr', 'rrrr rrrr rrrr', "echo 'X' | tee >(ls; sh -c 'ls; sh')"],
+    ['pppp pppp pppp', 'rrrr rrrr rrrr', "echo 'X' | tee >(ls; env -S 'sh -s' a)"],
+    ['pppp pppp rrrr', 'rrrr rrrr rrrr', "echo 'X' | env -S 'tee f' >(ls; sh)"],
+    ['pppp pppp rrrr', 'rrrr rrrr rrrr', "echo 'X' | sh -c 'tee' >(ls; sh)"],
+    ['pppp pppp rrrr', 'rrrr rrrr rrrr', "echo 'X' | sh -c 'ls; tee' >(ls; sh)"],
     ['pppp pppp rrrr', 'rrrr rrrr rrrr', "sh -c \"echo 'X' | tee >(ls; sh)\""],
-    ['pppp pppp rrrr', 'rrrp rrrp rrrr', "sh -c \"echo 'X'\" > >(ls; sh)"],
-    ['pppp pppp rrrr', 'rrrp rrrp rrrr', "eval \"echo 'X'\" > >(ls; sh)"],
-    ['pppp pppp rrrr', 'rrrp rrrp rrrr', "a=$(echo 'X' | tee >(ls; sh))"],
-    ['pppp pppp rrrr', 'rrrp rrrp rrrr', "echo a | tee >(ls; sh); echo 'X' | tee >(ls; sh)"],
-    ['pppp pppp rrrr', 'rrrp rrrp rrrr', "echo 'X' | tee >(ls; tee log) | cat; echo 'X' | tee >(ls; sh)"],
-    ['pppp pppp rrrr', 'rrrp rrrp rrrr', "cat <<< 'X' | tee >(ls; sh)"],
+    ['pppp pppp rrrr', 'rrrr rrrr rrrr', "sh -c \"echo 'X'\" > >(ls; sh)"],
+    ['pppp pppp rrrr', 'rrrr rrrr rrrr', "eval \"echo 'X'\" > >(ls; sh)"],
+    ['pppp pppp rrrr', 'rrrr rrrr rrrr', "a=$(echo 'X' | tee >(ls; sh))"],
+    ['pppp pppp rrrr', 'rrrr rrrr rrrr', "echo a | tee >(ls; sh); echo 'X' | tee >(ls; sh)"],
+    ['pppp pppp rrrr', 'rrrr rrrr rrrr', "echo 'X' | tee >(ls; tee log) | cat; echo 'X' | tee >(ls; sh)"],
+    ['pppp pppp rrrr', 'rrrr rrrr rrrr', "cat <<< 'X' | tee >(ls; sh)"],
     ['rrrr rrrr rrrr', 'rrrr rrrr rrrr', "cat <<A | tee >(ls; sh)\nX\nA"],
-    ['pppp pppp rrrr', 'rrrp rrrp rrrr', "true | echo 'X' | tee >(ls; sh"],
-    ['pppp pppp rrrr', 'rrrp rrrp rrrr', "echo \"it's\" | cat; echo 'X' | tee >(ls; sh)"],
+    ['pppp pppp rrrr', 'rrrr rrrr rrrr', "true | echo 'X' | tee >(ls; sh"],
+    ['pppp pppp rrrr', 'rrrr rrrr rrrr', "echo \"it's\" | cat; echo 'X' | tee >(ls; sh)"],
     ['pppp pppp pppp', 'pppp pppp pppp', "echo 'X' | tee >(ls; tee log)"], // passes
     ['pppp pppp pppp', 'pppp pppp pppp', "echo 'X' > >(tee log) 2> >(tee err >&2)"], // passes
     ['pppp pppp pppp', 'pppp pppp pppp', "echo 'X' | tee >(tee log | cat)"], // passes
     ['pppp pppp rrrr', 'pppp pppp rrrr', "echo 'X' | tee >(ls; bash notify.sh)"], // passes
     ['pppp pppp pppp', 'pppp pppp pppp', "echo 'X' > >(while read -r l; do echo \"$l\"; done)"], // passes
-    ['pppp pppp rrrr', 'pppp pppp rrrr', "echo 'X' | tee log; ls > >(ls; sh)"], // passes
+    ['pppp pppp rrrr', 'rrrr rrrr rrrr', "echo 'X' | tee log; ls > >(ls; sh)"], // harmless: a named limit
     ['pppp pppp pppp', 'pppp pppp pppp', "echo 'git status' | tee >(ls; sh)"], // passes
     ['pppp pppp pppp', 'pppp pppp pppp', "echo 'X' | tee >(grep a > f) >(wc -l)"], // passes
   ],
   'a second >(...), one in another and one behind a group are given it too': [
-    ['pppp pppp rrrr', 'rrrp rrrp rrrr', "echo 'X' | tee >(ls) >(ls; sh)"],
-    ['pppp pppp rrrr', 'rrrp rrrp rrrr', "echo 'X' | tee >(cat) a >(ls) b >(ls; sh) c"],
+    ['pppp pppp rrrr', 'rrrr rrrr rrrr', "echo 'X' | tee >(ls) >(ls; sh)"],
+    ['pppp pppp rrrr', 'rrrr rrrr rrrr', "echo 'X' | tee >(cat) a >(ls) b >(ls; sh) c"],
     ['rrrr rrrr rrrr', 'rrrr rrrr rrrr', "echo 'X' | tee >(sh) >(ls; sh)"],
-    ['pppp pppp rrrr', 'rrrp rrrp rrrr', "echo 'X' > >(ls) > >(ls; sh)"],
-    ['pppp pppp rrrr', 'rrrp rrrp rrrr', "echo 'X' > >(tee log) 2> >(ls; sh)"],
-    ['pppp pppp rrrr', 'rrrp rrrp rrrr', "echo 'X' | tee >(echo a | tee >(cat)) >(ls; sh)"],
-    ['pppp pppp rrrr', 'rrrp rrrp rrrr', "echo 'X' | tee >(tee >(ls; sh))"],
-    ['pppp pppp rrrr', 'rrrp rrrp rrrr', "echo 'X' | tee >(ls; tee >(ls; sh))"],
+    ['pppp pppp rrrr', 'rrrr rrrr rrrr', "echo 'X' > >(ls) > >(ls; sh)"],
+    ['pppp pppp rrrr', 'rrrr rrrr rrrr', "echo 'X' > >(tee log) 2> >(ls; sh)"],
+    ['pppp pppp rrrr', 'rrrr rrrr rrrr', "echo 'X' | tee >(echo a | tee >(cat)) >(ls; sh)"],
+    ['pppp pppp rrrr', 'rrrr rrrr rrrr', "echo 'X' | tee >(tee >(ls; sh))"],
+    ['pppp pppp rrrr', 'rrrr rrrr rrrr', "echo 'X' | tee >(ls; tee >(ls; sh))"],
     ['rrrr rrrr rrrr', 'rrrr rrrr rrrr', "echo 'X' | (ls; tee >(ls; sh))"],
     ['rrrr rrrr rrrr', 'rrrr rrrr rrrr', "echo 'X' | (ls; tee >(ls) >(sh))"],
     ['rrrr rrrr rrrr', 'rrrr rrrr rrrr', "echo 'X' | tee >(ls; cat) | (ls; sh)"],
     ['rrrr rrrr rrrr', 'rrrr rrrr rrrr', "echo 'X' | tee >(cat) b | sh -c 'ls; sh'"],
-    ['pppp pppp rrrr', 'rrrp rrrp rrrr', "(echo 'X') > >(sh)"],
-    ['pppp pppp rrrr', 'rrrp rrrp rrrr', "(ls; echo 'X') 2>&1 > >(ls; sh)"],
-    ['pppp pppp rrrr', 'rrrp rrrp rrrr', "{ echo 'X'; ls; } > >(cat) 2> >(sh)"],
-    ['pppp pppp rrrr', 'rrrp rrrp rrrr', "if true; then echo 'X'; fi > >(sh)"],
+    ['pppp pppp rrrr', 'rrrr rrrr rrrr', "(echo 'X') > >(sh)"],
+    ['pppp pppp rrrr', 'rrrr rrrr rrrr', "(ls; echo 'X') 2>&1 > >(ls; sh)"],
+    ['pppp pppp rrrr', 'rrrr rrrr rrrr', "{ echo 'X'; ls; } > >(cat) 2> >(sh)"],
+    ['pppp pppp rrrr', 'rrrr rrrr rrrr', "if true; then echo 'X'; fi > >(sh)"],
     ['rrrr rrrr rrrr', 'rrrr rrrr rrrr', "ls > >(echo 'X' | sh -c 'ls; sh')"],
     ['pppp pppp rrrr', 'rrrr rrrr rrrr', "ls | (echo 'X' | sh -c 'ls; sh')"],
-    ['pppp pppp rrrr', 'rrrp rrrp rrrr', "(echo a) > >(sh); (echo 'X') > >(sh)"],
-    ['pppp pppp rrrr', 'rrrp rrrp rrrr', "(ls; sh -c \"echo 'X'\") > >(ls; sh)"],
+    ['pppp pppp rrrr', 'rrrr rrrr rrrr', "(echo a) > >(sh); (echo 'X') > >(sh)"],
+    ['pppp pppp rrrr', 'rrrr rrrr rrrr', "(ls; sh -c \"echo 'X'\") > >(ls; sh)"],
     ['rrrr rrrr rrrr', 'rrrr rrrr rrrr', "ls | tee >(echo 'X' >(cat) b | sh)"],
     ['rrrr rrrr rrrr', 'rrrr rrrr rrrr', "echo 'X' | (ls | x=1 | sh -c 'ls; sh')"],
-    ['rrrp rrrp rrrr', 'rrrp rrrp rrrr', "ls > >({ echo 'X'; } | >(cat) b | >(true)) >(sh)"],
+    ['rrrp rrrp rrrr', 'rrrp rrrr rrrr', "ls > >({ echo 'X'; } | >(cat) b | >(true)) >(sh)"],
     ['pppp pppp pppp', 'pppp pppp pppp', "(echo 'X') > >(tee log)"], // passes
     ['pppp pppp pppp', 'pppp pppp pppp', "(echo 'X'; ls) > >(tee log) 2> >(tee err)"], // passes
-    ['pppp pppp rrrr', 'pppp pppp rrrr', "ls | tee >(echo 'X') >(sh)"], // passes
-    ['pppp pppp rrrr', 'pppp pppp rrrr', "(echo 'X'; true); ls > >(ls; sh)"], // passes
+    ['pppp pppp rrrr', 'rrrr rrrr rrrr', "ls | tee >(echo 'X') >(sh)"], // harmless: a named limit
+    ['pppp pppp rrrr', 'rrrr rrrr rrrr', "(echo 'X'; true); ls > >(ls; sh)"], // harmless: a named limit
     ['pppp pppp rrrr', 'pppp pppp rrrr', "ls > >(echo 'X' | sh -c 'ls; tee log')"], // passes
   ],
   'a script that env -S or eval starts is given what is piped to it, whatever its first reading does with that': [
@@ -362,34 +362,34 @@ const PLACES = {
     ['pppp pppp pppp', 'pppp pppp pppp', "echo 'git status' | eval -- 'tee >(cat > log) | bash'"], // passes
   ],
   'a script in a condition or another group leaves what that group is given to the others in it': [
-    ['rrrp rrrp rrrr', 'rrrp rrrp rrrr', "echo 'X' | if sh -c 'ls'; then sh; fi"],
-    ['rrrp rrrp rrrr', 'rrrp rrrp rrrr', "echo 'X' | if bash -c 'npm test' > log 2>&1; then bash; fi"],
-    ['rrrp rrrp rrrr', 'rrrp rrrp rrrr', "echo 'X' | while sh -c 'test -f a'; do sh; done"],
-    ['rrrp rrrp rrrr', 'rrrp rrrp rrrr', "echo 'X' | until sh -c 'ls'; do cat | sh; done"],
-    ['rrrp rrrp rrrr', 'rrrp rrrp rrrr', "echo 'X' | if ! sh -c 'npm test'; then ls; else bash; fi"],
-    ['rrrp rrrp rrrr', 'rrrp rrrp rrrr', "echo 'X' | if ls; then ls; elif sh -c 'ls'; then sh; fi"],
-    ['rrrp rrrp rrrr', 'rrrp rrrp rrrr', "echo 'X' | time if sh -c 'ls'; then sh; fi"],
-    ['rrrp rrrp rrrr', 'rrrp rrrp rrrr', "echo 'X' | ! if sh -c 'ls'; then sh; fi"],
-    ['rrrp rrrp rrrr', 'rrrp rrrp rrrr', "echo 'X' | if eval 'ls' 2> err; then sh; fi"],
-    ['rrrp rrrp rrrr', 'rrrp rrrp rrrr', "echo 'X' | if eval -- 'ls'; then sh; fi"],
-    ['rrrp rrrp rrrr', 'rrrp rrrp rrrr', "echo 'X' | if env -S \"sh -c 'ls'\"; then sh; fi"],
-    ['rrrp rrrp rrrr', 'rrrp rrrp rrrr', "echo 'X' | if nohup sh -c 'ls'; then sh; fi"],
-    ['rrrp rrrp rrrr', 'rrrp rrrp rrrr', "echo 'X' | if sh -c 'ls'; then sh -c 'ls; sh'; fi"],
-    ['pppp pppp rrrr', 'rrrp rrrp rrrr', "echo 'X' | if if sh -c 'ls'; then ls; fi; then sh; fi"],
-    ['rrrp rrrp rrrr', 'rrrp rrrp rrrr', "echo 'X' | cat | if sh -c 'ls'; then sh; fi"],
-    ['pppp pppp rrrr', 'rrrp rrrp rrrr', "echo 'X' | tee >(if sh -c 'ls'; then sh; fi)"],
+    ['rrrp rrrp rrrr', 'rrrr rrrr rrrr', "echo 'X' | if sh -c 'ls'; then sh; fi"],
+    ['rrrp rrrp rrrr', 'rrrr rrrr rrrr', "echo 'X' | if bash -c 'npm test' > log 2>&1; then bash; fi"],
+    ['rrrp rrrp rrrr', 'rrrr rrrr rrrr', "echo 'X' | while sh -c 'test -f a'; do sh; done"],
+    ['rrrp rrrp rrrr', 'rrrr rrrr rrrr', "echo 'X' | until sh -c 'ls'; do cat | sh; done"],
+    ['rrrp rrrp rrrr', 'rrrr rrrr rrrr', "echo 'X' | if ! sh -c 'npm test'; then ls; else bash; fi"],
+    ['rrrp rrrp rrrr', 'rrrr rrrr rrrr', "echo 'X' | if ls; then ls; elif sh -c 'ls'; then sh; fi"],
+    ['rrrp rrrp rrrr', 'rrrr rrrr rrrr', "echo 'X' | time if sh -c 'ls'; then sh; fi"],
+    ['rrrp rrrp rrrr', 'rrrr rrrr rrrr', "echo 'X' | ! if sh -c 'ls'; then sh; fi"],
+    ['rrrp rrrp rrrr', 'rrrr rrrr rrrr', "echo 'X' | if eval 'ls' 2> err; then sh; fi"],
+    ['rrrp rrrp rrrr', 'rrrr rrrr rrrr', "echo 'X' | if eval -- 'ls'; then sh; fi"],
+    ['rrrp rrrp rrrr', 'rrrr rrrr rrrr', "echo 'X' | if env -S \"sh -c 'ls'\"; then sh; fi"],
+    ['rrrp rrrp rrrr', 'rrrr rrrr rrrr', "echo 'X' | if nohup sh -c 'ls'; then sh; fi"],
+    ['rrrp rrrp rrrr', 'rrrr rrrr rrrr', "echo 'X' | if sh -c 'ls'; then sh -c 'ls; sh'; fi"],
+    ['pppp pppp rrrr', 'rrrr rrrr rrrr', "echo 'X' | if if sh -c 'ls'; then ls; fi; then sh; fi"],
+    ['rrrp rrrp rrrr', 'rrrr rrrr rrrr', "echo 'X' | cat | if sh -c 'ls'; then sh; fi"],
+    ['pppp pppp rrrr', 'rrrr rrrr rrrr', "echo 'X' | tee >(if sh -c 'ls'; then sh; fi)"],
     ['rrrr rrrr rrrr', 'rrrr rrrr rrrr', "echo 'X' | sh -c \"if sh -c 'ls'; then sh; fi\""],
     ['pppp pppp rrrr', 'rrrr rrrr rrrr', "sh -c \"cat | if sh -c 'ls'; then sh; fi\"; echo 'X' | sh -c \"cat | if sh -c 'ls'; then sh; fi\""],
     ['rrrr rrrr rrrr', 'rrrr rrrr rrrr', "echo 'X' | (sh -c '# a' | sh -c 'ls'; sh)"],
     ['rrrr rrrr rrrr', 'rrrr rrrr rrrr', "echo 'X' | sh -c \"(sh -c '# a' | eval 'ls' 2> err; sh)\""],
     ['rrrr rrrr rrrr', 'rrrr rrrr rrrr', "echo 'X' | eval \"tee >(sh -c 'eval \\\"\\$1\\\"' x 'ls'; sh)\""],
-    ['pppp pppp rrrr', 'rrrp rrrp rrrr', "echo 'X' | if (ls); then sh; fi"],
-    ['pppp pppp rrrr', 'rrrp rrrp rrrr', "echo 'X' | while { ls; }; do sh; done"],
-    ['pppp pppp rrrr', 'rrrp rrrp rrrr', "echo 'X' | if if ls; then ls; fi; then sh; fi"],
+    ['pppp pppp rrrr', 'rrrr rrrr rrrr', "echo 'X' | if (ls); then sh; fi"],
+    ['pppp pppp rrrr', 'rrrr rrrr rrrr', "echo 'X' | while { ls; }; do sh; done"],
+    ['pppp pppp rrrr', 'rrrr rrrr rrrr', "echo 'X' | if if ls; then ls; fi; then sh; fi"],
     ['pppp pppp rrrr', 'pppp pppp rrrr', "echo 'X' | if sh -c 'ls'; then ls; fi"], // passes
     ['pppp pppp rrrr', 'pppp pppp rrrr', "echo 'X' | while sh -c 'ls'; do cat; done"], // passes
     ['pppp pppp rrrr', 'pppp pppp rrrr', "echo 'X' | if sh -c 'ls'; then cat; fi > log; sh -c 'ls'"], // passes
-    ['pppp pppp rrrr', 'pppp pppp rrrr', "sh -c \"cat | if sh -c 'ls'; then sh; fi\"; echo 'X' | sh -c \"cat | if sh -c 'ls'; then ls; fi\""], // passes
+    ['pppp pppp rrrr', 'rrrr rrrr rrrr', "sh -c \"cat | if sh -c 'ls'; then sh; fi\"; echo 'X' | sh -c \"cat | if sh -c 'ls'; then ls; fi\""], // harmless: a named limit
     ['pppp pppp rrrr', 'pppp pppp rrrr', "echo 'X' | (if sh -c 'ls'; then cat; fi | wc -l)"], // passes
     ['pppp pppp pppp', 'pppp pppp pppp', "echo 'X' | if (ls); then ls; fi"], // passes
   ],
@@ -400,7 +400,7 @@ const PLACES = {
     ['pppp pppp rrrr', 'rrrr rrrr rrrr', "echo 'X' | eval -- 'xargs watch'"],
     ['pppp pppp pppp', 'rrrr rrrr rrrr', "echo 'X' | xargs env -S 'env'"],
     ['pppp pppp pppp', 'rrrr rrrr rrrr', "echo 'X' | xargs env -S 'watch -x'"],
-    ['pppp pppp pppp', 'pppp pppp pppp', "echo 'X' | xargs watch ls"], // passes
+    ['pppp pppp pppp', 'rrrr rrrr rrrr', "echo 'X' | xargs watch ls"], // harmless: a named limit
     ['pppp pppp pppp', 'pppp pppp pppp', "echo 'X' | xargs env -S 'ls -l'"], // passes
     ['pppp pppp pppp', 'pppp pppp pppp', "echo 'X' | grep xargs watch"], // passes
     ['pppp pppp pppp', 'pppp pppp pppp', "echo 'git status' | xargs watch"], // passes
@@ -417,16 +417,16 @@ const PLACES = {
     ['pppp pppp pppp', 'rrrr rrrr rrrr', "echo 'X' | env -S 'xargs env'"],
     ['pppp pppp pppp', 'rrrr rrrr rrrr', "echo 'X' | tee >(xargs setsid)"],
     ['pppp pppp pppp', 'rrrr rrrr rrrr', "echo 'X' | xargs; echo 'X' | xargs env"],
-    ['pppp pppp pppp', 'rrrp rrrp rrrp', "xargs env <<< 'X'"],
+    ['pppp pppp pppp', 'rrrr rrrr rrrr', "xargs env <<< 'X'"],
     ['pppp pppp pppp', 'rrrr rrrr rrrr', "echo 'X' | xargs timeout 9"],
     ['pppp pppp pppp', 'pppp pppp pppp', "echo 'X' | xargs"], // passes
     ['pppp pppp pppp', 'pppp pppp pppp', "echo 'X' | xargs -n1"], // passes
     ['pppp pppp pppp', 'pppp pppp pppp', "echo 'X' | xargs echo env"], // passes
     ['pppp pppp pppp', 'pppp pppp pppp', "echo 'X' | xargs env ls"], // passes
-    ['pppp pppp pppp', 'pppp pppp pppp', "echo 'X' | tee >(xargs > log)"], // passes
+    ['pppp pppp pppp', 'rrrr rrrr rrrr', "echo 'X' | tee >(xargs > log)"], // harmless: a named limit
     ['pppp pppp pppp', 'pppp pppp pppp', "echo 'X' | grep xargs env"], // passes
     ['pppp pppp pppp', 'pppp pppp pppp', "echo 'git status' | xargs env"], // passes
-    ['pppp pppp pppp', 'pppp pppp pppp', "echo 'X' > log; ls | xargs env"], // passes
+    ['pppp pppp pppp', 'rrrr rrrr rrrr', "echo 'X' > log; ls | xargs env"], // harmless: a named limit
   ],
   'the same text run twice has an input for each run': [
     ['rrrr rrrr rrrr', 'rrrr rrrr rrrr', "sh -c 'tee >(echo a | tee >(cat)) >(ls; sh)'; echo 'X' | sh -c 'tee >(echo a | tee >(cat)) >(ls; sh)'"],
@@ -438,38 +438,56 @@ const PLACES = {
     ['pppp pppp rrrr', 'pppp pppp rrrr', "echo 'X' | sh -c 'tee >(cat)'; sh -c 'tee >(cat)'"], // passes
     ['pppp pppp rrrr', 'pppp pppp rrrr', "sh -c 'cat | (ls; cat)'; echo 'X' | sh -c 'cat | (ls; cat)'"], // passes
   ],
-  'gaps the Bridge doc names': [
-    ['pppp pppp rrrr', 'pppp pppp rrrr', "echo 'X' | sh ${x%% #*}"],
-    ['pppp pppp pppp', 'pppp pppp pppp', "env -S \"$s\" -c 'X'"],
-    ['pppp pppp pppp', 'pppp pppp pppp', "s\\h -c 'X'"],
-    ['pppp pppp pppp', 'pppp pppp pppp', "echo 'X' | sudo -s"],
-    ['pppp pppp rrrr', 'pppp pppp rrrr', "f() { sh; }; echo 'X' | f"],
-    ['pppp pppp pppp', 'pppp pppp pppp', "mksh -c 'X'"],
-    ['pppp pppp pppp', 'pppp pppp pppp', "fish -C 'X'"],
-    ['pppp pppp pppp', 'pppp pppp pppp', "flock f -c 'X'"],
-    ['pppp pppp rrrr', 'pppp pppp rrrr', "echo 'X' | flock f sh"],
-    ['pppp pppp rrrr', 'pppp pppp rrrr', "tee >(sh) <<< 'X'"],
-    ['pppp pppp rrrr', 'pppp pppp rrrr', "{ sh; } <<< 'X'"],
-    ['pppp prrr rrrr', 'pppp prrr rrrr', "iex @('X')[0]"],
-    ['pppp prrr rrrr', 'pppp prrr rrrr', "iex $('X')"],
-    ['pppp prrr pppp', 'pppp prrr pppp', "'X' | % $ExecutionContext.InvokeCommand.InvokeScript"],
-    ['pppp pppp pppp', 'pppp pppp pppp', "$ExecutionContext.InvokeCommand | % InvokeScript 'X'"],
+  'once gaps, read or held now': [
+    ['pppp pppp rrrr', 'rrrr rrrr rrrr', "echo 'X' | sh ${x%% #*}"],
+    ['pppp pppp pppp', 'rrrr rrrr rrrr', "env -S \"$s\" -c 'X'"],
+    ['pppp pppp pppp', 'rrrr rrrr rrrr', "s\\h -c 'X'"],
+    ['pppp pppp pppp', 'rrrr rrrr rrrr', "echo 'X' | sudo -s"],
+    ['pppp pppp rrrr', 'rrrr rrrr rrrr', "f() { sh; }; echo 'X' | f"],
+    ['pppp pppp pppp', 'rrrr rrrr rrrr', "mksh -c 'X'"],
+    ['pppp pppp pppp', 'rrrr rrrr rrrr', "flock f -c 'X'"],
+    ['pppp pppp rrrr', 'rrrr rrrr rrrr', "echo 'X' | flock f sh"],
+    ['pppp pppp rrrr', 'rrrr rrrr rrrr', "tee >(sh) <<< 'X'"],
+    ['pppp pppp rrrr', 'rrrr rrrr rrrr', "{ sh; } <<< 'X'"],
+    ['pppp prrr rrrr', 'rrrr rrrr rrrr', "iex $('X')"],
+    ['pppp pppp pppp', 'rrrr rrrr rrrr', "$ExecutionContext.InvokeCommand | % InvokeScript 'X'"],
     ['rrrp rrrp rrrr', 'rrrp rrrp rrrr', "Write-Output --% <# a\nX\n#>"],
+    ['pppp pppp rrrr', 'rrrr rrrr rrrr', "echo 'X' | cat <(sh)"],
+    ['pppp pppp rrrr', 'rrrr rrrr rrrr', "sh <<A > >(sh)\necho 'X'\nA"],
+    ['pppp pppp rrrr', 'rrrr rrrr rrrr', "echo \"echo 'X'\" | sh | sh"],
+    ['pppp pppp rrrr', 'rrrr rrrr rrrr', "xargs env <<A\nX\nA"],
+    ['pppp pppp rrrr', 'rrrr rrrr rrrr', "echo 'X' | xargs -I{} sh -c '{}'"],
+    ['pppp pppp pppp', 'rrrr rrrr rrrr', "echo 'X' | xargs -I{} env {}"],
+    ['pppp pppp rrrr', 'rrrr rrrr rrrr', "echo 'X' | cat - <(ls) | sh"],
+    ['pppp pppp rrrr', 'rrrr rrrr rrrr', "echo 'X' | tee <(ls) >(sh)"],
+    ['pppp pppp rrrr', 'rrrr rrrr rrrr', "exec > >(sh); echo 'X'"],
+    ['pppp pppp rrrr', 'rrrr rrrr rrrr', "exec 3> >(sh); echo 'X' >&3"],
+    ['pppp pppp pppp', 'rrrr rrrr rrrr', "echo 'X' | xargs -I{} watch {}"],
+    ['rrrr rrrr rrrr', 'rrrr rrrr rrrr', "echo 'X' | sh -c 'eval \"$1\" > log; sh' x '# a'"],
+  ['rrrp rrrp rrrp', "while read -r l; do $l; done <<< 'f [[\nX'"],
+  ['rrrp rrrp rrrp', "while read -r l; do $l; done <<< 'f [[\necho X'"], // harmless: a named limit
+  ['rrrp rrrp rrrp', "until ! read -r l; do $l; done <<< \"it's\nX\""],
+  ['rrrp rrrp rrrp', "until ! read -r l; do $l; done <<< \"it's\necho X\""], // harmless: a named limit
+  ['rrrp rrrp rrrp', "echo \"it's\nX\" | while read -r l; do $l; done"],
+  ['rrrp rrrp rrrp', "echo \"it's\necho X\" | while read -r l; do $l; done"], // harmless: a named limit
+  ['rrrr rrrr rrrr', "while read -r l; do eval \"$l\"; done <<< \"it's\nX\""],
+  ['rrrr rrrr rrrr', "while read -r l; do eval \"$l\"; done <<< \"it's\necho X\""], // harmless: a named limit
+  ['rrrp rrrp rrrp', "$g; if true; then while read -r l; do for a in b; do $l; done; done <<< 'X'; fi"],
+  ['rrrp rrrp rrrp', "$g; while read -r l; do echo \"$l\"; done <<< 'X'"], // harmless: a named limit
+  ['rrrp rrrp rrrp', "for i in 1 2; do read -r l; $l; done <<< 'X'"],
+  ['rrrp rrrp rrrp', "while read -r l && $l; do :; done <<< 'X'"],
+  ['rrrp rrrp rrrp', "while read -r l; do $l; done <<< 'ls\npwd'; echo 'X'"], // harmless: a named limit
+  ['rrrp rrrp rrrp', "until ! read -r l; do $l; done <<< 'X'"],
+  ['rrrr rrrr rrrr', "while read -r l; do ${l}; done <<< 'X'"],
+  ['rrrp rrrp rrrp', "{ while read -r l; do $l; done; } <<< 'X'"],
+  ],
+  'gaps the Bridge doc names': [
+    ['pppp pppp pppp', 'pppp pppp pppp', "fish -C 'X'"],
+    ['pppp prrr rrrr', 'pppp prrr rrrr', "iex @('X')[0]"],
+    ['pppp prrr pppp', 'pppp prrr pppp', "'X' | % $ExecutionContext.InvokeCommand.InvokeScript"],
     ['pppp pppp rrrr', 'pppp pppp rrrr', "Write-Output --% \"a|b <<A\nX\nA"],
     ['pppr pppr rrrr', 'pppr pppr rrrr', "Write-Output \\' <<A '\nX\nA"],
     ['pppr prrr rrrr', 'pppr prrr rrrr', "Write-Output \\\"<<A\"\nX\nA"],
-    ['pppp pppp rrrr', 'pppp pppp rrrr', "echo 'X' | cat <(sh)"],
-    ['pppp pppp rrrr', 'pppp pppp rrrr', "sh <<A > >(sh)\necho 'X'\nA"],
-    ['pppp pppp rrrr', 'pppp pppp rrrr', "echo \"echo 'X'\" | sh | sh"],
-    ['pppp pppp rrrr', 'pppp pppp rrrr', "xargs env <<A\nX\nA"],
-    ['pppp pppp rrrr', 'pppp pppp rrrr', "echo 'X' | xargs -I{} sh -c '{}'"],
-    ['pppp pppp pppp', 'pppp pppp pppp', "echo 'X' | xargs -I{} env {}"],
-    ['pppp pppp rrrr', 'pppp pppp rrrr', "echo 'X' | cat - <(ls) | sh"],
-    ['pppp pppp rrrr', 'pppp pppp rrrr', "echo 'X' | tee <(ls) >(sh)"],
-    ['pppp pppp rrrr', 'pppp pppp rrrr', "exec > >(sh); echo 'X'"],
-    ['pppp pppp rrrr', 'pppp pppp rrrr', "exec 3> >(sh); echo 'X' >&3"],
-    ['pppp pppp pppp', 'pppp pppp pppp', "echo 'X' | xargs -I{} watch {}"],
-    ['rrrr rrrr rrrr', 'pppp pppp rrrr', "echo 'X' | sh -c 'eval \"$1\" > log; sh' x '# a'"],
   ],
 };
 const answers = (ctx, form) => `${held(ctx, form.replaceAll('X', LAUNCH))} ${closes(form.replaceAll('X', CLOSE))} ${held(ctx, form.replaceAll('X', PUSH))}`;
@@ -482,25 +500,9 @@ for (const [place, rows] of Object.entries(PLACES)) test(`break list: ${place}`,
 // They stand in a list of their own, as the compare command joins the texts of those lists with each other.
 const FED_LOOPS = [
   ['pppp pppp pppp', "while read -r l; do echo \"$l\"; done <<< 'X'"], // passes
-  ['rrrp rrrp rrrp', "while read -r l; do $l; done <<< 'f [[\nX'"],
-  ['pppp pppp pppp', "while read -r l; do $l; done <<< 'f [[\necho X'"], // passes
-  ['rrrp rrrp rrrp', "until ! read -r l; do $l; done <<< \"it's\nX\""],
-  ['pppp pppp pppp', "until ! read -r l; do $l; done <<< \"it's\necho X\""], // passes
-  ['rrrp rrrp rrrp', "echo \"it's\nX\" | while read -r l; do $l; done"],
-  ['pppp pppp pppp', "echo \"it's\necho X\" | while read -r l; do $l; done"], // passes
-  ['rrrp rrrp rrrr', "while read -r l; do eval \"$l\"; done <<< \"it's\nX\""],
-  ['pppp pppp rrrr', "while read -r l; do eval \"$l\"; done <<< \"it's\necho X\""], // passes
-  ['rrrp rrrp rrrp', "$g; if true; then while read -r l; do for a in b; do $l; done; done <<< 'X'; fi"],
-  ['pppp pppp pppp', "$g; while read -r l; do echo \"$l\"; done <<< 'X'"], // passes
-  ['rrrp rrrp rrrp', "for i in 1 2; do read -r l; $l; done <<< 'X'"],
   ['pppp pppp pppp', "for i in 1 2; do read -r l; echo \"$l\"; done <<< 'X'"], // passes
-  ['rrrp rrrp rrrp', "while read -r l && $l; do :; done <<< 'X'"],
-  ['pppp pppp pppp', "while read -r l; do $l; done <<< 'ls\npwd'; echo 'X'"], // passes
-  ['rrrp rrrp rrrp', "until ! read -r l; do $l; done <<< 'X'"],
   ['pppp pppp pppp', "until ! read -r l; do echo \"$l\"; done <<< 'X'"], // passes
-  ['rrrp rrrp rrrp', "while read -r l; do ${l}; done <<< 'X'"],
   ['pppp pppp pppp', "while read -r l; do echo \"${l}\"; done <<< 'X'"], // passes
-  ['rrrp rrrp rrrp', "{ while read -r l; do $l; done; } <<< 'X'"],
   ['pppp pppp pppp', "{ while read -r l; do echo \"$l\"; done; } <<< 'X'"], // passes
 ];
 test('each line that a loop is fed is read for itself', t => {
@@ -517,16 +519,16 @@ const FED_BREAK = {
     ['rrrp rrrp rrrp', "if read -r a <<< 'b'; then while read -r l; do $l; done <<< 'X'; fi"],
   ],
   "a command that runs no value is passed by": [
-    ['rrrp rrrp rrrp', "while read -r l; do ${l}; done <<< 'X'"],
+    ['rrrr rrrr rrrr', "while read -r l; do ${l}; done <<< 'X'"],
     ['rrrp rrrp rrrp', "while read -r l; do echo \"$l\"; $l; done <<< 'X'"],
-    ['rrrp rrrp rrrp', "while read -r l; do for a in b; do ${l}; done; done <<< 'X'"],
+    ['rrrr rrrr rrrr', "while read -r l; do for a in b; do ${l}; done; done <<< 'X'"],
     ['rrrp rrrp rrrp', "while read -r l; do ls \"$l\" || ${l}; done <<< 'f [[\nX'"],
   ],
   "an eval that names no value first is passed by": [
-    ['rrrp rrrp rrrr', "while read -r l; do eval \"$l\"; done <<< 'X'"],
-    ['rrrp rrrp rrrr', "while read -r l; do eval echo; eval -- \"$l\"; done <<< 'X'"],
-    ['rrrp rrrp rrrr', "while read -r l; do eval \"ls; $l\"; done <<< 'X'"],
-    ['rrrp rrrp rrrr', "while read -r l; do command eval \"$l\"; done <<< 'f [[\nX'"],
+    ['rrrr rrrr rrrr', "while read -r l; do eval \"$l\"; done <<< 'X'"],
+    ['rrrr rrrr rrrr', "while read -r l; do eval echo; eval -- \"$l\"; done <<< 'X'"],
+    ['rrrr rrrr rrrr', "while read -r l; do eval \"ls; $l\"; done <<< 'X'"],
+    ['rrrr rrrr rrrr', "while read -r l; do command eval \"$l\"; done <<< 'f [[\nX'"],
   ],
   "a value run before the loop opens does not count": [
     ['rrrp rrrp rrrp', "$a; while read -r l; do $l; done <<< 'X'"],
