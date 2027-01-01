@@ -31,6 +31,7 @@ const { defineClaudeSetup, claudeSettingKey, CLAUDE_SETTING_KEYS } = require('./
 const { userStateDirectory } = require('./toolkit-user-state.cjs');
 const quotedPath = at => { try { return require('./toolkit-printed-path.cjs').quotedPath(at); } catch { return `"${at}"`; } };
 const quotedWord = at => { try { return require('./toolkit-printed-path.cjs').quotedWord(at); } catch { return `"${at}"`; } };
+const { managedCheckoutIn } = require('./toolkit-hub-folder.cjs');
 const updateMarker = require('./toolkit-update-marker.cjs');
 const { CREDENTIAL_HELPERS, plainGit, signInFailed } = require('./toolkit-git-words.cjs');
 const { WorkAfterQuestions, reportSetupError } = require('./setup-after-questions.cjs');
@@ -76,7 +77,7 @@ function repoRootFromScript() {
 }
 
 function defaultManagedSourcePath() {
-  return path.join(os.homedir(), '.ai-agent-toolkit', 'source', 'ai-agent-toolkit');
+  return managedCheckoutIn(path.join(os.homedir(), '.ai-agent-toolkit'));
 }
 
 function defaultManagedSetupScriptPath() {
