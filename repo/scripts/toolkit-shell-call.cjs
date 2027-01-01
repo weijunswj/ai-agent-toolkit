@@ -1180,9 +1180,9 @@ function readCommands(text, depth, context) {
   if (powershellLike(context) && SCRIPT_FROM_TEXT.test(text) && GH_PIECES.test(text)) {
     result.push({ words: ['gh'], expanding: [false], allWords: [], docs, movesTarget, unreadableGh: true, unreadableReason: 'This command makes a script block from text ([scriptblock]::Create or InvokeCommand), so Toolkit cannot tell what it runs and it was refused. Write the gh command out in full.', hidden: true });
   }
-  let before = null; for (const command of shellCommands(masked, context)) {
+  let before = null; let fed = depth > 0; for (const command of shellCommands(masked, context)) {
     // The one plain text that the echo in front gives this command (`echo 'git status' | bash`), where nothing else gives it any.
-    const plain = depth === 0 && before?.words.length === 2 && !feeds(masked.slice(0, before.offsets[0])) && before.words[0] === 'echo' && /^(['"])[^'"$`\\]*\1[ \t]*\|[ \t]*$/.test(masked.slice(before.offsets[1], command.offsets[0])) && !command.words.some(word => /[<>]/.test(word)) ? before.words[1] : undefined; before = command;
+    const plain = before?.words.length === 2 && before.words[0] === 'echo' && /^(['"])[^'"$`\\]*\1[ \t]*\|[ \t]*$/.test(masked.slice(before.offsets[1], command.offsets[0])) && !command.words.some(word => /[<>]/.test(word)) && !(fed ||= feeds(masked.slice(0, before.offsets[0]))) ? before.words[1] : undefined; before = command;
     dropStopParsing(command, masked); const { asStands } = context; const moved = redirectsLast(command, masked, context.powershell, asStands);
     if (substitutions.length) command.words = command.words.map((word, i) => word.replace(/__subword_(\d+)__/g, (_, n) => { command.expanding[i] = true; return substitutions[n]; }));
     if (context.outerExpansion) command.expanding = command.expanding.map((value,i) => value || /\$/.test(command.words[i]));

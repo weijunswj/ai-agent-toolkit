@@ -161,7 +161,7 @@ const WHOLE = /(?<=^|[;&|\n'])[ \t]*"\$@"(?=[ \t]*(?:$|[;&|\n']))|\bset --(?: "\
 const VALUE = /^["'`]?(?:\$[\w{("'@*#]|`)|__subst__/; const SCRIPT_OPTION = /^-[A-Za-z]*c[A-Za-z]*$|^--?c(?:ommand)?$|^\/{1,2}[ckr]/i; const SETTING = /^[A-Za-z_]\w*\+?=/;
 const SSH_VALUES = [...'BbcDEeFIiJLlmOopQRSWw'].map(letter => `-${letter}`); const RUNS_INPUT = /^(?:parallel|at|batch|crontab|script|chroot|unshare|nsenter|newgrp)$/; // ssh's options whose value is the next word; what runs its input or starts a shell
 const plainWords = words => words.filter((word, at) => (!REDIRECTION.test(word) || /\s/.test(word)) && !TAKES_FILE.test(words[at - 1] || '')); // a quoted text that starts with a sign stays; next, whether a pipe, a group or a loop gives input to what may run it (a pattern behind =~ holds none)
-const feeds = text => /[<>]\(|\bdone\s{0,9}\d*</.test(text) || [...text.replace(/=~\s*\S+/g, '').matchAll(/(?<!\|)\|(?!\|)&?\s*([^\s;|&]*)/g)].some(([, word]) => /^(?:for|select|case)$/.test(word) || !(word === 'tee' || onlyText(programOf(word))));
+const feeds = text => /[<>]\(|\bdone\s{0,9}\d*</.test(text) || [...text.replace(/=~\s*\S+/g, '').matchAll(/(?<!\|)\|(?!\|)&?\s*([^\s;|&]*)/g)].some(([, word]) => /^(?:for|select|case)$/.test(word) || !(word === 'tee' || onlyText(programOf(word)))) || text.replace(/=~\s*\S+|'[^']*'|"[^"]*"/g, '').split(/[;\n]/).some(part => /^[^|]*(?:\|\|[^|]*)*\|(?!\|)[^]*(?:\(|(?<!\$)\{)/.test(part));
 // Whether a program of a command that starts another one (env, nohup) stands before its own.
 const isWrapped = (said, words) => said.slice(0, said.length - words.length).some(word => Object.hasOwn(RUNNERS, programOf(word)));
 const RUNS_FIRST = /^[^]*?(?:[;&|({\n]|\b(?:do|then|else|if|while|until))\s{0,9}(?=\$)/; // what stands before a value that a script runs
@@ -178,7 +178,7 @@ class HandedTexts {
     this.#text = text; this.#inBash = inBash; this.#budget = budget; this.fed = fed;
     if (!isGuarded(text) && !text.includes('$') && !isGuarded(decoded(text))) return;
     this.writes = WRITES_A_FILE.test(text); this.splits = /\benv\b/.test(text) && /(?:^|\s)-(?:[A-Za-z]*S|-sp)/.test(text); // env splits a text into a command
-    this.fed ||= (/\d<<</.test(text) && /\/dev\/(?:fd\/|stdin)/.test(text)) || calls.some(call => this.#isFed(call));
+    this.fed ||= (/\d<<</.test(text) && /\bfd\/|stdin/.test(text)) || calls.some(call => this.#isFed(call));
     for (const call of calls) this.#keep(call);
     for (const call of calls) if (this.fed) this.#all(call); else this.#handed(call);
   }
@@ -220,7 +220,7 @@ class HandedTexts {
     if (ONLY_POWERSHELL.test(shell) && this.#inBash && psLike === false) return false;
     if (shell === 'eval' || ONLY_POWERSHELL.test(shell)) {
       const own = expressionWords(words); const lead = words.length - own.length;
-      return !own.length || own.some((word, i) => (live[lead + i] && !(/__subst__|\$\(/.test(word) && (this.outside ??= this.#outside()))) || this.#unseen(word.replace(RUNS_FIRST, '')) || /^-$|^[\s-]*\d*[<>][^]*\s/.test(word) || inputFile(word));
+      return !own.length || own.some((word, i) => (live[lead + i] && !(/__subst__|\$\(/.test(word) && (this.outside ??= this.#outside()))) || this.#unseen(word.replace(RUNS_FIRST, '')) || /^-$|^[\s-]*\d*[<>][^]*\s/.test(word) || inputFile(word.replace(/^[\s-]+|\s[^]*$/g, '')));
     }
     const option = words.findIndex((word, at) => at > 0 && SCRIPT_OPTION.test(word)); const script = option < 0 ? undefined : words[option + 1];
     if (script !== undefined) return Boolean(live[option + 1]) || /^\d*[<>]|^-$/.test(script);
@@ -258,7 +258,7 @@ class HandedTexts {
   #all({ said, program, docs }) {
     for (const word of said) this.#word(word);
     // Its words behind the program and its first options, as one line, and those from a here-string on.
-    if (said[0] !== 'set' || (this.joins ??= JOINED.test(this.#text.replace(WHOLE, '')))) this.#add(plainWords(said).slice(1).join(' ').replace(/^(?:-\S*\s+)+/, ''));
+    if (said[0] !== 'set' || (this.joins ??= JOINED.test(this.#text.replace(WHOLE, '')))) for (const words of said.length === program.length ? [said] : [said, program]) this.#add(plainWords(words).slice(1).join(' ').replace(/^(?:-\S*\s+)+/, ''));
     const here = said.findIndex(word => /^\d*<<</.test(word)); if (here >= 0) this.#add(said.slice(here).join(' ').replace(/^\d*<<<\s*/, ''));
     if (programOf(program[0]) === 'printf') { const fills = program.slice(2); this.#add((program[1] || '').replace(/%[sbq]/g, () => fills.shift() ?? '')); }
     if (VALUE.test(program[0] || '')) this.#add(this.#filled(program.join(' ')));
