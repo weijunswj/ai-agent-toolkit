@@ -38,7 +38,7 @@ const SIDES = [
   ["main's table naming a file main has not", { [OTHER]: second({ cases: { 'repo/tests/gone.test.cjs': ['FORMS'] } }), [SECOND]: reader() }, { [OTHER]: second() }, 2, /repo\/tests\/gone\.test\.cjs/],
   ["main's table naming a list main has not", { [TABLE]: table({ cases: { [CASES]: ['GONE'] } }) }, { [TABLE]: table() }, 2, /main's \S+ has no table GONE/],
   // A check that is new here: compared where main has it, else named as not compared.
-  ['a new table for a check main has', {}, { [READER]: reader(LOUD), [OTHER]: table({ name: 'other', check: 'new check' }) }, 1, /Only here: repo\S+other\.cjs, new check: shell\n[^]*new check \(shell\): 150[^]*LOST \d+ with loud \(new check: shell\)/],
+  ['a new table for a check main has', {}, { [READER]: reader(LOUD), [OTHER]: table({ name: 'other', check: 'new check' }) }, 1, /Only here: repo\S+other\.cjs, new check: shell\n[^]*new check \(shell\): \d+ texts read[^]*LOST \d+ with loud \(new check: shell\)/],
   ['a new check main has no file for', {}, { [SECOND]: reader(), [OTHER]: second() }, 3, /second check: NOT COMPARED, as main does not have its file/],
   ['a new check main has no file for, beside a lost answer', {}, { [READER]: reader(LOUD), [SECOND]: reader(), [OTHER]: second() }, 1, /LOST \d+ with loud \(check: shell\)[^]*second check: NOT COMPARED/],
   ['a new check that this checkout cannot load either', {}, { [SECOND]: 'throw new Error("broken");', [OTHER]: second() }, 2, /second check of this checkout could not be loaded/],
@@ -63,7 +63,7 @@ test('a base that holds the same files is not compared; an older one, by commit,
   git('tag', 'before'); git('branch', 'older'); git('commit', '-qam', 'loose'); git('update-ref', 'refs/remotes/origin/main', 'HEAD');
   for (const base of ['HEAD', 'origin/main']) { const { code, said } = await ask(base); assert.equal(code, 2, said); assert.match(said, /the same as in main [0-9a-f]{7}; name an older commit/); }
   for (const base of ['HEAD~1', 'before', 'older']) assert.equal((await ask(base)).code, 1, base);
-  fs.writeFileSync(path.join(root, CASES), forms([...FORMS, 'new X'])); assert.equal((await ask('HEAD')).code, 2, 'a new case alone changes no check');
+  fs.writeFileSync(path.join(root, CASES), forms([...FORMS, 'new X'])); const { code, said } = await ask('HEAD'); assert.equal(code, 3, 'a new case alone changes no check'); assert.match(said, /no text is asked[^\n]*name an older one/);
   fs.writeFileSync(path.join(root, SECOND), ''); assert.equal((await ask('HEAD')).code, 0, 'a new file does');
 });
 

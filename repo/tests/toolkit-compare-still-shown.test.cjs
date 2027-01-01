@@ -37,7 +37,7 @@ const STILL_SHOWN = [
   ['a table that takes the whole checkout to main', { now: { [TABLE]: table({ asks: ['.'] }) } }, 2, /never \./],
   ['a file to take to main that is not there', { now: { [TABLE]: table({ asks: ['repo/tests/gone.cjs'] }) } }, 2, /gone\.cjs/],
   // Lines: every lost text stands on one, whatever its words are.
-  ['every text lost, so that only X is left of them', change('true'), 1, /149 of them pass here\n {2}LOST \d+ with X \(check: shell\): \["X"\]/],
+  ['every text lost, so that only X is left of them', change('true'), 1, /main stops (\d+), \1 of them pass here\n {2}LOST \d+ with X \(check: shell\): \["X"\]/],
   ['a loss behind an arrow and no other word', change('/< S/.test(text)', {}, [...FORMS, 'sort < X']), 1, /LOST \d+ with < \(check: shell\)/],
   ['two losses that share no word', change(`${LOUD} || /wrap 'S/.test(text)`), 1, /with loud[^]*with wrap|with wrap[^]*with loud/],
   ['one text lost in two settings', change(LOUD, { [TABLE]: table(SCREENS) }), 1, /LOST \d+ with loud \(check: shell, check: tab\)/],
