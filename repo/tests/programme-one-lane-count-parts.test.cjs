@@ -1,6 +1,6 @@
 'use strict';
 
-// One test for each part of the one count of free lanes that no other test holds (#1808 rows 473, 478, 479 and 490): each turns red when
+// One test for each part of the one count of free lanes that no other test holds (#1808 rows 473, 478, 479, 490 and 493): each turns red when
 // its part is taken out. Beside them, whose a finished pull request stays in the queue, and that a waiting start counts once.
 
 const assert = require('node:assert/strict');
@@ -9,6 +9,7 @@ const path = require('node:path');
 const test = require('node:test');
 const { TASKS: [A, B, , D, E], MINUTE, head, world, finished, train, midPass, step, later } = require('./support/lane-steps.cjs');
 const { LaneChat } = require('./support/lane-turn-end.cjs');
+const state = require('../../skills/github-program-reconciler/scripts/programme-state.cjs');
 const { NOW } = require('./support/owed-check-fixture.cjs');
 const { MINUTE: ROW_MINUTE, TASK, load, row } = require('./support/row-checks-fixture.cjs');
 const { shared, shown } = require('./support/row-waits-fixture.cjs');
@@ -117,4 +118,36 @@ test('row 479: a wait on a pull request of its own is no prerequisite, whoever e
       w => w.change(D, doc => ({ ...doc, lifecycle: 'DONE' })), w => w.change(A, doc => ({ ...doc, blockers: [`task #${D}: its page`, 'pr #140: its review'] })));
     assert.match(w.row(A)[1], /Ready: task #280, pr #140 met$/);
   }
+});
+
+// Task A with a first gate left as `first`, its chat's entry kept or not (the page keeps the newest 20), a slice whose review sent its
+// build back and whose chat is closed or still at work, and an owner's test that waits for another task.
+function endedFirst({ first, kept = false, atWork = false }) {
+  const closes = id => w => w.ok(`gate-session --issue ${A} --assignment ${id} --closed`), page = { slice: 'page' }, w = world(9);
+  w.gate(A, 'G0', 'g0-a'); w.launched(A, 'g0-a');
+  if (first === 'RETIRED') { w.ok(`return --issue ${A} --consume ${w.back(A, 'g0-a', head(1))} --verdict ACCEPT`); closes('g0-a')(w); }
+  if (first === 'INTERRUPTED') w.ok(`interrupt --issue ${A} --reason ended`);
+  w.gate(A, 'G1', 'g1-140', page); w.pr(140, [A]); w.back(A, 'g1-140', head(140)); w.pass(A, 140);
+  w.gate(A, 'G2', 'g2-140', { ...page, over: true }); w.launched(A, 'g2-140');
+  if (!atWork) { w.verdict(140, 'FAIL'); w.ok(`return --issue ${A} --consume ${w.back(A, 'g2-140', head(140))} --verdict REOPEN`); closes('g2-140')(w); }
+  w.change(A, doc => ({ ...doc, blockers: [`task #${E} holds the owner test: its page is built there`], private: { ...doc.private, gate_sessions: doc.private.gate_sessions.filter(entry => kept || entry.assignment !== 'g0-a') } }));
+  assert.equal(w.child(A).gate.state, first);
+  return w;
+}
+const SLICE = `#${A} slice page PR #140`, PLAN = `#${A} slice main G0`;
+for (const [name, how, more, lanes] of [
+  ['its first gate was accepted and its chat is no longer listed', { first: 'RETIRED' }, false, [SLICE]],
+  ['its first gate was stopped and its chat is no longer listed', { first: 'INTERRUPTED' }, false, [SLICE]],
+  ['twin: that chat is still listed', { first: 'RETIRED', kept: true }, false, [SLICE]],
+  ['twin: the slice is at work', { first: 'RETIRED', atWork: true }, true, [SLICE]],
+  ['twin: its first gate is at work and quiet', { first: 'ASSIGNED', kept: true, quiet: true }, true, [PLAN]],
+  ['twin: its first gate is at work and its chat is no longer listed', { first: 'ASSIGNED', quiet: true }, true, [PLAN]],
+]) test(`row 493: a task whose owner's test waits is counted and starts go on: ${name}`, () => {
+  const w = endedFirst(how);
+  if (how.quiet) later(30 * 60 * MINUTE)(w);
+  const docs = w.docs();
+  assert.equal(state.laneClaims(w.parent(), docs, w.board(docs)).find(({ outcome }) => outcome.issue === A).more, more);
+  assert.deepEqual(w.cycles().map(text => text.replace(/ \(quiet for.*?\)/, '')), lanes);
+  assert.match(w.row(A)[1], /the owner test waits on task #290(; quiet since .*)?$/);
+  assert.equal(w.start(B, 'G0', 'g0-b').error, null);
 });

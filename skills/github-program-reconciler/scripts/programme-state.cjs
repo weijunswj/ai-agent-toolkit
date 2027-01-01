@@ -3537,8 +3537,8 @@ function heldByTask(outcome, child, facts) {
 function idleTestWaits(outcome, child, facts) {
   if (!child || isFinished(outcome, child) || facts.unblocked.has(outcome.issue)) return [];
   const waits = splitWaits(child, facts.parent).parts.filter(({ wait }) => wait.holds.owner_test && wait.kind === 'task' && !facts.finished.has(wait.target));
-  // A returned gate is the controller's step, an owed UAT the agent's, and a running one (jobWork) is work.
-  if (!waits.length || uatOwer(child) === 'agent' || workingRole(child) !== null || anyJob(child, doc => ['SUBMITTED', 'WAITING_OWNER'].includes(doc?.gate?.state)) || jobWork(outcome, child, facts)) return [];
+  // A returned gate is the controller's step, an owed UAT the agent's, and a running one (jobWork, which reads one job) is work.
+  if (!waits.length || uatOwer(child) === 'agent' || workingRole(child) !== null || anyJob(child, doc => ['SUBMITTED', 'WAITING_OWNER'].includes(doc?.gate?.state) || jobWork(outcome, doc, facts))) return [];
   return ownPrSteps().idlePrs(child, facts, jobsOf(child)) === null ? [] : waits;
 }
 
@@ -3607,13 +3607,14 @@ function currentGateSessions(child) {
   return id ? list.filter(entry => entry.assignment === id) : [];
 }
 
-// True while the current assignment has a session with no close recorded. Narrow fallback: an
+// True while the current assignment of a live gate has a session with no close recorded; an ended gate has none open, so nobody
+// asks for the journal time of one that no pass reads (#1808 row 493: every start was refused). Narrow fallback: an
 // assignment with no entry at all (issued before gate sessions were recorded, or dropped past
 // GATE_SESSIONS_LIMIT) counts as open, so only its journal decides; remove it once no stored task holds
 // a live gate without an entry.
 function gateSessionOpen(child) {
   const entries = currentGateSessions(child);
-  return !entries.length || entries.some(entry => !entry.closed_at);
+  return LIVE_GATE_STATES.includes(child?.gate?.state) && (!entries.length || entries.some(entry => !entry.closed_at));
 }
 
 // When the current assignment's newest open session was launched (its entry's `at`), in milliseconds,
