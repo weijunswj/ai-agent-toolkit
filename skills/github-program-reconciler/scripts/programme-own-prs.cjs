@@ -23,14 +23,19 @@ const withPr = (child, number) => ((child.prs || []).some(pr => sameNumber(pr, n
 // Whether another unfinished task tracks pull request `number` (`facts.tracked`, boardFacts), so it is that task's.
 const trackedElsewhere = (child, facts) => number => [...(facts?.tracked?.get?.(number) || [])].some(issue => issue !== child?.issue);
 
+// Whether another unfinished task's builders made pull request `number` and no gate of this task worked on it (`facts.madeElsewhere`, boardFacts),
+// so it is that task's work whichever of the two tracks it: a pass tracks the newest one that names the task. The failure it prevents: a
+// task that only tracked such a one read BLOCKED beside a wait of its owner's test, and dropped out of the picks (#1808 row 478).
+const madeElsewhere = (child, facts) => number => Boolean(facts?.madeElsewhere?.(child?.issue).has(number));
+
 // The task's own pull requests: the one it tracks, and each its page lists that no other unfinished task
-// tracks (trackedElsewhere). A page lists every PR that names the task, and a PR may name two or
-// more tasks, so a PR another task tracks is that task's, and a wait on it a prerequisite (PR 1823 G2 L4). One it
-// tracks itself is not its own while another task's gates made it (onOwnLane).
+// tracks (trackedElsewhere), but none another one made (madeElsewhere). A page lists every PR that names the task, and a PR may name two or
+// more tasks, so a PR another task tracks is that task's, and a wait on it a prerequisite (PR 1823 G2 L4). While its
+// own lane is on another than the one it tracks, that one stands for it (onOwnLane).
 function ownPrs(child, facts) {
-  const others = trackedElsewhere(child, facts);
+  const others = trackedElsewhere(child, facts), made = madeElsewhere(child, facts);
   const listed = (Array.isArray(child?.prs) ? child.prs.map(entry => entry?.number) : []).filter(number => !others(number));
-  return new Set([onOwnLane(child, facts)?.pr?.number, ...listed].filter(Number.isSafeInteger));
+  return new Set([onOwnLane(child, facts)?.pr?.number, ...listed].filter(number => Number.isSafeInteger(number) && !made(number)));
 }
 
 // Whether a blocker entry (blockerWaits) is a readable `pr #n` naming one of the task's own pull requests
@@ -189,9 +194,9 @@ function passedPrs(child, jobs) {
 // review was refused. `jobs` are the task's (programme-jobs.cjs), each pull request read by the job that holds it. It asks for no
 // lane (`facts.lanesOn`), as the lane count reads it.
 function idlePrs(child, facts, jobs) {
-  const others = trackedElsewhere(child, facts);
+  const others = trackedElsewhere(child, facts), made = madeElsewhere(child, facts);
   const passed = passedPrs(child, jobs);
-  const open = [...new Set([child.pr, ...(child.prs || [])].filter(pr => isOpen(pr) && (pr.number === child.pr?.number || !others(pr.number))).map(pr => pr.number))];
+  const open = [...new Set([child.pr, ...(child.prs || [])].filter(pr => isOpen(pr) && !made(pr.number) && (pr.number === child.pr?.number || !others(pr.number))).map(pr => pr.number))];
   const steps = open.map(number => openStep(jobs.forPr(number), facts, number));
   return open.length && !open.some(number => passed.includes(number) || facts?.passed?.(number)) && steps.every(step => step.none) ? steps.map(step => step.text).join('; ') : null;
 }

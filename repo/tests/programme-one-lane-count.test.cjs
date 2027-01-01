@@ -113,3 +113,20 @@ test('row 473 twin: lanes that could not be read are a note, never "none free"',
   chat.fx.deps.liveLanes = () => null;
   assert.match(JSON.stringify(chat.end().output), /free lanes were not checked/);
 });
+
+test('row 478: a pull request that another unfinished task made does not block the task that only tracks it', () => {
+  const w = world(9);
+  w.built(A, 140, { names: [A, B] });
+  w.pass(B, 140);
+  patch(w, B, { blockers: [`task #${D} holds the owner test: the owner's test needs its page`] });
+  assert.ok(!/BLOCKED/.test(w.cells(B).join('|')), w.cells(B).join('|'));
+  assert.ok(w.cached().picks.some(pick => pick.issue === B), 'it stays a pick');
+});
+
+test('row 478 twin: its own idle pull request still does', () => {
+  const w = world(9);
+  w.built(B, 150);
+  w.change(B, doc => { doc.gate.state = 'RETIRED'; return doc; });
+  patch(w, B, { blockers: [`task #${D} holds the owner test: the owner's test needs its page`] });
+  assert.match(w.cells(B).join('|'), /BLOCKED/);
+});

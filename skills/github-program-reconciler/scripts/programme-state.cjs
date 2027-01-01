@@ -3452,7 +3452,7 @@ function boardFacts(parent, docs, { now, journals = new Map(), verdicts = null, 
   // pass to raise it again.
   const unblocked = unblockedTasks(parent, docs);
   const tracked = trackedPrs(parent, docs);
-  let cycles = null, passed = null;
+  let cycles = null, passed = null, made = null;
   const facts = Object.freeze({
     now: at,
     journals,
@@ -3471,8 +3471,8 @@ function boardFacts(parent, docs, { now, journals = new Map(), verdicts = null, 
     // The tasks each task waits for in a loop (`after`), which hold none of them.
     loops: new Map(dependencyCycles(queuedOutcomes({ outcomes }, docs || new Map())).flatMap(loop => loop.map(issue => [issue, loop]))),
     closesHanded: closesHanded(parent),
-    // The pull request each unfinished task tracks, by number: Map<PR number, Set<issue>> (ownPrs).
-    tracked,
+    // The pull request each unfinished task tracks, by number: Map<PR number, Set<issue>>, and the open ones others' builders made and no gate of it worked on (ownPrs).
+    tracked, madeElsewhere: issue => (made ??= madeElsewhere(parent, docs))(issue),
     // Whether a review recorded on any task ever passed a pull request (passedPrs), read when first asked.
     passed: number => (passed ??= new Set([...(docs?.values() || [])].filter(Boolean).flatMap(doc => ownPrSteps().passedPrs(doc, jobsOf(doc))))).has(number),
     // The pull request heads whose newest G2 verdict a pass read is a PASS the round cap reads as a fix owed
@@ -3507,12 +3507,12 @@ function unblockedTasks(parent, docs, finished = finishedTasks(parent, docs)) {
 }
 
 // The unfinished tasks that track each pull request, by its number.
-function trackedPrs(parent, docs) {
-  return (parent?.outcomes || []).reduce((map, outcome) => {
-    const doc = docs?.get(outcome.issue);
-    if (doc && Number.isSafeInteger(doc.pr?.number) && !isFinished(outcome, doc)) map.set(doc.pr.number, new Set([...(map.get(doc.pr.number) || []), outcome.issue]));
-    return map;
-  }, new Map());
+const trackedPrs = (parent, docs) => openDocs(parent, docs).reduce((map, [issue, { pr }]) => (Number.isSafeInteger(pr?.number) ? map.set(pr.number, new Set([...(map.get(pr.number) || []), issue])) : map), new Map());
+// The unfinished tasks that have a document: [issue, document, outcome].
+const openDocs = (parent, docs) => (parent?.outcomes || []).map(outcome => [outcome.issue, docs?.get(outcome.issue), outcome]).filter(([, doc, outcome]) => doc && !isFinished(outcome, doc));
+function madeElsewhere(parent, docs) {
+  const jobs = new Map(openDocs(parent, docs).map(([issue, doc]) => [issue, jobsOf(doc)])), built = builtByOthers(jobs)(null, null); // By any task.
+  return issue => { const own = jobs.get(issue), on = new Set((own?.names || []).map(name => own.worked(name)).flatMap(work => [...work.built, ...work.reviewed, ...work.unsure])); return new Set(built.filter(number => !on.has(number))); };
 }
 
 function finishedTasks(parent, docs) {
