@@ -690,10 +690,10 @@ function parentOf(issue) {
 // chore, and the result says so (`verdicts_unread`). `queue` and `lanes` are programme-number.cjs queueLanes'.
 function queueOf(context, deps = {}) {
   const parentDoc = readParent(context);
-  const read = laneLimit.verdicts(context, deps), children = require('./programme-lane-limit.cjs').docsNow(snapshotChildren(context, parentDoc), read, context.binding);
+  const { board, note, ...lanes } = laneLimit.picture(context, parentDoc, deps), { read, docs: children } = board;
   const facts = new state.BoardFactsReader({ store: context.store, now: nowText(deps), ...state.boardVerdictsOf({ boardVerdicts: read }), owedMerged: owedTestsOf(context, parentDoc, children) }).facts(parentDoc, children);
-  const unseen = takeoverWork.unseenNote(context, children, { deps, now: nowText(deps) }).trim();
-  return { repository: context.repository, parent_issue: parentDoc.parent_issue, revision: parentDoc.revision, ...programmeNumber.queueLanes(parentDoc, children, facts, { ...laneLimit.capOf(context), unseen }),
+  const unseen = [takeoverWork.unseenNote(context, children, { deps, now: nowText(deps) }).trim(), note].filter(Boolean).join(' ');
+  return { repository: context.repository, parent_issue: parentDoc.parent_issue, revision: parentDoc.revision, ...programmeNumber.queueLanes(parentDoc, children, facts, { ...laneLimit.capOf(context), ...lanes, unseen }),
     ...(read.unread ? { verdicts_unread: read.unread } : {}) };
 }
 

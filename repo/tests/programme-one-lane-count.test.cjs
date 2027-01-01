@@ -89,3 +89,27 @@ test('row 479: each start and each end counts at the next turn end, with no pass
   w.ok(`interrupt --issue ${A} --reason ended`);
   assert.deepEqual(told(turnEnd(t, w)).slice(0, 1), [1]);
 });
+
+test('row 473: a landing step holds its lane for the start, the queue and the turn end alike', t => {
+  for (const [live, next] of [[1, null], [2, B], [3, B]]) {
+    const w = world(live, finished(A, 140));
+    assert.equal(step(w, 140), 'goes on');
+    assert.deepEqual(queue(w), [1, next], `the queue with ${live} lanes`);
+    assert.deepEqual(told(turnEnd(t, w)), live === 1 ? [] : live === 2 ? [1, B] : [2, B, C], `the turn end with ${live} lanes`);
+    assert.equal(inTurn(w, B, ['--queue-full', `${A}=pr #140`]).error?.code, live === 1 ? 'LANE_CAP' : undefined, `a start with ${live} lanes`);
+  }
+});
+
+test('row 473: a landing with no task that was refused keeps the next lane, for the queue and the turn end too', t => {
+  const w = world(1, update(77), refused(77));
+  w.cached();
+  assert.deepEqual(queue(w), [0, null]);
+  assert.match(turnEnd(t, w), /: land PR #77\b/);
+  assert.equal(inTurn(w, A).error?.code, 'LANE_CAP');
+});
+
+test('row 473 twin: lanes that could not be read are a note, never "none free"', t => {
+  const w = world(2), chat = new LaneChat(t, w);
+  chat.fx.deps.liveLanes = () => null;
+  assert.match(JSON.stringify(chat.end().output), /free lanes were not checked/);
+});

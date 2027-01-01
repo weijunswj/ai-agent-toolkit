@@ -136,6 +136,15 @@ class LaneLimit {
     return [...prs, ...[...docs.values()].flatMap(doc => (doc ? state.landing(doc, facts) : [])).filter(({ pr, aboard }) => aboard !== null && prs.includes(pr)).map(({ aboard }) => aboard)];
   }
 
+  // The lanes as a start has them now, for `show --queue`: { board, cycles, waits, claims, note }, `claims(facts)` what wants one by the
+  // queue's own facts, which offer no landing whose review was not read, and `note` how many landing notes could not
+  // be read, or null. The failure it prevents: the queue offered a lane that a landing step had taken.
+  picture(context, parentDoc, deps) {
+    const marks = this.#marks(context, deps), unread = marks?.read().unread, board = this.board(context, parentDoc, deps).now(), count = this.#count(parentDoc, board, marks);
+    const { cycles, waits } = count(board.docs);
+    return { board, cycles, waits: waits.filter(({ moves }) => moves !== 'line'), claims: facts => this.#claims(parentDoc, board.docs, count, facts), note: unread ? marksUnread(unread) : null };
+  }
+
   // The lanes of `docs` as the turn end's file keeps them (programme-attention-cache.cjs lanes): the `cycles` that hold one and the members that
   // share their train's, and every open pull request a task knows (`prs`), so it can count this computer's landing notes beside them.
   static kept(parentDoc, docs, facts) {

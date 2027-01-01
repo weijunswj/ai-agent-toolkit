@@ -99,11 +99,11 @@ class NumberCommand {
 // request cycles that move (programme-state.cjs liveCycles), those that wait (`waiting`), the lane cap `live` (1 to 9, or null for a settings file that cannot be
 // used; `cloud` where no settings are kept, so Toolkit's default), `unseen`, what the count cannot see
 // (programme-takeover-work.cjs unseenNote), and `passed`, why each open start went past the tasks ahead of it
-// (programme-queue-answers.cjs queueAnswers).
-function queueLanes(parentDoc, children, facts, { live, cloud = false, unseen }) {
-  const lanes = { cycles: state.liveCycles(parentDoc, children, facts), waiting: state.waitingCycles(parentDoc, children, facts), live, cloud, unseen, passed: queueAnswers(children) };
+// (programme-queue-answers.cjs queueAnswers). The lanes and what wants one (`claims`) are the start's own (programme-lane-limit.cjs picture).
+function queueLanes(parentDoc, children, facts, { cycles, waits, claims, live, cloud = false, unseen }) {
+  const lanes = { cycles, waiting: waits, live, cloud, unseen, passed: queueAnswers(children) };
   const lanesFree = Number.isSafeInteger(live) ? Math.max(0, live - lanes.cycles.length) : Infinity;
-  return { queue: state.explainQueue(parentDoc, children, facts, { lanesFree }), lanes };
+  return { queue: state.explainQueue(parentDoc, children, facts, { lanesFree, claims: claims(facts) }), lanes };
 }
 
 // The queue's next pick as its header says it (state.explainQueue): a landing names its pull requests.

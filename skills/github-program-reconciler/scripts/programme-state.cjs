@@ -3402,14 +3402,14 @@ function queuedOutcomes(parent, children) {
 
 // The queue for `show --queue` (pickOrder): each open task with its number, status and why it can or cannot start
 // now. `next` is where a free lane goes, or null: the first in the pick order that can start with the `lanesFree` (startPicks;
-// Infinity where the lanes are not known). When `next` is at work (`more`), the
+// Infinity where the lanes are not known), of `claims` (what wants a lane, laneClaims). When `next` is at work (`more`), the
 // lane is for another slice of it, if it has one; `then` is the first task with no live work after it. `chores` lists the
 // controller's to-do now, in number order, `problems` the tasks with no number or a shared one, and `cycles` any
 // loop whose `after` was set aside. `facts` are the board facts.
-function explainQueue(parent, children, facts, { lanesFree = Infinity } = {}) {
+function explainQueue(parent, children, facts, { lanesFree = Infinity, claims = laneClaims(parent, children, facts) } = {}) {
   const { rows: picks, cycles } = pickOrder(parent, children, facts);
   return {
-    ...queueNumbers.nextLane(picks.filter(lanePick).map(row => ({ issue: row.outcome.issue, landing: row.landing, more: row.more })), { lanesFree }),
+    ...queueNumbers.nextLane(claims.map(row => ({ issue: row.outcome?.issue ?? null, landing: row.landing, more: row.more })), { lanesFree }),
     chores: picks.filter(row => row.chore).map(({ outcome, chore }) => ({ issue: outcome.issue, ...chore })),
     rows: picks.map(row => {
       const { outcome, number, band, waits, chore, working, more } = row;
