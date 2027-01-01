@@ -77,7 +77,7 @@ function session(t, { gate, extra, folder, home, id = `local_${gate.toLowerCase(
   const file = transcript(path.dirname(home), gate, extra);
   const store = new chats.GateChats({ directory: home, now: () => NOW });
   return {
-    id, store, refused: false,
+    id, store, file, refused: false,
     call(payload, environment = {}) {
       const notes = [];
       const deny = route.preToolUse({ session_id: `cli-${id}`, transcript_path: file, cwd: folder, effort: { level: EFFORT[gate] }, ...payload }, { environment: { CLAUDE_CODE_HOST_SESSION_ID: id, ...environment }, registry, notes, gateChats: store });
@@ -337,6 +337,99 @@ test('break list (#1807 row 211): a chat whose bind or push took, or cannot be t
   if (first.other().run(PUSH('feat-typo'))) wrong.push('it is held still once its builder went on with the right one');
   for (const [name, [before, command]] of Object.entries(BUILDERS)) { const world = builder(t); before(world); if (!world.run(typeof command === 'string' ? command : command(world))) wrong.push(name); }
   assert.deepEqual(wrong, []);
+});
+
+// #1807 row 227: a call ties its chat while it may still be running, and where nothing will show whether it took. The log holds each
+// call, its answer and the notice at the end of one in the background, as Claude Code writes them.
+function logged(t, { gate = 'G1', extra = 'Job: PR new', fetch } = {}) {
+  const dir = scratch(t), work = checkout(dir, { governance: 'enabled' }), home = path.join(dir, 'home'), config = path.join(work, '.git', 'config');
+  fs.mkdirSync(home);
+  if (fetch !== undefined) fs.writeFileSync(config, fs.readFileSync(config, 'utf8').replace(/\tfetch = .*\n/, fetch));
+  let clock = NOW;
+  const open = () => session(t, { gate, extra, folder: work, home }), chat = open(), at = () => new Date(clock += 1000).toISOString();
+  chat.store.now = () => clock;
+  const write = (...rows) => fs.appendFileSync(chat.file, rows.map(row => `${typeof row === 'string' ? row : JSON.stringify(row)}\n`).join(''));
+  const world = {
+    chat, home, work, write, at, other: open,
+    wait: minutes => { clock += minutes * 60000; },
+    // One tool call: in the log as its message's, then judged. `id` and `message` name them; `log: false` is a log that lags.
+    send(command, { id, message = id, background = false, log = true, tool = 'Bash' } = {}) {
+      const input = { command, ...(background ? { run_in_background: true } : {}) };
+      if (log) write({ type: 'assistant', timestamp: at(), message: { id: message, content: [{ type: 'tool_use', id, name: tool, input }] } });
+      const { deny, notes } = chat.call({ ...bash(command), tool_name: tool, tool_use_id: id, tool_input: input });
+      return deny ? (/has not ended yet/.test(deny) ? 'not ended' : `refused: ${deny.slice(0, 90)}`) : said(notes) || 'passes';
+    },
+    answer: (id, more = {}) => write({ type: 'user', timestamp: at(), message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, content: 'x' }] }, ...more }),
+    behind: id => world.answer(id, { toolUseResult: { backgroundTaskId: 'b1' } }),
+    notice: (id, status = 'failed') => write({ type: 'queue-operation', operation: 'enqueue', timestamp: at(), content: `<task-notification>\n<task-id>b1</task-id>\n<tool-use-id>${id}</tool-use-id>\n<status>${status}</status>\n</task-notification>` }),
+    says: (message, more = {}) => write({ type: 'assistant', timestamp: at(), message: { id: message, content: [{ type: 'text', text: 'On it.' }] }, ...more }),
+    sent: branch => { const file = path.join(work, '.git', 'refs', 'remotes', 'origin', ...branch.split('/')); fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, `${A}\n`); },
+  };
+  return world;
+}
+const ONE_BRANCH = '\tfetch = +refs/heads/main:refs/remotes/origin/main\n';
+test('red-first and break list (#1807 row 227): a call that may still take holds its chat, and its end frees it', t => {
+  const TYPO = PUSH('HEAD:feat-typo'), RIGHT = PUSH('feat-b'), P1 = 'g0-1800-other', P2 = 'g0-1790-plan', first = { id: 'c1' }, next = { id: 'c2' }, HELD = /^refused: .*builds branch feat-/;
+  // Each: what comes first, then how the next call for another job ends.
+  const TABLE = {
+    'keepsNote: a clone that keeps no note of the branch': [
+      ['plain: one that fetches main alone', { fetch: ONE_BRANCH }, w => { w.send(PUSH('HEAD:feat-c'), first); w.answer('c1'); return w.send(RIGHT, next); }, HELD],
+      ['it fetches nothing', { fetch: '' }, w => { w.send(PUSH('HEAD:feat-c'), first); w.answer('c1'); return w.send(RIGHT, next); }, HELD],
+      ['it keeps its notes in another place', { fetch: '\tfetch = +refs/heads/*:refs/remotes/up/*\n' }, w => { w.send(PUSH('HEAD:feat-c'), first); w.answer('c1'); return w.send(RIGHT, next); }, HELD],
+      ['a second line fetches it', { fetch: `${ONE_BRANCH}\tfetch = +refs/heads/feat-*:refs/remotes/origin/feat-*\n` }, w => { w.send(TYPO, first); w.answer('c1'); return w.send(RIGHT, next); }, 'passes'],
+      ['a push that took, from a clone that fetches all', {}, w => { w.send(PUSH('HEAD:feat-c'), first); w.sent('feat-c'); w.answer('c1'); return w.send(RIGHT, next); }, HELD],
+      ['its settings cannot be read', {}, w => { fs.rmSync(path.join(w.work, '.git', 'config')); w.send(PUSH('HEAD:feat-c'), first); w.answer('c1'); return w.send(RIGHT, next); }, HELD],
+    ],
+    '#took: a planning chat marked done': [
+      ['plain: before its bind took', { gate: 'G0', extra: 'Job: plan next' }, w => { w.chat.refused = true; w.send(BIND(P1), first); w.chat.store.mark(w.chat.id, 'done'); w.answer('c1'); return w.send(BIND(P2), next); }, /^refused: .*plans g0-1800-other/],
+      ['another chat asks for its plan', { gate: 'G0', extra: 'Job: plan next' }, w => { w.chat.refused = true; w.send(BIND(P1), first); w.chat.store.mark(w.chat.id, 'done'); return String(w.other().call(bash(BIND(P1))).deny); }, /already/],
+      ['not marked, its bind refused', { gate: 'G0', extra: 'Job: plan next' }, w => { w.chat.refused = true; w.send(BIND(P1), first); w.answer('c1'); return w.send(BIND(P2), next); }, 'passes'],
+      ['marked lost instead', { gate: 'G0', extra: 'Job: plan next' }, w => { w.chat.refused = true; w.send(BIND(P1), first); w.chat.store.mark(w.chat.id, 'lost', 'gone'); return w.send(BIND(P2), next); }, /marked lost/],
+    ],
+    'callRuns: a call in front of the chat': [
+      ['two new names in one message', {}, w => { w.send(TYPO, first); return w.send(PUSH('HEAD:feat-b'), { id: 'c2', message: 'c1' }); }, 'not ended'],
+      ['three, and the first has failed', {}, w => { w.send(TYPO, first); w.answer('c1'); w.send(PUSH('HEAD:feat-b'), { id: 'c2', message: 'c1' }); return w.send(PUSH('HEAD:feat-d'), { id: 'c3', message: 'c1' }); }, 'not ended'],
+      ['the same name again', {}, w => { w.send(TYPO, first); return w.send(TYPO, { id: 'c2', message: 'c1' }); }, 'passes'],
+      ['the log lags behind the call', {}, w => { w.send(TYPO, { ...first, log: false }); return w.send(RIGHT, { ...next, log: false }); }, 'not ended'],
+      ['a helper of its own wrote since', {}, w => { w.send(TYPO, first); w.says('h1', { isSidechain: true }); return w.send(RIGHT, { id: 'c2', message: 'c1' }); }, 'not ended'],
+      ['from the other shell', {}, w => { w.send(TYPO, { ...first, tool: 'PowerShell' }); return w.send(RIGHT, { id: 'c2', message: 'c1', tool: 'PowerShell' }); }, 'not ended'],
+      ['a mistyped id beside the right one', { gate: 'G0', extra: 'Job: plan next' }, w => { w.chat.refused = true; w.send(BIND(P1), first); return w.send(BIND(P2), { id: 'c2', message: 'c1' }); }, 'not ended'],
+      // Row 211 stays: what has ended and did not take holds nothing.
+      ['a mistyped name alone, its failure read', {}, w => { w.send(TYPO, first); w.answer('c1'); return w.send(RIGHT, next); }, 'passes'],
+      ['its answer stands in front of a second copy of the call', {}, w => { w.send(TYPO, first); w.answer('c1'); w.write({ type: 'assistant', timestamp: w.at(), message: { id: 'c1', content: [{ type: 'tool_use', id: 'c1', name: 'Bash', input: {} }] } }); return w.send(RIGHT, { ...next, log: false }); }, 'passes'],
+      ['a call the hook gives no name', {}, w => { w.send(TYPO, {}); return w.send(RIGHT, {}); }, 'passes'],
+    ],
+    'callRuns: an answer that never comes': [
+      ['plain: the chat wrote a newer message', {}, w => { w.send(TYPO, first); w.says('m2'); return w.send(RIGHT, next); }, 'passes'],
+      ['refused first while the log lags, then free', {}, w => { w.send(TYPO, first); const early = w.send(RIGHT, { ...next, log: false }); w.says('c2'); return `${early}, ${w.send(RIGHT, { id: 'c3' })}`; }, 'not ended, passes'],
+      ['a summary cut the log', {}, w => { w.send(TYPO, first); fs.writeFileSync(w.chat.file, fs.readFileSync(w.chat.file, 'utf8').split('\n').slice(0, 2).join('\n') + '\n'); w.write({ type: 'user', isCompactSummary: true, timestamp: w.at(), message: { role: 'user', content: 'So far.' } }); w.says('m2'); return w.send(RIGHT, next); }, 'passes'],
+      ['a line cut in half behind it', {}, w => { w.send(TYPO, first); w.write('{"type":"user","mess'); w.says('m2'); return w.send(RIGHT, next); }, 'passes'],
+      ['over 4 MB of log since', {}, w => { w.send(TYPO, first); for (let i = 0; i < 5; i += 1) w.write({ type: 'user', timestamp: w.at(), message: { role: 'user', content: 'x'.repeat(1024 * 1024) } }); w.says('m2'); return w.send(RIGHT, next); }, 'passes'],
+    ],
+    'callRuns: a call in the background': [
+      ['plain: it has not ended', {}, w => { w.send(TYPO, { ...first, background: true }); w.behind('c1'); w.says('m2'); return w.send(RIGHT, next); }, 'not ended'],
+      ['the app put it there by itself', {}, w => { w.send(TYPO, first); w.behind('c1'); w.says('m2'); return w.send(RIGHT, next); }, 'not ended'],
+      ['it failed, and its notice came', {}, w => { w.send(TYPO, { ...first, background: true }); w.behind('c1'); w.notice('c1'); w.says('m2'); return w.send(RIGHT, next); }, 'passes'],
+      ['it took, and its notice came', {}, w => { w.send(TYPO, { ...first, background: true }); w.behind('c1'); w.sent('feat-typo'); w.notice('c1', 'completed'); w.says('m2'); return w.send(RIGHT, next); }, HELD],
+      ['another one\'s notice came', {}, w => { w.send(TYPO, { ...first, background: true }); w.behind('c1'); w.notice('c9'); w.says('m2'); return w.send(RIGHT, next); }, 'not ended'],
+      ['the chat itself writes of the notice', {}, w => { w.send(TYPO, { ...first, background: true }); w.behind('c1'); w.write({ type: 'assistant', timestamp: w.at(), message: { id: 'm2', content: [{ type: 'text', text: '<tool-use-id>c1</tool-use-id>' }] } }); return w.send(RIGHT, next); }, 'not ended'],
+      ['it was refused before it ran', {}, w => { w.send(TYPO, { ...first, background: true }); w.answer('c1'); return w.send(RIGHT, next); }, 'passes'],
+      ['no notice ever comes: an hour later', {}, w => { w.send(TYPO, { ...first, background: true }); w.behind('c1'); w.says('m2'); w.wait(59); const early = w.send(RIGHT, { id: 'c2' }); w.wait(2); return `${early}, ${w.send(RIGHT, { id: 'c3' })}`; }, 'not ended, passes'],
+      ['the app was closed at once: an hour later', {}, w => { w.send(TYPO, { ...first, background: true }); w.wait(61); return w.send(RIGHT, next); }, 'passes'],
+    ],
+  };
+  const wrong = [];
+  for (const [place, inputs] of Object.entries(TABLE)) for (const [name, options, run, want] of inputs) {
+    const got = run(logged(t, options));
+    if (want instanceof RegExp ? !want.test(got) : got !== want) wrong.push(`${place}, ${name}: ${got}`);
+  }
+  assert.deepEqual(wrong, []);
+  // Its log cannot be read: as before the look, with a word.
+  const w = logged(t), tail = require('../scripts/toolkit-transcript-tail.cjs');
+  w.send(TYPO, first);
+  assert.equal(tail.callRuns(path.join(w.home, 'none.jsonl'), { id: 'c1', at: w.at() }, NOW), null);
+  const judged = w.chat.store.judge({ chat: { id: w.chat.id, gate: 'G1', runs: () => null }, effects: [{ kind: 'push', folder: w.work, remote: 'origin', destinations: ['feat-b'] }] });
+  assert.match(said(judged.notes), /log could not be read, so its call for branch feat-typo of github\.com\/acme\/app was taken for one that ended and did not take/);
 });
 
 // #1807 row 219 (toolkit-gate-brief.cjs): a `Job:` line is passed over only where the page reader is sure that it is quoted. In a
