@@ -28,6 +28,7 @@ class LiveGate {
   #startedAt;
   #closed;
   #slow = false;
+  #read = false;
   constructor({ clock = Date.now, startedAt = clock(), closed = null } = {}) {
     this.#clock = clock;
     this.#startedAt = startedAt;
@@ -46,6 +47,9 @@ class LiveGate {
   }
   // Whether a read ran out of time here.
   get slow() { return this.#slow; }
+  // Whether a live read gave its whole answer here, as each read notes itself.
+  get read() { return this.#read; }
+  worked() { this.#read = true; }
   // How long the check has run, for the reads of this computer's own folders after the live ones.
   get runningMs() { return this.#clock() - this.#startedAt; }
 }
@@ -164,6 +168,7 @@ function landingRead({ root, repository, env, deps, gate = new LiveGate() }) {
     }
     // Main red at its head (the same read MAIN_RED comes from): the landing step says to fix main first.
     const red = due.main_red && !due.main_red.unread && typeof due.main_red.head === 'string' ? due.main_red.head.slice(0, 7) : null;
+    gate.worked();
     return { read: true, notes: [], open, account, verdicts: Array.isArray(due.verdicts) ? due.verdicts : [], posted: due.posted || [], ejected: due.ejected || [], saves: due.saves || [], carried: due.carried || [], ownerWait: Array.isArray(due.owner_wait) ? due.owner_wait.filter(entry => !entry.stuck).map(entry => entry.number) : [],
       moved: (Array.isArray(due.moved) ? due.moved : []).map(entry => (unchecked.has(entry.head) ? { ...entry, unread: unchecked.get(entry.head) } : entry)), items: due.ready.map(entry => ({ key: `landing:${entry.code}:${entry.number}:${entry.head}`, section: 'landing', live: true, fact: `${entry.code}:${entry.number}`,
         restates: `${entry.code}:${entry.number}`, pr: entry.number, head: entry.head, ...(red ? { red } : {}), ...(entry.apart ? { apart: true } : {}), text: `${entry.code} on PR #${entry.number}: ${oneLine(entry.detail, 200)}` })) };
@@ -276,7 +281,10 @@ function askRepository({ state, deps, gate, repository, operation, fields }) {
     const transport = readOnlyTransport(live.watch(recheckTransport(state, deps)));
     const response = transport.request('POST', 'graphql', { query: `query ${operation}($owner:String!,$name:String!){repository(owner:$owner,name:$name){${fields.join('\n')}}}`, variables: { owner, name } });
     const found = response?.status === 200 ? response.json?.data?.repository : null;
-    return found ? { found, partial: Boolean(response.json.errors?.length) } : { failure: gate.failed(live.failure()) };
+    if (!found) return { failure: gate.failed(live.failure()) };
+    const partial = Boolean(response.json.errors?.length);
+    if (!partial) gate.worked();
+    return { found, partial };
   } catch (error) {
     return { failure: gate.failed(live.failure(error)) };
   }
@@ -356,6 +364,7 @@ function parentRecheck({ root, env, deps, gate = new LiveGate() }) {
     const transport = readOnlyTransport(live.watch(recheckTransport(state, deps)));
     const { doc } = state.openStore({ transport, binding }).read('parent', binding.parent_issue);
     if (!doc) return unread({ cause: 'other', why: 'the programme store holds no parent document' });
+    gate.worked();
     return { takeover: require(path.join(SCRIPTS, 'programme-attention-cache.cjs')).takeoverRecord(doc, require(path.join(SCRIPTS, 'programme-takeover-steps.cjs')).takeoverOf(doc), new Date(deps.nowMs ?? Date.now()).toISOString()),
       net: state.openFindings(doc.attention).filter(entry => state.NET_CODES.has(entry.code))
       .map(entry => ({ id: entry.id, code: entry.code, issue: entry.issue ?? null, kind: state.KIND_CODES.has(entry.code) ? entry.kind ?? null : null, state: entry.state, changed_at: entry.changed_at, due: entry.due ?? null })),

@@ -852,7 +852,7 @@ function owedList({ root, repository, transcript, cache, cacheModule, refreshing
   const results = desktop ? resultsOwed({ repository, transcript, side, archived, nowMs, self, cover, recorded, waiting: refusedStarts, checkDue, deps }) : null;
   if (side) {
     ({ movedOn } = side);
-    if (side.note || side.left) unread.add('desktop-files', side.note || side.left);
+    if (side.note || side.left) unread.add(side.note ? 'desktop-files' : 'desktop-files:rest', side.note || side.left);
     items.push(...toArchive(side.due));
   }
   if (results) {
@@ -1033,7 +1033,7 @@ function owedList({ root, repository, transcript, cache, cacheModule, refreshing
   items.push(...kept.items);
   // The rows a record posted on their task since the last look may settle (#1808 row 392), only there too: the caller asks last.
   const records = () => (controller ? recordedRead({ root, cache, env, deps, gate, nowMs }) : {});
-  return { items, unread, records, notes: kept.notes, findings, command, landing: new (require('./toolkit-landing-commands.cjs').LandingCommands)(deps.home ? { userHome: deps.home } : {}), waiting: waitingRead.entries, ended: waitingRead.ended,
+  return { items, unread, records, notes: kept.notes, findings, command, landing: new (require('./toolkit-landing-commands.cjs').LandingCommands)(deps.home ? { userHome: deps.home } : {}), waiting: waitingRead.entries, ended: waitingRead.ended, tried: !controller || landing.read,
     automated: (transcript?.turns || []).at(-1)?.starts === false, turned: Boolean(transcript?.turns?.length) };
 }
 
@@ -1187,7 +1187,7 @@ function reasonText(items, command, { cacheAge = null, waiting = [], landing = n
   for (const text of kept) lines.push('', text);
   if (waits.length) lines.push('', `Held back by a wait you recorded (${waits.length}):`, ...waits.slice(0, LIST_LIMIT).map(text => `- ${text}`));
   if (notes.length) lines.push('', ...notes.map(note => `${note}.`));
-  if (items.some(waitable)) lines.push('', `A wait is recorded with this command, never written in the reply: ${hookCommand('wait <ref>|all --because "<reason>"')} (for 24 hours, or until the entry changes; findings and closes take ack or dispose instead, and an owner step goes on the Needs you list).`);
+  if (items.some(waitable)) lines.push('', `A wait is recorded with this command, never written in the reply: ${hookCommand('wait <ref>|all --because "<reason>"')} (for 24 hours, or until the entry changes${items.some(item => item.read) ? '; one on a read that did not finish covers this read only' : ''}; findings and closes take ack or dispose instead, and an owner step goes on the Needs you list).`);
   const refused = items.some(item => item.section === 'refused') ? ' An archive the app refused is listed in this stop only and never again.' : '';
   lines.push('', `This check runs again when you end the turn, and sends the reply back when entries listed here for the first time were left with nothing done and no wait recorded. Later turns stop again when an entry is added to this list, at every turn end while an entry unanswered for 24 hours or more stays on it, and once a day while another entry not yet answered (acknowledged, disposed or done) stays on it.${items.some(item => item.again) ? ' The open steps of the takeover are named again once an hour has passed since they last were, until each is settled.' : ''}${refused}`);
   return lines.join('\n');
@@ -1439,11 +1439,12 @@ function owedCheck(input, deps = {}) {
   const owners = addOwnerLines(lines);
   if (owners.unbuilt.length && ownerStartedChat(env, deps)) unread.add('owner-line', owners.unbuilt.map(({ text }) => `a line for the owner could not be shown to them: "${oneLine(text, 200)}"`).join('; '));
   const given = { attention: command('attention'), steps: command('takeover-steps'), bind: command('bind --issue <n> --assignment <id> --session <session_id>'), show: args => command(`show ${args}`), record: command('gate-session --issue <n> --assignment <id> --host claude-code --host-session <session_id>'),
-    refreshLog: require(path.join(SCRIPTS, 'programme-refresh-trigger.cjs')).lastRunFile(deps, root), folder: memory.folder, asOf: cache ? cacheModule.ageText(cacheAgeMs) : '' };
+    refreshLog: require(path.join(SCRIPTS, 'programme-refresh-trigger.cjs')).lastRunFile(deps, root), folder: memory.folder, asOf: cache ? cacheModule.ageText(cacheAgeMs) : '', since: (...read) => turn.unreadSince(...read) };
   const says = { format: Boolean(reply), needsYou: ownerFormat.asksOwner(input.last_assistant_message), saved: !turn.behind };
   const judge = () => {
-    const { items, waiting } = turn.open([...settle(owed.items), ...unread.items(given)]);
-    return { items, waiting, decision: turn.decide(items, says) };
+    const all = [...settle(owed.items), ...unread.items(given)];
+    const { items, waiting } = turn.open(all);
+    return { all, items, waiting, decision: turn.decide(items, says) };
   };
   let judged = judge();
   // A stop that would show findings or closes from the cache reads them live once first (S5): entries answered since
@@ -1480,7 +1481,7 @@ function owedCheck(input, deps = {}) {
     unread.info(`The attention cache holds only the ${cacheModule.NET_LIMIT} most actionable open findings (work-queue and new ones first, the newest first), so the least actionable and oldest may be missing here (run ${given.attention} to list them all)`);
   }
   const cutOff = turn.cutOff;
-  const remember = () => ({ ...turn.after(judged.decision, judged.items, { liveFailed: unread.liveFailed, slow: gate.slow || cutOff, finishedAt: clock() }), ...(untried.length ? { starts: untried.map(({ name, id }) => ({ name, ...(id ? { id } : {}) })) } : {}),
+  const remember = () => ({ ...turn.after(judged.decision, judged.items, { liveFailed: unread.liveFailed, slow: gate.slow || cutOff, finishedAt: clock(), all: judged.all, worked: gate.read, whole: owed.tried === true && !unread.liveFailed }), ...(untried.length ? { starts: untried.map(({ name, id }) => ({ name, ...(id ? { id } : {}) })) } : {}),
     ...(owed.notes ? { notes: owed.notes } : {}), ...waitingLaunches().toKeep(owed, previous) });
   const prepared = memory.prepare(remember());
   if (!prepared && says.saved) {

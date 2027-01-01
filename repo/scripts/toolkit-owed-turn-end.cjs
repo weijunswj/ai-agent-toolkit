@@ -25,6 +25,7 @@
 //   every   stops at every turn end (unanswered for a day or more);
 //   again   stops again this long after the last stop that listed anything, which listed it too;
 //   quiet   a read that did not finish: told again only this long after the last stop that listed it;
+//   read    the same, `live` from GitHub or `local`: a wait recorded for it covers that read only (#1808 row 449);
 //   live    read live from GitHub, so a failed or skipped read does not mean it is gone;
 //   fact    the same thing under two names: `<code>:<number>`, shared by a live item and the cached finding
 //           that restates it, so the list going from one to the other is nothing new;
@@ -183,6 +184,7 @@ class TurnEnd {
   #passed;
   #waits;
   #checks;
+  #reads;
   #told;
 
   // `memory`: the chat's memory as read, or null. `transcript`: { turns, stops, kills, acted } of the owed
@@ -201,7 +203,9 @@ class TurnEnd {
     this.#fresh = afterStop && value.fresh && typeof value.fresh === 'object' ? value.fresh : {};
     this.#left = new Set(hashes(value.left));
     this.#passed = times(value.passed, today);
-    this.#waits = new Map(Object.entries(value.waits && typeof value.waits === 'object' ? value.waits : {}).filter(([, wait]) => isTime(wait?.at) && today(wait.at)));
+    // A wait on a read that did not finish is over once that read was listed again.
+    this.#waits = new Map(Object.entries(value.waits && typeof value.waits === 'object' ? value.waits : {}).filter(([hash, wait]) => isTime(wait?.at) && today(wait.at) && !(this.#seen.get(hash) > wait.at)));
+    this.#reads = new Map(Object.entries(value.reads && typeof value.reads === 'object' ? value.reads : {}).filter(([, read]) => isTime(read?.at) && past(read.at)));
     this.#checks = new Map(Object.entries(value.checks && typeof value.checks === 'object' ? value.checks : {}).filter(([, check]) => isTime(check?.at) && past(check.at)
       && isTime(check.until) && check.until - check.at <= CHECK_MAX_HOURS * HOUR_MS && nowMs - check.until < DAY_MS));
     this.#told = hashes(value.told);
@@ -256,6 +260,13 @@ class TurnEnd {
     return check && this.#nowMs < check.until && !(item.reportedAt > check.at) ? check : null;
   }
 
+  // Since when a read has not finished at the turn ends before this one: the entry of `key`, or with `live` any live one,
+  // which ends with the first live read that works. Null where none failed before.
+  unreadSince(read, key) {
+    const found = read === 'live' ? [...this.#reads.values()].filter(entry => entry.read === 'live') : [this.#reads.get(hashOf(key))].filter(Boolean);
+    return found.length ? Math.min(...found.map(entry => entry.at)) : null;
+  }
+
   // The items still to judge: not one already told once, nor one with a wait recorded. `waiting` names what the
   // recorded waits held back.
   open(items) {
@@ -270,7 +281,7 @@ class TurnEnd {
         return false;
       }
       const wait = this.#waits.get(hash) || (item.fact && !item.live ? [...this.#waits.values()].find(entry => entry.fact === factHash('live', item.fact)) : null);
-      if (!wait) return true;
+      if (!wait || (item.quiet && this.#nowMs - (this.#seen.get(hash) ?? wait.at) >= item.quiet)) return true;
       waiting.push(`${item.text} (wait recorded: ${String(wait.reason)})`);
       return false;
     });
@@ -335,10 +346,24 @@ class TurnEnd {
     return { stop: true, list, passed: list ? over.hashes : [], refs: list ? over.refs : [], left: list ? [] : over.hashes };
   }
 
+  // The reads not finished and the waits, after a pass over `all` its items. A first pass ends the waits on reads that worked: a
+  // live one once any live read did (`worked`), a local one once it is gone from a pass that tried them all (`whole`). The pass
+  // after a stop reads nothing live and ends none. The failure it prevents: one look by hand hid 18 hours of time-outs.
+  #readsAfter(all, { worked, whole }) {
+    const present = new Map(all.filter(item => item.read).map(item => [hashOf(item.key), item.read]));
+    const over = (hash, read) => !this.#after && (read === 'live' ? worked : whole && !present.has(hash));
+    const reads = new Map([...this.#reads].filter(([hash, entry]) => !over(hash, entry.read)));
+    // A live fault that took another's place began with it: nothing was read live in between.
+    const dry = worked ? null : this.unreadSince('live');
+    for (const [hash, read] of present) if (!reads.has(hash)) reads.set(hash, { at: (read === 'live' ? dry : null) ?? this.#nowMs, read });
+    return { reads, waits: new Map([...this.#waits].filter(([hash, wait]) => !(wait.read && over(hash, wait.read)))) };
+  }
+
   // The memory after `decision` on `items`: told is what a stop listed. `liveFailed` keeps what an earlier live
-  // read listed, `slow` starts the rest from live reads, `finishedAt` is when this check ended. The caller adds its own parts.
-  after(decision, items, { liveFailed = false, slow = false, finishedAt = this.#nowMs } = {}) {
+  // read listed, `slow` starts the rest from live reads, `finishedAt` is when this check ended. `all`, `worked` and `whole`: #readsAfter. The caller adds its own parts.
+  after(decision, items, { liveFailed = false, slow = false, finishedAt = this.#nowMs, all = items, worked = false, whole = false } = {}) {
     const now = this.#nowMs;
+    const { reads, waits } = this.#readsAfter(all, { worked, whole });
     const listed = decision.stop && decision.list;
     const told = items.filter(item => !item.quiet && (listed || !this.#isNew(item)));
     const keys = new Set(told.flatMap(item => [hashOf(item.key), ...(item.fact ? [factHash(item.live ? 'live' : 'cache', item.fact)] : [])]));
@@ -373,10 +398,11 @@ class TurnEnd {
       ...(left.length ? { left } : {}),
       ...(passed.size ? { passed: Object.fromEntries(passed) } : {}),
       ...(decision.passed.length ? { passed_at: now } : isTime(past.passed_at) ? { passed_at: past.passed_at } : {}),
-      ...(this.#waits.size ? { waits: Object.fromEntries(this.#waits) } : {}),
+      ...(waits.size ? { waits: Object.fromEntries(waits) } : {}),
+      ...(reads.size ? { reads: Object.fromEntries(reads) } : {}),
       ...(this.#checks.size ? { checks: Object.fromEntries(this.#checks) } : {}),
       // What `wait` may name: the entries of the last stop, each with the fact a live one shares and its session.
-      waitable: listed ? Object.fromEntries(items.filter(waitable).map(item => [hashOf(item.key), { ...(item.fact && item.live ? { fact: factHash('live', item.fact) } : {}), ...(item.session ? { session: hashOf(item.session) } : {}) }])) : past.waitable || {},
+      waitable: listed ? Object.fromEntries(items.filter(waitable).map(item => [hashOf(item.key), { ...(item.fact && item.live ? { fact: factHash('live', item.fact) } : {}), ...(item.session ? { session: hashOf(item.session) } : {}), ...(item.read ? { read: item.read, hours: (item.quiet ?? DAY_MS) / HOUR_MS } : {}) }])) : past.waitable || {},
       ...(rest ? { slow_until: rest } : {}),
       ...(past.crash ? { crash: past.crash } : {}),
       ...(this.#told.length || refused.length ? { told: [...this.#told, ...refused].slice(-TOLD_LIMIT) } : {}),
@@ -384,7 +410,7 @@ class TurnEnd {
   }
 
   // `wait <ref>... | all --because "<reason>" [--check <hours>h] [--session <id>]`: records why listed entries wait,
-  // for a day or until they change. With `--check`, marks the sessions whose results are named as still at work (a
+  // for a day or until they change; one on a read that did not finish covers that read only. With `--check`, marks the sessions whose results are named as still at work (a
   // builder whose tests or CI run, or one parked on purpose): their later turns stay off the list until that time,
   // unless one reports something. The failure it prevents: a wait on one turn's result ended at the session's next
   // turn, so a working builder came back at every turn end (14 Dec 2026).
@@ -422,9 +448,12 @@ class TurnEnd {
       stdout.write(`Saved: ${sessions.length} ${sessions.length === 1 ? 'session is' : 'sessions are'} still at work (${why}). This check lists ${sessions.length === 1 ? 'it' : 'each'} again at ${new Date(until).toISOString().slice(0, 16)}Z, or sooner once it returns its work or asks something.\n`);
       return 0;
     }
-    const waits = Object.fromEntries([...chosen].map(([hash, entry]) => [hash, { at: nowMs, reason: why, ...(entry?.fact ? { fact: entry.fact } : {}) }]));
+    const waits = Object.fromEntries([...chosen].map(([hash, entry]) => [hash, { at: nowMs, reason: why, ...(entry?.fact ? { fact: entry.fact } : {}), ...(entry?.read ? { read: entry.read } : {}) }]));
     if (!store.update(now => ({ ...(now || previous), waits: { ...((now || previous).waits || {}), ...waits } }))) return fail(UNSAVED);
-    stdout.write(`Saved: ${chosen.size} ${chosen.size === 1 ? 'entry waits' : 'entries wait'} (${why}), for 24 hours or until ${chosen.size === 1 ? 'it changes' : 'they change'}.\n`);
+    const reads = [...chosen.values()].filter(entry => entry?.read), spans = [...new Set(reads.map(entry => entry.hours))].sort((a, b) => a - b);
+    const once = `for this read only: until a read works, or ${spans.join(' or ')} ${spans.at(-1) === 1 ? 'hour' : 'hours'} after it was listed`;
+    const plain = `for 24 hours or until ${chosen.size === 1 ? 'it changes' : 'they change'}`;
+    stdout.write(`Saved: ${chosen.size} ${chosen.size === 1 ? 'entry waits' : 'entries wait'} (${why}), ${!reads.length ? plain : reads.length === chosen.size ? once : `${plain}; ${reads.length} of them, ${reads.length === 1 ? 'a read' : 'reads'} that did not finish, ${once}`}.\n`);
     return 0;
   }
 }
