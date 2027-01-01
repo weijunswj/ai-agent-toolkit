@@ -258,6 +258,7 @@ test('the owner UAT line is read only where GitHub draws it as the body\'s own t
     ['a line an unused footnote takes in, which GitHub drops', `Refs #1\n\n[^1]: a note\n${OWNER}\n`],
     ['a line a used footnote takes to the end of the page', `Refs #1[^1]\n\n[^1]: a note\n${OWNER}\n`],
     ['a line a list item\'s fence ended before, beside another', `- item\n  ${FENCE}\nUAT: OWNER_TEST_NEEDED (one step)\n\n${OWNER}\n`],
+    ['a line within a link\'s title', `[a](b "c\n${OWNER}\nd")\n`], ['a line within a picture\'s words', `![a\n${OWNER}\nb](c)\n`],
   ]) assert.notEqual(uat.uatVerdict(body).state, 'NOT_REQUIRED', what);
 });
 
