@@ -1753,7 +1753,8 @@ function judge(merge, approvals, standing, evidence, others) {
     const ask = denyNoting(approvals, merge);
     const problem = standingProblem(merge, standing);
     if (problem) return { refusal: ask(`task auto-merge is on for ${standing.repository}, but this merge of ${name} ${problem}, so it needs the user's typed approval. A merge without one must be exactly \`gh pr merge ${merge.pr} --merge --match-head-commit <full head sha>\` from this repository's folder, or the connector's merge tool with merge_method "merge" and its head SHA field, once the gate rules' task auto-merge conditions hold.`) };
-    const main = standing.main();
+    const main = standing.main(), late = main.late ? standing.tries(merge).late() : null;
+    if (late && !late.twice) return { refusal: refuse(`${main.problem}, so this merge of ${name} is refused. ${late.again}`) };
     if (!main.commit) return { refusal: { ...ask(`task auto-merge is on for ${standing.repository}, but ${main.problem}, so Toolkit cannot tell whether ${name} changes the merge rules: ${main.step}. If it is refused again, it needs the user's typed approval.`), first: `${main.problem}: ${main.step}. Only if it is refused again:` } };
     const scope = standing.scope(merge.sha);
     if (!scope) return { refusal: ask(`task auto-merge is on for ${standing.repository}, but Toolkit cannot read the changes of ${name} at ${merge.sha} on this computer (fetch the pull request's head and the default branch first; a head the default branch already holds shows none), so its merge scope is unknown and it waits for the user's typed merge.`) };
@@ -2195,7 +2196,7 @@ function standingAnswer(input, cwd, { environment = process.env, registryOptions
     if (!scopeProofs.has(key)) scopeProofs.set(key, require('./toolkit-copies-proof.cjs').scopeWithProof(root, base, head, { registryOptions, deadline: deadline - PROOF_RESERVE_MS }));
     return scopeProofs.get(key);
   };
-  return { eligible: true, reason: null, checks, repository, root, main, base: () => main().commit, scope };
+  return { eligible: true, reason: null, checks, repository, root, main, base: () => main().commit, scope, tries: merge => standingParts().lateTries(merge, 'main', { registryOptions }) };
 }
 
 // Whether standing task auto-merge waits for the governance setup of the repository at `root`. A copy
@@ -2548,7 +2549,7 @@ function decideCall(input, { registryOptions = {}, now, environment = process.en
     return (account = signedInThrough(reader, { timeoutMs: Math.max(1, Math.ceil(deadline - globalThis.performance.now())) }));
   };
   // What the pull request itself makes a merge on the standing answer wait for (toolkit-standing-merge.cjs).
-  const standingMerge = () => new (standingParts().StandingMerge)({ standing, account: ownAccount, transport: github, rules: mergeScope, reviews, deadline, floorMs: READ_FLOOR_MS });
+  const standingMerge = () => new (standingParts().StandingMerge)({ standing, account: ownAccount, transport: github, rules: mergeScope, reviews, deadline, floorMs: READ_FLOOR_MS, registryOptions });
   for (const merge of merges) {
     // Preserve specific authority refusals; closure safety still precedes approval consumption.
     const { refusal, approval, standing: byStanding, evidence: byEvidence } = judge(merge, approvals, standing, evidence, named => standingMerge().others(named));
@@ -2633,6 +2634,7 @@ function decideCall(input, { registryOptions = {}, now, environment = process.en
     // Toolkit's own render, whoever opened it.
     if (byStanding && !standing.scope(merge.sha)?.proved_refresh) {
       const other = standingMerge().refusal(merge, read.pr, denyNoting(approvals, merge));
+      if (other?.again) return refuse(other.again);
       if (other) {
         const cloud = cloudCard(other, merge, environment);
         return cloud !== other ? cloud : withCardFirst(other, cardOffer(merge, input, { environment: environment || {}, registryOptions, now, host, continuation }));
