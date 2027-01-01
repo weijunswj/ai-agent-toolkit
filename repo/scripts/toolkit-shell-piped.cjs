@@ -200,7 +200,7 @@ class HandedTexts {
     const starts = names => said.findIndex(word => names.test(programOf(word))); const bare = plainWords(words);
     if (said.some(word => /^(?:BASH_ENV|ENV)=/.test(word)) || RUNS_INPUT.test(name) || (/^-/.test(plainWords(said)[0] || '') && said.some(word => /^\d*<|^__heredoc_/.test(word)))) return true;
     // sudo, wsl, su and ssh start a shell of their own where no program stands behind them.
-    if (starts(/^(?:sudo|doas|wsl)$/) >= 0 && (!bare.length || /^-[si]$/.test(first) || (name === 'wsl' && bare.slice(1).every(word => word.startsWith('-'))))) return true;
+    if (starts(/^(?:sudo|doas|wsl)$/) >= 0 && (!bare.length || /^-[si]$/.test(first) || (name === 'wsl' && (words.at(-1) === '>' || bare.slice(1).every(word => word.startsWith('-')))))) return true;
     if (name === 'su' ? !words.some(word => SCRIPT_OPTION.test(word)) : name === 'ssh' && plainWords(words).filter((word, at, all) => at && !word.startsWith('-') && !valueFollows(SSH_VALUES, all[at - 1])).length < 2) return true;
     const xargs = starts(/^xargs$/); if (xargs >= 0 && (name ? !onlyText(name) : plainWords(said.slice(xargs + 1)).some(word => /^[^-\d]/.test(word)))) return true;
     // What runs its words as a command may be given one by a document or a here-string too.
