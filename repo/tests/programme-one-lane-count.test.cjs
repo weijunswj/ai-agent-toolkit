@@ -161,6 +161,9 @@ test('row 479: the saved lanes are kept one by one, counted from them, and refus
   const lane = { issue: 3, pr: 30, assignment: 'g1-3' }, alone = { issue: 9, pr: null, assignment: 'g0-9' }, patched = [{ issue: 3, at: deps.now() }];
   // One lane a pull request, and none for a member of a train.
   for (const [cycles, inUse] of [[[], 0], [[lane, alone], 2], [[lane, { ...lane, issue: 6 }], 1], [[lane, { ...alone, pr: 60, shares: true }], 1]]) assert.deepEqual(write({ cycles, prs: [30, 60], patched }), [inUse, cycles, [30, 60], patched], JSON.stringify(cycles));
+  const many = Array.from({ length: 2001 }, (_, at) => at + 1);
+  assert.deepEqual(write({ cycles: [lane], prs: many.slice(1) })[2], many.slice(1), 'hundreds of open pull requests');
+  assert.equal(write({ cycles: [lane], prs: many }), 'MALFORMED', 'more than it holds');
   for (const bad of [lane, [{ ...lane, issue: 'x' }], [{ ...lane, pr: '30' }], [{ ...lane, assignment: 7 }]]) assert.equal(write({ cycles: bad }), 'MALFORMED', JSON.stringify(bad));
   for (const bad of [{ prs: ['30'] }, { prs: 30 }, { patched: [{ issue: 3 }] }, { patched: [{ issue: 3, at: 'now' }] }]) assert.equal(write(bad), 'MALFORMED', JSON.stringify(bad));
 });

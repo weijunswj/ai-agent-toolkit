@@ -72,6 +72,8 @@ const OWNER_STEP_LIMIT = 200;
 const AGENT_UAT_LIMIT = 200;
 // At most this many builder entries are kept (one per task with an open pull request).
 const BUILDER_LIMIT = 200;
+// The open pull requests the tasks know, kept as bare numbers: more than that and the lanes are said as unread.
+const PRS_LIMIT = 2000;
 // At most this many next tasks are kept, and a longer list is refused whole: one per lane of the highest lane cap a
 // computer can set, as no turn end has more free lanes to fill (programme-takeover-work.cjs lanePicks, which stops there).
 // Its own number, as every host's hooks load this file and none loads toolkit-controller-settings.cjs for it (a test holds
@@ -242,8 +244,8 @@ const lanesHeld = cycles => { const moving = cycles.filter(({ shares }) => !shar
 function lanesOf(value) {
   const listed = key => (Object.hasOwn(value, key) && value[key] !== null ? value[key] : null);
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
-  const [cycles, prs, patched] = [listed('cycles'), listed('prs'), listed('patched') ?? []], list = (entries, good) => Array.isArray(entries) && entries.length <= BUILDER_LIMIT && entries.every(good);
-  if ((cycles && !list(cycles, entry => positive(entry?.issue) && (entry.pr === null || positive(entry.pr)) && (entry.assignment === null || typeof entry.assignment === 'string'))) || (prs && !list(prs, positive)) || !list(patched, entry => positive(entry?.issue) && ISO(entry.at))) return null;
+  const [cycles, prs, patched] = [listed('cycles'), listed('prs'), listed('patched') ?? []], list = (entries, good, limit = BUILDER_LIMIT) => Array.isArray(entries) && entries.length <= limit && entries.every(good);
+  if ((cycles && !list(cycles, entry => positive(entry?.issue) && (entry.pr === null || positive(entry.pr)) && (entry.assignment === null || typeof entry.assignment === 'string'))) || (prs && !list(prs, positive, PRS_LIMIT)) || !list(patched, entry => positive(entry?.issue) && ISO(entry.at))) return null;
   const inUse = cycles ? lanesHeld(cycles) : value.in_use;
   if (!Number.isSafeInteger(inUse) || inUse < 0) return null;
   if (!Array.isArray(value.picks) || value.picks.length > LANE_PICKS) return null;
