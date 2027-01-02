@@ -96,8 +96,8 @@ class LaneLimit {
   }
   // The marks of landing steps here, or null where no settings are kept, so none is left.
   #marks(context, deps) { return context.settingsHome ? new LandingMarks(context.settingsHome.registryOptions, context.repository, () => Date.parse(this.#tools.nowText(deps))) : null; }
-  // The cycles of any such documents that hold a lane, and those that wait (`waits`), with the facts they are counted by. A landing step
-  // let through holds one too, by its mark, until a cycle of its landing does; `counts(mark)` leaves marks out. One refused waits as a
+  // The cycles of any such documents that hold a lane, and those that wait (`waits`), with the facts they are counted by. The landing `steps`
+  // let through are counted with them, by their marks; `counts(mark)` leaves marks out. One refused waits as a
   // cycle does, for its pull requests that no task has. The marks are read once a picture.
   #count(parentDoc, board, marks, counts = () => true) {
     let of = null, steps = [], waits = [];
@@ -105,17 +105,16 @@ class LaneLimit {
       const facts = board.at(docs);
       if (marks && of !== board.docs) {
         const read = marks.read(board.open);
-        [of, steps, waits] = [board.docs, read.steps.filter(counts), read.waits];
+        [of, steps, waits] = [board.docs, LandingMarks.landings(read.steps.filter(counts)), read.waits];
       }
       const known = new Set(waits.length ? [...docs.values()].flatMap(doc => (doc ? [...taskPrHeads(doc).prs.keys()] : [])) : []);
-      const landings = LandingMarks.lanes(steps, prs => state.landingHolds(parentDoc, docs, facts, prs));
-      return { board: facts, cycles: [...state.liveCycles(parentDoc, docs, facts), ...landings], waits: [...state.waitingCycles(parentDoc, docs, facts), ...LandingMarks.line(waits, known)] };
+      return { board: facts, steps, cycles: state.liveCycles(parentDoc, docs, facts, steps), waits: [...state.waitingCycles(parentDoc, docs, facts), ...LandingMarks.line(waits, known)] };
     };
   }
   // What wants a lane (state.laneClaims), with the landings no task has (LandingMarks inLine), as `seen` has it where that reads more.
   #claims(parentDoc, docs, count, seen = null) {
-    const { board, cycles, waits } = count(docs), facts = seen ?? board;
-    return LandingMarks.inLine(state.laneClaims(parentDoc, docs, facts), waits.filter(({ moves }) => moves === 'line'), cycles.flatMap(({ moves, prs }) => (moves === 'step' ? prs : [])));
+    const { board, steps, waits } = count(docs), facts = seen ?? board;
+    return LandingMarks.inLine(state.laneClaims(parentDoc, docs, facts), waits.filter(({ moves }) => moves === 'line'), steps.flatMap(({ prs }) => prs));
   }
   // The landings new work leaves a lane for: each that wants one, but none held on purpose, so turned back to a draft or with its finding
   // disposed of at the head it is at.
@@ -229,9 +228,9 @@ class LaneLimit {
       const count = this.#count(parentDoc, board, marks, mark => !shares(mark.prs, prs) && (mark.state === 'goes' || earlier(mark)));
       const stored = count(board.docs);
       if (stored.cycles.length + stored.waits.length < live) return goes(null);
-      const { docs, unread: why } = board.now(), { board: facts, cycles } = count(docs);
+      const { docs, unread: why } = board.now(), { board: facts, steps: others, cycles } = count(docs);
       if (why) return goes(pullsUnread(why));
-      if (cycles.length < live || state.landingHolds(parentDoc, docs, facts, prs) || before.some(mark => mark.state === 'goes' && marks.stands(mark, board.open))) return goes(null);
+      if (cycles.length < live || state.landingHolds(parentDoc, docs, facts, prs, others) || before.some(mark => mark.state === 'goes' && marks.stands(mark, board.open))) return goes(null);
       const noted = marks.put(prs, 'waits', at, at) ? '' : ' Its place in the line could not be noted on this computer, so new work may go first.';
       const named = `PR ${prs.map(number => `#${number}`).join(', ')}`;
       return { refuse: `every lane is in use (${cycles.length} of ${live}: ${cycles.map(cycleText).join(', ')}), and the landing of ${named} holds none, so this step, which has its checks run again, waits for one.${gateStart.nextLaneText(this.#claims(parentDoc, docs, this.#count(parentDoc, board, marks)), this.#landingOf(docs, facts, prs))}${noted} Nothing running is stopped, and a merge that is approved needs no lane. Run this again when one ends. Nothing was changed.` };

@@ -3,8 +3,8 @@
 // The mark each landing step leaves on this computer, one file a landing (toolkit-landing-reads.cjs KeptFiles). The failures it prevents:
 // a landing step let through, whose push comes minutes later, and a start or a second landing step both took the last free lane; and a
 // finished pull request without a task waited while new work took each lane that opened. `state` is
-// - asks (being judged, at most JUDGED_MS) or goes (let through, at most STEP_MS): one lane until it was pushed to since or left the open
-//   list. From then on the checks of a task's pull request hold it, and those of one without a task hold none. A stopped command, or a
+// - asks (being judged, at most JUDGED_MS) or goes (let through, at most STEP_MS): a pull request that moves, counted together with everything
+//   else that does (programme-lane-cycles.cjs LaneCount), until it was pushed to since or left the open list. From then on the checks of a task's pull request hold it, and those of one without a task hold none. A stopped command, or a
 //   version or train nobody pushed, leaves it for that time.
 // - waits: refused. `refused`, when that was, is its place in the line, which each later step of the same landing hands on, with when the
 //   first of those was let through (`went`). It lasts for each of its pull requests until that needs no lane (#done), or a day after its
