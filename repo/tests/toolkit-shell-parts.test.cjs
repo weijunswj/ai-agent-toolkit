@@ -58,6 +58,7 @@ test('every spelling of an option of PowerShell that takes a value takes one', (
 });
 
 test('a lone plus is no file to a shell, and no script', () => {
+  assert.deepEqual(others(["cat > n.md <<'B'\nT\nB\ncat n.md | bash 3"], ALL), []); // nor is a number, which may be an input's
   assert.deepEqual(others(each(['bash', 'sh', 'npx sh', 'timeout 5 sh', 'docker exec -i c bash']).flatMap(([shell]) => WAYS(`${shell} +`)), ALL), []);
 });
 // What main did not read either.
@@ -75,7 +76,7 @@ test('a shell behind a program nobody knows is read however many options stand i
 });
 // A line of the same form that holds no act runs.
 test('a shell that runs its own script or file and not its input is left alone in bash', () => {
-  const lines = ["echo 'T' | cmd //c more", "echo 'T' | cmd //d/s/c more", "'T' | pwsh /nologo f.ps1", "'T' | pwsh f.ps1 /c x", "echo 'T' | bash f.sh", "echo 'T' | bash -o x f.sh", "echo 'T' | su -c ls me", "echo 'T' | su --command ls me", "echo 'T' | iex -ov v 'ls'"];
+  const lines = ["echo 'T' | cmd //c more", "echo 'T' | cmd //d/s/c more", "'T' | pwsh /nologo f.ps1", "'T' | pwsh f.ps1 /c x", "echo 'T' | bash f.sh", "echo 'T' | bash -o x f.sh", "echo 'T' | su -c ls me", "echo 'T' | su --command ls me", "echo 'T' | iex -ov v 'ls'", "tool cmd /k dir; echo 'T' > f", "tool cmd /k dir; echo 'T' | tee x", "cat > n.md <<'B'\nT\nB\ncmd //c dir", "cat > n.md <<'B'\nT\nB\nsh -c 'env' sh"];
   assert.deepEqual(lines.filter(line => held(SHARED, put(line, LAUNCH))[0] + closes(put(line, CLOSE))[0] !== 'pp'), []);
 });
 test('the same shells with a harmless text run', () => {

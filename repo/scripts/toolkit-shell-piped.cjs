@@ -236,7 +236,7 @@ class HandedTexts {
     const printed = (powershell && !isWrapped(said, words) && !this.splits) || (psLike && /^["']?\$_\b/.test(first) && (this.block ??= /(?:^|[\s|;])(?:%|\?|foreach(?:-object)?|where(?:-object)?)\s*\{/i.test(this.#text)));
     if (first === '$' && (second !== ']]' || this.#isBroughtTo([]))) return true;
     if (first === '>&' && this.#unseen(second)) return true;
-    if (printed && !(call.inside && this.#isBroughtTo(words)) ? called && /[$`]|__subst__|^\(/.test(first) : this.#unseen(first)) return true;
+    if (printed && !call.inside ? called && /[$`]|__subst__|^\(/.test(first) : this.#unseen(first)) return true;
     // A shell may stand in one word with its options too, or as an alias (`--exec 'sh -s'`, `alias.x=!sh`), and in the words that git, gh or start hand on.
     const only = onlyText(name); const handed = only ? (/^(?:git|gh|start)$/.test(name) && only.hands(words.slice(1))) || [] : words; const spread = word => { const bare = word.replace(/^(?:-[\w-]*=|[\w.]+=!|!)?\s*/, ''); return SHELLS.test(bare) ? bare : bare.split(/\s+/, 1)[0]; };
     const at = handed.findIndex((word, i) => SHELLS.test(spread(word)) || (!only && !i && /^\\?(?:\.|source)$/.test(word)));
